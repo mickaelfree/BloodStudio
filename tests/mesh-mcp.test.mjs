@@ -98,8 +98,10 @@ test('mesh MCP rejects path traversal, absolute paths and writes stay inside the
   const names = tools.map(tool => tool.name);
   assert.ok(names.includes('sculta_eval'));
   assert.ok(names.includes('sculta_check'));
+  assert.ok(names.includes('sculta_weights'));
   assert.ok(names.includes('blender_status'));
   assert.ok(!names.includes('sculta_import'));
+  assert.ok(!names.includes('sculta_rig'));
   assert.ok(!names.includes('blender_mesh'));
   assert.equal(results[0].result.isError, undefined);
   const evaluated = results[0].result.structuredContent;
@@ -123,6 +125,8 @@ test('writable mesh MCP can import or report a missing Blood import command', me
   ]);
   const names = tools.map(tool => tool.name);
   assert.ok(names.includes('sculta_import'));
+  assert.ok(names.includes('sculta_rig'));
+  assert.ok(names.includes('sculta_animate'));
   assert.ok(names.includes('blender_mesh'));
   const imported = results[0].result;
   if (imported.isError) assert.match(imported.content[0].text, /does not support import|ScultaBlood failed|rejected/i);
@@ -142,6 +146,11 @@ test('CLI mesh eval, check and blender-status', meshLive, t => {
   assert.equal(report.ok, true);
   const checked = cliRun(root, ['mesh', 'check', 'cube.obj']);
   if (checked.status !== 0) assert.match(checked.stderr, /does not support check|ScultaBlood failed|rejected/i);
+  const rig = cliRun(root, ['mesh', 'weights', 'biped']);
+  if (fs.existsSync(binary) || process.env.SCULTA_BLOOD) {
+    assert.equal(rig.status, 0, rig.stderr);
+    assert.equal(JSON.parse(rig.stdout).ok, true);
+  }
   const status = cliRun(root, ['mesh', 'blender-status']);
   assert.equal(status.status, 0, status.stderr);
   const blender = JSON.parse(status.stdout);

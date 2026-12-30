@@ -26,3 +26,11 @@ sculta-blood prepare model.obj --json --kind accessory --out ready.obj
 ```
 
 Roblox MeshPart checks use a 20,000 triangle cap, 4,000 for accessories, and 2,048 studs per axis. Voxel CSG is approximate. The opaque RGB preview uses flat triangle lighting, an orthographic view and a depth buffer. Its 64–2048 pixel square PNG is specific to BloodStudio. It does not reproduce the upstream renderer's lighting or transparency. GLB keeps materials, UVs and mesh geometry. The separate Roblox adapter approximates curved objects with blocks. Optional Blender cleanup lives in `tools/mesh_pipeline.py` and is skipped when Blender is absent.
+
+Skeletons, skin weights, locomotion clips, attachment points and three LODs are described in [docs/RIG.md](../docs/RIG.md):
+
+```sh
+sculta-blood rig biped --json --lods --out biped.glb --preview walk.png --clip walk
+sculta-blood weights walker --json
+sculta-blood animate quadruped --clip grab --preview grab.png
+```

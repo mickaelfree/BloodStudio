@@ -17,7 +17,7 @@ const sculta = fileURLToPath(new URL('../build/sculta-blood' +
 const native = { skip: !fs.existsSync(binary) && 'Build the native CLI with make studio' };
 const meshReady = fs.existsSync(sculta) || Boolean(process.env.SCULTA_BLOOD);
 const readOnlyNative = meshReady
-  ? ['list_scripts','read_script','transpile_blood','sculta_eval','sculta_check','blender_status']
+  ? ['list_scripts','read_script','transpile_blood','sculta_eval','sculta_check','sculta_weights','blender_status']
   : ['list_scripts','read_script','transpile_blood'];
 const source = 'namespace gameplay\npub fn armor(hit: i32) -> i32 { return hit - 5 }';
 const translate = args => ({method:'tools/call', params:{name:'transpile_blood',arguments:args}});
@@ -61,7 +61,7 @@ test('portable, absent and unsupported checkers omit the optional MCP tool',t=>{
                       ['--engine',process.execPath],['--rustudio',process.execPath]]) {
     const {tools,results}=request(root,flags,[translate({source})]);
     if(flags[0]==='--portable') assert.equal(tools.length,6);
-    else assert.ok(tools.length===6 || tools.length===11);
+    else assert.ok(tools.length===6 || tools.length===14);
     assert.ok(!tools.some(v=>v.name==='transpile_blood'));
     if(flags[0]==='--portable') assert.ok(!tools.some(v=>/^(sculta_|blender_)/.test(v.name)));
     assert.equal(results[0].error.code,-32602);

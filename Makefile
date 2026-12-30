@@ -14,7 +14,7 @@ check:
 	cd studio && blood check && blood lint && blood test && blood test --engine native --release
 	$(PYTHON) tools/bench.py --check-only
 
-test: studio check
+test: studio check sculta
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")

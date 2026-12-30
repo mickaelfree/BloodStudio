@@ -657,6 +657,7 @@ export class Workspace {
         return await translate(this.#transpiler, args.source);
       }
       if (name === 'sculta_eval' || name === 'sculta_import' || name === 'sculta_check' ||
+          name === 'sculta_rig' || name === 'sculta_weights' || name === 'sculta_animate' ||
           name === 'blender_status' || name === 'blender_mesh') {
         check(!this.#options.portable && this.#options.engine !== false, 'Mesh tools are unavailable in portable mode.');
         if (name !== 'blender_status' && name !== 'blender_mesh')

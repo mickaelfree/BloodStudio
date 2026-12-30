@@ -242,6 +242,56 @@ export async function sculta_check(root, { path: name, kind } = {}) {
   return sculta(args, { cwd: root });
 }
 
+function rigSource(kind) {
+  check(kind === 'biped' || kind === 'quadruped' || kind === 'walker',
+    'Expected kind biped, quadruped or walker.');
+  return kind;
+}
+
+function rigTarget(root, { kind, path: name } = {}) {
+  if (kind) return rigSource(kind);
+  check(typeof name === 'string' && name.length, 'Expected kind or a project-relative .rig path.');
+  if (name === 'biped' || name === 'quadruped' || name === 'walker') return name;
+  const file = existingFile(root, name, SOURCE_LIMIT);
+  check(/\.rig$/i.test(file), 'Rig tools expect a .rig file or a built-in template.');
+  return file;
+}
+
+function addOut(root, args, out, preview) {
+  if (out !== undefined) {
+    check(typeof out === 'string' && out.endsWith('.glb'), 'Export requires a new project-relative .glb path.');
+    args.push('--out', path.relative(root, newFile(root, out)).split(path.sep).join('/'));
+  }
+  if (preview !== undefined) {
+    check(typeof preview === 'string' && preview.endsWith('.png'), 'Preview requires a new project-relative .png path.');
+    args.push('--preview', path.relative(root, newFile(root, preview)).split(path.sep).join('/'));
+  }
+}
+
+export async function sculta_rig(root, argsIn = {}) {
+  directory(root);
+  const args = ['rig', rigTarget(root, argsIn), '--json', '--lods'];
+  if (argsIn.clip) args.push('--clip', argsIn.clip);
+  if (argsIn.time) args.push('--time', String(argsIn.time));
+  addOut(root, args, argsIn.out, argsIn.preview);
+  return sculta(args, { cwd: root });
+}
+
+export async function sculta_weights(root, argsIn = {}) {
+  directory(root);
+  const args = ['weights', rigTarget(root, argsIn), '--json'];
+  if (argsIn.override) args.push('--override', argsIn.override);
+  return sculta(args, { cwd: root });
+}
+
+export async function sculta_animate(root, argsIn = {}) {
+  directory(root);
+  const args = ['animate', rigTarget(root, argsIn), '--json', '--clip', argsIn.clip || 'walk'];
+  if (argsIn.time) args.push('--time', String(argsIn.time));
+  addOut(root, args, argsIn.out, argsIn.preview);
+  return sculta(args, { cwd: root });
+}
+
 export async function blender_status() {
   const script = locatePipeline();
   if (script) {
@@ -293,15 +343,19 @@ export async function blender_mesh(root, { input, output, decimate, tris, cleanu
 }
 
 export const tools = [
-  'sculta_eval', 'sculta_import', 'sculta_check', 'blender_status', 'blender_mesh'
+  'sculta_eval', 'sculta_import', 'sculta_check', 'sculta_rig', 'sculta_weights',
+  'sculta_animate', 'blender_status', 'blender_mesh'
 ];
-export const readOnly = new Set(['sculta_eval', 'sculta_check', 'blender_status']);
+export const readOnly = new Set(['sculta_eval', 'sculta_check', 'sculta_weights', 'blender_status']);
 
 export async function runTool(root, name, args = {}) {
   switch (name) {
     case 'sculta_eval': return sculta_eval(root, args);
     case 'sculta_import': return sculta_import(root, args);
     case 'sculta_check': return sculta_check(root, args);
+    case 'sculta_rig': return sculta_rig(root, args);
+    case 'sculta_weights': return sculta_weights(root, args);
+    case 'sculta_animate': return sculta_animate(root, args);
     case 'blender_status': return blender_status();
     case 'blender_mesh': return blender_mesh(root, args);
     default: throw new MeshError('Unknown mesh tool.');

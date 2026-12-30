@@ -23,7 +23,7 @@ The result contains the generated local Luau functions in `structuredContent.lua
 
 ## Evaluate and check meshes
 
-When `build/sculta-blood` or `SCULTA_BLOOD` answers `--version`, the same server also offers mesh tools. `--portable` hides them. Read-only sessions keep `sculta_eval`, `sculta_check` and `blender_status`. Writable sessions also get `sculta_import` and `blender_mesh`. Paths stay project-relative. Parent traversal, absolute paths and symbolic links are rejected.
+When `build/sculta-blood` or `SCULTA_BLOOD` answers `--version`, the same server also offers mesh tools. `--portable` hides them. Read-only sessions keep `sculta_eval`, `sculta_check`, `sculta_weights` and `blender_status`. Writable sessions also get `sculta_import`, `sculta_rig`, `sculta_animate` and `blender_mesh`. Paths stay project-relative. Parent traversal, absolute paths and symbolic links are rejected.
 
 `sculta_eval` takes Sculta source of at most 256 KiB and returns the native JSON observation. Optional `scene` and `preview` strings are `"true"` or `"false"`. The CLI reads that source from standard input:
 
@@ -31,6 +31,8 @@ When `build/sculta-blood` or `SCULTA_BLOOD` answers `--version`, the same server
 node agents/bloodstudio.mjs mesh eval < model.sculta
 node agents/bloodstudio.mjs mesh check model.obj
 node agents/bloodstudio.mjs mesh blender-status
+node agents/bloodstudio.mjs mesh rig biped --out biped.glb
+node agents/bloodstudio.mjs mesh weights walker
 ```
 
 If the current Blood binary has no `import` or `check` command, those tools return a clear error. `blender_mesh` calls `tools/mesh_pipeline.py` and skips when Blender is not installed.

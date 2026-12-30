@@ -25,6 +25,9 @@ const help = `BloodStudio ${VERSION} • local Roblox projects
   node agents/bloodstudio.mjs mesh check model.obj       Check a mesh for Roblox limits
   node agents/bloodstudio.mjs mesh blender --in a.obj --out a.fbx
   node agents/bloodstudio.mjs mesh blender-status        Report local Blender availability
+  node agents/bloodstudio.mjs mesh rig biped             Build a skeleton, weights, clips and LODs
+  node agents/bloodstudio.mjs mesh weights walker        Inspect or override skin weights
+  node agents/bloodstudio.mjs mesh animate quadruped     Pose a clip and export animated glTF
 Options:
   --project DIR or FILE.project.json (default: bundled Jump Lab)
   --workspace ID       operate only on a previously created copy
@@ -38,13 +41,14 @@ Options:
 function parse(words) {
   const args = [], flags = Object.create(null);
   const values = ['project','workspace','find','replace','engine','rustudio','rojo','manifest','expected-file',
-    'in','out','kind','decimate','tris'];
-  const booleans = ['portable','read-only','no-open','help','version','scene','preview','cleanup'];
+    'in','out','kind','decimate','tris','clip','time','override'];
+  const booleans = ['portable','read-only','no-open','help','version','scene','preview','cleanup','lods'];
   for(let i=0;i<words.length;i++){
     const word = words[i];
     if(!word.startsWith('--')) {args.push(word); continue;}
     const k=word.slice(2);
-    if(booleans.includes(k)) flags[k]=true;
+    if(k==='preview' && i+1<words.length && words[i+1].endsWith('.png')) flags.preview=words[++i];
+    else if(booleans.includes(k)) flags[k]=true;
     else if(values.includes(k) && i+1<words.length) flags[k]=words[++i];
     else throw new Error('Invalid or incomplete option '+word);
   }
@@ -106,7 +110,7 @@ async function main(){
     return;
   }
   const options=f.workspace?{workspace:f.workspace}:{};
-  const meshRead = cmd==='mesh' && ['eval','check','blender-status'].includes(arg);
+  const meshRead = cmd==='mesh' && ['eval','check','blender-status','weights'].includes(arg);
   if(f['read-only']&&!['list','workspaces','read'].includes(cmd)&&!meshRead)throw new Error('Read-only session');
   if(f.workspace&&['fork','workspaces'].includes(cmd))throw new Error('Remove --workspace for this command');
   switch(cmd){
@@ -144,6 +148,19 @@ async function main(){
         return print(await ws.run('sculta_check',payload));
       }
       if(arg==='blender-status') return print(await ws.run('blender_status',options));
+      if(arg==='rig' || arg==='animate' || arg==='weights'){
+        if(!args[2]) throw new Error('Specify biped, quadruped, walker or a project-relative .rig path');
+        const payload={...options};
+        if(['biped','quadruped','walker'].includes(args[2])) payload.kind=args[2];
+        else payload.path=args[2];
+        if(f.out) payload.out=f.out;
+        if(typeof f.preview==='string') payload.preview=f.preview;
+        if(f.clip) payload.clip=f.clip;
+        if(f.time) payload.time=f.time;
+        if(f.override) payload.override=f.override;
+        const tool = arg==='rig' ? 'sculta_rig' : arg==='animate' ? 'sculta_animate' : 'sculta_weights';
+        return print(await ws.run(tool,payload));
+      }
       if(arg==='blender'){
         if(!f.in||!f.out) throw new Error('Specify --in and --out');
         const payload={...options,input:f.in,output:f.out};
