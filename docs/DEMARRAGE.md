@@ -70,6 +70,8 @@ Le profil reste en mémoire pendant 15 minutes au maximum. **Sign out** l’effa
 
 Dans **File → Open from File** (Ctrl+O), choisis un fichier `.rbxl` ou `.rbxm` compatible de 8 Mio maximum. Dans cette branche en cours de validation, la vue principale affiche le fichier en lecture seule avec son arborescence à droite, par pages de 100 objets. Recherche un nom, une classe ou un identifiant. Dans la version source en cours de validation, sélectionne un objet dans l’arborescence ou clique sur sa boîte dans l’aperçu pour afficher ses propriétés et son parent. Utilise les flèches pour naviguer, la molette pour zoomer et le bouton central pour déplacer la vue agrandie. **Reset view** rétablit le cadrage. Les scripts sont consultables en lecture seule.
 
+Si un grand sol ou un océan rend le reste de la scène minuscule, l’éditeur cadre les objets plus près. **Fit all** affiche l’ensemble et **Fit content** revient aux objets. Les deux vues conservent le même fichier et les mêmes lignes dans Explorer.
+
 L’aperçu représente les pièces par des boîtes orientées. Il ignore le terrain et les pièces sans taille ou transformation exploitable. Au-delà de 4 096 boîtes, seuls l’arborescence et les détails restent disponibles.
 
 Utilise Maj+clic ou Maj+↑ et Maj+↓ pour sélectionner une plage de lignes visibles. Les propriétés correspondent au dernier objet ciblé. Les couleurs Color3uint8 sont reprises sur les boîtes. **Save exact copy…** écrit les octets d’origine sous un nom libre de même extension.

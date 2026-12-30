@@ -32,7 +32,8 @@ typedef struct {
     GtkWidget *canvas, *details, *source, *source_scroll, *parent, *hint;
     GtkWidget *buttons[PAGE_ROWS];
     GPtrArray *rows, *filtered;
-    GArray *faces;
+    GArray *faces, *alternate;
+    gboolean showing_all;
     BsTreeNode *tree;
     GBytes *snapshot;
     char *filename;
@@ -58,6 +59,7 @@ static void free_view(gpointer data) {
     g_ptr_array_unref(view->filtered);
     g_ptr_array_unref(view->rows);
     g_array_unref(view->faces);
+    g_clear_pointer(&view->alternate, g_array_unref);
     g_free(view->tree);
     g_free(view->styles);
     g_free(view);
@@ -529,6 +531,27 @@ void bs_binary_face(BinaryView *v, uint64_t index, float ax,float ay,float bx,fl
     BsBinaryFace face = {index,{ax,ay,bx,by,cx,cy,dx,dy},shade};
     for (int i=0;i<8;i++) if (!isfinite(face.xy[i])) return;
     g_array_append_val(v->faces,face);
+}
+
+static void switch_frame(GtkButton *button, gpointer data) {
+    BinaryView *v = data;
+    GArray *current = v->faces;
+    v->faces = v->alternate;
+    v->alternate = current;
+    v->showing_all = !v->showing_all;
+    gtk_button_set_label(button, v->showing_all ? "Fit content" : "Fit all");
+    reset(NULL, v);
+}
+
+// Blood sends the overview first, then a closer projection only if fitting
+// the content materially changes the view. Both use the same Explorer rows.
+void bs_binary_overview(BinaryView *v) {
+    if (v->alternate || v->limit) return;
+    v->alternate = v->faces;
+    v->faces = g_array_new(FALSE,FALSE,sizeof(BsBinaryFace));
+    GtkWidget *toggle = append(gtk_widget_get_parent(v->hint), gtk_button_new_with_label("Fit all"));
+    gtk_widget_set_tooltip_text(toggle,"Switch between the entire place and the objects above its foundation");
+    g_signal_connect(toggle,"clicked",G_CALLBACK(switch_frame),v);
 }
 
 void bs_binary_limit(BinaryView *v) {

@@ -2,7 +2,15 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
-## Binary dock source candidate · 30 December 2026
+## Binary viewport on Linux · 30 December 2026
+
+Validated the dock from `33d58e8` on Linux with Blood 0.0.26, GTK 4 and the synthetic Wayland display. The camera now frames the contents when an oversized, thin horizontal box would make them hard to see. It still draws and picks every eligible box. **Fit all** and **Fit content** switch between two projections of the same read-only snapshot. The fallback is the original view. The camera uses geometry alone and cannot distinguish a roof from an ocean. Intersecting surfaces can still have incorrect occlusion.
+
+- The GTK test checks picking before and after toggling an oversized 2,048 × 1,024 floor, including zoom reset. All nine binary tests passed. The full run passed 116 Blood workspace tests, 18 native editor tests, 19 Sculta tests, 104 Python tests and 27 Node tests. Some suites overlap. The standard desktop trace, Fusion trace and all six [ribbon comparisons](VISUAL.md) ran again. The existing pixel scores on the 27-Part control scene are unchanged.
+- The [Linux measurements](MULTI-INSTANCE.md) distinguish two simultaneous editor processes, two scripted agent sessions and the separate rendering workload. The unchanged scene copy remains byte-preserving. Do not enable binary edits until changed documents round-trip with unknown properties and chunks intact.
+- Next compare selection, orbit and focus with the pinned Rustudio sources. Test script restoration after inspecting a model, handle unsupported property types and improve overlapping-face visibility. Continue the [Fusion work](FUSION.md) independently. Official Roblox Studio and Windows/macOS parity remain unverified.
+
+## Earlier binary dock source candidate · 30 December 2026
 
 This candidate builds on the Linux checkpoint `26c1362` and retains the [Fusion tools](FUSION.md). Earlier validation results below apply to their original revisions. The installed launcher and release assets have not changed.
 

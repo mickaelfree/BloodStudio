@@ -22,6 +22,28 @@ static bool check_binary_controls(BinaryView *v) {
         if (!memcmp(data+i,opaque,sizeof opaque)) { preserved=true; break; }
     if (!preserved || v->styles[2].rgb!=0xf0565b || v->styles[3].rgb!=0x0d69ac ||
         v->styles[0].rgb!=-1) return false;
+    BinaryRow *deck = g_ptr_array_index(v->rows,3);
+    if (deck->vectors[0][0]==2048) {
+        GtkWidget *toggle=gtk_widget_get_next_sibling(v->hint);
+        if (!v->alternate || !GTK_IS_BUTTON(toggle) || !binary_mapped(toggle)) return false;
+        GArray *content=v->faces;
+        BsBinaryFit fit=current_fit(v);
+        pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
+        if (!v->selected || v->selected->id!=22) return false;
+        zoom(NULL,0,-1,v);
+        g_signal_emit_by_name(toggle,"clicked");
+        if (!v->showing_all || v->faces==content || v->zoom!=1 ||
+            g_strcmp0(gtk_button_get_label(GTK_BUTTON(toggle)),"Fit content")) return false;
+        fit=current_fit(v);
+        pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
+        if (!v->selected || v->selected->id!=11) return false;
+        g_signal_emit_by_name(toggle,"clicked");
+        if (v->showing_all || v->faces!=content ||
+            g_strcmp0(gtk_button_get_label(GTK_BUTTON(toggle)),"Fit all")) return false;
+        pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
+        return v->selected && v->selected->id==22;
+    }
+    if (v->alternate) return false;
     g_signal_emit_by_name(v->buttons[2],"clicked");
     if (!strstr(gtk_label_get_text(GTK_LABEL(v->details)),"#F0565B")) return false;
     reveal_range(v,g_ptr_array_index(v->rows,3),TRUE);
