@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Sample the Linux GTK self-test process tree. The wall time includes scripted waits."""
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import signal
+import statistics
+import subprocess
+import tempfile
+import time
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+EDITOR = BUILD / "BloodStudio"
+HELPER = BUILD / "bloodstudio-luau"
+INTERVAL = 0.005
+TIMEOUT = 120
+PROC = Path("/proc")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def tree(pid):
+    """Include subprocesses started by any thread, counting each process only once."""
+    todo = [pid]
+    seen = set()
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        path = PROC / str(current)
+        yield path
+        try:
+            for task in (path / "task").iterdir():
+                try:
+                    children = (task / "children").read_bytes()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                todo.extend(map(int, children.split()))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+
+def matches(path, binary):
+    try:
+        return (path / "exe").samefile(binary)
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def sample(editor):
+    rss = pss = count = 0
+    helper_seen = False
+    for process in tree(editor):
+        try:
+            lines = (process / "smaps_rollup").read_bytes().splitlines()
+        except (FileNotFoundError, ProcessLookupError):
+            # A subprocess can exit between discovery and the read.
+            continue
+        fields = {line.split()[0]: int(line.split()[1])
+                  for line in lines if line.startswith((b"Rss:", b"Pss:"))}
+        if b"Rss:" not in fields or b"Pss:" not in fields:
+            continue
+        rss += fields[b"Rss:"]
+        pss += fields[b"Pss:"]
+        count += 1
+        if process.name != str(editor) and matches(process, HELPER):
+            helper_seen = True
+    return rss, pss, count, helper_seen
+
+
+def run(wrapper):
+    with tempfile.TemporaryDirectory(prefix="bloodstudio-measure-") as directory:
+        root = Path(directory)
+        env = dict(os.environ, HOME=directory, GTK_A11Y="none", GSETTINGS_BACKEND="memory",
+                   GSK_RENDERER="cairo", GTK_THEME="Adwaita:dark")
+        for kind in ("CACHE", "CONFIG", "DATA", "STATE"):
+            path = root / kind.lower()
+            path.mkdir(mode=0o700)
+            env[f"XDG_{kind}_HOME"] = str(path)
+        # Keep the actual desktop runtime directory when no wrapper was requested.
+        if wrapper:
+            env["XDG_RUNTIME_DIR"] = directory
+        command = ([wrapper] if wrapper else []) + [EDITOR, "--self-test", directory]
+        times = []
+        peak_rss = peak_pss = max_processes = helper_samples = 0
+        editor = None
+        with tempfile.TemporaryFile(dir=root) as log:
+            started = time.monotonic()
+            proc = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=log, start_new_session=True)
+            try:
+                while proc.poll() is None:
+                    tick = time.monotonic()
+                    if tick - started > TIMEOUT:
+                        raise SystemExit("GTK self-test timed out")
+                    if editor is None:
+                        editor = next((int(p.name) for p in tree(proc.pid) if matches(p, EDITOR)), None)
+                    if editor is not None and matches(PROC / str(editor), EDITOR):
+                        rss, pss, count, helper_seen = sample(editor)
+                        if count:
+                            times.append(tick)
+                            peak_rss = max(peak_rss, rss)
+                            peak_pss = max(peak_pss, pss)
+                            max_processes = max(max_processes, count)
+                            helper_samples += int(helper_seen)
+                    time.sleep(max(0, tick + INTERVAL - time.monotonic()))
+                elapsed = time.monotonic() - started
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+            log.seek(0)
+            if proc.returncode or b"BloodStudio test: " not in log.read():
+                raise SystemExit(f"GTK self-test did not complete successfully (exit {proc.returncode})")
+        if len(times) < 2 or not peak_pss or not peak_rss:
+            raise SystemExit("Insufficient RSS/PSS samples. Check Linux procfs permissions.")
+        gaps = sorted((b - a) * 1000 for a, b in zip(times, times[1:]))
+        return {
+            "self_test_passed": True,
+            "scripted_wall_seconds": round(elapsed, 4),
+            "peak_rss_kib": peak_rss,
+            "peak_pss_kib": peak_pss,
+            "samples": len(times),
+            "median_gap_ms": round(statistics.median(gaps), 3),
+            "p95_gap_ms": round(gaps[math.ceil(0.95 * len(gaps)) - 1], 3),
+            "max_gap_ms": round(gaps[-1], 3),
+            "max_sampled_processes": max_processes,
+            "luau_helper_samples": helper_samples,
+        }
+
+
+def measure(args):
+    if platform.system() != "Linux" or not (PROC / "self/smaps_rollup").is_file():
+        raise SystemExit("This tool requires Linux procfs with smaps_rollup")
+    if args.runs < 1:
+        raise SystemExit("Provide a positive number of runs")
+    wrapper = args.display_wrapper.resolve(strict=True) if args.display_wrapper else None
+    executable = digest(EDITOR)
+    helper = digest(HELPER) if HELPER.is_file() else None
+    results = []
+    for _ in range(args.runs):
+        results.append(run(wrapper))
+        if digest(EDITOR) != executable or (digest(HELPER) if HELPER.is_file() else None) != helper:
+            raise SystemExit("The executable or helper changed during measurement")
+    return {
+        "schema": 1,
+        "workload": "BloodStudio GTK --self-test",
+        "platform": "Linux",
+        "architecture": platform.machine(),
+        "editor_sha256": executable,
+        "luau_helper_sha256": helper,
+        "display_wrapper": wrapper is not None,
+        "requested_renderer": "cairo",
+        "target_interval_ms": INTERVAL * 1000,
+        "method": [
+            "Each run starts a fresh process with a private home, configuration and cache.",
+            "Samples sum Linux smaps_rollup RSS and PSS across the editor and its live descendants.",
+            "Each peak is the maximum sampled tree sum for that metric. The display wrapper and sampler are excluded.",
+            "RSS counts shared pages for every process. PSS apportions them among users of those pages.",
+            "Samples are sequential. Short-lived processes, including the Luau helper, and brief peaks can be missed.",
+            "The sampler adds overhead. GPU allocations and external services are outside the measurement.",
+            "Wall time includes display setup, programmed waits, screenshots, polling and shutdown. It is not editor latency.",
+            "This is a scripted synthetic desktop test. It does not measure concurrent AI agents or comparative speed.",
+        ],
+        "runs": results,
+        "median_peak_rss_kib": statistics.median(r["peak_rss_kib"] for r in results),
+        "median_peak_pss_kib": statistics.median(r["peak_pss_kib"] for r in results),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--display-wrapper", type=Path, help="optional executable that launches the editor")
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--output", type=Path, help="new private JSON file, default stdout")
+    args = parser.parse_args()
+    if args.output and args.output.exists():
+        raise SystemExit("Choose an unused output filename")
+    data = json.dumps(measure(args), indent=2, allow_nan=False) + "\n"
+    if args.output:
+        fd = os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(data)
+    else:
+        print(data, end="")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as error:
+        raise SystemExit(f"Measurement failed ({error.strerror})")

@@ -9,14 +9,15 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = 'BloodStudio-Linux-x86_64.zip'
-MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif'}
+MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 
 
 def package(notices, dest):
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
-    files += ['build/bloodstudio', 'build/Comparatif.html']
+    files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio',
+              'build/bloodstudio-luau', 'build/luau-source.zip']
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / NAME
 

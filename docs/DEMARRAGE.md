@@ -2,6 +2,27 @@
 
 [Retour au dépôt](../README.md) · [Vidéo de 56 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
 
+## Lancer l’application sur Linux
+
+[Télécharge le ZIP Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip), extrais tout le dossier et double-clique sur **BloodStudio.desktop**. Tu peux aussi ouvrir directement **BloodStudio** dans le dossier **build**. Si les permissions ont été perdues, autorise l’exécution dans les propriétés du fichier. Garde **bloodstudio-luau** à côté de l’éditeur.
+
+La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. Consulte les [dépendances](DESKTOP.md) si la fenêtre ne s’ouvre pas. Les versions natives Windows et macOS restent à réaliser.
+
+[Voir la capture de 18 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Mesures de mémoire](../results/desktop-linux.json)
+
+![La fenêtre de BloodStudio et le pont sélectionné dans Sky Islands](media/editor.png)
+
+1. Dans **Sky Islands**, choisis **Pont 02** dans l’explorateur. Modifie sa taille et clique sur **Appliquer les propriétés**. Tu peux aussi glisser le bloc dans la vue. Maintiens Maj pour changer sa hauteur.
+2. Maintiens le bouton droit pour tourner la caméra, le bouton du milieu pour déplacer la vue et utilise la molette pour zoomer.
+3. Dans **Main.luau**, change les valeurs de `Color3.fromRGB`. Clique sur **Jouer**. Le pont change de couleur dans la copie de test. Utilise ZQSD, WASD ou les flèches et la barre d’espace. Échap rétablit la scène.
+4. **Enregistrer une copie** crée un nouveau fichier RBXLX. Choisis un nom disponible. Tu peux le rouvrir dans **Ouvrir**.
+
+L’éditeur reconnaît son propre format limité à des blocs ancrés et un script serveur. Il ne sait pas encore ouvrir et modifier un jeu Roblox complet. Utilise uniquement des scripts de confiance. La séquence de jeu de la vidéo est ralentie de moitié.
+
+## Outils complémentaires
+
+Le raccourci **BloodStudio-Tools.desktop** ouvre les utilitaires Rojo et l’ancien éditeur GTK. Le kit Agents et Jump Lab utilisent une interface séparée.
+
 ## Essayer sans installation
 
 [Télécharge BloodStudio.html](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio.html) et ouvre le fichier par double-clic dans un navigateur. Sur la copie de Jump Lab, change `JUMP_HEIGHT = 8` en `JUMP_HEIGHT = 16`, clique sur **Save**, puis **Export RBXLX**. Tu peux conserver le script avec **↓ Luau**. Vérifie le jeu dans Roblox Studio. Les copies restent dans ce navigateur et ne se synchronisent pas avec le kit Agents.
@@ -29,19 +50,9 @@ Pour ouvrir ton propre jeu sans terminal, crée un fichier texte `project.txt` �
 
 [Guide MCP et commandes](AGENTS.md) · [Mesures de RAM et de débit](../results/AGENTS.md) · [Sources du film et musique](../film)
 
-## Ouvrir l’éditeur de scènes Linux
-
-[Télécharge la version Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip). Extrais tout le dossier dans un emplacement permanent. Ouvre **BloodStudio.desktop** par double-clic. Si ton gestionnaire de fichiers le demande, autorise le lancement du raccourci de confiance. Vérifie aussi que le fichier build/bloodstudio est exécutable. Tu peux ensuite ajouter BloodStudio au menu des applications.
-
-Cette préversion nécessite Python 3.10 ou plus récent, GTK 4.10 ou plus récent, PyGObject, pycairo et GtkSourceView 5 pour le code. Elle a été testée sur Arch Linux. Le moteur Blood compilé est fourni. Le compilateur Blood est inutile pour essayer l’archive. L’environnement graphique n’est pas livré avec elle.
-
-## Construire une arche
-
-Ouvre **Éditeur de scènes**. Dans la passerelle, sélectionne un poteau de gauche et clique sur **Ajouter**. Place le nouveau bloc entre les deux poteaux. Dans **Dimensions**, mets la valeur de Z à 9,2 et clique sur **Redimensionner**. Enregistre le journal .scene ou exporte un nouveau fichier .rbxlx. Le lecteur binaire RBXL sert uniquement à l’inspection.
-
 ## Réussir le saut
 
-Le **Défi Jump Lab** ouvre un projet Rojo fourni. Le dernier saut monte de 11 studs. Modifie la valeur de JUMP_HEIGHT dans Jump.server.luau pour passer de 8 à 16. Enregistre avec Ctrl+S puis lance **Construire la copie** avec Ctrl+B. Rojo 7 est nécessaire pour cette étape. Le bouton **Jouer** utilise une installation séparée de Rustudio. Vérifie toujours ton jeu dans Roblox Studio avant publication.
+Dans **BloodStudio-Tools.desktop**, le **Défi Jump Lab** ouvre un projet Rojo fourni. Le dernier saut monte de 11 studs. Modifie la valeur de JUMP_HEIGHT dans Jump.server.luau pour passer de 8 à 16. Enregistre avec Ctrl+S puis lance **Construire la copie** avec Ctrl+B. Rojo 7 est nécessaire pour cette étape. Le bouton **Jouer** utilise une installation séparée de Rustudio. Vérifie toujours ton jeu dans Roblox Studio avant publication.
 
 ## Comprendre les performances
 

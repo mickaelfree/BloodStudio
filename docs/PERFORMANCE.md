@@ -2,6 +2,18 @@
 
 The report is an offline HTML file. The default `make dashboard` reads the [public measurements](../results/parallel-linux.json) for two generated scenes, plus two 30-pair Rust and Blood kernel runs. It writes build/Comparatif.html. A browser can open it directly without a server. JSON includes the raw results. The CSV button exports the file analysis summaries.
 
+## Native Linux editor memory
+
+Three fresh runs of the [GTK trace](../studio/native/exercise.h) on Linux x86-64 with Blood 0.0.26 at release optimization level 3, GTK 4.24.2, GtkSourceView 5.22 and Cairo. The [raw report](../results/desktop-linux.json) includes the exact executable hashes. The 23 steps cover Sky Islands, inspector changes, XML export and reopen, Luau, Play and three window snapshots. The headless display and the sampler were excluded. These figures are peaks during the trace. They cannot establish idle memory or agent capacity.
+
+| Run | Peak RSS (MiB) | Peak PSS (MiB) | Samples |
+| --- | ---: | ---: | ---: |
+| 1 | 121.1 | 102.0 | 734 |
+| 2 | 119.5 | 102.1 | 758 |
+| 3 | 121.5 | 102.1 | 778 |
+
+The Linux sampler targets a 5 ms interval. It sums smaps_rollup for the editor and its descendants. RSS includes shared pages for every process. PSS apportions them. The short-lived Luau process was observed in each run, though brief peaks may fall between samples. The test includes scheduled waits and captures. Its elapsed time cannot be used to calculate editor speed. GPU memory, concurrent agents and live games require separate tests. See [reproduction instructions](DESKTOP.md). No equivalent Rustudio or official Roblox Studio GUI trace was recorded.
+
 ## File analysis on Linux
 
 ```sh

@@ -2,17 +2,22 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
-## Current slice
+## Desktop checkpoint · 30 December 2026
 
 | Area | Evidence | Remaining work |
 | --- | --- | --- |
 | Simulation clock and grass packing | Ported kernels and Rust reference drivers match the supplied vectors and long workloads. | Wire both into simulation and terrain rendering. |
-| Scene history | Stable IDs, selection, transform, delete, undo and redo on a flat Workspace. | Hierarchies, property changes, groups and editor integration. |
-| Scene export and reopen | Rustudio reads the example exports. The importer requires exact reserialization and rejects unsupported constructs. | General lossless XML read, write and preservation of unknown data. |
+| Scene history | Stable IDs, picking, drag, inspector edits, quarter turns, colours, duplication, deletion and undo/redo on a flat Workspace. | Hierarchies, general transforms, grouping and multi-selection. |
+| Scene export and reopen | Rustudio reads the block exports and optional Main script. The importer requires exact reserialization and rejects unsupported constructs. | General lossless XML read, write and preservation of unknown data. |
 | Binary reader | Framing verified on 1,180 chunks. Class metadata verified on 104 type entries across four files. | Decode referents, parent links, properties, shared strings and write binary files. |
-| Preview | Deterministic isometric SVG for anchored blocks. | Interactive camera, viewport, materials, lights, meshes, terrain and animation. |
+| Desktop | Blood main loop with GTK 4 and Cairo bindings. Perspective camera, orbit, pan, zoom, clipping, picking and Explorer. | Hardware renderer, meshes, materials, lighting, terrain, docking and animation. |
+| Play | Blood controller for static blocks, steps, jumping and respawn. Isolated C++ Luau helper runs one startup script and sends validated property writes. | Services, events, scheduling, complete instance model, constraints, character rig and general physics. |
 
-The [Linux desktop](DESKTOP.md) now supports selection and editing of block scenes, inspection, a Luau buffer backed by local Rojo files and a handoff to Rustudio. Keep the double-click launcher working while the native port progresses. The [benchmark suite](PERFORMANCE.md) separates reader throughput, development cycles, AI delays, simulation and Windows measurements. Future comparisons should cover GUI startup, edit, save, Play, frame latency, memory and successful concurrent AI tasks under matching workloads. Preserve local copies and keep user projects and private measurements out of the public tree.
+The [Linux application](DESKTOP.md) opens Sky Islands from BloodStudio.desktop. The native implementation lives in [studio/native](../studio/native), [scene](../studio/scene) and [import_scene](../studio/import_scene). The screen layout follows the reference’s src/studio_ribbon.rs, src/explorer.rs, src/properties.rs, src/script_editor.rs and src/viewport.rs. The scene and UI are original. Keep BloodStudio-Tools.desktop and the Agents kit available as separate tools.
+
+The 23-step GTK test includes rotations, script editing, save, reopen, Play, pause, Stop, an overwrite refusal, drag undo and rejection of an invalid script transform. The installed Rustudio **0.11.3** imported the 27-Part fixture, reproduced all 253 script bytes and reported Y=7, local X/Z sizes 4/2, LookVector.X=−1 and RGB(240,86,91) in Play. These are narrow interoperability checks. The source reference is **0.11.5**. No full reference build or matched editor throughput was established. [Memory runs](../results/desktop-linux.json) and [method](PERFORMANCE.md) are separate from agent and kernel results.
+
+For the next desktop lot, wire hierarchical documents into this window. Start with the nested-folder binary fixture, attach Explorer to decoded referents and parents, and keep unsupported edits read-only. Re-run the full native trace before changing the default launcher or download. Preserve the isolated script test and never use a private game as a public fixture.
 
 ## Next milestones
 

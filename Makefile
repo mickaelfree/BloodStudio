@@ -23,6 +23,10 @@ ifdef FIXTURES
 endif
 	$(PYTHON) studio/scene/verify.py "$(BIN)" $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)")
 
+ifdef RUSTUDIO
+	$(PYTHON) studio/import_scene/verify_color.py "$(BIN)" --rustudio "$(RUSTUDIO)"
+endif
+
 bench:
 	$(PYTHON) tools/bench.py --rust-release --output "$(BUILD)/release.json" $(BENCH_ARGS)
 	$(PYTHON) tools/bench.py --output "$(BUILD)/checked.json" $(BENCH_ARGS)
@@ -33,8 +37,18 @@ example: studio
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
 
 .PHONY: desktop dashboard
-desktop: studio dashboard
-	chmod +x BloodStudio.desktop
+desktop: studio dashboard native
+	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop
 
 dashboard:
 	$(PYTHON) tools/dashboard.py --output build/Comparatif.html
+
+.PHONY: native luau test-desktop
+native:
+	$(PYTHON) tools/build_native.py
+
+luau:
+	$(PYTHON) tools/build_luau.py "$(LUAU_SRC)"
+
+test-desktop: desktop luau
+	$(PYTHON) tools/check_desktop.py $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)") $(if $(DISPLAY_WRAPPER),--display-wrapper "$(DISPLAY_WRAPPER)")

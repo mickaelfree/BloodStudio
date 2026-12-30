@@ -1,17 +1,37 @@
 <div align="center">
   <img src="docs/media/wordmark.svg" width="475" alt="BloodStudio">
-  <p><strong>Build Roblox games with AI agents. Give each one a copy of your project.</strong></p>
+  <p><strong>Edit a 3D world, write Luau and press Play. A native desktop port of Rustudio in progress.</strong></p>
   <p>
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip"><strong>↓ Download the Agents kit</strong></a> &nbsp; · &nbsp;
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 56s film</strong></a> &nbsp; · &nbsp;
-    <a href="docs/AGENTS.md">MCP &amp; CLI</a> &nbsp; · &nbsp;
-    <a href="docs/DEMARRAGE.md">Français</a>
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip"><strong>↓ Download for Linux x86-64</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4"><strong>▶ Watch the editor in 18 seconds</strong></a> &nbsp; · &nbsp;
+    <a href="docs/DEMARRAGE.md">Français</a> &nbsp; · &nbsp;
+    <a href="docs/AGENTS.md">MCP &amp; CLI</a>
   </p>
-  <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4">
-    <img src="docs/media/preview.gif" width="800" alt="A little red robot wakes in a hangar. Watch the film to see three agents work on separate Roblox project copies.">
+  <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4">
+    <img src="docs/media/editor.png" width="1040" alt="Sky Islands in the Linux BloodStudio window. The bridge is selected in the 3D viewport, Explorer and Properties.">
   </a>
-  <p><a href="film">Film source &amp; score</a> · <a href="docs/media/BloodStudio.fr.srt">Sous-titres français</a> · <a href="downloads/SHA256SUMS">Checksums</a> · GPL-3.0-only</p>
+  <p><a href="film/desktop">Recording method</a> · <a href="downloads/SHA256SUMS">Checksums</a> · <a href="docs/PORTING.md">Port status</a> · GPL-3.0-only</p>
 </div>
+
+## Launch the desktop editor
+
+Extract the entire Linux archive. Double-click **BloodStudio.desktop** or open the **BloodStudio** executable inside **build**. The prebuilt editor uses GTK 4.12+, GtkSourceView 5 and a recent Linux x86-64 system. See [desktop requirements](docs/DESKTOP.md) for details. Native Windows and macOS builds are pending.
+
+1. Select **Pont 02** in Sky Islands. Drag in the viewport or edit the dimensions in **Propriétés**. Right-drag to orbit and scroll to zoom.
+2. Open **Main.luau**. Change the three numbers in `Color3.fromRGB`. Click **Jouer** and watch the bridge change colour. Move with WASD, ZQSD or the arrows and jump with Space.
+3. Press Escape to return to the original edit state. **Enregistrer une copie** creates a fresh RBXLX file. Choose an unused filename.
+
+This preview can reopen its own supported block scenes with one optional server script. **General Roblox places and existing games are still unsupported in this editor.** The [desktop guide](docs/DESKTOP.md) lists the available APIs and the separate Rojo tools. The captured Play sequence runs at half speed for readability.
+
+### What runs in Blood
+
+The main executable, editor commands, camera, perspective projection, selection, history, scene model, XML workflows and static-block controller use Blood. C connects GTK and Cairo. A separate C++ process runs open-source Luau once at Play start. It exposes a small Workspace API. BloodStudio runs without an installed Rustudio, browser or local server.
+
+Three [Linux desktop traces](results/desktop-linux.json) recorded median peak memory of **121.1 MiB RSS** and **102.1 MiB PSS** during editing, captures and Play. These are two ways of accounting for the same memory. There is no matched editor speed or RAM comparison yet. [Method and limits](docs/PERFORMANCE.md)
+
+## Optional agent tools
+
+[Download the Agents kit](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip) · [Watch the 56s agent film](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Film source and score](film) · [French subtitles](docs/media/BloodStudio.fr.srt)
 
 ## Try Jump Lab without installing anything
 
@@ -53,7 +73,7 @@ The **2.88×** throughput ratio at eight workers applies to a scripted read, edi
 
 BloodStudio is an experimental, independent port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The Agents kit uses Node.js for the editor, CLI, MCP and a portable RBXL reader. A full checkout can use the native Blood checker.
 
-For the **Linux scene editor**, [download the full x86-64 ZIP](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip) and open **BloodStudio.desktop**. It includes the native Blood executable and the Agents kit. The GTK editor edits small anchored scenes, checks files and opens Luau scripts. Arbitrary binary rewriting is still in progress. Play requires a separate Rustudio installation.
+The Linux download also includes **BloodStudio-Tools.desktop**, the previous Python GTK utilities for local Rojo projects, inspection and external Rustudio handoff. Keep these separate from the native editor when comparing performance.
 
 [Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Porting ledger](docs/PORTING.md)
 
@@ -109,6 +129,6 @@ An optional `FIXTURES` directory enables [four independent binary fixture checks
 
 ## Port status
 
-The reference contains [16 workspace packages](docs/UPSTREAM.md). General binary editing, a fully native interface, built-in Luau execution, physics, hardware rendering, collaboration and other platforms remain in progress. Follow [the implementation plan](docs/PORTING.md) to see which pieces have working tests.
+The reference contains [16 workspace packages](docs/UPSTREAM.md). General place editing, full Luau services, rigid-body physics, GPU rendering, collaboration and other platforms remain in progress. Follow [the implementation plan](docs/PORTING.md) to see which pieces have working tests.
 
 [GPL-3.0-only](LICENSE) · [Attribution and changes](NOTICE.md) · Unofficial project

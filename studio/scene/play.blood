@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Reference: rustudio-core/src/mech.rs at a00f0eb849499ad604bdab700d1cd259e004e2df.
+// A local kinematic Play controller for static axis-aligned scenes. The game
+// document is read-only throughout Play. This does not run Luau or Rapier.
+namespace scene
+
+priv const PLAY_HZ: f32 = 240.0
+priv const PLAY_GRAVITY: f32 = 196.2
+priv const PLAY_WALK_SPEED: f32 = 16.0
+priv const PLAY_JUMP_SPEED: f32 = 53.0 // JumpPower 50 times JUMP_TAKEOFF_FACTOR
+priv const PLAY_STEP_HEIGHT: f32 = 1.1
+
+/// Position is the centre of a 2 × 4 × 2 stud collision box.
+@derive(Copy)
+pub struct Player {
+    position: Vec3,
+    grounded: bool,
+    priv speed_y: f32 = 0.0,
+    priv ticks: f32 = 0.0,
+    priv jump_held: bool = false,
+    priv jump_pending: bool = false,
+}
+
+// Expand each obstacle by the avatar half extents. Sweeping the centre
+// against the expanded faces catches thin floors even at high fall speeds.
+@derive(Copy)
+priv struct PlayBox { lo: Vec3, hi: Vec3 }
+
+priv fn obstacle(part: Part) -> PlayBox {
+    let c = part.position
+    let x = part.size.x * 0.5 + 1.0
+    let y = part.size.y * 0.5 + 2.0
+    let z = part.size.z * 0.5 + 1.0
+    PlayBox { lo: vec(c.x - x, c.y - y, c.z - z), hi: vec(c.x + x, c.y + y, c.z + z) }
+}
+
+priv fn over_box(c: Vec3, b: PlayBox) -> bool {
+    c.x > b.lo.x && c.x < b.hi.x && c.z > b.lo.z && c.z < b.hi.z
+}
+
+/// Start over the first live part. Rise through overlapping blocks until
+/// there is headroom, without moving onto roofs separated by open space.
+pub fn Player.spawn(s: Scene) -> Player {
+    let c = vec(0.0, 2.0, 0.0)
+    for slot in s.slots {
+        if slot is .Some(part) {
+            c = vec(part.position.x, obstacle(part).hi.y, part.position.z)
+            if !finite(c) { continue }
+            for _i in 0..s.slots.len() {
+                let previous = c.y
+                for other in s.slots {
+                    if other is .Some(solid) {
+                        let b = obstacle(solid)
+                        if over_box(c, b) && c.y > b.lo.y && c.y < b.hi.y && b.hi.y.is_finite() {
+                            c.y = b.hi.y
+                        }
+                    }
+                }
+                if previous == c.y { break }
+            }
+            return Player { position: c, grounded: true }
+        }
+    }
+    Player { position: vec(0.0, 2.0, 0.0), grounded: false }
+}
+
+priv fn clip_axis(start: f32, end: f32, lo: f32, hi: f32) -> f32 {
+    if start <= lo && end >= lo { return lo }
+    if start >= hi && end <= hi { return hi }
+    end
+}
+
+priv fn can_rise(s: Scene, from: Vec3, to: Vec3) -> bool {
+    for slot in s.slots {
+        if slot is .Some(part) {
+            let b = obstacle(part)
+            if (over_box(from, b) || over_box(to, b)) && from.y < b.hi.y && to.y > b.lo.y && to.y < b.hi.y {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn Player.walk(mut p: Player, s: Scene, distance: f32, along_x: bool) {
+    if distance == 0.0 { return }
+    let c = p.position
+    let next = c
+    if along_x { next.x += distance } else { next.z += distance }
+    let clipped = next
+    for slot in s.slots {
+        if slot is .Some(part) {
+            let b = obstacle(part)
+            if c.y <= b.lo.y || c.y >= b.hi.y { continue }
+            if along_x && c.z > b.lo.z && c.z < b.hi.z {
+                clipped.x = clip_axis(c.x, clipped.x, b.lo.x, b.hi.x)
+            }
+            if !along_x && c.x > b.lo.x && c.x < b.hi.x {
+                clipped.z = clip_axis(c.z, clipped.z, b.lo.z, b.hi.z)
+            }
+            if over_box(next, b) { next.y = next.y.max(b.hi.y) }
+        }
+    }
+    if p.grounded && next.y > c.y && next.y - c.y <= PLAY_STEP_HEIGHT && can_rise(s, c, next) {
+        p.position = next
+    } else {
+        p.position = clipped
+    }
+}
+
+priv fn Player.vertical(mut p: Player, s: Scene) {
+    let c = p.position
+    // Move before applying gravity, as in STUDIO_PHYSICS_HZ. A resting
+    // avatar probes down one acceleration step to detect walking off edges.
+    let dy = if p.grounded { -PLAY_GRAVITY / (PLAY_HZ * PLAY_HZ) } else { p.speed_y / PLAY_HZ }
+    let y = c.y + dy
+    let hit = false
+    for slot in s.slots {
+        if slot is .Some(part) {
+            let b = obstacle(part)
+            if !over_box(c, b) { continue }
+            if (dy < 0.0 && c.y >= b.hi.y && y <= b.hi.y) ||
+               (dy > 0.0 && c.y <= b.lo.y && y >= b.lo.y) {
+                y = clip_axis(c.y, y, b.lo.y, b.hi.y)
+                hit = true
+            }
+        }
+    }
+    p.position.y = y
+    p.grounded = hit && dy < 0.0
+    p.speed_y = if hit { 0.0 } else { p.speed_y - PLAY_GRAVITY / PLAY_HZ }
+}
+
+/// Consume seconds from the display clock, with a 1/15 s hitch limit.
+/// World-space input is normalized to prevent diagonal speed boosts. A press
+/// shorter than a physics tick is retained, and holding does not auto-jump.
+pub fn Player.step(mut p: Player, s: Scene, dt: f32, dx: f32, dz: f32, jump: bool) {
+    if !dt.is_finite() || dt <= 0.0 || !dx.is_finite() || !dz.is_finite() { return }
+    p.ticks += dt.min(1.0 / 15.0) * PLAY_HZ
+    if jump && !p.jump_held && p.grounded { p.jump_pending = true }
+    p.jump_held = jump
+    let amount = (PLAY_WALK_SPEED / PLAY_HZ) / (dx * dx + dz * dz).sqrt().max(1.0)
+    while p.ticks >= 1.0 {
+        p.ticks -= 1.0
+        if p.jump_pending {
+            p.speed_y = PLAY_JUMP_SPEED
+            p.grounded = false
+            p.jump_pending = false
+        }
+        p.walk(s, dx * amount, true)
+        p.walk(s, dz * amount, false)
+        p.vertical(s)
+        if p.position.y < -500.0 || !finite(p.position) {
+            p = Player.spawn(s)
+            p.jump_held = jump
+        }
+    }
+}

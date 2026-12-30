@@ -11,3 +11,9 @@ On 30 December 2026 the project translated two CPU routines to Blood, extracted 
 - [LZ4 block decoder](studio/vendor/lz4) from [Blood v0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/lz4) by Anomaly, [MIT](studio/vendor/lz4/LICENSE). This tree supplies a local manifest.
 
 The Agents kit adds a Node.js editor, CLI and MCP server for local Rojo projects. Its Linux load tests use the installed Rustudio 0.11.3 executable separately from the pinned kernel sources. The public Jump Lab project, film artwork, rendering source and synthesized score accompany this distribution. BloodStudio’s custom lettering takes visual inspiration from Blood. The film uses its own artwork and measurement data.
+
+## Native desktop changes · 30 December 2026
+
+The Blood editor, input handling, camera, sample course, collision controller and document changes are distributed under GPL-3.0-only. The reference for the controller constants is rustudio-core/src/mech.rs at the revision above. The editor links to system GTK 4, GtkSourceView 5 and Cairo via a C adapter.
+
+The separate Luau executable uses the open-source MIT-licensed [luau0-src 0.23.0+luau745](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/luau0-src) from the pinned Rustudio tree. Copyright 2022–2025 Aleksandr Orlenko, 2019–2024 Roblox Corporation, 1994–2019 Lua.org, PUC-Rio. Its complete used source subset, MIT license and patch notice accompany the Linux executable in build/luau-source.zip. See tools/build_luau.py for the pinned digest and compiler options. The desktop video is generated from the included scene by the [GTK input trace](film/desktop).
