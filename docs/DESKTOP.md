@@ -32,6 +32,16 @@ The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita ico
 
 In offline Play, the first usable SpawnLocation wins. Without one, the controller falls back to the first valid block. The jointed figure is drawn from fifteen local boxes and does not enter the saved file. The shim exposes the supported classes and read-only flags. It cannot run Roblox avatar services, dress an account avatar, simulate a seated Humanoid or host players. The guide script prints a notice and exits there.
 
+### Check a generated R15 guide with two Roblox Studio clients
+
+This [server-side test](../tests/studio/validate_r15.server.luau) is a source candidate for a local Roblox Studio session. It has not been run on the Roblox engine. It does not run as part of the BloodStudio importer, Play command, game template or publish dialog.
+
+1. Open a disposable, trusted copy with one enabled neutral SpawnLocation, one enabled Seat and one generated R15 guide. Leave the main server script alone. Add a separate temporary Script under ServerScriptService and paste the test source there.
+2. Set `expectedGuides` to the number of top-level R15 NPCs the test scene creates. The optional `expectedAccessory` accepts a numeric asset ID for a private run. Keep these changes local.
+3. Choose [Server & Clients](https://create.roblox.com/docs/studio/testing-modes) with two clients. Read **server** Output. Within 45 seconds the check expects two separate live characters with matching owners, the two enabled objects and the configured number of non-player R15 rigs. The optional check compares the asset ID in the applied description. It cannot verify the rendered mesh or texture.
+4. After the first pass message, have one player sit, stand and leave the seat empty for a second. Have the other player sit on that same seat. Look for the separate handoff message within 90 seconds. A timeout is inconclusive. The script observes the seat and does not teleport or control either player.
+5. Stop the test and close the copy without saving. The test only reads server state. Check both client views separately for replication, animations and visual fidelity. This exercise cannot validate BloodStudio's native networking.
+
 ### Ribbon and shortcuts
 
 Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. Plugins contains the [built-in modeling, translation and film tools](FUSION.md). The desktop does not load third-party plugins. The Creator Store, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.

@@ -58,6 +58,85 @@ class LuauTest(unittest.TestCase):
         self.assertEqual(rows, "")
         self.assertIn("R15 preview requires Roblox Studio", log)
 
+    def test_two_client_probe_is_inert_outside_studio_servers(self):
+        probe = (HELPER.parents[1] / "tests/studio/validate_r15.server.luau").read_text()
+        self.assertEqual(self.execute(probe), ("", ""))
+        for studio, server in (("false", "true"), ("true", "false")):
+            prefix = """
+                local Instance = {}
+                local service = {
+                    IsStudio = function() return %s end,
+                    IsServer = function() return %s end
+                }
+                local game = {GetService = function(_, name)
+                    assert(name == "RunService")
+                    return service
+                end}
+            """ % (studio, server)
+            self.assertEqual(self.execute(prefix + probe), ("", ""))
+
+    def test_two_client_probe_server_contract_with_fake_services(self):
+        probe = (HELPER.parents[1] / "tests/studio/validate_r15.server.luau").read_text()
+        setup = """
+            local Instance, workspace, game = {}, {}, {}
+            local Enum = {HumanoidRigType = {R15 = 15}}
+            local players = {}
+            local function object(kind)
+                local obj = {}
+                function obj:IsA(name) return kind == name end
+                return obj
+            end
+            local seat, pad = object("Seat"), object("SpawnLocation")
+            pad.Enabled, pad.Neutral = true, true
+            local function model()
+                local m = object("Model")
+                m.h = {Health = 100, Parent = m, RigType = 15}
+                function m:IsDescendantOf(root) return root == workspace end
+                function m:FindFirstChildOfClass(name) if name == "Humanoid" then return self.h end end
+                function m:FindFirstChild(name)
+                    if name == "HumanoidRootPart" then return object("BasePart") end
+                end
+                return m
+            end
+            local a, b, npc = model(), model(), model()
+            local p, q = {Character = a, Parent = players}, {Character = b, Parent = players}
+            function workspace:GetChildren() return {a, b, npc, pad, seat} end
+            function players:GetPlayers() return {p, q} end
+            function players:GetPlayerFromCharacter(m)
+                if m == a then return p elseif m == b then return q end
+            end
+            function game:GetService(name)
+                if name == "Players" then return players end
+                assert(name == "RunService")
+                return {IsStudio = function() return true end, IsServer = function() return true end}
+            end
+            local now = 0
+            local function time() return now end
+            local task = {}
+            function task.wait()
+                now += 1
+                seat.Occupant = nil
+                if now == 1 then seat.Occupant = a.h end
+                if now == 3 then seat.Occupant = b.h end
+                if seat.Occupant then seat.Occupant.SeatPart = seat end
+            end
+        """
+        rows, log = self.execute(setup + probe)
+        self.assertEqual(rows, "")
+        self.assertIn("seat handoff passed", log)
+        for change, expected in [
+            ("q.Character = a", "distinct live characters"),
+            ("npc.h.RigType = 6", "number of live R15 NPCs"),
+            ("seat.Disabled = true", "missing enabled seat"),
+            ("pad.Neutral = false", "missing neutral enabled spawn"),
+        ]:
+            with self.subTest(change=change):
+                _, log = self.execute(setup + change + "\n" + probe, False)
+                self.assertIn(expected, log)
+        _, log = self.execute(setup.replace("now == 3", "now == 1") + probe)
+        self.assertNotIn("seat handoff passed", log)
+        self.assertIn("handoff not observed", log)
+
     def test_spawn_and_seat_bindings(self):
         prelude = (HELPER.parents[1] / "studio/native/workspace.luau").read_text()
         setup = prelude + """
