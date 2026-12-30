@@ -1,10 +1,16 @@
 # BloodStudio
 
-An experimental port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The first working build is a Linux command-line editor for small scenes of anchored blocks.
+An experimental port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The Linux desktop build edits small scenes and Luau projects. GTK 4 and Python provide the interface, Blood handles scene edits and structural checks, and Rustudio runs Play.
 
 ![The skybridge example rendered by BloodStudio with the selected lintel in coral](docs/skybridge.svg)
 
-## Try the editor
+## Launch the desktop editor
+
+In a prepared Linux bundle, double-click **BloodStudio.desktop**. In a source checkout, install the [desktop dependencies](docs/DESKTOP.md) and build once with `make desktop` using the compiler below. Open the sample, edit a block, inspect a local place or build a trusted Rojo project. The launcher includes an offline performance dashboard and an optional application menu shortcut.
+
+[Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Windows timing kit](tools/windows)
+
+## Try the editor from a shell
 
 Use Linux with Clang 16+, LLD, Make, curl and tar. The example below installs the pinned Blood 0.0.26 release into a temporary directory after checking its SHA-256 digest. If that version is already on your PATH, start at `make example`.
 
@@ -38,7 +44,7 @@ Two isolated kernels from the Rustudio source tree have functional Rust and Bloo
 | 10,000,000 simulation clock updates | 123.89 ms | 116.84 ms | −5.7% |
 | 4,194,304 grass blades packed | 102.74 ms | 65.20 ms | −36.5% |
 
-[Raw samples, repeatability and compiler settings](results/README.md) include a second comparison with checked Rust arithmetic. The two kernels run separately from the editor. Whole-editor speed, GPU frame time, peak memory and game performance remain unmeasured across implementations.
+[Raw samples, repeatability and compiler settings](results/README.md) include a second comparison with checked Rust arithmetic. The two kernels run separately from the editor. The [parallel reader measurements](results/parallel-linux.json) cover 640 validated command-line queries. There is no equivalent whole-editor, GPU or game benchmark across all three implementations.
 
 ## Verify
 
@@ -55,6 +61,6 @@ An optional `FIXTURES` directory enables [four independent binary fixture checks
 
 ## Port status
 
-The reference contains [16 workspace packages](docs/UPSTREAM.md). A native graphical editor, full document fidelity, Luau execution, physics, hardware rendering, collaborative editing and other platforms are still pending. Follow [the implementation plan](docs/PORTING.md) to see which pieces have working tests.
+The reference contains [16 workspace packages](docs/UPSTREAM.md). General binary editing, a fully native interface, built-in Luau execution, physics, hardware rendering, collaboration and other platforms remain in progress. Follow [the implementation plan](docs/PORTING.md) to see which pieces have working tests.
 
 [GPL-3.0-only](LICENSE) · [Attribution and changes](NOTICE.md) · Unofficial project

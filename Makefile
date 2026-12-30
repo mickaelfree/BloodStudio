@@ -31,3 +31,10 @@ example: studio
 	"$(BIN)" --export studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --stats "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
+
+.PHONY: desktop dashboard
+desktop: studio dashboard
+	chmod +x BloodStudio.desktop
+
+dashboard:
+	$(PYTHON) tools/dashboard.py --output build/Comparatif.html

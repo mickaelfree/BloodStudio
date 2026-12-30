@@ -12,6 +12,8 @@ The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree
 | Binary reader | Framing verified on 1,180 chunks. Class metadata verified on 104 type entries across four files. | Decode referents, parent links, properties, shared strings and write binary files. |
 | Preview | Deterministic isometric SVG for anchored blocks. | Interactive camera, viewport, materials, lights, meshes, terrain and animation. |
 
+The [Linux desktop](DESKTOP.md) now supports selection and editing of block scenes, inspection, a Luau buffer backed by local Rojo files and a handoff to Rustudio. Keep the double-click launcher working while the native port progresses. The [benchmark suite](PERFORMANCE.md) separates reader throughput, development cycles, AI delays, simulation and Windows measurements. Future comparisons should cover GUI startup, edit, save, Play, frame latency, memory and successful concurrent AI tasks under matching workloads. Preserve local copies and keep user projects and private measurements out of the public tree.
+
 ## Next milestones
 
 1. Reconstruct the binary instance graph. Decode interleaved referent deltas and PRNT, check parent references and cycles, then compare the nested-folder fixtures with the reference reader. Add typed PROP support and preserve unknown data. Keep writes disabled for unsupported files.
