@@ -19,6 +19,8 @@ static GtkWidget *binary_dock, *binary_bar, *document_box, *dock_pages, *test_ba
 static GtkEventController *scene_drag, *scene_wheel;
 static gboolean prior_tabs;
 void bs_unmount_binary(void);
+extern bool bs_binary_pending(void);
+extern bool bs_binary_focus_key(GtkWidget *dock);
 static GQueue queue;
 static Input current;
 static GtkWindow *win;
@@ -138,6 +140,9 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
             bs_unmount_binary();
             return TRUE;
         }
+        if (!(state & (GDK_CONTROL_MASK|GDK_ALT_MASK|GDK_SUPER_MASK)) &&
+            gdk_keyval_to_lower(key)==GDK_KEY_f)
+            return bs_binary_focus_key(binary_dock);
         // Let Explorer and the read-only text widgets receive keyboard input.
         return FALSE;
     }
@@ -419,7 +424,16 @@ void bs_dialog(int32_t kind) {
 int32_t bs_next(int32_t *value,float *x,float *y) {
     Input *ev;
     for (;;) {
-        while (g_queue_is_empty(&queue)) g_main_context_iteration(NULL,TRUE);
+        // A camera command lives on the mounted dock, never on a queued
+        // pointer to a view that may have closed during event processing.
+        if (binary_dock && bs_binary_pending()) {
+            *value=0; *x=*y=0;
+            return 100;
+        }
+        if (g_queue_is_empty(&queue)) {
+            g_main_context_iteration(NULL,TRUE);
+            continue;
+        }
         ev=g_queue_pop_head(&queue);
         // Never dispatch edits, Play, save or upload to the hidden scene.
         // Allow layout, dirty tracking and the test harness exit.

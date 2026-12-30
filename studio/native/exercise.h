@@ -4,7 +4,7 @@ void bs_capture_only(void) { capture_only=true; }
 // --self-test only. Drive the GTK controls through their normal event handlers.
 #include <stdlib.h>
 
-static int test_step, initial_count;
+static int test_step, initial_count, camera_step;
 static char *test_dir, *test_file;
 static const char test_source[] =
     "local part = workspace:FindFirstChild(\"TestPart\")\n"
@@ -145,7 +145,31 @@ static gboolean exercise_step(gpointer data) {
         require_test(g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entries[4])),NULL)==2 &&
                      g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entries[6])),NULL)==4,
                      "rotate by a quarter turn");
-        test_click(10);
+        if (camera_step==0) {
+            gtk_editable_set_text(GTK_EDITABLE(entries[0]),"Unapplied");
+            gtk_widget_grab_focus(canvas);
+            require_test(pressed(NULL,GDK_KEY_f,0,0,NULL),"F in editable viewport");
+        } else {
+            require_test(!strcmp(gtk_editable_get_text(GTK_EDITABLE(entries[0])),"Unapplied") &&
+                         count_parts("TestPart")==1,"camera preserves Properties draft");
+            if (camera_step==1) {
+                require_test(strstr(gtk_label_get_text(GTK_LABEL(hints)),"Camera 12.5, 7.7, -3.3")!=NULL,
+                             "F frames the selected volume");
+                post(35,3,200,100);
+                post(36,0,-90,-45);
+                post(37,0,-360,-180);
+            } else if (camera_step==2) {
+                require_test(strstr(gtk_label_get_text(GTK_LABEL(hints)),"Camera 17.7, 4.0, -7.0")!=NULL,
+                             "right drag orbits around focused selection");
+                test_click(20);
+            } else {
+                gtk_editable_set_text(GTK_EDITABLE(entries[0]),"TestPart");
+                test_click(10);
+                break;
+            }
+        }
+        ++camera_step;
+        --test_step;
         break;
     case 5:
         require_test(count_parts(NULL) == initial_count + 2, "duplicate");

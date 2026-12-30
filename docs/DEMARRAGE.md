@@ -44,6 +44,15 @@ L’éditeur reconnaît son propre format limité à des blocs ancrés et un scr
 
 Pour tourner un bloc, utilise **Rotate** puis glisse horizontalement de 60 pixels par quart de tour. Ctrl+R effectue un quart de tour directement. Échap annule le geste. Ctrl+X, Ctrl+C et Ctrl+V fonctionnent sur un bloc à la fois. Le presse-papiers de blocs reste dans l’application. Le menu **Window → Reset Layout** rétablit les panneaux.
 
+## Cadrer une sélection dans la version source
+
+Ces commandes sont en cours de validation sur la branche de développement. Le téléchargement Linux reste inchangé.
+
+1. Ouvre un fichier `.rbxl` ou `.rbxm` compatible. Sélectionne une pièce ou un dossier dans **Explorer**. Maj permet de sélectionner plusieurs lignes.
+2. Appuie sur **F** ou clique sur **Focus** dans **Properties**. Le cadrage inclut les pièces prises en charge des sous-dossiers repliés. Dans le champ de recherche, F reste une lettre.
+3. Maintiens le bouton droit et déplace la souris pour tourner autour du point visé. Utilise **Reset view** pour retrouver la vue de départ. Le fichier reste en lecture seule.
+4. Appuie sur Échap pour revenir au document précédent. Dans la scène modifiable, **F** cadre le bloc sélectionné en tenant compte de sa taille.
+
 ## Te connecter à Roblox depuis le navigateur
 
 ![Menu de connexion de BloodStudio](media/account.png)

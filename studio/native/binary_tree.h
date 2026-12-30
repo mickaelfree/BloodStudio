@@ -22,6 +22,16 @@ static inline size_t bs_binary_parent(const BsTreeNode *tree, size_t i, uint32_t
     return p;
 }
 
+// Rustudio src/app.rs walk_selected_parts at the revision above. The caller
+// copies selected flags in document order, then intersects this mask with
+// renderable boxes. Parents precede children even when folded or filtered out.
+static inline void bs_binary_focus_mask(const BsTreeNode *tree, size_t count, bool *mask) {
+    for (size_t i=0; i<count; ++i) {
+        size_t parent = tree[i].parent;
+        if (parent<i && mask[parent]) mask[i] = true;
+    }
+}
+
 static inline bool bs_binary_reveal(BsTreeNode *tree, size_t i) {
     bool changed = false;
     for (size_t p=tree[i].parent; p!=SIZE_MAX; p=tree[p].parent) {

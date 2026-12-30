@@ -7,6 +7,7 @@
 #include <string.h>
 #include "binary_paint.h"
 #include "binary_tree.h"
+#include "binary_motion.h"
 
 extern GtkWindow *bs_owner(void);
 extern GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock);
@@ -27,14 +28,18 @@ typedef struct {
 
 typedef struct {
     GtkWidget *dock, *name, *close;
-    GtkEventController *click, *drag, *wheel;
+    GtkEventController *click, *drag, *wheel, *orbit;
     BsBinaryStyle *styles;
     BinaryRow *anchor;
     GtkWidget *search, *scroll, *counts, *previous, *next, *header;
     GtkWidget *canvas, *details, *source, *source_scroll, *parent, *hint;
     GtkWidget *buttons[PAGE_ROWS];
     GPtrArray *rows, *filtered;
-    GArray *faces, *alternate;
+    GArray *faces;
+    GtkWidget *toggle, *focus;
+    BsBinaryMotion motion;
+    bool *mask;
+    unsigned test_step;
     gboolean showing_all;
     BsTreeNode *tree;
     GBytes *snapshot;
@@ -61,7 +66,7 @@ static void free_view(gpointer data) {
     g_ptr_array_unref(view->filtered);
     g_ptr_array_unref(view->rows);
     g_array_unref(view->faces);
-    g_clear_pointer(&view->alternate, g_array_unref);
+    g_free(view->mask);
     g_free(view->tree);
     g_free(view->styles);
     g_free(view);
@@ -118,6 +123,89 @@ static void reset(GtkButton *button, gpointer data) {
     v->zoom = 1;
     v->pan_x = v->pan_y = 0;
     gtk_widget_queue_draw(v->canvas);
+}
+
+static const char camera_hint[] =
+    "F to focus   ·   Right drag to orbit   ·   Wheel to zoom   ·   Middle drag to pan   ·   Bounds only";
+
+BinaryView *bs_binary_current(void) {
+    GtkWidget *dock=bs_binary_dock();
+    return dock ? g_object_get_data(G_OBJECT(dock),"binary-view") : NULL;
+}
+
+bool bs_binary_pending(void) {
+    BinaryView *v=bs_binary_current();
+    return v && bs_motion_pending(&v->motion);
+}
+
+int32_t bs_binary_poll(BinaryView *v,float *x,float *y) {
+    if (!v || v!=bs_binary_current()) return 0;
+    return bs_motion_poll(&v->motion,x,y);
+}
+
+bool bs_binary_in_focus(BinaryView *v,uint64_t i) {
+    return i<v->rows->len && v->mask && v->mask[i];
+}
+
+void bs_binary_begin_frame(BinaryView *v) {
+    g_array_set_size(v->faces,0);
+}
+
+void bs_binary_finish_frame(BinaryView *v,int32_t cmd,bool changed) {
+    if (!changed) {
+        if (cmd==BS_FOCUS)
+            gtk_label_set_text(GTK_LABEL(v->hint),"No supported parts in this selection.");
+        return;
+    }
+    if (cmd==BS_FULL || cmd==BS_CONTENT) {
+        v->showing_all=cmd==BS_FULL;
+        if (v->toggle)
+            gtk_button_set_label(GTK_BUTTON(v->toggle),v->showing_all ? "Fit content" : "Fit all");
+    }
+    if (cmd!=BS_ORBIT) reset(NULL,v);
+    gtk_label_set_text(GTK_LABEL(v->hint),camera_hint);
+    gtk_widget_queue_draw(v->canvas);
+}
+
+static void request_focus(GtkButton *button,gpointer data) {
+    (void)button;
+    BinaryView *v=data;
+    if (!v->selected || v->limit) return;
+    if (!v->mask) v->mask=g_new(bool,v->rows->len);
+    for (guint i=0;i<v->rows->len;++i) v->mask[i]=v->styles[i].selected;
+    bs_binary_focus_mask(v->tree,v->rows->len,v->mask);
+    bs_motion_request(&v->motion,BS_FOCUS);
+}
+
+bool bs_binary_focus_key(GtkWidget *dock) {
+    BinaryView *v=g_object_get_data(G_OBJECT(dock),"binary-view");
+    if (!v || !v->selected || v->limit) return false;
+    GtkWidget *active=gtk_window_get_focus(bs_owner());
+    // In particular, never intercept a letter in the Explorer filter.
+    if (!active || !(active==v->canvas || active==v->focus ||
+                     gtk_widget_is_ancestor(active,v->scroll))) return false;
+    request_focus(NULL,v);
+    return true;
+}
+
+static void request_reset(GtkButton *button,gpointer data) {
+    (void)button;
+    BinaryView *v=data;
+    reset(NULL,v);
+    if (!v->limit) bs_motion_request(&v->motion,v->toggle && !v->showing_all ? BS_CONTENT : BS_FULL);
+}
+
+static void orbit_begin(GtkGestureDrag *g,double x,double y,gpointer data) {
+    (void)g; (void)x; (void)y;
+    BinaryView *v=data;
+    gtk_widget_grab_focus(v->canvas);
+    bs_motion_begin(&v->motion);
+}
+
+static void orbit_update(GtkGestureDrag *g,double x,double y,gpointer data) {
+    (void)g;
+    BinaryView *v=data;
+    if (!v->limit) bs_motion_offset(&v->motion,x,y);
 }
 
 static gboolean zoom(GtkEventControllerScroll *controller, double dx, double dy, gpointer data) {
@@ -178,6 +266,7 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     highlight(v);
     gtk_widget_queue_draw(v->canvas);
     gtk_widget_set_sensitive(v->parent,r && r->parent!=-1);
+    gtk_widget_set_sensitive(v->focus,r && !v->limit);
     // A list filter refreshes the same selection on every keystroke.
     // Avoid copying up to 1 MiB and losing the reader's text selection.
     if (changed) {
@@ -400,6 +489,7 @@ void bs_binary_disconnect(GtkWidget *dock) {
     gtk_widget_remove_controller(v->canvas,v->click);
     gtk_widget_remove_controller(v->canvas,v->drag);
     gtk_widget_remove_controller(v->canvas,v->wheel);
+    gtk_widget_remove_controller(v->canvas,v->orbit);
 }
 
 BinaryView *bs_binary_open(void) {
@@ -420,7 +510,7 @@ BinaryView *bs_binary_open(void) {
     gtk_label_set_width_chars(GTK_LABEL(v->name),1);
     append(v->header,cell("Read only","play"));
     GtkWidget *fit=append(v->header,gtk_button_new_with_label("Reset view"));
-    g_signal_connect(fit,"clicked",G_CALLBACK(reset),v);
+    g_signal_connect(fit,"clicked",G_CALLBACK(request_reset),v);
     v->close=append(v->header,gtk_button_new_with_label("Close binary"));
     g_signal_connect(v->close,"clicked",G_CALLBACK(close_binary),v);
     v->canvas=bs_mount_binary(bar,v->dock);
@@ -433,6 +523,13 @@ BinaryView *bs_binary_open(void) {
     g_signal_connect(drag,"drag-begin",G_CALLBACK(drag_begin),v);
     g_signal_connect(drag,"drag-update",G_CALLBACK(drag_update),v);
     gtk_widget_add_controller(v->canvas,GTK_EVENT_CONTROLLER(drag));
+    GtkGesture *orbit = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(orbit),GDK_BUTTON_SECONDARY);
+    g_signal_connect(orbit,"drag-begin",G_CALLBACK(orbit_begin),v);
+    g_signal_connect(orbit,"drag-update",G_CALLBACK(orbit_update),v);
+    g_signal_connect(orbit,"drag-end",G_CALLBACK(orbit_update),v);
+    v->orbit=GTK_EVENT_CONTROLLER(orbit);
+    gtk_widget_add_controller(v->canvas,v->orbit);
     GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(wheel,"scroll",G_CALLBACK(zoom),v);
     gtk_widget_add_controller(v->canvas,wheel);
@@ -468,6 +565,9 @@ BinaryView *bs_binary_open(void) {
 
     GtkWidget *heading = line(properties,"panel");
     append(heading,expand(cell("Properties","title")));
+    v->focus = append(heading,gtk_button_new_with_label("Focus"));
+    gtk_widget_set_tooltip_text(v->focus,"Frame selection and descendants (F)");
+    g_signal_connect(v->focus,"clicked",G_CALLBACK(request_focus),v);
     v->parent = append(heading,gtk_button_new_with_label("Go to parent"));
     g_signal_connect(v->parent,"clicked",G_CALLBACK(parent_clicked),v);
     GtkWidget *details_scroll = append(properties,gtk_scrolled_window_new());
@@ -554,23 +654,16 @@ void bs_binary_face(BinaryView *v, uint64_t index, float ax,float ay,float bx,fl
 
 static void switch_frame(GtkButton *button, gpointer data) {
     BinaryView *v = data;
-    GArray *current = v->faces;
-    v->faces = v->alternate;
-    v->alternate = current;
-    v->showing_all = !v->showing_all;
-    gtk_button_set_label(button, v->showing_all ? "Fit content" : "Fit all");
-    reset(NULL, v);
+    (void)button;
+    bs_motion_request(&v->motion,v->showing_all ? BS_CONTENT : BS_FULL);
 }
 
-// Blood sends the overview first, then a closer projection only if fitting
-// the content materially changes the view. Both use the same Explorer rows.
+// Blood retains both starting poses and reprojects the same set of boxes.
 void bs_binary_overview(BinaryView *v) {
-    if (v->alternate || v->limit) return;
-    v->alternate = v->faces;
-    v->faces = g_array_new(FALSE,FALSE,sizeof(BsBinaryFace));
-    GtkWidget *toggle = append(gtk_widget_get_parent(v->hint), gtk_button_new_with_label("Fit all"));
-    gtk_widget_set_tooltip_text(toggle,"Switch between the entire place and the objects above its foundation");
-    g_signal_connect(toggle,"clicked",G_CALLBACK(switch_frame),v);
+    if (v->toggle || v->limit) return;
+    v->toggle = append(gtk_widget_get_parent(v->hint),gtk_button_new_with_label("Fit all"));
+    gtk_widget_set_tooltip_text(v->toggle,"Switch between the entire place and the objects above its foundation");
+    g_signal_connect(v->toggle,"clicked",G_CALLBACK(switch_frame),v);
 }
 
 void bs_binary_limit(BinaryView *v) {
@@ -644,7 +737,7 @@ void bs_binary_show(BinaryView *view) {
     select_row(view,NULL);
     gtk_label_set_text(GTK_LABEL(view->hint),view->limit ?
         "Preview unavailable above 4,096 boxes. All instances remain in Explorer." :
-        view->faces->len ? "Click to select   ·   Wheel to zoom   ·   Middle drag to pan   ·   Bounds only" :
+        view->faces->len ? camera_hint :
                            "No visible parts with supported size and transform.");
 
     gtk_widget_grab_focus(view->search);

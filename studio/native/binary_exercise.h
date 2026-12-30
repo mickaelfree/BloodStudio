@@ -25,7 +25,7 @@ static bool check_binary_controls(BinaryView *v) {
     BinaryRow *deck = g_ptr_array_index(v->rows,3);
     BinaryRow *beacon = g_ptr_array_index(v->rows,2);
     if (!g_strcmp0(v->filename,"Crossing.rbxl")) {
-        if (v->alternate || deck->locked!=0 || beacon->locked!=0) return false;
+        if (v->toggle || deck->locked!=0 || beacon->locked!=0) return false;
         // A single face order cannot pass both clicks. Check the bridge
         // again after a nonintegral zoom and a drag of the same view.
         for (int pass=0;pass<2;++pass) {
@@ -48,26 +48,12 @@ static bool check_binary_controls(BinaryView *v) {
     if (!g_strcmp0(v->filename,"Wide.rbxl")) {
         if (deck->vectors[0][0]!=2048 || beacon->transparency!=0.625) return false;
         if (deck->locked!=-1 || beacon->locked!=-1) return false;
-        GtkWidget *toggle=gtk_widget_get_next_sibling(v->hint);
-        if (!v->alternate || !GTK_IS_BUTTON(toggle) || !binary_mapped(toggle)) return false;
-        GArray *content=v->faces;
+        if (!v->toggle || !binary_mapped(v->toggle)) return false;
         BsBinaryFit fit=current_fit(v);
         pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
-        if (!v->selected || v->selected->id!=22) return false;
-        zoom(NULL,0,-1,v);
-        g_signal_emit_by_name(toggle,"clicked");
-        if (!v->showing_all || v->faces==content || v->zoom!=1 ||
-            g_strcmp0(gtk_button_get_label(GTK_BUTTON(toggle)),"Fit content")) return false;
-        fit=current_fit(v);
-        pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
-        if (!v->selected || v->selected->id!=11) return false;
-        g_signal_emit_by_name(toggle,"clicked");
-        if (v->showing_all || v->faces!=content ||
-            g_strcmp0(gtk_button_get_label(GTK_BUTTON(toggle)),"Fit all")) return false;
-        pick(NULL,1,fit.x+320*fit.scale,fit.y+240*fit.scale,v);
-        return v->selected && v->selected->id==22;
+        return v->selected==beacon;
     }
-    if (v->alternate) return false;
+    if (v->toggle) return false;
     BsBinaryFit initial=current_fit(v);
     if (!g_strcmp0(v->filename,"Locked.rbxl")) {
         // The same projected point normally selects Beacon. A locked Beacon
@@ -140,11 +126,95 @@ static bool check_binary_controls(BinaryView *v) {
     return !v->selected && v->zoom==1 && v->pan_x==0 && v->pan_y==0;
 }
 
-bool bs_binary_test_view(void) {
+// Return to Blood for each camera mutation, just as the real input loop
+// does. A pass cannot be reported until the projection is consumed.
+static bool centered(BinaryView *v, guint index) {
+    BsBinaryFit f=current_fit(v);
+    return bs_binary_pick((const BsBinaryFace *)v->faces->data,v->faces->len,f,
+                          f.x+320*f.scale,f.y+240*f.scale,v->styles,v->rows->len)==index;
+}
+
+static double span_x(BinaryView *v,guint row) {
+    double lo=INFINITY,hi=-INFINITY;
+    for (guint i=0;i<v->faces->len;++i) {
+        const BsBinaryFace *f=&g_array_index(v->faces,BsBinaryFace,i);
+        if (f->index!=row) continue;
+        for (int j=0;j<8;j+=2) {
+            if (f->xy[j]<lo) lo=f->xy[j];
+            if (f->xy[j]>hi) hi=f->xy[j];
+        }
+    }
+    return hi-lo;
+}
+
+int32_t bs_binary_test_view(void) {
     GtkWidget *dock=bs_binary_dock();
-    if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return false;
-    BinaryView *v=g_object_get_data(G_OBJECT(dock),"binary-view");
-    if (!v || !binary_mapped(dock) || !check_binary_controls(v)) return false;
+    if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return 0;
+    BinaryView *v=bs_binary_current();
+    if (!v || !binary_mapped(dock)) return 0;
+    unsigned step=v->test_step++;
+    if (!step && !check_binary_controls(v)) return 0;
+    if (v->toggle) {
+        if (step==0) {
+            zoom(NULL,0,-1,v);
+            g_signal_emit_by_name(v->toggle,"clicked");
+            return bs_binary_pending() ? 2 : 0;
+        }
+        if (step==1) {
+            if (!v->showing_all || v->zoom!=1 || !centered(v,3) ||
+                g_strcmp0(gtk_button_get_label(GTK_BUTTON(v->toggle)),"Fit content")) return 0;
+            g_signal_emit_by_name(v->toggle,"clicked");
+            return bs_binary_pending() ? 2 : 0;
+        }
+        if (step!=2 || v->showing_all || !centered(v,2) ||
+            g_strcmp0(gtk_button_get_label(GTK_BUTTON(v->toggle)),"Fit all")) return 0;
+    } else if (!g_strcmp0(v->filename,"Harbor.rbxl")) {
+        switch (step) {
+        case 0:
+            reveal(v,g_ptr_array_index(v->rows,2));
+            gtk_widget_grab_focus(v->search);
+            if (bs_binary_focus_key(dock) || bs_binary_pending()) return 0;
+            gtk_widget_grab_focus(v->buttons[2]);
+            zoom(NULL,0,-1,v);
+            if (!bs_binary_focus_key(dock) || !bs_binary_pending()) return 0;
+            return 2;
+        case 1:
+            if (v->zoom!=1 || !centered(v,2) || !v->styles[2].selected ||
+                span_x(v,2)<130 || span_x(v,2)>133) return 0;
+            orbit_begin(NULL,0,0,v);
+            orbit_update(NULL,-90,-45,v);
+            orbit_update(NULL,-360,-180,v);
+            return bs_binary_pending() ? 2 : 0;
+        case 2:
+            // Quarter turn to an end view, looking down the world X axis.
+            if (!centered(v,2) || span_x(v,2)<120 || span_x(v,2)>123) return 0;
+            request_reset(NULL,v);
+            return bs_binary_pending() ? 2 : 0;
+        case 3:
+            if (centered(v,2) || span_x(v,2)<51 || span_x(v,2)>54) return 0;
+            fold(v,g_ptr_array_index(v->rows,1));
+            if (!v->tree[1].closed || !v->styles[1].selected) return 0;
+            g_signal_emit_by_name(v->focus,"clicked");
+            if (!bs_binary_in_focus(v,2) || !bs_binary_in_focus(v,3) ||
+                bs_binary_in_focus(v,4) || v->styles[2].selected) return 0;
+            return bs_binary_pending() ? 2 : 0;
+        case 4:
+            if (!v->tree[1].closed || span_x(v,2)<51 || span_x(v,2)>54) return 0;
+            reveal(v,g_ptr_array_index(v->rows,5));
+            zoom(NULL,0,-1,v);
+            g_signal_emit_by_name(v->focus,"clicked");
+            return bs_binary_pending() ? 2 : 0;
+        case 5:
+            if (v->zoom<=1 || !v->selected || v->selected->index!=5 ||
+                !gtk_widget_get_visible(v->source_scroll) ||
+                !strstr(gtk_label_get_text(GTK_LABEL(v->hint)),"No supported parts")) return 0;
+            break;
+        default: return 0;
+        }
+    }
+    orbit_begin(NULL,0,0,v);
+    orbit_update(NULL,20,10,v);
+    if (!bs_binary_pending()) return 0;
     g_signal_emit_by_name(v->close,"clicked");
-    return !bs_binary_dock();
+    return !bs_binary_dock() && !bs_binary_pending();
 }

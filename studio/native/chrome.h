@@ -618,6 +618,7 @@ void bs_unmount_binary(void) {
     gtk_box_remove(GTK_BOX(document_box),binary_bar);
     gtk_stack_remove(GTK_STACK(dock_pages),binary_dock);
     binary_dock=binary_bar=NULL;
+    post(105,0,0,0); // Release the Blood preview unless a new dock has opened.
     dock_state();
     if (shown(split[3])) gtk_stack_set_visible_child(GTK_STACK(dock_pages),split[3]);
     visible(bars[2],prior_tabs);
