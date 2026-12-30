@@ -20,7 +20,18 @@ static bool check_binary_controls(BinaryView *v) {
     bool preserved = false;
     for (gsize i=0;i+sizeof opaque<=length;++i)
         if (!memcmp(data+i,opaque,sizeof opaque)) { preserved=true; break; }
-    if (!preserved) return false;
+    if (!preserved || v->styles[2].rgb!=0xf0565b || v->styles[3].rgb!=0x0d69ac ||
+        v->styles[0].rgb!=-1) return false;
+    g_signal_emit_by_name(v->buttons[2],"clicked");
+    if (!strstr(gtk_label_get_text(GTK_LABEL(v->details)),"#F0565B")) return false;
+    reveal_range(v,g_ptr_array_index(v->rows,3),TRUE);
+    if (!v->styles[2].selected || !v->styles[3].selected ||
+        v->selected->index!=3 || v->anchor->index!=2 ||
+        !gtk_widget_has_css_class(v->buttons[2],"selected") ||
+        !gtk_widget_has_css_class(v->buttons[3],"selected")) return false;
+    reveal_range(v,g_ptr_array_index(v->rows,1),TRUE);
+    if (!v->styles[1].selected || !v->styles[2].selected || v->styles[3].selected ||
+        v->anchor->index!=2 || v->selected->index!=1) return false;
 
     fold(v,g_ptr_array_index(v->rows,0));
     if (v->filtered->len!=3 || !v->tree[0].closed) return false;
@@ -58,15 +69,10 @@ static bool check_binary_controls(BinaryView *v) {
 }
 
 bool bs_binary_test_view(void) {
-    GListModel *windows = gtk_window_get_toplevels();
-    for (guint i=0;i<g_list_model_get_n_items(windows);++i) {
-        g_autoptr(GtkWindow) w = g_list_model_get_item(windows,i);
-        BinaryView *v = g_object_get_data(G_OBJECT(w),"binary-view");
-        if (v && gtk_window_get_transient_for(w)==bs_owner()) {
-            bool ok = check_binary_controls(v);
-            gtk_window_destroy(w);
-            return ok;
-        }
-    }
-    return false;
+    GtkWidget *dock=bs_binary_dock();
+    if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return false;
+    BinaryView *v=g_object_get_data(G_OBJECT(dock),"binary-view");
+    if (!v || !binary_mapped(dock) || !check_binary_controls(v)) return false;
+    g_signal_emit_by_name(v->close,"clicked");
+    return !bs_binary_dock();
 }

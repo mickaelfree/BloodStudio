@@ -13,6 +13,12 @@ extern bool bs_snapshot_menu(GtkWidget*, const char*);
 extern void bs_choose(GtkWindow*, int32_t, const char*);
 
 typedef struct { int32_t kind, value; float x, y; char *path; } Input;
+// An immutable binary document reuses the main drawing area. Its own
+// controllers are attached only while it is the active document.
+static GtkWidget *binary_dock, *binary_bar, *document_box, *dock_pages, *test_bar;
+static GtkEventController *scene_drag, *scene_wheel;
+static gboolean prior_tabs;
+void bs_unmount_binary(void);
 static GQueue queue;
 static Input current;
 static GtkWindow *win;
@@ -69,7 +75,10 @@ static void activate(GtkWidget *w, gpointer data) {
     else post(id,0,0,0);
 }
 static gboolean closing(GtkWindow *w, gpointer data) {
-    (void)w; (void)data; post(90,0,0,0); return TRUE;
+    (void)w; (void)data;
+    if (binary_dock) bs_unmount_binary();
+    else post(90,0,0,0);
+    return TRUE;
 }
 static void confirmed(GObject *dialog, GAsyncResult *res, gpointer data) {
     if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(dialog),res,NULL)==1)
@@ -124,6 +133,14 @@ static void request(int id);
 static void expand(bool server,bool on);
 static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)data;
+    if (binary_dock) {
+        if (key==GDK_KEY_Escape || ((state&GDK_CONTROL_MASK) && gdk_keyval_to_lower(key)==GDK_KEY_w)) {
+            bs_unmount_binary();
+            return TRUE;
+        }
+        // Let Explorer and the read-only text widgets receive keyboard input.
+        return FALSE;
+    }
     if (bs_account_visible()) return FALSE;
     bool ctrl = state&GDK_CONTROL_MASK;
     bool in_view = gtk_widget_has_focus(canvas);
@@ -188,9 +205,11 @@ static void listen(void) {
     g_signal_connect(drag,"drag-begin",G_CALLBACK(drag_begin),NULL);
     g_signal_connect(drag,"drag-update",G_CALLBACK(drag_change),GINT_TO_POINTER(36));
     g_signal_connect(drag,"drag-end",G_CALLBACK(drag_change),GINT_TO_POINTER(37));
-    gtk_widget_add_controller(canvas,GTK_EVENT_CONTROLLER(drag));
+    scene_drag=GTK_EVENT_CONTROLLER(drag);
+    gtk_widget_add_controller(canvas,scene_drag);
     GtkEventController *wheel=gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(wheel,"scroll",G_CALLBACK(zoom),NULL);
+    scene_wheel=wheel;
     gtk_widget_add_controller(canvas,wheel);
     GtkEventController *keyboard=gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keyboard,GTK_PHASE_CAPTURE);
@@ -296,7 +315,7 @@ void bs_show(void) {
     append(bars[2],icon_button(82,"x",14,"Close script tab"));
     dock_state();
     gtk_window_present(win);
-    gtk_widget_grab_focus(canvas);
+    if (!binary_dock) gtk_widget_grab_focus(canvas);
 }
 void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n) {
     if (!id) {
@@ -379,6 +398,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
                 (gtk_widget_has_css_class(w,"tab") && i==(page ? 17 : 16)));
         }
     }
+    if (binary_dock) return;
     if(page) visible(bars[2],true);
     visible(props,selected);
     static bool previously_selected;
@@ -390,20 +410,29 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
     filter(GTK_EDITABLE(find),NULL);
     gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
 }
-void bs_focus(void) { gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
+void bs_focus(void) { if (!binary_dock) gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
 void bs_redraw(void) { gtk_widget_queue_draw(canvas); }
 void bs_dialog(int32_t kind) {
     bs_choose(win,kind,kind==41 ? "Place.rbxlx" : kind==93 ? "studio_orbit.blood" : NULL);
 }
 int32_t bs_next(int32_t *value,float *x,float *y) {
-    while (g_queue_is_empty(&queue)) g_main_context_iteration(NULL,TRUE);
-    Input *ev=g_queue_pop_head(&queue);
+    Input *ev;
+    for (;;) {
+        while (g_queue_is_empty(&queue)) g_main_context_iteration(NULL,TRUE);
+        ev=g_queue_pop_head(&queue);
+        // Never dispatch edits, Play, save or upload to the hidden scene.
+        // Allow layout, dirty tracking and the test harness exit.
+        if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91) break;
+        g_free(ev->path);
+        g_free(ev);
+    }
     g_free(current.path); current=*ev; g_free(ev);
     *value=current.value; *x=current.x; *y=current.y;
     return current.kind;
 }
 static void shot_shutdown(void);
 void bs_quit(void) {
+    if (binary_dock) bs_unmount_binary();
     shot_shutdown();
     bs_account_close();
     if (timer) g_source_remove(timer);

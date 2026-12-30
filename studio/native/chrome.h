@@ -77,6 +77,7 @@ static void dock_state(void) {
         for(GSList *link=instances[60+i];link;link=link->next)
             active(link->data,shown(side[i]));
     visible(split[3],shown(side[2])||shown(side[3]));
+    if (dock_pages) visible(dock_pages,binary_dock || shown(split[3]));
 }
 static void layout(void) {
     int w=gtk_widget_get_width(GTK_WIDGET(win)),h=gtk_widget_get_height(GTK_WIDGET(win));
@@ -133,6 +134,10 @@ void bs_fresh(void) {
     gtk_editable_set_text(GTK_EDITABLE(property_filter),"");
 }
 static void request(int id) {
+    if (binary_dock && id!=80 && id!=81) {
+        if (id==90) bs_unmount_binary();
+        return;
+    }
     if((id==4 || id==5) && page) {
         if(id==4 && gtk_text_buffer_get_can_undo(buffer)) gtk_text_buffer_undo(buffer);
         if(id==5 && gtk_text_buffer_get_can_redo(buffer)) gtk_text_buffer_redo(buffer);
@@ -467,7 +472,7 @@ static void output_dock(void) {
     g_signal_connect(log_filter,"changed",G_CALLBACK(filter_log),NULL);
 }
 static GtkWidget *document(void) {
-    GtkWidget *holder=style(box(true,0),"document");
+    GtkWidget *holder=document_box=style(box(true,0),"document");
     bars[2]=box(false,2);
     visible(bars[2],false);
     append(holder,bars[2]);
@@ -533,7 +538,7 @@ static void top(GtkWidget *root) {
     for(int i=0;i<3;i++) append(extras,icon_button(0,icons[i],16,"Online services"));
     profile_button=bs_account_button(win,glyph("user-circle",17));
     append(extras,profile_button);
-    GtkWidget *bar=strip(bars[0],tab_strip,extras);
+    GtkWidget *bar=test_bar=strip(bars[0],tab_strip,extras);
     append(root,style(size(bar,-1,33),"test-bar"));
     ribbons=gtk_stack_new();
     gtk_stack_set_hhomogeneous(GTK_STACK(ribbons),FALSE);
@@ -554,11 +559,62 @@ static void desktop(void) {
     output_dock();
     GtkWidget *middle=pane(2,document(),output);
     GtkWidget *right=pane(3,side[2],side[3]);
-    GtkWidget *body=pane(0,side[0],pane(1,middle,right));
+    dock_pages=gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(dock_pages),FALSE);
+    gtk_stack_set_vhomogeneous(GTK_STACK(dock_pages),FALSE);
+    gtk_stack_add_named(GTK_STACK(dock_pages),right,"editable");
+    GtkWidget *body=pane(0,side[0],pane(1,middle,dock_pages));
     gtk_widget_set_vexpand(body,TRUE);
     append(root,body);
     status=style(size(box(false,8),-1,24),"status");
     hints=short_label("hint");
     append(status,hints); append(root,status);
     layout();
+}
+
+// Both stacks retain the original document and panel widgets. Hide the
+// editable page without replacing its text, undo history or selection.
+GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock) {
+    if (binary_dock) bs_unmount_binary();
+    binary_dock=dock;
+    binary_bar=bar;
+    prior_tabs=shown(bars[2]);
+    visible(bars[2],false);
+    keys=0;
+    gtk_event_controller_set_propagation_phase(scene_drag,GTK_PHASE_NONE);
+    gtk_event_controller_set_propagation_phase(scene_wheel,GTK_PHASE_NONE);
+    gtk_widget_set_sensitive(menu_strip,FALSE);
+    gtk_widget_set_sensitive(test_bar,FALSE);
+    gtk_widget_set_sensitive(ribbon_view,FALSE);
+    gtk_widget_set_sensitive(side[0],FALSE);
+    gtk_box_prepend(GTK_BOX(document_box),bar);
+    gtk_stack_add_named(GTK_STACK(dock_pages),dock,"binary");
+    visible(dock_pages,true);
+    gtk_stack_set_visible_child(GTK_STACK(dock_pages),dock);
+    gtk_stack_set_visible_child(GTK_STACK(stack),canvas);
+    return canvas;
+}
+
+GtkWidget *bs_binary_dock(void) { return binary_dock; }
+extern void bs_binary_disconnect(GtkWidget *dock);
+
+void bs_unmount_binary(void) {
+    if (!binary_dock) return;
+    bs_binary_disconnect(binary_dock);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(canvas),bs_paint,NULL,NULL);
+    gtk_event_controller_set_propagation_phase(scene_drag,GTK_PHASE_BUBBLE);
+    gtk_event_controller_set_propagation_phase(scene_wheel,GTK_PHASE_BUBBLE);
+    gtk_widget_set_sensitive(menu_strip,TRUE);
+    gtk_widget_set_sensitive(test_bar,TRUE);
+    gtk_widget_set_sensitive(ribbon_view,TRUE);
+    gtk_widget_set_sensitive(side[0],TRUE);
+    gtk_box_remove(GTK_BOX(document_box),binary_bar);
+    gtk_stack_remove(GTK_STACK(dock_pages),binary_dock);
+    binary_dock=binary_bar=NULL;
+    dock_state();
+    if (shown(split[3])) gtk_stack_set_visible_child(GTK_STACK(dock_pages),split[3]);
+    visible(bars[2],prior_tabs);
+    gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
+    gtk_widget_queue_draw(canvas);
+    gtk_widget_grab_focus(page ? script : canvas);
 }

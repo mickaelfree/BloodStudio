@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // GTK path selection and create-only publication of a local file on Linux.
-#include <gtk/gtk.h>
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifndef BS_COPY_ONLY
+#include <gtk/gtk.h>
 
 // The receiver copies the borrowed path before returning.
 extern void bs_path(int32_t event, const char *path);
@@ -29,14 +35,10 @@ void bs_choose(GtkWindow *win, int32_t event, const char *suggested) {
         gtk_file_dialog_open(dialog, win, NULL, chosen, GINT_TO_POINTER(event));
     }
 }
+#endif
 
-bool bs_save_copy(const uint8_t *path, size_t plen, const uint8_t *data, size_t n) {
-    if (!path || !plen || memchr(path, 0, plen) || (!data && n))
-        return false;
-    g_autofree char *target = g_strndup((const char *)path, plen);
-    g_autofree char *dir = g_path_get_dirname(target);
-    g_autofree char *tmp = g_build_filename(dir, ".bloodstudio-XXXXXX", NULL);
-    int fd = g_mkstemp(tmp);
+static bool save_new(const char *target, char *tmp, const uint8_t *data, size_t n) {
+    int fd = mkstemp(tmp);
     if (fd < 0)
         return false;
 
@@ -58,4 +60,27 @@ bool bs_save_copy(const uint8_t *path, size_t plen, const uint8_t *data, size_t 
     bool published = ok && link(tmp, target) == 0;
     unlink(tmp);
     return published;
+}
+
+bool bs_save_copy(const uint8_t *path, size_t plen, const uint8_t *data, size_t n) {
+    static const char pattern[] = ".bloodstudio-XXXXXX";
+    if (!path || !plen || plen > SIZE_MAX - sizeof(pattern) || memchr(path, 0, plen) || (!data && n))
+        return false;
+    // Keep staging on the target filesystem, including relative paths.
+    size_t dir = plen;
+    while (dir && path[dir - 1] != '/') --dir;
+    if (dir == plen) return false;
+    char *target = malloc(plen + 1);
+    char *tmp = malloc(dir + sizeof(pattern));
+    bool ok = false;
+    if (target && tmp) {
+        memcpy(target, path, plen);
+        target[plen] = '\0';
+        memcpy(tmp, path, dir);
+        memcpy(tmp + dir, pattern, sizeof(pattern));
+        ok = save_new(target, tmp, data, n);
+    }
+    free(tmp);
+    free(target);
+    return ok;
 }

@@ -22,6 +22,8 @@ DESKTOP_SOURCES = {
     'studio/native/preview.blood', 'studio/native/preview_tests.blood',
     'studio/native/binary_faces.h', 'studio/native/binary_exercise.h',
     'studio/native/binary_paint.h', 'studio/native/binary_tree.h',
+    'tests/test_binary_range.py', 'tests/binary_range_test.c',
+    'tests/test_binary_copy.py', 'tests/binary_copy_test.c',
     'tests/test_binary_preview.py', 'tests/test_binary_faces.py', 'tests/binary_paint_test.c',
     'studio/native/account.c', 'studio/native/account.h', 'studio/native/launcher.c',
     'tests/test_account_flow.py', 'tests/account_flow_mock.c',

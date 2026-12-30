@@ -2,6 +2,15 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Binary dock source candidate · 30 December 2026
+
+This candidate builds on the Linux checkpoint `26c1362` and retains the [Fusion tools](FUSION.md). Earlier validation results below apply to their original revisions. The installed launcher and release assets have not changed.
+
+- The read-only binary document reuses the main drawing area and switches the right dock to Explorer and Properties. Closing it restores the prior document. Shift selection follows the visible preorder across pages. Blood reads planar Color3uint8 columns in INST order before resolving PRNT order. Cairo uses the resulting RGB and outlines each selected box. Missing colors use the preview default.
+- **Save exact copy…** uses the immutable input snapshot. Tests cover unknown chunks and properties, name conflicts including links, interrupted writes and a full disk simulation. Byte equality for an unchanged snapshot says nothing about saving edits. Keep binary editing disabled until isolated edits can round-trip without losing unknown data.
+- Offline checks ran on Linux. The Python reference accepted six typed nodes and rejected ten malformed inputs. The C selection test exercised 10,609 anchor and focus pairs. The Cairo pixel test ran separately against the system runtime with local declarations at -O2 and with undefined behavior checks. These are isolated correctness checks. No new editor timings or visual similarity measurements were collected.
+- Before integration, rebuild with Blood 0.0.26 and GTK 4, run `make test-binary-preview`, `make test-desktop` and `make test-fusion` with the documented dependencies. Compare the typed fixture against pinned Rustudio, exercise the dock from both edit and script views with unsaved changes, verify copy cancellation, and repeat the [visual checks](VISUAL.md) including Home and Model. Keep all publication tests offline. The dock has yet to run on a graphical host.
+
 ## Integrated desktop tools · 30 December 2026
 
 The [source build](FUSION.md) extends `ef81837`. Its GTK test inserts a Sculta quay, undoes and redoes the insertion, checks script preservation, translates Blood to Luau, reopens a fresh RBXLX copy, runs the script and exports a Bloodshot film. The optional render test requires a working local renderer. Stable downloads and the installed launcher are unchanged.
@@ -10,7 +19,7 @@ The [source build](FUSION.md) extends `ef81837`. Its GTK test inserts a Sculta q
 - Two integer functions produced 30,258 identical results in optimized Blood and generated Luau. The [naval example](../examples/naval.blood) added 27,872 matching results across three related functions. The editor and Rustudio 0.11.3 both reported 175 hull points after reopening a 36-Part scene. The translator accepts one to eight functions per source. Expand coverage with differential tests for each new construct. Keep unsupported programs and manually edited generated blocks intact.
 - The next desktop milestone is the shared Explorer and viewport for binary documents. Maintain the read-only boundary, then verify preservation of unknown bytes and compare input traces against the pinned application. Test the new tools alongside each change. Full desktop parity, equivalent end-to-end comparisons with Rustudio and Roblox Studio, and Windows and macOS validation remain open.
 
-## Binary inspector candidate · 30 December 2026
+## Earlier separate binary inspector · 30 December 2026
 
 This source branch starts from `d37b6e1`. The installed launcher and released binaries are unchanged. Blood now passes the hierarchy, script text, typed properties and projected faces to a separate read-only inspector. Its view shows oriented boxes with fixed camera direction, pan and zoom. Picking and Explorer selection share the original preorder row index. Source is displayed as plain text and never evaluated. No binary serializer is enabled.
 

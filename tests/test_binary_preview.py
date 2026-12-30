@@ -56,7 +56,7 @@ class BinaryPreviewTests(unittest.TestCase):
     def test_native_preview(self):
         display = Path(os.environ["BLOODSTUDIO_TEST_DISPLAY"]).resolve(strict=True)
         executable = (ROOT / "build" / "BloodStudio").resolve(strict=True)
-        for fault in (None, "bool"):
+        for fault in (None, "bool", "rgb-short", "rgb-long", "rgb-duplicate", "rgb-tag"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix="Binary preview ") as tmp:
                 home = Path(tmp)
                 env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH") if k in os.environ}

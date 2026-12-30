@@ -324,28 +324,39 @@ static gboolean exercise_step(gpointer data) {
         test_binary(true);
         break;
     case 32: {
-        g_autoptr(GtkWindow) w=test_child(win);
-        require_test(w && gtk_window_get_modal(w),"open immutable binary without discarding changes");
-        GtkWidget *b=test_find(GTK_WIDGET(w),"Publish .rbxl…");
+        require_test(binary_dock && gtk_widget_get_mapped(binary_dock) &&
+                     gtk_stack_get_visible_child(GTK_STACK(stack))==canvas &&
+                     gtk_widget_get_root(binary_dock)==GTK_ROOT(win),"binary dock in main viewport");
+        require_test(!gtk_widget_is_sensitive(test_bar) &&
+                     !gtk_widget_is_sensitive(menu_strip) &&
+                     !gtk_widget_is_sensitive(ribbon_view) &&
+                     !pressed(NULL,GDK_KEY_p,0,GDK_ALT_MASK,NULL) &&
+                     !pressed(NULL,GDK_KEY_F5,0,0,NULL),"binary isolates Play and editable publish");
+        require_test(test_find(binary_bar,"Save exact copy…")!=NULL,"untouched place copy available");
+        GtkWidget *b=test_find(binary_bar,"Publish .rbxl…");
         require_test(b!=NULL,"binary upload available");
         g_signal_emit_by_name(b,"clicked");
         break;
     }
     case 33: {
-        g_autoptr(GtkWindow) w=test_child(win);
-        require_test(w!=NULL,"binary window kept");
-        g_autoptr(GtkWindow) review=test_child(w);
-        require_test(review && !g_strcmp0(gtk_window_get_title(review),"Roblox Open Cloud"),
+        g_autoptr(GtkWindow) review=test_child(win);
+        require_test(binary_dock && review && gtk_window_get_modal(review) &&
+                     !g_strcmp0(gtk_window_get_title(review),"Roblox Open Cloud"),
                      "binary upload confirmation");
         gtk_window_close(review);
-        gtk_window_close(w);
+        require_test(pressed(NULL,GDK_KEY_w,0,GDK_CONTROL_MASK,NULL) && !binary_dock,
+                     "Ctrl+W closes the binary only");
         test_binary(false);
         break;
     }
     case 34: {
-        g_autoptr(GtkWindow) w=test_child(win);
-        require_test(w && !test_find(GTK_WIDGET(w),"Publish .rbxl…"),"no model upload");
-        gtk_window_close(w);
+        require_test(binary_dock && !test_find(binary_bar,"Publish .rbxl…") &&
+                     test_find(binary_bar,"Save exact copy…"),"local model copy only");
+        require_test(pressed(NULL,GDK_KEY_Escape,0,0,NULL) && !binary_dock &&
+                     gtk_widget_is_sensitive(test_bar) && gtk_widget_is_sensitive(menu_strip) &&
+                     gtk_widget_is_sensitive(ribbon_view) &&
+                     gtk_stack_get_visible_child(GTK_STACK(dock_pages))==split[3],
+                     "restore the editable document");
         break;
     }
     case 35:

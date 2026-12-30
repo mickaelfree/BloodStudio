@@ -68,11 +68,13 @@ Le profil reste en mémoire pendant 15 minutes au maximum. **Sign out** l’effa
 
 ## Examiner un fichier binaire
 
-Dans **File → Open from File** (Ctrl+O), choisis un fichier `.rbxl` ou `.rbxm` compatible de 8 Mio maximum. Une fenêtre séparée affiche la hiérarchie en lecture seule, par pages de 100 objets. Recherche un nom, une classe ou un identifiant. Dans la version source en cours de validation, sélectionne un objet dans l’arborescence ou clique sur sa boîte dans l’aperçu pour afficher ses propriétés et son parent. Utilise les flèches pour naviguer, la molette pour zoomer et le bouton central pour déplacer la vue agrandie. **Reset view** rétablit le cadrage. Les scripts sont consultables en lecture seule.
+Dans **File → Open from File** (Ctrl+O), choisis un fichier `.rbxl` ou `.rbxm` compatible de 8 Mio maximum. Dans cette branche en cours de validation, la vue principale affiche le fichier en lecture seule avec son arborescence à droite, par pages de 100 objets. Recherche un nom, une classe ou un identifiant. Dans la version source en cours de validation, sélectionne un objet dans l’arborescence ou clique sur sa boîte dans l’aperçu pour afficher ses propriétés et son parent. Utilise les flèches pour naviguer, la molette pour zoomer et le bouton central pour déplacer la vue agrandie. **Reset view** rétablit le cadrage. Les scripts sont consultables en lecture seule.
 
 L’aperçu représente les pièces par des boîtes orientées. Il ignore le terrain et les pièces sans taille ou transformation exploitable. Au-delà de 4 096 boîtes, seuls l’arborescence et les détails restent disponibles.
 
-**La scène active reste celle d’avant.** L’inspecteur ne lance aucun script et ne transfère aucun objet dans la scène principale. Dans la fenêtre principale, **File → Publish** utilise la scène éditable. Dans l’inspecteur, **Publish .rbxl…** utilise la copie exacte du fichier binaire à l’ouverture. Ce bouton est réservé aux fichiers .rbxl avec une seule racine Workspace, une hiérarchie reconnue et une fin de fichier complète. Les scripts inclus ne sont pas vérifiés. Les modèles .rbxm ne sont pas publiables.
+Utilise Maj+clic ou Maj+↑ et Maj+↓ pour sélectionner une plage de lignes visibles. Les propriétés correspondent au dernier objet ciblé. Les couleurs Color3uint8 sont reprises sur les boîtes. **Save exact copy…** écrit les octets d’origine sous un nom libre de même extension.
+
+**Close binary**, Échap ou Ctrl+W rétablit le document précédent. L’inspecteur ne lance aucun script. **File → Publish** et Jouer restent désactivés pendant l’inspection. Dans l’inspecteur, **Publish .rbxl…** utilise la copie exacte du fichier binaire à l’ouverture. Ce bouton est réservé aux fichiers .rbxl avec une seule racine Workspace, une hiérarchie reconnue et une fin de fichier complète. Les scripts inclus ne sont pas vérifiés. Les modèles .rbxm ne sont pas publiables.
 
 ## Envoyer une version sur Roblox
 

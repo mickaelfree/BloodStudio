@@ -72,6 +72,12 @@ def fixture(fault=None):
         prop(key, "Name", b"\x01" + b"".join(map(string, names)))
     prop(2, "Anchored", b"\x02\x01\x00")
     prop(2, "CanCollide", b"\x02\x00" + bytes([2 if fault == "bool" else 1]))
+    # Red, green and blue planes for Deck then Beacon (opposite of Explorer).
+    rgb = bytes([0x1a, 13, 240, 105, 86, 172, 91])
+    prop(2, "Color3uint8", {"rgb-short": rgb[:-1], "rgb-long": rgb + b"\0",
+                            "rgb-tag": b"\x0c" + rgb[1:]}.get(fault, rgb))
+    if fault == "rgb-duplicate":
+        prop(2, "Color3uint8", rgb)
     sizes = b"\x0e" + vectors((12, 1, 8), (2, 5, 1.5))
     prop(2, "size", sizes[:-1] if fault == "short" else sizes)
     if fault == "duplicate":
@@ -125,6 +131,8 @@ def check_fixture(rows):
             ("ServerScriptService", 31, -1), ("Main", 33, 31)]:
         raise AssertionError("Unexpected parent or sibling order")
     beacon, deck = rows[2:4]
+    if [r["rgb"] for r in rows] != [-1, -1, 0xf0565b, 0x0d69ac, -1, -1]:
+        raise AssertionError("Unexpected Color3uint8 planes or referent mapping")
     if (beacon["anchored"], beacon["can_collide"], deck["anchored"], deck["can_collide"]) != (0, 1, 1, 0):
         raise AssertionError("Mixed Boolean properties changed")
     if (beacon["size"] != dict(x=2, y=5, z=1.5) or deck["size"] != dict(x=12, y=1, z=8)
@@ -178,10 +186,10 @@ def check_rustudio(binary, root, place, rows, program):
     for original in rows[2:4]:
         model = exported / "Workspace/Harbor" / (original["name"] + ".rbxm")
         result, = probe(program, model)
-        for key in ("class_name", "name", "anchored", "can_collide", "size", "cframe"):
+        for key in ("class_name", "name", "anchored", "can_collide", "size", "cframe", "rgb"):
             if result[key] != original[key]:
                 raise AssertionError(f"Rustudio export changed {model.name} {key}")
-    print("Blood reread both Rustudio RBXM exports with matching transforms, sizes and flags")
+    print("Blood reread both Rustudio RBXM exports with matching transforms, sizes, colors and flags")
 
     rotations = root / "rotations.rbxl"
     run("--export-project", "rotation-project", rotations, "--no-sourcemap", "--containers", "Workspace")
@@ -211,7 +219,8 @@ def main():
         matrices = expected(rotation_fixture(), None)
         if len(frames(matrices)) != 24 or (program and probe(program, rotations) != matrices):
             raise AssertionError("Unexpected explicit rotation set")
-        cases = ("short", "bool", "duplicate", "rotation", "nan", "utf8")
+        cases = ("short", "bool", "duplicate", "rotation", "nan", "utf8",
+                 "rgb-short", "rgb-long", "rgb-tag", "rgb-duplicate")
         for fault in cases:
             bad = fixture(fault)
             try:

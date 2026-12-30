@@ -28,6 +28,14 @@ PART_CLASSES = {
 }
 STUDIO = Path(__file__).resolve().parents[1]
 NESTED = "models/three-nested-folders/binary.rbxm"
+# The four pinned files whose digests are verified below contain five
+# Color3uint8 values. Keep a direct check independent of node serialization.
+PART_COLORS = {
+    "places/baseplate-413/binary.rbxl": [("Baseplate", 0x635f62), ("Terrain", 0xa3a2a5)],
+    "places/baseplate-566/binary.rbxl": [
+        ("Baseplate", 0x5b5b5b), ("SpawnLocation", 0xa3a2a5), ("Terrain", 0xa3a2a5),
+    ],
+}
 
 DRIVER = """namespace probe
 
@@ -163,7 +171,7 @@ def expected(data, lz4):
             for ref in classes[key]:
                 instances[ref] = dict(referent=ref, class_name=name, name=name,
                                       source="", has_source=False, anchored=-1, can_collide=-1,
-                                      size=None, cframe=None)
+                                      size=None, cframe=None, rgb=-1)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
@@ -174,7 +182,7 @@ def expected(data, lz4):
             part = cls in PART_CLASSES
             script = cls in {"Script", "LocalScript", "ModuleScript"}
             if not (name in {"Name", "CFrame"} or (name == "Source" and script)
-                    or (part and name in {"Anchored", "CanCollide", "Size", "size"})):
+                    or (part and name in {"Anchored", "CanCollide", "Size", "size", "Color3uint8"})):
                 continue
             prop = key, "Size" if part and name == "size" else name
             if prop in seen:
@@ -190,6 +198,13 @@ def expected(data, lz4):
                         instances[ref]["has_source"] = True
                 if pos != len(raw):
                     raise ValueError("Unexpected string column length")
+            elif name == "Color3uint8":
+                n = len(refs)
+                if len(raw) != pos + 1 + 3 * n or raw[pos] != 0x1a:
+                    raise ValueError("Unexpected Color3uint8 column")
+                channels = struct.unpack_from(f"{n}s{n}s{n}s", raw, pos + 1)
+                for ref, rgb in zip(refs, zip(*channels, strict=True), strict=True):
+                    instances[ref]["rgb"] = int.from_bytes(bytes(rgb), "big")
             elif name in {"Anchored", "CanCollide"}:
                 if raw[pos] != 2 or any(value > 1 for value in raw[pos + 1:]):
                     raise ValueError("Unexpected Boolean column")
@@ -267,6 +282,9 @@ def main():
             source = root / Path(name).name
             source.write_bytes(data)
             rows = expected(data, lz4)
+            colors = sorted((r["name"], r["rgb"]) for r in rows if r["rgb"] != -1)
+            if colors != PART_COLORS.get(name, []):
+                raise AssertionError("Unexpected Color3uint8 values in " + name)
             if program:
                 result = json.loads(subprocess.check_output([program, source], timeout=30))
                 if rows != result:
@@ -275,6 +293,7 @@ def main():
             print(f"{name}: {len(rows)} {mode} nodes, maximum depth {max(x['depth'] for x in rows)}, "
                   f"{sum(x['cframe'] is not None for x in rows)} CFrame, "
                   f"{sum(x['size'] is not None for x in rows)} sizes, "
+                  f"{sum(x['rgb'] != -1 for x in rows)} colors, "
                   f"{sum(x['anchored'] != -1 and x['can_collide'] != -1 for x in rows)} flag pairs")
             if args.rustudio and name == NESTED:
                 rustudio_check(args.rustudio.resolve(strict=True), root, source, rows)

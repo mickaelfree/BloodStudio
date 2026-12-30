@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Single selection adapted from Rustudio src/explorer.rs at a00f0eb8.
+// Arrow and Shift selection adapted from the Rustudio contributors'
+// src/explorer.rs at a00f0eb849499ad604bdab700d1cd259e004e2df,
+// lines 1099–1126 and 2043–2064.
 // The decoder already validated preorder, depths and parent referents.
 #pragma once
 #include <stdbool.h>
@@ -40,4 +42,30 @@ static inline size_t bs_binary_step(size_t n, size_t current, bool down) {
     if (current>=n) return 0;
     if (down) return current+1<n ? current+1 : current;
     return current ? current-1 : 0;
+}
+
+// Positions in the entire visible list (not the current page or referent
+// numbers). Resolve the anchor by row identity after a filter or fold.
+// Keep the moving end as focus even when it precedes the anchor.
+typedef struct {
+    size_t anchor, focus;
+} BsBinaryRange;
+
+static inline BsBinaryRange bs_binary_range(size_t n, size_t anchor,
+                                            size_t target, bool extend) {
+    if (target >= n) return (BsBinaryRange){SIZE_MAX, SIZE_MAX};
+    if (!extend || anchor >= n) anchor = target;
+    return (BsBinaryRange){anchor, target};
+}
+
+static inline bool bs_binary_contains(BsBinaryRange range, size_t position) {
+    if (range.anchor == SIZE_MAX || range.focus == SIZE_MAX) return false;
+    return (range.anchor <= position && position <= range.focus) ||
+           (range.focus <= position && position <= range.anchor);
+}
+
+static inline size_t bs_binary_count(BsBinaryRange range) {
+    if (range.anchor == SIZE_MAX || range.focus == SIZE_MAX) return 0;
+    return 1 + (range.anchor < range.focus ? range.focus - range.anchor
+                                          : range.anchor - range.focus);
 }

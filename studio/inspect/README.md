@@ -52,11 +52,13 @@ The parser was written in Blood using the layout in [Rustudio's vendored rbx_bin
 
 ## Binary Explorer
 
-The native editor opens a separate read-only window for binary files. Search by instance name, class or referent. The window shows 100 matching rows per page and indents up to 12 levels. Hover over the name for its actual depth. Opening the hierarchy does not replace the editable scene or run scripts.
+The current source candidate displays read-only binary files in the main viewport with a docked Explorer. Search by instance name, class or referent. The window shows 100 matching rows per page and indents up to 12 levels. Hover over the name for its actual depth. Opening the hierarchy does not replace the editable scene or run scripts.
 
 `inspect.hierarchy(data)` returns a `Vec<inspect.Node>` or fails with `inspect.Invalid`. Each node contains `depth`, `class_name`, `name`, `referent` and `parent`. Roots have depth 0 and parent −1. The function reconstructs signed instance referents from the interleaved delta columns of each INST, then resolves the two PRNT columns. An iterative traversal lists parents before children and preserves sibling order. Duplicate IDs, duplicate placement, missing references, unsupported PRNT versions, inaccurate counts and disconnected cycles fail before the viewer receives any rows.
 
 The optional string property `Name` overrides the class name. The Blood reader decodes CFrame transforms, Size vectors and Anchored and CanCollide flags on supported objects, and UTF-8 Source on script classes. Missing values are tracked separately. The native inspector candidate displays the decoded fields and read-only script text. The separate preview uses oriented bounds and preserves the original row index across filtering. Other property types remain opaque. This is a structure viewer with no binary editing or conversion. The reader is stricter than Rustudio for missing or duplicate columns, invalid UTF-8, control bytes and oversized input.
+
+For the part classes recognized by `part_class`, the `Color3uint8` property uses [type 0x1A and three byte planes in INST order](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src/deserializer/state.rs#L1291-L1314). `Node.rgb` stores the resulting `0xRRGGBB` integer with the original instance before the PRNT traversal. A missing value is −1, black is 0 and white is 16,777,215. Duplicate columns, a wrong tag or an incorrect byte count fail the read. Float Color3, palette BrickColor and unrelated properties remain opaque. This field is for display and does not change the file or the CLI framing report.
 
 | Resource | Reader limit |
 | --- | ---: |

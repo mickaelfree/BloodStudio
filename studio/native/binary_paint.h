@@ -4,8 +4,13 @@
 #include <cairo.h>
 #include "binary_faces.h"
 
+typedef struct {
+    int32_t rgb;
+    uint8_t selected;
+} BsBinaryStyle;
+
 static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryFace *faces,
-                                   size_t n, uint64_t selected_index) {
+                                   size_t n, const BsBinaryStyle *styles, size_t count) {
     cairo_save(cr);
     cairo_set_source_rgb(cr,0.10,0.11,0.13);
     cairo_paint(cr);
@@ -23,12 +28,16 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     for (size_t i=0; i<n; i++) {
         const BsBinaryFace *f = &faces[i];
-        int selected = f->index == selected_index;
+        const BsBinaryStyle *style = styles && f->index<count ? &styles[f->index] : NULL;
+        int selected = style && style->selected;
         cairo_move_to(cr,f->xy[0],f->xy[1]);
         for (int j=2; j<8; j+=2) cairo_line_to(cr,f->xy[j],f->xy[j+1]);
         cairo_close_path(cr);
         double light = f->shade;
-        cairo_set_source_rgb(cr,0.75*light,0.80*light,0.84*light);
+        if (style && style->rgb>=0) {
+            uint32_t rgb = (uint32_t)style->rgb;
+            cairo_set_source_rgb(cr,((rgb>>16)&255)*light/255,((rgb>>8)&255)*light/255,(rgb&255)*light/255);
+        } else cairo_set_source_rgb(cr,0.75*light,0.80*light,0.84*light);
         cairo_fill_preserve(cr);
         if (selected) cairo_set_source_rgb(cr,0,0.72,1);
         else cairo_set_source_rgba(cr,0.12,0.18,0.25,0.35);
