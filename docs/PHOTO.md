@@ -7,9 +7,14 @@ Cette version Linux se lance avec **BloodPhoto.desktop** dans le dossier compil�
 1. Cadre ta scène en mode édition. Ouvre Blood Photo pour la capturer sans grille, axes, contour de sélection ni panneaux. Tu peux aussi choisir **Importer un PNG…** pour une image que tu as le droit d’utiliser.
 2. Choisis **Miniature** (1 920 × 1 080) ou **Icône** (512 × 512). Ajuste le zoom et déplace le cadrage. L’image remplit le format sans déformation. Une partie peut être coupée.
 3. Essaie **Éclat**, **Impact** ou **Nuit**. Règle la lumière, le contraste, la saturation, le vignettage, les rayons et la lueur. Le titre reste facultatif. Pour un titre lisible, garde quelques mots et dégage le bas de l’image.
-4. Clique sur **Exporter le PNG…** et donne un nouveau nom au fichier. Pour comparer une autre version, repars de la même source. **Réinitialiser** retire aussi le titre et recentre le cadre.
+4. Dans cette branche de développement, clique sur **Fixer A** quand l’aperçu est prêt. Modifie le cadrage, le format, le titre ou les effets de B. **Voir A** et **Voir B** alternent les deux versions. Chaque version conserve ses propres réglages. Depuis B, **Remplacer A** remplace les réglages de A par ceux de B.
+5. Attends que l’aperçu soit prêt avant de cliquer sur **Exporter le PNG…**. Donne un nom différent à chaque export. **Réinitialiser** recentre le cadre et retire le titre de la version affichée.
+
+Les deux variantes partagent la même source. Un nouvel import ou une capture validée efface la comparaison. Les fichiers exportés restent intacts. Le contrôle des variantes a été testé avec des commandes simulées. La validation graphique de cette modification reste à faire sous Linux.
 
 Chaque réglage repart du PNG original en mémoire. Un rendu qui échoue désactive l’export. Un import incorrect conserve la dernière source valide. La fermeture du panneau oublie les réglages. L’export est local, sans achat, publication ni modification du jeu. La capture conserve la précision du rendu à l’écran. Agrandir la sortie ne crée pas de nouveaux détails 3D.
+
+Avant de créer le fichier, le bureau et la commande agent relisent les octets temporaires et les comparent au PNG produit. Si la taille ou le contenu diffère, aucun nouveau PNG final n’est créé.
 
 ## Faire travailler plusieurs agents
 
@@ -67,6 +72,7 @@ Le [moteur Blood](../studio/photo) fait le recadrage, le rééchantillonnage et 
 
 ```sh
 python3 tests/test_photo.py
+python3 tests/test_photo_variants.py
 node --test tests/photo.test.mjs
 ```
 

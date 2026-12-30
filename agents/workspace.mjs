@@ -524,13 +524,24 @@ async function renderPhoto(root, args, engine, validateCopy) {
   // Link a finished, private file into place. Unlike rename(), this can
   // never replace a file another process created while rendering.
   const tmp = path.join(dir,'.photo-' + randomUUID());
-  const fd = fs.openSync(tmp,'wx',0o600);
+  const fd = fs.openSync(tmp,'wx+',0o600);
   try {
     fs.writeFileSync(fd,png);
-    validate();
-    const staged = stat(tmp);
+    fs.fsyncSync(fd);
+    // Verify the exact bytes behind the returned digest and preview before
+    // the output becomes visible. Use positional reads on the same handle.
+    const staged = fs.fstatSync(fd,{bigint:true});
     regular(staged);
-    check(version(staged) === version(fs.fstatSync(fd,{bigint:true})), 'Staged photo changed.');
+    check(staged.size === BigInt(png.length), 'Staged photo length changed.');
+    const block = Buffer.allocUnsafe(Math.min(65536,png.length));
+    for (let at=0; at<png.length;) {
+      const count = fs.readSync(fd,block,0,Math.min(block.length,png.length-at),at);
+      check(count && block.subarray(0,count).equals(png.subarray(at,at+count)),
+        'Staged photo bytes changed.');
+      at += count;
+    }
+    validate();
+    check(version(staged) === version(stat(tmp)), 'Staged photo changed.');
     fs.linkSync(tmp,path.join(root,dest));
   } finally {
     fs.closeSync(fd);

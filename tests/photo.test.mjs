@@ -195,3 +195,51 @@ test('preview is opt-in on both sides and shows the finished version, never the 
   assert.deepEqual(fs.readdirSync(dir).sort(),['cover.png','frame.png','quiet.png','square.png']);
   assert.ok(!fs.existsSync(path.join(root,'build')));
 });
+
+test('verify staged photo bytes before linking in an isolated copy', {
+  skip: process.platform === 'win32' && 'test double requires a POSIX executable'
+}, async t=>{
+  // The double only supplies a predictable output packet. It never replaces
+  // an installed worker or tests Blood rendering quality.
+  const {root,dir} = setup(t);
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(),'photo staging '));
+  t.after(()=>fs.rmSync(sandbox,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(sandbox,'agents'));
+  fs.mkdirSync(path.join(sandbox,'build'));
+  const entry = path.join(sandbox,'agents','workspace.mjs');
+  fs.copyFileSync(new URL('../agents/workspace.mjs',import.meta.url),entry);
+  const pixels = Buffer.alloc(512*(512*3+1));
+  const packet = Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
+    chunk('IHDR',Buffer.concat([u32(512),u32(512),Buffer.from([8,2,0,0,0])])),
+    chunk('tEXt',Buffer.from('Note\0'+'X'.repeat(70000))),
+    chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
+  fs.writeFileSync(path.join(sandbox,'build','bloodstudio-photo'),
+    '#!/usr/bin/env node\nprocess.stdin.resume();process.stdout.write(Buffer.from('+
+    JSON.stringify(packet.toString('base64'))+',"base64"));\n',{mode:0o700});
+  const {pathToFileURL} = await import('node:url');
+  const {Workspace: Isolated} = await import(pathToFileURL(entry).href);
+  const ws = new Isolated(root);
+  const render = () => ws.run('render_photo',{...base,format:'icon',workspace:'artist'});
+  const write = fs.writeFileSync;
+  let mode = '';
+  t.mock.method(fs,'writeFileSync',(fd,data,...rest)=>{
+    if (typeof fd==='number' && Buffer.isBuffer(data) && data.equals(packet)) {
+      data = Buffer.from(data);
+      if (mode==='byte') data[65536]^=1;
+      if (mode==='short') data=data.subarray(0,data.length-1);
+      if (mode==='long') data=Buffer.concat([data,Buffer.of(0)]);
+    }
+    return write(fd,data,...rest);
+  });
+  for (mode of ['byte','short','long']) {
+    await assert.rejects(render(),/Staged photo/);
+    assert.deepEqual(fs.readdirSync(dir),['frame.png']);
+    assert.deepEqual(fs.readFileSync(path.join(dir,'frame.png')),scene());
+  }
+  mode='';
+  const saved=await render();
+  assert.equal(saved.sha256,createHash('sha256').update(packet).digest('hex'));
+  assert.deepEqual(fs.readFileSync(path.join(dir,'cover.png')),packet);
+  await assert.rejects(render(),/already exists/);
+  assert.deepEqual(fs.readdirSync(dir).sort(),['cover.png','frame.png']);
+});

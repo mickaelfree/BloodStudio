@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifndef BS_COPY_ONLY
@@ -37,6 +38,24 @@ void bs_choose(GtkWindow *win, int32_t event, const char *suggested) {
 }
 #endif
 
+// Compare the staged file against the original buffer, including bytes
+// outside the typed subset. One bounded read buffer even for a large place.
+static bool matches_snapshot(int fd, const uint8_t *data, size_t n) {
+    uint8_t block[65536];
+    size_t at = 0;
+    while (at < n) {
+        size_t want = n - at < sizeof(block) ? n - at : sizeof(block);
+        ssize_t got = pread(fd, block, want, (off_t)at);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0 || memcmp(block, data + at, (size_t)got))
+            return false;
+        at += (size_t)got;
+    }
+    struct stat info;
+    return fstat(fd, &info) == 0 && info.st_size >= 0 && (uintmax_t)info.st_size == n;
+}
+
 static bool save_new(const char *target, char *tmp, const uint8_t *data, size_t n) {
     int fd = mkstemp(tmp);
     if (fd < 0)
@@ -51,7 +70,7 @@ static bool save_new(const char *target, char *tmp, const uint8_t *data, size_t 
             break;
         written += count;
     }
-    bool ok = written == n && fsync(fd) == 0;
+    bool ok = written == n && fsync(fd) == 0 && matches_snapshot(fd, data, n);
     if (close(fd) != 0)
         ok = false;
 

@@ -135,7 +135,7 @@ static gboolean exercise_step(gpointer data) {
             return G_SOURCE_CONTINUE;
         }
         require_test(photo.window && !page,"Blood Photo opened from scene");
-        if (photo.test_step && photo.output && !photo.child && !photo.debounce) {
+        if (photo.test_step==3 && photo.output && !photo.child && !photo.debounce) {
             g_autofree char *path=g_build_filename(test_dir,"photo-panel.png",NULL);
             if (!bs_snapshot(photo.window,path)) return G_SOURCE_CONTINUE;
         }

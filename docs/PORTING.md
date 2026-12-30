@@ -2,6 +2,18 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Verified copies and Photo variants · source candidate based on d4c9a8f · 30 December 2026
+
+The native Linux writer reads back the staged file in blocks of up to 64 KiB after sync, checks the exact length and compares every byte with the input before creating a new name. The same check applies to PNG output from the isolated agent adapter. Both still refuse existing destinations. This checks the staged data only. It cannot guarantee persistence after power loss or protect against later changes to the file.
+
+The Blood reader counts supported and opaque PROP columns during the existing traversal, plus other chunks and trailing bytes. The native Explorer exposes the inventory on the filename and exact-copy button. A decoded column can represent many instances. The inventory says nothing about whether an opaque property is safe. **Binary editing stays disabled.** Next, validate a narrowly scoped property rewrite offline against Rustudio while proving unrelated payloads survive unchanged.
+
+- The Linux C writer and independent Python reader retained every byte of four pinned Rojo files (111 instances) and three synthetic snapshots. The samples include an unknown property, extra data after END, a UTF-8 script, constraint references and 24 orientations. Eight concurrent writers to one new path produced one intact winner. These are storage tests, with no agents or Luau execution.
+- Fault injection changed the middle or last byte and extended or truncated a staged file. All four passed the previous writer and are refused now. Short reads, interrupted calls, I/O errors and pre-existing destinations are exercised separately.
+- [Photo](PHOTO.md) keeps two recipes in memory for the same source. Ten switches were tested with stand-in controls. The isolated Node adapter rejected changed, shortened and extended PNGs with a synthetic worker. Real rendering, startup, Blood compilation and GTK interaction for this revision still require the prepared Linux host. The earlier desktop and performance results below apply to earlier revisions only.
+
+Run `make test` with `FIXTURES` and `RUSTUDIO`, then `make test-desktop`, `make test-binary-preview`, `make test-fusion` and `node --test tests/photo.test.mjs`. Verify the Harbor tooltip and Photo A/B transitions on a real display before integration. Keep the stable download unchanged until validation.
+
 ## Native Blood Photo, local players and avatar fitting · Linux candidate on 7c9f192 · 30 December 2026
 
 The [native photo panel](PHOTO.md) and isolated MCP renderer share an optimized Blood worker. The new [desktop guide](DESKTOP.md) covers F7, read-only catalog data, local fitting and R15 guide consent. The Linux build reconciles the previous focus fixes and preserves the constraint endpoint tests. Check [measurements](ATELIER.md) and the [six-tab visual comparison](VISUAL.md) separately.

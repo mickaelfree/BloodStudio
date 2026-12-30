@@ -26,12 +26,12 @@ class BinaryCopyTests(unittest.TestCase):
         cls.writer = Path(tmp.name) / "copy"
         subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2",
                         "-DBS_COPY_ONLY", ROOT / "studio/native/files.c",
-                        Path(__file__).with_name("binary_copy_test.c"), "-Wl,--wrap=write",
+                        Path(__file__).with_name("binary_copy_test.c"), "-Wl,--wrap=write,--wrap=fsync,--wrap=pread",
                         "-o", cls.writer], check=True, timeout=30)
         raw = fixture()
         end = chunk(b"END\0", b"</roblox>")
         assert raw.endswith(end)
-        cls.data = raw[:-len(end)] + chunk(b"XTRA", bytes(range(256)) * 17) + end
+        cls.data = raw[:-len(end)] + chunk(b"XTRA", bytes(range(256)) * 521) + end
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="modèle privé ")
@@ -44,6 +44,7 @@ class BinaryCopyTests(unittest.TestCase):
         self.assertFalse(list(self.root.rglob(".bloodstudio-*")))
 
     def test_exact_snapshot(self):
+        self.assertGreater(len(self.data), 2 * 65536)
         self.assertIn(OPAQUE, self.data)
         self.assertIn(b"XTRA", self.data)
         check_fixture(expected(self.data, None))
@@ -54,6 +55,20 @@ class BinaryCopyTests(unittest.TestCase):
             self.assertEqual(saved.stat().st_mode & 0o077, 0)
             self.assertEqual(saved.stat().st_nlink, 1)
             check_fixture(expected(saved.read_bytes(), None))
+
+    def test_zero_and_block_boundaries(self):
+        for size in (0, 1, 65535, 65536, 65537, 131072):
+            with self.subTest(size=size):
+                saved = self.root / str(size)
+                self.save(saved, "new", self.data[:size])
+                self.assertEqual(saved.read_bytes(), self.data[:size])
+
+    def test_corruption_and_io_errors_leave_no_destination(self):
+        for mode in ("middle", "last", "long", "short", "sync-error", "read-error", "early-eof"):
+            with self.subTest(mode=mode):
+                saved = self.root / (mode + ".rbxl")
+                self.save(saved, mode)
+                self.assertFalse(os.path.lexists(saved))
 
     def test_conflicts_leave_all_entries_untouched(self):
         target = self.root / "original.rbxl"

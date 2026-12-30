@@ -324,6 +324,9 @@ int32_t bs_binary_test_view(void) {
         if (step==1) return bs_binary_pending() ? 2 : 0;
         if (bs_binary_pending()) return 0;
     } else if (!g_strcmp0(v->filename,"Harbor.rbxl")) {
+        const char *inventory=gtk_widget_get_tooltip_text(v->name);
+        if (!inventory || !strstr(inventory,"PROP columns · 13 decoded, 1 opaque\n"
+            "Other chunks · 0\nBytes after END · 0\n")) return 0;
         switch (step) {
         case 0:
             reveal(v,g_ptr_array_index(v->rows,2));

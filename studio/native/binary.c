@@ -870,8 +870,8 @@ static void snapshot_path(GObject *dialog,GAsyncResult *res,gpointer user_data) 
     gsize length;
     const uint8_t *bytes=g_bytes_get_data(v->snapshot,&length);
     bool ok=path && g_str_has_suffix(path,suffix) && bs_save_copy((const uint8_t*)path,strlen(path),bytes,length);
-    gtk_label_set_text(GTK_LABEL(v->hint),ok ? "Exact copy saved. Original unchanged." :
-        "Copy failed. Choose an unused local name with the original extension.");
+    gtk_label_set_text(GTK_LABEL(v->hint),ok ? "Exact copy verified and saved. Original unchanged." :
+        "Copy failed. Check storage and choose an unused local name with the original extension.");
 }
 
 static void copy_snapshot(GtkButton *button,gpointer data) {
@@ -885,13 +885,17 @@ static void copy_snapshot(GtkButton *button,gpointer data) {
 }
 
 void bs_binary_snapshot(BinaryView *view, const uint8_t *data, size_t length,
-                        const uint8_t *name, size_t n, bool reviewable) {
+                        const uint8_t *name, size_t n, bool reviewable,
+                        const uint8_t *summary, size_t summary_length) {
     if (!data || !length || !name || !n || view->snapshot) return;
     view->snapshot = g_bytes_new(data, length);
     view->filename = g_strndup((const char *)name, n);
     gtk_label_set_text(GTK_LABEL(view->name),view->filename);
+    g_autofree char *inventory=g_strndup((const char *)summary,summary_length);
+    gtk_widget_set_tooltip_text(view->name,inventory);
     if (g_str_has_suffix(view->filename,".rbxl") || g_str_has_suffix(view->filename,".rbxm")) {
         GtkWidget *copy=append(view->header,gtk_button_new_with_label("Save exact copy…"));
+        gtk_widget_set_tooltip_text(copy,inventory);
         g_signal_connect(copy,"clicked",G_CALLBACK(copy_snapshot),view);
     }
     if (!reviewable) return;

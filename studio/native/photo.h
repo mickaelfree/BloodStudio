@@ -12,10 +12,19 @@ extern cairo_surface_t *bs_photo_capture(void);
 extern bool bs_save_copy(const uint8_t *,size_t,const uint8_t *,size_t);
 
 enum { PHOTO_LIMIT=16*1024*1024, PHOTO_FIELDS=9 };
+// Store only controls. Switching variants always renders the original PNG.
+typedef struct {
+    double values[PHOTO_FIELDS];
+    guint format;
+    char title[81];
+} PhotoRecipe;
+
 typedef struct {
     GtkWindow *window;
     GtkWidget *picture, *format, *title, *controls[PHOTO_FIELDS], *source;
-    GtkWidget *notice, *save;
+    GtkWidget *notice, *save, *pin, *swap;
+    PhotoRecipe alternate;
+    gboolean paired, editing_b;
     GCancellable *chooser;
     GSubprocess *child;
     GBytes *original, *candidate, *output;
@@ -32,6 +41,49 @@ static void photo_notice(const char *text) {
 
 static gboolean photo_icon(void) {
     return gtk_drop_down_get_selected(GTK_DROP_DOWN(photo.format))==1;
+}
+
+static void photo_adjust(GtkWidget *sender,gpointer data);
+
+static void photo_compare_state(void) {
+    gboolean ready=photo.output!=NULL && !photo.candidate;
+    gtk_widget_set_sensitive(photo.pin,ready && (!photo.paired || photo.editing_b));
+    gtk_widget_set_sensitive(photo.swap,ready && photo.paired);
+    gtk_button_set_label(GTK_BUTTON(photo.pin),photo.paired ? "Remplacer A" : "Fixer A");
+    gtk_button_set_label(GTK_BUTTON(photo.swap),photo.editing_b ? "Voir A" : "Voir B");
+}
+
+static PhotoRecipe photo_recipe(void) {
+    PhotoRecipe r={0};
+    r.format=gtk_drop_down_get_selected(GTK_DROP_DOWN(photo.format));
+    g_strlcpy(r.title,gtk_editable_get_text(GTK_EDITABLE(photo.title)),sizeof r.title);
+    for (int i=0;i<PHOTO_FIELDS;i++)
+        r.values[i]=gtk_range_get_value(GTK_RANGE(photo.controls[i]));
+    return r;
+}
+
+static void photo_compare(GtkButton *button,gpointer data) {
+    (void)data;
+    if (!photo.output || photo.candidate) return;
+    if (GTK_WIDGET(button)==photo.pin) {
+        if (photo.paired && !photo.editing_b) return;
+        photo.alternate=photo_recipe();
+        photo.paired=photo.editing_b=TRUE;
+        photo_compare_state();
+        photo_notice("A en mémoire. Modifiez B, puis cliquez sur Voir A.");
+        return;
+    }
+    if (!photo.paired) return;
+    PhotoRecipe next=photo.alternate;
+    photo.alternate=photo_recipe();
+    photo.editing_b=!photo.editing_b;
+    photo.changing=TRUE;
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(photo.format),next.format);
+    gtk_editable_set_text(GTK_EDITABLE(photo.title),next.title);
+    for (int i=0;i<PHOTO_FIELDS;i++)
+        gtk_range_set_value(GTK_RANGE(photo.controls[i]),next.values[i]);
+    photo.changing=FALSE;
+    photo_adjust(NULL,NULL);
 }
 
 // Cancelling an obsolete request must not clear the result of a newer one.
@@ -97,12 +149,17 @@ static void photo_ready(GObject *source,GAsyncResult *result,gpointer data) {
     if (photo.candidate) {
         g_clear_pointer(&photo.original,g_bytes_unref);
         photo.original=g_steal_pointer(&photo.candidate);
+        photo.alternate=(PhotoRecipe){0};
+        photo.paired=photo.editing_b=FALSE;
         gtk_label_set_text(GTK_LABEL(photo.source),photo.from_file ? "Source   ·   PNG local" : "Source   ·   Vue 3D");
     }
     gtk_picture_set_paintable(GTK_PICTURE(photo.picture),GDK_PAINTABLE(texture));
     photo.output=g_steal_pointer(&png);
     gtk_widget_set_sensitive(photo.save,TRUE);
-    photo_notice(photo_icon() ? "Icône prête   ·   512 × 512 px" : "Miniature prête   ·   1 920 × 1 080 px");
+    photo_compare_state();
+    const char *status=photo_icon() ? "Icône prête   ·   512 × 512 px" : "Miniature prête   ·   1 920 × 1 080 px";
+    g_autofree char *message=g_strconcat(photo.paired ? (photo.editing_b ? "B   ·   " : "A   ·   ") : "",status,NULL);
+    photo_notice(message);
 }
 
 static gboolean photo_render(gpointer data) {
@@ -155,6 +212,7 @@ static void photo_adjust(GtkWidget *sender,gpointer data) {
     photo_cancel(FALSE);
     gtk_widget_set_sensitive(photo.save,FALSE);
     g_clear_pointer(&photo.output,g_bytes_unref);
+    photo_compare_state();
     if (!photo.original && !photo.candidate) return;
     photo_notice("Mise à jour de l’aperçu…");
     photo.debounce=g_timeout_add(180,photo_render,NULL);
@@ -364,6 +422,13 @@ static void photo_open(void) {
     append(presets,wide(label("Styles","photo-status")));
     const char *names[]={"Éclat","Impact","Nuit"};
     for (int i=0;i<3;i++) photo_button(presets,names[i],G_CALLBACK(photo_preset),i+1);
+    GtkWidget *compare=box(FALSE,7);
+    append(left,compare);
+    append(compare,wide(label("Variantes","photo-status")));
+    photo.pin=photo_button(compare,"Fixer A",G_CALLBACK(photo_compare),0);
+    photo.swap=photo_button(compare,"Voir B",G_CALLBACK(photo_compare),0);
+    gtk_widget_set_tooltip_text(photo.pin,"Mémoriser les réglages actuels en A et travailler sur B.");
+    gtk_widget_set_tooltip_text(photo.swap,"Changer de variante en conservant le cadrage, le titre et les effets de chacune.");
     GtkWidget *panel=box(TRUE,3);
     GtkWidget *rail=scroll(panel,FALSE);
     gtk_widget_set_size_request(rail,322,-1);
@@ -422,11 +487,22 @@ static int photo_test(const char *dir) {
         return -1;
     }
     if (!photo.test_step++) {
+        g_signal_emit_by_name(photo.pin,"clicked");
+        if (!photo.editing_b || !gtk_widget_is_sensitive(photo.swap)) return -1;
         gtk_editable_set_text(GTK_EDITABLE(photo.title),"SKY ISLANDS");
         photo_preset(NULL,GINT_TO_POINTER(2));
         if (photo.output || gtk_widget_is_sensitive(photo.save)) return -1;
         return 0;
     }
+    if (photo.test_step==2 || photo.test_step==3) {
+        if (photo.editing_b!=(photo.test_step==2)) return -1;
+        g_signal_emit_by_name(photo.swap,"clicked");
+        if (photo.output || gtk_widget_is_sensitive(photo.save) || gtk_widget_is_sensitive(photo.swap)) return -1;
+        const char *title=gtk_editable_get_text(GTK_EDITABLE(photo.title));
+        if (strcmp(title,photo.editing_b ? "SKY ISLANDS" : "")) return -1;
+        return 0;
+    }
+    if (!photo.editing_b) return -1;
     g_autofree char *path=g_build_filename(dir,"photo.png",NULL);
     if (!photo_export(path) || photo_export(path)) return -1;
     g_autoptr(GBytes) saved=photo_read(path);
