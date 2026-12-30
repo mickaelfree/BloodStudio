@@ -9,3 +9,5 @@ On 30 December 2026 the project translated two CPU routines to Blood, extracted 
 - Binary layout references include [rbx_binary](studio/inspect/README.md) by the Rojo developers, [MIT](studio/inspect/LICENSE-rbx_binary.txt).
 - The vendored [XML scanner](studio/vendor/xml) comes from [Blood v0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/xml) by Anomaly, [MIT](studio/vendor/xml/LICENSE). Its own test files are omitted. Blood is installed separately by the developer.
 - [LZ4 block decoder](studio/vendor/lz4) from [Blood v0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/lz4) by Anomaly, [MIT](studio/vendor/lz4/LICENSE). This tree supplies a local manifest.
+
+The Agents kit adds a Node.js editor, CLI and MCP server for local Rojo projects. Its Linux load tests use the installed Rustudio 0.11.3 executable separately from the pinned kernel sources. The public Jump Lab project, film artwork, rendering source and synthesized score accompany this distribution. BloodStudio’s custom lettering takes visual inspiration from Blood. The film uses its own artwork and measurement data.

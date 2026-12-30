@@ -1,31 +1,57 @@
 <div align="center">
-  <img src="docs/media/bloodstudio.png" width="72" alt="BloodStudio logo">
-  <h1>BloodStudio</h1>
-  <p><strong>Edit block scenes and Luau scripts for Roblox projects on Linux.</strong></p>
+  <img src="docs/media/wordmark.svg" width="475" alt="BloodStudio">
+  <p><strong>Build Roblox games with AI agents. Give each one a copy of your project.</strong></p>
   <p>
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip"><strong>↓ Download Linux x86-64</strong></a> &nbsp; · &nbsp;
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 26-second demo</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip"><strong>↓ Download the Agents kit</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 36s film</strong></a> &nbsp; · &nbsp;
+    <a href="docs/AGENTS.md">MCP &amp; CLI</a> &nbsp; · &nbsp;
     <a href="docs/DEMARRAGE.md">Français</a>
   </p>
   <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4">
-    <img src="docs/media/preview.gif" width="800" alt="In BloodStudio, a new block slides between two posts and stretches into an arch over the bridge.">
+    <img src="docs/media/preview.gif" width="800" alt="Three AI agents change the jump, HUD and finish flash on separate Jump Lab copies. Each produces a checked Roblox place.">
   </a>
-  <p>French interface · English demo captions · <a href="docs/media/BloodStudio.fr.srt">French subtitles</a> · GPL-3.0-only</p>
+  <p><a href="film">Film source &amp; score</a> · <a href="docs/media/BloodStudio.fr.srt">Sous-titres français</a> · <a href="downloads/SHA256SUMS">Checksums</a> · GPL-3.0-only</p>
 </div>
 
-## Try it in a minute
+## Try it with your agent
 
-1. **Extract the [Linux preview](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip)** and double-click **BloodStudio.desktop**. The Blood engine is included. Check the [GTK dependencies](docs/DESKTOP.md) and [archive checksum](downloads/SHA256SUMS).
-2. **Build the missing arch.** Open **Éditeur de scènes**, select a post on the left and press **Ajouter**. Drag the new block between the posts. Set its Z dimension to 9.2, then click **Redimensionner**. Export a new .rbxlx file.
-3. **Beat [Jump Lab](examples/JumpLab).** Open **Défi Jump Lab**. The last ledge is 11 studs high. Change the jump height from 8 to 16, save with Ctrl+S and build with Ctrl+B. Rojo 7 is required to build. **Jouer** opens the copy in Rustudio.
+1. **Open Jump Lab.** Install [Node.js 24+](https://nodejs.org/en/download) and [Rojo 7](https://github.com/rojo-rbx/rojo/releases/tag/v7.7.1). Extract the [Agents kit](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip). Double-click the launcher for your system.
+2. **Connect your client.** Click **New agent copy**, name it `jump`, select it, then use **CLI & MCP → Copy JSON**. Add the generated entry to your AI client. Give each agent a separate copy.
+3. **Give it a real task.** Try the prompt below. Review the diff and open the resulting `build/BloodStudio.rbxl` in Roblox Studio for a playtest.
 
-**Enjoyed the demo?** Star BloodStudio on GitHub to follow the port, or [tell us what you tried](https://github.com/mickaelfree/BloodStudio/issues).
+> Read the Jump Lab scripts. The final ledge is 11 studs high. Raise the jump from 8 to 16 studs in this copy, build the place and report the verified instance count.
+
+| Agents kit | Launcher | Verification |
+| --- | --- | --- |
+| Linux | `BloodStudio-Agents.desktop` | CLI, MCP and builds tested on x86-64 |
+| Windows | `BloodStudio-Agents.cmd` | Native test pending |
+| macOS | `BloodStudio-Agents.command` | Native test pending |
+
+The [portable editor](docs/AGENTS.md) runs locally in your browser. The HTTP handler and UI logic were exercised in memory. An end-to-end browser launch still needs verification. Bring your own AI client. BloodStudio does not start a model, merge changes or publish games.
+
+## Three agents, three builds
+
+In [one timed run](results/agent-live.json), three AI agents worked on separate copies of [Jump Lab](examples/JumpLab). They changed the jump height, enlarged the HUD text and shortened the finish flash. All three builds passed their structural checks in **6.365 seconds** from the first read to the last result. The copies and agent sessions were ready before timing started.
+
+## How many workers should I run?
+
+**Eight was the fastest BloodStudio setting we measured on this PC.** At eight MCP workers, the Blood check reached **439 cycles/s** with a sampled peak of **684 MiB**. The Rustudio check reached **153 cycles/s** and **798 MiB**. At sixteen, BloodStudio fell to 398 cycles/s and peaked at 1,316 MiB.
+
+[![Scripted Jump Lab load test. Cycles per second and peak RAM for BloodStudio, Rustudio and the portable reader at one to sixteen concurrent workers.](docs/media/agent-results.svg)](results/AGENTS.md)
+
+The **2.88×** throughput ratio at eight workers applies to a scripted read, edit, Rojo build and structure check on Linux. Blood checks classes while Rustudio also loads the document. The test excludes AI inference, the game runtime and the graphical editors. It does not establish a maximum AI agent count. Official Roblox Studio has no matched result yet.
+
+[Full results and reproduction steps](results/AGENTS.md) · [Raw native data](results/agent-linux.json) · [Portable data](results/agent-portable.json) · [Windows timing kit](tools/windows)
+
+**Did it help with your game?** Star BloodStudio on GitHub or [share a reproducible example](https://github.com/mickaelfree/BloodStudio/issues).
 
 ## What works today
 
-BloodStudio is an experimental, independent port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The desktop interface uses Python and GTK 4. The Blood engine edits small anchored block scenes and checks file structure. It can inspect binary places but cannot yet rewrite arbitrary RBXL files. Play requires a separate Rustudio installation.
+BloodStudio is an experimental, independent port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The Agents kit uses Node.js for the editor, CLI, MCP and a portable RBXL reader. A full checkout can use the native Blood checker.
 
-[Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Windows timing kit](tools/windows) · [Porting ledger](docs/PORTING.md)
+For the **Linux scene editor**, [download the full x86-64 ZIP](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip) and open **BloodStudio.desktop**. It includes the native Blood executable and the Agents kit. The GTK editor edits small anchored scenes, checks files and opens Luau scripts. Arbitrary binary rewriting is still in progress. Play requires a separate Rustudio installation.
+
+[Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Porting ledger](docs/PORTING.md)
 
 ## Try the editor from a shell
 
@@ -52,7 +78,7 @@ Open `build/skybridge.svg` in a browser to see the preview. Rustudio can open th
 
 Use `-` as the scene command file to read standard input. The [binary inspector](studio/inspect/README.md) and [XML scanner](studio/xml_stats/README.md) never execute scripts. Use disposable files while the port and compiler are experimental.
 
-## What has been measured
+## Isolated Rust and Blood benchmarks
 
 Two isolated kernels from the Rustudio source tree have functional Rust and Blood drivers. Median process times below pool 60 interleaved pairs per workload on one Core i9-9900K. Both compilers targeted the local CPU with optimization level 3. Rust used normal release integer semantics.
 
@@ -69,6 +95,7 @@ Add Python 3.10+ and Rust (tested with rustc 1.99.0). Run from the repository ro
 
 ```sh
 make test
+ROJO_BIN="$(command -v rojo)" node --test --test-isolation=none tests/*.test.mjs
 make bench BENCH_ARGS="--pairs 30 --warmups 4"
 # Optional integration check with an existing Rustudio install
 make test RUSTUDIO="$(command -v rustudio)"

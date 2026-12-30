@@ -1,8 +1,31 @@
 # Tes premiers pas dans BloodStudio
 
-[Retour au dépôt](../README.md) · [Vidéo de 26 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
+[Retour au dépôt](../README.md) · [Vidéo de 36 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
 
-## Ouvrir l’éditeur
+## Développer un jeu Roblox avec tes agents
+
+[Télécharge le kit Agents](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip) et extrais le ZIP. Installe [Node.js 24 ou plus récent](https://nodejs.org/fr/download) pour l’éditeur et [Rojo 7](https://github.com/rojo-rbx/rojo/releases/tag/v7.7.1) pour créer les fichiers Roblox. Les deux programmes doivent être dans ton PATH.
+
+| Système | Fichier à ouvrir par double-clic | État |
+| --- | --- | --- |
+| Linux | `BloodStudio-Agents.desktop` | CLI, MCP et construction vérifiés sous Linux x86-64 |
+| Windows | `BloodStudio-Agents.cmd` | À valider sur Windows |
+| macOS | `BloodStudio-Agents.command` | À valider sur Mac |
+
+Laisse la fenêtre de lancement ouverte. Le navigateur sert d’éditeur local. Les fonctions de l’interface et le traitement des requêtes ont été testés en mémoire. L’ouverture complète dans un navigateur reste à valider.
+
+1. Clique sur **New agent copy**, saisis `jump` et sélectionne cette copie.
+2. Ouvre **CLI & MCP → Copy JSON**. Ajoute la configuration à ton client IA compatible MCP. La copie ne lance aucun modèle.
+3. Envoie-lui la consigne ci-dessous. Regarde **Activity**, vérifie le changement et ouvre le fichier `build/BloodStudio.rbxl` de la copie dans Roblox Studio.
+4. Pour travailler à trois, crée aussi `hud` pour la taille du texte et `finish` pour le flash. Donne à chaque client la configuration de sa copie. Relis et rassemble toi-même les modifications à conserver dans le projet principal.
+
+> Lis les scripts avec list_scripts et read_script. Dans ta copie, augmente le saut de 8 à 16 studs avec edit_script. Relis le fichier, lance build_place et donne-moi le chemin du fichier et le nombre d’instances vérifiées.
+
+Pour ouvrir ton propre jeu sans terminal, crée un fichier texte `project.txt` à côté des lanceurs. Colle le chemin absolu de ton fichier Rojo `.project.json` sur une ligne sans guillemets. Ferme et relance le kit. Efface la ligne pour revenir à Jump Lab. Choisis des projets de confiance et vérifie ce que ton client envoie au fournisseur IA.
+
+[Guide MCP et commandes](AGENTS.md) · [Mesures de RAM et de débit](../results/AGENTS.md) · [Sources du film et musique](../film)
+
+## Ouvrir l’éditeur de scènes Linux
 
 [Télécharge la version Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip). Extrais tout le dossier dans un emplacement permanent. Ouvre **BloodStudio.desktop** par double-clic. Si ton gestionnaire de fichiers le demande, autorise le lancement du raccourci de confiance. Vérifie aussi que le fichier build/bloodstudio est exécutable. Tu peux ensuite ajouter BloodStudio au menu des applications.
 

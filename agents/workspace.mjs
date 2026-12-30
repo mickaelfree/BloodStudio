@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Local Rojo working copies. Only the host chooses executables and the project root.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import * as zlib from 'node:zlib';
+
+const execute = promisify(execFile);
+const win = process.platform === 'win32';
+const defaultEngine = fileURLToPath(new URL('../build/bloodstudio' + (win ? '.exe' : ''), import.meta.url));
+const MiB = 1024 * 1024;
+const scriptLimit = 2 * MiB;
+const placeLimit = 256 * MiB;
+const output = 'build/BloodStudio.rbxl';
+const registry = '.bloodstudio/workspaces.json';
+const script = /\.luau?$/i;
+const project = /\.project\.json$/i;
+const digest = data => createHash('sha256').update(data).digest('hex');
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+class WorkspaceError extends Error {}
+function check(ok, message) {
+  if (!ok) throw new WorkspaceError(message);
+}
+
+function component(name) {
+  check(typeof name === 'string' && name.length && !/^[. ]|[. ]$|[<>:"\/\\|?*\x00-\x1f\x7f]|~\d/.test(name)
+    && !/^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(name),
+    'Unsafe or ambiguous path component.');
+  return name;
+}
+function relative(name) {
+  check(typeof name === 'string' && name.length <= 2048, 'Invalid project path.');
+  name.split('/').forEach(component);
+  return name;
+}
+function validId(id) {
+  check(typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(id), 'Invalid workspace id.');
+  return component(id);
+}
+
+function stat(file) {
+  return fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+}
+function identity(info) {
+  return [info.dev, info.ino, info.birthtimeNs].join(':');
+}
+function version(info) {
+  return [identity(info), info.size, info.mtimeNs, info.ctimeNs].join(':');
+}
+function regular(info) {
+  check(info?.isFile() && info.nlink === 1n, 'Expected a regular file without symbolic or hard links.');
+}
+function directory(file, expected) {
+  const info = stat(file);
+  check(info?.isDirectory() && (expected === undefined || expected === identity(info)), 'Missing, linked or replaced workspace directory.');
+  return identity(info);
+}
+
+// All names here are either internal constants or already checked by relative().
+// lstat every ancestor, then pin the final file through a descriptor before reading.
+function inspect(root, name) {
+  let file = root;
+  directory(root);
+  if (!name) return stat(root);
+  for (const part of name.split('/')) {
+    if (file !== root) directory(file);
+    file = path.join(file, part);
+    const info = stat(file);
+    if (!info) return undefined;
+    check(!info.isSymbolicLink(), 'Symbolic links are not allowed in a workspace.');
+    if (win) check(fs.realpathSync.native(file) === file, 'Ambiguous path or junction.');
+  }
+  return stat(file);
+}
+function read(root, name, limit = scriptLimit) {
+  const info = inspect(root, name);
+  regular(info);
+  check(info.size <= BigInt(limit), 'File exceeds the workspace size limit.');
+  const fd = fs.openSync(path.join(root, name), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const current = () => version(fs.fstatSync(fd, { bigint: true })) === version(info);
+    check(current(), 'File changed during access.');
+    const data = fs.readFileSync(fd);
+    check(current() && data.length <= limit, 'File changed during access.');
+    return { data, info };
+  } finally { fs.closeSync(fd); }
+}
+function parse(data) {
+  try { return JSON.parse(decoder.decode(data).replace(/^\uFEFF/, '')); }
+  catch { throw new WorkspaceError('Invalid UTF-8 JSON in project or workspace metadata.'); }
+}
+function ensureDirectory(root, name) {
+  const target = path.join(root, name);
+  if (!inspect(root, name)) {
+    try { fs.mkdirSync(target, { mode: 0o700 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  directory(target);
+}
+function atomic(root, name, data, validate, mode = 0o600) {
+  const file = path.join(root, name);
+  const tmp = path.join(path.dirname(file), '.write-' + randomUUID());
+  fs.writeFileSync(tmp, data, { mode, flag: 'wx' });
+  try {
+    validate();
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+async function locked(root, action) {
+  ensureDirectory(root, '.bloodstudio');
+  const owner = directory(root);
+  const metadata = directory(path.join(root, '.bloodstudio'));
+  const lock = path.join(root, '.bloodstudio', 'write.lock');
+  try { fs.mkdirSync(lock, { mode: 0o700 }); }
+  catch (e) {
+    if (e.code === 'EEXIST') throw new WorkspaceError('Workspace busy. Retry when the current operation finishes.');
+    throw e;
+  }
+  const ticket = directory(lock);
+  try {
+    const result = action();
+    return result instanceof Promise ? await result : result;
+  } finally {
+    directory(root, owner);
+    directory(path.dirname(lock), metadata);
+    directory(lock, ticket);
+    fs.rmdirSync(lock);
+  }
+}
+
+function chooseManifest(root, requested) {
+  let name = requested;
+  if (name === undefined) {
+    const found = fs.readdirSync(root).filter(n => project.test(n));
+    check(found.length === 1, 'Select exactly one .project.json manifest.');
+    [name] = found;
+  }
+  if (typeof name === 'string' && path.isAbsolute(name)) name = path.relative(root, name);
+  check(project.test(component(name)) && !name.startsWith('-'), 'Expected a .project.json at project root.');
+  regular(inspect(root, name));
+  return name;
+}
+
+// Follow Rojo references, including nested projects, rather than copying the
+// containing repository. Exclude dotfiles, build outputs and unrelated assets.
+function inventory(root, manifest) {
+  const entries = new Map();
+  const manifests = new Set();
+  const names = new Set();
+  const scripts = [];
+  let total = 0;
+  function add(name, optional = false, direct = true) {
+    if (entries.has(name)) return;
+    if (name) relative(name);
+    check(!/^build(\/|$)/i.test(name), 'Build output cannot be a source.');
+    const info = inspect(root, name);
+    if (optional && !info) return;
+    check(info, 'A referenced project file is missing.');
+    const key = name.normalize('NFC').toLowerCase();
+    check(!names.has(key), 'Case or Unicode collision in project paths.');
+    names.add(key);
+    check(names.size <= 25000, 'Too many project files.');
+    if (info.isDirectory()) {
+      entries.set(name, { info });
+      for (const child of fs.readdirSync(path.join(root, name))) {
+        if (child.startsWith('.') || /^(node_modules|target)$/i.test(child) || (!name && /^build$/i.test(child))) continue;
+        add(name ? name + '/' + child : child, false, false);
+      }
+      return;
+    }
+    regular(info);
+    if (!/\.(luau?|json|rbxmx?|csv|txt|toml|ya?ml)$/i.test(name)) {
+      check(!direct, 'Unsupported Rojo source type.');
+      return;
+    }
+    check(info.size <= BigInt(script.test(name) ? scriptLimit : placeLimit), 'Source exceeds size limit.');
+    total += Number(info.size);
+    check(total <= placeLimit, 'Project exceeds size limit.');
+    entries.set(name, { info });
+    if (script.test(name)) scripts.push(name);
+    if (project.test(name)) {
+      const { data } = read(root, name);
+      entries.get(name).hash = digest(data);
+      manifests.add(name);
+      const config = parse(data);
+      const base = path.posix.dirname(name);
+      function visit(node) {
+        check(node && typeof node === 'object' && !Array.isArray(node), 'Invalid Rojo project tree.');
+        for (const [k,v] of Object.entries(node)) {
+          if (k === '$path') {
+            const optional = typeof v === 'object' && v !== null;
+            let ref = optional ? v.optional : v;
+            check(typeof ref === 'string' && ref.length, 'Invalid Rojo reference.');
+            if (ref.startsWith('./')) ref = ref.slice(2) || '.';
+            if (ref !== '.') relative(ref);
+            const target = path.posix.join(base, ref);
+            check(!manifests.has(target), 'Recursive Rojo project reference.');
+            add(target === '.' ? '' : target, optional);
+          } else if (!k.startsWith('$')) visit(v);
+        }
+      }
+      visit(config?.tree);
+      manifests.delete(name);
+    } else if (direct && script.test(name)) {
+      add(name.replace(/(?:\.(?:client|server))?\.luau?$/i, '.meta.json'), true);
+    }
+  }
+  add(manifest);
+  add('rokit.toml', true);
+  return { entries, scripts: scripts.sort() };
+}
+
+function snapshot(root, dest, files) {
+  const hashes = new Map();
+  const owner = directory(dest);
+  for (const [name, { info, hash }] of files.entries) {
+    if (!name) continue;
+    const target = path.join(dest, name);
+    const parent = info.isDirectory() ? name : path.posix.dirname(name);
+    if (parent !== '.') {
+      inspect(dest, parent);
+      fs.mkdirSync(path.join(dest, parent), { recursive: true, mode: 0o700 });
+      check(inspect(dest, parent)?.isDirectory(), 'Invalid copy destination.');
+    }
+    if (!info.isDirectory()) {
+      const item = read(root, name, placeLimit);
+      const sum = digest(item.data);
+      check(version(item.info) === version(info) && (!hash || sum === hash), 'Source changed during copy.');
+      hashes.set(name, sum);
+      fs.writeFileSync(target, item.data, { flag: 'wx', mode: 0o600 });
+    }
+  }
+  return () => {
+    directory(dest, owner);
+    for (const [name, hash] of hashes) {
+      check(digest(read(root, name, placeLimit).data) === hash, 'Source changed during operation.');
+    }
+  };
+}
+
+// A Rojo RBXL consists of a 32-byte header and length-delimited chunks.
+// Only INST payloads are expanded in fallback mode. Their class and instance
+// counts must match the header. This is a structural check, not a simulator.
+function validRBXL(ok) { check(ok, 'Malformed or unsupported RBXL output.'); }
+function expand(data, size) {
+  validRBXL(size <= 32 * MiB);
+  if (data.length >= 4 && data.readUInt32LE(0) === 0xfd2fb528) {
+    check(zlib.zstdDecompressSync, 'Zstd RBXL requires BloodStudio or a Node version with Zstd.');
+    return zlib.zstdDecompressSync(data, { maxOutputLength: size });
+  }
+  // LZ4 block, with overlap permitted on backward copies.
+  const out = Buffer.alloc(size);
+  let i = 0, j = 0;
+  function length(n) {
+    if (n === 15) {
+      let next;
+      do { validRBXL(i < data.length); next = data[i++]; n += next; } while (next === 255);
+    }
+    return n;
+  }
+  while (i < data.length) {
+    const tag = data[i++];
+    const literals = length(tag >>> 4);
+    validRBXL(i + literals <= data.length && j + literals <= size);
+    data.copy(out, j, i, i + literals);
+    i += literals;
+    j += literals;
+    if (i === data.length) break;
+    validRBXL(i + 2 <= data.length);
+    const offset = data.readUInt16LE(i);
+    i += 2;
+    const count = 4 + length(tag & 15);
+    validRBXL(offset > 0 && offset <= j && j + count <= size);
+    for (let k = 0; k < count; ++k, ++j) out[j] = out[j - offset];
+  }
+  validRBXL(j === size);
+  return out;
+}
+function counts(data, fallback) {
+  validRBXL(data.length >= 32 && data.subarray(0, 16).toString('hex') === '3c726f626c6f782189ff0d0a1a0a0000');
+  const classes = data.readUInt32LE(16), instances = data.readUInt32LE(20);
+  let pos = 32, total = 0, chunks = 0, end = false, parents = false, budget = placeLimit;
+  const ids = new Set();
+  while (pos < data.length) {
+    validRBXL(pos + 16 <= data.length);
+    const kind = data.toString('latin1', pos, pos + 4);
+    const compressed = data.readUInt32LE(pos + 4), size = data.readUInt32LE(pos + 8);
+    pos += 16;
+    const next = pos + (compressed || size);
+    validRBXL(next <= data.length && size > 0);
+    const body = data.subarray(pos, next);
+    if (kind === 'INST') {
+      ++chunks;
+      if (fallback) {
+        budget -= size;
+        validRBXL(budget >= 0);
+        const block = compressed ? expand(body, size) : body;
+        validRBXL(block.length === size && size >= 13);
+        const id = block.readUInt32LE(0), length = block.readUInt32LE(4);
+        validRBXL(!ids.has(id) && length > 0 && 13 + length <= size);
+        ids.add(id);
+        const items = block.readUInt32LE(9 + length);
+        validRBXL(13 + length + items * 4 <= size);
+        total += items;
+      }
+    } else if (kind === 'PRNT') parents = true;
+    else if (kind === 'END\0') {
+      validRBXL(next === data.length && body.toString() === '</roblox>');
+      end = true;
+    }
+    pos = next;
+  }
+  validRBXL(end && parents && classes > 0 && instances > 0 && classes === chunks && (!fallback || total === instances));
+  return { instances, classes };
+}
+
+function executable(requested) {
+  check(typeof requested === 'string' && requested.length && !/\.(bat|cmd)$/i.test(requested), 'A native executable is required.');
+  if (path.isAbsolute(requested) || /[\\/]/.test(requested)) return path.resolve(requested);
+  // Never search the untrusted working copy, even on Windows.
+  const exe = win && !/\.exe$/i.test(requested) ? requested + '.exe' : requested;
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, exe);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch { /* Continue the explicit PATH search. */ }
+  }
+  throw new WorkspaceError('Executable unavailable. Check your local tool configuration.');
+}
+async function invoke(tool, program, args, cwd) {
+  const bin = executable(program);
+  try {
+    const { stdout } = await execute(bin, args, {
+      cwd, shell: false, windowsHide: true, timeout: 180000, maxBuffer: 8 * MiB,
+    });
+    return stdout;
+  } catch {
+    // Third-party diagnostics can contain absolute paths or source text.
+    throw new WorkspaceError(tool + ' failed. Check the local installation and project.');
+  }
+}
+function previous(root) {
+  if (!inspect(root, output)) return null;
+  const sum = digest(read(root, output, placeLimit).data);
+  const stamp = output + '.sha256';
+  check(inspect(root, stamp) && read(root, stamp, 128).data.toString().trim() === sum,
+    'Existing RBXL changed outside BloodStudio. Save it separately before rebuilding.');
+  return sum;
+}
+async function build(root, manifest, options) {
+  const owner = directory(root);
+  const files = inventory(root, manifest);
+  ensureDirectory(root, 'build');
+  const outputDir = directory(path.join(root, 'build'));
+  const before = previous(root);
+  const staging = fs.mkdtempSync(path.join(root, '.bloodstudio', 'rojo-'));
+  const staged = directory(staging);
+  const metadata = directory(path.dirname(staging));
+  function checkDirectories() {
+    directory(root, owner);
+    directory(path.dirname(staging), metadata);
+    directory(staging, staged);
+  }
+  const dest = path.join(staging, 'place.rbxl');
+  try {
+    const checkSources = snapshot(root, staging, files);
+    await invoke('Rojo', options.rojo || process.env.ROJO_BIN || 'rojo',
+      ['build', manifest, '-o', dest], staging);
+    checkDirectories();
+    const rbxl = read(staging, 'place.rbxl', placeLimit).data;
+    const engine = options.engine === false ? false :
+      options.engine || process.env.BLOODSTUDIO_BIN || (fs.existsSync(defaultEngine) && defaultEngine);
+    const verification = options.rustudio ? 'rustudio' : engine ? 'bloodstudio' : 'rbxl';
+    const stats = counts(rbxl, verification === 'rbxl');
+    if (verification === 'rustudio') {
+      const report = await invoke('Rustudio', options.rustudio, ['--stats', dest], staging);
+      check(/^\s*[1-9]\d*\s+(?:(?:Local|Module)?Script|Part)\s*$/m.test(report), 'Rustudio did not report script or part statistics.');
+    } else if (verification === 'bloodstudio') {
+      const report = parse(Buffer.from(await invoke('BloodStudio', engine, ['--classes', dest], staging)));
+      check(report?.classes === stats.classes && report?.instances === stats.instances, 'BloodStudio reported inconsistent counts.');
+    }
+    const hash = digest(rbxl);
+    checkDirectories();
+    directory(path.join(root, 'build'), outputDir);
+    checkSources();
+    check(digest(read(staging, 'place.rbxl', placeLimit).data) === hash, 'RBXL changed during verification.');
+    check(previous(root) === before, 'Existing copy changed during build.');
+    const stamp = output + '.sha256';
+    if (inspect(root, stamp)) regular(inspect(root, stamp));
+    fs.renameSync(dest, path.join(root, output));
+    atomic(root, stamp, hash + '\n', () => { if (inspect(root, stamp)) regular(inspect(root, stamp)); });
+    return { path: output, bytes: rbxl.length, ...stats, verification };
+  } finally {
+    checkDirectories();
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+export class Workspace {
+  #rootId;
+  #manifest;
+  #options;
+  #reads = new Map();
+
+  constructor(rootDir, options = {}) {
+    const dir = path.resolve(rootDir);
+    this.#rootId = directory(dir);
+    this.root = fs.realpathSync.native(dir);
+    this.#manifest = chooseManifest(this.root, options.manifest);
+    this.#options = { ...options };
+  }
+
+  #index() {
+    directory(this.root, this.#rootId);
+    if (!inspect(this.root, registry)) return { root: this.#rootId, folders: [] };
+    const index = parse(read(this.root, registry).data);
+    check(index?.root === this.#rootId && Array.isArray(index.folders), 'Workspace registry does not belong to this project.');
+    const seen = new Set();
+    for (const entry of index.folders) {
+      const key = validId(entry?.id).toLowerCase();
+      check(!seen.has(key) && typeof entry.directory === 'string' && entry.directory.length && typeof entry.manifest === 'string',
+        'Invalid workspace registry.');
+      seen.add(key);
+    }
+    return index;
+  }
+
+  #sibling(id) {
+    return path.join(path.dirname(this.root), path.basename(this.root) + '.bloodstudio-' + validId(id));
+  }
+
+  async workspaceRoot(id) {
+    directory(this.root, this.#rootId);
+    if (id === undefined) return this.root;
+    validId(id);
+    const entry = this.#index().folders.find(item => item.id === id && item.manifest === this.#manifest);
+    check(entry, 'Unknown workspace. Create it with fork_project first.');
+    const folder = this.#sibling(id);
+    directory(folder, entry.directory);
+    return folder;
+  }
+
+  #fork(id) {
+    const dest = this.#sibling(id);
+    const index = this.#index();
+    check(!index.folders.some(folder => folder.id.toLowerCase() === id.toLowerCase()), 'Workspace already exists.');
+    const files = inventory(this.root, this.#manifest);
+    fs.mkdirSync(dest, { mode: 0o700 });
+    const owner = directory(dest);
+    try {
+      const verify = snapshot(this.root, dest, files);
+      verify();
+      index.folders.push({ id, directory: owner, manifest: this.#manifest });
+      atomic(this.root, registry, JSON.stringify(index), () => {
+        directory(dest, owner);
+        if (inspect(this.root, registry)) regular(inspect(this.root, registry));
+      });
+      return { root: dest, id };
+    } catch (e) {
+      directory(dest, owner);
+      fs.rmSync(dest, { force: true, recursive: true });
+      throw e;
+    }
+  }
+
+  #script(root, name, args) {
+    const file = relative(args.path);
+    check(script.test(file) && inventory(root, this.#manifest).scripts.includes(file), 'Unknown project script.');
+    const { data, info } = read(root, file);
+    const content = decoder.decode(data);
+    check(!content.includes('\0'), 'Binary source is not supported.');
+    const key = path.join(root, file);
+    const revision = version(info) + ':' + digest(data);
+    if (name === 'read_script') {
+      this.#reads.set(key, revision);
+      return { path: file, content };
+    }
+
+    const { find, replace, expected } = args;
+    check(typeof find === 'string' && find.length && typeof replace === 'string'
+      && find !== replace && !replace.includes('\0') && Buffer.from(replace).toString() === replace,
+      'Supply a non-empty find string and a different UTF-8 replacement.');
+    check(expected !== undefined || this.#reads.has(key), 'Call read_script first or supply the complete expected text.');
+    check(expected !== undefined ? expected === content : this.#reads.get(key) === revision,
+      'Conflict: script changed. Read the script again.');
+    const at = content.indexOf(find);
+    check(at >= 0 && at === content.lastIndexOf(find), 'The find string must occur exactly once.');
+    const next = content.slice(0, at) + replace + content.slice(at + find.length);
+    check(Buffer.byteLength(next) <= scriptLimit && Buffer.from(next).toString() === next, 'Invalid or oversized replacement.');
+    atomic(root, file, next, () => {
+      const current = read(root, file);
+      check(version(current.info) === version(info) && current.data.equals(data), 'Conflict: script changed during edit.');
+    }, Number(info.mode & 0o777n));
+    this.#reads.delete(key);
+    return { path: file, changed: true };
+  }
+
+  async run(name, args = {}) {
+    try {
+      check(args && typeof args === 'object' && !Array.isArray(args), 'Tool arguments must be an object.');
+      if (name === 'list_workspaces' || name === 'fork_project') {
+        check(args.workspace === undefined, 'This tool only operates on the main project.');
+        if (name === 'fork_project') {
+          return await locked(await this.workspaceRoot(), () => this.#fork(args.id));
+        }
+        const workspaces = [];
+        for (const entry of this.#index().folders) {
+          if (entry.manifest !== this.#manifest) continue;
+          const info = stat(this.#sibling(entry.id));
+          // A copy may have been removed manually. Never expose a replacement
+          // directory or let a stale registration hide the remaining copies.
+          if (info?.isDirectory() && identity(info) === entry.directory) workspaces.push(entry.id);
+        }
+        return { workspaces: workspaces.sort() };
+      }
+      const root = await this.workspaceRoot(args.workspace);
+      switch (name) {
+        case 'list_scripts': return { scripts: inventory(root, this.#manifest).scripts };
+        case 'read_script': return this.#script(root, name, args);
+        case 'edit_script': return await locked(root, () => this.#script(root, name, args));
+        case 'build_place': return await locked(root, () => build(root, this.#manifest, this.#options));
+        default: throw new WorkspaceError('Unknown workspace tool.');
+      }
+    } catch (err) {
+      if (err instanceof WorkspaceError) throw err;
+      if (err.code === 'EEXIST') throw new WorkspaceError('Destination already exists. Nothing was overwritten.');
+      throw new WorkspaceError('Workspace operation failed (' + (err.code || 'invalid data') + ').');
+    }
+  }
+}
