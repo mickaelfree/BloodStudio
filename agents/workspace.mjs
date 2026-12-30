@@ -546,6 +546,18 @@ export class Workspace {
           '--seed', args.seed || '1', '--out', file('output')], root);
       case 'vfx_check':
         return await runArt(['vfx', 'check', file('sheet'), '--mode', args.mode || 'oneshot'], root);
+      case 'vfx_presets':
+        return await runArt(['vfx', 'presets'], root);
+      case 'vfx_chain': {
+        const chain = ['vfx', 'chain', '--preset', args.preset, '--out', file('output'), '--seed', args.seed || '1'];
+        if (args.color) chain.push('--color', args.color);
+        if (args.intensity) chain.push('--intensity', args.intensity);
+        return await runArt(chain, root);
+      }
+      case 'interior_gen':
+        return await runArt(['interior', 'gen', '--seed', args.seed || '1', '--rooms', args.rooms || '8', '--out', file('output')], root);
+      case 'interior_check':
+        return await runArt(['interior', 'check', file('plan')], root);
       default:
         throw new WorkspaceError('Unknown art tool.');
     }
@@ -710,7 +722,7 @@ export class Workspace {
         check(this.#transpiler, 'Native Blood translation is unavailable.');
         return await translate(this.#transpiler, args.source);
       }
-      if (name === 'playtest_place' || name.startsWith('craft_') || name.startsWith('thumbs_') || name.startsWith('vfx_')) {
+      if (name === 'playtest_place' || name.startsWith('craft_') || name.startsWith('thumbs_') || name.startsWith('vfx_') || name.startsWith('interior_')) {
         const root = await this.workspaceRoot(args.workspace);
         if (name === 'playtest_place') return await locked(root, () => this.playtest(root));
         check(this.supportsArt(), 'bloodstudio-art is unavailable.');

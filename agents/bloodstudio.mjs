@@ -21,7 +21,7 @@ const help = `BloodStudio ${VERSION} • local Roblox projects
   node agents/bloodstudio.mjs edit Jump.server.luau --find "JUMP_HEIGHT = 8" --replace "JUMP_HEIGHT = 16"
   node agents/bloodstudio.mjs build                      Build a verified RBXL
   node agents/bloodstudio.mjs playtest                   Build if needed and inspect with Lune
-  node agents/bloodstudio.mjs art -- craft|thumbs|vfx …  Run bloodstudio-art
+  node agents/bloodstudio.mjs art -- craft|thumbs|vfx|interior …  Run bloodstudio-art
 Options:
   --project DIR or FILE.project.json (default: bundled Jump Lab)
   --workspace ID       operate only on a previously created copy

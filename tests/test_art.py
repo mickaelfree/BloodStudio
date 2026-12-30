@@ -20,6 +20,7 @@ class ArtCliTests(unittest.TestCase):
         self.assertIn('craft', out)
         self.assertIn('thumbs', out)
         self.assertIn('vfx', out)
+        self.assertIn('interior', out)
 
     def test_craft_layers_crop_color_text_and_png_export(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -80,6 +81,53 @@ class ArtCliTests(unittest.TestCase):
             check = self.run_art('vfx', 'check', str(sheet), '--mode', 'oneshot')
             self.assertEqual(check.returncode, 0, check.stderr + check.stdout)
             self.assertTrue(json.loads(check.stdout)['ok'])
+
+    def test_vfx_chain_presets_and_exports(self):
+        presets = json.loads(sp.check_output([ART, 'vfx', 'presets']))
+        ids = [item['id'] for item in presets['presets']]
+        self.assertEqual(ids, ['lift-beam', 'plasma', 'tracer', 'reentry', 'glassing', 'shield'])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for preset in ids:
+                out = tmp / preset
+                gen = self.run_art('vfx', 'chain', '--preset', preset, '--seed', '2', '--out', str(out))
+                self.assertEqual(gen.returncode, 0, gen.stderr + gen.stdout)
+                report = json.loads(gen.stdout)
+                self.assertTrue(report['ok'])
+                self.assertEqual(report['preset'], preset)
+                self.assertTrue((out / 'flipbook.png').is_file())
+                self.assertTrue((out / 'preview.png').is_file())
+                roblox = json.loads((out / 'roblox.json').read_text())
+                self.assertEqual(roblox['FlipbookLayout'], 'Grid4x4')
+                self.assertGreater(report['zoom']['far'], 0.03)
+            again = self.run_art('vfx', 'chain', '--preset', 'tracer', '--seed', '2', '--out', str(tmp / 'tracer-b'))
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual((tmp / 'tracer' / 'effect.json').read_text(),
+                             (tmp / 'tracer-b' / 'effect.json').read_text().replace(str(tmp / 'tracer-b'), str(tmp / 'tracer')))
+
+    def test_interior_generator_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            first = tmp / 'a'
+            second = tmp / 'b'
+            gen = self.run_art('interior', 'gen', '--seed', '7', '--rooms', '8', '--out', str(first))
+            self.assertEqual(gen.returncode, 0, gen.stderr + gen.stdout)
+            plan = json.loads(gen.stdout)
+            kinds = {room['kind'] for room in plan['graph']}
+            self.assertEqual(plan['rooms'], 8)
+            self.assertTrue({'hangar', 'corridor', 'engineering', 'bridge', 'reactor'} <= kinds)
+            for name in ('interior.json', 'interior.obj', 'interior.gltf', 'interior.bin', 'plan.svg', 'plan.png'):
+                self.assertTrue((first / name).is_file(), name)
+            self.assertIn('<svg', (first / 'plan.svg').read_text())
+            self.assertTrue((first / 'interior.obj').read_text().startswith('# Périgée'))
+            check = self.run_art('interior', 'check', str(first / 'interior.json'))
+            self.assertEqual(check.returncode, 0, check.stderr + check.stdout)
+            self.assertTrue(json.loads(check.stdout)['ok'])
+            again = self.run_art('interior', 'gen', '--seed', '7', '--rooms', '8', '--out', str(second))
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual((first / 'interior.json').read_text(), (second / 'interior.json').read_text())
+            bad = self.run_art('interior', 'gen', '--seed', '1', '--rooms', '5', '--out', str(tmp / 'bad'))
+            self.assertNotEqual(bad.returncode, 0)
 
 
 if __name__ == '__main__':

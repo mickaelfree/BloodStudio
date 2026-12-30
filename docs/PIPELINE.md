@@ -1,6 +1,6 @@
-# Pipeline local : Rojo, Lune, miniatures, VFX et retouche
+# Pipeline local : Rojo, Lune, miniatures, VFX, intérieurs et retouche
 
-BloodStudio peut construire une copie d’agent, la contrôler hors Roblox, puis préparer icônes, miniatures 16:9 et planches VFX. Rien n’est publié.
+BloodStudio peut construire une copie d’agent, la contrôler hors Roblox, puis préparer icônes, miniatures 16:9, planches VFX et plans d’intérieurs. Rien n’est publié.
 
 ## Outils épinglés
 
@@ -35,7 +35,14 @@ build/bloodstudio-art thumbs brief --name "Jump Lab" --kind thumbnail --genre ob
 build/bloodstudio-art thumbs generate --kind icon --name "Jump Lab" --dry-run
 build/bloodstudio-art vfx gen --kind burst --color '#ffb400' --seed 1 --out burst.png
 build/bloodstudio-art vfx check burst.png --mode oneshot
+build/bloodstudio-art vfx presets
+build/bloodstudio-art vfx chain --preset lift-beam --seed 1 --out work/lift
+build/bloodstudio-art interior gen --seed 7 --rooms 8 --out work/ship
 ```
+
+La chaîne VFX de Périgée expose six préréglages originaux (`lift-beam`, `plasma`, `tracer`, `reentry`, `glassing`, `shield`) avec paramètres (`--intensity`, `--width`, `--color`, …). Chaque export écrit une planche 16 images, un aperçu à trois zooms, `effect.json` et des réglages `ParticleEmitter` / `Beam` Roblox quand ils s’appliquent.
+
+Le générateur d’intérieurs produit un graphe déterministe de 6 à 12 salles (hangar, coursives, ingénierie, passerelle, réacteur), plus `interior.obj`, `interior.gltf` + `interior.bin`, `plan.svg` et `plan.png` pour les missions d’abordage.
 
 Les clés `GEMINI_API_KEY` et `OPENAI_API_KEY` sont lues dans l’environnement. `--live` est obligatoire pour un appel payant. `--dry-run` prépare les prompts sans réseau.
 
