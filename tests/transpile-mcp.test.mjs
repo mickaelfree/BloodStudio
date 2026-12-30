@@ -100,3 +100,28 @@ test('MCP enforces a UTF-8 byte limit and rejects invalid input without emitting
   assert.match(results.at(-1).result.structuredContent.luau,/^local function armor/);
   assert.deepEqual(fs.readdirSync(root),['demo.project.json']);
 });
+
+test('MCP translates linked gameplay functions and discards all output on an unresolved call',native,t=>{
+  const root=project(t);
+  const manifest=path.join(root,'demo.project.json');
+  const original=fs.readFileSync(manifest);
+  const stamp=fs.statSync(manifest,{bigint:true}).mtimeNs;
+  const linked=source+'\npub fn damage(power: i32) -> i32 { return armor(power) }\n';
+  const unresolved=linked.replace('armor(power)','secretUnknown(power)');
+  const expected=spawnSync(binary,['--transpile','-'],{input:linked,encoding:'utf8',timeout:5000});
+  assert.ifError(expected.error);
+  assert.equal(expected.status,0,expected.stderr);
+  assert.match(expected.stdout,/local function armor\(hit\)[\s\S]*local function damage\(power\)[\s\S]*armor\(power\)/);
+  const {results}=request(root,['--read-only'],[
+    translate({source:unresolved}),translate({source:linked})
+  ]);
+  const [failure,success]=results.map(reply=>reply.result);
+  assert.equal(failure.isError,true);
+  assert.equal(failure.structuredContent,undefined);
+  assert.doesNotMatch(JSON.stringify(failure),/secretUnknown|armor|damage|local function|namespace gameplay/);
+  assert.deepEqual(success.structuredContent,{luau:expected.stdout});
+  assert.deepEqual(JSON.parse(success.content[0].text),success.structuredContent);
+  assert.deepEqual(fs.readdirSync(root),['demo.project.json']);
+  assert.deepEqual(fs.readFileSync(manifest),original);
+  assert.equal(fs.statSync(manifest,{bigint:true}).mtimeNs,stamp);
+});

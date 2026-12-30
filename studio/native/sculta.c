@@ -140,7 +140,9 @@ static void sculta_switch(GObject *sender, GParamSpec *spec, gpointer data) {
     gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(s->editor), &start, 0, TRUE, 0, 0);
 }
 
-static char *sculta_read_source(const char *path);
+static char *sculta_read_source(const char *path) {
+    return local_source(path, ".sculta", 256 * 1024);
+}
 
 static GtkWidget *sculta_picker(ScultaPanel *s, const char *root) {
     // Limit automatic reads to the packaged examples. All other models
@@ -317,37 +319,6 @@ static void sculta_save(GtkButton *button, gpointer data) {
     gtk_file_dialog_set_initial_name(dialog, s->source_copy ? "Modele.sculta" : "Modele.glb");
     gtk_file_dialog_set_modal(dialog, TRUE);
     gtk_file_dialog_save(dialog, s->window, NULL, sculta_saved, g_object_ref(s->window));
-}
-
-// Local source only. The bounded read also covers a file growing after stat.
-static char *sculta_read_source(const char *path) {
-    enum { LIMIT = 256 * 1024 };
-    if (!path || !g_str_has_suffix(path, ".sculta") ||
-        g_file_test(path, G_FILE_TEST_IS_SYMLINK) || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
-    int flags = O_RDONLY | O_NONBLOCK;
-#ifdef O_NOFOLLOW
-    flags |= O_NOFOLLOW;
-#endif
-#ifdef O_CLOEXEC
-    flags |= O_CLOEXEC;
-#endif
-    int fd = g_open(path, flags, 0);
-    if (fd < 0) return NULL;
-    struct stat st;
-    gsize used = 0;
-    g_autofree char *text = g_malloc(LIMIT + 1);
-    gboolean ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size <= LIMIT;
-    while (ok && used < LIMIT + 1) {
-        ssize_t got = read(fd, text + used, LIMIT + 1 - used);
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) { ok = FALSE; break; }
-        if (!got) break;
-        used += (gsize)got;
-    }
-    close(fd);
-    if (!ok || used > LIMIT || !g_utf8_validate(text, used, NULL)) return NULL;
-    text[used] = 0;
-    return g_steal_pointer(&text);
 }
 
 static void sculta_loaded(GObject *source, GAsyncResult *res, gpointer data) {

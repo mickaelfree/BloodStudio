@@ -175,12 +175,90 @@ static gboolean fusion_step(gpointer data) {
             test_click(15);
             break;
         case 25:
+            // Keep the existing directive and hand-written call site outside
+            // the generated block while replacing its one-function module.
+            require_test(!mode,"back from Play");
+            {
+                g_autofree char *main=game_text(buffer);
+                char *call=strstr(main,"print(damage(120,45))");
+                require_test(call!=NULL,"original call preserved");
+                *call=0;
+                g_autofree char *edit=g_strconcat(main,"print(hull_after_volley(400,120,45,3))\n",NULL);
+                gtk_text_buffer_set_text(buffer,edit,-1);
+            }
+            test_click(94);
+            break;
+        case 26: {
+            require_test(game_win && gtk_widget_is_sensitive(game_insert),"reopen translator");
+            require_test(gtk_source_buffer_get_language(GTK_SOURCE_BUFFER(game_src))!=NULL,"Blood highlighting");
+            g_signal_emit_by_name(game_naval,"clicked");
+            require_test(!gtk_widget_is_sensitive(game_insert),"new sample needs a preview");
+            g_autofree char *source=game_text(game_src);
+            require_test(strstr(source,"pub fn hull_after_volley(")!=NULL,"naval example loaded");
+            g_autofree char *copy=g_build_filename(test_dir,"draft.blood",NULL);
+            require_test(game_write(copy),"new Blood file");
+            gtk_text_buffer_set_text(game_src,"broken",-1);
+            require_test(!game_write(copy),"no overwrite");
+            game_read(copy);
+            g_autofree char *restored=game_text(game_src);
+            require_test(!strcmp(restored,source),"Blood file reopened unchanged");
+            game_read(test_file);
+            g_autofree char *after=game_text(game_src);
+            require_test(!strcmp(after,source),"wrong extension preserves draft");
+            g_signal_emit_by_name(game_check,"clicked");
+            break;
+        }
+        case 27: {
+            require_test(gtk_widget_is_sensitive(game_insert),"naval preview");
+            g_autofree char *path=g_build_filename(test_dir,"naval.png",NULL);
+            if(!bs_snapshot(game_win,path)) { require_test(++attempts<270,"naval screenshot"); --test_step; break; }
+            g_signal_emit_by_name(game_insert,"clicked");
+            break;
+        }
+        case 28: {
+            g_autofree char *main=game_text(buffer);
+            require_test(!game_win && g_str_has_prefix(main,"--!strict\n-- BloodStudio gameplay v1 ") &&
+                         !strstr(main,"local function damage(") && strstr(main,"local function broadside(") &&
+                         g_str_has_suffix(main,"print(hull_after_volley(400,120,45,3))\n"),"replace module, preserve call");
+            g_free(test_file);
+            test_file=g_build_filename(test_dir,"naval.rbxlx",NULL);
+            bs_path(41,test_file);
+            break;
+        }
+        case 29:
+            require_test(g_file_test(test_file,G_FILE_TEST_IS_REGULAR),"naval module saved");
+            test_click(1);
+            break;
+        case 30:
+            require_test(count_parts(NULL)==1,"empty workspace before naval reopen");
+            bs_path(40,test_file);
+            break;
+        case 31:
+            require_test(count_parts(NULL)==initial_count+added,"naval scene restored");
+            test_click(94);
+            break;
+        case 32: {
+            require_test(game_win && gtk_widget_is_sensitive(game_insert),"reopen naval module");
+            g_autofree char *src=game_text(game_src);
+            require_test(strstr(src,"pub fn cannon_hit(") && strstr(src,"pub fn broadside(") &&
+                         strstr(src,"pub fn hull_after_volley("),"all Blood functions retained");
+            gtk_window_close(game_win);
+            break;
+        }
+        case 33:
+            test_click(13);
+            break;
+        case 34:
+            require_test(mode==1 && script_status && !strcmp(script_status,"175\n"),"Luau VM hull = 175");
+            test_click(15);
+            break;
+        case 35:
             if (g_getenv("BLOODSTUDIO_RENDER_TEST")) {
                 shot_test_path = g_build_filename(test_dir,"studio_orbit.mp4",NULL);
                 test_click(56);
             }
             break;
-        case 26:
+        case 36:
             if (g_getenv("BLOODSTUDIO_RENDER_TEST")) {
                 if(shot_active || shot_test_path) { require_test(++attempts<1100,"render timeout"); --test_step; break; }
                 require_test(shot_test_ok,"real MP4 render");

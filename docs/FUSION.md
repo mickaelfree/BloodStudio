@@ -16,7 +16,19 @@ This builds the GTK editor, CLI, standalone [ScultaBlood](../sculta/README.md) e
 - **Blood → Luau** previews a [restricted gameplay translation](../studio/transpile/README.md). Apply embeds the Blood source as a comment in Main. Manual edits to the generated Luau prevent regeneration. Code outside that block remains editable. Only Play starts Luau. Never put secrets in a script.
 - **Film source** creates a standalone Bloodshot scene. **Bloodshot** uses a separate renderer to create a four-second 960 × 540 orbit at 24 fps. The snapshot sends only box transforms and colours, up to 8,192 parts. The film omits gameplay, text and external assets. Treat the geometry and all generated files as private unless you intend to share them.
 
-The CLI accepts `build/bloodstudio --transpile examples/damage.blood`. The [MCP tool](../agents/README.md) takes source text and returns Luau. Neither operation runs the input. Run the independent comparison with `python3 -m unittest discover -s tests -p 'test_transpile*.py' -v` after building both compilers and the Luau helper.
+The translator accepts one to eight functions. **Exemple naval** loads [three functions](../examples/naval.blood) that compute per-hit damage, a broadside and the remaining hull. The translator panel can also open a local Blood draft or save a new copy. Loading a draft is undoable and never changes Main until you apply the code.
+
+The CLI accepts `build/bloodstudio --transpile examples/naval.blood`. The [MCP tool](../agents/README.md) takes source text and returns Luau. Neither operation runs the input. Run the independent comparison with `python3 -m unittest discover -s tests -p 'test_transpile*.py' -v` after building both compilers and the Luau helper.
+
+### Independent Play check
+
+Set `case_dir` to the new directory printed by `make test-fusion`. Run the following in a shell configured for local, offline Rustudio.
+
+```sh
+python3 tools/check_naval.py "$case_dir/naval.rbxlx" --rustudio "$(command -v rustudio)"
+```
+
+The check pins the entire synthetic document digest before replay. Both the BloodStudio GTK trace and a fresh Rustudio 0.11.3 process saw the script print 175 after reopening. Rustudio also counted 36 Parts, with zero errors and warnings. Its headless test uses LogService to read the output. The original source and translated functions were also compared independently on 30,258 integer results for the two initial examples and 27,872 for the naval module. These are correctness checks.
 
 ## Optional MP4 engine
 
@@ -52,8 +64,8 @@ python3 tools/measure_native.py --display-wrapper build/test-display --fusion --
 
 | Linux x86-64 workload | Median sampled peak PSS | Median sampled peak RSS |
 | --- | ---: | ---: |
-| [Edit, test and export source](../results/fusion-edit-linux.json) | 72.4 MiB | 109.8 MiB |
-| [Same sequence with software MP4 rendering](../results/fusion-linux.json) | 618.3 MiB | 716.6 MiB |
+| [Edit, test and export source](../results/fusion-edit-linux.json) | 72.9 MiB | 109.9 MiB |
+| [Same sequence with software MP4 rendering](../results/fusion-linux.json) | 625.2 MiB | 722.9 MiB |
 
 The sampler sums the editor and its descendants. PSS apportions shared pages. RSS may count those pages several times. Brief peaks can fall between samples. These scripted measurements include waits and omit driver allocations outside the process tree. They describe a synthetic scene on one Linux machine. They do not predict AI concurrency or comparative performance against Rustudio or Roblox Studio. See [visual comparison](VISUAL.md) for a separate, matched scene.
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// A deliberately small, capability-free Blood grammar for one gameplay
-// function. Parse and type check the entire input before returning Luau.
+// A deliberately small, capability-free Blood grammar for gameplay
+// functions. Parse and type check the entire input before returning Luau.
 namespace transpile
 
 @derive(Show)
@@ -8,11 +8,17 @@ pub struct Invalid { pub reason: str }
 
 priv struct Token { text: str, line: u64 }
 
+// Every function is registered after its closing brace. Its complete cost
+// is available before the next body can call it, and cycles are impossible.
+priv struct Signature { name: str, arity: u64, cost: u64 }
+
 priv struct Parser {
     stream: Vec<Token> = []
     at: u64 = 0
     names: Vec<str> = []
     operations: u64 = 0
+    functions: Vec<Signature> = []
+    cost: u64 = 0
     output: str = ""
 }
 
@@ -82,13 +88,25 @@ priv fn Parser.fresh(mut p: Parser) -> str fails { Invalid } {
     if name.is_empty() || !letter(name.byte(0)) || reserved.split(" ").contains(name) || p.names.contains(name) {
         fail p.problem("nom invalide, réservé ou déjà déclaré.")
     }
+    for f in p.functions {
+        if f.name == name { fail p.problem("ce nom désigne déjà une fonction.") }
+    }
     p.at += 1
     name
+}
+
+// A conservative per-entry budget charges both branches, each parameter,
+// arithmetic operation, statement and callee body once per call site.
+// The caller's argument expressions are charged separately during parsing.
+priv fn Parser.charge(mut p: Parser, amount: u64) fails { Invalid } {
+    if amount > 4096 - p.cost { fail p.problem("coût cumulé supérieur à 4096 unités.") }
+    p.cost += amount
 }
 
 priv fn Parser.op(mut p: Parser) fails { Invalid } {
     if p.operations >= 64 { fail p.problem("limite de 64 opérations atteinte.") }
     p.operations += 1
+    p.charge(1)?
 }
 
 priv fn Parser.literal(mut p: Parser, negative: bool) -> str fails { Invalid } {
@@ -98,6 +116,32 @@ priv fn Parser.literal(mut p: Parser, negative: bool) -> str fails { Invalid } {
     let _ = std.num.parse_i32(signed) catch { _ => fail p.problem("entier hors limites i32.") }
     p.at += 1
     if signed == "-0" { "0" } else { signed }
+}
+
+priv fn Parser.call(mut p: Parser, depth: u64) -> str fails { Invalid } {
+    let name = p.peek()
+    let arity = 0u64
+    let cost = 0u64
+    for f in p.functions {
+        if f.name == name {
+            arity = f.arity
+            cost = f.cost
+            break
+        }
+    }
+    if cost == 0 { fail p.problem("variable i32 inconnue ou fonction non définie auparavant.") }
+    p.charge(cost)?
+    p.at += 1
+    p.expect("(")?
+    let arguments = Vec.new<str>()
+    for i in 0u64..arity {
+        if i != 0 { p.expect(",")? }
+        let arg = p.expression(1,depth+1)?
+        arguments.push(move arg)
+    }
+    p.expect(")")?
+    let args = std.text.join(arguments,", ")
+    "$name($args)"
 }
 
 // Precedence climbing. Every intermediate arithmetic operation is checked
@@ -123,8 +167,7 @@ priv fn Parser.expression(mut p: Parser, min_prec: u64, depth: u64) -> str fails
         for j in 1u64..p.names.len() {
             if p.peek() == p.names[j] { lhs = p.names[j].clone(); break }
         }
-        if lhs.is_empty() { fail p.problem("variable i32 inconnue ou expression invalide.") }
-        p.at += 1
+        if lhs.is_empty() { lhs = p.call(depth)? } else { p.at += 1 }
     }
     loop {
         let op = p.peek()
@@ -157,6 +200,7 @@ priv fn Parser.block(mut p: Parser, indent: str, depth: u64) fails { Invalid } {
     p.expect("{")?
     let scope = p.names.len()
     while p.accept("let") {
+        p.charge(1)?
         if p.names.len() >= 49 { fail p.problem("trop de variables locales.") }
         let name = p.fresh()?
         if p.accept(":") { p.expect("i32")? }
@@ -168,6 +212,7 @@ priv fn Parser.block(mut p: Parser, indent: str, depth: u64) fails { Invalid } {
         p.output.push("${indent}local $name = $rhs\n")
         p.names.push(move name)
     }
+    p.charge(1)?
     if p.accept("return") {
         let result = p.expression(1,0)?
         p.output.push("${indent}return $result\n")
@@ -184,10 +229,10 @@ priv fn Parser.block(mut p: Parser, indent: str, depth: u64) fails { Invalid } {
     while p.names.len() > scope { let _ = p.names.pop() ?? "" }
 }
 
-pub fn translate(source: str) -> str fails { Invalid } {
-    let p = lex(source)?
-    p.expect("namespace")?
-    p.expect("gameplay")?
+priv fn Parser.definition(mut p: Parser) fails { Invalid } {
+    if p.functions.len() >= 8 { fail p.problem("limite de huit fonctions atteinte.") }
+    p.names.clear()
+    p.cost = 1
     p.expect("pub")?
     p.expect("fn")?
     let name = p.fresh()?
@@ -208,6 +253,7 @@ pub fn translate(source: str) -> str fails { Invalid } {
     }
     p.expect("->")?
     p.expect("i32")?
+    p.charge(params.len())?
     let signature = std.text.join(params,", ")
     p.output.push("local function $name($signature)\n")
     p.output.push("    local function __bs_i32(n)\n")
@@ -216,7 +262,16 @@ pub fn translate(source: str) -> str fails { Invalid } {
     p.output.push("        end\n        return n == 0 and 0 or n\n    end\n")
     for arg in params { p.output.push("    $arg = __bs_i32($arg)\n") }
     p.block("    ",0)?
-    if !p.peek().is_empty() { fail p.problem("une seule fonction est autorisée.") }
     p.output.push("end\n")
+    let cost = p.cost
+    p.functions.push(Signature { name, arity: params.len(), cost })
+}
+
+pub fn translate(source: str) -> str fails { Invalid } {
+    let p = lex(source)?
+    p.expect("namespace")?
+    p.expect("gameplay")?
+    p.definition()?
+    while !p.peek().is_empty() { p.definition()? }
     p.output
 }

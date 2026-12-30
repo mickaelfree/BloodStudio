@@ -13,7 +13,7 @@
   <p><a href="film/desktop">Recording method</a> · <a href="downloads/SHA256SUMS">Checksums</a> · <a href="docs/PORTING.md">Port status</a> · GPL-3.0-only</p>
 </div>
 
-**Source branch preview** · [Build and test the new Plugins tools](docs/FUSION.md). Insert a Sculta model, translate a Blood gameplay function to Luau, then render the scene with Bloodshot. The Linux download above still contains the previous desktop release.
+**Source branch preview** · [Build and test the new Plugins tools](docs/FUSION.md). Insert a Sculta model, translate Blood gameplay functions to Luau, then render the scene with Bloodshot. The Linux download above still contains the previous desktop release.
 
 ## Launch the desktop editor
 

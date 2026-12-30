@@ -11,7 +11,17 @@ Le ZIP stable ne contient pas encore ces changements. Après [compilation de la 
 3. Enregistre une nouvelle copie RBXLX. La source Blood reste dans un commentaire du script. N’y mets aucun secret. Si tu modifies directement le bloc Luau généré, l’éditeur refuse de l’écraser.
 4. **Bloodshot** propose un nouveau fichier MP4 si le moteur vidéo est installé. **Film source** exporte une scène Bloodshot sans ce moteur.
 
-La traduction couvre une fonction entière `i32` avec des calculs et des conditions. Les appels Roblox restent en Luau. Les formes courbes de Sculta sont approximées en blocs dans la scène. L’export GLB conserve le maillage.
+### Tester une bordée de canons
+
+Sur une nouvelle scène, sélectionne **Plugins → Blood → Luau → Exemple naval**. À gauche, trois fonctions calculent les dégâts d’un boulet, le total des impacts et les points de coque restants. Clique sur **Traduire** puis sur **Appliquer à Main**. À la fin de Main, ajoute cette ligne et appuie sur **F5**.
+
+```luau
+print(hull_after_volley(400, 120, 45, 3))
+```
+
+Trois impacts de puissance 120 sur un blindage de 45 enlèvent 225 points à une coque de 400. La sortie affiche **175**. L’exemple remplace le bloc généré précédent si tu l’appliques. Adapte les appels écrits à la main pour qu’ils utilisent les nouveaux noms. **Copie…** conserve ton brouillon dans un nouveau fichier `.blood`. **Ouvrir…** recharge le fichier avant une nouvelle traduction. Tu peux aussi annuler un changement de brouillon avec Ctrl+Z.
+
+La traduction couvre une à huit fonctions entières `i32` avec des calculs, des conditions et des appels aux fonctions déjà définies. Les appels Roblox restent en Luau. Les formes courbes de Sculta sont approximées en blocs dans la scène. L’export GLB conserve le maillage.
 
 ## Lancer l’application sur Linux
 

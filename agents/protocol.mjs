@@ -25,10 +25,10 @@ export const tools = [
 // This tool is optional. Only advertise it after a successful native probe.
 const transpile = {
   name:'transpile_blood',
-  description:'Translate one Blood gameplay function into Luau. No files are read or written and the result is never executed.',
+  description:'Translate 1 to 8 Blood gameplay functions into Luau. No project files are read or written and the result is never executed.',
   inputSchema:{
     type:'object', additionalProperties:false, required:['source'],
-    properties:{ source:{ ...text('Blood gameplay source, up to 8192 UTF-8 bytes. One pub fn with i32 parameters and result in namespace gameplay.'), minLength:1, maxLength:8192 } }
+    properties:{ source:{ ...text('Blood gameplay source, up to 8192 UTF-8 bytes. Use namespace gameplay and 1 to 8 pub fn declarations with i32 parameters and results. Calls may reference earlier functions.'), minLength:1, maxLength:8192 } }
   },
   annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false}
 };

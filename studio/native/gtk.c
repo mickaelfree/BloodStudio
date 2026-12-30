@@ -236,6 +236,42 @@ static char *copy_text(const uint8_t *text,size_t n) {
 
 static void open_sculta(void);
 #include "chrome.h"
+#include <glib/gstdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+extern bool bs_save_copy(const uint8_t *, size_t, const uint8_t *, size_t);
+
+// Local source only. The bounded read also covers a file growing after stat.
+static char *local_source(const char *path, const char *suffix, const gsize limit) {
+    if (!path || !g_str_has_suffix(path, suffix) ||
+        g_file_test(path, G_FILE_TEST_IS_SYMLINK) || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) return NULL;
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = g_open(path, flags, 0);
+    if (fd < 0) return NULL;
+    struct stat st;
+    gsize used = 0;
+    g_autofree char *text = g_malloc(limit + 1);
+    gboolean ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && (guint64)st.st_size <= limit;
+    while (ok && used < limit + 1) {
+        ssize_t got = read(fd, text + used, limit + 1 - used);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) { ok = FALSE; break; }
+        if (!got) break;
+        used += (gsize)got;
+    }
+    close(fd);
+    if (!ok || used > limit || !g_utf8_validate(text, used, NULL)) return NULL;
+    text[used] = 0;
+    return g_steal_pointer(&text);
+}
+
 #include "gameplay.h"
 
 bool bs_init(void) {
