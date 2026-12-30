@@ -23,6 +23,20 @@ export const tools = [
 }));
 
 // This tool is optional. Only advertise it after a successful native probe.
+const artTools = [
+  ['playtest_place', 'Build if needed, then inspect the local RBXL with Lune. Never publishes or starts Roblox.', { workspace }, [], true],
+  ['craft_export', 'Composite a craft document and export a PNG.', { workspace, document: text('Workspace-relative craft JSON path.'), output: text('Workspace-relative PNG path.') }, ['document','output'], false],
+  ['thumbs_brief', 'Write thumbnail or icon prompts without calling a paid API.', { workspace, name: text('Game name.'), kind: text('icon or thumbnail.'), genre: text('Optional genre.'), core_loop: text('Optional core loop.'), n: text('Variant count 1-4.') }, ['name'], true],
+  ['thumbs_generate', 'Prepare or generate a thumbnail. Live calls need GEMINI_API_KEY or OPENAI_API_KEY.', { workspace, name: text('Game name.'), kind: text('icon or thumbnail.'), genre: text('Optional genre.'), core_loop: text('Optional core loop.'), provider: text('gemini or openai.'), output: text('Workspace-relative PNG path.'), live: text('true to call a paid API, otherwise dry-run.') }, ['output'], false],
+  ['thumbs_compare', 'Compare two thumbnails with Wilson intervals from supplied metrics.', { workspace, imp_a: text('Impressions for A.'), plays_a: text('Qualified plays for A.'), imp_b: text('Impressions for B.'), plays_b: text('Qualified plays for B.'), days: text('Common days.') }, ['imp_a','plays_a','imp_b','plays_b'], true],
+  ['thumbs_critique', 'Merge a local critique JSON into an analysis document.', { workspace, analysis: text('Workspace-relative analysis JSON.'), critique: text('Workspace-relative critique JSON.') }, ['analysis','critique'], true],
+  ['vfx_gen', 'Generate a 16-frame VFX sheet PNG.', { workspace, kind: text('burst, aura, ring, coins, sparkle, shield, pillar, shards, flash or blast.'), color: text('#rrggbb'), seed: text('Integer seed.'), output: text('Workspace-relative PNG path.') }, ['output'], false],
+  ['vfx_check', 'Check a 1024px VFX sheet.', { workspace, sheet: text('Workspace-relative PNG path.'), mode: text('oneshot or loop.') }, ['sheet'], true],
+].map(([name, description, properties, required, readOnlyHint]) => ({
+  name, description, inputSchema: { type:'object', properties, required, additionalProperties:false },
+  annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: name === 'thumbs_generate' }
+}));
+
 const transpile = {
   name:'transpile_blood',
   description:'Translate 1 to 8 Blood gameplay functions into Luau. No project files are read or written and the result is never executed.',
@@ -60,6 +74,13 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
       if (typeof params.protocolVersion !== 'string') return failure(id,-32602,'Missing protocolVersion');
       phase = 'initializing';
       if (await ws.supportsTranspile?.()) available.push(transpile);
+      const extras = [];
+      if (ws.supportsPlaytest?.()) extras.push(artTools[0]);
+      if (ws.supportsArt?.()) extras.push(...artTools.slice(1));
+      for (const tool of extras) {
+        if (readOnly && !tool.annotations.readOnlyHint) continue;
+        available.push(scope ? { ...tool, inputSchema: { ...tool.inputSchema, properties: Object.fromEntries(Object.entries(tool.inputSchema.properties).filter(([k]) => k !== 'workspace')) } } : tool);
+      }
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},

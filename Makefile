@@ -2,19 +2,35 @@ SHELL := /bin/bash
 PYTHON ?= python3
 BUILD := $(CURDIR)/build
 BIN := $(BUILD)/bloodstudio
+ART := $(BUILD)/bloodstudio-art
+TOOLS := $(BUILD)/tools
+# studio/workspace.blood pins 0.0.26, but tools/ and modules/ sit outside that
+# workspace. Export the pin so a newer default compiler cannot fail `make test`.
+BLOOD_TOOLCHAIN ?= 0.0.26
+export BLOOD_TOOLCHAIN
+export PATH := $(TOOLS):$(PATH)
 
-.PHONY: all studio check test bench example
+.PHONY: all studio check test bench example tools art pipeline
 all: studio
 
 studio:
 	mkdir -p "$(BUILD)"
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
 
+art:
+	mkdir -p "$(BUILD)"
+	cd art && blood pkg fetch
+	cd art && blood build --release art.main --opt 2 -o "$(ART)"
+
+tools:
+	bash tools/install-rojo-lune.sh "$(TOOLS)"
+
 check:
 	cd studio && blood check && blood lint && blood test && blood test --engine native --release
+	cd art && blood pkg fetch && blood check && blood lint && blood test
 	$(PYTHON) tools/bench.py --check-only
 
-test: studio check
+test: studio art check
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
@@ -28,6 +44,9 @@ endif
 ifdef RUSTUDIO
 	$(PYTHON) studio/import_scene/verify_color.py "$(BIN)" --rustudio "$(RUSTUDIO)"
 endif
+
+pipeline: tools studio art
+	$(PYTHON) tools/run_pipeline.py
 
 bench:
 	$(PYTHON) tools/bench.py --rust-release --output "$(BUILD)/release.json" $(BENCH_ARGS)

@@ -20,6 +20,8 @@ const help = `BloodStudio ${VERSION} • local Roblox projects
   node agents/bloodstudio.mjs read Jump.server.luau      Read a script
   node agents/bloodstudio.mjs edit Jump.server.luau --find "JUMP_HEIGHT = 8" --replace "JUMP_HEIGHT = 16"
   node agents/bloodstudio.mjs build                      Build a verified RBXL
+  node agents/bloodstudio.mjs playtest                   Build if needed and inspect with Lune
+  node agents/bloodstudio.mjs art -- craft|thumbs|vfx …  Run bloodstudio-art
 Options:
   --project DIR or FILE.project.json (default: bundled Jump Lab)
   --workspace ID       operate only on a previously created copy
@@ -28,11 +30,12 @@ Options:
   --engine FILE        native Blood checker
   --rustudio FILE      use Rustudio --stats for a comparison
   --rojo FILE          path to the Rojo executable
+  --lune FILE          path to the Lune executable
   --no-open            print local URL without opening a browser`;
 
 function parse(words) {
   const args = [], flags = Object.create(null);
-  const values = ['project','workspace','find','replace','engine','rustudio','rojo','manifest','expected-file'];
+  const values = ['project','workspace','find','replace','engine','rustudio','rojo','lune','manifest','expected-file'];
   const booleans = ['portable','read-only','no-open','help','version'];
   for(let i=0;i<words.length;i++){
     const word = words[i];
@@ -64,7 +67,7 @@ async function main(){
   let folder=resolve(f.project||sample),manifest=f.manifest;
   if(folder.toLowerCase().endsWith('.project.json')){manifest=basename(folder);folder=dirname(folder);}
   if(f.workspace!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(f.workspace)) throw new Error('Invalid workspace ID');
-  const ws = new Workspace(folder,{ manifest, engine:f.portable?false:f.engine, rojo:f.rojo, rustudio:f.rustudio });
+  const ws = new Workspace(folder,{ manifest, engine:f.portable?false:f.engine, rojo:f.rojo, lune:f.lune, rustudio:f.rustudio });
   function clientConfig(){
     const config=[entry,'mcp','--project',ws.root];
     for(const [name,value] of Object.entries({manifest,workspace:f.workspace,engine:f.engine,rojo:f.rojo,rustudio:f.rustudio}))
@@ -114,6 +117,14 @@ async function main(){
       return print(await ws.run('edit_script',{...options,path:arg,find:f.find,replace:f.replace}));
     }
     case 'build':return print(await ws.run('build_place',options));
+    case 'playtest':return print(await ws.run('playtest_place',options));
+    case 'art':{
+      const cut = process.argv.indexOf('--');
+      const artArgs = cut >= 0 ? process.argv.slice(cut+1) : args.slice(1);
+      if(!artArgs.length) throw new Error('Specify art arguments after --');
+      const {runArt}=await import('./art.mjs');
+      return print(await runArt(artArgs, ws.root));
+    }
     default:throw new Error('Unknown command. Use --help.');
   }
 }

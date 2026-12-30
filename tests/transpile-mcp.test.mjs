@@ -54,7 +54,8 @@ test('portable, absent and unsupported checkers omit the optional MCP tool',t=>{
                       ['--engine',path.join(root,'demo.project.json')],
                       ['--engine',process.execPath],['--rustudio',process.execPath]]) {
     const {tools,results}=request(root,flags,[translate({source})]);
-    assert.equal(tools.length,6);
+    const core=['list_workspaces','fork_project','list_scripts','read_script','edit_script','build_place'];
+    assert.deepEqual(tools.map(t=>t.name).filter(name=>core.includes(name)), core);
     assert.ok(!tools.some(v=>v.name==='transpile_blood'));
     assert.equal(results[0].error.code,-32602);
   }
@@ -66,8 +67,11 @@ test('read-only MCP returns the same Luau as the native CLI without modifying a 
   const copy=await new Workspace(root).run('fork_project',{id:'naval'});
   const original=fs.readFileSync(path.join(copy.root,'demo.project.json'));
   const {tools,results}=request(root,['--workspace','naval','--read-only'],[translate({source})]);
-  assert.deepEqual(tools.map(t=>t.name),['list_scripts','read_script','transpile_blood']);
-  const tool=tools.at(-1);
+  const names=tools.map(t=>t.name);
+  assert.deepEqual(names.filter(name=>['list_scripts','read_script','transpile_blood'].includes(name)),
+    ['list_scripts','read_script','transpile_blood']);
+  assert.ok(!names.includes('edit_script') && !names.includes('build_place'));
+  const tool=tools.find(t=>t.name==='transpile_blood');
   assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,openWorldHint:false});
   assert.deepEqual(tool.inputSchema.required,['source']);
   assert.deepEqual(Object.keys(tool.inputSchema.properties),['source']);
