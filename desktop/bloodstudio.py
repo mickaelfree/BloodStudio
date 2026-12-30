@@ -14,7 +14,7 @@ gi.require_foreign("cairo")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from editor import Document, EditorError, HERE, FORMATS, Part, number
-from viewport import View, offset, report_items, ink, line
+from viewport import View, offset, report_items
 
 V, H = Gtk.Orientation.VERTICAL, Gtk.Orientation.HORIZONTAL
 ALT = Gdk.ModifierType.ALT_MASK
@@ -61,22 +61,6 @@ def divider():
     return Gtk.Separator(orientation=H)
 
 
-def mark(area, cr, w, h):
-    # Small three-face cube, keyed to the selected block in the viewport.
-    cr.scale(w / 28, h / 28)
-    for points, color in [
-        ([(2, 8), (14, 1), (26, 8), (14, 15)], "ffb092"),
-        ([(2, 10), (13, 16.5), (13, 28), (2, 21)], "ec735f"),
-        ([(26, 10), (15, 16.5), (15, 28), (26, 21)], "b94747"),
-    ]:
-        cr.move_to(*points[0])
-        for point in points[1:]:
-            cr.line_to(*point)
-        cr.close_path()
-        ink(cr, color)
-        cr.fill()
-
-
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, path=None):
         super().__init__(application=app, title="BloodStudio")
@@ -118,8 +102,8 @@ class Window(Gtk.ApplicationWindow):
     def header(self):
         bar = Gtk.HeaderBar()
         title = box(H, 9)
-        logo = Gtk.DrawingArea(content_width=24, content_height=25)
-        logo.set_draw_func(mark)
+        logo = Gtk.Image.new_from_file(str(HERE.parent / "docs/media/bloodstudio.png"))
+        logo.set_pixel_size(31)
         title.append(logo)
         title.append(label("BloodStudio", "brand"))
         bar.pack_start(title)

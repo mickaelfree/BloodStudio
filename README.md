@@ -1,14 +1,31 @@
-# BloodStudio
+<div align="center">
+  <img src="docs/media/bloodstudio.png" width="72" alt="BloodStudio logo">
+  <h1>BloodStudio</h1>
+  <p><strong>Edit block scenes and Luau scripts for Roblox projects on Linux.</strong></p>
+  <p>
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip"><strong>↓ Download Linux x86-64</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 26-second demo</strong></a> &nbsp; · &nbsp;
+    <a href="docs/DEMARRAGE.md">Français</a>
+  </p>
+  <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4">
+    <img src="docs/media/preview.gif" width="800" alt="In BloodStudio, a new block slides between two posts and stretches into an arch over the bridge.">
+  </a>
+  <p>French interface · English demo captions · <a href="docs/media/BloodStudio.fr.srt">French subtitles</a> · GPL-3.0-only</p>
+</div>
 
-An experimental port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The Linux desktop build edits small scenes and Luau projects. GTK 4 and Python provide the interface, Blood handles scene edits and structural checks, and Rustudio runs Play.
+## Try it in a minute
 
-![The skybridge example rendered by BloodStudio with the selected lintel in coral](docs/skybridge.svg)
+1. **Extract the [Linux preview](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip)** and double-click **BloodStudio.desktop**. The Blood engine is included. Check the [GTK dependencies](docs/DESKTOP.md) and [archive checksum](downloads/SHA256SUMS).
+2. **Build the missing arch.** Open **Éditeur de scènes**, select a post on the left and press **Ajouter**. Drag the new block between the posts. Set its Z dimension to 9.2, then click **Redimensionner**. Export a new .rbxlx file.
+3. **Beat [Jump Lab](examples/JumpLab).** Open **Défi Jump Lab**. The last ledge is 11 studs high. Change the jump height from 8 to 16, save with Ctrl+S and build with Ctrl+B. Rojo 7 is required to build. **Jouer** opens the copy in Rustudio.
 
-## Launch the desktop editor
+**Enjoyed the demo?** Star BloodStudio on GitHub to follow the port, or [tell us what you tried](https://github.com/mickaelfree/BloodStudio/issues).
 
-In a prepared Linux bundle, double-click **BloodStudio.desktop**. In a source checkout, install the [desktop dependencies](docs/DESKTOP.md) and build once with `make desktop` using the compiler below. Open the sample, edit a block, inspect a local place or build a trusted Rojo project. The launcher includes an offline performance dashboard and an optional application menu shortcut.
+## What works today
 
-[Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Windows timing kit](tools/windows)
+BloodStudio is an experimental, independent port of [Rustudio](https://github.com/rustudio-org/rustudio) to [Blood](https://github.com/anomalyco/blood). The desktop interface uses Python and GTK 4. The Blood engine edits small anchored block scenes and checks file structure. It can inspect binary places but cannot yet rewrite arbitrary RBXL files. Play requires a separate Rustudio installation.
+
+[Desktop guide](docs/DESKTOP.md) · [Benchmark methods](docs/PERFORMANCE.md) · [Windows timing kit](tools/windows) · [Porting ledger](docs/PORTING.md)
 
 ## Try the editor from a shell
 

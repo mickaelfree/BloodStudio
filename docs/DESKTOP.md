@@ -25,3 +25,7 @@ A project shortcut can supply --project, --place for a separate read-only refere
 ## Benchmarks
 
 **Performances** opens the offline report in your browser. The [measurement protocol](PERFORMANCE.md) explains the different workloads and how to add Windows results. None of these buttons publishes a game.
+
+## Package a tested build
+
+Run `make desktop` and the test suite. Invoke `python3 tools/package_linux.py /path/to/blood-0.0.26` with the directory containing the pinned compiler's notices. The archive uses tracked source files and the two prepared files in build. Keep the public benchmark in build/Comparatif.html and check the archive for local data before sharing it. Public downloads are snapshots. Later source changes require a fresh package.

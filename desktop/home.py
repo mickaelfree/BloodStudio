@@ -45,7 +45,7 @@ def desktop_file(args):
     cmd = ' '.join(map(quoted, [sys.executable, '-B', HERE / 'home.py', *args]))
     return ('[Desktop Entry]\nType=Application\nName=BloodStudio\n'
             'Comment=Édition de scènes et de scripts Luau\n'
-            f'Exec={cmd}\nIcon=applications-development\n'
+            f'Exec={cmd}\nIcon={ROOT / "docs/media/bloodstudio.png"}\n'
             'Terminal=false\nCategories=Development;GTK;\n')
 
 
@@ -70,7 +70,12 @@ class Launcher(Gtk.Application):
         self.box = box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         for side in ('top', 'bottom', 'start', 'end'):
             getattr(box, 'set_margin_' + side)(26)
-        box.append(label("BLOODSTUDIO    /    ATELIER LOCAL", "kicker"))
+        brand = Gtk.Box(spacing=10)
+        icon = Gtk.Image.new_from_file(str(ROOT / "docs/media/bloodstudio.png"))
+        icon.set_pixel_size(32)
+        brand.append(icon)
+        brand.append(label("BLOODSTUDIO    /    ATELIER LOCAL", "kicker"))
+        box.append(brand)
         box.append(label("Ouvrir un espace", "hero"))
         if self.args.project:
             self.tile(self.args.name, "Modifier les sources de travail, construire et tester",
@@ -80,6 +85,10 @@ class Launcher(Gtk.Application):
         if self.args.place:
             self.tile("Inspecter la place", "Lire le fichier de référence sans le modifier",
                       "document-properties-symbolic", lambda: self.start('bloodstudio.py', self.args.place))
+        example = ROOT / 'examples/JumpLab/JumpLab.project.json'
+        if example.is_file() and not self.args.project:
+            self.tile("Défi Jump Lab", "Modifie la hauteur du saut dans Jump.server.luau",
+                      "applications-science-symbolic", lambda: self.start('project.py', example))
         self.tile("Autre projet Rojo…", "Choisir un fichier .project.json dans une copie locale",
                   "folder-open-symbolic", self.choose)
         if self.args.report.is_file():
