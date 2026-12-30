@@ -106,6 +106,8 @@ Open `build/skybridge.svg` in a browser to see the preview. Rustudio can open th
 | `--stats FILE.rbxlx` | Count XML instances by class and report maximum depth. Also accepts RBXMX models. |
 | `--inspect FILE.rbxl` | List binary chunk boundaries and compression hints in RBXL and RBXM. |
 | `--classes FILE.rbxl` | Decode raw, LZ4 or Zstandard INST records and check the class and instance totals. |
+| `--ui-preview FILE.ui` | Preview a [declarative Roblox UI](studio/ui/README.md) as SVG at phone, tablet, PC or console size. |
+| `--ui-export FILE.ui` | Export that UI as an RBXLX place under StarterGui. `--ui-rbxm`, `--ui-png` and `--ui-rojo` are also available. |
 
 Use `-` as the scene command file to read standard input. The [binary inspector](studio/inspect/README.md) and [XML scanner](studio/xml_stats/README.md) never execute scripts. Use disposable files while the port and compiler are experimental.
 
