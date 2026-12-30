@@ -32,6 +32,10 @@ const artTools = [
   ['thumbs_critique', 'Merge a local critique JSON into an analysis document.', { workspace, analysis: text('Workspace-relative analysis JSON.'), critique: text('Workspace-relative critique JSON.') }, ['analysis','critique'], true],
   ['vfx_gen', 'Generate a 16-frame VFX sheet PNG.', { workspace, kind: text('burst, aura, ring, coins, sparkle, shield, pillar, shards, flash or blast.'), color: text('#rrggbb'), seed: text('Integer seed.'), output: text('Workspace-relative PNG path.') }, ['output'], false],
   ['vfx_check', 'Check a 1024px VFX sheet.', { workspace, sheet: text('Workspace-relative PNG path.'), mode: text('oneshot or loop.') }, ['sheet'], true],
+  ['vfx_presets', 'List parametric Périgée VFX presets and exposed parameters.', { workspace }, [], true],
+  ['vfx_chain', 'Bake a parametric VFX preset to a flipbook, preview, JSON and Roblox emitter settings.', { workspace, preset: text('lift-beam, plasma, tracer, reentry, glassing or shield.'), seed: text('Integer seed.'), color: text('Optional #rrggbb.'), intensity: text('Optional intensity.'), output: text('Workspace-relative output directory.') }, ['preset','output'], false],
+  ['interior_gen', 'Generate a seeded 6-12 room ship interior with OBJ, glTF, SVG and JSON.', { workspace, seed: text('Integer seed.'), rooms: text('Room count 6-12.'), output: text('Workspace-relative output directory.') }, ['output'], false],
+  ['interior_check', 'Check a generated interior JSON graph.', { workspace, plan: text('Workspace-relative interior JSON path.') }, ['plan'], true],
 ].map(([name, description, properties, required, readOnlyHint]) => ({
   name, description, inputSchema: { type:'object', properties, required, additionalProperties:false },
   annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: name === 'thumbs_generate' }

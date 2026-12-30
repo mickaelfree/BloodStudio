@@ -58,7 +58,7 @@ Three [Linux desktop traces](results/desktop-linux.json) recorded median peak me
 | Windows | `BloodStudio-Agents.cmd` | Native test pending |
 | macOS | `BloodStudio-Agents.command` | Native test pending |
 
-The [local pipeline](docs/PIPELINE.md) installs pinned Rojo 7 and Lune, then builds and playtests an agent copy. The same tree includes Blood tools for layered PNG editing, thumbnail briefs and 16-frame VFX sheets.
+The [local pipeline](docs/PIPELINE.md) installs pinned Rojo 7 and Lune, then builds and playtests an agent copy. The same tree includes Blood tools for layered PNG editing, thumbnail briefs, 16-frame VFX sheets, a parametric Périgée VFX chain and seeded ship-interior plans.
 
 The [portable editor](docs/AGENTS.md) runs locally in your browser. The HTTP handler and UI logic were exercised in memory. An end-to-end browser launch still needs verification. Bring your own AI client. BloodStudio does not start a model, merge changes or publish games.
 
