@@ -134,12 +134,82 @@ static double span_x(BinaryView *v,guint row) {
     return hi-lo;
 }
 
+// Inspect an independently generated, rotated hierarchy through the same
+// selection, projection and camera paths as a normal Explorer interaction.
+static bool at_marker(BinaryView *v) {
+    return v->marker_valid==15 && fabs(v->marker_xy[0]-320)<0.001 &&
+           fabs(v->marker_xy[1]-240)<0.001;
+}
+
+static int32_t check_attachment_view(BinaryView *v,unsigned step,bool posed) {
+    if (v->rows->len!=(posed ? 9u : 8u) || !v->snapshot || (step==0 && !v->faces->len)) return 0;
+    BinaryRow *mount=g_ptr_array_index(v->rows,2);
+    BinaryRow *tip=g_ptr_array_index(v->rows,3);
+    BinaryRow *joint=g_ptr_array_index(v->rows,4);
+    BinaryRow *floating=g_ptr_array_index(v->rows,posed ? 7 : 6);
+    switch (step) {
+    case 0:
+        if (!binary_mapped(v->canvas) || !tip->extra || !joint->extra ||
+            tip->id!=0 || tip->vectors[1][1]!=1 || tip->extra[0][0]!=11 ||
+            tip->extra[0][1]!=4 || tip->extra[0][2]!=-2 ||
+            joint->extra[0][0]!=(posed ? 11 : 12) || joint->extra[0][1]!=(posed ? 6 : 4) ||
+            joint->extra[0][2]!=(posed ? -1 : -2)) return 0;
+        if (posed && (!(joint->available & (1u<<9)) || joint->extra[4][0]!=2)) return 0;
+        reveal(v,tip);
+        if (!v->marker_dirty || !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"WorldPos")) return 0;
+        return 2;
+    case 1:
+        if (bs_binary_pending() || v->marker_valid!=15 || at_marker(v)) return 0;
+        g_signal_emit_by_name(v->focus,"clicked");
+        if (v->point_count!=1 || bs_binary_focus_point(v,0)!=3 ||
+            !bs_binary_in_focus(v,4) || bs_binary_focus_point(v,1)!=-1) return 0;
+        return 2;
+    case 2:
+        if (!at_marker(v) || !v->selected || v->selected!=tip) return 0;
+        // Tip's local +Z is world +X, while +X maps to world +Y.
+        if (v->marker_xy[6]<350 || v->marker_xy[3]>=240) return 0;
+        reveal(v,joint);
+        g_signal_emit_by_name(v->focus,"clicked");
+        return 2;
+    case 3:
+        if (!at_marker(v) || v->selected!=joint || bs_binary_pending()) return 0;
+        orbit_begin(NULL,0,0,v);
+        orbit_update(NULL,-90,-45,v);
+        return 2;
+    case 4:
+        if (!at_marker(v)) return 0;
+        reveal(v,mount);
+        reveal_range(v,joint,TRUE);
+        g_signal_emit_by_name(v->focus,"clicked");
+        if (v->point_count!=3 || bs_binary_focus_point(v,0)!=2 ||
+            bs_binary_focus_point(v,2)!=4) return 0;
+        return 2;
+    case 5:
+        if (!v->marker_valid || at_marker(v)) return 0;
+        reveal(v,floating);
+        if (v->marker_valid || bs_binary_pending() ||
+            !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"World frame unavailable")) return 0;
+        g_signal_emit_by_name(v->focus,"clicked");
+        return 2;
+    case 6:
+        if (v->marker_valid || v->point_count || !strstr(gtk_label_get_text(GTK_LABEL(v->hint)),
+            "No supported parts")) return 0;
+        reveal(v,tip);
+        if (!bs_binary_pending()) return 0;
+        g_signal_emit_by_name(v->close,"clicked");
+        return !bs_binary_dock() && !bs_binary_pending();
+    default: return 0;
+    }
+}
+
 int32_t bs_binary_test_view(void) {
     GtkWidget *dock=bs_binary_dock();
     if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return 0;
     BinaryView *v=bs_binary_current();
     if (!v || !binary_mapped(dock)) return 0;
     unsigned step=v->test_step++;
+    if (!g_strcmp0(v->filename,"Rig.rbxm")) return check_attachment_view(v,step,false);
+    if (!g_strcmp0(v->filename,"Pose.rbxm")) return check_attachment_view(v,step,true);
     if (!step && !check_binary_controls(v)) return 0;
     if (v->toggle) {
         if (step==0) {

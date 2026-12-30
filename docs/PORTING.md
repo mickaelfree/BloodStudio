@@ -2,6 +2,16 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Binary attachment frames · source candidate based on eafcdbc · 30 December 2026
+
+The read-only native inspector now computes a world position and basis for explicitly placed attachments and bones. Blood composes parent frames in preorder, including a serialized Bone.Transform for the posed bone and its descendants. **F** combines directly selected points with the bounds of selected parts and descendant parts. Only the active attachment draws axes. The overlay has no hit volume. See Rustudio's [attachment math](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/crates/rustudio-core/src/attachment.rs) and [selection bounds](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/app.rs#L3759-L3800).
+
+The reader preserves the original snapshot. It leaves unsupported parent chains, missing local frames and invalid rotations unresolved. Model pivots, animation, mesh skinning, attachment picking and binary edits are still outstanding. The marker is a diagnostic overlay. Visual parity has not been measured.
+
+- Run `python3 -B -m unittest discover -s tests -p 'test_binary*.py' -v`. Here 18 passed and six skipped. The Python oracle exercised 24 orientations both with and without a pose, seven malformed pose columns, and a scriptless place. The four pinned Rojo files yielded 111 reference rows. Separate local checks exercised 63 selection masks with simulated widgets and 48 offscreen overlay cases with the Cairo runtime under UBSan.
+- With Blood 0.0.26 on PATH and RUSTUDIO set to a local executable, the tests also compare release Blood with the Python oracle and check 36 world-frame components against Rustudio Play on the same generated RBXL. Only Play gets the fixed inspection script. This is a correctness test. No new performance or memory results.
+- Run `make test-binary-preview` for the Rig and Pose GTK traces, then `make test`, `make test-desktop` and `make test-fusion`. Blood, Rustudio and GTK development dependencies were unavailable here. Eight new Blood tests, the runtime comparison, desktop traces and six visual comparisons still need a configured host. Keep the stable launcher and downloads unchanged until validation.
+
 ## Roblox objects and character starts · source candidate based on 7074940 · 30 December 2026
 
 The editable Blood document now carries the class of each [Part, SpawnLocation or Seat](../studio/import_scene/README.md) independently of the object name. The two new classes use fixed boolean profiles. Unknown properties still fail the exact re-export check. Existing ordinary Part XML keeps the old spelling. Both the native editor and the command scripts reject additions beyond the 8,192-ID editing budget. Binary inspection stays read-only.

@@ -127,11 +127,12 @@ def float_plane(raw, n):
 
 
 def geometry(name, raw, refs, instances):
-    if not raw or raw[0] != (16 if name == "CFrame" else 14):
+    frame = {"CFrame": "cframe", "Transform": "bone_transform"}.get(name)
+    if not raw or raw[0] != (16 if frame else 14):
         raise ValueError("Unexpected geometry column")
     n = len(refs)
     cursor = 1
-    if name == "CFrame":
+    if frame:
         for ref in refs:
             code = raw[cursor]
             cursor += 1
@@ -143,7 +144,7 @@ def geometry(name, raw, refs, instances):
                 cursor += 36
                 axes = [matrix[i::3] for i in range(3)]
             right, up, back = map(xyz, axes)
-            instances[ref]["cframe"] = dict(right=right, up=up, back=back)
+            instances[ref][frame] = dict(right=right, up=up, back=back)
 
     if len(raw) != cursor + 12 * n:
         raise ValueError("Unexpected vector column length")
@@ -152,8 +153,8 @@ def geometry(name, raw, refs, instances):
         vectors.append(list(float_plane(raw[cursor:cursor + 4 * n], n)))
         cursor += n * 4
     for ref, vector in zip(refs, zip(*vectors), strict=True):
-        if name == "CFrame":
-            instances[ref]["cframe"]["position"] = xyz(vector)
+        if frame:
+            instances[ref][frame]["position"] = xyz(vector)
         else:
             instances[ref]["size"] = xyz(vector)
 
@@ -180,7 +181,7 @@ def expected(data, lz4):
             for ref in refs:
                 instances[ref] = dict(referent=ref, class_name=name, name=name,
                                       source="", has_source=False, anchored=-1, can_collide=-1,
-                                      size=None, cframe=None, rgb=-1, transparency=None, locked=-1)
+                                      size=None, cframe=None, bone_transform=None, rgb=-1, transparency=None, locked=-1)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
@@ -188,6 +189,7 @@ def expected(data, lz4):
             part = cls in PART_CLASSES
             script = cls in {"Script", "LocalScript", "ModuleScript"}
             if not (name in {"Name", "CFrame"} or (name == "Source" and script)
+                    or (cls == "Bone" and name == "Transform")
                     or (part and name in {"Anchored", "CanCollide", "Locked", "Size", "size",
                                           "Color3uint8", "Transparency"})):
                 continue

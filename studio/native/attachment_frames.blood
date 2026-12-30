@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-only
+namespace native_editor
+
+// Adapted from the Rustudio contributors’ crates/rustudio-core/src/attachment.rs
+// at a00f0eb849499ad604bdab700d1cd259e004e2df.
+// The binary decoder keeps the three basis columns in right, up, back order.
+// Use f64 throughout a chain, including translations. A direction has no
+// translation term. An optional serialized Bone.Transform affects descendants.
+priv fn attachment_direction(frame: inspect.Transform, v: inspect.Dimensions) -> inspect.Dimensions {
+    inspect.Dimensions {
+        x: frame.right.x*v.x + frame.up.x*v.y + frame.back.x*v.z,
+        y: frame.right.y*v.x + frame.up.y*v.y + frame.back.y*v.z,
+        z: frame.right.z*v.x + frame.up.z*v.y + frame.back.z*v.z,
+    }
+}
+
+priv fn attachment_compose(parent: inspect.Transform, child: inspect.Transform) -> inspect.Transform {
+    let v = attachment_direction(parent, child.position)
+    let p = parent.position
+    inspect.Transform {
+        position: inspect.Dimensions { x: p.x + v.x, y: p.y + v.y, z: p.z + v.z },
+        right: attachment_direction(parent, child.right),
+        up: attachment_direction(parent, child.up),
+        back: attachment_direction(parent, child.back),
+    }
+}
+
+priv fn attachment_bounded(v: inspect.Dimensions, limit: f64) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite() &&
+        v.x.abs() <= limit && v.y.abs() <= limit && v.z.abs() <= limit
+}
+
+priv fn attachment_axis(v: inspect.Dimensions) -> scene.Vec3 {
+    scene.vec(v.x.to_f32(), v.y.to_f32(), v.z.to_f32())
+}
+
+// Check bounds before narrowing, then apply exactly the viewport's rotation
+// test, including handedness. A parent needs a frame even if Size is absent.
+priv fn attachment_valid(f: inspect.Transform) -> bool {
+    if !attachment_bounded(f.position, 1.0e7) || !attachment_bounded(f.right, 2.0) ||
+        !attachment_bounded(f.up, 2.0) || !attachment_bounded(f.back, 2.0) { return false }
+    let probe = scene.OrientedBox {
+        id: 1, center: attachment_axis(f.position), size: scene.vec(1.0, 1.0, 1.0),
+        right: attachment_axis(f.right), up: attachment_axis(f.up), back: attachment_axis(f.back)
+    }
+    probe.renderable()
+}
+
+priv fn attachment_identity() -> inspect.Transform {
+    inspect.Transform {
+        position: inspect.Dimensions { x: 0.0, y: 0.0, z: 0.0 },
+        right: inspect.Dimensions { x: 1.0, y: 0.0, z: 0.0 },
+        up: inspect.Dimensions { x: 0.0, y: 1.0, z: 0.0 },
+        back: inspect.Dimensions { x: 0.0, y: 0.0, z: 1.0 },
+    }
+}
+
+// One slot per depth. A missing frame blocks inheritance until another
+// independent support. The support depth counts the same 4096 parent visits
+// as Rustudio without having to rescan ancestors at each row.
+priv struct AttachmentPath {
+    id: i32,
+    support: u64,
+    frame: Option<inspect.Transform>,
+}
+
+priv fn attachment_child(base: inspect.Transform, offset: inspect.Transform) -> Option<inspect.Transform> {
+    if !attachment_valid(offset) { return .None }
+    let frame = attachment_compose(base, offset)
+    if !attachment_valid(frame) { return .None }
+    .Some(move frame)
+}
+
+// A Bone's own WorldCFrame omits its pose. Its TransformedWorldCFrame and
+// every descendant always use that pose when the file contains one.
+priv fn AttachmentPath.resolve(mut entry: AttachmentPath, node: inspect.Node,
+                               parent: AttachmentPath, posed: bool) -> Option<inspect.Transform> {
+    entry.support = parent.support
+    if node.depth - parent.support > 4096 { return .None }
+    let .Some(origin) = parent.frame else { return .None }
+    if node.class_name == "Folder" {
+        entry.frame = .Some(origin.clone())
+        return .None
+    }
+    // A Model, Actor or Tool needs its own pivot. Do not silently skip it.
+    if node.class_name != "Attachment" && node.class_name != "Bone" { return .None }
+    let .Some(offset) = node.cframe else { return .None }
+    let .Some(rest) = attachment_child(origin, offset) else { return .None }
+    if node.class_name == "Bone" && node.bone_transform is .Some(pose) {
+        entry.frame = attachment_child(rest, pose)
+        if posed { return entry.frame.clone() }
+    } else { entry.frame = .Some(rest.clone()) }
+    .Some(rest.clone())
+}
+
+// inspect.hierarchy supplies validated preorder. Process each row once and
+// retain just the active path. Keep the result aligned with every Explorer row,
+// including scripts, unsupported parents and items outside Workspace.
+priv fn resolve_attachments(nodes: Vec<inspect.Node>, posed: bool) -> Vec<Option<inspect.Transform>> {
+    let has_workspace = false
+    for node in nodes {
+        if node.depth == 0 && node.class_name == "Workspace" {
+            has_workspace = true
+            break
+        }
+    }
+    let inside = false
+    let path: Vec<AttachmentPath> = []
+    let world: Vec<Option<inspect.Transform>> = []
+    for i in 0u64..nodes.len() {
+        world.push(.None)
+        let depth = nodes[i].depth
+        if depth == 0 {
+            inside = (!has_workspace || nodes[i].class_name == "Workspace") && nodes[i].parent == -1
+        }
+        if !inside { continue }
+        while path.len() > depth { let _ = path.try_pop() }
+        if path.len() != depth { continue }
+        if depth > 0 && path[depth - 1].id != nodes[i].parent { continue }
+        let entry = AttachmentPath { id: nodes[i].referent, support: depth, frame: .None }
+        if nodes[i].class_name == "Terrain" {
+            entry.frame = .Some(attachment_identity())
+        } else if inspect.part_class(nodes[i].class_name) || nodes[i].class_name == "Camera" {
+            if nodes[i].cframe is .Some(base) && attachment_valid(base) {
+                entry.frame = .Some(base.clone())
+            }
+        } else if depth > 0 {
+            world[i] = entry.resolve(nodes[i], path[depth - 1], posed)
+        }
+        path.push(move entry)
+    }
+    world
+}
+
+priv fn attachment_frames(nodes: Vec<inspect.Node>) -> Vec<Option<inspect.Transform>> {
+    resolve_attachments(nodes, false)
+}
+
+priv fn transformed_attachments(nodes: Vec<inspect.Node>) -> Vec<Option<inspect.Transform>> {
+    resolve_attachments(nodes, true)
+}

@@ -94,6 +94,8 @@ Si un grand sol ou un océan rend le reste de la scène minuscule, l’éditeur 
 
 L’aperçu représente les pièces par des boîtes orientées. Il ignore le terrain et les pièces sans taille ou transformation exploitable. Au-delà de 4 096 boîtes, seuls l’arborescence et les détails restent disponibles.
 
+Dans cette version source, sélectionne **Attachment** ou **Bone** dans Explorer et appuie sur **F** pour cadrer son origine. Les axes X, Y et Z sont en rouge, vert et bleu. Les propriétés distinguent le repère local, le repère dans la scène et la transformation éventuelle de l’os. Si le repère est indéterminé, le message « World frame unavailable » apparaît. L’inspection reste en lecture seule.
+
 Utilise Maj+clic ou Maj+↑ et Maj+↓ pour sélectionner une plage de lignes visibles. Les propriétés correspondent au dernier objet ciblé. Les couleurs Color3uint8 sont reprises sur les boîtes. **Save exact copy…** écrit les octets d’origine sous un nom libre de même extension.
 
 **Close binary**, Échap ou Ctrl+W rétablit le document précédent. L’inspecteur ne lance aucun script. **File → Publish** et Jouer restent désactivés pendant l’inspection. Dans l’inspecteur, **Publish .rbxl…** utilise la copie exacte du fichier binaire à l’ouverture. Ce bouton est réservé aux fichiers .rbxl avec une seule racine Workspace, une hiérarchie reconnue et une fin de fichier complète. Les scripts inclus ne sont pas vérifiés. Les modèles .rbxm ne sont pas publiables.

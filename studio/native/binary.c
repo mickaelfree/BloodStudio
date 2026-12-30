@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "binary_paint.h"
+#include "attachment_axes.h"
 #include "binary_tree.h"
 #include "binary_motion.h"
 #include "camera_input.h"
@@ -25,6 +26,8 @@ typedef struct {
     bool has_transparency;
     double transparency;
     double vectors[5][3];
+    // Allocate derived world and optional Bone.Transform columns only on demand.
+    double (*extra)[3];
 } BinaryRow;
 
 typedef struct {
@@ -40,6 +43,10 @@ typedef struct {
     GtkWidget *toggle, *focus;
     BsBinaryMotion motion;
     bool *mask;
+    guint *points, point_count;
+    bool marker_dirty;
+    unsigned marker_valid;
+    float marker_xy[8];
     unsigned test_step;
     gboolean showing_all;
     BsTreeNode *tree;
@@ -56,6 +63,7 @@ static void free_row(gpointer data) {
     g_free(row->class_name);
     g_free(row->search);
     g_free(row->source);
+    g_free(row->extra);
     g_free(row);
 }
 
@@ -67,6 +75,7 @@ static void free_view(gpointer data) {
     g_ptr_array_unref(view->rows);
     g_array_unref(view->faces);
     g_free(view->mask);
+    g_free(view->points);
     g_free(view->tree);
     g_free(view->styles);
     g_free(view);
@@ -107,6 +116,7 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
     BsBinaryFit fit = bs_binary_fit(w,h);
     bs_binary_paint(cr,fit,(const BsBinaryFace *)v->faces->data,v->faces->len,
                     v->styles,v->rows->len);
+    bs_attachment_axes(cr,fit,v->marker_xy,v->marker_valid);
 }
 
 static const char camera_hint[] =
@@ -119,12 +129,15 @@ BinaryView *bs_binary_current(void) {
 
 bool bs_binary_pending(void) {
     BinaryView *v=bs_binary_current();
-    return v && bs_motion_pending(&v->motion);
+    return v && (v->marker_dirty || bs_motion_pending(&v->motion));
 }
 
 int32_t bs_binary_poll(BinaryView *v,float *x,float *y,float *px,float *py) {
     if (!v || v!=bs_binary_current()) return 0;
-    return bs_motion_poll_at(&v->motion,x,y,px,py);
+    int cmd=bs_motion_poll_at(&v->motion,x,y,px,py);
+    // Coalesce marker-only changes. Camera commands also refresh the marker.
+    if (!cmd && v->marker_dirty) { v->marker_dirty=false; return 109; }
+    return cmd;
 }
 
 bool bs_binary_in_focus(BinaryView *v,uint64_t i) {
@@ -138,7 +151,7 @@ void bs_binary_begin_frame(BinaryView *v) {
 void bs_binary_finish_frame(BinaryView *v,int32_t cmd,bool changed) {
     if (!changed) {
         if (cmd==BS_FOCUS)
-            gtk_label_set_text(GTK_LABEL(v->hint),"No supported parts in this selection.");
+            gtk_label_set_text(GTK_LABEL(v->hint),"No supported parts or resolved attachments in this selection.");
         return;
     }
     if (cmd==BS_FULL || cmd==BS_CONTENT) {
@@ -156,6 +169,16 @@ static void request_focus(GtkButton *button,gpointer data) {
     if (!v->selected || v->limit) return;
     if (!v->mask) v->mask=g_new(bool,v->rows->len);
     for (guint i=0;i<v->rows->len;++i) v->mask[i]=v->styles[i].selected;
+    // F snapshots explicit attachment selections separately from the
+    // expanded part mask, even if a different row is clicked before polling.
+    v->point_count=0;
+    for (guint i=0;i<v->rows->len;++i) {
+        if (!v->mask[i]) continue;
+        BinaryRow *row=g_ptr_array_index(v->rows,i);
+        if (!(row->available & (1u<<5))) continue;
+        if (!v->points) v->points=g_new(guint,v->rows->len);
+        v->points[v->point_count++]=i;
+    }
     bs_binary_focus_mask(v->tree,v->rows->len,v->mask);
     bs_motion_request(&v->motion,BS_FOCUS);
 }
@@ -246,6 +269,10 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     if (from==SIZE_MAX || to==SIZE_MAX) v->anchor=r;
     bool changed = !r || v->selected != r;
     v->selected = r;
+    if (changed) {
+        v->marker_valid=0;
+        v->marker_dirty=r && !v->limit && (r->available & (1u<<5));
+    }
     for (guint i=0;i<v->rows->len;i++) v->styles[i].selected=0;
     for (guint i=0;i<v->filtered->len;i++) {
         if (!bs_binary_contains(range,i)) continue;
@@ -277,10 +304,17 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
         g_string_append_printf(details,"\nAnchored  %s     CanCollide  %s",flag(r->anchored),flag(r->collide));
     if (r->locked!=-1) g_string_append_printf(details,"\nLocked  %s",flag(r->locked));
     if (r->has_transparency) g_string_append_printf(details,"\nTransparency  %.9g",r->transparency);
-    static const char *fields[] = {"Size","Position","Right","Up","Back"};
+    bool attachment=!strcmp(r->class_name,"Attachment") || !strcmp(r->class_name,"Bone");
+    if (attachment && !(r->available & (1u<<5)))
+        g_string_append(details,"\nWorld frame unavailable");
+    static const char *fields[] = {"Size","Position","Right","Up","Back",
+        "WorldPos","WorldRight","WorldUp","WorldBack","Offset","Offset X","Offset Y","Offset Z"};
     for (guint i=0; i<G_N_ELEMENTS(fields); ++i) {
         if (!(r->available & (1u<<i))) continue;
-        const double *a = r->vectors[i];
+        if (i==1 && attachment) g_string_append(details,"\nLocal CFrame");
+        if (i==5) g_string_append(details,"\nWorld frame · XYZ");
+        if (i==9) g_string_append(details,"\nBone.Transform");
+        const double *a = i<5 ? r->vectors[i] : r->extra[i-5];
         g_string_append_printf(details,"\n%-10s %.9g, %.9g, %.9g",fields[i],a[0],a[1],a[2]);
     }
     if (r->source) g_string_append_printf(details,"\nSource  ·  %zu bytes  ·  Read only",strlen(r->source));
@@ -557,7 +591,7 @@ BinaryView *bs_binary_open(void) {
     GtkWidget *heading = line(properties,"panel");
     append(heading,expand(cell("Properties","title")));
     v->focus = append(heading,gtk_button_new_with_label("Focus"));
-    gtk_widget_set_tooltip_text(v->focus,"Frame selection and descendants (F)");
+    gtk_widget_set_tooltip_text(v->focus,"Frame selected attachments, parts and descendant parts (F)");
     g_signal_connect(v->focus,"clicked",G_CALLBACK(request_focus),v);
     v->parent = append(heading,gtk_button_new_with_label("Go to parent"));
     g_signal_connect(v->parent,"clicked",G_CALLBACK(parent_clicked),v);
@@ -622,11 +656,30 @@ void bs_binary_transparency(BinaryView *v, double value) {
 
 void bs_binary_vector(BinaryView *v, int32_t field, double x, double y, double z) {
     BinaryRow *r = last_row(v);
-    if (field<0 || field>=5) return;
+    if (field<0 || field>=13) return;
+    if (field>=5 && !r->extra) r->extra=g_malloc0_n(8,sizeof *r->extra);
+    double *a=field<5 ? r->vectors[field] : r->extra[field-5];
     r->available |= 1u<<field;
-    r->vectors[field][0] = x;
-    r->vectors[field][1] = y;
-    r->vectors[field][2] = z;
+    a[0]=x; a[1]=y; a[2]=z;
+}
+
+int32_t bs_binary_focus_point(BinaryView *v, uint64_t offset) {
+    return offset<v->point_count ? (int32_t)v->points[offset] : -1;
+}
+
+int32_t bs_binary_marker_row(BinaryView *v) {
+    v->marker_dirty=false;
+    v->marker_valid=0;
+    if (v->limit || !v->selected || !(v->selected->available & (1u<<5))) return -1;
+    gtk_widget_queue_draw(v->canvas);
+    return (int32_t)v->selected->index;
+}
+
+void bs_binary_marker_point(BinaryView *v, int32_t axis, float x, float y) {
+    if (axis<0 || axis>3 || !isfinite(x) || !isfinite(y)) return;
+    v->marker_xy[axis*2]=x;
+    v->marker_xy[axis*2+1]=y;
+    v->marker_valid |= 1u<<axis;
 }
 
 void bs_binary_source(BinaryView *v, const uint8_t *text, size_t length) {
