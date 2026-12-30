@@ -11,6 +11,7 @@ import ctypes
 from ctypes.util import find_library
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,11 @@ from tempfile import TemporaryDirectory
 
 from check_cli import FIXTURES, reference
 
+PART_CLASSES = {
+    "Part", "SpawnLocation", "MeshPart", "WedgePart", "CornerWedgePart", "TrussPart",
+    "Seat", "VehicleSeat", "SkateboardPlatform", "UnionOperation", "NegateOperation",
+    "IntersectOperation", "Terrain", "PartOperation", "BasePart",
+}
 STUDIO = Path(__file__).resolve().parents[1]
 NESTED = "models/three-nested-folders/binary.rbxm"
 
@@ -81,7 +87,64 @@ def text(data, start):
     return data[start + 4:end].decode("utf-8"), end
 
 
+def xyz(values):
+    if not all(map(math.isfinite, values)):
+        raise ValueError("Non-finite geometry")
+    return dict(zip("xyz", values, strict=True))
+
+
+def rotation(code):
+    # Roblox NormalId order: +X, +Y, +Z, -X, -Y, -Z.
+    axes = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 0, -1)]
+    a, b = divmod(code - 1, 6)
+    if a not in range(6) or a % 3 == b % 3:
+        raise ValueError("Unknown orientation")
+    right, up = axes[a], axes[b]
+    back = tuple(right[i] * up[j] - right[j] * up[i] for i, j in ((1, 2), (2, 0), (0, 1)))
+    return right, up, back
+
+
+def geometry(name, raw, refs, instances):
+    if not raw or raw[0] != (16 if name == "CFrame" else 14):
+        raise ValueError("Unexpected geometry column")
+    n = len(refs)
+    cursor = 1
+    if name == "CFrame":
+        for ref in refs:
+            code = raw[cursor]
+            cursor += 1
+            if code:
+                axes = rotation(code)
+            else:
+                # Rustudio crates/rustudio-core/src/math.rs, Xform::from_cframe.
+                matrix = struct.unpack_from("<9f", raw, cursor)
+                cursor += 36
+                axes = [matrix[i::3] for i in range(3)]
+            right, up, back = map(xyz, axes)
+            instances[ref]["cframe"] = dict(right=right, up=up, back=back)
+
+    if len(raw) != cursor + 12 * n:
+        raise ValueError("Unexpected vector column length")
+    vectors = []
+    for _ in range(3):
+        planes = [raw[cursor + i * n:cursor + (i + 1) * n] for i in range(4)]
+        values = []
+        for octets in zip(*planes, strict=True):
+            word = int.from_bytes(bytes(octets), "big")
+            bits = ((word & 1) << 31) | (word >> 1)
+            values.append(struct.unpack(">f", bits.to_bytes(4, "big"))[0])
+        vectors.append(values)
+        cursor += n * 4
+    for ref, vector in zip(refs, zip(*vectors), strict=True):
+        if name == "CFrame":
+            instances[ref]["cframe"]["position"] = xyz(vector)
+        else:
+            instances[ref]["size"] = xyz(vector)
+
+
 def expected(data, lz4):
+    # Only for the checksum-pinned files and local synthetic input.
+    seen = set()
     classes, instances, children = {}, {}, {}
     for chunk in reference(data)["chunks"]:
         start = chunk["offset"] + 16
@@ -98,14 +161,43 @@ def expected(data, lz4):
             count, = struct.unpack_from("<I", raw, pos + 1)
             classes[key] = list(column(raw, pos + 5, count))
             for ref in classes[key]:
-                instances[ref] = dict(referent=ref, class_name=name, name=name)
+                instances[ref] = dict(referent=ref, class_name=name, name=name,
+                                      source="", has_source=False, anchored=-1, can_collide=-1,
+                                      size=None, cframe=None)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
-            if name == "Name":
+            refs = classes[key]
+            if not refs:
+                continue
+            cls = instances[refs[0]]["class_name"]
+            part = cls in PART_CLASSES
+            script = cls in {"Script", "LocalScript", "ModuleScript"}
+            if not (name in {"Name", "CFrame"} or (name == "Source" and script)
+                    or (part and name in {"Anchored", "CanCollide", "Size", "size"})):
+                continue
+            prop = key, "Size" if part and name == "size" else name
+            if prop in seen:
+                raise ValueError("Duplicate fixture property")
+            seen.add(prop)
+            if name in {"Name", "Source"}:
+                if raw[pos] != 1:
+                    raise ValueError("Unexpected string type")
                 pos += 1
-                for ref in classes[key]:
-                    instances[ref]["name"], pos = text(raw, pos)
+                for ref in refs:
+                    instances[ref][name.lower()], pos = text(raw, pos)
+                    if name == "Source":
+                        instances[ref]["has_source"] = True
+                if pos != len(raw):
+                    raise ValueError("Unexpected string column length")
+            elif name in {"Anchored", "CanCollide"}:
+                if raw[pos] != 2 or any(value > 1 for value in raw[pos + 1:]):
+                    raise ValueError("Unexpected Boolean column")
+                field = "anchored" if name == "Anchored" else "can_collide"
+                for ref, value in zip(refs, raw[pos + 1:], strict=True):
+                    instances[ref][field] = value
+            else:
+                geometry(name, raw[pos:], refs, instances)
         elif chunk["name"] == "PRNT":
             count, = struct.unpack_from("<I", raw, 1)
             subjects = column(raw, 5, count)
@@ -155,7 +247,9 @@ def rustudio_check(rustudio, root, source, nodes):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
-    parser.add_argument("--rustudio", type=Path, help="optional installed Rustudio executable")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--rustudio", type=Path, help="optional installed Rustudio executable")
+    options.add_argument("--reference-only", action="store_true", help="inspect pinned inputs without Blood")
     args = parser.parse_args()
     library = find_library("lz4")
     if not library:
@@ -165,17 +259,23 @@ def main():
     lz4.restype = ctypes.c_int
     with TemporaryDirectory(prefix="bloodstudio-hierarchy-") as temp:
         root = Path(temp)
-        program = build(root)
+        program = None if args.reference_only else build(root)
         for name, digest in FIXTURES.items():
             data = (args.fixtures / name).read_bytes()
             if sha256(data).hexdigest() != digest:
                 raise SystemExit("Unexpected Rojo fixture " + name)
             source = root / Path(name).name
             source.write_bytes(data)
-            rows = json.loads(subprocess.check_output([program, source], timeout=30))
-            if rows != expected(data, lz4):
-                raise AssertionError("Binary Explorer mismatch for " + name)
-            print(f"{name}: {len(rows)} matching nodes, maximum depth {max(x['depth'] for x in rows)}")
+            rows = expected(data, lz4)
+            if program:
+                result = json.loads(subprocess.check_output([program, source], timeout=30))
+                if rows != result:
+                    raise AssertionError("Binary Explorer mismatch for " + name)
+            mode = "matching" if program else "reference"
+            print(f"{name}: {len(rows)} {mode} nodes, maximum depth {max(x['depth'] for x in rows)}, "
+                  f"{sum(x['cframe'] is not None for x in rows)} CFrame, "
+                  f"{sum(x['size'] is not None for x in rows)} sizes, "
+                  f"{sum(x['anchored'] != -1 and x['can_collide'] != -1 for x in rows)} flag pairs")
             if args.rustudio and name == NESTED:
                 rustudio_check(args.rustudio.resolve(strict=True), root, source, rows)
 

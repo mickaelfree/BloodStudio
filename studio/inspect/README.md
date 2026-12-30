@@ -56,7 +56,7 @@ The native editor opens a separate read-only window for binary files. Search by 
 
 `inspect.hierarchy(data)` returns a `Vec<inspect.Node>` or fails with `inspect.Invalid`. Each node contains `depth`, `class_name`, `name`, `referent` and `parent`. Roots have depth 0 and parent −1. The function reconstructs signed instance referents from the interleaved delta columns of each INST, then resolves the two PRNT columns. An iterative traversal lists parents before children and preserves sibling order. Duplicate IDs, duplicate placement, missing references, unsupported PRNT versions, inaccurate counts and disconnected cycles fail before the viewer receives any rows.
 
-The optional string property `Name` overrides the class name. Other PROP payloads are decompressed to identify their headers. Their values are ignored. This is a structure viewer with no binary editing or conversion. The reader is stricter than Rustudio for missing or duplicate columns, invalid UTF-8, control bytes and oversized input.
+The optional string property `Name` overrides the class name. The Blood reader decodes CFrame transforms, Size vectors and Anchored and CanCollide flags on supported objects, and UTF-8 Source on script classes. Missing values are tracked separately. The current native hierarchy lists labels and parents only. Other property types remain opaque. This is a structure viewer with no binary editing or conversion. The reader is stricter than Rustudio for missing or duplicate columns, invalid UTF-8, control bytes and oversized input.
 
 | Resource | Reader limit |
 | --- | ---: |
@@ -66,6 +66,7 @@ The optional string property `Name` overrides the class name. Other PROP payload
 | Stored bytes per INST, PROP or PRNT | 16 MiB |
 | Decoded bytes per INST, PROP or PRNT | 8 MiB |
 | Combined decoded bytes | 64 MiB |
+| Combined script text | 8 MiB |
 | Class or instance name | 1,024 UTF-8 bytes |
 | Expanded class names, fallback names and explicit names combined | 16 MiB |
 
@@ -74,3 +75,7 @@ The desktop file picker can enforce a smaller input limit. The following test co
 ```sh
 python3 studio/inspect/check_hierarchy.py "$out/fixtures" --rustudio "$(command -v rustudio)"
 ```
+
+For synthetic typed columns run `python3 studio/inspect/check_typed.py --blood`.
+Add `--rustudio /path/to/rustudio` to re-read two reference exports and verify
+all 24 compact orientations. Imported scripts are treated as data.

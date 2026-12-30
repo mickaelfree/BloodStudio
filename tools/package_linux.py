@@ -13,6 +13,12 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'studio/native/account.c', 'studio/native/account.h', 'studio/native/launcher.c',
+    'tests/test_account_flow.py', 'tests/account_flow_mock.c',
+    'tests/test_launcher.py', 'tests/test_account_ui.py', 'tests/account_ui_mock.c',
+    *(f'studio/native/account_{part}.{ext}' for part in ('request', 'callback', 'transport') for ext in ('h', 'c')),
+    *(f'tests/{name}' for part in ('request', 'callback', 'transport')
+      for name in (f'test_account_{part}.py', f'account_{part}_mock.c')),
     'studio/native/agents.c', 'tests/test_native_agents.py', 'studio/native/menus.blood',
     'studio/native/ribbon.blood', 'studio/native/chrome.h', 'agents/bloodstudio.mjs',
     'studio/native/publish.c', 'studio/native/binary.c', 'studio/native/binary.blood',
@@ -23,7 +29,7 @@ DESKTOP_SOURCES = {
 }
 # The prebuilt editor links to system libraries, which are not distributed here.
 # Reject a stale binary built before the publishing or source editor bindings.
-DESKTOP_LIBRARIES = ('libgtk-4', 'libgtksourceview-5', 'libcurl', 'libjansson')
+DESKTOP_LIBRARIES = ('libgtk-4', 'libgtksourceview-5', 'libcurl', 'libjansson', 'libsoup-3.0')
 
 
 def check_desktop(files):

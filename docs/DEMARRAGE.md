@@ -6,9 +6,11 @@
 
 [Télécharge le ZIP Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip), extrais tout le dossier et double-clique sur **BloodStudio.desktop**. Tu peux aussi ouvrir directement **BloodStudio** dans le dossier **build**. Si les permissions ont été perdues, autorise l’exécution dans les propriétés du fichier. Garde **bloodstudio-luau** à côté de l’éditeur.
 
-La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. Le binaire nécessite aussi libcurl 7.85 ou plus récent et Jansson 2.10 ou plus récent, même pour travailler hors ligne. Consulte les [dépendances](DESKTOP.md) si la fenêtre ne s’ouvre pas. Les versions natives Windows et macOS restent à réaliser.
+Pour retrouver **BloodStudio** dans ton lanceur d’applications Linux, place d’abord le dossier extrait à son emplacement définitif. Dans l’éditeur, clique sur **File → Add to App Launcher…**, vérifie les chemins et confirme avec **Add Shortcut**. Le raccourci pointe vers ce dossier. Si une entrée existe déjà, elle reste intacte.
 
-[Voir la capture de 21 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Mesures de mémoire](../results/desktop-linux.json)
+La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. L’éditeur actuel nécessite aussi libcurl 7.85+, Jansson 2.10+ et libsoup-3.0 ≥ 3.2, même pour travailler hors ligne. Consulte les [dépendances](DESKTOP.md) si la fenêtre ne s’ouvre pas. Les versions natives Windows et macOS restent à réaliser.
+
+[Voir la capture de 24 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Mesures de mémoire](../results/desktop-linux.json)
 
 ![La fenêtre de BloodStudio et le pont sélectionné dans Sky Islands](media/editor.png)
 
@@ -20,6 +22,21 @@ La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. L
 L’éditeur reconnaît son propre format limité à des blocs ancrés et un script serveur. Il ne sait pas encore ouvrir et modifier un jeu Roblox complet. Utilise uniquement des scripts de confiance. La séquence de jeu de la vidéo est ralentie de moitié.
 
 Pour tourner un bloc, utilise **Rotate** puis glisse horizontalement de 60 pixels par quart de tour. Ctrl+R effectue un quart de tour directement. Échap annule le geste. Ctrl+X, Ctrl+C et Ctrl+V fonctionnent sur un bloc à la fois. Le presse-papiers de blocs reste dans l’application. Le menu **Window → Reset Layout** rétablit les panneaux.
+
+## Te connecter à Roblox depuis le navigateur
+
+![Menu de connexion de BloodStudio](media/account.png)
+
+La connexion est facultative. Elle sert à afficher ton profil et **ne donne aucun droit de publication**. [File → Publish](#envoyer-une-version-sur-roblox) demande toujours une clé Open Cloud séparée et une confirmation. Seuls les [tests hors ligne](DESKTOP.md#offline-sign-in-tests) ont été réalisés, sans compte réel.
+
+1. Clique sur **Sign in** à droite du ruban ou ouvre **File → Account**. La première fois, choisis **Configure…** puis **[Open Creator Dashboard](https://create.roblox.com/dashboard/credentials?activeTab=OAuthTab)**.
+2. [Enregistre une application OAuth](https://create.roblox.com/docs/cloud/auth/oauth2-registration) de type client public avec PKCE. Active uniquement les permissions `openid` et `profile`. Pour le test local, indique exactement `http://localhost:53682/oauth/callback` comme URL de redirection.
+3. Dans BloodStudio, saisis uniquement le **Client ID public** de l’application, composé de chiffres. Ne colle jamais de secret, de clé API ni de mot de passe dans ce champ. Clique sur **Save & sign in**.
+4. Dans le navigateur du même ordinateur, choisis ton compte sur Roblox et vérifie les permissions avant de les accepter. Reviens dans **File → Account** pour voir ton nom d’affichage, ton `@username` et ton identifiant Roblox.
+
+Quand le Client ID est enregistré, clique sur **Sign in → Sign in with your browser**. Le retour depuis le navigateur expire après trois minutes. **Cancel** arrête la tentative.
+
+Le profil reste en mémoire pendant 15 minutes au maximum. **Sign out** l’efface de BloodStudio et laisse ta session ouverte dans le navigateur. Pour la connexion, l’éditeur enregistre uniquement le Client ID public dans `$XDG_CONFIG_HOME/BloodStudio/roblox-client-id` (par défaut `~/.config/BloodStudio/roblox-client-id`).
 
 ## Développer avec un agent
 

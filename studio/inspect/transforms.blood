@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Reference: rustudio a00f0eb8, vendor/rbx_binary/src/{core,deserializer/state}.rs.
+// Read-only decoding. Keep the serialized values, including non-unit bases.
+namespace inspect
+
+@derive(std.Json, Copy)
+pub struct Dimensions { x: f64, y: f64, z: f64 }
+
+/// The three axes are the columns of the local-to-world matrix.
+/// For a local CFrame (e.g. Attachment) the parent space is still required.
+@derive(std.Json)
+pub struct Transform {
+    position: Dimensions,
+    right: Dimensions,
+    up: Dimensions,
+    back: Dimensions,
+}
+
+priv fn finite_scalar(bits: u32, at: u64) -> f64 fails { Invalid } {
+    let v = std.f32.from_bits(bits)
+    if !v.is_finite() { fail Invalid { at, reason: "non-finite transform component" } }
+    v.to_f64()
+}
+
+// Each coordinate is stored as four big-endian byte planes of binary32
+// words with sign rotated into bit 0. Callers verify the entire 12*n tail.
+priv fn plane_value(bytes: [u8], i: u64, n: u64, at: u64) -> f64 fails { Invalid } {
+    let word = (bytes[i].to_u32() << 24) | (bytes[i + n].to_u32() << 16)
+        | (bytes[i + 2 * n].to_u32() << 8) | bytes[i + 3 * n].to_u32()
+    finite_scalar((word >> 1) | ((word & 1) << 31), at)?
+}
+
+priv fn plane_vector(bytes: [u8], i: u64, n: u64, at: u64) -> Dimensions fails { Invalid } {
+    let x = plane_value(bytes, i, n, at)?
+    let y = plane_value(bytes, 4 * n + i, n, at)?
+    let z = plane_value(bytes, 8 * n + i, n, at)?
+    Dimensions { x, y, z }
+}
+
+priv fn read_sizes(mut tree: Tree, column: [u8], span: Span, at: u64) fails { Invalid } {
+    if column.len() != 1 + 12 * span.count || column[0] != 0x0e {
+        fail Invalid { at, reason: "invalid Vector3 size column" }
+    }
+    for i in 0..span.count {
+        let v = plane_vector(column[1..], i, span.count, at)?
+        tree.nodes[span.start + i].size = .Some(v)
+    }
+}
+
+priv fn axis_normal(code: u64) -> Dimensions {
+    let sign = if code < 3 { 1.0f64 } else { -1.0f64 }
+    if code % 3 == 0 { return Dimensions { x: sign, y: 0.0, z: 0.0 } }
+    if code % 3 == 1 { return Dimensions { x: 0.0, y: sign, z: 0.0 } }
+    Dimensions { x: 0.0, y: 0.0, z: sign }
+}
+
+priv fn basic_frame(id: u8, position: Dimensions, at: u64) -> Transform fails { Invalid } {
+    if id == 0 || id > 36 { fail Invalid { at, reason: "unknown CFrame rotation" } }
+    let code = id.to_u64() - 1
+    let a = code / 6
+    let b = code % 6
+    if a % 3 == b % 3 { fail Invalid { at, reason: "parallel CFrame axes" } }
+    let right = axis_normal(a)
+    let up = axis_normal(b)
+    let back = Dimensions {
+        x: right.y * up.z - right.z * up.y,
+        y: right.z * up.x - right.x * up.z,
+        z: right.x * up.y - right.y * up.x,
+    }
+    Transform { position, right, up, back }
+}
+
+// Full matrices use ordinary little-endian floats in row order.
+// Extract one column by stepping over a row at a time.
+priv fn matrix_axis(bytes: [u8], start: u64, at: u64) -> Dimensions fails { Invalid } {
+    let x = finite_scalar(std.bytes.load_u32_le(bytes, start), at)?
+    let y = finite_scalar(std.bytes.load_u32_le(bytes, start + 12), at)?
+    let z = finite_scalar(std.bytes.load_u32_le(bytes, start + 24), at)?
+    Dimensions { x, y, z }
+}
+
+priv fn read_frames(mut tree: Tree, column: [u8], span: Span, at: u64) fails { Invalid } {
+    let n = span.count
+    if column.len() < 1 + 13 * n || column[0] != 0x10 {
+        fail Invalid { at, reason: "short or mistyped CFrame column" }
+    }
+    // Reserve all position bytes before reading the variable-length
+    // rotations. Even a truncated matrix cannot consume the next array.
+    let stop = column.len() - 12 * n
+    let cursor = 1u64
+    for i in 0..n {
+        if cursor >= stop { fail Invalid { at, reason: "missing CFrame rotation" } }
+        let id = column[cursor]
+        cursor += 1
+        let position = plane_vector(column[stop..], i, n, at)?
+        let frame = if id == 0 {
+            if stop - cursor < 36 { fail Invalid { at, reason: "short CFrame matrix" } }
+            let right = matrix_axis(column, cursor, at)?
+            let up = matrix_axis(column, cursor + 4, at)?
+            let back = matrix_axis(column, cursor + 8, at)?
+            cursor += 36
+            Transform { position, right, up, back }
+        } else {
+            basic_frame(id, position, at)?
+        }
+        tree.nodes[span.start + i].cframe = .Some(move frame)
+    }
+    if cursor != stop { fail Invalid { at, reason: "trailing CFrame rotation bytes" } }
+}

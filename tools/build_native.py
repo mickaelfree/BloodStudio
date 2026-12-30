@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-MODULES = ("gtk4 >= 4.10", "gtksourceview-5", "libcurl >= 7.85", "jansson >= 2.10")
+MODULES = ("gtk4 >= 4.10", "gtksourceview-5", "libcurl >= 7.85", "jansson >= 2.10", "libsoup-3.0 >= 3.2")
 
 
 def flags(option, prefix):

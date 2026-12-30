@@ -351,6 +351,32 @@ static gboolean exercise_step(gpointer data) {
     case 35:
         require_test(count_parts("Baseplate")==1 && strstr(gtk_label_get_text(GTK_LABEL(title)),"•"),
                      "inspecting two binaries preserved unsaved document");
+        test_click(87);
+        break;
+    case 36: {
+        require_test(bs_account_visible(), "File > Account opened the Roblox profile popover");
+        require_test(count_parts("Baseplate")==1 && strstr(gtk_label_get_text(GTK_LABEL(title)),"•"),
+                     "opening the account preserved the unsaved scene");
+        GtkWidget *configure = test_find(profile_button, "Configure…");
+        require_test(configure && gtk_widget_get_mapped(configure), "account controls visible");
+        g_autofree char *path = g_build_filename(test_dir, "account.png", NULL);
+        // Only capture the signed-out card. The setup page may include a configured ID.
+        require_test(bs_snapshot_menu(profile_button, path), "account snapshot");
+        g_signal_emit_by_name(configure, "clicked");
+        break;
+    }
+    case 37: {
+        GtkWidget *save = test_find(profile_button, "Save & sign in");
+        GtkWidget *back = test_find(profile_button, "Back");
+        require_test(save && back && gtk_widget_get_mapped(save) && gtk_widget_get_mapped(back),
+                     "local OAuth setup controls");
+        g_signal_emit_by_name(back, "clicked");
+        require_test(test_find(profile_button,"Sign in with your browser"),"back to signed out");
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(profile_button));
+        break;
+    }
+    case 38:
+        require_test(!bs_account_visible(), "account dismissed without signing in");
         g_print("BloodStudio test: %s\n", test_dir);
         g_clear_pointer(&test_file, g_free);
         g_clear_pointer(&test_dir, g_free);

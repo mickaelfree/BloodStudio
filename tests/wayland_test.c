@@ -30,7 +30,7 @@ static const struct { const char *name; int version; } globals[]={
     [WM]={"xdg_wm_base",3}, [SUBCOMPOSITOR]={"wl_subcompositor",1},
     [DATA_MANAGER]={"wl_data_device_manager",3}
 };
-static struct node { enum kind kind; u32 version, parent, xdg, role, buffer, next, configured; } obj[65536];
+static struct node { enum kind kind; u32 version, parent, xdg, role, buffer, next, configured, width, height; } obj[65536];
 static int fd;
 static u32 serial, committed;
 static u32 next_serial(void) { return ++serial; }
@@ -92,7 +92,7 @@ static void commit(u32 id) {
     if(w->xdg && obj[w->xdg].role && !obj[w->xdg].configured) {
         struct node *xdg=&obj[w->xdg];
         if(obj[xdg->role].kind==TOPLEVEL) emit(xdg->role,0,"iiuu",0,0,4,4);
-        else emit(xdg->role,0,"iiii",0,0,100,100);
+        else emit(xdg->role,0,"iiii",0,0,xdg->width,xdg->height);
         emit(w->xdg,0,"u",next_serial());
         xdg->configured=1;
     }
@@ -136,9 +136,29 @@ static void request(u32 id,u32 op,u32 *data) {
             if(op==1)create(a,POSITIONER,id,w->version);
             if(op==2){CHECK(data[1]<65536);create(a,XDGSURFACE,data[1],w->version);obj[data[1]].xdg=a;}
             break;
+        case POSITIONER:
+            if(op==0)drop(id);
+            if(op==1){w->width=a;w->height=data[1];}
+            break;
+        case POPUP:
+            if(op==0)drop(id);
+            if(op==2){
+                CHECK(a<65536 && obj[a].kind==POSITIONER);
+                struct node *xdg=&obj[w->parent];
+                xdg->width=obj[a].width;xdg->height=obj[a].height;
+                emit(id,2,"u",data[1]);
+                emit(id,0,"iiii",0,0,xdg->width,xdg->height);
+                emit(w->parent,0,"u",next_serial());
+            }
+            break;
         case XDGSURFACE:
             if(op==0){obj[w->parent].xdg=0;drop(id);}
             if(op==1 || op==2){create(a,op==1?TOPLEVEL:POPUP,id,w->version);w->role=a;}
+            // GTK dismisses a popup if its contents cannot fit. Honour set_size.
+            if(op==2){
+                CHECK(data[2]<65536 && obj[data[2]].kind==POSITIONER);
+                w->width=obj[data[2]].width;w->height=obj[data[2]].height;
+            }
             break;
         case SURFACE:
             if(op==0)drop(id);

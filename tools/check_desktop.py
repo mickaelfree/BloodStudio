@@ -69,7 +69,7 @@ def main():
                     if line.startswith(prefix)]
         if capture.resolve().parent != target:
             raise RuntimeError("Unexpected capture directory")
-        for name in ("editor.png", "script.png", "play.png"):
+        for name in ("editor.png", "script.png", "play.png", "account.png"):
             with (capture / name).open("rb") as f:
                 if f.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise RuntimeError("Missing GTK capture")

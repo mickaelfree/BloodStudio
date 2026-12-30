@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // GTK 4 adapter. All scene state, commands, camera and simulation live in Blood.
 #include <gtk/gtk.h>
+#include "account.h"
 #include <gtksourceview/gtksource.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -8,6 +9,7 @@
 
 extern void bs_paint(GtkDrawingArea*, cairo_t*, int, int, gpointer);
 extern bool bs_snapshot(GtkWindow*, const char*);
+extern bool bs_snapshot_menu(GtkWidget*, const char*);
 extern void bs_choose(GtkWindow*, int32_t, const char*);
 
 typedef struct { int32_t kind, value; float x, y; char *path; } Input;
@@ -122,6 +124,7 @@ static void request(int id);
 static void expand(bool server,bool on);
 static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)data;
+    if (bs_account_visible()) return FALSE;
     bool ctrl = state&GDK_CONTROL_MASK;
     bool in_view = gtk_widget_has_focus(canvas);
     key = gdk_keyval_to_lower(key);
@@ -355,6 +358,7 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
     return current.kind;
 }
 void bs_quit(void) {
+    bs_account_close();
     if (timer) g_source_remove(timer);
     g_free(script_status); g_free(updates);
     for(int i=0;i<96;i++) g_slist_free(instances[i]);

@@ -18,6 +18,7 @@ test: studio check
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
+	$(PYTHON) studio/inspect/check_typed.py --blood $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)")
 ifdef FIXTURES
 	$(PYTHON) studio/inspect/check_classes.py "$(FIXTURES)" "$(BIN)" --classes
 	$(PYTHON) studio/inspect/check_hierarchy.py "$(FIXTURES)" $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)")

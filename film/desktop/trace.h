@@ -70,6 +70,8 @@ static void action(void) {
     drag(3,370,400,-145,-16);
     if(frame==403) click(15);
     if(frame==428) click(29);
+    if(frame==501) click(87);
+    if(frame==563) gtk_menu_button_popdown(GTK_MENU_BUTTON(profile_button));
     if(frame==492) {
         GListModel *windows=gtk_window_get_toplevels();
         gboolean dismissed=FALSE;
@@ -98,8 +100,10 @@ static gboolean record_frame(gpointer data) {
             if(gtk_window_get_transient_for(dialog)==win) captured=bs_snapshot(dialog,path);
         }
         if(!captured) return G_SOURCE_CONTINUE;
+    } else if(frame>=502 && frame<563) {
+        if(!bs_account_visible() || !bs_snapshot_menu(profile_button,path)) return G_SOURCE_CONTINUE;
     } else if (!bs_snapshot(win,path)) return G_SOURCE_CONTINUE;
-    if(++frame==504) {
+    if(++frame==576) {
         check_frame(mode==0);
         g_free(capture_dir);
         post(91,0,0,0);

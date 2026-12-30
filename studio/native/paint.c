@@ -135,9 +135,8 @@ void bs_paint(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 }
 
 // Capture the rendered client area after GTK has completed a frame.
-bool bs_snapshot(GtkWindow *win, const char *path) {
-    GtkWidget *child = gtk_window_get_child(win);
-    GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(win));
+static bool snapshot(GtkNative *surface, GtkWidget *child, const char *path) {
+    GskRenderer *renderer = gtk_native_get_renderer(surface);
     if (!child || !gtk_widget_get_mapped(child) || !renderer || !path)
         return false;
     int width = gtk_widget_get_width(child);
@@ -154,4 +153,13 @@ bool bs_snapshot(GtkWindow *win, const char *path) {
     graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, width, height);
     g_autoptr(GdkTexture) texture = gsk_renderer_render_texture(renderer, node, &bounds);
     return texture && gdk_texture_save_to_png(texture, path);
+}
+
+bool bs_snapshot(GtkWindow *win, const char *path) {
+    return snapshot(GTK_NATIVE(win), gtk_window_get_child(win), path);
+}
+
+bool bs_snapshot_menu(GtkWidget *button, const char *path) {
+    GtkPopover *popup = gtk_menu_button_get_popover(GTK_MENU_BUTTON(button));
+    return popup && snapshot(GTK_NATIVE(popup), GTK_WIDGET(popup), path);
 }

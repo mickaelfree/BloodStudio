@@ -2,11 +2,13 @@
 // GTK widgets for the desktop commands declared in menus.blood and ribbon.blood.
 #include "tabler.h"
 
+extern void bs_launcher(GtkWindow *win);
 extern void bs_agents(GtkWindow *win);
 extern void bs_publish(GtkWindow *win,const uint8_t *xml,size_t len);
 GtkWindow *bs_owner(void) { return win; }
 void bs_open_publish(const uint8_t *xml,size_t len) { bs_publish(win,xml,len); }
 
+static GtkWidget *profile_button;
 static GtkWidget *menu_strip, *menu_items, *tab_strip, *ribbons, *ribbon_view;
 static GtkWidget *side[4], *split[4], *services, *workspace_button, *server_button;
 static GtkWidget *log_rows, *log_filter, *property_filter, *groups[4], *script_query;
@@ -180,6 +182,7 @@ static void request(int id) {
     } else if(id==84) {
         visible(side[2],true); dock_state(); gtk_widget_grab_focus(find);
     } else if(id==85) bs_agents(win);
+    else if(id==86) bs_launcher(win);
     else if(id) post(id,0,0,0);
 }
 static void command_clicked(GtkWidget *w,gpointer data) {
@@ -524,8 +527,10 @@ static void top(GtkWidget *root) {
     GtkWidget *extras=style(box(false,6),"extras");
     const char *names[]={"✧ Assistant","● File Sync","● MCP","Collaborate"};
     for(int i=0;i<4;i++) append(extras,command(i==2?85:0,label(names[i],"caption"),"chip",i==2?"MCP · Create an isolated Rojo copy":names[i]));
-    const char *icons[]={"share","users-group","bell","user-circle"};
-    for(int i=0;i<4;i++) append(extras,icon_button(0,icons[i],16,"Online services"));
+    const char *icons[]={"share","users-group","bell"};
+    for(int i=0;i<3;i++) append(extras,icon_button(0,icons[i],16,"Online services"));
+    profile_button=bs_account_button(win,glyph("user-circle",17));
+    append(extras,profile_button);
     GtkWidget *bar=strip(bars[0],tab_strip,extras);
     append(root,style(size(bar,-1,33),"test-bar"));
     ribbons=gtk_stack_new();

@@ -4,17 +4,17 @@ The report is an offline HTML file. The default `make dashboard` reads the [publ
 
 ## Native Linux editor memory
 
-Three fresh runs of the [GTK trace](../studio/native/exercise.h) on Linux x86-64 with Blood 0.0.26 at release optimization level 3, GTK 4.24.2, GtkSourceView 5.22 and Cairo. The [raw report](../results/desktop-linux.json) includes the exact executable hashes. The 35 steps cover Sky Islands, inspector changes, XML export and reopen, Luau, Play, clipboard edits, three window snapshots, two synthetic binary files and cancellation of both upload forms. The headless display and the sampler were excluded. These figures are peaks during the trace. They cannot establish idle memory or agent capacity.
+Three fresh runs of the [GTK trace](../studio/native/exercise.h) on Linux x86-64 with Blood 0.0.26 at release optimization level 3, GTK 4.24.2, GtkSourceView 5.22 and Cairo. The [raw report](../results/desktop-linux.json) includes the exact executable hashes. The 38 steps cover Sky Islands, inspector changes, XML export and reopen, Luau, Play, clipboard edits, three window snapshots, two synthetic binary files cancellation of both upload forms and opening and dismissing the account settings. There was no browser or network sign-in during memory sampling. The headless display and the sampler were excluded. These figures are peaks during the trace. They cannot establish idle memory or agent capacity.
 
 | Run | Peak RSS (MiB) | Peak PSS (MiB) | Samples |
 | --- | ---: | ---: | ---: |
-| 1 | 120.9 | 75.0 | 1185 |
-| 2 | 120.7 | 74.8 | 1201 |
-| 3 | 120.6 | 74.8 | 1193 |
+| 1 | 121.1 | 74.0 | 1260 |
+| 2 | 121.5 | 74.2 | 1334 |
+| 3 | 121.8 | 74.3 | 1395 |
 
 The Linux sampler targets a 5 ms interval. It sums smaps_rollup for the editor and its descendants. RSS includes shared pages for every process. PSS apportions them. The short-lived Luau process was observed in each run, though brief peaks may fall between samples. The test includes scheduled waits and captures. Its elapsed time cannot be used to calculate editor speed. GPU memory, concurrent agents and live games require separate tests. See [reproduction instructions](DESKTOP.md). No equivalent Rustudio or official Roblox Studio GUI trace was recorded.
 
-This workload differs from the earlier 23-step test, and shared-page accounting depends on other processes. No change in efficiency can be inferred from that earlier result. The [desktop screenshot comparison](VISUAL.md) measures rendering differences only. MCP, Rojo and external AI client processes are outside the 35-step run.
+This workload differs from the earlier 23-step test, and shared-page accounting depends on other processes. No change in efficiency can be inferred from that earlier result. The [desktop screenshot comparison](VISUAL.md) measures rendering differences only. MCP, Rojo and external AI client processes are outside the 38-step run.
 
 ## File analysis on Linux
 

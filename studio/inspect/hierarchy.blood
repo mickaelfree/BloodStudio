@@ -10,19 +10,37 @@ pub struct Node {
     name: str,
     referent: i32,
     parent: i32,
+    // Preserve missing properties separately from explicit false or empty.
+    anchored: i32,
+    can_collide: i32,
+    has_source: bool,
+    source: str,
+    size: Option<Dimensions>,
+    cframe: Option<Transform>,
 }
 
 priv const MAX_NODES: u64 = 65536
 priv const MAX_LABEL_BYTES: u64 = 16777216
 
 @derive(Copy)
-priv struct Span { start: u64, count: u64 }
+priv struct Span { start: u64, count: u64, script: bool, part: bool }
+
+// Property names alone are ambiguous. BloomEffect.Size, for example,
+// is a float rather than the three local dimensions of a BasePart.
+priv fn part_class(name: str) -> bool {
+    name == "Part" || name == "SpawnLocation" || name == "MeshPart"
+        || name == "WedgePart" || name == "CornerWedgePart" || name == "TrussPart"
+        || name == "Seat" || name == "VehicleSeat" || name == "SkateboardPlatform"
+        || name == "UnionOperation" || name == "NegateOperation" || name == "IntersectOperation"
+        || name == "Terrain" || name == "PartOperation" || name == "BasePart"
+}
 
 priv struct Tree {
     nodes: Vec<Node>,
     indices: Map<i32, u64>,
     types: Map<u32, Span>,
-    names: Set<u32>,
+    columns: Set<u64>,
+    source_bytes: u64,
     label_bytes: u64,
 }
 
@@ -64,7 +82,8 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
     if tree.label_bytes > MAX_LABEL_BYTES || !label_ok(info.name) {
         fail Invalid { at, reason: "invalid or excessive Explorer class labels" }
     }
-    tree.types.insert(info.id, Span { start, count })
+    let script = info.name == "Script" || info.name == "LocalScript" || info.name == "ModuleScript"
+    tree.types.insert(info.id, Span { start, count, script, part: part_class(info.name) })
     let from = 13 + info.name.len()
     for id in referents(payload[from..from + 4 * count], count) {
         if id == -1 || tree.indices.contains(id) {
@@ -73,7 +92,8 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
         tree.indices.insert(id, tree.nodes.len())
         tree.nodes.push(Node {
             depth: 0, class_name: info.name.clone(), name: info.name.clone(),
-            referent: id, parent: -1,
+            referent: id, parent: -1, anchored: -1, can_collide: -1,
+            has_source: false, source: "", size: .None, cframe: .None,
         })
     }
 }
@@ -82,34 +102,85 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
     if payload.len() < 8 { fail Invalid { at, reason: "short PROP header" } }
     let id = std.bytes.load_u32_le(payload, 0)
     let size = std.bytes.load_u32_le(payload, 4).to_u64()
-    if size > payload.len() - 8 || !tree.types.contains(id) {
-        fail Invalid { at, reason: "bad PROP name length or unknown type" }
+    if size > payload.len() - 8 {
+        fail Invalid { at, reason: "bad PROP name length" }
     }
-    if !std.bytes.eq(payload[8..8 + size], b"Name") { return }
-    let cursor = 8 + size
-    if cursor == payload.len() || payload[cursor] != 1 || !tree.names.insert(id) {
-        fail Invalid { at, reason: "missing, unsupported or duplicate Name column" }
+    let span = tree.types.get(id) catch { _ => fail Invalid { at, reason: "unknown PROP type" } }
+    let key = payload[8..8 + size]
+    let column = payload[8 + size..]
+    // Give each supported column a distinct key, even for empty classes.
+    // Unknown properties remain opaque in the original file snapshot.
+    let kind = if std.bytes.eq(key, b"Name") { 1u64 }
+        else if span.script && std.bytes.eq(key, b"Source") { 2 }
+        else if span.part && std.bytes.eq(key, b"Anchored") { 3 }
+        else if span.part && std.bytes.eq(key, b"CanCollide") { 4 }
+        else if span.part && (std.bytes.eq(key, b"size") || std.bytes.eq(key, b"Size")) { 5 }
+        else if std.bytes.eq(key, b"CFrame") { 6 }
+        else { return }
+    if !tree.columns.insert((id.to_u64() << 8) | kind) {
+        fail Invalid { at, reason: "duplicate typed PROP column" }
     }
-    cursor += 1
-    let span = tree.types.get(id) catch { _ => fail Invalid { at, reason: "unknown Name type" } }
-    for i in span.start..span.start + span.count {
-        if payload.len() - cursor < 4 { fail Invalid { at, reason: "short Name column" } }
-        let length = std.bytes.load_u32_le(payload, cursor).to_u64()
-        cursor += 4
-        if length > 1024 || length > payload.len() - cursor {
-            fail Invalid { at, reason: "invalid instance name length" }
+    if kind <= 2 {
+        tree.strings(column, span, at, kind == 2)?
+    } else if kind <= 4 {
+        tree.booleans(column, span, at, kind == 3)?
+    } else if kind == 5 {
+        read_sizes(mut tree, column, span, at)?
+    } else {
+        read_frames(mut tree, column, span, at)?
+    }
+}
+
+priv fn Tree.booleans(mut tree: Tree, column: [u8], span: Span, at: u64, anchored: bool) fails { Invalid } {
+    if column.len() != 1 + span.count || column[0] != 2 {
+        fail Invalid { at, reason: "invalid Boolean PROP type or length" }
+    }
+    for i in 0..span.count {
+        let value = column[1 + i]
+        if value > 1 { fail Invalid { at, reason: "invalid Boolean PROP value" } }
+        if anchored {
+            tree.nodes[span.start + i].anchored = value.to_i32()
+        } else {
+            tree.nodes[span.start + i].can_collide = value.to_i32()
         }
-        let text = std.text.from_utf8_slice(payload[cursor..cursor + length]) catch {
-            _ => fail Invalid { at, reason: "invalid UTF-8 in instance name" }
+    }
+}
+
+priv fn Tree.strings(mut tree: Tree, column: [u8], span: Span, at: u64, source: bool) fails { Invalid } {
+    if column.len() == 0 || column[0] != 1 {
+        fail Invalid { at, reason: "missing or unsupported string PROP type" }
+    }
+    let limit = if source { 1048576u64 } else { 1024u64 }
+    let cursor = 1u64
+    for i in span.start..span.start + span.count {
+        if column.len() - cursor < 4 { fail Invalid { at, reason: "short string PROP column" } }
+        let length = std.bytes.load_u32_le(column, cursor).to_u64()
+        cursor += 4
+        if length > limit || length > column.len() - cursor {
+            fail Invalid { at, reason: "invalid string PROP length" }
+        }
+        let text = std.text.from_utf8_slice(column[cursor..cursor + length]) catch {
+            _ => fail Invalid { at, reason: "invalid UTF-8 in string PROP" }
         }
         cursor += length
-        tree.label_bytes += length
-        if tree.label_bytes > MAX_LABEL_BYTES || !label_ok(text) {
-            fail Invalid { at, reason: "invalid or excessive Explorer names" }
+        if source {
+            // Display only. Never hand imported code to the Luau runtime.
+            tree.source_bytes += length
+            if tree.source_bytes > 8388608 { fail Invalid { at, reason: "script text limit exceeded" } }
+            for ch in text.chars() {
+                if ch == 0 { fail Invalid { at, reason: "NUL in script source" } }
+            }
+            tree.nodes[i].has_source = true
+            tree.nodes[i].source = move text
+        } else {
+            tree.label_bytes += length
+            if tree.label_bytes > MAX_LABEL_BYTES || !label_ok(text) {
+                fail Invalid { at, reason: "invalid or excessive Explorer names" }
+            }
+            tree.nodes[i].name = move text
         }
-        tree.nodes[i].name = move text
     }
-    if cursor != payload.len() { fail Invalid { at, reason: "trailing Name column bytes" } }
+    if cursor != column.len() { fail Invalid { at, reason: "trailing string PROP bytes" } }
 }
 
 priv fn Tree.flatten(mut tree: Tree, payload: [u8], at: u64) -> Vec<Node> fails { Invalid } {
@@ -180,7 +251,7 @@ pub fn hierarchy(data: [u8]) -> Vec<Node> fails { Invalid } {
     }
     let tree = Tree {
         nodes: [], indices: Map.new<i32, u64>(), types: Map.new<u32, Span>(),
-        names: Set.new<u32>(), label_bytes: 0,
+        columns: Set.new<u64>(), source_bytes: 0, label_bytes: 0,
     }
     let total: u64 = 0
     let links: Option<u64> = .None

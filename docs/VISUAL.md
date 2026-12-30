@@ -7,9 +7,9 @@ The GTK test creates the 27-Part file and a single script. Rustudio reopened it 
 | Whole frame | Exact RGB matches | Mean absolute channel error out of 255 |
 | --- | ---: | ---: |
 | Previous desktop | 0 of 1,062,160 | 70.73 |
-| Current desktop | 844,936 of 1,062,160 (79.55%) | 6.37 |
+| Current desktop | 842,690 of 1,062,160 (79.34%) | 6.48 |
 
-The strict score counts pixels where all three 8-bit RGB channels agree at the same coordinate. A one-level change fails that test. Large solid backgrounds can dominate it. The mean error averages all absolute channel differences. No masks, translations or scaling were applied. The comparison includes the different Output text, product name and Toolbox content. The log in the local reference contains machine-specific details. Only the [numeric report](../results/desktop-visual.json) is shared.
+The strict score counts pixels where all three 8-bit RGB channels agree at the same coordinate. A one-level change fails that test. Large solid backgrounds can dominate it. The mean error averages all absolute channel differences. No masks, translations or scaling were applied. The comparison includes the different Output text, product name, Toolbox content and the visible Sign in label in the top bar. The log in the local reference contains machine-specific details. Only the [numeric report](../results/desktop-visual.json) is shared.
 
 ## Ribbon by tab
 

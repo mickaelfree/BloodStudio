@@ -2,7 +2,9 @@
 
 Extract [the Linux x86-64 download](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip) and double-click **BloodStudio.desktop**. If your file manager prompts you, allow launching the trusted file. You can also double-click **build/BloodStudio** directly. Keep the folder together. If your archive manager removed execution permissions, re-enable execution for the launcher, **build/BloodStudio** and **build/bloodstudio-luau**.
 
-The packaged version targets a recent Linux x86-64 desktop with GTK 4.12+, GtkSourceView 5, Adwaita icons, libcurl 7.85+, Jansson 2.10+, glibc 2.38+ and libstdc++ with GLIBCXX_3.4.29. The executable dynamically links these libraries even for offline editing. Install the system CA certificate bundle before using Open Cloud. The relative shortcut uses /usr/bin/python3 to locate and replace itself with the executable. The native application itself does not need Python, Rustudio, Rojo, a web browser or a server. We tested on Arch Linux with a headless Wayland test display. Hardware desktops, Windows and macOS still need separate validation.
+To find BloodStudio in your Linux app launcher, put the extracted folder in its permanent location first. In the editor, choose **File → Add to App Launcher…**, check the paths and click **Add Shortcut**. The shortcut points to the current executable. Existing entries are left untouched.
+
+The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita icons, libcurl 7.85+, Jansson 2.10+, libsoup-3.0 ≥ 3.2, glibc 2.38+ and libstdc++ with GLIBCXX_3.4.29. The executable dynamically links these libraries even for offline editing. Install the system CA certificate bundle for sign-in and Open Cloud. The shortcut in the ZIP uses /usr/bin/python3 to locate and run the executable. Offline scene editing needs no Python, Rustudio, Rojo, web browser or account. We tested on Arch Linux with a headless Wayland test display. Hardware desktops, Windows and macOS still need separate validation.
 
 [Watch the editor](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Recording method](../film/desktop) · [Français](DEMARRAGE.md)
 
@@ -23,7 +25,7 @@ The packaged version targets a recent Linux x86-64 desktop with GTK 4.12+, GtkSo
 
 ### Ribbon and shortcuts
 
-Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. The empty Plugins tab has no installed tools. The desktop does not load plugins. The Creator Store, account login, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.
+Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. The empty Plugins tab has no installed tools. The desktop does not load plugins. The Creator Store, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.
 
 - Use 1, 2 and 3 for Select, Move and Scale. Ctrl+4 selects Rotate. Drag horizontally by 60 pixels for each 90° turn. Escape cancels a drag. Ctrl+R turns the selection once. The movement checkbox toggles one-stud steps. Rotation is limited to quarter turns.
 - Cut, copy and paste a selected Part with Ctrl+X, Ctrl+C and Ctrl+V. The clipboard stays inside the running editor. It survives New and Open. Paste places the copy above the selection or the copied Part. Edit → Paste at Original Location preserves the original coordinates.
@@ -31,7 +33,22 @@ Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unava
 - Alt+X toggles Explorer, Alt+G toggles the grid and F11 toggles fullscreen. Drag panel dividers to resize. Reopen closed panels from Window or choose Window → Reset Layout.
 - F5 starts or resumes Play. Shift+F5 or Escape stops it. The scene and script cannot be published during Play.
 
-### Prepare an agent copy inside the desktop
+## Sign in with Roblox on Linux
+
+![The account menu before signing in](media/account.png)
+
+This optional feature displays your Roblox profile. It grants **no publishing permissions**. [File → Publish](#send-a-version-to-an-existing-roblox-place) still requires a separate Open Cloud key and confirmation. Sign-in has [offline test coverage](#offline-sign-in-tests) only. A real account has yet to be verified.
+
+1. Click **Sign in** at the right of the ribbon or choose **File → Account**. For first-time setup, choose **Configure…** and **[Open Creator Dashboard](https://create.roblox.com/dashboard/credentials?activeTab=OAuthTab)**.
+2. [Register your OAuth app](https://create.roblox.com/docs/cloud/auth/oauth2-registration) for local testing as a public client using PKCE. Enable only `openid` and `profile`. Set the redirect URL to exactly `http://localhost:53682/oauth/callback`. Roblox allows this localhost URL for local debugging.
+3. Enter only the app’s **numeric public Client ID** in BloodStudio. Keep the client secret, API keys and password out of this field. Select **Save & sign in**.
+4. Choose your account and review the requested permissions on Roblox in the browser on the same computer. Return to **File → Account** to check your display name, `@username` and user ID.
+
+After setup, choose **Sign in → Sign in with your browser**. Each attempt starts a local listener for up to three minutes. The browser returns a single authorization code bound to the request with state and PKCE S256. **Cancel** closes the listener and discards late results. The editor uses the token once to read UserInfo and discards it.
+
+BloodStudio keeps the profile in memory for up to 15 minutes. **Sign out** clears it locally and leaves your browser session active. The only sign-in setting saved to disk is the public client ID in `$XDG_CONFIG_HOME/BloodStudio/roblox-client-id` (normally `~/.config/BloodStudio/roblox-client-id`).
+
+## Prepare an agent copy inside the desktop
 
 Click **MCP** and select a local Rojo `.project.json` or Jump Lab. Enter a new ID, then **Create isolated copy**. This creates a sibling folder and records it in the local project registry. The original source scripts stay unchanged. **Copy MCP JSON** gives your client an stdio configuration restricted to that ID. Do not share it publicly because it contains local paths. The UI launches no model and does not change any client settings.
 
@@ -53,7 +70,7 @@ The helper has a 2 MiB limit including the generated scene, a 48 MiB VM heap, a 
 
 ## Send a version to an existing Roblox Place
 
-**This transfers the entire selected document, including its scripts.** Objects absent from the export will be absent from the new version. Back up the target first and use a separate test Place. The editor cannot merge a production game or verify the owner or Place name. Roblox checks the permissions of your key. Existing Place IDs only, no game creation, asset upload workflow or account sign-in.
+**This transfers the entire selected document, including its scripts.** Objects absent from the export will be absent from the new version. Back up the target first and use a separate test Place. The editor cannot merge a production game or verify the owner or Place name. Roblox checks the permissions of your key. This action only updates an existing Place.
 
 1. Find the **Place ID** on the Creator Dashboard. In an experience configuration URL ending in `/places/1234/configure`, the target is `1234`. The experience or universe ID is a different number.
 2. Follow the [Roblox place publishing guide](https://create.roblox.com/docs/cloud/guides/usage-place-publishing). Limit a user-owned Open Cloud API key to the intended experience. A draft requires `universe-places:write`. A live update requires `universe:publish`. Grant only what the operation needs.
@@ -65,7 +82,7 @@ The [Linux adapter](../studio/native/publish.c) uses a background task and libcu
 
 ## Build and verify
 
-Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config and development headers for GTK 4.10+, GtkSourceView 5, libcurl 7.85+ and Jansson 2.10+. The generated Tabler icon header and [MIT notice](../studio/native/LICENSE-Tabler) are included. Regeneration alone requires fontTools. The visual comparison needs Pillow. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
+Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config and development headers for GTK 4.10+, GtkSourceView 5, libcurl 7.85+, Jansson 2.10+ and libsoup-3.0 ≥ 3.2. The generated Tabler icon header and [MIT notice](../studio/native/LICENSE-Tabler) are included. Regeneration alone requires fontTools. The visual comparison needs Pillow. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
 
 ```sh
 make desktop
@@ -80,6 +97,14 @@ For a headless Linux test use the bundled single-client Wayland test utility. It
 cc -std=c17 -O2 tests/wayland_test.c -o build/test-display
 python3 tools/check_desktop.py --display-wrapper build/test-display --keep build --rustudio "$(command -v rustudio)"
 python3 tools/measure_native.py --display-wrapper build/test-display --runs 3
+```
+
+### Offline sign-in tests
+
+Leave local port 53682 free. These tests check the PKCE authorization request, send synthetic callbacks to the loopback listener and simulate Roblox token and profile responses. They require no real Roblox credentials.
+
+```sh
+BLOODSTUDIO_TEST_DISPLAY="$PWD/build/test-display" python3 -m unittest discover -s tests -p 'test_account_*.py' -v
 ```
 
 ### Offline publication tests
