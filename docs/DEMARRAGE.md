@@ -23,6 +23,17 @@ Trois impacts de puissance 120 sur un blindage de 45 enlèvent 225 points à une
 
 La traduction couvre une à huit fonctions entières `i32` avec des calculs, des conditions et des appels aux fonctions déjà définies. Les appels Roblox restent en Luau. Les formes courbes de Sculta sont approximées en blocs dans la scène. L’export GLB conserve le maillage.
 
+## Tester ton avatar dans Roblox Studio
+
+Cette fonction est sur la branche source. Elle reste à valider dans les deux éditeurs.
+
+1. Crée une scène vide et sélectionne **Baseplate**. Dans **Home → Character**, choisis **Départ du joueur** pour placer un point d’apparition.
+2. Sélectionne à nouveau **Baseplate**. Dans **Window → Insert Object**, choisis **Seat** et place le siège à côté du départ, par exemple à X = 6, Y = 0,5 et Z = 0.
+3. Pour ajouter un personnage non joueur, choisis **Avatar → Character → PNJ R15**. Le script **Main** doit être vide. Tu peux annuler cette insertion avec Ctrl+Z dans le script.
+4. Enregistre une nouvelle copie RBXLX et ouvre-la dans **Roblox Studio**. Lance **Test (F5)** pour vérifier ton avatar, le siège et le guide. Garde le fichier d’origine pour continuer à le modifier dans BloodStudio.
+
+**Jouer** dans BloodStudio montre une silhouette articulée hors ligne. Les avatars de compte, les animations Roblox, les interactions avec le siège et le multijoueur nécessitent le moteur Roblox. Sculta sert à créer la géométrie des décors.
+
 ## Lancer l’application sur Linux
 
 [Télécharge le ZIP Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip), extrais tout le dossier et double-clique sur **BloodStudio.desktop**. Tu peux aussi ouvrir directement **BloodStudio** dans le dossier **build**. Si les permissions ont été perdues, autorise l’exécution dans les propriétés du fichier. Garde **bloodstudio-luau** à côté de l’éditeur.

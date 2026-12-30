@@ -57,11 +57,15 @@ class Part:
     name: str
     position: tuple
     size: tuple
+    kind: str = "Part"
 
     def add(self):
         if not self.name or any(c.isspace() for c in self.name):
             raise EditorError("Les noms de blocs doivent tenir en un seul mot.")
-        return f"add {self.name} {components(self.position)} {components(self.size)}"
+        command = {"Part": "add", "Seat": "seat", "SpawnLocation": "spawn"}.get(self.kind)
+        if not command:
+            raise EditorError("Type d’objet inconnu.")
+        return f"{command} {self.name} {components(self.position)} {components(self.size)}"
 
 
 def parts_in(xml):
@@ -74,7 +78,7 @@ def parts_in(xml):
         props = item.find("Properties")
         key = int(item.get("referent")[3:])
         result[key] = Part(key, props.findtext("string"), vector(props.find("CoordinateFrame")),
-                           vector(props.find("Vector3")))
+                           vector(props.find("Vector3")), item.get("class"))
     return result
 
 
@@ -174,7 +178,8 @@ class Document:
 
     def change(self, command):
         previous, before, previous_log = self.selected, self.xml, self.log
-        if not command.startswith("add "):
+        inserting = command.startswith(("add ", "spawn ", "seat "))
+        if not inserting:
             if not self.active:
                 raise EditorError("Sélectionne un bloc dans la scène.")
             command = f"select {previous}\n{command}"
@@ -182,7 +187,7 @@ class Document:
         if before == self.xml:
             self.log = previous_log
             return
-        if command.startswith("add "):
+        if inserting:
             self.selected = max(self.parts)
         if self.selected not in self.parts:
             self.selected = next(iter(self.parts), None)

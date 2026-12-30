@@ -1,6 +1,6 @@
 # Scene editor in Blood
 
-Build a new, flat Workspace from a text script. Each object is an anchored, axis-aligned Part. The editor keeps a stable numeric ID for each addition, tracks the current selection and stores reversible edits. The command line emits Roblox XML to standard output only after the whole script succeeds.
+Build a new, flat Workspace from a text script. The editable objects are anchored, axis-aligned Part, SpawnLocation and Seat instances. The editor keeps a stable numeric ID for each addition, tracks the current selection and stores reversible edits. The command line emits Roblox XML to standard output only after the whole script succeeds.
 
 ## Run
 
@@ -27,12 +27,16 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | Command | Effect |
 | --- | --- |
 | `add NAME X Y Z WIDTH HEIGHT DEPTH` | Add and select a part. IDs start at 1 and never repeat. |
+| `spawn NAME X Y Z WIDTH HEIGHT DEPTH` | Add an enabled, neutral SpawnLocation. |
+| `seat NAME X Y Z WIDTH HEIGHT DEPTH` | Add a Seat with Disabled set to false. |
 | `select ID` | Select an existing part. |
 | `move DX DY DZ` | Translate the selection by a relative offset. |
 | `scale FX FY FZ` | Multiply the three dimensions about the part center. All factors must be positive. |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
+
+Names do not set the class. For example, `add Seat 0 1 0 2 2 2` creates an ordinary Part. IDs are limited to 8,192 in command scripts, including deleted slots.
 
 Invalid commands exit with code 2 and a line number on standard error. Coordinates and sizes must remain finite. Dimensions must stay positive. Selection alone and unchanged transforms do not create an edit.
 

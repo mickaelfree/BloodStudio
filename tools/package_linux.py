@@ -13,6 +13,9 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'studio/native/avatar.blood', 'studio/native/character.luau', 'studio/native/workspace.luau',
+    'studio/native/objects_tests.blood', 'studio/scene/objects_tests.blood',
+    'studio/import_scene/objects_tests.blood', 'tests/test_roblox_objects.py',
     'bridge/generate.py', 'bridge/voxel.py', 'sculta/LICENSE', 'sculta/src/main.blood',
     'sculta/package.blood', 'tools/build_sculta.py', 'studio/scene/sculta.blood',
     'studio/native/sculta.c', 'studio/native/sculta_import.blood', 'studio/native/gameplay.blood',

@@ -464,6 +464,87 @@ static gboolean exercise_step(gpointer data) {
         break;
     }
     case 43:
+        // The script editor still contains a draft. Never replace it with an NPC.
+        post(59,0,0,0);
+        break;
+    case 44: {
+        GtkTextIter a,b;
+        gtk_text_buffer_get_bounds(buffer,&a,&b);
+        g_autofree char *draft=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(!strcmp(draft,"-- local draft\n"),"NPC preserves user edits");
+        gtk_text_buffer_set_text(buffer,"",-1);
+        post(59,0,0,0);
+        break;
+    }
+    case 45: {
+        GtkTextIter a,b;
+        gtk_text_buffer_get_bounds(buffer,&a,&b);
+        g_autofree char *source=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(page && strstr(source,"CreateHumanoidModelFromDescriptionAsync") &&
+                     gtk_text_buffer_get_can_undo(buffer),"R15 script inserted as one edit");
+        request(4);
+        require_test(!gtk_text_buffer_get_char_count(buffer),"undo R15 insertion");
+        request(5);
+        require_test(gtk_text_buffer_get_char_count(buffer)>0,"redo R15 insertion");
+        test_click(16);
+        break;
+    }
+    case 46:
+        require_test(!page && buttons[49] && gtk_widget_is_sensitive(buttons[49]),"Character enabled");
+        test_click(68);
+        test_click(57);
+        break;
+    case 47:
+        require_test(count_parts("SpawnLocation")==1 &&
+            strstr(gtk_label_get_text(GTK_LABEL(origin)),"SpawnLocation"),"spawn selected");
+        gtk_editable_set_text(GTK_EDITABLE(entries[0]),"Start");
+        test_click(18);
+        break;
+    case 48:
+        require_test(count_parts("Start")==1,"typed spawn rename");
+        gtk_editable_set_text(GTK_EDITABLE(find),"SpawnLocation");
+        require_test(shown(gtk_widget_get_last_child(rows)) &&
+                     !shown(gtk_widget_get_first_child(rows)),"Explorer matches a renamed class");
+        gtk_editable_set_text(GTK_EDITABLE(find),"");
+        test_click(58);
+        break;
+    case 49:
+        require_test(count_parts("Seat")==1 &&
+            strstr(gtk_label_get_text(GTK_LABEL(origin)),"Seat"),"seat selected");
+        gtk_editable_set_text(GTK_EDITABLE(entries[1]),"6");
+        gtk_editable_set_text(GTK_EDITABLE(entries[2]),"0.5");
+        test_click(18);
+        break;
+    case 50: {
+        g_autofree char *path=g_build_filename(test_dir,"objects.rbxlx",NULL);
+        bs_path(41,path);
+        break;
+    }
+    case 51: {
+        g_autofree char *path=g_build_filename(test_dir,"objects.rbxlx",NULL);
+        g_autofree char *xml=NULL;
+        require_test(g_file_get_contents(path,&xml,NULL,NULL) &&
+                     strstr(xml,"class=\"SpawnLocation\"") && strstr(xml,"class=\"Seat\"") &&
+                     strstr(xml,"CreateHumanoidModelFromDescriptionAsync"),"mixed export");
+        bs_path(40,path);
+        break;
+    }
+    case 52:
+        require_test(count_parts("Start")==1 && count_parts("Seat")==1 &&
+                     !strstr(gtk_label_get_text(GTK_LABEL(title)),"•"),"typed scene reopens");
+        test_click(13);
+        break;
+    case 53:
+        require_test(mode==1 && !gtk_widget_is_sensitive(buttons[49]) &&
+                     !gtk_widget_is_sensitive(buttons[57]) && !gtk_widget_is_sensitive(buttons[58]),
+                     "character and typed insertions disabled in Play");
+        require_test(strstr(gtk_label_get_text(GTK_LABEL(message)),"R15 preview requires Roblox Studio"),
+                     "offline Play never claims to run the R15 API");
+        test_click(15);
+        break;
+    case 54:
+        require_test(!mode && count_parts("Start")==1 && count_parts("Seat")==1,
+                     "Play preserved both types");
         g_print("BloodStudio test: %s\n", test_dir);
         g_clear_pointer(&test_file, g_free);
         g_clear_pointer(&test_dir, g_free);

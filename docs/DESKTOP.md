@@ -23,6 +23,15 @@ The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita ico
 | Run a test | Choose Home → Script and change the colour values. Press F5 or Play. Move with WASD, ZQSD or arrows and jump with Space. Pause, resume with Play and stop with Escape. |
 | Save | File → Save to File As. Choose a **new** filename ending in .rbxlx on a filesystem that supports hard links. Existing files are never replaced. |
 
+### Player starts, seats and R15 guides (source branch)
+
+1. Choose **File → New**, select Baseplate, then **Home → Character → Départ du joueur**. This inserts a neutral SpawnLocation on top of the selection. Rename it in Properties. Searching Explorer for its class still finds it.
+2. Select Baseplate again, choose **Window → Insert Object → Seat** and move the seat clear of the pad, for example to X = 6, Y = 0.5, Z = 0. Both object types support the usual copy, paste, undo and transform commands.
+3. **Avatar → Character → PNJ R15** inserts the [guide script](../studio/native/character.luau) into an empty Main as one undoable text edit. It refuses to overwrite an existing draft. Review the code and save a new RBXLX copy.
+4. Open that copy in **Roblox Studio → Test (F5)**. Roblox supplies the player character, seat behavior and the server API that creates the guide. The guide is an anchored NPC created on startup. It is separate from signed-in players. Check Output if creation fails. Keep the original file for future editing in BloodStudio.
+
+In offline Play, the first usable SpawnLocation wins. Without one, the controller falls back to the first valid block. The jointed figure is drawn from fifteen local boxes and does not enter the saved file. The shim exposes the supported classes and read-only flags. It cannot run Roblox avatar services, dress an account avatar, simulate a seated Humanoid or host players. The guide script prints a notice and exits there.
+
 ### Ribbon and shortcuts
 
 Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. Plugins contains the [built-in modeling, translation and film tools](FUSION.md). The desktop does not load third-party plugins. The Creator Store, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.

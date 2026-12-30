@@ -359,6 +359,8 @@ static void toolbox(void) {
     append(quick,command(17,label("Script","caption"),"apply","Edit ServerScriptService.Main"));
     gtk_widget_set_margin_top(quick,8);
     append(body,centered(quick));
+    append(body,centered(command(57,label("SpawnLocation","caption"),"apply","Insert a neutral player spawn")));
+    append(body,centered(command(58,label("Seat","caption"),"apply","Insert a seat for a Roblox Humanoid")));
     append(dock,scroll(body,false));
 }
 static void explorer(void) {
@@ -404,7 +406,9 @@ static void filter(GtkEditable *search,gpointer data) {
     bool checking=*pattern!=0, found=false;
     for(GtkWidget *row=gtk_widget_get_first_child(rows);row;row=gtk_widget_get_next_sibling(row)) {
         const char *name=gtk_widget_get_tooltip_text(row);
-        bool match=!checking || g_str_match_string(pattern,name,TRUE);
+        const char *kind=g_object_get_data(G_OBJECT(row),"part-class");
+        bool match=!checking || g_str_match_string(pattern,name,TRUE) ||
+                   (kind && g_str_match_string(pattern,kind,TRUE));
         visible(row,match);
         found |= match;
     }

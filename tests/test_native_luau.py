@@ -51,6 +51,46 @@ class LuauTest(unittest.TestCase):
             "1 3 2 -1 5 6 7 0 10 20", "1 3 2 -1 5 6 7 9 8 7",
         ])
 
+    def test_r15_guide_yields_to_the_offline_runtime(self):
+        native = HELPER.parents[1] / "studio/native"
+        setup = (native / "workspace.luau").read_text() + "addPart = nil\n"
+        rows, log = self.execute(setup + (native / "character.luau").read_text())
+        self.assertEqual(rows, "")
+        self.assertIn("R15 preview requires Roblox Studio", log)
+
+    def test_spawn_and_seat_bindings(self):
+        prelude = (HELPER.parents[1] / "studio/native/workspace.luau").read_text()
+        setup = prelude + """
+            addPart(1, "SpawnLocation", 0,0,0, 8,1,8, 0,0,0, "Part")
+            addPart(2, "Pier", 5,0,5, 6,1,6, 9,8,7, "SpawnLocation")
+            addPart(3, "Bench", 6,2,6, 2,1,2, 1,2,3, "Seat")
+            addPart = nil
+            local block, pad, seat = workspace.SpawnLocation, workspace.Pier, workspace.Bench
+        """
+        rows, log = self.execute(setup + """
+            assert(block.ClassName == "Part" and not block:IsA("SpawnLocation"))
+            assert(block.Enabled == nil and block.Disabled == nil)
+            assert(pad.ClassName == "SpawnLocation" and pad:IsA("SpawnLocation"))
+            assert(pad.Enabled and pad.Neutral and not pad:IsA("Seat"))
+            assert(seat.ClassName == "Seat" and seat:IsA("Seat"))
+            assert(seat.Disabled == false and not seat:IsA("SpawnLocation"))
+            for _, item in workspace:GetChildren() do
+                assert(item:IsA("Part") and item:IsA("BasePart") and item:IsA("Instance"))
+                assert(item:IsA("FormFactorPart") and item:IsA("PVInstance") and item:IsA("Object"))
+                assert(not item:IsA("Player") and not item:IsA("Humanoid"))
+            end
+            pad.Position += Vector3.new(2,0,0)
+            seat.Color = Color3.fromRGB(4,5,6)
+        """)
+        self.assertEqual(log, "")
+        self.assertEqual(rows.splitlines(), [
+            "2 7 0 5 6 1 6 9 8 7", "3 6 2 6 2 1 2 4 5 6",
+        ])
+        for code in ('pad.Enabled = false', 'pad.Neutral = false', 'seat.Disabled = true',
+                     'pad.ClassName = "Part"', 'seat.Occupant = block', 'game:GetService("Players")'):
+            with self.subTest(code=code):
+                self.execute(setup + "seat.Size = Vector3.one\n" + code, False)
+
     def test_libraries(self):
         self.execute("""
             assert(os == nil and io == nil and debug == nil and package == nil)

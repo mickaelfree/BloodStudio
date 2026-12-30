@@ -39,8 +39,10 @@ def prepare(workspace):
 
     # Embed the local, auditable API shim into the Blood executable.
     shim = (workspace / "native/workspace.luau").read_text(encoding="utf-8")
+    npc = (workspace / "native/character.luau").read_text(encoding="utf-8")
     (workspace / "native/bindings.blood").write_text(
-        "namespace native_editor\npriv const WORKSPACE: str = " + json.dumps(shim, ensure_ascii=False) + "\n",
+        "namespace native_editor\npriv const WORKSPACE: str = " + json.dumps(shim, ensure_ascii=False) + "\n"
+        "priv const NPC_SOURCE: str = " + json.dumps(npc, ensure_ascii=False) + "\n",
         encoding="utf-8")
     config = workspace / "workspace.blood"
     content, count = re.subn(r"(\bmembers\s*:\s*\[)", r'\1"native", ', config.read_text())

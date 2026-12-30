@@ -25,9 +25,22 @@ def expected(data):
     source, = script.findall("Properties/ProtectedString[@name='Source']")
     if name.text != "Main" or not source.text:
         raise ValueError("Expected a nonempty ServerScriptService.Main script")
-    count = len(workspace.findall("Item[@class='Part']"))
+    types = ("Part", "Seat", "SpawnLocation")
+    direct = Counter(item.get("class") for item in workspace.findall("Item"))
+    for item in workspace.findall("Item"):
+        kind = item.get("class")
+        required = {"Anchored": "true"}
+        if kind == "SpawnLocation":
+            required.update(Enabled="true", Neutral="true")
+        elif kind == "Seat":
+            required.update(Disabled="false")
+        properties = item.findall("Properties/bool")
+        if (len(properties) != len(required)
+                or {p.get("name"): p.text for p in properties} != required):
+            raise ValueError(f"Unexpected {kind} flags")
     classes = Counter(item.get("class") for item in root.iter("Item"))
-    target = {"Workspace": 1, "Part": count, "ServerScriptService": 1, "Script": 1}
+    target = {"Workspace": 1, "ServerScriptService": 1, "Script": 1}
+    target.update({kind: direct[kind] for kind in types if direct[kind] or kind == "Part"})
     if classes != Counter(target):
         raise ValueError("Unexpected classes or hierarchy in native editor export")
     return target, source.text.encode("utf-8")
@@ -66,7 +79,7 @@ def verify(path, rustudio):
         output = dump / "ServerScriptService.Main.luau"
         if not output.is_file() or output.read_bytes() != source:
             raise AssertionError("Rustudio script bytes differ from the editor export")
-        print(f"Rustudio confirmed {counts['Part']} Part objects and "
+        print(f"Rustudio confirmed {counts} and "
               f"{len(source)} identical bytes in ServerScriptService.Main")
 
 

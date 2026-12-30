@@ -340,7 +340,34 @@ void bs_show(void) {
     gtk_window_present(win);
     if (!binary_dock) gtk_widget_grab_focus(canvas);
 }
-void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n) {
+static void choose_character(GObject *dialog,GAsyncResult *res,gpointer data) {
+    (void)data;
+    int choice=gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(dialog),res,NULL);
+    if (!binary_dock && !mode && (choice==1 || choice==2)) post(choice==1 ? 57 : 59,0,0,0);
+}
+
+void bs_character(void) {
+    if (binary_dock || mode) return;
+    g_autoptr(GtkAlertDialog) d=gtk_alert_dialog_new("Ajouter un personnage Roblox");
+    const char *choices[]={"Annuler","Départ du joueur","PNJ R15",NULL};
+    gtk_alert_dialog_set_buttons(d,choices);
+    gtk_alert_dialog_set_cancel_button(d,0);
+    gtk_alert_dialog_set_default_button(d,0);
+    gtk_alert_dialog_set_modal(d,TRUE);
+    gtk_alert_dialog_set_detail(d,"Le départ ajoute un SpawnLocation pour votre avatar. "
+        "Le PNJ insère un script dans Main uniquement si le script est vide. "
+        "Roblox Studio crée le personnage au lancement. BloodStudio affiche un aperçu local.");
+    gtk_alert_dialog_choose(d,win,NULL,choose_character,NULL);
+}
+
+void bs_insert_npc(const uint8_t *source,size_t len) {
+    if (binary_dock || mode || gtk_text_buffer_get_char_count(buffer) || len>G_MAXINT) return;
+    gtk_text_buffer_begin_user_action(buffer);
+    gtk_text_buffer_insert_at_cursor(buffer,(const char*)source,(int)len);
+    gtk_text_buffer_end_user_action(buffer);
+}
+
+void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n,const uint8_t *kind,size_t k) {
     if (!id) {
         GtkWidget *child;
         while ((child=gtk_widget_get_first_child(rows))) gtk_box_remove(GTK_BOX(rows),child);
@@ -351,7 +378,11 @@ void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n) {
     style(button,"nested");
     if(selected) style(button,"selected");
     GtkWidget *child=box(false,7);
-    append(child,style(glyph("cube",15),"violet"));
+    g_autofree char *type=copy_text(kind,k);
+    bool spawn=!strcmp(type,"SpawnLocation"), seat=!strcmp(type,"Seat");
+    append(child,style(glyph(spawn?"flag":seat?"armchair":"cube",15),
+                       spawn?"teal":seat?"orange":"violet"));
+    g_object_set_data_full(G_OBJECT(button),"part-class",g_steal_pointer(&type),g_free);
     GtkWidget *part=short_label("part");
     gtk_label_set_text(GTK_LABEL(part),name);
     append(child,part);

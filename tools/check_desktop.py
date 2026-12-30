@@ -73,12 +73,25 @@ def main():
             with (capture / name).open("rb") as f:
                 if f.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise RuntimeError("Missing GTK capture")
+        from xml.etree import ElementTree as ET
+        objects = ET.parse(capture / "objects.rbxlx")
+        workspace = objects.find("./Item[@class='Workspace']")
+        spawn, = workspace.findall("Item[@class='SpawnLocation']")
+        seat, = workspace.findall("Item[@class='Seat']")
+        source, = objects.findall(".//ProtectedString[@name='Source']")
+        if (source.text != (ROOT / "studio/native/character.luau").read_text()
+                or spawn.findtext("Properties/string[@name='Name']") != "Start"
+                or float(seat.findtext("Properties/CoordinateFrame[@name='CFrame']/X")) != 6):
+            raise RuntimeError("The typed export changed the NPC script, spawn or seat")
         print("Native editor trace passed")
         if args.keep:
             print(capture)
         if args.rustudio:
             subprocess.run([sys.executable, ROOT / "studio/import_scene/verify_document.py",
                             capture / "edited.rbxlx", "--rustudio", args.rustudio.resolve()],
+                           check=True)
+            subprocess.run([sys.executable, ROOT / "studio/import_scene/verify_document.py",
+                            capture / "objects.rbxlx", "--rustudio", args.rustudio.resolve()],
                            check=True)
             reference_play(capture / "edited.rbxlx", args.rustudio.resolve())
 

@@ -360,7 +360,7 @@ class Window(Gtk.ApplicationWindow):
         part = self.doc.active
         if part:
             pos = offset(part.position, (part.size[0] + self.step, 0, 0))
-            self.change(self.doc.change, Part(0, part.name + "_copie", pos, part.size).add())
+            self.change(self.doc.change, Part(0, part.name + "_copie", pos, part.size, part.kind).add())
 
     def delete(self):
         if self.doc.active:

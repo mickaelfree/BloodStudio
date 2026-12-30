@@ -35,12 +35,25 @@ function game:GetService(name)
     error("Unimplemented service " .. name, 2)
 end
 local function channel(value) return math.round(math.clamp(value,0,1) * 255) end
-local function addPart(id,name,x,y,z,w,h,d,r,g,b)
+local function addPart(id,name,x,y,z,w,h,d,r,g,b,className)
+    className = className or "Part"
+    assert(className == "Part" or className == "SpawnLocation" or className == "Seat")
     local data = {Name=name, Position=vec(x,y,z), Size=vec(w,h,d), Color=Color3.fromRGB(r,g,b),
-                  ClassName="Part", Anchored=true, Parent=workspace}
-    function data:IsA(kind) return kind == "Part" or kind == "BasePart" or kind == "Instance" end
+                  ClassName=className, Anchored=true, Parent=workspace}
+    -- Match the supported XML profiles. Only Position, Size and Color can
+    -- be changed in the local Play copy. There is no Humanoid simulation.
+    if className == "SpawnLocation" then
+        data.Enabled, data.Neutral = true, true
+    elseif className == "Seat" then
+        data.Disabled = false
+    end
+    function data:IsA(kind)
+        return kind == className or kind == "Part" or kind == "FormFactorPart" or
+               kind == "BasePart" or kind == "PVInstance" or kind == "Instance" or kind == "Object"
+    end
     local item = setmetatable({}, {
         __index = data,
+        __metatable = "locked",
         __newindex = function(_, key, value)
             if key ~= "Position" and key ~= "Size" and key ~= "Color" then
                 error("Unsupported Part property " .. tostring(key), 2)
