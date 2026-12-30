@@ -20,6 +20,12 @@ pub struct Node {
     cframe: Option<Transform>,
     // Only the optional Bone.Transform column. Never replace the bind frame.
     bone_transform: Option<Transform>,
+    // Keep host properties independent. PrimaryPart refers to the original
+    // INST id rather than its position in the flattened Explorer.
+    primary_part: Option<i32>,
+    pivot_offset: Option<Transform>,
+    world_pivot_data: Option<Transform>,
+    world_pivot: Option<Transform>,
     // Packed 0xRRGGBB, or -1 if a supported byte color was not present.
     rgb: i32,
     // Keep missing and explicit zero distinct. Only presentation may clamp.
@@ -30,7 +36,19 @@ priv const MAX_NODES: u64 = 65536
 priv const MAX_LABEL_BYTES: u64 = 16777216
 
 @derive(Copy)
-priv struct Span { start: u64, count: u64, script: bool, part: bool, bone: bool }
+priv struct Span { start: u64, count: u64, script: bool, part: bool, bone: bool, model: bool }
+
+// rustudio-core/src/attachment.rs excludes WorldRoot containers even
+// though Workspace and WorldModel inherit from Model.
+pub fn model_host(name: str) -> bool {
+    name == "Model" || name == "Actor" || name == "Tool"
+}
+
+priv const PROP_BONE_TRANSFORM: u64 = 10
+priv const PROP_PRIMARY_PART: u64 = 11
+priv const PROP_PIVOT_OFFSET: u64 = 12
+priv const PROP_WORLD_PIVOT_DATA: u64 = 13
+priv const PROP_WORLD_PIVOT: u64 = 14
 
 // Property names alone are ambiguous. BloomEffect.Size, for example,
 // is a float rather than the three local dimensions of a BasePart.
@@ -90,7 +108,9 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
         fail Invalid { at, reason: "invalid or excessive Explorer class labels" }
     }
     let script = info.name == "Script" || info.name == "LocalScript" || info.name == "ModuleScript"
-    tree.types.insert(info.id, Span { start, count, script, part: part_class(info.name), bone: info.name == "Bone" })
+    tree.types.insert(info.id, Span {
+        start, count, script, part: part_class(info.name), bone: info.name == "Bone", model: model_host(info.name)
+    })
     let from = 13 + info.name.len()
     for id in referents(payload[from..from + 4 * count], count) {
         if id == -1 || tree.indices.contains(id) {
@@ -101,6 +121,7 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
             depth: 0, class_name: info.name.clone(), name: info.name.clone(),
             referent: id, parent: -1, anchored: -1, can_collide: -1, locked: -1, rgb: -1,
             has_source: false, source: "", size: .None, cframe: .None, bone_transform: .None, transparency: .None,
+            primary_part: .None, pivot_offset: .None, world_pivot_data: .None, world_pivot: .None,
         })
     }
 }
@@ -126,7 +147,11 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
         else if span.part && std.bytes.eq(key, b"Color3uint8") { 7 }
         else if span.part && std.bytes.eq(key, b"Transparency") { 8 }
         else if span.part && std.bytes.eq(key, b"Locked") { 9 }
-        else if span.bone && std.bytes.eq(key, b"Transform") { 10 }
+        else if span.bone && std.bytes.eq(key, b"Transform") { PROP_BONE_TRANSFORM }
+        else if span.model && std.bytes.eq(key, b"PrimaryPart") { PROP_PRIMARY_PART }
+        else if span.part && std.bytes.eq(key, b"PivotOffset") { PROP_PIVOT_OFFSET }
+        else if span.model && std.bytes.eq(key, b"WorldPivotData") { PROP_WORLD_PIVOT_DATA }
+        else if span.model && std.bytes.eq(key, b"WorldPivot") { PROP_WORLD_PIVOT }
         else { return }
     if !tree.columns.insert((id.to_u64() << 8) | kind) {
         fail Invalid { at, reason: "duplicate typed PROP column" }
@@ -137,12 +162,31 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
         tree.booleans(column, span, at, kind)?
     } else if kind == 5 {
         read_sizes(mut tree, column, span, at)?
-    } else if kind == 6 || kind == 10 {
-        read_frames(mut tree, column, span, at, kind == 10)?
     } else if kind == 7 {
         tree.colors(column, span, at)?
-    } else {
+    } else if kind == 8 {
         tree.transparencies(column, span, at)?
+    } else if kind == PROP_PRIMARY_PART {
+        tree.primary_parts(column, span, at)?
+    } else if kind == PROP_WORLD_PIVOT_DATA && column.len() > 0 && column[0] == 0x1e {
+        read_optional_pivots(mut tree, column, span, at)?
+    } else {
+        read_frames(mut tree, column, span, at, kind)?
+    }
+}
+
+// Type::Ref uses the same signed delta planes as PRNT. All INST rows are
+// indexed before the PROP pass, including references to later classes.
+priv fn Tree.primary_parts(mut tree: Tree, column: [u8], span: Span, at: u64) fails { Invalid } {
+    if column.len() != 1 + 4 * span.count || column[0] != 0x13 {
+        fail Invalid { at, reason: "invalid PrimaryPart Ref column" }
+    }
+    let ids = referents(column[1..], span.count)
+    for i in 0..span.count {
+        // The upstream deserializer maps missing references to Ref::none().
+        if tree.indices.contains(ids[i]) {
+            tree.nodes[span.start + i].primary_part = .Some(ids[i])
+        }
     }
 }
 
@@ -255,7 +299,10 @@ priv fn Tree.flatten(mut tree: Tree, payload: [u8], at: u64) -> Vec<Node> fails 
     }
     // Each subject has exactly one incoming edge. A cycle cannot be reached
     // from a root, so a traversal count mismatch means a detached cycle.
-    let ordered = Vec.new<Node>()
+    // Record a destination for each original INST row. Reordering only
+    // after cycle validation avoids cloning scripts, names and matrices.
+    let destination = Vec.filled<u64>(n, n)
+    let visited = 0u64
     let pending = Vec.new<(u64, u64)>()
     pending.push((first[n], 0))
     while !pending.is_empty() {
@@ -263,12 +310,22 @@ priv fn Tree.flatten(mut tree: Tree, payload: [u8], at: u64) -> Vec<Node> fails 
         let i = item.0
         if i == n { continue }
         tree.nodes[i].depth = item.1
-        ordered.push(tree.nodes[i].clone())
+        destination[i] = visited
+        visited += 1
         if next[i] != n { pending.push((next[i], item.1)) }
         if first[i] != n { pending.push((first[i], item.1 + 1)) }
     }
-    if ordered.len() != n { fail Invalid { at, reason: "cycle in PRNT hierarchy" } }
-    ordered
+    if visited != n { fail Invalid { at, reason: "cycle in PRNT hierarchy" } }
+    // Each swap puts one row at its final index. The destinations travel
+    // with the rows, so no inverse lookup or second node buffer is needed.
+    for i in 0..n {
+        while destination[i] != i {
+            let j = destination[i]
+            tree.nodes.swap(i, j)
+            destination.swap(i, j)
+        }
+    }
+    std.mem.replace<Vec<Node>>(mut tree.nodes, Vec.new<Node>())
 }
 
 priv fn tree_payload(data: [u8], chunk: Chunk, mut total: u64) -> Vec<u8> fails { Invalid } {

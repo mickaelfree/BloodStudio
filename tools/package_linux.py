@@ -13,6 +13,8 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'studio/native/model_pivots.blood', 'studio/native/model_pivots_tests.blood',
+    'tests/test_binary_pivots.py', 'tests/test_binary_primary.py', 'tests/test_binary_measure.py',
     'studio/native/attachment_frames.blood', 'studio/native/attachment_frames_tests.blood',
     'studio/native/attachment_axes.h', 'tests/test_attachment_axes.py',
     'tests/attachment_axes_test.c', 'tests/test_binary_attachments.py',

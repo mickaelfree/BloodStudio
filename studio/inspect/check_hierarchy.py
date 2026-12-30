@@ -127,19 +127,33 @@ def float_plane(raw, n):
 
 
 def geometry(name, raw, refs, instances):
-    frame = {"CFrame": "cframe", "Transform": "bone_transform"}.get(name)
+    frame = {"CFrame": "cframe", "Transform": "bone_transform", "PivotOffset": "pivot_offset",
+             "WorldPivotData": "world_pivot_data", "WorldPivot": "world_pivot"}.get(name)
+    n = len(refs)
+    present = None
+    if name == "WorldPivotData" and raw[:1] == b"\x1e":
+        # OptionalCFrame stores all frames first, then a tagged Bool vector.
+        if len(raw) < 3 + 14*n or raw[-n-1] != 2:
+            raise ValueError("Invalid OptionalCFrame payload")
+        present = raw[len(raw)-n:]
+        if any(value > 1 for value in present):
+            raise ValueError("Invalid OptionalCFrame mask")
+        raw = raw[1:-n-1]
     if not raw or raw[0] != (16 if frame else 14):
         raise ValueError("Unexpected geometry column")
-    n = len(refs)
     cursor = 1
     if frame:
         for ref in refs:
+            if cursor >= len(raw):
+                raise ValueError("Missing CFrame rotation")
             code = raw[cursor]
             cursor += 1
             if code:
                 axes = rotation(code)
             else:
                 # Rustudio crates/rustudio-core/src/math.rs, Xform::from_cframe.
+                if cursor + 36 > len(raw):
+                    raise ValueError("Incomplete CFrame matrix")
                 matrix = struct.unpack_from("<9f", raw, cursor)
                 cursor += 36
                 axes = [matrix[i::3] for i in range(3)]
@@ -157,6 +171,10 @@ def geometry(name, raw, refs, instances):
             instances[ref][frame]["position"] = xyz(vector)
         else:
             instances[ref]["size"] = xyz(vector)
+    if present is not None:
+        for ref, enabled in zip(refs, present, strict=True):
+            if not enabled:
+                instances[ref][frame] = None
 
 
 def expected(data, lz4):
@@ -181,7 +199,8 @@ def expected(data, lz4):
             for ref in refs:
                 instances[ref] = dict(referent=ref, class_name=name, name=name,
                                       source="", has_source=False, anchored=-1, can_collide=-1,
-                                      size=None, cframe=None, bone_transform=None, rgb=-1, transparency=None, locked=-1)
+                                      size=None, cframe=None, bone_transform=None, rgb=-1, transparency=None, locked=-1,
+                                      primary_part=None, pivot_offset=None, world_pivot_data=None, world_pivot=None)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
@@ -190,6 +209,9 @@ def expected(data, lz4):
             script = cls in {"Script", "LocalScript", "ModuleScript"}
             if not (name in {"Name", "CFrame"} or (name == "Source" and script)
                     or (cls == "Bone" and name == "Transform")
+                    or (cls in {"Model", "Actor", "Tool"} and name in {
+                        "PrimaryPart", "WorldPivotData", "WorldPivot"})
+                    or (part and name == "PivotOffset")
                     or (part and name in {"Anchored", "CanCollide", "Locked", "Size", "size",
                                           "Color3uint8", "Transparency"})):
                 continue
@@ -197,7 +219,12 @@ def expected(data, lz4):
             if prop in seen:
                 raise ValueError("Duplicate fixture property")
             seen.add(prop)
-            if name in {"Name", "Source"}:
+            if name == "PrimaryPart":
+                if len(raw) != pos + 1 + 4*len(refs) or raw[pos] != 0x13:
+                    raise ValueError("Invalid PrimaryPart Ref column")
+                for ref, target in zip(refs, column(raw, pos + 1, len(refs)), strict=True):
+                    instances[ref]["primary_part"] = target
+            elif name in {"Name", "Source"}:
                 if raw[pos] != 1:
                     raise ValueError("Unexpected string type")
                 pos += 1
@@ -234,6 +261,10 @@ def expected(data, lz4):
             parents = column(raw, 5 + count * 4, count)
             for ref, parent in zip(subjects, parents, strict=True):
                 children.setdefault(parent, []).append(ref)
+
+    for row in instances.values():
+        if row["primary_part"] == -1 or row["primary_part"] not in instances:
+            row["primary_part"] = None
 
     def visit(parent, depth):
         for ref in children.get(parent, []):

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Only used by --self-test-binary with the synthetic check_typed.py fixture.
+// Only used by --self-test-binary with synthetic binary fixtures.
 // No key entry, publication handler, script execution or file-writing paths.
 static bool binary_mapped(GtkWidget *widget) {
     gint64 end = g_get_monotonic_time() + 3*G_TIME_SPAN_SECOND;
@@ -202,12 +202,49 @@ static int32_t check_attachment_view(BinaryView *v,unsigned step,bool posed) {
     }
 }
 
+// Exercise a forward reference to id zero, including navigation out of
+// a filtered Explorer. Focus must use each attachment's own world frame.
+static int32_t check_pivot_view(BinaryView *v,unsigned step) {
+    if (v->rows->len!=12 || !v->snapshot) return 0;
+    BinaryRow *rig=g_ptr_array_index(v->rows,0);
+    BinaryRow *beam=g_ptr_array_index(v->rows,2);
+    static const unsigned rows[]={1,3,5,7,9};
+    static const double positions[][3]={{9,6,-5},{10,3,-1},{6,6,9},{2,2,5},{-3.5,1,2.5}};
+    if (!step) {
+        if (!binary_mapped(v->canvas) || !v->faces->len || !rig->extra ||
+            rig->extra[4][0]!=9 || rig->extra[4][1]!=4 || rig->extra[4][2]!=-4 ||
+            !beam->extra || beam->extra[4][0]!=2 || beam->id!=0) return 0;
+        gtk_editable_set_text(GTK_EDITABLE(v->search),"Rig");
+        reveal(v,rig);
+        if (!gtk_widget_get_visible(v->primary) || primary_target(v,rig)!=beam ||
+            !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"Model pivot")) return 0;
+        g_signal_emit_by_name(v->primary,"clicked");
+        if (v->selected!=beam || gtk_widget_get_visible(v->primary) ||
+            *gtk_editable_get_text(GTK_EDITABLE(v->search)) ||
+            !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"PivotOffset")) return 0;
+        g_signal_emit_by_name(v->parent,"clicked");
+        if (v->selected!=rig || !gtk_widget_get_visible(v->primary)) return 0;
+    } else if (bs_binary_pending() || !at_marker(v)) return 0;
+    if (step==G_N_ELEMENTS(rows)) {
+        g_signal_emit_by_name(v->close,"clicked");
+        return !bs_binary_dock() && !bs_binary_pending();
+    }
+    if (step>G_N_ELEMENTS(rows)) return 0;
+    BinaryRow *row=g_ptr_array_index(v->rows,rows[step]);
+    if (!row->extra || !(row->available & (1u<<5))) return 0;
+    for (unsigned k=0;k<3;k++) if (row->extra[0][k]!=positions[step][k]) return 0;
+    reveal(v,row);
+    g_signal_emit_by_name(v->focus,"clicked");
+    return v->point_count==1 && bs_binary_focus_point(v,0)==(int32_t)rows[step] ? 2 : 0;
+}
+
 int32_t bs_binary_test_view(void) {
     GtkWidget *dock=bs_binary_dock();
     if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return 0;
     BinaryView *v=bs_binary_current();
     if (!v || !binary_mapped(dock)) return 0;
     unsigned step=v->test_step++;
+    if (!g_strcmp0(v->filename,"Pivot.rbxm")) return check_pivot_view(v,step);
     if (!g_strcmp0(v->filename,"Rig.rbxm")) return check_attachment_view(v,step,false);
     if (!g_strcmp0(v->filename,"Pose.rbxm")) return check_attachment_view(v,step,true);
     if (!step && !check_binary_controls(v)) return 0;

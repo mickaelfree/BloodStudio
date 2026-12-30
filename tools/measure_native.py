@@ -8,6 +8,8 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
+import sys
 import signal
 import statistics
 import subprocess
@@ -76,7 +78,31 @@ def sample(editor):
     return rss, pss, count, helper_seen
 
 
-def run(wrapper, fusion=False, render=False):
+def pivot_input():
+    # Use the same reviewed fixture and trace as test_binary_preview.
+    sys.path.insert(0, str(BUILD.parent / "tests"))
+    try:
+        from test_binary_pivots import pivot_fixture
+        return pivot_fixture()
+    finally:
+        sys.path.pop(0)
+
+
+def verify_pivots(path, before, content, log, helper_samples):
+    if (path.is_symlink() or path.stat().st_ino != before.st_ino
+            or path.stat().st_mtime_ns != before.st_mtime_ns or path.read_bytes() != content):
+        raise SystemExit("The binary input changed during inspection")
+    if helper_samples:
+        raise SystemExit("Luau was observed during read-only inspection")
+    if b"Binary preview passed" not in log.splitlines():
+        raise SystemExit("Missing successful binary preview trace")
+    frames = re.findall(rb"^Shm buffers committed: ([0-9]+)$", log, re.M)
+    if len(frames) != 1 or int(frames[0]) < 1:
+        raise SystemExit("The test display did not confirm presentation")
+    return int(frames[0])
+
+
+def run(wrapper, fusion=False, render=False, pivots=None):
     with tempfile.TemporaryDirectory(prefix="bloodstudio-measure-") as directory:
         root = Path(directory)
         env = dict(os.environ, HOME=directory, GTK_A11Y="none", GSETTINGS_BACKEND="memory",
@@ -93,6 +119,14 @@ def run(wrapper, fusion=False, render=False):
             env["BLOODSTUDIO_RENDER_TEST"] = "1"
         command = ([wrapper] if wrapper else []) + [EDITOR, "--fusion-test" if fusion else "--self-test", directory]
         marker = b"Fusion OK: " if fusion else b"BloodStudio test: "
+        extra = {}
+        if pivots is not None:
+            place = root / "Pivot.rbxm"
+            place.write_bytes(pivots)
+            before = place.stat()
+            env.update(OFFSCREEN_DEBUG="1", G_DEBUG="fatal-criticals")
+            command = [wrapper, EDITOR, "--self-test-binary", place]
+            marker = b"Binary preview passed"
         times = []
         peak_rss = peak_pss = max_processes = helper_samples = 0
         editor = None
@@ -125,8 +159,11 @@ def run(wrapper, fusion=False, render=False):
                         pass
                     proc.wait()
             log.seek(0)
-            if proc.returncode or marker not in log.read():
+            output = log.read()
+            if proc.returncode or marker not in output:
                 raise SystemExit(f"GTK self-test did not complete successfully (exit {proc.returncode})")
+            if pivots is not None:
+                extra["committed_buffers"] = verify_pivots(place, before, pivots, output, helper_samples)
             if render and not any(p.stat().st_size for p in root.glob("Fusion-*/studio_orbit.mp4")):
                 raise SystemExit("Missing MP4 from the GTK render test")
         if len(times) < 2 or not peak_pss or not peak_rss:
@@ -134,6 +171,7 @@ def run(wrapper, fusion=False, render=False):
         gaps = sorted((b - a) * 1000 for a, b in zip(times, times[1:]))
         return {
             "self_test_passed": True,
+            **extra,
             "scripted_wall_seconds": round(elapsed, 4),
             "peak_rss_kib": peak_rss,
             "peak_pss_kib": peak_pss,
@@ -152,6 +190,14 @@ def measure(args):
     if args.runs < 1:
         raise SystemExit("Provide a positive number of runs")
     wrapper = args.display_wrapper.resolve(strict=True) if args.display_wrapper else None
+    pivots = pivot_input() if args.pivots else None
+    workload = "BloodStudio GTK --fusion-test" if args.fusion else "BloodStudio GTK --self-test"
+    details = {}
+    if pivots is not None:
+        workload = "BloodStudio GTK --self-test-binary Pivot.rbxm"
+        details = {"fixture_sha256": hashlib.sha256(pivots).hexdigest(),
+                   "fixture_bytes": len(pivots), "display_sha256": digest(wrapper),
+                   "trace": "Open synthetic model, follow PrimaryPart, focus five attachments, close dock"}
     executable = digest(EDITOR)
     helper = digest(HELPER) if HELPER.is_file() else None
     names = ["bloodstudio", "sculta-blood"] if args.fusion else []
@@ -160,14 +206,17 @@ def measure(args):
     tools = {name: digest(BUILD / name) for name in names}
     results = []
     for _ in range(args.runs):
-        results.append(run(wrapper, args.fusion, args.render))
+        results.append(run(wrapper, args.fusion, args.render, pivots))
+        if pivots is not None and digest(wrapper) != details["display_sha256"]:
+            raise SystemExit("The display wrapper changed during measurement")
         if any(digest(BUILD / name) != checksum for name, checksum in tools.items()):
             raise SystemExit("A tool changed during measurement")
         if digest(EDITOR) != executable or (digest(HELPER) if HELPER.is_file() else None) != helper:
             raise SystemExit("The executable or helper changed during measurement")
     return {
         "schema": 1,
-        "workload": "BloodStudio GTK --fusion-test" if args.fusion else "BloodStudio GTK --self-test",
+        "workload": workload,
+        **details,
         **({"tools_sha256": tools, "render_mp4": args.render} if args.fusion else {}),
         "platform": "Linux",
         "architecture": platform.machine(),
@@ -196,10 +245,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--display-wrapper", type=Path, help="optional executable that launches the editor")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--pivots", action="store_true", help="measure read-only Pivot.rbxm on test-display")
     parser.add_argument("--fusion", action="store_true", help="exercise Sculta, Blood to Luau, Play and film export")
     parser.add_argument("--render", action="store_true", help="include a real local Bloodshot MP4 in --fusion")
     parser.add_argument("--output", type=Path, help="new private JSON file, default stdout")
     args = parser.parse_args()
+    if args.pivots and (args.fusion or args.render or not args.display_wrapper):
+        parser.error("--pivots requires --display-wrapper and excludes --fusion and --render")
     if args.render and not args.fusion:
         parser.error("--render requires --fusion")
     if args.output and args.output.exists():

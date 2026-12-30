@@ -94,6 +94,8 @@ Si un grand sol ou un océan rend le reste de la scène minuscule, l’éditeur 
 
 L’aperçu représente les pièces par des boîtes orientées. Il ignore le terrain et les pièces sans taille ou transformation exploitable. Au-delà de 4 096 boîtes, seuls l’arborescence et les détails restent disponibles.
 
+Sélectionne un **Model**, **Actor** ou **Tool** dans Explorer. La section **Model pivot** indique son origine et ses axes dans la scène quand les données le permettent. Si une pièce principale est reconnue, clique sur **Go to PrimaryPart** pour la retrouver. Le filtre se vide si nécessaire. **Go to parent** remonte ensuite au parent immédiat de cette pièce. **PivotOffset** exprime le décalage local de son pivot.
+
 Dans cette version source, sélectionne **Attachment** ou **Bone** dans Explorer et appuie sur **F** pour cadrer son origine. Les axes X, Y et Z sont en rouge, vert et bleu. Les propriétés distinguent le repère local, le repère dans la scène et la transformation éventuelle de l’os. Si le repère est indéterminé, le message « World frame unavailable » apparaît. L’inspection reste en lecture seule.
 
 Utilise Maj+clic ou Maj+↑ et Maj+↓ pour sélectionner une plage de lignes visibles. Les propriétés correspondent au dernier objet ciblé. Les couleurs Color3uint8 sont reprises sur les boîtes. **Save exact copy…** écrit les octets d’origine sous un nom libre de même extension.

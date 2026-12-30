@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-only
+namespace native_editor
+
+// Adapted from the Rustudio contributors' part_pivot and model_pivot in
+// crates/rustudio-core/src/attachment.rs at a00f0eb849499ad604bdab700d1cd259e004e2df.
+// Per-file work limit for implicit pivots. A nested model can share thousands
+// of parts with each ancestor. Never show a center computed from a prefix.
+priv const PIVOT_VISITS: u64 = 1048576
+
+priv fn pivot_parts(nodes: Vec<inspect.Node>) -> Map<i32, u64> {
+    let parts = Map.new<i32, u64>()
+    for i in 0u64..nodes.len() {
+        if nodes[i].class_name != "Terrain" && inspect.part_class(nodes[i].class_name) {
+            parts.insert(nodes[i].referent, i)
+        }
+    }
+    parts
+}
+
+priv fn pivot_dot(a: inspect.Dimensions, b: inspect.Dimensions) -> f64 {
+    a.x*b.x + a.y*b.y + a.z*b.z
+}
+
+// Support radius of the box along a candidate basis axis, equivalent to
+// projecting all eight corners. Perform the subtraction before projection to
+// keep small offsets in distant scenes. All inputs are widened from f32.
+priv fn pivot_interval(axis: inspect.Dimensions, delta: inspect.Dimensions,
+                       f: inspect.Transform, size: inspect.Dimensions) -> (f64, f64) {
+    let center = pivot_dot(axis, delta)
+    let half = 0.5 * (pivot_dot(axis, f.right).abs()*size.x +
+                      pivot_dot(axis, f.up).abs()*size.y + pivot_dot(axis, f.back).abs()*size.z)
+    (center - half, center + half)
+}
+
+priv fn pivot_ground(f: inspect.Transform, s: inspect.Dimensions) -> f64 {
+    let x = f.right.x.abs()*s.x + f.up.x.abs()*s.y + f.back.x.abs()*s.z
+    let z = f.right.z.abs()*s.x + f.up.z.abs()*s.y + f.back.z.abs()*s.z
+    x*z
+}
+
+priv fn implicit_pivot(nodes: Vec<inspect.Node>, rows: Vec<u64>, first: u64,
+                       mut visits: u64) -> Option<inspect.Transform> {
+    let count = rows.len() - first
+    if count == 0 { return .Some(attachment_identity()) }
+    if count * 2 > visits { return .None }
+    visits -= count * 2
+    let best = -1.0f64
+    let basis = attachment_identity()
+    for i in first..rows.len() {
+        let row = rows[i]
+        let .Some(s) = nodes[row].size else { return .None }
+        let .Some(f) = nodes[row].cframe else { return .None }
+        if !attachment_valid(f) || !attachment_bounded(s, 1.0e5) ||
+            s.x <= 0.0 || s.y <= 0.0 || s.z <= 0.0 { return .None }
+        let area = pivot_ground(f, s)
+        // The first descendant in Explorer order wins a tie.
+        if area > best { best = area; basis = f.clone() }
+    }
+
+    let p = basis.position
+    let inf = std.f32.INFINITY.to_f64()
+    let low = inspect.Dimensions { x: inf, y: inf, z: inf }
+    let high = inspect.Dimensions { x: -inf, y: -inf, z: -inf }
+    for i in first..rows.len() {
+        let row = rows[i]
+        let .Some(s) = nodes[row].size else { return .None }
+        let .Some(f) = nodes[row].cframe else { return .None }
+        let delta = inspect.Dimensions {
+            x: f.position.x - p.x, y: f.position.y - p.y, z: f.position.z - p.z
+        }
+        let x = pivot_interval(basis.right, delta, f, s)
+        let y = pivot_interval(basis.up, delta, f, s)
+        let z = pivot_interval(basis.back, delta, f, s)
+        low.x = low.x.min(x.0)
+        low.y = low.y.min(y.0)
+        low.z = low.z.min(z.0)
+        high.x = high.x.max(x.1)
+        high.y = high.y.max(y.1)
+        high.z = high.z.max(z.1)
+    }
+    let v = attachment_direction(basis, inspect.Dimensions {
+        x: (low.x + high.x)*0.5, y: (low.y + high.y)*0.5, z: (low.z + high.z)*0.5
+    })
+    basis.position = inspect.Dimensions { x: p.x + v.x, y: p.y + v.y, z: p.z + v.z }
+    if !attachment_valid(basis) { return .None }
+    .Some(move basis)
+}
+
+priv fn resolve_model_pivot(nodes: Vec<inspect.Node>, parts: Map<i32, u64>, model: u64,
+                             rows: Vec<u64>, first: u64, mut visits: u64) -> Option<inspect.Transform> {
+    if nodes[model].primary_part is .Some(id) {
+        let row = parts.get(id) ?? nodes.len()
+        if row < nodes.len() && nodes[row].cframe is .Some(base) {
+            if !attachment_valid(base) { return .None }
+            if nodes[row].pivot_offset is .Some(offset) {
+                return attachment_child(base, offset)
+            }
+            return .Some(base.clone())
+        }
+    }
+    if nodes[model].world_pivot_data is .Some(data) {
+        if !attachment_valid(data) { return .None }
+        return .Some(data.clone())
+    }
+    if nodes[model].world_pivot is .Some(frame) {
+        if !attachment_valid(frame) { return .None }
+        return .Some(frame.clone())
+    }
+    implicit_pivot(nodes, rows, first, mut visits)
+}
+
+// Preorder places each subtree's parts in a contiguous range. Close a
+// model at the next sibling or ancestor, before adding that row's part.
+// A complete index also handles PrimaryPart referents appearing later.
+priv fn indexed_pivots(nodes: Vec<inspect.Node>, parts: Map<i32, u64>) -> Map<i32, inspect.Transform> {
+    let pivots = Map.new<i32, inspect.Transform>()
+    let rows = Vec.new<u64>()
+    let pending = Vec.new<(u64, u64)>()
+    let visits = PIVOT_VISITS
+    let n = nodes.len()
+    for i in 0u64..(n + 1) {
+        while !pending.is_empty() {
+            let model = pending[pending.len() - 1].0
+            if i < n && nodes[i].depth > nodes[model].depth { break }
+            let .Some(entry) = pending.try_pop() else { break }
+            if resolve_model_pivot(nodes, parts, model, rows, entry.1, mut visits) is .Some(pivot) {
+                pivots.insert(nodes[model].referent, pivot.clone())
+            }
+        }
+        if i == n { break }
+        if inspect.model_host(nodes[i].class_name) {
+            pending.push((i, rows.len()))
+        } else if parts.contains(nodes[i].referent) {
+            rows.push(i)
+        }
+    }
+    pivots
+}
+
+priv fn model_pivots(nodes: Vec<inspect.Node>) -> Map<i32, inspect.Transform> {
+    indexed_pivots(nodes, pivot_parts(nodes))
+}

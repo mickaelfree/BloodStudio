@@ -68,7 +68,9 @@ class BinaryPreviewTests(unittest.TestCase):
         display = Path(os.environ["BLOODSTUDIO_TEST_DISPLAY"]).resolve(strict=True)
         executable = (ROOT / "build" / "BloodStudio").resolve(strict=True)
         from test_binary_attachments import attachment_fixture
+        from test_binary_pivots import pivot_fixture
         variants = {
+            "pivot": {},
             "attachment": {}, "posed": {},
             None: {},
             "wide-floor": {"locked": None},
@@ -86,12 +88,14 @@ class BinaryPreviewTests(unittest.TestCase):
                            GSK_RENDERER="cairo", GTK_A11Y="none", GSETTINGS_BACKEND="memory")
                 for key in ("CACHE", "CONFIG", "DATA", "STATE"):
                     env[f"XDG_{key}_HOME"] = str(home / key.lower())
-                place = home / {"attachment": "Rig.rbxm", "posed": "Pose.rbxm",
+                place = home / {"pivot": "Pivot.rbxm", "attachment": "Rig.rbxm", "posed": "Pose.rbxm",
                                 "invisible": "Invisible.rbxl", "locked-front": "Locked.rbxl",
                                 "crossing": "Crossing.rbxl", "wide-floor": "Wide.rbxl"}.get(fault, "Harbor.rbxl")
                 wide = fault == "wide-floor"
                 invalid = fault not in variants
-                if fault in ("attachment", "posed"):
+                if fault == "pivot":
+                    data = pivot_fixture()
+                elif fault in ("attachment", "posed"):
                     data = attachment_fixture(posed=fault == "posed")
                 else:
                     data = fixture(fault) if invalid else fixture(**variants[fault])

@@ -203,11 +203,52 @@ def build_probe(work):
         'Package { name: "native_editor", entry: "native_editor.main", caps: [.Stdio, .Env, .Fs], '
         'deps: [Dep { name: "scene" }, Dep { name: "inspect", caps: [.Stdio, .Fs] }] }\n')
     (native / "main.blood").write_text(DRIVER)
-    shutil.copyfile(studio / "native/attachment_frames.blood", native / "attachment_frames.blood")
+    for source in ("attachment_frames.blood", "model_pivots.blood"):
+        shutil.copyfile(studio / "native" / source, native / source)
     program = work / ("rig.exe" if os.name == "nt" else "rig")
     subprocess.run(["blood", "build", "--release", "native_editor.main", "--opt", "3", "-o", program],
                    check=True, cwd=work, timeout=180)
     return program
+
+
+def compare_rustudio_frames(case, data, reference, inspector):
+    """Run only generated, scriptless places in an isolated offline session."""
+    case.assertFalse(any(row["has_source"] for row in expected(data, None)))
+    rustudio = Path(shutil.which(os.environ["RUSTUDIO"]) or os.environ["RUSTUDIO"]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        place = root / "Synthetic.rbxl"
+        place.write_bytes(data)
+        probe = build_probe(root)
+        output = subprocess.check_output([probe, place], cwd=root, timeout=15)
+        rest, posed = map(json.loads, output.splitlines())
+        case.assertEqual(rest, reference)
+        case.assertEqual(rest, posed)
+        case.assertEqual(place.read_bytes(), data)
+        env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "RUSTUDIO_API_DUMP",
+                                        "SYSTEMROOT", "WINDIR") if k in os.environ}
+        env.update(HOME=tmp, USERPROFILE=tmp, RUSTUDIO_OFFLINE="1", RUSTUDIO_NO_NETWORK="1",
+                   RUSTUDIO_NO_STUDIO_FETCH="1", RUSTUDIO_NO_UPDATE_CHECK="1",
+                   RUSTUDIO_DETERMINISTIC="1", RUSTUDIO_NO_AUTO_TELEMETRY="1")
+        for kind in ("CACHE", "CONFIG", "DATA", "STATE"):
+            path = root / kind.lower()
+            path.mkdir()
+            env[f"XDG_{kind}_HOME"] = str(path)
+        (root / "inspect.luau").write_text(inspector, encoding="utf-8")
+        result = root / "result.json"
+        subprocess.run([rustudio, place, "--no-render", "--no-ui", "--no-plugins", "--no-addons",
+                        "--play", "--fixed-dt", "1/60", "--luau", "server", "inspect.luau@0.5",
+                        "--seconds", "2", "--result", result, "--fail-on-error"],
+                       cwd=root, env=env, timeout=60, check=True)
+        proof = json.loads(result.read_text(encoding="utf-8"))
+        case.assertEqual(proof["ended"], "EndTest")
+        case.assertEqual(proof["errors"], 0)
+        values = [frame[key][axis] for frame in rest if frame is not None
+                  for key in ("position", *AXES) for axis in "xyz"]
+        case.assertEqual(len(proof["end_test_value"]), len(values))
+        for actual, value in zip(proof["end_test_value"], values):
+            case.assertAlmostEqual(actual, value, delta=1e-4)
+        case.assertEqual(place.read_bytes(), data)
 
 
 class AttachmentFrameTests(unittest.TestCase):
@@ -221,42 +262,8 @@ class AttachmentFrameTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("RUSTUDIO") and shutil.which("blood"),
                          "requires RUSTUDIO and Blood 0.0.26")
     def test_rustudio_world_frames(self):
-        rustudio = Path(shutil.which(os.environ["RUSTUDIO"]) or os.environ["RUSTUDIO"]).resolve(strict=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            data = reference_place()
-            place = root / "Rig.rbxl"
-            place.write_bytes(data)
-            probe = build_probe(root)
-            output = subprocess.check_output([probe, place], cwd=root, timeout=15)
-            rest, posed = map(json.loads, output.splitlines())
-            self.assertEqual(rest, reference_frames(data))
-            self.assertEqual(rest, posed)
-            self.assertEqual(place.read_bytes(), data)
-            env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "RUSTUDIO_API_DUMP",
-                                            "SYSTEMROOT", "WINDIR") if k in os.environ}
-            env.update(HOME=tmp, USERPROFILE=tmp, RUSTUDIO_OFFLINE="1", RUSTUDIO_NO_NETWORK="1",
-                       RUSTUDIO_NO_STUDIO_FETCH="1", RUSTUDIO_NO_UPDATE_CHECK="1",
-                       RUSTUDIO_DETERMINISTIC="1", RUSTUDIO_NO_AUTO_TELEMETRY="1")
-            for kind in ("CACHE", "CONFIG", "DATA", "STATE"):
-                path = root / kind.lower()
-                path.mkdir()
-                env[f"XDG_{kind}_HOME"] = str(path)
-            (root / "inspect.luau").write_text(INSPECTOR, encoding="utf-8")
-            result = root / "result.json"
-            subprocess.run([rustudio, place, "--no-render", "--no-ui", "--no-plugins", "--no-addons",
-                            "--play", "--fixed-dt", "1/60", "--luau", "server", "inspect.luau@0.5",
-                            "--seconds", "2", "--result", result, "--fail-on-error"],
-                           cwd=root, env=env, timeout=60, check=True)
-            proof = json.loads(result.read_text(encoding="utf-8"))
-            self.assertEqual(proof["ended"], "EndTest")
-            self.assertEqual(proof["errors"], 0)
-            values = [frame[key][axis] for frame in rest[2:]
-                      for key in ("position", *AXES) for axis in "xyz"]
-            self.assertEqual(len(proof["end_test_value"]), len(values))
-            for actual, value in zip(proof["end_test_value"], values):
-                self.assertAlmostEqual(actual, value, delta=1e-4)
-            self.assertEqual(place.read_bytes(), data)
+        data = reference_place()
+        compare_rustudio_frames(self, data, reference_frames(data), INSPECTOR)
 
     def test_rig(self):
         data = attachment_fixture()

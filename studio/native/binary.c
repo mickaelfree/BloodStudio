@@ -23,10 +23,11 @@ typedef struct {
     char *name, *class_name, *search, *source;
     guint depth, index, available;
     int32_t id, parent, anchored, collide, rgb, locked;
-    bool has_transparency;
+    bool has_transparency, model;
+    int32_t primary_id, primary_row;
     double transparency;
     double vectors[5][3];
-    // Allocate derived world and optional Bone.Transform columns only on demand.
+    // Allocate world frames and optional pose or pivot columns only on demand.
     double (*extra)[3];
 } BinaryRow;
 
@@ -36,7 +37,7 @@ typedef struct {
     BsBinaryStyle *styles;
     BinaryRow *anchor;
     GtkWidget *search, *scroll, *counts, *previous, *next, *header;
-    GtkWidget *canvas, *details, *source, *source_scroll, *parent, *hint;
+    GtkWidget *canvas, *details, *source, *source_scroll, *parent, *primary, *hint;
     GtkWidget *buttons[PAGE_ROWS];
     GPtrArray *rows, *filtered;
     GArray *faces;
@@ -261,6 +262,15 @@ static void highlight(BinaryView *v) {
     }
 }
 
+// Referents and Explorer indices are different domains. Check both against
+// the complete preorder, never against a page or the filtered list.
+static BinaryRow *primary_target(BinaryView *v, BinaryRow *r) {
+    if (!r || !r->model || r->primary_id==-1 || r->primary_row<0 ||
+        (guint)r->primary_row>=v->rows->len) return NULL;
+    BinaryRow *part=g_ptr_array_index(v->rows,(guint)r->primary_row);
+    return part!=r && part->id==r->primary_id ? part : NULL;
+}
+
 static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     guint target, anchor;
     size_t from = extend && v->anchor && g_ptr_array_find(v->filtered,v->anchor,&anchor) ? anchor : SIZE_MAX;
@@ -282,6 +292,7 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     if (r) v->styles[r->index].selected=1;
     highlight(v);
     gtk_widget_queue_draw(v->canvas);
+    gtk_widget_set_visible(v->primary,primary_target(v,r)!=NULL);
     gtk_widget_set_sensitive(v->parent,r && r->parent!=-1);
     gtk_widget_set_sensitive(v->focus,r && !v->limit);
     // A list filter refreshes the same selection on every keystroke.
@@ -304,16 +315,25 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
         g_string_append_printf(details,"\nAnchored  %s     CanCollide  %s",flag(r->anchored),flag(r->collide));
     if (r->locked!=-1) g_string_append_printf(details,"\nLocked  %s",flag(r->locked));
     if (r->has_transparency) g_string_append_printf(details,"\nTransparency  %.9g",r->transparency);
+    if (r->model) {
+        BinaryRow *part=primary_target(v,r);
+        if (part)
+            g_string_append_printf(details,"\nPrimaryPart  %s  (#%d)",part->name,part->id);
+        else if (r->primary_id!=-1)
+            g_string_append_printf(details,"\nPrimaryPart  #%d (unsupported)",r->primary_id);
+        if (!(r->available & (1u<<9))) g_string_append(details,"\nModel pivot unavailable");
+    }
     bool attachment=!strcmp(r->class_name,"Attachment") || !strcmp(r->class_name,"Bone");
     if (attachment && !(r->available & (1u<<5)))
         g_string_append(details,"\nWorld frame unavailable");
     static const char *fields[] = {"Size","Position","Right","Up","Back",
-        "WorldPos","WorldRight","WorldUp","WorldBack","Offset","Offset X","Offset Y","Offset Z"};
+        "WorldPos","WorldRight","WorldUp","WorldBack","Origin","Right","Up","Back"};
     for (guint i=0; i<G_N_ELEMENTS(fields); ++i) {
         if (!(r->available & (1u<<i))) continue;
         if (i==1 && attachment) g_string_append(details,"\nLocal CFrame");
         if (i==5) g_string_append(details,"\nWorld frame · XYZ");
-        if (i==9) g_string_append(details,"\nBone.Transform");
+        if (i==9) g_string_append(details,r->model ? "\nModel pivot · world" :
+                                   attachment ? "\nBone.Transform" : "\nPivotOffset · local");
         const double *a = i<5 ? r->vectors[i] : r->extra[i-5];
         g_string_append_printf(details,"\n%-10s %.9g, %.9g, %.9g",fields[i],a[0],a[1],a[2]);
     }
@@ -440,6 +460,13 @@ static void pick(GtkGestureClick *gesture, int count, double x, double y, gpoint
     if (hit<v->rows->len) reveal(v,g_ptr_array_index(v->rows,hit));
     else select_row(v,NULL);
     gtk_widget_grab_focus(v->canvas);
+}
+
+static void primary_clicked(GtkButton *button,gpointer data) {
+    (void)button;
+    BinaryView *v=data;
+    BinaryRow *target=primary_target(v,v->selected);
+    if (target) reveal(v,target);
 }
 
 static void parent_clicked(GtkButton *button,gpointer data) {
@@ -595,6 +622,9 @@ BinaryView *bs_binary_open(void) {
     g_signal_connect(v->focus,"clicked",G_CALLBACK(request_focus),v);
     v->parent = append(heading,gtk_button_new_with_label("Go to parent"));
     g_signal_connect(v->parent,"clicked",G_CALLBACK(parent_clicked),v);
+    v->primary = append(properties,gtk_button_new_with_label("Go to PrimaryPart"));
+    gtk_widget_set_visible(v->primary,FALSE);
+    g_signal_connect(v->primary,"clicked",G_CALLBACK(primary_clicked),v);
     GtkWidget *details_scroll = append(properties,gtk_scrolled_window_new());
     gtk_widget_set_size_request(details_scroll,-1,96);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(details_scroll),TRUE);
@@ -638,6 +668,13 @@ void bs_binary_row(BinaryView *view, uint64_t depth, const uint8_t *name, size_t
 // These setters are emitted immediately after their owning row.
 static BinaryRow *last_row(BinaryView *v) {
     return g_ptr_array_index(v->rows,v->rows->len-1);
+}
+
+void bs_binary_model(BinaryView *v, int32_t primary, int32_t index) {
+    BinaryRow *r=last_row(v);
+    r->model=true;
+    r->primary_id=primary;
+    r->primary_row=index;
 }
 
 void bs_binary_flags(BinaryView *v, int32_t anchored, int32_t collide, int32_t rgb, int32_t locked) {
