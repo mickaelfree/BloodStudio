@@ -34,6 +34,7 @@ local function inspectScene()
     local seat = nil
     local guides = {}
     local matched = expectedAccessory == nil
+    local unavailable = false
     for _, child in ipairs(workspace:GetChildren()) do
         if child:IsA("SpawnLocation") and child.Enabled and child.Neutral then
             foundSpawn = true
@@ -44,11 +45,19 @@ local function inspectScene()
             if h and h.RigType == Enum.HumanoidRigType.R15 then
                 table.insert(guides, h)
                 if not matched then
-                    local description = h:GetAppliedDescription()
-                    local items = description:GetAccessories(true)
-                    description:Destroy()
-                    for _, item in ipairs(items) do
-                        if item.AssetId == expectedAccessory then matched = true end
+                    local ok, description = pcall(function() return h:GetAppliedDescription() end)
+                    if ok and description then
+                        local read, items = pcall(function() return description:GetAccessories(true) end)
+                        description:Destroy()
+                        if read and type(items) == "table" then
+                            for _, item in ipairs(items) do
+                                if item.AssetId == expectedAccessory then matched = true end
+                            end
+                        else
+                            unavailable = true
+                        end
+                    else
+                        unavailable = true
                     end
                 end
             end
@@ -57,13 +66,14 @@ local function inspectScene()
     if not foundSpawn then return "missing neutral enabled spawn" end
     if not seat then return "missing enabled seat" end
     if #guides ~= expectedGuides then return "unexpected number of live R15 NPCs" end
+    if not matched and unavailable then return "accessory description unavailable" end
     if not matched then return "accessory missing from applied NPC description" end
-    return nil, seat
+    return nil, seat, players[1], players[2]
 end
 
-local reason, seat
+local reason, seat, left, right
 repeat
-    reason, seat = inspectScene()
+    reason, seat, left, right = inspectScene()
     if not reason then break end
     task.wait(0.25)
 until time() >= deadline
@@ -76,15 +86,28 @@ local first = nil
 local released = false
 local finish = time() + 90
 while time() < finish do
+    -- Each sample must still refer to the same pair, in either roster order.
+    local roster = Players:GetPlayers()
+    if #roster ~= 2 or not ((roster[1] == left and roster[2] == right)
+        or (roster[1] == right and roster[2] == left)) then
+        warn("BloodStudio seat handoff inconclusive: clients changed")
+        return
+    end
+    if seat.Disabled or seat.Parent ~= workspace then
+        warn("BloodStudio seat handoff inconclusive: seat unavailable")
+        return
+    end
     local occupant = seat.Occupant
     if not occupant then
         if first then released = true end
     elseif occupant.SeatPart == seat and occupant.Parent and occupant.Parent:IsA("Model") then
         local player = Players:GetPlayerFromCharacter(occupant.Parent)
-        if player and not first then
+        local valid = (player == left or player == right) and player.Character == occupant.Parent
+            and liveHumanoid(player.Character) == occupant
+        if valid and not first then
             first = player
             print("BloodStudio seat occupied. Stand up and let the other player sit.")
-        elseif released and player and player ~= first and first.Parent == Players then
+        elseif released and valid and player ~= first then
             print("BloodStudio seat handoff passed")
             return
         end

@@ -64,7 +64,61 @@ static void check_limits(void) {
     cairo_surface_destroy(s);
 }
 
+static void check_link(int w,int h,unsigned mask,int animation) {
+    cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_RGB24,w,h);
+    cairo_t *cr=cairo_create(s);
+    BsBinaryFit fit=bs_binary_fit(w,h);
+    int x=w/2, y=h/2, d=(int)(120*fit.scale);
+    const float xy[]={200,240,440,240};
+    cairo_set_source_rgb(cr,1,1,1);
+    cairo_set_line_width(cr,6);
+    cairo_move_to(cr,15,12);
+    cairo_line_to(cr,15,40);
+    bs_attachment_link(cr,fit,xy,mask,animation);
+    assert(cairo_get_line_width(cr)==6);
+    cairo_stroke(cr);
+    assert(pixel(s,15,20)==0xffffff);
+    uint32_t middle=pixel(s,x,y);
+    if (mask==3) {
+        if (animation) assert((middle>>16)<60 && (middle&255)>220);
+        else assert((middle>>16)>235 && (middle&255)<60);
+    } else assert(!middle);
+    assert((pixel(s,x-d,y)!=0)==!!(mask&1));
+    assert((pixel(s,x+d,y)!=0)==!!(mask&2));
+    assert(!pixel(s,x,y+12));
+    assert(cairo_status(cr)==CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+}
+
+static void check_link_limits(void) {
+    cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_RGB24,960,480);
+    cairo_t *cr=cairo_create(s);
+    BsBinaryFit fit=bs_binary_fit(960,480);
+    const float xy[]={-5000,240,5000,240};
+    bs_attachment_link(cr,fit,(float[]){NAN,240,FLT_MAX,240},3,0);
+    bs_attachment_link(cr,(BsBinaryFit){0,0,DBL_MAX},xy,3,0);
+    bs_attachment_link(cr,fit,(float[]){-50,240,-9,240},3,0);
+    assert(!pixel(s,160,240) && !pixel(s,480,240));
+    bs_attachment_link(cr,fit,xy,3,0);
+    assert(!pixel(s,159,240) && pixel(s,160,240));
+    assert(pixel(s,799,240) && !pixel(s,800,240));
+    bs_attachment_link(cr,fit,(float[]){320,900,320,-100},3,0);
+    assert(pixel(s,480,1) && pixel(s,480,479));
+    bs_attachment_link(cr,fit,(float[]){12,12,12,12},3,0);
+    assert(pixel(s,172,12));
+    assert(cairo_status(cr)==CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+}
+
 int main(void) {
+    for (unsigned mask=0;mask<4;mask++) {
+        check_link(960,480,mask,0);
+        check_link(320,400,mask,1);
+        check_link(1280,960,mask,0);
+    }
+    check_link_limits();
     for (unsigned mask=0; mask<16; ++mask) {
         check_fit(960,480,mask);
         check_fit(320,400,mask);

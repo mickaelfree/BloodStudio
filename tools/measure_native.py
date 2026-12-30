@@ -78,23 +78,26 @@ def sample(editor):
     return rss, pss, count, helper_seen
 
 
-def pivot_input():
+def binary_input(links=False):
     # Use the same reviewed fixture and trace as test_binary_preview.
     sys.path.insert(0, str(BUILD.parent / "tests"))
     try:
+        if links:
+            from test_binary_links import link_fixture
+            return link_fixture()
         from test_binary_pivots import pivot_fixture
         return pivot_fixture()
     finally:
         sys.path.pop(0)
 
 
-def verify_pivots(path, before, content, log, helper_samples):
+def verify_binary(path, before, content, log, helper_samples):
     if (path.is_symlink() or path.stat().st_ino != before.st_ino
             or path.stat().st_mtime_ns != before.st_mtime_ns or path.read_bytes() != content):
         raise SystemExit("The binary input changed during inspection")
     if helper_samples:
         raise SystemExit("Luau was observed during read-only inspection")
-    if b"Binary preview passed" not in log.splitlines():
+    if log.splitlines().count(b"Binary preview passed") != 1:
         raise SystemExit("Missing successful binary preview trace")
     frames = re.findall(rb"^Shm buffers committed: ([0-9]+)$", log, re.M)
     if len(frames) != 1 or int(frames[0]) < 1:
@@ -102,7 +105,7 @@ def verify_pivots(path, before, content, log, helper_samples):
     return int(frames[0])
 
 
-def run(wrapper, fusion=False, render=False, pivots=None):
+def run(wrapper, fusion=False, render=False, fixture=None):
     with tempfile.TemporaryDirectory(prefix="bloodstudio-measure-") as directory:
         root = Path(directory)
         env = dict(os.environ, HOME=directory, GTK_A11Y="none", GSETTINGS_BACKEND="memory",
@@ -120,9 +123,10 @@ def run(wrapper, fusion=False, render=False, pivots=None):
         command = ([wrapper] if wrapper else []) + [EDITOR, "--fusion-test" if fusion else "--self-test", directory]
         marker = b"Fusion OK: " if fusion else b"BloodStudio test: "
         extra = {}
-        if pivots is not None:
-            place = root / "Pivot.rbxm"
-            place.write_bytes(pivots)
+        if fixture is not None:
+            name, content, _ = fixture
+            place = root / name
+            place.write_bytes(content)
             before = place.stat()
             env.update(OFFSCREEN_DEBUG="1", G_DEBUG="fatal-criticals")
             command = [wrapper, EDITOR, "--self-test-binary", place]
@@ -162,8 +166,8 @@ def run(wrapper, fusion=False, render=False, pivots=None):
             output = log.read()
             if proc.returncode or marker not in output:
                 raise SystemExit(f"GTK self-test did not complete successfully (exit {proc.returncode})")
-            if pivots is not None:
-                extra["committed_buffers"] = verify_pivots(place, before, pivots, output, helper_samples)
+            if fixture is not None:
+                extra["committed_buffers"] = verify_binary(place, before, content, output, helper_samples)
             if render and not any(p.stat().st_size for p in root.glob("Fusion-*/studio_orbit.mp4")):
                 raise SystemExit("Missing MP4 from the GTK render test")
         if len(times) < 2 or not peak_pss or not peak_rss:
@@ -184,20 +188,33 @@ def run(wrapper, fusion=False, render=False, pivots=None):
         }
 
 
+def binary_trace(pivots, links):
+    if pivots and links:
+        raise SystemExit("Measure one binary trace at a time")
+    if links:
+        return ("Links.rbxm", binary_input(True),
+                "Open model, frame both ends, follow both links, frame one end, close dock")
+    if pivots:
+        return ("Pivot.rbxm", binary_input(),
+                "Open synthetic model, follow PrimaryPart, focus five attachments, close dock")
+    return None
+
+
 def measure(args):
     if platform.system() != "Linux" or not (PROC / "self/smaps_rollup").is_file():
         raise SystemExit("This tool requires Linux procfs with smaps_rollup")
     if args.runs < 1:
         raise SystemExit("Provide a positive number of runs")
     wrapper = args.display_wrapper.resolve(strict=True) if args.display_wrapper else None
-    pivots = pivot_input() if args.pivots else None
+    fixture = binary_trace(args.pivots, args.links)
     workload = "BloodStudio GTK --fusion-test" if args.fusion else "BloodStudio GTK --self-test"
     details = {}
-    if pivots is not None:
-        workload = "BloodStudio GTK --self-test-binary Pivot.rbxm"
-        details = {"fixture_sha256": hashlib.sha256(pivots).hexdigest(),
-                   "fixture_bytes": len(pivots), "display_sha256": digest(wrapper),
-                   "trace": "Open synthetic model, follow PrimaryPart, focus five attachments, close dock"}
+    if fixture is not None:
+        name, content, trace = fixture
+        workload = f"BloodStudio GTK --self-test-binary {name}"
+        details = {"fixture_sha256": hashlib.sha256(content).hexdigest(),
+                   "fixture_bytes": len(content), "display_sha256": digest(wrapper),
+                   "trace": trace}
     executable = digest(EDITOR)
     helper = digest(HELPER) if HELPER.is_file() else None
     names = ["bloodstudio", "sculta-blood"] if args.fusion else []
@@ -206,8 +223,8 @@ def measure(args):
     tools = {name: digest(BUILD / name) for name in names}
     results = []
     for _ in range(args.runs):
-        results.append(run(wrapper, args.fusion, args.render, pivots))
-        if pivots is not None and digest(wrapper) != details["display_sha256"]:
+        results.append(run(wrapper, args.fusion, args.render, fixture))
+        if fixture is not None and digest(wrapper) != details["display_sha256"]:
             raise SystemExit("The display wrapper changed during measurement")
         if any(digest(BUILD / name) != checksum for name, checksum in tools.items()):
             raise SystemExit("A tool changed during measurement")
@@ -245,13 +262,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--display-wrapper", type=Path, help="optional executable that launches the editor")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--pivots", action="store_true", help="measure read-only Pivot.rbxm on test-display")
+    binary = parser.add_mutually_exclusive_group()
+    binary.add_argument("--links", action="store_true", help="measure read-only Links.rbxm on test-display")
+    binary.add_argument("--pivots", action="store_true", help="measure read-only Pivot.rbxm on test-display")
     parser.add_argument("--fusion", action="store_true", help="exercise Sculta, Blood to Luau, Play and film export")
     parser.add_argument("--render", action="store_true", help="include a real local Bloodshot MP4 in --fusion")
     parser.add_argument("--output", type=Path, help="new private JSON file, default stdout")
     args = parser.parse_args()
-    if args.pivots and (args.fusion or args.render or not args.display_wrapper):
-        parser.error("--pivots requires --display-wrapper and excludes --fusion and --render")
+    if (args.links or args.pivots) and (args.fusion or args.render or not args.display_wrapper):
+        parser.error("Binary traces require --display-wrapper and exclude --fusion and --render")
     if args.render and not args.fusion:
         parser.error("--render requires --fusion")
     if args.output and args.output.exists():

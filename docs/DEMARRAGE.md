@@ -96,6 +96,8 @@ L’aperçu représente les pièces par des boîtes orientées. Il ignore le ter
 
 Sélectionne un **Model**, **Actor** ou **Tool** dans Explorer. La section **Model pivot** indique son origine et ses axes dans la scène quand les données le permettent. Si une pièce principale est reconnue, clique sur **Go to PrimaryPart** pour la retrouver. Le filtre se vide si nécessaire. **Go to parent** remonte ensuite au parent immédiat de cette pièce. **PivotOffset** exprime le décalage local de son pivot.
 
+Sur la branche de développement, sélectionne une contrainte comme **RopeConstraint** dans un fichier binaire en lecture seule. **A0** et **A1** ouvrent les attaches dans Explorer et révèlent les lignes masquées. **Frame ends** cadre les points connus sans changer la sélection. Un trait droit indique la liaison entre les deux points. Il ne simule ni la tension ni la courbure de la corde. Une attache peut rester accessible dans Explorer même si sa position 3D est inconnue.
+
 Dans cette version source, sélectionne **Attachment** ou **Bone** dans Explorer et appuie sur **F** pour cadrer son origine. Les axes X, Y et Z sont en rouge, vert et bleu. Les propriétés distinguent le repère local, le repère dans la scène et la transformation éventuelle de l’os. Si le repère est indéterminé, le message « World frame unavailable » apparaît. L’inspection reste en lecture seule.
 
 Utilise Maj+clic ou Maj+↑ et Maj+↓ pour sélectionner une plage de lignes visibles. Les propriétés correspondent au dernier objet ciblé. Les couleurs Color3uint8 sont reprises sur les boîtes. **Save exact copy…** écrit les octets d’origine sous un nom libre de même extension.

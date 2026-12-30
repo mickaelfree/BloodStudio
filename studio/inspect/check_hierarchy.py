@@ -26,6 +26,13 @@ PART_CLASSES = {
     "Seat", "VehicleSeat", "SkateboardPlatform", "UnionOperation", "NegateOperation",
     "IntersectOperation", "Terrain", "PartOperation", "BasePart",
 }
+ATTACHMENT_HOSTS = {
+    "Beam", "Trail", "Constraint", "AlignOrientation", "AlignPosition", "AngularVelocity",
+    "AnimationConstraint", "BallSocketConstraint", "HingeConstraint", "LineForce", "LinearVelocity",
+    "PlaneConstraint", "Plane", "RigidConstraint", "RodConstraint", "RopeConstraint",
+    "SlidingBallConstraint", "CylindricalConstraint", "PrismaticConstraint", "SpringConstraint",
+    "Torque", "TorsionSpringConstraint", "UniversalConstraint", "VectorForce",
+}
 STUDIO = Path(__file__).resolve().parents[1]
 NESTED = "models/three-nested-folders/binary.rbxm"
 # The four pinned files whose digests are verified below contain five
@@ -200,7 +207,8 @@ def expected(data, lz4):
                 instances[ref] = dict(referent=ref, class_name=name, name=name,
                                       source="", has_source=False, anchored=-1, can_collide=-1,
                                       size=None, cframe=None, bone_transform=None, rgb=-1, transparency=None, locked=-1,
-                                      primary_part=None, pivot_offset=None, world_pivot_data=None, world_pivot=None)
+                                      primary_part=None, pivot_offset=None, world_pivot_data=None, world_pivot=None,
+                                      attachment0=None, attachment1=None)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
@@ -208,6 +216,7 @@ def expected(data, lz4):
             part = cls in PART_CLASSES
             script = cls in {"Script", "LocalScript", "ModuleScript"}
             if not (name in {"Name", "CFrame"} or (name == "Source" and script)
+                    or (cls in ATTACHMENT_HOSTS and name in {"Attachment0", "Attachment1"})
                     or (cls == "Bone" and name == "Transform")
                     or (cls in {"Model", "Actor", "Tool"} and name in {
                         "PrimaryPart", "WorldPivotData", "WorldPivot"})
@@ -219,11 +228,13 @@ def expected(data, lz4):
             if prop in seen:
                 raise ValueError("Duplicate fixture property")
             seen.add(prop)
-            if name == "PrimaryPart":
+            if name in {"PrimaryPart", "Attachment0", "Attachment1"}:
                 if len(raw) != pos + 1 + 4*len(refs) or raw[pos] != 0x13:
-                    raise ValueError("Invalid PrimaryPart Ref column")
+                    raise ValueError(f"Invalid {name} Ref column")
+                # Endpoint columns preserve -1 and unresolved IDs for inspection.
+                field = "primary_part" if name == "PrimaryPart" else name.lower()
                 for ref, target in zip(refs, column(raw, pos + 1, len(refs)), strict=True):
-                    instances[ref]["primary_part"] = target
+                    instances[ref][field] = target
             elif name in {"Name", "Source"}:
                 if raw[pos] != 1:
                     raise ValueError("Unexpected string type")

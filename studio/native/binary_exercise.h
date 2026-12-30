@@ -238,12 +238,63 @@ static int32_t check_pivot_view(BinaryView *v,unsigned step) {
     return v->point_count==1 && bs_binary_focus_point(v,0)==(int32_t)rows[step] ? 2 : 0;
 }
 
+// Exercise both forward endpoints by original ID, the shared endpoint and
+// an explicit null. No live player, account or game content is involved.
+static int32_t check_link_view(BinaryView *v,unsigned step) {
+    if (v->rows->len!=7 || !v->snapshot) return 0;
+    BinaryRow *link=g_ptr_array_index(v->rows,1);
+    BinaryRow *a=g_ptr_array_index(v->rows,3);
+    BinaryRow *b=g_ptr_array_index(v->rows,5);
+    BinaryRow *loose=g_ptr_array_index(v->rows,6);
+    switch (step) {
+    case 0:
+        if (!binary_mapped(v->canvas) || !v->faces->len || !a->extra || !b->extra ||
+            a->extra[0][0]!=-7 || b->extra[0][0]!=7 || a->id!=0 || b->id!=9) return 0;
+        v->tree[2].closed=true;
+        gtk_editable_set_text(GTK_EDITABLE(v->search),"Cable");
+        reveal(v,link);
+        if (!gtk_widget_get_visible(v->connections) ||
+            !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"Attachment0  A  (#0)") ||
+            !gtk_widget_is_sensitive(v->frame_ends)) return 0;
+        g_signal_emit_by_name(v->frame_ends,"clicked");
+        return v->point_count==2 && bs_binary_focus_point(v,0)==3 &&
+               bs_binary_focus_point(v,1)==5 && !bs_binary_in_focus(v,1) ? 2 : 0;
+    case 1:
+        if (bs_binary_pending() || v->link_valid!=3 || v->marker_valid || v->selected!=link ||
+            v->link_xy[0]==v->link_xy[2]) return 0;
+        g_signal_emit_by_name(v->end_button[0],"clicked");
+        if (v->selected!=a || v->tree[2].closed || *gtk_editable_get_text(GTK_EDITABLE(v->search)) ||
+            v->link_valid || gtk_widget_get_visible(v->connections)) return 0;
+        g_signal_emit_by_name(v->focus,"clicked");
+        return 2;
+    case 2:
+        if (bs_binary_pending() || !at_marker(v)) return 0;
+        reveal(v,link);
+        g_signal_emit_by_name(v->end_button[1],"clicked");
+        if (v->selected!=b || v->marker_valid) return 0;
+        reveal(v,loose);
+        if (gtk_widget_is_sensitive(v->end_button[1]) || !gtk_widget_is_sensitive(v->end_button[0]) ||
+            !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"Attachment1  None")) return 0;
+        g_signal_emit_by_name(v->frame_ends,"clicked");
+        return v->point_count==1 && bs_binary_focus_point(v,0)==5 ? 2 : 0;
+    case 3:
+        if (bs_binary_pending() || v->link_valid!=1 ||
+            fabs(v->link_xy[0]-320)>0.001 || fabs(v->link_xy[1]-240)>0.001) return 0;
+        select_row(v,NULL);
+        if (v->link_valid || bs_binary_pending()) return 0;
+        g_signal_emit_by_name(v->close,"clicked");
+        return !bs_binary_dock() && !bs_binary_pending();
+    default: return 0;
+    }
+}
+
 int32_t bs_binary_test_view(void) {
     GtkWidget *dock=bs_binary_dock();
     if (!dock || gtk_widget_get_root(dock)!=GTK_ROOT(bs_owner())) return 0;
     BinaryView *v=bs_binary_current();
     if (!v || !binary_mapped(dock)) return 0;
     unsigned step=v->test_step++;
+    if (!g_strcmp0(v->filename,"Links.rbxm")) return check_link_view(v,step);
     if (!g_strcmp0(v->filename,"Pivot.rbxm")) return check_pivot_view(v,step);
     if (!g_strcmp0(v->filename,"Rig.rbxm")) return check_attachment_view(v,step,false);
     if (!g_strcmp0(v->filename,"Pose.rbxm")) return check_attachment_view(v,step,true);

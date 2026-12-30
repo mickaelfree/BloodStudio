@@ -75,7 +75,7 @@ class LuauTest(unittest.TestCase):
             """ % (studio, server)
             self.assertEqual(self.execute(prefix + probe), ("", ""))
 
-    def test_two_client_probe_server_contract_with_fake_services(self):
+    def probe_fixture(self):
         probe = (HELPER.parents[1] / "tests/studio/validate_r15.server.luau").read_text()
         setup = """
             local Instance, workspace, game = {}, {}, {}
@@ -87,6 +87,7 @@ class LuauTest(unittest.TestCase):
                 return obj
             end
             local seat, pad = object("Seat"), object("SpawnLocation")
+            seat.Parent = workspace
             pad.Enabled, pad.Neutral = true, true
             local function model()
                 local m = object("Model")
@@ -121,6 +122,10 @@ class LuauTest(unittest.TestCase):
                 if seat.Occupant then seat.Occupant.SeatPart = seat end
             end
         """
+        return setup, probe
+
+    def test_two_client_probe_server_contract_with_fake_services(self):
+        setup, probe = self.probe_fixture()
         rows, log = self.execute(setup + probe)
         self.assertEqual(rows, "")
         self.assertIn("seat handoff passed", log)
@@ -136,6 +141,61 @@ class LuauTest(unittest.TestCase):
         _, log = self.execute(setup.replace("now == 3", "now == 1") + probe)
         self.assertNotIn("seat handoff passed", log)
         self.assertIn("handoff not observed", log)
+
+    def test_seat_handoff_requires_original_clients_and_live_occupants(self):
+        setup, probe = self.probe_fixture()
+        # GetPlayers() order may change between calls on the server.
+        reverse = 'function players:GetPlayers() return {q, p} end'
+        _, log = self.execute(setup.replace("now += 1", "now += 1\n" + reverse) + probe)
+        self.assertIn("seat handoff passed", log)
+        for action in [
+            "q.Parent = nil; q = {Character = b, Parent = players}",
+            "function players:GetPlayers() return {p, q, {}} end",
+            "b.h.Health = 0",
+            "seat.Disabled = true",
+            "seat.Parent = nil",
+        ]:
+            with self.subTest(action=action):
+                late_change = "if now == 3 then " + action + " end"
+                _, log = self.execute(setup.replace("now += 1", "now += 1\n" + late_change) + probe)
+                self.assertNotIn("seat handoff passed", log)
+
+    def test_applied_accessory_requires_matching_id_on_the_r15_npc(self):
+        setup, probe = self.probe_fixture()
+        probe = probe.replace("local expectedAccessory = nil", "local expectedAccessory = 777")
+        setup += """
+            local outstanding = 0
+            function npc.h:GetAppliedDescription()
+                assert(outstanding == 0)
+                outstanding += 1
+                local description = {}
+                function description:GetAccessories(includeRigid)
+                    assert(includeRigid)
+                    return {{AssetId = 999}, {AssetId = 777}}
+                end
+                function description:Destroy() outstanding -= 1 end
+                return description
+            end
+        """
+        # Always release a temporary description, even if Roblox fails to
+        # read its accessories. A later successful sample may recover.
+        for fail_at in ("description", "accessories"):
+            with self.subTest(fail_at=fail_at):
+                trigger = ("function npc.h:GetAppliedDescription()" if fail_at == "description"
+                           else "function description:GetAccessories(includeRigid)")
+                failing = setup.replace(trigger, trigger + '\n if now == 0 then error("transient") end')
+                _, log = self.execute(failing + probe + "\nassert(outstanding == 0)")
+                self.assertIn("applied accessory ID matched", log)
+                persistent = failing.replace("now == 0", "now >= 0")
+                _, log = self.execute(persistent + probe, False)
+                self.assertIn("accessory description unavailable", log)
+                self.assertNotIn("server check passed", log)
+        _, log = self.execute(setup + probe)
+        self.assertIn("applied accessory ID matched", log)
+        self.assertIn("seat handoff passed", log)
+        _, log = self.execute(setup.replace("AssetId = 777", "AssetId = 778") + probe, False)
+        self.assertIn("accessory missing", log)
+        self.assertNotIn("server check passed", log)
 
     def test_spawn_and_seat_bindings(self):
         prelude = (HELPER.parents[1] / "studio/native/workspace.luau").read_text()

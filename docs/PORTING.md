@@ -2,6 +2,15 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Binary constraint links and R15 seat checks · source candidate based on 001ebf5 · 30 December 2026
+
+The read-only viewer now has source support for two signed attachment references. The selected link follows posed attachment frames, using the [Rustudio viewport](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/viewport.rs) as the reference. **A0** and **A1** reveal the targets in Explorer. **Frame ends** is a separate command so that **F** retains its selection semantics. The straight overlay is diagnostic. Rope sag, force simulation, Beam and Trail rendering, animation playback and binary edits are outside this change.
+
+- The independent Python decoder checked 24 host classes, 12 endpoint combinations and 10 malformed columns. C navigation logic ran with widget stand-ins. Offscreen pixels ran against Cairo with undefined-behavior checks. No full window or Rust comparison ran here.
+- The rebuilt Luau helper passed 15 tests, including the two-client server probe with simulated Roblox services. Five invalid handoffs passed the old probe. The revised check requires the original two players, a live occupant on the same enabled seat and an observed vacancy before the other rider. Verify both client views separately in [Studio](DESKTOP.md#check-a-generated-r15-guide-with-two-roblox-studio-clients).
+- Before integration, compile the Blood tests and run `make test-binary-preview` with `RUSTUDIO` exported. The synthetic place checks object identity and both world frames. The GTK exercise uses the scriptless `Links.rbxm` and checks that the original bytes, inode and modification time survive inspection. Run the full desktop and Fusion suites as well.
+- After those checks, use `python3 -B tools/measure_native.py --links --display-wrapper build/test-display --runs 5` for a separate Linux process-tree sample. This trace includes startup, camera framing, selection and shutdown. Sampling can miss transient peaks. It cannot measure AI concurrency or establish a speed ratio. No new performance or pixel parity result is claimed here.
+
 ## Linux validation of the 7362897 series · 30 December 2026
 
 Blood 0.0.26 needed public visibility for the native camera and stride types and methods used across source files. The GTK viewport now checks the window focus widget for camera shortcuts. Returning from a binary inspection restores focus to Find without selecting the query again, which previously displaced the selection in the script buffer.

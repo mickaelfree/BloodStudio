@@ -23,6 +23,10 @@ pub struct Node {
     // Keep host properties independent. PrimaryPart refers to the original
     // INST id rather than its position in the flattened Explorer.
     primary_part: Option<i32>,
+    // Absent, explicit null (-1), and unresolved ids must remain distinct
+    // in the inspector. Only the viewer decides whether to offer navigation.
+    attachment0: Option<i32>,
+    attachment1: Option<i32>,
     pivot_offset: Option<Transform>,
     world_pivot_data: Option<Transform>,
     world_pivot: Option<Transform>,
@@ -36,7 +40,9 @@ priv const MAX_NODES: u64 = 65536
 priv const MAX_LABEL_BYTES: u64 = 16777216
 
 @derive(Copy)
-priv struct Span { start: u64, count: u64, script: bool, part: bool, bone: bool, model: bool }
+priv struct Span {
+    start: u64, count: u64, script: bool, part: bool, bone: bool, model: bool, endpoints: bool,
+}
 
 // rustudio-core/src/attachment.rs excludes WorldRoot containers even
 // though Workspace and WorldModel inherit from Model.
@@ -44,11 +50,26 @@ pub fn model_host(name: str) -> bool {
     name == "Model" || name == "Actor" || name == "Tool"
 }
 
+// Beam and Trail expose the same Ref pair as Constraint descendants.
+// WeldConstraint and NoCollisionConstraint use Part0/Part1 instead.
+pub fn attachment_host(name: str) -> bool {
+    name == "Beam" || name == "Trail" || name == "Constraint"
+        || name == "AlignOrientation" || name == "AlignPosition" || name == "AngularVelocity"
+        || name == "AnimationConstraint" || name == "BallSocketConstraint" || name == "HingeConstraint"
+        || name == "LineForce" || name == "LinearVelocity" || name == "PlaneConstraint" || name == "Plane"
+        || name == "RigidConstraint" || name == "RodConstraint" || name == "RopeConstraint"
+        || name == "SlidingBallConstraint" || name == "CylindricalConstraint" || name == "PrismaticConstraint"
+        || name == "SpringConstraint" || name == "Torque" || name == "TorsionSpringConstraint"
+        || name == "UniversalConstraint" || name == "VectorForce"
+}
+
 priv const PROP_BONE_TRANSFORM: u64 = 10
 priv const PROP_PRIMARY_PART: u64 = 11
 priv const PROP_PIVOT_OFFSET: u64 = 12
 priv const PROP_WORLD_PIVOT_DATA: u64 = 13
 priv const PROP_WORLD_PIVOT: u64 = 14
+priv const PROP_ATTACHMENT0: u64 = 15
+priv const PROP_ATTACHMENT1: u64 = 16
 
 // Property names alone are ambiguous. BloomEffect.Size, for example,
 // is a float rather than the three local dimensions of a BasePart.
@@ -109,7 +130,8 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
     }
     let script = info.name == "Script" || info.name == "LocalScript" || info.name == "ModuleScript"
     tree.types.insert(info.id, Span {
-        start, count, script, part: part_class(info.name), bone: info.name == "Bone", model: model_host(info.name)
+        start, count, script, part: part_class(info.name), bone: info.name == "Bone",
+        model: model_host(info.name), endpoints: attachment_host(info.name)
     })
     let from = 13 + info.name.len()
     for id in referents(payload[from..from + 4 * count], count) {
@@ -122,6 +144,7 @@ priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid }
             referent: id, parent: -1, anchored: -1, can_collide: -1, locked: -1, rgb: -1,
             has_source: false, source: "", size: .None, cframe: .None, bone_transform: .None, transparency: .None,
             primary_part: .None, pivot_offset: .None, world_pivot_data: .None, world_pivot: .None,
+            attachment0: .None, attachment1: .None,
         })
     }
 }
@@ -152,6 +175,8 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
         else if span.part && std.bytes.eq(key, b"PivotOffset") { PROP_PIVOT_OFFSET }
         else if span.model && std.bytes.eq(key, b"WorldPivotData") { PROP_WORLD_PIVOT_DATA }
         else if span.model && std.bytes.eq(key, b"WorldPivot") { PROP_WORLD_PIVOT }
+        else if span.endpoints && std.bytes.eq(key, b"Attachment0") { PROP_ATTACHMENT0 }
+        else if span.endpoints && std.bytes.eq(key, b"Attachment1") { PROP_ATTACHMENT1 }
         else { return }
     if !tree.columns.insert((id.to_u64() << 8) | kind) {
         fail Invalid { at, reason: "duplicate typed PROP column" }
@@ -166,8 +191,8 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
         tree.colors(column, span, at)?
     } else if kind == 8 {
         tree.transparencies(column, span, at)?
-    } else if kind == PROP_PRIMARY_PART {
-        tree.primary_parts(column, span, at)?
+    } else if kind == PROP_PRIMARY_PART || kind == PROP_ATTACHMENT0 || kind == PROP_ATTACHMENT1 {
+        tree.references(column, span, at, kind)?
     } else if kind == PROP_WORLD_PIVOT_DATA && column.len() > 0 && column[0] == 0x1e {
         read_optional_pivots(mut tree, column, span, at)?
     } else {
@@ -177,14 +202,21 @@ priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } 
 
 // Type::Ref uses the same signed delta planes as PRNT. All INST rows are
 // indexed before the PROP pass, including references to later classes.
-priv fn Tree.primary_parts(mut tree: Tree, column: [u8], span: Span, at: u64) fails { Invalid } {
+priv fn Tree.references(mut tree: Tree, column: [u8], span: Span, at: u64, kind: u64) fails { Invalid } {
     if column.len() != 1 + 4 * span.count || column[0] != 0x13 {
+        if kind != PROP_PRIMARY_PART {
+            fail Invalid { at, reason: "invalid attachment Ref column" }
+        }
         fail Invalid { at, reason: "invalid PrimaryPart Ref column" }
     }
     let ids = referents(column[1..], span.count)
     for i in 0..span.count {
-        // The upstream deserializer maps missing references to Ref::none().
-        if tree.indices.contains(ids[i]) {
+        if kind == PROP_ATTACHMENT0 {
+            tree.nodes[span.start + i].attachment0 = .Some(ids[i])
+        } else if kind == PROP_ATTACHMENT1 {
+            tree.nodes[span.start + i].attachment1 = .Some(ids[i])
+        } else if tree.indices.contains(ids[i]) {
+            // Keep the existing PrimaryPart fallback for missing references.
             tree.nodes[span.start + i].primary_part = .Some(ids[i])
         }
     }

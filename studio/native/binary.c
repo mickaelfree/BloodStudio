@@ -23,8 +23,12 @@ typedef struct {
     char *name, *class_name, *search, *source;
     guint depth, index, available;
     int32_t id, parent, anchored, collide, rgb, locked;
-    bool has_transparency, model;
-    int32_t primary_id, primary_row;
+    // Models and link owners are disjoint. Only link rows allocate a pair.
+    bool has_transparency, model, link, in_world;
+    union {
+        struct { int32_t primary_id, primary_row; };
+        struct { int32_t id, row; bool present; } *ends;
+    };
     double transparency;
     double vectors[5][3];
     // Allocate world frames and optional pose or pivot columns only on demand.
@@ -38,6 +42,9 @@ typedef struct {
     BinaryRow *anchor;
     GtkWidget *search, *scroll, *counts, *previous, *next, *header;
     GtkWidget *canvas, *details, *source, *source_scroll, *parent, *primary, *hint;
+    GtkWidget *connections, *end_button[2], *frame_ends;
+    unsigned link_valid;
+    float link_xy[4];
     GtkWidget *buttons[PAGE_ROWS];
     GPtrArray *rows, *filtered;
     GArray *faces;
@@ -64,6 +71,7 @@ static void free_row(gpointer data) {
     g_free(row->class_name);
     g_free(row->search);
     g_free(row->source);
+    if (row->link) g_free(row->ends);
     g_free(row->extra);
     g_free(row);
 }
@@ -117,6 +125,8 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
     BsBinaryFit fit = bs_binary_fit(w,h);
     bs_binary_paint(cr,fit,(const BsBinaryFace *)v->faces->data,v->faces->len,
                     v->styles,v->rows->len);
+    bs_attachment_link(cr,fit,v->link_xy,v->link_valid,
+                       v->selected && !strcmp(v->selected->class_name,"AnimationConstraint"));
     bs_attachment_axes(cr,fit,v->marker_xy,v->marker_valid);
 }
 
@@ -162,6 +172,39 @@ void bs_binary_finish_frame(BinaryView *v,int32_t cmd,bool changed) {
     }
     gtk_label_set_text(GTK_LABEL(v->hint),camera_hint);
     gtk_widget_queue_draw(v->canvas);
+}
+
+// Blood resolves a file referent to an unfiltered Explorer index. Recheck
+// the class and ID after the final row has arrived, including forward links.
+static BinaryRow *endpoint_target(BinaryView *v, BinaryRow *owner, unsigned slot) {
+    if (!owner || !owner->link || slot>=2 || !owner->ends[slot].present) return NULL;
+    int32_t id=owner->ends[slot].id, index=owner->ends[slot].row;
+    if (id==-1 || index<0 || (guint)index>=v->rows->len) return NULL;
+    BinaryRow *row=g_ptr_array_index(v->rows,(guint)index);
+    if (row==owner || row->id!=id || row->index!=(guint)index) return NULL;
+    return !strcmp(row->class_name,"Attachment") || !strcmp(row->class_name,"Bone") ? row : NULL;
+}
+
+int32_t bs_binary_link_row(BinaryView *v,int32_t slot) {
+    BinaryRow *r=v->selected;
+    if (v->limit || !r || !r->in_world) return -1;
+    BinaryRow *point=endpoint_target(v,r,(unsigned)slot);
+    return point && (point->available & (1u<<5)) ? (int32_t)point->index : -1;
+}
+
+// Independent of F, which still frames only selected attachments and parts.
+static void frame_endpoints(GtkButton *button,gpointer data) {
+    (void)button;
+    BinaryView *v=data;
+    int32_t a=bs_binary_link_row(v,0), b=bs_binary_link_row(v,1);
+    if (a<0 && b<0) return;
+    if (!v->mask) v->mask=g_new(bool,v->rows->len);
+    memset(v->mask,0,sizeof *v->mask*v->rows->len);
+    if (!v->points) v->points=g_new(guint,v->rows->len);
+    v->point_count=0;
+    if (a>=0) v->points[v->point_count++]=(guint)a;
+    if (b>=0 && a!=b) v->points[v->point_count++]=(guint)b;
+    bs_motion_request(&v->motion,BS_FOCUS);
 }
 
 static void request_focus(GtkButton *button,gpointer data) {
@@ -281,7 +324,9 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     v->selected = r;
     if (changed) {
         v->marker_valid=0;
-        v->marker_dirty=r && !v->limit && (r->available & (1u<<5));
+        v->link_valid=0;
+        v->marker_dirty=r && !v->limit && ((r->available & (1u<<5)) ||
+                        bs_binary_link_row(v,0)>=0 || bs_binary_link_row(v,1)>=0);
     }
     for (guint i=0;i<v->rows->len;i++) v->styles[i].selected=0;
     for (guint i=0;i<v->filtered->len;i++) {
@@ -293,6 +338,10 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     highlight(v);
     gtk_widget_queue_draw(v->canvas);
     gtk_widget_set_visible(v->primary,primary_target(v,r)!=NULL);
+    gtk_widget_set_visible(v->connections,r && r->link);
+    for (unsigned i=0;i<2;i++)
+        gtk_widget_set_sensitive(v->end_button[i],endpoint_target(v,r,i)!=NULL);
+    gtk_widget_set_sensitive(v->frame_ends,bs_binary_link_row(v,0)>=0 || bs_binary_link_row(v,1)>=0);
     gtk_widget_set_sensitive(v->parent,r && r->parent!=-1);
     gtk_widget_set_sensitive(v->focus,r && !v->limit);
     // A list filter refreshes the same selection on every keystroke.
@@ -322,6 +371,17 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
         else if (r->primary_id!=-1)
             g_string_append_printf(details,"\nPrimaryPart  #%d (unsupported)",r->primary_id);
         if (!(r->available & (1u<<9))) g_string_append(details,"\nModel pivot unavailable");
+    }
+    if (r->link) {
+        for (unsigned i=0;i<2;i++) {
+            BinaryRow *point=endpoint_target(v,r,i);
+            g_string_append_printf(details,"\nAttachment%u  ",i);
+            if (!r->ends[i].present) g_string_append(details,"not stored");
+            else if (r->ends[i].id==-1) g_string_append(details,"None");
+            else if (!point) g_string_append_printf(details,"#%d (unresolved)",r->ends[i].id);
+            else g_string_append_printf(details,"%s  (#%d)%s",point->name,point->id,
+                point->available & (1u<<5) ? "" : " (no world frame)");
+        }
     }
     bool attachment=!strcmp(r->class_name,"Attachment") || !strcmp(r->class_name,"Bone");
     if (attachment && !(r->available & (1u<<5)))
@@ -460,6 +520,13 @@ static void pick(GtkGestureClick *gesture, int count, double x, double y, gpoint
     if (hit<v->rows->len) reveal(v,g_ptr_array_index(v->rows,hit));
     else select_row(v,NULL);
     gtk_widget_grab_focus(v->canvas);
+}
+
+static void endpoint_clicked(GtkButton *button,gpointer data) {
+    BinaryView *v=data;
+    unsigned slot=GTK_WIDGET(button)==v->end_button[0] ? 0 : 1;
+    BinaryRow *target=endpoint_target(v,v->selected,slot);
+    if (target) reveal(v,target);
 }
 
 static void primary_clicked(GtkButton *button,gpointer data) {
@@ -625,6 +692,16 @@ BinaryView *bs_binary_open(void) {
     v->primary = append(properties,gtk_button_new_with_label("Go to PrimaryPart"));
     gtk_widget_set_visible(v->primary,FALSE);
     g_signal_connect(v->primary,"clicked",G_CALLBACK(primary_clicked),v);
+    v->connections = line(properties,"panel");
+    gtk_widget_set_visible(v->connections,FALSE);
+    for (unsigned i=0;i<2;i++) {
+        v->end_button[i]=append(v->connections,gtk_button_new_with_label(i ? "A1" : "A0"));
+        gtk_widget_set_tooltip_text(v->end_button[i],i ? "Go to Attachment1" : "Go to Attachment0");
+        g_signal_connect(v->end_button[i],"clicked",G_CALLBACK(endpoint_clicked),v);
+    }
+    v->frame_ends=append(v->connections,expand(gtk_button_new_with_label("Frame ends")));
+    gtk_widget_set_tooltip_text(v->frame_ends,"Frame resolved endpoints without changing selection");
+    g_signal_connect(v->frame_ends,"clicked",G_CALLBACK(frame_endpoints),v);
     GtkWidget *details_scroll = append(properties,gtk_scrolled_window_new());
     gtk_widget_set_size_request(details_scroll,-1,96);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(details_scroll),TRUE);
@@ -685,6 +762,19 @@ void bs_binary_flags(BinaryView *v, int32_t anchored, int32_t collide, int32_t r
     r->locked = locked;
 }
 
+void bs_binary_endpoint(BinaryView *v,int32_t slot,int32_t id,int32_t row,bool in_world) {
+    BinaryRow *owner=last_row(v);
+    if (slot<0 || slot>1 || owner->model) return;
+    if (!owner->link) {
+        owner->ends=g_malloc0_n(2,sizeof *owner->ends);
+        owner->link=true;
+        owner->in_world=in_world;
+    }
+    owner->ends[slot].id=id;
+    owner->ends[slot].row=row;
+    owner->ends[slot].present=true;
+}
+
 void bs_binary_transparency(BinaryView *v, double value) {
     BinaryRow *r = last_row(v);
     r->has_transparency = true;
@@ -706,10 +796,19 @@ int32_t bs_binary_focus_point(BinaryView *v, uint64_t offset) {
 
 int32_t bs_binary_marker_row(BinaryView *v) {
     v->marker_dirty=false;
+    v->link_valid=0;
     v->marker_valid=0;
     if (v->limit || !v->selected || !(v->selected->available & (1u<<5))) return -1;
     gtk_widget_queue_draw(v->canvas);
     return (int32_t)v->selected->index;
+}
+
+void bs_binary_link_point(BinaryView *v,int32_t slot,float x,float y) {
+    if (slot<0 || slot>1 || !isfinite(x) || !isfinite(y) || bs_binary_link_row(v,slot)<0) return;
+    v->link_xy[2*slot]=x;
+    v->link_xy[2*slot+1]=y;
+    v->link_valid |= 1u<<slot;
+    gtk_widget_queue_draw(v->canvas);
 }
 
 void bs_binary_marker_point(BinaryView *v, int32_t axis, float x, float y) {
