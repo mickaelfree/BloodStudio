@@ -112,6 +112,20 @@ def rotation(code):
     return right, up, back
 
 
+def float_plane(raw, n):
+    """The sign bit is rotated to bit zero before byte-plane interleaving."""
+    if len(raw) != n * 4:
+        raise ValueError("Unexpected float plane length")
+    planes = [raw[i * n:(i + 1) * n] for i in range(4)]
+    for octets in zip(*planes, strict=True):
+        word = int.from_bytes(bytes(octets), "big")
+        bits = ((word & 1) << 31) | (word >> 1)
+        value, = struct.unpack(">f", bits.to_bytes(4, "big"))
+        if not math.isfinite(value):
+            raise ValueError("Non-finite float property")
+        yield value
+
+
 def geometry(name, raw, refs, instances):
     if not raw or raw[0] != (16 if name == "CFrame" else 14):
         raise ValueError("Unexpected geometry column")
@@ -135,13 +149,7 @@ def geometry(name, raw, refs, instances):
         raise ValueError("Unexpected vector column length")
     vectors = []
     for _ in range(3):
-        planes = [raw[cursor + i * n:cursor + (i + 1) * n] for i in range(4)]
-        values = []
-        for octets in zip(*planes, strict=True):
-            word = int.from_bytes(bytes(octets), "big")
-            bits = ((word & 1) << 31) | (word >> 1)
-            values.append(struct.unpack(">f", bits.to_bytes(4, "big"))[0])
-        vectors.append(values)
+        vectors.append(list(float_plane(raw[cursor:cursor + 4 * n], n)))
         cursor += n * 4
     for ref, vector in zip(refs, zip(*vectors), strict=True):
         if name == "CFrame":
@@ -167,22 +175,21 @@ def expected(data, lz4):
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
             count, = struct.unpack_from("<I", raw, pos + 1)
-            classes[key] = list(column(raw, pos + 5, count))
-            for ref in classes[key]:
+            refs = list(column(raw, pos + 5, count))
+            classes[key] = name, refs
+            for ref in refs:
                 instances[ref] = dict(referent=ref, class_name=name, name=name,
                                       source="", has_source=False, anchored=-1, can_collide=-1,
-                                      size=None, cframe=None, rgb=-1)
+                                      size=None, cframe=None, rgb=-1, transparency=None, locked=-1)
         elif chunk["name"] == "PROP":
             key, = struct.unpack_from("<I", raw)
             name, pos = text(raw, 4)
-            refs = classes[key]
-            if not refs:
-                continue
-            cls = instances[refs[0]]["class_name"]
+            cls, refs = classes[key]
             part = cls in PART_CLASSES
             script = cls in {"Script", "LocalScript", "ModuleScript"}
             if not (name in {"Name", "CFrame"} or (name == "Source" and script)
-                    or (part and name in {"Anchored", "CanCollide", "Size", "size", "Color3uint8"})):
+                    or (part and name in {"Anchored", "CanCollide", "Locked", "Size", "size",
+                                          "Color3uint8", "Transparency"})):
                 continue
             prop = key, "Size" if part and name == "size" else name
             if prop in seen:
@@ -198,6 +205,11 @@ def expected(data, lz4):
                         instances[ref]["has_source"] = True
                 if pos != len(raw):
                     raise ValueError("Unexpected string column length")
+            elif name == "Transparency":
+                if raw[pos:pos + 1] != b"\x04":
+                    raise ValueError("Unexpected Transparency type")
+                for ref, value in zip(refs, float_plane(raw[pos + 1:], len(refs)), strict=True):
+                    instances[ref]["transparency"] = value
             elif name == "Color3uint8":
                 n = len(refs)
                 if len(raw) != pos + 1 + 3 * n or raw[pos] != 0x1a:
@@ -205,10 +217,11 @@ def expected(data, lz4):
                 channels = struct.unpack_from(f"{n}s{n}s{n}s", raw, pos + 1)
                 for ref, rgb in zip(refs, zip(*channels, strict=True), strict=True):
                     instances[ref]["rgb"] = int.from_bytes(bytes(rgb), "big")
-            elif name in {"Anchored", "CanCollide"}:
-                if raw[pos] != 2 or any(value > 1 for value in raw[pos + 1:]):
+            elif name in {"Anchored", "CanCollide", "Locked"}:
+                if (len(raw) != pos + 1 + len(refs) or raw[pos] != 2
+                        or any(value > 1 for value in raw[pos + 1:])):
                     raise ValueError("Unexpected Boolean column")
-                field = "anchored" if name == "Anchored" else "can_collide"
+                field = "can_collide" if name == "CanCollide" else name.lower()
                 for ref, value in zip(refs, raw[pos + 1:], strict=True):
                     instances[ref][field] = value
             else:
@@ -294,6 +307,8 @@ def main():
                   f"{sum(x['cframe'] is not None for x in rows)} CFrame, "
                   f"{sum(x['size'] is not None for x in rows)} sizes, "
                   f"{sum(x['rgb'] != -1 for x in rows)} colors, "
+                  f"{sum(x['transparency'] is not None for x in rows)} transparencies, "
+                  f"{sum(x['locked'] != -1 for x in rows)} lock flags, "
                   f"{sum(x['anchored'] != -1 and x['can_collide'] != -1 for x in rows)} flag pairs")
             if args.rustudio and name == NESTED:
                 rustudio_check(args.rustudio.resolve(strict=True), root, source, rows)

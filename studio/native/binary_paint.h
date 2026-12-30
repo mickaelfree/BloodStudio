@@ -4,11 +4,6 @@
 #include <cairo.h>
 #include "binary_faces.h"
 
-typedef struct {
-    int32_t rgb;
-    uint8_t selected;
-} BsBinaryStyle;
-
 static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryFace *faces,
                                    size_t n, const BsBinaryStyle *styles, size_t count) {
     cairo_save(cr);
@@ -30,17 +25,25 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
         const BsBinaryFace *f = &faces[i];
         const BsBinaryStyle *style = styles && f->index<count ? &styles[f->index] : NULL;
         int selected = style && style->selected;
+        // Keep the stored value intact. Only clamp for display. Selection
+        // outlines remain visible even for invisible parts chosen in Explorer.
+        double t = style ? style->transparency : 0;
+        double alpha = t >= 1 ? 0 : (t > 0 ? 1 - t : 1);
+        if (!alpha && !selected) continue;
         cairo_move_to(cr,f->xy[0],f->xy[1]);
         for (int j=2; j<8; j+=2) cairo_line_to(cr,f->xy[j],f->xy[j+1]);
         cairo_close_path(cr);
-        double light = f->shade;
-        if (style && style->rgb>=0) {
-            uint32_t rgb = (uint32_t)style->rgb;
-            cairo_set_source_rgb(cr,((rgb>>16)&255)*light/255,((rgb>>8)&255)*light/255,(rgb&255)*light/255);
-        } else cairo_set_source_rgb(cr,0.75*light,0.80*light,0.84*light);
-        cairo_fill_preserve(cr);
+        if (alpha > 0) {
+            double light = f->shade;
+            if (style && style->rgb>=0) {
+                uint32_t rgb = (uint32_t)style->rgb;
+                cairo_set_source_rgba(cr,((rgb>>16)&255)*light/255,
+                                      ((rgb>>8)&255)*light/255,(rgb&255)*light/255,alpha);
+            } else cairo_set_source_rgba(cr,0.75*light,0.80*light,0.84*light,alpha);
+            cairo_fill_preserve(cr);
+        }
         if (selected) cairo_set_source_rgb(cr,0,0.72,1);
-        else cairo_set_source_rgba(cr,0.12,0.18,0.25,0.35);
+        else cairo_set_source_rgba(cr,0.12,0.18,0.25,0.35*alpha);
         cairo_set_line_width(cr,(selected ? 2 : 0.6)/fit.scale);
         cairo_stroke(cr);
     }

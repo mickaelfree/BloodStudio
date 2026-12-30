@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Read-only binary transparency and selection candidate · 30 December 2026
+
+Based on `18f017d`. The [Blood reader](../studio/inspect/README.md) associates Transparency and Locked with each instance before PRNT reorders the rows. The desktop uses these properties for compositing, Properties and selection. Locked pieces remain available in Explorer. A fully transparent, unlocked part is still a click target. Filtering the same script no longer resets its text buffer. Closing a binary inspection returns focus to the previous Main search field if it was active.
+
+- Local checks on synthetic inputs covered six nodes, 24 rotations and 24 malformed files with the independent Python reader. Seven binary tests passed, including C picking, range selection and exact-copy failure cases. The GTK and Cairo tests were skipped by discovery. The Cairo test passed separately against the Linux runtime with local declarations, optimization and undefined behavior checks. A separate comparison of 32 opaque Cairo buffers against `18f017d` found no differences. This only checks the isolated painter.
+- Before merging, run `make test` with the pinned Rustudio and Rojo fixtures, `make test-binary-preview`, `make test-desktop` and `make test-fusion` on a configured Linux desktop. The extended traces check locked and invisible selections, the wide floor, script filtering, draft recovery and undo. The current runner lacks Blood, Rustudio and GTK 4 development files. The full Python discovery also needs the built CLI. No new desktop benchmarks or screenshots were produced.
+- Keep publication tests offline. The original binary snapshot is immutable and edits stay disabled. Recheck [visual parity](VISUAL.md) before updating the launcher or any download. Next compare depth selection on intersecting objects and focus and orbit behavior.
+
 ## Agent comparison in the Linux desktop · 30 December 2026
 
 The [native Agents panel](AGENTS-DESKTOP.md) exposes six Blood mission briefs, local copy selection, bounded A/B source review, conflict flags and explicit build selection. Optional Blood drafts follow an allowlist. The comparison and workspace bridge still use Node, with GTK handling native widgets. Review never merges into the source project. No additional MCP tools were exposed.

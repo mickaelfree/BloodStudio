@@ -572,6 +572,12 @@ static void desktop(void) {
     layout();
 }
 
+static bool restore_query;
+static bool query_focused(void) {
+    GtkWidget *focus = gtk_window_get_focus(win);
+    return focus && (focus==script_query || gtk_widget_is_ancestor(focus,script_query));
+}
+
 // Both stacks retain the original document and panel widgets. Hide the
 // editable page without replacing its text, undo history or selection.
 GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock) {
@@ -579,6 +585,7 @@ GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock) {
     binary_dock=dock;
     binary_bar=bar;
     prior_tabs=shown(bars[2]);
+    restore_query=page && shown(script_query) && query_focused();
     visible(bars[2],false);
     keys=0;
     gtk_event_controller_set_propagation_phase(scene_drag,GTK_PHASE_NONE);
@@ -616,5 +623,6 @@ void bs_unmount_binary(void) {
     visible(bars[2],prior_tabs);
     gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
     gtk_widget_queue_draw(canvas);
-    gtk_widget_grab_focus(page ? script : canvas);
+    GtkWidget *target = restore_query && shown(script_query) ? script_query : script;
+    gtk_widget_grab_focus(page ? target : canvas);
 }

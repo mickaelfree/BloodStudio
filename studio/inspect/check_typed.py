@@ -19,6 +19,11 @@ from check_hierarchy import build, expected
 
 SOURCE = '-- Épreuve de lecture\nprint("Harbor")\n'.encode()
 OPAQUE = b"\xfe\xff\x00\x81\x00"
+LOCK_FAULTS = ("lock-empty", "lock-short", "lock-long", "lock-tag", "lock-value", "lock-duplicate")
+TRANSPARENCY_FAULTS = (
+    "alpha-empty", "alpha-short", "alpha-long", "alpha-tag", "alpha-duplicate",
+    "alpha-nan", "alpha-inf", "alpha-minus-inf",
+)
 
 
 def u32(value):
@@ -51,7 +56,7 @@ def vectors(*rows):
     return b"".join(planes(map(rotated, axis)) for axis in zip(*rows))
 
 
-def fixture(fault=None):
+def fixture(fault=None, *, transparency=(0.25, 0.625), locked=(1, 0), foreign=False):
     """Two sibling Parts in reverse PRNT order and one server script."""
     classes = [
         ("Workspace", [1], ["Workspace"], True),
@@ -72,12 +77,33 @@ def fixture(fault=None):
         prop(key, "Name", b"\x01" + b"".join(map(string, names)))
     prop(2, "Anchored", b"\x02\x01\x00")
     prop(2, "CanCollide", b"\x02\x00" + bytes([2 if fault == "bool" else 1]))
+    if locked is not None:
+        lock = b"\x02" + bytes(locked)
+        prop(2, "Locked", {"lock-empty": b"", "lock-short": lock[:-1],
+                           "lock-long": lock + b"\0", "lock-tag": b"\x01" + lock[1:],
+                           "lock-value": lock[:-1] + b"\x02"}.get(fault, lock))
+        if fault == "lock-duplicate":
+            prop(2, "Locked", lock)
     # Red, green and blue planes for Deck then Beacon (opposite of Explorer).
     rgb = bytes([0x1a, 13, 240, 105, 86, 172, 91])
     prop(2, "Color3uint8", {"rgb-short": rgb[:-1], "rgb-long": rgb + b"\0",
                             "rgb-tag": b"\x0c" + rgb[1:]}.get(fault, rgb))
     if fault == "rgb-duplicate":
         prop(2, "Color3uint8", rgb)
+    if transparency is not None:
+        deck, beacon = transparency
+        beacon = {"alpha-nan": float("nan"), "alpha-inf": float("inf"),
+                  "alpha-minus-inf": -float("inf")}.get(fault, beacon)
+        alpha = b"\x04" + vectors((deck,), (beacon,))
+        prop(2, "Transparency", {"alpha-empty": b"", "alpha-short": alpha[:-1],
+                                 "alpha-long": alpha + b"\0",
+                                 "alpha-tag": b"\x03" + alpha[1:]}.get(fault, alpha))
+        if fault == "alpha-duplicate":
+            prop(2, "Transparency", alpha)
+    if foreign:
+        # A same-named property outside BasePart is not necessarily a Float32.
+        prop(1, "Transparency", OPAQUE)
+        prop(1, "Locked", OPAQUE)
     sizes = b"\x0e" + vectors((12, 1, 8), (2, 5, 1.5))
     prop(2, "size", sizes[:-1] if fault == "short" else sizes)
     if fault == "duplicate":
@@ -133,6 +159,10 @@ def check_fixture(rows):
     beacon, deck = rows[2:4]
     if [r["rgb"] for r in rows] != [-1, -1, 0xf0565b, 0x0d69ac, -1, -1]:
         raise AssertionError("Unexpected Color3uint8 planes or referent mapping")
+    if [r["transparency"] for r in rows] != [None, None, 0.625, 0.25, None, None]:
+        raise AssertionError("Unexpected Transparency values or referent mapping")
+    if [r["locked"] for r in rows] != [-1, -1, 0, 1, -1, -1]:
+        raise AssertionError("Unexpected Locked values or referent mapping")
     if (beacon["anchored"], beacon["can_collide"], deck["anchored"], deck["can_collide"]) != (0, 1, 1, 0):
         raise AssertionError("Mixed Boolean properties changed")
     if (beacon["size"] != dict(x=2, y=5, z=1.5) or deck["size"] != dict(x=12, y=1, z=8)
@@ -186,10 +216,14 @@ def check_rustudio(binary, root, place, rows, program):
     for original in rows[2:4]:
         model = exported / "Workspace/Harbor" / (original["name"] + ".rbxm")
         result, = probe(program, model)
-        for key in ("class_name", "name", "anchored", "can_collide", "size", "cframe", "rgb"):
+        for key in ("class_name", "name", "anchored", "can_collide", "size", "cframe", "rgb",
+                    "transparency", "locked"):
+            # Export may elide the default false. Raw reads above remain strict.
+            if key == "locked" and original[key] == 0 and result[key] == -1:
+                continue
             if result[key] != original[key]:
                 raise AssertionError(f"Rustudio export changed {model.name} {key}")
-    print("Blood reread both Rustudio RBXM exports with matching transforms, sizes, colors and flags")
+    print("Blood reread both Rustudio RBXM exports with matching transforms, sizes, colors, transparency and flags")
 
     rotations = root / "rotations.rbxl"
     run("--export-project", "rotation-project", rotations, "--no-sourcemap", "--containers", "Workspace")
@@ -219,8 +253,37 @@ def main():
         matrices = expected(rotation_fixture(), None)
         if len(frames(matrices)) != 24 or (program and probe(program, rotations) != matrices):
             raise AssertionError("Unexpected explicit rotation set")
+        # Keep absent distinct from zero. The decoder must preserve finite
+        # out-of-range values even if the viewer clamps them for display.
+        # Distinct mantissas exercise both low byte planes as well.
+        mixed = (float.fromhex("0x1.00804p-2"), float.fromhex("0x1.48acd2p-1"))
+        for values in (None, (0.0, 1.0), (-0.125, 1.125), mixed):
+            variant = fixture(transparency=values, foreign=True)
+            expected_rows = [dict(row, transparency=None) for row in rows]
+            if values is not None:
+                expected_rows[3]["transparency"], expected_rows[2]["transparency"] = values
+            if expected(variant, None) != expected_rows:
+                raise AssertionError(f"Reference changed Transparency {values}")
+            if program:
+                sample = root / "transparency.rbxl"
+                sample.write_bytes(variant)
+                if probe(program, sample) != expected_rows or sample.read_bytes() != variant:
+                    raise AssertionError(f"Blood changed Transparency {values} or the input")
+        for locks in (None, (0, 1), (0, 0), (1, 1)):
+            variant = fixture(locked=locks, foreign=True)
+            expected_rows = [dict(row, locked=-1) for row in rows]
+            if locks is not None:
+                expected_rows[3]["locked"], expected_rows[2]["locked"] = locks
+            if expected(variant, None) != expected_rows:
+                raise AssertionError(f"Reference changed Locked {locks}")
+            if program:
+                sample = root / "locks.rbxl"
+                sample.write_bytes(variant)
+                if probe(program, sample) != expected_rows or sample.read_bytes() != variant:
+                    raise AssertionError(f"Blood changed Locked {locks} or the input")
         cases = ("short", "bool", "duplicate", "rotation", "nan", "utf8",
-                 "rgb-short", "rgb-long", "rgb-tag", "rgb-duplicate")
+                 "rgb-short", "rgb-long", "rgb-tag", "rgb-duplicate", *TRANSPARENCY_FAULTS,
+                 *LOCK_FAULTS)
         for fault in cases:
             bad = fixture(fault)
             try:

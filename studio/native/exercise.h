@@ -388,6 +388,54 @@ static gboolean exercise_step(gpointer data) {
     }
     case 38:
         require_test(!bs_account_visible(), "account dismissed without signing in");
+        test_click(17);
+        break;
+    case 39: {
+        require_test(page && gtk_widget_get_mapped(script),"reopen source before review");
+        gtk_text_buffer_set_text(buffer,"-- local draft\n",-1);
+        GtkTextIter end;
+        gtk_text_buffer_get_end_iter(buffer,&end);
+        gtk_text_buffer_begin_user_action(buffer);
+        gtk_text_buffer_insert(buffer,&end,"-- épreuve privée\n",-1);
+        gtk_text_buffer_end_user_action(buffer);
+        require_test(pressed(NULL,GDK_KEY_f,0,GDK_CONTROL_MASK,NULL),"find in local draft");
+        break;
+    }
+    case 40: {
+        require_test(query_focused(),"find has focus before inspection");
+        gtk_editable_set_text(GTK_EDITABLE(script_query),"épreuve");
+        g_signal_emit_by_name(script_query,"activate");
+        require_test(gtk_text_buffer_get_has_selection(buffer) &&
+                     gtk_text_buffer_get_can_undo(buffer),"draft selection and undo ready");
+        g_autofree char *path=g_build_filename(test_dir,"model.rbxm",NULL);
+        bs_path(40,path);
+        break;
+    }
+    case 41:
+        require_test(binary_dock && page && !gtk_widget_get_mapped(script) &&
+                     !shown(bars[2]),"inspection hides the script without closing it");
+        require_test(pressed(NULL,GDK_KEY_w,0,GDK_CONTROL_MASK,NULL) && !binary_dock,
+                     "Ctrl+W returns to the script");
+        break;
+    case 42: {
+        require_test(page && shown(bars[2]) && gtk_widget_get_mapped(script) && query_focused() &&
+                     !strcmp(gtk_editable_get_text(GTK_EDITABLE(script_query)),"épreuve"),
+                     "restore the active script search");
+        GtkTextIter a,b;
+        require_test(gtk_text_buffer_get_selection_bounds(buffer,&a,&b),"restore draft selection");
+        g_autofree char *selection=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(!strcmp(selection,"épreuve"),"restore selected characters");
+        gtk_text_buffer_get_bounds(buffer,&a,&b);
+        g_autofree char *draft=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(!strcmp(draft,"-- local draft\n-- épreuve privée\n") &&
+                     gtk_text_buffer_get_can_undo(buffer),"restore unsaved script and undo stack");
+        request(4);
+        gtk_text_buffer_get_bounds(buffer,&a,&b);
+        g_autofree char *original=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(!strcmp(original,"-- local draft\n"),"undo after binary review");
+        break;
+    }
+    case 43:
         g_print("BloodStudio test: %s\n", test_dir);
         g_clear_pointer(&test_file, g_free);
         g_clear_pointer(&test_dir, g_free);

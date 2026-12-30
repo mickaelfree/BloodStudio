@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "studio" / "inspect"))
 try:
     from check_hierarchy import expected
-    from check_typed import OPAQUE, check_fixture, fixture, vectors
+    from check_typed import LOCK_FAULTS, OPAQUE, TRANSPARENCY_FAULTS, check_fixture, fixture, vectors
 finally:
     sys.path.pop(0)
 
@@ -56,7 +56,14 @@ class BinaryPreviewTests(unittest.TestCase):
     def test_native_preview(self):
         display = Path(os.environ["BLOODSTUDIO_TEST_DISPLAY"]).resolve(strict=True)
         executable = (ROOT / "build" / "BloodStudio").resolve(strict=True)
-        for fault in (None, "wide-floor", "bool", "rgb-short", "rgb-long", "rgb-duplicate", "rgb-tag"):
+        variants = {
+            None: {},
+            "wide-floor": {"locked": None},
+            "invisible": {"transparency": (0.25, 1.0)},
+            "locked-front": {"locked": (0, 1)},
+        }
+        for fault in (*variants, "bool", "rgb-short", "rgb-long", "rgb-duplicate", "rgb-tag",
+                      *TRANSPARENCY_FAULTS, *LOCK_FAULTS):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix="Binary preview ") as tmp:
                 home = Path(tmp)
                 env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH") if k in os.environ}
@@ -65,9 +72,11 @@ class BinaryPreviewTests(unittest.TestCase):
                            GSK_RENDERER="cairo", GTK_A11Y="none", GSETTINGS_BACKEND="memory")
                 for key in ("CACHE", "CONFIG", "DATA", "STATE"):
                     env[f"XDG_{key}_HOME"] = str(home / key.lower())
-                place = home / "Harbor.rbxl"
+                place = home / {"invisible": "Invisible.rbxl", "locked-front": "Locked.rbxl",
+                                "wide-floor": "Wide.rbxl"}.get(fault, "Harbor.rbxl")
                 wide = fault == "wide-floor"
-                data = fixture(None if wide else fault)
+                invalid = fault not in variants
+                data = fixture(fault) if invalid else fixture(**variants[fault])
                 if wide:
                     dims = vectors((12, 1, 8), (2, 5, 1.5))
                     self.assertEqual(data.count(dims), 1)
@@ -79,7 +88,6 @@ class BinaryPreviewTests(unittest.TestCase):
                 self.assertEqual(place.read_bytes(), data)
                 self.assertEqual(place.stat().st_ino, before.st_ino)
                 self.assertEqual(place.stat().st_mtime_ns, before.st_mtime_ns)
-                invalid = fault and not wide
                 self.assertEqual(result.returncode, 1 if invalid else 0, result.stderr)
                 if invalid:
                     self.assertNotIn(b"Binary preview passed", result.stdout)

@@ -19,7 +19,9 @@ enum { PAGE_ROWS = 100, MAX_INDENT = 12 };
 typedef struct {
     char *name, *class_name, *search, *source;
     guint depth, index, available;
-    int32_t id, parent, anchored, collide, rgb;
+    int32_t id, parent, anchored, collide, rgb, locked;
+    bool has_transparency;
+    double transparency;
     double vectors[5][3];
 } BinaryRow;
 
@@ -164,6 +166,7 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     size_t to = r && g_ptr_array_find(v->filtered,r,&target) ? target : SIZE_MAX;
     BsBinaryRange range = bs_binary_range(v->filtered->len,from,to,extend);
     if (from==SIZE_MAX || to==SIZE_MAX) v->anchor=r;
+    bool changed = !r || v->selected != r;
     v->selected = r;
     for (guint i=0;i<v->rows->len;i++) v->styles[i].selected=0;
     for (guint i=0;i<v->filtered->len;i++) {
@@ -175,9 +178,13 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     highlight(v);
     gtk_widget_queue_draw(v->canvas);
     gtk_widget_set_sensitive(v->parent,r && r->parent!=-1);
-    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->source));
-    gtk_text_buffer_set_text(buffer,r && r->source ? r->source : "",-1);
-    gtk_widget_set_visible(v->source_scroll,r && r->source);
+    // A list filter refreshes the same selection on every keystroke.
+    // Avoid copying up to 1 MiB and losing the reader's text selection.
+    if (changed) {
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->source));
+        gtk_text_buffer_set_text(buffer,r && r->source ? r->source : "",-1);
+        gtk_widget_set_visible(v->source_scroll,r && r->source);
+    }
     if (!r) {
         gtk_label_set_text(GTK_LABEL(v->details),"Select an instance in Explorer or the preview.");
         return;
@@ -189,6 +196,8 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
     g_string_append_printf(details,"%s   ·   %s\nReferent  %d     Parent  %d",r->name,r->class_name,r->id,r->parent);
     if (r->anchored!=-1 || r->collide!=-1)
         g_string_append_printf(details,"\nAnchored  %s     CanCollide  %s",flag(r->anchored),flag(r->collide));
+    if (r->locked!=-1) g_string_append_printf(details,"\nLocked  %s",flag(r->locked));
+    if (r->has_transparency) g_string_append_printf(details,"\nTransparency  %.9g",r->transparency);
     static const char *fields[] = {"Size","Position","Right","Up","Back"};
     for (guint i=0; i<G_N_ELEMENTS(fields); ++i) {
         if (!(r->available & (1u<<i))) continue;
@@ -313,7 +322,8 @@ static void reveal(BinaryView *v, BinaryRow *r) {
 static void pick(GtkGestureClick *gesture, int count, double x, double y, gpointer data) {
     (void)gesture; (void)count;
     BinaryView *v = data;
-    uint64_t hit = bs_binary_pick((const BsBinaryFace *)v->faces->data,v->faces->len,current_fit(v),x,y);
+    uint64_t hit = bs_binary_pick((const BsBinaryFace *)v->faces->data,v->faces->len,
+                                  current_fit(v),x,y,v->styles,v->rows->len);
     if (hit<v->rows->len) reveal(v,g_ptr_array_index(v->rows,hit));
     else select_row(v,NULL);
 }
@@ -493,23 +503,30 @@ void bs_binary_row(BinaryView *view, uint64_t depth, const uint8_t *name, size_t
     row->depth = (guint)depth;
     row->id = id;
     row->index = view->rows->len;
-    row->anchored = row->collide = -1;
+    row->anchored = row->collide = row->locked = -1;
     row->parent = parent;
     g_autofree char *key = g_strdup_printf("%s\n%s\n%d", row->name, row->class_name, row->id);
     row->search = g_utf8_casefold(key, -1);
     g_ptr_array_add(view->rows, row);
 }
 
-// These three setters are emitted immediately after their owning row.
+// These setters are emitted immediately after their owning row.
 static BinaryRow *last_row(BinaryView *v) {
     return g_ptr_array_index(v->rows,v->rows->len-1);
 }
 
-void bs_binary_flags(BinaryView *v, int32_t anchored, int32_t collide, int32_t rgb) {
+void bs_binary_flags(BinaryView *v, int32_t anchored, int32_t collide, int32_t rgb, int32_t locked) {
     BinaryRow *r = last_row(v);
     r->anchored = anchored;
     r->collide = collide;
     r->rgb = rgb;
+    r->locked = locked;
+}
+
+void bs_binary_transparency(BinaryView *v, double value) {
+    BinaryRow *r = last_row(v);
+    r->has_transparency = true;
+    r->transparency = value;
 }
 
 void bs_binary_vector(BinaryView *v, int32_t field, double x, double y, double z) {
@@ -616,6 +633,8 @@ void bs_binary_show(BinaryView *view) {
     for (guint i=0;i<view->rows->len;++i) {
         BinaryRow *r = g_ptr_array_index(view->rows,i);
         view->styles[i].rgb = r->rgb;
+        view->styles[i].locked = r->locked==1;
+        view->styles[i].transparency = r->transparency;
         view->tree[i].depth = r->depth;
         view->tree[i].parent = bs_binary_parent(view->tree,i,r->depth);
     }

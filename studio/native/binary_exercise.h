@@ -23,7 +23,13 @@ static bool check_binary_controls(BinaryView *v) {
     if (!preserved || v->styles[2].rgb!=0xf0565b || v->styles[3].rgb!=0x0d69ac ||
         v->styles[0].rgb!=-1) return false;
     BinaryRow *deck = g_ptr_array_index(v->rows,3);
-    if (deck->vectors[0][0]==2048) {
+    BinaryRow *beacon = g_ptr_array_index(v->rows,2);
+    if (!deck->has_transparency || !beacon->has_transparency ||
+        v->styles[3].transparency!=0.25 || v->styles[2].transparency!=beacon->transparency ||
+        v->styles[2].locked!=(beacon->locked==1) || v->styles[3].locked!=(deck->locked==1)) return false;
+    if (!g_strcmp0(v->filename,"Wide.rbxl")) {
+        if (deck->vectors[0][0]!=2048 || beacon->transparency!=0.625) return false;
+        if (deck->locked!=-1 || beacon->locked!=-1) return false;
         GtkWidget *toggle=gtk_widget_get_next_sibling(v->hint);
         if (!v->alternate || !GTK_IS_BUTTON(toggle) || !binary_mapped(toggle)) return false;
         GArray *content=v->faces;
@@ -44,8 +50,29 @@ static bool check_binary_controls(BinaryView *v) {
         return v->selected && v->selected->id==22;
     }
     if (v->alternate) return false;
+    BsBinaryFit initial=current_fit(v);
+    if (!g_strcmp0(v->filename,"Locked.rbxl")) {
+        // The same projected point normally selects Beacon. A locked Beacon
+        // is reachable from Explorer, but must never win the canvas click.
+        if (deck->locked!=0 || beacon->locked!=1 || beacon->transparency!=0.625) return false;
+        g_signal_emit_by_name(v->buttons[2],"clicked");
+        if (v->selected!=beacon || !strstr(gtk_label_get_text(GTK_LABEL(v->details)),"Locked  true")) return false;
+        pick(NULL,1,initial.x+398*initial.scale,initial.y+240*initial.scale,v);
+        if (v->selected==beacon) return false;
+        pick(NULL,1,initial.x+320*initial.scale,initial.y+271*initial.scale,v);
+        return v->selected==deck;
+    }
+    if (beacon->locked!=0 || deck->locked!=1) return false;
+    if (!g_strcmp0(v->filename,"Invisible.rbxl")) {
+        if (beacon->transparency!=1) return false;
+        pick(NULL,1,initial.x+398*initial.scale,initial.y+240*initial.scale,v);
+        return v->selected==beacon && strstr(gtk_label_get_text(GTK_LABEL(v->details)),"Transparency  1");
+    }
+    if (beacon->transparency!=0.625) return false;
     g_signal_emit_by_name(v->buttons[2],"clicked");
-    if (!strstr(gtk_label_get_text(GTK_LABEL(v->details)),"#F0565B")) return false;
+    const char *details=gtk_label_get_text(GTK_LABEL(v->details));
+    if (!strstr(details,"#F0565B") || !strstr(details,"Locked  false") ||
+        !strstr(details,"Transparency  0.625")) return false;
     reveal_range(v,g_ptr_array_index(v->rows,3),TRUE);
     if (!v->styles[2].selected || !v->styles[3].selected ||
         v->selected->index!=3 || v->anchor->index!=2 ||
@@ -67,6 +94,9 @@ static bool check_binary_controls(BinaryView *v) {
     gtk_text_buffer_get_bounds(buffer,&start,&end);
     g_autofree char *script = gtk_text_buffer_get_text(buffer,&start,&end,TRUE);
     if (strcmp(script,"-- Épreuve de lecture\nprint(\"Harbor\")\n")) return false;
+    gtk_text_buffer_select_range(buffer,&end,&start);
+    gtk_editable_set_text(GTK_EDITABLE(v->search),"mai");
+    if (!gtk_text_buffer_get_has_selection(buffer)) return false;
     // Picking a hidden object must recover the correct row even with reversed PRNT order.
     BsBinaryFit f = current_fit(v);
     pick(NULL,1,f.x+398*f.scale,f.y+240*f.scale,v);
@@ -83,7 +113,9 @@ static bool check_binary_controls(BinaryView *v) {
     drag_update(NULL,10,5,v);
     f = current_fit(v);
     pick(NULL,1,f.x+320*f.scale,f.y+271*f.scale,v);
-    if (!v->selected || v->selected->id!=11 || v->selected->anchored!=1) return false;
+    if (v->selected) return false;
+    g_signal_emit_by_name(v->buttons[3],"clicked");
+    if (v->selected!=deck || deck->anchored!=1 || !v->styles[3].selected) return false;
     reset(NULL,v);
     f = current_fit(v);
     pick(NULL,1,f.x+f.scale,f.y+f.scale,v);

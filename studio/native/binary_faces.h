@@ -16,6 +16,12 @@ typedef struct {
     double x, y, scale;
 } BsBinaryFit;
 
+typedef struct {
+    int32_t rgb;
+    uint8_t selected, locked;
+    double transparency;
+} BsBinaryStyle;
+
 static inline BsBinaryFit bs_binary_fit(double width, double height) {
     if (!isfinite(width) || !isfinite(height) || width <= 0 || height <= 0)
         return (BsBinaryFit){0};
@@ -28,7 +34,8 @@ static inline BsBinaryFit bs_binary_fit(double width, double height) {
 // scene.hit_faces, either winding is valid and an edge belongs to the face.
 // Clipped triangles repeat their last vertex, so a zero edge is harmless.
 static inline uint64_t bs_binary_pick(const BsBinaryFace *faces, size_t n,
-                                      BsBinaryFit fit, double x, double y) {
+                                      BsBinaryFit fit, double x, double y,
+                                      const BsBinaryStyle *styles, size_t count) {
     if (!faces || !(fit.scale > 0) || !isfinite(fit.scale)) return UINT64_MAX;
     if (!(x >= fit.x && x < fit.x + 640 * fit.scale &&
           y >= fit.y && y < fit.y + 480 * fit.scale)) return UINT64_MAX;
@@ -36,6 +43,9 @@ static inline uint64_t bs_binary_pick(const BsBinaryFace *faces, size_t n,
     y = (y - fit.y) / fit.scale;
     while (n) {
         const BsBinaryFace *face = &faces[--n];
+        // Rustudio a00f0eb8 src/viewport.rs:824-845. Only Locked
+        // excludes a part here, even when fully transparent or noncolliding.
+        if (styles && face->index<count && styles[face->index].locked) continue;
         int side = 0;
         for (int i = 0; i < 8; i += 2) {
             int j = (i + 2) % 8;
