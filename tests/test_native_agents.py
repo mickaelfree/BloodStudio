@@ -182,7 +182,7 @@ class NativeAgentsTest(unittest.TestCase):
                 shutil.copyfile(original / name, example / name)
             before = {p.name: p.read_bytes() for p in example.iterdir()}
             (root / "agents").mkdir()
-            for filename in ("bloodstudio.mjs", "protocol.mjs", "workspace.mjs", "compare.mjs"):
+            for filename in ("bloodstudio.mjs", "protocol.mjs", "workspace.mjs", "compare.mjs", "mesh.mjs"):
                 shutil.copyfile(ROOT / "agents" / filename, root / "agents" / filename)
             (root / "build").mkdir()
             program = root / "build/TestAgents"

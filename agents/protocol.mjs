@@ -33,6 +33,27 @@ const transpile = {
   annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false}
 };
 
+const meshTools = [
+  ['sculta_eval', 'Evaluate Sculta source with the native sculta-blood CLI. Does not write project files.',
+    { source: { ...text('Sculta source, up to 256 KiB of UTF-8.'), minLength:1 },
+      scene: text('Optional "true" or "false". Export or measure every part when true.'),
+      preview: text('Optional "true" or "false". Also render an isometric preview when true.') },
+    ['source'], true],
+  ['sculta_import', 'Import a project-relative OBJ or GLB through sculta-blood and return JSON. Writes no files.',
+    { path: text('Project-relative .obj or .glb path.') }, ['path'], false],
+  ['sculta_check', 'Check a project-relative mesh with sculta-blood for Roblox MeshPart or accessory limits.',
+    { path: text('Project-relative mesh path.'), kind: text('Optional meshpart or accessory.') }, ['path'], true],
+  ['blender_status', 'Report whether a local Blender executable is available for the optional mesh pipeline.',
+    {}, [], true],
+  ['blender_mesh', 'Clean, decimate or convert a project mesh with Blender. Writes a new output file. Skips if Blender is missing.',
+    { input: text('Project-relative source mesh path.'), output: text('Project-relative new .fbx or .obj path.'),
+      decimate: text('Optional collapse ratio in (0, 1].'), tris: text('Optional positive triangle budget.'),
+      cleanup: text('Optional "true" or "false".') }, ['input','output'], false]
+].map(([name, description, properties, required, readOnlyHint]) => ({
+  name, description, inputSchema: { type:'object', properties, required, additionalProperties:false },
+  annotations: { readOnlyHint, destructiveHint: name === 'blender_mesh', openWorldHint:false }
+}));
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
@@ -60,6 +81,10 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
       if (typeof params.protocolVersion !== 'string') return failure(id,-32602,'Missing protocolVersion');
       phase = 'initializing';
       if (await ws.supportsTranspile?.()) available.push(transpile);
+      if (await ws.supportsMesh?.()) {
+        for (const tool of meshTools)
+          if (!readOnly || tool.annotations.readOnlyHint) available.push(tool);
+      }
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},

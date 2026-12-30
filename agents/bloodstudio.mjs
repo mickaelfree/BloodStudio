@@ -20,6 +20,11 @@ const help = `BloodStudio ${VERSION} • local Roblox projects
   node agents/bloodstudio.mjs read Jump.server.luau      Read a script
   node agents/bloodstudio.mjs edit Jump.server.luau --find "JUMP_HEIGHT = 8" --replace "JUMP_HEIGHT = 16"
   node agents/bloodstudio.mjs build                      Build a verified RBXL
+  node agents/bloodstudio.mjs mesh eval < model.sculta   Evaluate a Sculta model
+  node agents/bloodstudio.mjs mesh import model.obj      Import OBJ or GLB as JSON
+  node agents/bloodstudio.mjs mesh check model.obj       Check a mesh for Roblox limits
+  node agents/bloodstudio.mjs mesh blender --in a.obj --out a.fbx
+  node agents/bloodstudio.mjs mesh blender-status        Report local Blender availability
 Options:
   --project DIR or FILE.project.json (default: bundled Jump Lab)
   --workspace ID       operate only on a previously created copy
@@ -32,8 +37,9 @@ Options:
 
 function parse(words) {
   const args = [], flags = Object.create(null);
-  const values = ['project','workspace','find','replace','engine','rustudio','rojo','manifest','expected-file'];
-  const booleans = ['portable','read-only','no-open','help','version'];
+  const values = ['project','workspace','find','replace','engine','rustudio','rojo','manifest','expected-file',
+    'in','out','kind','decimate','tris'];
+  const booleans = ['portable','read-only','no-open','help','version','scene','preview','cleanup'];
   for(let i=0;i<words.length;i++){
     const word = words[i];
     if(!word.startsWith('--')) {args.push(word); continue;}
@@ -64,7 +70,7 @@ async function main(){
   let folder=resolve(f.project||sample),manifest=f.manifest;
   if(folder.toLowerCase().endsWith('.project.json')){manifest=basename(folder);folder=dirname(folder);}
   if(f.workspace!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(f.workspace)) throw new Error('Invalid workspace ID');
-  const ws = new Workspace(folder,{ manifest, engine:f.portable?false:f.engine, rojo:f.rojo, rustudio:f.rustudio });
+  const ws = new Workspace(folder,{ manifest, engine:f.portable?false:f.engine, rojo:f.rojo, rustudio:f.rustudio, portable:!!f.portable });
   function clientConfig(){
     const config=[entry,'mcp','--project',ws.root];
     for(const [name,value] of Object.entries({manifest,workspace:f.workspace,engine:f.engine,rojo:f.rojo,rustudio:f.rustudio}))
@@ -100,7 +106,8 @@ async function main(){
     return;
   }
   const options=f.workspace?{workspace:f.workspace}:{};
-  if(f['read-only']&&!['list','workspaces','read'].includes(cmd))throw new Error('Read-only session');
+  const meshRead = cmd==='mesh' && ['eval','check','blender-status'].includes(arg);
+  if(f['read-only']&&!['list','workspaces','read'].includes(cmd)&&!meshRead)throw new Error('Read-only session');
   if(f.workspace&&['fork','workspaces'].includes(cmd))throw new Error('Remove --workspace for this command');
   switch(cmd){
     case 'workspaces':return print(await ws.run('list_workspaces',{}));
@@ -114,6 +121,39 @@ async function main(){
       return print(await ws.run('edit_script',{...options,path:arg,find:f.find,replace:f.replace}));
     }
     case 'build':return print(await ws.run('build_place',options));
+    case 'mesh':{
+      if(arg==='eval'){
+        const chunks=[];
+        for await (const chunk of process.stdin) chunks.push(chunk);
+        const source=Buffer.concat(chunks).toString('utf8');
+        if(!source) throw new Error('Pass Sculta source on standard input');
+        const payload={...options,source};
+        if(f.scene) payload.scene='true';
+        if(f.preview) payload.preview='true';
+        if(f.out) payload.out=f.out;
+        return print(await ws.run('sculta_eval',payload));
+      }
+      if(arg==='import'){
+        if(!args[2]) throw new Error('Specify a project-relative OBJ or GLB path');
+        return print(await ws.run('sculta_import',{...options,path:args[2]}));
+      }
+      if(arg==='check'){
+        if(!args[2]) throw new Error('Specify a project-relative mesh path');
+        const payload={...options,path:args[2]};
+        if(f.kind) payload.kind=f.kind;
+        return print(await ws.run('sculta_check',payload));
+      }
+      if(arg==='blender-status') return print(await ws.run('blender_status',options));
+      if(arg==='blender'){
+        if(!f.in||!f.out) throw new Error('Specify --in and --out');
+        const payload={...options,input:f.in,output:f.out};
+        if(f.decimate) payload.decimate=f.decimate;
+        if(f.tris) payload.tris=f.tris;
+        if(f.cleanup) payload.cleanup='true';
+        return print(await ws.run('blender_mesh',payload));
+      }
+      throw new Error('Unknown mesh command. Use --help.');
+    }
     default:throw new Error('Unknown command. Use --help.');
   }
 }
