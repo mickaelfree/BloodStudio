@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A read-only structural scan. Script sources and property data never execute.
+namespace xml_stats
+
+priv const FILE_LIMIT: u64 = 67_108_864
+priv const STACK_LIMIT: u64 = 4096
+priv const CLASS_LIMIT: u64 = 16384
+
+@derive(Show)
+pub struct Invalid {
+    pub offset: u64
+    pub reason: str
+}
+
+pub struct Stats {
+    pub instances: u64 = 0
+    pub max_depth: u64 = 0
+    pub classes: Map<str, u64>
+}
+
+pub fn Stats.json(stats: Stats) -> str {
+    let names = stats.classes.keys()
+    names.sort()
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("instances", stats.instances)
+    w.field_u64("max_depth", stats.max_depth)
+    w.key("classes")
+    w.begin_object()
+    for name in names { w.field_u64(name, stats.classes.get(name) ?? 0) }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv struct Document {
+    priv stack: Vec<str>
+    priv seen_root: bool = false
+    priv depth: u64 = 0
+    priv stats: Stats
+}
+
+priv fn blank(data: [u8]) -> bool {
+    for c in data {
+        if c != 32 && c != 9 && c != 10 && c != 13 { return false }
+    }
+    true
+}
+
+// The scanner deliberately leaves unknown references intact. Without a DTD,
+// only predefined and numeric character references may appear in this subset.
+priv fn references(data: [u8], base: u64) fails { Invalid } {
+    let i: u64 = 0
+    while i < data.len {
+        let start = std.bytes.find_byte(data, i, data.len, '&')
+        if start == data.len { return }
+        let end = std.bytes.find_byte2(data, start + 1, data.len, ';', '&')
+        if end == data.len || data[end] != ';' || xml.decode(data[start..end + 1]).len() >= end + 1 - start {
+            fail Invalid { offset: base + start, reason: "invalid or undeclared XML entity" }
+        }
+        i = end + 1
+    }
+}
+
+priv fn Document.open(mut doc: Document, tag: xml.Token, buf: [u8], at: u64) fails { Invalid } {
+    let name = std.text.from_utf8_lossy(tag.qualified(buf))
+    let attrs = tag.attrs(buf)
+    while true {
+        let .Some(attr) = attrs.next(buf) else { break }
+        references(attr.raw_value(buf), at + attr.value_start - tag.start)?
+    }
+    if doc.stack.len() >= STACK_LIMIT {
+        fail Invalid { offset: at, reason: "XML nesting exceeds 4096 levels" }
+    }
+    if doc.stack.is_empty() {
+        if doc.seen_root || name != "roblox" {
+            fail Invalid { offset: at, reason: "expected one <roblox> root" }
+        }
+        doc.seen_root = true
+        if tag.attr_qualified(buf, "version") is .Some(version) {
+            if version.value(buf) != "4" {
+                fail Invalid { offset: at, reason: "unsupported Roblox XML version" }
+            }
+        }
+    } else if name == "roblox" {
+        fail Invalid { offset: at, reason: "nested <roblox> root" }
+    } else if name == "Item" {
+        let parent = doc.stack.len() - 1
+        if doc.stack[parent] != "roblox" && doc.stack[parent] != "Item" {
+            fail Invalid { offset: at, reason: "Item must be a child of roblox or Item" }
+        }
+        let .Some(attr) = tag.attr_qualified(buf, "class") else {
+            fail Invalid { offset: at, reason: "missing Item class" }
+        }
+        let class_name = attr.value(buf)
+        if class_name.len() > 256 || class_name.trim().is_empty() {
+            fail Invalid { offset: at, reason: "empty or oversized Item class" }
+        }
+        let count = doc.stats.classes.get(class_name) ?? 0
+        if count == 0 && doc.stats.classes.len() >= CLASS_LIMIT {
+            fail Invalid { offset: at, reason: "too many distinct classes" }
+        }
+        doc.stats.classes.insert(move class_name, count + 1)
+        doc.stats.instances += 1
+        doc.depth += 1
+        if doc.stats.max_depth < doc.depth { doc.stats.max_depth = doc.depth }
+        if tag.kind is .EmptyTag { doc.depth -= 1 }
+    }
+    if tag.kind is .StartTag { doc.stack.push(move name) }
+}
+
+priv fn Document.accept(mut doc: Document, token: xml.Token, buf: [u8], at: u64) fails { Invalid } {
+    match token.kind {
+        .StartTag | .EmptyTag => doc.open(token, buf, at)?,
+        .EndTag => {
+            if doc.stack.is_empty() { fail Invalid { offset: at, reason: "unexpected closing tag" } }
+            let expected = doc.stack.pop() ?? ""
+            let actual = std.text.from_utf8_lossy(token.qualified(buf))
+            if expected != actual { fail Invalid { offset: at, reason: "mismatched closing tag" } }
+            if actual == "Item" { doc.depth -= 1 }
+        },
+        .Text => {
+            let text = token.content(buf)
+            if doc.stack.is_empty() {
+                if !blank(text) { fail Invalid { offset: at, reason: "text outside root" } }
+            } else {
+                references(text, at)?
+                let parent = doc.stack.len() - 1
+                if (doc.stack[parent] == "roblox" || doc.stack[parent] == "Item") && !blank(text) {
+                    fail Invalid { offset: at, reason: "unexpected text in instance tree" }
+                }
+            }
+        },
+        .Cdata => {
+            if doc.stack.is_empty() { fail Invalid { offset: at, reason: "CDATA outside root" } }
+        },
+        .Declaration => fail Invalid { offset: at, reason: "DTD and declarations are unsupported" },
+        .Comment | .Pi => ()
+    }
+}
+
+pub fn scan(data: [u8]) -> Stats fails { Invalid } {
+    if data.len > FILE_LIMIT {
+        fail Invalid { offset: 0, reason: "file exceeds 64 MiB" }
+    }
+    let doc = Document { stack: [], stats: Stats { classes: Map.new() } }
+    let scanner = xml.Scanner.new()
+    let next: u64 = 0
+    // Strip the optional UTF-8 byte order mark before checking outer text.
+    if data.len >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { next = 3 }
+    let base = next
+    while true {
+        let at = base + scanner.offset()
+        let step = scanner.next() catch {
+            e => fail Invalid { offset: at, reason: "XML scanner rejected token ($e)" }
+        }
+        match step {
+            .Token { token } => doc.accept(token, scanner.buffer(), at)?,
+            .Eof => break,
+            .NeedMore => {
+                if next == data.len {
+                    scanner.finish()
+                } else {
+                    let end = std.num.min<u64>(data.len, next + 65536)
+                    scanner.push(data[next..end])
+                    next = end
+                }
+            }
+        }
+    }
+    if !doc.seen_root { fail Invalid { offset: data.len, reason: "missing <roblox> root" } }
+    if !doc.stack.is_empty() { fail Invalid { offset: data.len, reason: "unclosed XML tag" } }
+    doc.stats
+}

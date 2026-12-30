@@ -1,0 +1,1 @@
+These four unmodified library files come from [anomalyco/blood, pkg/lz4](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/lz4) at v0.0.26. The source ships here under the [MIT license](LICENSE) to keep offline builds reproducible. The project uses a local package manifest and omits the upstream tests. The inspector uses only raw block decoding.

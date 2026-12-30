@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Strict, side-effect-free import of the specific schema output by scene.Scene.rbxlx.
+namespace import_scene
+
+priv const MAX_BYTES: u64 = 8_388_608
+priv const MAX_ID: u64 = 8192
+
+@derive(Show)
+pub struct Invalid {
+    pub offset: u64
+    pub reason: str
+}
+
+// The scanner holds one bounded input buffer. Token offsets remain valid since
+// its final chunk was pushed before the first call to next().
+priv struct Reader { scanner: xml.Scanner }
+
+priv fn Reader.next(mut r: Reader) -> xml.Token fails { Invalid } {
+    while true {
+        let at = r.scanner.offset()
+        let step = r.scanner.next() catch {
+            e => fail Invalid { offset: at, reason: "invalid XML ($e)" }
+        }
+        let .Token { token } = step else {
+            fail Invalid { offset: at, reason: "unexpected end of scene" }
+        }
+        if token.kind is .Text {
+            let blank = for c in token.content(r.scanner.buffer()) {
+                if c != 32 && c != 9 && c != 10 && c != 13 { break false }
+            } else { true }
+            if blank { continue }
+        }
+        return token
+    }
+    fail Invalid { offset: r.scanner.offset(), reason: "unexpected end of scene" }
+}
+
+priv fn Reader.is_tag(r: Reader, t: xml.Token, kind: xml.TokenKind, name: str) -> bool {
+    t.kind == kind && std.bytes.eq(t.qualified(r.scanner.buffer()), std.bytes.of_str(name))
+}
+
+priv fn Reader.expect(mut r: Reader, kind: xml.TokenKind, name: str) -> xml.Token fails { Invalid } {
+    let t = r.next()?
+    if !r.is_tag(t, kind, name) {
+        fail Invalid { offset: t.start, reason: "unsupported scene structure or property, expected $kind $name" }
+    }
+    t
+}
+
+priv fn Reader.open(mut r: Reader, name: str) fails { Invalid } {
+    let _ = r.expect(.StartTag, name)?
+}
+
+priv fn Reader.close(mut r: Reader, name: str) fails { Invalid } {
+    let _ = r.expect(.EndTag, name)?
+}
+
+priv fn Reader.attribute(r: Reader, t: xml.Token, name: str) -> str fails { Invalid } {
+    let .Some(attr) = t.attr_qualified(r.scanner.buffer(), name) else {
+        fail Invalid { offset: t.start, reason: "missing attribute $name" }
+    }
+    attr.value(r.scanner.buffer())
+}
+
+priv fn Reader.property(mut r: Reader, kind: str, name: str) fails { Invalid } {
+    let t = r.expect(.StartTag, kind)?
+    if r.attribute(t, "name")? != name {
+        fail Invalid { offset: t.start, reason: "unsupported property, expected $name" }
+    }
+}
+
+priv fn Reader.value(mut r: Reader, kind: str) -> str fails { Invalid } {
+    let t = r.next()?
+    if !(t.kind is .Text) {
+        fail Invalid { offset: t.start, reason: "expected text in $kind" }
+    }
+    let text = xml.decode(t.content(r.scanner.buffer()))
+    r.close(kind)?
+    text
+}
+
+priv fn Reader.scalar(mut r: Reader, name: str) -> str fails { Invalid } {
+    r.open(name)?
+    r.value(name)?
+}
+
+priv fn Reader.number(mut r: Reader, name: str) -> f32 fails { Invalid } {
+    let at = r.scanner.offset()
+    let text = r.scalar(name)?
+    let number = std.num.parse_f32(text) catch {
+        _ => fail Invalid { offset: at, reason: "invalid $name coordinate" }
+    }
+    if !number.is_finite() {
+        fail Invalid { offset: at, reason: "non-finite $name coordinate" }
+    }
+    number
+}
+
+priv fn Reader.xyz(mut r: Reader) -> scene.Vec3 fails { Invalid } {
+    let x = r.number("X")?
+    let y = r.number("Y")?
+    let z = r.number("Z")?
+    scene.vec(x, y, z)
+}
+
+priv fn Reader.identity(mut r: Reader) fails { Invalid } {
+    for row in 0u64..3u64 {
+        for col in 0u64..3u64 {
+            let at = r.scanner.offset()
+            let expected = if row == col { "1" } else { "0" }
+            let axis = "R${row}${col}"
+            if r.scalar(axis)? != expected {
+                fail Invalid { offset: at, reason: "unsupported rotation, expected identity CFrame" }
+            }
+        }
+    }
+}
+
+priv fn Reader.workspace(mut r: Reader) fails { Invalid } {
+    r.open("roblox")?
+    if r.scalar("External")? != "null" || r.scalar("External")? != "nil" {
+        fail Invalid { offset: r.scanner.offset(), reason: "unsupported external references" }
+    }
+    let root = r.expect(.StartTag, "Item")?
+    if r.attribute(root, "class")? != "Workspace" || r.attribute(root, "referent")? != "RBX0" {
+        fail Invalid { offset: root.start, reason: "expected Workspace RBX0" }
+    }
+    r.open("Properties")?
+    r.property("string", "Name")?
+    if r.value("string")? != "Workspace" {
+        fail Invalid { offset: root.start, reason: "custom Workspace names are unsupported" }
+    }
+    r.close("Properties")?
+}
+
+priv fn Reader.part(mut r: Reader, item: xml.Token, mut doc: scene.Scene, previous: u64) -> u64 fails { Invalid } {
+    let at = item.start
+    if !r.is_tag(item, .StartTag, "Item") || r.attribute(item, "class")? != "Part" {
+        fail Invalid { offset: at, reason: "only direct Workspace children of class Part can be edited" }
+    }
+    let reference = r.attribute(item, "referent")?
+    if !reference.starts_with("RBX") {
+        fail Invalid { offset: at, reason: "expected an RBX numeric referent" }
+    }
+    let id = std.num.parse_u64(reference[3..reference.len()]) catch {
+        _ => fail Invalid { offset: at, reason: "invalid numeric Part referent" }
+    }
+    if id <= previous || id > MAX_ID {
+        fail Invalid { offset: at, reason: "Part IDs must increase within 1..8192" }
+    }
+    r.open("Properties")?
+    r.property("string", "Name")?
+    let name = r.value("string")?
+    r.property("bool", "Anchored")?
+    if r.value("bool")? != "true" {
+        fail Invalid { offset: at, reason: "only anchored Parts can be edited" }
+    }
+    r.property("Vector3", "size")?
+    let size = r.xyz()?
+    r.close("Vector3")?
+    r.property("CoordinateFrame", "CFrame")?
+    let position = r.xyz()?
+    r.identity()?
+    r.close("CoordinateFrame")?
+    r.close("Properties")?
+    r.close("Item")?
+    // Reserve missing IDs through the public model API. The caller must clear
+    // this construction history before exposing the document to undo/redo.
+    try {
+        for gap in (previous + 1)..id {
+            let _ = doc.add("Reserved", scene.vec(0.0, 0.0, 0.0), scene.vec(1.0, 1.0, 1.0))?
+            doc.delete()?
+        }
+        let _ = doc.add(name, position, size)?
+    } catch {
+        err => fail Invalid { offset: at, reason: "invalid Part ($err)" }
+    }
+    id
+}
+
+/// Decode only a byte-exact BloodStudio scene. The caller should clear the
+/// construction history before editing. A failure cannot modify an open scene.
+pub fn load(data: [u8]) -> scene.Scene fails { Invalid } {
+    if data.len > MAX_BYTES {
+        fail Invalid { offset: 0, reason: "scene exceeds the 8 MiB import limit" }
+    }
+    let stats = xml_stats.scan(data) catch {
+        xml_stats.Invalid { offset, reason } => fail Invalid { offset, reason }
+    }
+    if (stats.classes.get("Workspace") ?? 0) != 1 || stats.instances > MAX_ID + 1 || stats.max_depth > 2 {
+        fail Invalid { offset: 0, reason: "expected one Workspace and at most 8192 direct children" }
+    }
+    let input = Reader { scanner: xml.Scanner.new() }
+    input.scanner.push(data)
+    input.scanner.finish()
+    input.workspace()?
+    let doc = scene.Scene.new()
+    let previous: u64 = 0
+    while true {
+        let item = input.next()?
+        if input.is_tag(item, .EndTag, "Item") { break }
+        previous = input.part(item, mut doc, previous)?
+    }
+    input.close("roblox")?
+    // Exact equality rejects changes we cannot represent, including extra
+    // attributes, unsupported precision, comments, and alternate formatting.
+    let encoded = std.bytes.of_str(doc.rbxlx())
+    if !std.bytes.eq(data, encoded) {
+        let n = std.num.min<u64>(data.len, encoded.len())
+        let first: u64 = 0
+        while first < n && data[first] == encoded[first] { first += 1 }
+        fail Invalid { offset: first, reason: "unsupported data or noncanonical XML, exact round-trip required" }
+    }
+    doc
+}

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// INST metadata from Roblox binary files. See CLASSES.md for scope and sources.
+namespace inspect
+
+@derive(std.Json)
+pub struct ClassInfo {
+    id: u32,
+    name: str,
+    instances: u32,
+    service: bool,
+}
+
+@derive(std.Json)
+pub struct ClassReport {
+    classes: u64,
+    instances: u64,
+    types: Vec<ClassInfo>,
+}
+
+/// Read metadata only. The interleaved referent columns are checked for length.
+priv fn inst_fields(payload: [u8], at: u64) -> ClassInfo fails { Invalid } {
+    if payload.len() < 13 {
+        fail Invalid { at, reason: "short INST fields" }
+    }
+    let id = std.bytes.load_u32_le(payload, 0)
+    let size = std.bytes.load_u32_le(payload, 4).to_u64()
+    if size == 0 || size > 1024 || size > payload.len() - 13 {
+        fail Invalid { at, reason: "invalid INST name length" }
+    }
+    let name = try {
+        std.text.from_utf8_slice(payload[8..8 + size])?
+    } catch {
+        std.Malformed { .. } => fail Invalid { at, reason: "invalid UTF-8 in INST name" },
+    }
+    let kind = payload[8 + size]
+    if kind > 1 {
+        fail Invalid { at, reason: "unsupported INST object format" }
+    }
+    let instances = std.bytes.load_u32_le(payload, 9 + size)
+    // Each referent uses four bytes. Services have one more byte per instance.
+    let bytes = instances.to_u64() * (4u64 + kind.to_u64())
+    if bytes != payload.len() - size - 13 {
+        fail Invalid { at, reason: "wrong INST referent or service marker length" }
+    }
+    ClassInfo { id, name, instances, service: kind == 1 }
+}
+
+/// The caller checks both per-chunk and cumulative budgets before decoding.
+priv fn read_inst(data: [u8], chunk: Chunk) -> ClassInfo fails { Invalid } {
+    let at = chunk.offset + 16
+    let stored = data[at..at + chunk.stored_bytes.to_u64()]
+    if chunk.compression_hint == "none" { return inst_fields(stored, at)? }
+    let limit = chunk.uncompressed_bytes.to_u64()
+    let decoded = if chunk.compression_hint == "zstd" {
+        try {
+            std.compress.zstd.decompress(stored, limit)?
+        } catch {
+            _ => fail Invalid { at, reason: "invalid or oversized Zstandard INST" },
+        }
+    } else {
+        if limit / 255 > stored.len() {
+            fail Invalid { at, reason: "impossible LZ4 INST size" }
+        }
+        try {
+            lz4.decompress_block(stored, limit)?
+        } catch {
+            _ => fail Invalid { at, reason: "invalid or oversized LZ4 INST" },
+        }
+    }
+    if decoded.len() != limit {
+        fail Invalid { at, reason: "incorrect INST decoded length" }
+    }
+    inst_fields(decoded, at)?
+}
+
+pub fn class_report(data: [u8]) -> ClassReport fails { Invalid } {
+    let framing = parse(data)?
+    let types = Vec.new<ClassInfo>()
+    let seen = Set.new<u32>()
+    let instances: u64 = 0
+    let decoded: u64 = 0
+    for chunk in framing.chunks {
+        if chunk.name != "INST" { continue }
+        let size = chunk.uncompressed_bytes.to_u64()
+        if types.len() >= 4096 || size > 8388608 || chunk.stored_bytes > 16777216
+            || decoded + size > 67108864 {
+            fail Invalid { at: chunk.offset, reason: "INST resource limit exceeded" }
+        }
+        decoded += size
+        let info = read_inst(data, chunk)?
+        if !seen.insert(info.id) {
+            fail Invalid { at: chunk.offset, reason: "duplicate INST type id" }
+        }
+        instances += info.instances.to_u64()
+        types.push(info)
+    }
+    if types.len() != framing.classes.to_u64() {
+        fail Invalid { at: 16, reason: "class count disagrees with INST chunks" }
+    }
+    if instances != framing.instances.to_u64() {
+        fail Invalid { at: 20, reason: "instance count disagrees with INST chunks" }
+    }
+    ClassReport { classes: types.len(), instances, types }
+}
+
+pub fn classes(data: [u8]) -> str fails { Invalid } {
+    let summary = class_report(data)?
+    std.json.encode(summary)
+}
