@@ -1,6 +1,10 @@
 # Tes premiers pas dans BloodStudio
 
-[Retour au dépôt](../README.md) · [Vidéo de 36 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
+[Retour au dépôt](../README.md) · [Vidéo de 56 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
+
+## Essayer sans installation
+
+[Télécharge BloodStudio.html](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio.html) et ouvre le fichier par double-clic dans un navigateur. Sur la copie de Jump Lab, change `JUMP_HEIGHT = 8` en `JUMP_HEIGHT = 16`, clique sur **Save**, puis **Export RBXLX**. Tu peux conserver le script avec **↓ Luau**. Vérifie le jeu dans Roblox Studio. Les copies restent dans ce navigateur et ne se synchronisent pas avec le kit Agents.
 
 ## Développer un jeu Roblox avec tes agents
 

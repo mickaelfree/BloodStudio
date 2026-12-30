@@ -15,7 +15,7 @@ LINUX = 'BloodStudio-Linux-x86_64.zip'
 # workspace registries, build results and user-created scripts.
 FILES = (
     'BloodStudio-Agents.cmd', 'BloodStudio-Agents.command', 'BloodStudio-Agents.desktop',
-    'LICENSE', 'NOTICE.md',
+    'LICENSE', 'NOTICE.md', 'agents/export-xml.js',
     'agents/README.md', 'agents/bloodstudio.mjs', 'agents/index.html',
     'agents/interface.css', 'agents/interface.js', 'agents/protocol.mjs',
     'agents/ui.mjs', 'agents/workspace.mjs',
@@ -45,6 +45,9 @@ def package(dest):
                 archive.writestr(info, source.read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
 
         archives = [staged]
+        page = dest / 'BloodStudio.html'
+        if page.is_file() and not page.is_symlink():
+            archives.append(page)
         linux = dest / LINUX
         if linux.is_symlink():
             raise ValueError(f'Refusing linked archive {LINUX}')

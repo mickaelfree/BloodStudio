@@ -4,6 +4,10 @@
 
 BloodStudio gives an agent a local copy of a Rojo project, access to its Luau source and a way to build a place. Bring your own AI client. No model or API credentials are bundled. Creating a copy starts no AI and costs no model tokens.
 
+## Try the offline sample
+
+Open the saved [BloodStudio.html](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio.html) file in a browser to edit Jump Lab and export RBXLX without Node.js. This standalone edition uses browser storage when available. It has no access to the project folders or MCP clients on your machine. Use the kit below for those. Rebuild the offline file from a full source checkout with `node tools/offline_editor.mjs`.
+
 ## Start without typing commands
 
 Install [Node.js 24 or newer](https://nodejs.org/en/download) for the editor and [Rojo 7](https://github.com/rojo-rbx/rojo/releases/tag/v7.7.1) for builds. Make sure both programs are on your PATH. Extract the entire ZIP into a writable folder. Open the appropriate launcher and keep its window open while you edit.

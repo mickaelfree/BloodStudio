@@ -12,7 +12,7 @@ For the [Jump Lab](../examples/JumpLab) sample, **three AI agents** completed th
 
 The first reads began within 9 ms of each other. The last build finished **6.365 s** after the earliest read. Each agent received one short task on a preassigned script and returned a targeted substitution. A harness used the MCP JavaScript SDK over stdio to read it, reconnect, check the proposed change against the task, apply it, reread the file and run the verified build. Each output contained nine instances across seven classes. [Exact edits and intervals](agent-live.json).
 
-This is a single demonstration including agent response and tool scheduling time. It excludes model startup, workspace creation, the initial connection, integration and playtesting. No sequential AI baseline was recorded. No model RAM, maximum number of agents or AI speedup can be inferred from this run. The [film](../film) replays the measured intervals.
+This is a single demonstration including agent response and tool scheduling time. It excludes model startup, workspace creation, the initial connection, integration and playtesting. No sequential AI baseline was recorded. No model RAM, maximum number of agents or AI speedup can be inferred from this run. The [film](../film) shows the edits in sequence and reports the measured times.
 
 ## Scripted load test
 

@@ -3,15 +3,19 @@
   <p><strong>Build Roblox games with AI agents. Give each one a copy of your project.</strong></p>
   <p>
     <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip"><strong>↓ Download the Agents kit</strong></a> &nbsp; · &nbsp;
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 36s film</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4"><strong>▶ Watch the 56s film</strong></a> &nbsp; · &nbsp;
     <a href="docs/AGENTS.md">MCP &amp; CLI</a> &nbsp; · &nbsp;
     <a href="docs/DEMARRAGE.md">Français</a>
   </p>
   <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4">
-    <img src="docs/media/preview.gif" width="800" alt="Three AI agents change the jump, HUD and finish flash on separate Jump Lab copies. Each produces a checked Roblox place.">
+    <img src="docs/media/preview.gif" width="800" alt="A little red robot wakes in a hangar. Watch the film to see three agents work on separate Roblox project copies.">
   </a>
   <p><a href="film">Film source &amp; score</a> · <a href="docs/media/BloodStudio.fr.srt">Sous-titres français</a> · <a href="downloads/SHA256SUMS">Checksums</a> · GPL-3.0-only</p>
 </div>
+
+## Try Jump Lab without installing anything
+
+**[Download BloodStudio.html](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio.html)** and double-click the saved file. Edit the three Luau scripts, make a copy and export a Roblox XML place. All edits stay in your browser. Download your files before clearing browser storage. For real MCP access, Rojo builds and your own projects, use the Agents kit below.
 
 ## Try it with your agent
 
