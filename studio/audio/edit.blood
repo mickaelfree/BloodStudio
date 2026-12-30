@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Trim, fade, normalize, layer, pitch and speed on interleaved buffers.
+namespace studio_audio
+
+priv fn clamp_i(x: f32) -> f32 { audio.clamp_f32(x, -1.0, 1.0) }
+
+priv fn sec_to_frame(sec: f64, sr: u32) -> u64 {
+    if !(sec > 0.0) { return 0 }
+    (sec * sr.to_f64()).floor().to_u64()
+}
+
+priv fn ch_count(buf: audio.Buffer) -> u64 {
+    channels_of(buf).to_u64()
+}
+
+priv fn frame_count(buf: audio.Buffer) -> u64 {
+    let ch = ch_count(buf)
+    if ch == 0 { 0 } else { buf.samples.len() / ch }
+}
+
+pub fn trim(buf: audio.Buffer, start_s: f64, end_s: f64) -> audio.Buffer fails { Error } {
+    let frames = frame_count(buf)
+    if frames == 0 { fail Error { reason: "empty buffer" } }
+    let ch = ch_count(buf)
+    let start = std.num.min(sec_to_frame(start_s, buf.sample_rate), frames)
+    let end = if end_s <= 0.0 { frames } else { std.num.min(sec_to_frame(end_s, buf.sample_rate), frames) }
+    if end <= start { fail Error { reason: "trim range is empty" } }
+    let out = Vec.new<f32>()
+    let from = start * ch
+    let to = end * ch
+    for i in from..to { out.push(buf.samples[i]) }
+    audio.Buffer { sample_rate: buf.sample_rate, samples: out }
+}
+
+pub fn fade(move buf: audio.Buffer, fade_in_s: f64, fade_out_s: f64) -> audio.Buffer {
+    let frames = frame_count(buf)
+    if frames == 0 { return buf }
+    let ch = ch_count(buf)
+    let samples = buf.samples.clone()
+    let fi = std.num.min(sec_to_frame(fade_in_s, buf.sample_rate), frames)
+    let fo = std.num.min(sec_to_frame(fade_out_s, buf.sample_rate), frames)
+    if fi > 0 {
+        for f in 0u64..fi {
+            let g = f.to_f32() / fi.to_f32()
+            for c in 0u64..ch {
+                let i = f * ch + c
+                samples[i] = samples[i] * g
+            }
+        }
+    }
+    if fo > 0 {
+        for k in 0u64..fo {
+            let f = frames - 1 - k
+            let g = k.to_f32() / fo.to_f32()
+            for c in 0u64..ch {
+                let i = f * ch + c
+                samples[i] = samples[i] * g
+            }
+        }
+    }
+    audio.Buffer { sample_rate: buf.sample_rate, samples }
+}
+
+pub fn peak_normalize(move buf: audio.Buffer, ceiling_db: f32) -> audio.Buffer {
+    let ceiling = audio.db_to_lin(ceiling_db)
+    let peak: f32 = 0.0
+    for s in buf.samples { 
+        let a = s.abs()
+        if a > peak { peak = a }
+    }
+    if peak <= 1.0e-9 { return buf }
+    let g = ceiling / peak
+    let samples = buf.samples.clone()
+    for i in 0u64..samples.len() {
+        samples[i] = clamp_i(samples[i] * g)
+    }
+    audio.Buffer { sample_rate: buf.sample_rate, samples }
+}
+
+pub fn apply_gain(move buf: audio.Buffer, gain_db: f32) -> audio.Buffer {
+    let g = audio.db_to_lin(gain_db)
+    let samples = buf.samples.clone()
+    for i in 0u64..samples.len() {
+        samples[i] = clamp_i(samples[i] * g)
+    }
+    audio.Buffer { sample_rate: buf.sample_rate, samples }
+}
+
+pub fn change_speed(move buf: audio.Buffer, speed: f64) -> audio.Buffer fails { Error } {
+    if !(speed > 0.25) || speed > 4.0 { fail Error { reason: "speed must be between 0.25 and 4" } }
+    if (speed - 1.0).abs() < 1.0e-6 { return buf }
+    let frames = frame_count(buf)
+    if frames == 0 { return buf }
+    let ch = ch_count(buf)
+    let out_frames = std.num.max(((frames.to_f64() / speed).floor().to_u64()), 1u64)
+    let out: Vec<f32> = Vec.filled(out_frames * ch, 0.0f32)
+    for of in 0u64..out_frames {
+        let src = of.to_f64() * speed
+        let i0 = src.floor().to_u64()
+        let i1 = std.num.min(i0 + 1, frames - 1)
+        let t = (src - i0.to_f64()).to_f32()
+        for c in 0u64..ch {
+            let a = buf.samples[i0 * ch + c]
+            let b = buf.samples[i1 * ch + c]
+            out[of * ch + c] = a + (b - a) * t
+        }
+    }
+    audio.Buffer { sample_rate: buf.sample_rate, samples: out }
+}
+
+priv fn channel_copy(buf: audio.Buffer, ch_ix: u64, ch: u64) -> Vec<f32> {
+    let frames = frame_count(buf)
+    let out = Vec.new<f32>()
+    for f in 0u64..frames { out.push(buf.samples[f * ch + ch_ix]) }
+    out
+}
+
+pub fn change_pitch(move buf: audio.Buffer, semitones: f32) -> audio.Buffer fails { Error } {
+    if semitones < -24.0 || semitones > 24.0 { fail Error { reason: "pitch must be between -24 and 24 semitones" } }
+    if semitones.abs() < 1.0e-4 { return buf }
+    let frames = frame_count(buf)
+    if frames < 32 { fail Error { reason: "clip too short for pitch shift" } }
+    let ch = ch_count(buf)
+    let out: Vec<f32> = Vec.filled(frames * ch, 0.0f32)
+    for c in 0u64..ch {
+        let mono = channel_copy(buf, c, ch)
+        let shifted = audio.phase_vocoder_pitch_shift(mono.view_of(), semitones)
+        let n = std.num.min(frames, shifted.len())
+        for f in 0u64..n { out[f * ch + c] = shifted[f] }
+    }
+    audio.Buffer { sample_rate: buf.sample_rate, samples: out }
+}
+
+pub fn layer(move base: audio.Buffer, overlay: audio.Buffer, start_s: f64, gain_db: f32) -> audio.Buffer fails { Error } {
+    if overlay.samples.len() == 0 { return base }
+    let sr = if base.sample_rate == 0 { audio.SR } else { base.sample_rate }
+    let start = sec_to_frame(start_s, sr)
+    let base_frames = frame_count(base)
+    let over_frames = frame_count(overlay)
+    let frames = std.num.max(base_frames, start + over_frames)
+    if frames > 60_000_000 { fail Error { reason: "layered clip exceeds frame limit" } }
+    let ns = audio.frame_to_ns(frames, sr)
+    let tr = audio.sfx.Track.new(ns, sr)
+    tr.mix_buffer(base, 0, 0.0f32)
+    tr.mix_buffer(overlay, audio.frame_to_ns(start, sr), gain_db)
+    tr.to_buffer()
+}
+
+pub fn edit_clip(
+    buf: audio.Buffer,
+    start_s: f64,
+    end_s: f64,
+    fade_in_s: f64,
+    fade_out_s: f64,
+    normalize: bool,
+    pitch: f32,
+    speed: f64,
+) -> audio.Buffer fails { Error } {
+    let trimmed = if start_s > 0.0 || end_s > 0.0 { trim(buf, start_s, end_s)? } else { buf }
+    let sped = change_speed(move trimmed, speed)?
+    let pitched = change_pitch(move sped, pitch)?
+    let faded = fade(move pitched, fade_in_s, fade_out_s)
+    if normalize { peak_normalize(move faded, -1.0f32) } else { faded }
+}

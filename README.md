@@ -106,6 +106,7 @@ Open `build/skybridge.svg` in a browser to see the preview. Rustudio can open th
 | `--stats FILE.rbxlx` | Count XML instances by class and report maximum depth. Also accepts RBXMX models. |
 | `--inspect FILE.rbxl` | List binary chunk boundaries and compression hints in RBXL and RBXM. |
 | `--classes FILE.rbxl` | Decode raw, LZ4 or Zstandard INST records and check the class and instance totals. |
+| `build/bloodstudio-audio` | Procedural SFX, music loops, WAV editing, Roblox loudness checks and OGG/MP3 export. See [studio/audio](studio/audio/README.md). |
 
 Use `-` as the scene command file to read standard input. The [binary inspector](studio/inspect/README.md) and [XML scanner](studio/xml_stats/README.md) never execute scripts. Use disposable files while the port and compiler are experimental.
 

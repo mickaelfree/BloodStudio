@@ -9,6 +9,7 @@ all: studio
 studio:
 	mkdir -p "$(BUILD)"
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
+	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
 
 check:
 	cd studio && blood check && blood lint && blood test && blood test --engine native --release

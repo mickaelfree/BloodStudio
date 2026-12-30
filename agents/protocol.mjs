@@ -33,6 +33,40 @@ const transpile = {
   annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false}
 };
 
+const audioPath = text('Project-relative audio path inside the selected workspace.');
+const audioTools = [
+  ['audio_presets', 'List procedural SFX and music presets.', {}, [], true],
+  ['audio_loudness', 'Measure Roblox-oriented loudness and format checks for a WAV file.',
+    { path: audioPath }, ['path'], true],
+  ['audio_sfx', 'Render a procedural SFX preset to WAV, OGG or MP3.',
+    { preset: text('hit, jump, coin, explosion, laser, click or footsteps.'),
+      out: audioPath, seed: text('Optional integer seed. Default 1.'),
+      format: text('wav, ogg or mp3. Default follows the output extension.') }, ['preset','out'], false],
+  ['audio_music', 'Render a short looping music bed.',
+    { preset: text('loop, adventure or battle.'), out: audioPath,
+      bpm: text('Tempo from 60 to 200. Default 120.'),
+      bars: text('Bar count from 1 to 16. Default 2.'),
+      loop: text('Set to 1 to bounce a seamless loop.'),
+      format: text('wav, ogg or mp3.') }, ['preset','out'], false],
+  ['audio_edit', 'Trim, fade, normalize, pitch-shift or change speed of a WAV clip.',
+    { in: audioPath, out: audioPath,
+      trim_start: text('Start time in seconds.'), trim_end: text('End time in seconds.'),
+      fade_in: text('Fade-in duration in seconds.'), fade_out: text('Fade-out duration in seconds.'),
+      normalize: text('Set to 1 to peak-normalize.'), pitch: text('Pitch shift in semitones.'),
+      speed: text('Playback speed multiplier.'), format: text('wav, ogg or mp3.') }, ['in','out'], false],
+  ['audio_layer', 'Mix two or more WAV clips.',
+    { inputs: text('Comma-separated project-relative WAV paths.'), out: audioPath,
+      start: text('Overlay start time in seconds.'), gain_db: text('Overlay gain in dB.'),
+      format: text('wav, ogg or mp3.') }, ['inputs','out'], false],
+  ['audio_export', 'Convert a WAV file to WAV, OGG or MP3.',
+    { in: audioPath, out: audioPath, format: text('wav, ogg or mp3.') }, ['in','out','format'], false],
+  ['audio_ai', 'Call the optional external audio API using environment keys.',
+    { prompt: text('Text prompt, 1 to 2000 characters.'), out: audioPath }, ['prompt','out'], false]
+].map(([name, description, properties, required, readOnlyHint]) => ({
+  name, description, inputSchema: { type:'object', properties, required, additionalProperties:false },
+  annotations: { readOnlyHint, destructiveHint: !readOnlyHint, openWorldHint: name === 'audio_ai' }
+}));
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
@@ -60,6 +94,15 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
       if (typeof params.protocolVersion !== 'string') return failure(id,-32602,'Missing protocolVersion');
       phase = 'initializing';
       if (await ws.supportsTranspile?.()) available.push(transpile);
+      if (await ws.supportsAudio?.()) {
+        for (const tool of audioTools) {
+          if (readOnly && !tool.annotations.readOnlyHint) continue;
+          if (scope) {
+            const { workspace, ...others } = tool.inputSchema.properties;
+            available.push({ ...tool, inputSchema:{ ...tool.inputSchema, properties: others } });
+          } else available.push(tool);
+        }
+      }
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},
