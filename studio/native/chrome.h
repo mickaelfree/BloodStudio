@@ -533,7 +533,7 @@ static void top(GtkWidget *root) {
     tab_strip=box(false,4);
     GtkWidget *extras=style(box(false,6),"extras");
     const char *names[]={"✧ Assistant","● File Sync","● MCP","Collaborate"};
-    for(int i=0;i<4;i++) append(extras,command(i==2?85:0,label(names[i],"caption"),"chip",i==2?"MCP · Create an isolated Rojo copy":names[i]));
+    for(int i=0;i<4;i++) append(extras,command(i==2?85:0,label(names[i],"caption"),"chip",i==2?"MCP · Create or compare isolated Rojo copies":names[i]));
     const char *icons[]={"share","users-group","bell"};
     for(int i=0;i<3;i++) append(extras,icon_button(0,icons[i],16,"Online services"));
     profile_button=bs_account_button(win,glyph("user-circle",17));

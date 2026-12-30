@@ -15,6 +15,7 @@ PACKAGES = ["gtk4 >= 4.10", "jansson >= 2.10"]
 PROGRAM = r'''
 #include "agents.c"
 static char *opened;
+void bs_missions(GtkWidget *box) { g_assert_true(GTK_IS_BOX(box)); }
 void bs_path(int32_t event, const char *path) {
     g_assert_cmpint(event, ==, 40);
     opened = g_strdup(path);
@@ -23,6 +24,76 @@ void bs_path(int32_t event, const char *path) {
 static void wait_for_run(Agents *a) {
     while (!gtk_widget_get_sensitive(a->inputs))
         g_main_context_iteration(NULL, TRUE);
+}
+
+static void click_and_wait(Agents *a, GtkWidget *button) {
+    g_assert_true(gtk_widget_is_sensitive(button));
+    g_signal_emit_by_name(button, "clicked");
+    g_assert_false(gtk_widget_is_sensitive(a->load));
+    g_assert_false(gtk_widget_is_sensitive(a->inspect));
+    wait_for_run(a);
+}
+
+static void review_copies(Agents *a, GtkWindow *owner) {
+    click_and_wait(a, a->load);
+    g_assert_false(gtk_widget_is_sensitive(a->compare));
+    g_assert_false(gtk_widget_is_sensitive(a->copy));
+    g_autofree char *dir = g_path_get_dirname(a->sample);
+    g_autofree char *left = g_strconcat(dir, ".bloodstudio-agent-1/Jump.server.luau", NULL);
+    g_assert_true(g_file_set_contents(left, "local jump = 10\n", -1, NULL));
+    gtk_editable_set_text(GTK_EDITABLE(a->id), "agent-2");
+    click_and_wait(a, a->create);
+    g_assert_true(scoped_config(a->config, "agent-2"));
+    g_autofree char *right = g_build_filename(a->workspace, "Jump.server.luau", NULL);
+    g_autofree char *output = g_build_filename(a->workspace, "build", "BloodStudio.rbxl", NULL);
+    g_assert_true(g_file_set_contents(right, "local jump = 20\n", -1, NULL));
+    click_and_wait(a, a->load);
+    g_assert_cmpstr(selected_id(a, 0), ==, "agent-1");
+    g_assert_cmpstr(selected_id(a, 1), ==, "agent-2");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->side[0]), 1);
+    g_assert_false(gtk_widget_is_sensitive(a->compare));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->side[0]), 0);
+    click_and_wait(a, a->compare);
+    g_assert_true(gtk_widget_is_sensitive(a->build_side[0]));
+    g_assert_true(gtk_widget_is_sensitive(a->build_side[1]));
+    g_assert_false(gtk_widget_is_sensitive(a->build));
+    g_assert_false(gtk_widget_is_sensitive(a->copy));
+    GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(a->text));
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buf, &start, &end);
+    g_autofree char *report = gtk_text_buffer_get_text(buf, &start, &end, FALSE);
+    g_assert_nonnull(strstr(report, "CONFLICT"));
+    g_assert_nonnull(strstr(report, "local jump = 10"));
+    g_assert_nonnull(strstr(report, "local jump = 20"));
+    g_assert_true(g_file_set_contents(left, "local jump = 30\n", -1, NULL));
+    click_and_wait(a, a->build_side[1]);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(a->status)), "Inputs changed"));
+    g_assert_false(gtk_widget_is_sensitive(a->inspect));
+    g_assert_false(gtk_widget_is_sensitive(a->build_side[0]));
+    g_assert_false(g_file_test(output, G_FILE_TEST_EXISTS));
+    // The test wrapper changes the other copy during the first real Rojo
+    // build. The RBXL exists, but inspection must stay unavailable.
+    click_and_wait(a, a->compare);
+    click_and_wait(a, a->build_side[1]);
+    g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(a->status)), "Inputs changed"));
+    g_assert_false(gtk_widget_is_sensitive(a->inspect));
+    g_assert_false(gtk_widget_is_sensitive(a->build_side[1]));
+    g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+    click_and_wait(a, a->compare);
+    click_and_wait(a, a->build_side[1]);
+    g_assert_true(gtk_widget_is_sensitive(a->inspect));
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a->status)), ==, output);
+    g_assert_true(g_file_test(output, G_FILE_TEST_IS_REGULAR));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->side[1]), 0);
+    g_assert_false(gtk_widget_is_sensitive(a->inspect));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(a->side[0]), 1);
+    click_and_wait(a, a->compare);
+    click_and_wait(a, a->build_side[0]);
+    g_assert_true(gtk_widget_is_sensitive(a->inspect));
+    g_signal_emit_by_name(a->inspect, "clicked");
+    g_assert_cmpstr(opened, ==, output);
+    g_free(opened);
+    gtk_window_destroy(owner);
 }
 
 int main(int argc, char **argv) {
@@ -59,6 +130,10 @@ int main(int argc, char **argv) {
     g_assert_true(gtk_widget_is_sensitive(a->build));
     g_assert_false(gtk_widget_is_sensitive(a->create));
     g_print("%s", a->config);
+    if (argc > 1 && !strcmp(argv[1], "review")) {
+        review_copies(a, owner);
+        return 0;
+    }
     if (argc > 1) {
         g_signal_emit_by_name(a->build, "clicked");
         wait_for_run(a);
@@ -93,7 +168,7 @@ int main(int argc, char **argv) {
                      and shutil.which("node") and os.environ.get("BLOODSTUDIO_TEST_DISPLAY"),
                      "requires Linux, node and a BLOODSTUDIO_TEST_DISPLAY test compositor")
 class NativeAgentsTest(unittest.TestCase):
-    def exercise(self, build):
+    def exercise(self, build, review=False):
         if subprocess.run(["pkg-config", "--exists", *PACKAGES]).returncode:
             self.skipTest("requires GTK4 and Jansson")
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", *PACKAGES], text=True)
@@ -107,7 +182,7 @@ class NativeAgentsTest(unittest.TestCase):
                 shutil.copyfile(original / name, example / name)
             before = {p.name: p.read_bytes() for p in example.iterdir()}
             (root / "agents").mkdir()
-            for filename in ("bloodstudio.mjs", "protocol.mjs", "workspace.mjs"):
+            for filename in ("bloodstudio.mjs", "protocol.mjs", "workspace.mjs", "compare.mjs"):
                 shutil.copyfile(ROOT / "agents" / filename, root / "agents" / filename)
             (root / "build").mkdir()
             program = root / "build/TestAgents"
@@ -118,7 +193,24 @@ class NativeAgentsTest(unittest.TestCase):
                        XDG_CONFIG_HOME=temp, XDG_DATA_HOME=temp, G_DEBUG="fatal-criticals")
             env.pop("BLOODSTUDIO_BIN", None)
             wrapper = Path(env["BLOODSTUDIO_TEST_DISPLAY"]).resolve(strict=True)
-            result = subprocess.run([wrapper, program, *(["build"] if build else [])], env=env,
+            if review:
+                # A trusted test executable delegates to the real Rojo, then
+                # simulates a concurrent writer in the unselected workspace.
+                left = example.parent / "JumpLab.bloodstudio-agent-1/Jump.server.luau"
+                hook = root / "test-rojo"
+                hook.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+subprocess.run([os.environ['REAL_ROJO'], *sys.argv[1:]], check=True)
+left = Path({str(left)!r})
+if left.read_text() == "local jump = 30\\n":
+    left.write_text("local jump = 40\\n")
+""")
+                hook.chmod(0o700)
+                env["REAL_ROJO"] = str(Path(shutil.which(env["ROJO_BIN"])).absolute())
+                env["ROJO_BIN"] = str(hook)
+            args = ["review"] if review else ["build"] if build else []
+            result = subprocess.run([wrapper, program, *args], env=env,
                                     cwd=root, check=True, stdout=subprocess.PIPE, timeout=30)
             config = json.loads(result.stdout)["mcpServers"]["bloodstudio"]
             self.assertEqual(config["args"][1:], ["mcp", "--project", str(example.resolve()),
@@ -127,6 +219,15 @@ class NativeAgentsTest(unittest.TestCase):
             copy = example.parent / "JumpLab.bloodstudio-agent-1"
             self.assertTrue((copy / "Jump.server.luau").is_file())
             self.assertEqual((copy / "build/BloodStudio.rbxl").is_file(), build)
+            if review:
+                second = example.parent / "JumpLab.bloodstudio-agent-2"
+                self.assertEqual((copy / "Jump.server.luau").read_text(), "local jump = 40\n")
+                self.assertEqual((second / "Jump.server.luau").read_text(), "local jump = 20\n")
+                self.assertTrue((second / "build/BloodStudio.rbxl").is_file())
+                self.assertFalse((example / "build").exists())
+                for name, content in before.items():
+                    self.assertEqual((example / name).read_bytes(), content)
+                return
             # Exercise the exact stdio configuration emitted by GTK. Only a
             # temporary sample exists here. No client credentials are needed.
             path = "Jump.server.luau"
@@ -162,6 +263,10 @@ class NativeAgentsTest(unittest.TestCase):
             self.assertFalse((example / "build").exists())
             for name, content in before.items():
                 self.assertEqual((example / name).read_bytes(), content)
+
+    @unittest.skipUnless(os.environ.get("ROJO_BIN"), "set ROJO_BIN to a standalone Rojo executable")
+    def test_review_and_build_one_copy(self):
+        self.exercise(False, review=True)
 
     def test_scope_and_duplicate(self):
         self.exercise(False)

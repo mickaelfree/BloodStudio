@@ -1,4 +1,4 @@
-# Two native windows and two MCP sessions
+# Native windows and isolated MCP sessions
 
 Linux x86-64, 30 December 2026. Each row is a separate workload. The two clients used scripted MCP calls. No model inference, public place, live Roblox connection or user project was involved.
 
@@ -31,3 +31,11 @@ One warmup was excluded. The paired median was **118.781 ms** across seven trial
 ## Limits
 
 All memory values are medians of sampled peaks. Linux PSS divides shared pages among processes. RSS can count a shared page more than once. Sampling misses brief spikes. No GPU allocations or external model processes are included. The separate [Fusion](FUSION.md) measurements use the parent binary from 33d58e8, a smaller 36-Part scene and a GTK script with built-in waits. The MP4 workload includes a separate Bloodshot renderer and encoder. Do not sum these rows, extrapolate an agent limit or infer a speedup over another editor. A matched comparison would need identical input, successful changes and editor behavior on the same host.
+
+## Six isolated sessions and the native review panel
+
+On 30 December 2026 a separate Linux run used six copies of a private synthetic 486-Part project with three scripts and one opted-in Blood draft. Each warm stdio server was bound to a different copy. The scripted clients listed scripts, read the current versions, made seven Luau changes across six copies, checked the results and built six places in parallel. Two clients also prepared local draft changes and translated the rules before editing Luau. Each wave used fresh servers initialized before measurement. All 30 attempts to address another copy failed in the separate scope test.
+
+The [seven measured waves](../results/six-mcp-linux.json) after one warm-up had a median elapsed time of **140.198 ms** per group of six builds and a median combined peak PSS of **240.97 MiB**. All 42 outputs matched the verified reference for each variant byte for byte. The warm-up and final variants ran in offline Rustudio. The client driver, setup, forks, independent decoding, replay, model inference and GUI were outside the timed interval. The short sampling interval can still miss peaks. These results describe the scripted workload only. No simultaneous AI capacity or speed ratio can be inferred. The source fixture remains private.
+
+A separate single run of the Fusion test now opens the Agents dialog after the modeling, translation, Play and film steps. The test recorded **77.98 MiB** peak PSS [without rendering](../results/fusion-agents-edit-linux.json) and **617.44 MiB** [with software MP4 rendering](../results/fusion-agents-render-linux.json). These are individual samples of two distinct workloads. Each includes the editor and sampled child processes. Neither run starts an MCP client. The earlier three-run figures at the top use the previous desktop trace.

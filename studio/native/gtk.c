@@ -255,6 +255,7 @@ static char *copy_text(const uint8_t *text,size_t n) {
 
 static void open_sculta(void);
 #include "chrome.h"
+#include "missions.h"
 #include <glib/gstdio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -439,6 +440,8 @@ void bs_quit(void) {
     g_free(script_status); g_free(updates);
     for(int i=0;i<96;i++) g_slist_free(instances[i]);
     gtk_window_destroy(win);
+    g_clear_object(&mission_roles);
+    g_clear_pointer(&mission_briefs,g_ptr_array_unref);
     g_free(current.path);
     while(!g_queue_is_empty(&queue)) {
         Input *ev=g_queue_pop_head(&queue);

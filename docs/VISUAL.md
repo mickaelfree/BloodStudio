@@ -13,7 +13,7 @@ The strict score counts pixels where all three 8-bit RGB channels agree at the s
 
 ## Ribbon by tab
 
-Only the 1,360 × 59 strip below the tabs is scored here. The tab strip itself is in the test_bar region of the full-frame report. The reference Plugins ribbon is empty. This branch adds built-in modeling, translation and film commands.
+Only the 1,360 × 59 strip below the tabs is scored here. The tab strip itself is in the test_bar region of the full-frame report. The reference Plugins ribbon is empty. This branch adds built-in modeling, translation, film and agent review commands.
 
 | Tab | Exact pixels | Mean absolute channel error |
 | --- | ---: | ---: |
@@ -22,7 +22,7 @@ Only the 1,360 × 59 strip below the tabs is scored here. The tab strip itself i
 | Avatar | 83.31% | 11.23 |
 | UI | 90.99% | 6.37 |
 | Script | 84.79% | 10.92 |
-| Plugins | 97.45% | 2.74 |
+| Plugins | 96.95% | 3.34 |
 
 The viewport region including its border measured 1.21 levels of mean channel error. Lighting, antialiasing and font rasterization still differ. The exact matches do not establish feature coverage, speed or input behavior. Most Avatar and UI commands are disabled. Third-party plugins are unsupported. The [desktop guide](DESKTOP.md) describes the actual commands and offline tests.
 

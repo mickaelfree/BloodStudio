@@ -32,6 +32,7 @@ DESKTOP_SOURCES = {
     *(f'tests/{name}' for part in ('request', 'callback', 'transport')
       for name in (f'test_account_{part}.py', f'account_{part}_mock.c')),
     'studio/native/agents.c', 'tests/test_native_agents.py', 'studio/native/menus.blood',
+    'agents/compare.mjs', 'studio/native/missions.blood', 'studio/native/missions.h',
     'studio/native/ribbon.blood', 'studio/native/chrome.h', 'agents/bloodstudio.mjs',
     'studio/native/publish.c', 'studio/native/binary.c', 'studio/native/binary.blood',
     'studio/inspect/hierarchy.blood', 'studio/inspect/LICENSE-rbx_binary.txt',

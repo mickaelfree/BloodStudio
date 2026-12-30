@@ -17,6 +17,9 @@ const placeLimit = 256 * MiB;
 const output = 'build/BloodStudio.rbxl';
 const registry = '.bloodstudio/workspaces.json';
 const script = /\.luau?$/i;
+const draft = /\.blood$/i;
+const draftList = 'bloodstudio.drafts.json';
+const draftLimit = 8192;
 const project = /\.project\.json$/i;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -147,15 +150,21 @@ function chooseManifest(root, requested) {
 
 // Follow Rojo references, including nested projects, rather than copying the
 // containing repository. Exclude dotfiles, build outputs and unrelated assets.
-function inventory(root, manifest) {
+function inventory(root, manifest, draftOwner) {
   const entries = new Map();
   const manifests = new Set();
   const names = new Set();
   const scripts = [];
   let total = 0;
-  function add(name, optional = false, direct = true) {
+  function add(name, optional = false, direct = true, optedIn = false) {
     if (entries.has(name)) return;
     if (name) relative(name);
+    // Neither Rojo's directory traversal nor an explicit $path grants access
+    // to the host's draft list. Never put these files in the build snapshot.
+    if (!optedIn && (draft.test(name) || name.toLowerCase() === draftList)) {
+      check(!direct, 'Blood drafts must be selected outside the Rojo tree.');
+      return;
+    }
     check(!/^build(\/|$)/i.test(name), 'Build output cannot be a source.');
     const info = inspect(root, name);
     if (optional && !info) return;
@@ -164,6 +173,7 @@ function inventory(root, manifest) {
     check(!names.has(key), 'Case or Unicode collision in project paths.');
     names.add(key);
     check(names.size <= 25000, 'Too many project files.');
+    if (optedIn) regular(info);
     if (info.isDirectory()) {
       entries.set(name, { info });
       for (const child of fs.readdirSync(path.join(root, name))) {
@@ -173,7 +183,7 @@ function inventory(root, manifest) {
       return;
     }
     regular(info);
-    if (!/\.(luau?|json|rbxmx?|csv|txt|toml|ya?ml)$/i.test(name)) {
+    if (!optedIn && !/\.(luau?|json|rbxmx?|csv|txt|toml|ya?ml)$/i.test(name)) {
       check(!direct, 'Unsupported Rojo source type.');
       return;
     }
@@ -181,7 +191,12 @@ function inventory(root, manifest) {
     total += Number(info.size);
     check(total <= placeLimit, 'Project exceeds size limit.');
     entries.set(name, { info });
-    if (script.test(name)) scripts.push(name);
+    if (optedIn) {
+      const { data } = read(root, name, name === draftList ? 64 * 1024 : draftLimit);
+      entries.get(name).hash = digest(data);
+      if (name === draftList) return data;
+      check(!decoder.decode(data).includes('\0'), 'Binary Blood draft is not supported.');
+    } else if (script.test(name)) scripts.push(name);
     if (project.test(name)) {
       const { data } = read(root, name);
       entries.get(name).hash = digest(data);
@@ -211,11 +226,36 @@ function inventory(root, manifest) {
   }
   add(manifest);
   add('rokit.toml', true);
+  if (draftOwner) {
+    const data = add(draftList, true, true, true);
+    if (root !== draftOwner) {
+      const original = inspect(draftOwner, draftList) && read(draftOwner, draftList, 64 * 1024).data;
+      check(original ? data && original.equals(data) : !data,
+        'Blood draft selection changed. Create a fresh copy.');
+    }
+    if (data) {
+      // Parse only the array so duplicate JSON keys cannot override consent.
+      const match = /^\s*\{\s*"drafts"\s*:\s*(\[[\s\S]*\])\s*\}\s*$/.exec(decoder.decode(data));
+      check(match, 'Expected one drafts array in bloodstudio.drafts.json.');
+      const paths = parse(Buffer.from(match[1]));
+      check(Array.isArray(paths) && paths.length <= 64, 'Expected at most 64 Blood drafts.');
+      for (const name of paths) {
+        relative(name);
+        check(draft.test(name) && !entries.has(name) && Buffer.from(name).toString() === name &&
+          !/(^|\/)(build|target|node_modules)\//i.test(name), 'Invalid or duplicate Blood draft path.');
+        add(name, false, true, true);
+      }
+    }
+  }
   return { entries, scripts: scripts.sort() };
 }
 
-function snapshot(root, dest, files) {
-  const hashes = new Map();
+function revision(hashes) {
+  const sorted = [...hashes].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return digest(JSON.stringify(sorted));
+}
+
+function snapshot(root, dest, files, hashes = new Map()) {
   const owner = directory(dest);
   for (const [name, { info, hash }] of files.entries) {
     if (!name) continue;
@@ -226,7 +266,8 @@ function snapshot(root, dest, files) {
       fs.mkdirSync(path.join(dest, parent), { recursive: true, mode: 0o700 });
       check(inspect(dest, parent)?.isDirectory(), 'Invalid copy destination.');
     }
-    if (!info.isDirectory()) {
+    if (info.isDirectory()) hashes.set(name, null);
+    else {
       const item = read(root, name, placeLimit);
       const sum = digest(item.data);
       check(version(item.info) === version(info) && (!hash || sum === hash), 'Source changed during copy.');
@@ -237,6 +278,7 @@ function snapshot(root, dest, files) {
   return () => {
     directory(dest, owner);
     for (const [name, hash] of hashes) {
+      if (hash === null) continue;
       check(digest(read(root, name, placeLimit).data) === hash, 'Source changed during operation.');
     }
   };
@@ -485,26 +527,33 @@ export class Workspace {
   async workspaceRoot(id) {
     directory(this.root, this.#rootId);
     if (id === undefined) return this.root;
+    return this.#registration(id).folder;
+  }
+
+  #registration(id) {
     validId(id);
     const entry = this.#index().folders.find(item => item.id === id && item.manifest === this.#manifest);
     check(entry, 'Unknown workspace. Create it with fork_project first.');
     const folder = this.#sibling(id);
     directory(folder, entry.directory);
-    return folder;
+    return { entry, folder };
   }
 
   #fork(id) {
     const dest = this.#sibling(id);
     const index = this.#index();
     check(!index.folders.some(folder => folder.id.toLowerCase() === id.toLowerCase()), 'Workspace already exists.');
-    const files = inventory(this.root, this.#manifest);
+    const files = inventory(this.root, this.#manifest, this.root);
     fs.mkdirSync(dest, { mode: 0o700 });
     const owner = directory(dest);
     try {
-      const verify = snapshot(this.root, dest, files);
+      const hashes = new Map();
+      const verify = snapshot(this.root, dest, files, hashes);
       verify();
-      index.folders.push({ id, directory: owner, manifest: this.#manifest });
-      atomic(this.root, registry, JSON.stringify(index), () => {
+      index.folders.push({ id, directory: owner, manifest: this.#manifest, base: revision(hashes) });
+      const encoded = JSON.stringify(index);
+      check(Buffer.byteLength(encoded) <= scriptLimit, 'Workspace registry is full.');
+      atomic(this.root, registry, encoded, () => {
         directory(dest, owner);
         if (inspect(this.root, registry)) regular(inspect(this.root, registry));
       });
@@ -514,6 +563,50 @@ export class Workspace {
       fs.rmSync(dest, { force: true, recursive: true });
       throw e;
     }
+  }
+
+  // Host-only review. These methods are never reachable via run() or MCP.
+  async reviewBase(id) {
+    const { entry } = this.#registration(id);
+    check(entry.base === undefined || (typeof entry.base === 'string' &&
+      /^[a-f0-9]{64}$/.test(entry.base)), 'Invalid workspace base revision.');
+    return entry.base ?? null;
+  }
+
+  async reviewSnapshot(id) {
+    const { folder: root, entry } = id === undefined ? { folder: this.root } : this.#registration(id);
+    const checkIdle = () => {
+      directory(root, entry?.directory ?? this.#rootId);
+      directory(this.root, this.#rootId);
+      check(!inspect(root, '.bloodstudio/write.lock') && !inspect(this.root, '.bloodstudio/write.lock'),
+        'Workspace busy. Retry when the current operation finishes.');
+    };
+    checkIdle();
+    const { entries } = inventory(root, this.#manifest, this.root);
+    const hashes = new Map(), sources = new Map();
+    let remaining = 16 * MiB;
+    for (const [name, { info, hash }] of entries) {
+      if (!name) continue;
+      if (info.isDirectory()) { hashes.set(name, null); continue; }
+      const source = script.test(name) || draft.test(name);
+      const item = read(root, name, source ? Math.min(remaining, scriptLimit) : placeLimit);
+      const sum = digest(item.data);
+      check(version(item.info) === version(info) && (!hash || sum === hash), 'Source changed during review.');
+      hashes.set(name, sum);
+      if (!source) continue;
+      check(sources.size < 4096, 'Too many scripts and drafts for one review.');
+      remaining -= item.data.length;
+      const content = decoder.decode(item.data);
+      check(!content.includes('\0'), 'Binary source is not supported.');
+      sources.set(name, content);
+    }
+    checkIdle();
+    for (const [name, { info }] of entries) {
+      const current = inspect(root, name);
+      check(current && version(current) === version(info), 'Source changed during review.');
+    }
+    const other = [...hashes].filter(([name]) => !sources.has(name));
+    return { sources, revision: revision(hashes), otherRevision: revision(other) };
   }
 
   #script(root, name, args) {

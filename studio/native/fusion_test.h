@@ -263,11 +263,29 @@ static gboolean fusion_step(gpointer data) {
                 if(shot_active || shot_test_path) { require_test(++attempts<1100,"render timeout"); --test_step; break; }
                 require_test(shot_test_ok,"real MP4 render");
             }
+            require_test(mission_roles && mission_briefs && mission_briefs->len==6 &&
+                         g_list_model_get_n_items(G_LIST_MODEL(mission_roles))==6,"six Blood briefs");
+            test_click(85);
+            break;
+        case 37: {
+            GListModel *windows=gtk_window_get_toplevels();
+            gboolean found=FALSE;
+            for(guint i=0;i<g_list_model_get_n_items(windows);++i) {
+                g_autoptr(GtkWindow) dialog=g_list_model_get_item(windows,i);
+                if(!g_object_get_data(G_OBJECT(dialog),"agents")) continue;
+                g_autofree char *path=g_build_filename(test_dir,"agents.png",NULL);
+                if(!bs_snapshot(dialog,path)) { require_test(++attempts<1120,"agents screenshot"); --test_step; return G_SOURCE_CONTINUE; }
+                found=TRUE;
+                gtk_window_close(dialog);
+                break;
+            }
+            require_test(found,"Agents dialog opened");
             g_print("Fusion OK: %s\n",test_dir);
             g_clear_pointer(&test_file,g_free);
             g_clear_pointer(&test_dir,g_free);
             post(91,0,0,0);
             return G_SOURCE_REMOVE;
+        }
     }
     return G_SOURCE_CONTINUE;
 }

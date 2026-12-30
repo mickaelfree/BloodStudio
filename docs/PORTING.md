@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Agent comparison in the Linux desktop · 30 December 2026
+
+The [native Agents panel](AGENTS-DESKTOP.md) exposes six Blood mission briefs, local copy selection, bounded A/B source review, conflict flags and explicit build selection. Optional Blood drafts follow an allowlist. The comparison and workspace bridge still use Node, with GTK handling native widgets. Review never merges into the source project. No additional MCP tools were exposed.
+
+The Linux run passed 117 Blood workspace tests, 19 native editor tests, 19 Sculta tests, 105 Python tests and 37 Node tests. The desktop and Fusion traces passed, including a real software MP4 render. The [six tab checks](VISUAL.md) retain the previous Home score. The Plugins ribbon differs because it includes the Agents button. The [concurrency notes](MULTI-INSTANCE.md) distinguish scripted clients from model inference. No Windows, macOS or official Roblox Studio session was available.
+
+Next, preserve exact local snapshots during review, improve complex place import and script inspection, and retain read-only binary handling until edits preserve unknown properties. The installed launcher and existing release archives remain unchanged.
+
 ## Binary viewport on Linux · 30 December 2026
 
 Validated the dock from `33d58e8` on Linux with Blood 0.0.26, GTK 4 and the synthetic Wayland display. The camera now frames the contents when an oversized, thin horizontal box would make them hard to see. It still draws and picks every eligible box. **Fit all** and **Fit content** switch between two projections of the same read-only snapshot. The fallback is the original view. The camera uses geometry alone and cannot distinguish a roof from an ocean. Intersecting surfaces can still have incorrect occlusion.

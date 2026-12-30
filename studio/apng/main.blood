@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// APNG multiplexer for unmodified local game screenshot streams.
+// Write one whole frame at a time. Never decompress or recompress the pixels.
+namespace apng
+
+priv const SIG: [u8; 8] = [137,80,78,71,13,10,26,10]
+priv const LIMIT: u64 = 33554432
+priv struct Bad { reason: str }
+
+priv struct Frame { header: Vec<u8>, image: Vec<u8> }
+
+// The renderer emits 8-bit RGB or RGBA. Discard local ancillary metadata.
+// Refuse indexed colour, transparency-table and animated input.
+priv fn parse(png: [u8]) -> Frame fails { Bad } {
+    if png.len() < 45 || !(std.bytes.cmp(png[..8], SIG) is .Equal) {
+        fail Bad { reason:"invalid PNG signature" }
+    }
+    let h = Vec.new<u8>()
+    let image = Vec.new<u8>()
+    let pos = 8u64
+    while png.len() - pos >= 12 {
+        let n = std.bytes.load_u32_be(png,pos).to_u64()
+        if n > png.len() - pos - 12 { fail Bad { reason:"short PNG chunk" } }
+        let end = pos + 8 + n
+        if std.hash.crc32(png[pos+4..end]) != std.bytes.load_u32_be(png,end) {
+            fail Bad { reason:"invalid PNG CRC" }
+        }
+        let kind = png[pos+4..pos+8]
+        if pos == 8 {
+            if n != 13 || !(std.bytes.cmp(kind,b"IHDR") is .Equal) { fail Bad { reason:"missing IHDR" } }
+            let w = std.bytes.load_u32_be(png,pos+8)
+            let height = std.bytes.load_u32_be(png,pos+12)
+            if w == 0 || w > 16384 || height == 0 || height > 16384 ||
+               png[pos+16] != 8 || (png[pos+17] != 2 && png[pos+17] != 6) ||
+               png[pos+18] != 0 || png[pos+19] != 0 || png[pos+20] != 0 {
+                fail Bad { reason:"expected 8-bit noninterlaced RGB or RGBA" }
+            }
+            h.push_bytes(png[pos+8..end])
+        } else if std.bytes.cmp(kind,b"IDAT") is .Equal {
+            image.push_bytes(png[pos+8..end])
+        } else if std.bytes.cmp(kind,b"IEND") is .Equal {
+            if n != 0 || end+4 != png.len() || image.is_empty() { fail Bad { reason:"invalid ending" } }
+            return Frame { header:move h, image:move image }
+        } else if (kind[0] & 32) == 0 || std.bytes.cmp(kind,b"tRNS") is .Equal ||
+                  std.bytes.cmp(kind,b"acTL") is .Equal || std.bytes.cmp(kind,b"fcTL") is .Equal ||
+                  std.bytes.cmp(kind,b"fdAT") is .Equal {
+            fail Bad { reason:"unsupported PNG chunk" }
+        }
+        pos = end+4
+    }
+    fail Bad { reason:"missing IEND" }
+}
+
+priv fn chunk(mut out: Vec<u8>, kind: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(data)
+    let checksum = std.hash.crc32(out[start..])
+    out.push_u32_be(checksum)
+}
+
+priv fn packet(frame: Frame, index: u32, count: u32) -> Vec<u8> {
+    let output = Vec.new<u8>()
+    if index == 0 {
+        output.push_bytes(SIG)
+        chunk(mut output,b"IHDR",frame.header)
+        let animation = Vec.new<u8>()
+        animation.push_u32_be(count)
+        animation.push_u32_be(0) // infinite
+        chunk(mut output,b"acTL",animation)
+    }
+    let sequence = if index == 0 { 0u32 } else { 2 * index - 1 }
+    let ctl = Vec.new<u8>()
+    ctl.push_u32_be(sequence)
+    ctl.push_bytes(frame.header[..8])
+    ctl.push_u32_be(0)
+    ctl.push_u32_be(0)
+    ctl.push_u16_be(1)
+    ctl.push_u16_be(20)
+    ctl.push(0) // no disposal
+    ctl.push(0) // source pixels replace the entire previous frame
+    chunk(mut output,b"fcTL",ctl)
+    if index == 0 {
+        chunk(mut output,b"IDAT",frame.image)
+    } else {
+        let data = Vec.new<u8>()
+        data.push_u32_be(sequence+1)
+        data.push_bytes(frame.image)
+        chunk(mut output,b"fdAT",data)
+    }
+    if index + 1 == count { chunk(mut output,b"IEND",b"") }
+    output
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() || args.len() > 100000 {
+        std.sys.Stdio.eprintln("film FILE1.png FILE2.png ... > preview.png")
+        return 2
+    }
+    let header = Vec.new<u8>()
+    for i in 0u64..args.len() {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(args[i],LIMIT) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Frame ${i+1} read error $kind")
+                return 1
+            }
+        }
+        let frame = parse(data) catch { Bad { reason } => {
+            std.sys.Stdio.eprintln("Frame ${i+1} rejected ($reason)")
+            return 1
+        } }
+        if i == 0 { header.push_bytes(frame.header) }
+        else if !(std.bytes.cmp(frame.header,header) is .Equal) {
+            std.sys.Stdio.eprintln("Frame ${i+1} dimensions or colour model changed")
+            return 1
+        }
+        let bytes = packet(frame,i.to_u32(),args.len().to_u32())
+        std.sys.Stdio.write_out(bytes) catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Could not write APNG")
+            return 1
+        } }
+    }
+    0
+}
+
+test "wrong framing and CRC" {
+    assert std.hash.crc32(b"IEND") == 0xae426082u32
+    assert (try parse(SIG)).is_err()
+    let v = Vec.new<u8>()
+    v.push_bytes(SIG)
+    chunk(mut v,b"IHDR",[0u8,0,0,1,0,0,0,1,8,6,0,0,0])
+    chunk(mut v,b"IDAT",b"test")
+    chunk(mut v,b"IEND",b"")
+    assert parse(v)?.image.len() == 4
+    v[19] = 2
+    assert (try parse(v)).is_err()
+}
