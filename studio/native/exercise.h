@@ -115,6 +115,39 @@ static gboolean exercise_step(gpointer data) {
         post(91,0,0,0);
         return G_SOURCE_REMOVE;
     }
+    // Exercise Photo on the initial Sky Islands scene, before the editing
+    // tests replace it. A capture-only comparison must not open another window.
+    static unsigned photo_step, attempts;
+    if (!capture_only && photo_step<3) {
+        require_test(++attempts<=180,"Blood Photo time budget");
+        if (!gtk_widget_get_mapped(canvas) || gtk_widget_get_width(canvas)<=0)
+            return G_SOURCE_CONTINUE;
+        if (!photo_step) {
+            initial_count=count_parts(NULL);
+            g_signal_emit_by_name(tabs[5],"clicked");
+            photo_step++;
+            return G_SOURCE_CONTINUE;
+        }
+        if (photo_step==1) {
+            require_test(gtk_widget_get_mapped(buttons[96]),"Plugins shows Blood Photo");
+            test_click(96);
+            photo_step++;
+            return G_SOURCE_CONTINUE;
+        }
+        require_test(photo.window && !page,"Blood Photo opened from scene");
+        if (photo.test_step && photo.output && !photo.child && !photo.debounce) {
+            g_autofree char *path=g_build_filename(test_dir,"photo-panel.png",NULL);
+            if (!bs_snapshot(photo.window,path)) return G_SOURCE_CONTINUE;
+        }
+        int result=photo_test(test_dir);
+        require_test(result>=0,"Blood Photo render and exclusive export");
+        if (!result) return G_SOURCE_CONTINUE;
+        require_test(!photo.window && count_parts(NULL)==initial_count && count_parts("Départ")==1,
+                     "Blood Photo preserves the scene");
+        g_signal_emit_by_name(tabs[0],"clicked");
+        photo_step++;
+        return G_SOURCE_CONTINUE;
+    }
     switch (++test_step) {
     case 1:
         require_test(gtk_widget_get_mapped(canvas) && gtk_widget_get_width(canvas) > 0,
@@ -545,6 +578,99 @@ static gboolean exercise_step(gpointer data) {
     case 54:
         require_test(!mode && count_parts("Start")==1 && count_parts("Seat")==1,
                      "Play preserved both types");
+        test_click(50);
+        break;
+    case 55: {
+        require_test(fitting_win && gtk_widget_get_mapped(GTK_WIDGET(fitting_win)), "Avatar Settings");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(fit_consent),TRUE);
+        require_test(!gtk_widget_is_sensitive(fit_export), "never overwrite Main");
+        require_test(!fit_number("1;warn(1)") && !fit_number("9007199254740992"), "numeric ID bounds");
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(fit_type),6);
+        gtk_editable_set_text(GTK_EDITABLE(fit_asset),"2468");
+        fit_action(NULL,GINT_TO_POINTER(1));
+        require_test(staged.ids[6]==2468 && !gtk_check_button_get_active(GTK_CHECK_BUTTON(fit_consent)),
+                     "local try-on clears export consent");
+        g_signal_emit_by_name(fit_apply,"clicked");
+        break;
+    }
+    case 56:
+        require_test(!fitting_win && !mode && worn.ids[6]==2468 &&
+            !strstr(gtk_label_get_text(GTK_LABEL(title)),"•"),"try-on neither runs Main nor edits a place");
+        require_test(pressed(NULL,GDK_KEY_F7,0,0,NULL),"start two-player test");
+        break;
+    case 57:
+        require_test(mode==1 && duo_mode && !gtk_widget_is_sensitive(buttons[95]) &&
+            !gtk_widget_is_sensitive(buttons[50]),"two local players start together");
+        gtk_widget_grab_focus(canvas);
+        require_test(pressed(NULL,GDK_KEY_z,0,0,NULL) && pressed(NULL,GDK_KEY_Left,0,0,NULL) &&
+            pressed(NULL,GDK_KEY_Return,0,0,NULL) && keys==(1|128|512),"independent inputs");
+        released(NULL,GDK_KEY_Left,0,0,NULL);
+        require_test(keys==(1|512),"independent key release");
+        test_click(14);
+        break;
+    case 58:
+        require_test(mode==2 && !keys && duo_mode,"pause clears input");
+        test_click(13);
+        break;
+    case 59:
+        require_test(mode==1 && duo_mode && !keys,"resume both players");
+        require_test(pressed(NULL,GDK_KEY_F5,0,GDK_SHIFT_MASK,NULL),"stop local test");
+        break;
+    case 60:
+        require_test(!mode && !duo_mode && key_bit(GDK_KEY_Up)==1 &&
+            count_parts("Start")==1 && count_parts("Seat")==1,"stop restores solo and scene");
+        gtk_text_buffer_set_text(buffer,"",-1);
+        test_click(50);
+        break;
+    case 61: {
+        require_test(fitting_win && staged.ids[6]==2468 && !gtk_widget_is_sensitive(fit_export),
+                     "reopen without implicit export");
+        // Exercise the real asynchronous response handler with a synthetic
+        // profile, no account, internet access or external asset downloads.
+        fitting_job=g_cancellable_new();
+        g_autoptr(GTask) fixture=g_task_new(NULL,fitting_job,NULL,NULL);
+        BsWardrobeResult *profile=g_new0(BsWardrobeResult,1);
+        profile->has_colors=TRUE;
+        profile->rgb[0]=0x123456;
+        profile->items[0]=(BsWardrobeItem){123,8,"Mock hat"};
+        profile->count=1;
+        g_task_return_pointer(fixture,profile,g_free);
+        fit_load(NULL,G_ASYNC_RESULT(fixture),g_strdup("789"));
+        require_test(staged.ids[0]==123 && staged.colors[0]==0x123456 && !staged.override[0],
+                     "read-only avatar metadata");
+        fitting_job=g_cancellable_new();
+        g_autoptr(GTask) catalog=g_task_new(NULL,fitting_job,NULL,NULL);
+        BsWardrobeResult *page_data=g_new0(BsWardrobeResult,1);
+        page_data->items[0]=(BsWardrobeItem){2468,46,"Mock pack"};
+        page_data->count=1;
+        g_task_return_pointer(catalog,page_data,g_free);
+        fit_load(NULL,G_ASYNC_RESULT(catalog),NULL);
+        GtkWidget *row=gtk_widget_get_first_child(fit_results);
+        require_test(row!=NULL,"catalog row");
+        g_signal_emit_by_name(gtk_widget_get_last_child(row),"clicked");
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(fit_consent),TRUE);
+        require_test(gtk_widget_is_sensitive(fit_export),"explicit consent on empty Main");
+        g_signal_emit_by_name(fit_export,"clicked");
+        break;
+    }
+    case 62: {
+        GtkTextIter a,b;
+        gtk_text_buffer_get_bounds(buffer,&a,&b);
+        g_autofree char *source=gtk_text_buffer_get_text(buffer,&a,&b,TRUE);
+        require_test(page && strstr(source,"GetHumanoidDescriptionFromUserIdAsync(789)") &&
+                     strstr(source,"description.BackAccessory = \"2468\"") && !strstr(source,"HatAccessory") &&
+                     !strstr(source,"Mock"),"profile with explicit override only");
+        test_click(13);
+        break;
+    }
+    case 63:
+        require_test(mode==1 && !duo_mode &&
+                     strstr(gtk_label_get_text(GTK_LABEL(message)),"R15 preview requires Roblox Studio"),
+                     "generated guide compiles in the Luau VM and stops before Roblox services");
+        test_click(15);
+        break;
+    case 64:
+        require_test(!mode && worn.ids[6]==2468 && !worn.user, "export leaves local outfit intact");
         g_print("BloodStudio test: %s\n", test_dir);
         g_clear_pointer(&test_file, g_free);
         g_clear_pointer(&test_dir, g_free);

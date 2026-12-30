@@ -2,6 +2,8 @@
 
 [Start with Jump Lab](../docs/AGENTS.md) · [MCP protocol](protocol.mjs) · [Project operations](workspace.mjs) · [Browser UI](ui.mjs) · [CLI](bloodstudio.mjs)
 
+The Linux desktop build also supports [render_photo](../docs/PHOTO.md) in isolated workspaces. By default the MCP response contains file metadata. Start a scoped client with `--photo-preview` and request `preview: true` to include a reduced PNG. The tool has no upload operation.
+
 Give each agent its own Rojo working copy. Review the changes in Luau, build locally and playtest the resulting place before publishing.
 
 ## Translate Blood into Luau over MCP

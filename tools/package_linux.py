@@ -13,8 +13,15 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'BloodPhoto.desktop', 'tests/test_photo.py', 'docs/PHOTO.md',
+    'studio/photo/resize.blood', 'studio/photo/effects.blood', 'studio/photo/tests.blood',
+    'studio/native/photo.h', 'tools/build_photo.py', 'studio/photo/png_io.c',
+    'studio/photo/package.blood.in', 'studio/photo/main.blood', 'tests/photo.test.mjs',
     'studio/native/constraint_links.blood', 'tests/test_binary_links.py',
     'tests/test_binary_endpoints.py', 'tests/test_native_luau.py', 'tests/studio/validate_r15.server.luau',
+    'studio/native/wardrobe_api.c', 'studio/native/wardrobe_api.h', 'studio/native/wardrobe.h',
+    'studio/native/local_players.blood', 'studio/native/wardrobe.blood',
+    'tests/test_wardrobe_api.py', 'tests/wardrobe_api_mock.c',
     'studio/native/model_pivots.blood', 'studio/native/model_pivots_tests.blood',
     'tests/test_binary_pivots.py', 'tests/test_binary_primary.py', 'tests/test_binary_measure.py',
     'studio/native/attachment_frames.blood', 'studio/native/attachment_frames_tests.blood',
@@ -75,7 +82,7 @@ def package(notices, dest):
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
     check_desktop(files)
     files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio',
-              'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood']
+              'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood', 'build/bloodstudio-photo']
     for path in files:
         source = ROOT / path
         if not source.is_file() or source.is_symlink() or source.resolve() != source:

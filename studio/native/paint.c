@@ -156,6 +156,14 @@ void bs_paint(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     cairo_restore(cr);
 }
 
+// A synchronous PNG snapshot holds a reference until the current GTK
+// event returns. No chrome, scripts or user metadata enter the image.
+cairo_surface_t *bs_photo_capture(void) {
+    if (!frame || brush || cairo_surface_status(frame)!=CAIRO_STATUS_SUCCESS) return NULL;
+    cairo_surface_flush(frame);
+    return cairo_surface_reference(frame);
+}
+
 // Capture the rendered client area after GTK has completed a frame.
 static bool snapshot(GtkNative *surface, GtkWidget *child, const char *path) {
     GskRenderer *renderer = gtk_native_get_renderer(surface);

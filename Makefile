@@ -38,9 +38,12 @@ example: studio
 	"$(BIN)" --stats "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
 
-.PHONY: desktop dashboard sculta test-fusion
-desktop: studio dashboard native sculta
-	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop
+.PHONY: desktop dashboard sculta test-fusion photo
+desktop: studio dashboard native sculta photo
+	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop BloodPhoto.desktop
+
+photo:
+	$(PYTHON) tools/build_photo.py
 
 sculta:
 	$(PYTHON) tools/build_sculta.py

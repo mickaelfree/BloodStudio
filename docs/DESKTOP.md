@@ -12,6 +12,9 @@ The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita ico
 
 ## Try Sky Islands
 
+The Linux source build adds [Blood Photo](PHOTO.md) in Plugins and a second shortcut, **BloodPhoto.desktop**. It accepts a clean scene capture or a local static PNG. Keep the executable **build/bloodstudio-photo** next to the editor.
+
+
 | Goal | Action |
 | --- | --- |
 | Start a baseplate or open a supported export | File → New / Ctrl+N, File → Open from File / Ctrl+O |
@@ -24,6 +27,11 @@ The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita ico
 | Save | File → Save to File As. Choose a **new** filename ending in .rbxlx on a filesystem that supports hard links. Existing files are never replaced. |
 
 ### Player starts, seats and R15 guides (source branch)
+
+**Avatar → Settings** and **Accessory** open the same fitting panel. It uses public profile and catalog metadata only when requested. A failed request retains the previous choices. The preview uses local body colors and simple accessory proxies. It does not import catalog textures, purchase items or update a Roblox account. Including IDs in a guide requires explicit consent and an empty Main. The tests use mock HTTP responses and an offline Luau environment. Real account rendering remains unverified.
+
+**F7** starts two local figures on one keyboard. Player one uses WASD or ZQSD and Space. Player two uses arrows and Enter. Shift+F5 stops the run. There is no replication between clients.
+
 
 1. Choose **File → New**, select Baseplate, then **Home → Character → Départ du joueur**. This inserts a neutral SpawnLocation on top of the selection. Rename it in Properties. Searching Explorer for its class still finds it.
 2. Select Baseplate again, choose **Window → Insert Object → Seat** and move the seat clear of the pad, for example to X = 6, Y = 0.5, Z = 0. Both object types support the usual copy, paste, undo and transform commands.
@@ -109,7 +117,7 @@ The [Linux adapter](../studio/native/publish.c) uses a background task and libcu
 
 ## Build and verify
 
-Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config and development headers for GTK 4.10+, GtkSourceView 5, libcurl 7.85+, Jansson 2.10+ and libsoup-3.0 ≥ 3.2. The generated Tabler icon header and [MIT notice](../studio/native/LICENSE-Tabler) are included. Regeneration alone requires fontTools. The visual comparison needs Pillow. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
+Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config and development headers for GTK 4.10+, libpng, zlib, Pango/Cairo, GtkSourceView 5, libcurl 7.85+, Jansson 2.10+ and libsoup-3.0 ≥ 3.2. The generated Tabler icon header and [MIT notice](../studio/native/LICENSE-Tabler) are included. Regeneration alone requires fontTools. The visual comparison needs Pillow. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
 
 ```sh
 make desktop

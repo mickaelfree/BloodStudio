@@ -1,5 +1,7 @@
 # Compare two isolated copies
 
+**[Blood Photo](PHOTO.md)** can prepare thumbnails in a new copy’s build/photos directory. The scope is a single copy. Only enable the preview checkbox before copying the configuration if that client may receive images. Reconnect after changing the setting. The existing session keeps its permissions.
+
 Open **Plugins → Agents** or the MCP chip in the native Linux build. The dialog uses the existing local Node workspace bridge and a Rojo executable for building. Blood supplies the six briefs. No AI account, paid request or external client starts when the dialog opens.
 
 1. Choose a local Rojo project or **Jump Lab**. Create a fresh ID for each task. The host writes a sibling copy and a registration in the original project's local .bloodstudio directory.

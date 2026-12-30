@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Native Blood Photo, local players and avatar fitting · Linux candidate on 7c9f192 · 30 December 2026
+
+The [native photo panel](PHOTO.md) and isolated MCP renderer share an optimized Blood worker. The new [desktop guide](DESKTOP.md) covers F7, read-only catalog data, local fitting and R15 guide consent. The Linux build reconciles the previous focus fixes and preserves the constraint endpoint tests. Check [measurements](ATELIER.md) and the [six-tab visual comparison](VISUAL.md) separately.
+
+The Linux test compositor passed the 64-step editor exercise including Photo, F7 and offline fitting. Rustudio reopened the 27-Part export with 253 identical Main bytes and the mixed Part, Seat and SpawnLocation export with 2,614 identical Main bytes. A separate naval Play test confirmed 36 Parts and a hull of 175. The binary preview suite passed all 41 cases. The embedded Luau helper remains restricted to Play. No live account, Roblox replication or publishing was used.
+
+Keep RBXL and RBXM read-only. Next, preserve every opaque property and verify byte-for-byte copies before enabling edits. Exercise the R15 fixture with two actual Studio clients, verify avatar error handling on supported desktops, and compare Home/Model input behavior against the pinned source. Complete native platform tests, texture and motion rendering, mesh operations, typed translation and matched editor workloads before claiming full parity. The stable ZIP predates this candidate.
+
 ## Binary constraint links and R15 seat checks · source candidate based on 001ebf5 · 30 December 2026
 
 The read-only viewer now has source support for two signed attachment references. The selected link follows posed attachment frames, using the [Rustudio viewport](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/viewport.rs) as the reference. **A0** and **A1** reveal the targets in Explorer. **Frame ends** is a separate command so that **F** retains its selection semantics. The straight overlay is diagnostic. Rope sag, force simulation, Beam and Trail rendering, animation playback and binary edits are outside this change.

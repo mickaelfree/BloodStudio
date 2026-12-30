@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // MCP 2025-06-18 over stdio. One JSON-RPC message per UTF-8 line.
 import { once } from 'node:events';
+import { photoSettings } from './workspace.mjs';
 
 export const VERSION = '0.3.0';
 export const PROTOCOL = '2025-06-18';
@@ -33,10 +34,37 @@ const transpile = {
   annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false}
 };
 
+function photoTool(scoped, allowPreview) {
+  const id = description => ({...text(description),pattern:'^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$'});
+  const controls = Object.entries(photoSettings).map(([key,[minimum,maximum,initial]]) =>
+    [key,{type:'integer',minimum,maximum,default:initial}]);
+  return {
+    name:'render_photo',
+    description:'Crop and retouch a static PNG in the selected copy’s build/photos folder. ' +
+      'Choose a 1920×1080 thumbnail or 512×512 icon. Zoom and crop offsets x/y are percentages. ' +
+      'Use a new output ID for each version. No upload or publication.',
+    inputSchema:{
+      type:'object', additionalProperties:false,
+      required:scoped ? ['source','output'] : ['workspace','source','output'],
+      properties:{
+        ...(scoped ? {} : { workspace:id('Copy ID from fork_project.') }),
+        source:id('Existing PNG ID in build/photos without extension. Maximum 16 MiB and 16,777,216 pixels.'),
+        output:id('New PNG ID in build/photos without extension.'),
+        format:{type:'string',enum:['thumbnail','icon'],default:'thumbnail'},
+        ...(allowPreview ? {preview:{type:'boolean',default:false,
+          description:'Return a reduced PNG of this finished export in the MCP response for visual review.'}} : {}),
+        ...Object.fromEntries(controls),
+        title:{...text('Single line of text, up to 80 UTF-8 bytes.'),maxLength:80}
+      }
+    },
+    annotations:{readOnlyHint:false, destructiveHint:false, openWorldHint:false}
+  };
+}
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
-export function createSession(ws, { scope, readOnly = false } = {}) {
+export function createSession(ws, { scope, readOnly = false, photoPreview = false } = {}) {
   let phase = 'new';
   let available = tools.filter(tool => (!scope || !['fork_project','list_workspaces'].includes(tool.name)) &&
     (!readOnly || tool.annotations.readOnlyHint));
@@ -60,6 +88,7 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
       if (typeof params.protocolVersion !== 'string') return failure(id,-32602,'Missing protocolVersion');
       phase = 'initializing';
       if (await ws.supportsTranspile?.()) available.push(transpile);
+      if (!readOnly && ws.supportsPhoto?.()) available.push(photoTool(scope,scope && photoPreview));
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},
@@ -75,11 +104,15 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
     const args = params.arguments === undefined ? {} : params.arguments;
     const {required, properties} = tool.inputSchema;
     if (!object(args) || required.some(k=>!Object.hasOwn(args,k)) ||
-      Object.entries(args).some(([k,v])=>!Object.hasOwn(properties,k)||typeof v!=='string'))
+      Object.entries(args).some(([k,v])=>!Object.hasOwn(properties,k) ||
+        (properties[k].type==='integer' ? !Number.isInteger(v) : typeof v!==properties[k].type)))
       return failure(id,-32602,'Invalid tool arguments');
     try {
       const result = await ws.run(tool.name,scope?{...args,workspace:scope}:args);
-      return success(id,{content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result});
+      const content=[{type:'text',text:JSON.stringify(result)}];
+      if (tool.name==='render_photo' && scope && photoPreview && args.preview)
+        content.push({type:'image',mimeType:'image/png',data:result.previewPng.toString('base64')});
+      return success(id,{content,structuredContent:result});
     } catch (e) {
       return success(id,{isError:true,content:[{type:'text',text:e.message || 'Operation failed'}]});
     }

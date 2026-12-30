@@ -168,6 +168,10 @@ def run(wrapper, fusion=False, render=False, fixture=None):
                 raise SystemExit(f"GTK self-test did not complete successfully (exit {proc.returncode})")
             if fixture is not None:
                 extra["committed_buffers"] = verify_binary(place, before, content, output, helper_samples)
+            if not fusion and fixture is None:
+                images = list(root.glob("BloodStudio-*/photo.png"))
+                if len(images) != 1 or images[0].read_bytes()[16:24] != bytes.fromhex("0000078000000438"):
+                    raise SystemExit("Missing desktop thumbnail export")
             if render and not any(p.stat().st_size for p in root.glob("Fusion-*/studio_orbit.mp4")):
                 raise SystemExit("Missing MP4 from the GTK render test")
         if len(times) < 2 or not peak_pss or not peak_rss:
@@ -218,6 +222,9 @@ def measure(args):
     executable = digest(EDITOR)
     helper = digest(HELPER) if HELPER.is_file() else None
     names = ["bloodstudio", "sculta-blood"] if args.fusion else []
+    if not args.fusion and fixture is None:
+        names.append("bloodstudio-photo")
+        details["trace"] = "Desktop controls, Blood Photo PNG, scene edit, Play, avatar and local duo"
     if args.render:
         names.append("bloodstudio-shot")
     tools = {name: digest(BUILD / name) for name in names}
@@ -234,7 +241,7 @@ def measure(args):
         "schema": 1,
         "workload": workload,
         **details,
-        **({"tools_sha256": tools, "render_mp4": args.render} if args.fusion else {}),
+        **({"tools_sha256": tools, "render_mp4": args.render} if names else {}),
         "platform": "Linux",
         "architecture": platform.machine(),
         "editor_sha256": executable,

@@ -129,6 +129,20 @@ int main(int argc, char **argv) {
     g_assert_true(gtk_widget_is_sensitive(a->copy));
     g_assert_true(gtk_widget_is_sensitive(a->build));
     g_assert_false(gtk_widget_is_sensitive(a->create));
+    g_assert_false(gtk_check_button_get_active(GTK_CHECK_BUTTON(a->preview)));
+    if (argc > 1 && !strcmp(argv[1], "photo")) {
+        g_assert_true(gtk_widget_is_sensitive(a->preview));
+        g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(a->status)), "build/photos"));
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(a->preview), TRUE);
+        g_assert_true(g_str_has_suffix(a->config, "}"));
+        g_assert_nonnull(strstr(a->config, "--photo-preview"));
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(a->preview), FALSE);
+        g_assert_true(scoped_config(a->config, "agent-1"));
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(a->preview), TRUE);
+        g_print("%s", a->config);
+        gtk_window_destroy(owner);
+        return 0;
+    }
     g_print("%s", a->config);
     if (argc > 1 && !strcmp(argv[1], "review")) {
         review_copies(a, owner);
@@ -168,7 +182,7 @@ int main(int argc, char **argv) {
                      and shutil.which("node") and os.environ.get("BLOODSTUDIO_TEST_DISPLAY"),
                      "requires Linux, node and a BLOODSTUDIO_TEST_DISPLAY test compositor")
 class NativeAgentsTest(unittest.TestCase):
-    def exercise(self, build, review=False):
+    def exercise(self, build, review=False, photo=False):
         if subprocess.run(["pkg-config", "--exists", *PACKAGES]).returncode:
             self.skipTest("requires GTK4 and Jansson")
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", *PACKAGES], text=True)
@@ -209,13 +223,15 @@ if left.read_text() == "local jump = 30\\n":
                 hook.chmod(0o700)
                 env["REAL_ROJO"] = str(Path(shutil.which(env["ROJO_BIN"])).absolute())
                 env["ROJO_BIN"] = str(hook)
-            args = ["review"] if review else ["build"] if build else []
+            if photo:
+                shutil.copy2(ROOT / "build/bloodstudio-photo",root / "build/bloodstudio-photo")
+            args = ["photo"] if photo else ["review"] if review else ["build"] if build else []
             result = subprocess.run([wrapper, program, *args], env=env,
                                     cwd=root, check=True, stdout=subprocess.PIPE, timeout=30)
             config = json.loads(result.stdout)["mcpServers"]["bloodstudio"]
             self.assertEqual(config["args"][1:], ["mcp", "--project", str(example.resolve()),
                                                   "--manifest", "JumpLab.project.json",
-                                                  "--workspace", "agent-1"])
+                                                  "--workspace", "agent-1"] + (["--photo-preview"] if photo else []))
             copy = example.parent / "JumpLab.bloodstudio-agent-1"
             self.assertTrue((copy / "Jump.server.luau").is_file())
             self.assertEqual((copy / "build/BloodStudio.rbxl").is_file(), build)
@@ -245,6 +261,10 @@ if left.read_text() == "local jump = 30\\n":
                 rpc(5, "list_scripts", workspace="other"),
                 rpc(6, "publish"),
             ]
+            if photo:
+                from test_photo import tiny
+                (copy / "build/photos/frame.png").write_bytes(tiny())
+                messages.append(rpc(8, "render_photo", source="frame", output="myicon",format="icon",preview=True))
             if build:
                 messages.append(rpc(7, "build_place"))
             self.assertEqual(Path(config["command"]).resolve(), Path(shutil.which("node")).resolve())
@@ -258,6 +278,9 @@ if left.read_text() == "local jump = 30\\n":
             self.assertIn("JUMP_HEIGHT = 16", replies[4]["result"]["structuredContent"]["content"])
             self.assertEqual(replies[5]["error"]["code"], -32602)
             self.assertEqual(replies[6]["error"]["code"], -32602)
+            if photo:
+                self.assertEqual(replies[8]["result"]["content"][1]["mimeType"], "image/png")
+                self.assertTrue((copy / "build/photos/myicon.png").is_file())
             if build:
                 self.assertEqual(replies[7]["result"]["structuredContent"]["path"], "build/BloodStudio.rbxl")
             self.assertFalse((example / "build").exists())
@@ -267,6 +290,10 @@ if left.read_text() == "local jump = 30\\n":
     @unittest.skipUnless(os.environ.get("ROJO_BIN"), "set ROJO_BIN to a standalone Rojo executable")
     def test_review_and_build_one_copy(self):
         self.exercise(False, review=True)
+
+    @unittest.skipUnless((ROOT / "build/bloodstudio-photo").is_file(), "build photo first")
+    def test_opt_in_preview(self):
+        self.exercise(False,photo=True)
 
     def test_scope_and_duplicate(self):
         self.exercise(False)

@@ -65,6 +65,13 @@ test('read-only MCP returns the same Luau as the native CLI without modifying a 
   const root=project(t);
   const copy=await new Workspace(root).run('fork_project',{id:'naval'});
   const original=fs.readFileSync(path.join(copy.root,'demo.project.json'));
+  // An installed photo worker provisions an empty output folder at fork time.
+  // Read-only translation must preserve the complete tree in either installation.
+  const snapshot=()=>fs.readdirSync(copy.root,{recursive:true}).sort();
+  const before=snapshot();
+  const files=before.includes('build')
+    ? ['build',path.join('build','photos'),'demo.project.json'] : ['demo.project.json'];
+  assert.deepEqual(before,files);
   const {tools,results}=request(root,['--workspace','naval','--read-only'],[translate({source})]);
   assert.deepEqual(tools.map(t=>t.name),['list_scripts','read_script','transpile_blood']);
   const tool=tools.at(-1);
@@ -76,7 +83,7 @@ test('read-only MCP returns the same Luau as the native CLI without modifying a 
   assert.match(expected.stdout,/^local function armor\(hit\)/);
   assert.deepEqual(results[0].result.structuredContent,{luau:expected.stdout});
   assert.deepEqual(JSON.parse(results[0].result.content[0].text),{luau:expected.stdout});
-  assert.deepEqual(fs.readdirSync(copy.root),['demo.project.json']);
+  assert.deepEqual(snapshot(),before);
   assert.deepEqual(fs.readFileSync(path.join(copy.root,'demo.project.json')),original);
   assert.deepEqual(fs.readdirSync(root).sort(),['.bloodstudio','demo.project.json']);
 });

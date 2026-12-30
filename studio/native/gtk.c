@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // GTK 4 adapter. All scene state, commands, camera and simulation live in Blood.
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <gtk/gtk.h>
 #include "account.h"
 #include "camera_input.h"
@@ -26,7 +29,7 @@ extern bool bs_binary_camera_key(GtkWidget *dock,guint key);
 static GQueue queue;
 static Input current;
 static GtkWindow *win;
-static GtkWidget *canvas, *stack, *rows, *props, *entries[8], *bars[6], *buttons[96];
+static GtkWidget *canvas, *stack, *rows, *props, *entries[8], *bars[6], *buttons[97];
 static GtkWidget *status, *title, *message, *hints, *script, *find, *output, *origin;
 static GtkTextBuffer *buffer;
 static char *script_status, *updates;
@@ -136,7 +139,16 @@ void bs_wheel_pointer(float *x,float *y) {
     *x=current.px;
     *y=current.py;
 }
+static bool duo_mode;
+void bs_duo(bool enabled) { duo_mode=enabled; keys=0; }
 static int key_bit(guint key) {
+    if (duo_mode) switch (key) {
+        case GDK_KEY_Up: return 32;
+        case GDK_KEY_Down: return 64;
+        case GDK_KEY_Left: return 128;
+        case GDK_KEY_Right: return 256;
+        case GDK_KEY_Return: case GDK_KEY_KP_Enter: return 512;
+    }
     switch (gdk_keyval_to_lower(key)) {
         case GDK_KEY_w: case GDK_KEY_z: case GDK_KEY_Up: return 1;
         case GDK_KEY_s: case GDK_KEY_Down: return 2;
@@ -169,6 +181,7 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
     key = gdk_keyval_to_lower(key);
     int command=0;
     if (key==GDK_KEY_F5) command=(state&GDK_SHIFT_MASK)?15:13;
+    else if (key==GDK_KEY_F7 && !mode) command=95;
     else if (key==GDK_KEY_F11) command=65;
     else if ((state&GDK_ALT_MASK) && key==GDK_KEY_p) command=29;
     else if ((state&GDK_ALT_MASK) && key==GDK_KEY_x) command=62;
@@ -276,6 +289,7 @@ static char *copy_text(const uint8_t *text,size_t n) {
 }
 
 static void open_sculta(void);
+#include "wardrobe.h"
 #include "chrome.h"
 #include "missions.h"
 #include <glib/gstdio.h>
@@ -432,10 +446,12 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
         if(next==1) timer=g_timeout_add(16,tick,NULL);
     }
     mode=next; tool=selected_tool; page=code;
-    for(int i=1;i<96;i++) {
+    for(int i=1;i<97;i++) {
         if(!buttons[i]) continue;
         bool enable=mode==0 || i>=60;
         if(i==19) enable=true;
+        if(i==95) enable=!mode;
+        if(i==96) enable=!page;
         if(i==10 || i==11 || i==18 || i==28 || i==69) enable=selected && !mode;
         if(i==10 || i==11 || i==28) enable=selected && !mode && !page;
         if(i==45 || i==46) enable=selected && !mode && !page;
@@ -493,14 +509,17 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
     *value=current.value; *x=current.x; *y=current.y;
     return current.kind;
 }
+static void photo_shutdown(void);
 static void shot_shutdown(void);
 void bs_quit(void) {
     if (binary_dock) bs_unmount_binary();
+    fitting_close();
+    photo_shutdown();
     shot_shutdown();
     bs_account_close();
     if (timer) g_source_remove(timer);
     g_free(script_status); g_free(updates);
-    for(int i=0;i<96;i++) g_slist_free(instances[i]);
+    for(int i=0;i<97;i++) g_slist_free(instances[i]);
     gtk_window_destroy(win);
     g_clear_object(&mission_roles);
     g_clear_pointer(&mission_briefs,g_ptr_array_unref);
@@ -513,6 +532,12 @@ void bs_quit(void) {
 
 #include "sculta.c"
 #include "render_shot.h"
+#include "photo.h"
+
+void bs_photo(bool recapture) {
+    if (!recapture) photo_open();
+    else if (photo.window) photo_capture(NULL,NULL);
+}
 #include "exercise.h"
 #include "fusion_test.h"
 

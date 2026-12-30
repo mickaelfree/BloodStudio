@@ -115,6 +115,7 @@ BsProfile *__wrap_bs_fetch_profile(const char *id, const char *code, const char 
 
 static void check_out(void) {
     g_assert_null(account.profile);
+    g_assert_null(bs_account_user_id());
     g_assert_null(account.listener);
     g_assert_null(account.attempt);
     g_assert_null(account.request);
@@ -145,6 +146,7 @@ static void close_menu(void) {
     g_assert_false(bs_account_visible());
     g_assert_cmpuint(listening, ==, 0);
     g_assert_null(account.profile);
+    g_assert_null(bs_account_user_id());
     g_assert_null(account.attempt);
     g_assert_cmpuint(account.timer, ==, 0);
 }
@@ -155,6 +157,7 @@ static void waiting(void) {
     g_assert_nonnull(account.attempt);
     g_assert_nonnull(account.request);
     g_assert_null(account.profile);
+    g_assert_null(bs_account_user_id());
     g_assert_cmpuint(account.timer, >, 0);
     g_assert_cmpstr(LABEL(account.badge), ==, "Waiting…");
     g_assert_cmpstr(LABEL(account.heading), ==, "Waiting for Roblox…");
@@ -275,6 +278,7 @@ static void profile_case(void) {
     submit_code();
     resolve(SUCCESS);
     g_assert_nonnull(account.profile);
+    g_assert_cmpstr(bs_account_user_id(), ==, "4321");
     g_assert_cmpstr(LABEL(account.badge), ==, "@MockPilot");
     g_assert_cmpstr(LABEL(account.heading), ==, "Mock Captain");
     g_assert_nonnull(strstr(LABEL(account.detail), "@MockPilot"));
@@ -287,11 +291,16 @@ static void profile_case(void) {
     check_out();
     submit_code();
     resolve(SUCCESS);
+    // Expiration must take effect even if the GTK timer has not run yet.
+    g_assert_cmpstr(bs_account_user_id(), ==, "4321");
+    account.profile->expires_at = g_get_monotonic_time();
+    g_assert_null(bs_account_user_id());
     expire();
     g_assert_nonnull(strstr(LABEL(account.notice), "expired"));
     submit_code();
     resolve(SUCCESS);
     g_assert_nonnull(account.profile);
+    g_assert_cmpstr(bs_account_user_id(), ==, "4321");
     close_menu();
     open_menu();
     g_assert_cmpstr(account.client_id, ==, CLIENT);

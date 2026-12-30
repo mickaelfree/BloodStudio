@@ -10,6 +10,9 @@ Le ZIP stable ne contient pas encore ces changements. Après [compilation de la 
 2. Dans **Blood → Luau**, garde la fonction de dégâts proposée, clique sur **Traduire**, relis le résultat puis choisis **Appliquer à Main**. Ajoute `print(damage(120, 45))` à la fin de **Main.luau** et appuie sur **F5**. La sortie doit afficher `75`. Appuie sur **Échap** pour revenir à l’édition.
 3. Enregistre une nouvelle copie RBXLX. La source Blood reste dans un commentaire du script. N’y mets aucun secret. Si tu modifies directement le bloc Luau généré, l’éditeur refuse de l’écraser.
 4. **Bloodshot** propose un nouveau fichier MP4 si le moteur vidéo est installé. **Film source** exporte une scène Bloodshot sans ce moteur.
+5. Pour une miniature ou une icône, ouvre **Plugins → Blood Photo**. Essaie **Impact**, ajoute un titre puis **Exporter le PNG…**. [Le guide photo](PHOTO.md) explique aussi comment donner un aperçu à un agent sans lui ouvrir le projet original.
+
+En mode édition, **Avatar → Settings** ou **Accessory** ouvre l’essayage. **F7** active deux personnages sur un clavier. Le premier utilise ZQSD ou WASD et Espace, le second les flèches et Entrée. **Maj + F5** arrête le test. Ce mode local ne vérifie aucune réplication réseau.
 
 ### Tester une bordée de canons
 

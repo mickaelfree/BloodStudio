@@ -12,7 +12,7 @@ extern void bs_missions(GtkWidget *box);
 typedef struct {
     GtkWindow *window;
     GtkWidget *inputs, *path, *id, *create, *copy, *build, *inspect, *status, *text;
-    GtkWidget *load, *side[2], *compare, *build_side[2], *actions;
+    GtkWidget *preview, *load, *side[2], *compare, *build_side[2], *actions;
     char *project, *entry, *sample, *config, *workspace, *revision;
     gboolean changing;
 } Agents;
@@ -39,6 +39,8 @@ static const char *selected_id(Agents *a, int i) {
 
 static void agents_clear(Agents *a) {
     g_clear_pointer(&a->config, g_free);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(a->preview), FALSE);
+    gtk_widget_set_sensitive(a->preview, FALSE);
     g_clear_pointer(&a->workspace, g_free);
     g_clear_pointer(&a->revision, g_free);
     gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(a->text)), "", -1);
@@ -198,6 +200,38 @@ static gboolean scoped_config(const char *text, const char *id) {
     return valid;
 }
 
+// Grant preview access only for the copy just created. No program is
+// launched here. An existing MCP process retains its original permissions.
+static void agents_preview(GtkCheckButton *button, gpointer data) {
+    Agents *a=data;
+    if (!a->config || !a->workspace) return;
+    gboolean enable=gtk_check_button_get_active(button);
+    json_t *doc=json_loads(a->config, JSON_REJECT_DUPLICATES, NULL);
+    json_t *servers=json_object_get(doc, "mcpServers");
+    json_t *args=json_object_get(json_object_get(servers, "bloodstudio"), "args");
+    const char *id=gtk_editable_get_text(GTK_EDITABLE(a->id));
+    gboolean ok=FALSE;
+    if (enable && scoped_config(a->config, id))
+        ok=json_array_append_new(args,json_string("--photo-preview"))==0;
+    if (!enable && json_array_size(args)==9 &&
+        !g_strcmp0(json_string_value(json_array_get(args,8)), "--photo-preview"))
+        ok=json_array_remove(args,8)==0;
+    char *next=ok ? json_dumps(doc,JSON_INDENT(2)) : NULL;
+    json_decref(doc);
+    if (!next || (!enable && !scoped_config(next,id))) {
+        free(next);
+        agents_clear(a);
+        agents_status(a,"Could not verify the selected MCP copy.");
+        return;
+    }
+    g_free(a->config);
+    a->config=g_strdup(next);
+    free(next);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(a->text)),a->config,-1);
+    agents_status(a, enable ? "This client can request reduced images from this copy. Copy the new JSON before connecting."
+                            : "Metadata only. Replace the client JSON and restart any existing session.");
+}
+
 static gboolean review_pair(AgentJob *job, GError **error) {
     g_autofree char *value = agents_call(job, "compare", error);
     if (!value) return FALSE;
@@ -331,7 +365,12 @@ static void agents_done(GObject *source, GAsyncResult *result, gpointer data) {
         gtk_widget_set_sensitive(a->create, FALSE);
         gtk_widget_set_sensitive(a->copy, TRUE);
         gtk_widget_set_sensitive(a->build, TRUE);
-        agents_status(a, "Only the isolated copy is writable through this configuration.");
+        g_autofree char *dir=g_build_filename(a->workspace,"build","photos",NULL);
+        if (g_file_test(dir,G_FILE_TEST_IS_DIR)) {
+            gtk_widget_set_sensitive(a->preview, TRUE);
+            g_autofree char *note=g_strdup_printf("Photo · Export frame.png into the isolated copy at %s",dir);
+            agents_status(a, note);
+        } else agents_status(a, "Only the isolated copy is writable through this configuration.");
     } else {
         g_free(a->workspace);
         a->workspace = g_steal_pointer(&job->workspace);
@@ -439,6 +478,9 @@ void bs_agents(GtkWindow *win) {
         g_signal_connect(a->side[i], "notify::selected", G_CALLBACK(agents_changed), a);
     }
     a->compare = agents_button(review, "Compare", G_CALLBACK(agents_run), a);
+    a->preview=gtk_check_button_new_with_label("Allow the MCP client to receive small Blood Photo previews");
+    gtk_box_append(GTK_BOX(a->inputs), a->preview);
+    g_signal_connect(a->preview, "toggled", G_CALLBACK(agents_preview), a);
     bs_missions(body);
     a->status = gtk_label_new(NULL);
     gtk_label_set_wrap(GTK_LABEL(a->status), TRUE);

@@ -13,7 +13,7 @@ static GtkWidget *menu_strip, *menu_items, *tab_strip, *ribbons, *ribbon_view;
 static GtkWidget *side[4], *split[4], *services, *workspace_button, *server_button;
 static GtkWidget *log_rows, *log_filter, *property_filter, *groups[4], *script_query;
 static GtkWidget *tabs[6];
-static GSList *instances[96];
+static GSList *instances[97];
 static int tab_count;
 static bool jump_line, show_workspace, show_server;
 
@@ -166,7 +166,7 @@ static void request(int id) {
         GtkAlertDialog *d=gtk_alert_dialog_new(id==74?"BloodStudio":"Desktop shortcuts");
         gtk_alert_dialog_set_detail(d,id==74 ?
             "Blood editor for Roblox projects. GPL-3.0-only.\nBased on Rustudio by rustudio-org and contributors.\nTabler Icons by Paweł Kuna.\nIndependent project, unaffiliated with Roblox." :
-            "Ctrl+M   Sculta\nCtrl+O   Open a local file\nCtrl+S   Save a new copy\nAlt+P   Review a Roblox upload\nCtrl+1 / 2 / 3   Select, Move, Scale\nCtrl+R   Rotate 90°\nShift + drag   Adjust height\nRight drag   Orbit\nMiddle drag   Pan\nF   Focus selection\nF5   Test a trusted script\nShift+F5   Stop\n\nGreyed commands are unavailable in this build.");
+            "Ctrl+M   Sculta\nCtrl+O   Open a local file\nCtrl+S   Save a new copy\nAlt+P   Review a Roblox upload\nCtrl+1 / 2 / 3   Select, Move, Scale\nCtrl+R   Rotate 90°\nShift + drag   Adjust height\nRight drag   Orbit\nMiddle drag   Pan\nF   Focus selection\nF5   Test a trusted script\nF7   Two local players · WASD / ZQSD + Space and arrows + Enter\nShift+F5   Stop\n\nGreyed commands are unavailable in this build.");
         gtk_alert_dialog_show(d,win); g_object_unref(d);
     } else if(id==76) {
         while(gtk_widget_get_last_child(log_rows)!=message)
@@ -189,6 +189,7 @@ static void request(int id) {
     } else if(id==85) bs_agents(win);
     else if(id==86) bs_launcher(win);
     else if(id==88 && !mode) open_sculta();
+    else if(id==96 && !page) post(96,0,0,0);
     else if(id) post(id,0,0,0);
 }
 static void command_clicked(GtkWidget *w,gpointer data) {
@@ -514,7 +515,7 @@ static GtkWidget *run_menu(void) {
     append(items,command(13,label("Test                         F5","caption"),"choice","Start test"));
     append(items,command(0,label("Test Here","caption"),"choice","Test Here"));
     append(items,command(0,label("Run                          F8","caption"),"choice","Run"));
-    append(items,command(0,label("Server and Clients   F7","caption"),"choice","Server and Clients"));
+    append(items,command(95,label("Two local players   F7","caption"),"choice","WASD / ZQSD + Space and arrows + Enter"));
     GtkWidget *menu=popup("Test         ▾",items,175,200);
     gtk_widget_set_valign(menu,GTK_ALIGN_CENTER);
     return style(size(menu,80,19),"run-menu");

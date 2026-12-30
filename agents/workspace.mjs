@@ -11,6 +11,8 @@ import * as zlib from 'node:zlib';
 const execute = promisify(execFile);
 const win = process.platform === 'win32';
 const defaultEngine = fileURLToPath(new URL('../build/bloodstudio' + (win ? '.exe' : ''), import.meta.url));
+const photoEngine = fileURLToPath(new URL('../build/bloodstudio-photo' + (win ? '.exe' : ''), import.meta.url));
+const photoDir = 'build/photos';
 const MiB = 1024 * 1024;
 const scriptLimit = 2 * MiB;
 const placeLimit = 256 * MiB;
@@ -417,6 +419,130 @@ async function translate(engine, source) {
   }
 }
 
+// Ordered to match the fixed Blood command line. Both MCP and CLI consume
+// this table so the defaults, signed ranges and argument order stay in sync.
+export const photoSettings = {
+  zoom:[100,300,100], x:[0,100,50], y:[0,100,50],
+  brightness:[-100,100,0], contrast:[-100,100,0], saturation:[-100,100,0],
+  vignette:[0,100,0], rays:[0,100,0], glow:[0,100,0]
+};
+
+function photoCommand(args) {
+  const format = args.format === undefined ? 'thumbnail' : args.format;
+  check(format === 'thumbnail' || format === 'icon', 'Choose thumbnail or icon.');
+  const command = [format];
+  for (const [key,[min,max,initial]] of Object.entries(photoSettings)) {
+    const value = args[key] === undefined ? initial : args[key];
+    check(Number.isInteger(value) && value >= min && value <= max, 'Invalid photo control: ' + key);
+    command.push(String(value));
+  }
+  const title = args.title === undefined ? '' : args.title;
+  check(typeof title === 'string' && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(title) &&
+    Buffer.byteLength(title) <= 80 && Buffer.from(title).toString() === title,
+    'Title must use at most 80 UTF-8 bytes without control characters.');
+  return [...command,title];
+}
+
+// Keep source and result packets bounded before decoding or exposing any file.
+// The native decoder is responsible for image data and supported pixel formats.
+function checkPhoto(png) {
+  const error = 'Expected a complete static PNG within photo limits.';
+  check(png.length >= 57 && png.subarray(0,8).toString('hex') === '89504e470d0a1a0a', error);
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+  check(width && height && width <= 16384 && height <= 16384 && width * height <= 16777216, error);
+  let pixels = false;
+  for (let at=8, count=0; at+12<=png.length;) {
+    check(++count <= 16384,error);
+    const length = png.readUInt32BE(at);
+    const kind = png.toString('latin1',at+4,at+8);
+    const end = at+8+length;
+    check(end+4 <= png.length && zlib.crc32(png.subarray(at+4,end)) === png.readUInt32BE(end),error);
+    check(at===8 ? kind==='IHDR' && length===13 : kind!=='IHDR',error);
+    check(!['acTL','fcTL','fdAT'].includes(kind),error);
+    if (kind==='IDAT' && length) pixels=true;
+    if (kind==='IEND') {
+      check(pixels && !length && end+4===png.length,error);
+      return {width,height};
+    }
+    at=end+4;
+  }
+  throw new WorkspaceError(error);
+}
+
+async function renderPhoto(root, args, engine, validateCopy) {
+  const command = photoCommand(args);
+  const name = key => {
+    const id = args[key];
+    check(typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(id),
+      'Use a photo ID without a path or extension.');
+    return photoDir + '/' + component(id) + '.png';
+  };
+  const src = name('source'), dest = name('output');
+  check(src.toLowerCase() !== dest.toLowerCase(), 'Use a new output photo ID.');
+  const limit = 16 * MiB;
+  const dir = path.join(root,photoDir);
+  check(inspect(root,src), 'Place the input PNG in build/photos of the selected copy.');
+  const parent = directory(dir);
+  const {data,info} = read(root,src,limit);
+  checkPhoto(data);
+  const validate = () => {
+    validateCopy();
+    const current = inspect(root,src);
+    directory(dir,parent);
+    check(current && version(current) === version(info),
+      'Photo source changed. Retry with a fresh input.');
+    check(!inspect(root,dest), 'Output photo already exists. Choose a new ID.');
+    check(version(stat(photoEngine)) === engine, 'Photo engine changed. Restart the session.');
+  };
+  validate();
+  async function render(input, argv) {
+    const job = execute(photoEngine,argv,{
+      cwd:path.dirname(photoEngine), shell:false, windowsHide:true, timeout:30000,
+      killSignal:'SIGKILL', maxBuffer:limit, encoding:'buffer'
+    });
+    job.child.stdin?.on('error',()=>{});
+    job.child.stdin?.end(input);
+    return (await job).stdout;
+  }
+  let png, preview;
+  try {
+    png = await render(data,command);
+    if (args.preview===true) {
+      validate();
+      preview = await render(png,['preview-'+command[0],'100','50','50','0','0','0','0','0','0','']);
+      const size=checkPhoto(preview);
+      check(command[0]==='icon' ? size.width===256 && size.height===256 :
+        size.width===384 && size.height===216, 'Unexpected preview dimensions.');
+    }
+  } catch {
+    throw new WorkspaceError('Photo render failed. Check the input PNG and local engine.');
+  }
+  const {width,height} = checkPhoto(png);
+  check(command[0]==='icon' ? width===512 && height===512 : width===1920 && height===1080,
+    'Unexpected photo dimensions.');
+  validate();
+  // Link a finished, private file into place. Unlike rename(), this can
+  // never replace a file another process created while rendering.
+  const tmp = path.join(dir,'.photo-' + randomUUID());
+  const fd = fs.openSync(tmp,'wx',0o600);
+  try {
+    fs.writeFileSync(fd,png);
+    validate();
+    const staged = stat(tmp);
+    regular(staged);
+    check(version(staged) === version(fs.fstatSync(fd,{bigint:true})), 'Staged photo changed.');
+    fs.linkSync(tmp,path.join(root,dest));
+  } finally {
+    fs.closeSync(fd);
+    directory(dir,parent);
+    fs.unlinkSync(tmp);
+  }
+  const result={path:dest,width,height,bytes:png.length,sha256:digest(png)};
+  // Only the opted-in, scoped MCP handler can attach this in-memory reduction.
+  if (preview) Object.defineProperty(result,'previewPng',{value:preview});
+  return result;
+}
+
 function previous(root) {
   if (!inspect(root, output)) return null;
   const sum = digest(read(root, output, placeLimit).data);
@@ -480,6 +606,7 @@ export class Workspace {
   #options;
   #reads = new Map();
   #transpiler;
+  #photo;
 
   constructor(rootDir, options = {}) {
     const dir = path.resolve(rootDir);
@@ -487,6 +614,19 @@ export class Workspace {
     this.root = fs.realpathSync.native(dir);
     this.#manifest = chooseManifest(this.root, options.manifest);
     this.#options = { ...options };
+  }
+
+  supportsPhoto() {
+    // The portable kit and alternate checkers never auto-load a renderer.
+    if (this.#options.engine !== undefined || this.#options.rustudio) return false;
+    if (this.#photo) return true;
+    try {
+      const info = stat(photoEngine);
+      regular(info);
+      fs.accessSync(photoEngine,fs.constants.X_OK);
+      this.#photo = version(info);
+      return true;
+    } catch { return false; }
   }
 
   async supportsTranspile() {
@@ -550,6 +690,11 @@ export class Workspace {
       const hashes = new Map();
       const verify = snapshot(this.root, dest, files, hashes);
       verify();
+      if (this.supportsPhoto()) {
+        directory(dest,owner);
+        ensureDirectory(dest,'build');
+        ensureDirectory(dest,photoDir);
+      }
       index.folders.push({ id, directory: owner, manifest: this.#manifest, base: revision(hashes) });
       const encoded = JSON.stringify(index);
       check(Buffer.byteLength(encoded) <= scriptLimit, 'Workspace registry is full.');
@@ -662,6 +807,14 @@ export class Workspace {
           if (info?.isDirectory() && identity(info) === entry.directory) workspaces.push(entry.id);
         }
         return { workspaces: workspaces.sort() };
+      }
+      if (name === 'render_photo') {
+        check(args.workspace !== undefined, 'Photo rendering requires an isolated copy. Use --workspace ID.');
+        const {folder,entry} = this.#registration(args.workspace);
+        check(this.supportsPhoto(), 'Native photo renderer unavailable. Build bloodstudio-photo first.');
+        const validate = () => check(this.#registration(args.workspace).entry.directory === entry.directory,
+          'Photo workspace changed.');
+        return await locked(folder,()=>renderPhoto(folder,args,this.#photo,validate));
       }
       const root = await this.workspaceRoot(args.workspace);
       switch (name) {

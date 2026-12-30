@@ -26,3 +26,13 @@ Leave the window alone during capture. An optional `--sink` argument accepts
 a headless Wayland test runner that starts the command given as its arguments.
 To keep each captured PNG, add `--frames new-directory`. The output is 576
 frames, 24 seconds. Each dialog is shown at a larger scale with side padding. The window size may differ with display settings.
+
+## Blood Photo
+
+Use the [source build](../../docs/PHOTO.md) with Node.js, Python 3 and FFmpeg including drawtext and libx264. Run the synthetic desktop check with `--keep build` and the [Fusion test with MP4 enabled](../../docs/FUSION.md). Use only those two disposable output folders. From the repository root run
+
+```sh
+python3 film/desktop/photo.py "$desktop_case" "$fusion_case" build/BloodPhoto.mp4
+```
+
+The silent 17-second edit shows the synthetic orbit, the native photo panel with its own camera angle, then the three final [MCP recipes](../../results/atelier-photo.json) reproduced via CLI in temporary copies. It checks hashes and prints any differences. Fonts and video decoding can change the pixels. This is a montage, with the final exports held for three seconds each. It does not show real-time processing or a live game. Keep recordings private until reviewed.

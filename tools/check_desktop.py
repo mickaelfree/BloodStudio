@@ -83,6 +83,12 @@ def main():
                 or spawn.findtext("Properties/string[@name='Name']") != "Start"
                 or float(seat.findtext("Properties/CoordinateFrame[@name='CFrame']/X")) != 6):
             raise RuntimeError("The typed export changed the NPC script, spawn or seat")
+        for name in ("photo.png", "photo-panel.png"):
+            data = (capture / name).read_bytes()
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+                raise RuntimeError(f"Missing Blood Photo capture {name}")
+            if name == "photo.png" and data[16:24] != bytes.fromhex("0000078000000438"):
+                raise RuntimeError("Incorrect thumbnail dimensions")
         print("Native editor trace passed")
         if args.keep:
             print(capture)

@@ -301,3 +301,8 @@ void bs_account_close(void) {
     g_free(account.client_id);
     memset(&account, 0, sizeof account);
 }
+
+const char *bs_account_user_id(void) {
+    return account.profile && g_get_monotonic_time() < account.profile->expires_at
+        ? account.profile->id : NULL;
+}
