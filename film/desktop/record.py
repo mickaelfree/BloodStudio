@@ -36,7 +36,8 @@ def run(root, sink, dest, keep):
         cmd = [build / "BloodStudio", "--self-test", frames]
         subprocess.run(([sink] if sink else []) + cmd, env=env, timeout=100, check=True)
         subprocess.run(["ffmpeg", "-v", "error", "-n", "-framerate", "24",
-                        "-i", frames / "%04d.png", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                        "-i", frames / "%04d.png", "-vf", "scale=1360:782:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                        "pad=1360:782:(ow-iw)/2:(oh-ih)/2:color=0x191a1f,setsar=1",
                         "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium",
                         "-crf", "20", "-movflags", "+faststart", dest], check=True)
 

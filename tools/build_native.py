@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-MODULES = ("gtk4 >= 4.10", "gtksourceview-5")
+MODULES = ("gtk4 >= 4.10", "gtksourceview-5", "libcurl >= 7.85", "jansson >= 2.10")
 
 
 def flags(option, prefix):
@@ -59,7 +59,7 @@ def main():
         workspace = Path(private)
         prepare(workspace)
         binary = workspace / "BloodStudio"
-        for args in (["check"], ["lint"],
+        for args in (["check"], ["lint"], ["test", "native_editor", "--engine", "native", "--release"],
                      ["build", "--release", "native_editor.main", "--opt", "3", "-o", str(binary)]):
             subprocess.run(["blood", *args], cwd=workspace, check=True)
         if os.fsencode(ROOT) in binary.read_bytes():

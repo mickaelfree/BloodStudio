@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Reference: rustudio a00f0eb8, vendor/rbx_binary/src/{core,deserializer/state}.rs.
+// Read-only binary Explorer. This module never executes or writes file content.
+namespace inspect
+
+@derive(std.Json)
+pub struct Node {
+    depth: u64,
+    class_name: str,
+    name: str,
+    referent: i32,
+    parent: i32,
+}
+
+priv const MAX_NODES: u64 = 65536
+priv const MAX_LABEL_BYTES: u64 = 16777216
+
+@derive(Copy)
+priv struct Span { start: u64, count: u64 }
+
+priv struct Tree {
+    nodes: Vec<Node>,
+    indices: Map<i32, u64>,
+    types: Map<u32, Span>,
+    names: Set<u32>,
+    label_bytes: u64,
+}
+
+priv fn label_ok(label: str) -> bool {
+    for ch in label.chars() {
+        if ch < 32 || ch == 127 { return false }
+    }
+    true
+}
+
+// Roblox stores four byte planes, most significant first. Zigzag-signed
+// deltas are accumulated separately for each INST, subject and parent array.
+priv fn referents(bytes: [u8], count: u64) -> Vec<i32> {
+    let result = Vec.new<i32>()
+    let previous: i32 = 0
+    for i in 0..count {
+        let word = (bytes[i].to_u32() << 24) | (bytes[i + count].to_u32() << 16)
+            | (bytes[i + 2 * count].to_u32() << 8) | bytes[i + 3 * count].to_u32()
+        let delta = (word >> 1).to_i32() ^ -(word & 1).to_i32()
+        previous = previous.wrapping_add(delta)
+        result.push(previous)
+    }
+    result
+}
+
+priv fn Tree.instances(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } {
+    let info = inst_fields(payload, at)?
+    let start = tree.nodes.len()
+    let count = info.instances.to_u64()
+    if start + count > MAX_NODES || tree.types.len() >= 4096 {
+        fail Invalid { at, reason: "too many binary instances or classes" }
+    }
+    if tree.types.contains(info.id) {
+        fail Invalid { at, reason: "duplicate INST type id" }
+    }
+    // A long class name is repeated in every Explorer row. Bound the total
+    // expanded labels as well as the decoded input size.
+    tree.label_bytes += 2 * info.name.len() * count
+    if tree.label_bytes > MAX_LABEL_BYTES || !label_ok(info.name) {
+        fail Invalid { at, reason: "invalid or excessive Explorer class labels" }
+    }
+    tree.types.insert(info.id, Span { start, count })
+    let from = 13 + info.name.len()
+    for id in referents(payload[from..from + 4 * count], count) {
+        if id == -1 || tree.indices.contains(id) {
+            fail Invalid { at, reason: "duplicate or reserved INST referent" }
+        }
+        tree.indices.insert(id, tree.nodes.len())
+        tree.nodes.push(Node {
+            depth: 0, class_name: info.name.clone(), name: info.name.clone(),
+            referent: id, parent: -1,
+        })
+    }
+}
+
+priv fn Tree.property(mut tree: Tree, payload: [u8], at: u64) fails { Invalid } {
+    if payload.len() < 8 { fail Invalid { at, reason: "short PROP header" } }
+    let id = std.bytes.load_u32_le(payload, 0)
+    let size = std.bytes.load_u32_le(payload, 4).to_u64()
+    if size > payload.len() - 8 || !tree.types.contains(id) {
+        fail Invalid { at, reason: "bad PROP name length or unknown type" }
+    }
+    if !std.bytes.eq(payload[8..8 + size], b"Name") { return }
+    let cursor = 8 + size
+    if cursor == payload.len() || payload[cursor] != 1 || !tree.names.insert(id) {
+        fail Invalid { at, reason: "missing, unsupported or duplicate Name column" }
+    }
+    cursor += 1
+    let span = tree.types.get(id) catch { _ => fail Invalid { at, reason: "unknown Name type" } }
+    for i in span.start..span.start + span.count {
+        if payload.len() - cursor < 4 { fail Invalid { at, reason: "short Name column" } }
+        let length = std.bytes.load_u32_le(payload, cursor).to_u64()
+        cursor += 4
+        if length > 1024 || length > payload.len() - cursor {
+            fail Invalid { at, reason: "invalid instance name length" }
+        }
+        let text = std.text.from_utf8_slice(payload[cursor..cursor + length]) catch {
+            _ => fail Invalid { at, reason: "invalid UTF-8 in instance name" }
+        }
+        cursor += length
+        tree.label_bytes += length
+        if tree.label_bytes > MAX_LABEL_BYTES || !label_ok(text) {
+            fail Invalid { at, reason: "invalid or excessive Explorer names" }
+        }
+        tree.nodes[i].name = move text
+    }
+    if cursor != payload.len() { fail Invalid { at, reason: "trailing Name column bytes" } }
+}
+
+priv fn Tree.flatten(mut tree: Tree, payload: [u8], at: u64) -> Vec<Node> fails { Invalid } {
+    let n = tree.nodes.len()
+    if payload.len() != 5 + n * 8 || payload[0] != 0 || std.bytes.load_u32_le(payload, 1).to_u64() != n {
+        fail Invalid { at, reason: "invalid PRNT version, count or length" }
+    }
+    let subjects = referents(payload[5..5 + 4 * n], n)
+    let parents = referents(payload[5 + 4 * n..], n)
+    // n is a sentinel for both the virtual root and the end of each sibling
+    // chain. Build from the back so the first PRNT sibling visits first.
+    let first = Vec.filled<u64>(n + 1, n)
+    let next = Vec.filled<u64>(n, n)
+    let placed = Vec.filled<bool>(n, false)
+    for k in 0..n {
+        let i = n - k - 1
+        let child = tree.indices.get(subjects[i]) catch {
+            _ => fail Invalid { at, reason: "unknown PRNT child" }
+        }
+        if placed[child] { fail Invalid { at, reason: "duplicate PRNT child" } }
+        placed[child] = true
+        let parent = if parents[i] == -1 { n } else {
+            tree.indices.get(parents[i]) catch { _ => fail Invalid { at, reason: "unknown PRNT parent" } }
+        }
+        tree.nodes[child].parent = parents[i]
+        next[child] = first[parent]
+        first[parent] = child
+    }
+    // Each subject has exactly one incoming edge. A cycle cannot be reached
+    // from a root, so a traversal count mismatch means a detached cycle.
+    let ordered = Vec.new<Node>()
+    let pending = Vec.new<(u64, u64)>()
+    pending.push((first[n], 0))
+    while !pending.is_empty() {
+        let .Some(item) = pending.try_pop() else { break }
+        let i = item.0
+        if i == n { continue }
+        tree.nodes[i].depth = item.1
+        ordered.push(tree.nodes[i].clone())
+        if next[i] != n { pending.push((next[i], item.1)) }
+        if first[i] != n { pending.push((first[i], item.1 + 1)) }
+    }
+    if ordered.len() != n { fail Invalid { at, reason: "cycle in PRNT hierarchy" } }
+    ordered
+}
+
+priv fn tree_payload(data: [u8], chunk: Chunk, mut total: u64) -> Vec<u8> fails { Invalid } {
+    let at = chunk.offset + 16
+    let size = chunk.uncompressed_bytes.to_u64()
+    total += size
+    if size > 8388608 || chunk.stored_bytes > 16777216 || total > 67108864 {
+        fail Invalid { at, reason: "hierarchy decode limit exceeded" }
+    }
+    let stored = data[at..at + chunk.stored_bytes.to_u64()]
+    if chunk.compression_hint != "none" { return decode_chunk(stored, chunk)? }
+    let raw = Vec.new<u8>()
+    raw.push_bytes(stored)
+    raw
+}
+
+/// Flatten a validated forest in Explorer order. Roots have depth 0 and
+/// parent -1. Missing Name columns use the class name.
+pub fn hierarchy(data: [u8]) -> Vec<Node> fails { Invalid } {
+    if data.len() > 268435456 { fail Invalid { at: 0, reason: "binary file exceeds 256 MiB" } }
+    let framing = parse(data)?
+    if framing.classes > 4096 || framing.instances.to_u64() > MAX_NODES {
+        fail Invalid { at: 16, reason: "too many binary instances or classes" }
+    }
+    let tree = Tree {
+        nodes: [], indices: Map.new<i32, u64>(), types: Map.new<u32, Span>(),
+        names: Set.new<u32>(), label_bytes: 0,
+    }
+    let total: u64 = 0
+    let links: Option<u64> = .None
+    for i in 0..framing.chunks.len() {
+        let chunk = framing.chunks[i]
+        if chunk.name == "INST" {
+            tree.instances(tree_payload(data, chunk, mut total)?, chunk.offset + 16)?
+        } else if chunk.name == "PRNT" {
+            if links.is_some() { fail Invalid { at: chunk.offset, reason: "multiple PRNT chunks" } }
+            links = .Some(i)
+        }
+    }
+    if tree.types.len() != framing.classes.to_u64() || tree.nodes.len() != framing.instances.to_u64() {
+        fail Invalid { at: 16, reason: "header counts disagree with INST" }
+    }
+    for chunk in framing.chunks {
+        if chunk.name == "PROP" {
+            tree.property(tree_payload(data, chunk, mut total)?, chunk.offset + 16)?
+        }
+    }
+    let .Some(index) = links else { fail Invalid { at: 32, reason: "missing PRNT" } }
+    let chunk = framing.chunks[index]
+    tree.flatten(tree_payload(data, chunk, mut total)?, chunk.offset + 16)?
+}

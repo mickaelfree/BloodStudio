@@ -1,23 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One software viewport, owned by the GTK thread. Geometry is supplied by Blood.
 #include <gtk/gtk.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
-static cairo_surface_t *frame;
+static cairo_surface_t *frame, *sky;
 static cairo_t *brush;
 
 void bs_end(void) {
     g_clear_pointer(&brush, cairo_destroy);
 }
 
-void bs_begin(int32_t w, int32_t h) {
+// A low-resolution sky dome sampled from the same vertical field of view as
+// the camera. The two vertical basis components are enough for a level horizon.
+// Reuse the background for panning, zoom and frames with unchanged pitch.
+static void draw_sky(int w, int h, float up, float back) {
+    static int last_w, last_h;
+    static float last_up, last_back;
+    int cols = (w + 7) / 8, rows = (h + 7) / 8;
+    if (!sky || w != last_w || h != last_h || up != last_up || back != last_back) {
+        g_clear_pointer(&sky, cairo_surface_destroy);
+        sky = cairo_image_surface_create(CAIRO_FORMAT_RGB24, cols, rows);
+        if (cairo_surface_status(sky) != CAIRO_STATUS_SUCCESS) {
+            g_clear_pointer(&sky, cairo_surface_destroy);
+            return;
+        }
+        last_w = w; last_h = h; last_up = up; last_back = back;
+        unsigned char *data = cairo_image_surface_get_data(sky);
+        int stride = cairo_image_surface_get_stride(sky);
+        for (int j = 0; j < rows; ++j) {
+            uint32_t *pixels = (uint32_t *)(data + j * stride);
+            float y = (0.5f - (j + 0.5f)/rows) / 0.714074f;
+            for (int i = 0; i < cols; ++i) {
+                float x = ((i + 0.5f)/cols - 0.5f) * w / (0.714074f * h);
+                float elevation = (y * up - back) / sqrtf(1 + x*x + y*y);
+                float haze = CLAMP(1.0f + elevation/0.35f, 0.0f, 1.0f);
+                float zenith = MAX(0.0f, elevation);
+                unsigned r = 113.5f + 50*haze - 90*zenith;
+                unsigned g = 156.5f + 48*haze - 74*zenith;
+                unsigned b = 166.5f + 46*haze - 20*zenith;
+                pixels[i] = (r << 16) | (g << 8) | b;
+            }
+        }
+        cairo_surface_mark_dirty(sky);
+    }
+    cairo_save(brush);
+    cairo_scale(brush, (double)w/cols, (double)h/rows);
+    cairo_set_source_surface(brush, sky, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(brush), CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(cairo_get_source(brush), CAIRO_FILTER_BILINEAR);
+    cairo_paint(brush);
+    cairo_restore(brush);
+}
+
+void bs_begin(int32_t w, int32_t h, float up, float back) {
     bs_end();
     if (frame && (cairo_image_surface_get_width(frame) != w ||
                   cairo_image_surface_get_height(frame) != h))
         g_clear_pointer(&frame, cairo_surface_destroy);
-    if (w <= 0 || h <= 0)
+    if (w <= 0 || h <= 0) {
+        g_clear_pointer(&sky, cairo_surface_destroy);
         return;
+    }
     if (!frame) {
         frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
         if (cairo_surface_status(frame) != CAIRO_STATUS_SUCCESS) {
@@ -28,14 +73,7 @@ void bs_begin(int32_t w, int32_t h) {
     brush = cairo_create(frame);
     cairo_set_line_join(brush, CAIRO_LINE_JOIN_ROUND);
     cairo_set_line_cap(brush, CAIRO_LINE_CAP_ROUND);
-    cairo_pattern_t *sky = cairo_pattern_create_linear(0, 0, 0, h);
-    cairo_pattern_add_color_stop_rgb(sky, 0.00, 0.52, 0.77, 0.99);
-    cairo_pattern_add_color_stop_rgb(sky, 0.39, 0.92, 0.97, 1.00);
-    cairo_pattern_add_color_stop_rgb(sky, 0.47, 0.86, 0.91, 0.95);
-    cairo_pattern_add_color_stop_rgb(sky, 1.00, 0.61, 0.71, 0.80);
-    cairo_set_source(brush, sky);
-    cairo_paint(brush);
-    cairo_pattern_destroy(sky);
+    draw_sky(w, h, up, back);
 }
 
 static void color(uint32_t rgb, double shade, double alpha) {

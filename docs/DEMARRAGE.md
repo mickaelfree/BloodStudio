@@ -6,18 +6,45 @@
 
 [Télécharge le ZIP Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip), extrais tout le dossier et double-clique sur **BloodStudio.desktop**. Tu peux aussi ouvrir directement **BloodStudio** dans le dossier **build**. Si les permissions ont été perdues, autorise l’exécution dans les propriétés du fichier. Garde **bloodstudio-luau** à côté de l’éditeur.
 
-La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. Consulte les [dépendances](DESKTOP.md) si la fenêtre ne s’ouvre pas. Les versions natives Windows et macOS restent à réaliser.
+La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. Le binaire nécessite aussi libcurl 7.85 ou plus récent et Jansson 2.10 ou plus récent, même pour travailler hors ligne. Consulte les [dépendances](DESKTOP.md) si la fenêtre ne s’ouvre pas. Les versions natives Windows et macOS restent à réaliser.
 
-[Voir la capture de 18 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Mesures de mémoire](../results/desktop-linux.json)
+[Voir la capture de 21 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Mesures de mémoire](../results/desktop-linux.json)
 
 ![La fenêtre de BloodStudio et le pont sélectionné dans Sky Islands](media/editor.png)
 
-1. Dans **Sky Islands**, choisis **Pont 02** dans l’explorateur. Modifie sa taille et clique sur **Appliquer les propriétés**. Tu peux aussi glisser le bloc dans la vue. Maintiens Maj pour changer sa hauteur.
+1. Dans **Sky Islands**, déplie **Workspace** dans **Explorer** et choisis **Pont 02**. Modifie sa taille et valide avec Entrée dans **Properties**. Tu peux aussi glisser le bloc dans la vue. Maintiens Maj pour changer sa hauteur.
 2. Maintiens le bouton droit pour tourner la caméra, le bouton du milieu pour déplacer la vue et utilise la molette pour zoomer.
-3. Dans **Main.luau**, change les valeurs de `Color3.fromRGB`. Clique sur **Jouer**. Le pont change de couleur dans la copie de test. Utilise ZQSD, WASD ou les flèches et la barre d’espace. Échap rétablit la scène.
-4. **Enregistrer une copie** crée un nouveau fichier RBXLX. Choisis un nom disponible. Tu peux le rouvrir dans **Ouvrir**.
+3. Ouvre **Home → Script**. Dans **Main.luau**, change les valeurs de `Color3.fromRGB`. Appuie sur F5. Le pont change de couleur dans la copie de test. Utilise ZQSD, WASD ou les flèches et la barre d’espace. Échap rétablit la scène.
+4. **File → Save to File As** crée un nouveau fichier RBXLX. Choisis un nom disponible. Tu peux le rouvrir dans **File → Open from File**.
 
 L’éditeur reconnaît son propre format limité à des blocs ancrés et un script serveur. Il ne sait pas encore ouvrir et modifier un jeu Roblox complet. Utilise uniquement des scripts de confiance. La séquence de jeu de la vidéo est ralentie de moitié.
+
+Pour tourner un bloc, utilise **Rotate** puis glisse horizontalement de 60 pixels par quart de tour. Ctrl+R effectue un quart de tour directement. Échap annule le geste. Ctrl+X, Ctrl+C et Ctrl+V fonctionnent sur un bloc à la fois. Le presse-papiers de blocs reste dans l’application. Le menu **Window → Reset Layout** rétablit les panneaux.
+
+## Développer avec un agent
+
+1. Clique sur **MCP** en haut de la fenêtre. Sélectionne **Jump Lab** ou le fichier `.project.json` de ton projet Rojo.
+2. Donne un nom unique à la copie et clique sur **Create isolated copy**. Les scripts d’origine restent intacts. Le registre local du projet reçoit la référence de la copie créée à côté de l’original.
+3. Utilise **Copy MCP JSON** pour configurer ton client IA. Le JSON contient des chemins locaux à garder privés. Le client démarre le serveur stdio. La fenêtre ne lance aucun modèle.
+4. Après les changements de l’agent, clique sur **Build copy (.rbxl)** puis **Inspect build**. Ce parcours nécessite Node.js 24 ou plus et Rojo 7. La scène 3D de la fenêtre principale reste indépendante de cette copie.
+
+## Examiner un fichier binaire
+
+Dans **File → Open from File** (Ctrl+O), choisis un fichier `.rbxl` ou `.rbxm` compatible de 8 Mio maximum. Une fenêtre séparée affiche la hiérarchie en lecture seule, par pages de 100 objets. Recherche un nom, une classe ou un identifiant. La colonne Parent indique à quel objet appartient chaque élément.
+
+**La scène active reste celle d’avant.** L’inspecteur ne lance aucun script et ne transfère aucun objet dans la vue 3D. Dans la fenêtre principale, **File → Publish** utilise la scène éditable. Dans l’inspecteur, **Publish .rbxl…** utilise la copie exacte du fichier binaire à l’ouverture. Ce bouton est réservé aux fichiers .rbxl avec une seule racine Workspace, une hiérarchie reconnue et une fin de fichier complète. Les scripts inclus ne sont pas vérifiés. Les modèles .rbxm ne sont pas publiables.
+
+## Envoyer une version sur Roblox
+
+**Utilise une Place de test et conserve une sauvegarde.** L’envoi remplace le contenu entier de la Place dans la nouvelle version. Tout ce qui manque dans la scène BloodStudio sera absent de cette version. Le dialogue ne vérifie ni le nom ni le propriétaire de la destination.
+
+1. Dans le Creator Dashboard, ouvre la Place cible et relève le nombre situé juste après `/places/` dans son URL. Ne confonds pas le **Place ID** avec le numéro de l’expérience.
+2. Crée une [clé Open Cloud](https://create.roblox.com/docs/cloud/guides/usage-place-publishing) sur ton compte utilisateur, limitée à cette expérience. Choisis la permission `universe-places:write` pour enregistrer un brouillon ou `universe:publish` pour une mise en ligne.
+3. En mode édition, ouvre **File → Publish** (Alt+P) pour la scène éditable ou **Publish .rbxl…** depuis l’inspecteur pour un fichier complet. Vérifie le nom de la source. Renseigne le Place ID et la clé dans le champ masqué. Le choix par défaut crée une version non publiée sur Roblox. Coche l’option destinée aux joueurs uniquement si tu souhaites mettre le contenu en ligne.
+4. Vérifie la destination et le mode, puis ressaisis l’identifiant. Tu peux annuler sans envoi avant le dernier clic. La clé reste en mémoire pendant l’opération et le suivi. L’application ne l’enregistre ni dans un fichier ni dans les journaux.
+5. Vérifie la version dans le Creator Dashboard. Interrompre le suivi n’annule pas une version déjà reçue par Roblox. Si le résultat est incertain, contrôle la destination avant toute nouvelle tentative.
+
+Cette fonction a été [testée hors ligne](DESKTOP.md#offline-publication-tests) avec des réponses simulées. Aucun envoi réel n’a été validé. Elle cible une Place existante et ne crée pas de nouvelle expérience.
 
 ## Outils complémentaires
 

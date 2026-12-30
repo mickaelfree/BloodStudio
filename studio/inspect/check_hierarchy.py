@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Compare the release Blood hierarchy to all four pinned Rojo fixtures.
+
+The independent decoder requires Python 3 and system liblz4. With --rustudio,
+also ask Rustudio Play for the three nested Folder paths. Only verified
+fixture bytes enter Play, in an isolated offline session.
+"""
+from argparse import ArgumentParser
+import ctypes
+from ctypes.util import find_library
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+from tempfile import TemporaryDirectory
+
+from check_cli import FIXTURES, reference
+
+STUDIO = Path(__file__).resolve().parents[1]
+NESTED = "models/three-nested-folders/binary.rbxm"
+
+DRIVER = """namespace probe
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    try {
+        let data = std.sys.Fs.read_regular_bounded(args[0], 268435456)?
+        let nodes = inspect.hierarchy(data)?
+        std.sys.Stdio.write_out(std.json.encode(nodes))?
+        0
+    } catch {
+        inspect.Invalid { at, reason } => {
+            std.sys.Stdio.eprintln("hierarchy: byte $at $reason")
+            1
+        },
+        std.sys.IoError { .. } => 2,
+    }
+}
+"""
+
+
+def build(folder):
+    # Compile a throwaway test entry without changing the shipped CLI.
+    for module in ("inspect", "vendor/lz4"):
+        source = STUDIO / module
+        dest = folder / module
+        dest.mkdir(parents=True)
+        for file in source.glob("*.blood"):
+            shutil.copyfile(file, dest / file.name)
+    (folder / "workspace.blood").write_text(
+        'Workspace { members: ["probe", "inspect", "vendor/lz4"], toolchain: "0.0.26" }\n')
+    (folder / "probe").mkdir()
+    (folder / "probe/package.blood").write_text(
+        'Package { name: "probe", entry: "probe.main", caps: [.Stdio, .Env, .Fs], '
+        'deps: [Dep { name: "inspect", caps: [.Stdio, .Fs] }] }\n')
+    (folder / "probe/main.blood").write_text(DRIVER)
+    program = folder / "test-hierarchy"
+    subprocess.run(["blood", "build", "--release", "probe.main", "--opt", "3", "-o", program],
+                   check=True, cwd=folder, timeout=180)
+    return program
+
+
+def column(data, offset, count):
+    """Transpose the four byte planes, unzigzag and accumulate signed deltas."""
+    planes = [data[offset + i * count:offset + (i + 1) * count] for i in range(4)]
+    value = 0
+    for octets in zip(*planes):
+        encoded = int.from_bytes(bytes(octets), "big")
+        value += (encoded >> 1) ^ -(encoded & 1)
+        yield ctypes.c_int32(value).value
+
+
+def text(data, start):
+    size, = struct.unpack_from("<I", data, start)
+    end = start + 4 + size
+    return data[start + 4:end].decode("utf-8"), end
+
+
+def expected(data, lz4):
+    classes, instances, children = {}, {}, {}
+    for chunk in reference(data)["chunks"]:
+        start = chunk["offset"] + 16
+        raw = data[start:start + chunk["stored_bytes"]]
+        if chunk["compression_hint"] == "lz4":
+            size = chunk["uncompressed_bytes"]
+            out = ctypes.create_string_buffer(size)
+            if lz4(raw, out, len(raw), size) != size:
+                raise AssertionError("Invalid fixture compression")
+            raw = out.raw
+        if chunk["name"] == "INST":
+            key, = struct.unpack_from("<I", raw)
+            name, pos = text(raw, 4)
+            count, = struct.unpack_from("<I", raw, pos + 1)
+            classes[key] = list(column(raw, pos + 5, count))
+            for ref in classes[key]:
+                instances[ref] = dict(referent=ref, class_name=name, name=name)
+        elif chunk["name"] == "PROP":
+            key, = struct.unpack_from("<I", raw)
+            name, pos = text(raw, 4)
+            if name == "Name":
+                pos += 1
+                for ref in classes[key]:
+                    instances[ref]["name"], pos = text(raw, pos)
+        elif chunk["name"] == "PRNT":
+            count, = struct.unpack_from("<I", raw, 1)
+            subjects = column(raw, 5, count)
+            parents = column(raw, 5 + count * 4, count)
+            for ref, parent in zip(subjects, parents, strict=True):
+                children.setdefault(parent, []).append(ref)
+
+    def visit(parent, depth):
+        for ref in children.get(parent, []):
+            yield dict(instances[ref], parent=parent, depth=depth)
+            yield from visit(ref, depth + 1)
+
+    rows = list(visit(-1, 0))
+    if len(rows) != len(instances):
+        raise AssertionError("Unexpected reference fixture hierarchy")
+    return rows
+
+
+def rustudio_check(rustudio, root, source, nodes):
+    env = dict(os.environ, HOME=str(root), RUSTUDIO_OFFLINE="1",
+               RUSTUDIO_DETERMINISTIC="1", RUSTUDIO_NO_AUTO_TELEMETRY="1")
+    for kind in ("CACHE", "CONFIG", "DATA", "STATE"):
+        path = root / kind.lower()
+        path.mkdir()
+        env[f"XDG_{kind}_HOME"] = str(path)
+    (root / "paths.luau").write_text(
+        'local paths = {}\n'
+        'for _, obj in workspace:GetDescendants() do\n'
+        '    if obj.ClassName == "Folder" then table.insert(paths, obj:GetFullName()) end\n'
+        'end\n'
+        'game:GetService("StudioTestService"):EndTest(paths)\n')
+    result = root / "proof.json"
+    subprocess.run([rustudio, source, "--no-render", "--no-ui", "--no-plugins", "--no-addons",
+                    "--play", "--fixed-dt", "1/60", "--luau", "server", "paths.luau@0.5",
+                    "--seconds", "2", "--result", result, "--fail-on-error"],
+                   check=True, cwd=root, env=env, timeout=60)
+    proof = json.loads(result.read_text())
+    paths = {-1: "Workspace"}
+    for node in nodes:
+        paths[node["referent"]] = paths[node["parent"]] + "." + node["name"]
+    if (proof["ended"] != "EndTest" or proof["errors"] or len(nodes) != 3
+            or proof["end_test_value"] != list(paths.values())[1:]):
+        raise AssertionError("Folder paths differ from Rustudio")
+    print("Rustudio Play matched all three nested Folder paths")
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("--rustudio", type=Path, help="optional installed Rustudio executable")
+    args = parser.parse_args()
+    library = find_library("lz4")
+    if not library:
+        raise SystemExit("Install liblz4 to run the reference decoder")
+    lz4 = ctypes.CDLL(library).LZ4_decompress_safe
+    lz4.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    lz4.restype = ctypes.c_int
+    with TemporaryDirectory(prefix="bloodstudio-hierarchy-") as temp:
+        root = Path(temp)
+        program = build(root)
+        for name, digest in FIXTURES.items():
+            data = (args.fixtures / name).read_bytes()
+            if sha256(data).hexdigest() != digest:
+                raise SystemExit("Unexpected Rojo fixture " + name)
+            source = root / Path(name).name
+            source.write_bytes(data)
+            rows = json.loads(subprocess.check_output([program, source], timeout=30))
+            if rows != expected(data, lz4):
+                raise AssertionError("Binary Explorer mismatch for " + name)
+            print(f"{name}: {len(rows)} matching nodes, maximum depth {max(x['depth'] for x in rows)}")
+            if args.rustudio and name == NESTED:
+                rustudio_check(args.rustudio.resolve(strict=True), root, source, rows)
+
+
+if __name__ == "__main__":
+    main()

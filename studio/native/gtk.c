@@ -72,6 +72,7 @@ static gboolean closing(GtkWindow *w, gpointer data) {
 static void confirmed(GObject *dialog, GAsyncResult *res, gpointer data) {
     if (gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(dialog),res,NULL)==1)
         post(GPOINTER_TO_INT(data),0,0,0);
+    else if (GPOINTER_TO_INT(data)==52) post(53,0,0,0);
 }
 void bs_confirm(int32_t id) {
     GtkAlertDialog *d = gtk_alert_dialog_new("Abandonner les modifications ?");
@@ -117,27 +118,47 @@ static int key_bit(guint key) {
         default: return 0;
     }
 }
+static void request(int id);
+static void expand(bool server,bool on);
 static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)data;
     bool ctrl = state&GDK_CONTROL_MASK;
     bool in_view = gtk_widget_has_focus(canvas);
     key = gdk_keyval_to_lower(key);
     int command=0;
-    if (key==GDK_KEY_F5) command=13;
+    if (key==GDK_KEY_F5) command=(state&GDK_SHIFT_MASK)?15:13;
+    else if (key==GDK_KEY_F11) command=65;
+    else if ((state&GDK_ALT_MASK) && key==GDK_KEY_p) command=29;
+    else if ((state&GDK_ALT_MASK) && key==GDK_KEY_x) command=62;
+    else if ((state&GDK_ALT_MASK) && key==GDK_KEY_g) command=19;
+    else if (ctrl && (state&GDK_SHIFT_MASK) && key==GDK_KEY_p) command=83;
+    else if (ctrl && key==GDK_KEY_f) command=page?70:84;
+    else if (ctrl && key==GDK_KEY_g && page) command=71;
+    else if (page && key==GDK_KEY_Escape) command=77;
+    else if (in_view && ctrl && (key==GDK_KEY_equal || key==GDK_KEY_plus)) command=43;
+    else if (in_view && ctrl && key==GDK_KEY_minus) command=44;
+    else if (in_view && ctrl && key==GDK_KEY_0) command=20;
     else if (in_view && ctrl && key==GDK_KEY_r) command=28;
-    else if (key==GDK_KEY_Escape && mode) command=15;
+    else if (key==GDK_KEY_Escape && (mode || in_view)) { post(15,0,0,0); return TRUE; }
+    else if (ctrl && key==GDK_KEY_4) command=31;
+    else if (page && ctrl && key==GDK_KEY_bracketright) command=78;
+    else if (page && ctrl && key==GDK_KEY_bracketleft) command=79;
     else if (ctrl && key==GDK_KEY_s) command=3;
     else if (ctrl && key==GDK_KEY_o) command=2;
     else if (ctrl && key==GDK_KEY_n) command=1;
     else if (in_view && ctrl && key==GDK_KEY_z) command=(state&GDK_SHIFT_MASK)?5:4;
     else if (in_view && ctrl && key==GDK_KEY_y) command=5;
     else if (in_view && ctrl && key==GDK_KEY_d) command=10;
+    else if (in_view && ctrl && key==GDK_KEY_x) command=45;
+    else if (in_view && ctrl && key==GDK_KEY_c) command=46;
+    else if (in_view && ctrl && key==GDK_KEY_v && !(state&GDK_SHIFT_MASK)) command=47;
     else if (in_view && mode && key_bit(key)) { keys |= key_bit(key); return TRUE; }
     else if (in_view && key==GDK_KEY_Delete) command=11;
     else if (in_view && key==GDK_KEY_f) command=12;
     else if (in_view && key>=GDK_KEY_1 && key<=GDK_KEY_3) command=6+key-GDK_KEY_1;
     if (!command) return FALSE;
-    post(command,0,0,0); return TRUE;
+    if (!buttons[command] || gtk_widget_is_sensitive(buttons[command])) request(command);
+    return TRUE;
 }
 static void released(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)state; (void)data; keys &= ~key_bit(key);
@@ -176,14 +197,7 @@ static void listen(void) {
     g_signal_connect(focus,"leave",G_CALLBACK(blur),NULL);
     gtk_widget_add_controller(canvas,focus);
 }
-static void filter(GtkSearchEntry *search,gpointer data) {
-    (void)data;
-    const char *pattern=gtk_editable_get_text(GTK_EDITABLE(search));
-    for(GtkWidget *row=gtk_widget_get_first_child(rows);row;row=gtk_widget_get_next_sibling(row)) {
-        const char *name=gtk_widget_get_tooltip_text(row);
-        gtk_widget_set_visible(row,!pattern[0] || g_str_match_string(pattern,name,TRUE));
-    }
-}
+static void filter(GtkEditable *search,gpointer data);
 
 #include "theme.h"
 
@@ -212,6 +226,12 @@ static GtkWidget *editor(void) {
     return scroller;
 }
 
+static char *copy_text(const uint8_t *text,size_t n) {
+    return n ? g_strndup((const char*)text,n) : g_strdup("");
+}
+
+#include "chrome.h"
+
 bool bs_init(void) {
     g_set_application_name("BloodStudio");
     if (!gtk_init_check()) return false;
@@ -226,119 +246,13 @@ bool bs_init(void) {
     g_object_unref(css);
     win=GTK_WINDOW(gtk_window_new());
     gtk_window_set_title(win,"BloodStudio");
-    gtk_window_set_default_size(win,1360,820);
-    GtkWidget *root=style(box(true,0),"shell");
-    gtk_window_set_child(win,root);
-    bars[0]=style(box(false,4),"header");
-    bars[1]=style(box(false,4),"ribbon");
-    bars[2]=style(box(false,3),"tabs");
-    append(root,bars[0]);
-    append(bars[0],label("BloodStudio","brand"));
-    title=short_label("title");
-    append(bars[0],title);
-    append(root,scroll(bars[1],true));
-
-    GtkWidget *body=gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_vexpand(body,TRUE);
-    append(root,body);
-    GtkWidget *center=box(true,0);
-    gtk_paned_set_start_child(GTK_PANED(body),center);
-    gtk_paned_set_resize_end_child(GTK_PANED(body),FALSE);
-    gtk_paned_set_shrink_end_child(GTK_PANED(body),FALSE);
-    append(center,bars[2]);
-    stack=wide(gtk_stack_new());
-    gtk_widget_set_vexpand(stack,TRUE);
-    append(center,stack);
-    canvas=gtk_drawing_area_new();
-    gtk_widget_set_focusable(canvas,TRUE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(canvas),bs_paint,NULL,NULL);
-    gtk_stack_add_named(GTK_STACK(stack),canvas,"scene");
-    gtk_stack_add_named(GTK_STACK(stack),editor(),"source");
-    output=style(box(true,3),"output");
-    append(output,label("Sortie","group"));
-    message=short_label("log");
-    append(output,message);
-    append(center,output);
-
-    GtkWidget *dock=style(gtk_paned_new(GTK_ORIENTATION_VERTICAL),"dock");
-    gtk_paned_set_end_child(GTK_PANED(body),dock);
-    gtk_widget_set_size_request(dock,304,-1);
-    GtkWidget *tree=box(true,2);
-    gtk_paned_set_start_child(GTK_PANED(dock),tree);
-    gtk_paned_set_resize_end_child(GTK_PANED(dock),FALSE);
-    append(tree,label("Explorateur","panel"));
-    find=gtk_search_entry_new();
-    g_object_set(find,"placeholder-text","Rechercher un objet",NULL);
-    append(tree,find);
-    g_signal_connect(find,"search-changed",G_CALLBACK(filter),NULL);
-    append(tree,label("  ⌄   Workspace","group"));
-    rows=box(true,0);
-    append(tree,scroll(rows,false));
-    bars[5]=box(true,0);
-    append(tree,bars[5]);
-
-    GtkWidget *bottom=box(true,0);
-    gtk_paned_set_end_child(GTK_PANED(dock),bottom);
-    origin=short_label("panel");
-    append(bottom,origin);
-    props=style(box(true,6),"inspector");
-    GtkWidget *prop_scroll=scroll(props,false);
-    gtk_widget_set_size_request(prop_scroll,-1,244);
-    append(bottom,prop_scroll);
-    for(int i=0;i<7;i++) {
-        if(i==0 || i==1 || i==4) {
-            append(props,label(i==0 ? "Nom" : i==1 ? "Position   ·   X      Y      Z" : "Taille   ·   X      Y      Z","field"));
-            bars[3]=box(false,4);
-            append(props,bars[3]);
-        }
-        entries[i]=wide(gtk_entry_new());
-        gtk_editable_set_width_chars(GTK_EDITABLE(entries[i]),5);
-        if(i) gtk_entry_set_max_length(GTK_ENTRY(entries[i]),32);
-        g_signal_connect(entries[i],"activate",G_CALLBACK(activate),GINT_TO_POINTER(18));
-        append(bars[3],entries[i]);
-    }
-    bars[3]=box(false,6); append(props,bars[3]);
-    bars[4]=box(false,3); append(props,bars[4]);
-    status=style(box(false,8),"status");
-    hints=short_label("hint");
-    append(status,hints); append(root,status);
+    desktop();
     listen();
     return true;
 }
-
-static char *copy_text(const uint8_t *text,size_t n) {
-    return n ? g_strndup((const char*)text,n) : g_strdup("");
-}
-void bs_button(int32_t group,int32_t id,const uint8_t *name,size_t n,const uint8_t *icon,size_t m) {
-    g_autofree char *text=copy_text(name,n);
-    g_autofree char *symbol=copy_text(icon,m);
-    const char *styles[]={"quick","tool","tab","swatch","apply","tree"};
-    if (!id) { append(bars[group],gtk_separator_new(GTK_ORIENTATION_VERTICAL)); return; }
-    GtkWidget *w=style(gtk_button_new(),styles[group]);
-    buttons[id]=w;
-    if (id==13) style(w,"play");
-    if (id==14) style(w,"pause");
-    if (id==15) style(w,"stop");
-    GtkWidget *child=group==3 ? NULL : box(group==1,group==1?3:6);
-    if (child) gtk_widget_set_halign(child,group==5 ? GTK_ALIGN_START : GTK_ALIGN_CENTER);
-    if (group==3) {
-        wide(w);
-        style(w,symbol);
-    } else {
-        if (m) {
-            GtkWidget *image=gtk_image_new_from_icon_name(symbol);
-            gtk_image_set_pixel_size(GTK_IMAGE(image),group==1 ? 21 : 16);
-            append(child,image);
-        }
-        if (group!=0 || id==13) append(child,gtk_label_new(text));
-        if (group==4) wide(w);
-        gtk_button_set_child(GTK_BUTTON(w),child);
-    }
-    gtk_widget_set_tooltip_text(w,text);
-    g_signal_connect(w,"clicked",G_CALLBACK(activate),GINT_TO_POINTER(id));
-    append(bars[group],w);
-}
 void bs_show(void) {
+    append(bars[2],icon_button(82,"x",14,"Close script tab"));
+    dock_state();
     gtk_window_present(win);
     gtk_widget_grab_focus(canvas);
 }
@@ -350,9 +264,10 @@ void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n) {
     }
     g_autofree char *name=copy_text(text,n);
     GtkWidget *button=style(gtk_button_new(),"tree");
-    if(selected) style(button,"active");
+    style(button,"nested");
+    if(selected) style(button,"selected");
     GtkWidget *child=box(false,7);
-    append(child,gtk_image_new_from_icon_name("insert-object-symbolic"));
+    append(child,style(glyph("cube",15),"violet"));
     GtkWidget *part=short_label("part");
     gtk_label_set_text(GTK_LABEL(part),name);
     append(child,part);
@@ -363,13 +278,15 @@ void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n) {
 }
 void bs_set(int32_t field,const uint8_t *text,size_t n) {
     g_autofree char *s=copy_text(text,n);
+    if (field==8) { write_log(s); return; }
+    if (field==9) gtk_window_set_title(win,s);
     if (field<7) gtk_editable_set_text(GTK_EDITABLE(entries[field]),s);
     else if (field==7) {
         replacing=TRUE;
         gtk_text_buffer_set_text(buffer,s,-1);
         replacing=FALSE;
     } else {
-        GtkWidget *w=field==8?message:field==9?title:field==10?hints:origin;
+        GtkWidget *w=field==9?title:field==10?hints:origin;
         gtk_label_set_text(GTK_LABEL(w),s);
         gtk_widget_set_tooltip_text(w,s);
     }
@@ -389,33 +306,45 @@ uint64_t bs_get(int32_t field,uint8_t *out,size_t cap) {
     if(n && n<=cap) memcpy(out,text,n);
     return n;
 }
-static void active(GtkWidget *w,bool enabled) {
-    if(enabled) style(w,"active"); else gtk_widget_remove_css_class(w,"active");
-}
-void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool grid) {
+void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool grid,bool snap,bool pasted) {
     if(mode!=next) {
         if(timer) { g_source_remove(timer); timer=0; }
         keys=0; last_tick=g_get_monotonic_time();
         if(next==1) timer=g_timeout_add(16,tick,NULL);
     }
     mode=next; tool=selected_tool; page=code;
-    for(int i=1;i<32;i++) {
+    for(int i=1;i<96;i++) {
         if(!buttons[i]) continue;
-        bool enable=mode==0;
-        if(i==16 || i==19) enable=true;
-        if(i==10 || i==11 || i==18 || i==28) enable=selected && !mode;
+        bool enable=mode==0 || i>=60;
+        if(i==19) enable=true;
+        if(i==10 || i==11 || i==18 || i==28 || i==69) enable=selected && !mode;
+        if(i==10 || i==11 || i==28) enable=selected && !mode && !page;
+        if(i==45 || i==46) enable=selected && !mode && !page;
+        if(i==47 || i==48) enable=pasted && !mode && !page;
         if(i==13) enable=mode!=1;
         if(i==14) enable=mode==1;
         if(i==15) enable=mode!=0;
-        gtk_widget_set_sensitive(buttons[i],enable);
-        active(buttons[i],i==tool || i==(page ? 17 : 16) || (i==19 && grid));
+        if(i==70 || i==71 || i==68 || i==72 || i==73 || i==85) enable=!mode;
+        if(i==78 || i==79) enable=page && !mode;
+        for(GSList *link=instances[i];link;link=link->next) {
+            GtkWidget *w=link->data;
+            gtk_widget_set_sensitive(w,enable);
+            if(i<60) active(w,i==tool || (i==19 && grid) || (i==30 && snap) ||
+                (gtk_widget_has_css_class(w,"tab") && i==(page ? 17 : 16)));
+        }
     }
+    if(page) visible(bars[2],true);
+    visible(props,selected);
+    static bool previously_selected;
+    if(selected && !previously_selected) expand(false,true);
+    previously_selected=selected;
+    if(!page) visible(script_query,false);
     gtk_widget_set_sensitive(props,selected && !mode);
     gtk_widget_set_sensitive(rows,!mode);
-    filter(GTK_SEARCH_ENTRY(find),NULL);
+    filter(GTK_EDITABLE(find),NULL);
     gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
 }
-void bs_focus(void) { gtk_widget_grab_focus(page ? script : canvas); }
+void bs_focus(void) { gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
 void bs_redraw(void) { gtk_widget_queue_draw(canvas); }
 void bs_dialog(int32_t kind) { bs_choose(win,kind,kind==41 ? "Place.rbxlx" : NULL); }
 int32_t bs_next(int32_t *value,float *x,float *y) {
@@ -428,6 +357,7 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
 void bs_quit(void) {
     if (timer) g_source_remove(timer);
     g_free(script_status); g_free(updates);
+    for(int i=0;i<96;i++) g_slist_free(instances[i]);
     gtk_window_destroy(win);
     g_free(current.path);
     while(!g_queue_is_empty(&queue)) {

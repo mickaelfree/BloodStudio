@@ -20,6 +20,7 @@ test: studio check
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
 ifdef FIXTURES
 	$(PYTHON) studio/inspect/check_classes.py "$(FIXTURES)" "$(BIN)" --classes
+	$(PYTHON) studio/inspect/check_hierarchy.py "$(FIXTURES)" $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)")
 endif
 	$(PYTHON) studio/scene/verify.py "$(BIN)" $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)")
 

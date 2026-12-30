@@ -49,3 +49,28 @@ python3 studio/inspect/check_classes.py "$out/fixtures" build/bloodstudio --clas
 ## Format sources
 
 The parser was written in Blood using the layout in [Rustudio's vendored rbx_binary 3.0.1](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src), in particular `core.rs`, `deserializer/header.rs`, `chunk.rs`, `deserializer/mod.rs` and `deserializer/state.rs`. Compare the [upstream Rojo implementation](https://github.com/rojo-rbx/rbx-dom/tree/1dc23ee7d9c29fe68a0860389c0ee2a4daef4037/rbx_binary/src). The upstream MIT notice is preserved in [LICENSE-rbx_binary.txt](LICENSE-rbx_binary.txt).
+
+## Binary Explorer
+
+The native editor opens a separate read-only window for binary files. Search by instance name, class or referent. The window shows 100 matching rows per page and indents up to 12 levels. Hover over the name for its actual depth. Opening the hierarchy does not replace the editable scene or run scripts.
+
+`inspect.hierarchy(data)` returns a `Vec<inspect.Node>` or fails with `inspect.Invalid`. Each node contains `depth`, `class_name`, `name`, `referent` and `parent`. Roots have depth 0 and parent −1. The function reconstructs signed instance referents from the interleaved delta columns of each INST, then resolves the two PRNT columns. An iterative traversal lists parents before children and preserves sibling order. Duplicate IDs, duplicate placement, missing references, unsupported PRNT versions, inaccurate counts and disconnected cycles fail before the viewer receives any rows.
+
+The optional string property `Name` overrides the class name. Other PROP payloads are decompressed to identify their headers. Their values are ignored. This is a structure viewer with no binary editing or conversion. The reader is stricter than Rustudio for missing or duplicate columns, invalid UTF-8, control bytes and oversized input.
+
+| Resource | Reader limit |
+| --- | ---: |
+| Input | 256 MiB |
+| Classes | 4,096 |
+| Instances | 65,536 |
+| Stored bytes per INST, PROP or PRNT | 16 MiB |
+| Decoded bytes per INST, PROP or PRNT | 8 MiB |
+| Combined decoded bytes | 64 MiB |
+| Class or instance name | 1,024 UTF-8 bytes |
+| Expanded class names, fallback names and explicit names combined | 16 MiB |
+
+The desktop file picker can enforce a smaller input limit. The following test compiles a temporary release probe with Blood 0.0.26. It verifies all 111 rows across the four pinned files against an independent Python and system liblz4 decoder. The optional Rustudio check only runs the verified three-folder fixture in an isolated offline session and checks all three paths through server-side Luau.
+
+```sh
+python3 studio/inspect/check_hierarchy.py "$out/fixtures" --rustudio "$(command -v rustudio)"
+```

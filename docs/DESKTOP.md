@@ -2,7 +2,7 @@
 
 Extract [the Linux x86-64 download](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip) and double-click **BloodStudio.desktop**. If your file manager prompts you, allow launching the trusted file. You can also double-click **build/BloodStudio** directly. Keep the folder together. If your archive manager removed execution permissions, re-enable execution for the launcher, **build/BloodStudio** and **build/bloodstudio-luau**.
 
-The packaged version targets a recent Linux x86-64 desktop with GTK 4.12+, GtkSourceView 5, Adwaita icons, glibc 2.38+ and libstdc++ with GLIBCXX_3.4.29. The relative shortcut uses /usr/bin/python3 to locate and replace itself with the executable. The native application itself does not need Python, Rustudio, Rojo, a web browser or a server. We tested on Arch Linux with a headless Wayland test display. Hardware desktops, Windows and macOS still need separate validation.
+The packaged version targets a recent Linux x86-64 desktop with GTK 4.12+, GtkSourceView 5, Adwaita icons, libcurl 7.85+, Jansson 2.10+, glibc 2.38+ and libstdc++ with GLIBCXX_3.4.29. The executable dynamically links these libraries even for offline editing. Install the system CA certificate bundle before using Open Cloud. The relative shortcut uses /usr/bin/python3 to locate and replace itself with the executable. The native application itself does not need Python, Rustudio, Rojo, a web browser or a server. We tested on Arch Linux with a headless Wayland test display. Hardware desktops, Windows and macOS still need separate validation.
 
 [Watch the editor](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4) · [Recording method](../film/desktop) · [Français](DEMARRAGE.md)
 
@@ -12,14 +12,36 @@ The packaged version targets a recent Linux x86-64 desktop with GTK 4.12+, GtkSo
 
 | Goal | Action |
 | --- | --- |
-| Start a baseplate or open a supported export | Nouveau / Ctrl+N, Ouvrir / Ctrl+O |
+| Start a baseplate or open a supported export | File → New / Ctrl+N, File → Open from File / Ctrl+O |
 | Navigate | Right-drag to orbit, middle-drag to pan, scroll to zoom, F to focus a selection |
-| Edit a block | Select in the viewport or search Explorateur, choose Déplacer or Taille, drag in X/Z or hold Shift to change Y. The snap step is 0.25 studs. |
-| Enter exact values | Change the name, position or world dimensions in Propriétés. Click Appliquer les propriétés or press Enter. Swatches apply immediately. |
-| Modify the scene | Bloc adds a Part above the selection. Ctrl+D duplicates, Ctrl+R rotates by 90° around Y, Delete removes the selection. |
-| Undo and redo | Use the top arrows or Ctrl+Z and Ctrl+Y with the viewport focused. The script buffer has its own text history. |
-| Run a test | Open Main.luau and change the colour values. Press F5 or Jouer. Move with WASD, ZQSD or arrows and jump with Space. Pause, resume with Jouer and stop with Escape. |
-| Save | Ctrl+S or Enregistrer une copie. Choose a **new** filename ending in .rbxlx on a filesystem that supports hard links. Existing files are never replaced. |
+| Edit a block | Select in the viewport or search Explorer, choose Move or Scale, drag in X/Z or hold Shift to change Y. Check the snap setting in the status bar. |
+| Enter exact values | Change the name, position or world dimensions in Properties. Press Enter to apply. Swatches apply immediately. |
+| Modify the scene | Part adds a block above the selection. Ctrl+D duplicates, Ctrl+R rotates by 90° around Y, Delete removes the selection. |
+| Undo and redo | Use Edit → Undo / Redo or Ctrl+Z and Ctrl+Y with the viewport focused. The script buffer has its own text history. |
+| Run a test | Choose Home → Script and change the colour values. Press F5 or Play. Move with WASD, ZQSD or arrows and jump with Space. Pause, resume with Play and stop with Escape. |
+| Save | File → Save to File As. Choose a **new** filename ending in .rbxlx on a filesystem that supports hard links. Existing files are never replaced. |
+
+### Ribbon and shortcuts
+
+Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. The empty Plugins tab has no installed tools. The desktop does not load plugins. The Creator Store, account login, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.
+
+- Use 1, 2 and 3 for Select, Move and Scale. Ctrl+4 selects Rotate. Drag horizontally by 60 pixels for each 90° turn. Escape cancels a drag. Ctrl+R turns the selection once. The movement checkbox toggles one-stud steps. Rotation is limited to quarter turns.
+- Cut, copy and paste a selected Part with Ctrl+X, Ctrl+C and Ctrl+V. The clipboard stays inside the running editor. It survives New and Open. Paste places the copy above the selection or the copied Part. Edit → Paste at Original Location preserves the original coordinates.
+- Ctrl+F searches Explorer or the open script. Ctrl+G jumps to a script line. Use Ctrl+Shift+P to filter Properties. Double-check unapplied values before changing the selection. The script buffer uses standard text shortcuts.
+- Alt+X toggles Explorer, Alt+G toggles the grid and F11 toggles fullscreen. Drag panel dividers to resize. Reopen closed panels from Window or choose Window → Reset Layout.
+- F5 starts or resumes Play. Shift+F5 or Escape stops it. The scene and script cannot be published during Play.
+
+### Prepare an agent copy inside the desktop
+
+Click **MCP** and select a local Rojo `.project.json` or Jump Lab. Enter a new ID, then **Create isolated copy**. This creates a sibling folder and records it in the local project registry. The original source scripts stay unchanged. **Copy MCP JSON** gives your client an stdio configuration restricted to that ID. Do not share it publicly because it contains local paths. The UI launches no model and does not change any client settings.
+
+Use **Build copy (.rbxl)** with Node.js 24+ and Rojo 7 on PATH. **Inspect build** opens the generated file in the read-only inspector. Reopen the result after rebuilding because an existing inspector holds a snapshot. This workflow operates on the chosen Rojo project independently of the current XML scene. The MCP server cannot publish. [Agent examples](AGENTS.md)
+
+## Inspect binary places and models
+
+**File → Open from File** accepts a regular local file of up to 8 MiB. A supported `.rbxl` or `.rbxm` opens a separate **read-only** hierarchy. Search by name, class or identifier. Pages contain up to 100 rows. The list includes the parent identifier and indents nested objects. The Blood decoder checks instance counts, parent links and cycles. It accepts up to 65,536 instances and 4,096 classes and falls back to the class name when the Name column is absent. Large decoded chunks, invalid names and unsupported encodings can prevent inspection.
+
+The binary inspector never runs scripts or imports those instances into the viewport. **The main window still contains the previous editable scene.** File → Publish applies to that scene only. There is no binary editing or reserialization. A separate **Publish .rbxl…** action offers the exact file bytes captured at open. It requires a lowercase .rbxl suffix, a single root Workspace, a valid hierarchy, an uncompressed closing tag and no trailing data. Models (.rbxm) have no upload action. This structural check cannot verify scripts or opaque properties.
 
 ## File and runtime boundaries
 
@@ -29,9 +51,21 @@ Opening a file does not run code. Only press Play on trusted scripts. The separa
 
 The helper has a 2 MiB limit including the generated scene, a 48 MiB VM heap, a 192 MiB address space, one second of soft CPU budget, a three-second alarm and up to 2,048 writes. Evaluation is synchronous and can briefly block the interface. This is a reduced offline runtime. It lacks general services, events, threads scheduled by the engine, networking and dynamic rigid bodies. The 240 Hz collision controller uses a box around the avatar. Closely intersecting blocks can render in the wrong order. The grid in Sky Islands is a visual reference. The character falls through it.
 
+## Send a version to an existing Roblox Place
+
+**This transfers the entire selected document, including its scripts.** Objects absent from the export will be absent from the new version. Back up the target first and use a separate test Place. The editor cannot merge a production game or verify the owner or Place name. Roblox checks the permissions of your key. Existing Place IDs only, no game creation, asset upload workflow or account sign-in.
+
+1. Find the **Place ID** on the Creator Dashboard. In an experience configuration URL ending in `/places/1234/configure`, the target is `1234`. The experience or universe ID is a different number.
+2. Follow the [Roblox place publishing guide](https://create.roblox.com/docs/cloud/guides/usage-place-publishing). Limit a user-owned Open Cloud API key to the intended experience. A draft requires `universe-places:write`. A live update requires `universe:publish`. Grant only what the operation needs.
+3. In Edit mode, use **File → Publish** or **Alt+P**. The Save to Roblox and Publish variants open the same dialog. The editor checks that the current RBXLX snapshot reopens before proceeding. To send a binary file instead, open its inspector and click **Publish .rbxl…** there. Verify the source filename before proceeding. Enter the Place ID and the key in the masked field. The default creates an **unpublished version on Roblox**. To update the live version, explicitly select the option for players.
+4. Review the ID, document size and replacement warning. Retype the same Place ID and confirm the chosen operation. Cancel before this final click to send nothing. The editor clears the input field at review and keeps the key in memory for this transfer and its status checks. It does not save it to a file, log it or put it in a command line.
+5. Check the reported revision on the Creator Dashboard. An interruption, timeout or unexpected response can leave the result unknown. **Check the destination before trying again.** Stopping the local request cannot undo a transfer Roblox already accepted.
+
+The [Linux adapter](../studio/native/publish.c) uses a background task and libcurl. It sends one HTTPS multipart PATCH to `apis.roblox.com/assets/v1/assets/{placeId}` with an `x-api-key` header, Place metadata, an explicit `published` flag and either an `application/xml` RBXLX payload or an `application/octet-stream` RBXL snapshot. TLS certificate and hostname verification are on. Automatic redirects and proxies are off. It checks the returned operation on the same host with at most 15 GET requests, two seconds apart. A confirmed result requires a matching operation path, completion, matching asset path, positive numeric revision and matching publication state. Uploads are never automatically repeated. The integration has **offline test coverage only**. No live upload has been verified.
+
 ## Build and verify
 
-Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config, GTK 4.10+ and GtkSourceView 5 development headers. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
+Use the [pinned compiler](../README.md), Clang 22, Python 3, pkg-config and development headers for GTK 4.10+, GtkSourceView 5, libcurl 7.85+ and Jansson 2.10+. The generated Tabler icon header and [MIT notice](../studio/native/LICENSE-Tabler) are included. Regeneration alone requires fontTools. The visual comparison needs Pillow. The helper also needs g++ with C++17 and the specified MIT sources. The archive contains the exact required sources in build/luau-source.zip. Extract it to build/ to obtain build/luau0-src. In a source checkout, set LUAU_SRC to the pinned Rustudio vendor/luau0-src directory instead.
 
 ```sh
 make desktop
@@ -46,6 +80,20 @@ For a headless Linux test use the bundled single-client Wayland test utility. It
 cc -std=c17 -O2 tests/wayland_test.c -o build/test-display
 python3 tools/check_desktop.py --display-wrapper build/test-display --keep build --rustudio "$(command -v rustudio)"
 python3 tools/measure_native.py --display-wrapper build/test-display --runs 3
+```
+
+### Offline publication tests
+
+The test executable wraps `curl_easy_perform` at link time. It uses synthetic data and fake replies without connecting to Roblox. Tests cover invalid IDs and keys, draft and live metadata, operation polling, cancellation, redirects, malformed responses, revision checks and rate limits. The GTK tests check binary payloads byte for byte, cancel both modes after a mismatched ID and confirm a simulated timeout after a double-click results in exactly one upload attempt. Without a display runner the GTK test is skipped.
+
+```sh
+BLOODSTUDIO_TEST_DISPLAY="$PWD/build/test-display" python3 tests/test_publish.py -v
+```
+
+For binary parity, use the [four pinned Rojo fixtures](../studio/inspect/README.md) with system liblz4. The optional Rustudio check compares three nested folder paths in an isolated session.
+
+```sh
+python3 studio/inspect/check_hierarchy.py /path/to/fixtures --rustudio "$(command -v rustudio)"
 ```
 
 ## Separate Rojo and inspection tools
@@ -72,4 +120,4 @@ A project shortcut can supply --project, --place for a separate read-only refere
 
 ## Package a tested build
 
-Build both executables and the CLI, then run the checks above. Invoke `python3 tools/package_linux.py /path/to/blood-0.0.26` with the directory containing the pinned compiler's notices. The archive uses tracked source files and the prepared binaries, Luau source archive and dashboard in build. Keep the public benchmark in build/Comparatif.html and check the archive for local data before sharing it. Public downloads are snapshots. Later source changes require a fresh package.
+Build both executables and the CLI, then run the checks above. Invoke `python3 tools/package_linux.py /path/to/blood-0.0.26` with the directory containing the pinned compiler's notices. The archive uses tracked source files and the prepared binaries, Luau source archive and dashboard in build. The packager needs binutils (readelf) to check dynamic library dependencies and checks that binary inspection, publishing sources and the Tabler notice are tracked. Install the runtime libraries separately. Keep the public benchmark in build/Comparatif.html and check the archive for local data before sharing it. Public downloads are snapshots. Later source changes require a fresh package.

@@ -36,6 +36,7 @@ static void action(void) {
     drag(3,7,56,143,-11);
     zoom_steps(56,73,-1.35f);
     drag(2,74,87,-26,7);
+    if(frame==76) g_signal_emit_by_name(tabs[1],"clicked");
     if(frame==88) select_part("Pont 01");
     if(frame==101) click(28);
     if(frame==115) click(24);
@@ -48,7 +49,9 @@ static void action(void) {
     if(frame==156) click(18);
     if(frame==163) click(26);
     if(frame==175) select_part("Pont 02");
+    if(frame==185) g_signal_emit_by_name(tabs[4],"clicked");
     if(frame==188) click(17);
+    if(frame==237) g_signal_emit_by_name(tabs[0],"clicked");
     if(frame==238) click(13);
     if(frame==239) {
         check_frame(mode==1 && timer && script_status && strstr(script_status,"Sky Islands"));
@@ -66,6 +69,20 @@ static void action(void) {
     }
     drag(3,370,400,-145,-16);
     if(frame==403) click(15);
+    if(frame==428) click(29);
+    if(frame==492) {
+        GListModel *windows=gtk_window_get_toplevels();
+        gboolean dismissed=FALSE;
+        for(guint i=0;i<g_list_model_get_n_items(windows);i++) {
+            g_autoptr(GtkWindow) dialog=g_list_model_get_item(windows,i);
+            if(gtk_window_get_transient_for(dialog)==win) {
+                gtk_window_close(dialog);
+                dismissed=TRUE;
+                break;
+            }
+        }
+        check_frame(dismissed);
+    }
 }
 static gboolean record_frame(gpointer data) {
     (void)data;
@@ -73,8 +90,16 @@ static gboolean record_frame(gpointer data) {
     if (++startup < 9) return G_SOURCE_CONTINUE;
     if(!gtk_widget_get_mapped(GTK_WIDGET(win))) return G_SOURCE_CONTINUE;
     g_autofree char *path = g_strdup_printf("%s/%04d.png",capture_dir,frame);
-    if (!bs_snapshot(win,path)) return G_SOURCE_CONTINUE;
-    if(++frame==432) {
+    if(frame>=429 && frame<492) {
+        GListModel *windows=gtk_window_get_toplevels();
+        gboolean captured=FALSE;
+        for(guint i=0;i<g_list_model_get_n_items(windows);i++) {
+            g_autoptr(GtkWindow) dialog=g_list_model_get_item(windows,i);
+            if(gtk_window_get_transient_for(dialog)==win) captured=bs_snapshot(dialog,path);
+        }
+        if(!captured) return G_SOURCE_CONTINUE;
+    } else if (!bs_snapshot(win,path)) return G_SOURCE_CONTINUE;
+    if(++frame==504) {
         check_frame(mode==0);
         g_free(capture_dir);
         post(91,0,0,0);
@@ -87,3 +112,6 @@ void bs_exercise(const uint8_t *folder,size_t len) {
     capture_dir = copy_text(folder,len);
     g_timeout_add(38,record_frame,NULL);
 }
+
+// The production capture hook is not used by the film harness.
+void bs_capture_only(void) {}

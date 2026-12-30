@@ -3,7 +3,7 @@
   <p><strong>Edit a 3D world, write Luau and press Play. A native desktop port of Rustudio in progress.</strong></p>
   <p>
     <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip"><strong>↓ Download for Linux x86-64</strong></a> &nbsp; · &nbsp;
-    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4"><strong>▶ Watch the editor in 18 seconds</strong></a> &nbsp; · &nbsp;
+    <a href="https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/editor.mp4"><strong>▶ Watch the editor in 21 seconds</strong></a> &nbsp; · &nbsp;
     <a href="docs/DEMARRAGE.md">Français</a> &nbsp; · &nbsp;
     <a href="docs/AGENTS.md">MCP &amp; CLI</a>
   </p>
@@ -15,19 +15,22 @@
 
 ## Launch the desktop editor
 
-Extract the entire Linux archive. Double-click **BloodStudio.desktop** or open the **BloodStudio** executable inside **build**. The prebuilt editor uses GTK 4.12+, GtkSourceView 5 and a recent Linux x86-64 system. See [desktop requirements](docs/DESKTOP.md) for details. Native Windows and macOS builds are pending.
+Extract the entire Linux archive. Double-click **BloodStudio.desktop** or open the **BloodStudio** executable inside **build**. The prebuilt editor uses GTK 4.12+, GtkSourceView 5, libcurl, Jansson and a recent Linux x86-64 system. See [desktop requirements](docs/DESKTOP.md) for details. Native Windows and macOS builds are pending.
 
-1. Select **Pont 02** in Sky Islands. Drag in the viewport or edit the dimensions in **Propriétés**. Right-drag to orbit and scroll to zoom.
-2. Open **Main.luau**. Change the three numbers in `Color3.fromRGB`. Click **Jouer** and watch the bridge change colour. Move with WASD, ZQSD or the arrows and jump with Space.
-3. Press Escape to return to the original edit state. **Enregistrer une copie** creates a fresh RBXLX file. Choose an unused filename.
+1. Expand **Workspace** in **Explorer** and select **Pont 02**. Drag it or edit its dimensions in **Properties**. Right-drag to orbit and scroll to zoom.
+2. Choose **Home → Script**, edit the numbers in `Color3.fromRGB` and press **F5**. Move with WASD, ZQSD or the arrows and jump with Space.
+3. Press Escape to return to the original scene. **File → Save to File As** creates a fresh RBXLX file. Choose an unused filename.
+4. To work with an agent, click **MCP**. Choose **Jump Lab** or a Rojo manifest, create a named copy and use **Copy MCP JSON**. Your MCP client edits that copy. **Build copy (.rbxl) → Inspect build** opens its binary hierarchy. This workflow needs Node.js 24+ and Rojo 7. It is separate from the Sky Islands document.
 
-This preview can reopen its own supported block scenes with one optional server script. **General Roblox places and existing games are still unsupported in this editor.** The [desktop guide](docs/DESKTOP.md) lists the available APIs and the separate Rojo tools. The captured Play sequence runs at half speed for readability.
+**File → Publish** (Alt+P) opens a confirmation dialog for the editable scene. A supported binary Place has its own **Publish .rbxl…** button in the inspector. Both default to an unpublished version on an existing Roblox Place. **The upload replaces the entire content in that version. Use a test Place.** [Open Cloud setup and limitations](docs/DESKTOP.md#send-a-version-to-an-existing-roblox-place). Tested offline with simulated responses only.
+
+This preview can edit its own block scenes with one optional server script. **General Roblox games are still read-only or unsupported.** The six tabs follow Rustudio’s layout. Grey commands are unavailable. The [visual comparison](docs/VISUAL.md) covers the same synthetic scene in both editors. The captured Play sequence runs at half speed for readability.
 
 ### What runs in Blood
 
-The main executable, editor commands, camera, perspective projection, selection, history, scene model, XML workflows and static-block controller use Blood. C connects GTK and Cairo. A separate C++ process runs open-source Luau once at Play start. It exposes a small Workspace API. BloodStudio runs without an installed Rustudio, browser or local server.
+The main executable, editor commands, camera, perspective projection, selection, history, scene model, XML workflows and static-block controller use Blood. The GTK widgets, Cairo drawing calls and Open Cloud transport use C. The MCP server uses Node.js. A separate C++ process runs open-source Luau once at Play start. It exposes a small Workspace API. BloodStudio runs without an installed Rustudio, browser or local server.
 
-Three [Linux desktop traces](results/desktop-linux.json) recorded median peak memory of **121.1 MiB RSS** and **102.1 MiB PSS** during editing, captures and Play. These are two ways of accounting for the same memory. There is no matched editor speed or RAM comparison yet. [Method and limits](docs/PERFORMANCE.md)
+Three [Linux desktop traces](results/desktop-linux.json) recorded median peak memory of **120.7 MiB RSS** and **74.8 MiB PSS** during editing, captures and Play. These are two ways of accounting for the same memory. There is no matched editor speed or RAM comparison yet. [Method and limits](docs/PERFORMANCE.md)
 
 ## Optional agent tools
 

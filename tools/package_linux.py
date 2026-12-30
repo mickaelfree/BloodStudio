@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
@@ -11,13 +12,42 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
+DESKTOP_SOURCES = {
+    'studio/native/agents.c', 'tests/test_native_agents.py', 'studio/native/menus.blood',
+    'studio/native/ribbon.blood', 'studio/native/chrome.h', 'agents/bloodstudio.mjs',
+    'studio/native/publish.c', 'studio/native/binary.c', 'studio/native/binary.blood',
+    'studio/inspect/hierarchy.blood', 'studio/inspect/LICENSE-rbx_binary.txt',
+    'studio/native/tabler.h', 'studio/native/LICENSE-Tabler',
+    'tools/build_native.py', 'tools/build_luau.py', 'tools/tabler.py',
+    'tests/test_publish.py', 'tests/publish_mock.c',
+}
+# The prebuilt editor links to system libraries, which are not distributed here.
+# Reject a stale binary built before the publishing or source editor bindings.
+DESKTOP_LIBRARIES = ('libgtk-4', 'libgtksourceview-5', 'libcurl', 'libjansson')
+
+
+def check_desktop(files):
+    missing = DESKTOP_SOURCES.difference(files)
+    if missing:
+        raise SystemExit('Missing tracked desktop sources or notices: ' + ', '.join(sorted(missing)))
+    binary = ROOT / 'build/BloodStudio'
+    dynamic = subprocess.check_output(['readelf', '-d', binary], env={'LC_ALL': 'C'}, text=True)
+    needed = re.findall(r'\(NEEDED\).*?\[([^\]]+)\]', dynamic)
+    for library in DESKTOP_LIBRARIES:
+        if not any(name.startswith(library + '.so') for name in needed):
+            raise SystemExit(f'Missing {library} dependency in build/BloodStudio. Rebuild the desktop.')
 
 
 def package(notices, dest):
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
+    check_desktop(files)
     files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio',
               'build/bloodstudio-luau', 'build/luau-source.zip']
+    for path in files:
+        source = ROOT / path
+        if not source.is_file() or source.is_symlink() or source.resolve() != source:
+            raise SystemExit(f'Expected a regular package file: {path}')
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / NAME
 

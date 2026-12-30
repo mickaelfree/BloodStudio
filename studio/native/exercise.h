@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+static bool capture_only;
+void bs_capture_only(void) { capture_only=true; }
 // --self-test only. Drive the GTK controls through their normal event handlers.
 #include <stdlib.h>
 
@@ -26,9 +28,13 @@ static void test_click(int id) {
     g_signal_emit_by_name(buttons[id], "clicked");
 }
 
-static void test_capture(const char *file) {
+static bool test_capture(const char *file) {
     g_autofree char *path = g_build_filename(test_dir, file, NULL);
-    require_test(bs_snapshot(win, path), file);
+    // A just-resized GTK stack may have no committed render node yet.
+    static int retries;
+    if (bs_snapshot(win,path)) { retries=0; return true; }
+    require_test(++retries<6,file);
+    return false;
 }
 
 static int count_parts(const char *name) {
@@ -57,14 +63,69 @@ static void test_saved_part(void) {
     }
 }
 
+static GtkWidget *test_find(GtkWidget *parent,const char *label) {
+    if(GTK_IS_BUTTON(parent) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(parent)),label))
+        return parent;
+    for(GtkWidget *w=gtk_widget_get_first_child(parent);w;w=gtk_widget_get_next_sibling(w)) {
+        GtkWidget *hit=test_find(w,label);
+        if(hit) return hit;
+    }
+    return NULL;
+}
+static GtkWindow *test_child(GtkWindow *parent) {
+    GListModel *windows=gtk_window_get_toplevels();
+    for(guint i=0;i<g_list_model_get_n_items(windows);i++) {
+        GtkWindow *w=g_list_model_get_item(windows,i);
+        if(gtk_window_get_transient_for(w)==parent && gtk_widget_get_mapped(GTK_WIDGET(w))) return w;
+        g_object_unref(w);
+    }
+    return NULL;
+}
+// Synthetic one-Workspace snapshot only. The test never enters a key.
+static void test_binary(bool place) {
+    static const char data[] =
+        "<roblox!\x89\xff\r\n\x1a\n\0\0" "\1\0\0\0\1\0\0\0" "\0\0\0\0\0\0\0\0"
+        "INST\0\0\0\0\x1b\0\0\0\0\0\0\0" "\0\0\0\0\x09\0\0\0Workspace\1\1\0\0\0\0\0\0\0\1"
+        "PRNT\0\0\0\0\x0d\0\0\0\0\0\0\0" "\0\1\0\0\0\0\0\0\0\0\0\0\1"
+        "END\0\0\0\0\0\x09\0\0\0\0\0\0\0</roblox>";
+    g_autofree char *path=g_build_filename(test_dir,place?"test.rbxl":"model.rbxm",NULL);
+    extern bool bs_save_copy(const uint8_t*,size_t,const uint8_t*,size_t);
+    require_test(bs_save_copy((const uint8_t*)path,strlen(path),(const uint8_t*)data,sizeof(data)-1),
+                 "prepare synthetic binary");
+    bs_path(40,path);
+}
 static gboolean exercise_step(gpointer data) {
     (void)data;
+    if (capture_only && test_step>=1) {
+        const char *names[]={"Home","Model","Avatar","UI","Script","Plugins"};
+        if(test_step<6) {
+            const char *name=names[test_step];
+            require_test(!g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(ribbons)),name),"selected ribbon tab");
+            g_autofree char *file=g_strdup_printf("ribbon-%s.png",name);
+            if(!test_capture(file)) return G_SOURCE_CONTINUE;
+            ++test_step;
+            if(test_step<6) {
+                g_signal_emit_by_name(tabs[test_step],"clicked");
+                return G_SOURCE_CONTINUE;
+            }
+        }
+        g_print("Capture: %s\n",test_dir);
+        g_clear_pointer(&test_file,g_free);
+        g_clear_pointer(&test_dir,g_free);
+        post(91,0,0,0);
+        return G_SOURCE_REMOVE;
+    }
     switch (++test_step) {
     case 1:
         require_test(gtk_widget_get_mapped(canvas) && gtk_widget_get_width(canvas) > 0,
                      "scene presented");
         initial_count = count_parts(NULL);
-        test_capture("editor.png");
+        if(!test_capture("editor.png")) { --test_step; return G_SOURCE_CONTINUE; }
+        if (capture_only) {
+            require_test(tab_count==6,"six ribbon tabs");
+            g_signal_emit_by_name(tabs[1],"clicked");
+            break;
+        }
         test_click(9);
         break;
     case 2:
@@ -107,7 +168,7 @@ static gboolean exercise_step(gpointer data) {
         gtk_text_buffer_set_text(buffer, test_source, -1);
         break;
     case 10:
-        test_capture("script.png");
+        if(!test_capture("script.png")) { --test_step; return G_SOURCE_CONTINUE; }
         bs_path(41, test_file);
         break;
     case 11:
@@ -137,6 +198,7 @@ static gboolean exercise_step(gpointer data) {
     }
     case 15:
         require_test(mode == 1 && timer != 0, "play");
+        require_test(!gtk_widget_is_sensitive(buttons[29]),"no publish during play");
         require_test(strstr(gtk_label_get_text(GTK_LABEL(message)), "Arrivée & départ")!=NULL,
                      "Luau print reached output");
         require_test(g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entries[2])),NULL)==7,
@@ -153,7 +215,7 @@ static gboolean exercise_step(gpointer data) {
         break;
     case 17:
         require_test(mode != 0 && !timer, "pause");
-        test_capture("play.png");
+        if(!test_capture("play.png")) { --test_step; return G_SOURCE_CONTINUE; }
         test_click(15);
         break;
     case 18:
@@ -170,6 +232,7 @@ static gboolean exercise_step(gpointer data) {
         break;
     case 20:
         require_test(count_parts(NULL)==1, "new baseplate");
+        test_click(7);
         // Begin a Shift + drag from the center of the baseplate.
         post(35,11,gtk_widget_get_width(canvas)*0.5f,gtk_widget_get_height(canvas)*0.5f);
         post(36,0,0,-12);
@@ -192,6 +255,102 @@ static gboolean exercise_step(gpointer data) {
                      "invalid Luau update rejected");
         require_test(g_ascii_strtod(gtk_editable_get_text(GTK_EDITABLE(entries[5])),NULL)==1,
                      "invalid update preserved size");
+        require_test(tab_count==6,"six tabs");
+        for (int i=0;i<6;i++) {
+            g_signal_emit_by_name(tabs[i],"clicked");
+            require_test(!g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(ribbons)),
+                                    gtk_button_get_label(GTK_BUTTON(tabs[i]))),"switch tab");
+        }
+        for (int i=0;i<4;i++) {
+            test_click(60+i);
+            require_test(!shown(side[i]),"hide dock");
+        }
+        test_click(67);
+        for (int i=0;i<4;i++) require_test(shown(side[i]),"restore dock");
+        gtk_editable_set_text(GTK_EDITABLE(find),"Base");
+        require_test(shown(rows) && shown(gtk_widget_get_first_child(rows)),"Explorer search");
+        gtk_editable_set_text(GTK_EDITABLE(find),"Missing");
+        require_test(!shown(gtk_widget_get_first_child(rows)),"Explorer nonmatch");
+        gtk_editable_set_text(GTK_EDITABLE(find),"Main");
+        require_test(shown(bars[5]) && !shown(workspace_button),"Explorer script search");
+        gtk_editable_set_text(GTK_EDITABLE(find),"");
+        test_click(30);
+        test_click(31);
+        break;
+    case 24:
+        require_test(tool==31 && gtk_widget_has_css_class(buttons[30],"active"),"Rotate and Snap");
+        test_click(46);
+        break;
+    case 25:
+        test_click(47);
+        break;
+    case 26:
+        require_test(count_parts(NULL)==2,"paste");
+        test_click(4);
+        break;
+    case 27:
+        require_test(count_parts(NULL)==1,"undo paste");
+        test_click(70);
+        break;
+    case 28:
+        require_test(page && shown(script_query),"script find");
+        gtk_editable_set_text(GTK_EDITABLE(script_query),"Vector3");
+        g_signal_emit_by_name(script_query,"activate");
+        require_test(gtk_text_buffer_get_has_selection(buffer),"select found text");
+        test_click(82);
+        break;
+    case 29:
+        require_test(!page && !shown(bars[2]),"close script tab");
+        require_test(pressed(NULL,GDK_KEY_p,0,GDK_ALT_MASK,NULL),"Alt+P");
+        break;
+    case 30: {
+        GListModel *windows=gtk_window_get_toplevels();
+        gboolean dismissed=FALSE;
+        for(guint i=0;i<g_list_model_get_n_items(windows);i++) {
+            g_autoptr(GtkWindow) w=g_list_model_get_item(windows,i);
+            if(!g_strcmp0(gtk_window_get_title(w),"Roblox Open Cloud")) {
+                require_test(gtk_window_get_modal(w) && gtk_window_get_transient_for(w)==win,
+                             "review is modal");
+                gtk_window_close(w);
+                dismissed=TRUE;
+                break;
+            }
+        }
+        require_test(dismissed,"cancel publication without input");
+        break;
+    }
+    case 31:
+        require_test(count_parts(NULL)==1 && mode==0,"dismissal preserved scene");
+        test_binary(true);
+        break;
+    case 32: {
+        g_autoptr(GtkWindow) w=test_child(win);
+        require_test(w && gtk_window_get_modal(w),"open immutable binary without discarding changes");
+        GtkWidget *b=test_find(GTK_WIDGET(w),"Publish .rbxl…");
+        require_test(b!=NULL,"binary upload available");
+        g_signal_emit_by_name(b,"clicked");
+        break;
+    }
+    case 33: {
+        g_autoptr(GtkWindow) w=test_child(win);
+        require_test(w!=NULL,"binary window kept");
+        g_autoptr(GtkWindow) review=test_child(w);
+        require_test(review && !g_strcmp0(gtk_window_get_title(review),"Roblox Open Cloud"),
+                     "binary upload confirmation");
+        gtk_window_close(review);
+        gtk_window_close(w);
+        test_binary(false);
+        break;
+    }
+    case 34: {
+        g_autoptr(GtkWindow) w=test_child(win);
+        require_test(w && !test_find(GTK_WIDGET(w),"Publish .rbxl…"),"no model upload");
+        gtk_window_close(w);
+        break;
+    }
+    case 35:
+        require_test(count_parts("Baseplate")==1 && strstr(gtk_label_get_text(GTK_LABEL(title)),"•"),
+                     "inspecting two binaries preserved unsaved document");
         g_print("BloodStudio test: %s\n", test_dir);
         g_clear_pointer(&test_file, g_free);
         g_clear_pointer(&test_dir, g_free);
