@@ -543,9 +543,11 @@ void bs_binary_source(BinaryView *v, const uint8_t *text, size_t length) {
 }
 
 void bs_binary_face(BinaryView *v, uint64_t index, float ax,float ay,float bx,float by,
-                    float cx,float cy,float dx,float dy,float shade) {
+                    float cx,float cy,float dx,float dy,float shade,
+                    float za,float zb,float zc,float zd) {
     if (index>=v->rows->len || v->limit || !isfinite(shade)) return;
-    BsBinaryFace face = {index,{ax,ay,bx,by,cx,cy,dx,dy},shade};
+    BsBinaryFace face = {index,{ax,ay,bx,by,cx,cy,dx,dy},shade,{za,zb,zc,zd}};
+    for (int i=0;i<4;i++) if (!(face.inv_z[i]>0) || !isfinite(face.inv_z[i])) return;
     for (int i=0;i<8;i++) if (!isfinite(face.xy[i])) return;
     g_array_append_val(v->faces,face);
 }

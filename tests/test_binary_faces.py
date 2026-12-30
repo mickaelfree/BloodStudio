@@ -18,7 +18,7 @@ static uint64_t pick_unlocked(const BsBinaryFace *faces, size_t n, BsBinaryFit f
 }
 
 static void check_fit(void) {
-    BsBinaryFace full = {0, {-100,-100, 800,-100, 800,500, -100,500}, 1};
+    BsBinaryFace full = {0, {-100,-100, 800,-100, 800,500, -100,500}, 1, {1,1,1,1}};
     BsBinaryFit f = bs_binary_fit(960, 480);
     assert(f.x == 160 && f.y == 0 && f.scale == 1);
     assert(pick_unlocked(&full, 1, f, 160, 0) == 0);
@@ -45,9 +45,9 @@ static void check_overlap(void) {
     // A clipped final triangle
     // overlaps a clockwise diamond and a counterclockwise background.
     BsBinaryFace faces[] = {
-        {0, {0,0, 0,240, 240,240, 240,0}, 1},
-        {525, {100,20, 180,100, 100,180, 20,100}, .6f},
-        {1, {100,100, 160,100, 100,160, 100,160}, .8f}
+        {0, {0,0, 0,240, 240,240, 240,0}, 1, {1,1,1,1}},
+        {525, {100,20, 180,100, 100,180, 20,100}, .6f, {1,1,1,1}},
+        {1, {100,100, 160,100, 100,160, 100,160}, .8f, {1,1,1,1}}
     };
     BsBinaryFit f = bs_binary_fit(640, 480);
     assert(pick_unlocked(faces, 3, f, 20, 20) == 0);
@@ -77,12 +77,56 @@ static void check_overlap(void) {
     }
 }
 
+static void check_depth(void) {
+    // At x=120 the two planes meet. Comparing interpolated z rather
+    // than reciprocal z would incorrectly put the flat part first at x=150.
+    BsBinaryFace ramp = {5, {0,0, 240,0, 240,240, 0,240}, 1, {.25f,1.25f,1.25f,.25f}};
+    BsBinaryFace flat = {9, {0,0, 0,240, 240,240, 240,0}, 1, {.75f,.75f,.75f,.75f}};
+    BsBinaryFace faces[] = {ramp,flat}, reverse[] = {flat,ramp};
+    BsBinaryFit f = bs_binary_fit(640,480);
+    // Both triangles, their diagonal, opposite windings, and outer edges.
+    for (int x=0; x<=240; ++x) {
+        for (int y=0; y<=240; ++y) {
+            assert(fabs(bs_binary_depth(&ramp,x,y) - (.25 + x/240.0)) < 1e-12);
+            assert(pick_unlocked(faces,2,f,x,y)==(x>120 ? 5 : 9));
+            assert(pick_unlocked(reverse,2,f,x,y)==(x<120 ? 9 : 5));
+        }
+    }
+    BsBinaryStyle styles[10] = {0};
+    styles[5].transparency = 1;
+    assert(bs_binary_pick(faces,2,f,150,30,styles,10)==5);
+    styles[5].locked = 1;
+    assert(bs_binary_pick(faces,2,f,150,30,styles,10)==9);
+    BsBinaryFit moved = {-31.25,11.75,1.375};
+    assert(pick_unlocked(faces,2,moved,moved.x+150*moved.scale,moved.y+30*moved.scale)==5);
+    BsBinaryFace clipped = {7, {0,0, 240,0, 0,240, 0,240}, 1, {10,.25f,.25f,.25f}};
+    assert(bs_binary_depth(&clipped,0,0)==10);
+    assert(bs_binary_depth(&clipped,60,60)==5.125);
+    assert(bs_binary_depth(&clipped,100,140)==.25);
+    assert(bs_binary_depth(&clipped,100,141)==0);
+    BsBinaryFace parallel = {11, {0,0, 388.3f,0, 388.3f,221.6f, 0,221.6f},
+                             1, {.3f,.3f,.3f,.3f}};
+    assert(bs_binary_depth(&parallel,147,20)==.3f);
+    // Invalid depths or coordinates anywhere in the face invalidate it.
+    const float bad[] = {NAN,INFINITY,-INFINITY,0,-1};
+    for (int i=0; i<4; ++i) {
+        for (size_t j=0; j<sizeof(bad)/sizeof(bad[0]); ++j) {
+            faces[0] = ramp;
+            faces[0].inv_z[i] = bad[j];
+            assert(pick_unlocked(faces,2,f,150,30)==9);
+        }
+        faces[0] = ramp;
+        faces[0].xy[2*i+1] = NAN;
+        assert(pick_unlocked(faces,2,f,150,30)==9);
+    }
+}
+
 static void check_degenerate(void) {
     BsBinaryFace invalid[] = {
-        {2, {2,2, 2,2, 2,2, 2,2}, 1},
-        {3, {0,0, 10,10, 30,30, 30,30}, 1},
-        {4, {0,0, 100,0, 100,NAN, 0,100}, 1},
-        {5, {0,0, INFINITY,0, 100,100, 0,100}, 1}
+        {2, {2,2, 2,2, 2,2, 2,2}, 1, {1,1,1,1}},
+        {3, {0,0, 10,10, 30,30, 30,30}, 1, {1,1,1,1}},
+        {4, {0,0, 100,0, 100,NAN, 0,100}, 1, {1,1,1,1}},
+        {5, {0,0, INFINITY,0, 100,100, 0,100}, 1, {1,1,1,1}}
     };
     BsBinaryFit f = bs_binary_fit(640, 480);
     assert(pick_unlocked(invalid, 4, f, 2, 2) == UINT64_MAX);
@@ -125,6 +169,7 @@ int main(void) {
     check_tree();
     check_fit();
     check_overlap();
+    check_depth();
     check_degenerate();
     return 0;
 }

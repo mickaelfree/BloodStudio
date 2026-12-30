@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Draw the same ordered polygons that bs_binary_pick tests in reverse.
+// Draw the Blood camera polygons, preserving selection outlines.
 #pragma once
-#include <cairo.h>
-#include "binary_faces.h"
+#include "depth_clip.h"
 
 static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryFace *faces,
                                    size_t n, const BsBinaryStyle *styles, size_t count) {
@@ -21,6 +20,11 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
     cairo_paint(cr);
     cairo_pattern_destroy(sky);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    // Bound the extra work on dense imports. Larger previews keep the
+    // existing painter. Picking always tests all supplied faces.
+    BsDepthPlane planes[BS_MAX_PLANES];
+    if (n<=BS_MAX_PLANES)
+        for (size_t i=0; i<n; ++i) planes[i]=bs_binary_plane(&faces[i]);
     for (size_t i=0; i<n; i++) {
         const BsBinaryFace *f = &faces[i];
         const BsBinaryStyle *style = styles && f->index<count ? &styles[f->index] : NULL;
@@ -30,6 +34,14 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
         double t = style ? style->transparency : 0;
         double alpha = t >= 1 ? 0 : (t > 0 ? 1 - t : 1);
         if (!alpha && !selected) continue;
+        if (n<=BS_MAX_PLANES) {
+            cairo_save(cr);
+            for (size_t j=0; planes[i].near_z>0 && j<i; ++j) {
+                uint64_t row=faces[j].index;
+                if (row==f->index || (styles && row<count && styles[row].transparency>0)) continue;
+                bs_binary_occlude(cr,&faces[j],planes[j],planes[i],640,480);
+            }
+        }
         cairo_move_to(cr,f->xy[0],f->xy[1]);
         for (int j=2; j<8; j+=2) cairo_line_to(cr,f->xy[j],f->xy[j+1]);
         cairo_close_path(cr);
@@ -46,6 +58,7 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
         else cairo_set_source_rgba(cr,0.12,0.18,0.25,0.35*alpha);
         cairo_set_line_width(cr,(selected ? 2 : 0.6)/fit.scale);
         cairo_stroke(cr);
+        if (n<=BS_MAX_PLANES) cairo_restore(cr);
     }
     cairo_restore(cr);
 }

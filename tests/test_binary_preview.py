@@ -47,6 +47,17 @@ class BinaryPreviewTests(unittest.TestCase):
             3: ((-6, 6), (-0.5, 0.5), (-4, 4)),
         })
 
+    def test_crossing_geometry(self):
+        data = fixture(crossing=True, locked=(0, 0), transparency=(0, 0))
+        beacon, deck = expected(data, None)[2:4]
+        self.assertEqual((beacon["referent"], deck["referent"]), (22, 11))
+        for row, slope in ((beacon, 0.6), (deck, -0.6)):
+            self.assertAlmostEqual(row["cframe"]["back"]["x"], slope)
+            self.assertAlmostEqual(row["cframe"]["right"]["z"], -slope)
+            self.assertEqual(row["size"], dict(x=8, y=6, z=0.5))
+            self.assertEqual(row["cframe"]["position"], dict(x=0, y=0, z=0))
+            self.assertEqual((row["transparency"], row["locked"]), (0, 0))
+
     def test_invalid_flag(self):
         with self.assertRaisesRegex(ValueError, "Boolean"):
             expected(fixture("bool"), None)
@@ -59,6 +70,7 @@ class BinaryPreviewTests(unittest.TestCase):
         variants = {
             None: {},
             "wide-floor": {"locked": None},
+            "crossing": {"crossing": True, "locked": (0, 0), "transparency": (0, 0)},
             "invisible": {"transparency": (0.25, 1.0)},
             "locked-front": {"locked": (0, 1)},
         }
@@ -73,7 +85,7 @@ class BinaryPreviewTests(unittest.TestCase):
                 for key in ("CACHE", "CONFIG", "DATA", "STATE"):
                     env[f"XDG_{key}_HOME"] = str(home / key.lower())
                 place = home / {"invisible": "Invisible.rbxl", "locked-front": "Locked.rbxl",
-                                "wide-floor": "Wide.rbxl"}.get(fault, "Harbor.rbxl")
+                                "crossing": "Crossing.rbxl", "wide-floor": "Wide.rbxl"}.get(fault, "Harbor.rbxl")
                 wide = fault == "wide-floor"
                 invalid = fault not in variants
                 data = fixture(fault) if invalid else fixture(**variants[fault])

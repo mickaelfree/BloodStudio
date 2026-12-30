@@ -56,7 +56,7 @@ def vectors(*rows):
     return b"".join(planes(map(rotated, axis)) for axis in zip(*rows))
 
 
-def fixture(fault=None, *, transparency=(0.25, 0.625), locked=(1, 0), foreign=False):
+def fixture(fault=None, *, transparency=(0.25, 0.625), locked=(1, 0), foreign=False, crossing=False):
     """Two sibling Parts in reverse PRNT order and one server script."""
     classes = [
         ("Workspace", [1], ["Workspace"], True),
@@ -105,13 +105,23 @@ def fixture(fault=None, *, transparency=(0.25, 0.625), locked=(1, 0), foreign=Fa
         prop(1, "Transparency", OPAQUE)
         prop(1, "Locked", OPAQUE)
     sizes = b"\x0e" + vectors((12, 1, 8), (2, 5, 1.5))
+    if crossing:
+        sizes = b"\x0e" + vectors((8, 6, 0.5), (8, 6, 0.5))
     prop(2, "size", sizes[:-1] if fault == "short" else sizes)
     if fault == "duplicate":
         prop(2, "Size", sizes)
     # Rotation 2 is identity. The second matrix is a quarter turn about Y.
     matrix = struct.pack("<9f", 0, 0, 1, 0, 1, 0, -1, 0, 0)
     frames = bytes([16, 1 if fault == "rotation" else 2, 0]) + matrix
-    prop(2, "CFrame", frames + vectors((0, 0, 0), (4, 3, float("nan") if fault == "nan" else 0)))
+    if crossing:
+        # Deck and Beacon intersect at their centers. Their front faces
+        # exchange depth across the vertical middle of the viewport.
+        frames = b"\x10" + b"".join(
+            b"\x00" + struct.pack("<9f", 0.8, 0, s, 0, 1, 0, -s, 0, 0.8)
+            for s in (-0.6, 0.6))
+        prop(2, "CFrame", frames + vectors((0, 0, 0), (0, 0, 0)))
+    else:
+        prop(2, "CFrame", frames + vectors((0, 0, 0), (4, 3, float("nan") if fault == "nan" else 0)))
     prop(2, "UnknownPreviewData", OPAQUE)
     prop(4, "Source", b"\x01" + string(b"\xff" if fault == "utf8" else SOURCE))
     order = [1, 4, 22, 11, 31, 33]

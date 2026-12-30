@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Depth at the pointer · source candidate based on 1faed3f · 30 December 2026
+
+The editable Blood camera and the read-only binary viewport now compare surfaces at the pointer. The [pinned Rustudio picker](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/viewport.rs#L824-L847) keeps the nearest eligible intersection. Our [implementation](../studio/inspect/README.md) interpolates reciprocal camera depth over projected box triangles. It skips locked binary parts but keeps invisible unlocked parts selectable. In both views the Cairo adapter corrects opaque occlusion for up to 256 faces. This bound limits pairwise work. Larger frames and translucent surfaces can still show incorrect overlap.
+
+- Run `python3 -B -m unittest discover -s tests -p 'test_binary*.py' -v`. The C picker at -O2 matched an independent ray/box calculation on 40,672 queries across two scenes and another 1,271 on a third grid. A separate two-plane test checked both draw orders at 58,081 positions. The Cairo test compared picks and pixels on 12,840 samples. The editable clip also passed a 960 × 640 check. Cairo ran separately with local declarations and the Linux runtime under UBSan. All inputs were synthetic.
+- The release Blood camera test targets the same third grid. The GTK exercise opens a generated Crossing.rbxl and clicks both panels before and after zooming and panning. These checks require the missing Blood and GTK toolchain. The existing CLI-dependent Python tests also require a build. No new Rustudio executable comparison, editor timing or screenshot measurement was possible here.
+- Before integration, run the four make targets listed below, validate the wide floor and script restoration and repeat the six visual comparisons. Next check selection focus, orbit, mesh silhouettes and transparency ordering. Keep binary editing disabled and preserve the launcher until the desktop passes.
+
 ## Read-only binary transparency and selection candidate · 30 December 2026
 
 Based on `18f017d`. The [Blood reader](../studio/inspect/README.md) associates Transparency and Locked with each instance before PRNT reorders the rows. The desktop uses these properties for compositing, Properties and selection. Locked pieces remain available in Explorer. A fully transparent, unlocked part is still a click target. Filtering the same script no longer resets its text buffer. Closing a binary inspection returns focus to the previous Main search field if it was active.

@@ -4,9 +4,11 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "depth_clip.h"
 
 static cairo_surface_t *frame, *sky;
 static cairo_t *brush;
+static BsDepthFrame depth_frame;
 
 void bs_end(void) {
     g_clear_pointer(&brush, cairo_destroy);
@@ -93,7 +95,7 @@ void bs_line(float x1, float y1, float x2, float y2,
     cairo_stroke(brush);
 }
 
-void bs_quad(float ax, float ay, float bx, float by, float cx, float cy,
+static void draw_quad(float ax, float ay, float bx, float by, float cx, float cy,
              float dx, float dy, uint32_t rgb, float shade, int32_t outline) {
     if (!brush)
         return;
@@ -119,6 +121,26 @@ void bs_quad(float ax, float ay, float bx, float by, float cx, float cy,
         cairo_set_line_width(brush, 0.8);
     }
     cairo_stroke(brush);
+}
+
+void bs_face_count(uint64_t count) {
+    depth_frame.count = count<=BS_MAX_PLANES ? 0 : BS_MAX_PLANES;
+}
+
+void bs_quad(float ax, float ay, float bx, float by, float cx, float cy,
+             float dx, float dy, uint32_t rgb, float shade, int32_t outline,
+             uint64_t id, float za, float zb, float zc, float zd) {
+    if (!brush) return;
+    if (depth_frame.count>=BS_MAX_PLANES) {
+        draw_quad(ax,ay,bx,by,cx,cy,dx,dy,rgb,shade,outline);
+        return;
+    }
+    BsBinaryFace f={id,{ax,ay,bx,by,cx,cy,dx,dy},shade,{za,zb,zc,zd}};
+    cairo_save(brush);
+    bs_clip_edit_face(brush,&depth_frame,f,cairo_image_surface_get_width(frame),
+                      cairo_image_surface_get_height(frame));
+    draw_quad(ax,ay,bx,by,cx,cy,dx,dy,rgb,shade,outline);
+    cairo_restore(brush);
 }
 
 void bs_paint(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {

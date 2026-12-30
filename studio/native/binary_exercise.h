@@ -24,6 +24,24 @@ static bool check_binary_controls(BinaryView *v) {
         v->styles[0].rgb!=-1) return false;
     BinaryRow *deck = g_ptr_array_index(v->rows,3);
     BinaryRow *beacon = g_ptr_array_index(v->rows,2);
+    if (!g_strcmp0(v->filename,"Crossing.rbxl")) {
+        if (v->alternate || deck->locked!=0 || beacon->locked!=0) return false;
+        // A single face order cannot pass both clicks. Check the bridge
+        // again after a nonintegral zoom and a drag of the same view.
+        for (int pass=0;pass<2;++pass) {
+            BsBinaryFit f=current_fit(v);
+            pick(NULL,1,f.x+280*f.scale,f.y+240*f.scale,v);
+            if (v->selected!=beacon || !v->styles[2].selected) return false;
+            pick(NULL,1,f.x+360*f.scale,f.y+240*f.scale,v);
+            if (v->selected!=deck || !v->styles[3].selected) return false;
+            if (!pass) {
+                zoom(NULL,0,-1,v);
+                drag_begin(NULL,0,0,v);
+                drag_update(NULL,9,5,v);
+            }
+        }
+        return true;
+    }
     if (!deck->has_transparency || !beacon->has_transparency ||
         v->styles[3].transparency!=0.25 || v->styles[2].transparency!=beacon->transparency ||
         v->styles[2].locked!=(beacon->locked==1) || v->styles[3].locked!=(deck->locked==1)) return false;
