@@ -38,9 +38,17 @@ example: studio
 	"$(BIN)" --stats "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
 
-.PHONY: desktop dashboard
-desktop: studio dashboard native
+.PHONY: desktop dashboard sculta test-fusion
+desktop: studio dashboard native sculta
 	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop
+
+sculta:
+	$(PYTHON) tools/build_sculta.py
+
+test-fusion: desktop luau
+	$(CC) -std=c17 -O2 tests/wayland_test.c -o "$(BUILD)/test-display"
+	GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory G_DEBUG=fatal-criticals \
+	    "$(BUILD)/test-display" "$(BUILD)/BloodStudio" --fusion-test "$(BUILD)"
 
 dashboard:
 	$(PYTHON) tools/dashboard.py --output build/Comparatif.html

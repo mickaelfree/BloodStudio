@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace scultab
+
+// Pure evaluation: no file writes, session changes or imports during parsing.
+// Unsupported syntax aborts before any artifacts are written.
+pub struct Model {
+    unit: str = "m"
+    parts: Vec<Mesh> = []
+    last: str = ""
+    scalars: Map<str,f64> = Map.new<str,f64>()
+}
+priv struct Call {
+    name: str
+    pos: Vec<str> = []
+    kw: Map<str,str> = Map.new<str,str>()
+}
+
+priv fn identifier(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.starts_with("_") { return false }
+    if s == "pi" || s == "PI" || s == "true" || s == "false" || s == "True" || s == "False" { return false }
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
+        if i > 0 && (c == 95 || c >= 48 && c <= 57) { continue }
+        return false
+    }
+    true
+}
+
+pub fn number(s: str) -> f64 fails { Unsupported } {
+    let n = std.num.parse_f64(s.trim()) catch { _ => fail Unsupported {} }
+    if !n.is_finite() || n.abs() > 1.0e30 { fail Unsupported {} }
+    n
+}
+
+priv fn tokens(s: str, separator: u8) -> Vec<str> fails { Unsupported } {
+    let pieces = Vec.new<str>()
+    let closers = Vec.new<u8>()
+    let start = 0u64
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 40 || c == 91 {
+            if closers.len() > 48 { fail Unsupported {} }
+            closers.push(if c == 40 { 41 } else { 93 })
+        } else if c == 41 || c == 93 {
+            let close = closers.pop() catch { _ => fail Unsupported {} }
+            if close != c { fail Unsupported {} }
+        } else if c == separator && closers.is_empty() {
+            if pieces.len() > 1024 { fail Unsupported {} }
+            pieces.push(s[start..i].trim())
+            start = i+1
+        }
+    }
+    if !closers.is_empty() { fail Unsupported {} }
+    pieces.push(s[start..s.len()].trim())
+    pieces
+}
+
+// Bounded scalar evaluator. Split right-to-left to preserve left associativity.
+priv fn scalar(s: str, vars: Map<str,f64>, depth: u64) -> f64 fails { Unsupported } {
+    if depth > 24 || s.is_empty() || s.len() > 512 { fail Unsupported {} }
+    if vars.lookup(s) is .Some(n) { return n }
+    if s == "pi" || s == "PI" { return std.f64.PI }
+    if is_numeric_literal(s) { return number(s)? }
+    let inside = 0u64
+    let at = 0u64
+    let precedence = 3u64
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 40 { inside += 1 }
+        if c == 41 {
+            if inside == 0 { fail Unsupported {} }
+            inside -= 1
+        }
+        if inside != 0 || i == 0 { continue }
+        let prev = s.byte(i-1)
+        if c == 43 || c == 45 {
+            if prev != 101 && prev != 69 && prev != 42 && prev != 47 && prev != 45 && prev != 43 {
+                precedence = 1
+                at = i
+            }
+        } else if (c == 42 || c == 47) && precedence >= 2 {
+            precedence = 2
+            at = i
+        }
+    }
+    if inside != 0 { fail Unsupported {} }
+    if at > 0 {
+        let a = scalar(s[0..at].trim(),vars,depth+1)?
+        let b = scalar(s[at+1..s.len()].trim(),vars,depth+1)?
+        let value = match s.byte(at) {
+            43 => a+b, 45 => a-b, 42 => a*b, 47 if b != 0.0 => a/b, _ => fail Unsupported {}
+        }
+        if !value.is_finite() || value.abs() > 1.0e30 { fail Unsupported {} }
+        return value
+    }
+    if s.starts_with("-") { return -scalar(s[1..s.len()].trim(),vars,depth+1)? }
+    let left = s.find("(") catch { _ => fail Unsupported {} }
+    if !s.ends_with(")") { fail Unsupported {} }
+    let x = scalar(s[left+1..s.len()-1].trim(),vars,depth+1)?
+    match s[0..left].trim() {
+        "" => x, "sqrt" if x >= 0.0 => x.sqrt(), "abs" => x.abs(),
+        "cos" => x.cos(), "sin" => x.sin(), "tan" => x.tan(), _ => fail Unsupported {}
+    }
+}
+
+priv fn is_numeric_literal(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c >= 48 && c <= 57 || c == 46 || c == 101 || c == 69 { continue }
+        if (c == 45 || c == 43) && (i == 0 || s.byte(i-1) == 101 || s.byte(i-1) == 69) { continue }
+        return false
+    }
+    true
+}
+
+priv fn call(s: str, vars: Map<str,f64>) -> Call fails { Unsupported } {
+    let left = s.find("(") catch { _ => fail Unsupported {} }
+    if !s.ends_with(")") { fail Unsupported {} }
+    let f = Call { name: s[0..left].trim() }
+    let inner = s[left+1..s.len()-1].trim()
+    if inner.is_empty() { return f }
+    for arg in tokens(inner,44)? {
+        let pair = tokens(arg,61)?
+        if pair.len() > 2 || arg.is_empty() { fail Unsupported {} }
+        let value = pair[pair.len()-1].clone()
+        if value.is_empty() { fail Unsupported {} }
+        if !value.starts_with("bezier(") && !value.starts_with("nurbs(") && !is_numeric_literal(value) && !value.starts_with("[") && !value.starts_with("(") && !value.starts_with("\"") {
+            if !((value == "x" || value == "y" || value == "z") && !vars.contains(value)) {
+                let x = scalar(value,vars,0)?
+                value = "$x"
+            }
+        }
+        if pair.len() == 1 {
+            if !f.kw.is_empty() { fail Unsupported {} }
+            f.pos.push(move value)
+        } else {
+            if f.kw.contains(pair[0]) { fail Unsupported {} }
+            f.kw.insert(pair[0].clone(),move value)
+        }
+    }
+    f
+}
+
+priv fn arg(f: Call, i: u64, keys: str, fallback: f64) -> f64 fails { Unsupported } {
+    for k in keys.split(" ") {
+        if f.kw.lookup(k) is .Some(val) { return number(val)? }
+    }
+    if i < f.pos.len() { return number(f.pos[i])? }
+    if !fallback.is_finite() { fail Unsupported {} }
+    fallback
+}
+
+priv fn triple(s: str) -> V fails { Unsupported } {
+    if !(s.starts_with("(") && s.ends_with(")") || s.starts_with("[") && s.ends_with("]")) { fail Unsupported {} }
+    let a = s[1..s.len()-1].clone().split(",")
+    if a.len() != 3 { fail Unsupported {} }
+    v(number(a[0])?,number(a[1])?,number(a[2])?)
+}
+
+priv fn whole(x: f64, lo: u64, hi: u64) -> u64 fails { Unsupported } {
+    if x < lo.to_f64() || x > hi.to_f64() || x.to_u64().to_f64() != x { fail Unsupported {} }
+    x.to_u64()
+}
+
+priv fn validate(f: Call, max_pos: u64, allowed: str) fails { Unsupported } {
+    if f.pos.len() > max_pos { fail Unsupported {} }
+    for k in f.kw.keys_view() {
+        if !allowed.split(" ").contains(k) || k.is_empty() { fail Unsupported {} }
+    }
+}
+
+priv fn basic(f: Call) -> Mesh fails { Unsupported } {
+    let kind = f.name
+    let place = "rot rotate at center z0"
+    let req = std.f64.NAN
+    let a = 0.0
+    let b = 0.0
+    let c = 0.0
+    let n = 32u64
+    let rings = 0u64
+    let axis_index = 99u64
+    match kind {
+        "box" => {
+            validate(f,3,"sx x w width sy y d depth sz z h height $place")?
+            a = arg(f,0,"sx x w width",req)?
+            b = arg(f,1,"sy y d depth",a)?
+            c = arg(f,2,"sz z h height",b)?
+        }
+        "cyl" | "cylinder" | "prism" => {
+            validate(f,4,"r radius h height len length segs segments sides axis $place")?
+            a = arg(f,0,"r radius",req)?
+            b = arg(f,1,"h height len length",req)?
+            n = whole(arg(f,2,"segs segments sides",32.0)?,3,128)?
+            axis_index = 3
+        }
+        "cone" | "frustum" => {
+            validate(f,4,"r0 r_bot r_bottom r1 r_top h height segs segments axis $place")?
+            a = arg(f,0,"r0 r_bot r_bottom",req)?
+            b = arg(f,1,"r1 r_top",req)?
+            c = arg(f,2,"h height",req)?
+            n = whole(arg(f,3,"segs segments",32.0)?,3,128)?
+        }
+        "pipe" | "hollow_cyl" => {
+            validate(f,5,"r_out ro outer r r_in ri inner h height len length segs segments axis $place")?
+            a = arg(f,0,"r_out ro outer r",req)?
+            b = arg(f,1,"r_in ri inner",req)?
+            c = arg(f,2,"h height len length",req)?
+            n = whole(arg(f,3,"segs segments",32.0)?,3,128)?
+            axis_index = 4
+        }
+        "sphere" => {
+            validate(f,2,"r radius segs segments rings $place")?
+            a = arg(f,0,"r radius",req)?
+            n = whole(arg(f,1,"segs segments",32.0)?,4,96)?
+        }
+        "icosphere" => {
+            validate(f,2,"r radius subdiv subdivisions level levels $place")?
+            a = arg(f,0,"r radius",req)?
+            n = whole(arg(f,1,"subdiv subdivisions level levels",1.0)?,0,5)?
+        }
+        "torus" => {
+            validate(f,3,"R major r minor segs segments rings $place")?
+            a = arg(f,0,"R major",req)?
+            b = arg(f,1,"r minor",req)?
+            n = whole(arg(f,2,"segs segments",32.0)?,3,96)?
+        }
+        _ => return procedural(kind,f.pos,f.kw)?
+    }
+    if f.kw.contains("rings") { rings = whole(arg(f,99,"rings",req)?,3,48)? }
+    let mesh = primitive(kind,a,b,c,n,rings)?
+    let axis = f.kw.get("axis") ?? (f.pos.get(axis_index) ?? "z")
+    if axis == "x" || axis == "\"x\"" { rotate(mut mesh,v(0.0,90.0,0.0)) }
+    else if axis == "y" || axis == "\"y\"" { rotate(mut mesh,v(90.0,0.0,0.0)) }
+    else if axis != "z" && axis != "\"z\"" { fail Unsupported {} }
+    mesh
+}
+
+priv fn translate(mut mesh: Mesh, t: V) {
+    for p in mut mesh.points { p = p.add(t) }
+}
+
+priv fn rotate(mut mesh: Mesh, angles: V) {
+    let d = angles.mul(std.f64.PI/180.0)
+    let sx = d.x.sin()
+    let sy = d.y.sin()
+    let sz = d.z.sin()
+    let cx = d.x.cos()
+    let cy = d.y.cos()
+    let cz = d.z.cos()
+    let a = v(cz*cy,cz*sy*sx-sz*cx,cz*sy*cx+sz*sx)
+    let b = v(sz*cy,sz*sy*sx+cz*cx,sz*sy*cx-cz*sx)
+    let c = v(-sy,cy*sx,cy*cx)
+    for p in mut mesh.points { p = v(p.dot(a),p.dot(b),p.dot(c)) }
+}
+
+priv fn align_base(mut mesh: Mesh, z: f64) {
+    let low = std.f64.MAX
+    for p in mesh.points { low = low.min(p.z) }
+    translate(mut mesh, v(0.0,0.0,z-low))
+}
+
+priv fn make(f: Call) -> Mesh fails { Unsupported } {
+    let mesh = basic(f)?
+    if f.kw.contains("rot") || f.kw.contains("rotate") {
+        rotate(mut mesh,triple(f.kw.get("rot") ?? f.kw.get("rotate") ?? "")?)
+    }
+    if f.name != "arc_tube" && (f.kw.contains("at") || f.kw.contains("center")) {
+        translate(mut mesh,triple(f.kw.get("at") ?? f.kw.get("center") ?? "")?)
+    }
+    if f.name != "extrude2d" && f.kw.contains("z0") { align_base(mut mesh,arg(f,99,"z0",0.0)?) }
+    mesh
+}
+
+priv fn transform(mut m: Mesh, f: Call) fails { Unsupported } {
+    if !f.kw.is_empty() || f.pos.len() > 4 { fail Unsupported {} }
+    let n = f.pos.len()
+    match f.name {
+        "move" | "translate" => {
+            if n > 3 { fail Unsupported {} }
+            let t = if n == 1 { triple(f.pos[0])? } else { v(arg(f,0,"",0.0)?,arg(f,1,"",0.0)?,arg(f,2,"",0.0)?) }
+            translate(mut m,t)
+        }
+        "rot" | "rotate" => {
+            if n > 3 { fail Unsupported {} }
+            rotate(mut m,v(arg(f,0,"",0.0)?,arg(f,1,"",0.0)?,arg(f,2,"",0.0)?))
+        }
+        "scale" => {
+            if n == 0 || n > 3 { fail Unsupported {} }
+            let x = number(f.pos[0])?
+            let y = arg(f,1,"",x)?
+            let z = arg(f,2,"",y)?
+            if x <= 1.0e-9 || y <= 1.0e-9 || z <= 1.0e-9 { fail Unsupported {} }
+            for p in mut m.points { p = v(p.x*x,p.y*y,p.z*z) }
+        }
+        "align_z0" if n == 1 => align_base(mut m,number(f.pos[0])?),
+        "color" if n == 3 || n == 4 => {
+            m.color = .Some(v(number(f.pos[0])?,number(f.pos[1])?,number(f.pos[2])?))
+            m.alpha = arg(f,3,"",1.0)?
+        }
+        "flat" if n == 0 => { m.smooth = 0.0 }
+        "smooth" if n <= 1 => { m.smooth = arg(f,0,"",35.0)?.clamp(0.0,180.0) }
+        _ => fail Unsupported {}
+    }
+}
+
+priv fn unit_ok(u: str) -> bool {
+    u == "m" || u == "mm" || u == "cm" || u == "um" || u == "in" || u == "ft"
+}
+
+priv fn statement(mut model: Model, line: str) fails { Unsupported } {
+    let pair = tokens(line,61)?
+    if pair.len() > 2 { fail Unsupported {} }
+    let name = if pair.len() == 2 { pair[0].clone() } else { "result" }
+    if !identifier(name) { fail Unsupported {} }
+    let expr = pair[pair.len()-1]
+    if pair.len() == 1 && (expr.starts_with("units(") || expr.starts_with("unit(")) {
+        let f = call(expr,model.scalars)?
+        if !f.kw.is_empty() || f.pos.len() != 1 { fail Unsupported {} }
+        let u = f.pos[0]
+        if u.len() < 3 || !u.starts_with("\"") || !u.ends_with("\"") { fail Unsupported {} }
+        let symbol = u[1..u.len()-1].clone()
+        if !unit_ok(symbol) { fail Unsupported {} }
+        model.unit = move symbol
+        return
+    }
+    let chain = tokens(expr,124)?
+    if chain.len() == 1 && pair.len() == 2 {
+        let result = try scalar(expr,model.scalars,0)
+        if result is .Ok(n) {
+            for part in model.parts { if part.name == name { fail Unsupported {} } }
+            model.scalars.insert(name,n)
+            return
+        }
+    }
+    if model.scalars.contains(name) { fail Unsupported {} }
+    let mesh = Mesh {}
+    if identifier(chain[0]) {
+        for p in model.parts { if p.name == chain[0] { mesh = p.clone() } }
+        if mesh.points.is_empty() { fail Unsupported {} }
+    } else { mesh = make(call(chain[0],model.scalars)?)? }
+    for i in 1u64..chain.len() {
+        let f = call(chain[i],model.scalars)?
+        transform(mut mesh,f)?
+    }
+    mesh.name = name.clone()
+    model.last = name.clone()
+    for p in mut model.parts {
+        if p.name == name { p = move mesh
+            return }
+    }
+    model.parts.push(move mesh)
+}
+
+pub fn parse_model(src: str, unit: str) -> Model fails { Unsupported } {
+    if src.len() > 262144 { fail Unsupported {} }
+    let model = Model { unit: unit.clone() }
+    let total = 0u64
+    let pending = ""
+    for line in src.lines() {
+        let end = line.find("#") ?? line.len()
+        let current = line[0..end].trim()
+        if current.is_empty() { continue }
+        if current.starts_with("|") {
+            if pending.is_empty() { fail Unsupported {} }
+            pending.push(current)
+        } else if pending.is_empty() || pending.ends_with("|") {
+            pending.push(current)
+        } else {
+            statement(mut model,pending)?
+            total += 1
+            if total > 512 { fail Unsupported {} }
+            pending = current.clone()
+        }
+    }
+    if !pending.is_empty() { statement(mut model,pending)? }
+    if model.parts.is_empty() { fail Unsupported {} }
+    model.parts.sort_by { a,b => a.name.cmp(b.name) }
+    model
+}

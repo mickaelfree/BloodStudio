@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Sculta 0.4.7 curve sampling and parallel-transport sweeps.
+namespace scultab
+
+priv fn bezier_points(ctrl: Vec<V>, n: u64) -> Vec<V> fails { Unsupported } {
+    if ctrl.len() < 2 || ctrl.len() > 64 { fail Unsupported {} }
+    let points = Vec.with_capacity<V>(n+1)
+    for k in 0u64..=n {
+        let t = k.to_f64()/n.to_f64()
+        let row = ctrl.clone()
+        for level in 1u64..ctrl.len() {
+            for j in 0u64..(ctrl.len()-level) { row[j] = row[j].mul(1.0-t).add(row[j+1].mul(t)) }
+        }
+        points.push(row[0])
+    }
+    points
+}
+
+priv fn spline_points(ctrl: Vec<V>, degree: u64, n: u64, weights: Vec<f64>) -> Vec<V> fails { Unsupported } {
+    let count = ctrl.len()
+    if count < 2 || count > 128 { fail Unsupported {} }
+    let p = std.num.clamp(degree,1u64,std.num.min(5u64,count-1))
+    let knots = Vec.new<f64>()
+    for i in 0u64..=(count+p) {
+        knots.push(if i <= p { 0.0 } else if i >= count { 1.0 } else { (i-p).to_f64()/(count-p).to_f64() })
+    }
+    let points = Vec.new<V>()
+    for k in 0u64..n {
+        let u = k.to_f64()/n.to_f64()
+        let basis = Vec.filled<f64>(count,0.0)
+        for i in 0u64..count {
+            if knots[i] <= u && u < knots[i+1] { basis[i] = 1.0 }
+        }
+        for d in 1u64..=p {
+            for i in 0u64..count {
+                let left = knots[i+d]-knots[i]
+                let right = knots[i+d+1]-knots[i+1]
+                let x = if left > 1.0e-12 { (u-knots[i])/left*basis[i] } else { 0.0 }
+                let y = if i+1 < count && right > 1.0e-12 { (knots[i+d+1]-u)/right*basis[i+1] } else { 0.0 }
+                basis[i] = x+y
+            }
+        }
+        let sum = V {}
+        let total = 0.0
+        for i in 0u64..count {
+            let w = (weights.get(i) ?? 1.0).max(1.0e-6)*basis[i]
+            sum = sum.add(ctrl[i].mul(w))
+            total += w
+        }
+        if total <= 1.0e-12 { fail Unsupported {} }
+        points.push(v(sum.x/total,sum.y/total,sum.z/total))
+    }
+    points.push(ctrl[count-1])
+    points
+}
+
+priv fn sweep_path(raw: str) -> Vec<V> fails { Unsupported } {
+    if raw.starts_with("[") { return point_list(Call { name: "", pos: [raw.clone()] },"",3)? }
+    let f = call(raw,Map.new<str,f64>())?
+    let ctrl = point_list(f,"points pts",3)?
+    if f.name == "bezier" {
+        validate(f,2,"points pts segs segments")?
+        return bezier_points(ctrl,whole(arg(f,1,"segs segments",24.0)?,4,128)?)?
+    }
+    if f.name != "nurbs" && f.name != "bspline" { fail Unsupported {} }
+    validate(f,3,"points pts degree deg segs segments weights")?
+    let weights = Vec.new<f64>()
+    if f.kw.lookup("weights") is .Some(ws) {
+        if !ws.starts_with("[") || !ws.ends_with("]") { fail Unsupported {} }
+        for w in tokens(ws[1..ws.len()-1],44)? { weights.push(number(w)?) }
+    }
+    let degree = whole(arg(f,1,"degree deg",3.0)?,1,5)?
+    spline_points(ctrl,degree,whole(arg(f,2,"segs segments",32.0)?,4,128)?,weights)?
+}
+
+priv fn connect_rings(mut m: Mesh, n: u64, width: u64, closed: bool, tag: str) fails { Unsupported } {
+    let bands = if closed { n } else { n-1 }
+    for k in 0u64..bands {
+        let a = k*width
+        let b = ((k+1)%n)*width
+        for i in 0u64..width {
+            let j = (i+1)%width
+            m.face([a+i,b+i,b+j,a+j],tag)
+        }
+    }
+    if !closed {
+        let start = Vec.new<u64>()
+        let end = Vec.new<u64>()
+        for i in 0u64..width {
+            start.push(i)
+            end.push(n*width-1-i)
+        }
+        m.face(move start,"cap_start")
+        m.face(move end,"cap_end")
+    }
+    orient_solid(mut m)?
+}
+
+priv fn transport(normal: V, a: V, b: V) -> V {
+    let cross = a.cross(b)
+    if cross.norm() <= 1.0e-9 { return normal }
+    let axis = cross.unit()
+    let angle = cross.norm().atan2(a.dot(b).clamp(-1.0,1.0))
+    let c = angle.cos()
+    normal.mul(c).add(axis.cross(normal).mul(angle.sin())).add(axis.mul(axis.dot(normal)*(1.0-c))).unit()
+}
+
+priv fn rail_mesh(path: Vec<V>, profile: Vec<V>, closed: bool, tube: bool, scale_end: f64, twist: f64) -> Mesh fails { Unsupported } {
+    let n = path.len()
+    let width = profile.len()
+    if n < 2 || n > 256 || width < 3 || n*width > 65536 || (closed && n < 3) { fail Unsupported {} }
+    let bands = if closed { n } else { n-1 }
+    let dirs = Vec.new<V>()
+    for k in 0u64..bands {
+        let dir = path[(k+1)%n].sub(path[k]).unit()
+        if dir.norm() < 1.0e-6 { fail Unsupported {} }
+        dirs.push(dir)
+    }
+    let up = if tube { v(0.0,1.0,0.0) } else { v(0.0,0.0,1.0) }
+    let seed = if closed { path[1].sub(path[n-1]).unit() } else { dirs[0] }
+    if seed.norm() < 1.0e-6 { seed = dirs[0] }
+    let axis = if seed.dot(up).abs() < 0.9 { up } else { v(1.0,0.0,0.0) }
+    let normal = transport(seed.cross(axis).unit(),seed,dirs[0])
+    let binormal = dirs[0].cross(normal).unit()
+    let m = Mesh {}
+    for i in 0u64..n {
+        let k = if i < bands { i } else { i-1 }
+        let dir = dirs[k]
+        let prev = dirs[(i+bands-1)%bands]
+        let joint = closed || (i > 0 && i < bands)
+        let bend = joint && prev.cross(dir).norm() > 1.0e-9
+        if joint && prev.add(dir).norm() < 2.0e-6 { fail Unsupported {} }
+        if i > 0 && bend {
+            normal = transport(normal,prev,dir)
+            binormal = dir.cross(normal).unit()
+        }
+        let plane = prev.add(dir).unit()
+        let u = i.to_f64()/(n-1).to_f64()
+        let scale = 1.0+(scale_end.clamp(0.05,10.0)-1.0)*u
+        let c = (twist*u).cos()
+        let s = (twist*u).sin()
+        for p in profile {
+            let dx = normal.mul((p.x*c-p.y*s)*scale)
+            let dy = binormal.mul((p.x*s+p.y*c)*scale)
+            if bend {
+                let offset = dx.add(dy)
+                let shift = dir.mul(offset.dot(plane)/dir.dot(plane))
+                m.points.push(path[i].add(offset).sub(shift))
+            } else {
+                m.points.push(path[i].add(dx).add(dy))
+            }
+        }
+    }
+    for k in 0u64..bands {
+        let next = (k+1)%n
+        let min_run = 1.0e-9*path[next].sub(path[k]).norm()
+        for j in 0u64..width {
+            let delta = m.points[next*width+j].sub(m.points[k*width+j])
+            if delta.dot(dirs[k]) <= min_run { fail Unsupported {} }
+        }
+    }
+    connect_rings(mut m,n,width,closed,if tube { "tube" } else { "sweep" })?
+    m
+}
+
+priv fn tube_mesh(points: Vec<V>, radius: f64, width: u64, close: bool) -> Mesh fails { Unsupported } {
+    if radius <= 1.0e-9 || points.len() > 256 { fail Unsupported {} }
+    let path = Vec.new<V>()
+    for p in points {
+        if path.is_empty() || p.sub(path[path.len()-1]).norm() > 1.0e-6*radius { path.push(p) }
+    }
+    let closed = close
+    if path.len() >= 3 && path[0].sub(path[path.len()-1]).norm() <= 1.0e-6*radius {
+        path.pop() catch { _ => fail Unsupported {} }
+        closed = true
+    }
+    let profile = Vec.new<V>()
+    for j in 0u64..width { profile.push(polar_point(radius,ring_angle(j,width),0.0)) }
+    rail_mesh(path,profile,closed,true,1.0,0.0)?
+}
+
+priv fn arc_mesh(center: V, x: f64, z: f64, start: f64, end: f64, r: f64, n: u64) -> Mesh fails { Unsupported } {
+    let span = end-start
+    if r <= 1.0e-9 || x.abs().max(z.abs()) <= 1.0e-9 || span.abs() <= 1.0e-6 || span.abs() > 360.0 { fail Unsupported {} }
+    let circular = (x-z).abs() <= 1.0e-6*x.abs().max(1.0) && x.abs() > r*1.001 && span.abs() < 359.999
+    let m = Mesh {}
+    let path = Vec.new<V>()
+    for i in 0u64..=n {
+        let angle = (start+span*i.to_f64()/n.to_f64())*(std.f64.PI/180.0)
+        let radial = v(angle.cos(),0.0,angle.sin())
+        if circular {
+            let origin = center.add(radial.mul(x.abs()))
+            for j in 0u64..12 {
+                let t = ring_angle(j,12)
+                m.points.push(origin.add(radial.mul(r*t.cos())).add(v(0.0,r*t.sin(),0.0)))
+            }
+        } else {
+            path.push(center.add(v(x*radial.x,0.0,z*radial.z)))
+        }
+    }
+    if !circular { return tube_mesh(path,r,12,false)? }
+    connect_rings(mut m,n+1,12,false,"tube")?
+    m
+}
+
+priv fn swept_mesh(f: Call) -> Mesh fails { Unsupported } {
+    let place = "rot rotate at center z0"
+    if f.name == "arc_tube" {
+        validate(f,7,"rx r_x rz r_z start start_deg a0 end end_deg a1 r tube_r radius segs segments arc_segs $place")?
+        let center = triple(f.kw.get("center") ?? f.kw.get("at") ?? f.pos.get(0) ?? "(0,0,0)")?
+        let x = arg(f,1,"rx r_x",std.f64.NAN)?
+        let z = arg(f,2,"rz r_z",x)?
+        let start = arg(f,3,"start start_deg a0",-90.0)?
+        let end = arg(f,4,"end end_deg a1",90.0)?
+        let r = arg(f,5,"r tube_r radius",0.08)?
+        return arc_mesh(center,x,z,start,end,r,whole(arg(f,6,"segs segments arc_segs",16.0)?,4,128)?)?
+    }
+    let closed = match f.kw.get("closed") ?? "false" {
+        "true" | "True" => true,
+        "false" | "False" => false,
+        _ => fail Unsupported {}
+    }
+    if f.name == "tube" {
+        validate(f,3,"points pts r radius segs segments closed $place")?
+        let path = sweep_path(f.kw.get("points") ?? f.kw.get("pts") ?? f.pos.get(0) ?? "")?
+        return tube_mesh(path,arg(f,1,"r radius",0.08)?,whole(arg(f,2,"segs segments",12.0)?,6,64)?,closed)?
+    }
+    validate(f,2,"profile path closed scale_end taper twist twist_deg $place")?
+    let path = sweep_path(f.kw.get("path") ?? f.pos.get(1) ?? "")?
+    let profile = point_list(f,"profile",2)?
+    let area = 0.0
+    for i in 0u64..profile.len() {
+        let a = profile[i]
+        let b = profile[(i+1)%profile.len()]
+        area += a.x*b.y-b.x*a.y
+    }
+    if area.abs() < 1.0e-12 { fail Unsupported {} }
+    if area < 0.0 {
+        for i in 0u64..(profile.len()/2) {
+            let j = profile.len()-1-i
+            let t = profile[i]
+            profile[i] = profile[j]
+            profile[j] = t
+        }
+    }
+    let scale = arg(f,99,"scale_end taper",1.0)?
+    let twist = arg(f,99,"twist twist_deg",0.0)?
+    rail_mesh(path,profile,closed,false,scale,twist*(std.f64.PI/180.0))?
+}

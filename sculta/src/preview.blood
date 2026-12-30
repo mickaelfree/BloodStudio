@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Native BloodStudio preview of Sculta triangles. This is a separate software
+// rasterizer, not a byte-compatible port of Sculta's studio renderer.
+namespace scultab
+
+priv fn png_chunk(mut out: std.bytes.Bytes, name: str, data: [u8]) {
+    out.push_u32_be(data.len.to_u32())
+    let start = out.len()
+    out.push_str(name)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out.view_range(start,out.len()))
+    out.push_u32_be(crc)
+}
+
+// 8-bit RGB, non-interlaced, one PNG filter byte per scanline.
+priv fn png_rgb(size: u64, scanlines: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(0x89504e47)
+    out.push_u32_be(0x0d0a1a0a)
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(size.to_u32())
+    header.push_u32_be(size.to_u32())
+    header.push_byte(8)
+    header.push_byte(2)
+    header.resize(13,0)
+    png_chunk(mut out,"IHDR",header.view_of())
+    let compressed = std.compress.deflate.deflate_zlib_level(scanlines,3)
+    png_chunk(mut out,"IDAT",compressed)
+    png_chunk(mut out,"IEND",b"")
+    out.into_vec()
+}
+
+priv struct Preview {
+    size: u64
+    pixels: Vec<u8>
+    depth: Vec<f64>
+}
+
+priv fn backdrop(size: u64) -> Preview {
+    let depth = Vec.with_capacity<f64>(size*size)
+    let pixels = Vec.with_capacity<u8>(size*(size*3+1))
+    for y in 0u64..size {
+        let t = (14*(size-y)/size).to_u8()
+        pixels.push(0)
+        for _ in 0u64..size {
+            pixels.push(17+t)
+            pixels.push(20+t)
+            pixels.push(29+t)
+            depth.push(-std.f64.INFINITY)
+        }
+    }
+    Preview { size,pixels,depth }
+}
+
+priv fn preview_edge(a: V, b: V, x: f64, y: f64) -> f64 {
+    (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)
+}
+
+priv fn preview_channel(n: f64) -> u8 { (255.0*n.clamp(0.0,1.0)).round().to_u8() }
+
+priv fn triangle(mut frame: Preview, a: V, b: V, c: V, color: V) {
+    let area = preview_edge(a,b,c.x,c.y)
+    if area.abs() < 1e-8 { return }
+    let limit = frame.size.to_f64()
+    let x0 = a.x.min(b.x).min(c.x).clamp(0.0,limit).to_u64()
+    let x1 = a.x.max(b.x).max(c.x).ceil().clamp(0.0,limit).to_u64()
+    let y0 = a.y.min(b.y).min(c.y).clamp(0.0,limit).to_u64()
+    let y1 = a.y.max(b.y).max(c.y).ceil().clamp(0.0,limit).to_u64()
+    let red = preview_channel(color.x)
+    let green = preview_channel(color.y)
+    let blue = preview_channel(color.z)
+    for row in y0..y1 {
+        let y = row.to_f64()+0.5
+        for col in x0..x1 {
+            let x = col.to_f64()+0.5
+            let u = preview_edge(b,c,x,y)/area
+            let w = preview_edge(a,b,x,y)/area
+            let t = 1.0-u-w
+            if u < -1e-9 || w < -1e-9 || t < -1e-9 { continue }
+            let z = a.z*u + b.z*t + c.z*w
+            let pixel = row*frame.size+col
+            if z <= frame.depth[pixel] { continue }
+            frame.depth[pixel] = z
+            let i = pixel*3+row+1
+            frame.pixels[i] = red
+            frame.pixels[i+1] = green
+            frame.pixels[i+2] = blue
+        }
+    }
+}
+
+priv fn iso_preview(parts: Vec<Mesh>, size: u64) -> Vec<u8> fails { Unsupported } {
+    if size < 64 || size > 2048 || parts.is_empty() { fail Unsupported {} }
+    // Z-up model space. Larger projected Z is closer to the viewer.
+    let toward = v(1.0,-1.0,1.0).unit()
+    let right = v(1.0,1.0,0.0).unit()
+    let down = right.cross(toward)
+    let light = v(-0.3,-0.65,1.0).unit()
+    let low = v(std.f64.INFINITY,std.f64.INFINITY,0.0)
+    let high = v(-std.f64.INFINITY,-std.f64.INFINITY,0.0)
+    for part in parts {
+        for p in part.points {
+            let x = p.dot(right)
+            let y = p.dot(down)
+            low.x = low.x.min(x)
+            low.y = low.y.min(y)
+            high.x = high.x.max(x)
+            high.y = high.y.max(y)
+        }
+    }
+    let span = (high.x-low.x).max(high.y-low.y)
+    if !span.is_finite() || span <= 0.0 { fail Unsupported {} }
+    let center = low.add(high).mul(0.5)
+    let scale = 0.86 * size.to_f64()/span
+    let mid = 0.5 * size.to_f64()
+    let frame = backdrop(size)
+    let corners = Vec.new<u64>()
+    for part in parts {
+        let points = Vec.with_capacity<V>(part.points.len())
+        for p in part.points {
+            points.push(v((p.dot(right)-center.x)*scale+mid,(p.dot(down)-center.y)*scale+mid,p.dot(toward)))
+        }
+        let base = part.color ?? v(0.72,0.79,0.88)
+        for face in part.faces {
+            let n = face_normal(part,face)
+            let shade = 0.57+0.50*n.dot(light).max(0.0)
+            let color = base.mul(shade)
+            face_triangles(mut corners,part,face)
+            for i in 0u64..(corners.len()/3) {
+                triangle(mut frame,points[corners[3*i]],points[corners[3*i+1]],points[corners[3*i+2]],color)
+            }
+        }
+    }
+    png_rgb(size,frame.pixels)
+}

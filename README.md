@@ -13,6 +13,8 @@
   <p><a href="film/desktop">Recording method</a> · <a href="downloads/SHA256SUMS">Checksums</a> · <a href="docs/PORTING.md">Port status</a> · GPL-3.0-only</p>
 </div>
 
+**Source branch preview** · [Build and test the new Plugins tools](docs/FUSION.md). Insert a Sculta model, translate a Blood gameplay function to Luau, then render the scene with Bloodshot. The Linux download above still contains the previous desktop release.
+
 ## Launch the desktop editor
 
 Extract the entire Linux archive. Double-click **BloodStudio.desktop** or open the **BloodStudio** executable inside **build**. The prebuilt editor uses GTK 4.12+, GtkSourceView 5, libcurl, Jansson, libsoup 3.2+ and a recent Linux x86-64 system. See [desktop requirements](docs/DESKTOP.md) for details. Native Windows and macOS builds are pending.

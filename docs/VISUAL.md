@@ -7,24 +7,24 @@ The GTK test creates the 27-Part file and a single script. Rustudio reopened it 
 | Whole frame | Exact RGB matches | Mean absolute channel error out of 255 |
 | --- | ---: | ---: |
 | Previous desktop | 0 of 1,062,160 | 70.73 |
-| Current desktop | 842,690 of 1,062,160 (79.34%) | 6.48 |
+| Current desktop | 842,684 of 1,062,160 (79.34%) | 6.48 |
 
 The strict score counts pixels where all three 8-bit RGB channels agree at the same coordinate. A one-level change fails that test. Large solid backgrounds can dominate it. The mean error averages all absolute channel differences. No masks, translations or scaling were applied. The comparison includes the different Output text, product name, Toolbox content and the visible Sign in label in the top bar. The log in the local reference contains machine-specific details. Only the [numeric report](../results/desktop-visual.json) is shared.
 
 ## Ribbon by tab
 
-Only the 1,360 × 59 strip below the tabs is scored here. The tab strip itself is in the test_bar region of the full-frame report. The empty Plugins ribbon has no installed tools in either capture.
+Only the 1,360 × 59 strip below the tabs is scored here. The tab strip itself is in the test_bar region of the full-frame report. The reference Plugins ribbon is empty. This branch adds built-in modeling, translation and film commands.
 
 | Tab | Exact pixels | Mean absolute channel error |
 | --- | ---: | ---: |
 | Home | 74.28% | 17.93 |
-| Model | 76.45% | 17.48 |
+| Model | 76.58% | 17.43 |
 | Avatar | 83.31% | 11.23 |
 | UI | 90.99% | 6.37 |
-| Script | 86.18% | 9.60 |
-| Plugins | 100% | 0.00 |
+| Script | 84.79% | 10.92 |
+| Plugins | 97.45% | 2.74 |
 
-The viewport region including its border measured 1.21 levels of mean channel error. Lighting, antialiasing and font rasterization still differ. The exact matches do not establish feature coverage, speed or input behavior. Most Avatar and UI commands are disabled. The empty Plugins strip does not imply plugin support. The [desktop guide](DESKTOP.md) describes the actual commands and offline tests.
+The viewport region including its border measured 1.21 levels of mean channel error. Lighting, antialiasing and font rasterization still differ. The exact matches do not establish feature coverage, speed or input behavior. Most Avatar and UI commands are disabled. Third-party plugins are unsupported. The [desktop guide](DESKTOP.md) describes the actual commands and offline tests.
 
 ## Reproduce
 

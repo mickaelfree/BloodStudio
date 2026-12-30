@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace scultab
+
+priv struct Options {
+    file: str = ""
+    unit: str = "m"
+    pivot: str = "origin"
+    scene: bool = false
+    json: bool = false
+    compact: bool = false
+    outputs: Vec<str> = []
+    preview: bool = false
+    size: u64 = 768
+}
+
+priv fn options(args: Vec<str>) -> Options fails { Unsupported } {
+    if args.is_empty() || (args[0] != "eval" && args[0] != "render") { fail Unsupported {} }
+    let opts = Options { preview: args[0] == "render" }
+    let literal = false
+    let i = 1u64
+    loop {
+        if i >= args.len() { break }
+        let flag = args[i]
+        i += 1
+        if literal || !flag.starts_with("-") || flag == "-" {
+            if !opts.file.is_empty() || flag.is_empty() { fail Unsupported {} }
+            opts.file = flag.clone()
+            continue
+        }
+        match flag {
+            "--" => { literal = true }
+            "--strict" | "--no-strict" | "--no-fs" => {}
+            "--json" => { opts.json = true }
+            "--scene" => { opts.scene = true }
+            "-u" | "--unit" | "-d" | "--dialect" | "--size" | "--view" | "--pivot" | "-o" | "--out" => {
+                if i >= args.len() { fail Unsupported {} }
+                let val = args[i]
+                if val.starts_with("-") { fail Unsupported {} }
+                i += 1
+                match flag {
+                    "--view" => {
+                        if !opts.preview || val != "iso" { fail Unsupported {} }
+                    }
+                    "--size" => {
+                        if !opts.preview { fail Unsupported {} }
+                        opts.size = std.num.parse_u64(val) catch { _ => fail Unsupported {} }
+                        if opts.size < 64 || opts.size > 2048 { fail Unsupported {} }
+                    }
+                    "-u" | "--unit" => {
+                        if !unit_ok(val) { fail Unsupported {} }
+                        opts.unit = val.clone()
+                    }
+                    "-d" | "--dialect" => {
+                        if val != "pipe" && val != "compact" { fail Unsupported {} }
+                        opts.compact = val == "compact"
+                    }
+                    "--pivot" => {
+                        if val != "origin" && val != "base" && val != "center" { fail Unsupported {} }
+                        opts.pivot = val.clone()
+                    }
+                    _ => {
+                        for path in val.split(",") {
+                            let p = path.trim()
+                            if opts.preview {
+                                if !p.ends_with(".png") || !opts.outputs.is_empty() { fail Unsupported {} }
+                            } else if !(p.ends_with(".obj") || p.ends_with(".glb") || p.ends_with(".stl")) { fail Unsupported {} }
+                            if opts.outputs.len() >= 16 { fail Unsupported {} }
+                            opts.outputs.push(p.clone())
+                        }
+                    }
+                }
+            }
+            _ => fail Unsupported {}
+        }
+    }
+    if opts.preview && opts.outputs.is_empty() { fail Unsupported {} }
+    opts
+}
+
+// Prepare the observation and every artifact before committing any output.
+priv struct Evaluated {
+    output: str
+    warnings: Vec<str>
+    artifacts: Vec<Vec<u8>> = []
+}
+
+priv fn export_mesh(parts: Vec<Mesh>, unit: str, opts: Options, path: str) -> Vec<u8> fails { Unsupported } {
+    if opts.preview { return iso_preview(parts,opts.size)? }
+    if path.ends_with(".obj") { return obj(parts,opts.scene) }
+    if path.ends_with(".stl") { return stl(parts) }
+    if path.ends_with(".glb") { return glb_scene(parts,unit,opts.pivot,opts.scene)? }
+    fail Unsupported {}
+}
+
+priv fn evaluate(src: str, opts: Options) -> Evaluated needs { std.sys.Clock } fails { Unsupported } {
+    let start = std.sys.Clock.now()
+    let model = if opts.compact { compact(src,opts.unit)? } else { parse_model(src,opts.unit)? }
+    let stats = Vec.new<Stats>()
+    for part in model.parts { stats.push(measure(part)?) }
+    let ms = (std.sys.Clock.now()-start).to_f64()/1000000.0
+    let warnings = Vec.new<str>()
+    let selection = Vec.new<Mesh>()
+    let n = model.parts.len()
+    if !opts.scene && !opts.outputs.is_empty() && n > 1 {
+        warnings.push("scene has $n objects, but exported/rendered only the last part ('${model.last}') because --scene was not set. Pass --scene to export/render all $n objects together.")
+        for p in model.parts {
+            if p.name == model.last { selection.push(p.clone()) }
+        }
+        if selection.is_empty() { fail Unsupported {} }
+    }
+    let output = observe(model,stats,ms,opts.json,warnings)
+    let result = Evaluated { output,warnings }
+    for path in opts.outputs {
+        let data = if selection.is_empty() {
+            export_mesh(model.parts,model.unit,opts,path)?
+        } else {
+            export_mesh(selection,model.unit,opts,path)?
+        }
+        result.artifacts.push(move data)
+    }
+    result
+}
+
+
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+priv fn cli_error(json: bool, msg: str) -> u8 needs { std.sys.Stdio } {
+    if json {
+        std.sys.Stdio.write_out("{\"error\":${std.json.encode(msg)},\"ok\":false}\n") catch { std.sys.IoError { .. } => return 1 }
+    } else { std.sys.Stdio.eprintln("ERR: $msg") }
+    1
+}
+
+priv fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let opts = options(args) catch { Unsupported {} => return cli_error(false,"Invalid options for native ScultaBlood") }
+    let data = if opts.file == "" || opts.file == "-" {
+        std.sys.Stdio.read_all_bytes(262145) catch { std.sys.IoError { .. } => return cli_error(opts.json,"Unreadable input or larger than 256 KiB") }
+    } else {
+        std.sys.Fs.read_regular_bounded_nofollow(opts.file,262144) catch { std.sys.IoError { .. } => return cli_error(opts.json,"Unreadable file or larger than 256 KiB") }
+    }
+    if data.len() > 262144 { return cli_error(opts.json,"Input larger than 256 KiB") }
+    let source = data.to_str() catch { std.Malformed { .. } => return cli_error(opts.json,"Input must be UTF-8") }
+    let result = evaluate(source,opts) catch { Unsupported {} => return cli_error(opts.json,"Invalid model or unsupported Sculta command in the native Blood subset") }
+    for w in result.warnings { std.sys.Stdio.eprintln("NOTE: $w") }
+    for i in 0u64..opts.outputs.len() {
+        let path = opts.outputs[i]
+        write_new(path,result.artifacts[i]) catch { std.sys.IoError { .. } => return cli_error(opts.json,"Export requires a new writable file: $path") }
+    }
+    std.sys.Stdio.write_out_no_sigpipe(result.output) catch { std.sys.IoError { .. } => return 1 }
+    0
+}

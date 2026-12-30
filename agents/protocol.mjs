@@ -22,6 +22,17 @@ export const tools = [
   annotations: { readOnlyHint, destructiveHint: ['edit_script','build_place'].includes(name), openWorldHint:false }
 }));
 
+// This tool is optional. Only advertise it after a successful native probe.
+const transpile = {
+  name:'transpile_blood',
+  description:'Translate one Blood gameplay function into Luau. No files are read or written and the result is never executed.',
+  inputSchema:{
+    type:'object', additionalProperties:false, required:['source'],
+    properties:{ source:{ ...text('Blood gameplay source, up to 8192 UTF-8 bytes. One pub fn with i32 parameters and result in namespace gameplay.'), minLength:1, maxLength:8192 } }
+  },
+  annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false}
+};
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
@@ -48,6 +59,7 @@ export function createSession(ws, { scope, readOnly = false } = {}) {
       if (phase !== 'new') return failure(id,-32600,'Already initialized');
       if (typeof params.protocolVersion !== 'string') return failure(id,-32602,'Missing protocolVersion');
       phase = 'initializing';
+      if (await ws.supportsTranspile?.()) available.push(transpile);
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},

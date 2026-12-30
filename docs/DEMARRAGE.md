@@ -2,6 +2,17 @@
 
 [Retour au dépôt](../README.md) · [Vidéo de 56 secondes](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/docs/media/BloodStudio.mp4) · [Sous-titres français](media/BloodStudio.fr.srt)
 
+## Essayer les nouveaux outils de la branche source
+
+Le ZIP stable ne contient pas encore ces changements. Après [compilation de la branche](FUSION.md), ouvre **BloodStudio.desktop** dans son dossier et choisis **Plugins**.
+
+1. Dans **Sculta**, sélectionne **quai.sculta**, puis **Générer** et **Ajouter à la scène**. Tu peux déplacer chaque bloc et annuler l’insertion complète en une opération.
+2. Dans **Blood → Luau**, garde la fonction de dégâts proposée, clique sur **Traduire**, relis le résultat puis choisis **Appliquer à Main**. Ajoute `print(damage(120, 45))` à la fin de **Main.luau** et appuie sur **F5**. La sortie doit afficher `75`. Appuie sur **Échap** pour revenir à l’édition.
+3. Enregistre une nouvelle copie RBXLX. La source Blood reste dans un commentaire du script. N’y mets aucun secret. Si tu modifies directement le bloc Luau généré, l’éditeur refuse de l’écraser.
+4. **Bloodshot** propose un nouveau fichier MP4 si le moteur vidéo est installé. **Film source** exporte une scène Bloodshot sans ce moteur.
+
+La traduction couvre une fonction entière `i32` avec des calculs et des conditions. Les appels Roblox restent en Luau. Les formes courbes de Sculta sont approximées en blocs dans la scène. L’export GLB conserve le maillage.
+
 ## Lancer l’application sur Linux
 
 [Télécharge le ZIP Linux x86-64](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Linux-x86_64.zip), extrais tout le dossier et double-clique sur **BloodStudio.desktop**. Tu peux aussi ouvrir directement **BloodStudio** dans le dossier **build**. Si les permissions ont été perdues, autorise l’exécution dans les propriétés du fichier. Garde **bloodstudio-luau** à côté de l’éditeur.

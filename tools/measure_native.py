@@ -76,7 +76,7 @@ def sample(editor):
     return rss, pss, count, helper_seen
 
 
-def run(wrapper):
+def run(wrapper, fusion=False, render=False):
     with tempfile.TemporaryDirectory(prefix="bloodstudio-measure-") as directory:
         root = Path(directory)
         env = dict(os.environ, HOME=directory, GTK_A11Y="none", GSETTINGS_BACKEND="memory",
@@ -88,7 +88,11 @@ def run(wrapper):
         # Keep the actual desktop runtime directory when no wrapper was requested.
         if wrapper:
             env["XDG_RUNTIME_DIR"] = directory
-        command = ([wrapper] if wrapper else []) + [EDITOR, "--self-test", directory]
+        env.pop("BLOODSTUDIO_RENDER_TEST", None)
+        if render:
+            env["BLOODSTUDIO_RENDER_TEST"] = "1"
+        command = ([wrapper] if wrapper else []) + [EDITOR, "--fusion-test" if fusion else "--self-test", directory]
+        marker = b"Fusion OK: " if fusion else b"BloodStudio test: "
         times = []
         peak_rss = peak_pss = max_processes = helper_samples = 0
         editor = None
@@ -99,7 +103,7 @@ def run(wrapper):
             try:
                 while proc.poll() is None:
                     tick = time.monotonic()
-                    if tick - started > TIMEOUT:
+                    if tick - started > (270 if render else TIMEOUT):
                         raise SystemExit("GTK self-test timed out")
                     if editor is None:
                         editor = next((int(p.name) for p in tree(proc.pid) if matches(p, EDITOR)), None)
@@ -121,8 +125,10 @@ def run(wrapper):
                         pass
                     proc.wait()
             log.seek(0)
-            if proc.returncode or b"BloodStudio test: " not in log.read():
+            if proc.returncode or marker not in log.read():
                 raise SystemExit(f"GTK self-test did not complete successfully (exit {proc.returncode})")
+            if render and not any(p.stat().st_size for p in root.glob("Fusion-*/studio_orbit.mp4")):
+                raise SystemExit("Missing MP4 from the GTK render test")
         if len(times) < 2 or not peak_pss or not peak_rss:
             raise SystemExit("Insufficient RSS/PSS samples. Check Linux procfs permissions.")
         gaps = sorted((b - a) * 1000 for a, b in zip(times, times[1:]))
@@ -148,14 +154,21 @@ def measure(args):
     wrapper = args.display_wrapper.resolve(strict=True) if args.display_wrapper else None
     executable = digest(EDITOR)
     helper = digest(HELPER) if HELPER.is_file() else None
+    names = ["bloodstudio", "sculta-blood"] if args.fusion else []
+    if args.render:
+        names.append("bloodstudio-shot")
+    tools = {name: digest(BUILD / name) for name in names}
     results = []
     for _ in range(args.runs):
-        results.append(run(wrapper))
+        results.append(run(wrapper, args.fusion, args.render))
+        if any(digest(BUILD / name) != checksum for name, checksum in tools.items()):
+            raise SystemExit("A tool changed during measurement")
         if digest(EDITOR) != executable or (digest(HELPER) if HELPER.is_file() else None) != helper:
             raise SystemExit("The executable or helper changed during measurement")
     return {
         "schema": 1,
-        "workload": "BloodStudio GTK --self-test",
+        "workload": "BloodStudio GTK --fusion-test" if args.fusion else "BloodStudio GTK --self-test",
+        **({"tools_sha256": tools, "render_mp4": args.render} if args.fusion else {}),
         "platform": "Linux",
         "architecture": platform.machine(),
         "editor_sha256": executable,
@@ -183,8 +196,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--display-wrapper", type=Path, help="optional executable that launches the editor")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--fusion", action="store_true", help="exercise Sculta, Blood to Luau, Play and film export")
+    parser.add_argument("--render", action="store_true", help="include a real local Bloodshot MP4 in --fusion")
     parser.add_argument("--output", type=Path, help="new private JSON file, default stdout")
     args = parser.parse_args()
+    if args.render and not args.fusion:
+        parser.error("--render requires --fusion")
     if args.output and args.output.exists():
         raise SystemExit("Choose an unused output filename")
     data = json.dumps(measure(args), indent=2, allow_nan=False) + "\n"

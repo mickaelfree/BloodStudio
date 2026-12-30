@@ -345,6 +345,36 @@ async function invoke(tool, program, args, cwd) {
     throw new WorkspaceError(tool + ' failed. Check the local installation and project.');
   }
 }
+// Host-selected native CLI only. Neither paths nor flags are derived from
+// source text. No script, model, manifest or shell participates in translation.
+async function translate(engine, source) {
+  check(typeof source === 'string' && source.length && Buffer.byteLength(source) <= 8192 &&
+    !source.includes('\0') && Buffer.from(source).toString() === source,
+    'Expected a non-empty UTF-8 Blood source of at most 8192 bytes.');
+  try {
+    const {bin, revision} = engine;
+    check(version(stat(bin)) === revision, 'Engine changed.');
+    const running = execute(bin, ['--transpile', '-'], {
+      cwd:path.dirname(bin), windowsHide:true, shell:false, timeout:3000,
+      killSignal:'SIGKILL', maxBuffer:128 * 1024, encoding:'buffer'
+    });
+    // Old CLIs may close their input immediately when rejecting the flag.
+    if (running.child.stdin) {
+      running.child.stdin.on('error', () => {});
+      running.child.stdin.end(source, 'utf8');
+    }
+    const { stdout } = await running;
+    const luau = decoder.decode(stdout);
+    check(luau.startsWith('local function ') && luau.endsWith('end\n'), 'Invalid output.');
+    return {luau};
+  } catch (error) {
+    // Do not forward source excerpts, partial output, or host filesystem paths.
+    const line = /^gameplay: Ligne (\d{1,4}),/.exec(error.stderr?.toString())?.[1];
+    throw new WorkspaceError('Blood translation failed' + (line ? ' at line ' + line : '') +
+      '. Check the supported gameplay subset and native engine.');
+  }
+}
+
 function previous(root) {
   if (!inspect(root, output)) return null;
   const sum = digest(read(root, output, placeLimit).data);
@@ -407,6 +437,7 @@ export class Workspace {
   #manifest;
   #options;
   #reads = new Map();
+  #transpiler;
 
   constructor(rootDir, options = {}) {
     const dir = path.resolve(rootDir);
@@ -414,6 +445,22 @@ export class Workspace {
     this.root = fs.realpathSync.native(dir);
     this.#manifest = chooseManifest(this.root, options.manifest);
     this.#options = { ...options };
+  }
+
+  async supportsTranspile() {
+    if (this.#options.engine === false || this.#options.rustudio) return false;
+    if (this.#transpiler) return true;
+    try {
+      const bin = executable(this.#options.engine || process.env.BLOODSTUDIO_BIN || defaultEngine);
+      const info = stat(bin);
+      if (!info?.isFile()) return false;
+      const engine = {bin, revision:version(info)};
+      const {luau} = await translate(engine, 'namespace gameplay\npub fn mcpProbe() -> i32 { return 7 }');
+      if (!luau.startsWith('local function mcpProbe()\n') || !luau.endsWith('    return 7\nend\n'))
+        return false;
+      this.#transpiler = engine;
+      return true;
+    } catch { return false; }
   }
 
   #index() {
@@ -504,6 +551,10 @@ export class Workspace {
   async run(name, args = {}) {
     try {
       check(args && typeof args === 'object' && !Array.isArray(args), 'Tool arguments must be an object.');
+      if (name === 'transpile_blood') {
+        check(this.#transpiler, 'Native Blood translation is unavailable.');
+        return await translate(this.#transpiler, args.source);
+      }
       if (name === 'list_workspaces' || name === 'fork_project') {
         check(args.workspace === undefined, 'This tool only operates on the main project.');
         if (name === 'fork_project') {

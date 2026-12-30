@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Integrated desktop tools · 30 December 2026
+
+The [source build](FUSION.md) extends `ef81837`. Its GTK test inserts a Sculta quay, undoes and redoes the insertion, checks script preservation, translates Blood to Luau, reopens a fresh RBXLX copy, runs the script and exports a Bloodshot film. The optional render test requires a working local renderer. Stable downloads and the installed launcher are unchanged.
+
+- The Blood geometry processor implements a subset of Sculta. The block adapter uses Python. Curves lose detail in the editable representation.
+- Two integer functions produced 30,258 identical results in optimized Blood and generated Luau. The translator accepts one function per source. Expand coverage with differential tests for each new construct. Keep unsupported programs and manually edited generated blocks intact.
+- The next desktop milestone is the shared Explorer and viewport for binary documents. Maintain the read-only boundary, then verify preservation of unknown bytes and compare input traces against the pinned application. Test the new tools alongside each change. Full desktop parity, equivalent end-to-end comparisons with Rustudio and Roblox Studio, and Windows and macOS validation remain open.
+
 ## Binary inspector candidate · 30 December 2026
 
 This source branch starts from `d37b6e1`. The installed launcher and released binaries are unchanged. Blood now passes the hierarchy, script text, typed properties and projected faces to a separate read-only inspector. Its view shows oriented boxes with fixed camera direction, pan and zoom. Picking and Explorer selection share the original preorder row index. Source is displayed as plain text and never evaluated. No binary serializer is enabled.
@@ -9,7 +17,7 @@ This source branch starts from `d37b6e1`. The installed launcher and released bi
 The [Rustudio Explorer](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/explorer.rs#L1099-L1156) is the reference for arrow navigation. This implementation keeps PRNT sibling order, supports one selection and displays scripts inline. Sorted children, range selection, script tabs and Orbit remain open.
 
 - Checked offline with synthetic data. The Python reference verifies corner coordinates, tree order, flags and script content. Optimized C tests exercise selection across 1,306 widths, a 65,536-node chain and actual Cairo image pixels, including clipping and selection outlines. These are isolated correctness checks.
-- Pending on Linux with Blood 0.0.26 and GTK 4. Run `make test-binary-preview PYTHON=/usr/bin/python3` for the release build, Blood unit tests and the synthetic Wayland interaction test. Run the existing full desktop suite and compare matched captures before merging. The initial validation environment lacked Blood and GTK 4 development files. There is no new desktop parity score or speed measurement.
+- Verified on Linux with Blood 0.0.26 and GTK 4. All five binary preview tests, including the synthetic Wayland interaction, passed. See [visual comparison](VISUAL.md) for all six ribbon tabs. Binary editing remains disabled.
 - Next integrate this hierarchy with the main viewport, then prove byte preservation of unknown properties on isolated copies before enabling binary editing. Keep the original snapshot and the editable scene separate. Test publication offline only.
 
 ## Desktop checkpoint · 30 December 2026

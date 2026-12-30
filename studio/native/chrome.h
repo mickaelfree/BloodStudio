@@ -161,7 +161,7 @@ static void request(int id) {
         GtkAlertDialog *d=gtk_alert_dialog_new(id==74?"BloodStudio":"Desktop shortcuts");
         gtk_alert_dialog_set_detail(d,id==74 ?
             "Blood editor for Roblox projects. GPL-3.0-only.\nBased on Rustudio by rustudio-org and contributors.\nTabler Icons by Paweł Kuna.\nIndependent project, unaffiliated with Roblox." :
-            "Ctrl+O   Open a local file\nCtrl+S   Save a new copy\nAlt+P   Review a Roblox upload\nCtrl+1 / 2 / 3   Select, Move, Scale\nCtrl+R   Rotate 90°\nShift + drag   Adjust height\nRight drag   Orbit\nMiddle drag   Pan\nF   Focus selection\nF5   Test a trusted script\nShift+F5   Stop\n\nGreyed commands are unavailable in this build.");
+            "Ctrl+M   Sculta\nCtrl+O   Open a local file\nCtrl+S   Save a new copy\nAlt+P   Review a Roblox upload\nCtrl+1 / 2 / 3   Select, Move, Scale\nCtrl+R   Rotate 90°\nShift + drag   Adjust height\nRight drag   Orbit\nMiddle drag   Pan\nF   Focus selection\nF5   Test a trusted script\nShift+F5   Stop\n\nGreyed commands are unavailable in this build.");
         gtk_alert_dialog_show(d,win); g_object_unref(d);
     } else if(id==76) {
         while(gtk_widget_get_last_child(log_rows)!=message)
@@ -183,6 +183,7 @@ static void request(int id) {
         visible(side[2],true); dock_state(); gtk_widget_grab_focus(find);
     } else if(id==85) bs_agents(win);
     else if(id==86) bs_launcher(win);
+    else if(id==88 && !mode) open_sculta();
     else if(id) post(id,0,0,0);
 }
 static void command_clicked(GtkWidget *w,gpointer data) {
@@ -279,6 +280,7 @@ void bs_button(int32_t group,int32_t id,const uint8_t *name,size_t n,const uint8
     if(group!=3) {
         GtkWidget *image=glyph(symbol,group==1?24:16);
         if(id==9) style(image,"violet");
+        if(id==88 || id==92) style(image,"teal");
         if((id==17 && !strcmp(symbol,"file-code")) || id==27) style(image,"lime");
         if(!strcmp(symbol,"user-plus")) style(image,"orange");
         if(!strcmp(symbol,"mountain")) style(image,"teal");

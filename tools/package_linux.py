@@ -13,6 +13,12 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'bridge/generate.py', 'bridge/voxel.py', 'sculta/LICENSE', 'sculta/src/main.blood',
+    'sculta/package.blood', 'tools/build_sculta.py', 'studio/scene/sculta.blood',
+    'studio/native/sculta.c', 'studio/native/sculta_import.blood', 'studio/native/gameplay.blood',
+    'studio/native/gameplay.h', 'studio/native/fusion_test.h', 'studio/transpile/translate.blood',
+    'studio/native/shot.blood', 'studio/native/render_shot.h', 'film/shot/renderer-source.sh',
+    'examples/quai.sculta', 'examples/balise.sculta', 'examples/damage.blood',
     'studio/native/preview.blood', 'studio/native/preview_tests.blood',
     'studio/native/binary_faces.h', 'studio/native/binary_exercise.h',
     'studio/native/binary_paint.h', 'studio/native/binary_tree.h',
@@ -53,7 +59,7 @@ def package(notices, dest):
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
     check_desktop(files)
     files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio',
-              'build/bloodstudio-luau', 'build/luau-source.zip']
+              'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood']
     for path in files:
         source = ROOT / path
         if not source.is_file() or source.is_symlink() or source.resolve() != source:

@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Port of the flat-PBR GLB layout in Sculta 0.4.7 sculta-core/src/export.rs.
+namespace scultab
+
+// GLB 2.0 writer for polygon meshes. Each corner carries a shading
+// normal and one material applies to the whole part. Sculta's Z-up model
+// coordinates become Y-up glTF coordinates expressed in metres.
+priv fn glb_scale(unit: str) -> f64 fails { Unsupported } {
+    match unit {
+        "m" => 1.0, "cm" => 0.01, "mm" => 0.001, "um" => 0.000001,
+        "in" => 0.0254, "ft" => 0.3048, _ => fail Unsupported {}
+    }
+}
+
+priv fn glb_yup(point: V) -> V { v(point.x, point.z, -point.y) }
+
+priv fn glb_min(a: V, b: V) -> V { v(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) }
+priv fn glb_max(a: V, b: V) -> V { v(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) }
+
+priv fn glb_pivot(m: Mesh, pivot: str) -> V fails { Unsupported } {
+    if m.points.len() == 0 || m.faces.len() == 0 { fail Unsupported {} }
+    if pivot == "origin" { return V {} }
+    let low = m.points[0]
+    let high = low
+    for p in m.points {
+        low = glb_min(low, p)
+        high = glb_max(high, p)
+    }
+    let center = low.add(high).mul(0.5)
+    if pivot == "center" { return center }
+    if pivot == "base" { return v(center.x, center.y, low.z) }
+    fail Unsupported {}
+}
+
+priv fn glb_coord(x: f64, compact: bool) -> str {
+    let n = x.to_f32()
+    if !compact { return "${n.to_f64()}" }
+    if n.to_bits() == 0x80000000 { return "-0.0" }
+    if compact && n.abs() < 1.0e16 && n.trunc() == n {
+        return std.text.fmt_f32_fixed(n, 0)
+    }
+    "$n"
+}
+
+priv fn glb_vec(p: V, compact: bool) -> str {
+    "[${glb_coord(p.x, compact)},${glb_coord(p.y, compact)},${glb_coord(p.z, compact)}]"
+}
+
+priv fn glb_write_vec(mut bin: std.bytes.Bytes, p: V) fails { Unsupported } {
+    let x = p.x.to_f32()
+    let y = p.y.to_f32()
+    let z = p.z.to_f32()
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() { fail Unsupported {} }
+    bin.push_u32_le(x.to_bits())
+    bin.push_u32_le(y.to_bits())
+    bin.push_u32_le(z.to_bits())
+}
+
+// IEC 61966-2-1. Only RGB is transformed. Alpha is already linear.
+priv fn glb_linear(channel: f64) -> f32 {
+    let c = channel.clamp(0.0, 1.0).to_f32()
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) }
+}
+
+priv fn glb_material(color: V, alpha: f64) -> str fails { Unsupported } {
+    if !color.x.is_finite() || !color.y.is_finite() || !color.z.is_finite() || !alpha.is_finite() {
+        fail Unsupported {}
+    }
+    let a = alpha.clamp(0.0, 1.0).to_f32()
+    let r = glb_linear(color.x)
+    let g = glb_linear(color.y)
+    let b = glb_linear(color.z)
+    let channels = "${std.text.fmt_f32_fixed_ties_even(color.x.to_f32(), 2)}_${std.text.fmt_f32_fixed_ties_even(color.y.to_f32(), 2)}_${std.text.fmt_f32_fixed_ties_even(color.z.to_f32(), 2)}"
+    let name = if a < 0.9999 {
+        "rgba_${channels}_${std.text.fmt_f32_fixed_ties_even(a, 2)}"
+    } else { "rgb_$channels" }
+    let mode = if a < 0.9999 { "\"alphaMode\":\"BLEND\"," } else { "" }
+    "{${mode}\"name\":${std.json.encode(name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${r.to_f64()},${g.to_f64()},${b.to_f64()},${a.to_f64()}],\"metallicFactor\":0.0,\"roughnessFactor\":0.5}}"
+}
+
+@derive(Copy)
+priv struct GlbBoxPrototype {
+    mesh: u64
+    lo: V
+    extent: V
+}
+
+// Share geometry only for the precise topology of an axis-aligned box.
+// Smoothed corners, arbitrary eight-vertex solids and custom pivots need
+// their own geometry. Compare all corners before deriving an affine map.
+priv fn glb_box(m: Mesh, inv: Stats) -> bool {
+    if m.points.len() != 8 || m.faces.len() != 6 || m.smooth >= 89.999 { return false }
+    if inv.size.x <= 0.0 || inv.size.y <= 0.0 || inv.size.z <= 0.0 { return false }
+    let canonical = box_mesh(1.0,1.0,1.0)
+    for i in 0u64..6 {
+        if m.faces[i].len() != 4 { return false }
+        for j in 0u64..4 {
+            if m.faces[i][j] != canonical.faces[i][j] { return false }
+        }
+    }
+    for i in 0u64..8 {
+        let c = canonical.points[i]
+        let p = m.points[i]
+        let x = if c.x > 0.0 { inv.hi.x } else { inv.lo.x }
+        let y = if c.y > 0.0 { inv.hi.y } else { inv.lo.y }
+        let z = if c.z > 0.0 { inv.hi.z } else { inv.lo.z }
+        if p.x != x || p.y != y || p.z != z { return false }
+    }
+    true
+}
+
+priv struct GlbDocument {
+    bin: std.bytes.Bytes = std.bytes.Bytes.new()
+    accessors: str = ""
+    views: str = ""
+    nodes: str = ""
+    roots: str = ""
+    meshes: str = ""
+    materials: str = ""
+    material_count: u64 = 0
+    mesh_count: u64 = 0
+    material_ids: Map<str,u64> = Map.new<str,u64>()
+    boxes: Map<str,GlbBoxPrototype> = Map.new<str,GlbBoxPrototype>()
+}
+
+priv fn glb_index(mut bin: std.bytes.Bytes, index: u64, short: bool) {
+    if short { bin.push_u16_le(index.to_u16()) } else { bin.push_u32_le(index.to_u32()) }
+}
+
+priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str, scene: bool) fails { Unsupported } {
+    let anchor = glb_pivot(m, pivot)?
+    let translation = glb_yup(anchor.mul(scale))
+    if !translation.x.to_f32().is_finite() || !translation.y.to_f32().is_finite() || !translation.z.to_f32().is_finite() {
+        fail Unsupported {}
+    }
+    let mat = ""
+    if m.color is .Some(color) {
+        let material = glb_material(color, m.alpha)?
+        if doc.material_ids.lookup(material) is .Some(id) {
+            mat.push(",\"material\":$id")
+        } else {
+            if doc.material_count > 0 { doc.materials.push(",") }
+            mat.push(",\"material\":${doc.material_count}")
+            doc.materials.push(material)
+            doc.material_ids.insert(move material, doc.material_count)
+            doc.material_count += 1
+        }
+    }
+    let name = std.json.encode(m.name)
+    let mesh = doc.mesh_count
+    let shift = ""
+    let metadata = ""
+    if scene {
+        let inv = measure(m)?
+        let size = "[${inv.size.x},${inv.size.y},${inv.size.z}]"
+        metadata.push("\"extras\":{\"sculta\":{\"components\":${inv.components},\"non_manifold_edges\":${inv.non_manifold_edges},\"pivot\":\"$pivot\",\"size\":$size,\"tris\":${inv.tris},\"watertight\":${inv.watertight}}},")
+        if pivot == "origin" && glb_box(m, inv) {
+            if doc.boxes.lookup(mat) is .Some(proto) {
+                let r = v(inv.size.x/proto.extent.x, inv.size.y/proto.extent.y, inv.size.z/proto.extent.z)
+                let offset = inv.lo.sub(v(proto.lo.x*r.x, proto.lo.y*r.y, proto.lo.z*r.z))
+                // glTF switches Y and Z. A scale carries no sign change.
+                let t = glb_yup(offset.mul(scale))
+                if r.x.to_f32().is_finite() && r.y.to_f32().is_finite() && r.z.to_f32().is_finite()
+                    && t.x.to_f32().is_finite() && t.y.to_f32().is_finite() && t.z.to_f32().is_finite()
+                    && r.x.to_f32() > 0.0 && r.y.to_f32() > 0.0 && r.z.to_f32() > 0.0 {
+                    mesh = proto.mesh
+                    translation = t
+                    if r.x.to_f32() != 1.0 || r.y.to_f32() != 1.0 || r.z.to_f32() != 1.0 {
+                        shift.push(",\"scale\":${glb_vec(v(r.x,r.z,r.y), false)}")
+                    }
+                }
+            } else {
+                doc.boxes.insert(mat.clone(), GlbBoxPrototype { mesh, lo: inv.lo, extent: inv.size })
+            }
+        }
+    }
+    if translation.dot(translation) > 1.0e-24 {
+        shift.push(",\"translation\":${glb_vec(translation, false)}")
+    }
+    if i != 0 {
+        doc.nodes.push(",")
+        doc.roots.push(",")
+    }
+    doc.roots.push("$i")
+    doc.nodes.push("{${metadata}\"mesh\":$mesh,\"name\":$name$shift}")
+    if mesh != doc.mesh_count { return }
+    doc.mesh_count += 1
+    let start = doc.bin.len()
+    let shading = glb_shading(m)?
+    let normals: Vec<V> = []
+    let indices: Vec<u64> = []
+    let corners = Vec.new<u64>()
+    let low = V {}
+    let high = V {}
+    for fi in 0..m.faces.len() {
+        let face = m.faces[fi]
+        face_triangles(mut corners, m, face)
+        for index in corners {
+            let before = normals.len()
+            let vertex = glb_vertex(mut shading, index, fi, mut normals)
+            indices.push(vertex)
+            if vertex < before { continue }
+            let p = glb_yup(m.points[index].sub(anchor).mul(scale))
+            if vertex == 0 {
+                low = p
+                high = p
+            } else {
+                low = glb_min(low, p)
+                high = glb_max(high, p)
+            }
+            glb_write_vec(mut doc.bin, p)?
+        }
+    }
+    let nv = normals.len()
+    for normal in normals { glb_write_vec(mut doc.bin, normal)? }
+    let short = nv <= 65535
+    let offset = doc.bin.len()
+    let ni = indices.len()
+    for index in indices { glb_index(mut doc.bin, index, short) }
+    let idx_bytes = doc.bin.len() - offset
+    while doc.bin.len() % 4 != 0 { doc.bin.push_byte(0) }
+    if doc.bin.len() > 4294967295 { fail Unsupported {} }
+
+    if mesh != 0 {
+        doc.meshes.push(",")
+        doc.views.push(",")
+        doc.accessors.push(",")
+    }
+    let compact = !scene && translation.dot(translation) == 0.0
+    let pos = mesh * 3
+    let nrm = pos + 1
+    let idx = pos + 2
+    let nbytes = nv * 12
+    let component: u64 = if short { 5123 } else { 5125 }
+    doc.meshes.push("{\"name\":$name,\"primitives\":[{\"attributes\":{\"NORMAL\":$nrm,\"POSITION\":$pos},\"indices\":$idx$mat,\"mode\":4}]}")
+    doc.views.push("{\"buffer\":0,\"byteLength\":$nbytes,\"byteOffset\":$start,\"target\":34962},")
+    doc.views.push("{\"buffer\":0,\"byteLength\":$nbytes,\"byteOffset\":${start+nbytes},\"target\":34962},")
+    doc.views.push("{\"buffer\":0,\"byteLength\":$idx_bytes,\"byteOffset\":$offset,\"target\":34963}")
+    doc.accessors.push("{\"bufferView\":$pos,\"componentType\":5126,\"count\":$nv,\"max\":${glb_vec(high, compact)},\"min\":${glb_vec(low, compact)},\"type\":\"VEC3\"},")
+    doc.accessors.push("{\"bufferView\":$nrm,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"},")
+    doc.accessors.push("{\"bufferView\":$idx,\"componentType\":$component,\"count\":$ni,\"type\":\"SCALAR\"}")
+}
+
+priv fn glb(parts: Vec<Mesh>, unit: str, pivot: str) -> Vec<u8> fails { Unsupported } {
+    glb_scene(parts, unit, pivot, parts.len() > 1)?
+}
+
+pub fn glb_scene(parts: Vec<Mesh>, unit: str, pivot: str, scene: bool) -> Vec<u8> fails { Unsupported } {
+    if parts.len() == 0 { fail Unsupported {} }
+    let scale = glb_scale(unit)?
+    let doc = GlbDocument {}
+    for i in 0..parts.len() {
+        glb_append(mut doc, parts[i], i, scale, pivot, scene)?
+    }
+    let materials = ""
+    if doc.material_count > 0 { materials.push(",\"materials\":[${doc.materials}]") }
+    let json = "{\"accessors\":[${doc.accessors}],\"asset\":{\"extras\":{\"sculta_unit\":\"$unit\",\"sculta_version\":\"0.4.7\",\"sculta_yup\":true},\"generator\":\"sculta-core 0.4.7\",\"version\":\"2.0\"},\"bufferViews\":[${doc.views}],\"buffers\":[{\"byteLength\":${doc.bin.len()}}]$materials,\"meshes\":[${doc.meshes}],\"nodes\":[${doc.nodes}],\"scene\":0,\"scenes\":[{\"nodes\":[${doc.roots}]}]}"
+    while json.len() % 4 != 0 { json.push(" ") }
+    let size = 28 + json.len() + doc.bin.len()
+    if size > 4294967295 { fail Unsupported {} }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_str("JSON")
+    out.push_str(json)
+    out.push_u32_le(doc.bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(doc.bin.view_of())
+    out.into_vec()
+}

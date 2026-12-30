@@ -25,7 +25,7 @@ The current Linux x86-64 editor requires GTK 4.12+, GtkSourceView 5, Adwaita ico
 
 ### Ribbon and shortcuts
 
-Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. The empty Plugins tab has no installed tools. The desktop does not load plugins. The Creator Store, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.
+Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unavailable commands are grey. Plugins contains the [built-in modeling, translation and film tools](FUSION.md). The desktop does not load third-party plugins. The Creator Store, cloud inventory, avatar builder, UI authoring and most constraint tools are unavailable. Grey service names in Explorer are navigation placeholders. The editable data lives under Workspace and ServerScriptService.
 
 - Use 1, 2 and 3 for Select, Move and Scale. Ctrl+4 selects Rotate. Drag horizontally by 60 pixels for each 90° turn. Escape cancels a drag. Ctrl+R turns the selection once. The movement checkbox toggles one-stud steps. Rotation is limited to quarter turns.
 - Cut, copy and paste a selected Part with Ctrl+X, Ctrl+C and Ctrl+V. The clipboard stays inside the running editor. It survives New and Open. Paste places the copy above the selection or the copied Part. Edit → Paste at Original Location preserves the original coordinates.

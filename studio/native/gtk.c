@@ -146,6 +146,7 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
     else if (ctrl && key==GDK_KEY_4) command=31;
     else if (page && ctrl && key==GDK_KEY_bracketright) command=78;
     else if (page && ctrl && key==GDK_KEY_bracketleft) command=79;
+    else if (ctrl && key==GDK_KEY_m && !mode) command=88;
     else if (ctrl && key==GDK_KEY_s) command=3;
     else if (ctrl && key==GDK_KEY_o) command=2;
     else if (ctrl && key==GDK_KEY_n) command=1;
@@ -233,7 +234,9 @@ static char *copy_text(const uint8_t *text,size_t n) {
     return n ? g_strndup((const char*)text,n) : g_strdup("");
 }
 
+static void open_sculta(void);
 #include "chrome.h"
+#include "gameplay.h"
 
 bool bs_init(void) {
     g_set_application_name("BloodStudio");
@@ -304,7 +307,11 @@ uint64_t bs_get(int32_t field,uint8_t *out,size_t cap) {
         text=source=gtk_text_buffer_get_text(buffer,&start,&end,TRUE);
     } else if (field==9) text=script_status;
     else if (field==10) text=updates;
-    else text=current.path;
+    else if (field==12) {
+        if (!game_win) return 0;
+        if (gtk_text_buffer_get_char_count(game_src)>8192) return 0;
+        text=source=game_text(game_src);
+    } else text=current.path;
     size_t n=text ? strlen(text) : 0;
     if(n && n<=cap) memcpy(out,text,n);
     return n;
@@ -327,7 +334,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
         if(i==13) enable=mode!=1;
         if(i==14) enable=mode==1;
         if(i==15) enable=mode!=0;
-        if(i==70 || i==71 || i==68 || i==72 || i==73 || i==85) enable=!mode;
+        if(i==70 || i==71 || i==68 || i==72 || i==73 || i==85 || i==88 || i==92 || i==94) enable=!mode;
         if(i==78 || i==79) enable=page && !mode;
         for(GSList *link=instances[i];link;link=link->next) {
             GtkWidget *w=link->data;
@@ -349,7 +356,9 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
 }
 void bs_focus(void) { gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
 void bs_redraw(void) { gtk_widget_queue_draw(canvas); }
-void bs_dialog(int32_t kind) { bs_choose(win,kind,kind==41 ? "Place.rbxlx" : NULL); }
+void bs_dialog(int32_t kind) {
+    bs_choose(win,kind,kind==41 ? "Place.rbxlx" : kind==93 ? "studio_orbit.blood" : NULL);
+}
 int32_t bs_next(int32_t *value,float *x,float *y) {
     while (g_queue_is_empty(&queue)) g_main_context_iteration(NULL,TRUE);
     Input *ev=g_queue_pop_head(&queue);
@@ -357,7 +366,9 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
     *value=current.value; *x=current.x; *y=current.y;
     return current.kind;
 }
+static void shot_shutdown(void);
 void bs_quit(void) {
+    shot_shutdown();
     bs_account_close();
     if (timer) g_source_remove(timer);
     g_free(script_status); g_free(updates);
@@ -370,7 +381,10 @@ void bs_quit(void) {
     }
 }
 
+#include "sculta.c"
+#include "render_shot.h"
 #include "exercise.h"
+#include "fusion_test.h"
 
 // An optional, separately built Luau process lives next to the executable.
 // No shell, user-supplied paths, environment or inherited editor descriptors.
