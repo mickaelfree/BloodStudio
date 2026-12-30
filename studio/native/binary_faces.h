@@ -32,7 +32,7 @@ static inline BsBinaryFit bs_binary_fit(double width, double height) {
 }
 
 // Coordinates in the Blood camera's 640 x 480 projection. Match
-// scene.hit_faces at shared edges after undoing GTK zoom and pan.
+// scene.hit_faces at shared edges after undoing the GTK viewport fit.
 static inline double bs_binary_edge(const float *a, const float *b, double x, double y) {
     double dx = (double)b[0] - a[0], dy = (double)b[1] - a[1];
     double side = dx * (y - a[1]) - dy * (x - a[0]);

@@ -161,6 +161,10 @@ static gboolean exercise_step(gpointer data) {
             } else if (camera_step==2) {
                 require_test(strstr(gtk_label_get_text(GTK_LABEL(hints)),"Camera 17.7, 4.0, -7.0")!=NULL,
                              "right drag orbits around focused selection");
+                post(38,1,0,1);
+            } else if (camera_step==3) {
+                require_test(strstr(gtk_label_get_text(GTK_LABEL(hints)),"Camera 17.5, 4.0, -7.0")!=NULL,
+                             "fine wheel moves 0.2 studs along the orbit radius");
                 test_click(20);
             } else {
                 gtk_editable_set_text(GTK_EDITABLE(entries[0]),"TestPart");

@@ -2,6 +2,7 @@
 // GTK 4 adapter. All scene state, commands, camera and simulation live in Blood.
 #include <gtk/gtk.h>
 #include "account.h"
+#include "camera_input.h"
 #include <gtksourceview/gtksource.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,7 +13,7 @@ extern bool bs_snapshot(GtkWindow*, const char*);
 extern bool bs_snapshot_menu(GtkWidget*, const char*);
 extern void bs_choose(GtkWindow*, int32_t, const char*);
 
-typedef struct { int32_t kind, value; float x, y; char *path; } Input;
+typedef struct { int32_t kind, value; float x, y; char *path; float px, py; } Input;
 // An immutable binary document reuses the main drawing area. Its own
 // controllers are attached only while it is the active document.
 static GtkWidget *binary_dock, *binary_bar, *document_box, *dock_pages, *test_bar;
@@ -21,6 +22,7 @@ static gboolean prior_tabs;
 void bs_unmount_binary(void);
 extern bool bs_binary_pending(void);
 extern bool bs_binary_focus_key(GtkWidget *dock);
+extern bool bs_binary_camera_key(GtkWidget *dock,guint key);
 static GQueue queue;
 static Input current;
 static GtkWindow *win;
@@ -34,7 +36,7 @@ static gint64 last_tick;
 static guint timer;
 static void post(int32_t kind, int32_t value, float x, float y) {
     Input *ev = g_new0(Input,1);
-    *ev = (Input){kind,value,x,y,NULL};
+    *ev = (Input){kind,value,x,y,NULL,0,0};
     g_queue_push_tail(&queue,ev);
 }
 void bs_path(int32_t event, const char *path) {
@@ -119,7 +121,20 @@ static void drag_change(GtkGestureDrag *g,double x,double y,gpointer data) {
     else post(kind,0,x,y);
 }
 static gboolean zoom(GtkEventControllerScroll *c,double dx,double dy,gpointer data) {
-    (void)c; (void)data; post(38,0,dx,dy); return TRUE;
+    (void)data; (void)dx;
+    BsWheel w=bs_wheel_input(c,dy,gtk_widget_get_width(canvas),gtk_widget_get_height(canvas),0,0,1);
+    if (w.notches) {
+        post(38,w.fine,0,(float)w.notches);
+        Input *ev=g_queue_peek_tail(&queue);
+        ev->px=(float)w.x;
+        ev->py=(float)w.y;
+    }
+    return TRUE;
+}
+
+void bs_wheel_pointer(float *x,float *y) {
+    *x=current.px;
+    *y=current.py;
 }
 static int key_bit(guint key) {
     switch (gdk_keyval_to_lower(key)) {
@@ -143,6 +158,8 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
         if (!(state & (GDK_CONTROL_MASK|GDK_ALT_MASK|GDK_SUPER_MASK)) &&
             gdk_keyval_to_lower(key)==GDK_KEY_f)
             return bs_binary_focus_key(binary_dock);
+        if ((state&GDK_CONTROL_MASK) && !(state&(GDK_ALT_MASK|GDK_SUPER_MASK)))
+            return bs_binary_camera_key(binary_dock,key);
         // Let Explorer and the read-only text widgets receive keyboard input.
         return FALSE;
     }
@@ -199,7 +216,7 @@ static gboolean tick(gpointer data) {
 }
 static void cancelled(GtkGesture *gesture,GdkEventSequence *seq,gpointer data) {
     (void)gesture; (void)seq; (void)data;
-    post(37,0,0,0);
+    post(37,-1,0,0);
 }
 static void listen(void) {
     g_signal_connect(win,"close-request",G_CALLBACK(closing),NULL);

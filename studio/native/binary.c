@@ -8,6 +8,7 @@
 #include "binary_paint.h"
 #include "binary_tree.h"
 #include "binary_motion.h"
+#include "camera_input.h"
 
 extern GtkWindow *bs_owner(void);
 extern GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock);
@@ -47,7 +48,6 @@ typedef struct {
     guint start;
     BinaryRow *selected;
     gboolean limit;
-    double zoom, pan_x, pan_y, drag_x, drag_y;
 } BinaryView;
 
 static void free_row(gpointer data) {
@@ -97,36 +97,20 @@ static GtkWidget *expand(GtkWidget *w) {
     return w;
 }
 
-static BsBinaryFit viewport(BinaryView *v, int w, int h) {
-    BsBinaryFit fit = bs_binary_fit(w,h);
-    fit.scale *= v->zoom;
-    fit.x = w*0.5 - (320 + v->pan_x)*fit.scale;
-    fit.y = h*0.5 - (240 + v->pan_y)*fit.scale;
-    return fit;
-}
-
 static BsBinaryFit current_fit(BinaryView *v) {
-    return viewport(v,gtk_widget_get_width(v->canvas),gtk_widget_get_height(v->canvas));
+    return bs_binary_fit(gtk_widget_get_width(v->canvas),gtk_widget_get_height(v->canvas));
 }
 
 static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)area;
     BinaryView *v = data;
-    BsBinaryFit fit = viewport(v,w,h);
+    BsBinaryFit fit = bs_binary_fit(w,h);
     bs_binary_paint(cr,fit,(const BsBinaryFace *)v->faces->data,v->faces->len,
                     v->styles,v->rows->len);
 }
 
-static void reset(GtkButton *button, gpointer data) {
-    (void)button;
-    BinaryView *v = data;
-    v->zoom = 1;
-    v->pan_x = v->pan_y = 0;
-    gtk_widget_queue_draw(v->canvas);
-}
-
 static const char camera_hint[] =
-    "F to focus   ·   Right drag to orbit   ·   Wheel to zoom   ·   Middle drag to pan   ·   Bounds only";
+    "F to focus   ·   Right drag to look   ·   Shift + wheel for fine zoom   ·   Middle drag to pan   ·   Bounds only";
 
 BinaryView *bs_binary_current(void) {
     GtkWidget *dock=bs_binary_dock();
@@ -138,9 +122,9 @@ bool bs_binary_pending(void) {
     return v && bs_motion_pending(&v->motion);
 }
 
-int32_t bs_binary_poll(BinaryView *v,float *x,float *y) {
+int32_t bs_binary_poll(BinaryView *v,float *x,float *y,float *px,float *py) {
     if (!v || v!=bs_binary_current()) return 0;
-    return bs_motion_poll(&v->motion,x,y);
+    return bs_motion_poll_at(&v->motion,x,y,px,py);
 }
 
 bool bs_binary_in_focus(BinaryView *v,uint64_t i) {
@@ -162,7 +146,6 @@ void bs_binary_finish_frame(BinaryView *v,int32_t cmd,bool changed) {
         if (v->toggle)
             gtk_button_set_label(GTK_BUTTON(v->toggle),v->showing_all ? "Fit content" : "Fit all");
     }
-    if (cmd!=BS_ORBIT) reset(NULL,v);
     gtk_label_set_text(GTK_LABEL(v->hint),camera_hint);
     gtk_widget_queue_draw(v->canvas);
 }
@@ -191,7 +174,6 @@ bool bs_binary_focus_key(GtkWidget *dock) {
 static void request_reset(GtkButton *button,gpointer data) {
     (void)button;
     BinaryView *v=data;
-    reset(NULL,v);
     if (!v->limit) bs_motion_request(&v->motion,v->toggle && !v->showing_all ? BS_CONTENT : BS_FULL);
 }
 
@@ -209,29 +191,37 @@ static void orbit_update(GtkGestureDrag *g,double x,double y,gpointer data) {
 }
 
 static gboolean zoom(GtkEventControllerScroll *controller, double dx, double dy, gpointer data) {
-    (void)controller; (void)dx;
-    BinaryView *v = data;
-    v->zoom = CLAMP(v->zoom*(dy<0 ? 1.2 : dy>0 ? 1.0/1.2 : 1),1,16);
-    if (v->zoom == 1) { reset(NULL,v); return TRUE; }
-    gtk_widget_queue_draw(v->canvas);
+    (void)dx;
+    BinaryView *v=data;
+    BsBinaryFit f=current_fit(v);
+    if (!v->limit && f.scale>0) {
+        BsWheel w=bs_wheel_input(controller,dy,640,480,f.x,f.y,f.scale);
+        bs_motion_wheel_at(&v->motion,w.notches,w.fine,w.x,w.y);
+    }
     return TRUE;
 }
 
-static void drag_begin(GtkGestureDrag *g, double x, double y, gpointer data) {
+static void drag_begin(GtkGestureDrag *g,double x,double y,gpointer data) {
     (void)g; (void)x; (void)y;
-    BinaryView *v = data;
-    v->drag_x = v->pan_x;
-    v->drag_y = v->pan_y;
+    BinaryView *v=data;
+    gtk_widget_grab_focus(v->canvas);
+    bs_pan_begin(&v->motion);
 }
 
-static void drag_update(GtkGestureDrag *g, double dx, double dy, gpointer data) {
+static void drag_update(GtkGestureDrag *g,double dx,double dy,gpointer data) {
     (void)g;
-    BinaryView *v = data;
-    double scale = current_fit(v).scale;
-    if (scale<=0 || v->zoom==1) return;
-    v->pan_x = CLAMP(v->drag_x-dx/scale,-320,320);
-    v->pan_y = CLAMP(v->drag_y-dy/scale,-240,240);
-    gtk_widget_queue_draw(v->canvas);
+    BinaryView *v=data;
+    if (!v->limit) bs_pan_offset(&v->motion,dx,dy);
+}
+
+bool bs_binary_camera_key(GtkWidget *dock,guint key) {
+    BinaryView *v=g_object_get_data(G_OBJECT(dock),"binary-view");
+    if (!v || v->limit || gtk_window_get_focus(bs_owner())!=v->canvas) return false;
+    if (key==GDK_KEY_0) request_reset(NULL,v);
+    else if (key==GDK_KEY_equal || key==GDK_KEY_plus || key==GDK_KEY_minus)
+        bs_motion_wheel(&v->motion,key==GDK_KEY_minus ? -1 : 1,false);
+    else return false;
+    return true;
 }
 
 static const char *flag(int32_t value) {
@@ -415,6 +405,7 @@ static void pick(GtkGestureClick *gesture, int count, double x, double y, gpoint
                                   current_fit(v),x,y,v->styles,v->rows->len);
     if (hit<v->rows->len) reveal(v,g_ptr_array_index(v->rows,hit));
     else select_row(v,NULL);
+    gtk_widget_grab_focus(v->canvas);
 }
 
 static void parent_clicked(GtkButton *button,gpointer data) {
@@ -497,7 +488,6 @@ BinaryView *bs_binary_open(void) {
     v->rows = g_ptr_array_new_with_free_func(free_row);
     v->filtered = g_ptr_array_new();
     v->faces = g_array_new(FALSE,FALSE,sizeof(BsBinaryFace));
-    v->zoom = 1;
     v->dock=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
     g_object_set_data_full(G_OBJECT(v->dock),"binary-view",v,free_view);
     gtk_widget_add_css_class(v->dock,"shell");
@@ -522,6 +512,7 @@ BinaryView *bs_binary_open(void) {
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag),GDK_BUTTON_MIDDLE);
     g_signal_connect(drag,"drag-begin",G_CALLBACK(drag_begin),v);
     g_signal_connect(drag,"drag-update",G_CALLBACK(drag_update),v);
+    g_signal_connect(drag,"drag-end",G_CALLBACK(drag_update),v);
     gtk_widget_add_controller(v->canvas,GTK_EVENT_CONTROLLER(drag));
     GtkGesture *orbit = gtk_gesture_drag_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(orbit),GDK_BUTTON_SECONDARY);

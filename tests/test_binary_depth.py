@@ -176,6 +176,24 @@ class BinaryDepthTests(unittest.TestCase):
             self.check_scene(pick, (Box((0, 0, 11), (4, 3, 4), -0.27, 0.24),
                                     Box((0, 0, 11), (2, 1, 1), 0.7, -0.51)), {0})
 
+            # Reproject at three successive camera poses. The second move
+            # is a free wheel along the center ray, not a 2D screen scale.
+            for eye_x, forward in ((0, 0), (-1.28, 0), (-1.28, 0.2)):
+                pair = (Box((-eye_x, 0, 8-forward), (0.5, 0.5, 0.5), 0, 0),
+                        Box((-eye_x, 0, 24-forward), (0.5, 0.5, 0.5), 0, 0))
+                faces = [f for i, box in enumerate(pair) for f in box.project(i)]
+                array = (Face * len(faces))(*faces)
+                for col in range(640):
+                    x = col + 0.25
+                    ray = ((x-320)/FOCAL, 0, 1)
+                    for mask in (0, 1, 2):
+                        hits = [(box.entry(ray), i) for i, box in enumerate(pair)
+                                if not mask & (1 << i)]
+                        depth, index = min(hits)
+                        actual = pick(array, len(array), 1, 23.25+x, 16.75+240, mask)
+                        self.assertEqual(actual, index if math.isfinite(depth) else MISS,
+                                         (eye_x, forward, x, mask))
+
     def check_scene(self, pick, boxes, expected_winners):
         faces = [f for i, box in enumerate(boxes) for f in box.project(i)]
         array = Face * len(faces)

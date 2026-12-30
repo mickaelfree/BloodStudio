@@ -20,6 +20,8 @@ DESKTOP_SOURCES = {
     'studio/native/shot.blood', 'studio/native/render_shot.h', 'film/shot/renderer-source.sh',
     'examples/quai.sculta', 'examples/balise.sculta', 'examples/damage.blood', 'examples/naval.blood',
     'studio/native/preview.blood', 'studio/native/preview_tests.blood',
+    'studio/native/camera_input.h', 'tests/test_binary_wheel.py',
+    'tests/test_binary_camera.py', 'tests/camera_reference.rs',
     'studio/native/binary_motion.h', 'tests/test_binary_motion.py',
     'studio/native/binary_faces.h', 'studio/native/binary_exercise.h',
     'studio/native/depth_clip.h', 'studio/native/binary_paint.h', 'studio/native/binary_tree.h',

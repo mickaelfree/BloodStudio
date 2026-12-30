@@ -29,6 +29,10 @@ pub struct Face {
 priv const NEAR: f32 = 0.1
 priv const FOCAL: f32 = 0.714074
 priv const LOOK: f32 = 0.004363323
+// Default CameraPrefs from rustudio-core/src/mech.rs at a00f0eb8.
+priv const WHEEL_STEP: f32 = 15.0
+priv const SHIFT_STEP: f32 = 0.2
+priv const PAN_FRACTION_PER_PX: f32 = 0.0016
 
 priv fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
 
@@ -50,6 +54,8 @@ pub fn Camera.focus(mut c: Camera, center: Vec3) {
 
 pub fn Camera.orbit(mut c: Camera, dx: f32, dy: f32) {
     if !dx.is_finite() || !dy.is_finite() { return }
+    if dx == 0.0 && dy == 0.0 { return }
+    c.distance = c.distance.max(1.0)
     c.yaw = (c.yaw - dx * LOOK).rem_euclid(6.2831853)
     c.pitch = (c.pitch + dy * LOOK).clamp(-1.55, 1.55)
 }
@@ -57,6 +63,21 @@ pub fn Camera.orbit(mut c: Camera, dx: f32, dy: f32) {
 pub fn Camera.zoom(mut c: Camera, steps: f32) {
     if steps.is_finite() {
         c.distance = (c.distance * (steps.clamp(-100.0, 100.0) * 0.13).exp()).clamp(0.5, 100000.0)
+    }
+}
+
+/// Rustudio contributors, crates/rustudio-render/src/camera.rs:428–465.
+/// Perspective Orbit keeps the target fixed. A positive notch moves in.
+/// The per-event limits are asymmetric, so dispatch wheel events in order.
+pub fn Camera.orbit_wheel(mut c: Camera, notches: f32, shift: bool) {
+    if !notches.is_finite() || notches == 0.0 || !c.distance.is_finite() { return }
+    let speed = if shift { SHIFT_STEP } else { WHEEL_STEP }
+    let travel = speed.to_f64() * notches.to_f64().abs()
+    let d = c.distance.to_f64().max(0.5)
+    if notches > 0.0 {
+        c.distance = (d - travel.min(d * 0.5)).max(0.5).to_f32()
+    } else {
+        c.distance = (d + travel.min(d * 0.75 + 2.0)).min(100000.0).to_f32()
     }
 }
 
@@ -79,6 +100,76 @@ pub fn Camera.pan(mut c: Camera, dx: f32, dy: f32, height: f32) {
     let scale = c.distance / (FOCAL * height)
     let target = offset(offset(c.target, c.right(), -dx * scale), c.up(), dy * scale)
     c.focus(target)
+}
+
+// Follow Rustudio's f64 movement arithmetic until committing the focus
+// to our f32 camera. Never partially apply a non-representable translation.
+priv fn Camera.translate_target(mut c: Camera, dx: f64, dy: f64, dz: f64) -> bool {
+    let x = c.target.x.to_f64() + dx
+    let y = c.target.y.to_f64() + dy
+    let z = c.target.z.to_f64() + dz
+    let limit = std.f32.MAX
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() { return false }
+    if x.abs().max(y.abs()).max(z.abs()) > limit.to_f64() { return false }
+    c.target = vec(x.to_f32(), y.to_f32(), z.to_f32())
+    true
+}
+
+/// Translate eye and target together in the tilted camera plane. Rustudio
+/// scales a logical pixel by the focus distance, independent of pane size.
+pub fn Camera.orbit_pan(mut c: Camera, dx: f32, dy: f32) {
+    if !dx.is_finite() || !dy.is_finite() || !c.distance.is_finite() { return }
+    if !c.yaw.is_finite() || !c.pitch.is_finite() || !finite(c.target) { return }
+    let scale = c.distance.to_f64().max(1.0) * PAN_FRACTION_PER_PX.to_f64()
+    let h = -dx.to_f64() * scale
+    let v = dy.to_f64() * scale
+    let r = c.right()
+    let u = c.up()
+    let _ = c.translate_target(r.x.to_f64() * h + u.x.to_f64() * v,
+        r.y.to_f64() * h + u.y.to_f64() * v, r.z.to_f64() * h + u.z.to_f64() * v)
+}
+
+/// Fly rotation keeps the eye fixed while redirecting the focus.
+pub fn Camera.fly_look(mut c: Camera, dx: f32, dy: f32) {
+    if !dx.is_finite() || !dy.is_finite() || !c.distance.is_finite() { return }
+    if !c.yaw.is_finite() || !c.pitch.is_finite() || !finite(c.target) { return }
+    if dx == 0.0 && dy == 0.0 { return }
+    let next = c
+    next.orbit(dx, dy)
+    let a = c.back()
+    let b = next.back()
+    let d = c.distance.to_f64()
+    let n = next.distance.to_f64()
+    if next.translate_target(a.x.to_f64() * d - b.x.to_f64() * n,
+        a.y.to_f64() * d - b.y.to_f64() * n, a.z.to_f64() * d - b.z.to_f64() * n) {
+        c = next
+    }
+}
+
+/// Perspective zoom toward the cursor, rustudio-render/src/camera.rs:473–497
+/// and 542–566. The cursor is relative to the viewport's top left corner.
+pub fn Camera.fly_wheel(mut c: Camera, notches: f32, shift: bool,
+                        x: f32, y: f32, width: f32, height: f32) {
+    if !notches.is_finite() || notches == 0.0 || !c.distance.is_finite() { return }
+    if !view_size(width, height) || !x.is_finite() || !y.is_finite() { return }
+    if !c.yaw.is_finite() || !c.pitch.is_finite() || !finite(c.target) { return }
+    let w = width.to_f64()
+    let h = height.to_f64()
+    let tan_half = 0.5 / FOCAL.to_f64()
+    let sx = (2.0 * x.to_f64() / w - 1.0) * tan_half * (w / h).max(0.01)
+    let sy = (1.0 - 2.0 * y.to_f64() / h) * tan_half
+    let b = c.back()
+    let r = c.right()
+    let u = c.up()
+    let vx = -b.x.to_f64() + r.x.to_f64() * sx + u.x.to_f64() * sy
+    let vy = -b.y.to_f64() + r.y.to_f64() * sx + u.y.to_f64() * sy
+    let vz = -b.z.to_f64() + r.z.to_f64() * sx + u.z.to_f64() * sy
+    let length = (vx * vx + vy * vy + vz * vz).sqrt()
+    if !length.is_finite() || length <= 0.0 { return }
+    let speed = if shift { SHIFT_STEP } else { WHEEL_STEP }
+    let travel = speed.to_f64() * notches.to_f64()
+    let _ = c.translate_target((vx / length).to_f32().to_f64() * travel,
+        (vy / length).to_f32().to_f64() * travel, (vz / length).to_f32().to_f64() * travel)
 }
 
 @derive(Copy)

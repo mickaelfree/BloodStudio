@@ -26,21 +26,12 @@ static bool check_binary_controls(BinaryView *v) {
     BinaryRow *beacon = g_ptr_array_index(v->rows,2);
     if (!g_strcmp0(v->filename,"Crossing.rbxl")) {
         if (v->toggle || deck->locked!=0 || beacon->locked!=0) return false;
-        // A single face order cannot pass both clicks. Check the bridge
-        // again after a nonintegral zoom and a drag of the same view.
-        for (int pass=0;pass<2;++pass) {
-            BsBinaryFit f=current_fit(v);
-            pick(NULL,1,f.x+280*f.scale,f.y+240*f.scale,v);
-            if (v->selected!=beacon || !v->styles[2].selected) return false;
-            pick(NULL,1,f.x+360*f.scale,f.y+240*f.scale,v);
-            if (v->selected!=deck || !v->styles[3].selected) return false;
-            if (!pass) {
-                zoom(NULL,0,-1,v);
-                drag_begin(NULL,0,0,v);
-                drag_update(NULL,9,5,v);
-            }
-        }
-        return true;
+        // A single face order cannot pass both clicks.
+        BsBinaryFit f=current_fit(v);
+        pick(NULL,1,f.x+280*f.scale,f.y+240*f.scale,v);
+        if (v->selected!=beacon || !v->styles[2].selected) return false;
+        pick(NULL,1,f.x+360*f.scale,f.y+240*f.scale,v);
+        return v->selected==deck && v->styles[3].selected;
     }
     if (!deck->has_transparency || !beacon->has_transparency ||
         v->styles[3].transparency!=0.25 || v->styles[2].transparency!=beacon->transparency ||
@@ -112,18 +103,14 @@ static bool check_binary_controls(BinaryView *v) {
         !gtk_widget_has_css_class(v->buttons[2],"selected")) return false;
     g_signal_emit_by_name(v->parent,"clicked");
     if (!v->selected || v->selected->id!=4) return false;
-    zoom(NULL,0,-1,v);
-    drag_begin(NULL,0,0,v);
-    drag_update(NULL,10,5,v);
     f = current_fit(v);
     pick(NULL,1,f.x+320*f.scale,f.y+271*f.scale,v);
     if (v->selected) return false;
     g_signal_emit_by_name(v->buttons[3],"clicked");
     if (v->selected!=deck || deck->anchored!=1 || !v->styles[3].selected) return false;
-    reset(NULL,v);
     f = current_fit(v);
     pick(NULL,1,f.x+f.scale,f.y+f.scale,v);
-    return !v->selected && v->zoom==1 && v->pan_x==0 && v->pan_y==0;
+    return !v->selected;
 }
 
 // Return to Blood for each camera mutation, just as the real input loop
@@ -161,13 +148,23 @@ int32_t bs_binary_test_view(void) {
             return bs_binary_pending() ? 2 : 0;
         }
         if (step==1) {
-            if (!v->showing_all || v->zoom!=1 || !centered(v,3) ||
+            if (!v->showing_all || !centered(v,3) ||
                 g_strcmp0(gtk_button_get_label(GTK_BUTTON(v->toggle)),"Fit content")) return 0;
             g_signal_emit_by_name(v->toggle,"clicked");
             return bs_binary_pending() ? 2 : 0;
         }
         if (step!=2 || v->showing_all || !centered(v,2) ||
             g_strcmp0(gtk_button_get_label(GTK_BUTTON(v->toggle)),"Fit all")) return 0;
+    } else if (!g_strcmp0(v->filename,"Crossing.rbxl")) {
+        if (step==0) {
+            zoom(NULL,0,-0.1,v);
+            drag_begin(NULL,0,0,v);
+            drag_update(NULL,9,5,v);
+            return bs_binary_pending() ? 2 : 0;
+        }
+        if (step>2 || !check_binary_controls(v)) return 0;
+        if (step==1) return bs_binary_pending() ? 2 : 0;
+        if (bs_binary_pending()) return 0;
     } else if (!g_strcmp0(v->filename,"Harbor.rbxl")) {
         switch (step) {
         case 0:
@@ -175,11 +172,11 @@ int32_t bs_binary_test_view(void) {
             gtk_widget_grab_focus(v->search);
             if (bs_binary_focus_key(dock) || bs_binary_pending()) return 0;
             gtk_widget_grab_focus(v->buttons[2]);
-            zoom(NULL,0,-1,v);
+            if (bs_binary_camera_key(dock,GDK_KEY_minus)) return 0;
             if (!bs_binary_focus_key(dock) || !bs_binary_pending()) return 0;
             return 2;
         case 1:
-            if (v->zoom!=1 || !centered(v,2) || !v->styles[2].selected ||
+            if (!centered(v,2) || !v->styles[2].selected ||
                 span_x(v,2)<130 || span_x(v,2)>133) return 0;
             orbit_begin(NULL,0,0,v);
             orbit_update(NULL,-90,-45,v);
@@ -188,9 +185,21 @@ int32_t bs_binary_test_view(void) {
         case 2:
             // Quarter turn to an end view, looking down the world X axis.
             if (!centered(v,2) || span_x(v,2)<120 || span_x(v,2)>123) return 0;
-            request_reset(NULL,v);
-            return bs_binary_pending() ? 2 : 0;
+            bs_motion_wheel(&v->motion,1,true);
+            return 2;
         case 3:
+            if (!centered(v,2) || span_x(v,2)<125 || span_x(v,2)>127) return 0;
+            gtk_widget_grab_focus(v->canvas);
+            return bs_binary_camera_key(dock,GDK_KEY_plus) && bs_binary_pending() ? 2 : 0;
+        case 4:
+            if (!centered(v,2) || span_x(v,2)<291 || span_x(v,2)>294) return 0;
+            drag_begin(NULL,0,0,v);
+            drag_update(NULL,300,0,v);
+            return bs_binary_pending() ? 2 : 0;
+        case 5:
+            if (centered(v,2) || !v->styles[2].selected) return 0;
+            return bs_binary_camera_key(dock,GDK_KEY_0) && bs_binary_pending() ? 2 : 0;
+        case 6:
             if (centered(v,2) || span_x(v,2)<51 || span_x(v,2)>54) return 0;
             fold(v,g_ptr_array_index(v->rows,1));
             if (!v->tree[1].closed || !v->styles[1].selected) return 0;
@@ -198,14 +207,17 @@ int32_t bs_binary_test_view(void) {
             if (!bs_binary_in_focus(v,2) || !bs_binary_in_focus(v,3) ||
                 bs_binary_in_focus(v,4) || v->styles[2].selected) return 0;
             return bs_binary_pending() ? 2 : 0;
-        case 4:
+        case 7:
             if (!v->tree[1].closed || span_x(v,2)<51 || span_x(v,2)>54) return 0;
             reveal(v,g_ptr_array_index(v->rows,5));
-            zoom(NULL,0,-1,v);
+            bs_motion_wheel(&v->motion,1,true);
+            return 2;
+        case 8:
+            if (span_x(v,2)<53.3 || span_x(v,2)>53.8) return 0;
             g_signal_emit_by_name(v->focus,"clicked");
             return bs_binary_pending() ? 2 : 0;
-        case 5:
-            if (v->zoom<=1 || !v->selected || v->selected->index!=5 ||
+        case 9:
+            if (span_x(v,2)<53.3 || span_x(v,2)>53.8 || !v->selected || v->selected->index!=5 ||
                 !gtk_widget_get_visible(v->source_scroll) ||
                 !strstr(gtk_label_get_text(GTK_LABEL(v->hint)),"No supported parts")) return 0;
             break;
