@@ -2,6 +2,14 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Linux validation of the 7362897 series · 30 December 2026
+
+Blood 0.0.26 needed public visibility for the native camera and stride types and methods used across source files. The GTK viewport now checks the window focus widget for camera shortcuts. Returning from a binary inspection restores focus to Find without selecting the query again, which previously displaced the selection in the script buffer.
+
+On Linux, the corrected source passed 43 native editor tests in release mode and all 32 binary inspection tests, including the attachment and pivot checks against the installed Rustudio. The 54-step GTK exercise completed in a separate test copy using the Wayland test compositor. It covered F in the viewport, a round trip through the binary viewer, the selected draft text and undo, R15 script insertion, SpawnLocation, Seat and offline Play. The installed reference is 0.11.3. The source target remains 0.11.5.
+
+These results apply to the validation checkout. Repeat the checks on the published tree before promoting it to main. They do not measure performance or confirm a Roblox Studio session. No real account, asset download or cloud publication was used.
+
 ## Model pivots and primary-part navigation · source candidate based on 5fb0c2c · 30 December 2026
 
 Blood now resolves attachments under Model, Actor and Tool using the [Rustudio model pivot rules](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/crates/rustudio-core/src/attachment.rs). A valid primary part takes priority, including its rotated PivotOffset. Stored world pivots come next, then the center of the descendant bounds in the basis of the part with the largest projected ground area. Direct attachments on a part still use its CFrame. **Go to PrimaryPart** follows the actual referent across Explorer filters, collapsed branches and pages. **F** retains the existing point and descendant bounds rules.

@@ -629,5 +629,6 @@ void bs_unmount_binary(void) {
     gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
     gtk_widget_queue_draw(canvas);
     GtkWidget *target = restore_query && shown(script_query) ? script_query : script;
-    gtk_widget_grab_focus(page ? target : canvas);
+    if (page && target==script_query) gtk_entry_grab_focus_without_selecting(GTK_ENTRY(script_query));
+    else gtk_widget_grab_focus(page ? target : canvas);
 }

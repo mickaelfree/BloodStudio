@@ -165,7 +165,7 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
     }
     if (bs_account_visible()) return FALSE;
     bool ctrl = state&GDK_CONTROL_MASK;
-    bool in_view = gtk_widget_has_focus(canvas);
+    bool in_view = gtk_window_get_focus(win)==canvas;
     key = gdk_keyval_to_lower(key);
     int command=0;
     if (key==GDK_KEY_F5) command=(state&GDK_SHIFT_MASK)?15:13;
