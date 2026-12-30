@@ -13,6 +13,10 @@ NAME = 'BloodStudio-Linux-x86_64.zip'
 MEDIA = {'docs/media/BloodStudio.mp4', 'docs/media/preview.gif', 'docs/media/editor.mp4'}
 NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
+    'studio/native/preview.blood', 'studio/native/preview_tests.blood',
+    'studio/native/binary_faces.h', 'studio/native/binary_exercise.h',
+    'studio/native/binary_paint.h', 'studio/native/binary_tree.h',
+    'tests/test_binary_preview.py', 'tests/test_binary_faces.py', 'tests/binary_paint_test.c',
     'studio/native/account.c', 'studio/native/account.h', 'studio/native/launcher.c',
     'tests/test_account_flow.py', 'tests/account_flow_mock.c',
     'tests/test_launcher.py', 'tests/test_account_ui.py', 'tests/account_ui_mock.c',

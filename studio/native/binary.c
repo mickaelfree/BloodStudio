@@ -1,28 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// GTK view over a read-only snapshot decoded and validated in Blood.
+// The Blood decoder supplies ordered instances and already projected faces.
+// The inspector never owns an editable scene and has no path to Luau.
 #include <gtk/gtk.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "binary_paint.h"
+#include "binary_tree.h"
 
 extern GtkWindow *bs_owner(void);
 extern void bs_publish_place(GtkWindow *win,const uint8_t *bytes,size_t len,const char *filename);
 
 enum { PAGE_ROWS = 100, MAX_INDENT = 12 };
-
 typedef struct {
-    char *name, *class_name, *search;
-    guint depth;
-    int32_t id, parent;
+    char *name, *class_name, *search, *source;
+    guint depth, index, available;
+    int32_t id, parent, anchored, collide;
+    double vectors[5][3];
 } BinaryRow;
 
 typedef struct {
     GtkWindow *window;
-    GtkWidget *search, *scroll, *counts, *previous, *next;
+    GtkWidget *search, *scroll, *counts, *previous, *next, *header;
+    GtkWidget *canvas, *details, *source, *source_scroll, *parent, *hint;
+    GtkWidget *buttons[PAGE_ROWS];
     GPtrArray *rows, *filtered;
-    GtkWidget *header;
+    GArray *faces;
+    BsTreeNode *tree;
     GBytes *snapshot;
     char *filename;
     guint start;
+    BinaryRow *selected;
+    gboolean limit;
+    double zoom, pan_x, pan_y, drag_x, drag_y;
 } BinaryView;
 
 static void free_row(gpointer data) {
@@ -30,6 +40,7 @@ static void free_row(gpointer data) {
     g_free(row->name);
     g_free(row->class_name);
     g_free(row->search);
+    g_free(row->source);
     g_free(row);
 }
 
@@ -39,11 +50,12 @@ static void free_view(gpointer data) {
     g_free(view->filename);
     g_ptr_array_unref(view->filtered);
     g_ptr_array_unref(view->rows);
+    g_array_unref(view->faces);
+    g_free(view->tree);
     g_free(view);
 }
 
 static GtkWidget *cell(const char *text, const char *style) {
-    // All file contents are plain text. GTK markup is never enabled.
     GtkWidget *label = gtk_label_new(text);
     gtk_widget_add_css_class(label, style);
     gtk_label_set_xalign(GTK_LABEL(label), 0);
@@ -52,65 +64,259 @@ static GtkWidget *cell(const char *text, const char *style) {
     return label;
 }
 
+static GtkWidget *append(GtkWidget *box, GtkWidget *widget) {
+    gtk_box_append(GTK_BOX(box), widget);
+    return widget;
+}
+
 static GtkWidget *line(GtkWidget *box, const char *style) {
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *row = append(box, gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
     gtk_widget_add_css_class(row, style);
-    gtk_box_append(GTK_BOX(box), row);
     return row;
 }
 
-static void add_column(GtkWidget *row, const char *text, int width, const char *style) {
-    GtkWidget *label = cell(text, style);
-    gtk_widget_set_size_request(label, width, -1);
-    gtk_widget_set_tooltip_text(label, text);
-    gtk_box_append(GTK_BOX(row), label);
+static GtkWidget *expand(GtkWidget *w) {
+    gtk_widget_set_hexpand(w, TRUE);
+    return w;
 }
 
-static void refresh_page(BinaryView *view) {
-    guint n = view->filtered->len;
-    guint end = MIN(view->start + PAGE_ROWS, n);
-    GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(list, "dock");
-    for (guint i = view->start; i < end; i++) {
-        BinaryRow *item = g_ptr_array_index(view->filtered, i);
-        GtkWidget *row = line(list, "group");
-        GtkWidget *name = cell(*item->name ? item->name : "(sans nom)", "title");
-        gtk_widget_set_hexpand(name, TRUE);
-        gtk_widget_set_margin_start(name, 13 * MIN(item->depth, MAX_INDENT));
-        g_autofree char *detail = g_strdup_printf("%s    ·    Niveau %u", item->name, item->depth);
-        gtk_widget_set_tooltip_text(name, detail);
-        gtk_box_append(GTK_BOX(row), name);
-        add_column(row, item->class_name, 156, "field");
-        g_autofree char *id = g_strdup_printf("%d", item->id);
-        g_autofree char *parent = item->parent == -1 ? g_strdup("Racine") : g_strdup_printf("%d", item->parent);
-        add_column(row, id, 100, "field");
-        add_column(row, parent, 100, "field");
-    }
-    if (!n) {
-        GtkWidget *empty = cell(view->rows->len ? "Aucune instance trouvée" : "Hiérarchie vide", "group");
-        gtk_box_append(GTK_BOX(list), empty);
-    }
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(view->scroll), list);
-    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view->scroll)), 0);
-    g_autofree char *counts = g_strdup_printf("%u – %u sur %u    ·    %u au total",
-                                              n ? view->start + 1 : 0, end, n, view->rows->len);
-    gtk_label_set_text(GTK_LABEL(view->counts), counts);
-    gtk_widget_set_sensitive(view->previous, view->start != 0);
-    gtk_widget_set_sensitive(view->next, end < n);
+static BsBinaryFit viewport(BinaryView *v, int w, int h) {
+    BsBinaryFit fit = bs_binary_fit(w,h);
+    fit.scale *= v->zoom;
+    fit.x = w*0.5 - (320 + v->pan_x)*fit.scale;
+    fit.y = h*0.5 - (240 + v->pan_y)*fit.scale;
+    return fit;
 }
 
-static void filter_rows(GtkSearchEntry *entry, gpointer data) {
+static BsBinaryFit current_fit(BinaryView *v) {
+    return viewport(v,gtk_widget_get_width(v->canvas),gtk_widget_get_height(v->canvas));
+}
+
+static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)area;
+    BinaryView *v = data;
+    BsBinaryFit fit = viewport(v,w,h);
+    bs_binary_paint(cr,fit,(const BsBinaryFace *)v->faces->data,v->faces->len,
+                    v->selected ? v->selected->index : UINT64_MAX);
+}
+
+static void reset(GtkButton *button, gpointer data) {
+    (void)button;
+    BinaryView *v = data;
+    v->zoom = 1;
+    v->pan_x = v->pan_y = 0;
+    gtk_widget_queue_draw(v->canvas);
+}
+
+static gboolean zoom(GtkEventControllerScroll *controller, double dx, double dy, gpointer data) {
+    (void)controller; (void)dx;
+    BinaryView *v = data;
+    v->zoom = CLAMP(v->zoom*(dy<0 ? 1.2 : dy>0 ? 1.0/1.2 : 1),1,16);
+    if (v->zoom == 1) { reset(NULL,v); return TRUE; }
+    gtk_widget_queue_draw(v->canvas);
+    return TRUE;
+}
+
+static void drag_begin(GtkGestureDrag *g, double x, double y, gpointer data) {
+    (void)g; (void)x; (void)y;
+    BinaryView *v = data;
+    v->drag_x = v->pan_x;
+    v->drag_y = v->pan_y;
+}
+
+static void drag_update(GtkGestureDrag *g, double dx, double dy, gpointer data) {
+    (void)g;
+    BinaryView *v = data;
+    double scale = current_fit(v).scale;
+    if (scale<=0 || v->zoom==1) return;
+    v->pan_x = CLAMP(v->drag_x-dx/scale,-320,320);
+    v->pan_y = CLAMP(v->drag_y-dy/scale,-240,240);
+    gtk_widget_queue_draw(v->canvas);
+}
+
+static const char *flag(int32_t value) {
+    return value == 1 ? "true" : value == 0 ? "false" : "—";
+}
+
+static void highlight(BinaryView *v) {
+    for (guint i=0; i<PAGE_ROWS && v->buttons[i]; i++) {
+        GtkWidget *w = v->buttons[i];
+        if (g_object_get_data(G_OBJECT(w),"instance") == v->selected)
+            gtk_widget_add_css_class(w,"selected");
+        else gtk_widget_remove_css_class(w,"selected");
+    }
+}
+
+static void select_row(BinaryView *v, BinaryRow *r) {
+    v->selected = r;
+    highlight(v);
+    gtk_widget_queue_draw(v->canvas);
+    gtk_widget_set_sensitive(v->parent,r && r->parent!=-1);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->source));
+    gtk_text_buffer_set_text(buffer,r && r->source ? r->source : "",-1);
+    gtk_widget_set_visible(v->source_scroll,r && r->source);
+    if (!r) {
+        gtk_label_set_text(GTK_LABEL(v->details),"Select an instance in Explorer or the preview.");
+        return;
+    }
+    g_autoptr(GString) details = g_string_new(NULL);
+    g_string_append_printf(details,"%s   ·   %s\nReferent  %d     Parent  %d",r->name,r->class_name,r->id,r->parent);
+    if (r->anchored!=-1 || r->collide!=-1)
+        g_string_append_printf(details,"\nAnchored  %s     CanCollide  %s",flag(r->anchored),flag(r->collide));
+    static const char *fields[] = {"Size","Position","Right","Up","Back"};
+    for (guint i=0; i<G_N_ELEMENTS(fields); ++i) {
+        if (!(r->available & (1u<<i))) continue;
+        const double *a = r->vectors[i];
+        g_string_append_printf(details,"\n%-10s %.9g, %.9g, %.9g",fields[i],a[0],a[1],a[2]);
+    }
+    if (r->source) g_string_append_printf(details,"\nSource  ·  %zu bytes  ·  Read only",strlen(r->source));
+    gtk_label_set_text(GTK_LABEL(v->details),details->str);
+}
+
+static void clicked(GtkButton *w, gpointer data) {
+    select_row(data,g_object_get_data(G_OBJECT(w),"instance"));
+}
+
+static gboolean children(BinaryView *v, guint index) {
+    return index+1<v->rows->len && v->tree[index+1].parent==index;
+}
+
+static void toggle(GtkButton *w, gpointer data);
+static gboolean navigate(GtkEventControllerKey *keys,guint key,guint code,GdkModifierType state,gpointer data);
+
+static void refresh_page(BinaryView *v) {
+    guint n = v->filtered->len;
+    guint end = MIN(v->start+PAGE_ROWS,n);
+    GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    memset(v->buttons,0,sizeof v->buttons);
+    for (guint i=v->start;i<end;i++) {
+        BinaryRow *r = g_ptr_array_index(v->filtered,i);
+        GtkWidget *entry = line(list,"group");
+        GtkWidget *arrow = append(entry,gtk_button_new_with_label(v->tree[r->index].closed ? "▸" : "▾"));
+        gtk_widget_set_margin_start(arrow,12*MIN(r->depth,MAX_INDENT));
+        gtk_widget_set_size_request(arrow,22,-1);
+        gtk_widget_set_focusable(arrow,FALSE);
+        if (!children(v,r->index)) {
+            gtk_widget_set_opacity(arrow,0);
+            gtk_widget_set_sensitive(arrow,FALSE);
+        } else {
+            gtk_widget_set_sensitive(arrow,!*gtk_editable_get_text(GTK_EDITABLE(v->search)));
+            gtk_widget_set_tooltip_text(arrow,v->tree[r->index].closed ? "Expand" : "Collapse");
+            g_object_set_data(G_OBJECT(arrow),"instance",r);
+            g_signal_connect(arrow,"clicked",G_CALLBACK(toggle),v);
+        }
+        GtkWidget *button = v->buttons[i-v->start] = append(entry,expand(gtk_button_new()));
+        GtkEventController *keys = gtk_event_controller_key_new();
+        g_signal_connect(keys,"key-pressed",G_CALLBACK(navigate),v);
+        gtk_widget_add_controller(button,keys);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+        gtk_button_set_child(GTK_BUTTON(button),row);
+        GtkWidget *name = append(row,expand(cell(*r->name ? r->name : "(unnamed)","title")));
+        gtk_label_set_width_chars(GTK_LABEL(name),1);
+        GtkWidget *kind = append(row,cell(r->class_name,"field"));
+        gtk_widget_set_size_request(kind,104,-1);
+        g_autofree char *tip = g_strdup_printf("%s · %s · #%d · Parent %d · Depth %u",
+                                              r->name,r->class_name,r->id,r->parent,r->depth);
+        gtk_widget_set_tooltip_text(button,tip);
+        g_object_set_data(G_OBJECT(button),"instance",r);
+        g_signal_connect(button,"clicked",G_CALLBACK(clicked),v);
+    }
+    if (!n) append(list,cell(v->rows->len ? "No results" : "Empty hierarchy","group"));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->scroll), list);
+    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->scroll)),0);
+    g_autofree char *counts = g_strdup_printf("%u – %u / %u    ·    %u total",n?v->start+1:0,end,n,v->rows->len);
+    gtk_label_set_text(GTK_LABEL(v->counts),counts);
+    gtk_widget_set_sensitive(v->previous,v->start!=0);
+    gtk_widget_set_sensitive(v->next,end<n);
+    highlight(v);
+}
+
+static void filter_rows(GtkEditable *entry, gpointer data) {
     BinaryView *view = data;
-    g_autofree char *query = g_utf8_casefold(gtk_editable_get_text(GTK_EDITABLE(entry)), -1);
+    g_autofree char *query = g_utf8_casefold(gtk_editable_get_text(entry), -1);
     g_strstrip(query);
     g_ptr_array_set_size(view->filtered, 0);
-    for (guint i = 0; i < view->rows->len; i++) {
-        BinaryRow *row = g_ptr_array_index(view->rows, i);
-        if (!*query || strstr(row->search, query))
-            g_ptr_array_add(view->filtered, row);
+    for (size_t i=0; i<view->rows->len;
+         i=*query ? i+1 : bs_binary_next(view->tree,view->rows->len,i)) {
+        BinaryRow *row = g_ptr_array_index(view->rows,i);
+        if (!*query || strstr(row->search,query)) g_ptr_array_add(view->filtered,row);
     }
     view->start = 0;
     refresh_page(view);
+}
+
+static void reveal(BinaryView *v, BinaryRow *r) {
+    // When the selected instance is hidden, synchronously reset the search.
+    guint i;
+    if (!g_ptr_array_find(v->filtered,r,&i)) {
+        bs_binary_reveal(v->tree,r->index);
+        if (*gtk_editable_get_text(GTK_EDITABLE(v->search)))
+            gtk_editable_set_text(GTK_EDITABLE(v->search),"");
+        else filter_rows(GTK_EDITABLE(v->search),v);
+        if (!g_ptr_array_find(v->filtered,r,&i)) return;
+    }
+    guint page = i / PAGE_ROWS * PAGE_ROWS;
+    if (v->start!=page) {
+        v->start = page;
+        refresh_page(v);
+    }
+    select_row(v,r);
+    gtk_widget_grab_focus(v->buttons[i-page]);
+}
+
+static void pick(GtkGestureClick *gesture, int count, double x, double y, gpointer data) {
+    (void)gesture; (void)count;
+    BinaryView *v = data;
+    uint64_t hit = bs_binary_pick((const BsBinaryFace *)v->faces->data,v->faces->len,current_fit(v),x,y);
+    if (hit<v->rows->len) reveal(v,g_ptr_array_index(v->rows,hit));
+    else select_row(v,NULL);
+}
+
+static void parent_clicked(GtkButton *button,gpointer data) {
+    (void)button;
+    BinaryView *v = data;
+    if (!v->selected || v->selected->parent==-1) return;
+    size_t parent = v->tree[v->selected->index].parent;
+    if (parent!=SIZE_MAX) reveal(v,g_ptr_array_index(v->rows,parent));
+}
+
+static void fold(BinaryView *v, BinaryRow *r) {
+    BsTreeNode *node = &v->tree[r->index];
+    node->closed = !node->closed;
+    filter_rows(GTK_EDITABLE(v->search),v);
+    reveal(v,r);
+}
+
+static void toggle(GtkButton *w, gpointer data) {
+    fold(data,g_object_get_data(G_OBJECT(w),"instance"));
+}
+
+static gboolean navigate(GtkEventControllerKey *keys,guint key,guint code,GdkModifierType state,gpointer data) {
+    (void)code;
+    if (state & (GDK_SHIFT_MASK|GDK_CONTROL_MASK|GDK_ALT_MASK)) return FALSE;
+    BinaryView *v = data;
+    GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(keys));
+    BinaryRow *r = g_object_get_data(G_OBJECT(w),"instance");
+    if (key==GDK_KEY_Up || key==GDK_KEY_Down) {
+        guint i;
+        if (!g_ptr_array_find(v->filtered,r,&i)) return FALSE;
+        size_t next = bs_binary_step(v->filtered->len,i,key==GDK_KEY_Down);
+        if (next!=SIZE_MAX) reveal(v,g_ptr_array_index(v->filtered,next));
+        return TRUE;
+    }
+    if (*gtk_editable_get_text(GTK_EDITABLE(v->search))) return FALSE;
+    gboolean kids = children(v,r->index);
+    if (key==GDK_KEY_Left) {
+        if (kids && !v->tree[r->index].closed) fold(v,r);
+        else if (r->parent!=-1) { select_row(v,r); parent_clicked(NULL,v); }
+        return TRUE;
+    }
+    if (key==GDK_KEY_Right && kids) {
+        if (v->tree[r->index].closed) fold(v,r);
+        else reveal(v,g_ptr_array_index(v->rows,r->index+1));
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void change_page(GtkButton *button, gpointer data) {
@@ -125,54 +331,109 @@ static void change_page(GtkButton *button, gpointer data) {
 }
 
 BinaryView *bs_binary_open(void) {
-    BinaryView *view = g_new0(BinaryView, 1);
-    view->rows = g_ptr_array_new_with_free_func(free_row);
-    view->filtered = g_ptr_array_new();
-    view->window = GTK_WINDOW(gtk_window_new());
-    g_object_set_data_full(G_OBJECT(view->window), "binary-view", view, free_view);
-    gtk_window_set_transient_for(view->window, bs_owner());
-    gtk_window_set_destroy_with_parent(view->window, TRUE);
-    gtk_window_set_modal(view->window, TRUE);
-    gtk_window_set_default_size(view->window, 820, 540);
-    gtk_window_set_title(view->window, "BloodStudio  /  Explorateur binaire");
-    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(body, "shell");
-    gtk_window_set_child(view->window, body);
-    gtk_widget_add_css_class(body, "binary");
-    GtkWidget *header = view->header = line(body, "header");
-    GtkWidget *brand = cell("BloodStudio", "brand");
-    gtk_box_append(GTK_BOX(header), brand);
-    GtkWidget *title = cell("Explorateur binaire", "title");
-    gtk_widget_set_hexpand(title, TRUE);
-    gtk_box_append(GTK_BOX(header), title);
-    gtk_box_append(GTK_BOX(header), cell("Lecture seule", "play"));
-    view->search = gtk_search_entry_new();
-    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(view->search), "Rechercher un nom, une classe ou un identifiant");
-    gtk_widget_set_margin_bottom(view->search, 7);
-    gtk_box_append(GTK_BOX(body), view->search);
-    GtkWidget *columns = line(body, "panel");
-    GtkWidget *name = cell("Nom", "title");
-    gtk_widget_set_hexpand(name, TRUE);
-    gtk_box_append(GTK_BOX(columns), name);
-    add_column(columns, "Classe", 156, "field");
-    add_column(columns, "Identifiant", 100, "field");
-    add_column(columns, "Parent", 100, "field");
-    view->scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(view->scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_vexpand(view->scroll, TRUE);
-    gtk_box_append(GTK_BOX(body), view->scroll);
-    GtkWidget *footer = line(body, "status");
-    view->counts = cell("", "hint");
-    gtk_widget_set_hexpand(view->counts, TRUE);
-    gtk_box_append(GTK_BOX(footer), view->counts);
-    view->previous = gtk_button_new_with_label("Précédent");
-    view->next = gtk_button_new_with_label("Suivant");
-    gtk_box_append(GTK_BOX(footer), view->previous);
-    gtk_box_append(GTK_BOX(footer), view->next);
-    g_signal_connect(view->search, "search-changed", G_CALLBACK(filter_rows), view);
-    g_signal_connect(view->previous, "clicked", G_CALLBACK(change_page), view);
-    g_signal_connect(view->next, "clicked", G_CALLBACK(change_page), view);
-    return view;
+    BinaryView *v = g_new0(BinaryView,1);
+    v->rows = g_ptr_array_new_with_free_func(free_row);
+    v->filtered = g_ptr_array_new();
+    v->faces = g_array_new(FALSE,FALSE,sizeof(BsBinaryFace));
+    v->zoom = 1;
+    v->window = GTK_WINDOW(gtk_window_new());
+    g_object_set_data_full(G_OBJECT(v->window),"binary-view",v,free_view);
+    gtk_window_set_transient_for(v->window,bs_owner());
+    gtk_window_set_destroy_with_parent(v->window,TRUE);
+    gtk_window_set_modal(v->window,TRUE);
+    gtk_window_set_default_size(v->window,1160,720);
+    gtk_window_set_title(v->window,"BloodStudio  /  Binary Explorer");
+    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_widget_add_css_class(body,"shell");
+    gtk_widget_add_css_class(body,"binary");
+    gtk_window_set_child(v->window,body);
+    v->header = line(body,"header");
+    append(v->header,cell("BloodStudio","brand"));
+    append(v->header,expand(cell("Binary Explorer","title")));
+    append(v->header,cell("Read only","play"));
+
+    GtkWidget *split = append(body,gtk_paned_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_widget_set_vexpand(split,TRUE);
+    GtkWidget *left = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_paned_set_start_child(GTK_PANED(split),left);
+    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_paned_set_end_child(GTK_PANED(split),right);
+    gtk_paned_set_position(GTK_PANED(split),730);
+    gtk_paned_set_resize_end_child(GTK_PANED(split),FALSE);
+    gtk_paned_set_shrink_start_child(GTK_PANED(split),FALSE);
+    gtk_paned_set_shrink_end_child(GTK_PANED(split),FALSE);
+    GtkWidget *bar = line(left,"panel");
+    append(bar,expand(cell("3D View  ·  Oriented bounds","title")));
+    GtkWidget *fit = append(bar,gtk_button_new_with_label("Reset view"));
+    g_signal_connect(fit,"clicked",G_CALLBACK(reset),v);
+    v->canvas = append(left,gtk_drawing_area_new());
+    gtk_widget_set_size_request(v->canvas,260,220);
+    gtk_widget_set_vexpand(v->canvas,TRUE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(v->canvas),draw,v,NULL);
+    GtkGesture *click = gtk_gesture_click_new();
+    g_signal_connect(click,"pressed",G_CALLBACK(pick),v);
+    gtk_widget_add_controller(v->canvas,GTK_EVENT_CONTROLLER(click));
+    GtkGesture *drag = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag),GDK_BUTTON_MIDDLE);
+    g_signal_connect(drag,"drag-begin",G_CALLBACK(drag_begin),v);
+    g_signal_connect(drag,"drag-update",G_CALLBACK(drag_update),v);
+    gtk_widget_add_controller(v->canvas,GTK_EVENT_CONTROLLER(drag));
+    GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(wheel,"scroll",G_CALLBACK(zoom),v);
+    gtk_widget_add_controller(v->canvas,wheel);
+    v->hint = append(line(left,"status"),expand(cell("","muted")));
+
+    GtkWidget *panel = append(right,gtk_paned_new(GTK_ORIENTATION_VERTICAL));
+    gtk_widget_set_vexpand(panel,TRUE);
+    GtkWidget *tree = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    GtkWidget *properties = gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_paned_set_start_child(GTK_PANED(panel),tree);
+    gtk_paned_set_end_child(GTK_PANED(panel),properties);
+    gtk_paned_set_position(GTK_PANED(panel),370);
+    gtk_paned_set_shrink_start_child(GTK_PANED(panel),FALSE);
+    gtk_paned_set_shrink_end_child(GTK_PANED(panel),FALSE);
+    append(line(tree,"panel"),expand(cell("Explorer","title")));
+    v->search = append(tree,gtk_search_entry_new());
+    g_object_set(v->search,"placeholder-text","Name, class or referent",NULL);
+    v->scroll = append(tree,gtk_scrolled_window_new());
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(v->scroll),GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_vexpand(v->scroll,TRUE);
+    gtk_widget_set_size_request(v->scroll,310,100);
+    GtkWidget *footer = line(tree,"status");
+    v->counts = append(footer,expand(cell("","muted")));
+    v->previous = append(footer,gtk_button_new_with_label("Previous"));
+    v->next = append(footer,gtk_button_new_with_label("Next"));
+    g_signal_connect(v->search,"changed",G_CALLBACK(filter_rows),v);
+    g_signal_connect(v->previous,"clicked",G_CALLBACK(change_page),v);
+    g_signal_connect(v->next,"clicked",G_CALLBACK(change_page),v);
+
+    GtkWidget *heading = line(properties,"panel");
+    append(heading,expand(cell("Properties","title")));
+    v->parent = append(heading,gtk_button_new_with_label("Go to parent"));
+    g_signal_connect(v->parent,"clicked",G_CALLBACK(parent_clicked),v);
+    GtkWidget *details_scroll = append(properties,gtk_scrolled_window_new());
+    gtk_widget_set_size_request(details_scroll,-1,96);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(details_scroll),TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(details_scroll),180);
+    v->details = gtk_label_new("");
+    gtk_widget_add_css_class(v->details,"details");
+    gtk_label_set_selectable(GTK_LABEL(v->details),TRUE);
+    gtk_label_set_xalign(GTK_LABEL(v->details),0);
+    gtk_label_set_yalign(GTK_LABEL(v->details),0);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(details_scroll),v->details);
+
+    v->source_scroll = append(properties,gtk_scrolled_window_new());
+    gtk_widget_set_vexpand(v->source_scroll,TRUE);
+    gtk_widget_set_size_request(v->source_scroll,-1,75);
+    v->source = gtk_text_view_new();
+    gtk_widget_add_css_class(v->source,"source");
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(v->source),FALSE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(v->source),TRUE);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(v->source),10);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(v->source),6);
+    gtk_text_buffer_set_enable_undo(gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->source)),FALSE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->source_scroll),v->source);
+    return v;
 }
 
 void bs_binary_row(BinaryView *view, uint64_t depth, const uint8_t *name, size_t length,
@@ -182,10 +443,49 @@ void bs_binary_row(BinaryView *view, uint64_t depth, const uint8_t *name, size_t
     row->class_name = g_strndup((const char *)class_name, class_length);
     row->depth = (guint)depth;
     row->id = id;
+    row->index = view->rows->len;
+    row->anchored = row->collide = -1;
     row->parent = parent;
     g_autofree char *key = g_strdup_printf("%s\n%s\n%d", row->name, row->class_name, row->id);
     row->search = g_utf8_casefold(key, -1);
     g_ptr_array_add(view->rows, row);
+}
+
+// These three setters are emitted immediately after their owning row.
+static BinaryRow *last_row(BinaryView *v) {
+    return g_ptr_array_index(v->rows,v->rows->len-1);
+}
+
+void bs_binary_flags(BinaryView *v, int32_t anchored, int32_t collide) {
+    BinaryRow *r = last_row(v);
+    r->anchored = anchored;
+    r->collide = collide;
+}
+
+void bs_binary_vector(BinaryView *v, int32_t field, double x, double y, double z) {
+    BinaryRow *r = last_row(v);
+    if (field<0 || field>=5) return;
+    r->available |= 1u<<field;
+    r->vectors[field][0] = x;
+    r->vectors[field][1] = y;
+    r->vectors[field][2] = z;
+}
+
+void bs_binary_source(BinaryView *v, const uint8_t *text, size_t length) {
+    last_row(v)->source = length ? g_strndup((const char *)text,length) : g_strdup("");
+}
+
+void bs_binary_face(BinaryView *v, uint64_t index, float ax,float ay,float bx,float by,
+                    float cx,float cy,float dx,float dy,float shade) {
+    if (index>=v->rows->len || v->limit || !isfinite(shade)) return;
+    BsBinaryFace face = {index,{ax,ay,bx,by,cx,cy,dx,dy},shade};
+    for (int i=0;i<8;i++) if (!isfinite(face.xy[i])) return;
+    g_array_append_val(v->faces,face);
+}
+
+void bs_binary_limit(BinaryView *v) {
+    v->limit = TRUE;
+    g_array_set_size(v->faces,0);
 }
 
 static void review_snapshot(GtkButton *button, gpointer data) {
@@ -210,7 +510,20 @@ void bs_binary_place(BinaryView *view, const uint8_t *data, size_t length,
 }
 
 void bs_binary_show(BinaryView *view) {
-    filter_rows(GTK_SEARCH_ENTRY(view->search), view);
+    view->tree = g_new0(BsTreeNode,view->rows->len);
+    for (guint i=0;i<view->rows->len;++i) {
+        BinaryRow *r = g_ptr_array_index(view->rows,i);
+        view->tree[i].depth = r->depth;
+        view->tree[i].parent = bs_binary_parent(view->tree,i,r->depth);
+    }
+    filter_rows(GTK_EDITABLE(view->search),view);
+    select_row(view,NULL);
+    gtk_label_set_text(GTK_LABEL(view->hint),view->limit ?
+        "Preview unavailable above 4,096 boxes. All instances remain in Explorer." :
+        view->faces->len ? "Click to select   ·   Wheel to zoom   ·   Middle drag to pan   ·   Bounds only" :
+                           "No visible parts with supported size and transform.");
     gtk_window_present(view->window);
     gtk_widget_grab_focus(view->search);
 }
+
+#include "binary_exercise.h"

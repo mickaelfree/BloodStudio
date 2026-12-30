@@ -2,6 +2,16 @@
 
 The reference is [rustudio 0.11.5](https://github.com/rustudio-org/rustudio/tree/a00f0eb849499ad604bdab700d1cd259e004e2df). The [inventory](upstream-files.csv) records the package, path, byte count and Git blob ID of 925 Rust files outside the vendor directory, including tests and build scripts. Verify a local checkout with `python3 tools/verify_upstream.py /path/to/rustudio`. File counts do not measure user-facing completeness.
 
+## Binary inspector candidate · 30 December 2026
+
+This source branch starts from `d37b6e1`. The installed launcher and released binaries are unchanged. Blood now passes the hierarchy, script text, typed properties and projected faces to a separate read-only inspector. Its view shows oriented boxes with fixed camera direction, pan and zoom. Picking and Explorer selection share the original preorder row index. Source is displayed as plain text and never evaluated. No binary serializer is enabled.
+
+The [Rustudio Explorer](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/src/explorer.rs#L1099-L1156) is the reference for arrow navigation. This implementation keeps PRNT sibling order, supports one selection and displays scripts inline. Sorted children, range selection, script tabs and Orbit remain open.
+
+- Checked offline with synthetic data. The Python reference verifies corner coordinates, tree order, flags and script content. Optimized C tests exercise selection across 1,306 widths, a 65,536-node chain and actual Cairo image pixels, including clipping and selection outlines. These are isolated correctness checks.
+- Pending on Linux with Blood 0.0.26 and GTK 4. Run `make test-binary-preview PYTHON=/usr/bin/python3` for the release build, Blood unit tests and the synthetic Wayland interaction test. Run the existing full desktop suite and compare matched captures before merging. The initial validation environment lacked Blood and GTK 4 development files. There is no new desktop parity score or speed measurement.
+- Next integrate this hierarchy with the main viewport, then prove byte preservation of unknown properties on isolated copies before enabling binary editing. Keep the original snapshot and the editable scene separate. Test publication offline only.
+
 ## Desktop checkpoint · 30 December 2026
 
 | Area | Evidence | Remaining work |

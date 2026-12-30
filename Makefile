@@ -54,3 +54,9 @@ luau:
 
 test-desktop: desktop luau
 	$(PYTHON) tools/check_desktop.py $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)") $(if $(DISPLAY_WRAPPER),--display-wrapper "$(DISPLAY_WRAPPER)")
+
+.PHONY: test-binary-preview
+test-binary-preview: native
+	mkdir -p "$(BUILD)"
+	$(CC) -std=c17 -O2 tests/wayland_test.c -o "$(BUILD)/test-display"
+	BLOODSTUDIO_PREVIEW_TEST=1 BLOODSTUDIO_TEST_DISPLAY="$(BUILD)/test-display" $(PYTHON) -B -m unittest discover -s tests -p 'test_binary_*.py' -v

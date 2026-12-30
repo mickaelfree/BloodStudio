@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Draw the same ordered polygons that bs_binary_pick tests in reverse.
+#pragma once
+#include <cairo.h>
+#include "binary_faces.h"
+
+static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryFace *faces,
+                                   size_t n, uint64_t selected_index) {
+    cairo_save(cr);
+    cairo_set_source_rgb(cr,0.10,0.11,0.13);
+    cairo_paint(cr);
+    if (fit.scale <= 0) { cairo_restore(cr); return; }
+    cairo_translate(cr,fit.x,fit.y);
+    cairo_scale(cr,fit.scale,fit.scale);
+    cairo_rectangle(cr,0,0,640,480);
+    cairo_clip(cr);
+    cairo_pattern_t *sky = cairo_pattern_create_linear(0,0,0,480);
+    cairo_pattern_add_color_stop_rgb(sky,0,0.55,0.72,0.76);
+    cairo_pattern_add_color_stop_rgb(sky,1,0.39,0.55,0.60);
+    cairo_set_source(cr,sky);
+    cairo_paint(cr);
+    cairo_pattern_destroy(sky);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (size_t i=0; i<n; i++) {
+        const BsBinaryFace *f = &faces[i];
+        int selected = f->index == selected_index;
+        cairo_move_to(cr,f->xy[0],f->xy[1]);
+        for (int j=2; j<8; j+=2) cairo_line_to(cr,f->xy[j],f->xy[j+1]);
+        cairo_close_path(cr);
+        double light = f->shade;
+        cairo_set_source_rgb(cr,0.75*light,0.80*light,0.84*light);
+        cairo_fill_preserve(cr);
+        if (selected) cairo_set_source_rgb(cr,0,0.72,1);
+        else cairo_set_source_rgba(cr,0.12,0.18,0.25,0.35);
+        cairo_set_line_width(cr,(selected ? 2 : 0.6)/fit.scale);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
