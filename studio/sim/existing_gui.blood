@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 7 of the runtime for existing games: where every element of the first
+// player's screen is, for the Play window. Contract: docs/PLAY.md.
+//
+//   __gui_screen(w, h)          size of the 3D view, before the first player
+//   __gui()                     changed lines since the last call: `gone`, then `gui`
+//   __gui_click(name, id)       a click on an element
+//   __gui_wheel(name, id, n)    n notches of the wheel, down is positive
+//
+// Until __gui_screen or __gui is called, nothing changes for `studio play`.
+// After TEXTE, a `gui` line has more cells: whole box (4), clip box (4), text
+// alignment X and Y (0 start, 1 middle, 2 end), text mode (1 wrapped + 2 scaled
+// + 4 cut), weight, border (R G B T width), text outline (R G B T width) and
+// text margins (left, top, right, bottom).
+namespace sim
+
+priv const EXISTING_GUI: str = r##"
+-- A function of its own: Luau allows 200 locals in one.
+;(function()
+local FIRST, STRIDE = 1000000000, 4 -- numbers of elements never meet those of parts
+local INSET = 58 -- height of the Roblox top bar
+local GAP = 64 -- room to insert an element without moving the others
+local NOTCH = 60
+local inf = math.huge
+local width, height, active = 1280, 720, false
+local era, pass = 1, 0
+local stale, painted, watching = true, {}, {} -- lists: a set of objects has no fixed order
+local viewer = nil -- the player whose screen is shown
+local live = {} -- number -> face that the window has
+
+-- A value of the file may come as a number that the simulator does not name.
+local function is(v, name, number) return v ~= nil and (v.Name == name or rawget(v, "Value") == number) end
+local function third(v, first, middle) return v == nil and 0 or v.Name == first and 0 or v.Name == middle and 0.5 or 1 end
+
+-- Text. Widths of the font that the window draws, in hundredths of an em.
+-- TextSize is the height of a line: 1.211 em.
+local LINE = 1.211
+local function widths(list)
+	local out = {}
+	for i, word in split(list, " ") do out[i + 31] = tonumber(word) / 100 / LINE end
+	return out
+end
+local thin = widths("28 29 47 63 64 98 64 30 37 37 50 66 29 46 29 36 63 41 61 62 65 61 62 57 62 62 29 30 66 66 66 51 97 69 65 73 72 60 59 75 74 27 57 67 57 90 75 77 64 77 64 64 65 74 69 99 68 68 63 37 36 37 47 46 32 56 61 57 61 58 37 61 59 24 24 55 24 88 59 60 61 61 38 53 33 59 56 82 55 56 55 43 33 43 66")
+local bold = widths("24 34 55 65 66 102 67 34 38 38 56 68 33 47 33 39 67 43 63 65 68 64 65 58 65 65 33 34 68 68 68 56 102 75 66 74 72 61 59 75 75 28 58 72 57 93 76 77 65 78 66 66 67 73 75 104 74 73 66 38 39 38 49 48 37 58 63 59 63 60 40 63 62 27 27 58 27 91 62 61 63 63 41 56 37 62 60 85 58 60 57 47 37 47 68")
+local function long(value, set)
+	local total = 0
+	for i = 1, #value do
+		local c = string.byte(value, i)
+		if c < 128 then total += set[c] or 0
+		elseif c >= 240 then total += 1.24 / LINE
+		elseif c >= 224 then total += 1 / LINE
+		elseif c >= 192 then total += 0.6 / LINE end
+	end
+	return total
+end
+-- Paragraphs of { width of the word, width of the space after it }, for one pixel of text size.
+local function words(value, set)
+	local out = {}
+	for _, row in split(value, "\n") do
+		local list = {}
+		for word, space in string.gmatch(row, "(%S*)(%s*)") do
+			if word ~= "" or space ~= "" then table.insert(list, { long(word, set), #space * set[32] }) end
+		end
+		table.insert(out, list)
+	end
+	return out
+end
+-- Size of the text at `size`, on lines of `room` pixels at most.
+local function measured(text, size, room)
+	local most, lines, broken = 0, 0, false
+	for _, list in text do
+		local x, start = 0, true
+		lines += 1
+		for _, word in list do
+			local w = word[1] * size
+			if x + w > room + 0.01 then
+				if not start then lines += 1 x = 0 end
+				if w > room + 0.01 and room > 0 then
+					broken = true
+					local more = math.ceil(w / room) - 1
+					lines += more
+					most = math.max(most, room)
+					w -= more * room
+				end
+			end
+			x += w
+			most = math.max(most, x)
+			x += word[2] * size
+			start = false
+		end
+	end
+	return most, lines * size, broken
+end
+local function plain(item, data)
+	local value = read(item, data, "Text")
+	if data.class == "TextBox" and value == "" then value = read(item, data, "PlaceholderText") or "" end
+	if read(item, data, "RichText") then
+		value = string.gsub(string.gsub(value, "<%s*br%s*/?>", "\n"), "<[^>]*>", "")
+		value = string.gsub(string.gsub(string.gsub(string.gsub(string.gsub(value, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'"), "&amp;", "&")
+	end
+	return value
+end
+local function weightOf(item, data)
+	local font = read(item, data, "Font")
+	local face = not data.fontFirst and (data.props.FontFace or (data.common and data.common.FontFace))
+	if face and rawType(face) == "table" and typeof(face) == "Font" then
+		local n = rawget(face.Weight, "Value")
+		if n then return n end
+	end
+	local name = font and font.Name or ""
+	if find(name, "Bold", 1, true) or find(name, "Black", 1, true) or name == "LuckiestGuy" or name == "FredokaOne" or name == "Bangers" then return 700 end
+	if find(name, "Medium", 1, true) or find(name, "Semibold", 1, true) then return 600 end
+	return 400
+end
+
+-- What layout needs to know of one element, kept until the element changes.
+local function ordered(list, key)
+	local rank, sorted = {}, true
+	for i, s in list do
+		rank[s] = i
+		if i > 1 and key(list[i - 1]) > key(s) then sorted = false end
+	end
+	if sorted then return list end
+	local out = table.clone(list)
+	table.sort(out, function(a, b)
+		local x, y = key(a), key(b)
+		if x ~= y then return x < y end
+		return rank[a] < rank[b]
+	end)
+	return out
+end
+local specOf
+local function layoutSpec(item, data)
+	local out = { item = item, data = data, class = data.class }
+	local pad = read(item, data, "Padding")
+	if typeof(pad) == "UDim" then out.gs, out.go = pad.Scale, pad.Offset else out.gs, out.go = 0, 0 end
+	out.across = read(item, data, "FillDirection").Name == "Horizontal"
+	out.ax = third(read(item, data, "HorizontalAlignment"), "Left", "Center")
+	out.ay = third(read(item, data, "VerticalAlignment"), "Top", "Center")
+	-- The simulator gives the text "SortOrder" for Enum.SortOrder.Name.
+	local sort = read(item, data, "SortOrder")
+	out.byName = is(sort, "Name", 0) or sort.Name == "SortOrder"
+	out.wraps = read(item, data, "Wraps") == true
+	if out.class == "UIGridLayout" then
+		local c, p = read(item, data, "CellSize"), read(item, data, "CellPadding")
+		out.cell = { c.X.Scale, c.X.Offset, c.Y.Scale, c.Y.Offset, p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset }
+		out.most = read(item, data, "FillDirectionMaxCells")
+		local corner = read(item, data, "StartCorner")
+		out.right = is(corner, "TopRight", 1) or is(corner, "BottomRight", 3)
+		out.bottom = is(corner, "BottomLeft", 2) or is(corner, "BottomRight", 3)
+	elseif out.class == "UIPageLayout" then
+		out.page = read(item, data, "CurrentPage")
+	end
+	return out
+end
+function specOf(item)
+	local data = dataOf(item)
+	local s = data.spec
+	if s then return s end
+	local kind = data.info.is
+	s = { item = item, data = data, kids = {}, scale = 1 }
+	data.spec = s
+	if kind.GuiObject then
+		local size, p, a = read(item, data, "Size"), read(item, data, "Position"), read(item, data, "AnchorPoint")
+		s.sx, s.ox, s.sy, s.oy = size.X.Scale, size.X.Offset, size.Y.Scale, size.Y.Offset
+		s.px, s.pox, s.py, s.poy, s.ax, s.ay = p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset, a.X, a.Y
+		s.visible, s.z, s.rank, s.name = read(item, data, "Visible"), read(item, data, "ZIndex"), read(item, data, "LayoutOrder"), data.name
+		local auto = read(item, data, "AutomaticSize")
+		s.autoX, s.autoY = is(auto, "X", 1) or is(auto, "XY", 3), is(auto, "Y", 2) or is(auto, "XY", 3)
+		local square = read(item, data, "SizeConstraint")
+		s.square = is(square, "RelativeXX", 1) and 1 or is(square, "RelativeYY", 2) and 2 or 0
+		s.clip = read(item, data, "ClipsDescendants") or data.class == "ScrollingFrame" or data.class == "CanvasGroup"
+		s.text = data.info.props.Text ~= nil
+		if data.class == "CanvasGroup" then s.fade = read(item, data, "GroupTransparency") end
+		if data.class == "ScrollingFrame" then
+			local canvas, auto2 = read(item, data, "CanvasSize"), read(item, data, "AutomaticCanvasSize")
+			s.canvas = { canvas.X.Scale, canvas.X.Offset, canvas.Y.Scale, canvas.Y.Offset }
+			s.growX, s.growY = is(auto2, "X", 1) or is(auto2, "XY", 3), is(auto2, "Y", 2) or is(auto2, "XY", 3)
+			s.bar = read(item, data, "ScrollingEnabled") and read(item, data, "ScrollBarThickness") or 0
+			local gutter = read(item, data, "VerticalScrollBarInset")
+			s.gutter = is(gutter, "ScrollBar", 1) and 1 or is(gutter, "Always", 2) and 2 or 0
+			local way = read(item, data, "ScrollingDirection")
+			s.noX, s.noY = is(way, "Y", 2), is(way, "X", 1)
+		end
+	end
+	local function add(list, loose)
+		for _, below in list do
+			local d = dataOf(below)
+			local k = d.info.is
+			if k.GuiObject then
+				if loose then s.loose = s.loose or {} s.loose[below] = true end
+				table.insert(s.kids, below)
+			elseif k.UIBase then
+				if loose then continue end
+				if k.UILayout then s.layout = s.layout or layoutSpec(below, d)
+				elseif d.class == "UIPadding" then
+					local l, t, r, b = read(below, d, "PaddingLeft"), read(below, d, "PaddingTop"), read(below, d, "PaddingRight"), read(below, d, "PaddingBottom")
+					s.pad = { l.Scale, l.Offset, t.Scale, t.Offset, r.Scale, r.Offset, b.Scale, b.Offset }
+				elseif d.class == "UIScale" then s.scale *= math.max(read(below, d, "Scale"), 0)
+				elseif d.class == "UIAspectRatioConstraint" then
+					s.ratio = math.max(read(below, d, "AspectRatio"), 0.0001)
+					s.fill = is(read(below, d, "AspectType"), "ScaleWithParentSize", 1)
+					s.tall = is(read(below, d, "DominantAxis"), "Height", 1)
+				elseif d.class == "UISizeConstraint" then s.low, s.high = read(below, d, "MinSize"), read(below, d, "MaxSize")
+				elseif d.class == "UICorner" then s.corner = read(below, d, "CornerRadius")
+				elseif d.class == "UITextSizeConstraint" then s.lowText, s.highText = read(below, d, "MinTextSize"), read(below, d, "MaxTextSize")
+				elseif d.class == "UIGradient" then if read(below, d, "Enabled") then s.gradient = { read(below, d, "Color"), read(below, d, "Transparency") } end
+				elseif d.class == "UIStroke" then
+					if read(below, d, "Enabled") then
+						local onText = s.text and not is(read(below, d, "ApplyStrokeMode"), "Border", 1)
+						local stroke = { read(below, d, "Color"), read(below, d, "Transparency"), read(below, d, "Thickness") }
+						if onText then s.outline = stroke else s.stroke = stroke end
+					end
+				end
+			-- Elements inside a Folder are drawn, but a layout does not see them.
+			elseif not k.LayerCollector and #d.children > 0 then add(d.children, true) end
+		end
+	end
+	add(data.children, false)
+	return s
+end
+local function kidsOf(s)
+	if s.sorted then return s.sorted, s.layers end
+	local list = {}
+	for i, item in s.kids do list[i] = specOf(item) end
+	s.layers = ordered(list, function(a) return a.z end)
+	s.sorted = s.layout and ordered(list, s.layout.byName and function(a) return a.name end or function(a) return a.rank end) or list
+	return s.sorted, s.layers
+end
+
+-- Tell later the scripts that follow a size, with its last value.
+local function follow(item, data, key, a, b)
+	data.due = data.due or {}
+	if not data.due[key] then table.insert(watching, { item, data, key }) end
+	data.due[key] = { a, b }
+end
+-- Sizes. `k` multiplies every offset: it is the product of the UIScale above.
+local arrange
+local function bounded(s, w, h, pw, ph, k)
+	if s.low then
+		w, h = math.min(math.max(w, s.low.X * k), s.high.X * k), math.min(math.max(h, s.low.Y * k), s.high.Y * k)
+	end
+	if s.ratio then
+		if s.fill then
+			if s.tall then w = h * s.ratio else h = w / s.ratio end
+			if w > pw then w, h = pw, pw / s.ratio end
+			if h > ph then w, h = ph * s.ratio, ph end
+		elseif w > h * s.ratio then w = h * s.ratio else h = w / s.ratio end
+	end
+	return w * s.scale, h * s.scale
+end
+local function margins(s, w, h, k)
+	local p = s.pad
+	if not p then return 0, 0, 0, 0 end
+	return p[1] * w + p[2] * k, p[3] * h + p[4] * k, p[5] * w + p[6] * k, p[7] * h + p[8] * k
+end
+local function textWords(s)
+	if not s.words then s.words = words(plain(s.item, s.data), weightOf(s.item, s.data) >= 600 and bold or thin) end
+	return s.words
+end
+local function measure(s, pw, ph, k)
+	if s.pass == pass and s.mk == k and (s.mw == pw or not s.needW) and (s.mh == ph or not s.needH) then return s.w, s.h end
+	local bw, bh = s.square == 2 and ph or pw, s.square == 1 and pw or ph
+	local w, h = math.max(s.sx * bw + s.ox * k, 0), math.max(s.sy * bh + s.oy * k, 0)
+	if s.autoX or s.autoY then
+		local l, t, r, b = margins(s, w, h, k)
+		local cw, ch = 0, 0
+		if #s.kids > 0 then cw, ch = arrange(s, w, h, k) end
+		if s.text then
+			local room = s.autoX and (s.high and s.high.X * k - l - r or inf) or read(s.item, s.data, "TextWrapped") and w - l - r or inf
+			local tw, th = measured(textWords(s), read(s.item, s.data, "TextSize") * k, room)
+			cw, ch = math.max(cw, tw), math.max(ch, th)
+		end
+		if s.autoX then w = math.max(w, cw + l + r) end
+		if s.autoY then h = math.max(h, ch + t + b) end
+	end
+	w, h = bounded(s, w, h, pw, ph, k)
+	s.pass, s.mk, s.mw, s.mh, s.w, s.h = pass, k, pw, ph, w, h
+	s.needW = s.sx ~= 0 or s.square == 1 or s.fill
+	s.needH = s.sy ~= 0 or s.square == 2 or s.fill
+	return w, h
+end
+local function alongList(s, list, iw, ih, k)
+	local l = s.layout
+	local across = l.across
+	local area, side = across and iw or ih, across and ih or iw
+	local gap = l.gs * area + l.go * k
+	local am, ac = across and l.ax or l.ay, across and l.ay or l.ax
+	local lines, line = {}, nil
+	for _, kid in list do
+		if not kid.visible or (s.loose and s.loose[kid.item]) then continue end
+		local w, h = measure(kid, iw, ih, k)
+		local main, cross = across and w or h, across and h or w
+		if not line or (l.wraps and line.main + gap + main > area + 0.01) then
+			line = { main = -gap, cross = 0, kids = {} }
+			table.insert(lines, line)
+		end
+		line.main += gap + main
+		line.cross = math.max(line.cross, cross)
+		table.insert(line.kids, kid)
+	end
+	local most, total = 0, math.max(#lines - 1, 0) * gap
+	for _, row in lines do most, total = math.max(most, row.main), total + row.cross end
+	local y = ac * (side - total)
+	for _, row in lines do
+		local x = am * (area - row.main)
+		for _, kid in row.kids do
+			local main, cross = across and kid.w or kid.h, across and kid.h or kid.w
+			local off = y + ac * (row.cross - cross)
+			if across then kid.x, kid.y = x, off else kid.x, kid.y = off, x end
+			x += main + gap
+		end
+		y += row.cross + gap
+	end
+	if across then return most, total end
+	return total, most
+end
+local function alongGrid(s, list, iw, ih, k)
+	local l = s.layout
+	local c = l.cell
+	local cw, ch, gx, gy = math.max(c[1] * iw + c[2] * k, 0), math.max(c[3] * ih + c[4] * k, 0), c[5] * iw + c[6] * k, c[7] * ih + c[8] * k
+	local across = l.across
+	local step = across and cw + gx or ch + gy
+	local fit = step > 0 and floor(((across and iw + gx or ih + gy) + 0.01) / step) or 1
+	fit = math.max(l.most > 0 and math.min(fit, l.most) or fit, 1)
+	local shownKids = {}
+	for _, kid in list do if kid.visible and not (s.loose and s.loose[kid.item]) then table.insert(shownKids, kid) end end
+	local n = #shownKids
+	if n == 0 then return 0, 0 end
+	local rows = math.ceil(n / fit)
+	local columns = math.min(n, fit)
+	local cols, down = across and columns or rows, across and rows or columns
+	local tw, th = cols * (cw + gx) - gx, down * (ch + gy) - gy
+	for i, kid in shownKids do
+		local a, b = (i - 1) % fit, (i - 1) // fit
+		-- The last line has fewer cells: it follows the alignment on its own.
+		local count = b == rows - 1 and n - b * fit or columns
+		local col, row = across and a or b, across and b or a
+		local w0, h0 = across and count * (cw + gx) - gx or tw, across and th or count * (ch + gy) - gy
+		if l.right then col = (across and count or cols) - 1 - col end
+		if l.bottom then row = (across and down or count) - 1 - row end
+		local w, h = bounded(kid, cw, ch, iw, ih, k)
+		kid.pass, kid.w, kid.h = nil, w, h
+		kid.x = l.ax * (iw - w0) + col * (cw + gx) + l.ax * (cw - w)
+		kid.y = l.ay * (ih - h0) + row * (ch + gy) + l.ay * (ch - h)
+	end
+	return tw, th
+end
+-- Places the children of `s` inside its margins. Gives the size of what they fill.
+function arrange(s, w, h, k)
+	local l, t, r, b = margins(s, w, h, k)
+	local iw, ih = math.max(w - l - r, 0), math.max(h - t - b, 0)
+	local list = kidsOf(s)
+	local cw, ch = 0, 0
+	local layout = s.layout
+	local class = layout and layout.class
+	if class == "UIListLayout" then cw, ch = alongList(s, list, iw, ih, k)
+	elseif class == "UIGridLayout" then cw, ch = alongGrid(s, list, iw, ih, k)
+	elseif class == "UIPageLayout" then
+		local gap, at0, n = layout.gs * (layout.across and iw or ih) + layout.go * k, 0, 0
+		local pages = {}
+		for _, kid in list do if kid.visible then table.insert(pages, kid) end end
+		for i, kid in pages do if kid.item == layout.page then at0 = i - 1 end end
+		for i, kid in pages do
+			local kw, kh = measure(kid, iw, ih, k)
+			n = i - 1 - at0
+			kid.x = layout.ax * (iw - kw) + (layout.across and n * (iw + gap) or 0)
+			kid.y = layout.ay * (ih - kh) + (layout.across and 0 or n * (ih + gap))
+			cw, ch = math.max(cw, kw), math.max(ch, kh)
+		end
+	end
+	if layout and class ~= "UITableLayout" then
+		layout.data.fills = { cw, ch }
+		if layout.data.watch and layout.data.watch.AbsoluteContentSize then follow(layout.item, layout.data, "AbsoluteContentSize", cw, ch) end
+	end
+	for _, kid in list do
+		if layout and class ~= "UITableLayout" and kid.visible and not (s.loose and s.loose[kid.item]) then continue end
+		local kw, kh = measure(kid, iw, ih, k)
+		kid.x, kid.y = kid.px * iw + kid.pox * k - kid.ax * kw, kid.py * ih + kid.poy * k - kid.ay * kh
+		-- A place in percent cannot make its own container grow.
+		if kid.visible then cw, ch = math.max(cw, kid.x + kw), math.max(ch, kid.y + kh) end
+	end
+	return cw, ch
+end
+
+-- Faces: what is drawn. One for each element, and one for each scroll bar.
+local function faceOf(data, slot)
+	local key = slot == 0 and "face" or slot == 1 and "barY" or "barX"
+	local face = data[key]
+	if not face then
+		face = { id = FIRST + data.born * STRIDE + slot, slot = slot, data = data }
+		data[key] = face
+	end
+	return face
+end
+local serial = 0
+local function put4(face, x, y, w, h, c, k, fade)
+	if face.x ~= x or face.y ~= y or face.w ~= w or face.h ~= h or face.k ~= k or face.fade ~= fade or face.c1 ~= c[1] or face.c2 ~= c[2] or face.c3 ~= c[3] or face.c4 ~= c[4] then
+		face.x, face.y, face.w, face.h, face.k, face.fade, face.c1, face.c2, face.c3, face.c4 = x, y, w, h, k, fade, c[1], c[2], c[3], c[4]
+		face.fresh = true
+	end
+end
+local function watch(item, data, face)
+	local w = data.watch
+	if not w then return end
+	if w.AbsoluteSize then follow(item, data, "AbsoluteSize", face.w, face.h) end
+	if w.AbsolutePosition then follow(item, data, "AbsolutePosition", face.x, face.y) end
+end
+local function lay(s, x, y, w, h, k, clip, fade, list, visible, full)
+	local item, data = s.item, s.data
+	local face = faceOf(data, 0)
+	face.item, face.serial, face.z = item, serial, s.z
+	if visible then face.listed = serial end
+	k *= s.scale
+	put4(face, x, y, w, h, clip, k, fade)
+	watch(item, data, face)
+	if visible then table.insert(list, face) end
+	if #s.kids == 0 and not s.canvas and not s.layout then return end
+	if s.fade then fade = 1 - (1 - fade) * (1 - s.fade) end
+	if s.clip then
+		clip = { math.max(clip[1], x), math.max(clip[2], y), math.min(clip[3], x + w), math.min(clip[4], y + h) }
+		if clip[3] <= clip[1] or clip[4] <= clip[2] then
+			if not full then return end
+			visible = false
+		end
+	end
+	local cx, cy, l, t = x, y, nil, nil
+	if s.canvas then
+		local c, thick = s.canvas, s.bar * k
+		local ww, wh = s.gutter == 2 and w - thick or w, h
+		local bw, bh, aw, ah
+		for turn = 1, 2 do
+			bw, bh = math.max(c[1] * ww + c[2] * k, ww), math.max(c[3] * wh + c[4] * k, wh)
+			local pl, pt, pr, pb = margins(s, bw, bh, k)
+			local gw, gh = arrange(s, bw, bh, k)
+			aw, ah = s.growX and math.max(bw, gw + pl + pr) or bw, s.growY and math.max(bh, gh + pt + pb) or bh
+			if s.gutter ~= 1 or turn == 2 or ah <= wh + 0.5 or thick == 0 then break end
+			ww = math.max(w - thick, 0)
+		end
+		face.canvasW, face.canvasH, face.windowW, face.windowH = aw, ah, ww, wh
+		l, t = margins(s, bw, bh, k)
+		local p = read(item, data, "CanvasPosition")
+		local sx, sy = clamp(p.X, 0, math.max(aw - ww, 0)), clamp(p.Y, 0, math.max(ah - wh, 0))
+		face.scrollX, face.scrollY = sx, sy
+		cx, cy = x - sx, y - sy
+		if visible and thick > 0 then
+			local shownBar = { clip[1], clip[2], clip[3], clip[4] }
+			if ah > wh + 0.5 and not s.noY then
+				local bar = faceOf(data, 1)
+				local size = math.max(wh * wh / ah, math.min(thick, wh))
+				put4(bar, x + w - thick, y + sy / (ah - wh) * (wh - size), thick, size, shownBar, k, fade)
+				bar.z, bar.item, bar.listed = s.z, item, serial
+				s.barY = bar
+			else s.barY = nil end
+			if aw > ww + 0.5 and not s.noX then
+				local bar = faceOf(data, 2)
+				local size = math.max(ww * ww / aw, math.min(thick, ww))
+				put4(bar, x + sx / (aw - ww) * (ww - size), y + h - thick, size, thick, shownBar, k, fade)
+				bar.z, bar.item, bar.listed = s.z, item, serial
+				s.barX = bar
+			else s.barX = nil end
+		else s.barX, s.barY = nil, nil end
+	else
+		l, t = margins(s, w, h, k)
+		arrange(s, w, h, k)
+	end
+	local _, layers = kidsOf(s)
+	for _, kid in layers do
+		local on = visible and kid.visible
+		if on or full then lay(kid, cx + l + kid.x, cy + t + kid.y, kid.w, kid.h, k, clip, fade, list, on, full) end
+	end
+	if visible and s.barY then table.insert(list, s.barY) end
+	if visible and s.barX then table.insert(list, s.barX) end
+end
+
+-- The element at the top: a screen, or an element that has no parent yet.
+local function rootOf(item)
+	local top = item[1].info.is.GuiBase2d and item or nil
+	local up = item[1].parent
+	while up and not (top and top[1].info.is.LayerCollector) do
+		if up[1].info.is.GuiBase2d then top = up end
+		up = up[1].parent
+	end
+	return top
+end
+local function areaOf(top)
+	local data = dataOf(top)
+	local kind = data.info.is
+	if kind.BillboardGui then
+		local s = read(top, data, "Size")
+		return 0, 0, s.X.Offset, s.Y.Offset
+	elseif kind.SurfaceGui then
+		local s = read(top, data, "CanvasSize")
+		return 0, 0, s.X, s.Y
+	elseif kind.ScreenGui then
+		local insets = read(top, data, "ScreenInsets")
+		if read(top, data, "IgnoreGuiInset") or is(insets, "None", 0) or is(insets, "DeviceSafeInsets", 1) then return 0, 0, width, height end
+		if is(insets, "TopbarSafeInsets", 3) then return 0, 0, width, INSET end
+	end
+	return 0, INSET, width, math.max(height - INSET, 0)
+end
+local function layout(top, full)
+	local data = dataOf(top)
+	pass += 1
+	serial += 1
+	local x, y, w, h = areaOf(top)
+	local list = {}
+	local clip = { 0, 0, math.max(width, w), math.max(height, h) }
+	local s = specOf(top)
+	if data.info.is.LayerCollector then
+		-- A screen keeps its size: UIScale changes the offsets of what it holds.
+		local face = faceOf(data, 0)
+		face.x, face.y, face.w, face.h, face.serial = x, y, w, h, serial
+		watch(top, data, face)
+		arrange(s, w, h, s.scale)
+		local l, t = margins(s, w, h, s.scale)
+		local _, layers = kidsOf(s)
+		for _, kid in layers do
+			if kid.visible or full then lay(kid, x + l + kid.x, y + t + kid.y, kid.w, kid.h, s.scale, clip, 0, list, kid.visible, full) end
+		end
+		if is(read(top, data, "ZIndexBehavior"), "Global", 0) then list = ordered(list, function(face) return face.z end) end
+	else
+		local kw, kh = measure(s, w, h, 1)
+		lay(s, x + s.px * w + s.pox - s.ax * kw, y + s.py * h + s.poy - s.ay * kh, kw, kh, 1, clip, 0, list, s.visible, full)
+	end
+	data.laid, data.laidEra, data.laidFull, data.drawn = serial, era, full, list
+end
+local function faceNow(item)
+	local top = rootOf(item)
+	local data = top[1]
+	local face = faceOf(item[1], 0)
+	if not data.laid or data.laidEra ~= era then layout(top, true) elseif face.serial ~= data.laid and not data.laidFull then layout(top, true) end
+	return face
+end
+
+-- Changes. A change of color only draws one element again.
+local paints = {}
+for word in string.gmatch([[BackgroundColor3 BackgroundTransparency BorderColor3 BorderSizePixel Text TextColor3 TextTransparency TextStrokeColor3 TextStrokeTransparency TextSize TextScaled
+TextWrapped TextTruncate TextXAlignment TextYAlignment Font FontFace RichText MaxVisibleGraphemes PlaceholderText PlaceholderColor3 Image ImageColor3 ImageTransparency Interactable TextEditable
+ScrollBarImageColor3 ScrollBarImageTransparency]], "%S+") do paints[word] = true end
+local quiet = { Active = true, Rotation = true, Selectable = true, Selected = true, AutoButtonColor = true, Modal = true, SelectionOrder = true, Archivable = true, ClearTextOnFocus = true,
+	CursorPosition = true, LineHeight = true, HoverImage = true, PressedImage = true, ResetOnSpawn = true }
+local finish = { UICorner = true, UIStroke = true, UIGradient = true, UITextSizeConstraint = true }
+local shapes = { ZIndex = true, LayoutOrder = true, Name = true, Parent = true, Visible = true }
+local function onScreen(top)
+	if not viewer then return true end
+	local up = top[1].parent
+	while up do
+		if up == viewer then return true end
+		up = up[1].parent
+	end
+	return false
+end
+-- The notes of one element are wrong. Its parent keeps them in its own list.
+local function forget(item)
+	item[1].spec = nil
+	local up = item[1].parent
+	while up and not up[1].info.is.GuiBase2d do up = up[1].parent end
+	if up and up[1].spec then up[1].spec.sorted = nil end
+	return up
+end
+local function touch(item, key)
+	local data = item[1]
+	local kind = data.info.is
+	if quiet[key] and kind.GuiBase2d then return end
+	if key == "Font" then data.fontFirst = true elseif key == "FontFace" then data.fontFirst = false end
+	local paint = kind.GuiObject and paints[key] or finish[data.class] and key ~= "Parent"
+	local up = forget(item)
+	if kind.UIBase or shapes[key] or not kind.GuiBase2d then
+		if up then
+			forget(up)
+			if kind.UIBase then item = up end
+		elseif kind.UIBase then return end
+	end
+	if paint then
+		data = item[1]
+		-- The size of an automatic element follows its text.
+		if not kind.UIBase and not is(read(item, data, "AutomaticSize"), "None", 0) then paint = false end
+	end
+	if paint then
+		for _, face in { data.face, data.barY, data.barX } do
+			if not face.painted then
+				face.painted = true
+				table.insert(painted, face)
+			end
+		end
+		return
+	end
+	local top = rootOf(item)
+	if not top then
+		stale = true
+		return
+	end
+	top[1].laid = nil
+	if key == "Enabled" or key == "Parent" or key == "DisplayOrder" or not top[1].info.is.LayerCollector or read(top, top[1], "Enabled") ~= false then
+		if onScreen(top) then stale = true end
+	end
+end
+local function near(item)
+	while item do
+		local kind = item[1].info.is
+		if kind.GuiBase2d or kind.PlayerGui then return true end
+		item = item[1].parent
+	end
+	return false
+end
+local plainChanged, plainParent = changed, setParent
+local function turnOn()
+	if active then return end
+	active = true
+	local function size(a, b) return function(item) local face = faceNow(item) return vec2(face[a], face[b]) end end
+	local seenInfo = {}
+	local function patch(about)
+		if seenInfo[about] then return end
+		seenInfo[about] = true
+		local kind = about.is
+		if kind.GuiBase2d then
+			about.get.AbsoluteSize = size("w", "h")
+			about.get.AbsolutePosition = function(item) local face = faceNow(item) return vec2(face.x, face.y - INSET) end
+		end
+		if kind.ScrollingFrame then
+			about.get.AbsoluteCanvasSize, about.get.AbsoluteWindowSize = size("canvasW", "canvasH"), size("windowW", "windowH")
+		end
+		if kind.UIGridStyleLayout then
+			about.get.AbsoluteContentSize = function(item, data)
+				if item.Parent and item.Parent[1].info.is.GuiBase2d then faceNow(item.Parent) end
+				local fills = data.fills or { 0, 0 }
+				return vec2(fills[1], fills[2])
+			end
+		end
+		if about.props.Text ~= nil and kind.GuiObject then
+			about.get.TextBounds = function(item, data)
+				local face, s = faceNow(item), specOf(item)
+				return vec2(measured(textWords(s), read(item, data, "TextSize") * face.k, read(item, data, "TextWrapped") and face.w or inf))
+			end
+		end
+	end
+	for _, name in { "Frame", "CanvasGroup", "TextButton", "ImageButton", "TextLabel", "ImageLabel", "ScrollingFrame", "TextBox", "VideoFrame", "ViewportFrame",
+		"ScreenGui", "BillboardGui", "SurfaceGui", "UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout" } do patch(info(name)) end
+	for _, item in base.GetDescendants(root) do
+		local about = item[1].info
+		if about.is.GuiBase2d or about.is.UIBase then patch(about) end
+	end
+	changed = function(item, data, key)
+		local kind = data.info.is
+		if kind.GuiBase2d or kind.UIBase then touch(item, key) end
+		return plainChanged(item, data, key)
+	end
+	setParent = function(item, value)
+		local data = item[1]
+		if data.part then return plainParent(item, value) end
+		local kind = data.info.is
+		local mine = kind.GuiBase2d or kind.UIBase
+		if mine or near(data.parent) then touch(item, "Parent") end
+		plainParent(item, value)
+		if mine or near(value) then touch(item, "Parent") end
+	end
+end
+
+local function round(v)
+	v = floor(v * 100 + 0.5) / 100
+	return v == 0 and 0 or v
+end
+local function mean(sequence)
+	local list, total = sequence.Keypoints, 0
+	local r, g, b = 0, 0, 0
+	for i = 2, #list do
+		local a, c = list[i - 1], list[i]
+		local part = (c.Time - a.Time) / 2
+		total += part * 2
+		if typeof(a.Value) == "Color3" then
+			r += (a.Value.R + c.Value.R) * part
+			g += (a.Value.G + c.Value.G) * part
+			b += (a.Value.B + c.Value.B) * part
+		else r += (a.Value + c.Value) * part end
+	end
+	if total == 0 then return 1, 1, 1 end
+	return r / total, g / total, b / total
+end
+local function fitted(s, w, h, k)
+	local text = textWords(s)
+	-- Whole pixels, as Roblox does. A word is never broken to be bigger.
+	local low, high = 1, floor(math.max(math.min(h, (s.highText or 100) * k), 1))
+	while low < high do
+		local middle = (low + high + 1) // 2
+		local tw, th, broken = measured(text, middle * 1.01, w)
+		if tw <= w and th <= h * 1.01 and not broken then low = middle else high = middle - 1 end
+	end
+	return math.max(low, (s.lowText or 1) * k)
+end
+local function escaped(value)
+	return (string.gsub(string.gsub(string.gsub(string.gsub(value, "\\", "\\\\"), "\t", "\\t"), "\r", ""), "\n", "\\n"))
+end
+-- The line of a face without its place in the order, or nil when there is nothing to see.
+local function describeFace(face)
+	local x, y, w, h = face.x, face.y, face.w, face.h
+	local c1, c2, c3, c4 = face.c1, face.c2, face.c3, face.c4
+	local left, top = math.max(x, c1), math.max(y, c2)
+	local right, bottom = math.min(x + w, c3), math.min(y + h, c4)
+	if right < left or bottom < top or (right == left and w > 0) or (bottom == top and h > 0) then return nil end
+	local item, data = face.item, face.data
+	local solid = 1 - face.fade
+	local kindName, value, click = "frame", "", 0
+	local back, clear = nil, 1
+	local ink, faint, size, radius = nil, 1, 0, 0
+	local ax, ay, mode, weight = 1, 1, 0, 400
+	local edge, edgeT, edgeW = nil, 1, 0
+	local rim, rimT, rimW = nil, 1, 0
+	local l, t, r, b = 0, 0, 0, 0
+	if face.slot > 0 then
+		back, clear = read(item, data, "ScrollBarImageColor3"), read(item, data, "ScrollBarImageTransparency")
+		radius = math.min(w, h) / 2
+	else
+		local s = specOf(item)
+		local kind = data.info.is
+		back, clear = read(item, data, "BackgroundColor3"), read(item, data, "BackgroundTransparency")
+		local free = read(item, data, "Interactable") ~= false
+		if kind.GuiButton then
+			kindName = "button"
+			if free then click = 1 end
+		end
+		if s.text then
+			if kind.TextLabel then kindName = "text" elseif kind.TextBox then
+				kindName = "field"
+				if free and read(item, data, "TextEditable") then click = 1 end
+			end
+			value = plain(item, data)
+			ink, faint = read(item, data, "TextColor3"), read(item, data, "TextTransparency")
+			if kind.TextBox and read(item, data, "Text") == "" then ink = read(item, data, "PlaceholderColor3") end
+			ax, ay = third(read(item, data, "TextXAlignment"), "Left", "Center") * 2, third(read(item, data, "TextYAlignment"), "Top", "Center") * 2
+			weight = weightOf(item, data)
+			l, t, r, b = margins(s, w, h, face.k)
+			if read(item, data, "TextScaled") then
+				mode = 3
+				size = fitted(s, w - l - r, h - t - b, face.k)
+			else
+				size = read(item, data, "TextSize") * face.k
+				if s.highText then size = clamp(size, s.lowText * face.k, s.highText * face.k) end
+				if read(item, data, "TextWrapped") then mode = 1 end
+				local cut = read(item, data, "TextTruncate")
+				if is(cut, "AtEnd", 1) or is(cut, "SplitWord", 2) then mode += 4 end
+			end
+			local most = read(item, data, "MaxVisibleGraphemes")
+			if most >= 0 then
+				local stop = utf8.offset(value, most + 1)
+				if stop then value = string.sub(value, 1, stop - 1) end
+			end
+			if s.outline then rim, rimT, rimW = s.outline[1], s.outline[2], s.outline[3] * face.k
+			else rim, rimT, rimW = read(item, data, "TextStrokeColor3"), read(item, data, "TextStrokeTransparency"), 1 end
+		else
+			local image = data.info.props.Image ~= nil
+			if (image and read(item, data, "Image") ~= "") or data.class == "ViewportFrame" or data.class == "VideoFrame" then
+				kindName, value = "image", data.name
+				ink, faint = image and read(item, data, "ImageColor3") or rgb(1, 1, 1), read(item, data, "ImageTransparency") or 0
+			end
+		end
+		if s.corner and not s.canvas then
+			local short = math.min(w, h)
+			radius = clamp(s.corner.Scale * short + s.corner.Offset * face.k, 0, short / 2)
+		end
+		if s.stroke then edge, edgeT, edgeW = s.stroke[1], s.stroke[2], s.stroke[3] * face.k
+		elseif radius == 0 and clear < 1 then
+			edge, edgeT, edgeW = read(item, data, "BorderColor3"), clear, read(item, data, "BorderSizePixel")
+		end
+		if s.gradient then
+			-- One color for the whole element: the mean of the gradient.
+			local gr, gg, gb = mean(s.gradient[1])
+			local gt = mean(s.gradient[2])
+			back = rgb(back.R * gr, back.G * gg, back.B * gb)
+			clear = 1 - (1 - clear) * (1 - gt)
+			if ink then
+				ink = rgb(ink.R * gr, ink.G * gg, ink.B * gb)
+				faint = 1 - (1 - faint) * (1 - gt)
+			end
+		end
+	end
+	ink, edge, rim = ink or rgb(), edge or rgb(), rim or rgb()
+	clear, faint = clamp(1 - (1 - clear) * solid, 0, 1), clamp(1 - (1 - faint) * solid, 0, 1)
+	edgeT, rimT = clamp(1 - (1 - edgeT) * solid, 0, 1), clamp(1 - (1 - rimT) * solid, 0, 1)
+	if edgeW <= 0 or edgeT >= 1 then edge, edgeT, edgeW = rgb(), 1, 0 end
+	if rimW <= 0 or rimT >= 1 or value == "" then rim, rimT, rimW = rgb(), 1, 0 end
+	local writes = value ~= "" and (faint < 1 or rimT < 1)
+	local flat = w <= 0 or h <= 0
+	if (clear >= 1 or flat) and (edgeT >= 1 or flat) and not writes and (click == 0 or flat) then return nil end
+	return table.concat({ round(left), round(top), round(right - left), round(bottom - top), kindName, byte(back.R), byte(back.G), byte(back.B), round(clear),
+		byte(ink.R), byte(ink.G), byte(ink.B), round(faint), round(size), round(radius), click, escaped(value),
+		round(x), round(y), round(w), round(h), round(c1), round(c2), round(c3 - c1), round(c4 - c2), ax, ay, mode, weight,
+		byte(edge.R), byte(edge.G), byte(edge.B), round(edgeT), round(edgeW), byte(rim.R), byte(rim.G), byte(rim.B), round(rimT), round(rimW),
+		round(l), round(t), round(r), round(b) }, "\t")
+end
+
+-- Places in the order change only when they must: an insertion sends one line.
+local function numberFaces(list, from)
+	local last, i, n = from, 1, #list
+	while i <= n do
+		local face = list[i]
+		if face.order and face.order > last and face.order < from + 1048576 then
+			last = face.order
+			i += 1
+			continue
+		end
+		local stop = i
+		while stop <= n and not (list[stop].order and list[stop].order > last and list[stop].order < from + 1048576) do stop += 1 end
+		local ahead = stop <= n and list[stop].order or last + (stop - i + 1) * GAP
+		local step = (ahead - last) // (stop - i + 1)
+		if step < 1 or ahead >= from + 1048576 then
+			for j, other in list do other.order = from + j * math.max(math.min(GAP, 1048000 // n), 1) end
+			return
+		end
+		for j = i, stop - 1 do
+			last += step
+			list[j].order = last
+		end
+		i = stop
+	end
+end
+local function screensOf(who)
+	local out = {}
+	local function walk(item)
+		for _, below in item[1].children do
+			local kind = below[1].info.is
+			if kind.ScreenGui then table.insert(out, below) elseif not kind.GuiBase2d and #below[1].children > 0 then walk(below) end
+		end
+	end
+	for _, item in who[1].children do if item[1].class == "PlayerGui" then walk(item) end end
+	return ordered(out, function(item) return read(item, dataOf(item), "DisplayOrder") end)
+end
+local shownPass, shownTops = 0, {}
+local function line(face, out)
+	if face.see == face.line and face.order == face.sentOrder then return end
+	face.line, face.sentOrder = face.see, face.order
+	table.insert(out, "gui\t" .. face.id .. "\t" .. face.order .. "\t" .. face.see)
+end
+local function describeAgain(face)
+	face.see = describeFace(face)
+	face.fresh, face.spec = false, face.data.spec
+end
+local function refresh(out)
+	shownPass += 1
+	local before, after, was = {}, {}, {}
+	for i, top in viewer and screensOf(viewer) or {} do
+		local data = dataOf(top)
+		if read(top, data, "Enabled") == false then continue end
+		table.insert(after, top)
+		was[top] = true
+		if not data.laid or data.laidEra ~= era then layout(top, false) end
+		if data.sentSerial == data.laid and data.sentRank == i then continue end
+		data.sentSerial, data.sentRank = data.laid, i
+		local list = {}
+		for _, face in data.drawn do
+			if face.fresh or face.spec == nil or face.spec ~= face.data.spec then describeAgain(face) end
+			if face.see then
+				face.pass = shownPass
+				table.insert(list, face)
+			end
+		end
+		numberFaces(list, i * 1048576)
+		for _, face in data.shownFaces or {} do table.insert(before, face) end
+		for _, face in list do
+			live[face.id] = face
+			line(face, out)
+		end
+		data.shownFaces = list
+	end
+	for _, top in shownTops do
+		if was[top] then continue end
+		for _, face in top[1].shownFaces or {} do table.insert(before, face) end
+		top[1].shownFaces, top[1].sentSerial = nil, nil
+	end
+	shownTops = after
+	local ids = {}
+	for _, face in before do
+		if face.pass ~= shownPass and live[face.id] then
+			live[face.id], face.line, face.order = nil, nil, nil
+			table.insert(ids, face.id)
+		end
+	end
+	table.sort(ids)
+	for i, id in ids do ids[i] = "gone\t" .. id end
+	return ids
+end
+function __gui_screen(w, h)
+	turnOn()
+	if (w == width and h == height) or not (w > 0 and h > 0) then return end
+	width, height = w, h
+	era += 1
+	stale = true
+	local camera = workspaceItem.CurrentCamera
+	if camera then put(camera, dataOf(camera), "ViewportSize", vec2(w, h)) end
+end
+function __gui()
+	turnOn()
+	local first = players:GetPlayers()[1]
+	if first ~= viewer then viewer, stale = first, true end
+	if not stale and #painted == 0 then return {} end
+	local out, lost = {}, {}
+	-- A script that follows AbsoluteContentSize changes the screen again.
+	for _ = 1, 4 do
+		local faces = painted
+		painted = {}
+		for _, face in faces do
+			face.painted = false
+			local top = rootOf(face.item)
+			if not top or face.listed ~= top[1].laid then continue end
+			describeAgain(face)
+			if face.see and live[face.id] then
+				if not stale then line(face, out) end
+			elseif (face.see ~= nil) ~= (live[face.id] ~= nil) then
+				top[1].sentSerial, stale = nil, true
+			end
+		end
+		if not stale then break end
+		stale = false
+		for _, text in refresh(out) do table.insert(lost, text) end
+		local due = watching
+		watching = {}
+		for _, about in due do
+			local item, data, key = about[1], about[2], about[3]
+			local now = data.due[key]
+			data.due[key] = nil
+			data.told = data.told or {}
+			local old = data.told[key]
+			if not old or old[1] ~= now[1] or old[2] ~= now[2] then
+				data.told[key] = now
+				plainChanged(item, data, key)
+			end
+		end
+	end
+	-- The last word on each element: a face that came back is not lost.
+	local lines, last = {}, {}
+	for i, text in out do last[match(text, "^gui\t(%d+)")] = i end
+	for _, text in lost do
+		local id = string.sub(text, 6)
+		if not live[tonumber(id)] and not last["-" .. id] then
+			last["-" .. id] = true
+			table.insert(lines, text)
+		end
+	end
+	for i, text in out do
+		local id = match(text, "^gui\t(%d+)")
+		if last[id] == i and live[tonumber(id)] then table.insert(lines, text) end
+	end
+	return lines
+end
+
+local function shownFace(id)
+	local face = live[id]
+	if not face or face.item[1].locked then return nil end
+	return face
+end
+function __gui_click(name, id)
+	local who, face = players:FindFirstChild(name), shownFace(id)
+	if not who or not face or face.slot > 0 then return false end
+	local item = face.item
+	local data = dataOf(item)
+	local kind = data.info.is
+	if holder(item) ~= who or not shown(item) or read(item, data, "Interactable") == false then return false end
+	local x, y = floor(face.x + face.w / 2), floor(face.y + face.h / 2) - INSET
+	local function input(state)
+		local v = make("InputObject")
+		v.UserInputType, v.UserInputState, v.Position = Enum.UserInputType.MouseButton1, state, vec(x, y, 0)
+		return v
+	end
+	local keys = event(service("UserInputService")[1], "InputBegan")
+	local down, up = input(Enum.UserInputState.Begin), input(Enum.UserInputState.End)
+	emit(item, "InputBegan", down)
+	deliver(keys, who, down, true)
+	if kind.TextBox then
+		if read(item, data, "TextEditable") then item:CaptureFocus() end
+	elseif kind.GuiButton then
+		emit(item, "MouseButton1Down", x, y)
+		emit(item, "MouseButton1Up", x, y)
+		emit(item, "MouseButton1Click")
+		if read(item, data, "Active") ~= false then emit(item, "Activated", up, 0) end
+	end
+	emit(item, "InputEnded", up)
+	deliver(event(service("UserInputService")[1], "InputEnded"), who, up, true)
+	return true
+end
+function __gui_wheel(name, id, notches)
+	local who, face = players:FindFirstChild(name), shownFace(id)
+	if not who or not face or holder(face.item) ~= who then return false end
+	local item = face.item
+	while item and not item[1].info.is.LayerCollector do
+		local data = dataOf(item)
+		local box = data.face
+		if data.class == "ScrollingFrame" and box and box.canvasH and read(item, data, "ScrollingEnabled") then
+			local tall, broad = box.canvasH - box.windowH, box.canvasW - box.windowW
+			local way = read(item, data, "ScrollingDirection")
+			if is(way, "X", 1) then tall = 0 elseif is(way, "Y", 2) then broad = 0 end
+			if tall > 0.5 or broad > 0.5 then
+				local x, y = box.scrollX, box.scrollY
+				if tall > 0.5 then y = clamp(y + notches * NOTCH, 0, tall) else x = clamp(x + notches * NOTCH, 0, broad) end
+				put(item, data, "CanvasPosition", vec2(x, y))
+				return true
+			end
+		end
+		item = data.parent
+	end
+	return false
+end
+end)()
+"##
