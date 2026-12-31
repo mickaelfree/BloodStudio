@@ -113,6 +113,7 @@ extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
 extern bool bs_edit_test_dense(void *v);
 extern void bs_edit_test_orbit(void *v);
+extern bool bs_edit_test_filled(void *v);
 
 // tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
 // the game: small, big, loop or screens.
@@ -150,6 +151,7 @@ static gboolean play_step(gpointer data) {
             if (pictures == 1) slowest = 0; // without the time of the capture
             if (++pictures <= 40) { bs_edit_test_orbit(v); break; }
             if (bs_binary_pending()) break;
+            require_test(bs_edit_test_filled(v), "the edited place fills its view");
             g_print("big: turning the edited place, longest pause %d ms\n", (int)(slowest / 1000));
             pictures = 0;
         }
@@ -223,7 +225,11 @@ static gboolean play_step(gpointer data) {
             pictures = 1;
         }
         if (now - since < 500000 || !test_capture("play-moved.png")) break;
-        test_step = 12;
+        test_step = 15;
+        break;
+    case 15: // No key is held: the belt under the feet does it.
+        for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w)) // `said` would clear the errors
+            if (strstr(gtk_label_get_text(GTK_LABEL(w)), "carried")) test_step = 12;
         break;
     case 12: { // An error of the play opens its script, on its line.
         GtkWidget *found = NULL;
@@ -231,7 +237,7 @@ static gboolean play_step(gpointer data) {
         for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w)) {
             bool error = !g_strcmp0(g_object_get_data(G_OBJECT(w), "level"), "error");
             require_test(gtk_widget_get_visible(w) == error, "only errors are shown");
-            if (error && strstr(gtk_label_get_text(GTK_LABEL(w)), "Odd.server.luau:3")) found = w;
+            if (error && strstr(gtk_label_get_text(GTK_LABEL(w)), "Odd.server.luau:203")) found = w;
         }
         if (!found) break;
         if (!test_capture("play-errors.png")) break;
@@ -241,7 +247,14 @@ static gboolean play_step(gpointer data) {
     }
     case 13:
         if (live_on || mode != 0 || !code_shown) break;
-        require_test(cursor_line() == 3, "the line of the error");
+        require_test(cursor_line() == 203, "the line of the error");
+        if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(code_view), "center")) > 0) break;
+        GdkRectangle seen, at;
+        GtkTextIter spot;
+        gtk_text_view_get_visible_rect(GTK_TEXT_VIEW(code_view), &seen);
+        gtk_text_buffer_get_iter_at_mark(code_text, &spot, gtk_text_buffer_get_insert(code_text));
+        gtk_text_view_get_iter_location(GTK_TEXT_VIEW(code_view), &spot, &at);
+        require_test(abs(at.y + at.height / 2 - seen.y - seen.height / 2) < seen.height / 8, "the error is in the middle");
         gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 0);
         if (!test_capture("play-script.png")) break;
         require_test(project_key(GDK_KEY_Escape, 0), "back to the game");

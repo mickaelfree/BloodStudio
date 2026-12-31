@@ -906,14 +906,40 @@ static void code_mark(int line,const char *text) {
     gtk_text_buffer_apply_tag(code_text,tag,&start,&end);
 }
 
+// A page just shown has no size yet, and the height of its text is only known
+// some frames later: the line is put back in the middle until it stays there.
+static gboolean code_center(GtkWidget *w,GdkFrameClock *clock,gpointer data) {
+    (void)clock; (void)data;
+    int turns=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w),"center"))-1;
+    GtkTextView *view=GTK_TEXT_VIEW(w);
+    GtkAdjustment *scroll=gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(w));
+    double page=gtk_adjustment_get_page_size(scroll);
+    if(gtk_widget_get_height(w)>60 && page>60) {
+        GtkTextIter at,end;
+        GdkRectangle line,last;
+        gtk_text_buffer_get_iter_at_mark(gtk_text_view_get_buffer(view),&at,gtk_text_buffer_get_insert(gtk_text_view_get_buffer(view)));
+        gtk_text_buffer_get_end_iter(gtk_text_view_get_buffer(view),&end);
+        gtk_text_view_get_iter_location(view,&at,&line);
+        gtk_text_view_get_iter_location(view,&end,&last);
+        bool ready=gtk_adjustment_get_upper(scroll)>=last.y+last.height;
+        double top=line.y+line.height/2.0-page/2;
+        top=CLAMP(top,0,MAX(0,gtk_adjustment_get_upper(scroll)-page));
+        if(ready && fabs(gtk_adjustment_get_value(scroll)-top)<2) turns=MIN(turns,3);
+        else gtk_adjustment_set_value(scroll,top);
+    }
+    g_object_set_data(G_OBJECT(w),"center",GINT_TO_POINTER(turns));
+    return turns>0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
 void bs_code_line(int32_t line) {
     if(!code_shown || line<1) return;
     GtkTextIter at;
     gtk_text_buffer_get_iter_at_line(code_text,&at,MIN(line,gtk_text_buffer_get_line_count(code_text))-1);
     gtk_text_buffer_place_cursor(code_text,&at);
-    gtk_text_view_scroll_to_mark(GTK_TEXT_VIEW(code_view),gtk_text_buffer_get_insert(code_text),0.1,TRUE,0,0.35);
     gtk_window_present(win);
     gtk_widget_grab_focus(code_view);
+    if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(code_view),"center"))<1) gtk_widget_add_tick_callback(code_view,code_center,NULL,NULL);
+    g_object_set_data(G_OBJECT(code_view),"center",GINT_TO_POINTER(120));
 }
 
 void bs_code_error(int32_t line,const uint8_t *text,size_t n) {

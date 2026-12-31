@@ -87,7 +87,24 @@ print("nobody " .. tostring(pcall(Players.GetUserIdFromNameAsync, Players, "Nobo
 LUAU
 printf 'task.wait(0.1)\nlocal none = nil\nprint(none.x)\n' >"$code/Bad.server.luau"
 printf 'local x = = 1\n' >"$code/Unread.server.luau"
-printf 'workspace:WaitForChild("Pad").Touched:Wait()\ntask.wait(0.3)\nerror("odd")\n' >"$code/Odd.server.luau"
+{ for n in $(seq 200); do echo "-- line $n"; done; printf 'workspace:WaitForChild("Pad").Touched:Wait()\ntask.wait(0.3)\nerror("odd")\n'; for n in $(seq 200); do echo "-- line $n"; done; } >"$code/Odd.server.luau"
+cat >"$code/Belt.server.luau" <<'LUAU'
+local lift = workspace:WaitForChild("Lift")
+lift.Anchored = true
+lift.Velocity = Vector3.new(0, 0, 8)
+-- The pad drops the player here with no key held: only the belt leads to the end.
+local function add(name, z, size)
+	local part = Instance.new("Part")
+	part.Name, part.Anchored, part.Size, part.Position = name, true, size, Vector3.new(30, 0.1, z)
+	part.Parent = workspace
+	return part
+end
+add("Belt", 22, Vector3.new(6, 0.2, 24)).AssemblyLinearVelocity = Vector3.new(0, 0, -12)
+local done = false
+add("End", 14, Vector3.new(6, 0.4, 1)).Touched:Connect(function()
+	if not done then done = true print("carried") end
+end)
+LUAU
 "$build/studio" convert "$code/Bad.server.luau" >"$tmp/Late.blood"
 mv "$tmp/Late.blood" "$code/Late.server.blood"
 (cd "$tmp/Small" && find . -type f -exec sha256sum {} + | sort) >"$tmp/before"
@@ -134,6 +151,7 @@ has "$tmp/a" '^log\terror\tsrc/ServerScriptService/Late.server.blood:\d+ \(ligne
 has "$tmp/a" "^gone\t$ghost\$"
 has "$tmp/a" "^gone\t$gone\$"
 has "$tmp/a" "^part\t$lift\t-10\t9\t20\t"
+has "$tmp/a" "^part\t$lift\t-10\t9\t20\t.*\t0\t0\t8\t0\t0\t0\$" # it carries who stands on it
 has "$tmp/a" '^part\t\d+\t0\t1.5\t-20\t3\t3\t3\t40\t90\t220\t0\t0\t1\t0\t0$'
 has "$tmp/a" '^part\t\d+\t10\t2\t20\t4\t1\t4\t200\t60\t50\t28.64\d*\t0\t1\t0\t14.32\d*$'
 has "$tmp/a" '^at\tJoueur\t30\t3\t30$'
