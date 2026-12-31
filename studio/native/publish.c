@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include "project_ui.h"
 
 extern void bs_publish_status(const char *text);
 
@@ -55,6 +56,11 @@ static bool valid_key(const char *key) {
         if (*key < 33 || *key > 126) return false;
     return true;
 }
+
+// The project dialogs apply the same rules.
+bool bs_place_ok(const char *text) { return valid_id(text); }
+bool bs_key_ok(const char *text) { return valid_key(text); }
+void bs_forget(char *secret) { clear_secret(secret); }
 
 static bool valid_operation(const char *path) {
     if (!path || !g_str_has_prefix(path, "operations/")) return false;
