@@ -71,3 +71,17 @@ Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 ## La clé
 
 Lue dans la variable `ROBLOX_API_KEY`. Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
+
+## Jouer et faire la publicité d'un jeu existant
+
+`studio play` et `studio make` marchent aussi sur un projet avec `base/`. Les
+fichiers `play/`, `images/`, `sounds/` et `videos/` ne vont jamais dans le jeu.
+Un script illisible est signalé, les autres continuent. Le simulateur n'a pas
+de physique : voir `studio/sim/README.md`.
+
+## Ajouts Blood
+
+`base/added.txt` et `base/added.rbxlx` retiennent ce que le dernier envoi a
+ajouté. Un ajout que personne n'a touché suit ses fichiers Blood. Un ajout
+modifié en ligne appartient au jeu : il est gardé, et `studio build` refuse tant
+que le fichier Blood du même nom existe encore.

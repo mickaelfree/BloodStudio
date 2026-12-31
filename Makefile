@@ -42,6 +42,7 @@ test: game-tools art check
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash studio/rbxlx/verify.sh
+	bash tests/sim/run.sh
 	bash tests/roblox/run.sh "$(BUILD)/studio"
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
@@ -84,6 +85,7 @@ smoke: game-tools tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash studio/rbxlx/verify.sh
+	bash tests/sim/run.sh
 	bash tests/roblox/run.sh "$(BUILD)/studio"
 
 .PHONY: desktop dashboard sculta test-fusion photo

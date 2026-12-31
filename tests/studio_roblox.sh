@@ -31,6 +31,15 @@ printf 'add Tower 0 10 0 4 20 4\n' >"$game/maps/Arena.scene"
 refused "existe déjà" build "$game"
 rm -r "$game/maps"
 
+# The simulator plays an existing game, and reports a script it cannot read
+# without stopping the others.
+mkdir "$game/play"
+printf 'join Mia\ntouch Mia Coin0\nexpect-stat Mia Coins 1\n' >"$game/play/First.play"
+say play "$game"; has '"ok":true'
+echo 'local = 1' >"$game/src/ServerScriptService/Broken.server.luau"
+refused 'Broken' play "$game"; has '"failed":\[\]'
+rm "$game/src/ServerScriptService/Broken.server.luau"
+
 # Edit a script, a property and add a map written in Blood.
 echo '-- edited' >>"$game/src/ServerScriptService/Main.server.luau"
 echo 'set Workspace/Arena/Ground Transparency 0.5' >"$game/changes/look.edit"
