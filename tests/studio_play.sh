@@ -34,7 +34,7 @@ part("SpawnLocation", "Start", CFrame.new(0, 0.5, 40), Vector3.new(12, 1, 12), g
 if process.args[1] == "big" then
 	for i = 0, 16998 do part("Part", "Block" .. i, CFrame.new((i % 130) * 4 - 260, -0.5, i // 130 * 4 - 260), Vector3.new(4, 1, 4), Color3.fromRGB(i % 256, i // 130 % 256, 90)) end
 	for i = 0, 299 do
-		code("Job" .. i, `local part, n = workspace:WaitForChild("Block{i}"), 0\nwhile true do\n\ttask.wait({if i % 10 == 0 then "" else "0.5"})\n\tn += 1\n\tpart.Position += Vector3.new(0, n % 2 == 0 and 0.5 or -0.5, 0)\nend\n`)
+		code("Job" .. i, `local part, n = workspace:WaitForChild("Block{i}"), 0\nwhile true do\n\ttask.wait()\n\tn += 1\n\tpart.Position += Vector3.new(0, n % 40 < 20 and 0.1 or -0.1, 0)\nend\n`)
 	end
 else
 	part("Part", "Ground", CFrame.new(0, -0.5, 0), Vector3.new(120, 1, 120), green)
@@ -73,7 +73,16 @@ local click, prompt = Instance.new("ClickDetector"), Instance.new("ProximityProm
 click.Parent, prompt.Parent = workspace.Tilted, workspace.Start
 click.MouseClick:Connect(function(player) print("click " .. player.Name) end)
 prompt.Triggered:Connect(function(player) player.Character.Humanoid.WalkSpeed = 40 end)
-game.Players.PlayerAdded:Connect(function(player) print("hello " .. player.Name) end)
+game.Players.PlayerAdded:Connect(function(player)
+	print("hello " .. player.Name)
+	local screen, button = Instance.new("ScreenGui"), Instance.new("TextButton")
+	button.Name, button.Text, button.Position, button.Size = "Shop", "Shop", UDim2.fromOffset(20, 20), UDim2.fromOffset(160, 50)
+	button.Activated:Connect(function() button.Text = "Open" print("shop open") end)
+	button.Parent, screen.Parent = screen, player:WaitForChild("PlayerGui")
+end)
+local Players = game:GetService("Players")
+print("user " .. Players:GetUserIdFromNameAsync(Players:GetNameFromUserIdAsync(1234)))
+print("nobody " .. tostring(pcall(Players.GetUserIdFromNameAsync, Players, "Nobody")))
 LUAU
 printf 'task.wait(0.1)\nlocal none = nil\nprint(none.x)\n' >"$code/Bad.server.luau"
 printf 'local x = = 1\n' >"$code/Unread.server.luau"
@@ -111,6 +120,9 @@ has "$tmp/a" '^walk\tJoueur\t[\d.]+\t53\t0$'
 has "$tmp/a" '^log\tinfo\t.*click Joueur$'
 has "$tmp/a" '^log\tinfo\tsrc/ServerScriptService/Main.server.luau:2: ready$'
 has "$tmp/a" '^log\tinfo\t.*hello Joueur$'
+has "$tmp/a" '^log\tinfo\t.*: user 1234$'
+has "$tmp/a" '^log\tinfo\t.*: nobody false'
+has "$tmp/a" '^gui\t1\d{9}\t.*\tShop(\t|$)'
 has "$tmp/a" '^log\twarn\tsrc/ServerScriptService/Main.server.luau:14: moved$'
 has "$tmp/a" '^log\tinfo\t.*: left$'
 has "$tmp/a" '^log\terror\tsrc/ServerScriptService/Bad.server.luau:3: '
@@ -154,15 +166,18 @@ coproc GAME { "$build/bloodstudio-luau" --live --game; }
 answer() { count=0; while IFS= read -r line <&"${GAME[0]}" && [[ "$line" != . ]]; do count=$((count + 1)); done; }
 answer
 test "$count" -gt 17000
+moved=0
 times=()
 for _ in $(seq 100); do
   from="${EPOCHREALTIME/[.,]/}"
   printf 'step\t0.05\n' >&"${GAME[1]}"
   answer
+  moved=$((moved + count))
   times+=($((${EPOCHREALTIME/[.,]/} - from)))
 done
 middle="$(printf '%s\n' "${times[@]}" | sort -n | sed -n 95p)"
-echo "17000 parts, 300 scripts: 95 steps of 100 under $middle us"
+test "$moved" -gt 28000 # close to 300 parts at each step
+echo "17000 parts, 300 scripts, $((moved / 100)) lines a step: 95 steps of 100 under $middle us"
 test "$middle" -lt 25000
 exec {GAME[1]}>&-
 wait "$GAME_PID"

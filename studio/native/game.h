@@ -113,7 +113,14 @@ extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
 
 // tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
-// the game: small, big or loop.
+// the game: small, big, loop or screens.
+static void play_point(double x, double y) {
+    g_autoptr(GListModel) all = gtk_widget_observe_controllers(live.view);
+    for (guint i = 0; i < g_list_model_get_n_items(all); i++) {
+        g_autoptr(GObject) one = g_list_model_get_item(all, i);
+        if (GTK_IS_EVENT_CONTROLLER_MOTION(one)) g_signal_emit_by_name(one, "motion", x, y);
+    }
+}
 static gboolean play_step(gpointer data) {
     const char *kind = data;
     static int wait, pictures;
@@ -163,6 +170,7 @@ static gboolean play_step(gpointer data) {
         }
         if (!said("En jeu")) break;
         since = now;
+        slowest = 0;
         frames = live.pictures;
         wait = 0;
         test_step = 6;
@@ -173,7 +181,25 @@ static gboolean play_step(gpointer data) {
         require_test(live.pictures - frames >= 20, "the play moves in real time");
         if (!test_capture("play-start.png")) break;
         if (!strcmp(kind, "big")) { test_step = 8; break; }
+        if (!strcmp(kind, "screens")) {
+            // The first button of the bar at the bottom opens the shop.
+            play_point(live.w / 2.0 - 198, live.h - 52);
+            post(132, 1, live.w / 2.0f - 198, live.h - 52);
+            since = now;
+            test_step = 10;
+            break;
+        }
         require_test(said("Bad.server.luau:3: "), "script error with its line");
+        post(132, 1, 100, 80); // the button of the game, below the bar of Roblox
+        test_step = 21;
+        break;
+    case 21:
+        // A message is found once.
+        if (!said("shop open")) break;
+        test_step = 22;
+        break;
+    case 22:
+        if (!test_capture("play-button.png")) break;
         gtk_widget_grab_focus(live.view);
         require_test(live_pressed(GDK_KEY_w, 0), "walk");
         test_step = 7;
@@ -191,6 +217,20 @@ static gboolean play_step(gpointer data) {
     case 8:
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 9;
+        break;
+    case 10:
+        if (!pictures) { pictures = said("shop open"); since = now; break; }
+        if (now - since < 500000 || !test_capture("play-screens.png")) break;
+        // The wheel over the list, not over the camera.
+        play_point(live.w * 0.21, live.h * 0.5);
+        post(133, 0, 0, -3);
+        pictures = 0;
+        test_step = 11;
+        break;
+    case 11:
+        if (!pictures) { pictures = said("list 180"); since = now; break; }
+        if (now - since < 500000 || !test_capture("play-scrolled.png")) break;
+        test_step = 8;
         break;
     case 9:
         if (live_on || mode != 0) break;
