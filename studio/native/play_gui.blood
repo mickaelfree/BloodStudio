@@ -17,6 +17,14 @@ priv const AT_WEIGHT: u64 = 21
 priv const AT_EDGE_WIDTH: u64 = 26
 priv const AT_RIM_WIDTH: u64 = 31
 priv const MOST_AREAS: u64 = 12
+priv const AN_IMAGE: i32 = 3
+// Pictures: the biggest file, the longest side kept, and what all may take.
+priv const FILE_LIMIT: u64 = 33_554_432
+priv const SIDE_LIMIT: u32 = 1024
+priv const PIXEL_LIMIT: u64 = 67_108_864
+priv const PIXELS_A_TURN: u64 = 1_048_576
+priv const FILES_A_TURN: u64 = 8
+priv const TILE_LIMIT: f32 = 4096.0
 
 @derive(Copy)
 priv struct Area { left: f32, top: f32, right: f32, bottom: f32 }
@@ -41,7 +49,21 @@ priv struct Element {
     kind: i32,
     numbers: Vec<f32>,
     text: str,
+    // For an image: the number of its file, then the cells 48 to 60.
+    file: str = "",
+    cut: Vec<f32> = [],
 }
+
+// A picture of the game. `number` is 0 when it cannot be shown.
+@derive(Copy)
+priv struct Shown { number: u32, w: f32, h: f32, small: f32, pixels: u64 }
+
+priv struct Ready { number: u32, w: u32, h: u32, pixels: Vec<u8> }
+
+// From a rectangle of the picture to one of the screen. A negative width or
+// height of `w` or `h` turns the picture over.
+@derive(Copy, Eq)
+priv struct Piece { sx: f32, sy: f32, sw: f32, sh: f32, x: f32, y: f32, w: f32, h: f32 }
 
 pub struct PlayGui {
     priv items: Map<u64, Element>,
@@ -52,9 +74,14 @@ pub struct PlayGui {
     priv fresh: bool = true,
     priv w: i32 = 0, priv h: i32 = 0,
     priv over: u64 = 0,
+    priv files: Map<str, Shown>,
+    priv wanted: Vec<str>,
+    priv ready: Vec<Ready>,
+    priv pictures: u32 = 0,
+    priv held: u64 = 0,
 }
 
-pub fn PlayGui.new() -> PlayGui { PlayGui { items: Map.new<u64, Element>(), stack: [], spoiled: [] } }
+pub fn PlayGui.new() -> PlayGui { PlayGui { items: Map.new<u64, Element>(), stack: [], spoiled: [], files: Map.new<str, Shown>(), wanted: [], ready: [Ready { number: 0, w: 0, h: 0, pixels: [] }] } }
 
 priv fn unescaped(text: str) -> str {
     if !text.contains("\\") { return text.clone() }
@@ -137,9 +164,20 @@ priv fn read_element(c: Vec<str>) -> Element fails { std.Malformed, std.Overflow
     }
     for v in n { if !v.is_finite() { fail std.Overflow {} } }
     let text = unescaped(c[19])
+    let cut = Vec.new<f32>()
+    let file = ""
+    if c.len() >= 60 && c[7] == "image" && !c[46].is_empty() {
+        for i in 47u64..60 {
+            let v = std.num.parse_f32(c[i])?
+            if !v.is_finite() { fail std.Overflow {} }
+            cut.push(v)
+        }
+        let _ = std.num.parse_u64(c[46])?
+        file = c[46].clone()
+    }
     Element {
         order: std.num.parse_i64(c[2])?, seen, reach: reach_of(n, text),
-        click: c[18] == "1", kind: kind_number(c[7]), numbers: move n, text: move text,
+        click: c[18] == "1", kind: kind_number(c[7]), numbers: move n, text: move text, file: move file, cut: move cut,
     }
 }
 
@@ -179,6 +217,7 @@ pub fn PlayGui.apply(mut g: PlayGui, line: str) -> bool {
         g.stack.push(id)
         g.sorted = false
     }
+    if !next.file.is_empty() && !g.files.contains(next.file) && !g.wanted.contains(next.file) { g.wanted.push(next.file.clone()) }
     g.items.insert(id, move next)
     g.spoil(area)
     true
@@ -222,6 +261,172 @@ pub fn PlayGui.hit(mut g: PlayGui, x: f32, y: f32) -> u64 { g.top(x, y, true) }
 /// The element at the top, or 0: the wheel is for the camera.
 pub fn PlayGui.wheel(mut g: PlayGui, x: f32, y: f32) -> u64 { g.top(x, y, false) }
 
+// A decal is a small file that names its picture.
+priv fn inner_number(data: [u8]) -> str {
+    if data.len() > 65536 || !(std.bytes.starts_with(data, b"<roblox") || std.bytes.starts_with(data, b"<?xml")) { return "" }
+    let text = data.to_str() catch { std.Malformed { .. } => return "" }
+    for mark in ["rbxassetid://", "?id=", "&id="] {
+        let at = text.find(mark) catch { std.NotFound => continue }
+        let end = at + mark.len()
+        while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+        if end > at + mark.len() { return text[at + mark.len()..end].clone() }
+    }
+    ""
+}
+
+priv fn picture_file(folder: str, file: str) -> Option<mesh.Picture> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let name = file.clone()
+    for _ in 0..2 {
+        let data = std.sys.Fs.read_regular_bounded("$folder/$name", FILE_LIMIT) catch { std.sys.IoError { .. } => return .None }
+        let inner = inner_number(data)
+        if inner.is_empty() { return .Some(mesh.read_picture(data) catch { mesh.BadMesh { .. } => return .None }) }
+        name = move inner
+    }
+    .None
+}
+
+// Half as wide and half as high: the mean of four pixels, by weight of alpha.
+priv fn halved(p: mesh.Picture) -> mesh.Picture {
+    let w = std.num.max(p.width / 2, 1)
+    let h = std.num.max(p.height / 2, 1)
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4)
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let sums = [0u32, 0u32, 0u32, 0u32]
+            for j in 0u32..2 {
+                for i in 0u32..2 {
+                    let at = (std.num.min(y * 2 + j, p.height - 1).to_u64() * p.width.to_u64() + std.num.min(x * 2 + i, p.width - 1).to_u64()) * 4
+                    let a = p.pixels[at + 3].to_u32()
+                    for k in 0u64..3 { sums[k] += p.pixels[at + k].to_u32() * a }
+                    sums[3] += a
+                }
+            }
+            for k in 0u64..3 { out.push((sums[k] / std.num.max(sums[3], 1)).to_u8()) }
+            out.push((sums[3] / 4).to_u8())
+        }
+    }
+    mesh.Picture { width: w, height: h, pixels: move out }
+}
+
+// Pictures that no element shows any more leave when room is needed.
+priv fn PlayGui.make_room(mut g: PlayGui, more: u64) -> bool {
+    if g.held + more <= PIXEL_LIMIT { return true }
+    let used = Map.new<str, bool>()
+    for id in g.stack { if g.items.get_view(id) is .Some(item) { if !item.file.is_empty() { used.insert(item.file.clone(), true) } } }
+    let old = Vec.new<str>()
+    for file in g.files.keys() { if !used.contains(file) { old.push(file.clone()) } }
+    for file in old {
+        if g.files.remove(file) is .Some(shown) {
+            if shown.number == 0 { g.files.insert(file.clone(), shown); continue }
+            g.held -= shown.pixels
+            g.ready.push(Ready { number: shown.number, w: 0, h: 0, pixels: [] })
+        }
+    }
+    g.held + more <= PIXEL_LIMIT
+}
+
+priv fn PlayGui.take(mut g: PlayGui, file: str, move found: Option<mesh.Picture>) {
+    let shown = Shown { number: 0, w: 0.0, h: 0.0, small: 1.0, pixels: 0 }
+    if move found is .Some(p) {
+        let (w, h) = (p.width, p.height)
+        while p.width > SIDE_LIMIT || p.height > SIDE_LIMIT { p = halved(p) }
+        let pixels = p.width.to_u64() * p.height.to_u64()
+        if pixels > 0 && g.make_room(pixels) {
+            g.pictures += 1
+            g.held += pixels
+            shown = Shown { number: g.pictures, w: w.to_f32(), h: h.to_f32(), small: p.width.to_f32() / w.to_f32(), pixels }
+            g.ready.push(Ready { number: g.pictures, w: p.width, h: p.height, pixels: move p.pixels })
+        }
+    }
+    g.files.insert(file.clone(), shown)
+    if shown.number == 0 { return }
+    let areas = Vec.new<Area>()
+    for id in g.stack { if g.items.get_view(id) is .Some(item) { if item.file == file { areas.push(item.reach) } } }
+    for area in areas { g.spoil(area) }
+}
+
+/// Reads pictures that the screens wait for, a few at each turn, so that the
+/// window never stops. `folder` holds one file for each number. A file that is
+/// absent or damaged leaves a neutral frame.
+pub fn PlayGui.load(mut g: PlayGui, folder: str) needs { std.sys.Fs } {
+    let start = g.held
+    for _ in 0u64..FILES_A_TURN {
+        if g.wanted.is_empty() || g.held >= start + PIXELS_A_TURN { return }
+        let file = g.wanted.remove(0) catch { std.NotFound => return }
+        g.take(file, picture_file(folder, file))
+    }
+}
+
+priv fn limited(v: f32, most: f32) -> f32 { v.max(0.0).min(most) }
+
+// Two borders side by side, smaller when they have no room.
+priv fn shared(first: f32, last: f32, room: f32) -> (f32, f32) {
+    let sum = first + last
+    let f = if sum > room { room / sum } else { 1.0f32 }
+    (first * f, last * f)
+}
+
+// The corner where the picture starts, and the way it goes.
+@derive(Copy)
+priv struct Origin { x: f32, y: f32, dx: f32, dy: f32, k: f32 }
+
+priv fn Origin.add(o: Origin, mut out: Vec<Piece>, a: f32, b: f32, w: f32, h: f32, to_x: f32, to_y: f32, to_w: f32, to_h: f32) {
+    if w > 0.0 && h > 0.0 && to_w > 0.0 && to_h > 0.0 {
+        out.push(Piece { sx: o.x * o.k + a * o.dx, sy: o.y * o.k + b * o.dy, sw: w * o.dx, sh: h * o.dy, x: to_x, y: to_y, w: to_w, h: to_h })
+    }
+}
+
+// Where each part of a picture goes, like ScaleType in Roblox. `cut` is in the
+// pixels of the original picture, the answer in those of the picture kept.
+priv fn pieces(n: Vec<f32>, cut: Vec<f32>, shown: Shown) -> Vec<Piece> {
+    let out = Vec.new<Piece>()
+    let (x, y, w, h) = (n[0], n[1], n[2], n[3])
+    let (left, top) = (limited(cut[1], shown.w), limited(cut[2], shown.h))
+    let whole = cut[3] == 0.0 || cut[4] == 0.0
+    let (x0, y0) = if whole { (0.0f32, 0.0f32) } else { (left, top) }
+    let (sw, sh) = if whole { (shown.w, shown.h) } else { (limited(cut[1] + cut[3], shown.w) - left, limited(cut[2] + cut[4], shown.h) - top) }
+    if sw == 0.0 || sh == 0.0 || w <= 0.0 || h <= 0.0 { return out }
+    let (wide, high) = (sw.abs(), sh.abs())
+    let (dx, dy) = (if sw < 0.0 { -1.0f32 } else { 1.0f32 }, if sh < 0.0 { -1.0f32 } else { 1.0f32 })
+    let way = cut[0].to_i32()
+    let k = shown.small
+    let from = Origin { x: x0, y: y0, dx: dx * k, dy: dy * k, k }
+    if way == 1 {
+        let (l, r) = (limited(cut[5], wide), limited(cut[7], wide))
+        let (t, b) = (limited(cut[6], high), limited(cut[8], high))
+        let (pl, pr) = shared(l * cut[9], (wide - r) * cut[9], w)
+        let (pt, pb) = shared(t * cut[9], (high - b) * cut[9], h)
+        let xs = [0.0f32, l, r, wide]
+        let ys = [0.0f32, t, b, high]
+        let px = [x, x + pl, x + w - pr, x + w]
+        let py = [y, y + pt, y + h - pb, y + h]
+        for j in 0u64..3 { for i in 0u64..3 { from.add(mut out, xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j], px[i], py[j], px[i + 1] - px[i], py[j + 1] - py[j]) } }
+    } else if way == 2 {
+        let (tw, th) = (cut[10].max(1.0), cut[11].max(1.0))
+        let many = (w / tw).ceil() * (h / th).ceil()
+        if many > TILE_LIMIT { let more = (many / TILE_LIMIT).sqrt() * 1.05; tw *= more; th *= more }
+        let seen = box_at(n, AT_CLIP)
+        let j = ((seen.top - y) / th).floor().max(0.0)
+        while y + j * th < (y + h).min(seen.bottom) {
+            let i = ((seen.left - x) / tw).floor().max(0.0)
+            while x + i * tw < (x + w).min(seen.right) {
+                let (pw, ph) = (tw.min(w - i * tw), th.min(h - j * th))
+                from.add(mut out, 0.0, 0.0, wide * pw / tw, high * ph / th, x + i * tw, y + j * th, pw, ph)
+                i += 1.0
+            }
+            j += 1.0
+        }
+    } else if way == 3 {
+        let s = (w / wide).min(h / high)
+        from.add(mut out, 0.0, 0.0, wide, high, x + (w - wide * s) * 0.5, y + (h - high * s) * 0.5, wide * s, high * s)
+    } else if way == 4 {
+        let s = (w / wide).max(h / high)
+        from.add(mut out, (wide - w / s) * 0.5, (high - h / s) * 0.5, w / s, h / s, x, y, w, h)
+    } else { from.add(mut out, 0.0, 0.0, wide, high, x, y, w, h) }
+    out
+}
+
 priv fn put_numbers(mut out: std.bytes.Bytes, numbers: Vec<f32>) {
     for v in numbers { out.push_u32_be(std.f32.to_bits(v)) }
 }
@@ -231,7 +436,12 @@ priv fn put_numbers(mut out: std.bytes.Bytes, numbers: Vec<f32>) {
 ///
 /// Whole numbers of four bytes, the biggest first: WIDTH HEIGHT AREAS, for each
 /// area X Y W H ELEMENTS, for each element KIND, its 36 numbers, SIZE and the
-/// text. At the end 1 and the 36 numbers of the element to mark, or 0.
+/// text. After the text of an image: PICTURE or 0, SHARP, PIECES and the eight
+/// numbers of each piece. Then 1 and the 36 numbers of the element to mark, or 0.
+///
+/// New pictures come between HEIGHT and AREAS: COUNT, for each PICTURE W H and
+/// its pixels (red, green, blue, alpha). Without width, the picture is over.
+/// Picture 0 empties the list of an earlier play.
 pub fn PlayGui.picture(mut g: PlayGui, w: i32, h: i32, x: f32, y: f32) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     if w < 1 || h < 1 { return out }
@@ -243,11 +453,19 @@ pub fn PlayGui.picture(mut g: PlayGui, w: i32, h: i32, x: f32, y: f32) -> std.by
         g.spoiled = [screen]
     }
     let over = g.hit(x, y)
-    if g.spoiled.is_empty() && over == g.over { return out }
+    if g.spoiled.is_empty() && over == g.over && g.ready.is_empty() { return out }
     g.over = over
     g.sort()
     out.push_u32_be(w.to_u32())
     out.push_u32_be(h.to_u32())
+    out.push_u32_be(g.ready.len().to_u32())
+    for one in g.ready {
+        out.push_u32_be(one.number)
+        out.push_u32_be(one.w)
+        out.push_u32_be(one.h)
+        out.push_bytes(one.pixels)
+    }
+    g.ready.clear()
     out.push_u32_be(g.spoiled.len().to_u32())
     for one in g.spoiled {
         let area = one.within(screen)
@@ -264,6 +482,13 @@ pub fn PlayGui.picture(mut g: PlayGui, w: i32, h: i32, x: f32, y: f32) -> std.by
             put_numbers(mut out, item.numbers)
             out.push_u32_be(item.text.len().to_u32())
             out.push_str(item.text)
+            if item.kind != AN_IMAGE { continue }
+            let shown = g.files.lookup(item.file) ?? Shown { number: 0, w: 0.0, h: 0.0, small: 1.0, pixels: 0 }
+            let parts = if shown.number == 0 { [] } else { pieces(item.numbers, item.cut, shown) }
+            out.push_u32_be(shown.number)
+            out.push_u32_be(if shown.number != 0 && item.cut[12] != 0.0 { 1 } else { 0 })
+            out.push_u32_be(parts.len().to_u32())
+            for p in parts { put_numbers(mut out, [p.sx, p.sy, p.sw, p.sh, p.x, p.y, p.w, p.h]) }
         }
     }
     g.spoiled.clear()
@@ -331,11 +556,78 @@ test "the picture is empty when nothing changed" {
     let g = PlayGui.new()
     assert g.picture(0, 0, -1.0, -1.0).len() == 0
     assert g.apply(gui_line(1000000004, 64, 0, 0, 20, 20, true, "abc"))
-    // Three numbers, one area with one element of 38 numbers and 3 letters, no mark.
-    assert g.picture(100, 50, -1.0, -1.0).len() == 12 + 20 + 38 * 4 + 3 + 4
+    // Three numbers, the list of pictures that empties the last play, one area with one element of 38
+    // numbers and 3 letters, no mark.
+    assert g.picture(100, 50, -1.0, -1.0).len() == 16 + 12 + 20 + 38 * 4 + 3 + 4
     assert g.picture(100, 50, 30.0, 30.0).len() == 0
     // The pointer enters, stays, then leaves. A new size draws everything again.
-    assert g.picture(100, 50, 10.0, 10.0).len() == 12 + 4 + 36 * 4 && g.picture(100, 50, 11.0, 11.0).len() == 0
-    assert g.picture(100, 50, -1.0, -1.0).len() == 16
-    assert g.picture(120, 50, -1.0, -1.0).len() == 12 + 20 + 38 * 4 + 3 + 4
+    assert g.picture(100, 50, 10.0, 10.0).len() == 16 + 4 + 36 * 4 && g.picture(100, 50, 11.0, 11.0).len() == 0
+    assert g.picture(100, 50, -1.0, -1.0).len() == 20
+    assert g.picture(120, 50, -1.0, -1.0).len() == 16 + 20 + 38 * 4 + 3 + 4
+}
+
+priv fn image_line(id: u64, file: str, cut: str) -> str {
+    let zeros = std.text.join(Vec.filled<str>(10, "0"), "\t")
+    "gui\t$id\t64\t0\t0\t200\t100\timage\t0\t0\t0\t1\t255\t255\t255\t0\t0\t0\t0\t\t0\t0\t200\t100\t0\t0\t200\t100\t1\t1\t0\t400\t0\t0\t0\t1\t$zeros\t$file\t$cut"
+}
+
+priv fn cut_of(way: f32, part: (f32, f32, f32, f32), center: (f32, f32, f32, f32), scale: f32, tile: (f32, f32)) -> Vec<f32> {
+    [way, part.0, part.1, part.2, part.3, center.0, center.1, center.2, center.3, scale, tile.0, tile.1, 0.0]
+}
+
+test "each way to put a picture in its element" {
+    let n = Vec.filled<f32>(GUI_NUMBERS, 0.0)
+    for i in [2u64, 6] { n[i] = 200.0; n[i + 1] = 100.0 }
+    let shown = Shown { number: 1, w: 64.0, h: 32.0, small: 0.5, pixels: 0 }
+    let none = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let whole = pieces(n, cut_of(0.0, none, none, 1.0, (1.0, 1.0)), shown)
+    assert whole == [Piece { sx: 0.0, sy: 0.0, sw: 32.0, sh: 16.0, x: 0.0, y: 0.0, w: 200.0, h: 100.0 }]
+    // A part of a sheet, turned over: it starts at its right side.
+    let turned = pieces(n, cut_of(0.0, (32.0, 8.0, -16.0, 8.0), none, 1.0, (1.0, 1.0)), shown)
+    assert turned == [Piece { sx: 16.0, sy: 4.0, sw: -8.0, sh: 4.0, x: 0.0, y: 0.0, w: 200.0, h: 100.0 }]
+    // Fit keeps the shape inside, Crop fills and cuts.
+    let square = Shown { number: 1, w: 50.0, h: 50.0, small: 1.0, pixels: 0 }
+    assert pieces(n, cut_of(3.0, none, none, 1.0, (1.0, 1.0)), square) == [Piece { sx: 0.0, sy: 0.0, sw: 50.0, sh: 50.0, x: 50.0, y: 0.0, w: 100.0, h: 100.0 }]
+    assert pieces(n, cut_of(4.0, none, none, 1.0, (1.0, 1.0)), square) == [Piece { sx: 0.0, sy: 12.5, sw: 50.0, sh: 25.0, x: 0.0, y: 0.0, w: 200.0, h: 100.0 }]
+    // Nine pieces: the corners keep their size, twice as big with a scale of 2.
+    let nine = pieces(n, cut_of(1.0, none, (10.0, 10.0, 40.0, 40.0), 2.0, (1.0, 1.0)), square)
+    assert nine.len() == 9 && nine[0].w == 20.0 && nine[0].h == 20.0 && nine[4].w == 160.0 && nine[4].h == 60.0 && nine[8].x == 180.0 && nine[8].sx == 40.0
+    // Corners that are too big share the room.
+    let tight = pieces(n, cut_of(1.0, none, (10.0, 10.0, 40.0, 40.0), 20.0, (1.0, 1.0)), square)
+    assert tight.len() == 4 && tight[0].w == 100.0 && tight[3].h == 50.0
+    // Tiles start at the top left, and the last ones are cut.
+    let tiles = pieces(n, cut_of(2.0, none, none, 1.0, (80.0, 60.0)), square)
+    assert tiles.len() == 6 && tiles[2].w == 40.0 && tiles[2].sw == 25.0 && tiles[5].h == 40.0
+    assert pieces(n, cut_of(2.0, none, none, 1.0, (0.1, 0.1)), square).len() <= 4096
+    assert pieces(n, cut_of(0.0, (90.0, 0.0, 10.0, 10.0), none, 1.0, (1.0, 1.0)), square).is_empty()
+}
+
+test "a picture comes once, then every element that waits is drawn again" {
+    let g = PlayGui.new()
+    let cut = "0\t0\t0\t0\t0\t0\t0\t0\t0\t1\t200\t100\t0"
+    assert g.apply(image_line(1000000004, "77", cut)) && g.apply(image_line(1000000008, "77", cut)) && g.apply(image_line(1000000012, "78", cut))
+    assert g.apply(image_line(1000000016, "", cut)) && g.apply(image_line(1000000020, "x/../y", cut))
+    assert g.wanted == ["77", "78"] && g.stack.len() == 4
+    let _ = g.picture(300, 200, -1.0, -1.0)
+    g.take("77", .Some(mesh.Picture { width: 2, height: 2, pixels: Vec.filled<u8>(16, 255) }))
+    g.take("78", .None)
+    assert g.files.lookup("77") is .Some(a) && a.number == 1 && g.spoiled.len() == 1
+    // One picture of 4 pixels, one area of four images, one piece for two of them.
+    assert g.picture(300, 200, -1.0, -1.0).len() == 16 + 12 + 16 + 20 + 4 * (38 + 3) * 4 + 2 * 32 + 4
+    assert g.picture(300, 200, -1.0, -1.0).len() == 0
+    // It is not read twice, and leaves when room is needed.
+    assert g.apply("gone\t1000000004") && g.apply("gone\t1000000008")
+    assert g.held == 4 && g.make_room(PIXEL_LIMIT) && g.held == 0 && g.ready.len() == 1 && !g.files.contains("77")
+}
+
+test "big pictures become smaller, and a decal names its picture" {
+    let g = PlayGui.new()
+    g.take("5", .Some(mesh.Picture { width: 2048, height: 2, pixels: Vec.filled<u8>(16384, 90) }))
+    let .Some(a) = g.files.lookup("5") else { assert false; return }
+    assert a.w == 2048.0 && a.small == 0.5 && g.ready[1].w == 1024 && g.ready[1].h == 1 && g.ready[1].pixels[5] == 90
+    // A clear pixel gives no color to its neighbours.
+    let edge = halved(mesh.Picture { width: 2, height: 1, pixels: [200, 100, 50, 255, 0, 0, 0, 0] })
+    assert edge.width == 1 && edge.pixels == [200, 100, 50, 127]
+    assert inner_number(b"<roblox><Content name=\"Texture\"><url>http://www.roblox.com/asset/?id=4321</url></Content></roblox>") == "4321"
+    assert inner_number(b"\x89PNG?id=12") == "" && inner_number(b"<roblox></roblox>") == ""
 }

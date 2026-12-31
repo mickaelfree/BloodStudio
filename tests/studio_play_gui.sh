@@ -18,16 +18,26 @@ trap 'rm -rf "$tmp"' EXIT
 # Alone on the machine: this part measures time.
 bash "$here/run.sh"
 bash "$here/window/build.sh"
-play() { # FOLDER WIDTH HEIGHT
+play() { # FOLDER WIDTH HEIGHT [GAME STORY [ASSETS]]
   mkdir -p "$1"
   HOME="$tmp" XDG_RUNTIME_DIR="$tmp" GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory \
     timeout 60 "$build/test-display" "$build/guiwindow" "$1" "$build/bloodstudio-luau" \
-    "$here/window/Screens.client.luau" "$here/window/story.txt" "$2" "$3"
+    "${4:-$here/window/Screens.client.luau}" "$here/window/${5:-story}.txt" "$2" "$3" ${6:+"$6"} 2>"$tmp/said" || { cat "$tmp/said" >&2; return 1; }
+  if grep "screen not drawn" "$tmp/said" >&2; then return 1; fi
 }
 play "$tmp/a" 1280 720
 play "$tmp/a" 800 600
 play "$tmp/b" 1280 720
-test "$(ls "$tmp/a" | wc -l)" -eq 14
+# Invented pictures in every ScaleType, one absent and one damaged. They stay in
+# the folder where Blood Studio looks for them.
+assets="$tmp/home/.cache/blood-studio/assets"
+mkdir -p "$assets"
+for out in a b; do play "$tmp/$out" 800 600 "$here/window/Pictures.client.luau" pictures "$assets"; done
+# A new game shows its screens in the same way.
+"$build/studio" new "$tmp/Fresh" >/dev/null
+STUDIO_PLAY_PROGRAM="$tmp/fresh.play" "$build/studio" play "$tmp/Fresh" >/dev/null
+play "$tmp/a" 1280 720 "$tmp/fresh.play" fresh
+test "$(ls "$tmp/a" | wc -l)" -eq 17
 for picture in "$tmp"/b/*.png; do cmp "$picture" "$tmp/a/$(basename "$picture")"; done
 
 # Play in Blood Studio: the first button opens the shop, the wheel moves the list.
@@ -44,9 +54,13 @@ LUAU
 "$build/studio" import "$tmp/Screens.rbxl" "$tmp/Screens" >/dev/null
 mkdir -p "$tmp/Screens/src/StarterPlayer/StarterPlayerScripts" "$tmp/home"
 cp "$here/window/Screens.client.luau" "$tmp/Screens/src/StarterPlayer/StarterPlayerScripts/"
-HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" TMPDIR="$tmp/home" GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark \
-  GSETTINGS_BACKEND=memory BLOODSTUDIO_TEST_PLAY=screens timeout 60 \
-  "$build/test-display" "$build/BloodStudio" --game-test "$tmp/a" "$tmp/Screens/studio.game" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; exit 1; }
-grep -q "Play OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+editor() { # KIND GAME
+  HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" TMPDIR="$tmp/home" GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark \
+    GSETTINGS_BACKEND=memory BLOODSTUDIO_TEST_PLAY="$1" timeout 60 \
+    "$build/test-display" "$build/BloodStudio" --game-test "$tmp/a" "$2/studio.game" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; exit 1; }
+  grep -q "Play OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+}
+editor screens "$tmp/Screens"
+editor new "$tmp/Fresh"
 if [[ -n "${1:-}" ]]; then mkdir -p "$1"; cp "$tmp"/a/*.png "$1/"; fi
 echo "play screens test passed"

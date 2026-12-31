@@ -25,6 +25,8 @@ void bs_gui_listen(GtkWidget *view);
 void bs_gui_draw(const uint8_t *data, size_t size);
 void bs_gui_over(cairo_t *cr);
 char *bs_gui_pointer(void);
+char *bs_gui_assets(void);
+void bs_binary_playing(bool on);
 void bs_binary_picture(const uint8_t *pixels, size_t n); // binary_paint.h
 
 static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
@@ -284,6 +286,7 @@ void bs_live_stop(void) {
     GtkWidget *back = live.before && gtk_widget_get_parent(live.before) == stack ? live.before : canvas;
     live.before = NULL;
     gtk_stack_set_visible_child(GTK_STACK(stack), back);
+    bs_binary_playing(false);
     gtk_widget_grab_focus(back == code_page && code_shown ? code_view : canvas);
 }
 
@@ -293,6 +296,7 @@ static void live_show(void) {
     GtkWidget *now = gtk_stack_get_visible_child(GTK_STACK(stack));
     if (now != live.page) live.before = now;
     gtk_stack_set_visible_child(GTK_STACK(stack), live.page);
+    bs_binary_playing(true);
     gtk_widget_grab_focus(live.view);
 }
 
@@ -334,7 +338,8 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 30 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 31 of bs_set and bs_get. live.blood gives them names.
+extern void bs_binary_picture_size(int *w, int *h);
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
     if (field == 27) { bs_gui_draw(text, n); return; }
@@ -372,6 +377,12 @@ static char *live_get(int32_t field) {
         return g_strdup_printf("%d %d", live.w, live.h);
     }
     if (field == 28) return bs_gui_pointer();
+    if (field == 30) {
+        int w, h;
+        bs_binary_picture_size(&w, &h);
+        return g_strdup_printf("%d %d", w, h);
+    }
+    if (field == 31) return bs_gui_assets();
     char x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_dtostr(x, sizeof x, (double)current.x);
     g_ascii_dtostr(y, sizeof y, (double)current.y);

@@ -122,13 +122,20 @@ void bs_binary_mark(BinaryView *v, uint64_t i, int32_t kind) {
 // Rows already on screen change in place: the list keeps its position.
 void bs_binary_marked(BinaryView *v) {
     if (v) gtk_label_set_text(GTK_LABEL(v->hint), v->limit ? "Trop de blocs pour la vue : la liste contient tous les objets." :
-        v->faces->len ? "F : cadrer   ·   Clic droit : tourner   ·   Molette : avancer   ·   Clic du milieu : déplacer" : "Aucun bloc visible dans ce jeu.");
+        v->faces->len ? edit_hint : "Aucun bloc visible dans ce jeu.");
     for (guint i = 0; v && i < PAGE_ROWS && v->buttons[i]; ++i) {
         BinaryRow *r = g_object_get_data(G_OBJECT(v->buttons[i]), "instance");
         GtkWidget *kind = gtk_widget_get_last_child(gtk_button_get_child(GTK_BUTTON(v->buttons[i])));
         gtk_label_set_text(GTK_LABEL(kind), r->class_name);
         gtk_label_set_xalign(GTK_LABEL(kind), 1);
     }
+}
+
+// The line above the view, for the keys of a play or those of the edited place.
+void bs_binary_playing(bool on) {
+    BinaryView *v = bs_binary_current();
+    if (v && on) gtk_label_set_text(GTK_LABEL(v->hint), "ZQSD / WASD ou flèches : marcher   ·   Espace : sauter   ·   Clic droit : tourner   ·   Molette : zoom   ·   Échap : arrêter");
+    else if (v && v->edit) bs_binary_marked(v);
 }
 
 static void edit_list(GObject *scroll, GParamSpec *spec, gpointer data) {
@@ -256,6 +263,30 @@ const char *bs_edit_test_text(BinaryView *v, int field) {
 void bs_edit_test_neon(BinaryView *v) { gtk_drop_down_set_selected(GTK_DROP_DOWN(v->edit->material), 3); }
 bool bs_edit_test_idle(BinaryView *v) { return v && v->edit && !bs_binary_pending() && !gtk_widget_get_visible(v->edit->note); }
 void bs_edit_test_orbit(BinaryView *v) { bs_motion_begin(&v->motion); bs_motion_offset(&v->motion, 60, 25); }
+static void place_resized(GtkDrawingArea *area, int w, int h, gpointer data) {
+    (void)area; (void)w; (void)h;
+    if (bs_picture) ((BinaryView *)data)->marker_dirty = true; // Blood then asks for the size.
+}
+// The size for the picture of a large place: the one of its view, up to the
+// number of points that turn smoothly.
+void bs_binary_picture_size(int *w, int *h);
+void bs_binary_picture_size(int *w, int *h) {
+    BinaryView *v = bs_binary_current();
+    int wide = v ? gtk_widget_get_width(v->canvas) : 0, high = v ? gtk_widget_get_height(v->canvas) : 0;
+    if (v && !g_object_get_data(G_OBJECT(v->canvas), "resized")) {
+        g_signal_connect(v->canvas, "resize", G_CALLBACK(place_resized), v);
+        g_object_set_data(G_OBJECT(v->canvas), "resized", v);
+    }
+    if (wide < 16 || high < 16) { wide = 960; high = 720; }
+    double k = fmin(1, sqrt(960.0 * 720.0 / ((double)wide * high)));
+    bs_picture_w = *w = (int)(wide * k);
+    bs_picture_h = *h = (int)(high * k);
+}
+// The picture fills the view, edges included.
+bool bs_edit_test_filled(BinaryView *v) {
+    double w = gtk_widget_get_width(v->canvas), h = gtk_widget_get_height(v->canvas);
+    return bs_picture && fabs(cairo_image_surface_get_width(bs_picture) / (double)cairo_image_surface_get_height(bs_picture) - w / h) < 0.01;
+}
 // The picture of a large place is there, and a click on its start finds it.
 bool bs_edit_test_dense(BinaryView *v) {
     if (!v || !bs_picture) return false;

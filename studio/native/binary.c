@@ -136,6 +136,7 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data)
 
 static const char camera_hint[] =
     "F to focus   ·   Right drag to look   ·   Shift + wheel for fine zoom   ·   Middle drag to pan   ·   Bounds only";
+static const char edit_hint[] = "F : cadrer   ·   Clic droit : tourner   ·   Molette : avancer   ·   Clic du milieu : déplacer";
 
 BinaryView *bs_binary_current(void) {
     GtkWidget *dock=bs_binary_dock();
@@ -174,7 +175,7 @@ void bs_binary_finish_frame(BinaryView *v,int32_t cmd,bool changed) {
         if (v->toggle)
             gtk_button_set_label(GTK_BUTTON(v->toggle),v->showing_all ? "Fit content" : "Fit all");
     }
-    gtk_label_set_text(GTK_LABEL(v->hint),camera_hint);
+    gtk_label_set_text(GTK_LABEL(v->hint),v->edit ? edit_hint : camera_hint);
     gtk_widget_queue_draw(v->canvas);
 }
 

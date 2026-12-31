@@ -69,31 +69,65 @@ priv fn options(site: Site, call: Call) -> str {
 priv fn size_limit(c: Call) -> u64 { if c.file { MAX_FILE } else { MAX_JSON } }
 
 // One request, once.
-priv fn exchange(site: Site, call: Call) -> Reply needs { std.sys.Process } {
+priv fn exchange(site: Site, call: Call) -> Reply needs { std.sys.Process } { finish(start(site, call), size_limit(call)) }
+
+// A request on its way. `child` is empty when curl could not start.
+priv struct Sent { child: Option<std.sys.IoChild>, whole: bool, exit: u8 }
+
+priv fn start(site: Site, call: Call) -> Sent needs { std.sys.Process } {
     let words: Vec<str> = if call.body.is_empty() { ["curl", "-q", "-K", "-"] } else { ["sh", "-c", WITH_BODY.clone()] }
     let config = options(site, call)
     if !call.body.is_empty() { config.push("\n") }
     try {
         let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
-        let raw = std.bytes.Bytes.new()
         // Roblox may refuse before it has read everything: its answer still counts.
-        let sent = try { child.write_all(std.bytes.of_str(config))?; child.write_all(call.body)?; true } catch { std.sys.IoError { .. } => false }
+        let whole = try { child.write_all(std.bytes.of_str(config))?; child.write_all(call.body)?; child.close_stdin(); true } catch { std.sys.IoError { .. } => false }
+        Sent { child: .Some(move child), whole, exit: 0 }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Sent { child: .None, whole: false, exit: 127 },
+        std.sys.IoError { .. } => Sent { child: .None, whole: false, exit: 1 },
+    }
+}
+
+priv fn finish(move sent: Sent, most: u64) -> Reply needs { std.sys.Process } {
+    let Sent { child: found, whole, exit: failed } = move sent
+    let .Some(child) = move found else { return parse_reply([], failed) }
+    let raw = std.bytes.Bytes.new()
+    try {
         let fits = try {
             child.close_stdin()
             // Some versions of curl do not check the size of every answer.
-            while raw.len() <= size_limit(call) + MAX_JSON && child.read_stdout_some(mut raw)? > 0 {}
-            raw.len() <= size_limit(call) + MAX_JSON
+            while raw.len() <= most + MAX_JSON && child.read_stdout_some(mut raw)? > 0 {}
+            raw.len() <= most + MAX_JSON
         } catch { std.sys.IoError { .. } => false }
         if !fits {
             std.sys.IoChild.abort(move child)
             return parse_reply(std.bytes.Bytes.into_vec(move raw), 63)
         }
-        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => if code == 0 && !sent { 55 } else { code }, _ => 1 }
+        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => if code == 0 && !whole { 55 } else { code }, _ => 1 }
         parse_reply(std.bytes.Bytes.into_vec(move raw), exit)
-    } catch {
-        std.sys.IoError { kind: .NotFound, .. } => parse_reply([], 127),
-        std.sys.IoError { .. } => parse_reply([], 1),
+    } catch { std.sys.IoError { .. } => parse_reply([], 1) }
+}
+
+// Reads that travel together. Those Roblox slows down are asked again one by one.
+priv fn together(site: Site, calls: Vec<Call>) -> Vec<Reply> needs { std.sys.Process } {
+    let out = Vec.new<Reply>()
+    wave(site, calls, 0, mut out)
+    out.reverse()
+    out
+}
+
+// Each call starts before any answer is read. The last one is answered first.
+priv fn wave(site: Site, calls: Vec<Call>, at: u64, mut out: Vec<Reply>) needs { std.sys.Process } {
+    if at == calls.len() { return }
+    let sent = start(site, calls[at])
+    wave(site, calls, at + 1, mut out)
+    let reply = finish(move sent, size_limit(calls[at]))
+    if pause(reply) is .Some(seconds) {
+        rest(seconds)
+        reply = patient(site, calls[at])
     }
+    out.push(move reply)
 }
 
 // How long a read waits before it asks again. A 503 is short and rare: about
@@ -104,13 +138,17 @@ priv fn pause(reply: Reply) -> Option<u64> {
     if seconds > 60 { .None } else { .Some(seconds) }
 }
 
+// Reads promise to need no clock, so another program waits.
+priv fn rest(seconds: u64) needs { std.sys.Process } {
+    let _ = std.sys.Process.run(std.sys.argv_command(["sleep", "$seconds"])) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return }
+}
+
 // A read: when Roblox asks to slow down, wait as long as it says, then ask again.
 priv fn patient(site: Site, call: Call) -> Reply needs { std.sys.Process } {
     let reply = exchange(site, call)
     for _ in 0..4 {
         let .Some(seconds) = pause(reply) else { break }
-        // Reads promise to need no clock, so another program waits.
-        std.sys.Process.run(std.sys.argv_command(["sleep", "$seconds"])) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => break }
+        rest(seconds)
         reply = exchange(site, call)
     }
     reply

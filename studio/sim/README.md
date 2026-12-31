@@ -24,6 +24,17 @@ expect-part Coin1                     bloc présent
 expect-missing Coin0                  bloc absent
 ```
 
+Pour les cas difficiles :
+
+```
+close                                 le serveur s'arrête : les fonctions de BindToClose sont appelées
+datastore fail 3                      les 3 prochains appels au DataStore échouent (0 : plus aucun)
+datastore slow 2                      chaque appel au DataStore prend 2 secondes (0 : tout de suite)
+policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
+```
+
+`datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+
 Pour un jeu existant seulement :
 
 ```
@@ -90,10 +101,34 @@ Pour un jeu existant :
 - Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script. Une partie ouverte le nomme.
 - Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
 - Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
-- `BindToClose` n'appelle rien. Le réseau (`HttpService:GetAsync`) donne une erreur.
+- Stop, dans la fenêtre, arrête tout de suite : `BindToClose` n'est pas appelé. Le réseau (`HttpService:GetAsync`) donne une erreur.
 - `RunService:IsStudio()` répond vrai.
-- `UIListLayout` ne déplace pas ses voisins. L'écran fait 1280 × 720, sauf dans une partie ouverte.
+- Dans `studio play`, `UIListLayout` ne place pas les éléments et l'écran fait 1280 × 720. Une partie ouverte les place, à la taille de la vue.
+
+### L'écran d'une partie ouverte
+
+Ce qui est montré : les `ScreenGui` actifs du `PlayerGui` du premier joueur, placés directement dedans, dans un `Folder` ou dans un autre `ScreenGui` actif. Comme dans Roblox, un élément rangé sous un script, un `Configuration` ou un `UIListLayout` n'est pas dessiné. Un jeu neuf suit les mêmes règles.
+
+**Images.** Le fichier est lu dans `$BLOODSTUDIO_ASSETS/ID`, sinon dans `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Cadre neutre si le fichier est absent, illisible ou de plus de 32 Mio, pour `rbxthumb://` et `rbxasset://`, et au-delà de 256 Mio d'images affichées. Une image de plus de 1024 pixels est réduite. Un fichier ajouté pendant la partie n'est lu qu'à la suivante.
+
+Pas dessiné :
+
+- `BillboardGui`, `SurfaceGui` et l'écran du deuxième joueur.
+- Le contenu de `ViewportFrame` et `VideoFrame` : cadre neutre.
+- `Rotation`, `HoverImage`, `PressedImage`.
+
+Différent de Roblox :
+
+- Polices : toutes en Inter, la largeur des textes change donc un peu. `LineHeight` est ignoré. Un texte riche perd ses styles.
+- `UIGradient` : une seule couleur, la moyenne du dégradé.
+- Coins : le même rayon aux quatre coins.
+- Placement : `UITableLayout`, `UIFlexItem` et `ItemLineAlignment` sont ignorés, comme une disposition placée dans un `Folder` et une taille négative.
+- La barre du haut fait 58 pixels. `ScreenInsets` est approché.
+- Souris : `MouseEnter` et `MouseLeave` ne sont pas envoyés. Un appui qui bouge de plus de 4 pixels tourne la caméra. La molette sur un élément visible ne zoome pas.
+- On ne peut pas écrire dans un `TextBox`.
+
+Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui` ne change que les décalages, la dernière ligne d'une grille s'aligne seule, et deux écrans de même `DisplayOrder` suivent l'ordre de l'arbre.
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Test : `bash tests/sim/run.sh`. Les jeux de `tests/sim/games` sont écrits pour ce test.
+Tests : `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.

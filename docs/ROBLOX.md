@@ -63,6 +63,7 @@ Après `add`, une colonne déjà présente prend la valeur par défaut du type, 
 | --- | --- |
 | `studio import FICHIER.rbxl DOSSIER` | Crée le projet à partir d'un fichier local. |
 | `studio pull DOSSIER [PLACE_ID]` | Première fois : télécharge le jeu. Ensuite : reçoit la nouvelle version sans écraser le travail local. |
+| `studio assets DOSSIER` | Télécharge les formes 3D et les images du jeu qui manquent sur cette machine, hors du projet (`docs/RENDU.md`). Lecture seule. |
 | `studio convert DOSSIER [--to luau]` | Réécrit les scripts de `src/` en Blood, ou de nouveau en Luau. |
 | `studio convert FICHIER` | Écrit la conversion d'un seul script sur la sortie standard. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |

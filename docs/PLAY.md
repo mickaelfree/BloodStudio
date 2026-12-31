@@ -24,6 +24,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | Ligne | Sens |
 | --- | --- |
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
+| `part … VX VY VZ RX RY RZ` | Six champs de plus pour un bloc ancré qui a une vitesse, puis une rotation en radians par seconde. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
 | `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
@@ -31,7 +32,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 
-ID est un entier stable pendant la partie. Ceux de l'interface commencent à 1000000000. La ligne `gui` peut avoir d'autres champs après TEXTE. Pas de hasard ni d'horloge réelle : les mêmes ordres donnent les mêmes réponses. `studio play` ne change pas et reste la preuve automatique.
+ID est un entier stable pendant la partie. Ceux de l'interface commencent à 1000000000. La ligne `gui` peut avoir d'autres champs après TEXTE. Pour une image, TEXTE est vide : son numéro et sa découpe sont dans ces champs, décrits en tête de `studio/sim/existing_gui.blood`. Le fichier est lu par la fenêtre dans `$BLOODSTUDIO_ASSETS/ID`, sinon `~/.cache/blood-studio/assets/ID`. Pas de hasard ni d'horloge réelle : les mêmes ordres donnent les mêmes réponses. `studio play` ne change pas et reste la preuve automatique.
 
 ## Partage
 

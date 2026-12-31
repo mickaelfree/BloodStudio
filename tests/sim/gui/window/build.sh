@@ -10,11 +10,14 @@ space="$root/build/gui-window"
 rm -rf "$space"
 mkdir -p "$space/window"
 cp -r "$root/build/gui-tests/sim" "$space/sim"
+cp -r "$root/studio/mesh" "$space/mesh"
+cp "$root/studio/package.lock" "$space/"
+rm -rf "$space/mesh/probe"
 cp "$here/main.blood" "$here/try.c" "$space/window/"
 cp "$root"/studio/native/{play_gui.blood,play_gui.h,paint.c,depth_clip.h,binary_faces.h} "$space/window/"
 list() { pkg-config "$1" gtk4 | tr ' ' '\n' | sed "s/^-l//; /^$/d; s/.*/\"&\"/" | paste -sd, ; }
 sed "s|@INCLUDES@|[$(list --cflags-only-I)]|; s|@LIBS@|[$(list --libs-only-l)]|" "$here/package.blood.in" >"$space/window/package.blood"
-printf 'Workspace {\n    members: ["sim", "window"]\n    toolchain: "0.0.26"\n}\n' >"$space/workspace.blood"
+printf 'Workspace {\n    members: ["sim", "mesh", "window"]\n    toolchain: "0.0.26"\n}\n' >"$space/workspace.blood"
 cd "$space"
 blood check >/dev/null
 blood test native_editor --engine native --release >/dev/null
