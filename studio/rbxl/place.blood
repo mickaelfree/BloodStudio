@@ -5,56 +5,531 @@ namespace rbxl
 
 pub struct Bad { pub reason: str }
 
+// Copied out of the list to read several fields while writing others.
+@derive(Copy)
+priv struct Node {
+    id: i32,
+    class: u64,
+    // Position of its cell in every column of its class.
+    row: u64,
+    // Node indices, -1 for none. Siblings are in file order.
+    parent: i64,
+    first: i64,
+    last: i64,
+    next: i64,
+    previous: i64,
+    // Position in the file order. Always grows along siblings.
+    order: u64,
+    // 1 for the first sibling of this name, 2 for the second.
+    nth: u64,
+    alive: bool,
+}
+
+priv struct Class {
+    id: u32,
+    name: str,
+    service: bool,
+    rows: Vec<u64>,
+    markers: Vec<u8>,
+    alive: u64,
+    // Property names in order, with their column.
+    names: Vec<str>,
+    columns: Vec<u64>,
+    dirty: bool,
+    // Created by an edit: has no block in the source.
+    fresh: bool,
+}
+
 /// One Roblox place. Chunks nobody edits keep their original bytes.
-pub struct Place { priv data: Vec<u8> }
+pub struct Place {
+    priv data: Vec<u8>,
+    priv chunks: Vec<Chunk>,
+    // Class or column of each chunk, -1 for the others.
+    priv owners: Vec<i64>,
+    priv nodes: Vec<Node>,
+    priv ids: Map<i32, u64>,
+    priv classes: Vec<Class>,
+    priv class_index: Map<str, u64>,
+    priv columns: Vec<Column>,
+    // Same-named siblings in order. Key: parent index, then name.
+    priv groups: Map<Vec<u8>, Vec<u64>>,
+    priv first: i64,
+    priv last: i64,
+    priv next_id: i64,
+    priv next_order: u64,
+    // Referents were exactly 0..n, as Roblox writes them.
+    priv dense: bool,
+    priv edited: bool,
+    // Tree changed: PRNT is written again.
+    priv moved: bool,
+    priv removed: bool,
+    priv shared: u32,
+    // Number of the empty shared string added by an edit, -1 for none.
+    priv empty_shared: i64,
+}
+
+priv fn blank() -> Place {
+    Place {
+        data: [], chunks: [], owners: [], nodes: [], ids: Map.new<i32, u64>(), classes: [],
+        class_index: Map.new<str, u64>(), columns: [], groups: Map.new<Vec<u8>, Vec<u64>>(),
+        first: -1, last: -1, next_id: 0, next_order: 0, dense: true, edited: false,
+        moved: false, removed: false, shared: 0, empty_shared: -1,
+    }
+}
 
 /// An empty place, ready for `add`.
-pub fn empty() -> Place { Place { data: [] } }
+pub fn empty() -> Place {
+    let p = blank()
+    let data = Vec.new<u8>()
+    data.push_bytes(b"<roblox!")
+    data.push_bytes([137u8, 255, 13, 10, 26, 10])
+    data.push_u16_le(0)
+    data.push_u64_le(0)
+    data.push_u64_le(0)
+    for block in [(TAG_PRNT, 5u64), (TAG_END, 9u64)] {
+        let at = data.len()
+        data.push_u32_le(block.0)
+        data.push_u32_le(0)
+        data.push_u32_le(block.1.to_u32())
+        data.push_u32_le(0)
+        if block.0 == TAG_END { data.push_bytes(b"</roblox>") } else { data.push_bytes([0u8, 0, 0, 0, 0]) }
+        p.chunks.push(Chunk { tag: block.0, at, end: data.len(), packed: false, size: block.1 })
+        p.owners.push(-1)
+    }
+    p.data = move data
+    p
+}
 
-pub fn open(data: [u8]) -> Place fails { Bad } { fail Bad { reason: "rbxl.open is not written yet" } }
+priv fn read_class(mut p: Place, raw: [u8]) -> u64 fails { Bad } {
+    if raw.len() < 13 { fail Bad { reason: "truncated class block" } }
+    let id = std.bytes.load_u32_le(raw, 0)
+    let size = std.bytes.load_u32_le(raw, 4).to_u64()
+    if size == 0 || size > 1024 || size > raw.len() - 13 { fail Bad { reason: "wrong class name length" } }
+    let name = std.text.from_utf8_slice(raw[8..8 + size]) catch { _ => fail Bad { reason: "class name is not UTF-8" } }
+    let kind = raw[8 + size]
+    if kind > 1 { fail Bad { reason: "class $name has an unknown format" } }
+    let n = std.bytes.load_u32_le(raw, 9 + size).to_u64()
+    if raw.len() - size - 13 != n * (4 + kind.to_u64()) { fail Bad { reason: "class $name has a wrong length" } }
+    if p.nodes.len() + n > LIMIT_NODES { fail Bad { reason: "more than $LIMIT_NODES objects" } }
+    if p.class_index.contains(name) { fail Bad { reason: "class $name appears twice" } }
+    let at = 13 + size
+    let class = p.classes.len()
+    let rows = Vec.with_capacity<u64>(n)
+    let row: u64 = 0
+    for id in read_refs(raw[at..at + 4 * n], n) {
+        if id == -1 || p.ids.contains(id) { fail Bad { reason: "object number $id appears twice" } }
+        rows.push(p.nodes.len())
+        p.ids.insert(id, p.nodes.len())
+        p.next_id = std.num.max(p.next_id, id.to_i64() + 1)
+        if id < 0 { p.dense = false }
+        p.nodes.push(Node {
+            id, class, row, parent: -1, first: -1, last: -1, next: -1, previous: -1,
+            order: 0, nth: 0, alive: false,
+        })
+        row += 1
+    }
+    p.class_index.insert(name.clone(), class)
+    p.classes.push(Class {
+        id, name: move name, service: kind == 1, rows: move rows, markers: raw[at + 4 * n..].to_vec(),
+        alive: n, names: [], columns: [], dirty: false, fresh: false,
+    })
+    class
+}
 
-/// Same bytes as the source when nothing was edited.
-pub fn Place.save(p: Place) -> Vec<u8> fails { Bad } { fail Bad { reason: "rbxl.save is not written yet" } }
+/// Place of `name` in the sorted names, and whether it is there.
+priv fn Class.seek(c: Class, name: str) -> (u64, bool) {
+    let low: u64 = 0
+    let high = c.names.len()
+    while low < high {
+        let mid = (low + high) / 2
+        match std.bytes.cmp(c.names[mid], name) {
+            .Less => { low = mid + 1 },
+            .Greater => { high = mid },
+            .Equal => { return (mid, true) },
+        }
+    }
+    (low, false)
+}
+
+priv fn Class.link(mut c: Class, name: str, column: u64) fails { Bad } {
+    let spot = c.seek(name)
+    if spot.1 { fail Bad { reason: "property ${c.name}.$name appears twice" } }
+    c.names.insert(spot.0, name.clone()) ?? ()
+    c.columns.insert(spot.0, column) ?? ()
+}
+
+/// Column index of a property, or None.
+priv fn Place.column(p: Place, class: u64, name: str) -> Option<u64> {
+    let spot = p.classes[class].seek(name)
+    if spot.1 { .Some(p.classes[class].columns[spot.0]) } else { .None }
+}
+
+/// Stored name bytes. An object without a Name has the name of its class.
+priv fn Place.label(p: Place, node: u64) -> [u8] {
+    let n = p.nodes[node]
+    if p.column(n.class, "Name") is .Some(c) { return cell_at(p.columns[c], n.row) }
+    p.classes[n.class].name
+}
+
+priv fn group_key(parent: i64, name: [u8]) -> Vec<u8> {
+    let key = Vec.with_capacity<u8>(8 + name.len())
+    key.push_u64_le(parent.to_u64())
+    key.push_bytes(name)
+    key
+}
+
+/// Put a node at the end of the children of `parent`, with a new order.
+priv fn Place.attach(mut p: Place, node: u64, parent: i64) {
+    let tail = if parent < 0 { p.last } else { p.nodes[parent.to_u64()].last }
+    p.nodes[node].parent = parent
+    p.nodes[node].previous = tail
+    p.nodes[node].next = -1
+    p.nodes[node].order = p.next_order
+    p.next_order += 1
+    if tail >= 0 { p.nodes[tail.to_u64()].next = node.to_i64() }
+    else if parent < 0 { p.first = node.to_i64() }
+    else { p.nodes[parent.to_u64()].first = node.to_i64() }
+    if parent < 0 { p.last = node.to_i64() } else { p.nodes[parent.to_u64()].last = node.to_i64() }
+    p.enroll(node)
+}
+
+priv fn Place.detach(mut p: Place, node: u64) {
+    p.unroll(node)
+    let n = p.nodes[node]
+    if n.previous >= 0 { p.nodes[n.previous.to_u64()].next = n.next }
+    else if n.parent < 0 { p.first = n.next }
+    else { p.nodes[n.parent.to_u64()].first = n.next }
+    if n.next >= 0 { p.nodes[n.next.to_u64()].previous = n.previous }
+    else if n.parent < 0 { p.last = n.previous }
+    else { p.nodes[n.parent.to_u64()].last = n.previous }
+}
+
+/// Count a node among its same-named siblings.
+priv fn Place.enroll(mut p: Place, node: u64) {
+    let key = group_key(p.nodes[node].parent, p.label(node))
+    let .Some(group) = p.groups.remove(key) else {
+        p.nodes[node].nth = 1
+        p.groups.insert(move key, [node])
+        return
+    }
+    let order = p.nodes[node].order
+    let at = group.len()
+    while at > 0 && p.nodes[group[at - 1]].order > order { at -= 1 }
+    group.insert(at, node) ?? ()
+    for i in at..group.len() { p.nodes[group[i]].nth = i + 1 }
+    p.groups.insert(move key, move group)
+}
+
+priv fn Place.unroll(mut p: Place, node: u64) {
+    let key = group_key(p.nodes[node].parent, p.label(node))
+    let .Some(group) = p.groups.remove(key) else { return }
+    let at = p.nodes[node].nth - 1
+    group.remove(at) catch { std.NotFound { .. } => return }
+    for i in at..group.len() { p.nodes[group[i]].nth = i + 1 }
+    if !group.is_empty() { p.groups.insert(move key, move group) }
+}
+
+priv fn read_tree(mut p: Place, raw: [u8]) fails { Bad } {
+    let n = p.nodes.len()
+    if raw.len() != 5 + 8 * n || raw[0] != 0 || std.bytes.load_u32_le(raw, 1).to_u64() != n {
+        fail Bad { reason: "wrong object tree length" }
+    }
+    let children = read_refs(raw[5..5 + 4 * n], n)
+    let parents = read_refs(raw[5 + 4 * n..], n)
+    for i in 0..n {
+        let .Some(node) = p.ids.lookup(children[i]) else { fail Bad { reason: "unknown object in the tree" } }
+        if p.nodes[node].alive { fail Bad { reason: "an object has two parents" } }
+        p.nodes[node].alive = true
+        let parent: i64 = -1
+        if parents[i] != -1 {
+            let .Some(found) = p.ids.lookup(parents[i]) else { fail Bad { reason: "unknown parent in the tree" } }
+            parent = found.to_i64()
+        }
+        p.attach(node, parent)
+    }
+    // A cycle cannot be reached from a root.
+    if p.all().len() != n { fail Bad { reason: "the object tree has a cycle" } }
+}
+
+priv fn read_shared(raw: [u8]) -> u32 fails { Bad } {
+    let r = std.bytes.Reader.new(raw)
+    let .Some(version) = r.u32_le() else { fail Bad { reason: "truncated shared strings" } }
+    let .Some(count) = r.u32_le() else { fail Bad { reason: "truncated shared strings" } }
+    if version != 0 { fail Bad { reason: "unsupported shared strings" } }
+    for _ in 0..count.to_u64() {
+        let .Some(_) = r.skip(16) else { fail Bad { reason: "truncated shared strings" } }
+        let .Some(len) = r.u32_le() else { fail Bad { reason: "truncated shared strings" } }
+        let .Some(_) = r.skip(len.to_u64()) else { fail Bad { reason: "truncated shared strings" } }
+    }
+    if r.remaining() != 0 { fail Bad { reason: "wrong shared strings length" } }
+    count
+}
+
+pub fn open(data: [u8]) -> Place fails { Bad } {
+    let p = blank()
+    p.chunks = read_chunks(data)?
+    let types = Map.new<u32, u64>()
+    let tree: i64 = -1
+    let strings = false
+    for i in 0..p.chunks.len() {
+        let c = p.chunks[i]
+        let owner: i64 = -1
+        if c.tag == TAG_INST {
+            let class = read_class(mut p, payload(data, c)?)?
+            let id = p.classes[class].id
+            if types.contains(id) { fail Bad { reason: "class number $id appears twice" } }
+            types.insert(id, class)
+            owner = class.to_i64()
+        } else if c.tag == TAG_PRNT {
+            if tree >= 0 { fail Bad { reason: "two object trees" } }
+            tree = i.to_i64()
+        } else if c.tag == TAG_SSTR {
+            if strings { fail Bad { reason: "two shared string blocks" } }
+            strings = true
+            p.shared = read_shared(payload(data, c)?)?
+        }
+        p.owners.push(owner)
+    }
+    if std.bytes.load_u32_le(data, 16).to_u64() != p.classes.len() || std.bytes.load_u32_le(data, 20).to_u64() != p.nodes.len() {
+        fail Bad { reason: "the header does not match the objects" }
+    }
+    if p.next_id != p.nodes.len().to_i64() { p.dense = false }
+    let memory: u64 = 0
+    for i in 0..p.chunks.len() {
+        if p.chunks[i].tag != TAG_PROP { continue }
+        let raw = payload(data, p.chunks[i])?
+        if raw.len() < 9 { fail Bad { reason: "truncated property block" } }
+        let .Some(class) = types.lookup(std.bytes.load_u32_le(raw, 0)) else { fail Bad { reason: "property of an unknown class" } }
+        let size = std.bytes.load_u32_le(raw, 4).to_u64()
+        if size > raw.len() - 9 || size > 1024 { fail Bad { reason: "wrong property name length" } }
+        let name = std.text.from_utf8_slice(raw[8..8 + size]) catch { _ => fail Bad { reason: "property name is not UTF-8" } }
+        let kind = raw[8 + size]
+        let label = "${p.classes[class].name}.$name"
+        if name == "Name" && kind != T_STRING { fail Bad { reason: "property $label is not a string" } }
+        let n = p.classes[class].rows.len()
+        let column = read_column(class, name, kind, move raw, 9 + size, n, mut memory)?
+        if kind == T_SHARED && p.shared != std.u32.MAX {
+            for row in 0..n {
+                if be32(cell_at(column, row), 0) >= p.shared { fail Bad { reason: "property $label names a missing shared string" } }
+            }
+        }
+        p.classes[class].link(name, p.columns.len())?
+        p.owners[i] = p.columns.len().to_i64()
+        p.columns.push(move column)
+    }
+    if tree < 0 { fail Bad { reason: "missing object tree" } }
+    let raw = payload(data, p.chunks[tree.to_u64()])?
+    read_tree(mut p, raw)?
+    p.data = data.to_vec()
+    p
+}
 
 /// Every instance number, parents before children, siblings in file order.
-pub fn Place.all(p: Place) -> Vec<i32> { [] }
+pub fn Place.all(p: Place) -> Vec<i32> {
+    let out = Vec.with_capacity<i32>(p.nodes.len())
+    p.walk(p.first, -1) { node => out.push(p.nodes[node].id) }
+    out
+}
+
+/// Visit from `start` through its next siblings, children first, below `top`.
+priv fn Place.walk(p: Place, start: i64, top: i64, visit: u64 -> () from { visit }) {
+    let at = start
+    while at >= 0 {
+        visit(at.to_u64())
+        let n = p.nodes[at.to_u64()]
+        if n.first >= 0 {
+            at = n.first
+            continue
+        }
+        while at >= 0 && p.nodes[at.to_u64()].next < 0 {
+            at = p.nodes[at.to_u64()].parent
+            if at == top { return }
+        }
+        if at >= 0 { at = p.nodes[at.to_u64()].next }
+    }
+}
+
+priv fn node_of(p: Place, id: i32) -> Option<u64> {
+    let .Some(node) = p.ids.lookup(id) else { return .None }
+    if p.nodes[node].alive { .Some(node) } else { .None }
+}
 
 /// -1 for a root such as Workspace.
-pub fn Place.parent(p: Place, id: i32) -> i32 { -1 }
+pub fn Place.parent(p: Place, id: i32) -> i32 {
+    let .Some(node) = node_of(p, id) else { return -1 }
+    let parent = p.nodes[node].parent
+    if parent < 0 { -1 } else { p.nodes[parent.to_u64()].id }
+}
 
-pub fn Place.children(p: Place, id: i32) -> Vec<i32> { [] }
+/// Children in file order. -1 gives the roots.
+pub fn Place.children(p: Place, id: i32) -> Vec<i32> {
+    let out = Vec.new<i32>()
+    let at = p.first
+    if id != -1 {
+        let .Some(node) = node_of(p, id) else { return out }
+        at = p.nodes[node].first
+    }
+    while at >= 0 {
+        out.push(p.nodes[at.to_u64()].id)
+        at = p.nodes[at.to_u64()].next
+    }
+    out
+}
 
-pub fn Place.class_name(p: Place, id: i32) -> str { "" }
+pub fn Place.class_name(p: Place, id: i32) -> str {
+    let .Some(node) = node_of(p, id) else { return "" }
+    p.classes[p.nodes[node].class].name.clone()
+}
 
-pub fn Place.name(p: Place, id: i32) -> str { "" }
+/// Bytes that are not UTF-8 are replaced. `path` and `bytes` keep them.
+pub fn Place.name(p: Place, id: i32) -> str {
+    let .Some(node) = node_of(p, id) else { return "" }
+    std.text.from_utf8_lossy(p.label(node))
+}
 
 /// `Workspace/Map/Door`. The second Door of the same parent is `Door[2]`.
 /// `/`, `[`, `]` and `%` inside names, and control bytes, are written %2F and so on.
-pub fn Place.path(p: Place, id: i32) -> str { "" }
+pub fn Place.path(p: Place, id: i32) -> str {
+    let .Some(start) = node_of(p, id) else { return "" }
+    let line = Vec.new<u64>()
+    let at = start.to_i64()
+    while at >= 0 {
+        line.push(at.to_u64())
+        at = p.nodes[at.to_u64()].parent
+    }
+    let out = ""
+    for i in 0..line.len() {
+        if i > 0 { out.push("/") }
+        let node = line[line.len() - 1 - i]
+        push_segment(mut out, p.label(node))
+        let nth = p.nodes[node].nth
+        if nth > 1 { out.push("[$nth]") }
+    }
+    out
+}
 
-pub fn Place.find(p: Place, path: str) -> Option<i32> { .None }
+pub fn Place.find(p: Place, path: str) -> Option<i32> {
+    let parent: i64 = -1
+    for part in path.split("/") {
+        let .Some(want) = read_segment(part) else { return .None }
+        let .Some(group) = p.groups.get_view(group_key(parent, want.0)) else { return .None }
+        if want.1 == 0 || want.1 > group.len() { return .None }
+        parent = group[want.1 - 1].to_i64()
+    }
+    if parent < 0 { .None } else { .Some(p.nodes[parent.to_u64()].id) }
+}
 
 /// Names of the stored properties, in alphabetical order.
-pub fn Place.properties(p: Place, id: i32) -> Vec<str> { [] }
+pub fn Place.properties(p: Place, id: i32) -> Vec<str> {
+    let .Some(node) = node_of(p, id) else { return [] }
+    p.classes[p.nodes[node].class].names.clone()
+}
+
+/// Node and column of a stored property.
+priv fn Place.locate(p: Place, id: i32, name: str) -> Option<(u64, u64)> {
+    let .Some(node) = node_of(p, id) else { return .None }
+    let .Some(column) = p.column(p.nodes[node].class, name) else { return .None }
+    .Some((p.nodes[node].row, column))
+}
 
 /// Text form of a value, see README.md. None when absent. `opaque` types return "?".
-pub fn Place.get(p: Place, id: i32, name: str) -> Option<str> { .None }
+pub fn Place.get(p: Place, id: i32, name: str) -> Option<str> {
+    let .Some(at) = p.locate(id, name) else { return .None }
+    let c = p.columns[at.1]
+    if c.unknown { return .Some("?") }
+    .Some(show_cell(p, c.kind, cell_at(c, at.0)))
+}
 
 /// Roblox type name, such as "Vector3", "string" or "opaque".
-pub fn Place.kind(p: Place, id: i32, name: str) -> Option<str> { .None }
+pub fn Place.kind(p: Place, id: i32, name: str) -> Option<str> {
+    let .Some(at) = p.locate(id, name) else { return .None }
+    let c = p.columns[at.1]
+    if c.unknown { return .Some("opaque") }
+    .Some(kind_name(c.kind))
+}
 
 /// Change a value from its text form. A new property needs its type name.
-pub fn Place.set(mut p: Place, id: i32, name: str, kind: str, text: str) fails { Bad } { fail Bad { reason: "rbxl.set is not written yet" } }
+/// `kind` may be empty when the property is already stored.
+pub fn Place.set(mut p: Place, id: i32, name: str, kind: str, text: str) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    if p.locate(id, name) is .Some(at) {
+        let c = p.columns[at.1]
+        let code = c.kind
+        let stored = if c.unknown { "opaque" } else { kind_name(code) }
+        if !kind.is_empty() && kind != stored { fail Bad { reason: "$name is a $stored, not a $kind" } }
+        if c.unknown { fail Bad { reason: "$name has a type that cannot be changed" } }
+        let cell = read_cell(p, code, text) catch { Bad { reason } => fail Bad { reason: "$name: $reason" } }
+        // The same value can have two encodings. Keep the stored one.
+        if show_cell(p, code, cell) == show_cell(p, code, cell_at(c, at.0)) && code != T_REF { return }
+        return p.write(node, name, code, cell)?
+    }
+    if kind.is_empty() { fail Bad { reason: "$name is not stored: write $name:Type to add it" } }
+    let code = kind_code(kind)
+    if code == 0 { fail Bad { reason: "$name: unknown type $kind" } }
+    let cell = read_cell(p, code, text) catch { Bad { reason } => fail Bad { reason: "$name: $reason" } }
+    p.write(node, name, code, cell)?
+}
 
 /// Exact bytes of a string-like property. Script code lives in `Source`.
-pub fn Place.bytes(p: Place, id: i32, name: str) -> Option<Vec<u8>> { .None }
+pub fn Place.bytes(p: Place, id: i32, name: str) -> Option<Vec<u8>> {
+    let .Some(at) = p.locate(id, name) else { return .None }
+    let c = p.columns[at.1]
+    if c.kind != T_STRING && c.kind != T_BYTECODE { return .None }
+    .Some(cell_at(c, at.0).to_vec())
+}
 
-pub fn Place.set_bytes(mut p: Place, id: i32, name: str, data: [u8]) fails { Bad } { fail Bad { reason: "rbxl.set_bytes is not written yet" } }
+pub fn Place.set_bytes(mut p: Place, id: i32, name: str, data: [u8]) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    if p.locate(id, name) is .Some(at) {
+        let kind = p.columns[at.1].kind
+        if kind != T_STRING && kind != T_BYTECODE { fail Bad { reason: "$name is not a string" } }
+        return p.write(node, name, kind, data)?
+    }
+    p.write(node, name, T_STRING, data)?
+}
 
-/// Parent -1 adds a service.
-pub fn Place.add(mut p: Place, class_name: str, name: str, parent: i32) -> i32 fails { Bad } { fail Bad { reason: "rbxl.add is not written yet" } }
+/// Store an encoded cell. Creates the column when no object of the class has it.
+priv fn Place.write(mut p: Place, node: u64, name: str, kind: u8, cell: [u8]) fails { Bad } {
+    let n = p.nodes[node]
+    let index = p.column(n.class, name)
+    let column: u64 = 0
+    if index is .Some(found) {
+        column = found
+        if std.bytes.eq(cell_at(p.columns[column], n.row), cell) { return }
+    } else {
+        column = p.new_column(n, name, kind)?
+    }
+    let renamed = name == "Name"
+    if renamed { p.unroll(node) }
+    cell_put(mut p.columns[column], n.row, cell)?
+    if renamed { p.enroll(node) }
+    p.edited = true
+}
 
-/// Removes the instance and everything below it. References to it become empty.
-pub fn Place.remove(mut p: Place, id: i32) fails { Bad } { fail Bad { reason: "rbxl.remove is not written yet" } }
-
-pub fn Place.move_to(mut p: Place, id: i32, parent: i32) fails { Bad } { fail Bad { reason: "rbxl.move_to is not written yet" } }
+/// The other objects of the class get the value Roblox gives them today.
+priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8) -> u64 fails { Bad } {
+    let class = p.classes[n.class].name.clone()
+    if name.is_empty() || name.len() > 1024 { fail Bad { reason: "wrong property name" } }
+    let width: u64 = match layout(kind) {
+        .Planes { size, count } => size * count,
+        .Rows { size } => size,
+        .Frame { size } => size,
+        .Varied => 0,
+        .Unknown => { fail Bad { reason: "$class.$name has a type that cannot be written" } },
+    }
+    let c = Column { class: n.class, name: name.clone(), kind, width, data: [], spans: [], unknown: false, dirty: true, gone: false }
+    let known = default_cell(class, name, kind)
+    let blank = zero_cell(kind)
+    for row in p.classes[n.class].rows {
+        let other = p.nodes[row]
+        if other.id == n.id || !other.alive { cell_append(mut c, blank)? }
+        else if known is .Some(cell) { cell_append(mut c, cell)? }
+        else {
+            fail Bad { reason: "no $class stores $name and its default value is not known: setting it would change the other $class objects" }
+        }
+    }
+    let index = p.columns.len()
+    p.classes[n.class].link(name, index)?
+    p.columns.push(move c)
+    index
+}
