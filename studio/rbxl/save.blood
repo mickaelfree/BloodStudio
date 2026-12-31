@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Write a place. Blocks that no edit touches are copied with their bytes.
+namespace rbxl
+
+/// Object numbers that differ between memory and the written file.
+priv struct Renumber { active: bool, map: Map<i32, i32> }
+
+priv fn new_id(r: Renumber, id: i32) -> i32 {
+    if !r.active { return id }
+    r.map.lookup(id) ?? id
+}
+
+priv struct Plan {
+    renumber: Renumber,
+    // Written number of each class, -1 when it leaves the file.
+    types: Vec<i64>,
+    classes: u32,
+    objects: u32,
+}
+
+priv fn Place.plan(p: Place) -> Plan {
+    let map = Map.new<i32, i32>()
+    let objects: u64 = 0
+    for n in p.nodes { if n.alive { objects += 1 } else { map.insert(n.id, -1) } }
+    let unknown = false
+    for c in p.columns { if c.unknown && !c.gone { unknown = true } }
+    // Roblox numbers objects from 0 without a hole. Keep it so, unless a type
+    // that cannot be read might hide object numbers.
+    if p.removed && p.dense && !unknown {
+        let hole: i32 = 0
+        let count = objects.to_i32()
+        for n in p.nodes {
+            if !n.alive || n.id < count { continue }
+            while node_of(p, hole).is_some() { hole += 1 }
+            map.insert(n.id, hole)
+            hole += 1
+        }
+    }
+    let types = Vec.new<i64>()
+    let kept: u64 = 0
+    let used = Set.new<i64>()
+    for c in p.classes {
+        // A class that was already empty in the source stays.
+        let keep = c.alive > 0 || (!c.fresh && c.rows.is_empty())
+        types.push(if keep { c.id.to_i64() } else { -1 })
+        if keep {
+            kept += 1
+            used.insert(c.id.to_i64())
+        }
+    }
+    if kept < p.classes.len() {
+        let hole: i64 = 0
+        for i in 0..types.len() {
+            if types[i] < kept.to_i64() { continue }
+            while used.contains(hole) { hole += 1 }
+            types[i] = hole
+            hole += 1
+        }
+    }
+    Plan { renumber: Renumber { active: map.len() > 0, map: move map }, types: move types, classes: kept.to_u32(), objects: objects.to_u32() }
+}
+
+priv fn live_rows(p: Place, class: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for node in p.classes[class].rows { if p.nodes[node].alive { out.push(p.nodes[node].row) } }
+    out
+}
+
+priv fn Place.class_block(p: Place, class: u64, plan: Plan) -> Vec<u8> {
+    let c = p.classes[class]
+    let out = Vec.new<u8>()
+    out.push_u32_le(plan.types[class].to_u32())
+    out.push_u32_le(c.name.len().to_u32())
+    out.push_bytes(std.bytes.of_str(c.name))
+    out.push(if c.service { 1 } else { 0 })
+    let ids = Vec.new<i32>()
+    let markers = Vec.new<u8>()
+    for node in c.rows {
+        let n = p.nodes[node]
+        if !n.alive { continue }
+        ids.push(new_id(plan.renumber, n.id))
+        if c.service { markers.push(c.markers[n.row]) }
+    }
+    out.push_u32_le(ids.len().to_u32())
+    put_refs(mut out, ids)
+    out.push_bytes(markers)
+    out
+}
+
+priv fn Place.tree_block(p: Place, plan: Plan) -> Vec<u8> {
+    let live = Vec.new<(u64, u64)>()
+    for i in 0..p.nodes.len() { if p.nodes[i].alive { live.push((p.nodes[i].order, i)) } }
+    live.sort()
+    let children = Vec.with_capacity<i32>(live.len())
+    let parents = Vec.with_capacity<i32>(live.len())
+    for item in live {
+        let n = p.nodes[item.1]
+        children.push(new_id(plan.renumber, n.id))
+        parents.push(if n.parent < 0 { -1 } else { new_id(plan.renumber, p.nodes[n.parent.to_u64()].id) })
+    }
+    let out = Vec.new<u8>()
+    out.push(0)
+    out.push_u32_le(live.len().to_u32())
+    put_refs(mut out, children)
+    put_refs(mut out, parents)
+    out
+}
+
+/// True when a cell names an object whose number changes in the file.
+priv fn stale_refs(c: Column, r: Renumber) -> bool {
+    if !r.active || c.unknown { return false }
+    if c.kind == T_REF {
+        for row in 0..c.data.len() / 4 { if r.map.contains(be32(c.data, row * 4).to_i32()) { return true } }
+    } else if c.kind == T_CONTENT {
+        for s in c.spans {
+            let at = s.at.to_u64()
+            if c.data[at + 3] == 2 && r.map.contains(be32(c.data, at + 4).to_i32()) { return true }
+        }
+    }
+    false
+}
+
+priv fn Place.stale_class(p: Place, class: u64, r: Renumber) -> bool {
+    if !r.active { return false }
+    for node in p.classes[class].rows { if r.map.contains(p.nodes[node].id) { return true } }
+    false
+}
+
+/// A block with only its class number replaced.
+priv fn Place.relabelled(p: Place, c: Chunk, id: u32) -> Vec<u8> fails { Bad } {
+    let raw = payload(p.data, c)?
+    raw.put_u32_le(0, id)
+    raw
+}
+
+priv fn Place.put_property(p: Place, index: u64, plan: Plan, mut out: Vec<u8>) fails { Bad } {
+    let c = p.columns[index]
+    put_chunk(mut out, TAG_PROP, write_column(c, plan.types[c.class].to_u32(), live_rows(p, c.class), plan.renumber))?
+}
+
+/// Same bytes as the source when nothing was edited.
+pub fn Place.save(p: Place) -> Vec<u8> fails { Bad } {
+    if !p.edited { return p.data.clone() }
+    let plan = p.plan()
+    let out = Vec.with_capacity<u8>(p.data.len() + 4096)
+    out.push_bytes(p.data[..16])
+    out.push_u32_le(plan.classes)
+    out.push_u32_le(plan.objects)
+    out.push_bytes(p.data[24..32])
+    // New classes go after the last class, new properties before the tree.
+    let last_class: i64 = -1
+    let first_property: i64 = -1
+    let has_shared = false
+    for i in 0..p.chunks.len() {
+        let tag = p.chunks[i].tag
+        if tag == TAG_INST { last_class = i.to_i64() }
+        if tag == TAG_SSTR { has_shared = true }
+        if first_property < 0 && (tag == TAG_PROP || tag == TAG_PRNT) { first_property = i.to_i64() }
+    }
+    let seen = Vec.filled<bool>(p.columns.len(), false)
+    for i in 0..p.chunks.len() { if p.chunks[i].tag == TAG_PROP { seen[p.owners[i].to_u64()] = true } }
+    if p.empty_shared >= 0 && !has_shared { put_chunk(mut out, TAG_SSTR, p.shared_block([0u8, 0, 0, 0, 0, 0, 0, 0]))? }
+    for i in 0..p.chunks.len() {
+        let c = p.chunks[i]
+        if last_class < 0 && first_property == i.to_i64() { p.put_new_classes(plan, mut out)? }
+        if c.tag == TAG_INST {
+            let class = p.owners[i].to_u64()
+            let id = plan.types[class]
+            if id >= 0 {
+                if p.classes[class].dirty || id != p.classes[class].id.to_i64() || p.stale_class(class, plan.renumber) {
+                    put_chunk(mut out, c.tag, p.class_block(class, plan))?
+                } else { out.push_bytes(p.data[c.at..c.end]) }
+            }
+            if i.to_i64() == last_class { p.put_new_classes(plan, mut out)? }
+        } else if c.tag == TAG_PROP {
+            let index = p.owners[i].to_u64()
+            let column = p.columns[index]
+            let id = plan.types[column.class]
+            if id < 0 || column.gone { continue }
+            if !column.unknown && (column.dirty || p.classes[column.class].dirty || stale_refs(column, plan.renumber)) {
+                p.put_property(index, plan, mut out)?
+            } else if id != p.classes[column.class].id.to_i64() {
+                put_chunk(mut out, c.tag, p.relabelled(c, id.to_u32())?)?
+            } else { out.push_bytes(p.data[c.at..c.end]) }
+        } else if c.tag == TAG_PRNT {
+            for k in 0..p.columns.len() {
+                if !seen[k] && plan.types[p.columns[k].class] >= 0 { p.put_property(k, plan, mut out)? }
+            }
+            if p.moved || plan.renumber.active { put_chunk(mut out, c.tag, p.tree_block(plan))? }
+            else { out.push_bytes(p.data[c.at..c.end]) }
+        } else if c.tag == TAG_SSTR && p.empty_shared >= 0 {
+            put_chunk(mut out, c.tag, p.shared_block(payload(p.data, c)?))?
+        } else if c.tag == TAG_SIGN {
+            // The signature covers the old content.
+            continue
+        } else { out.push_bytes(p.data[c.at..c.end]) }
+    }
+    out.push_bytes(p.data[p.chunks[p.chunks.len() - 1].end..])
+    out
+}
+
+priv fn Place.put_new_classes(p: Place, plan: Plan, mut out: Vec<u8>) fails { Bad } {
+    for k in 0..p.classes.len() {
+        if p.classes[k].fresh && plan.types[k] >= 0 { put_chunk(mut out, TAG_INST, p.class_block(k, plan))? }
+    }
+}
+
+/// The shared strings of the source and one empty string.
+priv fn Place.shared_block(p: Place, old: [u8]) -> Vec<u8> {
+    let out = old.to_vec()
+    out.put_u32_le(4, p.shared)
+    for _ in 0..20u64 { out.push(0) }
+    out
+}
