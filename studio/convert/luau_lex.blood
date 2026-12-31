@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Luau words. Tokens are places in the source, never copies of it. A broken
+//! word ends the list: the parser refuses it when it gets there, so the first
+//! error of the file is the one reported.
+namespace convert
+
+@derive(Copy, Eq)
+priv enum LuaWord {
+    Eof, Broken, Name, Number, Quoted, Raw, InterpOne, InterpBegin, InterpMid, InterpEnd
+    And, Break, Do, Else, Elseif, End, False, For, Function, If, In, Local, Nil, Not, Or
+    Repeat, Return, Then, True, Until, While
+    LParen, RParen, LBrace, RBrace, LBrack, RBrack, Comma, Semi, Colon, Cast, Dot, Dot2, Dot3
+    Plus, Minus, Star, Slash, Slash2, Percent, Caret, Hash, Question, Pipe, Amp, At, Arrow
+    Set, Eq, Ne, Lt, Le, Gt, Ge
+    AddSet, SubSet, MulSet, DivSet, IdivSet, ModSet, PowSet, ConcatSet
+}
+
+/// `line` is where the token starts, `last` where it ends.
+@derive(Copy)
+priv struct LuaTok { kind: LuaWord, start: u64, end: u64, line: u64, last: u64 }
+
+/// A comment, without its dashes and brackets, in front of the token `before`.
+@derive(Copy)
+priv struct LuaRemark { start: u64, end: u64, line: u64, last: u64, before: u64 }
+
+priv struct LuaWords { toks: Vec<LuaTok>, remarks: Vec<LuaRemark>, why: str }
+
+priv fn lua_space(c: u8) -> bool { c == 32 || c >= 9 && c <= 13 }
+priv fn lua_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn lua_letter(c: u8) -> bool { c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 }
+priv fn lua_hex(c: u8) -> u64 {
+    if lua_digit(c) { (c - 48).to_u64() }
+    else if c >= 97 && c <= 102 { (c - 87).to_u64() }
+    else if c >= 65 && c <= 70 { (c - 55).to_u64() }
+    else { 16 }
+}
+
+/// The byte at `i`, or 0 after the end.
+@inline
+priv fn lua_at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0u8 } }
+
+priv fn lua_keyword(text: str) -> LuaWord {
+    match text {
+        "and" => .And, "break" => .Break, "do" => .Do, "else" => .Else, "elseif" => .Elseif,
+        "end" => .End, "false" => .False, "for" => .For, "function" => .Function, "if" => .If,
+        "in" => .In, "local" => .Local, "nil" => .Nil, "not" => .Not, "or" => .Or,
+        "repeat" => .Repeat, "return" => .Return, "then" => .Then, "true" => .True,
+        "until" => .Until, "while" => .While,
+        _ => .Name
+    }
+}
+
+/// The number of `=` in `[==[` or `]==]` at `i`, if it is one.
+priv fn lua_long(b: [u8], i: u64) -> Option<u64> {
+    let at = i + 1
+    while lua_at(b, at) == 61 { at += 1 }
+    if lua_at(b, at) == b[i] { .Some(at - i - 1) } else { .None }
+}
+
+/// Where the long text opened with `level` signs closes: the first `]`.
+priv fn lua_long_end(b: [u8], from: u64, level: u64) -> Option<u64> {
+    let i = from
+    while i < b.len() && b[i] != 0 {
+        if b[i] != 93 { i += 1; continue }
+        let start = i
+        i += 1
+        while lua_at(b, i) == 61 { i += 1 }
+        if lua_at(b, i) == 93 && i - start - 1 == level { return .Some(start) }
+    }
+    .None
+}
+
+priv fn lua_lines(b: [u8], from: u64, to: u64) -> u64 {
+    let n = 0u64
+    for c in b[from..to] { if c == 10 { n += 1 } }
+    n
+}
+
+/// After a backslash in a string: the next place to look at.
+priv fn lua_skip_escape(b: [u8], i: u64) -> u64 {
+    let c = lua_at(b, i + 1)
+    if c == 13 { return if lua_at(b, i + 2) == 10 { i + 3 } else { i + 2 } }
+    if c == 0 { return i + 1 }
+    if c != 122 { return i + 2 }
+    let at = i + 2
+    while lua_space(lua_at(b, at)) { at += 1 }
+    at
+}
+
+/// The rest of an interpolated string from `from`, up to `{` or the backtick.
+priv fn lua_interp_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    loop {
+        let c = lua_at(b, i)
+        if c == 96 || c == 123 { return .Some(i) }
+        if c == 0 || c == 10 || c == 13 { return .None }
+        if c != 92 { i += 1 }
+        else if lua_at(b, i + 1) == 117 && lua_at(b, i + 2) == 123 { i += 3 }
+        else { i = lua_skip_escape(b, i) }
+    }
+}
+
+priv fn lua_number_end(b: [u8], from: u64) -> u64 {
+    let i = from
+    while lua_digit(lua_at(b, i)) || lua_at(b, i) == 46 || lua_at(b, i) == 95 { i += 1 }
+    if lua_at(b, i) == 101 || lua_at(b, i) == 69 {
+        i += 1
+        if lua_at(b, i) == 43 || lua_at(b, i) == 45 { i += 1 }
+    }
+    while lua_letter(lua_at(b, i)) || lua_digit(lua_at(b, i)) { i += 1 }
+    i
+}
+
+/// A symbol and its length. Length 0: not a Luau symbol.
+priv fn lua_symbol(b: [u8], i: u64) -> (LuaWord, u64) {
+    let n = lua_at(b, i + 1)
+    let set = n == 61
+    match b[i] {
+        40 => (LuaWord.LParen, 1), 41 => (LuaWord.RParen, 1), 93 => (LuaWord.RBrack, 1), 91 => (LuaWord.LBrack, 1),
+        123 => (LuaWord.LBrace, 1), 125 => (LuaWord.RBrace, 1), 44 => (LuaWord.Comma, 1), 59 => (LuaWord.Semi, 1),
+        35 => (LuaWord.Hash, 1), 63 => (LuaWord.Question, 1), 124 => (LuaWord.Pipe, 1), 38 => (LuaWord.Amp, 1), 64 => (LuaWord.At, 1),
+        58 => if n == 58 { (LuaWord.Cast, 2) } else { (LuaWord.Colon, 1) },
+        43 => if set { (LuaWord.AddSet, 2) } else { (LuaWord.Plus, 1) },
+        45 => if set { (LuaWord.SubSet, 2) } else if n == 62 { (LuaWord.Arrow, 2) } else { (LuaWord.Minus, 1) },
+        42 => if set { (LuaWord.MulSet, 2) } else { (LuaWord.Star, 1) },
+        37 => if set { (LuaWord.ModSet, 2) } else { (LuaWord.Percent, 1) },
+        94 => if set { (LuaWord.PowSet, 2) } else { (LuaWord.Caret, 1) },
+        47 => if set { (LuaWord.DivSet, 2) } else if n != 47 { (LuaWord.Slash, 1) } else if lua_at(b, i + 2) == 61 { (LuaWord.IdivSet, 3) } else { (LuaWord.Slash2, 2) },
+        46 => if n != 46 { (LuaWord.Dot, 1) } else if lua_at(b, i + 2) == 46 { (LuaWord.Dot3, 3) } else if lua_at(b, i + 2) == 61 { (LuaWord.ConcatSet, 3) } else { (LuaWord.Dot2, 2) },
+        61 => if set { (LuaWord.Eq, 2) } else { (LuaWord.Set, 1) },
+        60 => if set { (LuaWord.Le, 2) } else { (LuaWord.Lt, 1) },
+        62 => if set { (LuaWord.Ge, 2) } else { (LuaWord.Gt, 1) },
+        126 => if set { (LuaWord.Ne, 2) } else { (LuaWord.Broken, 0) },
+        _ => (LuaWord.Broken, 0)
+    }
+}
+
+priv fn lua_words(source: str) -> LuaWords {
+    let b: [u8] = source
+    let toks = Vec.with_capacity<LuaTok>(b.len() / 4 + 2)
+    let remarks: Vec<LuaRemark> = []
+    let why = ""
+    // One entry for each open brace inside an interpolated string: true for
+    // the brace that opens an expression of the string.
+    let braces: Vec<bool> = []
+    let i = 0u64
+    let line = 1u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 10 { line += 1; i += 1; continue }
+        if lua_space(c) { i += 1; continue }
+        let start = i
+        if lua_letter(c) {
+            i += 1
+            while lua_letter(lua_at(b, i)) || lua_digit(lua_at(b, i)) { i += 1 }
+            toks.push(LuaTok { kind: lua_keyword(source[start..i]), start, end: i, line, last: line })
+            continue
+        }
+        if lua_digit(c) || c == 46 && lua_digit(lua_at(b, i + 1)) {
+            i = lua_number_end(b, i + 1)
+            toks.push(LuaTok { kind: .Number, start, end: i, line, last: line })
+            continue
+        }
+        if c == 45 && lua_at(b, i + 1) == 45 {
+            i += 2
+            if lua_at(b, i) == 91 && lua_long(b, i) is .Some(level) {
+                let from = i + level + 2
+                let .Some(to) = lua_long_end(b, from, level) else { why = "this comment is never closed"; break }
+                let last = line + lua_lines(b, from, to)
+                remarks.push(LuaRemark { start: from, end: to, line, last, before: toks.len() })
+                line = last
+                i = to + level + 2
+                continue
+            }
+            let from = i
+            while i < b.len() && b[i] != 10 && b[i] != 13 && b[i] != 0 { i += 1 }
+            remarks.push(LuaRemark { start: from, end: i, line, last: line, before: toks.len() })
+            continue
+        }
+        if c == 34 || c == 39 {
+            i += 1
+            while lua_at(b, i) != c && lua_at(b, i) != 0 && b[i] != 10 && b[i] != 13 {
+                i = if b[i] == 92 { lua_skip_escape(b, i) } else { i + 1 }
+            }
+            if lua_at(b, i) != c { why = "this string is never closed"; break }
+            i += 1
+            let last = line + lua_lines(b, start, i)
+            toks.push(LuaTok { kind: .Quoted, start, end: i, line, last })
+            line = last
+            continue
+        }
+        if c == 91 && (lua_at(b, i + 1) == 91 || lua_at(b, i + 1) == 61) {
+            let .Some(level) = lua_long(b, i) else { why = "this long string does not start with [[ or [=["; break }
+            let .Some(to) = lua_long_end(b, i + level + 2, level) else { why = "this string is never closed"; break }
+            i = to + level + 2
+            let last = line + lua_lines(b, start, i)
+            toks.push(LuaTok { kind: .Raw, start, end: i, line, last })
+            line = last
+            continue
+        }
+        let inside = c == 125 && braces.len() > 0 && (braces.pop() ?? false)
+        if c == 96 || inside {
+            let .Some(to) = lua_interp_end(b, i + 1) else { why = "this string is never closed"; break }
+            i = to + 1
+            let closed = b[to] == 96
+            if !closed {
+                if lua_at(b, i) == 123 { line += lua_lines(b, start, i); why = "two braces in an interpolated string: write \\{"; break }
+                braces.push(true)
+            }
+            let kind = if inside { if closed { LuaWord.InterpEnd } else { LuaWord.InterpMid } } else if closed { LuaWord.InterpOne } else { LuaWord.InterpBegin }
+            let last = line + lua_lines(b, start, i)
+            toks.push(LuaTok { kind, start, end: i, line, last })
+            line = last
+            continue
+        }
+        if c == 123 && braces.len() > 0 { braces.push(false) }
+        let (kind, size) = lua_symbol(b, i)
+        if size == 0 { why = "this character is not Luau"; break }
+        i += size
+        toks.push(LuaTok { kind, start, end: i, line, last: line })
+    }
+    if !why.is_empty() { toks.push(LuaTok { kind: .Broken, start: i, end: i, line, last: line }) }
+    toks.push(LuaTok { kind: .Eof, start: i, end: i, line, last: line })
+    LuaWords { toks, remarks, why }
+}
+
+/// The value of a quoted text between `from` and `to`.
+priv fn lua_unquote(source: str, from: u64, to: u64, line: u64) -> str fails { Refused } {
+    let wrong = "a wrong escape after `\\` in this string"
+    let b: [u8] = source
+    let i = from
+    while i < to && b[i] != 92 { i += 1 }
+    if i == to { return source[from..to].clone() }
+    let out = std.bytes.Bytes.with_capacity(to - from)
+    out.push_bytes(b[from..i])
+    while i < to {
+        if b[i] != 92 {
+            let start = i
+            while i < to && b[i] != 92 { i += 1 }
+            out.push_bytes(b[start..i])
+            continue
+        }
+        if i + 1 >= to { fail Refused { line, reason: wrong } }
+        let c = b[i + 1]
+        i += 2
+        match c {
+            97 => out.push_byte(7), 98 => out.push_byte(8), 102 => out.push_byte(12), 110 => out.push_byte(10),
+            114 => out.push_byte(13), 116 => out.push_byte(9), 118 => out.push_byte(11),
+            13 => { out.push_byte(10); if i < to && b[i] == 10 { i += 1 } },
+            122 => { while i < to && lua_space(b[i]) { i += 1 } },
+            120 => {
+                if i + 2 > to || lua_hex(b[i]) > 15 || lua_hex(b[i + 1]) > 15 { fail Refused { line, reason: wrong } }
+                out.push_byte((lua_hex(b[i]) * 16 + lua_hex(b[i + 1])).to_u8())
+                i += 2
+            },
+            117 => {
+                if i >= to || b[i] != 123 { fail Refused { line, reason: wrong } }
+                i += 1
+                let start = i
+                let code = 0u64
+                while i < to && lua_hex(b[i]) < 16 && i - start < 16 {
+                    code = code * 16 + lua_hex(b[i])
+                    if code > 1114111 { fail Refused { line, reason: wrong } }
+                    i += 1
+                }
+                if i == start || i >= to || b[i] != 125 { fail Refused { line, reason: wrong } }
+                i += 1
+                lua_push_code(mut out, code)
+            },
+            _ => if lua_digit(c) {
+                let code = (c - 48).to_u64()
+                let start = i
+                while i < to && i - start < 2 && lua_digit(b[i]) { code = code * 10 + (b[i] - 48).to_u64(); i += 1 }
+                if code > 255 { fail Refused { line, reason: wrong } }
+                out.push_byte(code.to_u8())
+            } else { out.push_byte(c) }
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => fail Refused { line, reason: "this string is not UTF-8 text" } }
+}
+
+priv fn lua_push_code(mut out: std.bytes.Bytes, code: u64) {
+    if code < 128 { out.push_byte(code.to_u8()); return }
+    if code < 2048 { out.push_byte((192 + code / 64).to_u8()) }
+    else {
+        if code < 65536 { out.push_byte((224 + code / 4096).to_u8()) }
+        else {
+            out.push_byte((240 + code / 262144).to_u8())
+            out.push_byte((128 + code / 4096 % 64).to_u8())
+        }
+        out.push_byte((128 + code / 64 % 64).to_u8())
+    }
+    out.push_byte((128 + code % 64).to_u8())
+}
+
+/// The value of a long text, with its brackets.
+priv fn lua_unbracket(long: str) -> str {
+    let b: [u8] = long
+    let from = 2 + (lua_long(b, 0) ?? 0)
+    let to = b.len() - from
+    if lua_at(b, from) == 13 && lua_at(b, from + 1) == 10 { from += 2 } else if lua_at(b, from) == 10 { from += 1 }
+    lua_newlines(long[from..to].clone())
+}
+
+/// One way to end a line, whatever the file uses.
+priv fn lua_newlines(move text: str) -> str { if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text } }
+
+/// Would Luau read this word as a number?
+priv fn lua_is_number(text: str) -> bool {
+    let b: [u8] = text
+    let second = lua_at(b, 1) | 32
+    // Luau drops every `_` first, so `0_x1` is a number too.
+    if text.contains("_") { return lua_is_number(text.replace("_", "")) }
+    if lua_at(b, 0) == 48 && (second == 120 || second == 98) {
+        let base = if second == 120 { 16u64 } else { 2u64 }
+        for c in b[2..] { if lua_hex(c) >= base { return false } }
+        return b.len() > 2
+    }
+    let i = 0u64
+    let digits = 0u64
+    while lua_digit(lua_at(b, i)) { i += 1; digits += 1 }
+    if lua_at(b, i) == 46 {
+        i += 1
+        while lua_digit(lua_at(b, i)) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return false }
+    if (lua_at(b, i) | 32) == 101 {
+        i += 1
+        if lua_at(b, i) == 43 || lua_at(b, i) == 45 { i += 1 }
+        let start = i
+        while lua_digit(lua_at(b, i)) { i += 1 }
+        if i == start { return false }
+    }
+    i == b.len()
+}
+
+priv fn lua_first_line(text: str) -> str {
+    let end = text.find("\n") ?? text.len()
+    text[0..end].clone()
+}

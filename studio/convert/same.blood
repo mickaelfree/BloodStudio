@@ -1,9 +1,584 @@
 // SPDX-License-Identifier: GPL-3.0-only
+//! The proof that two trees run the same program. Each tree becomes a flat list
+//! of tokens where every rule of "Égalité" in docs/CONVERSION.md picks one
+//! spelling, then the lists are compared one token at a time. Every list of
+//! kids closes with an End token, so two different programs never give the same
+//! tokens. No recursion: a very long `a .. b .. c` cannot exhaust the stack.
 namespace convert
 
+priv const NONE: u64 = 18446744073709551615
+/// The text of the parameter that `function M:f()` does not write.
+priv const SELF: u64 = 18446744073709551614
+
+/// `text` and `note` are nodes whose text and note are meant, or NONE.
+/// `end` closes a list. `bits` is the value of a Number.
+@derive(Copy)
+priv struct Token { kind: Kind, end: bool, text: u64, note: u64, bits: u64, line: u64 }
+
+/// What a node is allowed to be where it stands.
+@derive(Copy, Eq)
+priv enum Place {
+    Statement, Body, Else, Value, LastValue, CallOnly, Target, FnTarget, Declared
+    Closure, MethodClosure, Parameters, MethodParameters, Entry, LastEntry
+    // Not nodes: close a list; stop looking for uses of a function's own name.
+    End, Leave
+}
+
+@derive(Copy)
+priv struct Step { place: Place, at: u64, token: u64 = NONE, paren: bool = false }
+
+/// `open` holds the names of the `local f = function` being read, each with its
+/// token: reading the name again inside means it cannot be a `local function f`.
+priv struct Walk { tokens: Vec<Token>, steps: Vec<Step>, seen: Vec<bool>, open: Map<str, u64>, line: u64 }
+
 /// Do two trees run the same program? On a difference, say where.
-/// An empty text means equal.
+/// An empty text means equal. A tree that no program can give is never equal.
 pub fn difference(a: Tree, b: Tree) -> str {
-    let _ = a.root + b.root
-    "difference is not written yet"
+    let before = try { tokens(a)? } catch { Refused { line, reason } => return "line $line: $reason" }
+    let after = try { tokens(b)? } catch { Refused { line, reason } => return "line $line of the other program: $reason" }
+    let shared = std.num.min(before.len(), after.len())
+    for i in 0..shared {
+        let x = before[i]
+        let y = after[i]
+        if x.kind != y.kind || x.end != y.end { return changed(a, x, b, y) }
+        // Two spellings of one number are the same program.
+        if x.kind == .Number { if x.bits != y.bits { return changed(a, x, b, y) } }
+        else if text_of(a, x) != text_of(b, y) { return changed(a, x, b, y) }
+        if note_of(a, x) != note_of(b, y) {
+            return "line ${x.line}: the type ${quoted(note_of(a, x))} of ${named(a, x)} became ${quoted(note_of(b, y))}"
+        }
+    }
+    if before.len() != after.len() { return "one program is longer than the other" }
+    ""
+}
+
+priv fn text_of(tree: Tree, token: Token) -> view str {
+    if token.text == NONE { return "" }
+    if token.text == SELF { return "self" }
+    tree.nodes[token.text].text
+}
+priv fn note_of(tree: Tree, token: Token) -> view str {
+    if token.note == NONE { "" } else { tree.nodes[token.note].note }
+}
+
+// --- What to say ---
+
+priv fn changed(a: Tree, x: Token, b: Tree, y: Token) -> str {
+    if x.end { return "line ${x.line}: ${named(b, y)} was added after this line" }
+    if y.end { return "line ${x.line}: ${named(a, x)} is missing" }
+    if x.kind == .Func && y.kind == .Func {
+        return "line ${x.line}: the result type ${quoted(text_of(a, x))} became ${quoted(text_of(b, y))}"
+    }
+    "line ${x.line}: ${named(a, x)} became ${named(b, y)}"
+}
+
+/// One short line of program text between backquotes.
+priv fn quoted(text: str) -> str {
+    if text.is_empty() { return "nothing" }
+    let end = text.floor_char_boundary(std.num.min(text.len(), 60))
+    let line = text[0..end].clone().replace("\r", " ").replace("\n", " ")
+    if end < text.len() { "`$line…`" } else { "`$line`" }
+}
+
+priv fn named(tree: Tree, token: Token) -> str {
+    if token.end { return "the end of a list" }
+    let text = quoted(text_of(tree, token))
+    match token.kind {
+        .Local => if token.text == NONE { "a `local`" } else { "`local` $text `= function`, which uses its own name," },
+        .LocalFn => "`local function` $text",
+        .Assign => "an assignment",
+        .Str => if token.text != NONE && tree.nodes[token.text].text.is_empty() { "an empty string" } else { "the string $text" },
+        .Field => "the field $text",
+        .Method => "the method call $text",
+        .Named => "the key $text",
+        .Name => "the name $text",
+        .Cast => "the cast to $text",
+        .Call => "a call",
+        .Func => "a function",
+        .Paren => "parentheses that keep one value",
+        .Compound => "the update $text",
+        .Comment => "the comment $text",
+        .Item => "a table value without a key",
+        .Keyed => "a table value with a computed key",
+        .Block => "a block",
+        .Number | .Binary | .Unary | .TypeDecl => text,
+        .Nil => "`nil`",
+        .True => "`true`",
+        .False => "`false`",
+        .Varargs => "`...`",
+        .Do => "`do`",
+        .While => "`while`",
+        .Repeat => "`repeat`",
+        .If => "`if`",
+        .ForNum => "a counting `for`",
+        .ForIn => "`for … in`",
+        .Return => "`return`",
+        .Break => "`break`",
+        .Continue => "`continue`",
+        .Index => "an index",
+        .Table => "a table",
+        .IfExpr => "an `if` value",
+        .Interp => "an interpolated string",
+        .Fn | .CallStmt | .Blank | .Names | .Exprs | .Params => "a part",
+    }
+}
+
+/// The word used in docs/CONVERSION.md.
+priv fn plain_kind(kind: Kind) -> str { "$kind".replace("Kind.", "") }
+
+// --- One spelling per program ---
+
+priv fn tokens(tree: Tree) -> Vec<Token> fails { Refused } {
+    let w = Walk { tokens: Vec.with_capacity(tree.nodes.len() * 2), steps: [], seen: Vec.filled(tree.nodes.len(), false), open: Map.new(), line: 0 }
+    w.later(.Body, tree.root)
+    while !w.steps.is_empty() {
+        let step = w.steps[w.steps.len() - 1]
+        w.steps.truncate(w.steps.len() - 1)
+        visit(mut w, tree, step)?
+    }
+    w.tokens
+}
+
+priv fn Walk.later(mut w: Walk, place: Place, at: u64) { w.steps.push(Step { place, at }) }
+
+priv fn Walk.emit(mut w: Walk, kind: Kind, text: u64, note: u64, line: u64) {
+    w.line = line
+    w.tokens.push(Token { kind, end: false, text, note, bits: 0, line })
+}
+
+/// Take a node: it must exist, stand in one place only and have the shape that
+/// the contract gives its kind.
+priv fn Walk.claim(mut w: Walk, tree: Tree, at: u64) -> Kind fails { Refused } {
+    if at >= tree.nodes.len() { fail Refused { line: w.line, reason: "the tree points to a part that does not exist" } }
+    let node = tree.nodes[at]
+    if w.seen[at] { fail Refused { line: node.line, reason: "the tree uses one ${plain_kind(node.kind)} in two places" } }
+    w.seen[at] = true
+    if !well_formed(node) { fail Refused { line: node.line, reason: "the tree has a malformed ${plain_kind(node.kind)}" } }
+    node.kind
+}
+
+priv fn Walk.expect(mut w: Walk, tree: Tree, at: u64, kind: Kind) fails { Refused } {
+    if w.claim(tree, at)? != kind { fail misplaced(tree, at) }
+}
+
+priv fn misplaced(tree: Tree, at: u64) -> Refused {
+    Refused { line: tree.nodes[at].line, reason: "the tree has a ${plain_kind(tree.nodes[at].kind)} where none can be" }
+}
+
+/// Read `kids[from..]` next, in order, then close the list. Only the last one
+/// can stand for several values.
+priv fn Walk.list(mut w: Walk, tree: Tree, at: u64, from: u64, place: Place, last: Place) {
+    w.later(.End, at)
+    let i = tree.nodes[at].kids.len()
+    let end = i
+    while i > from {
+        i -= 1
+        w.later(if i + 1 == end { last } else { place }, tree.nodes[at].kids[i])
+    }
+}
+
+/// Go through parentheses. Whoever calls this knows if they had an effect.
+priv fn Walk.bare(mut w: Walk, tree: Tree, start: u64) -> u64 fails { Refused } {
+    let at = start
+    while at < tree.nodes.len() && tree.nodes[at].kind == .Paren {
+        let _ = w.claim(tree, at)?
+        at = tree.nodes[at].kids[0]
+    }
+    if at >= tree.nodes.len() { fail Refused { line: w.line, reason: "the tree points to a part that does not exist" } }
+    at
+}
+
+/// `name` is read or declared here.
+priv fn Walk.cite(mut w: Walk, name: str) {
+    if w.open.is_empty() { return }
+    let .Some(token) = w.open.lookup(name) else { return }
+    w.tokens[token].kind = .Local
+}
+
+/// A type can name a value too: `typeof(f)`.
+priv fn Walk.cite_words(mut w: Walk, text: str) {
+    if w.open.is_empty() { return }
+    let start = 0u64
+    for i in 0..=text.len() {
+        if i < text.len() && is_word(text.byte(i)) { continue }
+        if i > start { w.cite(text[start..i]) }
+        start = i + 1
+    }
+}
+
+priv fn is_word(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+priv fn visit(mut w: Walk, tree: Tree, step: Step) fails { Refused } {
+    match step.place {
+        .End => { w.tokens.push(Token { kind: .Blank, end: true, text: NONE, note: NONE, bits: 0, line: w.line }) },
+        .Leave => { let _ = w.open.remove(tree.nodes[step.at].text) },
+        .Body => body(mut w, tree, step.at)?,
+        .Else => {
+            if step.at < tree.nodes.len() && tree.nodes[step.at].kind == .If { statement(mut w, tree, step.at)? } else { body(mut w, tree, step.at)? }
+        },
+        .Statement => statement(mut w, tree, step.at)?,
+        .Declared => {
+            w.expect(tree, step.at, .Name)?
+            declared(mut w, tree, step.at)
+        },
+        .Closure | .MethodClosure => {
+            let at = w.bare(tree, step.at)?
+            w.expect(tree, at, .Func)?
+            closure(mut w, tree, at, step.place == .MethodClosure)
+        },
+        .Parameters | .MethodParameters => parameters(mut w, tree, step.at, step.place == .MethodParameters)?,
+        .Entry | .LastEntry => entry(mut w, tree, step.at, step.place == .LastEntry)?,
+        .Value | .LastValue | .CallOnly | .Target | .FnTarget => value(mut w, tree, step)?,
+    }
+}
+
+priv fn declared(mut w: Walk, tree: Tree, at: u64) {
+    w.emit(.Name, at, at, tree.nodes[at].line)
+    w.cite(tree.nodes[at].text)
+    w.cite_words(tree.nodes[at].note)
+}
+
+priv fn body(mut w: Walk, tree: Tree, at: u64) fails { Refused } {
+    w.expect(tree, at, .Block)?
+    w.emit(.Block, NONE, NONE, tree.nodes[at].line)
+    w.later(.End, at)
+    let i = tree.nodes[at].kids.len()
+    while i > 0 {
+        i -= 1
+        let kid = tree.nodes[at].kids[i]
+        // Rule: comments and blank lines do nothing, except `--!strict` and the like.
+        if kid < tree.nodes.len() && tree.nodes[kid].kind is .Comment | .Blank && !tree.nodes[kid].text.starts_with("!") {
+            let _ = w.claim(tree, kid)?
+            continue
+        }
+        w.later(.Statement, kid)
+    }
+}
+
+priv fn statement(mut w: Walk, tree: Tree, at: u64) fails { Refused } {
+    let kind = w.claim(tree, at)?
+    let kids = tree.nodes[at].kids.view_of()
+    let line = tree.nodes[at].line
+    match kind {
+        .Local => local(mut w, tree, at)?,
+        .LocalFn => {
+            w.emit(.LocalFn, at, NONE, line)
+            w.cite(tree.nodes[at].text)
+            w.later(.Closure, kids[0])
+        },
+        // Rule: `function M.f() end` is `M.f = function() end`.
+        .Fn => {
+            let method = tree.nodes[at].note == "method"
+            if method && kids[0] < tree.nodes.len() && tree.nodes[kids[0]].kind != .Field { fail misplaced(tree, kids[0]) }
+            w.emit(.Assign, NONE, NONE, line)
+            w.later(.End, at)
+            w.later(if method { .MethodClosure } else { .Closure }, kids[1])
+            w.later(.End, at)
+            w.later(.FnTarget, kids[0])
+        },
+        .Assign => {
+            w.emit(.Assign, NONE, NONE, line)
+            exprs(mut w, tree, kids[1], 1, .Value, .LastValue)?
+            exprs(mut w, tree, kids[0], 1, .Target, .Target)?
+        },
+        .Compound => {
+            w.emit(kind, at, NONE, line)
+            w.later(.Value, kids[1])
+            w.later(.Target, kids[0])
+        },
+        .Do => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(.Body, kids[0])
+        },
+        .While => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(.Body, kids[1])
+            w.later(.Value, kids[0])
+        },
+        .Repeat => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(.Value, kids[1])
+            w.later(.Body, kids[0])
+        },
+        .If => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(.End, at)
+            if kids.len() == 3 { w.later(.Else, kids[2]) }
+            w.later(.Body, kids[1])
+            w.later(.Value, kids[0])
+        },
+        .ForNum => {
+            w.emit(kind, NONE, NONE, line)
+            let i = kids.len() - 1
+            w.later(.Body, kids[i])
+            while i > 1 { i -= 1; w.later(.Value, kids[i]) }
+            names(mut w, tree, kids[0])?
+            if tree.nodes[kids[0]].kids.len() != 1 { fail misplaced(tree, kids[0]) }
+        },
+        .ForIn => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(.Body, kids[2])
+            exprs(mut w, tree, kids[1], 1, .Value, .LastValue)?
+            names(mut w, tree, kids[0])?
+        },
+        .Return => {
+            w.emit(kind, NONE, NONE, line)
+            exprs(mut w, tree, kids[0], 0, .Value, .LastValue)?
+        },
+        .Break | .Continue => w.emit(kind, NONE, NONE, line),
+        .CallStmt => w.later(.CallOnly, kids[0]),
+        .TypeDecl => {
+            w.emit(kind, at, NONE, line)
+            w.cite_words(tree.nodes[at].text)
+        },
+        // Only a comment that starts with `!` comes here. Its `end` is only layout.
+        .Comment => w.emit(kind, at, NONE, line),
+        _ => fail misplaced(tree, at),
+    }
+}
+
+priv fn exprs(mut w: Walk, tree: Tree, at: u64, least: u64, place: Place, last: Place) fails { Refused } {
+    w.expect(tree, at, .Exprs)?
+    if tree.nodes[at].kids.len() < least { fail misplaced(tree, at) }
+    w.list(tree, at, 0, place, last)
+}
+
+priv fn names(mut w: Walk, tree: Tree, at: u64) fails { Refused } {
+    w.expect(tree, at, .Names)?
+    if tree.nodes[at].kids.is_empty() { fail misplaced(tree, at) }
+    w.list(tree, at, 0, .Declared, .Declared)
+}
+
+priv fn local(mut w: Walk, tree: Tree, at: u64) fails { Refused } {
+    let kids = tree.nodes[at].kids.view_of()
+    let line = tree.nodes[at].line
+    if kids[1] >= tree.nodes.len() || tree.nodes[kids[1]].kids.len() != 1 {
+        w.emit(.Local, NONE, NONE, line)
+        exprs(mut w, tree, kids[1], 0, .Value, .LastValue)?
+        return names(mut w, tree, kids[0])?
+    }
+    w.expect(tree, kids[1], .Exprs)?
+    let written = tree.nodes[kids[1]].kids[0]
+    let only = w.bare(tree, written)?
+    if tree.nodes[only].kind == .Func && single_untyped(tree, kids[0]) {
+        // Rule: `local f = function() end` is `local function f() end`, until
+        // the body turns out to use the name `f`.
+        w.expect(tree, kids[0], .Names)?
+        let name = tree.nodes[kids[0]].kids[0]
+        w.expect(tree, name, .Name)?
+        w.cite(tree.nodes[name].text)
+        let token = w.tokens.len()
+        w.emit(.LocalFn, name, NONE, line)
+        w.open.insert(tree.nodes[name].text.clone(), token)
+        w.later(.Leave, name)
+        w.later(.Closure, only)
+        return
+    }
+    w.emit(.Local, NONE, NONE, line)
+    w.later(.End, at)
+    // Rule: `local x` is `local x = nil`, for any number of names.
+    if tree.nodes[only].kind == .Nil { let _ = w.claim(tree, only)? }
+    else { w.steps.push(Step { place: .LastValue, at: only, paren: only != written }) }
+    names(mut w, tree, kids[0])?
+}
+
+priv fn single_untyped(tree: Tree, at: u64) -> bool {
+    if at >= tree.nodes.len() || tree.nodes[at].kids.len() != 1 { return false }
+    let name = tree.nodes[at].kids[0]
+    name < tree.nodes.len() && tree.nodes[name].note.is_empty()
+}
+
+priv fn closure(mut w: Walk, tree: Tree, at: u64, method: bool) {
+    let node = tree.nodes[at]
+    w.emit(.Func, at, at, node.line)
+    w.cite_words(node.text)
+    w.cite_words(node.note)
+    w.later(.Body, node.kids[1])
+    w.later(if method { .MethodParameters } else { .Parameters }, node.kids[0])
+}
+
+priv fn parameters(mut w: Walk, tree: Tree, at: u64, method: bool) fails { Refused } {
+    w.expect(tree, at, .Params)?
+    // Rule: `function M:f(a)` is `function M.f(self, a)`.
+    if method {
+        w.emit(.Name, SELF, NONE, tree.nodes[at].line)
+        w.cite("self")
+    }
+    let count = tree.nodes[at].kids.len()
+    for i in 0..count {
+        let kid = tree.nodes[at].kids[i]
+        let kind = w.claim(tree, kid)?
+        if kind == .Name { declared(mut w, tree, kid) }
+        else if kind == .Varargs && i + 1 == count {
+            w.emit(.Varargs, NONE, kid, tree.nodes[kid].line)
+            w.cite_words(tree.nodes[kid].note)
+        } else { fail misplaced(tree, kid) }
+    }
+    w.later(.End, at)
+}
+
+priv fn entry(mut w: Walk, tree: Tree, at: u64, last: bool) fails { Refused } {
+    let kind = w.claim(tree, at)?
+    let kids = tree.nodes[at].kids.view_of()
+    let line = tree.nodes[at].line
+    match kind {
+        .Item => {
+            w.emit(kind, NONE, NONE, line)
+            w.later(if last { .LastValue } else { .Value }, kids[0])
+        },
+        .Named => {
+            w.emit(kind, at, NONE, line)
+            w.later(.Value, kids[0])
+        },
+        .Keyed => {
+            let key = w.bare(tree, kids[0])?
+            w.later(.Value, kids[1])
+            // Rule: `["a"] = 1` is `a = 1`.
+            if tree.nodes[key].kind == .Str {
+                let _ = w.claim(tree, key)?
+                w.emit(.Named, key, NONE, line)
+            } else {
+                w.emit(kind, NONE, NONE, line)
+                w.later(.Value, key)
+            }
+        },
+        _ => fail misplaced(tree, at),
+    }
+}
+
+priv fn value(mut w: Walk, tree: Tree, step: Step) fails { Refused } {
+    let place = step.place
+    let at = if place is .Value | .LastValue { w.bare(tree, step.at)? } else { step.at }
+    let kind = w.claim(tree, at)?
+    let node = tree.nodes[at]
+    let fits = match place {
+        .CallOnly => kind is .Call | .Method,
+        .Target => kind is .Name | .Field | .Index,
+        .FnTarget => kind is .Name | .Field,
+        _ => true,
+    }
+    if !fits { fail misplaced(tree, at) }
+    // Rule: parentheses matter only where they cut several values down to one.
+    if place == .LastValue && (step.paren || at != step.at) && kind is .Call | .Method | .Varargs { w.emit(.Paren, NONE, NONE, node.line) }
+    match kind {
+        .Nil | .True | .False => w.emit(kind, NONE, NONE, node.line),
+        .Varargs => {
+            if !node.note.is_empty() { fail misplaced(tree, at) }
+            w.emit(kind, NONE, NONE, node.line)
+        },
+        .Str => w.emit(kind, at, NONE, node.line),
+        .Number => {
+            let .Some(number) = number_value(node.text) else { fail Refused { line: node.line, reason: "${quoted(node.text)} is not a Luau number" } }
+            w.emit(kind, at, NONE, node.line)
+            let last = w.tokens.len() - 1
+            w.tokens[last].bits = number.to_bits()
+        },
+        .Name => {
+            if !node.note.is_empty() { fail misplaced(tree, at) }
+            w.emit(kind, at, NONE, node.line)
+            w.cite(node.text)
+        },
+        .Field => {
+            w.emit(kind, at, NONE, node.line)
+            w.later(.Value, node.kids[0])
+        },
+        .Index => {
+            let key = w.bare(tree, node.kids[1])?
+            // Rule: `a["b"]` is `a.b`.
+            if tree.nodes[key].kind == .Str {
+                let _ = w.claim(tree, key)?
+                w.emit(.Field, key, NONE, node.line)
+            } else {
+                w.emit(kind, NONE, NONE, node.line)
+                w.later(.Value, key)
+            }
+            w.later(.Value, node.kids[0])
+        },
+        .Call | .Method => {
+            w.emit(kind, if kind == .Method { at } else { NONE }, NONE, node.line)
+            w.list(tree, at, 1, .Value, .LastValue)
+            w.later(.Value, node.kids[0])
+        },
+        .Func => closure(mut w, tree, at, false),
+        .Binary | .Unary | .Cast => {
+            w.emit(kind, at, NONE, node.line)
+            if kind == .Cast { w.cite_words(node.text) }
+            if kind == .Binary { w.later(.Value, node.kids[1]) }
+            w.later(.Value, node.kids[0])
+        },
+        .IfExpr => {
+            w.emit(kind, NONE, NONE, node.line)
+            w.later(.Value, node.kids[2])
+            w.later(.Value, node.kids[1])
+            w.later(.Value, node.kids[0])
+        },
+        .Table => {
+            w.emit(kind, NONE, NONE, node.line)
+            w.list(tree, at, 0, .Entry, .LastEntry)
+        },
+        .Interp => {
+            w.emit(kind, NONE, NONE, node.line)
+            w.list(tree, at, 0, .Value, .Value)
+        },
+        _ => fail misplaced(tree, at),
+    }
+}
+
+// --- The table of the contract ---
+
+priv const COMPOUND: str = " + - * / // % ^ .. "
+priv const BINARY: str = " + - * / // % ^ .. == ~= < <= > >= and or "
+priv const UNARY: str = " - not # "
+
+priv fn one_of(list: str, word: str) -> bool { !word.contains(" ") && list.contains(" $word ") }
+
+/// Number of kids, and which of `text` and `note` may be used.
+priv fn well_formed(node: Node) -> bool {
+    let count = node.kids.len()
+    let plain = node.text.is_empty() && node.note.is_empty()
+    let named = !node.text.is_empty() && node.note.is_empty()
+    match node.kind {
+        .Block | .Table | .Interp | .Names | .Exprs | .Params => plain,
+        .Local | .Assign | .While | .Repeat | .Index | .Keyed => plain && count == 2,
+        .Do | .Return | .CallStmt | .Paren | .Item => plain && count == 1,
+        .Break | .Continue | .Blank | .Nil | .True | .False => plain && count == 0,
+        .If => plain && (count == 2 || count == 3),
+        .ForNum => plain && (count == 4 || count == 5),
+        .ForIn | .IfExpr => plain && count == 3,
+        .Call => plain && count >= 1,
+        .Method => named && count >= 1,
+        .LocalFn | .Field | .Named | .Cast => named && count == 1,
+        .TypeDecl | .Number => named && count == 0,
+        .Compound => named && count == 2 && one_of(COMPOUND, node.text),
+        .Binary => named && count == 2 && one_of(BINARY, node.text),
+        .Unary => named && count == 1 && one_of(UNARY, node.text),
+        .Fn => node.text.is_empty() && (node.note.is_empty() || node.note == "method") && count == 2,
+        .Comment => (node.note.is_empty() || node.note == "end") && count == 0,
+        .Str => node.note.is_empty() && count == 0,
+        .Varargs => node.text.is_empty() && count == 0,
+        .Name => !node.text.is_empty() && count == 0,
+        .Func => count == 2,
+    }
+}
+
+/// The value Luau gives a literal: `_` is skipped, a decimal goes to the nearest
+/// f64, and `0x` and `0b` stop at the largest u64 before they become an f64.
+priv fn number_value(text: str) -> Option<f64> {
+    let digits = text.replace("_", "")
+    if text.byte(0) == '_' || digits.is_empty() { return .None }
+    let first = digits.byte(0)
+    if first != '.' && (first < '0' || first > '9') { return .None }
+    let mark = if first == '0' && digits.len() > 2 { digits.byte(1) } else { 0u8 }
+    let shift: u32 = if mark is 'x' | 'X' { 4 } else if mark is 'b' | 'B' { 1 } else { 0 }
+    if shift == 0 { return try { Option.Some(std.num.parse_f64(digits)?) } catch { std.Malformed { .. } => Option.None } }
+    let value = 0u64
+    let full = false
+    for i in 2..digits.len() {
+        let c = digits.byte(i)
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 99 }
+        if digit >= (1u8 << shift.to_u8()) { return .None }
+        if value >> (64 - shift) != 0 { full = true }
+        value = (value << shift) | digit.to_u64()
+    }
+    .Some(if full { std.u64.MAX.to_f64() } else { value.to_f64() })
 }
