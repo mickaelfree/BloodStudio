@@ -9,6 +9,8 @@
 - Une normale absente est recalculée ; un nombre infini devient 0. Un index hors limites ou un fichier coupé est refusé.
 - Les os, l'animation du visage et les tangentes ne sont pas lus.
 
+- `asset_id(adresse)` : numéro du fichier d'après `MeshId`, `TextureID`… `assets_folder(BLOODSTUDIO_ASSETS, HOME)` : dossier où `studio assets DOSSIER` range chaque fichier sous son numéro. Un fichier absent n'est pas une erreur : dessiner une boîte.
+
 `sample(version, lignes, colonnes)` fabrique une forme de test dans chaque version.
 
 ## Essayer sur des fichiers
