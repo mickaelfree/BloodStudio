@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Run the studio command beside this program without blocking the window.
+static bool said(const char *text);
 static guint game_timer;
 static bool game_busy;
 // A save that arrives during an update is shared as soon as it ends.
@@ -77,14 +78,18 @@ static gboolean game_step(gpointer data) {
         test_step = 2;
         break;
     case 2:
-        if (mode != 1 || !strstr(gtk_label_get_text(GTK_LABEL(message)), "YOU WIN")) break;
+        // Only the scripts of the game decide who wins.
+        if (mode != 1 || !live_on || !said(" wins")) break;
         g_print("scripts ran\n"); fflush(stdout);
+        test_step = 20;
+        break;
+    case 20:
         if (!test_capture("game-play.png")) break;
         test_click(15);
         test_step = 3;
         break;
     case 3:
-        if (mode != 0) break;
+        if (mode != 0 || live_on) break;
         test_click(9);
         test_step = 4;
         break;
@@ -102,8 +107,185 @@ static gboolean game_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+extern void *bs_binary_current(void);
+extern double bs_edit_test_view(void *v);
+extern bool bs_edit_test_pick(void *v, const char *name);
+extern const char *bs_edit_test_name(void *v);
+extern bool bs_edit_test_dense(void *v);
+extern void bs_edit_test_orbit(void *v);
+
+// tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
+// the game: small, big, loop or screens.
+static void play_point(double x, double y) {
+    g_autoptr(GListModel) all = gtk_widget_observe_controllers(live.view);
+    for (guint i = 0; i < g_list_model_get_n_items(all); i++) {
+        g_autoptr(GObject) one = g_list_model_get_item(all, i);
+        if (GTK_IS_EVENT_CONTROLLER_MOTION(one)) g_signal_emit_by_name(one, "motion", x, y);
+    }
+}
+static gboolean play_step(gpointer data) {
+    const char *kind = data;
+    static int wait, pictures;
+    static double view;
+    static char *line;
+    static gint64 last, slowest, since;
+    static int64_t frames;
+    gint64 now = g_get_monotonic_time();
+    if (last && now - last > slowest) slowest = now - last;
+    last = now;
+    require_test(++wait < 1200, "play test timeout");
+    int before = test_step;
+    void *v = bs_binary_current();
+    switch (test_step) {
+    case 0:
+        if (!v || !project_view || !said("Jeu Roblox ouvert")) break;
+        require_test(bs_edit_test_pick(v, "Start"), "Start in Explorer");
+        test_step = 1;
+        break;
+    case 1:
+        if (!pictures && !test_capture("play-before.png")) break;
+        if (!strcmp(kind, "big")) {
+            // Then its camera turns, one picture after the other.
+            if (!pictures) require_test(bs_edit_test_dense(v), "a large place is drawn");
+            if (pictures == 1) slowest = 0; // without the time of the capture
+            if (++pictures <= 40) { bs_edit_test_orbit(v); break; }
+            if (bs_binary_pending()) break;
+            g_print("big: turning the edited place, longest pause %d ms\n", (int)(slowest / 1000));
+            pictures = 0;
+        }
+        view = bs_edit_test_view(v);
+        line = g_strdup(gtk_label_get_text(GTK_LABEL(hints)));
+        require_test(gtk_widget_is_sensitive(buttons[13]) && gtk_widget_is_sensitive(test_bar), "Play can be clicked");
+        test_click(13);
+        slowest = 0;
+        test_step = 2;
+        break;
+    case 2:
+        if (!live_on || !test_capture("play-loading.png")) break;
+        if (strcmp(kind, "small")) { test_step = 5; break; }
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 3;
+        break;
+    case 3:
+        if (live_on || !said("Partie arrêtée. Le jeu est intact.")) break;
+        require_test(mode == 0 && gtk_stack_get_visible_child(GTK_STACK(stack)) == canvas, "loading cancelled");
+        test_click(13);
+        test_step = 5;
+        break;
+    case 5:
+        if (!strcmp(kind, "loop")) {
+            if (!said("Loop.server.luau:3")) break;
+            require_test(!live_on && mode == 0, "the play stopped, not the editor");
+            test_step = 9;
+            break;
+        }
+        if (!said("En jeu")) break;
+        since = now;
+        slowest = 0;
+        frames = live.pictures;
+        wait = 0;
+        test_step = 6;
+        break;
+    case 6: // Let it run for two seconds, then look.
+        if (now - since < 2000000) break;
+        g_print("%s: %" G_GINT64_FORMAT " pictures in 2 s, longest pause %d ms\n", kind, live.pictures - frames, (int)(slowest / 1000));
+        require_test(live.pictures - frames >= 20, "the play moves in real time");
+        if (!test_capture("play-start.png")) break;
+        if (!strcmp(kind, "big")) { test_step = 8; break; }
+        if (!strcmp(kind, "screens")) {
+            // The first button of the bar at the bottom opens the shop.
+            play_point(live.w / 2.0 - 198, live.h - 52);
+            post(152, 1, live.w / 2.0f - 198, live.h - 52);
+            since = now;
+            test_step = 10;
+            break;
+        }
+        require_test(said("Bad.server.luau:3: "), "script error with its line");
+        post(152, 1, 100, 80); // the button of the game, below the bar of Roblox
+        test_step = 21;
+        break;
+    case 21:
+        // A message is found once.
+        if (!said("shop open")) break;
+        test_step = 22;
+        break;
+    case 22:
+        if (!test_capture("play-button.png")) break;
+        gtk_widget_grab_focus(live.view);
+        require_test(live_pressed(GDK_KEY_w, 0), "walk");
+        test_step = 7;
+        break;
+    case 7: // The pad teleports the player and changes the world.
+        if (!pictures) {
+            if (!said("Main.server.luau:14: moved")) break;
+            keys = 0;
+            since = now;
+            pictures = 1;
+        }
+        if (now - since < 500000 || !test_capture("play-moved.png")) break;
+        test_step = 12;
+        break;
+    case 12: { // An error of the play opens its script, on its line.
+        GtkWidget *found = NULL;
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 1);
+        for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w)) {
+            bool error = !g_strcmp0(g_object_get_data(G_OBJECT(w), "level"), "error");
+            require_test(gtk_widget_get_visible(w) == error, "only errors are shown");
+            if (error && strstr(gtk_label_get_text(GTK_LABEL(w)), "Odd.server.luau:3")) found = w;
+        }
+        if (!found) break;
+        if (!test_capture("play-errors.png")) break;
+        open_place(found);
+        test_step = 13;
+        break;
+    }
+    case 13:
+        if (live_on || mode != 0 || !code_shown) break;
+        require_test(cursor_line() == 3, "the line of the error");
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 0);
+        if (!test_capture("play-script.png")) break;
+        require_test(project_key(GDK_KEY_Escape, 0), "back to the game");
+        test_step = 14;
+        break;
+    case 14:
+        test_step = 9;
+        break;
+    case 8:
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 9;
+        break;
+    case 10:
+        if (!pictures) { pictures = said("shop open"); since = now; break; }
+        if (now - since < 500000 || !test_capture("play-screens.png")) break;
+        // The wheel over the list, not over the camera.
+        play_point(live.w * 0.21, live.h * 0.5);
+        post(153, 0, 0, -3);
+        pictures = 0;
+        test_step = 11;
+        break;
+    case 11:
+        if (!pictures) { pictures = said("list 180"); since = now; break; }
+        if (now - since < 500000 || !test_capture("play-scrolled.png")) break;
+        test_step = 8;
+        break;
+    case 9:
+        if (live_on || mode != 0) break;
+        require_test(gtk_stack_get_visible_child(GTK_STACK(stack)) == canvas && !timer, "back to the edited game");
+        require_test(bs_edit_test_view(v) == view && !strcmp(bs_edit_test_name(v), "Start"), "camera and selection kept");
+        require_test(!strcmp(line, gtk_label_get_text(GTK_LABEL(hints))), "same line under the window");
+        if (!test_capture("play-after.png")) break;
+        g_print("Play OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    if (test_step != before) wait = 0;
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
+    const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
+    if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }
     g_timeout_add(200, game_step, NULL);
 }

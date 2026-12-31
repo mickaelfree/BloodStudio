@@ -4,7 +4,9 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 #include "depth_clip.h"
+#include "play_gui.h"
 
 static cairo_surface_t *frame, *sky;
 static cairo_t *brush;

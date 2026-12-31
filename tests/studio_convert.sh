@@ -164,4 +164,8 @@ git -C "$game" push -qu origin main
 sed -i 's/55/60/' "$prices"
 say share "$game"; has 'publié'
 git -C "$tmp/remote.git" show main:src/ReplicatedStorage/Shop/Prices.blood | grep -q 60
+# A ready part added to the game travels too.
+"$studio" add "$game" monnaie >/dev/null
+say share "$game"; has 'publié'
+for path in studio.kits code/server/Monnaie.blood ui/Monnaie.ui; do git -C "$tmp/remote.git" show "main:$path" >/dev/null; done
 echo "studio convert passed: 504 scripts converted in $ms ms, built in $built ms"

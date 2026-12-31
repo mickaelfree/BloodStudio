@@ -1,162 +1,793 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Play a whole game in the window. The simulator is deterministic, so each
-// refresh plays every script again from the start with all touches so far.
+// Play a whole game in the window. The game stays loaded in bloodstudio-luau
+// --live and answers with what changed, see docs/PLAY.md. This file keeps the
+// visible world, moves the players in it and makes the picture. The edited
+// scene and the files of the project are never touched.
 namespace native_editor
 
-priv const REFRESH: f32 = 0.5
-priv const LONGEST_PLAY: f32 = 600.0
+// What live.h does, through the numbered fields of the window.
+priv const PLAY_START: i32 = 20 // write the folder, then the edited blocks. Read "1" when started
+priv const PLAY_SIZE: i32 = 21  // read "width height"
+priv const PLAY_EVENT: i32 = 22 // read "x y" of the current event
+priv const PLAY_NOTE: i32 = 23
+priv const PLAY_ORDERS: i32 = 24
+priv const PLAY_PAGE: i32 = 25 // "show" or "stop"
+priv const PLAY_PICTURE: i32 = 26 // four bytes per pixel, blue first, of the size last read
+priv const PLAY_SCREENS: i32 = 27 // the bytes of PlayGui.picture
+priv const PLAY_POINTER: i32 = 28 // read "x y"
+priv const PLAY_LOG: i32 = 29 // write "level, file, line, text", with tabs
+priv const PLACE_PICTURE: i32 = 30 // write the picture behind the edited project
+
+priv fn field_pair(field: i32) -> (f32, f32) needs { Ui } {
+    let words = read_field(field).split(" ")
+    if words.len() != 2 { return (0.0, 0.0) }
+    (number_in(words, 0), number_in(words, 1))
+}
+
+priv const STEP_SECONDS: f32 = 0.05
+priv const LOG_LINES: u64 = 30
+priv const HZ: f32 = 240.0
+priv const GRAVITY: f32 = 196.2
+priv const CLIMB: f32 = 1.1 // highest step climbed without a jump
+priv const REACH: f32 = 2.45 // half diagonal of the 2 x 4 x 2 body
+priv const NEAREST: f32 = 0.1
+priv const FARTHEST: f32 = 4000.0
+priv const SKY: u32 = 0xa9d2f0
+
+/// One visible part. x, y and z are its own unit axes.
+@derive(Copy)
+pub struct Solid {
+    id: u64, at: scene.Vec3, half: scene.Vec3,
+    x: scene.Vec3, y: scene.Vec3, z: scene.Vec3,
+    radius: f32, color: u32, alpha: f32, solid: bool,
+}
+
+priv struct Walker {
+    name: str,
+    ready: bool = false, // placed by the game
+    free: bool = true,   // false when dead or held by a script
+    at: scene.Vec3,
+    walk: f32 = 16.0, jump: f32 = 53.0,
+    fall: f32 = 0.0,     // vertical speed
+    grounded: bool = false,
+    held: bool = false, wants: bool = false,
+    ticks: f32 = 0.0,
+    touching: Vec<u64> = [],
+}
 
 pub struct Live {
-    priv program: str,
-    priv parts: str,
-    priv base: scene.Scene,
-    // Simulator number, then slot in the visible world.
-    priv slots: Vec<(u64, u64)>,
-    priv known: u64,
-    priv steps: Vec<sim.Step>,
-    priv touching: Vec<(u64, u64)>,
-    priv clock: f32 = 0.0,
-    priv next: f32 = 0.0,
+    priv world: Vec<Solid> = [],
+    priv slots: Map<u64, u64>,
+    priv people: Vec<Walker> = [],
+    priv cam: scene.Camera,
+    priv gui: PlayGui,
+    priv orders: str = "",
+    priv elapsed: f32 = 0.0,
+    priv waiting: bool = true, // an answer is on its way
+    priv playing: bool = false,
+    priv canvas: Canvas = Canvas {},
 }
 
-priv fn player_name(second: bool) -> str { if second { "Joueur2" } else { "Joueur" } }
+/// A picture and how near each of its points is.
+pub struct Canvas { w: i32 = 0, h: i32 = 0, pixels: Vec<u8> = [], depth: Vec<f32> = [] }
 
-priv fn live_world(base: scene.Scene, first: Vec<(u64, u64)>, known: u64, updates: str) -> (scene.Scene, Vec<(u64, u64)>) fails { scene.Error } {
-    let world = base.clone()
-    let slots = first.clone()
-    for line in updates.lines() {
-        let args = std.text.split_whitespace(line)
-        if args.len() != 10 { continue }
-        let id = std.num.parse_u64(args[0]) catch { _ => fail .Number }
-        let position = scene.vec(scalar(args[1])?, scalar(args[2])?, scalar(args[3])?)
-        let size = scene.vec(scalar(args[4])?, scalar(args[5])?, scalar(args[6])?)
-        let color = component(args[7])? * 65536 + component(args[8])? * 256 + component(args[9])?
-        if id > known {
-            let slot = world.add("Objet", position, size)?
-            world.paint(color)?
-            slots.push((id, slot))
-            continue
-        }
-        for i in 0u64..slots.len() {
-            let (number, slot) = slots[i]
-            if number != id { continue }
-            world.select(slot)?
-            if size.x == 0.0 { world.delete()?; break }
-            let .Some(p) = world.part(slot) else { break }
-            world.update(p.name, position, local_size(size, p.yaw))?
-            world.paint(color)?
-            break
-        }
+priv fn along(a: scene.Vec3, d: scene.Vec3, t: f32) -> scene.Vec3 { scene.vec(a.x + d.x * t, a.y + d.y * t, a.z + d.z * t) }
+priv fn less(a: scene.Vec3, b: scene.Vec3) -> scene.Vec3 { scene.vec(a.x - b.x, a.y - b.y, a.z - b.z) }
+priv fn inner(a: scene.Vec3, b: scene.Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+// --- What the game answers ---
+
+priv fn number_in(words: Vec<str>, i: u64) -> f32 {
+    if i >= words.len() { return 0.0 }
+    std.num.parse_f32(words[i]) ?? 0.0
+}
+
+priv fn plain_text(text: str) -> str {
+    let out = ""
+    let parts = text.split("\\\\")
+    for i in 0u64..parts.len() {
+        if i > 0 { out.push("\\") }
+        out.push(parts[i].replace("\\n", "\n").replace("\\t", "\t"))
     }
-    world.clear_selection()
-    world.finish_import()
-    (world, slots)
-}
-
-// The avatar box is 2 x 4 x 2. A small margin counts a block it rests against.
-priv fn in_contact(p: scene.Part, at: scene.Vec3) -> bool {
-    (p.position.x - at.x).abs() <= p.size.x * 0.5 + 1.1 &&
-        (p.position.y - at.y).abs() <= p.size.y * 0.5 + 2.1 &&
-        (p.position.z - at.z).abs() <= p.size.z * 0.5 + 1.1
-}
-
-pub fn Editor.start_live(mut e: Editor) needs { Ui, std.sys.Fs } {
-    let .Some(g) = e.game.clone() else { return }
-    let data = std.sys.Fs.read_regular_bounded_nofollow("${g.root}/build/editor.play", 2097152) catch { std.sys.IoError { .. } => {
-        Ui.set(8, "Les scripts du jeu sont absents. Lancez studio sync.")
-        return
-    } }
-    let program = data.to_str() catch { std.Malformed { .. } => return }
-    let parts = ""
-    let slots = Vec.new<(u64, u64)>()
-    for slot in 1u64..(e.file.parts.capacity() + 1) {
-        let .Some(p) = e.file.parts.part(slot) else { continue }
-        let folder = "Map"
-        for m in g.maps {
-            if slot >= m.first && slot <= m.last {
-                folder = (std.path.file_name(m.path) catch { std.NotFound => "Map" }).split(".")[0].clone()
-            }
-        }
-        slots.push((slots.len() + 1, slot))
-        parts.push(p.play_line(slots.len(), folder))
-    }
-    let at = e.player.position
-    parts.push("__start(${at.x},${at.y},${at.z})\n")
-    let steps = Vec.new<sim.Step>()
-    steps.push(sim.Step { at: 0.0, action: "join", args: [player_name(false)] })
-    if e.duo { steps.push(sim.Step { at: 0.0, action: "join", args: [player_name(true)] }) }
-    e.live = .Some(Live { program, parts, base: e.file.parts.clone(), known: slots.len(), slots: move slots, steps: move steps, touching: [] })
-    e.live_tick(0.0)
-}
-
-pub fn Editor.live_tick(mut e: Editor, dt: f32) needs { Ui } {
-    let .Some(live) = e.live.clone() else { return }
-    live.clock += dt
-    let now = Vec.new<(u64, u64)>()
-    let touched = false
-    for who in 0u64..(if e.duo { 2 } else { 1 }) {
-        let at = if who == 1 { e.player2.position } else { e.player.position }
-        for (number, slot) in live.slots {
-            let .Some(p) = e.file.parts.part(slot) else { continue }
-            if !in_contact(p, at) { continue }
-            now.push((who, number))
-            if !live.touching.contains((who, number)) {
-                live.steps.push(sim.Step { at: live.clock, action: "touch", args: [player_name(who == 1), "#$number"] })
-                touched = true
-            }
-        }
-    }
-    live.touching = move now
-    if touched || live.clock >= live.next {
-        live.next = live.clock + REFRESH
-        let source = sim.finish(live.program, live.parts, live.steps, live.clock + 0.01)
-        let status = if live.clock > LONGEST_PLAY || source.len() > 2097152 { 9i32 } else { Ui.execute(source) }
-        if status == -1 {
-            Ui.set(8, "Module Luau absent. Lancez make luau pour exécuter les scripts.")
-            e.live = .None
-            return
-        }
-        if status != 0 {
-            Ui.set(8, "Les scripts sont arrêtés : partie trop longue ou calcul trop lourd. Relancez Jouer.")
-            e.live = .None
-            return
-        }
-        let seen = sim.read_log(read_field(9))
-        let (world, slots) = live_world(live.base, live.slots_at_start(), live.known, read_field(10)) catch { err => {
-            Ui.set(8, "Un script a créé un bloc invalide ($err).")
-            e.live = .None
-            return
-        } }
-        e.file.parts = move world
-        live.slots = move slots
-        let lines = Vec.new<str>()
-        for t in seen.texts {
-            // PLAYER NAME TEXT: the first player's screen is shown.
-            let words = t.split(" ")
-            if words.len() > 2 && words[0] == player_name(false) { lines.push(std.text.join(words[2..words.len()].to_vec(), " ")) }
-        }
-        if !seen.log.is_empty() { lines.push(seen.log[seen.log.len() - 1].clone()) }
-        let state = if seen.errors > 0 { "Erreur" } else { "En jeu" }
-        Ui.set(8, "$state   ›   ${std.text.join(lines, "   /   ")}")
-    }
-    e.live = .Some(move live)
-}
-
-priv fn Live.slots_at_start(l: Live) -> Vec<(u64, u64)> {
-    let out = Vec.new<(u64, u64)>()
-    for (number, slot) in l.slots { if number <= l.known { out.push((number, slot)) } }
     out
 }
 
-test "scripts move, remove and create visible blocks" {
-    let base = scene.Scene.new()
-    let _ = base.add("A", scene.vec(0.0, 0.0, 0.0), scene.vec(2.0, 2.0, 2.0))?
-    let _ = base.add("B", scene.vec(9.0, 0.0, 0.0), scene.vec(2.0, 2.0, 2.0))?
-    let slots: Vec<(u64, u64)> = [(1, 1), (2, 2)]
-    let (world, after) = live_world(base, slots, 2, "1 0 5 0 2 2 2 255 0 0\n2 9 0 0 0 0 0 0 0 0\n3 1 1 1 1 1 1 0 255 0\n")?
-    let .Some(moved) = world.part(1) else { assert false; return }
-    assert moved.position.y == 5.0 && world.part(2).is_none()
-    assert after.len() == 3 && world.live_count() == 2
-    assert in_contact(moved, scene.vec(0.0, 8.0, 0.0))
-    assert !in_contact(moved, scene.vec(0.0, 8.5, 0.0))
+// part ID X Y Z LX LY LZ R G B YAW CLEAR SOLID PITCH ROLL, angles as Orientation.
+// `src/A.server.luau:3: reason` is a script and a line. The line of a script
+// in Blood is the one of its Luau: only its file can be opened.
+priv fn log_line(level: str, text: str) -> str {
+    let head = if level == "error" { "Erreur   ›   " } else if level == "warn" { "Attention   ›   " } else { "" }
+    let file = ""
+    let line: u64 = 0
+    let words = text.split(":")
+    if text.starts_with("src/") && words.len() > 2 {
+        let digits = words[1].split(" ")
+        let n: u64 = std.num.parse_u64(digits[0]) ?? 0
+        if n > 0 {
+            file = words[0].clone()
+            if file.ends_with(".luau") { line = n }
+        }
+    }
+    "$level\t$file\t$line\t$head$text"
+}
+
+priv fn solid_of(id: u64, words: Vec<str>) -> Solid {
+    let turn = 0.017453293f32
+    let (sy, cy) = ((number_in(words, 11) * turn).sin(), (number_in(words, 11) * turn).cos())
+    let (sp, cp) = ((number_in(words, 14) * turn).sin(), (number_in(words, 14) * turn).cos())
+    let (sr, cr) = ((number_in(words, 15) * turn).sin(), (number_in(words, 15) * turn).cos())
+    let half = scene.vec(number_in(words, 5) * 0.5, number_in(words, 6) * 0.5, number_in(words, 7) * 0.5)
+    let shade = number_in(words, 8).to_i32().to_u32() * 65536 + number_in(words, 9).to_i32().to_u32() * 256 + number_in(words, 10).to_i32().to_u32()
+    Solid {
+        id, at: scene.vec(number_in(words, 2), number_in(words, 3), number_in(words, 4)), half,
+        x: scene.vec(cy * cr + sy * sp * sr, cp * sr, cy * sp * sr - sy * cr),
+        y: scene.vec(sy * sp * cr - cy * sr, cp * cr, sy * sr + cy * sp * cr),
+        z: scene.vec(sy * cp, -sp, cy * cp),
+        radius: inner(half, half).sqrt(), color: shade, alpha: 1.0 - number_in(words, 12), solid: number_in(words, 13) != 0.0,
+    }
+}
+
+priv fn Live.put(mut l: Live, s: Solid) {
+    if l.slots.lookup(s.id) is .Some(slot) { l.world[slot] = s; return }
+    l.slots.insert(s.id, l.world.len())
+    l.world.push(s)
+}
+
+priv fn Live.drop_part(mut l: Live, id: u64) {
+    let .Some(slot) = l.slots.lookup(id) else { return }
+    let last = l.world.len() - 1
+    if slot != last {
+        l.world[slot] = l.world[last]
+        l.slots.insert(l.world[slot].id, slot)
+    }
+    let _ = l.world.pop() catch { std.NotFound => return }
+    let _ = l.slots.remove(id)
+}
+
+// Returns the messages to show, and why the play stops, if it does.
+priv fn Live.take_answer(mut l: Live, text: str) -> (Vec<str>, str) {
+    let said = Vec.new<str>()
+    let hidden: u64 = 0
+    for line in text.lines() {
+        if l.gui.apply(line) { continue }
+        let w = line.split("\t")
+        if w.len() < 2 { continue }
+        if w[0] == "fail" { return (said, plain_text(line[5..line.len()])) }
+        if w[0] == "log" && w.len() == 3 {
+            if said.len() >= LOG_LINES { hidden += 1; continue }
+            said.push(log_line(w[1], plain_text(w[2])))
+            continue
+        }
+        if w[0] == "at" || w[0] == "walk" {
+            let name = plain_text(w[1])
+            for i in 0u64..l.people.len() {
+                if l.people[i].name != name { continue }
+                if w[0] == "walk" {
+                    l.people[i].walk = number_in(w, 2)
+                    l.people[i].jump = number_in(w, 3)
+                    l.people[i].free = number_in(w, 4) != 0.0
+                    continue
+                }
+                // The game speaks of the HumanoidRootPart, one stud above the centre of the body.
+                l.people[i].at = scene.vec(number_in(w, 2), number_in(w, 3) - 1.0, number_in(w, 4))
+                l.people[i].ready = true
+                l.people[i].fall = 0.0
+            }
+            continue
+        }
+        let id = std.num.parse_u64(w[1]) ?? continue
+        if w[0] == "part" && w.len() >= 16 { l.put(solid_of(id, w)) }
+        if w[0] == "gone" { l.drop_part(id) }
+    }
+    if hidden > 0 { said.push("info\t\t0\t… et $hidden autres messages") }
+    (said, "")
+}
+
+// --- Moving a player ---
+
+// How deep the 2 x 4 x 2 body at `c` is in this part, along each of its axes.
+// All three are positive when they overlap. The sign of `side` leads outside.
+priv fn overlap(s: Solid, c: scene.Vec3, margin: f32) -> (scene.Vec3, scene.Vec3) {
+    let d = less(c, s.at)
+    let side = scene.vec(inner(d, s.x), inner(d, s.y), inner(d, s.z))
+    let deep = scene.vec(
+        s.half.x + s.x.x.abs() + 2.0 * s.x.y.abs() + s.x.z.abs() + margin - side.x.abs(),
+        s.half.y + s.y.x.abs() + 2.0 * s.y.y.abs() + s.y.z.abs() + margin - side.y.abs(),
+        s.half.z + s.z.x.abs() + 2.0 * s.z.y.abs() + s.z.z.abs() + margin - side.z.abs())
+    (deep, side)
+}
+
+priv fn inside(deep: scene.Vec3) -> bool { deep.x > 0.0 && deep.y > 0.0 && deep.z > 0.0 }
+
+priv fn blocked(near: Vec<Solid>, c: scene.Vec3) -> bool {
+    for s in near {
+        let (deep, _) = overlap(s, c, -0.001)
+        if inside(deep) { return true }
+    }
+    false
+}
+
+priv fn outward(axis: scene.Vec3, side: f32) -> scene.Vec3 { if side < 0.0 { scene.vec(-axis.x, -axis.y, -axis.z) } else { axis } }
+
+// One move out of each part, by the shortest way. A low step is climbed.
+priv fn Walker.settle(mut p: Walker, near: Vec<Solid>, walked: bool) {
+    for _round in 0..3 {
+        let moved = false
+        for s in near {
+            let (deep, side) = overlap(s, p.at, 0.0)
+            if !inside(deep) { continue }
+            let n = outward(s.x, side.x)
+            let far = deep.x
+            if deep.y < far { far = deep.y; n = outward(s.y, side.y) }
+            if deep.z < far { far = deep.z; n = outward(s.z, side.z) }
+            if n.y < 0.7 {
+                // The way up, through the most upright side.
+                let up = outward(s.y, s.y.y)
+                let high = deep.y
+                let above = inner(less(p.at, s.at), up)
+                if s.x.y.abs() > up.y { up = outward(s.x, s.x.y); high = deep.x; above = inner(less(p.at, s.at), up) }
+                if s.z.y.abs() > up.y { up = outward(s.z, s.z.y); high = deep.z; above = inner(less(p.at, s.at), up) }
+                let rise = high / up.y.max(0.01) + 0.001
+                let raised = scene.vec(p.at.x, p.at.y + rise, p.at.z)
+                if walked && above > 0.0 && up.y > 0.7 && rise <= CLIMB && !blocked(near, raised) {
+                    p.at = raised
+                    p.grounded = true
+                    p.fall = 0.0
+                    moved = true
+                    continue
+                }
+            }
+            if n.y >= 0.7 {
+                // Straight up, so nobody slides down a slope.
+                p.at.y += far / n.y
+                p.grounded = true
+                if p.fall < 0.0 { p.fall = 0.0 }
+            } else {
+                p.at = along(p.at, n, far)
+                if n.y <= -0.7 && p.fall > 0.0 { p.fall = 0.0 }
+            }
+            moved = true
+        }
+        if !moved { return }
+    }
+}
+
+/// `dx` and `dz` are where the keys lead, in the world.
+priv fn Walker.advance(mut p: Walker, world: Vec<Solid>, dt: f32, dx: f32, dz: f32, jump: bool) {
+    if jump && !p.held { p.wants = true }
+    p.held = jump
+    if !p.ready || !p.free { p.wants = false; p.ticks = 0.0; return }
+    // Late frames are made up for, up to a tenth of a second.
+    p.ticks += dt.clamp(0.0, 0.1) * HZ
+    let near = Vec.new<Solid>()
+    let far = REACH + 1.0 + (p.walk.abs() + p.fall.abs() + 60.0) * 0.1
+    for s in world {
+        if !s.solid { continue }
+        let d = less(s.at, p.at)
+        let r = s.radius + far
+        if inner(d, d) < r * r { near.push(s) }
+    }
+    let length = (dx * dx + dz * dz).sqrt().max(1.0)
+    while p.ticks >= 1.0 {
+        p.ticks -= 1.0
+        if p.wants && p.grounded { p.fall = p.jump; p.grounded = false }
+        p.wants = p.wants && !p.grounded && p.fall < 0.0 && p.held
+        let walked = p.grounded
+        // Resting feet probe down a little: they follow a slope and notice an edge.
+        let down = if p.grounded { -0.07f32 } else { p.fall / HZ }
+        p.at = scene.vec(p.at.x + dx * p.walk / length / HZ, p.at.y + down, p.at.z + dz * p.walk / length / HZ)
+        p.grounded = false
+        p.settle(near, walked)
+        if !p.grounded { p.fall = if walked && p.fall <= 0.0 { 0.0 } else { (p.fall - GRAVITY / HZ).max(-300.0) } }
+    }
+}
+
+priv fn Walker.contacts(p: Walker, world: Vec<Solid>) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if !p.ready || !p.free { return out }
+    for s in world {
+        let d = less(s.at, p.at)
+        let r = s.radius + REACH + 0.2
+        if inner(d, d) > r * r { continue }
+        let (deep, _) = overlap(s, p.at, 0.1)
+        if inside(deep) { out.push(s.id) }
+    }
+    out
+}
+
+// --- The picture: every part in one depth buffer ---
+
+@derive(Copy)
+pub struct Eye { x: f32, y: f32, z: f32 } // z goes away from the camera
+
+pub struct View { center: scene.Vec3, right: scene.Vec3, up: scene.Vec3, back: scene.Vec3, distance: f32, focal: f32, side: f32, top: f32 }
+
+priv fn View.turn(v: View, a: scene.Vec3) -> Eye { Eye { x: inner(a, v.right), y: inner(a, v.up), z: -inner(a, v.back) } }
+
+priv fn mixed(a: u32, b: u32, t: f32) -> u32 {
+    let out = 0u32
+    for shift in [65536u32, 256u32, 1u32] {
+        let x = ((a / shift) % 256).to_f32()
+        let y = ((b / shift) % 256).to_f32()
+        out += (x + (y - x) * t).clamp(0.0, 255.0).to_i32().to_u32() * shift
+    }
+    out
+}
+
+// Same shades as the edited scene: light from above, one side darker.
+priv fn lit(color: u32, n: scene.Vec3, far: f32) -> u32 {
+    let x = if n.x > 0.0 { 0.57f32 } else { 0.78f32 }
+    let y = if n.y > 0.0 { 1.0f32 } else { 0.40f32 }
+    let z = if n.z > 0.0 { 0.81f32 } else { 0.62f32 }
+    let shade = (x * n.x * n.x + y * n.y * n.y + z * n.z * n.z).min(1.0) * 0.95
+    mixed(mixed(0, color, shade), SKY, (far / 1500.0 - 0.1).clamp(0.0, 0.8))
+}
+
+priv fn Canvas.dot(mut l: Canvas, i: u64, color: u32) {
+    l.pixels[i * 4] = (color % 256).to_u8()
+    l.pixels[i * 4 + 1] = (color / 256 % 256).to_u8()
+    l.pixels[i * 4 + 2] = (color / 65536 % 256).to_u8()
+}
+
+priv fn Canvas.color_at(l: Canvas, i: u64) -> u32 {
+    l.pixels[i * 4].to_u32() + l.pixels[i * 4 + 1].to_u32() * 256 + l.pixels[i * 4 + 2].to_u32() * 65536
+}
+
+// One flat side. 1/distance is linear on the screen, so it is exact everywhere.
+priv fn Canvas.side(mut l: Canvas, v: View, corners: [Eye; 4], normal: Eye, color: u32, alpha: f32) {
+    let xs: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ys: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let n: u64 = 0
+    let half_w = l.w.to_f32() * 0.5
+    let half_h = l.h.to_f32() * 0.5
+    for i in 0u64..4 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 4]
+        if a.z >= NEAREST {
+            xs[n] = half_w + a.x * v.focal / a.z
+            ys[n] = half_h - a.y * v.focal / a.z
+            n += 1
+        }
+        if (a.z >= NEAREST) != (b.z >= NEAREST) {
+            let t = (NEAREST - a.z) / (b.z - a.z)
+            xs[n] = half_w + (a.x + (b.x - a.x) * t) * v.focal / NEAREST
+            ys[n] = half_h - (a.y + (b.y - a.y) * t) * v.focal / NEAREST
+            n += 1
+        }
+    }
+    if n < 3 { return }
+    let low = ys[0]
+    let high = ys[0]
+    for i in 1u64..n { low = low.min(ys[i]); high = high.max(ys[i]) }
+    let first = (low - 0.5).ceil().max(0.0)
+    let last = (high - 0.5).ceil().min(l.h.to_f32())
+    if !(first < last) { return }
+    let plane = normal.x * corners[0].x + normal.y * corners[0].y + normal.z * corners[0].z
+    if plane.abs() < 0.000001 { return }
+    let across = normal.x / (v.focal * plane)
+    let downward = -normal.y / (v.focal * plane)
+    let wide = l.w.to_u64()
+    for row in first.to_i32()..last.to_i32() {
+        let y = row.to_f32() + 0.5
+        let from = 1.0e9f32
+        let to = -1.0e9f32
+        for i in 0u64..n {
+            let k = if i + 1 == n { 0u64 } else { i + 1 }
+            if (ys[i] <= y) == (ys[k] <= y) { continue }
+            let x = xs[i] + (y - ys[i]) * (xs[k] - xs[i]) / (ys[k] - ys[i])
+            from = from.min(x)
+            to = to.max(x)
+        }
+        let start = (from - 0.5).ceil().max(0.0)
+        let end = (to - 0.5).ceil().min(l.w.to_f32())
+        if !(start < end) { continue }
+        let z = normal.z / plane + (start + 0.5 - half_w) * across + (y - half_h) * downward
+        let base = row.to_u64() * wide
+        for i in (base + start.to_i32().to_u64())..(base + end.to_i32().to_u64()) {
+            if z > l.depth[i] {
+                if alpha >= 1.0 {
+                    l.depth[i] = z
+                    l.dot(i, color)
+                } else { l.dot(i, mixed(l.color_at(i), color, alpha)) }
+            }
+            z += across
+        }
+    }
+}
+
+priv fn corner(o: Eye, u: Eye, su: f32, w: Eye, sw: f32) -> Eye {
+    Eye { x: o.x + u.x * su + w.x * sw, y: o.y + u.y * su + w.y * sw, z: o.z + u.z * su + w.z * sw }
+}
+
+/// The centre of a part from the eye, unless it leaves no mark on the picture.
+pub fn Canvas.sees(l: Canvas, v: View, s: Solid) -> Option<Eye> {
+    let c = v.turn(less(s.at, v.center))
+    c.z += v.distance
+    if c.z + s.radius < NEAREST || c.z - s.radius > FARTHEST { return .None }
+    if c.x.abs() * v.focal - c.z * l.w.to_f32() * 0.5 > s.radius * v.side { return .None }
+    if c.y.abs() * v.focal - c.z * l.h.to_f32() * 0.5 > s.radius * v.top { return .None }
+    if s.radius * v.focal < 0.4 * c.z { return .None } // smaller than a pixel
+    .Some(c)
+}
+
+priv fn Canvas.cube(mut l: Canvas, v: View, s: Solid, color: u32) {
+    let .Some(c) = l.sees(v, s) else { return }
+    let axes: [scene.Vec3; 3] = [s.x, s.y, s.z]
+    let sizes: [f32; 3] = [s.half.x, s.half.y, s.half.z]
+    let turned: [Eye; 3] = [v.turn(s.x), v.turn(s.y), v.turn(s.z)]
+    for i in 0u64..3 {
+        let a = turned[i]
+        let seen = -(c.x * a.x + c.y * a.y + c.z * a.z)
+        if seen.abs() <= sizes[i] { continue }
+        let sign = if seen < 0.0 { -1.0f32 } else { 1.0f32 }
+        let j = (i + 1) % 3
+        let k = (i + 2) % 3
+        let m = sizes[i] * sign
+        let u = turned[j]
+        let w = turned[k]
+        let o = Eye { x: c.x + a.x * m, y: c.y + a.y * m, z: c.z + a.z * m }
+        let ju = sizes[j]
+        let kw = sizes[k]
+        l.side(v, [corner(o, u, -ju, w, -kw), corner(o, u, ju, w, -kw), corner(o, u, ju, w, kw), corner(o, u, -ju, w, kw)], a,
+            lit(color, outward(axes[i], sign), c.z), s.alpha)
+    }
+}
+
+pub fn Canvas.view(l: Canvas, cam: scene.Camera) -> View {
+    let focal = l.h.to_f32() * 0.714074
+    let half_w = l.w.to_f32() * 0.5
+    let half_h = l.h.to_f32() * 0.5
+    View { center: cam.target, right: cam.right(), up: cam.up(), back: cam.back(), distance: cam.distance, focal,
+        side: (focal * focal + half_w * half_w).sqrt(), top: (focal * focal + half_h * half_h).sqrt() }
+}
+
+/// The only way in for Play and for the preview of a large place: every part,
+/// then the figures of the players.
+pub fn Canvas.paint(mut l: Canvas, cam: scene.Camera, world: Vec<Solid>, bodies: Vec<Solid>) {
+    let total = l.w.to_u64() * l.h.to_u64()
+    if l.depth.len() != total {
+        l.pixels = Vec.filled<u8>(total * 4, 0)
+        l.depth = Vec.filled<f32>(total, 0.0)
+    }
+    let v = l.view(cam)
+    for row in 0u64..l.h.to_u64() {
+        let y = (l.h.to_f32() * 0.5 - row.to_f32()) / v.focal
+        let high = (y * v.up.y - v.back.y) / (1.0 + y * y).sqrt()
+        let color = mixed(SKY, 0x5b9bd8, (high * 1.4).clamp(0.0, 1.0))
+        let base = row * l.w.to_u64()
+        for i in base..(base + l.w.to_u64()) { l.dot(i, color); l.depth[i] = 0.0 }
+    }
+    let clear = Vec.new<Solid>()
+    for s in world {
+        if s.alpha >= 1.0 { l.cube(v, s, s.color) } else if s.alpha > 0.0 { clear.push(s) }
+    }
+    for s in bodies { l.cube(v, s, s.color) }
+    for s in clear { l.cube(v, s, s.color) }
+}
+
+// The part under a click, by the ray through this pixel. Zero for the sky.
+priv fn Live.pick(l: Live, x: f32, y: f32) -> u64 {
+    let v = l.canvas.view(l.cam)
+    let a = (x - l.canvas.w.to_f32() * 0.5) / v.focal
+    let b = (l.canvas.h.to_f32() * 0.5 - y) / v.focal
+    let eye = along(v.center, v.back, v.distance)
+    let ray = along(along(scene.vec(-v.back.x, -v.back.y, -v.back.z), v.right, a), v.up, b)
+    let best = 0u64
+    let nearest = FARTHEST
+    for s in l.world {
+        if s.alpha <= 0.0 { continue }
+        let d = less(eye, s.at)
+        let from = 0.0f32
+        let to = nearest
+        for (axis, half) in [(s.x, s.half.x), (s.y, s.half.y), (s.z, s.half.z)] {
+            let p = inner(d, axis)
+            let q = inner(ray, axis)
+            if q.abs() < 0.0000001 { if p.abs() > half { to = -1.0 }; continue }
+            let one = (-half - p) / q
+            let two = (half - p) / q
+            from = from.max(one.min(two))
+            to = to.min(one.max(two))
+        }
+        if from < to { nearest = from; best = s.id }
+    }
+    best
+}
+
+// --- The window ---
+
+priv fn player_name(second: bool) -> str { if second { "Joueur2" } else { "Joueur" } }
+
+// The blocks of the window, with edits that are not saved yet. Without any, the
+// game is read from its files, where nothing is lost.
+priv fn edited_parts(world: scene.Scene, maps: Vec<MapFile>) -> str {
+    let out = ""
+    for id in 1u64..(world.capacity() + 1) {
+        let .Some(p) = world.part(id) else { continue }
+        let folder = "Map"
+        for m in maps { if id >= m.first && id <= m.last { folder = (std.path.file_name(m.path) catch { std.NotFound => "Map" }).split(".")[0].clone() } }
+        let size = p.local_size()
+        let color = p.color ?? 0xbfcbd6
+        out.push("__part($id,${std.json.encode(folder)},${std.json.encode(p.name)},\"${p.class_name()}\",${p.position.x},${p.position.y},${p.position.z},${size.x},${size.y},${size.z},${color / 65536},${(color / 256) % 256},${color % 256},${p.yaw * 90})\n")
+    }
+    out
+}
+
+priv fn play_camera() -> scene.Camera {
+    let cam = scene.Camera.new()
+    cam.target = scene.vec(0.0, 5.0, 0.0)
+    cam.yaw = 0.0
+    cam.pitch = 0.30
+    cam.distance = 16.0
+    cam
+}
+
+priv fn Editor.live_root(e: Editor) -> str {
+    if e.project.opened { return e.project.root.clone() }
+    if e.game is .Some(g) { g.root.clone() } else { "" }
+}
+
+priv fn Editor.begin_live(mut e: Editor, duo: bool) needs { Ui } {
+    if e.project.pending.is_some() || Ui.building() { Ui.set(8, "Attendez la fin de la construction."); return }
+    let parts = ""
+    if !e.project.opened && e.dirty && e.game is .Some(g) { parts = edited_parts(e.file.parts, g.maps) }
+    Ui.set(PLAY_START, "${e.live_root()}\n$parts")
+    if read_field(PLAY_START) != "1" { Ui.set(8, "La commande studio est absente. Lancez make studio."); return }
+    Ui.set(PLAY_NOTE, "Chargement…\n\nÉchap annule")
+    let l = Live { gui: PlayGui.new(), slots: Map.new<u64, u64>(), cam: play_camera() }
+    for second in [false, true] {
+        if second && !duo { continue }
+        l.people.push(Walker { name: player_name(second), at: scene.vec(0.0, 0.0, 0.0) })
+        l.orders.push("join\t${player_name(second)}\t${if second { "4" } else { "0" }}\t10\t0\n")
+    }
+    e.stride = rest_stride()
+    e.stride2 = rest_stride()
+    e.live = .Some(move l)
+    e.duo = duo
+    e.mode = 1
+    Ui.duo(duo)
+    e.controls()
+    Ui.set(10, "ZQSD / WASD ou flèches   ·   Espace pour sauter   ·   Clic droit pour tourner   ·   Échap pour arrêter")
+    Ui.set(8, "Chargement du jeu…")
+}
+
+priv fn Editor.end_live(mut e: Editor, note: str) needs { Ui } {
+    if e.live.is_none() { return }
+    e.live = .None
+    Ui.set(PLAY_PAGE, "stop")
+    e.mode = 0
+    e.duo = false
+    Ui.duo(false)
+    e.controls()
+    if e.project.opened { e.project_hint() }
+    Ui.set(8, note)
+}
+
+// The local figure of play_boxes, without the blocks of the edited scene.
+priv fn Editor.bodies(e: Editor) -> Vec<Solid> {
+    let out = Vec.new<Solid>()
+    let last = e.play_offset()
+    for b in e.play_boxes() {
+        if b.id > last { continue }
+        let half = scene.vec(b.size.x * 0.5, b.size.y * 0.5, b.size.z * 0.5)
+        let second = e.duo && b.id >= 16 && b.id <= 30
+        out.push(Solid { id: 0, at: b.center, half, x: b.right, y: b.up, z: b.back, radius: inner(half, half).sqrt(),
+            color: if second { second_suit(b.id - 15) } else { wardrobe_color(e, b.id) }, alpha: 1.0, solid: false })
+    }
+    out
+}
+
+priv fn Live.follow(mut l: Live) {
+    let count: u64 = 0
+    let sum = scene.vec(0.0, 0.0, 0.0)
+    for p in l.people { if p.ready { count += 1; sum = along(sum, p.at, 1.0) } }
+    if count == 0 { return }
+    let n = count.to_f32()
+    let middle = scene.vec(sum.x / n, sum.y / n, sum.z / n)
+    l.cam.focus(scene.vec(middle.x, middle.y + 1.5, middle.z))
+    for p in l.people {
+        let d = less(p.at, middle)
+        if p.ready { l.cam.distance = l.cam.distance.max(inner(d, d).sqrt() * 1.9 + 6.0) }
+    }
+}
+
+// Tell the game where everybody is and what they touch, then ask for a step.
+priv fn Live.ask(mut l: Live) -> str {
+    let out = std.mem.replace(mut l.orders, "")
+    for i in 0u64..l.people.len() {
+        if !l.people[i].ready { continue }
+        let name = l.people[i].name.clone()
+        let at = l.people[i].at
+        if l.people[i].free { out.push("at\t$name\t${at.x}\t${at.y + 1.0}\t${at.z}\n") }
+        let now = l.people[i].contacts(l.world)
+        for id in l.people[i].touching { if !now.contains(id) { out.push("leave\t$name\t$id\n") } }
+        for id in now { if !l.people[i].touching.contains(id) { out.push("touch\t$name\t$id\n") } }
+        l.people[i].touching = move now
+    }
+    out.push("step\t${l.elapsed.min(0.5)}\n")
+    l.elapsed = 0.0
+    l.waiting = true
+    out
+}
+
+/// The clock of a scene without a game folder: nothing runs beside it.
+pub fn Editor.live_tick(mut e: Editor, dt: f32) needs { Ui } { e.live_frame(0, dt) }
+
+priv fn held(bits: i32, one: i32) -> f32 { if bits & one != 0 { 1.0 } else { 0.0 } }
+
+// The clock of the window while a game is played.
+priv fn Editor.live_frame(mut e: Editor, keys: i32, dt: f32) needs { Ui } {
+    let .Some(l) = std.mem.replace(mut e.live, .None) else { return }
+    let (wide, high) = field_pair(PLAY_SIZE)
+    if l.playing || !l.orders.is_empty() {
+        if wide.to_i32() != l.canvas.w || high.to_i32() != l.canvas.h {
+            l.canvas.w = wide.clamp(0.0, 8192.0).to_i32()
+            l.canvas.h = high.clamp(0.0, 8192.0).to_i32()
+            if l.canvas.w > 0 && l.canvas.h > 0 { l.orders = "screen\t${l.canvas.w}\t${l.canvas.h}\n${l.orders}" }
+        }
+    }
+    if l.playing {
+        let ahead = l.cam.forward()
+        let right = l.cam.right()
+        for i in 0u64..l.people.len() {
+            let bits = if i == 0 { keys & 31 } else { (keys >> 5) & 31 }
+            let front = held(bits, 1) - held(bits, 2)
+            let side = held(bits, 8) - held(bits, 4)
+            let before = l.people[i].at
+            l.people[i].advance(l.world, dt, ahead.x * front + right.x * side, ahead.z * front + right.z * side, bits & 16 != 0)
+            let body = e.player
+            body.position = l.people[i].at
+            body.grounded = l.people[i].grounded
+            if i == 0 { e.player = body; e.stride.advance(before, body) } else { e.player2 = body; e.stride2.advance(before, body) }
+        }
+        l.follow()
+        l.elapsed += dt.max(0.0)
+        if !l.waiting && l.elapsed >= STEP_SECONDS { Ui.set(PLAY_ORDERS, l.ask()) }
+        if l.canvas.w > 0 && l.canvas.h > 0 {
+            l.canvas.paint(l.cam, l.world, if l.people[0].ready { e.bodies() } else { [] })
+            let (x, y) = field_pair(PLAY_POINTER)
+            Ui.set(PLAY_SCREENS, l.gui.picture(l.canvas.w, l.canvas.h, x, y))
+            Ui.set(PLAY_PICTURE, l.canvas.pixels)
+        }
+    } else if !l.orders.is_empty() && l.canvas.w > 0 && l.canvas.h > 0 {
+        // The first step waits behind the program: it starts every script.
+        Ui.set(PLAY_ORDERS, l.ask())
+    }
+    e.live = .Some(move l)
+}
+
+priv fn Editor.live_answer(mut e: Editor, text: str) needs { Ui } {
+    let .Some(l) = std.mem.replace(mut e.live, .None) else { return }
+    let (said, why) = l.take_answer(text)
+    let first = !l.playing
+    l.waiting = false
+    l.playing = true
+    let people = l.people.len()
+    e.live = .Some(move l)
+    if first && why.is_empty() {
+        Ui.set(PLAY_NOTE, "")
+        Ui.set(8, if people > 1 { "J1 · ZQSD ou WASD + Espace    J2 · Flèches + Entrée    Arrêter · Échap" } else { "En jeu   ·   Échap arrête la partie" })
+    }
+    for line in said { Ui.set(PLAY_LOG, line) }
+    if !why.is_empty() { e.end_live("Partie arrêtée. $why") }
+}
+
+priv fn Editor.live_input(mut e: Editor, cmd: i32, value: i32) needs { Ui } {
+    let .Some(l) = std.mem.replace(mut e.live, .None) else { return }
+    let (x, y) = field_pair(PLAY_EVENT)
+    if l.playing && e.mode == 1 {
+        if cmd == 151 { l.cam.orbit(x, y) }
+        else if cmd == 153 {
+            let (px, py) = field_pair(PLAY_POINTER)
+            let id = l.gui.wheel(px, py)
+            if id != 0 { l.orders.push("wheel\t${player_name(false)}\t$id\t$y\n") }
+            else { l.cam.distance = (l.cam.distance * (1.0 - y.clamp(-3.0, 3.0) * 0.1)).clamp(4.0, 400.0) }
+        }
+        else if cmd == 152 && value == 1 && l.gui.hit(x, y) != 0 {
+            l.orders.push("click\t${player_name(false)}\t${l.gui.hit(x, y)}\n")
+        } else if cmd == 152 && value == 1 {
+            let id = l.pick(x, y)
+            if id != 0 { l.orders.push("click\t${player_name(false)}\t$id\n") }
+            l.orders.push("key\t${player_name(false)}\tMouseButton1\tdown\nkey\t${player_name(false)}\tMouseButton1\tup\n")
+        } else if cmd == 154 {
+            l.orders.push("key\t${player_name(false)}\t${read_field(8)}\t${if value != 0 { "down" } else { "up" }}\n")
+        }
+    }
+    e.live = .Some(move l)
+}
+
+/// Play, pause and stop for a game with its own folder. True when the command
+/// is finished: during a play, nothing else may reach the edited scene.
+pub fn Editor.live_command(mut e: Editor, cmd: i32, value: i32) -> bool needs { Ui, BinaryUi, std.sys.Fs } {
+    if e.live.is_none() {
+        if (cmd != 13 && cmd != 95) || e.mode != 0 || e.live_root().is_empty() { return cmd >= 150 && cmd < 160 }
+        e.begin_live(cmd == 95)
+        return true
+    }
+    if cmd == 39 {
+        let (seconds, _) = field_pair(PLAY_EVENT)
+        if e.mode == 1 { e.live_frame(value, seconds) }
+    }
+    else if cmd == 150 { e.live_answer(read_field(8)) }
+    else if cmd > 150 && cmd < 160 { e.live_input(cmd, value) }
+    else if cmd == 13 && e.mode == 2 { e.mode = 1; e.controls(); Ui.set(8, "La partie reprend.") }
+    else if cmd == 14 { e.mode = 2; e.controls(); Ui.set(8, "Pause. Cliquez sur Jouer pour reprendre.") }
+    else if cmd == 15 { e.end_live("Partie arrêtée. Le jeu est intact.") }
+    else if cmd == 34 {
+        let (w, h) = field_pair(PLAY_EVENT)
+        e.w = w
+        e.h = h
+    }
+    else if cmd == 130 {
+        // A line of Output is clicked: the script opens where it failed.
+        let command = Ui.script_command()
+        if command == SCRIPT_OPEN_AT { e.end_live("Partie arrêtée. Le jeu est intact."); return false }
+        if command != SCRIPT_MARKS && command != SCRIPT_ERROR { Ui.set(8, "Arrêtez d’abord la partie, avec Échap.") }
+    }
+    else if cmd == 122 && value != RUN_SYNC {
+        // Work that began before the play still ends.
+        e.project_reply(value, read_field(8))
+        Ui.set(PLAY_PAGE, "show")
+    }
+    else if cmd == 90 || cmd == 91 || cmd == 105 || cmd == 40 { e.end_live("Partie arrêtée."); return false }
+    else if cmd == 97 || cmd == 98 || (cmd >= 123 && cmd <= 127) { Ui.set(8, "Arrêtez d’abord la partie, avec Échap.") }
+    true
+}
+
+priv fn test_solid(x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, roll: str) -> Solid {
+    solid_of(1, "part\t1\t$x\t$y\t$z\t$w\t$h\t$d\t200\t60\t50\t0\t0\t1\t0\t$roll".split("\t"))
+}
+
+test "answers create, move and remove parts, and stop with a reason" {
+    let l = Live { gui: PlayGui.new(), slots: Map.new<u64, u64>(), cam: scene.Camera.new() }
+    l.people.push(Walker { name: "Joueur", at: scene.vec(0.0, 0.0, 0.0) })
+    let (said, why) = l.take_answer("part\t4\t0\t1\t2\t2\t2\t2\t255\t0\t1\t0\t0.5\t1\t0\t0\npart\t9\t5\t1\t2\t2\t2\t2\t0\t0\t0\t90\t0\t0\t0\t0\nat\tJoueur\t1\t4\t2\nlog\terror\tsrc/A.luau:3: a\\nb\\\\n\n")
+    assert why.is_empty() && said == ["error\tsrc/A.luau\t3\tErreur   ›   src/A.luau:3: a\nb\\n"]
+    assert l.world.len() == 2 && l.world[0].color == 0xff0001 && l.world[0].alpha == 0.5 && l.world[0].solid
+    assert l.people[0].ready && l.people[0].at == scene.vec(1.0, 3.0, 2.0)
+    let _ = l.take_answer("gone\t4\npart\t9\t6\t1\t2\t2\t2\t2\t0\t0\t0\t0\t0\t0\t0\t0\n")
+    assert l.world.len() == 1 && l.world[0].id == 9 && l.world[0].at.x == 6.0
+    let (_, end) = l.take_answer("fail\ttoo long\n")
+    assert end == "too long"
+}
+
+test "a player falls, stands, climbs a step and a slope, and stops at a wall" {
+    let world: Vec<Solid> = [test_solid(0.0, -0.5, 0.0, 200.0, 1.0, 200.0, "0"), test_solid(10.0, 0.5, 0.0, 4.0, 1.0, 40.0, "0"), test_solid(20.0, 5.0, 0.0, 2.0, 10.0, 40.0, "0")]
+    let p = Walker { name: "A", at: scene.vec(0.0, 30.0, 0.0), ready: true }
+    for _ in 0..120 { p.advance(world, 0.016, 0.0, 0.0, false) }
+    assert p.grounded && (p.at.y - 2.0).abs() < 0.02 && p.at.x == 0.0
+    for _ in 0..38 { p.advance(world, 0.016, 1.0, 0.0, false) }
+    assert (p.at.y - 3.0).abs() < 0.02 && p.at.x > 8.0 && p.at.x < 13.0
+    for _ in 0..100 { p.advance(world, 0.016, 1.0, 0.0, false) }
+    assert (p.at.x - 18.0).abs() < 0.02 && (p.at.y - 2.0).abs() < 0.02
+    p.advance(world, 0.016, 0.0, 0.0, true)
+    for _ in 0..10 { p.advance(world, 0.016, 0.0, 0.0, true) }
+    assert p.at.y > 5.0 && !p.grounded
+    // Up a slope of twenty degrees. Without a key, nobody slides.
+    let slope: Vec<Solid> = [test_solid(0.0, 0.0, 0.0, 60.0, 1.0, 20.0, "20")]
+    let q = Walker { name: "B", at: scene.vec(-10.0, 5.0, 0.0), ready: true }
+    for _ in 0..120 { q.advance(slope, 0.016, 0.0, 0.0, false) }
+    let rest = q.at
+    assert q.grounded && (rest.x + 10.0).abs() < 0.01
+    for _ in 0..60 { q.advance(slope, 0.016, 1.0, 0.0, false) }
+    assert q.at.x > 4.0 && q.at.y > rest.y + 4.5 && q.contacts(slope) == [1u64]
+}
+
+test "the picture shows the nearest side and a click finds it" {
+    let l = Live { gui: PlayGui.new(), slots: Map.new<u64, u64>(), canvas: Canvas { w: 80, h: 60 }, cam: play_camera() }
+    l.cam.target = scene.vec(0.0, 0.0, 0.0)
+    l.cam.pitch = 0.0
+    l.cam.distance = 20.0
+    let far = test_solid(0.0, 0.0, -10.0, 10.0, 10.0, 2.0, "30")
+    let near = test_solid(0.0, 0.0, 4.0, 2.0, 2.0, 2.0, "0")
+    far.id = 7
+    near.id = 8
+    near.color = 0x0000ff
+    l.put(near)
+    l.put(far)
+    l.canvas.paint(l.cam, l.world, [])
+    let middle = l.canvas.color_at(30 * 80 + 40)
+    assert middle % 256 > 150 && middle / 65536 < 60
+    let beside = l.canvas.color_at(30 * 80 + 32)
+    assert beside / 65536 > 100 && l.canvas.color_at(0) / 65536 < 180
+    assert l.pick(40.0, 30.0) == 8 && l.pick(32.0, 30.0) == 7 && l.pick(1.0, 1.0) == 0
 }
