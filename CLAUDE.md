@@ -10,6 +10,12 @@ export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
 make game-tools
 ```
 
+## Aller vite sur un jeu
+
+- Avant de lire un jeu : `build/studio context JEU MOT…` (ou `--who NOM`, `--map`). Lire ensuite seulement les lignes données. `~` marque un lien à vérifier.
+- Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
+- Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun.
+
 ## Vérifier
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
