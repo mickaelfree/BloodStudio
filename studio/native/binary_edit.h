@@ -122,13 +122,20 @@ void bs_binary_mark(BinaryView *v, uint64_t i, int32_t kind) {
 // Rows already on screen change in place: the list keeps its position.
 void bs_binary_marked(BinaryView *v) {
     if (v) gtk_label_set_text(GTK_LABEL(v->hint), v->limit ? "Trop de blocs pour la vue : la liste contient tous les objets." :
-        v->faces->len ? "F : cadrer   ·   Clic droit : tourner   ·   Molette : avancer   ·   Clic du milieu : déplacer" : "Aucun bloc visible dans ce jeu.");
+        v->faces->len ? edit_hint : "Aucun bloc visible dans ce jeu.");
     for (guint i = 0; v && i < PAGE_ROWS && v->buttons[i]; ++i) {
         BinaryRow *r = g_object_get_data(G_OBJECT(v->buttons[i]), "instance");
         GtkWidget *kind = gtk_widget_get_last_child(gtk_button_get_child(GTK_BUTTON(v->buttons[i])));
         gtk_label_set_text(GTK_LABEL(kind), r->class_name);
         gtk_label_set_xalign(GTK_LABEL(kind), 1);
     }
+}
+
+// The line above the view, for the keys of a play or those of the edited place.
+void bs_binary_playing(bool on) {
+    BinaryView *v = bs_binary_current();
+    if (v && on) gtk_label_set_text(GTK_LABEL(v->hint), "ZQSD / WASD ou flèches : marcher   ·   Espace : sauter   ·   Clic droit : tourner   ·   Molette : zoom   ·   Échap : arrêter");
+    else if (v && v->edit) bs_binary_marked(v);
 }
 
 static void edit_list(GObject *scroll, GParamSpec *spec, gpointer data) {
