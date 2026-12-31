@@ -20,7 +20,7 @@ Package {
     name: "greffe"
     entry: "greffe.main"
     caps: [.Env, .Stdio, .Fs]
-    deps: [Dep { name: "rbxl" } Dep { name: "rbxlx" }]
+    deps: [Dep { name: "rbxl" }, Dep { name: "rbxlx" }]
 }
 BLOOD
 cat >"$tmp/studio/greffe/main.blood" <<'BLOOD'
@@ -29,6 +29,12 @@ namespace greffe
 // greffe IN.rbxlx OUT.rbxl | greffe BASE.rbxl IN.rbxlx OUT.rbxl
 pub fn main() fails { std.sys.IoError, std.Malformed, rbxl.Bad } {
     provide { std.sys.Host } {
+        run() catch { rbxl.Bad { reason } => { std.sys.Stdio.eprintln(reason); ? }, _ => ? }
+    }
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, rbxl.Bad } {
+    {
         let a = std.os.args()
         if a.len() == 2 {
             let place = rbxlx.parse(std.sys.Fs.read_text(a[0])?)?
