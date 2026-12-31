@@ -232,7 +232,9 @@ void bs_push_dialog(const uint8_t *root, size_t rn, const uint8_t *place, size_t
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
         // Long paths wrap: the natural height alone would hide the last line.
-        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
+        int rows = 2;
+        for (const char *c = list; *c && rows < 11; c++) rows += *c == '\n';
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), rows * 20);
         gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 220);
         gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), lines);
