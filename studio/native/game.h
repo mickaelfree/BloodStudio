@@ -112,6 +112,7 @@ extern double bs_edit_test_view(void *v);
 extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
 extern bool bs_edit_test_dense(void *v);
+extern void bs_edit_test_orbit(void *v);
 
 // tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
 // the game: small, big, loop or screens.
@@ -142,8 +143,16 @@ static gboolean play_step(gpointer data) {
         test_step = 1;
         break;
     case 1:
-        if (!test_capture("play-before.png")) break;
-        if (!strcmp(kind, "big")) require_test(bs_edit_test_dense(v), "a large place is drawn");
+        if (!pictures && !test_capture("play-before.png")) break;
+        if (!strcmp(kind, "big")) {
+            // Then its camera turns, one picture after the other.
+            if (!pictures) require_test(bs_edit_test_dense(v), "a large place is drawn");
+            if (pictures == 1) slowest = 0; // without the time of the capture
+            if (++pictures <= 40) { bs_edit_test_orbit(v); break; }
+            if (bs_binary_pending()) break;
+            g_print("big: turning the edited place, longest pause %d ms\n", (int)(slowest / 1000));
+            pictures = 0;
+        }
         view = bs_edit_test_view(v);
         line = g_strdup(gtk_label_get_text(GTK_LABEL(hints)));
         require_test(gtk_widget_is_sensitive(buttons[13]) && gtk_widget_is_sensitive(test_bar), "Play can be clicked");

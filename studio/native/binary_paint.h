@@ -5,8 +5,8 @@
 #include <string.h>
 
 // The parts of a large place are one picture, made by live.blood. Its shape is
-// the one of the view, 640 by 480, with twice the points.
-enum { BS_PICTURE_W=1280, BS_PICTURE_H=960 };
+// the one of the view, 640 by 480, with more points.
+enum { BS_PICTURE_W=960, BS_PICTURE_H=720 };
 static cairo_surface_t *bs_picture;
 void bs_binary_picture(const uint8_t *pixels, size_t n);
 void bs_binary_picture(const uint8_t *pixels, size_t n) {

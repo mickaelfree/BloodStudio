@@ -194,7 +194,7 @@ play() { # KIND GAME
   HOME="$tmp/$1.home" XDG_RUNTIME_DIR="$tmp/$1.home" TMPDIR="$tmp/$1.home" BLOODSTUDIO_TEST_PLAY="$1" timeout 60 \
     "$build/test-display" "$build/BloodStudio" --game-test "$tmp/$1.shots" "$2/studio.game" >"$tmp/$1.log" 2>&1 &&
     grep -q "Play OK" "$tmp/$1.log" || { echo "FAIL window $1" >&2; cat "$tmp/$1.log" >&2; return 1; }
-  grep "pictures in" "$tmp/$1.log" || true
+  grep "longest pause" "$tmp/$1.log" || true
   # No program or edited block stays behind.
   test -z "$(find "$tmp/$1.home" -name 'bloodstudio-play-*')"
 }

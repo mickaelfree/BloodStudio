@@ -69,6 +69,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 - **`part`.** Trois champs suivent TRANSPARENCE : `SOLIDE TANGAGE ROULIS`. SOLIDE vaut 0 ou 1. Les angles sont ceux d'`Orientation`, en degrés.
 - **Bloc transparent.** Il est envoyé avec TRANSPARENCE 1 s'il arrête le joueur ou si un script attend son contact. Sinon : `gone`.
 - **`at`.** Le centre du HumanoidRootPart, dans les deux sens. Sous `FallenPartsDestroyHeight`, le joueur meurt puis revient. Un joueur mort ne reçoit pas de `at`.
+- **`walk NOM VITESSE SAUT LIBRE`.** Comment la fenêtre peut déplacer ce personnage : studs par seconde, vitesse de départ d'un saut, et 0 s'il est mort ou ancré. Envoyé au début, puis à chaque changement.
 - **`join`.** La position ne sert qu'à un jeu sans SpawnLocation.
 - **`key`.** La touche déclenche aussi le `ProximityPrompt` le plus proche, à portée.
 - **`leave NOM`** sans ID : le joueur quitte la partie.
