@@ -9,20 +9,42 @@
 static EGLDisplay display = EGL_NO_DISPLAY;
 static EGLContext context = EGL_NO_CONTEXT;
 
-// A context without a window, for pictures. GtkGLArea brings its own.
-int32_t bs_gl_open(void) {
+static int start(EGLDisplay d) {
+    if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL)) return 0;
+    if (eglBindAPI(EGL_OPENGL_API)) {
+        const EGLint want[] = { EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+        EGLConfig config = NULL;
+        EGLint count = 0;
+        if (!eglChooseConfig(d, want, &config, 1, &count) || !count) config = EGL_NO_CONFIG_KHR;
+        const EGLint wish[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                                EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+        context = eglCreateContext(d, config, EGL_NO_CONTEXT, wish);
+        if (context != EGL_NO_CONTEXT && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
+            display = d;
+            return 1;
+        }
+        if (context != EGL_NO_CONTEXT) eglDestroyContext(d, context);
+        context = EGL_NO_CONTEXT;
+    }
+    eglTerminate(d);
+    return 0;
+}
+
+// A context without a window. way: 0 any, 1 as Mesa does, 2 through the list of
+// graphics cards, for drivers without the first way.
+int32_t bs_gl_open(int32_t way) {
     if (context != EGL_NO_CONTEXT) return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
-    display = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)) return 0;
-    if (!eglBindAPI(EGL_OPENGL_API)) return 0;
-    const EGLint want[] = { EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
-    EGLConfig config = NULL;
+    int mesa = epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_MESA_platform_surfaceless");
+    int cards = epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_platform_device")
+             && epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_device_enumeration");
+    if (way != 2 && mesa && start(eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL))) return 1;
+    if (way == 1 || !cards) return 0;
+    EGLDeviceEXT all[16];
     EGLint count = 0;
-    if (!eglChooseConfig(display, want, &config, 1, &count) || !count) config = EGL_NO_CONFIG_KHR;
-    const EGLint wish[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
-                            EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
-    context = eglCreateContext(display, config, EGL_NO_CONTEXT, wish);
-    return context != EGL_NO_CONTEXT && eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+    if (!eglQueryDevicesEXT(16, all, &count)) return 0;
+    for (EGLint i = 0; i < count; i++)
+        if (start(eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT, all[i], NULL))) return 1;
+    return 0;
 }
 
 void bs_gl_close(void) {
