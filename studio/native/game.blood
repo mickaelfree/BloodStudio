@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A game folder open in the editor. The studio command next to this program
+// follows Git. The window reloads the result when nothing is being edited.
+namespace native_editor
+
+priv struct MapFile {
+    path: str,
+    first: u64,
+    last: u64,
+    hash: str,
+}
+
+pub struct Game {
+    priv root: str,
+    priv revision: str = "",
+    priv opened: bool = false,
+    priv maps: Vec<MapFile> = [],
+}
+
+@derive(std.Json)
+priv struct SyncReply { ok: bool, message: str, revision: str }
+
+priv fn map_files(table: str) -> Vec<MapFile> {
+    let out = Vec.new<MapFile>()
+    let next: u64 = 1
+    for line in table.lines() {
+        let words = line.split(" ")
+        if words.len() != 3 { continue }
+        let count = std.num.parse_u64(words[1]) ?? 0
+        out.push(MapFile { path: words[0].clone(), first: next, last: next + count - 1, hash: words[2].clone() })
+        next += count
+    }
+    out
+}
+
+// Parts keep their file. New parts go to the last map. Comments at the top of a file survive.
+priv fn map_text(world: scene.Scene, maps: Vec<MapFile>, index: u64, old: str) -> str {
+    let m = maps[index].clone()
+    let out = ""
+    for line in old.lines() {
+        if !line.starts_with("#") { break }
+        out.push("$line\n")
+    }
+    let end = if index + 1 == maps.len() { world.capacity() } else { m.last }
+    for id in m.first..(end + 1) {
+        if world.part(id) is .Some(p) { out.push(p.script()) }
+    }
+    out
+}
+
+priv fn commands_of(text: str) -> str fails { scene.Error } {
+    let s = scene.Scene.new()
+    for line in text.lines() { s.command(line)? }
+    s.rbxlx()
+}
+
+priv fn hash_of(text: str) -> str {
+    let out = Vec.new<u8>()
+    for b in std.crypto.sha256(text) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+pub fn Editor.open_game(mut e: Editor, path: str) needs { Ui } {
+    if e.dirty {
+        Ui.set(8, "Enregistrez d’abord la scène actuelle, puis ouvrez le jeu.")
+        return
+    }
+    let root = std.path.parent(path) catch { std.NotFound => "." }
+    e.game = .Some(Game { root: if root.is_empty() { "." } else { root } })
+    Ui.set(8, "Ouverture du jeu…")
+    if !Ui.studio(e.game_root(), "sync") {
+        e.game = .None
+        Ui.set(8, "La commande studio est absente. Lancez make studio.")
+    }
+}
+
+priv fn Editor.game_root(e: Editor) -> str {
+    if e.game is .Some(g) { g.root.clone() } else { "" }
+}
+
+/// Called every few seconds. Files stay still while there are unsaved edits.
+pub fn Editor.game_tick(e: Editor) needs { Ui } {
+    if e.game.is_some() && !e.dirty && e.mode == 0 && e.drag.is_none() {
+        let _ = Ui.studio(e.game_root(), "sync")
+    }
+}
+
+pub fn Editor.game_reply(mut e: Editor, text: str) needs { Ui, std.sys.Fs } {
+    let .Some(g) = e.game.clone() else { return }
+    let answer = std.json.decode<SyncReply>(text) catch { std.json.Bad { .. } => {
+        Ui.set(8, "Jeu · Mise à jour impossible. Lancez studio check pour voir l’erreur.")
+        return
+    } }
+    if !answer.ok {
+        Ui.set(8, "Jeu · ${answer.message}")
+        return
+    }
+    if answer.revision == g.revision {
+        if !answer.message.is_empty() { Ui.set(8, "Jeu · ${answer.message}") }
+        return
+    }
+    // The next tick offers this version again.
+    if e.dirty || e.mode != 0 || e.drag.is_some() { return }
+    let place = std.sys.Fs.read_regular_bounded_nofollow("${g.root}/build/editor.rbxlx", 8388608) catch { std.sys.IoError { .. } => return }
+    let table = std.sys.Fs.read_regular_bounded_nofollow("${g.root}/build/editor.maps", 262144) catch { std.sys.IoError { .. } => return }
+    let file = import_scene.open_document(place) catch { import_scene.Invalid { reason, .. } => {
+        Ui.set(8, "Jeu · $reason")
+        return
+    } }
+    let maps = map_files(table.to_str() catch { std.Malformed { .. } => {
+        Ui.set(8, "Jeu · Liste des cartes illisible.")
+        return
+    } })
+    let cam = e.cam
+    let fly = e.fly
+    let name = std.path.file_name(g.root) catch { std.NotFound => "Jeu" }
+    let first = !g.opened
+    e.replace(move file, name)
+    if !first { e.cam = cam; e.fly = fly }
+    e.game = .Some(Game { root: g.root.clone(), revision: answer.revision.clone(), opened: true, maps: move maps })
+    e.inspect()
+    e.controls()
+    e.draw()
+    Ui.follow_game(true)
+    let note = if first { "Jeu ouvert. Les nouvelles versions arrivent toutes seules." } else { "Nouvelle version du jeu reçue." }
+    Ui.set(8, if answer.message.is_empty() { note } else { answer.message })
+}
+
+/// Save edited maps into the game, then let studio share them.
+pub fn Editor.save_game(mut e: Editor) needs { Ui, std.sys.Fs } {
+    let .Some(g) = e.game.clone() else { return }
+    if !read_field(7).trim().is_empty() {
+        Ui.set(8, "Le code du jeu se trouve dans le dossier code. Videz Main avant d’enregistrer la carte.")
+        return
+    }
+    let changed = Vec.new<(str, str)>()
+    for i in 0u64..g.maps.len() {
+        let m = g.maps[i].clone()
+        let path = "${g.root}/${m.path}"
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) catch { std.sys.IoError { .. } => {
+            Ui.set(8, "Lecture impossible : ${m.path}. Rien n’a été enregistré.")
+            return
+        } }
+        let old = data.to_str() catch { std.Malformed { .. } => {
+            Ui.set(8, "${m.path} n’est pas du texte UTF-8. Rien n’a été enregistré.")
+            return
+        } }
+        let text = map_text(e.file.parts, g.maps, i, old)
+        let next = commands_of(text) catch { err => {
+            Ui.set(8, "${m.path} : $err. Rien n’a été enregistré.")
+            return
+        } }
+        if !text.contains("add ") && !text.contains("spawn ") && !text.contains("seat ") {
+            Ui.set(8, "${m.path} serait vide. Gardez au moins un bloc.")
+            return
+        }
+        if hash_of(old) == m.hash {
+            let before = commands_of(old) catch { err => {
+                Ui.set(8, "${m.path} : $err. Rien n’a été enregistré.")
+                return
+            } }
+            if next != before { changed.push((path, text)) }
+        } else {
+            // Someone changed this file after it was opened. Keep both.
+            let copy = "${g.root}/build/conflit-${i + 1}.scene"
+            std.sys.Fs.write_atomic(copy, text) catch { std.sys.IoError { kind, .. } => {
+                Ui.set(8, "${m.path} a changé ailleurs et la copie a échoué ($kind). Gardez cette fenêtre ouverte.")
+                return
+            } }
+            Ui.set(8, "${m.path} a changé ailleurs. Votre version est dans $copy. Rien n’a été remplacé.")
+            return
+        }
+    }
+    for (path, text) in changed {
+        std.sys.Fs.write_atomic(path, text) catch { std.sys.IoError { kind, .. } => {
+            Ui.set(8, "Écriture impossible ($kind) : $path")
+            return
+        } }
+    }
+    e.dirty = false
+    e.heading()
+    Ui.set(8, "Carte enregistrée. Publication…")
+    let _ = Ui.studio(g.root, "share")
+}

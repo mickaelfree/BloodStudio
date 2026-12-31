@@ -32,6 +32,7 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `select ID` | Select an existing part. |
 | `move DX DY DZ` | Translate the selection by a relative offset. |
 | `scale FX FY FZ` | Multiply the three dimensions about the part center. All factors must be positive. |
+| `turn QUARTERS` | Rotate by 0 to 3 quarter turns about Y. |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |

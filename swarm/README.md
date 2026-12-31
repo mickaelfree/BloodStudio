@@ -28,6 +28,8 @@ Les tâches qui attendent la fusion comptent dans le plafond : si la fusion rale
 
 **Plafond : 3 au départ.** Il se change avec l'accord du propriétaire, car toutes les sessions partagent le même forfait. Ne jamais le dépasser. Ce dossier ne lance rien tout seul.
 
+Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood Studio qui suivent cette branche.
+
 ## Message à un agent
 
 > Lis `CLAUDE.md`, puis fais la tâche `swarm/tasks/ID.task` sur la branche `task/ID`.

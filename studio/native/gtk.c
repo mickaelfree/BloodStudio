@@ -511,6 +511,7 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
 }
 static void photo_shutdown(void);
 static void shot_shutdown(void);
+void bs_follow_game(bool on);
 void bs_quit(void) {
     if (binary_dock) bs_unmount_binary();
     fitting_close();
@@ -518,6 +519,7 @@ void bs_quit(void) {
     shot_shutdown();
     bs_account_close();
     if (timer) g_source_remove(timer);
+    bs_follow_game(false);
     g_free(script_status); g_free(updates);
     for(int i=0;i<97;i++) g_slist_free(instances[i]);
     gtk_window_destroy(win);
@@ -540,6 +542,7 @@ void bs_photo(bool recapture) {
 }
 #include "exercise.h"
 #include "fusion_test.h"
+#include "game.h"
 
 // An optional, separately built Luau process lives next to the executable.
 // No shell, user-supplied paths, environment or inherited editor descriptors.

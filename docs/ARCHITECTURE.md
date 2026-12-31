@@ -27,6 +27,8 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio check DOSSIER` | Vérifie tout et liste les erreurs par fichier. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxlx`, à ouvrir dans Roblox Studio. |
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |
+| `studio sync DOSSIER` | Récupère la dernière version Git et rafraîchit la vue de l'éditeur. |
+| `studio share DOSSIER` | Enregistre les cartes dans Git et les envoie en ligne. |
 | `studio swarm DOSSIER [PLAFOND [ACTIVES]]` | Choisit les prochaines tâches sans conflit de fichiers. |
 
 Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : sources à corriger. `studio build` se passe de Rojo, Node et Python.
@@ -43,7 +45,21 @@ Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : source
 | Images | Blood Photo | `studio/photo` | à brancher |
 | Sons | Audio | `studio/audio` | à brancher |
 | Effets, miniatures | Art | `art` | à brancher |
-| Éditeur graphique | Portage de Rustudio | `studio/native` | à brancher |
+| Éditeur graphique | Portage de Rustudio | `studio/native` | ouvre et enregistre les cartes |
+
+## Le jeu dans Blood Studio
+
+**File → Open**, puis choisir le fichier `studio.game` du jeu, ou `build/BloodStudio games/CoinRush/studio.game`.
+
+- **Recevoir :** toutes les 10 secondes, l'éditeur suit la branche Git du dossier. Le travail fusionné par les agents apparaît dans la fenêtre, sans perdre la position de la caméra. Rien ne bouge pendant une modification ou une partie.
+- **Envoyer :** enregistrer écrit chaque carte modifiée dans son fichier, puis crée une version Git et l'envoie sur la branche suivie. Une carte invalide n'est pas envoyée.
+- **Conflit :** si la même carte a changé en ligne, aucune version n'est écrasée et l'éditeur le dit.
+
+Un nouveau bloc va dans la dernière carte. Dans un fichier `.scene` modifié, seuls les commentaires du début sont gardés.
+
+**Jouer** simule aujourd'hui le personnage et les collisions. Les scripts du jeu n'y sont pas encore exécutés : c'est la tâche `test-simulateur`. Rien n'est envoyé à Roblox par cette synchronisation.
+
+Test : `make smoke-editor`.
 
 ## Trois niveaux de test
 

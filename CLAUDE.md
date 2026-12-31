@@ -13,6 +13,7 @@ make studio
 ## Vérifier
 
 - `make smoke` : jeux complets, de Blood à la place relue. À lancer souvent.
+- `make smoke-editor` : un jeu ouvert dans la fenêtre reçoit et publie des changements.
 - `make check` : types, lint et tests Blood.
 - `make test` : tout, y compris les tests Python. Avant de rendre une tâche.
 - `node --test tests/*.test.mjs` après un changement dans `agents/`.

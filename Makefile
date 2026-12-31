@@ -66,7 +66,10 @@ example: studio
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
 
 # Full path of one game: check, build twice, native tests, then reopen the place.
-.PHONY: smoke
+.PHONY: smoke smoke-editor
+smoke-editor: studio native
+	bash tests/studio_editor.sh
+
 smoke: studio tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 
