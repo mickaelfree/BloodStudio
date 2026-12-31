@@ -103,6 +103,54 @@ static GtkWidget *edit_entry(BinaryView *v, GtkWidget *row, const char *tip) {
     return entry;
 }
 
+extern void bs_script_event(int what, const char *text);
+
+// Explorer writes the language after the class, and its search finds it.
+void bs_binary_mark(BinaryView *v, uint64_t i, int32_t kind) {
+    if (!v || i >= v->rows->len) return;
+    BinaryRow *r = g_ptr_array_index(v->rows, i);
+    char *cut = strstr(r->class_name, " · ");
+    if (cut) *cut = 0;
+    char *name = g_strconcat(r->class_name, kind == 1 ? " · Blood" : kind == 2 ? " · Luau" : "", NULL);
+    g_free(r->class_name);
+    r->class_name = name;
+    g_autofree char *text = g_strdup_printf("%s\n%s\n%d", r->name, r->class_name, r->id);
+    g_free(r->search);
+    r->search = g_utf8_casefold(text, -1);
+}
+
+// Rows already on screen change in place: the list keeps its position.
+void bs_binary_marked(BinaryView *v) {
+    if (v) gtk_label_set_text(GTK_LABEL(v->hint), v->limit ? "Trop de blocs pour la vue : la liste contient tous les objets." :
+        v->faces->len ? "F : cadrer   ·   Clic droit : tourner   ·   Molette : avancer   ·   Clic du milieu : déplacer" : "Aucun bloc visible dans ce jeu.");
+    for (guint i = 0; v && i < PAGE_ROWS && v->buttons[i]; ++i) {
+        BinaryRow *r = g_object_get_data(G_OBJECT(v->buttons[i]), "instance");
+        GtkWidget *kind = gtk_widget_get_last_child(gtk_button_get_child(GTK_BUTTON(v->buttons[i])));
+        gtk_label_set_text(GTK_LABEL(kind), r->class_name);
+        gtk_label_set_xalign(GTK_LABEL(kind), 1);
+    }
+}
+
+static void edit_list(GObject *scroll, GParamSpec *spec, gpointer data) {
+    (void)scroll; (void)spec;
+    bs_binary_marked(data);
+}
+
+// The read-only view keeps its own words. This one is for a person who edits.
+static void edit_words(BinaryView *v) {
+    for (GtkWidget *w = gtk_widget_get_first_child(v->header); w; w = gtk_widget_get_next_sibling(w))
+        if (GTK_IS_BUTTON(w) && !g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)), "Reset view"))
+            gtk_button_set_label(GTK_BUTTON(w), "Vue de départ");
+    g_object_set(v->search, "placeholder-text", "Nom, classe, Blood ou Luau", NULL);
+    gtk_button_set_label(GTK_BUTTON(v->previous), "Avant");
+    gtk_button_set_label(GTK_BUTTON(v->next), "Après");
+    gtk_button_set_label(GTK_BUTTON(v->focus), "Cadrer · F");
+    gtk_widget_set_tooltip_text(v->focus, "Placer la caméra devant l’objet choisi (F)");
+    gtk_button_set_label(GTK_BUTTON(v->parent), "Parent");
+    gtk_widget_set_tooltip_text(v->parent, "Aller à l’objet qui contient celui-ci");
+    g_signal_connect(v->scroll, "notify::child", G_CALLBACK(edit_list), v);
+}
+
 void bs_binary_project(BinaryView *v, const uint8_t *name, size_t n) {
     if (v->edit) return;
     v->filename = g_strndup((const char *)name, n);
@@ -160,7 +208,9 @@ void bs_binary_project(BinaryView *v, const uint8_t *name, size_t n) {
     gtk_box_remove(GTK_BOX(lower), v->details_scroll);
     gtk_expander_set_child(GTK_EXPANDER(more), v->details_scroll);
     g_object_unref(v->details_scroll);
+    edit_words(v);
     bs_project_view(true);
+    bs_script_event(138, ""); // Blood finds the file of every script.
 }
 
 // While studio rebuilds the game, a second change waits for its result.
@@ -195,6 +245,7 @@ bool bs_edit_test_pick(BinaryView *v, const char *name) {
     }
     return false;
 }
+const char *bs_edit_test_class(BinaryView *v) { return v && v->selected ? v->selected->class_name : ""; }
 const char *bs_edit_test_name(BinaryView *v) { return v && v->selected ? v->selected->name : ""; }
 void bs_edit_test_type(BinaryView *v, int field, const char *text) {
     gtk_editable_set_text(GTK_EDITABLE(v->edit->entries[field]), text);

@@ -26,6 +26,26 @@ Trois impacts de puissance 120 sur un blindage de 45 enlèvent 225 points à une
 
 La traduction couvre une à huit fonctions entières `i32` avec des calculs, des conditions et des appels aux fonctions déjà définies. Les appels Roblox restent en Luau. Les formes courbes de Sculta sont approximées en blocs dans la scène. L’export GLB conserve le maillage.
 
+## Écrire un jeu Roblox existant en Blood
+
+Reçois d’abord le jeu avec **File → Pull from Roblox…**, ou ouvre son fichier `studio.game` avec **File → Open from File** (Ctrl+O). L’onglet **Script** s’affiche. Le menu **Script** compte les scripts en Blood et en Luau.
+
+1. **Script → Convertir tout le jeu en Blood**. La fenêtre reste utilisable pendant la conversion. Le jeu ne change pas : seuls les fichiers de `src/` changent de langage. Si des scripts restent en Luau, leur liste s’ouvre avec la raison. Clique sur une ligne pour ouvrir le script au bon endroit.
+2. Dans Explorer, chaque script dit **Blood** ou **Luau** après sa classe. Tape `blood` ou `luau` dans la recherche pour ne voir que ceux-là. Choisis un script puis **Modifier le code**.
+3. Enregistre avec **Ctrl+S**. Si une ligne n’est pas correcte, elle est soulignée et la raison s’affiche au-dessus. Le fichier garde alors sa version précédente et ton texte reste à l’écran.
+4. Pour revenir, choisis **Convertir tout le jeu en Luau**. Un script que tu n’as pas modifié retrouve son texte d’origine, octet pour octet.
+
+| Commande | Raccourci |
+| --- | --- |
+| Rechercher dans tous les scripts | Ctrl+Maj+F |
+| Convertir le script ouvert ou choisi en Blood | Ctrl+Maj+B |
+| Convertir le script ouvert ou choisi en Luau | Ctrl+Maj+L |
+| Enregistrer le script | Ctrl+S |
+| Revenir à la vue 3D | Échap |
+| Annuler la dernière modification, dans la vue 3D | Ctrl+Z |
+
+La recherche ignore les majuscules et montre 300 lignes au plus. Après une conversion, Ctrl+Z ne revient plus aux modifications faites avant elle. L’écriture Blood des scripts est décrite dans [CONVERSION.md](CONVERSION.md).
+
 ## Tester ton avatar dans Roblox Studio
 
 Cette fonction est sur la branche source. Elle reste à valider dans les deux éditeurs.
@@ -54,7 +74,7 @@ La préversion a été testée sur Linux x86-64 avec GTK 4 et GtkSourceView 5. L
 3. Ouvre **Home → Script**. Dans **Main.luau**, change les valeurs de `Color3.fromRGB`. Appuie sur F5. Le pont change de couleur dans la copie de test. Utilise ZQSD, WASD ou les flèches et la barre d’espace. Échap rétablit la scène.
 4. **File → Save to File As** crée un nouveau fichier RBXLX. Choisis un nom disponible. Tu peux le rouvrir dans **File → Open from File**.
 
-L’éditeur reconnaît son propre format limité à des blocs ancrés et un script serveur. Il ne sait pas encore ouvrir et modifier un jeu Roblox complet. Utilise uniquement des scripts de confiance. La séquence de jeu de la vidéo est ralentie de moitié.
+L’éditeur reconnaît son propre format limité à des blocs ancrés et un script serveur. Pour un jeu Roblox complet, voir [Écrire un jeu Roblox existant en Blood](#écrire-un-jeu-roblox-existant-en-blood). Utilise uniquement des scripts de confiance. La séquence de jeu de la vidéo est ralentie de moitié.
 
 Pour tourner un bloc, utilise **Rotate** puis glisse horizontalement de 60 pixels par quart de tour. Ctrl+R effectue un quart de tour directement. Échap annule le geste. Ctrl+X, Ctrl+C et Ctrl+V fonctionnent sur un bloc à la fois. Le presse-papiers de blocs reste dans l’application. Le menu **Window → Reset Layout** rétablit les panneaux.
 

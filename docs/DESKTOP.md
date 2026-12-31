@@ -60,6 +60,17 @@ Home, Model, Avatar, UI, Script and Plugins follow the Rustudio tab order. Unava
 - Alt+X toggles Explorer, Alt+G toggles the grid and F11 toggles fullscreen. Drag panel dividers to resize. Reopen closed panels from Window or choose Window → Reset Layout.
 - F5 starts or resumes Play. Shift+F5 or Escape stops it. The scene and script cannot be published during Play.
 
+## Write an existing Roblox game in Blood
+
+Open the `studio.game` file of a [received game](ROBLOX.md). The **Script** menu and tab then work on its `src/` folder:
+
+- **Convertir tout le jeu en Blood** or **en Luau**, or only the open or selected script (Ctrl+Shift+B, Ctrl+Shift+L). `studio convert` runs in the background. While it rewrites the files, the window refuses saves, edits and uploads. Scripts that cannot be converted keep their text and appear in a list with the reason and the line.
+- **Rechercher dans tous les scripts** (Ctrl+Shift+F) reads Blood and Luau files, ignores ASCII case and stops at 300 lines. A result opens the file at its line.
+- Explorer writes Blood or Luau after the class of each script. The file is found from the instance of `base/`, so a script renamed or moved in the window keeps its file. A script from `code/` has no file in `src/` and is changed there.
+- A Blood file is saved only when the game builds. Otherwise the previous file comes back, the typed text stays, and the line named by the converter is underlined.
+
+Greyed commands give their reason in a tooltip. `make smoke-editor` drives all of this on invented games with `tests/studio_roblox_editor.sh`. Add a folder to that script to keep the pictures.
+
 ## Sign in with Roblox on Linux
 
 ![The account menu before signing in](media/account.png)
