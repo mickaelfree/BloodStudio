@@ -310,23 +310,29 @@ void bs_gl_into(int32_t target, int32_t x, int32_t y, int32_t w, int32_t h) {
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)target);
     glViewport(x, y, w, h);
     glScissor(x, y, w, h);
+    glEnable(GL_SCISSOR_TEST);
+}
+
+// Draw only in this part of the place given to `into`. No size: everywhere.
+void bs_gl_only(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!w) glDisable(GL_SCISSOR_TEST);
+    else glScissor(x, y, w, h);
 }
 
 // what: 1 colour, 2 depth.
 void bs_gl_clear(int32_t what, float r, float g, float b, float a, float depth) {
     glDepthMask(GL_TRUE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glEnable(GL_SCISSOR_TEST);
     glClearColor(r, g, b, a);
     if (epoxy_is_desktop_gl()) glClearDepth(depth); else glClearDepthf(depth);
     glClear((what & 1 ? GL_COLOR_BUFFER_BIT : 0) | (what & 2 ? GL_DEPTH_BUFFER_BIT : 0));
-    glDisable(GL_SCISSOR_TEST);
 }
 
 // Copy colour (1) or depth (2) between places of the same size.
 void bs_gl_copy(int32_t from, int32_t to, int32_t what, int32_t w, int32_t h) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)from);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)to);
+    glDisable(GL_SCISSOR_TEST);
     glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, what & 1 ? GL_COLOR_BUFFER_BIT : GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 }
 
@@ -347,7 +353,6 @@ void bs_gl_state(int32_t flags) {
     else glDisable(GL_BLEND);
     SET(512, GL_POLYGON_OFFSET_FILL);
     if (flags & 512) glPolygonOffset(flags & 4 ? 1.0f : -1.0f, flags & 4 ? 2.0f : -2.0f);
-    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_DITHER);
     if (epoxy_is_desktop_gl()) {

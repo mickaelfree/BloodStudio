@@ -97,6 +97,17 @@ done
 cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
 cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
 
+# Shadows are drawn again only where something moved: it must not show. Lines
+# after an empty line come after a picture was drawn.
+shadow() { "$build/render-bin" "$out/shadows.rbxl" --camera 0,24,36,0,-30 --size 480x270 --moves "$1" -o "$2" >/dev/null; }
+printf "part\\t90001\\t0\\t9\\t4\\t$box\\n" > "$out/there"
+printf "part\\t90001\\t-14\\t7\\t2\\t$box\\n\\npart\\t90001\\t6\\t9\\t-3\\t$box\\n\\npart\\t90001\\t0\\t9\\t4\\t$box\\n" > "$out/walk"
+printf "part\\t90001\\t-14\\t7\\t2\\t$box\\n\\npart\\t90001\\t6\\t9\\t-3\\t$box\\n\\ngone\\t90001\\n" > "$out/left"
+for moves in there walk left; do shadow "$out/$moves" "$out/moves-$moves.png"; done
+! cmp -s "$out/moves-there.png" "$out/shadows.png" || fail "a new part throws nothing"
+cmp "$out/moves-there.png" "$out/moves-walk.png" || fail "a part that walked leaves shadows behind"
+cmp "$out/moves-left.png" "$out/shadows.png" || fail "a part that left keeps its shadow"
+
 # Bad orders are refused without a picture.
 for bad in "--camera 1,2" "--size 0x10" "--time -1" "--unknown 1"; do
     # shellcheck disable=SC2086
