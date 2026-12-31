@@ -13,6 +13,7 @@ tree.txt                       liste des objets, pour lire et chercher ; génér
 src/<chemin>/Nom.server.luau   Script
 src/<chemin>/Nom.client.luau   LocalScript
 src/<chemin>/Nom.luau          ModuleScript
+                               ou .blood au lieu de .luau : voir « Scripts en Blood »
 changes/*.edit                 modifications des autres objets
 code/ maps/ models/ ui/ …      ajouts en Blood, comme un jeu neuf
 ```
@@ -20,6 +21,16 @@ code/ maps/ models/ ui/ …      ajouts en Blood, comme un jeu neuf
 Le jeu final est **base + src + changes + ajouts en Blood**. Sans changement, le résultat est identique à l'origine, octet pour octet. Un type inconnu est conservé tel quel.
 
 `tree.txt` contient une ligne par objet : chemin, tabulation, classe. Un chemin s'écrit `Workspace/Map/Door[2]` (deuxième `Door` du même parent). `/ [ ] %` et les octets de contrôle d'un nom sont écrits `%2F`, etc. Un script qui contient des enfants garde le même nom de fichier ; ses enfants vont dans un dossier `Nom/`. Deux scripts de même chemin de fichier : le second devient `Nom[2].server.luau`. Une classe de script dont `RunContext` change le comportement reste une `Script`. Un script supprimé de `src` est supprimé du jeu ; un fichier nouveau crée un script, et les dossiers absents deviennent des `Folder`.
+
+## Scripts en Blood
+
+`studio convert DOSSIER` réécrit les scripts de `src/` en Blood exact (`docs/CONVERSION.md`). `build`, `push`, `play`, `make`, `pull`, `sync` et `share` acceptent les deux écritures.
+
+- Un script Blood qui dit encore la même chose que l'original garde le texte Luau d'origine : `build` juste après `convert` redonne `base/Place.rbxl`, octet pour octet. Un commentaire changé dans le fichier Blood (sauf `//!…`, qui compte comme du code) reste donc dans ce fichier et n'arrive pas dans le jeu tant que le code ne change pas.
+- Une erreur donne le fichier Blood et sa ligne : `line 12: …`.
+- `Nom.luau` et `Nom.blood` ensemble : erreur, il faut en garder un. Seule exception, une conversion interrompue : relancer `convert` la termine.
+- `pull` : un script Blood non modifié ici suit la nouvelle version, en Blood, ou en Luau si elle n'est pas convertible. Un code ou un commentaire modifié ici alors que le script a changé en ligne est un conflit, sauf si les deux programmes sont les mêmes. Un script nouveau en ligne arrive en Luau ; relancer `convert`.
+- Retour en Luau : `studio convert DOSSIER --to luau`. Un script non modifié retrouve son texte d'origine.
 
 ## Un fichier `changes/*.edit`
 
@@ -52,6 +63,8 @@ Après `add`, une colonne déjà présente prend la valeur par défaut du type, 
 | --- | --- |
 | `studio import FICHIER.rbxl DOSSIER` | Crée le projet à partir d'un fichier local. |
 | `studio pull DOSSIER [PLACE_ID]` | Première fois : télécharge le jeu. Ensuite : reçoit la nouvelle version sans écraser le travail local. |
+| `studio convert DOSSIER [--to luau]` | Réécrit les scripts de `src/` en Blood, ou de nouveau en Luau. |
+| `studio convert FICHIER` | Écrit la conversion d'un seul script sur la sortie standard. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |
 | `studio push DOSSIER` | Envoie un brouillon. |
 | `studio push DOSSIER --live PLACE_ID` | Publie pour les joueurs. Le numéro répété sert de confirmation. |
@@ -62,6 +75,7 @@ Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. 
 
 - `build` : `{"ok":true,"game":"NOM","output":"build/NOM.rbxl","changes":["Workspace/Door Transparency"],"issues":[]}` ; en erreur, `ok:false` et `issues` `[{path,message}]` ou `error`.
 - `sync` : suit Git, reconstruit `build/NOM.rbxl`, répond `{"ok","message","revision"}`.
+- `convert` : `{"ok":true,"converted":180,"kept":[{"path","line","reason"}]}` ; `converted` compte les scripts changés par cet appel, `kept` ceux qui restent tels quels. Deux versions différentes d'un script : `ok:false` et `conflicts`, rien n'est écrit.
 - `pull`, `push` et `rollback` : `{"ok":true,"version":N}`. Conflit de `pull` : `{"ok":false,"error":"…","conflicts":["chemin"]}`.
 
 Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
