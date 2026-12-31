@@ -96,33 +96,50 @@ priv fn read_base(root: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoE
     std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded("$root/$BASE", PLACE_LIMIT)?)
 }
 
-// What earlier uploads added from Blood. It leaves the original before each
-// build, so a map deleted here also leaves the game.
-priv fn added(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if !std.sys.Fs.exists("$root/base/added.txt")? { return [] }
-    let out = Vec.new<str>()
-    for line in std.sys.Fs.read_regular_bounded("$root/base/added.txt", 4_194_304)?.to_str()?.lines() {
-        if !line.is_empty() { out.push(line.clone()) }
+// What the last upload added from Blood: where, and the exact content.
+priv fn text_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    std.sys.Fs.read_regular_bounded(path, PLACE_LIMIT)?.to_str()?.clone()
+}
+
+priv fn split_from(root: str, data: Vec<u8>) -> Split needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, rbxl.Bad } {
+    let paths = Vec.new<str>()
+    for line in text_file("$root/base/added.txt")?.lines() { if !line.is_empty() { paths.push(line.clone()) } }
+    split(data, paths, text_file("$root/base/added.rbxlx")?)?
+}
+
+pub struct Assembly { data: Vec<u8>, changes: Vec<str>, issues: Vec<Issue>, added: Vec<str>, blood: str }
+
+// Put the Blood additions into the built game.
+priv fn join(mut out: Assembly, parts: Split, blood: str) fails { rbxl.Bad } {
+    let before = rbxl.open(out.data)?
+    let place = before.clone()
+    if !blood.is_empty() { out.added = rbxlx.graft(mut place, blood)?; out.blood = blood.clone() }
+    for path in out.added {
+        // Never erase something the game already had under the same name.
+        if before.find(path).is_some() {
+            out.issues.push(Issue { path: path.clone(), message: "ce nom existe déjà dans le jeu, ou l'ajout Blood a été modifié en ligne. Pour garder l'objet du jeu, retirez ou renommez le fichier Blood. Pour garder le vôtre, écrivez « remove $path » dans changes/." })
+        }
+        let same = match (parts.online.find(path), place.find(path)) {
+            (.Some(old), .Some(new)) => parts.ours.contains(path) && same_tree(parts.online, old, place, new),
+            _ => false,
+        }
+        if !same { out.changes.push("$path (ajout Blood)") }
     }
-    out
+    for path in parts.ours { if !out.added.contains(path) { out.changes.push("$path (ajout Blood retiré)") } }
+    for (from, property, to) in parts.links {
+        let .Some(id) = place.find(from) else { continue }
+        // A link changed in this project wins.
+        if (place.get(id, property) ?? "nil") != "nil" { continue }
+        if place.find(to).is_some() { place.set(id, property, "Ref", to)? }
+        else { out.changes.push("$from ($property ne pointe plus vers $to)") }
+    }
+    out.data = place.save()?
 }
-
-pub fn strip(data: Vec<u8>, paths: Vec<str>) -> Vec<u8> fails { BadTask } {
-    if paths.is_empty() { return data.clone() }
-    try {
-        let place = rbxl.open(data)?
-        let ids = Vec.new<i32>()
-        for path in paths { if place.find(path) is .Some(id) { ids.push(id) } }
-        for id in ids { place.remove(id)? }
-        place.save()?
-    } catch { rbxl.Bad { reason } => fail BadTask { reason } }
-}
-
-pub struct Assembly { data: Vec<u8>, changes: Vec<str>, issues: Vec<Issue>, added: Vec<str> }
 
 /// The final binary place of any game folder.
 priv fn assemble(root: str, i: Info, all: Vec<Source>) -> Assembly needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
-    let out = Assembly { data: [], changes: [], issues: [], added: [] }
+    let out = Assembly { data: [], changes: [], issues: [], added: [], blood: "" }
     let own = Vec.new<Source>()
     for s in all {
         if !(kind_of(s.path) is .Play) && !(kind_of(s.path) is .Test) { own.push(s.clone()) }
@@ -140,23 +157,12 @@ priv fn assemble(root: str, i: Info, all: Vec<Source>) -> Assembly needs { std.s
             out.data = rbxlx.parse(blood)?.save()?
             return out
         }
-        let made = project.build(strip(read_base(root)?, added(root)?)?, project_files(root)?)?
+        let parts = split_from(root, read_base(root)?)?
+        let made = project.build(parts.rest, project_files(root)?)?
         for c in made.changes { out.changes.push(c.clone()) }
         for x in made.issues { out.issues.push(Issue { path: x.path.clone(), message: x.message.clone() }) }
         out.data = made.data.clone()
-        if !blood.is_empty() && out.issues.is_empty() {
-            let place = rbxl.open(out.data)?
-            let before = rbxl.open(out.data)?
-            for path in rbxlx.graft(mut place, blood)? {
-                // Never erase something the game already had under the same name.
-                if before.find(path).is_some() {
-                    out.issues.push(Issue { path: path.clone(), message: "ce nom existe déjà dans le jeu : renommez l'ajout Blood ou l'objet d'origine" })
-                }
-                out.changes.push("$path (ajout Blood)")
-                out.added.push(path.clone())
-            }
-            out.data = place.save()?
-        }
+        if out.issues.is_empty() && (!blood.is_empty() || !parts.ours.is_empty()) { join(mut out, parts, blood)? }
     } catch { rbxl.Bad { reason } => fail BadTask { reason }, _ => ? }
     out
 }
@@ -220,8 +226,11 @@ priv fn import_file(file: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdi
     0
 }
 
-priv fn online(reason: str, unknown: bool) -> BadTask {
-    BadTask { reason: if unknown { "$reason Vérifiez le jeu sur Roblox avant tout nouvel envoi." } else { reason.clone() } }
+// Code 1: the network or Roblox said no. The project is not at fault.
+priv fn online(reason: str, unknown: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let more = if unknown { " Vérifiez le jeu sur Roblox avant tout nouvel envoi." } else { "" }
+    std.sys.Stdio.write_out(failure("$reason$more"))?
+    1
 }
 
 priv fn pull(root: str, place: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
@@ -238,15 +247,14 @@ priv fn pull(root: str, place: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std
             return 0
         }
         (v, cloud.download_version(i.place, v)?)
-    } catch { cloud.Failure { reason, .. } => fail BadTask { reason }, _ => ? }
+    } catch { cloud.Failure { reason, unknown, .. } => return online(reason, unknown)?, _ => ? }
     i.version = version
     if !known {
         start_project(root, i, data)?
         std.sys.Stdio.write_out("{\"ok\":true,\"version\":$version,\"changed\":true,\"game\":${quote(i.name)}}\n")?
         return 0
     }
-    let gone = added(root)?
-    let next = project.update(strip(read_base(root)?, gone)?, strip(data, gone)?, project_files(root)?) catch { rbxl.Bad { reason } => fail BadTask { reason }, _ => ? }
+    let next = try { project.update(split_from(root, read_base(root)?)?.rest, split_from(root, data)?.rest, project_files(root)?)? } catch { rbxl.Bad { reason } => fail BadTask { reason }, _ => ? }
     if !next.conflicts.is_empty() {
         // Keep the new file beside the project, to compare by hand.
         std.sys.Fs.make_dir_all("$root/build")?
@@ -285,12 +293,13 @@ priv fn push(root: str, confirm: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             fail BadTask { reason: "la version en ligne est $now, celle de studio.game est ${i.version}. $hint" }
         }
         cloud.upload(i.place, made.data, live)?
-    } catch { cloud.Failure { reason, unknown, .. } => fail online(reason, unknown), _ => ? }
+    } catch { cloud.Failure { reason, unknown, .. } => return online(reason, unknown)?, _ => ? }
     // What is online is the new starting point. The edits are now part of it.
     i.version = version
     if i.existing {
         std.sys.Fs.write_atomic("$root/$BASE", made.data)?
         std.sys.Fs.write_atomic("$root/base/added.txt", "${std.text.join(made.added, "\n")}\n")?
+        std.sys.Fs.write_atomic("$root/base/added.rbxlx", made.blood)?
         for f in project_files(root)? { if f.path.starts_with("changes/") && f.path.ends_with(".edit") { std.sys.Fs.remove("$root/${f.path}")? } }
     }
     std.sys.Fs.write_atomic("$root/studio.game", info_text(i))?
@@ -300,7 +309,7 @@ priv fn push(root: str, confirm: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
 
 priv fn versions(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
-    let now = cloud.latest(i.place) catch { cloud.Failure { reason, unknown, .. } => fail online(reason, unknown) }
+    let now = cloud.latest(i.place) catch { cloud.Failure { reason, unknown, .. } => return online(reason, unknown)? }
     std.sys.Stdio.write_out("{\"ok\":true,\"place\":${quote(i.place)},\"online\":$now,\"local\":${i.version}}\n")?
     0
 }
@@ -309,7 +318,7 @@ priv fn rollback(root: str, version: str, confirm: str) -> u8 needs { std.sys.Fs
     let i = game_info(root)?
     if i.place.is_empty() || confirm != i.place { fail BadTask { reason: "répétez le Place ID de studio.game pour confirmer" } }
     let old = std.num.parse_u64(version) catch { _ => fail BadTask { reason: "la version doit être un numéro" } }
-    let now = cloud.rollback(i.place, old) catch { cloud.Failure { reason, unknown, .. } => fail online(reason, unknown) }
+    let now = cloud.rollback(i.place, old) catch { cloud.Failure { reason, unknown, .. } => return online(reason, unknown)? }
     // The local project does not change: the next pull compares both.
     std.sys.Stdio.write_out("{\"ok\":true,\"version\":$now}\n")?
     0
