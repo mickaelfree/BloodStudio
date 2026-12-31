@@ -106,6 +106,14 @@ done
 cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
 cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
 
+# A model kept in ReplicatedStorage is not seen, then a copy of it is.
+store() { "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --store "$@" >/dev/null; }
+printf "copy\\t$(cat "$out/kept")\\t90003\\npart\\t90003\\t0\\t6\\t8\\t4\\t4\\t4\\t255\\t255\\t255\\t0\\t0\\t1\\t0\\t0\\n" > "$out/copied"
+store -o "$out/kept.png"
+cmp "$out/kept.png" "$out/forms.png" || fail "a model in storage is seen"
+store --moves "$out/copied" -o "$out/copied.png"
+! cmp -s "$out/copied.png" "$out/forms.png" || fail "a copy of a model in storage is not drawn"
+
 # Shadows are drawn again only where something moved: it must not show. Lines
 # after an empty line come after a picture was drawn.
 shadow() { "$build/render-bin" "$out/shadows.rbxl" --camera 0,24,36,0,-30 --size 480x270 --moves "$1" -o "$2" >/dev/null; }

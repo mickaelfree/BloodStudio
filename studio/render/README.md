@@ -9,6 +9,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - `--time S` laisse vivre les particules et les traînées S secondes avant l'image (2 par défaut).
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
 - `--screens DOSSIER` : l'image de chaque `SurfaceGui` et `BillboardGui`, dans `ID.png` (numéro de l'objet dans le jeu ouvert).
+- `--store` lit aussi les objets rangés hors de `Workspace`, cachés : une ligne `copy` les fait apparaître.
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
 - `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
@@ -40,6 +41,7 @@ stage.load(world)                    // au début, ou après une nouvelle forme 
 world.follow(line)                   // une ligne `part` ou `gone` ; ou put et drop
 stage.changed(world)                 // après ces lignes
 world.duplicate(from, id)            // un objet cloné : forme, images, lampes, effets
+world.store(place, move shelf)       // pour Play : les modèles rangés (ReplicatedStorage...), cachés ; puis stage.load
 world.supply(place, move shelf)      // formes et images arrivées après ; puis stage.load
 stage.advance(world, seconds)        // particules et traînées
 stage.draw(world, lens, w, h, framebuffer)?
