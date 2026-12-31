@@ -30,6 +30,7 @@ build/studio build MyGame    # MyGame/build/MyGame.rbxlx, open it in Roblox Stud
 # A game that already exists on Roblox (details: docs/ROBLOX.md)
 export ROBLOX_API_KEY=...       # Open Cloud key, never stored
 build/studio pull Mine 123456   # download the place as a project
+build/studio convert Mine         # rewrite its Luau scripts in Blood; --to luau goes back (docs/CONVERSION.md)
 build/studio build Mine         # list the changes, write build/Mine.rbxl
 build/studio push Mine          # send a draft; --live 123456 publishes it
 ```

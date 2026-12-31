@@ -9,6 +9,7 @@ Un jeu Roblox existant sous forme de dossier. Le format commun est dans `docs/RO
 | `edits.blood` | Lecture des `.edit`. |
 | `apply.blood` | Application de `src/**` puis de `changes/*.edit`. |
 | `merge.blood` | Fusion à trois quand le jeu change en ligne. |
+| `scripts.blood` | Scripts de `src` en Blood exact : vers le Luau du jeu, et retour. |
 | `project.blood` | Les fonctions publiques. |
 
 ## Noms de fichiers
@@ -18,7 +19,7 @@ Un nom reste lisible tant qu'il est sûr sous Linux, macOS et Windows. Sinon l'o
 - `/ [ ] % \ : * ? " < > |` et les octets de contrôle ;
 - un point ou une espace au début ou à la fin, donc `..` et `.git` aussi ;
 - la première lettre d'un nom réservé par Windows : `CON` devient `%43ON` ;
-- le point de `Main.server`, `Main.client` ou `Main.luau`, qui ferait croire à un autre fichier ;
+- le point de `Main.server`, `Main.client`, `Main.luau` ou `Main.blood`, qui ferait croire à un autre fichier ;
 - la première lettre d'un nom qui ne diffère d'un voisin que par la casse : `Door` et `%64oor`.
 
 Un nom vide s'écrit `%`. Un nom de plus de 100 octets est coupé et finit par `~` et une empreinte. Un script dont le chemin dépasse 200 octets va dans `src/~long/`.
@@ -31,6 +32,10 @@ Un nouveau fichier doit porter le nom que le projet lui donnerait ; sinon `build
 - Renommer ou déplacer un fichier supprime l'ancien script et en crée un nouveau : ses propriétés et ses enfants qui ne sont pas des scripts disparaissent. Utiliser `rename` ou `move` dans un `.edit` pour les garder.
 - Un dossier absent devient un `Folder`. À la racine, seul un service connu est créé.
 - Les fichiers cachés comme `.gitkeep` sont ignorés. Tout autre fichier dans `src` est une erreur.
+
+## Scripts en Blood
+
+`settle` remplace chaque `.blood` de `src` par son Luau avant tout le reste, qui ne connaît que le Luau. Les erreurs et conflits reprennent ensuite le nom du fichier Blood. Chaque texte est converti une fois par commande : seule la ligne `namespace` dépend du nom du script. `to_blood` n'est accepté que si `convert.unchanged` est vrai, sinon `build` changerait le jeu.
 
 ## `.edit`
 

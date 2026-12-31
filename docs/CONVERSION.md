@@ -88,6 +88,7 @@ pub fn main() {
 - `nil` → `()`, `and or not` → `&& || !` (mêmes valeurs que Luau), `~=` → `!=`, `/ % + - *` inchangés, `-x` inchangé.
 - Le reste passe par `luau.` : `luau.concat(a, b, c)` pour `a .. b .. c` (associé à droite), `luau.len(t)`, `luau.pow(a, b)`, `luau.idiv(a, b)`, `luau.args` pour `...`, `luau.cast("Tool", x)` pour `x :: Tool`, `luau.type("export type A = …")`, une instruction. Un script qui a une variable `luau` est refusé.
 - `local a, b` → `let (a, b) = ()`. Une clé `match_` s'écrit `Table.of([("match_", 1)])`. Une variable appelée `Table` prend des parenthèses devant `{` et `.of`. Un texte interpolé sans valeur s'écrit `"${"a"}"`. Un commentaire de plusieurs lignes devient plusieurs `//`.
+- Piège à la main : `a // b` commence un commentaire. Pour la division entière, écrire `luau.idiv(a, b)`.
 - `x += 1` inchangé pour `+ - * / %` ; `..=` `^=` `//=` → `luau.append(x, y)` `luau.pow_set(x, y)` `luau.idiv_set(x, y)`.
 - Paramètre `...` → `luau.args`, dernier de la liste.
 - Tables : `Table {}` ; `Table { a: 1, b: 2 }` si toutes les clés sont des noms ; `[1, 2]` si toutes les valeurs sont des positions ; sinon `Table.of([(k, v), x])` dans l'ordre, une clé nommée étant une chaîne.
