@@ -543,7 +543,7 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
         // Never dispatch edits, Play, save or upload to the hidden scene.
         // Allow layout, dirty tracking and the test harness exit. 122 is the
         // answer of a studio command, 121 to 129 belong to an open project.
-        if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91 || ev->kind==122) break;
+        if (!binary_dock || ev->kind==156 || ev->kind==34 || ev->kind==33 || ev->kind==91 || ev->kind==122) break;
         // 150 to 159 and the clock belong to a game being played.
         if (live_on && (ev->kind==39 || ev->kind==90 || ev->kind==105 || (ev->kind>=150 && ev->kind<160))) break;
         if (project_view && (docked_command(ev->kind) || ev->kind==40 || ev->kind==155 || (ev->kind>120 && ev->kind<130))) break;

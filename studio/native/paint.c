@@ -11,9 +11,13 @@
 static cairo_surface_t *frame, *sky;
 static cairo_t *brush;
 static BsDepthFrame depth_frame;
+// The full picture behind this frame, with what is needed to fill a face with it.
+extern cairo_surface_t *bs_backdrop(void); // full_view.h
+static cairo_pattern_t *backdrop;
 
 void bs_end(void) {
     g_clear_pointer(&brush, cairo_destroy);
+    g_clear_pointer(&backdrop, cairo_pattern_destroy);
 }
 
 // A low-resolution sky dome sampled from the same vertical field of view as
@@ -77,7 +81,16 @@ void bs_begin(int32_t w, int32_t h, float up, float back) {
     brush = cairo_create(frame);
     cairo_set_line_join(brush, CAIRO_LINE_JOIN_ROUND);
     cairo_set_line_cap(brush, CAIRO_LINE_CAP_ROUND);
-    draw_sky(w, h, up, back);
+    cairo_surface_t *picture = bs_backdrop();
+    if (!picture) { draw_sky(w, h, up, back); return; }
+    backdrop = cairo_pattern_create_for_surface(picture);
+    cairo_matrix_t fit;
+    cairo_matrix_init_scale(&fit, (double)cairo_image_surface_get_width(picture) / w, (double)cairo_image_surface_get_height(picture) / h);
+    cairo_pattern_set_matrix(backdrop, &fit);
+    cairo_pattern_set_extend(backdrop, CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(backdrop, CAIRO_FILTER_BILINEAR);
+    cairo_set_source(brush, backdrop);
+    cairo_paint(brush);
 }
 
 static void color(uint32_t rgb, double shade, double alpha) {
@@ -101,7 +114,9 @@ static void draw_quad(float ax, float ay, float bx, float by, float cx, float cy
              float dx, float dy, uint32_t rgb, float shade, int32_t outline) {
     if (!brush)
         return;
-    color(rgb, shade, 1);
+    // The picture again: it hides the grid and the outlines behind this face.
+    if (backdrop) cairo_set_source(brush, backdrop);
+    else color(rgb, shade, 1);
     cairo_move_to(brush, ax, ay);
     cairo_line_to(brush, bx, by);
     cairo_line_to(brush, cx, cy);

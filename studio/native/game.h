@@ -456,10 +456,99 @@ static gboolean download_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+// The program of the full picture is absent or fails: boxes, and nothing stops.
+static gboolean boxes_step(gpointer data) {
+    (void)data;
+    static int wait;
+    require_test(++wait < 1500, "boxes test timeout");
+    if (test_step == 0) {
+        if (!bs_binary_current() || !project_view || !full[FULL_EDIT].gave_up) return G_SOURCE_CONTINUE;
+        require_test(!full[FULL_EDIT].child && !full[FULL_EDIT].shown, "no picture");
+        require_test(!strcmp(gtk_button_get_label(GTK_BUTTON(full_choice)), "Rendu : rapide"), "the button tells the truth");
+        test_click(13);
+        test_step = 1;
+    } else if (test_step == 1) {
+        if (!in_output("En jeu") || !full[FULL_PLAY].gave_up || live.pictures < 20) return G_SOURCE_CONTINUE;
+        require_test(live.frame && !full[FULL_PLAY].shown, "boxes in the play");
+        g_print("Boxes OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+extern cairo_surface_t *bs_photo_capture(void); // paint.c: what is drawn for the scene
+// Without grid or outline, the frame is the picture (the compass is at the right).
+static bool scene_is_picture(void) {
+    cairo_surface_t *drawn = bs_photo_capture();
+    if (!drawn) return false;
+    if (!full_scene) { cairo_surface_destroy(drawn); return false; }
+    int w = cairo_image_surface_get_width(drawn), h = cairo_image_surface_get_height(drawn);
+    bool same = cairo_image_surface_get_width(full_scene) == w && cairo_image_surface_get_height(full_scene) == h;
+    for (int y = 0; same && y < h; ++y) {
+        const uint8_t *a = cairo_image_surface_get_data(drawn) + (size_t)y * (size_t)cairo_image_surface_get_stride(drawn);
+        const uint8_t *b = cairo_image_surface_get_data(full_scene) + (size_t)y * (size_t)cairo_image_surface_get_stride(full_scene);
+        // The edge of a face mixes the picture with itself, to one unit.
+        for (int x = 0; same && x < w * 3 / 4 * 4; ++x) same = x % 4 == 3 || abs(a[x] - b[x]) <= 3;
+    }
+    cairo_surface_destroy(drawn);
+    return same;
+}
+// The blocks of a new game: the picture stands behind the grid and the outline.
+static gboolean scene_step(gpointer data) {
+    (void)data;
+    static int wait;
+    static int64_t before;
+    require_test(++wait < 1500, "scene test timeout");
+    FullView *v = &full[FULL_SCENE];
+    bool idle = v->shown && !v->drawing && g_queue_is_empty(&queue);
+    float w = (float)gtk_widget_get_width(canvas), h = (float)gtk_widget_get_height(canvas);
+    switch (test_step) {
+    case 0:
+        if (!count_parts("Ground") || !idle || !scene_is_picture()) break;
+        if (!test_capture("scene.png")) break;
+        post(35, 11, w * 0.5f, h * 0.6f);
+        post(37, 0, w * 0.5f, h * 0.6f);
+        post(19, 0, 0, 0); // the grid
+        test_step = 1;
+        break;
+    case 1:
+        if (!idle || scene_is_picture()) break; // the grid and the outline are drawn
+        if (!test_capture("scene-picked.png")) break;
+        before = v->pictures;
+        post(35, 3, 200, 100);
+        post(36, 0, 90, 20);
+        post(37, 0, 180, 40);
+        test_step = 2;
+        break;
+    case 2:
+        if (!idle || v->pictures == before) break;
+        if (!test_capture("scene-turned.png")) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 3;
+        break;
+    case 3:
+        if (v->child || !g_queue_is_empty(&queue)) break;
+        if (!test_capture("scene-fast.png")) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 4;
+        break;
+    case 4:
+        if (!idle) break;
+        if (!test_capture("scene-again.png")) break;
+        g_print("Scene OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "download")) { g_timeout_add(20, download_step, NULL); return; }
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "boxes")) { g_timeout_add(20, boxes_step, NULL); return; }
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "scene")) { g_timeout_add(20, scene_step, NULL); return; }
     if (g_getenv("BLOODSTUDIO_TEST_FULL")) { g_timeout_add(20, full_step, NULL); return; }
     const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
     if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }
