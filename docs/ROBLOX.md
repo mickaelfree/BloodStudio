@@ -36,11 +36,15 @@ move Workspace/Map/Chair Workspace/Furniture
 rename Workspace/Map/Chair Bench
 ```
 
-Un nom avec une espace se met entre guillemets, `"Workspace/My Map"`. `Propriété:Type` précise le type d'une propriété absente. Chaque erreur donne le fichier et la ligne.
+Un nom avec une espace se met entre guillemets, `"Workspace/My Map"`. `Propriété:Type` précise le type d'une propriété absente. Chaque erreur donne le fichier et la ligne. `%XX` est accepté pour tout octet d'un chemin ou d'un nom.
+
+Ordre : base, puis `src`, puis `changes`, ligne à ligne. Un chemin désigne l'arbre à cet instant. L'indice `[2]` suit l'ordre des frères. `remove` d'un modèle qui contient des scripts de `src` est accepté, et un script renommé garde son fichier. `Size` atteint la colonne stockée `size`. La couleur d'un bloc est `Color3uint8`.
 
 ## Forme texte des valeurs
 
-`string` texte échappé avec `\n \r \t \\` et `\xNN` ; `bool` true/false ; `int32 int64 float32 float64` nombre le plus court qui redonne la même valeur ; `Vector2 Vector3 UDim UDim2 Color3 NumberRange Rect` nombres séparés par une espace ; `Color3uint8` #RRGGBB ; `BrickColor Enum` nombre ; `CFrame` 12 nombres : position puis rotation par lignes ; `Ref` chemin, ou `nil` ; `SharedString` et les autres : `?`, non modifiables.
+`string` texte échappé avec `\n \r \t \\` et `\xNN` ; `bool` true/false ; `int32 int64 float32 float64` nombre le plus court qui redonne la même valeur ; `Vector2 Vector3 UDim UDim2 Color3 NumberRange Rect` nombres séparés par une espace ; `Color3uint8` #RRGGBB ; `BrickColor Enum` nombre ; `CFrame` 12 nombres : position puis rotation par lignes ; `Ref` chemin, ou `nil` ; `ColorSequence` `temps r g b enveloppe` répété ; `NumberSequence` `temps valeur enveloppe` répété ; `Font` `poids style famille` ; `Content` adresse échappée comme un texte, vide pour aucun contenu ; `SharedString` et les autres : `?`, non modifiables.
+
+Après `add`, une colonne déjà présente prend la valeur par défaut du type, et `properties` et `kind` la listent. Celui qui ajoute pose les valeurs utiles de la classe.
 
 ## Les commandes
 
@@ -54,7 +58,13 @@ Un nom avec une espace se met entre guillemets, `"Workspace/My Map"`. `Propriét
 | `studio versions DOSSIER` | Donne la dernière version en ligne. |
 | `studio rollback DOSSIER VERSION PLACE_ID` | Remet une ancienne version. |
 
-Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
+Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Détail :
+
+- `build` : `{"ok":true,"game":"NOM","output":"build/NOM.rbxl","changes":["Workspace/Door Transparency"],"issues":[]}` ; en erreur, `ok:false` et `issues` `[{path,message}]` ou `error`.
+- `sync` : suit Git, reconstruit `build/NOM.rbxl`, répond `{"ok","message","revision"}`.
+- `pull`, `push` et `rollback` : `{"ok":true,"version":N}`. Conflit de `pull` : `{"ok":false,"error":"…","conflicts":["chemin"]}`.
+
+Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 
 `push` s'arrête si la version en ligne n'est plus celle de `studio.game`, si `build` a une erreur, ou si le jeu contient une classe que Roblox demande de publier depuis Studio (`PartOperation` et ses dérivées, `SurfaceAppearance`, `EditableImage`, `EditableMesh`, `BaseWrap` et ses dérivées). Il liste les changements avant l'envoi.
 
