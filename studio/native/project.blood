@@ -1,0 +1,647 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A Roblox game kept as a folder, see docs/ROBLOX.md. The window shows
+// build/NAME.rbxl and writes only src/ and changes/editeur.edit. The studio
+// command does the rest: build, Git, download and upload.
+namespace native_editor
+
+// Same numbers as project_ui.h.
+priv const RUN_OPEN: i32 = 1
+priv const RUN_EDIT: i32 = 2
+priv const RUN_SYNC: i32 = 3
+priv const RUN_REVIEW: i32 = 4
+priv const RUN_PULL: i32 = 5
+priv const RUN_DRAFT: i32 = 6
+priv const RUN_LIVE: i32 = 7
+
+priv const PLACE_LIMIT: u64 = 268435456
+priv const TEXT_LIMIT: u64 = 8388608
+priv const EDIT_FILE: str = "changes/editeur.edit"
+
+priv struct OpenCode { path: str, file: str, text: str }
+
+/// One change on the disk. None means that the file does not exist.
+priv struct Step {
+    file: str,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+    undoing: bool = false,
+}
+
+pub struct Project {
+    priv root: str = "",
+    priv name: str = "",
+    priv place: str = "",
+    priv version: str = "",
+    priv opened: bool = false,
+    priv hash: str = "",
+    priv nodes: Vec<inspect.Node> = [],
+    priv paths: Vec<str> = [],
+    priv code: Option<OpenCode> = .None,
+    priv steps: Vec<Step> = [],
+    // Written, but not built yet. A refused build puts the file back.
+    priv pending: Option<Step> = .None,
+    // New name of the selected instance, until the next build.
+    priv renamed: str = "",
+    priv note: str = "",
+    // Opened at the first change after each build.
+    priv stored: Option<rbxl.Place> = .None,
+}
+
+@derive(std.Json)
+priv struct ProjectIssue { path: str = "", message: str = "" }
+
+@derive(std.Json)
+priv struct ProjectReply {
+    ok: bool = false,
+    error: str = "",
+    message: str = "",
+    version: Option<u64> = .None,
+    changes: Vec<str> = [],
+    changed: bool = true,
+    conflicts: Vec<str> = [],
+    blockers: Vec<str> = [],
+    issues: Vec<ProjectIssue> = [],
+}
+
+priv fn ProjectReply.reason(r: ProjectReply) -> str {
+    let out = Vec.new<str>()
+    if !r.error.is_empty() { out.push(r.error.clone()) }
+    else if !r.message.is_empty() { out.push(r.message.clone()) }
+    for issue in r.issues {
+        if out.len() >= 6 { out.push("…"); break }
+        out.push(if issue.path.is_empty() { issue.message.clone() } else { "${issue.path} : ${issue.message}" })
+    }
+    if !r.conflicts.is_empty() {
+        out.push("Changé des deux côtés, rien n’est écrasé :")
+        for path in r.conflicts { out.push(path.clone()) }
+    }
+    for path in r.blockers {
+        if out.len() >= 12 { out.push("…"); break }
+        out.push(path.clone())
+    }
+    if out.is_empty() { out.push("La commande studio n’a pas donné de réponse lisible.") }
+    std.text.join(out, "\n")
+}
+
+priv fn read_reply(text: str) -> ProjectReply {
+    std.json.decode<ProjectReply>(text.trim()) catch { std.json.Bad { .. } => ProjectReply {} }
+}
+
+priv fn read_project(root: str) -> Project needs { std.sys.Fs } {
+    let p = Project { root: root.clone() }
+    let text = std.sys.Fs.read_text("$root/studio.game") catch { std.sys.IoError { .. } => return p, std.Malformed { .. } => return p }
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() != 2 { continue }
+        if words[0] == "name" && !words[1].contains("/") { p.name = words[1].clone() }
+        if words[0] == "place" { p.place = words[1].clone() }
+        if words[0] == "version" { p.version = words[1].clone() }
+    }
+    p
+}
+
+priv fn is_project(root: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("$root/base/Place.rbxl") catch { std.sys.IoError { .. } => false }
+}
+
+priv fn game_folder(path: str) -> str {
+    let root = std.path.parent(path) catch { std.NotFound => "." }
+    if root.is_empty() { "." } else { root }
+}
+
+priv fn hash_bytes(data: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for b in std.crypto.sha256(data) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+priv fn stored(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(path, TEXT_LIMIT)?))
+}
+
+priv fn put_back(path: str, data: Option<Vec<u8>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if data is .Some(bytes) {
+        std.sys.Fs.make_dir_all(game_folder(path))?
+        std.sys.Fs.write_atomic(path, bytes)?
+    } else if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+priv fn same_data(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { return std.bytes.eq(x, y) }
+        return false
+    }
+    b.is_none()
+}
+
+priv fn form_field(id: i32) -> str needs { BinaryUi } {
+    let win = BinaryUi.current()
+    let empty: [u8; 0] = []
+    let size = BinaryUi.form(win, id, mut empty)
+    let out = std.bytes.Bytes.zeroed(size)
+    assert BinaryUi.form(win, id, mut out.slice_mut(0, size)) == size
+    std.text.from_utf8_lossy(out.view_of()[0..size])
+}
+
+priv fn form_number(id: i32) -> Option<f32> needs { BinaryUi } {
+    let value = std.num.parse_f32(form_field(id).trim().replace(",", ".")) catch { std.Malformed { .. } => return .None }
+    if value.is_finite() { .Some(value) } else { .None }
+}
+
+/// Opens the folder of an existing game. Its place is built first.
+pub fn Editor.open_project(mut e: Editor, root: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    if Ui.code_dirty() {
+        Ui.set(8, "Enregistrez d’abord le code ouvert.")
+        return
+    }
+    if e.project.opened { Ui.close_view() }
+    e.project = read_project(root)
+    e.controls()
+    if e.project.name.is_empty() {
+        Ui.set(8, "studio.game doit contenir une ligne : name MonJeu")
+        return
+    }
+    Ui.set(8, "Construction de ${e.project.name}…")
+    if !Ui.run_studio(RUN_OPEN, root, "build") { Ui.set(8, "La commande studio est absente. Lancez make studio.") }
+}
+
+/// Another file takes the place of the open project.
+pub fn Editor.leave_project(mut e: Editor) needs { Ui } {
+    if !e.project.opened { return }
+    Ui.close_view()
+    e.view_closed()
+}
+
+/// The binary view was closed and no other one took its place.
+pub fn Editor.view_closed(mut e: Editor) needs { Ui } {
+    e.binary = empty_preview()
+    if !e.project.opened { return }
+    e.project = Project {}
+    Ui.follow_game(e.game.is_some())
+    e.heading()
+    e.controls()
+}
+
+/// Shows a build. After an edit, the same number is the same instance. A
+/// version from elsewhere has other numbers, so the path decides.
+priv fn Editor.show_project(mut e: Editor, data: [u8], edited: bool) -> bool needs { Ui, BinaryUi } {
+    let info = inspect.SnapshotInfo {}
+    let nodes = inspect.hierarchy_with_info(data, mut info) catch { inspect.Invalid { at, reason } => {
+        Ui.set(8, "Jeu illisible à l’octet $at. $reason")
+        return false
+    } }
+    let paths = node_paths(nodes)
+    let search = ""
+    let row = -1i32
+    let closed = Set.new<str>()
+    if e.project.opened {
+        let old = BinaryUi.current()
+        search = form_field(10)
+        for i in 0u64..e.project.paths.len() { if BinaryUi.closed(old, i) { closed.insert(e.project.paths[i].clone()) } }
+        let at = BinaryUi.selected(old)
+        if at >= 0 && at.to_u64() < e.project.nodes.len() {
+            let was = e.project.nodes[at.to_u64()].clone()
+            let path = e.project.paths[at.to_u64()].clone()
+            let name = if e.project.renamed.is_empty() { was.name } else { e.project.renamed.clone() }
+            for i in 0u64..nodes.len() {
+                if !edited && paths[i] == path { row = i.to_i32(); break }
+                if edited && nodes[i].referent == was.referent && nodes[i].class_name == was.class_name
+                    && nodes[i].name == name { row = i.to_i32(); break }
+            }
+            if row < 0 { for i in 0u64..nodes.len() { if paths[i] == path { row = i.to_i32(); break } } }
+        }
+    }
+    let rig = empty_preview()
+    let win = fill_binary(mut rig, nodes)
+    BinaryUi.project(win, "${e.project.name}  ·  ${nodes.len()} objets")
+    BinaryUi.show(win)
+    for i in 0u64..paths.len() { if closed.contains(paths[i]) { BinaryUi.fold(win, i) } }
+    if e.project.opened {
+        rig.cam = e.binary.cam
+        rig.fly = e.binary.fly
+        BinaryUi.begin_frame(win)
+        rig.render(win)
+        BinaryUi.finish_frame(win, 0, true)
+        BinaryUi.restore(win, row, search)
+    }
+    e.binary = move rig
+    e.project.nodes = move nodes
+    e.project.paths = move paths
+    e.project.stored = .None
+    e.project.renamed = ""
+    e.project.opened = true
+    true
+}
+
+/// True when the window shows the last build.
+priv fn Editor.load_build(mut e: Editor, edited: bool) -> bool needs { Ui, BinaryUi, std.sys.Fs } {
+    let path = "${e.project.root}/build/${e.project.name}.rbxl"
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, PLACE_LIMIT) catch { std.sys.IoError { kind, .. } => {
+        Ui.set(8, "Lecture impossible ($kind) : $path")
+        return false
+    } }
+    let hash = hash_bytes(data)
+    if e.project.opened && hash == e.project.hash { return true }
+    if !e.show_project(data, edited) { return false }
+    e.project.hash = hash
+    let fresh = read_project(e.project.root)
+    e.project.place = fresh.place
+    e.project.version = fresh.version
+    e.controls()
+    let place = if e.project.place.is_empty() { "sans Place ID" } else { "Place ${e.project.place}" }
+    let version = if e.project.version.is_empty() { "" } else { "   │   version reçue ${e.project.version}" }
+    Ui.set(10, "${e.project.name}   │   $place$version   │   ${e.project.nodes.len()} objets")
+    e.refresh_code()
+    true
+}
+
+/// A script open without unsaved text follows its file.
+priv fn Editor.refresh_code(mut e: Editor) needs { Ui, std.sys.Fs } {
+    let .Some(code) = e.project.code.clone() else { return }
+    if !Ui.code_shown() { e.project.code = .None; return }
+    if Ui.code_dirty() { return }
+    let data = stored(code.file) catch { std.sys.IoError { .. } => return }
+    let .Some(bytes) = data else { return }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return }
+    if text == code.text { return }
+    Ui.code_open(code.path, text)
+    e.project.code = .Some(OpenCode { path: code.path, file: code.file, text })
+}
+
+priv fn Editor.tell(mut e: Editor, note: str) needs { Ui } {
+    // The same message would come back at each update.
+    if !note.is_empty() && note != e.project.note { Ui.set(8, note) }
+    e.project.note = note.clone()
+}
+
+pub fn Editor.project_reply(mut e: Editor, kind: i32, text: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    let cut = text.find("\n") catch { std.NotFound => text.len() }
+    let root = text[0..cut].clone()
+    let answer = read_reply(text[cut..text.len()])
+    if kind >= RUN_PULL {
+        // The changes are now in base/. Going back would undo the exchange.
+        if answer.ok && e.project.root == root { e.project.steps = [] }
+    }
+    if kind == RUN_DRAFT || kind == RUN_LIVE {
+        if !answer.ok {
+            Ui.set(8, "Envoi non confirmé. ${answer.reason()}")
+            Ui.notice("Envoi non confirmé", answer.reason())
+            return
+        }
+        let version = if answer.version is .Some(n) { "Version $n" } else { "Version" }
+        let done = if kind == RUN_LIVE { "$version publiée pour les joueurs." } else { "$version enregistrée en brouillon. Les joueurs ne la voient pas." }
+        Ui.set(8, done)
+        Ui.notice("Envoi réussi", done)
+        // The sent version becomes the new base: read what studio wrote.
+        if e.project.opened && e.project.root == root { let _ = Ui.run_studio(RUN_EDIT, root, "build") }
+        return
+    }
+    if kind == RUN_PULL {
+        let same = e.project.opened && e.project.root == root
+        if !answer.ok {
+            Ui.set(8, "Réception impossible. ${answer.reason()}")
+            Ui.notice("Réception impossible", answer.reason())
+            return
+        }
+        let version = if answer.version is .Some(n) {
+            if answer.changed { "Version $n reçue." } else { "Vous avez déjà la dernière version, la $n." }
+        } else { "Jeu reçu." }
+        Ui.set(8, version)
+        if same { let _ = Ui.run_studio(RUN_EDIT, root, "build") } else { e.open_project(root) }
+        return
+    }
+    if root != e.project.root { return }
+    if kind == RUN_OPEN {
+        if !answer.ok {
+            e.project = Project {}
+            Ui.set(8, "Jeu impossible à construire. ${answer.reason()}")
+            Ui.notice("Jeu impossible à construire", answer.reason())
+            return
+        }
+        if e.project.opened || !e.load_build(false) { return }
+        Ui.follow_game(true)
+        Ui.set(9, "${e.project.name} - BloodStudio")
+        Ui.set(8, "Jeu Roblox ouvert. Choisissez un objet pour le modifier. Le fichier d’origine n’est jamais changé.")
+        return
+    }
+    if !e.project.opened { return }
+    if kind == RUN_EDIT { e.finish_edit(answer); return }
+    if kind == RUN_REVIEW {
+        if !answer.ok {
+            Ui.set(8, "Envoi bloqué. ${answer.reason()}")
+            Ui.notice("Envoi bloqué", answer.reason())
+            return
+        }
+        let fresh = read_project(root)
+        let count = answer.changes.len()
+        let list = if count == 0 { "Aucun changement par rapport à la version reçue." }
+            else if count == 1 { "1 changement par rapport à la version reçue :" }
+            else { "$count changements par rapport à la version reçue :" }
+        let version = if fresh.version.is_empty() { "" } else { "  ·  version reçue ${fresh.version}" }
+        // A very long list would freeze the dialog. The count stays exact.
+        let lines = Vec.new<str>()
+        for change in answer.changes {
+            if lines.len() == 500 { lines.push("… et ${count - 500} autres"); break }
+            lines.push(change.clone())
+        }
+        Ui.push_dialog(root, fresh.place, "${e.project.name}  ·  Place ${fresh.place}$version\n$list", std.text.join(lines, "\n"))
+        return
+    }
+    // RUN_SYNC
+    if !answer.ok { e.tell("Jeu · ${answer.reason()}"); return }
+    let before = e.project.hash.clone()
+    if e.project.pending.is_some() || BinaryUi.draft(BinaryUi.current()) { return }
+    if !e.load_build(false) { return }
+    if e.project.hash != before { Ui.set(8, "Nouvelle version du jeu reçue.") }
+    e.tell(if answer.message.is_empty() { "" } else { "Jeu · ${answer.message}" })
+}
+
+/// Called every few seconds while a project is open.
+pub fn Editor.project_tick(e: Editor) needs { Ui, BinaryUi } {
+    if e.project.pending.is_some() || BinaryUi.draft(BinaryUi.current()) { return }
+    let _ = Ui.run_studio(RUN_SYNC, e.project.root, "sync")
+}
+
+// Write one file, then build. The previous bytes stay in memory until then.
+priv fn Editor.commit(mut e: Editor, move step: Step) needs { Ui, BinaryUi, std.sys.Fs } {
+    put_back(step.file, step.after) catch { std.sys.IoError { kind, .. } => {
+        Ui.set(8, "Écriture impossible ($kind) : ${step.file}")
+        return
+    } }
+    e.project.pending = .Some(move step)
+    BinaryUi.busy(BinaryUi.current(), true)
+    if !Ui.run_studio(RUN_EDIT, e.project.root, "build") { e.finish_edit(ProjectReply {}) }
+}
+
+priv fn Editor.finish_edit(mut e: Editor, answer: ProjectReply) needs { Ui, BinaryUi, std.sys.Fs } {
+    let step = e.project.pending.clone()
+    if answer.ok && e.load_build(true) {
+        e.project.pending = .None
+        BinaryUi.busy(BinaryUi.current(), false)
+        let .Some(done) = step else { return }
+        if done.undoing { let _ = e.project.steps.pop() catch { std.NotFound => return } }
+        else { e.project.steps.push(done.clone()) }
+        if e.project.code.clone() is .Some(code) {
+            if code.file == done.file && done.after is .Some(bytes) {
+                let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => code.text.clone() }
+                // Typing may have gone on during the build.
+                if same_line_ends(code.text, read_field(13)) == text { Ui.code_clean() }
+                e.project.code = .Some(OpenCode { path: code.path, file: code.file, text })
+                e.refresh_code()
+            }
+        }
+        Ui.set(8, if done.undoing { "Modification annulée." } else { "Modification enregistrée dans ${done.file[e.project.root.len() + 1..done.file.len()]}." })
+        return
+    }
+    e.project.pending = .None
+    e.project.renamed = ""
+    BinaryUi.busy(BinaryUi.current(), false)
+    let .Some(bad) = step else {
+        if !answer.ok { Ui.set(8, "Jeu · ${answer.reason()}") }
+        return
+    }
+    put_back(bad.file, bad.before) catch { std.sys.IoError { kind, .. } => {
+        Ui.set(8, "Modification refusée et retour impossible ($kind) : ${bad.file}")
+        return
+    } }
+    let why = if answer.ok { "le jeu construit ne s’affiche pas." } else { answer.reason() }
+    Ui.set(8, "Modification refusée, rien n’est changé. $why")
+}
+
+priv fn Editor.selected_row(e: Editor) -> Option<u64> needs { BinaryUi } {
+    let at = BinaryUi.selected(BinaryUi.current())
+    if at < 0 || at.to_u64() >= e.project.nodes.len() { return .None }
+    .Some(at.to_u64())
+}
+
+priv fn Editor.ready_to_edit(e: Editor) -> bool needs { Ui } {
+    if !e.project.opened { return false }
+    if e.project.pending.is_some() { Ui.set(8, "Attendez la fin de la construction."); return false }
+    // An upload empties changes/ when it ends, a download rewrites src/.
+    if Ui.exchanging() { Ui.set(8, "Attendez la réponse de Roblox avant de modifier le jeu."); return false }
+    true
+}
+
+priv fn Editor.edit_text(e: Editor) -> Option<(Option<Vec<u8>>, str)> needs { Ui, std.sys.Fs } {
+    let file = "${e.project.root}/$EDIT_FILE"
+    let before = stored(file) catch { std.sys.IoError { kind, .. } => {
+        Ui.set(8, "Lecture impossible ($kind) : $EDIT_FILE")
+        return .None
+    } }
+    let text = ""
+    if before is .Some(bytes) {
+        text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => {
+            Ui.set(8, "$EDIT_FILE n’est pas du texte UTF-8.")
+            return .None
+        } }
+    }
+    .Some((before, text))
+}
+
+/// Name of a property as the file stores it, for a `set` line. A property that
+/// this file does not have needs its type.
+priv fn Editor.stored_name(mut e: Editor, path: str, names: Vec<str>, kind: str) -> str needs { std.sys.Fs } {
+    if e.project.stored.is_none() {
+        let data = std.sys.Fs.read_regular_bounded_nofollow("${e.project.root}/build/${e.project.name}.rbxl", PLACE_LIMIT) catch { std.sys.IoError { .. } => return names[0].clone() }
+        e.project.stored = .Some(rbxl.open(data) catch { rbxl.Bad { .. } => return names[0].clone() })
+    }
+    if e.project.stored is .Some(place) {
+        let id = place.find(path) ?? return names[0].clone()
+        for name in names { if place.kind(id, name).is_some() { return name.clone() } }
+    }
+    "${names[0]}:$kind"
+}
+
+/// Write only the fields that differ from the shown instance.
+pub fn Editor.apply_form(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    let .Some(row) = e.selected_row() else { return }
+    let node = e.project.nodes[row].clone()
+    let path = e.project.paths[row].clone()
+    if node.parent == -1 { return }
+    let .Some((before, old)) = e.edit_text() else { return }
+    let text = old.clone()
+    let part = inspect.part_class(node.class_name) && node.class_name != "Terrain"
+    if part && node.size is .Some(size) && node.cframe is .Some(frame) {
+        let v = Vec.new<f32>()
+        for id in 1i32..7 {
+            let .Some(value) = form_number(id) else {
+                Ui.set(8, "Position et taille : écrivez des nombres, par exemple 12.5")
+                return
+            }
+            v.push(value)
+        }
+        if v[3] <= 0.0 || v[4] <= 0.0 || v[5] <= 0.0 { Ui.set(8, "La taille doit être supérieure à 0."); return }
+        let p = frame.position
+        if v[0] != p.x.to_f32() || v[1] != p.y.to_f32() || v[2] != p.z.to_f32() {
+            text = edit_set(text, path, e.stored_name(path, ["CFrame"], "CFrame"), frame_text(frame, v[0], v[1], v[2]))
+        }
+        if v[3] != size.x.to_f32() || v[4] != size.y.to_f32() || v[5] != size.z.to_f32() {
+            text = edit_set(text, path, e.stored_name(path, ["size", "Size"], "Vector3"), "${v[3]} ${v[4]} ${v[5]}")
+        }
+        let color = form_field(7)
+        if !color.trim().is_empty() || node.rgb >= 0 {
+            let .Some(rgb) = color_code(color) else {
+                Ui.set(8, "Couleur : écrivez # puis six chiffres hexadécimaux, par exemple #F0565B")
+                return
+            }
+            if rgb != node.rgb {
+                text = edit_set(text, path, e.stored_name(path, ["Color3uint8"], "Color3uint8"), color_text(rgb))
+            }
+        }
+        let .Some(alpha) = form_number(8) else { Ui.set(8, "Transparence : écrivez un nombre entre 0 et 1."); return }
+        if alpha < 0.0 || alpha > 1.0 { Ui.set(8, "Transparence : écrivez un nombre entre 0 et 1."); return }
+        let stored_alpha = node.transparency ?? 0.0
+        if alpha != stored_alpha.to_f32() {
+            text = edit_set(text, path, e.stored_name(path, ["Transparency"], "float32"), "$alpha")
+        }
+        let material = form_field(9)
+        if material != "0" { text = edit_set(text, path, e.stored_name(path, ["Material"], "Enum"), material) }
+    }
+    // Last, because later lines would need the new path.
+    let name = form_field(0)
+    if name != node.name {
+        if name.is_empty() { Ui.set(8, "Le nom ne peut pas être vide."); return }
+        text = edit_rename(text, path, name)
+        e.project.renamed = name.clone()
+    }
+    if text == old { Ui.set(8, "Rien à changer."); return }
+    e.commit(Step { file: "${e.project.root}/$EDIT_FILE", before, after: .Some(std.bytes.of_str(text)) })
+}
+
+pub fn Editor.delete_node(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    let .Some(row) = e.selected_row() else { return }
+    let node = e.project.nodes[row].clone()
+    if node.parent == -1 { Ui.set(8, "Un service ne se supprime pas."); return }
+    // A script without children is its file. Anything else is a line.
+    let leaf = row + 1 >= e.project.nodes.len() || e.project.nodes[row + 1].depth <= node.depth
+    if node.has_source && leaf {
+        let found = e.source_files(row)
+        if found.len() == 1 {
+            let data = stored(found[0]) catch { std.sys.IoError { .. } => return }
+            e.commit(Step { file: found[0].clone(), before: data, after: .None })
+            return
+        }
+    }
+    let .Some((before, old)) = e.edit_text() else { return }
+    let text = edit_remove(old, e.project.paths[row])
+    e.commit(Step { file: "${e.project.root}/$EDIT_FILE", before, after: .Some(std.bytes.of_str(text)) })
+}
+
+pub fn Editor.undo_edit(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    let count = e.project.steps.len()
+    if count == 0 { Ui.set(8, "Rien à annuler depuis l’ouverture ou le dernier échange avec Roblox."); return }
+    if Ui.code_dirty() { Ui.set(8, "Enregistrez ou abandonnez d’abord le code ouvert."); return }
+    let last = e.project.steps[count - 1].clone()
+    let now = stored(last.file) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Lecture impossible ($kind) : ${last.file}"); return } }
+    if !same_data(now, last.after) {
+        Ui.set(8, "${last.file} a changé ailleurs. L’annulation effacerait ce travail.")
+        return
+    }
+    e.commit(Step { file: last.file, before: last.after, after: last.before, undoing: true })
+}
+
+/// Files of src/ that can be this script. The path usually answers. A renamed,
+/// moved or numbered script is found by its exact text.
+priv fn Editor.source_files(e: Editor, row: u64) -> Vec<str> needs { std.sys.Fs } {
+    let node = e.project.nodes[row].clone()
+    let suffix = source_suffix(node.class_name)
+    let out = Vec.new<str>()
+    if suffix.is_empty() { return out }
+    let source = std.bytes.of_str(node.source)
+    let direct = "${e.project.root}/src/${e.project.paths[row]}$suffix"
+    let data = stored(direct) catch { std.sys.IoError { .. } => .None }
+    if same_data(data, .Some(source.clone())) { out.push(direct); return out }
+    let all = std.fs_ops.walk_dir("${e.project.root}/src") catch { std.sys.IoError { .. } => return out }
+    for entry in all {
+        if entry.is_dir || !is_source(entry.path, suffix) { continue }
+        let info = std.sys.Fs.stat(entry.path) catch { std.sys.IoError { .. } => continue }
+        if info.len != source.len() { continue }
+        let text = stored(entry.path) catch { std.sys.IoError { .. } => continue }
+        if same_data(text, .Some(source.clone())) { out.push(entry.path.clone()) }
+    }
+    out
+}
+
+pub fn Editor.open_code(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    let .Some(row) = e.selected_row() else { return }
+    let node = e.project.nodes[row].clone()
+    if !node.has_source { return }
+    if Ui.code_dirty() { Ui.set(8, "Enregistrez d’abord le code ouvert."); return }
+    if std.bytes.of_str(node.source).contains(0) {
+        Ui.set(8, "Ce script contient un octet nul. Modifiez son fichier avec un autre éditeur.")
+        return
+    }
+    let found = e.source_files(row)
+    if found.is_empty() {
+        Ui.set(8, "Le fichier de ce script n’est pas dans src, ou il vient de changer. Réessayez après la mise à jour.")
+        let _ = Ui.run_studio(RUN_SYNC, e.project.root, "sync")
+        return
+    }
+    if found.len() > 1 {
+        Ui.set(8, "Plusieurs fichiers ont ce code : ${std.text.join(found, ", ")}. Modifiez le bon fichier directement.")
+        return
+    }
+    let path = e.project.paths[row].clone()
+    Ui.code_open(path, node.source)
+    e.project.code = .Some(OpenCode { path, file: found[0].clone(), text: node.source })
+}
+
+pub fn Editor.save_code(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    let .Some(code) = e.project.code.clone() else { return }
+    let text = same_line_ends(code.text, read_field(13))
+    let now = stored(code.file) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Lecture impossible ($kind) : ${code.file}"); return } }
+    if !same_data(now, .Some(std.bytes.of_str(code.text))) {
+        // Someone changed this file after it was opened. Keep both.
+        let copy = "${e.project.root}/build/conflit.luau"
+        std.sys.Fs.write_atomic(copy, text) catch { std.sys.IoError { kind, .. } => {
+            Ui.set(8, "Ce script a changé ailleurs et la copie a échoué ($kind). Gardez cette fenêtre ouverte.")
+            return
+        } }
+        Ui.set(8, "Ce script a changé ailleurs. Votre version est dans $copy. Rien n’a été remplacé.")
+        return
+    }
+    if text == code.text { Ui.code_clean(); return }
+    e.commit(Step { file: code.file, before: now, after: .Some(std.bytes.of_str(text)) })
+}
+
+pub fn Editor.ask_push(mut e: Editor) needs { Ui, std.sys.Fs } {
+    if !e.ready_to_edit() { return }
+    if Ui.code_dirty() { Ui.set(8, "Enregistrez d’abord le code ouvert."); return }
+    if read_project(e.project.root).place.is_empty() {
+        Ui.set(8, "studio.game ne contient pas de Place ID. Ajoutez une ligne : place 123456")
+        return
+    }
+    Ui.set(8, "Vérification des changements…")
+    let _ = Ui.run_studio(RUN_REVIEW, e.project.root, "build")
+}
+
+pub fn Editor.ask_pull(e: Editor) needs { Ui, std.sys.Fs } {
+    if Ui.exchanging() || e.project.pending.is_some() { Ui.set(8, "Attendez la fin de l’opération en cours.") }
+    else if e.project.opened { Ui.pull_dialog(e.project.root, read_project(e.project.root).place) }
+    else { Ui.pull_dialog("", "") }
+}
+
+/// Commands of an open project. False when the command is not one of them.
+pub fn Editor.project_command(mut e: Editor, cmd: i32, value: i32) -> bool needs { Ui, BinaryUi, std.sys.Fs } {
+    if cmd == 97 { e.ask_pull() }
+    else if cmd == 98 { e.ask_push() }
+    else if cmd == 2 && Ui.code_dirty() { Ui.set(8, "Enregistrez d’abord le code ouvert.") }
+    else if cmd == 105 { e.view_closed() }
+    else if cmd == 121 && e.project.opened { e.project_tick() }
+    else if cmd == 122 { e.project_reply(value, read_field(8)) }
+    else if cmd == 123 { e.apply_form() }
+    else if cmd == 124 { e.delete_node() }
+    else if cmd == 125 { e.undo_edit() }
+    else if cmd == 126 { e.save_code() }
+    else if cmd == 127 { e.open_code() }
+    else if cmd == 128 { Ui.set(8, "Réception depuis Roblox…") }
+    else if cmd == 129 { Ui.set(8, "Envoi vers Roblox… Ne fermez pas la fenêtre avant la réponse.") }
+    else { return false }
+    true
+}

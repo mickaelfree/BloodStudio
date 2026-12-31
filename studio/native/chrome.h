@@ -13,7 +13,7 @@ static GtkWidget *menu_strip, *menu_items, *tab_strip, *ribbons, *ribbon_view;
 static GtkWidget *side[4], *split[4], *services, *workspace_button, *server_button;
 static GtkWidget *log_rows, *log_filter, *property_filter, *groups[4], *script_query;
 static GtkWidget *tabs[6];
-static GSList *instances[97];
+static GSList *instances[COMMANDS];
 static int tab_count;
 static bool jump_line, show_workspace, show_server;
 
@@ -134,10 +134,8 @@ void bs_fresh(void) {
     gtk_editable_set_text(GTK_EDITABLE(property_filter),"");
 }
 static void request(int id) {
-    if (binary_dock && id!=80 && id!=81) {
-        if (id==90) bs_unmount_binary();
-        return;
-    }
+    if (binary_dock && !docked_command(id)) return;
+    if (binary_dock && id==90) { bs_close_binary(); return; }
     if((id==4 || id==5) && page) {
         if(id==4 && gtk_text_buffer_get_can_undo(buffer)) gtk_text_buffer_undo(buffer);
         if(id==5 && gtk_text_buffer_get_can_redo(buffer)) gtk_text_buffer_redo(buffer);
@@ -586,7 +584,7 @@ static bool query_focused(void) {
 // Both stacks retain the original document and panel widgets. Hide the
 // editable page without replacing its text, undo history or selection.
 GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock) {
-    if (binary_dock) bs_unmount_binary();
+    if (binary_dock) { remounting=true; bs_unmount_binary(); remounting=false; }
     binary_dock=dock;
     binary_bar=bar;
     prior_tabs=shown(bars[2]);
@@ -603,7 +601,7 @@ GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock) {
     gtk_stack_add_named(GTK_STACK(dock_pages),dock,"binary");
     visible(dock_pages,true);
     gtk_stack_set_visible_child(GTK_STACK(dock_pages),dock);
-    gtk_stack_set_visible_child(GTK_STACK(stack),canvas);
+    gtk_stack_set_visible_child(GTK_STACK(stack),code_shown ? code_page : canvas);
     return canvas;
 }
 
@@ -612,6 +610,7 @@ extern void bs_binary_disconnect(GtkWidget *dock);
 
 void bs_unmount_binary(void) {
     if (!binary_dock) return;
+    if (!remounting) bs_project_view(false);
     bs_binary_disconnect(binary_dock);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(canvas),bs_paint,NULL,NULL);
     gtk_event_controller_set_propagation_phase(scene_drag,GTK_PHASE_BUBBLE);

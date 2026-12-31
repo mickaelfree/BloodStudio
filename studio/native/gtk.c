@@ -6,6 +6,7 @@
 #include <gtk/gtk.h>
 #include "account.h"
 #include "camera_input.h"
+#include "project_ui.h"
 #include <gtksourceview/gtksource.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,6 +17,7 @@ extern bool bs_snapshot(GtkWindow*, const char*);
 extern bool bs_snapshot_menu(GtkWidget*, const char*);
 extern void bs_choose(GtkWindow*, int32_t, const char*);
 
+enum { COMMANDS = 99 };
 typedef struct { int32_t kind, value; float x, y; char *path; float px, py; } Input;
 // An immutable binary document reuses the main drawing area. Its own
 // controllers are attached only while it is the active document.
@@ -29,7 +31,7 @@ extern bool bs_binary_camera_key(GtkWidget *dock,guint key);
 static GQueue queue;
 static Input current;
 static GtkWindow *win;
-static GtkWidget *canvas, *stack, *rows, *props, *entries[8], *bars[6], *buttons[97];
+static GtkWidget *canvas, *stack, *rows, *props, *entries[8], *bars[6], *buttons[COMMANDS];
 static GtkWidget *status, *title, *message, *hints, *script, *find, *output, *origin;
 static GtkTextBuffer *buffer;
 static char *script_status, *updates;
@@ -83,7 +85,7 @@ static void activate(GtkWidget *w, gpointer data) {
 }
 static gboolean closing(GtkWindow *w, gpointer data) {
     (void)w; (void)data;
-    if (binary_dock) bs_unmount_binary();
+    if (binary_dock) bs_close_binary();
     else post(90,0,0,0);
     return TRUE;
 }
@@ -139,6 +141,14 @@ void bs_wheel_pointer(float *x,float *y) {
     *x=current.px;
     *y=current.py;
 }
+// A Roblox project is a binary view that accepts a few commands.
+static bool project_view, code_shown, remounting;
+static GtkWidget *code_page;
+static GtkTextBuffer *code_text;
+static bool docked_command(int id) {
+    return id==80 || id==81 || (project_view && (id==2 || id==74 || id==61 || id==65 || id==66 || id==75 || id==76 || id==90 || id==97 || id==98));
+}
+static bool project_key(guint key,GdkModifierType state);
 static bool duo_mode;
 void bs_duo(bool enabled) { duo_mode=enabled; keys=0; }
 static int key_bit(guint key) {
@@ -163,8 +173,9 @@ static void expand(bool server,bool on);
 static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)data;
     if (binary_dock) {
+        if (project_view && project_key(key,state)) return TRUE;
         if (key==GDK_KEY_Escape || ((state&GDK_CONTROL_MASK) && gdk_keyval_to_lower(key)==GDK_KEY_w)) {
-            bs_unmount_binary();
+            bs_close_binary();
             return TRUE;
         }
         if (!(state & (GDK_CONTROL_MASK|GDK_ALT_MASK|GDK_SUPER_MASK)) &&
@@ -262,25 +273,29 @@ static void filter(GtkEditable *search,gpointer data);
 static void invalid_css(GtkCssProvider *p,GtkCssSection *section,GError *error,gpointer data) {
     (void)p; (void)section; (void)data; g_printerr("%s\n",error->message);
 }
-static GtkWidget *editor(void) {
+static GtkWidget *source_page(GtkWidget **view,GtkTextBuffer **text) {
     GtkSourceBuffer *b=gtk_source_buffer_new(NULL);
     GtkSourceLanguage *lua=gtk_source_language_manager_get_language(gtk_source_language_manager_get_default(),"lua");
     if (lua) gtk_source_buffer_set_language(b,lua);
     GtkSourceStyleScheme *scheme=gtk_source_style_scheme_manager_get_scheme(gtk_source_style_scheme_manager_get_default(),"Adwaita-dark");
     if (scheme) gtk_source_buffer_set_style_scheme(b,scheme);
-    buffer=GTK_TEXT_BUFFER(b);
-    script=gtk_source_view_new_with_buffer(b);
+    *text=GTK_TEXT_BUFFER(b);
+    GtkWidget *w=*view=gtk_source_view_new_with_buffer(b);
     g_object_unref(b);
-    gtk_source_view_set_show_line_numbers(GTK_SOURCE_VIEW(script),TRUE);
-    gtk_source_view_set_auto_indent(GTK_SOURCE_VIEW(script),TRUE);
-    gtk_source_view_set_tab_width(GTK_SOURCE_VIEW(script),4);
-    gtk_source_view_set_highlight_current_line(GTK_SOURCE_VIEW(script),TRUE);
-    gtk_text_view_set_monospace(GTK_TEXT_VIEW(script),TRUE);
-    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(script),12);
-    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(script),12);
-    g_signal_connect(buffer,"changed",G_CALLBACK(changed),NULL);
+    gtk_source_view_set_show_line_numbers(GTK_SOURCE_VIEW(w),TRUE);
+    gtk_source_view_set_auto_indent(GTK_SOURCE_VIEW(w),TRUE);
+    gtk_source_view_set_tab_width(GTK_SOURCE_VIEW(w),4);
+    gtk_source_view_set_highlight_current_line(GTK_SOURCE_VIEW(w),TRUE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(w),TRUE);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(w),12);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(w),12);
     GtkWidget *scroller=gtk_scrolled_window_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller),script);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller),w);
+    return scroller;
+}
+static GtkWidget *editor(void) {
+    GtkWidget *scroller=source_page(&script,&buffer);
+    g_signal_connect(buffer,"changed",G_CALLBACK(changed),NULL);
     return scroller;
 }
 
@@ -329,6 +344,7 @@ static char *local_source(const char *path, const char *suffix, const gsize limi
 }
 
 #include "gameplay.h"
+#include "project.h"
 
 bool bs_init(void) {
     g_set_application_name("BloodStudio");
@@ -434,6 +450,11 @@ uint64_t bs_get(int32_t field,uint8_t *out,size_t cap) {
         if (!game_win) return 0;
         if (gtk_text_buffer_get_char_count(game_src)>8192) return 0;
         text=source=game_text(game_src);
+    } else if (field==13) {
+        if (!code_shown) return 0;
+        GtkTextIter start,end;
+        gtk_text_buffer_get_bounds(code_text,&start,&end);
+        text=source=gtk_text_buffer_get_text(code_text,&start,&end,TRUE);
     } else text=current.path;
     size_t n=text ? strlen(text) : 0;
     if(n && n<=cap) memcpy(out,text,n);
@@ -446,7 +467,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
         if(next==1) timer=g_timeout_add(16,tick,NULL);
     }
     mode=next; tool=selected_tool; page=code;
-    for(int i=1;i<97;i++) {
+    for(int i=1;i<COMMANDS;i++) {
         if(!buttons[i]) continue;
         bool enable=mode==0 || i>=60;
         if(i==19) enable=true;
@@ -461,6 +482,9 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
         if(i==15) enable=mode!=0;
         if(i==70 || i==71 || i==68 || i==72 || i==73 || i==85 || i==88 || i==92 || i==94) enable=!mode;
         if(i==78 || i==79) enable=page && !mode;
+        if(i==97) enable=!mode;
+        if(i==98) enable=project_view;
+        if(project_view && !docked_command(i)) enable=false;
         for(GSList *link=instances[i];link;link=link->next) {
             GtkWidget *w=link->data;
             gtk_widget_set_sensitive(w,enable);
@@ -500,8 +524,10 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
         }
         ev=g_queue_pop_head(&queue);
         // Never dispatch edits, Play, save or upload to the hidden scene.
-        // Allow layout, dirty tracking and the test harness exit.
-        if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91) break;
+        // Allow layout, dirty tracking and the test harness exit. 122 is the
+        // answer of a studio command, 121 to 129 belong to an open project.
+        if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91 || ev->kind==122) break;
+        if (project_view && (docked_command(ev->kind) || ev->kind==40 || (ev->kind>120 && ev->kind<130))) break;
         g_free(ev->path);
         g_free(ev);
     }
@@ -520,8 +546,9 @@ void bs_quit(void) {
     bs_account_close();
     if (timer) g_source_remove(timer);
     bs_follow_game(false);
+    project_shutdown();
     g_free(script_status); g_free(updates);
-    for(int i=0;i<97;i++) g_slist_free(instances[i]);
+    for(int i=0;i<COMMANDS;i++) g_slist_free(instances[i]);
     gtk_window_destroy(win);
     g_clear_object(&mission_roles);
     g_clear_pointer(&mission_briefs,g_ptr_array_unref);
@@ -543,6 +570,7 @@ void bs_photo(bool recapture) {
 #include "exercise.h"
 #include "fusion_test.h"
 #include "game.h"
+#include "project_test.h"
 
 // An optional, separately built Luau process lives next to the executable.
 // No shell, user-supplied paths, environment or inherited editor descriptors.
