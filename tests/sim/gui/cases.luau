@@ -24,7 +24,7 @@ local function pull()
 			ok(sent[id] ~= nil and #c == 2, "gone without a face: " .. line)
 			sent[id] = nil
 		else
-			ok(#c == 46, "a gui line has 46 cells, got " .. #c .. ": " .. line)
+			ok(#c == (c[8] == "image" and 60 or 46), "a gui line has 46 cells, or 60, got " .. #c .. ": " .. line)
 			sent[id] = c
 		end
 	end
@@ -332,7 +332,7 @@ function cases.looks()
 	pull()
 	ok(table.concat(lineOf(face), " ", 9, 12) == "128 0 128 0.75", "mean of the gradient in a group: " .. table.concat(lineOf(face), " ", 9, 12))
 	ok(table.concat(lineOf(face), " ", 33, 37) == "1 2 3 0.5 3", "border")
-	ok(lineOf(icon)[8] == "image" and lineOf(icon)[20] == "Sword\\nIcon" and lineOf(icon)[19] == "1", "an image shows its name")
+	ok(lineOf(icon)[8] == "image" and lineOf(icon)[20] == "" and lineOf(icon)[19] == "1", "a picture that is a button")
 	hidden(empty)
 	face.BackgroundColor3 = Color3.new(0, 0, 0)
 	ok(#pull() == 1, "a new color sends one line")
@@ -396,6 +396,115 @@ function cases.folders()
 	folder.Parent = s
 	pull()
 	at(a, 0, 0, 640, 10)
+end
+
+-- What keeps an element off the screen, one cause at a time.
+function cases.unseen()
+	local s = screen()
+	local holder = new("Frame", { Name = "TemplateHolder", Size = px(300, 60) }, s)
+	local model = new("TextLabel", { Name = "Model", Size = px(200, 40), Text = "[Model]", BackgroundTransparency = 1, TextStrokeTransparency = 0.5 }, holder)
+	local function check(what, item, key, value)
+		pull()
+		ok(lineOf(model) ~= nil, "seen before " .. what)
+		local old = item[key]
+		item[key] = value
+		pull()
+		ok(lineOf(model) == nil, "hidden by " .. what)
+		item[key] = old
+	end
+	check("its own Visible", model, "Visible", false)
+	check("the Visible of its parent", holder, "Visible", false)
+	check("ScreenGui.Enabled", s, "Enabled", false)
+	-- The older outline of a text leaves with it.
+	check("TextTransparency", model, "TextTransparency", 1)
+	check("a place on the left", model, "Position", UDim2.new(0, -200, 0, 0))
+	check("a place below", holder, "Position", UDim2.new(0, 0, 1, 0))
+	check("an empty text", model, "Text", "")
+	check("a parent that is nil", model, "Parent", nil)
+	check("ReplicatedStorage", s, "Parent", game:GetService("ReplicatedStorage"))
+	holder.ClipsDescendants = true
+	check("a parent of size 0 that clips", holder, "Size", px(300, 0))
+	check("a place out of a parent that clips", model, "Position", UDim2.new(0, 0, 1, 0))
+	-- Only a Folder passes: a model kept in a script waits to be copied.
+	for _, class in { "LocalScript", "ModuleScript", "Configuration", "UIListLayout" } do
+		local box = Instance.new(class)
+		if box:IsA("LocalScript") then box.Disabled = true end
+		box.Parent = s
+		check("its " .. class, model, "Parent", box)
+		check("the " .. class .. " around its parent", holder, "Parent", box)
+		if class == "LocalScript" then
+			holder.Parent = box
+			pull()
+			ok(holder.AbsoluteSize == Vector2.new(300, 60), "a script still reads its size")
+			holder.Parent = s
+		end
+		box:Destroy()
+	end
+	local folder = Instance.new("Folder")
+	folder.Parent = s
+	holder.Parent = folder
+	pull()
+	ok(lineOf(model) ~= nil, "seen in a Folder")
+	-- The same for a whole screen.
+	local pg = players:FindFirstChild("Ana").PlayerGui
+	local keeper, other, outer = Instance.new("LocalScript"), Instance.new("Folder"), Instance.new("ScreenGui")
+	keeper.Disabled = true
+	keeper.Parent, other.Parent, outer.Parent = pg, pg, pg
+	check("a screen kept in a script", s, "Parent", keeper)
+	s.Parent = other
+	pull()
+	ok(lineOf(model) ~= nil, "a screen in a Folder")
+	s.Parent = outer
+	check("the screen around its screen", outer, "Enabled", false)
+	s.Parent = pg
+	keeper:Destroy() other:Destroy() outer:Destroy()
+	pull()
+	ok(lineOf(model) ~= nil, "seen again")
+	-- A UIStroke has its own transparency.
+	new("UIStroke", { Thickness = 2 }, model)
+	model.TextTransparency = 1
+	pull()
+	ok(lineOf(model) ~= nil and lineOf(model)[41] == "0", "a UIStroke stays")
+end
+
+function cases.pictures()
+	local s = screen()
+	local scale = new("UIScale", { Scale = 2 }, s)
+	local a = new("ImageLabel", { Name = "a", Size = px(100, 50), Image = "rbxassetid://123", ImageColor3 = Color3.fromRGB(10, 20, 30), ImageTransparency = 0.5, BackgroundTransparency = 1 }, s)
+	local function cells(...)
+		pull()
+		local c, want = lineOf(a), { ... }
+		if not c then return fail("the picture is not on screen") end
+		ok(#c == 60 and c[8] == "image" and c[20] == "", "cells of a picture")
+		local got = table.concat(c, " ", 47)
+		ok(got == table.concat(want, " "), "picture: expected " .. table.concat(want, " ") .. ", got " .. got)
+	end
+	cells("123", 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 200, 100, 0)
+	ok(table.concat(lineOf(a), " ", 13, 16) == "10 20 30 0.5", "color of a picture")
+	a.ScaleType, a.SliceCenter, a.SliceScale = Enum.ScaleType.Slice, Rect.new(8, 9, 20, 21), 0.5
+	cells("123", 1, 0, 0, 0, 0, 8, 9, 20, 21, 1, 200, 100, 0)
+	a.ScaleType, a.TileSize, a.ResampleMode = Enum.ScaleType.Tile, UDim2.new(0.5, 0, 0, 10), Enum.ResamplerMode.Pixelated
+	cells("123", 2, 0, 0, 0, 0, 8, 9, 20, 21, 1, 100, 20, 1)
+	-- One picture of a sheet: only this element is sent again.
+	a.ImageRectOffset, a.ImageRectSize, a.ScaleType = Vector2.new(64, 32), Vector2.new(-32, 32), Enum.ScaleType.Fit
+	ok(#pull() == 1, "one line for one picture")
+	cells("123", 3, 64, 32, -32, 32, 8, 9, 20, 21, 1, 100, 20, 1)
+	for file, number in { ["http://www.roblox.com/asset/?id=77"] = "77", ["https://assetdelivery.roblox.com/v1/asset?x=1&ID=78"] = "78", ["rbxassetid:// 79"] = "79", ["80"] = "80",
+		["rbxthumb://type=Asset&id=5&w=150&h=150"] = "", ["rbxasset://textures/a.png"] = "", ["https://example.com/?id=5"] = "" } do
+		a.Image = file
+		pull()
+		ok(lineOf(a)[47] == number, "number of " .. file .. ": " .. tostring(lineOf(a)[47]))
+	end
+	a.ImageTransparency = 1
+	pull()
+	hidden(a)
+	a.ImageTransparency, a.Image = 0, ""
+	pull()
+	hidden(a)
+	scale:Destroy()
+	pull()
+	local file = players:FindFirstChild("Ana").PlayerGui.File.Logo
+	ok(lineOf(file) and lineOf(file)[47] == "4242" and lineOf(file)[48] == "4", "a newer file")
 end
 
 function cases.clicks()
