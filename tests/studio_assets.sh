@@ -13,6 +13,7 @@ rm -rf "${build:?}/mesh" "${build:?}/probe"
 cp -r "$root/studio/mesh" "$build/mesh"
 mv "$build/mesh/probe" "$build/probe"
 printf 'Workspace {\n    members: ["probe", "mesh"]\n    toolchain: "0.0.26"\n}\n' > "$build/workspace.blood"
+cp "$root/studio/package.lock" "$build/package.lock"
 (cd "$build" && blood build --release probe.main --opt 3 -o probe-bin >&2)
 [[ "${1:-}" != --probe ]] || exit 0
 
