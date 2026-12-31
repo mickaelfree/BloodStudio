@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What Roblox answers, and how a person reads it. Pure functions.
+namespace cloud
+
+priv const MAX_FILE: u64 = 268_435_456
+priv const MAX_PAGES: u64 = 400
+priv const MAX_WAIT: u64 = 300_000_000_000
+// Official "Baseplate" template.
+priv const BASEPLATE: u64 = 95206881
+priv const UNKNOWN: str = "Résultat non confirmé. Vérifiez la place sur Roblox avant tout nouvel envoi."
+
+// Field names below are those of the Roblox API.
+@derive(std.Json)
+priv struct Version { path: str }
+
+@derive(std.Json)
+priv struct Page { assetVersions: Option<Vec<Version>> = Option.None, nextPageToken: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Location { location: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Problem { message: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Problems { message: Option<str> = Option.None, errors: Option<Vec<Problem>> = Option.None }
+
+@derive(std.Json)
+priv struct Saved { path: Option<str> = Option.None, revisionId: Option<str> = Option.None, isPublished: Option<bool> = Option.None }
+
+@derive(std.Json)
+priv struct Operation {
+    path: Option<str> = Option.None,
+    done: Option<bool> = Option.None,
+    error: Option<Problem> = Option.None,
+    response: Option<Saved> = Option.None,
+}
+
+@derive(std.Json, Copy)
+priv struct NewGame { universeId: u64 = 0, rootPlaceId: u64 = 0 }
+
+// `exit` is the status of curl: 0 only when the whole answer arrived.
+priv struct Reply { exit: u8, status: u32, retry: Option<u64>, body: Vec<u8> }
+
+priv fn good(r: Reply) -> bool { r.exit == 0 && r.status >= 200 && r.status < 300 }
+
+priv fn local(reason: str) -> Failure { Failure { reason: reason.clone(), status: 0, unknown: false } }
+
+priv fn doubt(status: u32) -> Failure { Failure { reason: UNKNOWN.clone(), status, unknown: true } }
+
+priv fn strange(status: u32) -> Failure {
+    Failure { reason: "Réponse de Roblox incompréhensible.", status, unknown: false }
+}
+
+priv fn digits(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return false } }
+    !text.is_empty()
+}
+
+priv fn valid_id(id: str) -> bool {
+    digits(id) && !id.starts_with("0") && id.len() <= 19 && (id.len() < 19 || id <= "9223372036854775807")
+}
+
+priv fn check_id(id: str) fails { Failure } {
+    if !valid_id(id) { fail local("Numéro de place invalide.") }
+}
+
+priv fn number(text: str) -> Option<u64> {
+    if !valid_id(text) { return .None }
+    .Some(std.num.parse_u64(text) ?? return .None)
+}
+
+// "assets/123/versions/17" -> 17, for this place only.
+priv fn version_of(path: str, place: str) -> Option<u64> {
+    let start = "assets/$place/versions/"
+    if !path.starts_with(start) { return .None }
+    number(path[start.len()..path.len()])
+}
+
+priv fn plain(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+}
+
+priv fn valid_operation(path: str) -> bool {
+    if !path.starts_with("operations/") { return false }
+    let id = path[11..path.len()]
+    for b in std.bytes.of_str(id) { if !plain(b) { return false } }
+    !id.is_empty() && id.len() <= 256
+}
+
+priv fn operation_of(reply: Reply) -> Option<Operation> {
+    .Some(std.json.decode_bytes<Operation>(reply.body) ?? return .None)
+}
+
+// The version comes from Roblox, and only when everything matches the request.
+priv fn accepted(answer: Operation, place: str, live: bool) -> Option<u64> {
+    let .Some(saved) = answer.response else { return .None }
+    if (saved.path ?? "") != "assets/$place" || (saved.isPublished ?? false) != live { return .None }
+    number(saved.revisionId ?? "")
+}
+
+priv fn valid_title(name: str) -> bool {
+    let count: u32 = 0
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 { return false }
+        count += 1
+    }
+    count >= 1 && count <= 50
+}
+
+priv fn url_encode(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) {
+        if plain(b) { out.push_byte(b) } else {
+            out.push_byte(37)
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Only HTTPS to a Roblox file server, or the local test server itself.
+priv fn trusted(url: str, server: str) -> bool {
+    for b in std.bytes.of_str(url) { if b < 33 || b > 126 || b == 34 || b == 92 { return false } }
+    if !server.is_empty() && url.starts_with("$server/") { return true }
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..url.len()]
+    let host = rest[0..(rest.find("/") ?? return false)]
+    // No port, no user and no other sign: they could hide the real host.
+    for b in std.bytes.of_str(host) { if !(b == 46 || (plain(b) && b != 95)) { return false } }
+    if host.contains("..") || host.starts_with(".") { return false }
+    host.ends_with(".rbxcdn.com") || host.ends_with(".roblox.com")
+}
+
+/// The test address: exactly http://127.0.0.1:PORT
+priv fn loopback(url: str) -> bool {
+    let start = "http://127.0.0.1:"
+    if !url.starts_with(start) { return false }
+    let port = number(url[start.len()..url.len()]) ?? 0
+    port >= 1 && port <= 65535
+}
+
+priv fn unzip(move data: Vec<u8>) -> Vec<u8> fails { Failure } {
+    if data.len() < 2 || data[0] != 0x1f || data[1] != 0x8b { return data }
+    std.compress.gzip.decompress(data, MAX_FILE) catch {
+        std.compress.gzip.Error.OutputTooLarge => fail local("Cette place dépasse 256 Mio."),
+        _ => fail local("Le fichier reçu est abîmé."),
+    }
+}
+
+// Split what `curl --include` wrote: each header block, then the body.
+priv fn parse_reply(raw: Vec<u8>, exit: u8) -> Reply {
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if !std.bytes.starts_with(raw[at..raw.len()], "HTTP/") || end == raw.len() { break }
+        let head = std.text.from_utf8_lossy(raw[at..end])
+        at = end + 4
+        let words = std.text.split_whitespace(head)
+        let status = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        // 100 Continue comes before the real answer.
+        if status >= 100 && status < 200 { continue }
+        let retry: Option<u64> = .None
+        for line in head.lines() {
+            let colon = line.find(":") ?? continue
+            if std.text.lower(line[0..colon]) == "retry-after" {
+                let value = line[colon + 1..line.len()].trim()
+                if digits(value) { retry = .Some(std.num.parse_u64(value) ?? 86400) }
+            }
+        }
+        return Reply { exit, status: status.to_u32(), retry, body: raw.slice(at, raw.len()) }
+    }
+    Reply { exit: if exit == 0 { 1 } else { exit }, status: 0, retry: .None, body: [] }
+}
+
+// See "EXIT CODES" in the curl manual.
+priv fn transport_reason(exit: u8) -> str {
+    if exit == 127 { return "La commande curl est introuvable. Installez curl." }
+    if exit == 5 || exit == 6 || exit == 7 { return "Roblox est injoignable. Vérifiez la connexion Internet." }
+    if exit == 28 { return "Roblox n'a pas répondu à temps." }
+    if exit == 35 || exit == 60 || exit == 77 { return "La connexion sécurisée à Roblox a échoué. Vérifiez le certificat du système." }
+    if exit == 63 { return "La réponse dépasse la taille permise." }
+    if exit == 18 || exit == 52 || exit == 56 || exit == 92 { return "La réponse de Roblox a été coupée." }
+    "La connexion à Roblox a échoué (curl $exit)."
+}
+
+// Nothing left this machine: no connection was made.
+priv fn never_sent(exit: u8) -> bool {
+    exit == 5 || exit == 6 || exit == 7 || exit == 35 || exit == 60 || exit == 77 || exit == 127
+}
+
+// Text from Roblox, safe to show on one line and without the key.
+priv fn clean(site: Site, text: str) -> str {
+    let hidden = text.replace(site.key, "***")
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(hidden) { out.push_byte(if b < 32 || b == 127 { 32 } else { b }) }
+    let line = out.to_str() ?? return ""
+    line[0..line.floor_char_boundary(std.num.min(line.len(), 200))].trim().clone()
+}
+
+priv fn said(site: Site, reply: Reply) -> str {
+    let found = std.json.decode_bytes<Problems>(reply.body) ?? return ""
+    if found.message is .Some(text) { return clean(site, text) }
+    for e in found.errors ?? [] { if e.message is .Some(text) { return clean(site, text) } }
+    ""
+}
+
+priv fn refused(site: Site, reply: Reply, scope: str) -> Failure {
+    let s = reply.status
+    let reason = if s == 401 { "Clé refusée par Roblox. Vérifiez ROBLOX_API_KEY." }
+        else if s == 403 { "Accès refusé. La clé doit avoir la permission $scope pour ce jeu." }
+        else if s == 404 { "Introuvable sur Roblox. Vérifiez le numéro de la place et de la version." }
+        else if s == 429 { if reply.retry is .Some(n) { "Limite de Roblox atteinte. Réessayez dans $n s." } else { "Limite de Roblox atteinte. Réessayez plus tard." } }
+        else if s >= 500 { "Roblox est en panne (code $s). Réessayez plus tard." }
+        else if s >= 300 && s < 400 { "Roblox renvoie vers une autre adresse. Elle n'a pas été suivie." }
+        else if reply.exit != 0 { transport_reason(reply.exit) }
+        else { "Demande refusée par Roblox (code $s)." }
+    let more = said(site, reply)
+    if !more.is_empty() { reason = "$reason Roblox : $more" }
+    Failure { reason, status: s, unknown: false }
+}
+
+// A write that failed: refused for sure, or perhaps done.
+priv fn write_refused(site: Site, reply: Reply, scope: str) -> Failure {
+    let s = reply.status
+    let sure = s == 400 || s == 401 || s == 403 || s == 404 || s == 413 || s == 429
+    if sure || (s == 0 && never_sent(reply.exit)) { return refused(site, reply, scope) }
+    doubt(s)
+}
+
+priv fn boundary_for(data: [u8]) -> str {
+    let n: u32 = 0
+    while true {
+        let name = "BloodStudio-$n"
+        if std.bytes.find(data, 0, data.len(), name) == data.len() { return name }
+        n += 1
+    }
+    ""
+}
+
+priv fn form(boundary: str, place: str, data: [u8], live: bool) -> Vec<u8> {
+    let binary = std.bytes.starts_with(data, "<roblox!")
+    let name = if binary { "Place.rbxl" } else { "Place.rbxlx" }
+    let kind = if binary { "application/octet-stream" } else { "application/xml" }
+    let out = std.bytes.Bytes.with_capacity(data.len() + 600)
+    out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n")
+    out.push_str("{\"assetId\":$place,\"assetType\":\"Place\",\"published\":$live}")
+    out.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"fileContent\"; filename=\"$name\"\r\nContent-Type: $kind\r\n\r\n")
+    out.push_bytes(data)
+    out.push_str("\r\n--$boundary--\r\n")
+    std.bytes.Bytes.into_vec(move out)
+}

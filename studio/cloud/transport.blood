@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The curl command does HTTPS, proxies and certificates. Its options, with
+// the key, go through a pipe: they never appear in arguments or on the disk.
+namespace cloud
+
+priv const ROBLOX: str = "https://apis.roblox.com"
+priv const MAX_JSON: u64 = 4_194_304
+
+// The shell keeps the options, up to an empty line, and gives them to curl on
+// another pipe. What follows on standard input is the body. `printf` is built
+// into the shell, so the options are not the arguments of any program.
+priv const WITH_BODY: str = "exec 4<&0\nc=\nwhile IFS= read -r l && [ -n \"$$l\" ]; do c=\"$$c$$l\n\"; done\nprintf %s \"$$c\" | curl -q -K /dev/fd/3 3<&0 0<&4\n"
+
+// `local` is the address of the test server, empty for the real Roblox.
+priv struct Site { base: str, local: str, key: str }
+
+priv struct Call { method: str, url: str, key: bool, content: str, body: Vec<u8>, file: bool }
+
+priv fn blank() -> Call { Call { method: "GET", url: "", key: false, content: "", body: [], file: false } }
+
+priv fn posting(s: Site, method: str, path: str, json: str) -> Call {
+    Call { method: method.clone(), url: "${s.base}$path", key: true, content: "application/json", body: std.bytes.of_str(json), file: false }
+}
+
+priv fn valid_key(key: str) -> bool {
+    for b in std.bytes.of_str(key) { if b < 33 || b > 126 { return false } }
+    !key.is_empty() && key.len() <= 8192
+}
+
+priv fn connect() -> Site needs { std.sys.Env } fails { Failure } {
+    let key = (std.sys.Env.var("ROBLOX_API_KEY") ?? "").trim().clone()
+    if key.is_empty() {
+        fail local("Aucune clé Roblox. Créez une clé Open Cloud sur create.roblox.com, puis placez-la dans la variable ROBLOX_API_KEY.")
+    }
+    if !valid_key(key) { fail local("La variable ROBLOX_API_KEY ne contient pas une clé valide.") }
+    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else { return Site { base: ROBLOX.clone(), local: "", key } }
+    // Never fall back to the real Roblox when a test address is wrong.
+    if !loopback(server) { fail local("STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT.") }
+    Site { base: server.clone(), local: server, key }
+}
+
+// One quoted option of a curl configuration.
+priv fn option(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+priv fn options(site: Site, call: Call) -> str {
+    let out = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+    // Redirects are never followed, so the key stays with its host.
+    option(mut out, "proto", if site.local.is_empty() { "=https" } else { "=http" })
+    if !site.local.is_empty() { option(mut out, "noproxy", "127.0.0.1") }
+    option(mut out, "connect-timeout", "15")
+    option(mut out, "speed-limit", "1")
+    option(mut out, "speed-time", "90")
+    option(mut out, "max-time", if call.file || call.body.len() > 1_000_000 { "900" } else { "90" })
+    option(mut out, "max-filesize", "${size_limit(call)}")
+    option(mut out, "user-agent", "BloodStudio")
+    option(mut out, "request", call.method)
+    option(mut out, "url", call.url)
+    if call.key { option(mut out, "header", "x-api-key: ${site.key}") }
+    if call.file { option(mut out, "header", "Accept-Encoding: gzip") }
+    if !call.body.is_empty() {
+        option(mut out, "header", "Content-Type: ${call.content}")
+        option(mut out, "data-binary", "@-")
+    }
+    out
+}
+
+priv fn size_limit(c: Call) -> u64 { if c.file { MAX_FILE } else { MAX_JSON } }
+
+// One request, once.
+priv fn exchange(site: Site, call: Call) -> Reply needs { std.sys.Process } {
+    let words: Vec<str> = if call.body.is_empty() { ["curl", "-q", "-K", "-"] } else { ["sh", "-c", WITH_BODY.clone()] }
+    let config = options(site, call)
+    if !call.body.is_empty() { config.push("\n") }
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let raw = std.bytes.Bytes.new()
+        // Roblox may refuse before it has read everything: its answer still counts.
+        let sent = try { child.write_all(std.bytes.of_str(config))?; child.write_all(call.body)?; true } catch { std.sys.IoError { .. } => false }
+        let fits = try {
+            child.close_stdin()
+            // Some versions of curl do not check the size of every answer.
+            while raw.len() <= size_limit(call) + MAX_JSON && child.read_stdout_some(mut raw)? > 0 {}
+            raw.len() <= size_limit(call) + MAX_JSON
+        } catch { std.sys.IoError { .. } => false }
+        if !fits {
+            std.sys.IoChild.abort(move child)
+            return parse_reply(std.bytes.Bytes.into_vec(move raw), 63)
+        }
+        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => if code == 0 && !sent { 55 } else { code }, _ => 1 }
+        parse_reply(std.bytes.Bytes.into_vec(move raw), exit)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => parse_reply([], 127),
+        std.sys.IoError { .. } => parse_reply([], 1),
+    }
+}
+
+// A read: when Roblox asks to slow down, wait as long as it says, then ask again.
+priv fn patient(site: Site, call: Call) -> Reply needs { std.sys.Process } {
+    let reply = exchange(site, call)
+    for _ in 0..4 {
+        let seconds = std.num.max(reply.retry ?? 5, 1)
+        if reply.status != 429 || seconds > 60 { break }
+        // Reads promise to need no clock, so another program waits.
+        std.sys.Process.run(std.sys.argv_command(["sleep", "$seconds"])) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => break }
+        reply = exchange(site, call)
+    }
+    reply
+}
+
+priv fn read(site: Site, path: str) -> Reply needs { std.sys.Process } {
+    patient(site, Call { method: "GET", url: "${site.base}$path", key: true, ..blank() })
+}
