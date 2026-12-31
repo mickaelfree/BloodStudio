@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The Draco 2.2 streams of versions 6.00 and 7.00. Ported from draco-core
+// 2.3.3 (Apache-2.0), see README.md. Not read, and refused with a reason:
+// other Draco versions, metadata and the old "predictive" order.
+namespace mesh
+
+// One value for each vertex, such as the position. `id` says which.
+@derive(Copy)
+priv struct Field { kind: u64, form: u64, size: u64, id: u64, coder: u64 }
+
+priv const FORM_U8: u64 = 2
+priv const FORM_F32: u64 = 9
+
+// A group of fields stored in the same order.
+priv struct Group { seams: u64, by_corner: bool, by_degree: bool, fields: Vec<Field> }
+
+// The fields once read, one entry for each vertex.
+priv struct Found { id: u64, form: u64, size: u64, numbers: Vec<f32>, bytes: Vec<u8> }
+
+// The positions before they become true sizes: other guesses use them.
+priv struct Anchor { v: Vec<i32>, place: Vec<u32> }
+
+priv struct Shape { corners: Vec<u32>, vertices: u64, glued: bool, table: Table, seams: Vec<Seams> }
+
+priv fn read_draco(d: [u8]) -> Core fails { BadMesh } {
+    if d.len() < 11 || !std.bytes.starts_with(d, "DRACO") { fail bad("not a Draco stream") }
+    if d[5] != 2 || d[6] != 2 { fail bad("only Draco 2.2 is read") }
+    if d[7] != 1 { fail bad("the Draco stream holds no triangles") }
+    if u16_at(d, 9)? & 0x8000 != 0 { fail bad("Draco metadata is not read") }
+    let at: u64 = 11
+    let shape = if d[8] == 0 { read_listed(d, mut at)? } else if d[8] == 1 { read_glued(d, mut at)? } else { fail bad("unknown Draco method") }
+    let found = read_groups(d, mut at, shape)?
+    let vertices = shape.vertices
+    let normals = numbers_of(found, 1, 3)?
+    let uvs = numbers_of(found, 2, 2)?
+    let _ = bytes_of(found, 3)?
+    let rgba = bytes_of(found, 4)?
+    let colors = [std.bytes.load_u32_le(rgba, i * 4) for i in 0..vertices]
+    Core { points: numbers_of(found, 0, 3)?, normals: move normals, uvs: move uvs, colors: move colors, faces: shape.corners.clone() }
+}
+
+priv fn numbers_of(found: Vec<Found>, id: u64, size: u64) -> Vec<f32> fails { BadMesh } {
+    for f in found { if f.id == id && f.size == size && f.form == FORM_F32 { return f.numbers.clone() } }
+    fail bad("a Draco value is missing")
+}
+
+priv fn bytes_of(found: Vec<Found>, id: u64) -> Vec<u8> fails { BadMesh } {
+    for f in found { if f.id == id && f.size == 4 && f.form == FORM_U8 { return f.bytes.clone() } }
+    fail bad("a Draco value is missing")
+}
+
+priv fn bytes_of_form(form: u64) -> u64 {
+    match form { 3 | 4 => 2, 5 | 6 | 9 => 4, 7 | 8 | 10 => 8, _ => 1 }
+}
+
+priv fn few(count: u64) -> u64 fails { BadMesh } {
+    if count > MOST { fail bad("the Draco shape is too large") }
+    count
+}
+
+// Triangles written one after the other.
+priv fn read_listed(d: [u8], mut at: u64) -> Shape fails { BadMesh } {
+    let faces = few(next_varint(d, mut at)?)?
+    let vertices = few(next_varint(d, mut at)?)?
+    let method = next_byte(d, mut at)?
+    let corners: Vec<u32> = []
+    if method == 0 {
+        // Each one from the one before.
+        let last: i64 = 0
+        for s in read_symbols(d, mut at, faces * 3, 1)? {
+            let step = (s >> 1).to_i64()
+            last = if s & 1 == 1 { last - step } else { last + step }
+            if last < 0 || last >= vertices.to_i64() { fail broken() }
+            corners.push(last.to_u32())
+        }
+    } else if method == 1 {
+        for _ in 0..faces * 3 {
+            let v = if vertices < 256 { next_byte(d, mut at)? }
+                else if vertices < 65536 { let low = next_byte(d, mut at)?; low | next_byte(d, mut at)? << 8 }
+                else if vertices < 1 << 21 { next_varint(d, mut at)? }
+                else { next_word(d, mut at)?.to_u64() }
+            if v >= vertices { fail broken() }
+            corners.push(v.to_u32())
+        }
+    } else { fail bad("unknown Draco triangles") }
+    Shape { corners: move corners, vertices: vertices, glued: false, table: Table { vertex: [], across: [], first: [] }, seams: [] }
+}
+
+priv fn read_glued(d: [u8], mut at: u64) -> Shape fails { BadMesh } {
+    let way = next_byte(d, mut at)?
+    if way != 0 && way != 2 { fail bad("this Draco order is not read") }
+    let vertices = few(next_varint(d, mut at)?)?
+    let faces = few(next_varint(d, mut at)?)?
+    let fields = next_byte(d, mut at)?
+    let count = next_varint(d, mut at)?
+    let halves = next_varint(d, mut at)?
+    if count == 0 || count > faces || faces > count + count / 3 || halves > count || vertices > faces * 3 { fail broken() }
+    let splits = read_splits(d, mut at, halves)?
+    let list: Vec<u32> = if way == 0 { read_kinds(d, mut at, count)? } else { [] }
+    let start = open_coin(d, mut at)?
+    let coins: Vec<Coin> = []
+    for _ in 0..fields { coins.push(open_coin(d, mut at)?) }
+    let lists: Vec<Vec<u32>> = []
+    if way == 2 {
+        let total: u64 = 0
+        for _ in 0..6u64 {
+            let n = next_varint(d, mut at)?
+            total += n
+            if total > count { fail broken() }
+            lists.push(read_symbols(d, mut at, n, 1)?)
+        }
+    }
+    let kinds = Kinds { by_valence: way == 2, list: move list, lists: move lists, valence: [], last: 4, chosen: NONE }
+    let (table, hole) = glue(d, faces, count, vertices + halves, move splits, move kinds, start, fields == 0)?
+    let seams: Vec<Seams> = []
+    for coin in coins { seams.push(cut(d, table, coin)?) }
+    let (corners, total) = share_out(table, hole, seams)?
+    Shape { corners: move corners, vertices: total, glued: true, table: move table, seams: move seams }
+}
+
+priv fn read_splits(d: [u8], mut at: u64, most: u64) -> Vec<Split> fails { BadMesh } {
+    let count = next_varint(d, mut at)?
+    if count > most { fail broken() }
+    let out: Vec<Split> = []
+    let source: u64 = 0
+    for _ in 0..count {
+        source += next_varint(d, mut at)?
+        let back = next_varint(d, mut at)?
+        if back > source || source > MOST { fail broken() }
+        out.push(Split { source: source, split: source - back, right: false })
+    }
+    let bit = at * 8
+    for i in 0..count { out[i].right = next_bits(d, mut bit, 1)? == 1 }
+    at = (bit + 7) / 8
+    out
+}
+
+// 0 center, 1 split, 2 left, 3 right, 4 alone.
+priv fn read_kinds(d: [u8], mut at: u64, count: u64) -> Vec<u32> fails { BadMesh } {
+    let size = next_varint(d, mut at)?
+    let bit = at * 8
+    let end = skip(d, mut at, size)?
+    let part = d[0..end]
+    let out: Vec<u32> = []
+    for _ in 0..count {
+        out.push(if next_bits(part, mut bit, 1)? == 0 { 0 } else { next_bits(part, mut bit, 2)?.to_u32() + 1 })
+    }
+    out
+}
+
+priv fn read_groups(d: [u8], mut at: u64, shape: Shape) -> Vec<Found> fails { BadMesh } {
+    let groups: Vec<Group> = []
+    for _ in 0..next_byte(d, mut at)? { groups.push(Group { seams: 255, by_corner: false, by_degree: false, fields: [] }) }
+    if shape.glued {
+        for i in 0..groups.len() {
+            groups[i].seams = next_byte(d, mut at)?
+            groups[i].by_corner = next_byte(d, mut at)? != 0
+            groups[i].by_degree = next_byte(d, mut at)? == 1
+        }
+    }
+    let total: u64 = 0
+    for i in 0..groups.len() {
+        let count = next_varint(d, mut at)?
+        total += count
+        if count == 0 || total > 32 { fail bad("the Draco values are damaged") }
+        for _ in 0..count {
+            let f = Field { kind: next_byte(d, mut at)?, form: next_byte(d, mut at)?, size: next_byte(d, mut at)?, id: 0, coder: 0 }
+            let _ = next_byte(d, mut at)?
+            f.id = next_varint(d, mut at)?
+            if f.form == 0 || f.form > 11 || f.size == 0 || f.size > 16 { fail bad("the Draco values are damaged") }
+            groups[i].fields.push(f)
+        }
+        for k in 0..count { groups[i].fields[k].coder = next_byte(d, mut at)? }
+    }
+    let anchor = Anchor { v: [], place: [] }
+    let found: Vec<Found> = []
+    for g in groups {
+        if g.by_corner && g.seams < shape.seams.len() {
+            read_group(d, mut at, g, shape, shape.seams[g.seams].table, in_depth(shape.seams[g.seams].table)?, mut anchor, mut found)?
+        } else {
+            read_group(d, mut at, g, shape, shape.table, if g.by_degree { by_degree(shape.table)? } else { in_depth(shape.table)? }, mut anchor, mut found)?
+        }
+    }
+    found
+}
+
+priv fn read_group(d: [u8], mut at: u64, g: Group, shape: Shape, t: Table, o: Order, mut anchor: Anchor, mut found: Vec<Found>) fails { BadMesh } {
+    let entries = if shape.glued { o.corners.len() } else { shape.vertices }
+    // The entry of each vertex.
+    let place = Vec.filled<u32>(shape.vertices, EMPTY)
+    if shape.glued { for c in 0..shape.corners.len() { place[shape.corners[c].to_u64()] = o.rank[t.vertex_of(c)] } }
+    else { for i in 0..entries { place[i] = i.to_u32() } }
+    for p in place { if p.to_u64() >= entries { fail broken() } }
+    // Whole numbers first, for every field, then how to turn them back.
+    let whole: Vec<Vec<i32>> = []
+    let first = found.len()
+    for f in g.fields {
+        let numbers: Vec<f32> = []
+        let bytes: Vec<u8> = []
+        let v: Vec<i32> = []
+        if f.coder == 0 {
+            let size = f.size * bytes_of_form(f.form)
+            let from = at
+            let _ = skip(d, mut at, entries * size)?
+            for p in place {
+                let e = from + p.to_u64() * size
+                if f.form == FORM_F32 { for k in 0..f.size { numbers.push(std.f32.from_bits(std.bytes.load_u32_le(d, e + k * 4))) } }
+                else if f.form == FORM_U8 { for k in 0..f.size { bytes.push(d[e + k]) } }
+            }
+        } else if f.coder < 4 {
+            let size = if f.coder == 3 { 2 } else { f.size }
+            v = read_whole(d, mut at, entries, size, shape, t, o, anchor)?
+            if f.coder == 1 && f.form == FORM_U8 { bytes = spread_bytes(v, place, size) }
+            if f.kind == 0 && size == 3 && f.coder != 3 { anchor.v = v.clone(); anchor.place = place.clone() }
+        } else { fail bad("unknown Draco values") }
+        whole.push(move v)
+        found.push(Found { id: f.id, form: f.form, size: f.size, numbers: move numbers, bytes: move bytes })
+    }
+    for i in 0..g.fields.len() {
+        let f = g.fields[i]
+        if f.coder == 2 { found[first + i].numbers = read_scaled(d, mut at, whole[i], place, f.size)? }
+        if f.coder == 3 { found[first + i].numbers = read_directions(d, mut at, whole[i], place)? }
+        if f.coder > 1 && f.form != FORM_F32 { fail bad("the Draco values are damaged") }
+    }
+}
+
+@overflow(wrap)
+priv fn spread_bytes(v: Vec<i32>, place: Vec<u32>, size: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(place.len() * size)
+    for p in place { for k in 0..size { out.push(v[p.to_u64() * size + k].to_u8()) } }
+    out
+}
+
+@overflow(wrap)
+priv fn zigzag(v: u32) -> i32 { (v >> 1).to_i32() ^ -(v & 1).to_i32() }
+
+priv fn plain(v: u32) -> i32 { v.to_i32() }
+
+priv fn read_whole(d: [u8], mut at: u64, entries: u64, size: u64, shape: Shape, t: Table, o: Order, anchor: Anchor) -> Vec<i32> fails { BadMesh } {
+    // 254 and 255: no guess.
+    let guess = next_byte(d, mut at)?
+    let change: u64 = if guess >= 254 { 0 } else { next_byte(d, mut at)? }
+    let square = change == 2 || change == 3
+    if guess < 254 && change != 1 && !square { fail bad("unknown Draco guess") }
+    if square && (size != 2 || (guess != 0 && guess != 6)) || guess == 6 && !square { fail bad("unknown Draco guess") }
+    if guess > 0 && guess < 254 && !shape.glued { fail bad("unknown Draco guess") }
+    let changes: Vec<u32> = []
+    if next_byte(d, mut at)? > 0 { changes = read_symbols(d, mut at, entries, size)? } else {
+        let width = next_byte(d, mut at)?
+        if width > 4 { fail bad("the Draco values are damaged") }
+        for _ in 0..entries * size {
+            let v: u64 = 0
+            for k in 0..width { v = v | next_byte(d, mut at)? << k * 8 }
+            changes.push(v.to_u32())
+        }
+    }
+    let a = Values { size: size, v: [if square { plain(v) } else { zigzag(v) } for v in changes], wrap: Wrap { low: 0, high: 0 } }
+    if guess >= 254 { let Values { v, .. } = move a; return v }
+    if guess == 0 {
+        if square { normals_from_previous(mut a, read_square(d, mut at, change == 3)?) }
+        else { a.wrap = read_wrap(d, mut at)?; from_previous(mut a, 0) }
+    } else if guess == 1 {
+        a.wrap = read_wrap(d, mut at)?
+        from_parallelogram(mut a, t, o)
+    } else if guess == 4 {
+        let creases = read_creases(d, mut at, t.vertex.len())?
+        a.wrap = read_wrap(d, mut at)?
+        from_parallelograms(mut a, t, o, creases)?
+    } else if guess == 5 || guess == 6 {
+        let spots = spots_of(shape, o, anchor)?
+        if guess == 5 {
+            let sides = read_sides(d, mut at, entries)?
+            a.wrap = read_wrap(d, mut at)?
+            from_triangle(mut a, t, o, spots, sides)?
+        } else {
+            let q = read_square(d, mut at, change == 3)?
+            normals_from_shape(d, mut a, q, t, o, spots, open_coin(d, mut at)?)
+        }
+    } else { fail bad("unknown Draco guess") }
+    let Values { v, .. } = move a
+    v
+}
+
+// The position of each entry of another field.
+priv fn spots_of(shape: Shape, o: Order, anchor: Anchor) -> Vec<i32> fails { BadMesh } {
+    if anchor.place.is_empty() { fail bad("the Draco positions come too late") }
+    let out: Vec<i32> = []
+    for c in o.corners {
+        let e = anchor.place[shape.corners[c.to_u64()].to_u64()].to_u64()
+        for k in 0..3u64 { out.push(anchor.v[e * 3 + k]) }
+    }
+    out
+}
+
+// Least value of each number, length of the range, count of bits.
+priv fn read_scaled(d: [u8], mut at: u64, v: Vec<i32>, place: Vec<u32>, size: u64) -> Vec<f32> fails { BadMesh } {
+    let least: Vec<f32> = []
+    for _ in 0..size { least.push(std.f32.from_bits(next_word(d, mut at)?)) }
+    let range = std.f32.from_bits(next_word(d, mut at)?)
+    let bits = next_byte(d, mut at)?
+    if bits < 1 || bits > 31 { fail bad("the Draco values are damaged") }
+    let step = range / ((1u64 << bits) - 1).to_f32()
+    let out = Vec.with_capacity<f32>(place.len() * size)
+    for p in place { for k in 0..size { out.push(v[p.to_u64() * size + k].to_f32() * step + least[k]) } }
+    out
+}
+
+priv fn read_directions(d: [u8], mut at: u64, v: Vec<i32>, place: Vec<u32>) -> Vec<f32> fails { BadMesh } {
+    let bits = next_byte(d, mut at)?
+    if bits < 2 || bits > 30 { fail bad("the Draco normals are damaged") }
+    let step = 2.0 / ((1u64 << bits) - 2).to_f32()
+    let out = Vec.with_capacity<f32>(place.len() * 3)
+    for p in place {
+        let y = v[p.to_u64() * 2].to_f32() * step - 1.0
+        let z = v[p.to_u64() * 2 + 1].to_f32() * step - 1.0
+        let x = 1.0 - y.abs() - z.abs()
+        if x < 0.0 {
+            y = if y < 0.0 { y - x } else { y + x }
+            z = if z < 0.0 { z - x } else { z + x }
+        }
+        let size = x * x + y * y + z * z
+        let by = if size < 1.0e-6 { 0.0f32 } else { 1.0 / size.sqrt() }
+        out.push(x * by)
+        out.push(y * by)
+        out.push(z * by)
+    }
+    out
+}

@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Draco stores the difference between each value and a guess made from the
+// values already read. Ported from draco-core 2.3.3 (Apache-2.0).
+namespace mesh
+
+// A sum that leaves low .. high comes back from the other side.
+@derive(Copy)
+priv struct Wrap { low: i64, high: i64 }
+
+priv fn signed(v: u32) -> i64 { if v >= 0x8000_0000 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() } }
+
+priv fn small(v: i64) -> i32 { v.to_i32() }
+
+priv fn read_wrap(d: [u8], mut at: u64) -> Wrap fails { BadMesh } {
+    let w = Wrap { low: signed(next_word(d, mut at)?), high: signed(next_word(d, mut at)?) }
+    if w.low > w.high { fail bad("the Draco values are damaged") }
+    w
+}
+
+priv fn Wrap.add(w: Wrap, guess: i64, change: i32) -> i32 {
+    let v = std.num.clamp(guess, w.low, w.high) + change.to_i64()
+    if v < w.low { v = v + (w.high - w.low + 1) } else if v > w.high { v = v - (w.high - w.low + 1) }
+    small(v)
+}
+
+// The values of one attribute: `size` numbers for each entry.
+priv struct Values { size: u64, v: Vec<i32>, wrap: Wrap }
+
+priv fn Values.settle(mut a: Values, i: u64, guess: [i64]) {
+    for k in 0..a.size { a.v[i * a.size + k] = a.wrap.add(guess[k], a.v[i * a.size + k]) }
+}
+
+priv fn Values.entry(a: Values, i: u64, mut into: Vec<i64>) {
+    for k in 0..a.size { into[k] = a.v[i * a.size + k].to_i64() }
+}
+
+priv fn from_previous(mut a: Values, first: u64) {
+    for i in first * a.size..a.v.len() {
+        let guess = if i < a.size { 0i64 } else { a.v[i - a.size].to_i64() }
+        a.v[i] = a.wrap.add(guess, a.v[i])
+    }
+}
+
+// The three entries of the triangle across from corner c, all before entry i.
+priv fn neighbor(t: Table, o: Order, i: u64, c: u64) -> Option<(u64, u64, u64)> {
+    let far = t.across_of(c)
+    if far == NONE { return .None }
+    let tip = at_or_none(o.rank, t.vertex_of(far))
+    let next = at_or_none(o.rank, t.vertex_of(after(far)))
+    let prev = at_or_none(o.rank, t.vertex_of(before(far)))
+    if tip >= i || next >= i || prev >= i { return .None }
+    .Some((tip, next, prev))
+}
+
+@overflow(wrap)
+priv fn fourth(a: Values, n: (u64, u64, u64), k: u64) -> i64 {
+    (a.v[n.1 * a.size + k] + a.v[n.2 * a.size + k] - a.v[n.0 * a.size + k]).to_i64()
+}
+
+// The fourth corner of a parallelogram.
+priv fn from_parallelogram(mut a: Values, t: Table, o: Order) {
+    let guess = Vec.filled<i64>(a.size, 0)
+    for i in 0..o.corners.len() {
+        if neighbor(t, o, i, o.corners[i].to_u64()) is .Some(n) {
+            for k in 0..a.size { guess[k] = fourth(a, n, k) }
+        } else if i > 0 { a.entry(i - 1, mut guess) }
+        a.settle(i, guess)
+    }
+}
+
+priv fn read_creases(d: [u8], mut at: u64, corners: u64) -> Vec<Vec<bool>> fails { BadMesh } {
+    let out: Vec<Vec<bool>> = []
+    for _ in 0..4u64 {
+        let count = next_varint(d, mut at)?
+        if count > corners { fail bad("the Draco values are damaged") }
+        let flags: Vec<bool> = []
+        if count > 0 {
+            let coin = open_coin(d, mut at)?
+            for _ in 0..count { flags.push(coin.toss(d)) }
+        }
+        out.push(move flags)
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn add32(a: i64, b: i64) -> i64 { (a + b).to_i32().to_i64() }
+
+// The mean of up to four parallelograms, without those across a crease.
+priv fn from_parallelograms(mut a: Values, t: Table, o: Order, creases: Vec<Vec<bool>>) fails { BadMesh } {
+    let guess = Vec.filled<i64>(a.size, 0)
+    let used: Vec<u64> = [0, 0, 0, 0]
+    for i in 0..o.corners.len() {
+        let found: Vec<(u64, u64, u64)> = []
+        let start = o.corners[i].to_u64()
+        let c = start
+        let leftward = true
+        while i > 0 && c != NONE {
+            if neighbor(t, o, i, c) is .Some(n) {
+                found.push(n)
+                if found.len() == 4 { break }
+            }
+            c = if leftward { t.left(c) } else { t.right(c) }
+            if c == start { break }
+            if c == NONE && leftward { leftward = false; c = t.right(start) }
+        }
+        let count: i64 = 0
+        if !found.is_empty() {
+            let kind = found.len() - 1
+            if used[kind] + found.len() > creases[kind].len() { fail bad("the Draco values are damaged") }
+            for n in found {
+                let crease = creases[kind][used[kind]]
+                used[kind] += 1
+                if crease { continue }
+                for k in 0..a.size { guess[k] = add32(if count == 0 { 0 } else { guess[k] }, fourth(a, n, k)) }
+                count += 1
+            }
+        }
+        if count > 0 { for k in 0..a.size { guess[k] = guess[k] / count } }
+        else if i > 0 { a.entry(i - 1, mut guess) }
+        a.settle(i, guess)
+    }
+}
+
+priv fn read_sides(d: [u8], mut at: u64, most: u64) -> Vec<bool> fails { BadMesh } {
+    let count = next_word(d, mut at)?.to_u64()
+    if count > most { fail bad("the Draco values are damaged") }
+    let coin = open_coin(d, mut at)?
+    let out: Vec<bool> = []
+    let last = true
+    for _ in 0..count {
+        if !coin.toss(d) { last = !last }
+        out.push(last)
+    }
+    out
+}
+
+// The position of each entry, three numbers.
+priv fn spot(spots: [i32], i: u64) -> (i64, i64, i64) {
+    if i * 3 + 2 >= spots.len() { return (0, 0, 0) }
+    (spots[i * 3].to_i64(), spots[i * 3 + 1].to_i64(), spots[i * 3 + 2].to_i64())
+}
+
+@overflow(wrap)
+priv fn size_of(v: i64) -> u64 { if v < 0 { (0 - v).to_u64() } else { v.to_u64() } }
+
+priv fn too_large(a: i64, b: i64) -> bool {
+    size_of(a) != 0 && size_of(b) > 0x7fff_ffff_ffff_ffff / size_of(a)
+}
+
+@overflow(wrap)
+priv fn whole_root(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let left = n
+    let root: u64 = 1
+    while left >= 2 { root = root * 2; left = left / 4 }
+    root = (root + n / root) / 2
+    while root * root > n { root = (root + n / root) / 2 }
+    root
+}
+
+// The triangle has the same angles on the shape and in the image, so its
+// third corner is known, up to one side or the other of the first two.
+priv fn from_triangle(mut a: Values, t: Table, o: Order, spots: [i32], sides: Vec<bool>) fails { BadMesh } {
+    if a.size != 2 { fail bad("the Draco values are damaged") }
+    let left = sides.len()
+    for i in 0..o.corners.len() {
+        let c = o.corners[i].to_u64()
+        let next = at_or_none(o.rank, t.vertex_of(after(c)))
+        let prev = at_or_none(o.rank, t.vertex_of(before(c)))
+        let guess: Vec<i64> = [0, 0]
+        if next < i && prev < i {
+            let n = (a.v[next * 2].to_i64(), a.v[next * 2 + 1].to_i64())
+            let p = (a.v[prev * 2].to_i64(), a.v[prev * 2 + 1].to_i64())
+            let (kn, kp, ki) = (spot(spots, next), spot(spots, prev), spot(spots, i))
+            if n == p { guess = [p.0, p.1] } else if kn == kp { a.entry(next, mut guess) } else {
+                if left == 0 { fail bad("the Draco values are damaged") }
+                left = left - 1
+                guess = third(n, p, ki, kn, kp, sides[left])?
+            }
+        } else if next < i { a.entry(next, mut guess) }
+        else if i > 0 { a.entry(i - 1, mut guess) }
+        a.settle(i, guess)
+    }
+}
+
+@overflow(wrap)
+priv fn third(n: (i64, i64), p: (i64, i64), tip: (i64, i64, i64), kn: (i64, i64, i64), kp: (i64, i64, i64), side: bool) -> Vec<i64> fails { BadMesh } {
+    let (x, y, z) = (kp.0 - kn.0, kp.1 - kn.1, kp.2 - kn.2)
+    let (tx, ty, tz) = (tip.0 - kn.0, tip.1 - kn.1, tip.2 - kn.2)
+    let length = x * x + y * y + z * z
+    let along = x * tx + y * ty + z * tz
+    let (u, v) = (p.0 - n.0, p.1 - n.1)
+    if length <= 0 || too_large(n.0, length) || too_large(n.1, length) || too_large(u, along) || too_large(v, along)
+        || too_large(x, along) || too_large(y, along) || too_large(z, along) { fail bad("the Draco values are damaged") }
+    let (fx, fy, fz) = (tx - x * along / length, ty - y * along / length, tz - z * along / length)
+    let off = whole_root(((fx * fx + fy * fy + fz * fz) * length).to_u64()).to_i64()
+    let (a, b) = (n.0 * length + u * along, n.1 * length + v * along)
+    let (s, r) = (v * off, -u * off)
+    if side { [(a + s) / length, (b + r) / length] } else { [(a - s) / length, (b - r) / length] }
+}
+
+// Normals are points of a square: the eight faces of an octahedron laid flat.
+// `top` is the largest number, `middle` the center.
+@derive(Copy)
+priv struct Square { top: i64, middle: i64, turned: bool }
+
+priv fn read_square(d: [u8], mut at: u64, turned: bool) -> Square fails { BadMesh } {
+    let top = next_word(d, mut at)?.to_i64()
+    let _ = next_word(d, mut at)?
+    // 2 to 30 bits, all ones.
+    if top < 3 || top > 0x3fff_ffff || top & (top + 1) != 0 { fail bad("the Draco normals are damaged") }
+    Square { top: top, middle: top / 2, turned: turned }
+}
+
+// The four corners of the square are the back half of the octahedron.
+priv fn Square.inside_out(q: Square, s: i64, t: i64) -> (i64, i64) {
+    let same = (s >= 0 && t >= 0) || (s <= 0 && t <= 0)
+    let a = if s > 0 || (s == 0 && t >= 0) { q.middle } else { -q.middle }
+    let b = if t > 0 || (t == 0 && s >= 0) { q.middle } else { -q.middle }
+    let (u, v) = (s * 2 - a, t * 2 - b)
+    if same { ((a - v) / 2, (b - u) / 2) } else { ((a + v) / 2, (b + u) / 2) }
+}
+
+priv fn Square.fold(q: Square, v: i64) -> i64 { if v > q.middle { v - q.top } else if v < -q.middle { v + q.top } else { v } }
+
+priv fn turn(s: i64, t: i64, quarters: u64) -> (i64, i64) {
+    match quarters { 1 => (t, -s), 2 => (-s, -t), 3 => (-t, s), _ => (s, t) }
+}
+
+priv fn quarters_of(s: i64, t: i64) -> u64 {
+    if s == 0 { if t == 0 { 0 } else if t > 0 { 3 } else { 1 } }
+    else if s > 0 { if t >= 0 { 2 } else { 1 } }
+    else if t <= 0 { 0 } else { 3 }
+}
+
+priv fn Square.settle(q: Square, mut a: Values, i: u64, guess: (i64, i64)) {
+    let (s, t) = (guess.0 - q.middle, guess.1 - q.middle)
+    let inside = s.abs() + t.abs() <= q.middle
+    if !inside { let (x, y) = q.inside_out(s, t); s = x; t = y }
+    let quarters: u64 = if q.turned { quarters_of(s, t) } else { 0 }
+    let (gs, gt) = turn(s, t, quarters)
+    let x = q.fold(gs + a.v[i * 2].to_i64())
+    let y = q.fold(gt + a.v[i * 2 + 1].to_i64())
+    let (bs, bt) = turn(x, y, (4 - quarters) % 4)
+    if !inside { let (x, y) = q.inside_out(bs, bt); bs = x; bt = y }
+    a.v[i * 2] = small(bs + q.middle)
+    a.v[i * 2 + 1] = small(bt + q.middle)
+}
+
+priv fn normals_from_previous(mut a: Values, q: Square) {
+    let guess = (0i64, 0i64)
+    for i in 0..a.v.len() / 2 {
+        q.settle(mut a, i, guess)
+        guess = (a.v[i * 2].to_i64(), a.v[i * 2 + 1].to_i64())
+    }
+}
+
+// The mean normal of the triangles around the vertex.
+priv fn normals_from_shape(d: [u8], mut a: Values, q: Square, t: Table, o: Order, spots: [i32], flips: Coin) {
+    let coin = flips
+    for i in 0..o.corners.len() {
+        let (x, y, z) = around(t, o, spots, o.corners[i].to_u64())
+        let (nx, ny, nz) = q.level(x, y, z)
+        if coin.toss(d) { nx = -nx; ny = -ny; nz = -nz }
+        q.settle(mut a, i, q.flat(nx, ny, nz))
+    }
+}
+
+@overflow(wrap)
+priv fn around(t: Table, o: Order, spots: [i32], start: u64) -> (i64, i64, i64) {
+    let (px, py, pz) = spot(spots, at_or_none(o.rank, t.vertex_of(start)))
+    let (x, y, z) = (0i64, 0i64, 0i64)
+    let c = start
+    let rightward = true
+    while c != NONE {
+        let (ax, ay, az) = spot(spots, at_or_none(o.rank, t.vertex_of(after(c))))
+        let (bx, by, bz) = spot(spots, at_or_none(o.rank, t.vertex_of(before(c))))
+        ax = ax - px; ay = ay - py; az = az - pz
+        bx = bx - px; by = by - py; bz = bz - pz
+        x = x + (ay * bz - az * by)
+        y = y + (az * bx - ax * bz)
+        z = z + (ax * by - ay * bx)
+        c = if rightward { t.right(c) } else { t.left(c) }
+        if c == start { break }
+        if c == NONE && rightward { rightward = false; c = t.left(start) }
+    }
+    let sum = size_of(x) + size_of(y) + size_of(z)
+    let most: u64 = 1 << 29
+    if sum > most {
+        let by = (sum / most).to_i64()
+        if by > 0 { x = x / by; y = y / by; z = z / by }
+    }
+    (small(x).to_i64(), small(y).to_i64(), small(z).to_i64())
+}
+
+// The same direction, with |x| + |y| + |z| = middle.
+priv fn Square.level(q: Square, x: i64, y: i64, z: i64) -> (i64, i64, i64) {
+    let sum = x.abs() + y.abs() + z.abs()
+    if sum == 0 { return (q.middle, 0, 0) }
+    let (a, b) = (x * q.middle / sum, y * q.middle / sum)
+    let rest = q.middle - a.abs() - b.abs()
+    (a, b, if z >= 0 { rest } else { -rest })
+}
+
+priv fn Square.flat(q: Square, x: i64, y: i64, z: i64) -> (i64, i64) {
+    let end = q.top - 1
+    let (s, t) = if x >= 0 { (y + q.middle, z + q.middle) }
+        else { (if y < 0 { z.abs() } else { end - z.abs() }, if z < 0 { y.abs() } else { end - y.abs() }) }
+    // A point of the border has two places: keep always the same.
+    if (s == 0 && (t == 0 || t == end)) || (s == end && t == 0) { return (end, end) }
+    if s == 0 && t > q.middle { return (s, end - t) }
+    if s == end && t < q.middle { return (s, end - t) }
+    if t == end && s < q.middle { return (end - s, t) }
+    if t == 0 && s > q.middle { return (end - s, t) }
+    (s, t)
+}

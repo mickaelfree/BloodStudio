@@ -20,5 +20,8 @@ cp "$root/studio/package.lock" "$build/package.lock"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 "$build/probe-bin" --make "$work"
-"$build/probe-bin" "$work"/*.mesh
+# The same numbers as Rustudio on the same files: studio/mesh/README.md.
+"$build/probe-bin" --exact "$work"/*.mesh | sed -E '/^v1\./s/ values=.*//' > "$work/read.txt"
+LC_ALL=C sort "$work/read.txt" | diff <(LC_ALL=C sort "$root/studio/mesh/expected.txt") -
+echo "ok: $(wc -l < "$work/read.txt") shapes give the numbers of Rustudio"
 "$build/probe-bin" --speed
