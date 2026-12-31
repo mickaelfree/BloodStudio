@@ -163,6 +163,7 @@ static gboolean play_step(gpointer data) {
         }
         if (!said("En jeu")) break;
         since = now;
+        slowest = 0;
         frames = live.pictures;
         wait = 0;
         test_step = 6;
@@ -174,6 +175,16 @@ static gboolean play_step(gpointer data) {
         if (!test_capture("play-start.png")) break;
         if (!strcmp(kind, "big")) { test_step = 8; break; }
         require_test(said("Bad.server.luau:3: "), "script error with its line");
+        post(132, 1, 100, 80); // the button of the game, below the bar of Roblox
+        test_step = 21;
+        break;
+    case 21:
+        // A message is found once.
+        if (!said("shop open")) break;
+        test_step = 22;
+        break;
+    case 22:
+        if (!test_capture("play-button.png")) break;
         gtk_widget_grab_focus(live.view);
         require_test(live_pressed(GDK_KEY_w, 0), "walk");
         test_step = 7;

@@ -20,6 +20,9 @@ static struct {
     bool turned;
 } live;
 
+void bs_gui_listen(GtkWidget *view);
+void bs_gui_over(cairo_t *cr);
+
 static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)area; (void)data;
     if (!live.frame) {
@@ -32,6 +35,7 @@ static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer 
                     (double)h / cairo_image_surface_get_height(live.frame));
     cairo_set_source_surface(cr, live.frame, 0, 0);
     cairo_paint(cr);
+    bs_gui_over(cr);
     cairo_restore(cr);
 }
 
@@ -150,6 +154,7 @@ static void live_build(void) {
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "leave", G_CALLBACK(live_blur), NULL);
     gtk_widget_add_controller(live.view, focus);
+    bs_gui_listen(live.view);
     gtk_stack_add_named(GTK_STACK(stack), live.page, "play");
 }
 
