@@ -10,6 +10,7 @@
 #include "binary_tree.h"
 #include "binary_motion.h"
 #include "camera_input.h"
+#include "project_ui.h"
 
 extern GtkWindow *bs_owner(void);
 extern GtkWidget *bs_mount_binary(GtkWidget *bar, GtkWidget *dock);
@@ -63,6 +64,8 @@ typedef struct {
     guint start;
     BinaryRow *selected;
     gboolean limit;
+    GtkWidget *mode, *details_scroll;
+    struct BsEdit *edit; // Only for an open project.
 } BinaryView;
 
 static void free_row(gpointer data) {
@@ -87,6 +90,7 @@ static void free_view(gpointer data) {
     g_free(view->points);
     g_free(view->tree);
     g_free(view->styles);
+    g_free(view->edit);
     g_free(view);
 }
 
@@ -305,6 +309,8 @@ static void highlight(BinaryView *v) {
     }
 }
 
+#include "binary_edit.h"
+
 // Referents and Explorer indices are different domains. Check both against
 // the complete preorder, never against a page or the filtered list.
 static BinaryRow *primary_target(BinaryView *v, BinaryRow *r) {
@@ -350,6 +356,7 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
         GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->source));
         gtk_text_buffer_set_text(buffer,r && r->source ? r->source : "",-1);
         gtk_widget_set_visible(v->source_scroll,r && r->source);
+        edit_fill(v);
     }
     if (!r) {
         gtk_label_set_text(GTK_LABEL(v->details),"Select an instance in Explorer or the preview.");
@@ -397,7 +404,7 @@ static void select_range(BinaryView *v, BinaryRow *r, gboolean extend) {
         const double *a = i<5 ? r->vectors[i] : r->extra[i-5];
         g_string_append_printf(details,"\n%-10s %.9g, %.9g, %.9g",fields[i],a[0],a[1],a[2]);
     }
-    if (r->source) g_string_append_printf(details,"\nSource  ·  %zu bytes  ·  Read only",strlen(r->source));
+    if (r->source) g_string_append_printf(details,"\nSource  ·  %zu bytes%s",strlen(r->source),v->edit ? "" : "  ·  Read only");
     gtk_label_set_text(GTK_LABEL(v->details),details->str);
 }
 
@@ -600,7 +607,7 @@ static void change_page(GtkButton *button, gpointer data) {
 
 static void close_binary(GtkButton *button,gpointer data) {
     (void)button; (void)data;
-    bs_unmount_binary();
+    bs_close_binary();
 }
 
 void bs_binary_disconnect(GtkWidget *dock) {
@@ -626,7 +633,7 @@ BinaryView *bs_binary_open(void) {
     v->header=line(bar,"header");
     v->name=append(v->header,expand(cell("Binary Explorer","title")));
     gtk_label_set_width_chars(GTK_LABEL(v->name),1);
-    append(v->header,cell("Read only","play"));
+    v->mode=append(v->header,cell("Read only","play"));
     GtkWidget *fit=append(v->header,gtk_button_new_with_label("Reset view"));
     g_signal_connect(fit,"clicked",G_CALLBACK(request_reset),v);
     v->close=append(v->header,gtk_button_new_with_label("Close binary"));
@@ -702,7 +709,7 @@ BinaryView *bs_binary_open(void) {
     v->frame_ends=append(v->connections,expand(gtk_button_new_with_label("Frame ends")));
     gtk_widget_set_tooltip_text(v->frame_ends,"Frame resolved endpoints without changing selection");
     g_signal_connect(v->frame_ends,"clicked",G_CALLBACK(frame_endpoints),v);
-    GtkWidget *details_scroll = append(properties,gtk_scrolled_window_new());
+    GtkWidget *details_scroll = v->details_scroll = append(properties,gtk_scrolled_window_new());
     gtk_widget_set_size_request(details_scroll,-1,96);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(details_scroll),TRUE);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(details_scroll),180);
@@ -925,6 +932,42 @@ void bs_binary_show(BinaryView *view) {
                            "No visible parts with supported size and transform.");
 
     gtk_widget_grab_focus(view->search);
+}
+
+// A new version of the same project replaces the view. Blood finds the same
+// instances again by path, then restores what the person was looking at.
+int32_t bs_binary_selected(BinaryView *v) {
+    return v && v->selected ? (int32_t)v->selected->index : -1;
+}
+
+bool bs_binary_closed(BinaryView *v,uint64_t i) { return v && i<v->rows->len && v->tree[i].closed; }
+
+void bs_binary_fold(BinaryView *v,uint64_t i) { if (i<v->rows->len) v->tree[i].closed=true; }
+
+// A new list has no height yet: bring the selected row into view once it has.
+static gboolean scroll_to_row(GtkWidget *w,GdkFrameClock *clock,gpointer data) {
+    (void)clock;
+    BinaryView *v=data;
+    graphene_rect_t box;
+    for (guint i=0;v->selected && i<PAGE_ROWS && v->buttons[i];i++) {
+        if (g_object_get_data(G_OBJECT(v->buttons[i]),"instance")!=v->selected) continue;
+        GtkWidget *list=gtk_widget_get_ancestor(gtk_widget_get_parent(v->buttons[i]),GTK_TYPE_VIEWPORT);
+        GtkWidget *rows=list ? gtk_viewport_get_child(GTK_VIEWPORT(list)) : NULL;
+        if (!rows || !gtk_widget_compute_bounds(v->buttons[i],rows,&box) || box.size.height<1) return G_SOURCE_CONTINUE;
+        gtk_adjustment_clamp_page(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w)),
+                                  box.origin.y-30,box.origin.y+box.size.height+30);
+        break;
+    }
+    return G_SOURCE_REMOVE;
+}
+
+void bs_binary_restore(BinaryView *v,int32_t row,const uint8_t *search,size_t n) {
+    g_autofree char *query=n ? g_strndup((const char *)search,n) : g_strdup("");
+    if (*query) gtk_editable_set_text(GTK_EDITABLE(v->search),query);
+    else filter_rows(GTK_EDITABLE(v->search),v);
+    if (row>=0 && (guint)row<v->rows->len) reveal(v,g_ptr_array_index(v->rows,(guint)row));
+    gtk_widget_add_tick_callback(v->scroll,scroll_to_row,v,NULL);
+    if (bs_code_shown()) bs_code_focus();
 }
 
 #include "binary_exercise.h"
