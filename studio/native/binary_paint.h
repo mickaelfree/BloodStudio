@@ -2,6 +2,28 @@
 // Draw the Blood camera polygons, preserving selection outlines.
 #pragma once
 #include "depth_clip.h"
+#include <string.h>
+
+// The parts of a large place are one picture, made by live.blood. Its shape is
+// the one of the view, 640 by 480, with more points.
+enum { BS_PICTURE_W=960, BS_PICTURE_H=720 };
+static cairo_surface_t *bs_picture;
+void bs_binary_picture(const uint8_t *pixels, size_t n);
+void bs_binary_picture(const uint8_t *pixels, size_t n) {
+    if (n!=(size_t)BS_PICTURE_W*BS_PICTURE_H*4) {
+        if (bs_picture) cairo_surface_destroy(bs_picture);
+        bs_picture=NULL;
+        return;
+    }
+    if (!bs_picture) bs_picture=cairo_image_surface_create(CAIRO_FORMAT_RGB24,BS_PICTURE_W,BS_PICTURE_H);
+    unsigned char *to=cairo_image_surface_get_data(bs_picture);
+    if (!to) return;
+    cairo_surface_flush(bs_picture);
+    int stride=cairo_image_surface_get_stride(bs_picture);
+    for (int y=0; y<BS_PICTURE_H; ++y)
+        memcpy(to+(size_t)y*(size_t)stride,pixels+(size_t)y*BS_PICTURE_W*4,(size_t)BS_PICTURE_W*4);
+    cairo_surface_mark_dirty(bs_picture);
+}
 
 static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryFace *faces,
                                    size_t n, const BsBinaryStyle *styles, size_t count) {
@@ -19,6 +41,13 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
     cairo_set_source(cr,sky);
     cairo_paint(cr);
     cairo_pattern_destroy(sky);
+    if (bs_picture) {
+        cairo_save(cr);
+        cairo_scale(cr,640.0/BS_PICTURE_W,480.0/BS_PICTURE_H);
+        cairo_set_source_surface(cr,bs_picture,0,0);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
     // Bound the extra work on dense imports. Larger previews keep the
     // existing painter. Picking always tests all supplied faces.
@@ -33,7 +62,8 @@ static inline void bs_binary_paint(cairo_t *cr, BsBinaryFit fit, const BsBinaryF
         // outlines remain visible even for invisible parts chosen in Explorer.
         double t = style ? style->transparency : 0;
         double alpha = t >= 1 ? 0 : (t > 0 ? 1 - t : 1);
-        if (!alpha && !selected) continue;
+        if ((!alpha || bs_picture) && !selected) continue;
+        if (bs_picture) alpha=0; // Only the outline is missing.
         if (n<=BS_MAX_PLANES) {
             cairo_save(cr);
             for (size_t j=0; planes[i].near_z>0 && j<i; ++j) {

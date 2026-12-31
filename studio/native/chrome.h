@@ -52,32 +52,72 @@ static GtkWidget *strip(GtkWidget *left,GtkWidget *middle,GtkWidget *right) {
     gtk_center_box_set_end_widget(GTK_CENTER_BOX(b),right);
     return b;
 }
-static void filter_log(GtkEditable *q,gpointer data) {
-    (void)data;
-    const char *needle=gtk_editable_get_text(q);
-    for(GtkWidget *w=gtk_widget_get_first_child(log_rows);w;w=gtk_widget_get_next_sibling(w))
-        visible(w,!needle[0] || g_str_match_string(needle,gtk_label_get_text(GTK_LABEL(w)),TRUE));
+static GtkWidget *log_level;
+// A line of a game has a level and, when a script is named, `file, tab, line`.
+static void filter_line(GtkWidget *w) {
+    static const char *const levels[]={NULL,"error","warn","info"};
+    const char *needle=gtk_editable_get_text(GTK_EDITABLE(log_filter));
+    const char *want=levels[MIN(gtk_drop_down_get_selected(GTK_DROP_DOWN(log_level)),3)];
+    const char *level=g_object_get_data(G_OBJECT(w),"level");
+    visible(w,(!want || !g_strcmp0(want,level ? level : "info")) &&
+              (!needle[0] || g_str_match_string(needle,gtk_label_get_text(GTK_LABEL(w)),TRUE)));
 }
-static void write_log(const char *s) {
+static void filter_log(void) {
+    for(GtkWidget *w=gtk_widget_get_first_child(log_rows);w;w=gtk_widget_get_next_sibling(w)) filter_line(w);
+}
+static void mark_line(GtkWidget *w,const char *level,const char *place) {
+    g_object_set_data_full(G_OBJECT(w),"level",g_strdup(level),g_free);
+    g_object_set_data_full(G_OBJECT(w),"place",g_strdup(place),g_free);
+    gtk_widget_remove_css_class(w,"log-error");
+    gtk_widget_remove_css_class(w,"log-warn");
+    if(level && !strcmp(level,"error")) gtk_widget_add_css_class(w,"log-error");
+    if(level && !strcmp(level,"warn")) gtk_widget_add_css_class(w,"log-warn");
+    gtk_widget_set_cursor_from_name(w,place ? "pointer" : NULL);
+    gtk_widget_set_tooltip_text(w,place ? "Ouvrir ce script" : NULL);
+}
+static void open_place(GtkWidget *w) {
+    const char *place=g_object_get_data(G_OBJECT(w),"place");
+    if(place) bs_script_event(136,place); // SCRIPT_OPEN_AT
+}
+static void line_clicked(GtkGestureClick *g,int count,double x,double y,gpointer data) {
+    (void)count; (void)x; (void)y; (void)data;
+    GtkWidget *w=gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
+    // A drag that selected text is not a click.
+    if(!gtk_label_get_selection_bounds(GTK_LABEL(w),NULL,NULL)) open_place(w);
+}
+static void line_opens(GtkWidget *w) {
+    GtkGesture *click=gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click),GTK_PHASE_CAPTURE);
+    g_signal_connect(click,"released",G_CALLBACK(line_clicked),NULL);
+    gtk_widget_add_controller(w,GTK_EVENT_CONTROLLER(click));
+}
+static void write_log_at(const char *s,const char *level,const char *file,const char *at) {
     if (*gtk_label_get_text(GTK_LABEL(message))) {
         GtkWidget *line=label(gtk_label_get_text(GTK_LABEL(message)),"log");
         gtk_label_set_selectable(GTK_LABEL(line),TRUE);
         gtk_label_set_wrap(GTK_LABEL(line),TRUE);
         gtk_label_set_wrap_mode(GTK_LABEL(line),PANGO_WRAP_WORD_CHAR);
         gtk_label_set_max_width_chars(GTK_LABEL(line),1);
+        mark_line(line,g_object_get_data(G_OBJECT(message),"level"),g_object_get_data(G_OBJECT(message),"place"));
+        line_opens(line);
+        filter_line(line);
         gtk_box_insert_child_after(GTK_BOX(log_rows),line,message);
         GtkWidget *excess=gtk_widget_get_next_sibling(line);
-        for(int i=0;i<98 && excess;i++) excess=gtk_widget_get_next_sibling(excess);
+        for(int i=0;i<298 && excess;i++) excess=gtk_widget_get_next_sibling(excess);
         if(excess) gtk_box_remove(GTK_BOX(log_rows),excess);
     }
     gtk_label_set_text(GTK_LABEL(message),s);
-    filter_log(GTK_EDITABLE(log_filter),NULL);
+    g_autofree char *place=file && *file && project_view ? g_strdup_printf("%s\t%s",file,at) : NULL;
+    mark_line(message,level,place);
+    filter_line(message);
 }
+static void write_log(const char *s) { write_log_at(s,NULL,NULL,NULL); }
 static void dock_state(void);
 void bs_publish_status(const char *s) {
     visible(output,true);
     dock_state();
     gtk_editable_set_text(GTK_EDITABLE(log_filter),"");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level),0);
     write_log(s);
 }
 static void dock_state(void) {
@@ -179,6 +219,7 @@ static void request(int id) {
         while(gtk_widget_get_last_child(log_rows)!=message)
             gtk_box_remove(GTK_BOX(log_rows),gtk_widget_get_last_child(log_rows));
         gtk_label_set_text(GTK_LABEL(message),"");
+        mark_line(message,NULL,NULL);
     } else if(id==77) { visible(script_query,false); gtk_widget_grab_focus(script); }
     else if(id==78 || id==79) {
         GtkTextIter a,b;
@@ -476,7 +517,9 @@ static void properties(void) {
 static void output_dock(void) {
     output=panel(1,"Output");
     GtkWidget *bar=style(box(false,4),"filterbar");
-    append(bar,command(0,label("All Messages  ▾","caption"),"chip","Message types"));
+    log_level=gtk_drop_down_new_from_strings((const char *const[]){"All Messages","Errors","Warnings","Output",NULL});
+    gtk_widget_set_tooltip_text(log_level,"Message types");
+    append(bar,style(log_level,"levels"));
     append(bar,command(0,label("All Contexts  ▾","caption"),"chip","Contexts"));
     append(bar,wide(box(false,0)));
     log_filter=size(field("Filter..."),240,-1);
@@ -491,8 +534,20 @@ static void output_dock(void) {
     gtk_label_set_wrap_mode(GTK_LABEL(message),PANGO_WRAP_WORD_CHAR);
     gtk_label_set_max_width_chars(GTK_LABEL(message),1);
     append(log_rows,message);
+    line_opens(message);
+    g_autoptr(GtkCssProvider) css=gtk_css_provider_new();
+    static const char look[]=".shell .log-error {color:#ff8b8b;} .shell .log-warn {color:#f7b955;}"
+        ".shell .levels > button {padding:0 6px; min-height:20px; font-size:12px;}";
+#if GTK_CHECK_VERSION(4,12,0)
+    gtk_css_provider_load_from_string(css,look);
+#else
+    gtk_css_provider_load_from_data(css,look,-1);
+#endif
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(),GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION+1);
     append(output,scroll(log_rows,false));
     g_signal_connect(log_filter,"changed",G_CALLBACK(filter_log),NULL);
+    g_signal_connect(log_level,"notify::selected",G_CALLBACK(filter_log),NULL);
 }
 static GtkWidget *document(void) {
     GtkWidget *holder=document_box=style(box(true,0),"document");
