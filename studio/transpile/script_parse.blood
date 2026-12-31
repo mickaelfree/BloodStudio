@@ -1,0 +1,698 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Recursive-descent parser for Blood game scripts. Builds an indexed AST.
+namespace transpile
+
+@derive(Copy, Eq)
+priv enum Nk {
+    Int, Float, Str, True, False, Name, Unit
+    Unary, Binary, Call, Field, Index, List
+    StructLit, EnumLit, Closure, Interp
+    Let, Assign, If, While, ForRange, ForIn, Loop
+    Break, Continue, Return, Match, Arm, Block, Expr
+    Try, Fail, Catch
+    Fn, Param, Struct, FieldDef, Enum, Variant, Extern
+    Module
+}
+
+priv struct Node {
+    kind: Nk
+    text: str
+    extra: str
+    line: u64
+    kids: Vec<u64>
+}
+
+priv struct Parse {
+    toks: Vec<Tok>
+    at: u64
+    nodes: Vec<Node>
+    nest: u64
+}
+
+priv fn Parse.peek(p: Parse) -> Tok { p.toks[p.at].clone() }
+priv fn Parse.kind(p: Parse) -> Tk { p.toks[p.at].kind }
+
+priv fn Parse.problem(p: Parse, why: str) -> Invalid {
+    Invalid { reason: "Ligne ${p.toks[p.at].line}, $why" }
+}
+
+priv fn Parse.accept(mut p: Parse, kind: Tk) -> bool {
+    if p.kind() != kind { return false }
+    p.at += 1
+    true
+}
+
+priv fn Parse.expect(mut p: Parse, kind: Tk, label: str) fails { Invalid } {
+    if !p.accept(kind) { fail p.problem("« $label » attendu.") }
+}
+
+priv fn Parse.add(mut p: Parse, kind: Nk, text: str, extra: str, line: u64, kids: Vec<u64>) -> u64 {
+    let id = p.nodes.len()
+    p.nodes.push(Node { kind, text: text.clone(), extra: extra.clone(), line, kids: kids.clone() })
+    id
+}
+
+priv fn Parse.enter(mut p: Parse) fails { Invalid } {
+    if p.nest >= 48 { fail p.problem("imbrication trop profonde.") }
+    p.nest += 1
+}
+
+priv fn Parse.leave(mut p: Parse) {
+    if p.nest > 0 { p.nest -= 1 }
+}
+
+priv fn is_name_tok(kind: Tk) -> bool {
+    kind == .Ident || kind == .KwFrom
+}
+
+priv fn Parse.name(mut p: Parse) -> str fails { Invalid } {
+    if !is_name_tok(p.kind()) && p.kind() != .Ident {
+        // Allow a few keywords as field names after a dot; callers pass Ident only here.
+        fail p.problem("nom attendu.")
+    }
+    if p.kind() != .Ident { fail p.problem("nom attendu.") }
+    let text = p.peek().text.clone()
+    p.at += 1
+    text
+}
+
+priv fn Parse.field_name(mut p: Parse) -> str fails { Invalid } {
+    let k = p.kind()
+    if k != .Ident && k != .KwFrom && k != .KwIn && k != .KwMatch {
+        // Roblox APIs use names that are Blood keywords in other positions? Keep Ident only,
+        // plus a small allow-list used by the bindings.
+        if k != .KwPub && k != .KwPriv { fail p.problem("nom de champ attendu.") }
+    }
+    let text = p.peek().text.clone()
+    p.at += 1
+    text
+}
+
+priv fn Parse.type_name(mut p: Parse) -> str fails { Invalid } {
+    if p.kind() != .Ident { fail p.problem("type attendu.") }
+    let name = p.peek().text.clone()
+    p.at += 1
+    if p.accept(.Lt) {
+        let inner = p.type_name()?
+        p.expect(.Gt, ">")?
+        return "$name<$inner>"
+    }
+    name
+}
+
+priv fn Parse.parse_module(mut p: Parse) -> u64 fails { Invalid } {
+    p.expect(.KwNamespace, "namespace")?
+    let ns = p.name()?
+    let kids = Vec.new<u64>()
+    while p.kind() != .Eof {
+        if p.accept(.Doc) { continue }
+        kids.push(p.parse_item()?)
+        if kids.len() > 256 { fail p.problem("trop de déclarations.") }
+    }
+    p.add(.Module, ns, "", 1, kids)
+}
+
+priv fn Parse.parse_item(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    if p.accept(.KwExtern) {
+        let name = p.name()?
+        let from = if p.accept(.KwFrom) {
+            if p.kind() != .Ident && p.kind() != .Str { fail p.problem("origine du module attendue.") }
+            let origin = p.peek().text.clone()
+            p.at += 1
+            origin
+        } else { "Parent" }
+        return p.add(.Extern, name, from, line, [])
+    }
+    let vis = if p.accept(.KwPub) { "pub" } else if p.accept(.KwPriv) { "priv" } else { "priv" }
+    if p.accept(.KwFn) { return p.parse_fn(vis, line)? }
+    if p.accept(.KwStruct) { return p.parse_struct(vis, line)? }
+    if p.accept(.KwEnum) { return p.parse_enum(vis, line)? }
+    fail p.problem("déclaration attendue (fn, struct, enum ou extern).")
+}
+
+priv fn Parse.parse_fn(mut p: Parse, vis: str, line: u64) -> u64 fails { Invalid } {
+    let name = p.name()?
+    p.expect(.LParen, "(")?
+    let kids = Vec.new<u64>()
+    if !p.accept(.RParen) {
+        loop {
+            if p.accept(.KwMut) { }
+            if p.accept(.KwMove) { }
+            let pname = p.name()?
+            p.expect(.Colon, ":")?
+            let ty = p.type_name()?
+            kids.push(p.add(.Param, pname, ty, line, []))
+            if kids.len() > 16 { fail p.problem("limite de 16 paramètres atteinte.") }
+            if p.accept(.RParen) { break }
+            p.expect(.Comma, ",")?
+        }
+    }
+    let ret = if p.accept(.Arrow) { p.type_name()? } else { "()" }
+    // Optional fails/needs clauses are accepted and ignored for Luau emission.
+    if p.accept(.KwFail) { } // not a clause
+    if p.peek().text == "fails" || p.peek().text == "needs" {
+        while p.peek().text == "fails" || p.peek().text == "needs" {
+            p.at += 1
+            p.expect(.LBrace, "{")?
+            let depth = 1u64
+            while depth > 0 {
+                if p.kind() == .Eof { fail p.problem("clause non terminée.") }
+                if p.kind() == .LBrace { depth += 1 }
+                if p.kind() == .RBrace { depth -= 1 }
+                p.at += 1
+            }
+        }
+    }
+    let body = p.parse_block()?
+    kids.push(body)
+    p.add(.Fn, name, "$vis|$ret", line, kids)
+}
+
+priv fn Parse.parse_struct(mut p: Parse, vis: str, line: u64) -> u64 fails { Invalid } {
+    let name = p.name()?
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    if !p.accept(.RBrace) {
+        loop {
+            if p.accept(.KwPub) { }
+            let fname = p.name()?
+            p.expect(.Colon, ":")?
+            let ty = p.type_name()?
+            let def = if p.accept(.Eq) { p.parse_expr(1)? } else { 0u64 }
+            let field_kids = if def == 0 && p.nodes.len() == 0 { Vec.new<u64>() } else if def == 0 { Vec.new<u64>() } else {
+                let v = Vec.new<u64>()
+                v.push(def)
+                v
+            }
+            kids.push(p.add(.FieldDef, fname, ty, line, field_kids))
+            if p.accept(.RBrace) { break }
+            p.expect(.Comma, ",")?
+            if p.accept(.RBrace) { break }
+        }
+    }
+    p.add(.Struct, name, vis, line, kids)
+}
+
+priv fn Parse.parse_enum(mut p: Parse, vis: str, line: u64) -> u64 fails { Invalid } {
+    let name = p.name()?
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    if !p.accept(.RBrace) {
+        loop {
+            let vname = p.name()?
+            let fields = Vec.new<u64>()
+            let form = if p.accept(.LParen) {
+                if !p.accept(.RParen) {
+                    loop {
+                        let ty = p.type_name()?
+                        fields.push(p.add(.FieldDef, "", ty, line, []))
+                        if p.accept(.RParen) { break }
+                        p.expect(.Comma, ",")?
+                    }
+                }
+                "tuple"
+            } else if p.accept(.LBrace) {
+                if !p.accept(.RBrace) {
+                    loop {
+                        let fname = p.name()?
+                        p.expect(.Colon, ":")?
+                        let ty = p.type_name()?
+                        fields.push(p.add(.FieldDef, fname, ty, line, []))
+                        if p.accept(.RBrace) { break }
+                        p.expect(.Comma, ",")?
+                        if p.accept(.RBrace) { break }
+                    }
+                }
+                "struct"
+            } else { "unit" }
+            kids.push(p.add(.Variant, vname, form, line, fields))
+            if p.accept(.RBrace) { break }
+            p.expect(.Comma, ",")?
+            if p.accept(.RBrace) { break }
+        }
+    }
+    p.add(.Enum, name, vis, line, kids)
+}
+
+priv fn Parse.parse_block(mut p: Parse) -> u64 fails { Invalid } {
+    p.enter()?
+    let line = p.peek().line
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    while p.kind() != .RBrace {
+        if p.kind() == .Eof { fail p.problem("bloc non terminé.") }
+        kids.push(p.parse_stmt()?)
+        if kids.len() > 512 { fail p.problem("bloc trop long.") }
+    }
+    p.expect(.RBrace, "}")?
+    p.leave()
+    p.add(.Block, "", "", line, kids)
+}
+
+priv fn Parse.parse_stmt(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    if p.accept(.Doc) { return p.add(.Expr, "", "", line, []) }
+    if p.accept(.KwLet) {
+        if p.accept(.KwMut) { }
+        let name = p.name()?
+        let ty = if p.accept(.Colon) { p.type_name()? } else { "" }
+        p.expect(.Eq, "=")?
+        let rhs = p.parse_expr(1)?
+        return p.add(.Let, name, ty, line, [rhs])
+    }
+    if p.accept(.KwReturn) {
+        if p.kind() == .RBrace || p.kind() == .Eof {
+            return p.add(.Return, "", "", line, [])
+        }
+        let value = p.parse_expr(1)?
+        return p.add(.Return, "", "", line, [value])
+    }
+    if p.accept(.KwBreak) {
+        if p.kind() == .RBrace { return p.add(.Break, "", "", line, []) }
+        let value = p.parse_expr(1)?
+        return p.add(.Break, "", "", line, [value])
+    }
+    if p.accept(.KwContinue) { return p.add(.Continue, "", "", line, []) }
+    if p.accept(.KwFail) {
+        let err = p.parse_expr(1)?
+        return p.add(.Fail, "", "", line, [err])
+    }
+    if p.kind() == .KwIf { return p.parse_if()? }
+    if p.kind() == .KwWhile { return p.parse_while()? }
+    if p.kind() == .KwFor { return p.parse_for()? }
+    if p.kind() == .KwLoop { return p.parse_loop()? }
+    if p.kind() == .KwMatch { return p.parse_match()? }
+    if p.kind() == .KwTry { return p.parse_try()? }
+    let expr = p.parse_expr(1)?
+    if p.accept(.Eq) {
+        let rhs = p.parse_expr(1)?
+        return p.add(.Assign, "", "", line, [expr, rhs])
+    }
+    p.add(.Expr, "", "", line, [expr])
+}
+
+priv fn Parse.parse_if(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwIf, "if")?
+    let cond = p.parse_expr(1)?
+    let then_b = p.parse_block()?
+    let kids = Vec.new<u64>()
+    kids.push(cond)
+    kids.push(then_b)
+    if p.accept(.KwElse) {
+        if p.kind() == .KwIf { kids.push(p.parse_if()?) }
+        else { kids.push(p.parse_block()?) }
+    }
+    p.add(.If, "", "", line, kids)
+}
+
+priv fn Parse.parse_while(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwWhile, "while")?
+    let cond = p.parse_expr(1)?
+    let body = p.parse_block()?
+    p.add(.While, "", "", line, [cond, body])
+}
+
+priv fn Parse.parse_for(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwFor, "for")?
+    let name = p.name()?
+    p.expect(.KwIn, "in")?
+    let start = p.parse_expr(1)?
+    if p.accept(.DotDot) || p.accept(.DotDotEq) {
+        let inclusive = p.toks[p.at - 1].kind == .DotDotEq
+        let end = p.parse_expr(1)?
+        let body = p.parse_block()?
+        return p.add(.ForRange, name, if inclusive { "inclusive" } else { "exclusive" }, line, [start, end, body])
+    }
+    let body = p.parse_block()?
+    p.add(.ForIn, name, "", line, [start, body])
+}
+
+priv fn Parse.parse_loop(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwLoop, "loop")?
+    let body = p.parse_block()?
+    p.add(.Loop, "", "", line, [body])
+}
+
+priv fn Parse.parse_match(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwMatch, "match")?
+    let scrut = p.parse_expr(1)?
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    kids.push(scrut)
+    while p.kind() != .RBrace {
+        if p.kind() == .Eof { fail p.problem("match non terminé.") }
+        let arm = p.parse_arm()?
+        kids.push(arm)
+        p.accept(.Comma)
+        if kids.len() > 64 { fail p.problem("trop de branches match.") }
+    }
+    p.expect(.RBrace, "}")?
+    p.add(.Match, "", "", line, kids)
+}
+
+priv fn Parse.parse_arm(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    let pat = p.parse_pattern()?
+    let guard = if p.peek().text == "if" {
+        p.at += 1
+        p.parse_expr(1)?
+    } else { 0u64 }
+    p.expect(.FatArrow, "=>")?
+    let body = if p.kind() == .LBrace { p.parse_block()? } else { p.parse_expr(1)? }
+    let kids = Vec.new<u64>()
+    kids.push(pat)
+    if guard != 0 { kids.push(guard) } else { kids.push(p.add(.Unit, "", "", line, [])) }
+    kids.push(body)
+    p.add(.Arm, "", "", line, kids)
+}
+
+priv fn Parse.parse_pattern(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    if p.accept(.KwTrue) { return p.add(.True, "true", "", line, []) }
+    if p.accept(.KwFalse) { return p.add(.False, "false", "", line, []) }
+    if p.kind() == .Int {
+        let text = p.peek().text.clone()
+        p.at += 1
+        return p.add(.Int, text, "", line, [])
+    }
+    if p.kind() == .Str {
+        let text = p.peek().text.clone()
+        p.at += 1
+        return p.add(.Str, text, "", line, [])
+    }
+    if p.kind() == .Ident && p.peek().text == "_" {
+        p.at += 1
+        return p.add(.Name, "_", "", line, [])
+    }
+    // .Variant, Enum.Variant, Variant(bindings), Variant { field }
+    let dotted = p.accept(.Dot)
+    if p.kind() != .Ident { fail p.problem("motif attendu.") }
+    let first = p.peek().text.clone()
+    p.at += 1
+    let text = if p.accept(.Dot) {
+        let second = p.name()?
+        "$first.$second"
+    } else if dotted { ".$first" } else { first }
+    let kids = Vec.new<u64>()
+    if p.accept(.LParen) {
+        if !p.accept(.RParen) {
+            loop {
+                kids.push(p.parse_pattern()?)
+                if p.accept(.RParen) { break }
+                p.expect(.Comma, ",")?
+            }
+        }
+        return p.add(.EnumLit, text, "tuple", line, kids)
+    }
+    if p.accept(.LBrace) {
+        if !p.accept(.RBrace) {
+            loop {
+                let fname = p.name()?
+                let inner = if p.accept(.Colon) { p.parse_pattern()? } else { p.add(.Name, fname, "", line, []) }
+                kids.push(p.add(.FieldDef, fname, "", line, [inner]))
+                if p.accept(.RBrace) { break }
+                p.expect(.Comma, ",")?
+                if p.accept(.RBrace) { break }
+            }
+        }
+        return p.add(.EnumLit, text, "struct", line, kids)
+    }
+    if dotted || text.contains(".") { return p.add(.EnumLit, text, "unit", line, []) }
+    p.add(.Name, text, "", line, [])
+}
+
+priv fn Parse.parse_try(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.KwTry, "try")?
+    let body = if p.kind() == .LBrace { p.parse_block()? } else {
+        let e = p.parse_expr(1)?
+        p.add(.Expr, "", "", line, [e])
+    }
+    p.expect(.KwCatch, "catch")?
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    kids.push(body)
+    while p.kind() != .RBrace {
+        if p.kind() == .Eof { fail p.problem("catch non terminé.") }
+        kids.push(p.parse_arm()?)
+        p.accept(.Comma)
+    }
+    p.expect(.RBrace, "}")?
+    p.add(.Try, "", "", line, kids)
+}
+
+priv fn prec_of(kind: Tk) -> u64 {
+    match kind {
+        .QuestionQuestion => 1,
+        .OrOr | .KwOr => 2,
+        .AndAnd | .KwAnd => 3,
+        .EqEq | .Ne | .Lt | .Le | .Gt | .Ge => 4,
+        .Plus | .Minus => 5,
+        .Star | .Slash | .Percent => 6,
+        _ => 0
+    }
+}
+
+priv fn Parse.parse_expr(mut p: Parse, min_prec: u64) -> u64 fails { Invalid } {
+    p.enter()?
+    let lhs = p.parse_unary()?
+    let result = p.parse_expr_rest(mut lhs, min_prec)?
+    p.leave()
+    result
+}
+
+priv fn Parse.parse_expr_rest(mut p: Parse, mut lhs: u64, min_prec: u64) -> u64 fails { Invalid } {
+    loop {
+        let kind = p.kind()
+        let prec = prec_of(kind)
+        if prec < min_prec || prec == 0 { break }
+        let op = p.peek().text.clone()
+        let line = p.peek().line
+        p.at += 1
+        let rhs = p.parse_expr(prec + 1)?
+        lhs = p.add(.Binary, op, "", line, [lhs, rhs])
+    }
+    // Postfix ? 
+    if min_prec <= 1 && p.accept(.Question) {
+        lhs = p.add(.Unary, "?", "", p.nodes[lhs].line, [lhs])
+    }
+    lhs
+}
+
+priv fn Parse.parse_unary(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    if p.accept(.Minus) {
+        let inner = p.parse_unary()?
+        return p.add(.Unary, "-", "", line, [inner])
+    }
+    if p.accept(.Bang) || p.accept(.KwNot) {
+        let inner = p.parse_unary()?
+        return p.add(.Unary, "!", "", line, [inner])
+    }
+    if p.accept(.KwMove) { return p.parse_unary()? }
+    p.parse_postfix()?
+}
+
+priv fn Parse.parse_postfix(mut p: Parse) -> u64 fails { Invalid } {
+    let primary = p.parse_primary()?
+    p.parse_postfix_rest(mut primary)?
+}
+
+priv fn Parse.parse_postfix_rest(mut p: Parse, mut expr: u64) -> u64 fails { Invalid } {
+    loop {
+        let line = p.peek().line
+        if p.accept(.Dot) {
+            let field = p.field_name()?
+            expr = p.add(.Field, field, "", line, [expr])
+            continue
+        }
+        if p.accept(.LParen) {
+            let kids = Vec.new<u64>()
+            kids.push(expr)
+            if !p.accept(.RParen) {
+                loop {
+                    kids.push(p.parse_expr(1)?)
+                    if kids.len() > 17 { fail p.problem("trop d'arguments.") }
+                    if p.accept(.RParen) { break }
+                    p.expect(.Comma, ",")?
+                }
+            }
+            expr = p.add(.Call, "", "", line, kids)
+            continue
+        }
+        if p.accept(.LBrack) {
+            let index = p.parse_expr(1)?
+            p.expect(.RBrack, "]")?
+            expr = p.add(.Index, "", "", line, [expr, index])
+            continue
+        }
+        // Trailing closure: foo { x => ... }  or  foo() { ... } already handled as call.
+        if p.kind() == .LBrace && p.nodes[expr].kind == .Name {
+            // Only treat as struct literal when the name looks like a type (starts with uppercase).
+            let name = p.nodes[expr].text.clone()
+            if !name.is_empty() && name.byte(0) >= 65 && name.byte(0) <= 90 {
+                expr = p.parse_struct_lit(name, line)?
+                continue
+            }
+        }
+        break
+    }
+    expr
+}
+
+priv fn Parse.parse_struct_lit(mut p: Parse, name: str, line: u64) -> u64 fails { Invalid } {
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    if !p.accept(.RBrace) {
+        loop {
+            let fname = p.name()?
+            let value = if p.accept(.Colon) { p.parse_expr(1)? } else { p.add(.Name, fname, "", line, []) }
+            kids.push(p.add(.FieldDef, fname, "", line, [value]))
+            if p.accept(.RBrace) { break }
+            p.expect(.Comma, ",")?
+            if p.accept(.RBrace) { break }
+        }
+    }
+    p.add(.StructLit, name, "", line, kids)
+}
+
+priv fn Parse.parse_primary(mut p: Parse) -> u64 fails { Invalid } {
+    let tok = p.peek()
+    let line = tok.line
+    if p.accept(.Int) { return p.add(.Int, tok.text, "", line, []) }
+    if p.accept(.Float) { return p.add(.Float, tok.text, "", line, []) }
+    if p.accept(.Str) { return p.parse_string(tok.text, line) }
+    if p.accept(.KwTrue) { return p.add(.True, "true", "", line, []) }
+    if p.accept(.KwFalse) { return p.add(.False, "false", "", line, []) }
+    if p.accept(.Ident) {
+        // Enum constructor Enum.Variant or just a name. Postfix handles dots.
+        return p.add(.Name, tok.text, "", line, [])
+    }
+    if p.accept(.Dot) {
+        // .Some(x) / .None / .Variant { ... }
+        let v = p.name()?
+        let kids = Vec.new<u64>()
+        if p.accept(.LParen) {
+            if !p.accept(.RParen) {
+                loop {
+                    kids.push(p.parse_expr(1)?)
+                    if p.accept(.RParen) { break }
+                    p.expect(.Comma, ",")?
+                }
+            }
+            return p.add(.EnumLit, ".$v", "tuple", line, kids)
+        }
+        if p.kind() == .LBrace {
+            return p.parse_enum_struct(".$v", line)?
+        }
+        return p.add(.EnumLit, ".$v", "unit", line, kids)
+    }
+    if p.accept(.LParen) {
+        if p.accept(.RParen) { return p.add(.Unit, "()", "", line, []) }
+        let inner = p.parse_expr(1)?
+        p.expect(.RParen, ")")?
+        return inner
+    }
+    if p.accept(.LBrack) {
+        let kids = Vec.new<u64>()
+        if !p.accept(.RBrack) {
+            loop {
+                kids.push(p.parse_expr(1)?)
+                if p.accept(.RBrack) { break }
+                p.expect(.Comma, ",")?
+            }
+        }
+        return p.add(.List, "", "", line, kids)
+    }
+    if p.kind() == .LBrace { return p.parse_closure_or_block()? }
+    if p.kind() == .KwIf { return p.parse_if()? }
+    if p.kind() == .KwMatch { return p.parse_match()? }
+    if p.kind() == .KwTry { return p.parse_try()? }
+    fail p.problem("expression attendue.")
+}
+
+priv fn Parse.parse_enum_struct(mut p: Parse, name: str, line: u64) -> u64 fails { Invalid } {
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    if !p.accept(.RBrace) {
+        loop {
+            let fname = p.name()?
+            p.expect(.Colon, ":")?
+            kids.push(p.add(.FieldDef, fname, "", line, [p.parse_expr(1)?]))
+            if p.accept(.RBrace) { break }
+            p.expect(.Comma, ",")?
+            if p.accept(.RBrace) { break }
+        }
+    }
+    p.add(.EnumLit, name, "struct", line, kids)
+}
+
+priv fn Parse.parse_closure_or_block(mut p: Parse) -> u64 fails { Invalid } {
+    // Lookahead: `{ ident =>` or `{ (` or `{ =>` is a closure; otherwise a block.
+    let save = p.at
+    p.expect(.LBrace, "{")?
+    let is_closure = p.kind() == .FatArrow || p.kind() == .Ident || p.kind() == .LParen || p.accept_peek_closure()
+    p.at = save
+    if is_closure { return p.parse_closure()? }
+    p.parse_block()?
+}
+
+priv fn Parse.accept_peek_closure(p: Parse) -> bool {
+    p.kind() == .FatArrow || p.kind() == .LParen
+}
+
+priv fn Parse.parse_closure(mut p: Parse) -> u64 fails { Invalid } {
+    let line = p.peek().line
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    if p.accept(.LParen) {
+        if !p.accept(.RParen) {
+            loop {
+                let pname = p.name()?
+                let ty = if p.accept(.Colon) { p.type_name()? } else { "" }
+                kids.push(p.add(.Param, pname, ty, line, []))
+                if p.accept(.RParen) { break }
+                p.expect(.Comma, ",")?
+            }
+        }
+        if p.accept(.Arrow) { let _ = p.type_name()? }
+    } else if p.kind() == .Ident {
+        loop {
+            let pname = p.name()?
+            kids.push(p.add(.Param, pname, "", line, []))
+            if !p.accept(.Comma) { break }
+        }
+    }
+    p.expect(.FatArrow, "=>")?
+    if p.kind() == .LBrace { kids.push(p.parse_block()?) }
+    else {
+        // Multi-statement closure body until the closing brace of `{ params => ... }`.
+        let body_kids = Vec.new<u64>()
+        while p.kind() != .RBrace {
+            if p.kind() == .Eof { fail p.problem("fermeture non terminée.") }
+            body_kids.push(p.parse_stmt()?)
+        }
+        kids.push(p.add(.Block, "", "", line, body_kids))
+    }
+    p.expect(.RBrace, "}")?
+    p.add(.Closure, "", "", line, kids)
+}
+
+priv fn Parse.parse_string(mut p: Parse, raw: str, line: u64) -> u64 {
+    // Keep the raw contents; interpolation is expanded at emit time.
+    p.add(.Str, raw, "", line, [])
+}
+
+priv fn parse_script(source: str) -> Parse fails { Invalid } {
+    let toks = lex_script(source)?
+    let p = Parse { toks, at: 0, nodes: [], nest: 0 }
+    let _ = p.parse_module()?
+    if p.nodes.is_empty() { fail Invalid { reason: "module vide." } }
+    p
+}

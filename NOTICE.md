@@ -23,6 +23,8 @@ The Linux desktop menu definitions, ribbon order and dark theme were adapted on 
 
 ## Modeling, gameplay and film tools · 30 December 2026
 
+The vendored Linux `luau` and `luau-analyze` binaries come from the official [Luau 0.745](https://github.com/luau-lang/luau/releases/tag/0.745) release, MIT. They type-check and run Luau generated from Blood game scripts.
+
 The separately compiled [ScultaBlood](sculta/README.md) program adapts parts of [Sculta 0.4.7](https://github.com/wrong-nebula/sculta/tree/72f85d57e766fcaab7cf7d23e638c77cd653566a) by the Sculta contributors. It retains [GPL-3.0-or-later](sculta/LICENSE). The editor, adapter, translator and film source generator use GPL-3.0-only.
 
 The optional external renderer targets [Bloodshot](https://github.com/anomalyco/bloodshot/tree/5c37f59902df73a928a545329934458895f4ed81), copyright 2026 Anomaly, MIT. The renderer build uses wgpu-native, Vulkan and FFmpeg. These external components, drivers and compiled renderer are excluded from this source change and the Linux packaging script.

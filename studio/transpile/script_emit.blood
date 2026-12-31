@@ -1,0 +1,943 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Emit typed Luau from a parsed Blood game script.
+namespace transpile
+
+priv struct Emit {
+    parse: Parse
+    out: str
+    indent: u64
+    locals: Vec<str>
+    types: Map<str, str>
+    structs: Map<str, u64>
+    enums: Map<str, u64>
+    modules: Map<str, str>
+    fns: Map<str, str>
+    module_mode: bool
+    tmp: u64
+}
+
+priv fn luau_keyword(name: str) -> bool {
+    "and break do else elseif end false for function if in local nil not or repeat return then true until while continue type export typeof".split(" ").contains(name)
+}
+
+priv fn roblox_method(name: str) -> bool {
+    "GetService FindFirstChild WaitForChild FindFirstChildOfClass FindFirstChildWhichIsA GetChildren GetDescendants Destroy Clone IsA Connect Disconnect Wait FireServer FireClient FireAllClients InvokeServer InvokeClient GetPlayers GetPlayerFromCharacter Create Play Cancel GetPropertyChangedSignal PivotTo GetPivot MoveTo LoadCharacter Kick".split(" ").contains(name)
+}
+
+priv fn roblox_list_method(name: str) -> bool {
+    name == "GetChildren" || name == "GetDescendants" || name == "GetPlayers"
+}
+
+priv fn builtin_name(name: str) -> bool {
+    "game workspace print warn error task Vector3 CFrame Color3 Instance Enum TweenInfo RaycastParams Random utf8 string table math bit32 os debug coroutine buffer".split(" ").contains(name)
+}
+
+priv fn luau_type(ty: str) -> str {
+    if ty.is_empty() || ty == "()" { return "()" }
+    if ty == "i32" || ty == "i64" || ty == "u8" || ty == "u16" || ty == "u32" || ty == "u64" || ty == "f32" || ty == "f64" { return "number" }
+    if ty == "bool" { return "boolean" }
+    if ty == "str" { return "string" }
+    if ty.starts_with("Vec<") && ty.ends_with(">") {
+        let inner = ty[4..ty.len() - 1].clone()
+        let mapped = luau_type(inner)
+        return "__BsVec<$mapped>"
+    }
+    if ty.starts_with("Option<") && ty.ends_with(">") {
+        let inner = ty[7..ty.len() - 1].clone()
+        let mapped = luau_type(inner)
+        return "$mapped?"
+    }
+    match ty {
+        "Instance" => "Instance",
+        "Player" => "Player",
+        "Players" => "Players",
+        "Humanoid" => "Humanoid",
+        "BasePart" => "BasePart",
+        "Part" => "Part",
+        "Model" => "Model",
+        "Workspace" => "Workspace",
+        "RunService" => "RunService",
+        "ReplicatedStorage" => "ReplicatedStorage",
+        "TweenService" => "TweenService",
+        "RemoteEvent" => "RemoteEvent",
+        "RemoteFunction" => "RemoteFunction",
+        "RBXScriptSignal" => "RBXScriptSignal",
+        "RBXScriptConnection" => "RBXScriptConnection",
+        "Vector3" => "Vector3",
+        "CFrame" => "CFrame",
+        "Color3" => "Color3",
+        "Tween" => "Tween",
+        "TweenInfo" => "TweenInfo",
+        _ => ty.clone()
+    }
+}
+
+priv fn Emit.pad(e: Emit) -> str {
+    let s = ""
+    for _ in 0u64..e.indent { s.push("    ") }
+    s
+}
+
+priv fn Emit.line(mut e: Emit, text: str) {
+    e.out.push(e.pad())
+    e.out.push(text)
+    e.out.push("\n")
+}
+
+priv fn node(e: Emit, id: u64) -> Node { e.parse.nodes[id].clone() }
+
+priv fn Emit.fresh(mut e: Emit) -> str {
+    e.tmp += 1
+    "__t${e.tmp}"
+}
+
+priv fn strip_suffix(text: str) -> str {
+    let i = 0u64
+    while i < text.len() && (digit_byte(text.byte(i)) || text.byte(i) == 46) { i += 1 }
+    text[0..i].clone()
+}
+
+priv fn decode_blood_string(raw: str) -> str fails { Invalid } {
+    let bytes = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 92 {
+            if i + 1 >= raw.len() { fail Invalid { reason: "échappement incomplet." } }
+            let n = raw.byte(i + 1)
+            match n {
+                110 => bytes.push_byte(10),
+                116 => bytes.push_byte(9),
+                114 => bytes.push_byte(13),
+                92 => bytes.push_byte(92),
+                34 => bytes.push_byte(34),
+                36 => bytes.push_byte(36),
+                48 => bytes.push_byte(0),
+                _ => fail Invalid { reason: "échappement non pris en charge." }
+            }
+            i += 2
+            continue
+        }
+        bytes.push_byte(c)
+        i += 1
+    }
+    bytes.to_str() catch { _ => fail Invalid { reason: "chaîne UTF-8 invalide." } }
+}
+
+priv fn luau_quote(text: str) -> str {
+    let out = "\""
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 { out.push("\\x00") } // rejected later if needed
+        else {
+            // Copy a single UTF-8 byte into the output string via a tiny slice.
+            out.push(text[i..i + 1])
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invalid } {
+    // Expand $ident, ${path} and $$ while decoding escapes.
+    let parts = Vec.new<str>()
+    let cur = ""
+    let i = 0u64
+    let decoded = decode_blood_string(raw)?
+    // Re-scan the original raw so interpolation markers stay visible.
+    let _ = decoded
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 92 {
+            if i + 1 >= raw.len() { fail Invalid { reason: "Ligne $line, échappement incomplet." } }
+            let n = raw.byte(i + 1)
+            match n {
+                110 => cur.push("\n"),
+                116 => cur.push("\t"),
+                114 => cur.push("\r"),
+                92 => cur.push("\\"),
+                34 => cur.push("\""),
+                36 => cur.push("$"),
+                _ => fail Invalid { reason: "Ligne $line, échappement non pris en charge." }
+            }
+            i += 2
+            continue
+        }
+        if c == 36 {
+            if i + 1 < raw.len() && raw.byte(i + 1) == 36 {
+                cur.push("$")
+                i += 2
+                continue
+            }
+            if !cur.is_empty() { parts.push(luau_quote(cur)); cur = "" }
+            i += 1
+            let path = ""
+            if i < raw.len() && raw.byte(i) == 123 {
+                i += 1
+                while i < raw.len() && raw.byte(i) != 125 {
+                    path.push(raw[i..i + 1])
+                    i += 1
+                }
+                if i >= raw.len() { fail Invalid { reason: "Ligne $line, interpolation non terminée." } }
+                i += 1
+            } else {
+                if i >= raw.len() || !letter_byte(raw.byte(i)) { fail Invalid { reason: "Ligne $line, interpolation invalide." } }
+                while i < raw.len() && ident_byte(raw.byte(i)) {
+                    path.push(raw[i..i + 1])
+                    i += 1
+                }
+            }
+            if path.is_empty() { fail Invalid { reason: "Ligne $line, interpolation vide." } }
+            parts.push("tostring($path)")
+            continue
+        }
+        cur.push(raw[i..i + 1])
+        i += 1
+    }
+    if parts.is_empty() { return luau_quote(cur) }
+    if !cur.is_empty() { parts.push(luau_quote(cur)) }
+    std.text.join(parts, " .. ")
+}
+
+priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let n = node(e, id)
+    match n.kind {
+        .Int => strip_suffix(n.text),
+        .Float => strip_suffix(n.text),
+        .True => "true",
+        .False => "false",
+        .Unit => "nil",
+
+        .Str => e.emit_string(n.text, n.line)?,
+        .Name => {
+            if n.text == "roblox" { return "roblox" }
+            n.text.clone()
+        },
+        .Unary => {
+            let inner = e.expr(n.kids[0])?
+            if n.text == "-" { "(-$inner)" }
+            else if n.text == "!" { "(not $inner)" }
+            else if n.text == "?" { inner }
+            else { inner }
+        },
+        .Binary => {
+            let l = e.expr(n.kids[0])?
+            let r = e.expr(n.kids[1])?
+            match n.text {
+                "+" => "($l + $r)",
+                "-" => "($l - $r)",
+                "*" => "($l * $r)",
+                "/" => "__bs.idiv($l, $r)",
+                "%" => "__bs.imod($l, $r)",
+                "==" => "($l == $r)",
+                "!=" => "($l ~= $r)",
+                "<" => "($l < $r)",
+                "<=" => "($l <= $r)",
+                ">" => "($l > $r)",
+                ">=" => "($l >= $r)",
+                "&&" | "and" => "($l and $r)",
+                "||" | "or" => "($l or $r)",
+                "??" => "__bs.coalesce($l, $r)",
+                _ => fail Invalid { reason: "Ligne ${n.line}, opérateur inconnu." }
+            }
+        },
+        .Field => {
+            let recv = e.expr(n.kids[0])?
+            "$recv.${n.text}"
+        },
+        .Index => {
+            let recv = e.expr(n.kids[0])?
+            let ix = e.expr(n.kids[1])?
+            "$recv[$ix]"
+        },
+        .List => {
+            let items = Vec.new<str>()
+            for kid in n.kids { items.push(e.expr(kid)?) }
+            let joined = std.text.join(items, ", ")
+            "__bs.vec({$joined})"
+        },
+        .StructLit => {
+            let fields = Vec.new<str>()
+            for kid in n.kids {
+                let f = node(e, kid)
+                let value = e.expr(f.kids[0])?
+                fields.push("${f.text} = $value")
+            }
+            let joined = std.text.join(fields, ", ")
+            "{ $joined }"
+        },
+        .EnumLit => {
+            let tag = n.text.clone()
+            let clean = if tag.starts_with(".") { tag[1..tag.len()].clone() } else if tag.contains(".") {
+                let parts = tag.split(".")
+                parts[parts.len() - 1].clone()
+            } else { tag }
+            if n.extra == "unit" { "{ tag = \"$clean\" }" }
+            else if n.extra == "tuple" {
+                let items = Vec.new<str>()
+                for kid in n.kids { items.push(e.expr(kid)?) }
+                let joined = std.text.join(items, ", ")
+                if items.len() == 1 { "{ tag = \"$clean\", _0 = $joined }" }
+                else { "{ tag = \"$clean\", values = { $joined } }" }
+            } else {
+                let fields = Vec.new<str>()
+                fields.push("tag = \"$clean\"")
+                for kid in n.kids {
+                    let f = node(e, kid)
+                    let value = e.expr(f.kids[0])?
+                    fields.push("${f.text} = $value")
+                }
+                let joined = std.text.join(fields, ", ")
+                "{ $joined }"
+            }
+        },
+        .Call => e.emit_call(n)?,
+        .Closure => e.emit_closure(n)?,
+        .If => e.emit_if_expr(id)?,
+        .Match => e.emit_match_expr(id)?,
+        .Try => e.emit_try_expr(id)?,
+        .Block => fail Invalid { reason: "Ligne ${n.line}, un bloc n'est pas une expression ici." },
+        _ => fail Invalid { reason: "Ligne ${n.line}, expression non prise en charge." }
+    }
+}
+
+priv fn Emit.emit_call(mut e: Emit, n: Node) -> str fails { Invalid } {
+    let callee_id = n.kids[0]
+    let callee = node(e, callee_id)
+    let args = Vec.new<str>()
+    for i in 1u64..n.kids.len() { args.push(e.expr(n.kids[i])?) }
+    let joined = std.text.join(args, ", ")
+    if callee.kind == .Field {
+        let recv = e.expr(callee.kids[0])?
+        let method = callee.text.clone()
+        if method == "push" {
+            return "__bs.push($recv, $joined)"
+        }
+        if method == "len" && args.is_empty() { return "__bs.len($recv)" }
+        if method == "contains" { return "__bs.contains($recv, $joined)" }
+        if method == "starts_with" { return "__bs.starts_with($recv, $joined)" }
+        if method == "clone" && args.is_empty() { return "__bs.clone($recv)" }
+        if roblox_method(method) {
+            let call = "$recv:$method($joined)"
+            if roblox_list_method(method) { return "__bs.from_list($call)" }
+            return call
+        }
+        return "$recv.$method($joined)"
+    }
+    if callee.kind == .Name {
+        let name = callee.text.clone()
+        if name == "print" || name == "warn" || builtin_name(name) || e.fns.contains(name) || e.modules.contains(name) {
+            return "$name($joined)"
+        }
+        // Vector3.new etc. already handled as Field calls.
+        return "$name($joined)"
+    }
+    let rendered = e.expr(callee_id)?
+    "$rendered($joined)"
+}
+
+priv fn Emit.emit_closure(mut e: Emit, n: Node) -> str fails { Invalid } {
+    let params = Vec.new<str>()
+    let body_id = n.kids[n.kids.len() - 1]
+    for i in 0u64..n.kids.len() - 1 {
+        let p = node(e, n.kids[i])
+        let ty = if p.extra.is_empty() { "any" } else { luau_type(p.extra) }
+        params.push("${p.text}: $ty")
+    }
+    let sig = std.text.join(params, ", ")
+    let body = node(e, body_id)
+    if body.kind != .Block {
+        let value = e.expr(body_id)?
+        return "function($sig) return $value end"
+    }
+    // Nested function with statements.
+    let saved = e.out.clone()
+    let saved_indent = e.indent
+    e.out.clear()
+    e.indent = 1
+    e.emit_block_mode(body_id, true)?
+    let inner = e.out.clone()
+    e.out = saved
+    e.indent = saved_indent
+    "function($sig)\n${inner}${e.pad()}end"
+}
+
+priv fn Emit.emit_if_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let n = node(e, id)
+    let cond = e.expr(n.kids[0])?
+    let then_v = e.block_value(n.kids[1])?
+    if n.kids.len() < 3 { fail Invalid { reason: "Ligne ${n.line}, if expression sans else." } }
+    let else_n = node(e, n.kids[2])
+    let else_v = if else_n.kind == .If { e.emit_if_expr(n.kids[2])? } else { e.block_value(n.kids[2])? }
+    "(if $cond then $then_v else $else_v)"
+}
+
+priv fn Emit.block_value(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let n = node(e, id)
+    if n.kind != .Block { return e.expr(id)? }
+    if n.kids.is_empty() { return "nil" }
+    let last = n.kids[n.kids.len() - 1]
+    let stmt = node(e, last)
+    if stmt.kind == .Expr { return e.expr(stmt.kids[0])? }
+    if stmt.kind == .If { return e.emit_if_expr(last)? }
+    if stmt.kind == .Match { return e.emit_match_expr(last)? }
+    fail Invalid { reason: "Ligne ${n.line}, le bloc doit se terminer par une expression." }
+}
+
+priv fn Emit.emit_match_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+    // Match as expression is lowered to a temporary via statements; as a last resort
+    // we only support unit-like immediate returns inside emit_stmt.
+    fail Invalid { reason: "Ligne ${e.parse.nodes[id].line}, match comme expression autonome : utilisez un bloc." }
+}
+
+priv fn Emit.emit_try_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+    fail Invalid { reason: "Ligne ${e.parse.nodes[id].line}, try/catch s'utilise comme instruction." }
+}
+
+priv fn Emit.emit_block_body(mut e: Emit, id: u64) fails { Invalid } {
+    e.emit_block_mode(id, false)?
+}
+
+priv fn Emit.emit_block_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+    let n = node(e, id)
+    if n.kids.is_empty() {
+        if as_return { e.line("return") }
+        return
+    }
+    let last_i = n.kids.len() - 1
+    for i in 0u64..n.kids.len() {
+        if as_return && i == last_i {
+            let stmt = node(e, n.kids[i])
+            if stmt.kind == .Expr {
+                let v = e.expr(stmt.kids[0])?
+                e.line("return $v")
+                continue
+            }
+            if stmt.kind == .If {
+                if stmt.kids.len() >= 3 {
+                    let v = e.emit_if_expr(n.kids[i])?
+                    e.line("return $v")
+                } else {
+                    e.emit_if_stmt(n.kids[i])?
+                }
+                continue
+            }
+            if stmt.kind == .Match {
+                e.emit_match_mode(n.kids[i], true)?
+                continue
+            }
+            if stmt.kind == .Try {
+                e.emit_try_mode(n.kids[i], true)?
+                continue
+            }
+        }
+        e.emit_stmt(n.kids[i])?
+    }
+}
+
+priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
+    let n = node(e, id)
+    match n.kind {
+        .Let => {
+            let rhs = e.expr(n.kids[0])?
+            if luau_keyword(n.text) { fail Invalid { reason: "Ligne ${n.line}, nom réservé en Luau." } }
+            let ann = if n.extra.is_empty() { "" } else { ": ${luau_type(n.extra)}" }
+            e.line("local ${n.text}$ann = $rhs")
+            e.locals.push(n.text.clone())
+            if !n.extra.is_empty() { e.types.insert(n.text.clone(), n.extra.clone()) }
+        },
+        .Assign => {
+            let lhs = e.expr(n.kids[0])?
+            let rhs = e.expr(n.kids[1])?
+            e.line("$lhs = $rhs")
+        },
+        .Return => {
+            if n.kids.is_empty() { e.line("return") }
+            else {
+                let v = e.expr(n.kids[0])?
+                e.line("return $v")
+            }
+        },
+        .Break => {
+            if n.kids.is_empty() { e.line("break") }
+            else {
+                let v = e.expr(n.kids[0])?
+                e.line("do return $v end")
+            }
+        },
+        .Continue => e.line("continue"),
+        .Fail => {
+            let v = e.expr(n.kids[0])?
+            e.line("error($v, 2)")
+        },
+        .Expr => {
+            let v = e.expr(n.kids[0])?
+            if !v.is_empty() { e.line(v) }
+        },
+        .If => e.emit_if_stmt(id)?,
+        .While => {
+            let cond = e.expr(n.kids[0])?
+            e.line("while $cond do")
+            e.indent += 1
+            e.emit_block_body(n.kids[1])?
+            e.indent -= 1
+            e.line("end")
+        },
+        .Loop => {
+            e.line("while true do")
+            e.indent += 1
+            e.emit_block_body(n.kids[0])?
+            e.indent -= 1
+            e.line("end")
+        },
+        .ForRange => {
+            let start = e.expr(n.kids[0])?
+            let end = e.expr(n.kids[1])?
+            let limit = if n.extra == "inclusive" { end } else { "($end) - 1" }
+            e.line("for ${n.text} = $start, $limit do")
+            e.indent += 1
+            e.emit_block_body(n.kids[2])?
+            e.indent -= 1
+            e.line("end")
+        },
+        .ForIn => {
+            let iter = e.expr(n.kids[0])?
+            let tmp = e.fresh()
+            e.line("for $tmp = 0, __bs.len($iter) - 1 do")
+            e.indent += 1
+            e.line("local ${n.text} = ${iter}[$tmp]")
+            e.emit_block_body(n.kids[1])?
+            e.indent -= 1
+            e.line("end")
+        },
+        .Match => e.emit_match_mode(id, false)?,
+        .Try => e.emit_try_mode(id, false)?,
+        .Block => {
+            e.line("do")
+            e.indent += 1
+            e.emit_block_body(id)?
+            e.indent -= 1
+            e.line("end")
+        },
+        _ => fail Invalid { reason: "Ligne ${n.line}, instruction non prise en charge." }
+    }
+}
+
+priv fn Emit.emit_if_stmt(mut e: Emit, id: u64) fails { Invalid } {
+    let n = node(e, id)
+    let cond = e.expr(n.kids[0])?
+    e.line("if $cond then")
+    e.indent += 1
+    e.emit_block_body(n.kids[1])?
+    e.indent -= 1
+    if n.kids.len() >= 3 {
+        let else_n = node(e, n.kids[2])
+        if else_n.kind == .If {
+            e.emit_elseif(n.kids[2])?
+        } else {
+            e.line("else")
+            e.indent += 1
+            e.emit_block_body(n.kids[2])?
+            e.indent -= 1
+            e.line("end")
+        }
+    } else {
+        e.line("end")
+    }
+}
+
+priv fn Emit.emit_elseif(mut e: Emit, id: u64) fails { Invalid } {
+    let n = node(e, id)
+    let cond = e.expr(n.kids[0])?
+    e.line("elseif $cond then")
+    e.indent += 1
+    e.emit_block_body(n.kids[1])?
+    e.indent -= 1
+    if n.kids.len() >= 3 {
+        let else_n = node(e, n.kids[2])
+        if else_n.kind == .If { e.emit_elseif(n.kids[2])? }
+        else {
+            e.line("else")
+            e.indent += 1
+            e.emit_block_body(n.kids[2])?
+            e.indent -= 1
+            e.line("end")
+        }
+    } else { e.line("end") }
+}
+
+priv fn pattern_cond(e: Emit, scrut: str, pat_id: u64) -> str fails { Invalid } {
+    let p = node(e, pat_id)
+    match p.kind {
+        .Name => if p.text == "_" { "true" } else { "true" },
+        .True => "$scrut == true",
+        .False => "$scrut == false",
+        .Int => "$scrut == ${strip_suffix(p.text)}",
+        .Str => {
+            let q = luau_quote(decode_blood_string(p.text)?)
+            "$scrut == $q"
+        },
+        .EnumLit => {
+            let tag = p.text.clone()
+            let clean = if tag.starts_with(".") { tag[1..tag.len()].clone() } else if tag.contains(".") {
+                tag.split(".")[tag.split(".").len() - 1].clone()
+            } else { tag }
+            "type($scrut) == \"table\" and $scrut.tag == \"$clean\""
+        },
+        _ => fail Invalid { reason: "Ligne ${p.line}, motif non pris en charge." }
+    }
+}
+
+priv fn Emit.bind_pattern(mut e: Emit, scrut: str, pat_id: u64) fails { Invalid } {
+    let p = node(e, pat_id)
+    if p.kind == .Name && p.text != "_" {
+        e.line("local ${p.text} = $scrut")
+        e.locals.push(p.text.clone())
+        return
+    }
+    if p.kind == .EnumLit {
+        if p.extra == "tuple" {
+            if p.kids.len() == 1 {
+                e.bind_pattern("$scrut._0", p.kids[0])?
+            } else {
+                for i in 0u64..p.kids.len() {
+                    e.bind_pattern("$scrut.values[${i + 1}]", p.kids[i])?
+                }
+            }
+        } else if p.extra == "struct" {
+            for kid in p.kids {
+                let f = node(e, kid)
+                e.bind_pattern("$scrut.${f.text}", f.kids[0])?
+            }
+        }
+    }
+}
+
+priv fn Emit.emit_match_stmt(mut e: Emit, id: u64) fails { Invalid } {
+    e.emit_match_mode(id, false)?
+}
+
+priv fn Emit.emit_match_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+    let n = node(e, id)
+    let scrut_e = e.expr(n.kids[0])?
+    let tmp = e.fresh()
+    e.line("local $tmp = $scrut_e")
+    let first = true
+    for i in 1u64..n.kids.len() {
+        let arm = node(e, n.kids[i])
+        let cond = pattern_cond(e, tmp, arm.kids[0])?
+        let guard_n = node(e, arm.kids[1])
+        let guard = if guard_n.kind == .Unit { "" } else { " and (${e.expr(arm.kids[1])?})" }
+        if first { e.line("if $cond$guard then"); first = false }
+        else { e.line("elseif $cond$guard then") }
+        e.indent += 1
+        e.bind_pattern(tmp, arm.kids[0])?
+        let body = node(e, arm.kids[2])
+        if body.kind == .Block { e.emit_block_mode(arm.kids[2], as_return)? }
+        else {
+            let v = e.expr(arm.kids[2])?
+            if as_return { e.line("return $v") } else { e.line(v) }
+        }
+        e.indent -= 1
+    }
+    if n.kids.len() > 1 {
+        e.line("else")
+        e.indent += 1
+        if as_return { e.line("error(\"unmatched Blood match\", 2)") }
+        else { e.line("error(\"unmatched Blood match\", 2)") }
+        e.indent -= 1
+        e.line("end")
+    }
+}
+
+priv fn Emit.emit_try_stmt(mut e: Emit, id: u64) fails { Invalid } {
+    e.emit_try_mode(id, false)?
+}
+
+priv fn Emit.emit_try_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+    let n = node(e, id)
+    let ok = e.fresh()
+    let err = e.fresh()
+    let result = e.fresh()
+    e.line("local $ok, $err = pcall(function()")
+    e.indent += 1
+    let body = node(e, n.kids[0])
+    if body.kind == .Block { e.emit_block_mode(n.kids[0], true)? }
+    else {
+        let v = e.expr(body.kids[0])?
+        e.line("return $v")
+    }
+    e.indent -= 1
+    e.line("end)")
+    e.line("local $result = $err")
+    e.line("if not $ok then")
+    e.indent += 1
+    let first = true
+    for i in 1u64..n.kids.len() {
+        let arm = node(e, n.kids[i])
+        let pat = node(e, arm.kids[0])
+        let cond = if pat.kind == .Name { "true" }
+            else { pattern_cond(e, err, arm.kids[0])? }
+        if first { e.line("if $cond then"); first = false }
+        else { e.line("elseif $cond then") }
+        e.indent += 1
+        e.bind_pattern(err, arm.kids[0])?
+        let body_arm = node(e, arm.kids[2])
+        if body_arm.kind == .Block { e.emit_block_mode(arm.kids[2], false)? }
+        else {
+            let v = e.expr(arm.kids[2])?
+            e.line("$result = $v")
+        }
+        e.indent -= 1
+    }
+    if n.kids.len() > 1 { e.line("else"); e.indent += 1; e.line("error($err, 2)"); e.indent -= 1; e.line("end") }
+    e.indent -= 1
+    e.line("end")
+    if as_return { e.line("return $result") }
+}
+
+priv fn prelude() -> str {
+    let s = ""
+    s.push("--!strict\n")
+    s.push("-- Generated by BloodStudio from Blood. Do not edit by hand.\n")
+    s.push("local __bs = {}\n")
+    s.push("function __bs.idiv(a: number, b: number): number\n")
+    s.push("    if b == 0 then error(\"Blood division by zero\", 2) end\n")
+    s.push("    local q = a / b\n")
+    s.push("    if q >= 0 then return math.floor(q) else return math.ceil(q) end\n")
+    s.push("end\n")
+    s.push("function __bs.imod(a: number, b: number): number\n")
+    s.push("    return a - __bs.idiv(a, b) * b\n")
+    s.push("end\n")
+    s.push("function __bs.vec(items: { any }): any\n")
+    s.push("    local v: any = { __bs_vec = true, __bs_len = #items }\n")
+    s.push("    for i = 1, #items do v[i - 1] = items[i] end\n")
+    s.push("    return v\n")
+    s.push("end\n")
+    s.push("function __bs.from_list(raw: { any }): any\n")
+    s.push("    return __bs.vec(raw)\n")
+    s.push("end\n")
+    s.push("function __bs.len(v: any): number\n")
+    s.push("    if type(v) == \"string\" then return #v end\n")
+    s.push("    if type(v) == \"table\" and v.__bs_vec then return v.__bs_len end\n")
+    s.push("    return #v\n")
+    s.push("end\n")
+    s.push("function __bs.push(v: any, item: any)\n")
+    s.push("    if type(v) == \"string\" then error(\"use a mutable string buffer\", 2) end\n")
+    s.push("    v.__bs_len += 1\n")
+    s.push("    v[v.__bs_len - 1] = item\n")
+    s.push("end\n")
+    s.push("function __bs.contains(v: any, item: any): boolean\n")
+    s.push("    if type(v) == \"string\" then return string.find(v, item, 1, true) ~= nil end\n")
+    s.push("    for i = 0, __bs.len(v) - 1 do if v[i] == item then return true end end\n")
+    s.push("    return false\n")
+    s.push("end\n")
+    s.push("function __bs.starts_with(v: string, prefix: string): boolean\n")
+    s.push("    return string.sub(v, 1, #prefix) == prefix\n")
+    s.push("end\n")
+    s.push("function __bs.clone(v: any): any\n")
+    s.push("    if type(v) ~= \"table\" then return v end\n")
+    s.push("    local out = table.clone(v)\n")
+    s.push("    return out\n")
+    s.push("end\n")
+    s.push("function __bs.coalesce(v: any, fallback: any): any\n")
+    s.push("    if v == nil then return fallback else return v end\n")
+    s.push("end\n")
+    s.push("type __BsVec<T> = { __bs_vec: boolean, __bs_len: number, [number]: T }\n")
+    s
+}
+
+priv fn roblox_prelude() -> str {
+    let s = ""
+    s.push("type Instance = any\n")
+    s.push("type Player = any\n")
+    s.push("type Players = any\n")
+    s.push("type Humanoid = any\n")
+    s.push("type BasePart = any\n")
+    s.push("type Part = any\n")
+    s.push("type Model = any\n")
+    s.push("type Workspace = any\n")
+    s.push("type RunService = any\n")
+    s.push("type ReplicatedStorage = any\n")
+    s.push("type TweenService = any\n")
+    s.push("type RemoteEvent = any\n")
+    s.push("type RBXScriptSignal = any\n")
+    s.push("type RBXScriptConnection = any\n")
+    s.push("type Vector3 = any\n")
+    s.push("type CFrame = any\n")
+    s.push("type Color3 = any\n")
+    s.push("type Tween = any\n")
+    s.push("type TweenInfo = any\n")
+    s.push("local roblox = {}\n")
+    s.push("function roblox.Players(): Players\n")
+    s.push("    return game:GetService(\"Players\")\n")
+    s.push("end\n")
+    s.push("function roblox.RunService(): RunService\n")
+    s.push("    return game:GetService(\"RunService\")\n")
+    s.push("end\n")
+    s.push("function roblox.ReplicatedStorage(): ReplicatedStorage\n")
+    s.push("    return game:GetService(\"ReplicatedStorage\")\n")
+    s.push("end\n")
+    s.push("function roblox.TweenService(): TweenService\n")
+    s.push("    return game:GetService(\"TweenService\")\n")
+    s.push("end\n")
+    s.push("function roblox.Workspace(): Workspace\n")
+    s.push("    return game:GetService(\"Workspace\")\n")
+    s.push("end\n")
+    s.push("function roblox.ServerStorage(): Instance\n")
+    s.push("    return game:GetService(\"ServerStorage\")\n")
+    s.push("end\n")
+    s
+}
+
+priv fn require_path(name: str, origin: str) -> str {
+    if origin == "ReplicatedStorage" {
+        "require(game:GetService(\"ReplicatedStorage\"):WaitForChild(\"$name\"))"
+    } else if origin == "ServerStorage" {
+        "require(game:GetService(\"ServerStorage\"):WaitForChild(\"$name\"))"
+    } else if origin == "ServerScriptService" {
+        "require(game:GetService(\"ServerScriptService\"):WaitForChild(\"$name\"))"
+    } else {
+        "require(script.Parent:WaitForChild(\"$name\"))"
+    }
+}
+
+priv fn uses_roblox(source_hint: Parse) -> bool {
+    for tok in source_hint.toks {
+        if tok.kind != .Ident { continue }
+        if tok.text == "roblox" || tok.text == "game" || tok.text == "workspace" { return true }
+        if tok.text == "Vector3" || tok.text == "CFrame" || tok.text == "Color3" || tok.text == "Instance" { return true }
+        if tok.text == "TweenInfo" || tok.text == "Enum" { return true }
+    }
+    for n in source_hint.nodes {
+        if n.kind == .Extern { return true }
+    }
+    false
+}
+
+priv fn emit_parsed(parse: Parse) -> str fails { Invalid } {
+    if parse.nodes.is_empty() { fail Invalid { reason: "module vide." } }
+    let root = parse.nodes[parse.nodes.len() - 1].clone()
+    if root.kind != .Module { fail Invalid { reason: "module attendu." } }
+    let e = Emit {
+        parse: parse.clone(),
+        out: "",
+        indent: 0,
+        locals: [],
+        types: Map.new<str, str>(),
+        structs: Map.new<str, u64>(),
+        enums: Map.new<str, u64>(),
+        modules: Map.new<str, str>(),
+        fns: Map.new<str, str>(),
+        module_mode: true,
+        tmp: 0
+    }
+    // First pass: collect declarations.
+    let has_main = false
+    for kid in root.kids {
+        let n = node(e, kid)
+        match n.kind {
+            .Fn => {
+                e.fns.insert(n.text.clone(), n.extra.clone())
+                if n.text == "main" { has_main = true }
+            },
+            .Struct => e.structs.insert(n.text.clone(), kid),
+            .Enum => e.enums.insert(n.text.clone(), kid),
+            .Extern => e.modules.insert(n.text.clone(), n.extra.clone()),
+            _ => fail Invalid { reason: "Ligne ${n.line}, déclaration inattendue." }
+        }
+    }
+    e.module_mode = !has_main
+    e.out.push(prelude())
+    if uses_roblox(e.parse) {
+        // Stock luau-analyze has no Roblox definition loader. Engine scripts
+        // keep the typed Blood annotations and check in nonstrict mode.
+        e.out = e.out.replace("--!strict\n", "--!nonstrict\n")
+        e.out.push(roblox_prelude())
+    }
+    for kid in root.kids {
+        let n = node(e, kid)
+        if n.kind == .Extern {
+            let path = require_path(n.text, n.extra)
+            e.line("local ${n.text} = $path")
+        }
+    }
+    // Type aliases for structs and enums.
+    for kid in root.kids {
+        let n = node(e, kid)
+        if n.kind == .Struct {
+            let fields = Vec.new<str>()
+            for f_id in n.kids {
+                let f = node(e, f_id)
+                fields.push("${f.text}: ${luau_type(f.extra)}")
+            }
+            let joined = std.text.join(fields, ", ")
+            e.line("export type ${n.text} = { $joined }")
+        } else if n.kind == .Enum {
+            let arms = Vec.new<str>()
+            for v_id in n.kids {
+                let v = node(e, v_id)
+                if v.extra == "unit" {
+                    arms.push("{ tag: \"${v.text}\" }")
+                } else if v.extra == "tuple" {
+                    if v.kids.len() == 1 {
+                        let f = node(e, v.kids[0])
+                        arms.push("{ tag: \"${v.text}\", _0: ${luau_type(f.extra)} }")
+                    } else {
+                        arms.push("{ tag: \"${v.text}\", values: { any } }")
+                    }
+                } else {
+                    let fields = Vec.new<str>()
+                    fields.push("tag: \"${v.text}\"")
+                    for f_id in v.kids {
+                        let f = node(e, f_id)
+                        fields.push("${f.text}: ${luau_type(f.extra)}")
+                    }
+                    let joined = std.text.join(fields, ", ")
+                    arms.push("{ $joined }")
+                }
+            }
+            let union = std.text.join(arms, " | ")
+            e.line("export type ${n.text} = $union")
+        }
+    }
+    for kid in root.kids {
+        let n = node(e, kid)
+        if n.kind != .Fn { continue }
+        let typed = Vec.new<str>()
+        for i in 0u64..n.kids.len() - 1 {
+            let p = node(e, n.kids[i])
+            typed.push("${p.text}: ${luau_type(p.extra)}")
+        }
+        let vis_ret = n.extra.split("|")
+        let ret = if vis_ret.len() >= 2 { vis_ret[1].clone() } else { "()" }
+        let sig = std.text.join(typed, ", ")
+        let ret_ann = if ret == "()" { "" } else { ": ${luau_type(ret)}" }
+        e.line("local function ${n.text}($sig)$ret_ann")
+        e.indent = 1
+        e.emit_block_mode(n.kids[n.kids.len() - 1], ret != "()")?
+        e.indent = 0
+        e.line("end")
+    }
+    if e.module_mode {
+        e.line("local M = {}")
+        for kid in root.kids {
+            let n = node(e, kid)
+            if n.kind == .Fn { e.line("M.${n.text} = ${n.text}") }
+        }
+        e.line("return M")
+    } else if has_main {
+        e.line("main()")
+    }
+    e.out
+}
+
+pub fn translate_script(source: str) -> str fails { Invalid } {
+    let parsed = parse_script(source)?
+    emit_parsed(parsed)?
+}
