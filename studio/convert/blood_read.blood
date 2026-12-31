@@ -165,7 +165,7 @@ priv fn BloodReader.comments(mut p: BloodReader, mut kids: Vec<u64>) {
     while p.note < p.notes.len() && p.notes[p.note].at.to_u64() <= p.at {
         let gap = p.notes[p.note].gap
         p.blank(gap, mut kids)
-        kids.push(p.comment(gap == 0 && !kids.is_empty()))
+        kids.push(p.comment(gap == 0))
     }
 }
 
@@ -242,6 +242,8 @@ priv fn BloodReader.file(mut p: BloodReader) fails { Refused } {
     if p.kind() != .LParen || p.after(1) != .RParen || p.after(2) != .LBrace { fail p.bad("écrire pub fn $name() { … }, sans paramètre ni résultat ; les valeurs reçues sont dans luau.args") }
     p.at += 3
     if !kids.is_empty() { kids.push(p.leaf(.Blank, "", start)) }
+    // The line of `pub fn main() {` is not in the program: nothing ends it.
+    if p.noted() { p.notes[p.note].gap = 1 }
     p.scopes.open()
     p.stmts(mut kids)?
     p.scopes.close()
@@ -588,7 +590,9 @@ priv fn BloodReader.func(mut p: BloodReader, line: u64, methods: bool) -> (u64, 
         let from = p.toks[p.at].from.to_u64()
         while !(p.kind() is .Gt | .LParen | .LBrace | .Eof) { p.at += 1 }
         p.expect(.Gt, ">")?
-        generics = blood_tidy_type(p.src[from..p.toks[p.at - 1].to.to_u64()])
+        // Read as the start of a function type, which the Luau reader knows.
+        let whole = p.luau_text("${p.src[from..p.toks[p.at - 1].to.to_u64()]}() -> ()")?
+        generics = whole[0..whole.len() - 8].clone()
     }
     if p.kind() != .LParen { fail p.odd("(") }
     p.scopes.open()
@@ -852,13 +856,15 @@ priv fn BloodReader.interp(mut p: BloodReader) -> u64 fails { Refused } {
         let here = p.line()
         p.at += 1
         match p.toks[p.at - 1].kind {
-            .TextPart => kids.push(p.leaf(.Str, p.text_value(p.at - 1), here))
+            .TextPart => p.add_text(p.at - 1, mut kids)
             .TextName => {
                 if blood_word(p.word(p.at - 1)) != .Name { fail Refused { line: here, reason: "« $$${p.word(p.at - 1)} » n’est pas un nom ; pour le caractère « $$ », écrire $$$$" } }
                 kids.push(p.leaf(.Name, p.name_text(p.at - 1), here))
             }
             _ => {
                 if p.kind() == .TextCodeEnd { fail p.bad("il manque une valeur entre $${ et }") }
+                // `$${"b"}` is text like the rest.
+                if p.kind() == .Str && p.after(1) == .TextCodeEnd { p.add_text(p.at, mut kids); p.at += 2; continue }
                 kids.push(p.expr(0)?)
                 p.expect(.TextCodeEnd, "}")?
             }
@@ -866,6 +872,17 @@ priv fn BloodReader.interp(mut p: BloodReader) -> u64 fails { Refused } {
     }
     p.header = header
     p.put(.Interp, "", "", line, move kids)?
+}
+
+/// Text joins the text before it, so a text is never empty nor cut in two.
+priv fn BloodReader.add_text(mut p: BloodReader, at: u64, mut kids: Vec<u64>) {
+    let text = p.text_value(at)
+    if text.is_empty() { return }
+    if !kids.is_empty() && p.is_kind(kids[kids.len() - 1], .Str) {
+        p.tree.nodes[kids[kids.len() - 1]].text.push(text)
+        return
+    }
+    kids.push(p.leaf(.Str, move text, p.toks[at].line.to_u64()))
 }
 
 /// `if a { b } else { c }` used as a value.
@@ -1008,13 +1025,18 @@ priv fn BloodReader.luau_args(mut p: BloodReader, name: str, count: u64) -> Vec<
     values
 }
 
-/// A plain text as the first argument, then its type written tidily.
-priv fn BloodReader.luau_type(mut p: BloodReader, example: str) -> str fails { Refused } {
+/// A plain text as the first argument.
+priv fn BloodReader.plain_text(mut p: BloodReader, example: str) -> str fails { Refused } {
     if p.kind() != .Str { fail p.bad("il faut un texte simple : $example") }
     p.at += 1
-    let text = blood_tidy_type(p.text_value(p.at - 1))
-    if text.is_empty() { fail Refused { line: p.toks[p.at - 1].line.to_u64(), reason: "type Luau vide, avec un commentaire ou une parenthèse jamais fermée" } }
-    text
+    p.text_value(p.at - 1)
+}
+
+/// A type in the normal writing of the tree, for the token just read.
+priv fn BloodReader.luau_text(p: BloodReader, text: str) -> str fails { Refused } {
+    let line = p.toks[p.at - 1].line.to_u64()
+    if !lua_words(text).remarks.is_empty() { fail Refused { line, reason: "pas de commentaire dans un type" } }
+    try { luau_type(text)? } catch { Refused { reason, .. } => fail Refused { line, reason: "type Luau mal écrit : $reason" } }
 }
 
 priv fn BloodReader.luau_value(mut p: BloodReader) -> u64 fails { Refused } {
@@ -1045,7 +1067,8 @@ priv fn BloodReader.luau_value(mut p: BloodReader) -> u64 fails { Refused } {
             let header = p.header
             p.header = false
             p.at += 1
-            let text = p.luau_type("luau.cast(\"Tool\", x)")?
+            let raw = p.plain_text("luau.cast(\"Tool\", x)")?
+            let text = p.luau_text(raw)?
             p.expect(.Comma, ",")?
             let value = p.expr(0)?
             let _ = p.accept(.Comma)
@@ -1072,13 +1095,14 @@ priv fn BloodReader.luau_stmt(mut p: BloodReader) -> u64 fails { Refused } {
     if name != "type" { return p.plain_stmt()? }
     p.at += 3
     p.expect(.LParen, "(")?
-    let text = p.luau_type("luau.type(\"type Pet = { name: string }\")")?
+    let text = p.plain_text("luau.type(\"type Pet = { name: string }\")")?
     p.expect(.RParen, ")")?
-    let start = if text.starts_with("export type ") { 12u64 } else if text.starts_with("type ") { 5u64 } else { 0u64 }
-    if start == 0 || !text.contains(" = ") || text[start..text.len()].starts_with("function ") {
-        fail Refused { line, reason: "luau.type contient une déclaration entière : luau.type(\"type Pet = { name: string }\")" }
+    let read = try { read_luau(text)? } catch { Refused { reason, .. } => fail Refused { line, reason: "déclaration Luau mal écrite : $reason" } }
+    let all = read.nodes[read.root].kids.view_of()
+    if all.len() != 1 || read.nodes[all[0]].kind != .TypeDecl {
+        fail Refused { line, reason: "luau.type contient une seule déclaration entière : luau.type(\"type Pet = { name: string }\")" }
     }
-    p.leaf(.TypeDecl, move text, line)
+    p.leaf(.TypeDecl, read.nodes[all[0]].text.clone(), line)
 }
 
 // ---- Types ----
@@ -1093,7 +1117,8 @@ priv fn BloodReader.type_text(mut p: BloodReader) -> str fails { Refused } {
     if kind == .Luau {
         if p.kind() != .LParen { fail p.odd("(") }
         p.at += 1
-        let text = p.luau_type("luau(\"{ [string]: number }\")")?
+        let raw = p.plain_text("luau(\"{ [string]: number }\")")?
+        let text = p.luau_text(raw)?
         let _ = p.accept(.Comma)
         p.expect(.RParen, ")")?
         return text
