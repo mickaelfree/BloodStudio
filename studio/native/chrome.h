@@ -763,8 +763,14 @@ void bs_scripts(bool on,const uint8_t *summary,size_t n) {
     }
     gtk_widget_set_sensitive(profile_button,!on);
     // The Toolbox only fills the built-in scene: leave its room to the game.
+    // Home and the others have no command for it: show the Script tab.
     static bool project_layout,had_toolbox;
+    static GtkWidget *last_tab;
     if(on!=project_layout) {
+        for(int i=0;on && i<tab_count;i++) if(gtk_widget_has_css_class(tabs[i],"active")) last_tab=tabs[i];
+        bool folded=!shown(ribbon_view);
+        g_signal_emit_by_name(on ? tabs[4] : last_tab,"clicked");
+        if(folded) visible(ribbon_view,false);
         if(on) had_toolbox=shown(side[0]);
         visible(side[0],!on && had_toolbox);
         project_layout=on;
@@ -965,9 +971,20 @@ static gboolean scripts_step(gpointer data) {
     case 0:
         if(!v || !project_view || !said("Jeu Roblox ouvert")) break;
         require_test(gtk_widget_is_sensitive(ribbon_view) && gtk_widget_is_sensitive(tabs[4]),"Script tab usable");
-        g_signal_emit_by_name(tabs[4],"clicked");
+        require_test(!strcmp(gtk_stack_get_visible_child_name(GTK_STACK(ribbons)),"Script"),"Script tab shown");
+        test_step=30;
+        break;
+    case 30: {
+        GtkWidget *menu=gtk_widget_get_ancestor(gtk_widget_get_ancestor(script_summary,GTK_TYPE_POPOVER),GTK_TYPE_MENU_BUTTON);
+        if(!shot++) gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+        g_autofree char *path=g_build_filename(test_dir,"scripts-menu.png",NULL);
+        if(shot<6 || !bs_snapshot_menu(menu,path)) break;
+        require_test(!strcmp(gtk_label_get_text(GTK_LABEL(script_summary)),"Scripts du jeu  ·  0 en Blood, 6 en Luau"),"scripts counted");
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(menu));
+        shot=0;
         test_step=1;
         break;
+    }
     case 1: // Once only: each choice asks for a new layout, and no picture comes.
         if(!shot++) require_test(bs_edit_test_pick(v,"Prices"),"module in Explorer");
         if(strcmp(bs_edit_test_class(v),"ModuleScript · Luau")) break;
