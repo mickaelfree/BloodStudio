@@ -1,21 +1,160 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Contract: Roblox Open Cloud. See README.md for the endpoints and the key.
+// Reads may wait and ask again when Roblox says so. A write is sent once.
 namespace cloud
 
 /// `status` is the HTTP status, 0 when no answer came back.
 /// `unknown` is true when an upload may have happened: never send again blindly.
+@derive(Eq, Show)
 pub struct Failure { pub reason: str, pub status: u32, pub unknown: bool }
 
+@derive(Eq, Show)
 pub struct Created { pub universe: str, pub place: str }
 
-/// Number of the newest version of a place.
-pub fn latest(place: str) -> u64 needs { std.sys.Process, std.sys.Env } fails { Failure } { fail Failure { reason: "cloud.latest is not written yet", status: 0, unknown: false } }
+/// Number of the newest version of a place, published or not.
+pub fn latest(place: str) -> u64 needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    check_id(place)?
+    let site = connect()?
+    let newest: u64 = 0
+    let token = ""
+    for _ in 0..MAX_PAGES {
+        let path = "/assets/v1/assets/$place/versions?maxPageSize=50"
+        if !token.is_empty() { path = "$path&pageToken=${url_encode(token)}" }
+        let reply = read(site, path)
+        if !good(reply) { fail refused(site, reply, "asset:read") }
+        let page = std.json.decode_bytes<Page>(reply.body) catch { std.json.Bad { .. } => fail strange(reply.status) }
+        let first: u64 = 0
+        let last: u64 = 0
+        for v in page.assetVersions ?? [] {
+            last = version_of(v.path, place) ?? fail strange(reply.status)
+            if first == 0 { first = last }
+            newest = std.num.max(newest, last)
+        }
+        token = page.nextPageToken ?? ""
+        // Roblox lists the newest first. The other order needs every page.
+        if token.is_empty() || first > last { break }
+    }
+    if newest == 0 { fail Failure { reason: "Cette place n'a encore aucune version.", status: 200, unknown: false } }
+    newest
+}
 
-pub fn download(place: str) -> Vec<u8> needs { std.sys.Process, std.sys.Env } fails { Failure } { fail Failure { reason: "cloud.download is not written yet", status: 0, unknown: false } }
+/// The current file of a place.
+pub fn download(place: str) -> Vec<u8> needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    check_id(place)?
+    fetch_asset("/asset-delivery-api/v1/assetId/$place")?
+}
+
+/// The file of one version, such as the one `latest` returned.
+pub fn download_version(place: str, version: u64) -> Vec<u8> needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    check_id(place)?
+    fetch_asset("/asset-delivery-api/v1/assetId/$place/version/$version")?
+}
+
+priv fn fetch_asset(path: str) -> Vec<u8> needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let site = connect()?
+    let reply = read(site, path)
+    if !good(reply) { fail refused(site, reply, "legacy-asset:manage") }
+    let found = std.json.decode_bytes<Location>(reply.body) catch { std.json.Bad { .. } => fail strange(reply.status) }
+    let url = found.location ?? ""
+    if url.is_empty() { fail refused(site, reply, "legacy-asset:manage") }
+    if !trusted(url, site.local) {
+        fail Failure { reason: "Roblox a donné une adresse de téléchargement inattendue. Rien n'a été téléchargé.", status: reply.status, unknown: false }
+    }
+    // The address is already signed: the key stays here.
+    let file = patient(site, Call { method: "GET", url, file: true, ..blank() })
+    if !good(file) {
+        let reason = if file.exit != 0 { transport_reason(file.exit) } else { "Le fichier de la place n'a pas pu être téléchargé (code ${file.status})." }
+        fail Failure { reason, status: file.status, unknown: false }
+    }
+    let data = unzip(move file.body)?
+    if !std.bytes.starts_with(data, "<roblox") {
+        fail Failure { reason: "Le fichier reçu n'est pas une place Roblox.", status: file.status, unknown: false }
+    }
+    data
+}
 
 /// Send one version and wait for the result. `live` publishes it to players.
-pub fn upload(place: str, data: [u8], live: bool) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Failure } { fail Failure { reason: "cloud.upload is not written yet", status: 0, unknown: false } }
+pub fn upload(place: str, data: [u8], live: bool) -> u64 needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Failure } {
+    check_id(place)?
+    if !std.bytes.starts_with(data, "<roblox") { fail local("Ce fichier n'est pas une place Roblox. Rien n'a été envoyé.") }
+    if data.len() > MAX_FILE { fail local("Cette place dépasse 256 Mio. Rien n'a été envoyé.") }
+    let site = connect()?
+    let boundary = boundary_for(data)
+    let sent = exchange(site, Call {
+        method: "PATCH",
+        url: "${site.base}/assets/v1/assets/$place",
+        key: true,
+        content: "multipart/form-data; boundary=$boundary",
+        body: form(boundary, place, data, live),
+        ..blank()
+    })
+    let scope = if live { "universe:publish" } else { "universe-places:write" }
+    if !good(sent) { fail write_refused(site, sent, scope) }
+    let answer = operation_of(sent) ?? fail doubt(sent.status)
+    let path = (answer.path ?? "").clone()
+    if !valid_operation(path) { fail doubt(sent.status) }
 
-pub fn rollback(place: str, version: u64) -> u64 needs { std.sys.Process, std.sys.Env } fails { Failure } { fail Failure { reason: "cloud.rollback is not written yet", status: 0, unknown: false } }
+    // From here on, only reads. Any trouble leaves the result unknown.
+    let status = sent.status
+    let started = std.sys.Clock.now()
+    let pause: i64 = 500
+    let misses: u32 = 0
+    while true {
+        if answer.error is .Some(e) {
+            // Nothing was saved only when Roblox says the operation is over.
+            if !(answer.done ?? false) { fail doubt(status) }
+            let said = clean(site, e.message ?? "")
+            let more = if said.is_empty() { "" } else { " Roblox : $said" }
+            fail Failure { reason: "Roblox a refusé cette version.$more", status, unknown: false }
+        }
+        if answer.done ?? false { return accepted(answer, place, live) ?? fail doubt(status) }
+        if std.sys.Clock.now() - started > MAX_WAIT { fail doubt(status) }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 4000)
+        let reply = read(site, "/assets/v1/$path")
+        status = reply.status
+        // A short outage does not change the upload.
+        if !good(reply) {
+            misses += 1
+            if misses > 5 || (reply.status >= 400 && reply.status < 500) { fail doubt(status) }
+            continue
+        }
+        misses = 0
+        answer = operation_of(reply) ?? fail doubt(status)
+        if (answer.path ?? "") != path { fail doubt(status) }
+    }
+    fail doubt(status)
+}
 
-pub fn create(name: str) -> Created needs { std.sys.Process, std.sys.Env } fails { Failure } { fail Failure { reason: "cloud.create is not written yet", status: 0, unknown: false } }
+/// Bring back an old version. The result is the number of the version it creates.
+pub fn rollback(place: str, version: u64) -> u64 needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    check_id(place)?
+    if version == 0 { fail local("Numéro de version invalide.") }
+    let site = connect()?
+    let body = "{\"assetVersion\":\"assets/$place/versions/$version\"}"
+    let reply = exchange(site, posting(site, "POST", "/assets/v1/assets/$place/versions:rollback", body))
+    if !good(reply) { fail write_refused(site, reply, "universe-places:write") }
+    let made = std.json.decode_bytes<Version>(reply.body) catch { std.json.Bad { .. } => fail doubt(reply.status) }
+    version_of(made.path, place) ?? fail doubt(reply.status)
+}
+
+/// Create a private game from the empty Roblox template, then name it.
+pub fn create(name: str) -> Created needs { std.sys.Process, std.sys.Env } fails { Failure } {
+    let title = name.trim().clone()
+    if !valid_title(title) { fail local("Le nom du jeu doit avoir de 1 à 50 caractères, sur une ligne.") }
+    let site = connect()?
+    let asked = "{\"templatePlaceId\":$BASEPLATE,\"isPublish\":false}"
+    let reply = exchange(site, posting(site, "POST", "/universes/v1/universes/create", asked))
+    if !good(reply) { fail write_refused(site, reply, "universe:write") }
+    let made = std.json.decode_bytes<NewGame>(reply.body) catch { std.json.Bad { .. } => fail doubt(reply.status) }
+    if made.universeId == 0 || made.rootPlaceId == 0 { fail doubt(reply.status) }
+    let out = Created { universe: "${made.universeId}", place: "${made.rootPlaceId}" }
+    let path = "/cloud/v2/universes/${out.universe}/places/${out.place}?updateMask=displayName"
+    let named = exchange(site, posting(site, "PATCH", path, "{\"displayName\":${std.json.encode(title)}}"))
+    if !good(named) {
+        // The game exists. Losing its number would invite a second creation.
+        let why = refused(site, named, "universe.place:write")
+        fail Failure { reason: "Le jeu est créé (univers ${out.universe}, place ${out.place}) mais il n'a pas reçu son nom. ${why.reason}", status: named.status, unknown: true }
+    }
+    out
+}
