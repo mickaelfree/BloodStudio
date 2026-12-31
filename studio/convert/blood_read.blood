@@ -1,8 +1,1147 @@
 // SPDX-License-Identifier: GPL-3.0-only
+//! Reader for exact Blood: one pass over the tokens, no going back. Every
+//! refusal says what to write instead, for a person or an agent.
 namespace convert
+
+/// Longest chain of nested nodes. Bracket nesting is limited by the lexer;
+/// this bounds long `a + b + …` and `else if` chains for whoever walks the tree.
+priv const BLOOD_DEPTH_LIMIT: u32 = 1000
+
+priv struct BloodReader {
+    src: view str
+    toks: Vec<BloodTok>
+    notes: Vec<BloodNote>
+    at: u64
+    note: u64               // next comment to place
+    held: Vec<u64>          // comments found inside the current instructions
+    tree: Tree
+    depth: Vec<u32>         // of each node
+    scopes: Scopes
+    header: bool            // in the condition of an `if`: a `{` opens the block
+    loops: u64
+    varargs: bool
+    until: bool             // the block being read may end with `until`
+}
 
 /// Read a whole exact Blood file (its first line is `//! luau`).
 pub fn read_blood(source: str) -> Tree fails { Refused } {
-    let _ = source
-    fail Refused { line: 0, reason: "read_blood is not written yet" }
+    if !is_exact(source) { fail Refused { line: 1, reason: "la première ligne doit être « //! luau »" } }
+    let BloodLex { toks, notes, .. } = blood_lex(source)?
+    let count = toks.len()
+    let p = BloodReader {
+        src: source, toks, notes, at: 0, note: 1, held: []
+        tree: Tree { nodes: Vec.with_capacity<Node>(count), root: 0 }
+        depth: Vec.with_capacity<u32>(count)
+        scopes: Scopes.new(), header: false, loops: 0, varargs: true, until: false
+    }
+    p.file()?
+    let BloodReader { tree, .. } = move p
+    tree
+}
+
+// ---- Tokens ----
+
+priv fn BloodReader.kind(p: BloodReader) -> BloodTk { p.toks[p.at].kind }
+priv fn BloodReader.after(p: BloodReader, n: u64) -> BloodTk {
+    if p.at + n < p.toks.len() { p.toks[p.at + n].kind } else { .Eof }
+}
+priv fn BloodReader.line(p: BloodReader) -> u64 { p.toks[p.at].line.to_u64() }
+priv fn BloodReader.word(p: BloodReader, at: u64) -> view str { p.src[p.toks[at].from.to_u64()..p.toks[at].to.to_u64()] }
+priv fn BloodReader.shown(p: BloodReader, at: u64) -> str {
+    if p.toks[at].kind == .Eof { return "la fin du fichier" }
+    if p.toks[at].kind is .Str | .TextOpen | .TextPart | .TextEnd { return "ce texte" }
+    "« ${p.word(at)} »"
+}
+priv fn BloodReader.bad(p: BloodReader, reason: str) -> Refused { Refused { line: p.line(), reason: reason.clone() } }
+
+priv fn BloodReader.accept(mut p: BloodReader, kind: BloodTk) -> bool {
+    if p.toks[p.at].kind != kind { return false }
+    p.at += 1
+    true
+}
+priv fn BloodReader.expect(mut p: BloodReader, kind: BloodTk, wanted: str) fails { Refused } {
+    if !p.accept(kind) { fail p.odd(wanted) }
+}
+
+/// The current token cannot be here. Common habits from Luau and from other
+/// languages get their own answer.
+priv fn BloodReader.odd(p: BloodReader, wanted: str) -> Refused {
+    let next = p.after(1)
+    let why = match p.kind() {
+        .Alien => match p.word(p.at) {
+            "nil" => "« nil » s’écrit ()"
+            "and" => "« and » s’écrit &&"
+            "or" => "« or » s’écrit ||"
+            "not" => "« not » s’écrit !, comme !pret"
+            "local" => "« local » s’écrit let pour une valeur, fn pour une fonction"
+            "function" => "une fonction s’écrit fn nom(a) { … }, ou { a => … } comme valeur"
+            "elseif" => "« elseif » s’écrit else if"
+            "repeat" => "« repeat … until c » s’écrit loop { …; until c }"
+            _ => "« ${p.word(p.at)} » n’existe pas : un bloc s’écrit { … }"
+        }
+        .Reserved => p.reserved()
+        .DotDot => "« .. » ne colle pas des textes : écrire \"$${a}$${b}\" ou luau.concat(a, b)"
+        .DotDotEq => "« ..= » ne sert que dans un for ; pour ajouter du texte : luau.append(x, y)"
+        .Dots => "« ... » s’écrit luau.args"
+        .Tilde => "« ~= » s’écrit !="
+        .Hash => "« #t » s’écrit luau.len(t)"
+        .Caret => "« a ^ b » s’écrit luau.pow(a, b)"
+        .CaretEq => "« x ^= y » s’écrit luau.pow_set(x, y)"
+        .QuestionQuestion => "« a ?? b » s’écrit a || b"
+        .Question => "« ? » n’existe pas ici : une erreur se rattrape avec pcall, et le type T? s’écrit Option<T>"
+        .Pipe | .Amp => "un seul signe : « et » s’écrit &&, « ou » s’écrit || ; un type composé s’écrit luau(\"A | B\")"
+        .ColonColon => "« :: » n’existe pas : un appel s’écrit a.b(c), et x :: T s’écrit luau.cast(\"T\", x)"
+        .Colon if blood_is_word(next) && p.after(2) == .LParen && p.toks[p.at + 1].gap == 0 => {
+            "un appel de méthode s’écrit avec un point : .${p.word(p.at + 1)}(…)"
+        }
+        .Eq if wanted != "=" => "« = » donne une valeur à un nom, sur sa propre ligne ; pour comparer, écrire =="
+        .Arrow if wanted != "->" => "« -> » annonce le type du résultat d’un fn ; une fonction courte s’écrit { a => … }"
+        .LBrace if p.header == false && wanted != "{" => "« { » inattendu ici : une fonction se donne entre les parenthèses, f({ a => … }), et une table s’écrit Table { a: 1 }"
+        .Comma if wanted == "fin" => "plusieurs valeurs se mettent entre parenthèses : (a, b)"
+        _ => ""
+    }
+    if !why.is_empty() { return p.bad(why) }
+    let found = p.shown(p.at)
+    if wanted == "fin" { return p.bad("$found inattendu ici : une instruction par ligne, ou un « ; » entre deux") }
+    if wanted.starts_with("un") { return p.bad("il faut $wanted ici, pas $found") }
+    p.bad("il faut « $wanted » ici, pas $found")
+}
+
+priv fn BloodReader.reserved(p: BloodReader) -> str {
+    let name = p.word(p.at)
+    let instead = match name {
+        "match" => " ; pour choisir, écrire if … else if …"
+        "mut" | "move" => " ; let et les paramètres se modifient déjà, l’enlever"
+        "const" => " ; une valeur s’écrit let"
+        "try" | "catch" | "fail" => " ; une erreur se lance avec error(…) et se rattrape avec pcall(…)"
+        "struct" | "enum" => " ; un objet s’écrit Table { a: 1 }"
+        "type" => " ; un type s’écrit luau.type(\"type A = …\")"
+        "is" => " ; pour comparer, écrire =="
+        _ => ""
+    }
+    "« $name » est un mot réservé : comme nom, écrire ${name}_$instead"
+}
+
+// ---- Nodes ----
+
+priv fn BloodReader.put(mut p: BloodReader, kind: Kind, move text: str, move note: str, line: u64, move kids: Vec<u64>) -> u64 fails { Refused } {
+    let depth = 0u32
+    for kid in kids { if p.depth[kid] > depth { depth = p.depth[kid] } }
+    if depth >= BLOOD_DEPTH_LIMIT { fail Refused { line, reason: "expression ou suite trop longue : la couper avec des let ou des fonctions" } }
+    p.depth.push(depth + 1)
+    p.tree.nodes.push(Node { kind, text, note, line, kids })
+    p.tree.nodes.len() - 1
+}
+priv fn BloodReader.leaf(mut p: BloodReader, kind: Kind, move text: str, line: u64) -> u64 {
+    p.depth.push(1)
+    p.tree.nodes.push(Node { kind, text, note: "", line, kids: [] })
+    p.tree.nodes.len() - 1
+}
+priv fn BloodReader.is_kind(p: BloodReader, id: u64, kind: Kind) -> bool { p.tree.nodes[id].kind == kind }
+
+// ---- Comments and blocks ----
+
+priv fn BloodReader.comment(mut p: BloodReader, trailing: bool) -> u64 {
+    let n = p.notes[p.note]
+    p.note += 1
+    let id = p.leaf(.Comment, p.src[n.from.to_u64()..n.to.to_u64()].clone(), n.line.to_u64())
+    if trailing { p.tree.nodes[id].note = "end" }
+    id
+}
+
+/// Comments already passed belong to the instruction being read.
+priv fn BloodReader.hold(mut p: BloodReader) {
+    while p.note < p.notes.len() && p.notes[p.note].at.to_u64() < p.at { p.held.push(p.comment(false)) }
+}
+
+priv fn BloodReader.blank(mut p: BloodReader, gap: u8, mut kids: Vec<u64>) {
+    if gap < 2 || kids.is_empty() { return }
+    if p.is_kind(kids[kids.len() - 1], .Blank) { return }
+    kids.push(p.leaf(.Blank, "", p.line()))
+}
+
+/// Comments standing just before the current token.
+priv fn BloodReader.comments(mut p: BloodReader, mut kids: Vec<u64>) {
+    while p.note < p.notes.len() && p.notes[p.note].at.to_u64() <= p.at {
+        let gap = p.notes[p.note].gap
+        p.blank(gap, mut kids)
+        kids.push(p.comment(gap == 0 && !kids.is_empty()))
+    }
+}
+
+/// Instructions up to the closing `}` or the final `until`, which stay.
+priv fn BloodReader.stmts(mut p: BloodReader, mut kids: Vec<u64>) fails { Refused } {
+    p.hold()
+    let mark = p.held.len()
+    let until = p.until
+    let header = p.header
+    p.header = false
+    let last: Kind = .Blank
+    while true {
+        p.comments(mut kids)
+        let kind = p.kind()
+        if kind == .RBrace { break }
+        if kind == .Semi { p.at += 1; continue }
+        if last is .Return | .Break | .Continue {
+            fail p.bad("rien ne peut suivre return, break ou continue dans un bloc : l’enlever, ou écrire { return } pour arrêter ici")
+        }
+        if kind == .Until {
+            if until { break }
+            fail p.bad("« until » termine un loop : loop { …; until condition }")
+        }
+        p.blank(p.toks[p.at].gap, mut kids)
+        p.until = false
+        let id = p.stmt()?
+        p.hold()
+        for i in mark..p.held.len() { kids.push(p.held[i]) }
+        p.held.truncate(mark)
+        kids.push(id)
+        last = p.tree.nodes[id].kind
+        if p.toks[p.at].gap == 0 && !(p.kind() is .RBrace | .Semi | .Eof) && !p.noted() { fail p.odd("fin") }
+    }
+    p.header = header
+}
+
+/// Is there a comment just before the current token?
+priv fn BloodReader.noted(p: BloodReader) -> bool { p.note < p.notes.len() && p.notes[p.note].at.to_u64() == p.at }
+
+/// `{ … }` in a new scope that the caller has opened.
+priv fn BloodReader.block(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    p.until = false
+    p.stmts(mut kids)?
+    p.expect(.RBrace, "}")?
+    p.put(.Block, "", "", line, move kids)?
+}
+priv fn BloodReader.scoped(mut p: BloodReader) -> u64 fails { Refused } {
+    p.scopes.open()
+    let id = p.block()?
+    p.scopes.close()
+    id
+}
+
+priv fn BloodReader.file(mut p: BloodReader) fails { Refused } {
+    let kids = Vec.new<u64>()
+    while p.note < p.notes.len() && p.notes[p.note].at == 0 { kids.push(p.comment(false)) }
+    p.expect(.Namespace, "namespace")?
+    loop {
+        if !blood_is_word(p.kind()) { fail p.odd("un nom") }
+        p.at += 1
+        if !p.accept(.Dot) { break }
+    }
+    p.comments(mut kids)
+    let form = "le fichier ne contient qu’une fonction : pub fn main() { … }, ou pub fn module() { … } s’il finit par return"
+    if p.kind() != .Pub || p.after(1) != .Fn || p.after(2) != .Name { fail p.bad(form) }
+    p.at += 2
+    let start = p.line()
+    let name = p.word(p.at).to_owned()
+    if name != "main" && name != "module" { fail p.bad(form) }
+    p.at += 1
+    if p.kind() != .LParen || p.after(1) != .RParen || p.after(2) != .LBrace { fail p.bad("écrire pub fn $name() { … }, sans paramètre ni résultat ; les valeurs reçues sont dans luau.args") }
+    p.at += 3
+    if !kids.is_empty() { kids.push(p.leaf(.Blank, "", start)) }
+    p.scopes.open()
+    p.stmts(mut kids)?
+    p.scopes.close()
+    let returns = false
+    for id in kids {
+        let kind = p.tree.nodes[id].kind
+        if !(kind is .Comment | .Blank) { returns = kind == .Return }
+    }
+    if returns && name == "main" { fail Refused { line: start, reason: "ce fichier finit par return : écrire pub fn module() au lieu de pub fn main()" } }
+    if !returns && name == "module" { fail Refused { line: start, reason: "un module finit par return ; sinon écrire pub fn main() au lieu de pub fn module()" } }
+    p.expect(.RBrace, "}")?
+    p.comments(mut kids)
+    if p.kind() != .Eof { fail p.bad("rien ne peut suivre la fin de pub fn $name : tout le code va dedans") }
+    // A blank line with nothing after it says nothing.
+    if !kids.is_empty() && p.is_kind(kids[kids.len() - 1], .Blank) { let _ = kids.pop() ?? 0 }
+    p.tree.root = p.put(.Block, "", "", start, move kids)?
+}
+
+// ---- Instructions ----
+
+priv fn BloodReader.stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    match p.kind() {
+        .Let => p.let_stmt()?
+        .Fn => p.fn_stmt()?
+        .If => p.if_stmt()?
+        .For => p.for_stmt()?
+        .While => {
+            p.at += 1
+            let cond = p.condition()?
+            p.loops += 1
+            let body = p.scoped()?
+            p.loops -= 1
+            p.put(.While, "", "", line, [cond, body])?
+        }
+        .Loop => p.loop_stmt()?
+        .LBrace => {
+            if p.toks[p.at].arrow { fail p.bad("une fonction seule ne fait rien : la donner à un appel, ou écrire fn nom(a) { … }") }
+            let body = p.scoped()?
+            p.put(.Do, "", "", line, [body])?
+        }
+        .Return => {
+            p.at += 1
+            let bare = p.toks[p.at].gap > 0 || p.kind() is .RBrace | .Semi | .Eof || p.noted()
+            let values = if bare { p.put(.Exprs, "", "", line, [])? } else { p.values()? }
+            p.put(.Return, "", "", line, [values])?
+        }
+        .Break | .Continue => {
+            let kind: Kind = if p.kind() == .Break { .Break } else { .Continue }
+            if p.loops == 0 { fail p.bad("« ${p.word(p.at)} » ne marche que dans une boucle de la même fonction") }
+            p.at += 1
+            p.leaf(kind, "", line)
+        }
+        .Luau => p.luau_stmt()?
+        .Else => { fail p.bad("ce else n’a pas de if : écrire if a { … } else { … }") }
+        .Pub => { fail p.bad("dans le fichier, une fonction s’écrit fn nom(a) { … }, sans pub") }
+        _ => p.plain_stmt()?
+    }
+}
+
+/// A call, or a value given to a name.
+priv fn BloodReader.plain_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    if p.kind() == .LParen && p.toks[p.at].comma {
+        let targets = p.list()?
+        for i in 0..p.tree.nodes[targets].kids.len() { p.check_target(p.tree.nodes[targets].kids[i])? }
+        p.expect(.Eq, "=")?
+        let values = p.values()?
+        return p.put(.Assign, "", "", line, [targets, values])?
+    }
+    let start = p.at
+    let left = p.expr(0)?
+    if p.kind() == .Eq {
+        p.check_target(left)?
+        p.at += 1
+        let targets = p.put(.Exprs, "", "", line, [left])?
+        let values = p.values()?
+        return p.put(.Assign, "", "", line, [targets, values])?
+    }
+    let sign = match p.kind() { .PlusEq => "+", .MinusEq => "-", .StarEq => "*", .SlashEq => "/", .PercentEq => "%", _ => "" }
+    if !sign.is_empty() {
+        p.check_target(left)?
+        p.at += 1
+        let value = p.expr(0)?
+        if p.kind() == .Comma { fail p.bad("« $sign= » prend une seule valeur") }
+        return p.put(.Compound, move sign, "", line, [left, value])?
+    }
+    if p.tree.nodes[left].kind is .Call | .Method { return p.put(.CallStmt, "", "", line, [left])? }
+    if p.kind() == .Comma { fail p.bad("plusieurs noms se mettent entre parenthèses : (a, b) = (b, a)") }
+    if p.noted() && p.notes[p.note].gap == 0 && p.src[p.notes[p.note].from.to_u64()..p.notes[p.note].to.to_u64()].starts_with("=") {
+        fail Refused { line, reason: "« // » commence un commentaire : x //= y s’écrit luau.idiv_set(x, y)" }
+    }
+    let shown = if p.at == start + 1 { p.shown(start) } else { "cette valeur" }
+    if p.kind() == .RBrace {
+        fail Refused { line, reason: "$shown n’est pas rendu tout seul : écrire return devant, seul return donne un résultat" }
+    }
+    if p.toks[p.at].gap == 0 && !(p.kind() is .Semi | .Eof) && !p.noted() { fail p.odd("fin") }
+    fail Refused { line, reason: "$shown ne fait rien tout seul : l’appeler, comme f(), ou lui donner une valeur avec =" }
+}
+
+priv fn BloodReader.check_target(p: BloodReader, id: u64) fails { Refused } {
+    if p.tree.nodes[id].kind is .Name | .Field | .Index { return }
+    fail Refused { line: p.tree.nodes[id].line, reason: "à gauche de « = », il faut un nom, un champ a.b ou une case a[i]" }
+}
+
+/// One value, or `(a, b)` for several.
+priv fn BloodReader.values(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    if p.kind() == .LParen && p.toks[p.at].comma {
+        let id = p.list()?
+        if p.header || p.toks[p.at].gap > 0 || p.kind() is .RBrace | .Semi | .Eof || p.noted() { return id }
+        fail p.odd("fin")
+    }
+    let value = p.expr(0)?
+    if p.kind() == .Comma { fail p.odd("fin") }
+    p.put(.Exprs, "", "", line, [value])?
+}
+
+/// `(a, b, …)`, at least two values.
+priv fn BloodReader.list(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let kids = p.items(.RParen, ")")?
+    if kids.len() < 2 { fail Refused { line, reason: "une liste ( , ) a au moins deux valeurs ; pour une seule, enlever la virgule" } }
+    p.put(.Exprs, "", "", line, move kids)?
+}
+
+/// Values between brackets, the opening one included. A final comma is fine.
+priv fn BloodReader.items(mut p: BloodReader, close: BloodTk, sign: str) -> Vec<u64> fails { Refused } {
+    let header = p.header
+    p.header = false
+    p.at += 1
+    let kids = Vec.new<u64>()
+    while !p.accept(close) {
+        kids.push(p.expr(0)?)
+        if p.accept(.Comma) { continue }
+        if p.kind() != close { fail p.odd(if sign == ")" { "un « , » ou « ) »" } else { "un « , » ou « ] »" }) }
+    }
+    p.header = header
+    kids
+}
+
+priv fn BloodReader.condition(mut p: BloodReader) -> u64 fails { Refused } {
+    let header = p.header
+    p.header = true
+    let id = p.expr(0)?
+    p.header = header
+    if p.kind() != .LBrace { fail p.odd("{") }
+    id
+}
+
+priv fn BloodReader.if_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    // `else if` is read in a loop, then the parts are joined from the end.
+    let parts = Vec.new<(u64, u64, u64)>()
+    let other: Option<u64> = .None
+    loop {
+        let line = p.line()
+        p.at += 1
+        let cond = p.condition()?
+        let body = p.scoped()?
+        parts.push((line, cond, body))
+        if !p.accept(.Else) { break }
+        if p.kind() == .If { continue }
+        if p.kind() != .LBrace { fail p.odd("{") }
+        other = .Some(p.scoped()?)
+        break
+    }
+    let i = parts.len()
+    let id = 0u64
+    while i > 0 {
+        i -= 1
+        let (line, cond, body) = parts[i]
+        let kids: Vec<u64> = [cond, body]
+        if other is .Some(o) { kids.push(o) }
+        id = p.put(.If, "", "", line, move kids)?
+        other = .Some(id)
+    }
+    id
+}
+
+priv fn BloodReader.loop_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    p.at += 1
+    let start = p.line()
+    p.expect(.LBrace, "{")?
+    let kids = Vec.new<u64>()
+    p.scopes.open()
+    p.loops += 1
+    p.until = true
+    p.stmts(mut kids)?
+    p.loops -= 1
+    if !p.accept(.Until) { fail Refused { line, reason: "loop finit par until : loop { …; until condition } ; pour une boucle sans fin, écrire while true { … }" } }
+    // The condition sees the names of the body.
+    let cond = p.expr(0)?
+    p.scopes.close()
+    while p.accept(.Semi) {}
+    if p.kind() != .RBrace { fail p.odd("}") }
+    p.at += 1
+    let body = p.put(.Block, "", "", start, move kids)?
+    p.put(.Repeat, "", "", line, [body, cond])?
+}
+
+/// A name being declared, with its type.
+priv fn BloodReader.binding(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let name = p.new_name()?
+    let note = if p.accept(.Colon) { p.type_text()? } else { "" }
+    p.put(.Name, move name, move note, line, [])?
+}
+priv fn BloodReader.new_name(mut p: BloodReader) -> str fails { Refused } {
+    if p.kind() == .Luau { fail p.bad("« luau » est réservé : choisir un autre nom") }
+    if p.kind() != .Name && p.kind() != .TableWord {
+        if blood_is_word(p.kind()) && p.kind() != .Alien { fail p.bad(p.reserved()) }
+        fail p.odd("un nom")
+    }
+    p.at += 1
+    p.name_text(p.at - 1)
+}
+/// The Luau name of a token; only a name with a final `_` can differ.
+priv fn BloodReader.name_text(p: BloodReader, at: u64) -> str {
+    let raw = p.word(at).to_owned()
+    if raw.ends_with("_") { luau_name(raw) } else { raw }
+}
+
+/// `a`, `a: T` or `(a, b: T)`.
+priv fn BloodReader.names(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let kids = Vec.new<u64>()
+    if p.accept(.LParen) {
+        while !p.accept(.RParen) {
+            kids.push(p.binding()?)
+            if !p.accept(.Comma) && p.kind() != .RParen { fail p.odd("un « , » ou « ) »") }
+        }
+        if kids.is_empty() { fail Refused { line, reason: "il manque un nom entre les parenthèses" } }
+    } else { kids.push(p.binding()?) }
+    p.put(.Names, "", "", line, move kids)?
+}
+
+priv fn BloodReader.declare(mut p: BloodReader, names: u64) {
+    for i in 0..p.tree.nodes[names].kids.len() { p.scopes.declare(p.tree.nodes[p.tree.nodes[names].kids[i]].text, false) }
+}
+
+priv fn BloodReader.let_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    p.at += 1
+    if p.kind() == .Reserved && p.word(p.at) == "mut" { fail p.bad("enlever mut : un let se modifie déjà") }
+    let names = p.names()?
+    if p.kind() == .Comma { fail p.bad("plusieurs noms se mettent entre parenthèses : let (a, b) = …") }
+    if p.kind() != .Eq {
+        if p.toks[p.at].gap > 0 || p.kind() is .RBrace | .Semi { fail Refused { line, reason: "un let a toujours une valeur : pour un nom encore vide, écrire let x = ()" } }
+        fail p.odd("=")
+    }
+    p.at += 1
+    let empty = p.kind() == .LParen && p.after(1) == .RParen && (p.toks[p.at + 2].gap > 0 || p.after(2) is .Semi | .RBrace | .Eof)
+    let values = if empty {
+        // `local x` and `local x = nil` are the same.
+        p.at += 2
+        p.put(.Exprs, "", "", line, [])?
+    } else { p.values()? }
+    let one = p.tree.nodes[names].kids.len() == 1 && p.tree.nodes[values].kids.len() == 1
+    if one && dotted_value(p.tree, p.tree.nodes[values].kids[0]) {
+        p.scopes.declare(p.tree.nodes[p.tree.nodes[names].kids[0]].text, true)
+    } else { p.declare(names) }
+    p.put(.Local, "", "", line, [names, values])?
+}
+
+priv fn BloodReader.for_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    p.at += 1
+    let several = p.kind() == .LParen
+    let names = p.names()?
+    if p.kind() == .Comma { fail p.bad("plusieurs noms se mettent entre parenthèses : for (k, v) in t { … }") }
+    if p.kind() == .Eq { fail p.bad("une boucle qui compte s’écrit for i in 1..=n { … }, ou for i in luau.range(a, b, pas) { … }") }
+    p.expect(.In, "in")?
+    let header = p.header
+    p.header = true
+    let kids: Vec<u64> = [names]
+    let counts = true
+    if p.kind() == .Luau && p.after(1) == .Dot && blood_is_word(p.after(2)) && p.word(p.at + 2) == "range" {
+        p.at += 3
+        if p.kind() != .LParen { fail p.odd("(") }
+        let bounds = p.items(.RParen, ")")?
+        if bounds.len() != 2 && bounds.len() != 3 { fail Refused { line, reason: "luau.range prend le début, la fin et le pas : luau.range(10, 1, -1)" } }
+        for b in bounds { kids.push(b) }
+    } else if p.kind() == .LParen && p.toks[p.at].comma {
+        kids.push(p.values()?)
+        counts = false
+    } else {
+        let first = p.expr(0)?
+        if p.accept(.DotDotEq) {
+            kids.push(first)
+            kids.push(p.expr(0)?)
+        } else if p.accept(.DotDot) {
+            let end = p.expr(0)?
+            let one = p.leaf(.Number, "1", line)
+            kids.push(first)
+            kids.push(p.put(.Binary, "-", "", line, [end, one])?)
+        } else {
+            if p.kind() == .Comma { fail p.bad("plusieurs valeurs se mettent entre parenthèses : in (next, t) ; pour compter, écrire 1..=n") }
+            kids.push(p.put(.Exprs, "", "", line, [first])?)
+            counts = false
+        }
+    }
+    p.header = header
+    if counts && several { fail Refused { line, reason: "une boucle qui compte a un seul nom : for i in 1..=n { … }" } }
+    if p.kind() != .LBrace { fail p.odd("{") }
+    p.scopes.open()
+    p.declare(names)
+    p.loops += 1
+    kids.push(p.block()?)
+    p.loops -= 1
+    p.scopes.close()
+    p.put(if counts { .ForNum } else { .ForIn }, "", "", line, move kids)?
+}
+
+priv fn BloodReader.fn_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    if p.after(1) is .LParen | .Lt { fail p.bad("il manque le nom : fn nom(a) { … }") }
+    p.at += 1
+    let name = p.new_name()?
+    if p.kind() != .Dot {
+        if p.kind() == .Colon { fail p.bad("une méthode s’écrit avec un point et self : fn $name.faire(self, a) { … }") }
+        // The function sees its own name.
+        p.scopes.declare(name, false)
+        let (func, _) = p.func(line, false)?
+        return p.put(.LocalFn, move name, "", line, [func])?
+    }
+    let target = p.leaf(.Name, move name, line)
+    while p.accept(.Dot) {
+        if !blood_is_word(p.kind()) { fail p.odd("un nom") }
+        if blood_luau_word(p.word(p.at)) { fail p.bad("« ${p.word(p.at)} » est un mot de Luau : écrire a[\"${p.word(p.at)}\"] = { … => … }") }
+        p.at += 1
+        target = p.put(.Field, p.word(p.at - 1).to_owned(), "", line, [target])?
+    }
+    if p.kind() == .Colon { fail p.bad("une méthode s’écrit avec un point et self : fn A.faire(self, a) { … }") }
+    let (func, method) = p.func(line, true)?
+    p.put(.Fn, "", if method { "method" } else { "" }, line, [target, func])?
+}
+
+/// `<T>(a: T, luau.args) -> T { … }`. With `methods`, a first `self` is
+/// taken off and the answer says so.
+priv fn BloodReader.func(mut p: BloodReader, line: u64, methods: bool) -> (u64, bool) fails { Refused } {
+    let generics = ""
+    if p.kind() == .Lt {
+        let from = p.toks[p.at].from.to_u64()
+        while !(p.kind() is .Gt | .LParen | .LBrace | .Eof) { p.at += 1 }
+        p.expect(.Gt, ">")?
+        generics = blood_tidy_type(p.src[from..p.toks[p.at - 1].to.to_u64()])
+    }
+    if p.kind() != .LParen { fail p.odd("(") }
+    p.scopes.open()
+    let start = p.line()
+    p.at += 1
+    let method = methods && p.kind() == .Name && p.word(p.at) == "self" && p.after(1) is .Comma | .RParen
+    if method {
+        p.at += 1
+        p.scopes.declare("self", false)
+        if p.kind() == .Comma { p.at += 1 }
+    }
+    let kids = Vec.new<u64>()
+    let open = false
+    while !p.accept(.RParen) {
+        if open { fail p.bad("luau.args est toujours le dernier paramètre") }
+        open = p.param(mut kids)?
+        if !p.accept(.Comma) && p.kind() != .RParen { fail p.odd("un « , » ou « ) »") }
+    }
+    let params = p.put(.Params, "", "", start, move kids)?
+    let result = if p.accept(.Arrow) { p.type_text()? } else { "" }
+    if p.kind() != .LBrace { fail p.odd("{") }
+    if p.toks[p.at].arrow { fail p.bad("après fn(…), le corps s’écrit { … }, sans =>") }
+    let body = p.fn_body(open)?
+    p.scopes.close()
+    let id = p.put(.Func, move result, move generics, line, [params, body])?
+    (id, method)
+}
+
+/// One parameter, declared. The answer: is it `luau.args`?
+priv fn BloodReader.param(mut p: BloodReader, mut kids: Vec<u64>) -> bool fails { Refused } {
+    if p.kind() == .Luau {
+        let line = p.line()
+        if p.after(1) != .Dot || !blood_is_word(p.after(2)) || p.word(p.at + 2) != "args" { fail p.bad("ici, seul luau.args est possible") }
+        p.at += 3
+        let note = if p.accept(.Colon) { p.type_text()? } else { "" }
+        kids.push(p.put(.Varargs, "", move note, line, [])?)
+        return true
+    }
+    let id = p.binding()?
+    p.scopes.declare(p.tree.nodes[id].text, false)
+    kids.push(id)
+    false
+}
+
+priv fn BloodReader.fn_body(mut p: BloodReader, varargs: bool) -> u64 fails { Refused } {
+    let loops = p.loops
+    let outer = p.varargs
+    p.loops = 0
+    p.varargs = varargs
+    let id = p.block()?
+    p.loops = loops
+    p.varargs = outer
+    id
+}
+
+/// `{ a, b => … }`
+priv fn BloodReader.closure(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    if !p.toks[p.at].arrow {
+        if p.after(1) == .RBrace { fail p.bad("une table vide s’écrit Table {}, une fonction vide { => }") }
+        if p.after(2) == .Colon { fail p.bad("une table s’écrit Table { a: 1 }") }
+        fail p.bad("ici, « { » commence une fonction : { a => … }, ou { => … } sans paramètre ; une table s’écrit Table { a: 1 } ou [1, 2]")
+    }
+    p.at += 1
+    p.scopes.open()
+    let kids = Vec.new<u64>()
+    let open = false
+    while !p.accept(.FatArrow) {
+        if open { fail p.bad("luau.args est toujours le dernier paramètre") }
+        if p.kind() == .LParen { fail p.bad("sans parenthèses : { a, b => … } ; avec des types : fn(a: f64) { … }") }
+        open = p.param(mut kids)?
+        let id = kids[kids.len() - 1]
+        if !p.tree.nodes[id].note.is_empty() { fail p.bad("avec des types, écrire fn(a: f64) -> bool { … }") }
+        if !p.accept(.Comma) && p.kind() != .FatArrow { fail p.odd("=>") }
+    }
+    let params = p.put(.Params, "", "", line, move kids)?
+    let loops = p.loops
+    let outer = p.varargs
+    p.loops = 0
+    p.varargs = open
+    p.until = false
+    let body = Vec.new<u64>()
+    let start = p.line()
+    p.stmts(mut body)?
+    p.expect(.RBrace, "}")?
+    p.loops = loops
+    p.varargs = outer
+    p.scopes.close()
+    let block = p.put(.Block, "", "", start, move body)?
+    p.put(.Func, "", "", line, [params, block])?
+}
+
+// ---- Values ----
+
+/// Strength of a binary sign, 0 for any other token.
+priv fn blood_strength(k: BloodTk) -> u64 {
+    match k {
+        .OrOr => 1, .AndAnd => 2
+        .EqEq | .Ne | .Lt | .Le | .Gt | .Ge => 3
+        .Plus | .Minus => 4
+        .Star | .Slash | .Percent => 5
+        _ => 0
+    }
+}
+priv fn blood_luau_sign(k: BloodTk) -> str {
+    match k {
+        .OrOr => "or", .AndAnd => "and", .EqEq => "==", .Ne => "~=", .Lt => "<", .Le => "<=", .Gt => ">", .Ge => ">="
+        .Plus => "+", .Minus => "-", .Star => "*", .Slash => "/", _ => "%"
+    }
+}
+
+/// Signs stronger than `floor`; equal ones group to the left.
+priv fn BloodReader.expr(mut p: BloodReader, floor: u64) -> u64 fails { Refused } {
+    let line = p.line()
+    let left = p.signed()?
+    while true {
+        let kind = p.kind()
+        let strength = blood_strength(kind)
+        if strength <= floor { break }
+        p.at += 1
+        let right = p.expr(strength)?
+        left = p.put(.Binary, blood_luau_sign(kind), "", line, [left, right])?
+    }
+    left
+}
+
+/// `-x`, `!x`
+priv fn BloodReader.signed(mut p: BloodReader) -> u64 fails { Refused } {
+    let start = p.at
+    while p.kind() is .Minus | .Bang { p.at += 1 }
+    let end = p.at
+    let id = p.postfix()?
+    while end > start {
+        end -= 1
+        let sign = if p.toks[end].kind == .Minus { "-" } else { "not" }
+        id = p.put(.Unary, move sign, "", p.toks[end].line.to_u64(), [id])?
+    }
+    id
+}
+
+/// A value, then its fields, cases and calls. `(` and `[` must be on the same
+/// line: at the start of a line they begin something else.
+priv fn BloodReader.postfix(mut p: BloodReader) -> u64 fails { Refused } {
+    let id = p.primary()?
+    while true {
+        let tok = p.toks[p.at]
+        match tok.kind {
+            .Dot => {
+                p.at += 1
+                if !blood_is_word(p.kind()) { fail p.odd("un nom de champ") }
+                let name = p.at
+                let line = p.line()
+                p.at += 1
+                let call = p.kind() == .LParen && p.toks[p.at].gap == 0
+                let odd_name = blood_luau_word(p.word(name))
+                if call && !p.scopes.uses_dot(p.tree, id) {
+                    if odd_name { fail p.bad("« ${p.word(name)} » est un mot de Luau : pour ce champ, écrire a[\"${p.word(name)}\"](a, …)") }
+                    let kids: Vec<u64> = [p.receiver(id)]
+                    p.args(mut kids)?
+                    id = p.put(.Method, p.word(name).to_owned(), "", line, move kids)?
+                    continue
+                }
+                if odd_name {
+                    let key = p.leaf(.Str, p.word(name).to_owned(), line)
+                    id = p.put(.Index, "", "", line, [id, key])?
+                } else { id = p.put(.Field, p.word(name).to_owned(), "", line, [id])? }
+                if call {
+                    let kids: Vec<u64> = [id]
+                    p.args(mut kids)?
+                    id = p.put(.Call, "", "", line, move kids)?
+                }
+            }
+            .LParen if tok.gap == 0 => {
+                // `(a.b)(c)` only forces the dot.
+                if p.is_kind(id, .Paren) && p.is_kind(p.tree.nodes[id].kids[0], .Field) { id = p.tree.nodes[id].kids[0] }
+                let kids: Vec<u64> = [id]
+                p.args(mut kids)?
+                id = p.put(.Call, "", "", tok.line.to_u64(), move kids)?
+            }
+            .LBrack if tok.gap == 0 => {
+                let header = p.header
+                p.header = false
+                p.at += 1
+                if p.kind() == .RBrack { fail p.bad("il manque la clé : a[1] ou a[\"nom\"]") }
+                let key = p.expr(0)?
+                p.header = header
+                p.expect(.RBrack, "]")?
+                id = p.put(.Index, "", "", tok.line.to_u64(), [id, key])?
+            }
+            _ => { break }
+        }
+    }
+    id
+}
+
+/// `(a).b(c)` only forces the colon: its parentheses are not in the program.
+priv fn BloodReader.receiver(p: BloodReader, id: u64) -> u64 {
+    if !p.is_kind(id, .Paren) { return id }
+    let inner = p.tree.nodes[id].kids[0]
+    if p.tree.nodes[inner].kind is .Name | .Field && p.scopes.uses_dot(p.tree, inner) { inner } else { id }
+}
+
+priv fn BloodReader.args(mut p: BloodReader, mut kids: Vec<u64>) fails { Refused } {
+    let header = p.header
+    p.header = false
+    p.at += 1
+    while !p.accept(.RParen) {
+        kids.push(p.expr(0)?)
+        if !p.accept(.Comma) && p.kind() != .RParen { fail p.odd("un « , » ou « ) »") }
+    }
+    p.header = header
+}
+
+priv fn BloodReader.primary(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let kind = p.kind()
+    match kind {
+        .Name => { p.at += 1; p.leaf(.Name, p.name_text(p.at - 1), line) }
+        .Number => { p.at += 1; p.leaf(.Number, p.word(p.at - 1).to_owned(), line) }
+        .Str => { p.at += 1; p.leaf(.Str, p.text_value(p.at - 1), line) }
+        .True | .False => { p.at += 1; p.leaf(if kind == .True { .True } else { .False }, "", line) }
+        .TextOpen => p.interp()?
+        .Luau => p.luau_value()?
+        .TableWord => p.table_or_name()?
+        .LBrace if !p.header || p.toks[p.at].arrow => p.closure()?
+        .If => p.if_value()?
+        .LBrack => {
+            let values = p.items(.RBrack, "]")?
+            let kids = Vec.with_capacity<u64>(values.len())
+            for v in values { kids.push(p.put(.Item, "", "", p.tree.nodes[v].line, [v])?) }
+            p.put(.Table, "", "", line, move kids)?
+        }
+        .Fn => {
+            p.at += 1
+            if p.kind() == .Name { fail p.bad("comme valeur, une fonction n’a pas de nom : fn(a) { … } ou { a => … }") }
+            let (id, _) = p.func(line, false)?
+            id
+        }
+        .LParen => {
+            if p.after(1) == .RParen { p.at += 2; return p.leaf(.Nil, "", line) }
+            if p.toks[p.at].comma { fail p.bad("une liste (a, b) ne se met que seule après =, return ou in") }
+            let kids = p.items(.RParen, ")")?
+            p.put(.Paren, "", "", line, move kids)?
+        }
+        _ => { fail p.odd("une valeur") }
+    }
+}
+
+priv fn BloodReader.text_value(p: BloodReader, at: u64) -> str {
+    if p.toks[at].coded { blood_decode(p.word(at)) } else { p.word(at).to_owned() }
+}
+
+/// `"${x} pièces"`
+priv fn BloodReader.interp(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let header = p.header
+    p.header = false
+    p.at += 1
+    let kids = Vec.new<u64>()
+    while !p.accept(.TextEnd) {
+        let here = p.line()
+        p.at += 1
+        match p.toks[p.at - 1].kind {
+            .TextPart => kids.push(p.leaf(.Str, p.text_value(p.at - 1), here))
+            .TextName => {
+                if blood_word(p.word(p.at - 1)) != .Name { fail Refused { line: here, reason: "« $$${p.word(p.at - 1)} » n’est pas un nom ; pour le caractère « $$ », écrire $$$$" } }
+                kids.push(p.leaf(.Name, p.name_text(p.at - 1), here))
+            }
+            _ => {
+                if p.kind() == .TextCodeEnd { fail p.bad("il manque une valeur entre $${ et }") }
+                kids.push(p.expr(0)?)
+                p.expect(.TextCodeEnd, "}")?
+            }
+        }
+    }
+    p.header = header
+    p.put(.Interp, "", "", line, move kids)?
+}
+
+/// `if a { b } else { c }` used as a value.
+priv fn BloodReader.if_value(mut p: BloodReader) -> u64 fails { Refused } {
+    let parts = Vec.new<(u64, u64, u64)>()
+    let id = 0u64
+    loop {
+        let line = p.line()
+        p.at += 1
+        let cond = p.condition()?
+        let value = p.branch()?
+        parts.push((line, cond, value))
+        if !p.accept(.Else) { fail Refused { line, reason: "un if qui donne une valeur a toujours un else : if a { b } else { c }" } }
+        if p.kind() == .If { continue }
+        if p.kind() != .LBrace { fail p.odd("{") }
+        id = p.branch()?
+        break
+    }
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        let (line, cond, value) = parts[i]
+        id = p.put(.IfExpr, "", "", line, [cond, value, id])?
+    }
+    id
+}
+
+/// `{ value }`
+priv fn BloodReader.branch(mut p: BloodReader) -> u64 fails { Refused } {
+    let header = p.header
+    p.header = false
+    p.at += 1
+    if p.kind() is .RBrace | .Let | .Return | .For | .While | .Loop | .Break | .Continue {
+        fail p.bad("ici, le if donne une valeur : une seule valeur entre { et }, sans instruction")
+    }
+    let id = p.expr(0)?
+    p.header = header
+    if p.kind() != .RBrace { fail p.odd("}") }
+    p.at += 1
+    id
+}
+
+// ---- Tables ----
+
+priv fn BloodReader.table_or_name(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    p.at += 1
+    if p.kind() == .LBrace && p.toks[p.at].gap == 0 {
+        // After `if Table`, an empty `{ }` is a table only if a value goes on.
+        let fields = blood_is_word(p.after(1)) && p.after(2) == .Colon
+        let next = p.after(2)
+        let follows = p.at + 2 < p.toks.len() && p.toks[p.at + 2].gap == 0 && (next is .LBrace | .Dot | .LBrack || blood_strength(next) > 0)
+        if !p.header || fields || p.after(1) == .RBrace && follows { return p.fields(line)? }
+    }
+    if p.kind() == .Dot && blood_is_word(p.after(1)) && p.after(2) == .LParen && p.word(p.at + 1) == "of" {
+        let own = p.scopes.names.contains("Table")
+        if p.after(3) == .LBrack {
+            if own { fail p.bad("Table est aussi un nom de ce fichier : écrire (Table.of)(…) pour l’appeler, ou changer ce nom pour une table mêlée") }
+            return p.mixed(line)?
+        }
+        if !own { fail p.bad("une table mêlée s’écrit Table.of([(\"nom\", 1), 2]) : des paires (clé, valeur) et des valeurs") }
+    }
+    p.leaf(.Name, "Table", line)
+}
+
+/// `Table { a: 1, b: 2 }`
+priv fn BloodReader.fields(mut p: BloodReader, line: u64) -> u64 fails { Refused } {
+    let header = p.header
+    p.header = false
+    p.at += 1
+    let kids = Vec.new<u64>()
+    while !p.accept(.RBrace) {
+        let here = p.line()
+        let key = p.at
+        if !blood_is_word(p.kind()) || p.after(1) != .Colon {
+            fail p.bad("Table { … } contient des « nom: valeur » ; des valeurs seules s’écrivent [1, 2], d’autres clés Table.of([(clé, valeur)])")
+        }
+        p.at += 2
+        let value = p.expr(0)?
+        kids.push(p.put(.Named, p.word(key).to_owned(), "", here, [value])?)
+        if !p.accept(.Comma) && p.kind() != .RBrace {
+            if p.kind() == .Semi || blood_is_word(p.kind()) { fail p.bad("une virgule sépare deux champs : Table { a: 1, b: 2 }") }
+            fail p.odd("un « , » ou « } »")
+        }
+    }
+    p.header = header
+    p.put(.Table, "", "", line, move kids)?
+}
+
+/// `Table.of([(k, v), x])`
+priv fn BloodReader.mixed(mut p: BloodReader, line: u64) -> u64 fails { Refused } {
+    let header = p.header
+    p.header = false
+    p.at += 4
+    let kids = Vec.new<u64>()
+    while !p.accept(.RBrack) {
+        let here = p.line()
+        if p.kind() == .LParen && p.toks[p.at].comma {
+            let pair = p.items(.RParen, ")")?
+            if pair.len() != 2 { fail Refused { line: here, reason: "une paire a une clé et une valeur : (clé, valeur)" } }
+            let (key, value) = (pair[0], pair[1])
+            if p.is_kind(key, .Str) && blood_is_name(p.tree.nodes[key].text) {
+                kids.push(p.put(.Named, p.tree.nodes[key].text.clone(), "", here, [value])?)
+            } else { kids.push(p.put(.Keyed, "", "", here, [key, value])?) }
+        } else {
+            let value = p.expr(0)?
+            kids.push(p.put(.Item, "", "", here, [value])?)
+        }
+        if !p.accept(.Comma) && p.kind() != .RBrack { fail p.odd("un « , » ou « ] »") }
+    }
+    let _ = p.accept(.Comma)
+    p.header = header
+    p.expect(.RParen, ")")?
+    p.put(.Table, "", "", line, move kids)?
+}
+
+priv fn blood_is_name(text: str) -> bool {
+    if text.is_empty() || blood_digit(text.byte(0)) || blood_luau_word(text) { return false }
+    for i in 0..text.len() { if !blood_word_byte(text.byte(i)) { return false } }
+    true
+}
+
+// ---- luau.… ----
+
+/// The word after `luau.`; reading stays before its `(`.
+priv fn BloodReader.luau_word(mut p: BloodReader) -> str fails { Refused } {
+    p.at += 1
+    if p.kind() != .Dot { fail p.bad("« luau » est réservé : luau.concat, luau.len, luau.pow, luau.idiv, luau.args, luau.cast, luau.range ou luau.type") }
+    p.at += 1
+    if !blood_is_word(p.kind()) { fail p.odd("un nom") }
+    p.at += 1
+    p.word(p.at - 1).to_owned()
+}
+
+priv fn BloodReader.luau_args(mut p: BloodReader, name: str, count: u64) -> Vec<u64> fails { Refused } {
+    if p.kind() != .LParen { fail p.odd("(") }
+    let line = p.line()
+    let values = p.items(.RParen, ")")?
+    if values.len() != count { fail Refused { line, reason: "luau.$name prend $count ${if count > 1 { "valeurs" } else { "valeur" }}, pas ${values.len()}" } }
+    values
+}
+
+/// A plain text as the first argument, then its type written tidily.
+priv fn BloodReader.luau_type(mut p: BloodReader, example: str) -> str fails { Refused } {
+    if p.kind() != .Str { fail p.bad("il faut un texte simple : $example") }
+    p.at += 1
+    let text = blood_tidy_type(p.text_value(p.at - 1))
+    if text.is_empty() { fail Refused { line: p.toks[p.at - 1].line.to_u64(), reason: "type Luau vide, avec un commentaire ou une parenthèse jamais fermée" } }
+    text
+}
+
+priv fn BloodReader.luau_value(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let name = p.luau_word()?
+    match name {
+        "args" => {
+            if !p.varargs { fail Refused { line, reason: "luau.args n’existe que dans une fonction qui l’a comme dernier paramètre : { luau.args => … }" } }
+            p.leaf(.Varargs, "", line)
+        }
+        "len" => p.put(.Unary, "#", "", line, p.luau_args("len", 1)?)?
+        "pow" => p.put(.Binary, "^", "", line, p.luau_args("pow", 2)?)?
+        "idiv" => p.put(.Binary, "//", "", line, p.luau_args("idiv", 2)?)?
+        "concat" => {
+            if p.kind() != .LParen { fail p.odd("(") }
+            let values = p.items(.RParen, ")")?
+            if values.len() < 2 { fail Refused { line, reason: "luau.concat colle au moins deux valeurs : luau.concat(a, b)" } }
+            let i = values.len() - 1
+            let id = values[i]
+            while i > 0 {
+                i -= 1
+                id = p.put(.Binary, "..", "", line, [values[i], id])?
+            }
+            id
+        }
+        "cast" => {
+            if p.kind() != .LParen { fail p.odd("(") }
+            let header = p.header
+            p.header = false
+            p.at += 1
+            let text = p.luau_type("luau.cast(\"Tool\", x)")?
+            p.expect(.Comma, ",")?
+            let value = p.expr(0)?
+            let _ = p.accept(.Comma)
+            p.header = header
+            p.expect(.RParen, ")")?
+            p.put(.Cast, move text, "", line, [value])?
+        }
+        "range" => { fail Refused { line, reason: "luau.range ne sert que dans une boucle : for i in luau.range(10, 1, -1) { … }" } }
+        "append" | "pow_set" | "idiv_set" | "type" => { fail Refused { line, reason: "luau.$name est une instruction : la mettre seule sur sa ligne" } }
+        _ => { fail Refused { line, reason: "luau.$name n’existe pas : il y a concat, len, pow, idiv, args, cast, range, type, append, pow_set et idiv_set" } }
+    }
+}
+
+priv fn BloodReader.luau_stmt(mut p: BloodReader) -> u64 fails { Refused } {
+    let line = p.line()
+    let name = if p.after(1) == .Dot && blood_is_word(p.after(2)) { p.word(p.at + 2).to_owned() } else { "" }
+    let sign = match name { "append" => "..", "pow_set" => "^", "idiv_set" => "//", _ => "" }
+    if !sign.is_empty() {
+        p.at += 3
+        let kids = p.luau_args(name, 2)?
+        p.check_target(kids[0])?
+        return p.put(.Compound, move sign, "", line, move kids)?
+    }
+    if name != "type" { return p.plain_stmt()? }
+    p.at += 3
+    p.expect(.LParen, "(")?
+    let text = p.luau_type("luau.type(\"type Pet = { name: string }\")")?
+    p.expect(.RParen, ")")?
+    let start = if text.starts_with("export type ") { 12u64 } else if text.starts_with("type ") { 5u64 } else { 0u64 }
+    if start == 0 || !text.contains(" = ") || text[start..text.len()].starts_with("function ") {
+        fail Refused { line, reason: "luau.type contient une déclaration entière : luau.type(\"type Pet = { name: string }\")" }
+    }
+    p.leaf(.TypeDecl, move text, line)
+}
+
+// ---- Types ----
+
+priv fn BloodReader.type_text(mut p: BloodReader) -> str fails { Refused } {
+    let at = p.at
+    let kind = p.kind()
+    if kind == .LParen && p.after(1) == .RParen { fail p.bad("aucun résultat : ne rien écrire, ou luau(\"()\") ; le type nil s’écrit luau(\"nil\")") }
+    if kind is .LParen | .LBrace | .LBrack | .Str { fail p.bad("ce type s’écrit en Luau entre guillemets : luau(\"{ [string]: number }\") ; une liste s’écrit Vec<T>") }
+    if !blood_is_word(kind) { fail p.odd("un type") }
+    p.at += 1
+    if kind == .Luau {
+        if p.kind() != .LParen { fail p.odd("(") }
+        p.at += 1
+        let text = p.luau_type("luau(\"{ [string]: number }\")")?
+        let _ = p.accept(.Comma)
+        p.expect(.RParen, ")")?
+        return text
+    }
+    let word = p.word(at).to_owned()
+    if word == "Option" || word == "Vec" {
+        if p.kind() != .Lt { fail p.bad("$word demande un type : $word<f64>") }
+        // `<` is not a bracket for the lexer, so its nesting is limited here.
+        if p.after(2) == .Lt && p.type_nest(at) > 100 { fail p.bad("type trop imbriqué") }
+        p.at += 1
+        let inner = p.type_text()?
+        if p.kind() == .Ge {
+            // `Vec<f64>= x`
+            p.toks[p.at].kind = .Eq
+        } else { p.expect(.Gt, ">")? }
+        if word == "Vec" { return "{$inner}" }
+        return if blood_loose_type(inner) { "($inner)?" } else { "$inner?" }
+    }
+    if p.kind() == .Lt || p.kind() == .Dot { fail p.bad("ce type s’écrit en Luau entre guillemets, comme luau(\"${word}${if p.kind() == .Dot { ".Nom" } else { "<A, B>" }}\")") }
+    if blood_luau_word(word) && !(word is "nil" | "true" | "false") { fail Refused { line: p.toks[at].line.to_u64(), reason: "« $word » est un mot de Luau, pas un type" } }
+    if p.kind() == .Question { fail p.bad("un type qui peut être vide s’écrit Option<$word>") }
+    match word {
+        "f64" => "number", "str" => "string", "bool" => "boolean"
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" => { fail Refused { line: p.toks[at].line.to_u64(), reason: "« $word » n’existe pas en Luau : tous les nombres sont des f64" } }
+        _ => word
+    }
+}
+
+/// How many `Name<` follow each other from token `at`, up to 101.
+priv fn BloodReader.type_nest(p: BloodReader, at: u64) -> u64 {
+    let n = 0u64
+    let i = at
+    while n <= 100 && i + 1 < p.toks.len() && p.toks[i].kind == .Name && p.toks[i + 1].kind == .Lt { i += 2; n += 1 }
+    n
+}
+
+/// Would a `?` after this type apply to its last part only?
+priv fn blood_loose_type(text: str) -> bool {
+    let b: [u8] = text
+    let deep = 0u64
+    let i = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c is 34 | 39 | 96 {
+            i += 1
+            while i < b.len() && b[i] != c { if b[i] == 92 { i += 1 }; i += 1 }
+        } else if c is 40 | 91 | 123 { deep += 1 } else if c is 41 | 93 | 125 { if deep > 0 { deep -= 1 } } else if deep == 0 && c is 124 | 38 | 45 { return true }
+        i += 1
+    }
+    false
 }
