@@ -159,9 +159,14 @@ static gboolean project_step(gpointer data) {
         bs_dialog_test_send();
         require_test(!bs_dialog_test("", "", "", false, "", &ready), "dialog closed");
         dialog = NULL;
-        test_step = 13;
+        // The upload ends by emptying changes/: no edit may start before.
+        post(125, 0, 0, 0);
+        test_step = 32;
         break;
     }
+    case 32:
+        if (said("Attendez la réponse de Roblox")) test_step = 13;
+        break;
     case 13:
         if (!said("Version 18 enregistrée en brouillon.")) break;
         close_notices();
@@ -177,6 +182,11 @@ static gboolean project_step(gpointer data) {
     case 15:
         if (!said("Version 19 publiée pour les joueurs.")) break;
         close_notices();
+        post(125, 0, 0, 0);
+        test_step = 33;
+        break;
+    case 33:
+        if (!said("Rien à annuler depuis")) break;
         post(97, 0, 0, 0);
         test_step = 16;
         break;

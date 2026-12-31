@@ -77,6 +77,13 @@ bool bs_project_run(int32_t kind, const uint8_t *root, size_t rn, const uint8_t 
     return bs_run_studio(kind, args, dir, NULL);
 }
 
+// True until Roblox has answered, even if the project is closed meanwhile.
+bool bs_exchanging(void) {
+    if (running && running->kind >= BS_RUN_PULL) return true;
+    for (GList *l = runs.head; l; l = l->next) if (((StudioRun *)l->data)->kind >= BS_RUN_PULL) return true;
+    return false;
+}
+
 void bs_command(int32_t kind) { post(kind, 0, 0, 0); }
 
 static GtkWidget *code_view, *code_name, *code_save;
@@ -141,6 +148,7 @@ static void code_build(void) {
     append(bar, code_save);
     GtkWidget *back = gtk_button_new_with_label("Retour à la vue 3D");
     g_signal_connect(back, "clicked", G_CALLBACK(code_back), NULL);
+    gtk_widget_set_margin_end(back, 8);
     append(bar, back);
     append(code_page, bar);
     GtkWidget *page_view = source_page(&code_view, &code_text);

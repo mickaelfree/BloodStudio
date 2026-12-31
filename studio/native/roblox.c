@@ -8,7 +8,7 @@ extern GtkWindow *bs_owner(void);
 
 typedef struct {
     GtkWindow *window;
-    GtkWidget *folder, *place, *key, *live, *verify, *confirm, *next, *warning;
+    GtkWidget *lines, *folder, *place, *key, *live, *verify, *confirm, *next, *warning;
     char *root, *target;
     bool push;
 } Dialog;
@@ -165,6 +165,9 @@ static void finish(Dialog *d, GtkWidget *root, const char *action) {
     g_signal_connect(d->next, "clicked", G_CALLBACK(submit), d);
     refresh(NULL, d);
     gtk_window_present(d->window);
+    // Otherwise the list of changes takes the focus and appears selected.
+    gtk_widget_grab_focus(d->key);
+    if (d->lines) gtk_label_select_region(GTK_LABEL(d->lines), 0, 0);
 }
 
 static void folder_chosen(GObject *source, GAsyncResult *result, gpointer data) {
@@ -220,7 +223,7 @@ void bs_push_dialog(const uint8_t *root, size_t rn, const uint8_t *place, size_t
     g_autofree char *heading = borrowed(summary, sn), *list = borrowed(changes, cn);
     add(box, paragraph(heading));
     if (*list) {
-        GtkWidget *lines = paragraph(list);
+        GtkWidget *lines = d->lines = paragraph(list);
         gtk_label_set_selectable(GTK_LABEL(lines), TRUE);
         gtk_widget_set_margin_start(lines, 8);
         gtk_widget_set_margin_top(lines, 6);
@@ -228,6 +231,8 @@ void bs_push_dialog(const uint8_t *root, size_t rn, const uint8_t *place, size_t
         GtkWidget *scroll = add(box, gtk_scrolled_window_new());
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+        // Long paths wrap: the natural height alone would hide the last line.
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
         gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 220);
         gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), lines);
