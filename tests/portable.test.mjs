@@ -123,7 +123,10 @@ test('portable CLI edits a persistent copy, then a scoped stdio client edits it 
   assert.deepEqual(run('edit', script, '--find', low, '--replace', high, ...scope), { path:script, changed:true });
   await withServer(run('config', ...scope), options, async (tool, request) => {
     const { tools } = await request('tools/list');
-    assert.deepEqual(tools.map(t => t.name).sort(), ['build_place', 'edit_script', 'list_scripts', 'read_script']);
+    const names = tools.map(t => t.name);
+    for (const name of ['build_place', 'edit_script', 'list_scripts', 'read_script'])
+      assert.ok(names.includes(name), name);
+    assert.ok(!names.includes('fork_project') && !names.includes('list_workspaces'));
     assert.deepEqual((await tool('list_scripts')).scripts, files);
     assert.equal((await tool('read_script', { path:script })).content, original.replace(low, high));
     const replacement = 'local JUMP_HEIGHT = 18';

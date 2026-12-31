@@ -129,7 +129,7 @@ Le raccourci **BloodStudio-Tools.desktop** ouvre les utilitaires Rojo et l’anc
 
 ## Développer un jeu Roblox avec tes agents
 
-[Télécharge le kit Agents](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip) et extrais le ZIP. Installe [Node.js 24 ou plus récent](https://nodejs.org/fr/download) pour l’éditeur et [Rojo 7](https://github.com/rojo-rbx/rojo/releases/tag/v7.7.1) pour créer les fichiers Roblox. Les deux programmes doivent être dans ton PATH.
+[Télécharge le kit Agents](https://raw.githubusercontent.com/mickaelfree/BloodStudio/main/downloads/BloodStudio-Agents.zip) et extrais le ZIP. Installe [Node.js 24 ou plus récent](https://nodejs.org/fr/download) pour l’éditeur et [Rojo 7](https://github.com/rojo-rbx/rojo/releases/tag/v7.7.1) pour créer les fichiers Roblox. Les deux programmes doivent être dans ton PATH. Depuis les sources, `make tools` installe Rojo 7.7.1 et Lune 0.11.2. Voir [PIPELINE.md](PIPELINE.md).
 
 | Système | Fichier à ouvrir par double-clic | État |
 | --- | --- | --- |

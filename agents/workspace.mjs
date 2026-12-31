@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
+import { artBinary, localFile, runArt } from './art.mjs';
 
 const execute = promisify(execFile);
 const win = process.platform === 'win32';
@@ -14,6 +15,8 @@ const defaultEngine = fileURLToPath(new URL('../build/bloodstudio' + (win ? '.ex
 const photoEngine = fileURLToPath(new URL('../build/bloodstudio-photo' + (win ? '.exe' : ''), import.meta.url));
 const photoDir = 'build/photos';
 const defaultAudio = fileURLToPath(new URL('../build/bloodstudio-audio' + (win ? '.exe' : ''), import.meta.url));
+const bundledTools = fileURLToPath(new URL('../build/tools', import.meta.url));
+const playtestScript = fileURLToPath(new URL('../tools/playtest.luau', import.meta.url));
 const MiB = 1024 * 1024;
 const scriptLimit = 2 * MiB;
 const placeLimit = 256 * MiB;
@@ -363,6 +366,13 @@ function counts(data, fallback) {
   return { instances, classes };
 }
 
+function hostTool(explicit, envName, fallback) {
+  if (explicit) return explicit;
+  if (process.env[envName]) return process.env[envName];
+  const bundled = path.join(bundledTools, fallback + (win ? '.exe' : ''));
+  if (fs.existsSync(bundled)) return bundled;
+  return fallback;
+}
 function executable(requested) {
   check(typeof requested === 'string' && requested.length && !/\.(bat|cmd)$/i.test(requested), 'A native executable is required.');
   if (path.isAbsolute(requested) || /[\\/]/.test(requested)) return path.resolve(requested);
@@ -608,7 +618,7 @@ async function build(root, manifest, options) {
   const dest = path.join(staging, 'place.rbxl');
   try {
     const checkSources = snapshot(root, staging, files);
-    await invoke('Rojo', options.rojo || process.env.ROJO_BIN || 'rojo',
+    await invoke('Rojo', hostTool(options.rojo, 'ROJO_BIN', 'rojo'),
       ['build', manifest, '-o', dest], staging);
     checkDirectories();
     const rbxl = read(staging, 'place.rbxl', placeLimit).data;
@@ -671,6 +681,17 @@ export class Workspace {
     } catch { return false; }
   }
 
+  supportsArt() {
+    return Boolean(artBinary(this.#options.art));
+  }
+
+  supportsPlaytest() {
+    try {
+      executable(hostTool(this.#options.lune, 'LUNE_BIN', 'lune'));
+      return true;
+    } catch { return false; }
+  }
+
   async supportsUi() {
     if (this.#options.engine === false || this.#options.rustudio) return false;
     if (this.#uiEngine) return true;
@@ -692,6 +713,59 @@ export class Workspace {
       const mesh = await import('./mesh.mjs');
       return await mesh.probe();
     } catch { return false; }
+  }
+
+  async playtest(root) {
+    const built = inspect(root, output) ? { path: output } : await build(root, this.#manifest, this.#options);
+    const place = path.join(root, output);
+    const script = path.join(root, 'Jump.server.luau');
+    const args = ['run', playtestScript, place];
+    if (fs.existsSync(script)) args.push(script);
+    const stdout = await invoke('Lune', hostTool(this.#options.lune, 'LUNE_BIN', 'lune'), args, root);
+    let report;
+    try { report = JSON.parse(stdout.toString()); }
+    catch { throw new WorkspaceError('Lune playtest did not return JSON.'); }
+    check(report && report.ok === true, 'Local playtest failed.');
+    return { ...built, playtest: report };
+  }
+
+  async artTool(root, name, args) {
+    const file = key => localFile(root, args[key]);
+    switch (name) {
+      case 'craft_export':
+        return await runArt(['craft', 'export', file('document'), '--out', file('output')], root);
+      case 'thumbs_brief':
+        return await runArt(['thumbs', 'brief', '--name', args.name || 'Game', '--kind', args.kind || 'thumbnail',
+          '--genre', args.genre || '', '--core-loop', args.core_loop || '', '--n', args.n || '4'], root);
+      case 'thumbs_generate':
+        return await runArt(['thumbs', 'generate', '--name', args.name || 'Game', '--kind', args.kind || 'thumbnail',
+          '--genre', args.genre || '', '--core-loop', args.core_loop || '', '--provider', args.provider || '',
+          '--out', file('output'), args.live === 'true' ? '--live' : '--dry-run'], root);
+      case 'thumbs_critique':
+        return await runArt(['thumbs', 'critique', file('analysis'), file('critique')], root);
+      case 'thumbs_compare':
+        return await runArt(['thumbs', 'compare', '--imp-a', args.imp_a, '--plays-a', args.plays_a,
+          '--imp-b', args.imp_b, '--plays-b', args.plays_b, '--days', args.days || '0'], root);
+      case 'vfx_gen':
+        return await runArt(['vfx', 'gen', '--kind', args.kind || 'burst', '--color', args.color || '#ffb400',
+          '--seed', args.seed || '1', '--out', file('output')], root);
+      case 'vfx_check':
+        return await runArt(['vfx', 'check', file('sheet'), '--mode', args.mode || 'oneshot'], root);
+      case 'vfx_presets':
+        return await runArt(['vfx', 'presets'], root);
+      case 'vfx_chain': {
+        const chain = ['vfx', 'chain', '--preset', args.preset, '--out', file('output'), '--seed', args.seed || '1'];
+        if (args.color) chain.push('--color', args.color);
+        if (args.intensity) chain.push('--intensity', args.intensity);
+        return await runArt(chain, root);
+      }
+      case 'interior_gen':
+        return await runArt(['interior', 'gen', '--seed', args.seed || '1', '--rooms', args.rooms || '8', '--out', file('output')], root);
+      case 'interior_check':
+        return await runArt(['interior', 'check', file('plan')], root);
+      default:
+        throw new WorkspaceError('Unknown art tool.');
+    }
   }
 
   async supportsTranspile() {
@@ -999,6 +1073,12 @@ export class Workspace {
       if (name.startsWith('audio_')) {
         check(this.#audio, 'Native Blood audio tools are unavailable.');
         return await this.#audioCall(name, args);
+      }
+      if (name === 'playtest_place' || name.startsWith('craft_') || name.startsWith('thumbs_') || name.startsWith('vfx_') || name.startsWith('interior_')) {
+        const root = await this.workspaceRoot(args.workspace);
+        if (name === 'playtest_place') return await locked(root, () => this.playtest(root));
+        check(this.supportsArt(), 'bloodstudio-art is unavailable.');
+        return await this.artTool(root, name, args);
       }
       if (name === 'list_workspaces' || name === 'fork_project') {
         check(args.workspace === undefined, 'This tool only operates on the main project.');

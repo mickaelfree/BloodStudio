@@ -60,9 +60,9 @@ test('portable, absent and unsupported checkers omit the optional MCP tool',t=>{
                       ['--engine',path.join(root,'demo.project.json')],
                       ['--engine',process.execPath],['--rustudio',process.execPath]]) {
     const {tools,results}=request(root,flags,[translate({source})]);
-    // Native modules are optional, so only the portable session has a fixed list.
-    if(flags[0]==='--portable') assert.equal(tools.length,6);
-    else assert.ok(tools.length>=6);
+    const core=['list_workspaces','fork_project','list_scripts','read_script','edit_script','build_place'];
+    assert.deepEqual(tools.map(t=>t.name).filter(name=>core.includes(name)), core);
+    if(flags[0]==='--portable') assert.ok(!tools.some(v=>/^(sculta_|blender_|audio_|ui_)/.test(v.name)));
     assert.ok(!tools.some(v=>v.name==='transpile_blood'));
     assert.equal(results[0].error.code,-32602);
   }

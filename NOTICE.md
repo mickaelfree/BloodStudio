@@ -29,4 +29,6 @@ The separately compiled [ScultaBlood](sculta/README.md) program adapts parts of 
 
 The [audio tools](studio/audio/README.md) call Blood 0.0.26 `pkg/audio` and `pkg/audio.sfx` by Anomaly for synthesis, WAV I/O and loudness measurement. OGG and MP3 encoding uses a local FFmpeg install.
 
+Thumbnail, VFX sheet and particle-frame algorithms were adapted on 30 December 2026 from Mickael's private Roblox-Factory-Blood sources. BloodStudio keeps those operations local: API keys stay in the environment, and nothing is uploaded to Roblox. The later Périgée VFX presets and ship-interior generator are original BloodStudio work built on that raster and sheet pipeline.
+
 The optional external renderer targets [Bloodshot](https://github.com/anomalyco/bloodshot/tree/5c37f59902df73a928a545329934458895f4ed81), copyright 2026 Anomaly, MIT. The renderer build uses wgpu-native, Vulkan and FFmpeg. These external components, drivers and compiled renderer are excluded from this source change and the Linux packaging script.

@@ -60,6 +60,8 @@ Three [Linux desktop traces](results/desktop-linux.json) recorded median peak me
 | Windows | `BloodStudio-Agents.cmd` | Native test pending |
 | macOS | `BloodStudio-Agents.command` | Native test pending |
 
+The [local pipeline](docs/PIPELINE.md) installs pinned Rojo 7 and Lune, then builds and playtests an agent copy. The same tree includes Blood tools for layered PNG editing, thumbnail briefs, 16-frame VFX sheets, a parametric Périgée VFX chain and seeded ship-interior plans.
+
 The [portable editor](docs/AGENTS.md) runs locally in your browser. The HTTP handler and UI logic were exercised in memory. An end-to-end browser launch still needs verification. Bring your own AI client. BloodStudio does not start a model, merge changes or publish games.
 
 ## Three agents, three builds
@@ -130,8 +132,10 @@ Two isolated kernels from the Rustudio source tree have functional Rust and Bloo
 Add Python 3.10+ and Rust (tested with rustc 1.99.0). Run from the repository root.
 
 ```sh
+make tools
 make test
 ROJO_BIN="$(command -v rojo)" node --test --test-isolation=none tests/*.test.mjs
+make pipeline
 make bench BENCH_ARGS="--pairs 30 --warmups 4"
 # Optional integration check with an existing Rustudio install
 make test RUSTUDIO="$(command -v rustudio)"

@@ -49,6 +49,7 @@ node agents/bloodstudio.mjs list --workspace scout
 node agents/bloodstudio.mjs read Jump.server.luau --workspace scout
 node agents/bloodstudio.mjs edit Jump.server.luau --find "JUMP_HEIGHT = 8" --replace "JUMP_HEIGHT = 16" --workspace scout
 node agents/bloodstudio.mjs build --workspace scout
+node agents/bloodstudio.mjs playtest --workspace scout
 node agents/bloodstudio.mjs config --workspace scout
 ```
 
