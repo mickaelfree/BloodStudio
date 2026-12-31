@@ -121,6 +121,41 @@ priv fn luau(source: str) -> Lines {
     }
 }
 
+// Exact Blood starts with `//! luau`. It keeps the meaning of Luau, so a script
+// may use all of Roblox. See docs/CONVERSION.md.
+priv fn kit_exact(source: str) -> bool {
+    source == "//! luau" || source.starts_with("//! luau\n") || source.starts_with("//! luau\r\n")
+}
+
+// A `pub fn module()` gives its last `return` to `require`. `main` just runs.
+priv fn kit_module(source: str) -> bool {
+    for line in source.lines() {
+        if line.starts_with("pub fn module(") { return true }
+        if line.starts_with("pub fn main(") { return false }
+    }
+    false
+}
+
+priv fn code_luau(path: str, source: str) -> Lines {
+    if !kit_exact(source) { return luau(source) }
+    let made = project.convert_one(path, std.bytes.of_str(source))
+    if made.reason.is_empty() { return Lines { text: made.text.clone(), error: "" } }
+    Lines { text: "", error: if made.line > 0 { "line ${made.line}: ${made.reason}" } else { made.reason.clone() } }
+}
+
+// Why this script cannot run from its folder, or an empty text.
+priv fn code_problem(kind: Kind, source: str, luau: str) -> str {
+    if kit_exact(source) {
+        // On the server and the client, both are useful: a module stays private there.
+        if (kind is .Shared) && !kit_module(source) { return "a shared module needs pub fn module() with a return at the end" }
+        return ""
+    }
+    let runs = luau.trim().ends_with("\nmain()")
+    if (kind is .Shared) && runs { return "a shared module must not have fn main" }
+    if !(kind is .Shared) && !runs { return "a server or client script needs pub fn main()" }
+    ""
+}
+
 priv fn screen(source: str) -> Lines {
     try {
         let doc = ui.parse(source)?
@@ -145,6 +180,7 @@ pub fn externs(source: str) -> Vec<str> {
 
 // A pure module makes no Roblox call, so its tests can run as native Blood.
 pub fn is_pure(source: str) -> bool {
+    if kit_exact(source) { return false }
     let out = luau(source)
     out.error.is_empty() && out.text.starts_with("--!strict") && externs(source).is_empty()
 }
@@ -199,7 +235,7 @@ pub fn compose_for(sources: Vec<Source>, existing: bool) -> Built {
             .Image => refused(try { let _ = photo_of(s.text)?; () }),
             .Video => refused(try { let _ = video_of(s.text)?; () }),
             .Play => storyboard(s.text),
-            _ => luau(s.text),
+            _ => code_luau(s.path, s.text),
         }
         if !out.error.is_empty() {
             built.issues.push(Issue { path: s.path.clone(), message: out.error.clone() })
@@ -211,19 +247,19 @@ pub fn compose_for(sources: Vec<Source>, existing: bool) -> Built {
                     built.issues.push(Issue { path: s.path.clone(), message: "code/shared/$wanted.blood does not exist" })
                 }
             }
-            let runs = out.text.trim().ends_with("\nmain()")
-            if kind is .Shared && runs {
-                built.issues.push(Issue { path: s.path.clone(), message: "a shared module must not have fn main" })
-            }
-            if !(kind is .Shared) && !runs {
-                built.issues.push(Issue { path: s.path.clone(), message: "a server or client script needs pub fn main()" })
-            }
+            let problem = code_problem(kind, s.text, out.text)
+            if !problem.is_empty() { built.issues.push(Issue { path: s.path.clone(), message: problem }) }
         }
         let group = "<Item class=\"Folder\" referent=\"G$id\">\n${properties(name)}${own_references(out.text, id)}</Item>\n"
         match kind {
             .Shared => { shared.push(script_item("ModuleScript", name, out.text, id)); built.modules += 1 },
-            .Server => { server.push(script_item("Script", name, out.text, id)); built.scripts += 1 },
-            .Client => { client.push(script_item("LocalScript", name, out.text, id)); built.scripts += 1 },
+            .Server | .Client => {
+                let module = kit_exact(s.text) && kit_module(s.text)
+                let class = if module { "ModuleScript" } else if kind is .Server { "Script" } else { "LocalScript" }
+                let item = script_item(class, name, out.text, id)
+                if kind is .Server { server.push(item) } else { client.push(item) }
+                if module { built.modules += 1 } else { built.scripts += 1 }
+            },
             .Map => {
                 if out.text.contains("class=\"SpawnLocation\"") { spawns = true }
                 maps.push(group)
@@ -371,6 +407,9 @@ pub fn view(sources: Vec<Source>) -> View {
 
 /// Everything the simulator needs except the parts and the events.
 pub fn play_program(sources: Vec<Source>) -> str {
+    for s in sources {
+        if s.path.starts_with("code/") && kit_exact(s.text) { return whole_program(sources) }
+    }
     let modules = Vec.new<sim.Script>()
     let servers = Vec.new<sim.Script>()
     let clients = Vec.new<sim.Script>()
@@ -394,6 +433,46 @@ pub fn play_program(sources: Vec<Source>) -> str {
         }
     }
     sim.program(move modules, move servers, move clients, gui)
+}
+
+// Exact Blood uses all of Roblox, so the whole built game goes to the engine
+// that plays existing games. Parts keep the numbers of `play_parts`.
+priv fn whole_program(sources: Vec<Source>) -> str {
+    let place = rbxlx.parse(compose(sources).place) catch { rbxl.Bad { .. } => rbxl.empty() }
+    let numbered = Map.new<i32, i32>()
+    let maps = chunks(sources) catch { BadModel { .. } => [] }
+    for c in maps {
+        let .Some(top) = place.find("Workspace/${stem(c.path)}") else { continue }
+        for id in kit_parts(place, top) { numbered.insert(id, numbered.len().to_i32() + 1) }
+    }
+    let next = numbered.len().to_i32() + 1
+    for id in place.all() { if !numbered.contains(id) { numbered.insert(id, next); next += 1 } }
+    let items = Vec.new<sim.Item>()
+    for id in place.all() {
+        let props = Vec.new<(str, str, str)>()
+        for name in place.properties(id) {
+            if name == "Source" || name == "Name" { continue }
+            let kind = place.kind(id, name) ?? "opaque"
+            let text = place.get(id, name) ?? "?"
+            if text != "?" && kind != "opaque" { props.push((name.clone(), kind, text)) }
+        }
+        items.push(sim.Item {
+            id: numbered.lookup(id) ?? 0, parent: numbered.lookup(place.parent(id)) ?? -1,
+            class_name: place.class_name(id), name: place.name(id),
+            source: std.text.from_utf8_lossy(place.bytes(id, "Source") ?? []), props,
+        })
+    }
+    // The parts are already in the tree: the lines of `play_parts` add nothing.
+    sim.existing(items).replace(sim.PARTS_MARK, "function __part() end\n${sim.PARTS_MARK}")
+}
+
+priv fn kit_parts(place: rbxl.Place, top: i32) -> Vec<i32> {
+    let out = Vec.new<i32>()
+    for id in place.children(top) {
+        if place.kind(id, "CFrame").is_some() { out.push(id) }
+        for below in kit_parts(place, id) { out.push(below) }
+    }
+    out
 }
 
 pub fn play_parts(all: Vec<Chunk>) -> str {
