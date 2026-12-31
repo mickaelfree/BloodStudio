@@ -198,6 +198,7 @@ static const Kind kinds[] = {
     { GL_RG8, GL_RG, GL_UNSIGNED_BYTE },                // 4
     { GL_R16F, GL_RED, GL_HALF_FLOAT },                 // 5
     { GL_R8, GL_RED, GL_UNSIGNED_BYTE },                // 6
+    { GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV }, // 7
 };
 
 // form: 0 flat, 1 cube (six pictures in a row), 2 volume, 3 list of pictures.

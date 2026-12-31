@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Sends the lists of frame.blood to OpenGL. Works in a context made by a window
+// (GtkGLArea) or in one made by `Gl.open`.
+namespace render
+
+@derive(Show)
+pub struct NoPicture { reason: str }
+
+@derive(Copy)
+priv struct Uploaded { vertices: i32, indices: i32, shape: i32 }
+
+/// Places to draw for one size of picture.
+@derive(Copy)
+priv struct Targets {
+    w: i32, h: i32,
+    // With several samples per pixel, then without.
+    many_color: i32, many_depth: i32, many: i32,
+    color: i32, one: i32,
+    behind: i32, behind_target: i32,
+    glow: [i32; 5], glow_target: [i32; 5],
+}
+
+/// OpenGL names kept between pictures.
+pub struct Stage {
+    nearer: bool,
+    samples: i32,
+    part: i32, sky: i32, cast: i32, cast_holes: i32, across: i32, down: i32, glow: i32, spread: i32, finish: i32,
+    block: i32, rows: i32,
+    white: i32, flat: i32, black_cube: i32, white_volume: i32,
+    shapes: Vec<Uploaded>, pictures: Vec<i32>, sets: Sets,
+    // Sun shadows.
+    cast_depth: i32, cast_target: i32, across_color: i32, across_target: i32, atlas: i32, atlas_target: i32,
+    targets: Option<Targets>,
+    sky_light: [V3; 6],
+    /// What the last picture showed.
+    pub objects: u64, pub triangles: u64, pub calls: u64,
+}
+
+priv fn program(small: bool, vertex: [str], fragment: [str]) -> i32 needs { Gl } fails { NoPicture } {
+    let head = heading(small)
+    let v = head.clone()
+    for t in vertex { v.push(t) }
+    let f = head.clone()
+    for t in fragment { f.push(t) }
+    let log = Vec.filled<u8>(4000, 0)
+    let id = Gl.program(std.bytes.of_str(v), std.bytes.of_str(f), mut log)
+    if id < 0 { fail NoPicture { reason: "shader refused: ${std.text.from_utf8_lossy(log[0..(-id - 1).to_u64()])}" } }
+    id
+}
+
+priv fn one_pixel(form: i32, kind: i32, bytes: [u8]) -> i32 needs { Gl } { Gl.texture(0, form, kind, 1, 1, 1, bytes, SMOOTH) }
+
+/// Prepare OpenGL. A context must be current.
+pub fn Stage.new() -> Stage needs { Gl } fails { NoPicture } {
+    let small = Gl.limit(1) == 1
+    if Gl.limit(0) < (if small { 30 } else { 33 }) { fail NoPicture { reason: "OpenGL 3.3 or OpenGL ES 3.0 is needed" } }
+    let nearer = Gl.limit(2) == 1
+    let casting = Gl.texture(0, 0, 3, 2048, 2048, 1, [], 0)
+    let across = Gl.texture(0, 0, 2, 2048, 2048, 1, [], SMOOTH)
+    let atlas = Gl.texture(0, 0, 2, ATLAS_W, ATLAS_H, 1, [], SMOOTH)
+    Stage {
+        nearer, samples: std.num.min(4, Gl.limit(4)),
+        part: program(small, [FRAME, PART_VS], [FRAME, SKY, PART_FS])?,
+        sky: program(small, [FRAME, SKY_VS], [FRAME, SKY, SKY_FS])?,
+        cast: program(small, [CAST_VS], [CAST_FS])?,
+        cast_holes: program(small, [CAST_VS], [CAST_HOLES_FS])?,
+        across: program(small, [COVER_VS], [ACROSS_FS])?,
+        down: program(small, [COVER_VS], [DOWN_FS])?,
+        glow: program(small, [COVER_VS], [GLOW_FS])?,
+        spread: program(small, [COVER_VS], [SPREAD_FS])?,
+        finish: program(small, [COVER_VS], [FINISH_FS])?,
+        block: 0, rows: 0,
+        white: one_pixel(0, 0, [255u8, 255, 255, 255]),
+        flat: one_pixel(0, 0, [128u8, 128, 255, 255]),
+        black_cube: one_pixel(1, 0, Vec.filled<u8>(24, 0)),
+        white_volume: one_pixel(2, 0, [255u8, 255, 255, 255]),
+        shapes: [], pictures: [], sets: Sets.new(),
+        cast_depth: casting, cast_target: Gl.target(0, casting, 0),
+        across_color: across, across_target: Gl.target(across, 0, 0),
+        atlas, atlas_target: Gl.target(atlas, 0, 0),
+        targets: .None, sky_light: irradiance({ d, _, _, _ => plain_sky(d) }),
+        objects: 0, triangles: 0, calls: 0,
+    }
+}
+
+/// Send the forms and pictures added since the last call, and note the
+/// pictures of each object. Call it after the world changed.
+pub fn Stage.load(mut s: Stage, world: World) needs { Gl } {
+    for i in s.shapes.len()..world.shapes.len() {
+        let vertices = Gl.floats(0, 0, world.shapes[i].vertices, 0)
+        let indices = Gl.indices(0, world.shapes[i].indices)
+        s.shapes.push(Uploaded { vertices, indices, shape: Gl.shape(vertices, indices) })
+    }
+    for i in s.pictures.len()..world.pictures.len() {
+        let width = world.pictures[i].width.to_i32()
+        s.pictures.push(Gl.texture(0, 0, 0, width, world.pictures[i].height.to_i32(), 1, world.pictures[i].pixels, REPEAT | SMOOTH | COPIES | SHARP_FAR))
+    }
+    s.sets.of.clear()
+    for t in world.things { let n = s.sets.number(t); s.sets.of.push(n) }
+}
+
+priv fn Stage.fit(mut s: Stage, w: i32, h: i32) -> Targets needs { Gl } fails { NoPicture } {
+    if s.targets is .Some(t) {
+        if t.w == w && t.h == h { return t }
+        for id in [t.many, t.one, t.behind_target] { Gl.drop_name(3, id) }
+        for id in [t.many_color, t.many_depth] { Gl.drop_name(4, id) }
+        for id in [t.color, t.behind] { Gl.drop_name(2, id) }
+        for i in 0u64..5 {
+            Gl.drop_name(3, t.glow_target[i])
+            Gl.drop_name(2, t.glow[i])
+        }
+    }
+    let many_color = Gl.samples(7, w, h, s.samples)
+    let many_depth = Gl.samples(3, w, h, s.samples)
+    let color = Gl.texture(0, 0, 7, w, h, 1, [], SMOOTH)
+    let behind = Gl.texture(0, 0, 7, w, h, 1, [], 0)
+    let t = Targets {
+        w, h, many_color, many_depth, many: Gl.target(many_color, many_depth, 1),
+        color, one: Gl.target(color, 0, 0), behind, behind_target: Gl.target(behind, 0, 0),
+        glow: [0, 0, 0, 0, 0], glow_target: [0, 0, 0, 0, 0],
+    }
+    for i in 0u64..5 {
+        t.glow[i] = Gl.texture(0, 0, 2, smaller(w, i + 1), smaller(h, i + 1), 1, [], SMOOTH)
+        t.glow_target[i] = Gl.target(t.glow[i], 0, 0)
+    }
+    if t.many == 0 || t.one == 0 || s.atlas_target == 0 { fail NoPicture { reason: "this OpenGL cannot draw into the needed pictures" } }
+    s.targets = .Some(t)
+    t
+}
+
+priv fn smaller(n: i32, times: u64) -> i32 { std.num.max(n >> times.to_i32(), 1) }
+
+priv fn Stage.picture(s: Stage, unit: i32, picture: u32, none: i32) needs { Gl } {
+    Gl.bind(unit, 0, if picture == 0 { none } else { s.pictures[picture - 1] })
+}
+
+priv fn Stage.bind_set(s: Stage, set: u32) needs { Gl } {
+    let p = s.sets.sets[set]
+    s.picture(0, p[0], s.white)
+    s.picture(1, p[1], s.flat)
+    s.picture(2, p[2], s.white)
+    s.picture(3, p[3], s.black())
+    s.picture(4, p[4], s.black())
+}
+
+priv fn Stage.black(s: Stage) -> i32 { s.flat }
+
+priv fn Stage.batch(mut s: Stage, world: World, b: Batch, rows: u64) needs { Gl } {
+    let (start, count) = world.shapes[b.shape].levels[b.level]
+    Gl.draw(s.shapes[b.shape].shape, s.rows, rows.to_i32(), b.first.to_i32(), b.count.to_i32(), start.to_i32(), count.to_i32())
+    s.calls += 1
+}
+
+/// Shadows of the sun, seen from it in four boxes, blurred into one picture.
+priv fn Stage.shadows(mut s: Stage, world: World, boxes: [Cascade; 4]) needs { Gl } {
+    let range = if s.nearer { ZERO_ONE } else { 0 }
+    for c in boxes {
+        let casts = casts_of(world, s.sets, c)
+        s.rows = Gl.floats(0, s.rows, casts.rows, 1)
+        let pass = Vec.new<f32>()
+        c.push(mut pass, 1.0, 0.0)
+        for v in [if s.nearer { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0] { pass.push(v) }
+        Gl.into(s.cast_target, 0, 0, c.tile, c.tile)
+        Gl.state(TEST | WRITE | range | FLATTEN)
+        Gl.clear(2, 0.0, 0.0, 0.0, 0.0, 1.0)
+        let using = 0
+        for b in casts.batches {
+            let want = if b.both { s.cast_holes } else { s.cast }
+            if want != using {
+                using = want
+                Gl.use_program(want)
+                Gl.pass(want, pass)
+                Gl.state(TEST | WRITE | range | FLATTEN)
+            }
+            if b.both { s.picture(0, s.sets.sets[b.set][0], s.white) }
+            s.batch(world, b, CAST_ROW)
+        }
+        let weights = blur_weights(c.blur)
+        let blur = Vec.new<f32>()
+        for v in [c.tile.to_f32(), 0.0, c.x.to_f32(), c.y.to_f32()] { blur.push(v) }
+        for v in weights { blur.push(v) }
+        Gl.state(COLOR | range)
+        Gl.into(s.across_target, 0, 0, c.tile, c.tile)
+        Gl.use_program(s.across)
+        Gl.pass(s.across, blur)
+        Gl.bind(0, 0, s.cast_depth)
+        Gl.cover()
+        Gl.into(s.atlas_target, c.x, c.y, c.tile, c.tile)
+        Gl.use_program(s.down)
+        Gl.pass(s.down, blur)
+        Gl.bind(0, 0, s.across_color)
+        Gl.cover()
+    }
+}
+
+/// Halo around what is brighter than white. Gives the picture to add, or 0.
+priv fn Stage.halo(mut s: Stage, t: Targets, w: Weather) -> i32 needs { Gl } {
+    if w.bloom_strength <= 0.0001 || w.bloom_size <= 0.0 { return 0 }
+    let scale = (t.w.to_f32() * t.h.to_f32() / 2073600.0).sqrt().max(0.0001)
+    let reach = (3.0 + (scale.ln() / 0.693147 + (w.bloom_size / 7.0).max(1.0).ln() / 0.693147).max(-1.0)).min(5.999)
+    let levels = std.num.max(reach.to_u64(), 2u64)
+    Gl.state(COLOR)
+    Gl.use_program(s.glow)
+    for i in 0..levels {
+        let gw = smaller(t.w, i + 1)
+        let gh = smaller(t.h, i + 1)
+        Gl.into(t.glow_target[i], 0, 0, gw, gh)
+        Gl.pass(s.glow, [1.0 / gw.to_f32(), 1.0 / gh.to_f32(), w.bloom_from, if i == 0 { w.bloom_strength } else { -1.0 }])
+        Gl.bind(0, 0, if i == 0 { t.color } else { t.glow[i - 1] })
+        Gl.cover()
+    }
+    Gl.state(COLOR | ADD)
+    Gl.use_program(s.spread)
+    let i = levels - 1
+    while i > 0 {
+        i -= 1
+        let gw = smaller(t.w, i + 1)
+        let gh = smaller(t.h, i + 1)
+        Gl.into(t.glow_target[i], 0, 0, gw, gh)
+        Gl.pass(s.spread, [1.0 / gw.to_f32(), 1.0 / gh.to_f32(), if i == levels - 2 { reach - levels.to_f32() } else { 1.0 }, 0.0])
+        Gl.bind(0, 0, t.glow[i + 1])
+        Gl.cover()
+    }
+    t.glow[0]
+}
+
+/// Contrast, brightness, saturation and tint as three rows of four numbers.
+priv fn color_rows(w: Weather) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    let luma: [f32; 3] = [0.34, 0.55, 0.11]
+    let tint: [f32; 3] = [w.tint.x, w.tint.y, w.tint.z]
+    for i in 0u64..3 {
+        for j in 0u64..3 {
+            let own: f32 = if i == j { 1.0 + w.saturation } else { 0.0 }
+            out.push(tint[i] * (1.0 + w.contrast) * (own - w.saturation * luma[j]))
+        }
+        out.push(tint[i] * (w.light - 0.5 * w.contrast))
+    }
+    out
+}
+
+/// Draw the world into `out`, a framebuffer of OpenGL (0 for the screen).
+pub fn Stage.draw(mut s: Stage, world: World, lens: Lens, w: i32, h: i32, out: i32) needs { Gl } fails { NoPicture } {
+    let t = s.fit(w, h)?
+    s.calls = 0
+    let view = view_of(lens, w, h)
+    let light = light_of(world.weather)
+    let boxes = cascades(lens.eye, view.ahead, view.half_w, view.half_h, light.towards, world.weather.softness)
+    if light.shadows && light.maps { s.shadows(world, boxes) }
+    let room = Room { nearer: s.nearer, cube_top: 7.0, sky: false, sky_light: s.sky_light, grid: grey(0.0), grid_offset: 0.0, grid_size: grey(1.0) }
+    s.block = Gl.floats(2, s.block, frame_values(world, lens, w, h, room, boxes), 1)
+    let lists = lists_of(world, s.sets, lens, w, h)
+    s.objects = lists.objects
+    s.triangles = lists.triangles
+    s.rows = Gl.floats(0, s.rows, lists.rows, 1)
+
+    let near = if s.nearer { NEARER | ZERO_ONE } else { 0 }
+    Gl.into(t.many, 0, 0, w, h)
+    Gl.state(TEST | WRITE | COLOR | NO_BACKS | near)
+    Gl.clear(3, 0.0, 0.0, 0.0, 1.0, if s.nearer { 0.0 } else { 1.0 })
+    Gl.bind(5, 1, s.black_cube)
+    Gl.bind(6, 0, s.atlas)
+    Gl.bind(7, 2, s.white_volume)
+    Gl.bind(8, 2, s.white_volume)
+    Gl.bind(9, 0, t.behind)
+    Gl.use_program(s.part)
+    s.run(world, lists.solid, TEST | WRITE | COLOR | near)
+    s.run(world, lists.flat, TEST | COLOR | MIX | PULL | near)
+    Gl.state(TEST | COLOR | near)
+    Gl.use_program(s.sky)
+    Gl.bind(0, 0, s.white)
+    Gl.bind(1, 0, s.white)
+    Gl.cover()
+    if !lists.clear.is_empty() {
+        Gl.use_program(s.part)
+        // Glass bends what is behind it, so it needs a copy of the picture.
+        let copies: i32 = 0
+        let was_glass = false
+        for b in lists.clear {
+            if b.glass && !was_glass && copies < 8 {
+                Gl.copy(t.many, t.behind_target, 1, w, h)
+                Gl.into(t.many, 0, 0, w, h)
+                copies += 1
+            }
+            was_glass = b.glass
+            s.bind_set(b.set)
+            Gl.state(TEST | COLOR | MIX | PULL | near | if b.both { 0 } else { NO_BACKS })
+            s.batch(world, b, ROW)
+        }
+    }
+    Gl.copy(t.many, t.one, 1, w, h)
+    let halo = s.halo(t, world.weather)
+    Gl.state(COLOR)
+    Gl.into(out, 0, 0, w, h)
+    Gl.use_program(s.finish)
+    let finish = Vec.new<f32>()
+    for v in [if world.weather.retro { 1.0f32 } else { 0.0 }, if halo != 0 { 1.0 } else { 0.0 }, 0.0, 0.0] { finish.push(v) }
+    for v in color_rows(world.weather) { finish.push(v) }
+    Gl.pass(s.finish, finish)
+    Gl.bind(0, 0, t.color)
+    Gl.bind(1, 0, if halo != 0 { halo } else { s.white })
+    Gl.cover()
+}
+
+priv fn Stage.run(mut s: Stage, world: World, list: [Batch], flags: i32) needs { Gl } {
+    let set: u32 = 0xffff_ffff
+    for b in list {
+        if b.set != set {
+            set = b.set
+            s.bind_set(set)
+        }
+        Gl.state(flags | if b.both { 0 } else { NO_BACKS })
+        s.batch(world, b, ROW)
+    }
+}
