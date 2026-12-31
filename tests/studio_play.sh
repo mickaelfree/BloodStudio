@@ -69,6 +69,10 @@ pad.Touched:Connect(function(hit)
 	warn("moved")
 end)
 pad.TouchEnded:Connect(function() print("left") end)
+local click, prompt = Instance.new("ClickDetector"), Instance.new("ProximityPrompt")
+click.Parent, prompt.Parent = workspace.Tilted, workspace.Start
+click.MouseClick:Connect(function(player) print("click " .. player.Name) end)
+prompt.Triggered:Connect(function(player) player.Character.Humanoid.WalkSpeed = 40 end)
 game.Players.PlayerAdded:Connect(function(player) print("hello " .. player.Name) end)
 LUAU
 printf 'task.wait(0.1)\nlocal none = nil\nprint(none.x)\n' >"$code/Bad.server.luau"
@@ -88,9 +92,10 @@ program "$tmp/Small" "$tmp/small.luau"
 printf 'screen\t1280\t720\njoin\tJoueur\t0\t5\t0\nstep\t0.05\n' >"$tmp/orders"
 live "$tmp/small.luau" "$tmp/orders" >"$tmp/first"
 id() { awk -F'\t' -v x="$1" -v z="$2" '$1 == "part" && $3 == x && $5 == z { print $2; exit }' "$tmp/first"; }
-pad="$(id 0 30)" ghost="$(id 20 20)" gone="$(id 24 20)" lift="$(id -10 20)"
+pad="$(id 0 30)" ghost="$(id 20 20)" gone="$(id 24 20)" lift="$(id -10 20)" tilted="$(id 10 20)"
 {
   cat "$tmp/orders"
+  printf 'click\tJoueur\t%s\nkey\tJoueur\tE\tdown\nkey\tJoueur\tE\tup\nstep\t0.05\n' "$tilted"
   printf 'at\tJoueur\t0\t3\t32\nstep\t0.05\nstep\t0.05\n'
   printf 'touch\tJoueur\t%s\nleave\tJoueur\t%s\nstep\t0.05\nstep\t0.05\n' "$pad" "$pad"
   printf 'at\tJoueur\t0\t-900\t0\nkey\tJoueur\tW\tdown\nstep\t0.05\nstep\t6\nleave\tJoueur\nstep\t0.05\n'
@@ -98,8 +103,12 @@ pad="$(id 0 30)" ghost="$(id 20 20)" gone="$(id 24 20)" lift="$(id -10 20)"
 live "$tmp/small.luau" "$tmp/more" >"$tmp/a"
 live "$tmp/small.luau" "$tmp/more" >"$tmp/b"
 cmp "$tmp/a" "$tmp/b"
-test "$(grep -c '^\.$' "$tmp/a")" -eq 8
+test "$(grep -c '^\.$' "$tmp/a")" -eq 9
 has "$tmp/a" '^at\tJoueur\t0\t4\t40$'
+has "$tmp/a" '^walk\tJoueur\t16\t53\t1$'
+has "$tmp/a" '^walk\tJoueur\t40\t53\t1$'
+has "$tmp/a" '^walk\tJoueur\t[\d.]+\t53\t0$'
+has "$tmp/a" '^log\tinfo\t.*click Joueur$'
 has "$tmp/a" '^log\tinfo\tsrc/ServerScriptService/Main.server.luau:2: ready$'
 has "$tmp/a" '^log\tinfo\t.*hello Joueur$'
 has "$tmp/a" '^log\twarn\tsrc/ServerScriptService/Main.server.luau:14: moved$'
@@ -114,6 +123,19 @@ has "$tmp/a" '^part\t\d+\t0\t1.5\t-20\t3\t3\t3\t40\t90\t220\t0\t0\t1\t0\t0$'
 has "$tmp/a" '^part\t\d+\t10\t2\t20\t4\t1\t4\t200\t60\t50\t28.64\d*\t0\t1\t0\t14.32\d*$'
 has "$tmp/a" '^at\tJoueur\t30\t3\t30$'
 test "$(grep -c '^at	Joueur	0	4	40$' "$tmp/a")" -eq 2 # it fell, then came back to the start
+
+# A new game, from its files, then with a block of the window that is not saved.
+"$build/studio" new "$tmp/Fresh" >/dev/null
+printf 'join\tJoueur\t0\t5\t0\nstep\t0.05\n' >"$tmp/orders"
+program "$tmp/Fresh" "$tmp/fresh.luau"
+live "$tmp/fresh.luau" "$tmp/orders" >"$tmp/a"
+test "$(grep -c '^part' "$tmp/a")" -gt 5
+has "$tmp/a" '^at\tJoueur\t'
+echo '__part(1,"Arena","Ground","SpawnLocation",5,0,7,20,1,10,10,20,30,90)' >"$tmp/parts"
+STUDIO_PLAY_PARTS="$tmp/parts" program "$tmp/Fresh" "$tmp/fresh.luau"
+live "$tmp/fresh.luau" "$tmp/orders" >"$tmp/a"
+has "$tmp/a" '^part\t\d+\t5\t0\t7\t20\t1\t10\t10\t20\t30\t90\t0\t1\t0\t0$'
+has "$tmp/a" '^at\tJoueur\t5\t3.5\t7$'
 
 # A loop that never ends stops the play and names the script.
 cp -r "$tmp/Small" "$tmp/Loop"
@@ -145,3 +167,30 @@ test "$middle" -lt 25000
 exec {GAME[1]}>&-
 wait "$GAME_PID"
 echo "Play protocol test passed"
+test "${out:-}" != --protocol || exit 0
+
+# The window, on the same games. Each one is private to its own display.
+export GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory
+play() { # KIND GAME
+  mkdir -p "$tmp/$1.home" "$tmp/$1.shots"
+  HOME="$tmp/$1.home" XDG_RUNTIME_DIR="$tmp/$1.home" TMPDIR="$tmp/$1.home" BLOODSTUDIO_TEST_PLAY="$1" timeout 60 \
+    "$build/test-display" "$build/BloodStudio" --game-test "$tmp/$1.shots" "$2/studio.game" >"$tmp/$1.log" 2>&1 &&
+    grep -q "Play OK" "$tmp/$1.log" || { echo "FAIL window $1" >&2; cat "$tmp/$1.log" >&2; return 1; }
+  grep "pictures in" "$tmp/$1.log" || true
+  # No program or edited block stays behind.
+  test -z "$(find "$tmp/$1.home" -name 'bloodstudio-play-*')"
+}
+jobs=()
+play small "$tmp/Small" & jobs+=($!)
+play big "$tmp/Big" & jobs+=($!)
+play loop "$tmp/Loop" & jobs+=($!)
+bad=0
+for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+if [[ -n "$out" ]]; then
+  mkdir -p "$out"
+  for kind in small big loop; do for shot in "$tmp/$kind.shots"/*.png; do [[ ! -e "$shot" ]] || cp "$shot" "$out/$kind-$(basename "$shot")"; done; done
+fi
+test "$bad" -eq 0
+# Playing wrote nothing in the project, except the build that opening makes.
+(cd "$tmp/Small" && find . -type f -not -path './build/*' -exec sha256sum {} + | sort) | cmp - "$tmp/before"
+echo "Play window test passed"
