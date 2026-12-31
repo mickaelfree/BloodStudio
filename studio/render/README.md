@@ -8,6 +8,8 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - Les formes et les images viennent de `$BLOODSTUDIO_ASSETS`, sinon de `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Ce qui manque est compté (`missing=`), et une forme absente reste une boîte.
 - `--time S` laisse vivre les particules et les traînées S secondes avant l'image (2 par défaut).
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
+- `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
+- `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
 - `--speed N` dessine N fois et donne les temps.
 - Même jeu, même caméra, même machine : même image, octet pour octet. Le hasard des particules vient du numéro de l'objet.
 
@@ -27,16 +29,20 @@ Dans une fenêtre (`GtkGLArea`), le contexte OpenGL doit être actif :
 
 ```
 let stage = render.Stage.new()?
+stage.hurry(render.software())       // dessin rapide sans carte graphique ; change à tout moment
 stage.load(world)                    // au début, ou après une nouvelle forme ou image
 world.follow(line)                   // une ligne `part` ou `gone` ; ou put et drop
 stage.changed(world)                 // après ces lignes
+world.duplicate(from, id)            // un objet cloné : forme, images, lampes, effets
+world.supply(place, move shelf)      // formes et images arrivées après ; puis stage.load
 stage.advance(world, seconds)        // particules et traînées
 stage.draw(world, lens, w, h, framebuffer)?
+stage.close()                        // rend tout à OpenGL
 ```
 
 ## Écart avec Rustudio 0.11.5
 
-Dix jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Onze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -49,22 +55,27 @@ Dix jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moy
 | Brouillard | 0,24 | 0,10 % | 0,01 % | Rien de visible. |
 | Atmosphère | 0,24 | 0,13 % | 0,02 % | Rien de visible. |
 | Couleurs et halo | 0,32 | 0,39 % | 0,06 % | Rien de visible. |
+| Eau et reflets | 1,47 | 8,15 % | 0,08 % | Reflet du ciel plus fort, vu de biais. |
 | Effets | 0,60 | 1,95 % | 0,47 % | La place des particules : le hasard n'est pas le même. Le faisceau est pareil. |
 
 Le reflet du ciel diffère parce que Rustudio, sans les fichiers de Studio, n'a pas sa table de reflets. L'image de Studio lui-même n'a pas été comparée.
 
 `tests/studio_render.sh` refait ces comparaisons en 480 x 270 avec les images de `tests/render/rustudio/`, et refuse un écart qui grandit.
 
+Rustudio choisit seul sa qualité. Sans carte graphique, il descend : ombres du soleil, reflets et bords lisses sont coupés, et une pile de vitres paraît bleu sombre. Les écarts ci-dessus sont mesurés avec sa qualité haute (`RUSTUDIO_PERF_QUALITY=manual RUSTUDIO_PERF_DETAIL=high RUSTUDIO_PERF_SHADOWS=full`). Comparer avec sa qualité automatique donne des différences qui ne viennent pas d'ici.
+
 ## Vitesse
 
-7 001 objets, 40 formes, un seul groupe par forme et par image, 1280 x 720. Machine de test : 4 cœurs, **sans carte graphique** (llvmpipe). Ces temps ne disent rien d'un vrai PC.
+1280 x 720, 4 cœurs, **sans carte graphique** (llvmpipe). Ces temps ne disent rien d'un vrai PC.
 
-| Jeu | Triangles dessinés | Rien ne bouge | Un objet bouge (ombres refaites) |
-| --- | --- | --- | --- |
-| Sans niveaux de détail | 2,8 millions | 532 ms | 876 ms |
-| Avec niveaux de détail dans les fichiers | 0,7 million | 239 ms | 407 ms |
+| Jeu inventé | Dessin | Triangles | Appels | Rien ne bouge | Un objet bouge |
+| --- | --- | --- | --- | --- | --- |
+| 9 401 objets, 700 formes, 4 544 visibles | normal | 418 044 | 2 612 | 254 ms | 425 ms |
+| le même | rapide | 327 108 | 701 | 59 ms | 64 ms |
 
-Blood prépare la liste en moins de 1 ms. Le reste est le dessin en logiciel.
+Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Un appel sert à toutes les pièces qui ont la même forme et les mêmes images ; dans le dessin normal, les ombres en ajoutent.
+
+Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine (96 en dessin rapide).
 
 ## Ce qui manque
 

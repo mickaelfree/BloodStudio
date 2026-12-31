@@ -38,14 +38,17 @@ shadows 0,24,36,0,-30 12 0 60
 fog 0,14,40,0,-8 17 0 50
 atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
+water 0,18,34,0,-22 18 0 170
 effects 0,18,34,0,-22 4 0 110"
 
-draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
+draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
 
 one() {
     local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 said gap
     draw "$name" "$camera" "$name" || return 1
     draw "$name" "$camera" "$name-again" || return 1
+    draw "$name" "$camera" "$name-late" --late || return 1
+    cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
     [[ "$said" == "objects=$objects drawn=$objects "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
@@ -74,6 +77,13 @@ said="$(BLOODSTUDIO_ASSETS="$out/nothing" "$build/render-bin" "$out/textures.rbx
 # Particles live with the time asked.
 "$build/render-bin" "$out/effects.rbxl" --camera 0,18,34,0,-22 --size 480x270 --time 0 -o "$out/effects-0.png" >/dev/null
 ! cmp -s "$out/effects-0.png" "$out/effects.png" || fail "particles do not move"
+
+# The quick way draws the same objects at the same place, and never by default.
+"$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null
+gap="$("$build/scenes-bin" compare "$out/quick.png" "$out/forms.png")"
+echo "quick: $gap"
+[[ "$gap" =~ ^mean=[0-4]\. ]] || fail "the quick picture is too far from the usual one"
+! cmp -s "$out/quick.png" "$out/forms.png" || fail "the quick way changes nothing"
 
 # A running game: moved twice is the same as moved once, and gone leaves nothing.
 box='4\t6\t4\t255\t120\t0\t30\t0\t1\t10\t0'
