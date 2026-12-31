@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Roblox shapes, versions 1.00 to 7.00. Ported from Rustudio 0.11.5,
+// crates/rustudio-core/src/mesh.rs. Contract: docs/RENDU.md, README.md here.
+namespace mesh
+
+/// Triangles `first .. first + count` of `Mesh.faces`.
+@derive(Copy, Eq, Show)
+pub struct Range { pub first: u32, pub count: u32 }
+
+/// `faces` holds every level of detail, one after the other, the finest first.
+/// Draw only one: `lods[0]` is the finest, and there is always at least one.
+pub struct Mesh {
+    /// x y z for each vertex.
+    pub points: Vec<f32>,
+    pub normals: Vec<f32>,
+    /// u v for each vertex. (0, 0) is the top left of the image.
+    pub uvs: Vec<f32>,
+    /// One per vertex, red in the low byte, alpha in the high one: r g b a in
+    /// memory. Empty when every vertex is opaque white.
+    pub colors: Vec<u32>,
+    /// Three vertices for each triangle. Always inside `points`.
+    pub faces: Vec<u32>,
+    pub lods: Vec<Range>,
+    /// Box of the finest level.
+    pub low: (f32, f32, f32),
+    pub high: (f32, f32, f32),
+}
+
+@derive(Eq, Show)
+pub struct BadMesh { pub reason: str }
+
+priv const MAX_BYTES: u64 = 67_108_864
+priv const WHITE: u32 = 0xffff_ffff
+
+pub fn Mesh.vertices(m: Mesh) -> u64 { m.points.len() / 3 }
+
+/// The finest level, three vertices for each triangle.
+pub fn Mesh.finest(m: view Mesh) -> [u32] from { m } {
+    let r = m.lods[0]
+    m.faces.view_of()[r.first.to_u64() * 3..(r.first.to_u64() + r.count.to_u64()) * 3]
+}
+
+priv fn bad(reason: str) -> BadMesh { BadMesh { reason: reason.clone() } }
+
+/// Read one shape, as stored by Roblox or still compressed.
+pub fn read_mesh(bytes: [u8]) -> Mesh fails { BadMesh } {
+    if unpack(bytes)? is .Some(plain) { return read_plain(plain)? }
+    read_plain(bytes)?
+}
+
+// Some servers send files compressed without saying so.
+priv fn unpack(data: [u8]) -> Option<Vec<u8>> fails { BadMesh } {
+    if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b {
+        return .Some(std.compress.gzip.decompress(data, MAX_BYTES) catch { _ => fail bad("damaged gzip data") })
+    }
+    if data.len() >= 4 && std.bytes.load_u32_le(data, 0) == 0xfd2f_b528 {
+        return .Some(std.compress.zstd.decompress(data, MAX_BYTES) catch { _ => fail bad("damaged zstd data") })
+    }
+    if data.len() >= 6 && data[0] == 0x78 && std.bytes.load_u16_be(data, 0) % 31 == 0 {
+        let options = std.compress.deflate.Options { max_out: MAX_BYTES }
+        return .Some(std.compress.deflate.inflate_zlib(data, options) catch { _ => fail bad("damaged zlib data") })
+    }
+    .None
+}
+
+priv fn read_plain(data: [u8]) -> Mesh fails { BadMesh } {
+    if !std.bytes.starts_with(data, "version ") { fail bad("not a Roblox shape") }
+    let end = std.bytes.find_byte(data, 0, std.num.min(data.len(), 64), 10)
+    if end >= data.len() || data[end] != 10 { fail bad("the first line has no end") }
+    let version = std.text.from_utf8_lossy(data[8..end]).trim().clone()
+    let body = data[end + 1..]
+    if version == "1.00" { return read_text(body, 0.5)? }
+    if version == "1.01" { return read_text(body, 1.0)? }
+    if version == "2.00" { return read_v2(body)? }
+    if version == "3.00" || version == "3.01" { return read_v3(body)? }
+    if version == "4.00" || version == "4.01" { return read_v4(body, 24)? }
+    if version == "5.00" { return read_v4(body, 32)? }
+    if version == "6.00" || version == "7.00" { return read_chunks(body)? }
+    fail bad("unknown shape version")
+}
+
+// What every version gives before the levels of detail are known.
+priv struct Core { points: Vec<f32>, normals: Vec<f32>, uvs: Vec<f32>, colors: Vec<u32>, faces: Vec<u32> }
+
+// Infinite or not a number.
+priv fn odd(bits: u32) -> bool { bits & 0x7f80_0000 == 0x7f80_0000 }
+
+// Same choice as Rustudio: a full table of at least two levels, or the finest
+// level alone when the table is short or makes no sense.
+priv fn finish(move core: Core, offsets: Vec<u32>) -> Mesh fails { BadMesh } {
+    let Core { points, normals, uvs, colors, faces } = move core
+    let vertices = (points.len() / 3).to_u32()
+    for v in faces { if v >= vertices { fail bad("a triangle uses a missing vertex") } }
+    let total = (faces.len() / 3).to_u32()
+    let lods: Vec<Range> = []
+    if full_table(offsets, total) {
+        for i in 1..offsets.len() { lods.push(Range { first: offsets[i - 1], count: offsets[i] - offsets[i - 1] }) }
+    } else {
+        let start: u32 = 0
+        let end = total
+        if offsets.len() >= 2 {
+            let a = std.num.min(offsets[0], total)
+            let b = std.num.min(offsets[1], total)
+            if a < b { start = a; end = b }
+        }
+        if start > 0 || end < total { faces = faces.slice(start.to_u64() * 3, end.to_u64() * 3) }
+        lods.push(Range { first: 0, count: end - start })
+    }
+    let m = Mesh { points: move points, normals: move normals, uvs: move uvs, colors: move colors, faces: move faces, lods: move lods, low: (0.0, 0.0, 0.0), high: (0.0, 0.0, 0.0) }
+    measure(mut m)
+    repair(mut m)
+    if !tinted(m.colors) { m.colors = [] }
+    m
+}
+
+priv fn tinted(colors: Vec<u32>) -> bool {
+    for c in colors { if c != WHITE { return true } }
+    false
+}
+
+priv fn full_table(offsets: Vec<u32>, total: u32) -> bool {
+    let n = offsets.len()
+    if n < 3 || offsets[0] != 0 || offsets[n - 1] != total { return false }
+    for i in 1..n { if offsets[i] <= offsets[i - 1] { return false } }
+    true
+}
+
+// The box of the finest level. Coarser levels may go a little outside.
+priv fn measure(mut m: Mesh) {
+    let (x0, y0, z0) = (std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY)
+    let (x1, y1, z1) = (std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY)
+    for i in 0..m.lods[0].count.to_u64() * 3 {
+        let at = m.faces[i].to_u64() * 3
+        let (x, y, z) = (m.points[at], m.points[at + 1], m.points[at + 2])
+        if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(z) { continue }
+        if x < x0 { x0 = x }
+        if y < y0 { y0 = y }
+        if z < z0 { z0 = z }
+        if x > x1 { x1 = x }
+        if y > y1 { y1 = y }
+        if z > z1 { z1 = z }
+    }
+    if x0 <= x1 { m.low = (x0, y0, z0); m.high = (x1, y1, z1) }
+}
+
+// A drawing program must never meet an infinite number or an empty normal.
+// A missing normal becomes the mean of the triangles around the vertex.
+priv fn repair(mut m: Mesh) {
+    for i in 0..m.points.len() { if !std.f32.is_finite(m.points[i]) { m.points[i] = 0.0 } }
+    for i in 0..m.uvs.len() { if !std.f32.is_finite(m.uvs[i]) { m.uvs[i] = 0.0 } }
+    let missing: Vec<u64> = []
+    for v in 0..m.points.len() / 3 {
+        let (x, y, z) = (m.normals[v * 3], m.normals[v * 3 + 1], m.normals[v * 3 + 2])
+        let size = x * x + y * y + z * z
+        if !(size > 1.0e-12 && size < 1.0e12) { missing.push(v) }
+    }
+    if missing.is_empty() { return }
+    let wanted = Vec.filled<bool>(m.points.len() / 3, false)
+    for v in missing {
+        wanted[v] = true
+        for k in 0..3u64 { m.normals[v * 3 + k] = 0.0 }
+    }
+    for t in 0..m.faces.len() / 3 {
+        let a = m.faces[t * 3].to_u64()
+        let b = m.faces[t * 3 + 1].to_u64()
+        let c = m.faces[t * 3 + 2].to_u64()
+        if !(wanted[a] || wanted[b] || wanted[c]) { continue }
+        let (nx, ny, nz) = across(m.points, a * 3, b * 3, c * 3)
+        for v in [a, b, c] {
+            if !wanted[v] { continue }
+            m.normals[v * 3] = m.normals[v * 3] + nx
+            m.normals[v * 3 + 1] = m.normals[v * 3 + 1] + ny
+            m.normals[v * 3 + 2] = m.normals[v * 3 + 2] + nz
+        }
+    }
+    for v in missing {
+        let (x, y, z) = unit(m.normals[v * 3], m.normals[v * 3 + 1], m.normals[v * 3 + 2])
+        m.normals[v * 3] = x
+        m.normals[v * 3 + 1] = y
+        m.normals[v * 3 + 2] = z
+    }
+}
+
+priv fn unit(x: f32, y: f32, z: f32) -> (f32, f32, f32) {
+    let size = (x * x + y * y + z * z).sqrt()
+    if !(size > 1.0e-12 && size < 1.0e12) { return (0.0, 1.0, 0.0) }
+    (x / size, y / size, z / size)
+}
+
+// Normal of the triangle, with a length of one.
+priv fn across(p: [f32], a: u64, b: u64, c: u64) -> (f32, f32, f32) {
+    let (ux, uy, uz) = (p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2])
+    let (vx, vy, vz) = (p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2])
+    let (x, y, z) = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+    let size = (x * x + y * y + z * z).sqrt()
+    if !(size > 1.0e-30 && size < 1.0e30) { return (0.0, 0.0, 0.0) }
+    (x / size, y / size, z / size)
+}
