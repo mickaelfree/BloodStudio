@@ -19,6 +19,7 @@ FILES = (
     'agents/README.md', 'agents/bloodstudio.mjs', 'agents/index.html',
     'agents/interface.css', 'agents/interface.js', 'agents/protocol.mjs',
     'agents/ui.mjs', 'agents/workspace.mjs', 'agents/compare.mjs', 'agents/mesh.mjs',
+    'agents/art.mjs',
     'docs/AGENTS.md', 'docs/media/bloodstudio.png', 'docs/media/wordmark.svg',
     'examples/JumpLab/.gitignore', 'examples/JumpLab/JumpLab.project.json',
     'examples/JumpLab/Jump.server.luau', 'examples/JumpLab/TrailGuide.client.luau',

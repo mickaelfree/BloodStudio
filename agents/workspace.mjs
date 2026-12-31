@@ -682,10 +682,12 @@ export class Workspace {
   }
 
   supportsArt() {
+    if (this.#options.portable || this.#options.engine === false) return false;
     return Boolean(artBinary(this.#options.art));
   }
 
   supportsPlaytest() {
+    if (this.#options.portable || this.#options.engine === false) return false;
     try {
       executable(hostTool(this.#options.lune, 'LUNE_BIN', 'lune'));
       return true;

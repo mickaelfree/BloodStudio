@@ -29,7 +29,7 @@ function request(root, calls) {
   const input = messages.map((message, id) => JSON.stringify({
     jsonrpc: '2.0', id: id === 1 ? undefined : id, ...message
   })).join('\n') + '\n';
-  const p = spawnSync(process.execPath, [cli, 'mcp', '--project', root, '--portable'], {
+  const p = spawnSync(process.execPath, [cli, 'mcp', '--project', root], {
     input, encoding: 'utf8', timeout: 20000, env: { ...process.env, BLOODSTUDIO_ART: art }
   });
   assert.ifError(p.error);

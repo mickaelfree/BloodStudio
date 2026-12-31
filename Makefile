@@ -10,25 +10,30 @@ BLOOD_TOOLCHAIN ?= 0.0.26
 export BLOOD_TOOLCHAIN
 export PATH := $(TOOLS):$(PATH)
 
-.PHONY: all studio check test bench example tools art pipeline
+.PHONY: all fetch studio check test bench example tools art pipeline
 all: studio
 
-studio:
+# Official packages used by the audio and art tools. Run once while online.
+# Later builds also work with BLOOD_OFFLINE=1.
+fetch:
+	cd studio && blood pkg fetch
+	cd art && blood pkg fetch
+
+studio: fetch
 	mkdir -p "$(BUILD)"
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
 	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
 
-art:
+art: fetch
 	mkdir -p "$(BUILD)"
-	cd art && blood pkg fetch
 	cd art && blood build --release art.main --opt 2 -o "$(ART)"
 
 tools:
 	bash tools/install-rojo-lune.sh "$(TOOLS)"
 
-check:
+check: fetch
 	cd studio && blood check && blood lint && blood test && blood test --engine native --release
-	cd art && blood pkg fetch && blood check && blood lint && blood test
+	cd art && blood check && blood lint && blood test
 	$(PYTHON) tools/bench.py --check-only
 
 test: studio art check sculta

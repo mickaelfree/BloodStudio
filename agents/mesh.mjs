@@ -313,12 +313,13 @@ export async function blender_status() {
 
 export async function blender_mesh(root, { input, output, decimate, tris, cleanup } = {}) {
   directory(root);
+  // Reject unsafe paths even when the optional converter is missing.
+  const src = existingFile(root, input);
+  const dst = newFile(root, output);
   const blender = findBlender();
   if (!blender) return { ok: true, skipped: true, reason: 'blender not installed' };
   const script = locatePipeline();
   check(script, 'Mesh pipeline is unavailable.');
-  const src = existingFile(root, input);
-  const dst = newFile(root, output);
   const args = [script, 'blender', '--in', src, '--out', dst];
   if (decimate !== undefined && decimate !== '') {
     const ratio = Number(decimate);

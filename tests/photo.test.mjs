@@ -207,7 +207,8 @@ test('verify staged photo bytes before linking in an isolated copy', {
   fs.mkdirSync(path.join(sandbox,'agents'));
   fs.mkdirSync(path.join(sandbox,'build'));
   const entry = path.join(sandbox,'agents','workspace.mjs');
-  fs.copyFileSync(new URL('../agents/workspace.mjs',import.meta.url),entry);
+  for(const file of ['workspace.mjs','art.mjs'])
+    fs.copyFileSync(new URL('../agents/'+file,import.meta.url),path.join(sandbox,'agents',file));
   const pixels = Buffer.alloc(512*(512*3+1));
   const packet = Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
     chunk('IHDR',Buffer.concat([u32(512),u32(512),Buffer.from([8,2,0,0,0])])),
