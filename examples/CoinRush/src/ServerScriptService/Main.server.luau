@@ -127,8 +127,9 @@ local function main()
     players.PlayerAdded:Connect(function(player: any)
     return print("welcome " .. tostring(player.Name))
     end)
-    for __t1 = 0, __bs.len(__bs.from_list(players:GetPlayers())) - 1 do
-        local player = __bs.from_list(players:GetPlayers())[__t1]
+    local __t2 = __bs.from_list(players:GetPlayers())
+    for __t1 = 0, __bs.len(__t2) - 1 do
+        local player = __t2[__t1]
         print("already here " .. tostring(player.Name))
     end
 end

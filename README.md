@@ -20,9 +20,11 @@
 **New: one `studio` command for whole games** · Blood code, maps and screens in, one Roblox place out. Read the [architecture and swarm guide](docs/ARCHITECTURE.md) (French).
 
 ```sh
-make studio
+make game-tools              # after tools/cloud-setup.sh
 build/studio new MyGame
 build/studio test MyGame     # game rules as native Blood
+build/studio play MyGame     # play the whole game offline and check the result
+build/studio make MyGame     # game, icon, thumbnail, sounds, videos and metrics
 build/studio build MyGame    # MyGame/build/MyGame.rbxlx, open it in Roblox Studio
 ```
 

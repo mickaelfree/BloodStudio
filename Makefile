@@ -3,6 +3,7 @@ PYTHON ?= python3
 BUILD := $(CURDIR)/build
 BIN := $(BUILD)/bloodstudio
 ART := $(BUILD)/bloodstudio-art
+LUAU_SRC ?= $(HOME)/.blood-studio/luau0-src
 TOOLS := $(BUILD)/tools
 # studio/workspace.blood pins 0.0.26, but tools/ and modules/ sit outside that
 # workspace. Export the pin so a newer default compiler cannot fail `make test`.
@@ -37,7 +38,7 @@ check: fetch
 	cd art && blood check && blood lint && blood test
 	$(PYTHON) tools/bench.py --check-only
 
-test: studio art check sculta
+test: game-tools art check
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
@@ -67,10 +68,15 @@ example: studio
 
 # Full path of one game: check, build twice, native tests, then reopen the place.
 .PHONY: smoke smoke-editor
-smoke-editor: studio native
+smoke-editor: game-tools native
 	bash tests/studio_editor.sh
 
-smoke: studio tools
+# Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
+.PHONY: game-tools
+game-tools: studio sculta photo
+	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
+
+smoke: game-tools tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 
 .PHONY: desktop dashboard sculta test-fusion photo

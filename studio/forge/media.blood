@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Play a game offline, then make its pictures, sounds and videos.
+namespace forge
+
+priv struct Fed { ok: bool, out: Vec<u8>, err: str }
+
+// The other programs live beside this one.
+priv fn beside(name: str) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return name.clone() }
+    let dir = std.path.parent(me) catch { std.NotFound => return name.clone() }
+    "$dir/$name"
+}
+
+priv fn start(dir: str, words: Vec<str>, seconds: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(words)
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+}
+
+// Send everything, then read everything: the helpers answer after stdin ends.
+priv fn talk(mut child: std.sys.IoChild, data: [u8]) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(data)?
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut out)? > 0 {}
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64) -> Fed needs { std.sys.Process } {
+    try {
+        let child = start(dir, words, seconds)?
+        // A program that stops early still explains itself on stderr.
+        let out = talk(mut child, data) catch { std.sys.IoError { .. } => [] }
+        let done = std.sys.IoChild.close(move child)?
+        Fed { ok: done.status == (.Code { code: 0 }), out, err: done.stderr.trim().clone() }
+    } catch { std.sys.IoError { kind, .. } => Fed { ok: false, out: [], err: "${words[0]}: $kind" } }
+}
+
+/// Replace each .sculta source by the blocks made from it.
+priv fn shape_models(mut all: Vec<Source>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadTask, std.sys.IoError } {
+    let tool = beside("sculta-blood")
+    if !std.sys.Fs.exists(tool)? { return }
+    for i in 0u64..all.len() {
+        if !(kind_of(all[i].path) is .Mesh) { continue }
+        let path = all[i].path.clone()
+        let text = try {
+            let shape = shape_of(all[i].text)?
+            let temp = std.r#test.TempDir.with_prefix("studio-model")?
+            let made = feed(temp.path(), [tool.clone(), "eval", "--strict", "--no-fs", "--scene", "--json", "--out", "model.obj"], all[i].text, 20)
+            let obj = if made.ok { std.sys.Fs.read_text("${temp.path()}/model.obj") ?? "" } else { "" }
+            temp.close()?
+            if obj.is_empty() { fail BadModel { reason: if made.err.is_empty() { "Sculta refused this model" } else { made.err } } }
+            model_scene(obj, shape)?
+        } catch {
+            BadModel { reason } => fail BadTask { reason: "$path: $reason" },
+            _ => ?,
+        }
+        all[i] = Source { path: "models/${stem(path)}.scene", text }
+    }
+}
+
+pub struct Session {
+    program: str,
+    parts: str,
+    blocks: Vec<Block>,
+    start: scene.Vec3,
+}
+
+priv fn session(all: Vec<Source>) -> Session fails { BadTask } {
+    let maps = chunks(all) catch { BadModel { reason } => fail BadTask { reason } }
+    let blocks = Vec.new<Block>()
+    let start = scene.vec(0.0, 0.0, 0.0)
+    let found = false
+    for c in maps {
+        for id in 1u64..(c.world.capacity() + 1) {
+            let .Some(p) = c.world.part(id) else { continue }
+            blocks.push(Block { at: p.position, size: p.size, color: p.color ?? 0xbfcbd6 })
+            if !found && p.class_name() == "SpawnLocation" {
+                start = scene.vec(p.position.x, p.position.y + p.size.y * 0.5, p.position.z)
+                found = true
+            }
+        }
+    }
+    Session { program: play_program(all), parts: play_parts(maps), blocks, start }
+}
+
+pub struct Moment { result: sim.Outcome, blocks: Vec<Block> }
+
+/// Play from the beginning until `stop`, and return the visible world.
+priv fn moment(s: Session, steps: Vec<sim.Step>, stop: f32) -> Moment needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let ran = feed("/", [beside("bloodstudio-luau")], sim.finish(s.program, s.parts, steps, stop), 10)
+    let result = sim.read_log(ran.err)
+    if !ran.ok && !result.finished {
+        fail BadTask { reason: if ran.err.is_empty() { "bloodstudio-luau is missing, run make luau" } else { ran.err } }
+    }
+    let blocks = s.blocks.clone()
+    let text = std.text.from_utf8_lossy(ran.out)
+    for line in text.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() != 10 { continue }
+        let v = Vec.new<f32>()
+        for word in w { v.push(std.num.parse_f32(word) ?? 0.0) }
+        let b = Block { at: scene.vec(v[1], v[2], v[3]), size: scene.vec(v[4], v[5], v[6]),
+            color: v[7].to_i32().to_u32() * 65536 + v[8].to_i32().to_u32() * 256 + v[9].to_i32().to_u32() }
+        let id = std.num.parse_u64(w[0]) ?? 0
+        if id >= 1 && id <= s.blocks.len() { blocks[id - 1] = b } else { blocks.push(b) }
+    }
+    let seen = Vec.new<Block>()
+    for b in blocks { if b.size.x > 0.0 { seen.push(b) } }
+    Moment { result, blocks: seen }
+}
+
+priv fn steps_of(all: Vec<Source>, name: str) -> Vec<sim.Step> fails { BadTask } {
+    if name.is_empty() { return [] }
+    for s in all {
+        if (kind_of(s.path) is .Play) && stem(s.path) == name {
+            return sim.parse(s.text) catch { sim.Bad { line, reason } => fail BadTask { reason: "${s.path} line $line: $reason" } }
+        }
+    }
+    fail BadTask { reason: "play/$name.play does not exist" }
+}
+
+priv fn last_time(steps: Vec<sim.Step>) -> f32 {
+    let out: f32 = 0.0
+    for s in steps { out = out.max(s.at) }
+    out
+}
+
+priv struct Played { name: str, seconds: f32, result: sim.Outcome }
+
+priv fn Played.ok(p: Played) -> bool {
+    p.result.finished && p.result.errors == 0 && p.result.failed.is_empty() && !p.result.passed.is_empty()
+}
+
+priv fn Played.json(p: Played) -> str {
+    "{\"name\":${quote(p.name)},\"ok\":${p.ok()},\"seconds\":${p.seconds},\"parts\":${p.result.parts},\"errors\":${p.result.errors},\"passed\":${quoted_list(p.result.passed)},\"failed\":${quoted_list(p.result.failed)},\"screen\":${quoted_list(p.result.texts)},\"log\":${quoted_list(p.result.log)}}"
+}
+
+priv fn play_all(all: Vec<Source>, s: Session) -> Vec<Played> needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let out = Vec.new<Played>()
+    for source in all {
+        if !(kind_of(source.path) is .Play) { continue }
+        let name = stem(source.path)
+        let steps = steps_of(all, name)?
+        let stop = last_time(steps) + 0.5
+        let Moment { result, .. } = moment(s, steps, stop)?
+        out.push(Played { name, seconds: stop, result: move result })
+    }
+    out
+}
+
+// Highest surface under a point, so the figure walks on the ground.
+priv fn floor_at(blocks: Vec<Block>, x: f32, z: f32, limit: f32) -> f32 {
+    let best: f32 = -100000.0
+    for b in blocks {
+        if (b.at.x - x).abs() > b.size.x * 0.5 || (b.at.z - z).abs() > b.size.z * 0.5 { continue }
+        let top = b.at.y + b.size.y * 0.5
+        if top <= limit && top > best { best = top }
+    }
+    if best < -99999.0 { limit } else { best }
+}
+
+priv fn walker(s: Session, moves: Vec<sim.Move>, t: f32) -> scene.Vec3 {
+    let from = s.start
+    let from_time: f32 = 0.0
+    for m in moves {
+        let feet = scene.vec(m.x, floor_at(s.blocks, m.x, m.z, m.y), m.z)
+        if t < m.at {
+            // Leave one second before the touch.
+            let k = ((t - from_time.max(m.at - 1.0)) / (m.at - from_time.max(m.at - 1.0)).max(0.01)).max(0.0).min(1.0)
+            return scene.vec(mix(from.x, feet.x, k), mix(from.y, feet.y, k), mix(from.z, feet.z, k))
+        }
+        from = feet
+        from_time = m.at
+    }
+    from
+}
+
+pub struct Made { path: str, kind: str, bytes: u64, sha256: str }
+
+priv fn keep(root: str, name: str, kind: str, data: Vec<u8>, mut out: Vec<Made>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "build/media/$name"
+    std.sys.Fs.write_atomic("$root/$path", data)?
+    out.push(Made { path, kind: kind.clone(), bytes: data.len(), sha256: bytes_hash(data) })
+}
+
+priv fn make_photo(root: str, all: Vec<Source>, s: Session, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+    let p = photo_of(source.text)?
+    let steps = steps_of(all, p.play)?
+    let now = moment(s, steps, p.at)?
+    let blocks = now.blocks.clone()
+    let feet = walker(s, now.result.moves, p.at)
+    for b in figure(feet, 0.35) { blocks.push(b) }
+    let w: u64 = if p.kind == "icon" { 1024 } else { 1920 }
+    let h: u64 = if p.kind == "icon" { 1024 } else { 1080 }
+    let lens = frame_all(now.blocks, p.yaw, p.pitch, p.distance)
+    let raw = png(smooth(picture(blocks, lens, w * 2, h * 2), w * 2, h * 2), w, h)
+    let words: Vec<str> = [beside("bloodstudio-photo"), p.kind.clone(), "100", "50", "50"]
+    for e in p.effects { words.push("$e") }
+    words.push(p.title.clone())
+    let edited = feed("", words, raw, 60)
+    if !edited.ok { fail BadTask { reason: "${source.path}: ${if edited.err.is_empty() { "Blood Photo failed" } else { edited.err }}" } }
+    keep(root, "${stem(source.path)}.png", p.kind, edited.out, mut out)?
+}
+
+priv fn make_sound(root: str, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+    let s = sound_of(source.text)?
+    let path = "$root/build/media/${stem(source.path)}.wav"
+    let words: Vec<str> = [beside("bloodstudio-audio")]
+    if s.music.is_empty() {
+        for w in ["sfx", "--preset", s.preset, "--seed", "${s.seed}", "--out", path.clone()] { words.push(w.clone()) }
+    } else {
+        for w in ["music", "--preset", s.music, "--bars", "${s.bars}", "--out", path.clone()] { words.push(w.clone()) }
+    }
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let ran = feed("", words, "", 60)
+    if !ran.ok { fail BadTask { reason: "${source.path}: ${if ran.err.is_empty() { "the audio tool failed" } else { ran.err }}" } }
+    let data = std.sys.Fs.read(path)?
+    keep(root, "${stem(source.path)}.wav", "sound", data, mut out)?
+}
+
+priv const FRAMES: u64 = 24
+priv const LONGEST: f32 = 60.0
+
+// Film a play script. The world is played again for each half second.
+priv fn make_video(root: str, all: Vec<Source>, s: Session, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
+    let v = video_of(source.text)?
+    let steps = steps_of(all, v.play)?
+    let length = (last_time(steps) + 2.0).min(LONGEST)
+    let name = stem(source.path)
+    let target = "$root/build/media/$name.mp4"
+    if std.sys.Fs.exists(target)? { std.sys.Fs.remove(target)? }
+    let words: Vec<str> = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${v.width}x${v.height}", "-r", "$FRAMES", "-i", "-"]
+    let track = "$root/build/media/.$name-music.wav"
+    if !v.music.is_empty() {
+        if std.sys.Fs.exists(track)? { std.sys.Fs.remove(track)? }
+        let made = feed("", [beside("bloodstudio-audio"), "music", "--preset", v.music.clone(), "--bars", "16", "--out", track.clone()], "", 60)
+        if !made.ok { fail BadTask { reason: "${source.path}: ${made.err}" } }
+        for w in ["-stream_loop", "-1", "-i", track.clone(), "-shortest", "-c:a", "aac", "-b:a", "128k"] { words.push(w.clone()) }
+    }
+    for w in ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "2", "-map_metadata", "-1", "-fflags", "+bitexact", "-movflags", "+faststart", target.clone()] { words.push(w.clone()) }
+    let whole = moment(s, steps, length)?
+    let now = moment(s, steps, 0.01)?
+    let child = start("", words, 300)?
+    let loaded: u64 = 0
+    let failed = try {
+        for f in 0..(length * FRAMES.to_f32()).to_i32().to_u64() {
+            let t = f.to_f32() / FRAMES.to_f32()
+            let slot = f / (FRAMES / 2)
+            if slot != loaded { loaded = slot; now = moment(s, steps, t + 0.01)? }
+            let feet = walker(s, whole.result.moves, t)
+            let before = walker(s, whole.result.moves, (t - 0.08).max(0.0))
+            let walking = (feet.x - before.x).abs() + (feet.z - before.z).abs() > 0.001
+            let blocks = now.blocks.clone()
+            for b in figure(feet, if walking { (t * 14.0).sin() * 0.7 } else { 0.0 }) { blocks.push(b) }
+            // Open on the whole map, then follow the player.
+            let far = frame_all(s.blocks, 35.0 + (t * 0.5).sin() * 18.0, 26.0, 0.95)
+            let close = orbit(scene.vec(feet.x, feet.y + 3.0, feet.z), 22.0, 35.0 + (t * 0.5).sin() * 18.0, 24.0)
+            let k = (t / 1.8).min(1.0)
+            let ease = k * k * (3.0 - 2.0 * k)
+            let lens = Lens {
+                eye: scene.vec(mix(far.eye.x, close.eye.x, ease), mix(far.eye.y, close.eye.y, ease), mix(far.eye.z, close.eye.z, ease)),
+                target: scene.vec(mix(far.target.x, close.target.x, ease), mix(far.target.y, close.target.y, ease), mix(far.target.z, close.target.z, ease)),
+            }
+            child.write_all(picture(blocks, lens, v.width, v.height))?
+        }
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "ffmpeg stopped: $kind",
+        BadTask { reason } => reason,
+    }
+    child.close_stdin()
+    let done = std.sys.IoChild.close(move child)?
+    if !v.music.is_empty() { std.sys.Fs.remove(track)? }
+    if !failed.is_empty() || done.status != (.Code { code: 0 }) {
+        fail BadTask { reason: "${source.path}: $failed ${done.stderr.trim()}" }
+    }
+    let data = std.sys.Fs.read(target)?
+    keep(root, "$name.mp4", "video", data, mut out)?
+}
+
+priv fn make_media(root: str, all: Vec<Source>, s: Session) -> Vec<Made> needs { std.sys.Fs, std.sys.Process } fails { BadTask, std.sys.IoError } {
+    let out = Vec.new<Made>()
+    std.sys.Fs.make_dir_all("$root/build/media")?
+    for source in all {
+        try {
+            match kind_of(source.path) {
+                .Image => make_photo(root, all, s, source, mut out)?,
+                .Sound => make_sound(root, source, mut out)?,
+                .Video => make_video(root, all, s, source, mut out)?,
+                _ => {},
+            }
+        } catch { BadRecipe { reason } => fail BadTask { reason: "${source.path}: $reason" }, _ => ? }
+    }
+    out
+}
+
+priv fn metrics_json(all: Vec<Source>, built: Built, s: Session, played: Vec<Played>, made: Vec<Made>, build_ms: u64) -> str {
+    let lines: u64 = 0
+    let tests: u64 = 0
+    for source in all {
+        if source.path.starts_with("code/") { for line in source.text.lines() { if !line.trim().is_empty() { lines += 1 } } }
+        if kind_of(source.path) is .Test { for line in source.text.lines() { if line.starts_with("test ") { tests += 1 } } }
+    }
+    let passed: u64 = 0
+    for p in played { if p.ok() { passed += 1 } }
+    let bytes: u64 = 0
+    for m in made { bytes += m.bytes }
+    "{\"place_bytes\":${built.place.len()},\"parts\":${s.blocks.len()},\"scripts\":${built.scripts},\"modules\":${built.modules},\"screens\":${built.screens},\"blood_lines\":$lines,\"rule_tests\":$tests,\"plays\":${played.len()},\"plays_passed\":$passed,\"media_files\":${made.len()},\"media_bytes\":$bytes,\"compose_ms\":$build_ms}"
+}
+
+priv fn size_text(n: u64) -> str {
+    if n < 1000 { "$n octets" } else if n < 1000000 { "${(n + 500) / 1000} Ko" } else { "${n / 1000000},${(n % 1000000) / 100000} Mo" }
+}
+
+/// One page to look at a game: images, video, sounds, play results, numbers.
+priv fn page(name: str, built: Built, s: Session, played: Vec<Played>, made: Vec<Made>) -> str {
+    let out = "<!doctype html>\n<html lang=\"fr\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>$name</title>\n<style>body{margin:0 auto;max-width:60rem;padding:1.5rem;font:16px/1.5 system-ui,sans-serif;background:#14181f;color:#e9edf3}h1,h2{line-height:1.2}img,video{max-width:100%;max-height:75vh;border-radius:8px}img.icon{width:12rem}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem}dt{color:#a4b0c0}dd{margin:0;font-size:1.5rem}li.bad{color:#ff8f8f}figure{margin:1rem 0}</style>\n<h1>$name</h1>\n"
+    for m in made {
+        let file = m.path[12..m.path.len()].clone()
+        if m.kind == "thumbnail" || m.kind == "icon" { out.push("<figure><img class=\"${m.kind}\" src=\"media/$file\" alt=\"$file\"><figcaption>$file · ${size_text(m.bytes)}</figcaption></figure>\n") }
+        if m.kind == "video" { out.push("<figure><video controls src=\"media/$file\"></video><figcaption>$file · ${size_text(m.bytes)}</figcaption></figure>\n") }
+        if m.kind == "sound" { out.push("<figure><audio controls src=\"media/$file\"></audio><figcaption>$file · ${size_text(m.bytes)}</figcaption></figure>\n") }
+    }
+    out.push("<h2>Métriques</h2>\n<dl>")
+    for (label, value) in [("Taille du jeu", size_text(built.place.len())), ("Blocs", "${s.blocks.len()}"), ("Scripts", "${built.scripts + built.modules}"), ("Écrans", "${built.screens}"), ("Parties simulées", "${played.len()}")] {
+        out.push("<div><dt>$label</dt><dd>$value</dd></div>")
+    }
+    out.push("</dl>\n<h2>Parties simulées</h2>\n")
+    for p in played {
+        out.push("<h3>${xml_text(p.name)} · ${if p.ok() { "réussie" } else { "à corriger" }}</h3><ul>")
+        for c in p.result.passed { out.push("<li>${xml_text(c)}</li>") }
+        for c in p.result.failed { out.push("<li class=\"bad\">${xml_text(c)}</li>") }
+        for line in p.result.log { if line.starts_with("@error") { out.push("<li class=\"bad\">${xml_text(line)}</li>") } }
+        out.push("</ul>\n")
+    }
+    out.push("</html>\n")
+    out
+}
+
+priv fn play_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let _ = game_name(root)?
+    let all = sources(root)?
+    let built = compose(all)
+    if !built.issues.is_empty() { fail BadTask { reason: "${built.issues[0].path}: ${built.issues[0].message}" } }
+    let played = play_all(all, session(all)?)?
+    if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
+    let ok = true
+    let rows = Vec.new<str>()
+    for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"plays\":[${std.text.join(rows, ",")}]}\n")?
+    if ok { 0 } else { 2 }
+}
+
+/// Build the place, play it, then make every picture, sound and video.
+priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let name = game_name(root)?
+    let all = sources(root)?
+    let before = std.sys.Clock.now()
+    let built = compose(all)
+    let ms = (std.sys.Clock.now() - before) / 1000000
+    if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
+    let s = session(all)?
+    let played = play_all(all, s)?
+    let ok = true
+    let rows = Vec.new<str>()
+    for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
+    std.sys.Fs.make_dir_all("$root/build")?
+    std.sys.Fs.write_atomic("$root/build/$name.rbxlx", built.place)?
+    // A game that fails its own play script gets no advertising.
+    let made = if ok { make_media(root, all, s)? } else { [] }
+    let files = Vec.new<str>()
+    for m in made { files.push("{\"path\":${quote(m.path)},\"kind\":\"${m.kind}\",\"bytes\":${m.bytes},\"sha256\":\"${m.sha256}\"}") }
+    let metrics = metrics_json(all, built, s, played, made, ms)
+    std.sys.Fs.write_atomic("$root/build/metrics.json", "$metrics\n")?
+    std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, made))?
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"place\":\"build/$name.rbxlx\",\"page\":\"build/$name.html\",\"plays\":[${std.text.join(rows, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
+    if ok { 0 } else { 2 }
+}

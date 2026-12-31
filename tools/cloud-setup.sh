@@ -11,7 +11,7 @@ if [[ $(id -u) -ne 0 ]]; then sudo=sudo; fi
 # fails if a package we need is missing.
 $sudo apt-get update -qq || echo "Some package sources could not be refreshed." >&2
 $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-  clang lld make ffmpeg pkg-config unzip libpng-dev libpango1.0-dev libgtk-4-dev \
+  clang g++ curl lld make ffmpeg pkg-config unzip libpng-dev libpango1.0-dev libgtk-4-dev \
   libgtksourceview-5-dev libcurl4-openssl-dev libjansson-dev libsoup-3.0-dev \
   libwayland-dev libwayland-bin wayland-protocols adwaita-icon-theme >/dev/null
 
@@ -21,5 +21,6 @@ if ! "$home/bin/blood" --version 2>/dev/null | grep -q '^blood 0\.0\.26'; then
   ln -sfn "$toolchain" "$home/bin"
 fi
 export PATH="$home/bin:$PATH"
+bash "$root/tools/fetch-luau.sh" "$home/luau0-src"
 make -C "$root" tools fetch
 echo "Ready. Add to PATH: $home/bin:$root/build/tools"

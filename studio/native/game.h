@@ -77,7 +77,9 @@ static gboolean game_step(gpointer data) {
         test_step = 2;
         break;
     case 2:
-        if (mode != 1) break;
+        if (mode != 1 || !strstr(gtk_label_get_text(GTK_LABEL(message)), "YOU WIN")) break;
+        g_print("scripts ran\n"); fflush(stdout);
+        if (!test_capture("game-play.png")) break;
         test_click(15);
         test_step = 3;
         break;

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Play a whole game in the window. The simulator is deterministic, so each
+// refresh plays every script again from the start with all touches so far.
+namespace native_editor
+
+priv const REFRESH: f32 = 0.5
+priv const LONGEST_PLAY: f32 = 600.0
+
+pub struct Live {
+    priv program: str,
+    priv parts: str,
+    priv base: scene.Scene,
+    // Simulator number, then slot in the visible world.
+    priv slots: Vec<(u64, u64)>,
+    priv known: u64,
+    priv steps: Vec<sim.Step>,
+    priv touching: Vec<(u64, u64)>,
+    priv clock: f32 = 0.0,
+    priv next: f32 = 0.0,
+}
+
+priv fn player_name(second: bool) -> str { if second { "Joueur2" } else { "Joueur" } }
+
+priv fn live_world(base: scene.Scene, first: Vec<(u64, u64)>, known: u64, updates: str) -> (scene.Scene, Vec<(u64, u64)>) fails { scene.Error } {
+    let world = base.clone()
+    let slots = first.clone()
+    for line in updates.lines() {
+        let args = std.text.split_whitespace(line)
+        if args.len() != 10 { continue }
+        let id = std.num.parse_u64(args[0]) catch { _ => fail .Number }
+        let position = scene.vec(scalar(args[1])?, scalar(args[2])?, scalar(args[3])?)
+        let size = scene.vec(scalar(args[4])?, scalar(args[5])?, scalar(args[6])?)
+        let color = component(args[7])? * 65536 + component(args[8])? * 256 + component(args[9])?
+        if id > known {
+            let slot = world.add("Objet", position, size)?
+            world.paint(color)?
+            slots.push((id, slot))
+            continue
+        }
+        for i in 0u64..slots.len() {
+            let (number, slot) = slots[i]
+            if number != id { continue }
+            world.select(slot)?
+            if size.x == 0.0 { world.delete()?; break }
+            let .Some(p) = world.part(slot) else { break }
+            world.update(p.name, position, local_size(size, p.yaw))?
+            world.paint(color)?
+            break
+        }
+    }
+    world.clear_selection()
+    world.finish_import()
+    (world, slots)
+}
+
+// The avatar box is 2 x 4 x 2. A small margin counts a block it rests against.
+priv fn in_contact(p: scene.Part, at: scene.Vec3) -> bool {
+    (p.position.x - at.x).abs() <= p.size.x * 0.5 + 1.1 &&
+        (p.position.y - at.y).abs() <= p.size.y * 0.5 + 2.1 &&
+        (p.position.z - at.z).abs() <= p.size.z * 0.5 + 1.1
+}
+
+pub fn Editor.start_live(mut e: Editor) needs { Ui, std.sys.Fs } {
+    let .Some(g) = e.game.clone() else { return }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("${g.root}/build/editor.play", 2097152) catch { std.sys.IoError { .. } => {
+        Ui.set(8, "Les scripts du jeu sont absents. Lancez studio sync.")
+        return
+    } }
+    let program = data.to_str() catch { std.Malformed { .. } => return }
+    let parts = ""
+    let slots = Vec.new<(u64, u64)>()
+    for slot in 1u64..(e.file.parts.capacity() + 1) {
+        let .Some(p) = e.file.parts.part(slot) else { continue }
+        let folder = "Map"
+        for m in g.maps {
+            if slot >= m.first && slot <= m.last {
+                folder = (std.path.file_name(m.path) catch { std.NotFound => "Map" }).split(".")[0].clone()
+            }
+        }
+        slots.push((slots.len() + 1, slot))
+        parts.push(p.play_line(slots.len(), folder))
+    }
+    let at = e.player.position
+    parts.push("__start(${at.x},${at.y},${at.z})\n")
+    let steps = Vec.new<sim.Step>()
+    steps.push(sim.Step { at: 0.0, action: "join", args: [player_name(false)] })
+    if e.duo { steps.push(sim.Step { at: 0.0, action: "join", args: [player_name(true)] }) }
+    e.live = .Some(Live { program, parts, base: e.file.parts.clone(), known: slots.len(), slots: move slots, steps: move steps, touching: [] })
+    e.live_tick(0.0)
+}
+
+pub fn Editor.live_tick(mut e: Editor, dt: f32) needs { Ui } {
+    let .Some(live) = e.live.clone() else { return }
+    live.clock += dt
+    let now = Vec.new<(u64, u64)>()
+    let touched = false
+    for who in 0u64..(if e.duo { 2 } else { 1 }) {
+        let at = if who == 1 { e.player2.position } else { e.player.position }
+        for (number, slot) in live.slots {
+            let .Some(p) = e.file.parts.part(slot) else { continue }
+            if !in_contact(p, at) { continue }
+            now.push((who, number))
+            if !live.touching.contains((who, number)) {
+                live.steps.push(sim.Step { at: live.clock, action: "touch", args: [player_name(who == 1), "#$number"] })
+                touched = true
+            }
+        }
+    }
+    live.touching = move now
+    if touched || live.clock >= live.next {
+        live.next = live.clock + REFRESH
+        let source = sim.finish(live.program, live.parts, live.steps, live.clock + 0.01)
+        let status = if live.clock > LONGEST_PLAY || source.len() > 2097152 { 9i32 } else { Ui.execute(source) }
+        if status == -1 {
+            Ui.set(8, "Module Luau absent. Lancez make luau pour exécuter les scripts.")
+            e.live = .None
+            return
+        }
+        if status != 0 {
+            Ui.set(8, "Les scripts sont arrêtés : partie trop longue ou calcul trop lourd. Relancez Jouer.")
+            e.live = .None
+            return
+        }
+        let seen = sim.read_log(read_field(9))
+        let (world, slots) = live_world(live.base, live.slots_at_start(), live.known, read_field(10)) catch { err => {
+            Ui.set(8, "Un script a créé un bloc invalide ($err).")
+            e.live = .None
+            return
+        } }
+        e.file.parts = move world
+        live.slots = move slots
+        let lines = Vec.new<str>()
+        for t in seen.texts {
+            // PLAYER NAME TEXT: the first player's screen is shown.
+            let words = t.split(" ")
+            if words.len() > 2 && words[0] == player_name(false) { lines.push(std.text.join(words[2..words.len()].to_vec(), " ")) }
+        }
+        if !seen.log.is_empty() { lines.push(seen.log[seen.log.len() - 1].clone()) }
+        let state = if seen.errors > 0 { "Erreur" } else { "En jeu" }
+        Ui.set(8, "$state   ›   ${std.text.join(lines, "   /   ")}")
+    }
+    e.live = .Some(move live)
+}
+
+priv fn Live.slots_at_start(l: Live) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    for (number, slot) in l.slots { if number <= l.known { out.push((number, slot)) } }
+    out
+}
+
+test "scripts move, remove and create visible blocks" {
+    let base = scene.Scene.new()
+    let _ = base.add("A", scene.vec(0.0, 0.0, 0.0), scene.vec(2.0, 2.0, 2.0))?
+    let _ = base.add("B", scene.vec(9.0, 0.0, 0.0), scene.vec(2.0, 2.0, 2.0))?
+    let slots: Vec<(u64, u64)> = [(1, 1), (2, 2)]
+    let (world, after) = live_world(base, slots, 2, "1 0 5 0 2 2 2 255 0 0\n2 9 0 0 0 0 0 0 0 0\n3 1 1 1 1 1 1 0 255 0\n")?
+    let .Some(moved) = world.part(1) else { assert false; return }
+    assert moved.position.y == 5.0 && world.part(2).is_none()
+    assert after.len() == 3 && world.live_count() == 2
+    assert in_contact(moved, scene.vec(0.0, 8.0, 0.0))
+    assert !in_contact(moved, scene.vec(0.0, 8.5, 0.0))
+}

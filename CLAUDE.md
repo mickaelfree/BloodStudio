@@ -7,11 +7,13 @@ Outils en Blood pour créer des jeux Roblox. Architecture : `docs/ARCHITECTURE.m
 ```sh
 bash tools/cloud-setup.sh      # une fois : paquets, Blood, Rojo, Lune
 export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
-make studio
+make game-tools
 ```
 
 ## Vérifier
 
+- `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
+- `build/studio make games/NOM` : jeu, images, sons, vidéos, métriques et page `build/NOM.html`.
 - `make smoke` : jeux complets, de Blood à la place relue. À lancer souvent.
 - `make smoke-editor` : un jeu ouvert dans la fenêtre reçoit et publie des changements.
 - `make check` : types, lint et tests Blood.

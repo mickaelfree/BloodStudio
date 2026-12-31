@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The simulator speaks Luau because it runs the Luau sent to Roblox.
+namespace sim
+
+priv const RUNTIME: str = r##"-- SPDX-License-Identifier: GPL-3.0-only
+-- Offline stand-in for the Roblox runtime. Virtual time, no network, no files.
+-- The same events always give the same result, so a session can be replayed.
+local send = __bs_update
+__bs_update = nil
+local clock, queue, order = 0, {}, 0
+local logs, checks, failures = {}, {}, 0
+local rawPrint = print
+local function show(...)
+	local out = {}
+	for i = 1, select("#", ...) do out[i] = tostring((select(i, ...))) end
+	return table.concat(out, " ")
+end
+local function log(text) table.insert(logs, text) end
+print = function(...) log(show(...)) end
+warn = function(...) log("warn: " .. show(...)) end
+local function guard(fn, ...)
+	local thread = type(fn) == "thread" and fn or coroutine.create(fn)
+	local ok, reason = coroutine.resume(thread, ...)
+	if not ok then
+		failures += 1
+		log("@error " .. tostring(reason))
+	end
+	return thread
+end
+local function at(when, fn, ...)
+	order += 1
+	table.insert(queue, { when = when, order = order, fn = fn, args = table.pack(...) })
+end
+local active = nil -- player whose LocalScripts are running
+
+local function signal()
+	local self = { list = {}, waiting = {} }
+	function self:Connect(fn)
+		assert(type(fn) == "function", "Connect needs a function")
+		local link = { Connected = true, fn = fn, owner = active }
+		table.insert(self.list, link)
+		function link:Disconnect() self.Connected = false end
+		return link
+	end
+	function self:Once(fn)
+		local link
+		link = self:Connect(function(...) link:Disconnect() fn(...) end)
+		return link
+	end
+	function self:Wait()
+		table.insert(self.waiting, coroutine.running())
+		return coroutine.yield()
+	end
+	return self
+end
+local function fire(self, ...)
+	local waiting = self.waiting
+	self.waiting = {}
+	for _, link in table.clone(self.list) do
+		if link.Connected then
+			local before = active
+			active = link.owner
+			guard(link.fn, ...)
+			active = before
+		end
+	end
+	for _, thread in waiting do guard(thread, ...) end
+end
+
+local vector = {}
+local function vec(x, y, z)
+	return table.freeze(setmetatable({ X = x or 0, Y = y or 0, Z = z or 0 }, vector))
+end
+vector.__index = function(v, key)
+	if key == "Magnitude" then return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z) end
+	if key == "Unit" then
+		local m = v.Magnitude
+		return m == 0 and vec() or vec(v.X / m, v.Y / m, v.Z / m)
+	end
+	local method = rawget(vector, key)
+	if method then return method end
+	error(tostring(key) .. " is not a member of Vector3", 2)
+end
+vector.__add = function(a, b) return vec(a.X + b.X, a.Y + b.Y, a.Z + b.Z) end
+vector.__sub = function(a, b) return vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z) end
+vector.__unm = function(a) return vec(-a.X, -a.Y, -a.Z) end
+vector.__mul = function(a, b)
+	if type(a) == "number" then a, b = b, a end
+	if type(b) == "number" then return vec(a.X * b, a.Y * b, a.Z * b) end
+	return vec(a.X * b.X, a.Y * b.Y, a.Z * b.Z)
+end
+vector.__div = function(a, b) return vec(a.X / b, a.Y / b, a.Z / b) end
+vector.__eq = function(a, b) return a.X == b.X and a.Y == b.Y and a.Z == b.Z end
+vector.__tostring = function(a) return string.format("%g, %g, %g", a.X, a.Y, a.Z) end
+function vector.Lerp(a, b, t) return a + (b - a) * t end
+function vector.Dot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+function vector.Cross(a, b)
+	return vec(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X)
+end
+Vector3 = table.freeze({ new = vec, zero = vec(), one = vec(1, 1, 1), xAxis = vec(1), yAxis = vec(0, 1), zAxis = vec(0, 0, 1) })
+Vector2 = table.freeze({ new = function(x, y) return table.freeze({ X = x or 0, Y = y or 0 }) end })
+UDim = table.freeze({ new = function(s, o) return table.freeze({ Scale = s or 0, Offset = o or 0 }) end })
+UDim2 = table.freeze({
+	new = function(a, b, c, d) return table.freeze({ X = UDim.new(a, b), Y = UDim.new(c, d) }) end,
+	fromScale = function(x, y) return UDim2.new(x, 0, y, 0) end,
+	fromOffset = function(x, y) return UDim2.new(0, x, 0, y) end,
+})
+-- Rotation is not simulated: a CFrame keeps its position.
+local frame = {}
+local function cf(p) return table.freeze(setmetatable({ Position = p, X = p.X, Y = p.Y, Z = p.Z }, frame)) end
+frame.__index = frame
+frame.__add = function(a, b) return cf(a.Position + b) end
+frame.__sub = function(a, b) return cf(a.Position - b) end
+frame.__mul = function(a, b)
+	if getmetatable(b) == frame then return cf(a.Position + b.Position) end
+	return a.Position + b
+end
+CFrame = table.freeze({
+	new = function(x, y, z) return cf(type(x) == "table" and x or vec(x, y, z)) end,
+	Angles = function() return cf(vec()) end,
+	lookAt = function(p) return cf(p) end,
+	identity = cf(vec()),
+})
+local tint = {}
+tint.__index = tint
+local function rgb(r, g, b)
+	return table.freeze(setmetatable({ R = math.clamp(r or 0, 0, 1), G = math.clamp(g or 0, 0, 1), B = math.clamp(b or 0, 0, 1) }, tint))
+end
+function tint.Lerp(a, b, t) return rgb(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t) end
+Color3 = table.freeze({
+	new = rgb,
+	fromRGB = function(r, g, b) return rgb((r or 0) / 255, (g or 0) / 255, (b or 0) / 255) end,
+})
+BrickColor = table.freeze({ new = function(name) return table.freeze({ Name = tostring(name), Color = rgb(0.64, 0.64, 0.65) }) end })
+NumberRange = table.freeze({ new = function(a, b) return table.freeze({ Min = a, Max = b or a }) end })
+TweenInfo = table.freeze({ new = function(seconds) return table.freeze({ Time = seconds or 1 }) end })
+local function enums(path)
+	return setmetatable({}, { __index = function(_, key) return enums(path .. "." .. key) end,
+		__tostring = function() return path end, __eq = function(a, b) return tostring(a) == tostring(b) end })
+end
+Enum = enums("Enum")
+
+local solids = { Part = true, SpawnLocation = true, Seat = true, WedgePart = true, MeshPart = true }
+local parents = {
+	Script = "LuaSourceContainer", LocalScript = "LuaSourceContainer", ModuleScript = "LuaSourceContainer",
+	Frame = "GuiObject", TextLabel = "GuiObject", TextButton = "GuiObject", ImageLabel = "GuiObject", ImageButton = "GuiObject", TextBox = "GuiObject", ScrollingFrame = "GuiObject",
+	IntValue = "ValueBase", StringValue = "ValueBase", BoolValue = "ValueBase", NumberValue = "ValueBase", ObjectValue = "ValueBase",
+}
+local signals = {
+	Touched = solids, TouchEnded = solids, OnServerEvent = { RemoteEvent = true }, OnClientEvent = { RemoteEvent = true },
+	Event = { BindableEvent = true }, Activated = { TextButton = true, ImageButton = true }, MouseButton1Click = { TextButton = true, ImageButton = true },
+	PlayerAdded = { Players = true }, PlayerRemoving = { Players = true }, CharacterAdded = { Player = true },
+	Heartbeat = { RunService = true }, Stepped = { RunService = true }, RenderStepped = { RunService = true },
+	InputBegan = { UserInputService = true }, InputEnded = { UserInputService = true }, Died = { Humanoid = true },
+	HealthChanged = { Humanoid = true }, Triggered = { ProximityPrompt = true }, Completed = { Tween = true }, Ended = { Sound = true },
+	MouseClick = { ClickDetector = true },
+}
+local common = { ChildAdded = true, ChildRemoved = true, AncestryChanged = true, Changed = true, Destroying = true }
+local methods, state = {}, setmetatable({}, { __mode = "k" })
+local world = {} -- parts in creation order, so a replay numbers them the same way
+local known = 0
+local make
+
+local function set(item, key, value)
+	local data = state[item]
+	if data.locked and key == "Parent" then error("The Parent property of " .. data.props.Name .. " is locked", 3) end
+	if key == "Parent" then
+		local old = data.parent
+		if old == value then return end
+		if value ~= nil then
+			assert(state[value], "Parent must be an Instance")
+			local up = value
+			while up do
+				assert(up ~= item, "An instance cannot be its own ancestor")
+				up = state[up].parent
+			end
+		end
+		if old then
+			local list = state[old].children
+			table.remove(list, table.find(list, item))
+			if state[old].events.ChildRemoved then fire(state[old].events.ChildRemoved, item) end
+		end
+		data.parent = value
+		if value then
+			table.insert(state[value].children, item)
+			if state[value].events.ChildAdded then fire(state[value].events.ChildAdded, item) end
+		end
+		return
+	end
+	if key == "CFrame" then data.props.Position = value.Position end
+	if key == "Position" and solids[data.class] then data.props.CFrame = cf(value) end
+	if key == "BrickColor" then data.props.Color = value.Color end
+	if key == "Health" then value = math.clamp(value, 0, data.props.MaxHealth or 100) end
+	local old = data.props[key]
+	data.props[key] = value
+	if old ~= value then
+		if data.events.Changed then fire(data.events.Changed, parents[data.class] == "ValueBase" and value or key) end
+		if data.watch and data.watch[key] then fire(data.watch[key]) end
+		if key == "Health" then
+			if data.events.HealthChanged then fire(data.events.HealthChanged, value) end
+			if value == 0 and data.events.Died then fire(data.events.Died) end
+		end
+	end
+end
+local meta = {
+	__metatable = "locked",
+	__tostring = function(item) return state[item].props.Name end,
+	__newindex = function(item, key, value)
+		if methods[key] or signals[key] or common[key] or key == "ClassName" then error(tostring(key) .. " cannot be assigned", 2) end
+		set(item, key, value)
+	end,
+	__index = function(item, key)
+		local data = state[item]
+		if key == "Parent" then return data.parent end
+		if key == "ClassName" then return data.class end
+		if methods[key] then return methods[key] end
+		if (signals[key] and signals[key][data.class]) or common[key] then
+			data.events[key] = data.events[key] or signal()
+			return data.events[key]
+		end
+		if data.props[key] ~= nil then return data.props[key] end
+		if key == "LocalPlayer" and data.class == "Players" then return active end
+		if data.class == "ObjectValue" and key == "Value" or data.class == "Player" and key == "Character" or data.class == "Model" and key == "PrimaryPart" then return nil end
+		for _, child in data.children do
+			if state[child].props.Name == key then return child end
+		end
+		error(tostring(key) .. " is not a member of " .. data.class .. " \"" .. data.props.Name .. "\" in the simulator", 2)
+	end,
+}
+local defaults = {
+	Humanoid = function() return { Health = 100, MaxHealth = 100, WalkSpeed = 16, JumpPower = 50, JumpHeight = 7.2 } end,
+	IntValue = function() return { Value = 0 } end, NumberValue = function() return { Value = 0 } end,
+	StringValue = function() return { Value = "" } end, BoolValue = function() return { Value = false } end,
+	TextLabel = function() return { Text = "Label", Visible = true } end, TextButton = function() return { Text = "Button", Visible = true } end,
+	TextBox = function() return { Text = "TextBox", Visible = true } end, Frame = function() return { Visible = true } end,
+	ScreenGui = function() return { Enabled = true } end, Sound = function() return { SoundId = "", Volume = 0.5, Playing = false } end,
+	ProximityPrompt = function() return { ActionText = "Interact", HoldDuration = 0, Enabled = true } end,
+}
+function make(class, name, parent)
+	local props = defaults[class] and defaults[class]() or {}
+	if solids[class] then
+		props = { Position = vec(), CFrame = cf(vec()), Size = vec(4, 1, 2), Color = rgb(0.64, 0.64, 0.65), Anchored = false,
+			CanCollide = true, CanTouch = true, Transparency = 0, Material = "Plastic", Orientation = vec(), AssemblyLinearVelocity = vec() }
+	end
+	props.Name = name or class
+	local item = setmetatable({}, meta)
+	state[item] = { class = class, props = props, children = {}, events = {}, attributes = {} }
+	if solids[class] then
+		table.insert(world, item)
+		state[item].id = #world
+	end
+	if parent then set(item, "Parent", parent) end
+	return item
+end
+
+function methods:FindFirstChild(name, deep)
+	for _, child in state[self].children do
+		if state[child].props.Name == name then return child end
+	end
+	if deep then
+		for _, child in state[self].children do
+			local found = child:FindFirstChild(name, true)
+			if found then return found end
+		end
+	end
+	return nil
+end
+function methods:WaitForChild(name, limit)
+	local stop = clock + (limit or 5)
+	while true do
+		local found = self:FindFirstChild(name)
+		if found then return found end
+		if clock >= stop then
+			if limit then return nil end
+			error("WaitForChild: " .. tostring(name) .. " never appears in " .. state[self].props.Name, 2)
+		end
+		task.wait(0.1)
+	end
+end
+function methods:IsA(kind)
+	local class = state[self].class
+	return kind == class or kind == "Instance" or parents[class] == kind or (solids[class] and (kind == "BasePart" or kind == "PVInstance")) or (class == "Model" and kind == "PVInstance") or false
+end
+function methods:FindFirstChildOfClass(kind)
+	for _, child in state[self].children do if state[child].class == kind then return child end end
+	return nil
+end
+function methods:FindFirstChildWhichIsA(kind)
+	for _, child in state[self].children do if child:IsA(kind) then return child end end
+	return nil
+end
+function methods:FindFirstAncestorOfClass(kind)
+	local up = state[self].parent
+	while up do
+		if state[up].class == kind then return up end
+		up = state[up].parent
+	end
+	return nil
+end
+function methods:GetChildren() return table.clone(state[self].children) end
+function methods:GetDescendants()
+	local out = {}
+	local function walk(item)
+		for _, child in state[item].children do table.insert(out, child) walk(child) end
+	end
+	walk(self)
+	return out
+end
+function methods:IsDescendantOf(other)
+	local up = state[self].parent
+	while up do
+		if up == other then return true end
+		up = state[up].parent
+	end
+	return false
+end
+function methods:GetFullName()
+	local up = state[self].parent
+	return (up and up ~= game) and up:GetFullName() .. "." .. state[self].props.Name or state[self].props.Name
+end
+function methods:Destroy()
+	if state[self].events.Destroying then fire(state[self].events.Destroying) end
+	set(self, "Parent", nil)
+	state[self].locked = true
+	for _, child in table.clone(state[self].children) do child:Destroy() end
+	for _, event in state[self].events do for _, link in event.list do link.Connected = false end end
+end
+function methods:ClearAllChildren() for _, child in table.clone(state[self].children) do child:Destroy() end end
+function methods:Clone()
+	local copy = make(state[self].class)
+	for key, value in state[self].props do state[copy].props[key] = value end
+	for key, value in state[self].attributes do state[copy].attributes[key] = value end
+	for _, child in state[self].children do set(child:Clone(), "Parent", copy) end
+	return copy
+end
+function methods:SetAttribute(key, value) state[self].attributes[key] = value end
+function methods:GetAttribute(key) return state[self].attributes[key] end
+function methods:GetPropertyChangedSignal(key)
+	local data = state[self]
+	data.watch = data.watch or {}
+	data.watch[key] = data.watch[key] or signal()
+	return data.watch[key]
+end
+function methods:GetPivot() return self:IsA("BasePart") and self.CFrame or (self.PrimaryPart or self:FindFirstChildWhichIsA("BasePart")).CFrame end
+function methods:PivotTo(target)
+	if self:IsA("BasePart") then self.CFrame = target return end
+	local delta = target.Position - self:GetPivot().Position
+	for _, item in self:GetDescendants() do
+		if item:IsA("BasePart") then item.Position = item.Position + delta end
+	end
+end
+function methods:MoveTo(where) if self:IsA("Model") then self:PivotTo(CFrame.new(where)) end end
+function methods:TakeDamage(n) self.Health -= n end
+function methods:LoadCharacter() __spawn(self) end
+function methods:Kick(reason) log("kick " .. self.Name .. " " .. tostring(reason or "")) set(self, "Parent", nil) end
+function methods:FireServer(...)
+	assert(active, "FireServer runs only in a LocalScript")
+	local who, packed = active, table.pack(...)
+	at(clock, function() fire(self.OnServerEvent, who, table.unpack(packed, 1, packed.n)) end)
+end
+local function client(self, who, ...)
+	local packed = table.pack(...)
+	at(clock, function()
+		for _, link in table.clone(self.OnClientEvent.list) do
+			if link.Connected and (who == nil or link.owner == who) then
+				local before = active
+				active = link.owner
+				guard(link.fn, table.unpack(packed, 1, packed.n))
+				active = before
+			end
+		end
+	end)
+end
+function methods:FireClient(who, ...) assert(state[who] and state[who].class == "Player", "FireClient needs a Player") client(self, who, ...) end
+function methods:FireAllClients(...) client(self, nil, ...) end
+function methods:Fire(...) fire(self.Event, ...) end
+function methods:InvokeServer(...)
+	assert(active, "InvokeServer runs only in a LocalScript")
+	local who, answer = active, self.OnServerInvoke
+	active = nil
+	local out = table.pack(answer(who, ...))
+	active = who
+	return table.unpack(out, 1, out.n)
+end
+function methods:Play()
+	if state[self].class == "Tween" then
+		local item, goal = state[self].item, state[self].goal
+		at(clock + state[self].seconds, function()
+			for key, value in goal do set(item, key, value) end
+			fire(self.Completed)
+		end)
+	else
+		self.Playing = true
+		log("sound " .. self.Name)
+	end
+end
+function methods:Stop() self.Playing = false end
+function methods:Cancel() end
+
+game = make("DataModel", "Game")
+workspace = make("Workspace", "Workspace", game)
+local services = { Workspace = workspace }
+for _, name in { "Players", "ReplicatedStorage", "ServerStorage", "ServerScriptService", "StarterGui", "StarterPlayer", "RunService", "TweenService",
+	"Lighting", "SoundService", "UserInputService", "Debris", "CollectionService", "DataStoreService", "MarketplaceService", "HttpService", "Teams" } do
+	services[name] = make(name, name, game)
+end
+function methods:GetService(name)
+	return services[name] or error("Service " .. tostring(name) .. " is not in the simulator", 2)
+end
+local players = services.Players
+function methods:GetPlayers() return state[players].children and table.clone(state[players].children) end
+function methods:GetPlayerFromCharacter(model)
+	for _, who in state[players].children do if state[who].props.Character == model then return who end end
+	return nil
+end
+function methods:IsServer() return active == nil end
+function methods:IsClient() return active ~= nil end
+function methods:IsStudio() return true end
+function methods:AddItem(item, seconds) at(clock + (seconds or 10), function() if not state[item].locked then item:Destroy() end end) end
+function methods:Create(item, info, goal)
+	local tween = make("Tween")
+	state[tween].item, state[tween].goal, state[tween].seconds = item, goal, info.Time
+	return tween
+end
+local tags = {}
+function methods:AddTag(item, tag)
+	if self ~= services.CollectionService then item, tag = self, item end
+	tags[tag] = tags[tag] or {}
+	if not table.find(tags[tag], item) then table.insert(tags[tag], item) end
+end
+function methods:HasTag(item, tag)
+	if self ~= services.CollectionService then item, tag = self, item end
+	return tags[tag] ~= nil and table.find(tags[tag], item) ~= nil
+end
+function methods:GetTagged(tag) return table.clone(tags[tag] or {}) end
+local stores = {}
+function methods:GetDataStore(name)
+	stores[name] = stores[name] or {}
+	local data = stores[name]
+	return {
+		GetAsync = function(_, key) return data[key] end,
+		SetAsync = function(_, key, value) data[key] = value end,
+		UpdateAsync = function(_, key, fn) data[key] = fn(data[key]) return data[key] end,
+		IncrementAsync = function(_, key, n) data[key] = (data[key] or 0) + (n or 1) return data[key] end,
+		RemoveAsync = function(_, key) local old = data[key] data[key] = nil return old end,
+	}
+end
+function methods:BindToClose() end
+Instance = table.freeze({ new = function(class, parent) return make(class, nil, parent) end })
+
+local seed = 1
+local function roll()
+	seed = (seed * 1103515245 + 12345) % 2147483648
+	return seed / 2147483648
+end
+local libs = { random = function(a, b)
+	if not a then return roll() end
+	if not b then a, b = 1, a end
+	return a + math.floor(roll() * (b - a + 1))
+end, randomseed = function() end }
+math = setmetatable(libs, { __index = math })
+Random = table.freeze({ new = function()
+	return { NextInteger = function(_, a, b) return math.random(a, b) end,
+		NextNumber = function(_, a, b) return (a or 0) + roll() * ((b or 1) - (a or 0)) end }
+end })
+local host = os
+os = { clock = function() return clock end, time = function() return 1700000000 + math.floor(clock) end, date = host and host.date }
+tick, time = os.time, os.clock
+task = {
+	wait = function(seconds)
+		local thread, who = coroutine.running(), active
+		local start = clock
+		at(clock + math.max(seconds or 0, 0.03), function() active = who guard(thread, clock - start) active = nil end)
+		return coroutine.yield()
+	end,
+	spawn = function(fn, ...) return guard(fn, ...) end,
+	defer = function(fn, ...) at(clock, fn, ...) end,
+	delay = function(seconds, fn, ...) at(clock + seconds, fn, ...) end,
+	cancel = function(thread) if type(thread) == "thread" and coroutine.status(thread) == "suspended" then coroutine.close(thread) end end,
+}
+wait, spawn, delay = task.wait, task.spawn, task.delay
+
+local modules, clients, starters = {}, {}, {}
+require = function(item)
+	assert(state[item] and state[item].class == "ModuleScript", "require needs a ModuleScript")
+	local entry = modules[item]
+	if entry.value == nil then
+		assert(not entry.loading, "circular require of " .. item.Name)
+		entry.loading = true
+		entry.value = entry.fn()
+	end
+	return entry.value
+end
+function __part(id, folder, name, class, x, y, z, w, h, d, r, g, b)
+	local home = workspace:FindFirstChild(folder) or make("Folder", folder, workspace)
+	local item = make(class, name)
+	local p = state[item].props
+	p.Position, p.CFrame, p.Size = vec(x, y, z), cf(vec(x, y, z)), vec(w, h, d)
+	p.Color, p.Anchored = Color3.fromRGB(r, g, b), true
+	assert(state[item].id == id, "map order")
+	state[item].first = { x, y, z, w, h, d, r, g, b }
+	known = id
+	set(item, "Parent", home)
+end
+function __module(name, fn) modules[make("ModuleScript", name, services.ReplicatedStorage)] = { fn = fn } end
+local servers = {}
+function __server(name, fn) table.insert(servers, { make("Script", name, services.ServerScriptService), fn }) end
+function __client(name, fn) table.insert(clients, { name, fn }) end
+local screens = {}
+function __gui(id, parent, class, name, text)
+	local item = make(class, name)
+	if text ~= "" then state[item].props.Text = text end
+	screens[id] = item
+	set(item, "Parent", parent == 0 and services.StarterGui or screens[parent])
+end
+local start = vec(0, 4, 0)
+function __start(x, y, z) start = vec(x, y, z) end
+function __spawn(who)
+	local old = who.Character
+	if old then old:Destroy() end
+	local body = make("Model", who.Name)
+	make("Humanoid", nil, body)
+	for _, name in { "HumanoidRootPart", "Head", "UpperTorso", "LeftFoot", "RightFoot" } do
+		local item = make("Part", name)
+		state[item].body = true
+		state[item].props.Position, state[item].props.CFrame = start, cf(start)
+		set(item, "Parent", body)
+	end
+	body.PrimaryPart = body.HumanoidRootPart
+	set(body, "Parent", workspace)
+	who.Character = body
+	fire(who.CharacterAdded, body)
+end
+local count = 0
+local actions, moves = {}, {}
+local function person(name)
+	return players:FindFirstChild(name) or error("no player named " .. tostring(name))
+end
+local function find(target)
+	if type(target) == "number" then return world[target] end
+	local item = workspace
+	for name in string.gmatch(target, "[^.]+") do
+		item = item and item:FindFirstChild(name, true)
+	end
+	return item
+end
+local function gui(who, path)
+	local item = person(who).PlayerGui
+	for name in string.gmatch(path, "[^.]+") do item = item and item:FindFirstChild(name, true) end
+	return item
+end
+function actions.join(name)
+	count += 1
+	local who = make("Player", name)
+	local p = state[who].props
+	p.UserId, p.DisplayName = count, name
+	local screen = make("PlayerGui", "PlayerGui", who)
+	for _, item in state[services.StarterGui].children do set(item:Clone(), "Parent", screen) end
+	set(who, "Parent", players)
+	fire(players.PlayerAdded, who)
+	__spawn(who)
+	for _, entry in clients do
+		active = who
+		script = make("LocalScript", entry[1], screen)
+		guard(entry[2])
+		active = nil
+	end
+end
+function actions.leave(name)
+	local who = person(name)
+	fire(players.PlayerRemoving, who)
+	if who.Character then who.Character:Destroy() end
+	set(who, "Parent", nil)
+end
+function actions.touch(name, target)
+	local item = find(target)
+	local body = person(name).Character
+	if not item or not body or not state[item].parent then
+		if type(target) == "string" then error("nothing named " .. target .. " to touch") end
+		return
+	end
+	if not item.CanTouch then return end
+	body:PivotTo(CFrame.new(item.Position))
+	if #moves < 40 then
+		table.insert(moves, string.format("@move %.2f %s %.2f %.2f %.2f", clock, name, item.Position.X, item.Position.Y, item.Position.Z))
+	end
+	if state[item].events.Touched then fire(state[item].events.Touched, body.HumanoidRootPart) end
+end
+function actions.click(name, path)
+	local item = gui(name, path) or error("no button named " .. path)
+	assert(item.Visible, path .. " is hidden")
+	active = person(name)
+	if state[item].events.Activated then fire(state[item].events.Activated) end
+	if state[item].events.MouseButton1Click then fire(state[item].events.MouseButton1Click) end
+	active = nil
+end
+local function check(ok, text) table.insert(checks, (ok and "@pass " or "@fail ") .. text) end
+actions["expect-log"] = function(_, text)
+	local ok = false
+	for _, line in logs do if string.find(line, text, 1, true) then ok = true end end
+	check(ok, "log " .. text)
+end
+actions["expect-part"] = function(_, name) check(find(name) ~= nil, "part " .. name) end
+actions["expect-missing"] = function(_, name) check(find(name) == nil, "missing " .. name) end
+actions["expect-text"] = function(who, path, text)
+	local item = gui(who, path)
+	check(item ~= nil and item.Text == text, "text " .. path .. " = " .. text .. (item and item.Text ~= text and " (found " .. item.Text .. ")" or ""))
+end
+actions["expect-stat"] = function(who, name, value)
+	local board = person(who):FindFirstChild("leaderstats")
+	local item = board and board:FindFirstChild(name)
+	check(item ~= nil and tostring(item.Value) == value, "stat " .. name .. " = " .. value .. (item and " (found " .. tostring(item.Value) .. ")" or ""))
+end
+
+local function short(text) return #text > 160 and string.sub(text, 1, 160) or text end
+function __run(events, stop)
+	for _, entry in servers do script = entry[1] guard(entry[2]) end
+	for _, event in events do at(event[1], actions[event[2]], table.unpack(event, 3)) end
+	local beat = services.RunService
+	local nextBeat = 0.1
+	local steps = 0
+	while true do
+		local best
+		for i, job in queue do
+			if not best or job.when < queue[best].when or (job.when == queue[best].when and job.order < queue[best].order) then best = i end
+		end
+		local due = best and queue[best].when or math.huge
+		if nextBeat < due then
+			if nextBeat > stop then break end
+			clock = nextBeat
+			nextBeat += 0.1
+			for _, name in { "Heartbeat", "Stepped", "RenderStepped" } do
+				if state[beat].events[name] then fire(state[beat].events[name], 0.1) end
+			end
+		else
+			if due > stop then break end
+			steps += 1
+			assert(steps < 200000, "the game schedules too much work")
+			clock = math.max(clock, due)
+			local job = table.remove(queue, best)
+			guard(job.fn, table.unpack(job.args, 1, job.args.n))
+		end
+	end
+	local function byte(v) return math.round(v * 255) end
+	local shown = 0
+	for id, item in world do
+		local data = state[item]
+		local visible = item:IsDescendantOf(workspace) and not data.body and data.props.Transparency < 1
+		local p, s, c = data.props.Position, data.props.Size, data.props.Color
+		if visible then shown += 1 end
+		if data.first then
+			local f = data.first
+			if not visible then
+				send(id, p.X, p.Y, p.Z, 0, 0, 0, 0, 0, 0)
+			elseif p.X ~= f[1] or p.Y ~= f[2] or p.Z ~= f[3] or s.X ~= f[4] or s.Y ~= f[5] or s.Z ~= f[6] or byte(c.R) ~= f[7] or byte(c.G) ~= f[8] or byte(c.B) ~= f[9] then
+				send(id, p.X, p.Y, p.Z, s.X, s.Y, s.Z, byte(c.R), byte(c.G), byte(c.B))
+			end
+		elseif visible then
+			send(id, p.X, p.Y, p.Z, s.X, s.Y, s.Z, byte(c.R), byte(c.G), byte(c.B))
+		end
+	end
+	rawPrint(string.format("@end %d %d %d", failures, shown, #checks))
+	for _, line in checks do rawPrint(short(line)) end
+	for _, line in moves do rawPrint(line) end
+	for _, who in state[players].children do
+		for _, item in who.PlayerGui:GetDescendants() do
+			if item:IsA("GuiObject") and state[item].props.Text and item.Visible then
+				rawPrint(short("@text " .. who.Name .. " " .. item.Name .. " " .. item.Text))
+			end
+		end
+	end
+	local total, from = 0, #logs + 1
+	while from > 1 and total + #short(logs[from - 1]) < 1500 do
+		from -= 1
+		total += #short(logs[from]) + 1
+	end
+	for i = from, #logs do rawPrint(short(logs[i])) end
+end
+"##

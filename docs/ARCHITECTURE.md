@@ -11,8 +11,14 @@ code/shared/*.blood  →  ReplicatedStorage (modules)
 code/server/*.blood  →  ServerScriptService
 code/client/*.blood  →  StarterPlayerScripts
 maps/*.scene         →  Workspace, un dossier par carte
+maps/*.place         →  modèles posés dans Workspace : Arbre 10 0 5 [quarts de tour]
 models/*.scene       →  ReplicatedStorage/Models
+models/*.sculta      →  modèle Sculta converti en blocs, même destination
 ui/*.ui              →  StarterGui
+play/*.play          →  parties jouées et vérifiées sans Roblox
+images/*.photo       →  icône ou miniature retouchée par Blood Photo
+sounds/*.sound       →  bruitage ou musique WAV
+videos/*.video       →  film MP4 d'une partie, paysage ou vertical
 tests/*.blood        →  tests natifs, absents du jeu
 studio.game          →  name MonJeu
 ```
@@ -27,6 +33,8 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio check DOSSIER` | Vérifie tout et liste les erreurs par fichier. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxlx`, à ouvrir dans Roblox Studio. |
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |
+| `studio play DOSSIER` | Joue chaque fichier de `play/` avec les vrais scripts et vérifie le résultat. |
+| `studio make DOSSIER` | Fait tout : jeu, parties, images, sons, vidéos, `build/metrics.json` et la page `build/NOM.html`. |
 | `studio sync DOSSIER` | Récupère la dernière version Git et rafraîchit la vue de l'éditeur. |
 | `studio share DOSSIER` | Enregistre les cartes dans Git et les envoie en ligne. |
 | `studio swarm DOSSIER [PLAFOND [ACTIVES]]` | Choisit les prochaines tâches sans conflit de fichiers. |
@@ -41,11 +49,13 @@ Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : source
 | Cartes | Scènes | `studio/scene` | oui |
 | Interface | Écrans `.ui` | `studio/ui` | oui |
 | Assemblage | Commande `studio` | `studio/forge` | oui |
-| 3D | Sculta | `sculta` | à brancher |
-| Images | Blood Photo | `studio/photo` | à brancher |
-| Sons | Audio | `studio/audio` | à brancher |
-| Effets, miniatures | Art | `art` | à brancher |
-| Éditeur graphique | Portage de Rustudio | `studio/native` | ouvre et enregistre les cartes |
+| 3D | Sculta | `sculta` | oui |
+| Simulateur | Roblox simulé en Luau | `studio/sim` | `studio play` |
+| Images | Blood Photo | `studio/photo` | `studio make` |
+| Sons | Audio | `studio/audio` | `studio make` |
+| Vidéos | Rendu en Blood, MP4 par ffmpeg | `studio/forge` | `studio make` |
+| Effets | Art | `art` | à brancher |
+| Éditeur graphique | Portage de Rustudio | `studio/native` | ouvre, joue et enregistre le jeu |
 
 ## Le jeu dans Blood Studio
 
@@ -57,20 +67,23 @@ Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : source
 
 Un nouveau bloc va dans la dernière carte. Dans un fichier `.scene` modifié, seuls les commentaires du début sont gardés.
 
-**Jouer** simule aujourd'hui le personnage et les collisions. Les scripts du jeu n'y sont pas encore exécutés : c'est la tâche `test-simulateur`. Rien n'est envoyé à Roblox par cette synchronisation.
+**Jouer** exécute les vrais scripts avec le simulateur : les pièces apparaissent, se ramassent et la victoire s'affiche dans Output, avec les textes de l'écran du joueur. L'interface n'est pas encore dessinée sur la vue et ses boutons ne se cliquent pas ici. Un script qui déplace le personnage n'a pas d'effet sur lui. Une partie dure dix minutes au plus.
+
+Les blocs posés par un fichier `.place` se déplacent dans ce fichier, pas à la souris. Rien n'est envoyé à Roblox par cette synchronisation.
 
 Test : `make smoke-editor`.
 
 ## Trois niveaux de test
 
 1. **Blood natif** : règles pures du jeu, avec `studio test`.
-2. **Simulateur** : partie complète sans Roblox. À créer, tâche `test-simulateur`.
+2. **Simulateur** : partie complète sans Roblox, avec `studio play` ou le bouton Jouer. Limites : [`studio/sim/README.md`](../studio/sim/README.md).
 3. **Roblox Studio** : validation finale par une personne. La publication demande toujours son accord.
 
 ## Limites actuelles
 
 - Le fichier produit est un `.rbxlx`. Le `.rbxl` binaire est la tâche `moteur-rbxl`.
-- Les modules qui appellent Roblox sont compilés, mais pas exécutés par les tests.
+- Roblox ne joue que des sons déjà envoyés sur son site. Ajouter `asset NUMÉRO` dans le `.sound` pour créer l'objet Sound.
+- Les métriques décrivent le jeu et ses parties simulées. Les vrais chiffres des joueurs demandent un accès à l'API Roblox.
 - Les cartes contiennent des blocs, points d'apparition et sièges.
 - Il reste du Python et du Node autour des outils. Ils sont remplacés tâche par tâche.
 - L'ouverture sans perte d'un `.rbxl` existant n'est pas prise en charge.

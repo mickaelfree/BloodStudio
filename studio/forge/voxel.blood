@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Turn a Sculta OBJ into Roblox blocks. Boxes stay exact. Other closed solids
+// are sampled on a grid, then merged. Sculta has Z up, Roblox has Y up.
+namespace forge
+
+@derive(Copy)
+priv struct Point { x: f64, y: f64, z: f64 }
+
+priv struct Solid { name: str, color: u32, points: Vec<Point>, tris: Vec<(u64, u64, u64)> }
+
+pub struct Shape { pub scale: f64 = 1.0, pub detail: u64 = 14 }
+
+pub struct BadModel { pub reason: str }
+
+priv const MODEL_PARTS: u64 = 1300
+
+/// First comment lines may hold `# scale 2` and `# detail 20`.
+pub fn shape_of(source: str) -> Shape fails { BadModel } {
+    let out = Shape {}
+    for line in source.lines() {
+        if !line.starts_with("#") { break }
+        let words = std.text.split_whitespace(line)
+        if words.len() != 3 { continue }
+        if words[1] == "scale" {
+            out.scale = std.num.parse_f64(words[2]) catch { _ => fail BadModel { reason: "scale needs a number" } }
+            if !(out.scale > 0.0 && out.scale <= 1000.0) { fail BadModel { reason: "scale between 0 and 1000" } }
+        }
+        if words[1] == "detail" {
+            out.detail = std.num.parse_u64(words[2]) catch { _ => fail BadModel { reason: "detail needs a whole number" } }
+            if out.detail < 1 || out.detail > 40 { fail BadModel { reason: "detail between 1 and 40" } }
+        }
+    }
+    out
+}
+
+priv fn number(text: str) -> f64 fails { BadModel } {
+    std.num.parse_f64(text) catch { _ => fail BadModel { reason: "invalid number in the mesh" } }
+}
+
+priv fn channel(text: str) -> u32 fails { BadModel } {
+    let v = number(text)?.max(0.0).min(1.0)
+    (v * 255.0 + 0.5).to_i64().to_u32()
+}
+
+priv fn solids(obj: str) -> Vec<Solid> fails { BadModel } {
+    let all = Vec.new<Point>()
+    let out = Vec.new<Solid>()
+    for line in obj.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.is_empty() { continue }
+        if w[0] == "v" && w.len() == 4 {
+            all.push(Point { x: number(w[1])?, y: number(w[2])?, z: number(w[3])? })
+        } else if w[0] == "o" && w.len() == 2 {
+            out.push(Solid { name: w[1].clone(), color: 0xbfcbd6, points: [], tris: [] })
+        } else if w[0] == "usemtl" && w.len() == 2 && !out.is_empty() {
+            let c = w[1].split("_")
+            if c.len() == 4 && c[0] == "rgb" {
+                let last = out.len() - 1
+                out[last].color = channel(c[1])? * 65536 + channel(c[2])? * 256 + channel(c[3])?
+            }
+        } else if w[0] == "f" && w.len() >= 4 {
+            if out.is_empty() { fail BadModel { reason: "mesh without a name" } }
+            let last = out.len() - 1
+            let base = out[last].points.len()
+            for i in 1..w.len() {
+                let id = std.num.parse_u64(w[i].split("/")[0]) catch { _ => fail BadModel { reason: "invalid face" } }
+                if id == 0 || id > all.len() { fail BadModel { reason: "invalid face" } }
+                out[last].points.push(all[id - 1])
+            }
+            for i in 2..w.len() - 1 { out[last].tris.push((base, base + i - 1, base + i)) }
+        }
+    }
+    out
+}
+
+priv fn cross_2d(a: Point, b: Point, x: f64, y: f64) -> f64 {
+    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+}
+
+// Height of a vertical line inside a triangle. The sign convention gives a
+// shared edge to one side only, so a line never counts a surface twice.
+priv fn hit(a: Point, b: Point, c: Point, x: f64, y: f64) -> Option<f64> {
+    let area = cross_2d(a, b, c.x, c.y)
+    if area == 0.0 { return .None }
+    let inside = (cross_2d(a, b, x, y) >= 0.0) == (area > 0.0) &&
+        (cross_2d(b, c, x, y) >= 0.0) == (area > 0.0) &&
+        (cross_2d(c, a, x, y) >= 0.0) == (area > 0.0)
+    if !inside { return .None }
+    let u = cross_2d(b, c, x, y) / area
+    let v = cross_2d(c, a, x, y) / area
+    .Some(a.z * u + b.z * v + c.z * (1.0 - u - v))
+}
+
+priv fn axis(p: Point, i: u64) -> f64 { if i == 0 { p.x } else if i == 1 { p.y } else { p.z } }
+
+// Each face of a box lies on one of its six planes and the planes are full.
+priv fn exact_box(s: Solid, lo: Point, hi: Point) -> bool {
+    let cover: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for (ia, ib, ic) in s.tris {
+        let a = s.points[ia]
+        let b = s.points[ib]
+        let c = s.points[ic]
+        let found = false
+        for i in 0u64..3 {
+            let v = axis(a, i)
+            if v != axis(b, i) || v != axis(c, i) || (v != axis(lo, i) && v != axis(hi, i)) { continue }
+            let j = (i + 1) % 3
+            let k = (i + 2) % 3
+            let area = ((axis(b, j) - axis(a, j)) * (axis(c, k) - axis(a, k)) - (axis(b, k) - axis(a, k)) * (axis(c, j) - axis(a, j))).abs()
+            let full = (axis(hi, j) - axis(lo, j)) * (axis(hi, k) - axis(lo, k)) * 2.0
+            let side = if v == axis(hi, i) { i * 2 + 1 } else { i * 2 }
+            cover[side] += area / full
+            found = true
+            break
+        }
+        if !found { return false }
+    }
+    for i in 0u64..6 { if (cover[i] - 1.0).abs() > 0.000001 { return false } }
+    true
+}
+
+priv fn plain(v: f64) -> str {
+    // Four decimals are finer than anything visible, and keep files short.
+    let n = (v * 10000.0).round() / 10000.0
+    if n == 0.0 { "0.0" } else { "${n.to_f32()}" }
+}
+
+priv fn block(mut out: str, name: str, color: u32, at: Point, size: Point, scale: f64) {
+    out.push("add $name ${plain(at.x * scale)} ${plain(at.z * scale)} ${plain(-at.y * scale)} ${plain(size.x * scale)} ${plain(size.z * scale)} ${plain(size.y * scale)}\npaint $color\n")
+}
+
+/// Scene commands for one model.
+pub fn model_scene(obj: str, shape: Shape) -> str fails { BadModel } {
+    let out = ""
+    let count: u64 = 0
+    for s in solids(obj)? {
+        if s.tris.is_empty() { continue }
+        let lo = s.points[0]
+        let hi = s.points[0]
+        for p in s.points {
+            lo = Point { x: lo.x.min(p.x), y: lo.y.min(p.y), z: lo.z.min(p.z) }
+            hi = Point { x: hi.x.max(p.x), y: hi.y.max(p.y), z: hi.z.max(p.z) }
+        }
+        let size = Point { x: hi.x - lo.x, y: hi.y - lo.y, z: hi.z - lo.z }
+        if size.x < 0.000001 || size.y < 0.000001 || size.z < 0.000001 { fail BadModel { reason: "${s.name} has no volume" } }
+        if exact_box(s, lo, hi) {
+            count += 1
+            block(mut out, s.name, s.color, Point { x: (lo.x + hi.x) * 0.5, y: (lo.y + hi.y) * 0.5, z: (lo.z + hi.z) * 0.5 }, size, shape.scale)
+            continue
+        }
+        let longest = size.x.max(size.y).max(size.z)
+        let nx = grid_cells(size.x / longest, shape.detail)
+        let ny = grid_cells(size.y / longest, shape.detail)
+        let nz = grid_cells(size.z / longest, shape.detail)
+        let step = Point { x: size.x / nx.to_f64(), y: size.y / ny.to_f64(), z: size.z / nz.to_f64() }
+        let filled = Vec.filled<bool>(nx * ny * nz, false)
+        for iy in 0..ny {
+            for ix in 0..nx {
+                // A tiny offset keeps sample lines away from mesh vertices.
+                let x = lo.x + (ix.to_f64() + 0.5000013) * step.x
+                let y = lo.y + (iy.to_f64() + 0.5000007) * step.y
+                let hits = Vec.new<f64>()
+                for (a, b, c) in s.tris {
+                    if hit(s.points[a], s.points[b], s.points[c], x, y) is .Some(z) { hits.push(z) }
+                }
+                if hits.len() % 2 != 0 { fail BadModel { reason: "${s.name} is not a closed solid" } }
+                for iz in 0..nz {
+                    let z = lo.z + (iz.to_f64() + 0.5) * step.z
+                    let below: u64 = 0
+                    for h in hits { if h < z { below += 1 } }
+                    filled[(iy * nx + ix) * nz + iz] = below % 2 == 1
+                }
+            }
+        }
+        let before = count
+        for iy in 0..ny { for ix in 0..nx { for iz in 0..nz {
+            if !filled[(iy * nx + ix) * nz + iz] { continue }
+            // Grow up, then along X, then along Y. Consume each cell once.
+            let top = iz + 1
+            while top < nz && filled[(iy * nx + ix) * nz + top] { top += 1 }
+            let right = ix + 1
+            while right < nx && column_full(filled, (iy * nx + right) * nz, iz, top) { right += 1 }
+            let back = iy + 1
+            while back < ny {
+                let whole = true
+                for i in ix..right { if !column_full(filled, (back * nx + i) * nz, iz, top) { whole = false; break } }
+                if !whole { break }
+                back += 1
+            }
+            for j in iy..back { for i in ix..right { for k in iz..top { filled[(j * nx + i) * nz + k] = false } } }
+            let span = Point { x: (right - ix).to_f64() * step.x, y: (back - iy).to_f64() * step.y, z: (top - iz).to_f64() * step.z }
+            let center = Point {
+                x: lo.x + ix.to_f64() * step.x + span.x * 0.5,
+                y: lo.y + iy.to_f64() * step.y + span.y * 0.5,
+                z: lo.z + iz.to_f64() * step.z + span.z * 0.5,
+            }
+            count += 1
+            if count > MODEL_PARTS { fail BadModel { reason: "more than $MODEL_PARTS blocks, lower detail" } }
+            block(mut out, s.name, s.color, center, span, shape.scale)
+        } } }
+        if before == count { fail BadModel { reason: "${s.name} is too thin, raise detail" } }
+    }
+    if count == 0 { fail BadModel { reason: "the model is empty" } }
+    if count > MODEL_PARTS { fail BadModel { reason: "more than $MODEL_PARTS blocks" } }
+    out
+}
+
+priv fn grid_cells(share: f64, detail: u64) -> u64 {
+    let n = (share * detail.to_f64()).round().to_i64()
+    if n < 1 { 1 } else { n.to_u64() }
+}
+
+priv fn column_full(filled: Vec<bool>, start: u64, from: u64, to: u64) -> bool {
+    for k in from..to { if !filled[start + k] { return false } }
+    true
+}
+
+test "a box stays one block with Y up" {
+    let obj = "o Crate\nusemtl rgb_1.00_0.50_0.00\nv 0 0 0\nv 2 0 0\nv 2 4 0\nv 0 4 0\nv 0 0 1\nv 2 0 1\nv 2 4 1\nv 0 4 1\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n"
+    assert model_scene(obj, Shape {})? == "add Crate 1.0 0.5 -2.0 2.0 1.0 4.0\npaint 16744448\n"
+    assert model_scene(obj, Shape { scale: 2.0 })?.starts_with("add Crate 2.0 1.0 -4.0 4.0 2.0 8.0\n")
+}
+
+test "a pyramid becomes several blocks inside its bounds" {
+    let obj = "o Roof\nv -2 -2 0\nv 2 -2 0\nv 2 2 0\nv -2 2 0\nv 0 0 4\nf 4 3 2 1\nf 1 2 5\nf 2 3 5\nf 3 4 5\nf 4 1 5\n"
+    let text = model_scene(obj, Shape { detail: 8 })?
+    assert text.lines().len() > 6
+    assert (try model_scene("o Open\nv 0 0 0\nv 4 0 0\nv 0 4 1\nf 1 2 3\n", Shape {})).is_err()
+}

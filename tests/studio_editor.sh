@@ -17,6 +17,9 @@ git config --global user.email test@example.invalid
 git config --global init.defaultBranch main
 git init -q --bare "$tmp/online.git"
 "$build/studio" new "$tmp/Seed" >/dev/null
+# The coins wait at the start: the game scripts alone decide who wins.
+sed -i 's/index \* 10 - 10, 3, -8/index * 2 - 2, 3, 10/' "$tmp/Seed/code/server/Main.blood"
+grep -q 'index \* 2 - 2' "$tmp/Seed/code/server/Main.blood"
 git -C "$tmp/Seed" init -q
 git -C "$tmp/Seed" add -A
 git -C "$tmp/Seed" commit -qm start
@@ -42,10 +45,10 @@ test "$(grep -c '^add ' "$tmp/agent/maps/Bridge.scene")" -eq 2
 cmp "$tmp/agent/maps/Arena.scene" "$tmp/Seed/maps/Arena.scene"
 
 # Two people change the same map: the online version stays and the local one is kept.
-sed -i 's/64 1 64/80 1 80/' "$tmp/agent/maps/Arena.scene"
+sed -i 's/64 1 40/80 1 80/' "$tmp/agent/maps/Arena.scene"
 git -C "$tmp/agent" commit -qam "Wider arena"
 git -C "$tmp/agent" push -q
-sed -i 's/64 1 64/50 1 50/' "$tmp/mine/maps/Arena.scene"
+sed -i 's/64 1 40/50 1 50/' "$tmp/mine/maps/Arena.scene"
 "$build/studio" share "$tmp/mine" | grep -q "pas publié"
 grep -q '50 1 50' "$tmp/mine/maps/Arena.scene"
 test ! -d "$tmp/mine/.git/rebase-merge"
