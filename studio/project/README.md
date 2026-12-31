@@ -8,6 +8,7 @@ Un jeu Roblox existant sous forme de dossier. Le format commun est dans `docs/RO
 | `tree.blood` | Quel fichier va avec quel objet. |
 | `edits.blood` | Lecture des `.edit`. |
 | `apply.blood` | Application de `src/**` puis de `changes/*.edit`. |
+| `defaults.blood` | Valeurs d'un objet neuf, par classe. Générées par `defaults.luau` avec la base de Lune (rbx-dom, licence MIT). |
 | `merge.blood` | Fusion à trois quand le jeu change en ligne. |
 | `project.blood` | Les fonctions publiques. |
 
@@ -40,7 +41,9 @@ Un nouveau fichier doit porter le nom que le projet lui donnerait ; sinon `build
 - `Color`, `Size`, `Shape` et `Health` trouvent la propriété rangée sous un autre nom dans le fichier (`Color3uint8`, `size`, `shape`, `Health_XML`).
 - Le code d'un script se change dans `src`, jamais dans un `.edit`. Un service ne peut être ni supprimé, ni déplacé, ni renommé.
 
-`build` donne toutes les erreurs : `path` est le fichier, `message` commence par `line N:` pour un `.edit`. S'il y a une erreur, `data` est vide. `changes` compare le début et la fin : une valeur remise comme avant n'y figure pas.
+`build` donne toutes les erreurs : `path` est le fichier, `message` commence par `line N:` pour un `.edit`. S'il y a une erreur, `data` est vide. `changes` a une ligne par propriété (`Workspace/Door Size`), objet ajouté (`Workspace/Lamp added Part`), déplacé (`… moved`) ou supprimé (`… removed Part`). Il compare le début et la fin : une valeur remise comme avant n'y figure pas.
+
+`add` donne à l'objet les valeurs d'un objet neuf dans Roblox, pour chaque propriété que le fichier range pour sa classe. Une classe ou une propriété plus récente que la table garde le choix de `rbxl`.
 
 ## `update`
 
