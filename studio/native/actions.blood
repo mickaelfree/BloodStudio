@@ -41,6 +41,7 @@ pub struct Editor {
     priv game: Option<Game> = .None,
     priv project: Project = Project {},
     priv live: Option<Live> = .None,
+    priv scripts: Scripts = Scripts {},
     w: f32 = 0.0, h: f32 = 0.0,
 }
 
@@ -115,7 +116,8 @@ pub fn Editor.insert_object(mut e: Editor, action: i32) fails { scene.Error } {
     e.dirty = true
 }
 
-pub fn Editor.change(mut e: Editor, action: i32) needs { Ui } fails { scene.Error } {
+pub fn Editor.change(mut e: Editor, action: i32) needs { Ui, BinaryUi, std.sys.Fs } fails { scene.Error } {
+    if action == 130 { e.script_command(Ui.script_command(), read_field(8)); return }
     if action >= 45 && action <= 48 {
         e.clipboard_action(action)?
         if action == 46 { Ui.set(8, "Part copied to the editor clipboard.") }
@@ -283,4 +285,449 @@ pub fn Editor.tick(mut e: Editor, keys: i32, dt: f32) {
         advance_player(mut e.player2, mut e.stride2, e.file.parts, e.cam, (keys >> 5) & 31, dt, .Some(e.start2))
     }
     e.follow_players()
+}
+
+// Scripts of an open Roblox game, in Blood or in Luau. The studio command
+// converts them, so the window never waits. chrome.h gives these numbers.
+priv const SCRIPTS_TO_BLOOD: i32 = 130
+priv const SCRIPTS_TO_LUAU: i32 = 131
+priv const SCRIPT_TO_BLOOD: i32 = 132
+priv const SCRIPT_TO_LUAU: i32 = 133
+priv const SCRIPT_SEARCH: i32 = 134
+priv const SCRIPT_QUERY: i32 = 135
+priv const SCRIPT_OPEN_AT: i32 = 136
+priv const SCRIPT_OPEN: i32 = 137
+priv const SCRIPT_MARKS: i32 = 138
+priv const SCRIPT_ERROR: i32 = 139
+priv const SCRIPT_BUSY: i32 = 140
+priv const SCRIPT_DELETE: i32 = 141
+// Answers of the studio command.
+priv const DONE_ALL: i32 = 142
+priv const DONE_ORIGINAL: i32 = 143
+priv const DONE_ONE: i32 = 144
+priv const DONE_BUILD: i32 = 145
+
+priv const SEARCH_LIMIT: u64 = 300
+
+/// One script on its way to the other language.
+priv struct Turn { root: str, file: str, before: Vec<u8>, original: str, probe: str = "", made: bool = false }
+
+priv struct Scripts {
+    // File of each row of the Explorer, or empty.
+    files: Vec<str> = [],
+    // Class and key of the scripts of base/, by referent: a renamed or moved
+    // script keeps its file.
+    base: Map<i32, (str, str)> = Map.new<i32, (str, str)>(),
+    stamp: str = "",
+    blood: u64 = 0,
+    luau: u64 = 0,
+    turn: Option<Turn> = .None,
+    // Direction of the last conversion of the whole game.
+    to_luau: bool = false,
+}
+
+@derive(std.Json)
+priv struct KeptScript { path: str = "", line: u64 = 0, reason: str = "" }
+
+@derive(std.Json)
+priv struct ConvertReply {
+    ok: bool = false,
+    error: str = "",
+    converted: u64 = 0,
+    kept: Vec<KeptScript> = [],
+    conflicts: Vec<str> = [],
+}
+
+priv fn scripts_summary(s: Scripts) -> str { "Scripts du jeu  ·  ${s.blood} en Blood, ${s.luau} en Luau" }
+
+priv fn Editor.script_command(mut e: Editor, command: i32, text: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    if command >= DONE_ALL { e.script_reply(command, text); return }
+    if !e.project.opened { return }
+    if command == SCRIPTS_TO_BLOOD || command == SCRIPTS_TO_LUAU { e.convert_game(command == SCRIPTS_TO_LUAU) }
+    else if command == SCRIPT_TO_BLOOD || command == SCRIPT_TO_LUAU { e.convert_script(command == SCRIPT_TO_LUAU) }
+    else if command == SCRIPT_SEARCH { Ui.list_open("Rechercher dans tous les scripts", true) }
+    else if command == SCRIPT_QUERY { e.search_scripts(text) }
+    else if command == SCRIPT_OPEN_AT {
+        let words = text.split("\t")
+        if words.len() != 2 { return }
+        let line = std.num.parse_u64(words[1]) catch { std.Malformed { .. } => 0, std.Overflow => 0 }
+        e.open_script("${e.project.root}/${words[0]}", line)
+    }
+    else if command == SCRIPT_OPEN { e.open_selected() }
+    else if command == SCRIPT_MARKS { e.map_scripts() }
+    else if command == SCRIPT_ERROR { e.show_error(text) }
+    else if command == SCRIPT_BUSY { Ui.set(8, "Attendez la fin de la conversion.") }
+    else if command == SCRIPT_DELETE { e.delete_selected() }
+}
+
+priv fn Editor.chosen_row(e: Editor) -> Option<u64> needs { BinaryUi } {
+    let at = BinaryUi.selected(BinaryUi.current())
+    if at < 0 || at.to_u64() >= e.project.nodes.len() { return .None }
+    .Some(at.to_u64())
+}
+
+priv fn Editor.script_ready(e: Editor) -> bool needs { Ui } {
+    if !e.project.opened { return false }
+    if e.project.pending.is_some() { Ui.set(8, "Attendez la fin de la construction."); return false }
+    if Ui.exchanging() { Ui.set(8, "Attendez la réponse de Roblox avant de modifier le jeu."); return false }
+    true
+}
+
+priv fn build_reason(answer: ProjectReply) -> str {
+    let out = if answer.error.is_empty() { "" } else { answer.error.clone() }
+    for issue in answer.issues { out = "$out ${issue.path} : ${issue.message}" }
+    if out.is_empty() { "La commande studio n’a pas donné de réponse lisible." } else { out.trim().clone() }
+}
+
+priv fn Editor.script_paths(e: Editor) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let all = std.fs_ops.walk_dir("${e.project.root}/src") catch { std.sys.IoError { .. } => return out }
+    for entry in all {
+        if !entry.is_dir && (is_blood(entry.path) || entry.path.ends_with(".luau")) { out.push(entry.path.clone()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn Editor.read_base(mut e: Editor) needs { std.sys.Fs } {
+    let path = "${e.project.root}/base/Place.rbxl"
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return }
+    let stamp = "$path ${e.project.version} ${info.len}"
+    if stamp == e.scripts.stamp { return }
+    e.scripts.stamp = stamp
+    e.scripts.base = Map.new<i32, (str, str)>()
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, PLACE_LIMIT) catch { std.sys.IoError { .. } => return }
+    let info2 = inspect.SnapshotInfo {}
+    let nodes = inspect.hierarchy_with_info(data, mut info2) catch { inspect.Invalid { .. } => return }
+    let keys = script_keys(nodes, node_paths(nodes))
+    for i in 0u64..nodes.len() {
+        if !keys[i].is_empty() { e.scripts.base.insert(nodes[i].referent, (nodes[i].class_name.clone(), keys[i].clone())) }
+    }
+}
+
+/// Finds the file of every script and says its language in the Explorer.
+priv fn Editor.map_scripts(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    e.read_base()
+    let start = e.project.root.len() + 5
+    let files = Map.new<str, str>()
+    e.scripts.blood = 0
+    e.scripts.luau = 0
+    for path in e.script_paths() {
+        if is_blood(path) { e.scripts.blood += 1 } else { e.scripts.luau += 1 }
+        if file_key(path[start..path.len()]) is .Some(key) { files.insert(key, path.clone()) }
+    }
+    let keys = script_keys(e.project.nodes, e.project.paths)
+    let win = BinaryUi.current()
+    let rows = Vec.with_capacity<str>(keys.len())
+    for i in 0u64..keys.len() {
+        if keys[i].is_empty() { rows.push(""); continue }
+        let key = keys[i].clone()
+        if e.scripts.base.lookup(e.project.nodes[i].referent) is .Some(known) {
+            if known.0 == e.project.nodes[i].class_name { key = known.1.clone() }
+        }
+        let file = files.lookup(key) ?? ""
+        BinaryUi.mark(win, i, if file.is_empty() { 0 } else if is_blood(file) { 1 } else { 2 })
+        rows.push(file)
+    }
+    e.scripts.files = move rows
+    BinaryUi.marked(win)
+    e.controls()
+}
+
+/// File of the selected script, or empty.
+priv fn Editor.selected_file(mut e: Editor) -> str needs { Ui, BinaryUi, std.sys.Fs } {
+    let .Some(row) = e.chosen_row() else { return "" }
+    if e.scripts.files.len() != e.project.nodes.len() { e.map_scripts() }
+    if row < e.scripts.files.len() && !e.scripts.files[row].is_empty() { return e.scripts.files[row].clone() }
+    // A name too long for a file: only its exact text tells.
+    let source = std.bytes.of_str(e.project.nodes[row].source)
+    let found = ""
+    for path in e.script_paths() {
+        let data = stored(path) catch { std.sys.IoError { .. } => continue }
+        if !same_data(data, .Some(source.clone())) { continue }
+        if !found.is_empty() { return "" }
+        found = path.clone()
+    }
+    found
+}
+
+priv fn Editor.open_selected(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    let .Some(row) = e.chosen_row() else { return }
+    if !e.project.nodes[row].has_source { return }
+    let file = e.selected_file()
+    if file.is_empty() {
+        Ui.set(8, "Ce script n’a pas de fichier reconnu dans src. S’il vient du dossier code, modifiez-le là-bas. Sinon, cherchez son texte avec Ctrl+Maj+F.")
+        return
+    }
+    e.open_script(file, 0)
+}
+
+priv fn Editor.short(e: Editor, file: str) -> str { file[e.project.root.len() + 1..file.len()].clone() }
+
+/// Opens a file of src/. Line 0 keeps the start of the file.
+priv fn Editor.open_script(mut e: Editor, file: str, line: u64) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.script_ready() { return }
+    let already = if Ui.code_shown() && e.project.code.clone() is .Some(code) { code.file == file } else { false }
+    if !already {
+        if Ui.code_dirty() { Ui.set(8, "Enregistrez d’abord le code ouvert (Ctrl+S)."); return }
+        if !e.show_script(file) { return }
+    }
+    if line > 0 && line < 1000000 { Ui.code_line(line.to_i32()) }
+}
+
+priv fn Editor.show_script(mut e: Editor, file: str) -> bool needs { Ui, std.sys.Fs } {
+    let data = stored(file) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Lecture impossible ($kind) : $file"); return false } }
+    let .Some(bytes) = data else { Ui.set(8, "Ce fichier n’existe plus : ${e.short(file)}"); return false }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => {
+        Ui.set(8, "Ce script n’est pas du texte UTF-8. Modifiez son fichier avec un autre éditeur : ${e.short(file)}")
+        return false
+    } }
+    if bytes.contains(0) {
+        Ui.set(8, "Ce script contient un octet nul. Modifiez son fichier avec un autre éditeur : ${e.short(file)}")
+        return false
+    }
+    let path = e.short(file)
+    for i in 0u64..e.scripts.files.len() {
+        if e.scripts.files[i] == file && i < e.project.paths.len() { path = e.project.paths[i].clone(); break }
+    }
+    Ui.code_open(path, text)
+    Ui.code_kind(is_blood(file))
+    e.project.code = .Some(OpenCode { path, file: file.clone(), text })
+    true
+}
+
+/// A refused save: the file is restored, the typed text stays, and the line
+/// that studio names is underlined.
+priv fn Editor.show_error(mut e: Editor, text: str) needs { Ui } {
+    let .Some(code) = e.project.code.clone() else { return }
+    if !Ui.code_shown() { return }
+    let cut = text.find("\n") catch { std.NotFound => return }
+    if text[0..cut] != e.project.root { return }
+    let answer = read_reply(text[cut..text.len()])
+    if !answer.ok {
+        for issue in answer.issues {
+            if "${e.project.root}/${issue.path}" != code.file { continue }
+            let (line, reason) = error_line(issue.message)
+            Ui.code_error(if line < 1000000 { line.to_i32() } else { 0 }, reason)
+            return
+        }
+        return
+    }
+    Ui.code_error(0, "")
+}
+
+priv fn Editor.delete_selected(mut e: Editor) needs { Ui, BinaryUi, std.sys.Fs } {
+    let .Some(row) = e.chosen_row() else { return }
+    let node = e.project.nodes[row].clone()
+    let leaf = row + 1 >= e.project.nodes.len() || e.project.nodes[row + 1].depth <= node.depth
+    let file = if node.has_source && leaf { e.selected_file() } else { "" }
+    if !is_blood(file) { e.delete_node(); return }
+    if !e.script_ready() { return }
+    let data = stored(file) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Lecture impossible ($kind) : $file"); return } }
+    put_back(file, .None) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Suppression impossible ($kind) : $file"); return } }
+    // As any other change: a refused build puts the file back.
+    e.project.pending = .Some(Step { file, before: data, after: .None })
+    BinaryUi.busy(BinaryUi.current(), true)
+    let root = e.project.root.clone()
+    if !Ui.run_studio(RUN_EDIT, root, "build") { e.project_reply(RUN_EDIT, root) }
+}
+
+priv fn Editor.search_scripts(e: Editor, query: str) needs { Ui, std.sys.Fs } {
+    let want = small_letters(query.trim())
+    if want.len() < 2 { Ui.list_fill("Tapez au moins 2 lettres.", ""); return }
+    let rows = Vec.new<str>()
+    let hits = 0u64
+    for path in e.script_paths() {
+        let data = stored(path) catch { std.sys.IoError { .. } => continue }
+        let .Some(bytes) = data else { continue }
+        let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => continue }
+        let before = rows.len()
+        search_script(e.short(path), text, want, SEARCH_LIMIT, mut rows)
+        if rows.len() > before { hits += 1 }
+        if rows.len() >= SEARCH_LIMIT { break }
+    }
+    let heading = if rows.is_empty() { "Aucun résultat." }
+        else if rows.len() >= SEARCH_LIMIT { "Les $SEARCH_LIMIT premiers résultats. Précisez la recherche." }
+        else { "${how_many(rows.len(), "résultat", "résultats")} dans ${how_many(hits, "script", "scripts")}" }
+    Ui.list_fill(heading, std.text.join(rows, "\n"))
+}
+
+/// False, with the reason on screen, when src/ may still change.
+priv fn Editor.ready_to_convert(e: Editor) -> bool needs { Ui } {
+    if !e.script_ready() { return false }
+    if Ui.building() { Ui.set(8, "Attendez la fin de la construction."); return false }
+    if Ui.code_dirty() { Ui.set(8, "Enregistrez d’abord le code ouvert (Ctrl+S)."); return false }
+    true
+}
+
+priv fn Editor.start_tool(mut e: Editor, kind: i32, root: str, verb: str, target: str, luau: bool) needs { Ui } {
+    Ui.converting(true)
+    if Ui.tool(kind, root, verb, target, luau) { return }
+    Ui.converting(false)
+    e.scripts.turn = .None
+    Ui.set(8, "La commande studio est absente. Lancez make studio.")
+}
+
+priv fn Editor.convert_game(mut e: Editor, luau: bool) needs { Ui } {
+    if !e.ready_to_convert() { return }
+    Ui.set(8, if luau { "Conversion de tout le jeu en Luau…" } else { "Conversion de tout le jeu en Blood…" })
+    e.scripts.to_luau = luau
+    e.start_tool(DONE_ALL, e.project.root, "convert", e.project.root, luau)
+}
+
+/// The open script, or the selected one.
+priv fn Editor.convert_script(mut e: Editor, luau: bool) needs { Ui, BinaryUi, std.sys.Fs } {
+    if !e.ready_to_convert() { return }
+    let file = e.selected_file()
+    if Ui.code_shown() && e.project.code.clone() is .Some(code) { file = code.file }
+    if file.is_empty() { Ui.set(8, "Ouvrez ou choisissez d’abord un script."); return }
+    if is_blood(file) != luau {
+        Ui.set(8, if luau { "Ce script est déjà en Luau." } else { "Ce script est déjà en Blood." })
+        return
+    }
+    let data = stored(file) catch { std.sys.IoError { kind, .. } => { Ui.set(8, "Lecture impossible ($kind) : $file"); return } }
+    let .Some(before) = data else { Ui.set(8, "Ce fichier n’existe plus : ${e.short(file)}"); return }
+    let turn = Turn { root: e.project.root.clone(), file: file.clone(), before, original: "" }
+    Ui.set(8, "Conversion de ${e.short(file)}…")
+    if luau {
+        // The game may still hold the first Luau text. When it gives this very
+        // Blood file, nobody changed the script: that text comes back.
+        for i in 0u64..e.scripts.files.len() {
+            if e.scripts.files[i] != file || i >= e.project.nodes.len() { continue }
+            let name = std.path.file_name(other_file(file)) catch { std.NotFound => break }
+            let probe = "${e.project.root}/build/convert/$name"
+            put_back(probe, .Some(std.bytes.of_str(e.project.nodes[i].source))) catch { std.sys.IoError { .. } => break }
+            turn.original = e.project.nodes[i].source.clone()
+            turn.probe = probe
+            break
+        }
+    }
+    let probe = turn.probe.clone()
+    e.scripts.turn = .Some(move turn)
+    if probe.is_empty() { e.start_tool(DONE_ONE, e.project.root, "convert", file, false) }
+    else { e.start_tool(DONE_ORIGINAL, e.project.root, "convert", probe, false) }
+}
+
+priv fn Editor.script_reply(mut e: Editor, command: i32, text: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    let cut = text.find("\n") catch { std.NotFound => text.len() }
+    let root = text[0..cut].clone()
+    let answer = if cut < text.len() { text[cut + 1..text.len()].clone() } else { "" }
+    if command == DONE_ALL { Ui.converting(false); e.game_converted(root, answer); return }
+    let .Some(turn) = e.scripts.turn.clone() else { Ui.converting(false); return }
+    if command == DONE_ORIGINAL {
+        put_back(turn.probe, .None) catch { std.sys.IoError { kind, .. } => Ui.set(8, "Fichier de travail non effacé ($kind) : ${turn.probe}") }
+        if std.bytes.eq(std.bytes.of_str(answer), turn.before) { e.turn_script(turn, turn.original) }
+        else { e.start_tool(DONE_ONE, turn.root, "convert", turn.file, false) }
+        return
+    }
+    if command == DONE_ONE {
+        if answer.is_empty() || answer.starts_with("{\"ok\":false") {
+            let bad = std.json.decode<KeptScript>(answer.replace("\"error\":", "\"reason\":")) catch { std.json.Bad { .. } => KeptScript {} }
+            e.turn_ended()
+            let why = if bad.reason.is_empty() { "la commande studio n’a rien répondu." } else { bad.reason.clone() }
+            let at = if bad.line > 0 { "Ligne ${bad.line} : " } else { "" }
+            Ui.set(8, "Ce script reste tel quel. $at$why")
+            if e.project.root == turn.root && Ui.code_shown() { Ui.code_error(if bad.line < 1000000 { bad.line.to_i32() } else { 0 }, why) }
+            return
+        }
+        e.turn_script(turn, answer)
+        return
+    }
+    e.turn_built(turn, root, answer)
+}
+
+priv fn Editor.turn_ended(mut e: Editor) needs { Ui } {
+    e.scripts.turn = .None
+    Ui.converting(false)
+}
+
+/// Writes the script in its new language, then builds. A script always exists.
+priv fn Editor.turn_script(mut e: Editor, turn: Turn, text: str) needs { Ui, std.sys.Fs } {
+    let target = other_file(turn.file)
+    let now = stored(turn.file) catch { std.sys.IoError { .. } => .None }
+    let there = std.sys.Fs.exists(target) catch { std.sys.IoError { .. } => true }
+    if there || !same_data(now, .Some(turn.before.clone())) {
+        e.turn_ended()
+        Ui.set(8, "Ce script a changé pendant la conversion. Rien n’a été remplacé.")
+        return
+    }
+    let written = try {
+        put_back(target, .Some(std.bytes.of_str(text)))?
+        std.sys.Fs.remove(turn.file)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !written {
+        // The old file is still there: the new one alone goes away.
+        let cleaned = try { put_back(target, .None)?; true } catch { std.sys.IoError { .. } => false }
+        e.turn_ended()
+        Ui.set(8, if cleaned { "Écriture impossible : $target" } else { "Écriture impossible. Effacez ce fichier : $target" })
+        return
+    }
+    e.start_tool(DONE_BUILD, turn.root, "build", turn.root, false)
+}
+
+priv fn Editor.turn_built(mut e: Editor, turn: Turn, root: str, text: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    e.turn_ended()
+    let answer = read_reply(text)
+    let target = other_file(turn.file)
+    if !answer.ok {
+        let restored = try { put_back(turn.file, .Some(turn.before.clone()))?; put_back(target, .None)?; true } catch { std.sys.IoError { .. } => false }
+        Ui.set(8, if restored { "Conversion refusée, rien n’est changé. ${build_reason(answer)}" } else { "Conversion refusée et retour impossible : ${turn.file}. ${build_reason(answer)}" })
+        return
+    }
+    if e.project.root == root {
+        e.project_reply(RUN_EDIT, "$root\n$text")
+        e.forget_steps(turn.file)
+        e.follow_code()
+        e.map_scripts()
+        Ui.set(8, "Ce script est maintenant en ${if is_blood(target) { "Blood" } else { "Luau" }} : ${e.short(target)}")
+    }
+    let _ = Ui.run_studio(RUN_SHARE, root, "share")
+}
+
+/// Undoing a change of a file that has another name now would lose it.
+priv fn Editor.forget_steps(mut e: Editor, file: str) {
+    for step in e.project.steps { if file.is_empty() || step.file == file { e.project.steps = []; return } }
+}
+
+/// The open script goes on in its new file.
+priv fn Editor.follow_code(mut e: Editor) needs { Ui, std.sys.Fs } {
+    let .Some(code) = e.project.code.clone() else { return }
+    if !Ui.code_shown() { return }
+    let gone = !(std.sys.Fs.exists(code.file) catch { std.sys.IoError { .. } => true })
+    if gone { let _ = e.show_script(other_file(code.file)) }
+}
+
+priv fn Editor.game_converted(mut e: Editor, root: str, text: str) needs { Ui, BinaryUi, std.sys.Fs } {
+    if e.project.root != root || !e.project.opened { return }
+    let answer = std.json.decode<ConvertReply>(text.trim()) catch { std.json.Bad { .. } => ConvertReply {} }
+    if !answer.ok {
+        let why = if answer.error.is_empty() { "La commande studio n’a pas donné de réponse lisible." } else { answer.error.clone() }
+        Ui.set(8, "Conversion impossible. $why")
+        if answer.conflicts.is_empty() { Ui.notice("Conversion impossible", why) }
+        else {
+            Ui.list_open("Scripts en double", false)
+            Ui.list_fill(why, std.text.join(["$path\t0\tExiste en Luau et en Blood" for path in answer.conflicts], "\n"))
+        }
+        return
+    }
+    e.forget_steps("")
+    e.follow_code()
+    e.map_scripts()
+    let blood = !e.scripts.to_luau
+    let to = if blood { "Blood" } else { "Luau" }
+    let done = if answer.converted > 0 { "${how_many(answer.converted, "script converti", "scripts convertis")} en $to." }
+        else if answer.kept.is_empty() { "Rien à convertir : tous les scripts sont déjà en $to." }
+        else { "Aucun script converti." }
+    if !answer.kept.is_empty() {
+        let from = if blood { "Luau" } else { "Blood" }
+        let left = how_many(answer.kept.len(), "script reste en $from", "scripts restent en $from")
+        Ui.set(8, "$done $left, le jeu ne change pas : voir la liste.")
+        Ui.list_open("Scripts non convertis", false)
+        Ui.list_fill("$done\n$left. Le jeu ne change pas. Cliquez sur un script pour l’ouvrir à la bonne ligne.",
+            std.text.join(["${kept.path}\t${kept.line}\t${list_text(kept.reason)}" for kept in answer.kept], "\n"))
+    } else { Ui.set(8, "$done Le jeu ne change pas.") }
+    if answer.converted == 0 { return }
+    let _ = Ui.run_studio(RUN_EDIT, root, "build")
+    let _ = Ui.run_studio(RUN_SHARE, root, "share")
 }
