@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Read Luau just enough to give each script its own global variables.
+//
+// Roblox gives every script a separate global table. Here all scripts share one
+// program, so two scripts that both write `function onTouched()` would replace
+// each other. The names a script assigns become locals around it.
+namespace sim
+
+@derive(Copy, Eq) priv enum Word { Name, Text, Number, Mark }
+
+@derive(Copy) priv struct Token { kind: Word, from: u64, to: u64 }
+
+priv struct Broken { reason: str, line: u64 }
+
+priv fn is_name_byte(c: u8, first: bool) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || (!first && c >= 48 && c <= 57)
+}
+
+priv fn line_at(source: str, at: u64) -> u64 {
+    let line: u64 = 1
+    for i in 0u64..std.num.min(at, source.len()) { if source.byte(i) == 10 { line += 1 } }
+    line
+}
+
+// After `[`: number of `=` when this opens a long bracket.
+priv fn long_level(source: str, at: u64) -> Option<u64> {
+    let i = at + 1
+    while i < source.len() && source.byte(i) == 61 { i += 1 }
+    if i < source.len() && source.byte(i) == 91 { .Some(i - at - 1) } else { .None }
+}
+
+priv fn long_end(source: str, at: u64, level: u64) -> u64 fails { Broken } {
+    let i = at
+    while i < source.len() {
+        if source.byte(i) == 93 {
+            let j = i + 1
+            while j < source.len() && source.byte(j) == 61 { j += 1 }
+            if j - i - 1 == level && j < source.len() && source.byte(j) == 93 { return j + 1 }
+        }
+        i += 1
+    }
+    fail Broken { reason: "this long text or comment never ends", line: line_at(source, at) }
+}
+
+// End of a quoted text. A backtick text also stops at `{`.
+priv fn quoted_end(source: str, at: u64, close: u8) -> u64 fails { Broken } {
+    let i = at
+    while i < source.len() {
+        let c = source.byte(i)
+        if c == 92 {
+            // `\z` and an escaped line break continue on the next line.
+            i += 2
+            continue
+        }
+        if c == close { return i + 1 }
+        if close == 96 && c == 123 { return i }
+        if c == 10 && close != 96 && !continued(source, i) { break }
+        i += 1
+    }
+    fail Broken { reason: "this text never ends", line: line_at(source, at) }
+}
+
+// Line breaks after `\z` and after `\` + CR belong to the text.
+priv fn continued(source: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && (source.byte(i - 1) == 32 || source.byte(i - 1) == 9 || source.byte(i - 1) == 10 || source.byte(i - 1) == 13) { i -= 1 }
+    (i >= 2 && source.byte(i - 1) == 122 && source.byte(i - 2) == 92) || (i >= 1 && source.byte(i - 1) == 92)
+}
+
+priv fn tokens(source: str) -> Vec<Token> fails { Broken } {
+    let out = Vec.new<Token>()
+    let depth: u64 = 0
+    let inside = Vec.new<u64>()
+    let i: u64 = 0
+    let n = source.len()
+    while i < n {
+        let c = source.byte(i)
+        let next = if i + 1 < n { source.byte(i + 1) } else { 0u8 }
+        if c <= 32 { i += 1; continue }
+        let from = i
+        if c == 45 && next == 45 {
+            i += 2
+            if i < n && source.byte(i) == 91 {
+                if long_level(source, i) is .Some(level) { i = long_end(source, i + level + 2, level)?; continue }
+            }
+            while i < n && source.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if is_name_byte(c, true) {
+            while i < n && is_name_byte(source.byte(i), false) { i += 1 }
+            out.push(Token { kind: .Name, from, to: i })
+            continue
+        }
+        if (c >= 48 && c <= 57) || (c == 46 && next >= 48 && next <= 57) {
+            while i < n && (is_name_byte(source.byte(i), false) || source.byte(i) == 46 ||
+                ((source.byte(i) == 43 || source.byte(i) == 45) && (source.byte(i - 1) == 101 || source.byte(i - 1) == 69) && next != 120 && next != 88)) { i += 1 }
+            out.push(Token { kind: .Number, from, to: i })
+            continue
+        }
+        if c == 34 || c == 39 {
+            i = quoted_end(source, i + 1, c)?
+            out.push(Token { kind: .Text, from, to: i })
+            continue
+        }
+        if c == 91 {
+            if long_level(source, i) is .Some(level) {
+                i = long_end(source, i + level + 2, level)?
+                out.push(Token { kind: .Text, from, to: i })
+                continue
+            }
+        }
+        let resumed = c == 125 && !inside.is_empty() && inside[inside.len() - 1] == depth
+        if c == 96 || resumed {
+            if resumed { let _ = inside.pop() ?? 0 }
+            i = quoted_end(source, i + 1, 96)?
+            out.push(Token { kind: .Text, from, to: i })
+            if source.byte(i - 1) != 96 || (i - 1 == from && !resumed) {
+                // Stopped at `{`: read the expression, then come back.
+                inside.push(depth)
+                i += 1
+            }
+            continue
+        }
+        if c == 123 { depth += 1 }
+        if c == 125 && depth > 0 { depth -= 1 }
+        i += 1
+        // Operators that end with `=` but do not assign, and `..=`.
+        let pair = next == 61 && (c == 61 || c == 126 || c == 60 || c == 62)
+        if pair { i += 1 }
+        else if c == 46 && next == 46 { i += 1 }
+        else if (c == 45 && next == 62) || (c == 58 && next == 58) { i += 1 }
+        while i < n && !source.is_char_boundary(i) { i += 1 }
+        out.push(Token { kind: .Mark, from, to: i })
+    }
+    out
+}
+
+priv const LUAU_WORDS: str = " and break do else elseif end false for function if in local nil not or repeat return then true until while "
+// Always present: no need to look them up again.
+priv const LUAU_GLOBALS: str = " print warn error pairs ipairs next require tostring tonumber type typeof assert pcall xpcall select unpack wait spawn delay tick time setmetatable getmetatable rawget rawset rawequal rawlen newproxy script "
+
+priv fn word(source: str, t: Token) -> str { source[t.from..t.to].clone() }
+
+priv struct Names { assigned: Vec<str>, called: Vec<str> }
+
+priv fn names(source: str, all: Vec<Token>) -> Names {
+    let assigned = Set.new<str>()
+    let called = Map.new<str, bool>()
+    let brackets = Vec.new<u8>()
+    for i in 0u64..all.len() {
+        let t = all[i]
+        let before = if i > 0 { word(source, all[i - 1]) } else { "" }
+        let after = if i + 1 < all.len() { word(source, all[i + 1]) } else { "" }
+        if t.kind is .Mark {
+            let c = source.byte(t.from)
+            if c == 40 || c == 91 || c == 123 { brackets.push(c) }
+            else if c == 41 || c == 93 || c == 125 { let _ = brackets.pop() ?? 0u8 }
+            else if c == 61 && t.to == t.from + 1 && (brackets.is_empty() || brackets[brackets.len() - 1] == 40) {
+                for name in targets(source, all, i) { let _ = assigned.insert(name.clone()) }
+            }
+            continue
+        }
+        if !(t.kind is .Name) || before == "." || before == ":" { continue }
+        let name = word(source, all[i])
+        if LUAU_WORDS.contains(" $name ") { continue }
+        if before == "function" {
+            if after == "(" && !(i > 1 && word(source, all[i - 2]) == "local") { let _ = assigned.insert(name.clone()) }
+            called.insert(name.clone(), false)
+            continue
+        }
+        let table_key = after == "=" && !brackets.is_empty() && brackets[brackets.len() - 1] == 123 && (before == "{" || before == "," || before == ";")
+        if table_key { continue }
+        let is_call = after == "(" || after == "{" || (i + 1 < all.len() && all[i + 1].kind is .Text)
+        called.insert(name.clone(), is_call && (called.lookup(name) ?? true))
+    }
+    let out = Names { assigned: assigned.items_view().to_vec(), called: [] }
+    for (name, only) in called.entries() {
+        if only && !assigned.contains(name) && !LUAU_GLOBALS.contains(" $name ") { out.called.push(name.clone()) }
+    }
+    out
+}
+
+// Plain names on the left of the `=` at `at`, unless they are declared there.
+priv fn targets(source: str, all: Vec<Token>, at: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i = at
+    // `+=`, `..=`, `//=` and others are several tokens here.
+    while i > 0 && all[i - 1].to == all[i].from && all[i - 1].kind is .Mark && !("])}?>".contains(source[all[i - 1].from..all[i - 1].to])) { i -= 1 }
+    let operator = i
+    while i > 0 {
+        i -= 1
+        let text = source[all[i].from..all[i].to].clone()
+        if all[i].kind is .Mark {
+            if text != "]" && text != ")" && text != "}" { break }
+            let level: u64 = 1
+            while i > 0 && level > 0 {
+                i -= 1
+                if !(all[i].kind is .Mark) { continue }
+                let c = source.byte(all[i].from)
+                if c == 93 || c == 41 || c == 125 { level += 1 }
+                else if c == 91 || c == 40 || c == 123 { level -= 1 }
+            }
+            continue
+        }
+        if !(all[i].kind is .Name) { break }
+        if text == "local" || text == "for" || text == "type" { return [] }
+        if LUAU_WORDS.contains(" $text ") { break }
+        let before = if i > 0 { source[all[i - 1].from..all[i - 1].to].clone() } else { "" }
+        let after = source[all[i + 1].from..all[i + 1].to].clone()
+        if before == "." || before == ":" { i -= 1; continue }
+        let whole = i + 1 == operator || after == ","
+        if whole { out.push(text.clone()) }
+        if before == "," { i -= 1; continue }
+        if before == "local" || before == "for" || before == "type" { return [] }
+        break
+    }
+    out
+}
+
+// Position of the `do` that ends the values of a `for .. in`.
+priv fn loop_body(source: str, all: Vec<Token>, at: u64) -> u64 {
+    let depth: u64 = 0
+    for i in (at + 1)..all.len() {
+        let text = word(source, all[i])
+        if all[i].kind is .Name && depth == 0 {
+            if text == "do" { return i }
+            if text == "function" || text == "end" || text == "then" { break }
+        }
+        if !(all[i].kind is .Mark) { continue }
+        if text == "(" || text == "[" || text == "{" { depth += 1 }
+        else if text == ")" || text == "]" || text == "}" {
+            if depth == 0 { break }
+            depth -= 1
+        }
+    }
+    all.len()
+}
+
+/// The function that holds one script. `line` is the line of its first word.
+priv fn wrapped(number: u64, path: str, source: str, line: u64) -> str {
+    let head = "__code($number,${quote(path)},$line,function(script,_G,shared)"
+    let plain = source.replace("\0", " ")
+    try {
+        let all = tokens(plain)?
+        let found = names(plain, all)
+        let own = Vec.new<str>()
+        for name in found.assigned { if own.len() < 170 { own.push(name.clone()) } }
+        if !own.is_empty() {
+            let list = std.text.join(own, ",")
+            head.push(" local $list=$list")
+        }
+        for name in found.called { if own.len() < 170 { own.push(name.clone()); head.push(" local $name=$name or __missing(\"$name\")") } }
+        // Luau refuses `export type` inside a function: keep the type only.
+        // `for .. in X do` becomes `for .. in __each(X) do`.
+        let body = ""
+        let from: u64 = 0
+        let ends = Vec.new<u64>()
+        for i in 0u64..all.len() {
+            if all[i].kind is .Name && plain[all[i].from..all[i].to] == "in" {
+                let close = loop_body(plain, all, i)
+                if close < all.len() {
+                    body.push(plain[from..all[i].to])
+                    body.push(" __each(")
+                    from = all[i].to
+                    ends.push(close)
+                }
+            }
+            if !ends.is_empty() && ends[ends.len() - 1] == i {
+                let _ = ends.pop() ?? 0
+                body.push(plain[from..all[i].from])
+                body.push(") ")
+                from = all[i].from
+            }
+            if i + 2 < all.len() && plain[all[i].from..all[i].to] == "export" && plain[all[i + 1].from..all[i + 1].to] == "type" && all[i + 2].kind is .Name {
+                body.push(plain[from..all[i].from])
+                from = all[i].to
+            }
+        }
+        body.push(plain[from..plain.len()])
+        "$head return function(...)\n$body\nend end)\n"
+    } catch { Broken { reason, line: at } => {
+        stopped(number, path, line, "$path:$at: $reason", plain)
+    } }
+}
+
+// Same number of lines, so the lines of the next scripts stay right.
+priv fn stopped(number: u64, path: str, line: u64, reason: str, source: str) -> str {
+    let out = "__code($number,${quote(path)},$line,function() return function() error(${quote(reason)},0) end end)\n"
+    for _ in 1u64..(line_at(source, source.len()) + 2) { out.push("\n") }
+    out
+}
+
+priv fn scanned(source: str) -> str {
+    let all = tokens(source) catch { Broken { reason, line } => return "$line $reason" }
+    let found = names(source, all)
+    "${std.text.join(found.assigned, " ")}|${std.text.join(found.called, " ")}"
+}
+
+test "assigned globals are found, locals and fields are not" {
+    assert scanned("x = 1\nlocal y = 2\nt.z = 3\nlocal t = { a = 1, b = 2 }") == "x|"
+    assert scanned("function hit(part) end\nlocal function own() end\nfunction M.go() end") == "hit|"
+    assert scanned("a, b.c, d[1], e = 1, 2, 3, 4") == "e a|"
+    assert scanned("count += 1 text ..= 'x' half //= 2 for i = 1, 2 do end") == "count text half|"
+    assert scanned("local a: number, b: string = 1, 's'\ntype T = { x: number }") == "|"
+    assert scanned("if a == b then c = d end while x <= 2 do end") == "c|"
+}
+
+test "loops read their values in a fixed order" {
+    let code = wrapped(1, "A", "for k, v in t do end for _ in f(function() for i in x do end end) do end", 9)
+    assert code.contains("for k, v in __each( t ) do end for _ in __each( f(function() for i in __each( x ) do end end) ) do end")
+}
+
+test "a name that is only called is reported once" {
+    assert scanned("print(1) mystery(2) mystery'x' other(3) return other") == "|mystery"
+}
+
+test "texts and comments hide their content" {
+    assert scanned("--[==[ x = 1 ]] ]==] --[[ y = 1 ]] -- z = 1\nlocal s = [[ q = 1 ]] .. \"w = 1\" .. 'e\\'= 1'") == "|"
+    assert scanned("local s = `a {t.x} b { ({ k = 1 }).k } c`\nz = 1") == "z|"
+    assert scanned("local s = \"open\n") == "1 this text never ends"
+    assert scanned("\n--[[ open") == "2 this long text or comment never ends"
+}

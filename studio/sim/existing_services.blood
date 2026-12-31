@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 5 of the runtime for existing games: services.
+namespace sim
+
+priv const EXISTING_SERVICES: str = r##"
+-- Names that the next parts use. The others stay in this block: Luau allows 200 locals.
+local object, frames, pulse, owned, asked, prompts, prompt, press
+do
+-- Objects that are not instances, such as a data store. Unknown functions are named.
+function object(name, members)
+	return setmetatable(members, { __index = function(_, key) error(rawTostring(key) .. " is not a member of " .. name .. " in the simulator") end, __tostring = function() return name end })
+end
+class("ServiceProvider", { methods = {
+	GetService = function(_, name) return service(name) end,
+	FindService = function(_, name) return serviceNames[name] and service(name) or nil end,
+	getService = function(_, name) return service(name) end, service = function(_, name) return service(name) end,
+} })
+class("DataModel", { props = { PlaceId = 1, GameId = 1, JobId = "simulator", PlaceVersion = 1, CreatorId = 1, PrivateServerId = "", PrivateServerOwnerId = 0, CreatorType = Enum.CreatorType.User },
+	get = { Workspace = function() return workspaceItem end }, events = "Loaded Close GraphicsQualityChangeRequest",
+	methods = { IsLoaded = function() return true end, BindToClose = noop, GetObjects = function() error("GetObjects is not in the simulator") end } })
+
+class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAnimation PreSimulation PostSimulation", methods = {
+	IsServer = function() return not (here and here.who) end, IsClient = function() return (here and here.who) ~= nil end,
+	IsStudio = function() return true end, IsRunning = function() return true end, IsRunMode = function() return false end, IsEdit = function() return false end,
+	BindToRenderStep = function(self, name, _, fn)
+		self:UnbindFromRenderStep(name)
+		here.steps = here.steps or {}
+		here.steps[name] = self.RenderStepped:Connect(fn)
+	end,
+	UnbindFromRenderStep = function(_, name)
+		local link = here.steps and here.steps[name]
+		if link then link:Disconnect() end
+	end,
+} })
+frames = {}
+function pulse()
+	for _, sig in frames do
+		for _, link in table.clone(sig.list) do
+			if link.ctx and link.ctx.dead then link:Disconnect() end
+			if link.Connected and clock + 1e-9 >= link.next then
+				link.turns += 1
+				local dt = math.max(clock - link.last, 1 / 30)
+				link.last, link.next = clock, clock + pace(link.turns) - 1 / 60
+				if sig.frame == "Stepped" then run(link.ctx, link.fn, clock, dt) else run(link.ctx, link.fn, dt) end
+			end
+		end
+	end
+end
+
+local function lerp(a, b, t)
+	local form = typeof(a)
+	if form == "number" then return a + (b - a) * t end
+	if form == "Vector3" or form == "Vector2" or form == "CFrame" or form == "Color3" or form == "UDim2" then return a:Lerp(b, t) end
+	if form == "UDim" then return udim(a.Scale + (b.Scale - a.Scale) * t, a.Offset + (b.Offset - a.Offset) * t) end
+	return t < 1 and a or b
+end
+class("Tween", { props = { PlaybackState = enumValue("PlaybackState", 0) }, open = "Instance TweenInfo", events = "Completed", methods = {
+	Play = function(tween)
+		local data = tween[1]
+		data.take = (data.take or 0) + 1
+		local take, item, about = data.take, tween.Instance, tween.TweenInfo
+		local from = {}
+		for key in data.goal do from[key] = item[key] end
+		put(tween, data, "PlaybackState", Enum.PlaybackState.Playing)
+		-- Eight steps for the first way, then only the ends. A tween that never
+		-- stops rests after twenty turns.
+		local count = about.RepeatCount
+		local function leg(turn, back)
+			local steps = turn == 0 and not back and about.Time > 0 and 8 or 1
+			local function step(i)
+				if data.take ~= take or item[1].locked then return end
+				local t = ease(i / steps, about.EasingStyle, about.EasingDirection)
+				if back then t = 1 - t end
+				for key, goal in data.goal do item[key] = i == steps and (back and from[key] or goal) or lerp(from[key], goal, t) end
+				if i < steps then return later(about.Time / steps, step, i + 1) end
+				if about.Reverses and not back then return leg(turn, true) end
+				if count < 0 and turn >= 20 then return end
+				if count < 0 or turn < count then return leg(turn + 1, false) end
+				put(tween, data, "PlaybackState", Enum.PlaybackState.Completed)
+				emit(tween, "Completed", Enum.PlaybackState.Completed)
+			end
+			later(about.Time / steps, step, 1)
+		end
+		later(about.DelayTime, function() if data.take == take then leg(0, false) end end)
+	end,
+	Cancel = function(tween)
+		local data = tween[1]
+		if tween.PlaybackState ~= Enum.PlaybackState.Playing then return end
+		data.take += 1
+		put(tween, data, "PlaybackState", Enum.PlaybackState.Cancelled)
+		emit(tween, "Completed", Enum.PlaybackState.Cancelled)
+	end,
+	Pause = function(tween)
+		tween[1].take = (tween[1].take or 0) + 1
+		put(tween, tween[1], "PlaybackState", Enum.PlaybackState.Paused)
+	end,
+} })
+class("TweenService", { methods = {
+	Create = function(_, item, about, goal)
+		if not isInstance(item) then error("TweenService:Create needs an Instance, got " .. typeof(item)) end
+		if typeof(about) ~= "TweenInfo" then error("TweenService:Create needs a TweenInfo, got " .. typeof(about)) end
+		for key, value in goal do
+			if typeof(item[key]) ~= typeof(value) then error("TweenService:Create cannot change " .. key .. " of " .. nameOf(item) .. " from " .. typeof(item[key]) .. " to " .. typeof(value)) end
+		end
+		local tween = make("Tween")
+		tween[1].goal = table.clone(goal)
+		tween.Instance, tween.TweenInfo = item, about
+		return tween
+	end,
+	GetValue = function(_, t, style, direction) return ease(t, style, direction) end,
+} })
+function tweenGui(item, goal, direction, style, seconds, done)
+	if typeof(style) == "string" then style = Enum.EasingStyle[style] end
+	if typeof(direction) == "string" then direction = Enum.EasingDirection[direction] end
+	local tween = service("TweenService"):Create(item, TweenInfo.new(seconds or 1, style, direction), goal)
+	if done then tween.Completed:Connect(done) end
+	tween:Play()
+end
+class("Debris", { methods = { AddItem = function(_, item, seconds)
+	if not isInstance(item) then error("Debris:AddItem needs an Instance, got " .. typeof(item)) end
+	later(seconds or 10, destroy, item)
+end } })
+class("CollectionService", { methods = {
+	AddTag = function(_, item, tag) base.AddTag(item, tag) end, RemoveTag = function(_, item, tag) base.RemoveTag(item, tag) end,
+	HasTag = function(_, item, tag) return base.HasTag(item, tag) end, GetTags = function(_, item) return base.GetTags(item) end,
+	GetTagged = function(_, tag) return table.clone(tagOf(tag).list) end,
+	GetAllTags = function()
+		local out = {}
+		for tag, t in tagged do if #t.list > 0 then table.insert(out, tag) end end
+		table.sort(out)
+		return out
+	end,
+	GetInstanceAddedSignal = function(_, tag) return tagOf(tag).added end, GetInstanceRemovedSignal = function(_, tag) return tagOf(tag).removed end,
+} })
+
+-- Purchases. Nobody pays unless the play says `buy PLAYER NUMBER`.
+owned, asked, prompts = {}, {}, {}
+function prompt(who, id, event, first)
+	needPlayer(who, "a purchase prompt")
+	local key = who.UserId .. ":" .. id
+	local mine = {}
+	prompts[key] = mine
+	log("prompt " .. who.Name .. " " .. id)
+	later(3, function()
+		if prompts[key] ~= mine then return end
+		prompts[key] = nil
+		emit(service("MarketplaceService"), event, first, id, false)
+	end)
+end
+class("MarketplaceService", { events = "PromptGamePassPurchaseFinished PromptProductPurchaseFinished PromptPurchaseFinished PromptPremiumPurchaseFinished PromptSubscriptionPurchaseFinished PromptBundlePurchaseFinished", methods = {
+	UserOwnsGamePassAsync = function(_, user, id)
+		asked[id] = true
+		return owned[user .. ":" .. id] or false
+	end,
+	PlayerOwnsAsset = function() return false end, PlayerOwnsBundle = function() return false end, PlayerOwnsAssetAsync = function() return false end,
+	GetProductInfo = function(_, id) return { AssetId = id, ProductId = id, Name = "Product " .. id, Description = "", PriceInRobux = 100, IsForSale = true, IconImageAssetId = 0, Creator = { Id = 1, Name = "Creator" } } end,
+	GetProductInfoAsync = function(self, id) return self:GetProductInfo(id) end,
+	PromptGamePassPurchase = function(_, who, id) asked[id] = true prompt(who, id, "PromptGamePassPurchaseFinished", who) end,
+	PromptProductPurchase = function(_, who, id) prompt(who, id, "PromptProductPurchaseFinished", who.UserId) end,
+	PromptPurchase = function(_, who, id) prompt(who, id, "PromptPurchaseFinished", who) end, PromptPremiumPurchase = function(_, who) log("prompt " .. who.Name .. " premium") end,
+} })
+class("BadgeService", { methods = {
+	AwardBadge = function(_, user, id)
+		local key = user .. ":badge" .. id
+		if owned[key] then return false end
+		owned[key] = true
+		log("badge " .. id .. " " .. user)
+		return true
+	end,
+	UserHasBadgeAsync = function(_, user, id) return owned[user .. ":badge" .. id] or false end,
+	GetBadgeInfoAsync = function(_, id) return { Name = "Badge " .. id, Description = "", IconImageId = 0, IsEnabled = true } end,
+} })
+
+-- Data stores live in memory for one play. Values are copied, as online.
+local function stored(v, path)
+	local form = typeof(v)
+	if form == "string" or form == "number" or form == "boolean" or form == "nil" then return v end
+	if form ~= "table" then error("a data store cannot keep a " .. form .. " (" .. path .. ")") end
+	local out, count = {}, 0
+	for key, item in v do
+		if rawType(key) ~= "string" and rawType(key) ~= "number" then error("a data store cannot keep a table with a " .. typeof(key) .. " key (" .. path .. ")") end
+		count += 1
+		out[key] = stored(item, path .. "." .. key)
+	end
+	if #v > 0 and #v ~= count then error("a data store cannot keep a table that mixes a list and names (" .. path .. ")") end
+	return out
+end
+local stores = {}
+local function store(kindName, name, scope)
+	if rawType(name) ~= "string" or name == "" then error("a data store needs a name") end
+	local id = kindName .. "/" .. name .. "/" .. (scope or "global")
+	local data = stores[id] or {}
+	stores[id] = data
+	local function key(v)
+		if rawType(v) ~= "string" and rawType(v) ~= "number" then error("a data store key must be text, got " .. typeof(v)) end
+		if #rawTostring(v) == 0 or #rawTostring(v) > 50 then error("a data store key has 1 to 50 characters") end
+		return rawTostring(v)
+	end
+	local about = object("DataStoreKeyInfo", { Version = "1", CreatedTime = BEGIN, UpdatedTime = BEGIN, GetUserIds = function() return {} end, GetMetadata = function() return {} end })
+	local self = {
+		Name = name,
+		GetAsync = function(_, k) local v = data[key(k)] return stored(v, "value"), v ~= nil and about or nil end,
+		SetAsync = function(_, k, v)
+			if v == nil then error("SetAsync needs a value") end
+			data[key(k)] = stored(v, rawTostring(k))
+			return "1"
+		end,
+		UpdateAsync = function(_, k, fn)
+			k = key(k)
+			local v = fn(stored(data[k], k), data[k] ~= nil and about or nil)
+			if v == nil then return nil end
+			data[k] = stored(v, k)
+			return stored(v, k), about
+		end,
+		IncrementAsync = function(_, k, n)
+			k = key(k)
+			data[k] = (data[k] or 0) + (n or 1)
+			return data[k], about
+		end,
+		RemoveAsync = function(_, k)
+			k = key(k)
+			local old = data[k]
+			data[k] = nil
+			return old, about
+		end,
+	}
+	if kindName == "ordered" then
+		self.GetSortedAsync = function(_, up, size, low, high)
+			local rows = {}
+			for k, v in data do if (not low or v >= low) and (not high or v <= high) then table.insert(rows, { key = k, value = v }) end end
+			table.sort(rows, function(a, b)
+				if a.value ~= b.value then if up then return a.value < b.value else return a.value > b.value end end
+				return a.key < b.key
+			end)
+			local from = 1
+			return object("DataStorePages", {
+				GetCurrentPage = function() return table.move(rows, from, math.min(#rows, from + size - 1), 1, {}) end,
+				AdvanceToNextPageAsync = function(pages) from += size pages.IsFinished = from + size > #rows end,
+				IsFinished = size >= #rows,
+			})
+		end
+	end
+	return object("DataStore", self)
+end
+class("DataStoreService", { methods = {
+	GetDataStore = function(_, name, scope) return store("plain", name, scope) end, GetOrderedDataStore = function(_, name, scope) return store("ordered", name, scope) end,
+	GetGlobalDataStore = function() return store("plain", "GlobalDataStore") end, GetRequestBudgetForRequestType = function() return 100 end,
+} })
+
+local escapes = { ["\""] = "\\\"", ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["\b"] = "\\b", ["\f"] = "\\f" }
+local function encode(v, depth)
+	local form = typeof(v)
+	if form == "nil" then return "null" end
+	if form == "boolean" then return rawTostring(v) end
+	if form == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then error("JSONEncode cannot write this number") end
+		return rawTostring(v)
+	end
+	if form == "string" then
+		return "\"" .. string.gsub(v, "[%c\"\\]", function(c) return escapes[c] or string.format("\\u%04x", string.byte(c)) end) .. "\""
+	end
+	if form ~= "table" then return "null" end
+	if depth > 100 then error("JSONEncode: the table contains itself") end
+	local out = {}
+	if #v > 0 or next(v) == nil then
+		for i, item in ipairs(v) do out[i] = encode(item, depth + 1) end
+		return "[" .. table.concat(out, ",") .. "]"
+	end
+	local keys = {}
+	for key in v do table.insert(keys, key) end
+	table.sort(keys, function(a, b) return rawTostring(a) < rawTostring(b) end)
+	for i, key in keys do out[i] = encode(rawTostring(key), 0) .. ":" .. encode(v[key], depth + 1) end
+	return "{" .. table.concat(out, ",") .. "}"
+end
+local function parseJson(source)
+	local i = 1
+	local value
+	local function fail() error("Can't parse JSON") end
+	local function skip() i = find(source, "[^ \t\r\n]", i) or #source + 1 end
+	local function word()
+		local out = {}
+		i += 1
+		while true do
+			local j = find(source, "[\"\\]", i) or fail()
+			table.insert(out, string.sub(source, i, j - 1))
+			i = j + 1
+			if string.sub(source, j, j) == "\"" then return table.concat(out) end
+			local c = string.sub(source, i, i)
+			i += 1
+			if c == "u" then
+				local code = tonumber(match(source, "^%x%x%x%x", i) or fail(), 16)
+				i += 4
+				if code >= 0xD800 and code < 0xDC00 then
+					local low = match(source, "^\\u(%x%x%x%x)", i)
+					if low then
+						code = 0x10000 + (code - 0xD800) * 1024 + tonumber(low, 16) - 0xDC00
+						i += 6
+					end
+				end
+				table.insert(out, utf8.char(code))
+			else
+				table.insert(out, ({ n = "\n", r = "\r", t = "\t", b = "\b", f = "\f", ["\""] = "\"", ["\\"] = "\\", ["/"] = "/" })[c] or fail())
+			end
+		end
+	end
+	function value()
+		skip()
+		local c = string.sub(source, i, i)
+		if c == "\"" then return word() end
+		if c == "{" or c == "[" then
+			local out, close = {}, c == "{" and "}" or "]"
+			i += 1
+			skip()
+			if string.sub(source, i, i) == close then i += 1 return out end
+			local n = 0
+			while true do
+				skip()
+				if close == "}" then
+					if string.sub(source, i, i) ~= "\"" then fail() end
+					local key = word()
+					skip()
+					if string.sub(source, i, i) ~= ":" then fail() end
+					i += 1
+					out[key] = value()
+				else
+					n += 1
+					out[n] = value()
+				end
+				skip()
+				local mark = string.sub(source, i, i)
+				i += 1
+				if mark == close then return out end
+				if mark ~= "," then fail() end
+			end
+		end
+		for name, v in { ["true"] = true, ["false"] = false } do
+			if string.sub(source, i, i + #name - 1) == name then i += #name return v end
+		end
+		if string.sub(source, i, i + 3) == "null" then i += 4 return nil end
+		local digits = match(source, "^-?%d+%.?%d*[eE]?[+-]?%d*", i) or fail()
+		i += #digits
+		return tonumber(digits) or fail()
+	end
+	local out = value()
+	skip()
+	if i <= #source then fail() end
+	return out
+end
+local serial = 0
+local function offline() error("the network is not in the simulator") end
+class("HttpService", { props = { HttpEnabled = false }, methods = {
+	JSONEncode = function(_, v) return encode(v, 0) end,
+	JSONDecode = function(_, v)
+		if rawType(v) ~= "string" then error("JSONDecode needs text, got " .. typeof(v)) end
+		return parseJson(v)
+	end,
+	GenerateGUID = function(_, wrap)
+		serial += 1
+		local id = string.format("00000000-0000-4000-8000-%012X", serial)
+		return wrap == false and id or "{" .. id .. "}"
+	end,
+	UrlEncode = function(_, v) return (string.gsub(v, "[^%w%-_%.~]", function(c) return string.format("%%%02X", string.byte(c)) end)) end,
+	GetAsync = offline, PostAsync = offline, RequestAsync = offline,
+} })
+
+-- Keyboard and mouse, one set per player.
+local down = {}
+local function keysOf(who)
+	down[who] = down[who] or {}
+	return down[who]
+end
+class("UserInputService", { props = { KeyboardEnabled = true, MouseEnabled = true, TouchEnabled = false, GamepadEnabled = false, GyroscopeEnabled = false, AccelerometerEnabled = false, VREnabled = false,
+	MouseBehavior = enumValue("MouseBehavior", 0), MouseIconEnabled = true, MouseIcon = "", MouseDeltaSensitivity = 1, OnScreenKeyboardVisible = false, ModalEnabled = false, PreferredInput = Enum.PreferredInput.KeyboardAndMouse },
+	events = "InputBegan InputChanged InputEnded JumpRequest TouchTap TouchStarted TouchEnded TouchMoved TouchPinch TouchPan TouchLongPress TouchSwipe WindowFocused WindowFocusReleased LastInputTypeChanged GamepadConnected GamepadDisconnected TextBoxFocused TextBoxFocusReleased",
+	methods = {
+		IsKeyDown = function(_, key) return keysOf(here and here.who or 0)[typeof(key) == "EnumItem" and key.Name or key] or false end,
+		IsMouseButtonPressed = function(_, button) return keysOf(here and here.who or 0)[button.Name] or false end,
+		GetMouseLocation = function() return vec2(640, 360) end, GetMouseDelta = function() return vec2() end, GetLastInputType = function() return Enum.UserInputType.Keyboard end, GetFocusedTextBox = function() return nil end,
+		GetKeysPressed = function() return {} end, GetMouseButtonsPressed = function() return {} end, GetConnectedGamepads = function() return {} end, GetGamepadConnected = function() return false end, IsGamepadButtonDown = function() return false end,
+		GetStringForKeyCode = function(_, key) return key.Name end, GetGamepadState = function() return {} end,
+	} })
+class("InputObject", { props = { KeyCode = enumValue("KeyCode", 0), UserInputType = enumValue("UserInputType", 22), UserInputState = enumValue("UserInputState", 0), Position = zero, Delta = zero } })
+local bound = {}
+local function bind(name, fn, inputs)
+	local who = here and here.who or 0
+	bound[who] = bound[who] or {}
+	needFunction(fn, "BindAction")
+	bound[who][name] = { fn = fn, ctx = here, inputs = inputs }
+end
+class("ContextActionService", { methods = {
+	BindAction = function(_, name, fn, _, ...) bind(name, fn, { ... }) end, BindActionAtPriority = function(_, name, fn, _, _, ...) bind(name, fn, { ... }) end,
+	UnbindAction = function(_, name) local mine = bound[here and here.who or 0] if mine then mine[name] = nil end end,
+	UnbindAllActions = function() bound[here and here.who or 0] = nil end,
+	SetTitle = noop, SetImage = noop, SetPosition = noop, SetDescription = noop, GetButton = function() return nil end, GetBoundActionInfo = function() return {} end,
+} })
+class("Mouse", { props = { Icon = "", ViewSizeX = 1280, ViewSizeY = 720, X = 640, Y = 360, Hit = origin, Origin = origin }, open = "Target TargetFilter TargetSurface",
+	get = { UnitRay = function(mouse) return Ray.new(mouse.Origin.Position, mouse.Origin.LookVector) end },
+	events = "Button1Down Button1Up Button2Down Button2Up Move Idle KeyDown KeyUp WheelForward WheelBackward" })
+function press(who, name, begun)
+	local isButton = string.sub(name, 1, 11) == "MouseButton"
+	local input = make("InputObject")
+	local set = isButton and "UserInputType" or "KeyCode"
+	if not find(enumData[set], name, 1, true) then error("the key " .. name .. " is not known. Use a name of Enum.KeyCode, such as E or Space") end
+	input.UserInputType = isButton and Enum.UserInputType[name] or Enum.UserInputType.Keyboard
+	if not isButton then input.KeyCode = Enum.KeyCode[name] end
+	input.UserInputState = begun and Enum.UserInputState.Begin or Enum.UserInputState.End
+	keysOf(who)[name] = begun or nil
+	local taken = false
+	local names = {}
+	for action in bound[who] or {} do table.insert(names, action) end
+	table.sort(names)
+	for _, action in names do
+		local b = bound[who][action]
+		for _, wanted in b and b.inputs or {} do
+			if wanted == input[set] then
+				taken = true
+				run(b.ctx, b.fn, action, input.UserInputState, input)
+			end
+		end
+	end
+	deliver(event(service("UserInputService")[1], begun and "InputBegan" or "InputEnded"), who, input, taken)
+	if begun and name == "Space" then deliver(event(service("UserInputService")[1], "JumpRequest"), who) end
+	local mouse = who:GetMouse()
+	if isButton then emit(mouse, "Button" .. string.sub(name, 12) .. (begun and "Down" or "Up")) else emit(mouse, begun and "KeyDown" or "KeyUp", string.lower(name)) end
+end
+
+class("SoundService", { props = { AmbientReverb = Enum.ReverbType.NoReverb, DistanceFactor = 3.33, DopplerScale = 1, RolloffScale = 1, RespectFilteringEnabled = true },
+	methods = { PlayLocalSound = function(_, sound) sound:Play() end, SetListener = noop, GetListener = function() return nil end } })
+local function clockText(h) return string.format("%02d:%02d:%02d", floor(h), floor(h * 60 % 60), floor(h * 3600 % 60 + 0.5) % 60) end
+class("Lighting", { props = { ClockTime = 14, Brightness = 2, Ambient = rgb(0.27, 0.27, 0.27), OutdoorAmbient = rgb(0.5, 0.5, 0.5), FogColor = rgb(0.75, 0.75, 0.75), FogStart = 0, FogEnd = 100000, GlobalShadows = true, ExposureCompensation = 0,
+	ColorShift_Top = rgb(), ColorShift_Bottom = rgb(), EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1, GeographicLatitude = 41.733, ShadowSoftness = 0.2 },
+	get = { TimeOfDay = function(item) return clockText(item.ClockTime) end },
+	set = {
+		ClockTime = function(item, data, v) put(item, data, "ClockTime", coerce(item, "ClockTime", v, 0) % 24) changed(item, data, "TimeOfDay") emit(item, "LightingChanged", true) end,
+		TimeOfDay = function(item, _, v)
+			local h, m, s = match(rawTostring(v), "^(%d+):?(%d*):?(%d*)")
+			if not h then error("Lighting.TimeOfDay cannot read " .. describe(v, 1)) end
+			item.ClockTime = tonumber(h) + (tonumber(m) or 0) / 60 + (tonumber(s) or 0) / 3600
+		end,
+	},
+	events = "LightingChanged",
+	methods = { GetMinutesAfterMidnight = function(item) return item.ClockTime * 60 end, SetMinutesAfterMidnight = function(item, v) item.ClockTime = v / 60 end,
+		GetSunDirection = function() return sides.Top end, GetMoonDirection = function() return sides.Bottom end } })
+class("Teams", { methods = { GetTeams = function(item)
+	local out = {}
+	for _, team in item:GetChildren() do if team[1].class == "Team" then table.insert(out, team) end end
+	return out
+end } })
+class("Team", { props = { TeamColor = brickOf[1], AutoAssignable = true }, events = "PlayerAdded PlayerRemoved", methods = { GetPlayers = function(team)
+	local out = {}
+	for _, who in players:GetPlayers() do if who.Team == team then table.insert(out, who) end end
+	return out
+end } })
+class("Path", { props = { Status = enumValue("PathStatus", 0) }, events = "Blocked Unblocked", methods = {
+	ComputeAsync = function(path, from, to) path[1].points = { from, to } end,
+	GetWaypoints = function(path)
+		local points = path[1].points
+		if not points then return {} end
+		local out, steps = {}, math.max(1, math.ceil((points[2] - points[1]).Magnitude / 4))
+		for i = 0, steps do table.insert(out, PathWaypoint.new(points[1]:Lerp(points[2], i / steps))) end
+		return out
+	end,
+	CheckOcclusionAsync = function() return -1 end,
+} })
+class("PathfindingService", { methods = { CreatePath = function() return make("Path") end, FindPathAsync = function(_, from, to)
+	local path = make("Path")
+	path:ComputeAsync(from, to)
+	return path
+end } })
+class("PhysicsService", { methods = { RegisterCollisionGroup = noop, CreateCollisionGroup = function() return 1 end, UnregisterCollisionGroup = noop, CollisionGroupSetCollidable = noop, CollisionGroupsAreCollidable = function() return true end,
+	SetPartCollisionGroup = function(_, item, name) item.CollisionGroup = name end, IsCollisionGroupRegistered = function() return true end, GetRegisteredCollisionGroups = function() return {} end } })
+class("StarterGui", { props = { ShowDevelopmentGui = true, ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor }, methods = {
+	SetCore = function(_, name, v) if name == "SendNotification" or name == "ChatMakeSystemMessage" then log("notice " .. rawTostring(v.Title or "") .. " " .. rawTostring(v.Text or "")) end end,
+	GetCore = function() return nil end, SetCoreGuiEnabled = noop, GetCoreGuiEnabled = function() return true end } })
+class("StarterPlayer", { props = { CharacterWalkSpeed = 16, CharacterJumpPower = 50, CharacterJumpHeight = 7.2, CharacterUseJumpPower = true, CharacterMaxSlopeAngle = 89, CameraMaxZoomDistance = 128, CameraMinZoomDistance = 0.5,
+	HealthDisplayDistance = 100, NameDisplayDistance = 100, AutoJumpEnabled = true, LoadCharacterAppearance = true } })
+class("ContentProvider", { props = { RequestQueueSize = 0, BaseUrl = "" }, methods = { PreloadAsync = function(_, list, fn)
+	if fn then for _, item in list do fn(rawTostring(item), Enum.AssetFetchStatus.Success) end end
+end } })
+class("GuiService", { props = { MenuIsOpen = false, AutoSelectGuiEnabled = true, GuiNavigationEnabled = true }, open = "SelectedObject", events = "MenuOpened MenuClosed", methods = {
+	GetGuiInset = function() return vec2(0, 58), vec2() end, IsTenFootInterface = function() return false end, OpenBrowserWindow = noop } })
+class("TextService", { methods = {
+	GetTextSize = function(_, value, size, _, frame) return vec2(math.min(#value * size * 0.5, frame.X), size * math.max(1, math.ceil(#value * size * 0.5 / math.max(frame.X, 1)))) end,
+	FilterStringAsync = function(_, value)
+		local function same() return value end
+		return object("TextFilterResult", { GetNonChatStringForBroadcastAsync = same, GetNonChatStringForUserAsync = same, GetChatForUserAsync = same })
+	end,
+} })
+class("Chat", { props = { LoadDefaultChat = true, BubbleChatEnabled = false }, events = "Chatted", methods = {
+	Chat = function(_, _, value) log("chat " .. rawTostring(value)) end, FilterStringForBroadcast = function(_, value) return value end, FilterStringAsync = function(_, value) return value end,
+	CanUserChatAsync = function() return true end } })
+class("TextChatService", { props = { ChatVersion = Enum.ChatVersion.TextChatService, CreateDefaultTextChannels = true, CreateDefaultCommands = true }, events = "MessageReceived SendingMessage" })
+class("TextChannel", { events = "MessageReceived ShouldDeliverCallback", methods = { DisplaySystemMessage = function(_, value) log("chat " .. rawTostring(value)) end, SendAsync = function(_, value) log("chat " .. rawTostring(value)) end } })
+class("TeleportService", { events = "TeleportInitFailed LocalPlayerArrivedFromTeleport", methods = {
+	Teleport = function(_, id, who) log("teleport " .. (who and who.Name or here and here.who and here.who.Name or "") .. " " .. id) end,
+	TeleportAsync = function(_, id, list) for _, who in list do log("teleport " .. who.Name .. " " .. id) end end,
+	TeleportToPlaceInstance = function(_, id, _, who) log("teleport " .. who.Name .. " " .. id) end, GetLocalPlayerTeleportData = function() return nil end, SetTeleportGui = noop, GetArrivingTeleportGui = function() return nil end } })
+class("GroupService", { methods = { GetGroupsAsync = function() return {} end } })
+class("PolicyService", { methods = { GetPolicyInfoForPlayerAsync = function() return { ArePaidRandomItemsRestricted = false, AllowedExternalLinkReferences = {}, IsPaidItemTradingAllowed = true, IsSubjectToChinaPolicies = false, AreAdsAllowed = true } end } })
+class("LocalizationService", { props = { RobloxLocaleId = "en-us", SystemLocaleId = "en-us" }, methods = { GetCountryRegionForPlayerAsync = function() return "US" end } })
+local topics = {}
+class("MessagingService", { methods = {
+	SubscribeAsync = function(_, name, fn) topics[name] = topics[name] or signal() return topics[name]:Connect(fn) end,
+	PublishAsync = function(_, name, v) if topics[name] then later(0, fire, topics[name], { Data = stored(v, "message"), Sent = BEGIN + clock }) end end } })
+class("ProximityPromptService", { props = { Enabled = true, MaxPromptsVisible = 16 }, events = "PromptTriggered PromptTriggerEnded PromptShown PromptHidden PromptButtonHoldBegan PromptButtonHoldEnded" })
+class("LogService", { events = "MessageOut", methods = { GetLogHistory = function() return {} end } })
+class("ScriptContext", { events = "Error" })
+class("VRService", { props = { VREnabled = false } })
+class("AnalyticsService", { methods = { LogCustomEvent = noop, LogEconomyEvent = noop, LogFunnelStepEvent = noop, LogOnboardingFunnelStepEvent = noop, LogProgressionEvent = noop } })
+local dateMeta = kind("DateTime", {
+	ToIsoDate = function(d) return os.date("!%Y-%m-%dT%H:%M:%SZ", d.UnixTimestamp) end,
+	ToUniversalTime = function(d) local c = calendar(d.UnixTimestamp) return { Year = c.year, Month = c.month, Day = c.day, Hour = c.hour, Minute = c.min, Second = c.sec, Millisecond = 0 } end,
+})
+local function dateOf(t) return freeze(setmetatable({ UnixTimestamp = floor(t), UnixTimestampMillis = floor(t * 1000) }, dateMeta)) end
+DateTime = freeze({ now = function() return dateOf(BEGIN + clock) end, fromUnixTimestamp = dateOf, fromUnixTimestampMillis = function(t) return dateOf(t / 1000) end,
+	fromUniversalTime = function(y, m, d, h, min, s) return dateOf(epoch({ year = y or 1970, month = m or 1, day = d or 1, hour = h or 0, min = min, sec = s })) end })
+-- Once the tree of the game is read: the services and objects it does not hold.
+function __furnish()
+	table.clear(infos)
+	root[1].info = info("DataModel")
+	players = service("Players")
+	workspaceItem = service("Workspace")
+	workspace, Workspace = workspaceItem, workspaceItem
+	for _, name in { "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Lighting", "SoundService", "Teams", "RunService" } do service(name) end
+	for _, name in { "StarterPlayerScripts", "StarterCharacterScripts" } do
+		if not services.StarterPlayer:FindFirstChildOfClass(name) then make(name, nil, services.StarterPlayer) end
+	end
+	if not workspaceItem:FindFirstChildOfClass("Terrain") then make("Terrain", nil, workspaceItem) end
+	workspaceItem.CurrentCamera = workspaceItem:FindFirstChildOfClass("Camera") or make("Camera", "Camera", workspaceItem)
+	for _, name in { "PreRender", "RenderStepped", "PreAnimation", "Stepped", "PreSimulation", "Heartbeat", "PostSimulation" } do table.insert(frames, services.RunService[name]) end
+end
+end
+"##
