@@ -78,6 +78,25 @@ game old "$tmp/OldTaken"
 echo 'print("mine")' >"$tmp/OldTaken/src/ServerScriptService/Demandes.server.luau"
 refused 'already has ServerScriptService/Demandes' add "$tmp/OldTaken" sauvegarde
 
+# ProcessReceipt belongs to one script. A comment about it is not a use.
+echo '-- ProcessReceipt is not used here' >"$tmp/OldTaken/src/ServerScriptService/Demandes.server.luau"
+mv "$tmp/OldTaken/src/ServerScriptService/Demandes.server.luau" "$tmp/OldTaken/src/ServerScriptService/Sales.server.luau"
+run "add beside a comment" add "$tmp/OldTaken" sauvegarde
+echo 'game:GetService("MarketplaceService").ProcessReceipt = function() end' >"$tmp/OldTaken/src/ServerScriptService/Sales.server.luau"
+sum "$tmp/OldTaken" >"$tmp/before"
+refused 'Sales.server.luau already uses ProcessReceipt' add "$tmp/OldTaken" produits
+sum "$tmp/OldTaken" | cmp - "$tmp/before" || stop "a refused kit changed the existing game"
+
+# What the owner changed or deleted is not brought back. The list names every kit.
+run "add to keep" add "$tmp/OldTaken" monnaie
+echo '// mine' >>"$tmp/OldTaken/code/shared/MonnaieSettings.blood"
+rm "$tmp/OldTaken/play/Monnaie.play"
+sum "$tmp/OldTaken" >"$tmp/before"
+run "add again" add "$tmp/OldTaken" monnaie
+sum "$tmp/OldTaken" | cmp - "$tmp/before" || stop "adding again changed the owner's files"
+run "list" add "$tmp/OldTaken"
+for kit in "${kits[@]}"; do grep -q "\"name\":\"$kit\"" "$out" || stop "the list forgets $kit" "$out"; done
+
 # A mistake in exact Blood gives its file and line, in both kinds of game.
 for dir in "$tmp/Taken" "$tmp/OldTaken"; do
   mkdir -p "$dir/code/client"
