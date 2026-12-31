@@ -23,6 +23,26 @@ def flags(option, prefix):
     return json.dumps([word.removeprefix("-l") for word in words])
 
 
+def has_opengl():
+    """The full picture is a program of its own. Without the files of OpenGL the
+    editor is built all the same, and draws boxes."""
+    return subprocess.run(["pkg-config", "--exists", "epoxy", "egl"]).returncode == 0
+
+
+def together(commands, workspace):
+    """Run independent commands at the same time and stop at the first failure."""
+    running = [subprocess.Popen(["blood", *c], cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+               for c in commands]
+    failed = None
+    for command, process in zip(commands, running):
+        said = process.communicate()[0]
+        print(said, end="", flush=True)
+        if process.returncode and not failed:
+            failed = subprocess.CalledProcessError(process.returncode, ["blood", *command])
+    if failed:
+        raise failed
+
+
 def prepare(workspace):
     source = ROOT / "studio"
     if source.is_symlink():
@@ -61,12 +81,24 @@ def main():
         workspace = Path(private)
         prepare(workspace)
         binary = workspace / "BloodStudio"
-        for args in (["check"], ["lint"], ["test", "native_editor", "--engine", "native", "--release"],
-                     ["build", "--release", "native_editor.main", "--opt", "3", "-o", str(binary)]):
-            subprocess.run(["blood", *args], cwd=workspace, check=True)
-        if os.fsencode(ROOT) in binary.read_bytes():
-            raise SystemExit("Refusing to publish an executable containing the local source path")
+        view = workspace / "bloodstudio-view"
+        opengl = has_opengl()
+        subprocess.run(["blood", "check"], cwd=workspace, check=True)
+        together([["lint"],
+                  ["test", "native_editor", "--engine", "native", "--release"],
+                  ["build", "--release", "native_editor.main", "--opt", "3", "-o", str(binary)],
+                  *([["test", "view", "--engine", "native", "--release"],
+                     ["build", "--release", "view.main", "--opt", "3", "-o", str(view)]] if opengl else [])], workspace)
+        for program in (binary, *((view,) if opengl else ())):
+            if os.fsencode(ROOT) in program.read_bytes():
+                raise SystemExit("Refusing to publish an executable containing the local source path")
         binary.replace(BUILD / "BloodStudio")
+        if opengl:
+            view.replace(BUILD / "bloodstudio-view")
+        else:
+            # An older one would not follow the same orders.
+            (BUILD / "bloodstudio-view").unlink(missing_ok=True)
+            print("No bloodstudio-view: install libepoxy-dev and libegl-dev for the full picture")
 
 
 if __name__ == "__main__":

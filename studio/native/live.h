@@ -12,7 +12,7 @@ static struct {
     GOutputStream *in;
     GInputStream *out;
     GString *waiting, *answer;
-    char *sending, *program, *parts;
+    char *sending, *program, *parts, *place;
     cairo_surface_t *frame;
     double last_x, last_y;
     int w, h; // of the picture, as last told to Blood
@@ -37,10 +37,14 @@ static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer 
         return;
     }
     cairo_save(cr);
+    cairo_save(cr);
     cairo_scale(cr, (double)w / cairo_image_surface_get_width(live.frame),
                     (double)h / cairo_image_surface_get_height(live.frame));
     cairo_set_source_surface(cr, live.frame, 0, 0);
     cairo_paint(cr);
+    cairo_restore(cr);
+    // The full picture may have more or fewer points than the view.
+    if (live.w > 0 && live.h > 0) cairo_scale(cr, (double)w / live.w, (double)h / live.h);
     bs_gui_over(cr);
     cairo_restore(cr);
 }
@@ -220,7 +224,11 @@ static char *live_tool(const char *name) {
     return g_build_filename(here, name, NULL);
 }
 
+#include "full_view.h"
+
 static void live_forget_files(void) {
+    if (live.place) g_unlink(live.place);
+    g_clear_pointer(&live.place, g_free);
     if (live.program) g_unlink(live.program);
     if (live.parts) g_unlink(live.parts);
     g_clear_pointer(&live.program, g_free);
@@ -236,6 +244,7 @@ static void live_made(GObject *source, GAsyncResult *result, gpointer data) {
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || G_SUBPROCESS(source) != live.maker) return;
     gsize size = 0;
     bool ok = g_subprocess_get_successful(live.maker) && g_file_get_contents(live.program, &program, &size, NULL) && size;
+    if (ok) full_open_file(&full[FULL_PLAY], live.place);
     live_forget_files();
     if (!ok) { live_failed(said && *said ? g_strstrip(said) : "la commande studio n’a pas préparé le jeu"); return; }
     g_autofree char *helper = live_tool("bloodstudio-luau");
@@ -266,6 +275,9 @@ static char *live_temp(void) {
 void bs_live_stop(void) {
     if (!live_on) return;
     live_on = false;
+    full_open_file(&full[FULL_PLAY], NULL);
+    // The edited view was told nothing during the play.
+    if (full[FULL_EDIT].changed) bs_binary_full_changed();
     g_cancellable_cancel(live.stop);
     if (live.maker) g_subprocess_force_exit(live.maker);
     if (live.player) g_subprocess_force_exit(live.player);
@@ -305,11 +317,13 @@ static void live_start(const char *dir, const char *parts) {
     if (!live.page) live_build();
     g_autofree char *tool = live_tool("studio");
     live.program = live_temp();
+    live.place = live_temp();
     if (*parts) live.parts = live_temp();
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
     g_subprocess_launcher_unsetenv(launcher, "ROBLOX_API_KEY");
     if (live.program) g_subprocess_launcher_setenv(launcher, "STUDIO_PLAY_PROGRAM", live.program, TRUE);
+    if (live.place) g_subprocess_launcher_setenv(launcher, "STUDIO_PLAY_PLACE", live.place, TRUE);
     if (live.parts) g_subprocess_launcher_setenv(launcher, "STUDIO_PLAY_PARTS", live.parts, TRUE);
     bool ready = tool && live.program && (!*parts || (live.parts && g_file_set_contents(live.parts, parts, -1, NULL)));
     if (ready) live.maker = g_subprocess_launcher_spawn(launcher, NULL, tool, "play", dir, NULL);
@@ -338,12 +352,15 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 31 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 35 of bs_set and bs_get. live.blood gives them names.
 extern void bs_binary_picture_size(int *w, int *h);
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
     if (field == 27) { bs_gui_draw(text, n); return; }
     if (field == 30) { bs_binary_picture(text, n); return; }
+    if (field == 32 || field == 33) { full_set(&full[field - 32], text, n); return; }
+    if (field == 34) { full_open(&full[FULL_EDIT], text, n); return; }
+    if (field == 35) { full_again(); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);
@@ -376,6 +393,7 @@ static char *live_get(int32_t field) {
         live.h = live.view ? gtk_widget_get_height(live.view) : 0;
         return g_strdup_printf("%d %d", live.w, live.h);
     }
+    if (field == 32 || field == 33) return full_state(&full[field - 32]);
     if (field == 28) return bs_gui_pointer();
     if (field == 30) {
         int w, h;
