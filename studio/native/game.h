@@ -412,9 +412,35 @@ static gboolean full_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+// The files come from a false Roblox on this machine, after a press on the button.
+static gboolean download_step(gpointer data) {
+    (void)data;
+    static int wait;
+    require_test(++wait < 1500, "download test timeout");
+    FullView *edit = &full[FULL_EDIT];
+    if (test_step == 0) {
+        if (!bs_binary_current() || !project_view || !edit->shown || edit->missing < 0) return G_SOURCE_CONTINUE;
+        require_test(edit->missing == 2, "two files are missing");
+        require_test(gtk_widget_get_visible(full_get), "the download is offered");
+        require_test(!strcmp(gtk_button_get_label(GTK_BUTTON(full_get)), "Télécharger les formes (2)"), "the button says how many");
+        g_signal_emit_by_name(full_get, "clicked");
+        require_test(!gtk_widget_get_visible(full_get), "one download at a time");
+        test_step = 1;
+    } else if (test_step == 1) {
+        if (!in_output("Formes et images téléchargées.") || edit->missing || edit->drawing) return G_SOURCE_CONTINUE;
+        require_test(!gtk_widget_get_visible(full_get), "nothing more to download");
+        if (!test_capture("full-downloaded.png")) return G_SOURCE_CONTINUE;
+        g_print("Download OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "download")) { g_timeout_add(20, download_step, NULL); return; }
     if (g_getenv("BLOODSTUDIO_TEST_FULL")) { g_timeout_add(20, full_step, NULL); return; }
     const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
     if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }

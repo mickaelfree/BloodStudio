@@ -546,7 +546,7 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
         if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91 || ev->kind==122) break;
         // 150 to 159 and the clock belong to a game being played.
         if (live_on && (ev->kind==39 || ev->kind==90 || ev->kind==105 || (ev->kind>=150 && ev->kind<160))) break;
-        if (project_view && (docked_command(ev->kind) || ev->kind==40 || (ev->kind>120 && ev->kind<130))) break;
+        if (project_view && (docked_command(ev->kind) || ev->kind==40 || ev->kind==155 || (ev->kind>120 && ev->kind<130))) break;
         g_free(ev->path);
         g_free(ev);
     }

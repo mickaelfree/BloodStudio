@@ -106,7 +106,8 @@ static void full_stop(FullView *v, bool keep) {
     g_clear_pointer(&v->last, g_free);
     g_clear_pointer(&v->next, g_free);
     v->drawing = false;
-    v->late = v->total = v->missing = 0;
+    v->late = v->total = 0;
+    v->missing = -1; // not known yet
 }
 
 static void full_flush(FullView *v);
@@ -208,6 +209,8 @@ static void full_line(GObject *source, GAsyncResult *result, gpointer data) {
         full_label();
         // The same view again, with what came.
         if (v->last) { g_autofree char *order = g_strdup(v->last); full_draw(v, order); }
+    } else if (n >= 2 && !strcmp(words[0], "wants")) {
+        if (!strcmp(words[1], "0")) v->missing = 0; // and no "read" will come
     } else if (n >= 2 && !strcmp(words[0], "fail")) {
         g_autofree char *why = g_strdup_printf("Rendu rapide : %s", words[1]);
         full_give_up(v, why);
