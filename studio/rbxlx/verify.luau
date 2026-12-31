@@ -89,6 +89,8 @@ elseif mode == "base" then
 			end
 		end
 		item.Name = name
+		-- Lune gives two roundings of the usual size, 1.2 and 1.199997.
+		if item:IsA("BasePart") then (item :: any).Size = roblox.Vector3.new(4, 1, 2) end
 		item.Parent = parent
 		return item :: any
 	end

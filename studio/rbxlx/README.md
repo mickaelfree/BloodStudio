@@ -9,8 +9,7 @@ Met le travail fait en Blood (le RBXLX de `studio build`) dans un jeu Roblox bin
 
 - Un service se retrouve par sa classe, même si le jeu l'a renommé. `StarterPlayerScripts` et `StarterCharacterScripts` sont traités comme des services : leurs scripts restent.
 - Un élément, un type ou un attribut XML inconnu est une erreur avec sa ligne. Rien n'est oublié en silence.
-- Une propriété que le XML ne donne pas prend la valeur habituelle de sa classe, pas zéro : un bloc reste solide et en plastique. Si Roblox a ajouté une propriété que la table ne connaît pas, la valeur commune à tous les objets de cette classe dans le jeu est reprise ; sans valeur commune, c'est une erreur.
-- Si le jeu utilise les noms récents (`FontFace`, `ImageContent`, `AudioContent`, `ScreenInsets`, quatre coins pour `UICorner`), la valeur y est convertie.
+- Une propriété que le XML ne donne pas prend la valeur habituelle de Roblox, pas zéro : un bloc reste solide et en plastique. Le paquet `rbxl` fournit ces valeurs et traduit les anciens noms (`Font` devient `FontFace`).
 - Une référence du jeu vers un objet remplacé devient vide.
 
 ## Types XML
@@ -23,5 +22,3 @@ Met le travail fait en Blood (le RBXLX de `studio build`) dans un jeu Roblox bin
 cd studio && blood test rbxlx
 bash studio/rbxlx/verify.sh      # avec Lune, sur All.ui et tous les jeux de games/
 ```
-
-`defaults.blood` est généré : `lune run studio/rbxlx/defaults.luau > studio/rbxlx/defaults.blood`. À refaire quand Lune change ou quand un exporteur écrit une nouvelle classe (la liste est en haut du script).
