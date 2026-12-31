@@ -76,6 +76,16 @@ function cases.places()
 	at(square, 0, 58, 128, 640)
 end
 
+function cases.newGrid()
+	local bag = new("Frame", { Size = px(100, 100) }, screen())
+	new("UIGridLayout", { CellSize = px(50, 50), CellPadding = px(0, 0) }, bag)
+	local cells = {}
+	for i = 1, 3 do cells[i] = new("Frame", { Name = "cell" .. i, LayoutOrder = i }, bag) end
+	pull()
+	at(cells[2], 50, 0, 50, 50)
+	at(cells[3], 0, 50, 50, 50)
+end
+
 function cases.visible()
 	local s = screen()
 	local top = new("Frame", { Name = "top", Size = px(100, 100), BackgroundTransparency = 1 }, s)
@@ -331,13 +341,13 @@ function cases.scrolls()
 	ok(view.AbsoluteCanvasSize == Vector2.new(200, 200), "canvas")
 	local bar = sent[1000000000 + view[1].born * 4 + 1]
 	ok(bar and bar[21] == "190" and bar[22] == "0" and bar[23] == "10" and bar[24] == "50", "scroll bar")
-	ok(__gui_wheel("Ana", 1000000000 + rows[1][1].born * 4, 1), "the wheel turns")
+	ok(__gui_wheel("Ana", 1000000000 + rows[1][1].born * 4, -1), "the wheel turns")
 	pull()
 	ok(view.CanvasPosition == Vector2.new(0, 60), "canvas position")
 	seen(rows[2], 0, 0, 200, 20)
 	at(rows[2], 0, -20, 200, 40)
 	hidden(rows[1])
-	__gui_wheel("Ana", 1000000000 + rows[2][1].born * 4, 9)
+	__gui_wheel("Ana", 1000000000 + rows[2][1].born * 4, -9)
 	pull()
 	at(rows[5], 0, 60, 200, 40)
 	bar = sent[1000000000 + view[1].born * 4 + 1]
