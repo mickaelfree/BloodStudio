@@ -44,6 +44,8 @@ part("Part", "Glow", CFrame.new(0, 5, -6), Vector3.new(2, 10, 2), Color3.fromRGB
 local gem = part("MeshPart", "Gem", CFrame.new(8, 4, 4), Vector3.new(5, 6, 5), Color3.fromRGB(230, 70, 200))
 gem.MeshId, gem.TextureID = "rbxassetid://501", "rbxassetid://502"
 part("Part", "Gone", CFrame.new(0, 4, 8), Vector3.new(4, 8, 4), Color3.fromRGB(20, 20, 20))
+part("MeshPart", "Pet", CFrame.new(0, 0, 0), Vector3.new(5, 6, 5), Color3.fromRGB(230, 70, 200)).Parent = game:GetService("ReplicatedStorage")
+game:GetService("ReplicatedStorage"):FindFirstChild("Pet").MeshId = "rbxassetid://501"
 local s = Instance.new("Script")
 s.Name, s.Parent = "Main", server
 s.Source = [[
@@ -51,6 +53,12 @@ workspace.Gone:Destroy()
 print("loading")
 warn("careful")
 local ball = workspace.Ball
+local twin = ball:Clone()
+twin.Name, twin.Position = "Twin", Vector3.new(8, 11, -4)
+twin.Parent = workspace
+local kept = game:GetService("ReplicatedStorage").Pet:Clone()
+kept.Position = Vector3.new(-12, 11, -4)
+kept.Parent = workspace
 while true do
 	task.wait()
 	ball.Position = Vector3.new(-8, 4 + math.sin(os.clock() * 3), 4)
@@ -65,7 +73,7 @@ mkdir -p "$tmp/home" "$tmp/shots"
 HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=1 \
   GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory \
   timeout 60 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$tmp/Shapes/studio.game" >"$tmp/log" 2>&1 || bad=1
-[[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/"; }
+[[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/" || true; }
 [[ -z "${bad:-}" ]] && grep -q "Full OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 grep "^full" "$tmp/log"
 grep -q complet "$tmp/home/config/BloodStudio/rendu"
