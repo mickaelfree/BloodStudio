@@ -1,7 +1,1987 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The few files an agent needs for one change. See docs/VITE.md.
+//
+// Every script becomes a tree (studio/convert), and one walk over the tree
+// follows where each expression comes from: `Remotes.Buy` is a path of the game,
+// not a piece of text. Nothing is kept between two runs.
 namespace forge
 
-priv fn context_of(root: str, words: Vec<str>) -> u8 fails { BadTask } {
-    fail BadTask { reason: "studio context is not written yet ($root, ${words.len()})" }
+priv const CTX_LIMIT: u64 = 8000
+priv const CTX_HELP: str = "studio context DOSSIER MOT… | --who NOM | --map | --zones N, avec --all pour tout voir"
+
+@derive(Copy, Eq)
+priv enum CtxVerb { Write, Fire, Listen, Call, Read, Give, Make, Use, Take, Text }
+
+/// One use of something that has a name. `path` starts with:
+///   `/`  an instance, from the top of the game   `#4`  module number 4
+///   `&`  an attribute, tag, store or global      `@7`  a table nobody returns
+///   `?x` below something unknown called x        `=`   the same text in quotes
+priv struct CtxRef { script: u64, path: str, detail: str, verb: CtxVerb, line: u64, inside: u64 }
+priv struct CtxFn { name: str, params: str, line: u64, end: u64 }
+/// `path` is what `require` received; `to` is the script when it is certain.
+priv struct CtxNeed { path: str, line: u64, to: Option<u64> }
+priv struct CtxTable { label: str, keys: Vec<str>, values: Vec<str> }
+
+priv struct CtxScript {
+    file: str
+    place: str
+    side: str
+    text: str
+    role: str
+    lines: u64
+    // Why the script has no tree. Its functions are then found line by line.
+    why: str
+    fns: Vec<CtxFn>
+    needs: Vec<CtxNeed>
+    // What the module returns.
+    gives: str
+    // Scripts with the same text share a group: the first of them.
+    group: u64
+    copies: u64
+}
+
+priv struct CtxGame {
+    name: str
+    scripts: Vec<CtxScript>
+    refs: Vec<CtxRef>
+    tables: Vec<CtxTable>
+    // Path of an instance to its class.
+    objects: Map<str, str>
+    // Other text files, only searched for whole words.
+    others: Vec<Source>
+    // A name for each script that tells it from the others.
+    short: Vec<str>
+}
+
+// ---- Paths ----
+
+priv fn ctx_known(path: str) -> bool {
+    if path.is_empty() { return false }
+    let c = path.byte(0)
+    c == 47 || c == 35 || c == 38 || c == 64
+}
+
+priv fn ctx_slash(path: str) -> u64 {
+    let i = path.len()
+    while i > 0 { i -= 1; if path.byte(i) == 47 { return i } }
+    path.len()
+}
+
+priv fn ctx_leaf(path: str) -> str {
+    let i = ctx_slash(path)
+    if i == path.len() { path.clone() } else { path[i + 1..path.len()].clone() }
+}
+
+priv fn ctx_above(path: str) -> str {
+    let i = ctx_slash(path)
+    if i == path.len() { path.clone() } else if i == 0 { "/" } else { path[0..i].clone() }
+}
+
+/// `/ [ ] %` inside a name are written as in tree.txt.
+priv fn ctx_escaped(name: str) -> str {
+    if !name.contains("/") && !name.contains("[") && !name.contains("]") && !name.contains("%") { return name.clone() }
+    name.replace("%", "%25").replace("/", "%2F").replace("[", "%5B").replace("]", "%5D")
+}
+
+priv fn ctx_join(path: str, name: str) -> str {
+    if path == "/" { "/${ctx_escaped(name)}" } else { "$path/${ctx_escaped(name)}" }
+}
+
+priv fn ctx_hex(c: u8) -> u8 { if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { 16 } }
+
+/// A file name escapes more characters than a path of tree.txt.
+priv fn ctx_plain(name: str) -> str {
+    if !name.contains("%") { return name.clone() }
+    let from: [u8] = name
+    let out = std.bytes.Bytes.with_capacity(from.len())
+    let i: u64 = 0
+    while i < from.len() {
+        if from[i] == 37 && i + 2 < from.len() && ctx_hex(from[i + 1]) < 16 && ctx_hex(from[i + 2]) < 16 {
+            let c = ctx_hex(from[i + 1]) * 16 + ctx_hex(from[i + 2])
+            if c >= 32 && c != 37 && c != 47 && c != 91 && c != 93 && c != 127 {
+                out.push_byte(c)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(from[i])
+        i += 1
+    }
+    out.to_str() ?? name.clone()
+}
+
+/// A path as an agent would say it.
+priv fn CtxGame.shown(g: CtxGame, path: str) -> str {
+    if path.is_empty() { return "?" }
+    let c = path.byte(0)
+    if c == 47 { return path[1..path.len()].clone() }
+    if c == 61 { return "\"${path[1..path.len()]}\"" }
+    if c == 38 { return path[1..path.len()].clone().replace("/", " ") }
+    if c != 35 && c != 64 && c != 63 { return path.clone() }
+    let slash = path.find("/") ?? path.len()
+    let rest = path[slash..path.len()].clone().replace("/", ".")
+    if c == 63 { return if slash == 1 || path[0..slash] == "?new" { "…$rest" } else { "${path[1..slash]}$rest" } }
+    let id = std.num.parse_u64(path[1..slash]) ?? return path.clone()
+    if c == 35 { return "${stem(g.scripts[id].file)}$rest" }
+    "${if g.tables[id].label.is_empty() { "table" } else { g.tables[id].label.clone() }}$rest"
+}
+
+/// What the end of two paths says when one of them starts at an unknown place.
+/// 2: the same thing. 1: the same names, as far as both are known. 0: no.
+priv fn ctx_same(a: str, b: str) -> u64 {
+    if a == b { return if ctx_known(a) { 2 } else { 1 } }
+    let sure = ctx_known(a) && ctx_known(b)
+    if sure || (!a.is_empty() && a.byte(0) == 38) || (!b.is_empty() && b.byte(0) == 38) { return 0 }
+    let i = a.len()
+    let j = b.len()
+    let whole = false
+    while i > 0 && j > 0 && a.byte(i - 1) == b.byte(j - 1) {
+        i -= 1
+        j -= 1
+        if a.byte(i) == 47 { whole = true }
+        // The unknown start of one of them is reached.
+        if whole && a.byte(i) == 47 && (ctx_start(a, i) || ctx_start(b, j)) { return 1 }
+    }
+    0
+}
+
+priv fn ctx_start(path: str, at: u64) -> bool {
+    if ctx_known(path) { return false }
+    for i in 0u64..at { if path.byte(i) == 47 { return false } }
+    true
+}
+
+// ---- One walk over a script ----
+
+priv struct CtxWalk {
+    script: u64
+    place: str
+    refs: Vec<CtxRef>
+    tables: Vec<CtxTable>
+    places: Map<str, u64>
+    fns: Vec<CtxFn>
+    needs: Vec<CtxNeed>
+    gives: str
+    // Names of the open scopes and where their value comes from.
+    names: Vec<str>
+    values: Vec<str>
+    // The named function around, as its number plus one, and all functions around.
+    inside: u64
+    depth: u64
+    last: u64
+}
+
+// A library is not a thing of the game.
+priv const CTX_LIBRARIES: str = " math string table task coroutine os utf8 bit32 buffer debug vector Axes BrickColor CFrame Color3 ColorSequence ColorSequenceKeypoint DateTime Enum Faces Font NumberRange NumberSequence NumberSequenceKeypoint OverlapParams PathWaypoint PhysicalProperties Random Ray RaycastParams Rect Region3 TweenInfo UDim UDim2 Vector2 Vector3 Vector3int16 __bs "
+priv const CTX_SIGNALS: str = " OnServerEvent OnClientEvent OnServerInvoke OnClientInvoke OnInvoke Event "
+
+priv fn CtxWalk.lookup(w: CtxWalk, name: str) -> str {
+    let i = w.names.len()
+    while i > 0 { i -= 1; if w.names[i] == name { return w.values[i].clone() } }
+    if name == "game" { return "/" }
+    if name == "workspace" { return "/Workspace" }
+    if name == "script" { return w.place.clone() }
+    if name == "_G" || name == "shared" { return "&global" }
+    if CTX_LIBRARIES.contains(" $name ") { return "!" }
+    "?$name"
+}
+
+priv fn CtxWalk.declare(mut w: CtxWalk, name: str, value: str) {
+    w.names.push(name.clone())
+    // `stats` says more than `getStats()`.
+    let plain = value.is_empty() || (value.byte(0) == 63 && (!value.contains("/") || value.ends_with("/*")))
+    w.values.push(if plain { "?$name" } else { value.clone() })
+}
+
+priv fn CtxWalk.leave(mut w: CtxWalk, size: u64) { w.names.truncate(size); w.values.truncate(size) }
+
+priv fn CtxWalk.emit(mut w: CtxWalk, path: str, verb: CtxVerb, detail: str, line: u64) {
+    if path.is_empty() || path.starts_with("!") || path.starts_with("+") { return }
+    if !path.contains("/") && path.byte(0) != 61 && !(verb == .Fire || verb == .Listen) { return }
+    w.refs.push(CtxRef { script: w.script, path: path.clone(), detail: detail.clone(), verb, line, inside: w.inside })
+}
+
+/// `coins.Value` reads Coins.
+priv fn CtxWalk.emit_read(mut w: CtxWalk, path: str, verb: CtxVerb, line: u64) {
+    if path.ends_with("/Value") { w.emit(ctx_above(path), .Read, ".Value", line) } else { w.emit(path, verb, "", line) }
+}
+
+priv fn CtxWalk.member(w: CtxWalk, at: str, name: str) -> str {
+    if at.is_empty() { return "?/${ctx_escaped(name)}" }
+    let c = at.byte(0)
+    if c == 33 || c == 43 { return "!" }
+    if name == "Parent" && (c == 47 || c == 63) {
+        return if c == 47 || at.contains("/") { ctx_above(at) } else { "$at.Parent" }
+    }
+    if name == "LocalPlayer" { return "?player" }
+    if c == 64 && !at.contains("/") {
+        let id = std.num.parse_u64(at[1..at.len()]) ?? 0
+        for i in 0..w.tables[id].keys.len() { if w.tables[id].keys[i] == name { return w.tables[id].values[i].clone() } }
+    }
+    ctx_join(at, name)
+}
+
+priv fn ctx_bare(t: convert.Tree, whole: u64) -> u64 {
+    let n = whole
+    while t.nodes[n].kind == .Paren || t.nodes[n].kind == .Cast { n = t.nodes[n].kids[0] }
+    n
+}
+
+priv fn ctx_label(t: convert.Tree, n: u64) -> str {
+    match t.nodes[n].kind {
+        .Name => t.nodes[n].text.clone(),
+        .Field => "${ctx_label(t, t.nodes[n].kids[0])}.${t.nodes[n].text}",
+        .Method => "${ctx_label(t, t.nodes[n].kids[0])}:${t.nodes[n].text}",
+        .Paren | .Cast => ctx_label(t, t.nodes[n].kids[0]),
+        .Call => "${ctx_label(t, t.nodes[n].kids[0])}()",
+        .Index => "${ctx_label(t, t.nodes[n].kids[0])}[…]",
+        _ => "…",
+    }
+}
+
+/// Follow an expression used for its value.
+priv fn CtxWalk.read(mut w: CtxWalk, t: convert.Tree, n: u64) -> str {
+    let value = w.value(t, n)
+    let inner = ctx_bare(t, n)
+    let kind = t.nodes[inner].kind
+    if kind == .Field || kind == .Index || (kind == .Method && t.nodes[inner].text.contains("Child")) { w.emit_read(value, .Read, t.nodes[inner].line) }
+    value
+}
+
+/// Follow an expression. The caller says what is done with the result.
+priv fn CtxWalk.value(mut w: CtxWalk, t: convert.Tree, n: u64) -> str {
+    let node = t.nodes[n]
+    w.last = std.num.max(w.last, node.line)
+    match node.kind {
+        .Name => w.lookup(node.text),
+        .Field => { let at = w.value(t, node.kids[0]); w.member(at, node.text) },
+        .Index => {
+            let at = w.value(t, node.kids[0])
+            let key = ctx_bare(t, node.kids[1])
+            if t.nodes[key].kind == .Str { return w.member(at, t.nodes[key].text) }
+            let _ = w.read(t, key)
+            if t.nodes[key].kind == .Number || at.is_empty() || at.starts_with("!") { return "?item" }
+            "$at/*"
+        },
+        .Paren | .Cast => w.value(t, node.kids[0]),
+        .Call => w.call(t, n),
+        .Method => w.method(t, n),
+        .Func => { w.func(t, n, "", node.line); "" },
+        .Table => w.table(t, n, ""),
+        .Binary => {
+            let a = w.read(t, node.kids[0])
+            let b = w.read(t, node.kids[1])
+            if node.text == "or" { return if ctx_known(a) || b.is_empty() { a } else { b } }
+            if node.text == "and" { return b }
+            ""
+        },
+        .IfExpr => {
+            let _ = w.read(t, node.kids[0])
+            let a = w.read(t, node.kids[1])
+            let b = w.read(t, node.kids[2])
+            if ctx_known(a) { a } else { b }
+        },
+        _ => { for k in node.kids { let _ = w.visit(t, k) }; "" },
+    }
+}
+
+priv fn CtxWalk.func(mut w: CtxWalk, t: convert.Tree, n: u64, name: str, line: u64) {
+    let size = w.names.len()
+    let before = w.inside
+    let outer = w.last
+    w.last = line
+    let words = Vec.new<str>()
+    for p in t.nodes[t.nodes[n].kids[0]].kids {
+        if t.nodes[p].kind == .Varargs { words.push("..."); continue }
+        words.push(t.nodes[p].text.clone())
+        w.declare(t.nodes[p].text, "")
+    }
+    let named = !name.is_empty() && !name.starts_with("__bs")
+    if named {
+        w.fns.push(CtxFn { name: name.clone(), params: std.text.join(words, ", "), line, end: line })
+        w.inside = w.fns.len()
+    }
+    w.depth += 1
+    w.walk(t, t.nodes[n].kids[1])
+    w.depth -= 1
+    if named { w.fns[w.inside - 1].end = w.last }
+    w.inside = before
+    w.last = std.num.max(outer, w.last)
+    w.leave(size)
+}
+
+priv fn CtxWalk.table(mut w: CtxWalk, t: convert.Tree, n: u64, label: str) -> str {
+    let id = w.tables.len()
+    w.tables.push(CtxTable { label: label.clone(), keys: [], values: [] })
+    for item in t.nodes[n].kids {
+        let kids = t.nodes[item].kids
+        let line = t.nodes[item].line
+        let key = match t.nodes[item].kind {
+            .Named => t.nodes[item].text.clone(),
+            .Keyed => if t.nodes[kids[0]].kind == .Str { t.nodes[kids[0]].text.clone() } else { let _ = w.read(t, kids[0]); "" },
+            _ => "",
+        }
+        let whole = kids[kids.len() - 1]
+        let value = w.named(t, whole, if key.is_empty() || label.is_empty() { key } else { "$label.$key" })
+        if key.is_empty() { continue }
+        // `{ buy = buy }` and `{ buy = function` give a function its name, not a value.
+        let kind = t.nodes[ctx_bare(t, whole)].kind
+        if kind != .Func && !ctx_known(value) && !(kind == .Name && t.nodes[ctx_bare(t, whole)].text == key) { w.emit("@$id/${ctx_escaped(key)}", .Write, "", line) }
+        w.keep(id, key, value)
+    }
+    "@$id"
+}
+
+priv fn CtxWalk.keep(mut w: CtxWalk, id: u64, key: str, value: str) {
+    if ctx_known(value) { w.tables[id].keys.push(key.clone()); w.tables[id].values.push(value.clone()) }
+}
+
+/// A value that receives a name: tables and functions take it.
+priv fn CtxWalk.named(mut w: CtxWalk, t: convert.Tree, n: u64, name: str) -> str {
+    let inner = ctx_bare(t, n)
+    match t.nodes[inner].kind {
+        .Func => { w.func(t, inner, name, t.nodes[inner].line); "" },
+        .Table => w.table(t, inner, name),
+        _ => w.read(t, n),
+    }
+}
+
+priv fn CtxWalk.arguments(mut w: CtxWalk, t: convert.Tree, args: [u64], label: str) {
+    for a in args {
+        let n = ctx_bare(t, a)
+        let line = t.nodes[n].line
+        if t.nodes[n].kind == .Str {
+            let text = t.nodes[n].text
+            if text.len() >= 2 && text.len() <= 64 && !text.contains("\n") { w.emit("=$text", .Text, label, line) }
+            continue
+        }
+        let value = w.value(t, n)
+        let kind = t.nodes[n].kind
+        if value.ends_with("/Value") { w.emit_read(value, .Read, line) }
+        else if ctx_known(value) && value.byte(0) != 64 { w.emit(value, .Give, label, line) }
+        else if kind == .Field || kind == .Index { w.emit(value, .Read, "", line) }
+    }
+}
+
+priv fn ctx_text_at(t: convert.Tree, args: [u64], i: u64) -> Option<str> {
+    if i >= args.len() { return .None }
+    let n = ctx_bare(t, args[i])
+    if t.nodes[n].kind == .Str { .Some(t.nodes[n].text.clone()) } else { .None }
+}
+
+priv fn CtxWalk.require(mut w: CtxWalk, t: convert.Tree, args: [u64], line: u64) -> str {
+    if args.is_empty() { return "" }
+    let path = if ctx_text_at(t, args, 0) is .Some(text) {
+        // require("./Rules"), beside this script.
+        let at = ctx_above(w.place)
+        let rest = text.clone()
+        if text.starts_with("@self/") { at = w.place.clone(); rest = text[6..text.len()].clone() }
+        else if text.starts_with("@game/") { at = "/"; rest = text[6..text.len()].clone() }
+        else if !text.starts_with(".") { at = "?$text"; rest = "" }
+        for part in rest.split("/") {
+            if part == ".." { at = ctx_above(at) } else if part != "." && !part.is_empty() { at = ctx_join(at, part) }
+        }
+        at
+    } else { w.value(t, args[0]) }
+    let shown = if path.is_empty() || path == "?item" { "?${ctx_label(t, args[0])}" } else { path }
+    if t.nodes[ctx_bare(t, args[0])].kind == .Number { shown = "?${t.nodes[ctx_bare(t, args[0])].text}" }
+    let to = w.places.lookup(shown)
+    w.needs.push(CtxNeed { path: shown, line, to })
+    if to is .Some(id) { "#$id" } else { "?module" }
+}
+
+priv fn CtxWalk.call(mut w: CtxWalk, t: convert.Tree, n: u64) -> str {
+    let kids = t.nodes[n].kids
+    let line = t.nodes[n].line
+    let f = ctx_bare(t, kids[0])
+    let args = kids.view_of()[1..kids.len()]
+    if t.nodes[f].kind == .Name {
+        let name = t.nodes[f].text
+        if name == "require" { return w.require(t, args, line) }
+        if name == "setmetatable" && args.len() == 2 {
+            let a = w.value(t, args[0])
+            let b = w.value(t, args[1])
+            let first = ctx_bare(t, args[0])
+            return if t.nodes[first].kind == .Table && b.starts_with("@") && w.tables[std.num.parse_u64(b[1..b.len()]) ?? 0].label != "" { b } else { a }
+        }
+        if (name == "pairs" || name == "ipairs" || name == "assert" || name == "next") && args.len() > 0 {
+            let first = w.read(t, args[0])
+            for a in args[1..args.len()] { let _ = w.read(t, a) }
+            return first
+        }
+        w.arguments(t, args, name)
+        return "?$name()"
+    }
+    let label = ctx_label(t, f)
+    if label == "Instance.new" && args.len() > 0 {
+        let class = ctx_text_at(t, args, 0) ?? "Instance"
+        let parent = if args.len() > 1 { w.value(t, args[1]) } else { "" }
+        return if parent.is_empty() { "+$class" } else { "+$class|$parent" }
+    }
+    let path = w.value(t, f)
+    if (label == "table.freeze" || label == "table.clone") && args.len() == 1 { return w.value(t, args[0]) }
+    w.emit(path, .Call, "", line)
+    w.arguments(t, args, label)
+    // An object made by a module behaves like the module.
+    if (path.starts_with("#") || path.starts_with("@")) && path.ends_with("/new") { return ctx_above(path) }
+    "?${ctx_leaf(label)}()"
+}
+
+priv fn CtxWalk.method(mut w: CtxWalk, t: convert.Tree, n: u64) -> str {
+    let kids = t.nodes[n].kids
+    let line = t.nodes[n].line
+    let name = t.nodes[n].text
+    let at = w.value(t, kids[0])
+    let args = kids.view_of()[1..kids.len()]
+    let text = ctx_text_at(t, args, 0)
+    match name {
+        "GetService" | "FindService" => { if text is .Some(s) { return ctx_join("/", s) } },
+        "WaitForChild" | "FindFirstChild" => {
+            if text is .Some(s) { return w.member(at, s) }
+            if args.len() > 0 { let _ = w.read(t, args[0]) }
+            return if at.is_empty() { "?item" } else { "$at/*" }
+        },
+        "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA" => return "?${text ?? "item"}",
+        "FindFirstAncestor" => {
+            let up = at.clone()
+            while up.len() > 1 && up.contains("/") { up = ctx_above(up); if text is .Some(s) && ctx_leaf(up) == s { return up } }
+            return "?${text ?? "item"}"
+        },
+        "GetChildren" | "GetDescendants" => return if at.is_empty() { "?item" } else { "$at/*" },
+        "Clone" => return at,
+        "FireServer" | "FireClient" | "FireAllClients" | "Fire" | "InvokeServer" | "InvokeClient" | "Invoke" => {
+            w.emit(if at.is_empty() { "?" } else { at }, .Fire, name, line)
+            w.arguments(t, args, ctx_label(t, n))
+            return "?$name()"
+        },
+        "Connect" | "Once" | "Wait" | "ConnectParallel" => {
+            let leaf = ctx_leaf(at)
+            let below = at.contains("/") && (CTX_SIGNALS.contains(" $leaf ") || leaf == "Changed" || leaf == "Value")
+            w.emit(if below { ctx_above(at) } else { at }, .Listen, if below { leaf } else { "" }, line)
+            for a in args { let _ = w.read(t, a) }
+            return "?connection"
+        },
+        "GetPropertyChangedSignal" => return ctx_join(at, text ?? "*"),
+        "GetAttribute" | "SetAttribute" | "GetAttributeChangedSignal" => {
+            let key = "&attribut/${ctx_escaped(text ?? "*")}"
+            if name == "GetAttributeChangedSignal" { return key }
+            w.emit(key, if name == "SetAttribute" { .Write } else { .Read }, "", line)
+            for a in args { if t.nodes[ctx_bare(t, a)].kind != .Str { let _ = w.read(t, a) } }
+            return "?attribut"
+        },
+        "AddTag" | "RemoveTag" | "HasTag" | "GetTagged" | "GetInstanceAddedSignal" | "GetInstanceRemovedSignal" => {
+            let tag = text ?? ctx_text_at(t, args, 1) ?? "*"
+            let key = "&tag/${ctx_escaped(tag)}"
+            if name.starts_with("GetInstance") { return key }
+            w.emit(key, if name == "AddTag" || name == "RemoveTag" { .Write } else { .Read }, name, line)
+            return if name == "GetTagged" { "?$tag" } else { "" }
+        },
+        "GetDataStore" | "GetOrderedDataStore" => {
+            for a in args { let _ = w.read(t, a) }
+            return "&sauvegarde/${ctx_escaped(text ?? "*")}"
+        },
+        _ => {},
+    }
+    if at.starts_with("&sauvegarde/") {
+        w.emit(at, if name.starts_with("Get") { .Read } else { .Write }, name, line)
+        w.arguments(t, args, ctx_label(t, n))
+        return "?$name()"
+    }
+    if at.starts_with("#") || at.starts_with("@") {
+        w.emit(ctx_join(at, name), .Call, "", line)
+        w.arguments(t, args, ctx_label(t, n))
+        return if name == "new" { at } else { "?$name()" }
+    }
+    if at.starts_with("/") { w.emit(at, .Use, name, line) }
+    else if at.starts_with("?") { w.emit(at, .Use, name, line); if !at.contains("/") { w.emit(ctx_join(at, name), .Call, "", line) } }
+    w.arguments(t, args, ctx_label(t, n))
+    "?$name()"
+}
+
+/// `target = value`. `source` is the expression on the right, when there is one.
+priv fn CtxWalk.assign(mut w: CtxWalk, t: convert.Tree, target: u64, value: str, source: Option<u64>) {
+    let n = ctx_bare(t, target)
+    let node = t.nodes[n]
+    w.last = std.num.max(w.last, node.line)
+    if node.kind == .Name {
+        let i = w.names.len()
+        while i > 0 {
+            i -= 1
+            if w.names[i] == node.text {
+                if ctx_known(value) || value.starts_with("+") { w.values[i] = value.clone() }
+                return
+            }
+        }
+        w.declare(node.text, value)
+        return
+    }
+    if node.kind != .Field && node.kind != .Index { let _ = w.value(t, n); return }
+    let at = w.value(t, node.kids[0])
+    let key = node.text.clone()
+    if node.kind == .Index {
+        let k = ctx_bare(t, node.kids[1])
+        if t.nodes[k].kind == .Str { key = t.nodes[k].text.clone() }
+        else {
+            let _ = w.read(t, k)
+            if !at.is_empty() { w.emit("$at/*", .Write, "", node.line) }
+            return
+        }
+    }
+    if key == "Name" || key == "Parent" { if w.build(t, node.kids[0], at, key, value, source) { return } }
+    if CTX_SIGNALS.contains(" $key ") { w.emit(at, .Listen, key, node.line); return }
+    if at.starts_with("+") || (at.starts_with("?new/") && key != "Value") { return }
+    if key == "Value" { w.emit(at, .Write, ".Value", node.line); return }
+    if at.starts_with("/") { w.emit(at, .Write, ".$key", node.line); return }
+    if at.contains("/") && at.starts_with("?") { w.emit(at, .Write, ".$key", node.line) }
+    if at.starts_with("@") && !at.contains("/") {
+        w.keep(std.num.parse_u64(at[1..at.len()]) ?? 0, key, value)
+        // Another name for something of the game: nothing is written there.
+        if ctx_known(value) { return }
+    }
+    w.emit(if at.is_empty() { "?/${ctx_escaped(key)}" } else { ctx_join(at, key) }, .Write, "", node.line)
+}
+
+/// `Instance.new`, then a name and a parent, in any order.
+priv fn CtxWalk.build(mut w: CtxWalk, t: convert.Tree, object: u64, at: str, key: str, value: str, source: Option<u64>) -> bool {
+    let var = ctx_bare(t, object)
+    if t.nodes[var].kind != .Name || (!at.starts_with("+") && !at.starts_with("?new/")) { return false }
+    let now = at.clone()
+    if key == "Name" {
+        let .Some(from) = source else { return true }
+        let name = if t.nodes[ctx_bare(t, from)].kind == .Str { t.nodes[ctx_bare(t, from)].text.clone() } else { "*" }
+        if !at.starts_with("+") { return true }
+        let bar = at.find("|") ?? at.len()
+        now = ctx_join(if bar < at.len() { at[bar + 1..at.len()].clone() } else { "?new" }, name)
+        let class = at[1..bar].clone()
+        w.emit(now, .Make, class, t.nodes[var].line)
+    } else {
+        let parent = if value.is_empty() { "?" } else { value.clone() }
+        if parent.starts_with("+") || parent == "!" { parent = "?new" }
+        if at.starts_with("+") { now = "${at[0..at.find("|") ?? at.len()]}|$parent" }
+        else {
+            now = ctx_join(parent, "x")
+            now = "${now[0..now.len() - 1]}${at[5..at.len()]}"
+            let i = w.refs.len()
+            while i > 0 {
+                i -= 1
+                if w.refs[i].script != w.script { break }
+                if w.refs[i].path == at { w.refs[i].path = now.clone() }
+            }
+        }
+    }
+    let i = w.names.len()
+    while i > 0 { i -= 1; if w.names[i] == t.nodes[var].text { w.values[i] = now; return true } }
+    true
+}
+
+priv fn ctx_is_step(kind: convert.Kind) -> bool {
+    match kind {
+        .Block | .Local | .LocalFn | .Fn | .Assign | .Compound | .Do | .While | .Repeat | .If | .ForNum | .ForIn | .Return | .Break | .Continue | .CallStmt | .TypeDecl | .Comment | .Blank => true,
+        _ => false,
+    }
+}
+
+priv fn CtxWalk.visit(mut w: CtxWalk, t: convert.Tree, n: u64) -> str {
+    if ctx_is_step(t.nodes[n].kind) { w.walk(t, n); "" } else { w.read(t, n) }
+}
+
+priv fn CtxWalk.walk(mut w: CtxWalk, t: convert.Tree, n: u64) {
+    let node = t.nodes[n]
+    if node.kind != .Block { w.last = std.num.max(w.last, node.line) }
+    let kids = node.kids
+    match node.kind {
+        .Block => {
+            let size = w.names.len()
+            for k in kids { w.walk(t, k) }
+            w.leave(size)
+        },
+        .Local => {
+            let names = t.nodes[kids[0]].kids
+            let exprs = t.nodes[kids[1]].kids
+            let values = Vec.new<str>()
+            for i in 0..exprs.len() {
+                let label = if i < names.len() { t.nodes[names[i]].text.clone() } else { "" }
+                let inner = ctx_bare(t, exprs[i])
+                let kind = t.nodes[inner].kind
+                if kind == .Field || kind == .Index || kind == .Method {
+                    let value = w.value(t, exprs[i])
+                    if kind != .Method || value.contains("/") { w.emit_read(value, .Take, t.nodes[inner].line) }
+                    values.push(value)
+                } else { values.push(w.named(t, exprs[i], label)) }
+            }
+            for i in 0..names.len() { w.declare(t.nodes[names[i]].text, if i < values.len() { values[i] } else { "" }) }
+        },
+        .LocalFn => { w.declare(node.text, ""); w.func(t, kids[0], node.text, node.line) },
+        .Fn => {
+            let target = kids[0]
+            if t.nodes[target].kind == .Name { w.declare(t.nodes[target].text, ""); w.func(t, kids[1], t.nodes[target].text, node.line); return }
+            let at = w.value(t, t.nodes[target].kids[0])
+            if CTX_SIGNALS.contains(" ${t.nodes[target].text} ") { w.emit(at, .Listen, t.nodes[target].text, node.line) }
+            let size = w.names.len()
+            if node.note == "method" { w.declare("self", at) }
+            w.func(t, kids[1], if node.note == "method" { "${ctx_label(t, t.nodes[target].kids[0])}:${t.nodes[target].text}" } else { ctx_label(t, target) }, node.line)
+            w.leave(size)
+        },
+        .Assign => {
+            let targets = t.nodes[kids[0]].kids
+            let exprs = t.nodes[kids[1]].kids
+            for i in 0..std.num.max(targets.len(), exprs.len()) {
+                let value = if i < exprs.len() { w.named(t, exprs[i], if i < targets.len() { ctx_label(t, targets[i]) } else { "" }) } else { "" }
+                if i < targets.len() { w.assign(t, targets[i], value, if i < exprs.len() { .Some(exprs[i]) } else { .None }) }
+            }
+        },
+        .Compound => { let _ = w.read(t, kids[1]); w.assign(t, kids[0], "", .None) },
+        .ForNum => {
+            let size = w.names.len()
+            for k in kids[1..kids.len() - 1] { let _ = w.read(t, k) }
+            w.declare(t.nodes[t.nodes[kids[0]].kids[0]].text, "")
+            w.walk(t, kids[kids.len() - 1])
+            w.leave(size)
+        },
+        .ForIn => {
+            let size = w.names.len()
+            let from = ""
+            for k in t.nodes[kids[1]].kids { let value = w.read(t, k); if from.is_empty() { from = value } }
+            let names = t.nodes[kids[0]].kids
+            for i in 0..names.len() {
+                let each = i + 1 == names.len() && (from.ends_with("/*") || from.starts_with("@") || from.starts_with("#"))
+                w.declare(t.nodes[names[i]].text, if !each { "" } else if from.ends_with("/*") { from } else { "$from/*" })
+            }
+            w.walk(t, kids[2])
+            w.leave(size)
+        },
+        .Return => {
+            for i in 0..t.nodes[kids[0]].kids.len() {
+                // A module that is one function is known by the name of its script.
+                let whole = w.depth == 0 && t.nodes[ctx_bare(t, t.nodes[kids[0]].kids[i])].kind == .Func
+                let value = w.named(t, t.nodes[kids[0]].kids[i], if whole { ctx_leaf(w.place) } else { "" })
+                if w.depth == 0 && i == 0 { w.gives = value }
+            }
+        },
+        .CallStmt => { let _ = w.value(t, kids[0]) },
+        .TypeDecl | .Comment | .Blank | .Break | .Continue => {},
+        _ => { for k in kids { let _ = w.visit(t, k) } },
+    }
+}
+
+// ---- Text around the tree ----
+
+priv fn ctx_word_byte(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128 }
+
+/// The next place after `from` where `word` stands alone.
+priv fn ctx_word_at(text: str, word: str, from: u64) -> Option<u64> {
+    if word.is_empty() { return .None }
+    let at = from
+    while at < text.len() {
+        at = text.find_from(word, at) ?? return .None
+        let end = at + word.len()
+        if (at == 0 || !ctx_word_byte(text.byte(at - 1))) && (end == text.len() || !ctx_word_byte(text.byte(end))) { return .Some(at) }
+        at = end
+    }
+    .None
+}
+
+/// Where each line starts.
+priv fn ctx_lines(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let b: [u8] = text
+    for i in 0..b.len() { if b[i] == 10 && i + 1 < b.len() { out.push(i + 1) } }
+    out
+}
+
+priv fn ctx_line_of(starts: Vec<u64>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = starts.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if starts[mid] <= at { low = mid } else { high = mid }
+    }
+    low + 1
+}
+
+priv fn ctx_line(text: str, starts: Vec<u64>, line: u64) -> view str {
+    if line == 0 || line > starts.len() { return text[0..0] }
+    text[starts[line - 1]..if line < starts.len() { starts[line] } else { text.len() }]
+}
+
+priv fn ctx_indent(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) { i += 1 }
+    i
+}
+
+/// The tree does not say where a function closes: the first `end` or `}` as far
+/// to the left as its first line does.
+priv fn ctx_close(text: str, starts: Vec<u64>, line: u64, last: u64) -> u64 {
+    let indent = ctx_indent(ctx_line(text, starts, line))
+    let first = ctx_line(text, starts, line)
+    if last <= line && (first.trim().ends_with("end") || first.trim().ends_with("}")) { return line }
+    let at = std.num.max(last, line + 1)
+    while at <= starts.len() && at < last + 40 {
+        let here = ctx_line(text, starts, at)
+        if ctx_indent(here) <= indent && (here.trim().starts_with("end") || here.trim().starts_with("}")) { return at }
+        at += 1
+    }
+    std.num.min(std.num.max(last, line), starts.len())
+}
+
+/// The first comment, when it is written for a reader.
+priv fn ctx_role(text: str) -> str {
+    let seen: u64 = 0
+    let head = text[0..text.floor_char_boundary(std.num.min(text.len(), 3000))].clone()
+    for raw in std.text.split_views(head, "\n") {
+        let line = raw.trim()
+        seen += 1
+        if seen > 25 { break }
+        if line.is_empty() || line.starts_with("--!") || line.starts_with("//!") || line.starts_with("namespace ") { continue }
+        if !line.starts_with("--") && !line.starts_with("//") && !(seen > 1 && ctx_letters(line) && !line.contains("=") && !line.contains("(")) { break }
+        if line.contains("SPDX") || line.contains("Copyright") || line.contains("Generated by") { continue }
+        let i: u64 = 0
+        while i < line.len() && (line.byte(i) < 48 || (line.byte(i) > 57 && line.byte(i) < 65) || (line.byte(i) > 90 && line.byte(i) < 97) || (line.byte(i) > 122 && line.byte(i) < 128)) { i += 1 }
+        let words = line[i..line.len()].trim()
+        if words.len() < 4 { continue }
+        return ctx_cut(words, 110)
+    }
+    ""
+}
+
+priv fn ctx_letters(line: str) -> bool { !line.starts_with("local ") && !line.starts_with("return") && !line.starts_with("function") && !line.starts_with("end") && line.contains(" ") }
+
+priv fn ctx_cut(text: str, size: u64) -> str {
+    if text.len() <= size { text.clone() } else { "${text[0..text.floor_char_boundary(size)]}…" }
+}
+
+/// Functions and `require` of a script that has no tree.
+priv fn ctx_rough(mut s: CtxScript) {
+    let line: u64 = 0
+    for raw in std.text.split_views(s.text, "\n") {
+        line += 1
+        let t = raw.trim()
+        for head in ["local function ", "function ", "pub fn ", "priv fn ", "fn "] {
+            if !t.starts_with(head) { continue }
+            let open = t.find("(") ?? break
+            if open > head.len() { s.fns.push(CtxFn { name: t[head.len()..open].trim().clone(), params: "", line, end: line }) }
+            break
+        }
+        if t.contains("require(") && !t.starts_with("--") { s.needs.push(CtxNeed { path: "?${ctx_cut(t, 80)}", line, to: .None }) }
+    }
+}
+
+/// The old Blood becomes Luau before it is read: find the lines of its source again.
+priv fn ctx_old_lines(mut w: CtxWalk, s: CtxScript, starts: Vec<u64>, first: u64) {
+    let from: u64 = 0
+    for f in mut w.fns {
+        // The translator adds functions of its own.
+        let at = s.text.find_from("fn ${f.name}(", from) ?? { f.line = 0; continue }
+        f.line = ctx_line_of(starts, at)
+        f.end = ctx_close(s.text, starts, f.line, f.line)
+        from = at
+    }
+    for need in mut w.needs {
+        let at = s.text.find("extern ${ctx_leaf(need.path)} ") ?? 0
+        need.line = ctx_line_of(starts, at)
+    }
+    // The same words come in the same order in both.
+    let seen = Map.new<str, (u64, u64)>()
+    for i in first..w.refs.len() {
+        let word = ctx_leaf(w.refs[i].path)
+        if word.starts_with("=") { word = word[1..word.len()].clone() }
+        let key = "${w.refs[i].inside} $word"
+        let line = w.refs[i].line
+        let inside = w.refs[i].inside > 0 && w.fns[w.refs[i].inside - 1].line > 0
+        let from = if inside { starts[w.fns[w.refs[i].inside - 1].line - 1] } else { 0u64 }
+        let end = if inside { w.fns[w.refs[i].inside - 1].end } else { starts.len() }
+        let (old, at) = seen.get(key) ?? (0u64, from)
+        if old != line {
+            let next = ctx_word_at(s.text, word, if old == 0 { at } else { at + 1 })
+            if next is .Some(found) { if ctx_line_of(starts, found) <= end { at = found; next = .None; old = std.u64.MAX } }
+            // `coins.Value` later in the function: Coins itself is not written there.
+            if old != std.u64.MAX && w.refs[i].detail == ".Value" {
+                if ctx_word_at(s.text, "Value", at + 1) is .Some(found) { if ctx_line_of(starts, found) <= end { at = found } }
+            }
+        }
+        seen.insert(key, (line, at))
+        w.refs[i].line = ctx_line_of(starts, at)
+    }
+}
+
+// ---- The whole game ----
+
+priv fn ctx_script(file: str, text: str) -> CtxScript {
+    let place = ""
+    let side = "module"
+    let name = file.clone()
+    for tail in [".luau", ".lua", ".blood"] { if name.ends_with(tail) { name = name[0..name.len() - tail.len()].clone(); break } }
+    if file.starts_with("code/") {
+        let own = stem(file)
+        if file.starts_with("code/server/") { side = "serveur"; place = "/ServerScriptService/$own" }
+        else if file.starts_with("code/client/") { side = "client"; place = "/StarterPlayer/StarterPlayerScripts/$own" }
+        else { place = "/ReplicatedStorage/$own" }
+        if kit_module(text) { side = "module" }
+    } else {
+        // Duplicates are written Nom[2].server.luau.
+        if name.ends_with(".server") { side = "serveur"; name = name[0..name.len() - 7].clone() }
+        else if name.ends_with(".client") { side = "client"; name = name[0..name.len() - 7].clone() }
+        let below = name[4..name.len()].clone()
+        place = "/${ctx_plain(below)}"
+    }
+    CtxScript { file: file.clone(), place, side, role: ctx_role(text), lines: 0, text: text.clone(), why: "", fns: [], needs: [], gives: "", group: 0, copies: 1 }
+}
+
+priv fn ctx_is_script(file: str) -> bool {
+    (file.starts_with("src/") || file.starts_with("code/")) && (file.ends_with(".luau") || file.ends_with(".lua") || file.ends_with(".blood"))
+}
+
+/// Read every script and join what they share. Pure: same files, same answer.
+priv fn ctx_game(name: str, files: Vec<Source>) -> CtxGame {
+    let g = CtxGame { name: name.clone(), scripts: [], refs: [], tables: [], objects: Map.new<str, str>(), others: [], short: [] }
+    let w = CtxWalk { script: 0, place: "", refs: [], tables: [], places: Map.new<str, u64>(), fns: [], needs: [], gives: "", names: [], values: [], inside: 0, depth: 0, last: 0 }
+    let groups = Map.new<str, u64>()
+    for f in files {
+        if f.path == "tree.txt" {
+            for line in std.text.split_views(f.text, "\n") {
+                let tab = line.find("\t") ?? continue
+                g.objects.insert("/${line[0..tab]}", line[tab + 1..line.len()].clone())
+            }
+            continue
+        }
+        if !ctx_is_script(f.path) { g.others.push(f.clone()); continue }
+        let id = g.scripts.len()
+        let s = ctx_script(f.path, f.text)
+        s.group = groups.lookup(f.text) ?? id
+        if s.group == id { groups.insert(f.text.clone(), id) } else { g.scripts[s.group].copies += 1 }
+        if !w.places.contains(s.place) { w.places.insert(s.place.clone(), id) }
+        if !g.objects.contains(s.place) { g.objects.insert(s.place.clone(), if s.side == "serveur" { "Script" } else if s.side == "client" { "LocalScript" } else { "ModuleScript" }) }
+        g.scripts.push(s)
+    }
+    for id in 0..g.scripts.len() {
+        let starts = ctx_lines(g.scripts[id].text)
+        g.scripts[id].lines = starts.len()
+        let old = g.scripts[id].file.ends_with(".blood") && !convert.is_exact(g.scripts[id].text)
+        let why = ""
+        let tree = try {
+            if old { convert.read_luau(transpile.translate_script(g.scripts[id].text)?)? }
+            else if g.scripts[id].file.ends_with(".blood") { convert.read_blood(g.scripts[id].text)? }
+            else { convert.read_luau(g.scripts[id].text)? }
+        } catch {
+            convert.Refused { line, reason } => { why = "ligne $line : $reason"; convert.Tree.empty() },
+            transpile.Invalid { reason } => { why = reason; convert.Tree.empty() },
+        }
+        if !why.is_empty() {
+            g.scripts[id].why = why
+            ctx_rough(mut g.scripts[id])
+            for f in mut g.scripts[id].fns { f.end = f.line }
+            continue
+        }
+        w.script = id
+        w.place = g.scripts[id].place.clone()
+        w.leave(0)
+        w.gives = ""
+        w.inside = 0
+        w.depth = 0
+        w.last = 0
+        let first = w.refs.len()
+        w.walk(tree, tree.root)
+        if old { ctx_old_lines(mut w, g.scripts[id], starts, first) }
+        else { for f in mut w.fns { f.end = ctx_close(g.scripts[id].text, starts, f.line, f.end) } }
+        g.scripts[id].fns = std.mem.take(mut w.fns)
+        for f in mut g.scripts[id].fns { if f.line == 0 { f.name = "" } }
+        g.scripts[id].needs = std.mem.take(mut w.needs)
+        g.scripts[id].gives = w.gives.clone()
+    }
+    g.refs = std.mem.take(mut w.refs)
+    g.tables = std.mem.take(mut w.tables)
+    // A table that a module returns is the module.
+    let owner = Vec.filled<u64>(g.tables.len(), std.u64.MAX)
+    for id in 0..g.scripts.len() {
+        let gives = g.scripts[id].gives
+        if gives.starts_with("@") && !gives.contains("/") { owner[std.num.parse_u64(gives[1..gives.len()]) ?? 0] = id }
+    }
+    for i in 0..g.refs.len() {
+        let c = g.refs[i].path.byte(0)
+        if c == 35 || c == 64 || (c == 63 && g.refs[i].path.contains("/Player")) || (c == 63 && g.refs[i].path.contains("/Backpack/")) || (c == 47 && g.refs[i].path.starts_with("/Players/")) {
+            let path = g.settled(g.refs[i].path, owner)
+            g.refs[i].path = path
+        }
+    }
+    g.find_by_name()
+    g.shorten()
+    g
+}
+
+priv const CTX_PLAIN: str = " Script LocalScript ModuleScript Main Server Client Handler Controller init "
+
+/// `Shop/LocalScript (openShop)` when the name alone says nothing.
+priv fn CtxGame.shorten(mut g: CtxGame) {
+    let first = Map.new<str, u64>()
+    let twice = Set.new<str>()
+    for s in g.scripts {
+        let leaf = ctx_unnumbered(ctx_leaf(s.place))
+        if first.lookup(leaf) is .Some(group) { if group != s.group { twice.insert(leaf) } } else { first.insert(leaf, s.group) }
+    }
+    for s in g.scripts {
+        let leaf = ctx_leaf(s.place)
+        let bare = ctx_unnumbered(leaf)
+        let plain = CTX_PLAIN.contains(" $bare ")
+        if !plain && !twice.contains(bare) { g.short.push(leaf); continue }
+        let what = ""
+        if plain { for f in s.fns { if !f.name.is_empty() { what = " (${f.name})"; break } } }
+        g.short.push("${ctx_leaf(ctx_above(s.place))}/$leaf$what")
+    }
+}
+
+/// Follow what modules return: `Remotes.Buy` may be an event of the game.
+priv fn CtxGame.settled(g: CtxGame, from: str, owner: Vec<u64>) -> str {
+    let path = from.clone()
+    for hop in 0..8u64 {
+        let slash = path.find("/") ?? path.len()
+        let c = path.byte(0)
+        if c != 35 && c != 64 { break }
+        let id = std.num.parse_u64(path[1..slash]) ?? 0
+        let next = ""
+        let table = std.u64.MAX
+        if c == 35 {
+            let gives = g.scripts[id].gives
+            if gives.starts_with("@") && !gives.contains("/") { table = std.num.parse_u64(gives[1..gives.len()]) ?? 0 }
+            else if (gives.starts_with("/") || gives.starts_with("#")) && hop < 7 { next = "$gives${path[slash..path.len()]}" }
+        } else { table = id }
+        if table != std.u64.MAX && slash < path.len() {
+            let end = path.find_from("/", slash + 1) ?? path.len()
+            let key = path[slash + 1..end]
+            for i in 0..g.tables[table].keys.len() {
+                let value = g.tables[table].values[i]
+                if g.tables[table].keys[i] == key && (!value.starts_with("@") || end < path.len()) { next = "$value${path[end..path.len()]}" }
+            }
+            if next.is_empty() && c == 64 && owner[table] != std.u64.MAX { next = "#${owner[table]}${path[slash..path.len()]}" ; if hop > 0 { return next } }
+        }
+        if next.is_empty() { break }
+        path = next
+    }
+    // What a player owns is a copy of what the game holds.
+    if !path.starts_with("#") {
+        for (mark, start) in [("/PlayerGui/", "/StarterGui/"), ("/PlayerScripts/", "/StarterPlayer/StarterPlayerScripts/"), ("/Backpack/", "/StarterPack/")] {
+            let at = path.find(mark) ?? continue
+            let copy = "$start${path[at + mark.len()..path.len()]}"
+            if g.objects.contains(copy) || g.objects.contains(ctx_above(copy)) { return copy }
+        }
+    }
+    path
+}
+
+/// `require` of a module reached from an unknown place: only its name can tell.
+priv fn CtxGame.find_by_name(mut g: CtxGame) {
+    let by_name = Map.new<str, u64>()
+    for id in 0..g.scripts.len() {
+        if g.scripts[id].side != "module" { continue }
+        let leaf = ctx_leaf(g.scripts[id].place)
+        let only = if by_name.contains(leaf) { std.u64.MAX } else { id }
+        by_name.insert(leaf, only)
+    }
+    for id in 0..g.scripts.len() {
+        for i in 0..g.scripts[id].needs.len() {
+            if g.scripts[id].needs[i].to.is_some() { continue }
+            let path = g.scripts[id].needs[i].path
+            if !path.contains("/") || path.ends_with("/*") { continue }
+            let found = by_name.lookup(ctx_leaf(path)) ?? continue
+            // The `~` in front of the path keeps the doubt.
+            if found != std.u64.MAX { g.scripts[id].needs[i].to = .Some(found); g.scripts[id].needs[i].path = "~$path" }
+        }
+    }
+}
+
+
+// ---- What scripts share ----
+
+/// `sure`: the path is known, or two names in a row agree.
+@derive(Copy)
+priv struct CtxUse { id: u64, sure: bool }
+priv struct CtxShared { path: str, uses: Vec<CtxUse> }
+
+priv fn ctx_event_class(class: str) -> bool { class.contains("Remote") || class.contains("Bindable") }
+
+priv fn ctx_depth(path: str) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..path.len() { if path.byte(i) == 47 { n += 1 } }
+    n
+}
+
+priv fn ctx_is_shared(r: CtxRef) -> bool {
+    if !r.path.contains("/") || r.path.ends_with("/*") { return false }
+    if r.path.starts_with("&") || r.detail == ".Value" || r.verb == .Fire { return true }
+    if r.verb == .Listen { return !r.detail.is_empty() || r.path.starts_with("#") }
+    r.verb == .Make && (ctx_event_class(r.detail) || r.detail.ends_with("Value"))
+}
+
+/// Events, values, attributes, tags and stores, with everyone who touches them.
+priv fn CtxGame.shared(g: CtxGame) -> Vec<CtxShared> {
+    let out = Vec.new<CtxShared>()
+    let names = Map.new<str, Vec<u64>>()
+    // An event of the game may only be used through its name in quotes.
+    for place in g.objects.keys_view() {
+        if !ctx_event_class(g.objects.get(place) ?? "") { continue }
+        let leaf = ctx_leaf(place)
+        let known = names.lookup(leaf) ?? []
+        known.push(out.len())
+        names.insert(leaf, known)
+        out.push(CtxShared { path: place.clone(), uses: [] })
+    }
+    for i in 0..g.refs.len() {
+        if !ctx_is_shared(g.refs[i]) { continue }
+        let path = g.refs[i].path
+        let leaf = ctx_leaf(path)
+        let known = names.lookup(leaf) ?? []
+        let best = std.u64.MAX
+        for k in known {
+            let same = ctx_same(out[k].path, path)
+            if same > 0 && (best == std.u64.MAX || same == 2 || out[k].path == path) { best = k }
+        }
+        if best == std.u64.MAX {
+            best = out.len()
+            out.push(CtxShared { path: path.clone(), uses: [] })
+            known.push(best)
+            names.insert(leaf, known)
+        } else if ctx_known(path) && !ctx_known(out[best].path) { out[best].path = path.clone() }
+        out[best].uses.push(CtxUse { id: i, sure: ctx_known(path) || ctx_depth(path) > 1 })
+    }
+    let below = Map.new<str, Vec<u64>>()
+    for k in 0..out.len() {
+        let above = ctx_above(out[k].path)
+        let list = below.lookup(above) ?? []
+        list.push(k)
+        below.insert(above, list)
+    }
+    for i in 0..g.refs.len() {
+        let r = g.refs[i]
+        // Its name in a text, as in Net.fire("Buy"), or any child of its folder.
+        let near: Option<Vec<u64>> = if r.verb == .Text { names.lookup(r.path[1..r.path.len()].clone()) }
+            else if (r.verb == .Fire || r.verb == .Listen) && r.path.ends_with("/*") && !r.path.starts_with("&") { below.lookup(ctx_above(r.path)) } else { .None }
+        if near is .Some(list) { for k in list { out[k].uses.push(CtxUse { id: i, sure: false }) } }
+    }
+    out
+}
+
+/// An event, or a value that is only watched?
+priv fn CtxGame.is_event(g: CtxGame, c: CtxShared) -> bool {
+    if ctx_event_class(g.objects.get(c.path) ?? "") { return true }
+    if c.path.starts_with("&") { return false }
+    for u in c.uses {
+        let r = g.refs[u.id]
+        if r.verb == .Fire || (r.verb == .Listen && (CTX_SIGNALS.contains(" ${r.detail} ") || c.path.starts_with("#"))) || (r.verb == .Make && ctx_event_class(r.detail)) { return true }
+    }
+    false
+}
+
+// ---- Writing ----
+
+priv struct CtxOut { text: str, all: bool, hidden: u64 }
+
+priv fn CtxOut.put(mut o: CtxOut, line: str) {
+    // The last 160 bytes are for the line that says what is missing.
+    if !o.all && (o.hidden > 0 || o.text.len() + line.len() + 1 > CTX_LIMIT - 160) { o.hidden += 1; return }
+    o.text.push(line)
+    o.text.push("\n")
+}
+
+/// The first items, and how many are left.
+priv fn CtxOut.list(o: CtxOut, items: Vec<str>, most: u64, between: str) -> str {
+    if o.all || items.len() <= most { return std.text.join(items, between) }
+    let first = items.slice(0, most)
+    "${std.text.join(first, between)}$between+${items.len() - most} autres"
+}
+
+priv fn ctx_verb(verb: CtxVerb) -> str {
+    match verb {
+        .Write => "écrit", .Fire => "déclenche", .Listen => "écoute", .Call => "appelle", .Read => "lit",
+        .Give => "donne à une fonction", .Make => "crée", .Use => "utilise", .Take => "prend", .Text => "cite le nom",
+    }
+}
+
+/// Who does it, once per script text: `src/A.luau:12,40 (buy)`.
+priv fn CtxGame.spots(g: CtxGame, uses: Vec<CtxUse>, detail: bool) -> Vec<str> {
+    let keys = Map.new<u64, u64>()
+    let lines = Vec.new<Vec<u64>>()
+    let marks = Vec.new<bool>()
+    let extra = Vec.new<Vec<str>>()
+    let ids = Vec.new<u64>()
+    for u in uses {
+        let r = g.refs[u.id]
+        let group = g.scripts[r.script].group
+        let at = keys.lookup(group) ?? lines.len()
+        if at == lines.len() { keys.insert(group, at); lines.push([]); marks.push(true); extra.push([]); ids.push(group) }
+        if !lines[at].contains(r.line) { lines[at].push(r.line) }
+        if !u.sure { marks[at] = false }
+        if r.inside > 0 && r.inside <= g.scripts[r.script].fns.len() {
+            let name = g.scripts[r.script].fns[r.inside - 1].name
+            if !extra[at].contains(name) { extra[at].push(name.clone()) }
+        }
+        if detail && !r.detail.is_empty() && !extra[at].contains(r.detail) && r.detail != ".Value" { extra[at].push(r.detail.clone()) }
+    }
+    let out = Vec.new<str>()
+    for i in 0..ids.len() {
+        lines[i].sort()
+        let shown = ["$n" for n in lines[i]]
+        let more = shown.len() > 8
+        let text = std.text.join(if more { shown.slice(0, 8) } else { shown }, ",")
+        let who = if extra[i].is_empty() { "" } else if extra[i].len() > 4 { " (${std.text.join(extra[i].slice(0, 4), ", ")}…)" } else { " (${std.text.join(extra[i], ", ")})" }
+        let copies = if g.scripts[ids[i]].copies > 1 { " [${g.scripts[ids[i]].copies} copies]" } else { "" }
+        out.push("${if marks[i] { "" } else { "~" }}${g.scripts[ids[i]].file}:$text${if more { ",…" } else { "" }}$who$copies")
+    }
+    out
+}
+
+priv fn ctx_last_name(name: str) -> str {
+    let i = name.len()
+    while i > 0 { i -= 1; if name.byte(i) == 46 || name.byte(i) == 58 { return name[i + 1..name.len()].clone() } }
+    name.clone()
+}
+
+priv fn ctx_span(f: CtxFn) -> str { if f.end > f.line { "${f.line}-${f.end}" } else { "${f.line}" } }
+
+priv fn CtxGame.title(g: CtxGame, id: u64) -> str {
+    let s = g.scripts[id]
+    let copies = if s.copies > 1 { ", ${s.copies} copies identiques" } else { "" }
+    "${s.file} — ${s.side}, ${s.lines} lignes$copies"
+}
+
+/// What script `user` takes from module `id`: functions with their lines.
+priv fn CtxGame.taken(g: CtxGame, mine: Vec<u64>, id: u64) -> Vec<str> {
+    let start = "#$id/"
+    let out = Vec.new<str>()
+    let seen = Vec.new<str>()
+    for i in mine {
+        let r = g.refs[i]
+        if !r.path.starts_with(start) { continue }
+        let rest = r.path[start.len()..r.path.len()].clone()
+        let end = rest.find("/") ?? rest.len()
+        let name = rest[0..end].clone()
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        let shown = name.clone()
+        for f in g.scripts[id].fns { if ctx_last_name(f.name) == name { shown = "$name(${f.params}) ${ctx_span(f)}"; break } }
+        out.push(shown)
+    }
+    out
+}
+
+/// Does a computed path such as `/A/*/*` reach `place`? The last `*` may be deeper.
+priv fn ctx_reaches(pattern: str, place: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < pattern.len() {
+        if pattern.byte(i) == 42 && (i + 1 == pattern.len() || pattern.byte(i + 1) == 47) {
+            if j >= place.len() { return false }
+            if i + 1 == pattern.len() { return true }
+            while j < place.len() && place.byte(j) != 47 { j += 1 }
+            i += 1
+            continue
+        }
+        if j >= place.len() || pattern.byte(i) != place.byte(j) { return false }
+        i += 1
+        j += 1
+    }
+    j == place.len()
+}
+
+/// Modules that a computed `require` may reach.
+priv fn CtxGame.behind(g: CtxGame, path: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if !path.starts_with("/") || !path.ends_with("/*") { return out }
+    for id in 0..g.scripts.len() { if g.scripts[id].side == "module" && ctx_reaches(path, g.scripts[id].place) { out.push(id) } }
+    out
+}
+
+/// Everything known about one script.
+priv fn CtxGame.detail(g: CtxGame, mut o: CtxOut, shared: Vec<CtxShared>, id: u64, words: Vec<str>) {
+    let s = g.scripts[id]
+    let mine = Vec.new<u64>()
+    for i in 0..g.refs.len() { if g.refs[i].script == id { mine.push(i) } }
+    o.put(g.title(id))
+    if !s.role.is_empty() { o.put("  rôle : ${s.role}") }
+    if !s.why.is_empty() { o.put("  PAS LU (${s.why}). Ses liens manquent ; fonctions trouvées ligne par ligne.") }
+    let first = Vec.new<str>()
+    let rest = Vec.new<str>()
+    let inner = Vec.new<str>()
+    for f in s.fns {
+        if f.name.is_empty() { continue }
+        let line = "${f.name}(${f.params}) ${ctx_span(f)}"
+        let low = ctx_low(f.name)
+        let hit = false
+        for w in words { if low.contains(w) { hit = true } }
+        if hit { first.push(line) } else if s.side == "module" && !f.name.contains(".") && !f.name.contains(":") { inner.push(line) } else { rest.push(line) }
+    }
+    // What other scripts can call comes before what they cannot.
+    first.append_move(move rest)
+    first.append_move(move inner)
+    if !first.is_empty() { o.put("  fonctions : ${o.list(first, 40, " · ")}") }
+    // Copies may sit at other places: each one has its own modules.
+    let done = Vec.new<u64>()
+    let unsure = Vec.new<str>()
+    for other in 0..g.scripts.len() {
+        if g.scripts[other].group != s.group { continue }
+        for need in g.scripts[other].needs {
+            let sure = !need.path.starts_with("~")
+            if need.to is .Some(to) {
+                if done.contains(to) { continue }
+                done.push(to)
+                let taken = g.taken(mine, to)
+                let use = if taken.is_empty() { "" } else { " → ${o.list(taken, 14, ", ")}" }
+                let role = if g.scripts[to].role.is_empty() { "" } else { " « ${ctx_cut(g.scripts[to].role, 60)} »" }
+                if done.len() <= 25 || o.all { o.put("  demande : ${if sure { "" } else { "~" }}${g.scripts[to].file} l.${need.line}$use$role") }
+            } else {
+                let maybe = g.behind(need.path)
+                let names = [ctx_leaf(g.scripts[m].place) for m in maybe]
+                let line = "require calculé l.${need.line} (${g.shown(need.path)})${if names.is_empty() { " : module introuvable ici" } else { " : peut-être ${o.list(names, 12, ", ")}" }}"
+                if !unsure.contains(line) { unsure.push(line) }
+            }
+        }
+    }
+    if done.len() > 25 && !o.all { o.put("  demande aussi : ${done.len() - 25} autres modules") }
+    for part in [true, false] {
+        for c in shared {
+            let own = Vec.new<CtxUse>()
+            let others = Vec.new<CtxUse>()
+            let event = g.is_event(c)
+            for u in c.uses {
+                let r = g.refs[u.id]
+                if g.scripts[r.script].group == s.group { if r.script == id { own.push(u) } } else { others.push(u) }
+            }
+            if own.is_empty() || event != part { continue }
+            // A name in a text is worth a line only when it means something to others.
+            let line = "  ${if part { "événement" } else { "valeur" }} ${g.shown(c.path)}${if g.objects.get_view(c.path) is .Some(class) { " ($class)" } else { "" }} : ${g.verbs(own, false, o)}"
+            let far = g.verbs(others, true, o)
+            o.put(if far.is_empty() { "$line — personne d'autre" } else { "$line\n    ailleurs : $far" })
+        }
+    }
+    let users = Vec.new<str>()
+    let maybe_users = Vec.new<str>()
+    let groups = Vec.new<u64>()
+    let nowhere = Vec.new<str>()
+    if s.side == "module" {
+        let own_name = ctx_leaf(s.place)
+        for other in 0..g.scripts.len() {
+            let t = g.scripts[other]
+            for need in t.needs {
+                if need.to is .Some(to) {
+                    if g.scripts[to].group != s.group || groups.contains(t.group) { continue }
+                    groups.push(t.group)
+                    let theirs = Vec.new<u64>()
+                    if o.all || users.len() < 25 { for i in 0..g.refs.len() { if g.refs[i].script == other && g.refs[i].path.starts_with("#$to/") { theirs.push(i) } } }
+                    let names = Vec.new<str>()
+                    for i in theirs {
+                        let tail = g.refs[i].path[g.refs[i].path.find("/") ?? 0..g.refs[i].path.len()].clone()
+                        let name = tail[1..tail.find_from("/", 1) ?? tail.len()].clone()
+                        if !names.contains(name) { names.push(name) }
+                    }
+                    let copies = if t.copies > 1 { " [${t.copies} copies]" } else { "" }
+                    users.push("${if need.path.starts_with("~") { "~" } else { "" }}${t.file}:${need.line}${if names.is_empty() { "" } else { " (${o.list(names, 8, ", ")})" }}$copies")
+                } else if need.path.starts_with("/") && need.path.ends_with("/*") {
+                    if ctx_reaches(need.path, s.place) { maybe_users.push("~${t.file}:${need.line}") }
+                } else if !need.path.contains("/") { nowhere.push("${t.file}:${need.line}") }
+            }
+        }
+        for r in g.refs { if r.verb == .Text && r.path.len() == own_name.len() + 1 && r.path.ends_with(own_name) && r.script != id { maybe_users.push("~${g.scripts[r.script].file}:${r.line} (${r.detail} \"$own_name\")") } }
+        o.put(if users.is_empty() { "  utilisé par : personne de façon certaine" } else { "  utilisé par ${users.len()} : ${o.list(users, 20, " ; ")}" })
+        if !maybe_users.is_empty() { o.put("  peut-être utilisé par (nom calculé) : ${o.list(maybe_users, 10, " ; ")}") }
+        if !nowhere.is_empty() { o.put("  require illisibles du jeu, qui peuvent viser n'importe quel module : ${o.list(nowhere, 6, " ; ")}") }
+    }
+    for i in mine {
+        let r = g.refs[i]
+        if r.verb != .Fire && !(r.verb == .Listen && CTX_SIGNALS.contains(" ${r.detail} ")) { continue }
+        if r.path.contains("/") && !r.path.ends_with("/*") { continue }
+        unsure.push("${ctx_verb(r.verb)} un événement inconnu l.${r.line} (${g.shown(r.path)})")
+    }
+    if !unsure.is_empty() { o.put("  pas sûr : ${o.list(unsure, 10, " ; ")}") }
+}
+
+/// `écrit 12,40 (buy) · lit 9`, with the files when they are not the subject.
+priv fn CtxGame.verbs(g: CtxGame, uses: Vec<CtxUse>, files: bool, o: CtxOut) -> str {
+    let parts = Vec.new<str>()
+    for verb in [CtxVerb.Make, .Write, .Fire, .Listen, .Call, .Read, .Give, .Use, .Take, .Text] {
+        let some = Vec.new<CtxUse>()
+        for u in uses { if g.refs[u.id].verb == verb { some.push(u) } }
+        if some.is_empty() { continue }
+        let spots = g.spots(some, false)
+        if !files { spots = [ctx_after_file(x) for x in spots] }
+        parts.push("${ctx_verb(verb)} ${o.list(spots, 10, " ; ")}")
+    }
+    std.text.join(parts, " · ")
+}
+
+/// `~src/A.luau:12 (buy)` is `~l.12 (buy)` when the file is already said.
+priv fn ctx_after_file(spot: str) -> str {
+    let at = spot.find("luau:") ?? spot.find("blood:") ?? spot.find("lua:") ?? return spot.clone()
+    let colon = spot.find_from(":", at) ?? return spot.clone()
+    "${if spot.starts_with("~") { "~" } else { "" }}l.${spot[colon + 1..spot.len()]}"
+}
+
+// ---- Who uses a name ----
+
+priv fn ctx_unnumbered(leaf: str) -> str {
+    if !leaf.ends_with("]") { return leaf.clone() }
+    leaf[0..leaf.find("[") ?? leaf.len()].clone()
+}
+
+/// Every use of a value, an event, an object or a function. False when nothing has this name.
+priv fn CtxGame.who(g: CtxGame, mut o: CtxOut, asked: str) -> bool {
+    let wanted = asked.replace(".", "/")
+    let path = if wanted.starts_with("/") { wanted.clone() } else { "/$wanted" }
+    let deep = wanted.contains("/")
+    let name = if deep { ctx_leaf(path) } else { ctx_escaped(asked) }
+    let found = false
+    let places = Vec.new<str>()
+    let count: u64 = 0
+    for place in g.objects.keys_view() {
+        if !(place.ends_with(name) || place.ends_with("]")) { continue }
+        if ctx_unnumbered(ctx_leaf(place)) != name || (deep && place != path && !place.ends_with(path)) { continue }
+        count += 1
+        if o.all || places.len() < 8 { places.push("${place[1..place.len()]} (${g.objects.get(place) ?? "?"})") }
+    }
+    if count > 0 { found = true }
+    let functions = Vec.new<str>()
+    for id in 0..g.scripts.len() {
+        if g.scripts[id].group != id { continue }
+        for f in g.scripts[id].fns { if ctx_last_name(f.name) == name && (!deep || f.name.replace(":", "/").replace(".", "/") == wanted) { functions.push("${g.scripts[id].file}:${ctx_span(f)} ${f.name}(${f.params})") } }
+    }
+    let direct = Vec.new<CtxUse>()
+    let through = Vec.new<CtxUse>()
+    let known = Vec.new<str>()
+    let middle = "/$name/"
+    for i in 0..g.refs.len() {
+        let r = g.refs[i]
+        if r.verb == .Text { if r.path.len() == asked.len() + 1 && r.path.ends_with(asked) { direct.push(CtxUse { id: i, sure: false }) }; continue }
+        if r.path.ends_with(name) && ctx_leaf(r.path) == name {
+            let same = if deep { ctx_said(r.path, path, g) } else { 1 }
+            if same == 0 { continue }
+            direct.push(CtxUse { id: i, sure: ctx_known(r.path) || ctx_depth(r.path) > 1 })
+            if ctx_known(r.path) && !known.contains(r.path) { known.push(r.path.clone()) }
+        } else if r.path.contains(middle) && (!deep || r.path.contains("$path/")) { through.push(CtxUse { id: i, sure: ctx_known(r.path) }) }
+        else if deep && (r.verb == .Fire || r.verb == .Listen) && r.path == "${ctx_above(path)}/*" { direct.push(CtxUse { id: i, sure: false }) }
+        else if !deep && (r.verb == .Fire || r.verb == .Listen) && r.path.ends_with("/*") && g.objects.contains("${ctx_above(r.path)}/$name") { direct.push(CtxUse { id: i, sure: false }) }
+    }
+    let modules = Vec.new<str>()
+    for t in g.scripts {
+        for need in t.needs {
+            if need.to is .Some(to) { if ctx_leaf(g.scripts[to].place) == name && t.group == g.group_of(t) { modules.push("${if need.path.starts_with("~") { "~" } else { "" }}${t.file}:${need.line}") } }
+        }
+    }
+    let text = Vec.new<str>()
+    for t in g.scripts {
+        if t.why.is_empty() { continue }
+        if ctx_word_at(t.text, asked, 0) is .Some(at) { text.push("~${t.file}:${ctx_line_of(ctx_lines(t.text), at)}") }
+    }
+    let files = Vec.new<str>()
+    for f in g.others {
+        if ctx_word_at(f.text, asked, 0) is .Some(at) { files.push("${f.path}:${ctx_line_of(ctx_lines(f.text), at)}") }
+    }
+    let told = Set.new<u64>()
+    for u in direct { told.insert(g.scripts[g.refs[u.id].script].group) }
+    for u in through { told.insert(g.scripts[g.refs[u.id].script].group) }
+    let only = Vec.new<str>()
+    for id in 0..g.scripts.len() {
+        let t = g.scripts[id]
+        if t.group != id || told.contains(id) || !t.why.is_empty() { continue }
+        let said = false
+        for m in modules { if m.contains("${t.file}:") { said = true } }
+        for f in functions { if f.starts_with("${t.file}:") { said = true } }
+        if said { continue }
+        if ctx_word_at(t.text, name, 0) is .Some(at) { only.push("${t.file}:${ctx_line_of(ctx_lines(t.text), at)}") }
+    }
+    if !found && functions.is_empty() && direct.is_empty() && through.is_empty() && modules.is_empty() && text.is_empty() && files.is_empty() && only.is_empty() { return false }
+    o.put("$asked")
+    if count > 0 { o.put("  objet : ${std.text.join(places, " ; ")}${if count > places.len() { " ; +${count - places.len()} autres" } else { "" }}") }
+    if !functions.is_empty() { o.put("  fonction : ${o.list(functions, 12, " ; ")}") }
+    if known.len() > 1 { o.put("  attention, ${known.len()} choses différentes portent ce nom : ${o.list([g.shown(k) for k in known], 8, " ; ")}") }
+    if !modules.is_empty() { o.put("  require : ${o.list(modules, 25, " ; ")}") }
+    for verb in [CtxVerb.Make, .Write, .Fire, .Listen, .Call, .Read, .Give, .Use, .Take, .Text] {
+        // One line per different thing, or an agent changes the wrong one.
+        let paths = Vec.new<str>()
+        for u in direct { if g.refs[u.id].verb == verb { let p = g.refs[u.id].path; if known.len() > 1 && !paths.contains(p) { paths.push(p.clone()) } } }
+        if known.len() <= 1 || paths.len() > 12 { paths = [""] }
+        for p in paths {
+            let some = Vec.new<CtxUse>()
+            for u in direct { if g.refs[u.id].verb == verb && (p.is_empty() || g.refs[u.id].path == p) { some.push(u) } }
+            if some.is_empty() { continue }
+            o.put("  ${ctx_verb(verb)}${if p.is_empty() { "" } else { " [${g.shown(p)}]" }} : ${o.list(g.spots(some, true), if o.all { 100000 } else { 25 }, " ; ")}")
+        }
+    }
+    if !through.is_empty() { o.put("  passe par lui : ${o.list(g.spots(through, false), 12, " ; ")}") }
+    if !text.is_empty() { o.put("  écrit dans un script que studio ne sait pas lire : ${o.list(text, 10, " ; ")}") }
+    if !only.is_empty() { o.put("  ${only.len()} autres scripts n'ont ce mot que dans un texte, un commentaire ou une variable locale${if o.all { " : ${std.text.join(only, " ; ")}" } else { "" }}") }
+    if !files.is_empty() { o.put("  autres fichiers : ${o.list(files, 10, " ; ")}") }
+    true
+}
+
+priv fn CtxGame.group_of(g: CtxGame, s: CtxScript) -> u64 { let _ = g.name.len(); s.group }
+
+/// Does this use say the path that was asked, from its end?
+priv fn ctx_said(path: str, asked: str, g: CtxGame) -> u64 {
+    if path.ends_with(asked) || g.shown(path).replace(".", "/") == asked[1..asked.len()] { return 2 }
+    if ctx_known(path) { 0 } else { ctx_same(path, asked) }
+}
+
+// ---- Words of a task ----
+
+// The owner speaks French and most scripts are in English.
+priv const CTX_WORDS: str = "boutique:shop,store;magasin:shop,store;prix:price,cost;argent:money,cash,coin;piece:coin,money;pieces:coin,money;acheter:buy,purchase;achat:buy,purchase;vendre:sell;sauvegarde:save,datastore,data;sauver:save;joueur:player;joueurs:player;epee:sword;arme:weapon,gun;armes:weapon,gun;inventaire:inventory,backpack;quete:quest,mission;quetes:quest,mission;classement:leaderboard,ranking;son:sound,audio;musique:music,sound;vie:health;sante:health;degats:damage;porte:door;equipe:team;animal:pet;animaux:pet;ennemi:enemy,npc,mob;ennemis:enemy,npc,mob;monstre:monster,mob,npc;recompense:reward;niveau:level;vitesse:speed;echange:trade;interface:gui,hud,ui;ecran:gui,screen;bouton:button;carte:map;manche:round;partie:round,match;gagner:win;mort:death,died;reglages:settings,config;oeuf:egg;voiture:car,vehicle;jour:daily,day;cadeau:gift,reward;saut:jump;course:race;coffre:chest;zone:zone,area;"
+
+/// Lower case, without the French accents.
+priv fn ctx_low(text: str) -> str {
+    let from: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(from.len())
+    let i: u64 = 0
+    while i < from.len() {
+        let c = from[i]
+        if c == 195 && i + 1 < from.len() {
+            let d = from[i + 1] | 32
+            let plain: u8 = if d >= 160 && d <= 165 { 97 } else if d == 167 { 99 } else if d >= 168 && d <= 171 { 101 } else if d >= 172 && d <= 175 { 105 } else if d >= 178 && d <= 182 { 111 } else if d >= 185 && d <= 188 { 117 } else { 0 }
+            if plain > 0 { out.push_byte(plain); i += 2; continue }
+        }
+        out.push_byte(if c >= 65 && c <= 90 { c + 32 } else { c })
+        i += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+/// A word and what scripts may call it.
+priv fn ctx_needles(word: str) -> Vec<str> {
+    let low = ctx_low(word)
+    let out: Vec<str> = [low.clone()]
+    let at = CTX_WORDS.find(";$low:") ?? { if CTX_WORDS.starts_with("$low:") { 0u64 } else { return out } }
+    let from = (CTX_WORDS.find_from(":", at) ?? return out) + 1
+    let end = CTX_WORDS.find_from(";", from) ?? CTX_WORDS.len()
+    for w in CTX_WORDS[from..end].clone().split(",") { out.push(w.clone()) }
+    out
+}
+
+priv fn ctx_count(text: str, word: str, most: u64) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while n < most { at = (text.find_from(word, at) ?? return n) + word.len(); n += 1 }
+    n
+}
+
+/// The best scripts for a few words, best first, with their score.
+priv fn CtxGame.ranked(g: CtxGame, words: Vec<Vec<str>>) -> Vec<(u64, u64)> {
+    let names = Vec.filled<str>(g.scripts.len(), "")
+    for r in g.refs { if ctx_is_shared(r) { names[r.script].push(ctx_low(ctx_leaf(r.path))); names[r.script].push(" ") } }
+    let out = Vec.new<(u64, u64)>()
+    let topic = [0u64 for s in g.scripts]
+    for id in 0..g.scripts.len() {
+        let s = g.scripts[id]
+        if s.group != id { continue }
+        let low = ctx_low(s.text)
+        let file = ctx_low(s.file)
+        let leaf = ctx_low(ctx_leaf(s.place))
+        let role = ctx_low(s.role)
+        let functions = ctx_low(std.text.join([f.name.clone() for f in s.fns], " "))
+        let total: u64 = 0
+        let hits: u64 = 0
+        for needles in words {
+            for w in needles { if leaf.contains(w) { topic[id] += 1; break } }
+            let best: u64 = 0
+            for w in needles {
+                let text = ctx_count(low, w, 8)
+                let score = text
+                if leaf == w { score += 40 } else if leaf.contains(w) { score += 25 } else if file.contains(w) { score += 8 }
+                if text > 0 {
+                    score += ctx_count(functions, w, 3) * 6 + ctx_count(names[id], w, 3) * 4
+                    if role.contains(w) { score += 8 }
+                }
+                best = std.num.max(best, score)
+            }
+            if best > 0 { hits += 1 }
+            total += best
+        }
+        if hits > 0 { out.push((id, total * hits * hits)) }
+    }
+    out.sort_by({ (a: (u64, u64), b: (u64, u64)) -> std.Ordering => if topic[a.0] != topic[b.0] { topic[b.0].cmp(topic[a.0]) } else if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } })
+    out
+}
+
+/// The scripts that a word names exactly: a path, or the name of a script.
+priv fn CtxGame.named(g: CtxGame, word: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let low = ctx_low(word)
+    let tail = if low.starts_with("/") { low.clone() } else { "/$low" }
+    for id in 0..g.scripts.len() {
+        let s = g.scripts[id]
+        let place = ctx_low(s.place)
+        let file = ctx_low(s.file)
+        let hit = file == low || place == tail || place.ends_with(tail) || file.ends_with(tail) || ctx_low(stem(s.file)) == low
+        if hit && !out.contains(s.group) { out.push(s.group) }
+    }
+    out
+}
+
+priv fn CtxGame.answer(g: CtxGame, mut o: CtxOut, asked: Vec<str>) {
+    let shared = g.shared()
+    let left = Vec.new<Vec<str>>()
+    let said = Vec.new<str>()
+    let scripts = Vec.new<u64>()
+    let names = Vec.new<str>()
+    for a in asked {
+        let hits = g.named(a)
+        if hits.is_empty() { names.push(a.clone()); continue }
+        for h in hits { if !scripts.contains(h) { scripts.push(h) } }
+    }
+    // One word that is not a script is often an object or a function.
+    let objects = Vec.new<str>()
+    for a in names {
+        if g.has_name(a) { objects.push(a.clone()) }
+        for w in a.split(" ") { if w.len() > 1 { left.push(ctx_needles(w)); said.push(w.clone()) } }
+    }
+    let all_words = Vec.new<str>()
+    for n in left { for w in n { all_words.push(w.clone()) } }
+    let exact = scripts.len()
+    for i in 0..exact {
+        if i >= 6 && !o.all { o.put("${g.title(scripts[i])}"); continue }
+        g.detail(mut o, shared, scripts[i], all_words)
+    }
+    let best = g.ranked(left)
+    let highest: u64 = 0
+    for (_, score) in best { highest = std.num.max(highest, score) }
+    let shown: u64 = 0
+    // A script named after the word comes before the uses of the word.
+    if !objects.is_empty() {
+        for (id, _) in best {
+            let leaf = ctx_low(ctx_leaf(g.scripts[id].place))
+            let about = true
+            for needles in left { let hit = false; for w in needles { if leaf.contains(w) { hit = true } }; if !hit { about = false } }
+            if !about || shown >= 2 || scripts.contains(id) { continue }
+            g.detail(mut o, shared, id, all_words)
+            scripts.push(id)
+            shown += 1
+        }
+    }
+    for a in objects { let _ = g.who(mut o, a) }
+    if objects.len() == names.len() && shown == 0 && (exact > 0 || !objects.is_empty()) { return }
+    let more = Vec.new<str>()
+    for (id, score) in best {
+        if scripts.contains(id) { continue }
+        // Far behind the first one: a word met by chance.
+        if shown > 0 && score * 12 < highest { continue }
+        if shown < 3 && objects.is_empty() { g.detail(mut o, shared, id, all_words) }
+        else { more.push("${g.scripts[id].file}${if g.scripts[id].role.is_empty() { "" } else { " « ${ctx_cut(g.scripts[id].role, 50)} »" }}") }
+        shown += 1
+    }
+    if !more.is_empty() { o.put("Aussi, du plus proche au moins proche : ${o.list(more, 12, " ; ")}") }
+    if shown == 0 && exact == 0 && objects.is_empty() {
+        o.put("Rien ne correspond à : ${std.text.join(said, " ")}. Essayer --map, ou un nom de script, d'objet ou de fonction.")
+    }
+}
+
+priv fn CtxGame.has_name(g: CtxGame, name: str) -> bool {
+    if name.len() < 2 { return false }
+    let leaf = ctx_leaf("/${name.replace(".", "/")}")
+    for r in g.refs { if r.verb != .Text && r.path.ends_with(leaf) && ctx_leaf(r.path) == leaf { return true } }
+    for place in g.objects.keys_view() { if place.contains(leaf) && ctx_unnumbered(ctx_leaf(place)) == leaf { return true } }
+    for s in g.scripts { for f in s.fns { if ctx_last_name(f.name) == leaf { return true } } }
+    false
+}
+
+// ---- The map ----
+
+/// Where the name of an event is only known while the game runs.
+priv fn CtxGame.computed(g: CtxGame) -> Vec<str> {
+    let out = Vec.new<str>()
+    for r in g.refs {
+        if (r.verb != .Fire && !(r.verb == .Listen && CTX_SIGNALS.contains(" ${r.detail} "))) || !r.path.ends_with("/*") { continue }
+        let line = "${g.scripts[r.script].file}:${r.line} (${ctx_verb(r.verb)} un de ${g.shown(ctx_above(r.path))})"
+        if g.scripts[r.script].group == r.script && !out.contains(line) { out.push(line) }
+    }
+    out
+}
+
+/// The folder of a script, at most `most` levels deep.
+priv fn ctx_folder(file: str, most: u64) -> str {
+    let parts = file.split("/")
+    let n = std.num.min(parts.len() - 1, most)
+    std.text.join(parts.slice(0, n), "/")
+}
+
+/// Server, modules, client, then the rest.
+priv fn ctx_rank(file: str) -> u64 {
+    let i: u64 = 0
+    for start in ["src/ServerScriptService", "code/server", "src/ServerStorage", "src/ReplicatedStorage", "code/shared", "src/StarterPlayer", "code/client", "src/ReplicatedFirst"] {
+        if file == start || file.starts_with("$start/") { return [0u64, 0, 1, 2, 2, 3, 3, 4][i] }
+        i += 1
+    }
+    if file.starts_with("src/Workspace") || file.starts_with("src/StarterGui") || file.starts_with("src/StarterPack") || file.starts_with("src/Lighting") { 6 } else { 5 }
+}
+
+priv fn CtxGame.map(g: CtxGame, mut o: CtxOut) {
+    let zones = Vec.new<str>()
+    let members = Vec.new<Vec<u64>>()
+    let lines: u64 = 0
+    let distinct: u64 = 0
+    let sides = [0u64, 0, 0]
+    for id in 0..g.scripts.len() {
+        let s = g.scripts[id]
+        lines += s.lines
+        if s.group == id { distinct += 1 }
+        let side: u64 = if s.side == "serveur" { 0 } else if s.side == "client" { 1 } else { 2 }
+        sides[side] += 1
+        // Scripts inside the map or the screens are many and alike: one line for all.
+        let zone = ctx_folder(s.file, if s.file.starts_with("src/StarterPlayer/") { 4 } else if ctx_rank(s.file) >= 6 { 2 } else { 3 })
+        let at = std.u64.MAX
+        for i in 0..zones.len() { if zones[i] == zone { at = i } }
+        if at == std.u64.MAX { at = zones.len(); zones.push(zone); members.push([]) }
+        members[at].push(id)
+    }
+    o.put("${g.name} : ${g.scripts.len()} scripts ($distinct différents), $lines lignes. Serveur ${sides[0]}, client ${sides[1]}, modules ${sides[2]}. Objets connus : ${g.objects.len()}")
+    let users = Vec.filled<u64>(g.scripts.len(), 0)
+    let unsure = Vec.new<str>()
+    for s in g.scripts {
+        for need in s.needs {
+            if need.to is .Some(to) { users[g.scripts[to].group] += 1 }
+            else { unsure.push("${s.file}:${need.line} (${ctx_cut(g.shown(need.path), 60)})") }
+        }
+    }
+    o.put("Zones")
+    let order = [i for i in 0..zones.len()]
+    let weight = [0u64 for z in zones]
+    for z in 0..zones.len() { for id in members[z] { if g.scripts[id].group == id { weight[z] += g.scripts[id].lines } } }
+    // The code of the game first, then what is copied around the map.
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering => if ctx_rank(zones[a]) != ctx_rank(zones[b]) { ctx_rank(zones[a]).cmp(ctx_rank(zones[b])) } else if weight[a] == weight[b] { a.cmp(b) } else { weight[b].cmp(weight[a]) } })
+    let kept = Vec.new<u64>()
+    for z in order { if ctx_rank(zones[z]) >= 6 { kept.push(z) } }
+    let put: u64 = 0
+    for z in order {
+        put += 1
+        // The lines about the map stay, whatever the number of folders.
+        if put > 24 && !o.all && !kept.contains(z) {
+            if put == 25 { o.put("  +${zones.len() - 24 - kept.len()} autres dossiers de code") }
+            continue
+        }
+        let own = members[z].clone()
+        let total: u64 = 0
+        for id in own { total += g.scripts[id].lines }
+        own.sort_by({ (a: u64, b: u64) -> std.Ordering => if users[a] == users[b] { g.scripts[b].lines.cmp(g.scripts[a].lines) } else { users[b].cmp(users[a]) } })
+        let names = Vec.new<str>()
+        for id in own { if g.scripts[id].group == id { names.push("${g.short[id]}${if g.scripts[id].copies > 1 { "×${g.scripts[id].copies}" } else { "" }}") } }
+        let texts = if names.len() == own.len() { "" } else { " (${names.len()} différents)" }
+        o.put("  ${zones[z]} — ${own.len()} scripts$texts, $total lignes : ${o.list(names, 7, ", ")}")
+    }
+    let top = [i for i in 0..g.scripts.len() if users[i] > 0]
+    top.sort_by({ (a: u64, b: u64) -> std.Ordering => if users[a] == users[b] { a.cmp(b) } else { users[b].cmp(users[a]) } })
+    if !top.is_empty() { o.put("Modules les plus demandés") }
+    for i in 0..std.num.min(top.len(), if o.all { top.len() } else { 12 }) {
+        let s = g.scripts[top[i]]
+        o.put("  ${s.file} ← ${users[top[i]]}${if s.role.is_empty() { "" } else { " « ${ctx_cut(s.role, 60)} »" }}")
+    }
+    let events = Vec.new<str>()
+    let values = Vec.new<str>()
+    let idle = Vec.new<str>()
+    for c in g.shared() {
+        let fires = Vec.new<str>()
+        let hears = Vec.new<str>()
+        let writes = Vec.new<str>()
+        let reads = Vec.new<str>()
+        let cited = Vec.new<str>()
+        for u in c.uses {
+            let r = g.refs[u.id]
+            if r.path.ends_with("/*") { continue }
+            // Copies of one script are one answer.
+            let who = "${if u.sure { "" } else { "~" }}${g.short[g.scripts[r.script].group]}"
+            match r.verb {
+                .Fire => { if !fires.contains(who) { fires.push(who) } },
+                .Listen => { if !hears.contains(who) { hears.push(who) } },
+                .Write | .Make => { if !writes.contains(who) { writes.push(who) } },
+                .Text => { if !cited.contains(who) { cited.push(who) } },
+                _ => { if !reads.contains(who) { reads.push(who) } },
+            }
+        }
+        let event = g.is_event(c)
+        if event && fires.is_empty() && hears.is_empty() && cited.is_empty() { idle.push(g.shown(c.path)) }
+        else if fires.is_empty() && hears.is_empty() && !cited.is_empty() && event { events.push("  ${g.shown(c.path)} : nom cité par ${o.list(cited, 5, ", ")}") }
+        else if event { events.push("  ${g.shown(c.path)} : ${if fires.is_empty() { "?" } else { o.list(fires, 4, ", ") }} → ${if hears.is_empty() { "?" } else { o.list(hears, 4, ", ") }}") }
+        else if writes.len() + reads.filter({ x => !writes.contains(x) }).len() > 1 { values.push("${g.shown(c.path)} (écrit : ${if writes.is_empty() { "?" } else { o.list(writes, 3, ", ") }} ; lu : ${if reads.is_empty() { "?" } else { o.list(reads, 3, ", ") }})") }
+    }
+    if !events.is_empty() { o.put("Événements, qui déclenche → qui écoute (${events.len()})") }
+    for i in 0..events.len() { if i < 30 || o.all { o.put(events[i]) } }
+    if events.len() > 30 && !o.all { o.put("  +${events.len() - 30} autres") }
+    if !values.is_empty() { o.put("Valeurs partagées (${values.len()}) : ${o.list(values, 12, " ; ")}") }
+    if !idle.is_empty() { o.put("Événements dont aucun usage n'est trouvé (${idle.len()}) : ${o.list(idle, 8, " ; ")}") }
+    let computed = g.computed()
+    if !computed.is_empty() { o.put("Événements choisis par calcul : ${o.list(computed, 8, " ; ")}") }
+    let broken = ["${s.file} (${ctx_cut(s.why, 60)})" for s in g.scripts if !s.why.is_empty()]
+    if !broken.is_empty() { o.put("Scripts pas lus, liens manquants (${broken.len()}) : ${o.list(broken, 6, " ; ")}") }
+    if !unsure.is_empty() { o.put("require calculés ou introuvables (${unsure.len()}) : ${o.list(unsure, 8, " ; ")}") }
+}
+
+// ---- Groups for several agents ----
+
+@derive(Copy)
+priv struct CtxLink { a: u64, b: u64, weight: u64 }
+
+/// What ties two different texts, with a weight. Something everybody uses ties nobody.
+priv fn CtxGame.links(g: CtxGame, shared: Vec<CtxShared>) -> Vec<CtxLink> {
+    let users = Vec.filled<Vec<u64>>(g.scripts.len(), [])
+    for s in g.scripts { for need in s.needs { if need.to is .Some(to) { let m = g.scripts[to].group; if m != s.group && !users[m].contains(s.group) { users[m].push(s.group) } } } }
+    let out = Vec.new<CtxLink>()
+    for m in 0..users.len() { for a in users[m] { out.push(CtxLink { a, b: m, weight: std.num.max(1, 120 / (users[m].len() + 2)) }) } }
+    for c in shared {
+        let who = Vec.new<u64>()
+        for u in c.uses { if g.refs[u.id].path.ends_with("/*") { continue }; let x = g.scripts[g.refs[u.id].script].group; if !who.contains(x) { who.push(x) } }
+        if who.len() < 2 || who.len() > 40 { continue }
+        for i in 0..who.len() { for j in i + 1..who.len() { out.push(CtxLink { a: who[i], b: who[j], weight: std.num.max(1, 60 / (who.len() * who.len())) }) } }
+    }
+    // The same folder, lightly: neighbours in a line.
+    let last = Map.new<str, u64>()
+    for id in 0..g.scripts.len() {
+        if g.scripts[id].group != id { continue }
+        let folder = ctx_folder(g.scripts[id].file, 20)
+        if last.lookup(folder) is .Some(before) { out.push(CtxLink { a: before, b: id, weight: 2 }) }
+        last.insert(folder, id)
+    }
+    out
+}
+
+priv fn ctx_root(mut parent: Vec<u64>, x: u64) -> u64 {
+    let at = x
+    while parent[at] != at { parent[at] = parent[parent[at]]; at = parent[at] }
+    at
+}
+
+/// A zone for each group of copies. A file is in one group, so it is in one zone.
+priv fn CtxGame.zoned(g: CtxGame, links: Vec<CtxLink>, wanted: u64) -> Vec<u64> {
+    let n = g.scripts.len()
+    let size = [0u64 for i in 0..n]
+    let total: u64 = 0
+    // A copy costs little: the same change is repeated.
+    for s in g.scripts { let cost = if g.scripts[s.group].copies > 1 { s.lines / g.scripts[s.group].copies + 1 } else { s.lines }; size[s.group] += cost; total += cost }
+    let cap = total / wanted + total / (wanted * 5) + 1
+    let parent = [i for i in 0..n]
+    let sum = size.clone()
+    // The strongest link for the smallest groups first, again until nothing fits.
+    let round: u64 = 0
+    while round < 12 {
+        round += 1
+        let ties = Map.new<u64, u64>()
+        for l in links {
+            let a = ctx_root(mut parent, l.a)
+            let b = ctx_root(mut parent, l.b)
+            if a == b || sum[a] + sum[b] > cap { continue }
+            let key = std.num.min(a, b) * n + std.num.max(a, b)
+            ties.insert(key, (ties.lookup(key) ?? 0) + l.weight)
+        }
+        let order = Vec.new<(u64, u64)>()
+        for key in ties.keys_view() { order.push((key, (ties.lookup(key) ?? 0) * 1000000 / (std.num.min(sum[key / n], sum[key % n]) + 50))) }
+        if order.is_empty() { break }
+        order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> std.Ordering => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } })
+        let used = Set.new<u64>()
+        for (key, _) in order {
+            let a = key / n
+            let b = key % n
+            // Each group grows once per round, so its links are counted again.
+            if used.contains(a) || used.contains(b) || sum[a] + sum[b] > cap { continue }
+            used.insert(a)
+            used.insert(b)
+            parent[b] = a
+            sum[a] += sum[b]
+        }
+    }
+    // Pieces into zones: the biggest first, where they have most links.
+    let pieces = [i for i in 0..n if g.scripts[i].group == i && parent[i] == i]
+    pieces.sort_by({ (a: u64, b: u64) -> std.Ordering => if sum[a] == sum[b] { a.cmp(b) } else { sum[b].cmp(sum[a]) } })
+    let zone = Vec.filled<u64>(n, std.u64.MAX)
+    let load = [0u64 for i in 0..wanted]
+    let near = Vec.filled<Vec<(u64, u64)>>(n, [])
+    for l in links { if l.a != l.b { near[l.a].push((l.b, l.weight)); near[l.b].push((l.a, l.weight)) } }
+    let inside = Vec.filled<Vec<u64>>(n, [])
+    for i in 0..n { if g.scripts[i].group == i { let r = ctx_root(mut parent, i); inside[r].push(i) } }
+    for p in pieces {
+        let pull = [0u64 for i in 0..wanted]
+        for i in inside[p] { for (other, weight) in near[i] { if zone[other] != std.u64.MAX { pull[zone[other]] += weight } } }
+        let best = std.u64.MAX
+        let light: u64 = 0
+        for z in 0..wanted {
+            if load[z] < load[light] { light = z }
+            if load[z] + sum[p] <= cap && pull[z] > 0 && (best == std.u64.MAX || pull[z] > pull[best]) { best = z }
+        }
+        // An empty zone comes before a full one.
+        if best == std.u64.MAX || load[light] == 0 { best = light }
+        for i in inside[p] { zone[i] = best }
+        load[best] += sum[p]
+    }
+    // Move one script at a time while that cuts fewer links.
+    let moved = true
+    let turn: u64 = 0
+    while moved && turn < 20 {
+        moved = false
+        turn += 1
+        for i in 0..n {
+            if g.scripts[i].group != i { continue }
+            let pull = [0u64 for z in 0..wanted]
+            for (other, weight) in near[i] { pull[zone[other]] += weight }
+            let from = zone[i]
+            let best = from
+            for z in 0..wanted { if pull[z] > pull[best] && load[z] + size[i] <= cap && load[from] > size[i] { best = z } }
+            if best == from { continue }
+            load[from] -= size[i]
+            load[best] += size[i]
+            zone[i] = best
+            moved = true
+        }
+    }
+    zone
+}
+
+priv fn CtxGame.zones(g: CtxGame, mut o: CtxOut, asked: u64) {
+    let shared = g.shared()
+    let links = g.links(shared)
+    let groups: u64 = 0
+    for id in 0..g.scripts.len() { if g.scripts[id].group == id { groups += 1 } }
+    let wanted = std.num.min(asked, groups)
+    let zone = g.zoned(links, wanted)
+    if wanted < asked { o.put("Seulement $groups scripts différents : $wanted zones.") }
+    let between = Vec.new<(u64, str)>()
+    let cut: u64 = 0
+    let kept: u64 = 0
+    for m in 0..g.scripts.len() {
+        if g.scripts[m].group != m { continue }
+        let from = Vec.new<u64>()
+        let count: u64 = 0
+        let seen = Vec.new<u64>()
+        for s in g.scripts { for need in s.needs { if need.to is .Some(to) {
+            if g.scripts[to].group != m || s.group == m || seen.contains(s.group) { continue }
+            seen.push(s.group)
+            if zone[s.group] == zone[m] { kept += 1; continue }
+            cut += 1
+            count += 1
+            if !from.contains(zone[s.group]) { from.push(zone[s.group]) }
+        } } }
+        if count == 0 { continue }
+        from.sort()
+        between.push((count, "  ${g.scripts[m].file} (zone ${zone[m] + 1}) demandé par $count scripts des zones ${std.text.join(["${z + 1}" for z in from], ", ")}"))
+    }
+    let events: u64 = 0
+    for c in shared {
+        let sides = Vec.new<str>()
+        let zones = Vec.new<u64>()
+        for u in c.uses {
+            // Net.send(name) reaches every event: said once, below.
+            if g.refs[u.id].path.ends_with("/*") { continue }
+            let id = g.scripts[g.refs[u.id].script].group
+            let text = "${if u.sure { "" } else { "~" }}${g.short[id]} (zone ${zone[id] + 1})"
+            if !sides.contains(text) { sides.push(text) }
+            if !zones.contains(zone[id]) { zones.push(zone[id]) }
+        }
+        if zones.len() < 2 { continue }
+        events += 1
+        between.push((sides.len(), "  ${g.shown(c.path)} partagé par ${o.list(sides, 6, ", ")}"))
+    }
+    between.sort_by({ (a: (u64, str), b: (u64, str)) -> std.Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } })
+    o.put("${g.scripts.len()} scripts en $wanted zones. Chaque fichier est dans une seule zone. Restent $cut require entre zones (${kept} à l'intérieur) et $events événements ou valeurs partagés entre zones.")
+    // Half of the page for the files, so the links that remain are always said.
+    let room = (CTX_LIMIT * 11 / 20) / wanted
+    for z in 0..wanted {
+        let files = Vec.new<str>()
+        let lines: u64 = 0
+        for s in g.scripts { if zone[s.group] == z { files.push(s.file.clone()); lines += s.lines } }
+        o.put("Zone ${z + 1} — ${files.len()} scripts, $lines lignes")
+        if o.all { for f in files { o.put("  $f") }; continue }
+        // A folder that belongs to this zone alone is said once.
+        let shown = Vec.new<str>()
+        let last = ""
+        for f in files {
+            if !last.is_empty() && f.starts_with(last) { continue }
+            last = ""
+            let depth = ctx_depth(f)
+            for d in 2..=depth {
+                let folder = "${ctx_folder(f, d)}/"
+                let whole = true
+                let count: u64 = 0
+                for s in g.scripts { if s.file.starts_with(folder) { count += 1; if zone[s.group] != z { whole = false; break } } }
+                if whole && count > 1 { last = folder; shown.push("$folder ($count)"); break }
+            }
+            if last.is_empty() { shown.push(f.clone()) }
+        }
+        let size: u64 = 0
+        let fit: u64 = 0
+        while fit < shown.len() && size + shown[fit].len() + 3 < room { size += shown[fit].len() + 3; fit += 1 }
+        o.put("  ${o.list(shown, fit, " ; ")}")
+    }
+    o.put("Ce qui relie encore les zones, à ne changer qu'en accord (${between.len()})")
+    if between.is_empty() { o.put("  rien") }
+    let shown_links: u64 = 0
+    for (_, line) in between {
+        // The last lines say what stays unknown: keep their place.
+        if !o.all && o.text.len() + line.len() > CTX_LIMIT - 1200 { o.put("  +${between.len() - shown_links} autres, avec --all"); break }
+        o.put(line)
+        shown_links += 1
+    }
+    let computed = g.computed()
+    if !computed.is_empty() { o.put("Événements choisis par calcul, qui peuvent toucher toute zone : ${o.list(computed, 6, " ; ")}") }
+    let unsure: u64 = 0
+    for s in g.scripts { if !s.why.is_empty() { unsure += 1 }; for need in s.needs { if need.to.is_none() { unsure += 1 } } }
+    if unsure > 0 { o.put("$unsure require calculés ou scripts pas lus peuvent cacher d'autres liens : voir --map.") }
+}
+
+// ---- The command ----
+
+/// The text of an answer: the same files and words always give the same bytes.
+priv fn ctx_answer(name: str, files: Vec<Source>, words: Vec<str>) -> str fails { BadTask } {
+    let o = CtxOut { text: "", all: false, hidden: 0 }
+    let mode = ""
+    let rest = Vec.new<str>()
+    for w in words {
+        if w == "--all" { o.all = true }
+        else if w == "--who" || w == "--map" || w == "--zones" { if !mode.is_empty() { fail BadTask { reason: CTX_HELP.clone() } }; mode = w.clone() }
+        else if w.starts_with("--") { fail BadTask { reason: CTX_HELP.clone() } }
+        else if !w.trim().is_empty() { rest.push(w.trim().clone()) }
+    }
+    if (mode == "--map") != rest.is_empty() { fail BadTask { reason: CTX_HELP.clone() } }
+    let count: u64 = 0
+    if mode == "--zones" {
+        count = std.num.parse_u64(rest[0]) ?? 0
+        if rest.len() != 1 || count == 0 || count > 64 { fail BadTask { reason: "--zones N : un nombre de 1 à 64" } }
+    }
+    let g = ctx_game(name, files)
+    if g.scripts.is_empty() { fail BadTask { reason: "aucun script dans src/ ni code/" } }
+    if mode == "--map" { g.map(mut o) }
+    else if mode == "--zones" { g.zones(mut o, count) }
+    else if mode == "--who" {
+        for w in rest { if !g.who(mut o, w) { o.put("$w : ce nom n'existe pas dans les scripts, ni dans tree.txt.${g.close_names(w)}") } }
+    } else { g.answer(mut o, rest) }
+    if o.hidden > 0 { o.text.push("… ${o.hidden} lignes de plus avec --all, ou préciser la demande.\n") }
+    if o.text.contains("~") { o.text.push("~ : relié par le nom seulement, à vérifier.\n") }
+    o.text
+}
+
+/// Names that differ by case or contain the word.
+priv fn CtxGame.close_names(g: CtxGame, word: str) -> str {
+    let low = ctx_low(word)
+    let out = Vec.new<str>()
+    for r in g.refs {
+        if out.len() >= 8 { break }
+        if r.verb == .Text { continue }
+        let leaf = ctx_leaf(r.path)
+        if ctx_low(leaf).contains(low) && !out.contains(leaf) { out.push(leaf) }
+    }
+    if out.is_empty() { "" } else { " Noms proches : ${std.text.join(out, ", ")}" }
+}
+
+priv fn ctx_read(root: str) -> Vec<Source> needs { std.sys.Fs } fails { BadTask, std.sys.IoError } {
+    let files = Vec.new<project.File>()
+    for folder in ["src", "code", "ui", "maps", "changes", "play"] { gather(root, folder, mut files)? }
+    if std.sys.Fs.exists("$root/tree.txt")? { files.push(project.File { path: "tree.txt", data: std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded("$root/tree.txt", 268435456)?) }) }
+    let out = Vec.new<Source>()
+    for f in files {
+        // A script that is not text is said, never forgotten.
+        let text = f.data.to_str() catch { std.Malformed { .. } => "\u{0}" }
+        out.push(Source { path: f.path.clone(), text })
+    }
+    out
+}
+
+priv fn context_of(root: str, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { BadTask, std.sys.IoError } {
+    let clean = root.clone()
+    while clean.len() > 1 && clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    let name = try { game_info(clean)?.name.clone() } catch {
+        // A folder of scripts without studio.game is still worth reading.
+        BadTask { .. } | std.Malformed { .. } | std.sys.IoError { .. } => ctx_leaf("/$clean")
+    }
+    std.sys.Stdio.write_out(ctx_answer(name, ctx_read(clean)?, words)?)?
+    0
 }
