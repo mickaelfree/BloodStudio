@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Put src/** and changes/*.edit into an opened place and remember what moved.
+namespace project
+
+/// First known state of one property.
+struct Before { id: i32, property: str, value: Option<str> }
+
+struct Moved { id: i32, parent: i32 }
+
+/// What one .edit line found, to compare the old and the new game.
+struct Trace {
+    path: str,
+    line: u64,
+    target: str,
+    // Entry in the tree read before the edits, -1 for an instance added since.
+    entry: i64,
+    before: str,
+    after: str,
+    error: str,
+}
+
+struct Work {
+    place: rbxl.Place,
+    tree: Tree,
+    entries: Map<i32, u64>,
+    issues: Vec<Issue>,
+    before: Vec<Before>,
+    seen: Set<str>,
+    moved: Vec<Moved>,
+    added: Vec<i32>,
+    // Path and class of what the original place loses.
+    removed: Vec<str>,
+    // Script files whose instance was deleted with the file.
+    dropped: Vec<str>,
+    traces: Vec<Trace>,
+    // Also describe whole branches before removing them.
+    compare: bool,
+}
+
+fn start_work(move place: rbxl.Place, move tree: Tree, compare: bool) -> Work {
+    let entries = Map.new<i32, u64>()
+    for i in 0..tree.ids.len() { entries.insert(tree.ids[i], i) }
+    Work {
+        place, tree, entries, compare,
+        issues: [], before: [], seen: Set.new<str>(), moved: [], added: [], removed: [], dropped: [], traces: [],
+    }
+}
+
+priv fn Work.issue(mut w: Work, path: str, message: str) {
+    w.issues.push(Issue { path: path.clone(), message: message.clone() })
+}
+
+priv fn Work.remember(mut w: Work, id: i32, property: str) {
+    if w.added.contains(id) || !w.seen.insert("$id $property") { return }
+    w.before.push(Before { id, property: property.clone(), value: w.place.get(id, property) })
+}
+
+/// The instance and everything below it.
+priv fn branch(place: rbxl.Place, id: i32) -> Vec<i32> {
+    let out: Vec<i32> = [id]
+    let i: u64 = 0
+    while i < out.len() {
+        for child in place.children(out[i]) { out.push(child) }
+        i += 1
+    }
+    out
+}
+
+/// Text that changes when anything readable in a branch changes.
+fn describe(place: rbxl.Place, id: i32) -> str {
+    let h: u64 = 14695981039346656037
+    let root = place.path(id)
+    for item in branch(place, id) {
+        h = absorb(h, std.bytes.of_str(place.path(item)[root.len()..]))
+        h = absorb(h, std.bytes.of_str(place.class_name(item)))
+        for property in place.properties(item) {
+            h = absorb(h, std.bytes.of_str(property))
+            if place.bytes(item, property) is .Some(data) { h = absorb(h, data) }
+            else { h = absorb(h, std.bytes.of_str(place.get(item, property) ?? "?")) }
+        }
+    }
+    hex16(h)
+}
+
+priv fn absorb(h: u64, data: [u8]) -> u64 {
+    let out = h
+    for b in data { out = mix(out, b) }
+    mix(mix(out, 255), 0)
+}
+
+priv fn Work.delete(mut w: Work, id: i32) fails { rbxl.Bad } {
+    let items = branch(w.place, id)
+    // Removing something added a line earlier is not a change of the game.
+    if !w.added.contains(id) {
+        let more = items.len() - 1
+        let tail = if more == 0 { "" } else if more == 1 { " and 1 instance inside" } else { " and $more instances inside" }
+        w.removed.push("${w.place.path(id)} (removed ${w.place.class_name(id)}$tail)")
+    }
+    w.place.remove(id)?
+    let gone = Set.new<i32>()
+    for item in items { let _ = gone.insert(item) }
+    let added = Vec.new<i32>()
+    for item in w.added { if !gone.contains(item) { added.push(item) } }
+    w.added = added
+    let before = Vec.new<Before>()
+    for item in w.before { if !gone.contains(item.id) { before.push(item.clone()) } }
+    w.before = before
+    let moved = Vec.new<Moved>()
+    for item in w.moved { if !gone.contains(item.id) { moved.push(item.clone()) } }
+    w.moved = moved
+}
+
+priv const SERVICES: [str; 18] = [
+    "Workspace", "Players", "Lighting", "MaterialService", "ReplicatedFirst", "ReplicatedStorage",
+    "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer", "Teams",
+    "SoundService", "TextChatService", "Chat", "LocalizationService", "TestService", "HttpService",
+]
+
+/// Class of a missing folder on the way to a new script.
+priv fn folder_class(tree: Tree, parent: i64, name: str) -> str {
+    if parent < 0 {
+        for service in SERVICES { if service == name { return name.clone() } }
+        return ""
+    }
+    let above = tree.classes[parent.to_u64()]
+    if above == "StarterPlayer" && (name == "StarterPlayerScripts" || name == "StarterCharacterScripts") { return name.clone() }
+    "Folder"
+}
+
+struct Script { file: u64, parts: Vec<str>, name: str, class_name: str }
+
+priv fn read_script(path: str, file: u64) -> Script fails { BadLine } {
+    let parts = path.split("/")
+    for part in parts { if part.is_empty() || part == "." || part == ".." { fail BadLine { reason: "unsafe path" } } }
+    if path.len() > MAX_PATH { fail BadLine { reason: "path longer than $MAX_PATH bytes" } }
+    let last = parts[parts.len() - 1].clone()
+    if !last.ends_with(".luau") { fail BadLine { reason: "src only holds .server.luau, .client.luau and .luau files" } }
+    let class_name = "ModuleScript"
+    if last.ends_with(".server.luau") { class_name = "Script" }
+    else if last.ends_with(".client.luau") { class_name = "LocalScript" }
+    let (stem, _) = split_count(last[0..last.len() - script_suffix(class_name).len()].clone())
+    if stem.is_empty() { fail BadLine { reason: "the script has no name" } }
+    if parts.len() < 3 { fail BadLine { reason: "put the script in a service, such as src/ServerScriptService/$last" } }
+    let .Some(name) = read_name(stem) else { fail BadLine { reason: "$stem is not a name: write [ ] % as %5B %5D %25" } }
+    let folders = Vec.new<str>()
+    for i in 1..parts.len() - 1 { folders.push(parts[i].clone()) }
+    Script { file, parts: folders, name, class_name }
+}
+
+priv fn Work.add_script(mut w: Work, script: Script, file: File, gone: Vec<bool>) fails { rbxl.Bad, BadLine } {
+    let parent: i64 = -1
+    let folder = ""
+    for i in 0..script.parts.len() {
+        let part = script.parts[i]
+        let next = if folder.is_empty() { part.clone() } else { "$folder/$part" }
+        if w.tree.by_folder.lookup(next) is .Some(e) {
+            if e < gone.len() && gone[e] { fail BadLine { reason: "${w.tree.names[e]} was deleted: restore its file, or delete this one too" } }
+            parent = e.to_i64()
+            folder = next
+            continue
+        }
+        let (stem, count) = split_count(part)
+        if count != 1 { fail BadLine { reason: "$next does not exist" } }
+        let .Some(name) = read_name(stem) else { fail BadLine { reason: "$part is not a name: write [ ] % as %5B %5D %25" } }
+        let class_name = folder_class(w.tree, parent, name)
+        if class_name.is_empty() { fail BadLine { reason: "$part is not a service of this game" } }
+        // Checked before adding: a refused name must leave nothing behind.
+        if safe_name(name, 0) != part { fail BadLine { reason: "name the folder ${safe_name(name, 0)} instead of $part" } }
+        let id = w.place.add(class_name, name, if parent < 0 { -1 } else { w.tree.ids[parent.to_u64()] })?
+        w.added.push(id)
+        let at = w.tree.push(id, parent, class_name, name)
+        w.entries.insert(id, at)
+        if w.tree.folders[at] != next { fail BadLine { reason: "name the folder ${w.tree.folders[at]} instead of $next" } }
+        parent = at.to_i64()
+        folder = next
+    }
+    let id = w.place.add(script.class_name, script.name, w.tree.ids[parent.to_u64()])?
+    w.added.push(id)
+    let at = w.tree.push(id, parent, script.class_name, script.name)
+    w.entries.insert(id, at)
+    if w.tree.files[at] != file.path { fail BadLine { reason: "name this file ${w.tree.files[at]}" } }
+    w.place.set_bytes(id, "Source", file.data)?
+}
+
+/// Changed, deleted and new scripts.
+fn Work.scripts(mut w: Work, files: Vec<File>) {
+    let given = Map.new<str, u64>()
+    for i in 0..files.len() {
+        if !files[i].path.starts_with("src/") { continue }
+        if given.contains(files[i].path) { w.issue(files[i].path, "this file is given twice"); continue }
+        given.insert(files[i].path.clone(), i)
+    }
+    let count = w.tree.ids.len()
+    let gone = Vec.filled<bool>(count, false)
+    let tops = Vec.new<u64>()
+    for i in 0..count {
+        let up = w.tree.parents[i]
+        let below = up >= 0 && gone[up.to_u64()]
+        let path = w.tree.files[i].clone()
+        if path.is_empty() { gone[i] = below; continue }
+        let .Some(at) = given.lookup(path) else {
+            gone[i] = true
+            w.dropped.push(path)
+            if !below { tops.push(i) }
+            continue
+        }
+        gone[i] = below
+        let id = w.tree.ids[i]
+        if below { w.issue(path, "the script above it was deleted: restore that file, or delete this one too"); continue }
+        let old = w.place.bytes(id, "Source") ?? []
+        if old == files[at].data { continue }
+        w.remember(id, "Source")
+        try { w.place.set_bytes(id, "Source", files[at].data)? } catch { rbxl.Bad { reason } => w.issue(path, reason) }
+    }
+    let fresh = Vec.new<Script>()
+    for path in given.keys_view() {
+        if w.tree.by_file.contains(path) { continue }
+        let at = given.lookup(path) ?? 0
+        // Editors and Git leave files such as .gitkeep and .DS_Store.
+        if path.contains("/.") && !path.ends_with(".luau") { continue }
+        try { fresh.push(read_script(path, at)?) } catch { BadLine { reason } => w.issue(path, reason) }
+    }
+    // A script comes before the scripts it contains, and Foo before Foo[2].
+    fresh.sort_by { (a: Script, b: Script) -> Ordering =>
+        let deep = a.parts.len().cmp(b.parts.len())
+        if deep != .Equal { return deep }
+        let long = files[a.file].path.len().cmp(files[b.file].path.len())
+        if long != .Equal { return long }
+        std.text.cmp(files[a.file].path, files[b.file].path)
+    }
+    for script in fresh {
+        try { w.add_script(script, files[script.file], gone)? } catch {
+            rbxl.Bad { reason } => w.issue(files[script.file].path, reason),
+            BadLine { reason } => w.issue(files[script.file].path, reason),
+        }
+    }
+    for i in tops {
+        try { w.delete(w.tree.ids[i])? } catch { rbxl.Bad { reason } => w.issue(w.tree.files[i], reason) }
+    }
+}
+
+fn collect_edits(files: Vec<File>, mut issues: Vec<Issue>) -> Vec<Edit> {
+    let picked = Vec.new<u64>()
+    for i in 0..files.len() {
+        let path = files[i].path
+        if !path.starts_with("changes/") || !path.ends_with(".edit") { continue }
+        if path[8..path.len()].contains("/") {
+            issues.push(Issue { path: path.clone(), message: "put .edit files directly in changes/" })
+            continue
+        }
+        picked.push(i)
+    }
+    picked.sort_by { (a: u64, b: u64) -> Ordering => std.text.cmp(files[a].path, files[b].path) }
+    let out = Vec.new<Edit>()
+    for i in picked { for edit in read_edits(files[i].path, files[i].data, mut issues) { out.push(edit.clone()) } }
+    out
+}
+
+priv fn Work.want(w: Work, path: str) -> i32 fails { BadLine } {
+    w.place.find(path) ?? fail BadLine { reason: "$path does not exist" }
+}
+
+priv fn is_script(class_name: str) -> bool { !script_suffix(class_name).is_empty() }
+
+priv fn Work.rename(mut w: Work, id: i32, text: str) fails { rbxl.Bad, BadLine } {
+    if w.place.parent(id) < 0 { fail BadLine { reason: "a service keeps its name" } }
+    w.remember(id, "Name")
+    w.place.set(id, "Name", "string", text)?
+}
+
+priv fn escape(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 92 { out.push("\\\\") } else if c == 10 { out.push("\\n") } else if c == 13 { out.push("\\r") } else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 { out.push("\\x"); out.push(hex16(c.to_u64())[14..16]) }
+        else { out.push_scalar(c) }
+    }
+    out
+}
+
+priv fn Work.run(mut w: Work, command: Command, mut t: Trace) fails { rbxl.Bad, BadLine } {
+    match command {
+        .Set { target, property, kind, value } => {
+            let id = w.want(target)?
+            t.entry = w.entry_of(id)
+            if property == "Parent" { fail BadLine { reason: "use move to change the parent" } }
+            if property == "Source" && is_script(w.place.class_name(id)) { fail BadLine { reason: "change the script file in src instead" } }
+            let old = w.place.get(id, property)
+            t.before = old ?? ""
+            let text = value.clone()
+            let real = w.place.kind(id, property) ?? ""
+            if real.is_empty() {
+                if kind.is_empty() { fail BadLine { reason: "$target has no stored $property: write its type, such as $property:float32" } }
+                real = kind.clone()
+            } else if !kind.is_empty() && kind != real { fail BadLine { reason: "$property is a $real, not a $kind" } }
+            if real == "Ref" && text.len() > 1 && text.starts_with("\"") {
+                let (path, end) = word(text, 0)?
+                finish(text, end)?
+                text = path
+            }
+            if real == "Ref" && text != "nil" { let _ = w.want(text)? }
+            if property == "Name" { w.rename(id, text)?; t.after = w.place.get(id, property) ?? ""; return }
+            w.remember(id, property)
+            w.place.set(id, property, real, text)?
+            t.after = w.place.get(id, property) ?? ""
+        }
+        .Add { parent, class_name, name } => {
+            let up = w.want(parent)?
+            t.entry = w.entry_of(up)
+            if is_script(class_name) { fail BadLine { reason: "create a file in src to add a script" } }
+            w.added.push(w.place.add(class_name, name, up)?)
+        }
+        .Remove { target } => {
+            let id = w.want(target)?
+            t.entry = w.entry_of(id)
+            if w.place.parent(id) < 0 { fail BadLine { reason: "a service cannot be removed" } }
+            if w.compare { t.before = describe(w.place, id) }
+            w.delete(id)?
+        }
+        .Move { target, parent } => {
+            let id = w.want(target)?
+            t.entry = w.entry_of(id)
+            let old = w.place.parent(id)
+            if old < 0 { fail BadLine { reason: "a service cannot be moved" } }
+            let up = w.want(parent)?
+            let at = up
+            while at >= 0 {
+                if at == id { fail BadLine { reason: "$target cannot go inside itself" } }
+                at = w.place.parent(at)
+            }
+            if up == old { return }
+            let known = w.added.contains(id)
+            for m in w.moved { if m.id == id { known = true } }
+            w.place.move_to(id, up)?
+            if !known { w.moved.push(Moved { id, parent: old }) }
+        }
+        .Rename { target, name } => {
+            let id = w.want(target)?
+            t.entry = w.entry_of(id)
+            w.rename(id, escape(name))?
+        }
+    }
+}
+
+priv fn Work.entry_of(w: Work, id: i32) -> i64 {
+    if w.entries.lookup(id) is .Some(e) { e.to_i64() } else { -1 }
+}
+
+priv fn target_of(command: Command) -> str {
+    match command {
+        .Set { target, .. } => target.clone(),
+        .Add { parent, .. } => parent.clone(),
+        .Remove { target } => target.clone(),
+        .Move { target, .. } => target.clone(),
+        .Rename { target, .. } => target.clone(),
+    }
+}
+
+fn Work.edits(mut w: Work, edits: Vec<Edit>) {
+    for edit in edits {
+        let t = Trace { path: edit.path.clone(), line: edit.line, target: target_of(edit.command), entry: -1, before: "", after: "", error: "" }
+        try { w.run(edit.command, mut t)? } catch {
+            rbxl.Bad { reason } => t.error = reason,
+            BadLine { reason } => t.error = reason,
+        }
+        if !t.error.is_empty() { w.issues.push(at_line(edit.path, edit.line, t.error)) }
+        w.traces.push(t)
+    }
+}
+
+/// Changes that are still there at the end, one line per instance.
+fn Work.changes(w: Work) -> Vec<str> {
+    let notes = Map.new<i32, str>()
+    for b in w.before {
+        if w.place.get(b.id, b.property) == b.value { continue }
+        let line = notes.get(b.id) ?? ""
+        if !line.is_empty() { line.push(", ") }
+        line.push(b.property)
+        notes.insert(b.id, line)
+    }
+    for m in w.moved {
+        if w.place.parent(m.id) == m.parent { continue }
+        let line = notes.get(m.id) ?? ""
+        if !line.is_empty() { line.push(", ") }
+        line.push("moved")
+        notes.insert(m.id, line)
+    }
+    let out = [r.clone() for r in w.removed]
+    for id in w.added { out.push("${w.place.path(id)} (added ${w.place.class_name(id)})") }
+    for id in notes.keys_view() { out.push("${w.place.path(id)} (${notes.get(id) ?? ""})") }
+    out.sort()
+    out
+}

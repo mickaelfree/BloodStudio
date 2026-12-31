@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Which file belongs to which instance. The same place always gives the same
+// files, so nothing about this mapping has to be stored in the project.
+namespace project
+
+// Room for the project folder in front of it on Windows.
+priv const MAX_PATH: u64 = 200
+priv const MAX_TREE: u64 = 268435456
+
+/// Parallel lists: entry 0 of each list describes the same instance.
+struct Tree {
+    ids: Vec<i32>,
+    // Entry of the parent, -1 for a root.
+    parents: Vec<i64>,
+    classes: Vec<str>,
+    names: Vec<str>,
+    // Instances of the same parent with the same name and class.
+    twins: Vec<u64>,
+    // Folder of the children, without src/. Empty when the path is too long.
+    folders: Vec<str>,
+    // Script file, or empty.
+    files: Vec<str>,
+    by_folder: Map<str, u64>,
+    by_file: Map<str, u64>,
+    // Lower case file and folder names already given, by parent.
+    used: Set<str>,
+    counts: Map<str, u64>,
+}
+
+priv fn script_suffix(class_name: str) -> str {
+    if class_name == "Script" { return ".server.luau" }
+    if class_name == "LocalScript" { return ".client.luau" }
+    if class_name == "ModuleScript" { return ".luau" }
+    ""
+}
+
+priv fn counted(name: str, count: u64) -> str { if count < 2 { name.clone() } else { "$name[$count]" } }
+
+/// A free file or folder name below `parent`. Folders have an empty suffix.
+priv fn Tree.give(mut t: Tree, parent: i64, name: str, suffix: str) -> str {
+    let key = "$parent/$suffix/$name"
+    let count = (t.counts.get(key) ?? 0) + 1
+    t.counts.insert(key, count)
+    for level in 0..3u64 {
+        let text = "${counted(safe_name(name, level), count)}$suffix"
+        if t.used.insert("$parent/${lower(text)}") { return text }
+    }
+    let extra: u64 = 2
+    while true {
+        let text = "${counted("${safe_name(name, 2)}~$extra", count)}$suffix"
+        if t.used.insert("$parent/${lower(text)}") { return text }
+        extra += 1
+    }
+    ""
+}
+
+priv fn Tree.folder(t: Tree, entry: i64) -> str {
+    if entry < 0 { "" } else { t.folders[entry.to_u64()].clone() }
+}
+
+/// Adds an instance and returns its entry.
+fn Tree.push(mut t: Tree, id: i32, parent: i64, class_name: str, name: str) -> u64 {
+    let at = t.ids.len()
+    let base = t.folder(parent)
+    let room = parent < 0 || !base.is_empty()
+    let own = t.give(parent, name, "")
+    let folder = if parent < 0 { own } else { "$base/$own" }
+    if !room || folder.len() > MAX_PATH { folder = "" }
+    let suffix = script_suffix(class_name)
+    let file = ""
+    if !suffix.is_empty() {
+        let own_file = t.give(parent, name, suffix)
+        file = if parent < 0 { "src/$own_file" } else { "src/$base/$own_file" }
+        if !room || file.len() > MAX_PATH { file = t.far_file(parent, name, own_file, suffix) }
+        t.by_file.insert(file.clone(), at)
+    }
+    if !folder.is_empty() { t.by_folder.insert(folder.clone(), at) }
+    t.ids.push(id)
+    t.parents.push(parent)
+    t.classes.push(class_name.clone())
+    t.names.push(name.clone())
+    t.twins.push(1)
+    t.folders.push(folder)
+    t.files.push(file)
+    at
+}
+
+/// Scripts nested too deeply share one folder. The name depends on the whole
+/// path, so it stays the same when unrelated instances change.
+priv fn Tree.far_file(t: Tree, parent: i64, name: str, own: str, suffix: str) -> str {
+    let hash = fnv64(std.bytes.of_str(own))
+    let at = parent
+    while at >= 0 {
+        let e = at.to_u64()
+        hash = mix(hash, 47)
+        for b in std.bytes.of_str(t.names[e]) { hash = mix(hash, b) }
+        at = t.parents[e]
+    }
+    let short = safe_name(name, 0)
+    let end = short.floor_char_boundary(std.num.min(short.len(), 40u64))
+    let salt = hash
+    while true {
+        let file = "src/~long/${hex16(salt)}-${short[0..end]}$suffix"
+        if !t.by_file.contains(file) { return file }
+        salt = mix(salt, 1)
+    }
+    ""
+}
+
+priv fn Tree.twin_key(t: Tree, at: u64) -> str { "${t.parents[at]}/${t.classes[at]}/${t.names[at]}" }
+
+fn read_tree(place: rbxl.Place) -> Tree fails { rbxl.Bad } {
+    let t = Tree {
+        ids: [], parents: [], classes: [], names: [], twins: [], folders: [], files: [],
+        by_folder: Map.new<str, u64>(), by_file: Map.new<str, u64>(),
+        used: Set.new<str>(), counts: Map.new<str, u64>(),
+    }
+    let entries = Map.new<i32, u64>()
+    for id in place.all() {
+        let up = place.parent(id)
+        let parent: i64 = -1
+        if up >= 0 {
+            let .Some(e) = entries.lookup(up) else { fail rbxl.Bad { reason: "instance $id comes before its parent" } }
+            parent = e.to_i64()
+        }
+        let at = t.push(id, parent, place.class_name(id), place.name(id))
+        entries.insert(id, at)
+    }
+    let twins = Map.new<str, u64>()
+    for i in 0..t.ids.len() {
+        let key = t.twin_key(i)
+        twins.insert(key, (twins.get(key) ?? 0) + 1)
+    }
+    for i in 0..t.ids.len() { t.twins[i] = twins.get(t.twin_key(i)) ?? 1 }
+    t
+}
+
+fn tree_text(place: rbxl.Place, t: Tree) -> Vec<u8> fails { rbxl.Bad } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..t.ids.len() {
+        out.push_str(place.path(t.ids[i]))
+        out.push_byte(9)
+        out.push_str(t.classes[i])
+        out.push_byte(10)
+        if out.len() > MAX_TREE { fail rbxl.Bad { reason: "instances are nested too deeply for tree.txt" } }
+    }
+    out.into_vec()
+}
+
+/// A stored id, when the place has one that means something.
+priv fn stored_id(place: rbxl.Place, id: i32) -> Option<str> {
+    let .Some(text) = place.get(id, "UniqueId") else { return .None }
+    for b in std.bytes.of_str(text) { if b != 48 && b != 45 && b != 32 && b != 63 { return .Some(text) } }
+    .None
+}
+
+/// Do two paths that read the same lead to the same instance in both places?
+/// With names used once per class they do. Among twins, the stored id decides, and
+/// without one the number of twins must not have moved.
+fn same_instance(a: rbxl.Place, ta: Tree, ea: u64, b: rbxl.Place, tb: Tree, eb: u64) -> bool {
+    let x = ea.to_i64()
+    let y = eb.to_i64()
+    let level = true
+    let alone = true
+    while x >= 0 && y >= 0 {
+        let i = x.to_u64()
+        let j = y.to_u64()
+        if ta.classes[i] != tb.classes[j] { return false }
+        if ta.twins[i] != tb.twins[j] { level = false }
+        if ta.twins[i] > 1 || tb.twins[j] > 1 { alone = false }
+        x = ta.parents[i]
+        y = tb.parents[j]
+    }
+    if alone { return true }
+    match (stored_id(a, ta.ids[ea]), stored_id(b, tb.ids[eb])) {
+        (.Some(p), .Some(q)) => p == q,
+        _ => level,
+    }
+}
