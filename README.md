@@ -25,13 +25,13 @@ build/studio new MyGame
 build/studio test MyGame     # game rules as native Blood
 build/studio play MyGame     # play the whole game offline and check the result
 build/studio make MyGame     # game, icon, thumbnail, sounds, videos and metrics
+build/studio build MyGame    # MyGame/build/MyGame.rbxlx, open it in Roblox Studio
 
 # A game that already exists on Roblox (details: docs/ROBLOX.md)
 export ROBLOX_API_KEY=...       # Open Cloud key, never stored
 build/studio pull Mine 123456   # download the place as a project
 build/studio build Mine         # list the changes, write build/Mine.rbxl
 build/studio push Mine          # send a draft; --live 123456 publishes it
-build/studio build MyGame    # MyGame/build/MyGame.rbxlx, open it in Roblox Studio
 ```
 
 ## Launch the desktop editor
