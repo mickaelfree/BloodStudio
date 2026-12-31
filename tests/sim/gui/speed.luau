@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 -- 2000 elements on screen, then 200 answers of each kind. `run.sh` measures.
 ;(function()
-__gui_screen(1280, 720)
+__gui()
 later(1.2, function()
 	local gui = make("ScreenGui", "Big", players:FindFirstChild("Ana").PlayerGui)
 	local first

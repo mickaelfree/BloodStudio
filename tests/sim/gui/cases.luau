@@ -2,6 +2,15 @@
 -- Joined to the program of the game, just before it runs: it sees the engine.
 -- Expected numbers come from the Roblox documentation, computed by hand.
 ;(function()
+local function resize(w, h)
+	screen = vec2(w, h)
+	local camera = workspaceItem.CurrentCamera
+	put(camera, dataOf(camera), "ViewportSize", screen)
+end
+local function wheel(name, id, notches)
+	local item = numbered[id]
+	return item ~= nil and __wheel(players:FindFirstChild(name), item, notches)
+end
 local sent, problems, checksDone = {}, 0, 0
 local function fail(what) problems += 1 rawPrint("FAIL " .. what) end
 local function ok(value, what) checksDone += 1 if not value then fail(what) end end
@@ -341,18 +350,18 @@ function cases.scrolls()
 	ok(view.AbsoluteCanvasSize == Vector2.new(200, 200), "canvas")
 	local bar = sent[1000000000 + view[1].born * 4 + 1]
 	ok(bar and bar[21] == "190" and bar[22] == "0" and bar[23] == "10" and bar[24] == "50", "scroll bar")
-	ok(__gui_wheel("Ana", 1000000000 + rows[1][1].born * 4, -1), "the wheel turns")
+	ok(wheel("Ana", 1000000000 + rows[1][1].born * 4, -1), "the wheel turns")
 	pull()
 	ok(view.CanvasPosition == Vector2.new(0, 60), "canvas position")
 	seen(rows[2], 0, 0, 200, 20)
 	at(rows[2], 0, -20, 200, 40)
 	hidden(rows[1])
-	__gui_wheel("Ana", 1000000000 + rows[2][1].born * 4, -9)
+	wheel("Ana", 1000000000 + rows[2][1].born * 4, -9)
 	pull()
 	at(rows[5], 0, 60, 200, 40)
 	bar = sent[1000000000 + view[1].born * 4 + 1]
 	ok(bar[22] == "50", "bar at the end")
-	ok(not __gui_wheel("Ana", 77, 1), "a wheel on nothing")
+	ok(not wheel("Ana", 77, 1), "a wheel on nothing")
 	view.AutomaticCanvasSize, view.CanvasSize, view.CanvasPosition = Enum.AutomaticSize.None, UDim2.new(0, 0, 3, 0), Vector2.new(0, 0)
 	rows[1].Size = UDim2.new(1, 0, 0.5, 0)
 	pull()
@@ -422,11 +431,11 @@ function cases.sizes()
 	local a = new("Frame", { Name = "a", Size = UDim2.new(1, 0, 1, 0) }, s)
 	pull()
 	at(a, 0, 0, 1280, 720)
-	__gui_screen(700, 400)
+	resize(700, 400)
 	pull()
 	at(a, 0, 0, 700, 400)
 	ok(workspaceItem.CurrentCamera.ViewportSize == Vector2.new(700, 400) and s.AbsoluteSize == Vector2.new(700, 400), "sizes that scripts read")
-	__gui_screen(1280, 720)
+	resize(1280, 720)
 	pull()
 	at(a, 0, 0, 1280, 720)
 end
@@ -442,7 +451,7 @@ function cases.file()
 	ok(list.AbsoluteCanvasSize.Y == 150, "canvas of the file")
 end
 
-__gui_screen(1280, 720)
+__gui()
 later(1.2, function()
 	local names = {}
 	for name in cases do table.insert(names, name) end

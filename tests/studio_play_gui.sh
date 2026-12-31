@@ -15,24 +15,6 @@ lune="$build/tools/lune"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The editor calls the screens through a few lines in files of another task.
-# Until they are there, a copy of the editor receives them.
-program="$build"
-if ! grep -q PlayGui "$root/studio/native/live.blood"; then
-  copy="$build/gui-editor"
-  rm -rf "$copy"
-  mkdir -p "$copy/build"
-  cp -r "$root/studio" "$root/tools" "$copy/"
-  (cd "$copy" && patch -s -p1 <"$here/hooks.patch")
-  cp "$build/bloodstudio-luau" "$copy/build/"
-  python3 "$copy/tools/build_native.py" >"$copy/native.log" 2>&1 & editor=$!
-  (cd "$copy/studio" && blood build --release forge.main --opt 3 -o ../build/studio >"$copy/studio.log" 2>&1) & maker=$!
-  wait "$editor" || { tail -20 "$copy/native.log" >&2; exit 1; }
-  wait "$maker" || { tail -20 "$copy/studio.log" >&2; exit 1; }
-  program="$copy/build"
-  echo "editor: a copy with tests/sim/gui/hooks.patch"
-fi
-
 # Alone on the machine: this part measures time.
 bash "$here/run.sh"
 bash "$here/window/build.sh"
@@ -59,12 +41,12 @@ start.Parent = game:GetService("Workspace")
 fs.writeFile(process.args[1], roblox.serializePlace(game))
 LUAU
 "$lune" run "$tmp/seed.luau" "$tmp/Screens.rbxl"
-"$program/studio" import "$tmp/Screens.rbxl" "$tmp/Screens" >/dev/null
+"$build/studio" import "$tmp/Screens.rbxl" "$tmp/Screens" >/dev/null
 mkdir -p "$tmp/Screens/src/StarterPlayer/StarterPlayerScripts" "$tmp/home"
 cp "$here/window/Screens.client.luau" "$tmp/Screens/src/StarterPlayer/StarterPlayerScripts/"
 HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" TMPDIR="$tmp/home" GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark \
   GSETTINGS_BACKEND=memory BLOODSTUDIO_TEST_PLAY=screens timeout 60 \
-  "$build/test-display" "$program/BloodStudio" --game-test "$tmp/a" "$tmp/Screens/studio.game" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; exit 1; }
+  "$build/test-display" "$build/BloodStudio" --game-test "$tmp/a" "$tmp/Screens/studio.game" >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; exit 1; }
 grep -q "Play OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 if [[ -n "${1:-}" ]]; then mkdir -p "$1"; cp "$tmp"/a/*.png "$1/"; fi
 echo "play screens test passed"
