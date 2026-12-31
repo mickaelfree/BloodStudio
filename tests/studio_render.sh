@@ -23,6 +23,7 @@ out="$build/out"
 mkdir -p "$out"
 export BLOODSTUDIO_ASSETS="$out/assets"
 "$build/scenes-bin" "$out"
+mkdir -p "$out/screens-of" && rm -rf "$out/screens-of/screens" && cp -r "$out/screens" "$out/screens-of/screens"
 
 fail() { echo "studio_render: $1" >&2; exit 1; }
 
@@ -40,10 +41,11 @@ atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
 water 0,18,34,0,-22 18 0 170
 unions 0,18,34,0,-22 6 0 60
+screens 0,12,26,0,-16 8 0 80
 far 0,14,40,0,-8 31 0 60
 effects 0,18,34,0,-22 4 0 110"
 
-draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
+draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
 
 one() {
     local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 said gap
@@ -104,6 +106,14 @@ done
 cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
 cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
 
+# A model kept in ReplicatedStorage is not seen, then a copy of it is.
+store() { "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --store "$@" >/dev/null; }
+printf "copy\\t$(cat "$out/kept")\\t90003\\npart\\t90003\\t0\\t6\\t8\\t4\\t4\\t4\\t255\\t255\\t255\\t0\\t0\\t1\\t0\\t0\\n" > "$out/copied"
+store -o "$out/kept.png"
+cmp "$out/kept.png" "$out/forms.png" || fail "a model in storage is seen"
+store --moves "$out/copied" -o "$out/copied.png"
+! cmp -s "$out/copied.png" "$out/forms.png" || fail "a copy of a model in storage is not drawn"
+
 # Shadows are drawn again only where something moved: it must not show. Lines
 # after an empty line come after a picture was drawn.
 shadow() { "$build/render-bin" "$out/shadows.rbxl" --camera 0,24,36,0,-30 --size 480x270 --moves "$1" -o "$2" >/dev/null; }
@@ -114,6 +124,15 @@ for moves in there walk left; do shadow "$out/$moves" "$out/moves-$moves.png"; d
 ! cmp -s "$out/moves-there.png" "$out/shadows.png" || fail "a new part throws nothing"
 cmp "$out/moves-there.png" "$out/moves-walk.png" || fail "a part that walked leaves shadows behind"
 cmp "$out/moves-left.png" "$out/shadows.png" || fail "a part that left keeps its shadow"
+
+# A line hides a screen, brings it back with its picture, or adds nothing as
+# long as there is no picture.
+hang() { printf "$1" > "$out/lines"; "$build/render-bin" "$out/screens.rbxl" --camera 0,12,26,0,-16 --size 480x270 --screens "$out/screens" --moves "$out/lines" -o "$2" >/dev/null; }
+gui="$(basename "$(ls "$out"/screens/*.png | sort -V | head -1)" .png)"
+hang "unscreen\\t$gui\\n" "$out/hang-gone.png"
+hang "unscreen\\t$gui\\n\\nscreen\\t$gui\\t$((gui - 1))\\t2\\t0\\t0\\t1\\t0\\t800\\t600\\nscreen\\t90002\\t$((gui - 1))\\t2\\t1\\t0\\t1\\t0\\t800\\t600\\n" "$out/hang-back.png"
+! cmp -s "$out/hang-gone.png" "$out/screens.png" || fail "a hidden screen is still there"
+cmp "$out/hang-back.png" "$out/screens.png" || fail "a screen that came back is another one"
 
 # Bad orders are refused without a picture.
 for bad in "--camera 1,2" "--size 0x10" "--time -1" "--unknown 1"; do
