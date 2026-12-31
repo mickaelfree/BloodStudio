@@ -7,8 +7,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH"
 studio="$root/build/studio"
 # The command must come from these sources, whoever built it before.
-(cd "$root/studio" && blood build --release forge.main --opt 3 -o "$studio" >/dev/null)
 tmp="$(mktemp -d)"
+(cd "$root/studio" && blood build --release forge.main --opt 3 -o "$studio") >"$tmp/built" 2>&1 || { cat "$tmp/built" >&2; rm -rf "$tmp"; exit 1; }
 trap 'kill "${server:-}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 fail() { echo "$1" >&2; cat "$tmp/out" >&2; exit 1; }
 say() { "$studio" "$@" >"$tmp/out" || { code=$?; cat "$tmp/out" >&2; return $code; }; }
