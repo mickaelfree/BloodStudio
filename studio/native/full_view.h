@@ -65,7 +65,7 @@ static void full_label(void) {
 static void full_show(FullView *v, cairo_surface_t *picture) {
     if (v == &full[FULL_EDIT]) { bs_binary_full(picture); return; }
     g_clear_pointer(&live.frame, cairo_surface_destroy);
-    if (picture) live.frame = cairo_surface_reference(picture);
+    if (picture) { live.frame = cairo_surface_reference(picture); ++live.pictures; }
     if (live.view) gtk_widget_queue_draw(live.view);
 }
 
@@ -279,8 +279,10 @@ static void full_open_file(FullView *v, const char *path) {
     full_label();
 }
 
-// Blood writes "draw" with an eye, or lines for the program as they are.
+// Blood writes "draw" with an eye, "seen" when it read the two last flags of
+// full_state, or lines for the program as they are.
 static void full_set(FullView *v, const uint8_t *text, size_t n) {
+    if (n == 4 && !memcmp(text, "seen", 4)) { v->resend = v->changed = false; return; }
     if (!v->child || !n) return;
     if (n > 5 && !memcmp(text, "draw\t", 5)) {
         g_autofree char *order = copy_text(text + 5, n - 5);
@@ -291,13 +293,11 @@ static void full_set(FullView *v, const uint8_t *text, size_t n) {
     full_flush(v);
 }
 
-// "ALIVE SHOWN FREE RESEND CHANGED W H". The two last flags are said once.
+// "ALIVE SHOWN FREE RESEND CHANGED W H"
 static char *full_state(FullView *v) {
     int w, h, scale;
     full_size(v, &w, &h, &scale);
-    char *text = g_strdup_printf("%d %d %d %d %d %d %d", v->child != NULL, v->shown, v->child && !v->drawing, v->resend, v->changed, w, h);
-    v->resend = v->changed = false;
-    return text;
+    return g_strdup_printf("%d %d %d %d %d %d %d", v->child != NULL, v->shown, v->child && !v->drawing, v->resend, v->changed, w, h);
 }
 
 static void full_toggle(GtkButton *button, gpointer data) {

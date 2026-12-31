@@ -320,6 +320,13 @@ static bool in_output(const char *text) {
         if (gtk_widget_get_visible(w) && strstr(gtk_label_get_text(GTK_LABEL(w)), text)) return true;
     return false;
 }
+// The light behind the part that a script removed at the start.
+static bool light_seen(void) {
+    if (!live.frame) return false;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
+    const uint8_t *p = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.40) * (size_t)cairo_image_surface_get_stride(live.frame) + (size_t)(w / 2) * 4;
+    return p[0] > 200 && p[1] > 200;
+}
 static gboolean full_step(gpointer data) {
     (void)data;
     static int wait;
@@ -372,6 +379,7 @@ static gboolean full_step(gpointer data) {
         if (now - since < 2000000) break;
         g_print("full: %" G_GINT64_FORMAT " pictures of the play in 2 s\n", play->pictures - pictures);
         require_test(play->shown && play->pictures > pictures, "the play moves in full");
+        require_test(light_seen(), "a part removed at the start is not drawn");
         if (!test_capture("full-play.png")) break;
         g_signal_emit_by_name(full_choice, "clicked");
         since = now;
@@ -389,6 +397,7 @@ static gboolean full_step(gpointer data) {
     case 7: // Everything is told again to a new program.
         if (!play->shown || play->missing < 0) break;
         if (!test_capture("full-again.png")) break;
+        require_test(light_seen(), "the new program knows what was removed");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 8;
         break;

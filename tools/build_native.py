@@ -64,10 +64,8 @@ def prepare(workspace):
         "namespace native_editor\npriv const WORKSPACE: str = " + json.dumps(shim, ensure_ascii=False) + "\n"
         "priv const NPC_SOURCE: str = " + json.dumps(npc, ensure_ascii=False) + "\n",
         encoding="utf-8")
-    # A package that others use cannot have a program of its own.
-    (workspace / "render/main.blood").unlink(missing_ok=True)
     config = workspace / "workspace.blood"
-    content, count = re.subn(r"(\bmembers\s*:\s*\[)", r'\1"native", "view", ', config.read_text())
+    content, count = re.subn(r"(\bmembers\s*:\s*\[)", r'\1"native", ', config.read_text())
     if count != 1:
         raise SystemExit("Expected one members array in studio/workspace.blood")
     config.write_text(content)
