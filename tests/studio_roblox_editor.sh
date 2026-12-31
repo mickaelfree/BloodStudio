@@ -155,4 +155,39 @@ grep -q "^version 20$" "$tmp/clone/studio.game" || fail "the received version di
 if git -C "$tmp/clone" log -p --all | grep -qaF secret-; then fail "a key reached Git"; fi
 if grep -rlF secret- "$game" "$tmp/log" "$tmp/shots" >&2; then fail "a key was stored"; fi
 for name in project-edited project-code project-push project-pull; do [[ -s "$tmp/shots/$name.png" ]] || fail "missing $name.png"; done
+
+# The scripts of another invented game, in Blood and back, from the window.
+town="$tmp/Town"
+cat >"$tmp/town.luau" <<'LUAU'
+local fs, process, roblox = require("@lune/fs"), require("@lune/process"), require("@lune/roblox")
+local game = roblox.Instance.new("DataModel")
+local function add(class, name, parent, source)
+	local s = roblox.Instance.new(class)
+	s.Name, s.Source, s.Parent = name, source, parent
+end
+local shared, server, world = game:GetService("ReplicatedStorage"), game:GetService("ServerScriptService"), game:GetService("Workspace")
+add("ModuleScript", "Prices", shared, "--!strict\n-- Prix de la ville\nlocal Prices = {}\n\nfunction Prices.of(name: string): number\n\treturn if name == \"Pain\" then 2 else 5\nend\n\nreturn Prices\n")
+add("Script", "Main", server, 'local Players = game:GetService("Players")\r\n\r\n-- PlayerAdded\r\nlocal function onJoin(player)\r\n\tprint("Bonjour " .. player.Name)\r\nend\r\nPlayers.PlayerAdded:Connect(onJoin)\r\n')
+add("Script", "Hello", world, 'print("un")\n')
+add("Script", "Hello", world, 'print("deux")\n')
+add("LocalScript", "Vue: 3D", world, 'print("vue")\n')
+-- Not a program: Roblox keeps it, and so does the window.
+add("ModuleScript", "Broken", shared, "-- brouillon\nlocal = 1\n")
+fs.writeFile(process.args[1], roblox.serializePlace(game))
+LUAU
+"$lune" run "$tmp/town.luau" "$tmp/town.rbxl"
+"$build/studio" import "$tmp/town.rbxl" "$town" >"$tmp/log" || fail "town not imported"
+cp -r "$town/src" "$tmp/town-src"
+: >"$tmp/calls"
+status=0
+BLOODSTUDIO_TEST_SCRIPTS=1 timeout 60 "$build/test-display" "$tmp/bin/BloodStudio" --project-test "$tmp/shots" "$town/studio.game" >"$tmp/log" 2>&1 || status=$?
+if [[ -n "$out" ]]; then cp "$tmp"/shots/scripts-*.png "$out/" 2>/dev/null || true; fi
+[[ $status -eq 0 ]] && grep -q "Scripts OK" "$tmp/log" || fail "the script tools stopped"
+# Every script that nobody changed has its first text again, byte for byte.
+cp "$town/src/ReplicatedStorage/Prices.luau" "$tmp/changed.luau"
+grep -q 'été $ {1 + 1}' "$tmp/changed.luau" || fail "the change in Blood was lost"
+cp "$tmp/town-src/ReplicatedStorage/Prices.luau" "$town/src/ReplicatedStorage/Prices.luau"
+diff -r "$tmp/town-src" "$town/src" >&2 || fail "a script did not come back"
+[[ -z "$(ls -A "$town/build/convert" 2>/dev/null)" ]] || fail "a working file was left"
+if grep -v 'key=none$' "$tmp/calls" >&2; then fail "a script tool saw a key"; fi
 echo "Blood Studio Roblox test passed"
