@@ -20,7 +20,7 @@ Package {
     name: "greffe"
     entry: "greffe.main"
     caps: [.Env, .Stdio, .Fs]
-    deps: [Dep { name: "rbxl" } Dep { name: "rbxlx" }]
+    deps: [Dep { name: "rbxl" }, Dep { name: "rbxlx" }]
 }
 BLOOD
 cat >"$tmp/studio/greffe/main.blood" <<'BLOOD'
@@ -30,14 +30,18 @@ namespace greffe
 pub fn main() fails { std.sys.IoError, std.Malformed, rbxl.Bad } {
     provide { std.sys.Host } {
         let a = std.os.args()
-        if a.len() == 2 {
-            let place = rbxlx.parse(std.sys.Fs.read_text(a[0])?)?
-            std.sys.Fs.write(a[1], place.save()?)?
-        } else {
-            let place = rbxl.open(std.sys.Fs.read(a[0])?)?
-            let paths = rbxlx.graft(mut place, std.sys.Fs.read_text(a[1])?)?
-            std.sys.Fs.write(a[2], place.save()?)?
+        let text = std.sys.Fs.read_text(a[a.len() - 2])?
+        try {
+            let place = if a.len() == 2 { rbxlx.parse(text)? } else { rbxl.open(std.sys.Fs.read(a[0])?)? }
+            let paths = if a.len() == 2 { Vec.new<str>() } else { rbxlx.graft(mut place, text)? }
+            std.sys.Fs.write(a[a.len() - 1], place.save()?)?
             for path in paths { std.sys.Stdio.write_out("$path\n")? }
+        } catch {
+            rbxl.Bad { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                fail rbxl.Bad { reason }
+            },
+            _ => ?,
         }
     }
 }

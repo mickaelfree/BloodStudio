@@ -31,6 +31,13 @@ local function properties(class: string): { string }
 	return names
 end
 
+-- Lune adds a Camera and a Terrain to every Workspace it opens. They are in none of our files.
+local function children(item: any): { any }
+	local out = {}
+	for _, child in item:GetChildren() do if child.ClassName ~= "Camera" and child.ClassName ~= "Terrain" then table.insert(out, child) end end
+	return out
+end
+
 local compared, values = 0, 0
 local function read(item: any, name: string): string?
 	local found, value = pcall(function() return item[name] end)
@@ -54,7 +61,7 @@ end
 
 local function same_tree(a: any, b: any)
 	same(a, b)
-	local left, right = a:GetChildren(), b:GetChildren()
+	local left, right = children(a), children(b)
 	assert(#left == #right, `{a:GetFullName()}: {#left} children became {#right}`)
 	for i, child in left do same_tree(child, right[i]) end
 end
@@ -116,18 +123,18 @@ elseif mode == "graft" then
 	local function service(old: any, new: any, here: any)
 		-- What the XML adds comes last. It hides old objects of that name and class.
 		local fresh, inner = {}, {}
-		for _, child in (if new then new:GetChildren() else {}) do
+		for _, child in (if new then children(new) else {}) do
 			if child.ClassName == "StarterPlayerScripts" then inner[child.ClassName] = child else table.insert(fresh, child) end
 		end
 		local expected = {}
-		for _, child in old:GetChildren() do
+		for _, child in children(old) do
 			local hidden = false
 			for _, item in fresh do hidden = hidden or (item.Name == child.Name and item.ClassName == child.ClassName) end
 			if not hidden then table.insert(expected, child) end
 		end
 		local kept = #expected
 		for _, child in fresh do table.insert(expected, child) end
-		local found = here:GetChildren()
+		local found = children(here)
 		assert(#found == #expected, `{old.Name}: {#found} children, expected {#expected}`)
 		for i, child in expected do
 			if i <= kept and string.find(child.ClassName, "^Starter%a+Scripts$") then
