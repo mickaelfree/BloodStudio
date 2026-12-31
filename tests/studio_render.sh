@@ -40,12 +40,14 @@ atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
 effects 0,18,34,0,-22 4 0 110"
 
-draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
+draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
 
 one() {
     local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 said gap
     draw "$name" "$camera" "$name" || return 1
     draw "$name" "$camera" "$name-again" || return 1
+    draw "$name" "$camera" "$name-late" --late || return 1
+    cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
     [[ "$said" == "objects=$objects drawn=$objects "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
