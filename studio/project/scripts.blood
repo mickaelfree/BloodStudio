@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Scripts of src written in exact Blood. The game and the rest of this package
+// only know Luau, so a Blood file is turned into the Luau it stands for first.
+// See docs/CONVERSION.md.
+namespace project
+
+/// A converted text, or why there is none. Line 0: no line in particular.
+pub struct Answer { pub text: str, pub line: u64, pub reason: str }
+
+/// Real games hold hundreds of copies of the same script. Every answer is
+/// remembered, so each text is converted once.
+struct Converter { blood: Map<str, Answer>, luau: Map<str, Answer>, same: Map<str, bool> }
+
+fn converter() -> Converter {
+    Converter { blood: Map.new<str, Answer>(), luau: Map.new<str, Answer>(), same: Map.new<str, bool>() }
+}
+
+priv fn refused(line: u64, reason: str) -> Answer { Answer { text: "", line, reason: reason.clone() } }
+
+priv fn in_blood(path: str) -> bool { path.starts_with("src/") && path.ends_with(".blood") }
+priv fn in_luau(path: str) -> bool { path.starts_with("src/") && path.ends_with(".luau") }
+priv fn as_luau(path: str) -> str { "${path[0..path.len() - 6]}.luau" }
+priv fn as_blood(path: str) -> str { "${path[0..path.len() - 5]}.blood" }
+
+priv fn text_of(data: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+/// A namespace that Blood accepts for a file or a script of any name.
+fn space_name(path: str) -> str {
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    let name = leaf[0..leaf.find(".") ?? leaf.len()].clone()
+    let out = ""
+    for b in std.bytes.of_str(lower(name)) {
+        let letter = b >= 97 && b <= 122
+        let digit = b >= 48 && b <= 57
+        if out.is_empty() && digit { out.push("script_") }
+        if letter || digit { out.push_byte(b & 127) } else if !out.is_empty() && !out.ends_with("_") { out.push("_") }
+    }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { "script" } else { convert.blood_name(out) }
+}
+
+/// The same file under another namespace. Only this line depends on the name.
+priv fn with_space(blood: str, name: str) -> str {
+    let start = blood.find("\nnamespace ") ?? return blood.clone()
+    let rest = blood[start + 11..blood.len()].clone()
+    let end = rest.find("\n") ?? rest.len()
+    "${blood[0..start]}\nnamespace $name${rest[end..rest.len()]}"
+}
+
+/// The same text whatever its name and the line ends of the editor.
+priv fn plain(blood: str) -> str { with_space(blood.replace("\r\n", "\n"), "script") }
+
+/// Luau to Blood, accepted only when `build` gives the same Luau back.
+fn Converter.to_blood(mut c: Converter, data: [u8], path: str) -> Answer {
+    let .Some(source) = text_of(data) else { return refused(0, "the script is not UTF-8 text") }
+    let known = c.blood.lookup(source) ?? {
+        let made = try {
+            let text = convert.to_blood(source, "script")?
+            if convert.unchanged(text, source) { Answer { text, line: 0, reason: "" } }
+            else { refused(0, "the converted script would not give the same Luau back") }
+        } catch { convert.Refused { line, reason } => refused(line, reason) }
+        c.blood.insert(source.clone(), made.clone())
+        made
+    }
+    if !known.reason.is_empty() { return known }
+    Answer { text: with_space(known.text, space_name(path)), line: 0, reason: "" }
+}
+
+/// Blood to Luau, whatever the game held before.
+fn Converter.to_luau(mut c: Converter, data: [u8]) -> Answer {
+    let .Some(blood) = text_of(data) else { return refused(0, "the script is not UTF-8 text") }
+    if !convert.is_exact(blood) { return refused(1, "a Blood script of src starts with //! luau") }
+    let key = plain(blood)
+    if c.luau.lookup(key) is .Some(known) { return known }
+    let made = try { Answer { text: convert.to_luau(blood)?, line: 0, reason: "" } } catch {
+        convert.Refused { line, reason } => refused(line, reason)
+    }
+    c.luau.insert(key, made.clone())
+    made
+}
+
+/// Does the Blood file run the same program as this Luau?
+fn Converter.unchanged(mut c: Converter, data: [u8], source: [u8]) -> bool {
+    let .Some(blood) = text_of(data) else { return false }
+    let .Some(luau) = text_of(source) else { return false }
+    if !convert.is_exact(blood) { return false }
+    let key = "${luau.len()} $luau${plain(blood)}"
+    if c.same.lookup(key) is .Some(known) { return known }
+    let made = convert.unchanged(blood, luau)
+    c.same.insert(key, made)
+    made
+}
+
+/// Stricter: the comments are also the ones of this Luau, so replacing the
+/// Blood file loses nothing that someone wrote.
+fn Converter.untouched(mut c: Converter, data: [u8], source: [u8]) -> bool {
+    if !c.unchanged(data, source) { return false }
+    let mine = plain(text_of(data) ?? "")
+    let first = c.to_blood(source, "")
+    if !first.reason.is_empty() { return false }
+    let fresh = plain(first.text)
+    if mine == fresh { return true }
+    // Another layout of the same text is not work to keep.
+    try { convert.write_luau(convert.read_blood(mine)?)? == convert.write_luau(convert.read_blood(fresh)?)? } catch {
+        convert.Refused { .. } => false
+    }
+}
+
+/// Files with every script in Luau. `written` gives the Blood file of a path.
+struct Settled { files: Vec<File>, written: Map<str, u64>, issues: Vec<Issue> }
+
+priv fn told(a: Answer) -> str { if a.line > 0 { "line ${a.line}: ${a.reason}" } else { a.reason.clone() } }
+
+/// A script that still says what `base` says keeps the text of `base`.
+/// A file that cannot be read is an issue and, so that nothing else is
+/// reported because of it, counts as unchanged. Its raw text counts instead
+/// when `raw` is set, to notice that someone worked on it.
+fn settle(files: Vec<File>, base: Vec<File>, raw: bool, mut c: Converter) -> Settled {
+    let out = Settled { files: [], written: Map.new<str, u64>(), issues: [] }
+    let known = by_path(base)
+    let given = by_path(files)
+    for i in 0..files.len() {
+        let path = files[i].path
+        if !in_blood(path) { out.files.push(files[i].clone()); continue }
+        let target = as_luau(path)
+        if given.contains(target) {
+            out.issues.push(Issue { path: path.clone(), message: "$target is the same script: keep only one of them" })
+            continue
+        }
+        out.written.insert(target.clone(), i)
+        let data = Vec.new<u8>()
+        let at = known.lookup(target)
+        if at is .Some(x) { data = base[x].data.clone() }
+        if at.is_none() || !c.unchanged(files[i].data, data) {
+            let made = c.to_luau(files[i].data)
+            if made.reason.is_empty() { data = std.bytes.of_str(made.text) }
+            else {
+                out.issues.push(Issue { path: path.clone(), message: told(made) })
+                if raw { data = files[i].data.clone() }
+            }
+        }
+        out.files.push(File { path: target, data })
+    }
+    out
+}
+
+/// Say it about the file that people see.
+fn Settled.shown(s: Settled, path: str) -> str { if s.written.contains(path) { as_blood(path) } else { path.clone() } }
+
+fn Settled.issue(s: Settled, issue: Issue) -> Issue {
+    if !s.written.contains(issue.path) { return issue.clone() }
+    let message = if issue.message.ends_with(".luau") { as_blood(issue.message) } else { issue.message.clone() }
+    Issue { path: as_blood(issue.path), message }
+}
+
+/// A script that stays as it is, and why.
+pub struct Kept { pub path: str, pub line: u64, pub reason: str }
+
+pub struct Conversion {
+    // Write `files` before deleting `removed`: a script always exists.
+    pub files: Vec<File>,
+    pub removed: Vec<str>,
+    pub kept: Vec<Kept>,
+    // Scripts that exist in both languages with different contents.
+    pub both: Vec<str>,
+}
+
+/// All scripts of src in the other language. Going back to Luau, a script
+/// that nobody changed gets its original text from `base`. Empty: no original.
+pub fn convert_all(base: [u8], files: Vec<File>, blood: bool) -> Conversion fails { rbxl.Bad } {
+    let first = Vec.new<File>()
+    if !blood && !base.is_empty() {
+        let place = rbxl.open(base)?
+        first = script_files(place, read_tree(place)?)
+    }
+    let known = by_path(first)
+    let given = by_path(files)
+    let c = converter()
+    let out = Conversion { files: [], removed: [], kept: [], both: [] }
+    for f in files {
+        if !(if blood { in_luau(f.path) } else { in_blood(f.path) }) { continue }
+        let target = if blood { as_blood(f.path) } else { as_luau(f.path) }
+        let made = Vec.new<u8>()
+        let original = false
+        if !blood && known.lookup(target) is .Some(x) {
+            if c.untouched(f.data, first[x].data) { made = first[x].data.clone(); original = true }
+        }
+        if !original {
+            let answer = if blood { c.to_blood(f.data, f.path) } else { c.to_luau(f.data) }
+            if !answer.reason.is_empty() {
+                if given.contains(target) { out.both.push(f.path.clone()) }
+                else { out.kept.push(Kept { path: f.path.clone(), line: answer.line, reason: answer.reason.clone() }) }
+                continue
+            }
+            made = std.bytes.of_str(answer.text)
+        }
+        if given.lookup(target) is .Some(i) {
+            // A conversion that was interrupted left both: finish it.
+            if files[i].data != made { out.both.push(f.path.clone()); continue }
+        } else { out.files.push(File { path: target, data: made }) }
+        out.removed.push(f.path.clone())
+    }
+    out
+}
+
+/// One script, from its text alone.
+pub fn convert_one(path: str, data: [u8]) -> Answer {
+    let c = converter()
+    if path.ends_with(".blood") { c.to_luau(data) } else { c.to_blood(data, path) }
+}
+
+test "any script name gives a namespace" {
+    assert space_name("src/A/PetShop.server.luau") == "petshop"
+    assert space_name("My Pets[2].luau") == "my_pets_2"
+    assert space_name("src/3D.luau") == "script_3d"
+    assert space_name("src/Été.luau") == "t"
+    assert space_name("src/%.luau") == "script" && space_name("") == "script"
+    assert space_name("src/Match.luau") == "match_"
+}

@@ -444,3 +444,146 @@ test "a very deep script keeps a short path" {
     put(mut files, wanted, b"2")
     assert build(base, files)?.changes.len() == 1
 }
+
+// Scripts with ordinary names and valid code, as Blood files of src.
+priv fn coded() -> rbxl.Place fails { rbxl.Bad } {
+    let p = rbxl.empty()
+    let _ = child(mut p, "Workspace", "", "Workspace")?
+    let _ = child(mut p, "ServerScriptService", "", "ServerScriptService")?
+    let _ = child(mut p, "ReplicatedStorage", "", "ReplicatedStorage")?
+    script(mut p, "Script", "ServerScriptService", "Main", b"-- start\r\nlocal a = 1\r\nprint(a)")?
+    script(mut p, "ModuleScript", "ServerScriptService/Main", "Rules", b"return 1\n")?
+    script(mut p, "ModuleScript", "ReplicatedStorage", "Rules", b"return 1\n")?
+    script(mut p, "LocalScript", "ReplicatedStorage", "Broken", b"local = 1")?
+    script(mut p, "ModuleScript", "ReplicatedStorage", "Bytes", b"return '\xff'")?
+    p
+}
+
+priv fn turned(base: [u8], files: Vec<File>, blood: bool) -> Vec<File> fails { rbxl.Bad } {
+    let made = convert_all(base, files, blood)?
+    assert made.both.is_empty()
+    let out = files.clone()
+    for path in made.removed { drop_file(mut out, path) }
+    for f in made.files { put(mut out, f.path, f.data) }
+    out
+}
+
+test "converted scripts give the same bytes, and come back" {
+    let base = coded()?.save()?
+    let files = unpack(base)?
+    let made = convert_all([], files, true)?
+    assert paths(made.files) == [
+        "src/ReplicatedStorage/Rules.blood", "src/ServerScriptService/Main.server.blood", "src/ServerScriptService/Main/Rules.blood",
+    ]
+    assert made.removed.len() == 3
+    assert [k.path.clone() for k in made.kept] == ["src/ReplicatedStorage/Broken.client.luau", "src/ReplicatedStorage/Bytes.luau"]
+    assert made.kept[0].line == 1
+    assert read(made.files, "src/ServerScriptService/Main.server.blood").contains("\nnamespace main\n")
+    let blood = turned(base, files, true)?
+    let built = build(base, blood)?
+    assert built.issues.is_empty() && built.changes.is_empty() && built.data == base
+    // Again: nothing left to do.
+    let again = convert_all([], blood, true)?
+    assert again.files.is_empty() && again.removed.is_empty() && again.kept.len() == 2
+    // The original text returns, with its line ends.
+    let back = turned(base, blood, false)?
+    assert back.len() == files.len()
+    for f in files { assert read(back, f.path) == std.text.from_utf8_lossy(f.data) }
+}
+
+test "an interrupted conversion is finished, and two versions are refused" {
+    let base = coded()?.save()?
+    let files = unpack(base)?
+    let half = files.clone()
+    for f in convert_all([], files, true)?.files { half.push(f.clone()) }
+    assert convert_all([], half, true)?.files.is_empty()
+    assert convert_all([], half, true)?.removed.len() == 3
+    assert convert_all(base, half, false)?.removed.len() == 3
+    assert build(base, half)?.issues.len() == 3
+    put(mut half, "src/ReplicatedStorage/Rules.luau", b"return 2\n")
+    assert convert_all([], half, true)?.both == ["src/ReplicatedStorage/Rules.luau"]
+    assert convert_all(base, half, false)?.both == ["src/ReplicatedStorage/Rules.blood"]
+    assert build(base, half)?.issues[0].message.contains("keep only one")
+}
+
+test "a changed Blood script changes the game, and nothing else" {
+    let base = coded()?.save()?
+    let blood = turned(base, unpack(base)?, true)?
+    let name = "src/ServerScriptService/Main.server.blood"
+    put(mut blood, name, std.bytes.of_str(read(blood, name).replace("= 1", "= 25")))
+    put(mut blood, "src/ServerScriptService/New.blood", std.bytes.of_str(read(blood, "src/ReplicatedStorage/Rules.blood")))
+    let built = build(base, blood)?
+    assert built.issues.is_empty()
+    assert built.changes == ["+ ServerScriptService/New", "ServerScriptService/Main Source"]
+    let after = rbxl.open(built.data)?
+    assert (after.get(after.find("ServerScriptService/Main") ?? 0, "Source") ?? "").contains("local a = 25")
+    assert (after.get(after.find("ServerScriptService/New") ?? 0, "Source") ?? "").contains("return 1")
+    // What was built is the new start: still no change.
+    assert build(built.data, blood)?.data == built.data
+}
+
+test "errors name the Blood file and its line" {
+    let base = coded()?.save()?
+    let blood = turned(base, unpack(base)?, true)?
+    let name = "src/ServerScriptService/Main.server.blood"
+    put(mut blood, name, b"//! luau\nnamespace main\n\npub fn main() {\n    let = 1\n}\n")
+    put(mut blood, "src/ReplicatedStorage/Old.blood", b"namespace old\n")
+    put(mut blood, "src/ReplicatedStorage/rules.blood", std.bytes.of_str(read(blood, "src/ReplicatedStorage/Rules.blood")))
+    let issues = build(base, blood)?.issues
+    assert [i.path.clone() for i in issues] == [name, "src/ReplicatedStorage/Old.blood", "src/ReplicatedStorage/rules.blood"]
+    assert issues[0].message.starts_with("line 5: ")
+    assert issues[1].message.starts_with("line 1: ")
+    assert issues[2].message == "name this file src/ReplicatedStorage/%72ules.blood"
+}
+
+test "Blood scripts follow the online version" {
+    let old = coded()?
+    let new = coded()?
+    new.set_bytes(new.find("ServerScriptService/Main") ?? 0, "Source", b"print(3)\n")?
+    new.set_bytes(new.find("ServerScriptService/Main/Rules") ?? 0, "Source", b"local = 2")?
+    new.remove(new.find("ReplicatedStorage/Rules") ?? 0)?
+    let a = old.save()?
+    let b = new.save()?
+    let files = turned(a, unpack(a)?, true)?
+    let up = update(a, b, files)?
+    assert up.conflicts.is_empty()
+    assert paths(up.files) == ["src/ServerScriptService/Main.server.blood", "src/ServerScriptService/Main/Rules.luau", "tree.txt"]
+    assert up.removed == ["src/ReplicatedStorage/Rules.blood", "src/ServerScriptService/Main/Rules.blood"]
+    let next = files.clone()
+    for path in up.removed { drop_file(mut next, path) }
+    for f in up.files { put(mut next, f.path, f.data) }
+    assert build(b, next)?.data == b
+    assert update(b, b, next)?.files.is_empty()
+}
+
+test "Blood scripts changed on both sides are conflicts" {
+    let old = coded()?
+    let new = coded()?
+    new.set_bytes(new.find("ServerScriptService/Main") ?? 0, "Source", b"print(3)\n")?
+    new.set_bytes(new.find("ReplicatedStorage/Rules") ?? 0, "Source", b"return 3\n")?
+    let a = old.save()?
+    let b = new.save()?
+    let files = turned(a, unpack(a)?, true)?
+    let name = "src/ServerScriptService/Main.server.blood"
+    let start = read(files, name)
+    // A changed value, an unreadable file and a mere comment are all work.
+    for text in [start.replace("= 1", "= 2"), "//! luau\nnamespace main\nnope {\n", start.replace("start", "my note")] {
+        assert text != start
+        put(mut files, name, std.bytes.of_str(text))
+        let up = update(a, b, files)?
+        assert up.conflicts == [name.clone()]
+        assert paths(up.files) == ["src/ReplicatedStorage/Rules.blood"]
+        // Without news for this script, it stays as it is.
+        assert update(a, a, files)?.conflicts.is_empty() && update(a, a, files)?.files.is_empty()
+    }
+    // Windows line ends are not work.
+    put(mut files, name, std.bytes.of_str(start.replace("\n", "\r\n")))
+    assert update(a, b, files)?.conflicts.is_empty()
+    // Both sides want the same.
+    put(mut files, name, std.bytes.of_str(start.replace("= 1", "= 2")))
+    new.set_bytes(new.find("ServerScriptService/Main") ?? 0, "Source", b"local a = 2\nprint(a)\n")?
+    assert update(a, new.save()?, files)?.conflicts.is_empty()
+    // Two versions of one script.
+    put(mut files, "src/ServerScriptService/Main.server.luau", b"print(4)\n")
+    assert update(a, b, files)?.conflicts.contains(name)
+}
