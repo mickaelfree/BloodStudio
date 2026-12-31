@@ -684,6 +684,14 @@ export class Workspace {
     } catch { return false; }
   }
 
+  async supportsMesh() {
+    if (this.#options.portable || this.#options.engine === false) return false;
+    try {
+      const mesh = await import('./mesh.mjs');
+      return await mesh.probe();
+    } catch { return false; }
+  }
+
   async supportsTranspile() {
     if (this.#options.engine === false || this.#options.rustudio) return false;
     if (this.#transpiler) return true;
@@ -873,6 +881,19 @@ export class Workspace {
           if (error instanceof WorkspaceError) throw error;
           const line = /^ui line (\d{1,6}):/.exec(error.stderr?.toString())?.[1];
           throw new WorkspaceError('UI operation failed' + (line ? ' at line ' + line : '') + '.');
+        }
+      }
+      if (name === 'sculta_eval' || name === 'sculta_import' || name === 'sculta_check' ||
+          name === 'sculta_rig' || name === 'sculta_weights' || name === 'sculta_animate' ||
+          name === 'blender_status' || name === 'blender_mesh') {
+        check(!this.#options.portable && this.#options.engine !== false, 'Mesh tools are unavailable in portable mode.');
+        if (name !== 'blender_status' && name !== 'blender_mesh')
+          check(await this.supportsMesh(), 'ScultaBlood is not built. Run python3 tools/build_sculta.py.');
+        const mesh = await import('./mesh.mjs');
+        try { return await mesh.runTool(await this.workspaceRoot(args.workspace), name, args); }
+        catch (err) {
+          if (err instanceof mesh.MeshError) throw new WorkspaceError(err.message);
+          throw err;
         }
       }
       if (name === 'list_workspaces' || name === 'fork_project') {

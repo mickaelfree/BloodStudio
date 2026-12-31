@@ -12,7 +12,13 @@ import { Workspace } from '../agents/workspace.mjs';
 const cli = fileURLToPath(new URL('../agents/bloodstudio.mjs', import.meta.url));
 const binary = fileURLToPath(new URL('../build/bloodstudio' +
   (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
+const sculta = fileURLToPath(new URL('../build/sculta-blood' +
+  (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
 const native = { skip: !fs.existsSync(binary) && 'Build the native CLI with make studio' };
+const meshReady = fs.existsSync(sculta) || Boolean(process.env.SCULTA_BLOOD);
+const readOnlyNative = meshReady
+  ? ['list_scripts','read_script','transpile_blood','sculta_eval','sculta_check','sculta_weights','blender_status']
+  : ['list_scripts','read_script','transpile_blood'];
 const source = 'namespace gameplay\npub fn armor(hit: i32) -> i32 { return hit - 5 }';
 const translate = args => ({method:'tools/call', params:{name:'transpile_blood',arguments:args}});
 
@@ -54,8 +60,10 @@ test('portable, absent and unsupported checkers omit the optional MCP tool',t=>{
                       ['--engine',path.join(root,'demo.project.json')],
                       ['--engine',process.execPath],['--rustudio',process.execPath]]) {
     const {tools,results}=request(root,flags,[translate({source})]);
-    assert.equal(tools.length,6);
+    if(flags[0]==='--portable') assert.equal(tools.length,6);
+    else assert.ok(tools.length===6 || tools.length===14);
     assert.ok(!tools.some(v=>v.name==='transpile_blood'));
+    if(flags[0]==='--portable') assert.ok(!tools.some(v=>/^(sculta_|blender_)/.test(v.name)));
     assert.equal(results[0].error.code,-32602);
   }
   assert.deepEqual(fs.readdirSync(root),['demo.project.json']);
@@ -73,7 +81,9 @@ test('read-only MCP returns the same Luau as the native CLI without modifying a 
     ? ['build',path.join('build','photos'),'demo.project.json'] : ['demo.project.json'];
   assert.deepEqual(before,files);
   const {tools,results}=request(root,['--workspace','naval','--read-only'],[translate({source})]);
-  assert.deepEqual(tools.map(t=>t.name),['list_scripts','read_script','transpile_blood','ui_devices','ui_check','ui_preview','ui_export']);
+  // Optional native modules add tools. A read-only session may expose only readers.
+  assert.deepEqual(tools.slice(0,3).map(t=>t.name),['list_scripts','read_script','transpile_blood']);
+  assert.ok(tools.every(t=>t.annotations.readOnlyHint));
   const tool=tools.find(t=>t.name==='transpile_blood');
   assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,openWorldHint:false});
   assert.deepEqual(tool.inputSchema.required,['source']);

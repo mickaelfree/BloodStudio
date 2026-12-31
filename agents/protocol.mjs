@@ -79,6 +79,45 @@ const uiTools = [
     annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false} }
 ];
 
+const meshTools = [
+  ['sculta_eval', 'Evaluate Sculta source with the native sculta-blood CLI. Does not write project files.',
+    { source: { ...text('Sculta source, up to 256 KiB of UTF-8.'), minLength:1 },
+      scene: text('Optional "true" or "false". Export or measure every part when true.'),
+      preview: text('Optional "true" or "false". Also render an isometric preview when true.') },
+    ['source'], true],
+  ['sculta_import', 'Import a project-relative OBJ or GLB through sculta-blood and return JSON. Writes no files.',
+    { path: text('Project-relative .obj or .glb path.') }, ['path'], false],
+  ['sculta_check', 'Check a project-relative mesh with sculta-blood for Roblox MeshPart or accessory limits.',
+    { path: text('Project-relative mesh path.'), kind: text('Optional meshpart or accessory.') }, ['path'], true],
+  ['sculta_rig', 'Build a skeleton, skin weights, locomotion clips and optional LODs, then export animated glTF.',
+    { kind: text('Optional biped, quadruped or walker template.'),
+      path: text('Optional project-relative .rig path or template name.'),
+      out: text('Optional new project-relative .glb path.'),
+      preview: text('Optional new project-relative .png path.'),
+      clip: text('Optional clip name such as walk or grab.'),
+      time: text('Optional pose time in seconds.') }, [], false],
+  ['sculta_weights', 'Inspect automatic skin weights, with an optional VERTEX BONE WEIGHT override.',
+    { kind: text('Optional biped, quadruped or walker template.'),
+      path: text('Optional project-relative .rig path or template name.'),
+      override: text('Optional "VERTEX BONE WEIGHT" override.') }, [], true],
+  ['sculta_animate', 'Pose a rig clip and optionally export the animated GLB or a preview PNG.',
+    { kind: text('Optional biped, quadruped or walker template.'),
+      path: text('Optional project-relative .rig path or template name.'),
+      clip: text('Clip name: walk, run, jump, fall, grab or down.'),
+      time: text('Optional pose time in seconds.'),
+      out: text('Optional new project-relative .glb path.'),
+      preview: text('Optional new project-relative .png path.') }, [], false],
+  ['blender_status', 'Report whether a local Blender executable is available for the optional mesh pipeline.',
+    {}, [], true],
+  ['blender_mesh', 'Clean, decimate or convert a project mesh with Blender. Writes a new output file. Skips if Blender is missing.',
+    { input: text('Project-relative source mesh path.'), output: text('Project-relative new .fbx or .obj path.'),
+      decimate: text('Optional collapse ratio in (0, 1].'), tris: text('Optional positive triangle budget.'),
+      cleanup: text('Optional "true" or "false".') }, ['input','output'], false]
+].map(([name, description, properties, required, readOnlyHint]) => ({
+  name, description, inputSchema: { type:'object', properties, required, additionalProperties:false },
+  annotations: { readOnlyHint, destructiveHint: name === 'blender_mesh', openWorldHint:false }
+}));
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
@@ -108,6 +147,10 @@ export function createSession(ws, { scope, readOnly = false, photoPreview = fals
       if (await ws.supportsTranspile?.()) available.push(transpile);
       if (!readOnly && ws.supportsPhoto?.()) available.push(photoTool(scope,scope && photoPreview));
       if (await ws.supportsUi?.()) available.push(...uiTools);
+      if (await ws.supportsMesh?.()) {
+        for (const tool of meshTools)
+          if (!readOnly || tool.annotations.readOnlyHint) available.push(tool);
+      }
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},

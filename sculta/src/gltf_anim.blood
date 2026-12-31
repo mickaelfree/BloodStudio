@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Animated glTF 2.0 / GLB export: skins, joints, attachments, clips and LODs.
+namespace scultab
+
+priv fn gltf_pad(mut bin: std.bytes.Bytes) {
+    while bin.len() % 4 != 0 { bin.push_byte(0) }
+}
+
+priv fn gltf_f32(mut bin: std.bytes.Bytes, x: f64) fails { Unsupported } {
+    let n = x.to_f32()
+    if !n.is_finite() { fail Unsupported {} }
+    bin.push_u32_le(n.to_bits())
+}
+
+priv fn gltf_vec3(mut bin: std.bytes.Bytes, p: V) fails { Unsupported } {
+    gltf_f32(mut bin, p.x)?
+    gltf_f32(mut bin, p.y)?
+    gltf_f32(mut bin, p.z)?
+}
+
+priv fn gltf_join(parts: Vec<str>) -> str { std.text.join(parts, ",") }
+
+priv fn gltf_mesh_buffers(mut bin: std.bytes.Bytes, mesh: Mesh, weights: Vec<Influence>, scale: f64) -> (u64, u64, u64, u64, u64, u64, V, V) fails { Unsupported } {
+    if mesh.points.is_empty() || mesh.faces.is_empty() || weights.len() != mesh.points.len() { fail Unsupported {} }
+    let start = bin.len()
+    let low = yup_point(mesh.points[0].mul(scale))
+    let high = low
+    for p in mesh.points {
+        let q = yup_point(p.mul(scale))
+        low = v(low.x.min(q.x), low.y.min(q.y), low.z.min(q.z))
+        high = v(high.x.max(q.x), high.y.max(q.y), high.z.max(q.z))
+        gltf_vec3(mut bin, q)?
+    }
+    let nstart = bin.len()
+    let normals = Vec.with_capacity<V>(mesh.points.len())
+    for _ in mesh.points { normals.push(V {}) }
+    for face in mesh.faces {
+        let n = face_normal(mesh, face)
+        for index in face {
+            if index >= normals.len() { fail Unsupported {} }
+            normals[index] = normals[index].add(n)
+        }
+    }
+    for n in normals {
+        let d = n.unit()
+        gltf_vec3(mut bin, yup_point(if d.norm() > 0.0 { d } else { v(0.0,0.0,1.0) }))?
+    }
+    let jstart = bin.len()
+    for inf in weights {
+        for k in 0u64..4 {
+            let j = if k < inf.joints.len() { inf.joints[k] } else { 0 }
+            if j > 255 { fail Unsupported {} }
+            bin.push_byte(j.to_u8())
+        }
+    }
+    gltf_pad(mut bin)
+    let wstart = bin.len()
+    for inf in weights {
+        for k in 0u64..4 {
+            let w = if k < inf.weights.len() { inf.weights[k] } else { 0.0 }
+            gltf_f32(mut bin, w)?
+        }
+    }
+    let istart = bin.len()
+    let corners = Vec.new<u64>()
+    let icount = 0u64
+    let short = mesh.points.len() <= 65535
+    for face in mesh.faces {
+        face_triangles(mut corners, mesh, face)
+        for index in corners {
+            if index >= mesh.points.len() { fail Unsupported {} }
+            if short { bin.push_u16_le(index.to_u16()) } else { bin.push_u32_le(index.to_u32()) }
+            icount += 1
+        }
+    }
+    gltf_pad(mut bin)
+    (start, nstart, jstart, wstart, istart, icount, low, high)
+}
+
+priv fn gltf_ibm(mut bin: std.bytes.Bytes, ibms: Vec<Vec<f64>>, scale: f64) fails { Unsupported } {
+    for m in ibms {
+        let y = yup_mat(m)?
+        // Mesh positions were scaled into metres. Bind matrices stay in metres too.
+        y[12] = y[12] * scale
+        y[13] = y[13] * scale
+        y[14] = y[14] * scale
+        for i in 0u64..16 { gltf_f32(mut bin, y[i])? }
+    }
+}
+
+pub fn glb_rig(rig: Rig, lods: bool) -> Vec<u8> fails { Unsupported } {
+    if rig.bones.is_empty() || rig.mesh.points.is_empty() { fail Unsupported {} }
+    let scale = glb_scale(rig.unit)?
+    let work = rig.clone()
+    if work.weights.len() != work.mesh.points.len() { auto_weights(mut work)? }
+    if work.clips.is_empty() { default_clips(mut work)? }
+    if lods || work.lods.is_empty() { build_lods(mut work)? }
+    if work.lods.is_empty() { fail Unsupported {} }
+    let ibms = inverse_binds(work)?
+    let bin = std.bytes.Bytes.new()
+    let views = Vec.new<str>()
+    let accessors = Vec.new<str>()
+    let meshes = Vec.new<str>()
+    let nodes = Vec.new<str>()
+    let skins_joints = Vec.new<str>()
+
+    // Node 0 is the armature. Bone nodes follow, then attachments, then LOD meshes.
+    let bone_nodes = Vec.new<u64>()
+    for i in 0u64..work.bones.len() { bone_nodes.push(i + 1) }
+    let attach_base = 1 + work.bones.len()
+    let mesh_base = attach_base + work.attaches.len()
+
+    let children0 = Vec.new<str>()
+    for i in 0u64..work.bones.len() {
+        if work.bones[i].parent < 0 { children0.push("${i+1}") }
+    }
+    nodes.push("{\"name\":\"armature\",\"children\":[${gltf_join(children0)}]}")
+    for i in 0u64..work.bones.len() {
+        let kids = Vec.new<str>()
+        for j in 0u64..work.bones.len() {
+            if work.bones[j].parent == i.to_i64() { kids.push("${j+1}") }
+        }
+        for a in 0u64..work.attaches.len() {
+            if work.attaches[a].bone == i { kids.push("${attach_base+a}") }
+        }
+        let t = yup_point(work.bones[i].bind_t.mul(scale))
+        let r = yup_quat(work.bones[i].bind_r)?
+        let child = if kids.is_empty() { "" } else { ",\"children\":[${gltf_join(kids)}]" }
+        nodes.push("{\"name\":${std.json.encode(work.bones[i].name)},\"translation\":[${t.x},${t.y},${t.z}],\"rotation\":[${r.x},${r.y},${r.z},${r.w}]$child}")
+        skins_joints.push("${i+1}")
+    }
+    for a in work.attaches {
+        let t = yup_point(a.offset.mul(scale))
+        nodes.push("{\"name\":${std.json.encode(a.name)},\"translation\":[${t.x},${t.y},${t.z}],\"extras\":{\"sculta_attach\":true}}")
+    }
+
+    let lod_count = if lods { work.lods.len() } else { 1 }
+    for li in 0u64..lod_count {
+        let mesh = work.lods[li]
+        let weights = work.lod_weights[li]
+        let (p0, n0, j0, w0, i0, icount, low, high) = gltf_mesh_buffers(mut bin, mesh, weights, scale)?
+        let nv = mesh.points.len()
+        let view = views.len()
+        let acc = accessors.len()
+        views.push("{\"buffer\":0,\"byteOffset\":$p0,\"byteLength\":${nv*12},\"target\":34962}")
+        views.push("{\"buffer\":0,\"byteOffset\":$n0,\"byteLength\":${nv*12},\"target\":34962}")
+        views.push("{\"buffer\":0,\"byteOffset\":$j0,\"byteLength\":${nv*4},\"target\":34962}")
+        views.push("{\"buffer\":0,\"byteOffset\":$w0,\"byteLength\":${nv*16},\"target\":34962}")
+        let idx_bytes = if nv <= 65535 { icount * 2 } else { icount * 4 }
+        views.push("{\"buffer\":0,\"byteOffset\":$i0,\"byteLength\":$idx_bytes,\"target\":34963}")
+        accessors.push("{\"bufferView\":$view,\"componentType\":5126,\"count\":$nv,\"max\":[${high.x},${high.y},${high.z}],\"min\":[${low.x},${low.y},${low.z}],\"type\":\"VEC3\"}")
+        accessors.push("{\"bufferView\":${view+1},\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"}")
+        accessors.push("{\"bufferView\":${view+2},\"componentType\":5121,\"count\":$nv,\"type\":\"VEC4\"}")
+        accessors.push("{\"bufferView\":${view+3},\"componentType\":5126,\"count\":$nv,\"type\":\"VEC4\"}")
+        let ctype: u64 = if nv <= 65535 { 5123 } else { 5125 }
+        accessors.push("{\"bufferView\":${view+4},\"componentType\":$ctype,\"count\":$icount,\"type\":\"SCALAR\"}")
+        meshes.push("{\"name\":${std.json.encode("${work.name}_lod$li")},\"primitives\":[{\"attributes\":{\"POSITION\":$acc,\"NORMAL\":${acc+1},\"JOINTS_0\":${acc+2},\"WEIGHTS_0\":${acc+3}},\"indices\":${acc+4},\"mode\":4}]}")
+        nodes.push("{\"name\":${std.json.encode("lod$li")},\"mesh\":$li,\"skin\":0,\"extras\":{\"lod\":$li}}")
+    }
+
+    let ibm_off = bin.len()
+    gltf_ibm(mut bin, ibms, scale)?
+    let ibm_view = views.len()
+    views.push("{\"buffer\":0,\"byteOffset\":$ibm_off,\"byteLength\":${ibms.len()*64}}")
+    let ibm_acc = accessors.len()
+    accessors.push("{\"bufferView\":$ibm_view,\"componentType\":5126,\"count\":${ibms.len()},\"type\":\"MAT4\"}")
+
+    let animations = Vec.new<str>()
+    for clip in work.clips {
+        let samplers = Vec.new<str>()
+        let channels = Vec.new<str>()
+        for track in clip.tracks {
+            if track.times.is_empty() || track.rots.len() != track.times.len() { fail Unsupported {} }
+            let tmin = track.times[0]
+            let tmax = track.times[track.times.len()-1]
+            let t_off = bin.len()
+            for t in track.times { gltf_f32(mut bin, t)? }
+            gltf_pad(mut bin)
+            let t_view = views.len()
+            views.push("{\"buffer\":0,\"byteOffset\":$t_off,\"byteLength\":${track.times.len()*4}}")
+            let t_acc = accessors.len()
+            accessors.push("{\"bufferView\":$t_view,\"componentType\":5126,\"count\":${track.times.len()},\"max\":[$tmax],\"min\":[$tmin],\"type\":\"SCALAR\"}")
+            if track.has_rot {
+                let r_off = bin.len()
+                for q0 in track.rots {
+                    let q = yup_quat(q0)?
+                    gltf_f32(mut bin, q.x)?
+                    gltf_f32(mut bin, q.y)?
+                    gltf_f32(mut bin, q.z)?
+                    gltf_f32(mut bin, q.w)?
+                }
+                let r_view = views.len()
+                views.push("{\"buffer\":0,\"byteOffset\":$r_off,\"byteLength\":${track.rots.len()*16}}")
+                let r_acc = accessors.len()
+                accessors.push("{\"bufferView\":$r_view,\"componentType\":5126,\"count\":${track.rots.len()},\"type\":\"VEC4\"}")
+                let s_rot = samplers.len()
+                samplers.push("{\"input\":$t_acc,\"interpolation\":\"LINEAR\",\"output\":$r_acc}")
+                channels.push("{\"sampler\":$s_rot,\"target\":{\"node\":${track.bone+1},\"path\":\"rotation\"}}")
+            }
+            if track.has_trans {
+                if track.trans.len() != track.times.len() { fail Unsupported {} }
+                let p_off = bin.len()
+                for tr in track.trans { gltf_vec3(mut bin, yup_point(tr.mul(scale)))? }
+                gltf_pad(mut bin)
+                let p_view = views.len()
+                views.push("{\"buffer\":0,\"byteOffset\":$p_off,\"byteLength\":${track.trans.len()*12}}")
+                let p_acc = accessors.len()
+                accessors.push("{\"bufferView\":$p_view,\"componentType\":5126,\"count\":${track.trans.len()},\"type\":\"VEC3\"}")
+                let s_tr = samplers.len()
+                samplers.push("{\"input\":$t_acc,\"interpolation\":\"LINEAR\",\"output\":$p_acc}")
+                channels.push("{\"sampler\":$s_tr,\"target\":{\"node\":${track.bone+1},\"path\":\"translation\"}}")
+            }
+        }
+        if channels.is_empty() { continue }
+        animations.push("{\"name\":${std.json.encode(clip.name)},\"channels\":[${gltf_join(channels)}],\"samplers\":[${gltf_join(samplers)}]}")
+    }
+
+    let roots = Vec.new<str>()
+    roots.push("0")
+    for i in 0u64..lod_count { roots.push("${mesh_base+i}") }
+    let json = "{\"accessors\":[${gltf_join(accessors)}],\"animations\":[${gltf_join(animations)}],\"asset\":{\"generator\":\"ScultaBlood rig\",\"version\":\"2.0\"},\"bufferViews\":[${gltf_join(views)}],\"buffers\":[{\"byteLength\":${bin.len()}}],\"meshes\":[${gltf_join(meshes)}],\"nodes\":[${gltf_join(nodes)}],\"scene\":0,\"scenes\":[{\"nodes\":[${gltf_join(roots)}]}],\"skins\":[{\"inverseBindMatrices\":$ibm_acc,\"joints\":[${gltf_join(skins_joints)}],\"skeleton\":1}]}"
+    while json.len() % 4 != 0 { json.push(" ") }
+    gltf_pad(mut bin)
+    let size = 28 + json.len() + bin.len()
+    if size > 4294967295 { fail Unsupported {} }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_str("JSON")
+    out.push_str(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(bin.view_of())
+    out.into_vec()
+}
+
+pub fn rig_json(rig: Rig) -> str {
+    let bones = Vec.new<str>()
+    for b in rig.bones {
+        bones.push("{\"name\":${std.json.encode(b.name)},\"parent\":${b.parent}}")
+    }
+    let attaches = Vec.new<str>()
+    for a in rig.attaches {
+        attaches.push("{\"name\":${std.json.encode(a.name)},\"bone\":${std.json.encode(rig.bones[a.bone].name)}}")
+    }
+    let clips = Vec.new<str>()
+    for c in rig.clips { clips.push(std.json.encode(c.name)) }
+    let lods = Vec.new<str>()
+    for i in 0u64..rig.lods.len() {
+        let tris = 0u64
+        for face in rig.lods[i].faces { if face.len() >= 3 { tris += face.len() - 2 } }
+        lods.push("{\"lod\":$i,\"tris\":$tris,\"verts\":${rig.lods[i].points.len()}}")
+    }
+    "{\"ok\":true,\"name\":${std.json.encode(rig.name)},\"kind\":${std.json.encode(rig.kind)},\"bones\":[${gltf_join(bones)}],\"attachments\":[${gltf_join(attaches)}],\"clips\":[${gltf_join(clips)}],\"verts\":${rig.mesh.points.len()},\"lods\":[${gltf_join(lods)}]}"
+}

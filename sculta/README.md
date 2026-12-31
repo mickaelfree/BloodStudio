@@ -17,4 +17,20 @@ sculta-blood render --strict --no-fs --scene --view iso --size 768 --out preview
 
 Use the executable in `build/` or put it on PATH. The CLI accepts at most 256 KiB of UTF-8. It rejects unsupported syntax before writing output. Output files must be new. For multi-file exports use a private empty staging directory and consume the results only on success. A filesystem error may leave earlier outputs in the staging directory.
 
-The parser supports named solids, transformations and colors. Boolean operations, arbitrary file imports, and general Sculta programs are outside the subset. The opaque RGB preview uses flat triangle lighting, an orthographic view and a depth buffer. Its 64–2048 pixel square PNG is specific to BloodStudio. It does not reproduce the upstream renderer's lighting or transparency. GLB keeps materials and mesh geometry. The separate Roblox adapter approximates curved objects with blocks.
+The parser supports named solids, transformations, colors, mesh booleans (`union`, `difference`, `intersection`), UV projection, and low-poly helpers (`triangulate`, `weld`, `decimate`, `limit_tris`, `boxify`, `prepare`). `import("file.obj")` and `import("file.glb")` work unless `--no-fs` is set. Dedicated commands import or check a mesh file:
+
+```sh
+sculta-blood import model.obj --json --out model.glb
+sculta-blood check model.obj --json --kind meshpart
+sculta-blood prepare model.obj --json --kind accessory --out ready.obj
+```
+
+Roblox MeshPart checks use a 20,000 triangle cap, 4,000 for accessories, and 2,048 studs per axis. Voxel CSG is approximate. The opaque RGB preview uses flat triangle lighting, an orthographic view and a depth buffer. Its 64–2048 pixel square PNG is specific to BloodStudio. It does not reproduce the upstream renderer's lighting or transparency. GLB keeps materials, UVs and mesh geometry. The separate Roblox adapter approximates curved objects with blocks. Optional Blender cleanup lives in `tools/mesh_pipeline.py` and is skipped when Blender is absent.
+
+Skeletons, skin weights, locomotion clips, attachment points and three LODs are described in [docs/RIG.md](../docs/RIG.md):
+
+```sh
+sculta-blood rig biped --json --lods --out biped.glb --preview walk.png --clip walk
+sculta-blood weights walker --json
+sculta-blood animate quadruped --clip grab --preview grab.png
+```
