@@ -657,6 +657,25 @@ scenario("an object that took the name of a Blood addition is kept or refused", 
 		assert(answer.code == 2 and string.find(answer.text, "Tower", 1, true), answer.text)
 	end
 end)
+scenario("a Blood addition never replaces an older object in silence", function()
+	local data = h.game("Obby")
+	local root = h.import("Obby")
+	h.write(root, "code/server/Main.blood", "namespace main\n\npub fn main() {\n    print(\"Blood\")\n}\n")
+	local answer = h.studio({ "build", root })
+	if not answer.ok then
+		assert(answer.code == 2 and string.find(answer.text, "ServerScriptService/Main", 1, true), answer.text)
+		return
+	end
+	-- Accepted: then the older script is still there, beside the new one.
+	local kept = false
+	local old = format.read(data)
+	local _, _, find = format.paths(old)
+	local code = format.get(find["ServerScriptService/Main"], "Source")
+	for _, node in format.read(h.read(root, "build/Obby.rbxl")).nodes do
+		if node.class == "Script" and format.get(node, "Source") == code then kept = true end
+	end
+	assert(kept, "the older script was replaced, answer: " .. answer.text)
+end)
 scenario("removing a Blood addition removes only it", function()
 	local root, cloud = pulled("Studio", fs.readFile(FIXTURES .. "/baseplate-751.rbxl"))
 	local first = cloud.online()
@@ -773,4 +792,4 @@ scenario("the key: missing, wrong, never written", function()
 	end
 end)
 
-h.run(63)
+h.run(64)
