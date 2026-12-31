@@ -554,6 +554,34 @@ async function renderPhoto(root, args, engine, validateCopy) {
   return result;
 }
 
+async function runUi(engine, args, source) {
+  const {bin, revision} = engine;
+  check(version(stat(bin)) === revision, 'Engine changed.');
+  const running = execute(bin, args, {
+    cwd:path.dirname(bin), windowsHide:true, shell:false, timeout:8000,
+    killSignal:'SIGKILL', maxBuffer:8 * MiB, encoding:'buffer'
+  });
+  if (running.child.stdin) {
+    running.child.stdin.on('error', () => {});
+    running.child.stdin.end(source, 'utf8');
+  }
+  const { stdout } = await running;
+  return stdout;
+}
+
+function uiSource(source) {
+  check(typeof source === 'string' && source.length && Buffer.byteLength(source) <= 1048576 &&
+    !source.includes('\0') && Buffer.from(source).toString() === source,
+    'Expected a non-empty UTF-8 UI document of at most 1 MiB.');
+  return source;
+}
+
+function uiDevice(device) {
+  if (device === undefined || device === '') return [];
+  check(['phone','tablet','pc','console'].includes(device), 'Unknown device preset.');
+  return [device];
+}
+
 function previous(root) {
   if (!inspect(root, output)) return null;
   const sum = digest(read(root, output, placeLimit).data);
@@ -618,6 +646,7 @@ export class Workspace {
   #reads = new Map();
   #transpiler;
   #photo;
+  #uiEngine;
 
   constructor(rootDir, options = {}) {
     const dir = path.resolve(rootDir);
@@ -636,6 +665,21 @@ export class Workspace {
       regular(info);
       fs.accessSync(photoEngine,fs.constants.X_OK);
       this.#photo = version(info);
+      return true;
+    } catch { return false; }
+  }
+
+  async supportsUi() {
+    if (this.#options.engine === false || this.#options.rustudio) return false;
+    if (this.#uiEngine) return true;
+    try {
+      const bin = executable(this.#options.engine || process.env.BLOODSTUDIO_BIN || defaultEngine);
+      const info = stat(bin);
+      if (!info?.isFile()) return false;
+      const engine = {bin, revision:version(info)};
+      const report = await runUi(engine, ['--ui-devices'], '');
+      if (!report.includes('phone 390x844') || !report.includes('themes')) return false;
+      this.#uiEngine = engine;
       return true;
     } catch { return false; }
   }
@@ -803,6 +847,33 @@ export class Workspace {
       if (name === 'transpile_blood') {
         check(this.#transpiler, 'Native Blood translation is unavailable.');
         return await translate(this.#transpiler, args.source);
+      }
+      if (name === 'ui_devices' || name === 'ui_check' || name === 'ui_preview' || name === 'ui_export') {
+        check(this.#uiEngine, 'Native Blood UI tools are unavailable.');
+        try {
+          if (name === 'ui_devices') {
+            return { devices: (await runUi(this.#uiEngine, ['--ui-devices'], '')).toString('utf8') };
+          }
+          const source = uiSource(args.source);
+          if (name === 'ui_check') {
+            return { report: (await runUi(this.#uiEngine, ['--ui-check', '-'], source)).toString('utf8') };
+          }
+          const device = uiDevice(args.device);
+          if (name === 'ui_preview') {
+            return { svg: (await runUi(this.#uiEngine, ['--ui-preview', '-', ...device], source)).toString('utf8') };
+          }
+          const format = args.format;
+          check(['rbxlx','rbxm','rbxmx','svg','png'].includes(format), 'Unknown UI export format.');
+          const flag = format === 'rbxlx' ? '--ui-export' : format === 'rbxm' ? '--ui-rbxm' :
+            format === 'rbxmx' ? '--ui-rbxmx' : format === 'svg' ? '--ui-preview' : '--ui-png';
+          const output = await runUi(this.#uiEngine, [flag, '-', ...device], source);
+          if (format === 'rbxm' || format === 'png') return { format, base64: output.toString('base64') };
+          return { format, text: output.toString('utf8') };
+        } catch (error) {
+          if (error instanceof WorkspaceError) throw error;
+          const line = /^ui line (\d{1,6}):/.exec(error.stderr?.toString())?.[1];
+          throw new WorkspaceError('UI operation failed' + (line ? ' at line ' + line : '') + '.');
+        }
       }
       if (name === 'list_workspaces' || name === 'fork_project') {
         check(args.workspace === undefined, 'This tool only operates on the main project.');

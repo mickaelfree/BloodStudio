@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Resolve Roblox scale/offset sizes, anchors, padding, lists, grids and
+// aspect constraints into absolute pixel boxes for one device viewport.
+namespace ui
+
+@derive(Copy, Show)
+pub struct Box {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+@derive(Copy)
+pub struct Resolved {
+    pub abs: Box
+    pub clip: Box
+    pub radius: f32
+    pub visible: bool
+}
+
+pub struct Layout {
+    pub device: Device
+    pub boxes: Vec<Resolved>
+}
+
+priv fn udim_px(u: UDim, span: f32) -> f32 { u.scale * span + u.offset.to_f32() }
+
+priv fn empty_box() -> Box { Box { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+priv fn inset(b: Box, l: f32, t: f32, r: f32, bot: f32) -> Box {
+    Box {
+        x: b.x + l, y: b.y + t,
+        w: (b.w - l - r).max(0.0),
+        h: (b.h - t - bot).max(0.0),
+    }
+}
+
+priv fn find_mod(doc: Document, index: u64, class_name: str) -> Option<u64> {
+    for child in doc.nodes[index].children {
+        if doc.nodes[child].class_name == class_name { return .Some(child) }
+    }
+    .None
+}
+
+priv fn gui_children(doc: Document, index: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for child in doc.nodes[index].children {
+        if is_gui_object(doc.nodes[child].class_name) { out.push(child) }
+    }
+    out
+}
+
+priv fn content_box(doc: Document, index: u64, abs: Box) -> Box {
+    let .Some(pad) = find_mod(doc, index, "UIPadding") else { return abs }
+    let n = doc.nodes[pad]
+    inset(
+        abs,
+        udim_px(n.pad_left, abs.w),
+        udim_px(n.pad_top, abs.h),
+        udim_px(n.pad_right, abs.w),
+        udim_px(n.pad_bottom, abs.h),
+    )
+}
+
+priv fn corner_radius(doc: Document, index: u64, abs: Box) -> f32 {
+    let .Some(c) = find_mod(doc, index, "UICorner") else { return 0.0 }
+    let span = abs.w.min(abs.h)
+    udim_px(doc.nodes[c].corner, span).max(0.0).min(span * 0.5)
+}
+
+priv fn measure(doc: Document, index: u64, parent: Box) -> (f32, f32) {
+    let n = doc.nodes[index]
+    let w = udim_px(n.size.x, parent.w)
+    let h = udim_px(n.size.y, parent.h)
+    let .Some(aspect_i) = find_mod(doc, index, "UIAspectRatioConstraint") else { return (w.max(0.0), h.max(0.0)) }
+    let ratio = doc.nodes[aspect_i].aspect
+    if ratio <= 0.0 { return (w.max(0.0), h.max(0.0)) }
+    // FitInside: shrink the dominant axis so width/height matches the ratio.
+    if w / h.max(0.001) > ratio { ((h * ratio).max(0.0), h.max(0.0)) }
+    else { (w.max(0.0), (w / ratio).max(0.0)) }
+}
+
+priv fn place(doc: Document, index: u64, parent: Box) -> Box {
+    let n = doc.nodes[index]
+    let size = measure(doc, index, parent)
+    let px = parent.x + udim_px(n.position.x, parent.w) - n.anchor.x * size.0
+    let py = parent.y + udim_px(n.position.y, parent.h) - n.anchor.y * size.1
+    Box { x: px, y: py, w: size.0, h: size.1 }
+}
+
+priv fn name_after(a: str, b: str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a.byte(i) != b.byte(i) { return a.byte(i) > b.byte(i) }
+    }
+    a.len() > b.len()
+}
+
+priv fn sort_children(doc: Document, mut kids: Vec<u64>, order: str) -> Vec<u64> {
+    // Insertion sort keeps the implementation small and stable.
+    for i in 1..kids.len() {
+        let current = kids[i]
+        let j = i
+        while j > 0 {
+            let prev = kids[j - 1]
+            let swap = if order == "Name" {
+                name_after(doc.nodes[prev].name, doc.nodes[current].name)
+            } else if order == "LayoutOrder" {
+                doc.nodes[prev].layout_order > doc.nodes[current].layout_order
+                    || (doc.nodes[prev].layout_order == doc.nodes[current].layout_order && prev > current)
+            } else { false }
+            if !swap { break }
+            kids[j] = prev
+            j -= 1
+        }
+        kids[j] = current
+    }
+    kids.clone()
+}
+
+priv fn align_offset(align: str, span: f32, used: f32) -> f32 {
+    if align == "Center" { ((span - used) * 0.5).max(0.0) }
+    else if align == "Right" || align == "Bottom" { (span - used).max(0.0) }
+    else { 0.0 }
+}
+
+priv fn Layout.write(mut layout: Layout, index: u64, abs: Box, clip: Box, visible: bool, radius: f32) {
+    layout.boxes[index] = Resolved { abs, clip, radius, visible }
+}
+
+priv fn layout_free(mut layout: Layout, doc: Document, index: u64, parent: Box, clip: Box, visible: bool) {
+    let n = doc.nodes[index]
+    let abs = if is_layer(n.class_name) { parent } else { place(doc, index, parent) }
+    let shown = visible && n.visible
+    layout.write(index, abs, clip, shown, corner_radius(doc, index, abs))
+    let inner = content_box(doc, index, abs)
+    let child_clip = if n.clips || n.class_name == "ScrollingFrame" { abs } else { clip }
+    if find_mod(doc, index, "UIListLayout") is .Some(list) {
+        layout_list(mut layout, doc, index, list, inner, child_clip, shown)
+    } else if find_mod(doc, index, "UIGridLayout") is .Some(grid) {
+        layout_grid(mut layout, doc, index, grid, inner, child_clip, shown)
+    } else {
+        for child in gui_children(doc, index) {
+            layout_free(mut layout, doc, child, inner, child_clip, shown)
+        }
+    }
+    for child in doc.nodes[index].children {
+        if is_modifier(doc.nodes[child].class_name) {
+            layout.write(child, abs, clip, false, 0.0)
+        }
+    }
+}
+
+priv fn layout_list(mut layout: Layout, doc: Document, _index: u64, list: u64, inner: Box, clip: Box, visible: bool) {
+    let spec = doc.nodes[list]
+    let unsorted = gui_children(doc, _index)
+    let kids = sort_children(doc, mut unsorted, spec.sort_order)
+    let vertical = spec.fill_direction != "Horizontal"
+    let gap = udim_px(spec.list_padding, if vertical { inner.h } else { inner.w })
+    let sizes = Vec.new<(f32, f32)>()
+    let total_w: f32 = 0.0
+    let total_h: f32 = 0.0
+    for child in kids {
+        let size = measure(doc, child, inner)
+        sizes.push(size)
+        if vertical {
+            total_w = total_w.max(size.0)
+            total_h += size.1
+        } else {
+            total_h = total_h.max(size.1)
+            total_w += size.0
+        }
+    }
+    if kids.len() > 1 {
+        if vertical { total_h += gap * (kids.len() - 1).to_f32() }
+        else { total_w += gap * (kids.len() - 1).to_f32() }
+    }
+    let ox = inner.x + align_offset(spec.h_align, inner.w, total_w)
+    let oy = inner.y + align_offset(spec.v_align, inner.h, total_h)
+    let cursor = 0.0
+    for i in 0..kids.len() {
+        let child = kids[i]
+        let size = sizes[i]
+        let n = doc.nodes[child]
+        let x = if vertical {
+            ox + align_offset(spec.h_align, total_w, size.0) + udim_px(n.position.x, inner.w) - n.anchor.x * size.0
+        } else { ox + cursor }
+        let y = if vertical { oy + cursor } else {
+            oy + align_offset(spec.v_align, total_h, size.1) + udim_px(n.position.y, inner.h) - n.anchor.y * size.1
+        }
+        let abs = Box { x, y, w: size.0, h: size.1 }
+        let shown = visible && n.visible
+        layout.write(child, abs, clip, shown, corner_radius(doc, child, abs))
+        let nested = content_box(doc, child, abs)
+        let child_clip = if n.clips || n.class_name == "ScrollingFrame" { abs } else { clip }
+        if find_mod(doc, child, "UIListLayout") is .Some(nested_list) {
+            layout_list(mut layout, doc, child, nested_list, nested, child_clip, shown)
+        } else if find_mod(doc, child, "UIGridLayout") is .Some(grid) {
+            layout_grid(mut layout, doc, child, grid, nested, child_clip, shown)
+        } else {
+            for grand in gui_children(doc, child) {
+                layout_free(mut layout, doc, grand, nested, child_clip, shown)
+            }
+        }
+        for m in doc.nodes[child].children {
+            if is_modifier(doc.nodes[m].class_name) { layout.write(m, abs, clip, false, 0.0) }
+        }
+        cursor += (if vertical { size.1 } else { size.0 }) + gap
+    }
+}
+
+priv fn layout_grid(mut layout: Layout, doc: Document, index: u64, grid: u64, inner: Box, clip: Box, visible: bool) {
+    let spec = doc.nodes[grid]
+    let unsorted = gui_children(doc, index)
+    let kids = sort_children(doc, mut unsorted, spec.sort_order)
+    let cw = udim_px(spec.cell_size.x, inner.w).max(1.0)
+    let ch = udim_px(spec.cell_size.y, inner.h).max(1.0)
+    let px = udim_px(spec.cell_padding.x, inner.w)
+    let py = udim_px(spec.cell_padding.y, inner.h)
+    let cols = if spec.fill_direction == "Vertical" {
+        1u64
+    } else if spec.fill_max > 0 { spec.fill_max.to_u64() }
+    else {
+        let fit = ((inner.w + px) / (cw + px)).to_u64()
+        if fit == 0 { 1 } else { fit }
+    }
+    for i in 0..kids.len() {
+        let child = kids[i]
+        let denom = if cols == 0 { 1 } else { cols }
+        let col = if spec.fill_direction == "Vertical" { i / denom } else { i % denom }
+        let row = if spec.fill_direction == "Vertical" { i % denom } else { i / denom }
+        let abs = Box {
+            x: inner.x + col.to_f32() * (cw + px),
+            y: inner.y + row.to_f32() * (ch + py),
+            w: cw, h: ch,
+        }
+        let n = doc.nodes[child]
+        let shown = visible && n.visible
+        layout.write(child, abs, clip, shown, corner_radius(doc, child, abs))
+        let nested = content_box(doc, child, abs)
+        for grand in gui_children(doc, child) {
+            layout_free(mut layout, doc, grand, nested, abs, shown)
+        }
+        for m in doc.nodes[child].children {
+            if is_modifier(doc.nodes[m].class_name) { layout.write(m, abs, clip, false, 0.0) }
+        }
+    }
+}
+
+pub fn resolve(doc: Document, device: Device) -> Layout {
+    let layout = Layout { device: device.clone(), boxes: [] }
+    for _n in doc.nodes {
+        layout.boxes.push(Resolved { abs: empty_box(), clip: empty_box(), radius: 0.0, visible: false })
+    }
+    let viewport = Box { x: 0.0, y: 0.0, w: device.width.to_f32(), h: device.height.to_f32() }
+    for root in doc.roots() {
+        let n = doc.nodes[root]
+        let top = if n.class_name == "ScreenGui" && !n.ignore_inset { device.inset_top.to_f32() } else { 0.0 }
+        let bot = if n.class_name == "ScreenGui" && !n.ignore_inset { device.inset_bottom.to_f32() } else { 0.0 }
+        let parent = Box { x: 0.0, y: top, w: viewport.w, h: (viewport.h - top - bot).max(0.0) }
+        layout_free(mut layout, doc, root, parent, viewport, true)
+    }
+    layout
+}
+
+pub fn resolve_named(doc: Document, device_name: str) -> Layout fails { Invalid } {
+    let name = if device_name == "" { doc.device.clone() } else { device_name.clone() }
+    let .Some(device) = device_named(name) else {
+        fail Invalid { line: 1, reason: "unknown device $name" }
+    }
+    resolve(doc, device)
+}

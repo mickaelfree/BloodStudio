@@ -61,6 +61,24 @@ function photoTool(scoped, allowPreview) {
   };
 }
 
+const uiSource = { ...text('Declarative Blood UI document, up to 1 MiB. Roots are ScreenGui, SurfaceGui or BillboardGui.'), minLength:1, maxLength:1048576 };
+const uiDevice = text('Optional device preset: phone, tablet, pc or console. Omit to use the document default.');
+const uiTools = [
+  { name:'ui_devices', description:'List Roblox UI device presets and theme names. Does not read or write project files.',
+    inputSchema:{ type:'object', additionalProperties:false, required:[], properties:{} },
+    annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false} },
+  { name:'ui_check', description:'Validate a declarative Roblox UI document and report instance count, theme and device.',
+    inputSchema:{ type:'object', additionalProperties:false, required:['source'], properties:{ source:uiSource } },
+    annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false} },
+  { name:'ui_preview', description:'Render an SVG preview of a Roblox UI document at a device resolution.',
+    inputSchema:{ type:'object', additionalProperties:false, required:['source'], properties:{ source:uiSource, device:uiDevice } },
+    annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false} },
+  { name:'ui_export', description:'Export a Roblox UI document to RBXLX, RBXM, RBXMX, SVG or PNG. Binary formats are base64. Never publishes.',
+    inputSchema:{ type:'object', additionalProperties:false, required:['source','format'],
+      properties:{ source:uiSource, format:text('One of rbxlx, rbxm, rbxmx, svg, png.'), device:uiDevice } },
+    annotations:{readOnlyHint:true, destructiveHint:false, openWorldHint:false} }
+];
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (id,code,message) => ({jsonrpc:'2.0', id, error:{ code, message }});
 const success = (id,result) => ({jsonrpc:'2.0', id, result});
@@ -89,6 +107,7 @@ export function createSession(ws, { scope, readOnly = false, photoPreview = fals
       phase = 'initializing';
       if (await ws.supportsTranspile?.()) available.push(transpile);
       if (!readOnly && ws.supportsPhoto?.()) available.push(photoTool(scope,scope && photoPreview));
+      if (await ws.supportsUi?.()) available.push(...uiTools);
       return success(id,{
         protocolVersion:PROTOCOL, capabilities:{tools:{listChanged:false}},
         serverInfo:{name:'bloodstudio', version:VERSION},

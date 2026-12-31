@@ -69,7 +69,7 @@ The server speaks [MCP over stdio](https://modelcontextprotocol.io/specification
 }
 ```
 
-An unrestricted session can use `list_workspaces` and `fork_project` and can edit the main project. A session with `--workspace jump` exposes `list_scripts`, `read_script`, `edit_script` and `build_place` for that copy. The native engine can also advertise the read-only `transpile_blood` tool after a successful probe. It returns Luau for one to eight [Blood functions](../studio/transpile/README.md) without applying or executing the code. Add `--read-only` to remove edits and builds. Edits require a prior read and one exact match. On a conflict, read again and review the new file.
+An unrestricted session can use `list_workspaces` and `fork_project` and can edit the main project. A session with `--workspace jump` exposes `list_scripts`, `read_script`, `edit_script` and `build_place` for that copy. The native engine can also advertise the read-only `transpile_blood` tool after a successful probe. After a separate `--ui-devices` probe it can advertise `ui_devices`, `ui_check`, `ui_preview` and `ui_export` for [declarative Roblox interfaces](../studio/ui/README.md). It returns Luau for one to eight [Blood functions](../studio/transpile/README.md) without applying or executing the code. Add `--read-only` to remove edits and builds. Edits require a prior read and one exact match. On a conflict, read again and review the new file.
 
 ## Boundaries
 
