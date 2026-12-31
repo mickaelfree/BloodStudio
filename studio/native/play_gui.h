@@ -2,7 +2,8 @@
 // The screens of the game over the 3D view, included by paint.c. Blood decides
 // what to draw and where. This file keeps one transparent layer, so that only
 // the areas that changed are drawn again. The page of the game calls
-// bs_gui_listen once with its view, then bs_gui_over after its 3D picture.
+// bs_gui_listen once with its view, bs_gui_draw with each picture made by
+// play_gui.blood, and bs_gui_over after its 3D picture.
 enum {
     GUI_X, GUI_Y, GUI_W, GUI_H, GUI_CLIP_X, GUI_CLIP_Y, GUI_CLIP_W, GUI_CLIP_H,
     GUI_BACK, GUI_INK = GUI_BACK + 4, GUI_SIZE = GUI_INK + 4, GUI_RADIUS, GUI_ALIGN_X, GUI_ALIGN_Y,
@@ -38,10 +39,8 @@ void bs_gui_listen(GtkWidget *view) {
     g_signal_connect(motion, "leave", G_CALLBACK(gui_leave), NULL);
     gtk_widget_add_controller(view, motion);
 }
-bool bs_gui_pointer(float *x, float *y) {
-    *x = (float)gui_x; *y = (float)gui_y;
-    return gui_x >= 0 && gui_y >= 0;
-}
+// "x y", or "-1 -1" when the pointer is elsewhere. The caller frees it.
+char *bs_gui_pointer(void) { return g_strdup_printf("%d %d", (int)floor(gui_x), (int)floor(gui_y)); }
 
 static void gui_color(cairo_t *cr, const float *c) {
     cairo_set_source_rgba(cr, c[0] / 255, c[1] / 255, c[2] / 255, 1 - c[3]);
@@ -57,29 +56,23 @@ static void gui_path(cairo_t *cr, double x, double y, double w, double h, double
     cairo_close_path(cr);
 }
 
-// Opens the layer. True when it is new and everything must be drawn.
-bool bs_gui_layer(int32_t w, int32_t h) {
-    bool made = false;
+static bool gui_open(int w, int h) {
+    if (w < 1 || h < 1 || w > 16384 || h > 16384) return false;
     if (gui_layer && (cairo_image_surface_get_width(gui_layer) != w || cairo_image_surface_get_height(gui_layer) != h))
         g_clear_pointer(&gui_layer, cairo_surface_destroy);
-    if (!gui_layer && w > 0 && h > 0) {
-        gui_layer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-        if (cairo_surface_status(gui_layer) != CAIRO_STATUS_SUCCESS) g_clear_pointer(&gui_layer, cairo_surface_destroy);
-        made = gui_layer != NULL;
-    }
-    return made;
+    if (!gui_layer) gui_layer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(gui_layer) != CAIRO_STATUS_SUCCESS) g_clear_pointer(&gui_layer, cairo_surface_destroy);
+    return gui_layer != NULL;
 }
-void bs_gui_end(void) {
-    if (gui_layer) cairo_surface_flush(gui_layer);
+static void gui_end(void) {
     g_clear_object(&gui_words);
     g_clear_pointer(&gui_pen, cairo_destroy);
 }
 // Empties one area, then draws only there until the next call.
-void bs_gui_area(float x, float y, float w, float h) {
-    bs_gui_end();
-    if (!gui_layer) return;
+static void gui_begin(const float *area) {
+    gui_end();
     gui_pen = cairo_create(gui_layer);
-    cairo_rectangle(gui_pen, x, y, w, h);
+    cairo_rectangle(gui_pen, area[0], area[1], area[2], area[3]);
     cairo_clip(gui_pen);
     cairo_set_operator(gui_pen, CAIRO_OPERATOR_CLEAR);
     cairo_paint(gui_pen);
@@ -164,8 +157,7 @@ static void gui_image(const float *n, const char *name, int bytes) {
     cairo_move_to(gui_pen, n[GUI_X] + 3, n[GUI_Y] + (n[GUI_H] - th) / 2);
     pango_cairo_show_layout(gui_pen, gui_words);
 }
-void bs_gui_item(int32_t kind, const float *n, size_t count, const uint8_t *text, size_t bytes) {
-    if (!gui_pen || count != GUI_NUMBERS || bytes > 1 << 20) return;
+static void gui_item(uint32_t kind, const float *n, const char *text, int bytes) {
     cairo_save(gui_pen);
     cairo_rectangle(gui_pen, n[GUI_CLIP_X], n[GUI_CLIP_Y], n[GUI_CLIP_W], n[GUI_CLIP_H]);
     cairo_clip(gui_pen);
@@ -180,7 +172,7 @@ void bs_gui_item(int32_t kind, const float *n, size_t count, const uint8_t *text
             gui_color(gui_pen, n + GUI_BACK);
             cairo_fill(gui_pen);
         }
-        if (kind == GUI_IMAGE) gui_image(n, (const char *)text, (int)bytes);
+        if (kind == GUI_IMAGE) gui_image(n, text, bytes);
         double edge = n[GUI_EDGE_W];
         if (edge > 0) {
             gui_path(gui_pen, x - edge / 2, y - edge / 2, w + edge, h + edge, r > 0 ? r + edge / 2 : 0);
@@ -190,17 +182,51 @@ void bs_gui_item(int32_t kind, const float *n, size_t count, const uint8_t *text
             cairo_stroke(gui_pen);
             cairo_set_line_join(gui_pen, CAIRO_LINE_JOIN_ROUND);
         }
-        if (kind != GUI_IMAGE && bytes) gui_text(n, (const char *)text, (int)bytes);
+        if (kind != GUI_IMAGE && bytes) gui_text(n, text, bytes);
     }
     cairo_restore(gui_pen);
 }
 
-// The element that a click would reach. No numbers: none.
-void bs_gui_hover(const float *n, size_t count) {
-    bool now = count == GUI_NUMBERS;
-    if (now) memcpy(gui_hover, n, sizeof gui_hover);
-    if (gui_view && now != gui_hovered) gtk_widget_set_cursor_from_name(gui_view, now ? "pointer" : NULL);
-    gui_hovered = now;
+typedef struct { const uint8_t *at; size_t left; bool bad; } GuiBytes;
+static uint32_t gui_whole(GuiBytes *b) {
+    uint32_t v = 0;
+    if (b->left < 4) { b->bad = true; return 0; }
+    memcpy(&v, b->at, 4);
+    b->at += 4; b->left -= 4;
+    return GUINT32_FROM_BE(v);
+}
+static void gui_numbers(GuiBytes *b, float *out, int count) {
+    for (int i = 0; i < count; i++) {
+        uint32_t v = gui_whole(b);
+        memcpy(out + i, &v, 4);
+    }
+}
+// The format is in PlayGui.picture. No bytes: nothing changed.
+void bs_gui_draw(const uint8_t *data, size_t size) {
+    GuiBytes b = {data, size, false};
+    if (!size) return;
+    int w = (int)gui_whole(&b), h = (int)gui_whole(&b);
+    if (!gui_open(w, h)) return;
+    float n[GUI_NUMBERS];
+    for (uint32_t areas = gui_whole(&b); areas && !b.bad; areas--) {
+        gui_numbers(&b, n, 4);
+        gui_begin(n);
+        for (uint32_t items = gui_whole(&b); items && !b.bad; items--) {
+            uint32_t kind = gui_whole(&b);
+            gui_numbers(&b, n, GUI_NUMBERS);
+            uint32_t bytes = gui_whole(&b);
+            if (b.bad || bytes > b.left || bytes > 1 << 20) { b.bad = true; break; }
+            gui_item(kind, n, (const char *)b.at, (int)bytes);
+            b.at += bytes; b.left -= bytes;
+        }
+    }
+    gui_end();
+    // The element that a click would reach.
+    bool over = gui_whole(&b) == 1;
+    if (over) gui_numbers(&b, gui_hover, GUI_NUMBERS);
+    over = over && !b.bad;
+    if (gui_view && over != gui_hovered) gtk_widget_set_cursor_from_name(gui_view, over ? "pointer" : NULL);
+    gui_hovered = over;
 }
 // Puts the layer, then the mark of the pointer, over the 3D picture.
 void bs_gui_over(cairo_t *cr) {

@@ -20,8 +20,11 @@ static struct {
     bool turned;
 } live;
 
+// The screens of the game, see play_gui.h.
 void bs_gui_listen(GtkWidget *view);
+void bs_gui_draw(const uint8_t *data, size_t size);
 void bs_gui_over(cairo_t *cr);
+char *bs_gui_pointer(void);
 
 static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)area; (void)data;
@@ -135,6 +138,7 @@ static void live_build(void) {
     live.view = gtk_drawing_area_new();
     gtk_widget_set_focusable(live.view, TRUE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(live.view), live_draw, NULL, NULL);
+    bs_gui_listen(live.view);
     live.note = style(gtk_label_new(""), "title");
     gtk_label_set_wrap(GTK_LABEL(live.note), TRUE);
     gtk_widget_set_halign(live.note, GTK_ALIGN_CENTER);
@@ -154,7 +158,6 @@ static void live_build(void) {
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "leave", G_CALLBACK(live_blur), NULL);
     gtk_widget_add_controller(live.view, focus);
-    bs_gui_listen(live.view);
     gtk_stack_add_named(GTK_STACK(stack), live.page, "play");
 }
 
@@ -330,9 +333,10 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 26 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 28 of bs_set and bs_get. live.blood gives them names.
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
+    if (field == 27) { bs_gui_draw(text, n); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);
@@ -360,6 +364,7 @@ static char *live_get(int32_t field) {
         live.h = live.view ? gtk_widget_get_height(live.view) : 0;
         return g_strdup_printf("%d %d", live.w, live.h);
     }
+    if (field == 28) return bs_gui_pointer();
     char x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_dtostr(x, sizeof x, (double)current.x);
     g_ascii_dtostr(y, sizeof y, (double)current.y);

@@ -76,7 +76,11 @@ round(name, 8)
 local close = new("TextButton", help, { Name = "Close", ZIndex = 11, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -18), Size = UDim2.new(0, 140, 0, 42), Text = "Compris", BackgroundColor3 = blue, Font = Enum.Font.GothamBold })
 round(close, 21)
 
-shopTab.Activated:Connect(function() shop.Visible = not shop.Visible end)
+shopTab.Activated:Connect(function()
+	shop.Visible = not shop.Visible
+	print(shop.Visible and "shop open" or "shop closed")
+end)
+list:GetPropertyChangedSignal("CanvasPosition"):Connect(function() print("list " .. list.CanvasPosition.Y) end)
 bagTab.Activated:Connect(function() sack.Visible = not sack.Visible end)
 helpTab.Activated:Connect(function() help.Visible = true end)
 close.Activated:Connect(function() help.Visible = false end)
