@@ -2,6 +2,14 @@
 // GTK widgets for the desktop commands declared in menus.blood and ribbon.blood.
 #include "tabler.h"
 
+// Script tools of an open Roblox game. Same numbers as actions.blood. Up to
+// SCRIPT_BUTTONS they are menu commands, from SCRIPT_RUNS answers of studio.
+enum { SCRIPT_SUMMARY=129, SCRIPT_COMMAND=130, SCRIPT_TO_BLOOD=132, SCRIPT_TO_LUAU=133, SCRIPT_SEARCH=134,
+       SCRIPT_BUTTONS=135, SCRIPT_OPEN=137, SCRIPT_ERROR=139, SCRIPT_BUSY=140, SCRIPT_DELETE=141 };
+static GSList *script_buttons;
+static GtkWidget *script_summary;
+void bs_script_event(int what,const char *text);
+
 extern void bs_launcher(GtkWindow *win);
 extern void bs_agents(GtkWindow *win);
 extern void bs_publish(GtkWindow *win,const uint8_t *xml,size_t len);
@@ -134,6 +142,7 @@ void bs_fresh(void) {
     gtk_editable_set_text(GTK_EDITABLE(property_filter),"");
 }
 static void request(int id) {
+    if (id>=SCRIPT_COMMAND) { if (project_view) bs_script_event(id,""); return; }
     if (binary_dock && !docked_command(id)) return;
     if (binary_dock && id==90) { bs_close_binary(); return; }
     if((id==4 || id==5) && page) {
@@ -198,14 +207,18 @@ static void command_clicked(GtkWidget *w,gpointer data) {
 static GtkWidget *command(int id,GtkWidget *child,const char *css,const char *tip) {
     GtkWidget *button=style(gtk_button_new(),css);
     gtk_button_set_child(GTK_BUTTON(button),child);
-    if(id>0) {
+    if(tip) g_object_set_data_full(G_OBJECT(button),"tip",g_strdup(tip),g_free);
+    if(id>=SCRIPT_COMMAND) {
+        script_buttons=g_slist_prepend(script_buttons,button);
+        g_signal_connect(button,"clicked",G_CALLBACK(command_clicked),GINT_TO_POINTER(id));
+    } else if(id>0) {
         if(!buttons[id]) buttons[id]=button;
         instances[id]=g_slist_prepend(instances[id],button);
         g_signal_connect(button,"clicked",G_CALLBACK(command_clicked),GINT_TO_POINTER(id));
         if(tip) gtk_widget_set_tooltip_text(button,tip);
     } else {
         gtk_widget_set_sensitive(button,FALSE);
-        g_autofree char *reason=g_strdup_printf("%s · Unavailable in this build",tip?tip:"");
+        g_autofree char *reason=g_strdup_printf("%s · Pas encore disponible dans Blood Studio",tip?tip:"");
         gtk_widget_set_tooltip_text(button,reason);
     }
     return button;
@@ -233,7 +246,12 @@ void bs_menu(const uint8_t *name,size_t n) {
     append(menu_strip,popup(text,menu_items,316,680));
 }
 void bs_item(int32_t id,const uint8_t *name,size_t n,const uint8_t *key,size_t k) {
-    if(!n) { append(menu_items,gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)); return; }
+    if(!n && !id) { append(menu_items,gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)); return; }
+    if(id==SCRIPT_SUMMARY) {
+        script_summary=style(label("","muted"),"choice");
+        append(menu_items,script_summary);
+        return;
+    }
     g_autofree char *text=copy_text(name,n), *shortcut=copy_text(key,k);
     GtkWidget *line=box(false,4);
     append(line,wide(label(text,"caption")));
@@ -314,7 +332,9 @@ void bs_button(int32_t group,int32_t id,const uint8_t *name,size_t n,const uint8
         } else append(child,image);
         if(group) append(child,gtk_label_new(text));
     }
-    GtkWidget *button=command(id,child,styles[group],id==28?"Rotate 90° around Y  ·  Ctrl+R":id==31?"Drag horizontally by 60 px per 90° turn  ·  Ctrl+4":text);
+    GtkWidget *button=command(id,child,styles[group],id==28?"Rotate 90° around Y  ·  Ctrl+R":id==31?"Drag horizontally by 60 px per 90° turn  ·  Ctrl+4":
+        id==SCRIPT_COMMAND?"Convertir tous les scripts du jeu en Blood":id==SCRIPT_COMMAND+1?"Convertir tous les scripts du jeu en Luau":
+        id==SCRIPT_SEARCH?"Rechercher dans tous les scripts  ·  Ctrl+Maj+F":text);
     if(group==1) gtk_widget_set_hexpand(button,FALSE);
     if(group==3) style(button,symbol);
     if(group==3 || group==4) wide(button);
@@ -548,7 +568,19 @@ static void top(GtkWidget *root) {
     ribbon_view=style(scroll(ribbons,true),"ribbon-view");
     append(root,size(ribbon_view,-1,59));
 }
+static gboolean script_key(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
+    (void)c; (void)code; (void)data;
+    if(!project_view || !(state&GDK_CONTROL_MASK) || !(state&GDK_SHIFT_MASK) || (state&GDK_ALT_MASK)) return FALSE;
+    key=gdk_keyval_to_lower(key);
+    int id=key==GDK_KEY_f?SCRIPT_SEARCH:key==GDK_KEY_b?SCRIPT_TO_BLOOD:key==GDK_KEY_l?SCRIPT_TO_LUAU:0;
+    if(id) bs_script_event(id,"");
+    return id!=0;
+}
 static void desktop(void) {
+    GtkEventController *script_keys=gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(script_keys,GTK_PHASE_CAPTURE);
+    g_signal_connect(script_keys,"key-pressed",G_CALLBACK(script_key),NULL);
+    gtk_widget_add_controller(GTK_WIDGET(win),script_keys);
     gtk_window_set_default_size(win,1360,781);
     GtkWidget *empty=box(false,0);
     gtk_window_set_titlebar(win,empty);
@@ -631,4 +663,481 @@ void bs_unmount_binary(void) {
     GtkWidget *target = restore_query && shown(script_query) ? script_query : script;
     if (page && target==script_query) gtk_entry_grab_focus_without_selecting(GTK_ENTRY(script_query));
     else gtk_widget_grab_focus(page ? target : canvas);
+}
+
+// Script tools. Blood decides. An event of the script tools travels as the
+// answer of a studio command with a negative number, which every view lets through.
+extern int32_t bs_next(int32_t *value,float *x,float *y);
+extern void bs_refresh(int32_t next,int32_t tool,bool selected,bool code,bool grid,bool snap,bool pasted);
+extern bool bs_project_run(int32_t kind,const uint8_t *root,size_t rn,const uint8_t *verb,size_t vn);
+extern void bs_project_test(const uint8_t *folder,size_t len);
+static GtkWidget *code_view; // Defined in project.h with the code page.
+static GtkWidget *code_chip, *code_turn, *code_note;
+static bool converting;
+static int builds;
+
+void bs_script_event(int what,const char *text) {
+    bs_path(122,text);
+    ((Input *)g_queue_peek_tail(&queue))->value=-what;
+}
+
+int32_t bs_script_command(void) { return -current.value; }
+
+int32_t bs_next_command(int32_t *value,float *x,float *y) {
+    for(;;) {
+        int32_t kind=bs_next(value,x,y);
+        if(kind==122) {
+            if(*value<0) return SCRIPT_COMMAND;
+            if(*value==BS_RUN_EDIT) {
+                if(builds) builds--;
+                // After project.blood has put a refused file back.
+                bs_script_event(SCRIPT_ERROR,current.path ? current.path : "");
+            }
+            return kind;
+        }
+        if(converting && kind==121) continue; // The next periodic update will do.
+        // studio is rewriting src/: nothing else may write or send it.
+        int instead=converting && (kind==97 || kind==98 || (kind>=123 && kind<=127)) ? SCRIPT_BUSY :
+                    kind==127 ? SCRIPT_OPEN : kind==124 ? SCRIPT_DELETE : 0;
+        if(!instead) return kind;
+        current.value=*value=-instead;
+        return SCRIPT_COMMAND;
+    }
+}
+
+bool bs_studio_run(int32_t kind,const uint8_t *root,size_t rn,const uint8_t *verb,size_t vn) {
+    bool ok=bs_project_run(kind,root,rn,verb,vn);
+    if(ok && kind==BS_RUN_EDIT) builds++;
+    return ok;
+}
+
+bool bs_building(void) { return converting || builds>0; }
+
+void bs_converting(bool on) {
+    converting=on;
+    if(code_view) gtk_text_view_set_editable(GTK_TEXT_VIEW(code_view),!on);
+}
+
+// Below zero, so the command never sees a key.
+bool bs_tool_run(int32_t kind,const uint8_t *root,size_t rn,const uint8_t *verb,size_t vn,
+                 const uint8_t *target,size_t tn,bool luau) {
+    g_autofree char *dir=copy_text(root,rn), *word=copy_text(verb,vn), *path=copy_text(target,tn);
+    const char *args[]={word,path,luau ? "--to" : NULL,"luau",NULL};
+    return bs_run_studio(-kind,args,dir,NULL);
+}
+
+static void explain(GtkWidget *w,const char *reason) {
+    if(g_object_get_data(G_OBJECT(w),"why")==reason) return;
+    g_object_set_data(G_OBJECT(w),"why",(gpointer)reason);
+    const char *tip=g_object_get_data(G_OBJECT(w),"tip");
+    g_autofree char *text=reason ? g_strdup_printf("%s · %s",tip ? tip : "",reason) : g_strdup(tip);
+    gtk_widget_set_tooltip_text(w,text);
+}
+
+static const char *why_disabled(int id) {
+    if(project_view && !docked_command(id)) return "Indisponible quand un jeu Roblox est ouvert";
+    if(id==98) return "Ouvrez d’abord un jeu Roblox : File → Open from File → studio.game";
+    if(id==14 || id==15) return "Aucun test en cours";
+    if(mode) return id==13 ? "Le test est déjà en cours" : "Arrêtez d’abord le test (Maj+F5)";
+    if(page && id<60) return "Revenez d’abord à l’onglet Scene";
+    if(id==47 || id==48) return "Copiez d’abord un bloc";
+    if(id==78 || id==79) return "Ouvrez d’abord Main.luau";
+    if(id==96) return "Revenez d’abord à l’onglet Scene";
+    return "Choisissez d’abord un bloc";
+}
+
+void bs_refresh_reasons(int32_t next,int32_t selected_tool,bool selected,bool code,bool grid,bool snap,bool pasted) {
+    bs_refresh(next,selected_tool,selected,code,grid,snap,pasted);
+    for(int i=1;i<COMMANDS;i++)
+        for(GSList *link=instances[i];link;link=link->next)
+            explain(link->data,gtk_widget_get_sensitive(link->data) ? NULL : why_disabled(i));
+}
+
+void bs_scripts(bool on,const uint8_t *summary,size_t n) {
+    static const char closed[]="Ouvrez d’abord un jeu Roblox : File → Open from File → studio.game";
+    g_autofree char *text=copy_text(summary,n);
+    gtk_label_set_text(GTK_LABEL(script_summary),on ? text : "Ouvrez d’abord un jeu Roblox (studio.game)");
+    for(GSList *link=script_buttons;link;link=link->next) {
+        gtk_widget_set_sensitive(link->data,on);
+        explain(link->data,on ? NULL : closed);
+    }
+    gtk_widget_set_sensitive(profile_button,!on);
+    // The Toolbox only fills the built-in scene: leave its room to the game.
+    // Home and the others have no command for it: show the Script tab.
+    static bool project_layout,had_toolbox;
+    static GtkWidget *last_tab;
+    if(on!=project_layout) {
+        for(int i=0;on && i<tab_count;i++) if(gtk_widget_has_css_class(tabs[i],"active")) last_tab=tabs[i];
+        bool folded=!shown(ribbon_view);
+        g_signal_emit_by_name(on ? tabs[4] : last_tab,"clicked");
+        if(folded) visible(ribbon_view,false);
+        if(on) had_toolbox=shown(side[0]);
+        visible(side[0],!on && had_toolbox);
+        project_layout=on;
+        dock_state();
+    }
+    if(!on || !binary_dock) return;
+    // The Script tab works on the open game. Other commands say why they do not.
+    gtk_widget_set_sensitive(test_bar,TRUE);
+    gtk_widget_set_sensitive(ribbon_view,TRUE);
+}
+
+// Colors for exact Blood, docs/CONVERSION.md. GtkSourceView reads a folder: the
+// text goes through a private one, so the editor works from any place.
+static const char blood_language[]=
+"<?xml version='1.0' encoding='UTF-8'?>"
+"<language id='blood-exact' name='Blood' version='2.0' _section='Source'>"
+"<metadata><property name='line-comment-start'>//</property></metadata><styles>"
+"<style id='comment' name='Comment' map-to='def:comment'/><style id='header' name='Header' map-to='def:preprocessor'/>"
+"<style id='string' name='String' map-to='def:string'/><style id='escape' name='Escape' map-to='def:special-char'/>"
+"<style id='keyword' name='Keyword' map-to='def:keyword'/><style id='value' name='Value' map-to='def:special-constant'/>"
+"<style id='type' name='Type' map-to='def:type'/><style id='number' name='Number' map-to='def:decimal'/>"
+"<style id='function' name='Function' map-to='def:function'/></styles><definitions><context id='blood-exact'><include>"
+"<context id='header' style-ref='header' end-at-line-end='true'><start>//!</start></context>"
+"<context id='comment' style-ref='comment' end-at-line-end='true'><start>//</start></context>"
+"<context id='string' style-ref='string'><start>\"</start><end>\"</end><include>"
+"<context id='escape' style-ref='escape'><match>\\\\(u\\{[0-9A-Fa-f]*\\}|x[0-9A-Fa-f]{2}|.)|\\$\\$|\\$[A-Za-z_][A-Za-z0-9_]*</match></context>"
+"<context id='inside' style-inside='true'><start>\\$\\{</start><end>\\}</end><include>"
+"<context ref='string'/><context ref='number'/><context ref='keyword'/><context ref='value'/></include></context>"
+"</include></context>"
+"<context id='keyword' style-ref='keyword'><keyword>namespace</keyword><keyword>pub</keyword><keyword>fn</keyword>"
+"<keyword>let</keyword><keyword>if</keyword><keyword>else</keyword><keyword>while</keyword><keyword>loop</keyword>"
+"<keyword>until</keyword><keyword>for</keyword><keyword>in</keyword><keyword>return</keyword><keyword>break</keyword>"
+"<keyword>continue</keyword></context>"
+"<context id='value' style-ref='value'><keyword>true</keyword><keyword>false</keyword><keyword>self</keyword><keyword>luau</keyword></context>"
+"<context id='type' style-ref='type'><keyword>f64</keyword><keyword>str</keyword><keyword>bool</keyword><keyword>any</keyword>"
+"<keyword>Option</keyword><keyword>Vec</keyword><keyword>Table</keyword></context>"
+"<context id='number' style-ref='number'><match>\\b(0[xX][0-9A-Fa-f_]+|0[bB][01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b</match></context>"
+"<context id='function' style-ref='function'><match>\\b[A-Za-z_][A-Za-z0-9_]*(?=\\()</match></context>"
+"</include></context></definitions></language>";
+
+static GtkSourceLanguage *blood_source(void) {
+    static GtkSourceLanguageManager *languages; // Owns the language.
+    static GtkSourceLanguage *blood;
+    static GtkSourceBuffer *keeper;
+    if(languages) return keeper ? blood : NULL;
+    languages=gtk_source_language_manager_new();
+    g_autofree char *dir=g_dir_make_tmp("bloodstudio-XXXXXX",NULL);
+    if(!dir) return NULL;
+    g_autofree char *file=g_build_filename(dir,"blood-exact.lang",NULL);
+    if(g_file_set_contents(file,blood_language,-1,NULL)) {
+        gtk_source_language_manager_prepend_search_path(languages,dir);
+        blood=gtk_source_language_manager_get_language(languages,"blood-exact");
+        // A buffer reads the rules and keeps them: this one never goes away.
+        if(blood) keeper=gtk_source_buffer_new_with_language(blood);
+        remove(file);
+    }
+    remove(dir);
+    return keeper ? blood : NULL;
+}
+
+static void code_mark(int line,const char *text) {
+    GtkTextIter start,end;
+    GtkTextTag *tag=gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(code_text),"script-error");
+    gtk_text_buffer_get_bounds(code_text,&start,&end);
+    gtk_text_buffer_remove_tag(code_text,tag,&start,&end);
+    visible(code_note,*text!=0);
+    if(!*text) return;
+    g_autofree char *note=line>0 ? g_strdup_printf("Ligne %d : %s",line,text) : g_strdup(text);
+    gtk_label_set_text(GTK_LABEL(code_note),note);
+    if(line<1) return;
+    // An error at the end of the text may be given one line too far.
+    gtk_text_buffer_get_iter_at_line(code_text,&start,MIN(line,gtk_text_buffer_get_line_count(code_text))-1);
+    while(!gtk_text_iter_ends_line(&start) && g_unichar_isspace(gtk_text_iter_get_char(&start))) gtk_text_iter_forward_char(&start);
+    end=start;
+    if(!gtk_text_iter_ends_line(&end)) gtk_text_iter_forward_to_line_end(&end);
+    if(gtk_text_iter_equal(&start,&end)) gtk_text_iter_set_line_offset(&start,0);
+    if(gtk_text_iter_equal(&start,&end)) gtk_text_iter_forward_char(&end);
+    gtk_text_buffer_apply_tag(code_text,tag,&start,&end);
+}
+
+void bs_code_line(int32_t line) {
+    if(!code_shown || line<1) return;
+    GtkTextIter at;
+    gtk_text_buffer_get_iter_at_line(code_text,&at,MIN(line,gtk_text_buffer_get_line_count(code_text))-1);
+    gtk_text_buffer_place_cursor(code_text,&at);
+    gtk_text_view_scroll_to_mark(GTK_TEXT_VIEW(code_view),gtk_text_buffer_get_insert(code_text),0.1,TRUE,0,0.35);
+    gtk_window_present(win);
+    gtk_widget_grab_focus(code_view);
+}
+
+void bs_code_error(int32_t line,const uint8_t *text,size_t n) {
+    if(!code_shown || !code_note) return;
+    g_autofree char *reason=copy_text(text,n);
+    code_mark(line,reason);
+    if(*reason) bs_code_line(line);
+}
+
+static void turn_clicked(GtkButton *button,gpointer data) {
+    (void)button; (void)data;
+    request(!strcmp(gtk_label_get_text(GTK_LABEL(code_chip)),"Blood") ? SCRIPT_TO_LUAU : SCRIPT_TO_BLOOD);
+}
+
+void bs_code_kind(bool blood) {
+    if(!code_page) return;
+    if(!code_chip) {
+        GtkWidget *bar=gtk_widget_get_first_child(code_page);
+        code_chip=style(gtk_label_new(""),"chip");
+        gtk_box_insert_child_after(GTK_BOX(bar),code_chip,gtk_widget_get_first_child(bar));
+        code_turn=gtk_button_new_with_label("");
+        g_signal_connect(code_turn,"clicked",G_CALLBACK(turn_clicked),NULL);
+        gtk_box_insert_child_after(GTK_BOX(bar),code_turn,code_chip);
+        code_note=label("","code-error");
+        gtk_label_set_wrap(GTK_LABEL(code_note),TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(code_note),PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_selectable(GTK_LABEL(code_note),TRUE);
+        gtk_box_insert_child_after(GTK_BOX(code_page),code_note,bar);
+        gtk_text_buffer_create_tag(code_text,"script-error","underline",PANGO_UNDERLINE_ERROR,
+                                   "paragraph-background","#4a2329",NULL);
+        g_autoptr(GtkCssProvider) css=gtk_css_provider_new();
+        static const char look[]=".shell .code-error {padding:6px 10px; background:#4a2329; color:#ffd7da;}";
+#if GTK_CHECK_VERSION(4,12,0)
+        gtk_css_provider_load_from_string(css,look);
+#else
+        gtk_css_provider_load_from_data(css,look,-1);
+#endif
+        gtk_style_context_add_provider_for_display(gdk_display_get_default(),GTK_STYLE_PROVIDER(css),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION+1);
+    }
+    gtk_label_set_text(GTK_LABEL(code_chip),blood ? "Blood" : "Luau");
+    gtk_button_set_label(GTK_BUTTON(code_turn),blood ? "Convertir en Luau" : "Convertir en Blood");
+    gtk_widget_set_tooltip_text(code_turn,blood ? "Écrire ce script en Luau (Ctrl+Maj+L)" : "Écrire ce script en Blood (Ctrl+Maj+B)");
+    GtkSourceLanguage *language=blood ? blood_source() :
+        gtk_source_language_manager_get_language(gtk_source_language_manager_get_default(),"lua");
+    gtk_source_buffer_set_language(GTK_SOURCE_BUFFER(code_text),language);
+    gtk_source_view_set_insert_spaces_instead_of_tabs(GTK_SOURCE_VIEW(code_view),blood);
+    code_mark(0,"");
+}
+
+// Only used by tests/studio_roblox_editor.sh, with BLOODSTUDIO_TEST_SCRIPTS:
+// an invented game goes from Luau to Blood and back in the window.
+extern void *bs_binary_current(void);
+extern bool bs_edit_test_pick(void *v,const char *name);
+extern bool bs_edit_test_idle(void *v);
+extern void bs_edit_test_type(void *v,int field,const char *text);
+extern const char *bs_edit_test_class(void *v);
+extern GtkWindow *bs_list_test(const char *query,int *count);
+extern void bs_list_test_choose(int row);
+static void require_test(bool ok,const char *check);
+static bool capture_window(GtkWindow *w,const char *file);
+static bool said(const char *text);
+static void say_step(const char *text);
+static bool project_key(guint key,GdkModifierType state);
+static int test_step;
+static char *test_dir;
+
+static bool code_has(const char *text) {
+    GtkTextIter a,b;
+    gtk_text_buffer_get_bounds(code_text,&a,&b);
+    g_autofree char *all=gtk_text_buffer_get_text(code_text,&a,&b,TRUE);
+    return strstr(all,text)!=NULL;
+}
+static bool chip_says(const char *text) { return code_shown && code_chip && !strcmp(gtk_label_get_text(GTK_LABEL(code_chip)),text); }
+static int cursor_line(void) {
+    GtkTextIter at;
+    gtk_text_buffer_get_iter_at_mark(code_text,&at,gtk_text_buffer_get_insert(code_text));
+    return gtk_text_iter_get_line(&at)+1;
+}
+static bool colored(const char *word) {
+    GtkTextIter at,start,end;
+    gtk_text_buffer_get_start_iter(code_text,&at);
+    if(!gtk_text_iter_forward_search(&at,word,0,&start,&end,NULL)) return false;
+    gtk_source_buffer_ensure_highlight(GTK_SOURCE_BUFFER(code_text),&start,&end);
+    g_autoptr(GSList) tags=gtk_text_iter_get_tags(&start);
+    return tags!=NULL;
+}
+static void add_line(int line,const char *text) {
+    GtkTextIter at;
+    gtk_text_buffer_get_iter_at_line(code_text,&at,line-1);
+    gtk_text_buffer_insert(code_text,&at,text,-1);
+}
+static void drop_line(int line) {
+    GtkTextIter a,b;
+    gtk_text_buffer_get_iter_at_line(code_text,&a,line-1);
+    gtk_text_buffer_get_iter_at_line(code_text,&b,line);
+    gtk_text_buffer_delete(code_text,&a,&b);
+}
+static bool press_script(guint key) { return script_key(NULL,key,0,GDK_CONTROL_MASK|GDK_SHIFT_MASK,NULL); }
+
+static gboolean scripts_step(gpointer data) {
+    (void)data;
+    static int wait,shot;
+    int count=0, before=test_step;
+    void *v=bs_binary_current();
+    GtkWindow *list=NULL;
+    if(++wait>=160) g_printerr("last message: %s\n",gtk_label_get_text(GTK_LABEL(message)));
+    require_test(wait<160,"script test timeout");
+    switch(test_step) {
+    case 0:
+        if(!v || !project_view || !said("Jeu Roblox ouvert")) break;
+        require_test(gtk_widget_is_sensitive(ribbon_view) && gtk_widget_is_sensitive(tabs[4]),"Script tab usable");
+        require_test(!strcmp(gtk_stack_get_visible_child_name(GTK_STACK(ribbons)),"Script"),"Script tab shown");
+        test_step=30;
+        break;
+    case 30: {
+        GtkWidget *menu=gtk_widget_get_ancestor(gtk_widget_get_ancestor(script_summary,GTK_TYPE_POPOVER),GTK_TYPE_MENU_BUTTON);
+        if(!shot++) gtk_menu_button_popup(GTK_MENU_BUTTON(menu));
+        g_autofree char *path=g_build_filename(test_dir,"scripts-menu.png",NULL);
+        if(shot<6 || !bs_snapshot_menu(menu,path)) break;
+        require_test(!strcmp(gtk_label_get_text(GTK_LABEL(script_summary)),"Scripts du jeu  ·  0 en Blood, 6 en Luau"),"scripts counted");
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(menu));
+        shot=0;
+        test_step=1;
+        break;
+    }
+    case 1: // Once only: each choice asks for a new layout, and no picture comes.
+        if(!shot++) require_test(bs_edit_test_pick(v,"Prices"),"module in Explorer");
+        if(strcmp(bs_edit_test_class(v),"ModuleScript · Luau")) break;
+        if(!capture_window(win,"scripts-luau.png")) break;
+        for(GSList *l=script_buttons;l;l=l->next) require_test(gtk_widget_is_sensitive(l->data),"script commands ready");
+        request(SCRIPT_COMMAND);
+        post(125,0,0,0); // Refused while studio rewrites the scripts.
+        test_step=2;
+        break;
+    case 2:
+        if(!said("Attendez la fin de la conversion.")) break;
+        test_step=3;
+        break;
+    case 3:
+        list=bs_list_test(NULL,&count);
+        if(!list || !count) break;
+        require_test(count==1,"one script stays in Luau");
+        require_test(said("5 scripts convertis en Blood. 1 script reste en Luau"),"conversion told");
+        if(!capture_window(list,"scripts-kept.png")) break;
+        bs_list_test_choose(0);
+        test_step=4;
+        break;
+    case 4:
+        if(!chip_says("Luau") || cursor_line()!=2) break;
+        require_test(code_has("local = 1"),"refused script opened");
+        gtk_window_close(bs_list_test(NULL,&count));
+        require_test(project_key(GDK_KEY_Escape,0),"Escape leaves the code");
+        test_step=5;
+        break;
+    case 5:
+        require_test(bs_edit_test_pick(v,"Prices"),"module in Explorer");
+        if(strcmp(bs_edit_test_class(v),"ModuleScript · Blood")) break;
+        post(127,0,0,0);
+        test_step=6;
+        break;
+    case 6:
+        if(!chip_says("Blood")) break;
+        require_test(code_has("//! luau") && code_has("namespace prices"),"Blood text");
+        require_test(colored("namespace") && colored("fn ") && !colored("Prices"),"Blood colors");
+        if(!capture_window(win,"scripts-blood.png")) break;
+        add_line(8,"    let = 12\n");
+        require_test(project_key(GDK_KEY_s,GDK_CONTROL_MASK),"Ctrl+S");
+        test_step=7;
+        break;
+    case 7: {
+        if(!said("Modification refusée, rien n’est changé.") || !shown(code_note)) break;
+        require_test(g_str_has_prefix(gtk_label_get_text(GTK_LABEL(code_note)),"Ligne 8 : "),"line in the note");
+        GtkTextIter at;
+        gtk_text_buffer_get_iter_at_line_offset(code_text,&at,7,6);
+        GtkTextTag *tag=gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(code_text),"script-error");
+        require_test(gtk_text_iter_has_tag(&at,tag) && cursor_line()==8,"line underlined");
+        require_test(code_has("let = 12") && gtk_text_buffer_get_modified(code_text),"typed text kept");
+        shot=0;
+        test_step=8;
+        break;
+    }
+    case 8:
+        if(++shot<4 || !capture_window(win,"scripts-error.png")) break;
+        drop_line(8);
+        add_line(8,"    print(\"été $$ ${1 + 1}\")\n");
+        project_key(GDK_KEY_s,GDK_CONTROL_MASK);
+        test_step=9;
+        break;
+    case 9:
+        if(!said("Modification enregistrée dans src/ReplicatedStorage/Prices.blood") || shown(code_note)) break;
+        require_test(!gtk_text_buffer_get_modified(code_text) && chip_says("Blood"),"saved in Blood");
+        require_test(press_script(GDK_KEY_F),"Ctrl+Shift+F");
+        test_step=10;
+        break;
+    case 10:
+        if(!bs_list_test("PLAYERADDED",&count)) break;
+        test_step=11;
+        break;
+    case 11:
+        list=bs_list_test(NULL,&count);
+        if(!list || count!=2) break;
+        if(!capture_window(list,"scripts-search.png")) break;
+        bs_list_test_choose(1);
+        test_step=12;
+        break;
+    case 12:
+        if(!code_has("onJoin") || !chip_says("Blood")) break;
+        require_test(cursor_line()==11,"line of the result");
+        gtk_window_close(bs_list_test(NULL,&count));
+        require_test(press_script(GDK_KEY_L),"Ctrl+Shift+L");
+        test_step=13;
+        break;
+    case 13:
+        if(!said("Ce script est maintenant en Luau : src/ServerScriptService/Main.server.luau")) break;
+        require_test(chip_says("Luau") && code_has("\r\n"),"first Luau text back");
+        say_step("one in Luau");
+        test_step=14;
+        break;
+    case 14:
+        require_test(press_script(GDK_KEY_B),"Ctrl+Shift+B");
+        test_step=15;
+        break;
+    case 15:
+        if(!said("Ce script est maintenant en Blood : src/ServerScriptService/Main.server.blood") || !chip_says("Blood")) break;
+        project_key(GDK_KEY_Escape,0);
+        require_test(bs_edit_test_pick(v,"Prices"),"module again");
+        bs_edit_test_type(v,0,"Tarifs"); // The renamed script keeps its file.
+        post(123,0,0,0);
+        test_step=16;
+        break;
+    case 16:
+        if(!said("Modification enregistrée dans changes/") || !bs_edit_test_idle(v)) break;
+        require_test(bs_edit_test_pick(v,"Tarifs"),"renamed");
+        post(127,0,0,0);
+        test_step=17;
+        break;
+    case 17:
+        if(!chip_says("Blood") || !code_has("namespace prices")) break;
+        project_key(GDK_KEY_Escape,0);
+        require_test(bs_edit_test_pick(v,"Hello"),"second twin");
+        post(124,0,0,0);
+        test_step=18;
+        break;
+    case 18:
+        if(!said("Modification enregistrée dans src/Workspace/Hello[2].server.blood") || !bs_edit_test_idle(v)) break;
+        post(125,0,0,0);
+        test_step=19;
+        break;
+    case 19:
+        if(!said("Modification annulée.") || !bs_edit_test_idle(v)) break;
+        request(SCRIPT_COMMAND+1);
+        test_step=20;
+        break;
+    case 20:
+        if(!said("5 scripts convertis en Luau. Le jeu ne change pas.")) break;
+        test_step=21;
+        break;
+    case 21:
+        require_test(bs_edit_test_pick(v,"Tarifs"),"renamed module");
+        if(strcmp(bs_edit_test_class(v),"ModuleScript · Luau") || bs_building()) break;
+        bs_close_binary();
+        test_step=22;
+        break;
+    case 22:
+        if(project_view || binary_dock || !gtk_widget_is_sensitive(buttons[9])) break;
+        for(GSList *l=script_buttons;l;l=l->next)
+            require_test(!gtk_widget_is_sensitive(l->data) && strstr(gtk_widget_get_tooltip_text(l->data),"Ouvrez d’abord"),"reason shown");
+        say_step("Scripts OK");
+        post(91,0,0,0);
+        return G_SOURCE_REMOVE;
+    }
+    if(test_step!=before) wait=0;
+    return G_SOURCE_CONTINUE;
+}
+
+void bs_scripts_test(const uint8_t *folder,size_t len) {
+    if(!g_getenv("BLOODSTUDIO_TEST_SCRIPTS")) { bs_project_test(folder,len); return; }
+    gtk_window_set_default_size(win,1280,800);
+    test_dir=copy_text(folder,len);
+    g_timeout_add(50,scripts_step,NULL);
 }
