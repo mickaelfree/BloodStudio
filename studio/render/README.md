@@ -8,6 +8,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - Les formes et les images viennent de `$BLOODSTUDIO_ASSETS`, sinon de `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Ce qui manque est compté (`missing=`), et une forme absente reste une boîte.
 - `--time S` laisse vivre les particules et les traînées S secondes avant l'image (2 par défaut).
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
+- `--screens DOSSIER` : l'image de chaque `SurfaceGui` et `BillboardGui`, dans `ID.png` (numéro de l'objet dans le jeu ouvert).
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
 - `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
@@ -23,6 +24,8 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `frame.blood` | Ce que la caméra voit, trié et regroupé par forme et par images. |
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
+| `union.blood` | La forme d'une union, lue dans le jeu (`CSGMDL` 2 à 6, `SolidMesh`). |
+| `screens.blood` | Où va l'image d'un `SurfaceGui` ou d'un `BillboardGui`. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
 | `cli/` | Le programme `render`, dans son propre paquet : `render` seul est une bibliothèque. |
 | `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
@@ -43,9 +46,35 @@ stage.draw(world, lens, w, h, framebuffer)?
 stage.close()                        // rend tout à OpenGL
 ```
 
+### Interfaces dans le monde
+
+`render` place les `SurfaceGui` et les `BillboardGui`, mais ne dessine pas leurs textes ni leurs cadres : un autre programme donne une image par écran. Ceux du jeu ouvert sont déjà dans `world.screens`, sans image, donc invisibles.
+
+```
+world.canvas(id, lens, w, h)         // taille de l'image à faire, ou None si on ne la voit pas
+world.paint(id, move picture, true)  // l'image, quand elle change ; true : bleu en premier, comme cairo
+```
+
+Les couleurs sont multipliées par l'opacité, comme dans cairo. Le nombre d'octets par ligne est 4 x la largeur. Pas besoin de `stage.changed` ni de `stage.load`.
+
+Pendant Play, `world.follow` ajoute ou déplace un écran et garde son image. Les champs sont séparés par des tabulations :
+
+```
+screen ID PORTEUR FACE DESSUS LUMIERE ECLAT LOIN LARGEUR HAUTEUR
+screen ID PORTEUR -1 DESSUS LUMIERE ECLAT LOIN XS XO YS YO [X Y Z [CX CY CZ]]
+unscreen ID
+```
+
+- `PORTEUR` : le numéro de la pièce. `FACE` : 0 droite, 1 dessus, 2 arrière, 3 gauche, 4 dessous, 5 avant ; -1 pour un `BillboardGui`.
+- `DESSUS` : `AlwaysOnTop`, 0 ou 1. `LUMIERE` : `LightInfluence`. `ECLAT` : `Brightness`. `LOIN` : `MaxDistance`, 0 sans limite.
+- `LARGEUR HAUTEUR` : `CanvasSize`. `XS XO YS YO` : `Size`. `X Y Z` : décalage dans les axes de la pièce (`StudsOffsetWorldSpace`). `CX CY CZ` : dans ceux de la caméra (`StudsOffset`).
+- `World.screen(Screen)` donne les autres réglages : `SizeOffset`, `ExtentsOffset`, limites de distance, points par stud.
+
+Un écran `AlwaysOnTop` est dessiné à la taille réelle même avec `shrink` : son texte reste net. Quand l'image a la taille de `canvas`, ses points tombent sur ceux de la fenêtre.
+
 ## Écart avec Rustudio 0.11.5
 
-Douze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Quatorze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -60,6 +89,8 @@ Douze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart m
 | Atmosphère | 0,24 | 0,13 % | 0,02 % | Rien de visible. |
 | Couleurs et halo | 0,32 | 0,39 % | 0,06 % | Rien de visible. |
 | Eau et reflets | 1,47 | 8,15 % | 0,08 % | Reflet du ciel plus fort, vu de biais. |
+| Unions | 0,51 | 1,34 % | 0,33 % | Une pièce négative non utilisée : ses faces cachées. |
+| Interfaces dans le monde | 0,40 | 0,75 % | 0,21 % | Bords, lisses ici. |
 | Effets | 0,60 | 1,95 % | 0,47 % | La place des particules : le hasard n'est pas le même. Le faisceau est pareil. |
 
 Le reflet du ciel diffère parce que Rustudio, sans les fichiers de Studio, n'a pas sa table de reflets. L'image de Studio lui-même n'a pas été comparée.
@@ -89,10 +120,11 @@ Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine
 ## Ce qui manque
 
 - `Terrain`.
-- Unions : dessinées comme leur boîte. `TrussPart` : une boîte aussi.
+- Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus. `TrussPart` : une boîte.
+- `SurfaceGui` courbé, écran porté par un `Model`, `ZIndex` entre écrans.
 - Les images des matières de Roblox (herbe, bois, brique...) : seule leur couleur moyenne est là. Les `MaterialVariant` du jeu sont dessinés avec leurs images.
 - Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace.
-- `BlurEffect`, `SunRaysEffect`, `DepthOfFieldEffect`, `Highlight`, `SurfaceGui`, `BillboardGui`, `Explosion`, `ForceField` autour d'un personnage.
+- `BlurEffect`, `SunRaysEffect`, `DepthOfFieldEffect`, `Highlight`, `Explosion`, `ForceField` autour d'un personnage.
 - Ombres des lampes dans le style Realistic, personnages animés.
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.
