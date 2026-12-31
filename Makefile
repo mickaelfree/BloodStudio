@@ -45,6 +45,7 @@ test: game-tools art check
 	bash tests/studio_kits.sh
 	bash tests/studio_context.sh
 	bash tests/studio_assets.sh
+	bash tests/studio_render.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
@@ -95,6 +96,7 @@ smoke: game-tools tools
 	bash tests/studio_kits.sh
 	bash tests/studio_context.sh
 	bash tests/studio_assets.sh
+	bash tests/studio_render.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh

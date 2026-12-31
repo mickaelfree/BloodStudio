@@ -14,9 +14,9 @@ rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
 for name in rbxl mesh render vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
 cp -r "$root/tests/render/scenes" "$build/src/scenes"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "scenes", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
-(cd "$build/src" && blood build --release render.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
+(cd "$build/src" && blood build --release render_cli.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
 [[ "${1:-}" != --tools ]] || exit 0
 
 out="$build/out"
@@ -38,6 +38,8 @@ shadows 0,24,36,0,-30 12 0 60
 fog 0,14,40,0,-8 17 0 50
 atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
+water 0,18,34,0,-22 18 0 170
+far 0,14,40,0,-8 31 0 60
 effects 0,18,34,0,-22 4 0 110"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
@@ -77,6 +79,13 @@ said="$(BLOODSTUDIO_ASSETS="$out/nothing" "$build/render-bin" "$out/textures.rbx
 "$build/render-bin" "$out/effects.rbxl" --camera 0,18,34,0,-22 --size 480x270 --time 0 -o "$out/effects-0.png" >/dev/null
 ! cmp -s "$out/effects-0.png" "$out/effects.png" || fail "particles do not move"
 
+# The quick way draws the same objects at the same place, and never by default.
+"$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null
+gap="$("$build/scenes-bin" compare "$out/quick.png" "$out/forms.png")"
+echo "quick: $gap"
+[[ "$gap" =~ ^mean=[0-4]\. ]] || fail "the quick picture is too far from the usual one"
+! cmp -s "$out/quick.png" "$out/forms.png" || fail "the quick way changes nothing"
+
 # A running game: moved twice is the same as moved once, and gone leaves nothing.
 box='4\t6\t4\t255\t120\t0\t30\t0\t1\t10\t0'
 printf "part\\t90001\\t0\\t4\\t10\\t$box\\n" > "$out/once"
@@ -88,6 +97,17 @@ done
 ! cmp -s "$out/moves-once.png" "$out/forms.png" || fail "a new part is not drawn"
 cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
 cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
+
+# Shadows are drawn again only where something moved: it must not show. Lines
+# after an empty line come after a picture was drawn.
+shadow() { "$build/render-bin" "$out/shadows.rbxl" --camera 0,24,36,0,-30 --size 480x270 --moves "$1" -o "$2" >/dev/null; }
+printf "part\\t90001\\t0\\t9\\t4\\t$box\\n" > "$out/there"
+printf "part\\t90001\\t-14\\t7\\t2\\t$box\\n\\npart\\t90001\\t6\\t9\\t-3\\t$box\\n\\npart\\t90001\\t0\\t9\\t4\\t$box\\n" > "$out/walk"
+printf "part\\t90001\\t-14\\t7\\t2\\t$box\\n\\npart\\t90001\\t6\\t9\\t-3\\t$box\\n\\ngone\\t90001\\n" > "$out/left"
+for moves in there walk left; do shadow "$out/$moves" "$out/moves-$moves.png"; done
+! cmp -s "$out/moves-there.png" "$out/shadows.png" || fail "a new part throws nothing"
+cmp "$out/moves-there.png" "$out/moves-walk.png" || fail "a part that walked leaves shadows behind"
+cmp "$out/moves-left.png" "$out/shadows.png" || fail "a part that left keeps its shadow"
 
 # Bad orders are refused without a picture.
 for bad in "--camera 1,2" "--size 0x10" "--time -1" "--unknown 1"; do
