@@ -2,6 +2,7 @@
 // The full picture of a place, made by bloodstudio-view beside this window
 // (studio/view/README.md). This file starts it, carries its orders and shows
 // its pictures. Without it, or while it prepares, the parts are drawn as boxes.
+#include <fcntl.h>
 #include <sys/mman.h>
 
 #define FULL_PIXELS (2560 * 1440)
@@ -112,6 +113,14 @@ static void full_stop(FullView *v, bool keep) {
 
 static void full_flush(FullView *v);
 
+// GIO would write as much as it is given in one go, and wait for a program that
+// is busy: the window would stop. Now what does not fit is sent later.
+static void never_wait(GOutputStream *in) {
+    int fd = -1;
+    g_object_get(in, "fd", &fd, NULL);
+    if (fd < 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == -1) g_printerr("The window may wait for a program\n");
+}
+
 // A cancelled operation belongs to a program that was stopped: touch nothing.
 static void full_sent(GObject *source, GAsyncResult *result, gpointer data) {
     FullView *v = &full[g_object_get_data(source, "play") ? FULL_PLAY : FULL_EDIT];
@@ -152,6 +161,7 @@ static void full_start(FullView *v) {
     v->memory = at;
     v->stop = g_cancellable_new();
     v->in = g_subprocess_get_stdin_pipe(v->child);
+    never_wait(v->in);
     g_object_set_data(G_OBJECT(v->in), "play", v == &full[FULL_PLAY] ? v : NULL);
     v->out = g_data_input_stream_new(g_subprocess_get_stdout_pipe(v->child));
     v->waiting = g_string_new(NULL);

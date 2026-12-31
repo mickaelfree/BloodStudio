@@ -199,6 +199,7 @@ static gboolean play_step(gpointer data) {
         if (now - since < 2000000) break;
         g_print("%s: %" G_GINT64_FORMAT " pictures in 2 s, longest pause %d ms\n", kind, live.pictures - frames, (int)(slowest / 1000));
         require_test(live.pictures - frames >= 20, "the play moves in real time");
+        require_test(slowest < 250000, "the window never waits for the game or the picture");
         if (!test_capture("play-start.png")) break;
         if (!strcmp(kind, "big")) { test_step = 8; break; }
         if (!strcmp(kind, "screens")) {
