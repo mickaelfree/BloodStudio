@@ -3,9 +3,257 @@
 namespace rbxlx
 
 /// Read a whole RBXLX file.
-pub fn parse(text: str) -> rbxl.Place fails { rbxl.Bad } { fail rbxl.Bad { reason: "rbxlx.parse is not written yet" } }
+pub fn parse(text: str) -> rbxl.Place fails { rbxl.Bad } {
+    let items = read(text)?
+    let place = rbxl.empty()
+    let ids = Vec.filled<i32>(items.list.len(), NEW)
+    insert(mut place, items, mut ids)?
+    place
+}
 
 /// Put every child of each XML service into the same service of `place`.
 /// A direct child that already has this name and class is replaced.
 /// Returns the paths that were added or replaced.
-pub fn graft(mut place: rbxl.Place, text: str) -> Vec<str> fails { rbxl.Bad } { fail rbxl.Bad { reason: "rbxlx.graft is not written yet" } }
+/// After a failure `place` may be half changed: do not save it.
+pub fn graft(mut place: rbxl.Place, text: str) -> Vec<str> fails { rbxl.Bad } {
+    let items = read(text)?
+    let ids = Vec.filled<i32>(items.list.len(), NEW)
+    let roots = Vec.new<i32>()
+    for id in place.all() { if place.parent(id) == -1 { roots.push(id) } }
+    // Objects already in each opened service, by class and name.
+    let present = Map.new<str, u64>()
+    let queues = Vec.new<Vec<i32>>()
+    let replaced = Vec.new<i32>()
+    let added = Vec.new<u64>()
+    for i in 0..items.list.len() {
+        let item = items.list[i]
+        let service = item.parent == -1
+        let inside: i32 = if service { -1 } else { ids[item.parent.to_u64()] }
+        if !service && inside == NEW && !is_service(items, item.parent) { continue }
+        if service || is_script_folder(item.class_name) {
+            if !item.props.is_empty() {
+                fail bad(item.line, "properties of the service ${item.class_name} cannot be put into an existing game")
+            }
+            // Services are found by class: a game may rename them.
+            if service || inside != NEW {
+                let candidates = if service { roots.clone() } else { place.children(inside) }
+                for id in candidates { if ids[i] == NEW && place.class_name(id) == item.class_name { ids[i] = id } }
+            }
+            if ids[i] != NEW {
+                for id in place.children(ids[i]) {
+                    let key = child_key(ids[i], place.class_name(id), place.name(id))
+                    if !present.contains(key) {
+                        present.insert(key.clone(), queues.len())
+                        queues.push([])
+                    }
+                    queues[present.get(key) ?? 0].push(id)
+                }
+            }
+            continue
+        }
+        added.push(i)
+        if inside == NEW { continue }
+        // Two new objects with one name replace two old ones, in file order.
+        let key = child_key(inside, item.class_name, item.name)
+        let .Some(queue) = present.lookup(key) else { continue }
+        if queues[queue].try_remove(0) is .Some(id) { replaced.push(id) }
+    }
+    insert(mut place, items, mut ids)?
+    for id in replaced { place.remove(id)? }
+    [place.path(ids[i]) for i in added]
+}
+
+// Not in the place yet.
+priv const NEW: i32 = -2
+
+// These folders belong to Roblox. Replacing one would erase the scripts of the game.
+priv fn is_script_folder(class_name: str) -> bool {
+    class_name == "StarterPlayerScripts" || class_name == "StarterCharacterScripts"
+}
+
+priv fn is_service(items: Items, index: i64) -> bool {
+    let item = items.list[index.to_u64()]
+    item.parent == -1 || is_script_folder(item.class_name)
+}
+
+priv fn child_key(parent: i32, class_name: str, name: str) -> str { "$parent/$class_name/$name" }
+
+priv struct Value {
+    kind: str
+    text: str
+}
+
+// Class/property -> value when a file says nothing.
+priv fn default_values() -> Map<str, Value> {
+    let out = Map.new<str, Value>()
+    for line in DEFAULTS.lines() {
+        let part = line.split("|")
+        if part.len() != 4 { continue }
+        for class_name in part[3].split(" ") {
+            out.insert("$class_name/${part[0]}", Value { kind: part[1].clone(), text: part[2].clone() })
+        }
+    }
+    out
+}
+
+priv fn font_face(number: str) -> Option<str> {
+    for line in FONTS.lines() {
+        let part = line.split("|")
+        if part.len() == 2 && part[0] == number { return .Some(part[1].clone()) }
+    }
+    .None
+}
+
+// Recent files keep some values under another name. Use the one of this game:
+// with both, Roblox could read the wrong one.
+priv fn translated(p: Prop, columns: Map<str, str>) -> Vec<Prop> {
+    let out = Vec.new<Prop>()
+    if !columns.contains(p.name) {
+        if p.name == "Font" && columns.contains("FontFace") {
+            if font_face(p.text) is .Some(face) { out.push(renamed(p, "FontFace", "Font", face)) }
+        } else if p.name == "Image" && columns.contains("ImageContent") {
+            out.push(renamed(p, "ImageContent", "Content", p.text))
+        } else if p.name == "SoundId" && columns.contains("AudioContent") {
+            out.push(renamed(p, "AudioContent", "Content", p.text))
+        } else if p.name == "IgnoreGuiInset" && columns.contains("ScreenInsets") {
+            // DeviceSafeInsets or CoreUISafeInsets.
+            out.push(renamed(p, "ScreenInsets", "Enum", if p.text == "true" { "1" } else { "2" }))
+        } else if p.name == "CornerRadius" && columns.contains("TopLeftRadius") {
+            for corner in ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"] {
+                out.push(renamed(p, corner, "UDim", p.text))
+            }
+        }
+    }
+    if out.is_empty() { out.push(p.clone()) }
+    out
+}
+
+priv fn renamed(p: Prop, name: str, kind: str, text: str) -> Prop {
+    Prop { name: name.clone(), kind: kind.clone(), text: text.clone(), line: p.line }
+}
+
+priv fn columns_of(place: rbxl.Place, id: i32) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for name in place.properties(id) { out.insert(name.clone(), place.kind(id, name) ?? "opaque") }
+    out
+}
+
+// A new column of these types already holds what Roblox would use.
+priv fn starts_right(kind: str) -> bool {
+    !(kind is "bool" | "int32" | "int64" | "float32" | "float64" | "Enum" | "BrickColor" | "Color3" | "Color3uint8"
+        | "Vector2" | "Vector3" | "UDim" | "UDim2" | "CFrame" | "NumberRange" | "NumberSequence" | "ColorSequence" | "Font")
+}
+
+// Roblox adds properties every month. One that our table does not know yet
+// takes the value shared by all the objects of this class, if there is one.
+priv fn shared_value(place: rbxl.Place, members: [i32], name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for id in members {
+        let .Some(value) = place.get(id, name) else { return .None }
+        if value == "?" { return .None }
+        if found is .Some(before) && before != value { return .None }
+        found = .Some(value)
+    }
+    found
+}
+
+// What the place holds for one class of the new items.
+priv struct Group {
+    class_name: str
+    old: Vec<i32>
+    // Name and type of each property before our changes.
+    columns: Map<str, str>
+    // One example of each property the new items write.
+    examples: Vec<Prop>
+}
+
+// Create the items whose id is NEW, with all their values.
+priv fn insert(mut place: rbxl.Place, items: Items, mut ids: Vec<i32>) fails { rbxl.Bad } {
+    let fresh = Vec.new<u64>()
+    let groups = Vec.new<Group>()
+    let group_at = Map.new<str, u64>()
+    for i in 0..items.list.len() {
+        if ids[i] != NEW { continue }
+        fresh.push(i)
+        let class_name = items.list[i].class_name.clone()
+        if group_at.contains(class_name) { continue }
+        group_at.insert(class_name.clone(), groups.len())
+        groups.push(Group { class_name, old: [], columns: Map.new<str, str>(), examples: [] })
+    }
+    for id in place.all() {
+        let .Some(g) = group_at.lookup(place.class_name(id)) else { continue }
+        if groups[g].old.is_empty() { groups[g].columns = columns_of(place, id) }
+        groups[g].old.push(id)
+    }
+    let known_names = Set.new<str>()
+    for i in fresh {
+        let item = items.list[i]
+        let g = group_at.get(item.class_name) ?? 0
+        for original in item.props {
+            for p in translated(original, groups[g].columns) {
+                if !known_names.insert("$g/${p.name}") { continue }
+                groups[g].examples.push(renamed(p, p.name, p.kind, if p.kind == "Ref" { "nil" } else { p.text }))
+            }
+        }
+    }
+    let started = Set.new<u64>()
+    for i in fresh {
+        let item = items.list[i]
+        let parent: i32 = if item.parent == -1 { -1 } else { ids[item.parent.to_u64()] }
+        ids[i] = place.add(item.class_name, item.name, parent) catch {
+            rbxl.Bad { reason } => fail bad(item.line, "${item.name}: $reason")
+        }
+        // While the class has one object, a new property cannot disturb another one.
+        let g = group_at.get(item.class_name) ?? 0
+        if !started.insert(g) { continue }
+        for p in groups[g].examples {
+            place.set(ids[i], p.name, p.kind, p.text) catch {
+                rbxl.Bad { reason } => fail bad(p.line, "${item.class_name}.${p.name}: $reason")
+            }
+        }
+    }
+    // Every object exists now, so references can point anywhere.
+    let written = Vec.new<Set<str>>()
+    for i in fresh {
+        let item = items.list[i]
+        let names = Set.new<str>()
+        for original in item.props {
+            for p in translated(original, groups[group_at.get(item.class_name) ?? 0].columns) {
+                let text = p.text.clone()
+                if p.kind == "Ref" { text = if text.is_empty() { "nil" } else { place.path(ids[items.referents.get(text) ?? 0]) } }
+                place.set(ids[i], p.name, p.kind, text) catch {
+                    rbxl.Bad { reason } => fail bad(p.line, "${item.name}.${p.name}: $reason")
+                }
+                let _ = names.insert(p.name.clone())
+            }
+        }
+        written.push(names)
+    }
+    let defaults = default_values()
+    for g in 0..groups.len() {
+        let group = groups[g]
+        let members = [n for n in 0..fresh.len() if items.list[fresh[n]].class_name == group.class_name]
+        let line = items.list[fresh[members[0]]].line
+        for name in place.properties(ids[fresh[members[0]]]) {
+            let kind = place.kind(ids[fresh[members[0]]], name) ?? "opaque"
+            if name == "Name" || starts_right(kind) { continue }
+            let lacking = [ids[fresh[n]] for n in members if !written[n].contains(name)]
+            let known = defaults.lookup("${group.class_name}/$name")
+            let value: Option<str> = .None
+            if known is .Some(v) && v.kind == kind { value = .Some(v.text.clone()) }
+            if group.columns.contains(name) {
+                if value is .None { value = shared_value(place, group.old, name) }
+            } else {
+                // We just created this column: it also exists on the older objects.
+                for id in group.old { lacking.push(id) }
+            }
+            if lacking.is_empty() { continue }
+            let .Some(text) = value else {
+                fail bad(line, "the usual value of ${group.class_name}.$name is not known")
+            }
+            for id in lacking {
+                place.set(id, name, kind, text) catch { rbxl.Bad { reason } => fail bad(line, "${group.class_name}.$name: $reason") }
+            }
+        }
+    }
+}
