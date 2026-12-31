@@ -20,6 +20,7 @@ print = function(...) log(show(...)) end
 warn = function(...) log("warn: " .. show(...)) end
 local function guard(fn, ...)
 	local thread = type(fn) == "thread" and fn or coroutine.create(fn)
+	if coroutine.status(thread) ~= "suspended" then return thread end
 	local ok, reason = coroutine.resume(thread, ...)
 	if not ok then
 		failures += 1
@@ -401,7 +402,7 @@ game = make("DataModel", "Game")
 workspace = make("Workspace", "Workspace", game)
 local services = { Workspace = workspace }
 for _, name in { "Players", "ReplicatedStorage", "ServerStorage", "ServerScriptService", "StarterGui", "StarterPlayer", "RunService", "TweenService",
-	"Lighting", "SoundService", "UserInputService", "Debris", "CollectionService", "DataStoreService", "MarketplaceService", "HttpService", "Teams" } do
+	"Lighting", "SoundService", "UserInputService", "Debris", "CollectionService", "DataStoreService", "MarketplaceService", "HttpService", "Teams", "PolicyService" } do
 	services[name] = make(name, name, game)
 end
 function methods:GetService(name)
@@ -434,18 +435,36 @@ function methods:HasTag(item, tag)
 end
 function methods:GetTagged(tag) return table.clone(tags[tag] or {}) end
 local stores = {}
+local faults = { fail = 0, slow = 0 } -- what the play asks of the data stores
+local function reach()
+	if faults.slow > 0 then task.wait(faults.slow) end
+	if faults.fail > 0 then
+		faults.fail -= 1
+		error("502: the data store does not answer (asked by the play)", 0)
+	end
+end
 function methods:GetDataStore(name)
 	stores[name] = stores[name] or {}
 	local data = stores[name]
 	return {
-		GetAsync = function(_, key) return data[key] end,
-		SetAsync = function(_, key, value) data[key] = value end,
-		UpdateAsync = function(_, key, fn) data[key] = fn(data[key]) return data[key] end,
-		IncrementAsync = function(_, key, n) data[key] = (data[key] or 0) + (n or 1) return data[key] end,
-		RemoveAsync = function(_, key) local old = data[key] data[key] = nil return old end,
+		GetAsync = function(_, key) reach() return data[key] end,
+		SetAsync = function(_, key, value) reach() data[key] = value end,
+		UpdateAsync = function(_, key, fn) reach() data[key] = fn(data[key]) return data[key] end,
+		IncrementAsync = function(_, key, n) reach() data[key] = (data[key] or 0) + (n or 1) return data[key] end,
+		RemoveAsync = function(_, key) reach() local old = data[key] data[key] = nil return old end,
 	}
 end
-function methods:BindToClose() end
+local closers = {}
+function methods:BindToClose(fn)
+	assert(type(fn) == "function", "BindToClose needs a function")
+	table.insert(closers, fn)
+end
+local rules = {}
+function methods:GetPolicyInfoForPlayerAsync(who)
+	local info = { ArePaidRandomItemsRestricted = false, AllowedExternalLinkReferences = {}, IsPaidItemTradingAllowed = true, IsSubjectToChinaPolicies = false, AreAdsAllowed = true }
+	for rule, value in rules[who.Name] or {} do info[rule] = value end
+	return info
+end
 Instance = table.freeze({ new = function(class, parent) return make(class, nil, parent) end })
 
 local seed = 1
@@ -595,6 +614,29 @@ function actions.click(name, path)
 	active = nil
 end
 local function check(ok, text) table.insert(checks, (ok and "@pass " or "@fail ") .. text) end
+-- The server stops: each function given to BindToClose has 30 seconds, together.
+local closing
+local function closed()
+	for _, thread in closing do if coroutine.status(thread) ~= "dead" then return false end end
+	return true
+end
+function actions.close()
+	if closing then return end
+	closing = {}
+	for _, fn in closers do table.insert(closing, guard(fn)) end
+	if closed() then return end
+	at(clock + 30, function()
+		if closed() then return end
+		log("warn: BindToClose was not finished after 30 seconds, the server stopped")
+		for _, thread in closing do if coroutine.status(thread) == "suspended" then coroutine.close(thread) end end
+	end)
+end
+function actions.datastore(how, value) faults[how] = tonumber(value) end
+function actions.policy(name, rule, value)
+	if not string.find(" ArePaidRandomItemsRestricted IsPaidItemTradingAllowed IsSubjectToChinaPolicies AreAdsAllowed ", " " .. rule .. " ", 1, true) then error("the simulator has no policy " .. rule) end
+	rules[name] = rules[name] or {}
+	rules[name][rule] = value == "true"
+end
 actions["expect-log"] = function(_, text)
 	local ok = false
 	for _, line in logs do if string.find(line, text, 1, true) then ok = true end end
@@ -622,28 +664,35 @@ function __run(events, stop)
 	local beat = services.RunService
 	local nextBeat = 0.1
 	local steps = 0
-	while true do
-		local best
-		for i, job in queue do
-			if not best or job.when < queue[best].when or (job.when == queue[best].when and job.order < queue[best].order) then best = i end
-		end
-		local due = best and queue[best].when or math.huge
-		if nextBeat < due then
-			if nextBeat > stop then break end
-			clock = nextBeat
-			nextBeat += 0.1
-			for _, name in { "Heartbeat", "Stepped", "RenderStepped" } do
-				if state[beat].events[name] then fire(state[beat].events[name], 0.1) end
+	local function advance(stop)
+		while true do
+			if closing and stop == math.huge and closed() then break end
+			local best
+			for i, job in queue do
+				if not best or job.when < queue[best].when or (job.when == queue[best].when and job.order < queue[best].order) then best = i end
 			end
-		else
-			if due > stop then break end
-			steps += 1
-			assert(steps < 200000, "the game schedules too much work")
-			clock = math.max(clock, due)
-			local job = table.remove(queue, best)
-			guard(job.fn, table.unpack(job.args, 1, job.args.n))
+			local due = best and queue[best].when or math.huge
+			if nextBeat < due then
+				if nextBeat > stop then break end
+				clock = nextBeat
+				nextBeat += 0.1
+				for _, name in { "Heartbeat", "Stepped", "RenderStepped" } do
+					if state[beat].events[name] then fire(state[beat].events[name], 0.1) end
+				end
+			else
+				if due > stop then break end
+				steps += 1
+				assert(steps < 200000, "the game schedules too much work")
+				clock = math.max(clock, due)
+				local job = table.remove(queue, best)
+				guard(job.fn, table.unpack(job.args, 1, job.args.n))
+			end
 		end
 	end
+	advance(stop)
+	-- The server stops: what the game bound to its end still runs.
+	actions.close()
+	advance(math.huge)
 	local function byte(v) return math.round(v * 255) end
 	local shown = 0
 	for id, item in world do
