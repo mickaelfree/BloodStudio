@@ -507,6 +507,19 @@ end
 ----------------------------------------------------------------------- paths
 
 function format.escape(name: string): string
+	-- tree.txt stays UTF-8: a byte that is not becomes %XX as well.
+	local out, at = {}, 1
+	while at <= #name do
+		local _, bad = utf8.len(name, at)
+		if not bad then break end
+		table.insert(out, string.sub(name, at, bad - 1) .. string.format("\1%02X", string.byte(name, bad)))
+		at = bad + 1
+	end
+	if at > 1 then
+		local text = table.concat(out) .. string.sub(name, at)
+		text = string.gsub(text, "[%z\2-\31\127/%[%]%%]", function(c) return string.format("%%%02X", string.byte(c)) end)
+		return (string.gsub(text, "\1", "%%"))
+	end
 	return (string.gsub(name, "[%c/%[%]%%]", function(c) return string.format("%%%02X", string.byte(c)) end))
 end
 

@@ -30,7 +30,10 @@ function harness.studio(args: { string }, env: { [string]: string }?): Answer
 	local ok, json = pcall(serde.decode, "json", result.stdout)
 	assert(ok and type(json) == "table" and string.match(result.stdout, "^[^\n]*\n?$"), "not one line of JSON: " .. said)
 	assert(json.ok == (result.code == 0), "ok and the exit status disagree: " .. said)
-	if result.code ~= 0 then assert(type(json.error) == "string" and json.error ~= "", "no reason given: " .. said) end
+	if result.code ~= 0 then
+		local reason = type(json.error) == "string" and json.error ~= "" or type(json.issues) == "table" and #json.issues > 0
+		assert(reason, "no reason given: " .. said)
+	end
 	return { code = result.code, ok = json.ok, json = json, text = said }
 end
 

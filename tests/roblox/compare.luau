@@ -27,6 +27,7 @@ end
 -- { "remove", path }   { "move", path, parent }   { "rename", path, name }
 function compare.apply(file: any, changes: { { string } })
 	file.fresh = file.fresh or {}
+	file.changed = #changes > 0
 	for _, change in changes do
 		local verb, path = change[1], change[2]
 		if verb == "add" then
@@ -66,14 +67,30 @@ end
 
 ------------------------------------------------------------- default values
 
+local defaults: { [string]: any } = {}
+local API_NAME: { [string]: string } = { size = "Size", shape = "Shape", Color3uint8 = "Color" }
+-- Lune's table is older than today's Roblox for these: any value is accepted.
+local OLD: { [string]: boolean } = { TopSurface = true, BottomSurface = true, CollisionGroup = true, PhysicalConfigData = true }
+-- Lune writes 1.199997 where Roblox has 1.2.
+local function near(a: string, b: string): boolean
+	if a == b then return true end
+	local x, y = string.split(a, " "), string.split(b, " ")
+	if #x ~= #y then return false end
+	for i, text in x do
+		local one, two = tonumber(text), tonumber(y[i])
+		if text ~= y[i] and not (one and two and math.abs(one - two) < 1e-4) then return false end
+	end
+	return true
+end
 -- The value a property has in a new object, in the text form of format.luau.
 -- nil when Lune does not know the property.
-local defaults: { [string]: any } = {}
 function compare.default(class: string, property: string): string?
 	local key = class .. "." .. property
+	if OLD[property] then return nil end
 	if defaults[key] == nil then
 		local ok, value = pcall(function()
 			local one: any = roblox.Instance.new(class)
+			local property = API_NAME[property] or property
 			local value = one[property]
 			assert(value ~= nil)
 			one[property] = value
@@ -116,6 +133,16 @@ function compare.diff(a: any, b: any, limit: number?): { string }
 		if table.concat(x, "\0") ~= table.concat(y, "\0") then report("file: " .. name .. " changed") end
 	end
 	sameList("META", a.meta, b.meta)
+	-- A signature covers the original bytes: it may go when the game changes.
+	if a.changed and #b.extra < #a.extra then
+		for i, text in a.extra do
+			if string.sub(text, 1, 4) == "SIGN" then
+				a.extra = table.clone(a.extra)
+				table.remove(a.extra, i)
+				break
+			end
+		end
+	end
 	sameList("unknown chunks", a.extra, b.extra)
 
 	local groupsB: { [string]: any } = {}
@@ -259,7 +286,7 @@ function compare.diff(a: any, b: any, limit: number?): { string }
 			for _, name in other.group.order do
 				local usual = compare.default(node.class, name)
 				local value = format.get(other, name)
-				if not node.over[name] and usual and value ~= usual then
+				if not node.over[name] and usual and not (type(value) == "string" and near(value, usual)) then
 					report(pathsA[node] .. "." .. name .. ": new object, default " .. show(usual, pathsA) .. ", found " .. show(value, pathsB))
 				end
 			end

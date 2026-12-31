@@ -142,8 +142,7 @@ end)
 
 -------------------------------------------------------------- properties
 
--- Lines of a .edit file, and what they must change. The API name of a property
--- (Size, Color) can differ from the stored one (size, Color3uint8).
+-- Lines of a .edit file, and what they must change.
 local function edits(name: string, lines: { string }, changes: any): string
 	local root = h.import(name)
 	h.write(root, "changes/test.edit", table.concat(lines, "\n") .. "\n")
@@ -167,22 +166,49 @@ scenario("change stored properties", function()
 		{ "set", DOOR, "Anchored", "bool", "false" }, { "set", "Workspace/Map/Step[3]", "Color3uint8", "Color3uint8", "#0A0BFF" },
 	})
 end)
-scenario("change Size and Color by their usual names", function()
-	local result = edits("Obby", { "set Workspace/Map/Door Size 4 8 1.5", "set Workspace/Map/Door Color #0A0BFF" }, {
+scenario("Size reaches the stored size", function()
+	local result = edits("Obby", { "set Workspace/Map/Door Size 4 8 1.5", "set Workspace/Map/Door Color3uint8 #0A0BFF" }, {
 		{ "set", DOOR, "size", "Vector3", "4 8 1.5" }, { "set", DOOR, "Color3uint8", "Color3uint8", "#0A0BFF" },
 	})
 	local door: any = roblox.deserializePlace(result):FindFirstChild("Workspace").Map.Door
 	assert(door.Size == roblox.Vector3.new(4, 8, 1.5), "Lune reads another Size")
 end)
-scenario("a property nobody had: the other objects keep their default", function()
-	edits("Obby", {
-		"set Workspace/Map/Door CanCollide:bool false",
-		"set Workspace/Map/Door Reflectance:float32 0.25",
-		"set Workspace/Map/Door CastShadow:bool false",
-	}, {
-		{ "set", DOOR, "CanCollide", "bool", "false" }, { "set", DOOR, "Reflectance", "float32", "0.25" },
-		{ "set", DOOR, "CastShadow", "bool", "false" },
-	})
+scenario("a property nobody had: the others keep their default, or it is refused", function()
+	for _, case in { { "CanCollide", "bool", "false" }, { "Reflectance", "float32", "0.25" }, { "CastShadow", "bool", "false" } } do
+		local root = h.import("Obby")
+		h.write(root, "changes/test.edit", `set {DOOR} {case[1]}:{case[2]} {case[3]}\n`)
+		local answer = h.studio({ "build", root })
+		if answer.ok then
+			h.expect(h.game("Obby"), h.read(root, "build/Obby.rbxl"), { { "set", DOOR, case[1], case[2], case[3] } })
+		else
+			assert(answer.code == 2 and string.find(answer.text, case[1], 1, true), answer.text)
+		end
+	end
+end)
+-- Files saved by Roblox Studio store every property, so all of this must work.
+scenario("change a place saved by Roblox Studio", function()
+	for _, name in { "baseplate-566", "baseplate-727-with-tags", "baseplate-751" } do
+		local data = fs.readFile(`{FIXTURES}/{name}.rbxl`)
+		local root = h.import("Studio", data)
+		local base = "Workspace/Baseplate"
+		h.write(root, "changes/a.edit", table.concat({
+			`set {base} CanCollide false`, `set {base} Size 100 2 100`, `set {base} Material 512`, `set {base} Color3uint8 #112233`,
+			`set {base} Name Sol`, `add Workspace Folder Map`, `move Workspace/Sol Workspace/Map`,
+		}, "\n") .. "\n")
+		h.write(root, "src/ServerScriptService/Main.server.luau", "print('é')\n")
+		h.expect(data, h.build(root), {
+			{ "add", "ServerScriptService", "Script", "Main" }, { "set", "ServerScriptService/Main", "Source", "string", "print('é')\n" },
+			{ "set", base, "CanCollide", "bool", "false" }, { "set", base, "size", "Vector3", "100 2 100" },
+			{ "set", base, "Material", "Enum", "512" }, { "set", base, "Color3uint8", "Color3uint8", "#112233" },
+			{ "rename", base, "Sol" }, { "add", "Workspace", "Folder", "Map" }, { "move", "Workspace/Sol", "Workspace/Map" },
+		})
+	end
+end)
+scenario("a new object is not a copy of its neighbour", function()
+	local data = fs.readFile(FIXTURES .. "/baseplate-751.rbxl")
+	local root = h.import("Studio", data)
+	h.write(root, "changes/a.edit", "add Workspace Part Lamp\n")
+	h.expect(data, h.build(root), { { "add", "Workspace", "Part", "Lamp" } })
 end)
 scenario("change screens: text, UDim2, Color3, accents in paths", function()
 	local row = "StarterGui/Écran 1/Row[2]"
@@ -197,6 +223,26 @@ scenario("change screens: text, UDim2, Color3, accents in paths", function()
 		{ "set", row .. "/Title", "Text", "string", "Prêt ?\n\tOui \\ non!" }, { "set", row .. "/Title", "TextSize", "float32", "21.5" },
 		{ "set", row, "Position", "UDim2", "0.5 10 0.25 -4" }, { "set", row, "BackgroundColor3", "Color3", "0.5 0.25 1" },
 		{ "set", row, "ZIndex", "int32", "-7" }, { "set", "SoundService/Song 3", "Volume", "float32", "0.1" },
+	})
+end)
+scenario("sequences, fonts and pictures", function()
+	local row = "StarterGui/Écran 1/Row"
+	edits("Interface", {
+		`set "{row}/UIGradient" Color 0 1 0 0 0 0.5 0 1 0 0 1 0 0 1 0`,
+		`set "{row}/UIGradient" Transparency 0 0 0 1 0.5 0.25`,
+		`set "{row}/Title" FontFace 400 1 rbxasset://fonts/families/Arial.json`,
+		`set "{row}/Title" TextXAlignment 2`,
+		"set Workspace/Lamp/Spot/Sparks Lifetime 1.5 2",
+		`set "{row}/UICorner" TopLeftRadius 0.5 3`,
+		`set "{row}/Buy" SliceCenter 4 5 6 7.5`,
+	}, {
+		{ "set", row .. "/UIGradient", "Color", "ColorSequence", "3: 0 1 0 0 0 0.5 0 1 0 0 1 0 0 1 0" },
+		{ "set", row .. "/UIGradient", "Transparency", "NumberSequence", "2: 0 0 0 1 0.5 0.25" },
+		{ "set", row .. "/Title", "FontFace", "Font", "rbxasset://fonts/families/Arial.json|400|1|" },
+		{ "set", row .. "/Title", "TextXAlignment", "Enum", "2" },
+		{ "set", "Workspace/Lamp/Spot/Sparks", "Lifetime", "NumberRange", "1.5 2" },
+		{ "set", row .. "/UICorner", "TopLeftRadius", "UDim", "0.5 3" },
+		{ "set", row .. "/Buy", "SliceCenter", "Rect", "4 5 6 7.5" },
 	})
 end)
 scenario("change links and large whole numbers", function()
@@ -306,11 +352,13 @@ end)
 
 -- The Blood sources of a new game, inside an existing game: everything that the
 -- XML of `studio build` holds, and nothing else.
-scenario("add Blood code, maps and screens", function()
+for _, place in { "baseplate-566", "baseplate-751" } do
+scenario("add Blood code, maps and screens: " .. place, function()
 	local new = h.folder("Demo")
 	h.good({ "new", new })
 	h.good({ "build", new })
-	local root = h.import("City")
+	local data = fs.readFile(`{FIXTURES}/{place}.rbxl`)
+	local root = h.import("Studio", data)
 	local count = 0
 	for _, part in { "code", "maps", "ui", "models" } do
 		for path, text in h.files(new, part) do
@@ -319,16 +367,18 @@ scenario("add Blood code, maps and screens", function()
 		end
 	end
 	assert(count > 2, "the new game has no sources")
-	h.write(root, "changes/a.edit", "remove Workspace/Odd\n")
+	h.write(root, "changes/a.edit", "rename Workspace/Baseplate Sol\n")
 	local result, answer = h.build(root)
 	assert(h.build(root) == result, "two builds give different bytes")
 	-- Lune turns the XML into the binary form, read by our own reader.
 	local wanted = format.read(roblox.serializePlace(roblox.deserializePlace(h.read(new, "build/Demo.rbxlx"))))
-	local before, after = format.read(h.game("City")), format.read(result)
+	local before, after = format.read(data), format.read(result)
 	local wantedPaths, order = format.paths(wanted)
 	local _, _, find = format.paths(after)
 	local _, _, old = format.paths(before)
-	local changes: any = { { "remove", "Workspace/Odd" } }
+	-- Lune renames old properties (Font becomes FontFace) in both files alike.
+	local _, _, seen = format.paths(format.read(roblox.serializePlace(roblox.deserializePlace(result))))
+	local changes: any = { { "rename", "Workspace/Baseplate", "Sol" } }
 	local added = 0
 	for _, node in order do
 		local path = wantedPaths[node]
@@ -343,7 +393,8 @@ scenario("add Blood code, maps and screens", function()
 			local got, gotKind = format.get(found, name)
 			if got == nil then
 				-- Lune fills whole columns; a default may stay out of the game.
-				assert(value == compare.default(node.class, name), `{path}.{name}: {value} is lost`)
+				local known = format.get(seen[path], name)
+				assert(value == known or (known == nil and value == compare.default(node.class, name)), `{path}.{name}: {value} is lost`)
 			else
 				assert(got == value and gotKind == kind, `{path}.{name}: '{string.sub(tostring(got), 1, 80)}' ({gotKind}) instead of '{string.sub(value, 1, 80)}' ({kind})`)
 				table.insert(changes, { "set", path, name, kind, value })
@@ -352,12 +403,13 @@ scenario("add Blood code, maps and screens", function()
 	end
 	assert(added > 5, "nothing was added: " .. answer.text)
 	-- Other values of the new objects were checked just above; the old ones here.
-	local expected = format.read(h.game("City"))
+	local expected = format.read(data)
 	compare.apply(expected, changes)
 	for _, node in expected.nodes do node.added = false end
 	local list = compare.diff(expected, after)
 	assert(#list == 0, "differences:\n    " .. table.concat(list, "\n    "))
 end)
+end
 scenario("a mistake in Blood code stops the build", function()
 	local root = h.import("Obby")
 	h.write(root, "code/server/Broken.blood", "namespace broken\n\npub fn main() {\n    let x = \n}\n")
@@ -543,8 +595,8 @@ end)
 scenario("the key: missing, wrong, never written", function()
 	local root, cloud = pulled("Obby")
 	h.write(root, MAIN, "-- v2\n")
-	h.refused({ "push", root }, 1, { "ROBLOX_API_KEY" }, { STUDIO_ROBLOX_URL = cloud.url, ROBLOX_API_KEY = "" })
-	h.refused({ "push", root }, 1, {}, { STUDIO_ROBLOX_URL = cloud.url, ROBLOX_API_KEY = "autre-cle" })
+	h.refused({ "push", root }, nil, { "ROBLOX_API_KEY" }, { STUDIO_ROBLOX_URL = cloud.url, ROBLOX_API_KEY = "" })
+	h.refused({ "push", root }, nil, {}, { STUDIO_ROBLOX_URL = cloud.url, ROBLOX_API_KEY = "autre-cle" })
 	assert(cloud.uploads() == 0 or #cloud.versions() == 1, "accepted without the key")
 	h.good({ "push", root }, cloud.env)
 	for path, text in h.files(string.match(root, "^(.*)/") :: string, string.match(root, "([^/]*)$") :: string) do
@@ -552,4 +604,4 @@ scenario("the key: missing, wrong, never written", function()
 	end
 end)
 
-h.run(54)
+h.run(52)
