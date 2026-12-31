@@ -39,6 +39,7 @@ fog 0,14,40,0,-8 17 0 50
 atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
 water 0,18,34,0,-22 18 0 170
+far 0,14,40,0,-8 31 0 60
 effects 0,18,34,0,-22 4 0 110"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }

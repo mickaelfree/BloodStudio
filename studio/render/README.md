@@ -23,9 +23,10 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
+| `cli/` | Le programme `render`, dans son propre paquet : `render` seul est une bibliothèque. |
 | `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
 
-Dans une fenêtre (`GtkGLArea`), le contexte OpenGL doit être actif :
+Un contexte OpenGL doit être actif : celui d'une fenêtre, ou `Gl.open(0)`. Blood ne lie pas le C d'une bibliothèque : le programme ajoute un fichier C avec `#include "../gl.c"`, comme `cli/`.
 
 ```
 let stage = render.Stage.new()?
@@ -42,11 +43,12 @@ stage.close()                        // rend tout à OpenGL
 
 ## Écart avec Rustudio 0.11.5
 
-Onze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Douze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
 | Formes | 0,30 | 0,20 % | 0,03 % | Lissage des bords. |
+| Formes au loin | 0,28 | 0,19 % | 0,05 % | Rien de visible. |
 | Textures | 0,57 | 1,44 % | 0,25 % | Netteté des images vues de loin. |
 | Matières | 0,81 | 3,99 % | 0,05 % | Bords des carreaux des matières du jeu. |
 | Lumière | 0,56 | 0,17 % | 0,03 % | Rien de visible. |
@@ -70,10 +72,12 @@ Rustudio choisit seul sa qualité. Sans carte graphique, il descend : ombres du 
 
 | Jeu inventé | Dessin | Triangles | Appels | Rien ne bouge | Un objet bouge |
 | --- | --- | --- | --- | --- | --- |
-| 9 401 objets, 700 formes, 4 544 visibles | normal | 418 044 | 2 612 | 254 ms | 425 ms |
-| le même | rapide | 327 108 | 701 | 59 ms | 64 ms |
+| 9 401 objets, 700 formes, 4 544 visibles | normal | 418 044 | 2 612 | 213 ms | 210 ms |
+| le même | rapide | 327 108 | 701 | 59 ms | 55 ms |
 
-Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Un appel sert à toutes les pièces qui ont la même forme et les mêmes images ; dans le dessin normal, les ombres en ajoutent.
+Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. Quand la caméra bouge, dans le dessin normal, toutes les ombres sont refaites (environ 100 à 170 ms ici). Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
+
+Un appel sert à toutes les pièces qui ont la même forme et les mêmes images ; dans le dessin normal, les ombres en ajoutent.
 
 Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine (96 en dessin rapide).
 
