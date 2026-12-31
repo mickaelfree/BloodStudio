@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What one picture shows: which objects, in which order, with which numbers.
+// Nothing here calls OpenGL, so it can be tested without it.
+namespace render
+
+/// Vec4 per object, as PART_VS reads them:
+/// three axes with the place, colour and alpha, (kind + 8 mode + 64 without vertex colours, faces, maps, face + 1),
+/// picture repeat and shift, (glow, reflectance), (tint, tinted).
+priv const ROW: u64 = 8
+priv const CAST_ROW: u64 = 4
+
+/// Neighbours in the list drawn by one call.
+@derive(Copy)
+pub struct Batch { shape: u32, level: u32, set: u32, first: u32, count: u32, glass: bool, both: bool }
+
+/// Objects of one picture, ready to send.
+pub struct Lists { rows: Vec<f32>, solid: Vec<Batch>, flat: Vec<Batch>, clear: Vec<Batch>,
+    // Distance of each object one can see through; the first is row `far_from`.
+    far: Vec<f32>, far_from: u32, triangles: u64, objects: u64 }
+
+/// Pictures of a thing as one number, so equal ones are drawn together.
+pub struct Sets { of: Vec<u32>, sets: Vec<[u32; 5]>, find: Map<str, u32> }
+
+pub fn Sets.new() -> Sets { Sets { of: [], sets: [[0u32, 0, 0, 0, 0]], find: Map.new<str, u32>() } }
+
+pub fn Sets.number(mut s: Sets, t: Thing) -> u32 {
+    if t.picture == 0 && t.relief == 0 && t.rough == 0 && t.metal == 0 && t.shine == 0 { return 0 }
+    let key = "${t.picture} ${t.relief} ${t.rough} ${t.metal} ${t.shine}"
+    if s.find.lookup(key) is .Some(n) { return n }
+    let n = s.sets.len().to_u32()
+    s.sets.push([t.picture, t.relief, t.rough, t.metal, t.shine])
+    s.find.insert(key, n)
+    n
+}
+
+/// Half-space tests of the view, relative to the eye.
+@derive(Copy)
+pub struct View { ahead: V3, right: V3, up: V3, half_w: f32, half_h: f32, long_w: f32, long_h: f32, pixels: f32 }
+
+priv fn view_of(lens: Lens, w: i32, h: i32) -> View {
+    let half_h = lens.half()
+    let half_w = half_h * w.to_f32() / h.to_f32()
+    View {
+        ahead: lens.forward(), right: lens.right(), up: lens.up(), half_w, half_h,
+        long_w: (1.0 + half_w * half_w).sqrt(), long_h: (1.0 + half_h * half_h).sqrt(), pixels: h.to_f32() / half_h,
+    }
+}
+
+/// Size in pixels of a ball, or 0 when it is outside the view.
+pub fn View.pixels_of(v: View, at: V3, radius: f32) -> f32 {
+    let z = at.dot(v.ahead)
+    if z < -radius { return 0.0 }
+    if at.dot(v.right).abs() - z * v.half_w > radius * v.long_w { return 0.0 }
+    if at.dot(v.up).abs() - z * v.half_h > radius * v.long_h { return 0.0 }
+    let d = at.length()
+    if d <= radius * 1.5 { return 100000.0 }
+    v.pixels * radius / d
+}
+
+/// Coarser copies for small pictures: half the triangles per halving.
+priv fn level_for(levels: u32, pixels: f32) -> u32 {
+    let level: u32 = if pixels > 160.0 { 0 } else if pixels > 50.0 { 1 } else if pixels > 20.0 { 2 } else { 3 }
+    if level + 1 > levels { levels - 1 } else { level }
+}
+
+priv fn push_axes(mut out: Vec<f32>, t: Thing, at: V3) {
+    let x = t.turn.right.scaled(t.size.x)
+    let y = t.turn.up.scaled(t.size.y)
+    let z = t.turn.back.scaled(t.size.z)
+    for v in [x.x, x.y, x.z, at.x, y.x, y.y, y.z, at.y, z.x, z.y, z.z, at.z] { out.push(v) }
+}
+
+priv fn push_row(mut out: Vec<f32>, t: Thing, at: V3) {
+    push_axes(mut out, t, at)
+    let maps: f32 = if t.relief != 0 { 2.0 } else if t.rough != 0 || t.metal != 0 { 1.0 } else { 0.0 }
+    // Below zero: minus the studs of a repeat laid along each face.
+    let tinted: f32 = if t.studs > 0.0 { -t.studs } else if t.mode != DECAL && t.rough + t.metal + t.relief > 0 || t.mode is 1 | 4 | 6 { 1.0 } else { 0.0 }
+    for v in [t.color.x, t.color.y, t.color.z, t.alpha,
+        (t.kind + 8 * t.mode + if t.painted { 0 } else { 64 }).to_f32(), t.faces.to_f32(), maps, (t.face + 1).to_f32(),
+        t.repeat_u, t.repeat_v, t.shift_u, t.shift_v,
+        t.glow.x, t.glow.y, t.glow.z, t.reflectance,
+        t.tint.x, t.tint.y, t.tint.z, tinted] { out.push(v) }
+}
+
+priv fn put_batch(mut list: Vec<Batch>, b: Batch) {
+    if !list.is_empty() {
+        let last = list[list.len() - 1]
+        if last.shape == b.shape && last.level == b.level && last.set == b.set && last.glass == b.glass && last.both == b.both
+            && last.first + last.count == b.first {
+            list[list.len() - 1].count += 1
+            return
+        }
+    }
+    list.push(b)
+}
+
+/// Everything seen by the camera. Opaque objects are grouped by form and
+/// pictures; objects one can see through go last, farthest first.
+priv fn lists_of(world: World, sets: Sets, lens: Lens, w: i32, h: i32) -> Lists {
+    let view = view_of(lens, w, h)
+    let out = Lists { rows: [], solid: [], flat: [], clear: [], far: [], far_from: 0, triangles: 0, objects: 0 }
+    let order = Vec.new<u64>()
+    let far = Vec.new<(f32, u64, u32)>()
+    let see_through = false
+    for i in 0u64..world.things.len() {
+        let t = world.things.get_view(i) ?? continue
+        if !t.shown { continue }
+        // Decals follow the object they lie on.
+        if t.mode != DECAL { see_through = t.alpha < 0.999 }
+        if t.alpha <= 0.0 { continue }
+        let at = t.at.minus(lens.eye)
+        let pixels = view.pixels_of(at, t.size.length() * 0.5)
+        if pixels < 0.4 { continue }
+        let level = level_for(world.shapes[t.shape].levels.len().to_u32(), pixels)
+        if see_through || t.mode != DECAL && t.alpha < 0.999 {
+            far.push((at.length(), i, level))
+            continue
+        }
+        let group: u64 = if t.mode == DECAL { 1 } else { 0 }
+        let both: u64 = if t.both_sides { 1 } else { 0 }
+        order.push((group << 63) | (both << 62) | (t.shape.to_u64() << 46) | (level.to_u64() << 44) | (sets.of[i].to_u64() << 24) | i)
+    }
+    order.sort()
+    for key in order {
+        let i = key & 0xff_ffff
+        let t = world.things[i]
+        let first = (out.rows.len() / (ROW * 4)).to_u32()
+        push_row(mut out.rows, t, t.at.minus(lens.eye))
+        let b = Batch { shape: t.shape, level: ((key >> 44) & 3).to_u32(), set: sets.of[i], first, count: 1, glass: false, both: (key >> 62) & 1 == 1 }
+        if t.mode == DECAL { put_batch(mut out.flat, b) } else { put_batch(mut out.solid, b) }
+        out.triangles += (world.shapes[b.shape].levels[b.level].1 / 3).to_u64()
+        out.objects += 1
+    }
+    far.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } })
+    out.far_from = (out.rows.len() / (ROW * 4)).to_u32()
+    for (d, i, level) in far {
+        out.far.push(d)
+        let t = world.things[i]
+        let first = (out.rows.len() / (ROW * 4)).to_u32()
+        push_row(mut out.rows, t, t.at.minus(lens.eye))
+        put_batch(mut out.clear, Batch { shape: t.shape, level, set: sets.of[i], first, count: 1, glass: t.kind == GLASS, both: t.both_sides })
+        out.triangles += (world.shapes[t.shape].levels[level].1 / 3).to_u64()
+        out.objects += 1
+    }
+    out
+}
+
+/// Objects that may throw a shadow into one box of the sun.
+pub struct Casts { rows: Vec<f32>, batches: Vec<Batch> }
+
+priv fn casts_of(world: World, sets: Sets, c: Cascade) -> Casts {
+    let out = Casts { rows: [], batches: [] }
+    let order = Vec.new<u64>()
+    let texel = 2.0 * c.radius / c.tile.to_f32()
+    for i in 0u64..world.things.len() {
+        let t = world.things.get_view(i) ?? continue
+        if !t.shown || !t.shadow || t.mode == DECAL || t.alpha <= 0.252 || t.kind == FORCE_FIELD { continue }
+        let at = t.at.minus(c.center)
+        let radius = t.size.length() * 0.5
+        if radius < texel * 0.35 { continue }
+        let reach = c.radius + radius
+        if at.dot(c.right).abs() > reach || at.dot(c.up).abs() > reach { continue }
+        let along = at.dot(c.travel)
+        if along > reach || along < -2048.0 - reach { continue }
+        let level = level_for(world.shapes[t.shape].levels.len().to_u32(), radius / texel * 2.0)
+        let holes: u64 = if t.mode == CUTOUT { 1 } else { 0 }
+        let set: u64 = if holes == 1 { sets.of[i].to_u64() } else { 0 }
+        order.push((holes << 63) | (t.shape.to_u64() << 46) | (level.to_u64() << 44) | (set << 24) | i)
+    }
+    order.sort()
+    for key in order {
+        let t = world.things[key & 0xff_ffff]
+        let first = (out.rows.len() / (CAST_ROW * 4)).to_u32()
+        push_axes(mut out.rows, t, t.at.minus(c.center))
+        for v in [t.repeat_u, t.repeat_v, t.shift_u, t.shift_v] { out.rows.push(v) }
+        put_batch(mut out.batches, Batch {
+            shape: t.shape, level: ((key >> 44) & 3).to_u32(), set: ((key >> 24) & 0xf_ffff).to_u32(), first, count: 1, glass: false, both: key >> 63 == 1,
+        })
+    }
+    out
+}
+
+priv fn put3(mut out: Vec<f32>, v: V3, w: f32) {
+    out.push(v.x)
+    out.push(v.y)
+    out.push(v.z)
+    out.push(w)
+}
+
+/// What the renderer knows and the place does not say.
+@derive(Copy)
+pub struct Room { nearer: bool, cube_top: f32, sky: bool, sky_light: [V3; 6], grid: V3, grid_offset: f32, grid_size: V3, lit: bool }
+
+/// The numbers of the uniform block, in the order written in FRAME.
+priv fn frame_values(world: World, lens: Lens, w: i32, h: i32, room: Room, boxes: [Cascade; 4]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(1800)
+    let weather = world.weather
+    let l = light_of(weather)
+    let v = view_of(lens, w, h)
+    let zero = grey(0.0)
+    // Columns of the view. Far things have depth 0 when nearer is larger.
+    let near: f32 = 0.1
+    let r = v.right.scaled(1.0 / v.half_w)
+    let u = v.up.scaled(1.0 / v.half_h)
+    let f = v.ahead
+    let k: f32 = if room.nearer { 0.0 } else { 1.0 }
+    for a in [(r.x, u.x, f.x), (r.y, u.y, f.y), (r.z, u.z, f.z)] { for x in [a.0, a.1, k * a.2, a.2] { out.push(x) } }
+    for x in [0.0f32, 0.0, if room.nearer { near } else { -2.0 * near }, 0.0] { out.push(x) }
+    put3(mut out, v.right.scaled(v.half_w), 0.0)
+    put3(mut out, v.up.scaled(v.half_h), 0.0)
+    put3(mut out, f, near)
+    put3(mut out, lens.eye, 0.0)
+    put3(mut out, l.towards, l.irradiance)
+    put3(mut out, l.color, if weather.soft { 1.0 } else { 0.0 })
+    put3(mut out, l.ambient, if l.shadows { 1.0 } else { 0.0 })
+    put3(mut out, l.outdoor, if l.maps { 1.0 } else { 0.0 })
+    put3(mut out, v3(SKY_TOP[0], SKY_TOP[1], SKY_TOP[2]), 0.0)
+    put3(mut out, v3(SKY_LOW[0], SKY_LOW[1], SKY_LOW[2]), 0.0)
+    put3(mut out, l.top, weather.diffuse)
+    put3(mut out, l.low, weather.specular)
+    put3(mut out, l.back, 0.0)
+    for x in [l.exposure, 0.0f32, if room.sky { 1.0 } else { 0.0 }, room.cube_top] { out.push(x) }
+    // Haze needs a Sky beside the Atmosphere.
+    let air: Option<Air> = if weather.has_sky { weather.air } else { .None }
+    let night = clamp1((l.sun.y + 0.1) / 0.2)
+    if air is .Some(a) {
+        let n: f32 = 0.693147
+        let density = 0.1 * a.density.pow(4.0)
+        for x in [0.0f32, if density > 0.0 { density / n } else { 0.0 }, 3.0, night] { out.push(x) }
+        put3(mut out, squared(weather.fog_color), 0.0)
+        let across = -((a.haze - 1.98).max(0.02).min(1.0)) / n
+        let bend = a.haze * 0.5 + if a.haze != 0.0 { 0.6 } else { 0.0 }
+        for x in [across, bend, a.glare, a.offset] { out.push(x) }
+        let d = a.decay
+        for x in [shine_power(d.x), shine_power(d.y), shine_power(d.z), 1.0] { out.push(x) }
+        let hue = squared(a.color)
+        for i in 0u64..6 { put3(mut out, room.sky_light[i].times(hue), 0.0) }
+    } else {
+        for x in [weather.fog_start, weather.fog_end, 1.0, night] { out.push(x) }
+        put3(mut out, squared(weather.fog_color), 0.0)
+        for _ in 0u64..32 { out.push(0.0) }
+    }
+    let side = l.top.plus(l.low).scaled(0.5)
+    for i in 0u64..6 {
+        let level = match i { 2 => l.top, 3 => l.low, _ => side }
+        put3(mut out, room.sky_light[i].times(level).scaled(weather.diffuse), 0.0)
+    }
+    for _ in 0u64..6 { put3(mut out, zero, 0.0) }
+    // Sun and moon.
+    let shown = weather.has_sky && weather.bodies
+    let half = weather.sun_size * 0.5 * std.f32.PI / 180.0
+    let white = ((l.sun.y + 0.1) * 10.0).max(0.0).min(1.0) * 0.8
+    let disc = grey(white * white)
+    if air.is_some() {
+        let fade = clamp1((l.sun.y / (2.0 * half.sin().max(0.00001)) + 0.521) * 2.0)
+        let (_, _, k1) = sky_levels(weather.clock, weather.diffuse)
+        disc = squared(lamp_mix(grey(k1), grey(k1), squared(weather.shift_top), weather.diffuse).scaled(0.9 * weather.brightness.max(0.0) * fade))
+    }
+    put3(mut out, l.sun, if shown && disc.x + disc.y + disc.z > 0.0 { half.tan() } else { 0.0 })
+    put3(mut out, disc, 0.0)
+    let moon = v3(-l.sun.x, -l.sun.y, l.sun.z)
+    let pale = ((moon.y + 0.1) * 10.0).max(0.0).min(1.0) * 0.8
+    put3(mut out, moon, if shown && pale > 0.0 { (weather.moon_size * 0.5 * std.f32.PI / 180.0).tan() } else { 0.0 })
+    put3(mut out, grey(pale * pale), 0.0)
+    let lamps = nearest_lamps(world, lens.eye)
+    for x in [if shown { weather.stars } else { 0.0 }, lamps.len().to_f32(), 0.0, if room.nearer { 1.0 } else { 0.0 }] { out.push(x) }
+    put3(mut out, room.grid, room.grid_offset)
+    put3(mut out, room.grid_size, if room.lit { 1.0 } else { 0.0 })
+    for c in boxes { c.push(mut out, 0.5, 0.5) }
+    for c in boxes { put3(mut out, c.center.minus(lens.eye), c.reach * c.reach) }
+    for c in boxes {
+        for x in [c.x.to_f32() / ATLAS_W.to_f32(), c.y.to_f32() / ATLAS_H.to_f32(), c.tile.to_f32() / ATLAS_W.to_f32(), c.tile.to_f32() / ATLAS_H.to_f32()] { out.push(x) }
+    }
+    for i in lamps {
+        let a = world.lamps[i]
+        put3(mut out, a.at.minus(lens.eye), a.range)
+        put3(mut out, a.color, a.kind)
+        put3(mut out, a.towards, a.edge)
+        put3(mut out, a.u, a.half_u)
+        put3(mut out, a.v, a.half_v)
+    }
+    while out.len() < FRAME_FLOATS { out.push(0.0) }
+    out
+}
+
+// Length of the block written in FRAME.
+priv const FRAME_FLOATS: u64 = 1564
+
+/// The lamps that matter most here when there are too many for one picture.
+priv fn nearest_lamps(world: World, eye: V3) -> Vec<u64> {
+    let all = Vec.new<(f32, u64)>()
+    for i in 0u64..world.lamps.len() { if world.lamps[i].shown { all.push((world.lamps[i].at.minus(eye).length() - world.lamps[i].range, i)) } }
+    if all.len() > LAMPS {
+        all.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } })
+    }
+    let out = Vec.new<u64>()
+    for (_, i) in all { if out.len() < LAMPS { out.push(i) } }
+    out
+}
+
+priv fn shine_power(c: f32) -> f32 { ((1.0 - c) * (1.0 - c) + 4.0 * (1.0 - c)).exp2() - 1.0 }
