@@ -13,7 +13,8 @@ lune="$build/tools/lune"
 [[ -x "$lune" ]] || bash "$root/tools/install-rojo-lune.sh" "$build/tools" >/dev/null
 [[ -x "$build/test-display" ]] || cc -std=c17 -O2 "$root/tests/wayland_test.c" -o "$build/test-display"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+server=
+trap '[[ -z "$server" ]] || kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 # A mesh in the text form 1.00, and a picture of one point.
 mkdir -p "$tmp/assets"
@@ -44,6 +45,8 @@ part("Part", "Glow", CFrame.new(0, 5, -6), Vector3.new(2, 10, 2), Color3.fromRGB
 local gem = part("MeshPart", "Gem", CFrame.new(8, 4, 4), Vector3.new(5, 6, 5), Color3.fromRGB(230, 70, 200))
 gem.MeshId, gem.TextureID = "rbxassetid://501", "rbxassetid://502"
 part("Part", "Gone", CFrame.new(0, 4, 8), Vector3.new(4, 8, 4), Color3.fromRGB(20, 20, 20))
+part("MeshPart", "Pet", CFrame.new(0, 0, 0), Vector3.new(5, 6, 5), Color3.fromRGB(230, 70, 200)).Parent = game:GetService("ReplicatedStorage")
+game:GetService("ReplicatedStorage"):FindFirstChild("Pet").MeshId = "rbxassetid://501"
 local s = Instance.new("Script")
 s.Name, s.Parent = "Main", server
 s.Source = [[
@@ -51,6 +54,12 @@ workspace.Gone:Destroy()
 print("loading")
 warn("careful")
 local ball = workspace.Ball
+local twin = ball:Clone()
+twin.Name, twin.Position = "Twin", Vector3.new(8, 11, -4)
+twin.Parent = workspace
+local kept = game:GetService("ReplicatedStorage").Pet:Clone()
+kept.Position = Vector3.new(-12, 11, -4)
+kept.Parent = workspace
 while true do
 	task.wait()
 	ball.Position = Vector3.new(-8, 4 + math.sin(os.clock() * 3), 4)
@@ -62,11 +71,36 @@ LUAU
 "$build/studio" import "$tmp/shapes.rbxl" "$tmp/Shapes" >/dev/null
 
 mkdir -p "$tmp/home" "$tmp/shots"
-HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=1 \
-  GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory \
-  timeout 60 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$tmp/Shapes/studio.game" >"$tmp/log" 2>&1 || bad=1
-[[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/"; }
-[[ -z "${bad:-}" ]] && grep -q "Full OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
-grep "^full" "$tmp/log"
+window() { # LAST WORDS, then variables
+  local words="$1" bad=; shift
+  env -u ROBLOX_API_KEY HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" \
+    GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory "$@" \
+    timeout 60 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$tmp/Shapes/studio.game" >"$tmp/log" 2>&1 || bad=1
+  [[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/" || true; }
+  [[ -z "$bad" ]] && grep -q "$words" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+  grep "^full" "$tmp/log" || true
+}
+window "Full OK" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=1
 grep -q complet "$tmp/home/config/BloodStudio/rendu"
+
+# The button that downloads what is missing, with a false Roblox and a false key.
+# A second lock: curl never leaves this machine.
+net="$tmp/net"; files="$net/online.rbxl.versions"
+mkdir -p "$net/bin" "$files"
+printf '#!/bin/bash\nexec "%s" "$@" --resolve "*:443:127.0.0.1"\n' "$(command -v curl)" >"$net/bin/curl"
+chmod +x "$net/bin/curl"
+cp "$tmp/assets/501" "$files/501-1.rbxl"
+cp "$tmp/assets/502" "$files/502-1.rbxl"
+place() { printf '"%s":{"universe":"1","name":"a","versions":[{"number":1,"published":true}]}' "$1"; }
+printf '{"places":{%s,%s},"nextId":900001}' "$(place 501)" "$(place 502)" >"$files/state.json"
+printf '<roblox!' >"$net/online.rbxl"
+FAKE_ROBLOX_KEY=invented "$lune" run "$root/tests/cloud/server.luau" "$net/online.rbxl" >"$net/server.log" 2>&1 &
+server=$!
+for _ in $(seq 100); do [[ ! -s "$net/server.log" ]] || break; sleep 0.05; done
+url="$(head -1 "$net/server.log")"
+[[ "$url" == http://127.0.0.1:* ]] || { cat "$net/server.log" >&2; exit 1; }
+window "Download OK" PATH="$net/bin:$PATH" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 \
+  STUDIO_ROBLOX_URL="$url" ROBLOX_API_KEY=invented BLOODSTUDIO_ASSETS="$tmp/fresh" BLOODSTUDIO_TEST_FULL=download
+cmp "$tmp/fresh/501" "$tmp/assets/501"
+cmp "$tmp/fresh/502" "$tmp/assets/502"
 echo "Full picture test passed"

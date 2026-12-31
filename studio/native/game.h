@@ -199,6 +199,7 @@ static gboolean play_step(gpointer data) {
         if (now - since < 2000000) break;
         g_print("%s: %" G_GINT64_FORMAT " pictures in 2 s, longest pause %d ms\n", kind, live.pictures - frames, (int)(slowest / 1000));
         require_test(live.pictures - frames >= 20, "the play moves in real time");
+        require_test(slowest < 250000, "the window never waits for the game or the picture");
         if (!test_capture("play-start.png")) break;
         if (!strcmp(kind, "big")) { test_step = 8; break; }
         if (!strcmp(kind, "screens")) {
@@ -327,6 +328,15 @@ static bool light_seen(void) {
     const uint8_t *p = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.40) * (size_t)cairo_image_surface_get_stride(live.frame) + (size_t)(w / 2) * 4;
     return p[0] > 200 && p[1] > 200;
 }
+// The copy of a model kept in ReplicatedStorage: a pink point with the sky at
+// its sides, where a box would be pink from side to side.
+static bool copy_seen(void) {
+    if (!live.frame) return false;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
+    const uint8_t *row = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.215) * (size_t)cairo_image_surface_get_stride(live.frame);
+    const uint8_t *mid = row + (size_t)(w * 0.4096) * 4, *side = row + (size_t)(w * 0.3935) * 4;
+    return mid[2] > 120 && mid[1] < 90 && side[1] > 150;
+}
 static gboolean full_step(gpointer data) {
     (void)data;
     static int wait;
@@ -380,7 +390,16 @@ static gboolean full_step(gpointer data) {
         g_print("full: %" G_GINT64_FORMAT " pictures of the play in 2 s\n", play->pictures - pictures);
         require_test(play->shown && play->pictures > pictures, "the play moves in full");
         require_test(light_seen(), "a part removed at the start is not drawn");
+        require_test(copy_seen(), "a copy made by a script has the form of its model");
         if (!test_capture("full-play.png")) break;
+        require_test(live_pressed(GDK_KEY_s, 0), "walk");
+        since = now;
+        test_step = 9;
+        break;
+    case 9: // Towards the camera: the face, an arm and a leg forward.
+        if (now - since < 350000) break;
+        if (!test_capture("full-walk.png")) break;
+        keys = 0;
         g_signal_emit_by_name(full_choice, "clicked");
         since = now;
         pictures = live.pictures;
@@ -412,9 +431,35 @@ static gboolean full_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+// The files come from a false Roblox on this machine, after a press on the button.
+static gboolean download_step(gpointer data) {
+    (void)data;
+    static int wait;
+    require_test(++wait < 1500, "download test timeout");
+    FullView *edit = &full[FULL_EDIT];
+    if (test_step == 0) {
+        if (!bs_binary_current() || !project_view || !edit->shown || edit->missing < 0) return G_SOURCE_CONTINUE;
+        require_test(edit->missing == 2, "two files are missing");
+        require_test(gtk_widget_get_visible(full_get), "the download is offered");
+        require_test(!strcmp(gtk_button_get_label(GTK_BUTTON(full_get)), "Télécharger les formes (2)"), "the button says how many");
+        g_signal_emit_by_name(full_get, "clicked");
+        require_test(!gtk_widget_get_visible(full_get), "one download at a time");
+        test_step = 1;
+    } else if (test_step == 1) {
+        if (!in_output("Formes et images téléchargées.") || edit->missing || edit->drawing) return G_SOURCE_CONTINUE;
+        require_test(!gtk_widget_get_visible(full_get), "nothing more to download");
+        if (!test_capture("full-downloaded.png")) return G_SOURCE_CONTINUE;
+        g_print("Download OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "download")) { g_timeout_add(20, download_step, NULL); return; }
     if (g_getenv("BLOODSTUDIO_TEST_FULL")) { g_timeout_add(20, full_step, NULL); return; }
     const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
     if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }

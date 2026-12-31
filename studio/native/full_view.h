@@ -2,6 +2,7 @@
 // The full picture of a place, made by bloodstudio-view beside this window
 // (studio/view/README.md). This file starts it, carries its orders and shows
 // its pictures. Without it, or while it prepares, the parts are drawn as boxes.
+#include <fcntl.h>
 #include <sys/mman.h>
 
 #define FULL_PIXELS (2560 * 1440)
@@ -106,10 +107,19 @@ static void full_stop(FullView *v, bool keep) {
     g_clear_pointer(&v->last, g_free);
     g_clear_pointer(&v->next, g_free);
     v->drawing = false;
-    v->late = v->total = v->missing = 0;
+    v->late = v->total = 0;
+    v->missing = -1; // not known yet
 }
 
 static void full_flush(FullView *v);
+
+// GIO would write as much as it is given in one go, and wait for a program that
+// is busy: the window would stop. Now what does not fit is sent later.
+static void never_wait(GOutputStream *in) {
+    int fd = -1;
+    g_object_get(in, "fd", &fd, NULL);
+    if (fd < 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == -1) g_printerr("The window may wait for a program\n");
+}
 
 // A cancelled operation belongs to a program that was stopped: touch nothing.
 static void full_sent(GObject *source, GAsyncResult *result, gpointer data) {
@@ -146,11 +156,12 @@ static void full_start(FullView *v) {
     g_subprocess_launcher_unsetenv(launcher, "ROBLOX_API_KEY");
     g_subprocess_launcher_take_fd(launcher, memory, 3);
     g_subprocess_launcher_take_fd(launcher, place, 4);
-    v->child = g_subprocess_launcher_spawn(launcher, NULL, tool, NULL);
+    v->child = g_subprocess_launcher_spawn(launcher, NULL, tool, v == &full[FULL_PLAY] ? "play" : NULL, NULL);
     if (!v->child) { munmap(at, (size_t)FULL_PIXELS * 8); return; }
     v->memory = at;
     v->stop = g_cancellable_new();
     v->in = g_subprocess_get_stdin_pipe(v->child);
+    never_wait(v->in);
     g_object_set_data(G_OBJECT(v->in), "play", v == &full[FULL_PLAY] ? v : NULL);
     v->out = g_data_input_stream_new(g_subprocess_get_stdout_pipe(v->child));
     v->waiting = g_string_new(NULL);
@@ -208,6 +219,8 @@ static void full_line(GObject *source, GAsyncResult *result, gpointer data) {
         full_label();
         // The same view again, with what came.
         if (v->last) { g_autofree char *order = g_strdup(v->last); full_draw(v, order); }
+    } else if (n >= 2 && !strcmp(words[0], "wants")) {
+        if (!strcmp(words[1], "0")) v->missing = 0; // and no "read" will come
     } else if (n >= 2 && !strcmp(words[0], "fail")) {
         g_autofree char *why = g_strdup_printf("Rendu rapide : %s", words[1]);
         full_give_up(v, why);

@@ -25,6 +25,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | --- | --- |
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
 | `part … VX VY VZ RX RY RZ` | Six champs de plus pour un bloc ancré qui a une vitesse, puis une rotation en radians par seconde. |
+| `copy DE ID` | Avant le premier `part` d'un bloc cloné par un script : même forme et mêmes images que DE. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
 | `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |

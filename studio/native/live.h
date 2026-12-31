@@ -256,6 +256,7 @@ static void live_made(GObject *source, GAsyncResult *result, gpointer data) {
     live.player = helper ? g_subprocess_launcher_spawn(launcher, NULL, helper, "--live", "--game", NULL) : NULL;
     if (!live.player) { live_failed("le module Luau est absent, lancez make luau"); return; }
     live.in = g_subprocess_get_stdin_pipe(live.player);
+    never_wait(live.in);
     live.out = g_subprocess_get_stdout_pipe(live.player);
     g_autofree char *head = g_strdup_printf("program %zu\n", size);
     g_string_prepend_len(live.waiting, program, (gssize)size);

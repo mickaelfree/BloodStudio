@@ -39,6 +39,7 @@ fog 0,14,40,0,-8 17 0 50
 atmosphere 0,14,40,0,-8 17 0 50
 colors 0,14,40,0,-8 18 0 60
 water 0,18,34,0,-22 18 0 170
+unions 0,18,34,0,-22 6 0 60
 far 0,14,40,0,-8 31 0 60
 effects 0,18,34,0,-22 4 0 110"
 
@@ -85,6 +86,11 @@ gap="$("$build/scenes-bin" compare "$out/quick.png" "$out/forms.png")"
 echo "quick: $gap"
 [[ "$gap" =~ ^mean=[0-4]\. ]] || fail "the quick picture is too far from the usual one"
 ! cmp -s "$out/quick.png" "$out/forms.png" || fail "the quick way changes nothing"
+
+"$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --share 0.5 -o "$out/small.png" >/dev/null
+gap="$("$build/scenes-bin" compare "$out/small.png" "$out/forms.png")"
+echo "half size: $gap"
+[[ "$gap" =~ ^mean=[0-3]\. ]] || fail "the enlarged picture is too far from the usual one"
 
 # A running game: moved twice is the same as moved once, and gone leaves nothing.
 box='4\t6\t4\t255\t120\t0\t30\t0\t1\t10\t0'
