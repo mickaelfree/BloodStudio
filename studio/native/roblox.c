@@ -249,6 +249,116 @@ void bs_notice(const uint8_t *title, size_t tn, const uint8_t *detail, size_t dn
     gtk_alert_dialog_show(d, bs_owner());
 }
 
+// A list of script lines that stays open beside the window: results of a
+// search, or the scripts that could not be converted.
+extern void bs_script_event(int what, const char *text);
+enum { SCRIPT_QUERY = 135, SCRIPT_OPEN_AT = 136 };
+static GtkWindow *list_window;
+static GtkWidget *list_heading, *list_rows, *list_query;
+
+static void list_chosen(GtkListBox *box, GtkListBoxRow *row, gpointer data) {
+    (void)box; (void)data;
+    bs_script_event(SCRIPT_OPEN_AT, g_object_get_data(G_OBJECT(row), "place"));
+}
+
+static void list_search(GtkSearchEntry *entry, gpointer data) {
+    (void)data;
+    bs_script_event(SCRIPT_QUERY, text_of(GTK_WIDGET(entry)));
+}
+
+static void list_first(GtkSearchEntry *entry, gpointer data) {
+    (void)entry; (void)data;
+    GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list_rows), 0);
+    if (row) list_chosen(NULL, row, NULL);
+}
+
+static gboolean list_key(GtkEventControllerKey *keys, guint key, guint code, GdkModifierType state, gpointer data) {
+    (void)keys; (void)code; (void)state; (void)data;
+    if (key != GDK_KEY_Escape) return FALSE;
+    gtk_window_close(list_window);
+    return TRUE;
+}
+
+void bs_list_open(const uint8_t *title, size_t n, bool search) {
+    if (list_window && search && list_query) {
+        gtk_window_present(list_window);
+        gtk_widget_grab_focus(list_query);
+        return;
+    }
+    if (list_window) gtk_window_destroy(list_window);
+    list_window = GTK_WINDOW(gtk_window_new());
+    g_object_add_weak_pointer(G_OBJECT(list_window), (gpointer *)&list_window);
+    g_autofree char *name = borrowed(title, n);
+    gtk_window_set_title(list_window, name);
+    gtk_window_set_transient_for(list_window, bs_owner());
+    gtk_window_set_destroy_with_parent(list_window, TRUE);
+    gtk_window_set_default_size(list_window, 640, 440);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(list_key), NULL);
+    gtk_widget_add_controller(GTK_WIDGET(list_window), keys);
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(root, 12);
+    gtk_widget_set_margin_bottom(root, 12);
+    gtk_widget_set_margin_start(root, 12);
+    gtk_widget_set_margin_end(root, 12);
+    gtk_window_set_child(list_window, root);
+    list_query = NULL;
+    if (search) {
+        list_query = add(root, gtk_search_entry_new());
+        g_object_set(list_query, "placeholder-text", "Texte à chercher, en Blood et en Luau", NULL);
+        g_signal_connect(list_query, "search-changed", G_CALLBACK(list_search), NULL);
+        g_signal_connect(list_query, "activate", G_CALLBACK(list_first), NULL);
+    }
+    list_heading = add(root, paragraph(search ? "Tapez au moins 2 lettres." : ""));
+    GtkWidget *scroll = add(root, gtk_scrolled_window_new());
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_has_frame(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    list_rows = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(list_rows), GTK_SELECTION_BROWSE);
+    g_signal_connect(list_rows, "row-activated", G_CALLBACK(list_chosen), NULL);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), list_rows);
+    gtk_window_present(list_window);
+    if (list_query) gtk_widget_grab_focus(list_query);
+}
+
+// One line per row: file, line and text, separated by tabs.
+void bs_list_fill(const uint8_t *heading, size_t hn, const uint8_t *rows, size_t rn) {
+    if (!list_window) return;
+    g_autofree char *head = borrowed(heading, hn), *all = borrowed(rows, rn);
+    gtk_label_set_text(GTK_LABEL(list_heading), head);
+    for (GtkListBoxRow *row; (row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list_rows), 0));)
+        gtk_list_box_remove(GTK_LIST_BOX(list_rows), GTK_WIDGET(row));
+    g_auto(GStrv) lines = g_strsplit(all, "\n", -1);
+    for (char **line = lines; *line; ++line) {
+        g_auto(GStrv) part = g_strsplit(*line, "\t", 3);
+        if (g_strv_length(part) != 3) continue;
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_margin_top(box, 5);
+        gtk_widget_set_margin_bottom(box, 5);
+        gtk_widget_set_margin_start(box, 8);
+        gtk_widget_set_margin_end(box, 8);
+        g_autofree char *where = strcmp(part[1], "0") ? g_strdup_printf("%s  ·  ligne %s", part[0], part[1]) : g_strdup(part[0]);
+        GtkWidget *place = add(box, paragraph(where));
+        gtk_widget_add_css_class(place, "heading");
+        add(box, paragraph(part[2]));
+        GtkWidget *row = gtk_list_box_row_new();
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
+        g_object_set_data_full(G_OBJECT(row), "place", g_strdup_printf("%s\t%s", part[0], part[1]), g_free);
+        gtk_list_box_append(GTK_LIST_BOX(list_rows), row);
+    }
+}
+
+// Only used by the test of the script tools.
+GtkWindow *bs_list_test(const char *query, int *count) {
+    if (!list_window) return NULL;
+    if (query && list_query) gtk_editable_set_text(GTK_EDITABLE(list_query), query);
+    for (*count = 0; gtk_list_box_get_row_at_index(GTK_LIST_BOX(list_rows), *count);) ++*count;
+    return list_window;
+}
+void bs_list_test_choose(int row) { list_chosen(NULL, gtk_list_box_get_row_at_index(GTK_LIST_BOX(list_rows), row), NULL); }
+
 // Only used by --project-test. Fills the open dialog and tells if it can be sent.
 GtkWindow *bs_dialog_test(const char *folder, const char *place, const char *key, bool live, const char *verify, bool *ready) {
     if (!open_dialog) return NULL;
