@@ -42,6 +42,7 @@ test: game-tools art check
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
+	bash tests/studio_kits.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
@@ -87,6 +88,7 @@ smoke: game-tools tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
+	bash tests/studio_kits.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
