@@ -21,7 +21,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
-| `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0. Aucune décision. |
+| `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
 
 Dans une fenêtre (`GtkGLArea`), le contexte OpenGL doit être actif :
 
