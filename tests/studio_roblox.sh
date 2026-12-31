@@ -25,6 +25,12 @@ say build "$game"; has '"changes":\[\]'
 cmp "$tmp/online.rbxl" "$game/build/Mine.rbxl"
 grep -q 'coins' "$game/src/ServerScriptService/Main.server.luau"
 
+# An addition never erases an object that has the same name.
+mkdir "$game/maps"
+printf 'add Tower 0 10 0 4 20 4\n' >"$game/maps/Arena.scene"
+refused "existe déjà" build "$game"
+rm -r "$game/maps"
+
 # Edit a script, a property and add a map written in Blood.
 echo '-- edited' >>"$game/src/ServerScriptService/Main.server.luau"
 echo 'set Workspace/Arena/Ground Transparency 0.5' >"$game/changes/look.edit"
