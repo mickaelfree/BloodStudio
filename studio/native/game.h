@@ -328,6 +328,15 @@ static bool light_seen(void) {
     const uint8_t *p = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.40) * (size_t)cairo_image_surface_get_stride(live.frame) + (size_t)(w / 2) * 4;
     return p[0] > 200 && p[1] > 200;
 }
+// The copy of a model kept in ReplicatedStorage: a pink point with the sky at
+// its sides, where a box would be pink from side to side.
+static bool copy_seen(void) {
+    if (!live.frame) return false;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
+    const uint8_t *row = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.215) * (size_t)cairo_image_surface_get_stride(live.frame);
+    const uint8_t *mid = row + (size_t)(w * 0.4096) * 4, *side = row + (size_t)(w * 0.3935) * 4;
+    return mid[2] > 120 && mid[1] < 90 && side[1] > 150;
+}
 static gboolean full_step(gpointer data) {
     (void)data;
     static int wait;
@@ -381,7 +390,16 @@ static gboolean full_step(gpointer data) {
         g_print("full: %" G_GINT64_FORMAT " pictures of the play in 2 s\n", play->pictures - pictures);
         require_test(play->shown && play->pictures > pictures, "the play moves in full");
         require_test(light_seen(), "a part removed at the start is not drawn");
+        require_test(copy_seen(), "a copy made by a script has the form of its model");
         if (!test_capture("full-play.png")) break;
+        require_test(live_pressed(GDK_KEY_s, 0), "walk");
+        since = now;
+        test_step = 9;
+        break;
+    case 9: // Towards the camera: the face, an arm and a leg forward.
+        if (now - since < 350000) break;
+        if (!test_capture("full-walk.png")) break;
+        keys = 0;
         g_signal_emit_by_name(full_choice, "clicked");
         since = now;
         pictures = live.pictures;

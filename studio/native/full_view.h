@@ -156,7 +156,7 @@ static void full_start(FullView *v) {
     g_subprocess_launcher_unsetenv(launcher, "ROBLOX_API_KEY");
     g_subprocess_launcher_take_fd(launcher, memory, 3);
     g_subprocess_launcher_take_fd(launcher, place, 4);
-    v->child = g_subprocess_launcher_spawn(launcher, NULL, tool, NULL);
+    v->child = g_subprocess_launcher_spawn(launcher, NULL, tool, v == &full[FULL_PLAY] ? "play" : NULL, NULL);
     if (!v->child) { munmap(at, (size_t)FULL_PIXELS * 8); return; }
     v->memory = at;
     v->stop = g_cancellable_new();
