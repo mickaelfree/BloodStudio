@@ -27,8 +27,9 @@ pub struct Stage {
     nearer: bool,
     samples: i32,
     part: i32, sky: i32, cast: i32, cast_holes: i32, across: i32, down: i32, glow: i32, spread: i32, finish: i32,
-    halves: i32, corner: i32, even: i32, darken: i32,
-    block: i32, rows: i32,
+    halves: i32, corner: i32, even: i32, darken: i32, effect: i32, square: i32,
+    motion: Motion,
+    block: i32, rows: i32, puffs: i32,
     white: i32, flat: i32, black_cube: i32, white_volume: i32,
     shapes: Vec<Uploaded>,
     // Each picture as colours and as plain numbers, 0 until used.
@@ -39,7 +40,9 @@ pub struct Stage {
     // The Sky shown: its pictures, its turn, its cube and its light.
     sky_from: Option<[u32; 6]>, sky_turn: V3, cube: i32, cube_top: f32, sky_light: [V3; 6],
     // Light kept in cubes: where it is, and whether the world changed since.
-    place: [i32; 3], stale: bool, day: i32, night: i32, lit: bool,
+    place: [i32; 3], stale: bool, moved: u64,
+    // The boxes of the shadows kept in the atlas, if they are still right.
+    shaded: Option<[Cascade; 4]>, day: i32, night: i32, lit: bool,
     /// What the last picture showed.
     pub objects: u64, pub triangles: u64, pub calls: u64,
 }
@@ -68,7 +71,7 @@ pub fn Stage.new() -> Stage needs { Gl } fails { NoPicture } {
     let atlas = Gl.texture(0, 0, 2, ATLAS_W, ATLAS_H, 1, [], SMOOTH)
     Stage {
         nearer, samples: std.num.min(4, Gl.limit(4)),
-        part: program(small, [FRAME, PART_VS], [FRAME, SKY, PART_FS])?,
+        part: program(small, [FRAME, PART_VS], [FRAME, SKY, LIT, PART_FS])?,
         sky: program(small, [FRAME, SKY_VS], [FRAME, SKY, SKY_FS])?,
         cast: program(small, [CAST_VS], [CAST_FS])?,
         cast_holes: program(small, [CAST_VS], [CAST_HOLES_FS])?,
@@ -81,7 +84,9 @@ pub fn Stage.new() -> Stage needs { Gl } fails { NoPicture } {
         corner: program(small, [COVER_VS], [DEEP, CORNER_FS])?,
         even: program(small, [COVER_VS], [DEEP, EVEN_FS])?,
         darken: program(small, [COVER_VS], [FRAME, DEEP, DARKEN_FS])?,
-        block: 0, rows: 0,
+        effect: program(small, [FRAME, LIT, EFFECT_VS], [FRAME, SKY, LIT, EFFECT_FS])?,
+        square: Gl.shape(Gl.floats(0, 0, Vec.filled<f32>(48, 0.0), 0), Gl.indices(0, [0u32, 1, 3, 0, 3, 2])), motion: Motion.new(),
+        block: 0, rows: 0, puffs: 0,
         white: one_pixel(0, 0, [255u8, 255, 255, 255]),
         flat: one_pixel(0, 0, [128u8, 128, 255, 255]),
         black_cube: one_pixel(1, 0, Vec.filled<u8>(24, 0)),
@@ -92,7 +97,7 @@ pub fn Stage.new() -> Stage needs { Gl } fails { NoPicture } {
         atlas, atlas_target: Gl.target(atlas, 0, 0),
         targets: .None, sky_from: .None, sky_turn: grey(0.0), cube: 0, cube_top: 7.0,
         sky_light: irradiance(32, { d, _, _, _ => plain_sky(d) }),
-        place: FIRST_PLACE, stale: true, day: 0, night: 0, lit: false,
+        place: FIRST_PLACE, stale: true, moved: 0, shaded: .None, day: 0, night: 0, lit: false,
         objects: 0, triangles: 0, calls: 0,
     }
 }
@@ -110,11 +115,25 @@ pub fn Stage.load(mut s: Stage, world: World) needs { Gl } {
         s.send(world, t.picture, 0)
         for n in [t.relief, t.rough, t.metal, t.shine] { s.send(world, n, 1) }
     }
+    for e in world.effects.emitters { s.send(world, e.picture, 0) }
+    for r in world.effects.ribbons { s.send(world, r.picture, 0) }
     s.sky_of(world)
+    s.shaded = .None
     s.stale = true
     s.sets.of.clear()
     for t in world.things { let n = s.sets.number(t); s.sets.of.push(n) }
 }
+
+/// Call it after `World.put` or `World.drop`: much cheaper than `load`, as long
+/// as no form or picture was added.
+pub fn Stage.changed(mut s: Stage, world: World) {
+    if s.moved == 0 { s.moved = 1 }
+    s.shaded = .None
+    for i in s.sets.of.len()..world.things.len() { let n = s.sets.number(world.things[i]); s.sets.of.push(n) }
+}
+
+/// Let particles and trails live for some seconds.
+pub fn Stage.advance(mut s: Stage, world: World, seconds: f32) { s.motion.step(world.effects, seconds) }
 
 priv fn Stage.send(mut s: Stage, world: World, picture: u32, plain: u64) needs { Gl } {
     if picture == 0 || s.pictures[picture - 1][plain] != 0 { return }
@@ -177,6 +196,12 @@ priv fn Stage.corners(mut s: Stage, t: Targets, view: View, strength: f32) needs
 /// Light in cubes, made again when the world changed or the camera went far.
 priv fn Stage.cubes(mut s: Stage, world: World, eye: V3, light: Light) needs { Gl } {
     let place = follow(s.place, eye)
+    // Moving objects change little of this light, and it is long to make.
+    if s.moved > 0 { s.moved += 1 }
+    if s.moved > 30 {
+        s.moved = 0
+        s.stale = true
+    }
     if !s.stale && place[0] == s.place[0] && place[1] == s.place[1] && place[2] == s.place[2] { return }
     s.stale = false
     s.place = place
@@ -259,7 +284,13 @@ priv fn Stage.batch(mut s: Stage, world: World, b: Batch, rows: u64) needs { Gl 
 /// Shadows of the sun, seen from it in four boxes, blurred into one picture.
 priv fn Stage.shadows(mut s: Stage, world: World, boxes: [Cascade; 4]) needs { Gl } {
     let range = if s.nearer { ZERO_ONE } else { 0 }
-    for c in boxes {
+    for i in 0u64..4 {
+        let c = boxes[i]
+        // The same box over the same objects gives the same shadows.
+        if s.shaded is .Some(old) {
+            let o = old[i]
+            if o.center.minus(c.center).length() == 0.0 && o.travel.minus(c.travel).length() == 0.0 && o.right.minus(c.right).length() == 0.0 && o.radius == c.radius && o.blur == c.blur { continue }
+        }
         let casts = casts_of(world, s.sets, c)
         s.rows = Gl.floats(0, s.rows, casts.rows, 1)
         let pass = Vec.new<f32>()
@@ -296,6 +327,7 @@ priv fn Stage.shadows(mut s: Stage, world: World, boxes: [Cascade; 4]) needs { G
         Gl.bind(0, 0, s.across_color)
         Gl.cover()
     }
+    s.shaded = .Some(boxes)
 }
 
 /// Halo around what is brighter than white. Gives the picture to add, or 0.
@@ -378,22 +410,48 @@ pub fn Stage.draw(mut s: Stage, world: World, lens: Lens, w: i32, h: i32, out: i
     Gl.bind(1, 0, s.white)
     Gl.cover()
     if world.weather.corners > 0.0 { s.corners(t, view, world.weather.corners) }
-    if !lists.clear.is_empty() {
-        Gl.use_program(s.part)
-        // Glass bends what is behind it, so it needs a copy of the picture.
-        let copies: i32 = 0
-        let was_glass = false
-        for b in lists.clear {
-            if b.glass && !was_glass && copies < 8 {
-                Gl.copy(t.many, t.behind_target, 1, w, h)
-                Gl.into(t.many, 0, 0, w, h)
-                copies += 1
+    let puffs = puffs_of(world.effects, s.motion, lens, w, h)
+    if !puffs.list.is_empty() {
+        s.puffs = Gl.floats(0, s.puffs, puffs.rows, 1)
+        // Particles fade where they enter an object.
+        Gl.copy(t.many, t.deep_target, 2, w, h)
+        Gl.into(t.many, 0, 0, w, h)
+    }
+    // Glass bends what is behind it, so it needs a copy of the picture.
+    let copies: i32 = 0
+    let using: i32 = 0
+    let next: u64 = 0
+    for i in 0..lists.clear.len() + 1 {
+        // Effects and objects one can see through, farthest first.
+        let far: f32 = if i < lists.clear.len() { lists.far[lists.clear[i].first - lists.far_from] } else { -1000000.0 }
+        while next < puffs.list.len() && puffs.list[next].far >= far {
+            let p = puffs.list[next]
+            next += 1
+            if using != s.effect {
+                using = s.effect
+                Gl.use_program(using)
+                Gl.bind(1, 0, t.deep)
+                Gl.state(TEST | COLOR | MIX | near)
             }
-            was_glass = b.glass
-            s.bind_set(b.set)
-            Gl.state(TEST | COLOR | MIX | PULL | near | if b.both { 0 } else { NO_BACKS })
-            s.batch(world, b, ROW)
+            Gl.bind(0, 0, if p.picture == 0 { s.white } else { s.pictures[p.picture - 1][0] })
+            Gl.draw(s.square, s.puffs, QUAD_ROW.to_i32(), p.first.to_i32(), p.count.to_i32(), 0, 6)
+            s.calls += 1
+            using = s.effect
         }
+        if i == lists.clear.len() { break }
+        let b = lists.clear[i]
+        if b.glass && copies < 8 && (i == 0 || !lists.clear[i - 1].glass || using != s.part) {
+            Gl.copy(t.many, t.behind_target, 1, w, h)
+            Gl.into(t.many, 0, 0, w, h)
+            copies += 1
+        }
+        if using != s.part {
+            using = s.part
+            Gl.use_program(using)
+        }
+        s.bind_set(b.set)
+        Gl.state(TEST | COLOR | MIX | PULL | near | if b.both { 0 } else { NO_BACKS })
+        s.batch(world, b, ROW)
     }
     Gl.copy(t.many, t.one, 1, w, h)
     let halo = s.halo(t, world.weather)
