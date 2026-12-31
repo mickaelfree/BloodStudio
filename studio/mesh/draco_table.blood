@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The triangles of a Draco stream packed by "edgebreaker": each triangle is
+// glued to the ones already there. Ported from draco-core 2.3.3 (Apache-2.0).
+//
+// Corner c belongs to triangle c / 3. The corner opposite to c is the one
+// across the edge that c does not touch. NONE means nothing there.
+namespace mesh
+
+priv const NONE: u64 = 0xffff_ffff
+priv const EMPTY: u32 = 0xffff_ffff
+// Far above any Roblox shape. A false count cannot reserve more than this.
+priv const MOST: u64 = 4_194_304
+
+pub struct Table {
+    // For each corner.
+    vertex: Vec<u32>,
+    across: Vec<u32>,
+    // For each vertex, its leftmost corner.
+    first: Vec<u32>,
+}
+
+priv fn after(c: u64) -> u64 { if c == NONE { NONE } else if c % 3 == 2 { c - 2 } else { c + 1 } }
+priv fn before(c: u64) -> u64 { if c == NONE { NONE } else if c % 3 == 0 { c + 2 } else { c - 1 } }
+priv fn at_or_none(v: Vec<u32>, i: u64) -> u64 { if i < v.len() { v[i].to_u64() } else { NONE } }
+
+pub fn Table.vertex_of(t: Table, c: u64) -> u64 { at_or_none(t.vertex, c) }
+pub fn Table.across_of(t: Table, c: u64) -> u64 { at_or_none(t.across, c) }
+pub fn Table.first_of(t: Table, v: u64) -> u64 { at_or_none(t.first, v) }
+// The next corner of the same vertex, on each side.
+pub fn Table.right(t: Table, c: u64) -> u64 { before(t.across_of(before(c))) }
+pub fn Table.left(t: Table, c: u64) -> u64 { after(t.across_of(after(c))) }
+pub fn Table.on_edge(t: Table, v: u64) -> bool { t.left(t.first_of(v)) == NONE }
+
+@derive(Copy)
+priv struct Split { source: u64, split: u64, right: bool }
+
+// Where the kinds of triangles come from: one list, or six lists chosen by
+// the number of triangles already around the vertex.
+priv struct Kinds { by_valence: bool, list: Vec<u32>, lists: Vec<Vec<u32>>, valence: Vec<u64>, last: u64, chosen: u64 }
+
+priv struct Glue {
+    table: Table,
+    // Vertices on the edge of the shape.
+    hole: Vec<bool>,
+    open: Vec<u64>,
+    // For each triangle, the corner opened again by a split.
+    again: Vec<u32>,
+    merged: Vec<u64>,
+    limit: u64,
+}
+
+priv fn broken() -> BadMesh { bad("the Draco triangles are damaged") }
+
+// Corners glued once stay glued: no walk around a vertex can loop forever.
+priv fn Glue.join(mut g: Glue, a: u64, b: u64) fails { BadMesh } {
+    let n = g.table.across.len()
+    if a >= n || b >= n || a == b { fail broken() }
+    if g.table.across[a] != EMPTY || g.table.across[b] != EMPTY { fail broken() }
+    g.table.across[a] = b.to_u32()
+    g.table.across[b] = a.to_u32()
+}
+
+priv fn Glue.name(mut g: Glue, corner: u64, vertex: u64) fails { BadMesh } {
+    if vertex >= g.table.first.len() { fail broken() }
+    g.table.vertex[corner] = vertex.to_u32()
+}
+
+priv fn Glue.start_at(mut g: Glue, vertex: u64, corner: u64) fails { BadMesh } {
+    if vertex >= g.table.first.len() { fail broken() }
+    g.table.first[vertex] = corner.to_u32()
+}
+
+priv fn Glue.new_vertex(mut g: Glue, corner: u64) -> u64 fails { BadMesh } {
+    let v = g.table.first.len()
+    if v >= g.limit { fail broken() }
+    g.table.first.push(corner.to_u32())
+    g.table.vertex[corner] = v.to_u32()
+    g.hole.push(true)
+    v
+}
+
+priv fn Glue.new_face(mut g: Glue) -> u64 {
+    let c = g.table.vertex.len()
+    for _ in 0..3u64 { g.table.vertex.push(EMPTY); g.table.across.push(EMPTY) }
+    c
+}
+
+priv fn Glue.active(g: Glue) -> u64 fails { BadMesh } {
+    if g.open.is_empty() { fail broken() }
+    g.open[g.open.len() - 1]
+}
+
+// The new triangle closes the fan around a vertex.
+priv fn Glue.center(mut g: Glue, c: u64) fails { BadMesh } {
+    let a = g.active()?
+    let x = g.table.vertex_of(after(a))
+    let b = after(g.table.first_of(x))
+    let left = g.table.vertex_of(before(a))
+    let right = g.table.vertex_of(after(b))
+    if x == NONE || x == left || x == right { fail broken() }
+    g.join(a, c + 1)?
+    g.join(b, c + 2)?
+    g.name(c, x)?
+    g.name(c + 1, right)?
+    g.name(c + 2, left)?
+    g.start_at(left, c + 2)?
+    g.hole[x] = false
+    g.open[g.open.len() - 1] = c
+}
+
+// The new triangle brings one vertex, and goes on along one of its sides.
+priv fn Glue.side(mut g: Glue, c: u64, right: bool) fails { BadMesh } {
+    let a = g.active()?
+    let (top, l, r) = if right { (c + 2, c + 1, c) } else { (c + 1, c, c + 2) }
+    g.join(top, a)?
+    let _ = g.new_vertex(top)?
+    let v = g.table.vertex_of(before(a))
+    g.name(r, v)?
+    g.start_at(v, r)?
+    g.name(l, g.table.vertex_of(after(a)))?
+    g.open[g.open.len() - 1] = c
+}
+
+// The new triangle joins two parts, and two of their vertices become one.
+priv fn Glue.split(mut g: Glue, c: u64, face: u64) fails { BadMesh } {
+    let b = g.active()?
+    let _ = g.open.pop() catch { _ => fail broken() }
+    let back = at_or_none(g.again, face)
+    if back != NONE { g.open.push(back) }
+    let a = g.active()?
+    g.join(a, c + 2)?
+    g.join(b, c + 1)?
+    let kept = g.table.vertex_of(before(a))
+    g.name(c, kept)?
+    g.name(c + 1, g.table.vertex_of(after(a)))?
+    let last = g.table.vertex_of(before(b))
+    g.name(c + 2, last)?
+    g.start_at(last, c + 2)?
+    let n = after(b)
+    let gone = g.table.vertex_of(n)
+    if gone != kept {
+        g.start_at(kept, g.table.first_of(gone))?
+        let k = n
+        while k != NONE {
+            g.name(k, kept)?
+            k = g.table.left(k)
+            if k == n { fail broken() }
+        }
+        g.start_at(gone, NONE)?
+        g.merged.push(gone)
+    }
+    g.open[g.open.len() - 1] = c
+}
+
+priv fn Kinds.next(mut k: Kinds, face: u64) -> u64 fails { BadMesh } {
+    if !k.by_valence { return k.list[face].to_u64() }
+    if k.chosen == NONE { k.last = 4 } else {
+        k.last = (k.lists[k.chosen].pop() catch { _ => fail broken() }).to_u64()
+    }
+    k.last
+}
+
+priv fn Kinds.merge(mut k: Kinds, kept: u64, gone: u64) fails { BadMesh } {
+    if !k.by_valence { return }
+    if kept >= k.valence.len() || gone >= k.valence.len() { fail broken() }
+    k.valence[kept] += k.valence[gone]
+}
+
+// Count the triangles around each vertex, and choose the next list.
+priv fn Kinds.choose(mut k: Kinds, t: Table, c: u64) fails { BadMesh } {
+    if !k.by_valence { return }
+    while k.valence.len() < t.first.len() { k.valence.push(0) }
+    let (own, next, prev) = match k.last { 2 => (1u64, 2u64, 1u64), 3 => (1u64, 1u64, 2u64), 4 => (2u64, 2u64, 2u64), _ => (0u64, 1u64, 1u64) }
+    for (corner, more) in [(c, own), (after(c), next), (before(c), prev)] {
+        let v = t.vertex_of(corner)
+        if v >= k.valence.len() { fail broken() }
+        k.valence[v] += more
+    }
+    k.chosen = std.num.clamp(k.valence[t.vertex_of(after(c))], 2, 7) - 2
+}
+
+// Build `faces` triangles, `count` of them from their kind and the others to
+// close what is left open.
+priv fn glue(d: [u8], faces: u64, count: u64, limit: u64, move splits: Vec<Split>, move kinds: Kinds, start: Coin, compact: bool) -> (Table, Vec<bool>) fails { BadMesh } {
+    let g = Glue {
+        table: Table { vertex: [], across: [], first: [] }, hole: [], open: [],
+        again: Vec.filled<u32>(if splits.is_empty() { 0 } else { count }, EMPTY), merged: [], limit: limit,
+    }
+    for face in 0..count {
+        let kind = kinds.next(face)?
+        let c = g.new_face()
+        if kind == 0 { g.center(c)? }
+        else if kind == 1 {
+            let before_it = g.merged.len()
+            g.split(c, face)?
+            if g.merged.len() > before_it { kinds.merge(g.table.vertex_of(c), g.merged[before_it])? }
+        } else if kind == 2 || kind == 3 { g.side(c, kind == 3)? }
+        else if kind == 4 {
+            for k in 0..3u64 { let _ = g.new_vertex(c + k)? }
+            g.open.push(c)
+        } else { fail broken() }
+        if kind >= 2 { reopen(mut g, mut splits, count, count - face - 1)? }
+        kinds.choose(g.table, g.active()?)?
+    }
+    close(d, mut g, faces, start)?
+    if compact { drop_merged(mut g)? }
+    let Glue { table, hole, .. } = move g
+    (move table, move hole)
+}
+
+// The stream was written from the last triangle to the first: `id` counts down.
+priv fn reopen(mut g: Glue, mut splits: Vec<Split>, count: u64, id: u64) fails { BadMesh } {
+    while !splits.is_empty() {
+        let s = splits.len() - 1
+        if splits[s].source > id { fail broken() }
+        if splits[s].source < id { return }
+        let c = g.active()?
+        if splits[s].split >= count { fail broken() }
+        g.again[count - splits[s].split - 1] = (if splits[s].right { after(c) } else { before(c) }).to_u32()
+        let _ = splits.pop() catch { _ => fail broken() }
+    }
+}
+
+priv fn close(d: [u8], mut g: Glue, faces: u64, start: Coin) fails { BadMesh } {
+    let coin = start
+    while !g.open.is_empty() {
+        let a = g.active()?
+        let _ = g.open.pop() catch { _ => fail broken() }
+        if !coin.toss(d) { continue }
+        if g.table.vertex.len() / 3 >= faces { fail broken() }
+        let n = g.table.vertex_of(after(a))
+        let b = after(g.table.first_of(n))
+        let x = g.table.vertex_of(after(b))
+        let e = after(g.table.first_of(x))
+        let p = g.table.vertex_of(after(e))
+        let c = g.new_face()
+        g.join(c, a)?
+        g.join(c + 1, b)?
+        g.join(c + 2, e)?
+        for (k, v) in [(0u64, x), (1, p), (2, n)] {
+            g.name(c + k, v)?
+            g.hole[v] = false
+        }
+    }
+    if g.table.vertex.len() / 3 != faces { fail broken() }
+}
+
+// Move the last vertices to the places left by the merged ones.
+priv fn drop_merged(mut g: Glue) fails { BadMesh } {
+    let n = g.table.first.len()
+    for i in 0..g.merged.len() {
+        let free = g.merged[i]
+        while n > 0 && g.table.first[n - 1] == EMPTY { n = n - 1 }
+        if n == 0 { break }
+        let from = n - 1
+        if from < free { continue }
+        let begin = g.table.first_of(from)
+        let c = begin
+        while true {
+            if g.table.vertex_of(c) != from { fail broken() }
+            g.table.vertex[c] = free.to_u32()
+            c = g.table.right(c)
+            if c == NONE || c == begin { break }
+        }
+        g.table.first[free] = begin.to_u32()
+        g.table.first[from] = EMPTY
+        g.hole[free] = g.hole[from]
+        g.hole[from] = false
+        n = n - 1
+    }
+    while n > 0 && g.table.first[n - 1] == EMPTY { n = n - 1 }
+    g.table.first = g.table.first.slice(0, n)
+    g.hole = g.hole.slice(0, n)
+}
+
+// The same triangles, unglued along the seams of some value: there, one
+// vertex of the shape has several values.
+priv struct Seams { table: Table, touched: Vec<bool> }
+
+priv fn cut(d: [u8], base: Table, start: Coin) -> Seams fails { BadMesh } {
+    let coin = start
+    let corners = base.vertex.len()
+    let seam = Vec.filled<bool>(corners, false)
+    let touched = Vec.filled<bool>(base.first.len(), false)
+    for c in 0..corners {
+        let o = base.across_of(c)
+        if o == NONE { seam[c] = true } else if c / 3 < o / 3 && coin.toss(d) { seam[c] = true; seam[o] = true }
+    }
+    let across = base.across.clone()
+    for c in 0..corners {
+        if !seam[c] { continue }
+        across[c] = EMPTY
+        for v in [base.vertex_of(after(c)), base.vertex_of(before(c))] {
+            if v >= touched.len() { fail broken() }
+            touched[v] = true
+        }
+    }
+    let t = Table { vertex: Vec.filled<u32>(corners, EMPTY), across: move across, first: [] }
+    for v in 0..base.first.len() {
+        let c = base.first_of(v)
+        if c == NONE { continue }
+        let begin = c
+        if touched[v] {
+            let k = t.left(c)
+            while k != NONE {
+                begin = k
+                k = t.left(k)
+                if k == c { fail broken() }
+            }
+        }
+        t.first.push(begin.to_u32())
+        t.vertex[begin] = (t.first.len() - 1).to_u32()
+        let k = base.right(begin)
+        while k != NONE && k != begin {
+            if seam[after(k)] { t.first.push(k.to_u32()) }
+            t.vertex[k] = (t.first.len() - 1).to_u32()
+            k = base.right(k)
+        }
+    }
+    Seams { table: move t, touched: move touched }
+}
+
+// The final vertex of each corner: a new one each time some value changes
+// around a vertex of the shape. Gives also the number of vertices.
+priv fn share_out(base: Table, hole: Vec<bool>, seams: Vec<Seams>) -> (Vec<u32>, u64) fails { BadMesh } {
+    if seams.is_empty() { return (base.vertex.clone(), base.first.len()) }
+    let out = Vec.filled<u32>(base.vertex.len(), EMPTY)
+    let count: u64 = 0
+    for v in 0..base.first.len() {
+        let c = base.first_of(v)
+        if c == NONE { continue }
+        let begin = if hole[v] { c } else { first_change(base, seams, v, c) }
+        out[begin] = count.to_u32()
+        count += 1
+        let prev = begin
+        let k = base.right(begin)
+        while k != NONE && k != begin {
+            if differs(seams, k, prev) { count += 1 }
+            out[k] = (count - 1).to_u32()
+            prev = k
+            k = base.right(k)
+        }
+    }
+    for p in out { if p == EMPTY { fail broken() } }
+    (move out, count)
+}
+
+priv fn differs(seams: Vec<Seams>, a: u64, b: u64) -> bool {
+    for s in seams { if s.table.vertex[a] != s.table.vertex[b] { return true } }
+    false
+}
+
+// Start on a seam when there is one, so that no vertex is counted twice.
+priv fn first_change(base: Table, seams: Vec<Seams>, v: u64, c: u64) -> u64 {
+    for s in seams {
+        if !s.touched[v] { continue }
+        let k = base.right(c)
+        while k != NONE && k != c {
+            if s.table.vertex[k] != s.table.vertex[c] { return k }
+            k = base.right(k)
+        }
+    }
+    c
+}
+
+// The order in which values are stored: the corner of each value, and the
+// value of each vertex.
+priv struct Order { corners: Vec<u32>, rank: Vec<u32> }
+
+priv fn Order.visit(mut o: Order, t: Table, c: u64) -> bool fails { BadMesh } {
+    let v = t.vertex_of(c)
+    if v >= o.rank.len() { fail broken() }
+    if o.rank[v] != EMPTY { return false }
+    o.rank[v] = o.corners.len().to_u32()
+    o.corners.push(c.to_u32())
+    true
+}
+
+// From triangle to triangle, to the right first.
+priv fn in_depth(t: Table) -> Order fails { BadMesh } {
+    let o = Order { corners: [], rank: Vec.filled<u32>(t.first.len(), EMPTY) }
+    let seen = Vec.filled<bool>(t.vertex.len() / 3, false)
+    let stack: Vec<u64> = []
+    for face in 0..seen.len() {
+        if seen[face] { continue }
+        stack.push(face * 3)
+        let _ = o.visit(t, face * 3 + 1)?
+        let _ = o.visit(t, face * 3 + 2)?
+        while !stack.is_empty() {
+            let c = stack.pop() catch { _ => fail broken() }
+            while !seen[c / 3] {
+                seen[c / 3] = true
+                let r = t.across_of(after(c))
+                if o.visit(t, c)? && !t.on_edge(t.vertex_of(c)) {
+                    if r == NONE { break }
+                    // Inside the shape, the triangle on the right may be known.
+                    c = r
+                    seen[c / 3] = false
+                    continue
+                }
+                let l = t.across_of(before(c))
+                let right = r != NONE && !seen[r / 3]
+                let left = l != NONE && !seen[l / 3]
+                if right && left { stack.push(l); stack.push(r); break }
+                if right { c = r } else if left { c = l } else { break }
+            }
+        }
+    }
+    move o
+}
+
+// The triangles whose values are easiest to guess first.
+priv fn by_degree(t: Table) -> Order fails { BadMesh } {
+    let o = Order { corners: [], rank: Vec.filled<u32>(t.first.len(), EMPTY) }
+    let seen = Vec.filled<bool>(t.vertex.len() / 3, false)
+    let degree = Vec.filled<u32>(t.first.len(), 0)
+    let stacks: Vec<Vec<u64>> = [[], [], []]
+    for face in 0..seen.len() {
+        stacks[0].push(face * 3)
+        let best: u64 = 0
+        for k in [1u64, 2, 0] { let _ = o.visit(t, face * 3 + k)? }
+        while best < 3 {
+            if stacks[best].is_empty() { best += 1; continue }
+            let c = stacks[best].pop() catch { _ => fail broken() }
+            if seen[c / 3] { continue }
+            while true {
+                seen[c / 3] = true
+                let _ = o.visit(t, c)?
+                let r = t.across_of(after(c))
+                let l = t.across_of(before(c))
+                let right = r != NONE && !seen[r / 3]
+                if l != NONE && !seen[l / 3] {
+                    let p = priority(t, o, mut degree, l)?
+                    if !right && p <= best { c = l; continue }
+                    stacks[p].push(l)
+                    best = std.num.min(best, p)
+                }
+                if right {
+                    let p = priority(t, o, mut degree, r)?
+                    if p <= best { c = r; continue }
+                    stacks[p].push(r)
+                    best = std.num.min(best, p)
+                }
+                break
+            }
+        }
+    }
+    move o
+}
+
+priv fn priority(t: Table, o: Order, mut degree: Vec<u32>, c: u64) -> u64 fails { BadMesh } {
+    let v = t.vertex_of(c)
+    if v >= o.rank.len() { fail broken() }
+    if o.rank[v] != EMPTY { return 0 }
+    degree[v] += 1
+    if degree[v] > 1 { 1 } else { 2 }
+}

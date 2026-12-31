@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Numbers of a Draco 2.2 stream: plain, by bits, and compressed by rANS.
+// Ported from draco-core 2.3.3 (Apache-2.0), see README.md. `at` is the
+// place of the next byte, and every reader moves it.
+namespace mesh
+
+priv fn next_byte(d: [u8], mut at: u64) -> u64 fails { BadMesh } {
+    let v = u8_at(d, at)?
+    at = at + 1
+    v
+}
+
+priv fn next_word(d: [u8], mut at: u64) -> u32 fails { BadMesh } {
+    let v = u32_at(d, at)?
+    at = at + 4
+    v.to_u32()
+}
+
+priv fn skip(d: [u8], mut at: u64, size: u64) -> u64 fails { BadMesh } {
+    if at > d.len() || size > d.len() - at { fail bad("the Draco data is cut short") }
+    at = at + size
+    at
+}
+
+// Seven bits in each byte, at most 32 in all.
+priv fn next_varint(d: [u8], mut at: u64) -> u64 fails { BadMesh } {
+    let v: u64 = 0
+    for i in 0..5u64 {
+        let b = next_byte(d, mut at)?
+        v = v | (b & 127) << i * 7
+        if b < 128 {
+            if v > 0xffff_ffff { fail bad("a Draco number is too large") }
+            return v
+        }
+    }
+    fail bad("a Draco number is too long")
+}
+
+// `count` bits, the lowest first. `bit` counts from the start of `d`.
+priv fn next_bits(d: [u8], mut bit: u64, count: u64) -> u64 fails { BadMesh } {
+    if bit + count > d.len() * 8 { fail bad("the Draco data is cut short") }
+    let v: u64 = 0
+    let done: u64 = 0
+    while done < count {
+        let left = 8 - bit % 8
+        let take = std.num.min(left, count - done)
+        v = v | (d[bit / 8].to_u64() >> bit % 8 & (1 << take) - 1) << done
+        bit = bit + take
+        done = done + take
+    }
+    v
+}
+
+// A rANS stream is read from its end, `at`, down to `low`.
+@derive(Copy)
+pub struct Ans { state: u64, at: u64, low: u64, base: u64 }
+
+priv fn open_ans(d: [u8], mut at: u64, size: u64, base: u64) -> Ans fails { BadMesh } {
+    let low = at
+    let end = skip(d, mut at, size)?
+    if size == 0 { fail bad("a Draco stream is empty") }
+    let top = d[end - 1].to_u64()
+    // The two high bits give the size of the first state.
+    let extra = top >> 6
+    if size < extra + 1 { fail bad("the Draco data is cut short") }
+    let state = top & 63
+    for i in 0..extra { state = state << 8 | d[end - 2 - i].to_u64() }
+    if state + base >= base * 256 { fail bad("a Draco stream starts badly") }
+    Ans { state: state + base, at: end - 1 - extra, low: low, base: base }
+}
+
+priv fn Ans.fill(mut a: Ans, d: [u8]) {
+    while a.state < a.base && a.at > a.low {
+        a.at = a.at - 1
+        a.state = a.state << 8 | d[a.at].to_u64()
+    }
+}
+
+// Yes or no, with a fixed chance.
+@derive(Copy)
+pub struct Coin { ans: Ans, yes: u64 }
+
+priv fn open_coin(d: [u8], mut at: u64) -> Coin fails { BadMesh } {
+    let zero = next_byte(d, mut at)?
+    let size = next_varint(d, mut at)?
+    Coin { ans: open_ans(d, mut at, size, 4096)?, yes: 256 - zero }
+}
+
+pub fn Coin.toss(mut c: Coin, d: [u8]) -> bool {
+    c.ans.fill(d)
+    let x = c.ans.state
+    let kept = x / 256 * c.yes
+    if x % 256 < c.yes { c.ans.state = kept + x % 256; return true }
+    c.ans.state = x - kept - c.yes
+    false
+}
+
+// How often each symbol comes, out of 1 << bits, and the symbol of each slot.
+priv struct Odds { bits: u64, count: u64, share: Vec<u32>, start: Vec<u32>, slot: Vec<u32> }
+
+priv fn read_odds(d: [u8], mut at: u64, bits: u64) -> Odds fails { BadMesh } {
+    let count = next_varint(d, mut at)?
+    if count > 1_048_576 { fail bad("a Draco table is too large") }
+    let share: Vec<u32> = []
+    while share.len() < count {
+        let b = next_byte(d, mut at)?
+        if b & 3 == 3 {
+            if share.len() + (b >> 2) + 1 > count { fail bad("a Draco table is damaged") }
+            for _ in 0..(b >> 2) + 1 { share.push(0) }
+            continue
+        }
+        let v = b >> 2
+        for i in 0..b & 3 { v = v | next_byte(d, mut at)? << 6 + i * 8 }
+        share.push(v.to_u32())
+    }
+    if count < 2 { return Odds { bits: bits, count: count, share: [], start: [], slot: [] } }
+    let start: Vec<u32> = []
+    let slot = Vec.filled<u32>(1 << bits, 0)
+    let sum: u64 = 0
+    for i in 0..count {
+        start.push(sum.to_u32())
+        let end = sum + share[i].to_u64()
+        if end > 1 << bits { fail bad("a Draco table is damaged") }
+        for k in sum..end { slot[k] = i.to_u32() }
+        sum = end
+    }
+    if sum != 1 << bits { fail bad("a Draco table is damaged") }
+    Odds { bits: bits, count: count, share: move share, start: move start, slot: move slot }
+}
+
+priv fn draw(d: [u8], mut at: u64, odds: Odds, count: u64) -> Vec<u32> fails { BadMesh } {
+    let size = next_varint(d, mut at)?
+    // A single symbol takes no space.
+    if odds.count < 2 {
+        let _ = skip(d, mut at, size)?
+        return Vec.filled<u32>(count, 0)
+    }
+    let ans = open_ans(d, mut at, size, 4 << odds.bits)?
+    let mask: u64 = (1 << odds.bits) - 1
+    let out = Vec.with_capacity<u32>(count)
+    for _ in 0..count {
+        ans.fill(d)
+        let rest = ans.state & mask
+        let s = odds.slot[rest]
+        ans.state = (ans.state >> odds.bits) * odds.share[s.to_u64()].to_u64() + rest - odds.start[s.to_u64()].to_u64()
+        out.push(s)
+    }
+    out
+}
+
+// `count` groups of `width` numbers.
+priv fn read_symbols(d: [u8], mut at: u64, count: u64, width: u64) -> Vec<u32> fails { BadMesh } {
+    if count == 0 { return [] }
+    let scheme = next_byte(d, mut at)?
+    if scheme == 1 {
+        let bits = next_byte(d, mut at)?
+        if bits < 1 || bits > 18 { fail bad("a Draco table is damaged") }
+        let odds = read_odds(d, mut at, std.num.clamp(bits * 3 / 2, 12, 20))?
+        return draw(d, mut at, odds, count * width)?
+    }
+    if scheme != 0 { fail bad("unknown Draco numbers") }
+    // The size of each group is compressed, its numbers are plain bits.
+    let odds = read_odds(d, mut at, 12)?
+    let sizes = draw(d, mut at, odds, count)?
+    let bit = at * 8
+    let out: Vec<u32> = []
+    for size in sizes {
+        if size < 1 || size > 32 { fail bad("a Draco number is too large") }
+        for _ in 0..width { out.push(next_bits(d, mut bit, size.to_u64())?.to_u32()) }
+    }
+    at = (bit + 7) / 8
+    out
+}
