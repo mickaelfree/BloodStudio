@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-only
+namespace forge
+
+priv const HELP: str = "studio | build Roblox games from Blood\n  studio new DIR                  create a small game that already builds\n  studio check DIR                verify every source file\n  studio build DIR                write DIR/build/NAME.rbxlx for Roblox Studio\n  studio test DIR                 run the game rules and their tests as native Blood\n  studio swarm DIR [CAP [IDS]]    choose the next tasks for parallel agents\n                                  CAP: most agents at once (default 3)\n                                  IDS: active tasks, separated by commas\nEvery command prints JSON. Exit status: 0 success, 1 file error, 2 invalid sources.\n"
+
+priv const FILE_LIMIT: u64 = 1_048_576
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+priv fn quoted_list(items: Vec<str>) -> str {
+    let out = Vec.new<str>()
+    for item in items { out.push(quote(item)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn failure(reason: str) -> str { "{\"ok\":false,\"error\":${quote(reason)}}\n" }
+
+priv fn sorted_entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.list(dir)?
+    let names = Vec.new<str>()
+    for e in found { names.push(e.name.clone()) }
+    names.sort()
+    let out = Vec.new<std.sys.DirEntry>()
+    for name in names { for e in found { if e.name == name { out.push(e.clone()) } } }
+    out
+}
+
+priv fn collect(root: str, folder: str, mut out: Vec<Source>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let dir = "$root/$folder"
+    if !std.sys.Fs.exists(dir)? { return }
+    for e in sorted_entries(dir)? {
+        if e.name.starts_with(".") { continue }
+        let path = "$folder/${e.name}"
+        match e.kind {
+            .Dir => collect(root, path, mut out)?,
+            .File => {
+                let data = std.sys.Fs.read_regular_bounded("$root/$path", FILE_LIMIT)?
+                out.push(Source { path, text: data.to_str()? })
+            },
+            _ => fail BadTask { reason: "$path: links are not allowed" },
+        }
+    }
+}
+
+priv fn sources(root: str) -> Vec<Source> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let out = Vec.new<Source>()
+    for folder in ["code", "maps", "models", "ui", "tests"] { collect(root, folder, mut out)? }
+    out
+}
+
+priv fn game_name(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let text = std.sys.Fs.read_regular_bounded("$root/studio.game", 4096)?.to_str()?
+    let name = ""
+    for line in text.lines() {
+        if line.starts_with("name ") { name = line[5..line.len()].trim().clone() }
+        else if !line.trim().is_empty() && !line.starts_with("#") {
+            fail BadTask { reason: "studio.game: unknown line: $line" }
+        }
+    }
+    if !valid_name(name) { fail BadTask { reason: "studio.game: expected name MyGame" } }
+    name
+}
+
+priv fn report(built: Built, name: str, output: str) -> str {
+    let issues = Vec.new<str>()
+    for i in built.issues { issues.push("{\"path\":${quote(i.path)},\"message\":${quote(i.message)}}") }
+    let hash = Vec.new<u8>()
+    if !built.place.is_empty() { for b in std.crypto.sha256(built.place) { hash.push(b) } }
+    let ok = built.issues.is_empty()
+    "{\"ok\":$ok,\"game\":${quote(name)},\"output\":${quote(output)},\"sha256\":\"${std.text.to_hex(hash)}\",\"scripts\":${built.scripts},\"modules\":${built.modules},\"maps\":${built.maps},\"models\":${built.models},\"screens\":${built.screens},\"issues\":[${std.text.join(issues, ",")}]}\n"
+}
+
+priv fn build(root: str, write: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let name = game_name(root)?
+    let built = compose(sources(root)?)
+    let ok = built.issues.is_empty()
+    let output = if write && ok { "build/$name.rbxlx" } else { "" }
+    if write && ok {
+        std.sys.Fs.make_dir_all("$root/build")?
+        std.sys.Fs.write_atomic("$root/$output", built.place)?
+    }
+    std.sys.Stdio.write_out(report(built, name, output))?
+    if ok { 0 } else { 2 }
+}
+
+priv fn new_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, BadTask } {
+    if std.sys.Fs.exists(root)? { fail BadTask { reason: "$root already exists" } }
+    let name = stem(root)
+    if !valid_name(name) { fail BadTask { reason: "use letters, digits and _ in the game name" } }
+    for folder in ["code/shared", "code/server", "maps", "ui", "tests"] {
+        std.sys.Fs.make_dir_all("$root/$folder")?
+    }
+    std.sys.Fs.write_atomic("$root/studio.game", "name $name\n")?
+    std.sys.Fs.write_atomic("$root/.gitignore", "/build/\n")?
+    std.sys.Fs.write_atomic("$root/code/shared/Rules.blood", "namespace rules\n\npub fn coins_to_win() -> i32 { 5 }\n\npub fn won(score: i32) -> bool { score >= coins_to_win() }\n")?
+    std.sys.Fs.write_atomic("$root/code/server/Main.blood", "namespace game_main\n\nextern Rules from ReplicatedStorage\n\npub fn main() {\n    print(\"First to $${Rules.coins_to_win()} coins wins\")\n}\n")?
+    std.sys.Fs.write_atomic("$root/tests/rules_tests.blood", "namespace rules\n\ntest \"five coins win\" {\n    assert !won(4)\n    assert won(5)\n}\n")?
+    std.sys.Fs.write_atomic("$root/maps/Arena.scene", "add Ground 0 0 0 64 1 64\nspawn Start 0 1 0 8 1 8\n")?
+    std.sys.Fs.write_atomic("$root/ui/Hud.ui", "ui Hud {\n  theme roblox\n  device phone\n\n  ScreenGui Hud {\n    TextLabel Title {\n      Position 0.3 0 0 12\n      Size 0.4 0 0 40\n      Text \"$name\"\n    }\n  }\n}\n")?
+    std.sys.Stdio.write_out("{\"ok\":true,\"game\":${quote(name)}}\n")?
+    0
+}
+
+priv fn native_tests(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let _ = game_name(root)?
+    let all = sources(root)?
+    let dir = "$root/build/native"
+    if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+    let count: u64 = 0
+    let packages = Map.new<str, str>()
+    for s in all {
+        let kind = kind_of(s.path)
+        if (kind is .Shared) && !is_pure(s.text) { continue }
+        if !(kind is .Shared) && !(kind is .Test) { continue }
+        // The namespace line names the package that holds the module and its tests.
+        let space = ""
+        for line in s.text.lines() {
+            if line.starts_with("namespace ") { space = line[10..line.len()].trim().clone(); break }
+        }
+        if !valid_name(space) { fail BadTask { reason: "${s.path}: expected namespace NAME" } }
+        if kind is .Test { count += 1 }
+        std.sys.Fs.make_dir_all("$dir/$space")?
+        packages.insert(space.clone(), "")
+        let suffix = if (kind is .Test) && !stem(s.path).ends_with("_tests") { "_tests" } else { "" }
+        std.sys.Fs.write_atomic("$dir/$space/${stem(s.path)}$suffix.blood", s.text)?
+    }
+    if count == 0 { fail BadTask { reason: "tests: no Blood test found" } }
+    let members = Vec.new<str>()
+    for space in packages.keys_view() {
+        members.push("\"$space\"")
+        std.sys.Fs.write_atomic("$dir/$space/package.blood", "Package {\n    name: \"$space\"\n    caps: []\n}\n")?
+    }
+    std.sys.Fs.write_atomic("$dir/workspace.blood", "Workspace {\n    members: [${std.text.join(members, ", ")}]\n    toolchain: \"0.0.26\"\n}\n")?
+    let cmd = std.sys.argv_command(["blood", "test"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let result = std.sys.Process.run_status(cmd)?
+    let ok = result.status == (.Code { code: 0 })
+    let text = "${result.stdout}\n${result.stderr}".trim().clone()
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"test_files\":$count,\"output\":${quote(text)}}\n")?
+    if ok { 0 } else { 2 }
+}
+
+priv fn swarm(root: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let cap: u64 = 3
+    if args.len() > 2 {
+        cap = std.num.parse_u64(args[2]) catch { _ => fail BadTask { reason: "CAP must be a whole number" } }
+    }
+    let active = Vec.new<str>()
+    if args.len() > 3 { for id in args[3].split(",") { if !id.trim().is_empty() { active.push(id.trim().clone()) } } }
+    let done = Vec.new<str>()
+    if std.sys.Fs.exists("$root/swarm/done")? {
+        for e in sorted_entries("$root/swarm/done")? { if e.name.ends_with(".task") { done.push(stem(e.name)) } }
+    }
+    let tasks = Vec.new<Task>()
+    for e in sorted_entries("$root/swarm/tasks")? {
+        if !e.name.ends_with(".task") { continue }
+        let text = std.sys.Fs.read_regular_bounded("$root/swarm/tasks/${e.name}", 65536)?.to_str()?
+        tasks.push(parse_task(stem(e.name), text)?)
+    }
+    let next = plan(tasks, done, active, cap)?
+    std.sys.Stdio.write_out("{\"ok\":true,\"cap\":$cap,\"active\":${quoted_list(active)},\"launch\":${quoted_list(next.launch)},\"ready\":${quoted_list(next.ready)},\"blocked\":${quoted_list(next.blocked)},\"done\":${done.len()}}\n")?
+    0
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    if args.is_empty() || args[0] == "--help" {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    if args[0] == "swarm" && args.len() >= 2 && args.len() <= 4 { return swarm(args[1], args)? }
+    if args.len() == 2 {
+        if args[0] == "new" { return new_game(args[1])? }
+        if args[0] == "check" { return build(args[1], false)? }
+        if args[0] == "build" { return build(args[1], true)? }
+        if args[0] == "test" { return native_tests(args[1])? }
+    }
+    fail BadTask { reason: "unknown command, see studio --help" }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let code: u8 = 0
+    let message = try { code = dispatch(std.os.args())?; "" } catch {
+        BadTask { reason } => { code = 2; reason },
+        std.Malformed { .. } => { code = 2; "expected UTF-8 text" },
+        std.sys.IoError { kind, .. } => { code = 1; "file or program error: $kind" },
+    }
+    if !message.is_empty() {
+        std.sys.Stdio.write_out(failure(message)) catch { std.sys.IoError { .. } => { code = 1 } }
+    }
+    code
+}

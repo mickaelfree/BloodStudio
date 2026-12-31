@@ -1,0 +1,29 @@
+# Blood Studio
+
+Outils en Blood pour créer des jeux Roblox. Architecture : `docs/ARCHITECTURE.md`. Travail à plusieurs : `swarm/README.md`.
+
+## Préparer la machine
+
+```sh
+bash tools/cloud-setup.sh      # une fois : paquets, Blood, Rojo, Lune
+export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
+make studio
+```
+
+## Vérifier
+
+- `make smoke` : jeux complets, de Blood à la place relue. À lancer souvent.
+- `make check` : types, lint et tests Blood.
+- `make test` : tout, y compris les tests Python. Avant de rendre une tâche.
+- `node --test tests/*.test.mjs` après un changement dans `agents/`.
+
+## Règles
+
+- Le nouveau code est en Blood 0.0.26. Exceptions : le Luau généré et la fine couche C des fenêtres et du réseau. Ne pas ajouter de Python ni de JavaScript aux outils.
+- Ne modifier que les `paths` de sa tâche. S'il faut plus, le dire au chef.
+- Même source, même résultat, octet pour octet. Pas de date ni de hasard dans une sortie.
+- Un jeu est du texte dans `games/NOM`. Ne pas versionner `build/`.
+- Le Luau généré ne se modifie pas à la main.
+- Ne jamais publier sur Roblox, ni écrire une clé dans le dépôt.
+- Un test ignoré n'est pas un test réussi : le signaler.
+- `blood guide` et `blood guide std` décrivent le langage. Blood est récent : vérifier plutôt que deviner.

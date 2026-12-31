@@ -23,6 +23,7 @@ studio: fetch
 	mkdir -p "$(BUILD)"
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
 	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
+	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
 
 art: fetch
 	mkdir -p "$(BUILD)"
@@ -37,6 +38,7 @@ check: fetch
 	$(PYTHON) tools/bench.py --check-only
 
 test: studio art check sculta
+	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
@@ -62,6 +64,11 @@ example: studio
 	"$(BIN)" --export studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --stats "$(BUILD)/skybridge.rbxlx"
 	"$(BIN)" --preview studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.svg"
+
+# Full path of one game: check, build twice, native tests, then reopen the place.
+.PHONY: smoke
+smoke: studio tools
+	bash tests/studio_smoke.sh "$(BUILD)/studio"
 
 .PHONY: desktop dashboard sculta test-fusion photo
 desktop: studio dashboard native sculta photo

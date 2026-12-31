@@ -17,6 +17,15 @@
 
 **Source branch preview** · [Build and test the new Plugins tools](docs/FUSION.md). Insert a Sculta model, translate Blood gameplay functions to Luau, then render the scene with Bloodshot. The Linux download above still contains the previous desktop release.
 
+**New: one `studio` command for whole games** · Blood code, maps and screens in, one Roblox place out. Read the [architecture and swarm guide](docs/ARCHITECTURE.md) (French).
+
+```sh
+make studio
+build/studio new MyGame
+build/studio test MyGame     # game rules as native Blood
+build/studio build MyGame    # MyGame/build/MyGame.rbxlx, open it in Roblox Studio
+```
+
 ## Launch the desktop editor
 
 Extract the entire Linux archive. Double-click **BloodStudio.desktop** or open the **BloodStudio** executable inside **build**. The prebuilt editor uses GTK 4.12+, GtkSourceView 5, libcurl, Jansson, libsoup 3.2+ and a recent Linux x86-64 system. See [desktop requirements](docs/DESKTOP.md) for details. Native Windows and macOS builds are pending.

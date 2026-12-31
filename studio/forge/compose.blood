@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Turn the text sources of one game into a complete Roblox place. Pure code:
+// the same sources always give the same bytes, on every machine.
+namespace forge
+
+pub struct Source { pub path: str, pub text: str }
+
+pub struct Issue { pub path: str, pub message: str }
+
+pub struct Built {
+    pub place: str,
+    pub scripts: u64,
+    pub modules: u64,
+    pub maps: u64,
+    pub models: u64,
+    pub screens: u64,
+    pub issues: Vec<Issue>,
+}
+
+// Folder of the game, and what its files become in Roblox.
+@derive(Copy)
+pub enum Kind { Shared, Server, Client, Map, Model, Screen, Test, Unknown }
+
+pub fn kind_of(path: str) -> Kind {
+    if path.starts_with("code/shared/") && path.ends_with(".blood") { return .Shared }
+    if path.starts_with("code/server/") && path.ends_with(".blood") { return .Server }
+    if path.starts_with("code/client/") && path.ends_with(".blood") { return .Client }
+    if path.starts_with("maps/") && path.ends_with(".scene") { return .Map }
+    if path.starts_with("models/") && path.ends_with(".scene") { return .Model }
+    if path.starts_with("ui/") && path.ends_with(".ui") { return .Screen }
+    if path.starts_with("tests/") && path.ends_with(".blood") { return .Test }
+    .Unknown
+}
+
+pub fn stem(path: str) -> str {
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    let dot = leaf.find(".") ?? leaf.len()
+    leaf[0..dot].clone()
+}
+
+pub fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0u64..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+        let digit = c >= 48 && c <= 57
+        if !letter && (i == 0 || !digit) { return false }
+    }
+    true
+}
+
+pub fn xml_text(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn properties(name: str) -> str {
+    "<Properties><string name=\"Name\">${xml_text(name)}</string></Properties>\n"
+}
+
+priv fn container(class_name: str, body: str) -> str {
+    "<Item class=\"$class_name\" referent=\"S_$class_name\">\n${properties(class_name)}$body</Item>\n"
+}
+
+priv fn script_item(class_name: str, name: str, source: str, id: u64) -> str {
+    let body = xml_text(source).replace("\r\n", "\n")
+    "<Item class=\"$class_name\" referent=\"C$id\">\n<Properties><string name=\"Name\">$name</string><ProtectedString name=\"Source\">$body</ProtectedString></Properties>\n</Item>\n"
+}
+
+// Every exporter numbers its instances from zero. Give each file its own range.
+priv fn own_references(xml: str, id: u64) -> str {
+    xml.replace("referent=\"RBX", "referent=\"F${id}_")
+}
+
+// Keep what sits inside the first Item: the parts of a Workspace export.
+priv fn workspace_children(xml: str) -> str {
+    let opening = "</Properties>\n"
+    let start = xml.find(opening) ?? return ""
+    let rest = xml[start + opening.len()..xml.len()].clone()
+    let ends = rest.split("</Item>")
+    // The last two pieces close Workspace and the document.
+    let out = ""
+    for i in 0u64..ends.len() {
+        if i + 2 >= ends.len() { break }
+        out.push(ends[i])
+        out.push("</Item>\n")
+    }
+    out
+}
+
+priv fn screen_items(xml: str) -> str {
+    let start = xml.find("<Item") ?? return ""
+    let parts = xml.split("</roblox>")
+    let body = parts[0]
+    body[start..body.len()].clone()
+}
+
+priv struct Lines { text: str, error: str }
+
+priv fn scene_items(source: str) -> Lines {
+    let doc = scene.Scene.new()
+    let number: u64 = 0
+    for line in source.lines() {
+        number += 1
+        let failed = try { doc.command(line)?; "" } catch { err => "line $number: $err" }
+        if !failed.is_empty() { return Lines { text: "", error: failed } }
+    }
+    if doc.live_count() == 0 { return Lines { text: "", error: "the scene has no part" } }
+    Lines { text: workspace_children(doc.rbxlx()), error: "" }
+}
+
+priv fn luau(source: str) -> Lines {
+    try { Lines { text: transpile.translate_script(source)?, error: "" } } catch {
+        transpile.Invalid { reason } => Lines { text: "", error: reason }
+    }
+}
+
+priv fn screen(source: str) -> Lines {
+    try {
+        let doc = ui.parse(source)?
+        Lines { text: screen_items(ui.rbxmx(doc)), error: "" }
+    } catch {
+        ui.Invalid { line, reason } => Lines { text: "", error: "line $line: $reason" }
+    }
+}
+
+// Modules named by `extern Rules from ReplicatedStorage`.
+pub fn externs(source: str) -> Vec<str> {
+    let found = Vec.new<str>()
+    for line in source.lines() {
+        let words = Vec.new<str>()
+        for word in line.trim().split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+        if words.len() == 4 && words[0] == "extern" && words[2] == "from" && words[3] == "ReplicatedStorage" {
+            found.push(words[1].clone())
+        }
+    }
+    found
+}
+
+// A pure module makes no Roblox call, so its tests can run as native Blood.
+pub fn is_pure(source: str) -> bool {
+    let out = luau(source)
+    out.error.is_empty() && out.text.starts_with("--!strict") && externs(source).is_empty()
+}
+
+pub fn compose(sources: Vec<Source>) -> Built {
+    let built = Built { place: "", scripts: 0, modules: 0, maps: 0, models: 0, screens: 0, issues: Vec.new<Issue>() }
+    let names = Set.new<str>()
+    let shared_names = Set.new<str>()
+    for s in sources { if kind_of(s.path) is .Shared { let _ = shared_names.insert(stem(s.path)) } }
+    let shared = ""
+    let server = ""
+    let client = ""
+    let maps = ""
+    let models = ""
+    let screens = ""
+    let spawns = false
+    let id: u64 = 0
+    for s in sources {
+        let kind = kind_of(s.path)
+        if kind is .Test { continue }
+        if kind is .Unknown {
+            built.issues.push(Issue { path: s.path.clone(), message: "unknown file type for this folder" })
+            continue
+        }
+        id += 1
+        let name = stem(s.path)
+        if !valid_name(name) {
+            built.issues.push(Issue { path: s.path.clone(), message: "use letters, digits and _ in the file name" })
+            continue
+        }
+        // Two files must not fight for one place in the game tree.
+        let folder = s.path.split("/")
+        let slot = if s.path.starts_with("code/") { "code/${folder[1]}/$name" } else { "${folder[0]}/$name" }
+        if !names.insert(slot) {
+            built.issues.push(Issue { path: s.path.clone(), message: "another file already uses the name $name" })
+            continue
+        }
+        let out = match kind {
+            .Map | .Model => scene_items(s.text),
+            .Screen => screen(s.text),
+            _ => luau(s.text),
+        }
+        if !out.error.is_empty() {
+            built.issues.push(Issue { path: s.path.clone(), message: out.error.clone() })
+            continue
+        }
+        if s.path.starts_with("code/") {
+            for wanted in externs(s.text) {
+                if !shared_names.contains(wanted) {
+                    built.issues.push(Issue { path: s.path.clone(), message: "code/shared/$wanted.blood does not exist" })
+                }
+            }
+            let runs = out.text.trim().ends_with("\nmain()")
+            if kind is .Shared && runs {
+                built.issues.push(Issue { path: s.path.clone(), message: "a shared module must not have fn main" })
+            }
+            if !(kind is .Shared) && !runs {
+                built.issues.push(Issue { path: s.path.clone(), message: "a server or client script needs pub fn main()" })
+            }
+        }
+        let group = "<Item class=\"Folder\" referent=\"G$id\">\n${properties(name)}${own_references(out.text, id)}</Item>\n"
+        match kind {
+            .Shared => { shared.push(script_item("ModuleScript", name, out.text, id)); built.modules += 1 },
+            .Server => { server.push(script_item("Script", name, out.text, id)); built.scripts += 1 },
+            .Client => { client.push(script_item("LocalScript", name, out.text, id)); built.scripts += 1 },
+            .Map => {
+                if out.text.contains("class=\"SpawnLocation\"") { spawns = true }
+                maps.push(group)
+                built.maps += 1
+            },
+            .Model => {
+                models.push(group.replace("class=\"Folder\" referent=\"G$id\"", "class=\"Model\" referent=\"G$id\""))
+                built.models += 1
+            },
+            .Screen => { screens.push(own_references(out.text, id)); built.screens += 1 },
+            _ => {},
+        }
+    }
+    if built.maps == 0 {
+        built.issues.push(Issue { path: "maps", message: "add at least one .scene map" })
+    } else if !spawns {
+        built.issues.push(Issue { path: "maps", message: "no map has a spawn" })
+    }
+    if !built.issues.is_empty() { return built }
+    let replicated = shared
+    if !models.is_empty() {
+        replicated.push("<Item class=\"Folder\" referent=\"S_Models\">\n${properties("Models")}$models</Item>\n")
+    }
+    let players = if client.is_empty() { "" } else { container("StarterPlayerScripts", client) }
+    built.place = "<roblox version=\"4\">\n${container("Workspace", maps)}${container("ReplicatedStorage", replicated)}${container("ServerScriptService", server)}${container("StarterPlayer", players)}${container("StarterGui", screens)}</roblox>\n"
+    built
+}
