@@ -39,7 +39,7 @@ Un nouveau fichier doit porter le nom que le projet lui donnerait ; sinon `build
 - La valeur d'un `set` est tout le reste de la ligne, sans les espaces autour. Les guillemets y sont du texte, sauf pour un `Ref`.
 - Le code d'un script se change dans `src`, jamais dans un `.edit`. Un service ne peut être ni supprimé, ni déplacé, ni renommé.
 
-`build` donne toutes les erreurs : `path` est le fichier, `message` commence par `line N:` pour un `.edit`. S'il y a une erreur, `data` est vide. `changes` a une ligne par propriété (`Workspace/Door Size`), objet ajouté (`Workspace/Lamp added Part`), déplacé (`… moved`) ou supprimé (`… removed Part`). Il compare le début et la fin : une valeur remise comme avant n'y figure pas.
+`build` donne toutes les erreurs : `path` est le fichier, `message` commence par `line N:` pour un `.edit`. S'il y a une erreur, `data` est vide. `changes` a une ligne par propriété (`Workspace/Door Size`), objet ajouté (`+ chemin`), supprimé (`- chemin`, avec tout son contenu) ou déplacé et renommé (`chemin → nouveau chemin`). Il compare le début et la fin : une valeur remise comme avant n'y figure pas.
 
 `add` donne à l'objet les valeurs d'un objet neuf dans Roblox, et `set` accepte les noms de Studio (`Size`, `Color`) : voir `studio/rbxl/README.md`.
 
