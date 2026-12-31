@@ -68,6 +68,7 @@ static bool gui_open(int w, int h) {
     return gui_layer != NULL;
 }
 static void gui_end(void) {
+    if (gui_pen && cairo_status(gui_pen) != CAIRO_STATUS_SUCCESS) g_warning("screen not drawn: %s", cairo_status_to_string(cairo_status(gui_pen)));
     g_clear_object(&gui_words);
     g_clear_pointer(&gui_pen, cairo_destroy);
 }
@@ -201,20 +202,20 @@ static void gui_piece(cairo_surface_t *picture, const float *p, bool sharp, doub
     int right = MIN((int)ceil(sx + sw - 0.001), cairo_image_surface_get_width(picture));
     int bottom = MIN((int)ceil(sy + sh - 0.001), cairo_image_surface_get_height(picture));
     if (right <= left || bottom <= top) return;
+    // Whole pixels, so that the pieces meet without a seam. A scale of 0 would
+    // stop the drawing of everything after it.
+    double x = round(p[4]), y = round(p[5]), w = round(p[4] + p[6]) - x, h = round(p[5] + p[7]) - y;
+    if (w <= 0 || h <= 0) return;
     cairo_surface_t *part = cairo_surface_create_for_rectangle(picture, left, top, right - left, bottom - top);
     cairo_save(gui_pen);
-    // Whole pixels, so that the pieces meet without a seam.
-    double x = round(p[4]), y = round(p[5]), w = round(p[4] + p[6]) - x, h = round(p[5] + p[7]) - y;
     cairo_rectangle(gui_pen, x, y, w, h);
     cairo_clip(gui_pen);
     cairo_translate(gui_pen, p[2] < 0 ? x + w : x, p[3] < 0 ? y + h : y);
     cairo_scale(gui_pen, (p[2] < 0 ? -w : w) / sw, (p[3] < 0 ? -h : h) / sh);
-    if (w > 0 && h > 0) {
-        cairo_set_source_surface(gui_pen, part, left - sx, top - sy);
-        cairo_pattern_set_extend(cairo_get_source(gui_pen), CAIRO_EXTEND_PAD);
-        cairo_pattern_set_filter(cairo_get_source(gui_pen), sharp ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
-        cairo_paint_with_alpha(gui_pen, seen);
-    }
+    cairo_set_source_surface(gui_pen, part, left - sx, top - sy);
+    cairo_pattern_set_extend(cairo_get_source(gui_pen), CAIRO_EXTEND_PAD);
+    cairo_pattern_set_filter(cairo_get_source(gui_pen), sharp ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+    cairo_paint_with_alpha(gui_pen, seen);
     cairo_restore(gui_pen);
     cairo_surface_destroy(part);
 }
@@ -295,6 +296,13 @@ static void gui_item(uint32_t kind, const float *n, const char *text, int bytes,
         if (kind != GUI_IMAGE && bytes) gui_text(n, text, bytes);
     }
     cairo_restore(gui_pen);
+}
+
+// Where the files of the pictures are, one for each number.
+char *bs_gui_assets(void) {
+    const char *own = g_getenv("BLOODSTUDIO_ASSETS");
+    if (own && *own) return g_strdup(own);
+    return g_build_filename(g_get_home_dir(), ".cache", "blood-studio", "assets", NULL);
 }
 
 // The format is in PlayGui.picture. No bytes: nothing changed.

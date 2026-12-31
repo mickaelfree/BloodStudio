@@ -15,6 +15,8 @@ local function picture(name, x, y, w, h, file, props)
 end
 local left, right = Vector2.new(0, 0), Vector2.new(64, 0)
 local cell = Vector2.new(64, 64)
+-- Too thin for its borders: some pieces have no pixel. The others still show.
+picture("Thin", 4, 20, 1, 100, 1, { ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(16, 16, 32, 32) })
 picture("Stretch", 20, 20, 170, 100, 4)
 picture("Fit", 210, 20, 170, 100, 4, { ScaleType = Enum.ScaleType.Fit })
 picture("Crop", 400, 20, 170, 100, 4, { ScaleType = Enum.ScaleType.Crop })
