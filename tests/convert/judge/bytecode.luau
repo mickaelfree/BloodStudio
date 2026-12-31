@@ -38,8 +38,12 @@ function bytecode.of(source: string): (string?, string?)
 		kept = at
 		local stop = at + size
 		at += 5
+		-- Hints for native code: a method's `self` has one, a plain `self` has none.
+		-- Types are compared as words.
+		table.insert(out, string.sub(code, kept + 1, at))
 		local types = int()
 		at += types
+		kept = at
 		local count = int()
 		at += count * 4
 		for _ = 1, int() do
@@ -56,10 +60,9 @@ function bytecode.of(source: string): (string?, string?)
 		end
 		for _ = 1, int() do int() end
 		table.insert(out, string.sub(code, kept + 1, at))
-		int() -- line of the function
-		kept = at
-		assert(at <= stop)
-		at = stop
+		-- Then come the line, the names, and what inlining would cost: no code.
+		assert(at < stop)
+		at, kept = stop, stop
 	end
 	table.insert(out, string.sub(code, kept + 1))
 	return table.concat(out), nil

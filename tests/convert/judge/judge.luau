@@ -53,15 +53,20 @@ local function same(r: Record, source: string, text: string, label: string, play
 	local got, why = bytecode.of(text)
 	if not got then bad(r, `{label} : Luau ne lit pas le résultat`, why :: string, source); return false end
 	local fine = true
+	local original = source
 	if want ~= got then
 		-- The contract takes `["a"] = 1` for `a = 1`; the compiler builds these tables in two ways.
 		local function plain(s: string): string
 			return (string.gsub(s, "([{,;]%s*)%[%s*([\"'])([%a_][%w_]*)%2%s*%]%s*=", function(a, _, name) return if tokens.keyword(name) then nil else `{a}{name} =` end))
 		end
+		-- The first Luau written again has no comment inside a key.
+		local tidy = r.fields.luau
+		if tidy and bytecode.of(tidy) == want then source = tidy end
 		want, got = bytecode.of(plain(source)), bytecode.of(plain(text))
 		if want == got then count("only equal with named keys") end
 	end
-	if want ~= got then bad(r, `{label} : le programme a changé`, "bytecode différent", source); fine = false end
+	if want ~= got then bad(r, `{label} : le programme a changé`, "bytecode différent", original); fine = false end
+	source = original
 	local a, notes_a = tokens.of(source)
 	local b, notes_b = tokens.of(text)
 	local words = tokens.differ(a, b)

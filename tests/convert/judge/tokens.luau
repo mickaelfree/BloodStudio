@@ -78,7 +78,7 @@ function tokens.of(source: string): ({ string }, { string })
 				text = string.sub(source, at + 4 + #level, stop - 1)
 				at = stop + #close
 			else
-				local stop = string.find(source, "\n", at, true) or size + 1
+				local stop = string.find(source, "[\r\n]", at) or size + 1
 				text = string.sub(source, at + 2, stop - 1)
 				at = stop
 			end
@@ -92,6 +92,7 @@ function tokens.of(source: string): ({ string }, { string })
 			at = stop :: any
 		elseif string.find(source, "^%.?%d", at) then
 			local text, stop = string.match(source, "^(0[xX][%x_]*)()", at)
+			if not text then text, stop = string.match(source, "^(0[bB][%w_]*)()", at) end
 			if not text then text, stop = string.match(source, "^([%d%._]+[eE][%+%-]?[%d_]+)()", at) end
 			if not text then text, stop = string.match(source, "^([%w%._]+)()", at) end
 			table.insert(raw, "#" .. tostring(tonumber((string.gsub(text :: string, "_", "")))))
@@ -123,6 +124,15 @@ function tokens.of(source: string): ({ string }, { string })
 			at += #token
 		end
 	end
+	-- `a{"b"}c` says the same as `abc`, inside out.
+	local at_hole = 1
+	while at_hole <= #raw do
+		if raw[at_hole] == "`{" and raw[at_hole + 2] == "}`" and string.sub(raw[at_hole + 1], 1, 1) == "'" then
+			raw[at_hole - 1] ..= string.sub(raw[at_hole + 1], 2) .. string.sub(raw[at_hole + 3], 2)
+			for _ = 1, 4 do table.remove(raw, at_hole) end
+			at_hole = math.max(1, at_hole - 2)
+		else at_hole += 1 end
+	end
 	-- One way to write what the contract calls equal.
 	local out: { string } = {}
 	local i = 1
@@ -139,12 +149,6 @@ function tokens.of(source: string): ({ string }, { string })
 			i += 2
 			continue
 		end
-		if token == "`{" and raw[i + 2] == "}`" and string.sub(raw[i + 1], 1, 1) == "'" and #out > 0 then
-			-- `a{"b"}c` says the same as `abc`.
-			out[#out] ..= string.sub(raw[i + 1], 2) .. string.sub(raw[i + 3], 2)
-			i += 4
-			continue
-		end
 		if token == "function" and raw[i + 1] ~= "(" and raw[i + 1] ~= "<" and before ~= "local" then
 			-- `function a.b:c(x)` is `a.b.c = function(self, x)`
 			i += 1
@@ -156,14 +160,22 @@ function tokens.of(source: string): ({ string }, { string })
 			end
 			table.insert(out, "=")
 			table.insert(out, token)
-			while raw[i] ~= "(" do table.insert(out, raw[i]); i += 1 end
+			while raw[i] ~= "(" do
+				if raw[i] ~= "," then table.insert(out, raw[i]) end
+				i += 1
+			end
 			if method then table.insert(out, "self") end
 			continue
 		end
 		if token == "=" and raw[i + 1] == "nil" then
 			-- `local x: T = nil`, up to the word `local`, with nothing else to assign.
 			local j = i - 1
-			while j > 0 and raw[j] ~= "local" and raw[j] ~= "=" and i - j < 4000 do j -= 1 end
+			while j > 0 and raw[j] ~= "local" and raw[j] ~= "=" and i - j < 4000 do
+				-- Two names side by side are two statements.
+				local word, after = string.find(raw[j], "^[%a_]"), string.find(raw[j + 1], "^[%a_]")
+				if (word and after) or (word and tokens.keyword(raw[j]) and raw[j] ~= "nil" and raw[j] ~= "true" and raw[j] ~= "false") then break end
+				j -= 1
+			end
 			local next = raw[i + 2]
 			if raw[j] == "local" and (next == nil or string.find(next, "^[%a_]") and next ~= "and" and next ~= "or" or next == ";") then
 				i += 2
