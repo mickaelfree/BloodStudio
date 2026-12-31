@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Lexer for exact Blood. A token is a range of the source: no text is copied
+//! here. Brackets are matched and every escape is checked, so the parser can
+//! rely on both.
+namespace convert
+
+@derive(Copy, Eq)
+priv enum BloodTk {
+    Eof, Name, Luau, TableWord, Number, Str
+    // "a ${b}": TextOpen, then TextPart, TextName or TextCode .. TextCodeEnd, then TextEnd
+    TextOpen, TextPart, TextName, TextCode, TextCodeEnd, TextEnd
+    Fn, Let, If, Else, While, For, In, Loop, Until, Return, Break, Continue
+    True, False, Namespace, Pub, Reserved, Alien
+    LParen, RParen, LBrack, RBrack, LBrace, RBrace
+    Comma, Semi, Colon, ColonColon, Dot, DotDot, DotDotEq, Dots, Arrow, FatArrow
+    OrOr, AndAnd, EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, Bang
+    Eq, PlusEq, MinusEq, StarEq, SlashEq, PercentEq
+    // Never valid here, kept to explain what to write instead
+    CaretEq, Caret, Hash, Tilde, Question, QuestionQuestion, Pipe, Amp
+}
+
+/// `gap` counts the line breaks before the token: 0, 1, or 2 for a blank line.
+/// `comma` and `arrow`: an opening bracket directly holds a `,` or a `=>`.
+/// `coded`: a text with escapes.
+@derive(Copy)
+priv struct BloodTok { kind: BloodTk, gap: u8, comma: bool, arrow: bool, coded: bool, line: u32, from: u32, to: u32 }
+
+/// A `//` comment standing before token number `at`.
+@derive(Copy)
+priv struct BloodNote { gap: u8, line: u32, at: u32, from: u32, to: u32 }
+
+priv struct BloodLex {
+    toks: Vec<BloodTok>
+    notes: Vec<BloodNote>
+    opens: Vec<u64>
+    line: u64
+    gap: u8
+}
+
+priv const BLOOD_SOURCE_LIMIT: u64 = 1048576
+priv const BLOOD_NEST_LIMIT: u64 = 200
+
+priv fn blood_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn blood_letter(c: u8) -> bool { c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 }
+priv fn blood_word_byte(c: u8) -> bool { blood_letter(c) || blood_digit(c) }
+priv fn blood_hex(c: u8) -> u64 {
+    if blood_digit(c) { return (c - 48).to_u64() }
+    if c >= 97 && c <= 102 { return (c - 87).to_u64() }
+    if c >= 65 && c <= 70 { return (c - 55).to_u64() }
+    16
+}
+
+priv fn blood_word(text: str) -> BloodTk {
+    match text {
+        "fn" => .Fn, "let" => .Let, "if" => .If, "else" => .Else, "while" => .While, "for" => .For
+        "in" => .In, "loop" => .Loop, "until" => .Until, "return" => .Return, "break" => .Break
+        "continue" => .Continue, "true" => .True, "false" => .False, "namespace" => .Namespace
+        "pub" => .Pub, "luau" => .Luau, "Table" => .TableWord
+        "as" | "catch" | "const" | "defer" | "enum" | "extern" | "fail" | "fails" | "from" | "impl" => .Reserved
+        "is" | "match" | "move" | "mut" | "needs" | "priv" | "provide" | "service" | "struct" => .Reserved
+        "test" | "trait" | "try" | "type" | "use" | "view" | "where" => .Reserved
+        "nil" | "and" | "or" | "not" | "then" | "do" | "end" | "local" | "function" | "elseif" | "repeat" => .Alien
+        _ => .Name
+    }
+}
+
+/// Tokens that are words: any of them may follow a dot or name a table key.
+priv fn blood_is_word(k: BloodTk) -> bool {
+    k is .Name | .Luau | .TableWord | .Fn | .Let | .If | .Else | .While | .For | .In | .Loop | .Until | .Return | .Break | .Continue | .True | .False | .Namespace | .Pub | .Reserved | .Alien
+}
+
+/// Words Luau keeps for itself: never a field after a dot in Luau.
+priv fn blood_luau_word(text: str) -> bool {
+    match text {
+        "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function" | "if" | "in" => true
+        "local" | "nil" | "not" | "or" | "repeat" | "return" | "then" | "true" | "until" | "while" => true
+        _ => false
+    }
+}
+
+priv fn BloodLex.bad(x: BloodLex, reason: str) -> Refused { Refused { line: x.line, reason: reason.clone() } }
+
+priv fn BloodLex.push(mut x: BloodLex, kind: BloodTk, from: u64, to: u64, coded: bool) {
+    x.toks.push(BloodTok { kind, gap: x.gap, comma: false, arrow: false, coded, line: x.line.to_u32(), from: from.to_u32(), to: to.to_u32() })
+    x.gap = 0
+}
+
+priv fn BloodLex.open(mut x: BloodLex, kind: BloodTk, from: u64, to: u64) fails { Refused } {
+    if x.opens.len() >= BLOOD_NEST_LIMIT { fail x.bad("trop de niveaux imbriqués (limite 200) : couper en plusieurs fonctions") }
+    x.opens.push(x.toks.len())
+    x.push(kind, from, to, false)
+}
+
+priv fn blood_bracket(k: BloodTk) -> str {
+    match k {
+        .LParen => "(", .LBrack => "[", .TextCode => "$${", .RParen => ")", .RBrack => "]", .RBrace => "}", _ => "{"
+    }
+}
+
+/// Close the innermost bracket. The answer says if a text goes on after it.
+priv fn BloodLex.close(mut x: BloodLex, kind: BloodTk, from: u64) -> bool fails { Refused } {
+    let shown = blood_bracket(kind)
+    if x.opens.is_empty() { fail x.bad("« $shown » en trop : rien n’est ouvert") }
+    let last = x.opens.len() - 1
+    let opener = x.toks[x.opens[last]]
+    let fits = match kind {
+        .RParen => opener.kind == .LParen
+        .RBrack => opener.kind == .LBrack
+        _ => opener.kind == .LBrace || opener.kind == .TextCode
+    }
+    if !fits { fail x.bad("« $shown » ne ferme pas « ${blood_bracket(opener.kind)} » de la ligne ${opener.line}") }
+    x.opens.truncate(last)
+    let text = opener.kind == .TextCode
+    x.push(if text { .TextCodeEnd } else { kind }, from, from + 1, false)
+    text
+}
+
+/// Length of the escape at `i`, which is a backslash.
+priv fn BloodLex.escape(x: BloodLex, b: [u8], i: u64) -> u64 fails { Refused } {
+    let c = if i + 1 < b.len() { b[i + 1] } else { 0u8 }
+    match c {
+        110 | 114 | 116 | 92 | 34 | 39 | 48 => { return 2 }
+        120 => {
+            if i + 3 < b.len() && blood_hex(b[i + 2]) < 8 && blood_hex(b[i + 3]) < 16 { return 4 }
+            fail x.bad("« \\x » va de \\x00 à \\x7F ; pour un autre caractère, écrire \\u{…}")
+        }
+        117 => {
+            let value = 0u64
+            let at = i + 3
+            if i + 2 < b.len() && b[i + 2] == 123 {
+                while at < b.len() && blood_hex(b[at]) < 16 && value < 1114112 { value = value * 16 + blood_hex(b[at]); at += 1 }
+                if at > i + 3 && at < b.len() && b[at] == 125 && value < 1114112 && !(value >= 55296 && value < 57344) { return at + 1 - i }
+            }
+            fail x.bad("« \\u » demande un caractère entre accolades, comme \\u{e9}")
+        }
+        36 => { fail x.bad("pour le caractère « $$ », écrire $$$$") }
+        _ => { fail x.bad("échappement inconnu : utiliser \\n \\r \\t \\0 \\\" \\\\ \\x41 ou \\u{e9}") }
+    }
+}
+
+/// Read a text from `start` to its closing quote or its next `${`.
+/// `inside`: the text already has an expression. Returns where to go on.
+priv fn BloodLex.text(mut x: BloodLex, b: [u8], start: u64, first_line: u64, inside: bool) -> u64 fails { Refused } {
+    let open = inside
+    let from = start
+    let i = start
+    let coded = false
+    let began = x.line
+    while i < b.len() {
+        let c = b[i]
+        if c == 34 {
+            let now = x.line
+            x.line = began
+            if open {
+                if i > from { x.push(.TextPart, from, i, coded) }
+                x.push(.TextEnd, i, i + 1, false)
+            } else { x.push(.Str, from, i, coded) }
+            x.line = now
+            return i + 1
+        }
+        if c == 92 { i += x.escape(b, i)?; coded = true; continue }
+        if c == 10 { x.line += 1; i += 1; continue }
+        if c == 13 { coded = true; i += 1; continue }
+        if c != 36 || i + 1 >= b.len() { i += 1; continue }
+        let next = b[i + 1]
+        if next == 36 { coded = true; i += 2; continue }
+        if next != 123 && !blood_letter(next) { i += 1; continue }
+        if !open { x.push(.TextOpen, from, from, false); open = true }
+        if i > from { x.push(.TextPart, from, i, coded) }
+        if next == 123 {
+            x.open(.TextCode, i, i + 2)?
+            return i + 2
+        }
+        from = i + 1
+        i += 1
+        while i < b.len() && blood_word_byte(b[i]) { i += 1 }
+        x.push(.TextName, from, i, false)
+        from = i
+        coded = false
+        began = x.line
+    }
+    fail Refused { line: first_line, reason: "ce texte n’est jamais fermé : ajouter « \" » à la fin" }
+}
+
+/// `r"…"` or `r#"…"#`: no escapes. Returns `at` when this is not a raw text.
+priv fn BloodLex.raw(mut x: BloodLex, b: [u8], at: u64) -> u64 fails { Refused } {
+    let i = at + 1
+    while i < b.len() && b[i] == 35 { i += 1 }
+    let marks = i - at - 1
+    if i >= b.len() || b[i] != 34 { return at }
+    let from = i + 1
+    let began = x.line
+    i = from
+    while i < b.len() {
+        if b[i] == 10 { x.line += 1 }
+        if b[i] == 34 {
+            let n = 0u64
+            while n < marks && i + 1 + n < b.len() && b[i + 1 + n] == 35 { n += 1 }
+            if n == marks {
+                let now = x.line
+                x.line = began
+                x.push(.Str, from, i, false)
+                x.line = now
+                return i + 1 + n
+            }
+        }
+        i += 1
+    }
+    fail Refused { line: began, reason: "ce texte n’est jamais fermé" }
+}
+
+priv fn BloodLex.number(mut x: BloodLex, b: [u8], start: u64) -> u64 fails { Refused } {
+    let i = start
+    let n = b.len()
+    let digits = 0u64
+    let base = if b[i] == 48 && i + 1 < n { b[i + 1] } else { 0u8 }
+    if base is 120 | 88 | 98 | 66 {
+        let top = if base is 120 | 88 { 16u64 } else { 2u64 }
+        i += 2
+        while i < n && (b[i] == 95 || blood_hex(b[i]) < top) { if b[i] != 95 { digits += 1 }; i += 1 }
+    } else {
+        while i < n && (blood_digit(b[i]) || b[i] == 95) { if b[i] != 95 { digits += 1 }; i += 1 }
+        // `1..5` is a range, `1.max()` a call, `1.` and `1.e5` are numbers.
+        let next = if i + 1 < n { b[i + 1] } else { 0u8 }
+        let power = next is 101 | 69 && i + 2 < n && (blood_digit(b[i + 2]) || b[i + 2] is 43 | 45)
+        if i < n && b[i] == 46 && next != 46 && (!blood_letter(next) || power) {
+            i += 1
+            while i < n && (blood_digit(b[i]) || b[i] == 95) { if b[i] != 95 { digits += 1 }; i += 1 }
+        }
+        if i < n && b[i] is 101 | 69 {
+            i += 1
+            if i < n && b[i] is 43 | 45 { i += 1 }
+            let powers = 0u64
+            while i < n && (blood_digit(b[i]) || b[i] == 95) { if b[i] != 95 { powers += 1 }; i += 1 }
+            if powers == 0 { digits = 0 }
+        }
+    }
+    if digits == 0 { fail x.bad("nombre incomplet") }
+    if i < n && blood_word_byte(b[i]) { fail x.bad("nombre mal écrit : pas de lettres à la fin, écrire 5 et non 5u64") }
+    x.push(.Number, start, i, false)
+    i
+}
+
+priv fn BloodLex.mark_comma(mut x: BloodLex) {
+    if x.opens.is_empty() { return }
+    let at = x.opens[x.opens.len() - 1]
+    x.toks[at].comma = true
+}
+priv fn BloodLex.mark_arrow(mut x: BloodLex) {
+    if x.opens.is_empty() { return }
+    let at = x.opens[x.opens.len() - 1]
+    x.toks[at].arrow = true
+}
+
+/// Kind and length of the sign at `i`, `Eof` if there is none.
+priv fn blood_sign(b: [u8], i: u64) -> (BloodTk, u64) {
+    let c = b[i]
+    let d = if i + 1 < b.len() { b[i + 1] } else { 0u8 }
+    let equal = d == 61
+    match c {
+        44 => (.Comma, 1), 59 => (.Semi, 1)
+        58 => if d == 58 { (.ColonColon, 2) } else { (.Colon, 1) }
+        46 => {
+            if d != 46 { return (.Dot, 1) }
+            let e = if i + 2 < b.len() { b[i + 2] } else { 0u8 }
+            if e == 61 { (.DotDotEq, 3) } else if e == 46 { (.Dots, 3) } else { (.DotDot, 2) }
+        }
+        61 => if equal { (.EqEq, 2) } else if d == 62 { (.FatArrow, 2) } else { (.Eq, 1) }
+        33 => if equal { (.Ne, 2) } else { (.Bang, 1) }
+        60 => if equal { (.Le, 2) } else { (.Lt, 1) }
+        62 => if equal { (.Ge, 2) } else { (.Gt, 1) }
+        43 => if equal { (.PlusEq, 2) } else { (.Plus, 1) }
+        45 => if equal { (.MinusEq, 2) } else if d == 62 { (.Arrow, 2) } else { (.Minus, 1) }
+        42 => if equal { (.StarEq, 2) } else { (.Star, 1) }
+        47 => if equal { (.SlashEq, 2) } else { (.Slash, 1) }
+        37 => if equal { (.PercentEq, 2) } else { (.Percent, 1) }
+        94 => if equal { (.CaretEq, 2) } else { (.Caret, 1) }
+        124 => if d == 124 { (.OrOr, 2) } else { (.Pipe, 1) }
+        38 => if d == 38 { (.AndAnd, 2) } else { (.Amp, 1) }
+        63 => if d == 63 { (.QuestionQuestion, 2) } else { (.Question, 1) }
+        35 => (.Hash, 1)
+        126 => (.Tilde, if equal { 2 } else { 1 })
+        _ => (.Eof, 0)
+    }
+}
+
+priv fn BloodLex.stray(x: BloodLex, source: str, i: u64) -> Refused {
+    let c = source.byte(i)
+    if c == 39 { return x.bad("un texte s’écrit entre guillemets doubles : \"…\"") }
+    if c == 96 { return x.bad("un texte avec des valeurs s’écrit \"$${x} pièces\"") }
+    if c == 64 { return x.bad("« @ » n’existe pas dans le Blood exact") }
+    if c < 32 || c == 127 { return x.bad("caractère de contrôle interdit hors d’un texte") }
+    let end = i + 1
+    while end < source.len() && !source.is_char_boundary(end) { end += 1 }
+    x.bad("caractère « ${source[i..end]} » inattendu : les noms n’ont que des lettres sans accent, des chiffres et _")
+}
+
+priv fn blood_lex(source: str) -> BloodLex fails { Refused } {
+    if source.len() > BLOOD_SOURCE_LIMIT { fail Refused { line: 0, reason: "fichier trop grand : la limite est 1 Mio" } }
+    let b: [u8] = source
+    let n = b.len()
+    let x = BloodLex { toks: Vec.with_capacity<BloodTok>(n / 4 + 16), notes: [], opens: [], line: 1, gap: 0 }
+    let i = 0u64
+    while i < n {
+        let c = b[i]
+        if c == 32 || c == 9 || c == 13 { i += 1; continue }
+        if c == 10 {
+            x.line += 1
+            if x.gap < 2 { x.gap += 1 }
+            i += 1
+            continue
+        }
+        if blood_letter(c) {
+            if c == 114 && i + 1 < n && b[i + 1] is 34 | 35 {
+                let after = x.raw(b, i)?
+                if after > i { i = after; continue }
+            }
+            let from = i
+            i += 1
+            while i < n && blood_word_byte(b[i]) { i += 1 }
+            x.push(blood_word(source[from..i]), from, i, false)
+            continue
+        }
+        if blood_digit(c) || c == 46 && i + 1 < n && blood_digit(b[i + 1]) { i = x.number(b, i)?; continue }
+        match c {
+            34 => {
+                if i + 2 < n && b[i + 1] == 34 && b[i + 2] == 34 { fail x.bad("un texte de plusieurs lignes s’écrit \"…\" avec \\n") }
+                i = x.text(b, i + 1, x.line, false)?
+                continue
+            }
+            40 => { x.open(.LParen, i, i + 1)?; i += 1; continue }
+            91 => { x.open(.LBrack, i, i + 1)?; i += 1; continue }
+            123 => { x.open(.LBrace, i, i + 1)?; i += 1; continue }
+            41 => { let _ = x.close(.RParen, i)?; i += 1; continue }
+            93 => { let _ = x.close(.RBrack, i)?; i += 1; continue }
+            125 => {
+                i += 1
+                if x.close(.RBrace, i - 1)? { i = x.text(b, i, x.line, true)? }
+                continue
+            }
+            _ => {}
+        }
+        let next = if i + 1 < n { b[i + 1] } else { 0u8 }
+        if c == 47 && next == 47 {
+            let from = i + 2
+            i = from
+            while i < n && b[i] != 10 { i += 1 }
+            let to = if i > from && b[i - 1] == 13 { i - 1 } else { i }
+            x.notes.push(BloodNote { gap: x.gap, line: x.line.to_u32(), at: x.toks.len().to_u32(), from: from.to_u32(), to: to.to_u32() })
+            x.gap = 0
+            continue
+        }
+        if c == 47 && next == 42 { fail x.bad("un commentaire s’écrit // au début de chaque ligne") }
+        // `1 -- note` would silently mean `1 - -note`.
+        if c == 45 && next == 45 { fail x.bad("un commentaire s’écrit // et non -- (pour deux signes moins, mettre une espace : - -x)") }
+        let (kind, size) = blood_sign(b, i)
+        if size == 0 { fail x.stray(source, i) }
+        if kind == .Comma { x.mark_comma() }
+        if kind == .FatArrow { x.mark_arrow() }
+        x.push(kind, i, i + size, false)
+        i += size
+    }
+    if !x.opens.is_empty() {
+        let opener = x.toks[x.opens[x.opens.len() - 1]]
+        fail Refused { line: opener.line.to_u64(), reason: "« ${blood_bracket(opener.kind)} » ouvert ici n’est jamais fermé" }
+    }
+    x.push(.Eof, n, n, false)
+    x
+}
+
+/// The value of a text whose escapes the lexer has checked.
+priv fn blood_decode(raw: str) -> str {
+    let b: [u8] = raw
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i = 0u64
+    let from = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 13 && i + 1 < b.len() && b[i + 1] == 10 || c == 36 && i + 1 < b.len() && b[i + 1] == 36 {
+            // CR LF is one line break, `$$` is one dollar.
+            out.push_bytes(b[from..i])
+            i += 1
+            from = i
+            i += 1
+            continue
+        }
+        if c != 92 { i += 1; continue }
+        out.push_bytes(b[from..i])
+        let e = b[i + 1]
+        i += 2
+        match e {
+            110 => out.push_byte(10)
+            114 => out.push_byte(13)
+            116 => out.push_byte(9)
+            48 => out.push_byte(0)
+            120 => { out.push_byte((blood_hex(b[i]) * 16 + blood_hex(b[i + 1])).to_u8()); i += 2 }
+            117 => {
+                let value = 0u64
+                i += 1
+                while b[i] != 125 { value = value * 16 + blood_hex(b[i]); i += 1 }
+                i += 1
+                blood_push_char(mut out, value)
+            }
+            _ => out.push_byte(e)
+        }
+        from = i
+    }
+    out.push_bytes(b[from..b.len()])
+    out.to_str() ?? ""
+}
+
+priv fn blood_push_char(mut out: std.bytes.Bytes, c: u64) {
+    if c < 128 { out.push_byte(c.to_u8()); return }
+    if c < 2048 { out.push_byte((192 + c / 64).to_u8()) } else {
+        if c < 65536 { out.push_byte((224 + c / 4096).to_u8()) } else {
+            out.push_byte((240 + c / 262144).to_u8())
+            out.push_byte((128 + c / 4096 % 64).to_u8())
+        }
+        out.push_byte((128 + c / 64 % 64).to_u8())
+    }
+    out.push_byte((128 + c % 64).to_u8())
+}
+
+/// A Luau type with the spaces of docs/CONVERSION.md. The answer is an empty
+/// text when the type is empty, has a comment or unmatched brackets.
+/// Where the contract leaves a choice (`, }`), the spaces of the input stay.
+priv fn blood_tidy_type(raw: str) -> str {
+    let b: [u8] = raw
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n + 16)
+    let opens = Vec.new<u8>()
+    let i = 0u64
+    let space = false       // the input has a space here
+    let word = false        // the last thing written is a word
+    let loose = false       // the last thing written keeps the space of the input
+    let padded = true       // no space wanted: start, or one is already there
+    while i < n {
+        let c = b[i]
+        if c is 32 | 9 | 10 | 13 { space = true; i += 1; continue }
+        let from = i
+        let d = if i + 1 < n { b[i + 1] } else { 0u8 }
+        if blood_word_byte(c) || c >= 128 {
+            while i < n && (blood_word_byte(b[i]) || b[i] >= 128) { i += 1 }
+            if !padded && space && (word || loose) { out.push_byte(32) }
+            out.push_bytes(b[from..i])
+            word = true; loose = false; padded = false; space = false
+            continue
+        }
+        if c is 34 | 39 | 96 {
+            i += 1
+            while i < n && b[i] != c { if b[i] == 92 { i += 1 }; i += 1 }
+            if i >= n { return "" }
+            i += 1
+            if !padded && space && (word || loose) { out.push_byte(32) }
+            out.push_bytes(b[from..i])
+            word = false; loose = true; padded = false; space = false
+            continue
+        }
+        if c == 45 && d == 45 { return "" }
+        if c is 40 | 91 | 123 { opens.push(if c == 40 { 41u8 } else { c + 2 }) }
+        if c is 41 | 93 | 125 {
+            if (opens.pop() ?? 0) != c { return "" }
+            // After a comma the space is already written: drop it if the input has none.
+            if padded && !space && out.len() > 1 && out.view_of()[out.len() - 2] == 44 { out.truncate(out.len() - 1) }
+        }
+        // `A<T = B>= …` is a `>` then a `=`.
+        let double = d == 61 && (c is 61 | 60 | 126 || c == 62 && !opens.is_empty()) || c == 58 && d == 58
+        let arrow = c == 45 && d == 62
+        i += if double || arrow { 2 } else { 1 }
+        let both = arrow || !double && c is 124 | 38 | 61
+        if both && !padded { out.push_byte(32) }
+        out.push_bytes(b[from..i])
+        padded = both || !double && c is 58 | 44
+        if padded { out.push_byte(32) }
+        word = false; loose = c == 59; space = false
+    }
+    if !opens.is_empty() { return "" }
+    if padded && out.len() > 0 { out.truncate(out.len() - 1) }
+    out.to_str() ?? ""
+}
