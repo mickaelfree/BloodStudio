@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 namespace forge
 
-priv const HELP: str = "studio | build Roblox games from Blood\n  studio new DIR                  create a small game that already builds\n  studio check DIR                verify every source file\n  studio build DIR                write DIR/build/NAME.rbxlx for Roblox Studio\n  studio play DIR                 play the scripts of play/ offline and check the result\n  studio make DIR                 build, play, then make images, sounds, videos and metrics\n  studio test DIR                 run the game rules and their tests as native Blood\n  studio sync DIR                 fetch the latest Git version and refresh the editor view\n  studio share DIR                commit the maps changed in the editor and push them\n  studio swarm DIR [CAP [IDS]]    choose the next tasks for parallel agents\n                                  CAP: most agents at once (default 3)\n                                  IDS: active tasks, separated by commas\nEvery command prints JSON. Exit status: 0 success, 1 file error, 2 invalid sources.\n"
+priv const HELP: str = "studio | build Roblox games from Blood\n  studio new DIR                  create a small game that already builds\n  studio check DIR                verify every source file\n  studio build DIR                write DIR/build/NAME.rbxlx for Roblox Studio\n  studio play DIR                 play the scripts of play/ offline and check the result\n  studio make DIR                 build, play, then make images, sounds, videos and metrics\n  studio test DIR                 run the game rules and their tests as native Blood\n  studio import FILE.rbxl DIR     turn an existing Roblox place into a project\n  studio pull DIR [PLACE_ID]      receive an existing game, or its newest version\n  studio push DIR                 send a draft to Roblox\n  studio push DIR --live PLACE_ID publish to players\n  studio versions DIR             compare the online and local versions\n  studio rollback DIR N PLACE_ID  bring back an older online version\n  studio sync DIR                 fetch the latest Git version and refresh the editor view\n  studio share DIR                commit the maps changed in the editor and push them\n  studio swarm DIR [CAP [IDS]]    choose the next tasks for parallel agents\n                                  CAP: most agents at once (default 3)\n                                  IDS: active tasks, separated by commas\npull, push, versions and rollback read the key from ROBLOX_API_KEY.\nEvery command prints JSON. Exit status: 0 success, 1 file error, 2 invalid sources.\n"
 
 priv const FILE_LIMIT: u64 = 1_048_576
 
@@ -50,16 +50,7 @@ priv fn sources(root: str) -> Vec<Source> needs { std.sys.Fs, std.sys.Process, s
 }
 
 priv fn game_name(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
-    let text = std.sys.Fs.read_regular_bounded("$root/studio.game", 4096)?.to_str()?
-    let name = ""
-    for line in text.lines() {
-        if line.starts_with("name ") { name = line[5..line.len()].trim().clone() }
-        else if !line.trim().is_empty() && !line.starts_with("#") {
-            fail BadTask { reason: "studio.game: unknown line: $line" }
-        }
-    }
-    if !valid_name(name) { fail BadTask { reason: "studio.game: expected name MyGame" } }
-    name
+    game_info(root)?.name
 }
 
 priv fn report(built: Built, name: str, output: str) -> str {
@@ -71,13 +62,17 @@ priv fn report(built: Built, name: str, output: str) -> str {
 }
 
 priv fn build(root: str, write: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
-    let name = game_name(root)?
+    let i = game_info(root)?
+    if i.existing { return build_existing(root, i, write)? }
+    let name = i.name.clone()
     let built = compose(sources(root)?)
     let ok = built.issues.is_empty()
     let output = if write && ok { "build/$name.rbxlx" } else { "" }
     if write && ok {
         std.sys.Fs.make_dir_all("$root/build")?
         std.sys.Fs.write_atomic("$root/$output", built.place)?
+        let made = try { rbxlx.parse(built.place)?.save()? } catch { rbxl.Bad { reason } => fail BadTask { reason } }
+        std.sys.Fs.write_atomic("$root/build/$name.rbxl", made)?
     }
     std.sys.Stdio.write_out(report(built, name, output))?
     if ok { 0 } else { 2 }
@@ -170,7 +165,9 @@ priv fn sync(root: str, before: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
             note = "Vos changements locaux empêchent la mise à jour depuis Git."
         }
     }
-    let name = game_name(root)?
+    let i = game_info(root)?
+    if i.existing { return sync_existing(root, i, note)? }
+    let name = i.name.clone()
     let all = sources(root)?
     let built = compose(all)
     if !built.issues.is_empty() {
@@ -192,13 +189,25 @@ priv fn sync(root: str, before: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, st
     0
 }
 
+priv fn words_of(head: Vec<str>, tail: Vec<str>) -> Vec<str> {
+    let out = head.clone()
+    for word in tail { out.push(word.clone()) }
+    out
+}
+
 priv fn share(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
-    // A broken map must not reach the other machines.
-    let _ = game_name(root)?
-    if !compose(sources(root)?).issues.is_empty() { return sync(root, "Non publié.")? }
-    if !git(root, ["add", "--", "maps"]).ok { return sync(root, "Enregistré. Ce jeu n’est pas dans Git.")? }
-    if !git(root, ["diff", "--cached", "--quiet", "--", "maps"]).ok {
-        let made = git(root, ["commit", "--quiet", "-m", "Update maps from Blood Studio", "--", "maps"])
+    // A broken game must not reach the other machines.
+    let i = game_info(root)?
+    let broken = if i.existing { !assemble(root, i, sources(root)?)?.issues.is_empty() } else { !compose(sources(root)?).issues.is_empty() }
+    if broken { return sync(root, "Non publié.")? }
+    let shared = Vec.new<str>()
+    for folder in ["maps", "src", "changes", "base", "tree.txt"] {
+        if std.sys.Fs.exists("$root/$folder")? { shared.push(folder.clone()) }
+    }
+    if i.existing { shared.push("studio.game") }
+    if !git(root, words_of(["add", "--all", "--"], shared)).ok { return sync(root, "Enregistré. Ce jeu n’est pas dans Git.")? }
+    if !git(root, words_of(["diff", "--cached", "--quiet", "--"], shared)).ok {
+        let made = git(root, words_of(["commit", "--quiet", "-m", "Update the game from Blood Studio", "--"], shared))
         if !made.ok { return sync(root, "Enregistré, mais Git a refusé la version : ${made.text}")? }
     }
     if !git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).ok {
@@ -243,7 +252,13 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sy
         return 0
     }
     if args[0] == "swarm" && args.len() >= 2 && args.len() <= 4 { return swarm(args[1], args)? }
+    if args[0] == "import" && args.len() == 3 { return import_file(args[1], args[2])? }
+    if args[0] == "pull" && (args.len() == 2 || args.len() == 3) { return pull(args[1], if args.len() == 3 { args[2] } else { "" })? }
+    if args[0] == "push" && args.len() == 4 && args[2] == "--live" { return push(args[1], args[3])? }
+    if args[0] == "rollback" && args.len() == 4 { return rollback(args[1], args[2], args[3])? }
     if args.len() == 2 {
+        if args[0] == "push" { return push(args[1], "")? }
+        if args[0] == "versions" { return versions(args[1])? }
         if args[0] == "new" { return new_game(args[1])? }
         if args[0] == "check" { return build(args[1], false)? }
         if args[0] == "build" { return build(args[1], true)? }
