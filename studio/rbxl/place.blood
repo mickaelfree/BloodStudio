@@ -64,8 +64,8 @@ pub struct Place {
     priv moved: bool,
     priv removed: bool,
     priv shared: u32,
-    // Number of the empty shared string added by an edit, -1 for none.
-    priv empty_shared: i64,
+    // Shared strings added by edits, numbered after those of the source.
+    priv extra: Vec<Vec<u8>>,
 }
 
 priv fn blank() -> Place {
@@ -73,7 +73,7 @@ priv fn blank() -> Place {
         data: [], chunks: [], owners: [], nodes: [], ids: Map.new<i32, u64>(), classes: [],
         class_index: Map.new<str, u64>(), columns: [], groups: Map.new<Vec<u8>, Vec<u64>>(),
         first: -1, last: -1, next_id: 0, next_order: 0, dense: true, edited: false,
-        moved: false, removed: false, shared: 0, empty_shared: -1,
+        moved: false, removed: false, shared: 0, extra: [],
     }
 }
 
@@ -156,6 +156,16 @@ priv fn Class.link(mut c: Class, name: str, column: u64) fails { Bad } {
     if spot.1 { fail Bad { reason: "property ${c.name}.$name appears twice" } }
     c.names.insert(spot.0, name.clone()) ?? ()
     c.columns.insert(spot.0, column) ?? ()
+}
+
+priv fn Class.unlink(mut c: Class, name: str) {
+    let names = std.mem.take(mut c.names)
+    let columns = std.mem.take(mut c.columns)
+    for i in 0..names.len() {
+        if names[i] == name { continue }
+        c.names.push(names[i].clone())
+        c.columns.push(columns[i])
+    }
 }
 
 /// Column index of a property, or None.
@@ -517,7 +527,7 @@ priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8) -> u64 fail
         .Varied => 0,
         .Unknown => { fail Bad { reason: "$class.$name has a type that cannot be written" } },
     }
-    let c = Column { class: n.class, name: name.clone(), kind, width, data: [], spans: [], unknown: false, dirty: true, gone: false }
+    let c = Column { class: n.class, name: name.clone(), kind, width, data: [], spans: [], unknown: false, dirty: true, gone: false, template: .None }
     let known = default_cell(class, name, kind)
     let blank = zero_cell(kind)
     for row in p.classes[n.class].rows {
@@ -532,4 +542,176 @@ priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8) -> u64 fail
     p.classes[n.class].link(name, index)?
     p.columns.push(move c)
     index
+}
+
+/// Class index, created when the file has no object of this class.
+priv fn Place.class_of(mut p: Place, name: str, root: bool) -> u64 fails { Bad } {
+    if p.class_index.lookup(name) is .Some(found) { return found }
+    if name.is_empty() || name.len() > 1024 { fail Bad { reason: "wrong class name" } }
+    let b: [u8] = name
+    for c in b { if c <= 32 || c == 127 { fail Bad { reason: "wrong class name" } } }
+    let id: u32 = 0
+    for c in p.classes {
+        if c.id == std.u32.MAX { fail Bad { reason: "no class number is left" } }
+        id = std.num.max(id, c.id + 1)
+    }
+    let class = p.classes.len()
+    p.class_index.insert(name.clone(), class)
+    p.classes.push(Class {
+        id, name: name.clone(), service: root && is_service(name), rows: [], markers: [], alive: 0,
+        names: [], columns: [], dirty: true, fresh: true,
+    })
+    class
+}
+
+/// Columns of a type this package cannot take apart have no known width.
+priv fn Place.opaque_column(p: Place, class: u64) -> Option<u64> {
+    for c in p.classes[class].columns { if p.columns[c].unknown { return .Some(c) } }
+    .None
+}
+
+/// Value a new object gets for a property that its class stores.
+priv fn Place.template(mut p: Place, column: u64) -> Vec<u8> fails { Bad } {
+    if p.columns[column].template is .Some(cell) { return cell.clone() }
+    let c = p.columns[column]
+    let class = p.classes[c.class].name.clone()
+    let kind = c.kind
+    let out = zero_cell(kind)
+    let known = default_cell(class, c.name, kind)
+    if kind == T_SHARED {
+        let text = known ?? []
+        out.clear()
+        push_be32(mut out, p.shared_number(text)?)
+    } else if known is .Some(cell) { out = cell.clone() }
+    else if kind != T_REF && kind != T_UNIQUE && kind != T_STRING && kind != T_BYTECODE {
+        // Newer than our table. A value shared by all the others is the default.
+        let first = true
+        for node in p.classes[c.class].rows {
+            let n = p.nodes[node]
+            if !n.alive { continue }
+            let cell = cell_at(c, n.row)
+            if first {
+                out = cell.to_vec()
+                first = false
+            } else if !std.bytes.eq(out, cell) {
+                out = zero_cell(kind)
+                break
+            }
+        }
+    }
+    p.columns[column].template = .Some(out.clone())
+    out
+}
+
+/// Number of a shared string, added when the file does not have it.
+priv fn Place.shared_number(mut p: Place, text: [u8]) -> u32 fails { Bad } {
+    for i in 0..p.extra.len() { if std.bytes.eq(p.extra[i], text) { return p.shared + i.to_u32() } }
+    for c in p.chunks {
+        if c.tag != TAG_SSTR { continue }
+        let raw = payload(p.data, c)?
+        let at: u64 = 8
+        for i in 0..p.shared {
+            let len = std.bytes.load_u32_le(raw, at + 16).to_u64()
+            if std.bytes.eq(raw[at + 20..at + 20 + len], text) { return i }
+            at += 20 + len
+        }
+    }
+    p.extra.push(text.to_vec())
+    p.shared + (p.extra.len() - 1).to_u32()
+}
+
+/// Parent -1 adds a service.
+pub fn Place.add(mut p: Place, class_name: str, name: str, parent: i32) -> i32 fails { Bad } {
+    let above: i64 = -1
+    if parent != -1 {
+        let .Some(found) = node_of(p, parent) else { fail Bad { reason: "object $parent does not exist" } }
+        above = found.to_i64()
+    }
+    if p.next_id > std.i32.MAX.to_i64() || p.nodes.len() >= LIMIT_NODES { fail Bad { reason: "too many objects" } }
+    let class = p.class_of(class_name, above < 0)?
+    while p.opaque_column(class) is .Some(c) {
+        let property = p.columns[c].name.clone()
+        if p.classes[class].alive > 0 {
+            fail Bad { reason: "cannot add a $class_name: its property $property has a type this version does not know" }
+        }
+        // Every object that had this value is gone.
+        p.columns[c].gone = true
+        p.classes[class].unlink(property)
+    }
+    let id = p.next_id.to_i32()
+    let node = p.nodes.len()
+    let row = p.classes[class].rows.len()
+    for i in 0..p.classes[class].columns.len() {
+        let c = p.classes[class].columns[i]
+        let cell = p.template(c)?
+        cell_append(mut p.columns[c], cell)?
+    }
+    p.next_id += 1
+    p.nodes.push(Node {
+        id, class, row, parent: -1, first: -1, last: -1, next: -1, previous: -1,
+        order: 0, nth: 0, alive: true,
+    })
+    p.ids.insert(id, node)
+    p.classes[class].rows.push(node)
+    if p.classes[class].service { p.classes[class].markers.push(1) }
+    p.classes[class].alive += 1
+    p.classes[class].dirty = true
+    let label = std.bytes.of_str(name)
+    let column = if p.column(class, "Name") is .Some(c) { c } else { p.new_column(p.nodes[node], "Name", T_STRING)? }
+    cell_put(mut p.columns[column], row, label)?
+    p.attach(node, above)
+    p.edited = true
+    p.moved = true
+    id
+}
+
+/// Removes the instance and everything below it. References to it become empty.
+pub fn Place.remove(mut p: Place, id: i32) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    let lost: Vec<u64> = [node]
+    p.walk(p.nodes[node].first, node.to_i64()) { n => lost.push(n) }
+    let counts = Map.new<u64, u64>()
+    for n in lost {
+        let class = p.nodes[n].class
+        counts.insert(class, (counts.lookup(class) ?? 0) + 1)
+    }
+    for class in counts.keys_view() {
+        let count = counts.lookup(class) ?? 0
+        if count == p.classes[class].alive { continue }
+        if p.opaque_column(class) is .Some(c) {
+            let name = p.classes[class].name.clone()
+            let property = p.columns[c].name.clone()
+            fail Bad { reason: "cannot remove a $name: its property $property has a type this version does not know" }
+        }
+    }
+    p.detach(node)
+    for n in lost {
+        p.nodes[n].alive = false
+        let class = p.nodes[n].class
+        p.classes[class].alive -= 1
+        p.classes[class].dirty = true
+    }
+    p.edited = true
+    p.moved = true
+    p.removed = true
+}
+
+/// The instance becomes the last child of `parent`. -1 makes it a root.
+pub fn Place.move_to(mut p: Place, id: i32, parent: i32) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    let above: i64 = -1
+    if parent != -1 {
+        let .Some(found) = node_of(p, parent) else { fail Bad { reason: "object $parent does not exist" } }
+        above = found.to_i64()
+    }
+    if p.nodes[node].parent == above { return }
+    let at = above
+    while at >= 0 {
+        if at == node.to_i64() { fail Bad { reason: "an object cannot move into itself" } }
+        at = p.nodes[at.to_u64()].parent
+    }
+    p.detach(node)
+    p.attach(node, above)
+    p.edited = true
+    p.moved = true
 }
