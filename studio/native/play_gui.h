@@ -15,6 +15,9 @@ enum { GUI_WRAPPED = 1, GUI_SCALED = 2, GUI_CUT = 4 };
 // A line is 1.211 em high in Inter, the font measured by the simulator.
 #define GUI_LINE 1.211
 
+// A picture of the game, and the same one in the last ImageColor3 used.
+typedef struct { cairo_surface_t *plain, *tinted; uint32_t tint; } GuiPicture;
+static GHashTable *gui_pictures;
 static cairo_surface_t *gui_layer;
 static cairo_t *gui_pen;
 static PangoLayout *gui_words;
@@ -134,8 +137,89 @@ static void gui_text(const float *n, const char *text, int bytes) {
     cairo_move_to(gui_pen, x, y);
     pango_cairo_show_layout(gui_pen, gui_words);
 }
-// Nothing is downloaded: a neutral frame with the name of the element.
-static void gui_image(const float *n, const char *name, int bytes) {
+static void gui_picture_free(gpointer data) {
+    GuiPicture *p = data;
+    g_clear_pointer(&p->plain, cairo_surface_destroy);
+    g_clear_pointer(&p->tinted, cairo_surface_destroy);
+    g_free(p);
+}
+static cairo_surface_t *gui_pixels(int w, int h) {
+    cairo_surface_t *made = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(made) == CAIRO_STATUS_SUCCESS) return made;
+    cairo_surface_destroy(made);
+    return NULL;
+}
+static uint32_t gui_mix(uint32_t a, uint32_t b) { return (a * b + 127) / 255; }
+// Pixels of Blood, or none when the picture is over. Picture 0 empties all.
+static void gui_store(uint32_t number, uint32_t w, uint32_t h, const uint8_t *from) {
+    if (!gui_pictures) gui_pictures = g_hash_table_new_full(NULL, NULL, NULL, gui_picture_free);
+    if (!number) { g_hash_table_remove_all(gui_pictures); return; }
+    g_hash_table_remove(gui_pictures, GUINT_TO_POINTER(number));
+    cairo_surface_t *made = w && h ? gui_pixels((int)w, (int)h) : NULL;
+    if (!made) return;
+    unsigned char *to = cairo_image_surface_get_data(made);
+    size_t stride = (size_t)cairo_image_surface_get_stride(made);
+    for (size_t y = 0; y < h; y++)
+        for (size_t x = 0; x < w; x++, from += 4) {
+            uint32_t a = from[3], v = a << 24 | gui_mix(from[0], a) << 16 | gui_mix(from[1], a) << 8 | gui_mix(from[2], a);
+            memcpy(to + y * stride + x * 4, &v, 4);
+        }
+    cairo_surface_mark_dirty(made);
+    GuiPicture *p = g_new0(GuiPicture, 1);
+    p->plain = made;
+    g_hash_table_insert(gui_pictures, GUINT_TO_POINTER(number), p);
+}
+// ImageColor3 multiplies each color.
+static cairo_surface_t *gui_tinted(GuiPicture *p, const float *ink) {
+    uint32_t r = (uint32_t)CLAMP(ink[0], 0, 255), g = (uint32_t)CLAMP(ink[1], 0, 255), b = (uint32_t)CLAMP(ink[2], 0, 255);
+    uint32_t tint = r << 16 | g << 8 | b;
+    if (tint == 0xffffff) return p->plain;
+    if (p->tinted && p->tint == tint) return p->tinted;
+    int w = cairo_image_surface_get_width(p->plain), h = cairo_image_surface_get_height(p->plain);
+    if (!p->tinted) p->tinted = gui_pixels(w, h);
+    if (!p->tinted) return p->plain;
+    p->tint = tint;
+    const unsigned char *from = cairo_image_surface_get_data(p->plain);
+    unsigned char *to = cairo_image_surface_get_data(p->tinted);
+    size_t size = (size_t)cairo_image_surface_get_stride(p->plain) * (size_t)h;
+    for (size_t i = 0; i < size; i += 4) {
+        uint32_t v;
+        memcpy(&v, from + i, 4);
+        v = (v & 0xff000000) | gui_mix(v >> 16 & 255, r) << 16 | gui_mix(v >> 8 & 255, g) << 8 | gui_mix(v & 255, b);
+        memcpy(to + i, &v, 4);
+    }
+    cairo_surface_mark_dirty(p->tinted);
+    return p->tinted;
+}
+// One piece: x y w h of the picture, then x y w h on the screen. A negative
+// width or height of the picture turns it over.
+static void gui_piece(cairo_surface_t *picture, const float *p, bool sharp, double seen) {
+    double sx = MIN(p[0], p[0] + p[2]), sy = MIN(p[1], p[1] + p[3]), sw = fabsf(p[2]), sh = fabsf(p[3]);
+    if (sw <= 0 || sh <= 0) return;
+    // A surface of its own: the neighbours on a sheet never show at the edge.
+    int left = (int)floor(sx + 0.001), top = (int)floor(sy + 0.001);
+    int right = MIN((int)ceil(sx + sw - 0.001), cairo_image_surface_get_width(picture));
+    int bottom = MIN((int)ceil(sy + sh - 0.001), cairo_image_surface_get_height(picture));
+    if (right <= left || bottom <= top) return;
+    cairo_surface_t *part = cairo_surface_create_for_rectangle(picture, left, top, right - left, bottom - top);
+    cairo_save(gui_pen);
+    // Whole pixels, so that the pieces meet without a seam.
+    double x = round(p[4]), y = round(p[5]), w = round(p[4] + p[6]) - x, h = round(p[5] + p[7]) - y;
+    cairo_rectangle(gui_pen, x, y, w, h);
+    cairo_clip(gui_pen);
+    cairo_translate(gui_pen, p[2] < 0 ? x + w : x, p[3] < 0 ? y + h : y);
+    cairo_scale(gui_pen, (p[2] < 0 ? -w : w) / sw, (p[3] < 0 ? -h : h) / sh);
+    if (w > 0 && h > 0) {
+        cairo_set_source_surface(gui_pen, part, left - sx, top - sy);
+        cairo_pattern_set_extend(cairo_get_source(gui_pen), CAIRO_EXTEND_PAD);
+        cairo_pattern_set_filter(cairo_get_source(gui_pen), sharp ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
+        cairo_paint_with_alpha(gui_pen, seen);
+    }
+    cairo_restore(gui_pen);
+    cairo_surface_destroy(part);
+}
+// A picture that is not on this machine: a neutral frame.
+static void gui_missing(const float *n) {
     double seen = 1 - n[GUI_INK + 3];
     if (seen <= 0) return;
     gui_path(gui_pen, n[GUI_X] + 0.5, n[GUI_Y] + 0.5, n[GUI_W] - 1, n[GUI_H] - 1, n[GUI_RADIUS]);
@@ -144,49 +228,7 @@ static void gui_image(const float *n, const char *name, int bytes) {
     cairo_set_source_rgba(gui_pen, 0.62, 0.67, 0.74, 0.9 * seen);
     cairo_set_line_width(gui_pen, 1);
     cairo_stroke(gui_pen);
-    if (n[GUI_W] < 24 || n[GUI_H] < 12) return;
-    int tw, th;
-    pango_layout_set_text(gui_words, name, bytes);
-    pango_layout_set_alignment(gui_words, PANGO_ALIGN_CENTER);
-    pango_layout_set_width(gui_words, (int)((n[GUI_W] - 6) * PANGO_SCALE));
-    pango_layout_set_height(gui_words, -1);
-    pango_layout_set_ellipsize(gui_words, PANGO_ELLIPSIZE_END);
-    gui_font(CLAMP(n[GUI_H] * 0.3, 11, 15), 400);
-    pango_layout_get_pixel_size(gui_words, &tw, &th);
-    cairo_set_source_rgba(gui_pen, 0.93, 0.95, 0.97, seen);
-    cairo_move_to(gui_pen, n[GUI_X] + 3, n[GUI_Y] + (n[GUI_H] - th) / 2);
-    pango_cairo_show_layout(gui_pen, gui_words);
 }
-static void gui_item(uint32_t kind, const float *n, const char *text, int bytes) {
-    cairo_save(gui_pen);
-    cairo_rectangle(gui_pen, n[GUI_CLIP_X], n[GUI_CLIP_Y], n[GUI_CLIP_W], n[GUI_CLIP_H]);
-    cairo_clip(gui_pen);
-    double x = n[GUI_X], y = n[GUI_Y], w = n[GUI_W], h = n[GUI_H], r = n[GUI_RADIUS];
-    if (r <= 0) { // Whole pixels, so that neighbours meet without a seam.
-        w = round(x + w) - round(x); h = round(y + h) - round(y);
-        x = round(x); y = round(y);
-    }
-    if (w > 0 && h > 0) {
-        if (n[GUI_BACK + 3] < 1) {
-            gui_path(gui_pen, x, y, w, h, r);
-            gui_color(gui_pen, n + GUI_BACK);
-            cairo_fill(gui_pen);
-        }
-        if (kind == GUI_IMAGE) gui_image(n, text, bytes);
-        double edge = n[GUI_EDGE_W];
-        if (edge > 0) {
-            gui_path(gui_pen, x - edge / 2, y - edge / 2, w + edge, h + edge, r > 0 ? r + edge / 2 : 0);
-            gui_color(gui_pen, n + GUI_EDGE);
-            cairo_set_line_width(gui_pen, edge);
-            cairo_set_line_join(gui_pen, r > 0 ? CAIRO_LINE_JOIN_ROUND : CAIRO_LINE_JOIN_MITER);
-            cairo_stroke(gui_pen);
-            cairo_set_line_join(gui_pen, CAIRO_LINE_JOIN_ROUND);
-        }
-        if (kind != GUI_IMAGE && bytes) gui_text(n, text, bytes);
-    }
-    cairo_restore(gui_pen);
-}
-
 typedef struct { const uint8_t *at; size_t left; bool bad; } GuiBytes;
 static uint32_t gui_whole(GuiBytes *b) {
     uint32_t v = 0;
@@ -201,6 +243,60 @@ static void gui_numbers(GuiBytes *b, float *out, int count) {
         memcpy(out + i, &v, 4);
     }
 }
+// PICTURE SHARP PIECES and the pieces. They are read even when nothing is drawn.
+static void gui_image(const float *n, GuiBytes *b, bool drawn) {
+    uint32_t number = gui_whole(b);
+    bool sharp = gui_whole(b) == 1;
+    uint32_t count = gui_whole(b);
+    GuiPicture *p = number && gui_pictures ? g_hash_table_lookup(gui_pictures, GUINT_TO_POINTER(number)) : NULL;
+    double seen = 1 - n[GUI_INK + 3];
+    drawn = drawn && seen > 0;
+    if (drawn && !p) gui_missing(n);
+    cairo_surface_t *picture = drawn && p ? gui_tinted(p, n + GUI_INK) : NULL;
+    cairo_save(gui_pen);
+    if (picture && n[GUI_RADIUS] > 0) {
+        gui_path(gui_pen, n[GUI_X], n[GUI_Y], n[GUI_W], n[GUI_H], n[GUI_RADIUS]);
+        cairo_clip(gui_pen);
+    }
+    for (float piece[8]; count && !b->bad; count--) {
+        gui_numbers(b, piece, 8);
+        if (picture && !b->bad) gui_piece(picture, piece, sharp, seen);
+    }
+    cairo_restore(gui_pen);
+}
+static void gui_item(uint32_t kind, const float *n, const char *text, int bytes, GuiBytes *b) {
+    cairo_save(gui_pen);
+    cairo_rectangle(gui_pen, n[GUI_CLIP_X], n[GUI_CLIP_Y], n[GUI_CLIP_W], n[GUI_CLIP_H]);
+    cairo_clip(gui_pen);
+    double x = n[GUI_X], y = n[GUI_Y], w = n[GUI_W], h = n[GUI_H], r = n[GUI_RADIUS];
+    if (r <= 0) { // Whole pixels, so that neighbours meet without a seam.
+        w = round(x + w) - round(x); h = round(y + h) - round(y);
+        x = round(x); y = round(y);
+    }
+    bool open = w > 0 && h > 0;
+    if (open) {
+        if (n[GUI_BACK + 3] < 1) {
+            gui_path(gui_pen, x, y, w, h, r);
+            gui_color(gui_pen, n + GUI_BACK);
+            cairo_fill(gui_pen);
+        }
+    }
+    if (kind == GUI_IMAGE) gui_image(n, b, open);
+    if (open) {
+        double edge = n[GUI_EDGE_W];
+        if (edge > 0) {
+            gui_path(gui_pen, x - edge / 2, y - edge / 2, w + edge, h + edge, r > 0 ? r + edge / 2 : 0);
+            gui_color(gui_pen, n + GUI_EDGE);
+            cairo_set_line_width(gui_pen, edge);
+            cairo_set_line_join(gui_pen, r > 0 ? CAIRO_LINE_JOIN_ROUND : CAIRO_LINE_JOIN_MITER);
+            cairo_stroke(gui_pen);
+            cairo_set_line_join(gui_pen, CAIRO_LINE_JOIN_ROUND);
+        }
+        if (kind != GUI_IMAGE && bytes) gui_text(n, text, bytes);
+    }
+    cairo_restore(gui_pen);
+}
+
 // The format is in PlayGui.picture. No bytes: nothing changed.
 void bs_gui_draw(const uint8_t *data, size_t size) {
     GuiBytes b = {data, size, false};
@@ -208,6 +304,13 @@ void bs_gui_draw(const uint8_t *data, size_t size) {
     int w = (int)gui_whole(&b), h = (int)gui_whole(&b);
     if (!gui_open(w, h)) return;
     float n[GUI_NUMBERS];
+    for (uint32_t pictures = gui_whole(&b); pictures && !b.bad; pictures--) {
+        uint32_t number = gui_whole(&b), pw = gui_whole(&b), ph = gui_whole(&b);
+        size_t bytes = (size_t)pw * ph * 4;
+        if (b.bad || pw > 4096 || ph > 4096 || bytes > b.left) { b.bad = true; break; }
+        gui_store(number, pw, ph, b.at);
+        b.at += bytes; b.left -= bytes;
+    }
     for (uint32_t areas = gui_whole(&b); areas && !b.bad; areas--) {
         gui_numbers(&b, n, 4);
         gui_begin(n);
@@ -216,8 +319,9 @@ void bs_gui_draw(const uint8_t *data, size_t size) {
             gui_numbers(&b, n, GUI_NUMBERS);
             uint32_t bytes = gui_whole(&b);
             if (b.bad || bytes > b.left || bytes > 1 << 20) { b.bad = true; break; }
-            gui_item(kind, n, (const char *)b.at, (int)bytes);
+            const char *text = (const char *)b.at;
             b.at += bytes; b.left -= bytes;
+            gui_item(kind, n, text, (int)bytes, &b);
         }
     }
     gui_end();
