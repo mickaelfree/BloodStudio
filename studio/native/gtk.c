@@ -3,6 +3,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#define _GNU_SOURCE // memfd_create
 #include <gtk/gtk.h>
 #include "account.h"
 #include "camera_input.h"

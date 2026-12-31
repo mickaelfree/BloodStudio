@@ -631,6 +631,7 @@ static gboolean script_key(GtkEventControllerKey *c,guint key,guint code,GdkModi
     if(id) bs_script_event(id,"");
     return id!=0;
 }
+static GtkWidget *full_buttons(void); // full_view.h
 static void desktop(void) {
     GtkEventController *script_keys=gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(script_keys,GTK_PHASE_CAPTURE);
@@ -658,7 +659,7 @@ static void desktop(void) {
     append(root,body);
     status=style(size(box(false,8),-1,24),"status");
     hints=short_label("hint");
-    append(status,hints); append(root,status);
+    append(status,hints); append(status,full_buttons()); append(root,status);
     layout();
 }
 

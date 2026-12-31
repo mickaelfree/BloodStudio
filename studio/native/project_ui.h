@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 // Kinds from BS_RUN_PULL up may talk to Roblox. project.blood uses the same numbers.
-enum { BS_RUN_OPEN = 1, BS_RUN_EDIT, BS_RUN_SYNC, BS_RUN_REVIEW, BS_RUN_PULL, BS_RUN_DRAFT, BS_RUN_LIVE };
+enum { BS_RUN_OPEN = 1, BS_RUN_EDIT, BS_RUN_SYNC, BS_RUN_REVIEW, BS_RUN_PULL, BS_RUN_DRAFT, BS_RUN_LIVE, BS_RUN_ASSETS };
 
 bool bs_run_studio(int32_t kind, const char *const *args, const char *root, const char *key);
 void bs_command(int32_t kind);

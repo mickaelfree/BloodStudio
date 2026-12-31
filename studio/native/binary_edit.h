@@ -267,20 +267,47 @@ static void place_resized(GtkDrawingArea *area, int w, int h, gpointer data) {
     (void)area; (void)w; (void)h;
     if (bs_picture) ((BinaryView *)data)->marker_dirty = true; // Blood then asks for the size.
 }
+static void place_watch(BinaryView *v) {
+    if (g_object_get_data(G_OBJECT(v->canvas), "resized")) return;
+    g_signal_connect(v->canvas, "resize", G_CALLBACK(place_resized), v);
+    g_object_set_data(G_OBJECT(v->canvas), "resized", v);
+}
 // The size for the picture of a large place: the one of its view, up to the
 // number of points that turn smoothly.
 void bs_binary_picture_size(int *w, int *h);
 void bs_binary_picture_size(int *w, int *h) {
     BinaryView *v = bs_binary_current();
     int wide = v ? gtk_widget_get_width(v->canvas) : 0, high = v ? gtk_widget_get_height(v->canvas) : 0;
-    if (v && !g_object_get_data(G_OBJECT(v->canvas), "resized")) {
-        g_signal_connect(v->canvas, "resize", G_CALLBACK(place_resized), v);
-        g_object_set_data(G_OBJECT(v->canvas), "resized", v);
-    }
+    if (v) place_watch(v);
     if (wide < 16 || high < 16) { wide = 960; high = 720; }
     double k = fmin(1, sqrt(960.0 * 720.0 / ((double)wide * high)));
     bs_picture_w = *w = (int)(wide * k);
     bs_picture_h = *h = (int)(high * k);
+}
+// The same place in full, made by another program (full_view.h).
+void bs_binary_full(cairo_surface_t *picture);
+void bs_binary_full(cairo_surface_t *picture) {
+    if (bs_picture) cairo_surface_destroy(bs_picture);
+    bs_picture = picture ? cairo_surface_reference(picture) : NULL;
+    bs_fill = 1;
+    BinaryView *v = bs_binary_current();
+    if (v) gtk_widget_queue_draw(v->canvas);
+}
+// The view as it is on the screen, for the full picture.
+void bs_binary_full_size(int *w, int *h, int *scale);
+void bs_binary_full_size(int *w, int *h, int *scale) {
+    BinaryView *v = bs_binary_current();
+    *w = v ? gtk_widget_get_width(v->canvas) : 0;
+    *h = v ? gtk_widget_get_height(v->canvas) : 0;
+    if (!v) return;
+    *scale = gtk_widget_get_scale_factor(v->canvas);
+    place_watch(v);
+}
+// Blood then makes the faces and the picture again.
+void bs_binary_full_changed(void);
+void bs_binary_full_changed(void) {
+    BinaryView *v = bs_binary_current();
+    if (v) v->marker_dirty = true;
 }
 // The picture fills the view, edges included.
 bool bs_edit_test_filled(BinaryView *v) {
@@ -288,12 +315,13 @@ bool bs_edit_test_filled(BinaryView *v) {
     return bs_picture && fabs(cairo_image_surface_get_width(bs_picture) / (double)cairo_image_surface_get_height(bs_picture) - w / h) < 0.01;
 }
 // The picture of a large place is there, and a click on its start finds it.
-bool bs_edit_test_dense(BinaryView *v) {
+bool bs_edit_test_hit(BinaryView *v, double x, double y, const char *name) {
     if (!v || !bs_picture) return false;
     uint64_t hit = bs_binary_pick((const BsBinaryFace *)v->faces->data, v->faces->len,
-                                  bs_binary_fit(640, 480), 320, 268, v->styles, v->rows->len);
-    return hit < v->rows->len && !strcmp(((BinaryRow *)g_ptr_array_index(v->rows, hit))->name, "Start");
+                                  bs_binary_fit(640, 480), x, y, v->styles, v->rows->len);
+    return hit < v->rows->len && !strcmp(((BinaryRow *)g_ptr_array_index(v->rows, hit))->name, name);
 }
+bool bs_edit_test_dense(BinaryView *v) { return bs_edit_test_hit(v, 320, 268, "Start"); }
 double bs_edit_test_view(BinaryView *v) {
     double sum = 0;
     for (guint i = 0; i < v->faces->len; ++i)
