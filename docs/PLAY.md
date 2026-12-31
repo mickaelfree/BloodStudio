@@ -15,6 +15,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `at NOM X Y Z` | Où la fenêtre a déplacé son personnage. |
 | `touch NOM ID` / `leave NOM ID` | Contact avec un bloc. |
 | `click NOM ID` | Clic sur un élément d'interface. |
+| `wheel NOM ID CRANS` | Molette sur une liste. |
 | `key NOM TOUCHE down/up` | Clavier. |
 | `step SECONDES` | Avance le temps, puis répond. |
 
@@ -29,7 +30,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 
-ID est un entier stable pendant la partie. Pas de hasard ni d'horloge réelle : les mêmes ordres donnent les mêmes réponses. `studio play` ne change pas et reste la preuve automatique.
+ID est un entier stable pendant la partie. Ceux de l'interface commencent à 1000000000. La ligne `gui` peut avoir d'autres champs après TEXTE. Pas de hasard ni d'horloge réelle : les mêmes ordres donnent les mêmes réponses. `studio play` ne change pas et reste la preuve automatique.
 
 ## Partage
 
