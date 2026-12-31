@@ -83,6 +83,7 @@ smoke-editor: game-tools native
 	bash tests/studio_roblox_editor.sh
 	bash tests/studio_play.sh
 	bash tests/studio_play_gui.sh
+	bash tests/studio_view.sh
 
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
