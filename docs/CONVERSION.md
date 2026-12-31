@@ -53,7 +53,7 @@ Le « Blood exact » a la syntaxe de Blood, mais le sens de Luau : tables, index
 | Interp | | | Str et expressions, dans l'ordre |
 | Cast | type Luau | | valeur |
 
-Types : texte Luau, une seule espace entre deux mots, aucune autour de la ponctuation sauf `: ` `, ` ` -> ` ` | ` ` & ` ` = `. Un `Blank` au plus de suite. Un commentaire au milieu d'une expression passe devant l'instruction. La source est limitée à 1 Mio, l'imbrication à 200. Une chaîne qui n'est pas de l'UTF-8 est refusée (`Refused`), comme tout ce qui n'est pas dans ce tableau.
+Types : texte Luau, une seule espace entre deux mots, aucune autour de la ponctuation sauf `: ` `, ` ` -> ` ` | ` ` & ` ` = `. Un `Blank` au plus de suite. Un commentaire au milieu d'une expression passe devant l'instruction. La source est limitée à 1 Mio, l'imbrication à 200. Dans Interp, un Str est du texte, jamais vide, jamais deux de suite : `{"b"}` est lu comme du texte. Un Comment `end` en premier dans un Block est sur la ligne de l'en-tête (`if a then -- x`). `elseif` dans une valeur donne deux IfExpr imbriqués. Une chaîne qui n'est pas de l'UTF-8 est refusée (`Refused`), comme tout ce qui n'est pas dans ce tableau.
 
 ## Le Blood exact
 
