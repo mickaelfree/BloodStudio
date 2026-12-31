@@ -140,6 +140,21 @@ scenario("scripts: new files, missing folders, deleted files", function()
 	})
 end)
 
+scenario("scripts: every file reaches its own script", function()
+	for _, name in { "Scripts", "Latin" } do
+		local data = h.game(name)
+		local root = h.import(name)
+		for path, text in h.files(root, "src") do h.write(root, path, text .. "\n-- vu") end
+		local before = format.read(data)
+		local paths = format.paths(before)
+		local changes = {}
+		for node, path in paths do
+			if SCRIPTS[node.class] then table.insert(changes, { "set", path, "Source", "string", format.get(node, "Source") .. "\n-- vu" }) end
+		end
+		h.expect(data, h.build(root), changes)
+	end
+end)
+
 -------------------------------------------------------------- properties
 
 -- Lines of a .edit file, and what they must change.
@@ -243,6 +258,14 @@ scenario("sequences, fonts and pictures", function()
 		{ "set", "Workspace/Lamp/Spot/Sparks", "Lifetime", "NumberRange", "1.5 2" },
 		{ "set", row .. "/UICorner", "TopLeftRadius", "UDim", "0.5 3" },
 		{ "set", row .. "/Buy", "SliceCenter", "Rect", "4 5 6 7.5" },
+	})
+end)
+scenario("a .edit file from Windows, without a last line end", function()
+	local root = h.import("Obby")
+	h.write(root, "changes/b.edit", "set Workspace/Map/Door Transparency 0.25")
+	h.write(root, "changes/a.edit", "# é\r\nset Workspace/Map/Door Transparency 0.5\r\nset Workspace/Map/Door Anchored false\r\n")
+	h.expect(h.game("Obby"), h.build(root), {
+		{ "set", DOOR, "Transparency", "float32", "0.25" }, { "set", DOOR, "Anchored", "bool", "false" },
 	})
 end)
 scenario("change links and large whole numbers", function()
@@ -490,6 +513,32 @@ scenario("conflicts: nothing is overwritten", function()
 	conflict("same property on both sides", function(root) h.write(root, "changes/a.edit", "set Workspace/Map/Door Transparency 0.5\n") end,
 		function(p) p.Workspace.Map.Door.Transparency = 0.9 end, "a.edit")
 end)
+-- The online version removes the first twin: work done here on another twin must
+-- stay on that one, or be a conflict. Never land on its neighbour in silence.
+scenario("twins: local work never jumps to a neighbour", function()
+	local root, cloud = pulled("Scripts")
+	h.write(root, "src/ServerScriptService/Twin[2].server.luau", "return 'mine'\n")
+	local new = online("Scripts", function(p) p.ServerScriptService.Twin:Destroy() end)
+	cloud.edit(new)
+	local answer = h.studio({ "pull", root }, cloud.env)
+	if answer.ok then
+		-- Twins 1, 2, 3 were "return 1", "return 2", "return 3": 2 is now first.
+		h.expect(new, h.build(root), { { "set", "ServerScriptService/Twin", "Source", "string", "return 'mine'\n" } })
+	else
+		assert(answer.code == 2, answer.text)
+		assert(h.read(root, "src/ServerScriptService/Twin[2].server.luau") == "return 'mine'\n", "local work was lost")
+	end
+	root, cloud = pulled("Obby")
+	h.write(root, "changes/a.edit", "set Workspace/Map/Step[3] Transparency 0.875\n")
+	new = online("Obby", function(p) p.Workspace.Map.Step:Destroy() end)
+	cloud.edit(new)
+	answer = h.studio({ "pull", root }, cloud.env)
+	if answer.ok then
+		h.expect(new, h.build(root), { { "set", "Workspace/Map/Step[2]", "Transparency", "float32", "0.875" } })
+	else
+		assert(answer.code == 2 and string.find(answer.text, "a.edit", 1, true), answer.text)
+	end
+end)
 scenario("the same change on both sides is not a conflict", function()
 	local root, cloud = pulled("Obby")
 	h.write(root, MAIN, "-- pareil\n")
@@ -536,6 +585,23 @@ scenario("send a draft, then publish", function()
 	h.expect(data, cloud.online(), changes)
 	assert(cloud.uploads() == 2, "one upload per push expected")
 	assert(h.version(root) == 3, "studio.game does not know version 3")
+end)
+scenario("Blood code is sent once, not twice", function()
+	local new = h.folder("Demo")
+	h.good({ "new", new })
+	local data = fs.readFile(FIXTURES .. "/baseplate-751.rbxl")
+	local root, cloud = pulled("Studio", data)
+	for _, part in { "code", "maps", "ui", "models" } do
+		for path, text in h.files(new, part) do h.write(root, path, text) end
+	end
+	local built = h.build(root)
+	h.good({ "push", root }, cloud.env)
+	assert(cloud.online() == built, "other bytes were sent")
+	h.expect(built, h.build(root), {})
+	h.good({ "pull", root }, cloud.env)
+	h.expect(built, h.build(root), {})
+	h.good({ "push", root }, cloud.env)
+	h.expect(built, cloud.online(), {})
 end)
 scenario("publishing needs the right number", function()
 	local root, cloud = pulled("Obby")
@@ -604,4 +670,4 @@ scenario("the key: missing, wrong, never written", function()
 	end
 end)
 
-h.run(52)
+h.run(56)
