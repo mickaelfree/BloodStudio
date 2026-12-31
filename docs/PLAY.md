@@ -26,6 +26,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
+| `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
 | `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0 ou 1. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
