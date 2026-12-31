@@ -10,6 +10,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
+- `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
 - `--speed N` dessine N fois et donne les temps.
 - Même jeu, même caméra, même machine : même image, octet pour octet. Le hasard des particules vient du numéro de l'objet.
 
@@ -31,6 +32,7 @@ Un contexte OpenGL doit être actif : celui d'une fenêtre, ou `Gl.open(0)`. Blo
 ```
 let stage = render.Stage.new()?
 stage.hurry(render.software())       // dessin rapide sans carte graphique ; change à tout moment
+stage.shrink(0.6)                    // facultatif : dessine plus petit, puis agrandit
 stage.load(world)                    // au début, ou après une nouvelle forme ou image
 world.follow(line)                   // une ligne `part` ou `gone` ; ou put et drop
 stage.changed(world)                 // après ces lignes
@@ -74,8 +76,11 @@ Rustudio choisit seul sa qualité. Sans carte graphique, il descend : ombres du 
 | --- | --- | --- | --- | --- | --- |
 | 9 401 objets, 700 formes, 4 544 visibles | normal | 418 044 | 2 612 | 213 ms | 210 ms |
 | le même | rapide | 327 108 | 701 | 59 ms | 55 ms |
+| le même | rapide, `--share 0.5` | 327 108 | 701 | 42 ms | 40 ms |
 
-Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. Quand la caméra bouge, dans le dessin normal, toutes les ombres sont refaites (environ 100 à 170 ms ici). Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
+Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. La caméra qui marche et tourne coûte autant qu'une image immobile. Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
+
+Les appels comptent peu ici : le même jeu avec 40 formes au lieu de 700 passe de 701 à 41 appels et gagne environ 5 ms.
 
 Un appel sert à toutes les pièces qui ont la même forme et les mêmes images ; dans le dessin normal, les ombres en ajoutent.
 

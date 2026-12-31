@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The solved form of a union, as the place or a PartOperationAsset keeps it.
+// Ported from Rustudio 0.11.5, crates/rustudio-core/src/mesh.rs (GPL-3.0).
+// Every count is compared with the bytes left before it is used.
+namespace render
+
+/// Bytes read in order. `bad` once something was missing; what follows is zero.
+priv struct Bytes { data: view [u8], size: u64, at: u64, bad: bool }
+
+priv fn Bytes.left(b: Bytes) -> u64 { b.size - b.at }
+priv fn Bytes.skip(mut b: Bytes, n: u64) -> u64 {
+    let from = b.at
+    if b.bad || n > b.left() { b.bad = true } else { b.at += n }
+    from
+}
+priv fn Bytes.byte(mut b: Bytes) -> u32 { let i = b.skip(1); if b.bad { 0 } else { b.data[i].to_u32() } }
+priv fn Bytes.short(mut b: Bytes) -> u64 { let i = b.skip(2); if b.bad { 0 } else { std.bytes.load_u16_le(b.data, i).to_u64() } }
+priv fn Bytes.word(mut b: Bytes) -> u32 { let i = b.skip(4); if b.bad { 0 } else { std.bytes.load_u32_le(b.data, i) } }
+/// A count of 64 bits. More than 32 bits is never true.
+priv fn Bytes.long(mut b: Bytes) -> u64 {
+    let low = b.word()
+    if b.word() != 0 { b.bad = true }
+    if b.bad { 0 } else { low.to_u64() }
+}
+/// `n` numbers. Refused when the bytes are not there.
+priv fn Bytes.floats(mut b: Bytes, n: u64) -> Vec<f32> {
+    let from = b.skip(n * 4)
+    if b.bad { return [] }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n { out.push(std.f32.from_bits(std.bytes.load_u32_le(b.data, from + i * 4))) }
+    out
+}
+/// Numbers from -1 to 1 kept in 16 bits, three per vertex.
+priv fn Bytes.packed(mut b: Bytes, count: u64) -> Vec<f32> {
+    if count == 0 { return [] }
+    if b.word().to_u64() != count * 6 { b.bad = true }
+    let from = b.skip(count * 6)
+    if b.bad { return [] }
+    let out = Vec.with_capacity<f32>(count * 3)
+    for i in 0..count * 3 { out.push((std.bytes.load_u16_le(b.data, from + i * 2).to_f32() - 32767.0) / 32767.0) }
+    out
+}
+/// Positions in a list, each written as its distance from the one before: seven
+/// bits, or twenty-three when the first bit is set.
+priv fn Bytes.steps(mut b: Bytes, n: u64) -> Vec<u32> {
+    if n > b.left() { b.bad = true }
+    if b.bad { return [] }
+    let out = Vec.with_capacity<u32>(n)
+    let last: u32 = 0
+    for _ in 0..n {
+        let c = b.byte()
+        let step = if c & 0x80 == 0 { c | if c & 0x40 != 0 { 0xffff_ff80 } else { 0 } } else {
+            let high = (c & 0x7f) | if c & 0x40 != 0 { 0xff80 } else { 0 }
+            let middle = b.byte()
+            (high << 16) | (middle << 8) | b.byte()
+        }
+        last = std.u32.wrapping_add(last, step)
+        out.push(last)
+    }
+    out
+}
+
+/// Corner by corner: place, normal, picture, colour (r g b a in memory).
+priv struct Corners { points: Vec<f32>, normals: Vec<f32>, uvs: Vec<f32>, colors: Vec<u32>, faces: Vec<u32> }
+
+// The bytes that hide the start of the file.
+priv fn hiding_key() -> Vec<u8> {
+    let x: u32 = 1337
+    let out = Vec.new<u8>()
+    for _ in 0..31 {
+        x = std.u32.wrapping_add(std.u32.wrapping_mul(x, 0x343fd), 0x269ec3)
+        out.push((((x >> 16) & 0x7fff) % 127).to_u8())
+    }
+    out
+}
+
+priv fn unhidden(data: [u8], n: u64) -> Vec<u8> {
+    let key = hiding_key()
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(data[i] ^ key[i % 31]) }
+    out
+}
+
+/// Versions 2 to 4: whole vertices, all hidden.
+priv fn older(data: [u8], version: u32) -> Option<Corners> {
+    let b = Bytes { data, size: data.len(), at: 42, bad: data.len() < 42 }
+    let count = b.word().to_u64()
+    let size = b.word().to_u64()
+    if b.bad || count > 500000 || size < 40 || size > 256 { return .None }
+    let from = b.skip(count * size)
+    let n = b.word().to_u64()
+    if b.bad || n > 2000000 || n % 3 != 0 || n * 4 > b.left() { return .None }
+    let faces = Vec.with_capacity<u32>(n)
+    for _ in 0..n {
+        let i = b.word()
+        if i.to_u64() >= count { return .None }
+        faces.push(i)
+    }
+    if version == 4 {
+        let levels = b.word()
+        if levels < 2 || levels > 20 { return .None }
+        let (start, end) = (b.word().to_u64(), b.word().to_u64())
+        if b.bad || start > end || end > n || start % 3 != 0 || end % 3 != 0 { return .None }
+        if start < end { faces = faces[start..end].to_vec() }
+    }
+    let c = Corners { points: [], normals: [], uvs: [], colors: [], faces: move faces }
+    for i in 0..count {
+        let v = data[from + i * size..from + (i + 1) * size]
+        for k in 0u64..3 {
+            c.points.push(std.f32.from_bits(std.bytes.load_u32_le(v, k * 4)))
+            c.normals.push(std.f32.from_bits(std.bytes.load_u32_le(v, 12 + k * 4)))
+        }
+        c.colors.push(std.bytes.load_u32_le(v, 24))
+        c.uvs.push(std.f32.from_bits(std.bytes.load_u32_le(v, 32)))
+        c.uvs.push(std.f32.from_bits(std.bytes.load_u32_le(v, 36)))
+    }
+    .Some(c)
+}
+
+/// Versions 5 and 6: one list for each kind of number.
+priv fn newer(data: [u8]) -> Option<Corners> {
+    let b = Bytes { data, size: data.len(), at: 10, bad: false }
+    let count = b.short()
+    let c = Corners { points: b.floats(count * 3), normals: [], uvs: [], colors: [], faces: [] }
+    let normals = b.short()
+    c.normals = b.packed(normals)
+    let colors = b.short()
+    for _ in 0..colors { c.colors.push(b.word() | 0xff00_0000) }
+    // Sides pictures are laid from: not used here.
+    let sides = b.short()
+    let _ = b.skip(sides)
+    let uvs = b.short()
+    c.uvs = b.floats(uvs * 2)
+    let tangents = b.short()
+    let _ = b.packed(tangents)
+    let n = b.word().to_u64()
+    let length = b.word().to_u64()
+    let end = b.at + length
+    if b.bad || n == 0 || n > 2000000 { return .None }
+    c.faces = b.steps(n)
+    if b.bad || b.at != end { return .None }
+    let levels = b.byte()
+    if levels >= 2 {
+        let (first, last) = (b.word().to_u64(), b.word().to_u64())
+        if b.bad { return .None }
+        if first < last && last <= n { c.faces = c.faces[first..last].to_vec() }
+    }
+    if normals != count || colors != count && colors != 0 { return .None }
+    if uvs != count { c.uvs = Vec.filled<f32>(count * 2, 0.0) }
+    .Some(c)
+}
+
+priv fn as_byte(v: f32) -> u32 { (v.max(0.0).min(1.0) * 255.0).round().to_u32() }
+
+/// SolidMesh: each corner names its place, normal, picture and colour.
+priv fn solid(data: [u8]) -> Option<Corners> {
+    let b = Bytes { data, size: data.len(), at: 9, bad: false }
+    if b.word() > 1 { return .None }
+    let points_n = b.long()
+    let points = b.floats(points_n * 3)
+    let normals_n = b.long()
+    let normals = b.floats(normals_n * 3)
+    let uvs_n = b.long()
+    let uvs = b.floats(uvs_n * 2)
+    let colors_n = b.long()
+    let colors = b.floats(colors_n * 3)
+    let lists = Vec.new<Vec<u32>>()
+    for _ in 0..4 { let n = b.long(); lists.push(b.steps(n)) }
+    if b.bad || lists[0].is_empty() || lists[1].len() != lists[0].len() { return .None }
+    let c = Corners { points: [], normals: [], uvs: [], colors: [], faces: [] }
+    for i in 0u64..lists[0].len() {
+        let p = lists[0][i].to_u64()
+        let n = lists[1][i].to_u64()
+        if p >= points_n || n >= normals_n { return .None }
+        for k in 0u64..3 {
+            c.points.push(points[p * 3 + k])
+            c.normals.push(normals[n * 3 + k])
+        }
+        let u = if i < lists[2].len() { lists[2][i].to_u64() } else { uvs_n }
+        for k in 0u64..2 { c.uvs.push(if u < uvs_n { uvs[u * 2 + k] } else { 0.0 }) }
+        if colors_n > 0 && lists[3].len() == lists[0].len() {
+            let k = lists[3][i].to_u64()
+            if k >= colors_n { return .None }
+            c.colors.push(as_byte(colors[k * 3]) | (as_byte(colors[k * 3 + 1]) << 8) | (as_byte(colors[k * 3 + 2]) << 16) | 0xff00_0000)
+        }
+        c.faces.push(i.to_u32())
+    }
+    .Some(c)
+}
+
+/// The form of a union, or None when the bytes are not one. `own_color`: the
+/// union has one colour, so those of its parts are left out.
+pub fn union_shape(name: str, data: [u8], own_color: bool) -> Option<Shape> {
+    let c = corners_of(data) ?? return .None
+    let count = c.points.len() / 3
+    if count == 0 || c.faces.len() < 3 { return .None }
+    for x in c.points { if !std.f32.is_finite(x) { return .None } }
+    for i in 0u64..c.normals.len() { if !std.f32.is_finite(c.normals[i]) { c.normals[i] = 0.0 } }
+    for i in 0u64..c.uvs.len() { if !std.f32.is_finite(c.uvs[i]) { c.uvs[i] = 0.0 } }
+    for i in c.faces { if i.to_u64() >= count { return .None } }
+    let whole = c.faces.len() / 3 * 3
+    c.faces.truncate(whole)
+    let low = v3(c.points[0], c.points[1], c.points[2])
+    let high = low
+    for i in c.faces {
+        let k = i.to_u64() * 3
+        let p = v3(c.points[k], c.points[k + 1], c.points[k + 2])
+        low = v3(low.x.min(p.x), low.y.min(p.y), low.z.min(p.z))
+        high = v3(high.x.max(p.x), high.y.max(p.y), high.z.max(p.z))
+    }
+    if own_color { c.colors.clear() }
+    let triangles = (whole / 3).to_u32()
+    let Corners { points, normals, uvs, colors, faces } = move c
+    .Some(Shape.from_mesh(name, mesh.Mesh {
+        points: move points, normals: move normals, uvs: move uvs, colors: move colors, faces: move faces,
+        lods: [mesh.Range { first: 0, count: triangles }], low: (low.x, low.y, low.z), high: (high.x, high.y, high.z),
+    }))
+}
+
+priv fn corners_of(data: [u8]) -> Option<Corners> {
+    if data.len() < 14 { return .None }
+    let plain = std.bytes.starts_with(data, "CSGMDL")
+    let head = if plain { data[0..10].to_vec() } else { unhidden(data, 10) }
+    if std.bytes.starts_with(head, "CSGMDL") {
+        let version = std.bytes.load_u32_le(head, 6)
+        if version >= 2 && version <= 4 { return if plain { older(data, version) } else { older(unhidden(data, data.len()), version) } }
+        return if version is 5 | 6 { newer(data) } else { .None }
+    }
+    // Newer files put a small header before the form.
+    let last = std.num.min(data.len(), 1024u64)
+    for i in 0u64..last - 9 { if std.bytes.starts_with(data[i..], "SolidMesh") { return solid(data[i..]) } }
+    .None
+}
+
+/// The bytes of a union kept in the place itself.
+priv fn union_bytes(place: rbxl.Place, id: i32) -> Option<Vec<u8>> {
+    for name in ["SolidMeshHolder", "MeshData2", "MeshData"] {
+        if place.bytes(id, name) is .Some(b) { if b.len() >= 14 { return .Some(b) } }
+    }
+    .None
+}
+
+/// The form in a downloaded union, which is a small Roblox file of its own.
+pub fn union_asset(name: str, data: [u8]) -> Option<Shape> {
+    let file = rbxl.open(data) ?? return .None
+    for id in file.all() {
+        if union_bytes(file, id) is .Some(b) { if union_shape(name, b, false) is .Some(s) { return .Some(s) } }
+    }
+    .None
+}
+
+// A number for the same bytes, to keep one copy of a form used many times.
+priv fn mark_of(data: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for b in data { h = std.u64.wrapping_mul(h ^ b.to_u64(), 0x100_0000_01b3) }
+    h
+}
+
+test "a union cut short or damaged is refused, never read outside" {
+    let good = union_sample()
+    let s = union_shape("u", good, false) ?? basic_shapes()[0].clone()
+    assert s.indices.len() == 6 && s.painted && s.extent.x == 4.0 && s.extent.y == 2.0
+    // A quarter of the largest place, and the colour of the first vertex.
+    assert s.vertices[0] == -0.5 && s.vertices[8] == 1.0 && s.vertices[9] == 0.0
+    let plain = union_shape("u", good, true) ?? basic_shapes()[0].clone()
+    assert !plain.painted && plain.vertices[9] == 1.0
+    for n in 0u64..good.len() - 9 { assert union_shape("u", good[0..n], false) is .None }
+    for i in 0u64..good.len() {
+        for v in [0u8, 127, 128, 255] {
+            let bad = good.clone()
+            bad[i] = v
+            if union_shape("u", bad, false) is .Some(x) { for k in x.indices { assert k.to_u64() * 12 < x.vertices.len() } }
+        }
+    }
+    assert union_shape("u", Vec.filled<u8>(60, 7), false) is .None
+}
+
+/// A square of two colours, 4 by 2, written as version 5.
+priv fn union_sample() -> Vec<u8> {
+    let out = unhidden([67u8, 83, 71, 77, 68, 76, 5, 0, 0, 0], 10)
+    out.push_u16_le(4)
+    for p in [[-2.0f32, -1.0, 0.0], [2.0, -1.0, 0.0], [2.0, 1.0, 0.0], [-2.0, 1.0, 0.0]] { for x in p { out.push_u32_le(x.to_bits()) } }
+    out.push_u16_le(4)
+    out.push_u32_le(24)
+    for _ in 0..4 { for x in [32767u16, 32767, 65534] { out.push_u16_le(x) } }
+    out.push_u16_le(4)
+    for i in 0u32..4 { out.push_u32_le(if i < 2 { 0xff00_00ff } else { 0xff00_ff00 }) }
+    out.push_u16_le(4)
+    for _ in 0..4 { out.push(3) }
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u32_le(6)
+    // 0 1 2 0 2 3, each from the one before.
+    out.push_u32_le(6)
+    for d in [0u8, 1, 1, 126, 2, 1] { out.push(d) }
+    out.push(2)
+    out.push_u32_le(0)
+    out.push_u32_le(6)
+    out
+}
