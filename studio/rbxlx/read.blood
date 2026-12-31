@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Read the XML our exporters write into plain items. Anything else is an
+// error with its line: nothing is ever dropped in silence.
+namespace rbxlx
+
+priv struct Prop {
+    name: str
+    kind: str
+    // Text form of docs/ROBLOX.md. For a Ref: the referent, empty for none.
+    text: str
+    line: u64
+}
+
+priv struct Item {
+    class_name: str
+    name: str
+    // Position of the parent in the list, always smaller than this one. -1: root.
+    parent: i64
+    props: Vec<Prop>
+    line: u64
+}
+
+priv struct Items {
+    list: Vec<Item>
+    referents: Map<str, u64>
+}
+
+// The whole text sits in one buffer, so token offsets are offsets in the text.
+priv struct Reader {
+    scanner: xml.Scanner
+    counted: u64
+    line: u64
+}
+
+priv struct Child {
+    name: str
+    text: str
+}
+
+// Tokens only move forward: count the line breaks since the last call.
+priv fn Reader.line_at(mut r: Reader, offset: u64) -> u64 {
+    if offset > r.counted {
+        let more: u64 = 0
+        for c in r.scanner.buffer()[r.counted..offset] {
+            if c == 10 { more += 1 }
+        }
+        r.line += more
+        r.counted = offset
+    }
+    r.line
+}
+
+priv fn bad(line: u64, reason: str) -> rbxl.Bad { rbxl.Bad { reason: "line $line: $reason" } }
+
+// The next token that is not a comment.
+priv fn Reader.next(mut r: Reader) -> xml.Token fails { rbxl.Bad } {
+    while true {
+        let at = r.scanner.offset()
+        let step = r.scanner.next() catch { e => fail bad(r.line_at(at), "invalid XML ($e)") }
+        let .Token { token } = step else { fail bad(r.line_at(at), "the XML stops too early") }
+        if token.kind is .Comment { continue }
+        return token
+    }
+    fail bad(r.line, "the XML stops too early")
+}
+
+// The next tag. Only blanks may stand before it.
+priv fn Reader.tag(mut r: Reader) -> xml.Token fails { rbxl.Bad } {
+    while true {
+        let t = r.next()?
+        if t.kind is .StartTag | .EndTag | .EmptyTag { return t }
+        let blank = t.kind is .Text
+        for c in t.content(r.scanner.buffer()) {
+            if c != 32 && c != 9 && c != 10 && c != 13 { blank = false }
+        }
+        if !blank { fail bad(r.line_at(t.start), "unexpected text between two elements") }
+    }
+    fail bad(r.line, "the XML stops too early")
+}
+
+priv fn Reader.tag_name(r: Reader, t: xml.Token) -> str {
+    std.text.from_utf8_lossy(t.qualified(r.scanner.buffer()))
+}
+
+// Every attribute must be one of `allowed`, and all of them must be there.
+priv fn Reader.attributes(mut r: Reader, t: xml.Token, allowed: [str]) -> Vec<str> fails { rbxl.Bad } {
+    let line = r.line_at(t.start)
+    let tag = r.tag_name(t)
+    let out = Vec.new<str>()
+    for name in allowed {
+        let .Some(a) = t.attr_qualified(r.scanner.buffer(), name) else { fail bad(line, "<$tag> has no $name") }
+        out.push(a.value(r.scanner.buffer()))
+    }
+    if t.attr_count != allowed.len() { fail bad(line, "<$tag> has an unknown attribute") }
+    out
+}
+
+// Text and direct children of an element whose start tag was just read.
+priv fn Reader.body(mut r: Reader, start: xml.Token, mut children: Vec<Child>) -> str fails { rbxl.Bad } {
+    let text = std.bytes.Bytes.new()
+    if start.kind is .EmptyTag { return "" }
+    let line = r.line_at(start.start)
+    let inside = ""
+    let open = false
+    let inner = std.bytes.Bytes.new()
+    while true {
+        let t = r.next()?
+        match t.kind {
+            .Text => if open { xml.decode_into(t.content(r.scanner.buffer()), mut inner) }
+                else { xml.decode_into(t.content(r.scanner.buffer()), mut text) },
+            .Cdata => if open { inner.push_bytes(t.content(r.scanner.buffer())) }
+                else { text.push_bytes(t.content(r.scanner.buffer())) },
+            .EmptyTag => {
+                let _ = r.attributes(t, [])?
+                if open { fail bad(line, "<$inside> has unexpected content") }
+                children.push(Child { name: r.tag_name(t), text: "" })
+            },
+            .StartTag => {
+                let _ = r.attributes(t, [])?
+                if open { fail bad(line, "<$inside> has unexpected content") }
+                inside = r.tag_name(t)
+                inner.clear()
+                open = true
+            },
+            // The scanner does not pair tags: do it here.
+            .EndTag => {
+                let name = r.tag_name(t)
+                if open {
+                    if name != inside { fail bad(line, "<$inside> is closed by </$name>") }
+                    children.push(Child { name, text: utf8(inner, line)? })
+                    open = false
+                } else {
+                    let own = r.tag_name(start)
+                    if name != own { fail bad(line, "<$own> is closed by </$name>") }
+                    return utf8(text, line)?
+                }
+            },
+            _ => fail bad(line, "unexpected XML declaration"),
+        }
+    }
+    ""
+}
+
+priv fn utf8(b: std.bytes.Bytes, line: u64) -> str fails { rbxl.Bad } {
+    b.to_str() catch { _ => fail bad(line, "the text is not UTF-8") }
+}
+
+/// Text form of a string: one line, printable.
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16)
+    for c in std.bytes.of_str(text) {
+        if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else if c == 92 { out.push_str("\\\\") }
+        else if c < 32 || c == 127 { out.push_str("\\x${std.text.fmt_hex_u64_upper(c.to_u64(), 2)}") }
+        else { out.push_byte(c) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn f32_text(text: str) -> Option<str> {
+    let n = std.num.parse_f32(text.trim()) catch { _ => return .None }
+    if !n.is_finite() { return .None }
+    let out = "$n"
+    if out.ends_with(".0") { return .Some(out[0..out.len() - 2].clone()) }
+    .Some(out)
+}
+
+priv fn i32_text(text: str) -> Option<str> {
+    let n = std.num.parse_i32(text.trim()) catch { _ => return .None }
+    .Some("$n")
+}
+
+// `<X>1</X><Y>2</Y>`: exactly these children, in this order. o: whole numbers.
+priv fn joined(text: str, children: [Child], names: [str]) -> Option<str> {
+    if !text.trim().is_empty() || children.len() != names.len() { return .None }
+    let out = ""
+    for i in 0..names.len() {
+        if children[i].name != names[i] { return .None }
+        let value = if names[i].ends_with("O") { i32_text(children[i].text) } else { f32_text(children[i].text) }
+        let .Some(v) = value else { return .None }
+        if i > 0 { out.push(" ") }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+// `0 1 1 1 0 1 0 0 0 0 `: groups of `width` numbers, at least `least` groups.
+priv fn sequence(text: str, children: [Child], width: u64, least: u64) -> Option<str> {
+    let words = std.text.split_whitespace(text)
+    if children.len() != 0 || words.len() % width != 0 || words.len() < width * least { return .None }
+    let out = ""
+    for i in 0..words.len() {
+        let .Some(v) = f32_text(words[i]) else { return .None }
+        if i > 0 { out.push(" ") }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+priv const CFRAME: [str; 12] = ["X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22"]
+
+// Binary type and text form. The inner None: the text is not a valid value.
+priv fn convert(element: str, text: str, children: [Child]) -> Option<(str, Option<str>)> {
+    let alone = children.is_empty()
+    if element == "string" || element == "ProtectedString" {
+        return .Some(("string", if alone { Option.Some(quoted(text)) } else { .None }))
+    }
+    if element == "Content" {
+        // Files store an asset address as a plain string.
+        let valid = text.trim().is_empty() && children.len() == 1
+        if valid && children[0].name == "url" { return .Some(("string", Option.Some(quoted(children[0].text)))) }
+        if valid && children[0].name == "null" && children[0].text.is_empty() { return .Some(("string", Option.Some(""))) }
+        return .Some(("string", Option<str>.None))
+    }
+    if element == "bool" {
+        return .Some(("bool", if alone && (text == "true" || text == "false") { Option.Some(text.clone()) } else { .None }))
+    }
+    if element == "int" { return .Some(("int32", if alone { i32_text(text) } else { .None })) }
+    if element == "float" { return .Some(("float32", if alone { f32_text(text) } else { .None })) }
+    if element == "token" {
+        let value: Option<u32> = if alone { try { .Some(std.num.parse_u32(text)?) } catch { _ => .None } } else { .None }
+        return .Some(("Enum", if value is .Some(n) { Option.Some("$n") } else { .None }))
+    }
+    if element == "Color3uint8" {
+        // Opaque 0xFFRRGGBB, written in decimal.
+        let value: Option<u32> = if alone { try { .Some(std.num.parse_u32(text)?) } catch { _ => .None } } else { .None }
+        let hex: Option<str> = if value is .Some(n) { .Some("#${std.text.fmt_hex_u64_upper((n & 0xffffff).to_u64(), 6)}") } else { .None }
+        return .Some(("Color3uint8", hex))
+    }
+    if element == "Color3" { return .Some(("Color3", joined(text, children, ["R", "G", "B"]))) }
+    if element == "Vector2" { return .Some(("Vector2", joined(text, children, ["X", "Y"]))) }
+    if element == "Vector3" { return .Some(("Vector3", joined(text, children, ["X", "Y", "Z"]))) }
+    if element == "UDim" { return .Some(("UDim", joined(text, children, ["S", "O"]))) }
+    if element == "UDim2" { return .Some(("UDim2", joined(text, children, ["XS", "XO", "YS", "YO"]))) }
+    if element == "CoordinateFrame" { return .Some(("CFrame", joined(text, children, CFRAME))) }
+    if element == "ColorSequence" { return .Some(("ColorSequence", sequence(text, children, 5, 2))) }
+    if element == "NumberSequence" { return .Some(("NumberSequence", sequence(text, children, 3, 2))) }
+    if element == "Ref" {
+        let none = text == "null" || text == "nil"
+        return .Some(("Ref", if alone && !text.is_empty() { Option.Some(if none { "" } else { text.clone() }) } else { .None }))
+    }
+    .None
+}
+
+priv fn Reader.properties(mut r: Reader, mut item: Item) fails { rbxl.Bad } {
+    let seen = Set.new<str>()
+    while true {
+        let t = r.tag()?
+        let line = r.line_at(t.start)
+        let element = r.tag_name(t)
+        if t.kind is .EndTag {
+            if element != "Properties" { fail bad(line, "expected </Properties>, found </$element>") }
+            return
+        }
+        let name = r.attributes(t, ["name"])?[0].clone()
+        let children = Vec.new<Child>()
+        let text = r.body(t, mut children)?
+        let .Some(value) = convert(element, text, children) else {
+            fail bad(line, "unknown property type <$element> for $name")
+        }
+        let .Some(clean) = value.1 else { fail bad(line, "$name is not a valid $element") }
+        if name.is_empty() || !seen.insert(name.clone()) { fail bad(line, "property $name appears twice or has no name") }
+        if name == "Name" {
+            if value.0 != "string" { fail bad(line, "Name must be a string") }
+            item.name = text
+        } else {
+            item.props.push(Prop { name, kind: value.0.clone(), text: clean.clone(), line })
+        }
+    }
+}
+
+priv fn read(text: str) -> Items fails { rbxl.Bad } {
+    // One token may be as long as the text, for example a large script.
+    let options = xml.Options.standard()
+    options.max_token_bytes = text.len() + 1
+    let r = Reader { scanner: xml.Scanner.with_options(options), counted: 0, line: 1 }
+    r.scanner.push(text)
+    r.scanner.finish()
+    let out = Items { list: Vec.new<Item>(), referents: Map.new<str, u64>() }
+    let root = r.tag()?
+    if !(root.kind is .StartTag) || r.tag_name(root) != "roblox" { fail bad(r.line, "this is not Roblox XML") }
+    if r.attributes(root, ["version"])?[0] != "4" { fail bad(r.line, "only version 4 is known") }
+    // Open items, outermost first, and whether each one had its properties.
+    let stack = Vec.new<u64>()
+    let described = Set.new<u64>()
+    while true {
+        let t = r.tag()?
+        let line = r.line_at(t.start)
+        let element = r.tag_name(t)
+        let depth = stack.len()
+        if t.kind is .EndTag {
+            if depth == 0 {
+                if element != "roblox" { fail bad(line, "expected </roblox>, found </$element>") }
+                break
+            }
+            if element != "Item" { fail bad(line, "expected </Item>, found </$element>") }
+            let _ = stack.pop() ?? 0
+        } else if element == "Item" {
+            let a = r.attributes(t, ["class", "referent"])?
+            if a[0].is_empty() { fail bad(line, "an Item has no class") }
+            if out.referents.contains(a[1]) { fail bad(line, "referent ${a[1]} is used twice") }
+            let index = out.list.len()
+            out.referents.insert(a[1].clone(), index)
+            let parent = if depth == 0 { -1i64 } else { stack[depth - 1].to_i64() }
+            out.list.push(Item { class_name: a[0].clone(), name: a[0].clone(), parent, props: Vec.new<Prop>(), line })
+            if t.kind is .StartTag { stack.push(index) }
+        } else if element == "Properties" && depth > 0 {
+            let _ = r.attributes(t, [])?
+            if !described.insert(stack[depth - 1]) { fail bad(line, "an Item has two <Properties>") }
+            if t.kind is .StartTag {
+                let at = stack[depth - 1]
+                r.properties(mut out.list[at])?
+            }
+        } else if element == "External" && depth == 0 {
+            // Fixed header lines, without content for the game.
+            let _ = r.attributes(t, [])?
+            let children = Vec.new<Child>()
+            let value = r.body(t, mut children)?
+            if value != "null" && value != "nil" || !children.is_empty() { fail bad(line, "unknown External $value") }
+        } else {
+            fail bad(line, "unknown element <$element>")
+        }
+    }
+    // Nothing may follow the document.
+    while true {
+        let step = r.scanner.next() catch { e => fail bad(r.line, "invalid XML ($e)") }
+        let .Token { token } = step else { break }
+        let blank = token.kind is .Text
+        for c in token.content(r.scanner.buffer()) { if c > 32 { blank = false } }
+        if !blank && !(token.kind is .Comment) { fail bad(r.line, "unexpected content after </roblox>") }
+    }
+    for item in out.list {
+        for p in item.props {
+            if p.kind == "Ref" && !p.text.is_empty() && !out.referents.contains(p.text) {
+                fail bad(p.line, "${p.name} points to ${p.text}, which does not exist")
+            }
+        }
+    }
+    out
+}
