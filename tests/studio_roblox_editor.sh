@@ -93,6 +93,14 @@ chmod +x "$tmp/bin/studio"
 ROBLOX_API_KEY=fake-key "$build/studio" pull "$game" 123456 >"$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
 cp "$game/base/Place.rbxl" "$tmp/original.rbxl"
 script="$game/src/ServerScriptService/Main.server.luau"
+# The game is in Git, with an address online: every saved change must reach it.
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
+git init -q --bare "$tmp/online.git"
+git -C "$game" init -q -b game
+git -C "$game" add -A
+git -C "$game" commit -qm start
+git -C "$game" remote add origin "$tmp/online.git"
+git -C "$game" push -qu origin game
 
 export GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory
 export BLOODSTUDIO_SYNC_MS=300 BLOODSTUDIO_TEST_PROJECT="$game"
@@ -138,7 +146,13 @@ push $game --live 123456 key=secret-live
 pull $game 123456 key=secret-pull
 pull $game key=secret-conflict
 CALLS
-if grep 'key=none$' "$tmp/calls" | grep -vxE "(build|sync) $game key=none" >&2; then fail "unexpected command"; fi
+if grep 'key=none$' "$tmp/calls" | grep -vxE "(build|sync|share) $game key=none" >&2; then fail "unexpected command"; fi
+# Someone who downloads the game from Git finds the saved work and the new base.
+git clone -q -b game "$tmp/online.git" "$tmp/clone"
+[[ "$(git -C "$tmp/clone" rev-list --count HEAD)" -gt 3 ]] || fail "the changes did not reach Git"
+grep -q "été" "$tmp/clone/src/ServerScriptService/Main.server.luau" || fail "the script did not reach Git"
+grep -q "^version 20$" "$tmp/clone/studio.game" || fail "the received version did not reach Git"
+if git -C "$tmp/clone" log -p --all | grep -qaF secret-; then fail "a key reached Git"; fi
 if grep -rlF secret- "$game" "$tmp/log" "$tmp/shots" >&2; then fail "a key was stored"; fi
 for name in project-edited project-code project-push project-pull; do [[ -s "$tmp/shots/$name.png" ]] || fail "missing $name.png"; done
 echo "Blood Studio Roblox test passed"
