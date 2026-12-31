@@ -47,7 +47,7 @@ let out = place.save()?
 
 `properties` donne les noms du fichier. `get`, `set`, `kind`, `bytes` acceptent aussi le nom affiché dans Roblox Studio : `Size` pour `size`, `Color` pour `Color3uint8`, `Image` pour `ImageContent`. Si le fichier ne les contient pas, `Font` devient `FontFace` et `IgnoreGuiInset` devient `ScreenInsets`, comme dans Roblox. `CornerRadius` règle les quatre coins d'un fichier récent. `Color3` est accepté pour une couleur `Color3uint8`, arrondi à 1/255.
 
-Le type donné à `set` peut être vide si la propriété existe déjà.
+Le type donné à `set` peut être vide si la propriété existe déjà dans le fichier ou dans la table des valeurs par défaut.
 
 ## Valeurs par défaut
 
