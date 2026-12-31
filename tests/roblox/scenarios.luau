@@ -8,6 +8,7 @@ local format = require("./format")
 local compare = require("./compare")
 local generate = require("./generate")
 local h = require("./harness")
+local resave = require("./resave")
 
 local scenario = h.scenario
 local SCRIPTS = { Script = ".server.luau", LocalScript = ".client.luau", ModuleScript = ".luau" }
@@ -688,6 +689,128 @@ scenario("removing a Blood addition removes only it", function()
 	h.good({ "push", root }, cloud.env)
 	h.expect(first, cloud.online(), {})
 end)
+-- Somebody opens the game in Roblox Studio and saves it (see resave.luau).
+local function additions(): (string, any)
+	local root, cloud = pulled("Studio", fs.readFile(FIXTURES .. "/baseplate-751.rbxl"))
+	local new = h.folder("Demo")
+	h.good({ "new", new })
+	for _, part in { "code", "maps", "ui", "models" } do
+		for path, text in h.files(new, part) do h.write(root, path, text) end
+	end
+	h.write(root, "maps/Tower.scene", TOWER)
+	h.good({ "push", root }, cloud.env)
+	return root, cloud
+end
+-- Additions are made again by each build: Studio's own columns may go with them.
+-- Everything else must be equal, and the additions must be there.
+local MADE = { "Workspace/Tower", "Workspace/Arena", "Workspace/Forest", "ReplicatedStorage/Rules", "ReplicatedStorage/Models", "ServerScriptService/Main", "StarterGui/Hud" }
+local function made(path: string): boolean
+	for _, root in MADE do
+		if path == root or string.sub(path, 1, #root + 1) == root .. "/" or string.sub(path, 1, #root + 1) == root .. "." or string.sub(path, 1, #root + 1) == root .. ":" then return true end
+	end
+	return false
+end
+local function others(before: string, after: string, changes: any)
+	local a, b = format.read(before), format.read(after)
+	local elsewhere: { [string]: boolean } = {}
+	local paths, order = format.paths(a)
+	for _, node in order do
+		if made(paths[node]) then node.touched = true else elsewhere[node.class] = true end
+	end
+	compare.apply(a, changes)
+	for _, line in compare.diff(a, b, 100000) do
+		local class = string.match(line, "^(%w+)%.%w+: property lost")
+		if class and not elsewhere[class] then continue end
+		assert(made(line) and not string.find(line, ": missing") and not string.find(line, ": unexpected"), line)
+	end
+end
+scenario("saving in Studio changes no value (check of the test itself)", function()
+	local before = h.game("City")
+	local after = resave(before)
+	local appeared, moved = false, false
+	for _, line in compare.diff(format.read(before), format.read(after), 100000) do
+		local fresh, order = string.find(line, "property appeared"), string.find(line, "order changed")
+		appeared, moved = appeared or fresh ~= nil, moved or order ~= nil
+		-- Twins trade places when the order turns: their values differ by name only.
+		assert(fresh or order or string.find(line, "/Links/Owner") or string.find(line, "/House") or string.find(line, "/Odd/"), line)
+	end
+	assert(appeared and moved, "nothing was written again")
+	-- No twins here, so not one value may differ.
+	local base = fs.readFile(FIXTURES .. "/baseplate-751.rbxl")
+	local root = h.import("Studio", base)
+	h.write(root, "changes/a.edit", "add Workspace Part Bleu\nset Workspace/Bleu Color #5ABB4D\n")
+	local built = h.build(root)
+	for _, line in compare.diff(format.read(built), format.read(resave(built)), 100000) do
+		-- Lune does not know this recent property of the terrain.
+		assert(string.find(line, "^Terrain.VoxelGrid") or string.find(line, "property appeared") or string.find(line, "order changed") or string.find(line, "UniqueId: ") or string.find(line, "HistoryId: ") or string.find(line, "ScriptGuid: "), line)
+	end
+	assert(roblox.deserializePlace(after).Workspace.Town, "Lune cannot open the saved game")
+end)
+scenario("saved in Studio after a push: no false conflict", function()
+	local root, cloud = additions()
+	local saved = resave(cloud.online())
+	cloud.edit(saved)
+	h.write(root, "changes/a.edit", "set Workspace/Baseplate Transparency 0.5\n")
+	local change = { { "set", "Workspace/Baseplate", "Transparency", "float32", "0.5" } }
+	h.good({ "pull", root }, cloud.env)
+	others(saved, h.build(root), change)
+	h.good({ "push", root }, cloud.env)
+	others(saved, cloud.online(), change)
+	-- A second save, then an addition removed here leaves alone.
+	saved = resave(cloud.online())
+	cloud.edit(saved)
+	fs.removeFile(root .. "/maps/Tower.scene")
+	h.good({ "pull", root }, cloud.env)
+	others(saved, h.build(root), { { "remove", "Workspace/Tower" } })
+end)
+for _, case in {
+	{ "a value that was a default", "Tower", function(p) p.Workspace.Tower:FindFirstChildWhichIsA("BasePart", true).Reflectance = 0.5 end },
+	{ "a stored value", "Tower", function(p) p.Workspace.Tower:FindFirstChildWhichIsA("BasePart", true).Color = roblox.Color3.fromRGB(1, 2, 3) end },
+	{ "code", "Main", function(p) p.ServerScriptService:FindFirstChildWhichIsA("Script").Source ..= "\n-- en ligne" end },
+	{ "a new child", "Tower", function(p) roblox.Instance.new("Folder").Parent = p.Workspace.Tower end },
+	{ "a removed child", "Hud", function(p) p.StarterGui.Hud:GetChildren()[1]:Destroy() end },
+	{ "an attribute", "Tower", function(p) p.Workspace.Tower:SetAttribute("Niveau", 3) end },
+	{ "a tag", "Tower", function(p) p.Workspace.Tower:AddTag("Important") end },
+	{ "one of many twins", "Forest", function(p)
+		for _, item: any in p.Workspace.Forest:GetDescendants() do
+			if item.Name == "Leaves" then item.Transparency = 0.5; return end
+		end
+	end },
+	{ "a text", "Hud", function(p) p.StarterGui.Hud:FindFirstChildWhichIsA("TextLabel", true).Text = "Bravo" end },
+} :: { any } do
+	scenario("saved in Studio with a real change in an addition: " .. case[1], function()
+		local root, cloud = additions()
+		local saved = resave(cloud.online(), case[3])
+		cloud.edit(saved)
+		local answer = h.studio({ "pull", root }, cloud.env)
+		if answer.ok then answer = h.studio({ "build", root }) end
+		if answer.ok then
+			h.expect(saved, h.read(root, "build/Studio.rbxl"), {})
+		else
+			assert(answer.code == 2 and string.find(answer.text, case[2], 1, true), answer.text)
+		end
+	end)
+end
+scenario("two pushes, then the addition is removed", function()
+	for _, studio in { false, true } do
+		local root, cloud = pulled("Studio", fs.readFile(FIXTURES .. "/baseplate-751.rbxl"))
+		local first = cloud.online()
+		h.write(root, "maps/Tower.scene", TOWER)
+		h.good({ "push", root }, cloud.env)
+		h.write(root, "changes/a.edit", "set Workspace/Baseplate Transparency 0.5\n")
+		h.good({ "push", root }, cloud.env)
+		local sent = cloud.online()
+		if studio then
+			sent = resave(sent)
+			cloud.edit(sent)
+			h.good({ "pull", root }, cloud.env)
+		end
+		fs.removeFile(root .. "/maps/Tower.scene")
+		h.good({ "push", root }, cloud.env)
+		h.expect(sent, cloud.online(), { { "remove", "Workspace/Tower" } })
+		if not studio then h.expect(first, cloud.online(), { { "set", "Workspace/Baseplate", "Transparency", "float32", "0.5" } }) end
+	end
+end)
 scenario("after a conflict: settle it, receive, send", function()
 	local root, cloud = pulled("Obby")
 	local old = h.read(root, MAIN)
@@ -792,4 +915,4 @@ scenario("the key: missing, wrong, never written", function()
 	end
 end)
 
-h.run(64)
+h.run(76)

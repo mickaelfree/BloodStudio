@@ -10,6 +10,7 @@
 | `selftest.luau` | Épreuve des outils : valeurs comparées à Lune, différences volontaires. |
 | `scenarios.luau` | La commande `studio` et le faux Roblox de `tests/cloud`. |
 | `mutate.luau` | 500 fichiers abîmés, toujours les mêmes. |
+| `resave.luau` | Le même jeu, comme si Roblox Studio l'avait ouvert et enregistré. |
 
 Les fichiers de `rbx-test-files` sont téléchargés à une version fixe dans `build/`, puis vérifiés par empreinte.
 
