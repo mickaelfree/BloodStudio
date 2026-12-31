@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One Linux process per Play. Only the editor supplies source on stdin.
 // stdout is a numeric change list. Human-readable messages go to stderr.
+// `--check` only compiles the program. `--live` keeps the game in memory and
+// answers orders until stdin closes, see docs/PLAY.md.
 #include <lua.h>
 #include <luacode.h>
 #include <lualib.h>
@@ -12,8 +14,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <string>
 #include <string_view>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 namespace {
@@ -49,11 +53,13 @@ bool limit(int kind, rlim_t soft, rlim_t hard) {
     return setrlimit(kind, &cap) == 0;
 }
 
-bool restrictProcess() {
+bool restrictProcess(bool live) {
     if (clearenv() != 0 || !std::setlocale(LC_ALL, "C") ||
         !limit(RLIMIT_CORE, 0, 0) || !limit(RLIMIT_AS, most.memory, most.memory) ||
-        !limit(RLIMIT_CPU, most.cpu, most.cpu + 1))
+        (!live && !limit(RLIMIT_CPU, most.cpu, most.cpu + 1)))
         return false;
+    // A live play lasts as long as the player wants: `allow` limits each step.
+    if (live) return true;
     if (std::signal(SIGXCPU, timeout) == SIG_ERR || std::signal(SIGALRM, timeout) == SIG_ERR)
         return false;
     alarm(most.seconds);
@@ -157,7 +163,175 @@ int update(lua_State* state) {
     return 0;
 }
 
-int run(size_t size) {
+// Scripts of a live play share this: one answer is one write, at the end of a step.
+std::string answer;
+constexpr size_t longestAnswer = 128 * MiB;
+
+int line(lua_State* state) {
+    size_t size;
+    const char* text = luaL_checklstring(state, 1, &size);
+    if (answer.size() + size > longestAnswer)
+        luaL_error(state, "too many changes in one step");
+    answer.append(text, size).push_back('\n');
+    return 0;
+}
+
+void openLibraries(lua_State* state) {
+    luaL_openlibs(state);
+    for (auto name : {"os", "debug", "getfenv", "setfenv"}) {
+        lua_pushnil(state);
+        lua_setglobal(state, name);
+    }
+}
+
+// CPU seconds for the whole load, for the first step (every script starts), and
+// for each later step.
+constexpr int loadTime = 20, firstTime = 10, stepTime = 3;
+lua_State* game;   // the program, null before it exists
+lua_State* asking; // a separate stack, to call `place` while a script runs
+int placeRef;
+
+[[noreturn]] void stop(std::string_view reason) {
+    std::string text = "fail\t";
+    for (char c : reason)
+        text += c == '\n' ? "\\n" : c == '\t' ? "\\t" : c == '\\' ? "\\\\" : std::string(1, c);
+    text += "\n.\n";
+    std::fwrite(text.data(), 1, text.size(), stdout);
+    std::fflush(stdout);
+    _exit(3);
+}
+
+// Runs between two instructions of a script that has used all its time.
+void overdue(lua_State* state, int gc) {
+    if (gc >= 0) return;
+    lua_callbacks(state)->interrupt = nullptr;
+    std::string found;
+    lua_Debug info;
+    for (int level = 0; found.empty() && placeRef && lua_getinfo(state, level, "l", &info); ++level) {
+        lua_getref(asking, placeRef);
+        lua_pushinteger(asking, info.currentline);
+        if (lua_pcall(asking, 1, 1, 0) == 0 && lua_isstring(asking, -1))
+            found = lua_tostring(asking, -1);
+        lua_settop(asking, 0);
+    }
+    stop((found.empty() ? std::string("the game") : found) +
+         ": this code runs for too long without task.wait, the play is stopped");
+}
+
+// First ask the VM, so the answer names the script. A second alarm comes when
+// one native call never returns to the VM.
+volatile std::sig_atomic_t alarms;
+void late(int) {
+    if (game && !alarms) {
+        alarms = 1;
+        lua_callbacks(game)->interrupt = overdue;
+        return;
+    }
+    constexpr char text[] = "fail\tthe game calculates for too long, the play is stopped\n.\n";
+    ssize_t ignored = write(STDOUT_FILENO, text, sizeof(text) - 1);
+    (void)ignored;
+    _exit(3);
+}
+
+// Counts the time spent in this process only: waiting for an order is free.
+void allow(int seconds) {
+    itimerval timer{};
+    timer.it_value.tv_sec = seconds;
+    timer.it_interval.tv_sec = seconds ? 1 : 0;
+    setitimer(ITIMER_PROF, &timer, nullptr);
+    if (seconds) return;
+    alarms = 0;
+    if (game) lua_callbacks(game)->interrupt = nullptr;
+}
+
+std::string reasonOf(lua_State* state) {
+    size_t size;
+    const char* text = luaL_tolstring(state, -1, &size);
+    return text ? std::string(text, size) : "unknown error";
+}
+
+void pushField(lua_State* state, std::string_view text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '\\' && i + 1 < text.size()) {
+            c = text[++i];
+            c = c == 'n' ? '\n' : c == 't' ? '\t' : c;
+        }
+        out += c;
+    }
+    lua_pushlstring(state, out.data(), out.size());
+}
+
+int live() {
+    char* text = nullptr;
+    size_t room = 0;
+    ssize_t got = getline(&text, &room, stdin);
+    size_t size = 0;
+    if (got <= 0 || std::sscanf(text, "program %zu", &size) != 1 || size > most.source)
+        stop("expected: program BYTES, up to " + std::to_string(most.source / MiB) + " MiB");
+    if (std::fread(source, 1, size, stdin) != size) return 1;
+    if (!isSource({source, size})) stop("expected UTF-8 source");
+    if (std::signal(SIGPROF, late) == SIG_ERR) return 1;
+    allow(loadTime);
+    size_t length = 0;
+    char* code = luau_compile(source, size, nullptr, &length);
+    std::free(source);
+    lua_State* main = code ? lua_newstate(allocate, nullptr) : nullptr;
+    if (!main) stop("not enough memory to read this game");
+    openLibraries(main);
+    asking = lua_newthread(main);
+    lua_ref(main, -1);
+    lua_pop(main, 1);
+    game = main;
+    luaL_sandbox(main);
+    luaL_sandboxthread(main);
+    lua_pushcfunction(main, line, "__bs_line");
+    lua_setglobal(main, "__bs_line");
+    int load = luau_load(main, "=Main", code, length, 0);
+    std::free(code);
+    if (load) stop("Luau compile: " + reasonOf(main));
+    // The program answers with: order(verb, ...), step(seconds), place(line).
+    if (lua_pcall(main, 0, 3, 0) != 0) stop(reasonOf(main));
+    if (!lua_isfunction(main, 1) || !lua_isfunction(main, 2) || !lua_isfunction(main, 3))
+        stop("this program cannot be played live");
+    placeRef = lua_ref(main, 3);
+    lua_settop(main, 2);
+    allow(0);
+
+    int seconds = firstTime;
+    while ((got = getline(&text, &room, stdin)) > 0) {
+        std::string_view rest(text, size_t(got));
+        if (rest.back() == '\n') rest.remove_suffix(1);
+        if (rest.empty()) continue;
+        size_t cut = rest.find('\t');
+        std::string_view verb = rest.substr(0, cut);
+        rest = cut == std::string_view::npos ? std::string_view() : rest.substr(cut + 1);
+        bool stepping = verb == "step";
+        lua_pushvalue(main, stepping ? 2 : 1);
+        int count = 0;
+        if (!stepping) { pushField(main, verb); ++count; }
+        while (!rest.empty() && count < 16) {
+            cut = rest.find('\t');
+            pushField(main, rest.substr(0, cut));
+            ++count;
+            rest = cut == std::string_view::npos ? std::string_view() : rest.substr(cut + 1);
+        }
+        allow(seconds);
+        if (lua_pcall(main, count, 0, 0) != 0) stop(reasonOf(main));
+        allow(0);
+        if (!stepping) continue;
+        seconds = stepTime;
+        answer += ".\n";
+        if (std::fwrite(answer.data(), 1, answer.size(), stdout) != answer.size() || std::fflush(stdout) != 0) return 1;
+        // The first answer holds the whole world, the next ones are small.
+        if (answer.capacity() > MiB) std::string().swap(answer);
+        answer.clear();
+    }
+    return 0;
+}
+
+int run(size_t size, bool only) {
     size_t length = 0;
     char* code = luau_compile(source, size, nullptr, &length);
     if (!code) {
@@ -170,11 +344,7 @@ int run(size_t size) {
         append("Luau: cannot create VM\n");
         return 2;
     }
-    luaL_openlibs(state);
-    for (auto name : {"os", "debug", "getfenv", "setfenv"}) {
-        lua_pushnil(state);
-        lua_setglobal(state, name);
-    }
+    openLibraries(state);
     lua_pushcfunction(state, logPrint, "print");
     lua_setglobal(state, "print");
     lua_pushcfunction(state, logWarn, "warn");
@@ -187,7 +357,7 @@ int run(size_t size) {
 
     int load = luau_load(state, "=Main", code, length, 0);
     std::free(code);
-    int status = load ? 2 : lua_pcall(state, 0, 0, 0) == 0 ? 0 : 3;
+    int status = load ? 2 : only ? 0 : lua_pcall(state, 0, 0, 0) == 0 ? 0 : 3;
     if (status) {
         append(load ? "\nLuau compile: " : "\nLuau runtime: ", most.log - 64);
         if (lua_type(state, -1) == LUA_TSTRING) {
@@ -205,8 +375,11 @@ int run(size_t size) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--game") most = whole;
-    if (!restrictProcess()) {
+    // `--live` and `--check` accept `--game` after them, for the same limits.
+    std::string_view mode = argc > 1 ? argv[1] : "";
+    bool playing = mode == "--live", checking = mode == "--check";
+    if (playing || checking || mode == "--game") most = whole;
+    if (!restrictProcess(playing)) {
         std::fputs("Luau: cannot establish resource limits\n", stderr);
         return 1;
     }
@@ -217,6 +390,13 @@ int main(int argc, char** argv) {
         std::fputs("Luau: not enough memory\n", stderr);
         return 1;
     }
+    if (playing) {
+        try {
+            return live();
+        } catch (const std::exception&) {
+            stop("not enough memory for this game");
+        }
+    }
     size_t size = std::fread(source, 1, most.source + 1, stdin);
     if (std::ferror(stdin) || size > most.source || !isSource({source, size})) {
         std::fprintf(stderr, "Luau: expected UTF-8 source up to %zu MiB\n", most.source / MiB);
@@ -224,7 +404,7 @@ int main(int argc, char** argv) {
     }
     int result = 1;
     try {
-        result = run(size);
+        result = run(size, checking);
     } catch (const std::exception&) {
         append("\nLuau: compiler or VM limit exceeded\n", most.log - 64);
     }

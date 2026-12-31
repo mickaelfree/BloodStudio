@@ -186,6 +186,7 @@ void bs_project_view(bool on) {
     project_view = on;
     if (!on) { code_hide(); return; }
     gtk_widget_set_sensitive(menu_strip, TRUE);
+    gtk_widget_set_sensitive(test_bar, TRUE); // Play and Stop
 }
 
 static bool project_key(guint key, GdkModifierType state) {

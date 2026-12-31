@@ -42,6 +42,8 @@ test: game-tools art check
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
+	bash tests/studio_kits.sh
+	bash tests/studio_context.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
@@ -77,6 +79,8 @@ example: studio
 smoke-editor: game-tools native
 	bash tests/studio_editor.sh
 	bash tests/studio_roblox_editor.sh
+	bash tests/studio_play.sh
+	bash tests/studio_play_gui.sh
 
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
@@ -87,6 +91,8 @@ smoke: game-tools tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
+	bash tests/studio_kits.sh
+	bash tests/studio_context.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh

@@ -55,6 +55,28 @@ Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modu
 
 Une boucle `while task.wait() do` commence à 30 tours par seconde, puis ralentit à 10 après 600 tours et à 2 après 1600. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cent boucles se jouent en moins d'une seconde.
 
+## Une partie qui reste ouverte
+
+`bloodstudio-luau --live --game` charge le jeu une fois, puis avance pas à pas. Les ordres et les réponses sont dans `docs/PLAY.md`.
+
+```blood
+let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fichier du projet)
+```
+
+`STUDIO_PLAY_PROGRAM=SORTIE studio play JEU` écrit ce programme sans jouer les parties de `play/`. `STUDIO_PLAY_PARTS=FICHIER` donne des lignes `__part` à la place du contenu de Workspace.
+
+- **Premier pas.** Il lance les scripts, puis envoie tous les blocs visibles. Les suivants n'envoient que les changements.
+- **`part`.** Trois champs suivent TRANSPARENCE : `SOLIDE TANGAGE ROULIS`. SOLIDE vaut 0 ou 1. Les angles sont ceux d'`Orientation`, en degrés.
+- **Bloc transparent.** Il est envoyé avec TRANSPARENCE 1 s'il arrête le joueur ou si un script attend son contact. Sinon : `gone`.
+- **`at`.** Le centre du HumanoidRootPart, dans les deux sens. Sous `FallenPartsDestroyHeight`, le joueur meurt puis revient. Un joueur mort ne reçoit pas de `at`.
+- **`walk NOM VITESSE SAUT LIBRE`.** Comment la fenêtre peut déplacer ce personnage : studs par seconde, vitesse de départ d'un saut, et 0 s'il est mort ou ancré. Envoyé au début, puis à chaque changement.
+- **`join`.** La position ne sert qu'à un jeu sans SpawnLocation.
+- **`key`.** La touche déclenche aussi le `ProximityPrompt` le plus proche, à portée.
+- **`leave NOM`** sans ID : le joueur quitte la partie.
+- **Messages.** `src/ServerScriptService/Main.server.luau:12: texte`. Pour un fichier `.blood`, « (ligne du Luau produit) » suit la ligne. 100 messages par pas au plus.
+- **Temps.** 20 s de calcul pour charger, 10 s pour le premier pas, 3 s pour les autres. Au-delà : `fail`, avec le script et sa ligne.
+- **Interface.** Après chaque pas, `__gui()` est appelée si elle existe. Elle répond avec `say(ligne)`, numérote avec `number(item)` et lit `screen`. L'ordre `wheel` appelle `__wheel(joueur, item, crans)`.
+
 ## Limites
 
 - Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur. Un bloc soudé ne suit pas l'autre.
@@ -65,12 +87,12 @@ Une boucle `while task.wait() do` commence à 30 tours par seconde, puis ralenti
 Pour un jeu existant :
 
 - Écrire une propriété que Roblox ne connaît pas ne donne pas d'erreur. La lire, si.
-- Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script.
+- Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script. Une partie ouverte le nomme.
 - Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
 - Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
 - `BindToClose` n'appelle rien. Le réseau (`HttpService:GetAsync`) donne une erreur.
 - `RunService:IsStudio()` répond vrai.
-- `UIListLayout` ne déplace pas ses voisins. L'écran fait 1280 × 720.
+- `UIListLayout` ne déplace pas ses voisins. L'écran fait 1280 × 720, sauf dans une partie ouverte.
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
