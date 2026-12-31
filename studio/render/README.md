@@ -8,6 +8,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - Les formes et les images viennent de `$BLOODSTUDIO_ASSETS`, sinon de `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Ce qui manque est compté (`missing=`), et une forme absente reste une boîte.
 - `--time S` laisse vivre les particules et les traînées S secondes avant l'image (2 par défaut).
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
+- `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--speed N` dessine N fois et donne les temps.
 - Même jeu, même caméra, même machine : même image, octet pour octet. Le hasard des particules vient du numéro de l'objet.
 
@@ -30,8 +31,11 @@ let stage = render.Stage.new()?
 stage.load(world)                    // au début, ou après une nouvelle forme ou image
 world.follow(line)                   // une ligne `part` ou `gone` ; ou put et drop
 stage.changed(world)                 // après ces lignes
+world.duplicate(from, id)            // un objet cloné : forme, images, lampes, effets
+world.supply(place, move shelf)      // formes et images arrivées après ; puis stage.load
 stage.advance(world, seconds)        // particules et traînées
 stage.draw(world, lens, w, h, framebuffer)?
+stage.close()                        // rend tout à OpenGL
 ```
 
 ## Écart avec Rustudio 0.11.5
