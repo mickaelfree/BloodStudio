@@ -41,6 +41,7 @@ check: fetch
 test: game-tools art check
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
+	bash studio/rbxlx/verify.sh
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
@@ -80,6 +81,7 @@ game-tools: studio sculta photo
 smoke: game-tools tools
 	bash tests/studio_smoke.sh "$(BUILD)/studio"
 	bash tests/studio_roblox.sh
+	bash studio/rbxlx/verify.sh
 
 .PHONY: desktop dashboard sculta test-fusion photo
 desktop: studio dashboard native sculta photo
