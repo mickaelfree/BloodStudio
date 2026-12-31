@@ -42,7 +42,9 @@ pub struct Stage {
     // Light kept in cubes: where it is, and whether the world changed since.
     place: [i32; 3], stale: bool, moved: u64,
     // The boxes of the shadows kept in the atlas, if they are still right.
-    shaded: Option<[Cascade; 4]>, day: i32, night: i32, lit: bool,
+    shaded: Option<[Cascade; 4]>,
+    // What threw them, and whether something may have changed.
+    poses: Vec<Pose>, stirred: bool, day: i32, night: i32, lit: bool,
     /// What the last picture showed.
     pub objects: u64, pub triangles: u64, pub calls: u64,
 }
@@ -100,7 +102,7 @@ pub fn Stage.new() -> Stage needs { Gl } fails { NoPicture } {
         atlas, atlas_target: Gl.target(atlas, 0, 0),
         targets: .None, sky_from: .None, sky_turn: grey(0.0), cube: 0, cube_top: 7.0,
         sky_light: irradiance(32, { d, _, _, _ => plain_sky(d) }),
-        place: FIRST_PLACE, stale: true, moved: 0, shaded: .None, day: 0, night: 0, lit: false,
+        place: FIRST_PLACE, stale: true, moved: 0, shaded: .None, poses: [], stirred: true, day: 0, night: 0, lit: false,
         objects: 0, triangles: 0, calls: 0,
     }
 }
@@ -137,6 +139,7 @@ pub fn Stage.load(mut s: Stage, world: World) needs { Gl } {
     for r in world.effects.ribbons { s.send(world, r.picture, 0) }
     s.sky_of(world)
     s.shaded = .None
+    s.stirred = true
     s.stale = true
     s.sets.of.clear()
     for t in world.things { let n = s.sets.number(t); s.sets.of.push(n) }
@@ -146,7 +149,7 @@ pub fn Stage.load(mut s: Stage, world: World) needs { Gl } {
 /// as no form or picture was added.
 pub fn Stage.changed(mut s: Stage, world: World) {
     if s.moved == 0 { s.moved = 1 }
-    s.shaded = .None
+    s.stirred = true
     for i in s.sets.of.len()..world.things.len() { let n = s.sets.number(world.things[i]); s.sets.of.push(n) }
 }
 
@@ -328,22 +331,50 @@ priv fn Stage.batch(mut s: Stage, world: World, b: Batch, rows: u64) needs { Gl 
     s.calls += 1
 }
 
+/// Places and radii of what changed since the last shadows.
+priv fn Stage.stirs(mut s: Stage, world: World) -> Vec<(V3, f32)> {
+    let out = Vec.new<(V3, f32)>()
+    for i in 0u64..world.things.len() {
+        let now = Pose.of(world.things.get_view(i) ?? continue, s.sets.of[i])
+        if i == s.poses.len() { s.poses.push(Pose.none()) }
+        let old = s.poses[i]
+        if old.same(now) { continue }
+        if old.on { out.push((old.at, old.size.length() * 0.5)) }
+        if now.on { out.push((now.at, now.size.length() * 0.5)) }
+        s.poses[i] = now
+    }
+    out
+}
+
 /// Shadows of the sun, seen from it in four boxes, blurred into one picture.
 priv fn Stage.shadows(mut s: Stage, world: World, boxes: [Cascade; 4]) needs { Gl } {
     let range = if s.nearer { ZERO_ONE } else { 0 }
+    let stirs = if s.stirred { s.stirs(world) } else { [] }
+    s.stirred = false
     for i in 0u64..4 {
         let c = boxes[i]
-        // The same box over the same objects gives the same shadows.
+        let whole = Patch.whole(c)
+        let part = whole
+        // The same box over the same objects gives the same shadows: only the
+        // part where something moved is drawn again.
         if s.shaded is .Some(old) {
             let o = old[i]
-            if o.center.minus(c.center).length() == 0.0 && o.travel.minus(c.travel).length() == 0.0 && o.right.minus(c.right).length() == 0.0 && o.radius == c.radius && o.blur == c.blur { continue }
+            if o.center.minus(c.center).length() == 0.0 && o.travel.minus(c.travel).length() == 0.0 && o.right.minus(c.right).length() == 0.0 && o.radius == c.radius && o.blur == c.blur {
+                part = patch_of(c, stirs)
+                if part.empty() { continue }
+            }
         }
-        let casts = casts_of(world, s.sets, c)
+        // Each blur reads up to eight pixels away.
+        let last = part.grown(9, 9, c.tile)
+        let across = last.grown(0, 9, c.tile)
+        let first = last.grown(9, 9, c.tile)
+        let casts = casts_of(world, s.sets, c, first)
         s.rows = Gl.floats(0, s.rows, casts.rows, 1)
         let pass = Vec.new<f32>()
         c.push(mut pass, 1.0, 0.0)
         for v in [if s.nearer { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0] { pass.push(v) }
         Gl.into(s.cast_target, 0, 0, c.tile, c.tile)
+        Gl.only(first.x0, first.y0, first.x1 - first.x0, first.y1 - first.y0)
         Gl.state(TEST | WRITE | range | FLATTEN)
         Gl.clear(2, 0.0, 0.0, 0.0, 0.0, 1.0)
         let using = 0
@@ -364,11 +395,13 @@ priv fn Stage.shadows(mut s: Stage, world: World, boxes: [Cascade; 4]) needs { G
         for v in weights { blur.push(v) }
         Gl.state(COLOR | range)
         Gl.into(s.across_target, 0, 0, c.tile, c.tile)
+        Gl.only(across.x0, across.y0, across.x1 - across.x0, across.y1 - across.y0)
         Gl.use_program(s.across)
         Gl.pass(s.across, blur)
         Gl.bind(0, 0, s.cast_depth)
         Gl.cover()
         Gl.into(s.atlas_target, c.x, c.y, c.tile, c.tile)
+        Gl.only(c.x + last.x0, c.y + last.y0, last.x1 - last.x0, last.y1 - last.y0)
         Gl.use_program(s.down)
         Gl.pass(s.down, blur)
         Gl.bind(0, 0, s.across_color)
@@ -513,6 +546,8 @@ pub fn Stage.draw(mut s: Stage, world: World, lens: Lens, w: i32, h: i32, out: i
     Gl.bind(0, 0, t.color)
     Gl.bind(1, 0, if halo != 0 { halo } else { s.white })
     Gl.cover()
+    // Leaves nothing cut for a window that shares this context.
+    Gl.only(0, 0, 0, 0)
 }
 
 priv fn Stage.run(mut s: Stage, world: World, list: [Batch], flags: i32) needs { Gl } {

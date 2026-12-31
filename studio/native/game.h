@@ -108,6 +108,7 @@ static gboolean game_step(gpointer data) {
 }
 
 extern void *bs_binary_current(void);
+extern bool bs_edit_test_hit(void *v, double x, double y, const char *name);
 extern double bs_edit_test_view(void *v);
 extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
@@ -312,9 +313,109 @@ static gboolean play_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+// The full picture (full_view.h) in the edited place, in a play, and the choice
+// between it and the boxes.
+static bool in_output(const char *text) {
+    for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w))
+        if (gtk_widget_get_visible(w) && strstr(gtk_label_get_text(GTK_LABEL(w)), text)) return true;
+    return false;
+}
+// The light behind the part that a script removed at the start.
+static bool light_seen(void) {
+    if (!live.frame) return false;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
+    const uint8_t *p = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.40) * (size_t)cairo_image_surface_get_stride(live.frame) + (size_t)(w / 2) * 4;
+    return p[0] > 200 && p[1] > 200;
+}
+static gboolean full_step(gpointer data) {
+    (void)data;
+    static int wait;
+    static gint64 since;
+    static int64_t pictures;
+    gint64 now = g_get_monotonic_time();
+    require_test(++wait < 1500, "full picture test timeout");
+    int before = test_step;
+    FullView *edit = &full[FULL_EDIT], *play = &full[FULL_PLAY];
+    void *v = bs_binary_current();
+    switch (test_step) {
+    case 0:
+        if (!v || !project_view || !said("Jeu Roblox ouvert")) break;
+        require_test(bs_edit_test_pick(v, "Start"), "Start in Explorer");
+        g_print("full: opened\n");
+        test_step = 1;
+        break;
+    case 1:
+        if (!edit->shown || edit->drawing || edit->missing < 0) break;
+        require_test(edit->total > 0 && !edit->missing, "every shape was read");
+        if (!test_capture("full-edit.png")) break;
+        g_print("full: the edited place, %d files\n", edit->total);
+        require_test(bs_edit_test_filled(v), "the picture fills the view");
+        // The middle of these three in the picture, as points of the 4:3 field.
+        require_test(bs_edit_test_hit(v, 320, 380, "Start") && bs_edit_test_hit(v, 247, 218, "Ball") &&
+                     bs_edit_test_hit(v, 320, 150, "Glow"), "a click finds what is drawn there");
+        pictures = edit->pictures;
+        bs_edit_test_orbit(v);
+        test_step = 2;
+        break;
+    case 2:
+        if (bs_binary_pending() || edit->drawing || edit->pictures == pictures) break;
+        if (!test_capture("full-turned.png")) break;
+        test_click(13);
+        test_step = 3;
+        break;
+    case 3:
+        // `said` would clear the panel: what the game wrote must stay in it.
+        if (!in_output("En jeu")) break;
+        require_test(in_output("loading") && in_output("careful"), "the first lines of the game are in Output");
+        test_step = 4;
+        break;
+    case 4:
+        if (!play->shown || play->missing < 0) break;
+        since = now;
+        pictures = play->pictures;
+        test_step = 5;
+        break;
+    case 5:
+        if (now - since < 2000000) break;
+        g_print("full: %" G_GINT64_FORMAT " pictures of the play in 2 s\n", play->pictures - pictures);
+        require_test(play->shown && play->pictures > pictures, "the play moves in full");
+        require_test(light_seen(), "a part removed at the start is not drawn");
+        if (!test_capture("full-play.png")) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        since = now;
+        pictures = live.pictures;
+        test_step = 6;
+        break;
+    case 6: // The boxes take over at once, without stopping the play.
+        if (now - since < 300000) break;
+        require_test(live_on && !play->shown && !play->child && live.pictures > pictures, "boxes");
+        require_test(!strcmp(gtk_button_get_label(GTK_BUTTON(full_choice)), "Rendu : rapide"), "the choice is named");
+        if (!test_capture("full-fast.png")) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 7;
+        break;
+    case 7: // Everything is told again to a new program.
+        if (!play->shown || play->missing < 0) break;
+        if (!test_capture("full-again.png")) break;
+        require_test(light_seen(), "the new program knows what was removed");
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 8;
+        break;
+    case 8:
+        if (live_on || mode || !edit->shown || edit->drawing) break;
+        require_test(!play->child && !live.frame, "nothing stays behind");
+        g_print("Full OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    if (test_step != before) wait = 0;
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
+    if (g_getenv("BLOODSTUDIO_TEST_FULL")) { g_timeout_add(20, full_step, NULL); return; }
     const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
     if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }
     g_timeout_add(200, game_step, NULL);
