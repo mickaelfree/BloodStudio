@@ -8,6 +8,7 @@
 
 void bs_gui_listen(GtkWidget *view);
 void bs_gui_over(cairo_t *cr);
+char *bs_gui_pointer(void);
 void bs_paint(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 bool bs_snapshot(GtkWindow *win, const char *path);
 
@@ -60,13 +61,15 @@ int64_t bs_try_line(void) {
 }
 void bs_try_copy(uint8_t *out, size_t n) { if (line) memcpy(out, line, MIN(n, strlen(line))); }
 
-// The same signal as a real pointer.
-void bs_try_point(float x, float y) {
+// The same signal as a real pointer. False when the drawing did not hear it.
+bool bs_try_point(float x, float y) {
     g_autoptr(GListModel) all = gtk_widget_observe_controllers(view);
     for (guint i = 0; i < g_list_model_get_n_items(all); i++) {
         g_autoptr(GObject) one = g_list_model_get_item(all, i);
         if (GTK_IS_EVENT_CONTROLLER_MOTION(one)) g_signal_emit_by_name(one, "motion", (double)x, (double)y);
     }
+    g_autofree char *heard = bs_gui_pointer(), *said = g_strdup_printf("%d %d", (int)x, (int)y);
+    return !strcmp(heard, said);
 }
 bool bs_try_shot(const uint8_t *text, size_t n) {
     g_autofree char *path = g_strndup((const char *)text, n);
