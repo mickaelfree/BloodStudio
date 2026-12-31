@@ -61,9 +61,12 @@ part() { span "$1" "$2" "$3" "$work/$1-$2" "${@:4}"; judge "$1-$2" "$work/$1-$2"
 quarter=$(((count + 3) / 4))
 corpus() { plain "$work/corpus" files "${files[@]}" "$work/settings.luau"; judge corpus "$work/corpus" --sources "${files[@]}"; }
 rest() {
-  plain "$work/depth" depth; judge depth "$work/depth" || return 1
-  plain "$work/hand" blood "${hand[@]}"; lune run judge/hand "$work/hand" >"$work/hand.log" 2>&1 || return 1
-  plain "$work/refused" files "${refused[@]}"; lune run judge/refused "$work/refused" >"$work/refused.log" 2>&1
+  local bad=0
+  plain "$work/depth" depth; judge depth "$work/depth" || bad=1
+  plain "$work/extraits" lines extraits.txt; judge extraits "$work/extraits" || bad=1
+  plain "$work/hand" blood "${hand[@]}"; lune run judge/hand "$work/hand" >"$work/hand.log" 2>&1 || bad=1
+  plain "$work/refused" files "${refused[@]}"; lune run judge/refused "$work/refused" >"$work/refused.log" 2>&1 || bad=1
+  return "$bad"
 }
 # Four at a time, as many as the usual machine has cores.
 code=0

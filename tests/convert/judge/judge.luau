@@ -184,6 +184,17 @@ for _, r in all do
 		if string.find(r.name, "^[%a%s]+ %d+$") and verb ~= "programs" then count("too deep for Luau") else bad(r, "Luau ne lit pas la source", why :: string) end
 		continue
 	end
+	if string.find(r.name, "^extrait") then
+		count("short programs")
+		if f.refuse then
+			if not (f.read_luau or f.write_blood) then bad(r, "un programme à refuser est accepté", r.name) end
+			continue
+		end
+		stages(r, true)
+		if f.luau then same(r, f.source, f.luau, "Luau → Luau", false) end
+		if f.back then same(r, f.source, f.back, "Luau → Blood → Luau", false) end
+		continue
+	end
 	if verb == nil and string.find(r.name, " %d+$") then -- depth
 		local n = tonumber(string.match(r.name, "%d+$")) :: number
 		count("deep")

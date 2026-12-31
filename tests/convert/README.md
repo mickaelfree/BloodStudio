@@ -3,6 +3,7 @@
 `bash tests/convert/run.sh [NOMBRE]` éprouve `studio/convert` sur le contrat `docs/CONVERSION.md`. Tout est inventé : aucun script d'un vrai jeu n'entre ici.
 
 - `corpus/` : des exemples dans le style de vrais jeux. Un module est chargé par `require` d'un autre exemple.
+- `extraits.txt` : un petit programme par ligne, une forme de la grammaire à la fois.
 - `hand/` : du Blood exact écrit à la main. `X.luau` dit ce qu'il veut dire ; `X.txt` donne la ligne et un mot du refus.
 - `refused/` : des fichiers Luau à refuser, avec la ligne attendue.
 - `bench/` : le programme Blood qui appelle les convertisseurs, invente des programmes, les abîme et change des arbres. Même numéro, même programme.
