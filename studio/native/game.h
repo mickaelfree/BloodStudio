@@ -111,6 +111,7 @@ extern void *bs_binary_current(void);
 extern double bs_edit_test_view(void *v);
 extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
+extern bool bs_edit_test_dense(void *v);
 
 // tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
 // the game: small, big, loop or screens.
@@ -142,6 +143,7 @@ static gboolean play_step(gpointer data) {
         break;
     case 1:
         if (!test_capture("play-before.png")) break;
+        if (!strcmp(kind, "big")) require_test(bs_edit_test_dense(v), "a large place is drawn");
         view = bs_edit_test_view(v);
         line = g_strdup(gtk_label_get_text(GTK_LABEL(hints)));
         require_test(gtk_widget_is_sensitive(buttons[13]) && gtk_widget_is_sensitive(test_bar), "Play can be clicked");
@@ -184,13 +186,13 @@ static gboolean play_step(gpointer data) {
         if (!strcmp(kind, "screens")) {
             // The first button of the bar at the bottom opens the shop.
             play_point(live.w / 2.0 - 198, live.h - 52);
-            post(132, 1, live.w / 2.0f - 198, live.h - 52);
+            post(152, 1, live.w / 2.0f - 198, live.h - 52);
             since = now;
             test_step = 10;
             break;
         }
         require_test(said("Bad.server.luau:3: "), "script error with its line");
-        post(132, 1, 100, 80); // the button of the game, below the bar of Roblox
+        post(152, 1, 100, 80); // the button of the game, below the bar of Roblox
         test_step = 21;
         break;
     case 21:
@@ -212,7 +214,32 @@ static gboolean play_step(gpointer data) {
             pictures = 1;
         }
         if (now - since < 500000 || !test_capture("play-moved.png")) break;
-        test_step = 8;
+        test_step = 12;
+        break;
+    case 12: { // An error of the play opens its script, on its line.
+        GtkWidget *found = NULL;
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 1);
+        for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w)) {
+            bool error = !g_strcmp0(g_object_get_data(G_OBJECT(w), "level"), "error");
+            require_test(gtk_widget_get_visible(w) == error, "only errors are shown");
+            if (error && strstr(gtk_label_get_text(GTK_LABEL(w)), "Odd.server.luau:3")) found = w;
+        }
+        if (!found) break;
+        if (!test_capture("play-errors.png")) break;
+        open_place(found);
+        test_step = 13;
+        break;
+    }
+    case 13:
+        if (live_on || mode != 0 || !code_shown) break;
+        require_test(cursor_line() == 3, "the line of the error");
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 0);
+        if (!test_capture("play-script.png")) break;
+        require_test(project_key(GDK_KEY_Escape, 0), "back to the game");
+        test_step = 14;
+        break;
+    case 14:
+        test_step = 9;
         break;
     case 8:
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
@@ -223,7 +250,7 @@ static gboolean play_step(gpointer data) {
         if (now - since < 500000 || !test_capture("play-screens.png")) break;
         // The wheel over the list, not over the camera.
         play_point(live.w * 0.21, live.h * 0.5);
-        post(133, 0, 0, -3);
+        post(153, 0, 0, -3);
         pictures = 0;
         test_step = 11;
         break;

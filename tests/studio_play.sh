@@ -82,10 +82,12 @@ game.Players.PlayerAdded:Connect(function(player)
 end)
 local Players = game:GetService("Players")
 print("user " .. Players:GetUserIdFromNameAsync(Players:GetNameFromUserIdAsync(1234)))
+print("sort", Enum.SortOrder.Name == Enum.SortOrder.Name, Enum.SortOrder.Name, Enum.SortOrder.Name.Name, Enum.SortOrder, Enum.SortOrder.Name.EnumType == Enum.SortOrder)
 print("nobody " .. tostring(pcall(Players.GetUserIdFromNameAsync, Players, "Nobody")))
 LUAU
 printf 'task.wait(0.1)\nlocal none = nil\nprint(none.x)\n' >"$code/Bad.server.luau"
 printf 'local x = = 1\n' >"$code/Unread.server.luau"
+printf 'workspace:WaitForChild("Pad").Touched:Wait()\ntask.wait(0.3)\nerror("odd")\n' >"$code/Odd.server.luau"
 "$build/studio" convert "$code/Bad.server.luau" >"$tmp/Late.blood"
 mv "$tmp/Late.blood" "$code/Late.server.blood"
 (cd "$tmp/Small" && find . -type f -exec sha256sum {} + | sort) >"$tmp/before"
@@ -122,6 +124,7 @@ has "$tmp/a" '^log\tinfo\tsrc/ServerScriptService/Main.server.luau:2: ready$'
 has "$tmp/a" '^log\tinfo\t.*hello Joueur$'
 has "$tmp/a" '^log\tinfo\t.*: user 1234$'
 has "$tmp/a" '^log\tinfo\t.*: nobody false'
+has "$tmp/a" '^log\tinfo\t.*: sort true Enum.SortOrder.Name Name SortOrder true$'
 has "$tmp/a" '^gui\t1\d{9}\t.*\tShop(\t|$)'
 has "$tmp/a" '^log\twarn\tsrc/ServerScriptService/Main.server.luau:14: moved$'
 has "$tmp/a" '^log\tinfo\t.*: left$'

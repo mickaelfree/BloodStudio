@@ -256,6 +256,13 @@ const char *bs_edit_test_text(BinaryView *v, int field) {
 void bs_edit_test_neon(BinaryView *v) { gtk_drop_down_set_selected(GTK_DROP_DOWN(v->edit->material), 3); }
 bool bs_edit_test_idle(BinaryView *v) { return v && v->edit && !bs_binary_pending() && !gtk_widget_get_visible(v->edit->note); }
 void bs_edit_test_orbit(BinaryView *v) { bs_motion_begin(&v->motion); bs_motion_offset(&v->motion, 60, 25); }
+// The picture of a large place is there, and a click on its start finds it.
+bool bs_edit_test_dense(BinaryView *v) {
+    if (!v || !bs_picture) return false;
+    uint64_t hit = bs_binary_pick((const BsBinaryFace *)v->faces->data, v->faces->len,
+                                  bs_binary_fit(640, 480), 320, 268, v->styles, v->rows->len);
+    return hit < v->rows->len && !strcmp(((BinaryRow *)g_ptr_array_index(v->rows, hit))->name, "Start");
+}
 double bs_edit_test_view(BinaryView *v) {
     double sum = 0;
     for (guint i = 0; i < v->faces->len; ++i)

@@ -3,8 +3,8 @@
 // This file starts the two processes, carries lines and keys, and shows the
 // pixels. The world, the movement and the picture are made in live.blood.
 //
-// 130 is an answer of the game, or `fail` and a reason. 131 turns the camera,
-// 132 is a click, 133 the wheel and 134 a key with its Roblox name.
+// 150 is an answer of the game, or `fail` and a reason. 151 turns the camera,
+// 152 is a click, 153 the wheel and 154 a key with its Roblox name.
 static struct {
     GtkWidget *page, *view, *note, *before;
     GCancellable *stop;
@@ -25,6 +25,7 @@ void bs_gui_listen(GtkWidget *view);
 void bs_gui_draw(const uint8_t *data, size_t size);
 void bs_gui_over(cairo_t *cr);
 char *bs_gui_pointer(void);
+void bs_binary_picture(const uint8_t *pixels, size_t n); // binary_paint.h
 
 static void live_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)area; (void)data;
@@ -55,7 +56,7 @@ static void live_drag_update(GtkGestureDrag *g, double x, double y, gpointer dat
     if (!live.turned && x * x + y * y < 16) return;
     (void)g;
     live.turned = true;
-    post(131, 0, (float)(x - live.last_x), (float)(y - live.last_y));
+    post(151, 0, (float)(x - live.last_x), (float)(y - live.last_y));
     live.last_x = x;
     live.last_y = y;
 }
@@ -64,12 +65,12 @@ static void live_drag_end(GtkGestureDrag *g, double x, double y, gpointer data) 
     (void)x; (void)y; (void)data;
     double from_x, from_y;
     if (live.turned || !gtk_gesture_drag_get_start_point(g, &from_x, &from_y)) return;
-    post(132, (int)gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g)), (float)from_x, (float)from_y);
+    post(152, (int)gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g)), (float)from_x, (float)from_y);
 }
 
 static gboolean live_wheel(GtkEventControllerScroll *c, double dx, double dy, gpointer data) {
     (void)c; (void)dx; (void)data;
-    post(133, 0, 0, (float)-dy);
+    post(153, 0, 0, (float)-dy);
     return TRUE;
 }
 
@@ -108,7 +109,7 @@ static void live_key(guint key, bool down) {
     if (!name) return;
     if (!live_held) live_held = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     if (down ? !g_hash_table_add(live_held, g_strdup(name)) : !g_hash_table_remove(live_held, name)) return;
-    bs_path(134, name);
+    bs_path(154, name);
     ((Input *)g_queue_peek_tail(&queue))->value = down;
 }
 
@@ -130,7 +131,7 @@ static void live_blur(GtkEventControllerFocus *c, gpointer data) {
     GHashTableIter all;
     gpointer name;
     g_hash_table_iter_init(&all, live_held);
-    while (g_hash_table_iter_next(&all, &name, NULL)) bs_path(134, name);
+    while (g_hash_table_iter_next(&all, &name, NULL)) bs_path(154, name);
     g_hash_table_remove_all(live_held);
 }
 
@@ -163,7 +164,7 @@ static void live_build(void) {
 
 static void live_failed(const char *reason) {
     g_autofree char *text = g_strdup_printf("fail\t%s\n", reason);
-    bs_path(130, text);
+    bs_path(150, text);
 }
 
 static void live_flush(void);
@@ -200,7 +201,7 @@ static void live_got(GObject *source, GAsyncResult *result, gpointer data) {
     // Only one step is asked at a time, so an answer ends the text.
     if (g_str_has_suffix(live.answer->str, "\n.\n") || !strcmp(live.answer->str, ".\n")) {
         g_string_truncate(live.answer, live.answer->len - 2);
-        bs_path(130, live.answer->str);
+        bs_path(150, live.answer->str);
         g_string_truncate(live.answer, 0);
     }
     live_read();
@@ -333,10 +334,11 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 28 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 30 of bs_set and bs_get. live.blood gives them names.
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
     if (field == 27) { bs_gui_draw(text, n); return; }
+    if (field == 30) { bs_binary_picture(text, n); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);
@@ -344,6 +346,11 @@ static void live_set(int32_t field, const uint8_t *text, size_t n) {
         return;
     }
     g_autofree char *s = copy_text(text, n);
+    if (field == 29) {
+        g_auto(GStrv) cells = g_strsplit(s, "\t", 4);
+        if (g_strv_length(cells) == 4) write_log_at(cells[3], cells[0], cells[1], cells[2]);
+        return;
+    }
     if (field == 20) {
         char *parts = strchr(s, '\n');
         if (parts) *parts++ = 0;
