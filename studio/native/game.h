@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Run the studio command beside this program without blocking the window.
+static bool said(const char *text);
 static guint game_timer;
 static bool game_busy;
 // A save that arrives during an update is shared as soon as it ends.
@@ -77,14 +78,18 @@ static gboolean game_step(gpointer data) {
         test_step = 2;
         break;
     case 2:
-        if (mode != 1 || !strstr(gtk_label_get_text(GTK_LABEL(message)), "YOU WIN")) break;
+        // Only the scripts of the game decide who wins.
+        if (mode != 1 || !live_on || !said(" wins")) break;
         g_print("scripts ran\n"); fflush(stdout);
+        test_step = 20;
+        break;
+    case 20:
         if (!test_capture("game-play.png")) break;
         test_click(15);
         test_step = 3;
         break;
     case 3:
-        if (mode != 0) break;
+        if (mode != 0 || live_on) break;
         test_click(9);
         test_step = 4;
         break;
@@ -102,8 +107,109 @@ static gboolean game_step(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
+extern void *bs_binary_current(void);
+extern double bs_edit_test_view(void *v);
+extern bool bs_edit_test_pick(void *v, const char *name);
+extern const char *bs_edit_test_name(void *v);
+
+// tests/studio_play.sh plays invented games here. BLOODSTUDIO_TEST_PLAY names
+// the game: small, big or loop.
+static gboolean play_step(gpointer data) {
+    const char *kind = data;
+    static int wait, pictures;
+    static double view;
+    static char *line;
+    static gint64 last, slowest, since;
+    static int64_t frames;
+    gint64 now = g_get_monotonic_time();
+    if (last && now - last > slowest) slowest = now - last;
+    last = now;
+    require_test(++wait < 1200, "play test timeout");
+    int before = test_step;
+    void *v = bs_binary_current();
+    switch (test_step) {
+    case 0:
+        if (!v || !project_view || !said("Jeu Roblox ouvert")) break;
+        require_test(bs_edit_test_pick(v, "Start"), "Start in Explorer");
+        test_step = 1;
+        break;
+    case 1:
+        if (!test_capture("play-before.png")) break;
+        view = bs_edit_test_view(v);
+        line = g_strdup(gtk_label_get_text(GTK_LABEL(hints)));
+        require_test(gtk_widget_is_sensitive(buttons[13]) && gtk_widget_is_sensitive(test_bar), "Play can be clicked");
+        test_click(13);
+        slowest = 0;
+        test_step = 2;
+        break;
+    case 2:
+        if (!live_on || !test_capture("play-loading.png")) break;
+        if (strcmp(kind, "small")) { test_step = 5; break; }
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 3;
+        break;
+    case 3:
+        if (live_on || !said("Partie arrêtée. Le jeu est intact.")) break;
+        require_test(mode == 0 && gtk_stack_get_visible_child(GTK_STACK(stack)) == canvas, "loading cancelled");
+        test_click(13);
+        test_step = 5;
+        break;
+    case 5:
+        if (!strcmp(kind, "loop")) {
+            if (!said("Loop.server.luau:3")) break;
+            require_test(!live_on && mode == 0, "the play stopped, not the editor");
+            test_step = 9;
+            break;
+        }
+        if (!said("En jeu")) break;
+        since = now;
+        frames = live.pictures;
+        wait = 0;
+        test_step = 6;
+        break;
+    case 6: // Let it run for two seconds, then look.
+        if (now - since < 2000000) break;
+        g_print("%s: %" G_GINT64_FORMAT " pictures in 2 s, longest pause %d ms\n", kind, live.pictures - frames, (int)(slowest / 1000));
+        require_test(live.pictures - frames >= 20, "the play moves in real time");
+        if (!test_capture("play-start.png")) break;
+        if (!strcmp(kind, "big")) { test_step = 8; break; }
+        require_test(said("Bad.server.luau:3: "), "script error with its line");
+        gtk_widget_grab_focus(live.view);
+        require_test(live_pressed(GDK_KEY_w, 0), "walk");
+        test_step = 7;
+        break;
+    case 7: // The pad teleports the player and changes the world.
+        if (!pictures) {
+            if (!said("Main.server.luau:14: moved")) break;
+            keys = 0;
+            since = now;
+            pictures = 1;
+        }
+        if (now - since < 500000 || !test_capture("play-moved.png")) break;
+        test_step = 8;
+        break;
+    case 8:
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 9;
+        break;
+    case 9:
+        if (live_on || mode != 0) break;
+        require_test(gtk_stack_get_visible_child(GTK_STACK(stack)) == canvas && !timer, "back to the edited game");
+        require_test(bs_edit_test_view(v) == view && !strcmp(bs_edit_test_name(v), "Start"), "camera and selection kept");
+        require_test(!strcmp(line, gtk_label_get_text(GTK_LABEL(hints))), "same line under the window");
+        if (!test_capture("play-after.png")) break;
+        g_print("Play OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    if (test_step != before) wait = 0;
+    return G_SOURCE_CONTINUE;
+}
+
 void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
+    const char *play = g_getenv("BLOODSTUDIO_TEST_PLAY");
+    if (play) { g_timeout_add(20, play_step, (gpointer)play); return; }
     g_timeout_add(200, game_step, NULL);
 }

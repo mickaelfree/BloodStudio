@@ -145,7 +145,13 @@ void bs_wheel_pointer(float *x,float *y) {
 static bool project_view, code_shown, remounting;
 static GtkWidget *code_page;
 static GtkTextBuffer *code_text;
+// A whole game is being played, see live.h.
+static bool live_on;
+static bool live_pressed(guint key,GdkModifierType state);
+static void live_key(guint key,bool down);
+void bs_live_stop(void);
 static bool docked_command(int id) {
+    if (project_view && (id==13 || id==14 || id==15)) return true;
     return id==80 || id==81 || (project_view && (id==2 || id==74 || id==61 || id==65 || id==66 || id==75 || id==76 || id==90 || id==97 || id==98));
 }
 static bool project_key(guint key,GdkModifierType state);
@@ -172,8 +178,10 @@ static void request(int id);
 static void expand(bool server,bool on);
 static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)data;
+    if (live_on && !bs_account_visible()) return live_pressed(key,state);
     if (binary_dock) {
         if (project_view && project_key(key,state)) return TRUE;
+        if (project_view && key==GDK_KEY_F5 && !(state&GDK_SHIFT_MASK)) { post(13,0,0,0); return TRUE; }
         if (key==GDK_KEY_Escape || ((state&GDK_CONTROL_MASK) && gdk_keyval_to_lower(key)==GDK_KEY_w)) {
             bs_close_binary();
             return TRUE;
@@ -229,12 +237,17 @@ static gboolean pressed(GtkEventControllerKey *c,guint key,guint code,GdkModifie
 }
 static void released(GtkEventControllerKey *c,guint key,guint code,GdkModifierType state,gpointer data) {
     (void)c; (void)code; (void)state; (void)data; keys &= ~key_bit(key);
+    if (live_on) live_key(key,false);
 }
 static void blur(GtkEventControllerFocus *c,gpointer data) { (void)c; (void)data; keys=0; }
 static gboolean tick(gpointer data) {
     (void)data;
     gint64 now = g_get_monotonic_time();
-    post(39,keys,(now-last_tick)/1000000.0,0);
+    float dt = (now-last_tick)/1000000.0;
+    // A slow picture must not leave a queue of late ticks.
+    Input *tail = g_queue_peek_tail(&queue);
+    if (tail && tail->kind==39) { tail->x+=dt; tail->value=keys; }
+    else post(39,keys,dt,0);
     last_tick=now;
     return G_SOURCE_CONTINUE;
 }
@@ -345,6 +358,7 @@ static char *local_source(const char *path, const char *suffix, const gsize limi
 
 #include "gameplay.h"
 #include "project.h"
+#include "live.h"
 
 bool bs_init(void) {
     g_set_application_name("BloodStudio");
@@ -422,6 +436,7 @@ void bs_row(int32_t id,bool selected,const uint8_t *text,size_t n,const uint8_t 
     append(rows,button);
 }
 void bs_set(int32_t field,const uint8_t *text,size_t n) {
+    if (field>=20) { live_set(field,text,n); return; }
     g_autofree char *s=copy_text(text,n);
     if (field==8) { write_log(s); return; }
     if (field==9) gtk_window_set_title(win,s);
@@ -455,7 +470,8 @@ uint64_t bs_get(int32_t field,uint8_t *out,size_t cap) {
         GtkTextIter start,end;
         gtk_text_buffer_get_bounds(code_text,&start,&end);
         text=source=gtk_text_buffer_get_text(code_text,&start,&end,TRUE);
-    } else text=current.path;
+    } else if (field>=20) text=source=live_get(field);
+    else text=current.path;
     size_t n=text ? strlen(text) : 0;
     if(n && n<=cap) memcpy(out,text,n);
     return n;
@@ -483,7 +499,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
         if(i==70 || i==71 || i==68 || i==72 || i==73 || i==85 || i==88 || i==92 || i==94) enable=!mode;
         if(i==78 || i==79) enable=page && !mode;
         if(i==97) enable=!mode;
-        if(i==98) enable=project_view;
+        if(i==98) enable=project_view && !mode;
         if(project_view && !docked_command(i)) enable=false;
         for(GSList *link=instances[i];link;link=link->next) {
             GtkWidget *w=link->data;
@@ -492,7 +508,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
                 (gtk_widget_has_css_class(w,"tab") && i==(page ? 17 : 16)));
         }
     }
-    if (binary_dock) return;
+    if (binary_dock || live_on) return;
     if(page) visible(bars[2],true);
     visible(props,selected);
     static bool previously_selected;
@@ -504,7 +520,7 @@ void bs_refresh(int32_t next,int32_t selected_tool,bool selected,bool code,bool 
     filter(GTK_EDITABLE(find),NULL);
     gtk_stack_set_visible_child_name(GTK_STACK(stack),page ? "source" : "scene");
 }
-void bs_focus(void) { if (!binary_dock) gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
+void bs_focus(void) { if (!binary_dock && !live_on) gtk_widget_grab_focus(page ? (shown(script_query)?script_query:script) : canvas); }
 void bs_redraw(void) { gtk_widget_queue_draw(canvas); }
 void bs_dialog(int32_t kind) {
     bs_choose(win,kind,kind==41 ? "Place.rbxlx" : kind==93 ? "studio_orbit.blood" : NULL);
@@ -527,6 +543,8 @@ int32_t bs_next(int32_t *value,float *x,float *y) {
         // Allow layout, dirty tracking and the test harness exit. 122 is the
         // answer of a studio command, 121 to 129 belong to an open project.
         if (!binary_dock || ev->kind==34 || ev->kind==33 || ev->kind==91 || ev->kind==122) break;
+        // 130 to 139 and the clock belong to a game being played.
+        if (live_on && (ev->kind==39 || ev->kind==90 || ev->kind==105 || (ev->kind>=130 && ev->kind<140))) break;
         if (project_view && (docked_command(ev->kind) || ev->kind==40 || (ev->kind>120 && ev->kind<130))) break;
         g_free(ev->path);
         g_free(ev);
@@ -539,6 +557,7 @@ static void photo_shutdown(void);
 static void shot_shutdown(void);
 void bs_follow_game(bool on);
 void bs_quit(void) {
+    bs_live_stop();
     if (binary_dock) bs_unmount_binary();
     fitting_close();
     photo_shutdown();
