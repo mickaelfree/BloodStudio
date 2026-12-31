@@ -23,6 +23,8 @@ tests/*.blood        →  tests natifs, absents du jeu
 studio.game          →  name MonJeu
 ```
 
+Un jeu Roblox déjà existant a un dossier un peu différent : [`docs/ROBLOX.md`](ROBLOX.md).
+
 Un fichier par carte, écran ou script : deux agents peuvent travailler sur le même jeu sans se gêner.
 
 ## La commande `studio`
@@ -81,12 +83,11 @@ Test : `make smoke-editor`.
 
 ## Limites actuelles
 
-- Le fichier produit est un `.rbxlx`. Le `.rbxl` binaire est la tâche `moteur-rbxl`.
+- Le fichier produit est un `.rbxlx`. Le `.rbxl` binaire est en cours : [`docs/ROBLOX.md`](ROBLOX.md).
 - Roblox ne joue que des sons déjà envoyés sur son site. Ajouter `asset NUMÉRO` dans le `.sound` pour créer l'objet Sound.
 - Les métriques décrivent le jeu et ses parties simulées. Les vrais chiffres des joueurs demandent un accès à l'API Roblox.
 - Les cartes contiennent des blocs, points d'apparition et sièges.
 - Il reste du Python et du Node autour des outils. Ils sont remplacés tâche par tâche.
-- L'ouverture sans perte d'un `.rbxl` existant n'est pas prise en charge.
 
 ## Le swarm
 

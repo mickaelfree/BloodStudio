@@ -1,0 +1,63 @@
+# Récupérer, modifier et mettre à jour un jeu Roblox existant
+
+Ce document est le contrat commun des agents. Les signatures sont dans `studio/rbxl`, `studio/rbxlx`, `studio/project` et `studio/cloud`.
+
+## Le dossier d'un jeu existant
+
+```
+studio.game                    name MonJeu
+                               place 123456        (facultatif)
+                               version 17          (dernière version reçue)
+base/Place.rbxl                fichier d'origine, jamais modifié à la main
+tree.txt                       liste des objets, pour lire et chercher ; générée
+src/<chemin>/Nom.server.luau   Script
+src/<chemin>/Nom.client.luau   LocalScript
+src/<chemin>/Nom.luau          ModuleScript
+changes/*.edit                 modifications des autres objets
+code/ maps/ models/ ui/ …      ajouts en Blood, comme un jeu neuf
+```
+
+Le jeu final est **base + src + changes + ajouts en Blood**. Sans changement, le résultat est identique à l'origine, octet pour octet. Un type inconnu est conservé tel quel.
+
+`tree.txt` contient une ligne par objet : chemin, tabulation, classe. Un chemin s'écrit `Workspace/Map/Door[2]` (deuxième `Door` du même parent). `/ [ ] %` et les octets de contrôle d'un nom sont écrits `%2F`, etc. Un script qui contient des enfants garde le même nom de fichier ; ses enfants vont dans un dossier `Nom/`. Deux scripts de même chemin de fichier : le second devient `Nom[2].server.luau`. Une classe de script dont `RunContext` change le comportement reste une `Script`. Un script supprimé de `src` est supprimé du jeu ; un fichier nouveau crée un script, et les dossiers absents deviennent des `Folder`.
+
+## Un fichier `changes/*.edit`
+
+Une commande par ligne, fichiers appliqués par ordre alphabétique :
+
+```
+# commentaire
+set Workspace/Map/Door Transparency 0.5
+set Workspace/Map/Door Size 4 8 1
+set Workspace/Map/Door Material:Enum 256
+add Workspace/Map Part Lamp
+remove Workspace/Map/OldWall
+move Workspace/Map/Chair Workspace/Furniture
+rename Workspace/Map/Chair Bench
+```
+
+Un nom avec une espace se met entre guillemets, `"Workspace/My Map"`. `Propriété:Type` précise le type d'une propriété absente. Chaque erreur donne le fichier et la ligne.
+
+## Forme texte des valeurs
+
+`string` texte échappé avec `\n \r \t \\` et `\xNN` ; `bool` true/false ; `int32 int64 float32 float64` nombre le plus court qui redonne la même valeur ; `Vector2 Vector3 UDim UDim2 Color3 NumberRange Rect` nombres séparés par une espace ; `Color3uint8` #RRGGBB ; `BrickColor Enum` nombre ; `CFrame` 12 nombres : position puis rotation par lignes ; `Ref` chemin, ou `nil` ; `SharedString` et les autres : `?`, non modifiables.
+
+## Les commandes
+
+| Commande | Effet |
+| --- | --- |
+| `studio import FICHIER.rbxl DOSSIER` | Crée le projet à partir d'un fichier local. |
+| `studio pull DOSSIER [PLACE_ID]` | Première fois : télécharge le jeu. Ensuite : reçoit la nouvelle version sans écraser le travail local. |
+| `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |
+| `studio push DOSSIER` | Envoie un brouillon. |
+| `studio push DOSSIER --live PLACE_ID` | Publie pour les joueurs. Le numéro répété sert de confirmation. |
+| `studio versions DOSSIER` | Donne la dernière version en ligne. |
+| `studio rollback DOSSIER VERSION PLACE_ID` | Remet une ancienne version. |
+
+Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
+
+`push` s'arrête si la version en ligne n'est plus celle de `studio.game`, si `build` a une erreur, ou si le jeu contient une classe que Roblox demande de publier depuis Studio (`PartOperation` et ses dérivées, `SurfaceAppearance`, `EditableImage`, `EditableMesh`, `BaseWrap` et ses dérivées). Il liste les changements avant l'envoi.
+
+## La clé
+
+Lue dans la variable `ROBLOX_API_KEY`. Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
