@@ -32,7 +32,10 @@ function bytecode.of(source: string): (string?, string?)
 	while byte() ~= 0 do int() end
 	local kept = 0
 	for _ = 1, int() do
+		table.insert(out, string.sub(code, kept + 1, at))
+		-- The size depends on the line number too.
 		local size = int()
+		kept = at
 		local stop = at + size
 		at += 5
 		local types = int()

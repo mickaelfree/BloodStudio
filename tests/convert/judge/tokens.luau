@@ -40,6 +40,9 @@ local TWO = { [".."] = true, ["=="] = true, ["~="] = true, ["<="] = true, [">="]
 	["+="] = true, ["-="] = true, ["*="] = true, ["/="] = true, ["%="] = true, ["^="] = true }
 local SKIP = { ["("] = true, [")"] = true, [";"] = true, [","] = true }
 
+local KEYWORDS = " and break do else elseif end false for function if in local nil not or repeat return then true until while "
+function tokens.keyword(name: string): boolean return string.find(KEYWORDS, ` {name} `, 1, true) ~= nil end
+
 -- Words without brackets and separators, then the lines of all comments, sorted.
 function tokens.of(source: string): ({ string }, { string })
 	local raw: { string }, notes: { string } = {}, {}
@@ -49,11 +52,13 @@ function tokens.of(source: string): ({ string }, { string })
 		local stop = from
 		while true do
 			local c = string.sub(source, stop, stop)
-			if c == "\\" then stop += 2
+			if c == "\\" then
+				-- The brace of `\u{…}` opens nothing.
+				stop += if string.sub(source, stop + 1, stop + 2) == "u{" then 3 else 2
 			elseif c == "`" or c == "{" or c == "" then
 				table.insert(raw, "'" .. decode(string.sub(source, from, stop - 1)))
 				if c == "{" then table.insert(holes, 0) end
-				table.insert(raw, if c == "{" then "`{" else "``")
+				if c == "{" then table.insert(raw, "`{") end
 				at = stop + 1
 				return
 			else stop += 1 end
@@ -129,9 +134,19 @@ function tokens.of(source: string): ({ string }, { string })
 			i += 3
 			continue
 		end
+		if token == "else" and raw[i + 1] == "if" then
+			table.insert(out, "elseif")
+			i += 2
+			continue
+		end
+		if token == "`{" and raw[i + 2] == "}`" and string.sub(raw[i + 1], 1, 1) == "'" and #out > 0 then
+			-- `a{"b"}c` says the same as `abc`.
+			out[#out] ..= string.sub(raw[i + 1], 2) .. string.sub(raw[i + 3], 2)
+			i += 4
+			continue
+		end
 		if token == "function" and raw[i + 1] ~= "(" and raw[i + 1] ~= "<" and before ~= "local" then
-			-- function a.b:c(x)
-			table.insert(out, token)
+			-- `function a.b:c(x)` is `a.b.c = function(self, x)`
 			i += 1
 			local method = false
 			while raw[i] ~= "(" and raw[i] ~= "<" do
@@ -139,6 +154,8 @@ function tokens.of(source: string): ({ string }, { string })
 				table.insert(out, if raw[i] == ":" then "." else raw[i])
 				i += 1
 			end
+			table.insert(out, "=")
+			table.insert(out, token)
 			while raw[i] ~= "(" do table.insert(out, raw[i]); i += 1 end
 			if method then table.insert(out, "self") end
 			continue
@@ -146,7 +163,7 @@ function tokens.of(source: string): ({ string }, { string })
 		if token == "=" and raw[i + 1] == "nil" then
 			-- `local x: T = nil`, up to the word `local`, with nothing else to assign.
 			local j = i - 1
-			while j > 0 and raw[j] ~= "local" and raw[j] ~= "=" and i - j < 60 do j -= 1 end
+			while j > 0 and raw[j] ~= "local" and raw[j] ~= "=" and i - j < 4000 do j -= 1 end
 			local next = raw[i + 2]
 			if raw[j] == "local" and (next == nil or string.find(next, "^[%a_]") and next ~= "and" and next ~= "or" or next == ";") then
 				i += 2
