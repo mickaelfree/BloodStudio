@@ -60,7 +60,7 @@ Une boucle `while task.wait() do` commence à 30 tours par seconde, puis ralenti
 - Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur. Un bloc soudé ne suit pas l'autre.
 - Serveur et clients partagent le même processus et les mêmes objets. Les règles de réplication et de sécurité de Roblox ne sont pas reproduites.
 - Une fonction Roblox absente arrête le script avec une erreur, pour ne pas cacher le problème.
-- 1 seconde de calcul au plus, 2 Mio de source.
+- 1 seconde de calcul au plus, 24 Mio de source.
 
 Pour un jeu existant :
 

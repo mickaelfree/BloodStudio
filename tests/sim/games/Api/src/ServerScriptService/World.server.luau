@@ -95,4 +95,12 @@ for _, i in pairs(places) do table.insert(order, i) end
 for folder, i in places do table.insert(order, i) places[folder] = nil end
 assert(next(places) == nil and table.concat(order, " ") == "1 2 3 4 5 6 7 8 9 10 11 12 1 2 3 4 5 6 7 8 9 10 11 12")
 assert(not pcall(function() for _ in workspace do end end))
+-- Stored sequences and fonts are real values, and can be replaced.
+local glow, label = workspace.Glow, workspace.Label
+assert(glow.Transparency.Keypoints[2].Value == 0.75 and glow.Color.Keypoints[1].Value == Color3.new(1, 0, 0))
+glow.Transparency = NumberSequence.new(0)
+assert(label.FontFace.Weight.Value == 700)
+label.FontFace = Font.fromName("Arial")
+workspace.Flag.Value = 1 :: any
+assert(workspace.Flag.Value == true)
 print("world fine")

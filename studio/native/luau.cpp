@@ -18,11 +18,18 @@
 
 namespace {
 constexpr size_t MiB = 1024 * 1024;
-constexpr size_t maxSource = 2 * MiB;
-constexpr size_t maxUpdates = 2048;
-constexpr size_t maxLog = 4096;
-char source[maxSource + 1], logText[maxLog];
-double updates[maxUpdates][10];
+// `--game` plays a whole existing game for the studio command. The editor
+// never passes it: its Play button keeps the small limits.
+struct Limits {
+    size_t source, updates, log, heap, memory;
+    rlim_t cpu;
+    unsigned seconds;
+};
+constexpr Limits small{2 * MiB, 2048, 4096, 48 * MiB, 192 * MiB, 1, 3};
+constexpr Limits whole{24 * MiB, 65536, 256 * 1024, 640 * MiB, 2048 * MiB, 20, 30};
+Limits most = small;
+char *source, *logText;
+double (*updates)[10];
 size_t updateCount, logSize, heapBytes;
 bool truncated;
 
@@ -44,19 +51,19 @@ bool limit(int kind, rlim_t soft, rlim_t hard) {
 
 bool restrictProcess() {
     if (clearenv() != 0 || !std::setlocale(LC_ALL, "C") ||
-        !limit(RLIMIT_CORE, 0, 0) || !limit(RLIMIT_AS, 192 * MiB, 192 * MiB) ||
-        !limit(RLIMIT_CPU, 1, 2))
+        !limit(RLIMIT_CORE, 0, 0) || !limit(RLIMIT_AS, most.memory, most.memory) ||
+        !limit(RLIMIT_CPU, most.cpu, most.cpu + 1))
         return false;
     if (std::signal(SIGXCPU, timeout) == SIG_ERR || std::signal(SIGALRM, timeout) == SIG_ERR)
         return false;
-    alarm(3);
+    alarm(most.seconds);
     return true;
 }
 
 // Count only allocations owned by the VM. RLIMIT_AS separately bounds the compiler.
 void* allocate(void*, void* ptr, size_t oldSize, size_t size) {
     if (!ptr) oldSize = 0;
-    if (size > 48 * MiB - (heapBytes - oldSize))
+    if (size > most.heap - (heapBytes - oldSize))
         return nullptr;
     void* memory = nullptr;
     if (size == 0)
@@ -93,7 +100,7 @@ bool isSource(std::string_view text) {
 }
 
 // Do not split UTF-8, pass terminal escapes, or let print() crowd out failures.
-void append(std::string_view text, size_t limit = maxLog - 640) {
+void append(std::string_view text, size_t limit = most.log - 640) {
     while (!text.empty()) {
         size_t n = scalar(text);
         unsigned char c = text[0];
@@ -136,8 +143,8 @@ int logWarn(lua_State* state) { return logArgs(state, true); }
 int update(lua_State* state) {
     if (lua_gettop(state) != 10)
         luaL_error(state, "expected 10 fields per Part");
-    if (updateCount >= maxUpdates)
-        luaL_error(state, "too many updates (maximum 2048)");
+    if (updateCount >= most.updates)
+        luaL_error(state, "too many updates (maximum %d)", int(most.updates));
     for (int i = 0; i < 10; ++i) {
         if (lua_type(state, i + 1) != LUA_TNUMBER)
             luaL_error(state, "expected numeric Part fields");
@@ -182,38 +189,46 @@ int run(size_t size) {
     std::free(code);
     int status = load ? 2 : lua_pcall(state, 0, 0, 0) == 0 ? 0 : 3;
     if (status) {
-        append(load ? "\nLuau compile: " : "\nLuau runtime: ", maxLog - 64);
+        append(load ? "\nLuau compile: " : "\nLuau runtime: ", most.log - 64);
         if (lua_type(state, -1) == LUA_TSTRING) {
             size_t len;
             const char* reason = lua_tolstring(state, -1, &len);
-            append({reason, len}, maxLog - 64);
+            append({reason, len}, most.log - 64);
         } else {
-            append("non-string error", maxLog - 64);
+            append("non-string error", most.log - 64);
         }
-        append("\n", maxLog - 64);
+        append("\n", most.log - 64);
     }
     lua_close(state);
     return status;
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--game") most = whole;
     if (!restrictProcess()) {
         std::fputs("Luau: cannot establish resource limits\n", stderr);
         return 1;
     }
-    size_t size = std::fread(source, 1, sizeof(source), stdin);
-    if (std::ferror(stdin) || size > maxSource || !isSource({source, size})) {
-        std::fputs("Luau: expected UTF-8 source up to 2 MiB\n", stderr);
+    source = static_cast<char*>(std::malloc(most.source + 1));
+    logText = static_cast<char*>(std::malloc(most.log));
+    updates = static_cast<double(*)[10]>(std::malloc(most.updates * sizeof(*updates)));
+    if (!source || !logText || !updates) {
+        std::fputs("Luau: not enough memory\n", stderr);
+        return 1;
+    }
+    size_t size = std::fread(source, 1, most.source + 1, stdin);
+    if (std::ferror(stdin) || size > most.source || !isSource({source, size})) {
+        std::fprintf(stderr, "Luau: expected UTF-8 source up to %zu MiB\n", most.source / MiB);
         return 1;
     }
     int result = 1;
     try {
         result = run(size);
     } catch (const std::exception&) {
-        append("\nLuau: compiler or VM limit exceeded\n", maxLog - 64);
+        append("\nLuau: compiler or VM limit exceeded\n", most.log - 64);
     }
-    if (truncated) append("\n[output truncated]\n", maxLog - 32);
+    if (truncated) append("\n[output truncated]\n", most.log - 32);
     std::fwrite(logText, 1, logSize, stderr);
     if (result) return result;
     for (size_t i = 0; i < updateCount; ++i) {

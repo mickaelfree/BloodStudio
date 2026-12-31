@@ -43,14 +43,14 @@ for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
 
 # A big game near the limit still runs in time. Over the limit, the reason is clear.
-"$player" large 14000 10 >"$tmp/big.luau"
-"$luau" <"$tmp/big.luau" >"$tmp/big.parts" 2>"$tmp/big"
-grep -q '^@end 0 14000 0$' "$tmp/big"
-"$player" large 100 85 >"$tmp/code.luau"
-"$luau" <"$tmp/code.luau" >"$tmp/big.parts" 2>"$tmp/big"
+"$player" large 40000 10 >"$tmp/big.luau"
+"$luau" --game <"$tmp/big.luau" >"$tmp/big.parts" 2>"$tmp/big"
+grep -q '^@end 0 40000 0$' "$tmp/big"
+"$player" large 100 600 >"$tmp/code.luau"
+"$luau" --game <"$tmp/code.luau" >"$tmp/big.parts" 2>"$tmp/big"
 grep -q '^@end 0 100 0$' "$tmp/big"
-"$player" large 100 120 >"$tmp/huge.luau"
-"$luau" <"$tmp/huge.luau" >"$tmp/big.parts" 2>"$tmp/big"
+"$player" large 100 1300 >"$tmp/huge.luau"
+"$luau" --game <"$tmp/huge.luau" >"$tmp/big.parts" 2>"$tmp/big"
 grep -q '^@end 1 0 0$' "$tmp/big"
 grep '^@error this game is too big for the simulator: .* Biggest scripts: ServerScriptService/Script' "$tmp/big"
 echo "existing games test passed"
