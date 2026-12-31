@@ -42,7 +42,7 @@ Ordre : base, puis `src`, puis `changes`, ligne à ligne. Un chemin désigne l'a
 
 ## Forme texte des valeurs
 
-`string` texte échappé avec `\n \r \t \\` et `\xNN` ; `bool` true/false ; `int32 int64 float32 float64` nombre le plus court qui redonne la même valeur ; `Vector2 Vector3 UDim UDim2 Color3 NumberRange Rect` nombres séparés par une espace ; `Color3uint8` #RRGGBB ; `BrickColor Enum` nombre ; `CFrame` 12 nombres : position puis rotation par lignes ; `Ref` chemin, ou `nil` ; `ColorSequence` `temps r g b enveloppe` répété ; `NumberSequence` `temps valeur enveloppe` répété ; `Font` `poids style famille` ; `Content` adresse échappée comme un texte, vide pour aucun contenu ; `SharedString` et les autres : `?`, non modifiables.
+`string` texte échappé avec `\n \r \t \\` et `\xNN` ; `bool` true/false ; `int32 int64 float32 float64` nombre le plus court qui redonne la même valeur ; `Vector2 Vector3 UDim UDim2 Color3 NumberRange Rect` nombres séparés par une espace ; `Color3uint8` #RRGGBB ; `BrickColor Enum` nombre ; `CFrame` 12 nombres : position puis rotation par lignes ; `Ref` chemin, ou `nil` ; `ColorSequence`, `NumberSequence`, `Font`, `Content`, `Ray`, `Faces`, `Axes`, `PhysicalProperties`, `OptionalCFrame` : voir `studio/rbxl/README.md` ; `ColorSequence` `temps r g b enveloppe` répété ; `NumberSequence` `temps valeur enveloppe` répété ; `Font` `poids style famille` ; `Content` adresse échappée comme un texte, vide pour aucun contenu ; `SharedString` (dont `Tags`), `UniqueId` et les autres : `?`, non modifiables.
 
 Après `add`, une colonne déjà présente prend la valeur par défaut du type, et `properties` et `kind` la listent. Celui qui ajoute pose les valeurs utiles de la classe.
 

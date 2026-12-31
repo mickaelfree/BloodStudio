@@ -27,10 +27,10 @@ grep -q 'coins' "$game/src/ServerScriptService/Main.server.luau"
 
 # Edit a script, a property and add a map written in Blood.
 echo '-- edited' >>"$game/src/ServerScriptService/Main.server.luau"
-echo 'set Workspace/Arena/Ground Color3uint8 #112233' >"$game/changes/look.edit"
+echo 'set Workspace/Arena/Ground Transparency 0.5' >"$game/changes/look.edit"
 mkdir "$game/maps"
 printf 'add Tower 0 10 0 4 20 4\npaint 16711680\n' >"$game/maps/Tower.scene"
-say build "$game"; has 'Main'; has Color3uint8; has 'Tower'
+say build "$game"; has 'Main'; has Transparency; has 'Tower'
 say push "$game"; has '"live":false'
 cmp "$tmp/online.rbxl" "$game/build/Mine.rbxl"
 test ! -e "$game/changes/look.edit"
@@ -48,7 +48,7 @@ lune run "$root/tests/studio_place.luau" "$tmp/online.rbxl"
 "$studio" pull "$tmp/Friend" 123456 >/dev/null
 echo '-- friend' >>"$tmp/Friend/src/ReplicatedStorage/Rules.luau"
 "$studio" push "$tmp/Friend" >/dev/null
-echo 'set Workspace/Arena/Ground Color3uint8 #445566' >"$game/changes/look.edit"
+echo 'set Workspace/Arena/Ground Transparency 0.25' >"$game/changes/look.edit"
 refused "studio pull" push "$game"
 say pull "$game"
 grep -q -- '-- friend' "$game/src/ReplicatedStorage/Rules.luau"
