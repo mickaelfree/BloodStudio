@@ -1,0 +1,5 @@
+task.wait(1)
+print("still alive")
+print(pcall(function() error("mine") end))
+print(pcall(function() error({ code = 5 }) end))
+print(select(2, pcall(function() return workspace.Nothing end)))

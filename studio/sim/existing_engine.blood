@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 2 of the runtime for existing games: time, events, instances, scripts.
+namespace sim
+
+priv const EXISTING_ENGINE: str = r##"
+local clock, order, heap = 0, 0, {}
+local logs, errors, seen, checks, failures = {}, {}, {}, {}, 0
+-- The script that is running: { path, who = its player, item, dead }. nil inside the engine.
+local here = nil
+
+local function describe(v, depth)
+	if typeof(v) == "string" and depth > 0 then return string.format("%q", v) end
+	if typeof(v) == "function" then return "function" end
+	if typeof(v) == "thread" then return "thread" end
+	if typeof(v) ~= "table" or metaOf(v) then return rawTostring(v) end
+	if depth > 2 then return "{...}" end
+	local out, rest = {}, {}
+	for i, item in ipairs(v) do out[i] = describe(item, depth + 1) end
+	for key, item in v do
+		if not (rawType(key) == "number" and out[key]) then table.insert(rest, describe(key, 0) .. " = " .. describe(item, depth + 1)) end
+	end
+	table.sort(rest)
+	table.move(rest, 1, #rest, #out + 1, out)
+	return "{" .. table.concat(out, ", ") .. "}"
+end
+local function show(...)
+	local out = {}
+	for i = 1, select("#", ...) do out[i] = describe((select(i, ...)), 0) end
+	return table.concat(out, " ")
+end
+local function log(text)
+	table.insert(logs, text)
+	if #logs > 4000 then logs = table.move(logs, 2001, #logs, 1, {}) end
+end
+print = function(...) log(show(...)) end
+warn = function(...) log("warn: " .. show(...)) end
+local function report(ctx, reason)
+	failures += 1
+	local text = describe(reason, 0)
+	if ctx and not find(text, ctx.path .. ":", 1, true) then text = text .. " (in " .. ctx.path .. ")" end
+	seen[text] = (seen[text] or 0) + 1
+	if seen[text] == 1 then
+		table.insert(errors, text)
+		log("@error " .. text)
+	end
+end
+
+local function launch(fn, ...)
+	local ok, reason = rawXpcall(fn, explain, ...)
+	if not ok then report(here, reason) end
+end
+local function resume(ctx, thread, ...)
+	if (ctx and ctx.dead) or status(thread) ~= "suspended" then return end
+	local before = here
+	here = ctx
+	local ok, reason = resumeRaw(thread, ...)
+	here = before
+	if not ok then report(ctx, explain(reason)) end
+end
+local function run(ctx, fn, ...)
+	local thread = create(launch)
+	resume(ctx, thread, fn, ...)
+	return thread
+end
+
+-- Jobs wait in a binary heap, by time then by age.
+local function before(a, b) return a.when < b.when or (a.when == b.when and a.order < b.order) end
+local function at(when, ctx, thread, ...)
+	order += 1
+	local job = { when = when, order = order, ctx = ctx, thread = thread, args = select("#", ...) > 0 and table.pack(...) or nil }
+	local i = #heap + 1
+	while i > 1 and before(job, heap[i // 2]) do
+		heap[i] = heap[i // 2]
+		i //= 2
+	end
+	heap[i] = job
+end
+local function nextJob()
+	local top, last = heap[1], table.remove(heap)
+	local n = #heap
+	if n > 0 then
+		local i = 1
+		while i * 2 <= n do
+			local j = i * 2
+			if j < n and before(heap[j + 1], heap[j]) then j += 1 end
+			if not before(heap[j], last) then break end
+			heap[i] = heap[j]
+			i = j
+		end
+		heap[i] = last
+	end
+	return top
+end
+local function later(seconds, fn, ...) at(clock + seconds, nil, create(launch), fn, ...) end
+
+-- A loop that waits for the next frame starts at 30 turns per second. A loop
+-- that never ends then slows down, so a long play stays within its time limit.
+local busy = 0
+local function pace(turns)
+	busy += 1
+	if busy > 60000 then return 2 end
+	if turns > 1600 or busy > 30000 then return 0.5 end
+	return turns > 600 and 0.1 or 1 / 30
+end
+local turns = setmetatable({}, { __mode = "k" })
+local function pause(seconds)
+	local thread, from = running(), clock
+	seconds = rawType(seconds) == "number" and seconds or 0
+	if seconds < 0.5 then
+		turns[thread] = (turns[thread] or 0) + 1
+		seconds = math.max(seconds, pace(turns[thread]))
+	end
+	at(clock + seconds, here, thread)
+	yield()
+	return clock - from
+end
+
+local linkMeta = { __metatable = "RBXScriptConnection" }
+linkMeta.__index = { Disconnect = function(link)
+	if not link.Connected then return end
+	link.Connected = false
+	local i = table.find(link.list, link)
+	if i then table.remove(link.list, i) end
+end }
+linkMeta.__index.disconnect = linkMeta.__index.Disconnect
+local S = {}
+local signalMeta = { __metatable = "RBXScriptSignal", __index = function(_, key)
+	return S[key] or error(rawTostring(key) .. " is not a member of RBXScriptSignal")
+end }
+local function signal(frame) return setmetatable({ list = {}, waiting = {}, frame = frame or false, queue = false }, signalMeta) end
+function S.Connect(self, fn)
+	if rawType(fn) ~= "function" then error("Connect needs a function, got " .. typeof(fn)) end
+	local link = setmetatable({ Connected = true, fn = fn, ctx = here, list = self.list, turns = 0, last = clock, next = 0 }, linkMeta)
+	table.insert(self.list, link)
+	if self.queue then self.flush(self) end
+	return link
+end
+function S.Once(self, fn)
+	local link
+	link = S.Connect(self, function(...) link:Disconnect() fn(...) end)
+	return link
+end
+function S.Wait(self)
+	if self.frame then
+		local dt = pause()
+		if self.frame == "Stepped" then return clock, dt end
+		return dt
+	end
+	table.insert(self.waiting, { running(), here })
+	if self.queue then self.flush(self) end
+	return yield()
+end
+S.connect, S.wait, S.ConnectParallel = S.Connect, S.Wait, S.Connect
+local function fire(self, ...)
+	if not self then return end
+	local waiting = self.waiting
+	if #self.list > 0 then
+		for _, link in table.clone(self.list) do
+			if link.Connected then
+				if link.ctx and link.ctx.dead then link:Disconnect() else run(link.ctx, link.fn, ...) end
+			end
+		end
+	end
+	if #waiting > 0 then
+		self.waiting = {}
+		for _, w in waiting do resume(w[2], w[1], ...) end
+	end
+end
+
+-- Reach the scripts of one side only: a player, or the server when `who` is nil.
+local function deliver(self, who, ...)
+	local found = false
+	for _, link in table.clone(self.list) do
+		if link.Connected and link.ctx and link.ctx.who == who and not link.ctx.dead then
+			found = true
+			run(link.ctx, link.fn, ...)
+		end
+	end
+	local waiting = self.waiting
+	for i = #waiting, 1, -1 do
+		local w = waiting[i]
+		if w[2] and w[2].who == who then
+			found = true
+			table.remove(waiting, i)
+			at(clock, w[2], w[1], ...)
+		end
+	end
+	return found
+end
+-- A remote call that nobody listens to yet is kept until a script connects.
+local function flush(self)
+	local queue = self.queue
+	self.queue = false
+	for _, call in queue do
+		later(0, function()
+			if not deliver(self, call.who, table.unpack(call.args, 1, call.args.n)) then
+				self.queue = self.queue or {}
+				table.insert(self.queue, call)
+			end
+		end)
+	end
+end
+local function post(self, who, ...)
+	if deliver(self, who, ...) then return end
+	self.flush, self.queue = flush, self.queue or {}
+	if #self.queue < 256 then table.insert(self.queue, { who = who, args = table.pack(...) }) end
+end
+
+local function threadOf(fn) return rawType(fn) == "thread" and fn or nil end
+local function needFunction(fn, name)
+	if rawType(fn) ~= "function" and rawType(fn) ~= "thread" then error(name .. " needs a function, got " .. typeof(fn)) end
+end
+task = freeze({
+	wait = pause,
+	spawn = function(fn, ...)
+		needFunction(fn, "task.spawn")
+		if threadOf(fn) then resume(here, fn, ...) return fn end
+		return run(here, fn, ...)
+	end,
+	defer = function(fn, ...)
+		needFunction(fn, "task.defer")
+		if threadOf(fn) then at(clock, here, fn, ...) return fn end
+		local thread = create(launch)
+		at(clock, here, thread, fn, ...)
+		return thread
+	end,
+	delay = function(seconds, fn, ...)
+		needFunction(fn, "task.delay")
+		local when = clock + math.max(seconds or 0, 1 / 30)
+		if threadOf(fn) then at(when, here, fn, ...) return fn end
+		local thread = create(launch)
+		at(when, here, thread, fn, ...)
+		return thread
+	end,
+	cancel = function(thread)
+		if rawType(thread) ~= "thread" then error("task.cancel needs a thread, got " .. typeof(thread)) end
+		if status(thread) == "suspended" then coroutine.close(thread) end
+	end,
+	synchronize = function() end, desynchronize = function() end,
+})
+wait = function(seconds) return pause(seconds), clock end
+spawn = function(fn) return task.defer(fn) end
+delay = function(seconds, fn) return task.delay(seconds, fn) end
+Wait, Spawn, Delay = wait, spawn, delay
+elapsedTime, time = function() return clock end, function() return clock end
+local BEGIN = 1700000000 -- 14 November 2023, the date of every play
+tick = function() return BEGIN + clock end
+local function calendar(t)
+	local days, left = floor(t / 86400), floor(t % 86400)
+	local z = days + 719468
+	local era = z // 146097
+	local doe = z - era * 146097
+	local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+	local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+	local mp = (5 * doy + 2) // 153
+	local month = mp < 10 and mp + 3 or mp - 9
+	local year = yoe + era * 400 + (month <= 2 and 1 or 0)
+	local leap = (year % 4 == 0 and year % 100 ~= 0) or year % 400 == 0
+	-- `doy` counts from the first of March.
+	local yday = month > 2 and doy + (leap and 61 or 60) or doy - 305
+	return { year = year, month = month, day = doy - (153 * mp + 2) // 5 + 1, hour = left // 3600, min = left // 60 % 60, sec = left % 60,
+		wday = (days + 4) % 7 + 1, yday = yday, isdst = false }
+end
+local function epoch(d)
+	local y, m = d.year - (d.month <= 2 and 1 or 0), d.month
+	local era = y // 400
+	local yoe = y - era * 400
+	local doy = (153 * (m > 2 and m - 3 or m + 9) + 2) // 5 + d.day - 1
+	local days = era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+	return days * 86400 + (d.hour or 12) * 3600 + (d.min or 0) * 60 + (d.sec or 0)
+end
+os = freeze({
+	clock = function() return clock end,
+	time = function(d) return d and epoch(d) or BEGIN + floor(clock) end,
+	difftime = function(a, b) return a - (b or 0) end,
+	date = function(form, t)
+		local d = calendar(t or BEGIN + clock)
+		form = string.gsub(form or "%c", "^!", "")
+		if form == "*t" then return d end
+		local two = function(n) return string.format("%02d", n) end
+		local parts = { Y = rawTostring(d.year), y = two(d.year % 100), m = two(d.month), d = two(d.day), H = two(d.hour), M = two(d.min), S = two(d.sec),
+			I = two((d.hour + 11) % 12 + 1), p = d.hour < 12 and "AM" or "PM", j = string.format("%03d", d.yday), ["%"] = "%",
+			A = ({ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" })[d.wday],
+			B = ({ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" })[d.month] }
+		parts.a, parts.b = string.sub(parts.A, 1, 3), string.sub(parts.B, 1, 3)
+		parts.X, parts.x = parts.H .. ":" .. parts.M .. ":" .. parts.S, parts.m .. "/" .. parts.d .. "/" .. parts.y
+		parts.c = parts.a .. " " .. parts.b .. " " .. parts.d .. " " .. parts.X .. " " .. parts.Y
+		return (string.gsub(form, "%%(.)", function(c) return parts[c] or error("os.date does not know %" .. c) end))
+	end,
+})
+debug = freeze({
+	traceback = function(a, b) return rawType(a) == "string" and a or rawType(b) == "string" and b or where() or "" end,
+	info = function() error("debug.info is not in the simulator") end,
+	profilebegin = function() end, profileend = function() end, setmemorycategory = function() end, resetmemorycategory = function() end,
+})
+local function missing(name)
+	local function stop() error(name .. " is not in the simulator") end
+	return setmetatable({}, { __call = stop, __index = function(_, key) error(name .. "." .. rawTostring(key) .. " is not in the simulator") end })
+end
+-- A name that a script only calls, and that nothing defines.
+function __missing(name) return function() error(name .. " is not a function of this game or of the simulator") end end
+loadstring = missing("loadstring")
+getfenv = missing("getfenv")
+setfenv = missing("setfenv")
+settings = missing("settings")
+UserSettings = missing("UserSettings")
+PluginManager = missing("PluginManager")
+Axes = missing("Axes")
+Faces = missing("Faces")
+SharedTable = missing("SharedTable")
+Content = missing("Content")
+Region3int16 = missing("Region3int16")
+CatalogSearchParams = missing("CatalogSearchParams")
+FloatCurveKey = missing("FloatCurveKey")
+Path2DControlPoint = missing("Path2DControlPoint")
+stats = missing("stats")
+"##

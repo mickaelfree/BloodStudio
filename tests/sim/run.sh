@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Play small existing games without Roblox. Each play runs twice and must give the
+# same bytes. `X.errors` lists the errors that `X.play` must report, one per line.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+export PATH="$HOME/.blood-studio/bin:$PATH"
+test -x "$root/build/bloodstudio-luau" || { echo "build/bloodstudio-luau is missing: run make game-tools" >&2; exit 1; }
+bash "$here/build.sh"
+player="$root/build/simplayer" luau="$root/build/bloodstudio-luau"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+one() { # GAME PLAY
+  local name out
+  name="$(basename "$1")-$(basename "$2" .play)"
+  out="$tmp/$name"
+  { bash "$here/play.sh" "$1" "$2" "$out" && bash "$here/play.sh" "$1" "$2" "$out.again"; } ||
+    { echo "FAIL $name: the program stopped"; cat "$out"; return 1; }
+  cmp "$out" "$out.again" && cmp "$out.parts" "$out.again.parts" || { echo "FAIL $name: two plays differ"; return 1; }
+  local expected="${2%.play}.errors" count=0
+  if test -f "$expected"; then
+    count="$(grep -c . "$expected")"
+    while IFS= read -r line; do
+      grep -qF "@error $line" "$out" || { echo "FAIL $name: missing error: $line"; cat "$out"; return 1; }
+    done <"$expected"
+  fi
+  local verdict
+  verdict="$("$player" verdict "$out")"
+  case "$verdict" in
+    "finished=true errors=$count "*"failed=") echo "ok   $name  $verdict" ;;
+    *) echo "FAIL $name  $verdict"; cat "$out"; return 1 ;;
+  esac
+}
+
+jobs=()
+for game in "$here"/games/*/; do
+  for play in "$game"play/*.play; do one "${game%/}" "$play" & jobs+=($!); done
+done
+bad=0
+for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+test "$bad" -eq 0
+
+# A big game near the limit still runs in time. Over the limit, the reason is clear.
+"$player" large 14000 10 >"$tmp/big.luau"
+"$luau" <"$tmp/big.luau" >"$tmp/big.parts" 2>"$tmp/big"
+grep -q '^@end 0 14000 0$' "$tmp/big"
+"$player" large 100 85 >"$tmp/code.luau"
+"$luau" <"$tmp/code.luau" >"$tmp/big.parts" 2>"$tmp/big"
+grep -q '^@end 0 100 0$' "$tmp/big"
+"$player" large 100 120 >"$tmp/huge.luau"
+"$luau" <"$tmp/huge.luau" >"$tmp/big.parts" 2>"$tmp/big"
+grep -q '^@end 1 0 0$' "$tmp/big"
+grep '^@error this game is too big for the simulator: .* Biggest scripts: ServerScriptService/Script' "$tmp/big"
+echo "existing games test passed"

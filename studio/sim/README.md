@@ -2,6 +2,13 @@
 
 Joue un jeu complet sans Roblox. Horloge virtuelle et hasard fixe : même partie, même résultat.
 
+Deux moteurs, avec les mêmes parties et le même résultat à lire :
+
+| Jeu | Fonction | Moteur |
+| --- | --- | --- |
+| Écrit en Blood | `program` | `runtime.blood` |
+| Existant, écrit en Luau par d'autres | `existing` | `existing_*.blood` |
+
 ## Un fichier `play/*.play`
 
 ```
@@ -17,17 +24,54 @@ expect-part Coin1                     bloc présent
 expect-missing Coin0                  bloc absent
 ```
 
-Chaque arrivée, contact ou clic prend une seconde. Un contrôle se fait une demi-seconde après.
+Pour un jeu existant seulement :
 
-## Ce qui est simulé
+```
+use Mia Sword                         outil, ProximityPrompt ou ClickDetector
+key Mia E                             touche de Enum.KeyCode, ou MouseButton1
+say Mia /shop                         message dans le chat
+buy Mia 501                           achète un produit ou un pass, sans payer
+reset Mia                             meurt et réapparaît
+touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
+```
 
-Instances et propriétés courantes, événements, `task`, joueurs, `leaderstats`, interface, RemoteEvents, tweens, tags et DataStore en mémoire.
+Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
+
+## Un jeu existant
+
+```blood
+let program = sim.existing(items)             // l'arbre complet, voir Item
+let source = sim.finish(program, "", steps, stop)
+// Exécuter bloodstudio-luau avec source, puis lire sa sortie d'erreur :
+let result = sim.read_log(printed)
+```
+
+- **Script illisible.** Luau refuse alors tout le programme. Tant que `sim.repair(source, printed)` rend un programme, le jouer à la place : seul le script fautif s'arrête, avec son fichier et sa ligne.
+- **Erreur.** `@error ServerScriptService/Main:12: SubtractAsync is not a member of Part "Door" in the simulator`. Les autres scripts continuent. `errors` les compte.
+- **Numéros des blocs.** Un bloc du jeu garde le numéro de son `Item`. Un bloc créé pendant la partie reçoit un numéro plus grand que tous les autres. Seuls les blocs changés sont envoyés, 2048 au plus.
+- **Trop gros.** Au-delà de 1984 Kio, scripts et objets compris, le résultat est une erreur qui donne la taille et les plus gros scripts. Repère : 14 000 blocs tournés et 10 gros scripts passent.
+
+Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modules par position, `_G` et `shared` séparés entre serveur et joueurs, variables globales propres à chaque script, réapparition, outils, équipes, tweens, tags, attributs, rayons, DataStore en mémoire, achats, badges, JSON, clavier.
+
+Une boucle `while task.wait() do` commence à 30 tours par seconde, puis ralentit à 10 après 600 tours et à 2 après 1600. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cent boucles se jouent en moins d'une seconde.
 
 ## Limites
 
-- Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur.
-- Serveur et clients partagent le même processus. Les règles de réplication et de sécurité de Roblox ne sont pas reproduites.
+- Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur. Un bloc soudé ne suit pas l'autre.
+- Serveur et clients partagent le même processus et les mêmes objets. Les règles de réplication et de sécurité de Roblox ne sont pas reproduites.
 - Une fonction Roblox absente arrête le script avec une erreur, pour ne pas cacher le problème.
 - 1 seconde de calcul au plus, 2 Mio de source.
 
+Pour un jeu existant :
+
+- Écrire une propriété que Roblox ne connaît pas ne donne pas d'erreur. La lire, si.
+- Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script.
+- Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
+- Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
+- `BindToClose` n'appelle rien. Le réseau (`HttpService:GetAsync`) donne une erreur.
+- `RunService:IsStudio()` répond vrai.
+- `UIListLayout` ne déplace pas ses voisins. L'écran fait 1280 × 720.
+
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
+
+Test : `bash tests/sim/run.sh`. Les jeux de `tests/sim/games` sont écrits pour ce test.
