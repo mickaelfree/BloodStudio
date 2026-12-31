@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Draws invented places with studio/render. With --tools, only builds the
+# programs. Nothing here can reach Roblox.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+
+# The makers of places live in tests/, outside studio/, so they need a workspace.
+build="$root/build/render-test"
+# Copies, never links: this folder is emptied each time.
+[[ ! -L "$build" ]] || { echo "$build must not be a link" >&2; exit 1; }
+rm -rf "${build:?}/src"
+mkdir -p "$build/src/vendor"
+for name in rbxl mesh render vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
+cp -r "$root/tests/render/scenes" "$build/src/scenes"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "scenes", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+cp "$root/studio/package.lock" "$build/src/package.lock"
+(cd "$build/src" && blood build --release render.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
+[[ "${1:-}" != --tools ]] || exit 0
+
+out="$build/out"
+mkdir -p "$out"
+export BLOODSTUDIO_ASSETS="$out/assets"
+"$build/scenes-bin" "$out"
+
+fail() { echo "studio_render: $1" >&2; exit 1; }
+
+# Name, camera, objects, forms and pictures missing, then the largest mean
+# difference with Rustudio 0.11.5, in hundredths of a level out of 255. The
+# reference pictures were made once from the same invented places.
+subjects="forms 0,18,34,0,-22 11 0 60
+textures 0,20,34,0,-26 34 0 95
+materials 0,26,34,0,-35 46 0 120
+light 0,20,32,0,-25 12 0 80
+sky 0,10,26,0,-6 6 0 135
+shadows 0,24,36,0,-30 12 0 60
+fog 0,14,40,0,-8 17 0 50
+atmosphere 0,14,40,0,-8 17 0 50
+colors 0,14,40,0,-8 18 0 60
+effects 0,18,34,0,-22 4 0 110"
+
+draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
+
+one() {
+    local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 said gap
+    draw "$name" "$camera" "$name" || return 1
+    draw "$name" "$camera" "$name-again" || return 1
+    cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
+    said="$(cat "$out/$name.txt")"
+    [[ "$said" == "objects=$objects drawn=$objects "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
+    gap="$("$build/scenes-bin" compare "$out/$name.png" "$root/tests/render/rustudio/$name.png")"
+    [[ "$gap" =~ ^mean=([0-9]+)\.([0-9][0-9]) ]] || return 1
+    echo "$name: $gap"
+    (( 10#${BASH_REMATCH[1]}${BASH_REMATCH[2]} <= limit )) || { echo "$name: too far from Rustudio (limit 0.01 x $limit)" >&2; return 1; }
+}
+
+jobs=()
+while read -r name camera objects missing limit; do
+    one "$name" "$camera" "$objects" "$missing" "$limit" & jobs+=($!)
+    (( ${#jobs[@]} % 2 )) || wait "${jobs[-2]}" "${jobs[-1]}" || fail "a picture is wrong"
+done <<< "$subjects"
+for job in "${jobs[@]}"; do wait "$job" || fail "a picture is wrong"; done
+
+# The comparison sees a change: another place is far.
+gap="$("$build/scenes-bin" compare "$out/forms.png" "$root/tests/render/rustudio/sky.png")"
+[[ ! "$gap" =~ ^mean=[0-3]\. ]] || fail "the comparison does not see two different places: $gap"
+
+# Without the forms and pictures, boxes stand for them and the numbers are counted.
+said="$(BLOODSTUDIO_ASSETS="$out/nothing" "$build/render-bin" "$out/textures.rbxl" --camera 0,20,34,0,-26 --size 480x270 -o "$out/bare.png")"
+[[ "$said" =~ missing=[1-9] ]] || fail "missing pictures are not counted: $said"
+! cmp -s "$out/bare.png" "$out/textures.png" || fail "missing pictures change nothing"
+
+# Particles live with the time asked.
+"$build/render-bin" "$out/effects.rbxl" --camera 0,18,34,0,-22 --size 480x270 --time 0 -o "$out/effects-0.png" >/dev/null
+! cmp -s "$out/effects-0.png" "$out/effects.png" || fail "particles do not move"
+
+# A running game: moved twice is the same as moved once, and gone leaves nothing.
+box='4\t6\t4\t255\t120\t0\t30\t0\t1\t10\t0'
+printf "part\\t90001\\t0\\t4\\t10\\t$box\\n" > "$out/once"
+printf "part\\t90001\\t-9\\t4\\t0\\t2\\t2\\t2\\t0\\t0\\t0\\t0\\t0\\t1\\t0\\t0\\npart\\t90001\\t0\\t4\\t10\\t$box\\n" > "$out/twice"
+printf "part\\t90001\\t0\\t4\\t10\\t$box\\ngone\\t90001\\n" > "$out/gone"
+for moves in once twice gone; do
+    "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --moves "$out/$moves" -o "$out/moves-$moves.png" >/dev/null
+done
+! cmp -s "$out/moves-once.png" "$out/forms.png" || fail "a new part is not drawn"
+cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
+cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
+
+# Bad orders are refused without a picture.
+for bad in "--camera 1,2" "--size 0x10" "--time -1" "--unknown 1"; do
+    # shellcheck disable=SC2086
+    ! "$build/render-bin" "$out/forms.rbxl" $bad -o "$out/bad.png" 2>/dev/null || fail "accepted: $bad"
+done
+[[ ! -e "$out/bad.png" ]] || fail "a refused order made a picture"
+
+# A large place, a small one here so that the test stays short.
+"$build/scenes-bin" "$out/big" big 1000 10 16 3.00
+cp "$out"/assets/9* "$out/big/assets/" && "$build/scenes-bin" "$out/big" big 1000 10 16 3.00
+said="$(BLOODSTUDIO_ASSETS="$out/big/assets" "$build/render-bin" "$out/big/big.rbxl" --camera 0,60,150,0,-25 --size 480x270 --speed 3 -o "$out/big.png")"
+echo "big: $said"
+[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ missing=0 ]] || fail "$said"
+(( BASH_REMATCH[1] > 500 && BASH_REMATCH[3] < 200 )) || fail "forms are not grouped: $said"
+echo "studio_render: ok"

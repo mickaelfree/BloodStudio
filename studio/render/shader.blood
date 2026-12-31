@@ -1,0 +1,856 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Text of the shaders. The formulas of surfaces, sky, haze, shadows and picture
+// effects are ported from Rustudio 0.11.5 (shader.wgsl, postfx.wgsl,
+// sun_shadow.rs), GPL-3.0. Every value they read is computed in Blood.
+namespace render
+
+// Lamps that fit in the block of the frame.
+priv const LAMPS: u64 = 64
+
+/// First lines, for OpenGL 3.3 or OpenGL ES 3.0.
+priv fn heading(small: bool) -> str {
+    if small {
+        "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\n"
+    } else { "#version 330 core\n" }
+}
+
+// Same order as `frame_values`.
+priv const FRAME: str = """
+layout(std140) uniform Frame {
+    mat4 view;
+    vec4 ray_right, ray_up, ray_ahead;
+    vec4 eye;
+    vec4 sun, sun_color;
+    vec4 ambient, outdoor;
+    vec4 sky_high, sky_flat;
+    vec4 level_top, level_low;
+    vec4 back_light;
+    vec4 look;
+    vec4 fog, fog_color;
+    vec4 air, air_glare;
+    vec4 air_cube[6];
+    vec4 env[6];
+    vec4 env_in[6];
+    vec4 disc, disc_color, moon, moon_color;
+    vec4 more;
+    vec4 grid, grid_size;
+    mat4 box[4];
+    vec4 ball[4];
+    vec4 tile[4];
+    vec4 lamps[320];
+};
+vec3 sq(vec3 c) { return c * c; }
+"""
+
+// Sky, haze and fog, shared by the sky itself and by every surface.
+priv const SKY: str = """
+uniform samplerCube t5;
+const float ENV_SPEC_FADE = 1.0 / 1200.0;
+
+float air_through(vec3 d) {
+    if (air_glare.w < 0.5) return 1.0;
+    return clamp(exp2(air.x / (0.001 + pow(max(d.y, 1e-5), air.y))), 0.0, 1.0);
+}
+vec3 air_haze(vec3 d) {
+    vec3 p = clamp(d, vec3(0.0), vec3(1.0)), n = clamp(-d, vec3(0.0), vec3(1.0));
+    p *= p; n *= n;
+    return air_cube[0].rgb * p.x + air_cube[1].rgb * n.x + air_cube[2].rgb * p.y
+        + air_cube[3].rgb * n.y + air_cube[4].rgb * p.z + air_cube[5].rgb * n.z;
+}
+vec3 bare_sky(vec3 d, float lod) {
+    if (look.z > 0.5) return sq(textureLod(t5, d, lod).rgb);
+    if (d.y < 0.0) return mix(sky_flat.rgb, sky_flat.rgb * 0.55, clamp(-d.y * 3.0, 0.0, 1.0));
+    return mix(sky_flat.rgb, sky_high.rgb, pow(clamp(d.y, 0.0, 1.0), 0.55));
+}
+vec3 sky_color(vec3 d, float lod, vec3 level) {
+    vec3 c = bare_sky(d, lod) * level;
+    if (air_glare.w < 0.5) return c;
+    float t = air_through(d);
+    vec3 shine = clamp(pow(vec3(0.5 + 0.5 * dot(d, normalize(sun.xyz))), air_glare.xyz) * (1.0 - t), 0.0, 1.0) * air.z;
+    return mix(air_haze(d) + sun_color.rgb * sun.w * shine, c, t);
+}
+// Strength of the drawn sky at this hour.
+vec3 sky_level(vec3 d) {
+    float m = max(max(abs(d.x), abs(d.y)), abs(d.z));
+    float y = d.y * (air_glare.w > 0.5 ? 1350.0 : 2700.0) / max(m, 1e-5);
+    return sq(mix(sqrt(level_low.rgb), sqrt(level_top.rgb), clamp(y / 1700.0, 0.0, 1.0)));
+}
+// The sky blurred, from 0 (sharp) to 5.
+vec3 soft_sky(vec3 d, float lod) { return sky_color(d, max(look.w - 7.0, 0.0) + lod, vec3(1.0)); }
+
+float fog_amount(float d) {
+    if (fog.z > 2.5) return 1.0 - clamp(exp2(min(fog.x - fog.y * d, 8.0)), 0.0, 1.0);
+    return 1.0 - clamp(exp2(min((fog.y - d) / max(fog.y - fog.x, 1e-3), 8.0)) - 1.0, 0.0, 1.0);
+}
+vec3 in_fog(vec3 c, vec3 rel, out float seen) {
+    float d = length(rel);
+    seen = 1.0 - fog_amount(d);
+    vec3 f = fog_color.rgb;
+    if (fog.z > 2.5) f = soft_sky(rel / max(d, 1e-5), max(air.w, seen) * 5.0);
+    return f + (c - f) * seen;
+}
+// The picture keeps square roots of light, up to four times white.
+vec3 packed_light(vec3 c) { return sqrt(clamp(max(c, vec3(0.0)) * 0.25 * look.x, 0.0, 1.0)); }
+"""
+
+priv const COVER_VS: str = """
+out vec2 at;
+void main() {
+    vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1));
+    at = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+"""
+
+priv const SKY_VS: str = """
+out vec2 at;
+void main() {
+    vec2 p = vec2(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1));
+    at = p;
+    gl_Position = vec4(p, more.w > 0.5 ? 0.0 : 1.0, 1.0);
+}
+"""
+
+priv const SKY_FS: str = """
+in vec2 at;
+out vec4 color;
+uniform sampler2D t0;
+uniform sampler2D t1;
+
+float noise(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+
+// Points of light, one at most in each square of a cube around the camera.
+vec3 stars(vec3 d, float pixel) {
+    if (more.x <= 0.5 || d.y <= 0.0 || fog.w >= 0.999) return vec3(0.0);
+    vec3 a = abs(d);
+    float face; vec2 uv;
+    if (a.x >= a.y && a.x >= a.z) { face = d.x >= 0.0 ? 0.0 : 1.0; uv = d.zy / a.x; }
+    else if (a.y >= a.z) { face = 2.0; uv = d.xz / a.y; }
+    else { face = d.z >= 0.0 ? 4.0 : 5.0; uv = d.xy / a.z; }
+    const float N = 48.0;
+    vec2 cell = floor((uv * 0.5 + 0.5) * N);
+    vec2 mid = ((cell + 0.5) / N) * 2.0 - 1.0;
+    float share = (4.0 / (N * N)) * pow(1.0 + dot(mid, mid), -1.5);
+    vec3 seed = vec3(cell, face * 19.37 + 1.0);
+    if (noise(seed) >= clamp(more.x * share / 12.5663706, 0.0, 0.95)) return vec3(0.0);
+    vec2 jitter = vec2(noise(seed + vec3(11.7, 3.1, 5.9)), noise(seed + vec3(2.3, 17.3, 9.7))) * 0.7 + 0.15;
+    vec2 s = ((cell + jitter) / N) * 2.0 - 1.0;
+    vec3 way = face < 0.5 ? vec3(1.0, s.y, s.x) : face < 1.5 ? vec3(-1.0, s.y, s.x) : face < 2.5 ? vec3(s.x, 1.0, s.y)
+        : face < 4.5 ? vec3(s.x, s.y, 1.0) : vec3(s.x, s.y, -1.0);
+    float shape = pow(clamp(1.0 - length(d - normalize(way)) / max(pixel, 1e-5) / 1.05, 0.0, 1.0), 1.6);
+    if (shape <= 0.0) return vec3(0.0);
+    float size = 0.015 + 0.175 * pow(noise(seed + vec3(7.31, 1.7, 3.9)), 3.4);
+    float hue = noise(seed + vec3(23.1, 13.7, 7.1));
+    vec3 tint = hue < 0.30 ? vec3(1.0, 0.78, 0.62) : hue > 0.65 ? vec3(0.68, 0.82, 1.0) : vec3(1.0, 0.99, 0.97);
+    return tint * (size * shape * smoothstep(0.0, 0.06, d.y) * (1.0 - fog.w) * (air_glare.w > 0.5 ? exp2(air.x) : 1.0));
+}
+
+// Sun or moon: a square facing the camera, added in square root space.
+vec3 body(vec3 c, vec3 d, vec4 where, vec4 how, bool is_sun) {
+    if (where.w <= 0.0) return c;
+    vec3 s = where.xyz;
+    float ahead = dot(d, s);
+    if (ahead <= 0.0) return c;
+    vec3 flat_up = vec3(0.0, 1.0, 0.0) - s * s.y;
+    vec3 up = length(flat_up) > 0.001 ? normalize(flat_up) : normalize(vec3(0.0, 0.0, 1.0) - s * s.z);
+    vec3 right = cross(s, up);
+    vec3 p = d / ahead - s;
+    vec2 q = vec2(dot(p, right), dot(p, up)) / where.w;
+    if (abs(q.x) > 1.0 || abs(q.y) > 1.0) return c;
+    float r = length(q);
+    vec3 tex = vec3(1.0);
+    float a;
+    if (how.w > 0.5) {
+        vec2 uv = vec2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+        vec4 t = is_sun ? textureLod(t0, uv, 0.0) : textureLod(t1, uv, 0.0);
+        tex = t.rgb; a = t.a;
+    } else if (is_sun) {
+        a = pow(max(1.0 - smoothstep(0.45, 1.0, r), 0.0), 0.95);
+    } else {
+        float maria = 0.5 + 0.5 * sin(q.x * 5.2 + 0.8) * cos(q.y * 4.7 - 0.5) * sin((q.x - q.y) * 3.1 + 1.2);
+        tex = vec3(0.93, 0.95, 1.0) * (0.84 + 0.16 * maria);
+        a = clamp(1.0 - smoothstep(0.76, 0.92, r) + 0.14 * pow(max(1.0 - smoothstep(0.72, 1.0, r), 0.0), 1.8), 0.0, 1.0);
+    }
+    if (a <= 0.0) return c;
+    bool air_on = air_glare.w > 0.5;
+    vec3 light = tex * tex * how.rgb * (air_on ? exp2(air.x) : 1.0);
+    float k = 0.25 * max(look.x, 1e-4);
+    vec3 e = packed_light(c) + packed_light(light) * a * (is_sun && air_on ? 3.0 : 1.0);
+    e = min(e, vec3(1.0));
+    return e * e / k;
+}
+
+void main() {
+    vec3 d = normalize(ray_ahead.xyz + ray_right.xyz * at.x + ray_up.xyz * at.y);
+    float pixel = max(length(dFdx(d)), length(dFdy(d)));
+    vec3 c = sky_color(d, 0.0, sky_level(d)) + stars(d, pixel);
+    c = body(c, d, disc, disc_color, true);
+    c = body(c, d, moon, moon_color, false);
+    color = vec4(packed_light(c), 1.0);
+}
+"""
+
+// Light kept in cubes and shadow maps, shared by objects and effects.
+priv const LIT: str = """
+uniform sampler2D t6;
+uniform sampler3D t7;
+uniform sampler3D t8;
+
+// Skylight and sunlight kept in cubes of four studs.
+vec2 grid_light(vec3 world, vec3 n) {
+    if (grid.w <= 0.0) return vec2(1.0);
+    vec3 t = ((world + n * grid.w) * 0.25 - grid.xyz).xzy / grid_size.xyz;
+    if (any(greaterThanEqual(abs(t - 0.5), vec3(0.4921875)))) return vec2(1.0);
+    return textureLod(t7, t, 0.0).rg;
+}
+
+float seen_by_sun(vec4 m, float z) {
+    float ep = exp(5.54 * z), en = -exp(-5.54 * z);
+    vec2 low = 5.54 * 0.0075 * vec2(ep, en);
+    low *= low;
+    float vp = max(m.y - m.x * m.x, low.x), dp = ep - m.x;
+    float vn = max(m.w - m.z * m.z, low.y), dn = en - m.z;
+    float a = ep <= m.x ? 1.0 : clamp((vp / (vp + dp * dp) - 0.2) * 1.25, 0.0, 1.0);
+    float b = en <= m.z ? 1.0 : clamp((vn / (vn + dn * dn) - 0.2) * 1.25, 0.0, 1.0);
+    return min(a, b);
+}
+// -1 outside the maps.
+float shadow_map(vec3 rel) {
+    int i = 3;
+    vec3 a = rel - ball[0].xyz, b = rel - ball[1].xyz, c = rel - ball[2].xyz;
+    if (dot(a, a) < ball[0].w) i = 0;
+    else if (dot(b, b) < ball[1].w) i = 1;
+    else if (dot(c, c) < ball[2].w) i = 2;
+    vec3 p = (box[i] * vec4(rel - ball[i].xyz, 1.0)).xyz;
+    if (any(lessThanEqual(p.xy, vec2(0.0))) || any(greaterThanEqual(p.xy, vec2(1.0)))) return -1.0;
+    vec4 r = tile[i];
+    vec2 half_texel = 0.5 / vec2(textureSize(t6, 0));
+    vec2 uv = clamp(r.xy + p.xy * r.zw, r.xy + half_texel, r.xy + r.zw - half_texel);
+    return seen_by_sun(textureLod(t6, uv, 0.0), 2.0 * p.z - 1.0);
+}
+float sunlight(vec3 rel, float near_grid) {
+    if (ambient.w < 0.5) return 1.0;
+    if (outdoor.w < 0.5) return near_grid;
+    float m = shadow_map(rel);
+    if (m < 0.0) return near_grid;
+    return mix(m, near_grid, clamp((length(rel) - 580.0) * 0.05, 0.0, 1.0));
+}
+
+// Light of the lamps kept in the same cubes, for the soft style.
+vec3 lamp_cubes(vec3 world, vec3 n) {
+    if (grid_size.w < 0.5) return vec3(0.0);
+    vec3 t = ((world + n * 6.0) * 0.25 - grid.xyz).xzy / grid_size.xyz;
+    if (any(greaterThanEqual(abs(t - 0.5), vec3(0.4921875)))) return vec3(0.0);
+    vec4 v = textureLod(t8, t, 0.0);
+    return v.rgb * (v.a * 120.0);
+}
+
+// Pictures are kept in light so that far copies stay as bright; back to bytes.
+vec3 as_bytes(vec3 c) {
+    return mix(1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, 12.92 * c, vec3(lessThanEqual(c, vec3(0.0031308))));
+}
+"""
+
+// An object is eight vec4: see `Row` in frame.blood.
+priv const PART_VS: str = """
+layout(location = 0) in vec3 point;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec4 paint;
+layout(location = 4) in vec4 ax;
+layout(location = 5) in vec4 ay;
+layout(location = 6) in vec4 az;
+layout(location = 7) in vec4 color;
+layout(location = 8) in vec4 kind;
+layout(location = 9) in vec4 map;
+layout(location = 10) in vec4 shine;
+layout(location = 11) in vec4 tint;
+out vec3 v_rel;
+out vec3 v_normal;
+out vec2 v_uv;
+out vec4 v_paint;
+out vec3 v_own;
+out vec3 v_studs;
+flat out vec4 f_color;
+flat out vec4 f_kind;
+flat out vec4 f_map;
+flat out vec4 f_shine;
+flat out vec4 f_tint;
+flat out vec3 f_size;
+void main() {
+    vec3 size = vec3(length(ax.xyz), length(ay.xyz), length(az.xyz));
+    vec3 rel = ax.xyz * point.x + ay.xyz * point.y + az.xyz * point.z + vec3(ax.w, ay.w, az.w);
+    vec3 s2 = max(size * size, vec3(1e-12));
+    v_rel = rel;
+    v_normal = ax.xyz * (normal.x / s2.x) + ay.xyz * (normal.y / s2.y) + az.xyz * (normal.z / s2.z);
+    v_own = normal / max(size, vec3(1e-6)) * min(size.x, min(size.y, size.z));
+    v_studs = (point + 0.5) * size;
+    v_uv = uv;
+    v_paint = paint;
+    f_color = color; f_kind = kind; f_map = map; f_shine = shine; f_tint = tint; f_size = size;
+    gl_Position = view * vec4(rel, 1.0);
+}
+"""
+
+priv const PART_FS: str = """
+in vec3 v_rel;
+in vec3 v_normal;
+in vec2 v_uv;
+in vec4 v_paint;
+in vec3 v_own;
+in vec3 v_studs;
+flat in vec4 f_color;
+flat in vec4 f_kind;
+flat in vec4 f_map;
+flat in vec4 f_shine;
+flat in vec4 f_tint;
+flat in vec3 f_size;
+out vec4 color;
+uniform sampler2D t0;
+uniform sampler2D t1;
+uniform sampler2D t2;
+uniform sampler2D t3;
+uniform sampler2D t4;
+uniform sampler2D t9;
+
+vec3 env_light(vec3 n, float open) {
+    vec3 w = n * n;
+    int x = n.x > 0.0 ? 0 : 1, y = n.y > 0.0 ? 2 : 3, z = n.z > 0.0 ? 4 : 5;
+    return mix(env_in[x].rgb * w.x + env_in[y].rgb * w.y + env_in[z].rgb * w.z,
+        env[x].rgb * w.x + env[y].rgb * w.y + env[z].rgb * w.z, open);
+}
+vec3 mirror(vec3 r, float rough, float open, bool sharp) {
+    vec3 tint = mix(level_low.rgb, level_top.rgb, clamp(r.y * 1.588235, 0.0, 1.0));
+    vec3 inside = env_in[0].w > 0.5 ? vec3(0.1) : vec3(0.0);
+    return mix(inside, soft_sky(r, sharp ? 0.0 : rough * 5.0) * tint, open);
+}
+vec2 env_part(float rough, float nv) {
+    vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    return vec2(-1.04, 1.04) * a + r.zw;
+}
+
+// The lamps of the place, each as five vec4.
+void lamp_light(vec3 rel, vec3 n, vec3 v, float rough, vec3 f0, float kd, float ss, out vec3 diffuse, out vec3 gloss) {
+    diffuse = vec3(0.0); gloss = vec3(0.0);
+    float a = rough * rough; a *= a;
+    int count = int(more.y);
+    for (int i = 0; i < count; i++) {
+        vec4 where = lamps[i * 5], hue = lamps[i * 5 + 1], way = lamps[i * 5 + 2];
+        vec3 source = where.xyz;
+        float area = 0.0;
+        if (hue.w > 1.5) {
+            vec4 u = lamps[i * 5 + 3], w = lamps[i * 5 + 4];
+            vec3 from = rel - source;
+            source += u.xyz * clamp(dot(from, u.xyz), -u.w, u.w) + w.xyz * clamp(dot(from, w.xyz), -w.w, w.w);
+            area = 4.0 * u.w * w.w;
+        }
+        vec3 to = source - rel;
+        float d = length(to), range = where.w;
+        if (d >= range) continue;
+        vec3 l = to / max(d, 1e-4);
+        float start = 0.71 * range, x = clamp(d, start, range) - start, t = x / max(range - start, 1e-4);
+        float k = (2.0 * t * t * t - 3.0 * t * t + 1.0) * 110.0 / (110.0 + x * x);
+        float nl = max(dot(n, l), 0.0);
+        if (hue.w > 0.5) {
+            float c = dot(-l, way.xyz);
+            float cone = hue.w > 1.5 && way.w >= 0.9999 ? smoothstep(0.998, 0.9999, c)
+                : clamp((c - way.w) / max(1.0 - way.w, 1e-3), 0.0, 1.0);
+            k *= cone * cone;
+            if (hue.w > 1.5) { k *= step(0.0, c); nl = clamp(dot(n, l) + sqrt(area) / max(d, 1e-3), 0.0, 1.0); }
+        }
+        k *= nl;
+        if (k <= 0.0) continue;
+        vec3 light = hue.rgb * k;
+        vec3 h = v + l;
+        h *= inversesqrt(max(dot(h, h), 1e-4));
+        float nh = max(dot(n, h), 0.001), lh = dot(l, h), e = 1.0 - lh;
+        float edge = e * e * e * e * e;
+        vec3 f = vec3(edge) + f0 * (1.0 - edge);
+        float q = (nh * a - nh) * nh + 1.0;
+        diffuse += (vec3(kd) - f * ss * kd) * light;
+        if (outdoor.w > 0.5) gloss += f * (a + a * a) / (q * q * (lh * 3.0 + 0.5) * (nh * 0.75 + 0.25)) * light;
+    }
+}
+
+// Bend the normal by a picture laid with `uv`.
+vec3 bent(vec3 n, vec3 m, vec2 uv) {
+    vec3 px = dFdx(v_rel), py = dFdy(v_rel);
+    vec2 ux = dFdx(uv), uy = dFdy(uv);
+    float det = ux.x * uy.y - ux.y * uy.x;
+    if (abs(det) < 1e-10) return n;
+    vec3 t = (px * uy.y - py * ux.y) / det, b = (py * ux.x - px * uy.x) / det;
+    t = normalize(t - n * dot(n, t));
+    b = normalize(b - n * dot(n, b));
+    return normalize(t * m.x - b * m.y + n * m.z);
+}
+
+int face_of(vec3 n) {
+    vec3 a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) return n.x > 0.0 ? 0 : 3;
+    if (a.y >= a.z) return n.y > 0.0 ? 1 : 4;
+    return n.z > 0.0 ? 2 : 5;
+}
+vec2 face_uv(int f, vec3 p) {
+    if (f == 0) return vec2(1.0 - p.z, 1.0 - p.y);
+    if (f == 1) return vec2(1.0 - p.x, 1.0 - p.z);
+    if (f == 2) return vec2(p.x, 1.0 - p.y);
+    if (f == 3) return vec2(p.z, 1.0 - p.y);
+    if (f == 4) return vec2(p.x, 1.0 - p.z);
+    return vec2(1.0 - p.x, 1.0 - p.y);
+}
+
+void main() {
+    int code = int(f_kind.x + 0.5), kind = code & 7, mode = (code >> 3) & 7;
+    int only = int(f_kind.w + 0.5) - 1;
+    vec2 uv = v_uv;
+    if (only >= 0) uv = face_uv(only, v_studs / max(f_size, vec3(1e-6)));
+    uv = uv * f_map.xy + f_map.zw;
+    if (f_tint.w < -0.001) {
+        // From the corner of each side, and upright on the walls.
+        int f = face_of(v_own) % 3;
+        uv = (f == 0 ? vec2(v_studs.z, f_size.y - v_studs.y) : f == 1 ? v_studs.xz : vec2(v_studs.x, f_size.y - v_studs.y)) / -f_tint.w;
+    }
+    vec4 seen = mode == 0 ? vec4(1.0) : texture(t0, uv);
+    vec3 geo = normalize(v_normal);
+    if (dot(geo, v_rel) > 0.0) geo = -geo;
+    vec3 n = geo;
+    if (only >= 0 && face_of(v_own) != only) discard;
+    if (f_kind.z > 1.5 && mode != 0) n = bent(n, mix(vec3(0.0, 0.0, 1.0), texture(t1, uv).rgb * 2.0 - 1.0, clamp(1.0 - length(v_rel) * ENV_SPEC_FADE, 0.0, 1.0)), uv);
+
+    vec3 paint = (code & 64) != 0 ? vec3(1.0) : sq(v_paint.rgb);
+    vec3 base = f_color.rgb * paint;
+    float alpha = f_color.a;
+    bool clear = alpha < 0.999;
+    if (clear) alpha *= v_paint.a;
+    vec3 t = as_bytes(seen.rgb);
+    bool skin = f_tint.w > 0.5;
+    if (kind == 6) {
+        float rim = 1.0 - clamp(2.0 * abs(dot(n, normalize(-v_rel))), 0.0, 1.0);
+        float phase = abs(cos(0.3 * eye.w) * cos(eye.w));
+        float pulse = mode != 0 && t.r > 0.0 ? (1.0 - clamp(13.0 * abs(t.r - phase), 0.0, 1.0)) * seen.a : 0.0;
+        float edge = max(rim, pulse), cover = alpha * max(mix(pulse, 1.0, edge) * edge, 0.05), left;
+        vec3 c = in_fog(base, v_rel, left);
+        color = vec4(packed_light(c) * cover, cover * left);
+        return;
+    }
+    if (mode == 1) base = skin ? sq(mix(sqrt(f_color.rgb * paint), t * f_tint.rgb, seen.a)) : mix(base, sq(t) * paint, seen.a);
+    else if (mode == 2) { base *= sq(t); alpha *= seen.a; }
+    else if (mode == 3) { base = skin ? sq(t * f_tint.rgb) : sq(t) * paint; if (clear && !skin) alpha *= seen.a; }
+    else if (mode == 4) { base = sq(t * f_tint.rgb); alpha *= seen.a; }
+    else if (mode == 5) { base *= sq(t); if (clear) alpha *= seen.a; }
+    else if (mode == 6) base = sq(t * mix(vec3(1.0), f_tint.rgb, seen.a));
+    if (mode == 4 && !clear) { if (alpha < 0.5) discard; alpha = 1.0; }
+    if (alpha <= 0.004) discard;
+
+    vec3 c;
+    if (kind == 1) c = base * base * 13.286025;
+    else {
+        vec3 world = eye.xyz + v_rel;
+        vec3 l = normalize(sun.xyz), v = normalize(-v_rel);
+        float nl = max(dot(n, l), 0.0), nv = max(dot(n, v), 1e-4);
+        vec2 kept = grid_light(world, geo);
+        float open = kept.x, lit = sunlight(v_rel, kept.y);
+        float depth = dot(v_rel, ray_ahead.xyz);
+        float ss = level_low.w * clamp(1.0 - depth * ENV_SPEC_FADE, 0.0, 1.0);
+        float rough = kind == 2 ? 0.089 + 0.911 * inversesqrt(36.0 * 0.17453) : 0.6356;
+        float metal = 0.0;
+        float maps = f_kind.z;
+        if (maps > 0.5 && mode != 0) { rough = 0.089 + 0.911 * texture(t2, uv).r; metal = texture(t3, uv).r * ss; }
+        float polish = f_shine.w;
+        bool glass = kind == 3, mirrored = polish != 0.0 && !glass;
+        if (mirrored) metal = 0.0;
+        vec3 f0 = mix(vec3(0.04), base, metal);
+        vec2 ab = env_part(rough, nv);
+        vec3 fe = (f0 * ab.x + ab.y) / max(ab.x + ab.y, 1e-4);
+        float kd = 1.0 - metal;
+        vec3 gloss = vec3(0.0), fs = vec3(0.0);
+        vec3 h = v + l;
+        float hh = dot(h, h);
+        if (nl > 0.0 && hh > 1e-8) {
+            h *= inversesqrt(hh);
+            float nh = max(dot(n, h), 0.001), lh = min(dot(l, h), 1.0), e = 1.0 - lh;
+            e = e * e * e * e * e;
+            fs = vec3(e) + f0 * (1.0 - e);
+            float a = pow(rough, 4.0), q = (nh * a - nh) * nh + 1.0;
+            gloss = fs * (a + a * a) / (q * q * (lh * 3.0 + 0.5) * (nh * 0.75 + 0.25)) * nl * lit * sun_color.rgb * sun.w;
+        }
+        float cover = clamp(2.0 * alpha - 1.0, 0.0, 1.0);
+        vec3 light = (kd - fe * ss * kd) * env_light(n, open) * (glass ? cover : 1.0)
+            + ambient.rgb + outdoor.rgb * open
+            + (kd - fs * ss * kd) * sun_color.rgb * sun.w * nl * lit;
+        if (outdoor.w < 0.5) light += back_light.rgb * kd * clamp(-dot(n, l) * lit, 0.0, 1.0);
+        vec3 near_light, near_gloss;
+        if (sun_color.w > 0.5) { near_light = lamp_cubes(world, geo); near_gloss = vec3(0.0); }
+        else lamp_light(v_rel, outdoor.w < 0.5 ? geo : n, v, rough, f0, kd, ss, near_light, near_gloss);
+        light += near_light;
+        gloss += near_gloss;
+        vec3 r = reflect(-v, n);
+        if (glass) {
+            vec3 back = mix(near_light, mirror(r, rough, 1.0, false), open) * mix(vec3(1.0), base, 0.5);
+            vec3 env_glass = mirror(r, rough, open, false) * fe * ss * cover;
+            float grazing = 0.8 * (1.0 - nv) * (1.0 - nv) * clamp(2.0 * alpha, 0.0, 1.0);
+            vec3 behind = vec3(0.0);
+            if (alpha < 0.999) behind = sq(texelFetch(t9, ivec2(gl_FragCoord.xy), 0).rgb) / (0.25 * look.x);
+            vec3 tinted = behind * mix(vec3(1.0), sqrt(f_color.rgb), clamp(2.0 * alpha, 0.0, 1.0));
+            c = mix(mix(tinted, mix(light * base * cover, back, polish), cover), back, grazing) + env_glass + gloss;
+            alpha = 1.0;
+        } else {
+            vec3 albedo = mirrored ? mix(base, mirror(r, rough, 1.0, true), polish) : base;
+            c = light * albedo + mirror(r, rough, open, mirrored) * fe * ss + gloss;
+        }
+        if (maps > 0.5 && f_shine.x + f_shine.y + f_shine.z > 0.0) c += base * texture(t4, uv).r * f_shine.rgb;
+    }
+    float left;
+    c = in_fog(c, v_rel, left);
+    if (kind == 1 && clear) alpha *= left;
+    color = vec4(packed_light(c) * alpha, alpha);
+}
+"""
+
+// ---------------------------------------------------------------- effects
+
+// A square of a particle or of a ribbon: see QUAD_ROW in effects.blood.
+priv const EFFECT_VS: str = """
+layout(location = 4) in vec4 c0;
+layout(location = 5) in vec4 c1;
+layout(location = 6) in vec4 c2;
+layout(location = 7) in vec4 c3;
+layout(location = 8) in vec4 start;
+layout(location = 9) in vec4 finish;
+layout(location = 10) in vec4 now;
+layout(location = 11) in vec4 next;
+layout(location = 12) in vec4 lit0;
+layout(location = 13) in vec4 lit1;
+out vec3 v_rel;
+out vec4 v_color;
+out vec2 v_uv;
+out vec2 v_next;
+out vec2 v_corner;
+out vec3 v_light;
+flat out vec4 f_how;
+flat out vec4 f_mix;
+
+// Light of a lamp without the side it comes from.
+vec3 lamp_on(int i, vec3 rel) {
+    vec4 where = lamps[i * 5], hue = lamps[i * 5 + 1], way = lamps[i * 5 + 2];
+    vec3 source = where.xyz;
+    if (hue.w > 1.5) {
+        vec4 u = lamps[i * 5 + 3], w = lamps[i * 5 + 4];
+        vec3 from = rel - source;
+        source += u.xyz * clamp(dot(from, u.xyz), -u.w, u.w) + w.xyz * clamp(dot(from, w.xyz), -w.w, w.w);
+    }
+    vec3 to = source - rel;
+    float d = length(to), far = where.w + 4.0;
+    if (d >= far) return vec3(0.0);
+    float k = 0.055 * (far - d);
+    if (hue.w > 0.5) {
+        float c = dot(-to / max(d, 1e-4), way.xyz);
+        float cone = clamp((c - way.w) / max(1.0 - way.w, 1e-3), 0.0, 1.0);
+        k *= cone * cone;
+        if (hue.w > 1.5 && c < 0.0) k = 0.0;
+    }
+    return hue.rgb / 1.06 * k;
+}
+void main() {
+    int i = gl_VertexID;
+    vec3 rel = i == 0 ? c0.xyz : i == 1 ? c1.xyz : i == 2 ? c2.xyz : c3.xyz;
+    bool ribbon = c3.w > 0.5, first = i < 2;
+    v_corner = vec2(float(i & 1), float(i >> 1));
+    v_uv = now.xy + v_corner * now.zw;
+    v_next = next.xy + v_corner * now.zw;
+    v_color = first ? start : finish;
+    v_rel = rel;
+    f_how = vec4(c0.w, c1.w, c2.w, lit0.w);
+    f_mix = vec4(next.w, lit1.w, c3.w, 0.0);
+    v_light = vec3(next.z);
+    if (next.w > 0.0) {
+        vec3 at = first ? lit0.xyz : lit1.xyz, sum = ambient.rgb;
+        if (sun_color.w > 0.5) sum += lamp_cubes(eye.xyz + at, vec3(0.0));
+        else for (int k = 0; k < int(more.y); k++) sum += lamp_on(k, at);
+        vec2 kept = grid_light(eye.xyz + at, vec3(0.0));
+        vec3 around = (env[0].rgb + env[1].rgb + env[2].rgb + env[3].rgb + env[4].rgb + env[5].rgb) / 6.0;
+        sum += (outdoor.rgb + around) * kept.x;
+        v_light += min(sum, vec3(1.0)) * next.w;
+        // A ribbon reads the sun at each point.
+        if (!ribbon) v_light += sun_color.rgb * sun.w * (fog.w < 0.5 ? 3.8333 : 1.0) * kept.y * next.w;
+    }
+    vec4 p = view * vec4(rel, 1.0);
+    if (!ribbon && c2.w != 0.0) {
+        vec4 q = view * vec4(rel - ray_ahead.xyz * c2.w, 1.0);
+        if (abs(q.w) > 1e-6) p.z = q.z * p.w / q.w;
+    }
+    gl_Position = p;
+}
+"""
+priv const EFFECT_FS: str = """
+in vec3 v_rel;
+in vec4 v_color;
+in vec2 v_uv;
+in vec2 v_next;
+in vec2 v_corner;
+in vec3 v_light;
+flat in vec4 f_how;
+flat in vec4 f_mix;
+uniform sampler2D t0;
+uniform sampler2D t1;
+out vec4 color;
+void main() {
+    vec4 a = texture(t0, v_uv), b = texture(t0, v_next);
+    a.rgb = as_bytes(a.rgb); b.rgb = as_bytes(b.rgb);
+    if (f_mix.y > 0.5) {
+        // Nothing to show: a round cloud.
+        float r = 1.0 - clamp(length(v_corner * 2.0 - 1.0), 0.0, 1.0);
+        a = b = vec4(1.0, 1.0, 1.0, r * r * (3.0 - 2.0 * r));
+    }
+    bool ribbon = f_mix.z > 0.5;
+    float cover = v_color.a * (1.0 - fog_amount(length(v_rel)));
+    float alpha = mix(a.a, b.a, f_how.x);
+    if (cover * alpha <= 1e-4) discard;
+    vec3 c = ribbon ? a.rgb * a.a : mix(a.rgb * a.a, b.rgb * b.a, f_how.x);
+    vec3 light = v_light;
+    if (ribbon) {
+        c = a.rgb;
+        cover *= a.a;
+        alpha = 1.0;
+        if (f_mix.x > 0.0) light += sun_color.rgb * sun.w * sunlight(v_rel, grid_light(eye.xyz + v_rel, vec3(0.0)).y) * f_mix.x;
+    } else if (f_how.y > 0.0) {
+        // Fade where the square enters an object.
+        float z = texelFetch(t1, ivec2(gl_FragCoord.xy), 0).r;
+        float solid = more.w > 0.5 ? 0.1 / max(z, 1e-9) : 0.2 / max(1.0 - (2.0 * z - 1.0), 1e-9);
+        float mine = dot(v_rel, ray_ahead.xyz) - f_how.z;
+        cover *= clamp(abs(min(solid, 500.0) - min(mine, 500.0 - 1.0 / f_how.y)) * f_how.y, 0.0, 1.0);
+    }
+    c *= v_color.rgb;
+    color = vec4(packed_light(c * c * light) * cover, cover * alpha * f_how.w);
+}
+"""
+
+// ------------------------------------------------------------ sun shadows
+
+// pass[0..3]: matrix. pass[4]: 1 when depth goes from 0 to 1.
+priv const CAST_VS: str = """
+layout(location = 0) in vec3 point;
+layout(location = 2) in vec2 uv;
+layout(location = 4) in vec4 ax;
+layout(location = 5) in vec4 ay;
+layout(location = 6) in vec4 az;
+layout(location = 7) in vec4 map;
+uniform vec4 pass[5];
+out vec2 v_uv;
+void main() {
+    vec3 p = ax.xyz * point.x + ay.xyz * point.y + az.xyz * point.z + vec3(ax.w, ay.w, az.w);
+    vec4 q = pass[0] * p.x + pass[1] * p.y + pass[2] * p.z + pass[3];
+    if (pass[4].x < 0.5) q.z = 2.0 * q.z - 1.0;
+    v_uv = uv * map.xy + map.zw;
+    gl_Position = q;
+}
+"""
+priv const CAST_FS: str = """
+void main() {}
+"""
+priv const CAST_HOLES_FS: str = """
+in vec2 v_uv;
+uniform sampler2D t0;
+void main() { if (texture(t0, v_uv).a < 0.252) discard; }
+"""
+
+// pass[0]: side of the square, its corner. pass[1..3] across, [4..5] down, [6] offsets.
+priv const ACROSS_FS: str = """
+uniform sampler2D t0;
+uniform vec4 pass[7];
+out vec4 color;
+vec4 moments(ivec2 p) {
+    float z = 2.0 * texelFetch(t0, clamp(p, ivec2(0), ivec2(int(pass[0].x) - 1)), 0).r - 1.0;
+    float a = exp(5.54 * z), b = -exp(-5.54 * z);
+    return vec4(a, a * a, b, b * b);
+}
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 sum = moments(p) * pass[1].x;
+    for (int i = 1; i < 9; i++) {
+        float w = pass[1 + i / 4][i % 4];
+        if (w <= 0.0) break;
+        sum += (moments(p + ivec2(i, 0)) + moments(p - ivec2(i, 0))) * w;
+    }
+    color = sum;
+}
+"""
+priv const DOWN_FS: str = """
+uniform sampler2D t0;
+uniform vec4 pass[7];
+out vec4 color;
+void main() {
+    vec2 size = vec2(textureSize(t0, 0)), at = gl_FragCoord.xy - pass[0].zw;
+    float high = pass[0].x - 0.5;
+    vec4 sum = textureLod(t0, at / size, 0.0) * pass[4].x;
+    for (int i = 1; i < 5; i++) {
+        float w = pass[4 + i / 4][i % 4];
+        if (w <= 0.0) break;
+        float o = pass[6][i - 1];
+        sum += (textureLod(t0, vec2(at.x, clamp(at.y + o, 0.5, high)) / size, 0.0)
+            + textureLod(t0, vec2(at.x, clamp(at.y - o, 0.5, high)) / size, 0.0)) * w;
+    }
+    color = sum;
+}
+"""
+
+// ----------------------------------------------------------- darker corners
+
+// Depth of each pixel in thousandths of 500 studs, 1 for the sky, and readings shared by the four passes.
+// pass[0]: size of the picture read, half height and half width of the view... see `Stage.corners`.
+priv const DEEP: str = """
+uniform sampler2D t0;
+uniform sampler2D t1;
+uniform vec4 pass[2];
+in vec2 at;
+out vec4 color;
+float flat_depth(float raw) {
+    float d = pass[0].w > 0.5 ? raw : 1.0 - raw;
+    return d <= 0.0 ? 1.0 : min(pass[0].z / d * 0.002, 0.998);
+}
+vec4 near_at(vec2 uv) {
+    ivec2 size = textureSize(t0, 0);
+    return texelFetch(t0, clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1), 0);
+}
+"""
+
+priv const DEEP_FS: str = """
+void main() {
+    ivec2 size = textureSize(t0, 0) - 1, p = ivec2(gl_FragCoord.xy) * 2;
+    float m = 1.0;
+    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) m = min(m, flat_depth(texelFetch(t0, min(p + ivec2(i, j), size), 0).r));
+    color = vec4(m, 0.0, 0.0, 1.0);
+}
+"""
+
+priv const CORNER_FS: str = """
+vec3 point_at(vec2 uv) {
+    float d = near_at(uv).x / 0.002;
+    return vec3((uv.x - 0.5) * d / pass[0].x, (uv.y - 0.5) * d / pass[0].y, -d);
+}
+void main() {
+    vec2 size = vec2(textureSize(t0, 0)), texel = 1.0 / size;
+    float d = near_at(at).x;
+    if (d > 0.99) { color = vec4(1.0, d, 0.0, 1.0); return; }
+    vec3 p = point_at(at);
+    vec3 right = point_at(at + vec2(texel.x, 0.0)) - p, left = p - point_at(at - vec2(texel.x, 0.0));
+    vec3 down = point_at(at - vec2(0.0, texel.y)) - p, up = p - point_at(at + vec2(0.0, texel.y));
+    vec3 dx = abs(left.z) < abs(right.z) ? left : right, dy = abs(up.z) < abs(down.z) ? up : down;
+    vec3 n = normalize(cross(dy, dx));
+    vec3 origin = p + n * (2.0 * -p.z / (size.y * pass[0].y));
+    int row = int(size.y) - 1 - int(gl_FragCoord.y);
+    float jitter = float((row - int(gl_FragCoord.x)) & 3) * 0.25
+        + fract(fract(dot(vec2(at.x, 1.0 - at.y) * 0.5, vec2(0.06711056, 0.00583715))) * 52.9829189) * 0.5;
+    float reach = max(4.0 / max(dot(origin, origin), 1e-8), 21.0) * 0.125, dark = 0.0;
+    for (int k = 0; k < 4; k++) {
+        float angle = (jitter - 0.25 + float(k)) * 1.57079632679;
+        vec2 axis = vec2(cos(angle), -sin(angle)) * texel;
+        for (int i = 0; i < 7; i++) {
+            float r = max((jitter - 0.25 + float(i)) * reach, float(min(i + 1, 2)));
+            vec3 to = point_at(clamp(at + axis * r, texel * 0.5, 1.0 - texel * 0.5)) - origin;
+            float far = dot(to, to), c = dot(n, to) * inversesqrt(max(far, 1e-8));
+            dark += max(1.0 - far * 0.0625, 0.0) * (c > 0.18 ? min(c, 1.0) : 0.0);
+        }
+    }
+    color = vec4(1.0 - min(dark * 0.04357143119, 1.0), d, 0.0, 1.0);
+}
+"""
+
+// pass[1].xy: direction of the blur.
+priv const EVEN_FS: str = """
+void main() {
+    vec2 texel = 1.0 / vec2(textureSize(t0, 0));
+    vec4 c = near_at(at);
+    float limit = clamp(c.y * 0.064, 0.00008, 0.008), sum = 0.0, all = 0.0;
+    for (int i = -3; i <= 3; i++) {
+        float f = float(i);
+        vec4 s = near_at(at + pass[1].xy * texel * f);
+        float w = exp(-f * f * 0.2222222) * (abs(s.y - c.y) < limit ? 1.0 : 0.0);
+        sum += s.x * w; all += w;
+    }
+    color = vec4(sum / max(all, 1e-6), c.y, 0.0, 1.0);
+}
+"""
+
+// Multiplies the picture. t1: depth at full size. pass[1]: strength, then the fog of FRAME.
+priv const DARKEN_FS: str = """
+float fog_of(float d) {
+    if (fog.z > 2.5) return 1.0 - clamp(exp2(min(fog.x - fog.y * d, 8.0)), 0.0, 1.0);
+    return 1.0 - clamp(exp2(min((fog.y - d) / max(fog.y - fog.x, 1e-3), 8.0)) - 1.0, 0.0, 1.0);
+}
+void main() {
+    float raw = texelFetch(t1, ivec2(gl_FragCoord.xy), 0).r, d = flat_depth(raw);
+    if (d > 0.99) { color = vec4(1.0); return; }
+    vec2 o = 2.0 / vec2(textureSize(t1, 0));
+    vec4 c = near_at(at);
+    float ao = c.x, limit = max(0.0008, d * 0.02);
+    if (abs(c.y - d) > limit) {
+        vec4 s[4] = vec4[4](near_at(at + vec2(o.x, 0.0)), near_at(at - vec2(o.x, 0.0)), near_at(at - vec2(0.0, o.y)), near_at(at + vec2(0.0, o.y)));
+        float sum = 0.0, all = 0.0;
+        for (int i = 0; i < 4; i++) if (abs(s[i].y - d) < limit) { sum += s[i].x; all += 1.0; }
+        ao = all > 0.0 ? sum / all : 1.0;
+    }
+    vec2 q = at - 0.5;
+    float y = fog_of(sqrt(dot(q, q) * 4.0 + 1.0) * d / 0.002);
+    color = vec4(vec3((1.0 - y) * max(mix(1.0, ao, pass[1].x), 0.5) + y), 1.0);
+}
+"""
+
+// ---------------------------------------------------------- picture effects
+
+// Brightest parts at half size. pass[0]: size of a pixel drawn, threshold, strength.
+priv const GLOW_FS: str = """
+in vec2 at;
+uniform sampler2D t0;
+uniform vec4 pass[1];
+out vec4 color;
+const vec2 around[9] = vec2[9](vec2(0.0), vec2(0.75, 0.0), vec2(-0.75, 0.0), vec2(0.0, 0.75), vec2(0.0, -0.75),
+    vec2(0.70512277), vec2(-0.70512277), vec2(0.70512277, -0.70512277), vec2(-0.70512277, 0.70512277));
+void main() {
+    vec2 h = 0.5 / vec2(textureSize(t0, 0));
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 9; i++) {
+        vec3 e = textureLod(t0, clamp(at + around[i] * pass[0].xy, h, 1.0 - h), 0.0).rgb;
+        sum += pass[0].w >= 0.0 ? 4.0 * e * e : e;
+    }
+    sum /= 9.0;
+    if (pass[0].w >= 0.0) {
+        float peak = max(max(sum.r, sum.g), sum.b);
+        sum *= max(peak - pass[0].z, 0.0) / (peak + 0.001) * pass[0].w;
+    }
+    color = vec4(sum, 1.0);
+}
+"""
+priv const SPREAD_FS: str = """
+in vec2 at;
+uniform sampler2D t0;
+uniform vec4 pass[1];
+out vec4 color;
+void main() {
+    vec2 h = 0.5 / vec2(textureSize(t0, 0));
+    vec3 sum = vec3(0.0);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
+        sum += textureLod(t0, clamp(at + vec2(float(x), float(y)) * 2.0 * pass[0].xy, h, 1.0 - h), 0.0).rgb
+            * (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
+    color = vec4(sum * 0.0625 * pass[0].z, 1.0);
+}
+"""
+
+// pass[0]: tone curve, glow, blur share, exposure. pass[1..3]: colour matrix by rows.
+priv const FINISH_FS: str = """
+in vec2 at;
+uniform sampler2D t0;
+uniform sampler2D t1;
+uniform sampler2D t2;
+uniform vec4 pass[4];
+out vec4 color;
+void main() {
+    vec3 e = texelFetch(t0, ivec2(gl_FragCoord.xy - pass[0].zw), 0).rgb;
+    vec3 x = 4.0 * e * e;
+    if (pass[0].y > 0.5) x += textureLod(t1, at, 0.0).rgb;
+    vec3 c = pass[0].x > 0.5 ? (x * (x * 0.88 + 0.16)) / (x * (x * 0.88 + 1.34) + 0.028) * 2.18
+        : (x * (x * 0.3 + 0.4)) / (x * (x * 0.3 + 0.38) + 0.12);
+    color = vec4(clamp(vec3(dot(c, pass[1].xyz) + pass[1].w, dot(c, pass[2].xyz) + pass[2].w, dot(c, pass[3].xyz) + pass[3].w), 0.0, 1.0), 1.0);
+}
+"""

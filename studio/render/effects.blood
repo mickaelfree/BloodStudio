@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// ParticleEmitter, Beam, Trail, Fire, Smoke and Sparkles: how they move and the
+// squares they become. The rules and measured numbers come from Rustudio 0.11.5
+// (effects.rs), GPL-3.0. Chance is drawn from the number of the object, so the
+// same place gives the same picture.
+namespace render
+
+/// A value that changes over a life from 0 to 1. A number uses only `x`.
+pub struct Curve { keys: Vec<Key> }
+@derive(Copy)
+pub struct Key { at: f32, value: V3, spread: f32 }
+
+pub fn Curve.flat(v: V3) -> Curve { Curve { keys: [Key { at: 0.0, value: v, spread: 0.0 }] } }
+
+/// `chance` from -1 to 1 moves each key by its spread.
+pub fn Curve.color(c: Curve, t: f32, chance: f32) -> V3 {
+    let n = c.keys.len()
+    if n == 0 { return v3(1.0, 1.0, 1.0) }
+    let last = 0u64
+    while last + 1 < n && t > c.keys[last].at { last += 1 }
+    let b = c.keys[last]
+    let end = b.value.plus(grey(b.spread * chance))
+    if last == 0 || t >= b.at { return end }
+    let a = c.keys[last - 1]
+    let start = a.value.plus(grey(a.spread * chance))
+    mix3(start, end, (t - a.at) / (b.at - a.at).max(0.000001))
+}
+pub fn Curve.number(c: Curve, t: f32, chance: f32) -> f32 { c.color(t, chance).x }
+
+/// How an effect takes light: 0 keeps `brightness` alone, 1 follows the scene.
+@derive(Copy)
+pub struct Look { influence: f32, brightness: f32, emission: f32, alpha: f32 }
+
+/// Where an effect hangs: a part, and its place on it.
+@derive(Copy)
+pub struct Hook { host: i32, own_at: V3, own_turn: Turn, at: V3, turn: Turn, size: V3 }
+
+pub fn Hook.move_to(mut h: Hook, at: V3, turn: Turn) {
+    h.at = at.plus(turn.of(h.own_at))
+    h.turn = turn.after(h.own_turn)
+}
+
+pub struct Emitter {
+    id: i32, hook: Hook, on: bool, rate: f32,
+    life: (f32, f32), speed: (f32, f32), spread_x: f32, spread_y: f32,
+    // Face it leaves from; shape: 0 box, 1 ball, 2 cylinder, 3 disc.
+    face: u32, shape: u32, surface: bool, inward: u32, share: f32,
+    push: V3, own_push: V3, drag: f32, follow: f32, locked: bool, windy: bool, pace: f32,
+    size: Curve, growth: f32, hidden: Curve, color: Curve, squash: Curve,
+    rotation: (f32, f32), spin: (f32, f32),
+    // Position in `World.pictures` plus one. 0: the round cloud made here.
+    picture: u32, across: u32, down: u32, frames: u32, fps: (f32, f32), any_frame: bool, blend: bool,
+    facing: u32, forward: f32, look: Look, box: f32,
+}
+
+pub struct Ribbon {
+    id: i32, start: Hook, end: Hook, on: bool, trail: bool,
+    bend: (f32, f32), segments: u32, width: (f32, f32), facing: bool,
+    color: Curve, hidden: Curve, picture: u32, length: f32, mode: u32, speed: f32, forward: f32, look: Look,
+    // Trails only.
+    life: f32, shortest: f32, longest: f32, scale: Curve,
+}
+
+pub struct Effects { emitters: Vec<Emitter>, ribbons: Vec<Ribbon>, wind: V3 }
+pub fn Effects.new() -> Effects { Effects { emitters: [], ribbons: [], wind: v3(0.0, 0.0, 0.0) } }
+
+// ------------------------------------------------------------------ movement
+
+@derive(Copy)
+priv struct Grain {
+    at: V3, speed: V3, axes: Turn, age: f32, life: f32, angle: f32, spin: f32,
+    size: f32, hidden: f32, squash: f32, frame: f32, fps: f32, seed: u32,
+}
+
+/// xorshift64*, one per emitter.
+@derive(Copy)
+priv struct Chance { state: u64 }
+priv fn Chance.of(id: i32) -> Chance { Chance { state: std.u64.wrapping_mul(id.to_i64().to_u64() + 1, 0x9e37_79b9_7f4a_7c15u64) | 1 } }
+priv fn Chance.next(mut c: Chance) -> u64 {
+    let x = c.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    c.state = x
+    std.u64.wrapping_mul(x, 0x2545_f491_4f6c_dd1du64)
+}
+priv fn Chance.unit(mut c: Chance) -> f32 { (c.next() >> 40).to_f32() / 16777216.0 }
+priv fn Chance.both(mut c: Chance) -> f32 { c.unit() * 2.0 - 1.0 }
+priv fn Chance.between(mut c: Chance, r: (f32, f32)) -> f32 { r.0 + (r.1 - r.0) * c.unit() }
+
+priv struct Cloud { id: i32, grains: Vec<Grain>, carry: f32, chance: Chance, was: Option<V3> }
+@derive(Copy)
+priv struct Mark { a: V3, b: V3, born: f32, along: f32 }
+priv struct Path { id: i32, marks: Vec<Mark> }
+
+/// What moves between two pictures.
+pub struct Motion { clouds: Vec<Cloud>, paths: Vec<Path>, time: f32 }
+pub fn Motion.new() -> Motion { Motion { clouds: [], paths: [], time: 0.0 } }
+
+priv const MOST_GRAINS: u64 = 50000
+// Seconds a trail looks older than it is: its colour, then its transparency.
+priv const COLOR_LEAD: f32 = 0.12
+priv const FADE_LEAD: f32 = 0.06
+
+priv fn unit_or(v: V3, other: V3) -> V3 {
+    let n = v.length()
+    if n > 0.000001 && std.f32.is_finite(n) { v.scaled(1.0 / n) } else { other }
+}
+
+/// The two axes the spread turns about.
+priv fn spread_axes(n: V3) -> (V3, V3) {
+    let x = if n.x.abs() > 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+    let b = unit_or(x.minus(n.scaled(n.dot(x))), v3(0.0, 0.0, 1.0))
+    (unit_or(n.cross(b), v3(0.0, 1.0, 0.0)), b)
+}
+
+priv fn reach(axis: V3, half: V3) -> f32 { axis.x.abs() * half.x + axis.y.abs() * half.y + axis.z.abs() * half.z }
+
+/// A new grain on its host: where, and which way.
+priv fn birth(e: Emitter, mut c: Chance) -> (V3, V3) {
+    let n = face_normal(e.face % 6)
+    let half = if e.box > 0.0 { grey(e.box) } else { e.hook.size.scaled(0.5) }
+    let (a, b) = spread_axes(n)
+    let tau = std.f32.TAU
+    let at = grey(0.0)
+    let way = n
+    match e.shape {
+        1 => {
+            let z = 1.0 - 2.0 * e.share * c.unit()
+            let phi = c.unit() * tau
+            let s = (1.0 - z * z).max(0.0).sqrt()
+            way = n.scaled(z).plus(b.scaled(phi.cos() * s)).plus(a.scaled(phi.sin() * s))
+            at = way.times(half).scaled(if e.surface { 1.0 } else { std.f32.cbrt(c.unit()) })
+        }
+        2 => {
+            let phi = c.unit() * tau
+            way = n.scaled(phi.cos()).plus(a.scaled(phi.sin()))
+            let ring = n.scaled(phi.cos() * reach(n, half)).plus(a.scaled(phi.sin() * reach(a, half)))
+            let h = c.both()
+            let narrow = 1.0 + (e.share - 1.0) * (h + 1.0) * 0.5
+            at = b.scaled(h * reach(b, half)).plus(ring.scaled(narrow * if e.surface { 1.0 } else { c.unit().sqrt() }))
+        }
+        3 => {
+            let phi = c.unit() * tau
+            let hole = (1.0 - e.share).max(0.0).min(1.0)
+            let k = (hole * hole + (1.0 - hole * hole) * c.unit()).sqrt()
+            let along = if e.surface { 1.0 } else { c.both() }
+            at = b.scaled(phi.cos() * reach(b, half) * k).plus(a.scaled(phi.sin() * reach(a, half) * k)).plus(n.scaled(along * reach(n, half)))
+        }
+        _ => {
+            at = v3(c.both(), c.both(), c.both()).times(half)
+            if e.surface { at = at.minus(n.scaled(n.dot(at))).plus(n.scaled(reach(n, half))) }
+        }
+    }
+    if e.inward == 1 || e.inward == 2 && c.unit() < 0.5 { way = way.scaled(-1.0) }
+    (at, unit_or(scattered(way, e.spread_x, e.spread_y, mut c), way))
+}
+
+/// A direction in the patch around `way`, the same chance everywhere in it.
+priv fn scattered(way: V3, wide: f32, high: f32, mut c: Chance) -> V3 {
+    let pi = std.f32.PI
+    let (a, b) = spread_axes(way)
+    let sx = wide.abs() * pi / 180.0
+    let sy = (high.abs() * pi / 180.0).min(pi)
+    if sx <= 0.001 {
+        let phi = c.both() * sy + pi * 0.5
+        return way.scaled(phi.sin()).plus(b.scaled(phi.cos()))
+    }
+    let theta = c.both() * sx
+    let phi = c.both() * sy + pi * 0.5
+    let z: f32 = 0.0
+    let r: f32 = 0.0
+    if phi >= 0.0 && phi <= pi {
+        z = -c.both() * (sy.min(pi * 0.5) + pi * 0.5).cos()
+        r = (1.0 - z * z).max(0.0).sqrt()
+    } else {
+        let m = -(sy + pi * 0.5).cos()
+        let u = c.both()
+        z = if u >= 0.0 { (1.0 - m) * u + m } else { (1.0 - m) * u - m }
+        r = -(1.0 - z * z).max(0.0).sqrt()
+    }
+    way.scaled(theta.cos() * r).plus(a.scaled(theta.sin() * r)).plus(b.scaled(z))
+}
+
+pub fn Turn.back_from(t: Turn, p: V3) -> V3 { v3(t.right.dot(p), t.up.dot(p), t.back.dot(p)) }
+
+priv fn Cloud.step(mut c: Cloud, e: Emitter, seconds: f32, wind: V3) {
+    let h = e.hook
+    let host_speed = if c.was is .Some(p) { if seconds > 0.0 { h.at.minus(p).scaled(1.0 / seconds) } else { grey(0.0) } } else { grey(0.0) }
+    c.was = .Some(h.at)
+    let dt = seconds * e.pace
+    let born: f32 = 0.0
+    if e.on && e.rate > 0.0 {
+        c.carry += e.rate.min(500.0) * dt
+        born = c.carry.floor()
+        c.carry -= born
+    }
+    let push = if e.locked { h.turn.back_from(e.push).plus(e.own_push) } else { e.push.plus(h.turn.of(e.own_push)) }
+    let air = if !e.windy { grey(0.0) } else if e.locked { h.turn.back_from(wind) } else { wind }
+    let keep = (-e.drag * dt).exp2()
+    let kept: u64 = 0
+    for i in 0u64..c.grains.len() {
+        let g = c.grains[i]
+        g.age += dt
+        g.at = g.at.plus(g.speed.scaled(dt)).plus(push.scaled(0.5 * dt * dt))
+        g.speed = g.speed.plus(push.scaled(dt))
+        if e.drag != 0.0 { g.speed = air.plus(g.speed.minus(air).scaled(keep)) }
+        if g.age >= g.life || e.growth < 0.0 && e.size.number(0.0, g.size) + e.growth * g.age < 0.0 { continue }
+        c.grains[kept] = g
+        kept += 1
+    }
+    c.grains.truncate(kept)
+    for _ in 0u64..born.to_u64() {
+        if c.grains.len() >= MOST_GRAINS { break }
+        let (at, way) = birth(e, mut c.chance)
+        let speed = c.chance.between(e.speed)
+        let life = c.chance.between(e.life).max(0.0).min(20.0)
+        if life <= 0.0 { continue }
+        c.grains.push(Grain {
+            at: if e.locked { at } else { h.at.plus(h.turn.of(at)) },
+            speed: if e.locked { way.scaled(speed) } else { h.turn.of(way.scaled(speed)).plus(host_speed.scaled(e.follow)) },
+            axes: if e.locked { Turn.none() } else { h.turn },
+            age: 0.0, life, angle: c.chance.between(e.rotation), spin: c.chance.between(e.spin),
+            size: c.chance.both(), hidden: c.chance.both(), squash: c.chance.both(),
+            frame: if e.any_frame { (c.chance.unit() * (e.across * e.down).to_f32()).floor() } else { 0.0 },
+            fps: c.chance.between(e.fps), seed: (c.chance.next() >> 32).to_u32(),
+        })
+    }
+}
+
+priv fn Path.step(mut p: Path, r: Ribbon, now: f32) {
+    let mid = r.start.at.plus(r.end.at).scaled(0.5)
+    if r.on {
+        if p.marks.is_empty() { p.marks.push(Mark { a: r.start.at, b: r.end.at, born: now, along: 0.0 }) } else {
+            let last = p.marks[p.marks.len() - 1]
+            let step = last.a.plus(last.b).scaled(0.5).minus(mid).length()
+            if step >= r.shortest.max(0.0001) { p.marks.push(Mark { a: r.start.at, b: r.end.at, born: now, along: last.along + step }) }
+        }
+    }
+    let life = (r.life - COLOR_LEAD).max(0.001)
+    let head: f32 = if p.marks.is_empty() { 0.0 } else { p.marks[p.marks.len() - 1].along }
+    let kept: u64 = 0
+    let extra = if p.marks.len() > 2000 { p.marks.len() - 2000 } else { 0 }
+    for i in extra..p.marks.len() {
+        let m = p.marks[i]
+        if now - m.born > life || r.longest > 0.0 && head - m.along > r.longest { continue }
+        p.marks[kept] = m
+        kept += 1
+    }
+    p.marks.truncate(kept)
+}
+
+/// Move everything by a few milliseconds. Effects are matched by number, so
+/// some may appear or go between two calls.
+pub fn Motion.step(mut m: Motion, effects: Effects, seconds: f32) {
+    let dt = seconds.max(0.0).min(0.1)
+    m.time += dt
+    let clouds = Map.new<i32, u64>()
+    for i in 0u64..m.clouds.len() { clouds.insert(m.clouds[i].id, i) }
+    for e in effects.emitters {
+        let i = clouds.lookup(e.id) ?? m.clouds.len()
+        if i == m.clouds.len() { m.clouds.push(Cloud { id: e.id, grains: [], carry: 0.0, chance: Chance.of(e.id), was: .None }) }
+        m.clouds[i].step(e, dt, effects.wind)
+    }
+    let paths = Map.new<i32, u64>()
+    for i in 0u64..m.paths.len() { paths.insert(m.paths[i].id, i) }
+    for r in effects.ribbons {
+        if !r.trail { continue }
+        let i = paths.lookup(r.id) ?? m.paths.len()
+        if i == m.paths.len() { m.paths.push(Path { id: r.id, marks: [] }) }
+        m.paths[i].step(r, m.time)
+    }
+    // Forget what is gone.
+    if m.clouds.len() > effects.emitters.len() {
+        let here = Set.new<i32>()
+        for e in effects.emitters { let _ = here.insert(e.id) }
+        let kept: u64 = 0
+        for i in 0u64..m.clouds.len() {
+            if !here.contains(m.clouds[i].id) { continue }
+            m.clouds.swap(kept, i)
+            kept += 1
+        }
+        m.clouds.truncate(kept)
+    }
+}
+
+// ------------------------------------------------------------------- squares
+
+/// Vec4 per square, as EFFECT_VS reads them: four corners with (blend, softness,
+/// forward, 1 for a ribbon), colours of both ends, place in the picture, place in
+/// the next one with (own light, share of the scene's light), where light is read
+/// at both ends with (what stays of the back, 1 with a round cloud).
+priv const QUAD_ROW: u64 = 10
+
+/// Squares drawn by one call, all from one effect.
+@derive(Copy)
+pub struct Puff { far: f32, picture: u32, first: u32, count: u32 }
+pub struct Puffs { rows: Vec<f32>, list: Vec<Puff> }
+
+priv fn puffs_of(effects: Effects, m: Motion, lens: Lens, w: i32, h: i32) -> Puffs {
+    let out = Puffs { rows: [], list: [] }
+    let view = view_of(lens, w, h)
+    let clouds = Map.new<i32, u64>()
+    for i in 0u64..m.clouds.len() { clouds.insert(m.clouds[i].id, i) }
+    for e in effects.emitters {
+        if e.hook.at.minus(lens.eye).length() > 1024.0 { continue }
+        if clouds.lookup(e.id) is .Some(i) { grains(mut out, e, m.clouds[i], view, lens.eye) }
+    }
+    let paths = Map.new<i32, u64>()
+    for i in 0u64..m.paths.len() { paths.insert(m.paths[i].id, i) }
+    for r in effects.ribbons {
+        if r.trail { if paths.lookup(r.id) is .Some(i) { trail(mut out, r, m.paths[i], m.time, view, lens.eye) } }
+        else if r.on { beam(mut out, r, m.time, lens.eye) }
+    }
+    out.list.sort_by({ a, b => if a.far > b.far { .Less } else if a.far < b.far { .Greater } else if a.first < b.first { .Less } else { .Greater } })
+    out
+}
+
+priv fn done(mut out: Puffs, first: u64, far: f32, picture: u32) {
+    let count = out.rows.len() / (QUAD_ROW * 4) - first
+    if count > 0 { out.list.push(Puff { far: far - 0.1, picture, first: first.to_u32(), count: count.to_u32() }) }
+}
+
+priv fn grains(mut out: Puffs, e: Emitter, c: Cloud, v: View, eye: V3) {
+    let first = out.rows.len() / (QUAD_ROW * 4)
+    let order = Vec.new<(f32, u64)>()
+    for i in 0u64..c.grains.len() {
+        let g = c.grains[i]
+        let rel = (if e.locked { e.hook.at.plus(e.hook.turn.of(g.at)) } else { g.at }).minus(eye)
+        let depth = rel.dot(v.ahead)
+        if depth < 0.001 || e.facing == 0 && e.forward == 0.0 && depth < 0.1 { continue }
+        order.push((depth, i))
+    }
+    order.sort_by({ a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } })
+    let share = e.look.influence.sqrt()
+    for (_, i) in order {
+        let g = c.grains[i]
+        let rel = (if e.locked { e.hook.at.plus(e.hook.turn.of(g.at)) } else { g.at }).minus(eye)
+        let t = (g.age / g.life).max(0.0).min(1.0)
+        // Size is the distance from the middle to a side.
+        let half = e.size.number(t, g.size) + e.growth * g.age
+        let alpha = clamp1(1.0 - e.hidden.number(t, g.hidden)) * e.look.alpha
+        if half <= 0.0 || alpha <= 0.0 || v.pixels_of(rel, half * 4.0) < 0.35 { continue }
+        let s = e.squash.number(t, g.squash)
+        let sx = if s <= 0.0 { 1.0 - s } else { 1.0 / (1.0 + s) }
+        let sy = 1.0 / sx
+        let turned = (g.angle + g.spin * (g.life - g.age)) * std.f32.PI / 180.0
+        let (sin, cos) = (turned.sin(), turned.cos())
+        let (x, y) = facing(e, g, v)
+        let e1 = x.scaled(cos * half * sx).plus(y.scaled(sin * half * sx))
+        let e2 = x.scaled(-sin * half * sy).plus(y.scaled(cos * half * sy))
+        let (now, next, blend) = frame_of(e, g, t)
+        let color = e.color.color(t, 0.0)
+        let light = rel.scaled(1.0 - 6.0 / rel.length().max(0.001))
+        put3(mut out.rows, rel.minus(e1).plus(e2), blend)
+        put3(mut out.rows, rel.plus(e1).plus(e2), if e.facing == 0 { 1.0 / half.max(0.001) } else { 0.0 })
+        put3(mut out.rows, rel.minus(e1).minus(e2), e.forward)
+        put3(mut out.rows, rel.plus(e1).minus(e2), 0.0)
+        put3(mut out.rows, color, alpha)
+        put3(mut out.rows, color, alpha)
+        let (cw, ch) = (1.0 / e.across.to_f32(), 1.0 / e.down.to_f32())
+        for q in [(now % e.across).to_f32() * cw, (now / e.across).to_f32() * ch, cw, ch,
+            (next % e.across).to_f32() * cw, (next / e.across).to_f32() * ch, e.look.brightness * (1.0 - share), share] { out.rows.push(q) }
+        put3(mut out.rows, light, 1.0 - e.look.emission)
+        put3(mut out.rows, light, if e.picture == 0 { 1.0 } else { 0.0 })
+    }
+    done(mut out, first, e.hook.at.minus(eye).length() - e.forward, e.picture)
+}
+
+/// The axes of the square, by ParticleOrientation.
+priv fn facing(e: Emitter, g: Grain, v: View) -> (V3, V3) {
+    let speed = if e.locked { e.hook.turn.of(g.speed) } else { g.speed }
+    let fast = speed.length() > 0.0001
+    let d = unit_or(speed, v.up)
+    match e.facing {
+        1 => (v.right, v3(0.0, 1.0, 0.0)),
+        2 => if fast { (d, unit_or(v.ahead.cross(d), v.up)) } else { (v.right, v.up) },
+        3 => {
+            if !fast { return (v.right, v.up) }
+            let axes = if e.locked { e.hook.turn.after(g.axes) } else { g.axes }
+            let c = axes.right.cross(d)
+            let y = if c.dot(c) > 0.02 { c.scaled(1.0 / c.length()) } else { unit_or(axes.up.minus(d.scaled(axes.up.dot(d))), v3(0.0, 1.0, 0.0)) }
+            (d.cross(y), y)
+        }
+        4 => (e.hook.turn.right, e.hook.turn.up),
+        _ => (v.right, v.up),
+    }
+}
+
+priv fn stir(v: u32) -> u32 {
+    let x = v
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x ^ (x << 5)
+}
+
+/// Pictures of a flipbook: the one shown, the next, and how far between them.
+priv fn frame_of(e: Emitter, g: Grain, t: f32) -> (u32, u32, f32) {
+    let count = e.across * e.down
+    if count <= 1 { return (0, 0, 0.0) }
+    let all = count.to_f32()
+    let last = all - 1.0
+    let base = (g.frame + g.age * g.fps).max(0.0)
+    let x = base
+    match e.frames {
+        1 => { x = (g.frame + (if e.blend { last } else { all } - g.frame) * t).max(0.0).min(last) }
+        2 => {
+            x = base - (base / (2.0 * last)).floor() * 2.0 * last
+            if x > last { x = if e.blend { 2.0 * last - x } else { all - (x - last) } }
+            x = x.max(0.0).min(last)
+        }
+        3 => {
+            x = base + (stir(std.u32.wrapping_add(g.seed, 0x5555_5555)) % 63).to_f32() / 63.0
+            let key = std.u32.wrapping_add(g.seed << 16, x.floor().to_u32())
+            return (stir(key) % count, stir(std.u32.wrapping_add(key, 1)) % count, if e.blend { x - x.floor() } else { 0.0 })
+        }
+        _ => { x = base - (base / all).floor() * all }
+    }
+    let k = std.num.min(x.floor().to_u32(), count - 1)
+    (k, (k + 1) % count, if e.blend { x - x.floor() } else { 0.0 })
+}
+
+/// One line across a ribbon.
+@derive(Copy)
+priv struct Rung { at: V3, side: V3, t: f32, u: f32 }
+
+priv fn ribbon(mut out: Puffs, r: Ribbon, rungs: [Rung], fade_back: f32, far: f32) {
+    let first = out.rows.len() / (QUAD_ROW * 4)
+    let share = r.look.influence.sqrt()
+    for i in 1..rungs.len() {
+        let a = rungs[i - 1]
+        let b = rungs[i]
+        put3(mut out.rows, a.at.plus(a.side), 0.0)
+        put3(mut out.rows, a.at.minus(a.side), 0.0)
+        put3(mut out.rows, b.at.plus(b.side), 0.0)
+        put3(mut out.rows, b.at.minus(b.side), 1.0)
+        for x in [a, b] { put3(mut out.rows, r.color.color(x.t, 0.0), clamp1(1.0 - r.hidden.number((x.t - fade_back).max(0.0), 0.0)) * r.look.alpha) }
+        for q in [0.0f32, a.u, 1.0, b.u - a.u, 0.0, 0.0, r.look.brightness * (1.0 - share), share] { out.rows.push(q) }
+        put3(mut out.rows, a.at, 1.0 - r.look.emission)
+        put3(mut out.rows, b.at, 0.0)
+    }
+    done(mut out, first, far, r.picture)
+}
+
+priv fn beam(mut out: Puffs, r: Ribbon, now: f32, eye: V3) {
+    let p0 = r.start.at.minus(eye)
+    let p3 = r.end.at.minus(eye)
+    if p0.length() > 1024.0 && p3.length() > 1024.0 { return }
+    let p1 = p0.plus(r.start.turn.right.scaled(r.bend.0))
+    let p2 = p3.minus(r.end.turn.right.scaled(r.bend.1))
+    let points = Vec.new<(V3, V3, f32, f32)>()
+    let long: f32 = 0.0
+    for i in 0u32..r.segments + 1 {
+        let t = i.to_f32() / r.segments.to_f32()
+        let s = 1.0 - t
+        let at = p0.scaled(s * s * s).plus(p1.scaled(3.0 * s * s * t)).plus(p2.scaled(3.0 * s * t * t)).plus(p3.scaled(t * t * t))
+        let way = p1.minus(p0).scaled(3.0 * s * s).plus(p2.minus(p1).scaled(6.0 * s * t)).plus(p3.minus(p2).scaled(3.0 * t * t))
+        if i > 0 { long += at.minus(points[points.len() - 1].0).length() }
+        let near = if t < 0.5 { p2.minus(p0) } else { p3.minus(p1) }
+        points.push((at, unit_or(way, unit_or(near, unit_or(p3.minus(p0), r.start.turn.right))), t, long))
+    }
+    let shift = now * r.speed
+    shift -= (shift / 1024.0).floor() * 1024.0
+    let rungs = Vec.new<Rung>()
+    for (at, way, raw, along) in points {
+        let t = if long > 0.000001 { along / long } else { raw }
+        let half = (r.width.0 + (r.width.1 - r.width.0) * t) * 0.5
+        let side = if r.facing { unit_or(way.cross(at.scaled(-1.0)), v3(1.0, 0.0, 0.0)) } else {
+            let y = mix3(r.start.turn.up, r.end.turn.up, t)
+            unit_or(y.minus(way.scaled(y.dot(way))), unit_or(y, v3(0.0, 1.0, 0.0)))
+        }
+        let u = if r.mode is 1 | 2 { along / r.length.max(0.001) } else { t * r.length }
+        rungs.push(Rung { at: if r.forward != 0.0 { at.minus(unit_or(at, grey(0.0)).scaled(r.forward)) } else { at }, side: side.scaled(half), t, u: u - shift })
+    }
+    ribbon(mut out, r, rungs, 0.0, p0.plus(p3).scaled(0.5).length() - r.forward)
+}
+
+priv fn trail(mut out: Puffs, r: Ribbon, p: Path, now: f32, v: View, eye: V3) {
+    let marks = p.marks.clone()
+    if r.on && !marks.is_empty() {
+        let last = marks[marks.len() - 1]
+        let gap = last.a.plus(last.b).minus(r.start.at.plus(r.end.at)).length() * 0.5
+        if gap == 0.0 { marks.truncate(marks.len() - 1) }
+        marks.push(Mark { a: r.start.at, b: r.end.at, born: now, along: last.along + gap })
+    }
+    if marks.len() < 2 { return }
+    let head = marks[marks.len() - 1]
+    let rungs = Vec.new<Rung>()
+    for i in 0u64..marks.len() {
+        let m = marks[i]
+        let t = clamp1((now - m.born + COLOR_LEAD) / r.life)
+        let at = m.a.plus(m.b).scaled(0.5).minus(eye)
+        let side = m.a.minus(m.b).scaled(0.5 * r.scale.number(t, 0.0))
+        if r.facing {
+            let next = marks[if i + 1 < marks.len() { i + 1 } else { i }]
+            let before = marks[if i > 0 { i - 1 } else { 0 }]
+            let way = unit_or(next.a.plus(next.b).minus(before.a.plus(before.b)), v.right)
+            side = unit_or(way.cross(at.scaled(-1.0)), v.up).scaled(side.length())
+        }
+        let u = match r.mode { 1 => (head.along - m.along) / r.length.max(0.001), 2 => m.along / r.length.max(0.001), _ => t * r.length }
+        rungs.push(Rung { at, side, t, u })
+    }
+    ribbon(mut out, r, rungs, (COLOR_LEAD - FADE_LEAD) / r.life, rungs[rungs.len() - 1].at.length())
+}
+
+// ------ tests
+
+priv fn hook_at(at: V3) -> Hook { Hook { host: 1, own_at: grey(0.0), own_turn: Turn.none(), at, turn: Turn.none(), size: grey(2.0) } }
+priv fn plain_look() -> Look { Look { influence: 0.0, brightness: 1.0, emission: 0.0, alpha: 1.0 } }
+
+pub fn Emitter.new(id: i32, hook: Hook) -> Emitter {
+    Emitter {
+        id, hook, on: true, rate: 20.0, life: (5.0, 5.0), speed: (5.0, 5.0), spread_x: 0.0, spread_y: 0.0,
+        face: 1, shape: 0, surface: false, inward: 0, share: 1.0,
+        push: grey(0.0), own_push: grey(0.0), drag: 0.0, follow: 0.0, locked: false, windy: false, pace: 1.0,
+        size: Curve.flat(grey(1.0)), growth: 0.0, hidden: Curve.flat(grey(0.0)), color: Curve.flat(grey(1.0)), squash: Curve.flat(grey(0.0)),
+        rotation: (0.0, 0.0), spin: (0.0, 0.0), picture: 0, across: 1, down: 1, frames: 0, fps: (1.0, 1.0), any_frame: false, blend: true,
+        facing: 0, forward: 0.0, look: plain_look(), box: 0.0,
+    }
+}
+
+test "a curve moves between its keys" {
+    let c = Curve { keys: [Key { at: 0.0, value: grey(1.0), spread: 0.0 }, Key { at: 0.5, value: grey(3.0), spread: 1.0 }, Key { at: 1.0, value: grey(0.0), spread: 0.0 }] }
+    assert c.number(0.0, 0.0) == 1.0
+    assert c.number(0.25, 0.0) == 2.0
+    assert c.number(0.5, -1.0) == 2.0
+    assert c.number(0.75, 0.0) == 1.5
+    assert c.number(2.0, 0.0) == 0.0
+}
+
+test "an emitter keeps rate times life grains and repeats itself" {
+    let run = Vec.new<f32>()
+    for _ in 0..2 {
+        let fx = Effects.new()
+        let e = Emitter.new(7, hook_at(grey(0.0)))
+        e.rate = 30.0
+        e.life = (1.0, 1.0)
+        e.spread_x = 20.0
+        e.spread_y = 20.0
+        fx.emitters.push(move e)
+        let m = Motion.new()
+        for _ in 0..180 { m.step(fx, 1.0 / 60.0) }
+        let n = m.clouds[0].grains.len()
+        assert n >= 29 && n <= 31
+        for g in m.clouds[0].grains {
+            // Leaves the top at five studs a second, in a cone of twenty degrees.
+            assert g.at.y > -1.01 && g.at.y < 6.01
+            assert (g.speed.length() - 5.0).abs() < 0.001
+            assert g.speed.y > 4.3
+        }
+        run.push(m.clouds[0].grains[3].at.x)
+    }
+    assert run[0] == run[1]
+}
+
+test "a moving trail leaves marks that fade and stops when still" {
+    let fx = Effects.new()
+    fx.ribbons.push(Ribbon {
+        id: 3, start: hook_at(v3(0.0, 1.0, 0.0)), end: hook_at(v3(0.0, -1.0, 0.0)), on: true, trail: true, bend: (0.0, 0.0), segments: 1, width: (1.0, 1.0),
+        facing: false, color: Curve.flat(grey(1.0)), hidden: Curve.flat(grey(0.0)), picture: 0, length: 1.0, mode: 0, speed: 0.0, forward: 0.0, look: plain_look(),
+        life: 0.5, shortest: 0.1, longest: 0.0, scale: Curve.flat(grey(1.0)),
+    })
+    let m = Motion.new()
+    for i in 0..60 {
+        fx.ribbons[0].start.move_to(v3(i.to_f32() * 0.2, 1.0, 0.0), Turn.none())
+        fx.ribbons[0].end.move_to(v3(i.to_f32() * 0.2, -1.0, 0.0), Turn.none())
+        m.step(fx, 1.0 / 60.0)
+    }
+    // 0.38 seconds at 60 marks a second.
+    let n = m.paths[0].marks.len()
+    assert n >= 22 && n <= 24
+    let lens = Lens.new(v3(6.0, 0.0, 20.0), 0.0, 0.0)
+    assert puffs_of(fx, m, lens, 100, 100).list[0].count == n.to_u32() - 1
+    for _ in 0..60 { m.step(fx, 1.0 / 60.0) }
+    // Only the place where it stands is left: nothing to draw.
+    assert m.paths[0].marks.len() == 1
+    assert puffs_of(fx, m, lens, 100, 100).list.is_empty()
+}
+
+test "a beam follows its curve" {
+    let fx = Effects.new()
+    fx.ribbons.push(Ribbon {
+        id: 3, start: hook_at(v3(-10.0, 0.0, 0.0)), end: hook_at(v3(10.0, 0.0, 0.0)), on: true, trail: false, bend: (0.0, 0.0), segments: 4, width: (2.0, 2.0),
+        facing: false, color: Curve.flat(grey(1.0)), hidden: Curve.flat(grey(0.0)), picture: 0, length: 5.0, mode: 1, speed: 0.0, forward: 0.0, look: plain_look(),
+        life: 1.0, shortest: 0.1, longest: 0.0, scale: Curve.flat(grey(1.0)),
+    })
+    let p = puffs_of(fx, Motion.new(), Lens.new(v3(0.0, 0.0, 20.0), 0.0, 0.0), 100, 100)
+    assert p.list.len() == 1 && p.list[0].count == 4
+    // First corner: the upper left end of a beam two studs wide.
+    assert (p.rows[0] + 10.0).abs() < 0.001 && (p.rows[1] - 1.0).abs() < 0.001 && (p.rows[2] + 20.0).abs() < 0.001
+    // Twenty studs of a picture that repeats every five.
+    let last = 3 * QUAD_ROW * 4 + 24
+    assert (p.rows[last + 1] + p.rows[last + 3] - 4.0).abs() < 0.001
+}
