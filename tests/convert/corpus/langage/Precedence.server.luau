@@ -1,0 +1,12 @@
+local a, b, c = 2, 3, 4
+print(-a ^ 2, (-a) ^ 2, a ^ b ^ c == a ^ (b ^ c), (a ^ b) ^ 2)
+print(a - b - c, a - (b - c), a / b / c, a / (b / c), a * b % c, a * (b % c))
+print(not a == b, not (a == b), #"abc" + 1, -#"abc")
+print(1 .. 2, 1 .. 2 .. 3, "a" .. 1 + 2 .. "b")
+print(a < b and b < c or false, a and b or c, a or b and c, (a or b) and c)
+print(false == nil, not nil == true, 1 + 1 == 2 == true)
+print(- -a, -(-a), not not a, - - -a)
+print(7 // 2, -7 // 2, 7 % -3, -7 % 3, 7.5 // 1, 2 ^ -1)
+print((a + b) * c, a + b * c, (a + b) .. c, ("x"):rep(3) .. "y")
+print(1e3, 0x10, 0b11, 1_000_000, .5, 5., 3e-2, 0xFFFFFFFF)
+print(if a > b then "x" else if c > b then "y" else "z", (if a then 1 else 2) + 1, if a then 1 else 2 + 1)
