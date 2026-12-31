@@ -24,17 +24,6 @@ expect-part Coin1                     bloc présent
 expect-missing Coin0                  bloc absent
 ```
 
-Pour les cas difficiles :
-
-```
-close                                 le serveur s'arrête : les fonctions de BindToClose sont appelées
-datastore fail 3                      les 3 prochains appels au DataStore échouent (0 : plus aucun)
-datastore slow 2                      chaque appel au DataStore prend 2 secondes (0 : tout de suite)
-policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
-```
-
-`datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
-
 Pour un jeu existant seulement :
 
 ```
@@ -101,7 +90,7 @@ Pour un jeu existant :
 - Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script. Une partie ouverte le nomme.
 - Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
 - Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
-- Stop, dans la fenêtre, arrête tout de suite : `BindToClose` n'est pas appelé. Le réseau (`HttpService:GetAsync`) donne une erreur.
+- `BindToClose` n'appelle rien. Le réseau (`HttpService:GetAsync`) donne une erreur.
 - `RunService:IsStudio()` répond vrai.
 - `UIListLayout` ne déplace pas ses voisins. L'écran fait 1280 × 720, sauf dans une partie ouverte.
 

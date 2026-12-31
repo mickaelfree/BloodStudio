@@ -42,53 +42,6 @@ bad=0
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
 
-# A new game has its own engine: the same orders give the same answers.
-studio="$root/build/studio"
-test -x "$studio" || { echo "build/studio is missing: run make game-tools" >&2; exit 1; }
-"$studio" new "$tmp/Fresh" >/dev/null
-cat >"$tmp/Fresh/code/server/Ends.blood" <<'BLOOD'
-//! luau
-namespace ends
-
-pub fn main() {
-    let Players = game.GetService("Players")
-    let store = game.GetService("DataStoreService").GetDataStore("Ends")
-    Players.PlayerAdded.Connect({ player =>
-        let policy = game.GetService("PolicyService").GetPolicyInfoForPlayerAsync(player)
-        print("restricted", player.Name, policy.ArePaidRandomItemsRestricted)
-        let begun = os.clock()
-        let (ok, _) = pcall({ => store.SetAsync(player.Name, 1) })
-        print("saved", player.Name, ok, math.round(os.clock() - begun))
-    })
-    game.BindToClose({ =>
-        task.wait(2)
-        print("closed with", luau.len(Players.GetPlayers()))
-    })
-    game.BindToClose({ => if luau.len(Players.GetPlayers()) == 2 { task.wait(60) } })
-}
-BLOOD
-rm "$tmp"/Fresh/play/*
-cat >"$tmp/Fresh/play/Ends.play" <<'PLAY'
-policy Ana ArePaidRandomItemsRestricted true
-datastore fail 1
-join Ana
-expect-log restricted Ana true
-expect-log saved Ana false 0
-datastore slow 3
-join Bob
-wait 4
-expect-log restricted Bob false
-expect-log saved Bob true 3
-close
-wait 32
-expect-log closed with 2
-expect-log warn: BindToClose was not finished after 30 seconds, the server stopped
-PLAY
-printf 'join Cid\nexpect-log restricted Cid false\n' >"$tmp/Fresh/play/Stop.play"
-"$studio" play "$tmp/Fresh" >"$tmp/fresh" || { echo "FAIL a new game"; cat "$tmp/fresh"; exit 1; }
-grep -q 'closed with 1' "$tmp/fresh" || { echo "FAIL a new game: BindToClose was not called at the end"; cat "$tmp/fresh"; exit 1; }
-echo "ok   a new game"
-
 # A big game near the limit still runs in time. Over the limit, the reason is clear.
 "$player" large 40000 10 >"$tmp/big.luau"
 "$luau" --game <"$tmp/big.luau" >"$tmp/big.parts" 2>"$tmp/big"
