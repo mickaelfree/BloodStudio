@@ -20,6 +20,9 @@ int32_t bs_view_open(void) {
     if (at == MAP_FAILED) return 0;
     shared = at;
     half = (size_t)s.st_size / 2;
+    // Without a graphics card this program takes every core: the window and the
+    // game come first.
+    if (nice(5) == -1) return 1; // it only helps
     return 1;
 }
 
