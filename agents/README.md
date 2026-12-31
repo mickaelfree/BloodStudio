@@ -8,7 +8,7 @@ Give each agent its own Rojo working copy. Review the changes in Luau, build loc
 
 ## Translate Blood into Luau over MCP
 
-The local stdio server offers `transpile_blood` when the selected native BloodStudio CLI passes a translation probe at initialization. Reconnect after rebuilding the CLI. The portable kit works without this tool. The tool is hidden with `--portable`, `--rustudio`, a missing executable or an older checker.
+The local stdio server offers `transpile_blood` when the selected native BloodStudio CLI passes a translation probe at initialization. It also offers the `audio_*` tools when `bloodstudio-audio` passes a presets probe. Reconnect after rebuilding the CLI. The portable kit works without this tool. The tool is hidden with `--portable`, `--rustudio`, a missing executable or an older checker.
 
 Send one to eight functions in the [supported Blood gameplay subset](../studio/transpile/README.md), at most 8,192 UTF-8 bytes. For example, these are the arguments for `tools/call`.
 

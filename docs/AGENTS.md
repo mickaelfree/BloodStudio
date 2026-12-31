@@ -75,6 +75,8 @@ After `sculta-blood --version` succeeds, the server can also advertise mesh tool
 
 The same mesh operations are available from the Agents CLI, for example `node agents/bloodstudio.mjs mesh eval < model.sculta`. Mesh paths must stay inside the selected project.
 
+When `bloodstudio-audio` is present, the same server advertises `audio_presets`, `audio_sfx`, `audio_music`, `audio_edit`, `audio_layer`, `audio_loudness`, `audio_export` and `audio_ai`.
+
 ## Boundaries
 
 - Use trusted local projects and executables. A client with separate shell or file privileges may have broader access. Review what your AI provider receives before sharing private source.

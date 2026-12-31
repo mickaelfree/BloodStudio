@@ -34,6 +34,7 @@ const help = `BloodStudio ${VERSION} • local Roblox projects
   node agents/bloodstudio.mjs mesh rig biped             Build a skeleton, weights, clips and LODs
   node agents/bloodstudio.mjs mesh weights walker        Inspect or override skin weights
   node agents/bloodstudio.mjs mesh animate quadruped     Pose a clip and export animated glTF
+  node agents/bloodstudio.mjs audio sfx --preset jump --out jump.wav
 Options:
   --project DIR or FILE.project.json (default: bundled Jump Lab)
   --workspace ID       operate only on a previously created copy
@@ -66,6 +67,15 @@ function parse(words) {
 }
 const print = v => process.stdout.write(JSON.stringify(v,null,2)+'\n');
 async function main(){
+  if (process.argv[2] === 'audio') {
+    const { spawnSync } = await import('node:child_process');
+    const bin = process.env.BLOODSTUDIO_AUDIO_BIN || fileURLToPath(new URL('../build/bloodstudio-audio' +
+      (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
+    const result = spawnSync(bin, process.argv.slice(3), { stdio: 'inherit', windowsHide: true });
+    if (result.error) throw new Error('Cannot start bloodstudio-audio. Run make studio first.');
+    process.exitCode = result.status ?? 1;
+    return;
+  }
   const {args,flags:f} = parse(process.argv.slice(2));
   const [cmd,arg] = args;
   if(f.help || cmd==='help' || (!cmd&&!f.version)) return console.log(help);

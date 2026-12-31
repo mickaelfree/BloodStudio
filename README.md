@@ -110,6 +110,7 @@ Open `build/skybridge.svg` in a browser to see the preview. Rustudio can open th
 | `--classes FILE.rbxl` | Decode raw, LZ4 or Zstandard INST records and check the class and instance totals. |
 | `--ui-preview FILE.ui` | Preview a [declarative Roblox UI](studio/ui/README.md) as SVG at phone, tablet, PC or console size. |
 | `--ui-export FILE.ui` | Export that UI as an RBXLX place under StarterGui. `--ui-rbxm`, `--ui-png` and `--ui-rojo` are also available. |
+| `build/bloodstudio-audio` | Procedural SFX, music loops, WAV editing, Roblox loudness checks and OGG/MP3 export. See [studio/audio](studio/audio/README.md). |
 
 Use `-` as the scene command file to read standard input. The [binary inspector](studio/inspect/README.md) and [XML scanner](studio/xml_stats/README.md) never execute scripts. Use disposable files while the port and compiler are experimental.
 

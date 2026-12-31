@@ -27,4 +27,6 @@ The vendored Linux `luau` and `luau-analyze` binaries come from the official [Lu
 
 The separately compiled [ScultaBlood](sculta/README.md) program adapts parts of [Sculta 0.4.7](https://github.com/wrong-nebula/sculta/tree/72f85d57e766fcaab7cf7d23e638c77cd653566a) by the Sculta contributors. It retains [GPL-3.0-or-later](sculta/LICENSE). The editor, adapter, translator and film source generator use GPL-3.0-only.
 
+The [audio tools](studio/audio/README.md) call Blood 0.0.26 `pkg/audio` and `pkg/audio.sfx` by Anomaly for synthesis, WAV I/O and loudness measurement. OGG and MP3 encoding uses a local FFmpeg install.
+
 The optional external renderer targets [Bloodshot](https://github.com/anomalyco/bloodshot/tree/5c37f59902df73a928a545329934458895f4ed81), copyright 2026 Anomaly, MIT. The renderer build uses wgpu-native, Vulkan and FFmpeg. These external components, drivers and compiled renderer are excluded from this source change and the Linux packaging script.

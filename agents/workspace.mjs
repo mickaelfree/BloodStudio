@@ -13,6 +13,7 @@ const win = process.platform === 'win32';
 const defaultEngine = fileURLToPath(new URL('../build/bloodstudio' + (win ? '.exe' : ''), import.meta.url));
 const photoEngine = fileURLToPath(new URL('../build/bloodstudio-photo' + (win ? '.exe' : ''), import.meta.url));
 const photoDir = 'build/photos';
+const defaultAudio = fileURLToPath(new URL('../build/bloodstudio-audio' + (win ? '.exe' : ''), import.meta.url));
 const MiB = 1024 * 1024;
 const scriptLimit = 2 * MiB;
 const placeLimit = 256 * MiB;
@@ -647,6 +648,7 @@ export class Workspace {
   #transpiler;
   #photo;
   #uiEngine;
+  #audio;
 
   constructor(rootDir, options = {}) {
     const dir = path.resolve(rootDir);
@@ -704,6 +706,24 @@ export class Workspace {
       if (!luau.startsWith('local function mcpProbe()\n') || !luau.endsWith('    return 7\nend\n'))
         return false;
       this.#transpiler = engine;
+      return true;
+    } catch { return false; }
+  }
+
+  async supportsAudio() {
+    if (this.#options.engine === false || this.#options.rustudio) return false;
+    if (this.#audio) return true;
+    try {
+      const requested = this.#options.audio || process.env.BLOODSTUDIO_AUDIO_BIN || defaultAudio;
+      const bin = path.isAbsolute(requested) || /[\\/]/.test(requested) ? path.resolve(requested) : requested;
+      const info = stat(bin);
+      if (!info?.isFile()) return false;
+      const { stdout } = await execute(bin, ['presets'], {
+        cwd: path.dirname(bin), windowsHide: true, shell: false, timeout: 5000, maxBuffer: 64 * 1024,
+      });
+      const report = JSON.parse(stdout);
+      if (!Array.isArray(report.sfx) || !report.sfx.includes('jump')) return false;
+      this.#audio = { bin, revision: version(info) };
       return true;
     } catch { return false; }
   }
@@ -849,6 +869,86 @@ export class Workspace {
     return { path: file, changed: true };
   }
 
+  async #audioCall(name, args) {
+    const engine = this.#audio;
+    check(version(stat(engine.bin)) === engine.revision, 'Audio engine changed.');
+    const root = await this.workspaceRoot(args.workspace);
+    const runAudio = async (argv) => {
+      try {
+        const { stdout } = await execute(engine.bin, argv, {
+          cwd: root, windowsHide: true, shell: false, timeout: 60000, maxBuffer: 2 * MiB,
+        });
+        return stdout;
+      } catch (error) {
+        const detail = (error.stderr || '').toString().trim().split('\n')[0];
+        throw new WorkspaceError(detail && detail.startsWith('audio:') ? detail : 'Audio operation failed.');
+      }
+    };
+    const local = (value, label) => {
+      const file = relative(value);
+      check(!file.startsWith('.') && !file.includes('/.') , 'Unsafe ' + label + '.');
+      return file;
+    };
+    if (name === 'audio_presets') return JSON.parse(await runAudio(['presets']));
+    if (name === 'audio_loudness') {
+      const src = local(args.path, 'audio path');
+      check(inspect(root, src), 'Unknown audio file.');
+      return JSON.parse(await runAudio(['loudness', '--in', src]));
+    }
+    const write = async (argv, out) => {
+      const dest = local(out, 'output path');
+      const parent = path.posix.dirname(dest);
+      if (parent !== '.') ensureDirectory(root, parent);
+      const stdout = await runAudio(argv);
+      return JSON.parse(stdout);
+    };
+    if (name === 'audio_sfx') {
+      const argv = ['sfx', '--preset', args.preset, '--out', local(args.out, 'output path')];
+      if (args.seed) argv.push('--seed', args.seed);
+      if (args.format) argv.push('--format', args.format);
+      return write(argv, args.out);
+    }
+    if (name === 'audio_music') {
+      const argv = ['music', '--preset', args.preset, '--out', local(args.out, 'output path')];
+      if (args.bpm) argv.push('--bpm', args.bpm);
+      if (args.bars) argv.push('--bars', args.bars);
+      if (args.loop === '1') argv.push('--loop');
+      if (args.format) argv.push('--format', args.format);
+      return write(argv, args.out);
+    }
+    if (name === 'audio_edit') {
+      const argv = ['edit', '--in', local(args.in, 'input path'), '--out', local(args.out, 'output path')];
+      if (args.trim_start) argv.push('--trim-start', args.trim_start);
+      if (args.trim_end) argv.push('--trim-end', args.trim_end);
+      if (args.fade_in) argv.push('--fade-in', args.fade_in);
+      if (args.fade_out) argv.push('--fade-out', args.fade_out);
+      if (args.normalize === '1') argv.push('--normalize');
+      if (args.pitch) argv.push('--pitch', args.pitch);
+      if (args.speed) argv.push('--speed', args.speed);
+      if (args.format) argv.push('--format', args.format);
+      return write(argv, args.out);
+    }
+    if (name === 'audio_layer') {
+      const inputs = String(args.inputs || '').split(',').map(v => v.trim()).filter(Boolean);
+      check(inputs.length >= 2, 'Layer needs at least two input paths.');
+      const argv = ['layer', '--out', local(args.out, 'output path')];
+      for (const input of inputs) argv.push('--in', local(input, 'input path'));
+      if (args.start) argv.push('--start', args.start);
+      if (args.gain_db) argv.push('--gain-db', args.gain_db);
+      if (args.format) argv.push('--format', args.format);
+      return write(argv, args.out);
+    }
+    if (name === 'audio_export') {
+      return write(['export', '--in', local(args.in, 'input path'), '--out', local(args.out, 'output path'),
+        '--format', args.format], args.out);
+    }
+    if (name === 'audio_ai') {
+      check(typeof args.prompt === 'string' && args.prompt.length > 0 && args.prompt.length <= 2000, 'Invalid prompt.');
+      return write(['ai', '--prompt', args.prompt, '--out', local(args.out, 'output path')], args.out);
+    }
+    throw new WorkspaceError('Unknown audio tool.');
+  }
+
   async run(name, args = {}) {
     try {
       check(args && typeof args === 'object' && !Array.isArray(args), 'Tool arguments must be an object.');
@@ -895,6 +995,10 @@ export class Workspace {
           if (err instanceof mesh.MeshError) throw new WorkspaceError(err.message);
           throw err;
         }
+      }
+      if (name.startsWith('audio_')) {
+        check(this.#audio, 'Native Blood audio tools are unavailable.');
+        return await this.#audioCall(name, args);
       }
       if (name === 'list_workspaces' || name === 'fork_project') {
         check(args.workspace === undefined, 'This tool only operates on the main project.');
