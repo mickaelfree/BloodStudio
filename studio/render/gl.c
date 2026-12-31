@@ -310,7 +310,7 @@ void bs_gl_copy(int32_t from, int32_t to, int32_t what, int32_t w, int32_t h) {
 
 // flags: 1 test depth, 2 write depth, 4 nearer is larger, 8 write colour, 16 hide backs,
 // 32 mix with what is behind (premultiplied), 64 depth from 0 to 1, 128 flatten what is
-// before the near plane, 256 add light, 512 pull towards the camera (decals), 1024 hide fronts.
+// before the near plane, 256 add light, 2048 multiply, 512 pull towards the camera (decals), 1024 hide fronts.
 void bs_gl_state(int32_t flags) {
 #define SET(bit, what) do { if (flags & (bit)) glEnable(what); else glDisable(what); } while (0)
     SET(1, GL_DEPTH_TEST);
@@ -320,7 +320,8 @@ void bs_gl_state(int32_t flags) {
     glColorMask(c, c, c, c);
     if (flags & (16 | 1024)) { glEnable(GL_CULL_FACE); glCullFace(flags & 16 ? GL_BACK : GL_FRONT); }
     else glDisable(GL_CULL_FACE);
-    if (flags & (32 | 256)) { glEnable(GL_BLEND); glBlendFunc(GL_ONE, flags & 256 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA); }
+    if (flags & 2048) { glEnable(GL_BLEND); glBlendFunc(GL_ZERO, GL_SRC_COLOR); }
+    else if (flags & (32 | 256)) { glEnable(GL_BLEND); glBlendFunc(GL_ONE, flags & 256 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA); }
     else glDisable(GL_BLEND);
     SET(512, GL_POLYGON_OFFSET_FILL);
     if (flags & 512) glPolygonOffset(flags & 4 ? 1.0f : -1.0f, flags & 4 ? 2.0f : -2.0f);

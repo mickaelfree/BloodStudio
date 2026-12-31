@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Light kept in cubes of four studs around the camera: how much sky and sun
+// each cube receives, and what the lamps give it. Same rules and same whole
+// numbers as Rustudio 0.11.5 (lightgrid.rs, GPL-3.0).
+namespace render
+
+// Cubes along X, Y and Z. Arrays go X first, then Z, then Y.
+priv const NX: i32 = 256
+priv const NY: i32 = 64
+priv const NZ: i32 = 256
+priv const LAYER: i32 = 65536
+
+/// How an object stops light. Its own size, even when a mesh stretches it.
+@derive(Copy)
+pub enum Block { StandingCylinder, Cylinder, Ellipsoid, Box, Ball, Corner, Wedge, Mesh }
+
+@derive(Copy)
+pub struct Blocker { id: i32, form: Block, at: V3, turn: Turn, size: V3, transparency: f32 }
+
+/// How full each cube is, seen along each axis, from 0 to 255.
+pub struct Cubes { origin: [i32; 3], x: Vec<u8>, y: Vec<u8>, z: Vec<u8> }
+
+pub fn Cubes.new(origin: [i32; 3]) -> Cubes {
+    let n = (LAYER * NY).to_u64()
+    Cubes { origin, x: Vec.filled<u8>(n, 0), y: Vec.filled<u8>(n, 0), z: Vec.filled<u8>(n, 0) }
+}
+
+/// The grid follows the camera by large steps. `before` counts blocks of
+/// 32 x 16 x 32 cubes, as the result does.
+pub fn follow(before: [i32; 3], eye: V3) -> [i32; 3] {
+    let at: [i32; 3] = [cube_of(eye.x * 0.25), cube_of(eye.y * 0.25), cube_of(eye.z * 0.25)]
+    let shift: [i32; 3] = [5, 4, 5]
+    let half: [i32; 3] = [4, 2, 4]
+    let round: [i32; 3] = [16, 8, 16]
+    let stay = true
+    for k in 0u64..3 {
+        let d = (at[k] >> shift[k]) - before[k] - half[k]
+        if d != -1 && d != 0 { stay = false }
+    }
+    if stay { return before }
+    [((at[0] + round[0]) >> shift[0]) - half[0], ((at[1] + round[1]) >> shift[1]) - half[1], ((at[2] + round[2]) >> shift[2]) - half[2]]
+}
+
+priv const FIRST_PLACE: [i32; 3] = [-4, -2, -4]
+
+// Toward zero, less 0.999 under zero.
+priv fn cube_of(x: f32) -> i32 { let c = x.max(-1000000.0).min(1000000.0); if c < 0.0 { (c - 0.999).to_i32() } else { c.to_i32() } }
+
+priv fn Cubes.put(mut g: Cubes, x: i32, y: i32, z: i32, a: i32, b: i32, c: i32) {
+    if x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ { return }
+    let i = (y * LAYER + z * NX + x).to_u64()
+    g.x[i] = std.num.min(g.x[i].to_i32() + a, 255).to_u8()
+    g.y[i] = std.num.min(g.y[i].to_i32() + b, 255).to_u8()
+    g.z[i] = std.num.min(g.z[i].to_i32() + c, 255).to_u8()
+}
+
+priv fn rows_of(t: Turn) -> [f32; 9] { [t.right.x, t.up.x, t.back.x, t.right.y, t.up.y, t.back.y, t.right.z, t.up.z, t.back.z] }
+priv fn three(v: V3) -> [f32; 3] { [v.x, v.y, v.z] }
+priv fn to_one(x: f32) -> f32 { if 1.0 <= x { 1.0 } else { x } }
+
+/// Turned thin objects: |R|, one over the cover of each side, and a shift.
+@derive(Copy)
+priv struct Thin { m: [f32; 9], inverse: [f32; 3], shift: [f32; 3] }
+
+priv fn thin_of(r: [f32; 9], cap: [f32; 3]) -> Thin {
+    let m: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0u64..9 { m[i] = r[i].abs() }
+    let s: [f32; 3] = [m[0] + m[1] + m[2], m[3] + m[4] + m[5], m[6] + m[7] + m[8]]
+    let (a, b) = if m[0] > m[3] && m[0] > m[6] { (s[0], if m[7] < m[4] { s[1] } else { s[2] }) }
+        else if m[3] > m[6] { (s[1], if m[7] < m[1] { s[0] } else { s[2] }) }
+        else { (s[2], if m[4] < m[1] { s[0] } else { s[1] }) }
+    Thin {
+        m, inverse: [1.0 / cap[0], 1.0 / cap[1], 1.0 / cap[2]],
+        shift: [(1.0 - cap[0]) * (a - 1.0) * 0.5, (1.0 - cap[1]) * (b - 1.0) * 0.5, (1.0 - cap[2]) * (b - 1.0) * 0.5],
+    }
+}
+
+priv fn kept(t: f32, cap: f32) -> f32 { let v = if t < cap { t } else { cap }; if v > 0.0 { v } else { 0.0 } }
+
+// Cover of a cube along X, Y and Z.
+priv fn covers(t: [f32; 3], cap: [f32; 3], thin: Option<Thin>, k: f32) -> [i32; 3] {
+    let a = kept(t[0], cap[0])
+    let b = kept(t[1], cap[1])
+    let c = kept(t[2], cap[2])
+    let .Some(f) = thin else {
+        let v = (a * b * c * k).to_i32()
+        return [v, v, v]
+    }
+    let na = kept((t[0] + f.shift[0]) * f.inverse[0], 1.0) * c * b
+    let nb = kept((t[1] + f.shift[1]) * f.inverse[1], 1.0) * c * a
+    let nc = kept((t[2] + f.shift[2]) * f.inverse[2], 1.0) * b * a
+    [((nc * f.m[2] + nb * f.m[1] + na * f.m[0]) * k).to_i32(), ((nc * f.m[5] + nb * f.m[4] + na * f.m[3]) * k).to_i32(), ((nc * f.m[8] + nb * f.m[7] + na * f.m[6]) * k).to_i32()]
+}
+
+// Distance outside [lo, hi], negative inside.
+priv fn outside(v: f32, lo: f32, hi: f32) -> f32 {
+    if !(lo < v) { lo - v } else if v < hi { -(if v - lo <= hi - v { v - lo } else { hi - v }) } else { v - hi }
+}
+priv fn edge(d: f32) -> f32 { 0.5 - d * 0.25 }
+
+priv fn reached(form: Block, l: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+    let h: [f32; 3] = [s[0] * 0.5, s[1] * 0.5, s[2] * 0.5]
+    match form {
+        .Ball => { let t = edge((l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt() - h[0]); [t, t, t] }
+        .Cylinder => { let t = edge((l[1] * l[1] + l[2] * l[2]).sqrt() - h[1].min(h[2])); [edge(l[0].abs() - h[0]), t, t] }
+        .StandingCylinder => { let t = edge((l[0] * l[0] + l[2] * l[2]).sqrt() - h[0].min(h[2])); [t, edge(l[1].abs() - h[1]), t] }
+        .Ellipsoid => {
+            let q = (l[1] * l[1] / (h[1] * h[1]) + l[0] * l[0] / (h[0] * h[0]) + l[2] * l[2] / (h[2] * h[2])).sqrt() - 1.0
+            [0.5 - q * h[0] * 0.25, 0.5 - q * h[1] * 0.25, 0.5 - q * h[2] * 0.25]
+        }
+        .Wedge => [edge(l[0].abs() - h[0]), edge(outside(l[1], -h[1], l[2] * (s[1] / s[2]))), edge(outside(l[2], l[1] * (s[2] / s[1]), h[2]))],
+        .Corner => {
+            let top = (-l[2] * (s[1] / s[2])).min(l[0] * (s[1] / s[0]))
+            [edge(outside(l[0], l[1] * (s[0] / s[1]), h[0])), edge(outside(l[1], -h[1], top)), edge(outside(l[2], -h[2], -l[1] * (s[2] / s[1])))]
+        }
+        .Box | .Mesh => [0.5 + h[0] * 0.25 - l[0].abs() * 0.25, 0.5 + h[1] * 0.25 - l[1].abs() * 0.25, 0.5 + h[2] * 0.25 - l[2].abs() * 0.25],
+    }
+}
+
+/// Fill the cubes an object covers.
+pub fn Cubes.add(mut g: Cubes, b: Blocker) {
+    if b.transparency >= 1.0 { return }
+    let k = (1.0 - b.transparency.max(0.0)) * 255.5
+    let s = three(b.size)
+    let r = rows_of(b.turn)
+    let c: [f32; 3] = [b.at.x - g.origin[0].to_f32() * 4.0, b.at.y - g.origin[1].to_f32() * 4.0, b.at.z - g.origin[2].to_f32() * 4.0]
+    let across: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 { across[i] = (r[3 * i].abs() * s[0] + r[3 * i + 1].abs() * s[1] + r[3 * i + 2].abs() * s[2]) * 0.5 }
+    let most: [i32; 3] = [NX - 1, NY - 1, NZ - 1]
+    let lo: [i32; 3] = [0, 0, 0]
+    let hi: [i32; 3] = [0, 0, 0]
+    let small = s[0] < 4.0 || s[1] < 4.0 || s[2] < 4.0
+    let straight = true
+    for d in [r[0], r[4], r[8]] { if d.abs() > 0.0001 && d.abs() < 0.9999 { straight = false } }
+    let boxed = b.form is .Box
+    let trim: f32 = if b.form is .Mesh || (boxed && straight) { 0.01 } else { 0.0 }
+    for i in 0u64..3 {
+        if !std.f32.is_finite(across[i]) || !std.f32.is_finite(c[i]) { return }
+        lo[i] = std.num.max(cube_of((c[i] - across[i]) * 0.25), 0)
+        hi[i] = std.num.min(cube_of((c[i] + across[i]) * 0.25 - trim), most[i])
+        if lo[i] > hi[i] { return }
+    }
+    if b.form is .Mesh { g.blob(b, c, across, lo, hi, k); return }
+    if boxed && straight { g.straight(c, across, small, lo, hi, k); return }
+    let cap: [f32; 3] = [0.0, 0.0, 0.0]
+    if boxed { for i in 0u64..3 { s[i] = s[i].max(if small { 0.05 } else { 1.0 }) } }
+    for i in 0u64..3 { cap[i] = to_one(s[i] * 0.25) }
+    let thin: Option<Thin> = if small { .Some(thin_of(r, cap)) } else { .None }
+    for y in lo[1]..hi[1] + 1 {
+        for z in lo[2]..hi[2] + 1 {
+            for x in lo[0]..hi[0] + 1 {
+                let d: [f32; 3] = [(x.to_f32() + 0.5) * 4.0 - c[0], (y.to_f32() + 0.5) * 4.0 - c[1], (z.to_f32() + 0.5) * 4.0 - c[2]]
+                let l: [f32; 3] = [0.0, 0.0, 0.0]
+                for j in 0u64..3 { l[j] = d[0] * r[j] + d[1] * r[3 + j] + d[2] * r[6 + j] }
+                let v = covers(reached(b.form, l, s), cap, thin, k)
+                if v[0] != 0 || v[1] != 0 || v[2] != 0 { g.put(x, y, z, v[0], v[1], v[2]) }
+            }
+        }
+    }
+}
+
+// Files of shapes: a soft blob in their box.
+priv fn Cubes.blob(mut g: Cubes, b: Blocker, c: [f32; 3], across: [f32; 3], lo: [i32; 3], hi: [i32; 3], k: f32) {
+    let s = b.size
+    let over = (s.length() / 300.0 - 0.25).max(0.0)
+    let grow = over * 1.7 * over + 1.0
+    let most = to_one(s.x * 0.25).max(to_one(s.y * 0.25)).max(to_one(s.z * 0.25))
+    let q: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 { q[i] = 1.0 / (across[i] * across[i]) * grow * grow * 0.25 }
+    for y in lo[1]..hi[1] + 1 {
+        for z in lo[2]..hi[2] + 1 {
+            for x in lo[0]..hi[0] + 1 {
+                let dx = (x.to_f32() + 0.5) * 4.0 - c[0]
+                let dy = (y.to_f32() + 0.5) * 4.0 - c[1]
+                let dz = (z.to_f32() + 0.5) * 4.0 - c[2]
+                // A quick square root, so that every number matches.
+                let bits = (dx * dx * q[0] + dy * dy * q[1] + dz * dz * q[2]).to_bits().to_i64()
+                let root = std.f32.from_bits((((bits - 0x80_0000) >> 1) + 0x2000_0000).to_u32())
+                let t = kept(1.0 - root, most)
+                let v = (t * t * t * k).to_i32()
+                if v != 0 { g.put(x, y, z, v, v, v) }
+            }
+        }
+    }
+}
+
+// A box along the axes.
+priv fn Cubes.straight(mut g: Cubes, c: [f32; 3], across: [f32; 3], small: bool, lo: [i32; 3], hi: [i32; 3], k: f32) {
+    let cap: [f32; 3] = [0.0, 0.0, 0.0]
+    let half: [f32; 3] = [0.0, 0.0, 0.0]
+    let inverse: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 {
+        let size = (across[i] * 2.0).max(if small { 0.05 } else { 1.0 })
+        cap[i] = to_one(size * 0.25)
+        half[i] = size * 0.125 + 0.5
+        let up = (c[i] + across[i]) * 0.25
+        inverse[i] = 1.0 / (cap[i] - (up - cube_of(up - 0.01).to_f32() - 1.0).max(0.0))
+    }
+    for y in lo[1]..hi[1] + 1 {
+        let ry = (half[1] - (y.to_f32() + 0.5 - c[1] * 0.25).abs()).max(0.0)
+        let cy = ry.min(cap[1])
+        for z in lo[2]..hi[2] + 1 {
+            let rz = (half[2] - (z.to_f32() + 0.5 - c[2] * 0.25).abs()).max(0.0)
+            let cz = rz.min(cap[2])
+            for x in lo[0]..hi[0] + 1 {
+                let rx = (half[0] - (x.to_f32() + 0.5 - c[0] * 0.25).abs()).max(0.0)
+                let cx = rx.min(cap[0])
+                if small {
+                    let a = (to_one(inverse[0] * rx) * (cz * cy * k)).to_i32()
+                    let b = (cx * cz * to_one(inverse[1] * ry) * k).to_i32()
+                    let d = (cx * cy * to_one(inverse[2] * rz) * k).to_i32()
+                    if a != 0 || b != 0 || d != 0 { g.put(x, y, z, a, b, d) }
+                } else {
+                    let v = (cx * (cz * cy * k)).to_i32()
+                    if v != 0 { g.put(x, y, z, v, v, v) }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sky and sun
+
+// Layers above this one are empty.
+priv fn Cubes.top(g: Cubes) -> i32 {
+    let i = g.y.len()
+    while i > 0 {
+        i -= 1
+        if g.y[i] != 0 || g.x[i] != 0 || g.z[i] != 0 { return (i / LAYER.to_u64()).to_i32() }
+    }
+    -1
+}
+
+/// Sky and sun received by each cube, two bytes each. The sun is left at 255
+/// when `sun` is `.None`.
+pub fn Cubes.daylight(g: Cubes, sun: Option<V3>) -> Vec<u8> {
+    let cells = (LAYER * NY).to_u64()
+    let out = Vec.filled<u8>(cells * 2, 255)
+    let top = g.top()
+    for i in ((top + 1) * LAYER).to_u64()..cells { out[i * 2] = 252 }
+    let table = Vec.new<u8>()
+    for v in 0u64..256 { let d = 255 - v; table.push((252 - ((d * d * d * d) >> 24)).to_u8()) }
+    let wide: u64 = 258
+    // One more cube all around, always in full light.
+    let above = Vec.filled<i32>(wide * wide, 255)
+    let below = Vec.filled<i32>(wide * wide, 255)
+    let rows = Vec.filled<i32>(wide * wide, 765)
+    let y = top
+    while y >= 0 {
+        for z in 0u64..wide {
+            let at = z * wide
+            for x in 1u64..257 { rows[at + x] = above[at + x - 1] + above[at + x] + above[at + x + 1] }
+        }
+        for z in 0u64..256 {
+            let line = y.to_u64() * 65536 + z * 256
+            let at = (z + 1) * wide + 1
+            for x in 0u64..256 {
+                let i = at + x
+                let got = (rows[i - wide] + rows[i] + rows[i + wide] - above[i] + 7) >> 3
+                let o = line + x
+                out[o * 2] = table[got.to_u64()]
+                let side = (std.num.max(g.x[o].to_i32(), g.z[o].to_i32()) * 180) >> 8
+                below[i] = std.num.max(got - std.num.max(side, g.y[o].to_i32()), 0)
+            }
+        }
+        let swap = above
+        above = below
+        below = swap
+        y -= 1
+    }
+    if sun is .Some(s) { g.sunshine(s, top, mut out) }
+    out
+}
+
+/// Sunlight goes through the cubes in the direction of the sun.
+priv fn Cubes.sunshine(g: Cubes, sun: V3, top: i32, mut out: Vec<u8>) {
+    let s = if sun.y < 0.0 { v3(-sun.x, -sun.y, sun.z) } else { sun }
+    let a: [f32; 3] = [s.x.abs(), s.y.abs(), s.z.abs()]
+    let most: u64 = if a[2] >= a[1] && a[2] >= a[0] { 2 } else if a[1] >= a[2] && a[1] >= a[0] { 1 } else { 0 }
+    if a[most] <= 0.0 { return }
+    let first: u64 = if most == 0 { 1 } else { 0 }
+    let second: u64 = if most == 2 { 1 } else { 2 }
+    let u = a[first] / a[most]
+    let v = a[second] / a[most]
+    let both = u * v / 6.0
+    let w: [f32; 3] = [0.0, 0.0, 0.0]
+    w[first] = u * 0.5 - both
+    w[second] = v * 0.5 - both
+    w[most] = 1.0 - w[first] - w[second]
+    let q: [i32; 3] = [0, 0, 0]
+    for i in 0u64..3 { q[i] = (w[i].max(0.0).min(1.0) * 256.0 + 0.5).to_i32() }
+    q[2] = std.num.max(q[2] + (256 - q[0] - q[1] - q[2]) / 3, 0)
+    q[0] = std.num.max(q[0] + (256 - q[2] - q[1] - q[0]) / 2, 0)
+    q[1] = std.num.max(256 - q[2] - q[0], 0)
+    let stop: [i32; 3] = [(a[0] * 255.0).to_i32(), (a[1] * 255.0).to_i32(), (a[2] * 255.0).to_i32()]
+    let wide: u64 = 258
+    let above = Vec.filled<i32>(wide * wide, 255)
+    let now = Vec.filled<i32>(wide * wide, 255)
+    let y = top
+    while y >= 0 {
+        for zi in 0u64..256 {
+            let z = if s.z < 0.0 { zi } else { 255 - zi }
+            for xi in 0u64..256 {
+                let x = if s.x < 0.0 { xi } else { 255 - xi }
+                let i = (z + 1) * wide + 1 + x
+                let beside = now[if s.x < 0.0 { i - 1 } else { i + 1 }]
+                let before = now[if s.z < 0.0 { i - wide } else { i + wide }]
+                let got = (beside * q[0] + above[i] * q[1] + before * q[2] + 255) >> 8
+                let o = y.to_u64() * 65536 + z * 256 + x
+                out[o * 2 + 1] = got.to_u8()
+                now[i] = std.num.max(got - ((g.x[o].to_i32() * stop[0] + g.y[o].to_i32() * stop[1] + g.z[o].to_i32() * stop[2] + 127) >> 8), 0)
+            }
+        }
+        let swap = above
+        above = now
+        now = swap
+        y -= 1
+    }
+}
+
+// --------------------------------------------------------------------- lamps
+
+// Part of the grid a lamp reaches, or nothing.
+priv fn Cubes.reach(g: Cubes, l: Lamp) -> Option<([i32; 3], [i32; 3])> {
+    let range = l.range * 0.25
+    let more = v3(range + 2.0, range + 2.0, range + 2.0)
+    if l.kind > 1.5 { more = more.plus(v3(l.u.x.abs(), l.u.y.abs(), l.u.z.abs()).scaled(l.half_u * 0.25)).plus(v3(l.v.x.abs(), l.v.y.abs(), l.v.z.abs()).scaled(l.half_v * 0.25)) }
+    let at = l.at.scaled(0.25)
+    let c: [f32; 3] = [at.x - g.origin[0].to_f32(), at.y - g.origin[1].to_f32(), at.z - g.origin[2].to_f32()]
+    let e = three(more)
+    let most: [i32; 3] = [NX - 1, NY - 1, NZ - 1]
+    let lo: [i32; 3] = [0, 0, 0]
+    let hi: [i32; 3] = [0, 0, 0]
+    for i in 0u64..3 {
+        if !std.f32.is_finite(c[i]) { return .None }
+        lo[i] = (c[i] - e[i]).max(0.0).min(100000.0).floor().to_i32()
+        hi[i] = (c[i] + e[i]).max(-1.0).min(most[i].to_f32()).ceil().to_i32()
+        if lo[i] > hi[i] { return .None }
+    }
+    .Some((lo, hi))
+}
+
+// Order from the lamp outwards.
+priv fn outwards(lo: i32, hi: i32, source: i32) -> Vec<i32> {
+    let out = Vec.new<i32>()
+    for i in lo..hi + 1 { out.push(i) }
+    out.sort_by({ a, b =>
+        let x = (a - source).abs()
+        let y = (b - source).abs()
+        if x < y { .Less } else if x > y { .Greater } else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    })
+    out
+}
+
+priv fn shadow_weight(cell: i32, source: i32, at: f32, block: i32) -> f32 {
+    let c = if cell > source && source >= 0 && cell / block == source / block { cell - 1 } else { cell }
+    if c == source { 0.0 } else { (c.to_f32() - at) * (c.to_f32() - at) }
+}
+
+/// Light of the lamps in each cube: colour, then a common scale.
+/// Empty when no lamp reaches the grid.
+pub fn Cubes.lamplight(g: Cubes, lamps: Vec<Lamp>) -> Vec<u8> {
+    let lo: [i32; 3] = [NX, NY, NZ]
+    let hi: [i32; 3] = [-1, -1, -1]
+    for l in lamps {
+        if g.reach(l) is .Some(r) {
+            for k in 0u64..3 {
+                lo[k] = std.num.min(lo[k], r.0[k])
+                hi[k] = std.num.max(hi[k], r.1[k])
+            }
+        }
+    }
+    if hi[0] < 0 { return Vec.new<u8>() }
+    let most: [i32; 3] = [NX - 1, NY - 1, NZ - 1]
+    for k in 0u64..3 {
+        lo[k] = std.num.max(lo[k] - 1, 0)
+        hi[k] = std.num.min(hi[k] + 1, most[k])
+    }
+    let size: [u64; 3] = [(hi[0] - lo[0] + 1).to_u64(), (hi[1] - lo[1] + 1).to_u64(), (hi[2] - lo[2] + 1).to_u64()]
+    let raw = Vec.filled<f32>(size[0] * size[1] * size[2] * 3, 0.0)
+    for l in lamps { if g.reach(l) is .Some(r) { g.shine(l, r.0, r.1, lo, size, mut raw) } }
+    // Mean of the 27 cubes around, one axis at a time.
+    for (step, count) in [(3u64, size[0]), (3 * size[0], size[2]), (3 * size[0] * size[2], size[1])] { soften(mut raw, step, count) }
+    let out = Vec.filled<u8>((LAYER * NY).to_u64() * 4, 0)
+    let i: u64 = 0
+    for y in 0u64..size[1] {
+        for z in 0u64..size[2] {
+            let o = (((y + lo[1].to_u64()) * 256 + z + lo[2].to_u64()) * 256 + lo[0].to_u64()) * 4
+            for _ in 0u64..size[0] {
+                let r = raw[i].max(0.0).min(120.0)
+                let v = raw[i + 1].max(0.0).min(120.0)
+                let b = raw[i + 2].max(0.0).min(120.0)
+                let a = (r.max(v).max(b) * 2.125).max(12.75).ceil()
+                let k = 541.875 / a
+                out[o] = (r * k).to_u8()
+                out[o + 1] = (v * k).to_u8()
+                out[o + 2] = (b * k).to_u8()
+                out[o + 3] = a.to_u8()
+                o += 4
+                i += 3
+            }
+        }
+    }
+    out
+}
+
+// Each value becomes a third of itself and its two neighbours along an axis.
+priv fn soften(mut raw: Vec<f32>, step: u64, count: u64) {
+    let run = step * count
+    let start: u64 = 0
+    while start < raw.len() {
+        for j in 0..step {
+            let before: f32 = 0.0
+            let at = start + j
+            for n in 0..count {
+                let own = raw[at]
+                let next: f32 = if n + 1 < count { raw[at + step] } else { 0.0 }
+                raw[at] = (before + own + next) / 3.0
+                before = own
+                at += step
+            }
+        }
+        start += run
+    }
+}
+
+// Add one lamp to `raw`, the colours of a box starting at `from`.
+priv fn Cubes.shine(g: Cubes, l: Lamp, a: [i32; 3], b: [i32; 3], from: [i32; 3], size: [u64; 3], mut raw: Vec<f32>) {
+    let at = l.at.scaled(0.25).minus(v3(g.origin[0].to_f32(), g.origin[1].to_f32(), g.origin[2].to_f32()))
+    let c = three(at)
+    let range = l.range * 0.25
+    let source: [i32; 3] = [c[0].floor().to_i32(), c[1].floor().to_i32(), c[2].floor().to_i32()]
+    let own: [i32; 3] = [b[0] - a[0] + 1, b[1] - a[1] + 1, b[2] - a[2] + 1]
+    let shaded = l.shadow && l.kind < 1.5
+    let shade = Vec.filled<u8>(if shaded { (own[0] * own[1] * own[2]).to_u64() } else { 0 }, 255)
+    let xs = outwards(a[0], b[0], source[0])
+    let ys = outwards(a[1], b[1], source[1])
+    let zs = outwards(a[2], b[2], source[2])
+    let steps: [i32; 3] = [1, own[0] * own[2], own[0]]
+    for y in ys {
+        for z in zs {
+            for x in xs {
+                let p: [i32; 3] = [x, y, z]
+                let mine = (y - a[1]) * steps[1] + (z - a[2]) * steps[2] + x - a[0]
+                let seen: f32 = 1.0
+                if shaded {
+                    let w: [f32; 3] = [shadow_weight(x, source[0], c[0], 32), shadow_weight(y, source[1], c[1], 16), shadow_weight(z, source[2], c[2], 32)]
+                    let total = w[0] + w[1] + w[2]
+                    if total > 0.0 {
+                        let i = (y * LAYER + z * NX + x).to_u64()
+                        let full: [u8; 3] = [g.x[i], g.y[i], g.z[i]]
+                        let got: f32 = 0.0
+                        let stop: f32 = 0.0
+                        for k in 0u64..3 {
+                            if w[k] == 0.0 { continue }
+                            let way: i32 = if p[k] < source[k] { 1 } else { -1 }
+                            let next = p[k] + way
+                            let light: u8 = if next < a[k] || next > b[k] { 255 } else { shade[(mine + way * steps[k]).to_u64()] }
+                            got += light.to_f32() * w[k]
+                            stop += full[k].to_f32() * w[k]
+                        }
+                        shade[mine.to_u64()] = std.num.max((got / total + 0.5).to_i32() - (stop / total + 0.5).to_i32(), 0).to_u8()
+                    }
+                    seen = shade[mine.to_u64()].to_f32() / 255.0
+                }
+                let d = v3(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).minus(at)
+                if l.kind > 1.5 {
+                    let hu = l.half_u * 0.25
+                    let hv = l.half_v * 0.25
+                    d = d.minus(l.u.scaled(d.dot(l.u).max(-hu).min(hu)).plus(l.v.scaled(d.dot(l.v).max(-hv).min(hv))))
+                }
+                let far = d.length()
+                let x2 = (far - 0.71 * range).max(0.0)
+                let t = (x2 / (0.29 * range)).min(1.0)
+                let e = (1.0 - (3.0 - 2.0 * t) * t * t) * 1.35 / (x2 * x2 + 1.35) * seen
+                if l.kind > 0.5 {
+                    let turn = d.dot(l.towards) / far.max(0.000001)
+                    if l.kind > 1.5 && l.edge >= 0.9999 { if turn < 0.999 { e = 0.0 } }
+                    else { e *= ((turn - l.edge) / (1.0 - l.edge).max(0.000001)).max(0.0).min(1.0) }
+                }
+                if e <= 0.0 { continue }
+                let o = (((y - from[1]).to_u64() * size[2] + (z - from[2]).to_u64()) * size[0] + (x - from[0]).to_u64()) * 3
+                raw[o] += l.color.x * e
+                raw[o + 1] += l.color.y * e
+                raw[o + 2] += l.color.z * e
+            }
+        }
+    }
+}
+
+test "an empty grid is in full light" {
+    let g = Cubes.new([-128, -32, -128])
+    let light = g.daylight(.Some(v3(0.3, 0.9, 0.2)))
+    assert(light[0] == 252 && light[1] == 255)
+}
+
+test "a roof keeps sky and sun out" {
+    let g = Cubes.new([-128, -32, -128])
+    g.add(Blocker { id: 1, form: .Box, at: v3(0.0, 40.0, 0.0), turn: Turn.none(), size: v3(80.0, 8.0, 80.0), transparency: 0.0 })
+    let light = g.daylight(.Some(v3(0.0, 1.0, 0.0)))
+    let under = ((33u64) * 65536 + 128 * 256 + 128) * 2
+    let beside = ((33u64) * 65536 + 128 * 256 + 200) * 2
+    assert(light[under] < 60 && light[under + 1] < 10)
+    assert(light[beside] > 240 && light[beside + 1] == 255)
+}
+
+test "a lamp lights around itself and a wall stops it" {
+    let g = Cubes.new([-128, -32, -128])
+    g.add(Blocker { id: 1, form: .Box, at: v3(12.0, 2.0, 2.0), turn: Turn.none(), size: v3(4.0, 80.0, 80.0), transparency: 0.0 })
+    let lamp = Lamp { at: v3(2.0, 2.0, 2.0), range: 40.0, color: v3(1.0, 1.0, 1.0), kind: 0.0, towards: v3(0.0, 1.0, 0.0), edge: -1.0, u: v3(1.0, 0.0, 0.0), half_u: 0.0, v: v3(0.0, 1.0, 0.0), half_v: 0.0, shadow: true }
+    let light = g.lamplight([lamp])
+    let left = ((32u64) * 65536 + 128 * 256 + 123) * 4
+    let right = ((32u64) * 65536 + 128 * 256 + 133) * 4
+    assert(light[left] == 41)
+    assert(light[right] < 5)
+}
