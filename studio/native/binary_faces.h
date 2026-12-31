@@ -23,6 +23,10 @@ typedef struct {
     double transparency;
 } BsBinaryStyle;
 
+// Set by the window: the scene goes on beyond the 640 x 480 field, up to the
+// edges of its widget. The fit keeps that field whole and in the middle.
+static int bs_fill;
+
 static inline BsBinaryFit bs_binary_fit(double width, double height) {
     if (!isfinite(width) || !isfinite(height) || width <= 0 || height <= 0)
         return (BsBinaryFit){0};
@@ -70,7 +74,8 @@ static inline uint64_t bs_binary_pick(const BsBinaryFace *faces, size_t n,
                                       BsBinaryFit fit, double x, double y,
                                       const BsBinaryStyle *styles, size_t count) {
     if (!faces || !(fit.scale > 0) || !isfinite(fit.scale)) return UINT64_MAX;
-    if (!(x >= fit.x && x < fit.x + 640 * fit.scale &&
+    if (bs_fill) { if (!(x>=0 && y>=0 && x < 2*fit.x + 640*fit.scale && y < 2*fit.y + 480*fit.scale)) return UINT64_MAX; }
+    else if (!(x >= fit.x && x < fit.x + 640 * fit.scale &&
           y >= fit.y && y < fit.y + 480 * fit.scale)) return UINT64_MAX;
     x = (x - fit.x) / fit.scale;
     y = (y - fit.y) / fit.scale;

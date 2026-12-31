@@ -335,6 +335,7 @@ static void live_picture(const uint8_t *pixels, size_t n) {
 }
 
 // Fields 20 to 30 of bs_set and bs_get. live.blood gives them names.
+extern void bs_binary_picture_size(int *w, int *h);
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
     if (field == 27) { bs_gui_draw(text, n); return; }
@@ -372,6 +373,11 @@ static char *live_get(int32_t field) {
         return g_strdup_printf("%d %d", live.w, live.h);
     }
     if (field == 28) return bs_gui_pointer();
+    if (field == 30) {
+        int w, h;
+        bs_binary_picture_size(&w, &h);
+        return g_strdup_printf("%d %d", w, h);
+    }
     char x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_dtostr(x, sizeof x, (double)current.x);
     g_ascii_dtostr(y, sizeof y, (double)current.y);
