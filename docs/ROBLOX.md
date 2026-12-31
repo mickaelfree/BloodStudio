@@ -26,7 +26,7 @@ Le jeu final est **base + src + changes + ajouts en Blood**. Sans changement, le
 
 `studio convert DOSSIER` réécrit les scripts de `src/` en Blood exact (`docs/CONVERSION.md`). `build`, `push`, `play`, `make`, `pull`, `sync` et `share` acceptent les deux écritures.
 
-- Un script Blood qui dit encore la même chose que l'original garde le texte Luau d'origine : `build` juste après `convert` redonne `base/Place.rbxl`, octet pour octet. Un commentaire changé dans le fichier Blood reste donc dans ce fichier et n'arrive pas dans le jeu tant que le code ne change pas.
+- Un script Blood qui dit encore la même chose que l'original garde le texte Luau d'origine : `build` juste après `convert` redonne `base/Place.rbxl`, octet pour octet. Un commentaire changé dans le fichier Blood (sauf `//!…`, qui compte comme du code) reste donc dans ce fichier et n'arrive pas dans le jeu tant que le code ne change pas.
 - Une erreur donne le fichier Blood et sa ligne : `line 12: …`.
 - `Nom.luau` et `Nom.blood` ensemble : erreur, il faut en garder un. Seule exception, une conversion interrompue : relancer `convert` la termine.
 - `pull` : un script Blood non modifié ici suit la nouvelle version, en Blood, ou en Luau si elle n'est pas convertible. Un code ou un commentaire modifié ici alors que le script a changé en ligne est un conflit, sauf si les deux programmes sont les mêmes. Un script nouveau en ligne arrive en Luau ; relancer `convert`.
