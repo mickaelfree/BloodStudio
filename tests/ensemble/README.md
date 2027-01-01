@@ -29,25 +29,25 @@ Le 1er janvier 2027, machine cloud à 4 cœurs, jeu `RoyaumeMine` : 806 objets, 
 
 | | Avant | Après |
 | --- | --- | --- |
-| **mille changements, sans souffler** | 848 faits, 80 s | 1000 faits, 24 à 27 s |
+| **mille changements, sans souffler** | 848 faits, 80 s | 1000 faits, 24 à 30 s |
 | refus inutiles | 2001 | 0 |
-| refus utiles | 0 | 21 à 23 |
-| du premier essai au changement fait : moitié, 95 sur 100 | 89 ms, 1802 ms | 155 à 174 ms, 643 à 672 ms |
+| refus utiles | 0 | 18 à 26 |
+| du premier essai au changement fait : moitié, 95 sur 100 | 89 ms, 1802 ms | 155 à 190 ms, 643 à 786 ms |
 | **un changement par agent toutes les 0,5 s** | 400 faits, 47 s | 400 faits, 25 s |
 | refus inutiles | 161 | 0 |
 | du premier essai au changement fait : moitié, 95 sur 100 | 130 ms, 1363 ms | 37 à 39 ms, 132 à 134 ms |
 | un appel : moitié, 95 sur 100 | 51 ms, 430 ms | 37 à 38 ms, 117 à 124 ms |
 | le même, `--calme` : un appel | pas mesuré | 24 ms, 54 ms |
-| **dix copies réunies en même temps** | n’existait pas | 10 sur 10, de 8 à 22 s chacune à son tour |
+| **dix copies réunies en même temps** | n’existait pas | 10 sur 10, la première finie en 8 s, la dernière en 23 s |
 | changements perdus | 0 | 0 |
 | jeux cassés vus en route, et à la fin | 0 | 0 |
-| programmes tués au milieu | 234 sur 244 | 87 à 97 sur 94 à 103 |
+| programmes tués au milieu, sur les mille | 234 sur 244 | 87 sur 94 et 97 sur 103 |
 | octets lus par agent, pour cent changements | 0,5 à 5,2 Mo | 0,7 à 1,6 Mo |
 
 À lire ainsi :
 
 - Le but de 50 ms à dix est tenu pour la moitié des changements quand chacun prend le temps de réfléchir, pas pour tous : les parties et la fenêtre occupent trois cœurs sur quatre. Sans elles, 54 ms pour 95 sur 100.
-- Dix programmes qui écrivent sans jamais souffler font la queue : un seul écrit à la fois, 24 ms chacun.
+- Dix programmes qui écrivent sans jamais souffler font la queue : un seul écrit à la fois, 24 à 30 ms par changement.
 - Les deux `play` et `build` en boucle n’ont refusé ni retardé personne après les correctifs ; avant, chaque `build` demandé par MCP refusait tous les changements des autres sessions.
 - Les octets sont surtout des scripts entiers relus avant de les changer.
 
