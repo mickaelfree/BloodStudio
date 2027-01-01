@@ -70,6 +70,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio change JEU --at REVISION --write move ID 3 0 0` | déplace un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
 | `build/studio change JEU --at REVISION --write set ID Transparency 0.5` | change un réglage d'un objet : taille (Size), couleur (Color), matière… | avec write, change les sources et note le contraire |
 | `build/studio change JEU --nom Rocher move 3 0 0` | montre ce que donnerait le même geste sur tous les objets de ce nom ; 'Roch*', --matiere Wood, --zone et --pareils ID aussi | rien |
+| `build/studio change JEU --nom Rocher ground` | montre les mêmes objets posés au sol ; align z et spread x les rangent, replace Sapin met autre chose à leur place | rien |
+| `build/studio textes JEU Acheté` | trouve un texte que lit le joueur dans les scripts, la fiche, les écrans et les parties ; avec un second texte, montre le remplacement, --write l'écrit | rien |
 | `build/studio change JEU --at REVISION --write delete ID` | supprime un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
 | `build/studio undo JEU` | annule le dernier changement, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
 | `build/studio redo JEU` | refait le changement annulé. D'abord : `un undo` | refait le changement |
