@@ -41,6 +41,7 @@ together+=(
   rig
   sauve
   tables
+  terrain
   tuiles
   veille
 )
