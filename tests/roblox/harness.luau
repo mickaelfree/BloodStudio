@@ -20,7 +20,7 @@ function harness.game(name: string): string return fs.readFile(GAMES .. "/" .. n
 export type Answer = { code: number, ok: boolean, json: any, text: string }
 
 -- A crash, a hang, an unreadable answer or a leaked key is an error everywhere.
-function harness.studio(args: { string }, env: { [string]: string }?): Answer
+local function once(args: { string }, env: { [string]: string }?): Answer
 	local all = { "60", STUDIO }
 	for _, word in args do table.insert(all, word) end
 	local result = process.exec("timeout", all, { env = env or {} })
@@ -32,9 +32,32 @@ function harness.studio(args: { string }, env: { [string]: string }?): Answer
 	assert(json.ok == (result.code == 0), "ok and the exit status disagree: " .. said)
 	if result.code ~= 0 then
 		local reason = type(json.error) == "string" and json.error ~= "" or type(json.issues) == "table" and #json.issues > 0
+			or json.status == "approval_required" and json.message ~= "" and json.command ~= ""
 		assert(reason, "no reason given: " .. said)
 	end
 	return { code = result.code, ok = json.ok, json = json, text = said }
+end
+
+-- Every fake Roblox by its address.
+local clouds: { [string]: any } = {}
+
+-- What a person does before sending: look, see that nothing left, then say yes to exactly that.
+-- A refusal for another reason is given as it is. Without the question, nothing may be sent.
+function harness.studio(args: { string }, env: { [string]: string }?): Answer
+	if args[1] ~= "push" and args[1] ~= "rollback" then return once(args, env) end
+	local cloud = clouds[env and env.STUDIO_ROBLOX_URL or ""]
+	local uploads, versions = cloud and cloud.uploads(), cloud and #cloud.versions()
+	local shown = once(args, env)
+	assert(not shown.ok, "sent without an agreement: " .. shown.text)
+	if cloud then assert(cloud.uploads() == uploads and #cloud.versions() == versions, "something left before the agreement: " .. shown.text) end
+	if shown.json.status ~= "approval_required" then return shown end
+	assert(type(shown.json.revision) == "string" and #shown.json.revision > 0, "no revision to agree to: " .. shown.text)
+	local yes = table.clone(args)
+	table.insert(yes, "--yes")
+	table.insert(yes, shown.json.revision)
+	local answer = once(yes, env)
+	assert(answer.json.status ~= "approval_required", "the agreement is asked twice: " .. answer.text)
+	return answer
 end
 
 function harness.good(args: { string }, env: any): Answer
@@ -146,6 +169,7 @@ function harness.cloud(data: string): any
 		end
 		return count
 	end
+	clouds[url] = cloud
 	return cloud
 end
 

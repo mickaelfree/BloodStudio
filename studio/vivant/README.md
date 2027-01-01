@@ -41,9 +41,9 @@ Quand : `quand proche 12`, `quand touche`, `quand bouton "Ouvrir"`, `quand zone 
 | `feu petit` | `Fire` et une lumière qui tremble ; `petit moyen grand`, une couleur |
 | `fumee`, `etincelles` | `Smoke`, `Sparkles` |
 | `cascade 12` | deux `ParticleEmitter` : l'eau qui tombe de 12 studs, l'embrun à son pied |
-| `son Vagues 40` | `Sound` en boucle, entendu jusqu'à 40 studs ; le numéro vient de `sounds/Vagues.sound` |
+| `son Vagues 40` | `Sound` en boucle, entendu jusqu'à 40 studs ; le numéro vient de `sounds/Vagues.sound`, ou du fichier `sounds/Vagues.wav` ; `unefois` : se tait jusqu'à ce qu'un script appelle `Bloc.Son.Play()` |
 | `enseigne dos "Forge" or` | `SurfaceGui` et son texte ; `face dos gauche droite dessus dessous` ; lu par `studio lang` |
-| `affiche 123456 face` | `Decal`, avec le numéro d'une image déjà sur Roblox |
+| `affiche quai face` | `Decal`, avec le fichier `images/quai.png` ([contenus](../contenus/README.md)), ou le numéro d'une image déjà sur Roblox |
 | `echelle`, `traversable` | le bloc devient un `TrussPart` ; on passe au travers |
 | `sans lampe` | enlève ce mot d'un objet d'une pièce |
 
