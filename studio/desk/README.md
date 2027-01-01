@@ -173,7 +173,7 @@ Mesuré sur SlimeArena, 751 objets, 4 cœurs, sans carte graphique : moins de 50
 
 ### Ouvrir, créer, recevoir
 
-Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
+Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé est celle de la page Compte Roblox ; une autre écrite ici sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
 
 ### À plusieurs, et avec une IA
 
@@ -214,6 +214,16 @@ Plus, puis Modèles, images, films, puis Gestes des personnages (ou Ctrl K, « g
 - **Depuis un dessin ou un film** : une image, ou un dossier d'images, un corps entier par image sur un fond uni. Ce qui est deviné (profondeur, côté, longueurs) est écrit à droite.
 - Une créature a des vagues, et pas de poses : tirer un os change la vague qui le mène à cet instant.
 Annuler, ici, ne reprend que ce geste ; cent changements sont gardés dans `.studio/gestes/`, sur cet ordinateur.
+
+### Compte Roblox
+
+Un bouton de l'accueil, et de Plus. Une page, trois parties :
+
+- **Ta clé** : collée une fois (Ctrl V), jamais réaffichée, même en partie. « Garder sur cet ordinateur » l'écrit par [`studio/compte`](../compte/README.md), qui dit où et comment elle est protégée ; « Seulement cette fois » la garde dans la fenêtre jusqu'à sa fermeture. « Essayer la clé » ne fait que lire, et dit pour chaque travail s'il est prêt, ou quelle case cocher chez Roblox. « Oublier la clé » efface le fichier tout de suite.
+- **Tes expériences** : ton nom Roblox, ou `groupe 123`, donne la liste publique, sans la clé. Toucher une expérience, ou écrire le numéro d'une place, lie le jeu ouvert : deux lignes de `studio.game`, qu'un seul Annuler enlève.
+- **Le jeu** : Envoyer (la page ci-dessous, avec son numéro écrit deux fois), Recevoir, Versions en ligne, Chiffres (`studio stats`, avec ce qui est à regarder).
+
+Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`, `stats`. Jamais essayé sur le vrai Roblox.
 
 ### Compte et avatar
 
@@ -272,7 +282,7 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 
 ### L'envoi
 
-Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé vient de `ROBLOX_API_KEY`, ou s'écrit pour une fois ; elle n'est ni montrée, ni écrite sur le disque. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
 
 Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
 
@@ -302,6 +312,7 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Écrire la clé dans la fenêtre | oui | `a game is received…` |
 | Recevoir un jeu de Roblox | oui, sur un faux Roblox | idem |
 | Ouvrir, créer, enregistrer sous | oui, dans la fenêtre | `a place of Roblox is opened…` |
+| Garder la clé, l'essayer, lier une expérience, versions, chiffres | oui, sur un faux Roblox (l'ancienne ne les avait pas) | `the whole road of the account…`, `the key is kept…` |
 | Compte Roblox, avatar et vêtements | oui, sur un faux Roblox | `a person signs in…` |
 | Recevoir et publier par Git | oui | `what others publish on Git…` |
 | Outils ajoutés (l'ancienne ne les avait pas) | oui | `a tool shows, writes what it showed…` |
@@ -332,7 +343,7 @@ La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une c
 
 ## Règles tenues
 
-- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; une carte vide quand un jeu n'en a pas ; le script du personnage ; les fichiers d'un ajout que l'on annule, et `.studio/desk.json` qui les garde. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait la place dans `build/` quand la main s'arrête (0,7 s), ou à la fermeture.
+- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; la clé, dans le dossier de la personne et jamais dans le jeu, quand elle le demande ; une carte vide quand un jeu n'en a pas ; le script du personnage ; les fichiers d'un ajout que l'on annule, et `.studio/desk.json` qui les garde. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait la place dans `build/` quand la main s'arrête (0,7 s), ou à la fermeture.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
@@ -436,6 +447,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
 | `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
 | `bench.blood` | les outils ajoutés, et l'envoi |
+| `compte.blood`, `compte_look.blood` | la page Compte Roblox |
 | `free.blood` | angles, pas, et le sol sous la souris |
 | `sow.blood` | en ligne, en semis |
 | `seek.blood` | les commandes par leur nom |
