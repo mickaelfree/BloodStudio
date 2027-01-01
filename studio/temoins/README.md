@@ -4,12 +4,12 @@ Ce que prouvaient dix essais Python sur les programmes de `build/`. Chaque essai
 
 ```sh
 make game-tools art
-cd studio && blood test temoins                 # 29 essais, 5 secondes
+cd studio && blood test temoins                 # 33 essais, 5 secondes
 blood test temoins -k temoins.audio             # un seul sujet
 BLOODSTUDIO_BUILD=/autre/build blood test temoins   # juger d'autres programmes
 ```
 
-Ce qui manque (`bloodstudio-art`, `bloodstudio-photo`, `bloodstudio-luau`, `ffmpeg`, `luau-analyze`) est écrit « IGNORÉ » avec `--show-output` : ce n'est pas une réussite. Les machines en Blood (`bloodstudio-paint`, `bloodstudio-vm`) jouent toujours ; les anciennes ne sont que des témoins.
+Ce qui manque (`bloodstudio-art`, `temoins/photo-c` : `build/studio proof build photo-c`, avec pango, `bloodstudio-luau`, `ffmpeg`, `luau-analyze`) est écrit « IGNORÉ » avec `--show-output` : ce n'est pas une réussite. Les machines en Blood (`bloodstudio-paint`, `bloodstudio-vm`) jouent toujours ; les anciennes ne sont que des témoins.
 
 ## Ancien et nouveau
 
@@ -31,6 +31,9 @@ Une faute remise dans une copie des sources, le programme refait, puis l'ancien 
 | | | l'en-tête du plan changé | vue | vue |
 | `test_photo.py` | `photo_tests` | l'ancien outil ne vérifie plus les sommes | vue | vue |
 | | | `bloodstudio-paint` accepte un octet après la fin, ou une partie inconnue | jamais regardé | vues |
+| `studio/scene/verify.py` | `commands_tests` | une rotation fausse dans `--export` | vue | vue |
+| `studio/xml_stats/verify.py` | `commands_tests` | une profondeur de trop dans `--stats` | vue | vue |
+| `studio/inspect/check_cli.py` | `commands_tests` | un refus avec le code 0 ; un décalage faux dans `--inspect` | vues | vues |
 | `test_bench.py`, `bench.py --check-only` | `tools/mesure` | 5 images rattrapées au lieu de 4 ; un p95 faux | vues | vues |
 
 Quatre fautes essayées n’ont été vues par aucun des deux, car la réponse reste la même : une limite et une somme de contrôle vérifiées deux fois par le programme, une profondeur égale sur cette scène, une durée de son qui donne les mêmes octets.
@@ -41,6 +44,8 @@ Quatre fautes essayées n’ont été vues par aucun des deux, car la réponse r
 
 - Le validateur glTF de Node : absent de la machine, l'ancien essai le sautait toujours. Le GLB est relu ici (longueurs, squelette, mouvements, poids), pas validé par un autre programme.
 - `bench.py --pin` : `taskset -c 5` devant la commande fait pareil. Le rapport ne note plus le nom du processeur ni l'empreinte des sources.
+
+- `check_cli.py` avec les fichiers de `rbx-test-files`, `verify.py --rustudio` : ni ces fichiers ni Rustudio ne sont ici. Cette moitié reste dans les anciens essais.
 
 ## Python qui reste dans `tests/` et `tools/`, et pourquoi
 
