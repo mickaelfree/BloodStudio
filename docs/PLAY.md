@@ -32,9 +32,9 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
 | `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0 ou 1. |
 | `mark ID DESSUS R V B PART R V B PART PIECE…` / `unmark ID` | `Highlight` : voir `studio/render/README.md`. Une PIECE `@NOM` est tout le personnage de ce joueur, dessiné par la fenêtre. |
-| `effect ID CLASSE PIECE REPERE PIECE2 REPERE2 [NOM TYPE TEXTE]…` / `uneffect ID` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. |
-| `burst ID N` / `clean ID` | `Emit(N)` et `Clear()`. |
-| `weather ID CLASSE [NOM TYPE TEXTE]…` / `unweather ID` | `Lighting` et ce qu'il contient, seulement après un premier changement par un script : tout le ciel est alors redit et remplace celui du fichier. |
+| `fx ID CLASSE PIECE NOM=VALEUR…` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. `gone ID` l'enlève. |
+| `emit ID N`, `clear ID`, `forward ID N`, `offset ID X` | `Emit`, `Clear`, `FastForward` et `SetTextureOffset`. |
+| `fx ID CLASSE -1 NOM=VALEUR…` | `Lighting` et ce qu'il contient, seulement après un premier changement par un script : tout le ciel est alors redit et remplace celui du fichier. |
 | `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
@@ -46,8 +46,8 @@ ID est un entier stable pendant la partie. Ceux de l'interface commencent à 100
 ### Effets
 
 - Au début, le jeu dit tous les effets visibles, ceux du fichier aussi. Ensuite seulement ce qui change, une fois par `step`. Un effet éteint depuis le début n'est pas dit.
-- REPERE est vide quand l'effet est dans la pièce même. Sinon c'est la place de l'`Attachment` dans la pièce : 12 nombres séparés par des espaces, comme un `CFrame` de `docs/ROBLOX.md`. PIECE2 et REPERE2 : l'autre bout d'un `Beam` ou d'un `Trail`, sinon 0 et vide.
-- NOM, TYPE et TEXTE suivent `docs/ROBLOX.md`. Une propriété absente a la valeur d'un fichier qui ne la dit pas.
+- `At=` : la place de l'`Attachment` dans la pièce, 12 nombres comme un `CFrame` de `docs/ROBLOX.md`. Absent : l'effet est dans la pièce même. Un `Beam` ou un `Trail` a deux bouts : `Part0= At0= Part1= At1=`. `Anchored=true` : la pièce est ancrée.
+- NOM et VALEUR suivent `docs/ROBLOX.md`. Une propriété absente a la valeur d'un fichier qui ne la dit pas.
 - Redire un effet ne fait pas disparaître les particules déjà en vol.
 - Les lignes sont faites par `studio/sim/existing_effects.blood`. Essai : `tests/studio_effects.sh [DOSSIER]`.
 

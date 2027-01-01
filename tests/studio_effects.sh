@@ -132,23 +132,25 @@ cmp "$tmp/a" "$tmp/b"
 has() { grep -qP -- "$1" "$tmp/a" || { echo "missing: $1" >&2; grep -v '^gui' "$tmp/a" | cut -c1-300 | head -90 >&2; exit 1; }; }
 if grep -P '^(fail|log\terror)' "$tmp/a" >&2; then exit 1; fi
 lamp="$(awk -F'\t' '$1 == "part" && $3 == 9 && $5 == 4 { print $2; exit }' "$tmp/a")"
-has "^effect\t\d+\tPointLight\t$lamp\t\t0\t\t.*\tRange\tfloat32\t10"
+has "^fx\t\d+\tPointLight\t$lamp\tAnchored=true\t.*\tRange=10"
 has '^mark\t\d+\t1\t255\t0\t255\t1\t255\t255\t0\t1\t\d+\t\d+$'
 has "^mark\t\d+\t1\t0\t255\t255\t1\t255\t255\t0\t1\t$lamp\$"
 has '^mark\t\d+\t1\t0\t255\t255\t1\t255\t255\t0\t1\t@Joueur$'
 test "$(grep -c '^unmark' "$tmp/a")" -eq 2
-has '^effect\t\d+\tParticleEmitter\t\d+\t0 2 0 1 0 0 0 1 0 0 0 1\t0\t\tColor\tColorSequence\t0 0 1 0 0 1 0 1 0 0\tEnabled\tbool\tfalse\t'
-has '^burst\t\d+\t30$'
-has '^uneffect\t\d+$'
-has '^effect\t\d+\tBeam\t\d+\t0 1 0 [01 ]+\t'"$lamp"'\t0 1 0 '
-has "^effect\t\d+\tPointLight\t$lamp\t.*\tBrightness\tfloat32\t8\tColor\tColor3\t1 0 0"
-has '^weather\t\d+\tLighting\t.*ClockTime\tfloat32\t23'
-has '^weather\t\d+\tAtmosphere\tDensity\tfloat32\t0$'
-has '^unweather\t\d+$'
+has '^fx\t\d+\tParticleEmitter\t\d+\tAt=0 2 0 1 0 0 0 1 0 0 0 1\tAnchored=true\tColor=0 0 1 0 0 1 0 1 0 0\tEnabled=false\t'
+has '^emit\t\d+\t30$'
+burst="$(awk -F'\t' '$1 == "emit" { print $2; exit }' "$tmp/a")"
+has "^gone\t$burst\$"
+has '^fx\t\d+\tBeam\t\d+\tPart0=\d+\tAt0=0 1 0 [01 ]+\tPart1='"$lamp"'\tAt1=0 1 0 '
+has "^fx\t\d+\tPointLight\t$lamp\t.*\tBrightness=8\tColor=1 0 0\t"
+has '^fx\t\d+\tLighting\t-1\t.*ClockTime=23'
+has '^fx\t\d+\tAtmosphere\t-1\tDensity=0$'
+air="$(awk -F'\t' '$3 == "Atmosphere" { print $2; exit }' "$tmp/a")"
+has "^gone\t$air\$"
 has '^look\t\d+\t288\t0$'
 has '^part\t\d+\t-9\t2\t4\t6\t8\t4\t255\t120\t0\t0\t0.1\t'
 has '^limb\t\d+\tJoueur\t'
-has '^effect\t\d+\tSpotLight\t'
+has '^fx\t\d+\tSpotLight\t'
 echo "Effect lines passed"
 
 [[ -x "$build/BloodStudio" ]] || { echo "Run make native first" >&2; exit 2; }

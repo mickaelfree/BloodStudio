@@ -4,24 +4,33 @@
 #define FX_PINK 255, 0, 255    // a highlight on a model of the file
 #define FX_CYAN 0, 255, 255    // the same one, moved and repainted
 static int fx_count(int r, int g, int b) { return spot_of(live.frame, r, g, b).count; }
-// Points clearly more red than green, and green than blue.
-static int fx_orange(int red) {
+// Points of a zone, from 0 to 1, whose strongest colour is this one (2 red,
+// 1 green, 0 blue), at least `least` and far above the two others.
+static int fx_hue(int channel, int least, int above, double x0, double x1) {
     if (!live.frame) return 0;
     int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame), n = 0;
     size_t stride = (size_t)cairo_image_surface_get_stride(live.frame);
     const uint8_t *p = cairo_image_surface_get_data(live.frame);
     for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w * 9 / 20; ++x) {
+        for (int x = (int)(w * x0); x < (int)(w * x1); ++x) {
             const uint8_t *c = p + (size_t)y * stride + (size_t)x * 4;
-            n += c[2] > red && c[2] > c[1] + 20 && c[1] > c[0] + 5;
+            int a = c[(channel + 1) % 3], b = c[(channel + 2) % 3], v = c[channel];
+            n += v >= least && v > a + above && v > b + above;
         }
     return n;
+}
+// The light of the sky, at the top of the picture.
+static int fx_sky(void) {
+    if (!live.frame) return 0;
+    const uint8_t *c = cairo_image_surface_get_data(live.frame) + (size_t)cairo_image_surface_get_stride(live.frame) * 4 + (size_t)cairo_image_surface_get_width(live.frame) / 2 * 4;
+    return c[0] + c[1] + c[2];
 }
 static void fx_press(unsigned key) { require_test(live_pressed(key, 0), "a key of the game"); }
 static gboolean effects_step(gpointer data) {
     (void)data;
     static int wait;
     static gint64 since;
+    static int red;
     gint64 now = g_get_monotonic_time();
     if (wait == 1000) test_capture("effects-stuck.png");
     require_test(++wait < 1100, "effects test timeout");
@@ -91,14 +100,67 @@ static gboolean effects_step(gpointer data) {
         fx_press(GDK_KEY_l);
         test_step = 20;
         break;
-    case 20: { // the chest grows and turns orange
-        if (fx_orange(40) < 2000) break;
+    case 20: // the chest grows and turns orange
+        if (fx_hue(2, 40, 15, 0, 0.45) < 2000) break;
         if (!test_capture("effects-tween.png")) break;
         g_print("effects: TweenService changes the colour, the size and the transparency\n");
+        fx_press(GDK_KEY_n);
+        test_step = 21;
+        break;
+    case 21: // Emit(30) in a copied model, the emitter itself is off
+        if (fx_hue(1, 120, 50, 0.3, 0.7) < 1500) break;
+        if (!test_capture("effects-burst.png")) break;
+        g_print("effects: Emit in a copied model\n");
+        test_step = 22;
+        break;
+    case 22: // the model goes after 3 seconds
+        if (fx_hue(1, 120, 50, 0.3, 0.7)) break;
+        g_print("effects: the copy goes with its particles\n");
+        red = fx_hue(2, 60, 25, 0.5, 1);
+        fx_press(GDK_KEY_m);
+        test_step = 23;
+        break;
+    case 23: // a beam from the chest to the lamp, whose light turns red
+        if (fx_hue(0, 120, 60, 0.35, 0.65) < 300 || fx_hue(2, 60, 25, 0.5, 1) < red + 1000) break;
+        if (!test_capture("effects-beam.png")) break;
+        g_print("effects: a new beam, and a lamp that changes\n");
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 24;
+        break;
+    case 24:
+        if (play->shown || play->child) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 25;
+        break;
+    case 25:
+        if (!play->shown || fx_hue(0, 120, 60, 0.35, 0.65) < 300 || fx_hue(2, 60, 25, 0.5, 1) < red + 1000) break;
+        g_print("effects: told again to a new program\n");
+        fx_press(GDK_KEY_g);
+        test_step = 26;
+        break;
+    case 26: // Fire on the head, in the middle: flames over the sky
+        if (fx_hue(2, 150, 30, 0.46, 0.54) < 400) break;
+        if (!test_capture("effects-fire.png")) break;
+        g_print("effects: fire, smoke and sparkles on the player\n");
+        red = fx_hue(2, 200, 40, 0, 0.45);
+        fx_press(GDK_KEY_k);
+        test_step = 27;
+        break;
+    case 27: // Neon
+        if (fx_hue(2, 200, 40, 0, 0.45) < red + 2000) break;
+        if (!test_capture("effects-neon.png")) break;
+        g_print("effects: Material\n");
+        red = fx_sky();
+        fx_press(GDK_KEY_j);
+        test_step = 28;
+        break;
+    case 28: // 23 o'clock
+        if (fx_sky() > red / 2) break;
+        if (!test_capture("effects-night.png")) break;
+        g_print("effects: Lighting and Atmosphere\n");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 99;
         break;
-    }
     case 99:
         if (live_on || mode) break;
         g_print("Effects OK\n"); fflush(stdout);
