@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What a function of the game needs, and what it is given: a value that is missing, or that
+// cannot be what the function does with it. `studio/lsp` says what each name is; here is
+// only what it does not judge. In doubt, nothing is said.
+namespace api_cli
+
+/// What a function does with one of its parameters, whatever the others are.
+@derive(Copy) priv enum Use {
+    Nothing
+    Field       // parameter.name
+    Method      // parameter.name()
+    Sum         // parameter + 1
+    Order       // parameter < 1
+    Call        // parameter()
+    List        // for … in parameter
+    Place       // list[parameter] = …
+}
+
+priv struct Need {
+    use: Use
+    /// The name that is read, or the sign.
+    word: str
+    /// The script asks if it is there: it may be missing.
+    asked: bool
+    /// The script asks what it is: it may be anything.
+    sorted: bool
+    /// Its type, when the script writes one.
+    note: str
+}
+
+pub struct Found { pub file: u64, pub at: u64, pub to: u64, pub name: str, pub near: str, pub why: str, pub soft: bool }
+
+pub struct Judge {
+    pub s: lsp.Session
+    /// Field names written on something that is not known, in the whole game.
+    stray: Set<str>
+    /// Every field name that a script writes, or puts in a table.
+    made: Set<str>
+    /// The names that are written between quotes: `{ ["Other"] = … }`.
+    keyed: Set<str>
+    /// Of each file, variable → where it is read.
+    uses: Vec<Map<u64, Vec<u64>>>
+    /// file:function:place → what it needs; empty while it is looked for.
+    needs: Map<str, Need>
+}
+
+fn nothing() -> Need { Need { use: .Nothing, word: "", asked: false, sorted: false, note: "" } }
+
+pub fn judge(move s: lsp.Session) -> Judge {
+    let j = Judge { s, stray: Set.new<str>(), made: Set.new<str>(), keyed: Set.new<str>(), uses: [], needs: Map.new<str, Need>() }
+    for f in 0..j.s.files.len() {
+        j.s.ready(f)
+        let uses = Map.new<u64, Vec<u64>>()
+        for n in 0..j.s.files[f].tree.nodes.len() {
+            let (kind, d) = (j.s.files[f].tree.nodes[n].kind, j.s.files[f].scope.decl[n])
+            if kind is .Named { j.made.insert(j.s.files[f].tree.nodes[n].text.clone()) }
+            // `{ ["Other"] = … }` is a name too.
+            if kind is .Keyed { let key = j.s.files[f].tree.nodes[j.s.files[f].tree.nodes[n].kids[0]]; if key.kind == .Str { j.keyed.insert(key.text.clone()) } }
+            if kind is .Name && d >= 0 { let list = uses.lookup(d.to_u64()) ?? []; list.push(n); uses.insert(d.to_u64(), move list) }
+        }
+        j.uses.push(move uses)
+        for w in j.s.files[f].scope.writes { j.made.insert(w.field.clone()); if w.owner == lsp.NONE { j.stray.insert(w.field.clone()) } }
+    }
+    // `Kit[name] = …` from another file: this table may have any name.
+    for f in 0..j.s.files.len() {
+        for n in j.s.files[f].scope.blind.clone() { let t = j.s.type_of(f, n); if t.is == .Tab { j.s.files[t.file].scope.open.insert(t.id) } }
+    }
+    j
+}
+
+// ---- What a parameter needs ----
+
+/// The node above, without what only holds a value.
+fn Judge.above(j: Judge, f: u64, n: u64) -> (u64, u64) {
+    let (k, up) = (n, j.s.files[f].tree.nodes[n].up)
+    while up != lsp.NONE { if !(j.s.files[f].tree.nodes[up].kind is .Paren | .Cast) { break }; k = up; up = j.s.files[f].tree.nodes[up].up }
+    (k, up)
+}
+
+// Does this condition speak of one of these variables?
+fn Judge.speaks_of(j: Judge, f: u64, n: u64, vars: Vec<u64>) -> bool {
+    let node = j.s.files[f].tree.nodes[n]
+    if node.kind == .Name { let d = j.s.files[f].scope.decl[n]; return d >= 0 && vars.contains(d.to_u64()) }
+    for k in node.kids { if j.speaks_of(f, k, vars) { return true } }
+    false
+}
+
+// Is there a way out of this block?
+fn Judge.may_leave(j: Judge, f: u64, n: u64) -> bool {
+    let node = j.s.files[f].tree.nodes[n]
+    if node.kind is .Return | .Break | .Continue { return true }
+    if node.kind == .Func { return false }
+    for k in node.kids { if j.may_leave(f, k) { return true } }
+    false
+}
+
+// Is this place reached only for some values of the other parameters?
+fn Judge.depends(j: Judge, f: u64, n: u64, func: u64, others: Vec<u64>) -> bool {
+    let (k, up) = (n, j.s.files[f].tree.nodes[n].up)
+    while up != lsp.NONE && k != func {
+        let node = j.s.files[f].tree.nodes[up]
+        match node.kind {
+            .If | .IfExpr | .While => if node.kids[0] != k && j.speaks_of(f, node.kids[0], others) { return true }
+            .Binary => if (node.text is "and" | "or") && node.kids[1] == k && j.speaks_of(f, node.kids[0], others) { return true }
+            .Block => for one in node.kids {
+                if one == k { break }
+                let before = j.s.files[f].tree.nodes[one]
+                if before.kind == .If && j.speaks_of(f, before.kids[0], others) && j.may_leave(f, one) { return true }
+            }
+            _ => {}
+        }
+        k = up
+        up = node.up
+    }
+    false
+}
+
+fn Judge.need(mut j: Judge, f: u64, func: u64, place: u64, deep: u64) -> Need {
+    let key = "$f:$func:$place"
+    if j.needs.lookup(key) is .Some(known) { return known.clone() }
+    j.needs.insert(key.clone(), nothing())
+    let out = j.find_need(f, func, place, deep)
+    // What was left aside because it is too deep may be found from elsewhere.
+    if deep > 0 && (out.use is .Nothing) { let _ = j.needs.remove(key) } else { j.needs.insert(key, out.clone()) }
+    out
+}
+
+fn Judge.find_need(mut j: Judge, f: u64, func: u64, place: u64, deep: u64) -> Need {
+    let out = nothing()
+    j.s.ready(f)
+    let params = j.s.files[f].tree.nodes[j.s.files[f].tree.nodes[func].kids[0]].kids.clone()
+    if place >= params.len() || deep > 4 { return out }
+    if j.s.files[f].tree.nodes[params[place]].kind != .Name { return out }
+    out.note = j.s.files[f].tree.nodes[params[place]].note.clone()
+    let mine = j.s.files[f].scope.decl[params[place]]
+    if mine < 0 { return out }
+    let d = mine.to_u64()
+    // Something else is put in it: nothing is known of what was given.
+    if j.s.files[f].scope.vars[d].changed { out.asked = true; out.sorted = true; return out }
+    let others = Vec.new<u64>()
+    for p in params { let one = j.s.files[f].scope.decl[p]; if one >= 0 && one != mine { others.push(one.to_u64()) } }
+    for n in j.uses[f].lookup(d) ?? [] {
+        if n == params[place] { continue }
+        let (k, up) = j.above(f, n)
+        if up == lsp.NONE { continue }
+        let node = j.s.at(f, up)
+        let (use, word): (Use, str) = match node.kind {
+            .If | .IfExpr | .While | .Repeat => { out.asked = true; (.Nothing, "") }
+            .Unary => if node.text == "not" { out.asked = true; (.Nothing, "") } else if node.text == "-" { (.Sum, "-") } else { (.Nothing, "") }
+            .Binary => match node.text {
+                "and" | "or" | "==" | "~=" => { out.asked = true; (.Nothing, "") }
+                "<" | ">" | "<=" | ">=" => (.Order, node.text.clone())
+                ".." => (.Nothing, "")
+                _ => (.Sum, node.text.clone())
+            }
+            .Compound => if node.kids[1] == k && node.text != ".." && node.text != "..=" { (.Sum, node.text.clone()) } else { (.Nothing, "") }
+            .Field => (.Field, node.text.clone())
+            .Index => if node.kids[0] == k { let name = j.s.files[f].tree.key(up); if name.is_empty() { (.Nothing, "") } else { (.Field, name) } } else if j.written(f, up) { (.Place, "") } else { (.Nothing, "") }
+            .Method => if node.kids[0] == k { (.Method, node.text.clone()) } else { j.passed(f, node, k, mut out, deep) }
+            .Call => if node.kids[0] == k { (.Call, "") } else { j.passed(f, node, k, mut out, deep) }
+            .Exprs => if node.up != lsp.NONE && j.s.at(f, node.up).kind == .ForIn && node.kids.len() == 1 { (.List, "") } else { (.Nothing, "") }
+            _ => (.Nothing, "")
+        }
+        if (use is .Nothing) || j.depends(f, n, func, others) { continue }
+        // What asks the most is kept: an object is clearer than a place in a list.
+        if (out.use is .Nothing) || (out.use is .Place) { out.use = use; out.word = word }
+    }
+    out
+}
+
+// `list[key] = …`
+fn Judge.written(j: Judge, f: u64, n: u64) -> bool {
+    let up = j.s.files[f].tree.nodes[n].up
+    if up == lsp.NONE { return false }
+    let one = j.s.files[f].tree.nodes[up]
+    if one.kind == .Compound { return one.kids[0] == n }
+    if one.kind != .Exprs || one.up == lsp.NONE { return false }
+    let set = j.s.files[f].tree.nodes[one.up]
+    set.kind == .Assign && set.kids[0] == up
+}
+
+// The parameter is given to another function, which needs it in its turn.
+fn Judge.passed(mut j: Judge, f: u64, call: lsp.Node, k: u64, mut out: Need, deep: u64) -> (Use, str) {
+    let head = if call.kind == .Call { j.s.at(f, call.kids[0]) } else { call.clone() }
+    if call.kind == .Call && head.kind == .Name && j.s.files[f].scope.decl[call.kids[0]] < 0 {
+        if head.text is "typeof" | "type" | "assert" | "select" | "next" | "tostring" | "tonumber" { out.asked = true; out.sorted = true }
+        return (.Nothing, "")
+    }
+    let i = 0u64
+    while i < call.kids.len() { if call.kids[i] == k { break }; i += 1 }
+    let t = j.callee(f, call)
+    if t.is != .Fn || i == 0 {
+        // It goes to somebody who is not known: he may take a nil.
+        return (.Nothing, "")
+    }
+    let under = j.need(t.file, t.id, i - 1, deep + 1)
+    if under.asked { out.asked = true }
+    if under.sorted { out.sorted = true }
+    (under.use, under.word.clone())
+}
+
+// ---- Who is called ----
+
+// The function of the game that this call runs, only when nothing else may be.
+fn Judge.callee(mut j: Judge, f: u64, call: lsp.Node) -> lsp.Type {
+    if call.kind == .Call {
+        let (n, head) = (call.kids[0], j.s.at(f, call.kids[0]))
+        if head.kind == .Name {
+            let d = j.s.files[f].scope.decl[n]
+            if d < 0 { return lsp.ANY }
+            if j.s.files[f].scope.vars[d.to_u64()].srcs.len() != 1 || j.s.files[f].scope.vars[d.to_u64()].changed { return lsp.ANY }
+        } else if head.kind != .Field { return lsp.ANY }
+        if head.kind == .Field { if !j.fixed(f, head.kids[0], head.text) { return lsp.ANY } }
+        let t = j.s.type_of(f, n)
+        return if t.is == .Fn && t.sure && !t.opt && !j.as_method(t) { t } else { lsp.ANY }
+    }
+    if call.kind != .Method { return lsp.ANY }
+    if !j.fixed(f, call.kids[0], call.text) { return lsp.ANY }
+    let of = j.s.type_of(f, call.kids[0])
+    let t = j.s.inside(of, call.text)
+    if t.is == .Fn && t.sure && !t.opt && j.as_method(t) { t } else { lsp.ANY }
+}
+
+// Is `table.name` written once, and by the one who made the table?
+fn Judge.fixed(mut j: Judge, f: u64, table: u64, name: str) -> bool {
+    if j.stray.contains(name) { return false }
+    let of = j.s.type_of(f, table)
+    if of.is != .Tab || !of.sure || of.opt { return false }
+    if j.s.files[of.file].scope.metas.contains(of.id) { return false }
+    let count = 0u64
+    for m in j.s.fields(of, 0) { if m.name == name { count += 1 } }
+    count == 1
+}
+
+// `function Kit:give()`: its first value is not written.
+fn Judge.as_method(j: Judge, t: lsp.Type) -> bool {
+    let up = j.s.files[t.file].tree.nodes[t.id].up
+    up != lsp.NONE && j.s.files[t.file].tree.nodes[up].kind == .Fn && j.s.files[t.file].tree.nodes[up].note == "method"
+}
+
+// ---- What a value is, for certain ----
+
+fn Judge.closed(j: Judge, t: lsp.Type) -> bool { t.is == .Tab && !j.s.files[t.file].scope.open.contains(t.id) && !j.s.files[t.file].scope.metas.contains(t.id) }
+
+// The tables that this value may be, and no other. Empty: not known.
+fn Judge.tables(mut j: Judge, f: u64, whole: u64, deep: u64) -> Vec<lsp.Type> {
+    let n = j.s.files[f].tree.inner(whole)
+    let node = j.s.at(f, n)
+    if deep > 8 { return [] }
+    match node.kind {
+        .Table => [lsp.Type { is: .Tab, id: n, file: f }]
+        .Name => {
+            let d = j.s.files[f].scope.decl[n]
+            if d < 0 { return [] }
+            let v = j.s.files[f].scope.vars[d.to_u64()].clone()
+            if v.changed || v.srcs.len() != 1 { return [] }
+            match v.srcs[0] {
+                .Value { n: from } => j.tables(f, from, deep + 1)
+                .Each { list, place } => if place == 1 && j.s.at(f, list).kids.len() == 1 { j.held(f, j.looped(f, j.s.at(f, list).kids[0]), deep + 1) } else { [] }
+                _ => []
+            }
+        }
+        .Call => {
+            let t = j.s.type_of(f, n)
+            let head = j.s.at(f, node.kids[0])
+            // `require(module)`: the table that it gives.
+            if head.kind == .Name && head.text == "require" && t.is == .Tab && t.sure && !t.opt { [t] } else { [] }
+        }
+        .Field | .Index => {
+            let name = j.s.files[f].tree.key(n)
+            if name.is_empty() { return j.held(f, node.kids[0], deep + 1) }
+            if j.stray.contains(name) { return [] }
+            let out = Vec.new<lsp.Type>()
+            for of in j.tables(f, node.kids[0], deep + 1) {
+                if !j.closed(of) { return [] }
+                for m in j.s.fields(of, 0) {
+                    if m.name != name { continue }
+                    let .Value { n: v } = m.src else { return [] }
+                    let under = j.tables(m.file, v, deep + 1)
+                    if under.is_empty() { return [] }
+                    for one in under { out.push(one) }
+                }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+// `pairs(list)` is list.
+fn Judge.looped(j: Judge, f: u64, n: u64) -> u64 {
+    let node = j.s.at(f, j.s.files[f].tree.inner(n))
+    if node.kind == .Call && node.kids.len() == 2 { let head = j.s.at(f, node.kids[0]); if head.kind == .Name && (head.text is "pairs" | "ipairs") { return node.kids[1] } }
+    n
+}
+
+// The tables that are in this one, under any name: each of its values must be one.
+fn Judge.held(mut j: Judge, f: u64, n: u64, deep: u64) -> Vec<lsp.Type> {
+    let out = Vec.new<lsp.Type>()
+    for of in j.tables(f, n, deep) {
+        if !j.closed(of) || (j.s.files[of.file].scope.puts.contains(of.id)) { return [] }
+        let values = Vec.new<u64>()
+        for k in j.s.at(of.file, of.id).kids { let one = j.s.at(of.file, k); if one.kids.is_empty() { return [] }; values.push(one.kids[one.kids.len() - 1]) }
+        for w in j.s.files[of.file].scope.fields.lookup(of.id) ?? [] { if j.s.files[of.file].scope.writes[w].src is .Value { n: v } { values.push(v) } else { return [] } }
+        for v in values {
+            let under = j.tables(of.file, v, deep + 1)
+            if under.is_empty() { return [] }
+            for one in under { out.push(one) }
+        }
+    }
+    out
+}
+
+/// The type of a value that is never something else. ANY in doubt.
+fn Judge.certain(mut j: Judge, f: u64, whole: u64, deep: u64) -> lsp.Type {
+    let n = j.s.files[f].tree.inner(whole)
+    let node = j.s.at(f, n)
+    if deep > 8 { return lsp.ANY }
+    match node.kind {
+        .Name => {
+            let d = j.s.files[f].scope.decl[n]
+            if d < 0 { return lsp.ANY }
+            let v = j.s.files[f].scope.vars[d.to_u64()].clone()
+            if v.changed || v.srcs.len() != 1 { return lsp.ANY }
+            match v.srcs[0] {
+                .Value { n: from } => j.certain(f, from, deep + 1)
+                .Made { func } => lsp.Type { is: .Fn, id: func, file: f }
+                .Param { func, place } => j.heard(f, func, place)
+                _ => lsp.ANY
+            }
+        }
+        .Field => {
+            let out = lsp.ANY
+            let first = true
+            if !j.stray.contains(node.text) {
+                for of in j.tables(f, node.kids[0], deep + 1) {
+                    if !j.closed(of) { return lsp.ANY }
+                    for m in j.s.fields(of, 0) {
+                        if m.name != node.text { continue }
+                        let one = if m.src is .Value { n: v } { j.certain(m.file, v, deep + 1) } else { lsp.ANY }
+                        if one.is == .Any || !first && one.is != out.is { return lsp.ANY }
+                        out = one
+                        first = false
+                    }
+                }
+            }
+            if !first { return out }
+            j.proved(f, n)
+        }
+        _ => j.proved(f, n)
+    }
+}
+
+fn Judge.proved(mut j: Judge, f: u64, n: u64) -> lsp.Type {
+    let t = j.s.type_of(f, n)
+    if !t.sure || t.opt || t.is == .Nil { return lsp.ANY }
+    // What a function that somebody else may fill gives is not known.
+    let node = j.s.at(f, n)
+    if node.kind is .Call | .Method { if t.is != .Object && t.is != .Value { let of = j.callee(f, node); if of.is != .Fn { return lsp.ANY } } }
+    t
+}
+
+// The parameter of a function that only an event runs.
+fn Judge.heard(mut j: Judge, f: u64, func: u64, place: u64) -> lsp.Type {
+    let told = j.s.files[f].scope.told.lookup(func) ?? []
+    if told.len() != 1 || j.s.files[f].scope.calls.contains(func) || j.s.files[f].tree.nodes[func].up != told[0] { return lsp.ANY }
+    let event = j.s.type_of(f, j.s.at(f, told[0]).kids[0])
+    if event.is != .Signal || !event.sure || event.id == api.NO_MEMBER { return lsp.ANY }
+    let takes = j.s.table.members[event.id].takes.clone()
+    let t = j.s.given_by(takes, place)
+    if t.opt || t.is == .Nil { lsp.ANY } else { t }
+}
+
+// ---- Calls ----
+
+fn Judge.text(j: Judge, f: u64, n: u64) -> str { let one = j.s.files[f].tree.nodes[n]; j.s.files[f].src[one.from..one.to].clone() }
+
+fn spoken(t: lsp.Type, class: str) -> str {
+    match t.is { .Num => "un nombre", .Str => "un texte", .Bool => "un booléen", .Fn | .Api => "une fonction", .Tab => "une table", _ => if class.is_empty() { "un objet" } else { "un $class" } }
+}
+
+// Why this value cannot be there, or "".
+fn Judge.clash(j: Judge, t: lsp.Type, need: Need, param: str) -> str {
+    if need.sorted { return "" }
+    let plain = t.is is .Num | .Bool | .Fn
+    let text_has = if t.is == .Str { let r = j.s.table.roots.lookup("string") ?? api.NO_MEMBER; r != api.NO_MEMBER && j.s.table.things[r].members.contains(need.word) } else { false }
+    match need.use {
+        .Field => if plain || t.is == .Str && !text_has { return "la fonction lit $param.${need.word}" }
+        .Method => if plain || t.is == .Str && !text_has { return "la fonction appelle $param.${need.word}()" }
+        .Sum => if (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction calcule avec $param" }
+        .Order => if (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction compare $param avec ${need.word}" }
+        .Call => if (t.is is .Num | .Str | .Bool | .Object) || j.closed(t) { return "la fonction appelle $param()" }
+        .List => if (t.is is .Num | .Str | .Bool | .Object) { return "la fonction parcourt $param" }
+        .Place | .Nothing => {}
+    }
+    let note: str = "${need.note.trim()}"
+    let wrong = match note {
+        "number" => t.is is .Bool | .Fn | .Object | .Tab | .Value
+        "string" => t.is is .Bool | .Fn | .Object | .Tab | .Value
+        "boolean" => t.is is .Num | .Str | .Fn | .Object | .Tab | .Value
+        _ => j.s.table.classes.contains(note) && (t.is is .Num | .Str | .Bool | .Fn | .Tab | .Value)
+    }
+    if wrong { "$param est écrit « $note »" } else { "" }
+}
+
+// Must this parameter be given?
+fn Judge.must(j: Judge, need: Need) -> bool {
+    if need.asked { return false }
+    if !(need.use is .Nothing) { return true }
+    let note: str = "${need.note.trim()}"
+    note is "number" | "string" | "boolean" || j.s.table.classes.contains(note)
+}
+
+fn Judge.call(mut j: Judge, f: u64, n: u64, mut out: Vec<Found>) {
+    let node = j.s.at(f, n)
+    let t = j.callee(f, node)
+    if t.is != .Fn { return }
+    let args = node.kids[1..node.kids.len()].to_vec()
+    let (params, many) = (Vec.new<str>(), false)
+    for p in j.s.at(t.file, j.s.at(t.file, t.id).kids[0]).kids { let one = j.s.at(t.file, p); if one.kind == .Varargs { many = true } else { params.push(one.text.clone()) } }
+    let head = if node.kind == .Call { j.text(f, node.kids[0]) } else { "${j.text(f, node.kids[0])}${if j.s.files[f].tree.blood { "." } else { ":" }}${node.text}" }
+    let asks = "« $head » attend (${std.text.join(params, ", ")})"
+    let (at, to) = (node.from, node.to)
+    let name = { let all = head.replace(":", ".").split("."); all[all.len() - 1].clone() }
+    // The last value may hold several ones.
+    let open = if args.is_empty() { false } else { j.s.at(f, args[args.len() - 1]).kind is .Call | .Method | .Varargs }
+    let given = [j.text(f, a) for a in args]
+    for i in 0..std.num.min(args.len(), params.len()) {
+        let value = j.certain(f, args[i], 0)
+        if value.is == .Any { continue }
+        let need = j.need(t.file, t.id, i, 0)
+        let why = j.clash(value, need, params[i])
+        if why.is_empty() { continue }
+        // Two values that changed places: the other one has the name of this parameter.
+        let right = given.clone()
+        for k in 0..args.len() { if k != i && given[k] == params[i] { right[i] = given[k].clone(); right[k] = given[i].clone() } }
+        let fixed = right[i] != given[i]
+        if !fixed { right[i] = params[i].clone() }
+        let class = j.s.class_name(value)
+        out.push(Found { file: f, at, to, name, near: "", soft: false, why: "$asks : ${given[i]} est ${spoken(value, class)}, et $why. ${if fixed { "Écrire" } else { "Forme" }} : $head(${std.text.join(right, ", ")})" })
+        return
+    }
+    if !open && args.len() < params.len() {
+        for i in args.len()..params.len() {
+            let need = j.need(t.file, t.id, i, 0)
+            if !j.must(need) { continue }
+            let right = given.clone()
+            for k in args.len()..=i { right.push(params[k].clone()) }
+            out.push(Found { file: f, at, to, name, near: "", soft: false, why: "$asks, et reçoit ${args.len()} valeur${if args.len() > 1 { "s" } else { "" }} : il manque ${params[i]}. Forme : $head(${std.text.join(right, ", ")})" })
+            return
+        }
+    }
+    // A function without a name of its own may be made for who gives more.
+    if !many && args.len() > params.len() && j.has_name(t) {
+        let lost = given[params.len()..given.len()].to_vec()
+        out.push(Found { file: f, at, to, name, near: "", soft: true, why: "$asks : ${std.text.join(lost, ", ")} ${if lost.len() > 1 { "sont perdus" } else { "est perdu" }}. Écrire : $head(${std.text.join(given[0..params.len()].to_vec(), ", ")})" })
+    }
+}
+
+// `function Kit.give()` or `local function give()`, and not `local f = function()`.
+fn Judge.has_name(j: Judge, t: lsp.Type) -> bool { let up = j.s.files[t.file].tree.nodes[t.id].up; up != lsp.NONE && (j.s.files[t.file].tree.nodes[up].kind is .Fn | .LocalFn) }
+
+// ---- Fields ----
+
+// Does the script stop there when the value is nil?
+fn Judge.strict(j: Judge, f: u64, n: u64) -> bool {
+    let (k, up) = j.above(f, n)
+    if up == lsp.NONE { return false }
+    let node = j.s.files[f].tree.nodes[up]
+    match node.kind {
+        .Field | .Index | .Method | .Call => node.kids[0] == k
+        .Binary => !(node.text is "and" | "or" | "==" | "~=")
+        .Unary => node.text != "not"
+        .Compound => node.kids[1] == k
+        _ => false
+    }
+}
+
+// Does this script ask if it is there?
+fn Judge.asked(j: Judge, f: u64, n: u64) -> bool {
+    let (_, up) = j.above(f, n)
+    if up == lsp.NONE { return true }
+    let node = j.s.files[f].tree.nodes[up]
+    (node.kind is .If | .IfExpr | .While | .Repeat) || node.kind == .Unary && node.text == "not" || node.kind == .Binary && (node.text is "and" | "or" | "==" | "~=")
+}
+
+// `recipe.Prise`: no table that it may be has this name, and no script ever writes it.
+fn Judge.field(mut j: Judge, f: u64, n: u64, mut out: Vec<Found>) {
+    let node = j.s.at(f, n)
+    if node.text.is_empty() || j.made.contains(node.text) || j.keyed.contains(node.text) || j.written(f, n) { return }
+    // A question somewhere in the script says that it may be missing.
+    for k in 0..j.s.files[f].tree.nodes.len() { let one = j.s.files[f].tree.nodes[k]; if one.kind == .Field && one.text == node.text { if j.asked(f, k) { return } } }
+    let all = j.tables(f, node.kids[0], 0)
+    if all.is_empty() { return }
+    let names = Vec.new<str>()
+    for of in all {
+        if !j.closed(of) { return }
+        for m in j.s.fields(of, 0) { if !names.contains(m.name) { names.push(m.name.clone()) } }
+    }
+    if names.is_empty() { return }
+    let (near, holder, strict) = (api.nearest(node.text, names), j.text(f, node.kids[0]), j.strict(f, n))
+    if !api.slip(node.text, near) { near = "" }
+    // A field that not every table has may be read without a question: nil is taken there.
+    if near.is_empty() && !strict { return }
+    let shown = names[0..std.num.min(names.len(), 8)].to_vec()
+    out.push(Found { file: f, at: node.at, to: node.end, name: node.text.clone(), near: near.clone(), soft: !strict, why: if near.is_empty() { "$holder n'a pas « ${node.text} », qu'aucun script n'écrit : il vaut toujours nil. Il a ${std.text.join(shown, ", ")}${if names.len() > 8 { "…" } else { "" }}" } else { "$holder n'a pas « ${node.text} » : $near ?" } })
+}
+
+/// What is wrong in this file, and that `Session.errors` does not say.
+pub fn Judge.look(mut j: Judge, f: u64) -> Vec<Found> {
+    let out = Vec.new<Found>()
+    if j.s.files[f].other { return out }
+    for n in 0..j.s.files[f].tree.nodes.len() {
+        match j.s.files[f].tree.nodes[n].kind {
+            .Call | .Method => j.call(f, n, mut out)
+            .Field => j.field(f, n, mut out)
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Is what `studio code` says there in doubt for the whole game?
+pub fn Judge.doubted(j: Judge, f: u64, w: lsp.Wrong, name: str) -> bool {
+    if w.code != "nom inconnu" { return false }
+    if j.keyed.contains(name) || name == "IsA" && w.why.starts_with("EnumItem") { return true }
+    let n = j.s.files[f].tree.name_at(w.from)
+    if n == lsp.NONE { return false }
+    let node = j.s.files[f].tree.nodes[n]
+    if !(node.kind is .Field | .Method) { return false }
+    let of = j.s.files[f].tree.nodes[node.kids[0]]
+    // A variable that is filled later holds what is not followed.
+    let d = j.s.files[f].scope.decl[node.kids[0]]
+    of.kind == .Name && d >= 0 && j.s.files[f].scope.vars[d.to_u64()].changed
+}
