@@ -52,4 +52,4 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 
 ## Branchement dans `studio`
 
-`studio/workspace.blood` : membre `"ux"`. `studio/forge/package.blood` : `Dep { name: "ux", caps: [.Env, .Stdio, .Fs, .Process, .Scheduler] }`, et `.Scheduler` dans les `caps` de forge. `studio/forge/main.blood`, dans `dispatch` : `if args[0] == "ux" && args.len() >= 2 { return ux.run(args[1..args.len()].to_vec())? }`, avec `ux.BadPlay { reason }` changé en `BadTask { reason }`, sous `provide { std.tasks.PoolTasks }` dans `main`.
+`build/studio ux JEU …` passe la main à `build/bloodstudio-ux`, avec les mêmes options, `--fix` compris.
