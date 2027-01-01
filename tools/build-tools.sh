@@ -20,6 +20,7 @@ apart=(vm desk clip audio vfx pack proof)
 apart+=(
   arret
   code
+  chemins
   compte
   comportement
   contenus

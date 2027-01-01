@@ -52,6 +52,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre ; celles de `Given` commencent quand un personnage les donne |
 | `dialogue` | des personnages qui parlent, en bulle ou en bandeau : choix, conditions, cadeaux et quêtes décidés par le serveur ; un bloc `Parler_NOM` ouvre `dialogues/NOM.dialogue`, écrit comme une pièce de théâtre et contrôlé par `studio dialogue` |
+| `chemins` | où marcher, calculé d'avance par `studio chemins` et lu sans rien chercher : murs, étages, sauts, chutes, échelles, portes qui s'ouvrent ; des troupes qui s'évitent et passent une porte étroite chacune à son tour ; `ennemis` s'en sert seul |
 | `comportement` | des personnages qui se conduisent d'après quelques lignes : garder, suivre, fuir, patrouiller, se cacher, appeler, porter, travailler ; un bloc `Conduite_NOM` est la place de l'un d'eux, `Lieu_NOM` un endroit ; `studio comportement JEU PARTIE --at 12.5` dit pourquoi il fait ce qu'il fait |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le jeu : calme, ennemi proche, combat, boss, victoire, endroit, nuit ; elle change sur le temps fort avec les morceaux de `studio sons musique`, sinon avec un fondu ; un réglage de volume ; muette et sans écran tant que les numéros sont vides |
