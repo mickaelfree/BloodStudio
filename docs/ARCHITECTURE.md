@@ -37,6 +37,8 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio build DOSSIER` | Écrit `build/NOM.rbxlx`, à ouvrir dans Roblox Studio. |
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |
 | `studio play DOSSIER` | Joue chaque fichier de `play/` avec les vrais scripts et vérifie le résultat. |
+| `studio robot DOSSIER [--json]` | Un faux joueur essaie tout le jeu, puis triche, et dit les défauts : [`studio/robot/README.md`](../studio/robot/README.md). |
+| `studio note DOSSIER`, `next`, `fix --write`, `cost` | Une note sur 100, la prochaine action, les corrections sûres, et le temps de chaque script. |
 | `studio make DOSSIER` | Fait tout : jeu, parties, images, sons, vidéos, `build/metrics.json` et la page `build/NOM.html`. |
 | `studio sync DOSSIER` | Récupère la dernière version Git et rafraîchit la vue de l'éditeur. |
 | `studio share DOSSIER` | Enregistre les cartes dans Git et les envoie en ligne. |
