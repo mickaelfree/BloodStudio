@@ -26,6 +26,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
 | `terrain.blood`, `terrain_table.blood` | Le terrain : cubes de `SmoothGrid`, surface, eau, couleurs des matières. |
+| `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
 | `union.blood` | La forme d'une union, lue dans le jeu (`CSGMDL` 2 à 6, `SolidMesh`). |
 | `screens.blood` | Où va l'image d'un `SurfaceGui` ou d'un `BillboardGui`. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
@@ -82,9 +83,22 @@ Un écran `AlwaysOnTop` est dessiné à la taille réelle même avec `shrink` : 
 - L'eau bouge avec `stage.advance`. Le dessin rapide garde l'eau, sans le reflet des objets.
 - Le sol arrête la lumière des lampes et du ciel. Il ne change pas pendant Play.
 
+### Highlight
+
+Ceux du jeu ouvert sont dessinés sans rien appeler, 31 à la fois comme dans Roblox. Un `Highlight` rangé dans un modèle suit ses copies. Pendant Play, `world.follow` en ajoute, en change ou en retire, avec des tabulations :
+
+```
+mark ID DESSUS R V B PART R V B PART PIECE...
+unmark ID
+```
+
+- `DESSUS` : 1 pour `AlwaysOnTop`, 0 pour `Occluded`. Première couleur : l'intérieur ; deuxième : le contour. De 0 à 255.
+- `PART` : 1 moins la transparence. `PIECE` : les numéros de toutes les pièces du modèle.
+- `world.mark(Halo.new(id, parts))` fait la même chose, par exemple pour montrer la sélection dans un éditeur.
+
 ## Écart avec Rustudio 0.11.5
 
-Quinze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Seize jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -102,6 +116,7 @@ Quinze jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart 
 | Unions | 0,51 | 1,34 % | 0,33 % | Une pièce négative non utilisée : ses faces cachées. |
 | Interfaces dans le monde | 0,40 | 0,75 % | 0,21 % | Bords, lisses ici. |
 | Terrain et lac | 1,25 | 0,86 % | 0,11 % | Ombres douces au pied des pentes. |
+| Highlight | 0,44 | 0,31 % | 0,09 % | Lissage des bords. |
 | Effets | 0,60 | 1,95 % | 0,47 % | La place des particules : le hasard n'est pas le même. Le faisceau est pareil. |
 
 Le reflet du ciel diffère parce que Rustudio, sans les fichiers de Studio, n'a pas sa table de reflets. L'image de Studio lui-même n'a pas été comparée.
@@ -122,6 +137,8 @@ Rustudio choisit seul sa qualité. Sans carte graphique, il descend : ombres du 
 
 Terrain seul, 2 048 x 2 048 studs à moitié sous l'eau (512 blocs lus) : 166 ms en normal, 41 ms en rapide, 20 ms en rapide avec `--share 0.5`. Ouvrir ce jeu et dessiner une image prend 0,7 s.
 
+Un `Highlight` ajoute environ 0,7 ms en rapide avec `--share 0.5`, 3 ms en normal.
+
 Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. La caméra qui marche et tourne coûte autant qu'une image immobile. Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
 
 Les appels comptent peu ici : le même jeu avec 40 formes au lieu de 700 passe de 701 à 41 appels et gagne environ 5 ms.
@@ -137,7 +154,7 @@ Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine
 - `SurfaceGui` courbé, écran porté par un `Model`, `ZIndex` entre écrans.
 - Les images des matières de Roblox (herbe, bois, brique...) : seule leur couleur moyenne est là. Les `MaterialVariant` du jeu sont dessinés avec leurs images.
 - Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace.
-- `BlurEffect`, `SunRaysEffect`, `DepthOfFieldEffect`, `Highlight`, `Explosion`, `ForceField` autour d'un personnage.
+- `BlurEffect`, `SunRaysEffect`, `DepthOfFieldEffect`, `Explosion`, `ForceField` autour d'un personnage.
 - Ombres des lampes dans le style Realistic, personnages animés.
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.

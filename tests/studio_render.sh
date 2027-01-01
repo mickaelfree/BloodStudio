@@ -44,6 +44,7 @@ unions 0,18,34,0,-22 6 0 60
 screens 0,12,26,0,-16 8 0 80
 far 0,14,40,0,-8 31 0 60
 terrain 0,60,110,0,-30 14 0 160
+marks 3,13,26,6,-16 12 0 80
 effects 0,18,34,0,-22 4 0 110"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
@@ -154,6 +155,21 @@ hang "unscreen\\t$gui\\n" "$out/hang-gone.png"
 hang "unscreen\\t$gui\\n\\nscreen\\t$gui\\t$((gui - 1))\\t2\\t0\\t0\\t1\\t0\\t800\\t600\\nscreen\\t90002\\t$((gui - 1))\\t2\\t1\\t0\\t1\\t0\\t800\\t600\\n" "$out/hang-back.png"
 ! cmp -s "$out/hang-gone.png" "$out/screens.png" || fail "a hidden screen is still there"
 cmp "$out/hang-back.png" "$out/screens.png" || fail "a screen that came back is another one"
+
+# A line changes a highlight, another removes it, and they are in the quick picture too.
+glow() { printf "$1" > "$out/lines"; "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --moves "$out/lines" "${@:3}" -o "$2" >/dev/null; }
+part="part\\t90001\\t0\\t4\\t10\\t$box\\n" mark='mark\t90002\t1\t255\t0\t0\t1\t255\t255\t255\t1\t90001\n'
+glow "$part" "$out/glow-none.png"
+glow "$part$mark" "$out/glow.png"
+glow "$part$mark\\nunmark\\t90002\\n" "$out/glow-off.png"
+! cmp -s "$out/glow.png" "$out/glow-none.png" || fail "a highlight of a running game is not drawn"
+cmp "$out/glow-off.png" "$out/glow-none.png" || fail "a removed highlight is still there"
+for share in 1 0.5; do
+    "$build/render-bin" "$out/marks.rbxl" --camera 3,13,26,6,-16 --size 480x270 --quick yes --share $share -o "$out/marks-quick.png" >/dev/null
+    gap="$("$build/scenes-bin" compare "$out/marks-quick.png" "$out/marks.png")"
+    echo "quick highlights, size x $share: $gap"
+    [[ "$gap" =~ ^mean=[0-4]\. ]] || fail "highlights are elsewhere in the quick picture"
+done
 
 # Bad orders are refused without a picture.
 for bad in "--camera 1,2" "--size 0x10" "--time -1" "--unknown 1"; do
