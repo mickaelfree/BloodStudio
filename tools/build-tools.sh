@@ -16,17 +16,15 @@ together=(robot judge find balance theme stats film ops mcp paint pixel replay r
 # `clip` loses 30 % of its speed with the others, and `desk` 3 to 5 %: a film and a window are waited for.
 # `pack` and `proof` copy themselves elsewhere under other names: they stay small, and alone.
 apart=(vm desk clip audio vfx pack proof)
-# Not tried yet in the one file. A new tool: one word on a line of its own, here.
-apart+=(
+# A new tool: one word on a line of its own, here. One whose rights the one file cannot take goes in `apart`.
+together+=(
   arret
   code
-  compte
   comportement
   contenus
   demande
   dialogue
   ecrans
-  envoi
   essai
   graphe
   lignes
@@ -42,6 +40,8 @@ apart+=(
   tuiles
   veille
 )
+# They read the Roblox key: each keeps a file of its own, as bloodstudio-https does.
+apart+=(compte envoi)
 # The tools of the repository itself: a package apart, that `studio pack` does not take.
 if [[ -d ../tools/outils ]]; then apart+=(outils); fi
 # A package that other commands also use has its program in a folder `cli`, named NAME_cli.
