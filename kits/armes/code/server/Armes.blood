@@ -1,0 +1,354 @@
+//! luau
+// Kit armes: who owns which weapon, which one is in the hand, and who a blow
+// hits. A client only says which weapon it wants, and where its attack aims.
+//
+//   let Armes = require(game.GetService("ServerScriptService").Armes)
+//   Armes.give(player, "epee_feu_2")      true if it is new; the first one is worn
+//   Armes.owns(player, "epee_feu_2")
+//   Armes.wear(player, "epee_feu_2")      in the hand; false when it is not owned
+//   Armes.held(player)                    its line of ArmesRegles, or nil
+//   Armes.attack(player)                  the attack that it gives. To keep the attacks
+//                                         for who holds the right weapon:
+//       Attaques.allow = { player, attack => return Armes.attack(player) == attack }
+//   Armes.swing(player)                   one blow: how many it hit, or why not:
+//                                         "empty" "dead" "fast"
+//   Armes.swing(player, enemy)            this one first; the second value says what
+//                                         became of it, as Ennemis.strike does
+//   Armes.on_give({ player, id => … })
+//   Armes.on_wear({ player, id => … })
+namespace armes
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ArmesSettings)
+    let Regles = require(ReplicatedStorage.ArmesRegles)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Armes = Table {}
+    let (gives, wears) = (Table {}, Table {})
+    // Player → the hour of the next blow, and of the next attack.
+    let ready = Table {}
+    let charged = Table {}
+    let pads = Table {}
+    let force = Regles.number(Settings, "Force", 0.01, 1000000000, 10)
+    let wait = Regles.number(Settings, "Wait", 0, 86400, 8)
+
+    Sauvegarde.add("Armes", Table { Owned: Table {}, Worn: "" })
+    if Settings.Start != "" && !Regles.all[Settings.Start] { warn("ArmesSettings: Start is ${Settings.Start}, which is not in ArmesCatalogue") }
+
+    // To one player: the ids he owns, the one he wears, and the one that is new.
+    let show = Instance.new("RemoteEvent")
+    show.Name = "ArmesList"
+    show.Parent = ReplicatedStorage
+    // From a player: ("wear", id) or ("attack", where).
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "ArmesAsk"
+
+    // The other kits that the game has.
+    fn kit(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { found } else { () }
+    }
+    let (ennemis, attaques, mouvements, zones) = (kit("Ennemis"), kit("Attaques"), kit("Mouvements"), kit("Zones"))
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    fn tell(player, fresh) {
+        let mine = Sauvegarde.get(player, "Armes")
+        if !mine { return }
+        let list = Table {}
+        for (_, id) in Regles.order { if mine.Owned[id] { table.insert(list, id) } }
+        show.FireClient(player, list, mine.Worn, fresh || "")
+    }
+
+    // Our tools in the hand and in the bag.
+    fn clean(player) {
+        for (_, place) in [player.Character, player.FindFirstChildOfClass("Backpack")] {
+            for (_, item) in place.GetChildren() { if item.IsA("Tool") && item.GetAttribute("Arme") { item.Destroy() } }
+        }
+    }
+
+    // The worn weapon, as a Tool in the hand. Its cutting side looks ahead.
+    fn equip(player) {
+        let mine = Sauvegarde.get(player, "Armes")
+        let (_, human) = alive(player)
+        let bag = player.FindFirstChildOfClass("Backpack")
+        if !mine || !human || !bag { return }
+        clean(player)
+        let one = Regles.all[mine.Worn]
+        if !one { return }
+        let tool = Instance.new("Tool")
+        tool.Name = one.Id
+        tool.ToolTip = one.Name
+        tool.CanBeDropped = false
+        tool.SetAttribute("Arme", one.Id)
+        let (_, shift) = Regles.build(one, tool, CFrame.identity)
+        tool.Grip = CFrame.new(-shift) * CFrame.Angles(0, -math.pi / 2, 0)
+        tool.Activated.Connect({ => Armes.swing(player) })
+        tool.Parent = bag
+        human.EquipTool(tool)
+    }
+
+    fn Armes.owns(player, id) {
+        let mine = Sauvegarde.get(player, "Armes")
+        return mine != () && mine.Owned[id] == true
+    }
+
+    fn Armes.wear(player, id) {
+        let mine = Sauvegarde.get(player, "Armes")
+        if !mine || !Regles.all[id] || !mine.Owned[id] { return false }
+        mine.Worn = id
+        equip(player)
+        tell(player)
+        for (_, f) in wears { task.spawn(f, player, id) }
+        return true
+    }
+
+    fn Armes.give(player, id) {
+        let mine = Sauvegarde.get(player, "Armes")
+        if !mine || !Regles.all[id] || mine.Owned[id] { return false }
+        mine.Owned[id] = true
+        tell(player, id)
+        for (_, f) in gives { task.spawn(f, player, id) }
+        // The first one, or one that the catalogue lost.
+        if !Regles.all[mine.Worn] { Armes.wear(player, id) }
+        return true
+    }
+
+    fn Armes.held(player) {
+        let tool = player.Character && player.Character.FindFirstChildOfClass("Tool")
+        return if tool { Regles.all[tool.GetAttribute("Arme") || ""] } else { () }
+    }
+
+    fn Armes.attack(player) {
+        let one = Armes.held(player)
+        return if one { Regles.attack(one) } else { () }
+    }
+
+    fn Armes.on_give(f) { table.insert(gives, f) }
+    fn Armes.on_wear(f) { table.insert(wears, f) }
+
+    // Studs between a place and the sides of a part.
+    fn gap(part, place) {
+        let (near, half) = (part.CFrame.PointToObjectSpace(place), part.Size / 2)
+        return Vector3.new(math.max(math.abs(near.X) - half.X, 0), math.max(math.abs(near.Y) - half.Y, 0), math.max(math.abs(near.Z) - half.Z, 0)).Magnitude
+    }
+
+    // In front, or so close that the side does not matter.
+    fn faces(root, place, far) {
+        let way = Vector3.new(place.X - root.Position.X, 0, place.Z - root.Position.Z)
+        return far < 2 || way.Magnitude < 0.1 || way.Unit.Dot(root.CFrame.LookVector) > 0.2
+    }
+
+    // Who this blow can reach, the nearest first: each one with its body.
+    fn around(player, root, reach) {
+        let (found, seen) = (Table {}, Table {})
+        fn add(model, body) {
+            let far = gap(body, root.Position)
+            if !seen[model] && far <= reach && faces(root, body.Position, far) { table.insert(found, Table { model: model, far: far, body: body }) }
+            seen[model] = true
+        }
+        let crowd = ennemis && workspace.FindFirstChild("EnnemisVivants")
+        if crowd { for (_, model) in crowd.GetChildren() { if model.PrimaryPart { add(model, model.PrimaryPart) } } }
+        for (_, part) in workspace.GetPartBoundsInRadius(root.Position, reach) {
+            let model = part.FindFirstAncestorOfClass("Model")
+            let human = model && model.FindFirstChildOfClass("Humanoid")
+            if !human || human.Health <= 0 || model == player.Character || seen[model] { continue }
+            let other = Players.GetPlayerFromCharacter(model)
+            // Only a game with teams has friends.
+            if other && (!Settings.Players || (other.Team && other.Team == player.Team)) { continue }
+            add(model, model.FindFirstChild("HumanoidRootPart") || part)
+        }
+        table.sort(found, { a, b => return a.far < b.far })
+        return found
+    }
+
+    // A wall stops a blow; a body does not.
+    fn clear(list, start, goal) {
+        let bodies = Table {}
+        for (_, target) in list { table.insert(bodies, target.model) }
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(bodies, player.Character) } }
+        let solid = RaycastParams.new()
+        solid.FilterType = Enum.RaycastFilterType.Exclude
+        solid.FilterDescendantsInstances = bodies
+        solid.RespectCanCollide = true
+        return workspace.Raycast(start, goal - start, solid) == ()
+    }
+
+    // An enemy of the kit ennemis keeps its own rules: zone, wall, gain, powers.
+    let strike = if ennemis { require(ennemis).strike } else { () }
+    fn hit(player, root, one, target, list) {
+        if strike && target.model.HasTag("Ennemi") {
+            return strike(player, target.model)
+        }
+        if !clear(list, root.Position, target.body.Position) { return "wall" }
+        let human = target.model.FindFirstChildOfClass("Humanoid")
+        // Roblox weapons leave this name: other scripts read who did it.
+        let tag = human.FindFirstChild("creator") || Instance.new("ObjectValue")
+        tag.Name = "creator"
+        tag.Value = player
+        tag.Parent = human
+        human.TakeDamage(force * one.Power)
+        return if human.Health > 0 { "hit" } else { "fallen" }
+    }
+
+    // `model`: the one that was clicked, hit first whatever the side.
+    fn Armes.swing(player, model) {
+        let one = Armes.held(player)
+        if !one { return "empty" }
+        let root = alive(player)
+        if !root { return "dead" }
+        let now = os.clock()
+        if now < (ready[player] || 0) { return "fast" }
+        // A little less: two clicks at the right pace do not always arrive so.
+        ready[player] = now + one.Every * 0.95
+        let trail = player.Character.FindFirstChild("Trainee", true)
+        if trail {
+            trail.Enabled = true
+            task.delay(0.28, { => trail.Enabled = false })
+        }
+        if mouvements {
+            let Mouvements = require(mouvements)
+            Mouvements.play(player.Character, (Settings.Moves || Table {})[one.Family] || "epee")
+        }
+        let list = around(player, root, one.Reach)
+        if model && model.PrimaryPart {
+            for i in luau.range(luau.len(list), 1, -1) { if list[i].model == model { table.remove(list, i) } }
+            let far = gap(model.PrimaryPart, root.Position)
+            if far <= one.Reach { table.insert(list, 1, Table { model: model, far: far, body: model.PrimaryPart }) }
+        }
+        let (count, told) = (0, "far")
+        for (_, target) in list {
+            if count >= one.Targets { break }
+            let answer = hit(player, root, one, target, list)
+            if answer == "hit" || answer == "fallen" { count += 1 }
+            if target.model == model { told = answer }
+        }
+        return (count, told)
+    }
+
+    if ennemis {
+        let Ennemis = require(ennemis)
+        let pace = require(ReplicatedStorage.EnnemisSettings).PerSecond
+        for (name, about) in Settings.Families {
+            if typeof(about) == "table" && typeof(pace) == "number" && about.Targets / about.Every > pace + 0.01 {
+                warn("ArmesSettings: ${name} hits ${about.Targets} enemies each ${about.Every} s, more than PerSecond of EnnemisSettings: some blows are lost")
+            }
+        }
+        Ennemis.add_power({ player =>
+            let one = Armes.held(player)
+            return if one { one.Power } else { 1 }
+        })
+        // A click or a key on an enemy is a blow of the weapon, at its own pace.
+        Ennemis.strike = { player, model =>
+            if !Armes.held(player) { return strike(player, model) }
+            let (count, told) = Armes.swing(player, model)
+            return told || count
+        }
+    }
+
+    fn launch(player, aim) {
+        let one = Armes.held(player)
+        let attack = one && Regles.attack(one)
+        let now = os.clock()
+        if !attaques || !attack || now < (charged[player] || 0) { return }
+        let Attaques = require(attaques)
+        if Attaques.allow(player, attack) && Attaques.launch(player, attack, aim) { charged[player] = now + wait }
+    }
+
+    ask.OnServerEvent.Connect({ player, what, value =>
+        if !Demandes.allow(player, "Armes", 6) { return }
+        if what == "wear" && Demandes.word(value, 60) { Armes.wear(player, value) }
+        if what == "attack" && typeof(value) == "Vector3" { launch(player, value) }
+    })
+    ask.Parent = ReplicatedStorage
+
+    fn arrive(player) {
+        let mine = Sauvegarde.get(player, "Armes")
+        if !mine { return }
+        if next(mine.Owned) == () && Regles.all[Settings.Start] { mine.Owned[Settings.Start] = true }
+        if !Regles.all[mine.Worn] || !mine.Owned[mine.Worn] {
+            mine.Worn = ""
+            for (_, id) in Regles.order { if mine.Worn == "" && mine.Owned[id] { mine.Worn = id } }
+        }
+        equip(player)
+        tell(player)
+    }
+    fn follow(player) {
+        // The bag comes a little after the character.
+        player.CharacterAdded.Connect({ body =>
+            body.WaitForChild("Humanoid", 10)
+            player.WaitForChild("Backpack", 10)
+            task.wait()
+            if player.Character == body { equip(player) }
+        })
+    }
+    Players.PlayerAdded.Connect(follow)
+    for (_, player) in Players.GetPlayers() { follow(player) }
+    Sauvegarde.on_ready(arrive)
+    Players.PlayerRemoving.Connect({ player =>
+        ready[player] = ()
+        charged[player] = ()
+    })
+
+    // A block of the map named Arme_epee_feu_2 shows this weapon, and gives it.
+    fn take(player, block, id) {
+        let root = alive(player)
+        // A client can claim a touch from anywhere: look where it stands.
+        if !root || gap(block, root.Position) > 8 { return }
+        if zones {
+            let Zones = require(zones)
+            if !Zones.allows(player, block) { return }
+        }
+        Armes.give(player, id)
+    }
+
+    fn find(block) {
+        if pads[block] || !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let id = string.match(block.Name, "^Arme_(.+)$")
+        if !id { return }
+        let one = Regles.all[id]
+        if !one {
+            warn("Armes: ${block.Name} shows a weapon, but ${id} is not in ArmesCatalogue")
+            return
+        }
+        pads[block] = true
+        let model = Instance.new("Model")
+        model.Name = "Expose_${id}"
+        // Standing above the block, its foot a little higher.
+        let foot = one.Middle.Y - one.Size.Y / 2
+        Regles.build(one, model, block.CFrame * CFrame.new(0, block.Size.Y / 2 + 0.8 - foot, 0))
+        for (_, part) in model.GetDescendants() { if part.IsA("BasePart") { part.Anchored = true } }
+        model.Parent = workspace
+        block.Destroying.Connect({ =>
+            pads[block] = ()
+            model.Destroy()
+        })
+        block.Touched.Connect({ limb =>
+            let player = limb.Parent && Players.GetPlayerFromCharacter(limb.Parent)
+            if player { take(player, block, id) }
+        })
+    }
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    // An item with the Id of a weapon gives this weapon.
+    let (loot, shop) = (kit("Butin"), kit("Boutique"))
+    if loot {
+        let Butin = require(loot)
+        Butin.on_take({ player, item => Armes.give(player, item) })
+    }
+    if shop {
+        let Boutique = require(shop)
+        Boutique.on_get({ player, item => Armes.give(player, item) })
+    }
+    return Armes
+}
