@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The real program asks a false provider on 127.0.0.1, with a false key. While the request
+// waits, the words and the environment of every program of this machine are read, and every
+// file of the folder of the picture, then and at the end.
+namespace art
+
+// Each try has its own false key: another one at work, or the shell that started this, is not taken for a leak.
+priv fn false_key(dir: str) -> str { let p = dir.split("/"); "fausse-cle-${p[p.len() - 1]}" }
+
+priv struct Spied { asked: u64, arguments: u64, marked: u64, around: Vec<str>, files: Vec<str>, head: str, body: str, code: u64, said: str }
+
+priv fn spy_files(mut s: Spied, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? { if std.text.from_utf8_lossy(std.sys.Fs.read("$dir/${e.name}")?).contains(false_key(dir)) { s.files.push(e.name.clone()) } }
+}
+
+priv fn spy(mut s: Spied, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("/proc")? {
+        if (std.num.parse_u64(e.name) ?? 0) == 0 { continue }
+        let words = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${e.name}/cmdline") catch { std.sys.IoError { .. } => continue })
+        if words.contains(false_key(dir)) { s.arguments += 1 }
+        // Proof that this look sees arguments at all.
+        if words.contains("$dir/vue.png") { s.marked += 1 }
+        let env = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${e.name}/environ") catch { std.sys.IoError { .. } => continue })
+        if env.contains(false_key(dir)) { let p = words.split("\0")[0].split("/"); s.around.push(p[p.len() - 1].clone()) }
+    }
+    spy_files(mut s, dir)?
+}
+
+priv fn provide_once(mut s: Spied, fd: std.os.Fd, dir: str, top: str, sent: str) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, false)?
+    s.asked += 1
+    let raw = std.bytes.Bytes.new()
+    let (end, size): (u64, u64) = (0, 0)
+    while std.sys.Net.recv_upto(fd, mut raw, 65536)? > 0 {
+        end = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
+        if end == raw.len() { continue }
+        s.head = std.text.from_utf8_lossy(raw.view_of()[0..end])
+        for line in s.head.split("\r\n") { if line.starts_with("Content-Length: ") { size = std.num.parse_u64(line[16..line.len()]) ?? 0 } }
+        if raw.len() >= end + 4 + size { break }
+    }
+    if raw.len() < end + 4 { return }
+    s.body = std.text.from_utf8_lossy(raw.view_of()[end + 4..raw.len()])
+    spy(mut s, dir)?
+    std.sys.Net.send(fd, std.bytes.of_str("$top\r\nContent-Length: ${sent.len()}\r\nConnection: close\r\n\r\n$sent"))?
+}
+
+priv fn asked_of(provider: str, dir: str, status: str, sent: str) -> Spied needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, Fail } {
+    let s = Spied { asked: 0, arguments: 0, marked: 0, around: [], files: [], head: "", body: "", code: 255, said: "" }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let build = (std.sys.Env.var("BLOODSTUDIO_BUILD") ?? "../build").clone()
+    let cmd = std.sys.argv_command(["$build/bloodstudio-art", "thumbs", "generate", "--name", "La \"mine\" \\ d'or", "--kind", "icon", "--provider", provider.clone(), "--live", "--out", "$dir/vue.png"])
+    let env = ["$k=$v" for (k, v) in std.sys.Env.vars() if !KEYS.to_vec().contains(k) && k != "BLOODSTUDIO_THUMB_FIXTURE"]
+    env.push("BLOODSTUDIO_THUMBS_URL=http://127.0.0.1:$port")
+    env.push("${if provider == "gemini" { KEYS[0] } else { KEYS[1] }}=${false_key(dir)}")
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+    let trouble = ""
+    for _ in 0..20_000 {
+        if try { child.try_wait()? is .Some(_) } catch { std.sys.IoError { .. } => true } { break }
+        let got: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(fd) = move got else { std.time.sleep(std.time.millis(1)); continue }
+        provide_once(mut s, fd, dir, "HTTP/1.1 $status\r\nLocation: http://127.0.0.1:$port/ailleurs", sent) catch { std.sys.IoError { path, kind } => trouble = "$path: $kind" }
+        std.sys.Net.close_quiet(move fd)
+    }
+    let out = std.sys.IoChild.close(move child)?
+    if !trouble.is_empty() { fail Fail { reason: trouble } }
+    s.code = match out.status { .Code { code } => code.to_u64(), _ => 255 }
+    s.said = "${out.stdout}${out.stderr}"
+    spy_files(mut s, dir)?
+    s
+}
+
+priv fn key_seen(provider: str) -> str needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, Fail } {
+    let temp = std.r#test.TempDir.with_prefix("thumbs-")?
+    defer temp.close_quiet()
+    let dir = temp.path()
+    let small = image.png_encode(image.Image { w: 2, h: 2, pixels: Vec.filled<u8>(16, 200) }) catch { _ => fail Fail { reason: "no picture" } }
+    let code = std.enc.base64_str(small, std.enc.Base64.Standard)
+    let sent = if provider == "gemini" { "{\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"image\",\"data\":\"$code\"}]}]}" } else { "{\"data\":[{\"b64_json\":\"$code\"}]}" }
+    for (status, answer, want) in [("200 OK", sent, 0u64), ("401 Unauthorized", "{\"error\":\"${false_key(dir)}\"}", 2), ("302 Found", "", 2)] {
+        let s = asked_of(provider, dir, status, answer)?
+        if s.arguments > 0 { return "$status: the key is in the arguments of ${s.arguments} programs" }
+        if s.around != ["bloodstudio-art"] { return "$status: the key is in the environment of ${std.text.join(s.around, ", ")}" }
+        if !s.files.is_empty() { return "$status: the key is in ${std.text.join(s.files, ", ")}" }
+        if s.marked == 0 { return "this look does not see arguments: it proves nothing" }
+        if s.asked != 1 || !s.head.contains(if provider == "gemini" { "x-goog-api-key: ${false_key(dir)}" } else { "Authorization: Bearer ${false_key(dir)}" }) { return "$status: ${s.asked} requests, ${s.head}" }
+        if (s.code == 0) != (want == 0) || s.said.contains(false_key(dir)) || want != 0 && !s.said.contains(status[0..3]) { return "$status: ${s.code} ${s.said}" }
+        if !(std.json.Value.parse(s.body) ?? std.json.Value.Null).is_object() || !s.body.contains("La \\\\\\\"mine\\\\\\\"") && !s.body.contains("La \\\"mine\\\" \\\\ d'or") { return "the request was changed: ${s.body}" }
+        let left = [e.name.clone() for e in std.sys.Fs.list(dir)?]
+        if left != (if want == 0 { ["vue.png"] } else { Vec.new<str>() }) { return "$status: left on the disk: ${std.text.join(left, ", ")}" }
+        if want == 0 { std.sys.Fs.remove("$dir/vue.png")? }
+    }
+    ""
+}
+
+priv fn key_told(provider: str) -> str needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let why = try { key_seen(provider)? } catch { std.sys.IoError { path, kind } => "$path: $kind", Fail { reason } => reason }
+    if std.sys.which("curl", .BinaryOnly) is .None { std.sys.Stdio.eprintln("NOT RUN: curl is missing"); return "" }
+    why
+}
+
+test "the key of gemini is in no argument, no other environment and no file" { provide { std.sys.Host } { assert key_told("gemini") == "" } }
+test "the key of openai is in no argument, no other environment and no file" { provide { std.sys.Host } { assert key_told("openai") == "" } }
