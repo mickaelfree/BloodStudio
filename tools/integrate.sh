@@ -17,10 +17,12 @@ for b in "$@"; do git merge -q --no-ff "origin/task/$b" -m "Merge task/$b"; done
   blood build --release vfx.main --opt 3 -o ../build/bloodstudio-vfx &&
   blood build --release model_view.main --opt 2 -o ../build/bloodstudio-model &&
   blood build --release anim_cli.main --opt 2 -o ../build/bloodstudio-anim && bash ../tools/build-tools.sh) >"$L/build.log" 2>&1 || { tail -12 "$L/build.log"; stop build; }
+(cd studio/cloud/https && blood pkg fetch && blood build --release https.main --opt 2 -o ../../../build/bloodstudio-https) >"$L/https.log" 2>&1 || { tail "$L/https.log"; stop https; }
+(cd references && blood build --release references.main --opt 2 -o ../build/references) >"$L/references.log" 2>&1 || { tail "$L/references.log"; stop references; }
 (cd sculta && blood build --release scultab.main --opt 3 -o ../build/sculta-blood) >"$L/sculta.log" 2>&1 || { tail "$L/sculta.log"; stop sculta; }
 (cd studio && blood test --timeout 90) >"$L/blood.log" 2>&1 & a=$!
 bash tests/studio_roblox.sh >"$L/roblox.log" 2>&1 & b=$!
-bash tests/studio_smoke.sh build/studio >"$L/smoke.log" 2>&1 & c=$!
+build/studio proof recipe smoke context --strict >"$L/smoke.log" 2>&1 & c=$!
 bash tests/roblox/run.sh build/studio >"$L/games.log" 2>&1 & d=$!
 bad=""
 wait $a || bad+=" blood"; wait $b || bad+=" roblox"; wait $c || bad+=" smoke"; wait $d || bad+=" games"
@@ -28,8 +30,12 @@ for n in $bad; do echo "FAILED $n"; tail -8 "$L/$n.log"; done
 [[ -z "$bad" ]] || stop "$bad"
 bash tests/sim/run.sh >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; stop sim; }
 export L
-each() { xargs -P2 -I{} sh -c 'timeout 150 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
-printf '%s\n' studio_kits studio_game studio_styles studio_find studio_ux studio_judge studio_robot studio_sons studio_stats studio_anim studio_models studio_attaques | each || stop tests
+each() { xargs -P2 -I{} sh -c 'timeout 400 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
+build/studio proof kits game --strict >"$L/proof.log" 2>&1 || { tail -12 "$L/proof.log"; stop "kits and games"; }
+for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve studio/cloud/https references; do
+  (cd "$d" && blood check && blood lint && blood test --timeout 90) >"$L/apart.log" 2>&1 || { tail -12 "$L/apart.log"; stop "$d"; }
+done
+printf '%s\n' studio_styles studio_find studio_ux studio_judge studio_robot studio_sons studio_stats studio_anim studio_models studio_attaques | each || stop tests
 # The window, two tests at a time.
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
 { make luau && python3 tools/build_native.py; } >"$L/window.log" 2>&1 || { tail -5 "$L/window.log"; stop window; }

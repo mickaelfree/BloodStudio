@@ -51,7 +51,7 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 
 Names that start with `_` stay hidden. A mistake is given with its line. Lengths are studs, X to the right, Z up, the front towards -Y.
 
-A vehicle looks towards +Y, which is the front (-Z) of Roblox. [examples/Char.sculta](examples/Char.sculta) is a tank: hull, turret, gun that lifts and recoils, fourteen wheels from two shapes. [studio/model](../studio/model/README.md) makes a place of Roblox from it, and `examples/vehicule/Vehicule.blood` moves it in a game.
+A vehicle looks towards +Y, which is the front (-Z) of Roblox. [examples/Char.sculta](examples/Char.sculta) is a tank: hull, turret, gun that lifts and recoils, fourteen wheels from two shapes. [studio/model](../studio/model/README.md) makes a place of Roblox from it, and the kit `vehicule` moves it in a game.
 
 Cuts are exact, faces that touch included. When one fails the shape is made of small cubes, and the tool says so. A shape that goes through itself has no exact cut: `noise` checks this and uses less.
 

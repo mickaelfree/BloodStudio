@@ -19,6 +19,8 @@ all: studio
 fetch:
 	cd studio && blood pkg fetch
 	cd art && blood pkg fetch
+	cd studio/cloud/https && blood pkg fetch
+	cd tests/cloud/witness && blood pkg fetch
 
 studio: fetch
 	mkdir -p "$(BUILD)"
@@ -32,6 +34,8 @@ studio: fetch
 	bash tools/build-tools.sh
 	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
+	cd studio/cloud/https && blood build --release https.main --opt 2 -o "$(BUILD)/bloodstudio-https"
+	cd references && blood build --release references.main --opt 2 -o "$(BUILD)/references"
 
 art: fetch
 	mkdir -p "$(BUILD)"
@@ -43,15 +47,18 @@ tools:
 check: fetch
 	cd studio && blood check && blood lint && blood test && blood test --engine native --release
 	cd art && blood check && blood lint && blood test
+	cd studio/cloud/https && blood check && blood lint && blood test
+	cd tests/cloud/witness && blood check && blood lint
+	cd references && blood check && blood lint && blood test
+	cd kits/tests/mesures/passage && blood check && blood lint && blood test
 	$(PYTHON) tools/bench.py --check-only
 
 test: game-tools art check
-	bash tests/studio_smoke.sh "$(BUILD)/studio"
+	"$(BUILD)/studio" proof --all --strict
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
-	bash tests/studio_kits.sh
-	bash tests/studio_game.sh
-	bash tests/studio_context.sh
+	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
+	cd tests/pieges/epreuve && blood test
 	bash tests/studio_sons.sh
 	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh
@@ -64,6 +71,7 @@ test: game-tools art check
 	bash tests/studio_models.sh
 	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
+	bash tests/studio_film.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
@@ -111,17 +119,20 @@ game-tools: studio sculta photo
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools
-	bash tests/studio_smoke.sh "$(BUILD)/studio"
+	"$(BUILD)/studio" proof recipe smoke kits context --strict
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
-	bash tests/studio_kits.sh
-	bash tests/studio_context.sh
 	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
 	bash tests/convert/run.sh
 	bash studio/rbxlx/verify.sh
 	bash tests/sim/run.sh
 	bash tests/roblox/run.sh "$(BUILD)/studio"
+
+# Put each known fault back in a copy of the studio: every one must be seen.
+.PHONY: proof-faults
+proof-faults: game-tools
+	"$(BUILD)/studio" proof faults
 
 .PHONY: desktop dashboard sculta test-fusion photo
 desktop: studio dashboard native sculta photo

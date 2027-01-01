@@ -186,9 +186,10 @@ pictures() {
   for words in épée boutique "kit monde" "modele foret" "effet feu" musique barre; do
     n=$((n + 1))
     "$studio" find $words --images "$out/$n" >"$tmp/pictures" || stop "pictures of $words" "$tmp/pictures"
-    grep -q '"no_image"' "$tmp/pictures" && stop "a choice of $words has no picture" "$tmp/pictures"
+    # A kit that draws nothing says so: that is its answer, not a missing picture.
+    grep -v "ce kit n'a ni écran ni carte à montrer" "$tmp/pictures" | grep -q '"no_image"' && stop "a choice of $words has no picture" "$tmp/pictures"
     while read -r file; do test -s "$file" || stop "$file is missing"; done < <(sed -n 's/.*"image":"\([^"]*\)".*/\1/p' "$tmp/pictures")
-    [[ $(grep -c '<img ' "$out/$n/index.html") -eq $(grep -c '^{"name"' "$tmp/pictures") ]] || stop "the page of $words forgets a picture"
+    [[ $(grep -c '<img ' "$out/$n/index.html") -eq $(grep '^{"name"' "$tmp/pictures" | grep -vc '"no_image"') ]] || stop "the page of $words forgets a picture"
   done
   "$studio" find épée --images "$tmp/again" >/dev/null; diff -r "$out/1" "$tmp/again" || stop "two pages are not the same"
   mkdir "$tmp/mine"; echo 'my page' >"$tmp/mine/index.html"

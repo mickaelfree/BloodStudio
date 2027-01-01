@@ -55,6 +55,10 @@ say Mia /shop                         message dans le chat
 buy Mia 501                           achète un produit ou un pass, sans payer
 reset Mia                             meurt et réapparaît
 touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
+go Mia 12 3 -40                       se place à cet endroit, sans rien toucher
+send Mia Buy "Epee" 2                 envoie elle-même ce message au serveur, comme un client modifié
+also touch Leo Coin0                  au même instant que l'action d'avant
+language Mia fr-fr                    la langue de ce joueur, à écrire avant `join`
 ```
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.

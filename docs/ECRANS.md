@@ -10,7 +10,7 @@ studio ui DOSSIER --film ECRAN         images de l'ouverture, du survol, de l'ap
 
 Styles : `arene` (anime, néon, coins coupés, losanges), `grimoire` (fantastique, parchemin, dorures, mana), `pirate` (papier déchiré, cordes, cire), `bonbon` (simulateur, gros contours, couleurs vives).
 
-Écrans : invocation de personnages, boutique, inventaire, barre du jeu (vie, énergie, niveau), récompense, réglages.
+Écrans : accueil, invocation de personnages, boutique, inventaire, pets, quêtes, échange entre deux joueurs, barre du jeu (vie, énergie, niveau), récompense, fin de partie, réglages.
 
 ## Ce qui fait la qualité
 

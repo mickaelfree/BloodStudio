@@ -14,9 +14,9 @@ if [[ "${1:-}" == --processor ]]; then export BLOODSTUDIO_ENGINE=cpu; else
 [[ ! -L "$build" ]] || { echo "$build must not be a link" >&2; exit 1; }
 rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
-for name in rbxl mesh render proof vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
+for name in rbxl rbxlx mesh render proof vendor/lz4 vendor/xml; do cp -r "$root/studio/$name" "$build/src/$name"; done
 cp -r "$root/tests/render/scenes" "$build/src/scenes"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "proof", "scenes", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "rbxlx", "mesh", "render", "render/cli", "proof", "scenes", "vendor/lz4", "vendor/xml"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release render_cli.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
 [[ "${1:-}" != --tools ]] || exit 0

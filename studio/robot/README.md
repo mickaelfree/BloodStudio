@@ -43,7 +43,7 @@ Le robot tient un journal dans les mots d'une partie. Il en retire des actions, 
 | `#robot also ACTION` | au même instant que l'action d'avant |
 | `#robot screen NOM L H` | la fenêtre a cette taille |
 
-`trois-mots.patch` ajoute les trois premiers à `studio/sim`. Une fois appliqué, rien n'est à changer ici : le robot essaie d'abord ces lignes sans `#robot`, et garde cette forme si `studio play` la comprend.
+`studio play` comprend aussi les trois premiers : le robot essaie d'abord ces lignes sans `#robot`, et garde cette forme quand elle montre le défaut.
 
 ## Ce qui compte comme accessible
 

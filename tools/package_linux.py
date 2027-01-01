@@ -82,7 +82,10 @@ def package(notices, dest):
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
     check_desktop(files)
     files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio', 'build/bloodstudio-view', 'build/bloodstudio-vfx', 'build/styles', 'build/bloodstudio-ux', 'build/bloodstudio-anim', 'build/bloodstudio-model', 'build/studio',
-              'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood', 'build/bloodstudio-photo']
+              'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood', 'build/bloodstudio-photo', 'build/bloodstudio-audio']
+    # The commands that have their own program: the list is the one that builds them.
+    words = re.search(r'set -- ([a-z ]+)', (ROOT / 'tools/build-tools.sh').read_text()).group(1).split()
+    files += ['build/bloodstudio-' + word for word in words]
     for path in files:
         source = ROOT / path
         if not source.is_file() or source.is_symlink() or source.resolve() != source:

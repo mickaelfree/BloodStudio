@@ -19,6 +19,8 @@ play/*.play          →  parties jouées et vérifiées sans Roblox
 images/*.photo       →  icône ou miniature retouchée par Blood Photo
 sounds/*.sound       →  bruitage ou musique WAV
 videos/*.video       →  film MP4 d'une partie, paysage ou vertical
+films/*.film         →  bande-annonce montée, paysage ou vertical (studio film)
+pixels/*.pixel       →  planche de pixel art (studio pixel)
 tests/*.blood        →  tests natifs, absents du jeu
 studio.game          →  name MonJeu
 ```
@@ -38,6 +40,15 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |
 | `studio play DOSSIER` | Joue chaque fichier de `play/` avec les vrais scripts et vérifie le résultat. |
 | `studio robot DOSSIER [--json]` | Un faux joueur essaie tout le jeu, puis triche, et dit les défauts : [`studio/robot/README.md`](../studio/robot/README.md). |
+| `studio world FICHE.world JEU` | Une vraie carte depuis un texte et une graine : relief, eau, chemins, ponts, grottes, biomes, et la preuve que tout est atteignable : [`studio/world/README.md`](../studio/world/README.md). |
+| `studio theme JEU [MOT]`, `studio map JEU` | Un mot change carte, lumière, matières, écrans, effets et sons ensemble : [`studio/theme/README.md`](../studio/theme/README.md). |
+| `studio state`, `query`, `change`, `undo`, `redo` | Ce que le jeu contient, puis un changement contrôlé par révision : [`studio/ops/README.md`](../studio/ops/README.md). |
+| `studio balance JEU` | Trente jours pour trois joueurs, et des prix : [`studio/balance/README.md`](../studio/balance/README.md). |
+| `studio lang JEU` | Relève les textes des joueurs et garde leurs traductions : [`studio/lang/README.md`](../studio/lang/README.md). |
+| `studio texture`, `studio pixel`, `studio film` | Matières sans couture, pixel art, bande-annonce : [`studio/texture`](../studio/texture/README.md), [`studio/pixel`](../studio/pixel/README.md), [`studio/film`](../studio/film/README.md). |
+| `studio mcp` | Toutes ces commandes pour une autre IA : [`studio/mcp/README.md`](../studio/mcp/README.md). |
+| `studio proof [--all, h0, audit, faults]` | Lance les vrais programmes et dit ce qui est prouvé : [`studio/proof/README.md`](../studio/proof/README.md). |
+| `studio compat` | Ce que le studio lit, change, joue et réécrit de chaque fichier Roblox : [`COMPATIBILITE.md`](COMPATIBILITE.md). |
 | `studio note DOSSIER`, `next`, `fix --write`, `cost` | Une note sur 100, la prochaine action, les corrections sûres, et le temps de chaque script. |
 | `studio make DOSSIER` | Fait tout : jeu, parties, images, sons, vidéos, `build/metrics.json` et la page `build/NOM.html`. |
 | `studio sync DOSSIER` | Récupère la dernière version Git et rafraîchit la vue de l'éditeur. |
@@ -56,9 +67,9 @@ Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : source
 | Assemblage | Commande `studio` | `studio/forge` | oui |
 | 3D | Sculta | `sculta` | oui |
 | Simulateur | Roblox simulé en Luau | `studio/sim` | `studio play` |
-| Images | Blood Photo | `studio/photo` | `studio make` |
+| Images | Blood Photo, en Blood | `studio/paint` | `studio make` |
 | Sons | Audio | `studio/audio` | `studio make` |
-| Vidéos | Rendu en Blood, MP4 par ffmpeg | `studio/forge` | `studio make` |
+| Vidéos | Rendu en Blood, MP4 par `studio/clip` | `studio/forge` | `studio make` |
 | Effets | Art | `art` | à brancher |
 | Éditeur graphique | Portage de Rustudio | `studio/native` | ouvre, joue et enregistre le jeu |
 

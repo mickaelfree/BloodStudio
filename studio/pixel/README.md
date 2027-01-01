@@ -44,7 +44,7 @@ apercu 112 96 x6 6               largeur, hauteur, agrandissement, secondes
   pose tourelle sur coque tourelle tourne 6 joue tir
 ```
 
-Exemples : `kit/pixels/`.
+Exemples : [`kits/pixel/pixels/`](../../kits/pixel/pixels), à copier dans le dossier `pixels/` du jeu.
 
 ## Défauts
 

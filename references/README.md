@@ -8,7 +8,7 @@
 
 ```sh
 cd references && blood check && blood test            # refuse une décision sans révision, licence, lecture ou preuve
-blood build --release references.main -o ../build/references && cd ..
+blood build --release references.main --opt 2 -o ../build/references && cd ..
 build/references                                      # le registre
 build/references essais                               # « ouvert » ou « fermé » pour chaque écart jouable
 ```

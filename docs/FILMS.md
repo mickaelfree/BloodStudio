@@ -11,3 +11,5 @@ studio film DOSSIER PLAN --vertical 1080 x 1920, pour les vidéos courtes
 Un plan décrit des prises : caméra, durée, ce qui se joue, effet, son, texte à l'écran. Les images du jeu viennent de `studio/render` (ce que le joueur verra) ; Bloodshot fait le montage, les titres, le son et, si on le demande, des images 3D plus riches, annoncées comme telles. Aucune image ne promet ce que le jeu ne fait pas.
 
 Une même graine donne le même fichier. Une prise cassée n'oblige pas à refaire les autres.
+
+Mode d'emploi et réglages d'un plan : [studio/film](../studio/film/README.md).

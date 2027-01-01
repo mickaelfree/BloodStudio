@@ -23,20 +23,24 @@ for game in "$here"/jeux/*/; do
   cp -r "$game." "$tmp/games/$name/"
 done
 cp -r "$root/games/CoinRush" "$tmp/games/CoinRush"
-"$build/studio" new "$tmp/games/kits" >/dev/null
+# A game has one genre: the others are tried alone, each in a new game.
+genres=" course obby tycoon "
+for game in kits $genres; do "$build/studio" new "$tmp/games/$game" >/dev/null; done
 for kit in "$root"/kits/*/kit.txt; do
   kit="$(basename "$(dirname "$kit")")"
-  "$build/studio" add "$tmp/games/kits" "$kit" >/dev/null || stop "studio add $kit"
+  game=kits
+  [[ "$genres" != *" $kit "* ]] || game="$kit"
+  "$build/studio" add "$tmp/games/$game" "$kit" >/dev/null || stop "studio add $kit"
 done
 for game in "$tmp"/games/*/; do state "$game"; done >"$tmp/before"
 
 # Every game twice: the same game gives the same bytes.
 export build tmp
 one() {
-  local from
-  from="$(date +%s%N)"
-  "$build/studio" robot "$tmp/games/$1" --json >"$tmp/$2/$1.json" 2>"$tmp/$2/$1.err" || { echo "FAIL robot $1" >&2; cat "$tmp/$2/$1.json" "$tmp/$2/$1.err" >&2; return 1; }
-  echo "$((($(date +%s%N) - from) / 1000000))" >"$tmp/$2/$1.ms"
+  # The time of the processor: what else runs on the machine does not count.
+  local TIMEFORMAT='%3U %3S'
+  { time "$build/studio" robot "$tmp/games/$1" --json >"$tmp/$2/$1.json" 2>"$tmp/$2/$1.err"; } 2>"$tmp/$2/$1.time" || { echo "FAIL robot $1" >&2; cat "$tmp/$2/$1.json" "$tmp/$2/$1.err" >&2; return 1; }
+  awk '{ printf "%d\n", ($1 + $2) * 1000 }' "$tmp/$2/$1.time" >"$tmp/$2/$1.ms"
 }
 export -f one
 for name in $(ls "$tmp/games"); do echo "$name out"; echo "$name again"; done | xargs -P4 -L1 bash -c 'one "$0" "$1"' || stop "the robot stopped"
@@ -51,6 +55,10 @@ for report in "$tmp"/out/*.json; do
   name="$(basename "$report" .json)"
   jq -e "$shape" "$report" >/dev/null || { cat "$report" >&2; stop "$name: the JSON of studio note"; }
   [[ "$name" == kits ]] && continue
+  if [[ "$genres" == *" $name "* ]]; then
+    jq -e '.ok and ([.defauts[] | select(.niveau != "à regarder")] == []) and .vu.jamais == []' "$report" >/dev/null || { cat "$report" >&2; stop "a new game with the kit $name"; }
+    continue
+  fi
   # What is expected and not found, then what is found and not expected.
   while read -r game code level place; do
     [[ "$game" == "$name" ]] || continue

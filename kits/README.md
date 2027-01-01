@@ -10,18 +10,22 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
 | `monnaie` | gagner, dépenser, afficher, classer |
 | `boutique` | objets contre monnaie, avec effets |
-| `pets` | œufs, animaux qui suivent, gains en plus |
+| `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` |
 | `quotidien` | un cadeau par jour |
-| `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix et bouton pour y aller |
+| `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
 | `produits` | achats en Robux et passes |
-| `recolte` | objets à frapper : ils cassent, rapportent et reviennent |
+| `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
+| `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
+| `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
+| `course` | grille `Grille_ID`, portes `Porte_ID_N`, tours, médailles, `Turbo_`, et le meilleur temps de chaque joueur |
 | `echange` | deux joueurs échangent pets et monnaie ; chacun confirme deux fois, rien n'est perdu ni doublé |
 | `equipes` | équipes équilibrées, couleurs, points et manches, changement contrôlé |
 | `tutoriel` | quelques étapes au premier passage, avec une flèche, jamais revues ensuite |
 | `evenements` | gains doublés ou objet rare à heures fixes (UTC), avec compte à rebours et calendrier |
+| `mesures` | où les nouveaux joueurs s'arrêtent, et d'où vient et où va la monnaie, dans le tableau de bord de Roblox ; aucune donnée personnelle |
 | `menu` | un bouton Menu et une grille de tous les écrans ; un écran y entre tout seul |
 | `ameliorations` | des niveaux à acheter, toujours plus chers : gains, force, vitesse, saut |
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
@@ -30,7 +34,12 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
-| `sons` | attaques, armes, pas, interface, pets, pièces, récolte ; muet tant que les numéros sont vides |
+| `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
+| `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
+| `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
+| `langues` | chaque joueur voit le jeu dans sa langue, nombres et pluriels compris ; `studio lang MonJeu` relève les textes et écrit les langues |
+| `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc |
+| `vehicule` | la tourelle vise, le canon recule, les roues roulent, chaque pièce dans ses limites ; pour un modèle de `studio model --place` |
 
 Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés, et un kit déjà ajouté n'est plus jamais copié. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
 
@@ -58,10 +67,11 @@ pub fn main() {
 - `echange` ne marche que si la sauvegarde des deux joueurs est chargée : dans Roblox Studio, autoriser l'accès aux DataStore. Il échange la première monnaie seulement. Il écrit directement dans la partie `Pets` de la sauvegarde : si `Pets.List` change de forme, changer aussi `Echange.blood`.
 - `tutoriel` ne se montre pas à un joueur dont la sauvegarde n'est pas chargée.
 - `maps/Evenements.scene` est un exemple, à remplacer.
+- `mesures` n'envoie rien depuis Roblox Studio : il écrit dans la sortie ce qui partirait. Retirer de `Steps` les étapes que le jeu n'a pas avant la première publication, puis ne plus changer l'ordre. Un joueur venu avant l'ajout du kit n'est pas compté comme nouveau.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
 
 ## Ajouter un kit
 
-`kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `bash tests/studio_kits.sh`.
+`kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `bash tests/studio_kits.sh`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
 
-Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.
+Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`, ou à défaut un enfant caché du ScreenGui nommé `MenuIcon`. Tant qu'un écran a sa tuile, il porte l'attribut `InMenu`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.

@@ -57,6 +57,8 @@ Append `--project /absolute/path/to/your.project.json` to **every** command for 
 
 ## MCP integration
 
+For whole games, use the Blood server: `build/studio mcp`, described in [studio/mcp/README.md](../studio/mcp/README.md). The Node server below stays for Rojo projects and media tools.
+
 The server speaks [MCP over stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports). A client starts it with `mcp`. Running that command alone waits for JSON-RPC on stdin. The config below is illustrative. Generate your actual paths with `config` after creating the copy.
 
 ```json

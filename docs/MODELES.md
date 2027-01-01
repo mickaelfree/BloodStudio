@@ -20,3 +20,5 @@ Les découpes sont exactes. La forme approchée par petits cubes ne sert plus qu
 ## Dans un jeu
 
 Roblox ne lit un modèle et sa texture que s'ils sont déjà envoyés : leurs numéros restent vides et rien n'est envoyé sans l'accord du propriétaire. L'aperçu de Blood Studio montre les fichiers du disque.
+
+Un véhicule a ses charnières dans le texte (`hinge`, `slide`, `attach`, `weight`) : [`sculta/examples/Char.sculta`](../sculta/examples/Char.sculta). `studio model JEU NOM --place` écrit ses pièces, joints, collisions et poids dans un `.rbxm` ; le kit `vehicule` les fait bouger.
