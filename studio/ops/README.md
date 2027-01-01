@@ -102,6 +102,7 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
 | `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses ; il est déjà pris ; ces deux fonctions ne sont pas la même |
 | `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 32 pour `studio.kits`, 256 pour la place ; `error` dit sa taille |
+| `NOT_LAST` | `undo` : une autre commande a écrit après ce changement ; rien n'est rendu |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 | `BUSY` | une autre commande écrit depuis plus de dix secondes |
 
@@ -210,7 +211,7 @@ Plusieurs opérations en une fois, toutes ou aucune, un seul `undo` : `--do "mov
 
 Annuler : `undo`.
 
-### `undo DOSSIER [--by NOM] [--at RÉVISION] [--key CLÉ]` et `redo`
+### `undo DOSSIER [--under] [--by NOM] [--at RÉVISION] [--key CLÉ]` et `redo`
 
 Écrit tout de suite. Sans `--by`, annule le dernier changement, de qui que ce soit. Avec `--by NOM`, le dernier de NOM, sous ceux des autres, qui restent. Marche après fermeture. 1000 changements au plus.
 
@@ -218,6 +219,7 @@ Annuler : `undo`.
 - `CONFLICT` si la même chose a changé après : `Position of Wall (o…) was changed by bob at event 2`. Une fois ce changement annulé, l'autre peut l'être.
 - `CONFLICT` si un autre programme a changé le même fichier depuis.
 - `--at` est strict sans `--by`. Avec `--by`, il est accepté si NOM n'a rien fait depuis, et si personne n'a annulé un de ses changements.
+- `NOT_LAST` si la dernière chose faite ne vient pas d'ici : `studio theme`, `studio game`, un éditeur. Sans cela, `undo` rendrait le changement d'avant, pas celui qu'on croit. La réponse nomme les fichiers et ce qu'elle aurait annulé ; `--under` le fait quand même. Avec `--by NOM`, c'est déjà dit : le sien, sous le reste.
 - Un changement de NOM efface ce que NOM pouvait refaire, pas ce que les autres pouvaient refaire.
 
 ## Fichiers
