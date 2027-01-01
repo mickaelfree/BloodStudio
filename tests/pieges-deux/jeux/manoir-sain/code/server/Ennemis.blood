@@ -1,0 +1,536 @@
+//! luau
+// Kit ennemis: who lives, who is chased and who is hit. A client only clicks; the
+// distance, the rhythm and the damage are decided here. On the server an enemy is
+// one block that does not fall, and one loop moves them all: fifty stay light.
+//
+//   let Ennemis = require(game.GetService("ServerScriptService").Ennemis)
+//   Ennemis.spawn("Slime", place)      a new enemy, its feet at this Vector3; it does
+//                                      not come back once it fell. nil: no such kind
+//   Ennemis.spawn("Slime", place, Table { Life: 2, Damage: 1.5, Gain: 2, Sight: 90, Leash: 90 })
+//                                      Life, Damage and Gain multiply those of the kind;
+//                                      In: a block of the map, whose zone it belongs to
+//   Ennemis.strike(player, enemy)      one hit: "hit", "fallen", or why it is refused:
+//                                      "loading" "dead" "gone" "far" "wall" "fast" "closed"
+//   Ennemis.hurt(player, enemy, 25)    damage from a weapon of the game, no check
+//   Ennemis.remove(enemy)              without any gain
+//   Ennemis.on_kill({ player, kind, enemy => … })     for each player who hurt it
+//   Ennemis.on_gone({ enemy => … })                   once, whatever the reason
+//   Ennemis.add_power({ player => return 2 })         multiplies the strength
+//   Ennemis.add_rule({ player, enemy => return true })  false: they ignore each other
+//
+// Damage that another script gives to the Humanoid of an enemy counts too. It is for
+// the player of its tag `creator`, as Roblox weapons do, or of the kit attaques.
+namespace ennemis
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.EnnemisSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Ennemis = Table {}
+    // Kind → its line of the settings, without the wrong ones.
+    let kinds = Table {}
+    let weapons = Table {}
+    // Model → state, for the enemies that are up; the same models in order; how
+    // many had each name.
+    let states = Table {}
+    let crowd = Table {}
+    let counts = Table {}
+    let places = Table {}
+    let (rules, powers, kills, gones) = (Table {}, Table {}, Table {}, Table {})
+    // Attacks of the kit attaques that can hurt now.
+    let thrown = Table {}
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("EnnemisSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let force = setting("Force", 0.01, 1000000000, 10)
+    let reach = setting("Reach", 1, 1000, 12)
+    let pace = setting("PerSecond", 1, 100, 4)
+
+    // A list of the settings. One that is wrong is empty.
+    fn lines(name) {
+        if typeof(Settings[name]) == "table" { return Settings[name] }
+        warn("EnnemisSettings: ${name} must be a Table { … }")
+        return Table {}
+    }
+
+    // What is wrong with this line of Kinds, or nil.
+    fn mistake(kind, about) {
+        if typeof(kind) != "string" || !string.match(kind, "^[%w_]+$") || typeof(about) != "table" { return "Kinds needs lines such as Slime: Table { Life: 30, … }" }
+        let limits = Table {
+            Life: [1, 1000000000], Damage: [0, 1000000000], Speed: [0, 200], Range: [0, 500], Every: [0.1, 3600],
+            Sight: [0, 5000], Leash: [0, 5000], Size: [0.2, 20], Seconds: [0, 86400],
+        }
+        for (_, name) in ["Life", "Damage", "Speed", "Range", "Every", "Sight", "Leash", "Size", "Seconds"] {
+            let (low, high) = (limits[name][1], limits[name][2])
+            if !within(about[name], low, high) { return "the ${name} of ${kind} must be a number from ${low} to ${high}" }
+        }
+        if !Demandes.whole(about.Gain, 0, 1000000000000) { return "the Gain of ${kind} must be a whole number" }
+        if !Monnaie.known(about.Money) { return "${kind} gives ${about.Money}, which is not in MonnaieSettings" }
+        if typeof(about.Color) != "Color3" { return "the Color of ${kind} must be a Color3" }
+        return ()
+    }
+
+    for (kind, about) in lines("Kinds") {
+        let why = mistake(kind, about)
+        if why { warn("EnnemisSettings: ${why}") } else { kinds[kind] = about }
+    }
+
+    let shop = script.Parent.FindFirstChild("Boutique")
+    for (id, power) in lines("Weapons") {
+        if !shop {
+            warn("EnnemisSettings: ${id} in Weapons needs the kit boutique")
+        } else if !within(power, 1, 1000000000000) {
+            warn("EnnemisSettings: the strength of ${id} must be a number from 1")
+        } else {
+            let Boutique = require(shop)
+            if Boutique.known(id) { weapons[id] = power } else { warn("EnnemisSettings: ${id} in Weapons is not in BoutiqueSettings") }
+        }
+    }
+
+    let folder = Instance.new("Folder")
+    folder.Name = "EnnemisVivants"
+    folder.Parent = workspace
+    // To who earned: where it fell, and "+5".
+    let gain_event = Instance.new("RemoteEvent")
+    gain_event.Name = "EnnemisGain"
+    gain_event.Parent = ReplicatedStorage
+    // From a key or a gamepad: nothing is sent with it.
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "EnnemisAsk"
+
+    // Bodies do not stop a look nor a step, and a wall one can walk through neither.
+    let solid = RaycastParams.new()
+    solid.FilterType = Enum.RaycastFilterType.Exclude
+    solid.RespectCanCollide = true
+    solid.IgnoreWater = true
+    fn bodies() {
+        let list = [folder]
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(list, player.Character) } }
+        solid.FilterDescendantsInstances = list
+    }
+
+    // The middle of a living character and its Humanoid, or nil.
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    // Studs between the sides of this enemy and a place.
+    fn gap(root, place) {
+        let near = root.CFrame.PointToObjectSpace(place)
+        let half = root.Size / 2
+        return Vector3.new(math.max(math.abs(near.X) - half.X, 0), math.max(math.abs(near.Y) - half.Y, 0), math.max(math.abs(near.Z) - half.Z, 0)).Magnitude
+    }
+
+    fn clear(start, goal) {
+        return workspace.Raycast(start, goal - start, solid) == ()
+    }
+
+    fn allowed(player, model) {
+        for (_, rule) in rules { if !rule(player, model) { return false } }
+        return true
+    }
+
+    fn strength(player) {
+        let most = 1
+        if next(weapons) != () {
+            let Boutique = require(shop)
+            for (id, power) in weapons { if Boutique.count(player, id) > 0 { most = math.max(most, power) } }
+        }
+        for (_, f) in powers {
+            let more = f(player)
+            if within(more, 0, 1000000000000) && more > 0 { most *= more }
+        }
+        return most
+    }
+
+    fn close(model, state) {
+        states[model] = ()
+        table.remove(crowd, table.find(crowd, model))
+        state.up = false
+        model.RemoveTag("Ennemi")
+        // Its place stays readable for the functions below.
+        if model.Parent { model.Parent = () }
+        for (_, f) in gones { task.spawn(f, model) }
+        task.delay(1, { => model.Destroy() })
+        let spot = state.spot
+        if spot {
+            task.delay(state.about.Seconds, { => if places[spot] && spot.IsDescendantOf(workspace) { places[spot]() } })
+        }
+    }
+
+    // `gained` and not Gain: a pet may have added something, or the purse is full.
+    fn pay(player, model, state) {
+        let money = state.about.Money
+        let before = Monnaie.amount(player, money)
+        if !before { return }
+        if state.gain > 0 && Monnaie.earn(player, state.gain, money) {
+            let gained = Monnaie.amount(player, money) - before
+            if gained > 0 { gain_event.FireClient(player, state.root.Position, if money { "+${gained} ${money}" } else { "+${gained}" }) }
+        }
+        for (_, f) in kills { task.spawn(f, player, state.kind, model) }
+    }
+
+    fn fall(model, state) {
+        if !state.up { return }
+        state.up = false
+        // Numbers and not players: who left and came back earns too, who left does not.
+        for (_, id) in state.hitters {
+            let player = Players.GetPlayerByUserId(id)
+            if player { pay(player, model, state) }
+        }
+        close(model, state)
+    }
+
+    // This player hurt it: a share of the gain, and someone to chase.
+    fn note(player, model, state) {
+        if !Sauvegarde.get(player, "Money") || !allowed(player, model) { return }
+        if !table.find(state.hitters, player.UserId) { table.insert(state.hitters, player.UserId) }
+        if !state.target { state.target = player }
+    }
+
+    // Who can have given damage that did not come from `hurt`.
+    fn authors(state) {
+        let tag = state.human.FindFirstChild("creator")
+        if tag && tag.IsA("ObjectValue") && tag.Value && tag.Value.IsA("Player") { return [tag.Value] }
+        let list = Table {}
+        let (now, at) = (os.clock(), state.root.Position)
+        for (_, one) in thrown {
+            let along = math.clamp((at - one.from).Dot(one.way), 0, one.far)
+            let aside = (at - one.from - one.way * along).Magnitude
+            if now >= one.begin && now <= one.over && aside <= one.wide + state.root.Size.Magnitude / 2 { table.insert(list, one.player) }
+        }
+        return list
+    }
+
+    // Reads the health again: another script may have changed it.
+    fn look(model, state) {
+        if !state.up { return }
+        let left = state.human.Health
+        let lost = state.life - left
+        state.life = left
+        if lost < 0.01 { return }
+        state.since = os.clock()
+        for (_, player) in authors(state) { note(player, model, state) }
+        if left <= 0 { fall(model, state) }
+    }
+
+    fn Ennemis.hurt(player, model, damage) {
+        let state = states[model]
+        if !state || !state.up || !within(damage, 0, math.huge) { return false }
+        look(model, state)
+        if !state.up { return false }
+        note(player, model, state)
+        model.SetAttribute("HitBy", player.UserId)
+        state.since = os.clock()
+        state.human.Health = math.max(state.life - damage, 0)
+        // As Roblox kept it, less exact than it was written.
+        state.life = state.human.Health
+        if state.life <= 0 { fall(model, state) }
+        return true
+    }
+
+    fn Ennemis.strike(player, model) {
+        let state = states[model]
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        let root = alive(player)
+        if !root { return "dead" }
+        if !state || !state.up { return "gone" }
+        if !(gap(state.root, root.Position) <= reach) { return "far" }
+        bodies()
+        if !clear(root.Position, state.root.Position) { return "wall" }
+        if !Demandes.allow(player, "Ennemis", pace) { return "fast" }
+        if !allowed(player, model) { return "closed" }
+        let damage = force * strength(player)
+        // A rule or a power of the game may have waited.
+        if !Ennemis.hurt(player, model, damage) { return "gone" }
+        return if state.up { "hit" } else { "fallen" }
+    }
+
+    ask.OnServerEvent.Connect({ player =>
+        if !Demandes.allow(player, "EnnemisAsk", 10) { return }
+        let root = alive(player)
+        if !root { return }
+        let (found, best) = ((), reach)
+        for (_, model) in crowd {
+            let far = gap(states[model].root, root.Position)
+            if far < best || (far == best && !found) {
+                found = model
+                best = far
+            }
+        }
+        if found { Ennemis.strike(player, found) }
+    })
+    ask.Parent = ReplicatedStorage
+
+    fn create(kind, feet, more, spot) {
+        let about = kinds[kind]
+        let number = (counts[kind] || 0) + 1
+        counts[kind] = number
+        let size = Vector3.new(3, 5, 3) * about.Size
+
+        let root = Instance.new("Part")
+        root.Name = "HumanoidRootPart"
+        root.Size = size
+        root.CFrame = CFrame.new(feet + Vector3.new(0, size.Y / 2, 0))
+        root.Transparency = 1
+        root.Anchored = true
+        root.CanCollide = false
+        root.CanTouch = false
+        let human = Instance.new("Humanoid")
+        // Only a life: nothing for Roblox to compute, and the kit draws its bar.
+        human.EvaluateStateMachine = false
+        human.RequiresNeck = false
+        human.BreakJointsOnDeath = false
+        human.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        human.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        human.MaxHealth = about.Life * (more.Life || 1)
+        human.Health = human.MaxHealth
+        let click = Instance.new("ClickDetector")
+        click.MaxActivationDistance = reach + size.Magnitude / 2
+
+        let model = Instance.new("Model")
+        model.Name = "${kind}${number}"
+        model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+        model.SetAttribute("Kind", kind)
+        root.Parent = model
+        human.Parent = model
+        click.Parent = model
+        model.PrimaryPart = root
+
+        states[model] = Table {
+            kind: kind, about: about, root: root, human: human, spot: spot, ground: spot || more.In, home: root.Position, up: true,
+            life: human.Health, damage: about.Damage * (more.Damage || 1), gain: math.floor(about.Gain * (more.Gain || 1)),
+            sight: more.Sight || about.Sight, leash: more.Leash || about.Leash,
+            // Around the player, each one has its own side: they do not all stand in one place.
+            turn: number * 2.4, side: 1, hitters: Table {}, since: 0, blow: 0, blows: 0, near: false, looked: 0, open: false,
+        }
+        table.insert(crowd, model)
+        let state = states[model]
+        human.HealthChanged.Connect({ => look(model, state) })
+        click.MouseClick.Connect({ player => Ennemis.strike(player, model) })
+        // A script may destroy it.
+        model.Destroying.Connect({ =>
+            if state.up { close(model, state) }
+        })
+        model.Parent = folder
+        model.AddTag("Ennemi")
+        return model
+    }
+
+    fn Ennemis.known(kind) {
+        return kinds[kind] != ()
+    }
+
+    fn Ennemis.spawn(kind, place, more) {
+        if !kinds[kind] || typeof(place) != "Vector3" { return () }
+        return create(kind, place, more || Table {}, ())
+    }
+
+    fn Ennemis.remove(model) {
+        let state = states[model]
+        if state && state.up { close(model, state) }
+    }
+
+    fn Ennemis.add_power(f) {
+        table.insert(powers, f)
+    }
+
+    fn Ennemis.add_rule(f) {
+        table.insert(rules, f)
+    }
+
+    fn Ennemis.on_kill(f) {
+        table.insert(kills, f)
+    }
+
+    fn Ennemis.on_gone(f) {
+        table.insert(gones, f)
+    }
+
+    // The next place of these feet in this direction, or nil: a wall, or a hole.
+    fn step_to(state, way, far) {
+        let (at, half) = (state.root.Position, state.root.Size / 2)
+        // Anything lower than a knee is climbed.
+        let knee = at - Vector3.new(0, half.Y - math.min(2, half.Y), 0)
+        if workspace.Raycast(knee, way * (far + half.X), solid) { return () }
+        let ground = workspace.Raycast(knee + way * far, Vector3.new(0, -8, 0), solid)
+        if !ground { return () }
+        return ground.Position + Vector3.new(0, half.Y, 0)
+    }
+
+    // Towards this place, around what stands in the way.
+    fn walk(state, goal, far) {
+        let root = state.root
+        let flat = Vector3.new(goal.X - root.Position.X, 0, goal.Z - root.Position.Z)
+        if flat.Magnitude < 0.1 || far <= 0 { return }
+        for (i, angle) in [0, 0.8, -0.8, 1.6, -1.6] {
+            let way = CFrame.Angles(0, angle * state.side, 0).VectorToWorldSpace(flat.Unit)
+            let place = step_to(state, way, if i == 1 { math.min(far, flat.Magnitude) } else { far })
+            if place {
+                // The side that worked is tried first the next time.
+                if angle < 0 { state.side = -state.side }
+                root.CFrame = CFrame.lookAt(place, place + way)
+                return
+            }
+        }
+    }
+
+    fn face(root, place) {
+        let way = Vector3.new(place.X - root.Position.X, 0, place.Z - root.Position.Z)
+        // Nothing is sent to the players while it already looks there.
+        if way.Magnitude < 0.5 || way.Unit.Dot(root.CFrame.LookVector) > 0.99 { return }
+        root.CFrame = CFrame.lookAt(root.Position, root.Position + way)
+    }
+
+    fn live(model, state, people, dt, now) {
+        let root = state.root
+        let chased = ()
+        for (_, one) in people { if one.player == state.target { chased = one } }
+        if chased && ((chased.at - state.home).Magnitude > state.leash || !allowed(chased.player, model)) { chased = () }
+        if !chased {
+            state.target = ()
+            let best = state.sight
+            for (_, one) in people {
+                let far = (one.at - root.Position).Magnitude
+                if far < best && (one.at - state.home).Magnitude <= state.leash && allowed(one.player, model) {
+                    best = far
+                    state.target = one.player
+                    chased = one
+                }
+            }
+        }
+
+        if chased {
+            let close_by = gap(root, chased.at) <= state.about.Range
+            // Twice a second is enough to know if a wall is between them.
+            if close_by && now >= state.looked {
+                state.looked = now + 0.5
+                state.open = clear(root.Position, chased.at)
+            }
+            if close_by && state.open {
+                face(root, chased.at)
+                // Time to see it come before the first blow.
+                if !state.near { state.blow = math.max(state.blow, now + 0.4) }
+                state.near = true
+                if now >= state.blow {
+                    state.blow = now + state.about.Every
+                    state.blows += 1
+                    model.SetAttribute("Blow", state.blows)
+                    chased.human.TakeDamage(state.damage)
+                }
+                return
+            }
+            state.near = false
+            let apart = root.Size.X / 2 + state.about.Range * 0.6
+            walk(state, chased.at + Vector3.new(math.cos(state.turn), 0, math.sin(state.turn)) * apart, state.about.Speed * dt)
+            return
+        }
+
+        state.near = false
+        let back = state.home - root.Position
+        if Vector3.new(back.X, 0, back.Z).Magnitude > 0.5 {
+            if !state.lost { state.lost = now }
+            walk(state, state.home, state.about.Speed * dt)
+            // Behind a wall, or at the bottom of a hole.
+            if now - state.lost > 15 { root.CFrame = CFrame.new(state.home) }
+            return
+        }
+        state.lost = ()
+        // Left alone at its place, it is whole again and forgets who hurt it.
+        if state.life < state.human.MaxHealth && now - state.since > 5 {
+            state.hitters = Table {}
+            state.life = state.human.MaxHealth
+            state.human.Health = state.life
+        }
+    }
+
+    task.spawn({ =>
+        let last = os.clock()
+        while true {
+            task.wait(0.1)
+            let now = os.clock()
+            // A server that was late does not make them jump through the map.
+            let dt = math.min(now - last, 0.5)
+            last = now
+            if luau.len(crowd) == 0 { continue }
+            bodies()
+            let people = Table {}
+            for (_, player) in Players.GetPlayers() {
+                let (root, human) = alive(player)
+                if root { table.insert(people, Table { player: player, at: root.Position, human: human }) }
+            }
+            for (_, model) in table.clone(crowd) {
+                if states[model] { live(model, states[model], people, dt, now) }
+            }
+        }
+    })
+
+    // The places of the map, which can come later: a block Ennemi_KIND.
+    fn find(block) {
+        if places[block] || !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let kind = string.match(block.Name, "^Ennemi_(.+)$")
+        if !kind { return }
+        if !kinds[kind] {
+            warn("Ennemis: ${block.Name} is the place of an enemy, but ${kind} is not in EnnemisSettings")
+            return
+        }
+        block.Transparency = 1
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+        places[block] = { => create(kind, block.Position - Vector3.new(0, block.Size.Y / 2, 0), Table {}, block) }
+        block.Destroying.Connect({ => places[block] = () })
+        places[block]()
+    }
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    // The kit zones: nobody fights across the barrier of a closed zone.
+    let other = script.Parent.FindFirstChild("Zones")
+    if other && other.IsA("ModuleScript") {
+        let Zones = require(other)
+        Ennemis.add_rule({ player, model => return !states[model] || Zones.allows(player, states[model].ground) })
+    }
+
+    // The kit attaques hurts a Humanoid without a word: who attacks, where and
+    // when is kept here, to know who earned the enemy.
+    let throws = script.Parent.FindFirstChild("Attaques")
+    if throws && throws.IsA("ModuleScript") {
+        let Attaques = require(throws)
+        let Attacks = require(ReplicatedStorage.AttaquesSettings).Attacks
+        let Temps = require(ReplicatedStorage.AttaquesTemps)
+        let launch = Attaques.launch
+        Attaques.launch = { player, attack, aim =>
+            let root = alive(player)
+            let done = launch(player, attack, aim)
+            if !done { return done }
+            let (about, way, now) = (Attacks[attack], aim - root.Position, os.clock())
+            if way.Magnitude < 1 { way = root.CFrame.LookVector }
+            let soon = Temps.plan(attack, 0)
+            let (_, whole) = Temps.plan(attack, about.Range)
+            for i in luau.range(luau.len(thrown), 1, -1) { if thrown[i].over < now { table.remove(thrown, i) } }
+            table.insert(thrown, Table {
+                player: player, from: root.Position, way: way.Unit, far: about.Range, wide: about.Radius,
+                begin: now + (Temps.at(soon, about.Hit || "eclat") || 0) - 0.1, over: now + whole,
+            })
+            return done
+        }
+    }
+    return Ennemis
+}

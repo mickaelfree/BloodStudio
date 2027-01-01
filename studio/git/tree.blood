@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Folders and versions, as Git keeps them.
+namespace git
+
+priv const FILE: u32 = 0o100644
+priv const PROGRAM: u32 = 0o100755
+priv const LINK: u32 = 0o120000
+priv const FOLDER: u32 = 0o40000
+priv const MODULE: u32 = 0o160000
+
+/// What a path holds: its mode and its bytes.
+@derive(Copy, Eq)
+pub struct Leaf { mode: u32, id: Id }
+
+pub struct Line { path: str, leaf: Leaf }
+
+priv struct Twig { name: str, leaf: Leaf }
+
+priv fn octal(n: u32) -> str {
+    let digits = std.bytes.Bytes.new()
+    let shift: u32 = 18
+    while shift > 0 {
+        shift -= 3
+        let d = (n >> shift) & 7
+        if d > 0 || !digits.is_empty() { digits.push_byte((48 + d).to_u8()) }
+    }
+    digits.to_str() ?? ""
+}
+
+/// A name that can be written in a folder without leaving it, nor entering `.git`.
+pub fn safe_part(name: str) -> bool {
+    if name is "" | "." | ".." || name.contains("/") || name.contains("\0") { return false }
+    let low = std.text.lower(name)
+    !(low is ".git" | "git~1") && !low.starts_with(".git\u{200c}") && !low.starts_with(".git ") && !low.starts_with(".git.") && !low.starts_with(".git:") && !name.contains("\\")
+}
+
+priv fn twig_before(a: Twig, b: Twig) -> bool { twig_key(a) < twig_key(b) }
+
+priv fn twig_key(t: Twig) -> str { if t.leaf.mode == FOLDER { "${t.name}/" } else { t.name.clone() } }
+
+/// Folders inside folders, as deep as a path can be.
+priv const DEEPEST: u64 = 2000
+
+priv fn not_too_deep(n: u64) fails { Stop } { if n > DEEPEST { fail stop("refused", "Des dossiers sont imbriqués sans fin.") } }
+
+/// The entries of a folder, checked: its names come from other machines.
+priv fn twigs(s: Store, id: Id) -> Vec<Twig> needs { std.sys.Fs } fails { Stop } {
+    let t = s.get(id)?
+    if t.kind != Kind.Tree { fail broken("${id.hex()} n’est pas un dossier") }
+    let raw = t.body.view_of()
+    let out = Vec.new<Twig>()
+    let names = Set.new<str>()
+    let at: u64 = 0
+    while at < raw.len() {
+        let wrong = broken("le dossier ${id.hex()} est illisible")
+        let mode: u32 = 0
+        while at < raw.len() && raw[at] >= 48 && raw[at] <= 55 && mode < 0o1000000 { mode = mode * 8 + (raw[at] - 48).to_u32(); at += 1 }
+        if at >= raw.len() || raw[at] != 32 { fail wrong }
+        let end = std.bytes.find_byte(raw, at, raw.len(), 0)
+        if end + 21 > raw.len() { fail wrong }
+        let name = std.text.from_utf8_slice(raw[at + 1..end]) catch { std.Malformed { .. } => fail uncovered("a un nom de fichier qui n’est pas en UTF-8") }
+        if !safe_part(name) { fail stop("refused", "Le dossier ${id.hex()} contient un nom dangereux.") }
+        // Old versions of Git wrote this one.
+        if mode == 0o100664 { mode = FILE }
+        if mode == MODULE { fail uncovered("a des sous-modules") }
+        if !(mode is FILE | PROGRAM | LINK | FOLDER) { fail wrong }
+        let one = Twig { name: name.clone(), leaf: Leaf { mode, id: id_at(raw, end + 1) } }
+        if !names.insert(name) || (!out.is_empty() && !twig_before(out[out.len() - 1], one)) { fail wrong }
+        out.push(one)
+        at = end + 21
+    }
+    out
+}
+
+/// Every file of a version, sorted by path.
+pub fn lines_of(s: Store, tree: Id) -> Vec<Line> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<Line>()
+    add_lines(s, tree, "", mut out)?
+    out
+}
+
+priv fn add_lines(s: Store, tree: Id, inside: str, mut out: Vec<Line>) needs { std.sys.Fs } fails { Stop } {
+    not_too_deep(inside.len() / 2)?
+    for t in twigs(s, tree)? {
+        if t.leaf.mode == FOLDER { add_lines(s, t.leaf.id, "$inside${t.name}/", mut out)? } else { out.push(Line { path: "$inside${t.name}", leaf: t.leaf }) }
+    }
+}
+
+/// What a path was and what it becomes.
+pub struct Change { path: str, old: Option<Leaf>, new: Option<Leaf> }
+
+/// What differs between two folders, sorted by path. `.None` is an empty one.
+pub fn changes(s: Store, a: Option<Id>, b: Option<Id>) -> Vec<Change> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<Change>()
+    add_changes(s, a, b, "", mut out)?
+    out.sort_by { (x: Change, y: Change) -> std.Ordering => x.path.cmp(y.path) }
+    out
+}
+
+priv fn add_changes(s: Store, a: Option<Id>, b: Option<Id>, inside: str, mut out: Vec<Change>) needs { std.sys.Fs } fails { Stop } {
+    if a == b { return }
+    not_too_deep(inside.len() / 2)?
+    let was = Map.new<str, Leaf>()
+    let is_now = Map.new<str, Leaf>()
+    if a is .Some(id) { for t in twigs(s, id)? { was.insert(t.name.clone(), t.leaf) } }
+    if b is .Some(id) { for t in twigs(s, id)? { is_now.insert(t.name.clone(), t.leaf) } }
+    let names = [n.clone() for n in was.keys_view()]
+    for n in is_now.keys_view() { if !was.contains(n) { names.push(n.clone()) } }
+    for n in names {
+        let (x, y) = (was.lookup(n), is_now.lookup(n))
+        if x == y { continue }
+        let (dx, dy) = (folder(x), folder(y))
+        if dx.is_some() || dy.is_some() { add_changes(s, dx, dy, "$inside$n/", mut out)? }
+        let (fx, fy) = (file(x), file(y))
+        if fx.is_some() || fy.is_some() { out.push(Change { path: "$inside$n", old: fx, new: fy }) }
+    }
+}
+
+priv fn folder(l: Option<Leaf>) -> Option<Id> { if l is .Some(x) && x.mode == FOLDER { .Some(x.id) } else { .None } }
+
+priv fn file(l: Option<Leaf>) -> Option<Leaf> { if l is .Some(x) && x.mode != FOLDER { l } else { .None } }
+
+/// Make the folders that hold these files, sorted by path. Two files where one
+/// is the folder of the other are refused.
+pub fn make_tree(mut s: Store, lines: Vec<Line>) -> Id needs { std.sys.Fs } fails { Stop } { make_folder(mut s, lines, 0, lines.len(), 0)? }
+
+priv fn make_folder(mut s: Store, lines: Vec<Line>, from: u64, to: u64, skip: u64) -> Id needs { std.sys.Fs } fails { Stop } {
+    let all = Vec.new<Twig>()
+    let names = Set.new<str>()
+    let i = from
+    while i < to {
+        let rest = lines[i].path[skip..lines[i].path.len()].clone()
+        let slash = rest.find("/") catch { std.NotFound => rest.len() }
+        let name = rest[0..slash].clone()
+        if !safe_part(name) { fail stop("refused", "Nom de fichier refusé : ${lines[i].path}") }
+        if slash == rest.len() {
+            all.push(Twig { name: name.clone(), leaf: lines[i].leaf })
+            i += 1
+        } else {
+            let head = lines[i].path[0..skip + slash + 1].clone()
+            let end = i
+            while end < to && lines[end].path.starts_with(head) { end += 1 }
+            all.push(Twig { name: name.clone(), leaf: Leaf { mode: FOLDER, id: make_folder(mut s, lines, i, end, skip + slash + 1)? } })
+            i = end
+        }
+        if !names.insert(name) { fail stop("conflict", "${lines[i - 1].path} est à la fois un fichier et un dossier.") }
+    }
+    all.sort_by { (a: Twig, b: Twig) -> std.Ordering => twig_key(a).cmp(twig_key(b)) }
+    let out = std.bytes.Bytes.new()
+    for t in all {
+        out.push_str("${octal(t.leaf.mode)} ${t.name}")
+        out.push_byte(0)
+        t.leaf.id.put(mut out)
+    }
+    s.add(.Tree, std.bytes.Bytes.into_vec(move out))?
+}
+
+/// A version. `more` are the lines of its head this program only carries.
+pub struct Commit { tree: Id, parents: Vec<Id>, author: str, committer: str, more: Vec<str>, message: Vec<u8> }
+
+pub fn Repo.commit(r: Repo, id: Id) -> Commit needs { std.sys.Fs } fails { Stop } {
+    let t = r.store.get(id)?
+    if t.kind != Kind.Commit { fail broken("${id.hex()} n’est pas une version") }
+    let c = commit_of(t.body, id)?
+    // What is before the first version of a short clone is not here.
+    if r.store.shallow.contains(id) { c.parents = [] }
+    c
+}
+
+priv fn commit_of(raw: [u8], id: Id) -> Commit fails { Stop } {
+    let wrong = broken("la version ${id.hex()} est illisible")
+    let end = std.bytes.find(raw, 0, raw.len(), "\n\n")
+    // A version without a message ends with its head.
+    let head = if end < raw.len() { raw[0..end] } else { raw }
+    let c = Commit { tree: ZERO, parents: [], author: "", committer: "", more: [], message: if end < raw.len() { raw[end + 2..raw.len()].to_vec() } else { [] } }
+    let n: u64 = 0
+    for line in std.text.from_utf8_lossy(head).split("\n") {
+        if n == 0 { if !line.starts_with("tree ") { fail wrong }; c.tree = id_of(line[5..line.len()]) ?? fail wrong }
+        else if line.starts_with("parent ") && c.author.is_empty() { c.parents.push(id_of(line[7..line.len()]) ?? fail wrong) }
+        else if line.starts_with("author ") && c.author.is_empty() { c.author = line[7..line.len()].clone() }
+        else if line.starts_with("committer ") && c.committer.is_empty() { c.committer = line[10..line.len()].clone() }
+        else if !line.is_empty() { c.more.push(line.clone()) }
+        n += 1
+    }
+    if c.author.is_empty() || c.committer.is_empty() { fail wrong }
+    c
+}
+
+pub fn commit_bytes(c: Commit) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("tree ${c.tree.hex()}\n")
+    for p in c.parents { out.push_str("parent ${p.hex()}\n") }
+    out.push_str("author ${c.author}\ncommitter ${c.committer}\n")
+    for line in c.more { out.push_str("$line\n") }
+    out.push_str("\n")
+    out.push_bytes(c.message)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A message as `git commit -m` keeps it: no space at the end of a line, one
+/// empty line at most in a row, none at the two ends.
+pub fn clean_message(text: str) -> str {
+    let out = ""
+    let gap = false
+    for line in text.replace("\r\n", "\n").split("\n") {
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) is 32 | 9 | 13 | 11 | 12 { end -= 1 }
+        if end == 0 { gap = !out.is_empty(); continue }
+        if gap { out.push("\n"); gap = false }
+        out.push("${line[0..end]}\n")
+    }
+    out
+}
+
+/// Everything before these versions, themselves included.
+pub fn Repo.before(r: Repo, tips: Vec<Id>) -> Set<Id> needs { std.sys.Fs } fails { Stop } {
+    let seen = Set.new<Id>()
+    let next = tips.clone()
+    while !next.is_empty() {
+        let id = next.pop() ?? ZERO
+        if !seen.insert(id) { continue }
+        for p in r.commit(id)?.parents { next.push(p) }
+    }
+    seen
+}

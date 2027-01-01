@@ -17,6 +17,23 @@ build/studio change games/Mine --at rb927c7c4fa9c --write move oufjr2qy2 3 0 0
 build/studio undo games/Mine
 ```
 
+## À plusieurs
+
+Une écriture à une vieille révision est faite si personne n'a touché la même chose depuis.
+
+```sh
+build/studio change games/Mine --at R --write --by ana move oufjr2qy2 3 0 0       # CHANGED
+build/studio change games/Mine --at R --write --by bob set o3bn5w7ka Text Sac     # CHANGED aussi, à la même révision R
+build/studio undo games/Mine --by ana                                             # rend le sien, garde celui de bob
+```
+
+- La même chose, c'est le même objet et la même propriété. Supprimer un objet touche toutes ses propriétés et ce qu'il contient.
+- La demande est rejouée sur le jeu de sa révision et sur celui de maintenant. Elle doit y faire la même chose, sinon `CONFLICT` : une copie d'un objet déplacé entre-temps est refusée.
+- `BREAKS_GAME` se juge sur le résultat réuni : deux changements justes peuvent enlever ensemble les deux derniers départs.
+- Après une écriture réunie, `asked_at`, `since_total` et `since` (les dix derniers) disent ce que les autres ont fait. Un `CONFLICT` nomme l'objet, la propriété, et qui l'a changée quand le journal le sait.
+- `--strict` refuse dès que quelque chose a changé, même ailleurs. À mettre quand la demande dépend de tout le jeu : un outil qui place des arbres là où il n'y a rien.
+- Un fichier changé sans passer par ici n'est pas dans le journal : ce qui touche ce fichier est refusé, le reste passe.
+
 ## Réponse
 
 Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_files`), `project`, `revision`, `finding`, `evidence` (chemins dans le jeu), `next` (la commande utile suivante, ou vide). Un refus a aussi `error`, une phrase. Codes : 0 fait, 1 fichier inaccessible, 2 refusé.
@@ -30,10 +47,10 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `PREVIEW`, `CHANGED`, `NO_CHANGE` | `change` : montré, écrit, déjà ainsi |
 | `UNDONE`, `REDONE`, `NOTHING_TO_UNDO`, `NOTHING_TO_REDO` | `undo`, `redo` |
 | `ALREADY_DONE` | cette clé a déjà agi : rien n'est refait, `event` dit quoi |
-| `CONFLICT` | le jeu a changé depuis la révision donnée ; rien n'est écrit, `since` dit ce qui s'est passé |
+| `CONFLICT` | la même chose a changé depuis la révision donnée, ou le journal ne connaît pas cette révision ; rien n'est écrit, `error` dit quoi, `since` ce qui s'est passé |
 | `REVISION_NEEDED` | `--write` demande `--at` |
 | `KEY_REUSED` | cette clé a servi à une autre demande |
-| `BREAKS_GAME` | après ce changement `studio build` refuserait le jeu |
+| `BREAKS_GAME` | après ce changement, ou cette annulation, `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 | `BUSY` | une autre commande écrit depuis plus de dix secondes |
@@ -68,7 +85,7 @@ Ne change rien. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`,
 
 Ne change rien. Les filtres s'ajoutent : `--id`, `--zone` (fichier, son nom court, ou dossier de la place), `--class`, `--name` (partie du nom, sans la casse), `--setting NOM` ou `NOM=VALEUR`, `--uses RESSOURCE`, `--near X Y Z RAYON`. `--zone` d'un jeu reçu est un chemin, `Workspace/Map`. 20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` ; il ne vaut que pour sa révision. `--full` ajoute toutes les propriétés ; `--id` aussi.
 
-### `change DOSSIER [--at RÉVISION] [--write] [--key CLÉ] [--drag GESTE] OPÉRATION`
+### `change DOSSIER [--at RÉVISION] [--strict] [--write] [--by NOM] [--key CLÉ] [--drag GESTE] OPÉRATION`
 
 Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout est écrit ou rien. `changes` donne pour chaque objet `before` et `after` (20 au plus, `total` les compte).
 
@@ -89,15 +106,22 @@ Sur un écran, `move ID DX DY` compte en pixels. Dans un jeu reçu, déplacer un
 
 Plusieurs opérations en une fois : `--do "move ID 3 0 0" --do "delete ID"`, ou `--from FICHIER` (`-` pour l'entrée), une par ligne. Une valeur avec des espaces se met entre guillemets dans une ligne.
 
+- `--by` : qui change. Le journal le garde, et `undo --by` s'en sert.
 - `--key` : à donner par un programme qui peut perdre la réponse. La même demande avec la même clé n'agit qu'une fois.
-- `--drag` : les changements qui se suivent avec le même geste s'annulent en une fois.
+- `--drag` : les changements qui se suivent avec le même geste s'annulent en une fois. Si un autre écrit au milieu, le geste s'annule en deux fois.
 - Un conflit ne perd rien : relire, puis redemander à la nouvelle révision.
 
 Annuler : `undo`.
 
-### `undo DOSSIER [--at RÉVISION] [--key CLÉ]` et `redo`
+### `undo DOSSIER [--by NOM] [--at RÉVISION] [--key CLÉ]` et `redo`
 
-Écrit tout de suite. Rend les octets d'avant le dernier changement, ou d'après. Marche après fermeture. Refuse avec `CONFLICT` si un autre programme a changé le même fichier depuis. 1000 changements au plus.
+Écrit tout de suite. Sans `--by`, annule le dernier changement, de qui que ce soit. Avec `--by NOM`, le dernier de NOM, sous ceux des autres, qui restent. Marche après fermeture. 1000 changements au plus.
+
+- Rend les octets d'avant quand le fichier n'a pas changé depuis, ou quand les lignes ou les mots se séparent. Un objet supprimé revient après celui qu'il suivait. Si plusieurs voisins ont été supprimés par des personnes différentes, l'ordre des lignes peut changer, pas les objets.
+- `CONFLICT` si la même chose a changé après : `Position of Wall (o…) was changed by bob at event 2`. Une fois ce changement annulé, l'autre peut l'être.
+- `CONFLICT` si un autre programme a changé le même fichier depuis.
+- `--at` est strict sans `--by`. Avec `--by`, il est accepté si NOM n'a rien fait depuis, et si personne n'a annulé un de ses changements.
+- Un changement de NOM efface ce que NOM pouvait refaire, pas ce que les autres pouvaient refaire.
 
 ## Fichiers
 
@@ -118,12 +142,17 @@ Octets, mesurés sur la ligne de commande :
 | `query --near` | 717 | 379 |
 | temps d'un `query` | 10 ms | 0,2 s |
 
+Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du moment, 0,8 s à une plus vieille ; `undo --by` sous le travail des autres, 1,2 s. Une seule commande écrit à la fois : au-delà de dix secondes d'attente, `BUSY`.
+
 ## Limites
 
 - `state` demande ses problèmes à `studio check`, lancé à côté. S'il manque, `CHECK_MISSING` le dit.
 - Un changement fait par l'éditeur ou à la main n'est pas dans le journal. Il est vu (`CHANGED_OUTSIDE`) et jamais écrasé, mais `undo` ne sait pas le reprendre.
 - Écrire plusieurs fichiers n'est d'un seul coup que pour les programmes qui passent par ici : un autre, qui lit au même moment sans le verrou, peut voir un fichier déjà changé et l'autre pas encore.
 - Les éléments dans un `repeat` ou une `piece` changent partout où ils servent.
+- `--by` est un nom donné, pas une preuve d'identité.
+- Dans un jeu reçu de Roblox, annuler une suppression sous le travail des autres peut être refusé quand des objets de même nom ont aussi été copiés ou supprimés : les lignes de `changes/` désignent un objet par son chemin. Rien n'est écrit ni perdu. Sur 600 parties au hasard faites pour se gêner, 4 finissent ainsi, aucune avec un faux résultat.
+- Un journal d'avant `--by` se lit encore. On ne remonte pas au milieu d'un de ses gestes : `CONFLICT`, comme avant.
 - Le journal garde tous ses événements ; rien ne les efface.
 
 ## Preuves
@@ -134,3 +163,5 @@ Octets, mesurés sur la ligne de commande :
 - `size_tests.blood` : même chose sur un jeu reçu de 50 001 objets ; après `undo`, la place est celle de départ, octet pour octet.
 - `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre, et le même avis que `studio check` sur ce qui casse un jeu.
 - `screen_tests.blood` : chaque élément de chaque écran des kits change seul.
+- `together_tests.blood` : dix programmes font cent changements lus à la même révision, sans un refus, et le jeu est octet pour octet celui de cent changements l'un après l'autre ; les dix annulent les leurs en même temps, et le départ revient. Deux sur une même propriété : un gagne, l'autre est refusé. Et trois personnes au hasard, sur de vieilles révisions, sur un jeu écrit ici et un jeu reçu.
+- `merge.blood` : deux textes venus du même se réunissent ou se refusent.
