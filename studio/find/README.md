@@ -14,7 +14,7 @@ Français ou anglais, accents et petites fautes acceptés. Un mot de genre aide 
 ## Réponse
 
 - `choices` : nom, genre, une phrase et `command`, la commande exacte.
-- `source` et `license` : le fichier d'origine et la licence qu'il écrit lui-même (`SPDX`), sinon « à vérifier ».
+- `source` et `license` : le fichier d'origine et la licence qu'il écrit lui-même (`SPDX`), sinon « à vérifier ». Un fichier d'un kit qui n'en dit rien prend celle que `kit.txt` écrit pour tout son dossier.
 - `sans_licence` : combien des choix montrés n'ont pas de licence écrite. C'est un constat sur le fichier, pas un avis : demander à l'auteur avant de publier.
 - Entre deux objets du même genre qui répondent aussi bien, à un quart de points près, celui qui a une licence passe d'abord. Un objet appelé par son nom entier reste la réponse.
 - `read` : un mot corrigé, comme `botique → boutique`. `unknown` : un mot qui ne correspond à rien.
