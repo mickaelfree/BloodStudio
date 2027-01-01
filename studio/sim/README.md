@@ -59,6 +59,8 @@ touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
 go Mia 12 3 -40                       se place à cet endroit, sans rien toucher
 send Mia Buy "Epee" 2                 envoie elle-même ce message au serveur, comme un client modifié
 also touch Leo Coin0                  au même instant que l'action d'avant
+friends Mia Leo                       Mia et Leo sont amis sur Roblox, à écrire avant `join`
+invited Leo Mia                       Leo vient par l'invitation de Mia (`ReferredByPlayerId`), à écrire avant son `join`
 language Mia fr-fr                    la langue de ce joueur, à écrire avant `join`
 ```
 
