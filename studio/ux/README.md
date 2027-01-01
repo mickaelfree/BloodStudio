@@ -7,6 +7,7 @@ bash tests/ux/build.sh                                        construit build/bl
 build/bloodstudio-ux games/CoinRush --images build/ux         rapport, images SVG, page build/ux/index.html
 build/bloodstudio-ux DOSSIER --json                           le rapport court, pour un agent
 build/bloodstudio-ux DOSSIER --appareil encoche               un seul appareil : petit encoche tablette pc tele texte
+build/bloodstudio-ux DOSSIER --etats                          la partie dans six états ; --etat NOM pour un seul
 build/bloodstudio-ux DOSSIER --fix ECRAN [--write]            propose la correction d'un ScreenGui ; l'écrit avec --write
 bash tests/studio_ux.sh [DOSSIER]                             les épreuves ; images dans DOSSIER
 ```
@@ -17,11 +18,12 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 | --- | --- |
 | `probe.blood` | ajoute au programme de la partie le chemin, la classe et les réglages de chaque élément |
 | `play.blood` | la partie ouverte et le joueur qui essaie les boutons |
+| `pad.blood` | le parcours à la manette, du premier bouton au dernier |
 | `measure.blood` `checks.blood` | texte, contraste, règles |
 | `source.blood` `fix.blood` | où un élément est écrit, et les corrections |
 | `seen.blood` | les écrans qui existent, ceux jamais vus et ce qui les ouvre |
 | `draw.blood` `report.blood` | images, texte, JSON, page |
-| `visit_tests.blood` | le vrai programme sur les petits jeux de `tests/ux` |
+| `visit_tests.blood` `ways_tests.blood` | le vrai programme sur les petits jeux de `tests/ux`, puis sur un jeu écrit dans l'essai |
 
 ## Tailles que les écrans doivent suivre
 
@@ -40,10 +42,40 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 - Un écran a une sortie si une suite d'appuis connus ramène au jeu. Sinon le bouton qui l'ouvre est essayé, puis cinq secondes d'attente.
 - Après un appui, un texte plus long ou un message fait un écran « … · après BOUTON » seulement s'il a un défaut à lui.
 - À la fin, le rapport dit combien d'écrans et de panneaux existent, combien ont été vus, et pour chaque autre ce que les scripts attendent pour l'ouvrir. Compte : ce qui a un bouton écouté par un script, et les écrans sans panneau caché. Un modèle qui n'est que copié ne compte pas.
+- Une longue liste est tournée page par page jusqu'à sa fin, 40 pages au plus : au-delà, le rapport la nomme. Une ligne coupée par le bord est jugée sur la page où elle est entière. Un défaut trouvé plus bas est dit dans l'écran « … · plus bas ».
+- S'il reste un écran que personne n'a vu, le joueur essaie les touches nommées dans les scripts (`Enum.KeyCode`, sauf marcher et sauter), puis chaque `ProximityPrompt`, `ClickDetector` et bloc qui écoute `Touched`, une fois par nom. Le chemin dit alors `touche:M`, `près de:Vendeur/…`, `clic sur:…` ou `contact avec:…`. Le joueur y est mis d'un coup : le chemin à pied n'est pas vérifié.
+- Un écran qui ne s'ouvre qu'avec une touche est un défaut grave là où cette touche n'existe pas (`tous.touche`).
 - Garde-fou : 600 appuis par appareil. S'il sert, ou si un écran ne se rouvre pas, le rapport nomme les boutons pas essayés ; `complet` est alors faux, sauf si ce sont des lignes de liste.
 - Un bouton couvert par un menu, ou sous un voile sombre, ne compte pas, sauf s'il prend tout l'écran (« Touche pour continuer »). Un élément coupé par le bord d'une liste non plus.
 
 Dans le JSON : `existent`, `vus`, `jamais_vus` (`ecran`, `ouvert_par`, `appareils`), `pas_essayes` (`ecran`, `boutons`, `pourquoi`).
+
+## La manette
+
+Sur la télé, chaque écran est parcouru depuis son bouton choisi, ou le plus en haut à gauche, dans les quatre directions.
+
+| Code | Ce qu'il dit |
+| --- | --- |
+| `tous.parcours` | un bouton qu'aucune direction n'atteint |
+| `tous.sortie` | la manette sort de la fenêtre et choisit un bouton du jeu derrière |
+| `tous.premier` | rien n'est choisi à l'ouverture, à regarder |
+
+`NextSelection…`, `SelectionGroup` et `SelectionBehavior…` sont suivis. Roblox ne publie pas son choix exact entre deux voisins : le calcul d'ici en est proche, pas identique.
+
+## Les états
+
+`--etats` joue six parties par appareil et ne redit que ce que le jeu chargé n'a pas.
+
+| État | Ce que la partie fait |
+| --- | --- |
+| chargé | rien de plus |
+| `vide` | scores à 0, et à 0 aussi les attributs d'au moins 20 |
+| `plein` | les mêmes à 987 654 321 987 |
+| `erreur` | `DataStoreService` échoue à chaque appel |
+| `coupe` | après l'arrivée, plus aucun message ne passe entre le joueur et le serveur |
+| `double` | chaque texte d'au moins deux lettres est écrit deux fois |
+
+Deux règles leur sont propres : `état.coupé`, une demande sans réponse que rien n'explique dix secondes après, et `état.erreur`, une sauvegarde en panne que nul écran ne dit. `état.vide`, une liste vide sans un mot, vaut partout. « Doublé » est une épreuve dure : une traduction allonge rarement de plus de la moitié.
 
 ## Ce qui n'est pas un défaut
 
@@ -80,8 +112,9 @@ Avant → après le parcours par chemins connus, six appareils, 4 cœurs, temps 
 
 - Valeurs de départ à confirmer sur de vrais appareils : place du saut et du joystick (scripts de Roblox), texte agrandi de 30 %, 20 points sur télé.
 - Un écran à `ScreenInsets` None est placé dans la zone sans encoche. Son défaut est trouvé, sa place sur l'image est approchée.
-- Un menu ouvert par une touche, un bloc, un personnage, un autre joueur ou le serveur n'est pas ouvert : il est nommé. Ce qui l'ouvre est lu dans les scripts, pas essayé.
-- Le bas d'une longue liste n'est pas déroulé : seules les lignes visibles sont contrôlées.
+- Un menu ouvert par un autre joueur, par un message du serveur ou par une valeur qui change n'est pas ouvert : il est nommé, avec ce que disent les scripts.
+- `vide` et `plein` ne connaissent que les scores et les attributs : un sac gardé ailleurs reste tel quel.
+- Une liste sans fond que Roblox ne dessine pas n'est pas vue : `état.vide` peut la manquer.
 - Une ligne en thaï est coupée entre deux signes, pas entre deux mots ; la largeur de ses lettres est une moyenne. Le simulateur, lui, ne coupe pas encore ces langues ainsi : un `TextScaled` y est plus petit que dans Roblox.
 - Les images du jeu sont montrées par un cadre ; un texte posé dessus est « à regarder ».
 
