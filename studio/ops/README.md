@@ -44,16 +44,16 @@ build/studio undo games/Mine                                              # tout
 - `rotate` tourne chaque objet sur lui-même, autour de la verticale ; un modèle reçu de Roblox tourne en entier, sur son pivot ou son milieu.
 - Une couleur est `#RRGGBB`, ou un mot : `rouge`, `bleu`, `red`… les mêmes que dans une fiche.
 
-Temps, programme entier, le meilleur de sept (cinq pour une écriture), sur une machine de 4 cœurs occupée par d'autres épreuves (charge 12) :
+Temps, programme entier, le meilleur de sept, sur 4 cœurs sans autre travail :
 
 | 10 000 objets | Jeu d'ici | Jeu reçu |
 | --- | --- | --- |
-| `query --nom Souche` | 26 ms | 32 ms |
-| `change`, un objet, montré | 98 ms | 72 ms |
-| `change --write`, un petit groupe | 112 ms | 96 ms |
-| `change`, 5 000 objets, montré | 110 ms | 182 ms |
+| `query --nom Souche` | 25 ms | 32 ms |
+| `change`, un objet, montré | 82 ms | 67 ms |
+| `change --write`, un petit groupe | 92 ms | 74 ms |
+| `change`, 5 000 objets, montré | 81 ms | 180 ms |
 
-Ce qui dépasse 100 ms : toute la carte est relue avec le vrai lecteur après le changement, pour prouver que les autres objets n'ont pas bougé, et chaque fichier est résumé pour la révision. Dans une carte `.pieces`, un écran ou une piste (`arc`, `ahead`), un groupe se fait encore objet par objet : environ 4 ms chacun pour 1 500 objets, soit 6 s pour tous.
+Ce qui dépasse 100 ms : dans un jeu reçu, chaque objet changé écrit sa ligne dans `changes/`, puis la place entière est refaite et relue, pour prouver qu'elle dit la même chose. Sur une machine occupée (charge 12), une écriture a pris 96 à 112 ms. Dans une carte `.pieces`, un écran ou une piste (`arc`, `ahead`), un groupe se fait encore objet par objet : environ 4 ms chacun pour 1 500 objets, soit 6 s pour tous.
 
 ### La révision prise toute seule
 
