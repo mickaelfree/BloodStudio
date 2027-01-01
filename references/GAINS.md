@@ -4,16 +4,16 @@ Première version, le 1er janvier 2027. Le rang est un jugement, pas une mesure 
 
 ## À ouvrir : rien dans `swarm/tasks/`
 
-Les dossiers ne se croisent pas entre eux, ni avec une tâche ouverte. Les textes sont prêts dans `taches/`.
+Les dossiers ne se croisent pas entre eux. Un seul conflit avec une tâche ouverte, vu par `studio swarm` : `kits-reste` réserve tout `kits/tests/`, et arrête les six tâches qui font un kit tant que sa ligne `paths` ne nomme pas ses dix-huit dossiers. Les textes sont prêts dans `taches/`.
 
 | | Manque | D'après | Vu chez nous | Dossiers | Tâche |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **Dire une règle au lieu d'un script** : « quand un joueur touche Lave, dégâts 20 » | GDevelop, Blockly | aucune commande ne le fait ; la fiche couvre ses genres, tout le reste demande un script | `studio/regles/` `tests/regles/` | `regles` |
-| 2 | **Images, sons, passes et produits envoyés, leurs numéros rangés seuls** | Asphalt, Mantle | `studio/cloud` n'envoie que la place ; `sons` et `musique` sont muets tant que leurs numéros sont vides | `studio/envoi/` `tests/envoi/` | `envoi` |
+| 1 | **Dire une règle au lieu d'un script** : « quand un joueur touche Lave, dégâts 20 » | GDevelop, Blockly | aucune commande ne le fait ; la fiche couvre ses genres, tout le reste demande un script | `studio/regles/` | `regles` |
+| 2 | **Images, sons, passes et produits envoyés, leurs numéros rangés seuls** | Asphalt, Mantle | `studio/cloud` n'envoie que la place ; `sons` et `musique` sont muets tant que leurs numéros sont vides | `studio/envoi/` | `envoi` |
 | 3 | **Une console dans le jeu** : argent, zone, heure, boss, sans rejouer vingt minutes | Cmdr, Iris, Tweakpane | aucun kit ; `direct` annonce et écarte, c'est tout | `kits/console/` `kits/tests/console/` | `console` |
 | 4 | **Des dialogues écrits comme une pièce de théâtre**, avec choix, conditions et impasses trouvées | Yarn Spinner, ink, Dialogue Manager | aucun kit, le mot n'est nulle part dans `kits/` | `studio/dialogue/` `kits/dialogue/` `kits/tests/dialogue/` | `dialogues` |
 | 5 | **Le comportement d'un personnage en dix lignes**, et pourquoi il ne bouge pas | LimboAI, Beehave | le serveur d'`ennemis` a 909 lignes, celui de `boss` 602, celui de `clients` 616 : trois façons différentes | `studio/comportement/` `kits/comportement/` `kits/tests/comportement/` | `comportements` |
-| 6 | **Les messages décrits une fois**, contrôlés et serrés tout seuls | Zap, Blink | 34 fichiers des kits reçoivent des messages, avec 243 contrôles de type écrits à la main côté serveur ; aucun `buffer` | `studio/messages/` `tests/messages/` | `messages` |
+| 6 | **Les messages décrits une fois**, contrôlés et serrés tout seuls | Zap, Blink | 34 fichiers des kits reçoivent des messages, avec 243 contrôles de type écrits à la main côté serveur ; aucun `buffer` | `studio/messages/` | `messages` |
 | 7 | **Changer un prix en ligne sans republier**, et essayer deux valeurs | GrowthBook ; `ConfigService` de Roblox | `ConfigService` : absent du simulateur et des kits | `studio/enligne/` `kits/enligne/` `kits/tests/enligne/` | `reglages-en-ligne` |
 | 8 | **Une caméra qu'on décrit** : suivre, cadrer deux joueurs, rail, zone | Phantom Camera | 16 fichiers de kits écrivent dans la caméra, aucun ne la partage | `kits/camera/` `kits/tests/camera/` | `camera` |
 | 9 | **Un jeu en plusieurs lieux** : salon, partie réservée, retour avec son groupe | Nevermore, `TeleportService` | aucun kit ; le simulateur écrit « teleport » et s'arrête là | `kits/lieux/` `kits/tests/lieux/` | `lieux` |
