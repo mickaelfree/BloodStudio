@@ -18,7 +18,7 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Geste | Souris ou doigt | Clavier |
 | --- | --- | --- |
 | Choisir | toucher l'objet, ou sa ligne | Tab jusqu'à la liste, puis Haut et Bas |
-| En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; bouton En choisir plusieurs, pour le doigt | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
+| En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; Maj et tirer dans la scène : un cadre ; bouton En choisir plusieurs, pour le doigt | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
 | Déplacer (D) | tirer l'objet choisi ou une flèche X, Y, Z ; Maj : en hauteur | flèches, Page ; Maj : 5 studs |
 | Tourner (T) | tirer l'objet à droite ou à gauche ; boutons Gauche, Droite | Gauche, Droite |
 | Agrandir (G) | tirer une flèche : ce côté seul bouge | flèches, Page |
