@@ -11,6 +11,8 @@ studio envoi JEU --copie DOSSIER               # le jeu avec ses numéros, pour 
 
 La première commande donne la dernière, toute prête. Sans `--yes`, ou si un fichier, un prix ou un mot a changé depuis, rien ne part. Après une coupure, la même commande reprend.
 
+L'accord nomme les fichiers qui partent. Rien ne part à travers un lien : un jeu reçu de quelqu'un pourrait y cacher le chemin d'un fichier à toi. Un `.gltf` ou un `.tga` est lu, son nom ne suffit pas.
+
 `--json` pour une machine. Sorties : 0 tout est là ; 1 arrêté ou pas sûr, relancer la même commande ; 2 quelque chose à corriger.
 
 ## Ce qu'un jeu demande
