@@ -22,8 +22,12 @@ repeat 10 touch Mia Coin0             la même action, 200 fois au plus
 expect-stat Mia Coins 1               valeur dans leaderstats
 expect-text Mia Hud.Goal 1 / 5 COINS  texte affiché
 expect-log Mia wins                   ligne écrite par print
-expect-part Coin1                     bloc présent
-expect-missing Coin0                  bloc absent
+expect-part Coin1                     bloc présent, sur le serveur ou chez un joueur
+expect-missing Coin0                  bloc absent partout
+expect-seen Mia Coin1 Transparency 0.5   ce que Mia voit ; `server` à la place de Mia : le serveur
+expect-seen Mia Players/Leo/leaderstats/Coins Value 3   un chemin depuis le jeu ; `@Prix` est un attribut
+expect-seen Mia Coin1                 présent pour Mia
+expect-unseen Leo Coin1               absent pour Leo
 ```
 
 Pour les cas difficiles :
@@ -41,6 +45,10 @@ Pour un jeu existant seulement :
 
 ```
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
+network Mia slow 0.5                  ses messages, dans les deux sens, mettent une demi-seconde (60 au plus)
+network Mia lose 1                    le prochain message qu'elle envoie est perdu
+network Mia miss 1                    le prochain message qu'elle reçoit est perdu
+network Mia repeat 1                  son prochain message arrive deux fois
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
@@ -52,6 +60,30 @@ touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
+
+## Un monde par joueur
+
+Dans les deux moteurs, le serveur et chaque joueur ont leur copie du jeu, comme sur Roblox.
+
+- **Ce qu'un joueur change reste chez lui** : propriété, attribut, tag, nom, place dans l'arbre, création, destruction. Ni le serveur ni les autres ne le voient.
+- **Ce que le serveur change arrive chez tous**, par-dessus ce qu'un joueur avait changé. Si le serveur écrit la valeur qu'il avait déjà, rien ne part. S'il range A dans B alors que le joueur avait mis B dans A chez lui, le déplacement du joueur est défait.
+- **Caché aux joueurs** : le contenu de `ServerStorage` et `ServerScriptService`, et le `PlayerGui` des autres. **Caché au serveur** : `PlayerScripts`.
+- **Le personnage obéit à son joueur** : sa position, sa vitesse, `Jump`, `Sit`, `MoveTo`, ses outils et sa mort arrivent au serveur. Le reste (`WalkSpeed`, une blessure) reste chez lui. De même pour la position d'une pièce donnée par `SetNetworkOwner`.
+- **Un message** copie les tables et perd les fonctions, les métatables et les objets que l'autre côté n'a pas. Une clé qui n'est ni un nombre ni un texte devient un texte. Une table qui mêle liste et noms perd ses noms, avec un avertissement.
+- `BindableEvent`, `BindableFunction`, `_G` et les modules restent sur leur ordinateur. Un joueur n'atteint pas le DataStore (jeu existant et jeu neuf).
+- **Un joueur qui revient** reçoit une copie neuve et garde son `UserId`.
+- **Images, vidéos et fenêtre** montrent le monde du premier joueur présent, sinon celui du serveur.
+
+Pages de Roblox suivies : [client et serveur](https://create.roblox.com/docs/projects/client-server), [arbre du jeu](https://create.roblox.com/docs/projects/data-model), [limites des messages](https://create.roblox.com/docs/scripting/events/remote#argument-limitations), [propriété réseau](https://create.roblox.com/docs/physics/network-ownership), [PlayerGui](https://create.roblox.com/docs/reference/engine/classes/PlayerGui), [sauvegardes](https://create.roblox.com/docs/cloud-services/data-stores).
+
+Comment : un objet a une seule table de données tant que personne ne s'écarte. Le premier changement d'un joueur lui en donne une copie (`own` dans `existing_world.blood`), et `item[1]` rend celle du côté qui agit (`side`).
+
+Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
+
+| Jeu | 1 joueur | 2 joueurs | 8 joueurs |
+| --- | --- | --- | --- |
+| Tous les kits | 0,18 s 19 Mio → 0,18 s 19 Mio | 0,22 s 21 Mio → 0,23 s 22 Mio | 0,54 s 37 Mio → 0,62 s 44 Mio |
+| 14 000 blocs, chaque joueur en repeint 200 et en crée 20 par seconde | 0,12 s 29 Mio → 0,16 s 35 Mio | 0,14 s 36 Mio → 0,19 s 40 Mio | 0,25 s 57 Mio → 0,37 s 61 Mio |
 
 ## Un jeu existant
 
@@ -66,6 +98,8 @@ let result = sim.read_log(printed)
 - **Erreur.** `@error ServerScriptService/Main:12: SubtractAsync is not a member of Part "Door" in the simulator`. Les autres scripts continuent. `errors` les compte.
 - **Numéros des blocs.** Un bloc du jeu garde le numéro de son `Item`. Un bloc créé pendant la partie reçoit un numéro plus grand que tous les autres. Seuls les blocs changés sont envoyés, 2048 au plus.
 - **Trop gros.** Au-delà de 1984 Kio, scripts et objets compris, le résultat est une erreur qui donne la taille et les plus gros scripts. Repère : 14 000 blocs tournés et 10 gros scripts passent.
+
+`network` ne prend pas de temps et peut s'écrire avant `join`. Il ne touche que les messages (`RemoteEvent`, `RemoteFunction`), pas les changements d'objets. Roblox ne perd ni ne répète un `RemoteEvent` : ces lignes servent à éprouver une double demande ou un joueur qui recommence. Un appel perdu n'a jamais de réponse. Ce qui est en route quand le joueur part est perdu.
 
 Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modules par position, `_G` et `shared` séparés entre serveur et joueurs, variables globales propres à chaque script, réapparition, outils, équipes, tweens, tags, attributs, rayons, DataStore en mémoire, achats, badges, JSON, clavier.
 
@@ -96,7 +130,9 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 ## Limites
 
 - Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur. Un bloc soudé ne suit pas l'autre.
-- Serveur et clients partagent le même processus et les mêmes objets. Les règles de réplication et de sécurité de Roblox ne sont pas reproduites.
+- Un changement du serveur arrive tout de suite chez les joueurs, même avec `network … slow` : seuls les messages prennent du retard. `StreamingEnabled` est ignoré : un joueur a toute la carte.
+- Seuls le personnage et les pièces de `SetNetworkOwner` sont commandés par un joueur. Roblox donne aussi les pièces libres au joueur le plus proche : pas ici.
+- Un script du serveur entend encore le clic d'un bouton copié de `StarterGui`, et le voit : supposé, sans comparaison avec Roblox.
 - Une fonction Roblox absente arrête le script avec une erreur, pour ne pas cacher le problème.
 - 20 secondes de calcul au plus, 24 Mio de source avec `--game` (1 seconde et 2 Mio dans l’éditeur).
 
@@ -139,4 +175,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.

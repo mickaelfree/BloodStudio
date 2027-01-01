@@ -546,7 +546,7 @@ function cases.boards()
 	look()
 	local c = places[idOf(sign)]
 	ok(c and table.concat(c, " ", 4) == "5 0 0 1 90 1 400 200 0" and tonumber(c[3]) == number(post), "place of a SurfaceGui: " .. table.concat(c or {}, " "))
-	ok(post[1].holding, "an invisible part is told")
+	ok(win(post[1]).holding, "an invisible part is told")
 	ok(count(sign) == 0, "nobody looks: no content")
 	__gui_canvas(idOf(sign), 400, 200)
 	look()
@@ -746,8 +746,13 @@ function cases.file()
 	ok(list.AbsoluteCanvasSize.Y == 150, "canvas of the file")
 end
 
+-- The cases are a script of Ana, on her own computer. What the window does to
+-- the play does not come from there.
+local plainClick, plainWheel = __gui_click, __wheel
+__gui_click = function(...) return as(nil, plainClick, ...) end
+__wheel = function(...) return as(nil, plainWheel, ...) end
 __gui()
-later(1.2, function()
+later(1.2, function() run({ path = "cases", who = clients[1], dead = false }, function()
 	local names = {}
 	for name in cases do table.insert(names, name) end
 	table.sort(names)
@@ -759,5 +764,5 @@ later(1.2, function()
 		ok(#pull() == 0, name .. ": something still moves")
 	end
 	rawPrint("checks " .. checksDone .. " failed " .. problems)
-end)
+end) end)
 end)()
