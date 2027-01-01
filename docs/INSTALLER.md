@@ -85,7 +85,9 @@ multipass transfer studio:MonJeu/build/RoyaumeMine.rbxlx .
 
 Ouvre ce dernier fichier dans Roblox Studio. Cette machine n'a pas d'écran : tout marche sauf `studio desk`, la fenêtre. Pour l'avoir, il faut un Ubuntu 24.04 arm64 avec son bureau, dans [UTM](https://mac.getutm.app), puis le parcours Linux avec l'archive `aarch64`.
 
-Aucune de ces lignes `multipass` n'a été essayée sur un Mac. MAC_ARCHIVE
+Aucune de ces lignes `multipass` n'a été essayée sur un Mac. L'archive `aarch64`, elle, a été faite et essayée par émulation (`qemu-aarch64`) dans un Ubuntu 24.04 arm64 vide : elle s'ouvre, fait et joue un jeu, et la place Roblox est la même, octet pour octet, que sur x86-64.
+
+`studio lien` dans cette machine n'est joignable que par un tunnel vers son `127.0.0.1` (`ssh -L 34872:127.0.0.1:34872 ubuntu@ADRESSE`) ; non essayé.
 
 ## Ce qui manque à ta machine
 
@@ -102,11 +104,70 @@ Code de sortie : 0 si un jeu se fait et se joue ici, 2 si le studio lui-même n'
 
 ## Mettre à jour
 
-UPDATE
+**L'archive.** Tes jeux sont à côté, pas dedans : ils ne bougent pas.
+
+```sh
+mv BloodStudio BloodStudio.ancien
+tar xzf BloodStudio-linux-x86_64.tar.gz
+```
+
+Puis, pour un jeu fait par une fiche, `BloodStudio/studio game MonJeu` le refait avec les corrections et garde ce que tu as changé à la main.
+
+**Une copie du dépôt.** Dans son dossier :
+
+```sh une fois
+git pull
+export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
+make game-tools
+```
+
+34 secondes après un petit changement, sur quatre cœurs. Si un paquet commun a changé, jusqu'au temps de la première fois, environ huit minutes. `bash tools/cloud-setup.sh` n'est à refaire que si `blood --version` ne dit plus la version que `studio/workspace.blood` demande.
+
+## Ce que l'installation coûte
+
+Ubuntu 24.04 vide, quatre cœurs, le 1er janvier 2027. Le téléchargement dépend de ta ligne.
+
+| | Depuis le dépôt | Avec l'archive |
+| --- | --- | --- |
+| Paquets d'Ubuntu | 475, soit 337 Mo à prendre, 1 330 Mo posés | aucun |
+| À prendre en plus | le dépôt, Blood, Luau, Rojo et Lune | 66 Mo |
+| Construire | 7 min 47 s | rien |
+| Ouvrir | | 1 s |
+| Place en tout | environ 3 Go | 125 Mo |
+| Puis un jeu fait | 1 s | 1 s |
 
 ## Fabriquer l'archive
 
-MAKE
+Dans une copie du dépôt, avec `clang`, `lld`, `curl`, `make` et le compilateur Blood (`bash tools/install-blood.sh`) :
+
+```sh
+make archive
+build/studio pack prove build/dist/BloodStudio-linux-x86_64.tar.gz
+```
+
+`make archive` ne fait que ce qui entre dans l'archive : ni GTK, ni ffmpeg, ni Rojo, ni la machine Luau en C++. L'archive est pour le processeur de la machine qui la fait.
+
+Sur GitHub, à la main seulement : onglet Actions, « Archive », « Run workflow ». La recette ([`archive.yml`](../.github/workflows/archive.yml)) fait et prouve les deux archives, x86-64 et arm64, et les garde avec son essai. Elle ne publie rien. GitHub ne montre ce bouton qu'une fois la recette dans la branche principale. Elle n'a pas encore tourné.
+
+## Ce que Blood sait viser
+
+Blood 0.0.29, essayé depuis Linux x86-64 le 1er janvier 2027 (`blood build --target CIBLE`).
+
+| Cible | Un petit programme | Les programmes du studio |
+| --- | --- | --- |
+| Linux x86-64 | fait, lancé | l'archive, prouvée |
+| Linux arm64 | fait, lancé par `qemu-aarch64` | l'archive, lancée par `qemu-aarch64` |
+| Linux x86-64, musl | fait, lancé ; un seul fichier sans glibc | pas essayé |
+| Linux arm64, musl | compilé ; il manque ici la musl d'arm64 pour l'assembler | pas essayé |
+| macOS arm64 | compilé ; l'assemblage demande l'outil et les bibliothèques d'Apple | `studio`, `desk`, `vm`, `lien`, `pack` : compilés, pas assemblés |
+| macOS x86-64 | pareil | pas essayé |
+| Windows x86-64 | compilé ; l'assemblage demande `ucrt.lib` et les bibliothèques de Microsoft | les cinq mêmes : compilés, pas assemblés |
+| Windows arm64 | pareil | pas essayé |
+| WebAssembly (WASI) | fait, pas lancé | pas essayé |
+
+« Compilé » : `--emit ir` réussit, donc types et appels passent pour cette cible. Blood publie son compilateur pour Linux x86-64, Linux arm64, macOS arm64 et Windows x86-64, qu'il dit expérimental ; rien pour les Mac Intel.
+
+Pour un vrai studio de Mac ou de Windows, il reste : 61 fichiers de `studio/` qui lisent `/proc/self/exe` pour se retrouver, la fenêtre qui parle à X11, et `prctl`, `execve`, `unshare` dans `forge`, `plugin` et `pack`. Un Mac ou une machine macOS de GitHub peut assembler ; c'est une tâche à part.
 
 ## Les commandes de l'archive
 
@@ -118,7 +179,7 @@ Sans `tar` : `bloodstudio-pack open ARCHIVE DOSSIER` ouvre l'archive. Il vérifi
 | `studio pack open ARCHIVE DOSSIER` | l'ouvre ; coupée, la même commande continue. Ne remplace jamais un fichier changé. |
 | `studio pack check [DOSSIER]` | rien n'a changé depuis l'ouverture ? |
 | `studio pack try FICHE DOSSIER` | le jeu entier : `game`, `play`, `note`, `make` |
-| `studio pack prove ARCHIVE [--json]` | la preuve, environ une minute |
+| `studio pack prove ARCHIVE [--json]` | la preuve, environ cinq minutes |
 
 Code de sortie : 0 tout va bien, 2 non, avec une phrase.
 

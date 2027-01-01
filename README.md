@@ -8,7 +8,7 @@ Blood Studio fabrique des jeux Roblox avec des outils écrits en [Blood](https:/
 
 ## Ton premier jeu
 
-Il faut un ordinateur sous Ubuntu 24.04, ou un Linux proche, avec `git`. Ouvre un terminal et copie ces lignes dans l'ordre.
+Sous Ubuntu 24.04 ou un Linux proche, avec `git`, ouvre un terminal et copie ces lignes dans l'ordre. Sous Windows, le même studio tourne dans l'Ubuntu de Windows ; sur un Mac, dans une petite machine Linux : **[un parcours par système](docs/INSTALLER.md)**.
 
 **1. Préparer.** Une seule fois, environ dix minutes, surtout de l'attente.
 
@@ -19,6 +19,8 @@ bash tools/cloud-setup.sh
 export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
 make game-tools
 ```
+
+Plus tard, `git pull` puis `make game-tools` mettent cette copie à jour. Une commande s'arrête ? `build/studio doctor` dit ce qui manque à ta machine, et la ligne à copier.
 
 **2. Faire le jeu.** Une seconde. `RoyaumeMine.fiche` est le texte qui le décrit.
 
@@ -80,7 +82,7 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 | des icônes, des miniatures, une bande-annonce | [PHOTO](docs/PHOTO.md), [FILMS](docs/FILMS.md) |
 | ajouter un outil au studio | [PLUGINS](docs/PLUGINS.md) |
 | fabriquer, contrôler ou donner un kit | [KITS](docs/KITS.md) |
-| copier le studio sur une autre machine | [INSTALLER](docs/INSTALLER.md) |
+| l'installer sous Linux, Windows ou Mac, le mettre à jour | [INSTALLER](docs/INSTALLER.md) |
 | comprendre comment c'est fait | [ARCHITECTURE](docs/ARCHITECTURE.md), [PLAY](docs/PLAY.md), [RENDU](docs/RENDU.md) |
 | savoir ce qui marche, et ce qui a été mesuré | [COMPATIBILITE](docs/COMPATIBILITE.md), [PERFORMANCE](docs/PERFORMANCE.md) |
 | savoir ce qui vient d'ailleurs | [PORTING](docs/PORTING.md), [UPSTREAM](docs/UPSTREAM.md), [NOTICE](NOTICE.md) |
@@ -90,7 +92,7 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 
 ## À savoir
 
-- Essayé sous Linux x86-64. Ni Windows ni macOS.
+- Essayé sous Linux x86-64, et arm64 par émulation. Jamais sur un vrai Windows ni un vrai Mac : [ce qui est essayé](docs/INSTALLER.md).
 - Aucun jeu n'a encore été envoyé sur le vrai Roblox depuis Blood Studio : seulement sur un faux, pour les essais.
 - Blood est un langage jeune et ce studio aussi : garde une copie de ton travail.
 

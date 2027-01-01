@@ -311,6 +311,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio git` | garde des versions d'un jeu sans installer Git | rien |
 | `build/studio swarm . 100` | dit quelles tâches du studio peuvent partir en même temps | rien |
 | `build/studio compat .` | dit ce que le studio lit, change et réécrit de chaque fichier Roblox | rien sans --write |
+| `build/studio doctor` | dit ce qui manque à cette machine, ce que cela empêche, et la ligne à copier | rien |
 | `build/studio pack make studio.tar.gz` | met tout le studio dans une archive, pour un Linux où rien n'est installé | écrit l'archive donnée |
 | `build/studio proof h0 --help` | lance les vraies épreuves du studio | rien |
 
