@@ -7,9 +7,9 @@ build/studio desk games/Mine --texte 150 --clair
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
 
-La scène, la liste des objets, les réglages de l'objet choisi, l'historique et le bouton Jouer. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
+La scène, la liste des objets, les réglages de l'objet choisi, l'historique, et le jeu joué soi-même. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
 
-L'ancienne fenêtre (`studio/native`) reste en place : elle joue, édite du code et publie ; celle-ci pas encore.
+L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Ancienne et nouvelle fenêtre » a des « non ».
 
 ## Gestes
 
@@ -23,11 +23,57 @@ L'ancienne fenêtre (`studio/native`) reste en place : elle joue, édite du code
 | Caméra | tirer la scène ; bouton droit : glisser ; molette ; − + Cadrer | C cadrer, + et − ; Ctrl et flèches : tourner |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
 | Copier, supprimer | boutons | Ctrl D, Suppr |
-| Jouer | bouton | J ou F5 |
+| Jouer soi-même | bouton Jouer | J ou F5 |
+| Essais de `play/`, fond clair ou sombre | bouton Plus | E ; dans le menu : Haut, Bas, Entrée |
 | Textes plus grands | | Ctrl + et Ctrl − |
 | Abandonner | | Échap, même au milieu d'un geste |
 
 Un pas vaut 0,5 stud ; en tirant avec Ctrl, 0,1. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
+
+### En jeu
+
+Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fenêtre déplace le joueur et montre les écrans du jeu. Rien n'est écrit dans le jeu, et Arrêter rend la scène telle qu'elle était.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Marcher | bouton Manette : un rond à tirer | Z Q S D, W A S D, Haut, Bas |
+| Sauter | bouton Manette : Sauter | Espace |
+| Tourner la vue | tirer l'image, n'importe quel bouton | Gauche, Droite |
+| Approcher, éloigner | molette | |
+| Cliquer un bouton du jeu, un objet, un panneau du décor | toucher | |
+| Faire défiler une liste du jeu | molette | |
+| Ce que disent les scripts | bouton Console ; il compte les erreurs | |
+| Pause | bouton | F6 |
+| Arrêter | bouton | Échap ou F5 |
+
+Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
+
+## Ancienne et nouvelle fenêtre
+
+Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y sont grisées ne comptent pas). Preuve : le test de `desk` qui le fait.
+
+| Geste de l'ancienne | Ici | Preuve |
+| --- | --- | --- |
+| Choisir, déplacer, agrandir, tourner, pas d'aimant | oui | `the pointer moves, turns and resizes` |
+| Dupliquer, supprimer, annuler, rétablir | oui | `gestures without sense…` |
+| Cadrer, approcher, remettre la vue | oui | `everything can be done with the keyboard alone` |
+| Nom, place, taille, couleur et autres réglages | oui | idem |
+| Suivre ce que d'autres changent | oui | `a person and another program work on the same game` |
+| Ouvrir un jeu reçu de Roblox | oui | `a game received from Roblox…` |
+| Jouer, pause, arrêter, marcher, sauter, tourner la vue | oui | `a person plays the real game…` |
+| Cliquer les boutons du jeu, objets, panneaux du décor | oui | idem |
+| Sortie des scripts | oui, Console | `a script that fails…` |
+| Deux joueurs (F7) | non | |
+| Ajouter un bloc, un départ, un siège | non | |
+| Couper, copier, coller entre deux endroits | non : Copier pose un double à côté | |
+| Plein écran, cacher un panneau, grille, filtre des listes | non | |
+| Ouvrir et changer un script, chercher, aller à une ligne | non | |
+| Convertir un script ou tout le jeu, Blood ↔ Luau | non : `studio convert` | |
+| Recevoir un jeu de Roblox, l'envoyer | non : `studio pull`, `studio push` | |
+| Ouvrir, créer, enregistrer sous, par un dialogue de fichiers | non : `studio desk JEU`, `studio game` ; tout geste est déjà enregistré | |
+| Compte Roblox, avatar et vêtements | non | |
+| Agents | non : `studio mcp`, `studio swarm` | |
+| Sculta, Blood Photo, Bloodshot, film | non : `studio model`, `photo`, `film` | |
 
 ## Règles tenues
 
@@ -47,7 +93,11 @@ up 500 360
 key Left [shift] [ctrl]
 size 1024 768
 pause
+lift NOM          la touche remonte ; sans cette ligne, elle remonte aussitôt
+wait 1.5          le jeu que l'on joue avance de 1,5 seconde
 ```
+
+Une partie suivie ainsi ne dépend pas de la vitesse de la machine : mêmes lignes, même état, même image, avec ou sans fenêtre. `--temps FICHIER` avec `--main` joue au contraire à l'heure réelle et écrit ce qu'a coûté chaque image, en millisecondes.
 
 ## Pourquoi X11 et pas `pkg/ui`
 
@@ -61,11 +111,21 @@ Ici, `x11.blood` parle à l'écran par sa socket et `studio/render` dessine avec
 
 RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique : 20 ms par image pendant un geste, 118 ms pour l'image fine quand la main s'arrête, 8 ms pour trouver l'objet touché, 56 ms pour tout relire après un changement.
 
+En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtuel, en marchant et en tournant la vue (de l'image demandée à l'image envoyée à l'écran) :
+
+| Jeu | Médiane | 95 % | Pire |
+| --- | --- | --- | --- |
+| RoyaumeMine, 774 blocs | 26 ms | 29 ms | 34 ms |
+
+Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
+
 ## Limites
+
+- En jeu : un seul joueur, un corps simple (ni avatar, ni vêtements), pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
+- Un texte du jeu peut rester en retard d'un changement : quand un autre écran change au même instant, `studio/sim/existing_gui.blood` ne redit pas la ligne.
 
 - Linux avec X11, ou Wayland par XWayland. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
 - Pas de macOS ni de Windows.
-- Jouer lance les parties de `play/` et dit le résultat ; on ne joue pas soi-même dans cette fenêtre.
 - Pas de copier-coller de texte, pas d'accents composés par deux touches, pas de lecteur d'écran.
 - Le curseur reste au bout du texte que l'on écrit.
 - Un modèle posé garde sa taille. Dans un jeu reçu de Roblox, un modèle entier ne se tourne pas ; un bloc, oui.
@@ -85,3 +145,6 @@ RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique :
 | `game.blood`, `ask.blood` | le jeu lu par `ops`, `build` et `play` |
 | `letters.blood`, `sheet.blood` | lettres et formes |
 | `gesture.blood` | les gestes écrits en lignes |
+| `play.blood`, `link.blood` | la partie jouée, et les programmes derrière elle |
+| `walk.blood` | le corps : marcher, sauter, se heurter |
+| `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |

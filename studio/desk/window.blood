@@ -4,16 +4,21 @@
 namespace desk
 
 priv const MS: u64 = 1_000_000
+// Sixty pictures a second are enough, and leave the computer some rest.
+priv const PICTURE: u64 = 16 * MS
+// A picture that takes longer is drawn with fewer points, and then sharper again.
+priv const SLOW: u64 = 30 * MS
+priv const EASY: u64 = 20 * MS
 
-fn window(mut s: Screen, mut d: Desk, mut k: Painter, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, Wrong } {
+fn window(mut s: Screen, mut d: Desk, mut k: Painter, mut link: Link, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, Wrong } {
     let poll = std.sys.Poll.open() catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente est impossible ici : $kind" } }
     std.sys.Poll.register_fd(mut poll, s.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente est impossible ici : $kind" } }
-    let out = try { follow(mut s, mut d, mut k, mut poll, a, hand)?; "" } catch { NoScreen { why } => why, Wrong { why } => why, render.NoPicture { reason } => reason }
+    let out = try { follow(mut s, mut d, mut k, mut link, mut poll, a, hand)?; "" } catch { NoScreen { why } => why, Wrong { why } => why, render.NoPicture { reason } => reason }
     std.sys.Poll.close(mut poll) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'attente ne se ferme pas : $kind" } }
     if !out.is_empty() { fail Wrong { why: out } }
 }
 
-priv fn follow(mut s: Screen, mut d: Desk, mut k: Painter, mut poll: std.sys.Poller, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, render.NoPicture, Wrong } {
+priv fn follow(mut s: Screen, mut d: Desk, mut k: Painter, mut link: Link, mut poll: std.sys.Poller, a: Asked, hand: Vec<Event>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, render.Cores } fails { NoScreen, render.NoPicture, Wrong } {
     let notes = ""
     // Nothing, quick or fine: what the screen shows now.
     let (dirty, fine) = (true, false)
@@ -22,31 +27,66 @@ priv fn follow(mut s: Screen, mut d: Desk, mut k: Painter, mut poll: std.sys.Pol
     let every: u64 = 500 * MS
     let paused = true
     let next: u64 = 0
+    // The last moment given to the game being played, and the cost of its pictures.
+    let beat = last
+    // Until when the hand of a test waits.
+    let rest = last
+    // What the hand just did, until the screen tells it: a moment that goes by
+    // must come after it.
+    let (due, asked_at) = ("", last)
+    let costs = Vec.new<u64>()
     while !d.quit {
+        // With the hand of a test, time is what its lines say, unless the pictures are timed.
+        let real = a.hand.is_empty() || !a.costs.is_empty()
+        let playing = d.live.phase == .On && !d.live.paused
+        s.figures = d.live.on()
+        if link.serve(mut d, !real) { dirty = true }
+        if real && playing && !d.live.waiting {
+            let now = std.sys.Clock.now()
+            if now - beat >= PICTURE {
+                let ms = std.num.min((now - beat) / MS, 100).to_u32()
+                beat = now
+                d.take(.Wait { ms })
+                notes.push("${Event.Wait { ms }.text()}\n")
+                dirty = true
+                let _ = link.serve(mut d, false)
+            }
+        }
+        if !playing { beat = std.sys.Clock.now() }
         if dirty {
+            let from = std.sys.Clock.now()
             let p = k.picture(mut d, false)?
             s.show(p.w.to_u32(), p.h.to_u32(), p.points)?
             dirty = false
             fine = false
+            if playing && real {
+                let cost = std.sys.Clock.now() - from
+                if costs.len() < 100000 { costs.push(cost) }
+                if cost > SLOW { k.share = (k.share * 0.92).max(0.35) } else if cost < EASY { k.share = (k.share * 1.02).min(0.75) }
+            }
         }
         let now = std.sys.Clock.now()
         // The hand of a test: one gesture, then wait until it was seen.
-        if next < hand.len() && s.waiting() == 0 { s.act(hand[next])?; next += 1 }
+        if next < hand.len() && s.waiting() == 0 && now >= rest && (due.is_empty() || now - asked_at > 150 * MS) && (!real || d.live.phase is .Off | .On) {
+            let e = hand[next]
+            next += 1
+            if e is .Wait { ms } { if real { rest = now + ms.to_u64() * MS; continue }; step(mut d, mut link, e); dirty = true; last = now; fine = false } else { s.act(e)?; due = first_word(e.text()); asked_at = now }
+        }
         let quiet = now - last
-        if !fine && quiet > 160 * MS && d.hold == .Nothing {
+        if !fine && quiet > 160 * MS && d.hold == .Nothing && !(playing && real) {
             let p = k.picture(mut d, true)?
             s.show(p.w.to_u32(), p.h.to_u32(), p.points)?
             fine = true
         }
         if !paused && quiet > 700 * MS && d.hold == .Nothing { paused = true; d.take(.Pause); notes.push("pause\n") }
-        if now - looked > every && d.hold == .Nothing {
+        if now - looked > every && d.hold == .Nothing && !d.live.on() {
             let from = std.sys.Clock.now()
             if d.watch() { dirty = true }
             looked = std.sys.Clock.now()
             // A very large game is asked less often: a tenth of the time at most.
             every = std.num.max(500 * MS, (looked - from) * 10)
         }
-        if next >= hand.len() && !a.hand.is_empty() && fine && !dirty && quiet > 400 * MS {
+        if next >= hand.len() && !a.hand.is_empty() && (fine && !dirty && quiet > 400 * MS || real && now >= rest) {
             if !a.image.is_empty() {
                 let points = s.seen_on_screen()?
                 std.sys.Fs.write(a.image, png_of_points(s.w.to_i32(), s.h.to_i32(), points)) catch { std.sys.IoError { .. } => fail Wrong { why: "${a.image} ne s'écrit pas" } }
@@ -54,21 +94,26 @@ priv fn follow(mut s: Screen, mut d: Desk, mut k: Painter, mut poll: std.sys.Pol
             break
         }
         let ready = Vec.new<std.sys.PollEvent>()
-        let wait = if dirty { 0 } else if fine { 200 * MS } else { 40 * MS }
+        let spent = std.sys.Clock.now() - beat
+        let wait = if dirty { 0 } else if next < hand.len() && (real || !due.is_empty()) { MS } else if playing && real { if d.live.waiting { MS } else if spent >= PICTURE { 0 } else { PICTURE - spent } } else if d.live.on() && !playing && !d.live.paused { 5 * MS } else if fine { 200 * MS } else { 40 * MS }
         if s.waiting() == 0 { let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(wait)) catch { std.sys.IoError { kind, .. } => fail NoScreen { why: "l'écran ne répond plus : $kind" } }; if ready.is_empty() { continue } }
         let all = s.events()?
         for n in 0..all.len() {
             let e = all[n]
             // Only the last of several moves counts.
             if e is .Move { .. } && n + 1 < all.len() { if all[n + 1] is .Move { .. } { continue } }
+            if first_word(e.text()) == due { due = "" }
             if e == .Show { dirty = true; continue }
             if e == .Close { d.quit = true; continue }
             d.take(e)
             notes.push("${e.text()}\n")
             last = std.sys.Clock.now()
-            paused = false
-            dirty = true
+            // While a game is played its own clock draws.
+            if !(playing && real) { paused = false; dirty = true }
         }
     }
     if !a.notes.is_empty() { std.sys.write_text(a.notes, notes) catch { std.sys.IoError { .. } => fail Wrong { why: "${a.notes} ne s'écrit pas" } } }
+    if !a.costs.is_empty() { std.sys.write_text(a.costs, "${std.text.join([number(c.to_f64() / 1000000.0) for c in costs], "\n")}\n") catch { std.sys.IoError { .. } => fail Wrong { why: "${a.costs} ne s'écrit pas" } } }
 }
+
+priv fn first_word(text: str) -> str { text[0..text.find(" ") ?? text.len()].clone() }
