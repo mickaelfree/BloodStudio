@@ -25,7 +25,33 @@ static int fx_sky(void) {
     const uint8_t *c = cairo_image_surface_get_data(live.frame) + (size_t)cairo_image_surface_get_stride(live.frame) * 4 + (size_t)cairo_image_surface_get_width(live.frame) / 2 * 4;
     return c[0] + c[1] + c[2];
 }
-static void fx_press(unsigned key) { require_test(live_pressed(key, 0), "a key of the game"); }
+// Sharp borders of the picture, and its whole light.
+static int fx_edges(void) {
+    if (!live.frame) return 0;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame), n = 0;
+    size_t stride = (size_t)cairo_image_surface_get_stride(live.frame);
+    const uint8_t *p = cairo_image_surface_get_data(live.frame);
+    for (int y = 0; y < h; ++y)
+        for (int x = 1; x < w; ++x) {
+            const uint8_t *c = p + (size_t)y * stride + (size_t)x * 4;
+            n += abs(c[0] - c[-4]) + abs(c[1] - c[-3]) + abs(c[2] - c[-2]) > 60;
+        }
+    return n;
+}
+static double fx_light(void) {
+    if (!live.frame) return 0;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
+    size_t stride = (size_t)cairo_image_surface_get_stride(live.frame);
+    const uint8_t *p = cairo_image_surface_get_data(live.frame);
+    double sum = 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w * 4; ++x) if (x % 4 != 3) sum += p[(size_t)y * stride + (size_t)x];
+    return sum / (3.0 * w * h);
+}
+static void fx_press(unsigned key) { // down and up: a second time is heard too
+    require_test(live_pressed(key, 0), "a key of the game");
+    live_key(key, false);
+}
 static gboolean effects_step(gpointer data) {
     (void)data;
     static int wait;
@@ -191,7 +217,8 @@ static gboolean effects_step(gpointer data) {
 // moves, then nothing is left.
 static gboolean spell_step(gpointer data) {
     (void)data;
-    static int wait, calm;
+    static double light;
+    static int sharp, wait, calm;
     static int blasts;
     static gint64 since;
     gint64 now = g_get_monotonic_time();
@@ -268,6 +295,48 @@ static gboolean spell_step(gpointer data) {
     case 9:
         if (!in_output("boom over") || fx_hue(2, 200, 50, 0.3, 0.7) > 150) break;
         g_print("effects: an explosion\n");
+        fx_press(GDK_KEY_c);
+        since = now;
+        test_step = 11;
+        break;
+    case 11: // the sun in front
+        if (now - since < 1500000 || !test_capture("spell-7-sharp.png")) break;
+        sharp = fx_edges();
+        light = fx_light();
+        require_test(sharp > 300, "sharp borders");
+        fx_press(GDK_KEY_b);
+        test_step = 12;
+        break;
+    case 12:
+        if (fx_edges() > sharp / 4 || !test_capture("spell-8-blur.png")) break;
+        fx_press(GDK_KEY_b);
+        test_step = 13;
+        break;
+    case 13:
+        if (fx_edges() < sharp * 0.95) break;
+        g_print("effects: BlurEffect, and no more\n");
+        fx_press(GDK_KEY_n);
+        test_step = 14;
+        break;
+    case 14:
+        if (fx_edges() > sharp * 0.8 || !test_capture("spell-9-focus.png")) break;
+        fx_press(GDK_KEY_n);
+        test_step = 15;
+        break;
+    case 15:
+        if (fx_edges() < sharp * 0.95) break;
+        g_print("effects: DepthOfFieldEffect, and no more\n");
+        fx_press(GDK_KEY_m);
+        test_step = 16;
+        break;
+    case 16:
+        if (fx_light() < light + 2 || !test_capture("spell-9-rays.png")) break;
+        fx_press(GDK_KEY_m);
+        test_step = 17;
+        break;
+    case 17:
+        if (fabs(fx_light() - light) > 0.5) break;
+        g_print("effects: SunRaysEffect, and no more\n");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 10;
         break;
