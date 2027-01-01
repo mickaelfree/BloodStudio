@@ -8,11 +8,11 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | Kit | Ce qu'il fait |
 | --- | --- |
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
-| `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur |
+| `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
-| `monnaie` | gagner, dépenser, afficher, classer |
 | `boutique` | objets contre monnaie, avec effets |
-| `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` |
+| `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
+| `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |
 | `quotidien` | un cadeau par jour |
 | `codes` | des codes cadeau que le serveur seul connaît, avec dates et nombre d'usages ; plus de gains quand un ami est là, l'invitation officielle, et un merci aux deux ; la liste est dans `code/server/CodesListe.blood` |
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
@@ -22,7 +22,10 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `sac` | un sac à places : la récolte le remplit (`Harvest: true`), on vend au bloc `Marchand`, on achète plus grand ; l'écran montre tout ce qu'on possède et permet de porter, trier, chercher |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, contournent les murs, frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `armes` | des armes à ramasser, choisir, comparer et équiper, avec leur traînée ; un bloc `Arme_ID` de la carte en donne une ; avec `ennemis`, `attaques`, `mouvements`, `butin`, `boutique`, `zones`, `sac` s'ils sont là ; d'autres armes : `studio armes` |
+| `decors` | les lampes des décors éclairent, leurs feuilles laissent passer le corps ; 63 objets de village et de port et 260 autres à prendre avec `studio find` ; d'autres : `studio objets` |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `boss` | des boss qui préviennent : le sol montre la forme du coup avant qu'il tombe, chaque phase est une ligne, un gros coup raté l'étourdit ; trois boss prêts, un bloc `Boss_ID` est la place de l'un d'eux ; mène aussi le boss de `vagues` |
+| `donjon` | un donjon en salles, seul ou jusqu'à quatre : un bloc `Donjon_Salon` où l'on choisit la difficulté, des portes qui se ferment puis s'ouvrent quand la salle est vide, coffres, salle calme, boss, sortie ; salles tirées d'une graine, ou celles de la carte par `Salle_N`, `Porte_N`, `Ennemi_GENRE` ; deux groupes jouent chacun chez soi |
 | `classement` | les meilleurs de tous les serveurs, du jour, de la semaine et de toujours, pour une monnaie ou un record (`vagues`, `course`, `obby`, ou un script) ; ma place, même loin ; un bloc `Classement_ID` est le panneau, `Marche_ID_1` à `Marche_ID_3` le podium |
 | `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
 | `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
@@ -34,23 +37,23 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `cinematique` | des scènes pour un seul joueur : le boss des vagues arrive, la première visite commence (blocs `Vue_1`, `Vue_2`) ; caméra toujours rendue, joueur protégé, les autres jouent ; `zones` s'en sert |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
-| `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
+| `tycoon` | un terrain par joueur, à un ou plusieurs étages : boutons, machines qui rapportent et qu'un script peut arrêter, tapis, caisses à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
 | `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
 | `course` | grille `Grille_ID`, portes `Porte_ID_N`, tours, médailles, `Turbo_`, et le meilleur temps de chaque joueur |
 | `echange` | deux joueurs échangent pets et monnaie ; chacun confirme deux fois, rien n'est perdu ni doublé |
 | `equipes` | équipes équilibrées, couleurs, points et manches, changement contrôlé |
 | `tutoriel` | quelques étapes au premier passage, avec une flèche, jamais revues ensuite |
-| `evenements` | gains doublés ou objet rare à heures fixes (UTC), avec compte à rebours et calendrier |
+| `evenements` | gains doublés, objet rare ou boss pour tout le serveur à heures fixes (UTC), avec compte à rebours, bouton pour y aller et calendrier |
 | `mesures` | où les nouveaux joueurs s'arrêtent, et d'où vient et où va la monnaie, dans le tableau de bord de Roblox ; aucune donnée personnelle |
 | `menu` | un bouton Menu et une grille de tous les écrans ; un écran y entre tout seul |
 | `ameliorations` | des niveaux à acheter, toujours plus chers : gains, force, vitesse, saut |
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
-| `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
+| `musique` | la musique suit le jeu : calme, ennemi proche, combat, boss, victoire, endroit, nuit ; elle change sur le temps fort avec les morceaux de `studio sons musique`, sinon avec un fondu ; un réglage de volume ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
 | `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
-| `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
+| `sons` | attaques, armes, interface, pets, pièces, combat ; les pas selon le sol avec `mouvements`, les coups selon la matière avec `recolte`, une musique en trois couches qui suit l'action ; muet tant que les numéros sont vides |
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
 | `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
 | `langues` | chaque joueur voit le jeu dans sa langue, nombres et pluriels compris ; `studio lang MonJeu` relève les textes et écrit les langues |
@@ -75,6 +78,8 @@ pub fn main() {
 
 ## Limites
 
+- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones` et `quotidien` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
+- `boutique` : l'attribut `Owned_ID` n'existe pas tant que le joueur n'en a aucun. Écrire `(GetAttribute(...) || 0) > 0` marche dans tous les cas.
 - `creuser` : une seule mine par carte, posée droite. Un objet enfermé dans le bloc `Mine` est retiré, avec un avertissement. Le robot ne sait pas encore creuser.
 - `codes` : ne jamais écrire un code dans `code/shared`, ni reprendre le nom d'un ancien code. Un inviteur absent reçoit son merci à sa prochaine visite. Pour la bannière de récompense de Roblox : Creator Hub, Engagement, Referral Rewards ; elle doit dire la même chose que `AmisSettings`.
 - `classement` : un joueur est écrit une fois par minute au plus, et chaque classement a trois listes : compter trois minutes par classement avant que les autres serveurs voient tout. Un serveur qui s'arrête écrit tout d'un coup. Roblox ne donne que 5 lectures de liste par minute, plus 2 par joueur : peu de classements se lisent plus souvent. Au-delà de `Deep` places, le joueur lit « 300+ ». Jours et semaines changent à minuit UTC. Une monnaie compte ce qui est gagné depuis l'ajout du kit. `Classement.forget(numéro, jours)` retire un joueur qui le demande.

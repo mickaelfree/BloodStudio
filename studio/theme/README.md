@@ -16,6 +16,34 @@ build/studio map games/MonJeu              # la carte seule, dans le style du je
 | `arene` | pistes larges, néons | gradins, trophée |
 | `grimoire` | salles, tapis, murs de livres | tours, livre ouvert |
 
+## La palette du jeu
+
+Huit couleurs, chacune avec un sens, sur tous les écrans et les scripts des kits. Les formes, les lettres et la carte restent.
+
+```sh
+build/studio theme games/MonJeu abysse                       # une palette prête
+build/studio theme games/MonJeu abysse accent=#C04A7A        # la même, une couleur changée
+build/studio theme games/MonJeu "fond=#132B36 panneau=#24464F texte=#E8F6F2 accent=#C58A35 accent2=#2A7F96 bon=#1F8F78 mauvais=#C24A42 rare=#F0B64A"
+build/studio theme games/MonJeu --image capture.png          # tirée d'une image du jeu
+build/studio theme games/MonJeu origine                      # comme avant, octet pour octet
+```
+
+Prêtes : `abysse encre laiton givre corail neon sousbois braise`. Une couleur est `#RRGGBB` ou un mot de la fiche (`rouge`, `doré`…).
+
+| Couleur | Ce qu'elle peint |
+| --- | --- |
+| `fond` `panneau` `texte` | la fenêtre, ses lignes, ses mots |
+| `accent` `accent2` | bord et tête des fenêtres ; les boutons qui ouvrent |
+| `bon` `mauvais` `rare` | acheter, gagner ; fermer, perdre ; monnaie et trésors |
+
+- Chaque couleur d'un fichier est rapprochée de celle que le kit écrit au même endroit : son rôle est connu, même si l'auteur l'a déjà repeinte. Dans un écran de l'auteur, seules suivent les couleurs reprises des kits ; `left` compte les autres et `loose` dit où.
+- `studio.palette` garde les couleurs d'avant. Une couleur changée à la main par-dessus une palette reste.
+- `texte` a un contraste de 4,5 sur `fond` et `panneau`, sinon la palette est refusée, avec une couleur qui irait. Les mots verts, rouges ou dorés sont éclaircis ou assombris jusqu'à 4,5. Un mot blanc sur un bouton se lit par son contour.
+- Essayée sur une copie : une partie perdue ou un écran illisible de plus, et rien n'est écrit.
+- Les écrans de `studio ui` (les huit styles) ne changent pas ; ils sont dans `styled`.
+- Une palette se pose sur un style. Un style demandé ensuite remplace tout, palette comprise. `studio game` garde la palette.
+- Les scripts du jeu lisent les huit couleurs avec le kit `palette`.
+
 ## Selon le genre
 
 | Genre | Ce qui change dans la carte |
@@ -79,6 +107,9 @@ Lisible dans les huit : un joueur, un ennemi, une pièce et un bouton, sur les s
 | `mood.blood` | la lumière de la place : ambiances, lecture des quatre sources, `Lighting` écrit |
 | `cli/boards.blood` | `--lumiere`, les planches et la mesure de lisibilité |
 | `screens.blood` `light.blood` | les écrans des kits ; la lumière et les effets |
+| `palette.blood` `picked.blood` | les palettes, leurs refus, le rôle de chaque couleur ; la palette d'une image |
+| `tint.blood` `cover.blood` | contraste, couleurs trouvées dans un texte ; les fichiers repeints et rendus |
+| `cli/palette.blood` | la commande : essai sur une copie, puis écriture |
 | `dress.blood` `main.blood` | tous les fichiers d'un jeu ; la commande |
 
 Ajouter un mot : une fonction dans `styles.blood`, son décor dans `shapes.blood`, son nom dans `run_tests.blood`.
@@ -89,6 +120,8 @@ Ajouter un mot : une fonction dans `styles.blood`, son décor dans `shapes.blood
 
 ## Limites
 
+- Palette : dans `code/shared` et `code/server`, seules les couleurs des boutons des kits changent ; un ennemi, un animal, une équipe ou une rareté garde la sienne. Une couleur qu'un script nomme une fois et emploie à la fois pour des mots et pour un fond ne peut pas suivre les deux.
+- Une palette est refusée sur une variante : `studio variant` refait ses écrans et la perdrait.
 - `skin.blood` recopie les couleurs de `studio/game/themes.blood`. Changer un thème là-bas demande de les changer ici ; un essai le voit.
 - Essayé dans le simulateur et le dessin de Blood Studio, pas encore dans Roblox.
 - La marche ne saute pas sur les objets : avec des bottes qui sautent très haut, un joueur peut passer une barrière. Le serveur refuse alors ses récoltes.

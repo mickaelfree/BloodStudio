@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The game of a world, server side and shared. The server plays again the keys of each
+// player with corps.blood: a flag, a coin, a secret or a time never come from a client.
+namespace lettres
+
+const M_REGLAGES: str = r##"
+//! luau
+// Settings of a world seen from the side. Change values here, not in the other files.
+namespace cote_settings
+
+pub fn module() {
+    return Table {
+        // The body. Units: 1600 for a stud, sixty steps a second. What is changed here is
+        // not proven any more: `studio niveau` proves the levels with the first values.
+        Body: Table {
+            // Speed, and how fast it comes and goes: on the ground, then in the air.
+            vite: 430, lance: 54, freine: 72, lance_air: 38,
+            // A jump, what is left of it when the key is let go, the second jump.
+            saut: 1355, coupe: 500, double: 1180, monte: 58, tombe: 86,
+            // Steps after an edge when a jump is still taken; steps before the ground when
+            // it is kept.
+            bord: 6, avance: 7,
+            elan: 1300, elan_pas: 9,
+        },
+        // Lives of a level: 0, one starts again at the last flag as often as one likes.
+        Lives: 0,
+        // What a coin of the levels gives.
+        CoinGain: 1,
+        // Seconds that the camera takes to join the player; studs that it shows ahead.
+        Smooth: 0.18,
+        Ahead: 6,
+        // Studs seen from the bottom to the top, and at least from side to side.
+        High: 32,
+        Wide: 44,
+        Under: 0.1,
+        // Degrees: a small angle keeps the pixels straight.
+        Angle: 30,
+        // Studs of one pixel of the drawings.
+        Pixel: 0.375,
+        // Friends whose times are read at most when a player arrives, in the other servers.
+        Friends: 20,
+        Words: Table {
+            Map: "Map", Play: "Play", Again: "Again", Next: "Next", Shut: "Locked", Key: "Key", Lives: "Lives",
+            Locked: "Finish the level before", Best: "Your best: %s", Friend: "%s: %s", Alone: "No friend here yet",
+            Done: "Finished!", Lost: "No life left", Time: "Time: %s", Record: "New best time!", Helped: "With an item of the shop: time not kept",
+            Coins: "Coins: %s/%s", Secret: "Secret found", NoSecret: "A secret is hidden here", NoneSecret: "No secret here",
+            Double: "New power: a second jump in the air", Dash: "New power: a dash, which breaks cracked walls",
+            Guardian: "Jump on its head, three times", Waiting: "…", Failed: "Try again",
+        },
+    }
+}
+"##
+
+const M_PARTAGE: str = r##"
+//! luau
+// What the server and the screen both need: a level at its first step, and the keys as a
+// text, "2*34,6*12": the keys held, and for how many steps.
+namespace cote
+
+pub fn module() {
+    let Settings = require(script.Parent.CoteSettings)
+    let Corps = require(script.Parent.CoteCorps)
+    let Niveaux = require(script.Parent.CoteNiveaux)
+    let Cote = Table {}
+    Cote.Unit = 1600
+    Cote.Corps = Corps
+    Cote.Niveaux = Niveaux.Niveaux
+    Cote.Pays = Niveaux.Pays
+    // What the end of the world gives, once.
+    Cote.Gain = Niveaux.Gain
+
+    // `vite` and `saut`: 1 for everyone, more with what the shop sells.
+    fn Cote.partie(number, pouvoirs, vite, saut) {
+        let level = Cote.Niveaux[number]
+        // A list of Blood starts at zero.
+        let cases = Table { __bs_vec: true, __bs_len: luau.len(level.Cases) }
+        for i in 1..=luau.len(level.Cases) { cases[i - 1] = string.byte(level.Cases, i) }
+        let body = table.clone(Settings.Body)
+        body.vies = Settings.Lives
+        body.vite = math.floor(body.vite * vite)
+        body.saut = math.floor(body.saut * saut)
+        return Corps.partie(level.Large, level.Haut, cases, level.Garde, pouvoirs, body)
+    }
+
+    // The text → a list of [keys, steps], and how many steps. nil: it is not one.
+    fn Cote.lire(text, most) {
+        if typeof(text) != "string" || luau.len(text) > 20000 { return () }
+        let out = Table {}
+        let total = 0
+        for (_, one) in string.split(text, ",") {
+            let (keys, steps) = string.match(one, "^(%d%d?)%*(%d%d?%d?%d?)$")
+            let (k, n) = (tonumber(keys), tonumber(steps))
+            if !k || !n || k > 63 || n < 1 { return () }
+            total += n
+            if total > most { return () }
+            table.insert(out, [k, n])
+        }
+        return (out, total)
+    }
+
+    // 754 steps → "12.56"
+    fn Cote.temps(steps) {
+        let cents = math.floor(steps * 100 / 60)
+        let minutes = math.floor(cents / 6000)
+        if minutes > 0 { return string.format("%d:%05.2f", minutes, cents % 6000 / 100) }
+        return string.format("%.2f", cents / 100)
+    }
+    return Cote
+}
+"##
+
+const M_SERVEUR: str = r##"
+//! luau
+// The server of a world. A client sends the keys it holds, and nothing else: the server
+// plays them with the same rules, at sixty steps a second and never faster, and finds by
+// itself the coins, the flag, the secret, the power and the time.
+//
+//   CoteAsk    from a client: ("enter", number), ("map"), ("keys", turn, text, x, y)
+//   CoteShow   to a client: ("profile", table), ("enter", number, turn, powers, speed, jump),
+//              ("end", table), ("lost"), ("apart")
+//   attributes of a player: CoteLevel (0 on the map), CoteDone, CotePowers, CoteSteps,
+//   CoteDeaths, CoteRefused: messages that made no sense; CoteApart: screens that no
+//   longer played the same thing as the server
+namespace cote_monde
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let DataStoreService = game.GetService("DataStoreService")
+    let Settings = require(ReplicatedStorage.CoteSettings)
+    let Cote = require(ReplicatedStorage.Cote)
+    let Corps = require(ReplicatedStorage.CoteCorps)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Monde = Table {}
+    let count = luau.len(Cote.Niveaux)
+    // Steps that may wait: a slow line sends many at once.
+    let most = 60 * 240
+    // Player → the level being played.
+    let runs = Table {}
+    let turns = Table {}
+    // Player → UserId of a friend → its name and its times.
+    let friends = Table {}
+    let on_end = Table {}
+
+    // Done: levels finished, in their order. The lists have one number for each level, 0
+    // for none: steps of the best time, coins of the best visit, 1 for a secret.
+    Sauvegarde.add("Cote", Table { Done: 0, Powers: 0, Times: Table {}, Coins: Table {}, Secrets: Table {} })
+
+    let show = Instance.new("RemoteEvent")
+    show.Name = "CoteShow"
+    show.Parent = ReplicatedStorage
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "CoteAsk"
+
+    fn tally(player, name) { player.SetAttribute(name, (player.GetAttribute(name) || 0) + 1) }
+
+    fn profile(player) {
+        let saved = Sauvegarde.get(player, "Cote")
+        if !saved { return }
+        // The best friend of each level.
+        let best = Table {}
+        for n in 1..=count {
+            best[n] = Table { Name: "", Time: 0 }
+            for (_, one) in friends[player] || Table {} {
+                let time = one.Times[n] || 0
+                if time > 0 && (best[n].Time == 0 || time < best[n].Time) { best[n] = Table { Name: one.Name, Time: time } }
+            }
+        }
+        player.SetAttribute("CoteDone", saved.Done)
+        player.SetAttribute("CotePowers", saved.Powers)
+        let scores = player.FindFirstChild("leaderstats")
+        let line = scores && scores.FindFirstChild("Niveaux")
+        if line { line.Value = saved.Done }
+        show.FireClient(player, "profile", Table { Done: saved.Done, Powers: saved.Powers, Times: saved.Times, Coins: saved.Coins, Secrets: saved.Secrets, Friends: best })
+    }
+
+    // ---- Friends ---------------------------------------------------------------------
+    // The times of each player, by UserId, for the friends who are in another server.
+    let store = ()
+    let (kept, found) = pcall({ => return DataStoreService.GetDataStore("CoteTemps") })
+    if kept { store = found }
+
+    fn share(player) {
+        let saved = Sauvegarde.get(player, "Cote")
+        if !store || !saved { return }
+        let times = table.clone(saved.Times)
+        let (ok, why) = pcall({ => store.SetAsync("${player.UserId}", times) })
+        if !ok { warn("CoteMonde: the times of ${player.Name} are not shared: ${why}") }
+    }
+
+    fn befriend(player, id, name, times) {
+        if !friends[player] { friends[player] = Table {} }
+        friends[player][id] = Table { Name: name, Times: times }
+    }
+
+    fn here(player) {
+        for (_, other) in Players.GetPlayers() {
+            if other == player { continue }
+            let (ok, yes) = pcall({ => return player.IsFriendsWithAsync(other.UserId) })
+            let theirs = Sauvegarde.get(other, "Cote")
+            if !ok || !yes || !theirs { continue }
+            befriend(player, other.UserId, other.DisplayName, theirs.Times)
+            let mine = Sauvegarde.get(player, "Cote")
+            if mine { befriend(other, player.UserId, player.DisplayName, mine.Times) }
+            profile(other)
+        }
+    }
+
+    fn away(player) {
+        if !store || Settings.Friends < 1 { return }
+        // No list, no comparison: the game goes on without.
+        let (ok, pages) = pcall({ => return Players.GetFriendsAsync(player.UserId) })
+        if !ok { return }
+        let (read, rows) = pcall({ => return pages.GetCurrentPage() })
+        if !read { return }
+        let left = Settings.Friends
+        for (_, one) in rows {
+            if left < 1 || !player.Parent { break }
+            left -= 1
+            let (got, times) = pcall({ => return store.GetAsync("${one.Id}") })
+            if got && typeof(times) == "table" && !(friends[player] && friends[player][one.Id]) { befriend(player, one.Id, one.DisplayName || one.Username, times) }
+        }
+        if player.Parent { profile(player) }
+    }
+
+    // ---- A level ------------------------------------------------------------------------
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    // The body of Roblox only follows, behind the sky: it is held, and nobody can push it.
+    // The screens draw a hero where it is, by its x and its y. A new body changes nothing to
+    // the level being played.
+    fn place(player) {
+        let root = alive(player)
+        if !root { return }
+        root.Anchored = true
+        let run = runs[player]
+        let level = Cote.Niveaux[if run { run.number } else { 1 }]
+        let p = if run { run.partie } else { level.Start }
+        root.CFrame = CFrame.new(level.X + p.x / Cote.Unit, p.y / Cote.Unit + 3, -160)
+    }
+
+    fn enter(player, number) {
+        let saved = Sauvegarde.get(player, "Cote")
+        let (root, human) = alive(player)
+        if !saved || !root || !Demandes.whole(number, 1, count) || number > saved.Done + 1 { return false }
+        // What the shop sells: a faster walk, a higher jump, a third more at most.
+        let speed = math.clamp(human.WalkSpeed / 16, 1, 1.33)
+        let jump = if human.UseJumpPower { math.clamp(human.JumpPower / 50, 1, 1.33) } else { 1 }
+        turns[player] = (turns[player] || 0) + 1
+        runs[player] = Table {
+            number: number, turn: turns[player], partie: Cote.partie(number, saved.Powers, speed, jump),
+            queue: Table {}, head: 1, waiting: 0, budget: 0, since: (), helped: speed > 1 || jump > 1, coins: 0,
+        }
+        player.SetAttribute("CoteLevel", number)
+        player.SetAttribute("CoteSteps", 0)
+        player.SetAttribute("CoteDeaths", 0)
+        place(player)
+        show.FireClient(player, "enter", number, turns[player], saved.Powers, speed, jump)
+        return true
+    }
+
+    fn leave(player) {
+        runs[player] = ()
+        player.SetAttribute("CoteLevel", 0)
+        profile(player)
+    }
+
+    fn finish(player, run) {
+        let saved = Sauvegarde.get(player, "Cote")
+        let p = run.partie
+        runs[player] = ()
+        if !saved { return }
+        let n = run.number
+        // Lists without a hole, whatever was saved by an older game.
+        for i in 1..=count { for (_, list) in [saved.Times, saved.Coins, saved.Secrets] { if !list[i] { list[i] = 0 } } }
+        // A slow clock gains nothing: the time is the one of the server when it is longer.
+        let real = math.floor((os.clock() - run.since) * 60)
+        let time = if real > p.temps + 180 { real } else { p.temps }
+        let first = n > saved.Done
+        let record = !run.helped && (saved.Times[n] == 0 || time < saved.Times[n])
+        if record { saved.Times[n] = time }
+        saved.Coins[n] = math.max(saved.Coins[n], p.pieces)
+        saved.Secrets[n] = math.max(saved.Secrets[n], math.min(p.secrets, 1))
+        let power = 0
+        if p.pouvoirs != saved.Powers { power = p.pouvoirs - saved.Powers }
+        saved.Powers = p.pouvoirs
+        let gain = 0
+        if first {
+            saved.Done = n
+            gain = Cote.Niveaux[n].Gain
+            Monnaie.earn(player, gain)
+            if n == count && Cote.Gain > 0 { Monnaie.earn(player, Cote.Gain) }
+        }
+        player.SetAttribute("CoteLevel", 0)
+        show.FireClient(player, "end", Table { Number: n, Time: time, Best: saved.Times[n], Record: record, Helped: run.helped, Coins: p.pieces, Secret: p.secrets, Deaths: p.morts, Power: power, Gain: gain, First: first })
+        profile(player)
+        for (_, f) in on_end { task.spawn(f, player, n, time) }
+        if record {
+            task.spawn(share, player)
+            for (other, list) in friends { if list[player.UserId] { list[player.UserId].Times = saved.Times; profile(other) } }
+        }
+    }
+
+    // Each step takes one of sixty a second from the budget: who sends a whole level at
+    // once waits as long as who plays it.
+    fn step(player, run, dt) {
+        if !run.since { return }
+        run.budget = math.min(run.budget + dt * 60, 90)
+        let p = run.partie
+        while run.budget >= 1 {
+            let one = run.queue[run.head]
+            if !one { break }
+            if one[1] < 0 {
+                // What the screen saw after these keys.
+                run.queue[run.head] = false
+                run.head += 1
+                if p.x != one[2] || p.y != one[3] {
+                    tally(player, "CoteApart")
+                    runs[player] = ()
+                    show.FireClient(player, "apart")
+                    enter(player, run.number)
+                    return
+                }
+                continue
+            }
+            Corps.Partie_avancer(p, one[1])
+            run.budget -= 1
+            run.waiting -= 1
+            one[2] -= 1
+            if one[2] == 0 {
+                run.queue[run.head] = false
+                run.head += 1
+            }
+            if p.pieces > run.coins {
+                if Settings.CoinGain > 0 { Monnaie.earn(player, Settings.CoinGain * (p.pieces - run.coins)) }
+                run.coins = p.pieces
+            }
+            if p.fini {
+                place(player)
+                finish(player, run)
+                return
+            }
+            if p.perdu {
+                runs[player] = ()
+                player.SetAttribute("CoteLevel", 0)
+                show.FireClient(player, "lost")
+                return
+            }
+        }
+        if player.GetAttribute("CoteDeaths") != p.morts { player.SetAttribute("CoteDeaths", p.morts) }
+        player.SetAttribute("CoteSteps", p.temps)
+    }
+
+    fn keys(player, turn, text, x, y) {
+        let run = runs[player]
+        // The last keys of a level that is over.
+        if !run || turn != run.turn { return }
+        let (list, steps) = Cote.lire(text, most - run.waiting)
+        if !list {
+            tally(player, "CoteRefused")
+            return
+        }
+        if !run.since { run.since = os.clock() - math.min(steps, 60) / 60 }
+        for (_, one) in list { table.insert(run.queue, one) }
+        if typeof(x) == "number" && typeof(y) == "number" { table.insert(run.queue, [-1, x, y]) }
+        run.waiting += steps
+    }
+
+    ask.OnServerEvent.Connect({ player, what, a, b, c, d =>
+        if what == "keys" {
+            // Four short texts a second; a line that was cut for half a minute sends them all at once.
+            let long = typeof(b) != "string" || luau.len(b) > 200
+            if Demandes.allow(player, if long { "CoteLong" } else { "CoteKeys" }, if long { 12 } else { 120 }) { keys(player, a, b, c, d) } else { tally(player, "CoteRefused") }
+            return
+        }
+        if !Demandes.allow(player, "Cote", 4) { return }
+        if what == "enter" {
+            if !enter(player, a) { tally(player, "CoteRefused") }
+        } else if what == "map" { leave(player) }
+        else { tally(player, "CoteRefused") }
+    })
+    ask.Parent = ReplicatedStorage
+
+    RunService.Heartbeat.Connect({ dt =>
+        for (player, run) in table.clone(runs) { step(player, run, dt) }
+        for (_, player) in Players.GetPlayers() { place(player) }
+    })
+
+    // After each level finished: `f(player, number, steps)`.
+    fn Monde.on_end(f) { table.insert(on_end, f) }
+
+    // ---- Players ----------------------------------------------------------------------
+    fn score(player) {
+        for _ in 1..=50 {
+            if player.FindFirstChild("leaderstats") || !player.Parent { break }
+            task.wait(0.1)
+        }
+        let scores = player.FindFirstChild("leaderstats")
+        if !scores || scores.FindFirstChild("Niveaux") { return }
+        let line = Instance.new("IntValue")
+        line.Name = "Niveaux"
+        line.Value = player.GetAttribute("CoteDone") || 0
+        line.Parent = scores
+    }
+
+    for (number, level) in Cote.Niveaux { level.Start = Cote.partie(number, 0, 1, 1) }
+
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Cote")
+        // A game with fewer levels than before.
+        if saved.Done > count { saved.Done = count }
+        for (_, name) in ["CoteLevel", "CoteRefused", "CoteApart"] { player.SetAttribute(name, 0) }
+        profile(player)
+        here(player)
+        profile(player)
+        task.spawn(away, player)
+        score(player)
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        runs[player] = ()
+        turns[player] = ()
+        friends[player] = ()
+    })
+    return Monde
+}
+"##
+
+const M_MAIN: str = r##"
+//! luau
+// Runs the world even when no other script asks for it.
+namespace cote_main
+
+pub fn main() {
+    require(script.Parent.CoteMonde)
+}
+"##
