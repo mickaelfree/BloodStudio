@@ -1,0 +1,506 @@
+//! luau
+// Kit echange: two players give each other pets and money. A client only says what
+// it wants to give and that it agrees; everything is counted again here.
+//
+//   let Echange = require(game.GetService("ServerScriptService").Echange)
+//   Echange.active(player)                    true during a trade
+//   Echange.on_trade({ one, other => … })     after a trade is done
+//
+// Two saves cannot be written at the same instant, and a server can stop between
+// them. So a trade has three steps:
+//   1. What each one gives leaves their goods, and waits under Trades.Open in
+//      their own save, with what they will receive. Both saves are written.
+//   2. One entry of the store, Trade_ID, says "done". This single write decides
+//      for both. Until then the trade did not happen.
+//   3. Each one receives. If a player or the server went away, the next visit
+//      reads the entry and does it then: "done" gives what was to receive,
+//      anything else gives back what was given.
+// Nothing is ever lost or there twice, whatever stops in between.
+namespace echange
+
+pub fn module() {
+    let DataStoreService = game.GetService("DataStoreService")
+    let HttpService = game.GetService("HttpService")
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.EchangeSettings)
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+    let Keep = require(ReplicatedStorage.SauvegardeSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+    let Kinds = if ReplicatedStorage.FindFirstChild("PetsSettings") && script.Parent.FindFirstChild("Pets") { require(ReplicatedStorage.PetsSettings) } else { () }
+
+    let Echange = Table {}
+    let listeners = Table {}
+    // Player → its trade: sides (the two players), version, changed (when), sealed,
+    // and for each player money, pets (Id → true) and step (0, 1 ready, 2 sure).
+    let trades = Table {}
+    // Who is asked → who asks → until when.
+    let invites = Table {}
+    // Who was refused: "asked UserId" of each player → until when.
+    let quiet = Table {}
+    // Player → true once Roblox says that trading paid items is allowed.
+    let allowed = Table {}
+
+    // Blocked: UserId → true. Open: the trade that is being written.
+    Sauvegarde.add("Trades", Table { Blocked: Table {} })
+
+    let tell = Instance.new("RemoteEvent")
+    tell.Name = "EchangeTell"
+
+    fn number(name, low, high, usual) {
+        if Demandes.whole(Settings[name], low, high) { return Settings[name] }
+        warn("EchangeSettings: ${name} must be a whole number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let most_pets = number("MostPets", 0, 50, 6)
+    let lock = number("LockSeconds", 0, 60, 3)
+    let patience = number("InviteSeconds", 5, 120, 20)
+    let again = number("AgainSeconds", 0, 3600, 60)
+    let with_money = typeof(Settings.Steps) == "table" && luau.len(Settings.Steps) > 0
+
+    // Are goods of the game sold for Robux? Then some countries forbid trades.
+    fn paid() {
+        if Settings.MoneySoldForRobux { return true }
+        let sales = ReplicatedStorage.FindFirstChild("ProduitsSettings")
+        if !sales { return false }
+        for (_, product) in require(sales).Products {
+            if (product.Money || product.Pet) && (product.Id || 0) > 0 { return true }
+        }
+        return false
+    }
+    let goods_are_paid = paid()
+
+    fn pets_of(player) {
+        let saved = Kinds && Sauvegarde.get(player, "Pets")
+        return if saved { saved.List } else { Table {} }
+    }
+
+    // What the kit pets does after each change: the list to its player, the pets
+    // that are out to everyone.
+    fn show_pets(player) {
+        if !Kinds { return }
+        let out = Table {}
+        let list = pets_of(player)
+        for (_, pet) in list { if pet.Out && Kinds.Pets[pet.Kind] { table.insert(out, pet.Kind) } }
+        player.SetAttribute("PetsOut", table.concat(out, ","))
+        let event = ReplicatedStorage.FindFirstChild("PetsList")
+        if event { event.FireClient(player, list) }
+    }
+
+    fn other(trade, player) {
+        return if trade.sides[1] == player { trade.sides[2] } else { trade.sides[1] }
+    }
+
+    // What this player gives, for the screens: { Id, Kind }.
+    fn given(trade, player) {
+        let out = Table {}
+        for (_, pet) in pets_of(player) { if trade.pets[player][pet.Id] { table.insert(out, Table { Id: pet.Id, Kind: pet.Kind }) } }
+        return out
+    }
+
+    fn show(trade) {
+        for (_, player) in trade.sides {
+            let friend = other(trade, player)
+            let bag = Table {}
+            for (_, pet) in pets_of(player) {
+                if Kinds.Pets[pet.Kind] { table.insert(bag, Table { Id: pet.Id, Kind: pet.Kind, In: trade.pets[player][pet.Id] == true }) }
+            }
+            tell.FireClient(player, "trade", Table {
+                Name: friend.DisplayName, Version: trade.version, Saving: trade.sealed, Changed: trade.fixed,
+                Wait: math.max(lock - (os.clock() - trade.changed), 0),
+                Bag: bag, Have: Monnaie.amount(player) || 0,
+                Money: trade.money[player], Step: trade.step[player],
+                TheirPets: given(trade, friend), TheirMoney: trade.money[friend], TheirStep: trade.step[friend],
+            })
+        }
+    }
+
+    // Any change takes back both agreements, and a late answer to the old offer
+    // does not count: it carries the old version.
+    fn change(trade) {
+        trade.version += 1
+        trade.changed = os.clock()
+        for (_, player) in trade.sides { trade.step[player] = 0 }
+    }
+
+    // A pet that was freed or money that was spent meanwhile leaves the offer.
+    fn clean(trade) {
+        let fine = true
+        for (_, player) in trade.sides {
+            let here = Table {}
+            for (_, pet) in pets_of(player) { here[pet.Id] = true }
+            for (id, _) in table.clone(trade.pets[player]) {
+                if !here[id] {
+                    trade.pets[player][id] = ()
+                    fine = false
+                }
+            }
+            let have = Monnaie.amount(player) || 0
+            if trade.money[player] > have {
+                trade.money[player] = have
+                fine = false
+            }
+        }
+        trade.fixed = !fine
+        if !fine { change(trade) }
+        return fine
+    }
+
+    fn close(trade, why) {
+        for (_, player) in trade.sides {
+            if trades[player] == trade { trades[player] = () }
+            if player.Parent { tell.FireClient(player, "end", why) }
+        }
+    }
+
+    fn start(one, two) {
+        let trade = Table {
+            sides: [one, two], version: 1, changed: os.clock(), sealed: false, fixed: false,
+            money: Table {}, pets: Table {}, step: Table {},
+        }
+        for (_, player) in trade.sides {
+            trade.money[player] = 0
+            trade.pets[player] = Table {}
+            trade.step[player] = 0
+            trades[player] = trade
+            // The other requests are over.
+            for (asker, _) in invites[player] || Table {} { if asker != one && asker != two { tell.FireClient(asker, "no", player.UserId, "busy") } }
+            invites[player] = ()
+            for (to, list) in invites {
+                if list[player] {
+                    list[player] = ()
+                    tell.FireClient(to, "gone", player.UserId)
+                }
+            }
+        }
+        show(trade)
+    }
+
+    // The store of the kit sauvegarde, or the one of its tests.
+    fn store() {
+        return Keep.Store || DataStoreService.GetDataStore("${Keep.StoreName}_Trades")
+    }
+
+    // The first answer that is written stays. Nil: the store does not answer, and
+    // nobody knows yet.
+    fn decide(id, wish) {
+        for i in 1..=4 {
+            let (ok, said) = pcall({ => return store().UpdateAsync("Trade_${id}", { old => return old || wish }) })
+            if ok && said { return said }
+            if i < 4 { task.wait(i * 2) }
+        }
+        return ()
+    }
+
+    // Takes what this trade holds for the player out of the save, and hands it
+    // over. Nothing waits: both are in the same save.
+    fn hand(player, id, how) {
+        let saved = Sauvegarde.get(player, "Trades")
+        if !saved || !saved.Open || saved.Open.Id != id { return false }
+        let part = if how == "done" { saved.Open.Get } else { saved.Open.Give }
+        saved.Open = ()
+        let bag = Sauvegarde.get(player, "Pets")
+        if luau.len(part.Pets) > 0 {
+            // A game that lost its kit pets keeps them for the day it comes back.
+            bag.List = bag.List || Table {}
+            bag.Next = bag.Next || 1
+            for (_, pet) in part.Pets {
+                if how == "done" {
+                    pet.Id = bag.Next
+                    bag.Next += 1
+                }
+                pet.Out = false
+                table.insert(bag.List, pet)
+            }
+        }
+        Monnaie.give(player, part.Money)
+        show_pets(player)
+        return true
+    }
+
+    // Would everything fit once the trade is done?
+    fn fits(trade) {
+        for (_, player) in trade.sides {
+            let friend = other(trade, player)
+            let after = Monnaie.amount(player) - trade.money[player] + trade.money[friend]
+            if after > Money.Most { return false }
+            let (mine, theirs) = (luau.len(given(trade, player)), luau.len(given(trade, friend)))
+            if theirs > mine && luau.len(pets_of(player)) - mine + theirs > Kinds.MostOwned { return false }
+        }
+        return true
+    }
+
+    fn settle(trade) {
+        let (one, two) = (trade.sides[1], trade.sides[2])
+        let id = HttpService.GenerateGUID(false)
+        let goods = Table {}
+        trade.sealed = true
+        // From here to `show`, nothing waits: both give, or nobody.
+        for (_, player) in trade.sides {
+            let pets = Table {}
+            let list = pets_of(player)
+            for place in luau.range(luau.len(list), 1, -1) {
+                if trade.pets[player][list[place].Id] { table.insert(pets, 1, table.remove(list, place)) }
+            }
+            Monnaie.take(player, trade.money[player])
+            goods[player] = Table { Money: trade.money[player], Pets: pets }
+        }
+        for (_, player) in trade.sides {
+            let saved = Sauvegarde.get(player, "Trades")
+            let friend = goods[other(trade, player)]
+            let copy = Table {}
+            for (_, pet) in friend.Pets { table.insert(copy, table.clone(pet)) }
+            saved.Open = Table { Id: id, Give: goods[player], Get: Table { Money: friend.Money, Pets: copy } }
+            show_pets(player)
+        }
+        show(trade)
+
+        let (kept, answers) = (Table {}, 0)
+        for (_, player) in trade.sides {
+            task.spawn({ =>
+                kept[player] = Sauvegarde.save_now(player)
+                answers += 1
+            })
+        }
+        while answers < 2 { task.wait(0.05) }
+        // One of the two is not written: nobody ever says "done", so each one
+        // takes back what was given, here or at the next visit.
+        let how = "back"
+        if kept[one] && kept[two] {
+            how = decide(id, "done")
+            while !how {
+                // It may be written, or not. Guessing would double or lose.
+                task.wait(10)
+                if !one.Parent && !two.Parent { break }
+                how = decide(id, "done")
+            }
+        }
+        let handed = 0
+        if how { for (_, player) in trade.sides { if hand(player, id, how) { handed += 1 } } }
+        close(trade, if how == "done" { "done" } else { "failed" })
+        if how != "done" { return }
+        for (_, f) in listeners { task.spawn(f, one, two) }
+        // Written without the trade in both saves: its entry has no more use.
+        if handed == 2 && Sauvegarde.save_now(one) && Sauvegarde.save_now(two) {
+            pcall({ => store().RemoveAsync("Trade_${id}") })
+        }
+    }
+
+    fn Echange.active(player) {
+        return trades[player] != ()
+    }
+
+    fn Echange.on_trade(f) {
+        table.insert(listeners, f)
+    }
+
+    // Why this player cannot trade now, or nil.
+    fn stopped(player) {
+        if goods_are_paid && !allowed[player] { return "closed" }
+        let saved = Sauvegarde.get(player, "Trades")
+        if !saved || !Sauvegarde.kept(player) { return "unkept" }
+        if trades[player] || saved.Open { return "busy" }
+        return ()
+    }
+
+    fn blocked(player, by) {
+        let saved = Sauvegarde.get(by, "Trades")
+        return saved != () && saved.Blocked[tostring(player.UserId)] == true
+    }
+
+    fn waiting(to, asker) {
+        let last_time = invites[to] && invites[to][asker]
+        return last_time != () && os.clock() < last_time
+    }
+
+    fn invite(player, friend) {
+        let why = stopped(player)
+        if why { return why }
+        if blocked(friend, player) { return "busy" }
+        if waiting(player, friend) && !stopped(friend) {
+            start(friend, player)
+            return "start"
+        }
+        if waiting(friend, player) { return "sent" }
+        // The same words for a player who is blocked: nobody has to know.
+        let key = "${friend.UserId} ${player.UserId}"
+        if stopped(friend) || blocked(player, friend) || os.clock() < (quiet[key] || 0) { return "busy" }
+        invites[friend] = invites[friend] || Table {}
+        let limit = os.clock() + patience
+        invites[friend][player] = limit
+        tell.FireClient(friend, "invite", player.UserId, player.DisplayName, patience)
+        task.delay(patience, { =>
+            if invites[friend] && invites[friend][player] == limit {
+                invites[friend][player] = ()
+                quiet[key] = os.clock() + again
+                tell.FireClient(friend, "gone", player.UserId)
+                if player.Parent { tell.FireClient(player, "no", friend.UserId, "late") }
+            }
+        })
+        return "sent"
+    }
+
+    fn refuse(player, friend) {
+        if !waiting(player, friend) { return "failed" }
+        invites[player][friend] = ()
+        quiet["${player.UserId} ${friend.UserId}"] = os.clock() + again
+        tell.FireClient(friend, "no", player.UserId, "refused")
+        return "ok"
+    }
+
+    fn block(player, friend, on) {
+        let saved = Sauvegarde.get(player, "Trades")
+        if !saved { return "failed" }
+        let key = tostring(friend.UserId)
+        if on {
+            let count = 0
+            for (_, _) in saved.Blocked { count += 1 }
+            if count >= 500 { return "failed" }
+            refuse(player, friend)
+        }
+        saved.Blocked[key] = if on { true } else { () }
+        player.SetAttribute("TradeBlocked_${key}", if on { true } else { () })
+        return "ok"
+    }
+
+    // The requests about another player.
+    fn about(player, what, value) {
+        let id = Demandes.whole(value, -9007199254740991, 9007199254740991)
+        let friend = id && Players.GetPlayerByUserId(id)
+        if !friend || friend == player { return "failed" }
+        if what == "invite" {
+            if !Demandes.allow(player, "EchangeInvite", 1) { return "failed" }
+            return invite(player, friend)
+        }
+        if what == "refuse" { return refuse(player, friend) }
+        if what == "block" { return block(player, friend, true) }
+        if what == "unblock" { return block(player, friend, false) }
+        if !waiting(player, friend) { return "late" }
+        let why = stopped(player) || stopped(friend)
+        if why { return why }
+        start(friend, player)
+        return "start"
+    }
+
+    fn offer(trade, player, what, value) {
+        if what == "money" {
+            let amount = Demandes.whole(value, 0, Money.Most)
+            if !with_money || !amount || amount > (Monnaie.amount(player) || 0) { return "failed" }
+            if amount == trade.money[player] { return "ok" }
+            trade.money[player] = amount
+        } else {
+            let id = Demandes.whole(value, 1, 9007199254740991)
+            let mine = trade.pets[player]
+            let found = false
+            for (_, pet) in pets_of(player) { if pet.Id == id && Kinds.Pets[pet.Kind] { found = true } }
+            if !id || !found { return "failed" }
+            if !mine[id] && luau.len(given(trade, player)) >= most_pets { return "failed" }
+            mine[id] = if mine[id] { () } else { true }
+        }
+        trade.fixed = false
+        change(trade)
+        show(trade)
+        return "ok"
+    }
+
+    fn agree(trade, player, step, version) {
+        if version != trade.version || os.clock() - trade.changed < lock { return "early" }
+        let friend = other(trade, player)
+        // The second time only counts once both said it a first time.
+        if trade.step[player] != step - 1 || (step == 2 && trade.step[friend] == 0) { return "early" }
+        if !clean(trade) {
+            show(trade)
+            return "changed"
+        }
+        if trade.money[player] + trade.money[friend] == 0 && luau.len(given(trade, player)) + luau.len(given(trade, friend)) == 0 { return "failed" }
+        if !fits(trade) { return "full" }
+        trade.step[player] = step
+        if trade.step[player] == 2 && trade.step[friend] == 2 {
+            // Both are still here, with a save that is kept: `stopped` said so at
+            // the start, and it may have changed.
+            if !Sauvegarde.kept(player) || !Sauvegarde.kept(friend) {
+                close(trade, "unkept")
+                return "unkept"
+            }
+            task.spawn(settle, trade)
+            return "ok"
+        }
+        show(trade)
+        return "ok"
+    }
+
+    fn ask(player, what, value, version) {
+        if !Demandes.allow(player, "Echange", 12) { return "failed" }
+        if what == "invite" || what == "accept" || what == "refuse" || what == "block" || what == "unblock" { return about(player, what, value) }
+        let trade = trades[player]
+        // Once both agreed, nothing can be changed nor stopped any more.
+        if !trade || trade.sealed { return "failed" }
+        if what == "pet" || what == "money" { return offer(trade, player, what, value) }
+        if what == "ready" { return agree(trade, player, 1, value) }
+        if what == "confirm" { return agree(trade, player, 2, value) }
+        if what == "stop" {
+            close(trade, "left")
+            return "ok"
+        }
+        return "failed"
+    }
+
+    Players.PlayerRemoving.Connect({ player =>
+        let trade = trades[player]
+        if trade && !trade.sealed { close(trade, "left") }
+        trades[player] = ()
+        for (asker, _) in invites[player] || Table {} { tell.FireClient(asker, "no", player.UserId, "busy") }
+        invites[player] = ()
+        for (to, list) in invites {
+            if list[player] {
+                list[player] = ()
+                tell.FireClient(to, "gone", player.UserId)
+            }
+        }
+        allowed[player] = ()
+    })
+
+    // A trade that a stopped server or a visit too short left open.
+    fn finish(player) {
+        while player.Parent {
+            let saved = Sauvegarde.get(player, "Trades")
+            if !saved || !saved.Open || trades[player] { return }
+            let id = saved.Open.Id
+            let how = decide(id, "back")
+            if how {
+                hand(player, id, how)
+                return
+            }
+            task.wait(10)
+        }
+    }
+
+    fn check(player) {
+        // Closed until Roblox answers.
+        while player.Parent {
+            let (ok, policy) = pcall({ => return game.GetService("PolicyService").GetPolicyInfoForPlayerAsync(player) })
+            if ok {
+                allowed[player] = policy.IsPaidItemTradingAllowed == true
+                return
+            }
+            task.wait(30)
+        }
+    }
+
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Trades")
+        if !saved { return }
+        for (key, _) in saved.Blocked { player.SetAttribute("TradeBlocked_${key}", true) }
+        if goods_are_paid { task.spawn(check, player) }
+        finish(player)
+    })
+
+    let remote = Instance.new("RemoteFunction")
+    remote.Name = "EchangeAsk"
+    remote.OnServerInvoke = ask
+    remote.Parent = ReplicatedStorage
+    tell.Parent = ReplicatedStorage
+    return Echange
+}
