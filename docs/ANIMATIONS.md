@@ -7,6 +7,9 @@ studio anim DOSSIER                   la liste
 studio anim DOSSIER NOM               contrôle le mouvement et dessine 12 moments, de face et de trois quarts
 studio anim DOSSIER NOM --film        une vidéo courte
 studio anim DOSSIER NOM --rbxm        un KeyframeSequence R6 et un R15 à ouvrir dans Roblox Studio
+studio anim DOSSIER --neuf FICHE      un mouvement depuis « geste saluer » ; voir studio/anim/README.md
+studio anim coach DOSSIER/anims/NOM.anim   relit chaque pose : défaut, instant, mesure, quoi changer
+studio anim DOSSIER --planche              une pose par mouvement, en noir
 ```
 
 Tenir un outil, une poignée, une marche : les mots sont dans `studio/anim/README.md`. `studio anim DOSSIER --suite FICHIER` dessine ce qu'une partie a vraiment montré.
@@ -18,6 +21,7 @@ Des poses avec leur moment, dites avec les mots d'un corps : tourner le buste, p
 ## Ce que le contrôle refuse
 
 - Un pied posé qui glisse, un pied sous le sol, un corps en équilibre impossible sans raison dite.
+- Une main ou un pied qui saute d'un endroit à un autre en un instant.
 - Une articulation au-delà d'un corps humain, un tour brusque entre deux images, un bras qui traverse le buste.
 - Une boucle qui saute, un saut dont le corps ne suit pas une seule courbe de chute.
 - Une arme qui frappe avec le plat de la lame.

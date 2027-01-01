@@ -175,7 +175,7 @@ Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
 
 ## Ce qui peut partir
 
-La liste exacte est dans `a-brancher/depart.txt`, essayée sur une copie du dépôt : sans ces fichiers, `blood check`, `blood lint`, les essais Python restants et deux essais de `desk` passent. Restent :
+La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une copie du dépôt : sans ces fichiers, `blood check`, `blood lint`, les essais Python restants et deux essais de `desk` passent. Restent :
 
 - `studio/native/luau.cpp`, tant que la machine Luau en C++ sert de témoin (`tools/build_luau.py`, `studio/proof/make.blood`) ;
 - `tests/sim/gui/window/Screens.client.luau`, lu par `parity_tests.blood`.
@@ -253,7 +253,6 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 - La ligne de Blood d'une erreur en marche est retrouvée par les mots de la ligne de Luau. Sans ressemblance suffisante, la ligne de Luau est dite, et rien n'est marqué.
 - Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
-- Dans un jeu écrit ici, un bloc n'a ni matière ni transparence : le format `.scene` ne les dit pas. `a-brancher/matiere.patch` les ajoute au format et à `ops` ; la fenêtre les montre alors sans autre changement.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
 - L'historique est une liste à lire : on revient en arrière pas à pas.
 

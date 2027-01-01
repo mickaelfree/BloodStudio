@@ -22,7 +22,8 @@ make game-tools
 - Savoir et changer sans lire les fichiers : `build/studio state games/NOM`, `query`, puis `change … --at REVISION --write`, `undo`, `redo`.
 - Avant de lire un jeu : `build/studio context JEU MOT…` (ou `--who NOM`, `--map`). Lire ensuite seulement les lignes données. `~` marque un lien à vérifier.
 - Avant de fabriquer un modèle, un son, un écran, une animation, une matière, un dessin en pixels, un thème ou une carte : `build/studio find MOT…`, puis `--add JEU`. `--libre` ne montre que ce qui a une licence écrite ; `--licences JEU` dit ce que le jeu a pris sans licence.
-- Pour une matière (sol, mur, tissu…) : `build/studio texture --list`, puis `build/studio texture NOM DOSSIER`. Pour du pixel art : `build/studio pixel recettes`.
+- Pour une matière (sol, mur, tissu…) : `build/studio texture --list`, puis `build/studio texture NOM DOSSIER`. Pour du pixel art : `build/studio pixel recettes`. Un sol sans répétition visible : `build/studio texture --sol DOSSIER NOM…`. Une famille peinte : `aquarelle-*`, vue dans une pièce par `--piece DOSSIER aquarelle`.
+- Un geste : deux lignes (`geste saluer`, `nom bonjour`) dans une fiche, puis `build/studio anim games/NOM --neuf FICHE`. `build/studio anim coach …/NOM.anim` relit chaque pose et dit quoi changer.
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
 - Un kit a été corrigé depuis : `build/studio add JEU --update` montre, `--write` écrit ; les réglages changés restent. Jeu fait par une fiche : `build/studio game JEU`.
 - Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
