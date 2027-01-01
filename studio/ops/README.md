@@ -42,7 +42,21 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 
 Un `id` comme `oufjr2qy2` désigne un objet, pas une ligne. Il vient de ce que l'objet était quand il a été vu la première fois, puis `studio.ids` le garde à travers déplacements et nouveaux noms. Une copie reçoit un nouvel id. `studio.ids` se versionne avec le jeu ; il ne change pas la place.
 
-Si un fichier est changé à la main ou par l'éditeur, un objet garde son id quand il n'y a pas de doute : il n'a pas changé, ou lui seul de son nom a bougé, ou lui seul a changé de nom à la même place. Sinon il reçoit un nouvel id : un id ne désigne jamais un autre objet.
+Si un fichier est changé à la main ou par l'éditeur, un objet garde son id quand il n'y a pas de doute : il n'a pas changé, ou lui seul de son nom a bougé, ou lui seul a changé de nom à la même place. Sinon il reçoit un nouvel id, plutôt que celui d'un autre.
+
+Ce qui est un objet :
+
+| Dans | Objets | `set` accepte |
+| --- | --- | --- |
+| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) |
+| `maps/*.place` | chaque modèle posé | `Position`, `Turn`, `Model` |
+| `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
+| `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |
+| jeu reçu de Roblox | chaque objet de la place | toute propriété que `studio/rbxl` sait écrire |
+
+Le reste (scripts, sons, images, parties) se change dans son fichier.
+
+Dans un jeu reçu de Roblox, un changement devient des lignes de `changes/studio.edit`, ou d'un fichier qui vient après les autres `.edit`. L'id vient du chemin dans `base/Place.rbxl` ; il reste le même après un envoi, qui remplace cette base. Si un objet est déplacé en ligne par quelqu'un d'autre, il reçoit un nouvel id.
 
 ## Opérations
 
@@ -52,7 +66,7 @@ Ne change rien. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`,
 
 ### `query DOSSIER [filtres] [--limit N] [--after PLUS] [--full]`
 
-Ne change rien. Les filtres s'ajoutent : `--id`, `--zone` (fichier, son nom court, ou dossier de la place), `--class`, `--name` (partie du nom, sans la casse), `--setting NOM` ou `NOM=VALEUR`, `--uses RESSOURCE`, `--near X Y Z RAYON`. 20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` ; il ne vaut que pour sa révision. `--full` ajoute toutes les propriétés ; `--id` aussi.
+Ne change rien. Les filtres s'ajoutent : `--id`, `--zone` (fichier, son nom court, ou dossier de la place), `--class`, `--name` (partie du nom, sans la casse), `--setting NOM` ou `NOM=VALEUR`, `--uses RESSOURCE`, `--near X Y Z RAYON`. `--zone` d'un jeu reçu est un chemin, `Workspace/Map`. 20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` ; il ne vaut que pour sa révision. `--full` ajoute toutes les propriétés ; `--id` aussi.
 
 ### `change DOSSIER [--at RÉVISION] [--write] [--key CLÉ] [--drag GESTE] OPÉRATION`
 
@@ -68,6 +82,10 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `delete ID` | supprime |
 | `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
 | `add FICHIER Model NOM X Y Z [QUARTS]` | pose un modèle dans un `.place` |
+| `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
+| `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
+
+Sur un écran, `move ID DX DY` compte en pixels. Dans un jeu reçu, déplacer un modèle déplace ses blocs. `notes` dit ce qu'il faut savoir : fichier venu d'une fiche, script qui garde l'ancien nom, valeur qui n'a pas pu être copiée.
 
 Plusieurs opérations en une fois : `--do "move ID 3 0 0" --do "delete ID"`, ou `--from FICHIER` (`-` pour l'entrée), une par ligne. Une valeur avec des espaces se met entre guillemets dans une ligne.
 
@@ -86,3 +104,33 @@ Annuler : `undo`.
 - `studio.ids`, à versionner : les identités.
 - `.studio/`, local, ignoré par Git : le journal. Le supprimer perd l'historique, pas le jeu.
 - Une commande tuée pendant l'écriture est annulée ou finie par la suivante.
+
+## Taille des réponses
+
+Octets, mesurés sur la ligne de commande :
+
+| | RoyaumeMine | Jeu reçu de 50 011 objets |
+| --- | --- | --- |
+| tous les objets, page après page | 75 029 | 5 835 010 |
+| `state` | 919 | 1 074 |
+| `query` sans filtre, 20 objets | 2 877 | 2 383 |
+| `query` avec zone et nom | 1 397 | 394 |
+| `query --near` | 717 | 379 |
+| temps d'un `query` | 10 ms | 0,2 s |
+
+## Limites
+
+- `state` ne fabrique pas les formes `.sculta` : `studio check` le fait.
+- Un changement fait par l'éditeur ou à la main n'est pas dans le journal. Il est vu (`CHANGED_OUTSIDE`) et jamais écrasé, mais `undo` ne sait pas le reprendre.
+- Écrire plusieurs fichiers n'est d'un seul coup que pour les programmes qui passent par ici : un autre, qui lit au même moment sans le verrou, peut voir un fichier déjà changé et l'autre pas encore.
+- Les éléments dans un `repeat` ou une `piece` changent partout où ils servent.
+- Le journal garde tous ses événements ; rien ne les efface.
+
+## Preuves
+
+`blood test ops`, depuis `studio/`, avec `build/studio` et `build/bloodstudio-ops` à jour :
+
+- `first_tests.blood` : un minerai de RoyaumeMine bouge de 3 studs, revient, repart ; la place construite, relue par `rbxlx`, n'a que ce changement ; les parties passent encore.
+- `size_tests.blood` : même chose sur un jeu reçu de 50 001 objets ; après `undo`, la place est celle de départ, octet pour octet.
+- `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre.
+- `screen_tests.blood` : chaque élément de chaque écran des kits change seul.

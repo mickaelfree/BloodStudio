@@ -1,4 +1,403 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// The objects of a game received from Roblox: base + src + changes, put
+// together by `project`. Here each of them keeps its stable name, and a change
+// becomes lines of changes/*.edit.
+//
+// An object of the original file is known by its path in that file. What was
+// added here, and the names that a new original file would forget, are in
+// `studio.ids`.
 namespace ops
-/// A game received from Roblox, with its changes.
-struct Live { things: Vec<Thing> }
+
+/// One line of `studio.ids` about this kind of game.
+///   base  the object at this path of the original file is called so
+///   now   the object at this path of the game, as it was last written
+@derive(Eq)
+struct LiveName { id: str, kind: str, path: str, class_name: str }
+
+struct Live {
+    place: rbxl.Place,
+    // Objects in the order of the file, and their names.
+    all: Vec<i32>,
+    ids: Map<i32, str>,
+    by_id: Map<str, i32>,
+    names: Vec<LiveName>,
+    stamp: str,
+}
+
+priv const WRITTEN: str = "# Written by studio change. You may add your own lines in another file."
+
+fn live_names(names: Names, stamp: str) -> (Vec<LiveName>, bool) {
+    for file in names.files.keys_view() {
+        if !file.starts_with("$BASE ") { continue }
+        let rows = names.files.lookup(file) ?? []
+        return ([LiveName { id: r.id.clone(), kind: r.class_name.clone(), path: r.name.clone(), class_name: r.key.clone() } for r in rows], file == "$BASE $stamp")
+    }
+    ([], true)
+}
+
+fn live_text(live: Live) -> str {
+    if live.names.is_empty() { return "" }
+    let out = "$BASE ${live.stamp}\n"
+    for n in live.names { out.push(" ${n.id}\t${n.kind}\t${n.path}\t${n.class_name}\n") }
+    out
+}
+
+/// The original file, its scripts and its changes, as `studio build` does.
+/// `names` comes from this original file when `same` is true.
+fn open_live(base: [u8], scripts: Vec<project.File>, pages: Vec<Page>, names: Vec<LiveName>, same: bool, stamp: str) -> Live fails { Refused } {
+    let files = Vec.new<project.File>()
+    for s in scripts { files.push(s.clone()) }
+    for p in pages { if p.there && p.path.starts_with("changes/") { files.push(project.File { path: p.path.clone(), data: std.bytes.of_str(p.text) }) } }
+    let first = rbxl.open(base) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "$BASE: $reason") }
+    let built = project.build(base, files) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "$BASE: $reason") }
+    if !built.issues.is_empty() { fail refuse("BUILD", "${built.issues[0].path}: ${built.issues[0].message}") }
+    let last = if built.data == base { first.clone() } else { rbxl.open(built.data) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "the game does not read back: $reason") } }
+    let from = followed(first, last, built.changes)
+
+    // A new original file: what was written before tells who is who.
+    let said = Map.new<str, str>()
+    for n in names { if n.kind == (if same { "base" } else { "now" }) { said.insert("${n.path}\t${n.class_name}", n.id.clone()) } }
+    let used = Set.new<str>()
+    let out = Live { all: last.all(), ids: Map.new<i32, str>(), by_id: Map.new<str, i32>(), names: [], stamp: stamp.clone(), place: last }
+    let origin = Map.with_capacity<i32, str>(first.all().len())
+    for id in first.all() { if said.lookup("${first.path(id)}\t${first.class_name(id)}") is .Some(known) { if used.insert(known.clone()) { origin.insert(id, known) } } }
+    for id in first.all() {
+        let path = first.path(id)
+        if origin.lookup(id) is .Some(known) { out.names.push(LiveName { id: known, kind: "base", path, class_name: first.class_name(id) }); continue }
+        let made = make_id(BASE, path, used)
+        let _ = used.insert(made.clone())
+        if made != make_id(BASE, path, Set.new<str>()) { out.names.push(LiveName { id: made.clone(), kind: "base", path, class_name: first.class_name(id) }) }
+        origin.insert(id, made)
+    }
+    let added = Map.new<str, str>()
+    for n in names { if n.kind == "now" { added.insert("${n.path}\t${n.class_name}", n.id.clone()) } }
+    for id in out.all {
+        let path = out.place.path(id)
+        let class = out.place.class_name(id)
+        let name = ""
+        if from.lookup(id) is .Some(old) { name = origin.lookup(old) ?? "" }
+        else if added.lookup("$path\t$class") is .Some(known) { if !used.contains(known) { name = known } }
+        if name.is_empty() { name = make_id("added", path, used) }
+        let _ = used.insert(name.clone())
+        if name != make_id(BASE, path, Set.new<str>()) { out.names.push(LiveName { id: name.clone(), kind: "now", path, class_name: class }) }
+        out.by_id.insert(name.clone(), id)
+        out.ids.insert(id, name)
+    }
+    out
+}
+
+/// For each object of the game that was in the original file, which one it was.
+/// `project` says what moved, left and came; everything else stayed in order.
+priv fn followed(first: rbxl.Place, last: rbxl.Place, changes: Vec<str>) -> Map<i32, i32> {
+    let out = Map.new<i32, i32>()
+    let (gone, come) = (Set.new<i32>(), Set.new<i32>())
+    let pairs = Vec.new<(i32, i32)>()
+    for c in changes {
+        if c.starts_with("- ") { if first.find(c[2..c.len()]) is .Some(id) { let _ = gone.insert(id) }; continue }
+        if c.starts_with("+ ") { if last.find(c[2..c.len()]) is .Some(id) { let _ = come.insert(id) }; continue }
+        // A name may hold an arrow: both sides must exist.
+        let at: u64 = 0
+        while true {
+            let cut = c.find_from(" → ", at) ?? break
+            at = cut + 1
+            let (a, b) = (first.find(c[0..cut]), last.find(c[cut + 5..c.len()]))
+            if a is .Some(old) && b is .Some(new) { let _ = gone.insert(old); let _ = come.insert(new); pairs.push((new, old)); break }
+        }
+    }
+    pairs.push((-1, -1))
+    let i: u64 = 0
+    while i < pairs.len() {
+        let (new, old) = pairs[i]
+        i += 1
+        if new != -1 { out.insert(new, old) }
+        let a = [id for id in first.children(old) if !gone.contains(id)]
+        let b = [id for id in last.children(new) if !come.contains(id)]
+        for n in 0..std.num.min(a.len(), b.len()) {
+            // Never pair two objects that are visibly not the same.
+            if first.class_name(a[n]) == last.class_name(b[n]) && first.name(a[n]) == last.name(b[n]) { pairs.push((b[n], a[n])) }
+        }
+    }
+    out
+}
+
+/// The object as an answer shows it. `full` reads every property.
+fn Live.thing(l: Live, id: i32, full: bool) -> Thing {
+    let p = l.place
+    let t = Thing { id: l.ids.lookup(id) ?? "", class_name: p.class_name(id), name: p.name(id), file: BASE, path: p.path(id) }
+    if p.get(id, "CFrame") is .Some(frame) {
+        let w = std.text.split_whitespace(frame)
+        if w.len() == 12 { t.props.push(prop("Position", "${w[0]} ${w[1]} ${w[2]}")) }
+    }
+    if !full { if p.get(id, "Value") is .Some(v) { t.props.push(prop("Value", clipped(v))) }; return t }
+    for name in p.properties(id) {
+        if name == "Name" { continue }
+        let v = p.get(id, name) ?? "?"
+        // A type that nobody here can read or change says nothing useful.
+        if v != "?" { t.props.push(prop(name, if name == "Source" { "${v.len()} bytes, in src/" } else { clipped(v) })) }
+    }
+    t
+}
+
+priv fn clipped(text: str) -> str { if text.len() > 400 { "${text[0..text.floor_char_boundary(400)]}… (${text.len()} bytes)" } else { text.clone() } }
+
+/// A path as a line of an .edit file wants it.
+priv fn edit_word(text: str) -> str {
+    if text.is_empty() { return "%" }
+    if !text.contains(" ") && !text.contains("\"") && !text.contains("\t") { return text.clone() }
+    "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+}
+
+// The last name of a path, escaped as in the path, without its rank.
+priv fn last_name(path: str) -> str {
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    let open = leaf.rfind("[") ?? leaf.len()
+    leaf[0..open].clone()
+}
+
+/// What one request writes: lines to add, objects it touches.
+struct LiveWork { live: Live, lines: Vec<str>, touched: Vec<str>, notes: Vec<str> }
+
+/// The game as a request leaves it.
+struct Next { pages: Vec<Page>, live: Option<Live>, touched: Vec<str>, notes: Vec<str> }
+
+
+priv fn LiveWork.say(mut w: LiveWork, id: i32) { let name = w.live.ids.lookup(id) ?? ""; if !w.touched.contains(name) { w.touched.push(name) } }
+
+fn LiveWork.set(mut w: LiveWork, id: i32, typed: str, value: str) fails { Refused } {
+    let cut = typed.find(":") ?? typed.len()
+    let name = typed[0..cut].clone()
+    let kind = if cut < typed.len() { typed[cut + 1..typed.len()].clone() } else { "" }
+    let class = w.live.place.class_name(id)
+    if name == "Parent" { fail refuse("BAD_REQUEST", "use into ID PARENT to change the parent") }
+    if name == "Source" && (class == "Script" || class == "LocalScript" || class == "ModuleScript") { fail refuse("NOT_POSSIBLE", "the code of a script is changed in its file in src/") }
+    let real = w.live.place.kind(id, name) ?? kind
+    let text = value.replace("\r", "\\r").replace("\n", "\\n").trim()
+    let line = text.clone()
+    if real == "Ref" && text != "nil" {
+        if w.live.by_id.lookup(text) is .Some(other) { text = w.live.place.path(other) }
+        line = edit_word(text)
+    }
+    w.live.place.set(id, name, kind, text) catch { rbxl.Bad { reason } => fail refuse(if reason.contains("not stored") { "UNKNOWN_PROPERTY" } else { "BAD_REQUEST" }, reason) }
+    w.lines.push("set ${edit_word(w.live.place.path(id))} $typed $line".trim_end())
+    w.say(id)
+}
+
+priv fn LiveWork.shift(mut w: LiveWork, id: i32, by: Vec<f64>) -> bool fails { Refused } {
+    let frame = std.text.split_whitespace(w.live.place.get(id, "CFrame") ?? "")
+    if frame.len() != 12 { return false }
+    let at = std.text.split_whitespace(shifted("${frame[0]} ${frame[1]} ${frame[2]}", by)?)
+    for i in 0u64..3 { frame[i] = at[i].clone() }
+    w.set(id, "CFrame", std.text.join(frame, " "))?
+    true
+}
+
+priv fn LiveWork.below(w: LiveWork, id: i32) -> Vec<i32> {
+    let out: Vec<i32> = [id]
+    let i: u64 = 0
+    while i < out.len() { for c in w.live.place.children(out[i]) { out.push(c) }; i += 1 }
+    out
+}
+
+// A model has no place of its own: its blocks move, and its pivot with them.
+priv fn LiveWork.move_by(mut w: LiveWork, id: i32, by: Vec<f64>) fails { Refused } {
+    let solid = w.live.place.kind(id, "size").is_some()
+    if !solid && w.live.place.kind(id, "CFrame").is_some() { let _ = w.shift(id, by)?; return }
+    let moved: u64 = 0
+    for one in w.below(id) {
+        if w.live.place.kind(one, "size").is_some() { if w.shift(one, by)? { moved += 1 }; continue }
+        let pivot = std.text.split_whitespace(w.live.place.get(one, "WorldPivotData") ?? "")
+        if pivot.len() == 12 {
+            let at = std.text.split_whitespace(shifted("${pivot[0]} ${pivot[1]} ${pivot[2]}", by)?)
+            for i in 0u64..3 { pivot[i] = at[i].clone() }
+            w.set(one, "WorldPivotData", std.text.join(pivot, " "))?
+        }
+    }
+    if moved == 0 { fail refuse("UNKNOWN_PROPERTY", "${w.live.place.path(id)} has no block to move") }
+}
+
+priv fn LiveWork.service(w: LiveWork, id: i32, what: str) fails { Refused } {
+    if w.live.place.parent(id) < 0 { fail refuse("NOT_POSSIBLE", "${w.live.place.path(id)} is a service: it cannot be $what") }
+}
+
+priv fn LiveWork.target(w: LiveWork, word: str) -> i32 fails { Refused } {
+    if w.live.by_id.lookup(word) is .Some(id) { return id }
+    w.live.place.find(word) ?? fail refuse("NOT_FOUND", "$word is not an id nor a path of this game")
+}
+
+priv fn LiveWork.born(mut w: LiveWork, class_name: str, name: str, parent: i32, mut used: Set<str>) -> i32 fails { Refused } {
+    if class_name == "Script" || class_name == "LocalScript" || class_name == "ModuleScript" { fail refuse("NOT_POSSIBLE", "a script is added as a file in src/") }
+    let up = w.live.place.path(parent)
+    let id = w.live.place.add(class_name, name, parent) catch { rbxl.Bad { reason } => fail refuse("BAD_REQUEST", reason) }
+    let path = w.live.place.path(id)
+    w.lines.push("add ${edit_word(up)} $class_name ${edit_word(last_name(path))}")
+    let made = make_id("added", path, used)
+    let _ = used.insert(made.clone())
+    w.live.ids.insert(id, made.clone())
+    w.live.by_id.insert(made, id)
+    w.say(id)
+    id
+}
+
+/// The same object and what it holds, beside it. Like in Roblox, a link to
+/// something inside the copied object goes to the copy of that thing.
+priv fn LiveWork.twin(mut w: LiveWork, id: i32, mut used: Set<str>) -> i32 fails { Refused } {
+    let old = w.below(id)
+    let new = Map.new<i32, i32>()
+    for one in old {
+        let up = w.live.place.parent(one)
+        let parent = if one == id { up } else { new.lookup(up) ?? up }
+        let made = w.born(w.live.place.class_name(one), w.live.place.name(one), parent, mut used)?
+        new.insert(one, made)
+    }
+    let lost = Set.new<str>()
+    for one in old {
+        let twin = new.lookup(one) ?? -1
+        let class = w.live.place.class_name(one)
+        for name in w.live.place.properties(one) {
+            if name == "Name" { continue }
+            let v = w.live.place.get(one, name) ?? "?"
+            if v == "?" { if name != "UniqueId" && name != "HistoryId" && name != "SourceAssetId" { let _ = lost.insert("$class.$name") }; continue }
+            if w.live.place.kind(one, name) == .Some("Ref") && v != "nil" {
+                if w.live.place.find(v) is .Some(far) { if new.lookup(far) is .Some(mine) { v = w.live.place.path(mine) } }
+            }
+            if v == (w.live.place.get(twin, name) ?? "?") { continue }
+            w.set(twin, name, v) catch { Refused { .. } => { let _ = lost.insert("$class.$name") } }
+        }
+    }
+    if !lost.is_empty() { w.notes.push("not copied, this version cannot write them: ${std.text.join(lost.items_view().to_vec(), ", ")}") }
+    new.lookup(id) ?? id
+}
+
+fn live_apply(mut w: LiveWork, op: Op, mut used: Set<str>) fails { Refused } {
+    let a = op.words
+    let verb = a[0].clone()
+    if verb == "add" {
+        if a.len() != 4 && a.len() != 7 && a.len() != 10 { fail refuse("BAD_REQUEST", "write: add PARENT CLASS NAME, then X Y Z and W H D for a block") }
+        let up = w.target(a[1])?
+        let id = w.born(a[2], a[3], up, mut used)?
+        if a.len() > 4 {
+            let at = [short(n)? for n in triple(a[4..7].to_vec(), 0)?]
+            w.set(id, "CFrame:CFrame", "${std.text.join(at, " ")} 1 0 0 0 1 0 0 0 1")?
+        }
+        if a.len() > 7 { w.set(id, "Size", std.text.join([short(n)? for n in triple(a[7..10].to_vec(), 0)?], " "))? }
+        return
+    }
+    if a.len() < 2 { fail refuse("BAD_REQUEST", FORMS) }
+    let id = w.target(a[1])?
+    if verb == "move" { need(op, 5, 5, "move ID DX DY DZ")?; return w.move_by(id, triple(a, 2)?)? }
+    if verb == "put" || (verb == "set" && a.len() > 3 && a[2] == "Position" && w.live.place.kind(id, "Position").is_none()) {
+        let to = triple(a, if verb == "put" { 2 } else { 3 })?
+        let now = w.live.thing(id, false).prop("Position") ?? fail refuse("NOT_POSSIBLE", "${w.live.place.path(id)} has no position of its own: use move")
+        let from = triple([now], 0)?
+        let _ = w.shift(id, [to[0] - from[0], to[1] - from[1], to[2] - from[2]])?
+        return
+    }
+    if verb == "set" {
+        need(op, 4, 64, "set ID PROPERTY VALUE")?
+        if a[2] == "Name" { w.service(id, "renamed")?; return w.rename(id, a[3])? }
+        return w.set(id, a[2], std.text.join(a[3..a.len()].to_vec(), " "))?
+    }
+    if verb == "rename" { need(op, 3, 3, "rename ID NAME")?; w.service(id, "renamed")?; return w.rename(id, a[2])? }
+    if verb == "delete" {
+        need(op, 2, 2, "delete ID")?
+        w.service(id, "deleted")?
+        for one in w.below(id) { w.say(one) }
+        w.lines.push("remove ${edit_word(w.live.place.path(id))}")
+        for one in w.below(id) { let name = w.live.ids.remove(one) ?? ""; let _ = w.live.by_id.remove(name) }
+        w.live.place.remove(id) catch { rbxl.Bad { reason } => fail refuse("NOT_POSSIBLE", reason) }
+        return
+    }
+    if verb == "into" {
+        need(op, 3, 3, "into ID PARENT")?
+        w.service(id, "moved")?
+        let up = w.target(a[2])?
+        if w.below(id).contains(up) { fail refuse("BAD_REQUEST", "an object cannot go inside itself") }
+        for one in w.below(id) { w.say(one) }
+        w.lines.push("move ${edit_word(w.live.place.path(id))} ${edit_word(w.live.place.path(up))}")
+        w.live.place.move_to(id, up) catch { rbxl.Bad { reason } => fail refuse("NOT_POSSIBLE", reason) }
+        return
+    }
+    if verb == "copy" {
+        if a.len() != 2 { need(op, 5, 5, "copy ID, or copy ID DX DY DZ")? }
+        w.service(id, "copied")?
+        let count = w.below(id).len()
+        if count > 500 { fail refuse("NOT_POSSIBLE", "${w.live.place.path(id)} holds $count objects: copy at most 500 at once") }
+        let new = w.twin(id, mut used)?
+        if a.len() == 5 { w.move_by(new, triple(a, 2)?)? }
+        return
+    }
+    fail refuse("BAD_REQUEST", "$verb is not an operation: $FORMS")
+}
+
+priv fn LiveWork.rename(mut w: LiveWork, id: i32, name: str) fails { Refused } {
+    let before = w.live.place.path(id)
+    for one in w.below(id) { w.say(one) }
+    w.live.place.set_bytes(id, "Name", std.bytes.of_str(name)) catch { rbxl.Bad { reason } => fail refuse("BAD_REQUEST", reason) }
+    w.lines.push("rename ${edit_word(before)} ${edit_word(last_name(w.live.place.path(id)))}")
+}
+
+/// Add the lines to the last .edit file, or to a new one that comes last.
+fn edit_page(mut pages: Vec<Page>, lines: Vec<str>) {
+    let last = pages.len()
+    for i in 0..pages.len() {
+        if !pages[i].path.starts_with("changes/") || !pages[i].path.ends_with(".edit") || !pages[i].there { continue }
+        if last == pages.len() || std.text.cmp(pages[i].path, pages[last].path) == .Greater { last = i }
+    }
+    if last == pages.len() || !pages[last].text.starts_with(WRITTEN) {
+        let path = "changes/studio.edit"
+        if last < pages.len() && std.text.cmp(pages[last].path, path) != .Less { path = "${pages[last].path[0..pages[last].path.len() - 5]}~.edit" }
+        pages.push(Page { path, text: "$WRITTEN\n", there: true, things: [] })
+        last = pages.len() - 1
+    }
+    let all = pages[last].text.lines()
+    for line in lines {
+        // The same property set again, with nothing but values in between: one line is enough.
+        if line.starts_with("set ") {
+            let head = set_head(line)
+            let i = all.len()
+            while i > 0 && all[i - 1].starts_with("set ") {
+                i -= 1
+                if set_head(all[i]) == head { let _ = all.try_remove(i); break }
+            }
+        }
+        all.push(line.clone())
+    }
+    pages[last].text = "${std.text.join(all, "\n")}\n"
+}
+
+// `set PATH PROPERTY`, the quotes of the path included.
+priv fn set_head(line: str) -> str {
+    let i: u64 = 4
+    if line.len() > 4 && line.byte(4) == 34 {
+        i += 1
+        while i < line.len() && line.byte(i) != 34 { i += if line.byte(i) == 92 { 2 } else { 1 } }
+    }
+    while i < line.len() && line.byte(i) != 32 { i += 1 }
+    i += 1
+    while i < line.len() && line.byte(i) != 32 && line.byte(i) != 58 { i += 1 }
+    line[0..std.num.min(i, line.len())].clone()
+}
+
+/// The names to keep after a change: where each object is now.
+fn LiveWork.names(w: LiveWork) -> Vec<LiveName> {
+    let out = [n.clone() for n in w.live.names if n.kind == "base"]
+    for id in w.live.place.all() {
+        let path = w.live.place.path(id)
+        let name = w.live.ids.lookup(id) ?? ""
+        if name != make_id(BASE, path, Set.new<str>()) { out.push(LiveName { id: name, kind: "now", path, class_name: w.live.place.class_name(id) }) }
+    }
+    out
+}
+
+/// The game read again from its files must be the one that was prepared.
+fn same_live(a: Live, b: Live) -> str {
+    let (x, y) = (a.place.all(), b.place.all())
+    if x.len() != y.len() { return "${x.len()} objects were expected, ${y.len()} came back" }
+    for id in x {
+        let name = a.ids.lookup(id) ?? ""
+        let .Some(other) = b.by_id.lookup(name) else { return "${a.place.path(id)} lost its name" }
+        if a.place.path(id) != b.place.path(other) { return "${a.place.path(id)} came back as ${b.place.path(other)}" }
+    }
+    ""
+}
