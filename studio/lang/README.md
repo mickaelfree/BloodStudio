@@ -6,6 +6,9 @@ studio lang JEU                   relève les textes, garde les traductions, éc
 studio lang JEU --source fr       dit la langue du jeu (sinon : la fiche, puis l'anglais), retenue ensuite
 studio lang JEU --dry             le rapport seul
 studio lang JEU --play [LANGUE]   joue play/ et dit les textes vus à l'écran sans traduction
+studio lang JEU --ux [LANGUE]     les textes qui ne tiennent pas : langue, écran, appareil ; --images DOSSIER
+studio lang JEU --why TEXTE       par quel chemin un texte arrive à l'écran, du label au réglage
+studio lang X.fiche --fiche Y     la fiche dans la langue de sa ligne « langue en » ou « langue fr »
 studio lang JEU --double COPIE    une copie aux textes deux fois plus longs, pour studio ux
 studio lang kits                  la même chose pour tous les kits : kits/langues/textes.csv
 ```
@@ -31,26 +34,57 @@ Une personne ou une IA complète les cases vides de `langues/textes.csv`, puis r
 
 ## Le rapport
 
-`new` nouveau, `changed` même place mais autre texte (l'ancienne traduction part dans `anciens.csv`), `gone` parti, `back` revenu, `broken` trous différents du texte (jamais montré au joueur), `missing` par langue, `left_out` mots qui ressemblent à des noms du code, `unread` fichiers illisibles. Français et anglais sont toujours demandés ; une autre langue, dès sa première traduction.
+`new` nouveau, `changed` même place mais autre texte (l'ancienne traduction part dans `anciens.csv`), `gone` parti, `back` revenu, `broken` trous différents du texte (jamais montré au joueur), `missing` par langue, `plurals` textes à nombre sans leur forme pour 1, `guessed` traduits mot à mot depuis les noms des fiches (à relire), `glued` morceaux ajoutés un par un, à écrire en une phrase, `left_out` mots qui sont des noms du code, `unread` fichiers illisibles. Français et anglais sont toujours demandés ; une autre langue, dès sa première traduction.
 
-Un texte sans traduction s'affiche en anglais, sinon comme le jeu l'a écrit. Jamais une clé.
+Un texte sans traduction s'affiche en anglais, sinon comme le jeu l'a écrit. Jamais une clé. Une phrase sans traduction reste entière : jamais à moitié dans une autre langue.
+
+## Une phrase entière par langue
+
+| Le script écrit | Le tableau contient |
+| --- | --- |
+| `"${n} player${if n > 1 { "s" } else { "" }}"` | `{1} player` et `{1} players` |
+| `string.format("%d %s", n, if n > 1 { "pets" } else { "pet" })` | `{1:int} pet` et `{1:int} pets` |
+| `"${Settings.New} ${nom}"`, avec `New: "New pet:"` | `New pet: {1}` : la traduction place le nom où elle veut |
+| `texte ..= " left"` | rien d'entier : le rapport le dit dans `glued` |
+
+Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient `1 player` en anglais.
+
+## La fiche dans une autre langue
+
+`langue en` dans une fiche écrite en français : la même fiche, ligne pour ligne, avec ses noms en anglais. Les noms viennent de `kits/langues/noms.csv` ; `Pioche en fer` y est lu comme `Pioche`, `fer` et l'ordre des mots : `Iron Pickaxe`. Un nom inconnu reste tel quel et sort dans `unknown` : ajouter sa ligne dans `noms.csv`. De l'anglais vers le français, seulement les noms écrits en entier dans la table : l'accord (bleu, bleue) ne se devine pas. Changer la langue d'un jeu en ligne change les noms que les sauvegardes gardent.
+
+## Japonais, chinois, coréen, arabe
+
+![La même boutique en japonais, coréen, chinois et arabe](images/alphabets.png)
+
+| | Essayé dans le simulateur |
+| --- | --- |
+| Relever, traduire, trous, ordre des mots, nombre dans le mot | oui, les quatre |
+| Pluriels | arabe : six formes ; les trois autres n'en ont qu'une |
+| Arabe de droite à gauche | un texte écrit à gauche passe à droite (`FromRight`) ; les boutons et les listes ne changent pas de côté |
+| Chiffres | toujours 0-9 |
+| Fin de ligne | sans espace, le simulateur et `studio ux` coupent entre deux lettres : `between_letters` les compte, ce n'est pas un défaut |
+| Largeur des lettres | approchée : 1 par lettre japonaise, chinoise ou coréenne, 0,6 par lettre arabe |
+
+L'image est dessinée par un navigateur avec ses polices. Les polices de Roblox et son sens d'écriture arabe ne se voient que dans Roblox Studio : à y essayer avant de publier. Si l'arabe s'y aligne déjà tout seul, mettre `FromRight: false`.
 
 ## Comment un texte est trouvé
 
-Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Le lien entre fichiers est le nom de la clé : il trouve un peu trop plutôt que pas assez.
+Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`, tableau des scores…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Entre deux tables, le lien est le nom de la clé, mais seulement dans les fichiers d'où l'objet peut venir. Un message est suivi par le nom de son remote, un attribut par la forme de son nom (`Level_*`), et une fonction qui rend ce qu'on lui donne est lue depuis chaque appel. En cas de doute, il trouve un peu trop plutôt que pas assez : `--why` dit pourquoi.
 
 | Fichier | Rôle |
 | --- | --- |
 | `gather.blood` `flow.blood` `text.blood` | lire, suivre, reconnaître un texte |
 | `sheet.blood` `merge.blood` | le tableau, et ce qui a changé |
 | `module.blood` | les langues écrites pour le kit |
-| `try.blood` | la copie jouée ou allongée |
+| `names.blood` | les noms des fiches d'une langue à l'autre |
+| `try.blood` `fit.blood` | la copie jouée ou allongée ; les écrans dans chaque langue |
 | `main.blood` | la commande et son rapport |
 
 ## Limites
 
 - Un écran fait dans Roblox Studio, gardé dans le fichier d'un jeu importé, n'est pas relevé ; `--play` voit ses textes.
-- Le message de `Kick` est dans le tableau, mais Roblox le montre tel que le serveur l'écrit : il reste dans la langue du jeu.
+- Le message de `Kick` et les noms du tableau des scores sont dans le tableau, mais Roblox les montre tels que le serveur les écrit : ils restent dans la langue du jeu.
 - La lettre dessinée sur une tuile du kit `menu` reste celle du nom d'origine.
 - Dans un trou, un mot qui est aussi le nom d'un joueur présent n'est pas traduit.
 - Le simulateur donne les mêmes objets du monde à tous les joueurs : les panneaux du monde en deux langues à la fois ne s'y prouvent pas. Les écrans, si.
