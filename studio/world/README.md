@@ -67,5 +67,6 @@ Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 | `blocks.blood` | de la grille aux blocs |
 | `decor.blood` | modèles, points de vue, place des décors |
 | `check.blood` | la preuve |
+| `walk.blood` | où un corps peut aller : les règles de `studio/robot/ground.blood`, comparées point par point par une épreuve |
 | `terrain.blood` | `SmoothGrid` et les deux fichiers `.rbxl` |
 | `make.blood` `script.blood` `main.blood` | les fichiers du jeu et la commande |
