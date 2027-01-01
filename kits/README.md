@@ -11,7 +11,8 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
 | `boutique` | objets contre monnaie, avec effets |
-| `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` |
+| `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
+| `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |
 | `quotidien` | un cadeau par jour |
 | `codes` | des codes cadeau que le serveur seul connaît, avec dates et nombre d'usages ; plus de gains quand un ami est là, l'invitation officielle, et un merci aux deux ; la liste est dans `code/server/CodesListe.blood` |
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
