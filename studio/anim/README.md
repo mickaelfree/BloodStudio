@@ -9,6 +9,8 @@ Le but, les contrôles et les commandes : [`docs/ANIMATIONS.md`](../../docs/ANIM
 | `blocks.blood` | le même moment en R6, sans coude ni genou |
 | `check.blood` | ce qui est refusé, mesuré soixante fois par seconde |
 | `recipe.blood` | une fiche de deux mots aux poses d'un mouvement |
+| `coach.blood`, `sketch.blood` | le contrôleur et ses dessins |
+| `skeleton.blood` | les points d'un squelette complet |
 | `module.blood` | les mouvements pour le kit |
 | `cli/` | la commande et les images |
 
@@ -49,6 +51,22 @@ fois 3                combien de fois
 `anim DOSSIER --neuf FICHE` écrit le mouvement, le contrôle et le dessine. Seule la ligne `geste` est obligatoire. Le fichier se change ensuite à la main : la fiche ne l'écrase plus.
 
 `anim kits/mouvements --avec games/NOM --code games/NOM/code/shared/MouvementsPoses.blood` : les mouvements du jeu avec ceux du kit ; à nom égal, celui du jeu gagne.
+
+## Le contrôleur
+
+`anim coach DOSSIER/anims/NOM.anim` relit chaque pose : le défaut, son instant, sa mesure et quoi changer. En plus des refus de `check.blood` : arme dans le sol, coup sans élan ou sans retombée, membre qui part avant le bassin, mauvais côté, pose trop proche de la précédente. Il rend 2 s'il reste une faute, 0 sinon ; les conseils ne comptent pas.
+
+Il dessine `NOM-atelier.png` : côté gauche bleu, côté droit orange, milieu gris, squelette par-dessus, et l'ombre de chaque pose à 120 points. Un pied dans le sol ou qui glisse est corrigé dans `NOM-corrige.anim`, avec `NOM-avant.png` et `NOM-apres.png` ; l'original n'est jamais touché. Les autres défauts ont un conseil, pas de correction automatique.
+
+`anim DOSSIER --planche` : une pose par mouvement, en noir, et les paires qui se ressemblent trop. C'est une mesure de différence : savoir si une pose se lit reste à l'œil.
+
+## Un corps, deux corps
+
+`anim DOSSIER --squelette NOM.points` : les points d'un squelette complet (`image 0.1`, puis `main_d DROITE DEVANT HAUT`…) deviennent un mouvement. La direction des membres est gardée, pas les longueurs. L'écart est donné pour quinze pièces et pour six blocs. Épreuve : bras 6 degrés, jambes 8, dos 6 au plus sur quinze pièces ; 45, 20 et 12 sur six blocs, qui n'ont ni coude ni genou.
+
+À six blocs, le haut du bras se décale à l'épaule pour que la main arrive au même point, 0,95 stud au plus. `coach` dit l'écart des mains et de l'arme entre les deux corps : au pire de `epee`, l'arme était à 1,80 stud, elle est à 1,15.
+
+`kits/mouvements/atelier` : trois mouvements d'essai qui ne sont pas dans le kit, `degainer`, `genou` et `trio` (trois coups enchaînés). Les prendre : `--avec`.
 
 ## Ce que le kit tient en jeu
 
