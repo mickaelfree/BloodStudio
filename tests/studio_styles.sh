@@ -9,9 +9,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$root/build/tools:$HOME/.blood-studio/bin:$PATH"
 studio="$root/build/studio"
 styles="$root/build/styles"
-here="$root/studio/styles"
+here="$root/styles-jeu"
 test -x "$studio" -a -x "$root/build/bloodstudio-luau" || { echo "build/studio is missing: run make game-tools" >&2; exit 1; }
-bash "$here/build.sh" >/dev/null
+bash "$root/studio/styles/build.sh" >/dev/null
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 stop() { echo "FAIL $1" >&2; test ! -f "${2:-}" || cut -c1-2500 "$2" >&2; exit 1; }
@@ -380,10 +380,25 @@ pages() {
   grep -q '"problems":\[\]' "$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
   echo "ok   the pages of four styles, and a screen dressed with one"
 }
+# The check of the screens, one game for each style and screen: no fault above
+# "light" on ours. The title of a new game is not ours.
+checked() {
+  local d="$tmp/Ux$1$2" faults
+  "$studio" new "$d" >/dev/null; "$styles" "$d" "$1" "$2" >/dev/null
+  "$root/build/bloodstudio-ux" "$d" --json >"$tmp/ux-$1-$2.json" 2>"$tmp/ux-$1-$2.err" || stop "ux $1 $2" "$tmp/ux-$1-$2.err"
+  faults="$(jq -r '.defauts[] | select(.niveau == "grave" or .niveau == "moyen") | select(any(.elements[]; startswith("Hud/") | not)) | "\(.code) \(.elements | join(" ")) \(.mesure)"' "$tmp/ux-$1-$2.json")"
+  test -z "$faults" || { echo "$faults" >&2; stop "ux finds a fault in $1 $2"; }
+}
+faults() {
+  local s w
+  for s in "$@"; do for w in invocation boutique inventaire barre recompense reglages; do checked $s $w; done; done
+  echo "ok   no grave or medium fault in $*"
+}
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
 turn liar; turn all; turn shop; turn beside; turn pages
+turn faults arene bonbon; turn faults grimoire pirate
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
