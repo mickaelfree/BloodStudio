@@ -84,9 +84,9 @@ Trois jeux jetables, faits par la fenêtre depuis ses départs : `L` (simulateur
 
 **Icône.** `vitrine` : un feuillage coupe le haut de la tête (forêt), un bloc vert cache la poitrine (combat) ; rien ne dit ce qu'on fait dans le jeu. `make` : le même salut sur fond de haie.
 
-**Miniature de `make`.** Le titre couvre les jambes du joueur et la lanterne ; derrière lui, une haie vide et un banc. On ne sait pas ce qu'est le jeu. `vitrine` fait bien mieux : `make` devrait prendre la sienne.
+**Miniature de `make`.** Le titre couvre les jambes du joueur et la lanterne ; derrière lui, une haie vide et un banc. On ne sait pas ce qu'est le jeu. `make` fabrique aussi les images de `vitrine`, bien meilleures, et les met plus bas sur la page : les siennes, montrées d'abord, sont à remplacer par elles.
 
-**Films (`make`, 15 s, une image toutes les deux secondes).** Bien montés, et le coup se lit. Les panneaux « Grotte 300 » et « Souche 1/3 » sont coupés par le bord de l'image ; « +5 », « -10 » et la vie de l'ennemi sont trop petits pour un téléphone ; aucun mot ne dit le jeu avant la douzième seconde ; la dernière seconde est noire ; à 14 s, le titre est déjà presque éteint. Le « Slime » est un bonhomme vert. Les sons n'ont pas été écoutés : pas de haut-parleur ici.
+**Films (`make`, 15 s, une image toutes les deux secondes).** Bien montés, et le coup se lit. Les panneaux « Grotte 300 » et « Souche 1/3 » sont coupés par le bord de l'image ; « +5 », « -10 » et la vie de l'ennemi sont trop petits pour un téléphone ; aucun mot ne dit le jeu avant la douzième seconde ; la dernière seconde est noire ; à 14 s, le titre est déjà presque éteint. Le « Slime » est un bonhomme vert. Dans l'obby, chaque arche porte un panneau blanc, sans rien d'écrit. Les sons n'ont pas été écoutés : pas de haut-parleur ici.
 
 ## 4. Les trente points
 
@@ -115,8 +115,8 @@ Rang : minutes perdues à chaque fois × nombre de fois par jour de travail. Les
 | 19 | 5 × 1 | un jeu neuf, sans rien toucher, « Quoi faire » | 89 : « tout est acheté après 5 min », « 102 sons sur 102 sans fichier » | un départ aux prix déjà réglés | `studio/desk/exemples/depart` |
 | 20 | 5 × 1 | un script juste qui donne 100 d'or | deux parties ratées, `stat Or = 0 (found 100)` | « ce script change l'or : la partie est peut-être à refaire », et la commande | `studio/forge`, `studio/play` |
 | 21 | 5 × 1 | `studio add JEU armes` dans un jeu français | « Weapons », « No weapon yet », « New: » | la langue du jeu | `kits/armes`, `studio/forge` |
-| 22 | 2,5 × 2 | `build/studio make JEU` | 2 min 34 s sans une ligne (un autre programme tournait par moments) ; le README dit une à deux minutes | une étape par ligne | `studio/forge` |
-| 23 | 1 × 4 | `vitrine` d'un simulateur | « Ne tombe pas » ; `make` garde une miniature vide, titre sur les jambes | une promesse du genre ; `make` prend l'image de `vitrine` | `studio/vitrine`, `studio/forge` |
+| 22 | 2,5 × 2 | `build/studio make JEU` | 2 min 34 s, 2 min 44 s et 2 min 35 s pour trois jeux, sans une ligne (d'autres programmes tournaient par moments) ; le README dit une à deux minutes | une étape par ligne | `studio/forge` |
+| 23 | 1 × 4 | `vitrine` d'un simulateur | « Ne tombe pas » ; `make` montre d'abord une miniature vide, titre sur les jambes | une promesse du genre ; `make` montre celles de `vitrine` d'abord | `studio/vitrine`, `studio/forge` |
 | 24 C | 4 × 1 | `studio play` sur un projet Rojo reçu | `play: add a .play file` | `studio reprise parties JEU --write` | `studio/forge` |
 | 25 C | 4 × 1 | `studio desk DOSSIER_ROJO` | « n'est pas un jeu : il n'a pas de fichier studio.game » | `studio import DOSSIER_ROJO games/NOM` | `studio/desk` |
 | 26 | 1 × 4 | boucle sans attente, `studio play` | juste, mais 14,8 s : la même boucle jouée dans sept parties | arrêt à la première | `studio/forge` |
