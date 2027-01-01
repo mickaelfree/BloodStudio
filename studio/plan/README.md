@@ -49,6 +49,12 @@ Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaq
 
 Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jamais plus que `--agents N`, ni plus de 100, le plafond de `swarm/README.md` (un test compare les deux). `studio swarm DOSSIER 100` relit ces tâches. Les lancer demande l'accord du propriétaire, puis le chef.
 
+### Les gestes de l'idée
+
+`deeds.blood` connaît douze verbes : éteindre, planter, arroser, soigner, réparer, nourrir, brosser, nettoyer, allumer, pêcher, livrer, sauver. Chacun devient ses lignes `action`, `porter`, `remplir`, `propage`, `change`, et non plus une chose à frapper. Si l'idée ne demande ni de récolter ni de combattre, le jeu est du genre `gestes` ; dans un combat, ils vont dans la première zone.
+
+`essai/vingt.txt`, les vingt idées faites une par une : huit demandent un de ces verbes (jardin, hôpital, sous-marin, chevaux, pompier, facteur, pirates, refuge). Avant : aucune fiche ne le faisait ; maintenant : les huit. Les jeux ont été faits et joués, toutes leurs parties passent. Les verbes ont été écrits après avoir lu ces idées : ce n'est pas une mesure indépendante. Les douze autres sont inchangées : se cacher, voter, s'habiller, poser des manèges et passer sans être vu restent perdus.
+
 ## Vérifier
 
 `verifie` rend `"ok":true` quand la note est de 80, que les parties passent et que le jeu est celui de l'idée. L'idée et la première fiche sont lues dans la tâche `jeu-NOM` du plan (`--plan DOSSIER`, sinon `swarm/tasks/` d'ici).
@@ -101,7 +107,7 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 
 - Rien n'a été essayé dans Roblox.
 - Trois joueurs sur trente jours : les cinq genres, par `studio balance`. `rebirth` n'est pas joué, `ameliorations` ni en simulateur ni en obby.
-- Le plan suit la grammaire, il ne comprend pas. Les noms sont ceux de l'idée, les gestes restent ceux du genre : « brosser une licorne » y est un coup donné. Le verbe est alors dit perdu.
+- Le plan suit la grammaire, il ne comprend pas. Les noms sont ceux de l'idée, les gestes restent ceux du genre : un verbe qui n'est pas dans `deeds.blood` y est un coup donné. Il est alors dit perdu.
 - Une idée en anglais est lue par mots seulement : le rôle des choses n'est suivi qu'en français.
 - Les jeux d'un palier portent d'autres noms mais viennent des mêmes fiches.
 - L'essai avec de petits modèles est prêt, pas fait : [essai/README.md](essai/README.md).
@@ -140,6 +146,7 @@ Les vingt jeux faits par l'usine ont de 75 à 89 sur 100. Trois sont sous 80, to
 | `words.blood` | les mots reconnus, les noms proposés, les kits manquants |
 | `idea.blood` | la page lue, le genre, le nom |
 | `sense.blood` | les choses de l'idée et ce qu'on en fait |
+| `deeds.blood` | les gestes de l'idée et leurs lignes |
 | `faith.blood` | les mots gardés et les mots perdus |
 | `fiche.blood` | la première fiche |
 | `tasks.blood`, `plan.blood` | les tâches, leurs vagues, le dossier |
