@@ -1,6 +1,6 @@
 # Blood Studio
 
-Outils en Blood pour créer des jeux Roblox. Architecture : `docs/ARCHITECTURE.md`. Travail à plusieurs : `swarm/README.md`.
+Outils en Blood pour créer des jeux Roblox. Architecture : `docs/ARCHITECTURE.md`. Travail à plusieurs : `swarm/README.md`. Nouvelle session : lire `docs/REPRISE.md` et travailler depuis `claude/blood-studio-integration`.
 
 ## Préparer la machine
 
