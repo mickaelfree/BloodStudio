@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What a program needs to show a model and let a hand change it: each line of
+// the text with its values, each face and side of each piece, and its cost.
+namespace scultab
+
+priv struct Corner3 { at: V, n: V, color: V }
+@derive(Copy)
+priv struct Flat { n: V, d: f64, tris: u64, from: u64 }
+
+/// A piece as it is seen: triangles by flat face, and sharp sides.
+pub struct Seen { name: str, group: str, corners: Vec<Corner3>, faces: Vec<Flat>, sides: Vec<(V, V, u64)>, lo: V, hi: V }
+
+// The colour of each look far away, its picture counted.
+priv fn picture_means(papers: Papers) -> Map<str,V> {
+    let out = Map.new<str,V>()
+    for k in papers.sheets.keys_view() {
+        let .Some(s) = papers.sheets.get_view(k) else { continue }
+        let n = s.pixels.len() / 4
+        if n == 0 { continue }
+        let (sum, step) = (V {}, std.num.max(n / 4096, 1))
+        let (i, count) = (0u64, 0.0f64)
+        while i < n { sum = sum.add(v(s.pixels[4 * i].to_f64(), s.pixels[4 * i + 1].to_f64(), s.pixels[4 * i + 2].to_f64())); count += 1.0; i += step }
+        out.insert(k.clone(), sum.mul(1.0 / 255.0 / count))
+    }
+    out
+}
+
+pub fn seen_of(m: Mesh, means: Map<str,V>) -> Seen {
+    let (lo, hi) = box_of(m.points)
+    let out = Seen { name: m.name.clone(), group: m.group.clone(), corners: [], faces: [], sides: [], lo, hi }
+    let looks = m.own_looks()
+    let tint = [if means.lookup(l.picture) is .Some(c) { c } else { v(1.0, 1.0, 1.0) } for l in looks]
+    let solid = try solid_of(m)
+    if solid is .Ok(s) {
+        let around = Map.new<u64,Vec<u64>>()
+        for i in 0u64..s.facets.len() { for ring in s.facets[i].loops { for id in ring { let list = around.get_cloned(id) ?? []; if !list.contains(i) { list.push(i) }; around.insert(id, move list) } } }
+        for f in s.facets {
+            let tris = triangles_of(s.points, f.loops, f.n)
+            out.faces.push(Flat { n: f.n, d: f.d, tris: tris.len() / 3, from: out.corners.len() / 3 })
+            let l = s.looks[f.look]
+            let paint = if f.look < tint.len() { tint[f.look] } else { v(1.0, 1.0, 1.0) }
+            for id in tris {
+                // Round surfaces stay round: faces that lean little share their light.
+                let n = V {}
+                for k in around.get_view(id) ?? continue { if s.facets[k].n.dot(f.n) > 0.8 { n = n.add(s.facets[k].n) } }
+                let c = l.color_at(s.points[id].z)
+                out.corners.push(Corner3 { at: s.points[id], n: n.unit(), color: v(c.x * paint.x, c.y * paint.y, c.z * paint.z) })
+            }
+        }
+        out.sides = s.runs()
+        return out
+    }
+    // Not closed: its faces one by one.
+    let ids = Vec.new<u64>()
+    for i in 0u64..m.faces.len() {
+        face_triangles(mut ids, m, m.faces[i])
+        let n = face_normal(m, m.faces[i])
+        let l = looks[if m.look_of.len() == m.faces.len() { m.look_of[i] } else { 0 }]
+        if ids.is_empty() { continue }
+        out.faces.push(Flat { n, d: m.points[ids[0]].dot(n), tris: ids.len() / 3, from: out.corners.len() / 3 })
+        for id in ids { out.corners.push(Corner3 { at: m.points[id], n, color: l.color_at(m.points[id].z) }) }
+    }
+    out
+}
+
+/// The pieces for a program that draws them, all numbers little end first:
+/// "SCULFACE", how many pieces, then for each its counts of triangles, faces and
+/// sides; for each triangle three places, three normals and three colours from 0
+/// to 255, and its face; for each face its way; for each side two places and its
+/// run. Z is up.
+pub fn seen_bytes(all: Vec<Seen>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("SCULFACE")
+    out.push_u32_le(all.len().to_u32())
+    for s in all {
+        out.push_u32_le((s.corners.len() / 3).to_u32())
+        out.push_u32_le(s.faces.len().to_u32())
+        out.push_u32_le(s.sides.len().to_u32())
+        for k in 0u64..s.faces.len() { for t in s.faces[k].from..s.faces[k].from + s.faces[k].tris {
+            for i in 0u64..3 { push_place(mut out, s.corners[3 * t + i].at) }
+            for i in 0u64..3 { push_place(mut out, s.corners[3 * t + i].n) }
+            for i in 0u64..3 { let c = s.corners[3 * t + i].color; out.push_bytes([byte_of(c.x), byte_of(c.y), byte_of(c.z), 255u8]) }
+            out.push_u32_le(k.to_u32())
+        } }
+        for f in s.faces { push_place(mut out, f.n) }
+        for (a, b, run) in s.sides { push_place(mut out, a); push_place(mut out, b); out.push_u32_le(run.to_u32()) }
+    }
+    out.into_vec()
+}
+priv fn push_place(mut out: std.bytes.Bytes, p: V) { for x in [p.x, p.y, p.z] { out.push_u32_le(x.to_f32().to_bits()) } }
+
+// --- Two faces in the same place ------------------------------------------
+
+/// Faces of two pieces that lie in the same plane, look the same way and cover
+/// each other: a screen hesitates between them.
+pub struct Doubled { a: u64, b: u64, same_object: bool, at: V, lo: V, hi: V }
+
+// Whether two flat triangles share a surface, seen along `n`.
+priv fn share_surface(a: [V; 3], b: [V; 3], n: V, room: f64) -> bool {
+    for turn in 0u64..2 {
+        let (p, q) = if turn == 0 { (a, b) } else { (b, a) }
+        for i in 0u64..3 {
+            let out = p[(i + 1) % 3].sub(p[i]).cross(n).unit()
+            let most = p[i].dot(out)
+            let least = std.f64.MAX
+            for c in q { least = least.min(c.dot(out)) }
+            if least > most - room { return false }
+        }
+    }
+    true
+}
+
+pub fn doubled_faces(all: Vec<Seen>) -> Vec<Doubled> {
+    let out = Vec.new<Doubled>()
+    if all.is_empty() { return out }
+    let size = 0.0f64
+    for s in all { size = size.max(s.hi.sub(s.lo).norm()) }
+    let room = (size * 1.0e-3).max(1.0e-4)
+    for a in 0u64..all.len() { for b in a + 1..all.len() {
+        let s = all[a]
+        let t = all[b]
+        if s.lo.x > t.hi.x + room || t.lo.x > s.hi.x + room || s.lo.y > t.hi.y + room || t.lo.y > s.hi.y + room || s.lo.z > t.hi.z + room || t.lo.z > s.hi.z + room { continue }
+        let (lo, hi, found) = (v(1.0e30, 1.0e30, 1.0e30), v(-1.0e30, -1.0e30, -1.0e30), false)
+        for f in s.faces { for g in t.faces {
+            if (f.d - g.d).abs() > 1.0e-4 || f.n.sub(g.n).norm() > 1.0e-4 { continue }
+            for i in f.from..f.from + f.tris { for j in g.from..g.from + g.tris {
+                let p = [s.corners[3 * i].at, s.corners[3 * i + 1].at, s.corners[3 * i + 2].at]
+                let q = [t.corners[3 * j].at, t.corners[3 * j + 1].at, t.corners[3 * j + 2].at]
+                if !share_surface(p, q, f.n, room) { continue }
+                found = true
+                // What both cover is inside the two boxes.
+                let (pl, ph) = box_of(p)
+                let (ql, qh) = box_of(q)
+                lo = glb_min(lo, glb_max(pl, ql))
+                hi = glb_max(hi, glb_min(ph, qh))
+            } }
+        } }
+        if found { out.push(Doubled { a, b, same_object: s.group == t.group, at: lo.add(hi).mul(0.5), lo, hi }) }
+    } }
+    out
+}
+
+// --- In words ------------------------------------------------------------
+
+priv fn names_of(word: str) -> str {
+    match word {
+        "box" => "w d h", "cyl" | "cylinder" | "prism" => "r h segs", "cone" | "frustum" => "r1 r2 h segs", "pipe" | "hollow_cyl" => "r inner h segs", "sphere" => "r segs", "icosphere" => "r levels", "torus" => "r minor segs",
+        "move" | "translate" | "rot" | "rotate" | "scale" | "pivot" => "x y z", "turn" => "axis angle", "color" => "r g b", "bevel" | "round" | "chamfer" | "fillet" => "edges w segs", "inset" | "panel" | "hollow" => "faces by depth", "extrude" => "faces d",
+        "array" => "n step", "radial" => "n r axis angle", "mirror" | "flip" => "axis at", "taper" | "twist" | "bend" => "k axis steps", "noise" => "amount size seed steps", "mat" => "name color", "group" => "name", "align" => "axis side to", "on" => "base gap",
+        "tube" => "points r", "extrude2d" => "points", "revolve" => "points", "loft" => "sections", "import" => "path", _ => "",
+    }
+}
+
+priv fn place_json(p: V) -> str { "[${plain_number(p.x)},${plain_number(p.y)},${plain_number(p.z)}]" }
+
+// One value: its words, its number when it is one that a hand can change.
+pub fn Draft.value_json(mut d: Draft, id: u64, name: str, span: (u64, u64), deep: bool) -> str {
+    let number = ""
+    let n = d.m.nodes[id].kind
+    if n is .Number | .Minus | .Two | .Name { let x = try d.m.run(id); if x is .Ok(.Number(v)) { number = ",\"number\":${plain_number(v)}" } }
+    let parts = ""
+    if n == .List && deep {
+        let all = Vec.new<str>()
+        for i in 0u64..std.num.min(d.m.nodes[id].kids.len(), 4) { all.push(d.value_json(d.m.nodes[id].kids[i], ["x", "y", "z", "w"][i], d.m.nodes[id].spans[i], false)) }
+        parts = ",\"parts\":[${std.text.join(all, ",")}]"
+    }
+    "{\"name\":${std.json.encode(name)},\"text\":${std.json.encode(d.words(span))},\"plain\":${d.m.literal(id).is_some() || n == .Name}$number$parts}"
+}
+
+/// How the values of a word are called, in their order.
+pub fn Draft.names_for(d: Draft, id: u64) -> Vec<str> {
+    let word = d.m.nodes[id].text.clone()
+    if d.m.made.get_cloned(word) is .Some(f) { f.names.clone() } else { names_of(word).split(" ") }
+}
+
+pub fn Draft.step_json(mut d: Draft, id: u64, from: u64, to: u64) -> str {
+    if d.m.nodes[id].kind != .Call { return "{\"word\":\"\",\"text\":${std.json.encode(d.src[from..to])},\"values\":[]}" }
+    let word = d.m.nodes[id].text.clone()
+    let known = d.names_for(id)
+    let values = Vec.new<str>()
+    for i in 0u64..std.num.min(d.m.nodes[id].kids.len(), 24) {
+        let name = if d.m.nodes[id].names[i] != "" { d.m.nodes[id].names[i].clone() } else if i < known.len() && known[i] != "" { known[i].clone() } else { "${i + 1}" }
+        values.push(d.value_json(d.m.nodes[id].kids[i], name, d.m.nodes[id].spans[i], true))
+    }
+    "{\"word\":${std.json.encode(word)},\"rule\":${d.m.made.contains(word)},\"text\":${std.json.encode(d.src[from..to])},\"values\":[${std.text.join(values, ",")}]}"
+}
+
+// `# 2 à 9 pas 1 : ce que c'est` after a number says how far it goes.
+priv fn limits(note: str, now: f64) -> (f64, f64, f64, str) {
+    let n = Vec.new<f64>()
+    let w = std.text.split_whitespace(note.replace("..", " ").replace(":", " : "))
+    let at = 0u64
+    while at < w.len() && n.len() < 3 {
+        if w[at] is "a" | "à" | "to" | "pas" | "step" | "de" | "from" { at += 1; continue }
+        n.push(std.num.parse_f64(w[at]) ?? break)
+        at += 1
+    }
+    if n.len() < 2 || n[0] >= n[1] { n = []; at = 0 }
+    while at < w.len() && w[at] == ":" { at += 1 }
+    let about = std.text.join(w[at..w.len()].to_vec(), " ")
+    let whole = now.round() == now
+    if n.len() >= 2 { return (n[0], n[1], if n.len() == 3 && n[2] > 0.0 { n[2] } else if whole && n[0].round() == n[0] && n[1].round() == n[1] && n[1] - n[0] >= 2.0 { 1.0 } else { nice((n[1] - n[0]) / 40.0) }, about) }
+    if whole && now >= 1.0 { return (1.0, (now * 2.0).max(8.0), 1.0, about) }
+    let far = if now == 0.0 { 1.0 } else { now.abs() * 2.0 }
+    let step = nice(far / 40.0)
+    // A length of nothing makes no shape: it begins at half of what it is.
+    (if now < 0.0 { -far } else if now == 0.0 { 0.0 } else { ((now * 0.5 / step).round() * step).max(step) }, far, step, about)
+}
+// 1, 2 or 5 and zeros.
+priv fn nice(x: f64) -> f64 {
+    let ten = 0.001f64
+    while ten * 10.0 <= x { ten *= 10.0 }
+    for k in [1.0f64, 2.0, 5.0] { if ten * k >= x * 0.999 { return (ten * k * 10000.0).round() / 10000.0 } }
+    ten * 10.0
+}
+
+pub fn Draft.note_of(d: Draft, l: Sentence) -> str {
+    let end = d.rows(l).1
+    let rest = d.src[l.to..end].clone()
+    let at = rest.find("#") ?? return ""
+    rest[at + 1..rest.len()].trim()
+}
+
+/// Every line of the text, in its order.
+pub fn Draft.lines_json(mut d: Draft, seen: Vec<Seen>) -> str {
+    let out = Vec.new<str>()
+    for l in d.lines.clone() {
+        let kind = if l.rule { "rule" } else { "order" }
+        let more = ""
+        let value: Option<Value> = if l.named && !l.rule { d.m.values.get_cloned(l.name) } else { .None }
+        if value is .Some(x) {
+            if first_shape(x) {
+                kind = if l.name.starts_with("_") { "hidden" } else { "shape" }
+                let m = try d.m.gather(x)
+                if m is .Ok(s) {
+                    let (lo, hi) = box_of(s.points)
+                    let hub = d.hub(l.name) ?? lo.add(hi).mul(0.5)
+                    let c = s.color ?? v(0.72, 0.79, 0.88)
+                    let tris = 0u64
+                    for k in 0u64..seen.len() { if seen[k].name == l.name { more = ",\"mesh\":$k"; tris = seen[k].corners.len() / 3; if !seen[k].corners.is_empty() && s.looks.len() > 0 { if s.looks[0].picture != "" { c = seen[k].corners[0].color } } } }
+                    more.push(",\"group\":${std.json.encode(s.group)},\"matter\":${std.json.encode(s.material)},\"color\":\"${hex_of(c)}\",\"lo\":${place_json(lo)},\"hi\":${place_json(hi)},\"hub\":${place_json(hub)},\"triangles\":$tris")
+                }
+                let steps = d.m.steps(l.node)
+                let all = Vec.new<str>()
+                for k in 0u64..steps.len() {
+                    // A chain in brackets begins after them.
+                    let first = if k == 0 { d.start_of(l) } else { d.m.tokens[d.m.nodes[steps[k]].from].from }
+                    let last = if k + 1 < steps.len() { d.before(steps[k + 1]) } else { l.to }
+                    all.push(d.step_json(steps[k], first, last))
+                }
+                more.push(",\"steps\":[${std.text.join(all, ",")}]")
+            } else if x is .Number(n) {
+                kind = "value"
+                if d.m.nodes[l.node].kind == .Number || d.m.nodes[l.node].kind == .Minus && d.m.nodes[d.m.nodes[l.node].kids[0]].kind == .Number {
+                    kind = "knob"
+                    let (low, high, step, about) = limits(d.note_of(l), n)
+                    more = ",\"number\":${plain_number(n)},\"low\":${plain_number(low)},\"high\":${plain_number(high)},\"step\":${plain_number(step)},\"about\":${std.json.encode(about)}"
+                }
+            } else {
+                kind = "value"
+                let p = try point_of(x, "")
+                if p is .Ok(c) { if x is .List(all) { if all.len() == 3 && c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x <= 1.0 && c.y <= 1.0 && c.z <= 1.0 { kind = "color"; more = ",\"color\":\"${hex_of(c)}\"" } } }
+            }
+        }
+        out.push("{\"name\":${std.json.encode(if l.named || l.rule { l.name } else { "" })},\"kind\":\"$kind\",\"line\":${l.line},\"text\":${std.json.encode(d.src[l.from..l.to])}$more}")
+    }
+    "[${std.text.join(out, ",\n")}]"
+}
+priv fn hex_of(c: V) -> str { "#${std.text.to_hex([byte_of(c.x), byte_of(c.y), byte_of(c.z)])}" }
+
+/// What the model costs, and what Roblox would refuse.
+pub fn Draft.cost_json(d: Draft, seen: Vec<Seen>) -> str {
+    let (lo, hi, tris) = (v(1.0e30, 1.0e30, 1.0e30), v(-1.0e30, -1.0e30, -1.0e30), 0u64)
+    let groups = Map.new<str,u64>()
+    for s in seen {
+        lo = glb_min(lo, s.lo)
+        hi = glb_max(hi, s.hi)
+        tris += s.corners.len() / 3
+        groups.insert(s.group.clone(), (groups.lookup(s.group) ?? 0) + s.corners.len() / 3)
+    }
+    let size = hi.sub(lo)
+    let worst = 0u64
+    for n in groups.values_view() { worst = std.num.max(worst, n) }
+    let bad = Vec.new<str>()
+    if worst > MOST { bad.push("$worst triangles in one object, Roblox takes $MOST") }
+    if size.x.max(size.y).max(size.z) > 2048.0 { bad.push("longer than 2048 studs") }
+    if size.x.min(size.y).min(size.z) < 0.05 { bad.push("thinner than 0.05 stud: Roblox makes it thicker") }
+    if d.model.rough { bad.push("a shape is made of small cubes") }
+    "{\"triangles\":$tris,\"most\":$MOST,\"worst\":$worst,\"pieces\":${seen.len()},\"objects\":${groups.len()},\"size\":${place_json(size)},\"lo\":${place_json(lo)},\"hi\":${place_json(hi)},\"problems\":[${std.text.join([std.json.encode(b) for b in bad], ",")}]}"
+}
+
+/// The same model as it is from far away: its lightest level, object by object.
+pub fn far_of(model: Model, name: str, means: Map<str,V>) -> Vec<Seen> fails { Wrong } {
+    let names = Vec.new<str>()
+    for p in model.parts { if !names.contains(p.group) { names.push(p.group.clone()) } }
+    let out = Vec.new<Seen>()
+    for g in names {
+        let parts = [p.clone() for p in model.parts if p.group == g]
+        let notes = Vec.new<str>()
+        let atlas = unfold(joined(move parts, mut notes)?, 256, 2.0)?
+        let shell = shell_of(atlas, corner_normals(atlas.mesh))
+        if shell.levels[0].1 > 120 { shell.three_levels() }
+        let (first, count) = shell.levels[shell.levels.len() - 1]
+        let s = Seen { name: if g == "" { name.clone() } else { g.clone() }, group: g.clone(), corners: [], faces: [], sides: [], lo: V {}, hi: V {} }
+        // The colour of what was nearest before.
+        let looks = atlas.mesh.looks.clone()
+        let at = Map.new<str,u64>()
+        for i in 0u64..atlas.mesh.faces.len() { for id in atlas.mesh.faces[i] { at.insert(place_json(atlas.mesh.points[id]), if atlas.mesh.look_of.len() == atlas.mesh.faces.len() { atlas.mesh.look_of[i] } else { 0 }) } }
+        let all = Vec.new<V>()
+        for t in first..first + count {
+            let three = [shell.corners[shell.faces[3 * t]], shell.corners[shell.faces[3 * t + 1]], shell.corners[shell.faces[3 * t + 2]]]
+            let n = three[1].at.sub(three[0].at).cross(three[2].at.sub(three[0].at)).unit()
+            s.faces.push(Flat { n, d: three[0].at.dot(n), tris: 1, from: s.corners.len() / 3 })
+            let l = looks[at.lookup(place_json(three[0].at)) ?? 0]
+            let paint = means.lookup(l.picture) ?? v(1.0, 1.0, 1.0)
+            for c in three { let k = l.color_at(c.at.z); s.corners.push(Corner3 { at: c.at, n: c.n, color: v(k.x * paint.x, k.y * paint.y, k.z * paint.z) }); all.push(c.at) }
+        }
+        let (lo, hi) = box_of(all)
+        s.lo = lo
+        s.hi = hi
+        out.push(move s)
+    }
+    out
+}

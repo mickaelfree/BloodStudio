@@ -15,27 +15,34 @@
 //   repeat i 0 4 { Bar { Position 0 0 0 [i * 20 + 4] } }
 namespace ui
 
-priv struct Token { text: str, line: u64, quoted: bool }
+// `from` and `to`: its bytes in the file.
+struct Token { text: str, line: u64, quoted: bool, from: u64 = 0, to: u64 = 0 }
 
 // Where the body of a piece starts, and what it is made from.
-priv struct Piece { name: str, base: str, body: u64, settings: Vec<(str, Token)> }
+struct Piece { name: str, base: str, body: u64, settings: Vec<(str, Token)> }
 
-priv struct Parser {
+struct Parser {
     stream: Vec<Token>
     at: u64
     pieces: Vec<Piece>
     // Settings that are known here, the nearest last.
     known: Vec<(str, Token)>
+    // Where things are written: see source.blood. The element whose piece is being
+    // copied, or -1, and whether a repeat is being read.
+    bodies: Vec<Body>
+    said: Vec<Said>
+    piece_of: i64
+    again_in: bool
 }
 
 priv fn letter(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
 priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
-priv fn problem(line: u64, reason: str) -> Invalid { Invalid { line, reason: reason.clone() } }
+fn problem(line: u64, reason: str) -> Invalid { Invalid { line, reason: reason.clone() } }
 
-priv fn lex(source: str) -> Parser fails { Invalid } {
+fn lex(source: str) -> Parser fails { Invalid } {
     if source.len() > 1_048_576 { fail problem(1, "source exceeds 1 MiB") }
-    let p = Parser { stream: [], at: 0, pieces: [], known: [] }
+    let p = Parser { stream: [], at: 0, pieces: [], known: [], bodies: [], said: [], piece_of: -1, again_in: false }
     let i = 0u64
     let line = 1u64
     while i < source.len() {
@@ -47,6 +54,7 @@ priv fn lex(source: str) -> Parser fails { Invalid } {
             continue
         }
         if c == 34 {
+            let open = i
             i += 1
             let text = ""
             let closed = false
@@ -73,7 +81,7 @@ priv fn lex(source: str) -> Parser fails { Invalid } {
                 i = next
             }
             if !closed { fail problem(line, "unterminated string") }
-            p.stream.push(Token { text, line, quoted: true })
+            p.stream.push(Token { text, line, quoted: true, from: open, to: i })
             continue
         }
         let start = i
@@ -102,14 +110,14 @@ priv fn lex(source: str) -> Parser fails { Invalid } {
             fail problem(line, "unexpected character")
         }
         if p.stream.len() >= 131072 { fail problem(line, "too many tokens") }
-        p.stream.push(Token { text: source[start..i].clone(), line, quoted: false })
+        p.stream.push(Token { text: source[start..i].clone(), line, quoted: false, from: start, to: i })
     }
-    p.stream.push(Token { text: "", line, quoted: false })
+    p.stream.push(Token { text: "", line, quoted: false, from: source.len(), to: source.len() })
     p
 }
 
 priv fn Parser.peek(p: Parser) -> str { p.stream[p.at].text.clone() }
-priv fn Parser.line(p: Parser) -> u64 { p.stream[p.at].line }
+fn Parser.line(p: Parser) -> u64 { p.stream[p.at].line }
 priv fn Parser.quoted(p: Parser) -> bool { p.stream[p.at].quoted }
 
 priv fn Parser.accept(mut p: Parser, text: str) -> bool {
@@ -137,7 +145,7 @@ priv fn Parser.setting(p: Parser, name: str, line: u64) -> Token fails { Invalid
 }
 
 // The next word, with settings and computed numbers already replaced.
-priv fn Parser.take(mut p: Parser) -> Token fails { Invalid } {
+fn Parser.take(mut p: Parser) -> Token fails { Invalid } {
     let tok = p.raw()
     if tok.quoted { return tok }
     if tok.text == "$$" {
@@ -562,9 +570,11 @@ priv fn Parser.copy_piece(mut p: Parser, mut doc: Document, index: u64, name: st
     let base = p.pieces[at].base.clone()
     let body = p.pieces[at].body
     p.copy_piece(mut doc, index, base, depth + 1)?
-    let back = p.at
+    let (back, outer) = (p.at, p.piece_of)
     p.at = body
-    p.body(mut doc, index, depth + 1)?
+    if outer < 0 { p.piece_of = index.to_i64() }
+    p.body(mut doc, index, depth + 1, body)?
+    p.piece_of = outer
     p.at = back
 }
 
@@ -588,22 +598,27 @@ priv fn Parser.again(mut p: Parser, mut doc: Document, index: u64, depth: u64) f
     let name = p.ident()?
     let (from, to) = (p.integer()?, p.integer()?)
     if to <= from || to - from > 512 { fail problem(line, "repeat from a number to a bigger one, 512 times at most") }
-    let start = p.at
+    let (start, outer) = (p.at, p.again_in)
     for i in from..to {
         p.at = start
         p.known.push((name.clone(), Token { text: "$i", line, quoted: false }))
-        p.body(mut doc, index, depth + 1)?
+        p.again_in = true
+        p.body(mut doc, index, depth + 1, start)?
+        p.again_in = outer
         let _ = p.known.pop() catch { _ => fail problem(line, "repeat") }
     }
 }
 
-// Properties and children up to the closing brace.
-priv fn Parser.body(mut p: Parser, mut doc: Document, index: u64, depth: u64) fails { Invalid } {
+// Properties and children up to the closing brace. `head`: the word that begins it.
+priv fn Parser.body(mut p: Parser, mut doc: Document, index: u64, depth: u64, head: u64) fails { Invalid } {
     if depth > 64 { fail problem(p.line(), "nesting exceeds 64") }
+    let (mine, open) = (p.bodies.len(), p.stream[p.at].from)
+    p.bodies.push(p.body_at(index, head, open))
     p.expect("{")?
     while !p.accept("}") {
         if p.peek() == "" && !p.quoted() { fail problem(p.line(), "unclosed instance") }
         let line = p.line()
+        let begin = p.at
         let key = p.ident()?
         if key == "repeat" { p.again(mut doc, index, depth)?; continue }
         if key == "in" {
@@ -611,16 +626,18 @@ priv fn Parser.body(mut p: Parser, mut doc: Document, index: u64, depth: u64) fa
             let found: Option<u64> = .None
             for child in doc.nodes[index].children { if doc.nodes[child].name == name { found = .Some(child); break } }
             let .Some(child) = found else { fail problem(line, "${doc.nodes[index].name} has no child named $name here") }
-            p.body(mut doc, child, depth + 1)?
+            p.body(mut doc, child, depth + 1, begin)?
         } else if p.starts_child(key) {
-            p.child(mut doc, key, index.to_i32(), line, depth + 1)?
+            p.child(mut doc, key, index.to_i32(), line, depth + 1, begin)?
         } else {
             p.property(mut doc, index, key)?
+            p.note(index, key, begin)
         }
     }
+    p.bodies[mine].close = p.stream[p.at - 1].from
 }
 
-priv fn Parser.child(mut p: Parser, mut doc: Document, key: str, parent: i32, line: u64, depth: u64) fails { Invalid } {
+priv fn Parser.child(mut p: Parser, mut doc: Document, key: str, parent: i32, line: u64, depth: u64, head: u64) fails { Invalid } {
     let class_name = p.class_of(key, line)?
     let named = p.peek() != "{" && p.peek() != "(" && p.peek() != "" && !p.quoted()
     let name = if named { p.ident()? } else { class_name.clone() }
@@ -631,7 +648,7 @@ priv fn Parser.child(mut p: Parser, mut doc: Document, key: str, parent: i32, li
     for row in move own { p.known.push(move row) }
     p.copy_piece(mut doc, index, key, depth)?
     p.known.truncate(before)
-    p.body(mut doc, index, depth)?
+    p.body(mut doc, index, depth, head)?
 }
 
 // `piece NAME BASE { ... }`: kept for later, read each time it is used.
@@ -656,6 +673,10 @@ priv fn Parser.learn_piece(mut p: Parser) fails { Invalid } {
 
 pub fn parse(source: str) -> Document fails { Invalid } {
     let p = lex(source)?
+    read_document(mut p)?
+}
+
+fn read_document(mut p: Parser) -> Document fails { Invalid } {
     p.expect("ui")?
     let title = p.ident()?
     let doc = Document { title, theme: "dark", device: "pc", nodes: [] }
@@ -673,11 +694,11 @@ pub fn parse(source: str) -> Document fails { Invalid } {
     }
     while !p.accept("}") {
         if p.peek() == "" { fail problem(p.line(), "unclosed ui block") }
-        let line = p.line()
+        let (line, begin) = (p.line(), p.at)
         let key = p.ident()?
         if key == "piece" { p.learn_piece()?; continue }
         if !is_layer(p.class_of(key, line)?) { fail problem(line, "root instance must be ScreenGui, SurfaceGui or BillboardGui") }
-        p.child(mut doc, key, -1, line, 0)?
+        p.child(mut doc, key, -1, line, 0, begin)?
     }
     if p.peek() != "" { fail problem(p.line(), "trailing tokens after ui block") }
     if doc.nodes.is_empty() { fail problem(1, "ui document has no instances") }
@@ -693,5 +714,6 @@ pub fn parse(source: str) -> Document fails { Invalid } {
         if is_layer(node.class_name) { fail problem(1, "layer instances must be roots") }
     }
     apply_theme(mut doc)?
+    link(mut doc, p.said)?
     doc
 }

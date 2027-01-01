@@ -1,0 +1,402 @@
+//! luau
+// Kit dialogue: who talks with whom, and what it gives. Conditions, gifts, prices and
+// what is remembered are all here. The screen receives the lines to show, and answers
+// two things only: "read", or the number of one of the choices it was offered.
+//
+//   let Dialogue = require(game.GetService("ServerScriptService").Dialogue)
+//   Dialogue.start(player, "Mia")            true, or false and why: "unknown" "loading"
+//                                            "busy" "dead" "scene"
+//   Dialogue.stop(player)                    it goes on from there the next time
+//   Dialogue.active(player)
+//   Dialogue.on("porte", { player, name => … })       the line `signal porte`
+//   Dialogue.on_end({ player, name, why => … })       "end" "left" "poor" "dead" "late" "stop" "error"
+//   Dialogue.get(player, "ami")              a name kept by `mettre`
+//   Dialogue.set(player, "ami", true)
+//
+// The dialogues are in dialogues/NAME.dialogue: `studio dialogue` makes DialogueScenes.
+namespace dialogue
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.DialogueSettings)
+    let Textes = require(ReplicatedStorage.DialogueTextes)
+    let Scenes = require(script.Parent.DialogueScenes)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Dialogue = Table {}
+    // Player → the conversation under way.
+    let states = Table {}
+    // Player → when a new shelter may begin.
+    let rested = Table {}
+    let (listeners, ends) = (Table {}, Table {})
+    let count = 0
+
+    // Names: what `mettre` wrote. Seen: dialogue → what happened once. Left: dialogue →
+    // where the player stopped, with the lines that were not read.
+    Sauvegarde.add("Dialogue", Table { Names: Table {}, Seen: Table {}, Left: Table {} })
+
+    fn kit(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { require(found) } else { () }
+    }
+    let (Monnaie, Quetes, Cinematique, Ennemis) = (kit("Monnaie"), kit("Quetes"), kit("Cinematique"), kit("Ennemis"))
+    let about = ReplicatedStorage.FindFirstChild("QuetesSettings")
+    // Id of a quest → how far it goes.
+    let quests = Table {}
+    if about {
+        for (_, list) in require(about) {
+            if typeof(list) != "table" { continue }
+            for (_, quest) in list { if typeof(quest) == "table" && quest.Id { quests[quest.Id] = quest.Count } }
+        }
+    }
+
+    fn number(name, low, high, usual) {
+        let value = Settings[name]
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("DialogueSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let reach = number("Reach", 4, 60, 10)
+    let shelter = number("Shelter", 0, 300, 60)
+    let quiet = number("Quiet", 10, 600, 120)
+
+    let remote = Instance.new("RemoteEvent")
+    remote.Name = "DialogueDire"
+
+    fn living(player) {
+        let body = player.Character
+        let human = body && body.FindFirstChildOfClass("Humanoid")
+        let root = body && body.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return (body, human, root)
+    }
+
+    // What the conditions of a dialogue ask about this player.
+    fn view_of(player, name) {
+        let v = Table {}
+        fn v.get(self, word) {
+            let saved = Sauvegarde.get(player, "Dialogue")
+            if Scenes.Start[word] != () {
+                let kept = saved && saved.Names[word]
+                return if kept == () { Scenes.Start[word] } else { kept }
+            }
+            if string.lower(word) == "joueur" { return player.DisplayName }
+            return Monnaie && (Monnaie.known)(word) && (Monnaie.amount)(player, word) || 0
+        }
+        fn v.quest(self, id) { return Quetes && (Quetes.value)(player, id) || 0 }
+        fn v.done(self, id) { return quests[id] != () && self.quest(id) >= quests[id] }
+        fn v.attribute(self, word) {
+            let value = player.GetAttribute(word)
+            return if value == () { 0 } else { value }
+        }
+        fn v.flag(self, flag) {
+            let saved = Sauvegarde.get(player, "Dialogue")
+            return saved != () && saved.Seen[name] != () && saved.Seen[name][flag] == true
+        }
+        // A value alone: 0, "" and false say no.
+        fn v.yes(self, value) { return value != () && value != false && value != 0 && value != "" }
+        return v
+    }
+
+    fn mark(player, name, flag) {
+        let saved = Sauvegarde.get(player, "Dialogue")
+        if !saved { return }
+        if !saved.Seen[name] { saved.Seen[name] = Table {} }
+        saved.Seen[name][flag] = true
+    }
+
+    fn keep(player, state, lines) {
+        let saved = Sauvegarde.get(player, "Dialogue")
+        if saved { saved.Left[state.name] = if lines { Table { Mark: state.talk.Mark, At: state.at, Lines: lines } } else { () } }
+    }
+
+    // Outside for as long as the shelter lasted, before another one.
+    fn uncover(player, state) {
+        if !state.shield { return }
+        state.shield.Destroy()
+        state.shield = ()
+        if player.Parent { rested[player] = os.clock() * 2 - state.safe }
+    }
+
+    // Held in place and out of reach, as in a scene. What was already anchored stays so.
+    fn protect(player, state) {
+        let (body, human, root) = living(player)
+        if Settings.Hold != false && !root.Anchored && !human.SeatPart {
+            task.spawn({ =>
+                // Who is in the air comes down first.
+                let begun = os.clock()
+                while human.FloorMaterial == Enum.Material.Air && os.clock() - begun < 1.5 { task.wait() }
+                if states[player] == state && !root.Anchored {
+                    root.Anchored = true
+                    state.held = root
+                }
+            })
+        }
+        if shelter <= 0 || os.clock() < (rested[player] || 0) { return }
+        let shield = Instance.new("ForceField")
+        shield.Name = "DialogueAbri"
+        shield.Visible = false
+        shield.Parent = body
+        state.shield = shield
+        state.safe = os.clock()
+        task.delay(shelter, { => uncover(player, state) })
+    }
+
+    // Every conversation ends here, once.
+    fn finish(player, state, why) {
+        if states[player] != state { return }
+        states[player] = ()
+        for (_, link) in state.links { link.Disconnect() }
+        if state.held { state.held.Anchored = false }
+        uncover(player, state)
+        player.SetAttribute("Talking", ())
+        // The last words, or a price that cannot be paid: the next time starts afresh.
+        let step = state.talk.Steps[state.at]
+        if why == "end" || why == "poor" || why == "error" || !step || step.Do == "end" { keep(player, state, ()) }
+        remote.FireClient(player, "over", state.number, why)
+        for (_, f) in ends { task.spawn(f, player, state.name, why) }
+    }
+
+    fn allowed(state, option) {
+        if option.Flag && state.view.flag(option.Flag) { return false }
+        return !option.If || (option.If)(state.view) == true
+    }
+
+    fn send(player, state, options) {
+        state.turn += 1
+        keep(player, state, state.lines)
+        remote.FireClient(player, "say", state.number, state.turn, state.lines, options, state.talk.Who, state.block)
+        // A screen that does not answer must not hold the player for ever.
+        let turn = state.turn
+        task.delay(quiet, { => if state.turn == turn { finish(player, state, "late") } })
+    }
+
+    // The things that happen in the game. The lines before them are read first.
+    let acts = Table {}
+    let again = Table {}
+    fn whole(state, step) {
+        let sum = Demandes.whole((step.Sum)(state.view), 1, 1000000000000)
+        if !sum { warn("Dialogue: a sum of ${state.name} is not a whole number above 0") }
+        return sum
+    }
+    fn acts.give(player, state, step) {
+        let sum = whole(state, step)
+        if sum && Monnaie { (Monnaie.give)(player, sum, step.Money) }
+    }
+    fn acts.take(player, state, step) {
+        let sum = whole(state, step)
+        if !sum || !Monnaie || !(Monnaie.take)(player, sum, step.Money) { return "poor" }
+        return ()
+    }
+    fn acts.quest(player, state, step) {
+        if !Quetes { return }
+        let give = Quetes.give
+        if !(give && give(player, step.Name)) { (Quetes.progress)(player, step.Name, whole(state, step) || 1) }
+    }
+    fn acts.signal(player, state, step) {
+        for (_, f) in listeners[step.Name] || Table {} { task.spawn(f, player, state.name, state.block) }
+    }
+    fn acts.scene(player, state, step) {
+        if !Cinematique { return () }
+        state.at += 1
+        keep(player, state, Table {})
+        state.scene = (Cinematique.play)(player, step.Name, Table { Parle: state.block }) == true
+        state.at -= 1
+        return if state.scene { "scene" } else { () }
+    }
+
+    // Until something must be read or chosen.
+    fn run(player, state) {
+        let (steps, v) = (state.talk.Steps, state.view)
+        for _ in 1..=10000 {
+            if states[player] != state { return }
+            let step = steps[state.at]
+            let what = if step { step.Do } else { "end" }
+            if what == "say" {
+                table.insert(state.lines, Table { Line: step.Line, Who: step.Who, Face: step.Face, With: if step.With { (step.With)(v) } else { () } })
+                state.at += 1
+            } else if what == "ask" {
+                let (offers, options) = (Table {}, Table {})
+                for (i, option) in step.Options {
+                    if allowed(state, option) {
+                        table.insert(offers, i)
+                        table.insert(options, Table { Line: option.Line, With: if option.With { (option.With)(v) } else { () } })
+                    }
+                }
+                if luau.len(offers) > 0 {
+                    state.offers = offers
+                    return send(player, state, options)
+                }
+                state.at = step.To
+            } else if what == "end" {
+                if luau.len(state.lines) > 0 { return send(player, state) }
+                return finish(player, state, "end")
+            } else if acts[what] {
+                if luau.len(state.lines) > 0 { return send(player, state) }
+                let stop = acts[what](player, state, step)
+                if stop == "poor" { return finish(player, state, "poor") }
+                // A script may have stopped it.
+                if states[player] != state { return }
+                state.at += 1
+                if stop == "scene" {
+                    task.delay(40, { => again.resume(player, state) })
+                    return
+                }
+            } else if what == "test" {
+                state.at = if (step.If)(v) == true { state.at + 1 } else { step.To }
+            } else if what == "once" {
+                if v.flag(step.Flag) { state.at = step.To } else {
+                    mark(player, state.name, step.Flag)
+                    state.at += 1
+                }
+            } else if what == "mark" {
+                mark(player, state.name, step.Flag)
+                state.at += 1
+            } else if what == "random" {
+                state.at = step.Ways[math.random(luau.len(step.Ways))]
+            } else if what == "set" {
+                let saved = Sauvegarde.get(player, "Dialogue")
+                if saved { saved.Names[step.Name] = (step.Sum)(v) }
+                state.at += 1
+            } else { state.at = step.To }
+        }
+        warn("Dialogue: ${state.name} turns in circles")
+        finish(player, state, "error")
+    }
+
+    fn go(player, state) {
+        let (ok, problem) = pcall(run, player, state)
+        if !ok {
+            warn("Dialogue: ${state.name}: ${problem}")
+            finish(player, state, "error")
+        }
+    }
+    // After a scene.
+    fn again.resume(player, state) {
+        if !state.scene || states[player] != state { return }
+        state.scene = false
+        go(player, state)
+    }
+    if Cinematique { (Cinematique.on_end)({ player => if states[player] { again.resume(player, states[player]) } }) }
+
+    fn Dialogue.active(player) { return states[player] != () }
+
+    fn Dialogue.start(player, name, block) {
+        let talk = Scenes.Talks[name]
+        if !talk { return (false, "unknown") }
+        let saved = Sauvegarde.get(player, "Dialogue")
+        if !saved { return (false, "loading") }
+        if states[player] { return (false, "busy") }
+        let (_body, human) = living(player)
+        if !human { return (false, "dead") }
+        if Cinematique && (Cinematique.active)(player) { return (false, "scene") }
+        count += 1
+        let state = Table { number: count, turn: 0, name: name, talk: talk, at: 1, lines: Table {}, offers: (), block: block, view: view_of(player, name), links: Table {}, scene: false }
+        // Where the player stopped, if the dialogue did not change since.
+        let left = saved.Left[name]
+        if left && left.Mark == talk.Mark && talk.Steps[left.At] {
+            state.at = left.At
+            state.lines = table.clone(left.Lines)
+        }
+        states[player] = state
+        state.links = [
+            human.Died.Connect({ => finish(player, state, "dead") }),
+            player.CharacterRemoving.Connect({ => finish(player, state, "dead") }),
+        ]
+        player.SetAttribute("Talking", name)
+        protect(player, state)
+        go(player, state)
+        return true
+    }
+
+    fn Dialogue.stop(player) {
+        if !states[player] { return false }
+        finish(player, states[player], "stop")
+        return true
+    }
+    fn Dialogue.on(signal, f) {
+        if !listeners[signal] { listeners[signal] = Table {} }
+        table.insert(listeners[signal], f)
+    }
+    fn Dialogue.on_end(f) { table.insert(ends, f) }
+    fn Dialogue.get(player, name) { return view_of(player, "").get(name) }
+    fn Dialogue.set(player, name, value) {
+        let saved = Sauvegarde.get(player, "Dialogue")
+        if !saved || typeof(value) != typeof(Scenes.Start[name]) { return false }
+        saved.Names[name] = value
+        return true
+    }
+
+    remote.OnServerEvent.Connect({ player, what, number, turn, choice =>
+        if !Demandes.allow(player, "Dialogue", 15) { return }
+        let state = states[player]
+        // An answer to what was said before, or said twice, is no answer.
+        if !state || state.scene || state.number != number { return }
+        // Even if something else was said on the way.
+        if what == "leave" { return finish(player, state, "left") }
+        if state.turn != turn { return }
+        if what == "read" && !state.offers {
+            state.turn += 1
+            state.lines = Table {}
+            go(player, state)
+        } else if what == "choose" && state.offers {
+            let n = Demandes.whole(choice, 1, luau.len(state.offers))
+            if !n { return }
+            let option = state.talk.Steps[state.at].Options[state.offers[n]]
+            state.turn += 1
+            state.offers = ()
+            state.lines = Table {}
+            // The purse may have changed since: then the choices are made again.
+            let (ok, good) = pcall(allowed, state, option)
+            if ok && good {
+                if option.Flag { mark(player, state.name, option.Flag) }
+                state.at = option.To
+            }
+            go(player, state)
+        }
+    })
+    remote.Parent = ReplicatedStorage
+    Players.PlayerRemoving.Connect({ player =>
+        if states[player] { finish(player, states[player], "left") }
+        rested[player] = ()
+    })
+    // Who talks is not chased, and hits nobody.
+    if Ennemis && Ennemis.add_rule { (Ennemis.add_rule)({ player, _model => return !(states[player] && states[player].shield) }) }
+
+    // The people of the map ----------------------------------------------------------
+
+    // Name of a block → its dialogue.
+    let places = Table {}
+    for (name, talk) in Scenes.Talks {
+        if talk.On { places[talk.On] = name } else {
+            places["Parler_${name}"] = name
+            places["Heros_${name}"] = name
+        }
+    }
+    fn look(item) {
+        let name = places[item.Name]
+        if !name || !item.IsDescendantOf(workspace) || item.FindFirstChild("DialogueParler") { return }
+        let part = if item.IsA("Model") { item.PrimaryPart || item.FindFirstChildWhichIsA("BasePart", true) } else { item }
+        if !part || !part.IsA("BasePart") { return }
+        let prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "DialogueParler"
+        let who = Scenes.Talks[name].Who
+        prompt.ObjectText = Textes.Names[who] || who
+        prompt.ActionText = Settings.Talk
+        prompt.KeyboardKeyCode = Enum.KeyCode[Settings.Key]
+        prompt.MaxActivationDistance = reach
+        prompt.RequiresLineOfSight = false
+        prompt.Triggered.Connect({ player =>
+            let (_body, _human, root) = living(player)
+            // A modified client can press from anywhere.
+            if !root || (root.Position - part.Position).Magnitude > reach + part.Size.Magnitude / 2 + 8 { return }
+            Dialogue.start(player, name, item)
+        })
+        prompt.Parent = part
+    }
+    workspace.DescendantAdded.Connect({ item => if places[item.Name] { task.defer(look, item) } })
+    for (_, item) in workspace.GetDescendants() { look(item) }
+    return Dialogue
+}

@@ -3,6 +3,7 @@
 ```sh
 build/studio api check games/NOM        # fichier, ligne, nom, et le nom le plus proche ; code 2 s'il y a une faute
 build/studio api lines games/NOM        # les fautes seules : fichier, ligne, texte, séparés par des tabulations
+build/studio api script                 # une page : la langue des scripts, cinq exemples qui marchent, les pièges
 build/studio api show Player Load       # ce que Roblox connaît d'une classe, d'un type, d'une énumération
 build/studio api show Part.Size         # un seul nom : signature, exemple en Luau et en Blood, piège connu, côté, valeur d'un objet neuf, joué ou non
 build/studio api measure games/NOM      # abîme chaque nom du jeu, un par un, et compte ceux qui sont vus
@@ -17,8 +18,42 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 | `unplayed` | juste chez Roblox, et `studio play` ne le joue pas : dit une fois pour tout le jeu, au premier endroit, sans rien arrêter |
 | `old` | marche, mais déconseillé ; `near` dit quoi écrire quand on le sait |
 | `doubts` | absent de la table, sans preuve suffisante : à vérifier, ne fait pas échouer |
-| `skipped` | script qui ne se lit pas : rien n'en est dit |
+| `skipped` | fichier hors de `code/` et de `src/` qui ne se lit pas, comme du Blood natif : rien n'en est dit |
 | `names` | noms dont le type est sûr ; des autres, rien n'est dit |
+
+## Une faute de frappe
+
+`check` et `lines`, donc `studio check`, Ctrl S dans la fenêtre et `studio note`, disent aussi, dans les trois écritures (`//! luau`, Blood simple, Luau) :
+
+| Faute | Réponse |
+| --- | --- |
+| `if !datta` | « datta » n'est déclaré nulle part : data ? Une fois par nom, avec les autres lignes |
+| un nom lu avant sa ligne, ou hors de son bloc ; un module sans `require` | la ligne où il est fait, et quoi faire |
+| `Monnaie.takee(…)`, `Rules.wonn(…)` | la fonction la plus proche |
+| `recipe.Prise`, où `recipe` sort d'une liste `Recettes` | le champ le plus proche. `piège` si rien ne s'arrête là |
+| `Sauvegarde.get(player)` | la valeur qui manque, quand la fonction ne peut rien faire sans. `piège` quand seuls l'exemple écrit en tête du module et tous les autres appels le disent |
+| `Monnaie.take(recipe.Price, player)` | les valeurs remises dans l'ordre |
+| `cost(recipe, anvil)` | ce que la fonction fait de cette valeur, et ce qu'elle reçoit |
+| `h.Health / h.MaxHealth` en Blood simple | `piège` : 0 à mi-vie, et la ligne à écrire |
+| `//! luau` suivi d'un espace, ou sous un commentaire | la première ligne est nommée, et le reste est lu comme il était voulu |
+
+Un script qui ne se lit pas dit toutes ses fautes d'un coup (`mend.blood`) : la ligne fausse est mise de côté, le reste est relu, et rien n'est dit des noms de cette ligne. Si aucune lecture n'aboutit, seule la première faute est dite, et rien de ce qui demande ce script.
+
+`undeclared.blood` cherche les noms. Le reste vient de `studio/lsp`, qui sait ce qu'est chaque nom ; `cli/given.blood` y ajoute ce qu'une fonction demande et ce qu'on lui donne. `check` et `lines` sont dans `cli`, car `lsp` se sert déjà de `api`.
+
+Mesuré le 1er janvier 2027 :
+
+| | avant | après |
+| --- | --- | --- |
+| 50 fautes plantées une par une, `//! luau` | 5 | 49 |
+| les mêmes en Luau | 5 | 49 |
+| 20 en Blood simple | 11 | 20 |
+| 269 scripts, tous les kits | 0,37 s | 0,54 s |
+| un jeu de fiche, 30 scripts | 0,07 s | 0,10 s |
+
+Ces 70 fautes ont servi à régler l'outil. À l'aveugle, dans les scripts d'un jeu de fiche (ArenaQuest), 160 autres : 79 noms abîmés sur 80 ; 1 dernière valeur retirée sur 40 et 0 inversion sur 40. Après correction, 26 et 24 sur 40 : ces deux-là ne sont plus à l'aveugle, et une partie des valeurs retirées est permise par le kit (`Monnaie.amount(player)`).
+
+Fausses alarmes : aucune sur les kits, les jeux, les exemples et les jeux d'essai, sur les jeux de `tests/game` en Blood puis en Luau (`quiet_tests.blood`), ni sur 840 scripts Luau de 39 paquets publiés, hors du dépôt. Deux vraies fautes y ont été trouvées, dans `react-spring` 2.0.0-ts.1 : `SpringValue.luau:312` et `createBezier.luau:83`.
 
 ## Les pièges
 
@@ -70,6 +105,9 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 - Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 100 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
 
 ## Limites
+
+- Une valeur venue d'un joueur (`OnServerEvent`) n'a pas de type : la donner à la place d'une table n'est pas dit.
+- Un champ absent sans nom proche, et seulement transmis, n'est pas dit : beaucoup de réglages sont facultatifs.
 
 - Le paramètre d'une fonction donnée à un autre module, et le champ d'une table que sa fonction rend (`self.part = …`, puis `return self`), n'ont pas de type.
 - Un module est trouvé par son nom de fichier ; si deux ont le même, rien n'en est dit. Une écriture `Module[clé] = …` faite depuis un autre script n'est pas vue.

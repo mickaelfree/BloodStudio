@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What keeps large models quick: triangles of a border with many holes, and
+// boxes inside boxes to find the faces that may meet.
+namespace scultab
+
+// --- Triangles -----------------------------------------------------------
+
+// Seen from `a`, does the way to `b` begin inside the corner?
+priv fn leaves_inside(before: V, a: V, after: V, b: V) -> bool {
+    if orient2(before, a, after) > 0.0 { orient2(a, b, after) <= 0.0 && orient2(a, before, b) <= 0.0 } else { orient2(a, b, before) > 0.0 || orient2(a, after, b) > 0.0 }
+}
+
+// Join each hole, from left to right, to what is on its left.
+priv fn bridged_quick(at: [V], loops: Vec<Vec<u64>>) -> Option<Vec<u64>> {
+    let ring = loops[0].clone()
+    let order = Vec.new<(f64, f64, u64, u64)>()
+    for h in 1u64..loops.len() {
+        let best = 0u64
+        for j in 1u64..loops[h].len() { let (p, q) = (at[loops[h][j]], at[loops[h][best]]); if p.x < q.x || p.x == q.x && p.y < q.y { best = j } }
+        order.push((at[loops[h][best]].x, at[loops[h][best]].y, h, best))
+    }
+    order.sort_by { (a: (f64, f64, u64, u64), b: (f64, f64, u64, u64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { a.2.cmp(b.2) } }
+    for (_, _, h, j) in order {
+        let hole = loops[h]
+        let c = at[hole[j]]
+        let n = ring.len()
+        let (reach, m) = (-std.f64.MAX, std.u64.MAX)
+        for i in 0u64..n {
+            let (p, q) = (at[ring[i]], at[ring[(i + 1) % n]])
+            if c.y <= p.y && c.y >= q.y && q.y != p.y {
+                let x = p.x + (c.y - p.y) * (q.x - p.x) / (q.y - p.y)
+                if x <= c.x && x > reach { reach = x; m = if p.x < q.x { i } else { (i + 1) % n } }
+            }
+        }
+        if m == std.u64.MAX { return .None }
+        // A point between the hole and this one is a better end.
+        let far = at[ring[m]]
+        let a = if c.y < far.y { c } else { v(reach, c.y, 0.0) }
+        let b = if c.y < far.y { v(reach, c.y, 0.0) } else { c }
+        let least = std.f64.MAX
+        let end = m
+        for i in 0u64..n {
+            let p = at[ring[i]]
+            if p.x > c.x || p.x < far.x || p.x == c.x { continue }
+            let (x, y, z) = (orient2(a, far, p), orient2(far, b, p), orient2(b, a, p))
+            if !(x >= 0.0 && y >= 0.0 && z >= 0.0 || x <= 0.0 && y <= 0.0 && z <= 0.0) { continue }
+            let lean = (c.y - p.y).abs() / (c.x - p.x)
+            if !leaves_inside(at[ring[(i + n - 1) % n]], p, at[ring[(i + 1) % n]], c) { continue }
+            if lean < least || lean == least && p.x > at[ring[end]].x { least = lean; end = i }
+        }
+        let next = Vec.with_capacity<u64>(n + hole.len() + 2)
+        for k in 0u64..=end { next.push(ring[k]) }
+        for k in 0u64..=hole.len() { next.push(hole[(j + k) % hole.len()]) }
+        for k in end..n { next.push(ring[k]) }
+        ring = move next
+    }
+    .Some(move ring)
+}
+
+// The corners still there, in cells of a grid.
+priv struct Near { lo: V, step: f64, wide: u64, high: u64, cells: Vec<Vec<u64>> }
+
+/// Triangles of a border of many points. The good ones are cut first; what
+/// stays is left to the careful way. None: nothing sure was found.
+pub fn quick_triangles(at: [V], loops: Vec<Vec<u64>>) -> Option<Vec<u64>> {
+    let ring = bridged_quick(at, loops)?
+    let n = ring.len()
+    let (lo, hi) = box_of(at)
+    let d = hi.sub(lo)
+    let step = ((d.x * d.y).max(1.0e-300) / n.to_f64()).sqrt().max(d.x.max(d.y) / 400.0)
+    if step <= 0.0 { return .None }
+    let g = Near { lo, step, wide: (d.x / step).to_u64() + 1, high: (d.y / step).to_u64() + 1, cells: [] }
+    for _ in 0u64..g.wide * g.high { g.cells.push([]) }
+    for i in 0u64..n { let p = at[ring[i]]; g.cells[((p.y - lo.y) / step).to_u64() * g.wide + ((p.x - lo.x) / step).to_u64()].push(i) }
+    let prev = [(i + n - 1) % n for i in 0u64..n]
+    let next = [(i + 1) % n for i in 0u64..n]
+    let here = Vec.filled<bool>(n, true)
+    let out = Vec.with_capacity<u64>(n * 3)
+    let left = n
+    let start = 0u64
+    for least in [0.35f64, 0.18, 0.06, 0.01, 1.0e-9] {
+        let (i, still) = (start, 0u64)
+        while left > 3 && still < left {
+            let (p, q) = (prev[i], next[i])
+            let (a, b, c) = (at[ring[p]], at[ring[i]], at[ring[q]])
+            let area = orient2(a, b, c)
+            let long = b.sub(a).norm().max(c.sub(b).norm()).max(a.sub(c).norm())
+            let good = area > long * long * least
+            if good {
+                let slack = long * 1.0e-9
+                let (ab, bc, ca) = (slack * b.sub(a).norm(), slack * c.sub(b).norm(), slack * a.sub(c).norm())
+                let (x0, x1) = (((a.x.min(b.x).min(c.x) - lo.x) / step).to_u64(), ((a.x.max(b.x).max(c.x) - lo.x) / step).to_u64())
+                let (y0, y1) = (((a.y.min(b.y).min(c.y) - lo.y) / step).to_u64(), ((a.y.max(b.y).max(c.y) - lo.y) / step).to_u64())
+                for y in y0..=y1 { if !good { break }; for x in x0..=x1 { if !good { break }; for k in g.cells[y * g.wide + x] {
+                    if !here[k] || k == i || k == p || k == q { continue }
+                    let o = at[ring[k]]
+                    if o.x == a.x && o.y == a.y || o.x == b.x && o.y == b.y || o.x == c.x && o.y == c.y { continue }
+                    if orient2(a, b, o) >= -ab && orient2(b, c, o) >= -bc && orient2(c, a, o) >= -ca { good = false; break }
+                } } }
+            }
+            if !good { still += 1; i = q; continue }
+            out.push(ring[p])
+            out.push(ring[i])
+            out.push(ring[q])
+            here[i] = false
+            next[p] = q
+            prev[q] = p
+            left -= 1
+            still = 0
+            // Leave the next corner for later: fans make thin triangles.
+            i = next[q]
+            start = q
+        }
+        while !here[start] { start = next[start] }
+    }
+    let rest = Vec.new<u64>()
+    let i = start
+    for _ in 0u64..left { rest.push(ring[i]); i = next[i] }
+    if left == 3 { for id in rest { out.push(id) } } else { careful(at, move rest, mut out) }
+    // Every piece turned the right way, and nothing missing.
+    let (sum, whole) = (0.0f64, 0.0f64)
+    for l in loops { for j in 0u64..l.len() { let (p, q) = (at[l[j]].sub(lo), at[l[(j + 1) % l.len()]].sub(lo)); whole += p.x * q.y - p.y * q.x } }
+    for t in 0u64..out.len() / 3 { let a = orient2(at[out[3 * t]], at[out[3 * t + 1]], at[out[3 * t + 2]]); if a < whole * -1.0e-9 { return .None }; sum += a }
+    if out.len() != (n - 2) * 3 || (sum - whole).abs() > whole.abs() * 1.0e-6 { return .None }
+    .Some(move out)
+}
+
+// --- Boxes ---------------------------------------------------------------
+
+pub struct Boxes { knots: Vec<(V, V, u64, u64)>, order: Vec<u64>, all: Vec<(V, V)> }
+
+/// Boxes inside boxes: each knot is followed by its first half, and names the other.
+pub fn Boxes.new(move all: Vec<(V, V)>) -> Boxes {
+    let b = Boxes { knots: [], order: [i for i in 0u64..all.len()], all: move all }
+    if b.all.is_empty() { return b }
+    let todo: Vec<(u64, u64, u64)> = [(0u64, b.all.len(), std.u64.MAX)]
+    while !todo.is_empty() {
+        let (first, count, parent) = todo.pop() ?? (0u64, 0u64, 0u64)
+        let (lo, hi) = b.all[b.order[first]]
+        let (low, high) = (lo.add(hi), lo.add(hi))
+        for k in first..first + count { let (p, q) = b.all[b.order[k]]; lo = glb_min(lo, p); hi = glb_max(hi, q); low = glb_min(low, p.add(q)); high = glb_max(high, p.add(q)) }
+        let here = b.knots.len()
+        if parent != std.u64.MAX { b.knots[parent].3 = here }
+        if count <= 6 { b.knots.push((lo, hi, first * 16 + count, 0)); continue }
+        b.knots.push((lo, hi, std.u64.MAX, 0))
+        let d = high.sub(low)
+        let axis = if d.x >= d.y && d.x >= d.z { v(1.0, 0.0, 0.0) } else if d.y >= d.z { v(0.0, 1.0, 0.0) } else { v(0.0, 0.0, 1.0) }
+        let part = Vec.with_capacity<(f64, u64)>(count)
+        for k in first..first + count { let (p, q) = b.all[b.order[k]]; part.push((p.add(q).dot(axis), b.order[k])) }
+        part.sort_by { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+        for k in 0u64..count { b.order[first + k] = part[k].1 }
+        todo.push((first + count / 2, count - count / 2, here))
+        todo.push((first, count / 2, std.u64.MAX))
+    }
+    b
+}
+
+/// The boxes that touch this one, in their own order.
+pub fn Boxes.touching(b: Boxes, lo: V, hi: V, mut out: Vec<u64>) {
+    out.clear()
+    if b.knots.is_empty() { return }
+    let wait = [0u64; 64]
+    let n = 1u64
+    while n > 0 {
+        n -= 1
+        let at = wait[n]
+        let (l, h, leaf, next) = b.knots[at]
+        if l.x > hi.x || l.y > hi.y || l.z > hi.z || h.x < lo.x || h.y < lo.y || h.z < lo.z { continue }
+        if leaf == std.u64.MAX { wait[n] = next; wait[n + 1] = at + 1; n += 2; continue }
+        for k in leaf / 16..leaf / 16 + leaf % 16 {
+            let (p, q) = b.all[b.order[k]]
+            if p.x > hi.x || p.y > hi.y || p.z > hi.z || q.x < lo.x || q.y < lo.y || q.z < lo.z { continue }
+            out.push(b.order[k])
+        }
+    }
+    out.sort()
+}
+
+// --- Fewer triangles -----------------------------------------------------
+
+// The sides to take away, the cheapest on top.
+@derive(Copy)
+priv struct Price { cost: f64, a: u64, b: u64, stamp: u64, at: V }
+
+priv fn push_price(mut h: Vec<Price>, p: Price) {
+    h.push(p)
+    let i = h.len() - 1
+    while i > 0 { let up = (i - 1) / 2; if !cheaper(h[i], h[up]) { break }; let t = h[i]; h[i] = h[up]; h[up] = t; i = up }
+}
+priv fn cheaper(a: Price, b: Price) -> bool { a.cost < b.cost || a.cost == b.cost && (a.a < b.a || a.a == b.a && a.b < b.b) }
+priv fn pop_price(mut h: Vec<Price>) -> Option<Price> {
+    if h.is_empty() { return .None }
+    let top = h[0]
+    let last = h.pop() ?? top
+    if h.is_empty() { return .Some(top) }
+    h[0] = last
+    let i = 0u64
+    while true {
+        let (l, r) = (2 * i + 1, 2 * i + 2)
+        let best = i
+        if l < h.len() && cheaper(h[l], h[best]) { best = l }
+        if r < h.len() && cheaper(h[r], h[best]) { best = r }
+        if best == i { break }
+        let t = h[i]
+        h[i] = h[best]
+        h[best] = t
+        i = best
+    }
+    .Some(top)
+}
+
+priv struct Melt { points: Vec<V>, tris: Vec<[u64; 3]>, alive: Vec<bool>, around: Vec<Vec<u64>>, sums: Vec<[f64; 10]>, weight: Vec<f64>, stamp: Vec<u64>, mark: Vec<u64>, tick: u64 }
+
+// The best place for two points that become one, and what it costs.
+priv fn Melt.price(m: Melt, a: u64, b: u64) -> Price {
+    let q = [0.0f64; 10]
+    for k in 0u64..10 { q[k] = m.sums[a][k] + m.sums[b][k] }
+    let whole = (m.weight[a] + m.weight[b]).max(1.0e-300)
+    let (p, r) = (m.points[a], m.points[b])
+    let mid = p.add(r).mul(0.5)
+    let long = p.sub(r).norm()
+    let best = (gap_at(q, p), p)
+    for x in [r, mid] { let g = gap_at(q, x); if g < best.0 { best = (g, x) } }
+    // Where the planes of both meet, when this is clear and close.
+    let pull = whole * 1.0e-4
+    let (x, y, z) = (v(q[0] + pull, q[1], q[2]), v(q[1], q[4] + pull, q[5]), v(q[2], q[5], q[7] + pull))
+    let rest = v(q[3], q[6], q[8]).mul(-1.0).add(mid.mul(pull))
+    let det = x.dot(y.cross(z))
+    if det.abs() > whole * whole * whole * 1.0e-12 {
+        let at = y.cross(z).mul(rest.x).add(z.cross(x).mul(rest.y)).add(x.cross(y).mul(rest.z)).mul(1.0 / det)
+        if at.sub(mid).norm() < long * 1.5 { let g = gap_at(q, at); if g < best.0 { best = (g, at) } }
+    }
+    // Among equals the short sides go first.
+    Price { cost: best.0.max(0.0) + whole * long * long * 1.0e-6, a, b, stamp: m.stamp[a] + m.stamp[b], at: best.1 }
+}
+
+// May `a` and `b` become one point at `at` without a fold or a tear?
+priv fn Melt.fits(mut m: Melt, a: u64, b: u64, at: V) -> bool {
+    m.tick += 2
+    let (shared, common) = (0u64, 0u64)
+    for t in m.around[a] { if m.alive[t] {
+        let has = false
+        for p in m.tris[t] { if p == b { has = true } }
+        if has { shared += 1 }
+        for p in m.tris[t] { if p != a { m.mark[p] = m.tick } }
+    } }
+    for t in m.around[b] { if m.alive[t] { for p in m.tris[t] { if p != b && p != a && m.mark[p] == m.tick { m.mark[p] = m.tick + 1; common += 1 } } } }
+    if shared == 0 || common != shared { return false }
+    for (here, other) in [(a, b), (b, a)] { for t in m.around[here] { if m.alive[t] {
+        let f = m.tris[t]
+        if f[0] == other || f[1] == other || f[2] == other { continue }
+        let (p, q) = ([m.points[f[0]], m.points[f[1]], m.points[f[2]]], [m.points[f[0]], m.points[f[1]], m.points[f[2]]])
+        for j in 0u64..3 { if f[j] == here { q[j] = at } }
+        let (x, y) = (p[1].sub(p[0]).cross(p[2].sub(p[0])), q[1].sub(q[0]).cross(q[2].sub(q[0])))
+        let long = q[1].sub(q[0]).norm().max(q[2].sub(q[1]).norm()).max(q[0].sub(q[2]).norm())
+        if y.norm() <= long * long * 1.0e-4 || x.dot(y) < 0.25 * x.norm() * y.norm() { return false }
+    } } }
+    true
+}
+
+/// The same surface with at most `limit` triangles: two points become one where
+/// it shows least. Closed stays closed, and the border between two matters stays.
+pub fn melted_down(t: Mesh, limit: u64) -> Mesh {
+    let n = t.points.len()
+    let m = Melt { points: t.points.clone(), tris: [[f[0], f[1], f[2]] for f in t.faces], alive: Vec.filled<bool>(t.faces.len(), true), around: [], sums: Vec.filled<[f64; 10]>(n, [0.0f64; 10]), weight: Vec.filled<f64>(n, 0.0), stamp: Vec.filled<u64>(n, 0), mark: Vec.filled<u64>(n, 0), tick: 0 }
+    for _ in 0u64..n { m.around.push([]) }
+    let who = Map.new<u64,u64>()
+    let normals = Vec.with_capacity<V>(t.faces.len())
+    for i in 0u64..m.tris.len() {
+        let f = m.tris[i]
+        let a = m.points[f[1]].sub(m.points[f[0]]).cross(m.points[f[2]].sub(m.points[f[0]]))
+        normals.push(a)
+        let q = plane_sum(a.unit(), m.points[f[0]], a.norm())
+        for j in 0u64..3 { m.around[f[j]].push(i); for k in 0u64..10 { m.sums[f[j]][k] += q[k] }; m.weight[f[j]] += a.norm(); who.insert(side_key(f[j], f[(j + 1) % 3]), i) }
+    }
+    // An open side, and one between two matters, is a wall.
+    for i in 0u64..m.tris.len() { let f = m.tris[i]; for j in 0u64..3 {
+        let (a, b) = (f[j], f[(j + 1) % 3])
+        let other = who.lookup(side_key(b, a)) ?? std.u64.MAX
+        if other != std.u64.MAX && (t.look_of.len() != t.faces.len() || t.look_of[other] == t.look_of[i]) { continue }
+        let d = m.points[b].sub(m.points[a])
+        let q = plane_sum(normals[i].unit().cross(d.unit()).unit(), m.points[a], d.dot(d) * 20.0)
+        for p in [a, b] { for k in 0u64..10 { m.sums[p][k] += q[k] } }
+    } }
+    let heap = Vec.new<Price>()
+    for f in m.tris { for j in 0u64..3 { let (a, b) = (f[j], f[(j + 1) % 3]); if a < b || !who.contains(side_key(b, a)) { push_price(mut heap, m.price(a, b)) } } }
+    let left = m.tris.len()
+    while left > limit {
+        let p = pop_price(mut heap) ?? break
+        if p.stamp != m.stamp[p.a] + m.stamp[p.b] || m.around[p.a].is_empty() || m.around[p.b].is_empty() { continue }
+        if !m.fits(p.a, p.b, p.at) { continue }
+        m.points[p.a] = p.at
+        for k in 0u64..10 { m.sums[p.a][k] += m.sums[p.b][k] }
+        m.weight[p.a] += m.weight[p.b]
+        let kept = Vec.new<u64>()
+        for i in m.around[p.a] { if m.alive[i] { let f = m.tris[i]; if f[0] == p.b || f[1] == p.b || f[2] == p.b { m.alive[i] = false; left -= 1 } else { kept.push(i) } } }
+        for i in m.around[p.b] { if m.alive[i] { for j in 0u64..3 { if m.tris[i][j] == p.b { m.tris[i][j] = p.a } }; kept.push(i) } }
+        m.around[p.a] = move kept
+        m.around[p.b] = []
+        m.stamp[p.a] += 1
+        m.stamp[p.b] += 1
+        m.tick += 2
+        for i in m.around[p.a] { let f = m.tris[i]; for o in f { if o != p.a && m.mark[o] != m.tick {
+            m.mark[o] = m.tick
+            // Every price that counts on this point is made again.
+            push_price(mut heap, if o < p.a { m.price(o, p.a) } else { m.price(p.a, o) })
+        } } }
+    }
+    let out = Mesh { ..t.clone() }
+    out.faces.clear()
+    out.look_of.clear()
+    out.normals.clear()
+    out.tints.clear()
+    out.points = m.points.clone()
+    for i in 0u64..m.tris.len() { if m.alive[i] { let f = m.tris[i]; out.faces.push([f[0], f[1], f[2]]); if t.look_of.len() == t.faces.len() { out.look_of.push(t.look_of[i]) } } }
+    out.loose = true
+    tidy_points(out)
+}

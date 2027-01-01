@@ -19,6 +19,13 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `mouse NOM X Y [ID]` | Le pointeur bouge : place dans l'image, et bouton d'un écran du monde sous lui. Donne `MouseEnter`, `MouseLeave`, `MouseMoved`, `GetMouseLocation`. Sans place : il a quitté l'image. |
 | `canvas ID L H` | Cet écran du décor est vu à cette taille ; `0 0` : on ne le voit plus. |
 | `key NOM TOUCHE down/up` | Clavier. |
+| `go NOM X Y Z` | Le joueur va là, comme dans une partie écrite. Le `at` de la fenêtre qui arrive au même pas est oublié : il est plus ancien. |
+| `give NOM CASH N` | De l'argent ou un score, comme `give` dans une partie écrite. |
+| `say NOM MOTS` | Le joueur écrit ces mots. |
+| `set FICHIER:CLÉ VALEUR [watch]` | Une valeur d'un module change tout de suite, pour le serveur et chaque joueur, sans toucher au fichier. CLÉ est sa place : `Rock.Gain`, `Zones[Cave].Price`, `Days[2]`. Nombre, `true`/`false`, texte, ou couleur `#RRVVBB`. |
+| `past` ; `past stores` | Ce que les joueurs ont et l'heure ; ce que le jeu a sauvegardé. La réponse est faite d'ordres pour la partie suivante. |
+| `clock S` ; `store ID CLÉ JSON` ; `set …` | Avant le premier `step` : l'heure, les sauvegardes et les réglages que les scripts trouvent en démarrant. |
+| `rest NOM QUOI VALEUR` | Rend un score ou la vie d'avant. `past lost NOM QUOI AVANT MAINTENANT` dit ce qui n'a pas pu l'être. |
 | `step SECONDES` | Avance le temps, puis répond. |
 
 Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `.` :
@@ -27,6 +34,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | --- | --- |
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
 | `part … VX VY VZ RX RY RZ` | Six champs de plus pour un bloc ancré qui a une vitesse, puis une rotation en radians par seconde. |
+| `tuned FICHIER:CLÉ ÉTAT VALEUR` | Réponse à `set`. `set` : les scripts qui la lisent à partir de maintenant l'ont ; `later` : aucun script n'a encore lu ce fichier ; `read`, avec `watch` : un script vient de la lire. Sans `read`, un script a pu recopier l'ancienne au départ : il faut redémarrer. |
 | `copy DE ID` | Avant le premier `part` d'un bloc cloné par un script : même forme et mêmes images que DE. |
 | `form ID N` | Forme d'un bloc créé par un script, ou changée par lui : numéro de `PartType` (0 boule, 1 bloc, 2 cylindre, 3 coin, 4 angle). Un bloc n'est pas dit. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |

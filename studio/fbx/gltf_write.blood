@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A scene as a GLB that Blender opens: the same scene, the same bytes.
+namespace fbx
+
+priv struct Writer { bin: std.bytes.Bytes, views: Vec<str>, accessors: Vec<str> }
+
+pub fn quoted(s: str) -> str { std.json.encode(s) }
+priv fn real(x: f64) -> str { let y = x.to_f32() + 0.0; if y == 0.0 { "0" } else if y.is_finite() { "$y" } else { "0" } }
+priv fn reals(v: [f64]) -> str { "[${std.text.join([real(x) for x in v], ",")}]" }
+priv fn listed_text(v: Vec<str>) -> str { "[${std.text.join(v, ",")}]" }
+
+priv fn Writer.view(mut w: Writer, from: u64, step: u64, target: u64) -> u64 {
+    let more = ""
+    if step > 0 { more.push(",\"byteStride\":$step") }
+    if target > 0 { more.push(",\"target\":$target") }
+    w.views.push("{\"buffer\":0,\"byteOffset\":$from,\"byteLength\":${w.bin.len() - from}$more}")
+    while w.bin.len() % 4 != 0 { w.bin.push_byte(0) }
+    w.views.len() - 1
+}
+
+priv fn Writer.floats(mut w: Writer, v: [f32], kind: str, wide: u64, target: u64, ends: bool) -> u64 {
+    let from = w.bin.len()
+    for x in v { w.bin.push_u32_le((x + 0.0).to_bits()) }
+    let view = w.view(from, 0, target)
+    let more = ""
+    if ends && !v.is_empty() {
+        let (low, high) = ([v[k] for k in 0u64..wide], [v[k] for k in 0u64..wide])
+        for i in 0u64..v.len() { low[i % wide] = low[i % wide].min(v[i]); high[i % wide] = high[i % wide].max(v[i]) }
+        more = ",\"min\":${reals([x.to_f64() for x in low])},\"max\":${reals([x.to_f64() for x in high])}"
+    }
+    w.accessors.push("{\"bufferView\":$view,\"componentType\":5126,\"count\":${v.len() / wide},\"type\":\"$kind\"$more}")
+    w.accessors.len() - 1
+}
+
+priv fn Writer.wholes(mut w: Writer, v: [u32], kind: str, wide: u64, target: u64) -> u64 {
+    let from = w.bin.len()
+    let most = 0u32
+    for x in v { most = std.num.max(most, x) }
+    let small = most < 65535
+    for x in v { if small { w.bin.push_u16_le(x.to_u16()) } else { w.bin.push_u32_le(x) } }
+    let view = w.view(from, 0, target)
+    w.accessors.push("{\"bufferView\":$view,\"componentType\":${if small { 5123u64 } else { 5125 }},\"count\":${v.len() / wide},\"type\":\"$kind\"}")
+    w.accessors.len() - 1
+}
+
+// A shape is cut by matter; each piece keeps only the points it uses.
+priv fn Writer.shape(mut w: Writer, s: Shape) -> str {
+    let matters = Vec.new<u32>()
+    for p in s.papers { if !matters.contains(p) { matters.push(p) } }
+    let prims = Vec.new<str>()
+    for matter in matters {
+        let place = Vec.filled<u32>(s.count(), BARE)
+        let used = Vec.new<u64>()
+        let faces = Vec.new<u32>()
+        for t in 0u64..s.papers.len() { if s.papers[t] == matter { for k in 0u64..3 {
+            let i = s.faces[t * 3 + k].to_u64()
+            if place[i] == BARE { place[i] = used.len().to_u32(); used.push(i) }
+            faces.push(place[i])
+        } } }
+        let attrs = Vec.new<str>()
+        attrs.push("\"POSITION\":${w.floats(picked(s.points, 3, used), "VEC3", 3, 34962, true)}")
+        for (name, v, kind, wide) in [("NORMAL", s.normals.clone(), "VEC3", 3u64), ("TANGENT", s.tangents.clone(), "VEC4", 4), ("TEXCOORD_0", s.uvs.clone(), "VEC2", 2), ("TEXCOORD_1", s.uvs2.clone(), "VEC2", 2), ("COLOR_0", s.colors.clone(), "VEC4", 4)] {
+            if !v.is_empty() { attrs.push("\"$name\":${w.floats(picked(v, wide, used), kind, wide, 34962, false)}") }
+        }
+        for set in 0u64..(s.wide + 3) / 4 {
+            let (j, v) = (Vec.with_capacity<u32>(used.len() * 4), Vec.with_capacity<f32>(used.len() * 4))
+            for i in used { for c in 0u64..4 {
+                let k = set * 4 + c
+                let some = if k < s.wide { s.weights[i * s.wide + k] } else { 0.0 }
+                j.push(if some > 0.0 { s.joints[i * s.wide + k] } else { 0 })
+                v.push(some)
+            } }
+            attrs.push("\"JOINTS_$set\":${w.wholes(j, "VEC4", 4, 34962)}")
+            attrs.push("\"WEIGHTS_$set\":${w.floats(v, "VEC4", 4, 34962, false)}")
+        }
+        let more = ""
+        if matter != BARE { more.push(",\"material\":$matter") }
+        if !s.targets.is_empty() {
+            let all = Vec.new<str>()
+            for t in s.targets {
+                let p = if t.points.is_empty() { Vec.filled<f32>(s.count() * 3, 0.0) } else { t.points.clone() }
+                let one = "{\"POSITION\":${w.floats(picked(p, 3, used), "VEC3", 3, 34962, true)}"
+                if !t.normals.is_empty() { one.push(",\"NORMAL\":${w.floats(picked(t.normals, 3, used), "VEC3", 3, 34962, false)}") }
+                one.push("}")
+                all.push(one)
+            }
+            more.push(",\"targets\":${listed_text(all)}")
+        }
+        prims.push("{\"attributes\":{${std.text.join(attrs, ",")}},\"indices\":${w.wholes(faces, "SCALAR", 1, 34963)}$more}")
+    }
+    let end = ""
+    if !s.targets.is_empty() { end = ",\"weights\":${reals(Vec.filled<f64>(s.targets.len(), 0.0))},\"extras\":{\"targetNames\":${listed_text([quoted(t.name) for t in s.targets])}}" }
+    "{\"name\":${quoted(s.name)},\"primitives\":${listed_text(prims)}$end}"
+}
+
+priv fn picked(v: [f32], wide: u64, used: [u64]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(used.len() * wide)
+    for i in used { for k in 0u64..wide { out.push(v[i * wide + k]) } }
+    out
+}
+
+priv fn matrix_text(m: M) -> [f64; 16] { [m.x.x, m.x.y, m.x.z, 0.0, m.y.x, m.y.y, m.y.z, 0.0, m.z.x, m.z.y, m.z.z, 0.0, m.at.x, m.at.y, m.at.z, 1.0] }
+
+// A picture as a texture; the same one with other ways to repeat is another.
+priv fn use_of(p: Print, mut textures: Vec<str>, mut samplers: Vec<str>, word: str, mut extra: Vec<str>, sheets: [u64]) -> str {
+    let sampler = "{\"wrapS\":${p.across},\"wrapT\":${p.down}}"
+    let at = samplers.len()
+    for i in 0u64..samplers.len() { if samplers[i] == sampler { at = i } }
+    if at == samplers.len() { samplers.push(sampler) }
+    let texture = "{\"sampler\":$at,\"source\":${sheets[p.sheet]}}"
+    let id = textures.len()
+    for i in 0u64..textures.len() { if textures[i] == texture { id = i } }
+    if id == textures.len() { textures.push(texture) }
+    let out = "{\"index\":$id"
+    if p.set > 0 { out.push(",\"texCoord\":${p.set}") }
+    if word != "" && p.strength != 1.0 { out.push(",\"$word\":${real(p.strength)}") }
+    if p.move_x != 0.0 || p.move_y != 0.0 || p.turn != 0.0 || p.times_x != 1.0 || p.times_y != 1.0 {
+        if !extra.contains("KHR_texture_transform") { extra.push("KHR_texture_transform") }
+        out.push(",\"extensions\":{\"KHR_texture_transform\":{\"offset\":${reals([p.move_x, p.move_y])},\"rotation\":${real(p.turn)},\"scale\":${reals([p.times_x, p.times_y])}}}")
+    }
+    out.push("}")
+    out
+}
+
+/// The whole scene as one GLB.
+pub fn write_glb(s: Scene) -> Vec<u8> {
+    let w = Writer { bin: std.bytes.Bytes.new(), views: [], accessors: [] }
+    let (textures, samplers, extra) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    let papers = Vec.new<str>()
+    // A picture that was not found has no place in the file.
+    let (sheets, full) = (Vec.new<u64>(), 0u64)
+    for x in s.sheets { sheets.push(full); if !x.bytes.is_empty() { full += 1 } }
+    for p in s.papers {
+        let pbr = "\"baseColorFactor\":${reals(p.tint)},\"metallicFactor\":${real(p.metal)},\"roughnessFactor\":${real(p.rough)}"
+        if p.color.sheet != NOBODY { pbr.push(",\"baseColorTexture\":${use_of(p.color, mut textures, mut samplers, "", mut extra, sheets)}") }
+        if p.matter.sheet != NOBODY { pbr.push(",\"metallicRoughnessTexture\":${use_of(p.matter, mut textures, mut samplers, "", mut extra, sheets)}") }
+        let one = "{\"name\":${quoted(p.name)},\"pbrMetallicRoughness\":{$pbr}"
+        let most = p.shine[0].max(p.shine[1]).max(p.shine[2])
+        if most > 0.0 {
+            let k = most.max(1.0)
+            one.push(",\"emissiveFactor\":${reals([p.shine[0] / k, p.shine[1] / k, p.shine[2] / k])}")
+            if k > 1.0 { if !extra.contains("KHR_materials_emissive_strength") { extra.push("KHR_materials_emissive_strength") }; one.push(",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":${real(k)}}}") }
+        }
+        if p.glow.sheet != NOBODY { one.push(",\"emissiveTexture\":${use_of(p.glow, mut textures, mut samplers, "", mut extra, sheets)}") }
+        if p.normal.sheet != NOBODY { one.push(",\"normalTexture\":${use_of(p.normal, mut textures, mut samplers, "scale", mut extra, sheets)}") }
+        if p.dark.sheet != NOBODY { one.push(",\"occlusionTexture\":${use_of(p.dark, mut textures, mut samplers, "strength", mut extra, sheets)}") }
+        if p.mode != "OPAQUE" { one.push(",\"alphaMode\":${quoted(p.mode)}"); if p.mode == "MASK" { one.push(",\"alphaCutoff\":${real(p.cutoff)}") } }
+        if p.both { one.push(",\"doubleSided\":true") }
+        one.push("}")
+        papers.push(one)
+    }
+    // A shape without a triangle has no place in a GLB.
+    let (shapes, places) = (Vec.new<str>(), Vec.new<u64>())
+    for h in s.shapes { if h.faces.is_empty() { places.push(NOBODY) } else { places.push(shapes.len()); shapes.push(w.shape(h)) } }
+    let skins = Vec.new<str>()
+    for k in s.skins {
+        let all = Vec.new<f32>()
+        for m in k.binds { for x in matrix_text(m) { all.push(x.to_f32()) } }
+        skins.push("{\"name\":${quoted(k.name)},\"joints\":[${std.text.join(["$b" for b in k.bones], ",")}],\"inverseBindMatrices\":${w.floats(all, "MAT4", 16, 0, false)}}")
+    }
+    let held = [Vec.new<str>() for _ in s.nodes]
+    let roots = Vec.new<str>()
+    for i in 0u64..s.nodes.len() { let h = s.nodes[i].holder; if h == NOBODY { roots.push("$i") } else { held[h].push("$i") } }
+    let nodes = Vec.new<str>()
+    for i in 0u64..s.nodes.len() {
+        let n = s.nodes[i]
+        let (a, q, z) = (n.rest.at, n.rest.turn, n.rest.size)
+        let one = "{\"name\":${quoted(n.name)}"
+        if a.length() != 0.0 { one.push(",\"translation\":${reals([a.x, a.y, a.z])}") }
+        if q.x != 0.0 || q.y != 0.0 || q.z != 0.0 { one.push(",\"rotation\":${reals([q.x, q.y, q.z, q.w])}") }
+        if z.x != 1.0 || z.y != 1.0 || z.z != 1.0 { one.push(",\"scale\":${reals([z.x, z.y, z.z])}") }
+        if n.shape != NOBODY { if places[n.shape] != NOBODY {
+            one.push(",\"mesh\":${places[n.shape]}")
+            if n.skin != NOBODY { one.push(",\"skin\":${n.skin}") }
+            if !n.forms.is_empty() { one.push(",\"weights\":${reals(n.forms)}") }
+        } }
+        if !held[i].is_empty() { one.push(",\"children\":${listed_text(held[i])}") }
+        if n.memo != "" { one.push(",\"extras\":{\"studio\":${quoted(n.memo)}}") }
+        one.push("}")
+        nodes.push(one)
+    }
+    let motions = Vec.new<str>()
+    for m in s.motions {
+        let (channels, samplers) = (Vec.new<str>(), Vec.new<str>())
+        // Tracks that share their times share them in the file.
+        let clocks = Vec.new<(Vec<f64>, u64)>()
+        for t in m.tracks {
+            let clock = NOBODY
+            for c in clocks { if c.0 == t.times { clock = c.1; break } }
+            if clock == NOBODY { clock = w.floats([x.to_f32() for x in t.times], "SCALAR", 1, 0, true); clocks.push((t.times.clone(), clock)) }
+            let (path, kind, wide) = match t.what { .At => ("translation", "VEC3", 3u64), .Turn => ("rotation", "VEC4", 4u64), .Size => ("scale", "VEC3", 3u64), .Forms => ("weights", "SCALAR", 1u64) }
+            let way = match t.way { .Step => "STEP", .Straight => "LINEAR", .Cubic => "CUBICSPLINE" }
+            channels.push("{\"sampler\":${samplers.len()},\"target\":{\"node\":${t.node},\"path\":\"$path\"}}")
+            samplers.push("{\"input\":$clock,\"interpolation\":\"$way\",\"output\":${w.floats([x.to_f32() for x in t.values], kind, wide, 0, false)}}")
+        }
+        if !channels.is_empty() { motions.push("{\"name\":${quoted(m.name)},\"channels\":${listed_text(channels)},\"samplers\":${listed_text(samplers)}}") }
+    }
+    let images = Vec.new<str>()
+    for x in s.sheets {
+        if x.bytes.is_empty() { continue }
+        let from = w.bin.len()
+        w.bin.push_bytes(x.bytes)
+        images.push("{\"name\":${quoted(x.name)},\"mimeType\":${quoted(x.mime)},\"bufferView\":${w.view(from, 0, 0)}}")
+    }
+    let memo = if s.memo == "" { "" } else { ",\"extras\":{\"studio\":${quoted(s.memo)}}" }
+    let out = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blood Studio\"$memo},\"scene\":0,\"scenes\":[{\"nodes\":${listed_text(roots)}$memo}]"
+    for (name, list) in [("nodes", nodes), ("meshes", shapes), ("skins", skins), ("animations", motions), ("materials", papers), ("textures", textures), ("samplers", samplers), ("images", images), ("accessors", w.accessors.clone()), ("bufferViews", w.views.clone()), ("extensionsUsed", [quoted(x) for x in extra])] {
+        if !list.is_empty() { out.push(",\"$name\":${listed_text(list)}") }
+    }
+    if w.bin.len() > 0 { out.push(",\"buffers\":[{\"byteLength\":${w.bin.len()}}]") }
+    out.push("}")
+    while out.len() % 4 != 0 { out.push(" ") }
+    let file = std.bytes.Bytes.new()
+    file.push_str("glTF"); file.push_u32_le(2)
+    file.push_u32_le((20 + out.len() + (if w.bin.len() > 0 { 8 + w.bin.len() } else { 0 })).to_u32())
+    file.push_u32_le(out.len().to_u32()); file.push_str("JSON"); file.push_str(out)
+    if w.bin.len() > 0 { file.push_u32_le(w.bin.len().to_u32()); file.push_str("BIN\0"); file.push_bytes(w.bin.view_of()) }
+    file.into_vec()
+}

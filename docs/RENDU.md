@@ -4,7 +4,7 @@ Un vrai jeu est surtout fait de `MeshPart` : dans l'essai de référence, 4 817 
 
 ## 1. Les fichiers Roblox
 
-`studio assets DOSSIER` lit le jeu, trouve les formes, textures et images utilisées, et télécharge celles qui manquent avec `ROBLOX_API_KEY` :
+`studio assets DOSSIER` lit le jeu, trouve les formes, textures et images utilisées, et télécharge celles qui manquent avec la clé de [`studio/compte`](../studio/compte/README.md) :
 
 ```
 GET https://apis.roblox.com/asset-delivery-api/v1/assetId/ID     (x-api-key)  → {"location": "https://…"}

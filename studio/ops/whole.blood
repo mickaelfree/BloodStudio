@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// undo and redo of any command of the studio (`theme`, `game`, `add`…), and the
+// named moments of a game. The bytes come from studio/journal; what this file adds
+// is that the result must still be a game.
+namespace ops
+
+// Did another command write one of these files whole since this event?
+fn written_whole(g: Game, head: journal.Head, e: journal.Event) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let mine = Set.new<str>()
+    for f in e.files { let _ = mine.insert(f.path.clone()) }
+    for k in std.num.max(e.n + 1, head.first)..head.n + 1 {
+        let more = read_event(g.root, k)?
+        if more.whole { for f in more.files { if mine.contains(f.path) { return true } } }
+    }
+    false
+}
+
+// What would no longer build with these files.
+priv fn broken_with(g: Game, all: Vec<journal.Goal>) -> Vec<Fault> {
+    let pages = Vec.new<Page>()
+    let next = Map.new<str, str>()
+    let gone = Set.new<str>()
+    for one in all {
+        if !journal.counts(one.path) { continue }
+        if one.data is .Some(d) { next.insert(one.path.clone(), std.text.from_utf8_lossy(d)) } else { let _ = gone.insert(one.path.clone()) }
+    }
+    for p in g.pages {
+        if gone.contains(p.path) { pages.push(Page { path: p.path.clone(), text: "", there: false, things: [] }); continue }
+        let text = next.remove(p.path) ?? p.text.clone()
+        pages.push(Page { path: p.path.clone(), text: text.clone(), there: true, things: if text == p.text { p.things.clone() } else { read_things(p.path, text) catch { Refused { .. } => [] } } })
+    }
+    for (path, text) in next.entries() { pages.push(Page { path: path.clone(), text: text.clone(), there: true, things: read_things(path, text) catch { Refused { .. } => [] } }) }
+    broken_by(g, pages)
+}
+
+fn turned_whole(g: Game, ask: Ask, move head: journal.Head, old: journal.Event, back: bool, request: str, left: Vec<Fault>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let op = if back { "undo" } else { "redo" }
+    let n = old.n
+    let all = try { journal.goals(g.root, head, old, back)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    // Straight back to a game that was there is always right: that game was there.
+    let now = if back { old.after.clone() } else { old.before.clone() }
+    if g.revision != now {
+        let broken = broken_with(g, all)
+        if !broken.is_empty() {
+            let out = begin(false, op, g.name, g.revision, "BREAKS_GAME")
+            out.put("error", q("after this $op the game would not build: ${broken[0].path}: ${broken[0].message}. Nothing was written"))
+            out.put("problems", faults_json(broken, 10))
+            return out.end(2, [], "")
+        }
+    }
+    if back { head.future.push(n) } else { head.past.push(n) }
+    let (done, e) = try { journal.commit_goals(g.root, move head, op, n, journal.Who { by: ask.by.clone(), why: ask.why.clone() }, all, ask.key, request)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    let out = begin(true, op, g.name, done.revision, if back { "UNDONE" } else { "REDONE" })
+    out.put("event", "${done.n}")
+    out.put("of", "$n")
+    out.put("what", q(old.line()))
+    out.put("total", "${e.files.len()}")
+    out.put("files", words_json([f.path.clone() for f in e.files[0..std.num.min(e.files.len(), SHOWN)]]))
+    out.put("select", "[]")
+    out.put("undo", "${done.past.len()}")
+    out.put("redo", "${done.future.len()}")
+    if !left.is_empty() { out.put("notes", words_json(["${f.path}: ${f.message}" for f in left])) }
+    out.end(0, [".studio/events/${done.n}.json"], "studio ${if back { "redo" } else { "undo" }} ${shell(g.root)}${signed(ask)}")
+}
+
+// ---- studio point ---------------------------------------------------------
+
+priv fn points_of(root: str) -> Vec<journal.Point> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    try { journal.points(root)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+}
+
+priv fn point_named(all: Vec<journal.Point>, name: str) -> journal.Point fails { Refused } {
+    for p in all { if p.name == name { return p.clone() } }
+    let names = [p.name.clone() for p in all]
+    fail refuse("NOT_FOUND", if names.is_empty() { "this game has no point yet: studio point DIR NAME makes one" } else { "no point is called « $name »${told_near(nearest(name, names))}. They are: ${std.text.join(names, ", ")}" })
+}
+
+/// `studio point DIR [NAME | retour NAME | diff A [B] | oublie NAME]`.
+pub fn point(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("${ask.root}/studio.game")? { let _ = load(ask.root)? }
+    alone(ask, "point")?
+}
+
+fn pointed(ask: Ask, left: Vec<Fault>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let words = if ask.ops.is_empty() { Vec.new<str>() } else { ask.ops[0].words.clone() }
+    let (g, head, all) = (load(ask.root)?, read_head(ask.root)?, points_of(ask.root)?)
+    let where = shell(ask.root)
+    if words.is_empty() {
+        let out = begin(true, "point", g.name, g.revision, if all.is_empty() { "NOTHING_FOUND" } else { "FOUND" })
+        out.put("points", words_json(["${p.name} · événement ${p.n} · ${if p.files == head.files { "le jeu d'aujourd'hui" } else { "${journal.differing(p.files, head.files).len()} fichiers ont changé depuis" }}" for p in all]))
+        return out.end(0, [], if all.is_empty() { "studio point $where \"avant essai\"" } else { "studio point $where diff ${shell(all[all.len() - 1].name)}" })
+    }
+    let verb = words[0].clone()
+    if verb == "diff" && (words.len() == 2 || words.len() == 3) {
+        let a = point_named(all, words[1])?
+        let b = if words.len() == 3 { point_named(all, words[2])? } else { journal.Point { name: "maintenant", n: head.n, revision: head.revision.clone(), files: head.files.clone() } }
+        return between(g, head, a, b)?
+    }
+    if verb == "retour" && words.len() == 2 { return gone_back(g, ask, move head, point_named(all, words[1])?, left)? }
+    if verb == "oublie" && words.len() == 2 {
+        let p = point_named(all, words[1])?
+        let _ = journal.drop_point(ask.root, p.name) catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+        let gone = begin(true, "point", g.name, g.revision, "DROPPED")
+        return gone.end(0, [], "studio point $where")
+    }
+    if words.len() != 1 || ["diff", "retour", "oublie"].to_vec().contains(verb) { fail refuse("BAD_REQUEST", "write: studio point DIR NAME, point DIR, point DIR retour NAME, point DIR diff A [B], point DIR oublie NAME. A name of several words is between quotes") }
+    if verb.contains("\n") || verb.len() > 80 || verb.trim() != verb || verb.is_empty() { fail refuse("BAD_REQUEST", "a name has one line, 80 letters at most") }
+    let was = try { journal.set_point(ask.root, head, verb)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    let out = begin(true, "point", g.name, g.revision, "POINT")
+    out.put("name", q(verb))
+    out.put("event", "${head.n}")
+    if was is .Some(n) { out.put("was", "$n") }
+    out.end(0, [".studio/points.json"], "studio point $where retour ${shell(verb)}")
+}
+
+priv fn gone_back(g: Game, ask: Ask, move head: journal.Head, p: journal.Point, left: Vec<Fault>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let where = shell(ask.root)
+    let goals = try { journal.goals_to(ask.root, head, p, ask.under)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    if goals.is_empty() { let same = begin(true, "point", g.name, g.revision, "NO_CHANGE"); return same.end(0, [], "studio point $where") }
+    let waiting = Vec.new<u64>()
+    for n in head.future { if read_event(ask.root, n)?.by != ask.by { waiting.push(n) } }
+    head.future = waiting
+    let (done, e) = try { journal.commit_goals(ask.root, move head, "command", 0, journal.Who { by: ask.by.clone(), asked: "point retour ${p.name}", why: ask.why.clone() }, goals)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    let out = begin(true, "point", g.name, done.revision, "BACK")
+    out.put("event", "${done.n}")
+    out.put("name", q(p.name))
+    out.put("total", "${e.files.len()}")
+    out.put("files", words_json([f.path.clone() for f in e.files[0..std.num.min(e.files.len(), SHOWN)]]))
+    if !left.is_empty() { out.put("notes", words_json(["${f.path}: ${f.message}" for f in left])) }
+    out.end(0, [".studio/events/${done.n}.json"], "studio undo $where${signed(ask)}")
+}
+
+priv fn text_kept(root: str, hash: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if hash.is_empty() { return .Some("") }
+    let .Some(data) = journal.kept(root, hash)? else { return .None }
+    if data.len() > 1_048_576 { return .None }
+    try { std.text.from_utf8_slice(data)? }
+}
+
+// What is not the same, in plain words: what was asked in between, then each file.
+priv fn between(g: Game, head: journal.Head, a: journal.Point, b: journal.Point) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let change = journal.differing(a.files, b.files)
+    let out = begin(true, "point", g.name, g.revision, if change.is_empty() { "SAME" } else { "DIFFERENT" })
+    out.put("from", q(a.name))
+    out.put("to", q(b.name))
+    let (low, high) = (std.num.max(std.num.min(a.n, b.n) + 1, head.first), std.num.max(a.n, b.n))
+    let done = Vec.new<str>()
+    for n in low..high + 1 { done.push(read_event(g.root, n)?.line()) }
+    out.put("events_total", "${done.len()}")
+    out.put("events", words_json(done[if done.len() > SHOWN { done.len() - SHOWN } else { 0 }..done.len()].to_vec()))
+    let rows = Vec.new<str>()
+    let count: u64 = 0
+    for (path, was, now) in change {
+        if path == NAMES { continue }
+        count += 1
+        if rows.len() == SHOWN { continue }
+        if was.is_empty() { rows.push("$path : nouveau"); continue }
+        if now.is_empty() { rows.push("$path : enlevé"); continue }
+        let (.Some(x), .Some(y)) = (text_kept(g.root, was)?, text_kept(g.root, now)?) else { rows.push("$path : changé"); continue }
+        rows.push("$path : ${said_change(path, x, y)}")
+    }
+    out.put("total", "$count")
+    out.put("files", words_json(rows))
+    let forgotten = head.forgotten()
+    if !forgotten.is_empty() { out.put("forgotten", q(forgotten)) }
+    out.end(0, [], "studio point ${shell(g.root)} retour ${shell(a.name)}")
+}
+
+priv fn said_change(path: str, x: str, y: str) -> str {
+    let lines = journal.changed_lines(journal.cut_lines(x), journal.cut_lines(y))
+    if lines.is_empty() { return "changé" }
+    let said = Vec.new<str>()
+    for (line, a, b) in lines {
+        if said.len() == 2 { break }
+        let (old, new) = (cut_short(a.trim()), cut_short(b.trim()))
+        said.push(if old.is_empty() { "ligne $line, en plus « $new »" } else if new.is_empty() { "ligne $line, en moins « $old »" } else { "ligne $line, « $old » devient « $new »" })
+    }
+    "${lines.len()} ligne${if lines.len() > 1 { "s" } else { "" }} ; ${std.text.join(said, " ; ")}${if lines.len() > 2 { " ; …" } else { "" }}"
+}
+
+priv fn cut_short(text: str) -> str { if text.len() <= 60 { text.clone() } else { "${text[0..text.floor_char_boundary(60)]}…" } }

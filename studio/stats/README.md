@@ -6,14 +6,14 @@ studio stats games/NOM PLACE_ID --days 7 --until 2027-01-31
 studio stats games/NOM --offline        # remet les derniers chiffres, sans Roblox
 ```
 
-Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`, où les chiffres publics et privés sont séparés. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
+Dans la fenêtre : page Compte Roblox, bouton Chiffres. Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`, où les chiffres publics et privés sont séparés. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
 
 | Chiffres | Requête | Clé |
 | --- | --- | --- |
 | Jeu de la place | `GET apis.roblox.com/universes/v1/places/{place}/universe` | aucune |
 | Visites, joueurs, favoris | `GET games.roblox.com/v1/games?universeIds={u}` | aucune |
 | Votes | `GET games.roblox.com/v1/games/votes?universeIds={u}` | aucune |
-| Revenus, retour, durée, performance | `POST apis.roblox.com/analytics-query-api/v1/universes/{u}/metrics`, puis `GET` du chemin reçu | `ROBLOX_API_KEY`, droit `universe.analytics:read` |
+| Revenus, retour, durée, performance | `POST apis.roblox.com/analytics-query-api/v1/universes/{u}/metrics`, puis `GET` du chemin reçu | celle de [`compte`](../compte/README.md), droit `universe.analytics:read` |
 
 - Chaque période est comparée à la même durée juste avant. Pour juger une version sortie le jour J, `--days N --until` J+N-1 compare avant et après.
 - Un retour à 1, 7 ou 30 jours s'arrête 1, 7 ou 30 jours plus tôt : les derniers joueurs n'ont pas encore pu revenir.
@@ -92,3 +92,5 @@ Une perte de 20 % à une étape, ou un chiffre plus mauvais d'un cinquième, don
 Épreuves : `bash tools/build-tools.sh stats`, puis `cd studio && blood test stats`. Le vrai programme et le vrai curl, devant un faux Roblox en Blood (`server_tests.blood`) ; il faut aussi `build/studio`.
 
 Noms et dimensions lus le 1er janvier 2027 dans github.com/Roblox/creator-docs, `content/en-us/cloud/guides/analytics/index.md` et `metrics.md`. **Jamais essayé avec le vrai Roblox** ; à confirmer : les valeurs `Console` et `VR` de `Platform`, la valeur de `IsNewUser` pour un nouveau joueur (`true` attendu), le nom affiché des étapes.
+
+Sans `curl` : `STUDIO_HTTPS=/chemin/complet/build/bloodstudio-https` met à sa place le client en Blood de [`studio/cloud/https`](../cloud/https/README.md), comme pour `pull` et `push`. Il est jeune et non audité : au propriétaire de choisir. Mêmes chiffres et mêmes phrases d'erreur, éprouvés devant le même faux Roblox.

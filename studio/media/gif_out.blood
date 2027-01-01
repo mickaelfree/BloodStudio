@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A moving GIF, picture after picture. Each one only says what changed, with
+// the 255 colours that suit it best; a picture of few colours keeps them all.
+// Written from the GIF89a specification.
+namespace media
+
+pub struct GifOut {
+    w: u64, h: u64, data: std.bytes.Bytes, shown: Vec<u8>, pictures: u64, wait_at: u64, waited: u64, clear: bool,
+    bins: Vec<u32>, sums: Vec<u64>, near: Vec<i16>,
+}
+
+// How different a point must be to be said again.
+priv const CALM: i32 = 6
+priv const MESH: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+pub fn GifOut.new(w: u64, h: u64) -> GifOut {
+    let g = GifOut {
+        w, h, data: std.bytes.Bytes.new(), shown: Vec.zeroed_u8(w * h * 4), pictures: 0, wait_at: 0, waited: 0, clear: false,
+        bins: Vec.filled<u32>(32768, 0), sums: Vec.filled<u64>(32768 * 3, 0), near: Vec.filled<i16>(32768, -1),
+    }
+    g.data.push_str("GIF89a")
+    g.data.push_u16_le(w.to_u16()); g.data.push_u16_le(h.to_u16())
+    g.data.push_byte(0x70); g.data.push_byte(0); g.data.push_byte(0)
+    // Again and again.
+    g.data.push_byte(0x21); g.data.push_byte(0xff); g.data.push_byte(11)
+    g.data.push_str("NETSCAPE2.0")
+    for b in [3u8, 1, 0, 0, 0] { g.data.push_byte(b) }
+    g
+}
+
+// A group of colours that will become one.
+priv struct Group { from: u64, to: u64, count: u64, side: u64, span: u64 }
+
+priv fn GifOut.group(g: GifOut, used: [u16], from: u64, to: u64) -> Group {
+    let (low, high, count): ([u64; 3], [u64; 3], u64) = ([31; 3], [0; 3], 0)
+    for i in from..to {
+        let b = used[i].to_u64()
+        for c in 0u64..3 { let v = (b >> (c * 5)) & 31; low[c] = std.num.min(low[c], v); high[c] = std.num.max(high[c], v) }
+        count += g.bins[b].to_u64()
+    }
+    let side: u64 = 0
+    // The eye sees green better, and blue less.
+    let weigh = [3u64, 4, 2]
+    for c in 1u64..3 { if (high[c] - low[c]) * weigh[c] > (high[side] - low[side]) * weigh[side] { side = c } }
+    Group { from, to, count, side, span: high[side] - low[side] }
+}
+
+@inline @overflow(wrap)
+priv fn bin_of(r: u8, g: u8, b: u8) -> u64 { (r >> 3).to_u64() | ((g >> 3).to_u64() << 5) | ((b >> 3).to_u64() << 10) }
+
+// The colours of the points marked in `say`: all of them when they are few, or the best 255.
+priv fn GifOut.colours(mut g: GifOut, rgba: [u8], say: [bool]) -> (Vec<u8>, bool) {
+    let exact = Vec.new<u32>()
+    let few = true
+    let last: u32 = 0xffffffff
+    for v in mut g.bins { v = 0 }
+    for v in mut g.sums { v = 0 }
+    for i in 0..say.len() {
+        if !say[i] { continue }
+        let c = std.bytes.load_u32_le(rgba, i * 4) & 0xffffff
+        if few && c != last {
+            last = c
+            let known = false
+            for v in exact { if v == c { known = true; break } }
+            if !known { if exact.len() == 255 { few = false } else { exact.push(c) } }
+        }
+        let (r, gr, b) = (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2])
+        let k = bin_of(r, gr, b)
+        g.bins[k] += 1
+        g.sums[k * 3] += r.to_u64(); g.sums[k * 3 + 1] += gr.to_u64(); g.sums[k * 3 + 2] += b.to_u64()
+    }
+    let out = Vec.new<u8>()
+    if few {
+        exact.sort()
+        for c in exact { out.push((c & 255).to_u8()); out.push(((c >> 8) & 255).to_u8()); out.push((c >> 16).to_u8()) }
+        return (out, true)
+    }
+    let used = Vec.new<u16>()
+    for k in 0u64..32768 { if g.bins[k] > 0 { used.push(k.to_u16()) } }
+    let groups = Vec.new<Group>()
+    groups.push(g.group(used, 0, used.len()))
+    while groups.len() < 255 {
+        let (best, worth) = (0u64, 0u64)
+        for i in 0..groups.len() { let w = groups[i].span * (groups[i].count + 64); if groups[i].span > 0 && w > worth { worth = w; best = i } }
+        if worth == 0 { break }
+        let (from, to, side, half) = (groups[best].from, groups[best].to, groups[best].side, groups[best].count / 2)
+        let part = used.view_of()[from..to].to_vec()
+        part.sort_by_key { b => ((b.to_u64() >> (side * 5)) & 31) * 65536 + b.to_u64() }
+        for i in from..to { used[i] = part[i - from] }
+        let (sum, cut) = (0u64, from)
+        while cut < to - 1 { sum += g.bins[used[cut].to_u64()].to_u64(); cut += 1; if sum >= half { break } }
+        groups[best] = g.group(used, from, cut)
+        groups.push(g.group(used, cut, to))
+    }
+    for p in groups {
+        let sum: [u64; 3] = [0; 3]
+        for i in p.from..p.to { for c in 0u64..3 { sum[c] += g.sums[used[i].to_u64() * 3 + c] } }
+        for c in 0u64..3 { out.push(((sum[c] + p.count / 2) / p.count).to_u8()) }
+    }
+    (out, false)
+}
+
+@overflow(wrap)
+priv fn nearest(palette: [u8], r: i32, g: i32, b: i32) -> u64 {
+    let (best, least) = (0u64, std.i32.MAX)
+    for i in 0..palette.len() / 3 {
+        let (dr, dg, db) = (palette[i * 3].to_i32() - r, palette[i * 3 + 1].to_i32() - g, palette[i * 3 + 2].to_i32() - b)
+        let d = dr * dr * 3 + dg * dg * 4 + db * db * 2
+        if d < least { least = d; best = i }
+    }
+    best
+}
+
+/// Adds a picture, shown for `wait` hundredths of a second.
+@overflow(wrap)
+pub fn GifOut.add(mut g: GifOut, rgba: [u8], wait: u64) {
+    let (w, h) = (g.w, g.h)
+    let say = Vec.filled<bool>(w * h, false)
+    let (left, top, right, foot) = (w, h, 0u64, 0u64)
+    if g.pictures == 0 { for i in 0..w * h { if rgba[i * 4 + 3] < 128 { g.clear = true; break } } }
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        let solid = rgba[i * 4 + 3] >= 128
+        let new = solid && (g.pictures == 0 || g.clear || {
+            let most = 0i32
+            for c in 0u64..3 { let d = rgba[i * 4 + c].to_i32() - g.shown[i * 4 + c].to_i32(); most = std.num.max(most, if d < 0 { -d } else { d }) }
+            most > CALM || g.shown[i * 4 + 3] == 0
+        })
+        if !new { continue }
+        say[i] = true
+        left = std.num.min(left, x); right = std.num.max(right, x); top = std.num.min(top, y); foot = y
+        std.bytes.store_u32_le_slice(mut g.shown, i * 4, std.bytes.load_u32_le(rgba, i * 4))
+    } }
+    if right < left || top > foot {
+        // Nothing changed: the picture before stays longer.
+        if g.pictures > 0 && g.waited + wait < 65000 && !g.clear { g.waited += wait; g.data.put_u16_le(g.wait_at, g.waited.to_u16()); return }
+        left = 0; top = 0; right = 0; foot = 0
+    }
+    let (palette, exact) = g.colours(rgba, say)
+    if palette.is_empty() { palette = [0, 0, 0] }
+    let count = palette.len() / 3
+    // One more colour, for what does not change.
+    let depth: u64 = 1
+    while (1u64 << depth) < count + 1 { depth += 1 }
+    g.data.push_byte(0x21); g.data.push_byte(0xf9); g.data.push_byte(4)
+    g.data.push_byte(if g.clear { 9 } else { 5 })
+    g.wait_at = g.data.len(); g.waited = wait
+    g.data.push_u16_le(wait.to_u16())
+    g.data.push_byte(count.to_u8()); g.data.push_byte(0)
+    g.data.push_byte(0x2c)
+    for v in [left, top, right - left + 1, foot - top + 1] { g.data.push_u16_le(v.to_u16()) }
+    g.data.push_byte((0x80 | (depth - 1)).to_u8())
+    g.data.push_bytes(palette)
+    for _ in palette.len()..3u64 << depth { g.data.push_byte(0) }
+    for v in mut g.near { v = -1 }
+    let points = Vec.with_capacity<u8>((right - left + 1) * (foot - top + 1))
+    let (last, last_at) = (0xffffffffu32, 0u8)
+    for y in top..foot + 1 { for x in left..right + 1 {
+        let i = y * w + x
+        if !say[i] { points.push(count.to_u8()); continue }
+        let (r, gr, b) = (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2])
+        if exact {
+            let c = std.bytes.load_u32_le(rgba, i * 4) & 0xffffff
+            if c != last { last = c; last_at = nearest(palette, r.to_i32(), gr.to_i32(), b.to_i32()).to_u8() }
+            points.push(last_at)
+            continue
+        }
+        // A fine mesh hides the steps between two colours.
+        let more = MESH[(y & 3) * 4 + (x & 3)] - 8
+        let (r2, g2, b2) = (held_byte(r.to_i32() + more), held_byte(gr.to_i32() + more), held_byte(b.to_i32() + more))
+        let k = bin_of(r2, g2, b2)
+        if g.near[k] < 0 { g.near[k] = nearest(palette, (r2 & 248).to_i32() + 4, (g2 & 248).to_i32() + 4, (b2 & 248).to_i32() + 4).to_i16() }
+        points.push(g.near[k].to_u8())
+    } }
+    packed(mut g.data, points, std.num.max(depth, 2))
+    g.pictures += 1
+}
+
+/// The whole file.
+pub fn GifOut.end(move g: GifOut) -> Vec<u8> { g.data.push_byte(0x3b); std.bytes.Bytes.into_vec(move g.data) }
+
+// The points, in the codes of Lempel, Ziv and Welch.
+@overflow(wrap)
+priv fn packed(mut out: std.bytes.Bytes, points: [u8], depth: u64) {
+    out.push_byte(depth.to_u8())
+    let clear = 1u64 << depth
+    // What follows a code: a table of places, found by mixing the code and the point.
+    let keys = Vec.filled<u32>(16384, 0xffffffff)
+    let codes = Vec.filled<u16>(16384, 0)
+    let (held, bits, wide, next) = (clear, depth + 1, depth + 1, clear + 2)
+    let block = Vec.with_capacity<u8>(255)
+    let now = points[0].to_u64()
+    let i: u64 = 1
+    while true {
+        let send = now
+        let over = i >= points.len()
+        if !over {
+            let key = ((now << 8) | points[i].to_u64()).to_u32()
+            let at = ((key * 2654435761) >> 18).to_u64()
+            while keys[at] != 0xffffffff && keys[at] != key { at = (at + 1) & 16383 }
+            if keys[at] == key { now = codes[at].to_u64(); i += 1; continue }
+            now = points[i].to_u64()
+            i += 1
+            held = held | (send << bits); bits += wide
+            if next < 4096 {
+                keys[at] = key; codes[at] = next.to_u16()
+                if next == 1u64 << wide && wide < 12 { wide += 1 }
+                next += 1
+            } else {
+                held = held | (clear << bits); bits += wide
+                for v in mut keys { v = 0xffffffff }
+                wide = depth + 1; next = clear + 2
+            }
+        } else {
+            held = held | (send << bits); bits += wide
+            if next == 1u64 << wide && wide < 12 { wide += 1 }
+            held = held | ((clear + 1) << bits); bits += wide
+            bits = (bits + 7) & 0xfffffffffffffff8
+        }
+        while bits >= 8 {
+            block.push((held & 255).to_u8())
+            held = held >> 8; bits -= 8
+            if block.len() == 255 { out.push_byte(255); out.push_bytes(block); block.clear() }
+        }
+        if over { break }
+    }
+    if !block.is_empty() { out.push_byte(block.len().to_u8()); out.push_bytes(block) }
+    out.push_byte(0)
+}
+
+test "a moving GIF is read back: few colours exactly, many closely" {
+    let (w, h) = (61u64, 47u64)
+    let g = GifOut.new(w, h)
+    let all = Vec.new<Vec<u8>>()
+    for n in 0u64..6 {
+        let p = Vec.new<u8>()
+        for y in 0..h { for x in 0..w {
+            if n < 3 { let on = (x + n * 4) / 8 % 2 == y / 8 % 2; p.push(if on { 200 } else { 10 }); p.push((n * 9).to_u8()); p.push(if on { 30 } else { 99 }) }
+            else { p.push((x * 4).to_u8()); p.push((y * 5).to_u8()); p.push(((x + y) * 2 + n).to_u8()) }
+            p.push(255)
+        } }
+        g.add(p, 10)
+        all.push(move p)
+    }
+    let d = GifOut.end(move g)
+    let r = image.gif_open(d, image.Caps.default())?
+    for n in 0u64..6 {
+        let .Some(f) = image.gif_next(d, mut r)? else { assert n >= 4; break }
+        let got = r.frame().pixels.view_of()
+        let most = 0i32
+        for i in 0..w * h * 4 { let e = got[i].to_i32() - all[n][i].to_i32(); most = std.num.max(most, if e < 0 { -e } else { e }) }
+        assert most <= (if n < 3 { CALM } else { 40 })
+        assert f.delay_ms >= 100
+    }
+}

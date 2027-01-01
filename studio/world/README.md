@@ -27,6 +27,28 @@ chemin Marche Phare
 
 Avant de choisir, `--plans SORTIE.rbxl` : trois plans très simples de la même fiche, avec trois graines, sur trois plateaux côte à côte. Mettre la graine choisie dans la fiche. `--planche SORTIE.rbxl` : chaque élément de la carte, une fois, sur une table. La réponse donne la caméra des deux. Dans une `cour`, les trois plans se ressemblent : la graine ne change que les décors et la hauteur des pavillons ; déplacer les lieux.
 
+## Peindre, un geste à la fois
+
+```sh
+build/studio world peindre games/JEU                                  # où en est le monde, et ce qui reste à corriger
+build/studio world peindre games/JEU 'deplacer Phare 40 -60'          # fait le geste, prouve la carte, l'écrit
+build/studio world peindre games/JEU 'pinceau garnir Sapin 20 7 0 10 40 20' 'heure 18' --essai
+build/studio world peindre games/JEU annuler                          # ou refaire, quarante gestes au plus
+build/studio world recevoir games/JEU maps/Arena.scene                # une carte déjà faite devient un monde à peindre
+```
+
+`studio world peindre` seul montre tous les gestes. Un geste est une ligne de la fiche, qui prend la place de celle qu'elle redit, ou `deplacer`, `agrandir`, `renommer`, `oter`. La fenêtre (`studio desk`, page Peindre le monde) fait exactement les mêmes.
+
+- **Seulement là où ça change.** Au premier geste, chaque lieu reçoit sa place exacte et les plantes vont dans `monde.semis`, à côté de la fiche : le monde reste le même, carré pour carré. Ensuite un geste ne touche que ce qui est sous lui, les pentes autour et les chemins qui passent là ; `change` dit la zone, le nombre de carrés et les plantes parties ou venues. `graine`, `taille`, `forme`, `relief`, `falaises`, `biomes`, `densite` et `decor` refont tout : les plantes repoussent.
+- **Dans la fiche** : `lieu Phare 40 -60`, `depart 0 88`, `chemin A B par X Z…` ou `arc X Z`, `riviere par X Z…`, `parcours A B par X Z…`, `pinceau …`, `heure`, `brume`, `vent`. L'aide les explique.
+- **Rien n'est refusé sans dire pourquoi.** `plan.corriger` donne l'endroit, ce qui ne va pas et quoi faire : le saut trop long avec sa longueur et celle qu'un joueur fait, le sol que personne n'atteint, la barrière que l'on passe. Une carte qui ne tient pas sa preuve n'est pas écrite (`"ecrit":false`).
+- **À plusieurs** : `--at REVISION` refuse si le monde a changé depuis, `--by NOM` signe. Sans `--at`, le geste s'ajoute à ce que l'autre a fait.
+- `--vite` répond en 15 à 30 ms, sans la preuve et sans écrire ; `--blocs` donne chaque bloc ; `--carte` ajoute `plan.sol`, `plan.genre` et `plan.atteint`, carré par carré : hauteur, nature (0 mer, 1 terre, 2 chemin, 3 lieu, 4 pont, 5 roche), et 1 à pied, 2 en sautant, 3 jamais.
+
+**Une carte déjà faite** (`forme recue`, `recu maps/Arena.scene`, ou `base/Place.rbxl` pour un jeu reçu de Roblox) : aucun de ses blocs n'est changé. Ce que l'on ajoute va dans une autre carte, `maps/…Peint.scene`, posée sur ce que l'on foule. On monte le sol, on peint, on garnit, on pose lieux, chemins et parcours. Creuser, lisser, rivière, courbes et barrières sont refusés : ils couperaient ses blocs. Il lui faut un départ, à moins de 230 studs du milieu. Un bloc penché compte comme la boîte droite qui l'entoure.
+
+Limites : dans une ville, une cour, une grotte ou une tour, le sol ne se monte ni ne se creuse ; dans une tour, les lieux se suivent dans l'ordre de la fiche. Une rivière déplacée change les collines à moins de 50 studs d'elle.
+
 ## Un relief dessiné ailleurs
 
 ```sh
@@ -161,4 +183,7 @@ Limites : le terrain lisse reste un fichier à part (`--terrain`), le jeu reçoi
 | `look.blood` `air.blood` | les mesures pour l'œil et les caméras ; lumière, ciel et brume |
 | `faces.blood` | les faces dans le même plan : les compter, les écarter |
 | `terrain.blood` | `SmoothGrid` et les deux fichiers `.rbxl` |
+| `strokes.blood` | les coups de pinceau et les plantes d'un monde peint |
+| `edit.blood` `hand.blood` | un geste sur la fiche, ce qui reste à corriger ; puis les fichiers, annuler et refaire |
+| `given.blood` | une carte déjà faite, que l'on peint sans changer ses blocs |
 | `make.blood` `script.blood` `main.blood` | les fichiers du jeu et la commande |

@@ -17,8 +17,8 @@ priv fn machine() -> str needs { std.sys.Fs } {
     if std.sys.Fs.exists(official) catch { std.sys.IoError { .. } => false } { official } else { beside("bloodstudio-vm") }
 }
 
-priv fn start(dir: str, words: Vec<str>, seconds: u64) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.argv_command(words)
+priv fn start(dir: str, words: Vec<str>, seconds: u64) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(tied.words(tied.here(), words))
     if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
     std.sys.timeout(mut cmd, seconds * 1_000_000_000)
     std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
@@ -33,7 +33,7 @@ priv fn talk(mut child: std.sys.IoChild, data: [u8]) -> Vec<u8> needs { std.sys.
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64) -> Fed needs { std.sys.Process } {
+priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64) -> Fed needs { std.sys.Fs, std.sys.Process } {
     try {
         let child = start(dir, words, seconds)?
         // A program that stops early still explains itself on stderr.
@@ -56,13 +56,35 @@ priv fn model_losses(obj: str, made: str, scale: f64) -> str {
     match seams.lost(obj, blocks, scale) { .Some(l) => std.text.join(["# lost: $fault\n" for fault in l.faults()], ""), _ => "" }
 }
 
+// A model with a hinge or a slide keeps its pieces, each at all its places: the scene
+// that `bloodstudio-model blocks` makes of `flat`. Any other model stays as it is.
+priv fn jointed(path: str, text: str, flat: str, scale: f64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadModel, std.sys.IoError } {
+    if !text.contains("hinge") && !text.contains("slide") { return flat.clone() }
+    let bones = feed("", [beside("sculta-blood"), "pieces", path.clone()], [], 20)
+    if !bones.ok { fail BadModel { reason: bones.err } }
+    let temp = std.r#test.TempDir.with_prefix("studio-pieces")?
+    let done = try {
+        std.sys.Fs.write("${temp.path()}/pieces.json", bones.out)?
+        std.sys.write_text("${temp.path()}/flat.scene", flat)?
+        feed("", [beside("bloodstudio-model"), "blocks", "${temp.path()}/pieces.json", "${temp.path()}/flat.scene", "$scale"], [], 20)
+    } catch { std.sys.IoError { kind, .. } => Fed { ok: false, out: [], err: "its pieces: $kind" } }
+    temp.close()?
+    if !done.ok { fail BadModel { reason: done.err.replace("studio-model: ", "") } }
+    if done.out.is_empty() { flat.clone() } else { std.text.from_utf8_lossy(done.out) }
+}
+
 /// `tell`: also measure what each model loses, a comment line at the head of its scene.
 priv fn shape_models(root: str, mut all: Vec<Source>, tell: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BadTask, std.sys.IoError } {
     let tool = beside("sculta-blood")
     if !std.sys.Fs.exists(tool)? { return }
+    let any = false
+    for s in all { if kind_of(s.path) is .Mesh { any = true } }
+    if !any { return }
+    let shelf = shelf_of(root, tool)
     for i in 0u64..all.len() {
         if !(kind_of(all[i].path) is .Mesh) { continue }
         let path = all[i].path.clone()
+        if shelf.take(all[i].text, tell) is .Some(text) { all[i] = Source { path: "models/${stem(path)}.scene", text }; continue }
         let text = try {
             let shape = shape_of(all[i].text)?
             let temp = std.r#test.TempDir.with_prefix("studio-model")?
@@ -72,13 +94,15 @@ priv fn shape_models(root: str, mut all: Vec<Source>, tell: bool) needs { std.sy
             temp.close()?
             if obj.is_empty() { fail BadModel { reason: if made.err.is_empty() { "Sculta refused this model" } else { made.err } } }
             let made = model_scene(obj, shape)?
-            "${if tell { model_losses(obj, made, shape.scale) } else { "" }}$made"
+            "${if tell { model_losses(obj, made, shape.scale) } else { "" }}${jointed("$root/$path", all[i].text, made, shape.scale)?}"
         } catch {
             BadModel { reason } => fail BadTask { reason: "$path: $reason" },
             _ => ?,
         }
+        shelf.put(all[i].text, tell, text)
         all[i] = Source { path: "models/${stem(path)}.scene", text }
     }
+    shelf.close()
 }
 
 pub struct Session {
@@ -90,9 +114,30 @@ pub struct Session {
     // Of an existing game. Zero for one born here: its build counts them.
     size: u64 = 0,
     scripts: u64 = 0,
+    // Of an existing game: its folder, and the Luau of each script. See lines.blood.
+    root: str = "",
+    held: Vec<(str, str)> = [],
 }
 
-priv fn session(all: Vec<Source>) -> Session fails { BadTask } {
+priv fn session(all: Vec<Source>) -> Session fails { BadTask } { world_of(all, play_program(all))? }
+
+/// `session`, when the built place of these very sources is there, already read again.
+priv fn session_of(all: Vec<Source>, read: Option<rbxl.Place>) -> Session needs { std.tasks.Tasks } fails { BadTask } {
+    let .Some(place) = read else { return session(all)? }
+    if !all.any({ s => s.path.starts_with("code/") && kit_exact(s.text) }) { return session(all)? }
+    // The blocks and the program know nothing of each other.
+    let told = std.tasks.for_n_bounded(2, 2) { i => try half_of(i == 0, all, place) }
+    let out = match told[0] { .Ok(s) => s.clone(), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } }
+    if told[1] is .Ok(s) { out.program = s.program.clone() }
+    out
+}
+
+priv fn half_of(world: bool, all: Vec<Source>, place: rbxl.Place) -> Session needs { std.tasks.Tasks } fails { BadTask } {
+    if world { return world_of(all, "")? }
+    Session { program: whole_program_wide(all, place), parts: "", blocks: [], start: scene.vec(0.0, 0.0, 0.0), sky: sky_of([]) }
+}
+
+priv fn world_of(all: Vec<Source>, program: str) -> Session fails { BadTask } {
     let maps = chunks(all) catch { BadModel { reason } => fail BadTask { reason } }
     let blocks = Vec.new<Block>()
     let start = scene.vec(0.0, 0.0, 0.0)
@@ -100,14 +145,14 @@ priv fn session(all: Vec<Source>) -> Session fails { BadTask } {
     for c in maps {
         for id in 1u64..(c.world.capacity() + 1) {
             let .Some(p) = c.world.part(id) else { continue }
-            blocks.push(Block { at: p.position, size: if p.tilted() { p.local_size() } else { p.size }, color: p.color ?? 0xbfcbd6, turn: if p.tilted() { p.orientation() } else { scene.vec(0.0, 0.0, 0.0) } })
+            blocks.push(Block { at: p.position, size: if p.clear >= 1.0 { scene.vec(0.0, 0.0, 0.0) } else if p.tilted() { p.local_size() } else { p.size }, color: p.color ?? 0xbfcbd6, turn: if p.tilted() { p.orientation() } else { scene.vec(0.0, 0.0, 0.0) } })
             if !found && p.class_name() == "SpawnLocation" {
                 start = scene.vec(p.position.x, p.position.y + p.around().y * 0.5, p.position.z)
                 found = true
             }
         }
     }
-    Session { program: play_program(all), parts: play_parts(maps), blocks, start, sky: sky_of(all) }
+    Session { program: program.clone(), parts: play_parts(maps), blocks, start, sky: sky_of(all) }
 }
 
 priv fn is_part(class: str) -> bool {
@@ -195,7 +240,11 @@ pub fn existing_session(data: [u8]) -> Session needs { std.sys.Fs, std.sys.Proce
     }
     let scripts: u64 = 0
     for id in place.all() { if place.bytes(id, "Source").is_some() { scripts += 1 } }
-    Session { program, parts: "", blocks: found.blocks, start: found.start, sky: sky_of_place(place), size: data.len(), scripts }
+    let held = Vec.new<(str, str)>()
+    let paths = sim.script_paths(found.items)
+    let n = 0u64
+    for i in sim.script_order(found.items) { held.push((paths[n].clone(), found.items[i].source.clone())); n += 1 }
+    Session { program, parts: "", blocks: found.blocks, start: found.start, sky: sky_of_place(place), size: data.len(), scripts, held }
 }
 
 pub struct Moment { result: sim.Outcome, blocks: Vec<Block> }
@@ -255,19 +304,6 @@ fn Played.json(p: Played) -> str {
     "{\"name\":${quote(p.name)},\"ok\":${p.ok()},\"seconds\":${p.seconds},\"parts\":${p.result.parts},\"errors\":${p.result.errors},\"passed\":${quoted_list(p.result.passed)},\"failed\":${quoted_list(p.result.failed)},\"screen\":${quoted_list(p.result.texts)},\"log\":${quoted_list(p.result.log)}}"
 }
 
-/// The lines of an error in the Blood that the author wrote, not in the Luau.
-/// A game with exact Blood names its scripts; the others share one program.
-priv fn blood_places(all: Vec<Source>, ran: str, text: str) -> str {
-    let plain = Vec.new<transpile.Origin>()
-    for s in all { if s.path.starts_with("code/") && !kit_exact(s.text) { plain.push(transpile.Origin { path: s.path.clone(), source: s.text.clone() }) } }
-    let out = transpile.blood_error(ran, "Main", plain, text)
-    for s in plain {
-        let folder = if s.path.starts_with("code/shared/") { "ReplicatedStorage" } else if s.path.starts_with("code/server/") { "ServerScriptService" } else { "StarterPlayer/StarterPlayerScripts" }
-        out = transpile.blood_error("", "$folder/${stem(s.path)}", [transpile.Origin { path: s.path.clone(), source: s.source.clone() }], out)
-    }
-    out
-}
-
 /// Why a play without a failed check is not a success. Nothing when it is one, or when it says it already.
 priv fn silence(r: sim.Outcome) -> str {
     if r.errors > 0 || !r.failed.is_empty() || (r.finished && !r.passed.is_empty()) { return "" }
@@ -283,22 +319,23 @@ priv fn lanes() -> u64 needs { std.sys.Env, std.tasks.Tasks } fails { BadTask } 
     n
 }
 
-priv fn play_one(all: Vec<Source>, s: Session, name: str) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
-    let steps = steps_of(all, name)?
-    let stop = last_time(steps) + 0.5
-    let Moment { result, .. } = moment(s, steps, stop)?
-    let ran = sim.finish(s.program, s.parts, steps, stop)
-    for i in 0..result.log.len() { result.log[i] = blood_places(all, ran, result.log[i]) }
+priv fn play_one(all: Vec<Source>, s: Session, m: Memory, w: Waiting) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let result = answer_of(s, m, w) catch { BadTask { reason } => if reason.contains(TOO_LONG) { too_long(s, w) } else { fail BadTask { reason } } }
+    let (name, stop) = (w.name.clone(), w.stop)
+    tell_places(all, s, w.steps, stop, mut result)
     let why = silence(result)
     if !why.is_empty() { result.failed.push(why) }
     Played { name: name.clone(), seconds: stop, result: move result }
 }
 
+priv fn play_named(all: Vec<Source>, s: Session, m: Memory, name: str) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } { play_one(all, s, m, waiting(all, m, name)?)? }
+
 /// Every play, each in a program of its own, as many at once as there are cores. The answers
 /// are in the order of the files, and the first play that cannot run is the one that is told.
-priv fn play_all(all: Vec<Source>, s: Session) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
-    let names = [stem(f.path) for f in all if kind_of(f.path) is .Play]
-    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_one(all, s, names[i]) }
+priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+    let names = play_names(all, wanted)?
+    let m = memory_of(root, s)
+    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[i]) }
     let out = Vec.new<Played>()
     for t in told { match t { .Ok(p) => out.push(p.clone()), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } } }
     out
@@ -497,7 +534,7 @@ priv fn in_order(all: Vec<Cue>) -> Vec<Cue> {
 priv fn cell(text: str) -> str { text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n") }
 
 // Play the whole story once, in a game that stays open.
-priv fn record(tool: str, s: Session, steps: Vec<sim.Step>, count: u64, w: u64, h: u64) -> Reel needs { std.sys.Process } fails { BadTask } {
+priv fn record(tool: str, s: Session, steps: Vec<sim.Step>, count: u64, w: u64, h: u64) -> Reel needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
     let program = sim.live(s.program, s.parts, [])
     if !program.contains(FILM_AT) { fail BadTask { reason: "the simulator has changed: no $FILM_AT" } }
     program = program.replace(FILM_AT, "$FILM$FILM_AT")
@@ -1193,23 +1230,29 @@ priv fn live_program(root: str, data: [u8], parts: str, out: str, shown: str) ne
     std.sys.Fs.write_atomic(out, sim.live(existing_session(bare)?.program, std.sys.Fs.read_text(parts)?, files))?
 }
 
-priv fn play_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
     let all = sources(root)?
-    let made = assemble(root, i, all)?
+    let made = assemble_wide(root, i, all)?
     if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
     // The window asks for the program only, and runs it itself.
     if std.sys.Env.var_non_empty("STUDIO_PLAY_PROGRAM") is .Some(out) {
         live_program(root, made.data, std.sys.Env.var_non_empty("STUDIO_PLAY_PARTS") ?? "", out, std.sys.Env.var_non_empty("STUDIO_PLAY_PLACE") ?? "")?
         return 0
     }
-    let s = if i.existing { existing_session(made.data)? } else { session(all)? }
+    let wanted = asked.clone()
+    let s = if i.existing { existing_session(made.data)? } else { session_of(all, made.place)? }
     if std.sys.Env.var_non_empty("STUDIO_PLAY_IMAGES") is .Some(wanted) {
         let images = std.num.parse_u32(wanted) ?? 0
         if images < 15 || images > 240 { fail BadTask { reason: "STUDIO_PLAY_IMAGES: 15 to 240 images in a second" } }
         s.program = sim.paced(s.program, images)
     }
-    let played = play_all(all, s)?
+    s.root = root.clone()
+    if wanted.len() == 1 && wanted[0] == "--rates" {
+        wanted = failed_names(root, all, s)?
+        if wanted.is_empty() && !play_names(all, [])?.is_empty() { std.sys.Stdio.write_out("{\"ok\":true,\"plays\":[],\"message\":\"no play failed the last time\"}\n")?; return 0 }
+    }
+    let played = play_all(root, all, s, wanted)?
     if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
     let ok = true
     let rows = Vec.new<str>()
@@ -1226,6 +1269,8 @@ priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     let made = assemble(root, i, all)?
     if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
     let s = if i.existing { existing_session(made.data)? } else { session(all)? }
+    s.root = root.clone()
+    let book = lignes.book(scripts_told(all, s))
     let rows = Vec.new<str>()
     std.sys.Fs.make_dir_all("$root/build")?
     for source in all {
@@ -1245,7 +1290,7 @@ priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
             let f = line.split("\t")
             if f[0] == "telephone" { limit = f[1].clone() }
             if f[0] == "jeu" { total = "\"start\":${f[8]},\"worst\":${f[9]},\"middle\":${f[11]}" }
-            if f[0] == "fonction" && functions.len() < 5 { functions.push("{\"place\":${std.json.encode("${f[1]}:${f[13]}")},\"name\":${std.json.encode(f[2])},\"own\":${f[5]},\"worst\":${f[9]},\"middle\":${f[11]}}") }
+            if f[0] == "fonction" && functions.len() < 5 { functions.push("{\"place\":${std.json.encode(book.told("${f[1]}:${f[13]}"))},\"name\":${std.json.encode(f[2])},\"own\":${f[5]},\"worst\":${f[9]},\"middle\":${f[11]}}") }
         }
         rows.push("{\"name\":${std.json.encode(name)},\"limit\":$limit,$total,\"functions\":[${std.text.join(functions, ",")}]}")
     }
@@ -1260,16 +1305,20 @@ priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     let name = i.name.clone()
     let all = sources(root)?
     let before = std.sys.Clock.now()
-    let built = compose_for(all, i.existing)
+    let built = compose_made(all, i.existing, all_made(all))
     let whole = Assembly { data: [], changes: [], issues: [], added: [], blood: "" }
     if i.existing && built.issues.is_empty() {
         whole = assemble(root, i, all)?
         if !whole.issues.is_empty() { fail BadTask { reason: "${whole.issues[0].path}: ${whole.issues[0].message}" } }
     }
     let ms = (std.sys.Clock.now() - before) / 1000000
+    // A game with a wrong name gets no pictures of it. A game of Roblox keeps what it had.
+    let traps = Vec.new<str>()
+    if !i.existing { built.issues = all_issues(built.issues, [], lines_of("bloodstudio-api", lines_begin("bloodstudio-api", ["lines", root.clone()]), mut traps)?) }
     if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
     let s = if i.existing { existing_session(whole.data)? } else { session(all)? }
-    let played = play_all(all, s)?
+    s.root = root.clone()
+    let played = play_all(root, all, s)?
     let ok = true
     let rows = Vec.new<str>()
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }

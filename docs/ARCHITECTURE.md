@@ -14,6 +14,7 @@ code/server/*.blood  →  ServerScriptService
 code/client/*.blood  →  StarterPlayerScripts
 maps/*.scene         →  Workspace, un dossier par carte
 maps/*.place         →  modèles posés dans Workspace : Arbre 10 0 5 [quarts de tour, ou RX RY RZ en degrés]
+pieces/*.piece, maps/*.pieces →  pièces et leurs poses : un Model par pose, objets simples (studio/prefab)
 models/*.scene       →  ReplicatedStorage/Models
 models/*.sculta      →  modèle Sculta converti en blocs, même destination
 ui/*.ui              →  StarterGui
@@ -45,6 +46,7 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio ui`, `studio ux` | Des écrans dans un style, puis leur contrôle : [`ECRANS.md`](ECRANS.md), [`UX.md`](UX.md). |
 | `studio model`, `anim`, `vfx`, `sons` | Modèles, mouvements, attaques et sons : [`MODELES.md`](MODELES.md), [`ANIMATIONS.md`](ANIMATIONS.md), [`ATTAQUES.md`](ATTAQUES.md), [`studio/audio/README.md`](../studio/audio/README.md). |
 | `studio replay DOSSIER PARTIE` | Revoir une partie, un instant, un objet : [`studio/replay/README.md`](../studio/replay/README.md). |
+| `studio arret DOSSIER PARTIE` | S'arrêter dans un script, lire et changer une valeur, remonter à la cause : [`studio/vm/arret/README.md`](../studio/vm/arret/README.md). |
 | `studio variant`, `studio plan` | Un autre jeu sur la même progression ; beaucoup de jeux d'une page d'idées : [`studio/variant`](../studio/variant/README.md), [`studio/plan`](../studio/plan/README.md). |
 | `studio api check DOSSIER` | Les noms que Roblox ne connaît pas : [`studio/api/README.md`](../studio/api/README.md). |
 | `studio kit` | Un kit depuis une fiche ; le contrôler, en sortir un d'un jeu, le donner, en recevoir : [`KITS.md`](KITS.md). |

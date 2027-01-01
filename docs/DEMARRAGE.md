@@ -175,6 +175,8 @@ Ensuite, envoie un **brouillon** dans un jeu de test **vide** : l'envoi remplace
 3. Crée une [clé Open Cloud](https://create.roblox.com/docs/cloud/guides/usage-place-publishing) pour ce jeu seulement, avec le droit `universe-places:write`.
 4. Envoie :
 
+Dans la fenêtre, tout cela est sur une page : **Compte Roblox**, depuis l'accueil ou « Plus ». Elle copie l'adresse où faire la clé avec les bonnes cases cochées, la garde, l'essaie et lie le jeu. Au terminal, `build/studio compte cle` la demande sans l'afficher, une fois pour toutes ; ou, pour ce terminal seulement :
+
 ```sh en ligne
 export ROBLOX_API_KEY=…
 build/studio push games/MaMine
