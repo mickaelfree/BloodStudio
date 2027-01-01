@@ -1,1 +1,1 @@
-game:GetService("MemoryStoreService"):GetSortedMap("x")
+game:GetService("MemoryStoreService"):GetDistributedCounter("x")

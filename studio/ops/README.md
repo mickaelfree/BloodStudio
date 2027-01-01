@@ -139,6 +139,8 @@ build/studio undo games/Mine --by ana                                           
 - La demande est rejouée sur le jeu de sa révision et sur celui de maintenant. Elle doit y faire la même chose, sinon `CONFLICT` : une copie d'un objet déplacé entre-temps est refusée.
 - `BREAKS_GAME` se juge sur le résultat réuni : deux changements justes peuvent enlever ensemble les deux derniers départs.
 - Après une écriture réunie, `asked_at`, `since_total` et `since` (les dix derniers) disent ce que les autres ont fait. Un `CONFLICT` nomme l'objet, la propriété, et qui l'a changée quand le journal le sait.
+- Son propre travail ne gêne personne : avec `--by`, ce que NOM a changé seul depuis la révision donnée n’est pas un conflit pour NOM.
+- Un endroit réservé par un autre (`build/studio ensemble take`) est refusé : `HELD`, avec son nom et sa tâche. Resté sans travail trop longtemps, il est libre.
 - `--strict` refuse dès que quelque chose a changé, même ailleurs. À mettre quand la demande dépend de tout le jeu : un outil qui place des arbres là où il n'y a rien.
 - Un fichier changé sans passer par ici n'est pas dans le journal : ce qui touche ce fichier est refusé, le reste passe.
 
@@ -161,9 +163,10 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `BREAKS_GAME` | après ce changement, ou cette annulation, `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
 | `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses (pour `change`, `which` les donne) ; il est déjà pris ; ces deux fonctions ne sont pas la même |
-| `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 32 pour `studio.kits`, 256 pour la place ; `error` dit sa taille |
+| `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 8 pour `changes/`, 32 pour `studio.kits` et `studio.made`, 64 pour un modèle entier, 256 pour la place ; `error` dit sa taille |
 | `NOT_LAST` | `undo` : un éditeur, une main ou Git a écrit après cette commande ; rien n'est rendu |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
+| `HELD` | quelqu’un a réservé ce fichier ; rien n’est écrit, `error` dit qui et pourquoi |
 | `BUSY` | une autre commande écrit depuis plus de 45 secondes ; `error` dit qui et quoi |
 
 ## Identités
@@ -252,6 +255,8 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
 | `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ]` | pose un modèle dans un `.place` |
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
+| `edit FICHIER AVANT APRÈS` | remplace des mots d’un texte du jeu, script et fiche compris ; `AVANT` doit y être une seule fois |
+| `create FICHIER TEXTE`, `remove FICHIER` | un fichier entier de `code/`, `maps/`, `ui/`… arrive ou s’en va |
 | `add FICHIER PIECE NOM X Y Z [QUARTS, ou RX RY RZ]` | pose une pièce dans une carte `.pieces` |
 | `text FICHIER EMPREINTE TEXTE` | pour les outils : un fichier entier, si son SHA-256 est encore EMPREINTE ; `-` : pas de fichier, avant ou après |
 | `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
@@ -259,6 +264,8 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 Dans une carte avec `arc` ou `ahead`, un bloc qu'aucune piste ne continue change seul, à l'octet près. Un bloc d'une piste, ou celui dont elle part, déplie cette piste en un `add` par bloc : les commentaires et les autres pistes restent, et `notes` le dit. Un fichier avec `select`, `delete`, `undo` ou `redo` est récrit en entier, et c'est dit aussi.
 
 Sur un écran, `move ID DX DY` compte en pixels. Dans un jeu reçu, déplacer un modèle déplace ses blocs. `notes` dit ce qu'il faut savoir : fichier venu d'une fiche, script qui garde l'ancien nom, valeur qui n'a pas pu être copiée.
+
+`edit`, `create` et `remove` se passent de `--at` : les mots disent où écrire, et ce que d’autres ont écrit autour reste. Ils sont dans le journal, donc `undo --by` les rend, et les révisions lues par les autres restent connues. Un `edit` dont les mots n’y sont plus est un `CONFLICT` qui dit qui est passé. Ce qui suit `edit FICHIER` est du texte, même `--ceci`. Un `.ui`, un `.scene` ou des réglages illisibles sont refusés ; un script ne l’est pas : le dire est le travail de `studio check`.
 
 Plusieurs objets d'un seul geste : `move ID,ID,ID 3 0 0`, de même pour `copy`, `delete`, `set`, `rename`, `into`. Un objet contenu dans un autre de la liste ne bouge pas deux fois. `put` n'en prend qu'un.
 
@@ -287,9 +294,10 @@ Annuler : `undo`.
 ## Fichiers
 
 - `studio.ids`, à versionner : les identités.
+- `.studio/seen/` : ce que disaient les écrans à la dernière lecture, cru seulement pour les mêmes octets et le même programme. Se supprime sans rien perdre.
 - `.studio/`, local, ignoré par Git : le journal de toutes les commandes, `studio/journal/README.md`. Le supprimer perd l'historique, pas le jeu.
 - Une commande de `change`, `undo` ou `redo` tuée pendant l'écriture est annulée ou finie par la suivante, quelle qu'elle soit, même `state` ou `query` : elle avait noté chaque texte avant d'écrire. La réponse a alors `repaired` : `TAKEN_BACK` (le jeu est comme avant) ou `FINISHED` (le changement est entier). Un `undo` qui suit une telle coupure rend l'état d'avant elle, et rien de plus.
-- Une autre commande (`game`, `theme`, `add`…) arrêtée au milieu, par Ctrl-C ou une panne, n'efface jamais rien : personne ne sait dire quels fichiers viennent d'elle et lesquels ont été écrits à la main ensuite. La commande suivante le dit (`STOPPED`), avec les fichiers changés depuis son début, les derniers écrits d'abord, et tout reste. `studio undo` les rend tous comme avant, si on le demande ; un `undo` tapé juste après l'arrêt montre d'abord cette liste.
+- Une autre commande (`game`, `theme`, `add`…) arrêtée au milieu, par Ctrl-C ou une panne, n'efface jamais rien : personne ne sait dire quels fichiers viennent d'elle et lesquels ont été écrits à la main ensuite. La commande suivante le dit (`STOPPED`), avec les fichiers changés depuis son début, les derniers écrits d'abord, et tout reste. `studio undo` montre cette liste et ne rend rien ; `studio undo JEU --arret` les rend tous comme avant. Dans la fenêtre : Annuler montre la liste, Annuler encore une fois les rend.
 
 ## Taille des réponses
 
@@ -303,6 +311,8 @@ Octets, mesurés sur la ligne de commande :
 | `query` avec zone et nom | 1 397 | 394 |
 | `query --near` | 717 | 379 |
 | temps d'un `query` | 10 ms | 0,2 à 0,45 s |
+
+À dix dans un jeu de 806 objets, un changement chacun toutes les demi-secondes : 24 ms, 54 ms pour 95 sur 100 ; seul, 14 ms. Un changement se prépare pendant que les autres écrivent, et n’attend que pour écrire ; lire n’arrête personne. L’essai : `tests/ensemble`.
 
 Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du moment, 0,8 s à une plus vieille ; `undo --by` sous le travail des autres, 1,2 s. Une seule commande écrit à la fois, `theme` et `game` compris : au-delà de 45 secondes d'attente, `BUSY`.
 
@@ -336,4 +346,5 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `arrange_tests.blood` : dix gestes au sol, alignés, répartis, remplacés, chacun un seul `undo` ; les mêmes dans un jeu reçu, que `studio build` construit.
 - `phrase_tests.blood` : un texte changé dans trois sortes de fichiers, chacun avec ses guillemets ; le mot du programme et le nom de l'écran restent.
 - `choose.blood` : un groupe écrit d'un coup est le même texte qu'un objet après l'autre.
+- `words_tests.blood` : trois personnes dans un même script, chacune rend ses mots ; son propre travail ne refuse personne ; un écran gardé n’est cru que pour les mêmes octets.
 - `merge.blood` : deux textes venus du même se réunissent ou se refusent.

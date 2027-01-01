@@ -20,6 +20,7 @@ studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d
 - **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike… (mot entier : `Lavande` est une fleur), et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
 - Le même plan donne le même fichier, octet pour octet, sur une même machine.
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
+- **Le film d'une recette** (`--recette`, celui de `studio make`) va du dessin au fichier, sans prise gardée : 24 images par seconde, et seules celles qui se voient sont dessinées. Changer son titre refait donc tout le film. Une seule compression au lieu de deux.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
 
 ## Un plan
@@ -64,6 +65,18 @@ bash studio/film/bloodshot/construire.sh --paquets    # une fois : une à trois 
 ```
 
 Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révision de `bloodshot/REVISION` et fabrique `build/bloodstudio-montage`. Ensuite `studio film` lui confie le montage : flou de mouvement, passages, titres, couleurs, encodage. Le son, mélangé par `pkg/audio.sfx` de Blood, est le même dans les deux cas. Sans ce programme, ou s'il s'arrête, le montage est fait ici et la réponse le dit (`"montage":"studio"`). `--sans-bloodshot` le demande. `--rapide` et `--still` ne l'utilisent jamais.
+
+## Ce que coûte le film de `studio make`
+
+Un jeu de deux scripts (`studio new`), 15 s en 1280 x 720, quatre cœurs, 1er janvier 2027, la même heure :
+
+| | avant | maintenant |
+| --- | --- | --- |
+| attente | 48 s | 19 s |
+| processeur | 153 s | 56 s |
+| images dessinées | 510 | 378 |
+
+Ce qui a compté : ne plus écrire puis relire chaque prise ; 24 images au lieu de 30 ; les bandes d'une image montées sur tous les cœurs ; le ciel et le sol sous une Atmosphere dessinés huit points à la fois dans `studio/render`, aux mêmes octets.
 
 ## Dans le code
 

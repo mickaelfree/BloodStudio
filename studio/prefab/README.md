@@ -137,5 +137,5 @@ Lu : `scene/resources/packed_scene.cpp` de Godot (MIT), révision `b729a56c`. Le
 - Les écrans et les sons accompagnent une pièce par `avec` ; ils ne changent pas d'une pose à l'autre.
 - `copies` part d'une place Roblox, pas des cartes `.scene`. Le pivot d'un groupe à l'intérieur d'une copie est remis à l'origine de la pièce.
 - Dans un jeu où tout est en Blood pur (sans `//! luau`), le simulateur ne connaît ni attributs ni étiquettes des poses.
-- Chaque Model dit son pivot (`WorldPivotData`) : la place de la pose. Le simulateur ne le lit pas encore ; il prend le milieu des blocs pour `GetPivot` et `PivotTo`.
+- Chaque Model dit son pivot (`WorldPivotData`) : la place de la pose. Le simulateur le lit pour `GetPivot` et `PivotTo`.
 - Rien n'a été ouvert dans Roblox Studio.
