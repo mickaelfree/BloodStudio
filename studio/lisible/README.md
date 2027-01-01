@@ -9,6 +9,8 @@ Les commandes du studio répondent en JSON, pour les programmes et les IA. Devan
 | `--json`, n'importe où | le JSON |
 | `--texte`, en dernier mot | le texte, même dans un tuyau (`studio vfx` garde son propre `--texte`) |
 
+`--en` ou `--fr`, à la fin, choisit la langue du texte ; français sans rien dire. Le JSON n'est jamais traduit.
+
 Une commande qui répond déjà par un texte (`pret`, `robot`, `balance`, `ux`…) n'est pas changée. Les étapes de `studio make` vont sur la sortie des messages, et seulement quand c'est un terminal.
 
 ## Où c'est
@@ -16,6 +18,7 @@ Une commande qui répond déjà par un texte (`pret`, `robot`, `balance`, `ux`�
 - `lisible.blood` : n'importe quelle réponse. Une nouvelle commande n'a rien à faire ; ses mots se traduisent dans `LABELS`, ce que seul un programme lit se cache dans `hidden`.
 - `parties.blood` : `studio play` et `studio make`. Une ligne par partie, chaque faute une fois, les remèdes dans `KNOWN`.
 - `formes.blood` : `check`, `build`, `add`, `play --count`, `play --mots`, `vitrine`, et `state`, `query`, `change`, `undo`…
+- `mots.blood` : la seule table français et anglais. `SENTENCES` traduit ce que forge, ops et le journal disent en anglais, `OWN` ce que ce paquet dit en français, `KINDS` les mots seuls. Une phrase absente reste comme elle est.
 - `studio/forge/lecture.blood` : qui lit, et ce que le dossier du jeu ajoute (ce qui a changé depuis qu'une partie a réussi, gardé dans `build/garde/PARTIE.reussie`).
 
 Ce paquet ne lit ni disque ni horloge : la même réponse donne le même texte.
@@ -27,5 +30,5 @@ Un script juste peut changer ce qu'une partie attendait. La réponse dit alors q
 ## Limites
 
 - La réponse est montrée à la fin de la commande, pas au fur et à mesure.
-- Les valeurs restent comme la commande les écrit : certaines sont en anglais.
-- `studio play JEU --suivi` et `studio watch` rejouent encore toutes les parties quand une boucle n'attend pas.
+- Une phrase qui n'est pas dans la table reste dans sa langue : avec `--en`, une faute dite en français par `studio check` le reste souvent.
+- Les outils qui répondent par un texte à eux (`pret`, `robot`, `ux`…) et les réponses du serveur MCP ne passent pas par ici.
