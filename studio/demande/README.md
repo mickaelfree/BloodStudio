@@ -42,7 +42,7 @@ Les parties de `play/` sont coupées après les premières actions sur la chose,
 ## Mesures
 
 - `essai/fiches.txt` : pour les vingt idées de `studio/plan/essai/vingt.txt`, une bonne fiche et une trompeuse qui porte les mots, écrites avant de lancer le juge. La bonne est devant vingt fois sur vingt dès le premier essai. Le même auteur a écrit le juge et les fiches : ce n'est pas une mesure indépendante.
-- Le jeu de pompiers où l'on frappe les habitants : 7 sur 100 ; celui qui éteint, propage et ramène : 100. `plan mots` donnait 44 et 22.
+- Le jeu de pompiers où l’on frappe les habitants : 7 sur 100 ; celui dont la fiche éteint, propage et ramène : 76, parce que le feu n’y prenait jamais ailleurs, ce que personne n’avait vu. `plan mots` leur donnait 44 et 22.
 - De 2 à 8 secondes par jeu, quatre cœurs.
 
 ## Limites
