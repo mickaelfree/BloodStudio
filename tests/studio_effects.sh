@@ -290,8 +290,7 @@ has 'mouse 600, 300$'
 has 'hit Altar HumanoidRootPart$'
 has 'dummy died$'
 has 'boom over$'
-has '^fx\t\d+\tPointLight\t\d+\tAnchored=true'
-[[ "$(grep -cP '^emit\t' "$tmp/a")" == 2 ]] || { echo "two bursts for an explosion" >&2; exit 1; }
+has '^fx\t\d+\tExplosion\t-1\t.*BlastRadius=6\t.*Position=0 9 -2\tTimeScale=1\tVisible=true$'
 echo "Pointer and explosion lines passed"
 
 mkdir -p "$tmp/home"
