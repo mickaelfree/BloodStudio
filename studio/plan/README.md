@@ -1,6 +1,9 @@
 # D'une page d'idée à plusieurs jeux
 
 ```sh
+build/studio plan jeu idee.txt games/NOM         # une idée : le jeu entier, ses prix, joué et noté, et ce qui lui manque
+build/studio plan jeu games/NOM                  # après un changement de sa fiche : refait, joué et noté encore
+build/studio plan banc                           # ce qu'un agent neuf lit et écrit pour les cinq jeux d'essai
 build/studio plan idee.txt build/plan            # des fiches et des tâches ; rien n'est lancé
 build/studio plan idee idee.txt                  # une seule idée : sa fiche, ses promesses, les kits prêts ; n'écrit rien
 build/studio plan mots idee.txt build/plan/fiches/NOM.fiche   # les gestes et les mots de l'idée qu'une fiche garde, sans faire le jeu
@@ -10,11 +13,36 @@ build/studio plan verifie games/NOM --plan build/plan   # est-ce fini, et est-ce
 
 Aucune de ces commandes n'appelle une IA, n'ouvre une session ni ne parle à Roblox.
 
+## Un seul jeu
+
+`plan jeu` écrit la fiche, règle ses prix, fait le jeu et le juge comme `verifie`. Il rend en vingt lignes : fini ou non, la note, ce qu'il faut, quatre choses qui seraient mieux, les noms que le studio a choisis à la place de l'idée, et la fiche à changer. Un dossier plein est refusé. Sortie : 0 c'est fini, 2 il reste quelque chose.
+
+## Le banc
+
+La mission demande : 80 sur 100 pour moins de 20 000 tokens. `plan banc` refait les pas d'un agent, écrits dans un journal (`essai/journal/`), avec les vrais programmes, dans un dossier vide qu'il jette ensuite.
+
+- **La règle** : 1 token pour 2 octets, chaque réponse arrondie au-dessus. Mesurée sur une vraie session : sept réponses de 3 à 47 Ko, de 2,05 à 2,28 octets par token, enveloppe des appels comprise. Ce que l'agent pense n'est pas compté.
+- Un jeu compte s'il a 80, sous 20 000 tokens, avec toutes ses parties, sans défaut grave, et s'il garde la moitié des mots et des gestes de l'idée.
+- Les secondes vont sur la sortie d'erreur, ou dans `--temps-dans FICHIER` : la réponse, elle, est la même à chaque fois.
+- `--outils DOSSIER` mesure d'autres programmes, `--journal FICHIER` d'autres pas : c'est ainsi que l'avant et l'après se comparent.
+
+1er janvier 2027, `avant.txt` sur la base `fe79f805`, `apres.txt` sur cette version :
+
+| Idée | Tokens | Commandes et lectures | Note | Secondes |
+| --- | --- | --- | --- | --- |
+| simulateur | 25 905 → AP1 | 13 → 6 | 90 → 89 | 51 → 30 |
+| combat | 26 239 → AP2 | 13 → 6 | 84 → 83 | 94 → 50 |
+| tycoon | 28 428 → AP3 | 13 → 8 | 87 → 87 | 50 → 22 |
+| obby | 28 157 → AP4 | 13 → 6 | 83 → 83 | 51 → 23 |
+| course | 28 010 → AP5 | 13 → 6 | 87 → 89 | 76 → 35 |
+
+Ces deux journaux ont été joués par un agent qui connaissait le dépôt, pas par une session neuve d'un petit modèle : voir `essai/README.md`. Plus des deux tiers de ce qui reste est `CLAUDE.md`.
+
 ## Le plan
 
 La page est du texte libre. Un titre, ou une ligne de liste, qui dit « un obby », « une course », « un jeu »… est un jeu ; le reste vaut pour tous. Une ligne `Zones : Plage, Jungle et Volcan` donne les noms.
 
-Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaque fiche est relue par `studio game` avant d'être rendue : elle est juste. Les prix d'un simulateur sont réglés par `studio balance`.
+Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaque fiche est relue par `studio game` avant d'être rendue : elle est juste. Les prix de chaque genre sont réglés par `studio balance` ; une machine de tycoon ne coûte jamais moins que celle d'avant.
 
 `plan.json` dit, pour chaque jeu :
 
@@ -158,4 +186,6 @@ Les vingt jeux faits par l'usine ont de 75 à 89 sur 100. Trois sont sous 80, to
 | `machine.blood` | programmes, mémoire, cœurs |
 | `result.blood`, `index.blood` | ce qu'on sait d'un jeu, l'index |
 | `judge.blood` | `verifie` |
+| `one.blood` | `jeu` |
+| `bench.blood` | `banc` |
 | `palier.blood` | `palier` |
