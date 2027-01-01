@@ -17,16 +17,23 @@ priv struct Work { plan: Option<Plan>, parts: Vec<Part>, slot: u64, poc: i32, ta
 priv struct Slot { poc: i32, near: bool, far: bool, waiting: bool, idle: bool, tag: u64, w: u64, h: u64, hidden: [u64; 4] }
 
 // The pictures, and what it takes to make them.
-priv struct Easel { canvases: Vec<Canvas>, trails: Vec<Trail>, spare: Canvas, wrong: u64 }
+priv struct Easel<D> { canvases: Vec<Canvas<D>>, trails: Vec<Trail>, spare: Canvas<D>, wrong: u64 }
 
-priv fn Easel.empty() -> Easel { Easel { canvases: [], trails: [], spare: Canvas.new(8, 8), wrong: 0 } }
+priv fn Easel.empty<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>() -> Easel<D> { Easel { canvases: Vec.new<Canvas<D>>(), trails: [], spare: Canvas.new<D>(8, 8), wrong: 0 } }
+
+// One more place, small until it is used.
+priv fn Easel.more<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>(mut e: Easel<D>) { e.canvases.push(Canvas.new<D>(8, 8)); e.trails.push(Trail.new()) }
+priv fn Easel.sized<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>(mut e: Easel<D>, i: u64, w: u64, h: u64) { if e.canvases[i].w != w || e.canvases[i].h != h { e.canvases[i] = Canvas.new<D>(w, h) } }
+priv fn Easel.grey<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>(mut e: Easel<D>, i: u64, w: u64, h: u64) { e.canvases[i] = Canvas.new<D>(w, h); e.trails[i] = Trail.new() }
 
 /// A picture, by its tag, and the tags of those it looks at.
 pub struct Need { tag: u64, looks: Vec<u64>, shown: bool }
 
 pub struct Hevc {
     sequences: Vec<Option<Sequence>>, settings: Vec<Option<Settings>>, colours: (u8, bool),
-    slots: Vec<Slot>, easel: Easel,
+    slots: Vec<Slot>, easel: Easel<u8>,
+    /// The same for films of 10 bits, and whether this one is. What is shown has 8, unless `whole` is set: then two bytes, the smallest first.
+    deep: Easel<u16>, over: bool, whole: bool, tone: Option<Tone>,
     // The picture being gathered, those to make, and those to show after.
     open: Option<Work>, queue: Vec<Work>, shows: Vec<(u64, u64)>, past: [Vec<u64>; 3],
     started: bool, ended: bool, leading: bool, drop: bool, before: i32, kind: u8, used: u64, late: u64, held: u64, size: (u64, u64),
@@ -39,7 +46,7 @@ pub struct Hevc {
 
 pub fn Hevc.new() -> Hevc {
     let h = Hevc {
-        sequences: [], settings: [], colours: (2, false), slots: [], easel: Easel.empty(),
+        sequences: [], settings: [], colours: (2, false), slots: [], easel: Easel.empty<u8>(), deep: Easel.empty<u16>(), over: false, whole: false, tone: .None,
         open: .None, queue: [], shows: [], past: [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()],
         started: false, ended: true, leading: false, drop: false, before: 0, kind: 0, used: 0, late: 0, held: 1, size: (0, 0),
         useless: [], dry: false, needs: [], ready: [], pictures: 0,
@@ -103,7 +110,7 @@ priv fn Hevc.begin(mut h: Hevc, head: Head, kind: u8, base: bool, tag: u64) fail
     }
     if !fresh && (sequence.w, sequence.h) != h.size { fail sorry("la taille de la vidéo change au milieu") }
     h.started = true; h.ended = false
-    h.size = (sequence.w, sequence.h); h.late = sequence.late; h.held = sequence.held; h.colours = (sequence.matrix, sequence.full)
+    h.size = (sequence.w, sequence.h); h.late = sequence.late; h.held = sequence.held; h.seen(sequence)
     if head.near.before.len() + head.near.next.len() + head.fars.len() > sequence.held { fail sorry("l'en-tête d'une image est abîmé") }
     let most = 1i32 << sequence.poc_bits.to_i32()
     let low = head.poc_low.to_i32()
@@ -128,6 +135,14 @@ priv fn Hevc.begin(mut h: Hevc, head: Head, kind: u8, base: bool, tag: u64) fail
     }
     let scales = match settings.scales { .Some(s) => if sequence.scales.is_some() { s.spread() } else { [] }, .None => match sequence.scales { .Some(s) => s.spread(), .None => [] } }
     h.open = .Some(Work { plan: .Some(Plan.new(move sequence, move settings)?), parts: [], slot, poc, tag, number: h.pictures, good: false, skip, scales })
+}
+
+// How its colours are written. HDR becomes ordinary colours on the way out.
+priv fn Hevc.seen(mut h: Hevc, s: Sequence) {
+    h.over = s.over > 0
+    let bright = s.over > 0 && s.curve is 16 | 18 && !h.whole
+    h.colours = if bright { (1, false) } else { (s.matrix, s.full) }
+    if !bright { h.tone = .None } else if h.tone.is_none() && !h.dry { h.tone = .Some(Tone.new(s.curve, s.primaries, s.full)) }
 }
 
 // Which past pictures stay, and which this one looks at: 8.3.2.
@@ -164,8 +179,7 @@ priv fn Hevc.missing(mut h: Hevc, poc: i32) -> u64 {
     let i = h.place()
     let (w, tall) = h.size
     h.slots[i] = Slot { poc, near: true, far: false, waiting: false, idle: false, tag: std.u64.MAX, w, h: tall, hidden: [0; 4] }
-    h.easel.canvases[i] = Canvas.new(w, tall)
-    h.easel.trails[i] = Trail.new()
+    if h.over { h.deep.grey(i, w, tall) } else { h.easel.grey(i, w, tall) }
     i
 }
 
@@ -173,14 +187,15 @@ priv fn Hevc.missing(mut h: Hevc, poc: i32) -> u64 {
 priv fn Hevc.place(mut h: Hevc) -> u64 {
     let (w, tall) = h.size
     for i in 0..h.slots.len() { if h.slots[i].idle {
-        if !h.dry && (h.easel.canvases[i].w != w || h.easel.canvases[i].h != tall) { h.easel.canvases[i] = Canvas.new(w, tall) }
+        if !h.dry { if h.over { h.deep.sized(i, w, tall) } else { h.easel.sized(i, w, tall) } }
         h.slots[i].idle = false
         return i
     } }
     h.slots.push(Slot { poc: 0, near: false, far: false, waiting: false, idle: false, tag: 0, w, h: tall, hidden: [0; 4] })
-    h.easel.canvases.push(if h.dry { Canvas.new(8, 8) } else { Canvas.new(w, tall) })
-    h.easel.trails.push(Trail.new())
-    h.slots.len() - 1
+    h.easel.more(); h.deep.more()
+    let i = h.slots.len() - 1
+    if !h.dry { if h.over { h.deep.sized(i, w, tall) } else { h.easel.sized(i, w, tall) } }
+    i
 }
 
 // The lists of past pictures of a slice: 8.3.4.
@@ -242,7 +257,7 @@ priv fn Work.read(mut w: Work) {
 }
 
 // Makes these pictures, one after the other. Stops at the first that could not be read.
-priv fn Easel.make(mut e: Easel, mut works: Vec<Work>) needs { std.tasks.Tasks } {
+priv fn Easel.make(mut e: Easel<u8>, mut works: Vec<Work>) needs { std.tasks.Tasks } {
     for k in 0..works.len() {
         let slot = works[k].slot
         if works[k].skip { continue }
@@ -250,11 +265,30 @@ priv fn Easel.make(mut e: Easel, mut works: Vec<Work>) needs { std.tasks.Tasks }
         let .Some(plan) = std.mem.replace(mut works[k].plan, .None) else { continue }
         let (p, scales) = (move plan, std.mem.take(mut works[k].scales))
         let t = std.mem.replace(mut e.trails[slot], Trail.new())
-        let c = std.mem.replace(mut e.canvases[slot], Canvas.new(8, 8))
+        let c = std.mem.replace(mut e.canvases[slot], Canvas.new<u8>(8, 8))
         t.clear(p.wide4, p.what.len(), works[k].poc)
-        if e.spare.w != c.w || e.spare.h != c.h { e.spare = Canvas.new(c.w, c.h) }
+        if e.spare.w != c.w || e.spare.h != c.h { e.spare = Canvas.new<u8>(c.w, c.h) }
         p.follow(mut t, e.trails)
         p.make(t, scales, e.canvases, mut c, mut e.spare)
+        e.trails[slot] = move t
+        e.canvases[slot] = move c
+    }
+}
+
+// The same for pictures of 10 bits.
+priv fn Easel.make_deep(mut e: Easel<u16>, mut works: Vec<Work>) needs { std.tasks.Tasks } {
+    for k in 0..works.len() {
+        let slot = works[k].slot
+        if works[k].skip { continue }
+        if !works[k].good { e.wrong = works[k].number; return }
+        let .Some(plan) = std.mem.replace(mut works[k].plan, .None) else { continue }
+        let (p, scales) = (move plan, std.mem.take(mut works[k].scales))
+        let t = std.mem.replace(mut e.trails[slot], Trail.new())
+        let c = std.mem.replace(mut e.canvases[slot], Canvas.new<u16>(8, 8))
+        t.clear(p.wide4, p.what.len(), works[k].poc)
+        if e.spare.w != c.w || e.spare.h != c.h { e.spare = Canvas.new<u16>(c.w, c.h) }
+        p.follow(mut t, e.trails)
+        p.make_deep(t, scales, e.canvases, mut c, mut e.spare)
         e.trails[slot] = move t
         e.canvases[slot] = move c
     }
@@ -264,24 +298,55 @@ priv fn Easel.make(mut e: Easel, mut works: Vec<Work>) needs { std.tasks.Tasks }
 priv fn Hevc.run(mut h: Hevc) needs { std.tasks.Tasks } fails { Sorry } {
     let works = std.mem.take(mut h.queue)
     std.tasks.par_for_chunks_mut(mut works, 1) { _, mut w => w[0].read() }
-    h.easel.make(mut works)
-    if h.easel.wrong > 0 { fail sorry("l'image ${h.easel.wrong} est abîmée ou incomplète") }
+    if h.over { h.deep.make_deep(mut works) } else { h.easel.make(mut works) }
+    let wrong = std.num.max(h.easel.wrong, h.deep.wrong)
+    if wrong > 0 { fail sorry("l'image $wrong est abîmée ou incomplète") }
     let shows = std.mem.take(mut h.shows)
     if !h.dry {
         let shown = Vec.new<(u64, u64)>()
         for (i, tag) in shows { if !h.useless.contains(tag) { shown.push((i, tag)) } }
-        let shots = std.tasks.par_map(shown, { s => h.slots[s.0].cut(h.easel.canvases[s.0], s.1) })
+        let (over, whole) = (h.over, h.whole)
+        let shots = std.tasks.par_map(shown, { s => if over { h.slots[s.0].cut_deep(h.deep.canvases[s.0], s.1, whole, h.tone) } else { h.slots[s.0].cut(h.easel.canvases[s.0], s.1) } })
         for s in move shots { h.ready.push(move s) }
     }
     for s in mut h.slots { s.idle = !s.near && !s.far && !s.waiting }
 }
 
-priv fn Slot.cut(s: Slot, c: Canvas, tag: u64) -> Shot {
+priv fn Slot.cut(s: Slot, c: Canvas<u8>, tag: u64) -> Shot {
     let (left, top) = (s.hidden[0], s.hidden[2])
     let (w, h) = (s.w - left - s.hidden[1], s.h - top - s.hidden[3])
     let out = Vec.with_capacity<u8>(w * h * 3 / 2)
     for y in 0..h { let at = (y + top) * c.w + left; out.push_bytes(c.light[at..at + w]) }
     for k in 0u64..2 { for y in 0..h / 2 { let at = (y + top / 2) * c.w + k * (c.w / 2) + left / 2; out.push_bytes(c.tint[at..at + w / 2]) } }
+    Shot { w, h, planes: out, tag }
+}
+
+// A picture of 10 bits: as it is, in ordinary colours when it is HDR, or only rounded.
+@overflow(wrap)
+priv fn Slot.cut_deep(s: Slot, c: Canvas<u16>, tag: u64, whole: bool, tone: Option<Tone>) -> Shot {
+    let (left, top) = (s.hidden[0], s.hidden[2])
+    let (w, h) = (s.w - left - s.hidden[1], s.h - top - s.hidden[3])
+    let n = w * h * 3 / 2
+    let out = Vec.zeroed_u8(if whole { n * 2 } else { n })
+    if tone is .Some(t) { if !whole {
+        for y in 0..h / 2 {
+            let (at, to) = ((2 * y + top) * c.w + left, (y + top / 2) * c.w + left / 2)
+            let (a, b) = (c.light.view_of()[at..at + w], c.light.view_of()[at + c.w..at + c.w + w])
+            t.rows(a, b, c.tint.view_of()[to..to + w / 2], c.tint.view_of()[to + c.w / 2..to + c.w / 2 + w / 2], mut out, 2 * y * w, w, w * h + y * (w / 2), w * h / 4)
+        }
+        return Shot { w, h, planes: out, tag }
+    } }
+    let to: u64 = 0
+    for k in 0u64..3 {
+        let half: u32 = if k == 0 { 0 } else { 1 }
+        for y in 0..h >> half {
+            let at = (y + (top >> half)) * c.w + (left >> half) + (if k == 2 { c.w / 2 } else { 0 })
+            let row = if k == 0 { c.light.view_of()[at..at + w] } else { c.tint.view_of()[at..at + w / 2] }
+            for v in row {
+                if whole { out[to] = v.to_u8(); out[to + 1] = (v >> 8).to_u8(); to += 2 } else { out[to] = std.num.min((v + 2) >> 2, 255).to_u8(); to += 1 }
+            }
+        }
+    }
     Shot { w, h, planes: out, tag }
 }
 
