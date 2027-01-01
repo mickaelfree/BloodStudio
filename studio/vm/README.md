@@ -101,20 +101,20 @@ Ne sont pas lus, comme dans l'officielle : `export local`, `export function`, `i
 
 ## Un script sans fin
 
-Il s'arrête après 30 s en tout, ou 10 s dans une même coroutine qui ne rend pas la main, comme chez Roblox. Code 124, puis l'endroit ; dans un jeu, c'est le script et sa ligne :
+Il s'arrête après un nombre d'instructions, et non après un temps : le même programme s'arrête au même endroit sur un ordinateur libre ou occupé. Une « seconde » vaut 400 millions d'instructions, le plus que cette machine fasse en une vraie seconde au repos ; une boucle lourde tourne donc plus longtemps, jusqu'à 10 s pour trois secondes. Dans une partie ouverte : 20 pour lire le jeu, 10 pour le premier pas, 3 pour les autres ; et 10 dans une même coroutine qui ne rend pas la main. Code 124, puis l'endroit ; dans un jeu, c'est le script et sa ligne :
 
 ```
 Luau: time limit exceeded
 ServerScriptService/Main:121: this code runs for too long without task.wait, the play is stopped
 ```
 
-Un appel long de la bibliothèque (`table.concat` d'une grande table, motif qui recule sans fin) compte aussi.
+Un appel long de la bibliothèque (`table.concat` d'une grande table, motif qui recule sans fin) compte pour ce qu'il lit. Ce qui échapperait au compte est arrêté par l'horloge, à vingt fois la limite.
 
 ## Écarts connus
 
 - Certains messages d'erreur de lecture ont d'autres mots ; le code de fin est le même. `const` changé plus haut qu'une autre erreur : c'est l'autre qui est dite.
 - L'adresse d'un objet (`table: 0x…`) est toujours la même ici, et change à chaque fois dans l'officielle. L'ordre d'une table dont les clés sont des objets aussi.
-- Le temps est compté à l'horloge, et non en temps de processeur (20 s).
+- L'officielle compte le temps de processeur, qui grandit un peu sur un ordinateur occupé : un pas tout près de trois secondes peut passer ou non. Ici, jamais.
 - Les petits tampons des tables mortes attendent la table suivante : jusqu'à 100 Mio de plus dans le pire cas (ArenaQuest : 44 Mio au lieu de 33).
 - La limite de 640 Mio porte sur ce que le programme garde. Le processus peut en prendre le double, et le triple un instant quand une très grande table grandit ; l'officielle s'arrête à 640.
 - `math.random` sans graine donne toujours la même suite.
