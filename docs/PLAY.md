@@ -49,7 +49,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
-| `eye T NOM X Y Z HAUTEUR ANGLE ROULIS OUVERTURE COMMENT` | Après `trace` : la caméra de ce joueur, en degrés, quand elle change. COMMENT : `jeu`, un script la pose ; `tourne`, Roblox la pose autour du personnage, dans la direction donnée par un script ; `libre`, le joueur la tourne, supposée derrière lui. |
+| `eye T NOM X Y Z HAUTEUR ANGLE ROULIS OUVERTURE COMMENT` | Après `trace` : la caméra de ce joueur, en degrés, quand elle change. COMMENT : `jeu`, un script la pose ; `tourne`, Roblox la pose autour du personnage, dans la direction donnée par un script ; `yeux`, première personne ; `libre`, le joueur la tourne, supposée derrière lui. |
 | `sound T QUI N NOM NUMERO X Y Z VOLUME VITESSE BOUCLE PRES LOIN` | Après `trace` : un `Sound` part. QUI vaut `-` pour tous ; X vaut `-` quand il n'a pas de place. VOLUME compte ses `SoundGroup`. `loud T QUI N VOLUME X Y Z` : il change ; `hush T QUI N` : il finit. |
 | `mute T QUI NOM X Y Z` | Après `trace` : le kit `sons` a été appelé pour ce nom, qui n'a pas encore de fichier. Silence dans Roblox. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
