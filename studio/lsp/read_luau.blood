@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Luau, read to the end whatever is missing.
+namespace lsp
+
+fn Parser.luau_file(mut p: Parser) -> u64 {
+    let kids = Vec.new<u64>()
+    loop {
+        p.luau_stmts(mut kids)
+        if p.kind() == .Eof { break }
+        p.lost()
+        p.step()
+    }
+    let id = p.put(.Block, "", 0, move kids)
+    p.tree.nodes[id].to = p.src.len()
+    id
+}
+
+fn Parser.luau_stmts(mut p: Parser, mut kids: Vec<u64>) {
+    while p.kind() != .Eof && !(p.is("end") || p.is("else") || p.is("elseif") || p.is("until")) {
+        let here = p.at
+        if p.accept(";") { continue }
+        kids.push(p.luau_stmt())
+        if p.at == here {
+            if p.tree.odd.is_empty() { p.lost() }
+            p.step()
+        }
+    }
+}
+
+fn Parser.luau_block(mut p: Parser) -> u64 {
+    let (from, kids) = (p.last(), Vec.new<u64>())
+    p.luau_stmts(mut kids)
+    let id = p.put(.Block, "", from, move kids)
+    // What is written at the end of a block is in it.
+    p.tree.nodes[id].to = std.num.max(p.start(), from)
+    id
+}
+
+// The end of a block. One that is missing is said where the block starts.
+fn Parser.close(mut p: Parser, word: str, open: Tok) {
+    if p.accept(word) { return }
+    p.tree.odd.push(Odd { from: open.from, to: open.to, why: "« ${p.word(open)} » n'est pas fermé : il manque « $word »" })
+}
+
+fn Parser.luau_stmt(mut p: Parser) -> u64 {
+    let (from, first) = (p.start(), p.tok(0))
+    while p.accept("@") { p.step() }
+    match "${p.word(p.tok(0))}" {
+        "local" if p.kind() == .Word => {
+            p.step()
+            if p.accept("function") {
+                let name = p.name_word()
+                let f = p.luau_func(first, name.from)
+                return p.put_named(.LocalFn, name, from, [f])
+            }
+            let names = p.luau_names()
+            let values = if p.accept("=") { p.luau_list() } else { p.put(.Exprs, "", p.last(), []) }
+            return p.put(.Local, "", from, [names, values])
+        }
+        "function" if p.kind() == .Word => {
+            p.step()
+            let target = p.name_node()
+            while p.is(".") {
+                p.step()
+                let t = p.name_word()
+                target = p.put_named(.Field, t, p.tree.nodes[target].from, [target])
+            }
+            let method = p.accept(":")
+            if method { let t = p.name_word(); target = p.put_named(.Field, t, p.tree.nodes[target].from, [target]) }
+            let f = p.luau_func(first, p.last())
+            let id = p.put(.Fn, "", from, [target, f])
+            if method { p.tree.nodes[id].note = "method" }
+            return id
+        }
+        "if" if p.kind() == .Word => return p.luau_if(from, first),
+        "while" if p.kind() == .Word => {
+            p.step()
+            let cond = p.luau_expr(0)
+            let _ = p.need("do")
+            let body = p.luau_block()
+            p.close("end", first)
+            return p.put(.While, "", from, [cond, body])
+        }
+        "repeat" if p.kind() == .Word => {
+            p.step()
+            let body = p.luau_block()
+            if !p.is("until") { p.close("until", first); let none = p.hole("il manque la condition"); return p.put(.Repeat, "", from, [body, none]) }
+            p.step()
+            let cond = p.luau_expr(0)
+            return p.put(.Repeat, "", from, [body, cond])
+        }
+        "do" if p.kind() == .Word => {
+            p.step()
+            let body = p.luau_block()
+            p.close("end", first)
+            return p.put(.Do, "", from, [body])
+        }
+        "for" if p.kind() == .Word => {
+            p.step()
+            let names = p.luau_names()
+            let kids: Vec<u64> = [names]
+            let count = p.accept("=")
+            if count {
+                kids.push(p.luau_expr(0))
+                let _ = p.need(",")
+                kids.push(p.luau_expr(0))
+                if p.accept(",") { kids.push(p.luau_expr(0)) }
+            } else { let _ = p.need("in"); kids.push(p.luau_list()) }
+            let _ = p.need("do")
+            kids.push(p.luau_block())
+            p.close("end", first)
+            return p.put(if count { .ForNum } else { .ForIn }, "", from, move kids)
+        }
+        "return" if p.kind() == .Word => {
+            p.step()
+            let bare = p.kind() == .Eof || p.is("end") || p.is("else") || p.is("elseif") || p.is("until") || p.is(";")
+            let values = if bare { p.put(.Exprs, "", p.last(), []) } else { p.luau_list() }
+            return p.put(.Return, "", from, [values])
+        }
+        "break" if p.kind() == .Word => { p.step(); return p.put(.Break, "", from, []) }
+        "continue" if !(p.tok(1).kind == .Sign && !p.nth_is(1, ";") && !p.tok(1).gap) => { p.step(); return p.put(.Continue, "", from, []) }
+        "type" if p.tok(1).kind == .Name || p.nth_is(1, "function") => return p.luau_type_decl(from),
+        "export" if p.tok(1).kind == .Name && p.word(p.tok(1)) == "type" => { p.step(); return p.luau_type_decl(from) }
+        _ => {}
+    }
+    let left = p.luau_simple()
+    if p.is("=") || p.is(",") {
+        let targets: Vec<u64> = [left]
+        while p.accept(",") { targets.push(p.luau_simple()) }
+        let to = p.put(.Exprs, "", from, move targets)
+        let _ = p.need("=")
+        let values = p.luau_list()
+        return p.put(.Assign, "", from, [to, values])
+    }
+    for sign in ["+=", "-=", "*=", "/=", "//=", "%=", "^=", "..="] {
+        if p.is(sign) {
+            p.step()
+            let value = p.luau_expr(0)
+            return p.put(.Compound, sign[0..sign.len() - 1].clone(), from, [left, value])
+        }
+    }
+    if !(p.tree.nodes[left].kind is .Call | .Method) && !p.tree.nodes[left].text.is_empty() { p.say("une valeur ne fait rien toute seule : l'appeler, ou lui donner une valeur avec =") }
+    p.put(.CallStmt, "", from, [left])
+}
+
+fn Parser.luau_type_decl(mut p: Parser, from: u64) -> u64 {
+    p.step()
+    if p.accept("function") {
+        let first = p.tok(0)
+        let name = p.name_word()
+        let _ = p.luau_func(first, name.from)
+        let id = p.put_named(.TypeDecl, name, from, [])
+        p.tree.nodes[id].note = "any"
+        return id
+    }
+    let name = p.name_word()
+    if p.is("<") { p.luau_angles() }
+    let _ = p.need("=")
+    let start = p.start()
+    p.luau_type()
+    let id = p.put_named(.TypeDecl, name, from, [])
+    p.tree.nodes[id].note = p.src[start..std.num.max(start, p.last())].clone()
+    id
+}
+
+fn Parser.luau_if(mut p: Parser, from: u64, first: Tok) -> u64 {
+    p.step()
+    let cond = p.luau_expr(0)
+    let _ = p.need("then")
+    let body = p.luau_block()
+    let kids: Vec<u64> = [cond, body]
+    if p.is("elseif") {
+        // Its `end` is the one of the first `if`.
+        let at = p.start()
+        kids.push(p.luau_if(at, first))
+        return p.put(.If, "", from, move kids)
+    }
+    if p.accept("else") { kids.push(p.luau_block()) }
+    p.close("end", first)
+    p.put(.If, "", from, move kids)
+}
+
+// A name that is being declared. An empty word when there is none.
+fn Parser.name_word(mut p: Parser) -> Tok {
+    if p.kind() == .Name { let t = p.tok(0); p.step(); return t }
+    p.say("il faut un nom ici")
+    let end = p.last()
+    Tok { kind: .Name, gap: false, comma: false, arrow: false, from: end, to: end }
+}
+fn Parser.name_node(mut p: Parser) -> u64 { let t = p.name_word(); p.put_named(.Name, t, t.from, []) }
+
+fn Parser.luau_binding(mut p: Parser) -> u64 {
+    let id = p.name_node()
+    if p.accept(":") { p.tree.nodes[id].note = p.luau_type_text() }
+    id
+}
+fn Parser.luau_names(mut p: Parser) -> u64 {
+    let (from, kids) = (p.start(), one(p.luau_binding()))
+    while p.accept(",") { kids.push(p.luau_binding()) }
+    p.put(.Names, "", from, move kids)
+}
+fn Parser.luau_list(mut p: Parser) -> u64 {
+    let (from, kids) = (p.start(), one(p.luau_expr(0)))
+    while p.accept(",") { kids.push(p.luau_expr(0)) }
+    p.put(.Exprs, "", from, move kids)
+}
+
+// `<T>(a: T, ...): T … end`
+fn Parser.luau_func(mut p: Parser, open: Tok, from: u64) -> u64 {
+    if p.is("<") { p.luau_angles() }
+    let (start, params) = (p.start(), Vec.new<u64>())
+    if p.need("(") {
+        while !p.is(")") && p.kind() != .Eof {
+            let here = p.at
+            if p.is("...") {
+                let at = p.start()
+                p.step()
+                let id = p.put(.Varargs, "", at, [])
+                if p.accept(":") { p.tree.nodes[id].note = p.luau_type_text() }
+                params.push(id)
+            } else { params.push(p.luau_binding()) }
+            if !p.accept(",") || p.at == here { break }
+        }
+        let _ = p.need(")")
+    }
+    let list = p.put(.Params, "", start, move params)
+    let back = if p.accept(":") { p.luau_type_text() } else { "" }
+    let body = p.luau_block()
+    p.close("end", open)
+    let id = p.put(.Func, back, from, [list, body])
+    p.tree.nodes[id].note = p.tree.nodes[id].text.clone()
+    id
+}
+
+// ---- Values ----
+
+priv fn luau_strength(sign: str) -> (u64, u64) {
+    match sign {
+        "or" => (1, 1), "and" => (2, 2)
+        "==" | "~=" | "<" | "<=" | ">" | ">=" => (3, 3)
+        ".." => (5, 4), "+" | "-" => (6, 6), "*" | "/" | "//" | "%" => (7, 7), "^" => (10, 9)
+        _ => (0, 0)
+    }
+}
+
+fn Parser.luau_expr(mut p: Parser, floor: u64) -> u64 {
+    p.depth += 1
+    if p.depth > DEEP { p.depth -= 1; let id = p.hole("trop de niveaux imbriqués"); p.step(); return id }
+    let from = p.start()
+    let left = if p.is("-") || p.is("not") || p.is("#") {
+        let sign = p.word(p.tok(0)).to_owned()
+        p.step()
+        let value = p.luau_expr(8)
+        p.put(.Unary, sign, from, [value])
+    } else {
+        let value = p.luau_simple()
+        while p.accept("::") { let note = p.luau_type_text(); value = p.put(.Cast, "", from, [value]); p.tree.nodes[value].note = note }
+        value
+    }
+    while p.kind() is .Word | .Sign {
+        let sign = p.word(p.tok(0)).to_owned()
+        let (strong, right) = luau_strength(sign)
+        if strong <= floor || strong == 0 { break }
+        p.step()
+        let other = p.luau_expr(right)
+        left = p.put(.Binary, move sign, from, [left, other])
+    }
+    p.depth -= 1
+    left
+}
+
+fn Parser.text_node(mut p: Parser) -> u64 {
+    let t = p.tok(0)
+    p.step()
+    let raw = p.src[t.from..t.to].clone()
+    let first = if t.from > 0 { p.src.byte(t.from - 1) } else { 34u8 }
+    // `[[ … ]]` and `r" … "` say what is written there.
+    let plain = first == 91 || p.tree.blood && t.from > 1 && (p.src.byte(t.from - 2) is 114 | 35)
+    let text = if plain { if raw.starts_with("\r\n") { raw[2..raw.len()].clone() } else if raw.starts_with("\n") && first == 91 { raw[1..raw.len()].clone() } else { raw.clone() } } else { decoded(raw, p.tree.blood) }
+    let id = p.put(.Str, if plain { text.replace("\r\n", "\n") } else { text.clone() }, t.from, [])
+    p.tree.nodes[id].to = t.to
+    p.tree.nodes[id].at = t.from
+    id
+}
+
+fn Parser.interp(mut p: Parser) -> u64 {
+    let (from, kids, header) = (p.start(), Vec.new<u64>(), p.header)
+    p.header = false
+    p.step()
+    while !(p.kind() is .End | .Eof) {
+        let t = p.tok(0)
+        match t.kind {
+            .Part => { let id = p.text_node(); kids.push(id) }
+            .Ident => { p.step(); kids.push(p.put_named(.Name, t, t.from, [])) }
+            .Code => {
+                p.step()
+                kids.push(if p.tree.blood { p.blood_expr(0) } else { p.luau_expr(0) })
+                while !(p.kind() is .CodeEnd | .End | .Eof) { if p.tree.odd.is_empty() { p.say("il faut « } » ici") }; p.step() }
+                if p.kind() == .CodeEnd { p.step() }
+            }
+            _ => p.step()
+        }
+    }
+    if p.kind() == .End { p.step() }
+    p.header = header
+    // Without a value, it is a text like the others.
+    let (text, plain) = ("", true)
+    for k in kids { if p.tree.nodes[k].kind == .Str { text.push(p.tree.nodes[k].text) } else { plain = false } }
+    if plain { return p.put(.Str, move text, from, []) }
+    p.put(.Interp, "", from, move kids)
+}
+
+fn Parser.luau_args(mut p: Parser, mut kids: Vec<u64>) {
+    if p.kind() == .Text { kids.push(p.text_node()); return }
+    if p.kind() == .Open { kids.push(p.interp()); return }
+    if p.is("{") { kids.push(p.luau_table()); return }
+    if !p.need("(") { return }
+    while !p.is(")") && p.kind() != .Eof {
+        kids.push(p.luau_expr(0))
+        if !p.accept(",") { break }
+        if p.is(")") { kids.push(p.hole("il manque une valeur")) }
+    }
+    let _ = p.need(")")
+}
+
+// A name, its fields, its calls.
+fn Parser.luau_simple(mut p: Parser) -> u64 {
+    let (from, t) = (p.start(), p.tok(0))
+    let left = match t.kind {
+        .Name => { p.step(); p.put_named(.Name, t, from, []) }
+        .Number => { p.step(); p.put(.Number, p.src[t.from..t.to].clone(), from, []) }
+        .Text => return p.text_node(),
+        .Open => return p.interp(),
+        _ => match "${p.word(t)}" {
+            "nil" => { p.step(); return p.put(.Nil, "", from, []) }
+            "true" => { p.step(); return p.put(.True, "", from, []) }
+            "false" => { p.step(); return p.put(.False, "", from, []) }
+            "..." => { p.step(); return p.put(.Varargs, "", from, []) }
+            "{" => return p.luau_table(),
+            "function" => { p.step(); return p.luau_func(t, from) }
+            "if" => return p.luau_if_value(),
+            "(" => { p.step(); let inner = p.luau_expr(0); let _ = p.need(")"); p.put(.Paren, "", from, [inner]) }
+            _ => return p.hole("il faut une valeur ici")
+        }
+    }
+    loop {
+        let t = p.tok(0)
+        if p.is(".") {
+            p.step()
+            // On the next line, it is the word that follows, and not this field.
+            let name = if p.any_word() && (!p.tok(0).gap || p.kind() == .Name && t.gap) { let w = p.tok(0); p.step(); w } else { p.missing_name() }
+            left = p.put_named(.Field, name, from, [left])
+        } else if p.is(":") {
+            p.step()
+            let name = if p.any_word() && !p.tok(0).gap { let w = p.tok(0); p.step(); w } else { p.missing_name() }
+            let kids: Vec<u64> = [left]
+            if p.is("(") || p.is("{") || p.kind() is .Text | .Open { p.luau_args(mut kids) } else if name.to > name.from { p.say("une méthode s'appelle : il manque les parenthèses") }
+            left = p.put_named(.Method, name, from, move kids)
+        } else if p.is("[") {
+            p.step()
+            let key = p.luau_expr(0)
+            let _ = p.need("]")
+            left = p.put(.Index, "", from, [left, key])
+        } else if p.is("(") && !t.gap || p.is("{") || t.kind is .Text | .Open {
+            let kids: Vec<u64> = [left]
+            p.luau_args(mut kids)
+            left = p.put(.Call, "", from, move kids)
+        } else { return left }
+    }
+}
+
+fn Parser.missing_name(mut p: Parser) -> Tok {
+    p.say("il manque un nom après ce signe")
+    let end = p.last()
+    Tok { kind: .Name, gap: false, comma: false, arrow: false, from: end, to: end }
+}
+
+fn Parser.luau_if_value(mut p: Parser) -> u64 {
+    let from = p.start()
+    p.step()
+    let cond = p.luau_expr(0)
+    let _ = p.need("then")
+    let yes = p.luau_expr(0)
+    let no = if p.is("elseif") { p.luau_if_value() } else if p.need("else") { p.luau_expr(0) } else { p.hole("il manque la valeur de else") }
+    p.put(.IfExpr, "", from, [cond, yes, no])
+}
+
+fn Parser.luau_table(mut p: Parser) -> u64 {
+    let (from, kids) = (p.start(), Vec.new<u64>())
+    p.step()
+    while !p.is("}") && p.kind() != .Eof {
+        let (here, at) = (p.at, p.start())
+        if p.is("[") {
+            p.step()
+            let key = p.luau_expr(0)
+            let _ = p.need("]")
+            let _ = p.need("=")
+            let value = p.luau_expr(0)
+            kids.push(p.put(.Keyed, "", at, [key, value]))
+        } else if p.kind() == .Name && p.nth_is(1, "=") {
+            let key = p.tok(0)
+            p.step(); p.step()
+            let value = p.luau_expr(0)
+            kids.push(p.put_named(.Named, key, at, [value]))
+        } else { let value = p.luau_expr(0); kids.push(p.put(.Item, "", at, [value])) }
+        if p.accept(",") || p.accept(";") { continue }
+        if p.is("}") { break }
+        p.say("il faut « , » ou « } » ici")
+        // A comma that was forgotten between two lines: the table goes on.
+        if p.at == here || !p.tok(0).gap || p.kind() == .Word { break }
+    }
+    let _ = p.need("}")
+    p.put(.Table, "", from, move kids)
+}
+
+// ---- Types: only where they end matters here ----
+
+fn Parser.luau_type_text(mut p: Parser) -> str {
+    let from = p.start()
+    p.luau_type()
+    let to = p.last()
+    if to > from { p.src[from..to].clone() } else { "" }
+}
+
+fn Parser.luau_angles(mut p: Parser) {
+    let depth = 0u64
+    loop {
+        if p.kind() == .Eof { return }
+        if p.is("<") { depth += 1 }
+        let out = if p.is(">") { 1u64 } else if p.is(">=") { 1u64 } else { 0u64 }
+        p.step()
+        if out > 0 { depth -= 1; if depth == 0 { return } }
+    }
+}
+
+// From an opening bracket to the one that closes it.
+fn Parser.skip_brackets(mut p: Parser) {
+    let depth = 0u64
+    loop {
+        if p.kind() == .Eof { return }
+        if p.is("(") || p.is("{") || p.is("[") { depth += 1 }
+        let out = p.is(")") || p.is("}") || p.is("]")
+        p.step()
+        if out { depth -= 1; if depth == 0 { return } }
+    }
+}
+
+fn Parser.luau_type(mut p: Parser) {
+    if p.is("|") || p.is("&") { p.step() }
+    loop {
+        if p.is("<") { p.luau_angles() }
+        if p.is("(") {
+            p.skip_brackets()
+            if p.accept("->") { p.luau_type(); return }
+        } else if p.is("{") { p.skip_brackets() }
+        else if p.is("...") { p.step(); continue }
+        else if p.kind() == .Text || p.is("nil") || p.is("true") || p.is("false") { p.step() }
+        else if p.kind() == .Name {
+            let call = p.named("typeof")
+            p.step()
+            if call && p.is("(") { p.skip_brackets() }
+            while p.is(".") { p.step(); if p.any_word() { p.step() } }
+            if p.is("<") { p.luau_angles() }
+            let _ = p.accept("...")
+        } else { p.say("il faut un type ici"); return }
+        while p.accept("?") {}
+        if p.is("|") || p.is("&") { p.step(); continue }
+        return
+    }
+}

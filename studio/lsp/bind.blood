@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The names of one script: what declares each of them, where it is seen, what is put in it.
+// Nothing here looks at another file, so nothing here is done again when another one changes.
+namespace lsp
+
+/// Where a value comes from.
+@derive(Copy, Eq) pub enum Src {
+    Nothing                     // nil
+    Unknown
+    Value { n: u64 }
+    Nth { call: u64, place: u64 }       // the second value of a call is `place` 1
+    Each { list: u64, place: u64 }      // of a `for … in`
+    Param { func: u64, place: u64 }
+    Me { target: u64 }          // `self` in `function target:name()`
+    Count                       // of `for i = 1, n`
+    Made { func: u64 }          // a function: its Func node
+}
+
+pub struct Var {
+    pub name: str
+    /// The node that declares it, NONE for `self`.
+    pub node: u64
+    /// Where it is seen.
+    pub from: u64, pub to: u64
+    pub srcs: Vec<Src>
+    /// Written again after its declaration.
+    pub changed: bool
+    /// How many times it is read.
+    pub reads: u64
+    /// A parameter, or the name of a loop: nobody chose to have it.
+    pub given: bool
+}
+
+/// `object.field = …`, or `function object.field()`.
+pub struct Write {
+    pub field: str
+    /// The Field or Index node, and the table that it is written in, or NONE.
+    pub node: u64, pub owner: u64
+    pub src: Src
+}
+
+/// Where a condition is known to be true, or false.
+@derive(Copy) pub struct Region { pub from: u64, pub to: u64, pub cond: u64, pub truth: bool }
+
+pub struct Scope {
+    pub vars: Vec<Var>
+    /// For each Name: its variable, or -1.
+    pub decl: Vec<i64>
+    /// Names that are written without being declared → where.
+    pub globals: Map<str, u64>
+    pub writes: Vec<Write>
+    /// Table node → its places in `writes`.
+    pub fields: Map<u64, Vec<u64>>
+    /// Func node → its Return nodes, its calls by name, the `event:Connect(f)` that hold it.
+    pub returns: Map<u64, Vec<u64>>
+    pub calls: Map<u64, Vec<u64>>
+    pub told: Map<u64, Vec<u64>>
+    /// `setmetatable(table, other)`: table node → node of the other.
+    pub metas: Map<u64, u64>
+    /// Tables where a script may write a name that is not read here, or that go elsewhere.
+    pub open: Set<u64>
+    /// Table node → what is put in it by place: `table.insert(t, v)`, `t[i] = v`.
+    pub puts: Map<u64, Vec<Src>>
+    /// `other[key] = …`: what is written in a table that is not made here.
+    pub blind: Vec<u64>
+    pub regions: Vec<Region>
+    /// `type Pet = …` → its text.
+    pub types: Map<str, str>
+    /// `part.Name = "Gate"`, for the objects that a script makes: the Assign nodes.
+    pub names: Vec<u64>
+}
+
+priv struct Binder {
+    tree: view Tree
+    s: Scope
+    seen: Vec<u64>          // variables that are seen now, innermost last
+    funcs: Vec<u64>         // Func nodes around
+}
+
+pub fn bind(tree: Tree) -> Scope {
+    let b = Binder {
+        tree, seen: [], funcs: []
+        s: Scope {
+            vars: [], decl: Vec.filled<i64>(tree.nodes.len(), -1), globals: Map.new<str, u64>(), writes: [], fields: Map.new<u64, Vec<u64>>()
+            returns: Map.new<u64, Vec<u64>>(), calls: Map.new<u64, Vec<u64>>(), told: Map.new<u64, Vec<u64>>(), metas: Map.new<u64, u64>(), open: Set.new<u64>()
+            puts: Map.new<u64, Vec<Src>>(), blind: [], regions: [], types: Map.new<str, str>(), names: []
+        }
+    }
+    b.visit(tree.root)
+    b.loose()
+    let Binder { s, .. } = move b
+    s
+}
+
+fn add_to(mut all: Map<u64, Vec<u64>>, key: u64, n: u64) { let list = all.lookup(key) ?? []; list.push(n); all.insert(key, move list) }
+
+fn Binder.kids(b: Binder, n: u64) -> Vec<u64> { b.tree.nodes[n].kids.clone() }
+
+fn Binder.declare(mut b: Binder, n: u64, name: str, from: u64, src: Src, given: bool) -> u64 {
+    b.s.vars.push(Var { name: name.clone(), node: n, from, to: b.tree.nodes[b.tree.root].to, srcs: [src], changed: false, reads: 0, given })
+    let d = b.s.vars.len() - 1
+    b.seen.push(d)
+    if n != NONE { b.s.decl[n] = d.to_i64() }
+    d
+}
+fn Binder.leave(mut b: Binder, held: u64, to: u64) {
+    for i in held..b.seen.len() { b.s.vars[b.seen[i]].to = to }
+    b.seen.truncate(held)
+}
+fn Binder.find(b: Binder, name: str) -> i64 {
+    let i = b.seen.len()
+    while i > 0 { i -= 1; if b.s.vars[b.seen[i]].name == name { return b.seen[i].to_i64() } }
+    -1
+}
+
+/// A value without what is around it.
+pub fn Tree.inner(t: Tree, n: u64) -> u64 { let k = n; while t.nodes[k].kind is .Paren | .Cast { k = t.nodes[k].kids[0] }; k }
+
+/// The name of a field that is written there, or "".
+pub fn Tree.key(t: Tree, n: u64) -> str {
+    let node = t.nodes[n]
+    if node.kind == .Field { return node.text.clone() }
+    if node.kind == .Index { let k = t.nodes[node.kids[1]]; if k.kind == .Str { return k.text.clone() } }
+    ""
+}
+
+/// The name of a function that is called without an object: `require`, `setmetatable`.
+fn Binder.called(b: Binder, n: u64) -> str {
+    if b.tree.nodes[n].kind != .Call { return "" }
+    let head = b.tree.nodes[b.tree.nodes[n].kids[0]]
+    if head.kind != .Name { return "" }
+    if b.find(head.text) >= 0 { "" } else { head.text.clone() }
+}
+
+// The table that this value is, when it is made in this script: NONE when it is not sure.
+fn Binder.table_of(b: Binder, whole: u64, deep: u64) -> u64 {
+    if deep > 12 { return NONE }
+    let n = b.tree.inner(whole)
+    let node = b.tree.nodes[n]
+    match node.kind {
+        .Table => n
+        .Call => if node.kids.len() > 1 && (b.called(n) is "setmetatable") { b.table_of(node.kids[1], deep + 1) } else { NONE }
+        .Name => {
+            let d = b.s.decl[n]
+            if d < 0 { return NONE }
+            b.home(d.to_u64(), deep + 1)
+        }
+        .Field | .Index => {
+            let (owner, key) = (b.table_of(node.kids[0], deep + 1), b.tree.key(n))
+            if owner == NONE || key.is_empty() { return NONE }
+            for k in b.tree.nodes[owner].kids { let one = b.tree.nodes[k]; if one.kind == .Named && one.text == key { return b.table_of(one.kids[0], deep + 1) } }
+            for w in b.s.fields.lookup(owner) ?? [] { if b.s.writes[w].field == key { if b.s.writes[w].src is .Value { n } { return b.table_of(n, deep + 1) } } }
+            NONE
+        }
+        _ => NONE
+    }
+}
+
+// The table that a variable holds. Its first value counts: `local t = {}`, then `t = {}` again, is the same idea.
+fn Binder.home(b: Binder, d: u64, deep: u64) -> u64 {
+    match b.s.vars[d].srcs[0] {
+        .Value { n } => b.table_of(n, deep)
+        .Me { target } => b.table_of(target, deep)
+        _ => NONE
+    }
+}
+
+fn Binder.write(mut b: Binder, target: u64, src: Src) {
+    let node = b.tree.nodes[target].clone()
+    if node.kind == .Name {
+        let d = b.find(node.text)
+        b.s.decl[target] = d
+        if d < 0 { if !node.text.is_empty() && !b.s.globals.contains(node.text) { b.s.globals.insert(node.text.clone(), target) }; return }
+        b.s.vars[d.to_u64()].changed = true
+        b.s.vars[d.to_u64()].srcs.push(src)
+        return
+    }
+    if !(node.kind is .Field | .Index) { b.visit(target); return }
+    b.holder(node.kids[0])
+    if node.kind == .Index { b.visit(node.kids[1]) }
+    let (owner, key) = (b.table_of(node.kids[0], 0), b.tree.key(target))
+    if key.is_empty() {
+        if owner == NONE { b.s.blind.push(node.kids[0]) } else {
+            b.s.open.insert(owner)
+            let list = b.s.puts.lookup(owner) ?? []
+            list.push(src)
+            b.s.puts.insert(owner, move list)
+        }
+        return
+    }
+    b.s.writes.push(Write { field: key, node: target, owner, src })
+    if owner != NONE { add_to(mut b.s.fields, owner, b.s.writes.len() - 1) }
+}
+
+// A name whose field is looked at: it does not go anywhere.
+fn Binder.holder(mut b: Binder, n: u64) {
+    if b.tree.nodes[n].kind != .Name { b.visit(n); return }
+    let d = b.find(b.tree.nodes[n].text)
+    b.s.decl[n] = d
+    if d >= 0 { b.s.vars[d.to_u64()].reads += 1 }
+}
+
+fn Binder.src_at(b: Binder, values: Vec<u64>, i: u64) -> Src {
+    if i < values.len() {
+        let n = values[i]
+        return if b.tree.nodes[n].kind == .Func { .Made { func: n } } else { .Value { n } }
+    }
+    if values.is_empty() { return .Nothing }
+    let last = values[values.len() - 1]
+    if b.tree.nodes[last].kind is .Call | .Method { .Nth { call: last, place: i + 1 - values.len() } } else if b.tree.nodes[last].kind == .Varargs { .Unknown } else { .Nothing }
+}
+
+fn Binder.body(mut b: Binder, func: u64, target: u64) {
+    let (kids, held) = (b.kids(func), b.seen.len())
+    let from = b.tree.nodes[kids[0]].from
+    if target != NONE { let d = b.declare(NONE, "self", from, .Me { target }, true); b.s.vars[d].reads = 1 }
+    let place = 0u64
+    for p in b.kids(kids[0]) {
+        if b.tree.nodes[p].kind == .Name { let _ = b.declare(p, b.tree.nodes[p].text, from, .Param { func, place }, true) }
+        place += 1
+    }
+    b.funcs.push(func)
+    b.visit(kids[1])
+    b.funcs.truncate(b.funcs.len() - 1)
+    b.leave(held, b.tree.nodes[func].to)
+}
+
+/// Does this block always leave what is around it?
+fn Binder.leaves(b: Binder, block: u64) -> bool {
+    let kids = b.tree.nodes[block].kids.view_of()
+    if kids.is_empty() { return false }
+    let last = b.tree.nodes[kids[kids.len() - 1]]
+    if last.kind is .Return | .Break | .Continue { return true }
+    last.kind == .CallStmt && b.called(last.kids[0]) == "error"
+}
+
+// Does this condition say what something is? The others teach nothing here.
+fn Binder.teaches(b: Binder, n: u64) -> bool {
+    let node = b.tree.nodes[n]
+    match node.kind {
+        .Paren | .Unary => b.teaches(node.kids[0])
+        .Method => node.text == "IsA"
+        .Binary => if node.text is "and" | "or" { b.teaches(node.kids[0]) || b.teaches(node.kids[1]) } else { node.text is "==" | "~=" && (b.tree.nodes[node.kids[0]].kind is .Call | .Field) }
+        _ => false
+    }
+}
+fn Binder.region(mut b: Binder, cond: u64, truth: bool, from: u64, to: u64) { if b.teaches(cond) { b.s.regions.push(Region { from, to, cond, truth }) } }
+
+fn Binder.block(mut b: Binder, n: u64) {
+    let all = b.kids(n)
+    for k in all {
+        b.visit(k)
+        let one = b.tree.nodes[k].clone()
+        if one.kind == .If && one.kids.len() == 2 { if b.leaves(one.kids[1]) { b.region(one.kids[0], false, one.to, b.tree.nodes[n].to) } }
+    }
+}
+
+// `looped`: what a `for … in` goes over, or NONE when it counts.
+fn Binder.names(mut b: Binder, list: u64, from: u64, looped: u64) {
+    let place = 0u64
+    for p in b.kids(list) { let name = b.tree.nodes[p].text.clone(); let _ = b.declare(p, name, from, if looped == NONE { .Count } else { .Each { list: looped, place } }, true); place += 1 }
+}
+
+fn Binder.visit(mut b: Binder, n: u64) {
+    let node = b.tree.nodes[n].clone()
+    let kids = node.kids.clone()
+    match node.kind {
+        .Name => { b.holder(n) }
+        .Field => b.holder(kids[0])
+        .Index => { b.holder(kids[0]); b.visit(kids[1]) }
+        .Block => { let held = b.seen.len(); b.block(n); b.leave(held, node.to) }
+        .Repeat => {
+            // The condition sees the names of the body.
+            let held = b.seen.len()
+            b.block(kids[0])
+            b.visit(kids[1])
+            b.leave(held, node.to)
+        }
+        .Local => {
+            let (names, values) = (b.kids(kids[0]), b.kids(kids[1]))
+            for v in values { b.visit(v) }
+            for i in 0..names.len() { let src = b.src_at(values, i); let _ = b.declare(names[i], b.tree.nodes[names[i]].text, node.to, src, false) }
+        }
+        .LocalFn => { let _ = b.declare(n, node.text, node.from, .Made { func: kids[0] }, false); b.body(kids[0], NONE) }
+        .Fn => {
+            let method = node.note == "method"
+            b.write(kids[0], .Made { func: kids[1] })
+            b.body(kids[1], if method { b.tree.nodes[kids[0]].kids[0] } else { NONE })
+        }
+        .Assign => {
+            let (targets, values) = (b.kids(kids[0]), b.kids(kids[1]))
+            for v in values { b.visit(v) }
+            for i in 0..targets.len() {
+                let src = b.src_at(values, i)
+                b.write(targets[i], src)
+                if b.tree.key(targets[i]) == "Name" && i < values.len() { if b.tree.nodes[values[i]].kind == .Str { b.s.names.push(n) } }
+            }
+        }
+        .Compound => {
+            b.visit(kids[1])
+            // It reads it too, and it stays what it was.
+            b.visit(kids[0])
+            let d = b.s.decl[kids[0]]
+            if b.tree.nodes[kids[0]].kind == .Name && d >= 0 { b.s.vars[d.to_u64()].changed = true }
+        }
+        .If | .IfExpr => {
+            b.visit(kids[0])
+            b.visit(kids[1])
+            b.region(kids[0], true, b.tree.nodes[kids[1]].from, b.tree.nodes[kids[1]].to)
+            if kids.len() > 2 { b.visit(kids[2]); b.region(kids[0], false, b.tree.nodes[kids[2]].from, b.tree.nodes[kids[2]].to) }
+        }
+        .While => { b.visit(kids[0]); b.visit(kids[1]); b.region(kids[0], true, b.tree.nodes[kids[1]].from, b.tree.nodes[kids[1]].to) }
+        .Binary => {
+            b.visit(kids[0])
+            b.visit(kids[1])
+            if node.text is "and" | "or" { b.region(kids[0], node.text == "and", b.tree.nodes[kids[1]].from, b.tree.nodes[kids[1]].to) }
+        }
+        .ForNum => {
+            for k in kids[1..kids.len() - 1].to_vec() { b.visit(k) }
+            let held = b.seen.len()
+            b.names(kids[0], b.tree.nodes[kids[kids.len() - 1]].from, NONE)
+            b.visit(kids[kids.len() - 1])
+            b.leave(held, node.to)
+        }
+        .ForIn => {
+            b.visit(kids[1])
+            let held = b.seen.len()
+            b.names(kids[0], b.tree.nodes[kids[2]].from, kids[1])
+            b.visit(kids[2])
+            b.leave(held, node.to)
+        }
+        .Return => {
+            if !b.funcs.is_empty() { add_to(mut b.s.returns, b.funcs[b.funcs.len() - 1], n) }
+            b.visit(kids[0])
+        }
+        .Func => b.body(n, NONE)
+        .Call => {
+            let head = b.tree.nodes[kids[0]].clone()
+            for k in kids { b.visit(k) }
+            if head.kind == .Name {
+                let d = b.s.decl[kids[0]]
+                if d >= 0 { if b.s.vars[d.to_u64()].srcs[0] is .Made { func } { add_to(mut b.s.calls, func, n) } }
+                if d < 0 && head.text == "setmetatable" && kids.len() > 2 {
+                    let t = b.table_of(kids[1], 0)
+                    if t != NONE { b.s.metas.insert(t, kids[2]) }
+                }
+            }
+            if head.kind == .Field && head.text == "insert" && b.tree.nodes[head.kids[0]].text == "table" && kids.len() > 2 {
+                let (t, v) = (b.table_of(kids[1], 0), kids[kids.len() - 1])
+                if t != NONE { let list = b.s.puts.lookup(t) ?? []; list.push(.Value { n: v }); b.s.puts.insert(t, move list) }
+            }
+        }
+        .Method => {
+            b.holder(kids[0])
+            for k in kids[1..kids.len()].to_vec() { b.visit(k) }
+            if kids.len() == 2 && (node.text is "Connect" | "Once" | "ConnectParallel" | "connect") {
+                let f = kids[1]
+                if b.tree.nodes[f].kind == .Name && b.s.decl[f] >= 0 { if b.s.vars[b.s.decl[f].to_u64()].srcs[0] is .Made { func } { f = func } }
+                if b.tree.nodes[f].kind == .Func { add_to(mut b.s.told, f, n) }
+            }
+        }
+        .TypeDecl => if !node.text.is_empty() { b.s.types.insert(node.text.clone(), node.note.clone()) }
+        _ => for k in kids { b.visit(k) }
+    }
+}
+
+// Tables that go where a name may be written in them: given to a function, put under an
+// other name, or given back from inside a function.
+fn Binder.loose(mut b: Binder) {
+    for n in 0..b.tree.nodes.len() {
+        if !(b.tree.nodes[n].kind is .Name | .Table | .Field) { continue }
+        let up = b.tree.nodes[n].up
+        if up == NONE { continue }
+        let above = b.tree.nodes[up].clone()
+        let first = above.kids[0] == n
+        let quiet = match above.kind {
+            .Field => true
+            .Index => first
+            .Method => false
+            .Call => first || (b.tree.nodes[above.kids[0]].kind == .Name && (b.tree.nodes[above.kids[0]].text is "ipairs" | "pairs" | "next" | "setmetatable" | "type" | "typeof" | "print" | "tostring"))
+            .Unary | .Binary | .CallStmt | .Names | .Params | .Fn => true
+            // `local Kit = {}`, `return Kit`, `for k in Kit`.
+            .Exprs => match b.tree.nodes[above.up].kind {
+                .Local => b.tree.nodes[n].kind == .Table
+                .Assign => b.tree.nodes[b.tree.nodes[above.up].kids[0]].kids.contains(n) || b.tree.nodes[n].kind == .Table
+                .ForIn => true
+                .Return => b.tree.nodes[b.tree.nodes[above.up].up].up == NONE
+                _ => false
+            }
+            .Named | .Item | .Keyed => b.tree.nodes[n].kind == .Table
+            .If | .While | .Repeat => true
+            _ => false
+        }
+        if quiet { continue }
+        let t = b.table_of(n, 0)
+        if t != NONE { b.s.open.insert(t) }
+    }
+}

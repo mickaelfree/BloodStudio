@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where a name comes from, where it is used, and another name for it everywhere.
+// This is the only search of names in scripts: see README.md for who calls it.
+namespace lsp
+
+/// A place in a file of the game. `to` is 0 in a map or a screen: only its line is known.
+@derive(Eq) pub struct Spot { pub path: str, pub line: u64, pub from: u64, pub to: u64 }
+
+/// What a name means.
+pub enum Target {
+    Nothing
+    Local { file: u64, var: u64 }
+    /// A name that a script writes without declaring it.
+    Shared { file: u64, name: str }
+    /// A field of tables of the game: the nodes that write it.
+    Field { name: str, defs: Vec<(u64, u64)> }
+    Thing { inst: u64 }
+    /// A name of Roblox: its class, its member or NO_MEMBER.
+    Roblox { thing: u64, member: u64 }
+    Made { file: u64, node: u64 }
+}
+
+pub fn Session.spot(s: Session, f: u64, from: u64, to: u64) -> Spot { Spot { path: s.files[f].path.clone(), line: line_number(s.files[f].src, from), from, to } }
+
+// The node of the name at this place: the key of a `["name"]` counts for its table.
+fn Session.name_node(s: Session, f: u64, place: u64) -> u64 { s.files[f].tree.name_at(place) }
+
+fn Session.defs_of(mut s: Session, of: Type, name: str) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    for m in s.fields(of, 0) { if m.name == name && m.node != NONE { out.push((m.file, m.node)) } }
+    out
+}
+
+/// What is named at this place.
+pub fn Session.target(mut s: Session, f: u64, place: u64) -> Target {
+    s.ready(f)
+    s.asking = f
+    let n = s.name_node(f, place)
+    if n == NONE {
+        // `WaitForChild("Panel")`, `require(… "Kit")`.
+        let k = s.files[f].tree.node_at(place)
+        let node = s.at(f, k)
+        if node.kind != .Str || node.up == NONE { return .Nothing }
+        let up = s.at(f, node.up)
+        if up.kind == .Method && up.kids.len() > 1 && up.kids[1] == k && (up.text is "WaitForChild" | "FindFirstChild" | "FindFirstAncestor" | "GetService") { let t = s.type_of(f, node.up); return s.thing_of(t, node.text) }
+        if up.kind == .Index { let of = s.type_of(f, up.kids[0]); let defs = s.defs_of(of, node.text); if !defs.is_empty() { return .Field { name: node.text, defs } } }
+        if s.table.classes.lookup(node.text) is .Some(c) { return .Roblox { thing: c, member: api.NO_MEMBER } }
+        return .Nothing
+    }
+    s.meant(f, n)
+}
+
+fn Session.thing_of(mut s: Session, t: Type, name: str) -> Target {
+    if t.is == .Object && t.inst > 0 { return .Thing { inst: t.inst - 1 } }
+    for m in s.makers_now() { if m.name == name { return .Made { file: m.file, node: m.node } } }
+    if t.is == .Object { return .Roblox { thing: t.id, member: api.NO_MEMBER } }
+    .Nothing
+}
+
+fn Session.meant(mut s: Session, f: u64, n: u64) -> Target {
+    let node = s.at(f, n)
+    match node.kind {
+        .Name | .LocalFn => {
+            let d = s.files[f].scope.decl[n]
+            if d >= 0 { return .Local { file: f, var: d.to_u64() } }
+            if s.files[f].scope.globals.contains(node.text) { return .Shared { file: f, name: node.text } }
+            if node.text is "workspace" | "game" | "script" { let t = s.global(f, node.text); return s.thing_of(t, "") }
+            if s.table.roots.lookup(node.text) is .Some(r) { return .Roblox { thing: r, member: api.NO_MEMBER } }
+            if s.table.globals.lookup(node.text) is .Some(m) { return .Roblox { thing: NONE, member: m } }
+            .Nothing
+        }
+        .Named => .Field { name: node.text, defs: [(f, n)] }
+        .Field | .Method => {
+            let of = s.type_of(f, node.kids[0])
+            match of.is {
+                .Tab | .Many | .Rec => {
+                    let defs = s.defs_of(of, node.text)
+                    if defs.is_empty() { .Nothing } else { .Field { name: node.text, defs } }
+                }
+                .Object => {
+                    if s.table.member(of.id, node.text) is .Some(m) {
+                        let at = of.id.to_i64()
+                        while !s.table.things[at.to_u64()].members.contains(node.text) { at = s.table.things[at.to_u64()].up }
+                        return .Roblox { thing: at.to_u64(), member: m }
+                    }
+                    let t = s.child(of, node.text)
+                    s.thing_of(t, node.text)
+                }
+                .Value | .Root => if s.table.things[of.id].members.lookup(node.text) is .Some(m) { .Roblox { thing: of.id, member: m } } else { .Nothing }
+                _ => .Nothing
+            }
+        }
+        _ => .Nothing
+    }
+}
+
+// Where a variable is declared.
+fn Session.declared(s: Session, f: u64, d: u64) -> Option<Spot> {
+    let n = s.files[f].scope.vars[d].node
+    if n == NONE { return .None }
+    let node = s.files[f].tree.nodes[n]
+    .Some(s.spot(f, node.at, node.end))
+}
+
+/// Where the name at this place is made.
+pub fn Session.definition(mut s: Session, f: u64, place: u64) -> Vec<Spot> {
+    let out = Vec.new<Spot>()
+    match s.target(f, place) {
+        .Local { file, var } => {
+            // On its own declaration, a module opens: there is nothing else to see.
+            let .Some(spot) = s.declared(file, var) else { return s.self_spots(file, var) }
+            if spot.from <= place && place <= spot.to {
+                if s.files[file].scope.vars[var].srcs[0] is .Value { n } {
+                    let call = s.at(file, n)
+                    if call.kind == .Call && call.kids.len() > 1 && s.at(file, call.kids[0]).text == "require" { let other = s.required(file, call.kids[1]); if other != NONE { return [Spot { path: s.files[other].path.clone(), line: 1, from: 0, to: 0 }] } }
+                }
+            }
+            out.push(spot)
+        }
+        .Shared { file, name } => { let n = s.files[file].scope.globals.lookup(name) ?? 0; out.push(s.spot(file, s.files[file].tree.nodes[n].at, s.files[file].tree.nodes[n].end)) }
+        .Field { defs, .. } => for (file, n) in defs { let (a, b) = s.name_of(file, n); let one = s.spot(file, a, b); if !out.contains(one) { out.push(one) } }
+        .Thing { inst } => {
+            // A module is its file; a service is nowhere.
+            let one = s.world.all[inst]
+            if !one.path.is_empty() { out.push(Spot { path: one.path.clone(), line: one.line, from: 0, to: 0 }) }
+        }
+        .Made { file, node } => { let n = s.at(file, node); out.push(s.spot(file, n.from, n.to)) }
+        _ => {}
+    }
+    out
+}
+
+fn Session.self_spots(mut s: Session, f: u64, d: u64) -> Vec<Spot> {
+    if s.files[f].scope.vars[d].srcs[0] is .Me { target } {
+        let n = s.at(f, target)
+        if n.kind == .Name { let v = s.files[f].scope.decl[target]; if v >= 0 { if s.declared(f, v.to_u64()) is .Some(one) { return [one] } } }
+    }
+    []
+}
+
+// Where the name of a node is written. `t["a b"]`: its key.
+fn Session.name_of(s: Session, f: u64, n: u64) -> (u64, u64) {
+    let node = s.files[f].tree.nodes[n]
+    if node.end > node.at { return (node.at, node.end) }
+    if node.kind == .Index { let k = s.files[f].tree.nodes[node.kids[1]]; return if k.end > k.at { (k.at, k.end) } else { (k.from, k.to) } }
+    (node.from, node.to)
+}
+
+/// Every use of what is named there. `doubts`: the same name on a value that is not known.
+pub struct Uses { pub target: Target, pub name: str, pub spots: Vec<Spot>, pub doubts: Vec<Spot> }
+
+pub fn Session.uses(mut s: Session, f: u64, place: u64) -> Uses { let t = s.target(f, place); s.uses_of(t) }
+
+pub fn Session.uses_of(mut s: Session, t: Target) -> Uses {
+    let out = Uses { target: t.clone(), name: "", spots: [], doubts: [] }
+    match t {
+        .Local { file, var } => {
+            out.name = s.files[file].scope.vars[var].name.clone()
+            for n in 0..s.files[file].tree.nodes.len() {
+                if s.files[file].scope.decl[n] != var.to_i64() { continue }
+                let node = s.files[file].tree.nodes[n]
+                if node.end > node.at { out.spots.push(s.spot(file, node.at, node.end)) }
+            }
+        }
+        .Shared { file, name } => {
+            out.name = name.clone()
+            for n in 0..s.files[file].tree.nodes.len() { let node = s.files[file].tree.nodes[n]; if node.kind == .Name && node.text == name && s.files[file].scope.decl[n] < 0 { out.spots.push(s.spot(file, node.at, node.end)) } }
+        }
+        .Field { name, defs } => { out.name = name.clone(); s.field_uses(name, defs, mut out) }
+        .Thing { inst } => {
+            let name = s.world.all[inst].name.clone()
+            out.name = name.clone()
+            for f in 0..s.files.len() {
+                if !s.files[f].src.contains(name) { continue }
+                s.ready(f)
+                s.asking = f
+                for n in 0..s.files[f].tree.nodes.len() {
+                    let node = s.at(f, n)
+                    if node.text != name || !(node.kind is .Field | .Str) { continue }
+                    let at = if node.kind == .Str { node.up } else { n }
+                    if node.kind == .Str && !(s.at(f, at).kind is .Method | .Index) { continue }
+                    let t = s.type_of(f, at)
+                    if t.is == .Object && t.inst == inst + 1 { let (a, b) = if node.kind == .Str { (node.from, node.to) } else { (node.at, node.end) }; out.spots.push(s.spot(f, a, b)) } else if t.is == .Object && t.inst == 0 { let (a, b) = if node.kind == .Str { (node.from, node.to) } else { (node.at, node.end) }; out.doubts.push(s.spot(f, a, b)) }
+                }
+            }
+        }
+        .Roblox { thing, member } => {
+            if member == api.NO_MEMBER { return out }
+            let name = s.table.members[member].name.clone()
+            out.name = name.clone()
+            let _ = thing
+            for f in 0..s.files.len() {
+                if !s.files[f].src.contains(name) { continue }
+                s.ready(f)
+                for n in 0..s.files[f].tree.nodes.len() {
+                    let node = s.at(f, n)
+                    if node.text != name || !(node.kind is .Field | .Method | .Name) { continue }
+                    if s.meant(f, n) is .Roblox { member: m, .. } { if m == member { out.spots.push(s.spot(f, node.at, node.end)) } }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn has(all: Vec<(u64, u64)>, one: (u64, u64)) -> bool { for a in all { if a.0 == one.0 && a.1 == one.1 { return true } }; false }
+
+// A use may show other tables that share the name: they belong to it too, and so do their uses.
+fn Session.field_uses(mut s: Session, name: str, given: Vec<(u64, u64)>, mut out: Uses) {
+    let defs = given.clone()
+    let all = Vec.new<(u64, u64, Vec<(u64, u64)>)>()
+    let unknown = Vec.new<(u64, u64)>()
+    for f in 0..s.files.len() {
+        if !s.files[f].src.contains(name) { continue }
+        s.ready(f)
+        s.asking = f
+        for n in 0..s.files[f].tree.nodes.len() {
+            let node = s.at(f, n)
+            let here = match node.kind { .Field | .Method | .Named => node.text == name, .Index => s.key(f, n) == name, _ => false }
+            if !here { continue }
+            if node.kind == .Named { all.push((f, n, [(f, n)])); continue }
+            let of = s.type_of(f, node.kids[0])
+            if of.is is .Tab | .Many | .Rec {
+                let mine = s.defs_of(of, name)
+                // A write makes its own field: it is its own definition.
+                if mine.is_empty() { unknown.push((f, n)) } else { all.push((f, n, mine)) }
+            } else if of.is == .Any || !of.sure && of.is == .Object && !s.table.member(of.id, name).is_some() && of.inst == 0 { unknown.push((f, n)) }
+        }
+    }
+    let grew = true
+    while grew {
+        grew = false
+        for (_, _, mine) in all {
+            let (meets, new) = (false, false)
+            for d in mine { if has(defs, d) { meets = true } else { new = true } }
+            if meets && new { for d in mine { if !has(defs, d) { defs.push(d); grew = true } } }
+        }
+    }
+    for (f, n, mine) in all {
+        for d in mine { if has(defs, d) { let (a, b) = s.name_of(f, n); out.spots.push(s.spot(f, a, b)); break } }
+    }
+    for (f, n) in unknown { let (a, b) = s.name_of(f, n); out.doubts.push(s.spot(f, a, b)) }
+}
+
+// ---- Another name ----
+
+pub struct Renamed {
+    pub spots: Vec<Spot>
+    pub text: str
+    /// Places that may be the same thing: left as they are.
+    pub doubts: Vec<Spot>
+    /// Why nothing is renamed, or empty.
+    pub why: str
+}
+
+pub fn Session.rename(mut s: Session, f: u64, place: u64, wanted: str) -> Renamed {
+    let t = s.target(f, place)
+    s.rename_target(t, wanted)
+}
+
+pub fn Session.rename_target(mut s: Session, t: Target, wanted: str) -> Renamed {
+    let out = Renamed { spots: [], text: wanted.clone(), doubts: [], why: "" }
+    if !plain_name(wanted) { out.why = "« $wanted » n'est pas un nom : des lettres sans accent, des chiffres, _"; return out }
+    match t {
+        .Nothing => { out.why = "rien n'a un nom connu à cet endroit"; return out }
+        .Roblox { .. } => { out.why = "ce nom est à Roblox"; return out }
+        .Thing { .. } | .Made { .. } => { out.why = "c'est un objet du jeu, et non un nom de script : le renommer avec studio change"; return out }
+        _ => {}
+    }
+    let all = s.uses_of(t)
+    if all.name == wanted { out.why = "c'est déjà son nom"; return out }
+    if all.name == "self" { out.why = "self ne se renomme pas"; return out }
+    match t {
+        .Local { file, var } => {
+            // The new name must not be seen where the old one is used, nor hide another one.
+            let me = s.files[file].scope.vars[var].clone()
+            if s.files[file].tree.blood { out.text = convert.blood_name(wanted) }
+            for d in 0..s.files[file].scope.vars.len() {
+                let v = s.files[file].scope.vars[d].clone()
+                if d == var || v.name != wanted || v.to < me.from || v.from > me.to { continue }
+                let mine = s.uses_of(.Local { file, var: d })
+                let crossed = false
+                for one in all.spots { if v.from <= one.from && one.from <= v.to { crossed = true } }
+                for one in mine.spots { if me.from <= one.from && one.from <= me.to { crossed = true } }
+                if crossed { out.why = "« $wanted » est déjà un nom ici, ligne ${if v.node == NONE { 0u64 } else { line_number(s.files[file].src, v.from) }}"; return out }
+            }
+            for n in 0..s.files[file].tree.nodes.len() {
+                let node = s.files[file].tree.nodes[n]
+                if node.kind == .Name && node.text == wanted && s.files[file].scope.decl[n] < 0 && me.from <= node.at && node.at <= me.to { out.why = "« $wanted » est déjà employé ici, ligne ${line_number(s.files[file].src, node.at)}"; return out }
+            }
+        }
+        .Shared { file, .. } => { if s.files[file].tree.blood { out.text = convert.blood_name(wanted) }; for v in s.files[file].scope.vars { if v.name == wanted { out.why = "« $wanted » est déjà un nom dans ce script"; return out } } }
+        .Field { defs, .. } => {
+            // The same table must not have it already.
+            for (file, n) in defs {
+                let owner = s.owner_of(file, n)
+                if owner.is == .Any { continue }
+                if !s.defs_of(owner, wanted).is_empty() { out.why = "cette table a déjà « $wanted »"; return out }
+            }
+        }
+        _ => {}
+    }
+    out.spots = all.spots.clone()
+    out.doubts = all.doubts.clone()
+    out
+}
+
+fn Session.owner_of(mut s: Session, f: u64, n: u64) -> Type {
+    let node = s.at(f, n)
+    if node.kind == .Named { return Type { is: .Tab, id: node.up, file: f } }
+    if node.kids.is_empty() { ANY } else { s.type_of(f, node.kids[0]) }
+}
+
+/// The new text of each file. The places go from the last to the first.
+pub fn Session.rewritten(s: Session, r: Renamed) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    for f in s.files {
+        let mine = [(o.from, o.to) for o in r.spots if o.path == f.path]
+        if mine.is_empty() { continue }
+        mine.sort_by({ a, b => b.0.cmp(a.0) })
+        let (text, last) = (f.src.clone(), NONE)
+        for (a, b) in mine { if a == last { continue }; text = "${text[0..a]}${r.text}${text[b..text.len()]}"; last = a }
+        out.push((f.path.clone(), text))
+    }
+    out
+}
+
+// ---- By its words, for who has no pointer ----
+
+/// `Boutique.give`, `give`, or `Main.start`: what a game calls so. A path before `#` says which file.
+pub fn Session.named(mut s: Session, words: str) -> Target {
+    let (only, name) = (NONE, words.clone())
+    let cut = words.find("#") ?? NONE
+    if cut != NONE { let path = words[0..cut].clone(); name = words[cut + 1..words.len()].clone(); for i in 0..s.files.len() { if s.files[i].path == path || leaf_of(s.files[i].path) == path { only = i } }; if only == NONE { return .Nothing } }
+    let parts = name.split(".")
+    if only == NONE && s.modules.lookup(parts[0]) is .Some(f) {
+        if f == NONE { return .Nothing }
+        let t = s.module(f)
+        if parts.len() == 1 { return if s.files[f].inst > 0 { .Thing { inst: s.files[f].inst - 1 } } else { .Nothing } }
+        for i in 1..parts.len() - 1 { t = s.inside(t, parts[i]) }
+        let last = parts[parts.len() - 1].clone()
+        let defs = s.defs_of(t, last)
+        if !defs.is_empty() { return .Field { name: last, defs } }
+        only = f
+        name = last
+        parts = [name.clone()]
+    }
+    if parts.len() == 1 {
+        // A name that one script only declares once, at its first level before the others.
+        let found = Vec.new<(u64, u64, u64)>()
+        for f in 0..s.files.len() {
+            if only != NONE && f != only || !s.files[f].src.contains(name) { continue }
+            s.ready(f)
+            for d in 0..s.files[f].scope.vars.len() { if s.files[f].scope.vars[d].name == name && s.files[f].scope.vars[d].node != NONE { found.push((f, d, s.files[f].scope.vars[d].to - s.files[f].scope.vars[d].from)) } }
+        }
+        found.sort_by({ a, b => b.2.cmp(a.2) })
+        if found.len() == 1 || only != NONE && found.len() > 0 { return .Local { file: found[0].0, var: found[0].1 } }
+        if s.table.globals.lookup(name) is .Some(m) { return .Roblox { thing: NONE, member: m } }
+        if s.table.classes.lookup(name) is .Some(c) { return .Roblox { thing: c, member: api.NO_MEMBER } }
+        return .Nothing
+    }
+    let thing = s.table.classes.lookup(parts[0]) ?? s.table.roots.lookup(parts[0]) ?? NONE
+    if thing != NONE && parts.len() == 2 {
+        let at = thing.to_i64()
+        while at >= 0 { if s.table.things[at.to_u64()].members.lookup(parts[1]) is .Some(m) { return .Roblox { thing: at.to_u64(), member: m } }; at = s.table.things[at.to_u64()].up }
+    }
+    // An object, from the top of the game.
+    let at = 0u64
+    for p in parts { at = s.world.child(s.world.inside(at), p); if at == NONE { return .Nothing } }
+    .Thing { inst: at }
+}

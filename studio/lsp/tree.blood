@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The tree of a script that may be half written. The same nodes as `convert` makes
+// (docs/CONVERSION.md), each with its place; `reader_tests.blood` compares the two on
+// every script of the repository. A value that is missing is a Name without letters.
+namespace lsp
+
+pub struct Node {
+    pub kind: convert.Kind
+    pub text: str
+    /// A type, as Luau writes it: of a name, of what a function gives back, of a cast.
+    pub note: str
+    pub from: u64, pub to: u64
+    /// Where the name is written: of a Name, a Field, a Method, a key, a local function.
+    pub at: u64, pub end: u64
+    pub kids: Vec<u64>
+    /// The node above, NONE for the root.
+    pub up: u64
+}
+
+pub const NONE: u64 = 0xFFFF_FFFF
+
+/// Something that cannot be there. Only the first one is certain: the next may follow from it.
+pub struct Odd { pub from: u64, pub to: u64, pub why: str }
+
+pub struct Tree {
+    pub nodes: Vec<Node>
+    pub root: u64
+    pub notes: Vec<Note>
+    pub odd: Vec<Odd>
+    pub blood: bool
+}
+
+priv struct Parser {
+    src: view str
+    toks: Vec<Tok>
+    at: u64
+    tree: Tree
+    scopes: convert.Scopes      // exact Blood: which calls take a dot
+    names: Vec<str>             // what `scopes` knows, again: convert keeps its own closed
+    dotted: Vec<bool>
+    header: bool                // before the `{` of a block
+    depth: u64
+}
+
+pub fn parse(path: str, src: str) -> Tree {
+    let blood = path.ends_with(".blood")
+    let words = if blood { blood_words(src) } else { luau_words(src) }
+    let Words { toks, notes, .. } = move words
+    let n = toks.len()
+    let p = Parser {
+        src, toks, at: 0, scopes: convert.Scopes.new(), names: [], dotted: [], header: false, depth: 0
+        tree: Tree { nodes: Vec.with_capacity<Node>(n), root: 0, notes, odd: [], blood }
+    }
+    p.tree.root = if blood { p.blood_file() } else { p.luau_file() }
+    let Parser { tree, .. } = move p
+    for i in 0..tree.nodes.len() { for k in tree.nodes[i].kids.clone() { tree.nodes[k].up = i } }
+    tree
+}
+
+// ---- Words ----
+
+fn Parser.kind(p: Parser) -> Tk { p.toks[p.at].kind }
+fn Parser.tok(p: Parser, n: u64) -> Tok { p.toks[std.num.min(p.at + n, p.toks.len() - 1)] }
+fn Parser.word(p: Parser, t: Tok) -> view str { p.src[t.from..t.to] }
+fn Parser.is(p: Parser, text: str) -> bool { let t = p.toks[p.at]; (t.kind is .Word | .Sign) && p.src[t.from..t.to] == text }
+fn Parser.nth_is(p: Parser, n: u64, text: str) -> bool { let t = p.tok(n); (t.kind is .Word | .Sign) && p.src[t.from..t.to] == text }
+fn Parser.named(p: Parser, text: str) -> bool { let t = p.toks[p.at]; t.kind == .Name && p.src[t.from..t.to] == text }
+fn Parser.any_word(p: Parser) -> bool { p.toks[p.at].kind is .Name | .Word }
+fn Parser.step(mut p: Parser) { if p.at + 1 < p.toks.len() { p.at += 1 } }
+fn Parser.accept(mut p: Parser, text: str) -> bool { if !p.is(text) { return false }; p.step(); true }
+fn Parser.start(p: Parser) -> u64 { p.toks[p.at].from }
+// Where the word before ends.
+fn Parser.last(p: Parser) -> u64 { if p.at == 0 { 0 } else { p.toks[p.at - 1].to } }
+
+fn Parser.say(mut p: Parser, why: str) {
+    let t = p.toks[p.at]
+    // What is missing is missing after the word before, not at the next one, lines below.
+    let (from, to) = if t.gap || t.kind == .Eof { (p.last(), p.last()) } else { (t.from, t.to) }
+    p.tree.odd.push(Odd { from, to, why: why.clone() })
+}
+fn Parser.need(mut p: Parser, text: str) -> bool {
+    if p.accept(text) { return true }
+    p.say(wanted(text))
+    return false
+}
+fn Parser.lost(mut p: Parser) {
+    let word = p.word(p.tok(0)).to_owned()
+    let why = "« $word » inattendu ici"
+    p.say(why)
+}
+fn wanted(text: str) -> str { "il faut « $text » ici" }
+
+// ---- Nodes ----
+
+fn Parser.put(mut p: Parser, kind: convert.Kind, move text: str, from: u64, move kids: Vec<u64>) -> u64 {
+    let (a, b) = (from, std.num.max(p.last(), from))
+    // A value that is missing stands after the word before, maybe out of here.
+    for k in kids { a = std.num.min(a, p.tree.nodes[k].from); b = std.num.max(b, p.tree.nodes[k].to) }
+    p.tree.nodes.push(Node { kind, text, note: "", from: a, to: b, at: from, end: from, kids, up: NONE })
+    p.tree.nodes.len() - 1
+}
+// A node that has a name: its word.
+fn Parser.put_named(mut p: Parser, kind: convert.Kind, t: Tok, from: u64, move kids: Vec<u64>) -> u64 {
+    let raw = p.src[t.from..t.to].clone()
+    let id = p.put(kind, raw, from, move kids)
+    p.tree.nodes[id].at = t.from
+    p.tree.nodes[id].end = t.to
+    id
+}
+// A value that is not there yet.
+fn Parser.hole(mut p: Parser, why: str) -> u64 {
+    p.say(why)
+    let here = p.last()
+    p.tree.nodes.push(Node { kind: .Name, text: "", note: "", from: here, to: here, at: here, end: here, kids: [], up: NONE })
+    p.tree.nodes.len() - 1
+}
+
+// Too deep to be a script that somebody wrote: the rest is left aside.
+priv const DEEP: u64 = 250
+
+/// The names of a tree, for who walks it.
+pub fn Tree.bare(t: Tree, n: u64) -> u64 { let k = n; while t.nodes[k].kind == .Paren { k = t.nodes[k].kids[0] }; k }
+
+/// The smallest node that holds this place; on an edge, the one that ends there.
+pub fn Tree.node_at(t: Tree, place: u64) -> u64 {
+    let n = t.root
+    loop {
+        let next = NONE
+        for k in t.nodes[n].kids { let one = t.nodes[k]; if one.from <= place && place <= one.to && (next == NONE || one.from < one.to) { next = k } }
+        if next == NONE { return n }
+        n = next
+    }
+}
+
+/// The node whose name is written at this place, or NONE.
+pub fn Tree.name_at(t: Tree, place: u64) -> u64 {
+    // A name is not always inside the node on which the walk ends: `a.b` at b is Field a.b.
+    let n = t.node_at(place)
+    while n != NONE {
+        let one = t.nodes[n]
+        if one.end > one.at && one.at <= place && place <= one.end { return n }
+        n = one.up
+    }
+    NONE
+}
+
+/// Is this place in a comment?
+pub fn Tree.in_note(t: Tree, place: u64) -> bool { for n in t.notes { if n.from < place && place <= n.to { return true } }; false }
+
+/// The comment that ends just above this place, without its marks.
+pub fn Tree.said_above(t: Tree, src: str, place: u64) -> str {
+    let (out, start) = (Vec.new<str>(), line_start(src, place))
+    let i = t.notes.len()
+    while i > 0 {
+        i -= 1
+        let n = t.notes[i]
+        if n.from >= start { continue }
+        // Only blanks, and one end of line, between the two; nothing before it on its line.
+        let between = src[n.to..start].clone()
+        if !between.trim().is_empty() || between.split("\n").len() > 2 { break }
+        let own = line_start(src, n.from)
+        if !src[own..n.from].trim().is_empty() { break }
+        out.push(plain_note(src[n.from..n.to].clone()))
+        start = own
+    }
+    let turned = Vec.new<str>()
+    let k = out.len()
+    while k > 0 { k -= 1; turned.push(out[k].clone()) }
+    std.text.join(turned, "\n")
+}
+
+priv fn plain_note(raw: str) -> str {
+    let text = raw.clone()
+    if text.starts_with("--[") { text = raw.replace("--[", "").replace("]]", "").replace("[", "") }
+    while text.starts_with("/") || text.starts_with("-") || text.starts_with("!") { text = text[1..text.len()].clone() }
+    "${text.trim()}"
+}
+
+pub fn line_start(src: str, place: u64) -> u64 { let i = place; while i > 0 && src.byte(i - 1) != 10 { i -= 1 }; i }
+pub fn line_end(src: str, place: u64) -> u64 { let i = place; while i < src.len() && src.byte(i) != 10 { i += 1 }; i }
+
+fn one(n: u64) -> Vec<u64> { [n] }
