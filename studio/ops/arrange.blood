@@ -90,9 +90,9 @@ priv fn made_alone(mut lib: prefab.Library, path: str, text: str, owner: str, mu
 fn solids_live(l: Live, asked: Set<str>, whole: bool) -> Vec<Solid> {
     let out = Vec.new<Solid>()
     for id in l.all {
-        // The chosen one that holds it, or nobody.
+        // The chosen one that holds it, or nobody. What is chosen inside another one goes with it.
         let (owner, up) = ("", id)
-        while up >= 0 { let name = l.ids.lookup(up) ?? ""; if asked.contains(name) { owner = name; break }; up = l.place.parent(up) }
+        while up >= 0 { let name = l.ids.lookup(up) ?? ""; if asked.contains(name) { owner = name }; up = l.place.parent(up) }
         if owner.is_empty() && !whole { continue }
         if solid_live(l.place, id, owner) is .Some(s) { out.push(s) }
     }
@@ -141,11 +141,19 @@ fn arranged(pages: Vec<Page>, work: Vec<LiveWork>, op: Op, ids: Vec<str>) -> Arr
     if verb == "ground" {
         if op.words.len() != 2 { fail refuse("BAD_REQUEST", "write: ground ID") }
         let (floor, lost) = (floor_of(solids, asked), Vec.new<str>())
-        for id in held {
-            let .Some(r) = rooms.lookup(id) else { continue }
-            let .Some(y) = floor.under(r.middle(0), r.middle(2), r.high[1]) else { lost.push(id.clone()); continue }
-            let d = exact(y - r.low[1])
-            if d != 0.0 { moves.push(moved_by(id, [0.0, d, 0.0])) }
+        let own = Map.new<str, Vec<Solid>>()
+        for s in solids { if s.seen && rooms.contains(s.owner) { own.push_entry(s.owner.clone(), s.clone()) } }
+        // The lowest first: the next ones may stand on it, as the bricks of a wall do.
+        let rows = Vec.new<(str, Room)>()
+        for id in held { if rooms.lookup(id) is .Some(r) { rows.push((id.clone(), r)) } }
+        rows.sort_by { (a: (str, Room), b: (str, Room)) -> Ordering => if a.1.low[1] < b.1.low[1] { .Less } else if a.1.low[1] > b.1.low[1] { .Greater } else { std.text.cmp(a.0, b.0) } }
+        for (id, r) in rows {
+            let d = 0.0f64
+            if floor.under(r.middle(0), r.middle(2), r.high[1]) is .Some(y) {
+                d = exact(y - r.low[1])
+                if d != 0.0 { moves.push(moved_by(id, [0.0, d, 0.0])) }
+            } else { lost.push(id.clone()) }
+            for s in own.lookup(id) ?? [] { let here = s.clone(); here.at[1] += d; floor.put(here) }
         }
         if lost.len() == held.len() { fail refuse("NOT_POSSIBLE", "there is no ground under ${if lost.len() == 1 { "this object" } else { "any of these ${lost.len()} objects" }}") }
         if !lost.is_empty() { out.notes.push("${lost.len()} have no ground under them and stayed: ${std.text.join(lost[0..std.num.min(lost.len(), 5)].to_vec(), ", ")}") }
@@ -202,14 +210,17 @@ priv struct Floor { all: Vec<Solid>, cells: Map<(i64, i64), Vec<u64>>, wide: Vec
 
 priv fn floor_of(solids: Vec<Solid>, asked: Set<str>) -> Floor {
     let out = Floor { all: [s.clone() for s in solids if s.seen && !asked.contains(s.owner)], cells: Map.new<(i64, i64), Vec<u64>>(), wide: [] }
-    for n in 0..out.all.len() {
-        let s = out.all[n].clone()
-        let (x, z, a, b) = (s.at[0], s.at[2], s.reach(0), s.reach(2))
-        let (x0, x1, z0, z1) = (((x - a) / CELL).floor().to_i64(), ((x + a) / CELL).floor().to_i64(), ((z - b) / CELL).floor().to_i64(), ((z + b) / CELL).floor().to_i64())
-        if (x1 - x0 + 1) * (z1 - z0 + 1) > 64 { out.wide.push(n); continue }
-        for i in x0..x1 + 1 { for j in z0..z1 + 1 { out.cells.push_entry((i, j), n) } }
-    }
+    for n in 0..out.all.len() { out.enter(n) }
     out
+}
+
+priv fn Floor.put(mut f: Floor, s: Solid) { f.all.push(s.clone()); f.enter(f.all.len() - 1) }
+
+priv fn Floor.enter(mut f: Floor, n: u64) {
+    let (x, z, a, b) = (f.all[n].at[0], f.all[n].at[2], f.all[n].reach(0), f.all[n].reach(2))
+    let (x0, x1, z0, z1) = (((x - a) / CELL).floor().to_i64(), ((x + a) / CELL).floor().to_i64(), ((z - b) / CELL).floor().to_i64(), ((z + b) / CELL).floor().to_i64())
+    if (x1 - x0 + 1) * (z1 - z0 + 1) > 64 { f.wide.push(n); return }
+    for i in x0..x1 + 1 { for j in z0..z1 + 1 { f.cells.push_entry((i, j), n) } }
 }
 
 /// The highest top at this place that is not above `high`; else the nearest one above:
@@ -233,17 +244,32 @@ priv fn replaced(pages: Vec<Page>, work: Vec<LiveWork>, op: Op, ids: Vec<str>) -
     let to = op.words[2].clone()
     let out = Arranged { passes: [], notes: [] }
     if !work.is_empty() {
-        let like = said_ids(pages, work, to)?
+        let like = same_things(work[0].live, to)
+        if like.is_empty() { like = said_ids(pages, work, to)? }
         if like.len() != 1 { fail refuse("BAD_REQUEST", "one object takes the place of the others: $to says ${like.len()}") }
-        out.passes.push([Op { words: ["swap", id.clone(), like[0].clone()] } for id in ids])
+        // What is inside another one of them goes away with it.
+        let asked = Set.new<str>()
+        let l = work[0].live.place
+        let names = work[0].live.ids
+        for id in ids { let _ = asked.insert(id.clone()) }
+        let swaps = Vec.new<Op>()
+        for id in ids {
+            let (up, held) = (l.parent(work[0].live.by_id.lookup(id) ?? -1), false)
+            while up >= 0 { if asked.contains(names.lookup(up) ?? "") { held = true; break }; up = l.parent(up) }
+            if !held { swaps.push(Op { words: ["swap", id.clone(), like[0].clone()] }) }
+        }
+        if swaps.len() < ids.len() { out.notes.push("${ids.len() - swaps.len()} of these objects are inside another one: they went away with it") }
+        out.passes.push(swaps)
         return out
     }
     let (models, pieces) = (Vec.new<str>(), Vec.new<str>())
     for p in pages { if p.there { if kind_of(p.path) is .Model { models.push(stem(p.path)) }; if prefab.is_piece_file(p.path) { pieces.push(stem(p.path)) } } }
     let whole = Vec.new<Op>()
     let blocks = Vec.new<Thing>()
+    let asked = Set.new<str>()
+    for id in ids { let _ = asked.insert(id.clone()) }
     for p in pages { for t in p.things {
-        if !ids.contains(t.id) { continue }
+        if !asked.contains(t.id) { continue }
         let kind = kind_of(p.path)
         if kind is .Place {
             if !models.contains(to) { fail refuse("NOT_FOUND", "there is no model $to in models/${told_near(nearest(to, models))}") }
@@ -284,6 +310,27 @@ priv fn replaced(pages: Vec<Page>, work: Vec<LiveWork>, op: Op, ids: Vec<str>) -
     }
     out.passes.push(lift)
     out.passes.push(names)
+    out
+}
+
+// A name that only the same solids have, twenty crates that are alike: the first one. A
+// button or a script of this name cannot take the place of a block: they do not count.
+priv fn same_things(l: Live, name: str) -> Vec<str> {
+    if l.by_id.contains(name) || l.place.find(name).is_some() || name.contains("*") || name.contains(",") { return [] }
+    let (first, look) = ("", "")
+    for id in l.all {
+        if l.place.name(id) != name || room_live(l, id).is_none() { continue }
+        let now = looks_of(l.place, id)
+        if first.is_empty() { first = l.ids.lookup(id) ?? ""; look = now } else if now != look { return [] }
+    }
+    if first.is_empty() { [] } else { [first] }
+}
+
+// All that an object and what it holds say, but where they are.
+priv fn looks_of(p: rbxl.Place, id: i32) -> str {
+    let out = "${p.class_name(id)}\n"
+    for name in p.properties(id) { if !(name is "CFrame" | "WorldPivotData" | "Position" | "UniqueId" | "HistoryId") { out.push("$name ${p.get(id, name) ?? ""}\n") } }
+    for c in p.children(id) { out.push("(${looks_of(p, c)})") }
     out
 }
 
