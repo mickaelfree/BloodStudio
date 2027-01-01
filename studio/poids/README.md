@@ -9,7 +9,7 @@ studio poids JEU [PARTIE]          cinq lignes, la plus lourde d'abord, avec le 
     --json                         la même réponse pour un programme
 ```
 
-Sortie : 0 rien de trop lourd, 2 quelque chose l'est, une partie n'a pas pu être comptée, une boucle n'attend jamais, ou le jeu ne se lance pas, 1 un budget est dépassé. Rien n'est écrit dans le jeu. **Rien n'est mesuré sur un vrai téléphone** : aucun nombre d'images par seconde n'est donné.
+Sortie : 0 rien de trop lourd, 2 quelque chose l'est, une partie n'a pas pu être comptée, une boucle n'attend jamais, un script s'arrête par une erreur, ou le jeu ne se lance pas, 1 un budget est dépassé. Rien n'est écrit dans le jeu. **Rien n'est mesuré sur un vrai téléphone** : aucun nombre d'images par seconde n'est donné.
 
 Un budget est un mot et un nombre par ligne, `#` pour un commentaire : `ecran.cree 60`, `octets.descend 5000`, `place 3000000`. Un mot inconnu est refusé, avec la liste. Une partie non comptée fait échouer le budget.
 

@@ -7,7 +7,7 @@ build/studio sauve verifie JEU               rejoue chaque exemple avec le code 
 build/studio sauve retour JEU [ANCIEN]       revenir en arrière : ce que l'ancien code ne saura pas lire
 ```
 
-`--json` pour un programme. Sortie : 0 rien n'est perdu, 2 un joueur perdrait quelque chose. Le jeu est joué dans une copie ; rien n'est en ligne, aucune sauvegarde d'un vrai joueur n'est lue.
+`--json` pour un programme. Sortie : 0 rien n'est perdu, 2 un joueur perdrait quelque chose, ou `saves/` n'a pas d'exemple : rien n'est vérifié. Le jeu est joué dans une copie ; rien n'est en ligne, aucune sauvegarde d'un vrai joueur n'est lue.
 
 ## Dans l'ordre
 
