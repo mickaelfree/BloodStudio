@@ -43,6 +43,8 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Scripts du jeu | bouton Plus | S |
 | Outils ajoutés, envoi, essais de `play/`, fond clair ou sombre | bouton Plus | dans le menu : Haut, Bas, Entrée ; E : les essais |
 | Textes plus grands | | Ctrl + et Ctrl − |
+| Dans une case : prendre tout le texte, ce qu'on écrit le remplace | | Ctrl A |
+| Une couleur | `#FF8800`, ou son nom : rouge, bleu, dore… | |
 | Abandonner | | Échap, même au milieu d'un geste |
 
 Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour de leur milieu, doubler, copier, couper, coller, supprimer, et les réglages qu'ils ont tous. Agrandir en change un à la fois. Annuler une suppression choisit de nouveau ce qui revient.
