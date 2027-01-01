@@ -1,0 +1,468 @@
+//! luau
+// Kit mesures: where new players stop, and why money comes and goes, sent to the
+// AnalyticsService of Roblox. It sends Ids of the settings and numbers only:
+// never a name, nor a text that a player wrote.
+//
+//   let Mesures = require(game.GetService("ServerScriptService").Mesures)
+//   Mesures.step(player, "castle")             a step of MesuresSettings, once per player
+//   Mesures.event(player, "BossBeaten", 1)     an event of MesuresSettings
+//   Mesures.lost()                             what was left out: reason → how many, see README
+//
+// Names and limits, read on 1 January 2027 in github.com/Roblox/creator-docs:
+//   content/en-us/production/analytics/event-types.md      limits
+//   content/en-us/production/analytics/funnel-events.md    steps
+//   content/en-us/production/analytics/economy-events.md   money
+//   content/en-us/reference/engine/classes/AnalyticsService.yaml
+// Roblox takes events from a published game only. In Roblox Studio they are
+// written in the output instead.
+namespace mesures
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.MesuresSettings)
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    // Roblox allows 120 + 20 * players requests a minute. Only 20 for each player
+    // of this server: whatever the number of servers, the sum stays under it.
+    let per_player = 20
+    // Names of what is paid: 99, and "Other" for the rest.
+    let (most_moneys, most_events, most_skus, most_steps) = (10, 100, 99, 100)
+
+    let Mesures = Table {}
+    // Id → its step; the steps of the funnel in order; the names that can be sent.
+    let (steps, ranked, all, events) = (Table {}, Table {}, Table {}, Table {})
+    let (moneys, skus) = (Table {}, Table {})
+    let sku_count = 0
+    // Player → what waits: lines of money, the last movement, a save to do.
+    let states = Table {}
+    // When each request of the last minute was sent.
+    let sent = Table {}
+    let (lost, told) = (Table {}, 0)
+    let broken = false
+
+    // Why → the kind of transaction of Roblox, and whether it is play.
+    let Kinds = Enum.AnalyticsEconomyTransactionType
+    let whys = Table {
+        Harvest: Table { type: Kinds.Gameplay.Name, play: true },
+        Fight: Table { type: Kinds.Gameplay.Name, play: true },
+        Loot: Table { type: Kinds.Gameplay.Name, play: true },
+        Pickup: Table { type: Kinds.Gameplay.Name, play: true },
+        Reward: Table { type: Kinds.Gameplay.Name, play: true },
+        Other: Table { type: Kinds.Gameplay.Name, play: true },
+        Gift: Table { type: Kinds.TimedReward.Name },
+        Presence: Table { type: Kinds.TimedReward.Name },
+        Start: Table { type: Kinds.Onboarding.Name },
+        Purchase: Table { type: Kinds.Shop.Name },
+        Robux: Table { type: Kinds.IAP.Name },
+        Trade: Table { type: "Trade" },
+        Restart: Table { type: "Restart" },
+    }
+    // Name of the script that moves money → why.
+    let reasons = Table {
+        Recolte: "Harvest", Ennemis: "Fight", Vagues: "Fight", Butin: "Loot",
+        Quetes: "Reward", Collection: "Reward", Quotidien: "Gift", Evenements: "Gift",
+        Boutique: "Purchase", Ameliorations: "Purchase", Pets: "Purchase", Zones: "Purchase",
+        Echange: "Trade", Produits: "Robux", Rebirth: "Restart",
+    }
+
+    fn setting(name, low, high, usual) {
+        let value = Settings[name]
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("MesuresSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let period = setting("Seconds", 10, 600, 60)
+    let return_hours = setting("ReturnHours", 0, 8760, 12)
+
+    fn lines(name) {
+        if typeof(Settings[name]) == "table" { return Settings[name] }
+        warn("MesuresSettings: ${name} must be a list")
+        return Table {}
+    }
+
+    fn word(value) {
+        return Demandes.word(value, 40) != () && string.match(value, "^[%w_]+$") != ()
+    }
+
+    for (_, step) in lines("Steps") {
+        if typeof(step) != "table" || !word(step.Id) || !Demandes.word(step.Name, 50) {
+            warn("MesuresSettings: each step needs an Id, with letters, digits and _ only, and a Name")
+        } else if steps[step.Id] {
+            warn("MesuresSettings: two steps have the Id ${step.Id}")
+        } else if luau.len(all) >= most_steps {
+            warn("MesuresSettings: ${step.Id} is over ${most_steps} steps and is not measured")
+        } else {
+            steps[step.Id] = step
+            table.insert(all, step)
+            if !step.Alone { table.insert(ranked, step) }
+        }
+    }
+    let event_count = luau.len(all)
+    for (_, name) in lines("Events") {
+        if !word(name) || string.sub(name, 1, 5) == "Step_" {
+            warn("MesuresSettings: an event needs letters, digits and _ only, and cannot begin with Step_")
+        } else if !events[name] {
+            if event_count >= most_events {
+                warn("MesuresSettings: ${name} is over ${most_events} events and is not sent")
+            } else {
+                events[name] = true
+                event_count += 1
+            }
+        }
+    }
+    for (name, why) in lines("Reasons") {
+        if typeof(name) == "string" && typeof(why) == "string" && whys[why] && why != "Start" { reasons[name] = why } else {
+            warn("MesuresSettings: the reason ${why} of ${name} is unknown")
+        }
+    }
+    let money_count = 1
+    moneys[Money.Name] = true
+    for (_, money) in Money.Others || Table {} {
+        if typeof(money.Name) == "string" && Monnaie.known(money.Name) && !moneys[money.Name] {
+            if money_count >= most_moneys {
+                warn("Mesures: ${money.Name} is over ${most_moneys} moneys and is not sent")
+            } else {
+                moneys[money.Name] = true
+                money_count += 1
+            }
+        }
+    }
+
+    // Another kit of this game, or nil.
+    fn other(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { found } else { () }
+    }
+    // Steps that nobody can do in this game: the funnel does not wait for them.
+    let absent = Table {
+        object: !other("Recolte") && !other("Butin"),
+        purchase: !other("Boutique") && !other("Ameliorations") && !other("Pets") && !other("Zones"),
+        zone: !other("Zones"),
+    }
+
+    // In Roblox Studio, the same calls written in the output.
+    fn echo() {
+        let out = Table {}
+        fn out.LogCustomEvent(self, player, name, value) {
+            print("Mesures: event ${name} ${value}")
+        }
+        fn out.LogOnboardingFunnelStepEvent(self, player, number, name) {
+            print("Mesures: funnel ${number} ${name}")
+        }
+        fn out.LogEconomyEvent(self, player, flow, money, amount, balance, kind, sku, fields) {
+            print("Mesures: ${flow.Name} ${amount} ${money}, ${kind} ${sku}, ${fields[Enum.AnalyticsCustomFieldKeys.CustomField01.Name]}, balance ${balance}")
+        }
+        return out
+    }
+    // A test may give its own `Service`.
+    let roblox = Settings.Service || if game.GetService("RunService").IsStudio() { echo() } else { game.GetService("AnalyticsService") }
+
+    fn lose(why, count) {
+        lost[why] = (lost[why] || 0) + count
+    }
+
+    // Sends one request, unless this minute is full. `share` is the part of the
+    // minute this kind of request may use: money leaves room for the steps.
+    fn request(share, f) {
+        let now = os.clock()
+        while sent[1] && now - sent[1] >= 60 { table.remove(sent, 1) }
+        if luau.len(sent) >= math.floor(per_player * math.max(1, luau.len(Players.GetPlayers())) * share) { return false }
+        table.insert(sent, now)
+        let (ok, why) = pcall(f)
+        if !ok && !broken {
+            broken = true
+            warn("Mesures: AnalyticsService refused a request: ${why}")
+        }
+        return ok
+    }
+
+    // Written soon after it is sent: a server that stops suddenly does not send
+    // the same step twice. Several steps of one moment make one save.
+    fn keep(player, mine) {
+        if mine.saving { return }
+        mine.saving = true
+        task.defer({ =>
+            mine.saving = false
+            Sauvegarde.save_now(player)
+        })
+    }
+
+    // Sends the steps that were done and not sent yet, on this visit or before.
+    fn forward(player, mine) {
+        let saved = Sauvegarde.get(player, "Mesures")
+        if !saved || saved.Old || !Sauvegarde.kept(player) { return }
+        let news = false
+        for (_, step) in all {
+            if saved.Done[step.Id] && !saved.Sent[step.Id] && request(1, { => roblox.LogCustomEvent(player, "Step_${step.Id}", 1) }) {
+                saved.Sent[step.Id] = true
+                news = true
+            }
+        }
+        // Roblox counts every step before the one it receives. So a step enters the
+        // funnel only when all those before it are done.
+        let number = saved.Funnel + 1
+        while ranked[number] {
+            let step = ranked[number]
+            if saved.Done[step.Id] {
+                if !request(1, { => roblox.LogOnboardingFunnelStepEvent(player, number, step.Name) }) { break }
+                saved.Funnel = number
+                news = true
+            } else if !absent[step.Id] { break }
+            number += 1
+        }
+        if news { keep(player, mine) }
+    }
+
+    fn step(player, mine, id) {
+        let saved = Sauvegarde.get(player, "Mesures")
+        // Without saved data, nobody knows whether it was already done.
+        if !saved || !Sauvegarde.kept(player) {
+            lose("unsaved", 1)
+            return false
+        }
+        if !steps[id] || saved.Old || saved.Done[id] { return false }
+        saved.Done[id] = true
+        forward(player, mine)
+        return true
+    }
+
+    // The last movement joins its line. It waited for the name of what it paid.
+    fn settle(mine) {
+        let last = mine.last
+        if !last { return }
+        mine.last = ()
+        let sku = last.sku || if last.origin != "" { last.origin } else { last.why }
+        if !skus[sku] {
+            if sku_count >= most_skus {
+                lose("names", 1)
+                sku = "Other"
+            } else {
+                skus[sku] = true
+                sku_count += 1
+            }
+        }
+        let key = "${last.money} ${last.flow.Name} ${last.why} ${sku}"
+        let line = mine.lines[key]
+        if !line {
+            line = Table { money: last.money, flow: last.flow, why: last.why, sku: sku, amount: 0, count: 0 }
+            mine.lines[key] = line
+            table.insert(mine.order, key)
+        }
+        line.amount += last.amount
+        line.count += 1
+        line.balance = last.balance
+    }
+
+    // What does not fit in this minute stays, and grows until the next time.
+    fn flush(player, mine, share) {
+        settle(mine)
+        let left = Table {}
+        for (_, key) in mine.order {
+            let line = mine.lines[key]
+            let fields = Table.of([(Enum.AnalyticsCustomFieldKeys.CustomField01.Name, "Why - ${line.why}")])
+            if request(share, { => roblox.LogEconomyEvent(player, line.flow, line.money, line.amount, line.balance, whys[line.why].type, line.sku, fields) }) {
+                mine.lines[key] = ()
+            } else {
+                table.insert(left, key)
+            }
+        }
+        mine.order = left
+    }
+
+    fn note(player, mine, money, amount, balance, why, origin) {
+        settle(mine)
+        if !moneys[money] {
+            lose("money", 1)
+            return
+        }
+        let flow = if amount > 0 { Enum.AnalyticsEconomyFlowType.Source } else { Enum.AnalyticsEconomyFlowType.Sink }
+        mine.last = Table { money: money, flow: flow, amount: math.abs(amount), balance: balance, why: why, origin: origin }
+    }
+
+    // What waits for this player. The first call of a visit looks at who arrives.
+    fn state(player) {
+        if states[player] { return states[player] }
+        let saved = Sauvegarde.get(player, "Mesures")
+        let visits = Sauvegarde.get(player, "Visits")
+        if !saved || !visits { return () }
+        let mine = Table { lines: Table {}, order: Table {}, paid: os.clock() }
+        states[player] = mine
+        if !Sauvegarde.kept(player) { return mine }
+        if saved.First != 0 {
+            if os.time() - saved.First >= return_hours * 3600 { step(player, mine, "return") }
+            forward(player, mine)
+            return mine
+        }
+        saved.First = os.time()
+        // This player knew the game before the kit: no first time to measure.
+        if visits.Count > 1 {
+            saved.Old = true
+            return mine
+        }
+        step(player, mine, "arrive")
+        if Money.Start > 0 { note(player, mine, Money.Name, Money.Start, Money.Start, "Start", "") }
+        for (_, money) in Money.Others || Table {} {
+            if Monnaie.known(money.Name) && (money.Start || 0) > 0 { note(player, mine, money.Name, money.Start, money.Start, "Start", "") }
+        }
+        return mine
+    }
+
+    // The name of the script that called the kit monnaie, read in the place that
+    // `error` writes: "ServerScriptService.Recolte:136: ". "Monnaie" when it is
+    // the kit itself, "" when no script is there.
+    fn caller() {
+        let (found, empty) = ("", 0)
+        for level in 2..=60 {
+            let (_, place) = pcall(error, "", level)
+            let name = string.match(tostring(place), "([^%./:]+):%d+: ?$")
+            if name && name != "Mesures" {
+                if name != "Monnaie" { return name }
+                found = name
+            }
+            empty = if name { 0 } else { empty + 1 }
+            if empty > 4 { break }
+        }
+        return found
+    }
+
+    fn moved(player, money, amount, balance, asked, origin) {
+        let mine = state(player)
+        if !mine { return }
+        if !Sauvegarde.kept(player) {
+            lose("unsaved", 1)
+            return
+        }
+        let why = reasons[origin] || "Other"
+        if origin == "Monnaie" {
+            // The kit itself pays the time spent here, and the blocks of the map.
+            why = "Pickup"
+            if asked == Money.EveryAmount && os.clock() - mine.paid >= Money.EverySeconds - 0.5 {
+                mine.paid = os.clock()
+                why = "Presence"
+            }
+        }
+        note(player, mine, money, amount, balance, why, origin)
+        if origin == "Recolte" { step(player, mine, "object") }
+        if amount > 0 && whys[why].play { step(player, mine, "gain") }
+        if amount < 0 && why == "Purchase" { step(player, mine, "purchase") }
+    }
+
+    // Listens to the kit monnaie: its functions do what they did, then tell. Nothing
+    // here can stop or delay a payment: what follows runs in its own thread.
+    let asked = ()
+    fn listen(name) {
+        let real = Monnaie[name]
+        Monnaie[name] = { player, amount, money =>
+            let before = Monnaie.amount(player, money)
+            let done = real(player, amount, money)
+            let after = Monnaie.amount(player, money)
+            if done && before && after && after != before {
+                task.spawn(moved, player, money || Money.Name, after - before, after, asked, caller())
+            }
+            return done
+        }
+    }
+    listen("give")
+    listen("take")
+    let earn = Monnaie.earn
+    // What is asked, before the bonuses of the player.
+    Monnaie.earn = { player, amount, money =>
+        asked = amount
+        let done = earn(player, amount, money)
+        asked = ()
+        return done
+    }
+
+    // The other kits say what was just paid, in the same moment.
+    fn hear(kit, name, what) {
+        let found = other(kit)
+        let listener = found && require(found)[name]
+        if typeof(listener) != "function" { return }
+        listener({ player, item, extra =>
+            let mine = state(player)
+            if !mine { return }
+            let last = mine.last
+            let id = if typeof(item) == "table" { item.Id } else { item }
+            if last && last.origin == kit && !last.sku && typeof(id) == "string" { last.sku = id }
+            if what { step(player, mine, what) }
+        })
+    }
+    hear("Recolte", "on_break", "object")
+    hear("Butin", "on_take", "object")
+    hear("Zones", "on_open", "zone")
+    hear("Boutique", "on_get")
+    hear("Ameliorations", "on_buy")
+    hear("Quetes", "on_take")
+    hear("Ennemis", "on_kill")
+
+    fn Mesures.step(player, id) {
+        if !steps[id] {
+            warn("Mesures: this step is not in MesuresSettings")
+            return false
+        }
+        let mine = state(player)
+        if !mine { return false }
+        return step(player, mine, id)
+    }
+
+    fn Mesures.event(player, name, value) {
+        let count = if value == () { 1 } else { value }
+        if !events[name] {
+            // Its name is not repeated: it may be what a player wrote.
+            lose("unknown", 1)
+            return false
+        }
+        if typeof(count) != "number" || !(math.abs(count) < math.huge) { return false }
+        if request(0.75, { => roblox.LogCustomEvent(player, name, count) }) { return true }
+        lose("full", 1)
+        return false
+    }
+
+    fn Mesures.lost() {
+        return table.clone(lost)
+    }
+
+    fn report() {
+        let (total, words) = (0, Table {})
+        for (why, count) in lost {
+            total += count
+            table.insert(words, "${why} ${count}")
+        }
+        if total == told { return }
+        told = total
+        table.sort(words)
+        warn("Mesures: over a limit or not sent since the server started: ${table.concat(words, ", ")}")
+    }
+
+    fn leave(player) {
+        let mine = states[player]
+        if !mine { return }
+        flush(player, mine, 1)
+        for (_, key) in mine.order { lose("full", mine.lines[key].count) }
+        states[player] = ()
+        report()
+    }
+
+    Sauvegarde.add("Mesures", Table { First: 0, Old: false, Done: Table {}, Sent: Table {}, Funnel: 0 })
+    Sauvegarde.on_ready({ player => state(player) })
+    Players.PlayerRemoving.Connect(leave)
+    game.BindToClose({ => for (_, player) in Players.GetPlayers() { leave(player) } })
+    task.spawn({ =>
+        while true {
+            task.wait(period)
+            for (_, player) in Players.GetPlayers() {
+                let mine = states[player]
+                if mine {
+                    forward(player, mine)
+                    flush(player, mine, 0.75)
+                }
+            }
+            report()
+        }
+    })
+    return Mesures
+}
