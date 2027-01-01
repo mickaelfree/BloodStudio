@@ -37,6 +37,10 @@ static cairo_surface_t *full_scene; // the picture under the blocks of a new gam
 static GtkWidget *full_choice, *full_get;
 static bool full_fast, full_insists, full_downloading;
 
+// Lines of the program of a play for the game, until Blood reads them.
+static GString *full_lines;
+static void full_heard(void) { if (full_lines) g_string_truncate(full_lines, 0); }
+
 static void full_read_line(FullView *v);
 void bs_set(int32_t field, const uint8_t *text, size_t n);
 static void full_draw(FullView *v, const char *order);
@@ -232,6 +236,13 @@ static void full_line(GObject *source, GAsyncResult *result, gpointer data) {
         // The same view again, with what came.
         const char *latest = v->next ? v->next : v->last;
         if (latest) { g_autofree char *order = g_strdup(latest); full_draw(v, order); }
+    } else if (n >= 1 && !strcmp(words[0], "fresh")) {
+        // More to show from the same eye. A play draws without end.
+        const char *latest = v->next ? v->next : v->last;
+        if (v != &full[FULL_PLAY] && latest) { g_autofree char *order = g_strdup(latest); full_draw(v, order); }
+    } else if (n >= 4 && (!strcmp(words[0], "canvas") || !strcmp(words[0], "pressed"))) {
+        if (!full_lines) full_lines = g_string_new(NULL);
+        if (v == &full[FULL_PLAY] && full_lines->len < 1 << 20) g_string_append_printf(full_lines, "%s\n", line);
     } else if (n >= 2 && !strcmp(words[0], "wants")) {
         if (!strcmp(words[1], "0")) v->missing = 0; // and no "read" will come
     } else if (n >= 2 && !strcmp(words[0], "fail")) {
@@ -295,7 +306,9 @@ static void full_draw(FullView *v, const char *order) {
     if (order != v->last) { g_free(v->last); v->last = g_strdup(order); }
     v->drawing = true;
     v->asked = g_get_monotonic_time();
-    g_string_append_printf(v->waiting, "draw\t%" G_GINT64_FORMAT "\t%d\t%d\t%d\t%s\n", v->pictures + 1, v->slot, v->w, v->h, order);
+    char points[G_ASCII_DTOSTR_BUF_SIZE]; // of the picture, for one of the view
+    g_ascii_formatd(points, sizeof points, "%.4f", k);
+    g_string_append_printf(v->waiting, "draw\t%" G_GINT64_FORMAT "\t%d\t%d\t%d\t%s\t%s\n", v->pictures + 1, v->slot, v->w, v->h, order, points);
     full_flush(v);
 }
 
@@ -320,6 +333,7 @@ static void full_open(FullView *v, const uint8_t *data, size_t n) {
 
 static void full_open_file(FullView *v, const char *path) {
     full_stop(v, false);
+    full_heard(); // nothing of an earlier play
     if (v->place >= 0) close(v->place);
     v->place = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
     v->gave_up = v->resend = false;
@@ -343,6 +357,8 @@ static void full_set(FullView *v, const uint8_t *text, size_t n) {
     g_string_append_len(v->waiting, (const char *)text, (gssize)n);
     full_flush(v);
 }
+
+static char *full_said(void) { return g_strdup(full_lines ? full_lines->str : ""); }
 
 // "ALIVE SHOWN FREE RESEND CHANGED W H"
 static char *full_state(FullView *v) {
