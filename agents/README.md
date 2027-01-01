@@ -41,3 +41,12 @@ Code 0, ou 2 avec `error` : deux fois le même dossier, un dossier sans `studio.
 - `copy` enlève de `studio.game` les lignes `place` et `version` : elles sont vues comme `les deux pareil`.
 - `render_photo` de Node refusait de remplacer une image. Celui d'ici la refait, et l'enlève avant de travailler : si le travail est refusé, l'ancienne n'est plus là.
 - La copie se fait une à la fois pour un même jeu. La deuxième IA reçoit « Recommencer ensuite ».
+
+## À brancher par le chef
+
+`brancher.patch` change ce qui parlait encore de Node hors de ce dossier. Une fois appliqué, l'effacer avec ce paragraphe :
+
+```sh à la main
+git apply agents/brancher.patch
+git rm .github/workflows/agents.yml BloodStudio-Agents.cmd BloodStudio-Agents.command BloodStudio-Agents.desktop tests/test_native_agents.py tools/agent_bench.mjs tools/offline_editor.mjs tools/package_agents.py tools/playtest.luau tools/run_pipeline.py agents/brancher.patch
+```
