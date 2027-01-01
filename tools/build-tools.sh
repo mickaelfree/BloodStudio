@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build
-[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git pret fautes rojo perso effets vitrine niveau armes
+[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git pret fautes rojo perso effets vitrine niveau armes objets
 # `theme`, `lang`, `api` and `film` are also parts of other commands: their programs are packages of their own.
 # `vm` has a profile (studio/vm/profile_tests.blood). A compiler that cannot read it builds without: the same answers, 5 % slower.
 printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; case $pkg in theme|lang|api|film) pkg=${pkg}_cli ;; esac
