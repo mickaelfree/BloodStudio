@@ -45,6 +45,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio pret niveaux JEU` | dit si un vieux téléphone tient le jeu : dessins, triangles, lampes | rien |
 | `build/studio context JEU --notes` | relit pourquoi le jeu est ainsi | rien |
 | `build/studio context JEU --note "decision: les prix de départ restent bas" studio.fiche:depart` | garde le pourquoi d'un choix, lié à un réglage ou un objet | écrit notes/NOM.note |
+| `build/studio retour JEU place.rbxl` | ramène dans le jeu ce que tu as changé dans Roblox Studio ; --write l'écrit | rien sans --write |
 | `build/studio sauve JEU` | garde un exemple de ce qu'un joueur a sauvé, avant une nouvelle version | écrit saves/ dans le jeu |
 | `build/studio sauve verifie JEU` | dit ce que les joueurs d'hier perdraient avec le jeu d'aujourd'hui. D'abord : `build/studio sauve JEU` | rien |
 | `build/studio tables JEU` | met chaque liste du jeu dans un tableur : prix, ennemis, objets | écrit build/tables |
@@ -67,6 +68,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio balance JEU --contenu soiree` | dit quoi ajouter pour que le jeu dure une soirée, une semaine ou un mois | rien |
 | `build/studio api check JEU` | trouve les noms que Roblox ne connaît pas, avec la ligne et le bon nom | rien |
 | `build/studio api show Part.Size` | dit ce que Roblox sait d'une classe ou d'une propriété, avec un exemple | rien |
+| `build/studio plan idee idee.txt` | lit une idée : la fiche qui la suit, ses promesses, les mots perdus et les kits prêts | rien |
+| `build/studio demande JEU --idee idee.txt` | dit si c'est le jeu demandé : chaque geste de l'idée, la partie et la seconde qui le montrent, ou ce qui manque | rien |
 | `build/studio plan verifie JEU` | dit si le jeu est fini : note, parties, code écrit, et ce qui manque | rien |
 | `build/studio script` | apprend à écrire un script de jeu, en une page avec cinq exemples | rien |
 | `build/studio ligne JEU "ServerScriptService.Boutique:97: attempt to index nil"` | dit de quelle ligne à toi vient une erreur de Roblox | rien |
@@ -77,7 +80,6 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio arret JEU Boutique --erreur` | arrête la partie à la première erreur, et remonte à sa cause | rien |
 | `build/studio watch JEU` | vérifie et rejoue tout seul après chaque enregistrement ; --une-fois : une seule fois | rien |
 | `build/studio veille JEU --une-fois` | dit une fois ce qui est cassé, puis les parties touchées | rien |
-| `build/studio demande JEU --idee idee.txt` | dit si le jeu tient les promesses de l'idée de départ | rien |
 | `build/studio comportement JEU Comportement --at 5` | dit pourquoi un ennemi fait ce qu'il fait, à une seconde d'une partie. D'abord : `build/studio add JEU comportement` | rien, sauf des images dans build/ |
 | `build/studio poids JEU` | dit ce qui ferait ramer un téléphone, le plus lourd d'abord, avec le remède | rien |
 
@@ -92,8 +94,6 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio change JEU --at REVISION --write set ID Transparency 0.5` | change un réglage d'un objet : taille (Size), couleur (Color), matière… | avec write, change les sources et note le contraire |
 | `build/studio change JEU --at REVISION --write delete ID` | supprime un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
 | `build/studio undo JEU` | annule la dernière commande, quelle qu'elle soit, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
-| `build/studio point JEU depart` | donne un nom à ce moment du jeu, pour y revenir : point JEU retour NOM | écrit .studio |
-| `build/studio suivi JEU` | avant qu'un outil d'ailleurs écrive dans le jeu ; après, suivi JEU QUOI : undo le rend | écrit .studio |
 | `build/studio redo JEU` | refait le changement annulé. D'abord : `un undo` | refait le changement |
 | `build/studio theme JEU pirate` | change tout le style d'un mot : mine, foret, bonbon, espace, pirate, arene, grimoire | change les fichiers que personne n'a changés à la main ; les autres sont dans kept |
 | `build/studio theme JEU` | liste les styles, les couleurs et les lumières | rien |
@@ -250,6 +250,11 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio media fais docs/guide/jeu.png docs/guide/fenetre.png film.mp4` | coupe, réunit et change de taille des images, des sons et des vidéos | écrit le fichier donné |
 | `build/studio media roblox miniature docs/guide/jeu.png miniature.jpg` | met une image aux limites de Roblox : miniature, icône… | écrit le fichier donné |
 
+## à plusieurs dans un jeu : qui est là, réserver, ce qui a changé, couper un travail en parts
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+
 ## compte et expériences, recevoir et convertir un jeu, ce qui attend un accord
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
@@ -260,13 +265,15 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio reprise rendre JEU examples/JumpLab` | remet les scripts changés dans les sources du projet Rojo ; --write les écrit. D'abord : `build/studio import examples/JumpLab JEU` | rien sans --write |
 | `build/studio convert JEU` | réécrit les scripts Luau de src/ en Blood, sans changer le jeu. D'abord : `build/studio import place.rbxl JEU` | change les fichiers de src/ |
 | `build/studio convert JEU --to luau` | réécrit les scripts de src/ en Luau. D'abord : `build/studio import place.rbxl JEU && build/studio convert JEU` | change les fichiers de src/ |
-| `build/studio push JEU` | envoie un brouillon sur Roblox ; personne d'autre ne le voit. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | la version brouillon en ligne ; demande ta clé |
-| `build/studio push JEU --live 123456` | publie le jeu pour tous les joueurs. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
+| `build/studio push JEU` | montre le brouillon qui partirait sur Roblox ; --yes et la révision montrée l'envoie. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | la version brouillon en ligne ; demande ta clé |
+| `build/studio push JEU --live 123456` | montre ce que tous les joueurs recevraient ; --yes et la révision montrée le publie. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
 | `build/studio pull games/Nouveau 123456` | reçoit un jeu qui est sur Roblox, ou sa version la plus récente | le dossier du jeu ; demande ta clé |
 | `build/studio versions JEU` | compare la version en ligne et celle d'ici. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | rien ; demande ta clé |
-| `build/studio rollback JEU 1 123456` | remet en ligne une version plus ancienne. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
+| `build/studio rollback JEU 1 123456` | montre ce qu'une version plus ancienne enlèverait ; --yes et la révision montrée la remet en ligne. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
 | `build/studio assets JEU` | télécharge les formes et les images d'un jeu reçu. D'abord : `build/studio import place.rbxl JEU` | les images et les formes, gardées hors du jeu |
 | `build/studio stats JEU` | lit les chiffres d'un jeu publié : joueurs, et où ils s'arrêtent. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | rien ; demande ta clé |
+| `build/studio enligne JEU` | les prix et les nombres qui changent en ligne sans republier : le fichier, Roblox et le brouillon côte à côte. D'abord : `add JEU enligne` | rien ; demande ta clé |
+| `build/studio enligne JEU change NOM 50` | montre un nouveau prix, puis le met en brouillon avec --yes RÉVISION ; ensuite publie, rend, essai. D'abord : `enligne JEU` | rien sans --yes ; demande ta clé |
 | `build/studio stats --try JEU achat` | essaie sur une copie une idée pour que les joueurs restent | rien : tout est dans une copie |
 | `build/studio compte JEU` | dit s'il y a une clé, un compte et un jeu lié ; ne montre jamais la clé | rien |
 | `build/studio compte cle` | garde ta clé Open Cloud sur cet ordinateur ; tape-la dans le terminal, jamais dans la commande | un fichier de ton dossier personnel, lisible par toi seul |
@@ -283,7 +290,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio chemins JEU` | calcule par où passer dans la carte, montre ce qu'on n'atteint jamais et où l'on tombe sans retour, et l'écrit pour le jeu | écrit code/server/CheminsCarte.blood et une image |
 | `build/studio chemins JEU places coffre` | propose les meilleures places d'un coffre, d'un ennemi ou d'un guet : loin, caché, en hauteur | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
-| `build/studio share JEU` | envoie tes changements sur Git, pour les autres | une version dans Git, et en ligne |
+| `build/studio share JEU` | montre ce qui partirait sur Git pour les autres ; --yes et la révision montrée l'envoie | une version dans Git, et en ligne |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
 | `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
@@ -315,15 +322,11 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `try` | Essaie des ordres dans le jeu qui tourne, sans rien écrire : une valeur de réglage, un saut, un prix. Une ligne par ordre : set FICHIER:CLÉ VALEUR, give Joueur Or 500, go Joueur X Y Z, say Joueur MOTS, wait SECONDES, key TOUCHE. Ensuite change pour garder la bonne valeur. |
 | `games` | Les jeux de ce dossier, copies comprises. |
 | `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
-| `script_page` | Écrire un script de jeu : la langue, cinq exemples qui marchent, les pièges ; une page. À lire avant le premier script. |
-| `model_edit` | Change un modèle par gestes : move PIECE X Y Z, pull PIECE top 0.5, round PIECE sharp 0.1, paint PIECE mat=wood, knob NOM VALEUR… Sans do : les pièces, leurs valeurs, le coût. Sans write : montre seulement. |
 | `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
 | `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
 | `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |
 | `sculta_rig` | Squelette, poids et mouvements d'une créature. kind, ou path : un .rig du jeu. out : un .glb ; preview : un .png, montré. |
 | `sculta_weights` | Les poids de la peau d'une créature. override : « SOMMET OS POIDS » pour essayer. |
-| `gesture` | Change un geste anims/NOM.anim : do, un changement par ligne, comme `tirer main_d 0.25 0.9 1.4 3.2` (partie, instant, à droite, devant, en haut), `copier 0 0.8`, `retourner 0.8`, `repere contact 0.3 main_d son=Coup`. Le corps s'arrête à ses limites, notes le dit. Sans write : montre seulement. detail : ce qui ne va pas, à son instant. |
-| `gesture_played` | Joue un geste avec les scripts du jeu, sur une copie : ses moments, les erreurs, et l'écart entre le jeu et le dessin (far, limb, at). |
 | `sculta_animate` | Met une créature dans un moment de clip. out : un .glb ; preview : un .png, montré. |
 | `sound` | Écrit un son prêt dans out. name : comme sound_list le donne. |
 | `audio_presets` | Les bruits et les musiques calculés que audio_sfx et audio_music savent faire. |
@@ -342,18 +345,10 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `thumbs_generate` | Prépare la demande d'une miniature à un service payant, et la montre. N'appelle jamais le service. |
 | `thumbs_compare` | Deux miniatures : laquelle attire, et est-ce sûr ? |
 | `thumbs_critique` | Joint une critique à une analyse, deux fichiers JSON du jeu. |
-| `effects` | Les effets d'un jeu qui a le kit attaques : leur forme, leur élément, leurs couches. |
-| `effect` | Règle un effet : tous ses nombres, courbes et couches, avec ce que chacun accepte. set : MOT=VALEUR ou COUCHE.MOT=VALEUR, et ajoute=NOM:image\|lumiere\|secousse\|arret\|son, enleve=NOM. Un nom neuf commence par forme=orbe. second : règle un essai à côté, hors du jeu. Sans write : montre seulement. |
-| `effect_cost` | Joue un effet une fois : ses moments, et ce qu'il coûte, seul et en version simple, pour un téléphone. |
-| `effect_compare` | Montre six moments d'un effet, à côté de son second essai. |
-| `effect_keep` | Le second essai d'un effet prend sa place dans le jeu. Sans write : montre seulement. |
-| `effect_sound` | Mélange les sons d'un effet à leur heure, et la musique avec music, dans un fichier ; dit lequel en couvre un autre. |
 | `vfx_gen` | Une planche d'effet de seize images, montrée. |
 | `vfx_check` | Une planche d'effet de 1024 points est-elle bonne ? |
 | `vfx_presets` | Les effets à réglages que vfx_chain sait faire. |
 | `vfx_chain` | Un effet entier dans le dossier out : planche, aperçu montré, réglages de l'émetteur Roblox. |
 | `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
 | `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
-| `roblox_account` | Le jeu est-il lié à une expérience, y a-t-il une clé sur cet ordinateur, et quel compte. Ne lit pas la clé, ne demande rien à Roblox. |
-| `roblox_games` | Les expériences publiques d'un compte Roblox, avec leurs numéros. Demande à Roblox sans la clé : seul ce nom sort d'ici. |
 | `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
