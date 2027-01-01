@@ -41,7 +41,27 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 
 Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
 
-Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux : [attaques](https://youtu.be/3wlUvGJna6E), [sons](https://youtu.be/bQbF7-7r-ns), [écrans](https://youtu.be/H3BVzXLjwPw), [animations](https://youtu.be/ELTRgqyuwe4), [3D](https://youtu.be/Q7XLUqsApeQ). Quatre autres, pas encore regardées, `www.youtube.com` étant fermé : [1](https://youtu.be/uFrN-IBMdaI), [2](https://youtu.be/XfoDWyIJSjY), [3](https://youtu.be/Uf1xrMPnOZ0), [4](https://youtu.be/DEuUyQ3rCmY).
+Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. YouTube refuse la lecture aux machines : seuls les titres, les vignettes et trois images de chacune ont été vus, et rien n'en est gardé ici.
+
+| Sujet | Ce que les images montrent | Tâche |
+| --- | --- | --- |
+| [attaques](https://youtu.be/3wlUvGJna6E) | décor éteint et une seule couleur vive, éclats de pierre à facettes, orbe à coque noire déchirée, gros plan avant le coup | `attaques-mieux` |
+| [sons](https://youtu.be/bQbF7-7r-ns) | armes, explosion, magie, étape par étape ; un son donné sert d'exemple à imiter | `sons-riches` |
+| [invocation](https://youtu.be/H3BVzXLjwPw) | un croquis au crayon devient un écran fini ; cartes, puis révélation en plein écran | `ecrans-beaux` |
+| [boutique](https://youtu.be/uFrN-IBMdaI) | la forme du cadre raconte le jeu, une famille d'icônes par jeu | `ecrans-beaux` |
+| [animations](https://youtu.be/ELTRgqyuwe4) | un squelette complet d'abord, puis le corps à blocs | `corps-vivant` |
+| [cartes](https://youtu.be/XfoDWyIJSjY) | trois plans, une planche d'éléments, l'assemblage ; un repère géant ; une seule palette | `monde-vivant` |
+| [modèles](https://youtu.be/Q7XLUqsApeQ) | formes trapues, larges biseaux, un seul accent ; mesurer le dessin avant de modeler | `catalogue-libre` |
+| [personnages](https://youtu.be/DEuUyQ3rCmY) | vêtements modelés un par un, cheveux en grosses mèches, armure | `heros` |
+| [un mouvement, tous les corps](https://youtu.be/Q3OczJ2nV-A) | le même geste sur trois corps ; un contrôleur relit chaque pose (pieds dans le sol, geste sans élan) | `corps-vivant` |
+| [arène aquarelle](https://youtu.be/uwIY2SN4zoI) | cour à arcades, matières peintes, sable rosé et bleu-vert, explosion dessinée, jeu de tir | `monde-vivant`, `matieres-riches`, `kit-tir` |
+| [famille de modèles](https://youtu.be/BexQk5nifms) | une scène dessinée fixe la palette, chaque modèle en sort ; le visage est une image qui cligne | `heros` |
+| [armes en série](https://youtu.be/FA_d0M3-Onw) | des images de face deviennent des centaines d'armes 3D rangées par familles | `armurerie` |
+| [poses triées](https://youtu.be/k4PxHIhvAz8) | gauche et droite en deux couleurs, la moitié des poses barrées (copies, mauvais bras), pas de coude sur six blocs : l'épaule se décale | `corps-vivant` |
+| [guide complet](https://youtu.be/1ooI4ouMFbs) | des étapes de l'idée à la publication, règles ouvertes au bon moment, publier sans risque, niveaux graphiques | `jeu-pret`, `docs-justes`, `memoire-jeu` |
+| [effets reportés](https://youtu.be/PCqbjtha_6o) | un effet de grand moteur refait dans Roblox, comparé côte à côte, couche par couche | `effets-importes`, `attaques-mieux` |
+| [effets spéciaux](https://youtu.be/8SPHFJUQk1s) | rayon à cœur mince et filaments, explosion en couches (sol fendu, tige, champignon de suie), tornade de rubans | `attaques-mieux`, `effets-importes` |
+| [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
 
