@@ -3,13 +3,11 @@
 Six écrans prêts à jouer, en quatre styles, ajoutés à un jeu en une commande.
 
 ```sh
-bash studio/styles/build.sh                       # donne build/styles
-build/styles games/MonJeu                         # la liste
-build/styles games/MonJeu bonbon boutique         # ajoute l'écran et ses scripts
-build/styles games/MonJeu --film boutique         # ses images, avec les vrais scripts
+make game-tools                                   # une fois
+build/studio ui games/MonJeu                      # la liste
+build/studio ui games/MonJeu bonbon boutique      # ajoute l'écran et ses scripts
+build/studio ui games/MonJeu --film boutique      # ses images, avec les vrais scripts
 ```
-
-`studio ui …` fera la même chose une fois branché dans `studio/forge/main.blood`.
 
 | Écran | Nom dans le jeu | Ce qu'il fait |
 | --- | --- | --- |
@@ -35,7 +33,7 @@ Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur d�
 
 ## Images étirables
 
-Les écrans sont dessinés sans aucune image. Pour alléger un jeu, `build/styles --page STYLE page.png` dessine une page (1024 × 1024) de boutons, panneaux, cartes, rubans, pastilles et étoiles. L'envoyer soi-même à Roblox, puis écrire son numéro dans `Page`, dans `code/shared/EcranImages.blood`. Rien n'est envoyé par l'outil. Une pièce plus petite que son image garde son dessin sans image. Les jauges n'ont pas d'image : elles n'ont que deux boîtes.
+Les écrans sont dessinés sans aucune image. Pour alléger un jeu, `build/studio ui --page STYLE page.png` dessine une page (1024 × 1024) de boutons, panneaux, cartes, rubans, pastilles et étoiles. L'envoyer soi-même à Roblox, puis écrire son numéro dans `Page`, dans `code/shared/EcranImages.blood`. Rien n'est envoyé par l'outil. Une pièce plus petite que son image garde son dessin sans image. Les jauges n'ont pas d'image : elles n'ont que deux boîtes.
 
 ## Ajouter un style
 
