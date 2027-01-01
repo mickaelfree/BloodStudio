@@ -8,6 +8,7 @@ build/bloodstudio-objets                         # l'aide et un exemple
 build/bloodstudio-objets mots                    # thèmes, familles et dessins
 build/bloodstudio-objets FICHE.objets DOSSIER    # un objet, plusieurs, ou des centaines
 build/bloodstudio-objets FICHE.objets DOSSIER --maille      # en plus : maillages, GLB, images, objets.rbxm
+build/bloodstudio-objets FICHE.objets --jeu games/NOM       # chaque objet entier et lisse dans models/ du jeu, avec ses collisions et sa forme de loin
 build/bloodstudio-objets FICHE.objets DOSSIER --sans-vue    # sans la planche
 ```
 

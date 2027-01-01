@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The packed data of EXT_meshopt_compression and KHR_meshopt_compression.
+// Adapted from the reference decoder of meshoptimizer 1.3.0, by Arseny
+// Kapoulkine and Jasper St. Pierre (MIT), see README.md. Every size is compared
+// with the file before use, as everywhere in this package.
+namespace mesh
+
+priv const MOST_PACKED: u64 = 268_435_456
+
+@overflow(wrap)
+priv fn unfold(v: u32) -> u32 { (v >> 1) ^ (0 - (v & 1)) }
+
+/// `mode` is ATTRIBUTES, TRIANGLES or INDICES, `filter` NONE, OCTAHEDRAL,
+/// QUATERNION, EXPONENTIAL or COLOR. Gives `count * stride` bytes.
+pub fn read_meshopt(d: [u8], count: u64, stride: u64, mode: str, filter: str) -> Vec<u8> fails { BadMesh } {
+    if stride == 0 || stride > 256 || count > MOST_PACKED / stride { fail bad("the packed data is too large") }
+    match mode {
+        "ATTRIBUTES" => {
+            let out = packed_values(d, count, stride)?
+            match filter {
+                "" | "NONE" => {}
+                "OCTAHEDRAL" => unpack_directions(mut out, stride)?
+                "QUATERNION" => unpack_turns(mut out, stride)?
+                "EXPONENTIAL" => unpack_powers(mut out, stride)?
+                "COLOR" => unpack_colors(mut out, stride)?
+                _ => fail bad("unknown filter of packed data")
+            }
+            out
+        }
+        "TRIANGLES" => packed_triangles(d, count, stride)?
+        "INDICES" => packed_list(d, count, stride)?
+        _ => fail bad("unknown kind of packed data")
+    }
+}
+
+// How many bits each difference takes, by the two bits that say it.
+priv const BITS_0: [u64; 4] = [0, 2, 4, 8]
+priv const BITS_1: [u64; 4] = [0, 1, 2, 4]
+priv const BITS_2: [u64; 4] = [1, 2, 4, 8]
+
+// Sixteen differences. The largest small one means: the true one comes after.
+priv fn sixteen(d: [u8], mut at: u64, bits: u64, mut into: Vec<u8>, to: u64) fails { BadMesh } {
+    if bits == 0 { return }
+    let from = at
+    let _ = skip(d, mut at, bits * 2)?
+    if bits == 8 { for m in 0u64..16 { into[to + m] = d[from + m] }; return }
+    let each = 8 / bits
+    let most = (1u64 << bits) - 1
+    for m in 0u64..16 {
+        // One bit goes from the lowest, the others from the highest.
+        let shift = if bits == 1 { m % 8 } else { 8 - bits - (m % each) * bits }
+        let v = d[from + m / each].to_u64() >> shift & most
+        if v == most { v = next_byte(d, mut at)? }
+        into[to + m] = v.to_u8()
+    }
+}
+
+@overflow(wrap)
+priv fn packed_values(d: [u8], count: u64, stride: u64) -> Vec<u8> fails { BadMesh } {
+    if d.len() < 1 || d[0] & 0xfe != 0xa0 || stride % 4 != 0 { fail bad("the packed values have a wrong start") }
+    let second = d[0] == 0xa1
+    let tail = if second { stride + stride / 4 } else { stride }
+    let kept = std.num.max(tail, if second { 24u64 } else { 32 })
+    if d.len() < 1 + kept { fail bad("the packed data is cut short") }
+    let last = d[d.len() - tail..d.len() - tail + stride].to_vec()
+    let ways = if second { d[d.len() - tail + stride..d.len()].to_vec() } else { Vec.filled<u8>(stride / 4, 0) }
+    for w in ways { if w & 3 == 3 { fail bad("unknown channel of packed data") } }
+    let body = d[0..d.len() - kept]
+    let most = std.num.min(8192 / stride / 16 * 16, 256)
+    if most == 0 { fail bad("the packed values are too wide") }
+    let out = Vec.filled<u8>(count * stride, 0)
+    let at = 1u64
+    let first = 0u64
+    while first < count {
+        let n = std.num.min(count - first, most)
+        let groups = (n + 15) / 16
+        let room = groups * 16
+        let changes = Vec.filled<u8>(room * stride, 0)
+        let controls = at
+        if second { let _ = skip(body, mut at, stride / 4)? }
+        for b in 0u64..stride {
+            let control = if second { body[controls + b / 4] >> ((b % 4) * 2).to_u8() & 3 } else { 0 }
+            if control == 2 { continue }
+            if control == 3 {
+                let from = at
+                let _ = skip(body, mut at, n)?
+                for i in 0u64..n { changes[b * room + i] = body[from + i] }
+                continue
+            }
+            let header = at
+            let _ = skip(body, mut at, (groups + 3) / 4)?
+            for g in 0u64..groups {
+                let kind = (body[header + g / 4] >> ((g % 4) * 2).to_u8() & 3).to_u64()
+                let bits = if !second { BITS_0[kind] } else if control == 0 { BITS_1[kind] } else { BITS_2[kind] }
+                sixteen(body, mut at, bits, mut changes, b * room + g * 16)?
+            }
+        }
+        for i in 0u64..n {
+            let to = (first + i) * stride
+            for c in 0u64..stride / 4 {
+                let b = c * 4
+                let way = ways[c] & 3
+                if way == 0 {
+                    for k in b..b + 4 { last[k] = last[k] + unfold(changes[k * room + i].to_u32()).to_u8() }
+                } else if way == 1 {
+                    for k in [b, b + 2] {
+                        let change = unfold(changes[k * room + i].to_u32() | changes[(k + 1) * room + i].to_u32() << 8)
+                        let v = (last[k].to_u32() | last[k + 1].to_u32() << 8) + change
+                        last[k] = v.to_u8()
+                        last[k + 1] = (v >> 8).to_u8()
+                    }
+                } else {
+                    let change = 0u32
+                    for k in 0u64..4 { change = change | changes[(b + k) * room + i].to_u32() << (k * 8).to_u32() }
+                    let turn = (ways[c] >> 4).to_u32()
+                    if turn > 0 { change = change >> turn | change << 32 - turn }
+                    for k in 0u64..4 { last[b + k] = last[b + k] ^ (change >> (k * 8).to_u32()).to_u8() }
+                }
+                for k in b..b + 4 { out[to + k] = last[k] }
+            }
+        }
+        first += n
+    }
+    if at != body.len() { fail bad("the packed values have a wrong length") }
+    out
+}
+
+priv fn signed_at(v: Vec<u8>, at: u64, wide: u64) -> f64 {
+    if wide == 1 { let n = v[at].to_i64(); return (if n > 127 { n - 256 } else { n }).to_f64() }
+    let n = v[at].to_i64() | v[at + 1].to_i64() << 8
+    (if n > 32767 { n - 65536 } else { n }).to_f64()
+}
+
+// Half goes away from zero, as the program that packs them expects.
+priv fn put_signed(mut v: Vec<u8>, at: u64, wide: u64, x: f64) {
+    let n = (if x < 0.0 { x - 0.5 } else { x + 0.5 }).trunc().to_i64()
+    v[at] = (n & 255).to_u8()
+    if wide == 2 { v[at + 1] = (n >> 8 & 255).to_u8() }
+}
+
+priv fn unpack_directions(mut v: Vec<u8>, stride: u64) fails { BadMesh } {
+    if stride != 4 && stride != 8 { fail bad("packed directions have a wrong size") }
+    let w = stride / 4
+    let most = if w == 1 { 127.0 } else { 32767.0 }
+    for i in 0u64..v.len() / stride {
+        let at = i * stride
+        let one = signed_at(v, at + 2 * w, w)
+        if one == 0.0 { continue }
+        let (x, y) = (signed_at(v, at, w) / one, signed_at(v, at + w, w) / one)
+        let z = 1.0 - x.abs() - y.abs()
+        let t = (-z).max(0.0)
+        x = if x >= 0.0 { x - t } else { x + t }
+        y = if y >= 0.0 { y - t } else { y + t }
+        let h = most / (x * x + y * y + z * z).sqrt()
+        put_signed(mut v, at, w, x * h)
+        put_signed(mut v, at + w, w, y * h)
+        put_signed(mut v, at + 2 * w, w, z * h)
+    }
+}
+
+priv fn unpack_turns(mut v: Vec<u8>, stride: u64) fails { BadMesh } {
+    if stride != 8 { fail bad("packed turns have a wrong size") }
+    for i in 0u64..v.len() / 8 {
+        let at = i * 8
+        let last = v[at + 6].to_u64() | v[at + 7].to_u64() << 8
+        let largest = last & 3
+        let whole = last | 3
+        let s = 0.5f64.sqrt() / (if whole > 32767 { whole.to_f64() - 65536.0 } else { whole.to_f64() })
+        let n = [signed_at(v, at, 2) * s, signed_at(v, at + 2, 2) * s, signed_at(v, at + 4, 2) * s]
+        let rest = (1.0 - n[0] * n[0] - n[1] * n[1] - n[2] * n[2]).max(0.0).sqrt()
+        for k in 0u64..3 { put_signed(mut v, at + (largest + 1 + k) % 4 * 2, 2, n[k] * 32767.0) }
+        put_signed(mut v, at + largest * 2, 2, rest * 32767.0)
+    }
+}
+
+priv fn unpack_powers(mut v: Vec<u8>, stride: u64) fails { BadMesh } {
+    if stride % 4 != 0 { fail bad("packed numbers have a wrong size") }
+    for i in 0u64..v.len() / 4 {
+        let at = i * 4
+        let n = v[at].to_i64() | v[at + 1].to_i64() << 8 | v[at + 2].to_i64() << 16
+        if n >= 8388608 { n = n - 16777216 }
+        let p = v[at + 3].to_i64()
+        if p > 127 { p = p - 256 }
+        let x = (n.to_f64() * 2.0f64.pow(p.to_f64())).to_f32().to_bits()
+        for k in 0u64..4 { v[at + k] = (x >> (k * 8).to_u32() & 255).to_u8() }
+    }
+}
+
+priv fn unpack_colors(mut v: Vec<u8>, stride: u64) fails { BadMesh } {
+    if stride != 4 && stride != 8 { fail bad("packed colours have a wrong size") }
+    let w = stride / 4
+    let most = if w == 1 { 255.0 } else { 65535.0 }
+    for i in 0u64..v.len() / stride {
+        let at = i * stride
+        let y = if w == 1 { v[at].to_f64() } else { (v[at].to_u64() | v[at + 1].to_u64() << 8).to_f64() }
+        let (co, cg) = (signed_at(v, at + w, w), signed_at(v, at + 2 * w, w))
+        let a = if w == 1 { v[at + 3].to_u64() } else { v[at + 6].to_u64() | v[at + 7].to_u64() << 8 }
+        // The highest bit of the last one says how many bits the others have.
+        let all = 1u64
+        while all <= a { all = all * 2 }
+        all = all - 1
+        if all == 0 { continue }
+        let clear = a & all / 2
+        clear = clear * 2 | clear & 1
+        let s = most / all.to_f64()
+        put_signed(mut v, at, w, ((y + co - cg) * s).clamp(0.0, most))
+        put_signed(mut v, at + w, w, ((y + cg) * s).clamp(0.0, most))
+        put_signed(mut v, at + 2 * w, w, ((y - co - cg) * s).clamp(0.0, most))
+        put_signed(mut v, at + 3 * w, w, (clear.to_f64() * s).clamp(0.0, most))
+    }
+}
+
+// The last numbers seen, the newest first.
+priv struct Recent { v: Vec<u32>, at: u64 }
+priv fn Recent.get(r: Recent, n: u64) -> u32 { let size = r.v.len(); r.v[(r.at + size * 2 - 1 - n) % size] }
+priv fn Recent.keep(mut r: Recent, x: u32) { r.v[r.at] = x; r.at = (r.at + 1) % r.v.len() }
+
+priv fn put_index(mut out: Vec<u8>, x: u32, stride: u64) fails { BadMesh } {
+    if stride == 2 { if x > 65535 { fail bad("a packed triangle is damaged") }; out.push_u16_le(x.to_u16()) } else { out.push_u32_le(x) }
+}
+
+@overflow(wrap)
+priv fn next_near(d: [u8], mut at: u64, mut last: u32) -> u32 fails { BadMesh } {
+    last = last + unfold(next_varint(d, mut at)?.to_u32())
+    last
+}
+
+@overflow(wrap)
+priv fn packed_triangles(d: [u8], count: u64, stride: u64) -> Vec<u8> fails { BadMesh } {
+    if d.len() < 17 || d[0] & 0xfe != 0xe0 || count % 3 != 0 || (stride != 2 && stride != 4) { fail bad("the packed triangles have a wrong start") }
+    // The first version has no shortcut for a neighbour of the last point.
+    let near_codes = if d[0] == 0xe1 { 13u64 } else { 15 }
+    let all = count / 3
+    if all > d.len() - 17 { fail bad("the packed data is cut short") }
+    let table = d[d.len() - 16..]
+    let body = d[0..d.len() - 16]
+    let at = 1 + all
+    let (next, last) = (0u32, 0u32)
+    let edges = Recent { v: Vec.filled<u32>(32, 0), at: 0 }
+    let points = Recent { v: Vec.filled<u32>(16, 0), at: 0 }
+    let out = Vec.with_capacity<u8>(count * stride)
+    for i in 0u64..all {
+        let code = body[1 + i].to_u64()
+        let (high, low) = (code >> 4, code & 15)
+        let (a, b, c) = (0u32, 0u32, 0u32)
+        if high < 15 {
+            a = edges.get(high * 2)
+            b = edges.get(high * 2 + 1)
+            let fresh = true
+            if low == 0 { c = next; next = next + 1 }
+            else if low < near_codes { c = points.get(low); fresh = false }
+            else if low == 13 { last = last - 1; c = last }
+            else if low == 14 { last = last + 1; c = last }
+            else { c = next_near(body, mut at, mut last)? }
+            if fresh { points.keep(c) }
+            for x in [b, c, c, a] { edges.keep(x) }
+        } else {
+            let first_far = low == 15
+            let e = if low < 14 { table[low].to_u64() } else { next_byte(body, mut at)? }
+            if low >= 14 && e == 0 { next = 0 }
+            let (z, w) = (e >> 4, e & 15)
+            let long = low >= 14
+            if first_far { a = next_near(body, mut at, mut last)? } else { a = next; next = next + 1 }
+            if z == 0 { b = next; next = next + 1 } else if long && z == 15 { b = next_near(body, mut at, mut last)? } else { b = points.get(z - 1) }
+            if w == 0 { c = next; next = next + 1 } else if long && w == 15 { c = next_near(body, mut at, mut last)? } else { c = points.get(w - 1) }
+            points.keep(a)
+            if z == 0 || long && z == 15 { points.keep(b) }
+            if w == 0 || long && w == 15 { points.keep(c) }
+            for x in [a, b, b, c, c, a] { edges.keep(x) }
+        }
+        for x in [a, b, c] { put_index(mut out, x, stride)? }
+    }
+    if at != body.len() { fail bad("the packed triangles have a wrong length") }
+    out
+}
+
+@overflow(wrap)
+priv fn packed_list(d: [u8], count: u64, stride: u64) -> Vec<u8> fails { BadMesh } {
+    if d.len() < 5 || d[0] & 0xfe != 0xd0 || (stride != 2 && stride != 4) { fail bad("the packed list has a wrong start") }
+    let body = d[0..d.len() - 4]
+    let at = 1u64
+    let last = [0u32, 0]
+    let out: Vec<u8> = []
+    for _ in 0u64..count {
+        let v = next_varint(body, mut at)?.to_u32()
+        let k = (v & 1).to_u64()
+        last[k] = last[k] + unfold(v >> 1)
+        put_index(mut out, last[k], stride)?
+    }
+    if at != body.len() { fail bad("the packed list has a wrong length") }
+    out
+}

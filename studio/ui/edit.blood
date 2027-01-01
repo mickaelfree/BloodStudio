@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One gesture on a screen, done in its text. The command line, the MCP server and
+// the window of the studio ask the same lines:
+//
+//   place PATH X Y W H          where it is seen on this device, in points
+//   nudge PATH DX DY            the same, from where it is
+//   set PATH KEY VALUE…         a property, as the file writes it
+//   unset PATH KEY              what the file says of it goes away
+//   rename PATH NAME            what points to it follows
+//   copy PATH   delete PATH     with all that it holds
+//   order PATH N                the Nth of its brothers, from 1
+//   into PATH PARENT            in another element, seen at the same place
+//   add PARENT CLASS NAME [X Y W H]
+//   align WAY PATH…             left center right top middle bottom spreadx spready,
+//                               on the first one, or on its parent when it is alone
+//   next PATH Up|Down|Left|Right TARGET|-     for a gamepad
+//   theme NAME
+//
+// Only the words that must change do: comments, margins and formulas stay.
+namespace ui
+
+/// Why a gesture is not done.
+pub struct Refusal { pub why: str }
+
+/// The new text, and what is in the hand after it. `many`: how many elements the
+/// words that changed make, when they make several.
+pub struct Edited { pub text: str, pub chosen: Vec<str>, pub many: u64 }
+
+priv struct Patch { from: u64, to: u64, text: str }
+
+priv fn refusal(why: str) -> Refusal { Refusal { why: why.clone() } }
+
+priv fn patched(text: str, move all: Vec<Patch>) -> str {
+    all.sort_by({ a, b => b.from.cmp(a.from) })
+    let out = text.clone()
+    for p in all { out = "${out[0..p.from]}${p.text}${out[p.to..out.len()]}" }
+    out
+}
+
+/// A name that a file can give to an element.
+pub fn is_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 60 || !letter(name.byte(0)) { return false }
+    for b in std.bytes.of_str(name) { if !letter(b) && !digit(b) { return false } }
+    !known_class(name) && !(name is "in" | "piece" | "repeat" | "theme" | "device")
+}
+
+pub fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "")}\"" }
+
+/// Words of a gesture, with how each was written.
+priv struct Order { words: Vec<str>, raw: Vec<(u64, u64)>, line: str }
+priv fn Order.rest(o: Order, n: u64) -> str { if n >= o.raw.len() { "" } else { o.line[o.raw[n].0..o.raw[o.raw.len() - 1].1].clone() } }
+
+priv fn order_of(line: str) -> Order fails { Refusal } {
+    let o = Order { words: [], raw: [], line: line.clone() }
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) == 32 { i += 1; continue }
+        let from = i
+        if line.byte(i) == 34 {
+            i += 1
+            while i < line.len() && line.byte(i) != 34 { i += if line.byte(i) == 92 { 2 } else { 1 } }
+            if i >= line.len() { fail refusal("un guillemet n'est pas fermé") }
+            i += 1
+            let word = lex(line[from..i]) catch { Invalid { .. } => fail refusal("ce texte entre guillemets ne se lit pas") }
+            o.words.push(word.stream[0].text.clone())
+        } else {
+            while i < line.len() && line.byte(i) != 32 { i += 1 }
+            o.words.push(line[from..i].clone())
+        }
+        o.raw.push((from, i))
+    }
+    o
+}
+
+priv fn Order.number(o: Order, n: u64) -> f32 fails { Refusal } {
+    if n >= o.words.len() { fail refusal("il manque un nombre") }
+    let v = std.num.parse_f32(o.words[n]) catch { _ => fail refusal("« ${o.words[n]} » n'est pas un nombre") }
+    if !v.is_finite() || v.abs() > 100000.0 { fail refusal("« ${o.words[n]} » est trop grand") }
+    v
+}
+
+priv fn Source.at(s: Source, path: str) -> u64 fails { Refusal } { s.doc.find(path) ?? fail refusal("aucun élément ne s'appelle $path dans cet écran") }
+
+// ------------------------------------------------------------------ properties
+
+// The words that say the same thing: those of Roblox and the short ones. The
+// second says which of its values.
+priv fn same_as(key: str) -> Vec<(str, i64)> {
+    match key {
+        "Text" => [("Text", 0), ("Write", 2)],
+        "Font" => [("Font", 0), ("Write", 0)],
+        "TextSize" => [("TextSize", 0), ("Write", 1)],
+        "Fill" | "BackgroundColor3" => [("Fill", -1), ("BackgroundColor3", -1)],
+        "Ink" | "TextColor3" => [("Ink", -1), ("TextColor3", -1)],
+        "Clear" | "BackgroundTransparency" => [("BackgroundTransparency", -1), ("Transparency", -1), ("Clear", -1)],
+        "Corner" | "Round" => [("Corner", -1), ("Round", -1)],
+        "Visible" | "Enabled" => [("Visible", -1), ("Enabled", -1)],
+        _ => [(key.clone(), -1)],
+    }
+}
+
+/// The last words that decide this property of this element, and which value.
+pub fn Source.said_of(s: Source, node: u64, key: str) -> Option<(u64, i64)> {
+    let out: Option<(u64, i64)> = .None
+    let names = same_as(key)
+    for i in 0..s.said.len() {
+        if s.said[i].node != node { continue }
+        for (name, arg) in names { if s.said[i].key == name { out = .Some((i, if name == "Write" { arg } else { -1 })) } }
+    }
+    out
+}
+
+// Values, cut as the reader cuts them: nothing that could open or close a brace.
+priv fn sound(value: str) -> str fails { Refusal } {
+    let text = value.trim()
+    let p = lex(text) catch { Invalid { reason, .. } => fail refusal("cette valeur ne se lit pas : $reason") }
+    for t in p.stream { if !t.quoted && t.text is "{" | "}" | "(" | ")" { fail refusal("une valeur n'a ni accolade ni parenthèse : mets un texte entre guillemets") } }
+    let words = p.stream.len()
+    if text.contains("\n") || words > 1 && p.stream[words - 2].to != text.len() { fail refusal("une valeur tient sur une ligne, sans commentaire") }
+    text.clone()
+}
+
+// The margin of the line where this byte is, and whether only spaces come before it.
+priv fn margin_at(text: str, at: u64) -> (str, bool) {
+    let from = at
+    while from > 0 && text.byte(from - 1) != 10 { from -= 1 }
+    let to = from
+    while to < text.len() && (text.byte(to) == 32 || text.byte(to) == 9) { to += 1 }
+    (text[from..to].clone(), to >= at)
+}
+
+// New words before the brace that closes this body, as the others are written.
+priv fn at_the_end(text: str, b: Body, said: str) -> Patch {
+    let (margin, alone) = margin_at(text, b.close)
+    if alone { let from = b.close - margin.len(); return Patch { from, to: from, text: "$margin  $said\n" } }
+    let from = b.close
+    while from > b.open + 1 && text.byte(from - 1) == 32 { from -= 1 }
+    Patch { from, to: b.close, text: if from == b.open + 1 { " $said " } else { "  $said " } }
+}
+
+// Where to add words about this element: in its own braces, or through `in` in
+// the element that a piece made with it inside.
+priv fn Source.say(s: Source, node: u64, said: str) -> Patch fails { Refusal } {
+    let (at, words) = (node, said.clone())
+    for _turn in 0u64..64 {
+        for b in s.bodies { if b.node == at && b.piece < 0 && b.kind < 2 { return at_the_end(s.text, b, words) } }
+        let n = s.doc.nodes[at]
+        if n.parent < 0 { break }
+        for i in 0..at { if s.doc.nodes[i].parent == n.parent && s.doc.nodes[i].name == n.name { fail refusal("deux éléments s'appellent ${n.name} dans ce morceau : donne-leur un nom différent d'abord") } }
+        words = "in ${n.name} { $words }"
+        at = n.parent.to_u64()
+    }
+    fail refusal("${s.doc.path(node)} n'a pas de texte à lui")
+}
+
+// The first modifier of this class that the element writes itself.
+priv fn Source.own_child(s: Source, node: u64, class_name: str) -> Option<u64> {
+    for c in s.doc.nodes[node].children { if s.doc.nodes[c].class_name == class_name && s.own_body(c).is_some() { return .Some(c) } }
+    .None
+}
+
+priv fn Source.set(s: Source, node: u64, key: str, value: str) -> Vec<Patch> fails { Refusal } {
+    let value = sound(value)?
+    if key == "Name" { fail refusal("pour changer un nom : rename") }
+    if let_found(s, node, key) is .Some((n, arg)) {
+        let old = s.said[n]
+        if arg >= 0 && arg.to_u64() < old.args.len() {
+            let a = old.args[arg.to_u64()]
+            return [Patch { from: a.from, to: a.to, text: value }]
+        }
+        return [Patch { from: old.from, to: old.to, text: if value.is_empty() { key.clone() } else { "$key $value" } }]
+    }
+    // Written as a child of its own: it changes there.
+    let words = value.split(" ")
+    if key == "Corner" && words.len() == 1 { if s.own_child(node, "UICorner") is .Some(c) { return s.set(c, "CornerRadius", "0 $value")? } }
+    if key == "Line" && words.len() == 2 { if s.own_child(node, "UIStroke") is .Some(c) {
+        let out = s.set(c, "Color", words[0])?
+        for p in s.set(c, "Thickness", words[1])? { out.push(Patch { from: p.from, to: p.to, text: p.text.clone() }) }
+        return together(move out)
+    } }
+    if key == "Shade" && words.len() > 2 { if s.own_child(node, "UIGradient") is .Some(c) {
+        let out = s.set(c, "Rotation", words[0])?
+        for p in s.set(c, "Color", std.text.join(words[1..words.len()].to_vec(), " "))? { out.push(Patch { from: p.from, to: p.to, text: p.text.clone() }) }
+        return together(move out)
+    } }
+    [s.say(node, if value.is_empty() { key.clone() } else { "$key $value" })?]
+}
+
+// Two additions at one place are one, in their order.
+priv fn together(move all: Vec<Patch>) -> Vec<Patch> {
+    if all.len() == 2 && all[0].from == all[1].from && all[0].to == all[1].to {
+        let (a, b) = (all[0].text.clone(), all[1].text.clone())
+        return [Patch { from: all[0].from, to: all[0].to, text: if a.ends_with("\n") { "$a$b" } else { "${a.trim_end()}${if b.starts_with("  ") { "" } else { " " }}$b" } }]
+    }
+    all
+}
+
+// The words to change, when they are of this element and not of its piece.
+priv fn let_found(s: Source, node: u64, key: str) -> Option<(u64, i64)> {
+    let .Some((n, arg)) = s.said_of(node, key) else { return .None }
+    if s.said[n].piece >= 0 { .None } else { .Some((n, arg)) }
+}
+
+// These bytes, with the line they were alone on, or the spaces after them.
+priv fn gone(text: str, from: u64, to: u64) -> Patch {
+    let (margin, alone) = margin_at(text, from)
+    let end = to
+    while end < text.len() && text.byte(end) == 32 { end += 1 }
+    if alone && end < text.len() && text.byte(end) == 10 { return Patch { from: from - margin.len(), to: end + 1, text: "" } }
+    Patch { from, to: end, text: "" }
+}
+
+// ------------------------------------------------------------------ places
+
+priv fn plain(v: f32) -> str { let n = v.round().to_i32(); "$n" }
+priv fn percent(v: f32) -> str { let n = (v * 10000.0).round().to_i64(); short(n.to_f32() / 100.0) }
+
+// One side of a UDim2 that now measures `want` points. What is in percent stays
+// in percent, except 0, half and the whole: those hold on to an edge.
+priv fn side(old: UDim, want: f32, span: f32, k: f32) -> UDim {
+    let k = k.max(0.0001)
+    if old.offset == 0 && old.scale != 0.0 && old.scale != 0.5 && old.scale != 1.0 && span > 0.0 { return udim((want / span * 10000.0).round() / 10000.0, 0) }
+    udim(old.scale, ((want - old.scale * span) / k).round().to_i32())
+}
+
+// Only the values that are no longer right, each where it was.
+priv fn Source.values(s: Source, one: Said, new: Vec<(u64, str)>) -> Vec<Patch> fails { Refusal } {
+    let out = Vec.new<Patch>()
+    for (n, text) in new {
+        if n >= one.args.len() { fail refusal("${one.key} n'a pas assez de valeurs") }
+        let a = one.args[n]
+        let old = s.text[a.from..a.to].clone()
+        if old == text || !a.computed && (std.num.parse_f32(old) ?? 0.5) == (std.num.parse_f32(text) ?? -0.5) { continue }
+        // A formula gives its value to others too: it is not replaced by a number.
+        if a.computed { fail refusal("${one.key} est calculé ici ($old) : change-le dans le texte") }
+        out.push(Patch { from: a.from, to: a.to, text: text.clone() })
+    }
+    out
+}
+
+pub fn dim_text(d: UDim2) -> str { "${short(d.x.scale)} ${d.x.offset} ${short(d.y.scale)} ${d.y.offset}" }
+
+priv fn Source.place(s: Source, seen: Layout, node: u64, want: Box) -> Vec<Patch> fails { Refusal } {
+    let n = s.doc.nodes[node]
+    if !is_gui_object(n.class_name) { fail refusal("${n.name} n'a pas de place à lui") }
+    let parent = n.parent.to_u64()
+    let now = seen.boxes[node]
+    let room = inner_box(s.doc, seen, parent)
+    let k = seen.boxes[parent].k
+    let own = (now.k / k.max(0.0001)).max(0.0001)
+    let (moves_x, moves_y) = ((want.w - now.abs.w).abs() > 0.49, (want.h - now.abs.h).abs() > 0.49)
+    let size = UDim2 { x: if moves_x { side(n.size.x, want.w / own, room.w, k) } else { n.size.x }, y: if moves_y { side(n.size.y, want.h / own, room.h, k) } else { n.size.y } }
+    let ruled = find_mod(s.doc, parent, "UIListLayout").is_some() || find_mod(s.doc, parent, "UIGridLayout").is_some()
+    // What an axis does not ask keeps its words.
+    let (w, h) = (if moves_x { want.w } else { now.abs.w }, if moves_y { want.h } else { now.abs.h })
+    let was = (now.abs.x + n.anchor.x * now.abs.w, now.abs.y + n.anchor.y * now.abs.h)
+    let to = (want.x + n.anchor.x * w, want.y + n.anchor.y * h)
+    let spot = UDim2 { x: if (to.0 - was.0).abs() > 0.49 { side(n.position.x, to.0 - room.x, room.w, k) } else { n.position.x }, y: if (to.1 - was.1).abs() > 0.49 { side(n.position.y, to.1 - room.y, room.h, k) } else { n.position.y } }
+    if ruled { spot = n.position }
+
+    let (at, big): (i64, i64) = (-1, -1)
+    for i in 0..s.said.len() {
+        let p = s.said[i]
+        if p.node != node || p.piece >= 0 { continue }
+        if p.key is "Position" | "At" | "Mid" | "Box" | "Whole" { at = i.to_i64() }
+        if p.key is "Size" | "SizeScale" | "SizeOffset" | "At" | "Mid" | "Box" | "Whole" { big = i.to_i64() }
+    }
+    let out = Vec.new<Patch>()
+    let added = Vec.new<str>()
+    for turn in 0u64..2 {
+        // First where, then how large.
+        let (v, old) = if turn == 0 { (spot, n.position) } else { (size, n.size) }
+        if v == old { continue }
+        let index = if turn == 0 { at } else { big }
+        let word = if turn == 0 { "Position" } else { "Size" }
+        if index < 0 { added.push("$word ${dim_text(v)}"); continue }
+        let p = s.said[index.to_u64()]
+        let first: u64 = if turn == 0 { 0 } else { 2 }
+        let fixed = v.x.scale == 0.0 && v.y.scale == 0.0
+        let more = if p.key == word { s.values(p, [(0, short(v.x.scale)), (1, "${v.x.offset}"), (2, short(v.y.scale)), (3, "${v.y.offset}")])? }
+            else if p.key is "At" | "Mid" && fixed { s.values(p, [(first, "${v.x.offset}"), (first + 1, "${v.y.offset}")])? }
+            else if p.key == "SizeOffset" && fixed { s.values(p, [(0, "${v.x.offset}"), (1, "${v.y.offset}")])? }
+            else if p.key == "SizeScale" && v.x.offset == 0 && v.y.offset == 0 { s.values(p, [(0, short(v.x.scale)), (1, short(v.y.scale))])? }
+            else if p.key == "Box" {
+                // This word only knows percents.
+                let (a, b) = if turn == 0 { ((to.0 - room.x) / room.w.max(1.0), (to.1 - room.y) / room.h.max(1.0)) } else { (w / own / room.w.max(1.0), h / own / room.h.max(1.0)) }
+                let (ax, ay) = if turn == 0 { ((to.0 - was.0).abs() > 0.49, (to.1 - was.1).abs() > 0.49) } else { (moves_x, moves_y) }
+                let some = Vec.new<(u64, str)>()
+                if ax { some.push((first, percent(a))) }
+                if ay { some.push((first + 1, percent(b))) }
+                s.values(p, some)?
+            }
+            else { added.push("$word ${dim_text(v)}"); Vec.new<Patch>() }
+        for m in move more { out.push(move m) }
+    }
+    if !added.is_empty() { out.push(s.say(node, std.text.join(added, "  "))?) }
+    out
+}
+
+// ------------------------------------------------------------------ the tree
+
+priv fn Source.whole(s: Source, node: u64) -> Body fails { Refusal } {
+    for b in s.bodies { if b.node == node && b.piece < 0 && b.kind == 0 { return b } }
+    fail refusal("${s.doc.path(node)} vient d'un morceau (piece) : cache-le avec Visible false, ou change le morceau")
+}
+
+// The bytes of an element with the comments just above it.
+priv fn Source.with_notes(s: Source, b: Body) -> u64 {
+    let (margin, alone) = margin_at(s.text, b.head)
+    let from = b.head
+    if !alone { return from }
+    from -= margin.len()
+    while from > 0 {
+        let up = from - 1
+        while up > 0 && s.text.byte(up - 1) != 10 { up -= 1 }
+        if !s.text[up..from].trim().starts_with("//") { break }
+        from = up
+    }
+    from
+}
+
+priv fn Source.free_name(s: Source, want: str) -> str {
+    let taken = Set.new<str>()
+    for n in s.doc.nodes { let _ = taken.insert(n.name.clone()) }
+    if !taken.contains(want) { return want.clone() }
+    let end = want.len()
+    while end > 1 && digit(want.byte(end - 1)) { end -= 1 }
+    let base = want[0..end].clone()
+    let n: u64 = 2
+    while taken.contains("$base$n") { n += 1 }
+    "$base$n"
+}
+
+// The same lines under another margin.
+priv fn margined(block: str, old: str, new: str) -> str {
+    let lines = block.split("\n")
+    for i in 0..lines.len() { if lines[i].starts_with(old) { lines[i] = "$new${lines[i][old.len()..lines[i].len()]}" } }
+    std.text.join(lines, "\n")
+}
+
+// Put an element on lines of its own at the end of this body.
+priv fn Source.inside(s: Source, parent: u64, block: str, old: str) -> Patch fails { Refusal } {
+    let .Some(b) = s.own_body(parent) else { fail refusal("${s.doc.path(parent)} vient d'un morceau (piece) : ajoute dans le morceau") }
+    let (close, alone) = margin_at(s.text, b.close)
+    let (head, _) = margin_at(s.text, b.head)
+    let mine = if alone { "$close  " } else { "$head  " }
+    let lines = margined(block, old, mine)
+    if alone { let from = b.close - close.len(); return Patch { from, to: from, text: "$mine$lines\n" } }
+    let from = b.close
+    while from > b.open + 1 && s.text.byte(from - 1) == 32 { from -= 1 }
+    Patch { from, to: b.close, text: "\n$mine$lines\n$head" }
+}
+
+// Every path written between quotes that began by `old` now begins by `new`.
+priv fn Source.follow(s: Source, old: str, new: str) -> Vec<Patch> {
+    let out = Vec.new<Patch>()
+    let seen = Set.new<u64>()
+    for p in s.said {
+        let linked = p.key.starts_with("NextSelection")
+        if !linked && p.key != "Does" || p.args.is_empty() || !seen.insert(p.from) { continue }
+        let a = p.args[p.args.len() - 1]
+        if a.computed || a.to <= a.from + 1 || s.text.byte(a.from) != 34 { continue }
+        let path = s.text[a.from + 1..a.to - 1].clone()
+        if path == old || path.starts_with("$old/") { out.push(Patch { from: a.from + 1, to: a.from + 1 + old.len(), text: new.clone() }) }
+    }
+    out
+}
+
+// The brothers of an element, as they are shown.
+priv fn Source.brothers(s: Source, node: u64) -> Vec<u64> {
+    let n = s.doc.nodes[node]
+    if n.parent < 0 { return s.doc.roots() }
+    let up = n.parent.to_u64()
+    let kids = gui_children(s.doc, up)
+    for class_name in ["UIListLayout", "UIGridLayout"] { if find_mod(s.doc, up, class_name) is .Some(l) { let rule = s.doc.nodes[l].sort_order.clone(); return sorted_by(s.doc, move kids, rule) } }
+    kids
+}
+
+priv fn Source.order(s: Source, node: u64, place: u64) -> Vec<Patch> fails { Refusal } {
+    let all = s.brothers(node)
+    let from: u64 = 0
+    for i in 0..all.len() { if all[i] == node { from = i } }
+    let to = std.num.clamp(place, 1, std.num.max(all.len(), 1)) - 1
+    if to == from { return [] }
+    let said = false
+    for a in all { if s.doc.nodes[a].layout_order != 0 { said = true } }
+    if said {
+        // They are numbered: the same numbers go to their new places.
+        let numbers = [s.doc.nodes[a].layout_order for a in all]
+        // Two that change places need two numbers; those after follow only if they must.
+        let (low_, high) = (std.num.min(from, to), std.num.max(from, to))
+        let pushed = false
+        for i in low_ + 1..numbers.len() {
+            if i > high && !pushed { break }
+            pushed = numbers[i] <= numbers[i - 1]
+            if pushed { numbers[i] = numbers[i - 1] + 1 }
+        }
+        let new = all.clone()
+        let _ = new.remove(from) catch { _ => fail refusal("cette place n'existe pas") }
+        new.insert(to, node) catch { _ => fail refusal("cette place n'existe pas") }
+        let out = Vec.new<Patch>()
+        for i in 0..new.len() { if s.doc.nodes[new[i]].layout_order != numbers[i] { for p in s.set(new[i], "LayoutOrder", "${numbers[i]}")? { out.push(Patch { from: p.from, to: p.to, text: p.text.clone() }) } } }
+        return out
+    }
+    let (mine, other) = (s.whole(node)?, s.whole(all[to])?)
+    if mine.again && mine.head == other.head { fail refusal("ces éléments viennent d'un seul repeat : leur ordre est celui du compte") }
+    let (start, (margin, alone)) = (s.with_notes(mine), margin_at(s.text, mine.head))
+    let block = s.text[start..mine.close + 1].clone()
+    let cut = if alone { gone(s.text, start, mine.close + 1) } else { gone(s.text, mine.head, mine.close + 1) }
+    if alone { let end = mine.close + 1; while end < s.text.len() && s.text.byte(end) == 32 { end += 1 }; if end < s.text.len() && s.text.byte(end) == 10 { cut = Patch { from: start, to: end + 1, text: "" } } else { cut = Patch { from: start, to: end, text: margin.clone() } } }
+    let lone = margin_at(s.text, other.head).1
+    if to > from {
+        let end = other.close + 1
+        return [cut, Patch { from: end, to: end, text: if alone && lone { "\n$block" } else { "  ${block.trim()}" } }]
+    }
+    let put = if lone { s.with_notes(other) } else { other.head }
+    [cut, Patch { from: put, to: put, text: if alone && lone { "$block\n" } else { "${block.trim()}  " } }]
+}
+
+/// What a new element says, so that it is seen at once in this screen.
+priv fn first_words(class_name: str, name: str) -> str {
+    match class_name {
+        "TextButton" => "Corner 10  Write GothamBold 18 ${quoted(name)}",
+        "TextLabel" => "Write GothamMedium 18 ${quoted(name)}",
+        "TextBox" => "Corner 8  Write Gotham 16 \"\"  PlaceholderText ${quoted(name)}",
+        "Frame" | "CanvasGroup" => "Corner 12",
+        "ScrollingFrame" => "Clear  CanvasSize 0 0 0 0  AutomaticCanvasSize Y  ScrollBarThickness 6",
+        "ImageLabel" => "Clear  Image \"\"  ScaleType Fit",
+        "ImageButton" => "Image \"\"  ScaleType Fit",
+        "UIListLayout" => "Padding 0 8  SortOrder LayoutOrder",
+        "UIGridLayout" => "CellSize 0 96 0 96  CellPadding 0 8 0 8  SortOrder LayoutOrder",
+        "UIPadding" => "Padding 0 12",
+        "UIStroke" => "Thickness 2",
+        _ => "",
+    }
+}
+
+/// Do one gesture on this text. `seen`: how it is on the device looked at.
+pub fn edit(s: Source, seen: Layout, line: str) -> Edited fails { Refusal } {
+    let o = order_of(line)?
+    if o.words.is_empty() { fail refusal("il manque une demande") }
+    let verb = o.words[0].clone()
+    if verb == "theme" {
+        if o.words.len() != 2 || theme_named(o.words[1]).is_none() { fail refusal("un thème est l'un de : ${std.text.join(theme_names(), ", ")}") }
+        let p = lex(s.text) catch { Invalid { reason, .. } => fail refusal(reason) }
+        for i in 3..p.stream.len() {
+            if p.stream[i].text == "theme" && p.stream[i - 1].text == "{" || p.stream[i].text == "theme" && p.stream[i - 2].text == "device" { return finish(s, [Patch { from: p.stream[i + 1].from, to: p.stream[i + 1].to, text: o.words[1].clone() }], [], 1)? }
+            if known_class(p.stream[i].text) { break }
+        }
+        return finish(s, [Patch { from: p.stream[2].to, to: p.stream[2].to, text: "\n  theme ${o.words[1]}" }], [], 1)?
+    }
+    if o.words.len() < 2 { fail refusal("il manque le nom d'un élément") }
+    if verb == "align" { return s.align(seen, o)? }
+    let path = o.words[1].clone()
+    let node = s.at(path)?
+    let many = s.shared(node)
+    match verb {
+        "place" | "nudge" => {
+            let b = seen.boxes[node].abs
+            let want = if verb == "nudge" { Box { x: b.x + o.number(2)?, y: b.y + o.number(3)?, w: b.w, h: b.h } } else { Box { x: o.number(2)?, y: o.number(3)?, w: o.number(4)?, h: o.number(5)? } }
+            if want.w < 0.0 || want.h < 0.0 { fail refusal("une taille est au moins 0") }
+            finish(s, s.place(seen, node, want)?, [path], many)?
+        },
+        "set" => {
+            if o.words.len() < 3 { fail refusal("set demande un élément, une propriété et sa valeur") }
+            finish(s, s.set(node, o.words[2], o.rest(3))?, [path], many)?
+        },
+        "unset" => {
+            if o.words.len() != 3 { fail refusal("unset demande un élément et une propriété") }
+            let out = Vec.new<Patch>()
+            for p in s.said { for (name, arg) in same_as(o.words[2]) { if p.node == node && p.key == name && (arg < 0 || name != "Write") && p.piece < 0 { let twice = false; for q in out { if q.from <= p.from && q.to >= p.to { twice = true } }; if !twice { out.push(gone(s.text, p.from, p.to)) } } } }
+            if out.is_empty() { fail refusal("le texte de $path ne dit rien de ${o.words[2]} : cela vient de Roblox, du thème ou de son morceau") }
+            finish(s, out, [path], many)?
+        },
+        "rename" => {
+            if o.words.len() != 3 || !is_name(o.words[2]) { fail refusal("un nom a des lettres, des chiffres et _, commence par une lettre, et n'est pas une classe") }
+            let b = s.whole(node)?
+            let cut = path.split("/")
+            cut[cut.len() - 1] = o.words[2].clone()
+            let new = std.text.join(cut, "/")
+            let out = s.follow(path, new)
+            out.push(Patch { from: b.name_from, to: b.name_to, text: if b.name_from == b.name_to { " ${o.words[2]}" } else { o.words[2].clone() } })
+            finish(s, out, [new], many)?
+        },
+        "copy" => {
+            let b = s.whole(node)?
+            let name = s.free_name(s.doc.nodes[node].name)
+            let (margin, alone) = margin_at(s.text, b.head)
+            let block = "${s.text[b.head..b.name_from]}${if b.name_from == b.name_to { " " } else { "" }}$name${s.text[b.name_to..b.close + 1]}"
+            let cut = path.split("/")
+            cut[cut.len() - 1] = name
+            let (new, end) = (std.text.join(cut, "/"), b.close + 1)
+            finish(s, [Patch { from: end, to: end, text: if alone { "\n$margin$block" } else { "  $block" } }], [new], many)?
+        },
+        "delete" => {
+            let b = s.whole(node)?
+            for p in s.said {
+                if !p.key.starts_with("NextSelection") || p.args.is_empty() { continue }
+                // A link to what leaves would point to nothing.
+                let to = s.text[p.args[0].from + 1..p.args[0].to - 1]
+                if (to == path || to.starts_with("$path/")) && !(s.doc.path(p.node) == path || s.doc.path(p.node).starts_with("$path/")) { fail refusal("la manette va de ${s.doc.path(p.node)} à cet élément : enlève ce lien d'abord") }
+            }
+            let up = if s.doc.nodes[node].parent < 0 { Vec.new<str>() } else { [s.doc.path(s.doc.nodes[node].parent.to_u64())].to_vec() }
+            finish(s, [gone(s.text, b.head, b.close + 1)], up, many)?
+        },
+        "order" => {
+            let n = o.number(2)?
+            if n < 1.0 { fail refusal("la première place est 1") }
+            finish(s, s.order(node, n.to_u64())?, [path], 1)?
+        },
+        "into" => {
+            if o.words.len() != 3 { fail refusal("into demande un élément et celui qui le reçoit") }
+            let to = s.at(o.words[2])?
+            let b = s.whole(node)?
+            let home = s.doc.nodes[to]
+            if to == node || o.words[2].starts_with("$path/") { fail refusal("un élément n'entre pas dans lui-même") }
+            if !is_gui_object(home.class_name) && !is_layer(home.class_name) || is_layer(s.doc.nodes[node].class_name) { fail refusal("${home.name} ne peut pas le recevoir") }
+            if s.doc.nodes[node].parent == to.to_i32() { return finish(s, [], [path], 1)? }
+            let name = s.doc.nodes[node].name.clone()
+            for c in home.children { if s.doc.nodes[c].name == name { fail refusal("${o.words[2]} a déjà un élément $name : change un nom d'abord") } }
+            let (margin, _) = margin_at(s.text, b.head)
+            let out = s.follow(path, "${o.words[2]}/$name")
+            out.retain { p => p.from < b.head || p.from > b.close }
+            out.push(gone(s.text, b.head, b.close + 1))
+            out.push(s.inside(to, s.text[b.head..b.close + 1], margin)?)
+            finish(s, out, ["${o.words[2]}/$name"], 1)?
+        },
+        "add" => {
+            if o.words.len() != 4 && o.words.len() != 8 { fail refusal("add demande : où, une classe, un nom, puis X Y L H") }
+            let class_name = o.words[2].clone()
+            if !is_gui_object(class_name) && !is_modifier(class_name) { fail refusal("$class_name ne s'ajoute pas dans un écran") }
+            let name = s.free_name(o.words[3])
+            if !is_name(name) && !is_modifier(class_name) { fail refusal("un nom a des lettres, des chiffres et _, commence par une lettre, et n'est pas une classe") }
+            let parts = Vec.new<str>()
+            if o.words.len() == 8 && is_gui_object(class_name) {
+                let (room, k) = (inner_box(s.doc, seen, node), seen.boxes[node].k.max(0.0001))
+                parts.push("At ${plain((o.number(4)? - room.x) / k)} ${plain((o.number(5)? - room.y) / k)} ${plain((o.number(6)? / k).max(1.0))} ${plain((o.number(7)? / k).max(1.0))}")
+            }
+            let words = first_words(class_name, o.words[3])
+            if !words.is_empty() { parts.push(words) }
+            let head = if is_modifier(class_name) { class_name.clone() } else { "$class_name $name" }
+            finish(s, [s.inside(node, "$head { ${std.text.join(parts, "  ")} }", "")?], ["$path/${if is_modifier(class_name) { class_name } else { name }}"], 1)?
+        },
+        "next" => {
+            if o.words.len() != 4 || !(o.words[2] is "Up" | "Down" | "Left" | "Right") { fail refusal("next demande : un bouton, Up, Down, Left ou Right, puis l'autre bouton, ou -") }
+            let key = "NextSelection${o.words[2]}"
+            if o.words[3] == "-" { return edit(s, seen, "unset ${o.rest(1).split(" ")[0]} $key")? }
+            let _ = s.at(o.words[3])?
+            finish(s, s.set(node, key, quoted(o.words[3]))?, [path], many)?
+        },
+        _ => fail refusal("« $verb » n'est pas un geste d'écran"),
+    }
+}
+
+priv fn start(seen: Layout, n: u64, across: bool) -> f32 { if across { seen.boxes[n].abs.x } else { seen.boxes[n].abs.y } }
+priv fn long(seen: Layout, n: u64, across: bool) -> f32 { if across { seen.boxes[n].abs.w } else { seen.boxes[n].abs.h } }
+
+priv fn Source.align(s: Source, seen: Layout, o: Order) -> Edited fails { Refusal } {
+    let way = o.words[1].clone()
+    if !(way is "left" | "center" | "right" | "top" | "middle" | "bottom" | "spreadx" | "spready") { fail refusal("align connaît left, center, right, top, middle, bottom, spreadx et spready") }
+    let all = Vec.new<u64>()
+    for p in o.words[2..o.words.len()] { all.push(s.at(p)?) }
+    if all.is_empty() { fail refusal("align demande des éléments") }
+    let out = Vec.new<Patch>()
+    let paths = o.words[2..o.words.len()].to_vec()
+    if way is "spreadx" | "spready" {
+        if all.len() < 3 { fail refusal("pour répartir, il en faut trois") }
+        let across = way == "spreadx"
+        for i in 1..all.len() { let j = i; while j > 0 && start(seen, all[j - 1], across) > start(seen, all[j], across) { let hold = all[j]; all[j] = all[j - 1]; all[j - 1] = hold; j -= 1 } }
+        let used: f32 = 0.0
+        for a in all { used += long(seen, a, across) }
+        let (first, last) = (all[0], all[all.len() - 1])
+        let gap = (start(seen, last, across) + long(seen, last, across) - start(seen, first, across) - used) / (all.len() - 1).to_f32()
+        let at = start(seen, first, across)
+        for a in all {
+            let b = seen.boxes[a].abs
+            for p in s.place(seen, a, if across { Box { x: at.round(), ..b } } else { Box { y: at.round(), ..b } })? { out.push(Patch { from: p.from, to: p.to, text: p.text.clone() }) }
+            at += long(seen, a, across) + gap
+        }
+        return finish(s, out, paths, 1)?
+    }
+    let alone = all.len() == 1
+    let on = if alone { inner_box(s.doc, seen, s.doc.nodes[all[0]].parent.to_u64()) } else { seen.boxes[all[0]].abs }
+    for a in all {
+        let b = seen.boxes[a].abs
+        match way {
+            "left" => { b.x = on.x }, "center" => { b.x = (on.x + (on.w - b.w) * 0.5).round() }, "right" => { b.x = on.x + on.w - b.w },
+            "top" => { b.y = on.y }, "middle" => { b.y = (on.y + (on.h - b.h) * 0.5).round() }, _ => { b.y = on.y + on.h - b.h },
+        }
+        for p in s.place(seen, a, b)? { out.push(Patch { from: p.from, to: p.to, text: p.text.clone() }) }
+    }
+    finish(s, out, paths, 1)?
+}
+
+// The real reader says whether the new text is a screen.
+priv fn finish(s: Source, move all: Vec<Patch>, chosen: Vec<str>, many: u64) -> Edited fails { Refusal } {
+    let text = patched(s.text, move all)
+    if text != s.text { let _ = parse(text) catch { Invalid { line, reason } => fail refusal("le texte ne se lirait plus, ligne $line : $reason") } }
+    Edited { text, chosen: chosen.clone(), many }
+}

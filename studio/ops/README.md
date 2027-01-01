@@ -121,6 +121,7 @@ Ce qui est un objet :
 | --- | --- | --- |
 | `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) ou `Angle` (RX RY RZ, degrés), `Shape` (block, ball, cylinder, wedge, corner), `Transparency` (0 à 1), `Material` (nom Roblox) |
 | `maps/*.place` | chaque modèle posé | `Position`, `Turn` ou `Angle`, `Model` |
+| `maps/*.pieces`, `pieces/*.piece` | chaque objet écrit et chaque pose ; un nom dans un autre est son chemin, `Toit/Pente` | `Position`, `Angle`, `Size`, `Name`, `Piece`, chaque réglage de la pièce, toute propriété ; l'intérieur d'une pose, ici seulement : `Toit/Pente.Color bleu`, `Cheminee enleve` ; une valeur vide rend à la pièce |
 | `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
 | `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |
 | jeu reçu de Roblox | chaque objet de la place | toute propriété que `studio/rbxl` sait écrire |
@@ -194,6 +195,8 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
 | `edit FICHIER AVANT APRÈS` | remplace des mots d’un texte du jeu, script et fiche compris ; `AVANT` doit y être une seule fois |
 | `create FICHIER TEXTE`, `remove FICHIER` | un fichier entier de `code/`, `maps/`, `ui/`… arrive ou s’en va |
+| `add FICHIER PIECE NOM X Y Z [QUARTS, ou RX RY RZ]` | pose une pièce dans une carte `.pieces` |
+| `text FICHIER EMPREINTE TEXTE` | pour les outils : un fichier entier, si son SHA-256 est encore EMPREINTE ; `-` : pas de fichier, avant ou après |
 | `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
 
 Dans une carte avec `arc` ou `ahead`, un bloc qu'aucune piste ne continue change seul, à l'octet près. Un bloc d'une piste, ou celui dont elle part, déplie cette piste en un `add` par bloc : les commentaires et les autres pistes restent, et `notes` le dit. Un fichier avec `select`, `delete`, `undo` ou `redo` est récrit en entier, et c'est dit aussi.

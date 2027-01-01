@@ -4,11 +4,11 @@
 
 ## Ce que veut le propriétaire
 
-Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir faire de bons jeux Roblox sans coder. Tout en Blood. Les écrans et leur confort (UI/UX) comptent le plus. Le plan et son ordre : [CAHIER-DES-CHARGES.md](CAHIER-DES-CHARGES.md).
+Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir faire de bons jeux Roblox sans coder. Tout en Blood. Les écrans et leur confort (UI/UX) comptent le plus. Ce qui manque le plus : [MANQUES.md](MANQUES.md).
 
 ## Démarrer
 
-1. Ouvrir ce dépôt. `main` contient tout depuis le 1er janvier 2027 ; le travail continue sur `claude/blood-studio-integration`, puis passe dans `main` avec l’accord du propriétaire.
+1. Ouvrir ce dépôt sur `claude/elegant-hopper-lkqaj4` : la version de travail, avec tout ce qui est réuni. `main` et `claude/blood-studio-integration` sont en retard d'elle ; elle y passe avec l'accord du propriétaire.
 2. `bash tools/cloud-setup.sh`, puis les commandes de [CLAUDE.md](../CLAUDE.md).
 3. `bash tools/integrate.sh` vérifie tout en quatre minutes environ et n'envoie que si tout passe. Avec des noms de tâches, il fusionne d'abord leurs branches.
 
@@ -16,11 +16,13 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 - Connecter GitHub à ce dépôt.
 - Hôtes à autoriser pour recevoir un jeu Roblox : `apis.roblox.com`, `fts.rbxcdn.com`, `contentdelivery.roblox.com`. Pour les visites et les votes : `games.roblox.com`. Facultatifs : `setup.rbxcdn.com`, `www.youtube.com`, `i.ytimg.com`.
-- Redonner la clé Roblox Open Cloud par le formulaire sécurisé, en-tête `x-api-key`, hôte `apis.roblox.com`. Jamais dans le chat ni dans le dépôt. Ne pas la donner aux agents du swarm.
+- Redonner la clé Roblox Open Cloud par le formulaire sécurisé, en-tête `x-api-key`, hôte `apis.roblox.com`. Jamais dans le chat ni dans le dépôt. Ne pas la donner aux agents du swarm. Sur l'ordinateur du propriétaire : page « Compte Roblox » de la fenêtre, ou `studio compte` ([studio/compte](../studio/compte/README.md)).
 
 ## Où on en est
 
 Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 8 styles de 11 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. Depuis le 1er janvier : cinq genres, thèmes, cartes en relief, langues, réglages de confort, pixel art et matières, films, équilibre sur trente jours, faux joueur qui triche et joue à deux, serveur MCP, état et historique d’un jeu. En vrai : seule la réception d'un jeu Roblox a été essayée.
+
+Réuni ensuite, sur la version de travail : la page « Compte Roblox » (clé, expériences, envoyer, recevoir, versions, chiffres) ; `studio ligne` (la ligne qui a fait une chose), `studio arret` (s'arrêter dans une partie et regarder) ; `studio script`, qui donne toutes les fautes en une réponse ; régler en jouant ; annuler tout ce qu'un outil écrit ; dialogues, comportements, grilles de tuiles, squelettes, blocs fusionnés en maillages, retouches de modèles ; animateur ; FBX de Blender ; `studio renomme` ; `studio poids` pour les téléphones ; un seul programme de 26 Mo pour 38 outils. Ce qui n'est pas encore branché attend dans des `correctifs/` : chacun a son auteur.
 
 La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout en Blood, sans écran, piloté par une IA. Chaque lot est découpé en tâches dans `swarm/tasks/` ; `build/studio swarm . 100 TACHES,ACTIVES` dit ce qui peut partir. `swarm/done/` contient ce qui est fusionné.
 
@@ -32,7 +34,7 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
 | Node (`agents/`) | ancien serveur ; 35 de ses 40 outils sont prouvés en Blood (`studio/mcp/README.md`) | à retirer après `rojo-blood` |
-| GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait la scène, les réglages, l'historique, jouer soi-même, les scripts, les outils ajoutés et l'envoi ; restent deux joueurs, ajouter un bloc, convertir, recevoir un jeu, compte et avatar (`studio/desk/README.md`) |
+| GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait tout ce que celle-ci faisait : [le tableau geste par geste](../studio/desk/README.md#ancienne-et-nouvelle-fenêtre) |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 
 `build/studio proof audit` refait ce relevé en lançant chaque commande. Tant que cette table n'est pas vide, le statut est « migration partielle ».

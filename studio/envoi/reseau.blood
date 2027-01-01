@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One request to Roblox, by curl or by the program of cloud/https, chosen by
+// STUDIO_HTTPS as in studio/cloud. The key goes through a pipe: never in the
+// arguments, on the disk or in an answer. Nothing is sent twice from here.
+namespace envoi
+
+priv const MOST: u64 = 8_388_608
+priv const SECOND: u64 = 1_000_000_000
+// `studio` stops a tool after ten minutes: this one ends before, by itself.
+priv const PATIENCE: u64 = 540
+
+// The shell keeps the options, up to an empty line, and gives them to curl on
+// another pipe. What follows on standard input is the body.
+priv const WITH_BODY: str = "exec 4<&0\nc=\nwhile IFS= read -r l && [ -n \"$$l\" ]; do c=\"$$c$$l\n\"; done\nprintf %s \"$$c\" | curl -q -K /dev/fd/3 3<&0 0<&4\n"
+
+// Three hosts of Roblox, or the false one of the tests for all.
+priv struct Site { api: str, creations: str, badges: str, local: bool, key: str, tool: str, end: u64, settle: i64 }
+
+// `exit` is the status of curl: 0 only when the whole answer came.
+pub struct Reply { exit: u8, status: u64, retry: u64, body: str }
+
+pub fn Reply.good(r: Reply) -> bool { r.exit == 0 && r.status >= 200 && r.status < 300 }
+
+// Roblox read the request and did nothing of it.
+pub fn Reply.refused(r: Reply) -> bool { [400u64, 401, 403, 404, 409, 413, 415, 422, 429].to_vec().contains(r.status) }
+
+// Nothing left this machine.
+pub fn Reply.never(r: Reply) -> bool { r.status == 0 && [5u8, 6, 7, 35, 60, 77, 126, 127].to_vec().contains(r.exit) }
+
+priv fn connect() -> Site needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Stop } {
+    let found = compte.key() catch { compte.Refused { why } => fail Stop { why: "$why Rien n'a été envoyé." } }
+    let .Some(compte.Key { text: key, .. }) = found else { fail Stop { why: "${compte.missing()} Rien n'a été envoyé." } }
+    let tool = (std.sys.Env.var("STUDIO_HTTPS") ?? "").clone()
+    if tool == "curl" { tool = "" }
+    // A name alone would be looked for in PATH: this program receives the key.
+    if !tool.is_empty() && !tool.starts_with("/") { fail Stop { why: "STUDIO_HTTPS doit valoir curl ou le chemin complet de bloodstudio-https." } }
+    let end = std.sys.Clock.now() + PATIENCE * SECOND
+    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else {
+        return Site { api: "https://apis.roblox.com", creations: "https://itemconfiguration.roblox.com", badges: "https://badges.roblox.com", local: false, key, tool, end, settle: 600 }
+    }
+    // Never fall back to the real Roblox when a test address is wrong.
+    let port = if server.starts_with("http://127.0.0.1:") { std.num.parse_u64(server[17..server.len()]) ?? 0 } else { 0 }
+    if port < 1 || port > 65535 { fail Stop { why: "STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT." } }
+    // The tests do not wait ten minutes.
+    let settle = std.num.parse_i64(std.sys.Env.var("STUDIO_ENVOI_ATTENTE") ?? "") ?? 2
+    Site { api: server.clone(), creations: server.clone(), badges: server.clone(), local: true, key, tool, end, settle }
+}
+
+priv fn option(mut out: str, name: str, value: str) { out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n") }
+
+priv fn exchange(s: Site, method: str, url: str, content: str, body: [u8]) -> Reply needs { std.sys.Process } {
+    let seconds: u64 = if body.len() > 1_000_000 { 300 } else { 60 }
+    let (words, config): (Vec<str>, str) = ([], "")
+    if !s.tool.is_empty() {
+        words = [s.tool.clone()]
+        config = "method $method\nurl $url\nlimit $MOST\nconnect 15\nmost $seconds\nkey ${s.key}\n"
+        if !body.is_empty() { config.push("content $content\n") }
+        config.push("\n")
+    } else {
+        config = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+        // Redirects are never followed, so the key stays with its host.
+        option(mut config, "proto", if s.local { "=http" } else { "=https" })
+        if s.local { option(mut config, "noproxy", "127.0.0.1") }
+        option(mut config, "connect-timeout", "15")
+        option(mut config, "max-time", "$seconds")
+        option(mut config, "max-filesize", "$MOST")
+        option(mut config, "user-agent", "BloodStudio")
+        option(mut config, "request", method)
+        option(mut config, "url", url)
+        option(mut config, "header", "x-api-key: ${s.key}")
+        if body.is_empty() { words = ["curl", "-q", "-K", "-"] } else {
+            option(mut config, "header", "Content-Type: $content")
+            option(mut config, "header", "Expect:")
+            option(mut config, "data-binary", "@-")
+            config.push("\n")
+            words = ["sh", "-c", WITH_BODY.clone()]
+        }
+    }
+    let missing: u8 = if s.tool.is_empty() { 127 } else { 126 }
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let raw = std.bytes.Bytes.new()
+        // Roblox may refuse before it has read everything: its answer still counts.
+        let whole = try { child.write_all(std.bytes.of_str(config))?; child.write_all(body)?; true } catch { std.sys.IoError { .. } => false }
+        let fits = try { child.close_stdin(); while raw.len() <= 2 * MOST && child.read_stdout_some(mut raw)? > 0 {}; raw.len() <= 2 * MOST } catch { std.sys.IoError { .. } => false }
+        if !fits { std.sys.IoChild.abort(move child); return Reply { exit: 63, status: 0, retry: 0, body: "" } }
+        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => if code == 0 && !whole { 55 } else { code }, _ => 1 }
+        parse_reply(raw.view_of(), exit)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Reply { exit: missing, status: 0, retry: 0, body: "" },
+        // It may have spoken before this trouble: not one of the sure cases.
+        std.sys.IoError { .. } => Reply { exit: 1, status: 0, retry: 0, body: "" },
+    }
+}
+
+// Each header block that `--include` wrote, then the body.
+priv fn parse_reply(raw: [u8], exit: u8) -> Reply {
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if !std.bytes.starts_with(raw[at..raw.len()], "HTTP/") || end == raw.len() { break }
+        let head = std.text.from_utf8_lossy(raw[at..end])
+        at = end + 4
+        let words = std.text.split_whitespace(head)
+        let status = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        if status >= 100 && status < 200 { continue }
+        let retry: u64 = 0
+        for line in head.lines() {
+            let colon = line.find(":") ?? continue
+            if std.text.lower(line[0..colon]) == "retry-after" { retry = std.num.parse_u64(line[colon + 1..line.len()].trim()) ?? 3600 }
+        }
+        return Reply { exit, status, retry, body: std.text.from_utf8_lossy(raw[at..raw.len()]) }
+    }
+    Reply { exit: if exit == 0 { 1 } else { exit }, status: 0, retry: 0, body: "" }
+}
+
+priv fn time_left(s: Site) -> bool needs { std.sys.Clock } { std.sys.Clock.now() < s.end }
+
+// Roblox says « too many »: it did nothing, so the same request may go again after the wait it asks for.
+priv fn slow_down(s: Site, method: str, url: str, content: str, body: [u8]) -> Reply needs { std.sys.Process, std.sys.Clock } {
+    let r = exchange(s, method, url, content, body)
+    for _ in 0..5 {
+        let wait = if r.retry > 0 { r.retry } else { 5u64 }
+        if r.status != 429 || wait > 60 || std.sys.Clock.now() + wait * SECOND > s.end { break }
+        std.sys.Clock.sleep(std.time.seconds(wait.to_i64()))
+        r = exchange(s, method, url, content, body)
+    }
+    r
+}
+
+// A question changes nothing: it may be asked again after any trouble.
+priv fn get(s: Site, url: str) -> Reply needs { std.sys.Process, std.sys.Clock } {
+    let r = slow_down(s, "GET", url, "", [])
+    for i in 1i64..4 {
+        if r.good() || (r.status > 0 && r.status < 500 && r.exit == 0) || r.never() || !time_left(s) { break }
+        std.sys.Clock.sleep(std.time.millis(300 * i * i))
+        r = slow_down(s, "GET", url, "", [])
+    }
+    r
+}
+
+// Text from Roblox, on one line and without the key.
+priv fn clean(s: Site, text: str) -> str {
+    let out = ""
+    for c in text.replace(s.key, "***").chars() { if c >= 32 && c != 127 && out.len() < 200 { std.text.push_char(mut out, c) } else if c < 32 { out.push(" ") } }
+    out.trim().clone()
+}
+
+@derive(std.Json)
+priv struct Problem { message: Option<str> = Option.None }
+
+@derive(std.Json)
+priv struct Problems { message: Option<str> = Option.None, errorMessage: Option<str> = Option.None, hint: Option<str> = Option.None, errors: Option<Vec<Problem>> = Option.None }
+
+// Why Roblox said no, for a person. `right` is the permission that the key needs.
+priv fn reason(s: Site, r: Reply, right: str) -> str {
+    let more = ""
+    if (try std.json.decode<Problems>(r.body)) is .Ok(p) {
+        more = (p.message ?? (p.errorMessage ?? "")).clone()
+        if more.is_empty() { for e in p.errors ?? [] { if e.message is .Some(m) { more = m.clone() } } }
+    }
+    more = clean(s, more)
+    let out = if r.status == 401 { "clé refusée par Roblox : build/studio compte essaie" }
+        else if r.status == 403 { "accès refusé : la clé doit avoir la permission $right, pour ce jeu et ce créateur" }
+        else if r.status == 404 { "introuvable sur Roblox : vérifier les numéros de la cible" }
+        else if r.status == 429 { "limite de Roblox atteinte${if r.retry > 0 { " : attendre ${r.retry} s" } else { "" }}" }
+        else if r.status >= 500 { "Roblox est en panne (${r.status})" }
+        else if r.exit == 127 { "la commande curl est introuvable" }
+        else if r.exit == 126 { "le programme de STUDIO_HTTPS est introuvable" }
+        else if r.never() { "Roblox est injoignable" }
+        else if r.status == 0 || r.exit != 0 { "la réponse de Roblox s'est perdue" }
+        else { "refusé par Roblox (${r.status})" }
+    if more.is_empty() { out } else { "$out. Roblox : $more" }
+}
+
+// A form, part by part. The name of a file never comes from a person.
+pub struct Form { mark: str, out: std.bytes.Bytes }
+
+pub fn Form.new(data: [u8], words: Vec<str>) -> Form {
+    let n: u64 = 0
+    while true {
+        let mark = "BloodStudio-$n"
+        let inside = std.bytes.find(data, 0, data.len(), mark) < data.len()
+        for w in words { if w.contains(mark) { inside = true } }
+        if !inside { return Form { mark, out: std.bytes.Bytes.with_capacity(data.len() + 2000) } }
+        n += 1
+    }
+    Form { mark: "", out: std.bytes.Bytes.new() }
+}
+
+pub fn Form.field(mut f: Form, name: str, value: str) { f.out.push_str("--${f.mark}\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n") }
+
+pub fn Form.file(mut f: Form, name: str, file: str, mime: str, data: [u8]) {
+    f.out.push_str("--${f.mark}\r\nContent-Disposition: form-data; name=\"$name\"; filename=\"$file\"\r\nContent-Type: $mime\r\n\r\n")
+    f.out.push_bytes(data)
+    f.out.push_str("\r\n")
+}
+
+priv fn send(s: Site, method: str, url: str, move f: Form) -> Reply needs { std.sys.Process, std.sys.Clock } {
+    f.out.push_str("--${f.mark}--\r\n")
+    slow_down(s, method, url, "multipart/form-data; boundary=${f.mark}", f.out.view_of())
+}

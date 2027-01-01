@@ -1,6 +1,6 @@
 # cloud : Roblox Open Cloud
 
-La clé est lue dans `ROBLOX_API_KEY`. Une seule fonction, `way` dans `transport.blood`, choisit le programme qui parle HTTPS, avec `HTTPS_PROXY` et les certificats du système :
+La clé vient de [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle gardée sur cet ordinateur. Une seule fonction, `way` dans `transport.blood`, choisit le programme qui parle HTTPS, avec `HTTPS_PROXY` et les certificats du système :
 
 | `STUDIO_HTTPS` | Programme |
 | --- | --- |
@@ -17,6 +17,9 @@ La clé est lue dans `ROBLOX_API_KEY`. Une seule fonction, `way` dans `transport
 | `upload` brouillon | `PATCH /assets/v1/assets/{place}`, puis `GET /assets/v1/operations/{id}` | `universe-places:write` |
 | `upload` publié | même requête | `universe:publish` |
 | `rollback` | `POST /assets/v1/assets/{place}/versions:rollback` | `universe-places:write` |
+| `history` | la même que `latest` : vingt versions, leur date, et celle que les joueurs voient | `asset:read` |
+| `passport` | `POST /api-keys/v1/introspect`, la clé dans le corps | aucune |
+| `person_named`, `person_numbered`, `experiences`, `experiences_numbered`, `universe_of` | pages publiques de `users`, `games` et `apis.roblox.com` | sans la clé |
 | `create` | `POST /universes/v1/universes/create`, puis `PATCH /cloud/v2/universes/{u}/places/{p}` pour le nom | `universe:write`, `universe.place:write` |
 
 - Une lecture qui reçoit 429 ou 503 attend `retry-after` (60 s au plus ; sans cet en-tête, 5 s ou 1 s), quatre fois au plus. Une écriture n'est jamais renvoyée.

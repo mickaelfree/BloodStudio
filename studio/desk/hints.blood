@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the studio knows of the script being written (`studio/lsp`): what may come next,
+// what a name is, where it is made and used, and another name for it everywhere.
+namespace desk
+
+const F1: u32 = 0xffbe
+const F2: u32 = 0xffbf
+const F12: u32 = 0xffc9
+priv const OFFERED: u64 = 8
+
+struct Hints {
+    brain: Option<lsp.Session>, root: str,
+    // What may be written here, the chosen one, and where its word starts in the line.
+    offers: Vec<lsp.Offer>, at: u64, from: u64,
+    // A few lines under the pointer: what a name is, or the call being written.
+    card: Vec<str>,
+    // The new name being written.
+    naming: Option<str>,
+    // Where the list was drawn last, for the hand.
+    box: Rect,
+}
+
+fn Hints.new() -> Hints { Hints { brain: .None, root: "", offers: [], at: 0, from: 0, card: [], naming: .None, box: rect(0, 0, 0, 0) } }
+
+/// Read the scripts and the objects of the game, once. Without the table of Roblox, nothing is offered.
+fn Desk.wake(mut d: Desk) needs { std.sys.Fs, std.sys.Env } {
+    if d.code.hints.brain.is_some() && d.code.hints.root == d.g.root { return }
+    d.code.hints = Hints.new()
+    d.code.hints.root = d.g.root.clone()
+    let table = api.table_here() catch { api.Problem { .. } => return }
+    d.code.hints.brain = .Some(lsp.open(move table, lsp.files_in(d.g.root)))
+}
+
+// The place of the pointer in the whole text.
+priv fn Page.offset(p: Page, m: Mark) -> u64 { let n = m.x; for y in 0..m.y { n += p.lines[y].len() + 1 }; n }
+
+// The text as it is now, its place among the files, and the pointer. Its faults are marked again.
+priv fn Desk.told_brain(mut d: Desk) -> Option<(u64, u64)> {
+    let .Some(old) = d.code.page else { return .None }
+    let p = old.clone()
+    if d.code.hints.brain.is_none() { return .None }
+    let b = std.mem.replace(mut d.code.hints.brain, .None) ?? return .None
+    b.change(p.path, std.text.join(p.lines, "\n"))
+    let f = b.by_path.lookup(p.path) ?? lsp.NONE
+    d.code.hints.brain = .Some(move b)
+    if f == lsp.NONE { return .None }
+    .Some((f, p.offset(p.at)))
+}
+
+/// After a key in the text: the faults that are certain, and what may come next.
+fn Desk.hint_typed(mut d: Desk, sign: u32) {
+    d.code.hints.card = []
+    let was = !d.code.hints.offers.is_empty()
+    d.code.hints.offers = []
+    let .Some((f, at)) = d.told_brain() else { return }
+    let .Some(old) = d.code.page else { return }
+    let p = old.clone()
+    let b = std.mem.replace(mut d.code.hints.brain, .None) ?? return
+    // The line being written is not finished: it is not blamed yet.
+    p.fault = .None
+    for w in b.errors(f) {
+        let y = lsp.line_number(b.files[f].src, w.from) - 1
+        if w.level < 4 && y != p.at.y && p.fault.is_none() { p.fault = .Some((y, w.why.clone())) }
+    }
+    let t = p.line(p.at.y)
+    let from = p.at.x
+    while from > 0 && in_word(t.byte(from - 1)) && t.byte(from - 1) < 128 { from -= 1 }
+    let after = if from > 0 { t.byte(from - 1) } else { 32u8 }
+    let asks = if sign == BACKSPACE { was } else { sign > 32 && sign < 127 || sign == 0 }
+    if asks && (from < p.at.x || (after is 46 | 58 | 34) || sign == 0) {
+        d.code.hints.offers = b.complete(f, at)
+        // The word is whole already.
+        if d.code.hints.offers.len() == 1 { if d.code.hints.offers[0].label == t[from..p.at.x] { d.code.hints.offers = [] } }
+        d.code.hints.at = 0
+        d.code.hints.from = from
+    }
+    if d.code.hints.offers.is_empty() { if b.help(f, at) is .Some(h) { d.code.hints.card = if h.text.is_empty() { [h.label.clone()] } else { [h.label.clone(), h.text.split("\n")[0].clone()] } } }
+    d.code.hints.brain = .Some(move b)
+    d.code.page = .Some(move p)
+}
+
+fn Desk.no_hint(mut d: Desk) { d.code.hints.offers = []; d.code.hints.card = [] }
+
+// Put the chosen word, and the line that it needs at the top.
+priv fn Desk.accept(mut d: Desk) {
+    let h = d.code.hints.offers[d.code.hints.at].clone()
+    let .Some(old) = d.code.page else { return }
+    let p = old.clone()
+    p.from = .Some(Mark { y: p.at.y, x: d.code.hints.from })
+    p.write(h.label, false)
+    if h.at != lsp.NONE {
+        let (n, y) = (h.at, 0u64)
+        while y + 1 < p.lines.len() && n > p.lines[y].len() { n -= p.lines[y].len() + 1; y += 1 }
+        let back = Mark { y: p.at.y + 1, x: p.at.x }
+        p.at = Mark { y, x: std.num.min(n, p.lines[y].len()) }
+        p.write(h.line, false)
+        p.at = back
+    }
+    d.code.page = .Some(move p)
+    d.hint_typed(0xffff)
+    d.no_hint()
+    d.follow_mark()
+}
+
+/// A key that the help takes for itself. False: it goes on to the text.
+fn Desk.key_in_hints(mut d: Desk, sign: u32, held: u16) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let (control, shift) = ((held & CONTROL) != 0, (held & SHIFT) != 0)
+    if d.code.hints.naming is .Some(old) {
+        let text = old.clone()
+        if sign == ESCAPE { d.code.hints.naming = .None; d.say("Rien n'a changé.") }
+        else if sign == ENTER { d.code.hints.naming = .None; d.rename_all(text) }
+        else { d.code.hints.naming = .Some(if sign == BACKSPACE { if control { "" } else { without_last(text) } } else if !control && sign > 32 && sign < 127 { "$text${sign_text(sign) ?? ""}" } else { text }) }
+        return true
+    }
+    if sign == F1 { let _ = d.act_hints("card"); return true }
+    if sign == F2 { let _ = d.act_hints("rename"); return true }
+    if sign == F12 { let _ = d.act_hints(if shift { "uses" } else { "goto" }); return true }
+    if control && sign == 32 { d.wake(); d.hint_typed(0); if d.code.hints.offers.is_empty() { d.say("Rien de connu à écrire ici.") }; return true }
+    if d.code.hints.offers.is_empty() || control {
+        if sign == ESCAPE && !d.code.hints.card.is_empty() { d.no_hint(); return true }
+        return false
+    }
+    let many = d.code.hints.offers.len()
+    if sign == DOWN { d.code.hints.at = (d.code.hints.at + 1) % many } else if sign == UP { d.code.hints.at = (d.code.hints.at + many - 1) % many }
+    else if sign == ENTER || sign == TAB { d.accept() } else if sign == ESCAPE { d.no_hint() } else { return false }
+    true
+}
+
+/// The same by the menu.
+fn Desk.act_hints(mut d: Desk, key: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !(key is "goto" | "uses" | "rename" | "card") { return false }
+    d.menu = false
+    d.focus = "text"
+    d.code.typing = true
+    d.wake()
+    d.no_hint()
+    let .Some((f, at)) = d.told_brain() else { d.warn("La table de Roblox manque à côté du studio : aucune aide."); return true }
+    let b = std.mem.replace(mut d.code.hints.brain, .None) ?? return true
+    match key {
+        "card" => {
+            let page = b.page(b.target(f, at))
+            if page.title.is_empty() { d.say("Rien de sûr sur ce mot.") } else {
+                let out: Vec<str> = [page.title.clone()]
+                for line in page.text.split("\n") { if !line.trim().is_empty() && out.len() < 5 { out.push("${line.trim()}") } }
+                if !page.trap.is_empty() { out.push("Piège : ${page.trap}") }
+                if !page.where_.is_empty() { out.push(page.where_.clone()) }
+                d.code.hints.card = out
+            }
+        }
+        "rename" => {
+            let page = b.target(f, at)
+            let busy = if d.code.page is .Some(p) { p.changed() } else { false }
+            if busy { d.warn("Enregistre d'abord, Ctrl S : renommer écrit dans plusieurs scripts.") }
+            else if page is .Local { .. } | .Field { .. } | .Shared { .. } { d.code.hints.naming = .Some(""); d.say("Le nouveau nom, puis Entrée. Échap : ne rien changer.") }
+            else { d.warn("Ce mot n'est pas un nom de tes scripts.") }
+        }
+        "goto" => {
+            let spots = b.definition(f, at)
+            if spots.is_empty() { d.say("Son origine n'est pas dans ce jeu.") } else {
+                let one = spots[0].clone()
+                d.code.hints.brain = .Some(move b)
+                if is_script(one.path) { d.open_script(one.path, one.line); if !d.bad { d.say("${one.path}, ligne ${one.line}.") } } else { d.say("Fait dans ${one.path}, ligne ${one.line}.") }
+                return true
+            }
+        }
+        _ => {
+            let all = b.uses(f, at)
+            d.code.hits = []
+            for one in all.spots { d.code.hits.push(Hit { path: one.path.clone(), line: one.line, text: line_of_text(b, one.path, one.line) }) }
+            let many = d.code.hits.len()
+            if many == 0 { d.say("Ce mot n'est employé nulle part de sûr.") } else {
+                d.code.wide = true
+                d.code.scroll = 0
+                d.code.typing = false
+                d.focus = "hit:0"
+                let more = if all.doubts.is_empty() { "" } else { " ${all.doubts.len()} autres ne sont pas sûrs." }
+                d.say("« ${all.name} » : $many endroit${if many > 1 { "s" } else { "" }}.$more Entrée : y aller. Échap : revenir.")
+            }
+        }
+    }
+    d.code.hints.brain = .Some(move b)
+    true
+}
+
+priv fn line_of_text(b: lsp.Session, path: str, line: u64) -> str {
+    let f = b.by_path.lookup(path) ?? return path.clone()
+    let all = b.files[f].src.split("\n")
+    if line >= 1 && line <= all.len() { "${all[line - 1].trim()}" } else { path.clone() }
+}
+
+// Every file is written, or none: a file that changed on the disk stops it all.
+priv fn Desk.rename_all(mut d: Desk, name: str) needs { std.sys.Fs, std.sys.Env } {
+    let .Some((f, at)) = d.told_brain() else { return }
+    let b = std.mem.replace(mut d.code.hints.brain, .None) ?? return
+    let r = b.rename(f, at, name)
+    let (files, why) = (if r.why.is_empty() { b.rewritten(r) } else { [] }, r.why.clone())
+    if why.is_empty() && !r.doubts.is_empty() { why = "${r.doubts.len()} endroits disent peut-être le même nom, dont ${r.doubts[0].path} ligne ${r.doubts[0].line} : rien n'est renommé" }
+    for (path, _) in files {
+        let now = std.sys.Fs.read_text("${d.g.root}/$path") ?? ""
+        if why.is_empty() && (!d.safe(path) || now.replace("\r\n", "\n") != b.files[b.by_path.lookup(path) ?? 0].src.replace("\r\n", "\n")) { why = "$path a changé entre-temps : rien n'est renommé" }
+    }
+    if why.is_empty() {
+        for (path, text) in files {
+            std.sys.Fs.write_atomic("${d.g.root}/$path", text) catch { std.sys.IoError { kind, .. } => { why = "$path ne s'écrit pas : $kind"; break } }
+            b.change(path, text)
+        }
+    }
+    d.code.hints.brain = .Some(move b)
+    if !why.is_empty() { d.warn("$why."); return }
+    d.refresh_page()
+    d.say("Renommé à ${r.spots.len()} endroits, dans ${files.len()} script${if files.len() > 1 { "s" } else { "" }}. F2 encore pour revenir.")
+}
+
+/// The list is touched: this word. False when the hand is elsewhere.
+fn Desk.touch_hint(mut d: Desk, x: i32, y: i32) -> bool {
+    if d.code.hints.offers.is_empty() || !d.code.hints.box.holds(x, y) { return false }
+    let first = first_row(d.code.hints)
+    let n = first + ((y - d.code.hints.box.y) / d.p(28)).to_u64()
+    if n < d.code.hints.offers.len() { d.code.hints.at = n; d.accept() }
+    true
+}
+
+priv fn first_row(h: Hints) -> u64 { if h.at < OFFERED { 0 } else { h.at + 1 - OFFERED } }
+
+/// Where the list goes: under the pointer, or over it at the bottom of the window.
+fn Painter.place_hints(k: Painter, mut d: Desk) {
+    let .Some(p) = d.code.page else { return }
+    let many = std.num.min(d.code.hints.offers.len(), OFFERED).to_i32()
+    if many == 0 { return }
+    let (b, t) = (d.code_box(), p.line(p.at.y))
+    let x = b.x + d.p(64) - p.side + k.ink.plain.row_width(t[0..std.num.min(d.code.hints.from, t.len())].clone(), 15.0 * d.zoom, indent_of(t)).to_i32()
+    let y = b.y + d.p(4) + (p.row_of(p.at.y).to_i32() - p.top + 1) * d.p(24)
+    let (w, h) = (std.num.min(d.p(460), b.w - d.p(16)), many * d.p(28))
+    d.code.hints.box = rect(std.num.max(std.num.min(x - d.p(8), b.x + b.w - w - d.p(8)), b.x + d.p(8)), if y + h > b.y + b.h { y - d.p(26) - h } else { y }, w, h)
+}
+
+fn Painter.hints(mut k: Painter, mut s: Sheet, d: Desk, c: Inks) {
+    let h = d.code.hints
+    let (z, i) = (d.zoom, code_inks(d.dark))
+    let b = d.code_box()
+    if !h.offers.is_empty() {
+        let (r, first) = (h.box, first_row(h))
+        s.soft(rect(r.x - d.p(2), r.y - d.p(2), r.w + d.p(4), r.h + d.p(4)), d.p(8), c.line, 255)
+        s.soft(r, d.p(6), c.panel, 255)
+        for n in 0..OFFERED {
+            if first + n >= h.offers.len() { break }
+            let (one, y) = (h.offers[first + n].clone(), r.y + n.to_i32() * d.p(28))
+            if first + n == h.at { s.soft(rect(r.x + d.p(2), y + d.p(1), r.w - d.p(4), d.p(26)), d.p(5), i.chosen, 255) }
+            s.write(mut k.ink.bold, one.label, 15.0 * z, r.x + d.p(10), y + d.p(19), c.text)
+            let used = k.ink.bold.width(one.label, 15.0 * z).ceil().to_i32() + d.p(26)
+            let said = if one.detail.is_empty() { one.kind.clone() } else { one.detail.clone() }
+            let room = r.w - used - d.p(10)
+            if room > d.p(30) { let text = k.ink.plain.fit(said, 14.0 * z, room.to_f32()); s.write(mut k.ink.plain, text, 14.0 * z, r.x + used, y + d.p(19), c.dim) }
+        }
+        return
+    }
+    let lines: Vec<str> = if h.naming is .Some(text) { ["Nouveau nom : ${text}▏"] } else { h.card.clone() }
+    if lines.is_empty() { return }
+    let .Some(p) = d.code.page else { return }
+    let wide = 0i32
+    for t in lines { wide = std.num.max(wide, k.ink.bold.width(t, 14.0 * z).ceil().to_i32()) }
+    let w = std.num.min(wide + d.p(24), b.w - d.p(80))
+    let tall = lines.len().to_i32() * d.p(24) + d.p(8)
+    let under = b.y + d.p(4) + (p.row_of(p.at.y).to_i32() - p.top + 1) * d.p(24) + d.p(4)
+    let y = if under + tall > b.y + b.h { under - d.p(32) - tall } else { under }
+    s.soft(rect(b.x + d.p(62), y - d.p(2), w + d.p(4), tall + d.p(4)), d.p(8), c.line, 255)
+    s.soft(rect(b.x + d.p(64), y, w, tall), d.p(6), c.panel, 255)
+    for n in 0..lines.len() {
+        let text = k.ink.bold.fit(lines[n], 14.0 * z, (w - d.p(20)).to_f32())
+        s.write(mut k.ink.bold, text, 14.0 * z, b.x + d.p(76), y + d.p(21) + n.to_i32() * d.p(24), if n == 0 { c.text } else { c.dim })
+    }
+}
