@@ -5,7 +5,7 @@
 # can reach Roblox.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 fail() { echo "studio_models: $1" >&2; exit 1; }
 
 # The viewer is not yet a member of studio/workspace.blood: build it in a copy.
@@ -15,7 +15,7 @@ rm -rf "${build:?}/src" "${build:?}/out"
 mkdir -p "$build/src/vendor" "$build/out/a" "$build/out/b"
 for name in rbxl mesh render model vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
 rm -rf "$build/src/render/cli"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "model", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "model", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src/model" && blood check >&2 && blood lint 2>&1 | { grep -E "model/|ok:" || true; } >&2) & checked=$!
 (cd "$build/src" && blood build --release model_view.main --opt 3 -o ../studio-model >&2) & viewed=$!
