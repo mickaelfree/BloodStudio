@@ -71,4 +71,3 @@ Les lecteurs et les limites sont ceux de [`studio media`](../media/README.md), a
 | `files.blood` | lire et juger les fichiers, une fois tant que leurs octets ne changent pas (`build/contenus.faits`) |
 | `speaker.blood` | mêler les sons, les écrire ou les faire entendre |
 | `main.blood` | la commande, et la table que `studio` lit |
-| `correctifs/` | ce qui change dans les dossiers tenus par d'autres, un fichier par dossier, `forge` après celui de `studio/envoi` |
