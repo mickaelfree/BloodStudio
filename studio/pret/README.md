@@ -26,6 +26,8 @@ build/studio pret niveaux JEU [DOSSIER]     ce que dessinent un bon ordinateur e
 
 « À faire » : une commande ou une correction suffit. « À revoir » : une personne décide (une licence, un prix, un son à envoyer). Un sujet de la note devient « à faire » à partir de cinq points perdus. À la fin viennent les réponses préparées pour le questionnaire d'âge.
 
+L'étape 1 est faite quand chaque geste de l'idée est joué ; sans idée dans le jeu, quand sa fiche est écrite.
+
 ## Publier sans risque
 
 Les scripts sont lus comme des arbres, en Blood comme en Luau. La valeur qu'envoie un client est suivie de fonction en fonction, d'un script à l'autre, jusqu'à un contrôle ou jusqu'à l'argent.
