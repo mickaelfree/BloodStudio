@@ -12,6 +12,7 @@ Français ou anglais, accents et petites fautes acceptés. Un mot de genre aide 
 ## Réponse
 
 - `choices` : nom, genre, une phrase et `command`, la commande exacte.
+- `source` et `license` : le fichier d'origine et la licence qu'il écrit lui-même (`SPDX`), sinon « à vérifier ».
 - `read` : un mot corrigé, comme `botique → boutique`. `unknown` : un mot qui ne correspond à rien.
 - Rien trouvé : `ok` est faux, `near` donne les mots proches, statut 2.
 - `missing` : une partie du dépôt n'a pas pu être lue.
