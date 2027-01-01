@@ -11,7 +11,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
-| `build/studio game` | montre une fiche de jeu à remplir : quarante lignes, cinq genres | rien |
+| `build/studio game` | montre une fiche de jeu à remplir : quarante lignes, six genres | rien |
 | `build/studio game tests/game/RoyaumeMine.fiche JEU` | fait un jeu entier depuis une fiche : carte, écrans, scripts, et le joue | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio game JEU` | refait le jeu après un changement de sa fiche studio.fiche. D'abord : `changer JEU/studio.fiche` | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio play JEU` | joue les parties d'essai sans Roblox et dit ce qui rate | rien |
@@ -102,6 +102,13 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio find épée` | cherche un objet prêt : modèle, son, écran, animation, matière, dessin, carte | rien |
 | `build/studio find kit musique --add JEU` | branche dans le jeu l'objet trouvé, avec ses mots exacts | ajoute des fichiers ; un thème ou une carte change aussi ceux du jeu |
 | `build/studio find --licences JEU` | dit ce que le jeu a pris ici sans licence écrite | rien |
+| `build/studio kit neuf` | montre la fiche d'un kit, avec chaque mot expliqué | rien |
+| `build/studio kit neuf peche.fiche peche` | fait un kit entier depuis une fiche : serveur, fenêtre, réglages, textes, et le joue. D'abord : `build/studio kit neuf > peche.fiche` | écrit le dossier donné |
+| `build/studio kit verifie kits/boutique` | dit ce qui ne va pas dans un kit, ou dans tous avec kits | rien |
+| `build/studio kit essai kits/boutique menu` | essaie un kit dans un jeu neuf avec d'autres, puis le jette | rien |
+| `build/studio kit extraire JEU` | nomme les morceaux d'un jeu qu'on peut en sortir ; avec un nom et un dossier, en fait un kit | rien, sauf le dossier donné |
+| `build/studio kit publier peche kit-a-donner --licence MIT` | prépare un kit à donner à quelqu'un, avec sa version et sa licence ; n'envoie rien. D'abord : `build/studio kit neuf peche.fiche peche` | écrit le dossier donné |
+| `build/studio kit recevoir kit-a-donner` | montre un kit reçu d'un dossier ou d'une adresse, et ses droits ; --write le copie dans kits/. D'abord : `build/studio kit publier peche kit-a-donner --licence MIT` | rien sans --write |
 
 ## un autre jeu depuis celui-ci, trois directions, prendre une pièce
 
@@ -181,6 +188,9 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
 | `build/studio import place.rbxl games/Nouveau` | fait un jeu d'un fichier .rbxl, .rbxm ou d'un projet Rojo | crée le dossier du jeu |
+| `build/studio reprise place.rbxl` | explique en une page un jeu fait par quelqu'un d'autre : ce qu'il contient, comment il marche, ses dix plus gros risques | rien |
+| `build/studio reprise parties JEU` | propose trois premières parties pour un jeu reçu ; --write les écrit. D'abord : `build/studio import place.rbxl JEU` | rien sans --write |
+| `build/studio reprise rendre JEU examples/JumpLab` | remet les scripts changés dans les sources du projet Rojo ; --write les écrit. D'abord : `build/studio import examples/JumpLab JEU` | rien sans --write |
 | `build/studio convert JEU` | réécrit les scripts Luau de src/ en Blood, sans changer le jeu. D'abord : `build/studio import place.rbxl JEU` | change les fichiers de src/ |
 | `build/studio convert JEU --to luau` | réécrit les scripts de src/ en Luau. D'abord : `build/studio convert JEU` | change les fichiers de src/ |
 | `build/studio push JEU` | envoie un brouillon sur Roblox ; personne d'autre ne le voit. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | la version brouillon en ligne ; demande ta clé |
