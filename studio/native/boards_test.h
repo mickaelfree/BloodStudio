@@ -82,6 +82,21 @@ static gboolean boards_step(gpointer data) {
         if (!in_output("glass touched")) break;
         require_test(!in_output("sold 2"), "what is in front takes the click");
         if (!test_capture("boards-hidden.png")) break;
+        g_print("boards: what is in front takes the click\n");
+        // The boxes, then a new program: it is told every board again.
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 6;
+        break;
+    case 6:
+        if (play->shown || play->child) break;
+        g_signal_emit_by_name(full_choice, "clicked");
+        test_step = 7;
+        break;
+    case 7:
+        if (!play->shown || spot_of(live.frame, BOARD_PINK).count < 30 || spot_of(live.frame, BOARD_VIOLET).count < 30 ||
+            spot_of(live.frame, BOARD_ORANGE).count < 30) break;
+        if (!test_capture("boards-again.png")) break;
+        g_print("boards: shown again by a new program\n");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 5;
         break;

@@ -74,7 +74,10 @@ def prepare(workspace):
     generated = generated.replace("@LIBS@", flags("--libs-only-l", "-l"))
     (workspace / "native/package.blood").write_text(generated)
     view = workspace / "view/package.blood"
-    view.write_text(view.read_text().replace("c_flags: []", "c_flags: " + flags("--cflags-only-I", "-I", ("pangocairo",))))
+    content, count = re.subn(r"c_flags: \[.*?\]", lambda _: "c_flags: " + flags("--cflags-only-I", "-I", ("pangocairo",)), view.read_text(), flags=re.S)
+    if count != 1:
+        raise SystemExit("Expected one c_flags array in studio/view/package.blood")
+    view.write_text(content)
 
 
 def main():

@@ -576,6 +576,13 @@ function cases.boards()
 	__gui_canvas(idOf(sign), 200, 100)
 	look()
 	ok(count(sign) == 2 and faceIn(sign, words)[20] == "Nobody reads" and table.concat(faceIn(sign, button), " ", 21, 24) == "0 50 100 50", "seen again, at another size")
+	-- A new program of the window knows nothing: the same size is said again.
+	__gui_canvas(idOf(sign), 0, 0)
+	look()
+	faces[idOf(sign)], sizes[idOf(sign)] = nil, nil
+	__gui_canvas(idOf(sign), 200, 100)
+	look()
+	ok(sizes[idOf(sign)] == "200 100" and count(sign) == 2, "told again at the same size")
 	-- What hides a board.
 	local function hides(what, item, key, value)
 		local old = item[key]
