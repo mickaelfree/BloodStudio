@@ -1,6 +1,13 @@
 # cloud : Roblox Open Cloud
 
-La clé est lue dans `ROBLOX_API_KEY`. Le transport est la commande `curl`, avec `HTTPS_PROXY` et les certificats du système.
+La clé est lue dans `ROBLOX_API_KEY`. Une seule fonction, `way` dans `transport.blood`, choisit le programme qui parle HTTPS, avec `HTTPS_PROXY` et les certificats du système :
+
+| `STUDIO_HTTPS` | Programme |
+| --- | --- |
+| absent ou `curl` | la commande `curl` |
+| `/chemin/complet/bloodstudio-https` | le programme de [`https/`](https/README.md), tout en Blood |
+
+`curl` reste le choix par défaut : les auteurs de Blood 0.0.29 écrivent que leur TLS n'est pas audité et ne doit pas servir en production. Confier une vraie clé au programme Blood est une décision du propriétaire.
 
 | Fonction | Requête | Permission de la clé |
 | --- | --- | --- |
@@ -15,8 +22,11 @@ La clé est lue dans `ROBLOX_API_KEY`. Le transport est la commande `curl`, avec
 - Une lecture qui reçoit 429 ou 503 attend `retry-after` (60 s au plus ; sans cet en-tête, 5 s ou 1 s), quatre fois au plus. Une écriture n'est jamais renvoyée.
 - `unknown: true` : la modification a peut-être eu lieu. Vérifier avec `latest` avant de recommencer.
 - Aucune redirection n'est suivie. Un fichier vient seulement de `https://*.rbxcdn.com` ou `https://*.roblox.com`.
-- L'envoi passe par `sh`, pour donner à `curl` ses options et le fichier sur deux tuyaux. Il ne marche donc pas sous Windows sans `sh`.
+- Avec `curl`, l'envoi passe par `sh`, pour donner à `curl` ses options et le fichier sur deux tuyaux. Il ne marche donc pas sous Windows sans `sh`. Le programme Blood n'a pas besoin de `sh`.
+- L'attente entre deux lectures lance la commande `sleep`, par les deux voies.
 
-`STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` vise le faux Roblox de [`tests/cloud`](../../tests/cloud/README.md). Une autre valeur est refusée. Test : `bash tests/cloud/run.sh`.
+`STUDIO_ROBLOX_URL=http://127.0.0.1:PORT`, ou `https://127.0.0.1:PORT`, vise le faux Roblox de [`tests/cloud`](../../tests/cloud/README.md). Une autre valeur est refusée.
+
+`cd studio && blood test cloud` joue les mêmes cas par les deux voies, en clair et avec TLS, et vérifie que le serveur a vu les mêmes demandes. Il faut `make game-tools` avant. Sans `curl`, Blood est joué seul et le test le dit.
 
 À confirmer au premier essai réel : si `download` rend le dernier brouillon ou la dernière version publiée, si `rollback` crée une version publiée, et l'effet de `isPublish: false` dans `create`.

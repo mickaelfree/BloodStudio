@@ -4,6 +4,21 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 studio="$root/build/studio"
+
+# The same life twice, at the same time: through curl, and through Blood alone
+# with TLS. Both servers are on this machine.
+if [[ -z "${ROAD:-}" ]]; then
+  export PATH="$HOME/.blood-studio/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
+  mkdir -p "$root/build/cloud-proof"
+  (cd "$root/studio/cloud/https" && blood check && blood lint && blood test && blood build --release https.main --opt 2 -o "$root/build/bloodstudio-https")
+  (cd "$root/tests/cloud/witness" && blood check && blood lint && blood build --release witness.main --opt 2 -o "$root/build/cloud-proof/witness")
+  ROAD=curl bash "$0" & curl=$!
+  ROAD=blood bash "$0" & blood=$!
+  failed=0
+  wait "$curl" || { echo "failed through curl" >&2; failed=1; }
+  wait "$blood" || { echo "failed through Blood" >&2; failed=1; }
+  exit $failed
+fi
 tmp="$(mktemp -d)"
 trap 'kill "${server:-}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 say() { "$studio" "$@" >"$tmp/out" || { code=$?; cat "$tmp/out" >&2; return $code; }; }
@@ -14,10 +29,18 @@ has() { grep -q -- "$1" "$tmp/out" || { echo "missing: $1" >&2; cat "$tmp/out" >
 "$studio" new "$tmp/Seed" >/dev/null
 "$studio" build "$tmp/Seed" >/dev/null
 cp "$tmp/Seed/build/Seed.rbxl" "$tmp/online.rbxl"
-lune run "$root/tests/cloud/server.luau" "$tmp/online.rbxl" 0 >"$tmp/server" 2>&1 &
+if [[ $ROAD == blood ]]; then
+  WITNESS_IDLE=60 "$root/build/cloud-proof/witness" "$tmp/online.rbxl" >"$tmp/server" 2>&1 &
+else
+  lune run "$root/tests/cloud/server.luau" "$tmp/online.rbxl" 0 >"$tmp/server" 2>&1 &
+fi
 server=$!
 for _ in $(seq 50); do grep -q http "$tmp/server" && break; sleep 0.1; done
 export STUDIO_ROBLOX_URL="$(head -1 "$tmp/server")" ROBLOX_API_KEY=fake-key
+if [[ $ROAD == blood ]]; then
+  STUDIO_ROBLOX_URL="$(sed -n 2p "$tmp/server")"
+  export STUDIO_HTTPS="$root/build/bloodstudio-https" SSL_CERT_FILE="$tmp/online.rbxl.versions/authority.pem"
+fi
 game="$tmp/Mine"
 
 say pull "$game" 123456
@@ -81,4 +104,4 @@ grep -q -- '-- mine' "$game/src/ReplicatedStorage/Rules.luau"
 echo 'place 123456' >>"$tmp/Seed/studio.game"
 refused "remplacer enti" push "$tmp/Seed"
 ROBLOX_API_KEY=wrong refused "" versions "$game"
-echo "studio Roblox cycle passed"
+echo "studio Roblox cycle passed ($ROAD)"
