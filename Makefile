@@ -50,6 +50,7 @@ test: game-tools art check
 	bash tests/studio_roblox.sh
 	bash tests/studio_convert.sh
 	bash tests/studio_kits.sh
+	bash tests/studio_game.sh
 	bash tests/studio_context.sh
 	bash tests/studio_sons.sh
 	bash tests/studio_ux.sh
