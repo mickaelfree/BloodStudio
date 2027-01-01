@@ -76,7 +76,7 @@ build/studio desk games/MaMine --image games/MaMine/build/fenetre.png
 build/studio desk games/MaMine
 ```
 
-Clique sur **Jouer**. Z Q S D ou W A S D pour marcher, Espace pour sauter, un clic pour frapper ou acheter, F7 pour jouer à deux, Échap pour arrêter.
+Clique sur **Jouer**. Z Q S D ou W A S D pour marcher, Espace pour sauter, un clic pour frapper ce qui est tout près ou pour acheter, F7 pour jouer à deux, Échap pour arrêter.
 
 **Regarde :** sais-tu quoi faire dans les trente premières secondes ?
 
@@ -161,6 +161,12 @@ build/studio film games/MaMine Bande --still 4.5
 ## 10. Mettre en ligne sans risque
 
 Ouvre d'abord `games/MaMine/build/MaMine.rbxlx` dans Roblox Studio et joue avec **Test**. Le vrai Roblox a toujours le dernier mot.
+
+Regarde ce que le jeu a pris dans le studio sans licence écrite, et demande à leurs auteurs avant de publier :
+
+```sh
+build/studio find --licences games/MaMine
+```
 
 Ensuite, envoie un **brouillon** dans un jeu de test **vide** : l'envoi remplace tout ce qu'il contient.
 

@@ -28,7 +28,7 @@ build/studio game tests/game/RoyaumeMine.fiche games/MonJeu
 
 La réponse commence par `"ok":true`. Le jeu est dans `games/MonJeu`.
 
-**3. Jouer.** Une fenêtre s'ouvre : clique sur **Jouer**. Z Q S D pour marcher, Espace pour sauter, un clic pour frapper. Échap arrête.
+**3. Jouer.** Une fenêtre s'ouvre : clique sur **Jouer**. Z Q S D pour marcher, Espace pour sauter. Va tout près d'un rocher et clique dessus pour le frapper. Échap arrête.
 
 ```sh fenêtre
 build/studio desk games/MonJeu
