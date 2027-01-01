@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio stats --all : the command of the board. It reads what each game keeps,
+// asks Roblox only with --read, and writes one JSON and one page.
+namespace stats
+
+priv const TABLE_USAGE: str = "usage: studio stats --all DOSSIER [--read] [--game NOM,NOM] [--days 1..90] [--until AAAA-MM-JJ] [--device telephone|tablette|ordinateur|console|vr] [--version N] [--compare A,B] [--source prive|public|equipe|simulation]\n       studio stats --try JEU ETAPE"
+
+priv struct Wish {
+    folder: str = "",
+    read: bool = false,
+    games: Vec<str> = [],
+    days: i64 = 7,
+    until: Option<i64> = Option.None,
+    device: str = "",
+    version: str = "",
+    pair: Option<(str, str)> = Option.None,
+    source: str = "",
+}
+
+priv fn parse_wish(args: Vec<str>) -> Wish fails { Stop } {
+    let w = Wish {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        i += 1
+        if word == "--read" { w.read = true; continue }
+        if !word.starts_with("-") && w.folder.is_empty() { w.folder = if word.len() > 1 && word.ends_with("/") { word[0..word.len() - 1].clone() } else { word }; continue }
+        if !"--game --days --until --device --version --compare --source".split(" ").contains(word) || next.is_empty() { fail Stop { reason: TABLE_USAGE } }
+        i += 1
+        if word == "--game" { w.games = next.split(",") }
+        else if word == "--days" {
+            w.days = std.num.parse_i64(next) catch { _ => fail Stop { reason: "--days attend un nombre de 1 à 90" } }
+            if w.days < 1 || w.days > 90 { fail Stop { reason: "--days attend un nombre de 1 à 90" } }
+        } else if word == "--until" {
+            let day: Option<i64> = if next.len() == 10 { day_of(next) } else { .None }
+            if day.is_none() { fail Stop { reason: "--until attend un jour comme 2027-01-31" } }
+            w.until = day
+        } else if word == "--device" { w.device = device_of(next) ?? fail Stop { reason: "--device attend telephone, tablette, ordinateur, console ou vr" } }
+        else if word == "--version" { if !good_version(next) { fail Stop { reason: "--version attend un numéro" } }; w.version = next }
+        else if word == "--compare" {
+            let two = next.split(",")
+            if two.len() != 2 || !good_version(two[0]) || !good_version(two[1]) || two[0] == two[1] { fail Stop { reason: "--compare attend deux versions : --compare 12,13" } }
+            w.pair = .Some((two[0].clone(), two[1].clone()))
+        } else {
+            let known = false
+            for (id, _a, _b) in SOURCES { if id == next { known = true } }
+            if !known { fail Stop { reason: "--source attend prive, public, equipe ou simulation" } }
+            w.source = next
+        }
+    }
+    if w.folder.is_empty() { fail Stop { reason: TABLE_USAGE } }
+    w
+}
+
+priv fn load_notes(root: str, mut g: GameData) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Stop } {
+    for folder in ["releves", "build/releves"] {
+        if !std.sys.Fs.exists("$root/$folder")? { continue }
+        for e in std.sys.Fs.list("$root/$folder")? {
+            if !e.name.ends_with(".releve") || !(e.kind is .File) { continue }
+            g.notes.push(read_note("$folder/${e.name}", std.sys.Fs.read_regular_bounded("$root/$folder/${e.name}", 1_048_576)?.to_str()?)?)
+        }
+    }
+    if std.sys.Fs.exists("$root/studio.versions")? { g.versions = read_versions(std.sys.Fs.read_regular_bounded("$root/studio.versions", 1_048_576)?.to_str()?)? }
+    if std.sys.Fs.exists("$root/studio.fiche")? { g.fiche = std.sys.Fs.read_regular_bounded("$root/studio.fiche", 65536)?.to_str()?.clone() }
+}
+
+// A damaged game says so and leaves the others alone.
+priv fn load_game(root: str) -> GameData needs { std.sys.Fs } {
+    let g = GameData { name: root.clone(), root: root.clone(), kept: Kept {} }
+    g.trouble = try {
+        let (name, place) = game_file(root)?
+        if !place.is_empty() && !valid_id(place) { fail Stop { reason: "studio.game : place invalide" } }
+        g.name = name; g.place = place.clone()
+        load_notes(root, mut g)?
+        g.kept = load_kept(root, place)?
+        ""
+    } catch {
+        Stop { reason } => reason,
+        std.Malformed { .. } => "fichier illisible : texte UTF-8 attendu",
+        std.sys.IoError { kind, .. } => "erreur de fichier : $kind",
+    }
+    g
+}
+
+// The one read the longest ago comes first: a quota cannot always stop at the same place.
+priv fn last_read(g: GameData) -> str {
+    let oldest = ""
+    for s in g.kept.series { if oldest.is_empty() || s.read_at < oldest { oldest = s.read_at.clone() } }
+    oldest
+}
+
+@derive(std.Json)
+pub struct Board { ok: bool, period: str, device: str, version: str, stopped: str, files: Vec<str> = [], games: Vec<GameBoard> }
+
+// `false` is the usual answer: an AI should not pay to read it.
+priv fn lean(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let parts = Vec.new<str>()
+            for i in 0..keys.len() {
+                if (values[i].as_bool() ?? true) || keys[i] == "ok" || keys[i] == "reproduced" || keys[i] == "removed" || keys[i] == "sent" { parts.push("${quote(keys[i])}:${lean(values[i])}") }
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .List { items } => "[${std.text.join([lean(items[i]) for i in 0..items.len()], ",")}]",
+        _ => v.encode(),
+    }
+}
+
+priv fn lean_text(text: str) -> str { lean(std.json.Value.parse(text) ?? return text.clone()) }
+
+priv fn one_source(mut b: GameBoard, source: str) {
+    if source.is_empty() { return }
+    b.sources.retain { p => p.source == source }
+    b.proposals.retain { p => p.source == source }
+}
+
+priv fn table(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Stop, Failure } {
+    let w = parse_wish(args)?
+    if !std.sys.Fs.exists(w.folder)? { fail Stop { reason: "${w.folder} n'existe pas" } }
+    let games = Vec.new<GameData>()
+    for e in std.sys.Fs.list(w.folder)? {
+        let root = "${w.folder}/${e.name}"
+        if !(e.kind is .Dir) || !std.sys.Fs.exists("$root/studio.game")? { continue }
+        let g = load_game(root)
+        if w.games.is_empty() || w.games.contains(g.name) || w.games.contains(e.name) { games.push(move g) }
+    }
+    if games.is_empty() { fail Stop { reason: "aucun jeu dans ${w.folder}${if w.games.is_empty() { "" } else { " avec ce nom" }} : un jeu est un dossier avec studio.game" } }
+    let clock = std.sys.Clock.wall()
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: clock.ns - clock.ns % 1_000_000_000 })
+    let yesterday = std.time.days_from_civil(std.time.utc(clock).date) - 1
+    let until = w.until ?? yesterday
+    if until > yesterday { fail Stop { reason: "--until : le dernier jour complet est ${day_text(yesterday)}" } }
+    let asked = View { yesterday, first: until - w.days + 1, last: until, device: w.device.clone(), version: w.version.clone() }
+
+    let stopped = ""
+    if w.read {
+        let reader = Reader { site: connect()?, yesterday, now: now.clone() }
+        let order = Vec.new<(str, u64)>()
+        for i in 0..games.len() { order.push((last_read(games[i]), i)) }
+        order.sort_by { a, b => match (a.0).cmp(b.0) { .Equal => (a.1).cmp(b.1), other => other } }
+        for (_r, i) in order {
+            if games[i].place.is_empty() || !games[i].trouble.is_empty() { continue }
+            if !stopped.is_empty() { games[i].trouble = "Pas lu cette fois. $stopped"; continue }
+            let versions = Vec.new<str>()
+            if !w.version.is_empty() { versions.push(w.version.clone()) }
+            let pair: Option<((i64, i64), (i64, i64))> = .None
+            if w.pair is .Some((a, b)) { pair = versus_days(games[i].versions, a, b, yesterday, w.days); for x in [a.clone(), b.clone()] { if !versions.contains(x) { versions.push(x.clone()) } } }
+            let seen = view_of(asked, games[i].versions, w.days)
+            let v: view View = if seen is .Some(x) { x } else { asked }
+            stopped = reader.game(mut games[i], v, pair, versions) catch { Stop { reason } => { games[i].trouble = reason; "" }, _ => ? }
+        }
+    }
+
+    let boards = Vec.new<GameBoard>()
+    let ok = stopped.is_empty()
+    for g in games {
+        let b = game_board(g, asked, w.days)
+        one_source(mut b, w.source)
+        if w.pair is .Some((x, y)) {
+            try { b.compare = .Some(versus(g, asked, x, y, w.days)?) } catch { Stop { reason } => b.compare_trouble = reason }
+        }
+        // A figure that was asked and refused is told by the status too. A game without steps is not a failure.
+        if w.read { for t in g.kept.troubles { if t.at == now && !t.reason.starts_with(NO_FUNNEL) { ok = false } } }
+        if w.read && !g.trouble.is_empty() && !g.trouble.starts_with("Chiffres publics") { ok = false }
+        boards.push(move b)
+    }
+    let out = Board { ok, period: "${day_text(asked.first)} ${day_text(asked.last)}", device: w.device.clone(), version: w.version.clone(), stopped, games: move boards }
+    let folder = "${w.folder}/build"
+    std.sys.Fs.make_dir_all(folder)?
+    // Never in the repository, wherever the games are.
+    if !std.sys.Fs.exists("$folder/.gitignore")? { std.sys.Fs.write_atomic("$folder/.gitignore", "*\n")? }
+    std.sys.Fs.write_atomic("$folder/tableau.html", board_page(games, out, asked, w.days, w.source))?
+    out.files = ["$folder/tableau.json", "$folder/tableau.html"]
+    let text = "${lean_text(std.json.encode(out))}\n"
+    std.sys.Fs.write_atomic("$folder/tableau.json", text)?
+    // The plays are long and `--try` writes them again: they stay in the file.
+    for b in mut out.games { for p in mut b.proposals { p.play = "" } }
+    std.sys.Stdio.write_out("${lean_text(std.json.encode(out))}\n")?
+    if ok { 0 } else { 2 }
+}

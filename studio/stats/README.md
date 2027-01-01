@@ -25,3 +25,63 @@ Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `bu
 Test : `bash tests/studio_stats.sh`, avec le faux Roblox de `fake_roblox.luau`. `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` le vise.
 
 **Jamais essayé avec le vrai Roblox.** À confirmer avec la clé du propriétaire : les noms des champs reçus, l'échelle des taux (0,2 ou 20 pour 20 %), l'unité de `DailyRevenue` (Robux, sans doute).
+
+## Plusieurs jeux : le tableau
+
+```sh
+studio stats --all games                        # les chiffres déjà gardés, sans Roblox
+studio stats --all games --read                 # relit Roblox, puis montre
+studio stats --all games --game Mine --days 28 --until 2027-01-31 --device telephone
+studio stats --all games --version 13           # les premiers jours entiers de cette version
+studio stats --all games --read --compare 12,13
+studio stats --all games --source equipe
+studio stats --try games/Mine achat             # essaie une idée sur une copie
+```
+
+Écrit `games/build/tableau.json` et `games/build/tableau.html` : une page sans script, avec les filtres jeu, période, version, appareil et source. La réponse est le même JSON, sans le texte des parties.
+
+**Quatre sources, jamais mélangées** : `prive` et `public` viennent de Roblox, par `--read` seulement ; `equipe` et `simulation` viennent de fichiers. Chaque nombre porte `origin`, ses jours, `read_at`, et au besoin `stale` (la lecture s'arrête avant les jours demandés), `late_days` (derniers jours sans chiffre), `unsure` (trop peu de joueurs selon Roblox). Rien reçu n'est pas zéro : le chiffre est dans `missing`, avec la raison.
+
+### Les fichiers
+
+`games/NOM/releves/*.releve` (ou `build/releves/`), un relevé par fichier. `?` : pas regardé, ce qui n'est pas zéro.
+
+```
+source equipe            # ou simulation
+version 12               # obligatoire pour une simulation
+appareil telephone       # facultatif
+du 2027-01-10            # obligatoire pour l'équipe
+au 2027-01-12
+lu 2027-01-13
+etape arrive 100
+etape object 80
+etape gain 40
+etape purchase 30
+chiffre AverageSessionLengthMinutes 8.5
+```
+
+`games/NOM/studio.versions`, la plus ancienne d'abord : `12 2027-01-10 ce qui change`. Le numéro est celui de Roblox.
+
+### Où les joueurs s'arrêtent
+
+Les étapes sont celles du kit `mesures` : `arrive object gain purchase zone`, et `return` à part (événement `Step_return`), comptée depuis l'entrée. Les noms français et anglais sont reconnus ; une autre étape garde son nom. Pour 100, 80, 40 et 30 joueurs, le passage au premier gain perd 50 %. Zéro au départ : `pas mesurable`. Étape absente : `pas reçu`. Plus de joueurs qu'avant : `incohérent`.
+
+Roblox ne donne un parcours que pour une période entière : chaque autre période se relit. Ses jours s'arrêtent avant-hier, le temps de compter et de revenir.
+
+### Deux versions
+
+Le même nombre de jours entiers après chaque arrivée. Roblox ne sépare les versions que pour la performance (`par version`) ; le reste est comparé par dates (`dans le temps`). Verdicts : `écart net`, `pas sûr`, `trop petit` (moins de 100 personnes), `trop jeune`, `incomplet`, `pas mesurable`. Retours et étapes : intervalle de Newcombe à 95 %. Autres chiffres : l'écart compte s'il dépasse ce qui change d'un jour à l'autre. Trafic, jours de la semaine et versions entre les deux sont signalés. Aucune cause n'est affirmée.
+
+### Les idées
+
+Une perte de 20 % à une étape, ou un chiffre plus mauvais d'un cinquième, donne une hypothèse, un changement, un chiffre à suivre et un garde-fou. `--try` copie le jeu deux fois dans `build/essais/`, change une ligne de `studio.fiche` dans une copie et joue la même partie dans les deux : `reproduced` (le jeu d'aujourd'hui échoue), `removed` (la copie réussit), `broken` (parties du jeu cassées par le changement). Le jeu n'est pas touché, rien n'est envoyé. Sans `studio.fiche`, aucun changement n'est proposé.
+
+### Lecture
+
+- Trente questions par minute au plus ; ce qui a été lu aujourd'hui n'est pas redemandé ; le jeu lu il y a le plus longtemps passe d'abord.
+- Clé refusée, quota ou lenteur : toute la lecture s'arrête, statut 2. Droit refusé : ce jeu seulement. Les anciens chiffres restent.
+- La place est vérifiée avant et après : si elle a changé d'univers, rien n'est gardé. Un fichier par univers dans `build/stats/`.
+
+Épreuves : `bash tools/build-tools.sh stats`, puis `cd studio && blood test stats`. Le vrai programme et le vrai curl, devant un faux Roblox en Blood (`server_tests.blood`) ; il faut aussi `build/studio`.
+
+Noms et dimensions lus le 1er janvier 2027 dans github.com/Roblox/creator-docs, `content/en-us/cloud/guides/analytics/index.md` et `metrics.md`. **Jamais essayé avec le vrai Roblox** ; à confirmer : les valeurs `Console` et `VR` de `Platform`, la valeur de `IsNewUser` pour un nouveau joueur (`true` attendu), le nom affiché des étapes.
