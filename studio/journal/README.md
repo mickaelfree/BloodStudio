@@ -63,6 +63,6 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 - Dix-neuf commandes, chacune faite, annulée, refaite deux fois : mêmes octets.
 - Cent commandes tirées au sort, cent annulations : le jeu du départ ; cent reprises : le jeu de la fin.
 - Dix agents à la fois, puis tout annulé et tout refait.
-- `theme` tué à des moments différents de l'écriture, jusqu'à trois coupures qui tombent au milieu ; sans elles, l'épreuve échoue.
-- Un `change` demandé pendant un `theme` ; un fichier changé à la main ; un jeu avec tous les kits ; un journal trop plein.
+- Une commande morte après chacun de ses fichiers, du premier à l'avant-dernier, puis une autre commande ; et un vrai `theme` tué au milieu.
+- Un `change` demandé pendant un `theme` ; un fichier changé à la main ; un journal trop plein. Un jeu avec tous les kits, changé vingt fois et rendu : `ops/whole_tests.blood`.
 - Le coût ajouté à une commande : le milieu de onze mesures sous 50 ms, écrit dans `build/journal-cout.txt`.
