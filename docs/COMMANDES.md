@@ -103,6 +103,12 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio theme JEU "fond=#132B36 panneau=#24464F texte=#E8F6F2 accent=#C58A35 accent2=#2A7F96 bon=#1F8F78 mauvais=#B5483A rare=#E0B04A"` | donne aux écrans tes huit couleurs | change les couleurs des écrans et du kit palette |
 | `build/studio theme --ambiances JEU/build/ambiances` | montre chaque lumière sur le même décor, pour choisir | écrit le dossier donné |
 | `build/studio map JEU` | redessine la carte depuis la fiche, et marche dedans | change les fichiers de la carte que personne n'a changés à la main |
+| `build/studio chemins JEU` | calcule par où passer dans la carte, montre ce qu'on n'atteint jamais et où l'on tombe sans retour, et l'écrit pour le jeu | écrit code/server/CheminsCarte.blood et une image |
+| `build/studio chemins JEU places coffre` | propose les meilleures places d'un coffre, d'un ennemi ou d'un guet : loin, caché, en hauteur | rien |
+| `build/studio terrain ile` | essaie un vrai terrain Roblox, avec son eau et ses matières, et le mesure pour un téléphone | rien |
+| `build/studio terrain ile ILE.rbxl` | écrit ce terrain dans une place Roblox ; une place déjà là garde tout le reste | écrit la place donnée |
+| `build/studio terrain geste ILE.rbxl "creuser 10 20 30 12"` | creuse, gonfle, lisse ou peint un coin du terrain d'une place, et rien d'autre. D'abord : `build/studio terrain ile ILE.rbxl` | écrit la place donnée |
+| `build/studio terrain jouer ILE.rbxl - "depart 0 300" "attend marche"` | marche, nage ou creuse dans ce terrain, sans Roblox. D'abord : `build/studio terrain ile ILE.rbxl` | rien |
 | `build/studio world` | montre la fiche d'une carte avec du relief, à remplir | rien |
 | `build/studio world studio/world/exemples/vallee.world games/Nouveau` | fait une carte avec du relief : île, montagnes, canyon, ville, forêt, grotte, prouvée à pied. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene` | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
 | `build/studio world studio/world/exemples/volantes.world games/Nouveau` | fait des îles volantes dans le ciel, reliées par des ponts. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene` | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
@@ -116,9 +122,9 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio niveau graine 42 3` | invente un niveau de plateforme d'un nombre et d'une difficulté, de 1 à 5 | rien |
 | `build/studio renomme JEU Or Argent` | change un nom partout : monnaie, article, zone, script, fonction; montre, puis --at REVISION --write | rien sans --write |
 | `build/studio deplace JEU Annonces code/shared` | change un script de place et répare ce qui l'appelle; montre, puis --at REVISION --write. D'abord : `build/studio regles JEU` | rien sans --write |
-| `build/studio sortir JEU Boutique:buy Achat` | fait d'une fonction un module, avec ce qu'il lui faut; montre, puis --at REVISION --write | rien sans --write |
+| `build/studio sortir JEU Boutique:price Prix` | fait d'une fonction un module, avec ce qu'il lui faut; montre, puis --at REVISION --write | rien sans --write |
 | `build/studio fusionne JEU AttaqueOmbre:Ombre.calme AttaqueTerre:Terre.calme Calme` | fait une seule fonction de deux presque pareilles; montre, puis --at REVISION --write. D'abord : `build/studio add JEU attaques` | rien sans --write |
-| `build/studio reglage JEU code/server/Boutique.blood:121 Delai` | fait d'un nombre écrit dans un script un réglage qui a un nom; montre, puis --at REVISION --write | rien sans --write |
+| `build/studio reglage JEU code/server/Boutique.blood:79 Delai` | fait d'un nombre écrit dans un script un réglage qui a un nom; montre, puis --at REVISION --write | rien sans --write |
 | `build/studio retire JEU Casse` | enlève un fichier dont rien ne se sert, sinon dit qui s'en sert; montre, puis --at REVISION --write | rien sans --write |
 | `build/studio inutile JEU` | dit ce dont plus rien ne se sert : scripts, sons, modèles, écrans | rien |
 | `build/studio doublons JEU` | trouve les fonctions écrites plusieurs fois | rien |
@@ -254,6 +260,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
+| `build/studio suivi JEU` | avant puis après un outil d'ailleurs qui écrit dans le jeu : undo sait alors l'annuler | écrit dans l'historique du jeu |
 
 ## compte et expériences, recevoir et convertir un jeu, ce qui attend un accord
 
@@ -272,8 +279,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio rollback JEU 1 123456` | montre ce qu'une version plus ancienne enlèverait ; --yes et la révision montrée la remet en ligne. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
 | `build/studio assets JEU` | télécharge les formes et les images d'un jeu reçu. D'abord : `build/studio import place.rbxl JEU` | les images et les formes, gardées hors du jeu |
 | `build/studio stats JEU` | lit les chiffres d'un jeu publié : joueurs, et où ils s'arrêtent. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | rien ; demande ta clé |
-| `build/studio enligne JEU` | les prix et les nombres qui changent en ligne sans republier : le fichier, Roblox et le brouillon côte à côte. D'abord : `add JEU enligne` | rien ; demande ta clé |
-| `build/studio enligne JEU change NOM 50` | montre un nouveau prix, puis le met en brouillon avec --yes RÉVISION ; ensuite publie, rend, essai. D'abord : `enligne JEU` | rien sans --yes ; demande ta clé |
+| `build/studio enligne JEU` | les prix et les nombres qui changent en ligne sans republier : le fichier, Roblox et le brouillon côte à côte. D'abord : `build/studio add JEU enligne` | rien ; demande ta clé |
+| `build/studio enligne JEU change prix_pioche 50` | montre un nouveau prix, puis le met en brouillon avec --yes RÉVISION ; ensuite publie, rend, essai. D'abord : `build/studio add JEU enligne && build/studio enligne JEU ajoute prix_pioche "BoutiqueSettings.Items[Pioche].Price" 10 200` | rien sans --yes ; demande ta clé |
 | `build/studio stats --try JEU achat` | essaie sur une copie une idée pour que les joueurs restent | rien : tout est dans une copie |
 | `build/studio compte JEU` | dit s'il y a une clé, un compte et un jeu lié ; ne montre jamais la clé | rien |
 | `build/studio compte cle` | garde ta clé Open Cloud sur cet ordinateur ; tape-la dans le terminal, jamais dans la commande | un fichier de ton dossier personnel, lisible par toi seul |
@@ -287,12 +294,6 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
 | `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
-| `build/studio chemins JEU` | calcule par où passer dans la carte, montre ce qu'on n'atteint jamais et où l'on tombe sans retour, et l'écrit pour le jeu | écrit code/server/CheminsCarte.blood et une image |
-| `build/studio chemins JEU places coffre` | propose les meilleures places d'un coffre, d'un ennemi ou d'un guet : loin, caché, en hauteur | rien |
-| `build/studio terrain ile` | essaie un vrai terrain Roblox, avec son eau et ses matières, et le mesure pour un téléphone | rien |
-| `build/studio terrain ile ILE.rbxl` | écrit ce terrain dans une place Roblox ; une place déjà là garde tout le reste |  |
-| `build/studio terrain geste PLACE 'creuser 10 20 30 12'` | creuse, gonfle, lisse ou peint un coin du terrain d'une place, et rien d'autre |  |
-| `build/studio terrain jouer PLACE - 'depart 0 300' 'attend marche'` | marche, nage ou creuse dans ce terrain, sans Roblox | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
 | `build/studio share JEU` | montre ce qui partirait sur Git pour les autres ; --yes et la révision montrée l'envoie | une version dans Git, et en ligne |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
