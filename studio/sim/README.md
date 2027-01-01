@@ -79,6 +79,8 @@ network Mia slow 0.5                  ses messages, dans les deux sens, et ce qu
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
 network Mia repeat 1                  son prochain message arrive deux fois
+drive Mia 90 2 Porte_Loop             au volant, deux tours par Porte_Loop_1, Porte_Loop_2… en 90 secondes au plus, en tenant W A S D
+drive Mia 8 1 Grille_Loop             sans place numérotée : tout droit jusqu'à ce bloc, puis les touches sont lâchées
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
