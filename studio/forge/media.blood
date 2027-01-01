@@ -330,16 +330,48 @@ priv fn play_one(all: Vec<Source>, s: Session, m: Memory, w: Waiting) -> Played 
 
 priv fn play_named(all: Vec<Source>, s: Session, m: Memory, name: str) -> Played needs { std.sys.Fs, std.sys.Process } fails { BadTask } { play_one(all, s, m, waiting(all, m, name)?)? }
 
+/// What is played, in the order of the files, and the plays left aside because of a loop that never waits.
+priv struct AllPlayed { played: Vec<Played>, left: Vec<str> = [] }
+
+/// The words of sim/existing_engine.blood for a loop that made ten million turns without waiting.
+priv const NO_WAIT: str = "this loop never waits"
+
 /// Every play, each in a program of its own, as many at once as there are cores. The answers
 /// are in the order of the files, and the first play that cannot run is the one that is told.
-priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+/// A loop without a wait would stop each of them, after seconds of work: the plays after the
+/// first one that meets it are left aside. Lanes take the plays in order, so those before it
+/// are always played, and the answer is the same whatever the number of cores.
+priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> AllPlayed needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
     let names = play_names(all, wanted)?
     let m = memory_of(root, s)
-    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[i]) }
-    let out = Vec.new<Played>()
-    for t in told { match t { .Ok(p) => out.push(p.clone()), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } } }
+    let (next, stop) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(names.len()))
+    let lanes_told = std.tasks.for_n_bounded(std.num.min(lanes()?, std.num.max(names.len(), 1)), 64) { _lane =>
+        let mine = Vec.new<(u64, Result<Played, str>)>()
+        loop {
+            let n = next.fetch_add(1, .Relaxed)
+            if n >= stop.load(.Acquire) { break }
+            let one: Result<Played, str> = try { .Ok(play_named(all, s, m, names[n])?) } catch { BadTask { reason } => .Err(reason) }
+            if one is .Ok(p) { for line in p.result.log { if line.contains(NO_WAIT) { lower(stop, n + 1); break } } }
+            mine.push((n, one))
+        }
+        mine
+    }
+    let end = stop.load(.Acquire)
+    let out = AllPlayed { played: [], left: [names[n].clone() for n in end..names.len()] }
+    for n in 0..end { for mine in lanes_told { for (at, one) in mine { if at == n { match one { .Ok(p) => out.played.push(p.clone()), .Err(reason) => fail BadTask { reason: reason.clone() } } } } } }
     out
 }
+
+// No lane puts back a higher end than the one of another lane.
+priv fn lower(a: std.sync.Atomic<u64>, to: u64) {
+    loop {
+        let now = a.load(.Acquire)
+        if now <= to || a.compare_exchange(now, to, .AcqRel, .Acquire).1 { break }
+    }
+}
+
+/// Nothing when every play was played: the answer of then is the one of always.
+fn AllPlayed.json(a: AllPlayed) -> str { if a.left.is_empty() { "" } else { ",\"not_played\":${quoted_list(a.left)}" } }
 
 // Highest surface under a point, so the figure walks on the ground.
 priv fn floor_at(blocks: Vec<Block>, x: f32, z: f32, limit: f32) -> f32 {
@@ -1230,7 +1262,7 @@ priv fn live_program(root: str, data: [u8], parts: str, out: str, shown: str) ne
     std.sys.Fs.write_atomic(out, sim.live(existing_session(bare)?.program, std.sys.Fs.read_text(parts)?, files))?
 }
 
-priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn play_game(root: str, asked: Vec<str>, more: str = "") -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
     let all = sources(root)?
     let made = assemble_wide(root, i, all)?
@@ -1252,12 +1284,14 @@ priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.
         wanted = failed_names(root, all, s)?
         if wanted.is_empty() && !play_names(all, [])?.is_empty() { std.sys.Stdio.write_out("{\"ok\":true,\"plays\":[],\"message\":\"no play failed the last time\"}\n")?; return 0 }
     }
-    let played = play_all(root, all, s, wanted)?
+    let told = play_all(root, all, s, wanted)?
+    let played = told.played.clone()
+    remember(root, all, s, played)
     if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
     let ok = true
     let rows = Vec.new<str>()
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
-    std.sys.Stdio.write_out("{\"ok\":$ok,\"plays\":[${std.text.join(rows, ",")}]}\n")?
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"plays\":[${std.text.join(rows, ",")}]${told.json()}$more}\n")?
     if ok { 0 } else { 2 }
 }
 
@@ -1318,7 +1352,9 @@ priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
     let s = if i.existing { existing_session(whole.data)? } else { session(all)? }
     s.root = root.clone()
-    let played = play_all(root, all, s)?
+    let told = play_all(root, all, s)?
+    let played = told.played.clone()
+    remember(root, all, s, played)
     let ok = true
     let rows = Vec.new<str>()
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
@@ -1334,6 +1370,6 @@ priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, made))?
     // The figures read on Roblox by `studio stats` stay after a new build.
     if std.sys.Fs.exists("$root/build/stats.json")? { let _ = feed("", [beside("bloodstudio-stats"), "stats", root.clone(), "--offline"], [], 20) }
-    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"place\":\"$file\",\"page\":\"build/$name.html\",\"plays\":[${std.text.join(rows, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"place\":\"$file\",\"page\":\"build/$name.html\",\"plays\":[${std.text.join(rows, ",")}]${told.json()},\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
     if ok { 0 } else { 2 }
 }

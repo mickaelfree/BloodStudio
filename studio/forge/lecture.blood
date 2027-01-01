@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Who reads the answer: a person in a terminal has a text, a program has the JSON, as always.
+// The commands do not know it. What they write is held here, then told by studio/lisible.
+namespace forge
+
+/// Commands that always answer in JSON, and know no `--json`: the word is for this file only.
+priv fn only_json(verb: str) -> bool {
+    for (word, tool) in TOOLS { if word == verb { return tool is "ops" | "vitrine" | "api" } }
+    verb is "play" | "check" | "build" | "make" | "test" | "game" | "new" | "add" | "swarm" | "import" | "convert" | "context" | "pull" | "push" | "rollback" | "share" | "sync" | "assets" | "versions" | "model"
+}
+
+/// The words of the command without the one that says who reads, and whether it is a person.
+/// `--texte` is the last word: `vfx` and `vitrine` have one of their own, with a sense before the end.
+priv fn reader(args: Vec<str>, terminal: bool) -> (Vec<str>, bool) {
+    if args.is_empty() { return ([], false) }
+    if args.len() > 1 && args[args.len() - 1] == "--texte" && args[0] != "vfx" { return (args.slice(0, args.len() - 1).clone(), true) }
+    if args.contains("--json") { return (if only_json(args[0]) { [w.clone() for w in args if w != "--json"] } else { args.clone() }, false) }
+    (args.clone(), terminal)
+}
+
+/// The words as the person wrote them, without `--texte`.
+priv fn typed() -> Vec<str> needs { std.sys.Env } { let (words, _) = reader(std.os.args(), false); words }
+
+/// Keeps what is written on the output. The rest goes through.
+priv layer Held(told: std.sync.Shared<std.sync.Mutex<Vec<u8>>>): std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn read_in_max(mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in_max(mut into, max_bytes)? }
+    fn write_out(bytes: [u8]) { std.sync.Shared.with_mutex<Vec<u8>, ()>(told, |mut all: Vec<u8>| { for b in bytes { all.push(b) } }) }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+}
+
+/// The same command, told to a person.
+priv fn aloud(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let told = std.sync.Shared.new_mutex<Vec<u8>>(Vec.new<u8>())
+    let code: u8 = 0
+    provide { Held(told) } { code = answered(words) }
+    let said = std.text.from_utf8_lossy(std.sync.Shared.with_mutex<Vec<u8>, Vec<u8>>(told, |mut all: Vec<u8>| { all.clone() }))
+    std.sync.Shared.release_mutex(move told)
+    if said.is_empty() { return code }
+    std.sys.Stdio.write_out(lisible.answer(words, said, beside_of(words, said))) catch { std.sys.IoError { .. } => { code = 1 } }
+    code
+}
+
+// ---- a play that used to pass ----------------------------------------------
+
+/// Each source with its hash, one a line: what a play that passes has seen.
+priv fn marks_of(all: Vec<Source>, held: Vec<(str, str)>) -> str {
+    let out = Vec.new<str>()
+    for f in all { if !(kind_of(f.path) is .Image | .Sound | .Video | .Test | .Play) { out.push("${text_hash(f.text)} ${f.path}") } }
+    for (name, luau) in held { out.push("${text_hash(luau)} src/$name") }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// The game as it was when each play last passed, build/garde/NAME.reussie, and last failed, NAME.ratee.
+priv fn remember(root: str, all: Vec<Source>, s: Session, played: Vec<Played>) needs { std.sys.Fs, std.sys.Env } {
+    if (std.sys.Env.var("STUDIO_GARDE") ?? "") == "0" { return }
+    let marks = ""
+    for p in played {
+        if marks.is_empty() { marks = marks_of(all, s.held) }
+        let file = "$root/$KEPT_FOLDER/${p.name}.${if p.ok() { "reussie" } else { "ratee" }}"
+        // A disk that is full: the next answer only says less.
+        if (std.sys.Fs.read_text(file) ?? "") != marks { std.sys.Fs.make_dir_all("$root/$KEPT_FOLDER") ?? (); std.sys.Fs.write_atomic(file, marks) ?? () }
+    }
+}
+
+/// The files that are not as in `before`: changed, added, or gone.
+priv fn changed_since(before: str, now: str) -> Vec<str> {
+    let (old, new) = (Set.new<str>(), Set.new<str>())
+    for l in before.lines() { let _ = old.insert(l.clone()) }
+    for l in now.lines() { let _ = new.insert(l.clone()) }
+    let out = Vec.new<str>()
+    for (from, other) in [(now.lines(), old), (before.lines(), new)] {
+        for l in from {
+            if other.contains(l) { continue }
+            let path = l[(l.find(" ") ?? return out) + 1..l.len()].clone()
+            if !out.contains(path) { out.push(path) }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// A line of a play whose check found another value: its number, as it is, as it would be.
+priv struct Wrong { failed: str, line: u64, before: str, after: str }
+
+/// The lines that would pass with what was found. A check written several times the same, of
+/// which only some failed, is left out: nobody knows which line it is.
+priv fn wrongs_of(text: str, failed: Vec<str>) -> Vec<Wrong> {
+    let out = Vec.new<Wrong>()
+    let lines = text.lines()
+    for said in failed {
+        let cut = said.find(" (found ") ?? continue
+        if !said.ends_with(")") { continue }
+        let found = said[cut + 8..said.len() - 1].clone()
+        let equal = said.find(" = ") ?? continue
+        if equal > cut || found.is_empty() { continue }
+        let (kind, want) = (said.split(" ")[0].clone(), said[equal + 3..cut].clone())
+        if !(kind is "stat" | "text" | "seen") { continue }
+        let what = said[kind.len() + 1..equal].clone()
+        let mine = Vec.new<u64>()
+        for i in 0..lines.len() {
+            let line = std.text.join(std.text.split_whitespace(lines[i]), " ")
+            if line.starts_with("expect-$kind ") && line.ends_with(" $what $want") && lines[i].trim().ends_with(want) { mine.push(i) }
+        }
+        let same = [f.clone() for f in failed if f.starts_with("$kind $what = $want (found ")]
+        if mine.len() != same.len() { continue }
+        let rank = 0u64
+        for w in out { if w.failed.starts_with("$kind $what = $want (found ") { rank += 1 } }
+        let (i, line) = (mine[rank], lines[mine[rank]].trim_end().clone())
+        out.push(Wrong { failed: said.clone(), line: i + 1, before: line.clone(), after: "${line[0..line.len() - want.len()]}$found" })
+    }
+    out
+}
+
+/// The studio, as one writes it from this folder.
+priv fn studio_here() -> str needs { std.sys.Fs } { if is_there("build/studio") { "build/studio" } else { beside("studio") } }
+
+/// What the folder of the game adds to the answer of its plays. Only for a person: nothing of it is in the JSON.
+priv fn beside_of(words: Vec<str>, said: str) -> lisible.Beside needs { std.sys.Fs } {
+    let out = lisible.Beside {}
+    if words.len() < 2 || !(words[0] is "play" | "make") { return out }
+    let root = bare(words[1])
+    out.game = root.clone()
+    let v = std.json.Value.parse(said) catch { std.json.Bad { .. } => return out }
+    let plays = v.get_first_view("plays") ?? return out
+    for i in 0..plays.len() {
+        let p = plays.at_view(i) ?? continue
+        let (name, failed) = (lisible.text_of(p, "name"), lisible.texts(p, "failed"))
+        if failed.is_empty() { continue }
+        let wrongs = wrongs_of(std.sys.Fs.read_text("$root/play/$name.play") ?? "", failed)
+        for w in wrongs { out.redo.push(lisible.Redo { play: name.clone(), failed: w.failed.clone(), line: w.line }) }
+        // A script that fell explains the value: the play is right.
+        if wrongs.is_empty() || lisible.count(p, "errors") > 0 { continue }
+        let (before, now) = (std.sys.Fs.read_text("$root/$KEPT_FOLDER/$name.reussie") ?? "", std.sys.Fs.read_text("$root/$KEPT_FOLDER/$name.ratee") ?? "")
+        out.since.push(lisible.Since { play: name.clone(), seen: !before.is_empty(), changed: if before.is_empty() { [] } else { changed_since(before, now) } })
+    }
+    let one = if out.since.len() == 1 { " ${out.since[0].play}" } else { "" }
+    out.command = "${studio_here()} play ${if root.contains(" ") { shell(root) } else { root }}$one --refaire"
+    out
+}
+
+/// `studio play JEU [PARTIE…] --refaire`: the checks of these plays take the values that were
+/// found, then they are played again. One event of the journal: `studio undo JEU` gives the old lines back.
+priv fn redo_plays(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let (i, all) = (game_info(root)?, sources(root)?)
+    let made = assemble_wide(root, i, all)?
+    if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
+    let s = if i.existing { existing_session(made.data)? } else { session_of(all, made.place)? }
+    s.root = root.clone()
+    let (rows, names, fell) = (Vec.new<str>(), Vec.new<str>(), false)
+    for p in play_all(root, all, s, asked)?.played {
+        if p.ok() { continue }
+        // Values found after a script fell are not worth keeping.
+        if p.result.errors > 0 || !p.result.finished { fell = true; continue }
+        let file = "$root/play/${p.name}.play"
+        let text = std.sys.Fs.read_text(file)?
+        let wrongs = wrongs_of(text, p.result.failed)
+        if wrongs.is_empty() { continue }
+        let lines = text.split("\n")
+        for w in wrongs { lines[w.line - 1] = w.after.clone(); rows.push("{\"path\":${quote("play/${p.name}.play")},\"line\":${w.line},\"before\":${quote(w.before)},\"after\":${quote(w.after)}}") }
+        std.sys.Fs.write_atomic(file, std.text.join(lines, "\n"))?
+        names.push(p.name.clone())
+    }
+    if fell && names.is_empty() { fail BadTask { reason: "un script s'arrête sur une erreur : les valeurs trouvées ne sont pas bonnes à garder. Corriger d'abord le script : studio play $root" } }
+    if names.is_empty() { fail BadTask { reason: "aucune ligne à refaire toute seule : ou tout réussit déjà, ou il faut ouvrir la partie et la corriger. Voir : studio play $root" } }
+    play_game(root, names, ",\"redone\":[${std.text.join(rows, ",")}]")?
+}
+
+test "a terminal reads a text, a pipe has the JSON, and the last word decides" {
+    assert reader(["play", "X"], true) == (["play", "X"], true) && reader(["play", "X"], false) == (["play", "X"], false)
+    assert reader(["play", "X", "--json"], true) == (["play", "X"], false) && reader(["check", "X", "--texte"], false) == (["check", "X"], true)
+    // These have a `--json` and a `--texte` of their own.
+    assert reader(["robot", "X", "--json"], true) == (["robot", "X", "--json"], false)
+    assert reader(["vitrine", "X", "--texte", "coup", "BOUM"], false) == (["vitrine", "X", "--texte", "coup", "BOUM"], false)
+    assert reader(["vfx", "X", "regler", "givre", "--texte"], false).0.len() == 5 && reader([], true) == ([], false)
+}
+
+test "a check that found another value is written again, and only when its line is sure" {
+    let text = "join Ana\n  expect-stat Ana Or 0\nexpect-text Ana Hud.But Vieux moulin\nexpect-stat Ana Or 50\nexpect-stat Bob Or 50\n"
+    let one = wrongs_of(text, ["stat Or = 0 (found 100)", "text Hud.But = Vieux moulin (found Gagné (oui))"])
+    assert one.len() == 2 && one[0].line == 2 && one[0].after == "  expect-stat Ana Or 100" && one[1].after == "expect-text Ana Hud.But Gagné (oui)"
+    assert wrongs_of(text, ["stat Or = 50 (found 7)"]).is_empty()
+    let both = wrongs_of(text, ["stat Or = 50 (found 7)", "stat Or = 50 (found 9)"])
+    assert both.len() == 2 && both[0].line == 4 && both[1].line == 5 && both[1].after == "expect-stat Bob Or 9"
+    assert wrongs_of(text, ["part Porte", "stat Or = 0 (not found)", "@error x"]).is_empty()
+}
+
+test "what changed since a play passed" {
+    assert changed_since("a code/A.blood\nb code/B.blood\nc ui/C.ui\n", "a code/A.blood\nx code/B.blood\nd code/D.blood\n") == ["code/B.blood", "code/D.blood", "ui/C.ui"]
+    assert changed_since("a x\n", "a x\n").is_empty()
+}
