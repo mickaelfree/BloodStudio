@@ -233,6 +233,29 @@ Chaque règle a son petit jeu dans `body_tests.blood`.
 - **Marcher sur une pente.** `Humanoid:MoveTo` suit le sol image par image quand quelque chose de solide et de non plat est sur le chemin : rampe, piste penchée, coin. Au-delà de [`MaxSlopeAngle`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#MaxSlopeAngle) (89 par défaut, 0 à 89), le personnage est arrêté, ou glisse s'il y est déjà. Un mur qui penche plus l'arrête. Sans rien de penché sur le chemin, `MoveTo` arrive à son heure tout droit, comme avant. Pas confirmé : `WalkSpeed` est comptée le long de la pente et vaut aussi pour la glissade ; une marche de 1,2 stud est montée. Changer `MaxSlopeAngle` sous un personnage arrêté ne le fait glisser qu'à son prochain pas.
 - Dans la fenêtre, c'est elle qui déplace le personnage de son joueur : le simulateur le laisse dès son premier `at`.
 
+### Le sol lisse
+
+Jeu existant, et jeu neuf qui a une fiche dans `terrain/` : `existing_ground.blood`, une épreuve par règle dans `ground_tests.blood`. Ce qui marche et ce qui manque : le tableau de [`studio/terrain`](../terrain/README.md#dans-un-jeu).
+
+- **Un seul sol, plusieurs vues.** Le serveur a les cubes ; un joueur qui en change un garde sa copie des morceaux changés, et ce que le serveur écrit y arrive quand même.
+- **Un morceau de 32 × 32 × 32 cubes n'est ouvert que si un pied ou un rayon y va.** La place passe telle quelle dans le programme, ligne `__land`.
+- **Nager.** Dans l'eau profonde, le milieu du corps reste à la surface ; `Swimming`, `FloorMaterial` vaut `Water`. Supposé : il y remonte d'un coup s'il y est posé plus bas.
+- **Remplir sous quelqu'un** le soulève ; creuser le fait tomber.
+- **Pour qui dessine**, la ligne `soil` de [`docs/PLAY.md`](../../docs/PLAY.md) dit les cubes changés, et eux seuls.
+
+Coût, en instructions du simulateur (`studio play --count`), sur un sol plat de 512 studs :
+
+| | Sur un bloc | Sur le sol lisse |
+| --- | --- | --- |
+| Lire le jeu et attendre 12 s, un joueur debout | 10 500 | 260 000 |
+| Marcher 100 studs (`MoveTo`, 380 images) | 10 600 | 9 600 000, soit 25 000 par image |
+| Un `Raycast` vers le bas | moins de 100 | 2 700 |
+| Un `Raycast` à plat de 100 studs au ras du sol | | 43 000 |
+| `FillBall` de rayon 10 | | 49 000 |
+| `ReadVoxels` de 16 × 16 × 16 | | 790 000 |
+
+Un jeu sans sol ne paie qu'une question par rayon.
+
 ### Les pieds
 
 Jeu existant seulement : `existing_bodies.blood`, une épreuve par règle dans `feet_tests.blood`. Un corps debout ne coûte rien : il n'est regardé que s'il a bougé, ou si la pièce sous ses pieds a changé.

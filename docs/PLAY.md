@@ -35,6 +35,8 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `part ID X Y Z LX LY LZ R G B YAW TRANSPARENCE SOLIDE TANGAGE ROULIS` | Bloc nouveau ou modifié. |
 | `part … VX VY VZ RX RY RZ` | Six champs de plus pour un bloc ancré qui a une vitesse, puis une rotation en radians par seconde. |
 | `tuned FICHIER:CLÉ ÉTAT VALEUR` | Réponse à `set`. `set` : les scripts qui la lisent à partir de maintenant l'ont ; `later` : aucun script n'a encore lu ce fichier ; `read`, avec `watch` : un script vient de la lire. Sans `read`, un script a pu recopier l'ancienne au départ : il faut redémarrer. |
+| `soil X Y Z SX SY SZ SUITE` | Des cubes du sol lisse ont changé : coin bas et taille, en cubes de 4 studs, puis `NOMBRExCUBE` séparés par des virgules, X d'abord, puis Z, puis Y. CUBE = matière + plénitude × 256 + eau × 65536. |
+| `soil clear` | Il n'y a plus de sol. |
 | `copy DE ID` | Avant le premier `part` d'un bloc cloné par un script : même forme et mêmes images que DE. |
 | `form ID N` | Forme d'un bloc créé par un script, ou changée par lui : numéro de `PartType` (0 boule, 1 bloc, 2 cylindre, 3 coin, 4 angle). Un bloc n'est pas dit. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
