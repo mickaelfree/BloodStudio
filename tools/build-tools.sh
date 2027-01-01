@@ -36,6 +36,7 @@ apart+=(
   prefab
   regles
   retouches
+  retour
   rig
   sauve
   tables
