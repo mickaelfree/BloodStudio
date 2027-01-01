@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is done point by point over a whole picture, drawn by the processor:
+// sky, blur of the shadows, dark corners, halo, blur, rays, focus and the last
+// colours. The same formulas as shader.blood and after.blood.
+namespace render
+
+/// An order without triangles, for the rows y0 to y1 of a band that starts at `top`.
+pub fn Store.sheet(s: Store, o: Order, mut strip: Strip, y0: i32, y1: i32, top: i32) {
+    let (x0, x1) = (std.num.max(o.x0, 0), std.num.min(o.x1.to_i64(), s.w.to_i64()).to_i32())
+    if x0 >= x1 || y0 >= y1 { return }
+    match o.what {
+        DO_CLEAR => {
+            let what = o.pass[0].to_i32()
+            let c = four(o.pass, 1)
+            for y in y0..y1 { for x in x0..x1 {
+                let at = ((y - top).to_u64() * s.w + x.to_u64()) * s.per
+                if what & 1 != 0 && s.kind >= 0 { s.put(mut strip, at, 15, c, 0) }
+                if what & 2 != 0 && s.deep { for k in 0..s.per { strip.deep[at + k] = o.pass[5] } }
+            } }
+        }
+        DO_COPY | DO_COPY_DEPTH => s.copied(o, mut strip, x0, x1, y0, y1, top),
+        DO_ACROSS => s.across(o, mut strip, x0, x1, y0, y1, top),
+        DO_DOWN => s.down(o, mut strip, x0, x1, y0, y1, top),
+        _ => {
+            let tests = o.state & TEST != 0 && s.deep
+            let nearer = o.state & NEARER != 0
+            // The sky is as far as can be.
+            let far: f32 = if o.what == DO_SKY && !s.scene.nearer { 1.0 } else { 0.0 }
+            for y in y0..y1 { for x in x0..x1 {
+                let at = ((y - top).to_u64() * s.w + x.to_u64()) * s.per
+                let mask: u32 = 0
+                for k in 0..s.per { if !tests || (if nearer { far >= strip.deep[at + k] } else { far <= strip.deep[at + k] }) { mask |= 1u32 << k.to_u32() } }
+                if mask == 0 { continue }
+                let (c, seen) = s.wide(o, x, y)
+                if seen { s.put(mut strip, at, mask, c, o.state) }
+            } }
+        }
+    }
+}
+
+pub fn Store.copied(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
+    let .Some(p) = s.pic(o.tex[0]) else { return }
+    let from = p.levels[0]
+    for y in y0.to_u64()..std.num.min(y1.to_u64(), from.h) { for x in x0.to_u64()..std.num.min(x1.to_u64(), from.w) {
+        let at = ((y - top.to_u64()) * s.w + x) * s.per
+        if o.what == DO_COPY_DEPTH {
+            let d = from.num_at(x, y)
+            for k in 0..s.per { strip.deep[at + k] = d }
+            continue
+        }
+        let first = from.ink_at(x, y, 0)
+        if from.per > 1 {
+            let (band, i) = (y >> BAND, ((y & ((1u64 << BAND) - 1)) * from.w + x) * from.per)
+            let same = true
+            for k in 1..from.per { if from.ink[band][i + k] != first { same = false } }
+            if !same {
+                let sum = v4(0.0, 0.0, 0.0, 0.0)
+                for k in 0..from.per { sum = sum.plus(opened(p.kind, from.ink[band][i + k])) }
+                first = packed(p.kind, sum.scaled(1.0 / from.per.to_f32()))
+            }
+        }
+        for k in 0..s.per { strip.ink[at + k] = first }
+    } }
+}
+
+// ------------------------------------------------------- blur of the shadows
+
+priv fn moments(d: f32) -> V4 {
+    let z = 2.0 * d - 1.0
+    let a = (5.54 * z).exp()
+    let b = -1.0 / a
+    v4(a, a * a, b, b * b)
+}
+
+pub fn Store.across(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
+    let .Some(p) = s.pic(o.tex[0]) else { return }
+    let from = p.levels[0]
+    let side = o.pass[0].to_i32()
+    let reach: i32 = 0
+    while reach < 8 && o.pass[(5 + reach).to_u64()] > 0.0 { reach += 1 }
+    let (left, right) = (std.num.max(x0 - reach, 0), std.num.min(x1 + reach, side))
+    let empty = moments(1.0)
+    let row = Vec.filled<V4>((right - left).to_u64(), empty)
+    for y in y0..y1 {
+        let line = ((y & ((1i32 << BAND.to_i32()) - 1)).to_u64()) * from.w
+        let bare = true
+        {
+            let deep: [f32] = from.num[y.to_u64() >> BAND]
+            for x in left..right {
+                let d = deep[line + x.to_u64()]
+                if d != 1.0 { bare = false }
+            }
+            if !bare { for x in left..right { let d = deep[line + x.to_u64()]; row[(x - left).to_u64()] = if d == 1.0 { empty } else { moments(d) } } }
+        }
+        for x in x0..x1 {
+            let sum = empty
+            if !bare {
+                let last = row.len().to_i32() - 1
+                let at = x - left
+                sum = row[at.to_u64()].scaled(o.pass[4])
+                for i in 1..reach + 1 { sum = sum.plus(row[std.num.min(at + i, last).to_u64()].plus(row[std.num.max(at - i, 0).to_u64()]).scaled(o.pass[(4 + i).to_u64()])) }
+            }
+            let k = ((y - top).to_u64() * s.w + x.to_u64()) * 4
+            strip.num[k] = sum.x
+            strip.num[k + 1] = sum.y
+            strip.num[k + 2] = sum.z
+            strip.num[k + 3] = sum.w
+        }
+    }
+}
+
+pub fn Store.down(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
+    let .Some(p) = s.pic(o.tex[0]) else { return }
+    let from = p.levels[0]
+    let (ox, oy) = (o.pass[2].to_i32(), o.pass[3].to_i32())
+    let high = o.pass[0] - 0.5
+    // Rows read and their weights: the same for the whole row.
+    for y in y0..y1 {
+        let middle = (y - oy).to_f32() + 0.5
+        let reads = Vec.new<(u64, f32)>()
+        reads.push(((y - oy).to_u64(), o.pass[16]))
+        for i in 1u64..5 {
+            let w = o.pass[16 + i]
+            if w <= 0.0 { break }
+            for at in [(middle + o.pass[23 + i]).max(0.5).min(high), (middle - o.pass[23 + i]).max(0.5).min(high)] {
+                let a = at - 0.5
+                let t = a - a.floor()
+                reads.push((a.floor().to_u64(), w * (1.0 - t)))
+                if t > 0.0 { reads.push((std.num.min(a.floor().to_u64() + 1, from.h - 1), w * t)) }
+            }
+        }
+        let start = ((y - top).to_u64() * s.w + x0.to_u64()) * 4
+        let count = (x1 - x0).to_u64() * 4
+        for k in start..start + count { strip.num[k] = 0.0 }
+        for (row, w) in reads {
+            let line: [f32] = from.num[row >> BAND]
+            let at = ((row & ((1u64 << BAND) - 1)) * from.w + (x0 - ox).to_u64()) * 4
+            for k in 0..count { strip.num[start + k] += line[at + k] * w }
+        }
+    }
+}
+
+// ------------------------------------------------------------ point by point
+
+priv const AROUND: [[f32; 2]; 9] = [[0.0, 0.0], [0.75, 0.0], [-0.75, 0.0], [0.0, 0.75], [0.0, -0.75], [0.70512277, 0.70512277], [-0.70512277, -0.70512277], [0.70512277, -0.70512277], [-0.70512277, 0.70512277]]
+
+/// Read with the edges kept in, as `pick` in after.blood.
+pub fn Store.held(s: Store, id: i32, u: f32, v: f32) -> V4 {
+    let (w, h) = s.size(id)
+    s.pick(id, u.max(0.5 / w).min(1.0 - 0.5 / w), v.max(0.5 / h).min(1.0 - 0.5 / h))
+}
+priv fn lit4(c: V3) -> V3 { squared(c).scaled(4.0) }
+priv fn shut4(c: V3) -> V3 { v3(clamp1(c.x * 0.25).sqrt(), clamp1(c.y * 0.25).sqrt(), clamp1(c.z * 0.25).sqrt()) }
+
+pub fn Store.wide(s: Store, o: Order, x: i32, y: i32) -> (V4, bool) {
+    let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+    let (u, v) = ((fx - o.at[0].to_f32()) / o.at[2].to_f32(), (fy - o.at[1].to_f32()) / o.at[3].to_f32())
+    let q: [f32] = o.pass
+    if o.what >= DO_AFTER { return (s.after(o, o.what - DO_AFTER, x, y, u, v), true) }
+    match o.what {
+        DO_SKY => (s.sky(o, u * 2.0 - 1.0, v * 2.0 - 1.0), true),
+        DO_GLOW => {
+            let sum = grey(0.0)
+            for a in AROUND {
+                let e = s.held(o.tex[0], u + a[0] * q[0], v + a[1] * q[1]).rgb()
+                sum = sum.plus(if q[3] >= 0.0 { lit4(e) } else { e })
+            }
+            sum = sum.scaled(1.0 / 9.0)
+            if q[3] >= 0.0 {
+                let peak = sum.x.max(sum.y).max(sum.z)
+                sum = sum.scaled((peak - q[2]).max(0.0) / (peak + 0.001) * q[3])
+            }
+            (sum.with(1.0), true)
+        }
+        DO_SPREAD => {
+            let sum = grey(0.0)
+            for j in 0i32..3 { for i in 0i32..3 {
+                let k: f32 = (if i == 1 { 2.0f32 } else { 1.0 }) * if j == 1 { 2.0f32 } else { 1.0 }
+                sum = sum.plus(s.held(o.tex[0], u + (i - 1).to_f32() * 2.0 * q[0], v + (j - 1).to_f32() * 2.0 * q[1]).rgb().scaled(k))
+            } }
+            (sum.scaled(0.0625 * q[2]).with(1.0), true)
+        }
+        DO_FINISH => {
+            let e = (if q[2] > 0.5 { s.pick(o.tex[0], u, v) } else { s.fetch(o.tex[0], x, y) }).rgb()
+            let c = lit4(e)
+            if q[1] % 2.0 > 0.5 { c = c.plus(s.pick(o.tex[1], u, v).rgb()) }
+            if q[1] > 1.5 { c = c.plus(s.pick(o.tex[2], u, v).rgb()) }
+            if q[3] > 0.0 { c = mix3(c, lit4(s.pick(o.tex[3], u, v).rgb()), q[3]) }
+            let t = if q[0] > 0.5 { v3(old_tone(c.x), old_tone(c.y), old_tone(c.z)) } else { v3(tone(c.x), tone(c.y), tone(c.z)) }
+            (v4(t.dot(three_of(q, 4)) + q[7], t.dot(three_of(q, 8)) + q[11], t.dot(three_of(q, 12)) + q[15], 1.0), true)
+        }
+        DO_HALVES => {
+            let (w, h) = s.size(o.tex[0])
+            let m: f32 = 1.0
+            for j in 0i32..2 { for i in 0i32..2 { m = m.min(flat_depth(q, s.fetch(o.tex[0], std.num.min(x * 2 + i, w.to_i32() - 1), std.num.min(y * 2 + j, h.to_i32() - 1)).x)) } }
+            (v4(m, 0.0, 0.0, 1.0), true)
+        }
+        DO_CORNER => (s.creases(o, x, y, u, v), true),
+        DO_EVEN => {
+            let (w, h) = s.size(o.tex[0])
+            let c = s.near_at(o, u, v)
+            let limit = (c.y * 0.064).max(0.00008).min(0.008)
+            let (sum, all) = (0.0f32, 0.0f32)
+            for i in -3i32..4 {
+                let f = i.to_f32()
+                let t = s.near_at(o, u + q[4] / w * f, v + q[5] / h * f)
+                if (t.y - c.y).abs() < limit {
+                    let k = (-f * f * 0.2222222).exp()
+                    sum += t.x * k
+                    all += k
+                }
+            }
+            (v4(sum / all.max(0.000001), c.y, 0.0, 1.0), true)
+        }
+        DO_DARKEN => {
+            let d = flat_depth(q, s.fetch(o.tex[1], x, y).x)
+            if d > 0.99 { return (v4(1.0, 1.0, 1.0, 1.0), true) }
+            let (w, h) = s.size(o.tex[1])
+            let (ox, oy) = (2.0 / w, 2.0 / h)
+            let c = s.near_at(o, u, v)
+            let ao = c.x
+            let limit = (d * 0.02).max(0.0008)
+            if (c.y - d).abs() > limit {
+                let (sum, all) = (0.0f32, 0.0f32)
+                for t in [s.near_at(o, u + ox, v), s.near_at(o, u - ox, v), s.near_at(o, u, v - oy), s.near_at(o, u, v + oy)] { if (t.y - d).abs() < limit { sum += t.x; all += 1.0 } }
+                ao = if all > 0.0 { sum / all } else { 1.0 }
+            }
+            let (a, b) = (u - 0.5, v - 0.5)
+            let fog = s.scene.fog_amount(((a * a + b * b) * 4.0 + 1.0).sqrt() * d / 0.002)
+            (grey((1.0 - fog) * mix(1.0, ao, q[4]).max(0.5) + fog).with(1.0), true)
+        }
+        DO_OVER => {
+            let me = s.marked(o, u, v)
+            let edge = s.marked(o, u + q[9], v) != me || s.marked(o, u - q[9], v) != me || s.marked(o, u, v + q[10]) != me || s.marked(o, u, v - q[10]) != me
+            let (a, b) = (if me { q[3] } else { 0.0 }, if edge { q[7] } else { 0.0 })
+            if a + b <= 0.0 { return (NOTHING, false) }
+            (three_of(q, 0).scaled(a * (1.0 - b)).plus(three_of(q, 4).scaled(b)).with(1.0 - (1.0 - a) * (1.0 - b)), true)
+        }
+        _ => (NOTHING, false),
+    }
+}
+
+priv fn tone(x: f32) -> f32 { (x * (x * 0.3 + 0.4)) / (x * (x * 0.3 + 0.38) + 0.12) }
+priv fn old_tone(x: f32) -> f32 { (x * (x * 0.88 + 0.16)) / (x * (x * 0.88 + 1.34) + 0.028) * 2.18 }
+
+pub fn Store.marked(s: Store, o: Order, u: f32, v: f32) -> bool {
+    if u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 { return false }
+    let (w, h) = s.size(o.tex[0])
+    let m = s.fetch(o.tex[0], (u * w).to_i32(), (v * h).to_i32())
+    (if o.pass[8] > 0.5 { m.x } else { m.y }) > 0.5
+}
+
+// ------------------------------------------------------------ dark corners
+
+priv fn flat_depth(q: [f32], raw: f32) -> f32 {
+    let d = if q[3] > 0.5 { raw } else { 1.0 - raw }
+    if d <= 0.0 { 1.0 } else { (q[2] / d * 0.002).min(0.998) }
+}
+pub fn Store.near_at(s: Store, o: Order, u: f32, v: f32) -> V4 {
+    let (w, h) = s.size(o.tex[0])
+    s.fetch(o.tex[0], (u * w).floor().to_i32(), (v * h).floor().to_i32())
+}
+pub fn Store.point_at(s: Store, o: Order, u: f32, v: f32) -> V3 {
+    let d = s.near_at(o, u, v).x / 0.002
+    v3((u - 0.5) * d / o.pass[0], (v - 0.5) * d / o.pass[1], -d)
+}
+pub fn Store.creases(s: Store, o: Order, x: i32, y: i32, u: f32, v: f32) -> V4 {
+    let (w, h) = s.size(o.tex[0])
+    let (tx, ty) = (1.0 / w, 1.0 / h)
+    let d = s.near_at(o, u, v).x
+    if d > 0.99 { return v4(1.0, d, 0.0, 1.0) }
+    let p = s.point_at(o, u, v)
+    let (right, left) = (s.point_at(o, u + tx, v).minus(p), p.minus(s.point_at(o, u - tx, v)))
+    let (down, up) = (s.point_at(o, u, v - ty).minus(p), p.minus(s.point_at(o, u, v + ty)))
+    let dx = if left.z.abs() < right.z.abs() { left } else { right }
+    let dy = if up.z.abs() < down.z.abs() { up } else { down }
+    let n = dy.cross(dx).unit()
+    let origin = p.plus(n.scaled(2.0 * -p.z / (h * o.pass[1])))
+    let row = h.to_i32() - 1 - y
+    let grain = (u * 0.5 * 0.06711056 + (1.0 - v) * 0.5 * 0.00583715).fract() * 52.9829189
+    let jitter = ((row - x) & 3).to_f32() * 0.25 + grain.fract() * 0.5
+    let reach = (4.0 / origin.dot(origin).max(1.0e-8)).max(21.0) * 0.125
+    let dark: f32 = 0.0
+    for k in 0i32..4 {
+        let (sin, cos) = std.f32.sin_cos((jitter - 0.25 + k.to_f32()) * 1.57079632679)
+        for i in 0i32..7 {
+            let r = ((jitter - 0.25 + i.to_f32()) * reach).max(std.num.min(i + 1, 2).to_f32())
+            let to = s.point_at(o, (u + cos * tx * r).max(tx * 0.5).min(1.0 - tx * 0.5), (v - sin * ty * r).max(ty * 0.5).min(1.0 - ty * 0.5)).minus(origin)
+            let far = to.dot(to)
+            if far >= 16.0 { continue }
+            let c = n.dot(to) / far.max(1.0e-8).sqrt()
+            if c > 0.18 { dark += (1.0 - far * 0.0625) * c.min(1.0) }
+        }
+    }
+    v4(1.0 - (dark * 0.04357143119).min(1.0), d, 0.0, 1.0)
+}
+
+// --------------------------------------------------------------------- sky
+
+priv fn noise(p: V3) -> f32 {
+    let v = p.dot(v3(12.9898, 78.233, 37.719)).sin() * 43758.5453
+    v - v.floor()
+}
+
+/// Points of light, one at most in each square of a cube around the camera.
+pub fn Scene.stars_at(e: Scene, d: V3, pixel: f32) -> V3 {
+    if e.stars <= 0.5 || d.y <= 0.0 || e.fog.w >= 0.999 { return grey(0.0) }
+    let a = v3(d.x.abs(), d.y.abs(), d.z.abs())
+    let (face, u, v): (f32, f32, f32) = if a.x >= a.y && a.x >= a.z { (if d.x >= 0.0 { 0.0 } else { 1.0 }, d.z / a.x, d.y / a.x) } else if a.y >= a.z { (2.0, d.x / a.y, d.z / a.y) } else { (if d.z >= 0.0 { 4.0 } else { 5.0 }, d.x / a.z, d.y / a.z) }
+    let n: f32 = 48.0
+    let (cx, cy) = (((u * 0.5 + 0.5) * n).floor(), ((v * 0.5 + 0.5) * n).floor())
+    let (mx, my) = ((cx + 0.5) / n * 2.0 - 1.0, (cy + 0.5) / n * 2.0 - 1.0)
+    let share = 4.0 / (n * n) * (1.0 + mx * mx + my * my).pow(-1.5)
+    let seed = v3(cx, cy, face * 19.37 + 1.0)
+    if noise(seed) >= (e.stars * share / 12.5663706).max(0.0).min(0.95) { return grey(0.0) }
+    let (jx, jy) = (noise(seed.plus(v3(11.7, 3.1, 5.9))) * 0.7 + 0.15, noise(seed.plus(v3(2.3, 17.3, 9.7))) * 0.7 + 0.15)
+    let (x, y) = ((cx + jx) / n * 2.0 - 1.0, (cy + jy) / n * 2.0 - 1.0)
+    let way = if face < 0.5 { v3(1.0, y, x) } else if face < 1.5 { v3(-1.0, y, x) } else if face < 2.5 { v3(x, 1.0, y) } else if face < 4.5 { v3(x, y, 1.0) } else { v3(x, y, -1.0) }
+    let shape = clamp1(1.0 - d.minus(way.unit()).length() / pixel.max(0.00001) / 1.05).pow(1.6)
+    if shape <= 0.0 { return grey(0.0) }
+    let size = 0.015 + 0.175 * noise(seed.plus(v3(7.31, 1.7, 3.9))).pow(3.4)
+    let hue = noise(seed.plus(v3(23.1, 13.7, 7.1)))
+    let tint = if hue < 0.30 { v3(1.0, 0.78, 0.62) } else if hue > 0.65 { v3(0.68, 0.82, 1.0) } else { v3(1.0, 0.99, 0.97) }
+    tint.scaled(size * shape * smooth(0.0, 0.06, d.y) * (1.0 - e.fog.w) * if e.airy { e.air.x.exp2() } else { 1.0 })
+}
+
+/// Sun or moon: a square facing the camera, added in square root space.
+pub fn Store.body(s: Store, o: Order, c: V3, d: V3, where: V4, how: V4, is_sun: bool) -> V3 {
+    if where.w <= 0.0 { return c }
+    let e = s.scene
+    let w = where.rgb()
+    let ahead = d.dot(w)
+    if ahead <= 0.0 { return c }
+    let flat_up = v3(0.0, 1.0, 0.0).minus(w.scaled(w.y))
+    let up = if flat_up.length() > 0.001 { flat_up.unit() } else { v3(0.0, 0.0, 1.0).minus(w.scaled(w.z)).unit() }
+    let right = w.cross(up)
+    let p = d.scaled(1.0 / ahead).minus(w)
+    let (x, y) = (p.dot(right) / where.w, p.dot(up) / where.w)
+    if x.abs() > 1.0 || y.abs() > 1.0 { return c }
+    let r = (x * x + y * y).sqrt()
+    let tex = grey(1.0)
+    let a: f32 = 0.0
+    if how.w > 0.5 {
+        let t = s.pick(o.tex[if is_sun { 0 } else { 1 }], x * 0.5 + 0.5, 0.5 - y * 0.5)
+        tex = t.rgb()
+        a = t.w
+    } else if is_sun { a = (1.0 - smooth(0.45, 1.0, r)).max(0.0).pow(0.95) } else {
+        let maria = 0.5 + 0.5 * (x * 5.2 + 0.8).sin() * (y * 4.7 - 0.5).cos() * ((x - y) * 3.1 + 1.2).sin()
+        tex = v3(0.93, 0.95, 1.0).scaled(0.84 + 0.16 * maria)
+        a = clamp1(1.0 - smooth(0.76, 0.92, r) + 0.14 * (1.0 - smooth(0.72, 1.0, r)).max(0.0).pow(1.8))
+    }
+    if a <= 0.0 { return c }
+    let light = squared(tex).times(how.rgb()).scaled(if e.airy { e.air.x.exp2() } else { 1.0 })
+    let sum = e.packed_light(c).plus(e.packed_light(light).scaled(a * if is_sun && e.airy { 3.0 } else { 1.0 })).at_most(1.0)
+    squared(sum).scaled(1.0 / (0.25 * e.bright.max(0.0001)))
+}
+
+pub fn Store.sky(s: Store, o: Order, x: f32, y: f32) -> V4 {
+    let e = s.scene
+    let ray = e.ahead.plus(e.right.scaled(x)).plus(e.up.scaled(y))
+    let d = ray.unit()
+    let c = s.sky_color(d, 0.0, e.sky_level(d))
+    if e.stars > 0.5 {
+        let (across, above) = (ray.plus(e.right.scaled(2.0 / o.at[2].to_f32())).unit().minus(d).length(), ray.plus(e.up.scaled(2.0 / o.at[3].to_f32())).unit().minus(d).length())
+        c = c.plus(e.stars_at(d, across.max(above)))
+    }
+    c = s.body(o, c, d, e.disc, e.disc_color, true)
+    c = s.body(o, c, d, e.moon, e.moon_color, false)
+    if e.fog.z > 1.5 && e.fog.z < 2.5 { c = e.fog_color }
+    e.packed_light(c).with(1.0)
+}
+
+// ------------------------------------------- blur, rays and depth of field
+
+priv fn studs(q: [f32], raw: f32, u: f32, v: f32) -> f32 {
+    let (x, y) = ((u * 2.0 - 1.0) * q[8], (v * 2.0 - 1.0) * q[9])
+    (0.1 / (if q[10] > 0.5 { raw } else { 1.0 - raw }).max(1.0e-8) * (1.0 + x * x + y * y).sqrt()).min(500.0)
+}
+pub fn Store.studs_at(s: Store, o: Order, id: i32, u: f32, v: f32) -> f32 {
+    let (w, h) = s.size(id)
+    studs(o.pass, s.fetch(id, (u * w).to_i32(), (v * h).to_i32()).x, u, v)
+}
+/// How far from the focus: 0 sharp, 1 blurred.
+pub fn Store.blurred(s: Store, o: Order, id: i32, u: f32, v: f32, before: bool) -> f32 {
+    let (q, d): ([f32], f32) = (o.pass, s.studs_at(o, id, u, v))
+    if before { clamp1(((q[11] - q[12]).max(0.001).min(200.0) + 0.5 - d) / d) } else { clamp1((d - (q[11] + q[12]).max(0.001) - 0.5) / d) }
+}
+
+pub fn Store.way(s: Store, o: Order, x: i32, y: i32) -> f32 {
+    let (_, h) = s.size(o.tex[0])
+    let raw = s.fetch(o.tex[0], x, h.to_i32() - 1 - y).x
+    let d = if o.pass[0] > 0.5 { raw } else { 1.0 - raw }
+    if d <= 0.000001 { 1.0 } else { (0.1 / d * 0.002).min(1.0) }
+}
+
+/// Share of the way from a point to the sun that is on the picture.
+priv fn clipped(q: [f32], x: f32, y: f32) -> f32 {
+    until(q[0] - x, x).min(until(q[1] - y, y)).min(1.0)
+}
+priv fn until(d: f32, p: f32) -> f32 {
+    if d.abs() < 0.000001 { return 1.0 }
+    let t = ((if d > 0.0 { 1.0 } else { -1.0 }) - p) / d
+    if t < 0.0 { 1.0 } else { t }
+}
+
+pub fn Store.after(s: Store, o: Order, which: u32, x: i32, y: i32, u: f32, v: f32) -> V4 {
+    let q: [f32] = o.pass
+    let a = o.tex[0]
+    let (w, h) = s.size(a)
+    match which.to_u64() {
+        BLUR_DOWN => {
+            let (ox, oy) = (q[0] * 0.25, q[1] * 0.25)
+            s.held(a, u - ox, v - oy).plus(s.held(a, u + ox, v + oy)).plus(s.held(a, u + ox, v - oy)).plus(s.held(a, u - ox, v + oy)).scaled(0.25).rgb().with(1.0)
+        }
+        BLUR_JOIN => {
+            let c = lit4(s.pick(a, u, v).rgb())
+            if q[0] > 0.5 { c = c.plus(s.pick(o.tex[1], u, v).rgb()) }
+            if q[1] > 0.5 { c = c.plus(s.pick(o.tex[2], u, v).rgb()) }
+            shut4(c).with(1.0)
+        }
+        BLUR_LINE => {
+            let (sum, denom) = (1.0f32, 2.0 * q[2] * q[2])
+            let c = s.held(a, u, v).rgb()
+            for k in 0i32..(q[3] + 0.5).to_i32() {
+                let i = (2 * k + 1).to_f32()
+                let j = i + 1.0
+                let wb = (-(j * j) / denom).exp()
+                let t = (-(i * i) / denom).exp() + wb
+                let far = i + wb / t.max(1.0e-8)
+                c = c.plus(s.held(a, u + q[0] * far, v + q[1] * far).rgb().plus(s.held(a, u - q[0] * far, v - q[1] * far).rgb()).scaled(t))
+                sum += 2.0 * t
+            }
+            c.scaled(1.0 / sum).with(1.0)
+        }
+        RAYS_SKY => {
+            let (px, py) = (x * 4, (q[1] - (y.to_f32() + 0.5)).to_i32() * 4)
+            let best: f32 = 0.0
+            for j in 0i32..2 { for i in 0i32..2 {
+                let (bx, by) = (px + i * 2, py + j * 2)
+                best = best.max((s.way(o, bx, by) + s.way(o, bx + 1, by) + s.way(o, bx, by + 1) + s.way(o, bx + 1, by + 1)) * 0.25)
+            } }
+            v4(best, 0.0, 0.0, 1.0)
+        }
+        RAYS_MARCH => {
+            let (px, py) = (u * 2.0 - 1.0, v * 2.0 - 1.0)
+            let taps = (q[2] + 0.5).to_i32()
+            let k = 0.5 * clipped(q, px, py) / taps.to_f32()
+            let (gx, gy) = ((px - q[0]) * k, (py - q[1]) * k)
+            let grain = s.fetch(o.tex[1], x & 7, (h - (y.to_f32() + 0.5)).to_i32() & 7).x
+            let (tx, ty, seen) = (u + gx * grain, v + gy * grain, 0.0f32)
+            for _ in 0..taps {
+                tx -= gx
+                ty -= gy
+                if s.fetch(a, (tx * w).floor().to_i32(), (ty * h).floor().to_i32()).x >= 0.999 { seen += 1.0 }
+            }
+            let g = q[7]
+            let toward = v3(px * q[12], py * q[13], -1.0).unit().dot(three_of(q, 4))
+            let t = 1.0 / (1.0 + g * g - 2.0 * g * toward).max(0.01).min(1.0).sqrt()
+            three_of(q, 8).scaled(seen * 12.0 / taps.to_f32() * q[3] * (1.0 - g * g) * t * t * t).with(1.0)
+        }
+        RAYS_SPREAD => {
+            let (px, py) = (u * 2.0 - 1.0, v * 2.0 - 1.0)
+            let taps = (q[2] + 0.5).to_i32()
+            let k = 0.25 * clipped(q, px, py) / taps.to_f32()
+            let (gx, gy, tx, ty) = ((px - q[0]) * k, (py - q[1]) * k, u, v)
+            let sum = grey(0.0)
+            for _ in 0..taps {
+                tx = (tx - gx).max(0.5 / w).min(1.0 - 0.5 / w)
+                ty = (ty - gy).max(0.5 / h).min(1.0 - 0.5 / h)
+                sum = sum.plus(s.pick(a, tx, ty).rgb())
+            }
+            sum.scaled(1.0 / taps.to_f32()).with(1.0)
+        }
+        FOCUS_WEAK => lit4(s.held(a, u, v).rgb()).with(s.blurred(o, o.tex[1], u, v, q[0] > 0.5)),
+        FOCUS_WEAK_DISK => {
+            let own = s.held(a, u, v)
+            let c2 = own.w * own.w
+            let (sum, weight) = (own.scaled(c2), c2)
+            for d in WEAK_DISK {
+                let k = c2 * 1.4 * q[0] * 0.014
+                let (px, py) = (u + d[0] * k * h / w, v + d[1] * k)
+                if px < 0.0 || py < 0.0 || px > 1.0 || py > 1.0 { continue }
+                let tap = s.held(a, px, py)
+                sum = sum.plus(tap.scaled(tap.w))
+                weight += tap.w
+            }
+            shut4(mix3(own.rgb(), sum.rgb().scaled(clamp1(1.0 / (weight + 0.001))), if own.w > 0.0 { c2 } else { 0.0 })).with(1.0)
+        }
+        FOCUS_ACROSS => {
+            let (c, most) = (grey(0.0), 0.0f32)
+            let taps = (q[1] + 0.5).to_i32()
+            for i in 0..taps {
+                let px = (u + (i.to_f32() - 0.5 * (taps - 1).to_f32()) * q[0]).max(0.5 / w).min(1.0 - 0.5 / w)
+                let py = v.max(0.5 / h).min(1.0 - 0.5 / h)
+                c = c.plus(lit4(s.pick(a, px, py).rgb()))
+                most = most.max(s.blurred(o, o.tex[1], px, py, q[2] > 0.5))
+            }
+            c.scaled(1.0 / taps.to_f32()).with(most)
+        }
+        FOCUS_DOWN => {
+            let (b, c) = (s.held(a, u, v + q[0]), s.held(a, u, v - q[0]))
+            b.plus(c).scaled(0.5).rgb().with(b.w.max(c.w))
+        }
+        FOCUS_MASK => {
+            let of: [f32; 5] = [0.0; 5]
+            let steps: [f32; 5] = [0.0, 1.0, 2.0, -1.0, -2.0]
+            for i in 0u64..5 { let t = s.held(a, u + q[0] * steps[i], v + q[1] * steps[i]); of[i] = if q[3] > 0.5 { t.w } else { t.x } }
+            let r = if q[2] < 0.5 { of[0].max(of[1]).max(of[2]).max(of[3]).max(of[4]) } else if q[2] < 1.5 { of[0].min(of[1].max(of[2]).min(of[3].min(of[4]))) } else { ((of[1] + of[2] + of[3] + of[4]) * 0.25).max(of[0]) }
+            v4(r, 0.0, 0.0, 1.0)
+        }
+        FOCUS_EDGE => {
+            let own = s.held(a, u, v)
+            if own.w * own.w > 0.0028 { return own }
+            let (ox, oy) = (1.0 / w, 1.0 / h)
+            let all: [V4; 4] = [s.held(a, u - ox, v - oy), s.held(a, u + ox, v - oy), s.held(a, u - ox, v + oy), s.held(a, u + ox, v + oy)]
+            let most = all[0].w.max(all[1].w).max(all[2].w.max(all[3].w))
+            let (sum, n) = (grey(0.0), 0.0f32)
+            for c in all { if c.w >= most { sum = sum.plus(c.rgb()); n += 1.0 } }
+            sum.scaled((1.0 / (n + 0.001)).min(1.0)).with(most)
+        }
+        FOCUS_MEND => {
+            let (ox, oy) = (1.0 / w, 1.0 / h)
+            let own = s.held(a, u, v)
+            let most = s.held(o.tex[1], u, v).x * 1.05
+            let (sum, n) = (own.rgb(), 1.0f32)
+            for i in 0i32..4 {
+                let (px, py) = (u + if i & 1 == 0 { -ox } else { ox }, v + if i < 2 { oy } else { -oy })
+                let c = s.held(a, px, py).rgb()
+                if (if i == 1 { c.x } else { s.held(o.tex[1], px, py).x }) <= most { sum = sum.plus(c); n += 1.0 }
+            }
+            sum.scaled(1.0 / n).with(own.w)
+        }
+        FOCUS_DISK => {
+            let own = s.held(a, u, v)
+            let near = q[1] > 0.5
+            let c = if near { s.held(o.tex[1], u, v).x } else { own.w }
+            let c2 = c * c
+            let (sum, weight) = (if near { own } else { own.scaled(c2) }, c2)
+            for i in 0u64..45 {
+                let d: [f32; 2] = if i < 5 { INNER_DISK[i] } else if i < 15 { WEAK_DISK[i - 5] } else if i < 28 { MIDDLE_DISK[i - 15] } else { WEAK_DISK[i - 18] }
+                let (dx, dy) = (d[0] * c2 * q[0], d[1] * c2 * q[0])
+                let (px, py) = (u + dx * h / w * 0.014, v + dy * 0.014)
+                if px < 0.0 || py < 0.0 || px > 1.0 || py > 1.0 { continue }
+                let tap = s.held(a, px, py)
+                let k = tap.w
+                if !near {
+                    k = 0.5 * (s.held(o.tex[1], px, py).x + tap.w)
+                    if k * k < (dx * dx + dy * dy) * 0.995 { continue }
+                }
+                sum = sum.plus(tap.scaled(k))
+                weight += k
+            }
+            sum.scaled(clamp1(1.0 / (weight + 0.001)))
+        }
+        FOCUS_TENT => {
+            let (ox, oy) = (0.5 / w, 0.5 / h)
+            s.held(a, u - ox, v - oy).plus(s.held(a, u + ox, v + oy)).plus(s.held(a, u + ox, v - oy)).plus(s.held(a, u - ox, v + oy)).scaled(0.25)
+        }
+        _ => {
+            let own = lit4(s.held(a, u, v).rgb())
+            let (soft, k) = (v4(0.0, 0.0, 0.0, 0.0), 0.0f32)
+            if q[1] > 0.5 {
+                for j in 0i32..3 { for i in 0i32..3 {
+                    let t: f32 = (if i == 1 { 2.0f32 } else { 1.0 }) * (if j == 1 { 2.0f32 } else { 1.0 }) * 0.0625
+                    soft = soft.plus(s.held(o.tex[1], u + (i - 1).to_f32() * 4.0 / w, v + (j - 1).to_f32() * 4.0 / h).scaled(t))
+                } }
+                k = soft.w.max(s.blurred(o, o.tex[2], u, v, true))
+            } else {
+                soft = s.held(o.tex[1], u, v)
+                k = s.blurred(o, o.tex[2], u, v, false)
+            }
+            k = (k * 1.5).min(1.0)
+            shut4(mix3(own, soft.rgb().at_least(0.0), k * k)).with(1.0)
+        }
+    }
+}
+
+priv const INNER_DISK: [[f32; 2]; 5] = [[0.22490673, 0.1634043], [-0.08590672, 0.26439372], [-0.278, 0.0], [-0.08590672, -0.26439372], [0.22490673, -0.1634043]]
+priv const WEAK_DISK: [[f32; 2]; 27] = [
+    [0.54000002, 0.0], [0.4368692, 0.31740406], [0.16686918, 0.51357055], [-0.16686918, 0.51357055], [-0.4368692, 0.31740406],
+    [-0.54000002, 0.0], [-0.4368692, -0.31740406], [-0.16686918, -0.51357055], [0.16686918, -0.51357055], [0.4368692, -0.31740406],
+    [1.0, 0.0], [0.93247223, 0.36124167], [0.7390089, 0.67369562], [0.44573835, 0.8951633], [0.09226836, 0.99573416],
+    [-0.27366298, 0.96182567], [-0.60263461, 0.7980172], [-0.85021716, 0.52643216], [-0.9829731, 0.18374951], [-0.9829731, -0.18374951],
+    [-0.85021716, -0.52643216], [-0.60263461, -0.7980172], [-0.27366298, -0.96182567], [0.09226836, -0.99573416], [0.44573835, -0.8951633],
+    [0.7390089, -0.67369562], [0.93247223, -0.36124167]]
+priv const MIDDLE_DISK: [[f32; 2]; 13] = [
+    [0.76510215, 0.18858074], [0.58982646, 0.52254063], [0.27942866, 0.7367928], [-0.0949829, 0.78225458], [-0.44763502, 0.64851129],
+    [-0.69773936, 0.36620185], [-0.78799999, 0.0], [-0.69773936, -0.36620185], [-0.44763502, -0.64851129], [-0.0949829, -0.78225458],
+    [0.27942866, -0.7367928], [0.58982646, -0.52254063], [0.76510215, -0.18858074]]

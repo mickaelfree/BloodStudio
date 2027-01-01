@@ -16,6 +16,12 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - `--speed N` dessine N fois et donne les temps.
 - Même jeu, même caméra, même machine : même image, octet pour octet. Le hasard des particules vient du numéro de l'objet.
 
+## Deux moteurs, les mêmes commandes
+
+Le même dessin sort d'une carte graphique (OpenGL, `gl.c`) ou du processeur (`soft.blood`, en Blood seul). `render.Gl.open(0)` prend la carte si elle répond, sinon le processeur : aucun programme n'a besoin de libEGL ni de libepoxy pour démarrer. `--engine cpu` ou `--engine gpu` force le choix, et la réponse dit `engine=`.
+
+**Tolérance entre les deux, écrite avant la mesure** (1er janvier 2027 ; seule la scène « formes » avait été vue) : pour chacune des 23 scènes de `tests/studio_render.sh`, en 480 x 270, écart moyen d'au plus 0,60 sur 255, au plus 1,00 % des points à plus de 8, au plus 0,20 % à plus de 32.
+
 ## Dans le code
 
 | Fichier | Rôle |

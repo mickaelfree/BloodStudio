@@ -229,6 +229,6 @@ done
 cp "$out"/assets/9* "$out/big/assets/" && "$build/scenes-bin" "$out/big" big 1000 10 16 3.00
 said="$(BLOODSTUDIO_ASSETS="$out/big/assets" "$build/render-bin" "$out/big/big.rbxl" --camera 0,60,150,0,-25 --size 480x270 --speed 3 -o "$out/big.png")"
 echo "big: $said"
-[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ missing=0 ]] || fail "$said"
+[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ engine=(cpu|gpu)\ missing=0 ]] || fail "$said"
 (( BASH_REMATCH[1] > 500 && BASH_REMATCH[3] < 200 )) || fail "forms are not grouped: $said"
 echo "studio_render: ok"
