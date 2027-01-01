@@ -30,7 +30,7 @@ Trouvé tout seul dans ses réglages, quand la place est vide :
 | toute ligne finie par `// envoi: badge Premier pas` (ou `image Coin`, `passe …`) | une ligne de `studio.envoi` |
 
 | `images/NOM.png`, `.jpg` ; `sounds/NOM.wav`, `.ogg`, `.mp3` | eux-mêmes : places `image/NOM`, `son/NOM` |
-| `textures/NOM-couleur.png`, `-normale`, `-rugosite`, `-metal` | eux-mêmes : `matiere/NOM-couleur`… |
+| `textures/NOM-couleur.png`, `-relief`, `-normale`, `-rugosite`, `-metal` | eux-mêmes : `matiere/NOM-couleur`… |
 | `build/maillage/*.png`, `*.glb` | eux-mêmes : `forme/NOM`, `modeles/NOM` ; un `.mesh` ne s'envoie pas (`usage-assets.md:123`) |
 
 Un numéro écrit à la main dans les réglages reste. Une image qui ne sert qu'à une passe, un produit, un badge ou la page ne part pas en plus.
