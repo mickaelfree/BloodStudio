@@ -33,6 +33,7 @@ expect-unseen Leo Coin1               absent pour Leo
 Pour les cas difficiles :
 
 ```
+images 144                            première ligne seulement : 144 images par seconde, de 15 à 240 (60 sans cette ligne)
 close                                 le serveur s'arrête : les fonctions de BindToClose sont appelées
 datastore fail 3                      les 3 prochains appels au DataStore échouent (0 : plus aucun)
 datastore slow 2                      chaque appel au DataStore prend 2 secondes (0 : tout de suite)
@@ -107,11 +108,25 @@ let result = sim.read_log(printed)
 
 Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modules par position, `_G` et `shared` séparés entre serveur et joueurs, variables globales propres à chaque script, réapparition, outils, équipes, tweens, tags, attributs, rayons, DataStore en mémoire, achats, badges, JSON, clavier.
 
-Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`. Une boucle `while task.wait() do` ou un `Heartbeat` commence à 60 tours par seconde, puis ralentit à 10 après 600 tours et à 2 après 1600. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cent boucles se jouent en moins d'une seconde.
+Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`, `Tween`. Une boucle `while task.wait() do`, un `Heartbeat` ou un `Tween` fait un tour par image pendant dix secondes, puis 10 tours par seconde, puis 2. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cinquante boucles et 500 `Tween` sans fin se jouent en une seconde.
+
+### L'ordre dans une image
+
+Celui de [la liste de Roblox](https://create.roblox.com/docs/scripting/events/deferred#resumption-points) : ce qui arrive (actions de la partie, messages), `PreRender` et `RenderStepped`, `wait` et `delay`, `PreAnimation`, `Stepped`, `PreSimulation`, `PostSimulation`, puis `task.wait` et `task.delay`, puis `Heartbeat`. Un script qui attend ne se réveille que sur une image : la première où son temps est fini.
+
+Un joueur peut avoir un écran à 30, 120, 144 ou 240 : la ligne `images 144` joue toute la partie, serveur compris, à cette cadence. `sim.paced(programme, 144)` fait la même chose sans toucher aux fichiers. Cette ligne ne vaut que pour `studio play` ; ailleurs, un avertissement le dit.
+
+### Les `Tween`
+
+- **Le dernier l'emporte.** Deux `Tween` sur la même propriété : le premier s'arrête avec `Completed(Cancelled)`, toutes ses propriétés comprises. Deux propriétés différentes continuent ensemble. Chaque ordinateur a les siens.
+- `Play` pendant la marche ne fait rien. `Pause` garde l'avancement, `Cancel` non. `TweenPosition` et `TweenSize` ne prennent la place d'un autre qu'avec `override`.
+- Supposé, la documentation ne le dit pas : un `Tween` avance au début de l'image ; celui qui attend son `DelayTime` n'annule rien avant de partir, et part de la valeur de ce moment ; l'attente ne se répète pas à chaque tour ; au retour de `Reverses`, la courbe est la même qu'à l'aller.
+- `SmoothDamp` suit la formule habituelle du ressort amorti, sans `CFrame` : la page de Roblox ne donne pas la sienne.
 
 ### Ce qui arrête un script, comme sur Roblox
 
 - **Un nom mal écrit** : propriété, méthode, classe, service, énumération. `Colour is not a member of Part "Door", did you mean Color?` Les noms viennent de la [référence de Roblox](https://create.roblox.com/docs/reference/engine) (`existing_names.blood`). Un nom que Roblox a et que le simulateur ne joue pas s'écrit sans erreur ; le lire sans l'avoir écrit donne `… in the simulator`.
+- **Une valeur du mauvais type** dans `Color3.new`, `Color3.fromRGB`, `UDim.new`, `UDim2`, `Vector2.new`, `NumberSequence`, `ColorSequence` : `Color3.new needs a number, got string`. Rien vaut 0, et `"12"` vaut 12. Ce que Roblox répond à un mot n'est pas écrit dans sa documentation : supposé, comme Lune.
 - **Les [limites des sauvegardes](https://create.roblox.com/docs/cloud-services/data-stores/error-codes-and-limits)** : 4 194 304 caractères par valeur, 50 par nom, 60 + 40 × joueurs demandes par minute (écritures triées : 30 + 5 × joueurs), 4 Mio écrits et 25 Mio lus par clé et par minute. Au-delà du nombre, une demande attend ; la 31e qui attend est refusée. `GetRequestBudgetForRequestType` dit ce qui reste.
 - **Les [limites des messages](https://create.roblox.com/docs/scripting/events/remote#throttling-and-size-limits)** : 500 par seconde et par joueur vers le serveur ; les suivants arrivent plus tard, ou jamais pour un `UnreliableRemoteEvent`. Celui-ci perd aussi un message de plus de 1000 octets (taille estimée) et ce que personne n'écoute. Roblox ne donne pas de taille limite pour un `RemoteEvent` : rien n'est refusé ici.
 
@@ -159,6 +174,9 @@ Pour un jeu existant :
 
 - Une valeur du mauvais type n'est refusée que pour une propriété que le simulateur joue.
 - Un jeu dans l'ancien Blood (sans `//! luau`) n'a ni le contrôle des noms, ni les limites, ni les événements différés.
+- `QueryDescendants` ne connaît pas `:in-radius`. `debug.info` donne seulement `s` et `l`, pour un niveau de la pile.
+- `BindToRenderStep` ignore sa priorité : les fonctions tournent dans l'ordre où elles ont été reliées.
+- Un jeu dans l'ancien Blood a la même cadence et le dernier `Tween` l'emporte aussi, mais un `Tween` y saute à sa fin et les tâches passent avant toute l'image.
 - Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script. Une partie ouverte le nomme.
 - Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
 - Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
@@ -195,4 +213,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, un petit jeu et la page qui donne la réponse), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood` et `motion_tests.blood`, un petit jeu et la page qui donne la réponse), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.

@@ -44,3 +44,5 @@ The optional external renderer targets [Bloodshot](https://github.com/anomalyco/
 - [`references/api.txt`](references/api.txt): names, types and rules taken from Roblox/creator-docs, revision 589c6d4227f1c89145ba8735f279362ae51233cc, Creator Documentation by Roblox Corporation and contributors, CC BY 4.0. Sentences removed.
 - [`studio/judge/old_names.blood`](studio/judge/old_names.blood): old names and types made from `references/api.txt`, same source and license (Roblox/creator-docs, CC BY 4.0). Sentences removed.
 - `studio/api/forgotten.blood`: names that this reference forgets, read from version 1.0.966 of the package @rbxts/types, MIT. Names only.
+- [Inter](studio/film/lettres), the letters of the films' screens: The Inter Project Authors, SIL Open Font License 1.1.
+- The line merge of [studio/git](studio/git) (`diff.blood`, `blend.blood`) is rewritten in Blood from LibXDiff as shipped in Git 2.43, Copyright (C) 2003-2006 Davide Libenzi and Johannes E. Schindelin, LGPL-2.1-or-later. Its histogram comes from JGit, Copyright (C) 2010 Google Inc. and other copyright owners, [Eclipse Distribution License 1.0](studio/git/LICENSE-histogram.txt).

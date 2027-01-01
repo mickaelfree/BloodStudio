@@ -8,21 +8,42 @@ priv const MIB: u64 = 1048576
 priv const SMALL: Limits = Limits { heap: 50331648, least: 4194304, log: 4096, updates: 2048, seconds: 3 }
 priv const WHOLE: Limits = Limits { heap: 671088640, least: 4194304, log: 262144, updates: 65536, seconds: 30 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     let args = std.os.args()
-    let mode = if args.len() > 0 { args[0].clone() } else { "" }
+    if args.len() > 0 && args[0] == "--costs" { return costs(args[1..args.len()]) }
+    // `--count FILE`, anywhere: what each function runs, written there at the end.
+    let counted = ""
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] != "--count" { words.push(args[i].clone()); i += 1; continue }
+        if i + 1 == args.len() { say("--count needs a file\n"); return 2 }
+        counted = args[i + 1].clone()
+        i += 2
+    }
+    let count = !counted.is_empty()
+    let mode = if words.len() > 0 { words[0].clone() } else { "" }
     provide { Libm } {
-        if mode == "--live" { return live() }
+        if mode == "--live" {
+            let (code, counts) = live(count)
+            return if count && !keep_count(counted, counts) { 1 } else { code }
+        }
         let whole = mode == "--game" || mode == "--check"
         let most: u64 = if whole { 24 * MIB } else { 2 * MIB }
         let read = std.sys.Stdio.read_all_bytes(most + 1) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
         let source: Vec<u8> = read.into_vec()
         if source.len() > most { say("Luau: expected UTF-8 source up to ${most / MIB} MiB\n"); return 1 }
-        let ran = execute(source, if whole { WHOLE } else { SMALL }, mode == "--check")
+        let ran = execute_with(source, if whole { WHOLE } else { SMALL }, mode == "--check", count)
         say_bytes(ran.log)
         if ran.code == 0 { std.sys.Stdio.write_out(updates_text(ran.updates)) catch { std.sys.IoError { .. } => return 1 } }
+        if count && mode != "--check" && !keep_count(counted, ran.counts) { return 1 }
         ran.code
     }
+}
+
+priv fn keep_count(file: str, counts: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write(file, std.bytes.of_str(counts)) catch { std.sys.IoError { kind, .. } => { say("$file: $kind\n"); return false } }
+    true
 }
 
 priv fn say_bytes(b: [u8]) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(b) catch { std.sys.IoError { .. } => return } }
@@ -40,24 +61,28 @@ priv fn updates_text(values: Vec<f64>) -> Vec<u8> {
 }
 
 /// What a program left: the exit code, the messages and the changes, ten
-/// numbers for each.
-priv struct Outcome { code: u8, log: Vec<u8>, updates: Vec<f64> }
+/// numbers for each. `counts` is empty when nobody counts, or when the clock
+/// stopped the program: the numbers would change with the computer.
+priv struct Outcome { code: u8, log: Vec<u8>, updates: Vec<f64>, counts: str }
 
 /// Run one program in a machine of its own.
-priv fn execute(source: [u8], limits: Limits, only_read: bool) -> Outcome needs { Libm, std.sys.Clock } {
+priv fn execute(source: [u8], limits: Limits, only_read: bool) -> Outcome needs { Libm, std.sys.Clock } { execute_with(source, limits, only_read, false) }
+
+priv fn execute_with(source: [u8], limits: Limits, only_read: bool, count: bool) -> Outcome needs { Libm, std.sys.Clock } {
     let vm = new_vm(limits)
     open_game(mut vm)
+    vm.meter.on = count
     let p = try { translate(mut vm, source)? } catch { Stop { line, why } => {
         append(mut vm, "\nLuau compile: Main:$line: $why\n", 64)
-        return Outcome { code: 2, log: vm.log.clone(), updates: [] }
+        return Outcome { code: 2, log: vm.log.clone(), updates: [], counts: "" }
     } }
-    if only_read { return Outcome { code: 0, log: [], updates: [] } }
+    if only_read { return Outcome { code: 0, log: [], updates: [], counts: "" } }
     vm.began = std.sys.Clock.now().to_i64()
     let main_ = add_fun(mut vm, Fun { proto: 0, fid: 0, ups: [] })
     room(mut vm, 0)
     vm.st[0] = V.Fun(main_)
     let good = try { call(mut vm, p, 0, 0, 0)?; true } catch { Raised => false }
-    if vm.spent { return Outcome { code: 124, log: std.bytes.of_str("Luau: time limit exceeded\n${late_place(vm, source)}$ENDLESS\n"), updates: [] } }
+    if vm.spent { return Outcome { code: 124, log: std.bytes.of_str("Luau: time limit exceeded\n${late_place(vm, source)}$ENDLESS\n"), updates: [], counts: "" } }
     if !good {
         append(mut vm, "\nLuau runtime: ", 64)
         let why = vm.err
@@ -65,7 +90,7 @@ priv fn execute(source: [u8], limits: Limits, only_read: bool) -> Outcome needs 
         append(mut vm, "\n", 64)
     }
     if vm.truncated { append(mut vm, "\n[output truncated]\n", 32) }
-    Outcome { code: if good { 0 } else { 3 }, log: vm.log.clone(), updates: vm.updates.clone() }
+    Outcome { code: if good { 0 } else { 3 }, log: vm.log.clone(), updates: vm.updates.clone(), counts: if count { count_text(count_of(mut vm.meter, p)) } else { "" } }
 }
 
 /// Where the program was when its time ended: the nearest line of a script of the
@@ -80,29 +105,40 @@ priv fn late_place(vm: Vm, source: [u8]) -> str {
     if near.is_empty() { "Main" } else { near }
 }
 
-/// The script that holds a line, and its own line, as in `sim.repair`: each one
-/// starts with a line `__code(2,"Workspace/Main",6352,function(…`, or with
-/// `__server("Main", function()` in a game born here.
+/// The script that holds a line, and its own line.
 priv fn script_at(source: [u8], line: u64) -> Option<str> {
-    let (number, head, from, to): (u64, u64, u64, u64) = (1, 0, 0, 0)
+    let all_ = scripts_in(source)
+    let at = script_of_line(all_, line)
+    if at == NONE { return .None }
+    let s = all_[at.to_u64()]
+    if line == s.head { .None } else { .Some("${s.path}:${line - s.head}") }
+}
+
+/// The scripts of a game, as in `sim.repair`: each one starts with a line
+/// `__code(2,"Workspace/Main",6352,function(…`, or with
+/// `__server("Main", function()` in a game born here. One without a path: the
+/// simulator again.
+priv fn scripts_in(source: [u8]) -> Vec<Script> {
+    let out: Vec<Script> = []
+    let number: u64 = 1
     let i: u64 = 0
-    while i < source.len() && number <= line {
-        if starts_at(source, i, "__tree(") { head = 0 }
+    while i < source.len() {
+        if starts_at(source, i, "__tree(") { out.push(Script { path: "", head: number }) }
         let simple = starts_at(source, i, "__server(\"") || starts_at(source, i, "__client(\"") || starts_at(source, i, "__module(\"")
         if simple || starts_at(source, i, "__code(") {
             let a = i
             while a < source.len() && source[a] != 34 && source[a] != 10 { a += 1 }
             let b = a + 1
             while b < source.len() && source[b] != 34 && source[b] != 10 { b += if source[b] == 92 { 2 } else { 1 } }
-            if starts_at(source, b, if simple { "\", function()\n" } else { "\",${number + 1},function(" }) { head = number; from = a + 1; to = b }
+            if starts_at(source, b, if simple { "\", function()\n" } else { "\",${number + 1},function(" }) {
+                out.push(Script { path: std.text.from_utf8_lossy(source[a + 1..b]).replace("\\\"", "\"").replace("\\\\", "\\"), head: number })
+            }
         }
         while i < source.len() && source[i] != 10 { i += 1 }
         i += 1
         number += 1
     }
-    if head == 0 || line <= head { return .None }
-    let path = std.text.from_utf8_lossy(source[from..to]).replace("\\\"", "\"").replace("\\\\", "\\")
-    .Some("$path:${line - head}")
+    out
 }
 
 /// Source to instructions.
@@ -111,7 +147,14 @@ priv fn translate(mut vm: Vm, source: [u8]) -> Prog needs { Libm } fails { Stop 
     let words = try { std.text.from_utf8_slice(readable(lettered(source)))? } catch { std.Malformed { .. } => fail Stop { line: 1, why: "expected UTF-8 source" } }
     let tree = try { convert.read_luau_to_run(words)? } catch { convert.Refused { line, reason } => fail Stop { line: if reason.ends_with("but the script ends") { last_line(source) } else { line }, why: official_words(reason, line, source) } }
     place_methods(mut tree, source)
-    compile(mut vm, tree)?
+    if !vm.meter.on { return compile(mut vm, tree)? }
+    vm.meter.scripts = scripts_in(source)
+    // A program alone, without a simulator, is one script.
+    if vm.meter.scripts.len() == 0 { vm.meter.scripts.push(Script { path: "Main", head: 0 }) }
+    label_functions(mut vm.meter, tree)
+    let p = compile(mut vm, tree)?
+    ready(mut vm.meter)
+    p
 }
 
 /// The line where the source ends, for an error at its end.
@@ -233,10 +276,10 @@ priv fn new_vm(limits: Limits) -> Vm {
         strs: [], str_mark: [], str_free: [], buckets: Vec.filled<u32>(1024, NONE), str_count: 0
         tabs: [], tab_mark: [], tab_free: [], funs: [], fun_mark: [], fun_free: [], cells: [], cell_mark: [], cell_free: []
         cos: [], co_mark: [], co_free: [], bufs: [], buf_mark: [], buf_free: [], proxies: [], proxy_mark: [], proxy_free: []
-        shared: [], templates: [], gray: [], weak: [], iterators: [n, n]
+        shared: [], templates: [], gray: [], seen: 0, weak: [], spare_arrs: [[] for _ in 0..SMALL_PART + 1], spare_nodes: [[] for _ in 0..SMALL_PART + 1], iterators: [n, n]
         names: Names { index: n, newindex: n, mode: n, namecall: n, call: n, iter: n, len: n, eq: n, add: n, sub: n, mul: n, div: n, idiv: n, rem: n, pow: n, unm: n, lt: n, le: n, concat: n, type_: n, metatable: n, tostring: n, n, empty: n }
-        genv: NONE, globals: NONE, str_meta: NONE, vec_meta: NONE, bytes: 0, gc_at: limits.least, limits: limits, rng: seeded(0)
-        log: [], truncated: false, updates: [], answer: [], printed: [], playing: false
+        genv: NONE, globals: NONE, str_meta: NONE, vec_meta: NONE, blank: Vec.filled<V>(300, n), bytes: 0, gc_at: limits.least, limits: limits, rng: seeded(0)
+        log: [], truncated: false, updates: [], answer: [], printed: [], playing: false, meter: new_meter()
     }
     vm.names = Names {
         index: text(mut vm, "__index"), newindex: text(mut vm, "__newindex"), mode: text(mut vm, "__mode"), namecall: text(mut vm, "__namecall")

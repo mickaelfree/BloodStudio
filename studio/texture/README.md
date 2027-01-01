@@ -9,7 +9,7 @@ studio texture --list                        matières, calques, et chaque régl
 
 `--sans-planche` écrit seulement les images. `--taille N` change le nombre de pixels d'un côté : 64, 128, 256, 512 ou 1024.
 
-La planche montre la matière sur une boule, un cube et un sol, de jour puis de nuit, et chaque image répétée deux fois dans les deux sens. Elle est dessinée par `studio/render`, à partir d'une vraie place Roblox avec une `MaterialVariant`. Sans OpenGL, elle n'a que les images, et la réponse contient `sans_vue`.
+La planche montre la matière sur une boule, un cube et un sol, de jour puis de nuit, et chaque image répétée deux fois dans les deux sens. Elle est dessinée par `studio/render`, à partir d'une vraie place Roblox avec une `MaterialVariant`. Le processeur la dessine. `BLOODSTUDIO_ENGINE=gpu` demande la carte graphique ; si elle manque, la planche n'a que les images, et la réponse contient `sans_vue`.
 
 Matières : `pierre`, `planches`, `briques`, `herbe`, `neige`, `metal`, `tissu`, et une par style de jeu : `arene-dalles`, `bonbon-sucre`, `grimoire-cuir`, `pirate-pont`.
 
@@ -63,5 +63,4 @@ Sans envoi, `sans_envoi` propose la matière de base la plus proche et la `Color
 
 - Aucune image n'a été essayée dans Roblox Studio.
 - Une boule montre une coupure entre ses faces : elle vient de la façon de poser une matière sur une boule, pas des images.
-- Même fiche, même programme : mêmes octets. La planche dépend aussi de la machine qui la dessine.
-- `gl.c` tient en une ligne : Blood ne lie pas le C d'une bibliothèque.
+- Même fiche, même programme : mêmes octets. La planche aussi, sauf celle d'une carte graphique.

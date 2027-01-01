@@ -37,32 +37,45 @@ class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAni
 	end,
 } })
 frames = {}
--- When the next image matters to a script, and its number. The one that falls on
--- the same instant as a task comes after it: Roblox wakes what waits, then fires Heartbeat.
-realm.image = -1
+-- The place in an image, and the image, of what ran last.
+realm.image, realm.phase = -1, 0
+-- When the next place of an image that matters to a script comes, and which one.
 function realm.nextImage()
-	local soon = math.huge
-	for _, sig in frames do for _, link in sig.list do if link.next < soon then soon = link.next end end end
-	if soon == math.huge then return soon end
-	realm.due = math.max(realm.image + 1, math.ceil(math.max(soon, clock) * 60 - 1e-6))
-	return realm.due / 60
+	local best, phase, rate = math.huge, 0, realm.rate
+	for _, stage in frames do
+		local soon = math.huge
+		if stage.phase == 1 then for _, data in realm.moving do if data.next < soon then soon = data.next end end end
+		for _, sig in stage.signals do for _, link in sig.list do if link.next < soon then soon = link.next end end end
+		if soon == math.huge then continue end
+		local n = math.ceil(math.max(soon, clock) * rate - 1e-6)
+		if n < realm.image or (n == realm.image and stage.phase <= realm.phase) then n = realm.image + 1 end
+		if n < best then best, phase = n, stage.phase end
+	end
+	realm.due, realm.place = best, phase
+	return best / rate, phase
 end
 function pulse()
-	realm.image, realm.frame = realm.due, nil
-	for _, sig in frames do
-		if #sig.list == 0 then continue end
-		for _, link in #sig.list == 1 and { sig.list[1] } or table.clone(sig.list) do
-			if link.ctx and link.ctx.dead then realm.unlink(link) end
-			if link.Connected and clock + 1e-9 >= link.next then
-				link.turns += 1
-				local dt = math.max(clock - link.last, 1 / 60)
-				link.last, link.next = clock, clock + math.min(pace(link.turns), 0.5) - 1 / 120
-				if sig.frame == "Stepped" then realm.draw(link.ctx, link.fn, clock, dt) else realm.draw(link.ctx, link.fn, dt) end
+	realm.image, realm.phase, realm.frame = realm.due, realm.place, nil
+	local half = 0.5 / realm.rate
+	if realm.phase == 1 then realm.glide() end
+	for _, stage in frames do
+		if stage.phase ~= realm.phase then continue end
+		for _, sig in stage.signals do
+			if #sig.list == 0 then continue end
+			for _, link in #sig.list == 1 and { sig.list[1] } or table.clone(sig.list) do
+				if link.ctx and link.ctx.dead then realm.unlink(link) end
+				if link.Connected and clock + 1e-9 >= link.next then
+					link.turns += 1
+					local dt = math.max(clock - link.last, half * 2)
+					link.last, link.next = clock, clock + math.min(pace(link.turns), 0.5) - half
+					if sig.frame == "Stepped" then realm.draw(link.ctx, link.fn, clock, dt) else realm.draw(link.ctx, link.fn, dt) end
+				end
 			end
 		end
 	end
 end
 
+do
 local function lerp(a, b, t)
 	local form = typeof(a)
 	if form == "number" then return a + (b - a) * t end
@@ -70,45 +83,128 @@ local function lerp(a, b, t)
 	if form == "UDim" then return udim(a.Scale + (b.Scale - a.Scale) * t, a.Offset + (b.Offset - a.Offset) * t) end
 	return t < 1 and a or b
 end
+-- Tweens. The docs do not say where in an image they move: here at its beginning, so
+-- that the image shows them. `held`: which tween moves a property, for each computer.
+realm.moving = {}
+local held, strides = setmetatable({}, { __mode = "k" }), 0
+local function holders(item)
+	local own = held[item]
+	if not own then
+		own = {}
+		held[item] = own
+	end
+	own[side or 0] = own[side or 0] or {}
+	return own[side or 0]
+end
+-- It no longer moves: after its end, a pause, or another tween of the same property.
+local function rest(data, state)
+	data.take += 1
+	local i, mine = table.find(realm.moving, data), holders(data.item)
+	if i then table.remove(realm.moving, i) end
+	for key in data.goal do if mine[key] == data then mine[key] = nil end end
+	if state then put(data.tween, data, "PlaybackState", state) end
+end
+local function cancel(data)
+	rest(data, Enum.PlaybackState.Cancelled)
+	emit(data.tween, "Completed", Enum.PlaybackState.Cancelled)
+end
+-- "If two tweens attempt to modify the same property, the initial tween will be
+-- cancelled and overwritten by the most recent tween." A tween that still waits for
+-- its DelayTime modifies nothing yet: the docs do not say more.
+local function start(data, gone)
+	local item, mine, lost = data.item, holders(data.item), {}
+	data.begun, data.turns, data.next, data.side = clock - gone, 0, clock + 0.5 / realm.rate, side
+	put(data.tween, data, "PlaybackState", Enum.PlaybackState.Playing)
+	for key in data.goal do
+		if mine[key] and not table.find(lost, mine[key]) then table.insert(lost, mine[key]) end
+	end
+	-- Two lost at once are told in the order in which they began.
+	table.sort(lost, function(a, b) return table.find(realm.moving, a) < table.find(realm.moving, b) end)
+	if gone == 0 then
+		data.from = {}
+		for key in data.goal do data.from[key] = item[key] end
+	end
+	table.insert(realm.moving, data)
+	realm.frame = nil
+	for _, other in lost do rest(other) end
+	for key in data.goal do mine[key] = data end
+	for _, other in lost do
+		put(other.tween, other, "PlaybackState", Enum.PlaybackState.Cancelled)
+		emit(other.tween, "Completed", Enum.PlaybackState.Cancelled)
+	end
+end
+-- Every image for ten seconds, then less often, as the loops of the scripts.
+local function stride(data)
+	local rate = realm.rate
+	if live then return 1 / rate end
+	data.turns += 1
+	strides += 1
+	if strides > rate * 1000 then return 2 end
+	if data.turns > rate * 10 + 1000 or strides > rate * 500 then return 0.5 end
+	return data.turns > rate * 10 and 0.1 or 1 / rate
+end
+local function move(data)
+	local item, about, take = data.item, data.about, data.take
+	if item[1].locked then return rest(data) end
+	local long, count, gone = about.Time, about.RepeatCount, clock - data.begun
+	local turn = about.Reverses and long * 2 or long
+	local whole = count < 0 and math.huge or turn * (count + 1)
+	if turn <= 0 then whole = 0 end
+	local over, t = gone >= whole - 1e-6, nil
+	if over then t = about.Reverses and 0 or 1
+	else
+		local now = gone % turn
+		t = ease((now > long and now - long or now) / long, about.EasingStyle, about.EasingDirection)
+		if now > long then t = 1 - t end
+	end
+	for key, goal in data.goal do
+		item[key] = t == 1 and goal or t == 0 and data.from[key] or lerp(data.from[key], goal, t)
+		if data.take ~= take then return end -- a script that saw it stopped this tween
+	end
+	if over then
+		rest(data, Enum.PlaybackState.Completed)
+		return emit(data.tween, "Completed", Enum.PlaybackState.Completed)
+	end
+	data.next = clock + math.min(stride(data), whole - gone) - 0.5 / realm.rate
+end
+function realm.glide()
+	for _, data in table.clone(realm.moving) do
+		if clock + 1e-9 < data.next or not table.find(realm.moving, data) then continue end
+		side = data.side
+		if side and core(side).locked then rest(data)
+		else
+			local ok, reason = rawXpcall(move, explain, data)
+			if not ok then rest(data) report(nil, reason) end
+		end
+		side = nil
+	end
+end
 class("Tween", { props = { PlaybackState = enumValue("PlaybackState", 0) }, open = "Instance TweenInfo", events = "Completed", methods = {
 	Play = function(tween)
+		if realm.orders() then return as(nil, tween.Play, tween) end
 		local data = tween[1]
+		local state = tween.PlaybackState
+		if state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Delayed then return end
 		data.take = (data.take or 0) + 1
-		local take, item, about = data.take, tween.Instance, tween.TweenInfo
-		local from = {}
-		for key in data.goal do from[key] = item[key] end
-		put(tween, data, "PlaybackState", Enum.PlaybackState.Playing)
-		-- Eight steps for the first way, then only the ends. A tween that never
-		-- stops rests after twenty turns.
-		local count = about.RepeatCount
-		local function leg(turn, back)
-			local steps = turn == 0 and not back and about.Time > 0 and 8 or 1
-			local function step(i)
-				if data.take ~= take or item[1].locked then return end
-				local t = ease(i / steps, about.EasingStyle, about.EasingDirection)
-				if back then t = 1 - t end
-				for key, goal in data.goal do item[key] = i == steps and (back and from[key] or goal) or lerp(from[key], goal, t) end
-				if i < steps then return later(about.Time / steps, step, i + 1) end
-				if about.Reverses and not back then return leg(turn, true) end
-				if count < 0 and turn >= 20 then return end
-				if count < 0 or turn < count then return leg(turn + 1, false) end
-				put(tween, data, "PlaybackState", Enum.PlaybackState.Completed)
-				emit(tween, "Completed", Enum.PlaybackState.Completed)
-			end
-			later(about.Time / steps, step, 1)
-		end
-		later(about.DelayTime, function() if data.take == take then leg(0, false) end end)
+		data.tween, data.item, data.about = tween, tween.Instance, tween.TweenInfo
+		if state == Enum.PlaybackState.Paused then return start(data, data.gone) end
+		if data.about.DelayTime <= 0 then return start(data, 0) end
+		local take = data.take
+		put(tween, data, "PlaybackState", Enum.PlaybackState.Delayed)
+		later(data.about.DelayTime, function() if data.take == take and not data.item[1].locked then start(data, 0) end end)
 	end,
 	Cancel = function(tween)
+		if realm.orders() then return as(nil, tween.Cancel, tween) end
+		local state = tween.PlaybackState
+		if state == Enum.PlaybackState.Playing or state == Enum.PlaybackState.Delayed or state == Enum.PlaybackState.Paused then cancel(tween[1]) end
+	end,
+	-- "You can only pause tweens that are Playing."
+	Pause = function(tween)
+		if realm.orders() then return as(nil, tween.Pause, tween) end
 		local data = tween[1]
 		if tween.PlaybackState ~= Enum.PlaybackState.Playing then return end
-		data.take += 1
-		put(tween, data, "PlaybackState", Enum.PlaybackState.Cancelled)
-		emit(tween, "Completed", Enum.PlaybackState.Cancelled)
-	end,
-	Pause = function(tween)
-		tween[1].take = (tween[1].take or 0) + 1
-		put(tween, tween[1], "PlaybackState", Enum.PlaybackState.Paused)
+		data.gone = clock - data.begun
+		rest(data, Enum.PlaybackState.Paused)
 	end,
 } })
 class("TweenService", { methods = {
@@ -124,13 +220,41 @@ class("TweenService", { methods = {
 		return tween
 	end,
 	GetValue = function(_, t, style, direction) return ease(t, style, direction) end,
+	-- "A critically damped spring." The page gives no formula: this is the usual one,
+	-- of Game Programming Gems 4, which takes the same values and never goes too far.
+	SmoothDamp = function(_, from, to, speed, smooth, most, dt)
+		local form = typeof(from)
+		if form == "CFrame" then error("TweenService:SmoothDamp of a CFrame is not in the simulator") end
+		if form ~= "number" and form ~= "Vector2" and form ~= "Vector3" then error("TweenService:SmoothDamp cannot move a " .. form) end
+		if typeof(to) ~= form or typeof(speed) ~= form then error("TweenService:SmoothDamp needs three values of one type, got " .. form .. ", " .. typeof(to) .. " and " .. typeof(speed)) end
+		if rawType(smooth) ~= "number" then error("TweenService:SmoothDamp needs a number for smoothTime, got " .. typeof(smooth)) end
+		dt, smooth = dt or 1 / realm.rate, math.max(smooth, 0.0001)
+		if dt <= 0 then return from, speed end
+		local function size(v) return form == "number" and math.abs(v) or v.Magnitude end
+		local omega = 2 / smooth
+		local x = omega * dt
+		local rest = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+		local gap = from - to
+		local far, limit = size(gap), (most or math.huge) * smooth
+		if far > limit then gap *= limit / far end
+		local push = (speed + gap * omega) * dt
+		local now = from - gap + (gap + push) * rest
+		local past = form == "number" and (to - from) * (now - to) or form ~= "number" and (to - from):Dot(now - to)
+		if past > 0 then return to, to * 0 end
+		return now, (speed - push * omega) * rest
+	end,
 } })
-function tweenGui(item, goal, direction, style, seconds, done)
+end
+-- "It will not play if another tween is acting on the GuiObject and the override
+-- parameter is false."
+function tweenGui(item, goal, direction, style, seconds, over, done)
+	if not over then for _, other in realm.moving do if other.item == item and other.side == side then return false end end end
 	if typeof(style) == "string" then style = Enum.EasingStyle[style] end
 	if typeof(direction) == "string" then direction = Enum.EasingDirection[direction] end
 	local tween = service("TweenService"):Create(item, TweenInfo.new(seconds or 1, style, direction), goal)
-	if done then tween.Completed:Connect(done) end
+	if done then tween.Completed:Connect(function(state) done(state == Enum.PlaybackState.Completed and Enum.TweenStatus.Completed or Enum.TweenStatus.Canceled) end) end
 	tween:Play()
+	return true
 end
 class("Debris", { methods = { AddItem = function(_, item, seconds)
 	if not isInstance(item) then error("Debris:AddItem needs an Instance, got " .. typeof(item)) end
@@ -646,7 +770,12 @@ function __furnish()
 	if not workspaceItem:FindFirstChildOfClass("Terrain") then make("Terrain", nil, workspaceItem) end
 	workspaceItem.CurrentCamera = workspaceItem:FindFirstChildOfClass("Camera") or make("Camera", "Camera", workspaceItem)
 	realm.deferred = workspaceItem.SignalBehavior == Enum.SignalBehavior.Deferred
-	for _, name in { "PreRender", "RenderStepped", "PreAnimation", "Stepped", "PreSimulation", "Heartbeat", "PostSimulation" } do table.insert(frames, services.RunService[name]) end
+	for phase, names in { { "PreRender", "RenderStepped" }, false, { "PreAnimation", "Stepped", "PreSimulation", "PostSimulation" }, false, { "Heartbeat" } } do
+		if not names then continue end
+		local signals = {}
+		for i, name in names do signals[i] = services.RunService[name] end
+		table.insert(frames, { phase = phase, signals = signals })
+	end
 end
 end
 "##

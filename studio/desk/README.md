@@ -187,8 +187,6 @@ Essayé avec Blood 0.0.29 sous Linux : l'exemple de `blood guide ui` se construi
 
 Ici, `x11.blood` parle à l'écran par sa socket et `studio/render` dessine avec le processeur. Le programme ne charge que `libc` et `libm`.
 
-`gl.c` est une seule ligne qui inclut celui de `render` : ses fonctions demandent les appels d'une carte graphique même quand le processeur dessine. Ils ne sont jamais appelés (`Gl.open(4)`).
-
 ## Mesures
 
 RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique : 20 ms par image pendant un geste, 118 ms pour l'image fine quand la main s'arrête, 8 ms pour trouver l'objet touché, 56 ms pour tout relire après un changement.
