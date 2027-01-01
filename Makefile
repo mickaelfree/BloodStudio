@@ -29,6 +29,7 @@ studio: fetch
 	cd studio && blood build --release vfx.main --opt 3 -o "$(BUILD)/bloodstudio-vfx"
 	cd studio && blood build --release anim_cli.main --opt 2 -o "$(BUILD)/bloodstudio-anim"
 	cd studio && blood build --release model_view.main --opt 2 -o "$(BUILD)/bloodstudio-model"
+	bash tools/build-tools.sh
 	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
 

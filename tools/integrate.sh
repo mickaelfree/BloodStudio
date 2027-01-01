@@ -16,7 +16,7 @@ for b in "$@"; do git merge -q --no-ff "origin/task/$b" -m "Merge task/$b"; done
   blood build --release ux.main --opt 3 -o ../build/bloodstudio-ux && bash styles/build.sh &&
   blood build --release vfx.main --opt 3 -o ../build/bloodstudio-vfx &&
   blood build --release model_view.main --opt 2 -o ../build/bloodstudio-model &&
-  blood build --release anim_cli.main --opt 2 -o ../build/bloodstudio-anim) >"$L/build.log" 2>&1 || { tail -12 "$L/build.log"; stop build; }
+  blood build --release anim_cli.main --opt 2 -o ../build/bloodstudio-anim && bash ../tools/build-tools.sh) >"$L/build.log" 2>&1 || { tail -12 "$L/build.log"; stop build; }
 (cd sculta && blood build --release scultab.main --opt 3 -o ../build/sculta-blood) >"$L/sculta.log" 2>&1 || { tail "$L/sculta.log"; stop sculta; }
 (cd studio && blood test) >"$L/blood.log" 2>&1 & a=$!
 bash tests/studio_roblox.sh >"$L/roblox.log" 2>&1 & b=$!

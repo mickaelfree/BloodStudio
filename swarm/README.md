@@ -34,6 +34,13 @@ Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood
 
 > Lis `CLAUDE.md`, puis fais la tâche `swarm/tasks/ID.task` sur la branche `task/ID`.
 
+## Règles d'un agent
+
+- Il ne touche qu'à ses `paths`. Une commande nouvelle a déjà sa place : un programme `build/bloodstudio-NOM`, fait par `bash tools/build-tools.sh NOM`, que `studio` appelle tout seul. S'il faut changer un fichier partagé (`studio/forge`, `studio/workspace.blood`, `kits/README.md`, `Makefile`, `tools/integrate.sh`), il l'écrit dans son message de fin, avec le texte exact ; le chef le fait.
+- Il n'ouvre ni sous-agent ni session : le plafond est compté par le chef.
+- Avant de rendre, il fusionne la dernière base dans sa branche, relance son `check` et relit son travail comme s'il voulait le casser.
+- Son message de fin dit : ce qui marche, avec la preuve ; ce qui n'est pas prouvé ; ce que le chef doit brancher ; temps, tokens et appels s'il les connaît.
+
 ## Réserver une tâche
 
 ```sh
