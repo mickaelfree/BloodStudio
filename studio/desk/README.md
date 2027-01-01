@@ -294,6 +294,8 @@ Plus, puis Matières (ou Ctrl K, « matières ») : les graphes de `textures/` d
 | Choisir, déplacer | toucher, tirer ; Ctrl : un de plus ; Maj et tirer : un cadre | flèches ; Ctrl : un de plus ; Maj : déplacer ; Ctrl A : tout |
 | Doubler, retirer, renommer | boutons | D, Suppr, F2 |
 | Grouper, commenter | boutons ; le titre d'un groupe le tire en entier | G, N |
+| Mettre une photo ou une image du jeu | Photo ou image, puis toucher son nom ; la changer : le bouton Lit… | I, ou A et son nom |
+| Lire un nom coupé | passer dessus, ou choisir la boîte | la choisir |
 | Ranger, cadrer | boutons ; molette : approcher ; tirer le vide : glisser | R, C, + et − |
 | Poser sur l'objet choisi dans la carte | bouton | P |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
@@ -301,7 +303,9 @@ Plus, puis Matières (ou Ctrl K, « matières ») : les graphes de `textures/` d
 - Un geste est une commande, `studio texture graphe … --do`, et un événement du journal. Pendant qu'on tire, rien n'est écrit.
 - Un fil qui ne va pas est refusé, et dit pourquoi. Un texte faux, écrit ailleurs, montre sa faute sur son nœud ; la page peut la corriger.
 - Relier, ajouter ou déplacer écrit une fois la place de toutes les boîtes, pour que rien ne bouge sous la main. Ranger retire ces lignes.
-- « Poser » écrit les quatre images dans `textures/`, prêtes pour `studio envoi`, puis change l'objet : par le nom de la matière si le jeu sait le lire, sinon la matière de Roblox la plus proche, teintée. C'est donc deux annulations.
+- « Poser » met la vraie matière sur l'objet, une ligne de la carte (`material Brick mur`) et une seule annulation. Elle se voit dans la scène, le jeu joué et le replay, et change avec son graphe ; `build/NOM.local.rbxl` a la `MaterialVariant` et ses images. Tant que Roblox n'a pas donné leurs numéros, la place à envoyer garde la matière de Roblox la plus proche, teintée, et la réponse le dit. Un jeu reçu de Roblox n'a que cette matière proche.
+- « Pour l'envoi » écrit les quatre images dans `textures/`, pour `studio envoi`. Rien ne part d'ici.
+- Les photos sont celles de `images/` et de `textures/` du jeu, sans espace dans leur nom.
 - Mesuré ici (4 cœurs, sans carte graphique, 1280 × 800), du geste à l'image montrée, milieu et pire de 41 mouvements : 16 et 22 ms sur 17 nœuds, 24 et 42 ms sur 60. Les boîtes ont alors 96 pixels ; à l'arrêt 192, puis la taille entière est faite à côté (0,6 s en 512 pour 60 nœuds).
 - Le même dessin montre le graphe du kit `animateur` dans la page Gestes, en lecture : toucher le nom d'une couche la montre.
 
