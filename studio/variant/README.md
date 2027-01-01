@@ -26,6 +26,8 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 
 `nom`, `theme`, `engin`, `arme`, `vue`, `terrain`, `obstacle`, `consigne`, `dessin`, et `ANCIEN > NOUVEAU`. Chaque erreur donne sa ligne et une ligne juste.
 
+`vue dessus` ou `epaule` vont partout. `vue cote` va avec un obby sans zone : ses étapes deviennent des niveaux sur une seule ligne, en pixel art (`studio/niveau/README.md`).
+
 `dessin` décrit une forme vue du dessus, une lettre par pixel : engin, obstacle ou objet que personne n'a prévu. `dessin tourelle` remplace le canon. 60 blocs au plus.
 
 | Genre | `engin` et `arme` | `theme`, `vue`, noms |
