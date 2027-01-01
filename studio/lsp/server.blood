@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The Language Server Protocol, version 3.17, over standard input and output:
+// https://microsoft.github.io/language-server-protocol/ . Written from its text.
+// One server serves several games: each file belongs to the nearest folder that is one.
+namespace lsp
+
+const LONGEST: u64 = 67108864
+
+struct Server {
+    table: api.Table
+    games: Vec<(str, Session)>
+    /// The open files: address, game, place in it.
+    open: Vec<(str, u64, u64)>
+    /// Places count bytes. Without it, units of UTF-16, as the protocol does by default.
+    bytes: bool
+    out: Vec<str>
+    stopped: bool
+    done: bool
+    /// Names that nobody reads are said in grey.
+    grey: bool
+}
+
+fn q(text: str) -> str { std.json.encode(text) }
+
+fn field(v: std.json.Value, path: str) -> std.json.Value {
+    let at = v.clone()
+    for part in path.split(".") { at = match at.get_view(part) { .Some(x) => x.to_owned(), .None => return .Null } }
+    at
+}
+fn text_in(v: std.json.Value, path: str) -> str { let x = field(v, path); (x.as_str() ?? "").clone() }
+fn number_in(v: std.json.Value, path: str) -> u64 { field(v, path).as_u64() ?? 0 }
+fn items_in(v: std.json.Value, path: str) -> Vec<std.json.Value> { match field(v, path) { .List { items } => [items[i].clone() for i in 0..items.len()], _ => [] } }
+
+fn hex_of(c: u8) -> u64 { if digit(c) { (c - 48).to_u64() } else if c >= 97 && c <= 102 { (c - 87).to_u64() } else if c >= 65 && c <= 70 { (c - 55).to_u64() } else { 16 } }
+
+/// `file:///a%20b` as a path, and back.
+pub fn path_in(uri: str) -> str {
+    let raw = if uri.starts_with("file://") { uri[7..uri.len()].clone() } else { uri.clone() }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i = 0u64
+    while i < raw.len() {
+        if raw.byte(i) == 37 && i + 2 < raw.len() && hex_of(raw.byte(i + 1)) < 16 && hex_of(raw.byte(i + 2)) < 16 { out.push_byte((hex_of(raw.byte(i + 1)) * 16 + hex_of(raw.byte(i + 2))).to_u8()); i += 3 } else { out.push_byte(raw.byte(i)); i += 1 }
+    }
+    let text = out.to_str() ?? raw
+    // `/C:/Jeux` of Windows.
+    if text.len() > 2 && text.byte(2) == 58 && text.byte(0) == 47 { text[1..text.len()].clone() } else { text }
+}
+pub fn uri_of(path: str) -> str {
+    let (out, signs) = ("file://", "0123456789ABCDEF")
+    if !path.starts_with("/") { out.push("/") }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if in_word(c) || (c is 45 | 46 | 47 | 126) { out.push(path[i..i + 1]) } else { let (a, b) = ((c / 16).to_u64(), (c % 16).to_u64()); out.push("%${signs[a..a + 1]}${signs[b..b + 1]}") }
+    }
+    out
+}
+
+// ---- Places ----
+
+/// Line and column from 0, as the client counts them.
+pub fn place_at(src: str, line: u64, col: u64, bytes: bool) -> u64 {
+    let (at, n) = (0u64, 0u64)
+    while n < line && at < src.len() { if src.byte(at) == 10 { n += 1 }; at += 1 }
+    let end = line_end(src, at)
+    if bytes { return src.floor_char_boundary(std.num.min(at + col, end)) }
+    let units = 0u64
+    while at < end && units < col {
+        let c = src.byte(at)
+        let size: u64 = if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+        units += if size == 4 { 2 } else { 1 }
+        at += size
+    }
+    std.num.min(at, end)
+}
+
+// The lines of a text, so that many places are found in one pass each.
+struct Rows { starts: Vec<u64> }
+fn rows(src: str) -> Rows { let out = Rows { starts: [0] }; for i in 0..src.len() { if src.byte(i) == 10 { out.starts.push(i + 1) } }; out }
+fn Rows.line(r: Rows, place: u64) -> u64 {
+    let (a, b) = (0u64, r.starts.len())
+    while b - a > 1 { let m = (a + b) / 2; if r.starts[m] <= place { a = m } else { b = m } }
+    a
+}
+fn Rows.json(r: Rows, src: str, place: u64, bytes: bool) -> str {
+    let line = r.line(place)
+    let col = place - r.starts[line]
+    if !bytes { col = 0; for i in r.starts[line]..place { let c = src.byte(i); if c < 128 || c >= 192 { col += if c >= 240 { 2 } else { 1 } } } }
+    "{\"line\":$line,\"character\":$col}"
+}
+fn Rows.range(r: Rows, src: str, a: u64, b: u64, bytes: bool) -> str { "{\"start\":${r.json(src, a, bytes)},\"end\":${r.json(src, b, bytes)}}" }
+
+// ---- Games ----
+
+fn is_game(dir: str) -> bool needs { std.sys.Fs } {
+    for name in ["studio.game", "kit.txt", "tree.txt", "code"] { if std.sys.Fs.exists("$dir/$name") catch { std.sys.IoError { .. } => false } { return true } }
+    false
+}
+
+// The game of a file, opened when it is not. Alone, a file is a game with what is beside it.
+fn Server.game_of(mut v: Server, path: str) -> u64 needs { std.sys.Fs } {
+    for i in 0..v.games.len() { if path.starts_with("${v.games[i].0}/") { return i } }
+    let (dir, root) = (path.clone(), "")
+    loop {
+        dir = std.path.parent(dir) catch { std.NotFound => break }
+        if dir.is_empty() || dir == "/" || dir == "." { break }
+        if is_game(dir) { root = dir.clone(); break }
+    }
+    if root.is_empty() { root = (std.path.parent(path) catch { std.NotFound => "." }).clone() }
+    v.games.push((root.clone(), open(v.table.clone(), files_in(root))))
+    v.games.len() - 1
+}
+
+// The open file of this address: its game, its place, and its text.
+fn Server.found(mut v: Server, uri: str) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    for o in v.open { if o.0 == uri { return .Some((o.1, o.2)) } }
+    let path = path_in(uri)
+    if !uri.starts_with("file://") || !is_script(path) { return .None }
+    let g = v.game_of(path)
+    let inside = path[v.games[g].0.len() + 1..path.len()].clone()
+    if v.games[g].1.by_path.lookup(inside) is .Some(f) { .Some((g, f)) } else { .None }
+}
+
+fn Server.answer(mut v: Server, id: str, result: str) { v.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}") }
+fn Server.refuse(mut v: Server, id: str, code: i64, why: str) { v.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${q(why)}}}") }
+fn Server.tell(mut v: Server, method: str, params: str) { v.out.push("{\"jsonrpc\":\"2.0\",\"method\":${q(method)},\"params\":$params}") }
+
+fn Server.publish(mut v: Server, g: u64, f: u64, uri: str) {
+    let all = v.games[g].1.errors(f)
+    let src = v.games[g].1.files[f].src.clone()
+    let (r, parts) = (rows(src), Vec.new<str>())
+    for w in all {
+        if w.level == 4 && !v.grey { continue }
+        let tags = if w.level == 4 { ",\"tags\":[1]" } else { "" }
+        let near = if w.near.is_empty() { "" } else { ",\"data\":${q(w.near)}" }
+        parts.push("{\"range\":${r.range(src, w.from, w.to, v.bytes)},\"severity\":${w.level},\"source\":\"blood\",\"code\":${q(w.code)},\"message\":${q(w.why)}$tags$near}")
+    }
+    v.tell("textDocument/publishDiagnostics", "{\"uri\":${q(uri)},\"diagnostics\":[${std.text.join(parts, ",")}]}")
+}
+
+// A change in one file may break another one that is open.
+fn Server.publish_all(mut v: Server, g: u64) { for o in v.open.clone() { if o.1 == g { v.publish(g, o.2, o.0) } } }
+
+// A spot of a game, as the client wants it. A map gives its line.
+fn Server.location(v: Server, g: u64, one: Spot) -> str {
+    let uri = uri_of("${v.games[g].0}/${one.path}")
+    if one.to > 0 { if v.games[g].1.by_path.lookup(one.path) is .Some(f) { let src = v.games[g].1.files[f].src.clone(); return "{\"uri\":${q(uri)},\"range\":${rows(src).range(src, one.from, one.to, v.bytes)}}" } }
+    let line = if one.line > 0 { one.line - 1 } else { 0 }
+    "{\"uri\":${q(uri)},\"range\":{\"start\":{\"line\":$line,\"character\":0},\"end\":{\"line\":$line,\"character\":0}}}"
+}
+
+priv const ABLE: str = "\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"completionProvider\":{\"triggerCharacters\":[\".\",\":\",\"\\\"\"]},\"hoverProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"definitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"renameProvider\":{\"prepareProvider\":true},\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"colorProvider\":true,\"callHierarchyProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"method\",\"class\",\"namespace\"],\"tokenModifiers\":[]},\"full\":true},\"inlayHintProvider\":true"
+
+/// One message of the client. What goes back is added to `out`.
+fn Server.hear(mut v: Server, body: [u8]) needs { std.sys.Fs } {
+    let m = std.json.Value.parse_bytes(body) catch { std.json.Bad { .. } => { v.refuse("null", -32700, "JSON illisible"); return } }
+    let (method, p) = (text_in(m, "method"), field(m, "params"))
+    let id = match m.get_view("id") { .Some(x) => x.encode(), .None => "" }
+    // An answer to something that was asked: nothing is asked here.
+    if method.is_empty() { return }
+    if v.stopped && method != "exit" { if !id.is_empty() { v.refuse(id, -32600, "le serveur s'arrête") }; return }
+    match method {
+        "initialize" => {
+            v.bytes = false
+            for e in items_in(p, "capabilities.general.positionEncodings") { if (e.as_str() ?? "") == "utf-8" { v.bytes = true } }
+            if field(p, "initializationOptions.grey") is .Bool { value } { v.grey = value }
+            v.answer(id, "{\"capabilities\":{\"positionEncoding\":\"${if v.bytes { "utf-8" } else { "utf-16" }}\",$ABLE},\"serverInfo\":{\"name\":\"bloodstudio-code\",\"version\":\"1\"}}")
+        }
+        "shutdown" => { v.stopped = true; v.answer(id, "null") }
+        "exit" => v.done = true
+        "textDocument/didOpen" => {
+            let (uri, text) = (text_in(p, "textDocument.uri"), text_in(p, "textDocument.text"))
+            let path = path_in(uri)
+            // A text that is on no disk belongs to no game.
+            if !uri.starts_with("file://") || !is_script(path) { return }
+            let g = v.game_of(path)
+            let inside = path[v.games[g].0.len() + 1..path.len()].clone()
+            v.games[g].1.change(inside, text)
+            let f = v.games[g].1.by_path.lookup(inside) ?? 0
+            v.open = [o.clone() for o in v.open if o.0 != uri]
+            v.open.push((uri.clone(), g, f))
+            v.publish(g, f, uri)
+        }
+        "textDocument/didChange" => {
+            let uri = text_in(p, "textDocument.uri")
+            let .Some((g, f)) = v.found(uri) else { return }
+            let src = v.games[g].1.files[f].src.clone()
+            for c in items_in(p, "contentChanges") {
+                let text = text_in(c, "text")
+                if field(c, "range") is .Null { src = text; continue }
+                let a = place_at(src, number_in(c, "range.start.line"), number_in(c, "range.start.character"), v.bytes)
+                let b = std.num.max(a, place_at(src, number_in(c, "range.end.line"), number_in(c, "range.end.character"), v.bytes))
+                src = "${src[0..a]}$text${src[b..src.len()]}"
+            }
+            let path = v.games[g].1.files[f].path.clone()
+            v.games[g].1.change(path, src)
+            v.publish_all(g)
+        }
+        "textDocument/didClose" => {
+            let uri = text_in(p, "textDocument.uri")
+            v.open = [o.clone() for o in v.open if o.0 != uri]
+            // What was not saved is forgotten.
+            v.reread(uri)
+            v.tell("textDocument/publishDiagnostics", "{\"uri\":${q(uri)},\"diagnostics\":[]}")
+        }
+        "workspace/didChangeWatchedFiles" => {
+            for c in items_in(p, "changes") { let uri = text_in(c, "uri"); let there = false; for o in v.open { if o.0 == uri { there = true } }; if !there { v.reread(uri) } }
+            for g in 0..v.games.len() { v.publish_all(g) }
+        }
+        "workspace/symbol" => {
+            let (word, parts) = (text_in(p, "query"), Vec.new<str>())
+            for g in 0..v.games.len() { for f in 0..v.games[g].1.files.len() {
+                if parts.len() > 200 { break }
+                for k in v.games[g].1.outline(f) { if fits(k.name, word) && k.kind == "fonction" { let one = v.games[g].1.spot(f, k.at, k.end); parts.push("{\"name\":${q(k.name)},\"kind\":12,\"location\":${v.location(g, one)},\"containerName\":${q(v.games[g].1.files[f].path)}}") } }
+            } }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        _ => {
+            if id.is_empty() { return }
+            if method is "callHierarchy/incomingCalls" | "callHierarchy/outgoingCalls" {
+                let (uri, line, col) = (text_in(p, "item.uri"), number_in(p, "item.selectionRange.start.line"), number_in(p, "item.selectionRange.start.character"))
+                let .Some((g, f)) = v.found(uri) else { v.answer(id, "[]"); return }
+                let at = place_at(v.games[g].1.files[f].src, line, col, v.bytes)
+                v.calls(id, g, f, at, method.ends_with("incomingCalls"))
+                return
+            }
+            if !method.starts_with("textDocument/") { v.refuse(id, -32601, "$method n'est pas servi"); return }
+            let uri = text_in(p, "textDocument.uri")
+            let .Some((g, f)) = v.found(uri) else { v.answer(id, "null"); return }
+            let src = v.games[g].1.files[f].src.clone()
+            let at = place_at(src, number_in(p, "position.line"), number_in(p, "position.character"), v.bytes)
+            v.ask(id, method, p, uri, g, f, src, at)
+        }
+    }
+}
+
+// What the disk says of a file that nobody writes here now.
+fn Server.reread(mut v: Server, uri: str) needs { std.sys.Fs } {
+    let path = path_in(uri)
+    for g in 0..v.games.len() {
+        if !path.starts_with("${v.games[g].0}/") { continue }
+        let inside = path[v.games[g].0.len() + 1..path.len()].clone()
+        if !is_script(inside) && !(inside.ends_with(".scene") || inside.ends_with(".place") || inside.ends_with(".ui") || inside == "tree.txt") { continue }
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                let _ = v.games[g].1.remove(inside)
+                // The places of the others moved.
+                let kept = Vec.new<(str, u64, u64)>()
+                for o in v.open { if o.1 != g { kept.push(o.clone()); continue }; let name = path_in(o.0)[v.games[g].0.len() + 1..path_in(o.0).len()].clone(); if v.games[g].1.by_path.lookup(name) is .Some(f) { kept.push((o.0.clone(), g, f)) } }
+                v.open = move kept
+                continue
+            }
+        }
+        v.games[g].1.change(inside, text)
+    }
+}
+
+fn kind_number(kind: str) -> u64 { match kind { "objet" => 6, "propriété" => 10, "méthode" => 2, "événement" => 23, "champ" => 5, "fonction" => 3, "nom" => 6, "module" => 9, "classe" => 7, "mot" => 14, "valeur" => 20, _ => 1 } }
+
+fn edit_json(r: Rows, src: str, a: u64, b: u64, text: str, bytes: bool) -> str { "{\"range\":${r.range(src, a, b, bytes)},\"newText\":${q(text)}}" }
+
+fn Server.ask(mut v: Server, id: str, method: str, p: std.json.Value, uri: str, g: u64, f: u64, src: str, at: u64) {
+    let (r, parts, bytes) = (rows(src), Vec.new<str>(), v.bytes)
+    match method {
+        "textDocument/completion" => {
+            let n = 0u64
+            for o in v.games[g].1.complete(f, at) {
+                n += 1
+                if n > 1000 { break }
+                let more = if o.at == NONE { "" } else { ",\"additionalTextEdits\":[${edit_json(r, src, o.at, o.at, o.line, bytes)}]" }
+                let order = "${1000 + o.rank}"
+                parts.push("{\"label\":${q(o.label)},\"kind\":${kind_number(o.kind)},\"detail\":${q(o.detail)},\"sortText\":${q("$order${o.label}")}$more}")
+            }
+            // A module is only offered once a letter is there, so the list is asked for again.
+            let bare = at == 0 || !in_word(src.byte(at - 1))
+            v.answer(id, "{\"isIncomplete\":${if bare { "true" } else { "false" }},\"items\":[${std.text.join(parts, ",")}]}")
+        }
+        "textDocument/hover" => {
+            let t = v.games[g].1.target(f, at)
+            let page = v.games[g].1.page(t)
+            if page.title.is_empty() { v.answer(id, "null"); return }
+            let text = "```luau\n${page.title}\n```"
+            if !page.text.is_empty() { text.push("\n${page.text}") }
+            if !page.trap.is_empty() { text.push("\n\n**Piège** : ${page.trap}") }
+            if !page.where_.is_empty() { text.push("\n\n`${page.where_}`") }
+            v.answer(id, "{\"contents\":{\"kind\":\"markdown\",\"value\":${q(text)}}}")
+        }
+        "textDocument/signatureHelp" => {
+            let .Some(h) = v.games[g].1.help(f, at) else { v.answer(id, "null"); return }
+            for one in h.parts { parts.push("{\"label\":${q(one)}}") }
+            v.answer(id, "{\"signatures\":[{\"label\":${q(h.label)},\"documentation\":${q(h.text)},\"parameters\":[${std.text.join(parts, ",")}]}],\"activeSignature\":0,\"activeParameter\":${h.active}}")
+        }
+        "textDocument/definition" => { for one in v.games[g].1.definition(f, at) { parts.push(v.location(g, one)) }; v.answer(id, "[${std.text.join(parts, ",")}]") }
+        "textDocument/typeDefinition" => { for one in v.games[g].1.type_place(f, at) { parts.push(v.location(g, one)) }; v.answer(id, "[${std.text.join(parts, ",")}]") }
+        "textDocument/semanticTokens/full" => { let all = v.games[g].1.tokens(f, r, bytes); v.answer(id, all) }
+        "textDocument/documentColor" => {
+            for (a, b, c) in v.games[g].1.colours(f) { parts.push("{\"range\":${r.range(src, a, b, bytes)},\"color\":{\"red\":${c[0].to_f64() / 255.0},\"green\":${c[1].to_f64() / 255.0},\"blue\":${c[2].to_f64() / 255.0},\"alpha\":1}}") }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/colorPresentation" => {
+            let three = Vec.new<str>()
+            for one in ["red", "green", "blue"] { three.push("${((field(p, "color.$one").as_f64() ?? 0.0) * 255.0).round().to_i64()}") }
+            v.answer(id, "[{\"label\":${q("Color3.fromRGB(${std.text.join(three, ", ")})")}}]")
+        }
+        "textDocument/selectionRange" => {
+            for one in items_in(p, "positions") {
+                let n = v.games[g].1.files[f].tree.node_at(place_at(src, number_in(one, "line"), number_in(one, "character"), bytes))
+                let (open, many) = ("", 0u64)
+                while n != NONE { let node = v.games[g].1.files[f].tree.nodes[n]; open.push("${if many > 0 { ",\"parent\":" } else { "" }}{\"range\":${r.range(src, node.from, node.to, bytes)}"); many += 1; n = node.up }
+                for _ in 0..many { open.push("}") }
+                parts.push(open)
+            }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/prepareCallHierarchy" => {
+            let spots = v.games[g].1.definition(f, at)
+            if !spots.is_empty() && spots[0].to > 0 { let k = v.games[g].1.by_path.lookup(spots[0].path) ?? f; parts.push(v.call_item(g, k, spots[0].from, spots[0].to)) }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/references" => { let u = v.games[g].1.uses(f, at); for one in u.spots { parts.push(v.location(g, one)) }; v.answer(id, "[${std.text.join(parts, ",")}]") }
+        "textDocument/documentHighlight" => {
+            // Only this file: the others are not looked at.
+            if v.games[g].1.target(f, at) is .Local { file, var } { for one in v.games[g].1.uses_of(.Local { file, var }).spots { parts.push("{\"range\":${r.range(src, one.from, one.to, bytes)}}") } }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/prepareRename" => {
+            let n = v.games[g].1.files[f].tree.name_at(at)
+            let t = v.games[g].1.target(f, at)
+            if n == NONE || !(t is .Local { .. } | .Shared { .. } | .Field { .. }) { v.answer(id, "null"); return }
+            let (a, b) = v.games[g].1.name_of(f, n)
+            v.answer(id, r.range(src, a, b, bytes))
+        }
+        "textDocument/rename" => {
+            let done = v.games[g].1.rename(f, at, text_in(p, "newName"))
+            if !done.why.is_empty() { v.refuse(id, -32803, done.why); return }
+            // Half a new name would break the game without a word.
+            if !done.doubts.is_empty() {
+                let first = done.doubts[0].clone()
+                v.refuse(id, -32803, "${done.doubts.len()} endroits disent peut-être le même nom, dont ${first.path}:${first.line}, et rien ne le prouve. La liste : studio code JEU uses ; puis rename … --anyway")
+                return
+            }
+            let files = Vec.new<str>()
+            for one in done.spots { if !files.contains(one.path) { files.push(one.path.clone()) } }
+            for path in files {
+                let k = v.games[g].1.by_path.lookup(path) ?? 0
+                let text = v.games[g].1.files[k].src.clone()
+                let (lines, edits) = (rows(text), Vec.new<str>())
+                for one in done.spots { if one.path == path { edits.push(edit_json(lines, text, one.from, one.to, done.text, bytes)) } }
+                parts.push("${q(uri_of("${v.games[g].0}/$path"))}:[${std.text.join(edits, ",")}]")
+            }
+            v.answer(id, "{\"changes\":{${std.text.join(parts, ",")}}}")
+        }
+        "textDocument/documentSymbol" => {
+            // A flat list would lose what is inside what.
+            let marks = v.games[g].1.outline(f)
+            let i = 0u64
+            v.answer(id, "[${symbols(marks, mut i, 0, r, src, bytes)}]")
+        }
+        "textDocument/foldingRange" => {
+            for n in v.games[g].1.files[f].tree.nodes {
+                if !(n.kind is .Func | .If | .ForIn | .ForNum | .While | .Repeat | .Table) { continue }
+                let (a, b) = (r.line(n.from), r.line(n.to))
+                if b > a + 1 { parts.push("{\"startLine\":$a,\"endLine\":${b - 1}}") }
+            }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/inlayHint" => {
+            let a = place_at(src, number_in(p, "range.start.line"), 0, bytes)
+            let b = place_at(src, number_in(p, "range.end.line"), number_in(p, "range.end.character"), bytes)
+            for d in 0..v.games[g].1.files[f].scope.vars.len() {
+                let one = v.games[g].1.files[f].scope.vars[d].clone()
+                if one.node == NONE || parts.len() > 400 { continue }
+                let node = v.games[g].1.at(f, one.node)
+                if node.kind != .Name || node.at < a || node.at > b || !node.note.is_empty() || one.name.starts_with("_") { continue }
+                let t = v.games[g].1.variable(f, d)
+                // A service says its own name already.
+                if t.is is .Any | .Nil | .Fn | .Api | .Root | .Tab | .Many | .Rec { continue }
+                let text = v.games[g].1.show(t, 1)
+                if text.replace("?", "") == one.name { continue }
+                parts.push("{\"position\":${r.json(src, node.end, bytes)},\"label\":${q(": $text")},\"kind\":1}")
+            }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        "textDocument/codeAction" => {
+            let a = place_at(src, number_in(p, "range.start.line"), number_in(p, "range.start.character"), bytes)
+            let b = place_at(src, number_in(p, "range.end.line"), number_in(p, "range.end.character"), bytes)
+            for (title, from, to, text) in v.games[g].1.repairs(f, a, b) { parts.push("{\"title\":${q(title)},\"kind\":\"quickfix\",\"edit\":{\"changes\":{${q(uri)}:[${edit_json(r, src, from, to, text, bytes)}]}}}") }
+            v.answer(id, "[${std.text.join(parts, ",")}]")
+        }
+        _ => v.refuse(id, -32601, "$method n'est pas servi")
+    }
+}
+
+fn Server.call_item(v: Server, g: u64, f: u64, a: u64, b: u64) -> str {
+    let (src, path) = (v.games[g].1.files[f].src.clone(), v.games[g].1.files[f].path.clone())
+    let range = rows(src).range(src, a, b, v.bytes)
+    // At the first level, it is the script itself that calls.
+    let name = if b > a { src[a..b].clone() } else { leaf_of(path) }
+    "{\"name\":${q(name)},\"kind\":12,\"detail\":${q(path)},\"uri\":${q(uri_of("${v.games[g].0}/$path"))},\"range\":$range,\"selectionRange\":$range}"
+}
+
+fn Server.calls(mut v: Server, id: str, g: u64, f: u64, at: u64, incoming: bool) {
+    let parts = Vec.new<str>()
+    let all = if incoming { v.games[g].1.callers(f, at) } else { v.games[g].1.called_by(f, at) }
+    for (k, func, spots) in all {
+        let (a, b) = if func == NONE { (0u64, 0u64) } else { v.games[g].1.func_word(k, func) }
+        let ranges = Vec.new<str>()
+        for one in spots { let text = v.games[g].1.files[v.games[g].1.by_path.lookup(one.path) ?? 0].src.clone(); ranges.push(rows(text).range(text, one.from, one.to, v.bytes)) }
+        parts.push("{\"${if incoming { "from" } else { "to" }}\":${v.call_item(g, k, a, b)},\"fromRanges\":[${std.text.join(ranges, ",")}]}")
+    }
+    v.answer(id, "[${std.text.join(parts, ",")}]")
+}
+
+fn symbols(all: Vec<Mark>, mut i: u64, deep: u64, r: Rows, src: str, bytes: bool) -> str {
+    let out = Vec.new<str>()
+    while i < all.len() && all[i].deep >= deep {
+        let m = all[i].clone()
+        i += 1
+        let inside = symbols(all, mut i, deep + 1, r, src, bytes)
+        out.push("{\"name\":${q(if m.name.is_empty() { "?" } else { m.name })},\"detail\":${q(m.detail)},\"kind\":${if m.kind == "fonction" { "12" } else { "13" }},\"range\":${r.range(src, m.from, m.to, bytes)},\"selectionRange\":${r.range(src, m.at, m.end, bytes)},\"children\":[$inside]}")
+    }
+    std.text.join(out, ",")
+}
+
+/// What puts right a fault between these places: what it does, where, and the new text.
+pub fn Session.repairs(mut s: Session, f: u64, a: u64, b: u64) -> Vec<(str, u64, u64, str)> {
+    let out = Vec.new<(str, u64, u64, str)>()
+    for w in s.errors(f) {
+        if w.to < a || w.from > b { continue }
+        let word = s.files[f].src[w.from..w.to].clone()
+        if !w.near.is_empty() { out.push(("Écrire ${w.near}", w.from, w.to, w.near.clone())) }
+        if w.code == "nom inconnu" { if s.modules.lookup(word) is .Some(file) { if file != NONE && file != f { let (at, line) = s.ask_for(f, file); if !line.is_empty() { out.push(("Ajouter ${line.trim()}", at, at, line)) } } } }
+    }
+    // An old name of Roblox, and what replaces it when it is one word.
+    let n = s.files[f].tree.name_at(a)
+    if n != NONE { if s.target(f, a) is .Roblox { thing, member } { if thing != NONE && member != api.NO_MEMBER {
+        let m = s.table.members[member].clone()
+        let now = s.table.instead(thing, m.name)
+        if m.old && plain_name(now) { let (x, y) = s.name_of(f, n); out.push(("Écrire $now : ${m.name} est déconseillé", x, y, now)) }
+    } } }
+    out
+}
+
+// ---- The line ----
+
+/// A server that knows nothing yet.
+fn server(move table: api.Table) -> Server { Server { table, games: [], open: [], bytes: false, out: [], stopped: false, done: false, grey: true } }
+
+pub fn serve(move table: api.Table) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let v = server(move table)
+    let held = Vec.new<u8>()
+    while !v.done {
+        let chunk = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { return }
+        for c in chunk.view_of() { held.push(c) }
+        loop {
+            let (start, size) = head_of(held)
+            if start == 0 || held.len() < start + size { if size > LONGEST { return }; break }
+            let body = held[start..start + size].to_vec()
+            held = held[start + size..held.len()].to_vec()
+            v.hear(body)
+            for m in v.out { std.sys.Stdio.write_out("Content-Length: ${m.len()}\r\n\r\n$m")? }
+            v.out = []
+            if v.done { return }
+        }
+    }
+}
+
+// Where the message starts after its head, and its size. 0: the head is not whole yet.
+fn head_of(b: [u8]) -> (u64, u64) {
+    let i = 0u64
+    while i + 3 < b.len() {
+        if b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10 {
+            let text = std.text.ascii_lower_str(std.text.from_utf8_slice(b[0..i]) ?? "")
+            for line in text.split("\r\n") { if line.starts_with("content-length:") { return (i + 4, std.num.parse_u64("${line[15..line.len()].trim()}") ?? 0) } }
+            return (i + 4, 0)
+        }
+        i += 1
+    }
+    (0, 0)
+}
