@@ -121,7 +121,7 @@ La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'e
 
 ### Les scripts
 
-La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vérifie le jeu : une faute marque sa ligne et dit pourquoi ; sinon le jeu rejoue seul, à droite du texte (bouton Rejoue seul pour ne plus le faire). Une erreur pendant la partie marque aussi sa ligne : celle du Blood, retrouvée depuis le Luau produit.
+La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vérifie le jeu : une faute marque sa ligne et dit pourquoi ; sinon le jeu rejoue seul, à droite du texte (bouton Rejoue seul pour ne plus le faire). La partie se prépare pendant la vérification, et la scène n'est refaite que si une carte, un modèle, une image ou la lumière a changé. Une erreur pendant la partie marque aussi sa ligne : celle du Blood, retrouvée depuis le Luau produit.
 
 | Geste | Souris ou doigt | Clavier |
 | --- | --- | --- |
