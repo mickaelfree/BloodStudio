@@ -17,21 +17,28 @@ Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaq
 
 `plan.json` dit, pour chaque jeu :
 
+- `second` : l'autre moitié du jeu, quand l'idée en a deux ;
+- `fidele` : ce que la fiche garde de l'idée, sur 100 ;
+- `pasEncore` : chaque geste de l'idée que la fiche ne fait pas, avec ses mots et ce qu'il faut ;
 - `choisi` : ce que la page ne disait pas ;
 - `garde` : les mots de l'idée que la fiche porte ;
 - `pasCompris` : chaque mot de sens qui n'a servi à rien ;
 - `refuse` : ce qui n'entre pas dans la fiche ;
 - `autresGenres` : un genre que l'idée mêle et que la fiche ne peut pas avoir aussi ;
-- `kitsManquants` : ce qu'aucun kit ne sait faire.
+- `kitsManquants` : ce qu'aucun kit ne sait faire ;
+- `kitsPrets` : les kits qui sont là et que la fiche ne sait pas nommer : `studio add JEU KIT`.
 
 ### Les mots de l'idée
 
-« Des abeilles sur des îles volantes : on récolte le miel, on le vend, et la nuit on défend la ruche contre des ours » donne `Abeille_Et_Miel` : ennemi `Ours`, arène `Ruche`, butin et monnaie `Miel`, zone `Île volante`, animal `Abeille`. Dit perdus : `récolte` et `nuit`.
+« Des abeilles sur des îles volantes : on récolte le miel, on le vend, et la nuit on défend la ruche contre des ours » donne `Abeille_Et_Miel` : une fiche de deux genres : objet et monnaie `Miel`, ennemi `Ours`, arène `Ruche`, zone `Île volante`, animal `Abeille`. Dit perdus : `vend` (il faut le kit `sac`) et `nuit` (le kit `nuit` le fait, à ajouter).
 
 - `sense.blood` suit la phrase : ce qui vient après « on récolte » se prend, après « contre » se combat, après « dans » est un lieu. Il connaît des verbes et des petits mots, pas des objets. Après « on », un verbe inconnu donne quand même son objet.
 - Il manque des noms ? Le plan en fait d'autres avec ceux de l'idée (`Ours énorme`). Ceux du décor ne servent qu'en dernier, et la tâche les cite, à remplacer.
 - Le nom du jeu vient de deux mots de l'idée. Sans nom commun dans l'idée, le second mot vient d'une empreinte du texte.
-- Deux genres presque aussi probables : le plan prend celui dont la fiche garde le plus de mots. Ce que l'autre genre demandait est dit perdu, avec les kits qu'il faut, et va dans `suite-NOM`.
+- Deux genres dans l'idée : une fiche mêlée si `studio game` accepte cette paire et si elle garde plus de mots, ou autant quand chaque moitié a son geste et son objet. Sinon, celui dont la fiche garde le plus de mots ; ce que l'autre demandait est dit perdu et va dans `suite-NOM`. Trois genres : deux au plus.
+- Un geste que la fiche ne fait pas (creuser, remplir un sac, vendre, des salles qui s'ouvrent, vu de côté, se cacher…) est perdu **même si une chose du jeu porte son nom** : un sac ne devient jamais un caillou à frapper.
+- La note : mots gardés sur tous les mots, un geste absent comptant pour trois mots. « On creuse une mine bloc par bloc, on remplit son sac, on remonte vendre » avait 60, elle a 9.
+- `words.blood` dit quels kits existent. Un test lit `kits/` : quand un kit arrive, il donne la ligne à changer.
 - Un objet prend la forme que `studio find` trouve à son nom, jamais une forme devinée. Sinon la tâche le dit.
 
 | Tâche | Modèle | Fichiers |
@@ -46,7 +53,8 @@ Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jam
 
 `verifie` rend `"ok":true` quand la note est de 80, que les parties passent et que le jeu est celui de l'idée. L'idée et la première fiche sont lues dans la tâche `jeu-NOM` du plan (`--plan DOSSIER`, sinon `swarm/tasks/` d'ici).
 
-- `fidele` : `part` sur 100, `gardes`, et `perdus` avec la raison. Un mot du nom choisi par le plan ne compte pas.
+- `fidele` : `part` sur 100, `pasEncore`, `gardes`, et `perdus` avec la raison. Un mot dont le kit est dans `studio.kits` du jeu est gardé.
+- `--fiche`, dans la tâche `jeu-NOM` : les mots qui attendent un kit ne font pas échouer celui qui écrit la fiche ; `mieux` dit que le jeu n'est pas encore celui de l'idée. `suite-NOM` est jugée sans ce mot. Un mot du nom choisi par le plan ne compte pas.
 - `apport` : les lignes changées depuis la fiche du plan, et `motsRendus`, les mots perdus que l'agent a remis.
 - Pas fini : moins de la moitié des mots gardés ; ou une fiche recopiée alors qu'il manque des mots que personne d'autre ne fera.
 - Sans tâche à lire, les deux sont `null` et `mieux` le dit.
@@ -69,13 +77,13 @@ Pour chaque fiche : le jeu, trente jours de trois joueurs, la note (six appareil
 | `index.html`, `index.json` | l'état de chaque jeu, sans heure ni date |
 | `mesures.json` | temps, mémoire, attente, par étape |
 
-- **Coupée**, même par `kill -9`, la même commande continue. Une étape finie n'est pas refaite. Un jeu n'apparaît dans `jeux/` qu'entier. Les octets sont ceux d'un passage sans coupure, sauf les millisecondes de `metrics.json`.
+- **Coupée**, même par `kill -9`, la même commande continue. Ctrl-C arrête tous les programmes de l'usine avant de rendre la main ; après un `kill -9`, ceux qui travaillaient finissent leur étape. Une étape finie n'est pas refaite. Un jeu n'apparaît dans `jeux/` qu'entier. Les octets sont ceux d'un passage sans coupure, sauf les millisecondes de `metrics.json`.
 - **Un jeu raté** dit pourquoi et n'arrête pas les autres.
 - **Un jeu changé à la main** n'est jamais remplacé.
 - **Le budget** : une étape ne part que si cœurs et mémoire le permettent. Si la mémoire dépasse, la dernière étape partie est arrêtée, puis refaite seule. Seule, elle dépasse encore : le jeu reste, « à revoir », et le prochain passage le refait. La mémoire est regardée dix fois par seconde : un pic plus court peut échapper.
 - **Un changement** de fiche, de kit ou de programme refait le jeu.
 
-Sortie : 0 tout est bon, 2 un jeu à revoir ou raté, 3 le temps est fini.
+Sortie : 0 tout est bon, 2 un jeu à revoir ou raté, 3 pas fini : le temps, ou Ctrl-C.
 
 ## Les paliers
 
@@ -109,6 +117,21 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 | après les avoir lues | 90 sur 150, 60 % | 60 sur 60 | 4 | 20 |
 
 La ligne à l'aveugle est la seule mesure indépendante. La dernière est plus basse : neuf mots étaient « gardés » par des noms absurdes (`objet Vite`, `zone Limité`). Les vingt jeux ont de 90 à 92 sur 100, comme les cinq demandes figées. Une autre mesure demande vingt autres idées.
+
+## Vingt idées de plus, souvent à deux moitiés
+
+`essai/vingt-2.txt`, écrites avant le changement par l'agent qui l'a fait : il connaissait le code, ce n'est donc pas une mesure indépendante. Il a ensuite corrigé une phrase qu'elles ont montrée (« des sangliers viennent piétiner »).
+
+| Fiches | Juge | Mots gardés | Note moyenne | Idées sous 50 |
+| --- | --- | --- | --- | --- |
+| avant | ancien | 92 sur 150, 61 % | 60 | 2 |
+| après | ancien | 91 sur 150, 60 % | 59 | 4 |
+| avant | nouveau | 84 sur 150, 56 % | 42 | 13 |
+| après | nouveau | 89 sur 150, 59 % | 48 | 11 |
+
+Six fiches sur vingt sont mêlées. Avec l'ancien juge, rien ne monte : il comptait un sac ou une porte comme gardés. Les gestes manquants sont dits, pas ajoutés : la note baisse parce que le juge est plus dur, pas parce que les jeux sont moins bons. Le nouveau juge seul se compare à lui-même.
+
+Les vingt jeux faits par l'usine ont de 75 à 89 sur 100. Trois sont sous 80, tous des tycoons : la même fiche qu'avant pour deux d'entre eux.
 
 ## Fichiers
 
