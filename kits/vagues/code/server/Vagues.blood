@@ -1,0 +1,261 @@
+//! luau
+// Kit vagues: one arena, its waves and the best wave of each player. Nothing comes
+// from a client: a player only walks into the arena and fights there.
+//
+//   let Vagues = require(game.GetService("ServerScriptService").Vagues)
+//   Vagues.wave()                     the wave under way, 0 when nobody plays
+//   Vagues.best(player)               nil while the data is not here
+//   Vagues.on_wave({ player, wave, boss => … })
+//                                     a wave is over: for each player who hurt one of it
+namespace vagues
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.VaguesSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Ennemis = require(script.Parent.Ennemis)
+
+    let Vagues = Table {}
+    let listeners = Table {}
+    Sauvegarde.add("Vagues", Table { Best: 0 })
+
+    fn setting(name, low, high, usual) {
+        let value = Settings[name]
+        // NaN fails the comparison.
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("VaguesSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let first = setting("First", 1, 200, 3)
+    let more = setting("More", 0, 200, 1)
+    let most = setting("Most", 1, 200, 30)
+    let per_player = setting("PerPlayer", 0, 10, 0.5)
+    let harder = setting("Harder", 0, 100, 0.1)
+    let pause = setting("Pause", 0, 3600, 6)
+    let longest = setting("Longest", 5, 86400, 180)
+    let boss_every = setting("BossEvery", 1, 1000000, 5)
+
+    let kinds = Table {}
+    for (_, one) in if typeof(Settings.Kinds) == "table" { Settings.Kinds } else { Table {} } {
+        if typeof(one) != "table" {
+            warn("VaguesSettings: Kinds needs lines such as Table { Kind: \"Slime\", From: 1 }")
+        } else if !Ennemis.known(one.Kind) {
+            warn("VaguesSettings: ${one.Kind} in Kinds is not in EnnemisSettings")
+        } else if typeof(one.From) != "number" {
+            warn("VaguesSettings: the From of ${one.Kind} must be a number")
+        } else {
+            table.insert(kinds, one)
+        }
+    }
+    if luau.len(kinds) == 0 { warn("VaguesSettings: Kinds has no enemy, there is no wave") }
+    let boss = Settings.Boss
+    if boss == "" { boss = () }
+    if boss && !Ennemis.known(boss) {
+        warn("VaguesSettings: the Boss ${boss} is not in EnnemisSettings")
+        boss = ()
+    }
+
+    // What the screens show: Phase, Wave, Count and Boss.
+    let state = Instance.new("Configuration")
+    state.Name = "VaguesEtat"
+    state.SetAttribute("Phase", "idle")
+    state.SetAttribute("Wave", 0)
+    state.SetAttribute("Count", 0)
+    state.SetAttribute("Boss", false)
+    state.Parent = ReplicatedStorage
+
+    let (phase, wave, now) = ("idle", 0, os.clock())
+    // When this phase ends, and since when nobody is there.
+    let (over, empty) = (0, ())
+    // Enemies of this wave that are up, and who hurt one, by number.
+    let foes = Table {}
+    let fighters = Table {}
+
+    fn enter(name, seconds) {
+        phase = name
+        over = now + seconds
+        state.SetAttribute("Phase", name)
+    }
+
+    fn rest() {
+        wave = 0
+        state.SetAttribute("Wave", 0)
+        enter("idle", 0)
+    }
+
+    fn arena() {
+        let found = workspace.FindFirstChild(tostring(Settings.Place), true)
+        return if found && found.IsA("BasePart") { found } else { () }
+    }
+
+    // The kit zones: an arena in a closed zone does not wait for who sneaked in.
+    fn open(player, floor) {
+        let other = script.Parent.FindFirstChild("Zones")
+        if !other || !other.IsA("ModuleScript") { return true }
+        let Zones = require(other)
+        return Zones.allows(player, floor)
+    }
+
+    // Who is alive above the floor of the arena, and can earn something there.
+    fn present(floor) {
+        let list = Table {}
+        for (_, player) in Players.GetPlayers() {
+            let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+            let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+            if !root || !human || human.Health <= 0 || !Sauvegarde.get(player, "Vagues") || !open(player, floor) { continue }
+            let at = floor.CFrame.PointToObjectSpace(root.Position)
+            if math.abs(at.X) <= floor.Size.X / 2 && math.abs(at.Z) <= floor.Size.Z / 2 && at.Y > -floor.Size.Y / 2 && at.Y < floor.Size.Y / 2 + 60 {
+                table.insert(list, Table { player: player, at: root.Position })
+            }
+        }
+        return list
+    }
+
+    // A place on the floor, near its sides, away from the players.
+    fn place(floor, number, here) {
+        let spot = ()
+        for i in 0..8 {
+            let angle = number * 2.4 + i * 0.8
+            let far = 0.85 - 0.12 * (number % 4)
+            spot = floor.CFrame.PointToWorldSpace(Vector3.new(math.cos(angle) * floor.Size.X / 2 * far, floor.Size.Y / 2, math.sin(angle) * floor.Size.Z / 2 * far))
+            let free = true
+            for (_, one) in here { if (one.at - spot).Magnitude < 12 { free = false } }
+            if free { break }
+        }
+        return spot
+    }
+
+    fn left() {
+        let count = 0
+        for (_, _) in foes { count += 1 }
+        return count
+    }
+
+    fn begin(floor, here) {
+        wave += 1
+        fighters = Table {}
+        let is_boss = boss != () && wave % boss_every == 0
+        let count = math.min(math.floor((first + more * (wave - 1)) * (1 + per_player * (luau.len(here) - 1))), most)
+        if is_boss { count = math.floor(count / 2) }
+        let ready = Table {}
+        for (_, one) in kinds { if one.From <= wave { table.insert(ready, one.Kind) } }
+        // No kind starts as early as this wave: the first of the list.
+        if luau.len(ready) == 0 { table.insert(ready, kinds[1].Kind) }
+        let strong = 1 + harder * (wave - 1)
+        // They see the whole arena, and do not go far from it.
+        let wide = floor.Size.Magnitude
+        let about = Table { Life: strong, Damage: strong, Sight: wide, Leash: wide, In: floor }
+        foes = Table {}
+        for i in 1..=count { foes[Ennemis.spawn(ready[(i - 1) % luau.len(ready) + 1], place(floor, i, here), about)] = true }
+        if is_boss { foes[Ennemis.spawn(boss, place(floor, 0, here), about)] = true }
+        state.SetAttribute("Wave", wave)
+        state.SetAttribute("Count", left())
+        state.SetAttribute("Boss", is_boss)
+        enter("fight", longest)
+    }
+
+    fn clean() {
+        let all = foes
+        foes = Table {}
+        for (model, _) in all { Ennemis.remove(model) }
+    }
+
+    fn won() {
+        let is_boss = state.GetAttribute("Boss")
+        for (_, id) in fighters {
+            let player = Players.GetPlayerByUserId(id)
+            let saved = player && Sauvegarde.get(player, "Vagues")
+            if !saved { continue }
+            if wave > saved.Best {
+                saved.Best = wave
+                player.SetAttribute("BestWave", wave)
+            }
+            for (_, f) in listeners { task.spawn(f, player, wave, is_boss) }
+        }
+    }
+
+    Ennemis.on_kill({ player, kind, model =>
+        if foes[model] && !table.find(fighters, player.UserId) { table.insert(fighters, player.UserId) }
+    })
+    Ennemis.on_gone({ model => foes[model] = () })
+
+    fn turn(floor) {
+        let here = if floor { present(floor) } else { Table {} }
+        // The last words stay a moment for who just fell.
+        if phase != "lost" {
+            for (_, player) in Players.GetPlayers() {
+                let inside = false
+                for (_, one) in here { if one.player == player { inside = true } }
+                if inside != (player.GetAttribute("InWaves") == true) && !(luau.len(here) == 0 && phase == "fight") { player.SetAttribute("InWaves", inside) }
+            }
+        }
+        if luau.len(here) > 0 { empty = () } else if !empty { empty = now }
+
+        if phase == "idle" {
+            if empty { return }
+            wave = 0
+            enter("pause", pause)
+        } else if phase == "fight" {
+            let count = left()
+            state.SetAttribute("Count", count)
+            if count == 0 {
+                won()
+                enter("won", 2)
+            } else if empty && now - empty >= 3 {
+                clean()
+                enter("lost", 4)
+            } else if now >= over {
+                clean()
+                enter("late", 2)
+            }
+            return
+        } else if phase == "lost" {
+            if now >= over { rest() }
+            return
+        } else if empty {
+            // Nobody waits for the next wave.
+            if now - empty >= 3 { rest() }
+            return
+        } else if phase == "pause" {
+            if now >= over { return begin(floor, here) }
+        } else if now >= over {
+            enter("pause", pause)
+        }
+        if phase == "pause" {
+            state.SetAttribute("Wave", wave + 1)
+            state.SetAttribute("Count", math.ceil(over - now))
+        }
+    }
+
+    fn Vagues.wave() {
+        return wave
+    }
+
+    fn Vagues.best(player) {
+        let saved = Sauvegarde.get(player, "Vagues")
+        return saved && saved.Best
+    }
+
+    fn Vagues.on_wave(f) {
+        table.insert(listeners, f)
+    }
+
+    Sauvegarde.on_ready({ player => player.SetAttribute("BestWave", Vagues.best(player)) })
+
+    task.spawn({ =>
+        // The block can come later, or move to another map.
+        let (floor, said, began) = ((), false, os.clock())
+        while luau.len(kinds) > 0 {
+            task.wait(0.25)
+            now = os.clock()
+            if !floor || !floor.IsDescendantOf(workspace) { floor = arena() }
+            if !floor && !said && now - began > 10 {
+                said = true
+                warn("Vagues: no block of the map is named ${Settings.Place} yet")
+            }
+            turn(floor)
+        }
+    })
+    return Vagues
+}
