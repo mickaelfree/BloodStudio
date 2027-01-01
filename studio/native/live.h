@@ -24,6 +24,7 @@ static struct {
 void bs_gui_listen(GtkWidget *view);
 void bs_gui_draw(const uint8_t *data, size_t size);
 void bs_gui_over(cairo_t *cr);
+void bs_gui_far(int over);
 char *bs_gui_pointer(void);
 char *bs_gui_assets(void);
 void bs_binary_playing(bool on);
@@ -330,6 +331,7 @@ static void live_start(const char *dir, const char *parts) {
     if (ready) live.maker = g_subprocess_launcher_spawn(launcher, NULL, tool, "play", dir, NULL);
     if (!live.maker) { live_forget_files(); return; }
     live_on = true;
+    bs_gui_far(0);
     live.stop = g_cancellable_new();
     live.waiting = g_string_new(NULL);
     live.answer = g_string_new(NULL);
@@ -353,7 +355,7 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 37 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 39 of bs_set and bs_get. live.blood gives them names.
 extern void bs_binary_picture_size(int *w, int *h);
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
@@ -364,6 +366,7 @@ static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 34) { full_open(&full[FULL_EDIT], text, n); return; }
     if (field == 35) { full_again(); return; }
     if (field == 38) { full_heard(); return; }
+    if (field == 39) { bs_gui_far(n > 0); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);

@@ -30,10 +30,12 @@ static void test_click(int id) {
 
 static bool test_capture(const char *file) {
     g_autofree char *path = g_build_filename(test_dir, file, NULL);
-    // A just-resized GTK stack may have no committed render node yet.
-    static int retries;
-    if (bs_snapshot(win,path)) { retries=0; return true; }
-    require_test(++retries<6,file);
+    // A just-resized GTK stack may have no committed render node yet: it comes
+    // with the next frame, which a busy machine can hold back for a while.
+    static gint64 first;
+    if (bs_snapshot(win,path)) { first=0; return true; }
+    if (!first) first = g_get_monotonic_time();
+    require_test(g_get_monotonic_time()-first < 5000000,file);
     return false;
 }
 

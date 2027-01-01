@@ -567,8 +567,16 @@ function cases.boards()
 	button.MouseButton1Click:Connect(function() clicks += 1 end)
 	ok(__gui_click("Ana", idOf(button)), "a click on a button of the world")
 	ok(clicks == 1, "the script hears it")
-	-- Not looked at any more.
+	-- A list of the world, seen through: the wheel finds it all the same.
+	local view = new("ScrollingFrame", { Name = "List", Size = UDim2.new(0.5, 0, 0.5, 0), Position = UDim2.new(0.5, 0, 0.5, 0), CanvasSize = UDim2.new(0, 0, 0, 300), BackgroundTransparency = 1, BorderSizePixel = 0 }, sign)
+	look()
+	ok(faceIn(sign, view) and faceIn(sign, view)[19] == "2", "a list is told")
+	ok(wheel("Ana", idOf(view), -1) and view.CanvasPosition == Vector2.new(0, 60), "the wheel turns a list of the world")
 	__gui_canvas(idOf(sign), 0, 0)
+	look()
+	ok(not wheel("Ana", idOf(view), -1), "not one that nobody sees")
+	view:Destroy()
+	-- Not looked at any more.
 	words.Text = "Nobody reads"
 	ok(#look() == 0, "a board that nobody sees costs nothing")
 	ok(not __gui_click("Ana", idOf(button)), "and hears nothing")

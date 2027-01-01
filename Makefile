@@ -85,7 +85,6 @@ smoke-editor: game-tools native
 	bash tests/studio_play_gui.sh
 	bash tests/studio_boards.sh
 	bash tests/studio_view.sh
-	bash tests/studio_boards.sh
 	bash tests/studio_effects.sh
 
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.

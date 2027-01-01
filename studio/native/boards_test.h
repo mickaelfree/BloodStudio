@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // BillboardGui and SurfaceGui in the edited place and in a play, for
 // tests/studio_boards.sh, which writes the game. Colours say what is seen.
-typedef struct { int count; double x, y; } Spot; // the middle, from 0 to 1
+void bs_gui_point(double x, double y);
+typedef struct { int count; double x, y, red; } Spot; // the middle, from 0 to 1
 
 static Spot spot_of(cairo_surface_t *picture, int r, int g, int b) {
-    Spot s = {0, 0, 0};
+    Spot s = {0, 0, 0, 0};
     if (!picture) return s;
     int w = cairo_image_surface_get_width(picture), h = cairo_image_surface_get_height(picture);
     size_t stride = (size_t)cairo_image_surface_get_stride(picture);
@@ -13,11 +14,12 @@ static Spot spot_of(cairo_surface_t *picture, int r, int g, int b) {
         for (int x = 0; x < w; ++x) {
             const uint8_t *c = p + (size_t)y * stride + (size_t)x * 4;
             if (abs(c[2] - r) > 30 || abs(c[1] - g) > 30 || abs(c[0] - b) > 30) continue;
-            s.count++; s.x += x; s.y += y;
+            s.count++; s.red += c[2]; s.x += x; s.y += y;
         }
-    if (s.count) { s.x = s.x / s.count / w; s.y = s.y / s.count / h; }
+    if (s.count) { s.red /= s.count; s.x = s.x / s.count / w; s.y = s.y / s.count / h; }
     return s;
 }
+static void point_at(Spot s) { bs_gui_point(s.x * live.w, s.y * live.h); }
 static cairo_surface_t *full_picture(FullView *v) {
     return v->shown && v->memory ? cairo_image_surface_create_for_data(v->memory + (size_t)FULL_PIXELS * 4 * (size_t)(1 - v->slot), CAIRO_FORMAT_RGB24, v->w, v->h, v->w * 4) : NULL;
 }
@@ -28,6 +30,8 @@ static bool play_click(Spot s) {
 }
 #define BOARD_GREEN 40, 180, 90 // the button of the shop
 #define BOARD_YELLOW 250, 235, 40 // an ImageLabel, read from its file
+#define BOARD_FIRST 0, 210, 220  // the start of a list, then its end
+#define BOARD_LAST 0, 0, 250
 #define BOARD_PINK 240, 50, 170  // the title, once sold
 #define BOARD_VIOLET 150, 60, 230 // over the head of the player
 #define BOARD_ORANGE 230, 138, 0 // in PlayerGui, over a copied pet
@@ -35,6 +39,7 @@ static gboolean boards_step(gpointer data) {
     (void)data;
     static int wait;
     static gint64 since;
+    static Spot button;
     gint64 now = g_get_monotonic_time();
     if (wait == 1400) test_capture("boards-stuck.png");
     require_test(++wait < 1500, "boards test timeout");
@@ -61,6 +66,39 @@ static gboolean boards_step(gpointer data) {
         require_test(spot_of(live.frame, BOARD_PINK).count < 30, "nothing is sold yet");
         if (!test_capture("boards-play.png")) break;
         g_print("boards: play\n");
+        button = spot_of(live.frame, BOARD_GREEN);
+        point_at(button);
+        test_step = 8;
+        break;
+    }
+    case 8: // the mark makes the button lighter
+        if (spot_of(live.frame, BOARD_GREEN).red < button.red + 12) break;
+        if (!test_capture("boards-pointer.png")) break;
+        bs_gui_point(-1, -1);
+        test_step = 9;
+        break;
+    case 9: {
+        if (fabs(spot_of(live.frame, BOARD_GREEN).red - button.red) > 3) break;
+        g_print("boards: the button under the pointer is marked\n");
+        Spot first = spot_of(live.frame, BOARD_FIRST);
+        require_test(first.count > 30 && spot_of(live.frame, BOARD_LAST).count < 30, "the start of the list");
+        point_at(first);
+        since = now;
+        test_step = 10;
+        break;
+    }
+    case 10:
+        if (now - since < 500000) break; // the window knows what is there
+        post(153, 0, 0, -10);
+        test_step = 11;
+        break;
+    case 11: {
+        if (spot_of(live.frame, BOARD_LAST).count < 30 || spot_of(live.frame, BOARD_FIRST).count > 30) break;
+        Spot still = spot_of(live.frame, BOARD_GREEN);
+        require_test(fabs(still.x - button.x) < 0.005 && fabs(still.y - button.y) < 0.005, "the camera stays");
+        if (!test_capture("boards-list.png")) break;
+        g_print("boards: the wheel turns a list, not the camera\n");
+        bs_gui_point(-1, -1);
         require_test(play_click(spot_of(live.frame, BOARD_GREEN)), "the button is there");
         test_step = 2;
         break;
