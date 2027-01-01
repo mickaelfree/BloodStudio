@@ -44,9 +44,10 @@ Un groupe est mesuré par ses vrais blocs, modèles et pièces compris. Un bloc 
 | `--nom NOM` | ce nom entier ; `*` est n'importe quel texte : `'Souche*'`. Dans une pièce, `Pente` trouve aussi `Toit/Pente` |
 | `--pareils ID` | même classe et même nom que cet objet, sans le numéro de la fin : `Souche_12` et `Souche3`. Un nom va aussi |
 | `--matiere Wood` | cette matière de Roblox |
+| `--couleur rouge` | cette couleur exacte, en mot ou `#RRGGBB` |
 | `--zone`, `--class`, `--name`, `--tag`, `--setting`, `--uses`, `--near`, `--where`, `--depth` | comme dans `query` |
 
-- Elles s'ajoutent, et sont les mêmes dans `query`, `change` et les outils MCP. Dans `--where` : `nom:`, `pareils:`, `matiere:`. `--name` prend un morceau de nom, `--nom` le nom entier.
+- Elles s'ajoutent, et sont les mêmes dans `query`, `change` et les outils MCP. Dans `--where` : `nom:`, `pareils:`, `matiere:`, `couleur:`. `--name` prend un morceau de nom, `--nom` le nom entier.
 - L'opération s'écrit alors **sans ID** : `move DX DY DZ`, `rotate DEGRÉS`, `set RÉGLAGE VALEUR`, `rename NOM`, `copy`, `repeat FOIS DX DY DZ`, `remove`, `into PARENT`.
 - `chosen` dit combien, sous quels noms, dans quels fichiers ; `changes` montre les vingt premiers. Au-delà, `select` n'en donne que vingt, et `select_total` les compte.
 - Un seul évènement, un seul `undo`. Le journal garde ce qui a été demandé : `move 3 0 0 --nom Souche`.
