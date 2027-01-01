@@ -5,13 +5,15 @@
 namespace proof
 
 /// Every file of the repository and every program of build/, each with its sum. A folder
-/// ends with `/` and its sum is the one of the names in it.
-pub struct Whole { pub root: str, pub sums: Map<str, str>, pub paths: Vec<str> }
+/// ends with `/` and its sum is the one of the names in it. `programs` are the names of
+/// build/, and `made_from` the sum of the sources of a program: many programs are one file,
+/// so their bytes change together, but not what they do.
+pub struct Whole { pub root: str, pub sums: Map<str, str>, pub paths: Vec<str>, pub programs: Vec<str>, pub made_from: Map<str, str> }
 
 priv fn sum_of(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data))[0..24].clone() }
 
 pub fn whole(root: str) -> Whole needs { std.sys.Fs } fails { Stop } {
-    let out = Whole { root: root.clone(), sums: Map.new<str, str>(), paths: [] }
+    let out = Whole { root: root.clone(), sums: Map.new<str, str>(), paths: [], programs: [], made_from: Map.new<str, str>() }
     add_folder(root, "", mut out)?
     // Many programs of build/ are names of one file: it is read once.
     let known = Map.new<str, str>()
@@ -22,7 +24,7 @@ pub fn whole(root: str) -> Whole needs { std.sys.Fs } fails { Stop } {
         let sum = known.lookup(id) ?? sum_of(bytes("$root/build/$name")?)
         known.insert(id, sum.clone())
         out.sums.insert("build/$name", sum)
-        out.paths.push("build/$name")
+        out.programs.push(name.clone())
     }
     out.paths.sort()
     out
@@ -46,7 +48,7 @@ priv fn add_folder(root: str, inside: str, mut out: Whole) needs { std.sys.Fs } 
 
 /// The sum of a path, or of all the files right in the folder of `PATH/*`. Empty when nothing is there.
 pub fn Whole.sum(w: Whole, path: str) -> str {
-    if !path.ends_with("/*") { return w.sums.lookup(path) ?? "" }
+    if !path.ends_with("/*") { return w.made_from.lookup(path) ?? w.sums.lookup(path) ?? "" }
     let (top, all) = (path[0..path.len() - 1].clone(), "")
     for p in w.paths { if p.starts_with(top) && !p[top.len()..p.len()].contains("/") { all.push("$p ${w.sums.lookup(p) ?? ""}\n") } }
     sum_of(std.bytes.of_str(all))
@@ -62,26 +64,61 @@ pub fn settle_lane(w: Whole, dir: str) needs { std.sys.Fs } fails { Stop } {
     if before.len() == 0 && there(dir) { std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } } }
     for (path, _) in before.entries() { if w.sums.lookup(path).is_none() && !path.ends_with("/") && there("$dir/$path") { remove("$dir/$path")? } }
     try {
-        std.sys.Fs.make_dir_all("$dir/build")?
         for p in w.paths { if p.ends_with("/") { std.sys.Fs.make_dir_all("$dir/$p")? } }
-        // One file of build/ for all its names, here too.
-        let first = Map.new<str, str>()
         for p in w.paths {
             if p.ends_with("/") { continue }
             let sum = w.sums.lookup(p) ?? ""
-            if (before.lookup(p) ?? "") == sum { first.insert(sum, p.clone()); continue }
+            if (before.lookup(p) ?? "") == sum { continue }
             if there("$dir/$p") { std.sys.Fs.remove("$dir/$p")? }
-            if p.starts_with("build/") && first.lookup(sum) is .Some(twin) { std.sys.Fs.link_os(std.path.OsPath.from_str("$dir/$twin"), std.path.OsPath.from_str("$dir/$p"))?; continue }
             let _ = std.sys.Fs.copy_file("${w.root}/$p", "$dir/$p")?
-            first.insert(sum, p.clone())
         }
-        // What is made once is shared with the real place.
-        for name in ["proofs", "tools"] {
-            std.sys.Fs.make_dir_all("${w.root}/build/$name")?
-            if !there("$dir/build/$name") { std.sys.Fs.symlink(std.sys.Fs.resolve("${w.root}/build/$name")?, "$dir/build/$name")? }
-        }
+        let same = there("$dir/real") && !w.programs.is_empty()
+        for n in w.programs { if (before.lookup("build/$n") ?? "") != (w.sums.lookup("build/$n") ?? "") { same = false } }
+        for (path, _) in before.entries() { if path.starts_with("build/") && w.sums.lookup(path).is_none() { same = false } }
+        if !same { settle_programs(w, dir)? }
     } catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
-    write(listing, std.text.join(["$p\t${w.sums.lookup(p) ?? ""}" for p in w.paths], "\n"))?
+    let lines = ["$p\t${w.sums.lookup(p) ?? ""}" for p in w.paths]
+    for n in w.programs { lines.push("build/$n\t${w.sums.lookup("build/$n") ?? ""}") }
+    write(listing, std.text.join(lines, "\n"))?
+}
+
+// Each program has a folder of its own, real/NAME.d/, where the others are links: a program
+// looks for the others beside itself, and following a link leaves a time on it. So it is
+// known which program was started, or read, even when many are names of one file.
+priv fn settle_programs(w: Whole, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["real", "build"] { if there("$dir/$d") { std.sys.Fs.remove_tree("$dir/$d")? }; std.sys.Fs.make_dir_all("$dir/$d")? }
+    let first = Map.new<str, str>()
+    // What is made once is shared with the real place.
+    let shared = Vec.new<(str, str)>()
+    for name in ["proofs", "tools"] { std.sys.Fs.make_dir_all("${w.root}/build/$name")?; shared.push((name.clone(), std.sys.Fs.resolve("${w.root}/build/$name")?)) }
+    for (name, place) in shared { std.sys.Fs.symlink(place, "$dir/build/$name")? }
+    for n in w.programs {
+        let at = "$dir/real/$n.d"
+        std.sys.Fs.make_dir_all(at)?
+        let sum = w.sums.lookup("build/$n") ?? ""
+        if first.lookup(sum) is .Some(twin) { std.sys.Fs.link_os(std.path.OsPath.from_str(twin), std.path.OsPath.from_str("$at/$n"))? }
+        else { let _ = std.sys.Fs.copy_file("${w.root}/build/$n", "$at/$n")?; first.insert(sum, "$at/$n") }
+        for other in w.programs { if other != n { std.sys.Fs.symlink("$dir/real/$other.d/$other", "$at/$other")? } }
+        for (name, place) in shared { std.sys.Fs.symlink(place, "$at/$name")? }
+        std.sys.Fs.symlink("$at/$n", "$dir/build/$n")?
+    }
+    // The studio looks for its kits and its styles beside build/.
+    for e in std.sys.Fs.list(dir)? { if e.name != "real" { std.sys.Fs.symlink("$dir/${e.name}", "$dir/real/${e.name}")? } }
+}
+
+// The links to this program, in build/ and beside each of the others.
+priv fn links_to(w: Whole, dir: str, n: str) -> Vec<str> {
+    let out: Vec<str> = ["$dir/build/$n"]
+    for other in w.programs { if other != n { out.push("$dir/real/$other.d/$n") } }
+    out
+}
+
+// A link that was followed since it was made.
+priv fn followed(path: str) -> bool needs { std.sys.FsSys } {
+    let st = std.sys.CStat { words: [0i64; 18] }
+    let _ = std.sys.FsSys.lstat(path, mut st) catch { std.os.Errno { .. } => return false }
+    let (a, m) = (std.sys.stat_atime(st), std.sys.stat_mtime(st))
+    a.sec != m.sec || a.nsec != m.nsec
 }
 
 priv const FAR_BACK: i64 = 1_000_000_000
@@ -90,6 +127,7 @@ priv const FAR_BACK: i64 = 1_000_000_000
 pub fn forget_readings(w: Whole, dir: str) needs { std.sys.Fs, std.sys.FsSys } fails { Stop } {
     let back = std.sys.FileTime.At { value: std.time.Timestamp { ns: FAR_BACK * 1_000_000_000 } }
     for p in w.paths { if read_at("$dir/$p") > FAR_BACK { std.sys.Fs.set_times("$dir/$p", back, .Omit) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$dir/$p: $kind" } } } }
+    for n in w.programs { for l in links_to(w, dir, n) { if followed(l) { try { std.sys.Fs.remove(l)?; std.sys.Fs.symlink("$dir/real/$n.d/$n", l)? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "$l: $kind" } } } } }
 }
 
 // When this was read for the last time, in seconds. Zero when it is not there.
@@ -100,11 +138,15 @@ priv fn read_at(path: str) -> i64 needs { std.sys.FsSys } {
 }
 
 /// What was read since `forget_readings`.
-pub fn readings(w: Whole, dir: str) -> Vec<str> needs { std.sys.FsSys } { [p.clone() for p in w.paths if read_at("$dir/$p") > FAR_BACK] }
+pub fn readings(w: Whole, dir: str) -> Vec<str> needs { std.sys.FsSys } {
+    let out = [p.clone() for p in w.paths if read_at("$dir/$p") > FAR_BACK]
+    for n in w.programs { for l in links_to(w, dir, n) { if followed(l) { out.push("build/$n"); break } } }
+    out
+}
 
 /// Some disks write no time of reading: then nobody can say what a command depends on.
 pub fn disk_tells(dir: str) -> bool needs { std.sys.Fs, std.sys.FsSys } {
-    let w = Whole { root: "", sums: Map.new<str, str>(), paths: ["a", "b"] }
+    let w = Whole { root: "", sums: Map.new<str, str>(), paths: ["a", "b"], programs: [], made_from: Map.new<str, str>() }
     try {
         std.sys.Fs.make_dir_all(dir)?
         for p in w.paths { std.sys.write_text("$dir/$p", "x")? }
@@ -119,7 +161,7 @@ pub fn disk_tells(dir: str) -> bool needs { std.sys.Fs, std.sys.FsSys } {
 pub fn put_right(w: Whole, dir: str, since: u64) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     let out = Vec.new<str>()
     for p in w.paths {
-        if p.ends_with("/") || p.starts_with("build/") { continue }
+        if p.ends_with("/") { continue }
         let same = try { std.sys.Fs.lstat("$dir/$p")?.modified.ns.to_u64() < since } catch { std.sys.IoError { .. } => false }
         if same || there("$dir/$p") && sum_of(bytes("$dir/$p")?) == (w.sums.lookup(p) ?? "") { continue }
         out.push(p.clone())

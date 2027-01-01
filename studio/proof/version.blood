@@ -11,9 +11,9 @@ namespace proof
 pub struct Work { pub id: str, pub kind: str, pub dir: str, pub steps: Vec<Vec<str>>, pub part: Option<Part>, pub own: Vec<str>, pub guess: u64 }
 
 /// What is known of one work. `key` is the sum of what it read; `state` is passed, skipped or failed.
-/// `alone`: it failed beside others and passed when nothing else was running.
+/// `alone`: it failed beside others and passed when nothing else was running. `tests` are those that failed.
 @derive(std.Json)
-pub struct Record { pub id: str, pub key: str, pub state: str, pub why: str, pub milliseconds: u64, pub alone: bool, pub reads: Vec<str> }
+pub struct Record { pub id: str, pub key: str, pub state: str, pub why: str, pub milliseconds: u64, pub alone: bool, pub reads: Vec<str>, pub tests: Vec<str> = [] }
 
 @derive(std.Json)
 pub struct Version {
@@ -158,7 +158,8 @@ priv fn lane_free(s: Shop) -> (u64, std.sys.Fs.Lock) needs { std.sys.Fs, std.sys
 }
 
 // Do it, in a free copy, and write what is known.
-priv fn done(s: Shop, work: Work, alone: bool) -> Record needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.FsSys } {
+// Only `tests` of it when there are some, each by its whole name.
+priv fn done(s: Shop, work: Work, alone: bool, tests: Vec<str> = []) -> Record needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.FsSys } {
     let out = Record { id: work.id.clone(), key: "", state: "failed", why: "", milliseconds: 0, alone: false, reads: [] }
     let (k, mine) = lane_free(s) catch { Stop { why } => { out.why = why; return out } }
     let lane = "${s.lanes}/$k"
@@ -174,9 +175,15 @@ priv fn done(s: Shop, work: Work, alone: bool) -> Record needs { std.sys.Process
             out.why = if t.state == "failed" { t.why.clone() } else { std.text.join(t.skipped, "; ") }
         } else {
             out.state = "passed"
-            for words in work.steps {
+            for whole_step in work.steps {
+                let words = whole_step.clone()
+                if !tests.is_empty() {
+                    words = ["blood", "test"]
+                    for t in tests { words.push(t.clone()) }
+                    for w in ["--timeout", "900"] { words.push(w.clone()) }
+                }
                 let r = start_in_turn(s.cores, Order { words: words.clone(), dir: if work.dir.is_empty() { lane.clone() } else { "$lane/${work.dir}" }, env: env.clone() }, PART, alone)
-                if !r.ok() { out.state = "failed"; out.why = "${std.text.join(words, " ")} : ${r.code}\n${end_of_text(r.out)}${end_of_text(r.err)}"; break }
+                if !r.ok() { out.tests = failed_tests(r.out); out.state = "failed"; out.why = "${std.text.join(words, " ")} : ${r.code}\n${end_of_text(r.out)}${end_of_text(r.err)}"; break }
                 if "${r.out}${r.err}".contains("IGNORÉ") || "${r.out}${r.err}".contains("SKIP:") { out.state = "skipped"; out.why = "${std.text.join(words, " ")} n'a pas tout regardé" }
             }
         }
@@ -193,6 +200,13 @@ priv fn done(s: Shop, work: Work, alone: bool) -> Record needs { std.sys.Process
 
 // The end of a long answer is where it says what failed.
 priv fn end_of_text(text: str) -> str { if text.len() <= 3000 { text.clone() } else { "…${text[text.floor_char_boundary(text.len() - 3000)..text.len()]}" } }
+
+/// The tests that failed, by their names: `blood test` says how to start each again.
+pub fn failed_tests(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for l in text.lines() { let p = l.split("rerun: blood test '"); if p.len() == 2 { let name = p[1].split("' --engine")[0].clone(); if !name.contains("'") { out.push(name) } else { return [] } } }
+    out
+}
 
 /// The programs of build/ that are missing or older than their sources.
 pub fn stale(root: str) -> Vec<Goal> needs { std.sys.Fs } fails { Stop } {
@@ -214,6 +228,22 @@ pub fn stale(root: str) -> Vec<Goal> needs { std.sys.Fs } fails { Stop } {
         for p in with_deps(all, g.package) { if (young.lookup(p.name) ?? 0) > made.modified.ns.to_u64() { out.push(Goal { ..g.clone() }); break } }
     }
     out
+}
+
+// What each program is made from: its packages without their tests, and the compiler's level.
+priv fn add_sources(mut w: Whole) needs { std.sys.Fs } fails { Stop } {
+    let all = packs(w.root)?
+    let sums = Map.new<str, str>()
+    for p in all {
+        let text = ""
+        for path in w.paths { if path.starts_with("${p.folder}/") && !path.ends_with("/") && !path.ends_with("_tests.blood") && !path.ends_with(".md") && !path[p.folder.len() + 1..path.len()].contains("/") { text.push("$path ${w.sums.lookup(path) ?? ""}\n") } }
+        sums.insert(p.name.clone(), text)
+    }
+    for g in goals(all) {
+        let text = "${g.level}\n"
+        for p in with_deps(all, g.package) { text.push(sums.lookup(p.name) ?? "") }
+        if w.programs.contains(g.program) { w.made_from.insert("build/${g.program}", sum_of(std.bytes.of_str(text))) }
+    }
 }
 
 /// Make what is old. Many of them together are one file: tools/leger. Gives what went wrong.
@@ -276,6 +306,7 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
     out.limits.push("programmes : ${old.len()} refaits en ${built / 1000} s")
 
     let w = whole(root)?
+    add_sources(mut w)?
     let lanes = "${std.sys.temp_dir()}/studio-version-${sum_of(std.bytes.of_str(root))[0..8]}"
     folder(lanes)?
     // One version at a time on this machine, for one repository.
@@ -321,8 +352,13 @@ pub fn version(root: str, a: Asked) -> Version needs { std.sys.Process, std.sys.
         // What failed beside others is done once more with the machine for itself. Both are said.
         for i in 0..all.len() {
             if all[i].state != "failed" || i < lonely.len() { continue }
-            let again = done(shop, beside[i - lonely.len()], true)
-            if again.state == "failed" { all[i] = again; continue }
+            let work = beside[i - lonely.len()].clone()
+            // The tests that failed, and not the whole package: the others have passed.
+            let some = if work.steps.len() == 1 { all[i].tests.clone() } else { Vec.new<str>() }
+            let again = done(shop, work, true, some)
+            if again.state == "failed" { if some.is_empty() { all[i] = again }; continue }
+            for r in all[i].reads { if !again.reads.contains(r) { again.reads.push(r.clone()) } }
+            if shop.tells { again.key = key_of(shop.whole, work, again.reads, shop.compiler) }
             again.alone = true
             write(file_of(home, again.id), "${std.json.encode(again)}\n")?
             out.alone.push("${again.id} : ${last_lines(all[i].why)}")
