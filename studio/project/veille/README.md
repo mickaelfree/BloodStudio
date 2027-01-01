@@ -30,6 +30,7 @@ En plus, chaque fonction des scripts dit quand on y entre. Une partie n'est pas 
 
 - Les quatre dernières réponses restent : annuler un changement rend la réponse d'avant, sans rejouer.
 - Une partie arrêtée avant sa fin n'est pas gardée. Un fichier abîmé n'est pas cru.
+- Un modèle Sculta est gardé aussi, sous l’empreinte de son texte, des `.glb` et `.obj` de `models/` et des programmes qui le font.
 - `rm -r JEU/build/garde` ne change que le temps. `STUDIO_GARDE=0` rejoue tout et ne garde rien.
 - `studio play JEU NOM…` joue ces parties seulement.
 
