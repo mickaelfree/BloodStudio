@@ -22,5 +22,13 @@ if ! "$home/bin/blood" --version 2>/dev/null | grep -q '^blood 0\.0\.29'; then
 fi
 export PATH="$home/bin:$PATH"
 bash "$root/tools/fetch-luau.sh" "$home/luau0-src"
+# The conformance files of Luau, for studio/vm: without them, four tests are skipped.
+if [[ ! -f "$home/luau-conformance/basic.luau" ]]; then
+  curl -fsSL --retry 3 -o "$home/luau.tgz" https://codeload.github.com/luau-lang/luau/tar.gz/refs/tags/0.745
+  echo "53c22773bace6cabbabaead576fbc08d11a0317fce11a3dbf9d027dda6849248  $home/luau.tgz" | sha256sum -c -
+  mkdir -p "$home/luau-conformance"
+  tar -xzf "$home/luau.tgz" -C "$home/luau-conformance" --strip-components=3 luau-0.745/tests/conformance
+  rm "$home/luau.tgz"
+fi
 make -C "$root" tools fetch
 echo "Ready. Add to PATH: $home/bin:$root/build/tools"

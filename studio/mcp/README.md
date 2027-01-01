@@ -142,8 +142,8 @@ Les 40 outils de `agents/`, demandés aux deux serveurs par `parity_tests.blood`
 | `list_scripts` | `files` | prouvé | Tous les fichiers, et non les seuls scripts ; `node_tests.blood` |
 | `read_script` | `read` | prouvé | Même texte, et sa révision |
 | `edit_script` | `edit` | prouvé | Même fichier, octet pour octet ; la révision est demandée |
-| `build_place` | `build` | partiel | Un jeu du studio (`studio.game`) : oui, `client: fiche, jeu, partie…`. **Un projet Rojo (`*.project.json` seul) : non**, `build` le refuse ; Node appelle Rojo |
-| `playtest_place` | `play` | partiel | Une partie de `play/` est jouée et vérifiée ; un projet Rojo seul ne se joue pas ici. Node lance Lune et un contrôle écrit pour JumpLab |
+| `build_place` | `build` | partiel | Un jeu du studio (`studio.game`) : oui, `client: fiche, jeu, partie…`. Un projet Rojo (`*.project.json` seul) passe d'abord par `import`, qui lit ses sources sans Rojo |
+| `playtest_place` | `play` | partiel | Une partie de `play/` est jouée et vérifiée ; un projet Rojo se joue après `import`. Node lance Lune et un contrôle écrit pour JumpLab |
 | `transpile_blood` | `transpile_blood` | prouvé | Mêmes valeurs dans la réponse |
 | `render_photo` | `render_photo` | prouvé | Même PNG, octet pour octet, et l'image est toujours montrée |
 | `ui_devices` | `ui_devices` | prouvé | Mêmes valeurs dans la réponse |
@@ -178,7 +178,7 @@ Les 40 outils de `agents/`, demandés aux deux serveurs par `parity_tests.blood`
 | `interior_gen` | `interior_gen` | prouvé | Même fichier, octet pour octet |
 | `interior_check` | `interior_check` | prouvé | Mêmes valeurs dans la réponse |
 
-**Avant de retirer Node** : les projets Rojo seuls (`examples/JumpLab`) n'ont pas de chemin en Blood pour `build` et `play`. Il ne manque que la lecture du projet : une fois la place faite par `rojo build`, `import`, `build` et `play` marchent. C'est la tâche `rojo-blood`. Le reste de `agents/` n'est pas un outil MCP et n'est pas comparé ici : la page web (`ui.mjs`), la commande `compare`, et le choix `--workspace`, qui est `--only` ici.
+**Avant de retirer Node** : les projets Rojo seuls (`examples/JumpLab`) passent par `studio import`, sans Rojo. Le reste de `agents/` n'est pas un outil MCP et n'est pas comparé ici : la page web (`ui.mjs`), la commande `compare`, et le choix `--workspace`, qui est `--only` ici.
 
 Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `document`, `sheet` et `plan`, `text` au lieu de `source`, `out` au lieu de `output`, toujours dans `build/`. Demander un ancien nom répond avec le nouveau.
 
@@ -187,7 +187,7 @@ Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `docu
 - Un serveur tué par SIGKILL ne peut pas arrêter le programme en cours : il finit seul.
 - Un lien posé par un autre programme entre la vérification et le travail n'est pas vu.
 - Une annulation de `make` laisse un `build/` incomplet : le relancer.
-- Un projet Rojo seul (`*.project.json`, sans `studio.game`) se lit et se change ; `build` et `play` le refusent.
+- Un projet Rojo seul (`*.project.json`, sans `studio.game`) : `import` d'abord, puis `build` et `play`. Ses sources ne sont pas récrites.
 - `board` montre ce que dessine `replay` : les images d'un écran y sont grises, et l'écran est celui du premier joueur.
 - `ui_preview` montre le fichier seul : un texte mis par un script n'y est pas. Pour juger un écran en jeu : `board`, `replay` avec `at`, ou `ux`.
 - Une forme de `models/` ou un `.obj` peut nommer un autre fichier de forme (`import("…")`) : c'est `sculta-blood` qui l'ouvre, même hors du jeu, dans `model` comme dans `build`.

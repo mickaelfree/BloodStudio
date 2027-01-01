@@ -29,6 +29,8 @@ make game-tools
 - Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
 - Voir, changer et jouer un jeu à la main, seul ou à deux (F7), avec ses scripts : `build/studio desk games/NOM`, ou `build/studio desk PLACE.rbxl`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
 - Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun. Chacun écrit avec `--by NOM` : deux changements qui ne touchent pas la même chose passent à la même révision, et `undo --by NOM` ne rend que le sien.
+- Où en est un jeu, et quoi faire maintenant : `build/studio pret games/NOM`. Avant de publier : `build/studio pret risque games/NOM`.
+- Un projet Rojo devient un jeu, sans Rojo : `build/studio import DOSSIER_ROJO games/NOM`.
 - Une bande-annonce : `build/studio film games/NOM --modele combat` (ou `simulateur`, `course`) écrit le plan avec les moments les plus vifs, puis `build/studio film games/NOM Bande --rapide` ; `--vertical` pour le téléphone.
 - Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026 ; `--groups juger,images` ne charge que ces outils, voir `studio/mcp/README.md`. Une partie en une image, douze moments : `build/studio mcp planche games/NOM PARTIE`.
 
@@ -36,8 +38,9 @@ make game-tools
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
 - `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas. `--preuves DOSSIER` donne la partie la plus courte qui le montre. Il finit courses et obbys, combat les ennemis ; `trop_cher` dit ce qu'on n'achète pas sans argent offert. Il lit aussi ce que le jeu promet, et joue à deux. Sur un jeu neuf il manque encore deux défauts sur trois : un rapport vide ne prouve rien.
+- `build/studio fautes games/NOM` : plante 120 fautes, une par copie, et dit lesquelles les parties voient, avec la partie à écrire quand il en trouve une. `--sans-parties` compte en 16 s.
 - `build/studio replay games/NOM PARTIE` : revoir une partie. `--at 12.5` l'état et l'image, `--who Mia`, `--object Rock3` leur histoire et ce qui l'a changée, `--change FICHIER:CLÉ=VALEUR` ou `--with DOSSIER` ce qui diffère entre deux versions, `--reduce` la plus courte partie qui échoue pareil.
-- `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr. Il voit aussi les fautes que Roblox ne dit pas (`Color3.new(200, …)`, `wait`, noms déconseillés).
+- `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr. Il voit aussi les fautes que Roblox ne dit pas (`Color3.new(200, …)`, `wait`, noms déconseillés). `--visite` raconte ce qu'un nouveau joueur a vu. Barème 2 : deux barèmes ne se comparent pas, l'ancienne note est dans `anciens`.
 - `build/studio api check games/NOM` : les noms que Roblox ne connaît pas, avec la ligne et le bon nom, sans jouer ; `studio check` le fait aussi. `api show CLASSE MOT` dit ce qui existe.
 - `build/studio balance games/NOM` : trente jours pour trois joueurs, ce qui ne va pas et des prix ; `--write` les écrit dans la fiche, `--compare` rejoue la visite dans le vrai jeu. Cinq genres et variantes ; `--minutes N` compare plus longtemps. Une variante garde les prix du premier jeu : `--write` y est refusé.
 - `build/studio plan verifie games/NOM --plan DOSSIER` : la tâche est-elle finie, et est-ce le jeu demandé ? `fidele` dit les mots de l'idée gardés et perdus, `apport` ce que l'agent a changé. `build/studio plan mots IDEE FICHE` : les mots seuls, sans faire le jeu.

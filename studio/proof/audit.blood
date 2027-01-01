@@ -32,11 +32,11 @@ pub struct Audit {
 priv struct Done { ran: Ran, seen: Vec<Seen>, why: str }
 
 // One job in its own folder, with its own list of starts. Its paths are made plain.
-priv fn watched(t: Try, games: str, place: str, dir: str, env: Vec<str>) -> Done needs { std.sys.Process, std.sys.Fs } {
+priv fn watched(c: Cores, t: Try, games: str, place: str, dir: str, env: Vec<str>) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let log = "$dir.seen"
     let _ = std.sys.write_text(log, "") catch { std.sys.IoError { kind, .. } => return Done { ran: Ran { code: 255, out: "", err: "" }, seen: [], why: "$kind" } }
     let all = [e.replace("LOG", log) for e in env]
-    let ran = attempt(t, games, dir, "$place/build/studio", all) catch { Stop { why } => return Done { ran: Ran { code: 255, out: "", err: "" }, seen: [], why } }
+    let ran = attempt(c, t, games, dir, "$place/build/studio", all) catch { Stop { why } => return Done { ran: Ran { code: 255, out: "", err: "" }, seen: [], why } }
     Done { ran: Ran { code: ran.code, out: ran.out.replace(dir, "DIR"), err: ran.err.replace(dir, "DIR") }, seen: read_seen(log), why: "" }
 }
 
@@ -47,18 +47,6 @@ priv fn short(text: str) -> str {
 
 priv fn todo(r: Ran) -> bool { !r.ok() && r.out.contains("pas encore fait") }
 
-// Started by the compiler, or by what the compiler started.
-priv fn by_compiler(s: Seen, all: Vec<Seen>) -> bool {
-    let who = s.by.clone()
-    for _step in 0..8 {
-        if who == "blood" { return true }
-        let above = ""
-        for o in all { if o.program == who { above = o.by.clone(); break } }
-        if above.is_empty() || above == who { return false }
-        who = above
-    }
-    false
-}
 
 priv fn programs_of(root: str, build: str) -> Vec<Program> needs { std.sys.Fs } fails { Stop } {
     let all = packs(root)?
@@ -111,7 +99,7 @@ priv fn named_programs(root: str, folders: Vec<str>) -> Vec<(str, str)> needs { 
 }
 
 /// Run these jobs and say what was seen. `temp` is an empty folder.
-pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { Stop } {
+pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
     let build = std.sys.Fs.resolve(build_dir()) catch { std.sys.IoError { kind, .. } => fail Stop { why: "${build_dir()}: $kind" } }
     let root = std.path.parent(build) ?? "."
     let out = Audit { ok: false, status: "", reasons: [], not_measured: [], programs: programs_of(root, build)?, commands: [], without: [], compiler_starts: [], named_never_seen: [], sources: scan(root)? }
@@ -126,13 +114,16 @@ pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.
         jobs.retain(|t| t.game != "Git")
         out.not_measured.push("sync et share : git manque sur cette machine")
     }
+    let c = cores()
     let wide = std.num.max(std.tasks.Tasks.width(), 1)
-    let first = std.tasks.for_n_bounded(jobs.len(), wide) { i => watched(jobs[i], games, watch, "$temp/a$i", env) }
+    let first = std.tasks.for_n_bounded(jobs.len(), wide) { i => watched(c, jobs[i], games, watch, "$temp/a$i", env) }
 
     let suspects = Vec.new<str>()
     for p in out.programs { if !p.blood || !p.libraries.is_empty() { suspects.push(p.name.clone()) } }
     let own = [p.name.clone() for p in out.programs]
     let met = Vec.new<str>()
+    // The command compat runs the tests of the repository: what a test starts is not what the command needs.
+    let tested = Vec.new<str>()
     for i in 0..jobs.len() {
         let d = first[i]
         must(d.why.is_empty(), "${jobs[i].name}: ${d.why}")?
@@ -140,7 +131,8 @@ pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.
         let starts = Vec.new<Seen>()
         for s in d.seen {
             if !met.contains(s.program) { met.push(s.program.clone()) }
-            if by_compiler(s, d.seen) {
+            if s.inside {
+                if jobs[i].name == "compat" && !own.contains(s.program) && !tested.contains(s.program) { tested.push(s.program.clone()) }
                 if !out.compiler_starts.contains(s.program) { out.compiler_starts.push(s.program.clone()) }
                 continue
             }
@@ -155,16 +147,21 @@ pub fn audit(temp: str, wanted: Vec<Try>) -> Audit needs { std.sys.Process, std.
         out.commands.push(Command { name: jobs[i].name.clone(), state: state.clone(), answer: short("${d.ran.out}${d.ran.err}"), starts })
     }
 
+    if !tested.is_empty() { out.not_measured.push("studio compat : ses essais lancent aussi ${std.text.join(tested, ", ")}, qui n'ont pas été retirés un par un") }
+
     // Take each suspect away from each command that started it.
     let pairs = Vec.new<(u64, str)>()
     for i in 0..jobs.len() { for s in suspects { for start in out.commands[i].starts { if start.program == s { pairs.push((i, s.clone())); break } } } }
     for s in suspects { watched_place("$temp/no-$s", s)? }
     let bare = Vec.new<Vec<str>>()
     for (_, s) in pairs { bare.push(watched_env("$temp/no-$s", "LOG")) }
-    let second = std.tasks.for_n_bounded(pairs.len(), wide) { k => watched(jobs[pairs[k].0], games, "$temp/no-${pairs[k].1}", "$temp/b$k", bare[k]) }
+    let second = std.tasks.for_n_bounded(pairs.len(), wide) { k =>
+        // A command that already refuses with everything says nothing more without one thing.
+        if first[pairs[k].0].ran.ok() { watched(c, jobs[pairs[k].0], games, "$temp/no-${pairs[k].1}", "$temp/b$k", bare[k]) } else { Done { ran: Ran { code: first[pairs[k].0].ran.code, out: first[pairs[k].0].ran.out.clone(), err: first[pairs[k].0].ran.err.clone() }, seen: [], why: "" } }
+    }
     // A command that never gives the same answer twice says nothing when it changes.
     let again = std.tasks.for_n_bounded(pairs.len(), wide) { k =>
-        if first[pairs[k].0].ran.ok() && second[k].ran.ok() && second[k].ran.out != first[pairs[k].0].ran.out { watched(jobs[pairs[k].0], games, watch, "$temp/c$k", env).ran.out } else { "" }
+        if first[pairs[k].0].ran.ok() && second[k].ran.ok() && second[k].ran.out != first[pairs[k].0].ran.out { watched(c, jobs[pairs[k].0], games, watch, "$temp/c$k", env).ran.out } else { "" }
     }
     for k in 0..pairs.len() {
         let (i, s) = (pairs[k].0, pairs[k].1.clone())

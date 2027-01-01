@@ -60,6 +60,7 @@ test: game-tools art check
 	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
 	cd tests/pieges/epreuve && blood test
 	cd tests/pieges-deux/epreuve && blood test
+	cd docs/epreuve && blood check && blood lint && blood test --timeout 300
 	bash tests/studio_sons.sh
 	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh
