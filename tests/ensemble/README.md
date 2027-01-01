@@ -27,7 +27,7 @@ Un changement sur dix touche une chose que les dix changent aussi. Un refus est 
 
 ## Ce qui a été mesuré
 
-Le 1er janvier 2027, machine cloud à 4 cœurs, jeu `RoyaumeMine` : 806 objets, 83 fichiers. « Avant » : `studio/ops` et `studio/mcp` sans les correctifs.
+Le 1er janvier 2027, machine cloud à 4 cœurs, jeu `RoyaumeMine` : 806 objets, 83 fichiers. « Avant » : `studio/ops` et `studio/mcp` du matin du 1er janvier 2027.
 
 | | Avant | Après |
 | --- | --- | --- |
@@ -50,14 +50,14 @@ Le 1er janvier 2027, machine cloud à 4 cœurs, jeu `RoyaumeMine` : 806 objets, 
 
 - Le but de 50 ms à dix est tenu pour la moitié des changements quand chacun prend le temps de réfléchir, pas pour tous : les parties et la fenêtre occupent trois cœurs sur quatre. Sans elles, 54 ms pour 95 sur 100.
 - Dix programmes qui écrivent sans jamais souffler font la queue : un seul écrit à la fois, 24 à 30 ms par changement.
-- Les deux `play` et `build` en boucle n’ont refusé ni retardé personne après les correctifs ; avant, chaque `build` demandé par MCP refusait tous les changements des autres sessions.
+- Les deux `play` et `build` en boucle n’ont refusé ni retardé personne après ; avant, chaque `build` demandé par MCP refusait tous les changements des autres sessions.
 - Les octets sont surtout des scripts entiers relus avant de les changer.
 
-Les correctifs de `correctifs/` font la différence. Ils appartiennent à `studio/ops` et `studio/mcp` ; s’ils ne sont pas encore posés : `git apply tests/ensemble/correctifs/ops.patch tests/ensemble/correctifs/mcp.patch`, puis `bash tools/build-tools.sh ops mcp`.
+Mesuré de nouveau après le journal commun et la basse priorité, le même jour : mille changements sans souffler, 1000 faits en 26 s, 0 refus inutile ; un changement par agent toutes les 0,5 s, trois essais, 0 refus inutile, un appel à 39 à 41 ms, 112 à 116 ms pour 95 sur 100 ; dix copies, 10 sur 10, de 10 à 30 s.
 
 ## Où passe le temps
 
-Un changement par agent toutes les demi-secondes, correctifs posés, 300 changements par ligne (`tout` et `--doux` : trois essais de 300 ou 400). Un appel, en millisecondes :
+Un changement par agent toutes les demi-secondes, 300 changements par ligne (`tout` et `--doux` : trois essais de 300 ou 400). Un appel, en millisecondes :
 
 | Autour des dix | Moitié | 95 sur 100 |
 | --- | --- | --- |
@@ -70,3 +70,5 @@ Un changement par agent toutes les demi-secondes, correctifs posés, 300 changem
 | tout, en basse priorité (`--doux`) | 29 à 36 | 78 à 100 |
 
 C’est surtout le processeur : avec les mêmes voisins en basse priorité, le temps à 95 sur 100 tombe de moitié, et il se joue autant de parties (69 et 74, contre 72 et 76). Le reste est la file de ceux qui écrivent. La machine était plus lente que pour le tableau du haut (132 ms) : comparer les lignes entre elles.
+
+Depuis, `studio play`, `build`, `robot`, `note` et les autres longues commandes qui n’écrivent pas dans le jeu passent après les autres quand la machine est pleine (`studio/forge/calm.blood`), par la ligne de commande comme par MCP. Seul sur la machine, `play` met le même temps : 604 à 720 ms avec, 651 à 690 ms sans, trois fois huit parties de chaque.

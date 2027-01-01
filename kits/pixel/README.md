@@ -8,8 +8,9 @@ Pixel.cover(sheet, "mer", sea, 190, 130)
 let boat = Pixel.show(sheet, "coque", sea)
 ```
 
+- **Lettres, cadres, jauges, sols.** `Pixel.write`, `Pixel.frame`, `Pixel.gauge` et `Pixel.tiles` : une planche faite par `police`, `etire` ou `carreaux` dans son `.pixel`. Poser ou retirer un carreau ne refait que ses huit voisins.
 - **Net partout.** Un pixel du dessin prend un nombre entier de pixels, à une place entière : fenêtre au milieu de l'écran, `UIScale`, téléphone que l'on tourne. `Pixel.stage` prend le plus grand nombre entier qui tient : 2 sur un téléphone de 667 x 375, 5 sur une tablette, 8 sur une télé pour 190 x 130.
-- **Aucune image sautée.** Une image à la fois : quand le jeu ralentit, le mouvement ralentit aussi, et `done` est appelé une seule fois, à la fin. Ce qui fait mal se compte donc sur le serveur, jamais avec `done`.
+- **Aucune image sautée.** Une image à la fois, chacune avec sa durée quand elle vient d'Aseprite : quand le jeu ralentit, le mouvement ralentit aussi, et `done` est appelé une seule fois, à la fin. Ce qui fait mal se compte donc sur le serveur, jamais avec `done`.
 - **Seul ce qui bouge est regardé.** Détruire la `Frame` suffit à tout rendre.
 
 ## Mesures

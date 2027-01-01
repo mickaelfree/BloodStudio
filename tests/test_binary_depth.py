@@ -4,6 +4,7 @@
 Synthetic geometry only. Projection here supplies inputs, not a test of the
 Blood camera, GTK event delivery or Rustudio's executable.
 """
+import json
 import ctypes as c
 import math
 import os
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+from test_binary_attachments import copy_packages
 
 
 NATIVE = Path(__file__).resolve().parents[1] / "studio/native"
@@ -130,12 +133,10 @@ class BloodDepthTests(unittest.TestCase):
     def test_release_camera_on_crossed_panels(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            (root / "scene").mkdir()
-            for src in (NATIVE.parent / "scene").glob("*.blood"):
-                shutil.copyfile(src, root / "scene" / src.name)
+            held = copy_packages(root, "scene")
             (root / "probe").mkdir()
             (root / "workspace.blood").write_text(
-                'Workspace { members: ["probe", "scene"], toolchain: "0.0.29" }\n')
+                'Workspace { members: %s, toolchain: "0.0.29" }\n' % json.dumps(["probe", *held]))
             (root / "probe/package.blood").write_text(
                 'Package { name: "probe", entry: "probe.main", caps: [.Stdio], '
                 'deps: [Dep { name: "scene" }] }\n')
