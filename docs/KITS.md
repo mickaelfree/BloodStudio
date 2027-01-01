@@ -7,12 +7,12 @@ Un kit est un morceau de jeu prêt : `studio add MonJeu KIT`. Chaque réponse es
 ```sh
 build/studio kit                                       # la liste des commandes
 build/studio kit neuf > peche.fiche                    # une fiche à copier et à changer
-build/studio kit neuf peche.fiche kits/peche           # le kit entier, contrôlé et joué
-build/studio kit neuf kits/peche                       # refait après un changement de kits/peche/kit.fiche
-build/studio kit essai kits/peche menu zones           # dans un jeu neuf avec d'autres, joué puis jeté ; --tous
+build/studio kit neuf peche.fiche mes-kits/peche           # le kit entier, contrôlé et joué
+build/studio kit neuf mes-kits/peche                       # refait après un changement de mes-kits/peche/kit.fiche
+build/studio kit essai mes-kits/peche menu zones           # dans un jeu neuf avec d'autres, joué puis jeté ; --tous
 build/studio kit verifie kits                          # ce qui ne va pas, dans un kit ou dans tous
-build/studio kit extraire games/Mine Cloche kits/cloche
-build/studio kit publier kits/peche ../kit-peche --licence MIT
+build/studio kit extraire games/Mine Cloche mes-kits/cloche
+build/studio kit publier mes-kits/peche ../kit-peche --licence MIT
 build/studio kit recevoir https://exemple.org/kit-peche --write
 ```
 
