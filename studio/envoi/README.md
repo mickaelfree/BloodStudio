@@ -71,7 +71,7 @@ Rien n'est payé sans `--robux N`, le plus à dépenser pendant cet appel : les 
 
 ## La clé
 
-Lue dans `ROBLOX_API_KEY` seulement, donnée à `curl` (ou à `STUDIO_HTTPS`) par un tuyau.
+Trouvée par [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle gardée sur cet ordinateur. Donnée à `curl` (ou à `STUDIO_HTTPS`) par un tuyau.
 
 | Permission | Pour |
 | --- | --- |
