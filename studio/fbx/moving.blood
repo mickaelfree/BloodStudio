@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The movements of an FBX. Its turns are three numbers that change apart, with
+// turns before and after: they become whole turns, read often enough.
+namespace fbx
+
+// What one layer says of one property: three curves, or none, and what stands
+// in the place of a curve that is not there.
+priv struct Said { curves: Vec<Option<Curve>>, rest: [f64; 3] }
+priv struct Sheaf { share: f64, shares: Option<Curve>, mix: u64, by_turns: bool, by_sizes: bool, of: Map<str, Said> }
+
+priv const RATES: [f64; 18] = [30.0, 120.0, 100.0, 60.0, 50.0, 48.0, 30.0, 30.0, 29.97, 29.97, 25.0, 24.0, 60.0, 23.976, 24.0, 96.0, 72.0, 59.94]
+
+priv fn Said.at(s: Said, time: f64) -> anim.V {
+    let v = s.rest
+    for i in 0u64..std.num.min(s.curves.len(), 3) { if s.curves[i] is .Some(c) { v[i] = c.at(time) } }
+    anim.vec(v[0], v[1], v[2])
+}
+
+fn Fbx.sheaf(f: Fbx, layer: u64) -> Sheaf fails { Wrong } {
+    let out = Sheaf { shares: .None, share: (f.number(layer, "Weight", 100.0) / 100.0).clamp(0.0, 1.0), mix: f.number(layer, "BlendMode", 0.0).to_u64(), by_turns: f.number(layer, "RotationAccumulationMode", 0.0) == 0.0, by_sizes: f.number(layer, "ScaleAccumulationMode", 0.0) == 0.0, of: Map.new<str, Said>() }
+    for n in f.below(layer, "AnimationCurveNode") {
+        let one = Said { curves: [.None, .None, .None], rest: [0.0, 0.0, 0.0] }
+        let names = ["d|X", "d|Y", "d|Z"]
+        for i in 0u64..3 { one.rest[i] = f.number(n, names[i], 0.0) }
+        for l in f.under[n] {
+            if f.class(l.other) != "AnimationCurve" { continue }
+            let at = match f.props[l.prop] { "d|X" | "d|DeformPercent" | "d|Weight" => 0u64, "d|Y" => 1, "d|Z" => 2, _ => continue }
+            one.curves[at] = .Some(f.t.curve(f.objects[l.other], f.tick)?)
+        }
+        for l in f.over[n] { if l.other == layer && f.props[l.prop] == "Weight" { out.shares = one.curves[0].clone() } else if l.prop != 0 { out.of.insert("${l.other} ${f.props[l.prop]}", one.clone()) } }
+    }
+    out
+}
+
+fn Sheaf.weight(s: Sheaf, time: f64) -> f64 { if s.shares is .Some(c) { let w = c.at(time) / 100.0; if w > 0.99999 { 1.0 } else { w.max(0.0) } } else { s.share } }
+
+// The value of a property with all its layers, from the lowest.
+priv fn mixed(layers: [Sheaf], key: str, rest: anim.V, time: f64, size: bool) -> anim.V {
+    let v = rest
+    for i in 0u64..layers.len() {
+        let .Some(s) = layers[i].of.get_view(key) else { continue }
+        let (x, w) = (s.at(time), layers[i].weight(time))
+        if i == 0 || layers[i].mix == 1 && w >= 1.0 { v = x; continue }
+        if layers[i].mix == 1 || layers[i].mix == 2 { v = if size && layers[i].by_sizes { anim.vec(v.x.abs().pow(1.0 - w) * x.x.abs().pow(w), v.y.abs().pow(1.0 - w) * x.y.abs().pow(w), v.z.abs().pow(1.0 - w) * x.z.abs().pow(w)) } else { v.mix(x, w) } }
+        else if size && layers[i].by_sizes { v = anim.vec(v.x * x.x.abs().pow(w), v.y * x.y.abs().pow(w), v.z * x.z.abs().pow(w)) }
+        else { v = v.plus(x.scaled(w)) }
+    }
+    v
+}
+
+priv fn mixed_turn(layers: [Sheaf], key: str, z: Frozen, time: f64) -> anim.Q {
+    let (v, q, whole) = (z.turn, z.turn_at(z.turn), true)
+    for i in 0u64..layers.len() {
+        let .Some(s) = layers[i].of.get_view(key) else { continue }
+        let (x, w) = (s.at(time), layers[i].weight(time))
+        if i == 0 || layers[i].mix == 1 && w >= 1.0 { v = x; q = z.turn_at(v); whole = true; continue }
+        let turn = z.turn_at(x)
+        if layers[i].by_turns { q = if layers[i].mix == 0 { q.after(anim.still().mix(turn, w)) } else { q.mix(turn, w) }; whole = false }
+        else if whole { v = if layers[i].mix == 0 { v.plus(x.scaled(w)) } else { v.mix(x, w) }; q = z.turn_at(v) }
+        else { q = if layers[i].mix == 0 { q.after(anim.still().mix(turn, w)) } else { q.mix(turn, w) } }
+    }
+    q
+}
+
+priv fn keys_of(layers: [Sheaf], key: str, mut times: Vec<f64>, mut round: bool) {
+    for s in layers { if s.of.get_view(key) is .Some(x) { for c in [x.curves[0].clone(), x.curves[1].clone(), x.curves[2].clone(), s.shares.clone()] { if c is .Some(k) {
+        for a in k.keys { times.push(a.time); if a.way == .Curve { round = true } }
+        if k.before != .Stay || k.after != .Stay { round = true }
+    } } } }
+}
+
+// The times to read: each key, and between them as often as the file is drawn.
+priv fn clock(move keys: Vec<f64>, from: f64, to: f64, rate: f64, often: bool, steps: bool) -> Vec<f64> {
+    let all = [t for t in keys if t > from && t < to]
+    all.push(from)
+    if to > from { all.push(to) }
+    if often { for i in 1u64..((to - from) * rate).floor().to_u64() + 1 { let t = from + i.to_f64() / rate; if t < to { all.push(t) } } }
+    // A jump is between two times that nearly touch.
+    if steps { for t in keys { if t - 0.0001 > from && t <= to { all.push(t - 0.0001) } } }
+    all.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let out = Vec.new<f64>()
+    for t in all { if out.is_empty() || t - out[out.len() - 1] > 0.00002 { out.push(t) } }
+    out
+}
+
+fn Fbx.movements(f: Fbx, mut out: Scene, node_of: Map<u64, u64>, frozen: Map<u64, Frozen>, channels: Map<u64, (u64, u64, Vec<f64>)>, holders: Map<u64, u64>) fails { Wrong } {
+    let rate = 30.0
+    if f.t.kid(0, "GlobalSettings") is .Some(k) { let g = table_of(f.t, k)
+        if g.lookup("TimeMode") is .Some(p) { if f.t.all[p].values.len() > 4 {
+            let mode = f.t.all[p].values[4].whole()
+            if mode >= 0 && mode < 18 { rate = RATES[mode.to_u64()] }
+            if mode == 14 { if g.lookup("CustomFrameRate") is .Some(c) { if f.t.all[c].values.len() > 4 { rate = f.t.all[c].values[4].real() } } }
+        } }
+    }
+    rate = if rate.is_finite() { rate.clamp(24.0, 120.0) } else { 30.0 }
+    for o in 0u64..f.objects.len() {
+        if f.class(o) != "AnimationStack" { continue }
+        let layers = Vec.new<Sheaf>()
+        for l in f.below(o, "AnimationLayer") { if f.number(l, "Mute", 0.0) == 0.0 { let s = f.sheaf(l)?; layers.push(move s) } }
+        if layers.is_empty() { continue }
+        if layers.len() > 1 { out.say("the movement ${f.name(o)} has ${layers.len()} layers: they are mixed into one") }
+        let (from, to) = (f.number(o, "LocalStart", 0.0) / f.tick, f.number(o, "LocalStop", 0.0) / f.tick)
+        if !(to > from) {
+            let all = Vec.new<f64>()
+            for s in layers { for c in s.of.values_view() { for k in c.curves { if k is .Some(x) { for a in x.keys { all.push(a.time) } } } } }
+            from = 0.0; to = 0.0
+            for i in 0u64..all.len() { if i == 0 { from = all[0]; to = all[0] }; from = from.min(all[i]); to = to.max(all[i]) }
+        }
+        // Hours of nothing between two keys: read less often, and say it.
+        let often_at = rate.min(20000.0 / (to - from).max(0.001))
+        if often_at < rate { out.say("the movement ${f.name(o)} lasts ${(to - from).round()} s: it is read ${(often_at * 100.0).round() / 100.0} times a second between its keys") }
+        let m = Motion { name: f.name(o), length: to - from, tracks: [] }
+        if from.abs() > 0.00001 { out.say("the movement ${m.name} begins at ${(from * 1000.0).round() / 1000.0} s in the file: it begins at 0 here") }
+        let whole = 0u64
+        for (model, i) in node_of.entries() {
+            let .Some(z) = frozen.get_view(model) else { continue }
+            let (p, r, s) = ("$model Lcl Translation", "$model Lcl Rotation", "$model Lcl Scaling")
+            let (keys, often, turns) = (Vec.new<f64>(), false, false)
+            keys_of(layers, p, mut keys, mut often)
+            keys_of(layers, s, mut keys, mut often)
+            let before = keys.len()
+            keys_of(layers, r, mut keys, mut often)
+            turns = keys.len() > before
+            // A size that the one of its holder must not reach moves with it.
+            let up: Option<u64> = .None
+            if z.inherit == 2 { up = holders.lookup(model) }
+            let above = if up is .Some(h) { "$h Lcl Scaling" } else { "" }
+            if up.is_some() { keys_of(layers, above, mut keys, mut often) }
+            if keys.is_empty() { continue }
+            let jumps = f.jumps(layers, [p.clone(), r.clone(), s.clone()])
+            let times = clock(move keys, from, to, often_at, often || turns, jumps)
+            let stands = [stand_at_time(layers, z, p, r, s, t) for t in times]
+            // Where the straight way between two times is not the one of the
+            // curves, one more time is read, as long as it is needed.
+            if often || turns {
+                let (all, some, k) = (Vec.new<f64>(), Vec.new<Stand>(), 0u64)
+                let size = z.at.length() * 0.01 + 0.0001
+                while k + 1 < times.len() {
+                    finer(layers, z, [p.clone(), r.clone(), s.clone()], (times[k], stands[k]), (times[k + 1], stands[k + 1]), size, 0, mut all, mut some)
+                    k += 1
+                }
+                all.push(times[k])
+                some.push(stands[k])
+                times = move all
+                stands = move some
+            }
+            if up is .Some(h) { if frozen.get_view(h) is .Some(q) { for k in 0u64..times.len() { stands[k].size = without(stands[k].size, mixed(layers, above, q.size, times[k], true)) } } }
+            whole += times.len()
+            if whole > MOST_POINTS { fail no("the movement ${m.name} is too long") }
+            let rest = out.nodes[i].rest
+            let at = [t - from for t in times]
+            let (a, b, c) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>())
+            let (ga, gb, gc, last) = (0.0f64, 0.0f64, 0.0f64, rest.turn)
+            for x in stands {
+                // The shorter way from one turn to the next.
+                let q = x.turn
+                if q.w * last.w + q.x * last.x + q.y * last.y + q.z * last.z < 0.0 { q = anim.Q { w: -q.w, x: -q.x, y: -q.y, z: -q.z } }
+                last = q
+                ga = ga.max(x.at.minus(rest.at).length())
+                gb = gb.max(q.gap(rest.turn))
+                gc = gc.max(x.size.minus(rest.size).length())
+                for n in [x.at.x, x.at.y, x.at.z] { a.push(n) }
+                for n in [q.x, q.y, q.z, q.w] { b.push(n) }
+                for n in [x.size.x, x.size.y, x.size.z] { c.push(n) }
+            }
+            // What never leaves its rest says nothing.
+            if ga > 1.0e-9 * (1.0 + rest.at.length()) { m.tracks.push(Track { node: i, what: .At, way: .Straight, wide: 3, times: at.clone(), values: move a }) }
+            if gb > 1.0e-5 { m.tracks.push(Track { node: i, what: .Turn, way: .Straight, wide: 4, times: at.clone(), values: move b }) }
+            if gc > 1.0e-7 * (1.0 + rest.size.length()) { m.tracks.push(Track { node: i, what: .Size, way: .Straight, wide: 3, times: at.clone(), values: move c }) }
+        }
+        // Forms: all those of a node go together.
+        for i in 0u64..out.nodes.len() {
+            let list = Vec.new<(u64, u64, Vec<f64>)>()
+            for (c, place) in channels.entries() { if place.0 == i { for s in layers { if s.of.contains("$c DeformPercent") { list.push((place.1, c, place.2.clone())); break } } } }
+            if list.is_empty() { continue }
+            let (keys, often) = (Vec.new<f64>(), false)
+            for x in list { keys_of(layers, "${x.1} DeformPercent", mut keys, mut often) }
+            let times = clock(move keys, from, to, often_at, often, false)
+            let wide = out.nodes[i].forms.len()
+            let values = Vec.new<f64>()
+            for t in times {
+                let now = out.nodes[i].forms.clone()
+                for x in list {
+                    let share = mixed(layers, "${x.1} DeformPercent", anim.vec(f.number(x.1, "DeformPercent", 0.0), 0.0, 0.0), t, false).x / 100.0
+                    let all = shares_at(x.2, share)
+                    for k in 0u64..all.len() { now[x.0 + k] = all[k] }
+                }
+                for n in now { values.push(n) }
+            }
+            m.tracks.push(Track { node: i, what: .Forms, way: .Straight, wide, times: [t - from for t in times], values: move values })
+        }
+        if !m.tracks.is_empty() { out.motions.push(move m) }
+    }
+}
+
+priv fn stand_at_time(layers: [Sheaf], z: Frozen, p: str, r: str, s: str, t: f64) -> Stand { z.stand(mixed(layers, p, z.at, t, false), mixed_turn(layers, r, z, t), mixed(layers, s, z.size, t, true)) }
+
+// The start of a piece, and what stands between it and its end.
+priv fn finer(layers: [Sheaf], z: Frozen, keys: [str; 3], a: (f64, Stand), b: (f64, Stand), size: f64, deep: u64, mut times: Vec<f64>, mut stands: Vec<Stand>) {
+    let middle = (a.0 + b.0) * 0.5
+    if deep < 5 && b.0 - a.0 > 0.0005 {
+        let m = stand_at_time(layers, z, keys[0], keys[1], keys[2], middle)
+        if m.at.minus(a.1.at.mix(b.1.at, 0.5)).length() > size * 0.02 || m.turn.gap(a.1.turn.mix(b.1.turn, 0.5)) > 0.02 || m.size.minus(a.1.size.mix(b.1.size, 0.5)).length() > 0.0005 * m.size.length() {
+            finer(layers, z, keys, a, (middle, m), size, deep + 1, mut times, mut stands)
+            finer(layers, z, keys, (middle, m), b, size, deep + 1, mut times, mut stands)
+            return
+        }
+    }
+    times.push(a.0)
+    stands.push(a.1)
+}
+
+// Whether a value jumps from one key to the next.
+fn Fbx.jumps(f: Fbx, layers: [Sheaf], keys: [str]) -> bool {
+    let _ = f
+    for s in layers { for key in keys { if s.of.get_view(key) is .Some(x) { for c in x.curves { if c is .Some(k) { for i in 1u64..k.keys.len() { if k.keys[i - 1].way is .Hold | .HoldNext && k.keys[i].value != k.keys[i - 1].value { return true } } } } } } }
+    false
+}
