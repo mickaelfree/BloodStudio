@@ -154,7 +154,7 @@ priv fn items_of(place: rbxl.Place) -> Objects {
             if name == "Source" || name == "Name" { continue }
             let kind = place.kind(id, name) ?? "opaque"
             let text = place.get(id, name) ?? "?"
-            if text != "?" && kind != "opaque" { props.push((name.clone(), kind, text)) }
+            if (text != "?" || kind == "string") && kind != "opaque" { props.push((name.clone(), kind, text)) }
         }
         items.push(sim.Item {
             id: numbered.lookup(id) ?? 0, parent: numbered.lookup(place.parent(id)) ?? -1,
@@ -337,12 +337,622 @@ priv fn make_sound(root: str, source: Source, mut out: Vec<Made>) needs { std.sy
 
 priv const FRAMES: u64 = 24
 priv const LONGEST: f32 = 60.0
+// The game answers each twelfth of a second: two pictures.
+priv const ANSWERS: u64 = FRAMES / 2
 
-// Film a play script. The world is played again for each half second.
+// ---- The play, once, as the camera needs it
+
+/// What changed in the game between two answers.
+priv enum Cue {
+    Part { id: u64, block: Block },
+    Gone { id: u64 },
+    // The whole world again, for a game in the older Blood.
+    World { blocks: Vec<Block> },
+    Place { who: str, at: scene.Vec3 },
+    Touch { who: str, at: scene.Vec3, size: scene.Vec3, solid: bool },
+    Hit { who: str, at: scene.Vec3 },
+    Face { id: u64, cells: Vec<str> },
+}
+
+priv struct Reel { cues: Vec<Vec<Cue>>, fonts: Map<u64, str> }
+
+// One more order for the live game: the actions of studio play, by name, and
+// where the player touches. See docs/PLAY.md.
+priv const FILM_AT: str = "function orders.touch(name, id)"
+priv const FILM: str = r##"function orders.film(verb, ...)
+	local words = { ... }
+	if verb == "font" then
+		local item = numbered[tonumber(words[1])]
+		if not item or item[1].locked or item[1].info.props.Text == nil then return end
+		local face, font = item.FontFace, item.Font
+		local name = face and string.match(rawTostring(face.Family), "([%w]+)%.json$") or font and font.Name or ""
+		return say("film\tfont\t" .. words[1] .. "\t" .. name)
+	end
+	local function spot(how, item)
+		if not item or not item[1].part then return end
+		local p, s = item.Position, extents(item, dataOf(item))
+		say(string.format("film\t%s\t%s\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d", how, words[1], p.X, p.Y, p.Z, s.X, s.Y, s.Z, item.CanCollide and 1 or 0))
+	end
+	for i, word in words do if string.match(word, "^#%d+$") then words[i] = tonumber(string.sub(word, 2)) end end
+	if verb == "touch" then
+		local who = person(words[1])
+		as(who, function() spot("touch", touchable(words[2])) end)
+	elseif verb == "click" then
+		local item = screenItem(words[1], words[2])
+		if item and item[1].class == "ClickDetector" then item = item.Parent end
+		if item and item[1].class == "Model" then item = touchable(words[2]) end
+		spot("hit", item)
+	end
+	actions[verb](table.unpack(words))
+end
+"##
+
+priv fn real_of(f: Vec<str>, i: u64) -> f32 { if i < f.len() { std.num.parse_f32(f[i]) ?? 0.0 } else { 0.0 } }
+priv fn point_in(f: Vec<str>, i: u64) -> scene.Vec3 { scene.vec(real_of(f, i), real_of(f, i + 1), real_of(f, i + 2)) }
+
+// The elements of the screens have numbers from here.
+priv const ELEMENTS: u64 = 1_000_000_000
+
+priv fn cue_of(line: str, mut fonts: Map<u64, str>) -> Option<Cue> {
+    let f = line.split("\t")
+    if f.len() < 2 { return .None }
+    let id = std.num.parse_u64(f[1]) ?? 0
+    match f[0] {
+        "part" => {
+            if f.len() < 16 { return .None }
+            // Nearly clear: only a place where something happens.
+            let clear = real_of(f, 12)
+            if clear >= 0.97 { return .Some(.Gone { id }) }
+            .Some(.Part { id, block: Block { at: point_in(f, 2), size: point_in(f, 5), clear: if clear < 0.03 { 0.0 } else { clear }, turn: scene.vec(real_of(f, 14), real_of(f, 11), real_of(f, 15)),
+                color: real_of(f, 8).to_i32().to_u32() * 65536 + real_of(f, 9).to_i32().to_u32() * 256 + real_of(f, 10).to_i32().to_u32() } })
+        },
+        "gone" => .Some(.Gone { id }),
+        "gui" => if f.len() < 46 { .None } else { .Some(.Face { id, cells: f }) },
+        "at" => .Some(.Place { who: f[1].clone(), at: point_in(f, 2) }),
+        "film" => {
+            if f[1] == "font" && f.len() > 3 { fonts.insert(std.num.parse_u64(f[2]) ?? 0, f[3].clone()); return .None }
+            if f.len() < 10 { return .None }
+            if f[1] == "hit" { return .Some(.Hit { who: f[2].clone(), at: point_in(f, 3) }) }
+            .Some(.Touch { who: f[2].clone(), at: point_in(f, 3), size: point_in(f, 6), solid: f[9] == "1" })
+        },
+        _ => .None,
+    }
+}
+
+// Two blocks with their tops at one height: the first of the map is seen, as
+// in `picture`. So an answer gives its blocks in the order of their numbers.
+priv fn in_order(all: Vec<Cue>) -> Vec<Cue> {
+    let (out, later) = (Vec.new<Cue>(), Vec.new<(u64, Cue)>())
+    for c in all {
+        match c {
+            .Part { id, .. } => later.push((id, c.clone())),
+            .Gone { id } => later.push((id, c.clone())),
+            _ => out.push(c.clone()),
+        }
+    }
+    later.sort_by({ (a: (u64, Cue), b: (u64, Cue)) -> std.Ordering => a.0.cmp(b.0) })
+    for (_, c) in later { out.push(c.clone()) }
+    out
+}
+
+priv fn cell(text: str) -> str { text.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n") }
+
+// Play the whole story once, in a game that stays open.
+priv fn record(tool: str, s: Session, steps: Vec<sim.Step>, count: u64, w: u64, h: u64) -> Reel needs { std.sys.Process } fails { BadTask } {
+    let program = sim.live(s.program, s.parts, [])
+    if !program.contains(FILM_AT) { fail BadTask { reason: "the simulator has changed: no $FILM_AT" } }
+    program = program.replace(FILM_AT, "$FILM$FILM_AT")
+    try {
+        let child = start("", [tool.clone(), "--live", "--game"], 300)?
+        let reel = Reel { cues: [], fonts: Map.new<u64, str>() }
+        let rest = std.bytes.Bytes.new()
+        let orders = "program ${program.len()}\n${program}screen\t$w\t$h\n"
+        let next: u64 = 0
+        let wrong = ""
+        let asked = Set.new<u64>()
+        for i in 0..count {
+            let now = i.to_f32() / ANSWERS.to_f32()
+            while next < steps.len() && steps[next].at <= now + 0.001 {
+                let a = steps[next]
+                next += 1
+                if a.action.starts_with("expect-") || a.action == "close" { continue }
+                orders.push("film\t${a.action}")
+                for word in a.args { orders.push("\t${cell(word)}") }
+                orders.push("\n")
+            }
+            orders.push("step\t${1.0 / ANSWERS.to_f32()}\n")
+            // A game that stopped says why in what it still answers.
+            let _ = try child.write_all(std.bytes.of_str(orders))
+            orders = ""
+            while !(rest.view_of() == b".\n" || std.bytes.ends_with(rest.view_of(), b"\n.\n")) {
+                if (child.read_stdout_some(mut rest) catch { std.sys.IoError { .. } => 0 }) == 0 { wrong = "the game stopped while it was filmed"; break }
+            }
+            let said = std.text.from_utf8_lossy(rest.view_of())
+            rest.clear()
+            let cues = Vec.new<Cue>()
+            for line in said.split("\n") {
+                if line.starts_with("fail\t") { wrong = line[5..line.len()].clone() }
+                if line.starts_with("log\terror\tfilm: ") { wrong = line[10..line.len()].clone() }
+                if cue_of(line, mut reel.fonts) is .Some(c) {
+                    if c is .Face { id, .. } && asked.insert(id) { orders.push("film\tfont\t$id\n") }
+                    cues.push(c)
+                }
+            }
+            reel.cues.push(in_order(cues))
+            if !wrong.is_empty() { break }
+        }
+        child.close_stdin()
+        let _ = std.sys.IoChild.close(move child)?
+        if !wrong.is_empty() { fail BadTask { reason: wrong } }
+        reel
+    } catch { std.sys.IoError { kind, .. } => fail BadTask { reason: "the Luau machine: $kind" }, _ => ? }
+}
+
+// A game in the older Blood cannot stay open: play again for each half second,
+// without its screens.
+priv fn replayed(s: Session, steps: Vec<sim.Step>, count: u64) -> Reel needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let out = Reel { cues: [], fonts: Map.new<u64, str>() }
+    let whole = moment(s, steps, count.to_f32() / ANSWERS.to_f32())?
+    for i in 0..count {
+        let cues = Vec.new<Cue>()
+        let now = i.to_f32() / ANSWERS.to_f32()
+        for m in whole.result.moves {
+            if m.at < now - 0.001 || m.at >= now + 1.0 / ANSWERS.to_f32() - 0.001 { continue }
+            let at = scene.vec(m.x, m.y, m.z)
+            cues.push(.Touch { who: m.who.clone(), at, size: scene.vec(3.0, 3.0, 3.0), solid: true })
+            cues.push(.Place { who: m.who.clone(), at })
+        }
+        if i == 0 { for a in steps { if a.action == "join" { cues.push(.Place { who: a.args[0].clone(), at: scene.vec(s.start.x, s.start.y + 3.0, s.start.z) }) } } }
+        if i % (ANSWERS / 2) == 0 { cues.push(.World { blocks: moment(s, steps, now + 0.01)?.blocks }) }
+        out.cues.push(cues)
+    }
+    out
+}
+
+// The blocks that are there, in the order they came.
+priv struct Stage { ids: Map<u64, u64>, blocks: Vec<Block> }
+
+fn Stage.hear(mut s: Stage, c: Cue) {
+    match c {
+        .Part { id, block } => {
+            if s.ids.lookup(id) is .Some(i) { s.blocks[i] = block } else { s.ids.insert(id, s.blocks.len()); s.blocks.push(block) }
+        },
+        .Gone { id } => {
+            if id >= ELEMENTS { return }
+            let none = scene.vec(0.0, 0.0, 0.0)
+            // One that is not seen yet keeps its place in the order.
+            if s.ids.lookup(id) is .Some(i) { s.blocks[i].size = none } else { s.ids.insert(id, s.blocks.len()); s.blocks.push(Block { at: none, size: none, color: 0 }) }
+        },
+        .World { blocks } => { s.blocks = blocks.clone() },
+        _ => {},
+    }
+}
+
+// As the film shows it: what the player carries is `off` from its place.
+fn Stage.shown(s: Stage, carried: Set<u64>, off: scene.Vec3) -> Vec<Block> {
+    let out = Vec.with_capacity<Block>(s.blocks.len() + 24)
+    for i in 0u64..s.blocks.len() {
+        let b = s.blocks[i]
+        if b.size.x <= 0.0 { continue }
+        if carried.contains(i) { b.at = scene.vec(b.at.x + off.x, b.at.y + off.y, b.at.z + off.z) }
+        out.push(b)
+    }
+    out
+}
+
+fn Stage.seen(s: Stage) -> Vec<Block> {
+    let out = Vec.with_capacity<Block>(s.blocks.len())
+    for b in s.blocks { if b.size.x > 0.0 { out.push(b) } }
+    out
+}
+
+// ---- The players, picture by picture
+
+priv struct Actor {
+    name: str,
+    feet: Vec<scene.Vec3>, yaws: Vec<f32>,
+    // How far the film shows him from where the game has him.
+    off: Vec<scene.Vec3>, hits: Vec<(u64, scene.Vec3)>,
+    // Pictures where the game put him elsewhere at once.
+    cuts: Vec<u64>,
+    here: bool, now: scene.Vec3, body: scene.Vec3,
+    // Where the game holds him while he stands in front of what he touched.
+    held: bool, fresh: Option<(scene.Vec3, scene.Vec3)>, shift: scene.Vec3,
+    busy: u64,
+}
+
+priv fn far_between(a: scene.Vec3, b: scene.Vec3) -> f32 { let d = minus(a, b); dot(d, d).sqrt() }
+
+// Where he stops to touch this, and his way there.
+priv fn Actor.touch(mut a: Actor, blocks: Vec<Block>, at: scene.Vec3, size: scene.Vec3, solid: bool, f: u64) {
+    let flat = solid && size.y <= 2.5 && size.x.min(size.z) >= 4.0
+    let goal = if flat { scene.vec(at.x, at.y + size.y * 0.5, at.z) } else {
+        let spot = stand(blocks, a.now, scene.vec(at.x, floor_under(blocks, at.x, at.z, at.y.max(a.now.y + 1.0), 60.0) ?? a.now.y, at.z))
+        scene.vec(spot.x, floor_under(blocks, spot.x, spot.z, spot.y + 1.0, 60.0) ?? spot.y, spot.z)
+    }
+    if far_between(goal, a.now) > 0.5 && f > 0 {
+        let points = way(blocks, a.now, goal)
+        let long: f32 = 0.0
+        for i in 1..points.len() { let d = minus(points[i], points[i - 1]); long += (d.x * d.x + d.z * d.z).sqrt() }
+        // Twenty studs a second, faster when the story does not leave the time.
+        let n = std.num.max(std.num.min((long / 20.0 * FRAMES.to_f32()).to_i32().to_u64() + 6, if f > a.busy { f - a.busy } else { 0 }), std.num.min(f, 8))
+        let steps = run_along(blocks, points, a.now, goal, n)
+        for i in 0..n {
+            let k = f - n + i
+            a.off[k] = scene.vec(a.off[k].x + steps[i].x - a.feet[k].x, a.off[k].y + steps[i].y - a.feet[k].y, a.off[k].z + steps[i].z - a.feet[k].z)
+            a.feet[k] = steps[i]
+        }
+    }
+    a.now = goal
+    a.fresh = .Some((at, size))
+}
+
+// The game says where he is, two pictures at once.
+priv fn Actor.place(mut a: Actor, at: scene.Vec3, f: u64) {
+    let feet = scene.vec(at.x, at.y - 3.0, at.z)
+    if !a.here { a.here = true; a.now = feet; a.body = at; for i in 0..f { a.feet[i] = feet }; return }
+    if a.fresh is .Some((thing, size)) {
+        // A touch may also send him elsewhere: a gate, a start line.
+        if (at.x - thing.x).abs() < size.x * 0.5 + 2.0 && (at.z - thing.z).abs() < size.z * 0.5 + 2.0 { a.held = true; a.body = at; return }
+    }
+    let far = far_between(at, a.body)
+    if a.held && far < 0.4 { return }
+    if far > 6.0 { a.now = feet; a.shift = scene.vec(0.0, 0.0, 0.0); a.cuts.push(f) }
+    else {
+        if a.held { a.shift = scene.vec(a.now.x - a.body.x, a.now.y - a.body.y + 3.0, a.now.z - a.body.z) }
+        a.shift = scene.vec(a.shift.x * 0.85, a.shift.y * 0.85, a.shift.z * 0.85)
+        a.now = scene.vec(feet.x + a.shift.x, feet.y + a.shift.y, feet.z + a.shift.z)
+    }
+    a.held = false
+    a.body = at
+}
+
+// Where the game has him.
+fn Actor.real(a: Actor, f: u64) -> scene.Vec3 { minus(a.feet[f], a.off[f]) }
+
+// The angle that looks along a way: 0 is towards -z.
+priv fn angle_to(d: scene.Vec3) -> f32 { (0.0 - d.x).atan2(0.0 - d.z) / 0.017453292 }
+
+// Where he looks: along his way, or at what he hits.
+priv fn Actor.turn(mut a: Actor, middle: scene.Vec3) {
+    let now = angle_to(minus(middle, a.feet[0]))
+    let want = now
+    for f in 0..a.feet.len() {
+        if a.cuts.contains(f) { now = want }
+        else if f > 0 {
+            let d = minus(a.feet[f], a.feet[f - 1])
+            if d.x * d.x + d.z * d.z > 0.0016 { want = angle_to(d) }
+        }
+        for (at, thing) in a.hits {
+            let d = minus(thing, a.feet[f])
+            if f + 3 >= at && f < at + 8 && d.x * d.x + d.z * d.z > 0.2 { want = angle_to(d) }
+        }
+        now += around(now, want) * 0.28
+        a.yaws.push(now)
+    }
+}
+
+fn Actor.blow(a: Actor, f: u64) -> f32 {
+    let out: f32 = 0.0
+    for (at, _) in a.hits { out = out.max(1.0 - (f.to_f32() - at.to_f32()).abs() / 5.0) }
+    out
+}
+
+priv fn is_act(name: str) -> bool { name is "touch" | "click" | "use" | "key" | "buy" | "send" | "go" | "join" }
+
+priv fn actors_of(reel: Reel, steps: Vec<sim.Step>, frames: u64) -> Vec<Actor> {
+    let out = Vec.new<Actor>()
+    let zero = scene.vec(0.0, 0.0, 0.0)
+    for s in steps {
+        if s.action != "join" { continue }
+        let known = false
+        for a in out { if a.name == s.args[0] { known = true } }
+        if !known { out.push(Actor { name: s.args[0].clone(), feet: Vec.filled<scene.Vec3>(frames, zero), off: Vec.filled<scene.Vec3>(frames, zero), yaws: [], hits: [], cuts: [], here: false, now: zero, body: zero, held: false, fresh: .None, shift: zero, busy: 0 }) }
+    }
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let next: u64 = 0
+    let first = Vec.new<Block>()
+    for i in 0u64..reel.cues.len() {
+        let f = i * 2
+        let was = [a.now for a in out]
+        for a in mut out { a.fresh = .None }
+        for c in reel.cues[i] {
+            stage.hear(c)
+            match c {
+                .Touch { who, at, size, solid } => {
+                    for k in 0u64..out.len() {
+                        if out[k].name != who { continue }
+                        out[k].touch(stage.seen(), at, size, solid, f)
+                        was[k] = out[k].now
+                        if solid && !(size.y <= 2.5 && size.x.min(size.z) >= 4.0) { out[k].hits.push((f, at)) }
+                    }
+                },
+                .Hit { who, at } => { for k in 0u64..out.len() { if out[k].name == who { out[k].hits.push((f, at)) } } },
+                .Place { who, at } => { for k in 0u64..out.len() { if out[k].name == who { out[k].place(at, f) } } },
+                _ => {},
+            }
+        }
+        if i == 0 { first = stage.seen() }
+        while next < steps.len() && steps[next].at <= i.to_f32() / ANSWERS.to_f32() + 0.001 {
+            if is_act(steps[next].action) { for k in 0u64..out.len() { if out[k].name == steps[next].args[0] { out[k].busy = f + 5 } } }
+            next += 1
+        }
+        for k in 0u64..out.len() {
+            let a = out[k].now
+            let cut = out[k].cuts.contains(f) || !out[k].here
+            let real = out[k].body
+            for j in f..std.num.min(f + 2, frames) { out[k].off[j] = scene.vec(a.x - real.x, a.y - real.y + 3.0, a.z - real.z) }
+            if f < frames { out[k].feet[f] = if cut { a } else { scene.vec(mix(was[k].x, a.x, 0.5), mix(was[k].y, a.y, 0.5), mix(was[k].z, a.z, 0.5)) } }
+            if f + 1 < frames { out[k].feet[f + 1] = a }
+        }
+    }
+    let (lo, hi) = bounds(first)
+    for a in mut out { a.turn(scene.vec((lo.x + hi.x) * 0.5, 0.0, (lo.z + hi.z) * 0.5)) }
+    out
+}
+
+// ---- The camera of each kind of game
+
+// A number of the settings of a kit, such as `High: 62,`.
+priv fn setting_number(all: Vec<Source>, kit: str, name: str) -> Option<f32> {
+    for s in all {
+        if s.path != "code/shared/${kit}Settings.blood" { continue }
+        let .Some(text) = setting(s.text, name) else { continue }
+        return .Some(std.num.parse_f32(text.split(",")[0].trim()) ?? continue)
+    }
+    .None
+}
+
+priv fn has_kit(all: Vec<Source>, kit: str) -> bool {
+    for s in all { if s.path == "code/shared/${kit}Settings.blood" { return true } }
+    false
+}
+
+/// What the file `.video` says, and for the rest what suits this game.
+priv fn stand_of(v: Video, all: Vec<Source>) -> Stand {
+    let out = if has_kit(all, "Vue") { Stand { view: "dessus", high: setting_number(all, "Vue", "High") ?? 62.0, distance: setting_number(all, "Vue", "Tilt") ?? 14.0 } }
+        // The gate that comes, and the road after it.
+        else if has_kit(all, "Course") { Stand { view: "epaule", high: 7.0, distance: 17.0, ahead: 7.0 } }
+        // From high enough to see what is under the platforms: nothing.
+        else if has_kit(all, "Obby") { Stand { view: "epaule", high: 12.0, distance: 19.0, ahead: 4.0 } }
+        // The factory grows all around the player.
+        else if has_kit(all, "Tycoon") { Stand { view: "orbite", high: 14.0, distance: 25.0 } }
+        else if has_kit(all, "Ennemis") { Stand { view: "epaule", high: 8.0, distance: 18.0 } }
+        else { Stand { view: "epaule", high: 9.0, distance: 19.0 } }
+    if !v.view.is_empty() && v.view != out.view {
+        out = match v.view {
+            "dessus" => Stand { view: "dessus", high: 62.0, distance: 14.0 },
+            "orbite" => Stand { view: "orbite", high: 12.0, distance: 22.0 },
+            _ => Stand { view: "epaule", high: 9.0, distance: 19.0 },
+        }
+    }
+    if v.high > 0.0 { out.high = v.high }
+    if v.distance >= 0.0 { out.distance = v.distance }
+    out
+}
+
+// Whole map at first, then the player: three seconds when the story leaves them.
+priv fn opening_of(steps: Vec<sim.Step>, frames: u64) -> u64 {
+    let first: f32 = 1000.0
+    for s in steps { if is_act(s.action) && s.action != "join" { first = first.min(s.at) } }
+    std.num.min(((first - 1.0).max(1.8).min(3.2) * FRAMES.to_f32()).to_i32().to_u64(), frames / 2)
+}
+
+// A boat around the player goes where he goes: it does not hide him, and it is
+// shown where he is shown. The places of its blocks on the stage.
+priv fn carried_by(hero: Actor, reel: Reel) -> Set<u64> {
+    let out = Set.new<u64>()
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let before = scene.vec(0.0, 0.0, 0.0)
+    for i in 0u64..reel.cues.len() {
+        let f = i * 2
+        if f >= hero.feet.len() { break }
+        let step = if i > 0 { minus(hero.real(f), hero.real(f - 2)) } else { before }
+        for c in reel.cues[i] {
+            if c is .Part { id, block } && stage.ids.lookup(id) is .Some(k) && stage.blocks[k].size.x > 0.0 && far_between(block.at, hero.real(f)) < 12.0 {
+                let moved = minus(block.at, stage.blocks[k].at)
+                // His own computer may move it one answer later.
+                for way in [step, before] { if dot(way, way) > 0.02 && far_between(moved, way) < 0.55 * dot(way, way).sqrt().min(2.0) { out.insert(k) } }
+            }
+            stage.hear(c)
+        }
+        before = step
+    }
+    out
+}
+
+/// One film before it is drawn: where everybody is, and the camera.
+priv struct Shoot { reel: Reel, actors: Vec<Actor>, lenses: Vec<Lens>, first: u64, scenes: Vec<Scene>, carried: Set<u64>, start: Vec<Block> }
+
+priv fn shoot(tool: str, all: Vec<Source>, s: Session, v: Video) -> Shoot needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let steps = steps_of(all, v.play)?
+    let frames = ((last_time(steps) + 2.0).min(LONGEST) * FRAMES.to_f32()).to_i32().to_u64()
+    let count = (frames + 1) / 2
+    let live = s.program.contains("function __live(") && !s.program.contains("function __live() error")
+    let reel = if live { record(tool, s, steps, count, (v.width.to_f32() / SCREEN).to_i32().to_u64(), (v.height.to_f32() / SCREEN).to_i32().to_u64())? } else { replayed(s, steps, count)? }
+    let actors = actors_of(reel, steps, frames)
+    if actors.is_empty() { fail BadTask { reason: "play/${v.play}.play has no player to film: add a line such as join Ana" } }
+    let hero = actors[0]
+    let stand = stand_of(v, all)
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let scenes = Vec.new<Scene>()
+    let start = Vec.new<Block>()
+    let first = opening_of(steps, frames)
+    let carried = carried_by(hero, reel)
+    for i in 0..count {
+        for c in reel.cues[i] { stage.hear(c) }
+        let near = Vec.new<Block>()
+        for k in 0u64..stage.blocks.len() { if stage.blocks[k].size.x > 0.0 && !carried.contains(k) { near.push(stage.blocks[k]) } }
+        if i == 0 { start = near.clone() }
+        scenes.push(Scene { blocks: close_to(near, hero.feet[i * 2], stand.distance + 20.0) })
+    }
+    let lenses = cameras(stand, scenes, hero.feet, hero.yaws, hero.cuts)
+    lenses = opening(start, hero.feet, lenses, first, v.width.to_f32(), v.height.to_f32())
+    Shoot { reel: move reel, actors, lenses, first, scenes, carried, start }
+}
+
+// ---- The screens of the game
+
+// Pixels of the film for one of the screen: letters one reads on a phone.
+priv const SCREEN: f32 = 1.25
+
+// The dots of a picture of ui that are not empty: where, red green blue, and
+// how much of what is under stays.
+priv struct Layer { dots: Vec<(u32, f32, f32, f32, f32)> }
+
+priv fn layer_of(doc: ui.Document, w: u64, h: u64, mut faces: ui.Fonts) -> Layer needs { std.sys.Fs } {
+    // The fonts are read once.
+    let missing = false
+    for n in doc.nodes { if ui.has_text(n.class_name) && faces.find(n.font).is_none() { missing = true } }
+    if missing { faces = ui.load_fonts(ui.Document { title: "", theme: "", device: "", nodes: every_font() }, ui.font_home()) }
+    let device = ui.Device { name: "film", width: w.to_u32(), height: h.to_u32(), inset_top: 0, inset_bottom: 0 }
+    let sheet = ui.sheet_of("film", doc, ui.resolve_with(doc, device, faces), faces, 1)
+    let out = Layer { dots: [] }
+    for i in 0u64..w * h {
+        let a = sheet.px[i * 4 + 3]
+        if a > 0.002 { out.dots.push((i.to_u32(), sheet.px[i * 4] * 255.0, sheet.px[i * 4 + 1] * 255.0, sheet.px[i * 4 + 2] * 255.0, 1.0 - a)) }
+    }
+    out
+}
+
+priv const FONTS: [str; 14] = ["SourceSans", "SourceSansBold", "GothamMedium", "GothamBold", "GothamBlack", "Sarpanch", "FredokaOne", "LuckiestGuy", "Bangers", "Fondamento", "GrenzeGotisch", "Merriweather", "PermanentMarker", "Gotham"]
+
+priv fn every_font() -> Vec<ui.Node> { [{ let n = ui.Node.blank("TextLabel", "F"); n.font = name.clone(); n } for name in FONTS] }
+
+priv fn known_font(name: str) -> bool { for f in FONTS { if f == name { return true } }; false }
+
+// The name that studio/ui knows for a family and its weight.
+priv fn font_named(family: str, bold: bool) -> str {
+    if bold && known_font("${family}Bold") { return "${family}Bold" }
+    if known_font(family) { return family.clone() }
+    if bold { "GothamBold" } else { "GothamMedium" }
+}
+
+priv fn Layer.over(l: Layer, mut rgb: Vec<u8>, strong: f32) {
+    for (i, r, g, b, keep) in l.dots {
+        let (k, under) = (i.to_u64() * 3, 1.0 - (1.0 - keep) * strong)
+        rgb[k] = byte_of(rgb[k].to_f32() * under + r * strong + 0.5)
+        rgb[k + 1] = byte_of(rgb[k + 1].to_f32() * under + g * strong + 0.5)
+        rgb[k + 2] = byte_of(rgb[k + 2].to_f32() * under + b * strong + 0.5)
+    }
+}
+
+priv fn margin(f: Vec<str>, i: u64) -> ui.UDim { ui.udim(0.0, (real_of(f, i) * SCREEN).round().to_i32()) }
+priv fn side_named(v: f32, names: [str; 3]) -> str { names[v.max(0.0).min(2.0).to_i32().to_u64()].clone() }
+
+priv fn add_node(mut all: Vec<ui.Node>, move n: ui.Node, parent: u64) -> u64 {
+    let id = all.len()
+    n.parent = parent.to_i32()
+    all.push(n)
+    all[parent].children.push(id)
+    id
+}
+
+priv fn unescaped(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    // A mark that no text of a game has holds the place of a true backslash.
+    s.replace("\\\\", "\u{1}").replace("\\n", "\n").replace("\\t", " ").replace("\u{1}", "\\")
+}
+
+priv fn tint_of(f: Vec<str>, i: u64) -> ui.Color { ui.rgb(byte_of(real_of(f, i)), byte_of(real_of(f, i + 1)), byte_of(real_of(f, i + 2))) }
+priv fn spot_of(x: f32, y: f32) -> ui.UDim2 { ui.udim2(0.0, (x * SCREEN).round().to_i32(), 0.0, (y * SCREEN).round().to_i32()) }
+
+/// What the game shows on the screen now, from its `gui` lines: docs/PLAY.md and
+/// the top of studio/sim/existing_gui.blood.
+priv fn screen_doc(faces: Map<u64, Vec<str>>, fonts: Map<u64, str>) -> ui.Document {
+    let rows = Vec.new<(f32, u64)>()
+    for id in faces.keys_view() { if faces.lookup(id) is .Some(f) { rows.push((real_of(f, 2), id)) } }
+    rows.sort_by({ (a: (f32, u64), b: (f32, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } })
+    let root = ui.Node.blank("ScreenGui", "Film")
+    root.ignore_inset = true
+    let all: Vec<ui.Node> = [root]
+    let z: i32 = 0
+    for (_, id) in rows {
+        let .Some(f) = faces.lookup(id) else { continue }
+        // The pictures of Roblox are not here.
+        if f[7] == "image" { continue }
+        z += 1
+        let (x, y, w, h) = (real_of(f, 20), real_of(f, 21), real_of(f, 22), real_of(f, 23))
+        let (cx, cy, cw, ch) = (real_of(f, 24), real_of(f, 25), real_of(f, 26), real_of(f, 27))
+        let (up, ox, oy): (u64, f32, f32) = (0, 0.0, 0.0)
+        if cx > x + 0.5 || cy > y + 0.5 || cx + cw < x + w - 0.5 || cy + ch < y + h - 0.5 {
+            let frame = ui.Node.blank("Frame", "Cut")
+            frame.background_transparency = 1.0
+            frame.clips = true
+            frame.zindex = z
+            frame.position = spot_of(cx, cy)
+            frame.size = spot_of(cw, ch)
+            up = add_node(mut all, move frame, 0)
+            ox = cx; oy = cy
+        }
+        let n = ui.Node.blank("TextLabel", "E")
+        n.zindex = z
+        n.position = spot_of(x - ox, y - oy)
+        n.size = spot_of(w, h)
+        n.background = tint_of(f, 8)
+        n.background_transparency = real_of(f, 11)
+        n.text_color = tint_of(f, 12)
+        n.text_transparency = real_of(f, 15)
+        n.text_size = real_of(f, 16) * SCREEN
+        n.text = unescaped(f[19])
+        n.font = font_named(fonts.lookup(id) ?? "", real_of(f, 31) >= 600.0)
+        n.text_x = side_named(real_of(f, 28), ["Left", "Center", "Right"])
+        n.text_y = side_named(real_of(f, 29), ["Top", "Center", "Bottom"])
+        let mode = real_of(f, 30).to_i32()
+        n.text_wrapped = mode % 2 == 1
+        let e = add_node(mut all, move n, up)
+        if real_of(f, 17) > 0.0 {
+            let corner = ui.Node.blank("UICorner", "C")
+            corner.corner = ui.udim(0.0, (real_of(f, 17) * SCREEN).round().to_i32())
+            let _ = add_node(mut all, move corner, e)
+        }
+        for (i, kind) in [(32u64, "Border"), (37u64, "Contextual")] {
+            if real_of(f, i + 4) <= 0.0 || real_of(f, i + 3) >= 1.0 { continue }
+            let edge = ui.Node.blank("UIStroke", "S")
+            edge.stroke_mode = kind.clone()
+            edge.stroke_color = tint_of(f, i)
+            edge.stroke_transparency = real_of(f, i + 3)
+            edge.stroke_thickness = real_of(f, i + 4) * SCREEN
+            let _ = add_node(mut all, move edge, e)
+        }
+        if real_of(f, 42) + real_of(f, 43) + real_of(f, 44) + real_of(f, 45) > 0.0 {
+            let p = ui.Node.blank("UIPadding", "P")
+            p.pad_left = margin(f, 42); p.pad_top = margin(f, 43); p.pad_right = margin(f, 44); p.pad_bottom = margin(f, 45)
+            let _ = add_node(mut all, move p, e)
+        }
+    }
+    ui.Document { title: "film", theme: "", device: "", nodes: all }
+}
+
+// The name of the game, large, over the map.
+priv fn title_doc(title: str, w: u64) -> ui.Document {
+    let root = ui.Node.blank("ScreenGui", "Film")
+    root.ignore_inset = true
+    let all: Vec<ui.Node> = [root]
+    let n = ui.Node.blank("TextLabel", "Title")
+    n.size = ui.udim2(0.92, 0, 0.3, 0)
+    n.position = ui.udim2(0.04, 0, 0.66, 0)
+    n.background_transparency = 1.0
+    n.text = title.clone()
+    n.font = "FredokaOne"
+    n.text_color = ui.rgb(255, 255, 255)
+    n.text_size = (w.to_f32() * 1.35 / title.char_count().to_f32().max(6.0)).min(w.to_f32() * 0.1)
+    n.text_wrapped = true
+    let e = add_node(mut all, move n, 0)
+    let edge = ui.Node.blank("UIStroke", "S")
+    edge.stroke_color = ui.rgb(24, 28, 52)
+    edge.stroke_thickness = w.to_f32() * 0.007
+    let _ = add_node(mut all, move edge, e)
+    ui.Document { title: "film", theme: "", device: "", nodes: all }
+}
+
+// ---- The film
+
+priv const SHIRTS: [u32; 4] = [0xe8453c, 0x3fa34d, 0xf2a93b, 0x8c5fd0]
+
+// Film a play script.
 priv fn make_video(root: str, all: Vec<Source>, s: Session, source: Source, mut out: Vec<Made>) needs { std.sys.Fs, std.sys.Process } fails { BadTask, BadRecipe, std.sys.IoError } {
     let v = video_of(source.text)?
-    let steps = steps_of(all, v.play)?
-    let length = (last_time(steps) + 2.0).min(LONGEST)
     let name = stem(source.path)
     let target = "$root/build/media/$name.mp4"
     if std.sys.Fs.exists(target)? { std.sys.Fs.remove(target)? }
@@ -356,39 +966,45 @@ priv fn make_video(root: str, all: Vec<Source>, s: Session, source: Source, mut 
         words.push("--sound")
         words.push("$track+")
     }
-    let whole = moment(s, steps, length)?
-    let now = moment(s, steps, 0.01)?
-    let (path, yaws) = (Vec.new<scene.Vec3>(), Vec.new<f32>())
-    for f in 0..(length * FRAMES.to_f32()).to_i32().to_u64() { let t = f.to_f32() / FRAMES.to_f32(); path.push(walker(s, whole.result.moves, t)); yaws.push(35.0 + (t * 0.5).sin() * 18.0) }
-    let steep = pitches(s.blocks, path, yaws, FRAMES)
+    let shot = shoot(machine(), all, s, v) catch { BadTask { reason } => fail BadTask { reason: "${source.path}: $reason" } }
+    let faces = ui.Fonts.none()
+    let title = if v.title.is_empty() { Layer { dots: [] } } else { layer_of(title_doc(v.title, v.width), v.width, v.height, mut faces) }
     let child = start("", words, 300)?
-    let loaded: u64 = 0
+    let stage = Stage { ids: Map.new<u64, u64>(), blocks: [] }
+    let shown = Map.new<u64, Vec<str>>()
+    let (screen, stale) = (Layer { dots: [] }, false)
     let failed = try {
-        for f in 0..(length * FRAMES.to_f32()).to_i32().to_u64() {
-            let t = f.to_f32() / FRAMES.to_f32()
-            let slot = f / (FRAMES / 2)
-            if slot != loaded { loaded = slot; now = moment(s, steps, t + 0.01)? }
-            let feet = walker(s, whole.result.moves, t)
-            let before = walker(s, whole.result.moves, (t - 0.08).max(0.0))
-            let walking = (feet.x - before.x).abs() + (feet.z - before.z).abs() > 0.001
-            let blocks = now.blocks.clone()
-            for b in figure(feet, if walking { (t * 14.0).sin() * 0.7 } else { 0.0 }) { blocks.push(b) }
-            // Open on the whole map, then follow the player.
-            let far = frame_all(s.blocks, yaws[f], 26.0, 0.95)
-            let close = follow(now.blocks, feet, yaws[f], steep[f])
-            let k = (t / 1.8).min(1.0)
-            let ease = k * k * (3.0 - 2.0 * k)
-            let lens = Lens {
-                eye: scene.vec(mix(far.eye.x, close.eye.x, ease), mix(far.eye.y, close.eye.y, ease), mix(far.eye.z, close.eye.z, ease)),
-                target: scene.vec(mix(far.target.x, close.target.x, ease), mix(far.target.y, close.target.y, ease), mix(far.target.z, close.target.z, ease)),
+        for f in 0..shot.lenses.len() {
+            if f % 2 == 0 {
+                for c in shot.reel.cues[f / 2] {
+                    stage.hear(c)
+                    match c {
+                        .Face { id, cells } => { shown.insert(id, cells.clone()); stale = true },
+                        .Gone { id } => { if id >= ELEMENTS { let _ = shown.remove(id); stale = true } },
+                        _ => {},
+                    }
+                }
             }
-            child.write_all(picture(blocks, lens, v.width, v.height, s.sky))?
+            let now = stage.shown(shot.carried, shot.actors[0].off[f])
+            for k in 0u64..shot.actors.len() {
+                let a = shot.actors[k]
+                if !a.here { continue }
+                let d = minus(a.feet[f], a.feet[if f > 0 { f - 1 } else { 0 }])
+                let stride = if d.x * d.x + d.z * d.z > 0.0016 { (f.to_f32() * 0.58).sin() * 0.7 } else { 0.0 }
+                for b in figure(a.feet[f], stride, a.yaws[f], a.blow(f), SHIRTS[k % 4]) { now.push(b) }
+            }
+            let rgb = picture(now, shot.lenses[f], v.width, v.height, s.sky)
+            if f < shot.first {
+                let t = f.to_f32() / shot.first.to_f32()
+                title.over(mut rgb, (t * 8.0).min(1.0) * ((0.8 - t) * 6.0).max(0.0).min(1.0))
+            } else {
+                if stale { screen = layer_of(screen_doc(shown, shot.reel.fonts), v.width, v.height, mut faces); stale = false }
+                screen.over(mut rgb, ((f - shot.first + 1).to_f32() / 8.0).min(1.0))
+            }
+            child.write_all(rgb)?
         }
         ""
-    } catch {
-        std.sys.IoError { kind, .. } => "bloodstudio-clip stopped: $kind",
-        BadTask { reason } => reason,
-    }
+    } catch { std.sys.IoError { kind, .. } => "bloodstudio-clip stopped: $kind" }
     child.close_stdin()
     let done = std.sys.IoChild.close(move child)?
     if !v.music.is_empty() { std.sys.Fs.remove(track)? }
@@ -510,6 +1126,11 @@ priv fn play_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
         return 0
     }
     let s = if i.existing { existing_session(made.data)? } else { session(all)? }
+    if std.sys.Env.var_non_empty("STUDIO_PLAY_IMAGES") is .Some(wanted) {
+        let images = std.num.parse_u32(wanted) ?? 0
+        if images < 15 || images > 240 { fail BadTask { reason: "STUDIO_PLAY_IMAGES: 15 to 240 images in a second" } }
+        s.program = sim.paced(s.program, images)
+    }
     let played = play_all(all, s)?
     if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
     let ok = true
