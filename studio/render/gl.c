@@ -242,7 +242,7 @@ static int start(EGLDisplay d) {
 
 // A context without a window. way: 0 any, 1 as Mesa does, 2 through the list of
 // graphics cards, for drivers without the first way.
-int32_t bs_gl_open(int32_t way) {
+static int32_t bs_open(int32_t way) {
     if (!bs_found()) return 0;
     if (context != EGL_NO_CONTEXT) return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
     int mesa = epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_MESA_platform_surfaceless");
@@ -256,6 +256,14 @@ int32_t bs_gl_open(int32_t way) {
     for (EGLint i = 0; i < count; i++)
         if (start(eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT, all[i], NULL))) return 1;
     return 0;
+}
+
+// After a refusal nothing calls OpenGL any more: without a context libepoxy
+// would stop the program.
+int32_t bs_gl_open(int32_t way) {
+    int32_t ok = bs_open(way);
+    if (!ok && way == 0) refused = 1;
+    return ok;
 }
 
 void bs_gl_close(void) {
