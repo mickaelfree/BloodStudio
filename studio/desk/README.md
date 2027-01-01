@@ -283,7 +283,7 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 
 ### L'envoi
 
-Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande. Le premier appui demande à Roblox ce qui serait perdu en ligne et n'envoie rien ; le second envoie exactement ce qui a été montré. Publier sur Git fait de même. « Publier tout seul » est éteint au départ, ne va que vers Git, et se lit en bas tant qu'il est allumé.
 
 Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
 

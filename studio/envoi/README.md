@@ -115,7 +115,7 @@ Lus pour l'idée, rien de copié : Asphalt `8ef1a114` (MIT), Mantle `6103e6bc` (
 | --- | --- | --- | --- |
 | fichiers envoyés une fois, registre versionné | oui | oui | `programme_tests` : `whole`, `elsewhere` |
 | reprendre après une coupure sans double | oui | oui | `killed`, `troubles` |
-| numéros dans le code | oui | dans les réglages, au moment de `build` | `numeros_tests` ; `correctifs/forge.patch` |
+| numéros dans le code | oui | dans les réglages, au moment de `build` | `numeros_tests` |
 | personne ou groupe ; contenu déjà envoyé | oui | oui | `targets`, `changes` |
 | montrer avant d'envoyer | oui | oui, avec les refus de Roblox | `regles_tests` |
 | passes, produits, badges, icône, miniatures | oui | oui | `whole`, `changes`, `money` |
