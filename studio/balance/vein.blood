@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The kit recolte when objects are more than hits: rare ones, tools that reach several
+// or that charge, things that fall, pets that harvest alone. Each object has its own
+// life here. A plain fiche keeps the shorter way of life.blood.
+namespace balance
+
+/// The kit pets looks at its workers this often, in seconds; they fly at this speed.
+const LABOR: f64 = 0.25
+const FLIGHT: f64 = 20.0
+/// Objects that one hit reaches at most.
+const AT_ONCE: u64 = 12
+const TALL_BODY: f64 = 3.0
+/// A light is seen this long after it is lit, in milliseconds.
+const SIGHT: i64 = 60
+
+/// What an object becomes, sometimes, when it comes back.
+pub struct Shine { pub gain: u64, pub money: u64, pub chance: u64, pub hits: u64, pub per_day: u64, pub first: bool }
+
+/// The ways to hit of a tool. 0: none.
+@derive(Copy)
+pub struct Ways { pub around: f64 = 0.0, pub line: f64 = 0.0, pub charge: f64 = 0.0, pub seconds: f64 = 1.5, pub magnet: f64 = 0.0 }
+
+fn Ways.and(a: Ways, b: Ways) -> Ways {
+    let (charge, seconds) = if b.charge > a.charge { (b.charge, b.seconds) } else { (a.charge, a.seconds) }
+    Ways { around: std.num.max(a.around, b.around), line: std.num.max(a.line, b.line), magnet: std.num.max(a.magnet, b.magnet), charge, seconds }
+}
+fn help_of(a: Animal) -> f64 { a.harvest.to_f64() / a.every }
+
+/// About what this place gives in a second, for the choices only.
+fn vein_rate(f: Field, who: Profile, p: Power, place: u64, money: u64) -> f64 {
+    let (power, click) = (p.strength.to_f64(), std.num.max(who.click.to_f64(), 1000.0 / f.rules.pace.to_f64()) / 1000.0)
+    let move_on = std.num.max(who.look.to_f64() / 1000.0, 6.0 / p.speed)
+    let (best, each) = (0.0f64, 0.0f64)
+    for o in f.places[place].ores {
+        let rare = if o.shine is .Some(s) { s.chance.to_f64() / 100.0 } else { 0.0 }
+        let gives = worth_of(o, false, money) * (1.0 - rare) + worth_of(o, true, money) * rare
+        if gives <= 0.0 { continue }
+        let plain = std.num.max((o.hits.to_f64() / power).ceil() - 1.0, 0.0) * click
+        let charged = p.ways.seconds + std.num.max(((o.hits.to_f64() - power * p.ways.charge) / power).ceil(), 0.0) * click
+        let cycle = move_on + (if p.ways.charge > 0.0 { std.num.min(plain, charged) } else { plain }) + (if o.drops.is_empty() { 0.0 } else { 0.7 })
+        best = std.num.max(best, gives * std.num.min(1.0 / cycle, o.count.to_f64() / (o.back.to_f64() / 1000.0 + cycle)))
+        each = std.num.max(each, gives / o.hits.to_f64())
+    }
+    // Those that one hit reaches together, on average.
+    let more: f64 = 1.0
+    if p.ways.around + p.ways.line > 0.0 {
+        let all = f.lumps[place]
+        let pairs: f64 = 0.0
+        for a in all { for b in all { if b.far(a.x, a.y, a.z) <= p.ways.around { pairs += 1.0 } } }
+        more = std.num.clamp(pairs / std.num.max(all.len(), 1).to_f64() * 0.6, 1.0, 8.0)
+    }
+    (best * more + each * p.help) * (if money == 0 { p.bonus } else { 1.0 })
+}
+
+/// The box of an object in the world: its middle and half its size, and its name.
+pub struct Lump { pub name: str, pub x: f64, pub y: f64, pub z: f64, pub w: f64, pub h: f64, pub d: f64 }
+fn Lump.wide(k: Lump) -> f64 { 2.0 * (k.w * k.w + k.h * k.h + k.d * k.d).sqrt() }
+
+/// `turn`: who fell first, for those that come back together.
+pub struct Vein { up: bool, left: f64, rare: bool, back: i64, turn: u64 }
+
+@derive(Copy)
+struct Labor { place: u64, rock: i64, next: f64, placed: bool, x: f64, y: f64, z: f64 }
+fn Labor.idle() -> Labor { Labor { place: 0, rock: -1, next: 0.0, placed: false, x: 0.0, y: 0.0, z: 0.0 } }
+
+/// Does this fiche need it?
+pub fn rich(f: game.Fiche) -> bool {
+    for z in f.zones { for t in z.things { if !t.rares.is_empty() || !t.drops.is_empty() { return true } } }
+    for a in f.articles { if a.around + a.line + a.charge + a.magnet > 0 { return true } }
+    for e in f.eggs { for p in e.pets { if p.harvest > 0 { return true } } }
+    false
+}
+
+// From a place to the nearest side of an object.
+fn Lump.far(k: Lump, x: f64, y: f64, z: f64) -> f64 {
+    let (a, b, c) = (std.num.max((x - k.x).abs() - k.w, 0.0), std.num.max((y - k.y).abs() - k.h, 0.0), std.num.max((z - k.z).abs() - k.d, 0.0))
+    (a * a + b * b + c * c).sqrt()
+}
+
+/// The boxes of the objects of each zone, in the order of the map.
+pub fn lumps_of(f: game.Fiche, files: Vec<game.File>) -> Vec<Vec<Lump>> {
+    let counts = Map.new<str, u64>()
+    let out = Vec.new<Vec<Lump>>()
+    for z in f.zones {
+        let here = Vec.new<Lump>()
+        for line in text_of(files, "maps/${z.id}.place").lines() {
+            let w = std.text.split_whitespace(line)
+            if w.len() < 4 { continue }
+            for t in z.things {
+                if t.id != w[0] { continue }
+                let (x0, x1, y0, y1, z0, z1) = (1.0e9f64, -1.0e9f64, 1.0e9f64, -1.0e9f64, 1.0e9f64, -1.0e9f64)
+                for row in text_of(files, "models/${t.id}.scene").lines() {
+                    let v = std.text.split_whitespace(row)
+                    if v.len() != 8 || v[0] != "add" { continue }
+                    let (a, b, c, l, m, n) = (real(v[2]), real(v[3]), real(v[4]), real(v[5]) / 2.0, real(v[6]) / 2.0, real(v[7]) / 2.0)
+                    x0 = std.num.min(x0, a - l); x1 = std.num.max(x1, a + l); y0 = std.num.min(y0, b - m); y1 = std.num.max(y1, b + m); z0 = std.num.min(z0, c - n); z1 = std.num.max(z1, c + n)
+                }
+                let (cx, cz, l, n) = ((x0 + x1) / 2.0, (z0 + z1) / 2.0, (x1 - x0) / 2.0, (z1 - z0) / 2.0)
+                for _q in 0..(if w.len() > 4 { std.num.parse_u64(w[4]) ?? 0 } else { 0 }) { let (e, g) = (cx, l); cx = cz; cz = -e; l = n; n = g }
+                let number = (counts.get(t.id) ?? 0) + 1
+                counts.insert(t.id.clone(), number)
+                here.push(Lump { name: "${t.id}$number", x: real(w[1]) + cx, y: real(w[2]) + (y0 + y1) / 2.0, z: real(w[3]) + cz, w: l, h: (y1 - y0) / 2.0, d: n })
+            }
+        }
+        out.push(here)
+    }
+    out
+}
+
+fn Life.veins_new(l: Life, f: Field) -> Vec<Vec<Vein>> {
+    let out = Vec.new<Vec<Vein>>()
+    for p in f.places {
+        let row = Vec.new<Vein>()
+        for i in 0..p.rocks.len() {
+            let ore = p.ores[p.rocks[i].ore]
+            let first = false
+            if ore.shine is .Some(s) { if s.first { first = true; for k in 0..i { if p.rocks[k].ore == p.rocks[i].ore { first = false } } } }
+            row.push(Vein { up: true, left: life_of(ore, first), rare: first, back: l.now, turn: 0 })
+        }
+        out.push(row)
+    }
+    out
+}
+fn life_of(o: Ore, rare: bool) -> f64 { if rare { if o.shine is .Some(s) { return s.hits.to_f64() } }; o.hits.to_f64() }
+
+// The best of each way among what the player owns.
+fn Life.ways(l: Life, f: Field) -> Ways {
+    let out = Ways {}
+    for i in 0..f.goods.len() {
+        if !l.owned[i] { continue }
+        let w = f.goods[i].ways
+        out.around = std.num.max(out.around, w.around)
+        out.line = std.num.max(out.line, w.line)
+        out.magnet = std.num.max(out.magnet, w.magnet)
+        if w.charge > out.charge || (w.charge == out.charge && w.charge > 0.0 && w.seconds < out.seconds) { out.charge = w.charge; out.seconds = w.seconds }
+    }
+    out
+}
+
+fn Life.feet(l: Life, f: Field) -> f64 { (f.war.ground.under(l.x, 3.0, l.z) ?? 0.5) + TALL_BODY }
+
+/// Time passes: objects come back, pets work, what fell is taken.
+fn Life.dig_on(mut l: Life, f: Field, ms: i64) {
+    let to = l.now + ms
+    let end = (to + BEFORE).to_f64() / 1000.0
+    while true {
+        let (a, b) = (l.fight.beat + LABOR, l.fight.loot_beat + 0.2)
+        let (back, at, rock, turn) = (1.0e12f64, 0u64, 0u64, 0u64)
+        for p in 0..l.veins.len() { for i in 0..l.veins[p].len() { let v = l.veins[p][i]; if !v.up { let t = (v.back + BEFORE).to_f64() / 1000.0; if t < back || (t == back && v.turn < turn) { back = t; at = p; rock = i; turn = v.turn } } } }
+        let next = std.num.min(std.num.min(a, b), back)
+        if next > end { break }
+        l.now = (next * 1000.0).round().to_i64() - BEFORE
+        if next == back {
+            let ore = f.places[at].ores[f.places[at].rocks[rock].ore]
+            let rare = false
+            if ore.shine is .Some(s) {
+                rare = l.roll() * 100.0 < s.chance.to_f64()
+                if l.born.len() < l.told_rare.len() { rare = l.told_rare[l.born.len()] }
+                l.born.push(Birth { place: at, rock, rare, at: l.now })
+            }
+            l.veins[at][rock] = Vein { up: true, left: life_of(ore, rare), rare, back: 0, turn: 0 }
+        } else if next == a { l.fight.beat = a; l.labor_all(f, a) }
+        else { l.fight.loot_beat = b; l.loot_look(f, b) }
+    }
+    l.now = to
+}
+
+/// An object that came back, and as what.
+@derive(Copy)
+pub struct Birth { pub place: u64, pub rock: u64, pub rare: bool, pub at: i64 }
+
+// The pets that are out, in the order of their list.
+fn Life.labor_all(mut l: Life, f: Field, now: f64) {
+    while l.labors.len() < l.pets.len() { l.labors.push(Labor.idle()) }
+    let y = l.y
+    for i in 0..l.pets.len() {
+        let a = f.animals[l.pets[i].kind].clone()
+        if !l.pets[i].out || a.harvest == 0 { l.labors[i] = Labor.idle(); continue }
+        let w = l.labors[i]
+        if w.rock >= 0 {
+            let k = f.lumps[w.place][w.rock.to_u64()].clone()
+            if !l.veins[w.place][w.rock.to_u64()].up || apart(k.x, k.y, k.z, l.x, y, l.z) > a.reach + k.wide() + 8.0 { w.rock = -1 }
+            else {
+                if now < w.next { continue }
+                w.next = now + a.every
+                l.labors[i] = w
+                l.chip(f, w.place, w.rock.to_u64(), a.harvest.to_f64())
+                w = l.labors[i]
+                if l.veins[w.place][w.rock.to_u64()].up { continue }
+                w.placed = true; w.x = k.x; w.y = k.y; w.z = k.z; w.rock = -1
+            }
+            w.next = now + 0.5
+            l.labors[i] = w
+            continue
+        }
+        if now < w.next { continue }
+        w.next = now + 0.5
+        // The nearest one that no other pet hits, in any zone that is open.
+        let (at, best, least) = (0u64, -1i64, a.reach)
+        for p in 0..f.lumps.len() {
+            if !l.opened(f, p) { continue }
+            for r in 0..f.lumps[p].len() {
+                if !l.veins[p][r].up { continue }
+                let far = f.lumps[p][r].far(l.x, y, l.z)
+                if far > least || (far == least && best >= 0 && f.lumps[at][best.to_u64()].name < f.lumps[p][r].name) { continue }
+                let taken = false
+                for k in 0..l.labors.len() { if k != i && l.labors[k].rock == r.to_i64() && l.labors[k].place == p { taken = true } }
+                if !taken { at = p; best = r.to_i64(); least = far }
+            }
+        }
+        if best < 0 { w.placed = false; l.labors[i] = w; continue }
+        let k = f.lumps[at][best.to_u64()].clone()
+        let way = if w.placed { apart(k.x, k.y, k.z, w.x, w.y, w.z) } else { apart(k.x, k.y, k.z, l.x, y, l.z) }
+        w.place = at
+        w.rock = best
+        w.placed = false
+        w.next = now + way / FLIGHT + a.every
+        l.labors[i] = w
+    }
+}
+
+// One hit of this strength on an object: it may fall.
+fn Life.chip(mut l: Life, f: Field, place: u64, rock: u64, power: f64) {
+    let v = l.veins[place][rock].clone()
+    if !v.up { return }
+    v.left -= power
+    if v.left > 0.0 { l.veins[place][rock] = v.clone(); return }
+    let ore = f.places[place].rocks[rock].ore
+    let o = f.places[place].ores[ore].clone()
+    let (gain, money) = (o.gain, o.money)
+    if v.rare { if o.shine is .Some(s) {
+        // So many wins a day: then it pays as an ordinary one.
+        if s.per_day == 0 || l.won[place][ore] < s.per_day { l.won[place][ore] += 1; gain = s.gain; money = s.money }
+    } }
+    v.up = false
+    v.rare = false
+    v.back = l.now + o.back
+    l.broken += 1
+    v.turn = l.broken
+    l.veins[place][rock] = v.clone()
+    let k = f.lumps[place][rock].clone()
+    let paid = l.earn(f, money, gain)
+    if money == o.money { l.dug[place][ore] += paid }
+    l.progress(f, "harvest", 1, o.id)
+    l.fell_drops = l.fell_drops || !o.drops.is_empty()
+    if !o.drops.is_empty() { l.roll_loot(f, place * 100 + ore, false, o.drops, k.x, k.z, l.seen_at()) }
+}
+
+// A click of the player, as Recolte.strike.
+fn Life.knock(mut l: Life, f: Field, rock: u64) {
+    let now = l.seen_at()
+    let pace = f.rules.pace.to_f64()
+    l.fight.hits = std.num.min(pace, l.fight.hits + (now - l.fight.hits_at) * pace)
+    l.fight.hits_at = now
+    if !l.veins[l.place][rock].up || l.fight.hits < 1.0 { return }
+    l.fight.hits -= 1.0
+    let w = l.ways(f)
+    let power = l.strength(f).to_f64()
+    let more = l.beside(f, rock, w)
+    if w.charge > 0.0 && now - l.last_hit >= w.seconds { power *= w.charge }
+    l.last_hit = now
+    l.chip(f, l.place, rock, power)
+    for (p, r) in more { l.chip(f, p, r, power) }
+}
+
+// What the tool also reaches: around the object, and behind it.
+fn Life.beside(l: Life, f: Field, rock: u64, w: Ways) -> Vec<(u64, u64)> {
+    let found = Vec.new<(f64, u64, u64)>()
+    if w.around <= 0.0 && w.line <= 0.0 { return [] }
+    let k = f.lumps[l.place][rock]
+    let flat = apart(k.x, 0.0, k.z, l.x, 0.0, l.z)
+    let (ux, uz) = if flat > 0.01 { ((k.x - l.x) / flat, (k.z - l.z) / flat) } else { (0.0f64, -1.0f64) }
+    for p in 0..f.lumps.len() {
+        if !l.opened(f, p) { continue }
+        for r in 0..f.lumps[p].len() {
+            if (r == rock && p == l.place) || !l.veins[p][r].up { continue }
+            let o = f.lumps[p][r]
+            if w.around > 0.0 { let far = o.far(k.x, k.y, k.z); if far <= w.around { found.push((far, p, r)); continue } }
+            if w.line <= 0.0 { continue }
+            let along = std.num.clamp((o.x - k.x) * ux + (o.z - k.z) * uz, 0.0, w.line)
+            if o.far(k.x + ux * along, k.y, k.z + uz * along) <= 1.5 { found.push((along, p, r)) }
+        }
+    }
+    found.sort_by({ (a: (f64, u64, u64), b: (f64, u64, u64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { f.lumps[a.1][a.2].name.cmp(f.lumps[b.1][b.2].name) } })
+    let out = Vec.new<(u64, u64)>()
+    for (_, p, r) in found { if out.len() + 1 < AT_ONCE { out.push((p, r)) } }
+    out
+}
+
+// A moment of this player, kept for the real game. `click`: the object, or -1.
+fn Life.instant(mut l: Life, f: Field, mut steps: Vec<Trace>, ms: i64, click: i64) {
+    let more: i64 = if (l.now + ms) % 50 == 0 { 1 } else { 0 }
+    l.dig_on(f, ms + more)
+    if l.told { steps.push(Trace { ms: ms + more, x: l.x, y: l.y - TALL_BODY, z: l.z, chest: click }) }
+    if click >= 0 { l.knock(f, click.to_u64()) }
+}
+
+// Seconds to bring this object down, with a charged hit first when it is worth its
+// rest, and if the player should wait for it.
+fn Life.toil(l: Life, f: Field, left: f64, rested: f64) -> (f64, bool) {
+    let w = l.ways(f)
+    let power = l.strength(f).to_f64()
+    let click = std.num.max(l.who.click.to_f64(), 1000.0 / f.rules.pace.to_f64()) / 1000.0
+    let plain = std.num.max((left / power).ceil() - 1.0, 0.0) * click
+    if w.charge <= 0.0 { return (plain, false) }
+    let after = std.num.max(((left - power * w.charge) / power).ceil(), 0.0) * click
+    if rested >= w.seconds { return (after, false) }
+    let wait = w.seconds - rested + after
+    // A beginner hits without waiting.
+    if wait < plain && l.who.mind != .Naive { (wait, true) } else { (plain, false) }
+}
+
+/// One thing done to earn this money: bring one object down, and take what falls.
+fn Life.dig(mut l: Life, f: Field, money: u64) -> bool {
+    let steps = Vec.new<Trace>()
+    let here = f.places[l.place]
+    let speed = l.speed(f)
+    let near = f.rules.reach - MARGIN
+    if l.now % 50 == 0 { l.instant(f, mut steps, 1, -1) }
+    // What just came back is looked at before choosing: it may shine.
+    if !l.born.is_empty() && l.born[l.born.len() - 1].at > l.now - SIGHT {
+        l.instant(f, mut steps, SIGHT + 7, -1)
+        l.did(.Dig { place: l.place, rock: 0 })
+        l.keep(steps)
+        return true
+    }
+    let (best, score) = (here.rocks.len(), 0.0f64)
+    for i in 0..here.rocks.len() {
+        let (o, v) = (here.ores[here.rocks[i].ore].clone(), l.veins[l.place][i].clone())
+        let gives = worth_of(o, v.rare, money)
+        if gives <= 0.0 { continue }
+        let far = std.num.max(f.lumps[l.place][i].far(l.x, l.y, l.z) - near, 0.0)
+        let first = std.num.max(far / speed, l.who.look.to_f64() / 1000.0)
+        if !v.up { first = std.num.max(first, (v.back - l.now).to_f64() / 1000.0) }
+        let (time, _) = l.toil(f, if v.up { v.left } else { o.hits.to_f64() }, l.seen_at() + first - l.last_hit)
+        let s = if l.who.mind == .Naive { 1.0 / (first + 0.001) } else { gives / (first + time + 0.1) }
+        if s > score { best = i; score = s }
+    }
+    if best == here.rocks.len() { return false }
+    let k = f.lumps[l.place][best].clone()
+    let down = !l.veins[l.place][best].up
+    let aim = l.now + l.who.look
+    let late = l.now + 3700000
+    l.fell_drops = false
+    while k.far(l.x, l.y, l.z) > near {
+        if l.now > l.end { l.morning(f); return true }
+        let far = std.num.max(apart(k.x, 0.0, k.z, l.x, 0.0, l.z), 0.01)
+        let long = std.num.min(speed * 0.1, std.num.max(k.far(l.x, l.y, l.z) - near, 0.05))
+        l.x += (k.x - l.x) * long / far
+        l.z += (k.z - l.z) * long / far
+        l.y = l.feet(f)
+        l.instant(f, mut steps, std.num.max((long / speed * 1000.0).ceil().to_i64(), 1), -1)
+    }
+    if l.now < aim { l.instant(f, mut steps, aim - l.now, -1) }
+    if down {
+        while !l.veins[l.place][best].up { if l.now > l.end || l.now > late { l.morning(f); return true }; l.instant(f, mut steps, 50, -1) }
+        // It is there again, rare or not: the player looks before hitting.
+        l.did(.Dig { place: l.place, rock: best })
+        l.keep(steps)
+        return true
+    }
+    let begun = false
+    while l.veins[l.place][best].up {
+        if l.now > l.end { l.morning(f); return true }
+        let pause = if begun { l.who.click } else { 1 }
+        begun = true
+        let (_, wait) = l.toil(f, l.veins[l.place][best].left, l.seen_at() + pause.to_f64() / 1000.0 - l.last_hit)
+        if wait { pause = std.num.max(pause, ((l.last_hit + l.ways(f).seconds - l.seen_at()) * 1000.0).ceil().to_i64() + 5) }
+        // The rhythm that the kit accepts, and the rest of a charge, are not met to the thousandth.
+        let left = l.fight.hits + (l.seen_at() + pause.to_f64() / 1000.0 - l.fight.hits_at) * f.rules.pace.to_f64()
+        if (left - 1.0).abs() < 0.006 { pause += 3 }
+        if (l.seen_at() + pause.to_f64() / 1000.0 - l.last_hit - l.ways(f).seconds).abs() < 0.002 { pause += 4 }
+        l.instant(f, mut steps, pause, best.to_i64())
+    }
+    if l.fell_drops {
+        let until = l.now + 750
+        let reach = std.num.max(f.war.loot_reach, l.ways(f).magnet) - 2.0
+        while l.now < until || apart(l.x, 0.0, l.z, k.x, 0.0, k.z) > std.num.max(reach - 1.5, 1.0) {
+            if l.now > l.end { l.morning(f); return true }
+            let far = apart(k.x, 0.0, k.z, l.x, 0.0, l.z)
+            if far > std.num.max(reach - 1.5, 1.0) { let long = std.num.min(speed * 0.1, far); l.x += (k.x - l.x) * long / far; l.z += (k.z - l.z) * long / far; l.y = l.feet(f); l.instant(f, mut steps, 100, -1) } else { l.instant(f, mut steps, 50, -1) }
+        }
+    }
+    l.did(.Dig { place: l.place, rock: best })
+    l.keep(steps)
+    true
+}
+
+fn worth_of(o: Ore, rare: bool, money: u64) -> f64 {
+    let out = if o.money == money { o.gain.to_f64() } else { 0.0 }
+    if rare { if o.shine is .Some(s) { out = if s.money == money { s.gain.to_f64() } else { 0.0 } } }
+    out + loot_worth(o.drops, money)
+}
