@@ -101,8 +101,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio theme --ambiances JEU/build/ambiances` | montre chaque lumière sur le même décor, pour choisir | écrit le dossier donné |
 | `build/studio map JEU` | redessine la carte depuis la fiche, et marche dedans | change les fichiers de la carte que personne n'a changés à la main |
 | `build/studio world` | montre la fiche d'une carte avec du relief, à remplir | rien |
-| `build/studio world studio/world/exemples/vallee.world JEU` | fait une carte avec du relief : île, montagnes, canyon, ville, forêt, grotte, prouvée à pied | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
-| `build/studio world studio/world/exemples/volantes.world JEU` | fait des îles volantes dans le ciel, reliées par des ponts | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
+| `build/studio world studio/world/exemples/vallee.world games/Nouveau` | fait une carte avec du relief : île, montagnes, canyon, ville, forêt, grotte, prouvée à pied. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene` | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
+| `build/studio world studio/world/exemples/volantes.world games/Nouveau` | fait des îles volantes dans le ciel, reliées par des ponts. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene` | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
 | `build/studio world studio/world/exemples/ile.world --plans plans.rbxl` | montre trois plans de la même carte, pour choisir avant de faire | écrit le fichier donné |
 | `build/studio plugin add JEU vegetation --write` | ajoute l'outil qui sème des plantes et des rochers au hasard | avec write, crée outils/NOM dans le jeu |
 | `build/studio plugin run JEU vegetation "zone=0 -40 80 60" modeles=Rocher` | montre ce que sèmerait l'outil dans une zone ; --at REVISION --write le fait. D'abord : `build/studio plugin add JEU vegetation --write` | rien sans --write |
@@ -124,7 +124,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio point JEU retour "avant pirate"` | ramène le jeu à un moment gardé. D'abord : `build/studio point JEU "avant pirate"` | rend les octets d'avant |
 | `build/studio tuiles studio/tuiles/exemples/donjon.tuiles JEU` | fait un donjon, une ville ou une côte de carreaux : murs, coins et toits se joignent seuls | écrit une carte et sa fiche |
 | `build/studio piece liste JEU` | liste les objets faits une fois et posés cent fois : en changer un les change tous | rien |
-| `build/studio world peindre JEU --do "heure 18"` | change le monde d'un geste : lieu, chemin, colline, arbres, heure. D'abord : `build/studio world studio/world/exemples/vallee.world JEU` | écrit monde.world, monde.semis, maps/, models/ et code/ du monde ; une carte non prouvée n'est pas écrite |
+| `build/studio world peindre games/Nouveau --do "heure 18"` | change le monde d'un geste : lieu, chemin, colline, arbres, heure. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene && build/studio world studio/world/exemples/vallee.world games/Nouveau` | écrit monde.world, monde.semis, maps/, models/ et code/ du monde ; une carte non prouvée n'est pas écrite |
 | `build/studio retouches JEU` | montre ce que tu as changé à la main et qui reste quand le jeu est refait | rien |
 
 ## kits et objets prêts du dépôt
