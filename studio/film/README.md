@@ -58,6 +58,8 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 
 Un son demandé par le jeu s'entend à son instant, plus faible de loin. Il prend la place du nôtre pour la même chose. Le kit `sons` sans numéro, ou absent, n'empêche rien : le film a ses propres fichiers. Un `Sound` que seul Roblox possède est nommé dans la réponse : `"sons_de_roblox_absents":["Cloche"]`. Les boucles et la musique du jeu ne sont pas prises.
 
+**Un jeu qui mène lui-même la caméra** (vue de côté, de dessus) est filmé par elle, quel que soit le mot `camera` ; seul `fixe` s'en écarte.
+
 La caméra n'entre jamais dans un bloc, prend le côté d'où le joueur et ce qu'il frappe se voient, monte si tout est bouché, et coupe si aucun côté ne suffit. Le modèle (`--modele`) cherche dans toutes les parties les moments où il se passe le plus de choses, et met le plus fort dans les trois premières secondes.
 
 ## Avec Bloodshot
