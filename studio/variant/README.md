@@ -18,13 +18,15 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 | scripts du serveur, octet pour octet | gestes : piloter, viser, tirer |
 | ce que le propriétaire a changé à la main | écrans, effets, sons, images, parties |
 
-- **Les sauvegardes** rangent chaque chose sous son nom court d'origine. Dans la variante, la barque s'appelle donc encore `Rocher` dans les fichiers ; les joueurs lisent « Barque échouée ». Seule la première monnaie change vraiment de nom : pour une autre, la ligne est refusée.
+- **Les sauvegardes** rangent chaque chose sous son nom court d'origine. Dans la variante, la barque s'appelle donc encore `Rocher` dans les fichiers ; les joueurs lisent « Barque échouée ». Une monnaie, elle, change vraiment de nom. La première est rangée à sa place, pas sous son nom. Les autres sont suivies par une ligne `avant` : une sauvegarde du premier jeu s'ouvre dans la variante avec tout son argent. Pas l'inverse : le premier jeu ne sait pas lire le nouveau nom d'une deuxième monnaie.
 - **Deux jeux à part.** Le premier est seulement lu. La variante garde une copie de sa fiche (`studio.premier`) et vit sans lui. Dans Roblox, deux jeux ont deux DataStore : lire l'ancienne sauvegarde dans le nouveau jeu demande qu'ils soient dans la même expérience.
 - **Refaire** garde les fichiers changés ou effacés (`kept`). `studio game` et `studio theme` refusent une variante : changer `studio.variant`, puis relancer.
 
 ## Mots
 
 `nom`, `theme`, `engin`, `arme`, `vue`, `terrain`, `obstacle`, `consigne`, `dessin`, et `ANCIEN > NOUVEAU`. Chaque erreur donne sa ligne et une ligne juste.
+
+Tout ce que la fiche nomme se change : monnaies, zones, objets, filons (`rare`), butins, ennemis, boss, coffres, arène, nuit, machines, étapes, circuits, parties, armes, adversaires, articles, œufs, animaux, gestes (`Éteindre > Colmater`) et leurs choses, outils et lieux. Si deux choses ont le même nom, mettre le mot de sa ligne devant : `rare Filon > Épave`, `chose Feu > Fuite`, `action Arroser > Pomper`. `Marchand > Comptoir` change ce que dit le marchand.
 
 `vue dessus` ou `epaule` vont partout. `vue cote` va avec un obby sans zone : ses étapes deviennent des niveaux sur une seule ligne, en pixel art (`studio/niveau/README.md`).
 
@@ -42,7 +44,7 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 
 ## La réponse
 
-`same` : scripts et modules identiques aux deux jeux. `not_renamed` : noms gardés. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
+`same` : scripts et modules identiques aux deux jeux. `not_renamed` : les noms du premier jeu qu'un joueur lit encore, chacun avec ses `fichier:ligne`. Ils viennent des fichiers, puis de la place construite : un nom que seule la place montre y est avec l'objet qui le porte. Vide : plus rien de l'ancien jeu ne se lit. Une ligne dont le nom est resté parce que la demande n'en parle pas y est aussi. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
 
 ## Prendre une pièce
 
@@ -56,6 +58,7 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 | Fichier | Rôle |
 | --- | --- |
 | `wish.blood` `names.blood` | lire la demande ; renommer sans perdre un nom court |
+| `seen.blood` | ce qu'un joueur lit encore du premier jeu |
 | `sprites.blood` | les dessins en lettres et leur bibliothèque |
 | `carte.blood` | la carte où l'on navigue ; lire une carte qui existe |
 | `engin.blood` `tir.blood` `vue.blood` | les trois pièces, écrites comme des kits |
@@ -64,8 +67,12 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 
 Essais : `make game-tools`, `bash tools/build-tools.sh theme variant`, puis `cd studio && blood test variant`.
 
+`rename_tests.blood` prend chaque fiche de `tests/game` et change tous ses noms, deux fois.
+
 ## Limites
 
+- `not_renamed` cherche les noms comme la fiche les écrit : ni pluriel, ni autre majuscule, ni image. Un nom d'un seul mot, seul dans une liste d'un script à soi, passe pour un nom de bloc.
+- `studio renomme` change aussi les noms courts, donc ce que les sauvegardes lisent : une variante ne s'en sert pas.
 - Essayé dans le simulateur, pas dans Roblox. À y regarder d'abord : le joystick, un personnage déplacé par son propre script, et ce que voit un deuxième joueur.
 - Les dessins sont des blocs. Les planches de `studio pixel` demandent des images envoyées à Roblox.
 - La bande-annonce d'une variante avec la pièce `vue` se filme du dessus, à la hauteur de `VueSettings`. Pour changer : `vue`, `hauteur`, `distance` dans `videos/Trailer.video`.
