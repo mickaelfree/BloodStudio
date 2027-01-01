@@ -18,7 +18,7 @@ Un budget est un mot et un nombre par ligne, `#` pour un commentaire : `ecran.cr
 Les parties de `play/` sont jouées une fois, chacune avec deux compteurs :
 
 - la sonde (`probe.blood`) s'ajoute au programme de la partie, entre le simulateur et les scripts, sur une seule ligne. Elle prend la place de quelques fonctions du simulateur (créer, détruire, changer, envoyer) et note la ligne du script qui les appelle ;
-- `bloodstudio-vm --count` compte les instructions. Il ne reconnaît plus une des lignes où le simulateur avance l'heure : ce qui tourne seulement sur `Heartbeat` y est compté en paquets de plusieurs images. Ici cette ligne est réécrite dans les mots qu'il connaît, donc les nombres sont plus petits que ceux de `studio play --count` (kit heros, partie Monnaie : 20 273 au pire au lieu de 133 807). `correctifs/vm.patch` corrige la machine.
+- `bloodstudio-vm --count` compte les instructions.
 
 `studio/sim` ne change pas et ne sait rien de la sonde : une partie que personne ne compte est, octet pour octet, celle d'avant.
 
