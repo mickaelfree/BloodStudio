@@ -119,7 +119,7 @@ Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa 
 ## Limites
 
 - Seulement ce que le simulateur sait jouer (`studio/sim/README.md`). Un jeu sans défaut ici reste à essayer dans Roblox Studio.
-- La réduction retire tant qu'elle peut, en 160 essais : la suite gardée est courte, pas toujours la plus courte possible.
+- La réduction retire tant qu'elle peut, en 160 essais (50 pour un très grand jeu, une minute environ) : la suite gardée est courte, pas toujours la plus courte possible.
 - La vue ignore les coins, les maillages et les pièces à moitié transparentes : elle peut laisser passer un objet caché, pas en inventer un. Au-delà de 3000 pièces, elle ne dit rien.
 - `objectif-cache` ne juge que les jeux où l'on gagne par des objets présents dès l'arrivée.
 - `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.
