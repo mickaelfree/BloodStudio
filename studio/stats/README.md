@@ -20,6 +20,8 @@ Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `bu
 - `days` compte les jours reçus. Roblox peut omettre un jour sans activité. Les prévisions (`Projected`) sont ignorées.
 - `look` : plus mauvais d'un cinquième ou plus que la période d'avant. Rien n'est lancé.
 - `ok: false`, statut 2 : un chiffre demandé manque, `missing` dit pourquoi. Les autres sont gardés ; si rien n'est lu, les fichiers ne changent pas.
+- Un chiffre privé qui n'a pas pu être relu (pas de clé, clé refusée, limite atteinte) garde sa dernière valeur et ses dates ; `note` le dit. Un autre jeu, ou « pas de données » répondu par Roblox, ne garde rien.
+- La clé n'est jamais montrée : ni entière, ni un morceau de huit signes ou plus, en petites lettres ou en majuscules.
 - Une limite (429) ou une panne courte (503) est attendue quatre fois au plus, 60 s au plus chacune, cinq minutes en tout.
 
 Test : `bash tests/studio_stats.sh`, avec le faux Roblox de `fake_roblox.luau`. `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` le vise.
