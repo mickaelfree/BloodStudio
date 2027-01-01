@@ -22,17 +22,31 @@ fetch:
 	cd studio/cloud/https && blood pkg fetch
 	cd tests/cloud/witness && blood pkg fetch
 
+# One line a step, « 3 sur 45 », with the time: tools/leger/etapes.blood counts them.
+ETAPE = @"$(BUILD)/leger/leger" etape "$(BUILD)"
+# The steps of `studio` beside those of build-tools.sh, then those that game-tools adds.
+ETAPES := 4
+game-tools: ETAPES := 9
+
+# `studio` first, with what plays a game: it can be tried while the rest is made.
 studio: fetch
-	mkdir -p "$(BUILD)"
-	bash tools/build-tools.sh
-	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
-	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
-	cd studio/cloud/https && blood build --release https.main --opt 2 -o "$(BUILD)/bloodstudio-https"
-	cd references && blood build --release references.main --opt 2 -o "$(BUILD)/references"
+	@mkdir -p "$(BUILD)/leger"
+	@cd tools/leger && blood build --release leger.main --opt 2 -o "$(BUILD)/leger/leger" >/dev/null
+	@"$(BUILD)/leger/leger" etapes "$(BUILD)" $$(($$(bash tools/build-tools.sh --combien) + $(ETAPES)))
+	$(ETAPE) "studio, la commande"
+	@cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio" >/dev/null
+	$(ETAPE) "sculta-blood, les modèles"
+	@cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood" >/dev/null
+	@bash tools/build-tools.sh
+	$(ETAPE) "bloodstudio-https"
+	@cd studio/cloud/https && blood build --release https.main --opt 2 -o "$(BUILD)/bloodstudio-https" >/dev/null
+	$(ETAPE) "references"
+	@cd references && blood build --release references.main --opt 2 -o "$(BUILD)/references" >/dev/null
 
 art: fetch
 	mkdir -p "$(BUILD)"
-	cd art && blood build --release art.main --opt 2 -o "$(ART)"
+	@if [ -x "$(BUILD)/leger/leger" ]; then "$(BUILD)/leger/leger" etape "$(BUILD)" "bloodstudio-art"; fi
+	@cd art && blood build --release art.main --opt 2 -o "$(ART)" >/dev/null
 
 tools:
 	bash tools/install-rojo-lune.sh "$(TOOLS)"
@@ -109,7 +123,9 @@ smoke-editor: game-tools native
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
 game-tools: studio sculta photo art
-	cd agents && blood build --release copies.main --opt 2 -o "$(BUILD)/bloodstudio-copies"
+	$(ETAPE) "bloodstudio-copies"
+	@cd agents && blood build --release copies.main --opt 2 -o "$(BUILD)/bloodstudio-copies" >/dev/null
+	$(ETAPE) "bloodstudio-luau, le témoin de Roblox"
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools
@@ -126,10 +142,12 @@ desktop: studio dashboard native sculta photo
 	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop BloodPhoto.desktop
 
 photo: studio
-	"$(BUILD)/bloodstudio-proof" build photo
+	$(ETAPE) "bloodstudio-photo"
+	@"$(BUILD)/bloodstudio-proof" build photo
 
 sculta: studio
-	"$(BUILD)/bloodstudio-proof" build sculta-blood
+	$(ETAPE) "sculta-blood, comme proof le construit"
+	@"$(BUILD)/bloodstudio-proof" build sculta-blood
 
 test-fusion: desktop luau
 	$(CC) -std=c17 -O2 tests/wayland_test.c -o "$(BUILD)/test-display"

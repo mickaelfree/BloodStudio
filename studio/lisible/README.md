@@ -1,0 +1,31 @@
+# Lisible
+
+Les commandes du studio répondent en JSON, pour les programmes et les IA. Devant un terminal, `studio` passe cette réponse ici et montre un texte.
+
+| Qui lit | Ce qui sort |
+| --- | --- |
+| un terminal | le texte |
+| un tuyau, un fichier, un programme | le JSON, octet pour octet celui d'avant |
+| `--json`, n'importe où | le JSON |
+| `--texte`, en dernier mot | le texte, même dans un tuyau (`studio vfx` garde son propre `--texte`) |
+
+Une commande qui répond déjà par un texte (`pret`, `robot`, `balance`, `ux`…) n'est pas changée. Les étapes de `studio make` vont sur la sortie des messages, et seulement quand c'est un terminal.
+
+## Où c'est
+
+- `lisible.blood` : n'importe quelle réponse. Une nouvelle commande n'a rien à faire ; ses mots se traduisent dans `LABELS`, ce que seul un programme lit se cache dans `hidden`.
+- `parties.blood` : `studio play` et `studio make`. Une ligne par partie, chaque faute une fois, les remèdes dans `KNOWN`.
+- `formes.blood` : `check`, `build`, `add`, `play --count`, `play --mots`, `vitrine`, et `state`, `query`, `change`, `undo`…
+- `studio/forge/lecture.blood` : qui lit, et ce que le dossier du jeu ajoute (ce qui a changé depuis qu'une partie a réussi, gardé dans `build/garde/PARTIE.reussie`).
+
+Ce paquet ne lit ni disque ni horloge : la même réponse donne le même texte.
+
+## Une partie à refaire
+
+Un script juste peut changer ce qu'une partie attendait. La réponse dit alors quels fichiers ont changé depuis sa dernière réussite, et la commande : `studio play JEU [PARTIE…] --refaire` écrit dans les lignes `expect-stat`, `expect-text` et `expect-seen` la valeur trouvée, puis rejoue. `studio undo JEU` rend les anciennes lignes. Rien n'est écrit pour une partie où un script s'arrête sur une erreur, ni quand deux lignes pareilles empêchent de savoir laquelle a échoué.
+
+## Limites
+
+- La réponse est montrée à la fin de la commande, pas au fur et à mesure.
+- Les valeurs restent comme la commande les écrit : certaines sont en anglais.
+- `studio play JEU --suivi` et `studio watch` rejouent encore toutes les parties quand une boucle n'attend pas.
