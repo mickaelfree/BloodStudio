@@ -28,12 +28,12 @@ Le type vient de `Instance.new`, `GetService`, `FindFirstChildOfClass`, `:IsA`, 
 
 ## Mesures
 
-- Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 274 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
-- Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 99 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
+- Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 269 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
+- Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 100 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
 
 ## Limites
 
 - Le paramètre d'une fonction donnée à un autre module, et un objet rangé dans une table, n'ont pas de type.
-- La table est celle de Studio 0.751. Il y manque au moins `Enum.FontWeight` : un nom qu'elle cite sans le décrire est laissé tranquille.
-- Les listes de remplacements et de noms renommés (`near.blood`) sont écrites à la main ; un test vérifie que chaque ancien nom est bien déconseillé et que le nouveau existe.
+- La table est celle de Studio 0.751. La documentation de Roblox oublie de vrais noms (`FontWeight`, `PartType.Capsule`, 48 noms d’énumération changés) : `forgotten.blood` les garde, lus dans `@rbxts/types` 1.0.966, pour ne jamais les dire faux. Un nom plus récent que ces deux sources serait refusé : refaire la table.
+- La liste des remplacements (`near.blood`) est écrite à la main ; un test vérifie que chaque ancien nom est bien déconseillé et que le nouveau existe.
 - Une valeur d'un mauvais type (`part.Size = 3`) n'est pas regardée.
