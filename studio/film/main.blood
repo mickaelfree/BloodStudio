@@ -89,37 +89,43 @@ priv fn read_noises(text: str) -> Vec<Noise> {
     out
 }
 
-priv fn take_of(g: Stageset, base: str, t: Take, p: Plan, z: Size, count: u64, dir: str, a: Asked) -> Shot1
-    needs { render.Board, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+// What is on the disk of a take, or a job to draw it.
+priv fn taken(g: Stageset, base: str, t: Take, p: Plan, z: Size, count: u64, dir: str, a: Asked) -> (Shot1, Option<Job>) needs { std.sys.Fs, std.sys.Clock } {
     let begin = std.sys.Clock.now()
     let out = Shot1 { name: t.name.clone(), file: "", noises: [], ms: 0, drawn: 0, reused: false, why: "", missing: [], mishaps: [] }
+    let job: Option<Job> = .None
     try {
         let play = std.sys.Fs.read_text("${g.root}/play/${t.play}.play") catch { _ => fail Sorry { why: "play/${t.play}.play n'existe pas" } }
         let key = take_key(base, t, play, z, p.fps, count, p.seed, a.quick)
-        let (film, note) = ("$dir/$key.mp4", "$dir/$key.txt")
-        out.file = film.clone()
-        if !a.again && std.sys.Fs.exists(film)? && std.sys.Fs.exists(note)? {
-            out.noises = read_noises(std.sys.Fs.read_text(note)?)
+        out.file = "$dir/$key.mp4"
+        if !a.again && std.sys.Fs.exists(out.file)? && std.sys.Fs.exists("$dir/$key.txt")? {
+            out.noises = read_noises(std.sys.Fs.read_text("$dir/$key.txt")?)
             out.reused = true
-        } else {
-            let part = "$dir/.$key.part"
-            let (reel, _) = shoot(g, t, z, p.fps, count, part, .None, a.quick, p.seed) catch { e => { let _ = try std.sys.Fs.remove(part); fail e } }
+        } else { job = .Some(Job { take: t.clone(), count, path: "$dir/.$key.part" }) }
+    } catch {
+        Sorry { why } => { out.why = why },
+        std.sys.IoError { kind, .. } => { out.why = "une prise déjà faite ne se lit pas ($kind)" },
+        std.Malformed { .. } => { out.why = "les notes de la prise sont abîmées : --refaire" },
+    }
+    out.ms = (std.sys.Clock.now() - begin) / 1000000
+    (out, move job)
+}
+
+// Keeps a take that was drawn, with what is heard in it.
+priv fn keep_take(mut out: Shot1, path: str, move done: Result<(Reel, Vec<u8>, u64), Sorry>) needs { std.sys.Fs } {
+    match move done {
+        .Err(e) => { let _ = try std.sys.Fs.remove(path); out.why = e.why },
+        .Ok((reel, _, ms)) => {
             let lines = ""
             for n in reel.noises { lines.push("${n.at} ${n.kind} ${n.place.x} ${n.place.y} ${n.place.z}\n") }
-            std.sys.Fs.write(note, std.bytes.of_str(lines))?
-            std.sys.Fs.rename(part, film)?
+            try { std.sys.Fs.write("${out.file[0..out.file.len() - 4]}.txt", std.bytes.of_str(lines))?; std.sys.Fs.rename(path, out.file)? } catch { std.sys.IoError { kind, .. } => { out.why = "un fichier de la prise ne s'écrit pas ($kind)" } }
             out.noises = reel.noises
             out.drawn = reel.drawn
             out.missing = reel.missing
             out.mishaps = reel.mishaps
-        }
-    } catch {
-        Sorry { why } => { out.why = why },
-        std.sys.IoError { kind, .. } => { out.why = "un fichier de la prise ne s'écrit pas ($kind)" },
-        std.Malformed { .. } => { out.why = "les notes de la prise sont abîmées : --refaire" },
+            out.ms = ms
+        },
     }
-    out.ms = (std.sys.Clock.now() - begin) / 1000000
-    out
 }
 
 /// Every word of the film, where and when.
@@ -164,7 +170,7 @@ priv fn upright(px: [u8], z: Size) -> Vec<u8> {
 }
 
 // The film at one moment, without making the takes.
-priv fn still(a: Asked, p: Plan, g: Stageset, z: Size, at: f32, count_tail: u64, path: str) needs { render.Board, std.sys.Fs, std.sys.Process } fails { Sorry, std.sys.IoError } {
+priv fn still(a: Asked, p: Plan, g: Stageset, z: Size, at: f32, count_tail: u64, path: str) needs { render.Board, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Sorry, std.sys.IoError } {
     let clips = clips_of(p, [], count_tail)
     let paints = paints(p.style)
     let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, draft: a.quick, clips, letters: [], paints }
@@ -172,11 +178,13 @@ priv fn still(a: Asked, p: Plan, g: Stageset, z: Size, at: f32, count_tail: u64,
     let c: u64 = 0
     while c + 1 < m.clips.len() && i >= m.clips[c + 1].first { c += 1 }
     let f = i - m.clips[c].first
-    let (_, now) = shoot(g, p.takes[c], z, p.fps, m.clips[c].frames + count_tail, "", .Some(f), a.quick, p.seed)?
-    let old: Vec<u8> = []
-    if c > 0 && f.to_f32() / p.fps.to_f32() < PASSAGE {
-        let (_, was) = shoot(g, p.takes[c - 1], z, p.fps, m.clips[c - 1].frames + count_tail, "", .Some(m.clips[c - 1].frames + f), a.quick, p.seed)?
-        old = upright(was, z)
+    let jobs: Vec<Job> = [Job { take: p.takes[c].clone(), count: m.clips[c].frames + count_tail, path: "", only: .Some(f) }]
+    if c > 0 && f.to_f32() / p.fps.to_f32() < PASSAGE { jobs.push(Job { take: p.takes[c - 1].clone(), count: m.clips[c - 1].frames + count_tail, path: "", only: .Some(m.clips[c - 1].frames + f) }) }
+    let (now, old, first) = (Vec.new<u8>(), Vec.new<u8>(), true)
+    for done in move shoot(g, jobs, z, p.fps, a.quick, p.seed) {
+        let (_, px, _) = done?
+        if first { now = move px } else { old = upright(px, z) }
+        first = false
     }
     let (atlas, letters) = words_of_plan(p, m.clips, z, ui.font_home())?
     m.letters = move letters
@@ -215,7 +223,15 @@ priv fn make(a: Asked, temp: str) -> u8 needs { render.Board, std.sys.Fs, std.sy
     }
     let base = "$encoder|${hex(std.sys.Fs.read("/proc/self/exe")?)}|${hex(g.place)}|${hex(std.bytes.of_str(g.program))}|${render.engine()}|${letters_key()?}"
     let shots = Vec.new<Shot1>()
-    for t in p.takes { shots.push(take_of(g, base, t, p, z, p.frames(t) + tail, "$dir/.prises", a)) }
+    let (jobs, whose) = (Vec.new<Job>(), Vec.new<u64>())
+    for i in 0u64..p.takes.len() {
+        let (shot, job) = taken(g, base, p.takes[i], p, z, p.frames(p.takes[i]) + tail, "$dir/.prises", a)
+        shots.push(shot)
+        if job is .Some(j) { jobs.push(j); whose.push(i) }
+    }
+    let (began, k) = (std.sys.Clock.now(), 0u64)
+    for done in move shoot(g, jobs, z, p.fps, a.quick, p.seed) { keep_take(mut shots[whose[k]], jobs[k].path, move done); k += 1 }
+    let takes_ms = (std.sys.Clock.now() - began) / 1000000
     render.Gl.close()
     let rows = Vec.new<str>()
     let bad = Vec.new<str>()
@@ -258,7 +274,7 @@ priv fn make(a: Asked, temp: str) -> u8 needs { render.Board, std.sys.Fs, std.sy
     if by == "studio" { assemble(tools, m, atlas, "$temp/film.wav", part) catch { Sorry { why } => { let _ = try std.sys.Fs.remove(part); fail Sorry { why } } } }
     std.sys.Fs.rename(part, "$dir/$name")?
     let data = std.sys.Fs.read("$dir/$name")?
-    std.sys.Stdio.write_out("{\"ok\":true,\"film\":${quote("build/films/$name")},\"secondes\":${m.frames().to_f32() / p.fps.to_f32()},\"taille\":\"${z.w}x${z.h}\",\"images_par_seconde\":${p.fps},\"octets\":${data.len()},\"sha256\":\"${hex(data)}\",\"montage\":\"$by\"$note,\"prises\":[${std.text.join(rows, ",")}],\"son_ms\":$sound_ms,\"montage_ms\":${(std.sys.Clock.now() - before) / 1000000},\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
+    std.sys.Stdio.write_out("{\"ok\":true,\"film\":${quote("build/films/$name")},\"secondes\":${m.frames().to_f32() / p.fps.to_f32()},\"taille\":\"${z.w}x${z.h}\",\"images_par_seconde\":${p.fps},\"octets\":${data.len()},\"sha256\":\"${hex(data)}\",\"montage\":\"$by\"$note,\"prises\":[${std.text.join(rows, ",")}],\"prises_ms\":$takes_ms,\"son_ms\":$sound_ms,\"montage_ms\":${(std.sys.Clock.now() - before) / 1000000},\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
     0
 }
 
