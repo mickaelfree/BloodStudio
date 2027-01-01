@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The link itself: one port of 127.0.0.1, one loop, no thread. It answers the plugin of
+// Rojo (protocol 5), looks at the files of the game, and sends what changed.
+namespace lien
+
+pub const PORT: u64 = 34872
+priv const PROTOCOL: i64 = 5
+// The plugin shows it, and only compares PROTOCOL.
+priv const VERSION: str = "7.7.1"
+
+/// How long between two looks at the files, and the calm that ends a save of several files.
+priv const LOOK_NS: u64 = 40_000_000
+priv const REST_NS: u64 = 100_000_000
+priv const CALM_NS: u64 = 12_000_000
+priv const REQUEST_NS: u64 = 10_000_000_000
+priv const MOST_OPEN: u64 = 32
+// Above this many objects, the whole game takes longer to make than its scripts alone.
+priv const LARGE: u64 = 5000
+// What is kept for who comes back, and what waits for who does not read.
+priv const KEPT: u64 = 64_000_000
+
+/// What the person or a program reads. `event`: open, change, sent, broken, same, in, out, key, back, kept, stop.
+@derive(std.Json)
+pub struct Event { pub event: str, pub text: str, pub ms: u64 = 0, pub changes: u64 = 0, pub objects: u64 = 0, pub address: str = "", pub more: Vec<str> = [] }
+
+/// One link: what is served, and what was already said.
+pub struct Link {
+    root: str, key: str, port: u64, session: str, back: bool, json: bool,
+    // The game came from Roblox: its objects are those of the place, not lines of a map.
+    received: bool,
+    // A folder for what this link makes for itself.
+    room: str,
+    names: Names, tree: Tree, name: str,
+    // Messages already said, from the number `base`.
+    priv said: Vec<std.bytes.Bytes>, priv base: u64, priv weight: u64,
+    priv why: str,
+    // The gesture of what comes back: one `undo` for what follows at once.
+    // When a closed door was last told: it may be knocked at all day.
+    priv told_at: u64,
+    priv gesture: u64, priv touched: str, priv last: u64,
+}
+
+priv fn Link.cursor(l: Link) -> u64 { l.base + l.said.len() }
+
+fn Link.say(l: Link, e: Event) needs { std.sys.Stdio } {
+    let text = if l.json { "${std.json.encode(e)}\n" } else {
+        let time = if e.ms > 0 { "${e.ms} ms  " } else { "" }
+        let out = "$time${e.text}\n"
+        for m in e.more { out.push("    $m\n") }
+        out
+    }
+    // Whoever reads may have left: the link goes on until its own stop.
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => {} }
+}
+
+// At most once in ten seconds.
+priv fn Link.may_tell(mut l: Link) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if l.told_at > 0 && now - l.told_at < 10_000_000_000 { return false }
+    l.told_at = now
+    true
+}
+
+linear struct Guest { fd: std.os.Fd, token: u64, heard: std.bytes.Bytes, out: std.bytes.Bytes, sent: u64, socket: bool, cursor: u64, ends: bool, gone: bool, born: u64, writes: bool }
+
+priv fn msg(all: [(str, str)]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, all.len())
+    for (k, v) in all { put_text(mut b, k); put_text(mut b, v) }
+    b
+}
+
+priv fn packed(status: u64, b: std.bytes.Bytes) -> std.bytes.Bytes { reply(status, "application/msgpack", b.view_of()) }
+
+fn refused(status: u64, why: str) -> std.bytes.Bytes {
+    let kind = match status { 404 => "NotFound", 403 => "Forbidden", _ => "BadRequest" }
+    packed(status, msg([("kind", kind), ("details", why.clone())]))
+}
+
+// ---- The answers
+
+priv fn Link.info(l: Link) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 9)
+    for (k, v) in [("sessionId", l.session.clone()), ("serverVersion", VERSION.clone()), ("projectName", l.name.clone()), ("rootInstanceId", l.tree.root())] { put_text(mut b, k); put_text(mut b, v) }
+    put_text(mut b, "protocolVersion"); put_int(mut b, PROTOCOL)
+    for k in ["expectedPlaceIds", "unexpectedPlaceIds", "gameId", "placeId"] { put_text(mut b, k); put_nil(mut b) }
+    b
+}
+
+priv fn Link.read(l: Link, ids: str) -> std.bytes.Bytes {
+    let (all, seen) = (Vec.new<u64>(), Set.new<u64>())
+    for id in ids.split(",") { if l.tree.at(id) is .Some(n) { for k in l.tree.below(n) { if seen.insert(k) { all.push(k) } } } }
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 3)
+    put_text(mut b, "sessionId"); put_text(mut b, l.session)
+    put_text(mut b, "messageCursor"); put_int(mut b, l.cursor().to_i64())
+    put_text(mut b, "instances"); l.tree.put_nodes(mut b, all, l.names)
+    b
+}
+
+/// The ids of a request of this session.
+priv fn Link.ids(l: Link, body: [u8]) -> Result<Vec<str>, str> {
+    let p = unpack(body) catch { BadPack { why } => return .Err(why) }
+    if ((p.get("sessionId") ?? .Nil).text() ?? "") != l.session { return .Err("Wrong session ID") }
+    let out = Vec.new<str>()
+    for x in (p.get("ids") ?? .Nil).list() { out.push(x.text() ?? return .Err("Malformed ID list")) }
+    .Ok(out)
+}
+
+priv fn Link.model(l: Link, body: [u8]) -> std.bytes.Bytes {
+    let ids = match l.ids(body) { .Ok(all) => all.clone(), .Err(why) => return refused(400, why) }
+    let data = l.tree.model(ids) catch { rbxl.Bad { reason } => return refused(400, reason) }
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 2)
+    put_text(mut b, "sessionId"); put_text(mut b, l.session)
+    put_text(mut b, "modelContents"); put_bin(mut b, data)
+    packed(200, b)
+}
+
+priv fn Link.pointing(l: Link, body: [u8]) -> std.bytes.Bytes {
+    let ids = match l.ids(body) { .Ok(all) => all.clone(), .Err(why) => return refused(400, why) }
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 2)
+    put_text(mut b, "sessionId"); put_text(mut b, l.session)
+    let set = Set.new<str>()
+    for id in ids { set.insert(id.clone()) }
+    put_text(mut b, "patch"); l.tree.put_pointing(mut b, set)
+    packed(200, b)
+}
+
+/// The answer to a request that has the key. `sockets`: how many plugins listen.
+priv fn Link.answer(mut l: Link, a: Asked, route: str, sockets: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if a.method == "GET" && route == "/api/rojo" { return packed(200, l.info()) }
+    if a.method == "GET" && route.starts_with("/api/read/") { return packed(200, l.read(route[10..route.len()])) }
+    if a.method == "POST" && route == "/api/serialize" { return l.model(a.body) }
+    if a.method == "POST" && route == "/api/ref-patch" { return l.pointing(a.body) }
+    if a.method == "POST" && route == "/api/write" { return l.written(a.body, sockets) }
+    // Nothing that comes from the port starts a program.
+    if route.starts_with("/api/open/") { return refused(403, "ce lien n'ouvre aucun fichier") }
+    if route.starts_with("/api/socket/") { return refused(400, "/api/socket must be called as a websocket upgrade request") }
+    refused(404, "Route not found: $route")
+}
+
+/// What the person did in Roblox Studio, when they asked for it with --retour.
+priv fn Link.written(mut l: Link, body: [u8], sockets: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if !l.back {
+        if l.may_tell() { l.say(Event { event: "kept", text: "Un changement fait dans Roblox Studio n'est pas pris. Pour les prendre : studio lien ${l.root} --retour" }) }
+        return refused(403, "studio lien was started without --retour: nothing was written")
+    }
+    let p = unpack(body) catch { BadPack { why } => return refused(400, why) }
+    if ((p.get("sessionId") ?? .Nil).text() ?? "") != l.session { return refused(400, "Wrong session ID") }
+    let got = l.wishes(p)
+    let now = std.sys.Clock.now()
+    if !got.ops.is_empty() {
+        let touched = std.text.join([o.known.clone() for o in got.ops], " ")
+        // A hand that goes on dragging the same things is one gesture.
+        if touched != l.touched || now - l.last > 2_000_000_000 { l.gesture += 1 }
+        l.touched = touched
+        l.last = now
+        let gesture = "lien-${l.session[0..8]}-${l.gesture}"
+        let good = Vec.new<Wish>()
+        if give_back(l.root, [o.op.clone() for o in got.ops], gesture).is_empty() { good = got.ops.clone() } else {
+            // One of them is refused: the others still come back, each alone, in the same gesture.
+            for o in got.ops {
+                let why = give_back(l.root, [o.op.clone()], gesture)
+                if why.is_empty() { good.push(o.clone()) } else { got.left.push("${o.say} : $why") }
+            }
+        }
+        // The plugin already shows this: only what the file says otherwise comes back to it.
+        if sockets < 2 { for o in good { for (n, name, value) in o.shown { l.tree.nodes[n].take(name, value) } } }
+        if !good.is_empty() { l.say(Event { event: "back", text: "← ${good.len()} de Roblox Studio. Annuler : studio undo ${l.root} --by roblox-studio", ms: (std.sys.Clock.now() - now) / 1000000, changes: good.len(), more: [o.say.clone() for o in good] }) }
+    }
+    if !got.left.is_empty() { l.say(Event { event: "kept", text: "Reste dans Roblox Studio seulement :", changes: got.left.len(), more: got.left.clone() }) }
+    packed(200, msg([("sessionId", l.session.clone())]))
+}
+
+// ---- The guests
+
+fn Guest.flush(mut g: Guest) needs { std.sys.Net } {
+    while g.sent < g.out.len() && !g.gone {
+        let n = std.sys.Net.send_from(g.fd, g.out, g.sent) catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { g.gone = true }; break } }
+        g.sent += n
+    }
+    if g.sent == g.out.len() && g.sent > 0 { g.out = std.bytes.Bytes.new(); g.sent = 0; if g.ends { g.gone = true } }
+}
+
+/// What this guest has not heard yet, in one packet.
+priv fn Link.catch_up(l: Link, mut g: Guest) needs { std.sys.Net } {
+    if !g.socket || g.ends || g.cursor >= l.cursor() { return }
+    // Away for too long, or it does not read: it must open the game again.
+    if g.cursor < l.base || g.out.len() - g.sent > KEPT { put_frame(mut g.out, 8, 2); g.out.push_u16_be(1013); g.ends = true; g.flush(); return }
+    let b = std.bytes.Bytes.new()
+    put_map(mut b, 3)
+    put_text(mut b, "sessionId"); put_text(mut b, l.session)
+    put_text(mut b, "packetType"); put_text(mut b, "messages")
+    put_text(mut b, "body"); put_map(mut b, 2)
+    put_text(mut b, "messageCursor"); put_int(mut b, l.cursor().to_i64())
+    put_text(mut b, "messages"); put_list(mut b, l.cursor() - g.cursor)
+    for i in g.cursor - l.base..l.said.len() { b.push_bytes(l.said[i].view_of()) }
+    g.cursor = l.cursor()
+    put_frame(mut g.out, 2, b.len())
+    g.out.push_bytes(b.view_of())
+    g.flush()
+}
+
+/// A websocket begins at the number that the plugin has.
+priv fn Link.join(l: Link, mut g: Guest, a: Asked, route: str) needs { std.sys.Net, std.sys.Stdio } {
+    let from = std.num.parse_u64(route[12..route.len()]) catch { _ => { g.out = refused(400, "Malformed message cursor"); g.ends = true; return } }
+    if from > l.cursor() { g.out = refused(400, "this cursor is not of this session"); g.ends = true; return }
+    g.out = accepted(a.upgrade)
+    g.socket = true
+    g.cursor = from
+    l.say(Event { event: "in", text: "Roblox Studio est relié." })
+    l.catch_up(mut g)
+}
+
+/// The frames of the plugin: it only says that it leaves, or that it is there.
+priv fn Guest.frames(mut g: Guest) {
+    loop {
+        let got = frame_of(g.heard.view_of(), 65536, true) catch { BadPack { .. } => { g.gone = true; return } }
+        let .Some(f) = got else { return }
+        g.heard.consume(f.end)
+        if f.code == 8 { put_frame(mut g.out, 8, 0); g.ends = true; return }
+        if f.code == 9 && f.data.len() < 126 { put_frame(mut g.out, 10, f.data.len()); g.out.push_bytes(f.data) }
+    }
+}
+
+priv fn open_count(all: Vec<Guest>) -> u64 { let n: u64 = 0; for i in 0..all.len() { if all[i].socket && !all[i].ends && !all[i].gone { n += 1 } }; n }
+
+priv fn Link.listen(mut l: Link, mut g: Guest, sockets: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    loop {
+        let n = std.sys.Net.recv_upto(g.fd, mut g.heard, 262144) catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { g.gone = true }; break } }
+        if n == 0 { g.gone = true; break }
+    }
+    if g.gone || g.ends { return }
+    if g.socket { g.frames(); g.flush(); return }
+    match hear(g.heard.view_of()) {
+        .More => return,
+        .Bad { status } => { g.out = reply(status, "text/plain", []); g.ends = true },
+        .Ready { asked } => {
+            g.ends = true
+            match door(asked, l.port, l.key) {
+                .Shut => { g.out = nobody() },
+                .NoKey => {
+                    if l.may_tell() { l.say(Event { event: "key", text: "Quelqu'un a frappé sans la clé. L'adresse à donner au plugin Rojo : 127.0.0.1:${l.port}/${l.key}" }) }
+                    g.out = nobody()
+                },
+                .Open { route } => {
+                    if !asked.upgrade.is_empty() && asked.method == "GET" && route.starts_with("/api/socket/") { g.ends = false; l.join(mut g, asked, route) }
+                    else { g.out = l.answer(asked, route, sockets) }
+                },
+            }
+            g.heard = std.bytes.Bytes.new()
+        },
+    }
+    g.flush()
+}
+
+// ---- The files
+
+/// A message for everybody, and for who comes back later.
+priv fn Link.keep(mut l: Link, message: std.bytes.Bytes) {
+    l.weight += message.len()
+    l.said.push(message.clone())
+    while l.weight > KEPT && l.said.len() > 1 { l.weight -= l.said[0].len(); let _ = l.said.remove(0) catch { std.NotFound => break }; l.base += 1 }
+}
+
+/// In a large game, a script goes first: the scripts alone are made, in a copy that holds
+/// nothing else, and the whole game is made behind, as always. True when something was sent.
+fn Link.hurry(mut l: Link, files: Vec<str>, start: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if l.tree.nodes.len() < LARGE || !l.why.is_empty() || l.received || !l.room.ends_with("/build/.lien") { return false }
+    let wanted = Set.new<str>()
+    for f in files {
+        let w = f.split("/")
+        if w.len() < 3 || w[0] != "code" { return false }
+        wanted.insert("${match w[1] { "shared" => "ReplicatedStorage", "server" => "ServerScriptService", _ => "StarterPlayer/StarterPlayerScripts" }}/${stem(f)}")
+    }
+    let place = scripts_of(l.root, l.room) catch { Broken { .. } => return false }
+    let (rows, paths) = (std.bytes.Bytes.new(), Vec.new<str>())
+    for id in place.all() {
+        if !place.class_name(id).ends_with("Script") { continue }
+        let path = place.path(id)
+        if !wanted.contains(path) { continue }
+        let .Some(n) = l.tree.at_path(path) else { continue }
+        let b = std.bytes.Bytes.new()
+        put_data(mut b, place.bytes(id, "Source") ?? continue)
+        let was = l.tree.nodes[n].value("Source")
+        if was is .Nil || was == (unpack(b.view_of()) catch { BadPack { .. } => .Nil }) { continue }
+        let props = std.bytes.Bytes.new()
+        put_text(mut props, "Source"); props.push_bytes(b.view_of())
+        put_update(mut rows, l.tree.nodes[n].wire, .None, 1, props.view_of())
+        l.tree.nodes[n].take("Source", b)
+        paths.push("~ $path Source")
+    }
+    if paths.is_empty() { return false }
+    let m = std.bytes.Bytes.new()
+    put_map(mut m, 3)
+    put_text(mut m, "removed"); put_list(mut m, 0)
+    put_text(mut m, "added"); put_map(mut m, 0)
+    put_text(mut m, "updated"); put_list(mut m, paths.len()); m.push_bytes(rows.view_of())
+    l.keep(m)
+    l.say(Event { event: "sent", text: "✓ ${paths.len()} changés, 0 ajoutés, 0 retirés", ms: (std.sys.Clock.now() - start) / 1000000, changes: paths.len(), more: paths })
+    true
+}
+
+/// The game made again after a save. A fault keeps everything as it was on the other side.
+/// `told`: the scripts went first, so nothing new is nothing to say.
+fn Link.renew(mut l: Link, files: Vec<str>, start: u64, told: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let (name, place) = built(l.root, l.room) catch { Broken { why } => {
+        l.why = why.clone()
+        l.say(Event { event: "broken", text: "✗ $why", ms: (std.sys.Clock.now() - start) / 1000000, more: ["Roblox Studio garde la version d'avant."] })
+        return false
+    } }
+    let known = match pages_of(files) { .Some(some) => if some.is_empty() { Map.new<i32, str>() } else { ids_of(l.root, place, some) }, .None => ids_of(l.root, place, []) }
+    let now = tree_of(place, name, l.names, known, .Some(l.tree.clone()))
+    let c = changes(l.tree, now, l.names)
+    l.tree = move now
+    l.name = name
+    let mended = !l.why.is_empty()
+    l.why = ""
+    let ms = (std.sys.Clock.now() - start) / 1000000
+    if c.nothing() { if !told { l.say(Event { event: "same", text: if mended { "✓ corrigé, rien de neuf pour Roblox Studio" } else { "= rien ne change dans Roblox Studio" }, ms }) }; return true }
+    l.keep(c.message)
+    let few = [c.said[i].clone() for i in 0..std.num.min(c.said.len(), 6)]
+    if c.said.len() > 6 { few.push("et ${c.said.len() - 6} autres") }
+    l.say(Event { event: "sent", text: "✓ ${c.updated} changés, ${c.added} ajoutés, ${c.removed} retirés", ms, changes: c.updated + c.added + c.removed, more: few })
+    true
+}
+
+// The program that started this one. Another number: it has left, and nobody reads.
+priv fn parent() -> str needs { std.sys.Fs } {
+    for line in (std.sys.Fs.read_text("/proc/self/status") ?? "").lines() { if line.starts_with("PPid:") { return line.clone() } }
+    ""
+}
+
+priv fn wanted(out: bool) -> std.sys.Interest { if out { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) } }
+
+/// Serve until the program that started this one leaves.
+pub fn serve(mut l: Link, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) catch { std.sys.IoError { .. } => {} } }
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 0 }, wanted(false))?
+    let guests = Vec.new<Guest>()
+    defer { Vec.drain_with(move guests) { move g => g.leave() } }
+    let (next, events, started_by): (u64, Vec<std.sys.PollEvent>, str) = (1, [], parent())
+    let seen = traces(l.root)
+    let (looked, moved, asked) = (std.sys.Clock.now(), std.sys.Clock.now(), std.sys.Clock.now())
+    loop {
+        let rest = if std.sys.Clock.now() - moved < 5_000_000_000 { LOOK_NS } else { REST_NS }
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(rest - std.num.min(std.sys.Clock.now() - looked, rest - 1_000_000)))?
+        let now = std.sys.Clock.now()
+        for e in events {
+            if e.token.raw == 0 {
+                loop {
+                    let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => break }
+                    if guests.len() >= MOST_OPEN { std.sys.Net.close_quiet(move fd); continue }
+                    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: next }, wanted(false)) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); continue } }
+                    guests.push_linear(Guest { fd, token: next, heard: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0, socket: false, cursor: 0, ends: false, gone: false, born: now, writes: false })
+                    next += 1
+                }
+                continue
+            }
+            let sockets = open_count(guests)
+            for i in 0..guests.len() {
+                if guests[i].token != e.token.raw { continue }
+                if e.readable || e.hangup || e.error { l.listen(mut guests[i], sockets) }
+                guests[i].flush()
+            }
+        }
+        if now - looked >= rest {
+            looked = now
+            let after = traces(l.root)
+            if !differences(seen, after).is_empty() {
+                // A tool that writes ten files makes one save.
+                loop {
+                    std.sys.Clock.sleep(std.time.nanos(CALM_NS))
+                    let later = traces(l.root)
+                    if differences(after, later).is_empty() { break }
+                    after = later
+                }
+                let files = differences(seen, after)
+                seen = after
+                let first = l.hurry(files, now)
+                if first { for i in 0..guests.len() { l.catch_up(mut guests[i]) } }
+                let _ = l.renew(files, now, first)
+                moved = std.sys.Clock.now()
+                looked = moved
+                for i in 0..guests.len() { l.catch_up(mut guests[i]) }
+            }
+            // Once a second: who started this, and who asks without ending their request.
+            if now - asked > 1_000_000_000 {
+                asked = now
+                if parent() != started_by { return }
+                for i in 0..guests.len() { if !guests[i].socket && guests[i].out.is_empty() && now - guests[i].born > REQUEST_NS { guests[i].gone = true } }
+            }
+        }
+        let i: u64 = 0
+        while i < guests.len() {
+            if guests[i].gone {
+                let g = guests.swap_remove(i) catch { std.NotFound => break }
+                std.sys.Poll.deregister_fd(mut poll, g.fd.borrow()) catch { std.sys.IoError { .. } => {} }
+                if g.socket { l.say(Event { event: "out", text: "Roblox Studio n'est plus relié." }) }
+                g.leave()
+                continue
+            }
+            let waits = guests[i].out.len() > guests[i].sent
+            if waits != guests[i].writes {
+                guests[i].writes = waits
+                std.sys.Poll.modify_fd(mut poll, guests[i].fd.borrow(), std.sys.Token { raw: guests[i].token }, wanted(waits)) catch { std.sys.IoError { .. } => { guests[i].gone = true } }
+            }
+            i += 1
+        }
+    }
+}
+
+priv fn Guest.leave(move g: Guest) needs { std.sys.Net } {
+    let Guest { fd, .. } = move g
+    std.sys.Net.close_quiet(move fd)
+}

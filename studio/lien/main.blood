@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio lien JEU: a saved file arrives in the Roblox Studio that is open, by the plugin of
+// Rojo that the person already has. See README.md.
+namespace lien
+
+priv const HELP: str = "studio lien JEU [--retour] [--port N] [--json]\n  à chaque enregistrement, ce qui a changé arrive dans Roblox Studio ouvert, par le plugin Rojo\n  --retour   ce qu'on déplace ou règle là-bas revient dans les fichiers du jeu ; studio undo l'annule\n  --port N   34872 sans rien dire\n  --json     une ligne de JSON par événement\nJEU : un jeu du studio, ou le dossier d'un projet Rojo (sans --retour)\n"
+
+/// The folder of this person, where the studio also keeps the key of Roblox. Empty: unknown.
+priv fn own_dir() -> str needs { std.sys.Env } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    if config.starts_with("/") { "$config/blood-studio" } else if home.starts_with("/") { "$home/.config/blood-studio" } else { "" }
+}
+
+/// The key of this person: the address is written once in Roblox Studio, for all their games.
+priv fn own_key(dir: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let fresh = std.enc.hex_str(std.sys.Random.bytes(8)?)
+    let file = "$dir/lien"
+    let have = (std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }).trim().clone()
+    if have.len() == 16 && (try std.enc.hex_decode_vec(have)).is_ok() && (std.sys.Fs.stat(file)?.mode & 0o077) == 0 { return have }
+    if !std.sys.Fs.exists(dir)? {
+        std.sys.Fs.make_dir_all(dir)?
+        let door = std.sys.Fs.open(dir, .Read)?
+        defer std.sys.Fs.close_quiet(move door)
+        std.sys.set_file_mode(door, 0o700)?
+    }
+    // Closed to the others before its first byte.
+    let fd = std.sys.Fs.open(file, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o600)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$fresh\n"))?
+    fresh
+}
+
+priv fn no(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(why)}}\n") catch { std.sys.IoError { .. } => {} }; 2 }
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let (root, back, json, port): (str, bool, bool, u64) = ("", false, false, PORT)
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "lien" && i == 1 { continue }
+        if a == "--retour" { back = true } else if a == "--json" { json = true }
+        else if a == "--port" && i < args.len() { port = std.num.parse_u64(args[i]) catch { _ => 0 }; i += 1; if port > 65535 || (port < 1024 && port != 0) { return no("--port : un nombre entre 1024 et 65535") } }
+        else if a.starts_with("-") || !root.is_empty() { std.sys.Stdio.write_out(HELP)?; return if a == "--help" { 0 } else { 2 } }
+        else { root = a }
+    }
+    if root.is_empty() { std.sys.Stdio.write_out(HELP)?; return 2 }
+    while root.len() > 1 && root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    let rojo = from_rojo(root)
+    if !rojo && !std.sys.Fs.exists("$root/studio.game")? { return no("$root/studio.game n'existe pas : donne le dossier d'un jeu, ou d'un projet Rojo") }
+    if rojo && back { return no("--retour ne marche que pour un jeu du studio : studio import $root games/NOM en fait un") }
+    let names = read_api(api_text())
+    if !names.is_service("Workspace") || names.wire("Part", "size").is_none() { return no("references/api.txt manque à côté de build/") }
+    let own = own_dir()
+    if own.is_empty() { return no("le dossier personnel est inconnu : la variable HOME est vide") }
+    let key = own_key(own)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return no("le port $port est déjà pris : arrête l'autre lien (ou rojo serve), ou ajoute --port ${port + 1}") }
+    defer std.sys.Net.close_quiet(move listener)
+    if port == 0 { port = std.sys.Net.local_port(listener)?.to_u64() }
+    // In build/, which nobody versions. A Rojo project has no such folder: nothing is put in it.
+    let room = if rojo { "$own/lien-$port" } else { "$root/build/.lien" }
+    std.sys.Fs.make_dir_all(room)?
+    linked(root, back, json, port, key, room, names, listener)?
+}
+
+priv fn linked(root: str, back: bool, json: bool, port: u64, key: str, room: str, names: Names, listener: std.os.Fd) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let start = std.sys.Clock.now()
+    let (name, place) = built(root, room) catch { Broken { why } => return no(why) }
+    let known = ids_of(root, place, [])
+    let tree = tree_of(place, name, names, known, .None)
+    let (objects, left, address) = (tree.nodes.len() - 1, tree.left.clone(), "127.0.0.1:$port/$key")
+    let link = Link {
+        root: root.clone(), key: key.clone(), port, session: std.enc.hex_str(std.sys.Random.bytes(16)?), back, json, received: std.sys.Fs.exists("$root/base")?, room: room.clone(),
+        names: names.clone(), tree, name: name.clone(), said: [], base: 0, weight: 0, why: "", told_at: 0, gesture: 0, touched: "", last: 0,
+    }
+    let more: Vec<str> = ["Dans Roblox Studio, plugin Rojo, case de l'adresse : $address", "Laisse le port comme il est, puis Connect. Ctrl C ici pour arrêter."]
+    if back { more.push("Ce qui bouge là-bas revient ici (option « Two-way sync » du plugin).") }
+    for x in left { more.push("$x ne passe pas par ce lien : rouvrir la place pour le voir") }
+    link.say(Event { event: "open", text: "Lien ouvert : $name, $objects objets.", ms: (std.sys.Clock.now() - start) / 1000000, objects, address, more })
+    serve(mut link, listener)?
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("erreur $code"); 1 },
+        }
+    }
+}
