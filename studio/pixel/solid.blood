@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Small solids seen without perspective, turned into pixels of a few colours.
+// Nothing is ever mixed: a pixel takes one colour of one ramp.
+namespace pixel
+
+/// Shape of a piece, around its own middle.
+@derive(Copy)
+pub enum Form {
+    Box { half: V, round: f64 },
+    // Along z: radius at the bottom and at the top.
+    Tube { low: f64, high: f64, half: f64, round: f64 },
+    Ball { half: V },
+    // A boat: z from 0 to `high`. `rim` is the width of its edge, 0 for a full one.
+    Hull { long: f64, wide: f64, high: f64, stern: f64, rim: f64, deep: f64 },
+    // Ground coming out of the water.
+    Land { wide: f64, high: f64, seed: u64 },
+}
+
+/// How a piece takes the light.
+@derive(Copy, Eq)
+pub enum Skin {
+    Lit,
+    // Gives its own light: 1 for the hottest.
+    Glow { heat: f64 },
+    // One level of the ramp, whatever the light.
+    Flat { level: u64 },
+    // Sand near the water, then grass, then rock: three ramps one after the other.
+    Ground,
+    // Planks along the piece.
+    Planks { step: f64 },
+}
+
+@derive(Copy)
+pub struct Piece {
+    form: Form,
+    at: V,
+    turn: Turn,
+    ramp: u64,
+    skin: Skin,
+    // Pieces of one family have no edge between them.
+    family: u64,
+    // Lighter or darker, in levels.
+    bias: f64,
+    // A small thing that must be seen: one sample is worth several.
+    keen: bool,
+    // Too thin to darken what is behind it.
+    thin: bool,
+    // Kept only ahead of this y of the piece, with a torn edge.
+    torn: f64,
+}
+
+/// What lies on the plane z = 0 where no piece is.
+@derive(Copy)
+pub enum Floor {
+    Nothing,
+    // Foam and shallow water around a Land, 0 to 1 in the loop.
+    Shore { wide: f64, high: f64, seed: u64, time: f64 },
+    // Foam around something floating: half sizes.
+    Ring { long: f64, wide: f64, time: f64 },
+    // Behind a boat.
+    Wake { long: f64, wide: f64, time: f64 },
+    // A shock going out: radius and width.
+    Shock { radius: f64, width: f64 },
+}
+
+pub struct Model {
+    pieces: Vec<Piece>,
+    floor: Floor,
+    floor_ramp: u64,
+    // Name, place, and whether it must stay where it is in every picture.
+    anchors: Vec<(str, V, bool)>,
+}
+
+/// From where it is looked at. `rise`: 90 from above, 0 from the side.
+@derive(Copy)
+pub struct Eye { rise: f64, heading: f64, light: V, shadow: bool, outline: bool }
+
+/// One level of one ramp, for every pixel. Ramp 255: nothing; 254: shadow; 253: outline.
+pub const VOID: u8 = 255
+pub const SHADE: u8 = 254
+pub const INK: u8 = 253
+
+@derive(Copy)
+pub struct Dot { ramp: u8, level: u8, keep: bool }
+
+priv const NONE: u64 = 1_000_000
+
+/// Half width of a boat at `y`.
+priv fn beam(y: f64, long: f64, wide: f64, stern: f64) -> f64 {
+    let u = y / long
+    if u >= 1.0 || u <= -1.0 { return 0.0 }
+    if u > -0.05 {
+        let k = (u + 0.05) / 1.05
+        return wide * (1.0 - k.pow(2.3)).max(0.0).pow(0.8)
+    }
+    let k = (-u - 0.05) / 0.95
+    wide * mix(1.0, stern, k * k)
+}
+
+/// Height of an island at a place.
+pub fn land(x: f64, y: f64, wide: f64, high: f64, seed: u64) -> f64 {
+    let far = (x * x + y * y).sqrt()
+    let edge = wide * (0.62 + 0.55 * noise(x / wide * 1.7 + 9.0, y / wide * 1.7 + 9.0, seed))
+    let k = 1.0 - far / edge
+    // A flat beach, then the hill.
+    let beach = k * 5.0
+    let hill = ((k - 0.34) / 0.66).max(0.0)
+    beach.min(1.3) + smooth(held(hill * 1.5)) * high * (0.55 + 0.6 * noise(x / wide * 3.1, y / wide * 3.1, seed + 5))
+}
+
+@inline
+priv fn corner_gap(a: f64, b: f64) -> f64 {
+    let (p, q) = (a.max(0.0), b.max(0.0))
+    (p * p + q * q).sqrt() + a.max(b).min(0.0)
+}
+
+/// Distance to a shape, never much more than the truth.
+priv fn Form.gap(f: Form, p: V) -> f64 {
+    match f {
+        .Box { half, round } => {
+            let (x, y, z) = (p.x.abs() - half.x + round, p.y.abs() - half.y + round, p.z.abs() - half.z + round)
+            v(x.max(0.0), y.max(0.0), z.max(0.0)).long() + x.max(y.max(z)).min(0.0) - round
+        },
+        .Tube { low, high, half, round } => {
+            let k = held(p.z / half * 0.5 + 0.5)
+            let far = (p.x * p.x + p.y * p.y).sqrt()
+            let slope = (high - low) / (2.0 * half)
+            let side = (far - mix(low, high, k) + round) / (1.0 + slope * slope).sqrt()
+            corner_gap(side, p.z.abs() - half + round) - round
+        },
+        .Ball { half } => {
+            let a = v(p.x / half.x, p.y / half.y, p.z / half.z).long()
+            let b = v(p.x / (half.x * half.x), p.y / (half.y * half.y), p.z / (half.z * half.z)).long()
+            if b < 0.000001 { -half.x.min(half.y.min(half.z)) } else { a * (a - 1.0) / b }
+        },
+        .Hull { long, wide, high, stern, rim, deep } => {
+            let k = held(p.z / high)
+            // Narrower and shorter near the water, higher at the bow.
+            let size = 0.74 + 0.26 * k
+            let reach = long * (0.9 + 0.1 * k)
+            let here = beam(p.y, reach, wide, stern) * size
+            let slope = (beam(p.y + 0.2, reach, wide, stern) * size - here) / 0.2
+            let u = (p.y / long).max(0.0)
+            let top = high + 0.22 * high * u * u
+            let side = (p.x.abs() - here) / (1.0 + slope * slope).sqrt()
+            let all = side.max((p.y.abs() - reach).max((p.z - top).max(-p.z)))
+            if rim <= 0.0 { return all }
+            let hole = (side + rim).max((p.y.abs() - reach + rim).max(top - deep - 0.8 - p.z))
+            all.max(-hole)
+        },
+        .Land { wide, high, seed } => {
+            let far = (p.x * p.x + p.y * p.y).sqrt()
+            if far > wide * 1.3 { return far - wide * 1.25 }
+            (p.z - land(p.x, p.y, wide, high, seed)) * 0.45
+        },
+    }
+}
+
+/// Radius of a ball that holds the whole shape.
+priv fn Form.reach(f: Form) -> f64 {
+    match f {
+        .Box { half, .. } => half.long(),
+        .Tube { low, high, half, .. } => { let r = low.max(high); (r * r + half * half).sqrt() },
+        .Ball { half } => half.x.max(half.y.max(half.z)),
+        .Hull { long, high, .. } => (long * long + high * high * 1.6).sqrt(),
+        .Land { wide, high, .. } => wide * 1.3 + high,
+    }
+}
+
+@inline
+priv fn Piece.gap(p: Piece, at: V) -> f64 {
+    let inside = p.turn.into(at.minus(p.at))
+    let d = p.form.gap(inside)
+    if p.torn < -999.0 { return d }
+    let teeth = (inside.x * 0.9).sin() * 1.6 + (inside.x * 2.3 + inside.z).sin() * 1.1
+    d.max((p.torn + teeth - inside.y) * 0.6)
+}
+
+priv fn Piece.normal(p: Piece, at: V) -> V {
+    let e = 0.12
+    let base = p.gap(at)
+    v(p.gap(v(at.x + e, at.y, at.z)) - base, p.gap(v(at.x, at.y + e, at.z)) - base, p.gap(v(at.x, at.y, at.z + e)) - base).unit()
+}
+
+// Is there a piece between this point and the light?
+priv fn hidden(pieces: [Piece], reaches: [f64], at: V, light: V) -> bool {
+    for i in 0u64..pieces.len() {
+        let p = pieces[i]
+        if p.thin || p.skin is .Glow { .. } { continue }
+        let to = p.at.minus(at)
+        let along = to.dot(light)
+        let r = reaches[i]
+        if along < -r { continue }
+        if to.dot(to) - along * along > r * r { continue }
+        let t = (along - r).max(0.0)
+        let end = along + r
+        for _ in 0..40 {
+            let d = p.gap(at.plus(light.scaled(t)))
+            if d < 0.03 { return true }
+            t += d.max(0.08)
+            if t > end { break }
+        }
+    }
+    false
+}
+
+/// Something on the water: how light it is, or nothing.
+priv fn Floor.level(f: Floor, p: V, levels: u64) -> Option<u64> {
+    let last = levels - 1
+    match f {
+        .Nothing => .None,
+        .Shore { wide, high, seed, time } => {
+            let h = land(p.x, p.y, wide, high, seed)
+            if h > 0.05 { return .None }
+            let wave = (std.f64.TAU * time).sin() * 0.5 + 0.5
+            let rough = noise(p.x * 0.35, p.y * 0.35, seed + 3) * 0.28
+            // A line of foam that breathes, a thin second one, then clear water.
+            let line = -0.10 - 0.22 * wave
+            if h + rough * 0.6 > line { return .Some(last) }
+            let second = -0.78 - 0.16 * (1.0 - wave)
+            if h + rough > second && h + rough < second + 0.13 { return .Some(last - 1) }
+            if h > -0.85 + rough { return .Some(last - 2) }
+            .None
+        },
+        .Ring { long, wide, time } => {
+            let angle = p.y.atan2(p.x)
+            let far = ((p.x / wide) * (p.x / wide) + (p.y / long) * (p.y / long)).sqrt()
+            let wave = (angle * 5.0 + std.f64.TAU * time).sin() * 0.05 + (angle * 9.0 - std.f64.TAU * time).sin() * 0.03
+            let k = far + wave
+            if k < 1.0 { return .Some(last) }
+            if k > 1.17 && k < 1.24 && (angle * 3.0 + std.f64.TAU * time).sin() > -0.2 { return .Some(last - 1) }
+            .None
+        },
+        .Wake { long, wide, time } => {
+            if p.y > 1.0 || p.y < -long { return .None }
+            let k = (-p.y / long).max(0.0)
+            let open = wide * (0.42 + 0.95 * k.pow(0.8))
+            let (x, run) = (p.x.abs(), -p.y * std.f64.TAU / 9.0 - std.f64.TAU * time)
+            // Two arms that open, thinner and then broken.
+            let scallop = run.sin()
+            let arm = x - open - scallop * 0.55 * (0.5 + k)
+            let thick = 2.3 * (1.0 - k).pow(0.7)
+            if arm < 0.4 && arm > -thick && scallop > 2.6 * k - 2.1 { return .Some(if arm > -thick * 0.62 && k < 0.66 { last } else { last - 1 }) }
+            // Boiling water between them, which calms down.
+            let inside = open - 1.0
+            if x > inside { return .None }
+            let boil = (x * 1.15 + 1.9 * (run * 0.5 + x * 0.25).sin()).sin() + (run + x * 0.9).sin()
+            if boil > 0.55 + 2.0 * k { return .Some(if k < 0.22 { last } else { last - 1 }) }
+            if k < 0.80 + 0.14 * scallop - x / wide * 0.16 { return .Some(if boil > -0.6 + k * 1.6 { last - 2 } else { last - 3 }) }
+            .None
+        },
+        .Shock { radius, width } => {
+            let far = (p.x * p.x + p.y * p.y).sqrt()
+            if (far - radius).abs() < width { .Some(last) } else { .None }
+        },
+    }
+}
+
+priv struct Seen { piece: Vec<u64>, light: Vec<f64>, near: Vec<f64>, wet: Vec<bool>, dots: Vec<Dot> }
+
+@derive(Copy)
+priv struct Hit { piece: u64, light: f64, near: f64, wet: bool }
+
+pub const FINE: u64 = 3
+
+/// The model, in a picture of `w` by `h` whose point (0, 0, 0) is at `cx`, `cy`.
+/// `levels` is the number of colours of each ramp.
+pub fn draw(model: Model, eye: Eye, w: u64, h: u64, cx: f64, cy: f64, levels: [u64]) -> Vec<Dot> {
+    let rise = radians(eye.rise)
+    let (s, c) = (rise.sin(), rise.cos())
+    let (right, above, toward) = (v(1.0, 0.0, 0.0), v(0.0, s, c), v(0.0, -c, s))
+    let light = right.scaled(eye.light.x).plus(above.scaled(eye.light.y)).plus(toward.scaled(eye.light.z)).unit()
+    let body = turned(eye.heading, 0.0, 0.0)
+    let pieces = Vec.with_capacity<Piece>(model.pieces.len())
+    let reaches = Vec.with_capacity<f64>(model.pieces.len())
+    for p in model.pieces {
+        let q = p
+        q.at = body.out(p.at)
+        q.turn = body.carry(p.turn)
+        pieces.push(q)
+        reaches.push(p.form.reach() + 0.1)
+    }
+    let n = w * h
+    let seen = Seen { piece: Vec.filled<u64>(n, NONE), light: Vec.filled<f64>(n, 0.0), near: Vec.filled<f64>(n, -999.0), wet: Vec.filled<bool>(n, false), dots: Vec.filled<Dot>(n, Dot { ramp: VOID, level: 0, keep: false }) }
+    let around = Vec.new<u64>()
+    let hits = Vec.new<Hit>()
+    let fine = FINE.to_f64()
+    for j in 0u64..h { for i in 0u64..w {
+        // Only the pieces that can be in this pixel.
+        around.clear()
+        let (mx, my) = (i.to_f64() + 0.5 - cx, cy - j.to_f64() - 0.5)
+        for k in 0u64..pieces.len() {
+            let (dx, dy) = (pieces[k].at.dot(right) - mx, pieces[k].at.dot(above) - my)
+            let r = reaches[k] + 0.8
+            if dx * dx + dy * dy < r * r { around.push(k) }
+        }
+        hits.clear()
+        let (shaded, floored, floor_level) = (0u64, 0u64, 0u64)
+        for b in 0u64..FINE { for a in 0u64..FINE {
+            let x = i.to_f64() + (a.to_f64() + 0.5) / fine - cx
+            let y = cy - j.to_f64() - (b.to_f64() + 0.5) / fine
+            let base = right.scaled(x).plus(above.scaled(y))
+            let (best, which) = (-9999.0f64, NONE)
+            for k in around {
+                let p = pieces[k]
+                let mid = p.at.dot(toward)
+                let (near, far) = (mid + reaches[k], mid - reaches[k])
+                let z = near
+                if near <= best { continue }
+                for _ in 0..70 {
+                    let d = p.gap(base.plus(toward.scaled(z)))
+                    if d < 0.02 { if z > best { best = z; which = k }; break }
+                    z -= d.max(0.03)
+                    if z < far || z < best { break }
+                }
+            }
+            // The water or the ground, when it is looked at from above.
+            let floor_z = if s > 0.01 { -(y * c) / s } else { -99999.0 }
+            let floor = base.plus(toward.scaled(floor_z))
+            if which != NONE {
+                let at = base.plus(toward.scaled(best))
+                let wet = at.z < -0.02
+                let p = pieces[which]
+                let normal = p.normal(at)
+                let value = match p.skin {
+                    .Glow { heat } => heat * 0.62 + normal.dot(toward).max(0.0) * 0.5 * (0.35 + heat * 0.65) - 0.06,
+                    .Flat { level } => (level.to_f64() + 0.5) / 16.0,
+                    _ => {
+                        let dark = hidden(pieces, reaches, at.plus(normal.scaled(0.35)), light)
+                        0.20 + 0.80 * normal.dot(light).max(0.0) * (if dark { 0.25 } else { 1.0 }) + 0.06 * normal.dot(toward)
+                    },
+                }
+                hits.push(Hit { piece: which, light: value, near: best, wet })
+                if !wet { continue }
+            }
+            if s > 0.01 {
+                let inside = body.into(floor)
+                if model.floor.level(inside, levels[model.floor_ramp]) is .Some(level) { floored += 1; floor_level += level; continue }
+                if eye.shadow && which == NONE && hidden(pieces, reaches, floor, light) { shaded += 1 }
+            }
+        } }
+        let here = j * w + i
+        if hits.len() * 2 > FINE * FINE - 1 || hits.len() > 0 && keen(pieces, hits) {
+            // The piece with most samples wins the pixel.
+            let (top, chosen) = (0u64, NONE)
+            for a in hits {
+                let count = 0u64
+                for b in hits { if b.piece == a.piece { count += if pieces[b.piece].keen { 3 } else { 1 } } }
+                if count > top { top = count; chosen = a.piece }
+            }
+            let (sum, near, count, wet) = (0.0f64, 0.0f64, 0.0f64, 0u64)
+            for a in hits { if a.piece == chosen { sum += a.light; near += a.near; count += 1.0; if a.wet { wet += 1 } } }
+            seen.piece[here] = chosen
+            seen.light[here] = sum / count
+            seen.near[here] = near / count
+            seen.wet[here] = wet.to_f64() * 2.0 > count
+            if seen.wet[here] && floored * 2 > FINE * FINE { seen.piece[here] = NONE }
+        }
+        if seen.piece[here] == NONE {
+            if floored * 2 > FINE * FINE - 1 { seen.dots[here] = Dot { ramp: model.floor_ramp.to_u8(), level: (floor_level / floored).to_u8(), keep: false } }
+            else if shaded * 2 > FINE * FINE { seen.dots[here] = Dot { ramp: SHADE, level: 0, keep: false } }
+        }
+    } }
+    finish(mut seen, pieces, eye, toward, w, h, cx, cy, levels)
+    seen.dots
+}
+
+priv fn keen(pieces: [Piece], hits: [Hit]) -> bool {
+    let n = 0u64
+    for h in hits { if pieces[h.piece].keen { n += 1 } }
+    n * 3 > FINE * FINE - 1
+}
+
+// Levels, edges between pieces, then the outline.
+priv fn finish(mut seen: Seen, pieces: [Piece], eye: Eye, toward: V, w: u64, h: u64, cx: f64, cy: f64, levels: [u64]) {
+    let side = if eye.light.x < 0.0 { 1i64 } else { -1i64 }
+    let steps: [(i64, i64, bool); 4] = [(-side, 0, true), (0, -1, true), (side, 0, false), (0, 1, false)]
+    for j in 0u64..h { for i in 0u64..w {
+        let here = j * w + i
+        let k = seen.piece[here]
+        if k == NONE { continue }
+        let p = pieces[k]
+        let value = seen.light[here]
+        let (raised, lowered) = (false, false)
+        if !(p.skin is .Glow { .. }) {
+            for (dx, dy, lit) in steps {
+                let (x, y) = (i.to_i64() + dx, j.to_i64() + dy)
+                if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { continue }
+                let there = y.to_u64() * w + x.to_u64()
+                let other = seen.piece[there]
+                if other == NONE { if lit && dy == 0 || lit { raised = true }; continue }
+                if pieces[other].family == p.family { continue }
+                let step = seen.near[there] - seen.near[here]
+                if lit && step > 0.9 { lowered = true }
+                if lit && step < -0.9 { raised = true }
+            }
+        }
+        let ramp = p.ramp
+        if p.skin is .Ground {
+            let at = ground_at(i, j, seen.near[here], toward, cx, cy)
+            let high = at.z + (noise(at.x * 0.5, at.y * 0.5, 11) - 0.5) * 0.9
+            let steep = 1.0 - p.normal(at).z
+            ramp = if high < 1.55 { ramp } else if steep > 0.42 { ramp + 2 } else { ramp + 1 }
+            // Tufts and stones, so that a flat ground is not one colour.
+            let speck = chance(at.x.floor().to_i64(), at.y.floor().to_i64(), 23)
+            if speck > 0.93 { value += 0.2 } else if speck < 0.06 { value -= 0.2 }
+        }
+        let count = levels[ramp]
+        let level = (value * count.to_f64()).floor() + p.bias
+        if p.skin is .Flat { level: flat } { level = flat.to_f64() }
+        else {
+            if lowered { level -= 1.0 } else if raised { level += 1.0 }
+            if p.skin is .Planks { step } {
+                let at = p.turn.into(ground_at(i, j, seen.near[here], toward, cx, cy).minus(p.at))
+                if (at.x / step + 100.5).fract() * step < 0.9 { level -= 1.0 }
+            }
+        }
+        if seen.wet[here] { level = (level - 2.0).max(0.0).min(1.0); ramp = levels.len() - 1 }
+        seen.dots[here] = Dot { ramp: ramp.to_u8(), level: level.max(0.0).min((levels[ramp] - 1).to_f64()).to_u8(), keep: p.keen }
+    } }
+    if !eye.outline { return }
+    let inked = Vec.new<u64>()
+    for j in 0u64..h { for i in 0u64..w {
+        let here = j * w + i
+        if seen.piece[here] != NONE && !seen.wet[here] { continue }
+        for (dx, dy, _) in steps {
+            let (x, y) = (i.to_i64() + dx, j.to_i64() + dy)
+            if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { continue }
+            let there = y.to_u64() * w + x.to_u64()
+            let k = seen.piece[there]
+            if k != NONE && !seen.wet[there] && !(pieces[k].skin is .Glow { .. }) && !(pieces[k].skin is .Ground) { inked.push(here); break }
+        }
+    } }
+    for k in inked { seen.dots[k] = Dot { ramp: INK, level: 0, keep: false } }
+}
+
+priv fn ground_at(i: u64, j: u64, near: f64, toward: V, cx: f64, cy: f64) -> V {
+    let above = v(0.0, toward.z, -toward.y)
+    v(i.to_f64() + 0.5 - cx, 0.0, 0.0).plus(above.scaled(cy - j.to_f64() - 0.5)).plus(toward.scaled(near))
+}
+
+/// Where a place of the model falls in the picture.
+pub fn place(eye: Eye, at: V, cx: f64, cy: f64) -> (f64, f64) {
+    let rise = radians(eye.rise)
+    let p = turned(eye.heading, 0.0, 0.0).out(at)
+    (cx + p.x, cy - (p.y * rise.sin() + p.z * rise.cos()))
+}
