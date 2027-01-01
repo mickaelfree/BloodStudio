@@ -61,7 +61,7 @@ Une ligne `pays` suffit : les niveaux vont alors sur une carte où l'on choisit,
 | --- | --- |
 | finir avec les pouvoirs promis, aucun sans ligne `avec` | sinon refusé, avec la ligne et la colonne du plus loin atteint |
 | finir aussi en courant 8 % moins vite et en sautant 4 % moins fort | « trop juste » |
-| finir avec les pouvoirs gagnés avant | la partie `play/Monde.play` est faite de ces touches |
+| finir avec les pouvoirs gagnés avant | la partie `play/Monde.play` appuie sur ces touches (`hold`), à l'écran du joueur, qui les envoie au serveur |
 | toucher chaque pièce, secret et pouvoir | `plus_tard` et `secret` disent ce qui demande un pouvoir de plus |
 
 **Le juge** (`lettres/juge.blood`) rejoue chaque seconde avec douze mains en avance ou en retard. `courbe` dit combien tombent, `avis` nomme les pics, les endroits morts, ce qui est court ou long.
@@ -95,7 +95,6 @@ Essais : `cd studio && blood test niveau` ; `blood test variant` après un chang
 - Le simulateur donne un toucher et sa fin d'un coup : un pouce qui glisse d'une flèche à l'autre n'est pas prouvé.
 - `studio robot` atteint tout dans chaque niveau seul. Dans les trois bout à bout (630 studs), sa grille est trop grosse et il dit ne pas atteindre les drapeaux.
 - `studio ux` prend les trois boutons du pouce pour une gêne : il ne sait pas que le joystick de Roblox est éteint.
-- La fenêtre et `studio replay` dessinent leur figure par-dessus le héros, même quand un script l'a rendue transparente.
 - La miniature et la bande-annonce de `studio make` cadrent mal une carte aussi longue : leur caméra ne connaît pas encore la vue de côté. Les images justes viennent de la fenêtre, `--gestes` et `--image`.
 - Dans une variante, un dessin changé dans `pixels/` est gardé, mais la carte n'est pas repeinte.
 - Un monde : lire les temps des amis d'un autre serveur passe par `GetFriendsAsync`, que le simulateur n'a pas. Entre amis du même serveur, c'est prouvé.
