@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 6b of the runtime for existing games: effects, lights, highlights and
+// the sky, told to the window as docs/PLAY.md says. An object is told when a
+// script or the file puts it in the world, and again when a script changes it.
+// Each one is told at most once at each step.
+namespace sim
+
+priv const EXISTING_EFFECTS: str = r##"
+do
+local due = {}        -- effects and highlights that changed
+local calls = {}      -- Emit and Clear, in order
+local halos = {}      -- every Highlight that is told
+local halosStale = false
+local sky, skyDue = false, {} -- nothing is told of the sky until a script changes it
+local looks = {}
+
+local function queue(item, data)
+	if data.vfxDue then return end
+	data.vfxDue = true
+	table.insert(due, item)
+end
+-- An attachment moved: what hangs from it, and from the attachments in it.
+local function unhook(data)
+	for thing in data.hooked or {} do
+		if thing[1].locked then data.hooked[thing] = nil else queue(thing, thing[1]) end
+	end
+	for _, below in data.children do
+		local kind = below[1].info.vfx
+		if kind == "hook" then unhook(below[1]) elseif kind == "effect" then queue(below, below[1]) end
+	end
+end
+function vfx.touch(item, data, kind)
+	if kind == "hook" then unhook(data)
+	elseif kind == "sky" then
+		if not data.skyDue then
+			data.skyDue = true
+			table.insert(skyDue, item)
+		end
+	else queue(item, data) end
+end
+-- A part came, left or changed its model.
+function vfx.part(data)
+	if halosStale or #halos == 0 then return end
+	if data.inHalo then halosStale = true return end
+	while data do
+		if data.haloTop then halosStale = true return end
+		data = data.parent and data.parent[1]
+	end
+end
+function vfx.relook(item, data)
+	data.relook = true
+	if live and not data.lookDue then
+		data.lookDue = true
+		table.insert(looks, item)
+	end
+end
+function vfx.emit(item, count)
+	if not live then return end
+	count = clamp(floor(tonumber(count) or 16), 0, 10000)
+	if count > 0 then
+		table.insert(calls, { item, count })
+		item[1].bursts = true
+		queue(item, item[1])
+	end
+end
+function vfx.clear(item) if live and item[1].vfxLine then table.insert(calls, { item }) end end
+
+-- A value as the files of Roblox hold it (docs/ROBLOX.md): its type and its text.
+local function joined(list)
+	for i, v in list do
+		if v - v ~= 0 then return nil end
+		list[i] = string.format("%.7g", v + 0)
+	end
+	return table.concat(list, " ")
+end
+local function frameText(m) return joined({ m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12] }) end
+local writers = {
+	boolean = function(v) return "bool", v and "true" or "false" end,
+	number = function(v) return "float32", joined({ v }) end,
+	string = function(v)
+		v = string.gsub(string.gsub(string.gsub(string.gsub(v, "\\", "\\\\"), "\n", "\\n"), "\t", "\\t"), "\r", "\\r")
+		return "string", (string.gsub(v, "%c", " "))
+	end,
+	Color3 = function(v) return "Color3", joined({ v.R, v.G, v.B }) end,
+	Vector3 = function(v) return "Vector3", joined({ v.X, v.Y, v.Z }) end,
+	Vector2 = function(v) return "Vector2", joined({ v.X, v.Y }) end,
+	NumberRange = function(v) return "NumberRange", joined({ v.Min, v.Max }) end,
+	EnumItem = function(v)
+		local n = rawget(v, "Value")
+		return "Enum", n and rawTostring(n)
+	end,
+	NumberSequence = function(v)
+		local list = {}
+		for _, key in v.Keypoints do for _, n in { key.Time, key.Value, key.Envelope } do table.insert(list, n) end end
+		return "NumberSequence", joined(list)
+	end,
+	ColorSequence = function(v)
+		local list = {}
+		for _, key in v.Keypoints do for _, n in { key.Time, key.Value.R, key.Value.G, key.Value.B, 0 } do table.insert(list, n) end end
+		return "ColorSequence", joined(list)
+	end,
+}
+-- The properties of an object, in the order of their names. `whole` adds the
+-- first values of a new object, which a file leaves out.
+local function wordsOf(data, whole)
+	local all = data.common and table.clone(data.common) or whole and table.clone(data.info.props) or {}
+	for key, value in data.props do all[key] = value end
+	local names = {}
+	for key in all do if key ~= "Archivable" then table.insert(names, key) end end
+	table.sort(names)
+	local out = {}
+	for _, key in names do
+		local write = writers[typeof(all[key])]
+		if not write then continue end
+		local kind, words = write(all[key])
+		if words then table.insert(out, "\t" .. key .. "\t" .. kind .. "\t" .. words) end
+	end
+	return table.concat(out)
+end
+
+-- The part an effect hangs from, and its place on it: "" is the part itself.
+local function hookOf(thing, place)
+	if not isInstance(place) then return nil end
+	local data = dataOf(place)
+	if data.part then return data.inWorld and not data.locked and place or nil, "" end
+	local frame = nil
+	while data.info.is.Attachment do
+		data.hooked = data.hooked or {}
+		data.hooked[thing] = true
+		local own = read(place, data, "CFrame")
+		frame = frame and own * frame or own
+		place = data.parent
+		if not place then return nil end
+		data = dataOf(place)
+		if data.part then
+			local words = frameText(frame)
+			return words and data.inWorld and not data.locked and place or nil, words
+		end
+	end
+	return nil
+end
+local function effectLine(item, data, out)
+	if data.locked or not data.inWorld then return nil end
+	if read(item, data, "Enabled") == false and not data.vfxLine and not data.bursts then return nil end
+	local host, frame, far, farFrame
+	if data.info.is.Beam or data.info.is.Trail then
+		host, frame = hookOf(item, read(item, data, "Attachment0"))
+		far, farFrame = hookOf(item, read(item, data, "Attachment1"))
+		if not far then return nil end
+	else host, frame = hookOf(item, data.parent) end
+	if not host then return nil end
+	__hold(host, out)
+	if far then __hold(far, out) end
+	return data.class .. "\t" .. number(host) .. "\t" .. frame .. "\t" .. (far and number(far) or 0) .. "\t" .. (farFrame or "") .. wordsOf(data, true)
+end
+
+local function halo(item, data)
+	if data.haloOf then
+		data.haloOf[1].haloTop = nil
+		data.haloOf = nil
+	end
+	if data.locked or not data.inGame or read(item, data, "Enabled") == false then return nil end
+	if not data.inWorld then
+		local up = data.parent
+		while up and not up[1].info.is.BasePlayerGui do up = up[1].parent end
+		if not up then return nil end
+	end
+	local top = read(item, data, "Adornee") or data.parent
+	if not isInstance(top) or top[1].locked then return nil end
+	data.haloOf = top
+	top[1].haloTop = true
+	local list, said = partsOf(top), {}
+	if top[1].part then table.insert(list, 1, top) end
+	local pieces = {}
+	for _, piece in list do
+		local about = piece[1]
+		if not about.inWorld then continue end
+		about.inHalo = true
+		-- The window draws the characters: it gets the name.
+		local who = about.body and __holder(about.body)
+		local word = who and "@" .. select(2, writers.string(who.Name)) or number(piece)
+		if not said[word] then
+			said[word] = true
+			table.insert(pieces, word)
+		end
+	end
+	if #pieces == 0 then return nil end
+	local function shade(color, part)
+		local c = read(item, data, color)
+		return string.format("%d\t%d\t%d\t%.4g", byte(c.R), byte(c.G), byte(c.B), 1 - clamp(read(item, data, part), 0, 1))
+	end
+	return (read(item, data, "DepthMode").Value == 0 and 1 or 0) .. "\t" .. shade("FillColor", "FillTransparency") .. "\t" .. shade("OutlineColor", "OutlineTransparency") .. "\t" .. table.concat(pieces, "\t")
+end
+
+local function shownSky(item, data)
+	if data.locked or not data.inGame then return false end
+	if data.class == "Lighting" then return true end
+	local up = data.parent
+	if data.class == "Clouds" then return up[1].class == "Terrain" end
+	return up[1].class == "Lighting" or up == workspaceItem.CurrentCamera
+end
+local function tellSky(out)
+	local list = skyDue
+	if #list == 0 then return end
+	skyDue = {}
+	if not sky then
+		-- The first change: the window forgets the sky of the file.
+		sky, list = true, { service("Lighting") }
+		local terrain = base.FindFirstChildOfClass(workspaceItem, "Terrain")
+		for _, top in { service("Lighting"), workspaceItem.CurrentCamera, terrain } do
+			for _, item in top[1].children do if item[1].info.vfx == "sky" then table.insert(list, item) end end
+		end
+	end
+	for _, item in list do
+		local data = dataOf(item)
+		data.skyDue = nil
+		if shownSky(item, data) then
+			local line = data.class .. wordsOf(data)
+			if line ~= data.vfxLine then
+				data.vfxLine = line
+				table.insert(out, "weather\t" .. number(item) .. "\t" .. line)
+			end
+		elseif data.vfxLine then
+			data.vfxLine = nil
+			table.insert(out, "unweather\t" .. data.id)
+			numbered[data.id] = nil
+		end
+	end
+end
+
+-- Everything of the file, when the play starts.
+function vfx.start()
+	for _, item in base.GetDescendants(root) do
+		local kind = item[1].info.vfx
+		if kind == "effect" or kind == "mark" then queue(item, item[1]) end
+	end
+end
+-- The lines of this step. Called before the parts are told, and said after.
+function vfx.lines()
+	local out = {}
+	local list = due
+	due = {}
+	for _, item in list do
+		local data = dataOf(item)
+		data.vfxDue = nil
+		local isMark = data.info.vfx == "mark"
+		if isMark then
+			local at = table.find(halos, item)
+			if data.locked then if at then table.remove(halos, at) end
+			elseif not at then table.insert(halos, item) end
+			halosStale = true
+			continue
+		end
+		local line = effectLine(item, data, out)
+		if line == data.vfxLine then continue end
+		data.vfxLine = line
+		if line then table.insert(out, "effect\t" .. number(item) .. "\t" .. line)
+		else
+			table.insert(out, "uneffect\t" .. data.id)
+			numbered[data.id] = nil
+		end
+	end
+	for _, item in list do
+		local data = item[1]
+		if data.info.vfx == "mark" and data.locked and data.vfxLine then
+			data.vfxLine = nil
+			table.insert(out, "unmark\t" .. data.id)
+			numbered[data.id] = nil
+		end
+	end
+	if halosStale then
+		halosStale = false
+		for _, item in halos do
+			local data = dataOf(item)
+			local line = halo(item, data)
+			if line == data.vfxLine then continue end
+			data.vfxLine = line
+			if line then table.insert(out, "mark\t" .. number(item) .. "\t" .. line)
+			else table.insert(out, "unmark\t" .. data.id) end
+		end
+		-- Two highlights can share a model.
+		for _, item in halos do if item[1].haloOf then item[1].haloOf[1].haloTop = true end end
+	end
+	local said = calls
+	calls = {}
+	for _, call in said do
+		local data = call[1][1]
+		data.bursts = nil
+		if data.vfxLine then table.insert(out, call[2] and "burst\t" .. data.id .. "\t" .. call[2] or "clean\t" .. data.id) end
+	end
+	tellSky(out)
+	return out
+end
+-- Said after the parts: a new part has the look of its model until then.
+function vfx.say(out)
+	for _, line in out do say(line) end
+	local list = looks
+	looks = {}
+	for _, item in list do
+		local data = dataOf(item)
+		if data.locked then continue end
+		if not data.line then
+			table.insert(looks, item)
+			continue
+		end
+		data.lookDue = nil
+		local line = read(item, data, "Material").Value .. "\t" .. string.format("%.4g", read(item, data, "Reflectance"))
+		if line ~= data.lookLine then
+			data.lookLine = line
+			say("look\t" .. data.id .. "\t" .. line)
+		end
+	end
+end
+end
+"##
