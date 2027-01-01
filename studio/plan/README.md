@@ -59,7 +59,7 @@ Quatre cœurs, sans vidéo, cinq genres à tour de rôle, le 1er janvier 2027 :
 | --- | --- | --- | --- | --- | --- |
 | 1 | 1 | 10,2 s | 5,8 | 185 Mo | 0 s |
 | 10 | 10 | 36,2 s | 16,5 | 731 Mo | 9,3 s |
-| 100 | 100 | 330,5 s | 18,1 | 725 Mo | 148,0 s |
+| 100 | 100 | 316,9 s | 18,9 | 739 Mo | 149,5 s |
 
 Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le processeur : `studio note` prend les deux tiers du travail. Refaire : `build/studio plan palier 100 DOSSIER tests/game/*.fiche`.
 
