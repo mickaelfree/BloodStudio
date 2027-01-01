@@ -22,6 +22,7 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 | --- | --- |
 | `--root DOSSIER` | les jeux sont dedans ; sans elle, le dossier courant |
 | `--only games/MonJeu` | un seul jeu : les outils ne demandent plus `project` et ne peuvent pas en nommer un autre |
+| `--groups juger,images` | seulement les outils de ces groupes, et `base` |
 | `--read-only` | rien qui change un jeu ou son `build/` |
 | `--help` | la liste des capacités |
 
@@ -29,10 +30,65 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 
 1. `game_sheet` montre une fiche. `game` en fait le jeu, construit et joué.
 2. `play`, `note`, `next` disent ce qui va et quoi faire ensuite.
-3. `context` dit où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr.
-4. `replay` revoit une partie : un instant, l'histoire d'un joueur ou d'un objet, ce qu'une valeur changée fait.
-5. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix.
-6. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
+3. `board` montre une partie en douze moments, `see` une image.
+4. `context` dit où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr.
+5. `replay` revoit une partie : un instant, l'histoire d'un joueur ou d'un objet, ce qu'une valeur changée fait.
+6. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix.
+7. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
+
+## Les groupes : ne charger que son travail
+
+La liste des outils est lue par l'IA à chaque session. `--groups` la réduit ; `base` est toujours là. Mesuré sur les octets de la réponse à `tools/list`, tous les programmes construits (`blood` absent du PATH : trois outils de moins) :
+
+| Session | Outils | Octets |
+| --- | --- | --- |
+| avant les groupes, tout | 49 | 26548 |
+| tout | 101 | 58118 |
+| `--groups base` | 21 | 10302 |
+| `--groups juger` | 26 | 13457 |
+| `--groups monde` | 32 | 17273 |
+| `--groups morceaux` | 25 | 12024 |
+| `--groups variantes` | 28 | 14247 |
+| `--groups ecrans` | 30 | 14853 |
+| `--groups images` | 29 | 14848 |
+| `--groups formes` | 29 | 15636 |
+| `--groups sons` | 31 | 16722 |
+| `--groups atelier` | 33 | 18752 |
+| `--groups roblox` | 27 | 13024 |
+
+Un outil d'un autre groupe répond en disant avec quoi relancer. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
+
+## Voir les images
+
+Une réponse porte l'image elle-même (contenu `image` du protocole), à côté du texte :
+
+- `see` : une image du jeu, PNG, JPEG ou WebP, réduite à `width` points, 768 sans rien, 1600 au plus.
+- `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, 1280 points de large, 176 Ko.
+- `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
+
+`image` dit son chemin, sa taille et ses octets, ceux envoyés et ceux du fichier entier (`full`). L'image part en PNG, ou en JPEG quand il pèse moins de la moitié. Quand elle est déjà assez petite, le fichier part tel quel.
+
+## Ce qui n'est pas un outil
+
+Un nom inconnu donne les plus proches. Un nom d'avant donne le nouveau. Et une commande du studio qui reste dehors répond avec la ligne exacte à lancer et pourquoi :
+
+| Commande | Pourquoi |
+| --- | --- |
+| `build/studio versions games/NOM` | il parle au réseau avec la clé du propriétaire |
+| `build/studio stats games/NOM` | il parle au réseau avec la clé du propriétaire |
+| `build/studio assets games/NOM` | il parle au réseau avec la clé du propriétaire |
+| `build/studio sync games/NOM` | il reçoit de Git par le réseau |
+| `build/studio share games/NOM` | il publie sur Git |
+| `build/studio plan IDEE.txt DOSSIER` | il écrit des tâches pour plusieurs agents, dans un dossier qui n'est pas un jeu, et « plan usine » prend toute la machine |
+| `build/studio compat .` | il lance les épreuves du studio sur des fichiers Roblox ; rien à lire pour un jeu |
+| `build/studio swarm .` | il sert à faire le studio, pas un jeu |
+| `build/studio pack --help` | il sert à faire le studio, pas un jeu |
+| `build/studio proof --all` | il sert à faire le studio, pas un jeu |
+| `build/studio cost games/NOM --session FICHIER` | il lit le journal d'une session, hors des jeux |
+| `build/studio desk games/NOM` | il ouvre une fenêtre |
+| `build/bloodstudio-audio ai --prompt TEXTE --out FICHIER` | il appelle un service payant avec une clé |
+| `python3 tools/mesh_pipeline.py blender --in FICHIER --out FICHIER` | il demande Blender, un programme d'ailleurs |
+| `python3 tools/mesh_pipeline.py blender-status` | il demande Blender, un programme d'ailleurs |
 
 ## Le registre
 
@@ -43,6 +99,9 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 ```
 
 - `input` : des noms de `PARAMS`, avec `!` quand il le faut.
+- `input` prend aussi les seules valeurs permises : `format!=wav|ogg|mp3`.
+- `group` et `picture` : son groupe, et `true` si sa réponse porte l'image qu'elle nomme.
+- `words` : un premier mot `=bloodstudio-audio` lance ce programme au lieu de `studio`. `{x:/--y}` est un chemin dans le jeu, `{x:=z}` vaut z sans rien, `{x:?a=--b,c=--d}` choisit ; `<{x:/}` donne un fichier à lire au programme, `>{x:/}` range sa réponse dans un fichier.
 - `words` : `{x}` est l'argument x. `{x:--y}` donne `--y` et sa valeur s'il est là, `{x:!--y}` donne `--y` s'il n'est pas là. Vide : le serveur le fait lui-même.
 - `needs` : `?` après un programme qui peut n'être encore qu'une place réservée, `~` devant un programme cherché dans le PATH.
 - L'exemple est lancé par les tests. Une ligne fausse ne passe pas. Un exemple long a sa partie dans `PARTS` (`register_tests.blood`), pour tenir dans les 30 s d'un test.
@@ -51,11 +110,11 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 | Droit | Ce qu'il touche | Annulé pendant le travail |
 | --- | --- | --- |
 | lire | rien, sauf une réponse longue rangée dans `build/mcp/` | arrêté |
-| construire | `build/` seulement | arrêté |
+| construire | `build/` seulement ; `out` et `preview` y sont toujours | arrêté |
 | changer | les sources du jeu | finit, pour ne pas laisser un jeu à moitié écrit ; la réponse n'est pas envoyée |
 | accord | rien : sortirait de la machine | arrêté |
 
-`capabilities` donne l'état de chacune : `ready`, `unavailable` avec `why` et `check` (la commande pour le voir), `read_only`, `one_game` (fermée par `--only`) ou `approval_required`. Avec `name`, toute sa ligne. `tools/list` ne montre que ce qui marche maintenant.
+`capabilities` donne l'état de chacune : `ready`, `unavailable` avec `why` et `check` (la commande pour le voir), `read_only`, `one_game` (fermée par `--only`), `not_loaded` (fermée par `--groups`), `command_line`, `renamed` ou `approval_required`. Avec `name`, toute sa ligne. `tools/list` ne montre que ce qui marche maintenant.
 
 ## Ce qui est garanti
 
@@ -124,9 +183,10 @@ Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `docu
 - Un serveur tué par SIGKILL ne peut pas arrêter le programme en cours : il finit seul.
 - Un lien posé par un autre programme entre la vérification et le travail n'est pas vu.
 - Une annulation de `make` laisse un `build/` incomplet : le relancer.
-- Les outils d'images, de sons, de modèles 3D et de traduction du serveur Node (`render_photo`, `audio_*`, `sculta_*`, `ui_*`, `vfx_*`, `interior_*`, `thumbs_*`, `craft_*`, `transpile_blood`) ne sont pas encore ici. Le serveur Node reste donc en place.
-- `share`, `sync`, `versions`, `assets` et `stats` parlent au réseau : ils restent sur la ligne de commande.
-- Laissés aussi sur la ligne de commande : `plan` (il écrit des tâches pour plusieurs agents, dans un dossier qui n'est pas un jeu et que `read` n'ouvre pas ; `plan usine` prend toute la machine), `compat`, `pack`, `proof` et `swarm` (ils servent à faire le studio, pas un jeu), `map` (`theme` et `game` font déjà la carte), `lang`, `texture`, `pixel`, `vfx`, `anim`, `model` et `film` (pas encore étudiés ici). `api` n'est qu'une place réservée.
+- Un projet Rojo seul (`*.project.json`, sans `studio.game`) se lit et se change ; `build` et `play` le refusent.
+- `board` montre ce que dessine `replay` : les images d'un écran y sont grises, et l'écran est celui du premier joueur.
+- `ui_preview` montre le fichier seul : un texte mis par un script n'y est pas. Pour juger un écran en jeu : `board`, `replay` avec `at`, ou `ux`.
+- Une forme de `models/` ou un `.obj` peut nommer un autre fichier de forme (`import("…")`) : c'est `sculta-blood` qui l'ouvre, même hors du jeu, dans `model` comme dans `build`.
 - `variant_take`, `take`, et le premier `theme` ou `world` d'un jeu ne se défont pas d'un coup : faire `copy` avant.
 
 ## Les deux protocoles
@@ -156,7 +216,7 @@ Chaque règle de 2026-07-28 qui touche un serveur d'outils sur l'entrée standar
 
 Ne nous touchent pas : HTTP, ressources, modèles de texte, journal, questions au client (-32021), abonnements. Une ligne dont l'`id` ne se lit pas reçoit `"id":null`, comme JSON-RPC le veut ; le schéma de 2026 voudrait qu'il soit absent.
 
-**Un client d'aujourd'hui reçoit les mêmes octets.** Une seule réponse change : une demande autre que `ping` envoyée avant `initialize` était refusée par -32002, elle l'est par -32602. Entre `initialize` et `notifications/initialized`, rien ne change.
+**Un client d'aujourd'hui reçoit les mêmes octets**, à part la liste et le guide, qui ont grandi. Une seule autre réponse change : une demande autre que `ping` envoyée avant `initialize` était refusée par -32002, elle l'est par -32602. Entre `initialize` et `notifications/initialized`, rien ne change.
 
 ## Pourquoi pas `pkg/mcp`
 
@@ -171,12 +231,12 @@ Le protocole utile ici tient dans `protocol.blood`. Pour passer au paquet : reno
 
 ## Preuves
 
-`cd studio && blood test mcp`, après `make game-tools` : un client en Blood (`client_tests.blood`) mène les vrais programmes, sans Node dans leur PATH. Une fiche devient un jeu, il est joué, noté, changé, cassé, réparé, corrigé et construit deux fois à l'identique. Puis l'enfermement, les conflits, l'annulation, l'arrêt et chaque exemple du registre, en onze parts qui tournent en même temps. Ce que le registre dit de l'annulation de `theme`, `world` et `variant` est refait, fichier par fichier.
+`cd studio && blood test mcp`, après `make game-tools` : un client en Blood (`client_tests.blood`) mène les vrais programmes, sans Node dans leur PATH. Une fiche devient un jeu, il est joué, noté, changé, cassé, réparé, corrigé et construit deux fois à l'identique. Puis l'enfermement, les conflits, l'annulation, l'arrêt et chaque exemple du registre, en quinze parts qui tournent en même temps. Pour chaque outil qui dessine, l'image reçue est ouverte, mesurée, et ne doit pas être d'une seule couleur. Ce que le registre dit de l'annulation de `theme`, `world` et `variant` est refait, fichier par fichier.
 
 `node_tests.blood` pose 27 demandes à ce serveur et à celui de Node : ouverture, découverte, erreurs, droits, lecture et changement ont le même sens, et le fichier changé a les mêmes octets. Sans Node sur la machine, le test garde ce côté-ci et écrit que le témoin n'a pas été interrogé.
 
 Différences voulues : Node refuse la liste avant l'ouverture par -32002, celui-ci par -32602 ; Node retient ce qui a été lu, celui-ci demande la révision ; Node liste les scripts, celui-ci tous les fichiers.
 
-Mesuré le 1er janvier 2027 sur une machine cloud, sur le même petit projet : ouverture 1,2 ms contre 30 ms, une lecture 0,06 ms contre 0,19 ms, mémoire 2,7 Mo contre 45 Mo. La liste fait 28 Ko pour 52 outils, contre 2,8 Ko pour 6.
+Mesuré le 1er janvier 2027 sur une machine cloud, sur le même petit projet : ouverture 1,2 ms contre 30 ms, une lecture 0,06 ms contre 0,19 ms, mémoire 2,7 Mo contre 45 Mo. La liste faisait alors 28 Ko pour 52 outils, contre 2,8 Ko pour 6 ; voir plus haut pour celle d'aujourd'hui.
 
 Témoins hors du dépôt, le même jour : une même session, 30 réponses, a les mêmes octets avant et après l'ajout de 2026, pour trois versions demandées (la liste a grandi ensuite) ; 16 messages de 2026 sont justes d'après le schéma officiel `schema/2026-07-28/schema.json`. La suite `@modelcontextprotocol/conformance` 0.2.0 n'a pas été lancée : elle ne parle que HTTP et demande un pont.
