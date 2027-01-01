@@ -57,12 +57,31 @@ layer text
 | `count`, `center` | rays | nombre de rayons, leur centre en % de la boîte |
 | `file`, `fit` | image | cover, contain ou stretch |
 | `crop` | image | la partie du fichier à prendre : gauche, haut, largeur, hauteur |
-| `cut` | image | enlève le fond qui touche le bord, force de 1 à 100 (commencer à 10) ; `cut 10 holes` vide aussi les trous |
+| `cut` | image | enlève le fond qui touche le bord, force de 1 à 100 (commencer à 10) ; `cut 10 holes` vide aussi les trous ; voir plus bas |
 | `brightness`, `contrast`, `saturation`, `hue` | image, adjust | -100 à 100 ; hue en degrés, -180 à 180 |
 | `curve` | image, adjust | des points entrée sortie de 0 à 255 : `curve 0 0 70 46 190 214 255 255` ; `curve red …` pour une seule couleur |
 | `text`, `font`, `lines` | text | le texte, sa police, ses lignes au plus |
 
-`layer adjust` change tout ce qui est dessous, dans sa boîte. Le détourage suit la couleur : un fond uni ou un ciel part bien ; un verre transparent ou un sujet de la couleur du fond part avec.
+`layer adjust` change tout ce qui est dessous, dans sa boîte.
+
+## Le détourage
+
+`cut` devine le fond derrière chaque point du sujet, d'après ce qui l'entoure. Un ciel en dégradé, une ombre douce et un fond qui a du grain partent ; les cheveux gardent leur douceur ; un verre devient transparent quand le fond se voit changer à travers lui. Dix images fabriquées au contour connu (`cut_tests.blood`, 40 000 pixels chacune) donnent l'écart, en pixels entiers :
+
+| Image | Avant | Maintenant |
+| --- | --- | --- |
+| fond uni | 12 | 1 |
+| ciel en dégradé | 1816 | 5 |
+| ombre douce au sol | 209 | 9 |
+| verre | 2800 | 142 |
+| cheveux | 2190 | 25 |
+| fond presque de la couleur du héros | 4657 | 15 |
+| ciel et sol | 25 | 3 |
+| fond qui a du grain | 1816 | 46 |
+| héros coupé par le bord | 7634 | 5 |
+| verre, ombre et cheveux ensemble | 3216 | 274 |
+
+Quand ce n'est pas sûr, l'outil garde, le dit sur la ligne d'erreur avec la place, et le montre : `cut 12 doute carte.png` écrit l'image en gris avec, en jaune, ce qui est peut-être un verre ; en rouge, ce qui a presque la couleur du fond ; en bleu, le fond vu dans un trou du sujet (`holes` l'enlève). Un verre devant un fond d'une seule couleur ne se reconnaît pas : il est gardé plein, en rouge. Un fond à motifs (briques, feuillage) se coupe d'après ses couleurs seules : l'outil le dit aussi.
 
 ## Une vignette
 
