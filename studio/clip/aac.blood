@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// AAC-LC: sound in, its bytes out, 1024 instants at a time.
+//
+// Each band of the spectrum is written just finely enough for its error to stay
+// under what the ear hears beside that band. A sudden sound cuts its frame in
+// eight, so that no noise comes before it.
+namespace clip
+
+priv const FRAME: u64 = 1024
+// What the eight short windows leave on each side.
+priv const SIDE: u64 = 448
+priv const LN2: f64 = 0.6931471805599453
+
+/// The turn of a block to its spectrum, for blocks of `n` values.
+pub struct Turn { n: u64, cos: Vec<f64>, sin: Vec<f64>, wcos: Vec<f64>, wsin: Vec<f64>, window: Vec<f64> }
+
+pub fn Turn.new(n: u64) -> Turn {
+    let (c, s, wc, ws, win) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>())
+    for i in 0..n / 2 {
+        let a = std.f64.PI * (8 * i + 1).to_f64() / (8 * n).to_f64()
+        c.push(std.f64.cos(a)); s.push(std.f64.sin(a))
+        let b = 2.0 * std.f64.PI * i.to_f64() / (n / 2).to_f64()
+        wc.push(std.f64.cos(b)); ws.push(std.f64.sin(b))
+    }
+    for i in 0..n { win.push(std.f64.sin(std.f64.PI * (2 * i + 1).to_f64() / (4 * n).to_f64())) }
+    Turn { n, cos: c, sin: s, wcos: wc, wsin: ws, window: win }
+}
+
+/// The spectrum of 2n values, already under their window, to `out[at..at + n]`.
+pub fn Turn.run(t: Turn, x: [f64], mut out: [f64], at: u64) {
+    let n = t.n
+    let q = n / 2
+    // Folded to n values.
+    let u = Vec.filled<f64>(n, 0.0)
+    for i in 0..q {
+        u[i] = -x[3 * q - 1 - i] - x[3 * q + i]
+        u[q + i] = x[i] - x[n - 1 - i]
+    }
+    let (re, im) = (Vec.filled<f64>(q, 0.0), Vec.filled<f64>(q, 0.0))
+    let bits: u64 = 0
+    while (1u64 << bits) < q { bits += 1 }
+    for i in 0..q {
+        let (a, b) = (u[2 * i], u[n - 1 - 2 * i])
+        let to: u64 = 0
+        for k in 0..bits { if (i >> k) & 1 == 1 { to = to | (1u64 << (bits - 1 - k)) } }
+        re[to] = a * t.cos[i] + b * t.sin[i]
+        im[to] = b * t.cos[i] - a * t.sin[i]
+    }
+    let half: u64 = 1
+    while half < q {
+        let jump = q / (2 * half)
+        let start: u64 = 0
+        while start < q {
+            for k in 0..half {
+                let (c, s) = (t.wcos[k * jump], t.wsin[k * jump])
+                let (i, j) = (start + k, start + k + half)
+                let (r, m) = (re[j] * c + im[j] * s, im[j] * c - re[j] * s)
+                re[j] = re[i] - r; im[j] = im[i] - m
+                re[i] += r; im[i] += m
+            }
+            start += 2 * half
+        }
+        half *= 2
+    }
+    for k in 0..q {
+        // The norm doubles its sum.
+        out[at + 2 * k] = 2.0 * (re[k] * t.cos[k] + im[k] * t.sin[k])
+        out[at + n - 1 - 2 * k] = -2.0 * (im[k] * t.cos[k] - re[k] * t.sin[k])
+    }
+}
+
+/// One channel of one frame: values in writing order, and the bands that cut them.
+priv struct Side { x: Vec<f64>, q: Vec<i32>, gain: Vec<i32>, book: Vec<u8> }
+
+pub struct Aac {
+    rate: u32,
+    long: Turn, short: Turn,
+    /// The block before, this one and the next one, left and right.
+    held: [Vec<f64>; 2],
+    /// The mean strength of what came before, to hear a sudden sound.
+    calm: f64, last: [f64; 2],
+    /// Is there a sudden sound around this frame, and around the one before.
+    sudden: bool, was: bool,
+    /// Lower is finer.
+    coarse: f64,
+}
+
+pub fn Aac.new(rate: u32) -> Aac {
+    let empty = Vec.filled<f64>(3 * FRAME, 0.0)
+    Aac { rate, long: Turn.new(FRAME), short: Turn.new(128), held: [empty.clone(), empty], calm: 0.0, last: [0.0, 0.0], sudden: false, was: false, coarse: 1.0 }
+}
+
+/// What a reader needs before the first frame.
+pub fn Aac.config(a: Aac) -> Vec<u8> {
+    let b = Bits.new()
+    b.put(2, 5); b.put(if a.rate == 44100 { 4u32 } else { 3u32 }, 4); b.put(2, 4); b.put(0, 3)
+    b.out
+}
+
+// Takes the next 1024 instants, left and right in turn. Is one sudden between
+// the middle of this block and the middle of the next?
+priv fn Aac.listen(mut a: Aac, pcm: [f32]) -> bool {
+    for c in 0u64..2 {
+        for i in 0..2 * FRAME { a.held[c][i] = a.held[c][FRAME + i] }
+        for i in 0..FRAME { a.held[c][2 * FRAME + i] = if 2 * i + c < pcm.len() { pcm[2 * i + c].to_f64() * 32768.0 } else { 0.0 } }
+    }
+    let found = false
+    for part in 0u64..8 {
+        let sum = 0.0f64
+        for c in 0u64..2 {
+            let prev = a.last[c]
+            for i in 0u64..128 {
+                let v = a.held[c][FRAME + 512 + part * 128 + i]
+                sum += (v - prev) * (v - prev)
+                prev = v
+            }
+            a.last[c] = prev
+        }
+        if sum > 10.0 * a.calm && sum > 2000000.0 { found = true }
+        a.calm = if sum > a.calm { 0.5 * a.calm + 0.5 * sum } else { 0.8 * a.calm + 0.2 * sum }
+    }
+    found
+}
+
+/// Gives 1024 instants and takes a frame. The frame is the one of the block
+/// before these, so the first call only fills the coder and gives nothing.
+pub fn Aac.push(mut a: Aac, pcm: [f32], first: bool) -> Vec<u8> {
+    let next = a.listen(pcm)
+    if first { a.sudden = next; return [] }
+    let kind: u32 = if a.sudden || (a.was && next) { 2 } else if next { 1 } else if a.was { 3 } else { 0 }
+    let out = a.frame(kind)
+    a.was = kind == 2
+    a.sudden = next
+    out
+}
+
+// How the instant `i` of a long window counts.
+priv fn Aac.weight(a: Aac, kind: u32, i: u64) -> f64 {
+    let second = i >= FRAME
+    let k = if second { 2 * FRAME - 1 - i } else { i }
+    if (second && kind != 1) || (!second && kind != 3) { return a.long.window[k] }
+    if k < SIDE { 0.0 } else if k < SIDE + 128 { a.short.window[k - SIDE] } else { 1.0 }
+}
+
+// The spectrum of one channel: 1024 values, or eight times 128.
+priv fn Aac.spectrum(a: Aac, c: u64, kind: u32) -> Vec<f64> {
+    let out = Vec.filled<f64>(FRAME, 0.0)
+    if kind != 2 {
+        let x = Vec.with_capacity<f64>(2 * FRAME)
+        for i in 0..2 * FRAME { x.push(a.held[c][i] * a.weight(kind, i)) }
+        a.long.run(x, mut out, 0)
+        return out
+    }
+    for w in 0u64..8 {
+        let x = Vec.with_capacity<f64>(256)
+        for i in 0u64..256 { x.push(a.held[c][SIDE + w * 128 + i] * a.short.window[if i < 128 { i } else { 255 - i }]) }
+        a.short.run(x, mut out, w * 128)
+    }
+    out
+}
+
+// What the ear cannot hear at all, for one value, at `hz`.
+priv fn silence(hz: f64) -> f64 {
+    let f = std.num.max(hz, 60.0) / 1000.0
+    let db = 3.64 * std.f64.pow(f, -0.8) - 6.5 * std.f64.exp(-0.6 * (f - 3.3) * (f - 3.3)) + 0.001 * f * f * f * f
+    // A full sine, 96 dB, has a spectrum of about 4e14.
+    std.f64.pow(10.0, std.num.min(db, 90.0) / 10.0) * 100000.0
+}
+
+priv fn Aac.frame(a: Aac, kind: u32) -> Vec<u8> {
+    let eight = kind == 2
+    let raw = [a.spectrum(0, kind), a.spectrum(1, kind)]
+    let bands: u64 = if eight { 14 } else { 49 }
+    // Short windows of the same strength are written together.
+    let group: [u64; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
+    let groups: u64 = 1
+    if eight {
+        let before = power(raw, 0)
+        for w in 1u64..8 {
+            let now = power(raw, w)
+            if now > 3.0 * before || before > 6.0 * now { groups += 1; before = now } else { before = 0.5 * (before + now) }
+            group[groups - 1] += 1
+        }
+    }
+    // Values in writing order: by group, by band, by window.
+    let cuts: Vec<u64> = [0]
+    let sides = [Side { x: [], q: [], gain: [], book: [] }, Side { x: [], q: [], gain: [], book: [] }]
+    let quiet = Vec.new<f64>()
+    let start: u64 = 0
+    for g in 0..groups {
+        for s in 0..bands {
+            let (from, to) = if eight { (SHORT[s].to_u64(), SHORT[s + 1].to_u64()) } else { (LONG[s].to_u64(), LONG[s + 1].to_u64()) }
+            let size = if eight { group[g] } else { 1u64 }
+            for w in 0..size { for c in 0u64..2 { for i in from..to { sides[c].x.push(raw[c][(start + w) * 128 + i]) } } }
+            cuts.push(cuts[cuts.len() - 1] + size * (to - from))
+            let span = if eight { 128.0f64 } else { 1024.0 }
+            let hz = (from + to).to_f64() * 0.25 * a.rate.to_f64() / span
+            quiet.push(if hz > 18000.0 { std.f64.INFINITY } else { silence(hz) * size.to_f64() / (if eight { 64.0 } else { 1.0 }) })
+        }
+        start += group[g]
+    }
+    // Sound common to both ears is written once.
+    let common = Vec.new<bool>()
+    for k in 0..quiet.len() {
+        let (l, r, m, s) = (1.0f64, 1.0f64, 1.0f64, 1.0f64)
+        for i in cuts[k]..cuts[k + 1] {
+            let (x, y) = (sides[0].x[i], sides[1].x[i])
+            l += x * x; r += y * y
+            m += 0.25 * (x + y) * (x + y); s += 0.25 * (x - y) * (x - y)
+        }
+        let yes = m * s < l * r
+        common.push(yes)
+        if yes { for i in cuts[k]..cuts[k + 1] {
+            let (x, y) = (sides[0].x[i], sides[1].x[i])
+            sides[0].x[i] = 0.5 * (x + y); sides[1].x[i] = 0.5 * (x - y)
+        } }
+    }
+    let extra: f64 = a.coarse
+    while true {
+        let b = Bits.new()
+        b.put(1, 3); b.put(0, 4); b.put(1, 1)
+        b.put(0, 1); b.put(kind, 2); b.put(0, 1)
+        if eight {
+            b.put(bands.to_u32(), 4)
+            for g in 0..groups { for w in 0..group[g] { if g + w > 0 { b.put(if w > 0 { 1u32 } else { 0u32 }, 1) } } }
+        } else { b.put(bands.to_u32(), 6); b.put(0, 1) }
+        b.put(1, 2)
+        for v in common { b.put(if v { 1u32 } else { 0u32 }, 1) }
+        for c in 0u64..2 {
+            sides[c].choose(cuts, quiet, bands, extra)
+            sides[c].write(mut b, cuts, bands, eight)
+        }
+        b.put(7, 3)
+        b.fill()
+        // The most a reader has to keep for two channels.
+        if b.out.len() <= 1536 { return b.out }
+        extra *= 1.5
+    }
+    []
+}
+
+// The strength of the short window `w` in both channels.
+priv fn power(raw: [Vec<f64>; 2], w: u64) -> f64 {
+    let sum = 1.0f64
+    for c in 0u64..2 { for i in w * 128..w * 128 + 128 { sum += raw[c][i] * raw[c][i] } }
+    sum
+}
+
+priv fn whole(v: f64) -> i32 { std.f64.floor(v).to_i32() }
+
+// A gain and whole values for each band.
+priv fn Side.choose(mut s: Side, cuts: [u64], quiet: [f64], bands: u64, coarse: f64) {
+    let n = quiet.len()
+    let may = Vec.with_capacity<f64>(n)
+    let force = Vec.with_capacity<f64>(n)
+    for k in 0..n {
+        // A pure sound hides less noise than a rough one.
+        let (sum, logs) = (1.0f64, 0.0f64)
+        for i in cuts[k]..cuts[k + 1] { let e = s.x[i] * s.x[i] + 0.001; sum += e; logs += std.f64.ln(e) }
+        let size = (cuts[k + 1] - cuts[k]).to_f64()
+        let rough = std.num.min(std.f64.exp(logs / size) / (sum / size), 1.0)
+        let db = 22.0 - 13.0 * std.f64.sqrt(rough)
+        force.push(sum)
+        may.push(sum * std.f64.pow(10.0, -db / 10.0))
+    }
+    // A band also hides what is just above it, and a little below.
+    let own = may.clone()
+    for k in 0..n {
+        if k % bands > 0 { may[k] = std.num.max(may[k], 0.03 * own[k - 1]) }
+        if k % bands + 1 < bands { may[k] = std.num.max(may[k], 0.003 * own[k + 1]) }
+    }
+    s.q = Vec.filled<i32>(s.x.len(), 0)
+    s.gain = Vec.filled<i32>(n, 0)
+    let last: i32 = -1
+    for k in 0..n {
+        let limit = std.num.max(may[k] * coarse, quiet[k])
+        if limit >= force[k] { continue }
+        let (roots, top) = (0.0f64, 0.0f64)
+        for i in cuts[k]..cuts[k + 1] { let a = s.x[i].abs(); roots += std.f64.sqrt(a); top = std.num.max(top, a) }
+        let g = 100 + whole(8.0 / 3.0 * std.f64.ln(limit * 6.75 / roots) / LN2)
+        // No value over 8191.
+        g = std.num.max(g, 101 + whole(16.0 / 3.0 * std.f64.ln(std.f64.pow(top, 0.75) / 8000.0) / LN2))
+        g = std.num.min(std.num.max(g, 1), 255)
+        if last >= 0 { g = std.num.min(std.num.max(g, last - 60), last + 60) }
+        let scale = std.f64.pow(2.0, -0.1875 * (g - 100).to_f64())
+        let any = false
+        for i in cuts[k]..cuts[k + 1] {
+            let v = whole(std.f64.pow(s.x[i].abs(), 0.75) * scale + 0.4054)
+            if v != 0 { any = true }
+            s.q[i] = if s.x[i] < 0.0 { -v } else { v }
+        }
+        if any { s.gain[k] = g; last = g }
+    }
+}
+
+// The largest value of each book.
+priv const TOP: [i32; 12] = [0, 1, 1, 2, 2, 4, 4, 7, 7, 12, 12, 8191]
+
+// Writes, or only counts, the values of a band with a book.
+priv fn words(mut b: Bits, q: [i32], book: u64, count: bool) -> u64 {
+    if book == 0 { return 0 }
+    let base = BOOK[book - 1]
+    let bits: u64 = 0
+    let i: u64 = 0
+    let signed = book < 3 || book == 5 || book == 6
+    let step: u64 = if book < 5 { 4 } else { 2 }
+    let wide: i32 = if book < 5 { 3 } else if book < 7 { 9 } else if book < 9 { 8 } else if book < 11 { 13 } else { 17 }
+    while i < q.len() {
+        let at: i32 = 0
+        for k in i..i + step {
+            at = at * wide + (if signed { q[k] + wide / 2 } else { std.num.min(size(q[k]), 16) })
+        }
+        let w = base + at.to_u64()
+        bits += WORD_LEN[w].to_u64()
+        if !count { b.put(WORD[w].to_u32(), WORD_LEN[w].to_u64()) }
+        if !signed { for k in i..i + step { if q[k] != 0 { bits += 1; if !count { b.put(if q[k] < 0 { 1u32 } else { 0u32 }, 1) } } } }
+        if book == 11 { for k in i..i + step {
+            let v = size(q[k]).to_u32()
+            if v < 16 { continue }
+            let n: u64 = 4
+            while (v >> (n + 1).to_u32()) > 0 { n += 1 }
+            bits += 2 * n - 3
+            if !count { b.put(((1u32 << (n - 4).to_u32()) - 1) << 1, n - 3); b.put(v, n) }
+        } }
+        i += step
+    }
+    bits
+}
+
+priv fn Side.write(mut s: Side, mut b: Bits, cuts: [u64], bands: u64, eight: bool) {
+    let n = s.gain.len()
+    s.book = Vec.filled<u8>(n, 0)
+    let run: u64 = if eight { 3 } else { 5 }
+    let none: u64 = 1000000000
+    // The cheapest book for each band, knowing that a change has its price.
+    let from = Vec.filled<[u8; 12]>(n, [0; 12])
+    let best: [u64; 12] = [0; 12]
+    let spare = Bits.new()
+    for g in 0..n / bands {
+        for k in g * bands..(g + 1) * bands {
+            let q = s.q.view_of()[cuts[k]..cuts[k + 1]]
+            let top: i32 = 0
+            for v in q { top = std.num.max(top, size(v)) }
+            let (least, who): (u64, u64) = (std.u64.MAX, 0)
+            for i in 0u64..12 { if best[i] < least { least = best[i]; who = i } }
+            let old = best
+            for i in 0u64..12 {
+                let fits = if top == 0 { i == 0 } else { i > 0 && top <= TOP[i] }
+                let stay = if k == g * bands { none } else { old[i] }
+                let change = least + 4 + run
+                from[k][i] = (if stay <= change { i } else { who }).to_u8()
+                best[i] = if fits { std.num.min(stay, change) + words(mut spare, q, i, true) } else { none + k }
+            }
+        }
+        let at: u64 = 0
+        for i in 1u64..12 { if best[i] < best[at] { at = i } }
+        for k in 0..bands {
+            let j = (g + 1) * bands - 1 - k
+            s.book[j] = at.to_u8()
+            at = from[j][at].to_u64()
+        }
+        best = [0; 12]
+    }
+    let first: i32 = 100
+    for k in 0..n { if s.book[k] != 0 { first = s.gain[k]; break } }
+    b.put(first.to_u32(), 8)
+    for g in 0..n / bands {
+        let k = g * bands
+        while k < (g + 1) * bands {
+            let size: u64 = 1
+            while k + size < (g + 1) * bands && s.book[k + size] == s.book[k] { size += 1 }
+            b.put(s.book[k].to_u32(), 4)
+            let most = (1u64 << run.to_u32().to_u64()) - 1
+            let left = size
+            while left >= most { b.put(most.to_u32(), run); left -= most }
+            b.put(left.to_u32(), run)
+            k += size
+        }
+    }
+    let last = first
+    for k in 0..n {
+        if s.book[k] == 0 { continue }
+        let d = (s.gain[k] - last + 60).to_u64()
+        b.put(GAIN[d], GAIN_LEN[d].to_u64())
+        last = s.gain[k]
+    }
+    b.put(0, 3) // no pulse, no shaping, no gain control
+    for k in 0..n { words(mut b, s.q.view_of()[cuts[k]..cuts[k + 1]], s.book[k].to_u64(), false) }
+}
+
+test "the spectrum is the one of the norm" {
+    let t = Turn.new(128)
+    let x = Vec.new<f64>()
+    for i in 0u64..256 { x.push(((i * 7919) % 211).to_f64() - 100.0) }
+    let out = Vec.filled<f64>(128, 0.0)
+    t.run(x, mut out, 0)
+    for k in [0u64, 1, 2, 63, 126, 127] {
+        let sum = 0.0f64
+        for i in 0u64..256 { sum += 2.0 * x[i] * std.f64.cos(2.0 * std.f64.PI / 256.0 * (i.to_f64() + 64.5) * (k.to_f64() + 0.5)) }
+        assert (sum - out[k]).abs() < 0.000001
+    }
+}
