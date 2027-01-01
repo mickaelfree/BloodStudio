@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ogg Vorbis, written. The floor of each block is the error the ear does not
+// hear there; what is left is then rounded to whole numbers. The whole sound is
+// listened to first, so that the codes of the file are made for it.
+namespace studio_audio
+
+/// Bits, the lowest of each byte first.
+priv struct LowOut { out: Vec<u8>, held: u64, count: u64 }
+
+priv fn LowOut.new() -> LowOut { LowOut { out: Vec.new<u8>(), held: 0, count: 0 } }
+
+@overflow(wrap)
+priv fn LowOut.put(mut b: LowOut, v: u64, n: u64) {
+    b.held = b.held | (v << b.count)
+    b.count += n
+    while b.count >= 8 { b.out.push((b.held & 255).to_u8()); b.held = b.held >> 8; b.count -= 8 }
+}
+priv fn LowOut.done(mut b: LowOut) -> Vec<u8> { if b.count > 0 { b.put(0, 8 - b.count) }; std.mem.take(mut b.out) }
+
+/// The length of each code word, from how often each is used. Never more than 24 bits.
+pub fn lengths_of(counts: [u64]) -> Vec<u8> {
+    let out = Vec.filled<u8>(counts.len(), 0)
+    let seen = Vec.new<u64>()
+    for i in 0u64..counts.len() { seen.push(counts[i]) }
+    // A code needs two words.
+    let used: u64 = 0
+    for c in seen { if c > 0 { used += 1 } }
+    for i in 0u64..seen.len() { if used < 2 && seen[i] == 0 { seen[i] = 1; used += 1 } }
+    while true {
+        // Two lists in order: the words, then the knots made from them.
+        let order = Vec.new<u64>()
+        for i in 0u64..seen.len() { if seen[i] > 0 { order.push(i) } }
+        order.sort_by({ (a: u64, b: u64) -> std.Ordering => if seen[a] != seen[b] { seen[a].cmp(seen[b]) } else { a.cmp(b) } })
+        let n = order.len()
+        let (weight, parent) = (Vec.new<u64>(), Vec.filled<u64>(2 * n, 0))
+        for i in order { weight.push(seen[i]) }
+        let (a, b) = (0u64, n)
+        while weight.len() < 2 * n - 1 {
+            let sum: u64 = 0
+            for _ in 0u64..2 {
+                let one = if a < n && (b >= weight.len() || weight[a] <= weight[b]) { a += 1; a - 1 } else { b += 1; b - 1 }
+                sum += weight[one]
+                parent[one] = weight.len()
+            }
+            weight.push(sum)
+        }
+        let depth = Vec.filled<u64>(2 * n, 0)
+        let most: u64 = 0
+        for k in 1u64..2 * n - 1 { let i = 2 * n - 2 - k; depth[i] = depth[parent[i]] + 1; most = std.num.max(most, depth[i]) }
+        if most <= 24 { for i in 0..n { out[order[i]] = depth[i].to_u8() }; return out }
+        for i in 0u64..seen.len() { if seen[i] > 0 { seen[i] = seen[i] / 2 + 1 } }
+    }
+    out
+}
+
+// The books: how many values in a word, how many steps a value has, and the size of a step.
+priv struct Made { dims: u64, steps: u64, size: u64, valued: bool }
+priv const BOOKS: u64 = 12
+priv fn made_book(k: u64) -> Made {
+    match k {
+        // Floors: the three first cuts of a long block, the others, a short block.
+        0 | 1 | 2 => Made { dims: 1, steps: 128, size: 1, valued: false },
+        // The sorts of two parts.
+        3 => Made { dims: 2, steps: SORTS, size: 1, valued: false },
+        // Residues, from the quietest to the strongest.
+        4 | 5 => Made { dims: 4, steps: 3, size: 1, valued: true },
+        6 => Made { dims: 2, steps: 5, size: 1, valued: true },
+        7 => Made { dims: 2, steps: 9, size: 1, valued: true },
+        8 => Made { dims: 2, steps: 15, size: 1, valued: true },
+        9 => Made { dims: 1, steps: 15, size: 1, valued: true },
+        10 => Made { dims: 1, steps: 17, size: 15, valued: true },
+        _ => Made { dims: 1, steps: 73, size: 225, valued: true },
+    }
+}
+priv fn Made.entries(m: Made) -> u64 { let n: u64 = 1; for _ in 0..m.dims { n *= m.steps }; n }
+
+priv const SORTS: u64 = 8
+// The books of each sort, one a stage; 0 for none.
+priv const STAGES: [[u64; 3]; 8] = [[0, 0, 0], [4, 0, 0], [5, 0, 0], [6, 0, 0], [7, 0, 0], [8, 0, 0], [10, 9, 0], [11, 10, 9]]
+priv const LARGEST: i32 = 8000
+
+// Where the floor can bend, each place between two that come before it.
+priv fn bends_of(n: u64) -> Vec<u64> {
+    let marks: Vec<u64> = if n >= 512 { [4, 8, 12, 16, 20, 26, 32, 40, 50, 62, 76, 92, 112, 136, 164, 196, 232, 276, 328, 388, 456, 536, 632, 744, 872] } else { [2, 4, 7, 11, 16, 23, 32, 44, 60, 80, 104] }
+    let place = Vec.new<u64>()
+    let top: u64 = if n >= 512 { 1024 } else { 128 }
+    for m in marks { let x = m * n / top; if x > 0 && !place.contains(x) { place.push(x) } }
+    let out: Vec<u64> = [0, n]
+    let wait: Vec<(u64, u64)> = [(0, place.len())]
+    let i: u64 = 0
+    while i < wait.len() {
+        let (a, b) = wait[i]
+        i += 1
+        if a >= b { continue }
+        let m = (a + b) / 2
+        out.push(place[m])
+        wait.push((a, m))
+        wait.push((m + 1, b))
+    }
+    out
+}
+
+/// What a block size needs.
+priv struct Scale { n: u64, turn: Cosines, xs: Vec<u64>, order: Vec<u64>, quiet: Vec<f64>, barks: Vec<f64> }
+
+priv fn bark(hz: f64) -> f64 { 13.0 * std.f64.atan(0.00076 * hz) + 3.5 * std.f64.atan((hz / 7500.0) * (hz / 7500.0)) }
+
+// The power a sound needs to be heard alone, when the strongest one is at 100 dB.
+pub fn quiet_power(hz: f64) -> f64 {
+    let k = std.num.max(hz, 30.0) / 1000.0
+    let db = 3.64 * std.f64.pow(k, -0.8) - 6.5 * std.f64.exp(-0.6 * (k - 3.3) * (k - 3.3)) + 0.001 * k * k * k * k
+    std.f64.pow(10.0, (std.num.min(db, 80.0) - 100.0) / 10.0)
+}
+
+priv fn Scale.new(n: u64, rate: u64) -> Scale {
+    let s = Scale { n, turn: Cosines.new(n), xs: bends_of(n), order: Vec.new<u64>(), quiet: Vec.new<f64>(), barks: Vec.new<f64>() }
+    let xs = s.xs.clone()
+    for i in 0u64..xs.len() { s.order.push(i) }
+    s.order.sort_by({ (a: u64, b: u64) -> std.Ordering => xs[a].cmp(xs[b]) })
+    for b in 0u64..s.order.len() - 1 {
+        let hz = (s.xs[s.order[b]] + s.xs[s.order[b + 1]]).to_f64() * 0.25 * rate.to_f64() / n.to_f64()
+        s.quiet.push(quiet_power(hz))
+        s.barks.push(bark(hz))
+    }
+    s
+}
+
+/// The power of error a line may have in each band, from the power of its lines
+/// in each: a strong band hides its neighbours, a clear note hides less than a noise.
+pub fn hidden_power(x: [f64], edges: [u64], barks: [f64], quiet: [f64], finer: f64) -> Vec<f64> {
+    let power = Vec.new<f64>()
+    for b in 0u64..barks.len() {
+        let (sum, logs) = (1.0e-30f64, 0.0f64)
+        let n = (edges[b + 1] - edges[b]).to_f64()
+        for i in edges[b]..edges[b + 1] { let p = x[i] * x[i] + 1.0e-20; sum += p; logs += std.f64.ln(p) }
+        // From 0 for a noise to 1 for a note.
+        let flat = std.f64.exp(logs / n) * n / sum
+        let note = std.num.clamp(1.0 - flat * 1.6, 0.0, 1.0)
+        power.push(sum / n * std.f64.pow(10.0, -(41.0 - 1.0 * barks[b] + 2.0 * note + finer) / 10.0))
+    }
+    let out = Vec.new<f64>()
+    for b in 0u64..barks.len() {
+        let best = quiet[b]
+        for j in 0u64..barks.len() {
+            let d = barks[b] - barks[j]
+            let fall = if d >= 0.0 { 17.0 * d } else { -27.0 * d }
+            if fall < 60.0 { best = std.num.max(best, power[j] * std.f64.pow(10.0, -fall / 10.0)) }
+        }
+        out.push(best)
+    }
+    out
+}
+
+/// Where a sudden sound begins, by pieces of `step` instants.
+pub fn sudden_places(x: [f32], step: u64) -> Vec<bool> {
+    let out = Vec.new<bool>()
+    let n = x.len() / 2
+    let (calm, lit): (f64, f64) = (-1.0, 0.0)
+    let last: [f64; 2] = [0.0, 0.0]
+    for p in 0..(n + step - 1) / step {
+        let sum = 0.0f64
+        for i in p * step..std.num.min((p + 1) * step, n) { for c in 0u64..2 {
+            let v = x[i * 2 + c].to_f64()
+            sum += (v - last[c]) * (v - last[c])
+            last[c] = v
+        } }
+        if calm < 0.0 { calm = sum }
+        out.push(sum > 8.0 * calm && sum > 0.0002 && sum > lit * 2.0)
+        lit = sum
+        calm = if sum > calm { 0.5 * calm + 0.5 * sum } else { 0.8 * calm + 0.2 * sum }
+    }
+    out
+}
+
+/// The sound being written: a word is a book and its entry, or plain bits (book 255).
+priv struct Draft { words: Vec<u32>, ends: Vec<u64>, places: Vec<u64>, counts: Vec<Vec<u64>> }
+
+priv fn Draft.say(mut d: Draft, book: u64, entry: u64) { d.counts[book][entry] += 1; d.words.push((book << 24 | entry).to_u32()) }
+priv fn Draft.raw(mut d: Draft, v: u64, n: u64) { d.words.push((255u64 << 24 | n << 16 | v).to_u32()) }
+
+priv const LOG_STEP: f64 = 0.0629619616
+
+// The mark of a strength, two steps of the table at a time.
+priv fn mark_of(strength: f64) -> i64 { std.num.clamp((std.f64.ln(std.num.max(strength, 1.0e-7) / 1.0649863e-07) / LOG_STEP / 2.0 + 0.5).floor().to_i64(), 0, 127) }
+
+/// The number that says `want` where a reader expects `guess`.
+pub fn gap_of(want: i64, guess: i64, top: i64) -> u64 {
+    let (high, low) = (top - guess, guess)
+    let d = want - guess
+    let least = std.num.min(high, low)
+    (if d >= 0 { if d < least { 2 * d } else if high > low { want } else { 2 * d } }
+        else if -d <= least { -2 * d - 1 } else { top - 1 - want }).to_u64()
+}
+
+// The floor of a channel: its numbers, and the curve a reader will draw.
+priv fn Scale.floor(s: Scale, want: [i64], strengths: [f64], mut ys: Vec<u64>, mut curve: [f64]) {
+    ys.clear()
+    for i in 0u64..2 { ys.push(want[i].to_u64()) }
+    for i in 2u64..s.xs.len() {
+        ys.push(0)
+        let (marks, _) = floor_marks(s.xs.view_of()[0..i + 1], ys, 128)
+        // One mark is one decibel: not worth a bend.
+        if (want[i] - marks[i]).abs() > 1 { ys[i] = gap_of(want[i], marks[i], 128) }
+    }
+    let (marks, bends) = floor_marks(s.xs, ys, 128)
+    floor_curve(s.xs, s.order, marks, bends, 2, strengths, mut curve)
+}
+
+priv fn sort_of(q: [i32]) -> u64 {
+    let (most, sum): (i32, i32) = (0, 0)
+    for v in q { most = std.num.max(most, v.abs()); sum += v.abs() }
+    if most == 0 { 0 } else if most == 1 { if sum.to_u64() * 6 <= q.len() { 1 } else { 2 } } else if most <= 2 { 3 } else if most <= 4 { 4 } else if most <= 7 { 5 } else if most <= 127 { 6 } else { 7 }
+}
+
+// The nearest whole number of steps of `size`, for what is left of `v`.
+priv fn part_of(v: i32, size: i32) -> i32 { let k = (v.abs() + size / 2) / size; if v < 0 { -k } else { k } }
+
+// Every part of the two channels, stage after stage.
+priv fn Draft.residue(mut d: Draft, q: [Vec<i32>; 2], channels: u64, size: u64) {
+    let parts = q[0].len() / size
+    let left = [q[0].clone(), q[1].clone()]
+    let sorts = Vec.filled<u64>(parts * 2, 0)
+    for c in 0..channels { for p in 0..parts { sorts[c * parts + p] = sort_of(q[c].view_of()[p * size..(p + 1) * size]) } }
+    for stage in 0u64..3 {
+        for p in 0..parts {
+            if stage == 0 && p % 2 == 0 { for c in 0..channels { d.say(3, sorts[c * parts + p] * SORTS + sorts[c * parts + p + 1]) } }
+            for c in 0..channels {
+                let k = STAGES[sorts[c * parts + p]][stage]
+                if k == 0 { continue }
+                let m = made_book(k)
+                let (half, step) = ((m.steps / 2).to_i32(), m.size.to_i32())
+                let i = p * size
+                while i < (p + 1) * size {
+                    let (entry, times): (u64, u64) = (0, 1)
+                    for x in 0..m.dims {
+                        let v = part_of(left[c][i + x], step)
+                        left[c][i + x] -= v * step
+                        entry += (v + half).to_u64() * times
+                        times *= m.steps
+                    }
+                    d.say(k, entry)
+                    i += m.dims
+                }
+            }
+        }
+    }
+}
+
+priv struct OggWriter { channels: u64, scales: [Scale; 2], strengths: Vec<f64>, rises: [Vec<f64>; 2], finer: f64 }
+
+// One block around the instant `middle`.
+priv fn OggWriter.block(mut w: OggWriter, x: [f32], middle: i64, long: bool, was: bool, will: bool, mut d: Draft) {
+    let k: u64 = if long { 1 } else { 0 }
+    let n = w.scales[k].n
+    let small = w.scales[0].n
+    let (left, right) = (if was { n } else { small }, if will { n } else { small })
+    let (spectra, wants) = ([Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0)], [Vec.new<i64>(), Vec.new<i64>()])
+    let frames = (x.len() / 2).to_i64()
+    for c in 0..w.channels {
+        let y = Vec.filled<f64>(2 * n, 0.0)
+        for i in 0..2 * n {
+            let t = middle - n.to_i64() + i.to_i64()
+            if t < 0 || t >= frames { continue }
+            let (wide, j) = if i < n { (left, i.to_i64() - (n / 2 - left / 2).to_i64()) } else { (right, (n + n / 2 + right / 2).to_i64() - 1 - i.to_i64()) }
+            let by = if j < 0 { 0.0 } else if j >= wide.to_i64() { 1.0 } else { w.rises[if wide == small { 0u64 } else { 1 }][j.to_u64()] }
+            y[i] = x[t.to_u64() * 2 + c].to_f64() * by * 2.0 / n.to_f64()
+        }
+        w.scales[k].turn.forward(y, mut spectra[c])
+        let edges = Vec.new<u64>()
+        for o in w.scales[k].order { edges.push(w.scales[k].xs[o]) }
+        let may = hidden_power(spectra[c], edges, w.scales[k].barks, w.scales[k].quiet, w.finer)
+        // The floor at a bend lies between its two bands. A rounding of `f` errs by f / sqrt(12).
+        let want = Vec.filled<i64>(edges.len(), 0)
+        for b in 0u64..edges.len() {
+            let (p, q) = (may[if b > 0 { b - 1 } else { 0 }], may[std.num.min(b, may.len() - 1)])
+            want[w.scales[k].order[b]] = mark_of(std.f64.sqrt(12.0 * std.f64.sqrt(p * q)))
+        }
+        wants[c] = move want
+    }
+    // Floors that are nearly the same become the same: equal channels then cost one.
+    if w.channels == 2 { for i in 0u64..wants[0].len() { if (wants[0][i] - wants[1][i]).abs() <= 2 { let m = std.num.min(wants[0][i], wants[1][i]); wants[0][i] = m; wants[1][i] = m } } }
+    let (ys, q) = ([Vec.new<u64>(), Vec.new<u64>()], [Vec.filled<i32>(n, 0), Vec.filled<i32>(n, 0)])
+    let heard: [bool; 2] = [false, false]
+    for c in 0..w.channels {
+        let curve = Vec.filled<f64>(n, 0.0)
+        w.scales[k].floor(wants[c], w.strengths, mut ys[c], mut curve)
+        for i in 0..n {
+            let v = std.num.min((spectra[c][i].abs() / curve[i] + 0.45).floor().to_i32(), LARGEST)
+            if v > 0 { heard[c] = true; q[c][i] = if spectra[c][i] < 0.0 { -v } else { v } }
+        }
+    }
+    d.raw(0, 1)
+    d.raw(k, 1)
+    if long { d.raw(if was { 1 } else { 0 }, 1); d.raw(if will { 1 } else { 0 }, 1) }
+    for c in 0..w.channels {
+        d.raw(if heard[c] { 1 } else { 0 }, 1)
+        if !heard[c] { continue }
+        d.raw(ys[c][0], 7)
+        d.raw(ys[c][1], 7)
+        for i in 2u64..ys[c].len() { d.say(if !long { 2 } else if i < 9 { 0 } else { 1 }, ys[c][i]) }
+    }
+    if heard[0] || heard[1] {
+        // The stronger of the two, and how far the other is.
+        if w.channels == 2 { for i in 0..n {
+            let (a, b) = (q[0][i], q[1][i])
+            if a.abs() > b.abs() { q[1][i] = if a > 0 { a - b } else { b - a } }
+            else { q[0][i] = b; q[1][i] = if b > 0 { a - b } else { b - a } }
+        } }
+        d.residue(q, w.channels, if long { 32 } else { 16 })
+    }
+    d.ends.push(d.words.len())
+}
+
+priv fn put_float(mut b: LowOut, v: i64) {
+    // A whole number, its power of two being 2^0.
+    b.put((if v < 0 { 0x80000000u64 } else { 0 }) | 788u64 << 21 | v.abs().to_u64(), 32)
+}
+
+priv fn put_book(mut b: LowOut, m: Made, lengths: [u8]) {
+    b.put(0x564342, 24)
+    b.put(m.dims, 16)
+    b.put(lengths.len(), 24)
+    b.put(0, 1)
+    b.put(1, 1)
+    for l in lengths { if l > 0 { b.put(1, 1); b.put(l.to_u64() - 1, 5) } else { b.put(0, 1) } }
+    if !m.valued { b.put(0, 4); return }
+    b.put(1, 4)
+    put_float(mut b, -((m.steps / 2 * m.size).to_i64()))
+    put_float(mut b, m.size.to_i64())
+    let bits = width_of(m.steps - 1)
+    b.put(bits - 1, 4)
+    b.put(0, 1)
+    for i in 0..m.steps { b.put(i, bits) }
+}
+
+priv fn put_name(mut b: LowOut, kind: u64) { b.put(kind, 8); for c in std.bytes.of_str("vorbis") { b.put(c.to_u64(), 8) } }
+
+// The setup of the sound: books, floors, residues, and the two sizes of block.
+priv fn OggWriter.setup(w: OggWriter, lengths: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = LowOut.new()
+    put_name(mut b, 5)
+    b.put(BOOKS - 1, 8)
+    for k in 0..BOOKS { put_book(mut b, made_book(k), lengths[k]) }
+    b.put(0, 6); b.put(0, 16)
+    b.put(1, 6)
+    for k in 0u64..2 {
+        let xs = w.scales[k].xs.clone()
+        b.put(1, 16)
+        // Parts of eight bends at most: the first seven of a long block have their own book.
+        let parts = Vec.new<(u64, u64)>()
+        let at: u64 = 2
+        while at < xs.len() {
+            let n = std.num.min(xs.len() - at, if k == 1 && at == 2 { 7 } else { 8 })
+            parts.push((n, if k == 0 { 2 } else if at == 2 { 0 } else { 1 }))
+            at += n
+        }
+        b.put(parts.len(), 5)
+        for i in 0u64..parts.len() { b.put(i, 4) }
+        for (n, book) in parts { b.put(n - 1, 3); b.put(0, 2); b.put(book + 1, 8) }
+        b.put(1, 2)
+        let bits = width_of(xs[1]) - 1
+        b.put(bits, 4)
+        for i in 2u64..xs.len() { b.put(xs[i], bits) }
+    }
+    b.put(1, 6)
+    for k in 0u64..2 {
+        b.put(1, 16); b.put(0, 24); b.put(w.scales[k].n, 24); b.put(if k == 1 { 31 } else { 15 }, 24)
+        b.put(SORTS - 1, 6); b.put(3, 8)
+        for s in STAGES { let m: u64 = 0; for i in 0u64..3 { if s[i] > 0 { m = m | (1u64 << i) } }; b.put(m, 3); b.put(0, 1) }
+        for s in STAGES { for i in 0u64..3 { if s[i] > 0 { b.put(s[i], 8) } } }
+    }
+    b.put(1, 6)
+    for k in 0u64..2 {
+        b.put(0, 16); b.put(0, 1)
+        if w.channels == 2 { b.put(1, 1); b.put(0, 8); b.put(0, 1); b.put(1, 1) } else { b.put(0, 1) }
+        b.put(0, 2); b.put(0, 8); b.put(k, 8); b.put(k, 8)
+    }
+    b.put(1, 6)
+    for k in 0u64..2 { b.put(k, 1); b.put(0, 32); b.put(k, 8) }
+    b.put(1, 1)
+    b.done()
+}
+
+/// The pages of a file, packet after packet.
+priv struct Pages { out: Vec<u8>, sizes: Vec<u8>, body: Vec<u8>, number: u32, at: u64 }
+
+priv fn Pages.add(mut p: Pages, data: [u8], at: u64) {
+    if p.sizes.len() + data.len() / 255 + 1 > 255 { p.close(false) }
+    for _ in 0..data.len() / 255 { p.sizes.push(255) }
+    p.sizes.push((data.len() % 255).to_u8())
+    p.body.push_bytes(data)
+    p.at = at
+}
+
+priv fn Pages.close(mut p: Pages, last: bool) {
+    let page = std.bytes.Bytes.new()
+    page.push_str("OggS")
+    page.push_byte(0)
+    page.push_byte((if p.number == 0 { 2u8 } else { 0 }) | (if last { 4u8 } else { 0 }))
+    page.push_u64_le(p.at)
+    page.push_u32_le(1)
+    page.push_u32_le(p.number)
+    page.push_u32_le(0)
+    page.push_byte(p.sizes.len().to_u8())
+    page.push_bytes(p.sizes)
+    page.push_bytes(p.body)
+    let sum = page_sum(page.view_of())
+    let whole = std.bytes.Bytes.into_vec(move page)
+    for i in 0u64..4 { whole[22 + i] = ((sum >> (8 * i.to_u32())) & 255).to_u8() }
+    p.out.push_bytes(whole)
+    p.sizes.clear()
+    p.body.clear()
+    p.number += 1
+}
+
+/// The sound as an Ogg Vorbis file. Same sound, same bytes. `finer`: decibels
+/// taken from the error the ear could hide.
+pub fn encode_ogg(s: audio.Buffer, finer: f64) -> Vec<u8> fails { Error } {
+    let x = s.samples.view_of()
+    let frames = x.len() / 2
+    if frames == 0 || s.sample_rate < 1000 { fail bad("the sound is empty") }
+    for v in x { if !std.f32.is_finite(v) { fail bad("the sound is broken") } }
+    let same = true
+    for i in 0..frames { if x[i * 2] != x[i * 2 + 1] { same = false; break } }
+    let n: u64 = if s.sample_rate > 26000 { 1024 } else { 512 }
+    let rate = s.sample_rate.to_u64()
+    let w = OggWriter { channels: if same { 1 } else { 2 }, scales: [Scale.new(n / 8, rate), Scale.new(n, rate)], strengths: Vec.new<f64>(), rises: [Vec.new<f64>(), Vec.new<f64>()], finer }
+    for i in 0u64..256 { w.strengths.push(floor_strength(i)) }
+    for i in 0..n / 8 { w.rises[0].push(rise(i, n / 8)) }
+    for i in 0..n { w.rises[1].push(rise(i, n)) }
+    // Long blocks every n instants; eight short ones instead where a sudden sound comes.
+    let count = (frames + n - 1) / n + 1
+    let cut = Vec.filled<bool>(count + 1, false)
+    let sudden = sudden_places(x, n / 8)
+    for p in 0u64..sudden.len() {
+        if !sudden[p] { continue }
+        for k in p / 8..std.num.min(p / 8 + 2, count) { if k > 0 && (p * n / 8).to_i64() > k.to_i64() * n.to_i64() - (n * 7 / 8).to_i64() && p * n / 8 < k * n + n * 3 / 4 { cut[k] = true } }
+    }
+    let d = Draft { words: Vec.new<u32>(), ends: Vec.new<u64>(), places: Vec.new<u64>(), counts: Vec.new<Vec<u64>>() }
+    for k in 0..BOOKS { d.counts.push(Vec.filled<u64>(made_book(k).entries(), 0)) }
+    for h in 0..count {
+        let middle = (h * n).to_i64()
+        if cut[h] { for i in 0u64..8 {
+            let at = middle - (n * 7 / 16).to_i64() + (i * n / 8).to_i64()
+            w.block(x, at, false, false, false, mut d)
+            d.places.push(at.to_u64())
+        } } else {
+            w.block(x, middle, true, h > 0 && !cut[h - 1], !cut[h + 1], mut d)
+            d.places.push(middle.to_u64())
+        }
+    }
+    let (lengths, words) = (Vec.new<Vec<u8>>(), Vec.new<Vec<u32>>())
+    for k in 0..BOOKS {
+        let l = lengths_of(d.counts[k])
+        // A reader takes the highest bit of a word first.
+        let turned = Vec.new<u32>()
+        let plain = words_of(l)?
+        for e in 0u64..l.len() { let (r, v): (u32, u32) = (0, plain[e]); for _ in 0..l[e] { r = (r << 1) | (v & 1); v = v >> 1 }; turned.push(r) }
+        words.push(turned)
+        lengths.push(l)
+    }
+    let pages = Pages { out: Vec.new<u8>(), sizes: Vec.new<u8>(), body: Vec.new<u8>(), number: 0, at: 0 }
+    let b = LowOut.new()
+    put_name(mut b, 1)
+    b.put(0, 32); b.put(w.channels, 8); b.put(rate, 32); b.put(0, 32); b.put(0, 32); b.put(0, 32)
+    b.put(width_of(n / 4) - 1, 4); b.put(width_of(n * 2) - 1, 4); b.put(1, 1)
+    pages.add(b.done(), 0)
+    pages.close(false)
+    b = LowOut.new()
+    put_name(mut b, 3)
+    let maker = std.bytes.of_str("Blood Studio")
+    b.put(maker.len(), 32)
+    for c in maker { b.put(c.to_u64(), 8) }
+    b.put(0, 32); b.put(1, 1)
+    pages.add(b.done(), 0)
+    pages.add(w.setup(lengths), 0)
+    pages.close(false)
+    let from: u64 = 0
+    for p in 0u64..d.ends.len() {
+        b = LowOut.new()
+        for i in from..d.ends[p] {
+            let t = d.words[i]
+            let (book, v) = ((t >> 24).to_u64(), (t & 0xffffff).to_u64())
+            if book == 255 { b.put(v & 0xffff, v >> 16) } else { b.put(words[book][v].to_u64(), lengths[book][v].to_u64()) }
+        }
+        from = d.ends[p]
+        let last = p + 1 == d.ends.len()
+        pages.add(b.done(), if last { frames } else { std.num.min(d.places[p], frames) })
+        // A first page on its own says where the sound begins: some readers guess wrong otherwise.
+        if last || p == 1 || pages.body.len() > 8000 { pages.close(last) }
+    }
+    pages.out
+}
