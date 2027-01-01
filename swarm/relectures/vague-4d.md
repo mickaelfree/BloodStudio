@@ -150,3 +150,6 @@ Vu en chemin, rouge avant ce travail et laissé rouge :
 - `desk` : 17 épreuves sur 173, les mêmes au nom près sur la base, essayées à part. Les unes disent qu'Annuler ne rend pas tout (« light and weapons… » est le point 2), les autres que `studio world` refuse la carte que fait `studio new`.
 - `forge`, « every kit proves itself » dans RucheDesIles et SlimeArena : la partie du kit `donjon` échoue.
 - `mcp`, « each example runs, 0 » : `studio new JEU`, puis `studio world FICHE.world JEU`, l'ordre écrit dans `COMMANDES.md`, est refusé (« maps/Arena.scene est déjà une carte »). L'accueil de la fenêtre, lui, fait bien un monde.
+- `docs/epreuve` : `DIX-MINUTES` passe. « chaque lien… » échoue, sur la base aussi. `README`, `DEMARRAGE` et `PHOTO` ont dépassé 300 s pendant que leurs `make` tournaient ensemble : non prouvés ici. Une épreuve arrêtée ainsi laisse ses `studio make` en marche ; il a fallu les arrêter à la main.
+
+`make check` et `make test` en entier n'ont pas été lancés : seulement `forge`, `desk`, trois épreuves de `mcp` et `docs/epreuve`.
