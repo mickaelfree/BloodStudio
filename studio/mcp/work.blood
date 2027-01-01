@@ -64,9 +64,9 @@ pub fn missing(here: str, c: Cap) -> Option<(str, str)> needs { std.sys.Fs, std.
     .None
 }
 
-pub fn tools(s: Server) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn tools(s: Server, era: Era) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let out = [c.tool(s.setting.only) for c in CAPS if open_to(c, s.setting) && missing(s.here, c) is .None]
-    "{\"tools\":[${std.text.join(out, ",")}]}"
+    "{\"tools\":[${std.text.join(out, ",")}]${if era is .Modern { ",${kept_for(60_000)}" } else { "" }}}"
 }
 
 fn state_of(s: Server, c: Cap) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
@@ -87,7 +87,8 @@ fn capabilities(s: Server, name: str) -> str needs { std.sys.Fs, std.sys.Process
 // ---- one program ----------------------------------------------------------
 
 /// The words given to `studio`. `{x}` is the argument x, `{x:--y}` is --y and x when it
-/// is there; each line of a text of lines has its own --y, and with `*` each word is alone.
+/// is there, and `{x:!--y}` gives --y when it is not; each line of a text of lines has its
+/// own --y, and with `*` each word is alone.
 pub fn words_of(c: Cap, args: std.json.Value, project: str, sheet: str) -> Vec<str> {
     let out = Vec.new<str>()
     for w in c.words.split(" ") {
@@ -96,14 +97,16 @@ pub fn words_of(c: Cap, args: std.json.Value, project: str, sheet: str) -> Vec<s
         let kind = param_of(parts[0]).kind
         let value = match parts[0] { "project" => project.clone(), "sheet" => sheet.clone(), _ => said(args, parts[0]) }
         if kind is .Count { let n = count(args, parts[0], 0); if n > 0 { value = "$n" } }
-        if parts.len() == 2 && kind is .Lines {
+        if parts.len() == 2 && parts[1].starts_with("!") {
+            if !flag(args, parts[0]) { out.push(parts[1].replace("!", "")) }
+        } else if parts.len() == 2 && kind is .Lines {
             for line in value.lines() { if !line.trim().is_empty() { out.push(parts[1].clone()); out.push(line.trim().clone()) } }
         } else if parts.len() == 2 {
             if flag(args, parts[0]) || !value.is_empty() { out.push(parts[1].clone()) }
             if !value.is_empty() { out.push(value) }
         } else if parts.len() == 3 {
             if !value.is_empty() { out.push(parts[1].clone()); for one in value.split(" ") { if !one.is_empty() { out.push(one.clone()) } } }
-        } else if parts[0] == "words" {
+        } else if parts[0] == "words" || parts[0] == "directions" {
             for one in value.split(" ") { if !one.is_empty() { out.push(one.clone()) } }
         } else if !value.is_empty() { out.push(value) }
     }
@@ -175,7 +178,7 @@ pub fn hear_one(mut s: Server, one: Said) needs { std.sys.Fs, std.sys.Stdio, std
         .Line { bytes } => match hear(bytes, mut s.phase, s.setting) {
             .Nothing => (),
             .Answer { text } => say(mut s, text),
-            .List { id } => { let text = success(id, tools(s)); say(mut s, text) },
+            .List { id, era } => { let text = success(id, result_in(era, tools(s, era))); say(mut s, text) },
             .Cancel { id } => {
                 if s.running == id { s.cancelled = true }
                 s.queue.retain({ c => c.id != id })
@@ -184,7 +187,7 @@ pub fn hear_one(mut s: Server, one: Said) needs { std.sys.Fs, std.sys.Stdio, std
                 let twice = s.running == call.id
                 for c in s.queue { if c.id == call.id { twice = true } }
                 if twice { say(mut s, failure(call.id, -32600, "Cet id sert déjà à un appel en cours")) }
-                else if s.queue.len() >= QUEUE_MAX { say(mut s, failure(call.id, -32000, "Trop d'appels attendent : $QUEUE_MAX au plus")) }
+                else if s.queue.len() >= QUEUE_MAX { say(mut s, failure(call.id, if call.era is .Modern { -32603 } else { -32000 }, "Trop d'appels attendent : $QUEUE_MAX au plus")) }
                 else { s.queue.push(call.clone()) }
             },
         },
@@ -282,15 +285,31 @@ fn work(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.s
         if !why.is_empty() { fail Refused { why: "${i.param.name} : $why" } }
     }
     if missing(s.here, c) is .Some(gap) { fail Refused { why: "${c.name} est indisponible : ${gap.0}. Pour vérifier : ${gap.1}" } }
-    if !c.takes("project") { return act(mut s, call, "", "", inbox, signals)? }
-    let project = if s.setting.only.is_empty() { said(call.args, "project") } else { s.setting.only.clone() }
-    let dir = game_dir(s.setting.root, project, c.name == "game" || c.name == "new")?
+    // Every folder it names is checked, not only the one of the game.
+    let (dir, project, folders) = ("", "", Vec.new<(str, str)>())
+    for i in c.inputs() {
+        if !(i.param.kind is .Folder) { continue }
+        let mine = i.param.name == "project"
+        let name = if mine && !s.setting.only.is_empty() { s.setting.only.clone() } else { said(call.args, i.param.name) }
+        if name.is_empty() { continue }
+        let place = game_dir(s.setting.root, name, i.param.name == "to" || (mine && (c.name == "game" || c.name == "new")))?
+        if mine { dir = place.clone(); project = name.clone() }
+        let twice = false
+        for f in folders { if f.0 == place { twice = true } }
+        if !twice { folders.push((place, name)) }
+    }
     if c.right is .Read | .Leave { return act(mut s, call, dir, project, inbox, signals)? }
-    let lock = std.sys.Fs.open(lock_path(dir), .Append)?
+    held(mut s, call, dir, project, folders, inbox, signals)?
+}
+
+/// Hold these folders, one in each turn, then act: no other session changes them meanwhile.
+fn held(mut s: Server, call: Call, dir: str, project: str, folders: Vec<(str, str)>, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    if folders.is_empty() { return act(mut s, call, dir, project, inbox, signals)? }
+    let lock = std.sys.Fs.open(lock_path(folders[0].0), .Append)?
     let free = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
-    if !free { std.sys.Fs.close_quiet(move lock); fail Refused { why: "$project est en train d'être changé par une autre session. Recommencer ensuite" } }
+    if !free { std.sys.Fs.close_quiet(move lock); fail Refused { why: "${folders[0].1} est en train d'être changé par une autre session. Recommencer ensuite" } }
     defer std.sys.Fs.close_quiet(move lock)
-    act(mut s, call, dir, project, inbox, signals)?
+    held(mut s, call, dir, project, folders[1..folders.len()].to_vec(), inbox, signals)?
 }
 
 pub fn serve(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
@@ -301,5 +320,5 @@ pub fn serve(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: 
         std.sys.IoError { kind, .. } => .Some(refusal("fichier ou programme : $kind")),
     }
     s.running = ""
-    if answer is .Some(t) { say(mut s, success(call.id, tool_result(t.0, t.1))) }
+    if answer is .Some(t) { say(mut s, success(call.id, result_in(call.era, tool_result(t.0, t.1)))) }
 }
