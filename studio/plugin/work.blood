@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Between a tool and a game. The tool receives a copy of what it may read, answers
+// with changes, and each one is checked against its rights. Then `studio change`
+// does them, with its preview, its revision and its journal.
+namespace plugin
+
+priv const OPERATIONS: u64 = 2000
+priv const THINGS: u64 = 20_000
+
+/// What is known of the game at one revision.
+pub struct Seen { pub revision: str, pub things: Vec<str>, pub ids: Set<str>, pub models: Vec<str>, pub model_rows: Vec<str>, pub maps: Vec<str> }
+
+// The other programs live beside this one, or in the build/ of the checkout.
+fn ops_program() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let places = Vec.new<str>()
+    if std.sys.Env.var("BLOODSTUDIO_BUILD") is .Some(dir) { places.push(dir) }
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => "." }
+    places.push(std.path.parent(me) ?? ".")
+    for dir in ["../build", "../../build", "build"] { places.push(dir.clone()) }
+    for dir in places { if std.sys.Fs.exists("$dir/bloodstudio-ops") catch { std.sys.IoError { .. } => false } { return "$dir/bloodstudio-ops" } }
+    fail refuse("NOT_BUILT", "bloodstudio-ops n'est pas construit : lancer make game-tools")
+}
+
+fn text_at(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn raw_at(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.to_owned().encode() } else { "" } }
+
+/// Ask the program that reads and changes games. A refusal is told as it says it.
+fn ops(words: Vec<str>, input: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let all: Vec<str> = [ops_program()?]
+    for w in words { all.push(w.clone()) }
+    let here = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => "." }
+    let ran = launch(Order { words: all, env: clean_env(), dir: here, input: input.clone(), seconds: 120, merge: false })
+    if !ran.why.is_empty() { fail refuse("FILE", "studio ${words[0]} : ${ran.why}") }
+    let v = std.json.decode<std.json.Value>(ran.out.trim()) catch { std.json.Bad { .. } => fail refuse("FILE", "studio ${words[0]} n'a pas répondu : ${ran.err.trim()}") }
+    if ran.code != 0 { fail refuse(text_at(v, "finding"), text_at(v, "error")) }
+    v
+}
+
+@derive(Copy) struct Box { low: f64, high: f64, left: f64, right: f64, near: f64, far: f64 }
+
+struct Row { id: str, class_name: str, name: str, file: str, at: Vec<f64>, size: Vec<f64>, turn: u64, model: str }
+
+fn numbers(text: str) -> Vec<f64> { [std.num.parse_f64(w) ?? 0.0 for w in std.text.split_whitespace(text)] }
+
+fn row_of(one: std.json.Value) -> Row {
+    let r = Row { id: text_at(one, "id"), class_name: text_at(one, "class"), name: text_at(one, "name"), file: text_at(one, "where").split(":")[0].clone(), at: [], size: [], turn: 0, model: "" }
+    if one.get_view("props") is .Some(p) {
+        r.at = numbers(text_at(p.to_owned(), "Position"))
+        r.size = numbers(text_at(p.to_owned(), "Size"))
+        r.turn = std.num.parse_u64(text_at(p.to_owned(), "Turn")) ?? 0
+        r.model = text_at(p.to_owned(), "Model")
+    }
+    r
+}
+
+// A quarter of a turn swaps the width and the depth.
+fn turned(size: Vec<f64>, turn: u64) -> Vec<f64> { if turn % 2 == 1 { [size[2], size[1], size[0]] } else { size.clone() } }
+
+fn grow(boxes: Map<str, Box>, name: str, r: Row) -> Box {
+    let s = turned(r.size, r.turn)
+    let b = Box { left: r.at[0] - s[0] / 2.0, right: r.at[0] + s[0] / 2.0, low: r.at[1] - s[1] / 2.0, high: r.at[1] + s[1] / 2.0, near: r.at[2] - s[2] / 2.0, far: r.at[2] + s[2] / 2.0 }
+    if boxes.lookup(name) is .Some(o) {
+        b.left = std.num.min(b.left, o.left); b.right = std.num.max(b.right, o.right)
+        b.low = std.num.min(b.low, o.low); b.high = std.num.max(b.high, o.high)
+        b.near = std.num.min(b.near, o.near); b.far = std.num.max(b.far, o.far)
+    }
+    b
+}
+
+// How far a model goes from where it is placed, on both sides.
+fn wide(a: f64, b: f64) -> f64 { 2.0 * std.num.max(if a < 0.0 { -a } else { a }, if b < 0.0 { -b } else { b }) }
+
+/// Read the maps and the models of the game, at one revision.
+pub fn look(root: str) -> Seen needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let out = Seen { revision: "", things: [], ids: Set.new<str>(), models: [], model_rows: [], maps: [] }
+    let (rows, after) = (Vec.new<Row>(), "")
+    let boxes = Map.new<str, Box>()
+    while true {
+        let words: Vec<str> = ["query", root.clone(), "--full", "--limit", "1000"]
+        if !after.is_empty() { words.push("--after"); words.push(after.clone()) }
+        let v = ops(words, "")?
+        let revision = text_at(v, "revision")
+        if !out.revision.is_empty() && revision != out.revision { fail refuse("CONFLICT", "le jeu a changé pendant la lecture : recommencer") }
+        out.revision = revision
+        if v.get_view("objects") is .Some(all) {
+            let i: u64 = 0
+            while all.at_view(i) is .Some(one) {
+                i += 1
+                let r = row_of(one.to_owned())
+                if r.at.len() != 3 { continue }
+                if r.file.starts_with("maps/") { rows.push(r) }
+                else if r.file.starts_with("models/") && r.size.len() == 3 { let name = r.file.split("/")[1].split(".")[0].clone(); let b = grow(boxes, name, r); boxes.insert(name, b) }
+            }
+        }
+        if rows.len() > THINGS { fail refuse("TOO_BIG", "plus de $THINGS objets dans les cartes : trop pour un outil ajouté") }
+        after = text_at(v, "more")
+        if after.is_empty() { break }
+    }
+    for folder in ["maps", "models"] {
+        for e in std.sys.Fs.list("$root/$folder") catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() } {
+            if folder == "maps" { if e.name.ends_with(".place") || e.name.ends_with(".scene") { out.maps.push("maps/${e.name}") } }
+            else if e.name.ends_with(".scene") || e.name.ends_with(".sculta") { out.models.push(e.name.split(".")[0].clone()) }
+        }
+    }
+    out.maps.sort()
+    out.models.sort()
+    for name in out.models {
+        // The size of a shape made by a program is not written: four studs are kept for it.
+        let (known, w, h, d, low): (bool, f64, f64, f64, f64) = if boxes.lookup(name) is .Some(b) { (true, wide(b.left, b.right), b.high - b.low, wide(b.near, b.far), b.low) } else { (false, 4.0, 4.0, 4.0, 0.0) }
+        out.model_rows.push("{\"name\":${q(name)},\"known\":$known,\"w\":$w,\"h\":$h,\"d\":$d,\"low\":$low}")
+        boxes.insert(name.clone(), Box { left: 0.0, right: w, low: 0.0, high: h, near: 0.0, far: d })
+    }
+    for r in rows {
+        let size = r.size.clone()
+        if r.class_name == "Model" { size = if boxes.lookup(if r.model.is_empty() { r.name } else { r.model }) is .Some(b) { [b.right, b.high, b.far] } else { [4.0, 4.0, 4.0] } }
+        if size.len() != 3 { continue }
+        let s = turned(size, r.turn)
+        let _ = out.ids.insert(r.id.clone())
+        out.things.push("{\"id\":${q(r.id)},\"class_name\":${q(r.class_name)},\"name\":${q(r.name)},\"file\":${q(r.file)},\"x\":${r.at[0]},\"y\":${r.at[1]},\"z\":${r.at[2]},\"w\":${s[0]},\"h\":${s[1]},\"d\":${s[2]},\"turn\":${r.turn}}")
+    }
+    out
+}
+
+/// What the tool receives: its values, and the game only if it may read it.
+pub fn demand(s: Sheet, values: Vec<(str, str)>, g: Seen) -> str fails { Refused } {
+    let out = Vec.new<str>()
+    for (name, value) in values {
+        for p in s.params {
+            if p.name != name || value.is_empty() { continue }
+            if p.kind is .Map && !g.maps.contains(value) { fail refuse("BAD_REQUEST", "$name : « $value » n'est pas une carte de ce jeu : ${std.text.join(g.maps, ", ")}") }
+            if !(p.kind is .Models) { continue }
+            for one in value.split(",") { if !g.models.contains(one.trim().clone()) { fail refuse("BAD_REQUEST", "$name : « ${one.trim()} » n'est pas un modèle de ce jeu : ${std.text.join(g.models, ", ")}") } }
+        }
+        out.push("{\"name\":${q(name)},\"text\":${q(value)}}")
+    }
+    let things = if s.may("lire") { std.text.join(g.things, ",") } else { "" }
+    "{\"values\":[${std.text.join(out, ",")}],\"things\":[$things],\"models\":[${std.text.join(g.model_rows, ",")}],\"maps\":${quoted(g.maps)}}"
+}
+
+priv fn map_setting(name: str) -> bool { name == "Position" || name == "Size" || name == "Color" || name == "Turn" || name == "Model" }
+
+/// Check one change asked by the tool. Empty finding: it may be done.
+fn check_line(s: Sheet, g: Seen, line: str) fails { Refused } {
+    if line.len() > 400 { fail refuse("BAD_ANSWER", "${s.name} demande un changement de plus de 400 octets") }
+    for c in line.chars() { if c < 32 || c == 127 || c == 34 || c == 92 { fail refuse("BAD_ANSWER", "${s.name} demande un changement avec un caractère interdit") } }
+    let w = line.split(" ")
+    for one in w { if one.is_empty() || one.starts_with("--") { fail refuse("BAD_ANSWER", "${s.name} demande un changement mal écrit : $line") } }
+    let right = match w[0] {
+        "add" | "copy" => "ajouter",
+        "move" | "put" => "deplacer",
+        "rename" | "set" => "changer",
+        "delete" => "supprimer",
+        _ => fail refuse("BAD_ANSWER", "${s.name} demande « ${w[0]} », qui n'existe pas pour un outil"),
+    }
+    if !s.may(right) { fail refuse("RIGHT_MISSING", "${s.name} veut faire « $line » sans le droit $right. Ses droits : ${std.text.join(s.rights, ", ")}. Rien n'est changé") }
+    if w.len() < 2 { fail refuse("BAD_ANSWER", "${s.name} : « $line » ne dit pas sur quoi") }
+    if w[0] == "add" {
+        if !g.maps.contains(w[1]) { fail refuse("OUTSIDE", "${s.name} veut écrire dans « ${w[1]} », qui n'est pas une carte de ce jeu. Rien n'est changé") }
+        if w.len() < 4 { fail refuse("BAD_ANSWER", "${s.name} : « $line » est incomplet") }
+        if w[2] == "Model" && !g.models.contains(w[3]) { fail refuse("BAD_ANSWER", "${s.name} veut poser « ${w[3]} », qui n'est pas un modèle de ce jeu") }
+        return
+    }
+    if w[0] == "copy" && !s.may("lire") { fail refuse("RIGHT_MISSING", "${s.name} veut copier un objet sans le droit lire") }
+    if !g.ids.contains(w[1]) { fail refuse("OUTSIDE", "${s.name} veut toucher « ${w[1]} », qui n'est pas un objet des cartes. Rien n'est changé") }
+    if w[0] == "set" && (w.len() < 4 || !map_setting(w[2])) { fail refuse("BAD_ANSWER", "${s.name} : « $line » ne change pas un réglage d'une carte") }
+}
+
+/// Every change, or none.
+pub fn checked_plan(s: Sheet, g: Seen, p: Plan) -> str fails { Refused } {
+    if !p.why.is_empty() { fail refuse("TOOL_REFUSED", clean(p.why)) }
+    if p.lines.len() > OPERATIONS { fail refuse("TOO_BIG", "${s.name} demande ${p.lines.len()} changements, et $OPERATIONS au plus en une fois") }
+    for line in p.lines { check_line(s, g, line)? }
+    std.text.join(p.lines, "\n")
+}
+
+/// A sentence written by a tool: short, on one line, nothing hidden.
+fn clean(text: str) -> str {
+    let out = ""
+    for line in text.lines() { if !out.is_empty() { out.push(" ") }; out.push(line.trim()) }
+    for c in out.chars() { if c < 32 || c == 127 { return "(message illisible)" } }
+    if out.len() > 400 { out[0..out.floor_char_boundary(400)].clone() } else { out }
+}
+
+/// A word as a person would type it in a terminal.
+fn shell(word: str) -> str {
+    for i in 0..word.len() {
+        let b = word.byte(i)
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 47 || b == 46 || b == 95 || b == 45 || b == 61 || b == 44 || b == 58
+        if !plain { return "'${word.replace("'", "'\\''")}'" }
+    }
+    word.clone()
+}
+
+pub struct Ask { pub root: str, pub name: str, pub said: Vec<str>, pub at: str, pub write: bool, pub plan: bool, pub key: str }
+
+/// Run a tool on a game. Without `write`, only show.
+pub fn run_tool(a: Ask) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let t = installed(a.root, a.name)?
+    let s = t.sheet
+    let values = s.values(a.said)?
+    let g = look(a.root)?
+    if !a.at.is_empty() && a.at != g.revision && a.key.is_empty() { fail refuse("CONFLICT", "le jeu n'est plus à la révision ${a.at} : revoir l'aperçu à ${g.revision}") }
+    if a.write && a.at.is_empty() { fail refuse("REVISION_NEEDED", "ajouter --at ${g.revision}, la révision de l'aperçu, pour n'écraser le travail de personne") }
+    let ask = demand(s, values, g)?
+    let plan = ask_tool(build(packages(s.name, t.files))?, ask, 10)?
+    let lines = checked_plan(s, g, plan)?
+    let words: Vec<str> = ["change", a.root.clone(), "--at", if a.at.is_empty() { g.revision.clone() } else { a.at.clone() }]
+    if a.write { words.push("--write") }
+    if !a.key.is_empty() { words.push("--key"); words.push(a.key.clone()) }
+    words.push("--from")
+    words.push("-")
+    if plan.lines.is_empty() { fail refuse("TOOL_REFUSED", "${s.name} ne demande aucun changement") }
+    let v = ops(words, lines)?
+    let notes = [clean(n) for n in plan.notes[0..std.num.min(plan.notes.len(), 10)]]
+    if v.get_view("notes") is .Some(more) { let i: u64 = 0; while more.at_view(i) is .Some(n) { notes.push(n.as_str() ?? ""); i += 1 } }
+    let out = "{\"schema\":1,\"ok\":true,\"op\":\"run\",\"tool\":${q(s.name)},\"version\":${s.version}"
+    for name in ["finding", "project", "revision", "written", "event", "total", "changes", "files"] {
+        let raw = raw_at(v, name)
+        if !raw.is_empty() { out.push(",${q(name)}:$raw") }
+    }
+    if a.plan { out.push(",\"plan\":${quoted(plan.lines)}") }
+    if !notes.is_empty() { out.push(",\"notes\":${quoted(notes)}") }
+    let next = "studio undo ${shell(a.root)}"
+    if !a.write {
+        next = "studio plugin run ${shell(a.root)} ${s.name}"
+        for one in a.said { next.push(" ${shell(one)}") }
+        next.push(" --at ${g.revision} --write")
+    }
+    "$out,\"next\":${q(next)}}"
+}
