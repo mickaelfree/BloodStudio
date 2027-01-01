@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From files to one file: pieces one after the other, made to the same size,
+// with their sound. Pictures go through one at a time.
+namespace media
+
+/// A piece of a file: `film.mp4@2.5-7`, in seconds. `until` is -1 for the end.
+pub struct Piece { path: str, from: i64, until: i64 }
+
+pub struct Wish {
+    pieces: Vec<Piece>, out: str, w: u64, h: u64, fill: bool, crop: Option<[u64; 4]>, turn: u64, mirror: bool,
+    speed: f64, title: str, high: bool, cues: Vec<str>, mute: bool, rate: (u64, u64), quality: u64, volume: f64, kbps: u64,
+}
+
+pub fn Wish.new() -> Wish {
+    Wish { pieces: [], out: "", w: 0, h: 0, fill: false, crop: .None, turn: 0, mirror: false, speed: 1.0, title: "", high: false, cues: [], mute: false, rate: (0, 1), quality: 20, volume: 0.0, kbps: 0 }
+}
+
+/// What was made.
+pub struct Done { w: u64, h: u64, pictures: u64, micros: i64, sound: bool }
+
+/// The end of a name, in small letters, without its dot.
+pub fn ending(path: str) -> str {
+    let parts = path.split("/")[path.split("/").len() - 1].split(".")
+    if parts.len() < 2 { "" } else { std.text.ascii_lower_str(parts[parts.len() - 1]) }
+}
+
+pub fn home() -> str needs { std.sys.Fs } {
+    std.path.parent(std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return "." }) catch { std.NotFound => "." }
+}
+
+// ---- One picture ----
+
+/// The text to put on every picture: its points, and how much they hide.
+pub struct Label { x: u64, y: u64, w: u64, h: u64, ink: Vec<u8>, edge: Vec<u8> }
+
+pub fn faces() -> Vec<render.TypeFace> needs { std.sys.Fs } fails { Sorry } {
+    let dir = home()
+    for near in ["$dir/ui-fonts", "$dir/../studio/ui/fonts", "studio/ui/fonts", "ui/fonts", "../ui/fonts"] {
+        let out = Vec.new<render.TypeFace>()
+        for name in ["montserrat-black", "sans-bold", "sans-regular"] {
+            let data = std.sys.Fs.read("$near/$name.ttf") catch { std.sys.IoError { .. } => continue }
+            if render.type_face(name, move data) is .Some(f) { out.push(f.clone()) }
+        }
+        if !out.is_empty() { return out }
+    }
+    fail Sorry { why: "les polices du studio manquent : le dossier ui-fonts doit être à côté du programme" }
+}
+
+/// Writes `text` on one line, at most `size` high and `wide` of the picture wide, its middle at (mx, my).
+pub fn Label.of(text: str, faces: Vec<render.TypeFace>, w: u64, h: u64, mx: f32, my: f32, size: f32, wide: f32) -> Label fails { Sorry } {
+    let (edges, x) = (Vec.new<render.Edge>(), 0.0f32)
+    for code in render.letters(text) {
+        let found = false
+        for f in faces {
+            let g = f.glyph(code)
+            if g == 0 && code != 32 { continue }
+            if code != 32 { f.draw(g, 256.0, x, 0.0, mut edges) }
+            x += f.advance(g).max(if code == 32 { 0.25 } else { 0.0 }) * 256.0
+            found = true
+            break
+        }
+        if !found { fail Sorry { why: "le titre contient un signe que les polices du studio ne dessinent pas : « $text »" } }
+    }
+    if edges.is_empty() { return Label { x: 0, y: 0, w: 0, h: 0, ink: [], edge: [] } }
+    let (l, _, r, _) = render.bounds(edges)
+    let k = std.num.min(size / 256.0, wide * w.to_f32() / (r - l))
+    let (dx, dy) = (mx - (l + r) * 0.5 * k, my + 0.36 * 256.0 * k)
+    let moved = Vec.new<render.Edge>()
+    for e in edges { moved.push(render.Edge { ax: e.ax * k + dx, ay: e.ay * k + dy, bx: e.bx * k + dx, by: e.by * k + dy }) }
+    let thick = std.num.max(256.0 * k * 0.06, 1.5)
+    let (a, b, c, d) = render.bounds(moved)
+    let (x0, y0) = (std.num.clamp((a - thick - 2.0).floor().to_i32(), 0, w.to_i32()), std.num.clamp((b - thick - 2.0).floor().to_i32(), 0, h.to_i32()))
+    let (x1, y1) = (std.num.clamp((c + thick + 2.0).ceil().to_i32(), x0, w.to_i32()), std.num.clamp((d + thick + 2.0).ceil().to_i32(), y0, h.to_i32()))
+    let inside = render.covered(moved, x0, y0, x1 - x0, y1 - y0)
+    let far = render.distances(moved, thick + 2.0, x0, y0, x1 - x0, y1 - y0)
+    let out = Label { x: x0.to_u64(), y: y0.to_u64(), w: (x1 - x0).to_u64(), h: (y1 - y0).to_u64(), ink: [], edge: [] }
+    for i in 0..inside.len() {
+        out.ink.push((inside[i] * 255.0 + 0.5).to_u8())
+        out.edge.push((std.num.max(inside[i], std.num.clamp(thick + 0.5 - far[i], 0.0, 1.0)) * 235.0 + 0.5).to_u8())
+    }
+    out
+}
+
+@overflow(wrap)
+pub fn Label.on(l: Label, mut p: [u8], w: u64) {
+    for y in 0..l.h { for x in 0..l.w {
+        let (e, k) = (l.edge[y * l.w + x].to_u32(), l.ink[y * l.w + x].to_u32())
+        if e == 0 { continue }
+        let at = ((l.y + y) * w + l.x + x) * 4
+        for c in 0u64..3 {
+            let v = (p[at + c].to_u32() * (255 - e) + 14 * e + 127) / 255
+            p[at + c] = ((v * (255 - k) + 255 * k + 127) / 255).to_u8()
+        }
+        p[at + 3] = std.num.max(p[at + 3], e.to_u8())
+    } }
+}
+
+/// A picture made to the size (w, h): all of it with bands, or filled and cut.
+pub fn sized(move m: image.Image, w: u64, h: u64, fill: bool) -> image.Image fails { Sorry } {
+    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
+    if mw == w && mh == h { return m }
+    let soft: image.Filter = if w > mw * 3 { .Bicubic } else { .Lanczos }
+    if mw * h == mh * w { return image.resample(m, w.to_u32(), h.to_u32(), soft) catch { _ => fail too_big(w, h) } }
+    if fill {
+        let (cw, ch) = if mw * h > mh * w { (std.num.max(mh * w / h, 1), mh) } else { (mw, std.num.max(mw * h / w, 1)) }
+        let part = image.crop(m, image.Rect { x: ((mw - cw) / 2).to_u32(), y: ((mh - ch) / 2).to_u32(), w: cw.to_u32(), h: ch.to_u32() }) catch { _ => fail too_big(w, h) }
+        return image.resample(part, w.to_u32(), h.to_u32(), soft) catch { _ => fail too_big(w, h) }
+    }
+    let (cw, ch) = if mw * h > mh * w { (w, std.num.max(mh * w / mw, 1)) } else { (std.num.max(mw * h / mh, 1), h) }
+    let small = image.resample(m, cw.to_u32(), ch.to_u32(), soft) catch { _ => fail too_big(w, h) }
+    let out = Vec.zeroed_u8(w * h * 4)
+    let (left, top) = ((w - cw) / 2, (h - ch) / 2)
+    for y in 0..ch { let at = ((top + y) * w + left) * 4; std.slice.copy_from(mut out.slice_mut(at, at + cw * 4), small.pixels.view_of()[y * cw * 4..(y + 1) * cw * 4]) }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+}
+
+priv fn too_big(w: u64, h: u64) -> Sorry { Sorry { why: "l'image ne se fait pas en ${w}x$h" } }
+
+// Cut, turned and flipped as asked, before its size.
+priv fn Wish.shaped(w: Wish, move m: image.Image) -> image.Image fails { Sorry } {
+    let p = turned(move m, w.turn)
+    if w.mirror { p = mirrored(move p) }
+    if w.crop is .Some(c) {
+        if c[0] + c[2] > p.w.to_u64() || c[1] + c[3] > p.h.to_u64() { fail Sorry { why: "--cadre ${c[2]}x${c[3]}+${c[0]}+${c[1]} sort de l'image, qui fait ${p.w}x${p.h}" } }
+        p = image.crop(p, image.Rect { x: c[0].to_u32(), y: c[1].to_u32(), w: c[2].to_u32(), h: c[3].to_u32() }) catch { _ => fail Sorry { why: "--cadre : rien à garder" } }
+    }
+    p
+}
+
+// The size asked, from the one of the first picture. Even sides for a film.
+pub fn size_from(w: u64, h: u64, mw: u64, mh: u64, even: bool, most: u64) -> (u64, u64) {
+    let (a, b) = if w > 0 && h > 0 { (w, h) } else if w > 0 { (w, std.num.max((mh * w + mw / 2) / mw, 1)) } else if h > 0 { (std.num.max((mw * h + mh / 2) / mh, 1), h) } else { (mw, mh) }
+    if most > 0 && w == 0 && h == 0 && std.num.max(a, b) > most { let l = std.num.max(a, b); a = std.num.max(a * most / l, 1); b = std.num.max(b * most / l, 1) }
+    if even { (std.num.max((a + 1) / 2 * 2, 16), std.num.max((b + 1) / 2 * 2, 16)) } else { (a, b) }
+}
+
+// ---- Files ----
+
+priv fn padded(n: u64) -> str { let t = "$n"; while t.len() < 5 { t = "0$t" }; t }
+
+pub fn save(path: str, data: [u8]) needs { std.sys.Fs } fails { Sorry } {
+    std.sys.Fs.write_atomic(path, data) catch { std.sys.IoError { kind, .. } => fail Sorry { why: "$path : écriture impossible ($kind)" } }
+}
+
+/// The bytes of a picture, as its name asks.
+pub fn still_bytes(m: image.Image, kind: str, quality: u64) -> Vec<u8> fails { Sorry } {
+    match kind {
+        "png" => image.png_encode(m) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } },
+        "jpg" | "jpeg" => {
+            let flat = image.flatten_rgba(m, 0xffffff) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } }
+            // Our scale goes from 10, nearly perfect, to 40; the one of JPEG from 100 to 1.
+            let q = std.num.clamp(110 - quality.to_i64(), 30, 98).to_u32()
+            if q >= 90 { image.jpeg_encode(flat, q) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } } }
+            else { image.jpeg_encode_420(flat, q) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } } }
+        },
+        "bmp" => image.bmp_encode(m) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } },
+        "tga" => image.tga_encode(m) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } },
+        "webp" => image.webp_encode(m) catch { _ => fail Sorry { why: "l'image ne s'écrit pas" } },
+        _ => fail Sorry { why: "« .$kind » ne s'écrit pas : png, jpg, webp, bmp, tga, gif, mp4, wav, flac, ogg ou mp3" },
+    }
+}
+
+// ---- Sound ----
+
+priv fn tool(words: Vec<str>) needs { std.sys.Process } fails { Sorry } {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-audio manque à côté du programme : make game-tools" } }
+    if out.status != (.Code { code: 0 }) { fail Sorry { why: "${out.stderr.trim()}" } }
+}
+
+/// The sound of any file. OGG and MP3 go through bloodstudio-audio, with a file `beside` that is taken away.
+pub fn heard(path: str, d: [u8], w: What, beside: str) -> audio.Buffer needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
+    if !(w is .Ogg | .Mp3) { return sound(d, w)? }
+    let temp = "$beside.lu.wav"
+    defer { let _ = try std.sys.Fs.remove(temp) }
+    tool(["${home()}/bloodstudio-audio", "export", "--in", path.clone(), "--out", temp.clone(), "--format", "wav"])?
+    sound(load(temp)?, .Wav)?
+}
+
+/// Writes a sound as the name asks.
+pub fn save_sound(path: str, s: audio.Buffer) needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
+    let kind = ending(path)
+    match kind {
+        "wav" => save(path, wav_of(s)?)?,
+        "flac" => {
+            let pcm = Vec.with_capacity<u8>(s.samples.len() * 2)
+            for v in s.samples { pcm.push_u16_le((v.max(-1.0).min(1.0) * 32767.0).round().to_i32().to_u16()) }
+            save(path, flac.encode(flac.Format { sample_rate: s.sample_rate, channels: 2, bits_per_sample: 16 }, pcm) catch { _ => fail Sorry { why: "ce son ne s'écrit pas en FLAC" } })?
+        },
+        "ogg" | "mp3" => {
+            let temp = "$path.fait.wav"
+            defer { let _ = try std.sys.Fs.remove(temp) }
+            save(temp, wav_of(s)?)?
+            tool(["${home()}/bloodstudio-audio", "export", "--in", temp.clone(), "--out", path.clone(), "--format", kind.clone()])?
+        },
+        _ => fail Sorry { why: "« .$kind » n'est pas un son : wav, flac, ogg ou mp3" },
+    }
+}
+
+priv fn wav_of(s: audio.Buffer) -> Vec<u8> fails { Sorry } { audio.encode_wav_i16(s) catch { audio.Error { detail } => fail Sorry { why: "ce son ne s'écrit pas ($detail)" } } }
+
+// A piece of sound, faster or slower, louder or not, put at its place in the whole.
+priv fn lay(mut all: Vec<f32>, rate: u32, s: audio.Buffer, from: i64, until: i64, at: i64, speed: f64, gain: f64) {
+    let hz = s.sample_rate.to_f64()
+    let a = std.num.min((from.to_f64() * hz / 1000000.0).round().to_u64(), s.frames())
+    let b = std.num.clamp((until.to_f64() * hz / 1000000.0).round().to_u64(), a, s.frames())
+    if b <= a { return }
+    // Played faster, a sound has more instants in a second.
+    let part = audio.Buffer { sample_rate: std.num.clamp(hz * speed, 1000.0, 700000.0).round().to_u32(), samples: s.samples.view_of()[a * 2..b * 2].to_vec() }
+    audio.mix_resampled(mut all, rate, part, at.to_u64() * 1000, 0, part.frames(), gain.to_f32(), 0.0, 0.0)
+}
+
+// ---- The whole ----
+
+/// How many pictures a second a track has: a usual number when it is close to one.
+pub fn pace(t: Track) -> (u64, u64) {
+    let long = t.lasts() - t.wait * 1000
+    if long <= 0 || t.samples.len() < 2 { return (30, 1) }
+    let shown: u64 = 0
+    for s in t.samples { if s.time >= t.from && (t.during == 0 || s.time < t.from + t.during) { shown += 1 } }
+    let r = shown.to_f64() * 1000000.0 / long.to_f64()
+    let usual: [(u64, u64); 9] = [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1), (120, 1)]
+    let (best, least) = ((0u64, 1u64), 0.006f64)
+    for (n, d) in usual { let e = (r * d.to_f64() / n.to_f64() - 1.0).abs(); if e < least { least = e; best = (n, d) } }
+    if best.0 > 0 { best } else { (std.num.clamp(r.round().to_u64(), 1, 120), 1) }
+}
+
+/// Makes what is asked. Pictures, sound, or both.
+pub fn Wish.make(w: Wish) -> Done needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
+    let kind = ending(w.out)
+    let film = kind == "mp4"
+    let many = w.out.ends_with("/")
+    if kind is "mov" | "webm" | "avi" | "mkv" { fail Sorry { why: "« .$kind » ne s'écrit pas : une vidéo s'écrit en .mp4, que tout le monde lit" } }
+    for p in w.pieces { if p.path == w.out { fail Sorry { why: "l'entrée et la sortie sont le même fichier : donner un autre nom" } } }
+    if kind is "wav" | "flac" | "ogg" | "mp3" { return w.make_sound()? }
+    if !film && !many && !(kind is "gif" | "png" | "jpg" | "jpeg" | "bmp" | "tga" | "webp") { let _ = still_bytes(image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] }, kind, 20)? }
+    let one = !film && !many && kind != "gif"
+    if one && w.pieces.len() > 1 { fail Sorry { why: "une seule image sort : donner un seul fichier, ou finir par .mp4 ou .gif" } }
+    let sounds = Vec.new<(audio.Buffer, i64, i64, i64)>()
+    let base = 0i64
+    let temp = "${w.out}.son.wav"
+    // The sound first: the film needs all of it when it begins.
+    defer { if film { let _ = try std.sys.Fs.remove(temp) } }
+    if film && !w.mute {
+        for p in w.pieces {
+            let d = load(p.path)?
+            let what = what_is(d)
+            let long = span_of(p, d, what)?
+            if what == .Movie {
+                let m = Movie.of(d)?
+                for t in m.tracks { if t.nature == .Sound && !t.samples.is_empty() {
+                    sounds.push((track_sound(d, t)?, p.from, p.from + long, base))
+                    break
+                } }
+            }
+            base += (long.to_f64() / w.speed).round().to_i64()
+        }
+    }
+    let with_sound = !sounds.is_empty()
+    if with_sound {
+        let rate = if sounds[0].0.sample_rate == 44100 { 44100u32 } else { 48000 }
+        let all = Vec.filled<f32>((base.to_f64() * rate.to_f64() / 1000000.0).ceil().to_u64() * 2, 0.0)
+        for (s, from, until, at) in sounds { lay(mut all, rate, s, from, until, at, w.speed, w.volume) }
+        save(temp, wav_of(audio.Buffer { sample_rate: rate, samples: all })?)?
+    }
+    let f = Flow.open(w, kind)?
+    if film {
+        let child = w.recorder(f.w, f.h, f.rate, if with_sound { temp } else { "" })?
+        let fed = try f.into(mut child, w)
+        child.close_stdin()
+        let done = std.sys.IoChild.close(move child) catch { std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-clip s'est arrêté" } }
+        if fed is .Err(Sorry { why }) { if !why.is_empty() { fail Sorry { why: why.clone() } } }
+        if done.status != (.Code { code: 0 }) { fail Sorry { why: "${done.stderr.trim()}" } }
+    } else if kind == "gif" {
+        let g = GifOut.new(f.w, f.h)
+        // Hundredths of a second, without drifting.
+        while f.next(w)? { let n = f.count; g.add(f.ready.pixels, n * 100 * f.rate.1 / f.rate.0 - (n - 1) * 100 * f.rate.1 / f.rate.0) }
+        save(w.out, GifOut.end(move g))?
+    } else if many {
+        std.sys.Fs.make_dir_all(w.out) catch { std.sys.IoError { kind, .. } => fail Sorry { why: "${w.out} : ce dossier ne se crée pas ($kind)" } }
+        while f.next(w)? { save("${w.out[0..w.out.len() - 1]}/${padded(f.count)}.png", still_bytes(f.ready, "png", 20)?)? }
+    } else if f.next(w)? { save(w.out, still_bytes(f.ready, kind, w.quality)?)? }
+    Done { w: f.w, h: f.h, pictures: f.count, micros: (f.count.to_f64() * f.rate.1.to_f64() * 1000000.0 / f.rate.0.to_f64()).round().to_i64(), sound: with_sound || (film && !w.cues.is_empty()) }
+}
+
+// The pictures of the whole, one at a time, already at their size.
+priv struct Flow {
+    w: u64, h: u64, rate: (u64, u64), count: u64, ready: image.Image, kind: str, label: Option<Label>,
+    // The piece being read: its bytes, its place in the whole, the picture shown and the one after.
+    piece: u64, d: Vec<u8>, still: bool, long: i64, base: i64, k: u64, reel: Option<Reel>, now: Option<Seen>, ahead: Option<Seen>, fresh: bool,
+}
+
+priv fn Flow.open(w: Wish, kind: str) -> Flow needs { std.sys.Fs } fails { Sorry } {
+    let f = Flow {
+        w: 0, h: 0, rate: w.rate, count: 0, ready: image.Image { w: 0, h: 0, pixels: [] }, kind: kind.clone(), label: .None,
+        piece: 0, d: [], still: false, long: 0, base: 0, k: 0, reel: .None, now: .None, ahead: .None, fresh: false,
+    }
+    f.begin(w)?
+    let .Some(now) = f.now else { fail Sorry { why: "rien à faire : aucune image" } }
+    let m = w.shaped(now.picture.clone())?
+    let film = kind == "mp4"
+    let (a, b) = size_from(w.w, w.h, m.w.to_u64(), m.h.to_u64(), film, if film { 4096 } else if kind == "gif" { 480 } else { 0 })
+    if a == 0 || b == 0 || a > 8192 || b > 8192 || (film && (a > 4096 || b > 4096)) { fail too_big(a, b) }
+    f.w = a; f.h = b
+    if !w.title.is_empty() { f.label = .Some(Label.of(w.title, faces()?, a, b, a.to_f32() * 0.5, b.to_f32() * (if w.high { 0.12 } else { 0.87 }), b.to_f32() * 0.10, 0.88)?) }
+    f
+}
+
+// The picture after, or nothing at the end of the piece.
+priv fn Flow.step(mut f: Flow) -> Option<Seen> fails { Sorry } {
+    let .Some(r) = std.mem.replace(mut f.reel, .None) else { return .None }
+    let (left, got) = Reel.next(move r, f.d)?
+    f.reel = .Some(move left)
+    got
+}
+
+priv fn Flow.begin(mut f: Flow, w: Wish) needs { std.sys.Fs } fails { Sorry } {
+    let p = w.pieces[f.piece]
+    f.d = load(p.path)?
+    let what = what_is(f.d)
+    if what.heard() { fail Sorry { why: "${p.path} est un son : l'ajouter avec --son" } }
+    f.still = what.still()
+    f.long = if f.kind is "mp4" | "gif" | "" { span_of(p, f.d, what)? } else { 0 }
+    let reel = Reel.open(f.d, what)?
+    if f.rate.0 == 0 {
+        f.rate = match reel { .Film(x) => pace(x.track), .Gif { .. } => (25, 1), .Still { .. } => (30, 1) }
+        if f.kind == "gif" && f.rate.0 > 15 * f.rate.1 { f.rate = (12, 1) }
+    }
+    if p.from > 0 { reel = reel.seek(f.d, p.from)? }
+    f.reel = .Some(move reel)
+    f.k = 0
+    f.now = f.step()?
+    if f.now.is_none() { fail Sorry { why: "${p.path} n'a pas d'image à ce moment" } }
+    f.ahead = f.step()?
+    f.fresh = true
+}
+
+// Puts the next picture in `ready`. False when there are no more.
+priv fn Flow.next(mut f: Flow, w: Wish) -> bool needs { std.sys.Fs } fails { Sorry } {
+    let at = 0i64
+    while true {
+        // The moment of this picture in the whole, then in its file.
+        let t = (f.count.to_f64() * f.rate.1.to_f64() * 1000000.0 / f.rate.0.to_f64()).round().to_i64() - f.base
+        at = w.pieces[f.piece].from + (std.num.max(t, 0).to_f64() * w.speed).round().to_i64()
+        if f.k == 0 || at < w.pieces[f.piece].from + f.long - 500 { break }
+        f.base += (f.long.to_f64() / w.speed).round().to_i64()
+        f.piece += 1
+        if f.piece >= w.pieces.len() { f.piece -= 1; f.base -= (f.long.to_f64() / w.speed).round().to_i64(); return false }
+        f.begin(w)?
+    }
+    while true {
+        let close = match f.ahead { .Some(a) => a.at <= at + 1000, .None => false }
+        if !close { break }
+        f.now = std.mem.replace(mut f.ahead, .None)
+        f.ahead = f.step()?
+        f.fresh = true
+    }
+    if f.fresh {
+        let .Some(now) = f.now else { return false }
+        let s = sized(w.shaped(now.picture.clone())?, f.w, f.h, w.fill)?
+        if f.kind == "mp4" && f.still { s = image.flatten_rgba(s, 0) catch { _ => fail too_big(f.w, f.h) } }
+        if f.label is .Some(l) { l.on(mut s.pixels.slice_mut(0, f.w * f.h * 4), f.w) }
+        f.ready = s
+        f.fresh = false
+    }
+    f.count += 1
+    f.k += 1
+    true
+}
+
+// Everything to the recorder. An empty reason when it closed first: it says why itself.
+priv fn Flow.into(mut f: Flow, mut child: std.sys.IoChild, w: Wish) needs { std.sys.Fs } fails { Sorry } {
+    while f.next(w)? { child.write_all(f.ready.pixels) catch { std.sys.IoError { .. } => fail Sorry { why: "" } } }
+}
+
+// bloodstudio-clip, waiting for its pictures.
+priv fn Wish.recorder(w: Wish, wide: u64, high: u64, rate: (u64, u64), temp: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
+    let words: Vec<str> = ["${home()}/bloodstudio-clip", "--size", "${wide}x$high", "--fps", "${rate.0}/${rate.1}", "--rgba", "--quality", "${w.quality}", "--out", w.out.clone()]
+    if w.kbps > 0 { words.push("--rate"); words.push("${w.kbps}") }
+    if !temp.is_empty() { words.push("--sound"); words.push(temp.clone()) }
+    for c in w.cues { words.push("--sound"); words.push(c.clone()) }
+    let cmd = std.sys.argv_command(words)
+    std.sys.timeout(mut cmd, 3_600_000_000_000)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch {
+        std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-clip manque à côté du programme : bash tools/build-tools.sh clip" }
+    }
+}
+
+/// How long a piece is shown, in microseconds. A still picture stays three seconds.
+pub fn span_of(p: Piece, d: [u8], w: What) -> i64 fails { Sorry } {
+    let whole = 3_000_000i64
+    if w == .Movie {
+        let m = Movie.of(d)?
+        whole = 0
+        for t in m.tracks { if t.nature == .Picture && whole == 0 { whole = t.lasts() } }
+        if whole == 0 { for t in m.tracks { if t.nature == .Sound && whole == 0 { whole = t.lasts() } } }
+    } else if w == .Gif {
+        whole = gif_lasts(d)?
+    } else if p.until > 0 { whole = p.until }
+    if p.from >= whole { fail Sorry { why: "${p.path} ne dure que ${seconds(whole)} s" } }
+    (if p.until > 0 { std.num.min(p.until, whole) } else { whole }) - p.from
+}
+
+pub fn gif_lasts(d: [u8]) -> i64 fails { Sorry } {
+    let r = image.gif_open(d, image.Caps { max_pixels: 64_000_000, max_chunks: 65536 }) catch { _ => fail Sorry { why: "ce GIF est abîmé" } }
+    let sum = 0i64
+    while true {
+        let .Some(f) = image.gif_next(d, mut r) catch { _ => fail Sorry { why: "ce GIF est abîmé" } } else { break }
+        sum += (if f.delay_ms < 20 { 100 } else { f.delay_ms.to_i64() }) * 1000
+    }
+    sum
+}
+
+/// A time for a person: 12.35.
+pub fn seconds(micros: i64) -> str {
+    let c = (std.num.max(micros, 0) + 5000) / 10000
+    "${c / 100}.${if c % 100 < 10 { "0" } else { "" }}${c % 100}"
+}
+
+priv fn Wish.make_sound(w: Wish) -> Done needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
+    let parts = Vec.new<(audio.Buffer, i64, i64, i64)>()
+    let base = 0i64
+    for p in w.pieces {
+        let d = load(p.path)?
+        let s = heard(p.path, d, what_is(d), w.out)?
+        let whole = (s.frames().to_f64() * 1000000.0 / s.sample_rate.to_f64()).round().to_i64()
+        if p.from >= whole { fail Sorry { why: "${p.path} ne dure que ${seconds(whole)} s" } }
+        let end = if p.until > 0 { std.num.min(p.until, whole) } else { whole }
+        parts.push((move s, p.from, end, base))
+        base += ((end - p.from).to_f64() / w.speed).round().to_i64()
+    }
+    let rate = if parts[0].0.sample_rate > 48000 { 48000u32 } else { parts[0].0.sample_rate }
+    let all = Vec.filled<f32>((base.to_f64() * rate.to_f64() / 1000000.0).round().to_u64() * 2, 0.0)
+    for (s, from, until, at) in parts { lay(mut all, rate, s, from, until, at, w.speed, w.volume) }
+    for v in mut all { v = v.max(-1.0).min(1.0) }
+    save_sound(w.out, audio.Buffer { sample_rate: rate, samples: all })?
+    Done { w: 0, h: 0, pictures: 0, micros: base, sound: true }
+}
