@@ -163,7 +163,6 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : un seul joueur, un corps simple (ni avatar, ni vêtements), pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
-- Un texte du jeu peut rester en retard d'un changement : quand un autre écran change au même instant, `studio/sim/existing_gui.blood` ne redit pas la ligne.
 
 - Linux avec X11, ou Wayland par XWayland. Le langage de Wayland n'est pas écrit : sur un Wayland sans XWayland, la fenêtre le dit et s'arrête. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
 - Pas de macOS ni de Windows.
