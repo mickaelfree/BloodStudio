@@ -1,8 +1,114 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Place réservée : la tâche est dans swarm/tasks/mcp-blood.task.
+// studio mcp: drive the whole studio from any client of the Model Context Protocol.
+// README.md says how to plug it in. The capabilities are in registry.blood.
 namespace mcp
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks/mcp-blood.task\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+/// Cut the input in lines. A line that is too long is told once, then left out.
+fn pump(inbox: std.sync.Sink<Said>) needs { std.sys.Stdio } {
+    let (line, lost) = (std.bytes.Bytes.new(), false)
+    while true {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut chunk, 65_536) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        let data = chunk.view_of()
+        let from: u64 = 0
+        for at in 0..data.len() {
+            if data[at] != 10 { continue }
+            line.push_bytes(data[from..at])
+            from = at + 1
+            if !lost && !deliver(inbox, mut line) { return }
+            line.clear()
+            lost = false
+        }
+        line.push_bytes(data[from..data.len()])
+        if line.len() > LINE_MAX { line.clear(); if !lost { let _ = inbox.send(.TooLong) }; lost = true }
+    }
+    if !lost { let _ = deliver(inbox, mut line) }
+    let _ = inbox.send(.End)
+}
+
+/// False when nobody listens any more.
+fn deliver(inbox: std.sync.Sink<Said>, mut line: std.bytes.Bytes) -> bool {
+    for b in line.view_of() { if b > 32 { return !(inbox.send(.Line { bytes: line.view_of().to_vec() }) is .Err(_)) } }
+    true
+}
+
+struct Words { setting: Setting, config: str }
+
+fn read_words(args: Vec<str>) -> Words needs { std.sys.Fs } fails { Refused } {
+    let out = Words { setting: Setting { root: "." }, config: "" }
+    let n: u64 = if !args.is_empty() && args[0] == "mcp" { 1 } else { 0 }
+    while n < args.len() {
+        let w = args[n].clone()
+        n += 1
+        if w == "--read-only" { out.setting.read_only = true; continue }
+        if (w != "--root" && w != "--only" && w != "--config") || n >= args.len() { fail Refused { why: "option inconnue ou incomplète : $w. Voir studio mcp --help" } }
+        if w == "--root" { out.setting.root = args[n].clone() }
+        else if w == "--only" { out.setting.only = args[n].clone() }
+        else { out.config = args[n].clone() }
+        n += 1
+    }
+    let root = std.sys.Fs.resolve(out.setting.root) catch { std.sys.IoError { kind, .. } => fail Refused { why: "--root ${out.setting.root} : $kind" } }
+    out.setting.root = root.clone()
+    if !out.setting.only.is_empty() { let _ = game_dir(root, out.setting.only, false)? }
+    out
+}
+
+/// The text for the settings of a client, with the whole paths.
+fn config(w: Words, here: str) -> str fails { Refused } {
+    let all: Vec<str> = ["$here/studio", "mcp", "--root", w.setting.root.clone()]
+    if !w.setting.only.is_empty() { all.push("--only"); all.push(w.setting.only.clone()) }
+    if w.setting.read_only { all.push("--read-only") }
+    let words = [quote(a) for a in all]
+    let tail = std.text.join(words.slice(1, words.len()), ",")
+    let text = match w.config {
+        "claude" => "{\"mcpServers\":{\"bloodstudio\":{\"command\":${words[0]},\"args\":[$tail]}}}",
+        "opencode" => "{\"$$schema\":\"https://opencode.ai/config.json\",\"mcp\":{\"bloodstudio\":{\"type\":\"local\",\"command\":[${std.text.join(words, ",")}],\"enabled\":true}}}",
+        _ => fail Refused { why: "--config claude ou --config opencode" },
+    }
+    "${std.json.format_pretty(text) ?? text}\n"
+}
+
+/// The oldest call that waits.
+fn first(mut s: Server) -> Option<Call> { try s.queue.remove(0) }
+
+fn talk(setting: Setting, here: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Threads } fails { std.sys.IoError } {
+    // Before the thread, so that it does not take the signals.
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
+    defer signals.close()?
+    let inbox = std.sync.Channel.new<Said>(64)
+    let reader = match std.sys.Thread.spawn(inbox.sink(), { move sink => { pump(sink); sink.release() } }) {
+        .Ok(t) => t,
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error } = move e; arg.release(); inbox.release(); fail error },
+    }
+    let s = Server { setting: setting.clone(), here: here.clone(), phase: .New, queue: [] }
+    while !s.stop {
+        if first(mut s) is .Some(call) { serve(mut s, call, inbox, signals); continue }
+        if s.ended { break }
+        if inbox.recv_timeout(250_000_000) is .Ok(one) { hear_one(mut s, one) }
+        if heard_signal(signals) { s.stop = true }
+    }
+    // The thread may still wait for a line that never comes.
+    if !s.ended { std.sys.Process.exit(1) }
+    reader.join()
+    inbox.release()
+    if s.stop { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Threads } {
+    let args = std.os.args()
+    let said_help = false
+    for a in args { if a == "--help" { said_help = true } }
+    try {
+        if said_help { std.sys.Stdio.write_out(help())?; return 0 }
+        let w = read_words(args)?
+        let me = std.sys.Fs.read_link("/proc/self/exe")?
+        let here = std.path.parent(me) catch { std.NotFound => "." }
+        if !w.config.is_empty() { std.sys.Stdio.write_out(config(w, here)?)?; return 0 }
+        talk(w.setting, here)?
+    } catch {
+        // Nothing but the protocol on the standard output.
+        Refused { why } => { std.sys.Stdio.eprintln("studio mcp : $why"); 2 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("studio mcp : $path : $kind"); 1 },
+    }
 }
