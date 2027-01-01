@@ -21,6 +21,7 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 - **`--write`** change seulement les nombres après `prix`, et seulement si tous les temps arrivent dans la cible. Sinon : rien n'est écrit, statut 2. Le refaire ne change plus rien. Une variante refuse : ses prix sont ceux du premier jeu.
 - **Le vrai jeu d'abord.** Prix, gains, ennemis, circuits, étapes, quêtes, pièces, et toutes les cartes de `maps/` sont lus dans le jeu ; la fiche ne sert qu'à ce qui manque. `reglagesLus` dit ce qui a été changé à la main et lu ; `reglagesChanges`, ce qui change le mois et que personne ne lit. Une phrase, une couleur ou le tutoriel ne comptent pas. Des prix écrits à la main dans le jeu : `--write` refuse et nomme le fichier.
 - **`duree`** : `trop court` (tout est acheté en moins de deux heures de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
+- **Une partie coupée le dit.** Une partie de `play/` qui n'a pas fini dans son temps sur cette machine porte `coupee` et ne compte pas. `STUDIO_BALANCE_SECONDS` donne plus de temps à la réponse, et à chaque partie.
 - **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait. À 55 secondes il s'arrête, et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON. Seul `--minutes` au-delà de 10 donne plus de temps.
 
 ## Constats
@@ -133,6 +134,7 @@ Ce que cela ne prouve pas :
 | `vein.blood` | simulateur riche : filon rare, outils chargés ou larges, butin, animaux qui récoltent |
 | `tycoon.blood` `parkour.blood` `race.blood` | tycoon, obby, course |
 | `fight.blood` `arena.blood` | ennemis, vagues, butin ; les murs et le sol de la carte |
+| `route.blood` | comment les ennemis contournent les murs : `EnnemisChemins` du kit `ennemis`, recopié ligne à ligne ; un changement là-bas se reporte ici |
 | `gun.blood` | les variantes : arme et engin |
 | `quests.blood` `levels.blood` | quêtes, collection, heures à gain doublé ; améliorations |
 | `halves.blood` | deux genres : où aller, et ce qui continue sans le joueur |
