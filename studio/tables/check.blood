@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is wrong in the lists of a game. A fault is `sure` when nothing can read what is
+// written, or when what is pointed at does not exist; the others are to be looked at.
+// The line of a script that reads is for `studio api`: here, only the line of the list.
+namespace tables
+
+pub struct Fault {
+    pub code: str, pub sure: bool
+    pub path: str, pub line: u64
+    /// `Items[Boots].Sped`.
+    pub name: str
+    pub what: str
+    /// What was surely meant, or "".
+    pub near: str
+}
+
+/// What is read beside the game.
+pub struct Around {
+    /// The settings of the kits as they were given: path, text.
+    pub given: Vec<(str, str)>
+    /// The `kit.txt` of the kits of the game: name, text.
+    pub cards: Vec<(str, str)>
+    /// Names of files of the game: a model that is there without being read.
+    pub files: Set<str>
+    /// A file of the game cannot be read: what it holds is not known.
+    pub sealed: bool
+}
+
+/// A sheet as its kit gave it.
+priv struct First { name: str, kit: str, pages: Vec<(str, Kind)>, tree: lsp.Tree, sheet: Sheet, words: Map<str, Set<str>> }
+
+priv struct Judge {
+    sheets: Vec<Sheet>
+    firsts: Vec<First>
+    card: Card
+    seen: Seen
+    /// Script → its kit, or "".
+    kits: Vec<str>
+    out: Vec<Fault>
+}
+
+// A word of a page: `Speed: 24`, with the kind of its example.
+priv fn page_words(text: str) -> Vec<(str, Kind)> {
+    let out = Vec.new<(str, Kind)>()
+    for line in text.lines() {
+        let from = line.find("//") ?? line.len()
+        if from == line.len() { continue }
+        let t = line[from + 2..line.len()]
+        let (i, n) = (0u64, t.len())
+        while i < n {
+            let c = t.byte(i)
+            if !(c >= 65 && c <= 90) || i > 0 && letter(t.byte(i - 1)) { i += 1; continue }
+            let a = i
+            while i < n && letter(t.byte(i)) { i += 1 }
+            let word = t[a..i].clone()
+            if i >= n { break }
+            if t.byte(i) != 58 { continue }
+            let rest: str = "${t[i + 1..n].trim()}"
+            if rest.is_empty() { out.push((word, .Other)); continue }
+            let b = rest.byte(0)
+            out.push((word, if b == 34 { .Str } else if b >= 48 && b <= 57 || b == 45 { .Num } else if rest.starts_with("true") || rest.starts_with("false") { .Bool } else if rest.starts_with("Table") || rest.starts_with("[") { .Table } else { .Other }))
+        }
+    }
+    out
+}
+priv fn letter(c: u8) -> bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 }
+
+
+
+/// `// mots Rarity Season : lus par code/server/Rares.blood`: words that the game adds itself.
+priv fn own_words(src: str) -> Set<str> {
+    let out = Set.new<str>()
+    for line in src.lines() {
+        let t = line.trim()
+        if !t.starts_with("// mots ") { continue }
+        for w in std.text.split_whitespace(t[8..t.len()]) { if w.starts_with(":") { break }; out.insert(w.replace(",", "")) }
+    }
+    out
+}
+
+/// `// admis CODE : why`, on the line or the one above, as in the kits.
+priv fn admitted(src: str, line: u64, code: str) -> bool {
+    let all = src.lines()
+    for n in [line, line - 1] { if n >= 1 && n <= all.len() { if all[n - 1].contains("// admis $code : ") { return true } } }
+    false
+}
+
+priv fn say(mut j: Judge, s: lsp.Session, f: u64, node: u64, code: str, sure: bool, name: str, what: str, near: str) {
+    let line = lsp.line_number(s.files[f].src, s.files[f].tree.nodes[node].from)
+    if admitted(s.files[f].src, line, code) { return }
+    j.out.push(Fault { code: code.clone(), sure, path: s.files[f].path.clone(), line, name: name.clone(), what: what.clone(), near: near.clone() })
+}
+
+// ---- Picking a place ----
+
+/// One value that a place names. `of`: the table around it.
+priv struct Picked { text: str, kind: Kind, node: u64, of: u64, name: str }
+
+priv fn pick(t: lsp.Tree, root: u64, path: Vec<str>) -> Vec<Picked> {
+    let rank = [Picked { text: "", kind: .Table, node: root, of: root, name: "" }]
+    for step in path {
+        let next = Vec.new<Picked>()
+        for one in rank {
+            if one.kind == .Str && step == "|" { next.push(Picked { text: one.text[0..one.text.find("|") ?? one.text.len()].clone(), kind: .Str, node: one.node, of: one.of, name: one.name.clone() }) }
+            if one.kind == .Str && step == "," { for part in one.text.split(",") { let all = std.text.split_whitespace(part); if !all.is_empty() { next.push(Picked { text: all[all.len() - 1].clone(), kind: .Str, node: one.node, of: one.of, name: one.name.clone() }) } } }
+            if one.kind != .Table { continue }
+            let i = 0u64
+            for e in entries_of(t, one.node) {
+                i += 1
+                let key = if e.key.is_empty() { "$i" } else { e.key }
+                let name = if e.key.is_empty() { "${one.name}[$i]" } else { under(one.name, e.key) }
+                if step == "@" { if !e.key.is_empty() { next.push(Picked { text: key, kind: .Str, node: e.node, of: one.node, name }) } } else if step == "*" || step == e.key { next.push(Picked { text: e.text.clone(), kind: e.kind, node: e.value, of: one.node, name }) }
+            }
+        }
+        rank = next
+    }
+    rank
+}
+
+priv fn Judge.sheet(j: Judge, name: str) -> Option<u64> { for i in 0..j.sheets.len() { if j.sheets[i].name == name { return .Some(i) } }; .None }
+priv fn Judge.first(j: Judge, name: str) -> Option<u64> { for i in 0..j.firsts.len() { if j.firsts[i].name == name { return .Some(i) } }; .None }
+
+/// A better name for a person: the Id of the entry, not its rank.
+priv fn Sheet.called(sheet: Sheet, of: u64, fallback: str, key: str) -> str {
+    for t in sheet.tables { if t.node == of { return if key.is_empty() { t.name.clone() } else { under(t.name, key) } } }
+    fallback.clone()
+}
+
+// ---- Words ----
+
+// The words that may be read in the tables of this sheet by a script that the reader could not follow.
+priv fn Judge.around_words(j: Judge, s: lsp.Session, sheet: Sheet, kit: str) -> (Set<str>, Set<str>) {
+    let (loose, said) = (Set.new<str>(), Set.new<str>())
+    let names: Vec<str> = [sheet.name.clone()]
+    if !kit.is_empty() { for f in 0..s.files.len() { if j.kits[f] == kit { names.push(lsp.script_name(s.files[f].path).0.clone()) } } }
+    for f in 0..s.files.len() {
+        let near = j.kits[f] == kit || [n.clone() for n in names if s.files[f].src.contains(n)].len() > 0
+        for w in j.seen.said[f].items_view() { said.insert(w.clone()) }
+        if near { for w in j.seen.loose[f].items_view() { loose.insert(w.clone()) } }
+    }
+    (loose, said)
+}
+
+priv fn union(mut a: Set<str>, b: Option<Set<str>>) { if b is .Some(x) { for w in x.items_view() { a.insert(w.clone()) } } }
+
+// The nearest name among those that this table does not hold already.
+priv fn meant(word: str, all: Set<str>, t: Table) -> str {
+    let free = [w.clone() for w in all.items_view() if t.at(w) is .None]
+    free.sort()
+    api.nearest(word, free)
+}
+
+priv fn Judge.words(mut j: Judge, s: lsp.Session, i: u64) {
+    let sheet = j.sheets[i].clone()
+    let f = sheet.file
+    let src = s.files[f].src.clone()
+    let (kit, by_class) = (j.kits[f].clone(), j.seen.by_class(sheet))
+    let (loose, said) = j.around_words(s, sheet, kit)
+    let (own, pages, first) = (own_words(src), Vec.new<(str, Kind)>(), j.first(sheet.name))
+    if first is .Some(n) { for (w, k) in j.firsts[n].words_said() { pages.push((w.clone(), k)) } } else { pages = page_words(src) }
+    let paged = Set.new<str>()
+    for (w, _) in pages { paged.insert(w.clone()) }
+    for t in sheet.tables {
+        // The same name twice: the last one wins without a word.
+        let had = Map.new<str, str>()
+        for e in t.entries {
+            if e.key.is_empty() || e.key == "?" { continue }
+            if had.lookup(e.key) is .Some(before) { if before != e.text || e.kind is .Table | .Other { j.say_word(s, f, e, t, "reglage.double", true, "« ${e.key} » est écrit deux fois ici : seul le dernier compte", "") } }
+            had.insert(e.key.clone(), e.text.clone())
+        }
+        if t.map { continue }
+        let born: Option<Set<str>> = if first is .Some(n) { j.firsts[n].words.lookup(t.class) } else { Option.None }
+        let read = Set.new<str>()
+        union(mut read, by_class.lookup(t.class))
+        // No script was seen reading this table: nothing can be said of its words.
+        if read.is_empty() { continue }
+        union(mut read, born)
+        let walked = t.class.is_empty() && !j.seen.ends.is_empty()
+        for e in t.entries {
+            if e.key.is_empty() || e.key == "?" || e.key == "Shared" || read.contains(e.key) || own.contains(e.key) || paged.contains(e.key) { continue }
+            if walked && [x.clone() for x in j.seen.ends if e.key.contains(x)].len() > 0 { continue }
+            let near = meant(e.key, read, t)
+            let nearer = if near.is_empty() { meant(e.key, paged, t) } else { near }
+            let known = loose.contains(e.key) || said.contains(e.key)
+            if known && nearer.is_empty() && !(first is .Some(_)) { continue }
+            // A list of the game itself may keep a word for later; one of a kit cannot.
+            let sure = if nearer.is_empty() { !known && first is .Some(_) } else { !known || api.one_off(e.key, nearer) }
+            j.say_word(s, f, e, t, "reglage.inconnu", sure, "aucun script ne lit « ${e.key} » ici : il ne change rien${if nearer.is_empty() { "" } else { ". Écrire $nearer ?" }}", nearer)
+        }
+    }
+    j.kinds(s, i, pages)
+}
+
+priv fn Judge.say_word(mut j: Judge, s: lsp.Session, f: u64, e: Entry, t: Table, code: str, sure: bool, what: str, near: str) { say(mut j, s, f, e.node, code, sure, under(t.name, e.key), what, near) }
+
+priv fn First.words_said(one: First) -> Vec<(str, Kind)> { one.pages.clone() }
+
+// ---- Kinds of values ----
+
+priv fn Judge.kinds(mut j: Judge, s: lsp.Session, i: u64, pages: Vec<(str, Kind)>) {
+    let sheet = j.sheets[i].clone()
+    let f = sheet.file
+    let first = j.first(sheet.name)
+    // Class and word → the kinds that the kit gives it.
+    let wants = Map.new<str, Vec<Kind>>()
+    if first is .Some(n) {
+        for t in j.firsts[n].sheet.tables { for e in t.entries { let key = under(t.class, if t.map { "@" } else { e.key }); let one = wants.lookup(key) ?? []; if !one.contains(e.kind) { one.push(e.kind) }; wants.insert(key.clone(), move one) } }
+    }
+    for t in sheet.tables {
+        for e in t.entries {
+            if e.key.is_empty() || e.kind is .Other | .Table { continue }
+            let want = wants.lookup(under(t.class, if t.map { "@" } else { e.key })) ?? []
+            if want.is_empty() && !t.map { for (w, k) in pages { if w == e.key && !want.contains(k) { want.push(k) } } }
+            if want.len() != 1 { continue }
+            let w = want[0]
+            if w == e.kind || w is .Other | .Table { continue }
+            // A text where a number is asked stops the script; false stands for nothing.
+            if e.kind == .Bool && e.text == "false" { continue }
+            let sure = e.kind == .Str && w is .Num | .Bool
+            let cure = if e.kind == .Str && w == .Num && is_number(e.text) { ". Enlever les guillemets" } else { "" }
+            j.say_word(s, f, e, t, "reglage.type", sure, "${e.key} vaut ${shown(e)}, et le kit attend ${kind_name(w)}$cure", "")
+        }
+    }
+}
+
+priv fn is_number(t: str) -> bool { let _ = std.num.parse_f64(t) catch { _ => return false }; true }
+priv fn shown(e: Entry) -> str { if e.kind == .Str { "le texte \"${e.text}\"" } else { e.text.clone() } }
+
+// ---- Twins ----
+
+priv fn Judge.twins(mut j: Judge, s: lsp.Session, i: u64) {
+    let sheet = j.sheets[i].clone()
+    for t in sheet.tables {
+        let had = Map.new<str, u64>()
+        for e in t.entries {
+            if !e.key.is_empty() || e.kind != .Table { continue }
+            for one in entries_of(s.files[sheet.file].tree, e.value) {
+                if !(one.key is "Id" | "Code") || one.kind != .Str || one.text.is_empty() { continue }
+                let line = lsp.line_number(s.files[sheet.file].src, s.files[sheet.file].tree.nodes[one.node].from)
+                if had.lookup(one.text) is .Some(before) { say(mut j, s, sheet.file, one.node, "id.double", true, "${t.name}[${one.text}].${one.key}", "« ${one.text} » est déjà le ${one.key} de la ligne $before : un seul des deux existera", "") } else { had.insert(one.text.clone(), line) }
+            }
+        }
+    }
+}
+
+// ---- Links ----
+
+// Names of a place in the game: None when its file is not there.
+priv fn Judge.names_at(j: Judge, s: lsp.Session, place: Place) -> Option<Vec<str>> {
+    let .Some(i) = j.sheet(place.sheet) else { return .None }
+    .Some([p.text.clone() for p in pick(s.files[j.sheets[i].file].tree, j.sheets[i].root, place.path) if p.kind is .Str | .Num])
+}
+
+priv fn Judge.link(mut j: Judge, mut s: lsp.Session, link: Link, around: Around, mine: Set<str>) {
+    let .Some(i) = j.sheet(link.from.sheet) else { return }
+    let sheet = j.sheets[i].clone()
+    let f = sheet.file
+    let found = pick(s.files[f].tree, sheet.root, link.from.path)
+    if found.is_empty() { return }
+    let (names, where_, absent, closed) = (Set.new<str>(), Vec.new<str>(), false, true)
+    for aim in link.to {
+        match aim {
+            .At { place } => if j.names_at(s, place) is .Some(all) { for n in all { names.insert(n.clone()) }; where_.push("${place.sheet}.${place.path[0]}") } else { absent = true }
+            .Word { text } => names.insert(text.clone())
+            .Enumeration { name } => if s.table.enum_of.lookup(name) is .Some(e) { for it in s.table.enums[e].items { names.insert(it.name.clone()) }; where_.push("Enum.$name") }
+            .Thing { before } => { closed = closed && !around.sealed; for o in s.world.all { if o.name.starts_with(before) { names.insert(o.name[before.len()..o.name.len()].clone()) } }; for m in s.makers_now() { if m.name.starts_with(before) { names.insert(m.name[before.len()..m.name.len()].clone()) } }; if before.is_empty() { for n in around.files.items_view() { names.insert(n.clone()) } }; where_.push(if before.is_empty() { "les objets du jeu" } else { "les blocs $before… de la carte" }) }
+            .Said => { for all in j.seen.said { for w in all.items_view() { names.insert(w.clone()) } }; where_.push("les mots des scripts") }
+        }
+    }
+    // Only kits that the game does not have: the list waits for them.
+    if where_.is_empty() && names.is_empty() { return }
+    if where_.is_empty() && absent { return }
+    let born = Set.new<str>()
+    if j.first(sheet.name) is .Some(n) { for p in pick(j.firsts[n].tree, j.firsts[n].sheet.root, link.from.path) { born.insert(p.text.clone()) } }
+    for p in found {
+        if p.kind != .Str || p.text.is_empty() || names.contains(p.text) { continue }
+        if !link.key.is_empty() {
+            let (held, any) = ("", false)
+            for e in entries_of(s.files[f].tree, p.of) { if e.key == link.key { held = e.text.clone() } }
+            for v in link.values { if v == held { any = true } }
+            if !any { continue }
+        }
+        // `Grip:3`, `Gems`: a script of the game that says the word knows what to do with it.
+        if mine.contains(p.text) { continue }
+        // As the kit gave it, and for a kit that is not there.
+        if absent && born.contains(p.text) { continue }
+        let all = names.items_view().to_vec()
+        all.sort()
+        let near = api.nearest(p.text, all)
+        let list = if all.len() <= 8 && !all.is_empty() { " : ${std.text.join(all, ", ")}" } else { "" }
+        let key = if p.node == p.of { "" } else { leaf_key(p.name) }
+        say(mut j, s, f, p.node, "lien.absent", closed, sheet.called(p.of, p.name, key), "« ${p.text} » n'existe pas dans ${std.text.join(where_, " ni dans ")}${if near.is_empty() { list } else { ". Écrire $near ?" }}", near)
+    }
+}
+
+priv fn leaf_key(name: str) -> str { let all = name.split("."); let last = all[all.len() - 1].clone(); if last.contains("[") { "" } else { last } }
+
+priv fn Judge.bound(mut j: Judge, s: lsp.Session, b: Bound) {
+    let .Some(i) = j.sheet(b.at.sheet) else { return }
+    let sheet = j.sheets[i].clone()
+    for p in pick(s.files[sheet.file].tree, sheet.root, b.at.path) {
+        if p.kind != .Num { continue }
+        let n = std.num.parse_f64(p.text.replace("_", "")) catch { _ => continue }
+        let why = ""
+        if b.least is .Some(x) { if n < x { why = "au moins ${plain(x)}" } }
+        if b.most is .Some(x) { if n > x { why = "au plus ${plain(x)}" } }
+        if why.is_empty() && b.whole && n != std.f64.floor(n) { why = "un nombre entier" }
+        if why.is_empty() { continue }
+        let key = leaf_key(p.name)
+        say(mut j, s, sheet.file, p.node, "reglage.borne", true, sheet.called(p.of, p.name, key), "$key vaut ${p.text}, et il faut $why", "")
+    }
+}
+
+priv fn plain(x: f64) -> str { let t = "$x"; if t.ends_with(".0") { t[0..t.len() - 2].clone() } else { t } }
+
+priv fn Judge.given(mut j: Judge, s: lsp.Session, g: Given, mine: Set<str>) {
+    let .Some(i) = j.sheet(g.from.sheet) else { return }
+    let sheet = j.sheets[i].clone()
+    let (names, asked) = (Set.new<str>(), false)
+    for place in g.by { if j.names_at(s, place) is .Some(all) { asked = true; for n in all { names.insert(n.clone()) } } }
+    if !asked { return }
+    for p in pick(s.files[sheet.file].tree, sheet.root, g.from.path) {
+        if p.kind != .Str || p.text.is_empty() || names.contains(p.text) || mine.contains(p.text) { continue }
+        say(mut j, s, sheet.file, p.node, "objet.perdu", false, p.name, "rien dans les listes ne donne « ${p.text} » : un joueur ne l'aura jamais", "")
+    }
+}
+
+// ---- All of it ----
+
+/// Every fault of the lists of this game.
+pub fn judge(mut s: lsp.Session, around: Around) -> Vec<Fault> fails { BadCard } {
+    let card = Card { links: [], bounds: [], gives: [] }
+    for (kit, text) in around.cards { card.read(kit, text)? }
+    let sheets = sheets_of(mut s)
+    let seen = look(mut s, sheets)
+    // Which kit gave each script, and the scripts of the game itself.
+    let born = Map.new<str, str>()
+    for (path, _) in around.given { let cut = path.find("/") ?? 0; born.insert(path[cut + 1..path.len()].clone(), path[0..cut].clone()) }
+    let kits = [born.lookup(f.path) ?? "" for f in s.files]
+    let mine = Set.new<str>()
+    for f in 0..s.files.len() { if kits[f].is_empty() { for w in seen.said[f].items_view() { mine.insert(w.clone()) } } }
+    // What is known to be a map: a card names what it holds.
+    let maps = Map.new<str, Set<str>>()
+    let places = Vec.new<Place>()
+    for l in card.links { places.push(l.from.clone()); for a in l.to { if a is .At { place } { places.push(place.clone()) } } }
+    for b in card.bounds { places.push(b.at.clone()) }
+    for g in card.gives { places.push(g.from.clone()); for p in g.by { places.push(p.clone()) } }
+    for p in places {
+        let (all, class) = (maps.lookup(p.sheet) ?? Set.new<str>(), "")
+        for step in p.path { if step is "*" | "@" { if !class.is_empty() { all.insert(class.clone()) }; class = under(class, "*") } else { class = under(class, step) } }
+        maps.insert(p.sheet.clone(), move all)
+    }
+    let firsts = Vec.new<First>()
+    for sheet in mut sheets {
+        let held = maps.lookup(sheet.name) ?? Set.new<str>()
+        sheet.name_tables(s.files[sheet.file].tree, seen.walked.lookup(sheet.file) ?? Set.new<u64>(), mut held)
+        for (path, text) in around.given {
+            if lsp.script_name(path).0 != sheet.name || kits[sheet.file].is_empty() { continue }
+            let tree = lsp.parse(path, text)
+            let root = root_of(tree)
+            if root == lsp.NONE { continue }
+            let one = Sheet { file: 0, name: sheet.name.clone(), root, tables: [] }
+            one.name_tables(tree, Set.new<u64>(), mut held)
+            let words = Map.new<str, Set<str>>()
+            for t in one.tables { let w = words.lookup(t.class) ?? Set.new<str>(); for e in t.entries { if !e.key.is_empty() { w.insert(e.key.clone()) } }; words.insert(t.class.clone(), move w) }
+            firsts.push(First { name: sheet.name.clone(), kit: kits[sheet.file].clone(), pages: page_words(text), tree, sheet: one, words })
+            break
+        }
+    }
+    let j = Judge { sheets, firsts, card, seen, kits, out: [] }
+    for i in 0..j.sheets.len() { j.words(s, i); j.twins(s, i) }
+    for l in j.card.links.clone() { j.link(mut s, l, around, mine) }
+    for b in j.card.bounds.clone() { j.bound(s, b) }
+    for g in j.card.gives.clone() { j.given(s, g, mine) }
+    let out = Vec.new<Fault>()
+    j.out.sort_by({ a, b => a.path.cmp(b.path).then(a.line.cmp(b.line)).then(a.code.cmp(b.code)) })
+    for one in j.out {
+        let told = false
+        for o in out { if o.path == one.path && o.line == one.line && o.name == one.name && o.code == one.code { told = true } }
+        if !told { out.push(one.clone()) }
+    }
+    out
+}
