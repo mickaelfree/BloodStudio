@@ -8,6 +8,12 @@
 //   Recolte.add_power({ player => return 2 })              multiplies the strength
 //   Recolte.add_rule({ player, object => return true })    a hit needs every rule
 //   Recolte.on_break({ player, kind, object => … })        for each player who earned
+//   Recolte.help(player, object, 1)    a hit of this strength by something that works for
+//                                      the player, such as a pet: same answers, without
+//                                      "far" and "fast", which its script must watch
+//   Recolte.near(player, place, 20)    the objects standing there that this player may
+//                                      hit, the nearest first
+//   Recolte.ways(player)               what the tools of the player do: see Tools
 //
 // The objects take the names Rock1, Rock2… in the order of the map.
 namespace recolte
@@ -27,6 +33,10 @@ pub fn module() {
     // Object → its kind, hits left, who hit it, last contact of each player.
     let objects = Table {}
     let counts = Table {}
+    // Player → when they last hit, for the charged hit.
+    let last = Table {}
+    // Objects that one hit reaches at most, the one aimed at included.
+    let most_at_once = 12
 
     fn within(value, low, high) {
         // NaN fails the comparison.
@@ -64,14 +74,35 @@ pub fn module() {
     }
 
     let shop = script.Parent.FindFirstChild("Boutique")
-    for (id, power) in lines("Tools") {
+    // The lowest and the highest value of each way to hit.
+    let limits = Table {
+        Around: [1, 60], Line: [1, 100], Charge: [1, 1000000], Seconds: [0.5, 60], Magnet: [1, 200],
+    }
+
+    // A tool is a strength alone, or a Table with Power and ways to hit. What is wrong
+    // with a way, or nil.
+    fn wrong_way(tool) {
+        for (way, value) in tool {
+            if way == "Power" { continue }
+            let limit = limits[way]
+            if !limit { return "has ${way}, which is not a way to hit" }
+            if !within(value, limit[1], limit[2]) { return "needs ${way} from ${limit[1]} to ${limit[2]}" }
+        }
+        return ()
+    }
+
+    for (id, line) in lines("Tools") {
+        let tool = if typeof(line) == "table" { line } else { Table { Power: line } }
+        let why = wrong_way(tool)
         if !shop {
             warn("RecolteSettings: ${id} in Tools needs the kit boutique")
-        } else if !within(power, 1, 1000000000000) {
+        } else if !within(if tool.Power == () { 1 } else { tool.Power }, 1, 1000000000000) {
             warn("RecolteSettings: the strength of ${id} must be a number from 1")
+        } else if why {
+            warn("RecolteSettings: ${id} ${why}")
         } else {
             let Boutique = require(shop)
-            if Boutique.known(id) { tools[id] = power } else { warn("RecolteSettings: ${id} in Tools is not in BoutiqueSettings") }
+            if Boutique.known(id) { tools[id] = tool } else { warn("RecolteSettings: ${id} in Tools is not in BoutiqueSettings") }
         }
     }
 
@@ -79,7 +110,8 @@ pub fn module() {
     let away = Instance.new("Folder")
     away.Name = "RecolteLoin"
     away.Parent = ReplicatedStorage
-    // To the players around: object, its top, hits left, words for who hit it.
+    // To the players around: object, its top, hits left; for who hit it, its words too.
+    // Then how the tool hit, for the object that was aimed at.
     let hit_event = Instance.new("RemoteEvent")
     hit_event.Name = "RecolteHit"
     hit_event.Parent = ReplicatedStorage
@@ -108,12 +140,28 @@ pub fn module() {
         return player.Character.FindFirstChild("HumanoidRootPart")
     }
 
-    fn strength(player) {
-        let most = 1
-        if next(tools) != () {
-            let Boutique = require(shop)
-            for (id, power) in tools { if Boutique.count(player, id) > 0 { most = math.max(most, power) } }
+    // The best of each way among the tools of the player: buying one never takes
+    // another away.
+    fn Recolte.ways(player) {
+        let best = Table { Power: 1 }
+        if next(tools) == () { return best }
+        let Boutique = require(shop)
+        for (id, tool) in tools {
+            if !(Boutique.count(player, id) > 0) { continue }
+            for (_, way) in ["Power", "Around", "Line", "Magnet"] {
+                if tool[way] { best[way] = math.max(best[way] || 0, tool[way]) }
+            }
+            let rest = tool.Seconds || 1.5
+            if tool.Charge && (tool.Charge > (best.Charge || 0) || (tool.Charge == best.Charge && rest < best.Seconds)) {
+                best.Charge = tool.Charge
+                best.Seconds = rest
+            }
         }
+        return best
+    }
+
+    fn strength(player, ways) {
+        let most = ways.Power
         for (_, f) in powers {
             let more = f(player)
             if typeof(more) == "number" && more > 0 { most *= more }
@@ -121,10 +169,10 @@ pub fn module() {
         return most
     }
 
-    fn tell(player, object, top, left, words) {
+    fn tell(player, object, top, left, words, way) {
         for (_, other) in Players.GetPlayers() {
             if other == player || other.DistanceFromCharacter(top) < 150 {
-                hit_event.FireClient(other, object, top, left, if other == player { words } else { () })
+                hit_event.FireClient(other, object, top, left, if other == player { words } else { () }, way)
             }
         }
     }
@@ -156,33 +204,121 @@ pub fn module() {
         })
     }
 
+    // From this place to the nearest side of the object.
+    fn distance(place, object) {
+        let (at, size) = box(object)
+        let near = at.PointToObjectSpace(place)
+        return Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0)).Magnitude
+    }
+
+    fn standing(object) {
+        let state = objects[object]
+        return state && state.up && object.IsDescendantOf(workspace)
+    }
+
+    fn open_to(player, object) {
+        for (_, rule) in rules { if !rule(player, object) { return false } }
+        return true
+    }
+
+    // The standing objects that `f` gives a distance, the nearest first. Same distance:
+    // by name, so that the same game always does the same.
+    fn sorted(player, f) {
+        let found = Table {}
+        for (object, state) in objects {
+            if !standing(object) { continue }
+            let far = f(object, state)
+            if far && open_to(player, object) { table.insert(found, Table { object: object, far: far }) }
+        }
+        table.sort(found, { a, b => return if a.far != b.far { a.far < b.far } else { a.object.Name < b.object.Name } })
+        let out = Table {}
+        for (_, one) in found { table.insert(out, one.object) }
+        return out
+    }
+
+    // The exact distance costs more: first throw away what is surely too far.
+    fn within_reach(object, state, place, range) {
+        if (object.GetPivot().Position - place).Magnitude > range + state.wide { return () }
+        let far = distance(place, object)
+        return if far <= range { far } else { () }
+    }
+
+    fn Recolte.near(player, place, range) {
+        return sorted(player, { object, state => return within_reach(object, state, place, range) })
+    }
+
+    // What the tool also reaches: around the object aimed at, and behind it.
+    fn others(player, object, root, ways) {
+        if !ways.Around && !ways.Line { return Table {} }
+        let (at, _) = box(object)
+        let middle = at.Position
+        let flat = Vector3.new(middle.X - root.Position.X, 0, middle.Z - root.Position.Z)
+        let way = if flat.Magnitude > 0.01 { flat.Unit } else { Vector3.new(0, 0, -1) }
+        let list = sorted(player, { other, state =>
+            if other == object { return () }
+            let near = ways.Around && within_reach(other, state, middle, ways.Around)
+            if near { return near }
+            if !ways.Line { return () }
+            let along = math.clamp((other.GetPivot().Position - middle).Dot(way), 0, ways.Line)
+            return if within_reach(other, state, middle + way * along, 1.5) { along } else { () }
+        })
+        while luau.len(list) >= most_at_once { table.remove(list) }
+        return list
+    }
+
+    // One hit that counts. `aimed`: it is the one the player looks at.
+    fn hit(player, object, power, aimed, way) {
+        let state = objects[object]
+        let (at, size) = box(object)
+        state.left -= power
+        if !table.find(state.hitters, player.UserId) { table.insert(state.hitters, player.UserId) }
+        let top = at.Position + Vector3.new(0, size.Y / 2, 0)
+        if state.left > 0 {
+            tell(player, object, top, state.left, if aimed { "${state.about.Name || state.kind} ${math.ceil(state.left)}/${state.about.Hits}" } else { () }, way)
+            return "hit"
+        }
+        tell(player, object, top, 0, if aimed { "" } else { () }, way)
+        fall(object, state, top)
+        return "broken"
+    }
+
     fn Recolte.strike(player, object) {
         let state = objects[object]
         if !Sauvegarde.get(player, "Money") { return "loading" }
         let root = alive(player)
         if !root { return "dead" }
-        if !state || !state.up || !object.IsDescendantOf(workspace) { return "gone" }
-        let (at, size) = box(object)
-        let near = at.PointToObjectSpace(root.Position)
-        let out = Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0))
-        if !(out.Magnitude <= reach) { return "far" }
+        if !state || !standing(object) { return "gone" }
+        if !(distance(root.Position, object) <= reach) { return "far" }
         if !Demandes.allow(player, "Recolte", pace) { return "fast" }
-        for (_, rule) in rules { if !rule(player, object) { return "closed" } }
-        let power = strength(player)
+        if !open_to(player, object) { return "closed" }
+        let ways = Recolte.ways(player)
+        let power = strength(player, ways)
+        let more = others(player, object, root, ways)
         // A rule or a power of the game may have waited.
         if !state.up { return "gone" }
 
-        state.left -= power
-        state.contacts[player.UserId] = os.clock()
-        if !table.find(state.hitters, player.UserId) { table.insert(state.hitters, player.UserId) }
-        let top = at.Position + Vector3.new(0, size.Y / 2, 0)
-        if state.left > 0 {
-            tell(player, object, top, state.left, "${state.about.Name || state.kind} ${math.ceil(state.left)}/${state.about.Hits}")
-            return "hit"
+        let now = os.clock()
+        let full = ways.Charge != () && now - (last[player] || -math.huge) >= ways.Seconds
+        last[player] = now
+        if full { power *= ways.Charge }
+        let way = ()
+        if ways.Around || ways.Line || ways.Charge {
+            way = Table { around: ways.Around, line: ways.Line, full: full, rest: ways.Charge && ways.Seconds, from: root.Position, by: player.UserId }
         }
-        tell(player, object, top, 0, "")
-        fall(object, state, top)
-        return "broken"
+        state.contacts[player.UserId] = now
+        let answer = hit(player, object, power, true, way)
+        for (_, other) in more { if standing(other) { hit(player, other, power, false) } }
+        return answer
+    }
+
+    fn Recolte.help(player, object, power) {
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        if !alive(player) { return "dead" }
+        if !standing(object) { return "gone" }
+        if !within(power, 1, 1000000000000) { return "closed" }
+        if !open_to(player, object) { return "closed" }
+        if !standing(object) { return "gone" }
+        return hit(player, object, power, false)
     }
 
     fn Recolte.add_power(f) {
@@ -223,13 +359,13 @@ pub fn module() {
         counts[kind] = number
         object.Name = "${kind}${number}"
 
-        let state = Table { kind: kind, about: kinds[kind] }
+        let (_, size) = box(object)
+        let state = Table { kind: kind, about: kinds[kind], wide: size.Magnitude }
         renew(state)
         objects[object] = state
         object.Destroying.Connect({ => objects[object] = () })
         object.AddTag("Recolte")
 
-        let (_, size) = box(object)
         let click = object.FindFirstChildOfClass("ClickDetector") || Instance.new("ClickDetector")
         click.MaxActivationDistance = reach + size.Magnitude / 2
         click.MouseClick.Connect({ player => Recolte.strike(player, object) })
@@ -242,6 +378,7 @@ pub fn module() {
         }
     }
 
+    Players.PlayerRemoving.Connect({ player => last[player] = () })
     // A script may give the name just after the parent.
     workspace.DescendantAdded.Connect({ object => task.defer(find, object) })
     for (_, object) in workspace.GetDescendants() { find(object) }
