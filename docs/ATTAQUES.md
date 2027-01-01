@@ -22,9 +22,9 @@ Pour regarder : `--jour`, `--doux` (sans éclair ni secousse), `--simple` (ce qu
 | --- | --- | --- |
 | `orbe` | deux énergies s'enroulent au-dessus de la tête et deviennent une boule à coque noire | R |
 | `vague` | un rayon tenu : cœur blanc mince, gaine vive, corolle ouverte en arrière autour des mains | X |
-| `lame` | deux coups d'épée : la courbe d'abord, le feu sur son bord ensuite | G |
+| `lame` | deux coups d'épée : la courbe d'abord, le feu sur son bord ensuite | ] |
 | `explosion` | un point calme, puis boule pâle, champignon de feu, champignon de suie | H |
-| `fleche` | un arc de lumière plus grand que le corps, une flèche, des éclats derrière la cible | T |
+| `fleche` | un arc de lumière plus grand que le corps, une flèche, des éclats derrière la cible | [ |
 | `souffle` | une inspiration, puis un cône de flammes tourné par la bouche | B |
 | `foudre` | un fil mince descend, un temps, puis la colonne tombe du ciel | L |
 | `glace` | des lames sortent du sol l'une après l'autre, la dernière est immense, tout se brise | P |
