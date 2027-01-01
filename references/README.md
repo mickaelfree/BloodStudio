@@ -1,48 +1,94 @@
 # Ce que les autres font mieux
 
-55 dépôts et 20 fichiers de Rustudio, lus pour savoir quoi améliorer ici. Rien n'en est installé, lancé ni copié dans le produit.
+55 dépôts et 20 fichiers de Rustudio, tous ouverts, pour savoir quoi améliorer ici. Rien n'en est installé, lancé par le studio ni copié dans le produit.
 
 - `projets.blood` : une ligne par dépôt, avec la révision, la licence, ce qui a été lu et la décision.
 - `rustudio.blood` : les 20 fichiers, ce que nous avons à la place, l'écart et l'épreuve à écrire.
 - `essais.blood` : les écarts qui se montrent dans un petit jeu.
+- `api.txt` : toutes les classes, tous les types et toutes les énumérations de Roblox.
+- `api-etat.txt` : ce que le simulateur en connaît, et ce que nos kits emploient.
+- `taches/` : les tâches prêtes. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`.
 
 ```sh
 cd references && blood check && blood test            # refuse une décision sans révision, licence, lecture ou preuve
 blood build --release references.main --opt 2 -o ../build/references && cd ..
 build/references                                      # le registre
 build/references essais                               # « ouvert » ou « fermé » pour chaque écart jouable
+build/references etat                                 # refait api-etat.txt, après un changement du simulateur ou d'un kit
+build/references api DOSSIER                          # refait api.txt depuis une copie de Roblox/creator-docs
 ```
 
-**Joué** : montré par un vrai jeu. **Lu** : vu dans le code, pas encore essayé.
+**Joué** : montré par un vrai essai. **Lu** : vu dans le code, pas encore essayé.
 
-## Les dix écarts
+## Les dix idées, la plus utile d'abord
 
-| | Écart | Preuve | Tâche |
+| | Idée | Preuve | Tâche |
 | --- | --- | --- | --- |
-| 1 | **Une faute de frappe passe partout.** `part.Anchord = true` ne fait aucune erreur : `check`, `play` et `note` ne disent rien. Dans Roblox, le script s'arrête. | Joué : E1. `studio/sim/existing_world.blood:336`. Référence : `UnknownProperty` de Luau, classes parentes de rbx-dom. | **À créer** : un contrôle des noms dans `studio check`, et une erreur dans le simulateur |
-| 2 | **Un appel Roblox mal traduit, et `check` dit oui.** En Blood sans `//! luau`, le traducteur connaît une liste fixe de méthodes. `FireAllClients` y est : bien traduit. `GetDataStore` et `SetAsync` n'y sont pas : ils reçoivent un point au lieu de deux-points, et le jeu s'arrête, avec le message « table index is nil » et une ligne qui n'est pas celle du fichier écrit. | Joué : E2. `studio/transpile/script_emit.blood:24`. Référence : `FunctionRequiresSelf` de Luau. | **À créer** : traduire juste, ou refuser avec la ligne |
-| 3 | **Après un arrêt brutal du serveur, le joueur perd toute sa visite.** Le verrou tient 300 s, le kit attend 40 s, puis joue sans jamais sauver, même une fois le verrou périmé. ProfileStore prévient l'autre serveur et reprend la main après environ 40 s. | Joué : E3, encore sans sauvegarde à 360 s. `kits/sauvegarde/code/shared/SauvegardeSettings.blood`. | **À créer** : reprise du verrou dans `kits/sauvegarde` |
-| 4 | **Le serveur voit ce qu'un client change chez lui** : bloc, attribut. Un jeu peut passer ici et casser dans Roblox. | Joué : E4. Référence : `replicate.rs`, et les 34 tests à plusieurs joueurs de Rustudio. | `clients-isoles` |
-| 5 | **Les tables des messages arrivent trop entières.** Roblox perd les clés en texte d'une liste et change une clé nombre en texte. | Joué : E5. `studio/sim/existing_classes.blood:379`. Référence : `remote_xfer.rs`, `remote.md`. | `clients-isoles` |
-| 6 | **Les événements différés ne sont pas simulés.** Les modèles de place de Roblox sont en `Deferred` : l'ordre des scripts y change. | Joué à la main, voir plus bas. Référence : `deferred.md`. | `clients-isoles`, ou une tâche après elle |
-| 7 | **Aucune limite.** Un message léger de 10 240 octets arrive (limite 1000), 5000 messages passent en une image (environ 500 par seconde), 5 Mo se sauvent (limite 4 Mo), un client lit la sauvegarde. | Joué : E7 ; les 5 Mo à la main. Référence : `UnreliableRemoteEvent.yaml`, `error-codes-and-limits.md`. | `clients-isoles` ; utile à `studio-robot` |
-| 8 | **Le serveur MCP en Blood existe déjà** : `pkg/mcp`, son transport stdio et son client, à la version 0.0.29 que nous utilisons. Il sait aussi le protocole de 2026 ; notre serveur Node s'arrête à 2025-06-18. | Lu : étiquette `v0.0.29` du dépôt Blood, `agents/protocol.mjs`. Pas encore construit ici. | `mcp-blood` |
-| 9 | **Une liste d'épreuves toute faite pour la VM** : 58 fichiers de conformité de Luau (motifs, boucles, coroutines, `buffer`, tri…). | Lu : `tests/conformance` de Luau, licence MIT. | `vm-blood`, comme témoin |
-| 10 | **Réduire un modèle abîme sans le dire.** `limit_tris` fond les points par cases de plus en plus grandes, puis rend une boîte. Aucune mesure de l'erreur. meshoptimizer rend l'erreur avec le résultat. | Lu : `sculta/src/lowpoly.blood:100`, `meshoptimizer.h` 505-519. | `vehicule-3d` |
+| 1 | **Un jeu déjà fait ne reçoit jamais la correction d'un kit**, et rien ne le dit. Wally retient la version exacte de chaque morceau ; Git fusionne à trois. | Joué : kit changé, `studio add` refait, réponse « ok », aucun fichier. Dans `swarm/essais/MineRush`, 9 fichiers de kits sur 19 sont d'anciennes versions, octet pour octet. | `kits-a-jour` |
+| 2 | **Rien ne tombe dans le simulateur.** bbox3d, un moteur physique tout en Blood, se construit avec notre version. | Joué : E8. bbox3d : construit en 4,7 s ; une pièce se pose à 0,598 pour 0,6 ; 1000 pièces pendant deux secondes en 0,14 s, deux fois les mêmes nombres. | `chute` |
+| 3 | **Deux mouvements sur la même propriété se battent.** Roblox annule le premier. Écrans, images et films en dépendent : les kits citent les `Tween` sur 51 lignes. | Joué : E9, la pièce reste à 0,86 au lieu de 0. Règle : `Tween.yaml` 18-22. | `mouvements-justes` |
+| 4 | **Un nom faux passe partout.** La table de tous les noms est maintenant là. | Joué : E1, E10, E11. 1567 noms publics manquent aux classes que le simulateur connaît ; les lire arrête le jeu, les écrire ne dit rien. | `api-roblox`, puis `mouvements-justes` |
+| 5 | **Des fautes que Roblox ne dit pas.** selene les trouve sans jouer : `Color3.new(200, 120, 90)`, `UDim2.new(1, 1)`. | Joué : un jeu à 100 / 100 garde 100 avec cette couleur ; `check` et `play` se taisent. | `fautes-muettes` |
+| 6 | **Aucun outil ne dit quel script coûte.** Tracy donne appels, temps propre et médiane. Ici, compter les instructions : le même nombre à chaque fois. | Joué : 160 000 tours de boucle par image, vitesse 10 / 10, et rien dans `play`. Seul le robot s'arrête, avec un autre motif. | `cout-scripts` |
+| 7 | **Deux agents se gênent sans toucher la même chose**, et personne ne peut annuler son propre changement. | Joué : un arbre déplacé, puis un texte changé à la même révision : `CONFLICT`. `undo` rend le dernier changement, de qui que ce soit. | `ops-ensemble` |
+| 8 | **Le protocole MCP de 2026 est refusé.** | Joué : `server/discover` reçoit -32002, que ce protocole interdit. Lu : les règles, une par une, dans blood-mcp. | `mcp-nouveau` |
+| 9 | **Les règles propres à un jeu ne sont regardées qu'à la fin.** Bones les contrôle à chaque pas. | Joué : un score à -50 pendant 0,2 s, et la partie passe. | `promesses` |
+| 10 | **Un mouvement interrompu repart de zéro.** Un ressort garde sa vitesse. | Lu : spr, `RbxUtil/spring`. La tâche commence par mesurer. | `kit-ressort` |
 
-## Suite
+`api-roblox`, `ops-ensemble`, `mcp-nouveau` et `kit-ressort` ne touchent aucun fichier d'une autre tâche : elles peuvent partir ensemble. Les autres attendent une tâche qui tient leurs fichiers, écrite dans `needs`.
 
-- **30 pas par seconde au lieu de 60** : 58 `Heartbeat` en deux secondes. Joué à la main ; `StepFrequency.yaml` et `fixed_sim.rs` disent 60. Pour `clients-isoles`.
-- **L'autre moteur du simulateur efface une sauvegarde** quand `UpdateAsync` rend `nil` ; Roblox ne change rien. Lu : `studio/sim/runtime.blood:452`. L'écart 2 empêche aujourd'hui d'y arriver.
-- **Recherche dans un grand jeu** : `is:BasePart Anchored=false`, pages avec total. Modèle : `query.rs` et `tree.rs`. Pour `etat-jeu`.
-- **Journal qui survit à une coupure** : une marque de fin et une somme par changement, comme le WAL de SQLite. Pour `etat-jeu`.
-- **Plusieurs temps pour un même fait** : pas, seconde de jeu, ordre d'écriture, comme Rerun. Pour `rejouer`.
-- **Bloodshot vise Blood 0.0.30**, nous sommes en 0.0.29. Pour `films-bloodshot`.
+## Les dix écarts de la première lecture
 
-Écart 6 à la main : un jeu dont `tree.txt` donne `SignalBehavior Enum 2` à Workspace. Le script branche un `BindableEvent`, l'envoie, puis écrit « after ». Notre simulateur écrit « handler » puis « after » ; en `Deferred`, c'est l'inverse.
+| Écart | Aujourd'hui |
+| --- | --- |
+| 1 nom faux accepté | ouvert, E1 : idée 4, et `sim-fidele` |
+| 2 point au lieu de deux-points | ouvert, E2 : `appels-justes` |
+| 3 visite perdue après un arrêt du serveur | ouvert, E3 : `achats-surs` |
+| 4 le serveur voit le client | fermé, E4 |
+| 5 tables des messages | fermé, E5 |
+| 6 événements différés | `sim-fidele` |
+| 7 aucune limite | E7 ouvert pour les messages ; 5 Mo se sauvent encore (joué à la main) ; un client ne lit plus la sauvegarde : `sim-fidele` |
+| 8 MCP en Blood | fait ; reste l'idée 8 |
+| 9 épreuves de conformité de Luau | `luau-entier` |
+| 10 réduire un modèle sans dire l'erreur | fermé pour `sculta-blood make` : `outline_kept`. Pas revérifié pour `limit_tris` |
+
+## La table des noms
+
+`api.txt`, une ligne par nom. `class Part < FormFactorPart`, puis ses membres : `p` propriété et type, `m` méthode, `e` événement, `c` fonction à écrire, `f` fonction d'un type. Entre crochets :
+
+| Mot | Sens |
+| --- | --- |
+| `readonly` | un jeu ne peut pas l'écrire |
+| `closed` | fermé aux jeux : Roblox ou le Studio seulement |
+| `shut` | lisible, mais un jeu ne peut pas l'écrire |
+| `deprecated` | déconseillé |
+| `yields` | fait attendre le script |
+| `notcreatable`, `service` | pour une classe |
+
+Une énumération tient sur une ligne, `NOM=NOMBRE`, et `!` marque un élément déconseillé. Source : [Roblox/creator-docs](https://github.com/Roblox/creator-docs), révision `589c6d42`, CC BY 4.0 ; seuls les noms, les types et les règles sont repris. Les 5090 membres de classes et les 3063 éléments d'énumération ont été comparés à un second lecteur (PyYAML) : aucune différence. Les types et les bibliothèques ne l'ont pas été.
+
+`api-etat.txt` est mesuré : un jeu demande chaque nom au simulateur. Un nom connu ne prouve pas que son effet est juste. Pour les kits, seuls comptent les noms des classes qu'ils créent ou demandent ; un nom à nous qui s'écrit pareil peut s'y glisser.
+
+## Lune comme témoin
+
+Ses essais de types (MPL-2.0) joués dans notre simulateur, hors du dépôt : sur 25 fichiers de types, aucun ne passe en entier. Trois raisons, vérifiées dans la documentation de Roblox quand c'est possible :
+
+- **Un mauvais type est accepté** : `Color3.new("red")`, `UDim2.new("", "")`, `NumberSequence.new()`. Lune le refuse ; la documentation ne dit pas ce que fait Roblox.
+- **Il manque** : `Axes`, `Faces`, `Region3int16`, `Content.none`, `Color3.fromHex` à trois lettres, `debug.info`, `Instance:QueryDescendants`. Documentés.
+- **Un décalage d'`UDim` reste à virgule** : `UDim.new(0, 4.5).Offset` rend 4,5 ; la documentation dit qu'il est gardé entier.
+
+Des essais d'objets, dix passent ; beaucoup des autres demandent les fichiers de Lune ou ses propres ajouts, et ne disent rien de nous.
+
+## Ce qui est déjà bon
+
+- **Nos GLB.** cgltf lit et valide les 16 modèles du dépôt : aucun triangle plat, normales à 1, bornes exactes.
+- **Le robot ne passe pas par un trou de souris.** Passage de 0, 0,2, 1 et 1,5 stud : refusé ; 3 : pris.
+- **Statistiques, atlas, usure des matières, annulation d'un geste, contrôle d'un modèle** : DuckDB, Grafana, xatlas, Material Maker, Godot et Blockbench n'apportent rien dont un besoin soit montré ici.
 
 ## Limites
 
-- Les règles de Roblox viennent de sa documentation et des tests de Rustudio. Aucun essai n'a été fait dans le vrai Roblox.
-- Les grands fichiers n'ont été lus qu'en partie : les lignes lues sont écrites. Une ligne « à lire » n'a pas été lue, même si sa révision et sa licence sont connues.
-- Fichiers et lignes d'ici : révision `20881b5`.
+- Les règles de Roblox viennent de sa documentation. Aucun essai n'a été fait dans le vrai Roblox.
+- Un dépôt « étudié » n'a pas été lu en entier : les fichiers et les lignes lus sont écrits, souvent le mode d'emploi et un ou deux fichiers. Une décision « rien à prendre » vaut pour cette lecture.
+- Seuls bbox3d, cgltf et les essais de Lune ont été lancés, chacun dans un dossier à part.
+- Blender, Jolt, wgpu-native et FFmpeg n'ont pas été construits : trop gros, ou sans carte graphique ici.
+- Fichiers et lignes de `rustudio.blood` : révision `20881b5`. Ceux des dix idées : révision `2059ac4`.
