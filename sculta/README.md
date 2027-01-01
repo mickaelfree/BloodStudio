@@ -1,6 +1,6 @@
 # ScultaBlood for BloodStudio
 
-This standalone Blood 0.0.29 executable does what [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/36d0cfe89252ebdfd3bd8918f3783af2e897d275) does for a Roblox game, and a little more. Sculta is MIT, by wrong-nebula and the Sculta contributors; its texts and their numbers are in [original](original/LICENSE). [ORIGINAL.md](ORIGINAL.md) is the full table: each thing it does, whether a game needs it, what we have, and the proof. The code of this directory is [GPL-3.0-or-later](LICENSE); BloodStudio itself uses GPL-3.0-only.
+This standalone Blood 0.0.29 executable does what [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/36d0cfe89252ebdfd3bd8918f3783af2e897d275) does for a Roblox game, and a little more. Sculta is MIT, by wrong-nebula and the Sculta contributors; its texts and their numbers are in [original](original/LICENSE). [ORIGINAL.md](ORIGINAL.md) is the full table: each thing it does, whether a game needs it, what we have, and the proof. The code of this directory is [GPL-3.0-or-later](LICENSE); BloodStudio itself uses GPL-3.0-only, and so does the program, which holds `studio/fbx`.
 
 Nothing of Sculta or Rust is installed or called. File reads are bounded, and exported files must be new.
 
@@ -132,7 +132,7 @@ sculta-blood compare sword.sculta drawing.png --from front                 the o
 
 ## A file from elsewhere
 
-`load("crate.fbx")` takes GLB, glTF, OBJ, STL, PLY, OFF, VOX, 3MF, Collada and FBX. `extrude2d(drawing("logo.svg", width=2), h=0.1)` takes the filled shapes of an SVG or the closed lines of a DXF. Broken files are refused with a reason.
+`load("crate.fbx")` takes GLB, glTF, FBX, Collada, OBJ, STL and PLY through [studio/fbx](../studio/fbx/README.md), the one reader of the studio, packed shapes (Draco, meshopt) included; OFF, VOX and 3MF are read here. `extrude2d(drawing("logo.svg", width=2), h=0.1)` takes the filled shapes of an SVG or the closed lines of a DXF. Broken files are refused with a reason. Without normals in the file, sharp sides stay sharp.
 
 `import("car.glb")` on a line of its own takes the whole GLB: each object becomes a group with its name, its pivot and the object that holds it. `make` paints them with the numbers and the pictures of the file: no brush, no worn edges. `mat(...)` paints one of them our way.
 
@@ -146,8 +146,8 @@ New = cyl(0.7, 0.5, 24, axis="x") | mat("rubber") | move(1.7, 1.9, 0.7) | group(
 - An object that another one holds in the file stays fixed on it (`"kind":"fixed"`), unless a `hinge` or a `slide` says more.
 - Names keep only letters, numbers, `-` and `_`. Every change is said.
 - Corners at the same place are one point, as the surface is: a closed shape is seen closed. Normals of the file are kept until its surface changes.
-- Left out, and said: skeletons, movements, morph targets, cameras, objects without shape, normal and occlusion pictures, corner colours, extensions. Light does not go through a matter in `make`. A turn of an object is put in its points: its axes are those of the world.
-- Refused, with the reason: packed shapes (Draco, meshopt), sparse accessors, pictures outside of the file, more than 64 MiB or a million points. An OBJ has no pivots: its objects become one, and this is said.
+- Left out, and said: skeletons, movements, morph targets (`studio rig` keeps them), cameras, objects without shape, normal and occlusion pictures. The colours of the corners are kept. Light does not go through a matter in `make`. A turn of an object is put in its points: its axes are those of the world.
+- Refused, with the reason: an extension that is needed and not read, more than 64 MiB or a million points. A picture beside the file is found; one that is not there is said.
 
 ## Mesh files
 
