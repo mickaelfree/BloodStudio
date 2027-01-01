@@ -143,7 +143,8 @@ priv fn scripts_in(source: [u8]) -> Vec<Script> {
 
 /// Source to instructions.
 priv fn translate(mut vm: Vm, source: [u8]) -> Prog needs { Libm } fails { Stop } {
-    for i in 0..source.len() { if source[i] == 0 { fail Stop { line: last_line(source[0..i]), why: "a zero byte in the source" } } }
+    let zero = source.find_byte(0, source.len(), 0u8)
+    if zero < source.len() { fail Stop { line: last_line(source[0..zero]), why: "a zero byte in the source" } }
     let words = try { std.text.from_utf8_slice(readable(lettered(source)))? } catch { std.Malformed { .. } => fail Stop { line: 1, why: "expected UTF-8 source" } }
     let tree = try { convert.read_luau_to_run(words)? } catch { convert.Refused { line, reason } => fail Stop { line: if reason.ends_with("but the script ends") { last_line(source) } else { line }, why: official_words(reason, line, source) } }
     place_methods(mut tree, source)
@@ -165,8 +166,16 @@ priv fn last_line(b: [u8]) -> u64 { let n: u64 = 1; for c in b { if c == 10 { n 
 /// comment or a string, becomes one letter from U+10FF00, and so does each byte
 /// of such a letter when the program has one.
 priv fn lettered(b: [u8]) -> Vec<u8> {
+    // Plain text, and no letter above U+FFFFF: nothing to change.
+    let good = try { std.bytes.validate_utf8(b)?; true } catch { std.Malformed { .. } => false }
+    if good && b.find_byte(0, b.len(), 244u8) == b.len() { return b.to_vec() }
     let i: u64 = 0
-    while i < b.len() && (b[i] < 128 || scalar(b, i) > 0 && !marked(b, i)) { i += std.num.max(scalar(b, i), 1) }
+    while i < b.len() {
+        if b[i] < 128 { i += 1; continue }
+        let n = scalar(b, i)
+        if n == 0 || marked(b, i) { break }
+        i += n
+    }
     let out = b[0..i].to_vec()
     while i < b.len() {
         let n = scalar(b, i)
@@ -184,49 +193,53 @@ priv fn push_marked(mut out: Vec<u8>, byte: u8) { out.push(244); out.push(143); 
 priv fn readable(b: [u8]) -> Vec<u8> {
     let found = for i in 1..b.len() { if b[i - 1] == 92 && (b[i] >= 49 && b[i] <= 50 || b[i] == 120 || b[i] == 117) { break true } } else { false }
     if !found { return b.to_vec() }
-    let out: Vec<u8> = []
+    let out = Vec.with_capacity<u8>(b.len() + 64)
+    // What is before `kept` is in `out`; the rest is copied in large pieces.
+    let kept: u64 = 0
     // The braces open inside interpolated strings: true for a value.
     let braces: Vec<bool> = []
     let i: u64 = 0
     while i < b.len() {
         let c = b[i]
-        let start = i
         if c == 45 && peek(b, i + 1) == 45 {
             i += 2
             let end = long_end(b, i)
-            if end > 0 { i = end } else { while i < b.len() && b[i] != 10 { i += 1 } }
-            out.push_bytes(b[start..i])
+            i = if end > 0 { end } else { b.find_byte(i, b.len(), 10u8) }
             continue
         }
-        if c == 91 { let end = long_end(b, i); if end > 0 { out.push_bytes(b[i..end]); i = end; continue } }
+        if c == 91 { let end = long_end(b, i); if end > 0 { i = end; continue } }
         let inside = false
         if c == 123 && braces.len() > 0 { braces.push(false) }
         if c == 125 && braces.len() > 0 { inside = braces.try_pop() ?? false }
-        if c != 34 && c != 39 && c != 96 && !inside { out.push(c); i += 1; continue }
-        out.push(c)
         i += 1
+        if c != 34 && c != 39 && c != 96 && !inside { continue }
         while i < b.len() && b[i] != 10 {
             let d = b[i]
             if d == 92 {
                 let (half, wide) = half_letter(b, i)
-                if wide > 0 { for byte in [237u8, 128 | (half >> 6 & 63).to_u8(), 128 | (half & 63).to_u8()] { push_marked(mut out, byte) }; i += wide; continue }
                 let (low, long) = private_letter(b, i)
-                if long > 0 { for byte in [244u8, 143u8, 188 | (low >> 6), 128 | (low & 63)] { push_marked(mut out, byte) }; i += long; continue }
                 let (byte, size) = escaped(b, i)
-                if byte >= 128 { push_marked(mut out, byte); i += size; continue }
-                out.push(d)
-                if i + 1 < b.len() { out.push(b[i + 1]) }
+                let skip = if wide > 0 { wide } else if long > 0 { long } else if byte >= 128 { size } else { 0 }
+                if skip > 0 {
+                    out.push_bytes(b[kept..i])
+                    if wide > 0 { for one in [237u8, 128 | (half >> 6 & 63).to_u8(), 128 | (half & 63).to_u8()] { push_marked(mut out, one) } }
+                    else if long > 0 { for one in [244u8, 143u8, 188 | (low >> 6), 128 | (low & 63)] { push_marked(mut out, one) } }
+                    else { push_marked(mut out, byte) }
+                    i += skip
+                    kept = i
+                    continue
+                }
                 i += 2
                 // `\z`: the string goes on after the spaces and the ends of lines.
-                if peek(b, i - 1) == 122 { while i < b.len() && (b[i] == 32 || b[i] >= 9 && b[i] <= 13) { out.push(b[i]); i += 1 } }
+                if peek(b, i - 1) == 122 { while i < b.len() && (b[i] == 32 || b[i] >= 9 && b[i] <= 13) { i += 1 } }
                 continue
             }
-            out.push(d)
             i += 1
             if d == c || inside && d == 96 { break }
             if d == 123 && (c == 96 || inside) { braces.push(true); break }
         }
     }
+    out.push_bytes(b[kept..b.len()])
     out
 }
 
@@ -297,7 +310,7 @@ priv fn new_vm(limits: Limits) -> Vm {
         shared: [], templates: [], gray: [], seen: 0, weak: [], spare_arrs: [[] for _ in 0..SMALL_PART + 1], spare_nodes: [[] for _ in 0..SMALL_PART + 1], iterators: [n, n]
         names: Names { index: n, newindex: n, mode: n, namecall: n, call: n, iter: n, len: n, eq: n, add: n, sub: n, mul: n, div: n, idiv: n, rem: n, pow: n, unm: n, lt: n, le: n, concat: n, type_: n, metatable: n, tostring: n, n, empty: n }
         genv: NONE, globals: NONE, str_meta: NONE, vec_meta: NONE, blank: Vec.filled<V>(300, n), bytes: 0, gc_at: limits.least, limits: limits, rng: seeded(0)
-        log: [], truncated: false, updates: [], answer: [], printed: [], playing: false, meter: new_meter()
+        kinds: [], log: [], truncated: false, updates: [], answer: [], printed: [], playing: false, meter: new_meter()
     }
     vm.names = Names {
         index: text(mut vm, "__index"), newindex: text(mut vm, "__newindex"), mode: text(mut vm, "__mode"), namecall: text(mut vm, "__namecall")
@@ -307,6 +320,8 @@ priv fn new_vm(limits: Limits) -> Vm {
         concat: text(mut vm, "__concat"), type_: text(mut vm, "__type"), metatable: text(mut vm, "__metatable"), tostring: text(mut vm, "__tostring")
         n: text(mut vm, "n"), empty: text(mut vm, "")
     }
+    // What `type` says, by `kind_of`.
+    for name in ["nil", "boolean", "userdata", "number", "", "vector", "string", "table", "function", "userdata", "thread", "buffer"] { let v = text(mut vm, name); vm.kinds.push(v) }
     let main_ = new_co(mut vm)
     vm.cos[main_.to_u64()].state = CO_RUN
     vm
