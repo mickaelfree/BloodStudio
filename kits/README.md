@@ -9,13 +9,18 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | --- | --- |
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur |
+| `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
+| `monnaie` | gagner, dépenser, afficher, classer |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` |
 | `quotidien` | un cadeau par jour |
+| `codes` | des codes cadeau que le serveur seul connaît, avec dates et nombre d'usages ; plus de gains quand un ami est là, l'invitation officielle, et un merci aux deux ; la liste est dans `code/server/CodesListe.blood` |
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
 | `produits` | achats en Robux et passes |
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
-| `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
+| `creuser` | une mine qu'on creuse bloc par bloc : un bloc `Mine` de la carte donne le terrain, les minerais changent avec la profondeur, lampe et noir au fond, un bouton remonte, la mine redevient neuve après l'avoir annoncé ; paie avec `monnaie` ou remplit `sac` s'ils sont là |
+| `sac` | un sac à places : la récolte le remplit (`Harvest: true`), on vend au bloc `Marchand`, on achète plus grand ; l'écran montre tout ce qu'on possède et permet de porter, trier, chercher |
+| `ennemis` | des ennemis de blocs qui attendent, poursuivent, contournent les murs, frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
 | `classement` | les meilleurs de tous les serveurs, du jour, de la semaine et de toujours, pour une monnaie ou un record (`vagues`, `course`, `obby`, ou un script) ; ma place, même loin ; un bloc `Classement_ID` est le panneau, `Marche_ID_1` à `Marche_ID_3` le podium |
 | `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
@@ -42,7 +47,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
-| `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
+| `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
 | `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
 | `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
@@ -69,9 +74,13 @@ pub fn main() {
 
 ## Limites
 
+- `creuser` : une seule mine par carte, posée droite. Un objet enfermé dans le bloc `Mine` est retiré, avec un avertissement. Le robot ne sait pas encore creuser.
+- `codes` : ne jamais écrire un code dans `code/shared`, ni reprendre le nom d'un ancien code. Un inviteur absent reçoit son merci à sa prochaine visite. Pour la bannière de récompense de Roblox : Creator Hub, Engagement, Referral Rewards ; elle doit dire la même chose que `AmisSettings`.
 - `classement` : un joueur est écrit une fois par minute au plus, et chaque classement a trois listes : compter trois minutes par classement avant que les autres serveurs voient tout. Un serveur qui s'arrête écrit tout d'un coup. Roblox ne donne que 5 lectures de liste par minute, plus 2 par joueur : peu de classements se lisent plus souvent. Au-delà de `Deep` places, le joueur lit « 300+ ». Jours et semaines changent à minuit UTC. Une monnaie compte ce qui est gagné depuis l'ajout du kit. `Classement.forget(numéro, jours)` retire un joueur qui le demande.
 - `sauvegarde` écrit dans ses propres entrées. Elle ne lit pas l'ancienne sauvegarde d'un jeu existant.
 - `sauvegarde` ne peut pas garder ce qui suit la dernière écriture d'un serveur arrêté net (`AutosaveSeconds` au plus), ni une visite commencée pendant une panne du DataStore : un bandeau le dit au joueur. Après un arrêt net, le joueur attend `LoadSeconds`, puis reprend sa dernière sauvegarde. Un joueur parti pendant une panne est réessayé pendant `LockSeconds`.
+- `sauvegarde` : pour changer un nom en ligne, une ligne de plus dans `Before`, sans retirer les anciennes. Deux noms échangés ne reviennent pas droits si le joueur repasse par un ancien serveur : redémarrer les anciens serveurs.
+- `direct` : publier, puis dans le Creator Hub « Restart Servers », versions dépassées seulement, avec un délai d'une minute ou plus. Sans délai, pas d'annonce : `sauvegarde` écrit tout le monde à l'arrêt. Pour écarter, activer `BanningEnabled` de `Players` dans Roblox Studio. Un jeu de groupe n'a aucun responsable tant que la liste est vide.
 - `monnaie` : `Monnaie.give(player, 10, (), true)` est de l'argent déplacé (échange, remise à zéro), pas gagné. `Monnaie.on_gain({ player, more, name => … })` est appelé après chaque somme vraiment gagnée. Si une autre monnaie devient la première, chacune garde son solde, à condition que le joueur soit venu une fois avec cette version du kit.
 - `zones` n'entre pas dans le `menu` : son bouton montre l'objectif. Pour une tuile à la place : `Screens: Table { Zones: "Zones" }` dans MenuSettings ; le bouton est alors caché.
 - `rebirth` avec `"Boutique"` dans `Reset` garde les objets payés en Robux. Ceux achetés avant cette version du kit ne sont pas connus et repartent. Un objet `Many` payé, utilisé, puis racheté en monnaie du jeu peut rester une fois.
