@@ -31,7 +31,7 @@ build/studio risque games/Mine Monnaie.take                            # avant d
 | --- | --- |
 | `renomme JEU ANCIEN NOUVEAU [genre=…] [avec=FICHIER:LIGNE]` | une monnaie, un article, un animal, une zone, un objet, un ennemi, une machine, un circuit… ; un script ; une fonction ou un réglage (`Monnaie.take`, `MonnaieSettings.Start`) ; un écran ou un de ses éléments (`Boutique.Panel.Rows`) ; un attribut ; un bloc ; un objet reçu de Roblox |
 | `deplace JEU SCRIPT OÙ` | change un script ou un dossier de place et répare chaque `require` ; `OÙ` : `code/shared`, `ReplicatedStorage/Commun`, ou tout le nouveau chemin |
-| `sortir JEU SCRIPT:FONCTION[,AUTRE] MODULE [dans=shared]` | la fonction devient un module, avec ce qu'il lui faut ; une valeur qui reste est donnée à chaque appel |
+| `sortir JEU SCRIPT:FONCTION[,AUTRE] MODULE [dans=shared]` | la fonction devient un module, avec ce qu'il lui faut ; une valeur qui reste est donnée à chaque appel ; refusé (`NOT_SAFE`) si une valeur qui change existerait alors deux fois |
 | `fusionne JEU SCRIPT:F AUTRE:G MODULE [dans=shared]` | deux fonctions pareilles à quelques valeurs près deviennent une seule ; ces valeurs deviennent ses paramètres. `fusionne JEU MODULE COPIE` : deux modules identiques |
 | `reglage JEU FICHIER:LIGNE NOM [valeur=N]` | un nombre devient un réglage nommé, partout où il sert à la même chose : même propriété, ou même place dans la même fonction |
 | `inutile JEU [--full]` | ce que plus rien n'emploie : scripts, modèles, sons, images, écrans, réglages ; avec `--full`, les fonctions |
