@@ -6,6 +6,9 @@ namespace forge
 // The fiche kept in the game, and the files made from it with their hash.
 priv const FICHE: str = "studio.fiche"
 priv const MADE: str = "studio.made"
+// In the list of made files: what a run was about to write or to remove. Only a
+// run that was stopped leaves such lines.
+priv const NEXT: str = "next/"
 
 pub struct Mark { pub path: str, pub hash: str }
 
@@ -42,6 +45,50 @@ priv fn mark_of(all: Vec<Mark>, path: str) -> str {
     ""
 }
 
+/// Did this command write this very text there, even in a run that was stopped?
+priv fn written(all: Vec<Mark>, path: str, hash: str) -> bool {
+    for m in all { if m.hash == hash && (m.path == path || m.path == "$NEXT$path") { return true } }
+    false
+}
+
+// Each path of the list once, stopped runs included.
+priv fn made_paths(all: Vec<Mark>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let seen = Set.new<str>()
+    for m in all {
+        let path = if m.path.starts_with(NEXT) { m.path[NEXT.len()..m.path.len()].clone() } else { m.path.clone() }
+        if seen.insert(path.clone()) { out.push(path) }
+    }
+    out
+}
+
+/// A text of the game. Git on Windows ends the lines in another way: no change of the owner.
+priv fn text_of(path: str, most: u64) -> str needs { std.sys.Fs } fails { BadTask } {
+    let data = std.sys.Fs.read_regular_bounded(path, most) catch { std.sys.IoError { .. } => fail BadTask { reason: "$path cannot be read: a text file of $most bytes at most" } }
+    let text = data.to_str() catch { std.Malformed { .. } => fail BadTask { reason: "$path is not UTF-8 text. Save it as UTF-8" } }
+    text.replace("\r\n", "\n")
+}
+
+priv fn text_in(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    if std.sys.Fs.exists(path)? { .Some(text_of(path, FILE_LIMIT)?) } else { .None }
+}
+
+// The name that an atomic write uses before its end. One that stays is from a stopped run.
+priv fn half_written(name: str, of: str) -> bool { name.starts_with(".$of.blood-tmp-") }
+
+// Remove what a stopped run left of its own files.
+priv fn sweep(root: str, paths: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in paths {
+        let dir = std.path.parent("$root/$path") catch { std.NotFound => continue }
+        let parts = path.split("/")
+        let name = parts[parts.len() - 1]
+        if !std.sys.Fs.exists(dir)? { continue }
+        for e in std.sys.Fs.list(dir)? { if half_written(e.name, name) { std.sys.Fs.remove("$dir/${e.name}")? } }
+    }
+}
+
+priv fn add_lost(mut all: Vec<str>, more: Vec<str>) { for id in more { if !all.contains(id) { all.push(id.clone()) } } }
+
 priv fn fault_rows(faults: Vec<game.Fault>) -> str {
     let rows = ["{\"line\":${f.line},\"message\":${quote(f.message)},\"expected\":${quote(f.expected)},\"example\":${quote(f.example)}}" for f in faults]
     std.text.join(rows, ",")
@@ -57,7 +104,7 @@ priv fn kits_for(all: Vec<Kit>, names: Vec<str>) -> Vec<str> fails { BadTask } {
 /// `from` is the fiche, `root` the folder of the game.
 priv fn make_from(from: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
     if !std.sys.Fs.exists(from)? { fail BadTask { reason: "$from does not exist. Write the fiche first: studio game alone shows one" } }
-    let text = std.sys.Fs.read_regular_bounded(from, 65536)?.to_str()?.clone()
+    let text = text_of(from, 65536)?
     let read = game.read(text)
     if !read.faults.is_empty() {
         std.sys.Stdio.write_out("{\"ok\":false,\"fiche\":${quote(from)},\"faults\":[${fault_rows(read.faults)}]}\n")?
@@ -66,44 +113,46 @@ priv fn make_from(from: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     let again = std.sys.Fs.exists("$root/$MADE")?
     // A folder where this very fiche was just written is a new one.
     let other = false
-    if !again && std.sys.Fs.exists(root)? { for e in sorted_entries(root)? { if e.name != FICHE || text_file("$root/$FICHE")? != text { other = true } } }
+    if !again && std.sys.Fs.exists(root)? { for e in sorted_entries(root)? { if !half_written(e.name, MADE) && (e.name != FICHE || text_of("$root/$FICHE", FILE_LIMIT)? != text) { other = true } } }
     if other {
         fail BadTask { reason: "$root already holds something that studio game did not make. Give a new folder" }
     }
-    let old = marks(text_file("$root/$MADE")?)
-    if again && from != "$root/$FICHE" {
-        let kept = text_file("$root/$FICHE")?
-        if !kept.is_empty() && kept != text && text_hash(kept) != mark_of(old, FICHE) {
-            fail BadTask { reason: "$root/$FICHE was changed after the last run. To use it: studio game $root. To use $from, delete $root/$FICHE first" }
-        }
+    let old = marks(text_in("$root/$MADE")? ?? "")
+    // The fiche of the game, and the last one that came from outside.
+    let mine = text_in("$root/$FICHE")? ?? ""
+    let brought = if written(old, FICHE, text_hash(mine)) { text_hash(mine) } else { mark_of(old, FICHE) }
+    if again && from != "$root/$FICHE" && !mine.is_empty() && mine != text && (text_hash(mine) != brought || game.read(mine).fiche.name != read.fiche.name) {
+        fail BadTask { reason: "$root/$FICHE is the fiche of another game, or was changed after it was brought. To use it: studio game $root. To use $from, delete $root/$FICHE first" }
     }
+    // What is already in the game does not become a fiche from outside.
+    if mine != text { brought = text_hash(text) }
     let home = kit_home()?
     let all = kit_all(home)?
     let names = kits_for(all, game.kits(read.fiche))?
+    let asked = names.clone()
     let plain = Vec.new<game.File>()
     for name in names { for f in kit_files(home, name)? { plain.push(game.File { path: f.path.clone(), text: f.text.clone() }) } }
     // `studio theme` and `studio map` leave one line there: the word of the style.
-    let word = theme.wish(text_file("$root/studio.theme")?)
+    let word = theme.wish(text_in("$root/studio.theme")? ?? "")
     let files = theme.make(text, word, plain) catch { game.Bad { reason } => fail BadTask { reason } }
 
     // A kit added by hand stays in the list.
     let present = kit_present(root)?
-    for name in present { if !names.contains(name) && mark_of(old, "kit/$name").is_empty() { names.push(name.clone()) } }
-    let kept = Vec.new<str>()
-    let removed = Vec.new<str>()
-    let wrote: u64 = 0
+    for name in present { if !names.contains(name) && !written(old, "kit/$name", text_hash(name)) { names.push(name.clone()) } }
+    // First everything is read and decided, then it is written.
+    let (kept, alone, gone, lost) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    let fresh = Vec.new<game.File>()
     let list = Vec.new<str>()
     for f in files {
-        let path = "$root/${f.path}"
-        let now: Option<str> = if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_regular_bounded(path, FILE_LIMIT)?.to_str()?.clone()) } else { .None }
+        let now = text_in("$root/${f.path}")?
         let before = ""
         for p in plain { if p.path == f.path { before = p.text.clone() } }
         let made = mark_of(old, f.path)
+        if now is .Some(was) && written(old, f.path, text_hash(was)) { made = text_hash(was) }
         match fate(now, made, f.text, before) {
             .Write => {
-                make_parent(path)?
-                std.sys.Fs.write_atomic(path, f.text)?
-                wrote += 1
+                if now is .Some(was) { add_lost(mut lost, game.lost(f.path, was, f.text)) }
+                fresh.push(f.clone())
                 made = text_hash(f.text)
             },
             .Same => { made = text_hash(f.text) },
@@ -113,42 +162,78 @@ priv fn make_from(from: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         // is still seen as changed the next time.
         if !made.is_empty() { list.push("$made ${f.path}") }
     }
-    for m in old {
-        if m.path == FICHE || m.path.starts_with("kit/") { continue }
+    for path in made_paths(old) {
+        if path == FICHE || path.starts_with("kit/") || !inside_game(path) { continue }
         let wanted = false
-        for f in files { if f.path == m.path { wanted = true } }
-        let path = "$root/${m.path}"
-        if wanted || !inside_game(m.path) || !std.sys.Fs.exists(path)? { continue }
-        if text_hash(std.sys.Fs.read_regular_bounded(path, FILE_LIMIT)?.to_str()?) == m.hash {
-            std.sys.Fs.remove(path)?
-            removed.push(m.path.clone())
-        } else { kept.push(m.path.clone()) }
+        for f in files { if f.path == path { wanted = true } }
+        if wanted { continue }
+        let .Some(was) = text_in("$root/$path")? else { continue }
+        add_lost(mut lost, game.lost(path, was, ""))
+        if written(old, path, text_hash(was)) { gone.push(path.clone()); continue }
+        alone.push(path.clone())
+        let made = mark_of(old, path)
+        if !made.is_empty() { list.push("$made $path") }
     }
+    if !brought.is_empty() { list.push("$brought $FICHE") }
+    for name in asked { list.push("${text_hash(name)} kit/$name") }
+
+    // A run that is stopped from here on leaves the list of what it was doing: the
+    // next one then knows its own files, whatever the fiche says by then.
+    let plan = Vec.new<str>()
+    for m in old { plan.push("${m.hash} ${if gone.contains(m.path) { NEXT } else { "" }}${m.path}") }
+    for f in fresh { plan.push("${text_hash(f.text)} $NEXT${f.path}") }
+    plan.push("${text_hash(text)} $NEXT$FICHE")
+    for name in asked { plan.push("${text_hash(name)} ${NEXT}kit/$name") }
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.write_atomic("$root/$MADE", "${std.text.join(plan, "\n")}\n")?
+    sweep(root, [m.path[NEXT.len()..m.path.len()].clone() for m in old if m.path.starts_with(NEXT) && inside_game(m.path)])?
+    sweep(root, [MADE.clone(), KIT_LIST.clone(), FICHE.clone()])?
+    for f in fresh {
+        make_parent("$root/${f.path}")?
+        std.sys.Fs.write_atomic("$root/${f.path}", f.text)?
+    }
+    for path in gone { std.sys.Fs.remove("$root/$path")? }
     std.sys.Fs.write_atomic("$root/$KIT_LIST", "${std.text.join(names, "\n")}\n")?
     std.sys.Fs.write_atomic("$root/$FICHE", text)?
-    list.push("${text_hash(text)} $FICHE")
-    for name in kits_for(all, game.kits(read.fiche))? { list.push("${text_hash(name)} kit/$name") }
     std.sys.Fs.write_atomic("$root/$MADE", "${std.text.join(list, "\n")}\n")?
 
     let sources = sources(root)?
     let built = compose(sources)
     let name = game_name(root)?
-    if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
+    let hand = by_hand(kept, alone)
+    if !built.issues.is_empty() {
+        let said = report(built, name, "").trim()
+        std.sys.Stdio.write_out("${said[0..said.len() - 1]}$hand}\n")?
+        return 2
+    }
     write_place(root, name, built)?
     let ok = true
     let plays = Vec.new<str>()
     for p in play_all(sources, session(sources)?)? {
         if p.ok() { plays.push("{\"name\":${quote(p.name)},\"ok\":true}") } else { ok = false; plays.push(p.json()) }
     }
-    let changed = if again { ",\"written\":$wrote,\"kept\":${quoted_list(kept)},\"removed\":${quoted_list(removed)}" } else { "" }
+    let changed = if again { ",\"written\":${fresh.len()},\"kept\":${quoted_list(kept)},\"removed\":${quoted_list(gone)}" } else { "" }
+    if !alone.is_empty() { changed.push(",\"alone\":${quoted_list(alone)}") }
+    if !lost.is_empty() { changed.push(",\"lost\":${quoted_list(lost)},\"warning\":${quote("players keep these under their old name. If the game is online, they no longer have them: put the old names back, in the same order for the moneys")}") }
+    if !ok || !alone.is_empty() { changed.push(hand) }
     let shown = if root.contains(" ") { "'$root'" } else { root.clone() }
     let words = quoted_list(["edit ${std.path.join(root, FICHE)} then studio game $shown", "studio ux $shown", "studio make $shown"])
     std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"files\":${files.len()}$changed,\"kits\":${quoted_list(names)},\"output\":\"build/$name.rbxlx\",\"plays\":[${std.text.join(plays, ",")}],\"next\":$words}\n")?
     if ok { 0 } else { 2 }
 }
 
+// Why a game no longer works when its owner changed some of its files, and what to do.
+priv fn by_hand(kept: Vec<str>, alone: Vec<str>) -> str {
+    let out = ""
+    if !kept.is_empty() { out.push("The fiche changed, but not these files, that you changed or deleted: ${std.text.join(kept, ", ")}. Change them too, or take the new ones: delete the file and its line in $MADE, then run again.") }
+    if !alone.is_empty() { out.push("${if out.is_empty() { "" } else { " " }}The fiche no longer asks for these files, that you changed: ${std.text.join(alone, ", ")}. Delete them, or put the lines of the fiche back.") }
+    if out.is_empty() { "" } else { ",\"reason\":${quote(out)}" }
+}
+
 priv fn game_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
     if args.len() == 1 { std.sys.Stdio.write_out(game.guide())?; return 0 }
+    // `studio game FICHE "$FOLDER"` with an empty variable would write at the root of the disk.
+    if args[args.len() - 1].trim().is_empty() { fail BadTask { reason: "the folder of the game is empty. Write: studio game FICHE DIR" } }
     if args.len() == 3 { return make_from(args[1], args[2])? }
     if std.sys.Fs.exists("${args[1]}/$FICHE")? { return make_from("${args[1]}/$FICHE", args[1])? }
     fail BadTask { reason: "give the fiche and the folder of the game: studio game FICHE DIR. studio game alone shows a fiche" }
@@ -171,4 +256,26 @@ test "the list of made files reads back" {
     assert all.len() == 1
     assert mark_of(all, "code/a b.blood") == text_hash("a")
     assert mark_of(all, "code/c.blood") == ""
+}
+
+test "a run that was stopped is known by its list" {
+    let all = marks("${text_hash("old")} a.ui\n${text_hash("new")} next/a.ui\n${text_hash("b")} next/b.ui\n")
+    assert written(all, "a.ui", text_hash("old")) && written(all, "a.ui", text_hash("new")) && !written(all, "a.ui", text_hash("mine"))
+    // Not written yet: it is new, and not deleted by its owner.
+    assert mark_of(all, "b.ui").is_empty() && written(all, "b.ui", text_hash("b"))
+    assert made_paths(all) == ["a.ui", "b.ui"]
+}
+
+// The fiche does not exist: even without the check, nothing could be written.
+priv fn refusal(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let _ = game_command(args) catch { BadTask { reason } => return reason, _ => return "another failure" }
+    "accepted"
+}
+
+test "an empty folder is refused" {
+    provide { std.sys.Host } {
+        assert refusal(["game", "no such.fiche", ""]).contains("is empty")
+        assert refusal(["game", "no such.fiche", " "]).contains("is empty")
+        assert refusal(["game", ""]).contains("is empty")
+    }
 }
