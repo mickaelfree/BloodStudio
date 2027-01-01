@@ -83,6 +83,8 @@ key Mia E                             touche de Enum.KeyCode, ou MouseButton1
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
 buy Mia 501                           achète un produit ou un pass, sans payer
+buy Mia 501 lost                      Roblox perd la première réponse qui l'accorde, et redemande avec le même numéro
+buy Mia 501 again                     le dernier reçu de ce produit revient, avec son numéro, même déjà accordé
 reset Mia                             meurt et réapparaît
 touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
 go Mia 12 3 -40                       se place à cet endroit, sans rien toucher
@@ -92,6 +94,8 @@ friends Mia Leo                       Mia et Leo sont amis sur Roblox, à écrir
 invited Leo Mia                       Leo vient par l'invitation de Mia (`ReferredByPlayerId`), à écrire avant son `join`
 language Mia fr-fr                    la langue de ce joueur, à écrire avant `join`
 ```
+
+Un achat non accordé est redemandé avec le même numéro au prochain achat du joueur ou à son retour, jamais après un délai.
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
@@ -105,6 +109,7 @@ Dans les deux moteurs, le serveur et chaque joueur ont leur copie du jeu, comme 
 - **Ce que le serveur change arrive chez tous**, par-dessus ce qu'un joueur avait changé. Si le serveur écrit la valeur qu'il avait déjà, rien ne part. S'il range A dans B alors que le joueur avait mis B dans A chez lui, le déplacement du joueur est défait.
 - **Caché aux joueurs** : le contenu de `ServerStorage` et `ServerScriptService`, et le `PlayerGui` des autres. **Caché au serveur** : `PlayerScripts`.
 - **Le personnage obéit à son joueur** : sa position, sa vitesse, `Jump`, `Sit`, `MoveTo`, ses outils et sa mort arrivent au serveur. Le reste (`WalkSpeed`, une blessure) reste chez lui. De même pour la position d'une pièce donnée par `SetNetworkOwner`.
+- **Ce qui remonte encore sans message** : ce qui est à la ligne d'avant, `ChangeState`, `Humanoid:Move` (sa `MoveDirection` est dite « NotReplicated » par Roblox : pas confirmé) et le clic d'un bouton copié de `StarterGui`. Rien d'autre dans ce que `body_tests.blood` essaie : ni vie, ni attribut, ni tag, ni taille, ni soudure, ni `Gravity`. Les groupes de collision ne se changent que [depuis le serveur](https://create.roblox.com/docs/reference/engine/classes/PhysicsService) : une erreur le dit.
 - **Un message** copie les tables et perd les fonctions, les métatables et les objets que l'autre côté n'a pas. Une table qui a un rang 1 est une liste : ses noms sont perdus, avec un avertissement. Sans rang 1, toutes ses clés deviennent des textes : `gold[1234]` arrive en `gold["1234"]` ([mesuré par des développeurs](https://devforum.roblox.com/t/678499), pas dans la documentation).
 - `BindableEvent`, `BindableFunction`, `_G` et les modules restent sur leur ordinateur. Un joueur n'atteint pas le DataStore (jeu existant et jeu neuf).
 - **Un joueur qui revient** reçoit une copie neuve et garde son `UserId`.
@@ -113,6 +118,8 @@ Dans les deux moteurs, le serveur et chaque joueur ont leur copie du jeu, comme 
 Pages de Roblox suivies : [client et serveur](https://create.roblox.com/docs/projects/client-server), [arbre du jeu](https://create.roblox.com/docs/projects/data-model), [limites des messages](https://create.roblox.com/docs/scripting/events/remote#argument-limitations), [propriété réseau](https://create.roblox.com/docs/physics/network-ownership), [PlayerGui](https://create.roblox.com/docs/reference/engine/classes/PlayerGui), [sauvegardes](https://create.roblox.com/docs/cloud-services/data-stores).
 
 Comment : un objet a une seule table de données tant que personne ne s'écarte. Le premier changement d'un joueur lui en donne une copie (`own` dans `existing_world.blood`), et `item[1]` rend celle du côté qui agit (`side`).
+
+Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
@@ -139,7 +146,9 @@ let result = sim.read_log(printed)
 
 Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modules par position, `_G` et `shared` séparés entre serveur et joueurs, variables globales propres à chaque script, réapparition, outils, équipes, tweens, tags, attributs, rayons, DataStore en mémoire, achats, badges, JSON, clavier.
 
-Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`, `Tween`. Une boucle `while task.wait() do`, un `Heartbeat` ou un `Tween` fait un tour par image pendant dix secondes, puis 10 tours par seconde, puis 2. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cinquante boucles et 500 `Tween` sans fin se jouent en une seconde.
+Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`, `Tween`. Une boucle fait un tour par image jusqu'à la fin, dans `studio play` comme dans `studio replay` : une course y dure autant.
+
+Une partie a un nombre de tours : 300 000, ou 120 000 si elle dure plus de quatre minutes. La plus longue des jeux de `games/` en demande 254 000. Au-delà, les boucles commencées depuis plus de dix secondes ralentissent, le temps rendu par `task.wait` reste juste, et un avertissement dit à partir de quelle seconde. Avant, toute boucle passait à 10 tours par seconde après dix secondes, sans le dire, et dans `studio play` seulement : la course de `games/GlisseAurore` durait 96,9 s là et 81,2 s dans `studio replay`.
 
 ### L'ordre dans une image
 
@@ -168,7 +177,7 @@ Une pièce du Workspace sans `Anchored` tombe à `Workspace.Gravity`, se pose, g
 - **Pousser.** `AssemblyLinearVelocity`, `AssemblyAngularVelocity`, `ApplyImpulse`, `ApplyImpulseAtPosition`, `ApplyAngularImpulse`. Un joueur ne pousse que ce que `SetNetworkOwner` lui a donné, et ce qu'il a créé.
 - **Toucher.** `Touched` et `TouchEnded` au contact, `CanCollide` ou non, dès qu'une des deux pièces est libre. Contre un personnage, c'est comme s'il marchait dessus : son `Humanoid` l'entend, et il prend l'outil dont c'est la poignée.
 - **Aller vite.** Un projectile ne traverse pas un mur, et touche ce qu'il a traversé entre deux images.
-- **Souder.** `WeldConstraint`, `Weld`, `Motor6D` et les autres joints font un seul corps. Une pièce ancrée tient tout le corps. Changer `CFrame` emmène les pièces soudées ; changer `Position` ne les emmène pas avec un `WeldConstraint`. Une pièce libre ne tire pas la pièce ancrée qui la tient : un conducteur remis à sa place ne déplace pas la voiture. C'est supposé, la documentation ne parle pas de ce cas.
+- **Souder.** `WeldConstraint`, `Weld`, `Motor6D` et les autres joints font un seul corps. Une pièce ancrée tient tout le corps. Changer `CFrame` emmène les pièces jointes, ancrées ou non ([page de `CFrame`](https://create.roblox.com/docs/reference/engine/classes/BasePart#CFrame)) ; changer `Position` ne les emmène pas avec un `WeldConstraint`. Voir « Les corps ».
 - **Porter.** Un ascenseur déplacé par un `Tween` soulève ce qui est posé dessus. Une pièce ancrée qui a une vitesse est un tapis roulant.
 - **Filtrer.** `PhysicsService:CollisionGroupSetCollidable`, `NoCollisionConstraint`.
 - **Perdre.** Sous `FallenPartsDestroyHeight`, la pièce est retirée, et son `Model` s'il est vide.
@@ -201,6 +210,20 @@ Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 8 % d
 | 300 | 6,2 | 0,94 + 1,73 + 0,13 = 2,8 |
 
 Deux fois plus vite au mieux, car c'est le transport qui coûte, pas le calcul. Il faudrait deux échanges par image, au milieu de l'image, pour que `Touched` arrive à sa place, et un second programme pour `studio play` et le robot. Une image dure 16,7 ms : à revoir si un vrai jeu garde plus de 600 pièces éveillées.
+
+### Les corps
+
+Chaque règle a son petit jeu dans `body_tests.blood`.
+
+- **Ce qui est soudé à un personnage** prend sa place et suit : chapeau, tenue, aile tenue par un `Motor6D`. Un modèle entre dans le monde morceau par morceau : ses joints prennent leur place une fois qu'il est là en entier. Une pièce ancrée attire le personnage qu'on lui soude ; un personnage attire ce qui est libre. Quand `C0`, `C1` ou `Transform` change, [la pièce principale reste](https://create.roblox.com/docs/reference/engine/classes/Weld).
+- **Un outil équipé** est [dans la main droite, par son `Handle`](https://create.roblox.com/docs/players/tools#set-the-handle), placé par `Grip`, et ses autres morceaux avec lui. Pas confirmé : le nom du joint (`RightGrip`) et sa place dans la main.
+- **Ce qu'un joueur soude seul** à un personnage ou à une pièce du serveur suit dans son monde à lui.
+- **Un personnage tenu par une pièce ancrée** est [ancré avec elle](https://create.roblox.com/docs/physics/assemblies#anchoring-behavior), et [le serveur possède ce qui est ancré](https://create.roblox.com/docs/physics/network-ownership) : son joueur ne le déplace plus que chez lui. Poser le conducteur ailleurs emmène le véhicule.
+- **Un sol qui porte.** Une pièce ancrée qui a une vitesse (`AssemblyLinearVelocity`, `AssemblyAngularVelocity`) [emmène qui la touche](https://create.roblox.com/docs/reference/engine/classes/BasePart#Velocity) ; une pièce libre aussi. Un sol qui monte ou descend emmène qui est dessus, un mur qui avance le pousse, un autre mur l'arrête.
+- **Pas confirmé**, aucune page ne le dit : un sol ancré qu'un script ou un `Tween` déplace sans lui donner de vitesse glisse sous les pieds ; qui est sur un sol qui tourne ne tourne pas lui-même ; un contact par `CFrame` n'envoie pas `Touched` au personnage.
+- **Un bloc de carte tourné**, ou d'une autre forme : les quatre dernières valeurs de sa ligne `__part` (RY, RX, RZ en degrés, numéro de `PartType`). Le script lit `CFrame`, `Orientation` et `Shape` ; les rayons touchent la vraie forme : bloc, boule, cylindre, coin, coin d'angle.
+- **Marcher sur une pente.** `Humanoid:MoveTo` suit le sol image par image quand quelque chose de solide et de non plat est sur le chemin : rampe, piste penchée, coin. Au-delà de [`MaxSlopeAngle`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#MaxSlopeAngle) (89 par défaut, 0 à 89), le personnage est arrêté, ou glisse s'il y est déjà. Un mur qui penche plus l'arrête. Sans rien de penché sur le chemin, `MoveTo` arrive à son heure tout droit, comme avant. Pas confirmé : `WalkSpeed` est comptée le long de la pente et vaut aussi pour la glissade ; une marche de 1,2 stud est montée. Changer `MaxSlopeAngle` sous un personnage arrêté ne le fait glisser qu'à son prochain pas.
+- Dans la fenêtre, c'est elle qui déplace le personnage de son joueur : le simulateur le laisse dès son premier `at`.
 
 ### Événements différés
 
@@ -249,9 +272,9 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 
 ## Limites
 
-- Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe.
-- Un personnage ne tombe pas et n'est pas poussé : la partie ou la fenêtre le déplace. Il en va de même de tout modèle qui a un `Humanoid`. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
-- Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
+- Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe. Ses `CFrame` n'ont pas de rotation : un bloc de carte tourné y reste droit, le script lit `Orientation` et `Shape`, et un avertissement le dit.
+- Un personnage ne tombe pas : si son sol s'en va, il reste en l'air. Une vitesse donnée à son corps (`AssemblyLinearVelocity`) ne le lance pas. Seul celui d'un joueur est porté ou poussé, pas un autre modèle qui a un `Humanoid`. Arrêté par un mur, il ne glisse pas le long. S'asseoir sur un `Seat` ne crée pas `SeatWeld`. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
+- Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; pour une pièce qui tombe, une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
 - `BodyVelocity`, `LinearVelocity`, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
 - Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
 - Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
@@ -269,8 +292,8 @@ Pour un jeu existant :
 - `BindToRenderStep` ignore sa priorité : les fonctions tournent dans l'ordre où elles ont été reliées.
 - Un jeu dans l'ancien Blood a la même cadence et le dernier `Tween` l'emporte aussi, mais un `Tween` y saute à sa fin et les tâches passent avant toute l'image.
 - Un jeu dans l'ancien Blood : une boucle sans `task.wait` arrête toute la partie, sans nommer le script.
-- Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
-- Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
+- Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue, sauf sur une pente (« Les corps »).
+- Un rayon voit un maillage comme sa boîte.
 - Stop, dans la fenêtre, arrête tout de suite : `BindToClose` n'est pas appelé. Le réseau (`HttpService:GetAsync`) donne une erreur.
 - `RunService:IsStudio()` répond vrai.
 - Dans `studio play`, `UIListLayout` ne place pas les éléments et l'écran fait 1280 × 720. Une partie ouverte les place, à la taille de la vue.
@@ -304,4 +327,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, `motion_tests.blood`, `fall_tests.blood` et `faithful_tests.blood`, un petit jeu et la page qui donne la réponse), `build/studio proof sim` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, `motion_tests.blood`, `fall_tests.blood`, `body_tests.blood` et `faithful_tests.blood`, un petit jeu et la page qui donne la réponse), `build/studio proof sim` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.

@@ -54,15 +54,17 @@ Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient 
 
 ![Trois écrans en portugais et en allemand](images/grandes.png)
 
-`kits/langues/textes.csv` a les 667 textes des kits en anglais, français, espagnol (Amérique latine), portugais (Brésil), allemand, indonésien et polonais, avec leurs pluriels. Un jeu les reçoit en lançant `studio lang JEU`. Ses propres noms restent à traduire : le rapport les donne dans `own`.
+`kits/langues/textes.csv` a tous les textes des kits en anglais, français, espagnol (Amérique latine), portugais (Brésil), allemand, indonésien et polonais, avec leurs pluriels. Un jeu les reçoit en lançant `studio lang JEU`, même quand `studio game` écrit la phrase autrement en français (`Bravo !` pour `Bien joué !`) : il passe par l’anglais. `kits/langues/noms.csv` a les noms courants des jeux dans les mêmes langues, et tous ceux des fiches de `tests/game` : un essai le vérifie. Les autres noms restent à traduire : le rapport donne dans `own` ce que le jeu est seul à dire.
 
 `--width` joue les parties et relève la boîte de chaque texte, puis y écrit chaque traduction avec les largeurs de lettres de `studio ux` (les mêmes nombres, un essai le vérifie), sur ses six écrans. `studio lang kits --width` le fait pour tous les kits, en 13 secondes.
 
 | Réponse | Sens |
 | --- | --- |
 | `too_long` | vu dans cette boîte, et la traduction n'y tient pas |
-| `may_be_too_long` | une boîte que le même script peut remplir avec ce texte : souvent une autre, à regarder |
+| `may_be_too_long` | une boîte que le même script peut remplir avec ce texte ; les nombres y valent 120 |
 | `not_seen_longer` | aucune boîte connue : plus long d'un quart que l'anglais et le français |
+
+Deux textes partagent une boîte s'ils viennent du même écran et de la même liste (`Stations`, `Items`). Un nom mis dans une phrase est mesuré traduit. La limite est celle de `studio ux` : 0,3 point sous la taille demandée passe.
 
 Ce qui est déjà trop long dans la langue du jeu n'est pas redit. La largeur des écrans suit `Size`, les marges et les grilles ; une taille changée par un script selon l'écran reste celle de 1280 x 720 : `--ux` la voit.
 
@@ -72,7 +74,7 @@ Un texte en plusieurs morceaux se lit de beaucoup de façons. Le kit en fait une
 
 ## La fiche dans une autre langue
 
-`langue en` dans une fiche écrite en français : la même fiche, ligne pour ligne, avec ses noms en anglais. Les noms viennent de `kits/langues/noms.csv` ; `Pioche en fer` y est lu comme `Pioche`, `fer` et l'ordre des mots : `Iron Pickaxe`. Un nom inconnu reste tel quel et sort dans `unknown` : ajouter sa ligne dans `noms.csv`. De l'anglais vers le français, seulement les noms écrits en entier dans la table : l'accord (bleu, bleue) ne se devine pas. Changer la langue d'un jeu en ligne change les noms que les sauvegardes gardent.
+`langue en` dans une fiche écrite en français : la même fiche, ligne pour ligne, avec ses noms en anglais. Les noms viennent de `kits/langues/noms.csv` ; `Pioche en fer` y est lu comme `Pioche`, `fer` et l'ordre des mots : `Iron Pickaxe`. Un nom inconnu reste tel quel et sort dans `unknown` : ajouter sa ligne dans `noms.csv`. De l'anglais vers le français, et vers les autres langues, seulement les noms écrits en entier dans la table : l'accord (bleu, bleue) ne se devine pas. Changer la langue d'un jeu en ligne change les noms que les sauvegardes gardent.
 
 ## Japonais, chinois, coréen, arabe
 
@@ -91,7 +93,7 @@ L'image est dessinée par un navigateur avec ses polices. Les polices de Roblox 
 
 ## Comment un texte est trouvé
 
-Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`, tableau des scores…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Entre deux tables, le lien est le nom de la clé, mais seulement dans les fichiers d'où l'objet peut venir. `Regles.price` est la fonction du module que `Regles` a reçu de `require`, pas celle du même nom dans un autre module ; quand le module n'est pas sûr, toutes sont suivies. Le nom d'une équipe (`Instance.new("Team")`) est un texte, comme celui d'un score : Roblox le montre dans la liste des joueurs. Un message est suivi par le nom de son remote, un attribut par la forme de son nom (`Level_*`), et une fonction qui rend ce qu'on lui donne est lue depuis chaque appel. Un nom de classe, une touche, l’`Id` d’une règle ou un mot comparé par un script n’est pas un texte : il sort dans `left_out`. En cas de doute, il trouve un peu trop plutôt que pas assez : `--why` dit pourquoi.
+Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`, tableau des scores…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Entre deux tables, le lien est le nom de la clé, mais seulement dans les fichiers d'où l'objet peut venir. Un message est suivi par le nom de son remote, un attribut par la forme de son nom (`Level_*`), et une fonction qui rend ce qu'on lui donne est lue depuis chaque appel. Une fonction appelée sur un module (`Regles.next`) est celle de ce module, jamais celle du même nom ailleurs, sauf si un autre script l'y remplace. Un nom de classe, une touche, l’`Id` d’une règle, un mot qui devient un `Id`, une liste de clés d’une table du même script, `boss_{1}` ou un mot comparé par un script n’est pas un texte : il sort dans `left_out`. En cas de doute, il trouve un peu trop plutôt que pas assez : `--why` dit pourquoi.
 
 | Fichier | Rôle |
 | --- | --- |

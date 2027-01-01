@@ -20,7 +20,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `creuser` | une mine qu'on creuse bloc par bloc : un bloc `Mine` de la carte donne le terrain, les minerais changent avec la profondeur, lampe et noir au fond, un bouton remonte, la mine redevient neuve après l'avoir annoncé ; paie avec `monnaie` ou remplit `sac` s'ils sont là |
 | `sac` | un sac à places : la récolte le remplit (`Harvest: true`), on vend au bloc `Marchand`, on achète plus grand ; l'écran montre tout ce qu'on possède et permet de porter, trier, chercher |
-| `ennemis` | des ennemis de blocs qui attendent, poursuivent, contournent les murs, frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
+| `ennemis` | des ennemis de blocs qui attendent, poursuivent, trouvent leur chemin (murs, portes, étages, rampes), frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `armes` | des armes à ramasser, choisir, comparer et équiper, avec leur traînée ; un bloc `Arme_ID` de la carte en donne une ; avec `ennemis`, `attaques`, `mouvements`, `butin`, `boutique`, `zones`, `sac` s'ils sont là ; d'autres armes : `studio armes` |
 | `decors` | les lampes des décors éclairent, leurs feuilles laissent passer le corps ; 63 objets de village et de port et 260 autres à prendre avec `studio find` ; d'autres : `studio objets` |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
@@ -78,8 +78,9 @@ pub fn main() {
 
 ## Limites
 
-- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones` et `quotidien` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
+- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin`, `pets`, `recolte`, `heros`, `evenements` et `rebirth` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
 - `boutique` : l'attribut `Owned_ID` n'existe pas tant que le joueur n'en a aucun. Écrire `(GetAttribute(...) || 0) > 0` marche dans tous les cas.
+- `ameliorations` : l'attribut `Level_ID` n'existe pas tant que le joueur n'a aucun niveau.
 - `creuser` : une seule mine par carte, posée droite. Un objet enfermé dans le bloc `Mine` est retiré, avec un avertissement. Le robot ne sait pas encore creuser.
 - `codes` : ne jamais écrire un code dans `code/shared`, ni reprendre le nom d'un ancien code. Un inviteur absent reçoit son merci à sa prochaine visite. Pour la bannière de récompense de Roblox : Creator Hub, Engagement, Referral Rewards ; elle doit dire la même chose que `AmisSettings`.
 - `classement` : un joueur est écrit une fois par minute au plus, et chaque classement a trois listes : compter trois minutes par classement avant que les autres serveurs voient tout. Un serveur qui s'arrête écrit tout d'un coup. Roblox ne donne que 5 lectures de liste par minute, plus 2 par joueur : peu de classements se lisent plus souvent. Au-delà de `Deep` places, le joueur lit « 300+ ». Jours et semaines changent à minuit UTC. Une monnaie compte ce qui est gagné depuis l'ajout du kit. `Classement.forget(numéro, jours)` retire un joueur qui le demande.
@@ -133,6 +134,8 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `zones` | -32..32, -48..-20 ; -3..3, -1..5 |
 
 ## Ajouter un kit
+
+Le plus court : `build/studio kit neuf` montre une fiche, `build/studio kit neuf FICHE kits/NOM` en fait tout ce qui suit, et `build/studio kit verifie kits/NOM` le contrôle ([docs/KITS.md](../docs/KITS.md)). À la main :
 
 `kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `build/studio proof kits`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
 
