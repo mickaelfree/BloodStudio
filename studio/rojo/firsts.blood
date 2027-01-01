@@ -8,7 +8,7 @@ namespace rojo
 @derive(std.Json) struct Player { name: str, scores: Map<str, str>, values: Map<str, str>, tools: Vec<str>, life: str, screen: Map<str, str> }
 @derive(std.Json) struct Moment { ok: bool, error: str = "", players: Vec<Player> = [] }
 
-@derive(std.Json) struct Played { name: str = "", ok: bool, errors: u64 = 0, failed: Vec<str> = [], log: Vec<str> = [] }
+@derive(std.Json) struct Played { name: str = "", ok: bool, errors: u64 = 0, failed: Vec<str> = [], screen: Vec<str> = [], log: Vec<str> = [] }
 @derive(std.Json) struct AllPlayed { ok: bool, error: str = "", plays: Vec<Played> = [] }
 
 /// A play and what was seen while it was written.
@@ -78,6 +78,7 @@ priv fn worth(key: str, before: Option<str>, now: str) -> i64 {
     let was = std.num.parse_f64(before ?? "0") ?? 0.0
     let is_now = std.num.parse_f64(now) ?? was
     if key.starts_with("score ") { return if is_now > was { 100 } else if is_now < was { 40 } else { 0 } }
+    if key.starts_with("log ") { return if key.starts_with("log died") { -95 } else { 5 } }
     if key.starts_with("value ") || key.starts_with("tool ") { return if before.is_none() || is_now > was { 60 } else { 30 } }
     10
 }
@@ -85,7 +86,12 @@ priv fn worth(key: str, before: Option<str>, now: str) -> i64 {
 /// What differs from the same moment without this action, and how much it matters.
 priv fn effects(idle: Vec<(str, str)>, now: Vec<(str, str)>) -> (Vec<str>, i64) {
     let (out, score) = (Vec.new<str>(), 0i64)
-    for (k, v) in now { let was = value_in(idle, k); if was != .Some(v.clone()) { out.push("$k = $v"); score += worth(k, was, v) } }
+    for (k, v) in now {
+        let was = value_in(idle, k)
+        // A button that is a label, or a script that stops: not an action to keep.
+        if k.starts_with("error ") && was.is_none() { return ([], 0) }
+        if was != .Some(v.clone()) { out.push("$k = $v"); score += worth(k, was, v) }
+    }
     (out, score)
 }
 
@@ -145,50 +151,77 @@ priv fn play_text(steps: Vec<str>) -> str { "${std.text.join(steps, "\n")}\n" }
 
 priv fn first_player(m: Option<Moment>) -> Option<Vec<(str, str)>> { match m { .Some(x) => .Some(lines_of(x.players[0])), .None => .None } }
 
-/// What this play leaves, once.
-priv fn once(game: str, name: str, steps: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process } { first_player(moment(game, name, play_text(steps), seconds(steps), 0)) ?? [] }
+// What no game writes: the answer then says what is really there.
+priv const ASKED: str = "rien-de-tel"
 
-/// The action that gives the most after these steps, and how much. Each one plays alone.
-priv fn best_of(game: str, round: str, steps: Vec<str>, tries: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let still = once(game, "calme", joined(steps, ["wait 3"]))
-    if still.is_empty() { return .None }
-    let found = std.tasks.par_map([i for i in 0..tries.len()], { i => once(game, "essai${round}_$i", joined(steps, [tries[i].clone(), "wait 2"])) })
+/// Play all of these at once, and say what the player has at the end of each: one program
+/// for the whole game, where `studio replay` would load it every time.
+priv fn scan(game: str, keys: Vec<str>, all: Vec<Vec<str>>) -> Vec<Vec<(str, str)>> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    std.sys.Fs.remove_tree("$game/play") catch { std.sys.IoError { .. } => {} }
+    let asks = [if k.starts_with("score ") { "expect-stat $WHO ${k[6..]} $ASKED" } else { "expect-seen server Players/$WHO @${k[6..]} $ASKED" } for k in keys]
+    for i in 0..all.len() { write_play(game, "essai$i", play_text(joined(joined(all[i], asks), ["expect-missing RienDuTout"])))? }
+    let out = Vec.filled<Vec<(str, str)>>(all.len(), [])
+    let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", game.clone()])?) catch { _ => return out }
+    for p in said.plays {
+        let i = std.num.parse_u64(p.name.replace("essai", "")) ?? all.len()
+        if i >= all.len() { continue }
+        for k in keys {
+            let head = if k.starts_with("score ") { "stat ${k[6..]} = $ASKED (found " } else { "seen server Players/$WHO @${k[6..]} = $ASKED (found " }
+            for f in p.failed { if f.starts_with(head) && f.ends_with(")") { out[i].push((k.clone(), f[head.len()..f.len() - 1].clone())) } }
+        }
+        for line in p.screen { if line.starts_with("$WHO ") { out[i].push(("text ${line[WHO.len() + 1..]}", "")) } }
+        for line in p.log { if line.starts_with("@error ") { out[i].push(("error ${line[7..]}", "")) } else if line.contains(WHO) { out[i].push(("log $line", "")) } }
+    }
+    out
+}
+
+/// The actions that give the most after these steps. Each one plays alone.
+priv fn best_of(game: str, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>, mut faults: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let all: Vec<Vec<str>> = [joined(steps, ["wait 3"])]
+    for one in tries { all.push(joined(steps, [one.clone(), "wait 2"])) }
+    let found = scan(game, keys, all)?
+    for i in 0..tries.len() {
+        for (k, _v) in found[i + 1] {
+            // `click Mia Hud.Title: … is not a button` speaks of the try, not of the game.
+            if !k.starts_with("error ") || value_in(found[0], k).is_some() || k.starts_with("error ${tries[i]}") { continue }
+            let said = "${tries[i]} : ${k[6..]}"
+            if !faults.contains(said) { faults.push(said) }
+        }
+    }
     let (best, most) = (tries.len(), 0i64)
-    for i in 0..tries.len() { let (_what, score) = effects(still, found[i]); if score > most { best = i; most = score } }
-    if best == tries.len() { .None } else { .Some(tries[best].clone()) }
+    for i in 0..tries.len() { let (_what, score) = effects(found[0], found[i + 1]); if score > most { best = i; most = score } }
+    if best == tries.len() { [] } else { [tries[best].clone()].to_vec() }
 }
 
 /// Some actions show nothing alone: pick three crops, then sell. All the others first, then
 /// this one; what was not needed is taken away again.
-priv fn after_others(game: str, steps: Vec<str>, tries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let found = std.tasks.par_map([i for i in 0..tries.len()], { i =>
-        let before = steps.clone()
-        for other in tries { if other != tries[i] { before.push(other.clone()) } }
-        let still = once(game, "suite${i}_a", joined(before, ["wait 3"]))
-        let now = once(game, "suite${i}_b", joined(before, [tries[i].clone(), "wait 2"]))
-        effects(still, now).1
-    })
+priv fn after_others(game: str, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let all = Vec.new<Vec<str>>()
+    for one in tries {
+        let before = joined(steps, [other.clone() for other in tries if other != one])
+        all.push(joined(before, ["wait 3"]))
+        all.push(joined(before, [one.clone(), "wait 2"]))
+    }
+    let found = scan(game, keys, all)?
     let (best, most) = (tries.len(), 0i64)
-    for i in 0..tries.len() { if found[i] > most { best = i; most = found[i] } }
+    for i in 0..tries.len() { let score = effects(found[i * 2], found[i * 2 + 1]).1; if score > most { best = i; most = score } }
     if best == tries.len() { return [] }
     let needed = [other.clone() for other in tries if other != tries[best]]
     let i: u64 = 0
     while i < needed.len() {
         let less = [needed[j].clone() for j in 0..needed.len() if j != i]
         let before = joined(steps, less)
-        let still = once(game, "moins_a", joined(before, ["wait 3"]))
-        let now = once(game, "moins_b", joined(before, [tries[best].clone(), "wait 2"]))
-        if effects(still, now).1 >= most { needed = less } else { i += 1 }
+        let two = scan(game, keys, [joined(before, ["wait 3"]), joined(before, [tries[best].clone(), "wait 2"])])?
+        if effects(two[0], two[1]).1 >= most { needed = less } else { i += 1 }
     }
     joined(needed, [tries[best].clone()])
 }
 
 /// What this play leaves, when it is the same with other random draws.
-priv fn sure(game: str, name: str, steps: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process } {
-    let text = play_text(steps)
-    let at = seconds(steps)
-    let .Some(a) = first_player(moment(game, name, text, at, 0)) else { return [] }
-    let .Some(b) = first_player(moment(game, name, text, at, 7)) else { return [] }
+priv fn sure(game: str, name: str, steps: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (text, at) = (play_text(steps), seconds(steps))
+    let two = std.tasks.par_map([0u64, 7], { seed => first_player(moment(game, "$name$seed", text, at, seed)) ?? [] })
+    let (a, b) = (two[0].clone(), two[1].clone())
     [one.clone() for one in a if value_in(b, one.0) == .Some(one.1.clone())]
 }
 
@@ -271,15 +304,18 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
     let (steps, checks, done) = (arrive.clone(), arrive.clone(), Set.new<str>())
     let fixed = chances(k, f)
     let now = start.clone()
+    let keys = [k.clone() for (k, _v) in start if k.starts_with("score ") || k.starts_with("value ")]
     let deep = false
     for round in 0..ROUNDS {
         let tries = Vec.new<str>()
         for one in joined(fixed, buttons(k, now)) { if !done.contains(one) && !tries.contains(one) && tries.len() < MOST_TRIES { tries.push(one.clone()) } }
         if tries.is_empty() { break }
         out.tried += tries.len()
-        let chain = match best_of(game, "$round", steps, tries) { .Some(one) => [one].to_vec(), .None => if deep || tries.len() > 8 { Vec.new<str>() } else { deep = true; after_others(game, steps, tries) } }
+        let chain = best_of(game, keys, steps, tries, mut out.faults)?
+        if chain.is_empty() && !deep && tries.len() <= 8 { deep = true; chain = after_others(game, keys, steps, tries)? }
         if chain.is_empty() { break }
-        let still = sure(game, "calme", joined(joined(steps, chain.slice(0, chain.len() - 1)), ["wait 3"]))
+        let was = now.clone()
+        let two = scan(game, keys, [joined(joined(steps, chain.slice(0, chain.len() - 1)), ["wait 3"]), joined(steps, joined(chain, ["wait 2"]))])?
         for i in 0..chain.len() {
             done.insert(chain[i].clone())
             steps.push(chain[i].clone())
@@ -288,10 +324,16 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
         steps.push("wait 2")
         checks.push("wait 2")
         now = sure(game, "apres", steps)
-        let (what, _score) = effects(still, now)
+        // Twice the same with other draws, and not what would have changed without this action.
+        let changed = [pair.clone() for pair in now if value_in(was, pair.0) != .Some(pair.1.clone()) && (pair.0.starts_with("text ") || pair.0.starts_with("tool ") || value_in(two[0], pair.0) != .Some(pair.1.clone()))]
+        let what = ["$k = $v" for (k, v) in changed]
+        let lines = expected(changed, 2)
+        if lines.is_empty() {
+            // Nothing to see, but the game says it in its console.
+            for (k, _v) in two[1] { if k.starts_with("log ") && value_in(two[0], k).is_none() && lines.is_empty() && !k.starts_with("log died") { lines.push("expect-log ${k[4..]}"); what.push("la console dit « ${k[4..]} »") } }
+        }
         out.useful.push("${std.text.join(chain, ", puis ")} : ${if what.is_empty() { "change selon le hasard" } else { std.text.join(what.slice(0, std.num.min(what.len(), 3)), " ; ") }}")
-        let changed = [pair.clone() for pair in now if value_in(still, pair.0) != .Some(pair.1.clone())]
-        for line in expected(changed, 2) { checks.push(line.clone()) }
+        for line in lines { checks.push(line.clone()) }
     }
     if out.useful.is_empty() { for line in expected(start, 1) { checks.push(line.clone()) } }
     let loop_play = Draft { name: "boucle", text: play_text(joined(joined(["# Ce que le joueur fait dans ce jeu, et ce que chaque action lui donne."], counted(start)), checks)), about: "les actions qui changent quelque chose", good: false, why: [] }
