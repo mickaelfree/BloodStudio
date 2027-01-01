@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Small things about files and programs, with one kind of failure: a sentence.
+namespace outils
+
+/// Why a tool stopped.
+pub struct Broken { pub why: str }
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+pub fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$path : $kind" } }
+}
+
+pub fn text_of(path: str) -> str needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Broken { why: "$path : $kind" },
+        std.Malformed { .. } => fail Broken { why: "$path n'est pas du texte" },
+    }
+}
+
+pub fn folder(path: str) needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$path : $kind" } }
+}
+
+/// The file is there whole, or not at all, even when two do it at the same time.
+pub fn put(path: str, data: [u8], run: bool) needs { std.sys.Fs } fails { Broken } {
+    folder(std.path.parent(path) ?? ".")?
+    try {
+        let f = std.sys.AtomicFile.create(path, if run { 0o755 } else { 0o644 })?
+        std.sys.AtomicFile.write_all(f, data) catch { e => { std.sys.AtomicFile.abort(move f); fail e } }
+        std.sys.AtomicFile.commit(move f)?
+    } catch { std.sys.IoError { kind, .. } => fail Broken { why: "$path : $kind" } }
+}
+
+/// A file itself, not a link to one, and no link on the way.
+pub fn regular(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    (s.kind is .File) && real == path
+}
+
+pub fn runs(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    (s.kind is .File) && (s.mode & 0o111) != 0
+}
+
+pub fn sum(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)) }
+
+/// One program to start. Empty: the folder or the environment of this one.
+pub struct Order { pub words: Vec<str>, pub dir: str, pub env: Vec<str>, pub seconds: u64 }
+pub struct Ran { pub code: u64, pub late: bool, pub out: str, pub err: str }
+
+pub fn start(o: Order) -> Ran needs { std.sys.Process } fails { Broken } {
+    let cmd = std.sys.argv_command(o.words)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    if !o.env.is_empty() { cmd.env = .Some(o.env.clone()) }
+    if !o.dir.is_empty() { std.sys.in_dir(mut cmd, o.dir) }
+    std.sys.timeout(mut cmd, o.seconds * 1_000_000_000)
+    let r = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return Ran { code: 255, late: true, out: "", err: "" },
+        std.sys.IoError { kind, .. } => fail Broken { why: "${o.words[0]} : $kind" },
+    }
+    let code: u64 = match r.status { .Code { code } => code.to_u64(), _ => 255 }
+    Ran { code, late: r.timed_out, out: "${r.stdout}", err: "${r.stderr}" }
+}
+
+/// What a program says, when it ends well.
+pub fn said(o: Order) -> str needs { std.sys.Process } fails { Broken } {
+    let r = start(o)?
+    if r.code != 0 { fail Broken { why: "${std.text.join(o.words, " ")} s'arrête avec ${r.code} : ${r.err}${r.out}" } }
+    r.out
+}
+
+/// A folder of its own for `f`, taken away after.
+pub fn apart<R>(f: |str| -> Result<R, Broken>) -> R needs { std.sys.Fs, std.sys.Env } fails { Broken } {
+    let temp = std.r#test.TempDir.with_prefix("outils-") catch { std.sys.IoError { kind, .. } => fail Broken { why: "un dossier de travail : $kind" } }
+    let done = f(temp.path())
+    temp.close() catch { std.sys.IoError { kind, .. } => fail Broken { why: "le dossier de travail reste : $kind" } }
+    match move done { .Ok(r) => r, .Err(e) => fail e }
+}
+
+/// The top of the repository: the folder above the build/ where this program is, or `BLOODSTUDIO_ROOT`.
+pub fn home() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Broken } {
+    let dir = std.sys.Env.var("BLOODSTUDIO_ROOT") ?? (std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? ".")
+    let real = std.sys.Fs.resolve(dir) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$dir : $kind" } }
+    if !there("$real/tools/build-tools.sh") { fail Broken { why: "$real n'est pas le dépôt : lancer build/bloodstudio-outils, ou donner BLOODSTUDIO_ROOT" } }
+    real
+}
+
+/// The words of a command: those alone, and those after a `--name`.
+pub struct Words { pub alone: Vec<str>, pub named: Vec<(str, str)> }
+
+/// `flags` stand alone, `values` take the next word or what follows `=`. Anything else is refused.
+pub fn sorted_words(words: [str], flags: Vec<str>, values: Vec<str>) -> Words fails { Broken } {
+    let out = Words { alone: [], named: [] }
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i].clone()
+        i += 1
+        if !w.starts_with("--") { out.alone.push(w); continue }
+        let cut = w.find("=") catch { std.NotFound => w.len() }
+        let name = w[2..cut].clone()
+        if flags.contains(name) && cut == w.len() { out.named.push((name, "")); continue }
+        if !values.contains(name) { fail Broken { why: "$w : mot inconnu" } }
+        if cut < w.len() { out.named.push((name, w[cut + 1..w.len()].clone())); continue }
+        if i == words.len() { fail Broken { why: "$w attend une valeur" } }
+        out.named.push((name, words[i].clone()))
+        i += 1
+    }
+    out
+}
+
+/// The last one given, as Python does.
+pub fn Words.get(w: Words, name: str) -> Option<str> {
+    let out: Option<str> = .None
+    for (n, v) in w.named { if n == name { out = .Some(v.clone()) } }
+    out
+}
+
+/// Is this word in the list, whose words are apart by spaces?
+pub fn is_one(word: str, list: str) -> bool { list.split(" ").contains(word) }
