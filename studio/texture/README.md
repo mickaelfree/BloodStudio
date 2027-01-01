@@ -6,6 +6,7 @@ studio texture pierre [DOSSIER]              pareil avec une matière du dépôt
 studio texture --atlas NOM DOSSIER FICHE…    de 1 à 16 matières dans les mêmes images, et NOM.json pour leurs places
 studio texture --sol DOSSIER FICHE…          un sol de 200 studs par matière, vu par un joueur et du dessus, et sa répétition
 studio texture --carrosserie DOSSIER FICHE…  une même voiture en une à trois matières, et ce que chaque canal perd
+studio texture --piece DOSSIER FAMILLE     une pièce à arcades habillée d'une famille (aquarelle)
 studio texture --list                        matières, calques, et chaque réglage avec ses limites
 ```
 
@@ -13,7 +14,7 @@ studio texture --list                        matières, calques, et chaque régl
 
 La planche montre la matière sur une boule, un cube et un sol, de jour puis de nuit, et chaque image répétée deux fois dans les deux sens. Elle est dessinée par `studio/render`, à partir d'une vraie place Roblox avec une `MaterialVariant`. Le processeur la dessine. `BLOODSTUDIO_ENGINE=gpu` demande la carte graphique ; si elle manque, la planche n'a que les images, et la réponse contient `sans_vue`.
 
-Un sol par genre : `simulateur-terre`, `combat-paves`, `tycoon-beton`, `obby-damier`, `course-asphalte`. Un par style : `mine-roche`, `foret-sousbois`, `bonbon-sucre`, `espace-pont`, `pirate-pont`, `arene-dalles`, `grimoire-cuir`. Pour un véhicule : `carrosserie-peinte`, `carrosserie-rouille`, `carrosserie-carbone`. Simples : `pierre`, `planches`, `briques`, `herbe`, `neige`, `metal`, `tissu`.
+Un sol par genre : `simulateur-terre`, `combat-paves`, `tycoon-beton`, `obby-damier`, `course-asphalte`. Un par style : `mine-roche`, `foret-sousbois`, `bonbon-sucre`, `espace-pont`, `pirate-pont`, `arene-dalles`, `grimoire-cuir`. Une famille peinte, `aquarelle-` : voir plus bas. Pour un véhicule : `carrosserie-peinte`, `carrosserie-rouille`, `carrosserie-carbone`. Simples : `pierre`, `planches`, `briques`, `herbe`, `neige`, `metal`, `tissu`.
 
 ## La fiche
 
@@ -40,11 +41,13 @@ calque bruit
 ```
 
 - Un calque par couche, de bas en haut, seize au plus. Un `#` suivi d'un espace commence une remarque.
-- Calques : `bruit`, `briques`, `planches`, `pierre`, `herbe`, `neige`, `metal`, `tissu`, `bonbon`, `pepites`, `pois`, `usure` (bords qui dépassent), `salete` (creux), `mousse`, `flaques`.
+- Calques : `bruit`, `briques`, `planches`, `pierre`, `herbe`, `neige`, `metal`, `tissu`, `bonbon`, `pepites`, `pois`, `usure` (bords qui dépassent), `salete` (creux), `mousse`, `flaques`, `pinceau` (touches peintes), `carreaux` (dessins géométriques).
 - Partout : `couleurs`, `relief`, `rugosite MIN MAX`, `brillant` (métal), `opacite`, `comble` (efface le relief du dessous), `graine`, `melange normal|multiplie|ajoute`, `masque`.
 - Masques, quatre au plus par calque, multipliés entre eux, `inverse` à la fin pour retourner : `bruit VAGUES SEUIL DOUX`, `aretes SEUIL DOUX`, `creux SEUIL DOUX`, `haut SEUIL DOUX`, `bas SEUIL DOUX`, `cases PART` (une part des briques, pierres ou lames).
 - `mousse` : `force` est la part couverte, à peu près. Elle prend ce qui dépasse ; avec `mur 1`, les bords tournés vers le haut de l'image.
 - `flaques` : `force` est la part sous l'eau. L'eau prend les creux, aplatit le relief, devient lisse, et `humide` fonce le sol autour. Ses `couleurs` cachent le fond selon `opacite` (0.7).
+- `pinceau` : `sens` en degrés, `desordre` les écarte ; une `opacite` faible laisse voir le lavis dessous.
+- `carreaux` : trois couleurs, fond, formes et traits. `dessin` : 0 étoile, 1 rosace, 2 cercles croisés, 3 losanges. `frise` ajoute une bordure en haut et en bas.
 - Avant le premier calque : `egal 0..1` retire les grandes taches qui font voir la répétition ; `motif organique` règle `MaterialPattern`.
 - `roblox NOM` impose la matière de base proposée.
 
@@ -84,6 +87,14 @@ De loin, les détails s'effacent et il reste les grandes taches du carreau, qui 
 | grimoire-cuir | 0,07 | 0,63 | 0,26 |
 
 Avant ce travail, les quatre anciens sols donnaient de 3,26 à 12,68 en clarté seule. Un motif voulu (pois, rayures, dalles) reste un motif : la mesure ne cherche que la grille des carreaux. Vue du dessus, la terre du simulateur garde une trame fine, faible. `motif organique` n'est pas dessiné par `studio/render` : son effet n'est pas mesuré.
+
+## La famille aquarelle
+
+Quatorze matières peintes qui vont ensemble : `aquarelle-mur`, `-enduit`, `-dalles`, `-sable`, `-bois`, `-porte`, `-frise`, `-etoiles`, `-rosaces`, `-cercles`, `-banniere`, `-eau`, `-tuiles`, `-herbe`. Des lavis larges, des bords plus clairs, quelques touches, presque pas de relief. Les dessins des carreaux sont calculés ici, à la règle et au compas.
+
+`--piece DOSSIER aquarelle` en habille une vraie place : arcades, frise, bannières, bassin, jardin. Une autre famille marche si elle a les quatorze mêmes noms. Une couleur de `bruit` tirée entre quatre teintes fait des courbes de niveau ; un lavis se fait avec un calque par teinte et un `masque bruit` large.
+
+`aquarelle-frise` est une bande de 4 studs : poser une pièce de 4 studs de haut. Elle n'est pas faite pour un sol, et `--sol` la dit répétée. Le départ du dessin sur une face est celui de `studio/render`, sans vérification dans Roblox Studio : la bande peut y être décalée en hauteur.
 
 ## Une même carrosserie, trois matières
 
