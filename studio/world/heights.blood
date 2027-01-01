@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A relief drawn elsewhere: a square grey PNG of 8 or 16 bits, whose scale is in
+// the sheet beside it. Black is `bas`, white is `relief`, in studs. And our own
+// relief, written the same way.
+namespace world
+
+/// A grey picture, north on top. An 8-bit grey is stretched: 255 becomes 65535.
+pub struct Gray { side: u64, bits: u64, px: Vec<u16> }
+
+pub struct BadImage { reason: str }
+
+priv const WHITE: f64 = 65535.0
+priv const MAGIC: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+priv const SMALLEST: u64 = 16
+priv const LARGEST: u64 = 4096
+
+priv fn no(reason: str) -> BadImage { BadImage { reason: reason.clone() } }
+
+pub fn read_gray(data: [u8]) -> Gray fails { BadImage } {
+    if data.len() < 45 || !(std.bytes.cmp(data[..8], MAGIC) is .Equal) || !(std.bytes.cmp(data[12..16], b"IHDR") is .Equal) { fail no("ce n'est pas un PNG") }
+    let (w, h) = (std.bytes.load_u32_be(data, 16).to_u64(), std.bytes.load_u32_be(data, 20).to_u64())
+    if w != h { fail no("$w pixels sur $h : la carte est carrée, l'image doit l'être aussi") }
+    if w < SMALLEST || w > LARGEST { fail no("$w pixels de côté : il en faut de $SMALLEST à $LARGEST") }
+    let bits = data[24].to_u64()
+    if data[25] != 0 || bits != 8 && bits != 16 { fail no("il faut une image en gris de 8 ou 16 bits, sans couleur ni transparence") }
+    if data[28] != 0 { fail no("il faut l'enregistrer sans entrelacement") }
+    let (body, pos, ended) = (Vec.new<u8>(), 8u64, false)
+    while !ended && data.len() - pos >= 12 {
+        let n = std.bytes.load_u32_be(data, pos).to_u64()
+        if n > data.len() - pos - 12 { fail no("il est coupé") }
+        // A damaged file would be another hill, and nobody would know.
+        if std.hash.crc32(data[pos + 4..pos + 8 + n]) != std.bytes.load_u32_be(data, pos + 8 + n) { fail no("il est abîmé") }
+        let name = data[pos + 4..pos + 8]
+        if std.bytes.cmp(name, b"IDAT") is .Equal { body.push_bytes(data[pos + 8..pos + 8 + n]) }
+        if std.bytes.cmp(name, b"IEND") is .Equal { ended = true }
+        pos += n + 12
+    }
+    if !ended { fail no("il est coupé") }
+    let size = bits / 8
+    let line = w * size
+    let raw = std.compress.deflate.inflate_zlib(body, std.compress.deflate.Options { max_out: h * (line + 1) + 16 }) catch { _ => fail no("il est abîmé") }
+    if raw.len() != h * (line + 1) { fail no("il ne contient pas les $w pixels sur $h qu'il annonce") }
+    let out = Gray { side: w, bits, px: Vec.with_capacity<u16>(w * h) }
+    let (before, now) = (Vec.filled<u8>(line, 0), Vec.filled<u8>(line, 0))
+    for y in 0u64..h {
+        let way = raw[y * (line + 1)]
+        for i in 0u64..line {
+            let (left, up) = (if i >= size { now[i - size].to_i32() } else { 0i32 }, before[i].to_i32())
+            let corner = if i >= size { before[i - size].to_i32() } else { 0i32 }
+            let add = match way {
+                0 => 0i32,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                4 => {
+                    let p = left + up - corner
+                    let (a, b, c) = ((p - left).abs(), (p - up).abs(), (p - corner).abs())
+                    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+                },
+                _ => fail no("il est abîmé"),
+            }
+            now[i] = ((raw[y * (line + 1) + 1 + i].to_i32() + add) % 256).to_u8()
+        }
+        for x in 0u64..w { out.px.push(if size == 1 { now[x].to_u16() * 257 } else { now[x * 2].to_u16() * 256 + now[x * 2 + 1].to_u16() }) }
+        std.mem.swap(mut before, mut now)
+    }
+    out
+}
+
+fn chunk(mut out: Vec<u8>, name: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    let sum = std.hash.crc32(out[from..])
+    out.push_u32_be(sum)
+}
+
+/// Always 16 bits.
+pub fn Gray.png(g: Gray) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push_bytes(MAGIC)
+    let head = Vec.new<u8>()
+    head.push_u32_be(g.side.to_u32())
+    head.push_u32_be(g.side.to_u32())
+    head.push_bytes([16u8, 0, 0, 0, 0])
+    chunk(mut out, b"IHDR", head)
+    let raw = Vec.with_capacity<u8>(g.side * (g.side * 2 + 1))
+    for y in 0u64..g.side {
+        raw.push(0)
+        for x in 0u64..g.side { raw.push_u16_be(g.px[y * g.side + x]) }
+    }
+    chunk(mut out, b"IDAT", std.compress.deflate.deflate_zlib(raw))
+    chunk(mut out, b"IEND", b"")
+    out
+}
+
+/// The two pixels around the middle of cell `c`: the first one, and the share of the other.
+priv fn between(c: u64, p: u64, n: u64) -> (u64, f64) {
+    let v = std.num.clamp((c.to_f64() + 0.5) * p.to_f64() / n.to_f64() - 0.5, 0.0, (p - 1).to_f64())
+    let i = std.num.min(v.floor().to_u64(), p - 2)
+    (i, v - i.to_f64())
+}
+
+/// One grey for each cell of a map of `n` cells, not rounded: the mean of the
+/// pixels that the cell covers, or a smooth way between pixels larger than a cell.
+pub fn Gray.cells(g: Gray, n: u64) -> Vec<f64> {
+    let p = g.side
+    let out = Vec.with_capacity<f64>(n * n)
+    if p == n { for v in g.px { out.push(v.to_f64()) }; return out }
+    if p > n {
+        // In parts of a pixel: a pixel is `n` wide, and a cell `p`.
+        for z in 0..n { for x in 0..n {
+            let sum: u64 = 0
+            for k in z * p / n..((z + 1) * p + n - 1) / n {
+                let tall = std.num.min((k + 1) * n, (z + 1) * p) - std.num.max(k * n, z * p)
+                for i in x * p / n..((x + 1) * p + n - 1) / n {
+                    sum += (std.num.min((i + 1) * n, (x + 1) * p) - std.num.max(i * n, x * p)) * tall * g.px[k * p + i].to_u64()
+                }
+            }
+            out.push(sum.to_f64() / (p * p).to_f64())
+        } }
+        return out
+    }
+    for z in 0..n { for x in 0..n {
+        let ((i, s), (k, t)) = (between(x, p, n), between(z, p, n))
+        let (a, b) = (g.px[k * p + i].to_f64() * (1.0 - s) + g.px[k * p + i + 1].to_f64() * s, g.px[(k + 1) * p + i].to_f64() * (1.0 - s) + g.px[(k + 1) * p + i + 1].to_f64() * s)
+        out.push(a * (1.0 - t) + b * t)
+    } }
+    out
+}
+
+fn studs(gray: f64, low: f64, top: f64) -> f64 { low + gray * (top - low) / WHITE }
+
+/// Every height that the ground may take from this one, whatever its steps are.
+priv fn same_steps(a: f64, b: f64) -> bool {
+    for stair in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0] { for mesa in [false, true] { if stepped(a, stair, mesa) != stepped(b, stair, mesa) { return false } } }
+    true
+}
+
+/// The relief before the places and the roads, and the height of its white.
+pub fn Land.gray(l: Land, s: Sheet) -> (Gray, f64) {
+    let top = s.relief
+    if s.image.is_none() {
+        top = 1.0
+        for h in l.fine { top = std.num.max(top, h.ceil()) }
+    }
+    let out = Gray { side: l.n, bits: 16, px: Vec.with_capacity<u16>(l.fine.len()) }
+    for h in l.fine {
+        let g = std.num.clamp(((h - s.low) / (top - s.low) * WHITE + 0.5).floor(), 0.0, WHITE)
+        // A height just beside a step stays on its side of it.
+        for near in [g, g + 1.0, g - 1.0] {
+            if near >= 0.0 && near <= WHITE && same_steps(h, studs(near, s.low, top)) { g = near; break }
+        }
+        out.px.push(g.to_u16())
+    }
+    (out, top)
+}
+
+/// How far the other kind of cell is, in studs, less half a cell: exact, one way then the other.
+priv fn away(from: Vec<bool>, n: u64) -> Vec<f64> {
+    let far: u64 = 1000
+    let down = Vec.filled<u64>(n * n, far)
+    for x in 0..n {
+        let d = far
+        for z in 0..n { d = if from[z * n + x] { 0 } else { std.num.min(d + 1, far) }; down[z * n + x] = d }
+        d = far
+        for k in 0..n { let c = (n - 1 - k) * n + x; d = if from[c] { 0 } else { std.num.min(d + 1, far) }; down[c] = std.num.min(down[c], d) }
+    }
+    let out = Vec.with_capacity<f64>(n * n)
+    for z in 0..n { for x in 0..n {
+        let best = far * far
+        for i in 0..n {
+            let (dx, dz) = (if i > x { i - x } else { x - i }, down[z * n + i])
+            best = std.num.min(best, dx * dx + dz * dz)
+        }
+        out.push(best.to_f64().sqrt() * CELL - CELL / 2.0)
+    } }
+    out
+}
+
+/// The heights of the image take the place of those of the noise. Where its coast is
+/// the coast of the sheet, the image is our own, perhaps with other hills: the
+/// beaches, the river and the cliffs are already in it.
+pub fn Land.drawn_by(mut l: Land, s: Sheet, g: Gray, stair: f64) {
+    let n = l.n
+    l.fine = [studs(v, s.low, s.relief) for v in g.cells(n)]
+    let sea = [h < 0.5 for h in l.fine]
+    l.own = true
+    for c in 0..sea.len() { if sea[c] != (l.high[c] < 1) { l.own = false; break } }
+    let (inland, outland) = if l.own { (Vec.new<f64>(), Vec.new<f64>()) } else { (away(sea, n), away([!w for w in sea], n)) }
+    let half = n.to_f64() * CELL / 2.0
+    for c in 0..sea.len() {
+        let h = l.fine[c]
+        if l.own {
+            l.high[c] = if sea[c] { under_sea(h) } else if l.form is .Canyon || l.form is .Ice { std.num.max((h + 0.5).floor().to_i64(), 2) } else { stepped(h, stair, l.mesa[c]) }
+            continue
+        }
+        // The map stops at its edge: what is beyond is the sea.
+        let (x, z) = (c % n, c / n)
+        let edge = (std.num.min(std.num.min(x, z), std.num.min(n - 1 - x, n - 1 - z)).to_f64() + 0.5) * CELL
+        let d = if sea[c] { -outland[c] } else { std.num.min(inland[c], edge) }
+        if s.river && !sea[c] {
+            let bank = stream(s, l.middle(x), l.middle(z), half) - 9.0
+            d = std.num.min(d, bank * 0.9)
+            if d <= 0.0 { h = -1.0 + d * 0.3 } else { h = std.num.min(h, 1.0 + (h - 1.0) * ramp(4.0, 40.0, bank) + std.num.min(d * 0.14, 2.0)) }
+        }
+        l.coast[c] = d
+        l.high[c] = if h < 0.5 { under_sea(h) } else { stepped(h, stair, false) }
+    }
+}
+
+priv fn under_sea(h: f64) -> i64 { std.num.clamp((h + 0.5).floor().to_i64(), SEABED, -1) }
+
+/// What stands between two cells whatever way one takes: the lowest of the highest
+/// steps, in studs, and the cell on top of it. Water is crossed on a bridge.
+fn Land.barrier(l: Land, high: Vec<i64>, from: u64, to: u64) -> (u64, u64) {
+    let worst = Vec.filled<u64>(high.len(), 1000)
+    let spot = Vec.filled<u64>(high.len(), from)
+    let queue = Vec.filled<Vec<u64>>(200, [])
+    queue[0].push(from)
+    worst[from] = 0
+    for now in 0..queue.len() {
+        let k: u64 = 0
+        while k < queue[now].len() {
+            let c = queue[now][k]
+            k += 1
+            if worst[c] != now { continue }
+            if c == to { return (now, spot[c]) }
+            for d in l.around(c) {
+                let (a, b) = (std.num.max(high[c], 0), std.num.max(high[d], 0))
+                let step = (a - b).abs().to_u64()
+                let most = std.num.max(now, step)
+                if most >= worst[d] { continue }
+                worst[d] = most
+                spot[d] = if step > now { if a > b { c } else { d } } else { spot[c] }
+                queue[most].push(d)
+            }
+        }
+    }
+    (0, from)
+}
+
+/// A cliff that no slope goes round cuts the map in two. Our own reliefs stay under 16.
+const WALL: u64 = 20
+
+/// The places that the relief `high` cuts from the start, and where. A road would
+/// dig its way through, and the map would not be the image any more.
+pub fn Land.cuts(l: Land, high: Vec<i64>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let start = l.sites[0]
+    for i in 1..l.sites.len() {
+        let s = l.sites[i]
+        let (tall, c) = l.barrier(high, l.at(start.x, start.z), l.at(s.x, s.z))
+        if tall > WALL { out.push("l'image coupe la carte en deux entre ${start.name} et ${s.name}, posé en x ${short(l.middle(s.x))} z ${short(l.middle(s.z))} : le passage le moins haut est une falaise de $tall studs, en x ${short(l.middle(c % l.n))} z ${short(l.middle(c / l.n))}. Y dessiner une pente, déplacer le lieu, ou baisser relief") }
+    }
+    out
+}
+
+/// The sheet beside an image: the same map, from that image.
+pub fn beside(text: str, file: str, g: Gray, low: f64, top: f64) -> str {
+    let out = ""
+    for raw in text.lines() {
+        let w = std.text.split_whitespace(raw)
+        if !w.is_empty() && plain(w[0]) is "relief" | "hauteurs" { continue }
+        out.push("$raw\n")
+    }
+    out.push("relief ${top.to_i64()}\nhauteurs $file bas ${low.to_i64()} pixels ${g.side}\n")
+    out
+}
