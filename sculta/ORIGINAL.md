@@ -27,7 +27,7 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 | `inspect`, `convert`: read STL PLY OFF VOX DAE 3MF FBX glTF OBJ GLB, flat SVG and DXF | yes: to bring a model in | done. GLB glTF FBX DAE OBJ STL PLY by `studio/fbx`; OFF VOX 3MF SVG DXF here. Skeletons and movements: `studio rig` | `formats_tests`, `received_tests`, `studio/fbx` |
 | A session that keeps the scene, `undo` | yes: the window | done, `serve` | `serve_tests` |
 | `spec`, help by word | yes: for who writes the text | done, `words`; each example is run by a test | `extra_tests` |
-| `text3d` with a TTF font | a little | missing: one drawn alphabet, no font file to ship | |
+| `text3d` with a TTF font | a little | done: same volume and same points as the original on four fonts; a sign the font has not is refused, `.otf` too | `src/fonts_tests.blood` |
 | Dialect `compact` | no: a second way to write the same | the part we had, no more | `integration_tests` |
 | MCP server | yes | the studio has its own, `studio mcp` | |
 | Write STEP, 3MF, AMF, USD, X3D, WRL, JPEG, Blender | no: Roblox reads none of them. We write GLB OBJ STL PLY OFF PNG SVG and `.mesh` | no | |
