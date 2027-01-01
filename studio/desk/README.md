@@ -188,6 +188,10 @@ La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vé
 | Décaler des lignes | | Tab, Maj Tab |
 | Chercher | bouton | Ctrl F, puis Entrée |
 | Chercher dans tous les scripts | bouton Plus | Ctrl Maj F |
+| Écrire le mot proposé sous le curseur ; un module arrive avec sa ligne `require` | toucher le mot | Haut, Bas, Entrée ou Tab ; Échap ferme ; Ctrl Espace redemande |
+| Ce qu'est un mot : type, commentaire, piège connu | bouton Plus | F1 |
+| Aller où il est fait ; voir ses emplois dans tout le jeu | bouton Plus | F12, Maj F12 |
+| Le renommer dans tous les scripts ; refusé s'il y a un doute | bouton Plus | F2, le nom, Entrée |
 | Plier, tout plier | toucher un numéro ; bouton Plus | Ctrl E, Ctrl Maj E |
 | Blood ↔ Luau, un script ou tout le jeu reçu | bouton Plus | |
 | Écrire, ou jouer à côté | toucher le texte, ou le jeu | |
