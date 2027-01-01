@@ -26,7 +26,7 @@ Une seule session joue ce rôle. À chaque passage :
 
 Les tâches qui attendent la fusion comptent dans le plafond : si la fusion ralentit, les lancements ralentissent aussi. Le chef s'arrête quand `launch` est vide et qu'aucune tâche n'est active.
 
-**Plafond : 7 pour les chantiers Roblox et conversion, accordé par le propriétaire.** Il se change avec l'accord du propriétaire, car toutes les sessions partagent le même forfait. Ne jamais le dépasser. Ce dossier ne lance rien tout seul.
+**Plafond : 14, accordé par le propriétaire le 1er janvier 2027** (les « sept » de `docs/MISSION.md` datent d’avant). Il se change avec l'accord du propriétaire, car toutes les sessions partagent le même forfait. Ne jamais le dépasser. Ce dossier ne lance rien tout seul.
 
 Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood Studio qui suivent cette branche.
 
@@ -37,6 +37,8 @@ Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood
 ## Règles d'un agent
 
 - Il ne touche qu'à ses `paths`. Une commande nouvelle a déjà sa place : un programme `build/bloodstudio-NOM`, fait par `bash tools/build-tools.sh NOM`, que `studio` appelle tout seul. S'il faut changer un fichier partagé (`studio/forge`, `studio/workspace.blood`, `kits/README.md`, `Makefile`, `tools/integrate.sh`), il l'écrit dans son message de fin, avec le texte exact ; le chef le fait.
+- Tout est en Blood, les tests aussi : aucun nouveau fichier shell, Python, JavaScript, C ou Luau écrit à la main. Une épreuve qui lance de vrais programmes est un test Blood qui se sert du paquet `proof` (`studio/proof/run.blood`, exemple `recipe_tests.blood`). Un outil étranger peut servir de témoin, jamais être nécessaire.
+- La mission du propriétaire est dans `docs/MISSION.md` : lire les sections citées par la tâche. Ne pas réécrire ce qui marche ; montrer d'abord l'écart. Une limite se prouve avec le plus petit programme qui la montre.
 - Il n'ouvre ni sous-agent ni session : le plafond est compté par le chef.
 - Avant de rendre, il fusionne la dernière base dans sa branche, relance son `check` et relit son travail comme s'il voulait le casser.
 - Son message de fin dit : ce qui marche, avec la preuve ; ce qui n'est pas prouvé ; ce que le chef doit brancher ; temps, tokens et appels s'il les connaît.

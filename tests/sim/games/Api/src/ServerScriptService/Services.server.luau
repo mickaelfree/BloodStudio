@@ -42,4 +42,15 @@ local bell = Instance.new("BindableEvent")
 task.delay(0.1, function() bell:Fire("ding", 1) end)
 local sound, times = bell.Event:Wait()
 assert(sound == "ding" and times == 1)
+
+-- A player without a team has nil, and a team counts only its players.
+local red = Instance.new("Team")
+red.AutoAssignable = false
+red.Parent = game:GetService("Teams")
+local who = game:GetService("Players"):GetPlayers()[1] or game:GetService("Players").PlayerAdded:Wait()
+assert(who.Team == nil and #red:GetPlayers() == 0)
+who.Team = red
+assert(who.Team == red and #red:GetPlayers() == 1)
+who.Team = nil
+assert(who.Team == nil and #red:GetPlayers() == 0)
 print("services fine")
