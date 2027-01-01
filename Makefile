@@ -46,7 +46,7 @@ tools:
 
 # Parts that share nothing, side by side: two `blood test` in one workspace wait for
 # each other, so studio/ is one part. A real program is slower beside others: 90 s.
-CHECK_PARTS := studio art studio/cloud/https tests/cloud/witness references agents kits/tests/mesures/passage sculta tools/mesure
+CHECK_PARTS := studio art studio/cloud/https tests/cloud/witness references agents kits/tests/mesures/passage sculta tools/mesure tools/outils
 CHECK_ALONE := $(addprefix check-in/,$(CHECK_PARTS))
 .PHONY: $(CHECK_ALONE)
 check: fetch
