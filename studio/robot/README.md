@@ -122,7 +122,9 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `etape-reculee` `etape-oubliee` | grave | une vieille étape efface les suivantes ; une étape « gardée » renvoie au départ |
 | `objet-fantome` `vente-sans-fin` `arrivee-repayee` `toujours-le-meme` | grave | payé sans rien refaire : un objet déjà pris, une vente de rien, une arrivée sans course, le même endroit quand il en faut trois |
 | `stock-negatif` `limite-depassee` `record-perdu` | grave, moyen | une recette prend ce qu'on n'a pas ; le sac déborde ; un record remplacé par un plus mauvais |
-| `elimine-qui-joue` | grave | éliminé, et l'on gagne encore |
+| `elimine-qui-joue` `plus-d-un` | grave | éliminé, et l'on gagne encore ; « un seul par joueur », et l'on en prend trois |
+| `mauvais-objet` | grave | le bouton de la poule donne le mouton |
+| `ecran-d-un-autre` `etat-pas-recu` | grave | un écran montre l'argent d'un autre ; qui arrive en cours de route ne voit pas où l'on en est |
 | `bonus-cumule` `absence-fausse` `attente-sans-fin` | grave | « un seul à la fois » qui s'ajoute ; une absence payée trop ; « reviens dans 20 s » pour toujours |
 | `sauvegarde-ecrasee` `place-jamais-rendue` | grave | partir pendant le chargement efface tout ; ceux qui sont partis gardent leur place |
 | `recompense-volee` `objet-vole` | grave | seul l'écran vérifie : un client menteur a la prime à 0 / 5, ou l'objet jamais payé |
@@ -158,6 +160,27 @@ Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors
 | `report.blood` | texte et JSON |
 
 Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis la taille de l'épreuve dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire. Une promesse : une faute d'une ligne dans `tests/robot/promesses/fautes.txt`, sur un des jeux sains de `promesses/jeux` ; `promises_tests.blood` demande que la faute soit trouvée et que le jeu sain reste silencieux. Dans `prove_tests.blood`, `CURES` corrige un jeu et vérifie que la preuve se tait.
+
+## Ce qu'il vaut sur un jeu qu'il n'a jamais vu
+
+Cinq lots de 26 jeux écrits par quelqu'un d'autre : 10 défauts, leurs 10 jumeaux sains, 6 jeux sains qui ont l'air bizarres. Chaque lot est mesuré **une fois, avant d'apprendre dessus**. « Trouvé » : pour la bonne raison. « Accusé » : un jeu sain avec une alerte grave ou moyenne.
+
+| Lot neuf | Robot d'avant | Robot au moment de la mesure |
+| --- | --- | --- |
+| 1 | 0 trouvé sur 10, 10 accusés sur 16 | pas mesuré |
+| 2 | 0, 6 accusés | 0, 6 accusés |
+| 3 | 3, 9 accusés | 4, 1 accusé |
+| 4 | 4, 10 accusés | 4, 4 accusés |
+| 5 | 1, 6 accusés | 1, 4 accusés |
+
+Une fois appris, le même lot donne 5 à 10 défauts et aucun jeu sain accusé : ce n'est **pas** une mesure. Le robot accuse donc moitié moins à tort, mais ne trouve presque pas mieux ce qu'il n'a jamais vu : chaque jeu se trompe à sa façon, et chaque règle neuve attrape surtout le cas qui l'a fait écrire.
+
+Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
+
+- **Ce qui demande de comprendre une phrase.** « Tout vendre sauf les pierres gardées » vend les pierres gardées ; le poissonnier « achète aussi celui qu'on tient à la main », et le refuse.
+- **Un but presque atteint.** Sept chouettes sur huit, car deux portent le même nom : rien ne dit s'il en manque une ou si le robot l'a ratée.
+- **Une règle propre à un genre.** Le drapeau qui devait rentrer à la mort du porteur.
+- **Le goût.** Trop long, trop laid, injuste.
 
 ## Limites
 
