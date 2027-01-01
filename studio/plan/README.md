@@ -2,7 +2,8 @@
 
 ```sh
 build/studio plan idee.txt build/plan            # des fiches et des tâches ; rien n'est lancé
-build/studio plan mots idee.txt build/plan/fiches/NOM.fiche   # les mots de l'idée qu'une fiche garde, sans faire le jeu
+build/studio plan idee idee.txt                  # une seule idée : sa fiche, ses promesses, les kits prêts ; n'écrit rien
+build/studio plan mots idee.txt build/plan/fiches/NOM.fiche   # les gestes et les mots de l'idée qu'une fiche garde, sans faire le jeu
 build/studio plan usine build/usine build/plan   # fait, joue et juge tous les jeux de ces fiches
 build/studio plan verifie games/NOM --plan build/plan   # est-ce fini, et est-ce le jeu demandé ?
 ```
@@ -18,7 +19,8 @@ Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaq
 `plan.json` dit, pour chaque jeu :
 
 - `second` : l'autre moitié du jeu, quand l'idée en a deux ;
-- `fidele` : ce que la fiche garde de l'idée, sur 100 ;
+- `gestesManquants` : chaque geste de l'idée sans sa ligne, avec la ligne à écrire ; la tâche commence par eux ;
+- `fidele` : les mots que la fiche garde de l'idée, sur 100 ;
 - `pasEncore` : chaque geste de l'idée que la fiche ne fait pas, avec ses mots et ce qu'il faut ;
 - `choisi` : ce que la page ne disait pas ;
 - `garde` : les mots de l'idée que la fiche porte ;
@@ -59,6 +61,7 @@ Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jam
 
 `verifie` rend `"ok":true` quand la note est de 80, que les parties passent et que le jeu est celui de l'idée. L'idée et la première fiche sont lues dans la tâche `jeu-NOM` du plan (`--plan DOSSIER`, sinon `swarm/tasks/` d'ici).
 
+- `promesses` : les gestes de l'idée, jugés par `studio demande` ; chaque geste absent ou jamais joué est dans `manque`, en premier. Quand tous se voient dans une partie, une fiche recopiée telle quelle passe. Sans `--plan`, l'idée est celle que la fiche porte, dans ses lignes `# Idée : …`.
 - `fidele` : `part` sur 100, `pasEncore`, `gardes`, et `perdus` avec la raison. Un mot dont le kit est dans `studio.kits` du jeu est gardé.
 - `--fiche`, dans la tâche `jeu-NOM` : les mots qui attendent un kit ne font pas échouer celui qui écrit la fiche ; `mieux` dit que le jeu n'est pas encore celui de l'idée. `suite-NOM` est jugée sans ce mot. Un mot du nom choisi par le plan ne compte pas.
 - `apport` : les lignes changées depuis la fiche du plan, et `motsRendus`, les mots perdus que l'agent a remis.
@@ -67,7 +70,7 @@ Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jam
 
 Il manque encore des mots après une tentative : `mieux` les cite et le jeu passe. L'agent dit alors pourquoi ils n'ont pas de place.
 
-Un mot gardé veut dire que son nom est dans le jeu, pas que le jeu est drôle ni qu'on y fait le geste.
+Un mot gardé veut dire que son nom est dans le jeu, pas qu'on y fait le geste : c'est `promesses` qui le dit. Rien ne dit que le jeu est drôle.
 
 ## L'usine
 
