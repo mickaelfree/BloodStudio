@@ -112,6 +112,7 @@ extern bool bs_edit_test_hit(void *v, double x, double y, const char *name);
 extern double bs_edit_test_view(void *v);
 extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
+extern const char *bs_edit_test_hint(void *v);
 extern bool bs_edit_test_dense(void *v);
 extern void bs_edit_test_orbit(void *v);
 extern bool bs_edit_test_filled(void *v);

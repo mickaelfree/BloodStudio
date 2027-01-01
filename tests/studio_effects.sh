@@ -53,7 +53,7 @@ local chest, lamp = workspace.Chest, workspace.Lamp
 local function on(key, act) workspace:SetAttribute(key, false) workspace:GetAttributeChangedSignal(key):Connect(act) end
 local acts = {}
 local glow
-function acts.Z()
+function acts.Y()
 	glow = Instance.new("Highlight")
 	glow.FillColor, glow.FillTransparency, glow.OutlineColor = Color3.fromRGB(255, 0, 255), 0, Color3.fromRGB(255, 255, 0)
 	glow.Parent = chest
@@ -97,6 +97,19 @@ function acts.J()
 	lighting.Air.Density = 0
 	lighting.Air.Name = "Mist"
 end
+function acts.F()
+	local ball = Instance.new("Part")
+	ball.Anchored, ball.Size, ball.Position = true, Vector3.new(1, 2, 1), Vector3.new(-14, 11, 4)
+	local top, low = Instance.new("Attachment", ball), Instance.new("Attachment", ball)
+	top.Position, low.Position = Vector3.new(0, 1, 0), Vector3.new(0, -1, 0)
+	local trail = Instance.new("Trail")
+	trail.Attachment0, trail.Attachment1, trail.Lifetime, trail.FaceCamera = top, low, 20, true
+	trail.Color, trail.Transparency = ColorSequence.new(Color3.fromRGB(255, 255, 0)), NumberSequence.new(0)
+	trail.Parent, ball.Parent = ball, workspace
+	tweens:Create(ball, TweenInfo.new(1, Enum.EasingStyle.Linear), { Position = Vector3.new(14, 11, 4) }):Play()
+	ball.Destroying:Connect(function() print("ball gone") end)
+	task.delay(3, function() trail:Clear() task.wait(0.5) ball:Destroy() end)
+end
 function acts.H() lighting.Mist:Destroy() end
 function acts.G()
 	local body = game.Players:GetPlayers()[1].Character
@@ -114,7 +127,7 @@ mkdir -p "$tmp/Effects/src/StarterPlayer/StarterPlayerScripts"
 cat >"$tmp/Effects/src/StarterPlayer/StarterPlayerScripts/Keys.client.luau" <<'LUAU'
 local remote = game:GetService("ReplicatedStorage"):WaitForChild("Act")
 game:GetService("UserInputService").InputBegan:Connect(function(input)
-	if string.find("ZXCVBNMLKJHG", input.KeyCode.Name, 1, true) then remote:FireServer(input.KeyCode.Name) end
+	if string.find("YXCVBNMLKJHGF", input.KeyCode.Name, 1, true) then remote:FireServer(input.KeyCode.Name) end
 end)
 LUAU
 
@@ -123,7 +136,7 @@ STUDIO_PLAY_PROGRAM="$tmp/play.luau" "$build/studio" play "$tmp/Effects"
 live() { { printf 'program %s\n' "$(stat -c %s "$tmp/play.luau")"; cat "$tmp/play.luau" "$1"; } | "$build/bloodstudio-luau" --live --game; }
 {
   printf 'screen\t1280\t720\njoin\tJoueur\t0\t5\t0\nstep\t0.05\nstep\t0.05\n'
-  for key in Z X C V B N M L K J H G; do printf 'key\tJoueur\t%s\tdown\nkey\tJoueur\t%s\tup\nstep\t0.3\nstep\t0.3\n' $key $key; done
+  for key in Y X C V B N M L K J H G F; do printf 'key\tJoueur\t%s\tdown\nkey\tJoueur\t%s\tup\nstep\t0.3\nstep\t0.3\n' $key $key; done
   for _ in $(seq 20); do printf 'step\t0.2\n'; done
 } >"$tmp/orders"
 live "$tmp/orders" >"$tmp/a"
@@ -149,6 +162,8 @@ air="$(awk -F'\t' '$3 == "Atmosphere" { print $2; exit }' "$tmp/a")"
 has "^gone\t$air\$"
 has '^look\t\d+\t288\t0$'
 has '^part\t\d+\t-9\t2\t4\t6\t8\t4\t255\t120\t0\t0\t0.1\t'
+has '^fx\t\d+\tTrail\t\d+\tPart0=\d+\tAt0=0 1 0 [01 ]+\tPart1=\d+\tAt1=0 -1 0 .*\tLifetime=20\t'
+has '^clear\t\d+$'
 has '^limb\t\d+\tJoueur\t'
 has '^fx\t\d+\tSpotLight\t'
 echo "Effect lines passed"

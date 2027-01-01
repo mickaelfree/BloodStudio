@@ -45,7 +45,7 @@ static gboolean effects_step(gpointer data) {
     case 1:
         if (!play->shown || !live.frame || now - since < 1000000) { if (!since && play->shown) since = now; break; }
         require_test(!fx_count(FX_PINK) && !fx_count(FX_CYAN), "nothing is marked yet");
-        fx_press(GDK_KEY_z);
+        fx_press(GDK_KEY_y);
         test_step = 2;
         break;
     case 2: {
@@ -90,6 +90,7 @@ static gboolean effects_step(gpointer data) {
         break;
     case 7:
         if (!play->shown || fx_count(FX_CYAN) < 300) break;
+        require_test(!strncmp(bs_edit_test_hint(bs_binary_current()), "ZQSD", 4), "the keys of the play stay on screen");
         g_print("effects: told again to a new program\n");
         fx_press(GDK_KEY_b);
         test_step = 8;
@@ -135,19 +136,20 @@ static gboolean effects_step(gpointer data) {
     case 25:
         if (!play->shown || fx_hue(0, 120, 60, 0.35, 0.65) < 300 || fx_hue(2, 60, 25, 0.5, 1) < red + 1000) break;
         g_print("effects: told again to a new program\n");
+        red = fx_count(240, 240, 240);
         fx_press(GDK_KEY_g);
         test_step = 26;
         break;
-    case 26: // Fire on the head, in the middle: flames over the sky
-        if (fx_hue(2, 150, 30, 0.46, 0.54) < 400) break;
+    case 26: // Fire on the head: its flames are nearly white
+        if (fx_count(240, 240, 240) < red + 700) break;
         if (!test_capture("effects-fire.png")) break;
         g_print("effects: fire, smoke and sparkles on the player\n");
-        red = fx_hue(2, 200, 40, 0, 0.45);
+        require_test(fx_count(255, 200, 0) < 100, "not Neon yet");
         fx_press(GDK_KEY_k);
         test_step = 27;
         break;
-    case 27: // Neon
-        if (fx_hue(2, 200, 40, 0, 0.45) < red + 2000) break;
+    case 27: // Neon: its own light, whatever falls on it
+        if (fx_count(255, 200, 0) < 1000) break;
         if (!test_capture("effects-neon.png")) break;
         g_print("effects: Material\n");
         red = fx_sky();
@@ -158,6 +160,20 @@ static gboolean effects_step(gpointer data) {
         if (fx_sky() > red / 2) break;
         if (!test_capture("effects-night.png")) break;
         g_print("effects: Lighting and Atmosphere\n");
+        red = fx_count(225, 225, 0); // the chest is nearly as yellow
+        fx_press(GDK_KEY_f);
+        test_step = 29;
+        break;
+    case 29: // from the left to the right, above the player
+        if (fx_count(225, 225, 0) < red + 3000) break;
+        if (!test_capture("effects-trail.png")) break;
+        g_print("effects: a trail behind a moving part\n");
+        test_step = 30;
+        break;
+    case 30:
+        if (!in_output("ball gone") || fx_count(225, 225, 0) > red + 100) break;
+        require_test(!in_output("died"), "the player stays where it is");
+        g_print("effects: the trail goes with its part\n");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 99;
         break;
