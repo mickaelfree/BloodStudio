@@ -38,7 +38,7 @@ build/studio terrain peindre games/NOM 'creuser 10 20 30 12'  # un geste, gardé
 | Ce qu'un joueur creuse seul reste chez lui, ce que le serveur creuse arrive chez tous | oui | `sim/ground_tests`, deux joueurs | |
 | Le sol qui change se voit | oui : `replay`, `film`, `vitrine`, fenêtre | `render`, `jeu/branch_tests` : image avant et après ; images regardées | un nouveau morceau reste en mémoire jusqu'à la fin de la partie |
 | L'éditeur : peindre, creuser, lisser, annuler | oui, dans la fenêtre | `desk/soil_tests` : trois gestes, trois annulations, à l'octet | pas de rond sous la souris |
-| `studio robot` connaît les chemins sur le sol | jusqu'à 512 studs de côté | plaques dans `robot/probe`, pas d'épreuve à elles seules | au-delà, il le dit inconnu et ne signale rien d'inaccessible |
+| `studio robot` connaît les chemins sur le sol | jusqu'à 512 studs de côté | `jeu/branch_tests` : une pièce au sol est prise, celle du pilier est dite hors d'atteinte | au-delà, il le dit inconnu et ne signale rien d'inaccessible |
 
 Tant que `studio` ne connaît pas ce mot, écrire `build/bloodstudio-terrain` à la place de `build/studio terrain`.
 
