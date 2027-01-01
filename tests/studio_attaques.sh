@@ -22,7 +22,7 @@ cp "$root/studio/package.lock" "$build/src/package.lock"
 cp "$build/vfx" "$root/build/bloodstudio-vfx.new" && mv "$root/build/bloodstudio-vfx.new" "$root/build/bloodstudio-vfx"
 [[ "$out" != --tool ]] || exit 0
 vfx="$root/build/bloodstudio-vfx"
-(cd "$build/src/vfx" && blood check && blood lint && blood test) >"$build/blood.txt" 2>&1 & blood=$!
+(cd "$build/src/vfx" && blood check && blood lint && blood test --timeout 90) >"$build/blood.txt" 2>&1 & blood=$!
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
