@@ -153,7 +153,7 @@ Témoin : [bbox3d](https://github.com/Joseluk/bbox3d) 0.2.4 (`16ed1bce`, MIT), t
 | `rebond`, la même rebondit | 0,3 stud, 2° | 0,36, 6° | la même chose |
 | `projectile`, 300 studs par seconde contre un mur | 0,5 stud | 1,02 | les deux s'arrêtent au mur, puis roulent autrement |
 
-Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 7 % de temps en plus, sur les 40 jeux et kits essayés. Pour compenser, une partie ne charge plus l'interface de la fenêtre (`sim.finish`). `kits/tests/langues`, dont la porte tombe, prend 11 % de plus : 4 millisecondes par partie. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
+Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 8 % de temps en plus, sur les 40 jeux et kits essayés. Pour compenser, une partie ne charge plus l'interface de la fenêtre (`sim.finish`). `kits/tests/langues`, dont la porte tombe, prend 11 % de plus : 4 millisecondes par partie. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
 
 | Pièces en piles de dix, deux secondes | Simulateur | bbox3d seul |
 | --- | --- | --- |
