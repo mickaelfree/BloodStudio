@@ -74,7 +74,7 @@ Du plus lourd au moins lourd pour faire un jeu de bout en bout. `T` est un dossi
 | `stats --compare` dit « version inconnue » à tort | [versions-dites-inconnues](epreuve/versions-dites-inconnues/README.md) | à donner |
 | Un type perdu en RBXL n'est dit qu'à l'import ; un XML avec prologue est refusé pour une fausse raison | [type-perdu](epreuve/type-perdu/README.md), [xml-prologue](epreuve/xml-prologue/README.md) | à donner |
 | Le rendu par le processeur s'annonce `engine=gpu` | [gpu-logiciel](epreuve/gpu-logiciel/README.md) | `replay-joueur` |
-| `studio stats` passe toujours par curl | ligne A28 | `studio-leger` |
+| `studio stats` passe toujours par curl | ligne A25 | `studio-leger` |
 
 Un manque annoncé était faux : les échecs de `proof graft` et `proof places` venaient de l'épreuve. Par le chemin d'un utilisateur, un jeu reçu prend nos kits et garde sa lumière.
 
