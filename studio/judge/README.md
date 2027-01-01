@@ -53,7 +53,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 ### Le temps
 
 - Chaque outil a un temps de processeur, et une limite à la montre quatre fois plus longue (deux fois pour le robot : 300 s et 600 s). Un autre programme à côté ne change donc presque plus la note.
-- Un outil ou une partie que la montre arrête quand même est rejoué une fois, quand les autres outils ont fini, si l'ordinateur était occupé (`/proc/pressure/cpu`). S'il est encore arrêté : `robot.coupé`, `ux.coupé`, `boucle.coupée`, « pas mesuré ». Ce que le robot avait déjà trouvé compte.
+- Un outil ou une partie que la montre arrête quand même est rejoué une fois, quand les autres outils ont fini, si l'ordinateur était occupé (`/proc/pressure/cpu`). Dans ce cas, et si le robot ne finit vraiment pas, la note peut durer vingt minutes. S'il est encore arrêté : `robot.coupé`, `ux.coupé`, `boucle.coupée`, « pas mesuré ». Ce que le robot avait déjà trouvé compte.
 - Le robot arrête lui-même une partie après 300 s à la montre, et l'appelle `jeu-arrete`. La note reconnaît cette phrase, après 299 s seulement, et ne la compte pas. Un script qui ne rend jamais la main a une autre phrase, et coûte toujours.
 - La note dit ce qu'elle fait sur la sortie d'erreur, étape par étape. La réponse, elle, ne change pas.
 
@@ -80,6 +80,17 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | MineRush | 32 | 34 | les mêmes défauts, d'autres prix |
 
 Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une fois à corriger les fausses alertes de la visite et des verbes : ce ne sont donc plus des jeux inconnus. Résultat : 31 notes différentes au lieu de 24. Le plus haut a 78. Aucun n'est accusé de reconnaître l'examen. Dix perdent des points de but ; sept disent un décor ou un accueil et rien à faire, trois n'ont aucun texte.
+
+Étages, mer, monde par script et temps, mesurés au même moment avec les deux versions :
+
+| Jeu | Avant | Après | Ce qui fait la différence |
+| --- | --- | --- | --- |
+| ForgeDesAbysses, sans robot | 55 | 64 | trois modèles posés étaient dits absents |
+| DernierPhare | 60, 11 pas mesurés | 82, 11 pas mesurés | la mer comptait pour un sol, 300 s coupaient le robot ; `Cabane`, encore refusée ce jour-là, est vue depuis : 3 points |
+| HorlogeFolle | 83, 11 pas mesurés | 86, tout mesuré | un réglage vide, absent d'un ancien kit, cachait les trente jours |
+| GlisseAurore | 61, 11 pas mesurés | 61, 26 pas mesurés | le robot ne finit pas : ce n'est plus une faute. La version c964b533 passe de « 4 objets » à 4 894 blocs debout |
+
+Les onze jeux de `tests/game` et les quatre de `tests/judge` gardent leur note.
 
 `next` sur RoyaumeMine donne `studio balance … --write && studio game …` : 87 → 91, et le contenu dure plus longtemps. Le barème 1 ne bougeait pas.
 
