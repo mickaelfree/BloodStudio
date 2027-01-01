@@ -59,6 +59,23 @@ Dans le JSON : `existent`, `vus`, `jamais_vus` (`ecran`, `ouvert_par`, `appareil
 - Une ligne de liste n'est jamais agrandie : un script peut compter sur sa hauteur.
 - Un bouton déplacé va à une place libre partout. Elle évite les défauts, mais peut ne pas être la plus jolie : regarder l'image.
 
+## Mesures
+
+Avant → après le parcours par chemins connus, six appareils, 4 cœurs, temps de calcul additionné. Un « état » est un écran du rapport, compté sur le petit téléphone.
+
+| Jeux | États | Visite arrêtée | Écrans vus | Graves | Moyens et légers | Calcul |
+| --- | --- | --- | --- | --- | --- | --- |
+| Un écran par jeu, quatre styles (44) | 504 → 112 | 24 → 0 | 104 sur 112 | 0 → 1 | 64 → 57 | 75.3 → 27.5 s |
+| Fiches (7) | 39 → 39 | 0 → 0 | 46 sur 59 | 0 → 0 | 3 → 3 | 29.6 → 4.9 s |
+| CoinRush (1) | 1 → 1 | 0 → 0 | 1 sur 1 | 0 → 0 | 1 → 1 | 0.2 → 0.2 s |
+| Kits, un par jeu (33) | 47 → 46 | 0 → 0 | 67 sur 100 | 0 → 0 | 33 → 33 | 9.8 → 7.0 s |
+| Les onze écrans ensemble, quatre styles (4) | 16 → 78 | 0 → 0 | 68 sur 76 | 0 → 3 | 0 → 14 | 24.7 → 46.1 s |
+| Total (89) | 607 → 276 | 24 → 0 | 286 sur 348 | 0 → 4 | 101 → 108 | 139.6 → 85.6 s |
+
+- Ce qui a disparu était faux : « 4 appuis » pour un écran déjà vu, et « rien ne le ferme » sur une fenêtre qui a sa croix.
+- Un jeu qui a les onze écrans prend deux fois plus de calcul (5 s d'attente au plus) : il en montrait 4 états, il en montre 19 ou 20.
+- Les quatre graves : le nom d’un héros sombre sur son buste (`Sac`, deux styles), et le « ? » des cartes de `Invocation`, que le simulateur lit « Label » (deux jeux, fausse alerte).
+
 ## Limites
 
 - Valeurs de départ à confirmer sur de vrais appareils : place du saut et du joystick (scripts de Roblox), texte agrandi de 30 %, 20 points sur télé.
