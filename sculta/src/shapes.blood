@@ -75,7 +75,7 @@ pub fn Machine.combine(mut m: Machine, a: Mesh, b: Mesh, op: str) -> Mesh fails 
     let note = Vec.new<str>()
     let made = try combine(x, y, op, mut note)
     for n in note { m.note.push(n.clone()) }
-    if made is .Ok(s) { return mesh_of(s, a) }
+    if made is .Ok(s) { let out = mesh_of(s, a); out.seams = s.seams.clone(); return out }
     let why = ""
     if made is .Err(e) {
         if e.why == "nothing is left" || e.why == "the shapes do not overlap" { fail no("$op: ${e.why}") }
@@ -156,21 +156,42 @@ priv fn one_or_more(x: Value, what: str) -> Vec<V> fails { Wrong } {
 
 // --- Making --------------------------------------------------------------
 
-priv const SHAPES: str = "box cyl cylinder prism cone frustum pipe hollow_cyl sphere icosphere torus tube arc_tube sweep revolve extrude2d loft thread helix gear import load"
+priv const SHAPES: str = "box cyl cylinder prism cone frustum pipe hollow_cyl sphere icosphere torus tube arc_tube sweep revolve extrude2d loft thread helix gear import load load_scene load_solid ellipsoid capsule sheet heightfield facets text3d text hull merge bevel_gear worm nurbs_surface conform scatter inst instance"
 
 pub fn Machine.build(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     let name = g.name.clone()
-    if !SHAPES.split(" ").contains(name) { fail no("unknown word $name") }
-    if name is "import" | "load" { return m.imported(mut g)? }
+    if !SHAPES.split(" ").contains(name) { fail m.unknown("word", name) }
+    if name is "import" | "load" | "load_scene" | "load_solid" { return m.imported(mut g)? }
+    if name is "inst" | "instance" { return m.copies(mut g)? }
+    if name == "scatter" {
+        let on = m.gather(g.values[g.place(0, "part mesh p") ?? fail no("scatter needs a shape")])?
+        let count = g.number(1, "count n", std.f64.NAN)?
+        let seed = g.number(2, "seed", 0.0)?
+        if g.place(3, "faces tag") is .Some(i) { let s = solid_of(on)?; let only = picked(s, text_of(g.values[i], "faces")?)?; s.facets = [s.facets[k].clone() for k in only]; on = mesh_of(s, on) }
+        g.done()?
+        if count < 0.0 || count > 4096.0 { fail no("scatter goes up to 4096 places") }
+        return .List([.List([.Number(p.x), .Number(p.y), .Number(p.z)]) for p in scattered(on, count.to_u64(), seed.to_i64().cast_unsigned())?])
+    }
     let places = Vec.new<V>()
     let keys = if name == "arc_tube" { "at" } else { "at center" }
     if g.place(99, keys) is .Some(i) { places = one_or_more(g.values[i], "at")? }
     let turn = g.point(99, "rot rotate", V {})?
     let low: Option<f64> = if name != "extrude2d" { if g.place(99, "z0") is .Some(i) { .Some(number_of(g.values[i], "z0")?) } else { .None } } else { .None }
     let mesh = if name == "extrude2d" { extruded(mut g)? }
-        else if name == "loft" { lofted(mut g)? }
+        else if MORE.split(" ").contains(name) { let made = m.shaped(mut g)?; g.done()?; move made }
         else {
             let f = Call { name: name.clone() }
+            // As many sides as the distance asked by chord_tol needs.
+            if m.chord > 0.0 && name is "cyl" | "cylinder" | "cone" | "frustum" | "sphere" | "torus" | "pipe" | "hollow_cyl" {
+                let wide: f64 = 0.0
+                for (i, keys) in [(0u64, "r radius r0 r_bot r_bottom R major r_out ro outer"), (1u64, "r1 r_top")] {
+                    if i == 1 && !(name is "cone" | "frustum") { continue }
+                    for k in 0u64..g.values.len() { if g.names[k] == "" && k == i || g.names[k] != "" && keys.split(" ").contains(g.names[k]) { if g.values[k] is .Number(x) { wide = wide.max(x) } } }
+                }
+                let at = if name is "cyl" | "cylinder" | "torus" { 2u64 } else if name == "sphere" { 1 } else { 3 }
+                let asked = g.number(at, "segs segments sides", 32.0)?
+                f.kw.insert("segs", "${round_sides(wide, m.chord, asked)}")
+            }
             for i in 0u64..g.values.len() {
                 if g.used[i] { continue }
                 if g.names[i] == "" { f.pos.push(plain(g.values[i])?) } else { f.kw.insert(g.names[i].clone(), plain(g.values[i])?) }
@@ -190,52 +211,22 @@ pub fn Machine.build(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     .List(move out)
 }
 
+/// Sides of a circle so that none is farther than `tol` from it.
+pub fn round_sides(r: f64, tol: f64, asked: f64) -> f64 {
+    if r <= 0.0 || tol <= 0.0 || tol >= r { return asked }
+    (std.f64.PI / (1.0 - tol / r).clamp(-1.0, 1.0).acos().max(1.0e-9)).ceil().max(asked).min(128.0)
+}
+
 // A flat outline given a thickness, with holes.
 priv fn extruded(mut g: Given) -> Mesh fails { Wrong } {
-    let raw = if g.place(0, "points pts") is .Some(i) { points_of(g.values[i], "points")? } else { fail no("extrude2d needs points") }
+    let loops = if g.place(0, "points pts") is .Some(i) { loops_of(g.values[i], "points")? } else { fail no("extrude2d needs points") }
     let h = g.number(99, "h height", 0.0)?
-    let d0 = g.number(1, "d0 z0", if h > 0.0 { -h / 2.0 } else { 0.0 })?
-    let d1 = g.number(2, "d1 z1", if h > 0.0 { h / 2.0 } else { 1.0 })?
     let plane = g.text(99, "plane", "xy")?
-    let loops: Vec<Vec<V>> = [raw]
-    if g.place(99, "holes") is .Some(i) { if g.values[i] is .List(l) { for hole in l { loops.push(points_of(hole, "holes")?) } } }
+    let d0 = g.number(1, "d0 z0 ${if plane == "xz" { "y0" } else { "x0" }}", if h > 0.0 { -h / 2.0 } else { 0.0 })?
+    let d1 = g.number(2, "d1 z1 ${if plane == "xz" { "y1" } else { "x1" }}", if h > 0.0 { h / 2.0 } else { 1.0 })?
+    if g.place(99, "holes") is .Some(i) { if g.values[i] is .List(l) { for hole in l { for one in loops_of(hole, "holes")? { loops.push(one.clone()) } } } }
     for i in 0u64..g.used.len() { if !g.used[i] { fail no("extrude2d does not know ${if g.names[i] == "" { "so many values" } else { g.names[i] }}") } }
-    if (d1 - d0).abs() < 1.0e-9 { fail no("extrude2d needs a thickness") }
-    let s = Solid { looks: [Look {}] }
-    let up = V { z: 1.0 }
-    let low = Facet { n: V { z: -1.0 }, d: -d0.min(d1) }
-    let high = Facet { n: up, d: d0.max(d1) }
-    for k in 0u64..loops.len() {
-        let pts = Vec.new<V>()
-        for p in loops[k] { let q = v(p.x, p.y, 0.0); if pts.is_empty() || pts[pts.len() - 1].sub(q).norm() > 1.0e-9 { pts.push(q) } }
-        while pts.len() > 1 && pts[0].sub(pts[pts.len() - 1]).norm() <= 1.0e-9 { pts.truncate(pts.len() - 1) }
-        if pts.len() < 3 { fail no("an outline needs three points") }
-        let area = 0.0
-        for i in 0u64..pts.len() { let q = pts[(i + 1) % pts.len()]; area += pts[i].x * q.y - pts[i].y * q.x }
-        if area.abs() < 1.0e-12 { fail no("an outline has no surface") }
-        if (area > 0.0) != (k == 0) { pts.reverse() }
-        let n = pts.len()
-        let base = s.points.len()
-        let bottom = Vec.new<u64>()
-        let top = Vec.new<u64>()
-        for i in 0u64..n {
-            s.points.push(v(pts[i].x, pts[i].y, d0.min(d1)))
-            s.points.push(v(pts[i].x, pts[i].y, d0.max(d1)))
-            bottom.push(base + 2 * (n - 1 - i))
-            top.push(base + 2 * i + 1)
-            let a = base + 2 * i
-            let b = base + 2 * ((i + 1) % n)
-            let way = pts[(i + 1) % n].sub(pts[i]).unit()
-            let side = v(way.y, -way.x, 0.0)
-            s.facets.push(Facet { loops: [[a, b, b + 1, a + 1]], n: side, d: pts[i].dot(side) })
-        }
-        low.loops.push(move bottom)
-        high.loops.push(move top)
-    }
-    if tangled(s.points, high) { fail no("an outline crosses itself") }
-    s.facets.push(move low)
-    s.facets.push(move high)
-    let m = mesh_of(s, Mesh {})
+    let m = prism(loops, d0, d1)?
     match plane {
         "xy" => {}
         "xz" => { for p in mut m.points { p = v(p.x, p.z, p.y) }; for f in mut m.faces { f.reverse() } }
@@ -245,21 +236,44 @@ priv fn extruded(mut g: Given) -> Mesh fails { Wrong } {
     m
 }
 
-// Outlines with the same count of points, one above the other.
+priv const MORE: str = "loft ellipsoid capsule sheet heightfield facets text3d text hull merge gear bevel_gear worm nurbs_surface conform tube sweep arc_tube thread helix"
+
+priv fn rows_of(x: Value, what: str) -> Vec<Vec<V>> fails { Wrong } { if x is .List(l) { [points_of(r, what)? for r in l] } else { fail no("$what must be rows of points") } }
+
+// A count that stays between two limits.
+priv fn Given.count(mut g: Given, at: u64, keys: str, other: f64, lo: f64, hi: f64) -> u64 fails { Wrong } {
+    let n = g.number(at, keys, other)?
+    if n.floor() != n || n < 0.0 { fail no("${g.name}: ${first_word(keys)} must be a whole number") }
+    n.clamp(lo, hi).to_u64()
+}
+
+// Lofts through outlines, and through points at the ends.
 priv fn lofted(mut g: Given) -> Mesh fails { Wrong } {
-    let rows = if g.place(0, "sections") is .Some(i) { if g.values[i] is .List(l) { l.clone() } else { fail no("loft needs a list") } } else { fail no("loft needs sections") }
-    let _ = g.number(1, "segs", 0.0)?
+    let rows = if g.place(0, "sections profiles") is .Some(i) { if g.values[i] is .List(l) { l.clone() } else { fail no("loft needs a list") } } else { fail no("loft needs sections") }
+    let list = Vec.new<(f64, Vec<V>)>()
+    let sharp = false
+    for r in rows {
+        let parts = if r is .List(l) { l.clone() } else { fail no("a section is (height, [points])") }
+        if parts.len() != 2 { fail no("a section is (height, [points])") }
+        let pts = one_or_more(parts[1], "a section")?
+        if pts.len() == 1 { sharp = true }
+        list.push((number_of(parts[0], "the height of a section")?, move pts))
+    }
+    let exact = g.flag(99, "exact", false)
+    let segs = g.count(1, "segs segments", 24.0, 8.0, 128.0)?
+    let t = g.number(2, "thickness t wall", 0.0)?
+    let align = g.flag(99, "align", true)
+    let interp = g.text(99, "interp interpolation", "linear")?
+    let steps = g.count(99, "steps subdivs", if interp == "linear" { 1.0 } else { 6.0 }, 1.0, 64.0)?
+    if !sharp { return loft(list, if exact { 0 } else { segs }, t, align, interp, steps)? }
     let m = Mesh { loose: true }
     let n = 0u64
     let before = Vec.new<u64>()
-    for k in 0u64..rows.len() {
-        let parts = if rows[k] is .List(l) { l.clone() } else { fail no("a section is (height, [points])") }
-        if parts.len() != 2 { fail no("a section is (height, [points])") }
-        let z = number_of(parts[0], "the height of a section")?
-        let pts = one_or_more(parts[1], "a section")?
+    for k in 0u64..list.len() {
+        let (z, pts) = list[k].clone()
         let here = Vec.new<u64>()
         for p in pts { here.push(m.points.len()); m.points.push(v(p.x, p.y, z)) }
-        if pts.len() > 1 { if n > 0 && n != pts.len() { fail no("sections of a loft need the same count of points, or one") }; n = pts.len() }
+        if pts.len() > 1 { if n > 0 && n != pts.len() { fail no("with a point at one end, the sections of a loft need the same count of points") }; n = pts.len() }
         if k > 0 {
             if before.len() == 1 && here.len() == 1 { fail no("two sections of one point follow each other") }
             for i in 0u64..n {
@@ -269,12 +283,272 @@ priv fn lofted(mut g: Given) -> Mesh fails { Wrong } {
                 else { m.face([before[i], before[j], here[j], here[i]], "side") }
             }
         } else if here.len() > 2 { let cap = here.clone(); cap.reverse(); m.face(move cap, "bottom") }
-        if k + 1 == rows.len() && here.len() > 2 && k > 0 { m.face(here.clone(), "top") }
+        if k + 1 == list.len() && here.len() > 2 && k > 0 { m.face(here.clone(), "top") }
         before = move here
     }
-    if n < 3 || rows.len() < 2 { fail no("loft needs two sections of three points") }
-    orient_solid(mut m) catch { Unsupported {} => fail no("this loft has no inside") }
+    if n < 3 || list.len() < 2 { fail no("loft needs two sections of three points") }
+    outward(mut m)?
     m
+}
+
+priv fn Machine.shaped(mut m: Machine, mut g: Given) -> Mesh fails { Wrong } {
+    let nan = std.f64.NAN
+    let name = g.name.clone()
+    match name {
+        "loft" => lofted(mut g)?,
+        "ellipsoid" => {
+            let x = g.number(0, "rx", nan)?
+            let y = g.number(1, "ry", x)?
+            let z = g.number(2, "rz", y)?
+            let n = g.count(3, "segs segments", 32.0, 4.0, 96.0)?
+            let k = g.count(4, "rings", (n / 2).to_f64().clamp(12.0, 48.0), 3.0, 48.0)?
+            if x <= 1.0e-9 || y <= 1.0e-9 || z <= 1.0e-9 { fail no("ellipsoid: sizes above 0") }
+            let one = sphere_mesh(1.0, n, k)
+            for p in mut one.points { p = v(p.x * x, p.y * y, p.z * z) }
+            one
+        }
+        "capsule" => {
+            let r = g.number(0, "r radius", nan)?
+            let h = g.number(1, "h height len length", 1.0)?
+            let n = g.count(2, "segs segments", 32.0, 6.0, 128.0)?
+            let axis = g.text(3, "axis", "z")?
+            if r <= 1.0e-9 || h < 0.0 { fail no("capsule: sizes above 0") }
+            let k = std.num.clamp(n / 4, 4, 24)
+            let pts = Vec.new<V>()
+            for side in [-1.0f64, 1.0] { for i in 0u64..=k {
+                let t = std.f64.PI * 0.5 * (i.to_f64() / k.to_f64() - (if side < 0.0 { 1.0 } else { 0.0 }))
+                if side > 0.0 && i == 0 && h <= 1.0e-9 { continue }
+                let end = if side < 0.0 { i == 0 } else { i == k }
+                pts.push(v(if end { 0.0 } else { r * t.cos() }, side * h * 0.5 + r * t.sin(), 0.0))
+            } }
+            let one = revolve_mesh(pts, n) catch { Unsupported {} => fail no("capsule: wrong sizes") }
+            match axis { "x" => rotate(mut one, v(0.0, 90.0, 0.0)), "y" => rotate(mut one, v(-90.0, 0.0, 0.0)), "z" => {}, _ => fail no("the axis is x, y or z") }
+            one
+        }
+        "sheet" => {
+            let rows = rows_of(g.values[g.place(0, "rows grid points pts") ?? fail no("sheet needs rows of points")], "sheet")?
+            let open = g.flag(99, "open", false)
+            let t = g.number(1, "thickness t wall", if open { 0.0 } else { 0.02 })?
+            let round = g.flag(2, "wrap_u closed", false)
+            if open || t <= 1.0e-6 { fail no("sheet needs a thickness above 0: a game shows no shape without inside") }
+            skin(rows, [t * 0.5, -t * 0.5], round)?
+        }
+        "nurbs_surface" => {
+            let rows = rows_of(g.values[g.place(0, "ctrl control grid points pts") ?? fail no("nurbs_surface needs rows of points")], "nurbs_surface")?
+            let (du, dw) = (g.number(99, "degree_u du degree", 3.0)?, g.number(99, "degree_v dv", 3.0)?)
+            let t = g.number(99, "thickness t wall", 0.02)?
+            let n = g.count(99, "segs segments", 24.0, 4.0, 96.0)?
+            let _ = g.number(99, "tol", 0.0)?
+            let fit = [spline_points(r, du.clamp(1.0, 5.0).to_u64(), n, []) catch { Unsupported {} => fail no("nurbs_surface: two points a row at least") } for r in rows]
+            let cols = Vec.new<Vec<V>>()
+            for c in 0u64..=n { cols.push(spline_points([r[c] for r in fit], dw.clamp(1.0, 5.0).to_u64(), n, []) catch { Unsupported {} => fail no("nurbs_surface: two rows at least") }) }
+            skin([[cols[c][k] for c in 0u64..=n] for k in 0u64..=n], [t * 0.5, -t * 0.5], false)?
+        }
+        "heightfield" => {
+            let i = g.place(0, "source path file grid heights") ?? fail no("heightfield needs rows of heights")
+            let rows = if g.values[i] is .List(l) { [if r is .List(c) { [number_of(x, "a height")? for x in c] } else { fail no("heightfield needs rows of heights") } for r in l] } else { fail no("heightfield takes rows of heights, [[0, 1], [1, 2]]") }
+            let cell = g.number(1, "cell", 1.0)?
+            let base = g.number(2, "base base_z", 0.0)?
+            let scale = g.number(3, "z_scale scale_z", 1.0)?
+            ground(rows, g.number(99, "cell_x", cell)?, g.number(99, "cell_y", cell)?, base, scale)?
+        }
+        "facets" => {
+            let pts = points_of(g.values[g.place(0, "points pts verts") ?? fail no("facets needs points")], "facets")?
+            let i = g.place(1, "faces") ?? fail no("facets needs faces")
+            let faces = if g.values[i] is .List(l) { [if f is .List(c) { [{ let n = number_of(x, "a corner")?; if n < 0.0 || n.floor() != n { fail no("facets: a corner is the number of a point") }; n.to_u64() } for x in c] } else { fail no("facets: a face is a list of corners") } for f in l] } else { fail no("facets needs faces") }
+            let t = g.number(2, "thickness t wall", 0.0)?
+            let offset = g.number(99, "offset", 0.0)?
+            let tags = if g.place(99, "tags") is .Some(k) { if g.values[k] is .List(l) { [text_of(x, "tags")? for x in l] } else { fail no("tags must be a list") } } else { [] }
+            facets(pts, faces, t, offset, tags)?
+        }
+        "text3d" | "text" => {
+            let said = match g.values[g.place(0, "text") ?? fail no("text3d needs words")] { .Text(s) | .Raw(s) => s.clone(), .Number(n) => "$n", _ => fail no("text3d needs words in quotes") }
+            let tall = g.number(1, "size h height", 0.5)?
+            letters(said, tall, g.number(2, "depth d t", 0.1)?)?
+        }
+        "hull" | "merge" => {
+            let all = Vec.new<Mesh>()
+            let pts = Vec.new<V>()
+            for i in 0u64..g.values.len() { if g.names[i] == "" || g.names[i] is "parts" | "meshes" | "points" | "pts" {
+                g.used[i] = true
+                if first_shape(g.values[i]) { flatten(g.values[i], mut all)? } else { for p in points_of(g.values[i], name)? { pts.push(p) } }
+            } }
+            if name == "merge" {
+                if all.is_empty() { fail no("merge needs shapes") }
+                let out = all[0].clone()
+                for i in 1u64..all.len() { append_mesh(mut out, all[i]) }
+                out
+            } else {
+                for a in all { for p in a.points { pts.push(p) } }
+                let out = hull(pts)?
+                if all.is_empty() { out } else { let l = all[0].own_looks()[0].clone(); out.looks = [move l]; out.look_of = Vec.filled<u64>(out.faces.len(), 0); like(out, all[0]) }
+            }
+        }
+        "gear" => {
+            let teeth = g.number(0, "teeth z n", nan)?
+            let pitch = g.number(1, "module m", 1.0)?
+            let h = g.number(2, "h height", 1.0)?
+            let pa = g.number(3, "pressure_angle pa", 20.0)?
+            if teeth.floor() != teeth || teeth < 4.0 || teeth > 200.0 { fail no("gear goes from 4 to 200 teeth") }
+            if g.flag(99, "internal", false) { return ring_gear(teeth, pitch, h, pa, g.number(99, "rim rim_thickness", 2.5 * pitch)?)? }
+            let bore = g.number(4, "bore bore_r", 0.0)?
+            let helix = g.number(5, "helix helix_angle", 0.0)?
+            let whole = h * (helix * std.f64.PI / 180.0).tan() / (0.5 * pitch * teeth)
+            let steps = g.count(6, "helix_steps steps", (whole.abs() * 180.0 / std.f64.PI / 4.0).ceil().clamp(4.0, 32.0), 2.0, 64.0)?
+            if helix.abs() > 60.0 { fail no("gear: the helix goes up to 60 degrees") }
+            geared(teeth.to_u64(), pitch, h, pa, bore, if helix == 0.0 { 1 } else { steps }, whole)?
+        }
+        "bevel_gear" => {
+            let teeth = g.number(0, "teeth z n", nan)?
+            let pitch = g.number(1, "module m", 1.0)?
+            let cone = g.number(2, "cone cone_angle", 45.0)?
+            if teeth < 6.0 || teeth > 120.0 || cone < 10.0 || cone > 80.0 { fail no("bevel_gear: 6 to 120 teeth, a cone from 10 to 80 degrees") }
+            let lean = cone * std.f64.PI / 180.0
+            let far = pitch * teeth * 0.5 / lean.sin()
+            let wide = g.number(3, "face_width fw w", 0.25 * pitch * teeth * 0.5 / lean.sin().max(0.1))?.clamp(0.1 * far, 0.45 * far)
+            let pa = g.number(4, "pressure_angle pa", 20.0)?
+            let bore = g.number(5, "bore bore_r", 0.0)?
+            let h = wide * lean.cos()
+            let one = geared(teeth.to_u64(), pitch, h, pa, bore, 1, 0.0)?
+            let small = ((far - wide) / far).clamp(0.35, 0.98)
+            for p in mut one.points { if bore <= 0.0 || (p.x * p.x + p.y * p.y).sqrt() > bore + 1.0e-4 { let s = 1.0 + (small - 1.0) * ((p.z + h * 0.5) / h).clamp(0.0, 1.0); p = v(p.x * s, p.y * s, p.z) } }
+            one
+        }
+        "worm" => {
+            let pitch = g.number(0, "module m", 1.0)?
+            let starts = g.number(1, "starts", 1.0)?
+            let long = g.number(2, "length len l h", 20.0 * pitch)?
+            let asked = g.number(3, "pitch_radius rp r", 0.0)?
+            if pitch <= 1.0e-6 || starts < 1.0 || starts > 4.0 || long <= 1.0e-4 { fail no("worm: 1 to 4 starts, sizes above 0") }
+            let r = if asked > 0.0 { asked } else { 5.0 * pitch }
+            let step = std.f64.PI * pitch * starts.floor()
+            thread_mesh((r - 1.2 * pitch).max(0.25 * r), r + pitch, step, (long / step).max(0.5), 24) catch { Unsupported {} => fail no("worm: wrong sizes") }
+        }
+        "thread" | "helix" => {
+            let wide = g.number(99, "major", 0.0)? * 0.5
+            let narrow = g.number(99, "minor", 0.0)? * 0.5
+            let a = if narrow > 0.0 { narrow } else { g.number(0, "r_minor r_min r_in r0 r", if wide > 0.0 { 0.0 } else { nan })? }
+            let b = if wide > 0.0 { wide } else { g.number(1, "r_major r_maj r_out r1", a * 1.15)? }
+            let pitch = g.number(2, "pitch p", (if a > 0.0 { a } else { b * 0.85 }) * 0.3)?
+            if a <= 0.0 { a = b - 0.541265877365 * pitch }
+            let long = g.number(99, "length h height", 0.0)?
+            let turns = g.number(3, "turns n", if long > 0.0 { long / pitch } else { 4.0 })?
+            let n = g.count(4, "segs segments", 28.0, 12.0, 96.0)?
+            thread_mesh(a, b, pitch, turns, n) catch { Unsupported {} => fail no("thread: 0 < inner radius < outer radius, a pitch above 0, 0.25 to 256 turns") }
+        }
+        "conform" => {
+            let pts = points_of(g.values[g.place(0, "profile points pts") ?? fail no("conform needs points")], "conform")?
+            let on = m.gather(g.values[g.place(1, "onto target mesh") ?? fail no("conform needs a shape")])?
+            let t = g.number(2, "t thickness", 0.05)?
+            let way = if g.place(3, "dir direction") is .Some(i) { heading(g.values[i], "dir")? } else { v(0.0, 0.0, -1.0) }
+            let offset = g.number(4, "offset", 0.0)?
+            let plate = prism([pts], offset, offset + t)?
+            draped(plate, on, way, 12)?
+        }
+        "arc_tube" => {
+            let c = g.point(0, "center at", V {})?
+            let x = g.number(1, "rx r_x", nan)?
+            let z = g.number(2, "rz r_z", x)?
+            let from = g.number(3, "start start_deg a0", -90.0)?
+            let to = g.number(4, "end end_deg a1", 90.0)?
+            let r = g.number(5, "r tube_r radius", 0.08)?
+            let n = g.count(6, "segs segments arc_segs", 16.0, 4.0, 128.0)?
+            arc_mesh(c, x, z, from, to, r, n) catch { Unsupported {} => fail no("arc_tube: wrong sizes") }
+        }
+        _ => {
+            let tube = name == "tube"
+            let path = points_of(g.values[g.place(if tube { 0 } else { 1 }, if tube { "points pts" } else { "path" }) ?? fail no("$name needs the points of its path")], "path")?
+            let r = Rail { tube, closed: g.flag(99, "closed", false) }
+            let pts = Vec.new<V>()
+            if tube {
+                let wide = g.number(1, "r radius", 0.08)?
+                let n = g.count(2, "segs segments", 12.0, 6.0, 64.0)?
+                if wide <= 1.0e-9 { fail no("tube: the radius must be above 0") }
+                for j in 0u64..n { pts.push(polar_point(wide, ring_angle(j, n), 0.0)) }
+                let clean = Vec.new<V>()
+                for p in path { if clean.is_empty() || p.sub(clean[clean.len() - 1]).norm() > 1.0e-6 * wide { clean.push(p) } }
+                if clean.len() >= 3 && clean[0].sub(clean[clean.len() - 1]).norm() <= 1.0e-6 * wide { clean.truncate(clean.len() - 1); r.closed = true }
+                path = move clean
+            } else {
+                pts = points_of(g.values[g.place(0, "profile") ?? fail no("sweep needs an outline")], "profile")?
+                for p in mut pts { p = v(p.x, p.y, 0.0) }
+                if loop_area(pts).abs() < 1.0e-12 { fail no("sweep: the outline has no surface") }
+                if loop_area(pts) < 0.0 { pts.reverse() }
+                r.twist = g.number(99, "twist twist_deg", 0.0)? * std.f64.PI / 180.0
+                if g.place(99, "up") is .Some(i) { r.up = .Some(heading(g.values[i], "up")?) }
+            }
+            let end = g.number(99, "scale_end taper", 1.0)?
+            if g.place(99, "scales") is .Some(i) { r.sizes = sizes_along(numbers_of(g.values[i], "scales")?, path.len()) }
+            else if end != 1.0 { if end < 0.0 { fail no("$name: scale_end must not be below 0") }; r.sizes = sizes_along([1.0, end], path.len()) }
+            match g.text(99, "cap", "flat")? { "flat" => {}, "round" => { r.start = true; r.end = true }, "round_tip" => { r.end = true }, _ => fail no("cap is flat, round or round_tip") }
+            rail(path, pts, r)?
+        }
+    }
+}
+
+// A gear cut in layers that turn by `whole` from the bottom to the top.
+priv fn geared(teeth: u64, pitch: f64, h: f64, pa: f64, bore: f64, layers: u64, whole: f64) -> Mesh fails { Wrong } {
+    let flat_one = gear_mesh(teeth, pitch, h, pa) catch { Unsupported {} => fail no("gear: sizes above 0, a pressure angle from 5 to 45") }
+    let pts = Vec.new<V>()
+    for p in flat_one.points { if p.z < 0.0 { pts.push(v(p.x, p.y, 0.0)) } }
+    let r = 0.5 * pitch * teeth.to_f64()
+    if bore < 0.0 || bore > 0.0 && bore >= (r - 1.25 * pitch).max(0.1 * r) - 1.0e-4 { fail no("gear: the hole is larger than the root of its teeth") }
+    let loops: Vec<Vec<V>> = [pts]
+    if bore > 0.0 { loops.push([polar_point(bore, ring_angle(i, 32), 0.0) for i in 0u64..32]) }
+    let one = prism(loops, -h * 0.5, h * 0.5)?
+    if layers < 2 { return one }
+    one = sliced(one, UP, layers)?
+    for p in mut one.points { p = turned(p, UP, whole * (p.z / h)) }
+    one
+}
+
+// A ring with its teeth inside.
+priv fn ring_gear(z: f64, pitch: f64, h: f64, pa: f64, rim: f64) -> Mesh fails { Wrong } {
+    if z < 8.0 || pitch <= 1.0e-6 || h <= 1.0e-6 || rim <= 1.0e-4 { fail no("gear internal: 8 teeth at least, sizes above 0") }
+    let r = pitch * z * 0.5
+    let (from, to) = ((r - pitch).max(0.2 * r), r + 1.25 * pitch)
+    let a = pa.clamp(5.0, 45.0) * std.f64.PI / 180.0
+    let half = std.f64.PI / (2.0 * z) + 0.04 * pitch / (2.0 * r)
+    let inner = Vec.new<V>()
+    for k in 0u64..z.to_u64() { for side in [-1.0f64, 1.0] { for j in 0u64..3 {
+        let q = from + (if side < 0.0 { j } else { 2 - j }).to_f64() * 0.5 * (to - from)
+        let base = r * a.cos()
+        let roll = if q <= base { 0.0 } else { let phi = (base / q).clamp(-1.0, 1.0).acos(); phi.tan() - phi }
+        inner.push(polar_point(q, 2.0 * std.f64.PI * k.to_f64() / z + side * (half - (a.tan() - a) + roll).clamp(0.005, std.f64.PI / z * 0.92), 0.0))
+    } } }
+    let n = (z * 2.0).clamp(32.0, 128.0).to_u64()
+    prism([[polar_point(to + rim, ring_angle(i, n), 0.0) for i in 0u64..n], inner], -h * 0.5, h * 0.5)?
+}
+
+// The same shape in several places, each its own part: a game sends it once.
+priv fn Machine.copies(mut m: Machine, mut g: Given) -> Value fails { Wrong } {
+    let base = m.gather(g.values[g.place(0, "part mesh proto") ?? fail no("inst needs a shape")])?
+    let at = one_or_more(g.values[g.place(1, "at pos") ?? fail no("inst needs at=")], "at")?
+    let rot: Vec<V> = if g.place(2, "rot rotate") is .Some(i) { one_or_more(g.values[i], "rot")? } else { [V {}] }
+    let size: Vec<V> = if g.place(3, "scale") is .Some(i) { match g.values[i] {
+        .Number(x) => [v(x, x, x)],
+        .List(l) => if l.len() > 0 && l[0] is .Number(_) && l.len() == at.len() { [{ let x = number_of(k, "scale")?; v(x, x, x) } for k in l] } else { one_or_more(g.values[i], "scale")? },
+        _ => fail no("inst: scale is a number or a list"),
+    } } else { [v(1.0, 1.0, 1.0)] }
+    let word = g.text(99, "name", "")?
+    let group = g.text(99, "group parent", "")?
+    g.done()?
+    if rot.len() != 1 && rot.len() != at.len() || size.len() != 1 && size.len() != at.len() { fail no("inst: as many turns and sizes as places, or one") }
+    if at.len() > 512 { fail no("inst goes up to 512 copies") }
+    let out = Vec.new<Value>()
+    for i in 0u64..at.len() {
+        let one = base.clone()
+        let s = size[if size.len() == 1 { 0 } else { i }]
+        if s.x <= 1.0e-9 || s.y <= 1.0e-9 || s.z <= 1.0e-9 { fail no("inst: sizes above 0") }
+        for p in mut one.points { p = v(p.x * s.x, p.y * s.y, p.z * s.z) }
+        rotate(mut one, rot[if rot.len() == 1 { 0 } else { i }])
+        translate(mut one, at[i])
+        if group != "" { one.group = group.clone() }
+        one.name = word.clone()
+        one.copy = true
+        out.push(.Shape(move one))
+    }
+    .List(move out)
 }
 
 // --- Changing ------------------------------------------------------------
@@ -298,11 +572,21 @@ priv fn facing(what: str) -> Option<V> {
 // Facets that look one way, and only the farthest of them.
 priv fn picked(s: Solid, what: str) -> Vec<u64> fails { Wrong } {
     let out = Vec.new<u64>()
-    for word in what.split(" ") {
+    for raw in what.split(" ") {
+        let word = raw.clone()
         if word == "all" || word == "sides" {
             for i in 0u64..s.facets.len() { if word == "all" || s.facets[i].n.z.abs() < 0.5 { out.push(i) } }
             continue
         }
+        // Faces by their name, by their slope, or by where their middle is.
+        if word.starts_with("tag:") || word.starts_with("slope(") || word.contains(">") || word.contains("<") || facing(word) is .None && !word.starts_with("max_") && !word.starts_with("min_") {
+            let before = out.len()
+            for i in 0u64..s.facets.len() { if fits_word(s, s.facets[i], word)? { out.push(i) } }
+            if out.len() == before { fail no("no face is $word${almost(word, ["top", "bottom", "left", "right", "front", "back", "sides", "all"])}") }
+            continue
+        }
+        if word.starts_with("max_") { word = match word { "max_x" => "right", "max_y" => "back", _ => "top" } }
+        if word.starts_with("min_") { word = match word { "min_x" => "left", "min_y" => "front", _ => "bottom" } }
         let way = facing(word) ?? fail no("faces are top, bottom, left, right, front, back, sides or all")
         let far = -std.f64.MAX
         for p in s.points { far = far.max(p.dot(way)) }
@@ -314,6 +598,24 @@ priv fn picked(s: Solid, what: str) -> Vec<u64> fails { Wrong } {
     }
     if out.is_empty() { fail no("no flat face is $what") }
     out
+}
+
+priv fn fits_word(s: Solid, f: Facet, word: str) -> bool fails { Wrong } {
+    if word.starts_with("slope(") {
+        let two = word[6..word.len() - 1].clone().split(",")
+        let (a, b) = (std.num.parse_f64(two[0].trim()) catch { _ => fail no("slope(low, high) in degrees") }, std.num.parse_f64((two.get_cloned(1) ?? "180").trim()) catch { _ => fail no("slope(low, high) in degrees") })
+        let t = f.n.z.clamp(-1.0, 1.0).acos() * 180.0 / std.f64.PI
+        return t >= a - 1.0e-9 && t <= b + 1.0e-9
+    }
+    for sign in [">", "<"] { if word.contains(sign) && !word.starts_with("tag:") {
+        let two = word.split(sign)
+        let limit = std.num.parse_f64(two[1].trim()) catch { _ => fail no("$word: a letter, $sign and a number") }
+        let c = V {}
+        for id in f.loops[0] { c = c.add(s.points[id].mul(1.0 / f.loops[0].len().to_f64())) }
+        let x = c.dot(axis_of(two[0].trim())?)
+        return if sign == ">" { x > limit } else { x < limit }
+    } }
+    looks_to(f, word, s)
 }
 
 // Each chosen facet shrinks by `by` and goes in by `depth`.
@@ -353,25 +655,26 @@ priv fn inset(s: Solid, what: str, by: f64, depth: f64, look: Option<Look>) -> S
 
 // Cut all faces along planes, so that the shape can bend.
 priv fn sliced(m: Mesh, axis: V, steps: u64) -> Mesh fails { Wrong } {
+    let low = std.f64.MAX
+    let high = -std.f64.MAX
+    for p in m.points { low = low.min(p.dot(axis)); high = high.max(p.dot(axis)) }
+    sliced_at(m, axis, [low + (high - low) * k.to_f64() / steps.to_f64() for k in 1u64..steps], (high - low) * 1.0e-9)?
+}
+priv fn sliced_at(m: Mesh, axis: V, at: [f64], eps: f64) -> Mesh fails { Wrong } {
     let flat = triangulate_mesh(m) catch { Unsupported {} => fail no("empty shape") }
     let points = flat.points.clone()
     let tris = Vec.new<(u64,u64,u64,u64)>()
     for i in 0u64..flat.faces.len() { tris.push((flat.faces[i][0], flat.faces[i][1], flat.faces[i][2], if m.look_of.len() == m.faces.len() { 0 } else { 0 })) }
     if m.look_of.len() == m.faces.len() {
         // Triangles come in the order of the faces.
-        let at = 0u64
+        let next = 0u64
         let corners = Vec.new<u64>()
         for i in 0u64..m.faces.len() {
             face_triangles(mut corners, m, m.faces[i])
-            for _ in 0u64..corners.len() / 3 { let (a, b, c, _) = tris[at]; tris[at] = (a, b, c, m.look_of[i]); at += 1 }
+            for _ in 0u64..corners.len() / 3 { let (a, b, c, _) = tris[next]; tris[next] = (a, b, c, m.look_of[i]); next += 1 }
         }
     }
-    let low = std.f64.MAX
-    let high = -std.f64.MAX
-    for p in points { low = low.min(p.dot(axis)); high = high.max(p.dot(axis)) }
-    let eps = (high - low) * 1.0e-9
-    for k in 1u64..steps {
-        let d = low + (high - low) * k.to_f64() / steps.to_f64()
+    for d in at {
         let made = Map.new<u64,u64>()
         let next = Vec.new<(u64,u64,u64,u64)>()
         for (a, b, c, look) in tris {
@@ -463,17 +766,23 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     } }
     g.used[0] = true
     let mesh = m.gather(g.values[0])?
+    // The lines of the last cut are good until the shape moves.
+    let seams = mesh.seams.clone()
+    if !(name is "bevel" | "chamfer" | "round" | "fillet" | "mat" | "color" | "group" | "pivot") { mesh.seams.clear() }
     // The normals of a file are right until its surface changes.
     if !(name is "move" | "translate" | "rot" | "rotate" | "scale" | "mat" | "color" | "align" | "align_z0" | "on" | "group" | "pivot" | "material" | "add" | "union" | "join" | "triangulate") { mesh.normals.clear() }
     match name {
-        "cut" | "subtract" | "difference" | "add" | "union" | "join" | "intersect" | "intersection" => {
-            let op = match name { "cut" | "subtract" | "difference" => "difference", "add" | "union" | "join" => "union", _ => "intersection" }
+        "cut" | "sub" | "diff" | "subtract" | "difference" | "add" | "union" | "join" | "intersect" | "intersection" => {
+            let op = match name { "cut" | "sub" | "diff" | "subtract" | "difference" => "difference", "add" | "union" | "join" => "union", _ => "intersection" }
             let _ = g.number(99, "res", 0.0)?
             let places: Vec<V> = if g.place(99, "at") is .Some(i) { one_or_more(g.values[i], "at")? } else { [V {}] }
             let tools = Vec.new<Mesh>()
-            for i in 1u64..g.values.len() { if g.names[i] == "" { g.used[i] = true; flatten(g.values[i], mut tools)? } }
+            let turn = g.point(99, "rot rotate", V {})?
+            for i in 1u64..g.values.len() { if g.names[i] == "" || g.names[i] is "other" | "b" { g.used[i] = true; flatten(g.values[i], mut tools)? } }
             g.done()?
-            if tools.is_empty() { fail no("$name needs a second shape") }
+            if turn.norm() > 0.0 { for t in mut tools { rotate(mut t, turn) } }
+            // union([a, b]) is the list itself, already joined.
+            if tools.is_empty() { if g.values[0] is .List(_) && op == "union" { return .Shape(move mesh) }; fail no("$name needs a second shape") }
             let all: Option<Mesh> = .None
             for t in tools { for p in places {
                 let one = t.clone()
@@ -487,19 +796,21 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
         "bevel" | "chamfer" | "round" | "fillet" => {
             let what = "sharp"
             let first = 1u64
-            if g.values.len() > 1 && g.names[1] == "" && g.values[1] is .Text(_) { what = g.text(1, "edges", "sharp")?; first = 2 }
-            else { what = g.text(99, "edges", "sharp")? }
-            let w = g.number(first, "w width r", std.f64.NAN)?
-            let k = g.number(first + 1, "segs", if name is "round" | "fillet" { 3.0 } else { 1.0 })?
+            if g.values.len() > 1 && g.names[1] == "" && !(g.values[1] is .Number(_)) { what = g.text(1, "edges", "sharp")?; first = 2 }
+            else { what = g.text(99, "edges select", "sharp")? }
+            let w = g.number(first, "w width r radius", std.f64.NAN)?
+            let k = g.number(first + 1, "segs segments", if name is "round" | "fillet" { 3.0 } else { 1.0 })?
+            let _ = g.number(first + 2, "shape", 0.5)?
             g.done()?
+            k = k.min(12.0)
             if !known_sides(what) { fail no("unknown edges $what") }
             if k < 1.0 || k > 12.0 { fail no("segs goes from 1 to 12") }
             let s = solid_of(mesh)?
-            mesh = mesh_of(s.bevel(what, w, k.to_u64(), k < 2.0, mut m.note)?, mesh)
+            mesh = mesh_of(s.bevel(what, w, k.to_u64(), k < 2.0, seams, mut m.note)?, mesh)
         }
         "inset" | "panel" => {
             let what = g.text(1, "faces", "top")?
-            let by = g.number(2, "amt by", 0.0)?
+            let by = g.number(2, "amt amount by", 0.0)?
             let depth = g.number(3, "depth", 0.0)?
             let look: Option<Look> = if g.place(99, "mat") is .Some(i) { .Some(look_named(text_of(g.values[i], "mat")?)) } else { .None }
             g.done()?
@@ -507,25 +818,47 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
         }
         "extrude" => {
             let what = g.text(1, "faces", "top")?
-            let d = g.number(2, "d", std.f64.NAN)?
+            let d = g.number(2, "dist d", std.f64.NAN)?
             g.done()?
             mesh = mesh_of(inset(solid_of(mesh)?, what, 0.0, -d, .None)?, mesh)
         }
-        "mat" => {
-            let l = look_named(g.text(1, "name", "")?)
-            if g.place(2, "color") is .Some(i) { l.color = point_of(g.values[i], "color")? }
-            l.metal = g.number(99, "metallic metal", l.metal)?
-            l.rough = g.number(99, "roughness rough", l.rough)?
-            l.glow = g.number(99, "glow", l.glow)?
-            l.wear = g.number(99, "wear", l.wear)?
-            l.alpha = g.number(99, "alpha", 1.0)?
+        "mat" | "color" | "material" => {
+            let l = if name == "color" { let old = mesh.own_looks()[0].clone(); old.edge = false; old } else { look_named(g.text(1, "name", "")?) }
+            if name == "color" {
+                if g.values.len() > 1 && g.values[1] is .List(_) { let c = rgba_of(g.values[1], "color")?; g.used[1] = true; l.color = c.0; l.alpha = c.1 }
+                else { l.color = v(g.number(1, "r", std.f64.NAN)?, g.number(2, "g", std.f64.NAN)?, g.number(3, "b", std.f64.NAN)?); l.alpha = g.number(4, "alpha opacity a", 1.0)? }
+                l.known = true
+            } else {
+                l.alpha = 1.0
+                if g.place(2, "color") is .Some(i) { let c = rgba_of(g.values[i], "color")?; l.color = c.0; l.alpha = c.1 }
+                l.metal = g.number(3, "metallic metal m", l.metal)?.clamp(0.0, 1.0)
+                l.rough = g.number(4, "roughness rough r", l.rough)?.clamp(0.0, 1.0)
+                l.glow = g.number(99, "glow", l.glow)?
+                l.wear = g.number(99, "wear", l.wear)?
+                l.alpha = g.number(5, "alpha opacity a", l.alpha)?
+                let light = g.point(99, "emissive", V {})?
+                let most = light.x.max(light.y).max(light.z)
+                if most > 0.0 {
+                    // Roblox lights with the colour of the surface.
+                    l.glow = (most * g.number(99, "emissive_strength", 1.0)?).clamp(0.0, 1.0)
+                    l.color = light.mul(1.0 / most)
+                } else { let _ = g.number(99, "emissive_strength", 1.0)? }
+                let through = g.number(99, "transmission", 0.0)?.clamp(0.0, 1.0)
+                if through > 0.0 { l.alpha = l.alpha.min(1.0 - 0.8 * through) }
+                let _ = g.number(99, "ior", 1.5)?
+                l.two = g.flag(99, "double_sided", false)
+            }
+            l.color = v(l.color.x.clamp(0.0, 1.0), l.color.y.clamp(0.0, 1.0), l.color.z.clamp(0.0, 1.0))
             // Fibres follow the longest side of the piece.
             let (lo, hi) = box_of(mesh.points)
             let d = hi.sub(lo)
             l.along = g.point(99, "along", if d.x >= d.y && d.x >= d.z { v(1.0, 0.0, 0.0) } else if d.y >= d.z { v(0.0, 1.0, 0.0) } else { v(0.0, 0.0, 1.0) })?.unit()
-            let what = g.text(99, "faces", "all")?
+            let what = g.text(99, "faces tag", "all")?
             g.done()?
-            if what == "all" {
+            let named = false
+            for k in mesh.looks { if k.tag != "" { named = true } }
+            if what == "all" && named { for k in mut mesh.looks { let old = (k.tag.clone(), k.edge); k = l.clone(); k.tag = old.0; k.edge = old.1 }; mesh.color = .Some(l.color); mesh.alpha = l.alpha; mesh.material = l.name.clone() }
+            else if what == "all" {
                 mesh.color = .Some(l.color)
                 mesh.alpha = l.alpha
                 mesh.material = l.name.clone()
@@ -538,22 +871,21 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
             } else {
                 let s = solid_of(mesh)?
                 let chosen = picked(s, what)?
-                s.looks.push(move l)
-                for i in chosen { s.facets[i].look = s.looks.len() - 1 }
+                for i in chosen { let one = l.clone(); one.tag = s.looks[s.facets[i].look].tag.clone(); s.looks.push(move one); s.facets[i].look = s.looks.len() - 1 }
                 s.merge_looks()
                 mesh = mesh_of(s, mesh)
             }
         }
         "align" => {
             let axis = axis_of(g.text(1, "axis", "z")?)?
-            let side = g.text(2, "side", "min")?
-            let to = g.number(3, "val", 0.0)?
+            let side = g.text(2, "side mode", "min")?
+            let to = g.number(3, "val to", 0.0)?
             g.done()?
             let (lo, hi) = box_of(mesh.points)
             let at = match side { "min" => lo.dot(axis), "max" => hi.dot(axis), "center" => lo.add(hi).dot(axis) / 2.0, _ => fail no("align: min, center or max") }
             translate(mut mesh, axis.mul(to - at))
         }
-        "on" => {
+        "on" | "place_on" => {
             let base = if g.place(1, "base") is .Some(i) { m.gather(g.values[i])? } else { fail no("on needs a shape") }
             let gap = g.number(2, "gap", 0.0)?
             g.done()?
@@ -562,8 +894,10 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
         }
         "mirror" | "flip" => {
             let axis = axis_of(g.text(1, "axis", "x")?)?
+            let both = if g.values.len() > 2 && g.values[2] is .Flag(_) { g.flag(2, "union", true) } else { g.flag(99, "union", true) }
             let at = g.number(2, "at", 0.0)?
             g.done()?
+            if !both { name = "flip" }
             let other = mesh.clone()
             for p in mut other.points { p = p.sub(axis.mul(2.0 * (p.dot(axis) - at))) }
             for f in mut other.faces { f.reverse() }
@@ -571,16 +905,20 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
             mesh = if name == "flip" { move other } else { m.combine(mesh, other, "union")? }
         }
         "array" | "pattern_linear" => {
-            let n = g.number(1, "n", std.f64.NAN)?
+            let n = g.number(1, "n count", std.f64.NAN)?
             let step = g.point(2, "step", V {})?
+            let joined = g.flag(3, "union", true)
             g.done()?
             if n < 1.0 || n > 512.0 { fail no("$name goes from 1 to 512 copies") }
             let first = mesh.clone()
-            for i in 1u64..n.to_u64() { let one = first.clone(); translate(mut one, step.mul(i.to_f64())); mesh = m.combine(mesh, one, "union")? }
+            for i in 1u64..n.to_u64() { let one = first.clone(); translate(mut one, step.mul(i.to_f64())); if joined { mesh = m.combine(mesh, one, "union")? } else { append_mesh(mut mesh, one) } }
         }
         "radial" | "pattern_radial" => {
-            let n = g.number(1, "n", std.f64.NAN)?
-            let r = g.number(2, "r", 0.0)?
+            let n = g.number(1, "n count", std.f64.NAN)?
+            let joined = g.flag(99, "union", true)
+            if g.values.len() > 2 && g.values[2] is .Flag(f) { joined = f; g.used[2] = true }
+            let r = if g.values.len() > 2 && g.values[2] is .Flag(_) { 0.0 } else { g.number(2, "r radius", 0.0)? }
+            if g.values.len() > 3 && g.names[3] == "" && g.values[3] is .Flag(f) { joined = f; g.used[3] = true }
             let axis = axis_of(g.text(3, "axis", "z")?)?
             let angle = g.number(4, "angle", 360.0)?
             g.done()?
@@ -591,7 +929,7 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
                 let one = first.clone()
                 let t = angle * std.f64.PI / 180.0 * i.to_f64() / n.floor()
                 for p in mut one.points { p = turned(p, axis, t) }
-                mesh = m.combine(mesh, one, "union")?
+                if joined { mesh = m.combine(mesh, one, "union")? } else { append_mesh(mut mesh, one) }
             }
         }
         "taper" | "twist" | "bend" => {
@@ -650,30 +988,128 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
             let target = if g.place(1, "target onto surface") is .Some(i) { m.gather(g.values[i])? } else { fail no("map_surface needs a shape") }
             let mode = g.text(2, "mode", "project")?
             let offset = g.number(3, "offset", 0.0)?
-            let way = g.point(99, "dir", v(0.0, 0.0, -1.0))?.unit()
-            let steps = g.number(99, "subdivs", 10.0)?
+            let way = if g.place(99, "dir") is .Some(i) { if g.values[i] is .List(_) { heading(g.values[i], "dir")? } else { heading(g.values[i], "dir")?.mul(-1.0) } } else { v(0.0, 0.0, -1.0) }
+            let steps = g.number(99, "subdivs", 10.0)?.clamp(1.0, 32.0).to_u64()
+            let axis = axis_of(g.text(99, "axis", "z")?)?
+            let foot = g.text(99, "anchor", "base")?
+            let start = g.number(99, "angle", 0.0)?
+            let span = g.number(99, "span", 0.0)?
             g.done()?
-            if !(mode is "project" | "wrap") { fail no("map_surface: project or wrap") }
-            if way.norm() < 0.5 { fail no("map_surface needs a direction") }
-            // The shape lies on the plane through the origin that faces `dir`.
-            for axis in [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)] { if axis.dot(way).abs() < 0.9 { mesh = sliced(mesh, axis, steps.clamp(1.0, 32.0).to_u64())? } }
-            let (lo, hi) = box_of(target.points)
-            let far = hi.sub(lo).norm() * 4.0 + 10.0
-            for p in mut mesh.points {
-                let high = -p.dot(way)
-                let (at, n) = struck(target, p.add(way.mul(high)).sub(way.mul(far)), way) ?? fail no("map_surface: a point misses the other shape")
-                p = at.add((if mode == "wrap" { n } else { way.mul(-1.0) }).mul(high + offset))
+            if !(mode is "project" | "wrap" | "radial") { fail no("map_surface: project, wrap or radial") }
+            if mode == "radial" || mode == "wrap" && g.place(99, "axis") is .Some(_) { mesh = rolled(mesh, target, axis, offset, foot, start, span, if steps < 2 { 10 } else { steps })? }
+            else {
+                for p in mut mesh.points { p = p.sub(way.mul(offset)) }
+                mesh = draped(mesh, target, way, steps)?
             }
-            mesh.loose = true
         }
-        "group" => { mesh.group = g.text(1, "name", "")?; g.done()? }
+        "shell" => {
+            let t = g.number(1, "t thickness wall", std.f64.NAN)?
+            let open = g.flag(2, "open_top", true)
+            g.done()?
+            mesh = m.hollow(mesh, t, open)?
+        }
+        "solidify" => {
+            let t = g.number(1, "t thickness", std.f64.NAN)?
+            let way = g.number(2, "offset", -1.0)?
+            let open = g.flag(3, "open_top", false)
+            g.done()?
+            mesh = solidify(mesh, t, way, open)?
+        }
+        "subsurf" | "subdiv" => {
+            let n = g.number(1, "levels level n", 1.0)?
+            let crease: f64 = 0.0
+            let all = false
+            if g.place(2, "crease") is .Some(i) { match g.values[i] { .Flag(f) => { all = f; crease = if f { 55.0 } else { 0.0 } }, _ => { crease = number_of(g.values[i], "crease")?.max(0.0) } } }
+            g.done()?
+            if n < 0.0 || n.floor() != n { fail no("subsurf: a whole number of levels") }
+            mesh = soften(mesh, n.min(4.0).to_u64(), crease, all)?
+        }
+        "smooth_add" | "sadd" | "smooth_cut" | "scut" | "smooth_intersect" | "sintersect" => {
+            let other = m.gather(g.values[g.place(1, "other b") ?? fail no("$name needs a second shape")])?
+            let r = g.number(2, "r radius", 0.0)?
+            let cell = g.number(3, "voxel_size size", 0.0)?
+            let places: Vec<V> = if g.place(99, "at") is .Some(i) { one_or_more(g.values[i], "at")? } else { [V {}] }
+            g.done()?
+            for p in places { let one = other.clone(); translate(mut one, p); mesh = melted(mesh, one, match name { "smooth_add" | "sadd" => "union", "smooth_cut" | "scut" => "difference", _ => "intersection" }, r, cell)? }
+        }
+        "remesh" => { let cell = g.number(1, "voxel_size size", 0.0)?; g.done()?; mesh = remeshed(mesh, cell)? }
+        "repair" => {
+            let near = g.number(1, "weld_tol tol", 0.0)?
+            let holes = g.flag(2, "fill_holes", true)
+            let turn = g.flag(3, "fix_winding", true)
+            g.done()?
+            let (made, said) = mended(mesh, near, holes, turn)?
+            m.note.push("repair: $said")
+            mesh = like(made, mesh)
+        }
+        "bisect" => {
+            let way = if g.place(1, "normal") is .Some(i) { heading(g.values[i], "bisect")? } else { UP }
+            let at = g.number(2, "offset", 0.0)?
+            let other = g.flag(3, "clear_inner", false)
+            g.done()?
+            mesh = m.half(mesh, way, at, other)?
+        }
+        "hull" => { g.done()?; let made = hull(mesh.points)?; made.looks = [mesh.own_looks()[0].clone()]; made.look_of = Vec.filled<u64>(made.faces.len(), 0); mesh = like(made, mesh) }
+        "offset" => { let d = g.number(1, "d dist distance offset", std.f64.NAN)?; g.done()?; mesh = grown(mesh, d) }
+        "grid_on" => {
+            let what = g.text(1, "faces face sel tag", "top")?
+            let du = g.number(2, "du u", 0.0)?
+            let dv = g.number(3, "dv v", 0.0)?
+            let wide = g.number(4, "w width", 0.05)?
+            let deep = g.number(5, "d depth t thickness", 0.1)?
+            let at = g.point(99, "origin at", V {})?
+            let way = g.number(99, "offset", 1.0)?
+            g.done()?
+            let s = solid_of(mesh)?
+            mesh = like(grid_on(s, picked(s, what)?, du, dv, wide, deep, at, way)?, mesh)
+        }
+        "intent" | "tangents" | "decal_anchor" | "anchor" => {
+            for i in 1u64..g.used.len() { g.used[i] = true }
+            if name != "intent" { m.note.push("$name is left out: Roblox makes its own") }
+        }
+        "unwrap" | "uv" => {
+            // The pictures of `make` have their own places; this one is for a file.
+            for i in 1u64..g.used.len() { g.used[i] = true }
+            mesh = unfold(mesh, 1024, 4.0)?.mesh
+        }
+        "box_uv" => {
+            let k = g.number(1, "scale s", 1.0)?
+            for i in 1u64..g.used.len() { g.used[i] = true }
+            uv_box(mut mesh) catch { Unsupported {} => fail no("box_uv: wrong shape") }
+            for row in mut mesh.uvs { for p in mut row { p = p.mul(k) } }
+        }
+        "deform" => mesh = m.deformed(mesh, mut g)?,
+        "merge" => {
+            for i in 1u64..g.values.len() { g.used[i] = true; let more = Vec.new<Mesh>(); flatten(g.values[i], mut more)?; for o in more { append_mesh(mut mesh, o) } }
+        }
+        "group" => {
+            // A path of Sculta becomes one name: a game has one level of objects.
+            mesh.group = g.text(1, "path name", "")?.replace("/", "_")
+            if g.place(2, "pivot") is .Some(i) { mesh.pivot = .Some(pivot_of(g.values[i], mesh.points)?) }
+            g.done()?
+        }
         "pivot" => {
-            let p = if g.values.len() == 2 { g.point(1, "at", V {})? } else { v(g.number(1, "x", 0.0)?, g.number(2, "y", 0.0)?, g.number(3, "z", 0.0)?) }
+            let p = if g.values.len() == 2 { let i = g.place(1, "at mode") ?? fail no("pivot needs a place"); pivot_of(g.values[i], mesh.points)? } else { v(g.number(1, "x", 0.0)?, g.number(2, "y", 0.0)?, g.number(3, "z", 0.0)?) }
             g.done()?
             mesh.pivot = .Some(p)
         }
         _ => {
-            if !"move translate rot rotate scale align_z0 color flat smooth uv_box uv_planar uv_cyl triangulate weld decimate limit_tris boxify prepare material".split(" ").contains(name) { fail no("unknown operation $name") }
+            if !"move translate rot rotate scale align_z0 flat smooth uv_box uv_planar uv_cyl triangulate weld decimate lod limit_tris boxify prepare".split(" ").contains(name) { fail m.unknown("operation", name) }
+            if name is "decimate" | "lod" {
+                // A share of the triangles; `cell=` joins what is in the same cube.
+                let cell = g.number(99, "cell", 0.0)?
+                if cell == 0.0 {
+                    let share = g.number(1, "ratio", 0.5)?
+                    let most = g.number(99, "faces target_faces", 0.0)?
+                    g.done()?
+                    let before = tris_of(mesh)
+                    let goal = if most > 0.0 { most.max(4.0).to_u64() } else { std.num.max(4, (before.to_f64() * share.clamp(0.01, 1.0)).ceil().to_u64()) }
+                    return .Shape(thinned(mesh, goal) catch { Unsupported {} => fail no("decimate: this shape has a broken face") })
+                }
+                g = Given { name: "decimate", values: [g.values[0].clone(), .Number(cell)], names: ["", ""], used: [true, false] }
+                name = "decimate"
+            }
+            if name == "smooth" { let a = g.number(1, "angle", 35.0)?; let _ = g.flag(2, "weighted", true); g.done()?; mesh.smooth = a.clamp(0.0, 180.0); return .Shape(move mesh) }
             let f = Call { name: name.clone() }
             for i in 1u64..g.values.len() {
                 if g.names[i] != "" { fail no("$name does not know ${g.names[i]}") }
@@ -707,3 +1143,95 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     }
     .Shape(move mesh)
 }
+
+// The word deform, with the ways of Sculta.
+priv fn Machine.deformed(m: Machine, mesh: Mesh, mut g: Given) -> Mesh fails { Wrong } {
+    let mode = g.text(1, "mode", "")?
+    let axis = if mode is "curve" { g.text(3, "axis", "z")? } else if mode is "lattice" | "noise" { "z" } else { g.text(2, "axis", "z")? }
+    let way = axis_of(axis)?
+    let out = match mode {
+        "bend" | "twist" => { let a = g.number(3, "angle", 45.0)?; bent(mesh, mode, way, a, 0.0, g.count(99, "subdivs", 0.0, 0.0, 24.0)?)? }
+        "taper" => { let k = g.number(3, "factor", 0.5)?; bent(mesh, mode, way, 0.0, k, g.count(99, "subdivs", 0.0, 0.0, 24.0)?)? }
+        "shear" => {
+            let to = if g.place(4, "dir") is .Some(i) { heading(g.values[i], "dir")? } else if axis == "z" { v(1.0, 0.0, 0.0) } else { UP }
+            let slope = if g.place(99, "angle") is .Some(i) { let a = number_of(g.values[i], "angle")?; if a.abs() >= 89.0 { fail no("shear: the angle stays below 89") }; (a * std.f64.PI / 180.0).tan() } else { g.number(3, "factor", 0.5)? }
+            leaned(mesh, way, to, slope, g.count(99, "subdivs", 0.0, 0.0, 24.0)?)?
+        }
+        "curve" => { let i = g.place(2, "path") ?? fail no("deform curve needs path="); along_line(mesh, points_of(g.values[i], "path")?, way, g.count(99, "subdivs", 1.0, 1.0, 16.0)?)? }
+        "lattice" => { let i = g.place(2, "corners") ?? fail no("deform lattice needs corners="); caged(mesh, points_of(g.values[i], "corners")?)? }
+        "noise" => { let by = g.number(2, "amount amp", std.f64.NAN)?; let scale = g.number(3, "scale", 1.0)?; let n = g.count(4, "octaves", 4.0, 1.0, 12.0)?; bumped(mesh, by, scale, n, g.number(5, "seed", 0.0)?)? }
+        _ => fail no("deform: bend, twist, taper, shear, curve, lattice or noise"),
+    }
+    g.done()?
+    out
+}
+
+// Lay a flat shape on another one, along `way`. What is above the plane of the
+// origin stays above, along the surface's own normal.
+priv fn draped(raw: Mesh, target: Mesh, way: V, steps: u64) -> Mesh fails { Wrong } {
+    let mesh = raw.clone()
+    for axis in [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), UP] { if axis.dot(way).abs() < 0.9 { mesh = sliced(mesh, axis, steps)? } }
+    let body = body_of(target)?
+    let (lo, hi) = box_of(target.points)
+    let far = hi.sub(lo).norm() * 4.0 + 10.0
+    let normals = soft_normals(body.mesh)
+    for p in mut mesh.points {
+        let high = -p.dot(way)
+        let from = p.add(way.mul(high)).sub(way.mul(far))
+        let (t, i) = body.rays.first(from, way, far * 4.0) ?? fail no("map_surface: a point misses the other shape")
+        let at = from.add(way.mul(t))
+        p = at.add(normal_at(body.mesh, normals, i, at).mul(high))
+    }
+    mesh.loose = true
+    mesh
+}
+priv fn soft_normals(t: Mesh) -> Vec<V> {
+    let n = Vec.filled<V>(t.points.len(), V {})
+    for f in t.faces { let a = newell(t.points, f); for id in f { n[id] = n[id].add(a) } }
+    n
+}
+// The normal of the face, or a softer one when its corners agree.
+priv fn normal_at(t: Mesh, n: Vec<V>, i: u64, p: V) -> V {
+    let f = t.faces[i]
+    let own = newell(t.points, f).unit()
+    for id in f { if n[id].unit().dot(own) < 0.9 { return own } }
+    let (a, b, c) = (t.points[f[0]], t.points[f[1]], t.points[f[2]])
+    let (x, y, z) = (c.sub(b).cross(p.sub(b)).dot(own), a.sub(c).cross(p.sub(c)).dot(own), b.sub(a).cross(p.sub(a)).dot(own))
+    n[f[0]].unit().mul(x).add(n[f[1]].unit().mul(y)).add(n[f[2]].unit().mul(z)).unit()
+}
+
+// Roll a flat shape around an axis onto the side of another one: x goes
+// around, y goes along the axis, z stands out.
+priv fn rolled(raw: Mesh, target: Mesh, axis: V, offset: f64, foot: str, start: f64, span: f64, steps: u64) -> Mesh fails { Wrong } {
+    let mesh = sliced(raw, v(1.0, 0.0, 0.0), std.num.max(steps, 12))?
+    let (lo, hi) = box_of(mesh.points)
+    let body = body_of(target)?
+    let (a, b) = box_of(target.points)
+    let mid = a.add(b).mul(0.5)
+    let (u, w) = if axis.z > 0.5 { (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)) } else if axis.x > 0.5 { (v(0.0, 1.0, 0.0), UP) } else { (UP, v(1.0, 0.0, 0.0)) }
+    let reach = b.sub(a).norm()
+    let radius: f64 = 0.0
+    for p in target.points { let q = p.sub(mid); radius = radius.max(q.sub(axis.mul(q.dot(axis))).norm()) }
+    let (long, c) = (hi.x - lo.x, (lo.x + hi.x) * 0.5)
+    let turn = if span != 0.0 { span * std.f64.PI / 180.0 / long.max(1.0e-9) } else { 1.0 / radius.max(1.0e-9) }
+    let low = match foot { "base" => lo.z, "center" => (lo.z + hi.z) * 0.5, "top" => hi.z, _ => fail no("anchor is base, center or top") }
+    for p in mut mesh.points {
+        let t = start * std.f64.PI / 180.0 + (p.x - c) * turn
+        let out = u.mul(t.cos()).add(w.mul(t.sin()))
+        let line = mid.add(axis.mul(p.y))
+        let (d, _) = body.rays.first(line.add(out.mul(reach * 2.0)), out.mul(-1.0), reach * 4.0) ?? fail no("map_surface: a point misses the other shape")
+        p = line.add(out.mul(reach * 2.0 - d + p.z - low + offset))
+    }
+    mesh.loose = true
+    if mesh_volume(mesh) < 0.0 { for f in mut mesh.faces { f.reverse() } }
+    mesh
+}
+
+// A colour, with how much of it is seen when there is a fourth number.
+priv fn rgba_of(x: Value, what: str) -> (V, f64) fails { Wrong } {
+    if x is .List(l) { if l.len() == 4 { return (point_of(.List(l.slice(0, 3)), what)?, number_of(l[3], what)?) } }
+    (point_of(x, what)?, 1.0)
+}
+
+/// The words that change a shape.
+pub const CHANGES: str = "add union join cut sub diff subtract difference intersect intersection smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel chamfer round fillet inset panel extrude mat material color align on place_on mirror flip array pattern_linear radial pattern_radial taper twist bend noise deform map_surface shell solidify subsurf subdiv remesh repair bisect hull offset grid_on group pivot move translate rot rotate scale align_z0 flat smooth uv_box uv_planar uv_cyl box_uv unwrap uv triangulate weld decimate lod limit_tris boxify prepare merge intent tangents decal_anchor anchor"
