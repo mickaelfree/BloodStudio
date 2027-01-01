@@ -26,6 +26,7 @@ The text names solids, one on each line, and sends them through operations with 
 ```sh
 sculta-blood make examples/models/Pistolet.sculta -o build/pistol
 sculta-blood make sword.sculta -o build/sword --against drawing.png --from front
+sculta-blood pieces tank.sculta                 pieces, pivots and joints alone, in JSON, without painting: what a game asks at each build
 ```
 
 `make` writes `NAME.mesh` (Roblox shape file with its levels of detail), `NAME-color.png`, `-rough`, `-metal` and `-glow`, `-normal` after `detail`, `NAME.glb` with its colours, roughness, metal and glow, each piece under the one that holds it, and `NAME.json`: sizes, pivot, collision boxes (one cylinder for a wheel), pieces and joints, problems. Roblox numbers stay empty in it. It replaces its own earlier files, and ends with 2 when something is wrong. `studio/model` draws the result.
@@ -40,12 +41,12 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `rect2d circle2d ellipse2d slot2d regpoly2d superellipse lens`, `union2d cut2d intersect2d fillet2d chamfer2d offset2d` | flat drawings, for `extrude2d(drawing, h=)` |
 | `add cut intersect`, with `at=[...]`; `smooth_add smooth_cut smooth_intersect` | exact; a list `[a, b]` is a union. The others melt the shapes together |
 | `bevel(w)`, `bevel("top", w, segs=2)` | `sharp all vertical horizontal top bottom left right front back inner outer_rim top_rim rims along_x along_y seam between(a,b) on(face) sharp:45` |
-| `inset(faces, by, depth, mat=)`, `extrude(faces, d)`, `imprint(drawing, faces=)`, `grid_on(face, du=, dv=)` | panels, hollows, drawn faces, bars |
+| `inset(faces, by, depth, mat=)`, `hollow(faces, by, depth)`, `extrude(faces, d)`, `imprint(drawing, faces=)`, `grid_on(face, du=, dv=)` | panels, hollows with straight walls, drawn faces, bars |
 | `shell solidify offset subsurf remesh repair bisect` | hollow, thicker, larger, softer, one skin, mended, cut in half |
-| `array radial mirror flip inst scatter along(path, n= or step=)` | repeat; `along` puts copies on a path, their x ahead |
+| `array radial(n, r, at=) mirror flip inst scatter along(path, n= or step=)` | repeat; `along` puts copies on a path, their x ahead |
 | `taper twist bend noise deform(mode, …) map_surface(shape, mode="project"\|"wrap"\|"radial")` | deform |
-| `move rot scale align align_z0 on` | place |
-| `mat(name, color=(r,g,b), metal=, rough=, glow=, wear=, along=, faces=)`, `vcolor` | steel iron dark gold bronze white wood bark leather rubber stone leaf gem glow, or any name with a colour |
+| `move rot scale align align_z0 on`, `turn(axis, degrees, at=)` | place; `turn` goes around the middle of the shape |
+| `mat(name, color=(r,g,b), metal=, rough=, glow=, wear=, along=, faces=, fade=(r,g,b), picture="x.png", tile=4)`, `vcolor` | steel iron dark gold bronze white wood bark leather rubber stone leaf gem glow, or any name with a colour |
 | `detail(fine, reach=)` | the relief of a detailed shape, kept as a picture on this one; write it last |
 | `group("Lid")`, `pivot(x,y,z)` | an object of its own, and where it turns |
 | `hinge(name, on=, axis=, at=, low=, high=, speed=)` | the group `name` turns on the group `on`; degrees, and degrees by second. Without limits it turns for ever. `at=`: where its pivot goes; a list of places puts the same piece many times, `Roue1`, `Roue2`… |
@@ -92,6 +93,42 @@ sculta-blood draw car.sculta --scene --out car.svg
 | `glb`, `obj`, `stl` | `part` | the file |
 
 A mistake answers `{"ok":false,"line":2,"error":"…"}` and keeps the model that was there. Lengths, Z up, as in the text.
+
+## Changing a text by gestures
+
+```sh
+sculta-blood edit sword.sculta                                          what each line makes: pieces, values, settings, cost
+sculta-blood edit sword.sculta --do "pull Blade top 0.5"                what would change, nothing is written
+sculta-blood edit sword.sculta --do "pull Blade top 0.5" --do "round Blade sharp 0.1" --write
+sculta-blood edit sword.sculta --undo                                   and --redo
+```
+
+A gesture changes the line of its piece and keeps every other byte: notes, spaces, rules. It changes the number that already says it (a length, `at=`, the last `move`, a rule's own place, a setting used nowhere else) before it adds an operation, and the same gesture at the same place changes the last one.
+
+| Gesture | What it writes |
+|---|---|
+| `move PIECE X Y Z`, `turn PIECE z 30` | the place, or `move(...)`; `turn("z", 30)`, around its own middle |
+| `pull PIECE FACE BY` | a length or a radius, the other side stays; else `extrude(...)` |
+| `hollow PIECE FACE BORDER DEPTH`, `inset` | straight walls, or slanted ones. A depth below 0 comes out |
+| `hole PIECE X,Y,Z RADIUS [DEPTH]` | `cut(cyl(...))`, straight into the face; without a depth, through |
+| `round PIECE SIDE WIDTH`, `bevel` | a width of 0 takes it away |
+| `row PIECE 4 2 0 0`, `ring PIECE 6 z [X,Y,Z]`, `mirror PIECE x [AT]` | `array`, `radial`, `mirror` |
+| `join A B`, `cut A B` | `add(_B)`, `cut(_B)`: B stays in the text, hidden, above A |
+| `paint PIECE mat=wood color=#8a5a34 fade=#f2c53d wear=0.5 picture=textures/x.png tile=4 faces=top` | its `mat(...)`, one value at a time; `color=` with nothing takes it away |
+| `knob NAME VALUE`, `name PIECE STEP VALUE NAME` | a setting; a number that becomes one |
+| `set PIECE STEP VALUE TEXT`, `drop PIECE STEP`, `text PIECE WORDS` | one value, one operation, the whole line |
+| `add NAME WORDS`, `copy PIECE X Y Z`, `rename`, `delete` | lines. `add` on a file that is not there begins it |
+
+`FACE` is `top bottom left right front back` or a place, `X,Y,Z`; so is `SIDE`, with the words of `bevel`. In the text a place is `near=(x,y,z)`, or a list of them, for `bevel round inset hollow extrude mat`: the closest face, or the closest side with what carries it on, such as a whole rim.
+
+The answer is JSON: `finding` (`CHANGED WOULD_CHANGE NO_CHANGE SHOWN UNDONE REDONE`, or `REFUSED CONFLICT CHANGED_SINCE NOTHING_TO_UNDO` with status 2 and nothing written), `revision`, `changes` line by line, `lines` with their values, `cost`, and `doubled`: faces of two pieces in one plane. `--at REVISION` refuses when the text changed meanwhile, `--by NAME` signs, `--drag KEY` joins the gestures of one pull in one undo. 200 undos are kept in `.studio/` of the game. A change by hand is never taken back. `--mesh FILE` writes the faces for a program that draws them, `--far` shows the lightest level.
+
+A number on a line of its own is a setting. A note after it says how far it goes: `Height = 5  # 3 à 9 pas 0.5 : of the trunk`.
+
+```sh
+sculta-blood family tree.sculta Height=3,5,8 Seed=1,2,3,4 -o trees.png     every mix in one picture, 24 at most
+sculta-blood compare sword.sculta drawing.png --from front                 the overlap with a drawing, without painting
+```
 
 ## A file from elsewhere
 

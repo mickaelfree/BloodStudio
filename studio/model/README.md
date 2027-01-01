@@ -10,6 +10,32 @@ studio-model build/chest Coffre --open -70                      turns the other 
 
 It reads only these files, and needs no Roblox number. `build/studio proof models` builds and draws all the models of `examples/models`.
 
+## By hand, in the window
+
+`studio desk GAME`, then Plus, Sculpter un modèle (or Ctrl K, « sculpter »). Every gesture is one line given to [`sculta-blood edit`](../../sculta/README.md#changing-a-text-by-gestures): what the hand does, a command or another program can do, and each sees what the other did.
+
+| Gesture | Pointer | Keyboard |
+| --- | --- | --- |
+| choose a piece | touch it, or its name | Tab to the list, Up, Down |
+| Déplacer | pull it, or an arrow; Shift: upwards; Ctrl: a fifth of a step | D, arrows, Page |
+| Tourner | pull an arrow sideways: 15 degrees, 1 with Ctrl | T, arrows, Page |
+| Tirer a face | pull it | G, N the next face, Up, Down |
+| Arrondir a side | touch it, pull | R, N the next side, Up, Down |
+| Creuser, Trou | touch a face, pull inwards; or pull to widen | E or O, N, Up, Down |
+| Peindre | a colour or a matter, then touch | P, Tab, Enter |
+| double, join, cut, in a row, in a ring, mirror | buttons at the right | Ctrl D, Delete; Tab, Enter |
+| a number | its box, or − and + | Enter, Up, Down |
+| a number that becomes a setting of the model | its box, then Réglage | the same |
+| settings, family, cost, light copy, drawing behind | Modèle | Tab, arrows on a bar |
+| turn the view, slide, zoom; straight from a side | pull the ground, right button, wheel; Face, Droite… | Ctrl and arrows, + −, C |
+| undo, redo, back to the game | buttons | Ctrl Z, Ctrl Y, Ctrl W |
+
+What another program writes in the text appears in half a second, its pieces ringed in green. Undo takes back the gestures of everybody, the last one first.
+
+Measured on 4 cores without a graphics card, window of 1280 x 800, from the real pointer to the screen, the command run at each step: 27 ms for a model of three pieces. The command alone: 4 ms for an axe of 6 pieces, 40 ms for the tank of 19 pieces and 7,172 triangles; a step on the tank takes about 65 ms, over the 50 that were wanted. These times are of a machine that does nothing else: beside the whole test suite a step took 74 ms, so the test only refuses 250.
+
+Limits. The colours here are flat: brush, wear and laid pictures are seen in Le voir peint (the real `studio model`). Only the pieces of the text are moved, not the joints of a vehicle. A face of a round piece is pulled as its radius. Two undos of the same model in two windows share one list. Examples: `studio/desk/exemples/sculpter-*.gestes`.
+
 ## A vehicle
 
 ```sh
@@ -28,6 +54,18 @@ In the place, each piece is a `MeshPart` with:
 - `Peinture`, a `SurfaceAppearance`. Its numbers are empty until the owner sends the files.
 
 A piece that another one holds without a joint, as in a file from elsewhere, has a `Weld` in place of the `Motor6D` and its limits.
+
+## In a game being made
+
+`studio build` makes blocks of each `models/NAME.sculta`, because a `MeshPart` is nothing without its number of Roblox. A model with a `hinge` or a `slide` keeps its pieces there: `studio-model blocks` writes them (`blocks.blood`).
+
+- Each piece is a `Part` of its whole size, invisible, that touches nothing. Its blocks are inside it, each on a `Weld` named `Tient`. A piece with many places `at=` is there at each one: `Roue1`, `Roue2`…
+- Names, paths, `Motor6D`, `Limites` and attachments are those of the `.rbxm`: the kit `vehicule` moves both the same way. So it also turns with the model in a file `.place`, by quarters or at any angle.
+- The blocks touch, not the `Choc` of the `.rbxm`, and they have the weight of their size: `weight()` is not kept. Everything is anchored.
+- The answer of `studio build` says it in `lost`, that of `studio game` in `lost_models`. To have the real shapes: `studio model DIR NAME --place`, then the numbers.
+- 3000 blocks at most for one model, all its pieces counted. Past that, or for a piece too thin, the answer says to change `# detail`.
+
+A model without a joint is one pile of blocks, as before.
 
 ## The shape stays in the place
 
@@ -70,5 +108,7 @@ This comes from the list of properties of Roblox, not from a trial in Roblox. A 
 `build/studio proof models` builds and draws all the models, then runs the tests of this folder on the tank: another wheel leaves the other pieces, every pivot and the outline as they were once the place is read again; one body in three matters keeps its shape; in the simulator the turret aims, the gun recoils, the wheels turn, and at each step every piece is on its joint.
 
 `blood test model_view -k elsewhere -k norm` (`gltf_tests.blood`): a car of five objects and three matters that no program of ours wrote, with a mirrored wheel and one placed by a matrix. Read and written by `sculta`, the second reader finds it the same; put in a place, imported as a game, built and opened again, its files and its drawing are the same bytes; with one wheel changed, the other pieces and every pivot stay.
+
+`blocks_tests.blood`: a cart placed straight, by a quarter and leaning keeps its four wheels on their joints; the tank in blocks has the 17 joints of its `.rbxm`, and aims, fires and rolls in the simulator with the kit.
 
 `studio model DIR NAME --place` also writes the `.rbxm`.
