@@ -30,7 +30,8 @@ fail() { echo "studio_render: $1" >&2; exit 1; }
 # Name, camera, objects (/those in view), forms and pictures missing, then the largest mean
 # difference with Rustudio 0.11.5, in hundredths of a level out of 255, and
 # options: with --ranked each grain is the one of Rustudio. The
-# reference pictures were made once from the same invented places.
+# reference pictures were made once from the same invented places. The one of
+# `blast` used our made-up pictures in place of those of Studio.
 subjects="forms 0,18,34,0,-22 11 0 60
 textures 0,20,34,0,-26 34 0 95
 materials 0,26,34,0,-35 46 0 120
@@ -47,6 +48,7 @@ far 0,14,40,0,-8 31 0 60
 terrain 0,60,110,0,-30 14 0 160
 marks 3,13,26,6,-16 12 0 80
 effects 0,18,34,0,-22 4 0 110
+blast 0,14,44,0,-10 3 0 50 --ranked --time 0.251
 particles 0,16,26,0,-32 16 0 70 --ranked --time 3.001
 blur 0,12,42,0,-12 26 0 50
 rays -34,4,4,262,14 26/21 0 50

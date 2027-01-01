@@ -27,6 +27,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `effects.blood` | Particules, faisceaux, traînées. |
 | `day.blood` | Le ciel et les effets d'image, objet par objet. |
 | `after.blood` | Flou, rayons du soleil et profondeur de champ, sur l'image entière. |
+| `blast.blood` | `Explosion` : ses cinq gerbes, et des images inventées. |
 | `changes.blood` | Effets et lumières qu'un script crée, change ou appelle pendant Play. |
 | `terrain.blood`, `terrain_table.blood` | Le terrain : cubes de `SmoothGrid`, surface, eau, couleurs des matières. |
 | `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
@@ -112,15 +113,16 @@ offset ID X
 gone ID
 ```
 
-- `CLASSE` : `ParticleEmitter`, `Fire`, `Smoke`, `Sparkles`, `Beam`, `Trail`, `PointLight`, `SpotLight` ou `SurfaceLight`.
+- `CLASSE` : `ParticleEmitter`, `Fire`, `Smoke`, `Sparkles`, `Explosion`, `Beam`, `Trail`, `PointLight`, `SpotLight` ou `SurfaceLight`.
 - `fx` dit l'état complet : une propriété absente a sa valeur habituelle. La même ligne avec d'autres valeurs change l'effet, et les grains déjà partis restent.
 - Les valeurs s'écrivent comme `rbxl` les donne : `Size=0 1 0 1 0 0`, `Color=0 1 0 0 0 1 0 0 1 0`, `EmissionDirection=5`, `Texture=rbxassetid://12`.
+- `Explosion` : `PIECE` vaut -1, et `Position=X Y Z` dit où. Elle éclate une fois. Après `gone`, ce qu'elle a lancé finit de voler.
 - En plus : `At=` la place d'un `Attachment` sur la pièce (`CFrame`) ; `Anchored=true` si la pièce est ancrée ; `From=ID` si la pièce est un clone, pour remplacer la copie de cet effet ; `Part0= At0= Part1= At1=` les deux bouts d'un `Beam` ou d'un `Trail`.
 - `emit`, `clear` et `offset` sont `Emit`, `Clear` et `SetTextureOffset`. Ils agissent à l'image suivante, dans l'ordre. `forward` est `FastForward`, que Roblox réserve aux plugins.
 - Avec -1 comme `PIECE`, `CLASSE` est aussi `Lighting`, `Sky`, `Atmosphere`, `BloomEffect`, `ColorCorrectionEffect`, `BlurEffect`, `SunRaysEffect` ou `DepthOfFieldEffect`. La première ligne `Lighting` remplace tout le ciel du fichier ; les autres suivent une par une. `gone` enlève l'objet.
 - `look PIECE MATIERE REFLET` change la matière (son numéro dans Roblox) et `Reflectance`. Une pièce qui montre sa propre image la garde.
 - `world.duplicate_form(de, id)` copie une pièce sans ses lampes ni ses effets ; `copy` les copie.
-- Après `fx`, appeler `stage.changed`. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
+- Après `fx` ou `look`, appeler `stage.changed`. `stage.load` n'est utile que si des fichiers arrivent. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
 - Une lumière créée, changée ou éteinte se voit à l'image suivante : seuls les cubes qu'elle touche sont refaits. Un objet qui bouge garde l'ancienne ombre des lampes au plus 30 images.
 - Une ligne `fx` coûte moins de 0,1 ms. Un effet à plus de 1 024 studs de la caméra est arrêté.
 
@@ -128,7 +130,7 @@ Dans le programme d'essai, `--steps S` fait passer S secondes à chaque ligne vi
 
 ## Écart avec Rustudio 0.11.5
 
-Vingt-deux jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Vingt-trois jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -144,6 +146,7 @@ Vingt-deux jeux inventés, même caméra, 960 x 540, sans carte graphique. L'éc
 | Rayons du soleil | 0,18 | 0,10 % | 0,00 % | Rien de visible. |
 | Profondeur de champ | 0,35 | 0,47 % | 0,07 % | Rien de visible. |
 | Particules | 0,48 | 0,53 % | 0,01 % | Rien de visible : quinze réglages, comparés grain par grain. |
+| Explosion | 0,24 | 0,42 % | 0,03 % | Rien de visible, avec les mêmes images inventées des deux côtés (480 x 270). |
 | Effets joués par un script | 0,42 | 0,25 % | 0,00 % | Rien de visible : traînées, faisceau, `Emit`, lumière créée. |
 | Atmosphère | 0,24 | 0,13 % | 0,02 % | Rien de visible. |
 | Couleurs et halo | 0,32 | 0,39 % | 0,06 % | Rien de visible. |
@@ -188,8 +191,8 @@ Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine
 - Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus. `TrussPart` : une boîte.
 - `SurfaceGui` courbé, écran porté par un `Model`, `ZIndex` entre écrans.
 - Les images des matières de Roblox (herbe, bois, brique...) : seule leur couleur moyenne est là. Les `MaterialVariant` du jeu sont dessinés avec leurs images.
-- Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace.
-- `Explosion`, `ForceField` autour d'un personnage.
+- Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace. Pour `Explosion` aussi, les images sont inventées : mouvement, taille et couleurs suivent Rustudio, pas le détail du feu.
+- `ForceField` autour d'un personnage.
 - Ombres des lampes dans le style Realistic, personnages animés.
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.
