@@ -84,7 +84,7 @@ build/studio undo games/Mine --by ana                                           
 
 ## Réponse
 
-Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_files`), `project`, `revision`, `finding`, `evidence` (chemins dans le jeu), `next` (la commande utile suivante, ou vide). Un refus a aussi `error`, une phrase. Codes : 0 fait, 1 fichier inaccessible, 2 refusé.
+Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_files`), `project`, `revision`, `finding`, `evidence` (chemins dans le jeu), `next` (la commande utile suivante, ou vide). Un refus a aussi `error`, une phrase. `folder` est le dossier réel du jeu : deux copies identiques ont le même nom et la même révision, et seul lui les distingue. Une révision lue dans l'une vaut dans l'autre tant que leurs fichiers sont les mêmes ; sinon, `CONFLICT`. Codes : 0 fait, 1 fichier inaccessible, 2 refusé.
 
 `revision` résume le contenu de tous les fichiers du jeu : mêmes fichiers, même révision, sur toute machine. Un changement fait par un autre programme la change aussi.
 
@@ -101,6 +101,7 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `BREAKS_GAME` | après ce changement, ou cette annulation, `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
 | `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses ; il est déjà pris ; ces deux fonctions ne sont pas la même |
+| `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 32 pour `studio.kits`, 256 pour la place ; `error` dit sa taille |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 | `BUSY` | une autre commande écrit depuis plus de dix secondes |
 
@@ -128,7 +129,7 @@ Dans un jeu reçu de Roblox, un changement devient des lignes de `changes/studio
 
 ### `state DOSSIER [--since CURSEUR] [--limit N]`
 
-Ne change rien. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `since` contient les événements d'après ce curseur, `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
+Ne change rien, sauf réparer une écriture coupée. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `since` contient les événements d'après ce curseur, `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
 
 ### `query DOSSIER [filtres] [--sort CLÉ[:desc]] [--limit N] [--after PLUS] [--full]`
 
@@ -220,7 +221,7 @@ Annuler : `undo`.
 
 - `studio.ids`, à versionner : les identités.
 - `.studio/`, local, ignoré par Git : le journal. Le supprimer perd l'historique, pas le jeu.
-- Une commande tuée pendant l'écriture est annulée ou finie par la suivante.
+- Une commande tuée pendant l'écriture est annulée ou finie par la suivante, quelle qu'elle soit, même `state` ou `query`, dès le premier changement du jeu. La réponse a alors `repaired` : `TAKEN_BACK` (le jeu est comme avant) ou `FINISHED` (le changement est entier). Un `undo` qui suit une coupure rend l'état d'avant elle, et rien de plus.
 
 ## Taille des réponses
 
