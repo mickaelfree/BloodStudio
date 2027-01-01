@@ -276,6 +276,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
 | `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
+| `build/studio chemins JEU` | calcule par où passer dans la carte, montre ce qu'on n'atteint jamais et où l'on tombe sans retour, et l'écrit pour le jeu | écrit code/server/CheminsCarte.blood et une image |
+| `build/studio chemins JEU places coffre` | propose les meilleures places d'un coffre, d'un ennemi ou d'un guet : loin, caché, en hauteur | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
 | `build/studio share JEU` | envoie tes changements sur Git, pour les autres | une version dans Git, et en ligne |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
