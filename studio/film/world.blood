@@ -16,6 +16,57 @@ priv struct Two { x: f32, y: f32 }
 @derive(Copy)
 priv struct Board { game: u64, id: i32, above: bool, points: Two, asked: Two, size: Two }
 
+/// The elements of one screen. While none is turned, `flat` draws only what changed.
+pub struct Pane { pile: render.Pile, flat: panels.Sheet, stale: bool = true }
+pub fn Pane.new() -> Pane { Pane { pile: render.Pile.new(), flat: panels.Sheet.new() } }
+pub fn Pane.put(mut p: Pane, mut album: panels.Album, line: [str]) {
+    let was = p.pile.turned()
+    p.flat.put(mut album, p.pile.put(line))
+    if was && !p.pile.turned() { p.flat.renew() }
+    p.stale = true
+}
+pub fn Pane.drop(mut p: Pane, id: u64) {
+    let was = p.pile.turned()
+    p.pile.drop(id)
+    p.flat.drop(id)
+    if was && !p.pile.turned() { p.flat.renew() }
+    p.stale = true
+}
+fn Pane.dirty(p: Pane) -> bool { if p.pile.turned() { p.stale } else { p.flat.dirty() } }
+fn Pane.renew(mut p: Pane) { p.stale = true; p.flat.renew() }
+/// Draws what changed: `w` x `h` points of the screen on `pw` x `ph` of the picture.
+pub fn Pane.paint(mut p: Pane, mut album: panels.Album, mut easel: render.Easel, mut px: [u8], w: i32, h: i32, pw: i32, ph: i32) needs { std.sys.Fs } {
+    if !p.pile.turned() {
+        let packet = p.flat.picture(mut album, w, h, -1.0, -1.0)
+        if packet.len() > 0 { let _ = easel.paint(packet.view_of(), mut px, pw, ph, pw.to_f32() / w.to_f32(), ph.to_f32() / h.to_f32()) }
+        return
+    }
+    if !p.stale { return }
+    p.stale = false
+    for i in 0u64..px.len() { px[i] = 0 }
+    for l in p.pile.layers(w, h, pw, ph) {
+        let sheet = panels.Sheet.new()
+        for cells in l.cells { sheet.put(mut album, [c.clone() for c in cells]) }
+        let layer = Vec.filled<u8>(l.pw.to_u64() * l.ph.to_u64() * 4, 0)
+        let packet = sheet.picture(mut album, l.w, l.h, -1.0, -1.0)
+        if packet.len() > 0 { let _ = easel.paint(packet.view_of(), mut layer, l.pw, l.ph, l.pw.to_f32() / l.w.to_f32(), l.ph.to_f32() / l.h.to_f32()) }
+        l.over(layer, mut px, pw, ph)
+    }
+}
+// Pictures that came: all that is flat is told, and what is turned is drawn again.
+fn load_all(mut album: panels.Album, mut panes: Vec<Pane>, folder: str) needs { std.sys.Fs } {
+    while true {
+        let flats = Vec.new<panels.Sheet>()
+        for p in mut panes { flats.push(std.mem.replace(mut p.flat, panels.Sheet.new())) }
+        let more = album.load(mut flats, folder)
+        for i in 0u64..panes.len() {
+            panes[panes.len() - 1 - i].flat = flats.pop() ?? panels.Sheet.new()
+        }
+        for p in mut panes { if p.flat.dirty() { p.stale = true } }
+        if !more { return }
+    }
+}
+
 pub struct Decor {
     pub world: render.World,
     // The numbers of studio play for the parts of the file: 1 is the first.
@@ -23,12 +74,14 @@ pub struct Decor {
     // A hidden part of each form of PartType.
     pub forms: Vec<i32>,
     priv boards: Vec<Board>,
-    priv sheets: Vec<panels.Sheet>,
+    priv sheets: Vec<Pane>,
     priv album: panels.Album,
     // The numbers of pictures are those of one album: one easel for each.
     priv easel: render.Easel,
     pub front: render.Easel,
-    pub gui: panels.PlayGui,
+    // The screen of the player, alone in its list.
+    priv gui: Vec<Pane>,
+    priv pictures: panels.Album,
     // Players, in the order of their pieces.
     pub names: Vec<str>,
     // Points of the picture for one of the screen of the game.
@@ -85,7 +138,7 @@ pub fn Decor.new(data: [u8], folder: str, scale: f32) -> Decor needs { std.sys.F
         world.effects = render.Effects.new()
         world.lamps.clear()
         world.marks.clear()
-        Decor { world, parts, forms, boards: [], sheets: [], album: panels.Album.new(), easel: letters()?, front: letters()?, gui: panels.PlayGui.new(), names: [], scale }
+        Decor { world, parts, forms, boards: [], sheets: [], album: panels.Album.new(), easel: letters()?, front: letters()?, gui: [Pane.new()], pictures: panels.Album.new(), names: [], scale }
     } catch { rbxl.Bad { reason } => fail Sorry { why: "le jeu ne s'ouvre pas : $reason" }, _ => ? }
 }
 
@@ -110,14 +163,16 @@ pub fn Decor.change(mut s: Decor, line: str) {
     let f = line.split("\t")
     if f.len() < 2 { return }
     match f[0] {
-        "gui" => { let _ = s.gui.apply(line) },
+        "gui" => { s.gui[0].put(mut s.pictures, f) },
         "gone" => {
             // Elements of the screen and parts share this word.
-            if !s.gui.apply(line) { s.world.drop(s.id_of(f[1])) }
+            let id = std.num.parse_u64(f[1]) ?? 0
+            if id >= 1000000000 { s.gui[0].drop(id); return }
+            s.world.drop(s.id_of(f[1]))
             let _ = s.world.follow("gone\t${s.id_of(f[1])}")
             s.moved = true
         },
-        "unheld" => { s.world.drop(s.id_of(f[1])); s.moved = true },
+        "unheld" | "unworn" => { s.world.drop(s.id_of(f[1])); s.moved = true },
         "part" | "look" | "emit" | "clear" | "forward" | "offset" | "unmark" => {
             let _ = s.world.follow(std.text.join([if i == 1 { "${s.id_of(f[1])}" } else { f[i].clone() } for i in 0u64..f.len()], "\t"))
             s.moved = true
@@ -211,7 +266,7 @@ priv fn Decor.board(mut s: Decor, f: Vec<str>) {
     for b in s.boards { if b.game == game { return } }
     let none = Two { x: 0.0, y: 0.0 }
     s.boards.push(Board { game, id, above: face == render.ABOVE, points, asked: none, size: none })
-    s.sheets.push(panels.Sheet.new())
+    s.sheets.push(Pane.new())
 }
 
 /// Orders for the game: the size at which each board is seen from here.
@@ -253,9 +308,15 @@ pub fn Decor.missing(s: Decor) -> Vec<str> {
     ["U+${code_text(c)}" for c in out]
 }
 
+/// Draws the screen of the player on a layer: blue first, the first row at the top.
+pub fn Decor.screen(mut s: Decor, folder: str, mut layer: [u8], w: i32, h: i32, pw: i32, ph: i32) needs { std.sys.Fs } {
+    load_all(mut s.pictures, mut s.gui, folder)
+    s.gui[0].paint(mut s.pictures, mut s.front, mut layer, w, h, pw, ph)
+}
+
 /// Draws the boards that changed.
 pub fn Decor.paint(mut s: Decor, folder: str) needs { std.sys.Fs } {
-    while s.album.load(mut s.sheets, folder) {}
+    load_all(mut s.album, mut s.sheets, folder)
     for i in 0u64..s.boards.len() {
         let b = s.boards[i]
         if b.size.x < 1.0 || b.size.y < 1.0 { continue }
@@ -267,8 +328,7 @@ pub fn Decor.paint(mut s: Decor, folder: str) needs { std.sys.Fs } {
         if !s.sheets[i].dirty() { continue }
         let picture = mesh.Picture { width: pw.to_u32(), height: ph.to_u32(), pixels: Vec.filled<u8>(pw.to_u64() * ph.to_u64() * 4, 0) }
         s.sheets[i].renew()
-        let packet = s.sheets[i].picture(mut s.album, b.size.x.ceil().to_i32(), b.size.y.ceil().to_i32(), -1.0, -1.0)
-        let _ = s.easel.paint(packet.view_of(), mut picture.pixels, pw, ph, pw.to_f32() / b.size.x, ph.to_f32() / b.size.y)
+        s.sheets[i].paint(mut s.album, mut s.easel, mut picture.pixels, b.size.x.ceil().to_i32(), b.size.y.ceil().to_i32(), pw, ph)
         let _ = s.world.paint(b.id, move picture, true)
     }
 }

@@ -223,7 +223,7 @@ Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
 
 La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une copie du dépôt : sans ces fichiers, `blood check`, `blood lint`, les essais Python restants et deux essais de `desk` passent. Restent :
 
-- `studio/native/luau.cpp`, tant que la machine Luau en C++ sert de témoin (`tools/build_luau.py`, `studio/proof/make.blood`) ;
+- `studio/native/luau.cpp`, tant que la machine Luau en C++ sert de témoin (`tools/outils/luau.blood`, `studio/proof/make.blood`) ;
 - `tests/sim/gui/window/Screens.client.luau`, lu par `parity_tests.blood`.
 
 ## Règles tenues
