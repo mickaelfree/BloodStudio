@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The families of faults that have one right answer. Each one is a shape of the
+// program, read in its tree and never in its names; what it gives is only a
+// proposal, kept when the play that failed passes, and every other one with it.
+namespace cause
+
+/// A correction: the whole new text of one script, and what to say of it.
+pub struct Fix { pub family: str, pub file: str, pub line: u64, pub why: str, pub text: str }
+
+/// A script of the game, read.
+pub struct Code { pub file: str, pub text: str, pub luau: bool, pub side: str, tree: convert.Tree, lines: Vec<str> }
+
+pub fn code_of(file: str, text: str) -> Option<Code> {
+    let luau = !file.ends_with(".blood")
+    if !luau && !convert.is_exact(text) { return .None }
+    let tree = convert.read_any(text, luau) catch { convert.Refused { .. } => return .None }
+    let client = file.starts_with("code/client") || file.contains("StarterPlayer") || file.contains("StarterGui") || file.contains(".client.")
+    .Some(Code { file: file.clone(), text: text.clone(), luau, side: if client { "joueur" } else if file.starts_with("code/shared") || file.contains("ReplicatedStorage") { "commun" } else { "serveur" }, tree, lines: [l.clone() for l in text.split("\n")] })
+}
+
+// ---------------------------------------------------------------- reading
+
+fn Code.kind(c: Code, id: u64) -> convert.Kind { c.tree.nodes[id].kind }
+fn Code.path(c: Code, id: u64) -> str { path(c.tree, id) }
+fn Code.line(c: Code, id: u64) -> u64 { c.tree.nodes[id].line }
+fn Code.statements(c: Code, block_: u64) -> Vec<u64> { [k for k in c.tree.nodes[block_].kids if !(c.tree.nodes[k].kind is .Comment | .Blank | .TypeDecl)] }
+
+/// `a:f(x)`, and `a.f(x)` of Blood: the object, the name and the arguments. NONE: a plain function.
+priv struct Said { on: u64, name: str, args: Vec<u64> }
+priv const NOBODY: u64 = std.u64.MAX
+fn Code.said(c: Code, id: u64) -> Option<Said> {
+    let n = c.tree.nodes[id]
+    if n.kind == .CallStmt { return c.said(n.kids[0]) }
+    if n.kind == .Method { return .Some(Said { on: n.kids[0], name: n.text.clone(), args: args_of(c.tree, id) }) }
+    if n.kind != .Call { return .None }
+    let f = c.tree.nodes[n.kids[0]]
+    if f.kind == .Field { return .Some(Said { on: f.kids[0], name: f.text.clone(), args: args_of(c.tree, id) }) }
+    if f.kind == .Name { return .Some(Said { on: NOBODY, name: f.text.clone(), args: args_of(c.tree, id) }) }
+    .None
+}
+
+priv fn Code.under(c: Code, id: u64, mut out: Vec<u64>, functions: bool) {
+    out.push(id)
+    if c.kind(id) == .Func && !functions { return }
+    for k in c.tree.nodes[id].kids { c.under(k, mut out, functions) }
+}
+/// Every node below. Without FUNCTIONS, what another function does is left out.
+fn Code.all(c: Code, id: u64, functions: bool) -> Vec<u64> { let out = Vec.new<u64>(); for k in c.tree.nodes[id].kids { c.under(k, mut out, functions) }; out }
+
+/// Does time pass in this statement?
+fn Code.waits(c: Code, id: u64) -> bool {
+    let out = Vec.new<u64>()
+    c.under(id, mut out, false)
+    for k in out { if c.said(k) is .Some(s) { if c.kind(k) != .CallStmt && (s.name is "wait" | "Wait" | "WaitForChild" || s.name.ends_with("Async") || s.name is "InvokeClient" | "InvokeServer") { return true } } }
+    false
+}
+
+/// The function that a value is: written there, or named.
+fn Code.function(c: Code, id: u64) -> Option<u64> {
+    if c.kind(id) == .Func { return .Some(id) }
+    if c.kind(id) != .Name { return .None }
+    let (name, found): (str, Option<u64>) = (c.tree.nodes[id].text.clone(), .None)
+    for n in c.tree.nodes { if n.kind == .LocalFn && n.text == name { if found.is_some() { return .None }; found = .Some(n.kids[0]) } }
+    found
+}
+fn Code.params(c: Code, func: u64) -> Vec<str> { [c.tree.nodes[k].text.clone() for k in c.tree.nodes[c.tree.nodes[func].kids[0]].kids] }
+
+/// The functions that this signal starts: `x.Touched:Connect(f)`.
+priv struct Heard { on: u64, signal: str, func: u64, call: u64 }
+fn Code.heard(c: Code) -> Vec<Heard> {
+    let out = Vec.new<Heard>()
+    for id in 0u64..c.tree.nodes.len() {
+        let n = c.tree.nodes[id]
+        if n.kind is .Call | .Method {
+            let .Some(s) = c.said(id) else { continue }
+            if !(s.name is "Connect" | "Once") || s.on == NOBODY || s.args.len() != 1 || c.kind(s.on) != .Field { continue }
+            if c.function(s.args[0]) is .Some(f) { out.push(Heard { on: c.tree.nodes[s.on].kids[0], signal: c.tree.nodes[s.on].text.clone(), func: f, call: id }) }
+        }
+        if n.kind == .Assign && c.tree.nodes[n.kids[0]].kids.len() == 1 {
+            let target = c.tree.nodes[n.kids[0]].kids[0]
+            if c.kind(target) == .Field && c.tree.nodes[target].text == "OnServerInvoke" { if c.function(c.tree.nodes[n.kids[1]].kids[0]) is .Some(f) { out.push(Heard { on: c.tree.nodes[target].kids[0], signal: "OnServerInvoke", func: f, call: id }) } }
+        }
+    }
+    out
+}
+
+/// What a name was given when it was declared, when that happens once.
+fn Code.given(c: Code, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for n in c.tree.nodes {
+        if n.kind != .Local || n.kids.len() < 2 { continue }
+        let (names, values) = (c.tree.nodes[n.kids[0]].kids.clone(), c.tree.nodes[n.kids[1]].kids.clone())
+        for i in 0u64..names.len() { if c.tree.nodes[names[i]].text == name { if found.is_some() || i >= values.len() { return .None }; found = .Some(values[i]) } }
+    }
+    found
+}
+
+/// The name of the object in the game: `X:WaitForChild("Buy")`, `X.Buy`, or `buy.Name = "Buy"`.
+fn Code.thing(c: Code, id: u64) -> str {
+    let n = c.tree.nodes[bare(c.tree, id)]
+    if n.kind == .Field { return n.text.clone() }
+    if c.said(bare(c.tree, id)) is .Some(s) { if s.name is "WaitForChild" | "FindFirstChild" && !s.args.is_empty() && c.kind(s.args[0]) == .Str { return c.tree.nodes[s.args[0]].text.clone() } }
+    // `remote("Buy")`: a function of this script that makes it, and gives it this name.
+    if c.said(bare(c.tree, id)) is .Some(s) { if s.on == NOBODY && s.args.len() == 1 && c.kind(s.args[0]) == .Str && c.named_by(s.name) { return c.tree.nodes[s.args[0]].text.clone() } }
+    if n.kind != .Name { return "" }
+    for a in c.tree.nodes { if a.kind == .Assign { let (l, r) = (c.tree.nodes[a.kids[0]].kids[0], c.tree.nodes[a.kids[1]].kids[0]); if c.path(l) == "${n.text}.Name" && c.kind(r) == .Str { return c.tree.nodes[r].text.clone() } } }
+    if c.given(n.text) is .Some(v) { if c.kind(v) != .Name { return c.thing(v) } }
+    ""
+}
+
+// Does this function put its first argument in a Name?
+fn Code.named_by(c: Code, name: str) -> bool {
+    for n in c.tree.nodes {
+        if n.kind != .LocalFn || n.text != name { continue }
+        let first = c.params(n.kids[0])
+        for id in c.all(n.kids[0], false) { let a = c.tree.nodes[id]; if a.kind == .Assign && !first.is_empty() { if c.path(c.tree.nodes[a.kids[0]].kids[0]).ends_with(".Name") && c.path(c.tree.nodes[a.kids[1]].kids[0]) == first[0] { return true } } }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- writing
+
+priv fn margin(line: str) -> str { let i: u64 = 0; while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) { i += 1 }; line[0..i].clone() }
+
+/// Does this statement start its line, and nothing else with it?
+fn Code.alone(c: Code, statement: u64) -> bool {
+    let line = first_of(c.tree, statement)
+    if line == 0 || line > c.lines.len() || starts_closed(c.lines[line - 1]) { return false }
+    for b in 0u64..c.tree.nodes.len() {
+        let kids = c.tree.nodes[b].kids
+        if c.kind(b) != .Block || !kids.contains(statement) { continue }
+        for i in 0u64..kids.len() { if kids[i] != statement && c.kind(kids[i]) != .Blank && first_of(c.tree, kids[i]) <= line && last_of(c.tree, kids[i]) >= line { return false } }
+        // What opens the block is on a line above.
+        for up in c.tree.nodes { if up.kids.contains(b) { return up.line < line } }
+        return true
+    }
+    false
+}
+priv fn starts_closed(line: str) -> bool { let w = line.trim(); w.starts_with("}") || w.starts_with(")") || w.starts_with("end") || w.starts_with("else") }
+priv fn first_of(t: convert.Tree, id: u64) -> u64 { let least = t.nodes[id].line; for k in t.nodes[id].kids { let n = first_of(t, k); if n > 0 && (least == 0 || n < least) { least = n } }; least }
+priv fn last_of(t: convert.Tree, id: u64) -> u64 { let most = t.nodes[id].line; for k in t.nodes[id].kids { most = std.num.max(most, last_of(t, k)) }; most }
+
+/// The script with these lines before this statement, or nothing when it does not start its line.
+fn Code.before(c: Code, statement: u64, new: Vec<str>) -> str {
+    if !c.alone(statement) { return "" }
+    let line = first_of(c.tree, statement)
+    let out = c.lines[0..line - 1].to_vec()
+    for w in new { out.push("${margin(c.lines[line - 1])}$w") }
+    for l in c.lines[line - 1..c.lines.len()] { out.push(l.clone()) }
+    std.text.join(out, "\n")
+}
+
+/// The same condition, in the language of the script.
+fn Code.stop_if(c: Code, luau: str, blood: str, answer: str) -> str {
+    if c.luau { "if $luau then return${if answer.is_empty() { "" } else { " $answer" }} end" } else { "if $blood { return${if answer.is_empty() { " ()" } else { " $answer" }} }" }
+}
+fn Code.call(c: Code, on: str, name: str) -> str { if c.luau { "$on:$name" } else { "$on.$name" } }
+
+// ---------------------------------------------------------------- the families
+
+// A client gives a number that is taken from its money, and nobody looks at its sign.
+priv fn negative(c: Code, mut out: Vec<Fix>) {
+    if c.side != "serveur" { return }
+    for h in c.heard() {
+        if !(h.signal is "OnServerEvent" | "OnServerInvoke") { continue }
+        let (names, body) = (c.params(h.func), c.tree.nodes[h.func].kids[1])
+        let all = c.all(body, true)
+        for i in 1u64..names.len() {
+            let p = names[i].clone()
+            let (taken, looked) = (false, false)
+            for id in all {
+                let n = c.tree.nodes[id]
+                if n.kind == .Compound && n.text == "-" && c.path(n.kids[1]) == p { taken = true }
+                if n.kind == .Binary && n.text == "-" && c.path(n.kids[1]) == p { taken = true }
+                // Compared with a number, or given to a function that may look at it.
+                if n.kind == .Binary && n.text is "<" | "<=" | ">" | ">=" { for (a, b) in [(0u64, 1u64), (1, 0)] { if c.path(n.kids[a]) == p && c.kind(bare(c.tree, n.kids[b])) == .Number { looked = true } } }
+                if n.kind is .Call | .Method { for a in args_of(c.tree, id) { if c.path(a) == p { looked = true } } }
+                if n.kind == .Assign { for k in c.tree.nodes[n.kids[0]].kids { if c.path(k) == p { looked = true } } }
+            }
+            let first = c.statements(body)
+            if !taken || looked || first.is_empty() { continue }
+            let test_ = c.stop_if("typeof($p) ~= \"number\" or $p ~= $p or $p <= 0 or $p % 1 ~= 0", "typeof($p) != \"number\" || $p != $p || $p <= 0 || $p % 1 != 0", if h.signal == "OnServerInvoke" { "false" } else { "" })
+            out.push(Fix { family: "nombre-negatif", file: c.file.clone(), line: first_of(c.tree, first[0]), why: "« $p » vient du joueur et se retire de son argent : un nombre négatif en donne", text: c.before(first[0], [test_]) })
+        }
+    }
+}
+
+// The object pays, waits, then goes away: it pays again meanwhile.
+priv fn twice(c: Code, mut out: Vec<Fix>) {
+    for h in c.heard() {
+        if !(h.signal is "Touched" | "Triggered" | "MouseClick") { continue }
+        let (names, body) = (c.params(h.func), c.tree.nodes[h.func].kids[1])
+        let on = c.path(h.on)
+        if on.is_empty() { continue }
+        // The block that waits, then destroys.
+        for b in c.all(h.func, false) {
+            if c.kind(b) != .Block || b != body && !c.alone(c.statements(b)[0]) { continue }
+            let all = c.statements(b)
+            let (pays, wait, gone): (Option<u64>, Option<u64>, Option<u64>) = (.None, .None, .None)
+            for i in 0u64..all.len() {
+                let n = c.tree.nodes[all[i]]
+                let destroys = if c.said(all[i]) is .Some(s) { s.name == "Destroy" && s.on != NOBODY && on == c.path(s.on) } else { false }
+                if destroys && gone.is_none() { gone = .Some(i) }
+                else if c.waits(all[i]) && wait.is_none() { wait = .Some(i) }
+                else if pays.is_none() && !(n.kind is .Local) && !(n.kind == .If && leaves(c.tree, n.kids[1])) { pays = .Some(i) }
+            }
+            if pays is .Some(p) { if wait is .Some(w) { if gone is .Some(g) { if p < w && w < g && !flagged(c, h.func) {
+                let (get, set) = (c.call(on, "GetAttribute(\"DejaPris\")"), c.call(on, "SetAttribute(\"DejaPris\", true)"))
+                out.push(Fix { family: "gain-double", file: c.file.clone(), line: first_of(c.tree, all[p]), why: "« $on » paie, attend, puis disparaît : il paie encore pendant l'attente", text: c.before(all[p], [c.stop_if(get, get, ""), set]) })
+            } } } }
+        }
+        let _ = names
+    }
+}
+// Somebody already thought of it: a test that leaves, on a thing that the same function writes.
+priv fn flagged(c: Code, func: u64) -> bool {
+    let (read, written) = (Vec.new<str>(), Vec.new<str>())
+    for id in c.all(func, true) {
+        let n = c.tree.nodes[id]
+        if n.kind == .If { for k in c.all(id, false) { let p = c.path(k); if !p.is_empty() { read.push(p) }; if c.said(k) is .Some(s) { if s.name == "GetAttribute" { return true } } } }
+        if n.kind == .Assign { for k in c.tree.nodes[n.kids[0]].kids { let p = c.path(k); if !p.is_empty() { written.push(p) } } }
+    }
+    for w in written { if !w.ends_with(".Value") && read.contains(w) { return true } }
+    false
+}
+
+// `busy = true`, then a way out that forgets `busy = false`.
+priv fn stuck(c: Code, mut out: Vec<Fix>) {
+    for b in 0u64..c.tree.nodes.len() {
+        if c.kind(b) != .Block { continue }
+        let all = c.statements(b)
+        for i in 0u64..all.len() {
+            let .Some((name, true)) = c.switch(all[i]) else { continue }
+            for j in i + 1..all.len() {
+                let .Some((other, false)) = c.switch(all[j]) else { continue }
+                if other != name { continue }
+                for k in i + 1..j {
+                    for id in c.all_and(all[k]) {
+                        if c.kind(id) != .Return || c.freed(all[k], id, name) { continue }
+                        // Put in front of the word itself: the way out is often on one line.
+                        let at = c.word_at("return", c.line(id)) ?? continue
+                        let free = c.text_of_line(all[j])
+                        if free.is_empty() { continue }
+                        out.push(Fix { family: "attente-jamais-levee", file: c.file.clone(), line: c.line(id), why: "« $name » est mis à vrai ligne ${c.line(all[i])}, et cette sortie ne le remet pas", text: "${c.text[0..at]}$free; ${c.text[at..c.text.len()]}" })
+                    }
+                }
+                break
+            }
+        }
+    }
+}
+fn Code.all_and(c: Code, id: u64) -> Vec<u64> { let out: Vec<u64> = [id]; if c.kind(id) != .Func { for k in c.all(id, false) { out.push(k) } }; out }
+// Is the name given back in the same block as this way out?
+fn Code.freed(c: Code, top: u64, back: u64, name: str) -> bool {
+    for b in c.all_and(top) { if c.kind(b) == .Block && c.tree.nodes[b].kids.contains(back) { for s in c.tree.nodes[b].kids { if c.switch(s) is .Some((n, false)) { if n == name { return true } } } } }
+    false
+}
+/// `name = true`, or `name = false` and `name = nil`.
+fn Code.switch(c: Code, id: u64) -> Option<(str, bool)> {
+    let n = c.tree.nodes[id]
+    if n.kind != .Assign || c.tree.nodes[n.kids[0]].kids.len() != 1 || c.tree.nodes[n.kids[1]].kids.len() != 1 { return .None }
+    let name = c.path(c.tree.nodes[n.kids[0]].kids[0])
+    // `door.Open = true` may be what is wanted: only a variable, or a place of a table by key.
+    if name.is_empty() || name.contains(".") { return .None }
+    match c.kind(c.tree.nodes[n.kids[1]].kids[0]) { .True => .Some((name, true)), .False | .Nil => .Some((name, false)), _ => .None }
+}
+fn Code.word_at(c: Code, word: str, line: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for w in convert.words(c.text, c.luau) catch { convert.Refused { .. } => return .None } { if w.line == line && w.value == word && w.kind == .Key { if found.is_some() { return .None }; found = .Some(w.from) } }
+    found
+}
+// The text of a statement that is alone on its line.
+fn Code.text_of_line(c: Code, id: u64) -> str {
+    let line = c.line(id)
+    if !c.alone(id) || last_of(c.tree, id) != line { return "" }
+    let text = c.lines[line - 1].trim().clone()
+    for mark in [" //", " --"] { let at: Option<u64> = try text.find(mark); if at is .Some(i) { text = text[0..i].trim().clone() } }
+    text
+}
+
+// A value read after a wait: the player left meanwhile, and what was kept for it is gone.
+priv fn after_wait(c: Code, line: u64, empty: str, mut out: Vec<Fix>) {
+    if empty.is_empty() { return }
+    for b in 0u64..c.tree.nodes.len() {
+        if c.kind(b) != .Block { continue }
+        let all = c.statements(b)
+        for i in 1u64..all.len() {
+            if first_of(c.tree, all[i]) > line || last_of(c.tree, all[i]) < line || c.kind(all[i]) is .LocalFn | .Fn { continue }
+            // The statement itself, not one that holds it in a block of its own.
+            let inside = false
+            for k in c.all(all[i], true) { if c.kind(k) == .Block && !c.statements(k).is_empty() && first_of(c.tree, c.statements(k)[0]) <= line && last_of(c.tree, k) >= line { inside = true } }
+            if inside { continue }
+            let (reads, waited) = (false, false)
+            for k in c.all_and(all[i]) { if c.path(k) == empty { reads = true } }
+            for k in 0..i { if c.waits(all[k]) { waited = true }; for w in c.all_and(all[k]) { if c.kind(w) == .Local { for v in c.tree.nodes[c.tree.nodes[w].kids[0]].kids { if c.tree.nodes[v].text == empty { waited = false } } } } }
+            if !reads || !waited { continue }
+            // A function that answers would answer nothing: what its caller does of it is not known.
+            let answers = false
+            for k in 0u64..c.tree.nodes.len() { if c.kind(k) == .Func && c.all(k, false).contains(all[i]) { for r in c.all(k, false) { if c.kind(r) == .Return && !c.tree.nodes[c.tree.nodes[r].kids[0]].kids.is_empty() { answers = true } } } }
+            if answers { continue }
+            out.push(Fix { family: "vide-apres-attente", file: c.file.clone(), line: first_of(c.tree, all[i]), why: "« $empty » existait avant l'attente, et plus après : le joueur est parti", text: c.before(all[i], [c.stop_if("not $empty", "!$empty", "")]) })
+        }
+    }
+}
+
+// Each life of the player connects once more to what lasts longer than a life.
+priv fn piled(c: Code, mut out: Vec<Fix>) {
+    for h in c.heard() {
+        if h.signal != "CharacterAdded" || c.kind(h.call) == .Assign { continue }
+        let (names, body) = (c.params(h.func), c.tree.nodes[h.func].kids[1])
+        // What is declared in this life goes with it.
+        let mine = names.clone()
+        for id in c.all(body, false) { if c.kind(id) == .Local { for v in c.tree.nodes[c.tree.nodes[id].kids[0]].kids { mine.push(c.tree.nodes[v].text.clone()) } } }
+        let outer = c.statement_of(h.call) ?? continue
+        for s in c.statements(body) {
+            if c.kind(s) != .CallStmt || !c.alone(s) || !c.alone(outer) { continue }
+            let .Some(said) = c.said(s) else { continue }
+            if said.name != "Connect" || said.on == NOBODY { continue }
+            let root = c.path(said.on)
+            if root.is_empty() || mine.contains(root.split(".")[0].split("[")[0]) { continue }
+            let var_ = free_name(c.text, "lien")
+            let line = first_of(c.tree, s)
+            let lines = [l.clone() for l in c.lines]
+            let pad = margin(lines[line - 1])
+            lines[line - 1] = "$pad${if c.luau { "if $var_ then $var_:Disconnect() end" } else { "if $var_ { $var_.Disconnect() }" }}\n$pad$var_ = ${lines[line - 1].trim()}"
+            let top = first_of(c.tree, outer)
+            lines[top - 1] = "${margin(lines[top - 1])}${if c.luau { "local $var_" } else { "let $var_ = ()" }}\n${lines[top - 1]}"
+            out.push(Fix { family: "connexion-empilee", file: c.file.clone(), line, why: "« $root » dure plus qu'une vie : chaque retour du personnage le branche une fois de plus", text: std.text.join(lines, "\n") })
+        }
+    }
+}
+fn Code.statement_of(c: Code, id: u64) -> Option<u64> { for k in 0u64..c.tree.nodes.len() { if c.kind(k) == .CallStmt && c.tree.nodes[k].kids[0] == id { return .Some(k) } }; .None }
+priv fn free_name(text: str, word: str) -> str { let (n, name) = (1u64, word.clone()); while text.contains(name) { n += 1; name = "$word$n" }; name }
+
+// ---- Between the two sides
+
+/// The client sends NAME with these values, in this function of this condition.
+priv struct Sent { name: str, args: Vec<u64>, call: u64 }
+fn Code.sends(c: Code) -> Vec<Sent> {
+    let out = Vec.new<Sent>()
+    for id in 0u64..c.tree.nodes.len() { if c.kind(id) is .Call | .Method { if c.said(id) is .Some(s) { if s.name is "FireServer" | "InvokeServer" && s.on != NOBODY { let name = c.thing(s.on); if !name.is_empty() { out.push(Sent { name, args: s.args.clone(), call: id }) } } } } }
+    out
+}
+
+// The client sends `Items[id].Price` beside `id`: the server can read it in the same table.
+priv fn price_sent(server: Code, client: Code, mut out: Vec<Fix>) {
+    for h in server.heard() {
+        if !(h.signal is "OnServerEvent" | "OnServerInvoke") { continue }
+        let (names, name) = (server.params(h.func), server.thing(h.on))
+        let all = [s.clone() for s in client.sends() if s.name == name]
+        if name.is_empty() || all.len() != 1 { continue }
+        for k in 0u64..all[0].args.len() {
+            let n = client.tree.nodes[all[0].args[k]]
+            if n.kind != .Field || client.kind(n.kids[0]) != .Index || k + 1 >= names.len() { continue }
+            let (table, key) = (client.tree.nodes[n.kids[0]].kids[0], client.path(client.tree.nodes[n.kids[0]].kids[1]))
+            let (from, parts) = (client.path(table), client.path(table).split("."))
+            let (mine, yours) = (client.module(parts[0]), "")
+            if from.is_empty() || key.is_empty() || mine.is_empty() { continue }
+            for s in server.tree.nodes { if s.kind == .Local { for v in server.tree.nodes[s.kids[0]].kids { if server.module(server.tree.nodes[v].text) == mine { yours = server.tree.nodes[v].text.clone() } } } }
+            let id: Option<u64> = .None
+            for j in 0u64..all[0].args.len() { if client.path(all[0].args[j]) == key { id = .Some(j) } }
+            let first = server.statements(server.tree.nodes[h.func].kids[1])
+            if yours.is_empty() || first.is_empty() { continue }
+            if id is .Some(j) {
+                let (p, line) = (names[k + 1].clone(), "$yours${from[parts[0].len()..from.len()]}[${names[j + 1]}]")
+                let and_ = if server.luau { "and" } else { "&&" }
+                out.push(Fix { family: "prix-du-joueur", file: server.file.clone(), line: first_of(server.tree, first[0]), why: "« $p » est envoyé par le joueur : il choisit ce qu'il paie", text: server.before(first[0], ["$p = $line $and_ $line.${n.text}", server.stop_if("not $p", "!$p", if h.signal == "OnServerInvoke" { "false" } else { "" })]) })
+            }
+        }
+    }
+}
+/// The module that this name holds: `require(x.Items)` gives `Items`.
+fn Code.module(c: Code, name: str) -> str {
+    let .Some(v) = c.given(name) else { return "" }
+    if c.said(v) is .Some(s) { if s.name == "require" && s.args.len() == 1 { return c.thing(s.args[0]) } }
+    ""
+}
+
+// The client alone asks « may I? » before it sends: another program sends without asking.
+priv fn right_side(server: Code, client: Code, mut out: Vec<Fix>) {
+    let me = ""
+    for n in client.tree.nodes { if n.kind == .Local && n.kids.len() > 1 { let (a, b) = (client.tree.nodes[n.kids[0]].kids.clone(), client.tree.nodes[n.kids[1]].kids.clone()); for i in 0u64..std.num.min(a.len(), b.len()) { if client.path(b[i]).ends_with(".LocalPlayer") || client.kind(b[i]) == .Field && client.tree.nodes[b[i]].text == "LocalPlayer" { me = client.tree.nodes[a[i]].text.clone() } } } }
+    if me.is_empty() { return }
+    for h in server.heard() {
+        if !(h.signal is "OnServerEvent" | "OnServerInvoke") { continue }
+        let (names, name) = (server.params(h.func), server.thing(h.on))
+        let all = [s.clone() for s in client.sends() if s.name == name]
+        if names.is_empty() || name.is_empty() || all.len() != 1 { continue }
+        for id in 0u64..client.tree.nodes.len() {
+            if client.kind(id) != .If || !client.all(client.tree.nodes[id].kids[1], false).contains(all[0].call) { continue }
+            let cond = client.tree.nodes[id].kids[0]
+            let text = asked_of(client, cond, me, names[0], server.luau)
+            if text.is_empty() { continue }
+            let first = server.statements(server.tree.nodes[h.func].kids[1])
+            // The server already reads it: whoever wrote it thought of it.
+            let reads = false
+            for w in fields_of(client, cond) { for k in server.all(h.func, true) { if server.tree.nodes[k].text == w { reads = true } } }
+            if first.is_empty() || reads { continue }
+            out.push(Fix { family: "droit-chez-le-joueur", file: server.file.clone(), line: first_of(server.tree, first[0]), why: "seul l'écran vérifie ce droit (${client.file}:${client.line(id)}) : un client modifié envoie sans le demander", text: server.before(first[0], [server.stop_if("not ($text)", "!($text)", if h.signal == "OnServerInvoke" { "false" } else { "" })]) })
+        }
+    }
+}
+priv fn fields_of(c: Code, cond: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    for k in c.all_and(cond) { let n = c.tree.nodes[k]; if n.kind == .Field && !(n.text is "Value" | "leaderstats") || n.kind == .Str && n.text != "leaderstats" { out.push(n.text.clone()) } }
+    out
+}
+/// A condition that only reads the player and plain values, written for the other side; else nothing.
+priv fn asked_of(c: Code, id: u64, me: str, player: str, luau: bool) -> str {
+    let n = c.tree.nodes[id]
+    match n.kind {
+        .Name => if n.text == me { player.clone() } else { "" },
+        .Number => n.text.clone(),
+        .Str => "\"${n.text}\"",
+        .True => "true",
+        .False => "false",
+        .Paren => { let a = asked_of(c, n.kids[0], me, player, luau); if a.is_empty() { "" } else { "($a)" } },
+        .Field => { let a = asked_of(c, n.kids[0], me, player, luau); if a.is_empty() { "" } else { "$a.${n.text}" } },
+        .Binary => {
+            let (a, b) = (asked_of(c, n.kids[0], me, player, luau), asked_of(c, n.kids[1], me, player, luau))
+            if a.is_empty() || b.is_empty() { "" } else { "$a ${sign(n.text, !luau)} $b" }
+        },
+        .Method | .Call => {
+            let .Some(s) = c.said(id) else { return "" }
+            if s.name != "GetAttribute" || s.on == NOBODY || s.args.len() != 1 || c.kind(s.args[0]) != .Str { return "" }
+            let a = asked_of(c, s.on, me, player, luau)
+            if a.is_empty() { "" } else { "$a${if luau { ":" } else { "." }}GetAttribute(\"${c.tree.nodes[s.args[0]].text}\")" }
+        },
+        _ => "",
+    }
+}
+
+/// Every correction that the shapes of these scripts propose. EMPTY: the name that an error
+/// found empty at this line of this file, when somebody left before.
+pub fn proposed(all: Vec<Code>, at: arret.Spot, empty: str) -> Vec<Fix> {
+    let out = Vec.new<Fix>()
+    for c in all {
+        negative(c, mut out)
+        twice(c, mut out)
+        stuck(c, mut out)
+        piled(c, mut out)
+        if at.file == c.file { after_wait(c, at.line, empty, mut out) }
+        if c.side == "serveur" { for o in all { if o.side == "joueur" { price_sent(c, o, mut out); right_side(c, o, mut out) } } }
+    }
+    [f.clone() for f in out if !f.text.is_empty()]
+}
