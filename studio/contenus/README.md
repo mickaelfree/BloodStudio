@@ -58,6 +58,7 @@ Les lecteurs et les limites sont ceux de [`studio media`](../media/README.md), a
 - Le volume ne baisse pas avec la distance. Un son mis en marche par `Playing = true` ne s'entend pas.
 - Un pas de matière fait 8 studs, comme les recettes de `studio texture` ; une autre taille ne se règle pas encore.
 - Une pièce peinte teinte sa matière, comme dans Roblox ; sans `paint`, la matière garde ses couleurs.
+- `studio theme` ou une fiche refaite peut réécrire une carte : les noms y sont alors à remettre, comme tout ce que l'auteur y avait changé.
 - Les modèles (`.glb`, `.obj`) sont listés seulement : `modele-entier` les fait.
 - L'ancienne fenêtre ne montre pas ces fichiers.
 
