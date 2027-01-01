@@ -19,7 +19,24 @@ ui JumpHud {
 }
 ```
 
-`Size` and `Position` take Roblox `UDim2` values: `scaleX offsetX scaleY offsetY`. Roots must be `ScreenGui`, `SurfaceGui` or `BillboardGui`. Supported children are `Frame`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `ScrollingFrame`, `UIListLayout`, `UIGridLayout`, `UIPadding`, `UICorner`, `UIStroke`, `UIGradient` and `UIAspectRatioConstraint`.
+`Size` and `Position` take Roblox `UDim2` values: `scaleX offsetX scaleY offsetY`. Roots must be `ScreenGui`, `SurfaceGui` or `BillboardGui`. Supported children are `Frame`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `ScrollingFrame`, `CanvasGroup`, `UIListLayout`, `UIGridLayout`, `UIPadding`, `UICorner`, `UIStroke`, `UIGradient`, `UIScale`, `UIFlexItem`, `UITextSizeConstraint`, `UISizeConstraint` and `UIAspectRatioConstraint`.
+
+`Rotation`, `ZIndex`, `RichText`, `TextScaled`, `ScaleType Slice` with `SliceCenter left top right bottom`, and gradients of several colours and transparencies are kept the same in the preview, RBXLX and RBXM.
+
+### Short ways
+
+| Written | Meaning |
+| --- | --- |
+| `At x y w h` / `Mid x y w h` | place in pixels, from the corner / from the middle |
+| `Box x y w h` | middle and size in percent of the parent |
+| `Whole` / `Clear` / `Fill #RRGGBB` | full size / no background / background |
+| `Round 50` / `Corner 12` | corner in percent / in pixels |
+| `Line #RRGGBB 2` | outline |
+| `Shade 90 0 #FFF 1 #000` / `Fade 90 0 0 1 1` | gradient of colours / of transparencies, after its angle |
+| `Ink #RRGGBB` / `Write Font 24 "text"` / `Fit 12 24` | text colour / font, size, text / smallest and largest size |
+| `repeat i 0 5 { … [i * 10 + 2] … }` | the same elements several times |
+
+A piece is drawn once and used many times: `piece Badge Frame (tint #FF0000) { Fill $tint }`, then `Badge New (tint #00FF00) { At 4 4 20 20 }`. `in CHILD { … }` adds to a child of a piece.
 
 Themes: `dark`, `light`, `roblox`, `neon`, `parchment`. Devices: `phone` (390×844), `tablet` (820×1180), `pc` (1920×1080), `console` (1920×1080 with a 48 px safe area).
 

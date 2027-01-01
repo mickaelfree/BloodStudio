@@ -362,10 +362,28 @@ if test -n "$shots"; then mkdir -p "$shots/grimoire/tout"; cp "$tmp"/home/*.png 
 echo "ok   the six screens with all the kits, and a client that lies"
 }
 
+# The page of stretchable pictures of each style: same bytes twice, its places as
+# the script has them, and a screen dressed with it that still answers the same.
+pages() {
+  local s d="$tmp/Pages" n
+  for s in arene bonbon grimoire pirate; do
+    "$styles" --page $s "$tmp/$s.png" >"$tmp/$s.rows"; "$styles" --page $s "$tmp/$s.2.png" >/dev/null
+    cmp "$tmp/$s.png" "$tmp/$s.2.png" || stop "two pages of $s differ"
+    grep '^            Table { Numero' "$here/code/EcranImages.blood" | cmp - "$tmp/$s.rows" || stop "EcranImages.blood does not have the places of the page"
+    if test -n "$shots"; then mkdir -p "$shots/$s"; cp "$tmp/$s.png" "$shots/$s/page.png"; fi
+  done
+  "$studio" new "$d" >/dev/null; rm "$d"/play/*; "$styles" "$d" grimoire boutique >/dev/null; cp "$here/play/Magasin.play" "$d/play/"
+  grep -q 'Page: "",' "$d/code/shared/EcranImages.blood" || stop "the number of the page must be empty"
+  sed -i 's|Page: "",|Page: "essai://grimoire",|' "$d/code/shared/EcranImages.blood"
+  "$studio" play "$d" >"$tmp/pages.out" || stop "a screen with its page" "$tmp/pages.out"
+  "$styles" "$d" --film "$here/essais/Magasin-tailles.film" "$tmp/paged" >"$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
+  grep -q '"problems":\[\]' "$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
+  echo "ok   the pages of four styles, and a screen dressed with one"
+}
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
-turn liar; turn all; turn shop; turn beside
+turn liar; turn all; turn shop; turn beside; turn pages
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
