@@ -10,7 +10,7 @@ build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écr
 build/studio proof judge                       les épreuves ; `blood test judge` lance aussi les vrais programmes de build/
 ```
 
-Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.
+Tout se passe sur une copie : `note` et `next` n'écrivent dans le jeu que leurs réponses gardées, dans `build/garde/` ([comment](../garde/README.md)). Même jeu, même note : la deuxième fois, deux secondes au plus sur les jeux essayés.
 
 ## Ce qui est regardé
 

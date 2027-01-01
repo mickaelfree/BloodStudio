@@ -161,7 +161,7 @@ build/studio query JEU --where 'class:BasePart (Transparency>0 | tag:Lave) !name
 - Dans un jeu reçu, un réglage que le fichier ne dit pas vaut celui que Roblox donne à cette classe. Un objet qui n'a pas ce réglage ne répond ni à `=` ni à `!=`.
 - `--sort` : `name`, `class`, `path`, `distance` (avec `--near`), un réglage ou `@attribut`. Ce qui n'a pas de valeur vient en dernier.
 
-20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` avec la même demande ; il ne vaut que pour sa révision. `asked` montre les valeurs dont la demande parle. `--full` ajoute toutes les propriétés, `tags` et `attributes` ; `--id` aussi.
+20 objets par réponse, 1000 au plus. `--pages 4` donne quatre pages de suite en une réponse, sans relire le jeu. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` avec la même demande ; il ne vaut que pour sa révision. `asked` montre les valeurs dont la demande parle. `--full` ajoute toutes les propriétés, `tags` et `attributes` ; `--id` aussi.
 
 **Une demande fausse n'est jamais « rien trouvé ».** Elle est refusée (code 2), et `near` donne les trois noms les plus proches :
 
