@@ -12,12 +12,12 @@ studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d
 
 - Chaque prise joue une partie de `play/` avec les vrais scripts. Le joueur marche, saute et frappe à la vitesse du jeu ; `studio/render` dessine. Rien n'est montré que le jeu ne fait pas. Le personnage seul est à nous : Roblox met celui du joueur.
 - **Il tient son outil** dès que la partie le prend (`use Ana Epee`), et **les mouvements du jeu le font bouger** : tout ce qui écrit dans `Motor6D.Transform`, comme le kit `mouvements`. Sans eux, il a notre marche.
-- **Il porte ce que le jeu lui met** : un morceau soudé à un membre (kit `heros`, chapeau) suit ce membre, et les membres prennent les couleurs du jeu. Sa tête, sa chemise et son sac à nous s'en vont.
+- **Il porte ce que le jeu lui met** : un morceau soudé à un membre (kit `heros`, chapeau) suit ce membre, et un membre que le jeu peint ou cache perd notre dessin. Un simple sac ne change rien d'autre.
 
   ![La même partie de DernierPhare, avant et après](tenue-avant-apres.png)
 - **Tous les joueurs bougent à la fois** : chacun va vers sa prochaine action. Seul le contact garde l'ordre de la partie. Un `wait` retient chacun sur place.
 - **Les ordres de `studio play` passent tous** : `go`, `use` ou `click` avec le nom d'un ProximityPrompt. Ce que le jeu refuse arrête le film, et la réponse nomme l'action.
-- **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike…, et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
+- **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike… (mot entier : `Lavande` est une fleur), et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
 - Le même plan donne le même fichier, octet pour octet, sur une même machine.
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
