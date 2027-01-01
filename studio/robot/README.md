@@ -16,7 +16,7 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 1. Il arrive, regarde la carte, et attend une minute : ce qui bouge ou se gagne tout seul n'est l'effet de rien.
 2. Il marche vers chaque objet, le touche, le clique ou l'utilise, ouvre chaque menu, appuie sur chaque bouton, essaie les outils et vingt touches.
 3. Il s'approche de chaque corps qui a une vie, essaie ses outils, un clic, puis des touches, et frappe avec ce qui blesse. S'il meurt, il revient, trois fois au plus.
-4. Il finit les courses et les obbys : le départ, les étapes dans leur ordre, les tours, puis l'arrivée. Il saute de plateforme en plateforme et attend une dalle qui clignote.
+4. Il finit les courses et les obbys : le départ, les étapes dans leur ordre, les tours, puis l'arrivée. Il saute de plateforme en plateforme et attend une dalle qui clignote. Assis au volant, il conduit : il avance sur la grille, attend le départ et passe les portes `Porte_ID_1`, `Porte_ID_2`… en tenant les touches, comme `drive` dans une partie. Posé ailleurs, son véhicule vient avec lui.
 5. Il gagne de quoi payer le prix suivant, attend cinq minutes, puis quitte et revient.
 6. Il reçoit dix millions, plus si un prix l'exige, et essaie tout ce qui se vend, Robux compris (simulés), puis quitte et revient encore, rouvre les menus sur un téléphone de 667 x 375, et meurt une fois.
 7. Un autre joueur arrive avec un client modifié, et cent pièces : clics à 4000 studs, quarante demandes au même instant, seize mauvaises valeurs à chaque place de chaque RemoteEvent et RemoteFunction. Si le serveur s'arrête, la partie est rejouée jusque-là et le robot passe au suivant.
