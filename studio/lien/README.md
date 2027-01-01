@@ -46,9 +46,9 @@ Quatre cœurs, `blood test lien -k twenty --show-output` :
 
 | | 20 287 objets |
 | --- | --- |
-| de la commande lancée au jeu entier reçu | 1,2 s |
-| un script enregistré, jusqu'au plugin | 20 à 120 ms : au plus 100 ms avant de voir le fichier, puis 20 |
-| une carte enregistrée | 0,3 à 0,5 s |
+| de la commande lancée au jeu entier reçu | 1,2 à 1,4 s |
+| un script enregistré, jusqu'au plugin | 20 à 130 ms : au plus 100 ms avant de voir le fichier, puis 20 à 30 |
+| une carte enregistrée | 0,4 à 0,7 s |
 
 Un jeu de 3 100 objets : 0,1 s dans tous les cas. Au repos : 0,4 % d'un cœur et 19 Mio. Au-dessus de 5 000 objets, les scripts partent d'abord, faits seuls ; le jeu entier est refait derrière et corrige s'il le faut.
 
