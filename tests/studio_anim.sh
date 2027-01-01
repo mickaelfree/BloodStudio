@@ -49,4 +49,14 @@ for bad in "nothing" "../poings" "poings --unknown"; do
     # shellcheck disable=SC2086
     ! "$build/anim" "$build/1" $bad >/dev/null 2>&1 || fail "accepted: $bad"
 done
+# Two words give a movement that is good; what was changed by hand stays.
+printf 'geste saluer\nnom bonjour\n' > "$build/fiche"
+"$build/anim" "$build/1" --neuf "$build/fiche" --check | grep -q '^bonjour: bon' || fail "a fiche gives a bad movement"
+"$build/anim" "$build/1" --neuf "$build/fiche" --check >/dev/null || fail "the same fiche twice is refused"
+echo "# mine" >> "$build/1/anims/bonjour.anim"
+! "$build/anim" "$build/1" --neuf "$build/fiche" --check >/dev/null 2>&1 || fail "a fiche covers what was changed by hand"
+# A game adds its own movements to those of the kit.
+mkdir -p "$build/jeu/anims" && cp "$build/1/anims/bonjour.anim" "$build/jeu/anims/"
+"$build/anim" "$root/kits/mouvements" --avec "$build/jeu" --code "$build/Avec.blood" >/dev/null || fail "--avec"
+grep -q ' bonjour: Table' "$build/Avec.blood" && grep -q ' monter: Table' "$build/Avec.blood" || fail "--avec forgets a movement"
 echo "studio_anim: ok"

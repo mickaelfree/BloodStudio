@@ -8,6 +8,7 @@ Le but, les contrôles et les commandes : [`docs/ANIMATIONS.md`](../../docs/ANIM
 | `solve.blood` | des mots aux quinze pièces du corps R15 : bras, jambes, prises |
 | `blocks.blood` | le même moment en R6, sans coude ni genou |
 | `check.blood` | ce qui est refusé, mesuré soixante fois par seconde |
+| `recipe.blood` | une fiche de deux mots aux poses d'un mouvement |
 | `module.blood` | les mouvements pour le kit |
 | `cli/` | la commande et les images |
 
@@ -31,3 +32,40 @@ Refusé en plus : une main à plus de 0,1 stud de ce qu'elle tient, en R15 ou en
 ## Voir ce que le jeu montre
 
 `anim DOSSIER --suite FICHIER` dessine les lignes `# suite NOM TEMPS PIÈCES` qu'un script a écrites pendant `studio play`. `kits/tests/mouvements/code/client/Hands.blood` les écrit : `say Ana film NOM 1.2` prend l'image à 1,2 s, `+1.2` à 1,2 s du prochain mouvement. Une partie garde peu de texte : une image par partie, le même NOM pour toutes.
+
+Une planche montre le corps mince quand une ligne porte la marque `4` : les épreuves l'écrivent pour `say Zed body Mince`. La partie doit avoir un `say` après l'heure filmée, sinon elle s'arrête avant.
+
+## Un mouvement en deux mots
+
+```
+geste saluer          saluer, montrer, applaudir, oui, non, frapper, ramasser, pousser, feter, reverence
+nom bonjour           le fichier anims/bonjour.anim ; sans cette ligne, le nom du geste
+main gauche           tout change de côté
+force 1.2             de 0.5, petit, à 1.3, ample
+duree 2               en secondes
+fois 3                combien de fois
+```
+
+`anim DOSSIER --neuf FICHE` écrit le mouvement, le contrôle et le dessine. Seule la ligne `geste` est obligatoire. Le fichier se change ensuite à la main : la fiche ne l'écrase plus.
+
+`anim kits/mouvements --avec games/NOM --code games/NOM/code/shared/MouvementsPoses.blood` : les mouvements du jeu avec ceux du kit ; à nom égal, celui du jeu gagne.
+
+## Ce que le kit tient en jeu
+
+Mesuré à chaque image, 60 fois par seconde, par les parties `Monte*`, `Vise*` et `Pas*` de `kits/tests/mouvements`, sur quatre corps : R15, R6, R15 plus grand d'un quart, et un corps mince aux jambes longues.
+
+| | Limite de l'épreuve |
+| --- | --- |
+| Main sur la poignée, le volant ou l'outil | 0,1 stud |
+| Pied posé, sur le sol ou sur une marche | glisse de 0,03 stud au plus, 0,09 en R6 |
+| Toutes les articulations du corps R15 | celles de `check.blood`, à 5 degrés près |
+| Main d'une image à la suivante | sa vitesse change de 0,35 stud par image au plus |
+| Pas, de 3 à 24 studs par seconde | le pied qui porte glisse de 0,085 stud au plus, 0,1 en R6 |
+| Repères (`entre`, `contact`…) | dits à l'image même, 17 ms au plus |
+
+- `marche` et `course` sont mélangées selon la vitesse, sur le même pied ; la cadence suit la vitesse. Les événements de pas portent le nom `marche` ou `course`.
+- Un outil va à sa nouvelle cible à 420 degrés par seconde au plus : un pointeur qui saute ne casse pas le bras.
+- Calme : avec l'attribut `MoinsAnimations` du joueur ou le choix de Roblox, rien ne se balance au repos et les bras bougent moins de la moitié.
+- Coût, vingt corps, dans le simulateur sur un cœur : 2 µs par corps et par image au repos, 7 en course, 15 en marche, 57 en visant. Au-delà de `Settings.Near` (70 studs), une image sur deux, puis sur quatre, sans correction des pieds.
+
+Non vérifié : rien de ceci n'a tourné dans Roblox. Le corps mince est dessiné par nous, pas mesuré dans un fichier de Roblox.
