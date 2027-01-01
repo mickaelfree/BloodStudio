@@ -12,7 +12,7 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 
 | Dans la réponse | Sens |
 | --- | --- |
-| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté |
+| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté ; `autre sens` : Roblox ne s'arrête pas, mais fait autre chose. `lines`, que `studio check` lit avant de construire, ne donne pas celles-là |
 | `wants`, `got`, `good` | pour une valeur, un nombre de valeurs ou un côté : ce qui est attendu, ce qui est donné, une ligne juste dans la langue du fichier |
 | `old` | marche, mais déconseillé ; `near` dit quoi écrire quand on le sait |
 | `doubts` | absent de la table, sans preuve suffisante : à vérifier, ne fait pas échouer |
@@ -42,7 +42,7 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 
 - Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 269 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
 - Trente fautes de débutant, écrites avant le code mais par l'auteur de l'outil, qui l'avait déjà lu (`fautes_tests.blood`) : une était vue, les trente le sont ; aucune fausse alerte sur les trente lignes justes. Vingt autres, écrites après et essayées sans rien changer : dix-huit vues. Une de plus depuis.
-- Fausses alertes avec les valeurs : aucune sur 1217 scripts du dépôt et 34 329 noms, ni sur les sept jeux faits par fiche, ni sur 957 scripts de 64 paquets Luau publiés.
+- Fausses alertes avec les valeurs : aucune sur 1266 scripts du dépôt et 36 812 noms, ni sur les sept jeux faits par fiche, ni sur 957 scripts de 64 paquets Luau publiés.
 - Sur les kits : 71 % des valeurs remplacées par une table sont vues, et 76 % des appels vidés de leurs valeurs.
 - Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 100 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
 
