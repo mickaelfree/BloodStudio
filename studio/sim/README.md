@@ -111,7 +111,7 @@ Ce qui est montré : les `ScreenGui` actifs du `PlayerGui` du premier joueur, pl
 
 **Images.** Le fichier est lu dans `$BLOODSTUDIO_ASSETS/ID`, sinon dans `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Cadre neutre si le fichier est absent, illisible ou de plus de 32 Mio, pour `rbxthumb://` et `rbxasset://`, et au-delà de 256 Mio d'images affichées. Une image de plus de 1024 pixels est réduite. Un fichier ajouté pendant la partie n'est lu qu'à la suivante.
 
-**`BillboardGui` et `SurfaceGui`.** Ceux que voit le premier joueur : dans Workspace, ou dans PlayerGui avec un `Adornee`, y compris sur une pièce clonée, un `Attachment`, un `Model` ou un personnage. Le simulateur dit où ils sont ; leur contenu n'est calculé que pour la taille vue (`canvas ID L H`). 200 écrans : 9 ms quand tous changent de taille, 0,1 ms sans changement. Un bouton répond au clic si rien n'est devant lui. Pas encore : la molette et la marque du pointeur sur ces écrans, `SurfaceGui` courbé, `ZIndexBehavior` entre deux écrans.
+**`BillboardGui` et `SurfaceGui`.** Ceux que voit le premier joueur : dans Workspace, ou dans PlayerGui avec un `Adornee`, y compris sur une pièce clonée, un `Attachment`, un `Model` ou un personnage. Le simulateur dit où ils sont ; leur contenu n'est calculé que pour la taille vue (`canvas ID L H`). 200 écrans : 9 ms quand tous changent de taille, 0,1 ms sans changement. Un bouton répond au clic si rien n'est devant lui. La molette y fait défiler une liste, et le bouton sous le pointeur est marqué. Pas encore : `SurfaceGui` courbé, `ZIndexBehavior` entre deux écrans.
 
 Pas dessiné :
 

@@ -68,6 +68,12 @@ int32_t bs_view_paint(const uint8_t *packet, size_t size, uint8_t *pixels, size_
     if (good) {
         GuiBytes b = { packet + 8, size - 8, false };
         gui_areas(&b, to, kx, ky);
+        float mark[GUI_NUMBERS];
+        if (gui_whole(&b) == 1) {
+            gui_numbers(&b, mark, GUI_NUMBERS);
+            cairo_t *cr = b.bad ? NULL : cairo_create(to);
+            if (cr) { cairo_scale(cr, kx, ky); gui_mark(cr, mark); cairo_destroy(cr); }
+        }
         cairo_surface_flush(to);
         good = !b.bad;
     }
