@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Optional external audio API. Keys come from the environment and are never stored.
+// Optional external audio API. The key comes from the environment. It goes to the program that
+// carries the request through its standard input: never in arguments, which every program of
+// this machine can read, never in its environment, never in a file.
 namespace studio_audio
 
+priv const AI_KEY: str = "BLOODSTUDIO_AUDIO_API_KEY"
+// A sound of a game is far smaller.
+priv const AI_MOST: u64 = 67_108_864
+priv const AI_SECONDS: u64 = 60
+
 priv fn env_or_empty(name: str) -> str needs { std.sys.Env } {
-    std.sys.Env.var_non_empty(name) ?? ""
+    (std.sys.Env.var_non_empty(name) ?? "").clone()
 }
 
 pub fn ai_configured() -> bool needs { std.sys.Env } {
-    env_or_empty("BLOODSTUDIO_AUDIO_API_URL").len() > 0
-        && env_or_empty("BLOODSTUDIO_AUDIO_API_KEY").len() > 0
+    env_or_empty("BLOODSTUDIO_AUDIO_API_URL").len() > 0 && env_or_empty(AI_KEY).len() > 0
 }
 
 priv fn json_escape(s: str) -> str {
@@ -17,55 +23,123 @@ priv fn json_escape(s: str) -> str {
     w.finish()
 }
 
+priv fn ai_plain(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 33 || b > 126 { return false } }
+    !text.is_empty()
+}
+
+/// The address as both carriers understand it. In clear, only this very machine: the whole name
+/// of the host is read, since "http://127.0.0.1.example.com" is somebody else.
+priv fn ai_url(url: str) -> Option<str> {
+    if !ai_plain(url) || url.contains("\"") || url.contains("\\") || url.contains("#") { return .None }
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return .None }
+    let rest = url[if secure { 8 } else { 7 }..url.len()].clone()
+    let slash = rest.find("/") catch { std.NotFound => rest.len() }
+    let (host, path) = (rest[0..slash].clone(), rest[slash..rest.len()].clone())
+    if path.is_empty() { path = "/" }
+    if host.is_empty() || host.contains("@") || host.contains("?") { return .None }
+    if secure { return .Some("https://$host$path") }
+    let parts = host.split(":")
+    if parts.len() > 2 || (parts[0] != "127.0.0.1" && parts[0] != "localhost") { return .None }
+    let port = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? return .None } else { 80 }
+    if port == 0 || port > 65535 { return .None }
+    .Some("http://127.0.0.1:$port$path")
+}
+
+priv fn ai_option(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+/// What the carrier reads. `tool` is the client in Blood (studio/cloud/https), empty for curl.
+/// No redirect is followed: the key stays with the host that it was given for.
+priv fn ai_ask(tool: str, url: str, key: str, body: str) -> str {
+    if !tool.is_empty() {
+        return "method POST\nurl $url\nlimit $AI_MOST\nconnect 15\nmost $AI_SECONDS\nauth Bearer $key\ncontent application/json\n\n$body"
+    }
+    let out = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+    if url.starts_with("https://") { ai_option(mut out, "proto", "=https") } else { ai_option(mut out, "proto", "=http"); ai_option(mut out, "noproxy", "127.0.0.1") }
+    ai_option(mut out, "connect-timeout", "15")
+    ai_option(mut out, "max-time", "$AI_SECONDS")
+    ai_option(mut out, "max-filesize", "$AI_MOST")
+    ai_option(mut out, "user-agent", "BloodStudio")
+    ai_option(mut out, "url", url)
+    ai_option(mut out, "header", "Authorization: Bearer $key")
+    ai_option(mut out, "header", "Content-Type: application/json")
+    ai_option(mut out, "data-raw", body)
+    out
+}
+
+/// The sound in an answer written as `curl --include` does.
+priv fn ai_sound(raw: [u8]) -> Vec<u8> fails { Error } {
+    let at: u64 = 0
+    // A server may say "wait" first.
+    for _ in 0..5 {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if end == raw.len() { break }
+        let words = std.text.split_whitespace(std.text.from_utf8_lossy(raw[at..end]))
+        if words.len() < 2 || !words[0].starts_with("HTTP/") { break }
+        let status = std.num.parse_u64(words[1]) ?? 0
+        at = end + 4
+        if status < 200 { continue }
+        if status >= 300 && status < 400 { fail Error { reason: "AI audio API answers $status: redirects are not followed, so that the key stays with its host; give the final address" } }
+        if status >= 400 { fail Error { reason: "AI audio API answers $status" } }
+        return raw[at..raw.len()].to_vec()
+    }
+    fail Error { reason: "AI audio request failed: no whole answer" }
+}
+
+priv fn ai_exchange(tool: str, input: str) -> Vec<u8> needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let cmd = std.sys.argv_command(if tool.is_empty() { ["curl", "-q", "-K", "-"] } else { [tool.clone()] })
+    cmd.env = .Some(["$k=$v" for (k, v) in std.sys.Env.vars() if k != AI_KEY])
+    let raw = std.bytes.Bytes.new()
+    let code: u64 = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let _ = try { child.write_all(std.bytes.of_str(input))? }
+        child.close_stdin()
+        let fits = try { while raw.len() <= AI_MOST + 65536 && child.read_stdout_some(mut raw)? > 0 {}; raw.len() <= AI_MOST + 65536 } catch { std.sys.IoError { .. } => false }
+        if !fits { std.sys.IoChild.abort(move child); 63 } else { match std.sys.IoChild.close_exit(move child)? { .Code { code } => code.to_u64(), _ => 255 } }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Error { reason: if tool.is_empty() { "curl is missing: install it, or give the whole path of bloodstudio-https in STUDIO_HTTPS (studio/cloud/https/README.md)" } else { "the program of STUDIO_HTTPS is missing: $tool" } },
+        std.sys.IoError { kind, .. } => fail Error { reason: "AI audio request failed ($kind)" },
+    }
+    if code == 28 { fail Error { reason: "AI audio request timed out" } }
+    if code == 63 { fail Error { reason: "AI audio answer is too big" } }
+    if code is 5 | 6 | 7 { fail Error { reason: "AI audio API cannot be reached" } }
+    if code is 35 | 60 | 77 { fail Error { reason: "AI audio API: the secure connection failed" } }
+    if code != 0 { fail Error { reason: "AI audio request failed ($code)" } }
+    ai_sound(raw)?
+}
+
 pub fn render_ai(prompt: str, out_path: str) -> u64
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
     if prompt.len() == 0 || prompt.len() > 2000 { fail Error { reason: "prompt must be 1 to 2000 characters" } }
-    let url = env_or_empty("BLOODSTUDIO_AUDIO_API_URL")
-    let key = env_or_empty("BLOODSTUDIO_AUDIO_API_KEY")
-    if url.len() == 0 || key.len() == 0 {
+    let given = env_or_empty("BLOODSTUDIO_AUDIO_API_URL")
+    let key = env_or_empty(AI_KEY)
+    if given.len() == 0 || key.len() == 0 {
         fail Error { reason: "set BLOODSTUDIO_AUDIO_API_URL and BLOODSTUDIO_AUDIO_API_KEY" }
     }
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
-        fail Error { reason: "API URL must be https or a local loopback address" }
+    let .Some(url) = ai_url(given) else { fail Error { reason: "API URL must be https or a local loopback address" } }
+    // The key is not repeated.
+    if !ai_plain(key) || key.len() > 8192 { fail Error { reason: "BLOODSTUDIO_AUDIO_API_KEY must be visible ASCII signs, without spaces" } }
+    let tool = env_or_empty("STUDIO_HTTPS")
+    if tool == "curl" { tool = "" }
+    // A name alone would be looked for in PATH: this program receives the key.
+    if !tool.is_empty() && !tool.starts_with("/") && !(tool.len() > 3 && tool[1..2] == ":") { fail Error { reason: "STUDIO_HTTPS must be curl or the whole path of bloodstudio-https" } }
+    let sound = ai_exchange(tool, ai_ask(tool, url, key, "{\"prompt\":${json_escape(prompt)}}"))?
+    // Read before it is written: what is no sound takes the place of nothing.
+    let _ = sniff_bytes(sound) catch { Error { .. } => fail Error { reason: "AI API did not return WAV, OGG or MP3" } }
+    std.sys.Fs.write(out_path, sound) catch {
+        std.sys.IoError { kind, .. } => fail Error { reason: "cannot write $out_path ($kind)" }
     }
-    let body_path = "$out_path.prompt.json"
-    let escaped = json_escape(prompt)
-    let body = "{\"prompt\":$escaped}"
-    std.sys.Fs.write(body_path, std.text.into_bytes(body).into_vec()) catch {
-        std.sys.IoError { kind, .. } => fail Error { reason: "cannot write prompt ($kind)" }
+    sound.len()
+}
+
+test "the key goes in clear to this machine only, and a strange address is refused" {
+    for (url, want) in [("https://a.example/v1", "https://a.example/v1"), ("https://a.example", "https://a.example/"), ("http://127.0.0.1:81/x", "http://127.0.0.1:81/x"), ("http://localhost", "http://127.0.0.1:80/")] {
+        assert ai_url(url) == .Some(want.clone())
     }
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-sS")
-    std.sys.arg(mut cmd, "-L")
-    std.sys.arg(mut cmd, "--max-time")
-    std.sys.arg(mut cmd, "60")
-    std.sys.arg(mut cmd, "-X")
-    std.sys.arg(mut cmd, "POST")
-    std.sys.arg(mut cmd, url)
-    std.sys.arg(mut cmd, "-H")
-    std.sys.arg(mut cmd, "Authorization: Bearer $key")
-    std.sys.arg(mut cmd, "-H")
-    std.sys.arg(mut cmd, "Content-Type: application/json")
-    std.sys.arg(mut cmd, "--data-binary")
-    std.sys.arg(mut cmd, "@$body_path")
-    std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, out_path)
-    std.sys.timeout(mut cmd, 70_000_000_000)
-    let out = std.sys.Process.run_status(cmd) catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Fs.remove(body_path) catch { _ => fail Error { reason: "curl is required for the AI audio hook ($kind)" } }
-            fail Error { reason: "curl is required for the AI audio hook ($kind)" }
-        }
+    for url in ["http://127.0.0.1.example.com/x", "http://localhost.example.com", "http://localhost@example.com/", "http://127.0.0.1:80@example.com/", "http://127.0.0.1:x/", "http://a.example/", "https://", "https://u:p@a.example/", "ftp://a.example/", "https://a.example/ b", "https://a.example/\nheader", "https://a.example/\"x"] {
+        assert ai_url(url).is_none()
     }
-    std.sys.Fs.remove(body_path) catch { _ => fail Error { reason: "cannot remove prompt file" } }
-    if out.timed_out { fail Error { reason: "AI audio request timed out" } }
-    if !(out.status is .Code { code } && code == 0) { fail Error { reason: "AI audio request failed" } }
-    let kind = sniff_format(out_path)?
-    if kind != "wav" && kind != "ogg" && kind != "mp3" {
-        fail Error { reason: "AI API did not return WAV, OGG or MP3" }
-    }
-    let st = std.sys.Fs.stat(out_path) catch {
-        std.sys.IoError { kind, .. } => fail Error { reason: "missing AI output ($kind)" }
-    }
-    st.len
 }
