@@ -64,4 +64,5 @@ Essais : `cd studio && blood test variant niveau` (prend aussi `lettres`).
 - `studio robot` atteint tout dans chaque niveau seul. Dans les trois bout à bout (630 studs), sa grille est trop grosse et il dit ne pas atteindre les drapeaux.
 - `studio ux` prend les trois boutons du pouce pour une gêne : il ne sait pas que le joystick de Roblox est éteint.
 - La fenêtre et `studio replay` dessinent leur figure par-dessus le héros, même quand un script l'a rendue transparente.
+- La miniature et la bande-annonce de `studio make` cadrent mal une carte aussi longue : leur caméra ne connaît pas encore la vue de côté. Les images justes viennent de la fenêtre, `--gestes` et `--image`.
 - Dans une variante, un dessin changé dans `pixels/` est gardé, mais la carte n'est pas repeinte.
