@@ -1,0 +1,62 @@
+# vitrine : l'icône et les miniatures d'un jeu
+
+```sh
+studio vitrine JEU                               # build/vitrine : Icone.png, Miniature1 à 4, Planche.png
+studio vitrine JEU --texte coup "CASSE LA MINE"  # d'autres mots pour une promesse, trois au plus
+studio vitrine JEU --style glace --sans-texte
+studio vitrine JEU --vers DOSSIER
+```
+
+Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le corps de [`studio/film`](../film/README.md). **Rien n'est envoyé.** Roblox compare lui-même les miniatures d'un jeu publié ; ce calcul n'est pas refait ici.
+
+![À gauche les quatre miniatures, à droite l'icône et l'ancienne miniature ; en bas, la taille d'un téléphone](avant-apres.png)
+
+## Quatre promesses différentes
+
+| Promesse | L'instant | Les mots |
+| --- | --- | --- |
+| `boss` | un coup sur une grande chose nommée boss, roi, géant… | BATS LE BOSS |
+| `danger` | un saut à moins de neuf studs de ce qui tue | PRESQUE RATÉ ! |
+| `coup` | un coup sur ce que la partie clique | FRAPPE FORT |
+| `foule` | deux ennemis ou plus autour de lui | SURVIS ! |
+| `vide` | le haut d'un saut, au-dessus d'un trou si possible | NE TOMBE PAS, SAUTE ! |
+| `construire` | ce qu'un bouton du sol vient de faire apparaître | CONSTRUIS TOUT |
+| `familier` | l'animal qui le suit | ADOPTE-LES TOUS |
+| `gain` | une pièce ou un coffre | RAMASSE TOUT |
+| `arrivee` | debout sur une étape ou une arrivée | VA AU BOUT |
+| `vitesse` | il court à plus de 20 studs par seconde | PLUS VITE ! |
+| `amis` | deux joueurs côte à côte | JOUEZ ENSEMBLE |
+| `lieu` | il court là où il y a le plus à voir | VIENS EXPLORER |
+
+Un jeu qui n'a pas quatre promesses à tenir reçoit moins d'images : `"ok":false`, sortie 2, et `manque` dit quoi ajouter à `play/`. Les mots sont en anglais quand la fiche n'a pas `langue francais`.
+
+## Jugées à la taille d'un téléphone
+
+Cinq caméras sont essayées en petit à chaque instant, avec le joueur et sans lui : la différence est ce que l'on voit de lui. La meilleure est refaite en 1920 x 1080 (icône : 512 x 512), puis relue en 192 x 108, mots compris. Une image est refusée avec sa raison (`refusees`) si :
+
+- le joueur est trop petit, ou caché à plus d'un tiers ;
+- ses couleurs sont trop près de celles du fond, ou il est trop sombre ;
+- le fond est trop chargé ;
+- les mots couvrent plus de 12 % de lui ;
+- sur l'icône, ses yeux et sa bouche ne se voient pas tous.
+
+La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `telephone` donne les mesures.
+
+## Dans le code
+
+| Fichier | Rôle |
+| --- | --- |
+| `moments.blood` | les instants de chaque partie, et leur promesse |
+| `frame.blood` | les caméras possibles, et la place laissée aux mots |
+| `draw.blood` | rejouer, essayer, garder la meilleure |
+| `picture.blood`, `look.blood` | adoucir le fond ; mesurer et refuser |
+| `sheet.blood`, `main.blood` | la planche ; la commande |
+| `vitrine_tests.blood` | le vrai programme sur deux jeux, deux fois les mêmes octets |
+
+## Limites
+
+- Mesuré sur sept jeux des fiches, quatre cœurs : 20 à 40 secondes pour un jeu seul.
+- Les seuils viennent de ces sept jeux regardés à l'œil, pas de vrais joueurs. Personne ne sait encore quelle image fait cliquer.
+- Le personnage est le nôtre : un `StarterCharacter`, un chapeau ou un véhicule ne sont pas montrés. Quand la partie le laisse immobile, c'est nous qui le faisons saluer ou sauter de joie.
+- `boss`, `familier` et `construire` se reconnaissent surtout au nom (`Boss`, `Pet…`, `Bouton…`) : un jeu qui nomme autrement les perd.
+- Un objet plus grand que l'image n'y est pas en entier.
