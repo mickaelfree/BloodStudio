@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Download the pinned Luau sources. tools/build_luau.py checks their digest.
+# Download the pinned Luau sources. `bloodstudio-outils luau` checks their digest.
 set -euo pipefail
 target="$1"
 [[ -d "$target/luau" ]] && exit 0
