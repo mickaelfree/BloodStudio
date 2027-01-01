@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The work itself: draw places, plant one fault in a copy, play it, and say what
+// the plays of the game saw. Then look for the play that would have seen it.
+namespace fautes
+
+/// Games played at the same time.
+priv const LANES: u64 = 4
+/// Other stories tried for one fault, and how many at once.
+priv const STORIES: u64 = 12
+priv const AT_ONCE: u64 = 6
+/// Lines taken out of a story, one try each, to make it short.
+priv const CUTS: u64 = 24
+
+@derive(Copy)
+pub enum Topic { Purchase, Money, Save, Request, Server, Screen }
+
+pub fn Topic.says(t: Topic) -> str {
+    match t { .Purchase => "achat", .Money => "argent", .Save => "sauvegarde", .Request => "demande d'un client", .Server => "serveur", .Screen => "écran" }
+}
+
+pub fn Topic.matters(t: Topic) -> bool { t is .Purchase | .Money | .Save | .Request }
+
+pub enum State {
+    /// A play of the game fails, or the game does not run any more.
+    Seen { by: Vec<str>, why: str }
+    /// These plays run the line, and pass. `change`: what moved without being looked at.
+    Missed { by: Vec<str>, change: str }
+    /// No play runs this statement.
+    Never
+    /// It is not a script any more.
+    Unreadable { why: str }
+}
+
+/// A play that passes on the game and fails with the fault.
+pub struct Found { pub way: Way, pub from: str, pub lines: Vec<str> }
+
+pub struct Fault { pub site: Site, pub text: str, pub topic: Topic, pub guard: bool, pub kit: str, pub state: State, pub found: Option<Found>, pub tried: bool }
+
+pub struct Hunt { pub name: str, pub seed: u64, pub places: u64, pub reached: u64, pub plays: u64, pub blind: Vec<str>, pub faults: Vec<Fault>, pub first: Vec<u64> }
+
+priv struct Game { files: Vec<File>, scripts: Vec<(str, str)>, places: Vec<Site>, ids: Vec<u64>, plays: Vec<Play>, base: Vec<Story> }
+
+priv fn Game.text(g: Game, path: str) -> str {
+    for (p, t) in g.scripts { if p == path { return t.clone() } }
+    ""
+}
+
+/// What the function around a place works on.
+pub fn topic_of(site: Site, line: str) -> Topic {
+    if !site.path.starts_with("code/server/") { return .Screen }
+    let file = site.path.split("/")
+    let name = file[file.len() - 1].clone()
+    // The function of a whole module speaks of everything: its line alone counts.
+    let body = if site.around == "module" || site.around == "main" || site.around.is_empty() { line.clone() } else { site.body.clone() }
+    if any_in(body, ["ProcessReceipt", "MarketplaceService", ".take(", "Price", "price"]) { return .Purchase }
+    if name.starts_with("Sauvegarde") || any_in(body, ["DataStore", "UpdateAsync", "SetAsync"]) { return .Save }
+    if name.starts_with("Monnaie") || any_in(body, ["Monnaie.", "leaderstats", "Amount"]) { return .Money }
+    if name.starts_with("Demandes") || any_in(body, ["Demandes.", "OnServerInvoke", "OnServerEvent"]) { return .Request }
+    if any_in(body, ["saved."]) { return .Save }
+    .Server
+}
+
+priv fn any_in(text: str, words: [str]) -> bool { for w in words { if text.contains(w) { return true } }; false }
+
+/// Numbers drawn from a seed: the same ones on every machine.
+pub fn draw(all: u64, wanted: u64, seed: u64) -> Vec<u64> {
+    let order = [k for k in 0..all]
+    let state = (seed % 2_147_483_646) + 1
+    let many = std.num.min(all, wanted)
+    for k in 0..many {
+        // Three steps of Park and Miller: the first numbers of near seeds are alike.
+        for _ in 0u64..3 { state = state * 48271 % 2_147_483_647 }
+        let other = k + state % (all - k)
+        let kept = order[k]
+        order[k] = order[other]
+        order[other] = kept
+    }
+    let out = order[0..many].to_vec()
+    out.sort()
+    out
+}
+
+priv fn read_game(root: str) -> Game needs { std.sys.Fs } fails { Refused } {
+    let files = files_of(root)?
+    let scripts = Vec.new<(str, str)>()
+    let plays = Vec.new<Play>()
+    for f in files {
+        if (f.path.starts_with("code/server/") || f.path.starts_with("code/client/")) && f.path.ends_with(".blood") { scripts.push((f.path.clone(), text_of(f)?)) }
+        if f.path.starts_with("play/") && f.path.ends_with(".play") { plays.push(Play { name: f.path[5..f.path.len() - 5].clone(), lines: [l.clone() for l in text_of(f)?.lines()] }) }
+    }
+    if scripts.is_empty() { fail Refused { reason: "$root n'a pas de script Blood dans code/server ni code/client" } }
+    if plays.is_empty() { fail Refused { reason: "$root n'a aucune partie dans play/ : il n'y a rien à éprouver" } }
+    let places = Vec.new<Site>()
+    let ids = Vec.new<u64>()
+    for (path, text) in scripts {
+        let first = places.len()
+        for s in sites(path, text) {
+            let id = places.len() + 1
+            for k in first..places.len() { if places[k].start == s.start { id = ids[k]; break } }
+            places.push(s.clone())
+            ids.push(id)
+        }
+    }
+    Game { files, scripts, places, ids, plays, base: [] }
+}
+
+// The scripts with their probes. `off` are the lines that refuse one.
+priv fn Game.probes(g: Game, off: Vec<(str, u64)>) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    for (path, text) in g.scripts {
+        let all = Vec.new<Site>()
+        let ids = Vec.new<u64>()
+        for k in 0..g.places.len() { if g.places[k].path == path { all.push(g.places[k].clone()); ids.push(g.ids[k]) } }
+        let without = [l for (p, l) in off if p == path]
+        if !all.is_empty() && !without.contains(0) { out.push((path.clone(), probed(text, all, ids, without))) }
+    }
+    out
+}
+
+/// `code/server/A.blood: line 12: why` → the file and the line; line 0 when it is not said.
+pub fn place_in(why: str) -> Option<(str, u64)> {
+    let w = why.split(": ")
+    if w.len() < 2 || !w[0].starts_with("code/") { return .None }
+    let said = w[1].split(" ")
+    .Some((w[0].clone(), if said.len() >= 2 && said[0] == "line" { std.num.parse_u64(said[1]) ?? 0 } else { 0 }))
+}
+
+// Which probes run in the plays of the game, and the scripts as they were probed.
+priv fn Game.watched(g: Game, temp: str) -> (Vec<(str, Vec<u64>)>, Vec<(str, str)>, Vec<(str, u64)>) needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let off = Vec.new<(str, u64)>()
+    let names = [p.name.clone() for p in g.plays]
+    for _ in 0u64..40 {
+        let scripts = g.probes(off)
+        lay(g.files, "$temp/probes", scripts, [])?
+        match count("$temp/probes", names)? {
+            .Ran { plays } => return (plays.clone(), scripts, off),
+            .Stopped { why } => {
+                // One statement took the probe badly: it goes without, then its whole script.
+                let .Some(at) = place_in(why) else { fail Refused { reason: "studio play --count : $why" } }
+                off.push(if off.contains(at) { (at.0.clone(), 0) } else { at })
+            },
+        }
+    }
+    fail Refused { reason: "trop de scripts refusent les sondes" }
+}
+
+// The plays that run a place, and whether nobody can say so.
+priv fn Game.ran_by(g: Game, ran: Vec<(str, Vec<u64>)>, k: u64) -> Vec<str> { [name.clone() for (name, ids) in ran if ids.contains(g.ids[k])] }
+priv fn Game.blind(g: Game, off: Vec<(str, u64)>, k: u64) -> bool {
+    let at = g.places[k]
+    at.start == 0 || off.contains((at.path.clone(), 0)) || off.contains((at.path.clone(), at.line))
+}
+
+priv fn differs(good: Vec<Story>, now: Vec<Story>) -> str {
+    for k in 0..std.num.min(good.len(), now.len()) {
+        let (a, b) = (good[k].clone(), now[k].clone())
+        for (what, x, y) in [("écran", a.screen, b.screen), ("contrôle", a.passed, b.passed), ("journal", a.log, b.log)] {
+            for i in 0..std.num.max(x.len(), y.len()) {
+                let old = if i < x.len() { x[i].clone() } else { "rien" }
+                let new = if i < y.len() { y[i].clone() } else { "rien" }
+                if old != new { return "${a.name}, $what : « $new » au lieu de « $old »" }
+            }
+        }
+        if a.parts != b.parts { return "${a.name} : ${b.parts} blocs au lieu de ${a.parts}" }
+    }
+    ""
+}
+
+// Plant one fault in a copy, and play it.
+priv fn Game.tried(g: Game, site: Site, by: Vec<str>, dir: str) -> State needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    lay(g.files, dir, [(site.path.clone(), planted(g.text(site.path), site))], [])?
+    let told = play(dir)?
+    let state: State = match told {
+        .Stopped { why } => if readable(dir)? { .Seen { by: [], why: "le jeu s'arrête : $why" } } else { .Unreadable { why: why.clone() } },
+        .Plays { all } => {
+            let red = [s.name.clone() for s in all if !s.ok]
+            if red.is_empty() { .Missed { by: by.clone(), change: differs(g.base, all) } } else { .Seen { by: red, why: "" } }
+        },
+    }
+    remove(dir)?
+    state
+}
+
+/// The paths a client can call: what the scripts of the server name so.
+pub fn remotes_of(scripts: Vec<(str, str)>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for (path, text) in scripts {
+        if !path.starts_with("code/server/") { continue }
+        let lines = text.lines()
+        for k in 0..lines.len() {
+            if !lines[k].contains("Instance.new(\"Remote") { continue }
+            for l in lines[k..std.num.min(k + 5, lines.len())] {
+                let parts = l.split(".Name = \"")
+                if parts.len() == 2 { let name = parts[1].split("\"")[0].clone(); if !out.contains(name) && !name.contains(" ") && !name.is_empty() { out.push("ReplicatedStorage/$name") }; break }
+            }
+        }
+    }
+    out
+}
+
+priv fn without(lines: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    let out = lines[0..from].to_vec()
+    for l in lines[to..lines.len()] { out.push(l.clone()) }
+    out
+}
+
+// A story that the game can play to its end: the lines it could not obey are
+// taken out. Those that still fail are left.
+priv fn Game.playable(g: Game, all: Vec<Extra>, dir: str) -> Vec<(Extra, Story)> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let out = Vec.new<(Extra, Story)>()
+    let left = [e.clone() for e in all]
+    for _ in 0u64..4 {
+        if left.is_empty() { break }
+        remove(dir)?
+        lay(g.files, dir, [], [e.play.clone() for e in left])?
+        let .Plays { all: stories } = play(dir)? else { break }
+        let again = Vec.new<Extra>()
+        for e in left {
+            for s in stories {
+                if s.name != e.play.name { continue }
+                if s.errors == 0 { out.push((e.clone(), s.clone())); continue }
+                let fixed = e.clone()
+                // Each pass mends what the console could tell, the last lines first.
+                let changed = false
+                for line in s.log { if stumble(fixed.play.lines, [line.clone()]) is .Some(k) { fixed.play.lines = without(fixed.play.lines, k, k + 1); changed = true } }
+                if changed { again.push(fixed) }
+            }
+        }
+        left = move again
+    }
+    remove(dir)?
+    out
+}
+
+/// The stories made from the plays, what they answer on the healthy game, and the probes they run.
+priv struct Known { extra: Extra, good: Story, ran: Vec<u64> }
+
+// For each script that reads the date, the play that runs the most of what the
+// others do not: it is played again the next day. One day costs seconds, so only
+// the faults of that script are tried with it.
+priv fn late_plays(g: Game, ran: Vec<(str, Vec<u64>)>) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    for (path, text) in g.scripts {
+        if !any_in(text, ["os.time(", "os.date("]) || text.contains("DataStoreService") { continue }
+        let (best, most) = ("", 0u64)
+        for (name, ids) in ran {
+            let score: u64 = 0
+            for k in 0..g.places.len() {
+                if g.places[k].path != path || !ids.contains(g.ids[k]) { continue }
+                score += 5040 / std.num.max(g.ran_by(ran, k).len(), 1)
+            }
+            if score > most { best = name.clone(); most = score }
+        }
+        if !best.is_empty() { out.push((path.clone(), best)) }
+    }
+    out
+}
+
+priv fn Game.stories(g: Game, ran: Vec<(str, Vec<u64>)>, scripts: Vec<(str, str)>, temp: str) -> Vec<Known> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    let stats = stats_of(g.plays)
+    let remotes = remotes_of(g.scripts)
+    let late = [name.clone() for (_, name) in late_plays(g, ran)]
+    let all = Vec.new<Extra>()
+    for p in g.plays { for e in extras_of(p, stats, remotes, late.contains(p.name)) { let named = e.clone(); named.play.name = "Autre${all.len()}"; all.push(named) } }
+    let parts = std.tasks.for_n_bounded(LANES, LANES) { lane => try {
+        let mine = [all[k].clone() for k in 0..all.len() if k % LANES == lane]
+        let good = g.playable(mine, "$temp/autres$lane")?
+        let out = Vec.new<Known>()
+        if !good.is_empty() {
+            let dir = "$temp/comptes$lane"
+            // A whole day is long to count: it is only tried on the script it is for.
+            let soon = [(e.clone(), s.clone()) for (e, s) in good if !(e.way is .Tomorrow)]
+            for (e, s) in good { if e.way is .Tomorrow { out.push(Known { extra: e.clone(), good: s.clone(), ran: [] }) } }
+            if !soon.is_empty() {
+                lay(g.files, dir, scripts, [e.play.clone() for (e, _) in soon])?
+                if count(dir, [e.play.name.clone() for (e, _) in soon])? is .Ran { plays } {
+                    for k in 0..soon.len() { out.push(Known { extra: soon[k].0.clone(), good: soon[k].1.clone(), ran: plays[k].1.clone() }) }
+                }
+            }
+            remove(dir)?
+        }
+        out
+    } }
+    let out = Vec.new<Known>()
+    for p in parts { for k in p.clone()? { out.push(k.clone()) } }
+    // One of each way first: near stories see the same faults.
+    out.sort_by({ a, b => order_of(a).cmp(order_of(b)) })
+    out
+}
+priv fn order_of(k: Known) -> (u64, u64) { (if k.extra.way is .Tomorrow { 1 } else { 0 }, std.num.parse_u64(k.extra.play.name[5..k.extra.play.name.len()].clone()) ?? 0) }
+
+// The story that sees this fault, if one of ours does.
+priv fn Game.sought(g: Game, site: Site, id: u64, known: Vec<Known>, late: Vec<(str, str)>, dir: str) -> Option<Found> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let able = [k.clone() for k in known if site.start == 0 || k.extra.way is .Tomorrow || k.ran.contains(id)]
+    // The ways in turn, one play after the other.
+    let picked = Vec.new<Known>()
+    let used = Vec.new<str>()
+    while picked.len() < able.len() {
+        let ways = Vec.new<str>()
+        for k in able {
+            let way = k.extra.way.says()
+            if used.contains(k.extra.play.name) || ways.contains(way) { continue }
+            ways.push(way); used.push(k.extra.play.name.clone()); picked.push(k.clone())
+        }
+    }
+    let next_day = [k.clone() for k in picked if k.extra.way is .Tomorrow && late.contains((site.path.clone(), k.extra.from.clone()))]
+    let soon = [k.clone() for k in picked if !(k.extra.way is .Tomorrow)]
+    let turns = Vec.new<Vec<Known>>()
+    for from in 0..STORIES / AT_ONCE {
+        let (a, b) = (std.num.min(from * AT_ONCE, soon.len()), std.num.min((from + 1) * AT_ONCE, soon.len()))
+        if a < b { turns.push(soon[a..b].to_vec()) }
+    }
+    if !next_day.is_empty() { turns.push(next_day) }
+    let changed: Vec<(str, str)> = [(site.path.clone(), planted(g.text(site.path), site))]
+    for turn in turns {
+        remove(dir)?
+        lay(g.files, dir, changed, [k.extra.play.clone() for k in turn])?
+        let stories: Vec<Story> = match play(dir)? { .Plays { all } => all.clone(), .Stopped { .. } => [] }
+        for k in turn {
+            let bad: Option<Story> = .None
+            for s in stories { if s.name == k.extra.play.name { bad = .Some(s.clone()) } }
+            for lines in settled(k.extra.play.lines, k.good, bad) {
+                if g.proven(changed, lines, "$dir-preuve")? { remove(dir)?; return .Some(Found { way: k.extra.way, from: k.extra.from.clone(), lines: lines.clone() }) }
+            }
+        }
+    }
+    remove(dir)?
+    .None
+}
+
+// The play passes on the game, and not with the fault.
+priv fn Game.proven(g: Game, changed: Vec<(str, str)>, lines: Vec<str>, dir: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let one: Vec<Play> = [Play { name: "Essai", lines: lines.clone() }]
+    remove(dir)?
+    lay(g.files, dir, [], one)?
+    let good = match play(dir)? { .Plays { all } => all.len() == 1 && all[0].ok, .Stopped { .. } => false }
+    if good {
+        for (path, text) in changed { put("$dir/$path", std.bytes.of_str(text))? }
+        good = match play(dir)? { .Plays { all } => all.len() == 1 && !all[0].ok, .Stopped { .. } => true }
+    }
+    remove(dir)?
+    good
+}
+
+// The same play with fewer lines, as long as it still proves the same thing.
+priv fn Game.shorter(g: Game, site: Site, f: Found, dir: str) -> Found needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    let changed: Vec<(str, str)> = [(site.path.clone(), planted(g.text(site.path), site))]
+    let lines = f.lines.clone()
+    // A play that lasts a day costs seconds at each try: it stays as it is.
+    let left = if f.way is .Tomorrow { 0 } else { CUTS }
+    let size = lines.len() / 2
+    while size > 0 && left > 0 {
+        let at: u64 = 0
+        while at < lines.len() && left > 0 {
+            let end = std.num.min(at + size, lines.len())
+            let less = without(lines, at, end)
+            // Without a player or a check, there is nothing to play.
+            let useful = !looks(less).is_empty() && !players(less).is_empty()
+            if useful { left -= 1; if g.proven(changed, less, dir)? { lines = less; continue } }
+            at += size
+        }
+        size = size / 2
+    }
+    Found { way: f.way, from: f.from.clone(), lines }
+}
+
+// The kit that has this very script, when the game did not change it.
+priv fn kit_of(path: str, text: str) -> str needs { std.sys.Fs } {
+    let home = beside("kits")
+    let names = [e.name.clone() for e in std.sys.Fs.list(home) catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }]
+    names.sort()
+    for name in names {
+        let same: Option<str> = try std.sys.Fs.read_text("$home/$name/$path")
+        if same == (.Some(text.clone())) { return name.clone() }
+    }
+    ""
+}
+
+/// The order of the missed faults. First those that a play proves: a player can
+/// meet them. Then what moved without being looked at, and the scripts of the
+/// game before the kits, which have their own proofs.
+pub fn weight(f: Fault) -> (u64, u64, u64, u64) {
+    let room: u64 = if f.topic.matters() { 0 } else if f.topic is .Server { 1 } else { 2 }
+    let moved = if f.state is .Missed { change, .. } { !change.is_empty() } else { false }
+    (if f.found.is_some() { room } else { room + 3 }, if f.guard { 1 } else { 0 }, if moved { 0 } else { 1 }, if f.kit.is_empty() { 0 } else { 1 })
+}
+
+/// Plant `wanted` faults in copies of the game in `root`, one at a time.
+pub fn hunt(root: str, wanted: u64, seed: u64, search: bool, temp: str) -> Hunt needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+    let g = read_game(root)?
+    lay(g.files, "$temp/sain", [], [])?
+    match play("$temp/sain")? {
+        .Stopped { why } => fail Refused { reason: "le jeu ne se joue pas : $why" },
+        .Plays { all } => {
+            for s in all { if !s.ok { fail Refused { reason: "la partie ${s.name} échoue déjà sans aucune faute : la corriger d'abord" } } }
+            g.base = all.clone()
+        },
+    }
+    let (ran, scripts, off) = g.watched(temp)?
+    let reached: u64 = 0
+    for k in 0..g.places.len() { if g.blind(off, k) || !g.ran_by(ran, k).is_empty() { reached += 1 } }
+
+    let drawn = draw(g.places.len(), wanted, seed)
+    let kits = Map.new<str, str>()
+    for (path, text) in g.scripts { kits.insert(path.clone(), kit_of(path, text)) }
+    let states = std.tasks.for_n_bounded(drawn.len(), LANES) { n => try {
+        let k = drawn[n]
+        let plays = g.ran_by(ran, k)
+        if plays.is_empty() && !g.blind(off, k) { State.Never } else { g.tried(g.places[k], plays, "$temp/faute$n")? }
+    } }
+    let faults = Vec.new<Fault>()
+    for n in 0..drawn.len() {
+        let site = g.places[drawn[n]]
+        let text = g.text(site.path)
+        let line = line_at(text, site.line)
+        let guard = line.contains("warn(") || line_at(text, site.line + 1).starts_with("warn(")
+        faults.push(Fault { site: site.clone(), text: line, topic: topic_of(site, line), guard, kit: kits.lookup(site.path) ?? "", state: states[n].clone()?, found: .None, tried: false })
+    }
+    if search {
+        let open = [n for n in 0..faults.len() if faults[n].state is .Missed { .. } && !(faults[n].topic is .Screen) && !faults[n].guard]
+        if !open.is_empty() {
+            let known = g.stories(ran, scripts, temp)?
+            let late = late_plays(g, ran)
+            let found = std.tasks.for_n_bounded(open.len(), LANES) { i => try g.sought(faults[open[i]].site, g.ids[drawn[open[i]]], known, late, "$temp/cherche$i") }
+            for i in 0..open.len() { faults[open[i]].found = found[i].clone()?; faults[open[i]].tried = true }
+        }
+    }
+    let first = first_three(faults)
+    if search {
+        let short = std.tasks.for_n_bounded(first.len(), LANES) { i => try {
+            let f = faults[first[i]]
+            let out: Option<Found> = .None
+            if f.found is .Some(found) { out = .Some(g.shorter(f.site, found, "$temp/court$i")?) }
+            out
+        } }
+        for i in 0..first.len() { faults[first[i]].found = short[i].clone()? }
+    }
+    let names = std.path.normalize(root).split("/")
+    Hunt { name: names[names.len() - 1].clone(), seed, places: g.places.len(), reached, plays: g.plays.len(), blind: [p.clone() for (p, l) in off if l == 0], faults, first }
+}
+
+/// The three missed faults to deal with first, each in another function.
+pub fn first_three(faults: Vec<Fault>) -> Vec<u64> {
+    let all = [n for n in 0..faults.len() if faults[n].state is .Missed { .. }]
+    all.sort_by({ a, b => (weight(faults[a]), a).cmp((weight(faults[b]), b)) })
+    let (out, later) = (Vec.new<u64>(), Vec.new<u64>())
+    for n in all {
+        let near = false
+        for o in out { if faults[o].site.path == faults[n].site.path && faults[o].site.around == faults[n].site.around { near = true } }
+        if near { later.push(n) } else { out.push(n) }
+    }
+    for n in later { out.push(n) }
+    out[0..std.num.min(3, out.len())].to_vec()
+}
