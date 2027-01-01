@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is added to the program of a play (docs/PLAY.md), just before its last
+// `return __live(`: it plans the actions at the same instants as `studio play`,
+// and tells what changed, when, for whom, and what changed it. It never writes
+// anything in the game.
+//
+// Orders:
+//   replay seed N             the draws of the game start N places further
+//   replay plan AT VERB ARGS  an action of a play; ARGS are separated by tabs
+//   replay begin              the whole state, before the scripts start
+//   replay audit              read everything again: what was missed is told, cause `?`
+//
+// Lines of the answer, all after `R`. SIDE is `-` for the server, else the name
+// of a player: what this player has and the server does not, or has otherwise.
+//   name N CLASS PATH         object N, and its path when it was first seen
+//   face N ID                 object N is the element ID of the lines `gui`
+//   set T SIDE N KEY VALUE CAUSE
+//   same T SIDE N KEY CAUSE   the player sees the value of the server again
+//   gone T SIDE N CAUSE       out of the game, or hidden from this player
+//   back T SIDE N CAUSE       no longer hidden
+//   bye T NAME                this player left: what was only theirs is no more
+//   act T WORDS               an action of the play starts
+//   bad T WORDS               it could not be done
+//   log T SIDE LEVEL TEXT     info, warn, error
+//   check T 0|1 TEXT          a check of the play
+//   answer T SIDE WHAT ASKED GIVEN   a service outside of the game, simulated
+//   audit T SEEN MISSED
+//
+// CAUSE: `ACTION < SCRIPT:LINE < SCRIPT:LINE`; each part may be missing.
+namespace replay
+
+priv const WATCH: str = r##"
+;(function()
+	local actions = __actions
+	-- What follows this line is not a script of the game.
+	local OURS = math.huge
+	for level = 1, 4 do
+		local _, text = rawPcall(rawError, "", level)
+		OURS = math.min(OURS, tonumber(string.match(text, "^Main:(%d+):")) or math.huge)
+	end
+	local files = {}
+	local function inFile(path, line)
+		local file = files[path]
+		return file and file .. ":" .. line .. (string.sub(file, -6) == ".blood" and " (ligne du Luau produit)" or "") or path .. ":" .. line
+	end
+	local rows = {}
+	local function clean(s, most)
+		s = rawTostring(s)
+		most = most or 400
+		if #s > most then
+			-- Never in the middle of a letter.
+			while most > 0 and string.byte(s, most + 1) >= 128 and string.byte(s, most + 1) < 192 do most -= 1 end
+			s = string.sub(s, 1, most) .. "…"
+		end
+		s = string.gsub(string.gsub(string.gsub(s, "\\", "\\\\"), "\n", "\\n"), "\t", "\\t")
+		return (string.gsub(s, "%c", " "))
+	end
+	local function row(...) table.insert(rows, table.concat({ "R", ... }, "\t")) end
+	-- Thousandths for a place, every digit for a whole number.
+	local function num(v)
+		if v ~= v then return "nan" elseif v == math.huge then return "inf" elseif v == -math.huge then return "-inf" end
+		if v == math.floor(v) then return string.format("%.17g", v + 0) end
+		if math.abs(v) < 1e6 then v = math.floor(v * 1000 + 0.5) / 1000 end
+		return string.format("%.12g", v + 0)
+	end
+	local function now() return string.format("%.3f", clock) end
+	local ids, known, kids, paths = {}, {}, {}, {} -- object -> number; number -> object, numbers below, path
+	-- A value as text. nil: it cannot be written the same way twice.
+	local function word(v)
+		local kind = typeof(v)
+		if kind == "number" then return num(v) end
+		if kind == "string" then return clean(v) end
+		if kind == "boolean" then return v and "true" or "false" end
+		if kind == "Vector3" then return num(v.X) .. " " .. num(v.Y) .. " " .. num(v.Z) end
+		if kind == "Vector2" then return num(v.X) .. " " .. num(v.Y) end
+		if kind == "CFrame" then return num(v.X) .. " " .. num(v.Y) .. " " .. num(v.Z) end
+		if kind == "Color3" then return string.format("%d %d %d", math.round(v.R * 255), math.round(v.G * 255), math.round(v.B * 255)) end
+		if kind == "EnumItem" then return v.Name end
+		if kind == "Instance" then return clean(v.Name) end
+		if v == nil then return "" end
+		local text = rawTostring(v)
+		if kind == "table" or kind == "function" or kind == "thread" or find(text, "0x", 1, true) then return nil end
+		return clean(text)
+	end
+
+	-- What is read of each class. A key that a script changes is added for its object.
+	local LISTS = {
+		{ "BasePart", "Position", "Orientation", "Size", "Color", "Transparency", "CanCollide" },
+		{ "ValueBase", "Value" }, { "Humanoid", "Health", "MaxHealth", "WalkSpeed", "JumpPower" },
+		{ "GuiObject", "Visible" }, { "TextLabel", "Text" }, { "TextButton", "Text" }, { "TextBox", "Text" },
+		{ "LayerCollector", "Enabled" }, { "ProximityPrompt", "Enabled", "ActionText" }, { "ClickDetector", "MaxActivationDistance" },
+		{ "Light", "Enabled" }, { "ParticleEmitter", "Enabled" }, { "Beam", "Enabled" }, { "Sound", "Playing" }, { "Player", "Team" },
+	}
+	-- These hold models that are copied, or nothing to see.
+	local CLOSED = { StarterGui = true, StarterPlayer = true, CoreGui = true, PlayerScripts = true, StarterGear = true, Mouse = true, Camera = true, Terrain = true }
+	local byClass = {}
+	local function keysOf(item)
+		local class = item.ClassName
+		if not byClass[class] then
+			local keys = {}
+			for _, list in LISTS do
+				if item:IsA(list[1]) then
+					for i = 2, #list do
+						if rawPcall(function() return item[list[i]] end) then table.insert(keys, list[i]) end
+					end
+				end
+			end
+			byClass[class] = keys
+		end
+		return byClass[class]
+	end
+	-- Of a character: its place, its life and its tools, not each limb.
+	local function limb(item, up)
+		if up and up.ClassName == "Model" and players:GetPlayerFromCharacter(up) then
+			return not (item.Name == "HumanoidRootPart" or item:IsA("Humanoid") or item:IsA("Tool"))
+		end
+		return up ~= nil and (up:IsA("Humanoid") or (up:IsA("Tool") or up.Name == "HumanoidRootPart") and up.Parent ~= nil and up.Parent.ClassName == "Model" and players:GetPlayerFromCharacter(up.Parent) ~= nil)
+	end
+	local function closed(item) return CLOSED[item.ClassName] or item:IsA("LuaSourceContainer") end
+	local function there(item)
+		-- What one player alone has: the server does not have it.
+		local home = item[1].home
+		if home and home ~= side then return false end
+		local up, first = item, true
+		while up ~= root do
+			local above = up.Parent
+			if above == nil or closed(up) or limb(up, above) then return false end
+			up = above
+		end
+		return true
+	end
+	local extra = {}
+	local numberOf
+	-- Everything about an object for the side that acts, or nil.
+	local function facts(item, sure)
+		if not sure and not there(item) then return nil end
+		local up = item.Parent
+		if up ~= root and not ids[up] then numberOf(up) end
+		local out = { Name = clean(item.Name), Parent = rawTostring(ids[up] or 0) }
+		for _, key in keysOf(item) do out[key] = word(item[key]) end
+		local more = extra[item]
+		if more then
+			for key in more do
+				local ok, v = rawPcall(function() return item[key] end)
+				if ok then out[key] = word(v) end
+			end
+		end
+		for key, v in item:GetAttributes() do out["@" .. clean(key)] = word(v) end
+		return out
+	end
+	local function sorted(t)
+		local keys = {}
+		for key in t do table.insert(keys, key) end
+		table.sort(keys)
+		return keys
+	end
+
+	local ranks = {} -- number of the parent -> name -> how many
+	local server, theirs = {}, {} -- number -> facts; player -> number -> facts that differ
+	function numberOf(item)
+		if ids[item] then return ids[item] end
+		if item.Parent ~= root then numberOf(item.Parent) end
+		-- The path of the first day: `Map/Coin[2]` is the second of this name that was seen there.
+		local parent = ids[item.Parent] or 0
+		ranks[parent] = ranks[parent] or {}
+		local rank = (ranks[parent][item.Name] or 0) + 1
+		ranks[parent][item.Name] = rank
+		local n = #known + 1
+		known[n], ids[item] = item, n
+		kids[parent] = kids[parent] or {}
+		table.insert(kids[parent], n)
+		local path = (parent > 0 and paths[parent] .. "/" or "") .. clean(item.Name) .. (rank > 1 and "[" .. rank .. "]" or "")
+		paths[n] = path
+		row("name", n, item.ClassName, path)
+		if item:IsA("TextLabel") or item:IsA("TextButton") or item:IsA("TextBox") then row("face", n, 1000000000 + item[1].born * 4) end
+		return n
+	end
+
+	local missed
+	local refresh
+	-- The object left the game, and what it holds with it.
+	local function lose(n, when, cause)
+		if not server[n] then return end
+		server[n] = nil
+		if missed then missed += 1 end
+		for _, mine in theirs do mine[n] = nil end
+		row("gone", when, "-", n, cause)
+		for _, k in kids[n] or {} do if server[k] and not there(known[k]) then lose(k, when, "") end end
+	end
+	-- What changed this key, and when: the key itself, else the first change of the object.
+	local function of(causes, key, when)
+		local one = causes and (causes[key] or causes[1])
+		if not one then return "", when end
+		return one[1], one[2] or when
+	end
+	local function compare(who, n, old, new, when, causes, name)
+		for _, key in sorted(new) do
+			if old[key] ~= new[key] then
+				if missed then missed += 1 end
+				local why, at = of(causes, key, when)
+				row("set", at, name, n, key, new[key], why)
+			end
+		end
+		for _, key in sorted(old) do
+			if new[key] == nil then
+				if missed then missed += 1 end
+				local why, at = of(causes, key, when)
+				if who then row("same", at, name, n, key, why) else row("set", at, name, n, key, "", why) end
+			end
+		end
+	end
+	-- What differs for a player.
+	local pending = {} -- what was noted in this step: the cause of each object is its own
+	local function refreshFor(who, item, when, causes)
+		causes = pending[item] or causes
+		local mine = theirs[who]
+		if not mine then
+			mine = {}
+			theirs[who] = mine
+		end
+		local new = as(who, facts, item)
+		local n = ids[item]
+		if not new and not n then return end
+		n = n or as(who, numberOf, item)
+		local base, old = server[n], mine[n]
+		local name = clean(who.Name)
+		if not new then
+			if base and not (old and old.hidden) then
+				mine[n] = { hidden = true }
+				if missed then missed += 1 end
+				local why, at = of(causes, "Parent", when)
+				row("gone", at, name, n, why)
+			elseif not base and old then
+				mine[n] = nil
+				if missed then missed += 1 end
+				local why, at = of(causes, "Parent", when)
+				row("gone", at, name, n, why)
+			end
+			for _, k in kids[n] or {} do if mine[k] or server[k] and not (mine[k] and mine[k].hidden) then refreshFor(who, known[k], when, causes) end end
+			return
+		end
+		local was = old
+		if old and old.hidden then
+			local why, at = of(causes, "Parent", when)
+			row("back", at, name, n, why)
+			was = nil
+		end
+		local diff, any = {}, false
+		for key, v in new do if not base or base[key] ~= v then diff[key] = v any = true end end
+		if base then for key in base do if new[key] == nil then diff[key] = "" any = true end end end
+		compare(who, n, was or {}, diff, when, causes, name)
+		if any or not base then mine[n] = diff else mine[n] = nil end
+		-- Something new brings all that it holds.
+		if not base and not was or old and old.hidden then
+			for _, k in as(who, function() return item:GetChildren() end) do refreshFor(who, k, when, causes) end
+		end
+	end
+	local watched = {} -- objects that a player changed alone
+	function refresh(item, when, causes, sure)
+		-- What holds it comes first, and brings it.
+		local up = item.Parent
+		if not sure and up and up ~= root and not server[ids[up] or 0] and there(item) then refresh(up, when, causes) end
+		causes = pending[item] or causes
+		local new = facts(item, sure)
+		if new then
+			local n = numberOf(item)
+			local old = server[n]
+			compare(nil, n, old or {}, new, when, causes, "-")
+			server[n] = new
+			if not old then for _, k in item:GetChildren() do if there(k) then refresh(k, when, causes, true) end end end
+		elseif ids[item] and server[ids[item]] then lose(ids[item], select(2, of(causes, "Parent", when)), (of(causes, "Parent", when))) end
+		if watched[item] then
+			for _, who in clients do if watched[item][who] then refreshFor(who, item, when, causes) end end
+		end
+	end
+
+	-- Who changes what. The list keeps the order of the play.
+	local doing = nil
+	local function cause()
+		local out, last = doing, nil
+		for level = 3, 30 do
+			local ok, text = rawPcall(rawError, "", level)
+			local at = tonumber(string.match(text, "^Main:(%d+):"))
+			local found = at and at < OURS and place(at)
+			if found and found ~= last then
+				last = found
+				local path, line = string.match(found, "^(.*):(%d+)$")
+				local file = files[path]
+				found = file and string.sub(file, -6) == ".blood" and file .. " (Luau " .. line .. ")" or (file or path) .. ":" .. line
+				out = out and out .. " < " .. found or found
+				if select(2, string.gsub(out, " < ", "")) >= 3 then break end
+			end
+		end
+		if not last and here and here.path then out = out and out .. " < " .. here.path or here.path end
+		return out or ""
+	end
+	local notes, order_ = {}, {}
+	-- These are told at each change, the others once per step.
+	local EACH = { Value = true, Text = true, Health = true, Visible = true, Enabled = true }
+	local function note(item, key)
+		local body = item[1].body
+		if body and not ids[item] and not item:IsA("Humanoid") then return end
+		if side then
+			watched[item] = watched[item] or {}
+			watched[item][side] = true
+		end
+		local one = notes[item]
+		if not one then
+			one = {}
+			notes[item] = one
+			table.insert(order_, item)
+		end
+		-- An object that is being made has one cause: the line that started it.
+		local why = one[1] and not ids[item] and one[1][1] or cause()
+		local when = now()
+		one[1] = one[1] or { why, when }
+		one[key] = { why, when }
+		if key == "CFrame" then one.Position, one.Orientation = one[key], one[key] end
+		local each = EACH[key] or string.sub(key, 1, 1) == "@"
+		if not each then return end
+		local n = ids[item]
+		local mine = n and (side and theirs[side] and theirs[side][n] or not side and server[n])
+		if not mine or mine.hidden then return end
+		local value
+		if string.sub(key, 1, 1) == "@" then value = word(item:GetAttribute(string.sub(key, 2))) else value = word(item[key]) end
+		if not value or mine[key] == value or side and mine[key] == nil then return end
+		mine[key] = value
+		row("set", now(), side and clean(side.Name) or "-", n, clean(key), value, why)
+	end
+	local plainChanged, plainMark, plainEmit = changed, mark, emit
+	local function heardChange(item, data, key)
+		if rawType(key) == "string" and not item[1].body and key ~= "Parent" and key ~= "Name" and key ~= "CFrame" then
+			if not table.find(keysOf(item), key) then
+				extra[item] = extra[item] or {}
+				extra[item][key] = true
+			end
+		end
+		note(item, key)
+		return plainChanged(item, data, key)
+	end
+	local moving = false
+	mark = function(item, data)
+		plainMark(item, data)
+		if moving and not item[1].body and not notes[item] then note(item, "CFrame") end
+	end
+	emit = function(item, key, ...)
+		if key == "AttributeChanged" then note(item, "@" .. rawTostring((...))) end
+		return plainEmit(item, key, ...)
+	end
+
+	local function settle()
+		missed = nil
+		local when = now()
+		local gone = {}
+		for who in theirs do if not table.find(clients, who) then table.insert(gone, who) end end
+		table.sort(gone, function(a, b) return a[1].name < b[1].name end)
+		for _, who in gone do theirs[who] = nil row("bye", when, clean(who.Name)) end
+		for _, who in clients do theirs[who] = theirs[who] or {} end
+		local list = order_
+		order_ = {}
+		pending = notes
+		notes = {}
+		for _, item in list do refresh(item, when, pending[item]) end
+		pending = {}
+		-- A body moves without a word.
+		for _, who in clients do
+			local body = who.Character
+			local lead = body and body:FindFirstChild("HumanoidRootPart")
+			if lead and ids[lead] then refresh(lead, when, nil) end
+		end
+	end
+	local function audit()
+		settle()
+		missed = 0
+		local when, count = now(), 0
+		for n, item in known do if server[n] and not there(item) then lose(n, when, "?") end end
+		local function look(item)
+			count += 1
+			refresh(item, when, { { "?" } }, true)
+			for _, k in item:GetChildren() do if not closed(k) and not limb(k, item) then look(k) end end
+		end
+		for _, top in root:GetChildren() do if not closed(top) then look(top) end end
+		-- What a player sees, when the game is not too large to read for each.
+		if count * #clients < 40000 then
+			for _, who in clients do
+				local function lookFor(item)
+					refreshFor(who, item, when, { { "?" } })
+					for _, k in item:GetChildren() do if not closed(k) and not limb(k, item) then lookFor(k) end end
+				end
+				as(who, function() for _, top in root:GetChildren() do if not closed(top) then lookFor(top) end end end)
+			end
+		end
+		row("audit", when, count, missed)
+		missed = nil
+	end
+
+	-- What comes from outside of the game: here the simulator answers.
+	local function asked(title, plain)
+		return function(self, ...)
+			local args = table.pack(...)
+			local words = {}
+			for i = 1, args.n do words[i] = rawType(args[i]) == "function" and "…" or describe(args[i], 1) end
+			local who = side and clean(side.Name) or "-"
+			local out = table.pack(rawPcall(plain, self, ...))
+			row("answer", now(), who, title, clean(table.concat(words, ", ")), out[1] and clean(describe(out[2], 1)) or "! " .. clean(out[2]))
+			if not out[1] then rawError(out[2], 0) end
+			return table.unpack(out, 2, out.n)
+		end
+	end
+	local function outside(name, list)
+		local methods = info(name).methods
+		for _, key in list do if methods[key] then methods[key] = asked(name .. "." .. key, methods[key]) end end
+	end
+	local STORES = { "GetAsync", "SetAsync", "UpdateAsync", "IncrementAsync", "RemoveAsync", "GetSortedAsync" }
+	local function stores()
+		local methods = info("DataStoreService").methods
+		for _, key in { "GetDataStore", "GetOrderedDataStore", "GetGlobalDataStore" } do
+			local plain = methods[key]
+			if not plain then continue end
+			methods[key] = function(self, ...)
+				local one = plain(self, ...)
+				for _, name in STORES do
+					local real = rawget(one, name)
+					if real then rawPcall(rawset, one, name, asked("DataStore " .. clean(rawget(one, "Name") or "") .. "." .. name, real)) end
+				end
+				return one
+			end
+		end
+	end
+
+	local LIGHT = false
+	local function plan(at, verb, rest)
+		local args = (rest or "") == "" and {} or split(rest, "\t")
+		local words = string.gsub(verb .. " " .. table.concat(args, " "), "%s+$", "")
+		local act = actions[verb]
+		later(tonumber(at), function()
+			local check = string.sub(verb, 1, 7) == "expect-"
+			if not check then
+				doing = clean(words)
+				row("act", now(), doing)
+			end
+			local first = #checks + 1
+			local ok, reason = rawPcall(act, table.unpack(args))
+			doing = nil
+			for i = first, #checks do row("check", now(), string.sub(checks[i], 1, 6) == "@pass " and 1 or 0, clean(string.sub(checks[i], 7))) end
+			if not ok then
+				reason = string.gsub(rawTostring(reason), "^Main:%d+: ", "")
+				row("bad", now(), clean(words .. " : " .. reason))
+				report(nil, verb .. " " .. rawTostring(args[1]) .. ": " .. reason)
+			end
+		end)
+	end
+	local orders = {
+		seed = function(n) for _ = 1, tonumber(n) do math.random() end end,
+		plan = plan,
+		light = function() LIGHT = true changed, mark, emit = plainChanged, plainMark, plainEmit end,
+		begin = function()
+			moving = true
+			if LIGHT then return end
+			stores()
+			outside("PolicyService", { "GetPolicyInfoForPlayerAsync" })
+			outside("MarketplaceService", { "UserOwnsGamePassAsync", "GetProductInfo" })
+			for _, top in root:GetChildren() do if not closed(top) then refresh(top, "0.000", nil, true) end end
+		end,
+		audit = function() if not LIGHT then audit() end end,
+	}
+	function __replay(known_)
+		files = known_ or {}
+		local order, step, where = __live(files)
+		live = function(words, level)
+			-- The checks of a play look there.
+			table.insert(logs, words)
+			if not level then
+				if string.sub(words, 1, 6) == "warn: " then level, words = "warn", string.sub(words, 7)
+				elseif string.sub(words, 1, 7) == "@error " then level, words = "error", string.sub(words, 8)
+				else level = "info" end
+			end
+			local path, line, rest = string.match(words, "^(.-):(%d+)(.*)$")
+			if path and files[path] then words = inFile(path, line) .. rest end
+			row("log", now(), here and here.who and clean(here.who.Name) or "-", level, clean(words, 1000))
+		end
+		local function tell()
+			for _, one in rows do say(one) end
+			rows = {}
+		end
+		return function(verb, what, ...)
+			if verb ~= "replay" then return order(verb, what, ...) end
+			if not orders[what] then error("replay " .. rawTostring(what) .. " is not known") end
+			as(nil, orders[what], ...)
+		end, function(seconds)
+			-- The screens put their own function there when the first one is drawn.
+			if not LIGHT and changed ~= heardChange then plainChanged, changed = changed, heardChange end
+			step(seconds)
+			if not LIGHT then as(nil, settle) end
+			tell()
+		end, where
+	end
+end)()
+return __replay("##
+
+// The last place where MARK is, before END.
+priv fn last_of(text: str, mark: str, end: u64) -> Option<u64> {
+    let at: Option<u64> = .None
+    let from: u64 = 0
+    while true {
+        let next = text.find_from(mark, from) ?? break
+        if next >= end { break }
+        at = .Some(next)
+        from = next + 1
+    }
+    at
+}
+
+/// The program of a play, with what watches it.
+pub fn watched(program: str) -> str fails { Sorry } {
+    let mark = "\nreturn __live("
+    // A script of the game may hold the same words: the last ones are ours.
+    let at = last_of(program, mark, program.len()) ?? fail Sorry { why: "ce programme de partie ne finit pas par __live : le simulateur a changé" }
+    let door = last_of(program, "\nfunction __live(files)", at) ?? fail Sorry { why: "ce programme de partie n'a pas de __live : le simulateur a changé" }
+    let out = program[0..door].clone()
+    // On the same line: the numbers of the lines of the game do not move.
+    out.push(" __actions = actions")
+    out.push(program[door..at])
+    out.push(WATCH)
+    out.push(program[at + mark.len()..program.len()])
+    out
+}

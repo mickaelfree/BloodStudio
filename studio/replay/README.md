@@ -1,0 +1,79 @@
+# replay : revoir une partie, et comparer deux versions
+
+```sh
+bash tools/build-tools.sh replay render_cli clip      # render_cli pour les images, clip pour les films
+
+studio replay JEU PARTIE                              # enregistre play/PARTIE.play et fait la page
+studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image
+studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
+studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
+studio replay JEU PARTIE --change code/shared/BoutiqueSettings.blood:Torche.Price=75 [--film]
+studio replay JEU PARTIE --with AUTRE_DOSSIER [--film]
+studio replay JEU PARTIE --reduce [TEXTE]             # la plus courte partie qui échoue pour la même raison
+studio replay FICHIER.replay --at 12.5                # sans le jeu : même après l'avoir changé
+```
+
+| En plus | |
+| --- | --- |
+| `--json` | pour un programme ; `at` en secondes, `cause`, `evidence` |
+| `--all` | toutes les lignes, et les détails (places, couleurs) |
+| `--camera X,Y,Z,ANGLE,HAUTEUR` | sinon derrière le joueur, du côté dégagé |
+| `--seed N` | fait commencer les tirages du jeu plus loin : une autre partie, toujours la même pour ce N. 0 : celle de `studio play` |
+| `--no-image`, `--to DOSSIER` | sans image ; où écrire |
+
+Codes : 0, ou 2 si la partie rate quelque chose ou si la demande est refusée (`{"ok":false,"error":"…"}`).
+
+Le jeu n'est jamais modifié : tout va dans `JEU/build/replay/PARTIE/`, et `--change` travaille sur une copie.
+
+## Ce qui est dit
+
+```
+$ studio replay RoyaumeMine Boutique --change code/shared/BoutiqueSettings.blood:PiocheEnFer.Price=75
+Premier instant différent : 1 s  message à l'écran  Ana · Boutique.Panel.Rows.PiocheEnFer.Buy : 150 → 75 …
+Première différence qui compte : 6.5 s  contrôle  text Boutique.Panel.Rows.PiocheEnFer.Buy = 150 (found 75) : réussi → raté
+  9 s  monnaie ou score  Ana · Or : 0 → 75 ; à la fin 5 → 80   ← click Ana Boutique.Panel.Rows.PiocheEnFer.Buy < code/server/Monnaie.blood (Luau 72) < …
+Mesures, A puis B
+  Ana · Or, reçu puis dépensé : 485 / 530 | 485 / 455  *
+```
+
+- **Une cause** se lit de gauche à droite : l'action de la partie, puis la ligne qui a écrit, puis celles qui l'ont appelée. Sans action : le script a agi plus tard, de lui-même. `(Luau 72)` est une ligne du Luau produit, pas du `.blood`. `?` : le changement n'a été vu que par une photo.
+- **`--change FICHIER:CLÉ=VALEUR`.** Une clé à plusieurs endroits est refusée, avec la liste : `PiocheEnFer.Price (150), PiocheDOr.Price (5)…`. Pour changer un comportement, copier le jeu, modifier la copie, puis `--with`.
+- **`voit autrement que le serveur`** : ce que l'ordinateur de ce joueur a de différent, hors de son écran.
+- **`--reduce`** garde la même raison : mêmes mots, même valeur trouvée, et aucun autre problème en plus. `TEXTE` choisit le problème. Le résultat est une vraie partie, à copier dans `play/`.
+
+## La page
+
+`PARTIE.html` s'ouvre seule, sans réseau : la carte vue de haut, l'écran du premier joueur, la ligne de temps. « Lire » s'arrête au premier problème. Un clic sur un joueur ou un objet montre son état et son histoire ; un clic dans l'histoire va à cet instant. Flèches : action d'avant, action d'après.
+
+`ab/ab.html` : les deux versions, même caméra, même instant, leurs différences et leurs mesures. `ab/b.html` est la page de la deuxième.
+
+## Comment
+
+| Fichier | Rôle |
+| --- | --- |
+| `watch.blood` | la sonde, greffée à la partie ouverte (`docs/PLAY.md`) : elle note, n'écrit rien dans le jeu |
+| `live.blood`, `take.blood` | jouer et enregistrer ; le fichier `.replay` ; retrouver un instant |
+| `state.blood`, `look.blood` | l'état du serveur et de chaque joueur ; ce qu'on en dit, les histoires |
+| `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
+| `reduce.blood` | la plus courte partie |
+| `picture.blood`, `page.blood` | images et films ; pages |
+
+- Les actions ont lieu aux mêmes instants que dans `studio play` : mêmes contrôles, mêmes réponses.
+- **Un `.replay` est du texte**, une ligne par fait : `entree` (la partie), `graine`, `reponse` (sauvegarde, règles du pays, passes : ce que le simulateur a répondu), `objet`, `set same gone back bye` (les changements), `photo` toutes les 5 s, `action`, `console`, `controle`, et `vue`, les lignes de la fenêtre. `same` : le joueur voit de nouveau comme le serveur.
+- **Photos.** La première est entière, avant tout script. La deuxième dit ce qui a changé depuis, les autres ce qui diffère de la deuxième.
+- **Preuve que rien n'est oublié.** À chaque photo, la sonde relit tout le jeu, pour le serveur et pour chaque joueur, et compte ce qu'aucun changement n'avait dit (`manques`). Au-delà de 5000 objets, seulement à 5 s et à la fin.
+- L'image est faite par `bloodstudio-render_cli`, le film par `bloodstudio-clip`. Le personnage est une figure simple : Roblox met celui du joueur.
+
+Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 000 blocs dont 200 repeints chaque seconde, 55 s : 3,5 s et 14 Mo. Film de 36 s : 7 s.
+
+## Limites
+
+- Une partie est simulée, avec les limites de `studio/sim/README.md`.
+- L'écran d'une image est celui du premier joueur : la fenêtre ne donne que lui. `--who` d'un autre fait l'image sans écran.
+- Les images d'un écran ne sont pas dessinées (leur place, en gris), ni les `BillboardGui` et `SurfaceGui`.
+- Des membres d'un personnage, seuls sa place, sa vie et ses outils sont gardés.
+- Un `ObjectValue` qui montre un objet caché à un joueur n'est vu qu'à la photo suivante.
+- Le joueur saute d'un objet à l'autre, comme dans `studio play` : pour le voir marcher, `studio film`.
+- Deux versions qui créent leurs objets dans un autre ordre, avec le même nom, peuvent être appariées de travers : `Coin[2]` est le deuxième vu.
+
+Preuves : `cd studio && blood test replay`, avec les vrais programmes, sur des copies.
