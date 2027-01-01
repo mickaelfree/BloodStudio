@@ -18,6 +18,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
 | `produits` | achats en Robux et passes |
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
+| `actions` | les gestes du jeu en une ligne : tenir un bouton pour éteindre, réparer ou fouiller ; porter et livrer ; remplir et vider ; nourrir et soigner ; pêcher ; ce qui se propage ou pousse ; dans une fiche, sous une `zone` |
 | `creuser` | une mine qu'on creuse bloc par bloc : un bloc `Mine` de la carte donne le terrain, les minerais changent avec la profondeur, lampe et noir au fond, un bouton remonte, la mine redevient neuve après l'avoir annoncé ; paie avec `monnaie` ou remplit `sac` s'ils sont là |
 | `sac` | un sac à places : la récolte le remplit (`Harvest: true`), on vend au bloc `Marchand`, on achète plus grand ; l'écran montre tout ce qu'on possède et permet de porter, trier, chercher |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, trouvent leur chemin (murs, portes, étages, rampes), frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
