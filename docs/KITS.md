@@ -86,10 +86,10 @@ Il lit, il ne joue pas. Il ne voit pas deux textes superposés (`studio ux`), ni
 
 | Kit d'essai | Écrit à la main | Lignes du kit | Seul, puis avec les 51 autres |
 | --- | --- | --- | --- |
-| Pêche : fenêtre, liste, bloc, sauvegarde | 35 lignes | 683 | passe, 53 parties |
-| Cagnotte : tout le serveur ensemble | 33 lignes | 479 | passe, 53 parties |
-| Fontaine : la carte seule, sans fenêtre | 19 lignes | 287 | passe, 52 parties |
+| Pêche : fenêtre, liste, bloc, sauvegarde | 35 lignes | 688 | passe, 53 parties |
+| Cagnotte : tout le serveur ensemble | 33 lignes | 480 | passe, 53 parties |
+| Fontaine : la carte seule, sans fenêtre | 19 lignes | 288 | passe, 52 parties |
 
 Faire, contrôler et jouer un de ces kits prend moins d'une seconde. Pour comparer, à la main : `quotidien` a 381 lignes, `collection` 904, parties comprises ; `codes` en a 1551, faites en 23 minutes d'après ses commits. Ces kits font d'autres choses : c'est un ordre de grandeur.
 
-54 fautes plantées une par une dans les vrais kits : 33 vues. Les limites de vitesse, les paiements et les départs retirés sont tous vus (24 sur 24). Parmi les 21 autres, plusieurs ne changent rien au jeu, comme un mot dont on se sert seulement pour chercher dans une table ; elles n'ont pas toutes été relues.
+54 fautes plantées une par une dans les vrais kits : 33 vues, 22 avant que les règles soient resserrées sur ce même essai. Les limites de vitesse, les paiements et les départs retirés sont tous vus (24 sur 24). Parmi les 21 autres, plusieurs ne changent rien au jeu, comme un mot dont on se sert seulement pour chercher dans une table ; elles n'ont pas toutes été relues.
