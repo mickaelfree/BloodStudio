@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The curl command does HTTPS, proxies and certificates. Everything it needs,
+// with the key, goes through its standard input: never in arguments or files.
+// Every request here only reads, so it may be asked again.
+namespace stats
+
+priv const MAX_ANSWER: u64 = 4_194_304
+priv const SECOND: u64 = 1_000_000_000
+// `studio` stops a tool after ten minutes: this one must end well before.
+priv const PATIENCE: u64 = 300
+
+// `local` says that the address is the test server.
+priv struct Site { api: str, games: str, local: bool, key: str, end: u64, each: u64 }
+
+priv fn valid_key(key: str) -> bool {
+    for b in std.bytes.of_str(key) { if b < 33 || b > 126 { return false } }
+    key.len() <= 8192
+}
+
+priv fn loopback(url: str) -> bool {
+    let start = "http://127.0.0.1:"
+    if !url.starts_with(start) { return false }
+    let port = url[start.len()..url.len()].clone()
+    valid_id(port) && (std.num.parse_u64(port) ?? 0) <= 65535
+}
+
+/// An empty key is allowed: the public figures need none.
+priv fn connect() -> Site needs { std.sys.Env, std.sys.Clock } fails { Failure } {
+    let key = (std.sys.Env.var("ROBLOX_API_KEY") ?? "").trim().clone()
+    if !valid_key(key) { fail Failure { reason: "La variable ROBLOX_API_KEY ne contient pas une clé valide." } }
+    let now = std.sys.Clock.now()
+    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else {
+        return Site { api: "https://apis.roblox.com", games: "https://games.roblox.com", local: false, key, end: now + PATIENCE * SECOND, each: 30 }
+    }
+    // Never fall back to the real Roblox when a test address is wrong.
+    if !loopback(server) { fail Failure { reason: "STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT." } }
+    // The tests are in more of a hurry than people.
+    let patience = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STUDIO_STATS_WAIT") ?? "") ?? PATIENCE, 1, PATIENCE)
+    Site { api: server.clone(), games: server, local: true, key, end: now + patience * SECOND, each: std.num.min(30, patience) }
+}
+
+// Whole seconds left before this program must answer.
+priv fn left(site: Site) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= site.end { 0 } else { (site.end - now) / SECOND }
+}
+
+priv fn late() -> Failure { Failure { reason: "Roblox est trop lent : le reste n'a pas été lu. Réessayez plus tard.", stop: true } }
+
+// One quoted option of a curl configuration.
+priv fn option(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+priv fn options(site: Site, url: str, body: str, secret: bool, seconds: u64) -> str {
+    let out = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+    // Redirects are never followed, so the key stays with its host.
+    option(mut out, "proto", if site.local { "=http" } else { "=https" })
+    if site.local { option(mut out, "noproxy", "127.0.0.1") }
+    option(mut out, "connect-timeout", "15")
+    option(mut out, "max-time", "$seconds")
+    option(mut out, "max-filesize", "$MAX_ANSWER")
+    option(mut out, "user-agent", "BloodStudio")
+    option(mut out, "url", url)
+    if secret { option(mut out, "header", "x-api-key: ${site.key}") }
+    if !body.is_empty() {
+        option(mut out, "header", "Content-Type: application/json")
+        option(mut out, "data-raw", body)
+    }
+    out
+}
+
+// One request, once.
+priv fn exchange(config: str) -> Reply needs { std.sys.Process } {
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(["curl", "-q", "-K", "-"]), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let raw = std.bytes.Bytes.new()
+        let fits = try {
+            child.write_all(std.bytes.of_str(config))?
+            child.close_stdin()
+            // Some versions of curl do not check the size of every answer.
+            while raw.len() <= 2 * MAX_ANSWER && child.read_stdout_some(mut raw)? > 0 {}
+            raw.len() <= 2 * MAX_ANSWER
+        } catch { std.sys.IoError { .. } => false }
+        if !fits {
+            std.sys.IoChild.abort(move child)
+            return parse_reply([], 63)
+        }
+        let exit: u8 = match std.sys.IoChild.close_exit(move child)? { .Code { code } => code, _ => 1 }
+        parse_reply(std.bytes.Bytes.into_vec(move raw), exit)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => parse_reply([], 127),
+        std.sys.IoError { .. } => parse_reply([], 1),
+    }
+}
+
+// Ask, and ask again as long as Roblox says to wait and time remains.
+priv fn ask(site: Site, url: str, body: str, secret: bool) -> Reply needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let tries: u32 = 0
+    while true {
+        let time = left(site)
+        if time == 0 { fail late() }
+        let reply = exchange(options(site, url, body, secret, std.num.min(site.each, time)))
+        if reply.status != 429 && reply.status != 503 { return reply }
+        let pause = std.num.max(reply.retry ?? (if reply.status == 429 { 5 } else { 1 }), 1)
+        tries += 1
+        if tries > 4 || pause > 60 || pause >= left(site) { return reply }
+        std.sys.Clock.sleep(std.time.seconds(pause.to_i64()))
+    }
+    fail late()
+}
+
+// Public pages get no key.
+priv fn open(site: Site, url: str) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let reply = ask(site, url, "", false)?
+    if !good(reply) { fail refused(site.key, reply, "") }
+    reply.body.clone()
+}
+
+/// The game (universe) that owns a place.
+priv fn universe_of(site: Site, place: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.api}/universes/v1/places/$place/universe")?
+    let found = std.json.decode_bytes<Owner>(body) catch { std.json.Bad { .. } => fail strange() }
+    let id = found.universeId ?? 0
+    if id == 0 { fail Failure { reason: "La place $place n'existe pas sur Roblox.", status: 404 } }
+    "$id"
+}
+
+priv fn game_of(site: Site, universe: str) -> Game needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.games}/v1/games?universeIds=$universe")?
+    let found = std.json.decode_bytes<Games>(body) catch { std.json.Bad { .. } => fail strange() }
+    for g in found.data { if "${g.id}" == universe { return g } }
+    fail strange()
+}
+
+priv fn votes_of(site: Site, universe: str) -> Vote needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let body = open(site, "${site.games}/v1/games/votes?universeIds=$universe")?
+    let found = std.json.decode_bytes<Votes>(body) catch { std.json.Bad { .. } => fail strange() }
+    for v in found.data { if "${v.id}" == universe { return v } }
+    fail strange()
+}
+
+priv fn measure(site: Site, universe: str, m: Metric, p: Period) -> Option<Figure> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let right = "universe.analytics:read"
+    let reply = ask(site, "${site.api}/analytics-query-api/v1/universes/$universe/metrics", question(m, p), true)?
+    let pause: i64 = 500
+    while true {
+        if !good(reply) { fail refused(site.key, reply, right) }
+        let found = std.json.decode_bytes<Operation>(reply.body) catch { std.json.Bad { .. } => fail strange() }
+        if found.error is .Some(e) {
+            let more = clean(site.key, e.message ?? "")
+            fail Failure { reason: if more.is_empty() { "Roblox n'a pas pu calculer ce chiffre." } else { "Roblox n'a pas pu calculer ce chiffre : $more" }, status: 200 }
+        }
+        if found.done ?? false {
+            let .Some(values) = found.response else { fail strange() }
+            return figure(m, p, values)?
+        }
+        let path = operation_path(found.path ?? "", universe) ?? fail strange()
+        if left(site) == 0 { fail late() }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 4000)
+        reply = ask(site, "${site.api}$path", "", true)?
+    }
+    fail strange()
+}
