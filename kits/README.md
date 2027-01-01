@@ -103,6 +103,35 @@ pub fn main() {
 - `mesures` n'envoie rien depuis Roblox Studio : il écrit dans la sortie ce qui partirait. Retirer de `Steps` les étapes que le jeu n'a pas avant la première publication, puis ne plus changer l'ordre. Un joueur venu avant l'ajout du kit n'est pas compté comme nouveau.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
 
+## La place de chaque carte d'exemple
+
+Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'exemple a ses rectangles à elle, « X de..à, Z de..à », chemin compris : aucun n'en touche un autre, et tous les kits tiennent ensemble dans un jeu. Un nouveau kit écrit d'abord sa ligne ici, sur une place libre ; `build/studio proof "kits/samples apart"` refuse un bloc hors de sa place et deux places qui se croisent.
+
+| Kit | Sa place |
+| --- | --- |
+| `armes` | -22.5..-4.5, 15.5..18.5 |
+| `boss` | -24..-19, 20..114 ; -66..6, 114..166 |
+| `butin` | -27.5..-23.5, 14.5..17.5 |
+| `classement` | -20.5..-8.5, -19.5..-12.5 |
+| `clients` | 26..32, 20..54 ; 27..71, 54..96 |
+| `collection` | -30..-28, 16..18 ; 28..30, 16..18 ; 28..30, -18..-16 |
+| `course` | 32..80, -4..4 ; 80..140, -40..40 |
+| `creuser` | -56..-32, -20..-14 ; -56..-50, -28..-20 ; -82..-50, -60..-28 |
+| `donjon` | -30..-25, 20..94 ; -32..-30, 86..94 ; -56..-32, 86..112 |
+| `ennemis` | 32..72, 12..52 |
+| `evenements` | -13..13, 5..7 ; -1..1, -11..-9 |
+| `maison` | -39..-32, 14..20 ; -39..-31, 20..60 ; -123..-32, 44..84 |
+| `manches` | 32..54, -12..-6 ; 46..54, -62..-12 ; 48..92, -102..-62 ; -48..168, -260..-160 |
+| `nuit` | 32..79, 5..11 ; 73..79, 11..54 ; 74..140, 54..120 |
+| `obby` | -98..-32, -12..-6 ; -104..-96, -85..-6 |
+| `recolte` | -17.5..-5, -7..1.5 ; 5..17.5, -7..1.5 ; -8.4..8.4, -17..-13 |
+| `sac` | 9..15, 13..17 |
+| `tir` | -31..-25, -9..-3 ; -245..-126, -13..73 |
+| `tours` | 32..44, -20..-14 ; 36..44, -63..-20 ; -46..46, -122..-62 |
+| `tycoon` | 0..8, 20..48 ; -18..26, 48..92 |
+| `vagues` | -40..-32, -4..4 ; -88..-40, -5..43 |
+| `zones` | -32..32, -48..-20 ; -3..3, -1..5 |
+
 ## Ajouter un kit
 
 `kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `build/studio proof kits`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
