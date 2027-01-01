@@ -47,8 +47,22 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 - **Perdu n'est pas « pas mesuré ».** `perdus` compte les défauts ; `nonMesures` les points que personne n'a pu regarder : robot absent, jeu sans fiche, visite sans gain. Ils ne sont pas donnés, et ne sont pas une faute. Un jeu sans fiche ne dépasse donc pas 89.
 - **Chaque perte** dit `ou` (le fichier), `preuve` (ce qui a été vu), `gain` (ce que l'action seule rend), `commande`, et `verifier` (revoir ce fait seul).
 - **`next`** va d'abord à ce qui arrête le jeu, puis à ce qui sert le plus de joueurs : points × le sujet (début 6, boucle 5, rythme et retour 4, UX, beauté et vitesse 3, le reste 2). Une icône ne passe plus devant un début sans but.
-- Un jeu qui ne se construit pas, ou qui s'arrête au démarrage, a 0. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever : s'arrêter ne fait jamais monter la note.
+- Un jeu qui ne se construit pas, ou qui s'arrête au démarrage, a 0. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever : s'arrêter ne fait jamais monter la note. Arrêté par le **temps**, il ne coûte rien au jeu : ces points sont « pas mesurés ».
 - Les prix et les limites sont des valeurs de départ. De vrais joueurs ne les ont pas confirmés, et la note ne dit pas si le jeu est amusant.
+
+### Le temps
+
+- Chaque outil a un temps de processeur, et une limite à la montre quatre fois plus longue (deux fois pour le robot : 300 s et 600 s). Un autre programme à côté ne change donc presque plus la note.
+- Un outil ou une partie que la montre arrête quand même est rejoué une fois, quand les autres outils ont fini, si l'ordinateur était occupé (`/proc/pressure/cpu`). Dans ce cas, et si le robot ne finit vraiment pas, la note peut durer vingt minutes. S'il est encore arrêté : `robot.coupé`, `ux.coupé`, `boucle.coupée`, « pas mesuré ». Ce que le robot avait déjà trouvé compte.
+- Le robot arrête lui-même une partie après 300 s à la montre, et l'appelle `jeu-arrete`. La note reconnaît cette phrase, après 299 s seulement, et ne la compte pas. Un script qui ne rend jamais la main a une autre phrase, et coûte toujours.
+- La note dit ce qu'elle fait sur la sortie d'erreur, étape par étape. La réponse, elle, ne change pas.
+
+### Ce qui est un sol
+
+- **Plusieurs étages.** Un objet est là s'il tient sur un étage où quelqu'un peut aller : un endroit de cet étage voit le ciel, ou un escalier de 12 studs au plus y monte. Un étage entièrement sous un autre ne compte pas, ni ce qui est dedans.
+- **Une mer n'est pas un sol**, et son fond non plus : une grande nappe qui ne porte personne, plus large que tous les sols. Un bassin n'est pas une mer.
+- **Un monde fait par un script** est compté dans la place, pas dans `maps/` : au moins 60 blocs debout, à assez d'endroits. Empilés, enterrés, ou feuilles d'un arbre de la carte, ils ne comptent pas.
+- **Un texte n'est pas un prix.** Un réglage dont seuls les mots à lire ont changé laisse les trente jours mesurés. Un nombre, un `Id` ou le nom de la monnaie, non.
 
 ### Avant et après
 
@@ -66,6 +80,17 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | MineRush | 32 | 34 | les mêmes défauts, d'autres prix |
 
 Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une fois à corriger les fausses alertes de la visite et des verbes : ce ne sont donc plus des jeux inconnus. Résultat : 31 notes différentes au lieu de 24. Le plus haut a 78. Aucun n'est accusé de reconnaître l'examen. Dix perdent des points de but ; sept disent un décor ou un accueil et rien à faire, trois n'ont aucun texte.
+
+Étages, mer, monde par script et temps, mesurés au même moment avec les deux versions :
+
+| Jeu | Avant | Après | Ce qui fait la différence |
+| --- | --- | --- | --- |
+| ForgeDesAbysses, sans robot | 55 | 64 | trois modèles posés étaient dits absents |
+| DernierPhare | 60, 11 pas mesurés | 82, 11 pas mesurés | la mer comptait pour un sol, 300 s coupaient le robot ; `Cabane`, encore refusée ce jour-là, est vue depuis : 3 points |
+| HorlogeFolle | 83, 11 pas mesurés | 86, tout mesuré | un réglage vide, absent d'un ancien kit, cachait les trente jours |
+| GlisseAurore | 61, 11 pas mesurés | 61, 26 pas mesurés | le robot ne finit pas : ce n'est plus une faute. La version c964b533 passe de « 4 objets » à 4 894 blocs debout |
+
+Les onze jeux de `tests/game` et les quatre de `tests/judge` gardent leur note.
 
 `next` sur RoyaumeMine donne `studio balance … --write && studio game …` : 87 → 91, et le contenu dure plus longtemps. Le barème 1 ne bougeait pas.
 
@@ -127,6 +152,8 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 | `model.blood` | ce qui est su d'un jeu, les points, la lecture des réglages |
 | `gather.blood` | copier, construire, jouer, lire |
 | `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
+| `levels.blood` | les étages, la mer, ce qui tient debout, ce que les scripts ont bâti |
+| `words_only.blood` | un réglage changé : un mot, ou un prix |
 | `player.blood` | barème 2 : début, rythme, retour, décor, sons |
 | `rules.blood` | ce qui coûte des points dans les deux barèmes |
 | `fix.blood` `ui_file.blood` | les corrections |
