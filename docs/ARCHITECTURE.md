@@ -47,6 +47,7 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio replay DOSSIER PARTIE` | Revoir une partie, un instant, un objet : [`studio/replay/README.md`](../studio/replay/README.md). |
 | `studio variant`, `studio plan` | Un autre jeu sur la même progression ; beaucoup de jeux d'une page d'idées : [`studio/variant`](../studio/variant/README.md), [`studio/plan`](../studio/plan/README.md). |
 | `studio api check DOSSIER` | Les noms que Roblox ne connaît pas : [`studio/api/README.md`](../studio/api/README.md). |
+| `studio kit` | Un kit depuis une fiche ; le contrôler, en sortir un d'un jeu, le donner, en recevoir : [`KITS.md`](KITS.md). |
 | `studio plugin`, `studio pack` | Ajouter un outil ; copier le studio ailleurs : [`PLUGINS.md`](PLUGINS.md), [`INSTALLER.md`](INSTALLER.md). |
 | `studio pull`, `push`, `convert`… | Un jeu qui existe déjà sur Roblox : [`ROBLOX.md`](ROBLOX.md). |
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |

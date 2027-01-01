@@ -7,7 +7,7 @@
 - `essais.blood` : les écarts qui se montrent dans un petit jeu.
 - `api.txt` : toutes les classes, tous les types et toutes les énumérations de Roblox.
 - `api-etat.txt` : ce que le simulateur en connaît, et ce que nos kits emploient.
-- `taches/` : les tâches prêtes. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`. Celles qui y sont déjà sont parties.
+- `taches/` : les tâches prêtes, quand il y en a. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`. Celles de la première liste (`GAINS.md`) sont toutes dans `swarm/tasks/`.
 
 ```sh
 cd references && blood check && blood test            # refuse une décision sans révision, licence, lecture ou preuve, et un état sans rien de vu
