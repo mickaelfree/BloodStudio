@@ -58,6 +58,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio balance JEU --contenu soiree` | dit quoi ajouter pour que le jeu dure une soirée, une semaine ou un mois | rien |
 | `build/studio api check JEU` | trouve les noms que Roblox ne connaît pas, avec la ligne et le bon nom | rien |
 | `build/studio api show Part.Size` | dit ce que Roblox sait d'une classe ou d'une propriété, avec un exemple | rien |
+| `build/studio plan idee idee.txt` | lit une idée : la fiche qui la suit, ses promesses, les mots perdus et les kits prêts | rien |
+| `build/studio demande JEU --idee idee.txt` | dit si c'est le jeu demandé : chaque geste de l'idée, la partie et la seconde qui le montrent, ou ce qui manque | rien |
 | `build/studio plan verifie JEU` | dit si le jeu est fini : note, parties, code écrit, et ce qui manque | rien |
 
 ## objets un par un, carte, relief, thème, lumière, jeu de plateforme vu de côté, outils ajoutés
