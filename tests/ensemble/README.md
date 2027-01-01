@@ -18,6 +18,8 @@ Le dossier doit être nouveau ; le jeu d’essai s’y fabrique et se jette. La 
 | `--pause MS` | un agent réfléchit entre deux changements ; sans elle, personne ne souffle |
 | `--texte change` | les scripts et la fiche passent par `studio change … edit` ; `main` : un agent sans MCP récrit le fichier lui-même, comme avant |
 | `--calme` | les dix seuls, sans fenêtre, sans parties, sans programmes tués |
+| `--autour parties,regard,tueur,fenetre` | seulement ces voisins-là, pour voir ce que chacun coûte |
+| `--doux` | les voisins tournent en basse priorité (`nice -n 19`) |
 | `--sans-fenetre` | sans la fenêtre (elle demande `xvfb-run`) |
 | `--copies` | chacun sur sa copie, puis dix `join --write` en même temps |
 
@@ -52,3 +54,19 @@ Le 1er janvier 2027, machine cloud à 4 cœurs, jeu `RoyaumeMine` : 806 objets, 
 - Les octets sont surtout des scripts entiers relus avant de les changer.
 
 Les correctifs de `correctifs/` font la différence. Ils appartiennent à `studio/ops` et `studio/mcp` ; s’ils ne sont pas encore posés : `git apply tests/ensemble/correctifs/ops.patch tests/ensemble/correctifs/mcp.patch`, puis `bash tools/build-tools.sh ops mcp`.
+
+## Où passe le temps
+
+Un changement par agent toutes les demi-secondes, correctifs posés, 300 changements par ligne (`tout` et `--doux` : trois essais de 300 ou 400). Un appel, en millisecondes :
+
+| Autour des dix | Moitié | 95 sur 100 |
+| --- | --- | --- |
+| rien (`--calme`) | 26 | 57 |
+| la fenêtre seule | 26 | 63 |
+| le contrôle du jeu seul | 26 | 64 |
+| les programmes tués seuls | 29 | 79 |
+| les parties et `build` en boucle seuls | 34 | 105 |
+| tout | 44 à 52 | 155 à 198 |
+| tout, en basse priorité (`--doux`) | 29 à 36 | 78 à 100 |
+
+C’est surtout le processeur : avec les mêmes voisins en basse priorité, le temps à 95 sur 100 tombe de moitié, et il se joue autant de parties (69 et 74, contre 72 et 76). Le reste est la file de ceux qui écrivent. La machine était plus lente que pour le tableau du haut (132 ms) : comparer les lignes entre elles.
