@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The whole way: compare three states, try on the copy, prove, then write.
+namespace retour_cli
+
+// The place that was opened in Roblox Studio, among those that were delivered.
+priv struct Base { book: retour.Book, name: str, last: bool, others: Vec<str>, known: bool }
+
+priv fn base_of(ask: Ask, back: retour.Book, today: retour.Book) -> Base needs { std.sys.Fs } fails { std.sys.IoError, Refused, rbxl.Bad } {
+    let all = retour.deliveries(ask.root)?
+    if !ask.delivered.is_empty() {
+        if ask.delivered == "aujourdhui" { return Base { book: today.clone(), name: "aujourdhui", last: true, others: [], known: true } }
+        for d in all { if "${d.number}" == ask.delivered { return Base { book: retour.read(rbxl.open(bytes_at(d.path)?)?), name: ask.delivered.clone(), last: d.number == all[0].number, others: [], known: true } } }
+        if std.sys.Fs.exists(ask.delivered)? { return Base { book: retour.read(project.place_of(bytes_at(ask.delivered)?)?), name: ask.delivered.clone(), last: true, others: [], known: true } }
+        fail refuse("NOT_FOUND", "${ask.delivered} n'est ni une livraison de ${ask.root}/${retour.KEPT} (${std.text.join(["${d.number}" for d in all], ", ")}), ni un fichier")
+    }
+    if all.is_empty() { return Base { book: today.clone(), name: "aujourdhui", last: true, others: [], known: false } }
+    let best: Option<retour.Book> = .None
+    let (least, which, last) = (std.u64.MAX, "", false)
+    let others = Vec.new<str>()
+    for i in 0..all.len() {
+        let book = retour.read(rbxl.open(bytes_at(all[i].path)?)?)
+        let n = retour.distance(book, back, retour.diff(book, back))
+        others.push("livraison ${all[i].number} : $n")
+        if n < least { least = n; which = "${all[i].number}"; last = i == 0; best = .Some(move book) }
+    }
+    Base { book: best ?? today.clone(), name: which, last, others, known: true }
+}
+
+priv fn asked(list: Vec<str>, n: u64) -> bool { list.contains("tout") || list.contains("$n") }
+
+priv fn source_of(k: retour.Book, id: i32) -> str { std.text.from_utf8_lossy(k.place.bytes(id, "Source") ?? []) }
+
+// The file of a new script, when the texts have a place for it.
+priv fn script_file(back: retour.Book, id: i32, files: Vec<str>) -> str {
+    let (class, up) = (back.place.class_name(id), back.place.path(back.place.parent(id)))
+    let folder = match class {
+        "ModuleScript" => if up == "ReplicatedStorage" { "shared" } else if up == "ServerScriptService" { "server" } else if up == "StarterPlayer/StarterPlayerScripts" { "client" } else { "" },
+        "Script" => if up == "ServerScriptService" { "server" } else { "" },
+        "LocalScript" => if up == "StarterPlayer/StarterPlayerScripts" { "client" } else { "" },
+        _ => "",
+    }
+    let name = back.place.name(id)
+    if folder.is_empty() || name.is_empty() || !back.place.children(id).is_empty() || (name.byte(0) >= 48 && name.byte(0) <= 57) { return "" }
+    for b in std.bytes.of_str(name) { if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) { return "" } }
+    let path = "code/$folder/$name.blood"
+    if files.contains(path) { "" } else { path }
+}
+
+// Files of scripts, put in the copy together; if the game then refuses, one by one.
+priv fn put_scripts(work: str, wrote: Vec<(u64, str, str)>, mut where_: Vec<str>, mut notes: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Refused, rbxl.Bad } {
+    if wrote.is_empty() { return }
+    let before = [text_at("$work/$path")? for (_, path, _) in wrote]
+    for (_, path, text) in wrote { write_or_remove("$work/$path", text)? }
+    let good = try { let _ = built(work)?; true } catch { Refused { .. } => false, _ => ? }
+    if !good { for i in 0..wrote.len() { write_or_remove("$work/${wrote[i].1}", before[i])? } }
+    for i in 0..wrote.len() {
+        let (n, path, text) = wrote[i].clone()
+        if !good {
+            write_or_remove("$work/$path", text)?
+            let why = try { let _ = built(work)?; "" } catch { Refused { why, .. } => why, _ => ? }
+            if !why.is_empty() { write_or_remove("$work/$path", before[i])?; notes.push("$path : gardé tel quel, le jeu ne se construirait plus ($why)"); continue }
+        }
+        where_[n] = path
+    }
+}
+
+priv fn write_or_remove(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !text.is_empty() { return put(path, std.bytes.of_str(text))? }
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+// N when the file is build/en-ligne-N.rbxl of this game, which `studio push` wrote; else 0.
+priv fn online_version(ask: Ask) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = ask.file.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    if !leaf.starts_with("en-ligne-") || !leaf.ends_with(".rbxl") { return 0 }
+    let n = std.num.parse_u64(leaf[9..leaf.len() - 5]) catch { std.Malformed { .. } | std.Overflow { .. } => return 0 }
+    let mine = "${ask.root}/${retour.online_file(n)}"
+    if std.sys.Fs.exists(mine)? && std.sys.Fs.resolve(mine)? == std.sys.Fs.resolve(ask.file)? { n } else { 0 }
+}
+
+priv fn follow(work: str, version: u64, sum: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (out, place) = (Vec.new<str>(), "")
+    for l in text_at("$work/studio.game")?.lines() {
+        if l.trim() == "version $version" { return }
+        if l.trim().starts_with("version ") { continue }
+        if l.trim().starts_with("place ") { place = l.trim()[6..l.trim().len()].trim().clone() }
+        out.push(l.clone())
+    }
+    out.push("version $version")
+    put("$work/studio.game", std.bytes.of_str("${std.text.join(out, "\n")}\n"))?
+    let notes = text_at("$work/${retour.SENT}")?
+    put("$work/${retour.SENT}", std.bytes.of_str(retour.sent_with(notes, retour.Sent { version, how: "repris", place, commit: "", sum: sum.clone() })))?
+}
+
+fn come_back(ask: Ask, temp: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, Refused, rbxl.Bad } {
+    let back = retour.read(project.place_of(bytes_at(ask.file)?)?)
+    let work = "$temp/jeu"
+    let seen = copied(ask.root, work)?
+    let files = [k.clone() for k in seen.keys_view()]
+    files.sort()
+    let (today, _) = built(work)?
+    let base = base_of(ask, back, today)?
+    let (rows, _) = rows_of(work, "")?
+    let (all, _, theirs, ours) = retour.facts(base.book, back, today, rows, files)
+    let (todo, done) = ([f.clone() for f in all if !f.done], [f.clone() for f in all if f.done])
+    let notes = Vec.new<str>()
+    let head = ",\"livree\":${quote(base.name)}"
+    if base.others.len() > 1 && !base.last { head.push(",\"livraisons\":${words_json(base.others)}") }
+    if !base.known { notes.push("aucune place livrée n'est gardée ici : la place est comparée aux textes d'aujourd'hui. Ce que les textes ont changé depuis paraît alors défait dans Roblox Studio") }
+    for (name, n) in theirs.unread { notes.push("$name n'est que dans un des deux fichiers, et sa valeur habituelle n'est pas connue ici ($n fois) : Roblox Studio l'écrit souvent seul") }
+    // The place of a version online: once its work is here, the next upload may follow it.
+    let version = online_version(ask)?
+    if version > 0 { follow(work, version, retour.sum_of(bytes_at(ask.file)?))? }
+    let follows = version > 0 && text_at("$work/studio.game")? != text_at("${ask.root}/studio.game")?
+    if todo.is_empty() && !follows {
+        std.sys.Stdio.write_out("{\"ok\":true,\"finding\":\"NOTHING\",\"written\":false$head,\"total\":0,\"deja\":${done.len()}${if notes.is_empty() { "" } else { ",\"notes\":${words_json(notes)}" }}}\n")?
+        return 0
+    }
+
+    // Who wins where both changed.
+    let (skip, chosen) = (Set.new<u64>(), Set.new<str>())
+    let waiting = Vec.new<str>()
+    let stay = Set.new<i32>()
+    for i in 0..todo.len() {
+        let f = todo[i]
+        if f.other.is_empty() { continue }
+        let (mine, theirs_) = (asked(ask.roblox, i + 1), asked(ask.text, i + 1))
+        if mine && !(theirs_ && !ask.text.contains("tout")) {
+            let _ = chosen.insert("${f.change.a} ${f.change.name}")
+            for (a, _) in f.change.with { let _ = chosen.insert("$a CFrame") }
+            continue
+        }
+        let _ = skip.insert(i)
+        let _ = stay.insert(f.change.a)
+        if !theirs_ { waiting.push("{\"n\":${i + 1},\"roblox\":${quote(f.change.told())},\"texte\":${quote(f.other)}}") }
+    }
+
+    // The lines of studio change, then what a new block still says.
+    let (lines, owner) = (Vec.new<str>(), Vec.new<u64>())
+    let where_ = Vec.filled<str>(todo.len(), "")
+    let fresh = Vec.new<(str, u64)>()
+    for i in 0..todo.len() {
+        if skip.contains(i) { continue }
+        let f = todo[i]
+        if f.origin is .Some(o) { if o.sort is .Script { continue } }
+        for l in retour.steps(f, back, base.book, files) {
+            lines.push(l.clone())
+            owner.push(i)
+            if f.origin is .Some(o) { where_[i] = if o.line > 0 && f.change.what != .Added { "${o.file}:${o.line}" } else { o.file.clone() } }
+        }
+    }
+    let refused_ = changed(work, lines)?
+    for (k, why) in refused_ { notes.push("${todo[owner[k]].change.path} : ${lines[k].split(" ")[0]} refusé ($why)"); where_[owner[k]] = "" }
+    for i in 0..todo.len() {
+        if where_[i].ends_with(".scene") && todo[i].change.what == .Added { fresh.push((where_[i].clone(), i)) }
+    }
+    let more = Vec.new<str>()
+    for n in 0..fresh.len() {
+        let (file, i) = fresh[n].clone()
+        let of_file = [k for (f, k) in fresh if f == file]
+        let (now, _) = rows_of(work, file)?
+        for r in 0..of_file.len() { if of_file[r] == i && now.len() >= of_file.len() { for l in retour.rest_of_block(back, todo[i].change.b, now[now.len() - of_file.len() + r].id) { more.push(l.clone()) } } }
+    }
+    let _ = changed(work, more)?
+
+    // The scripts.
+    let wrote = Vec.new<(u64, str, str)>()
+    for i in 0..todo.len() {
+        if skip.contains(i) { continue }
+        let (c, o) = (todo[i].change.clone(), todo[i].origin.clone())
+        if c.what == .Added {
+            let path = script_file(back, c.b, files)
+            if path.is_empty() { continue }
+            let made = script_back(path, "", "", source_of(back, c.b))
+            if made.text.is_empty() { notes.push("${c.path} : ${made.how}") } else { wrote.push((i, path, made.text)) }
+            continue
+        }
+        let .Some(from) = o else { continue }
+        if !(from.sort is .Script) { continue }
+        if c.what == .Gone { wrote.push((i, from.file.clone(), "")); continue }
+        if c.what != .Set || c.name != "Source" { continue }
+        let source = text_at("$work/${from.file}")?
+        let (old, new) = (source_of(today, todo[i].now), source_of(back, c.b))
+        let made = script_back(from.file, source, lines_of(old), lines_of(new))
+        if made.text.is_empty() { notes.push("${from.file} : ${made.how}"); continue }
+        if !made.how.is_empty() { notes.push("${from.file} : ${made.how}") }
+        wrote.push((i, from.file.clone(), made.text))
+    }
+    put_scripts(work, wrote, mut where_, mut notes)?
+
+    // What the rebuilt place still does not say goes to the file of additions.
+    let same_as = Wanted { theirs, ours, delivered: base.book.clone(), chosen, stay }
+    let (now, _) = built(work)?
+    let (left, beside) = same_as.left(now, back)
+    let place = now.place.clone()
+    let d = retour.diff(now, back)
+    let (said_, lost) = retour.lines_for(mut place, back, left, d.pairs)
+    if !said_.is_empty() { put("$work/${retour.EXTRA}", std.bytes.of_str(retour.joined(text_at("$work/${retour.EXTRA}")?, said_)))? }
+    if beside > 0 { notes.push("$beside autres valeurs suivent ces changements (un modèle changé l'est partout où il est posé, un angle est arrondi)") }
+
+    // The proof: the place made from the new texts holds everything that came back.
+    let (last, waits) = built(work)?
+    let (missing, _) = same_as.left(last, back)
+    let gone = ["{\"objet\":${quote(l.path)},\"pourquoi\":${quote(l.why)}}" for l in lost]
+    for w in waits { gone.push("{\"objet\":${quote(retour.EXTRA)},\"pourquoi\":${quote(w)}}") }
+    if gone.is_empty() { for c in missing { gone.push("{\"objet\":${quote(c.told())},\"pourquoi\":\"la place refaite ne le dit pas\"}") } }
+
+    let after = files_of(work)?
+    let changes = Vec.new<str>()
+    for path in after { if (seen.lookup(path) ?? "") != retour.sum_of(bytes_at("$work/$path")?) { changes.push(path.clone()) } }
+    for path in files { if !after.contains(path) { changes.push(path.clone()) } }
+    let shown_files = [p.clone() for p in changes if p != journal.NAMES]
+    let rows_out = ["{\"n\":${i + 1},\"quoi\":${quote(todo[i].change.told())},\"vers\":${quote(if skip.contains(i) { "" } else if where_[i].is_empty() { retour.EXTRA } else { where_[i] })}}" for i in 0..todo.len()]
+    let body = "$head,\"total\":${todo.len()},\"deja\":${done.len()},\"changements\":${list_of(first(rows_out, 300))},\"fichiers\":${words_json(shown_files)}"
+    if !said_.is_empty() { let added = said_.trim().split("\n"); body.push(",\"ajouts_total\":${added.len()},\"ajouts\":${words_json(first(added, 60))}") }
+    if !gone.is_empty() { body.push(",\"perdu_total\":${gone.len()},\"perdu\":${list_of(first(gone, 100))}") }
+    if !waiting.is_empty() { body.push(",\"conflits\":${list_of(waiting)}") }
+    if !notes.is_empty() { body.push(",\"notes\":${words_json(notes)}") }
+    let again = "studio retour ${shell(ask.root)} ${shell(ask.file)}${if base.last && base.known { "" } else { " --livree ${shell(base.name)}" }}"
+    if !waiting.is_empty() {
+        std.sys.Stdio.write_out("{\"ok\":false,\"finding\":\"CONFLICT\",\"written\":false,\"error\":${quote("${waiting.len()} objets ont changé ici et dans Roblox Studio. Rien n'est écrit : choisir pour chacun, --roblox N ou --texte N")}$body,\"next\":${quote("$again --roblox ${waiting_first(todo, skip, ask)} --write")}}\n")?
+        return 2
+    }
+    if ask.write && ask.delivered.is_empty() && !(base.last && base.known) {
+        std.sys.Stdio.write_out("{\"ok\":false,\"finding\":\"WHICH\",\"written\":false,\"error\":${quote(if base.known { "la place rendue ressemble plus à la livraison ${base.name} qu'à la dernière. Rien n'est écrit : dire laquelle avait été ouverte" } else { "aucune place livrée n'est gardée ici. Rien n'est écrit : lire la liste, puis dire à quoi comparer" })}$body,\"next\":${quote("$again --write")}}\n")?
+        return 2
+    }
+    if !ask.write {
+        std.sys.Stdio.write_out("{\"ok\":true,\"finding\":\"PREVIEW\",\"written\":false$body,\"next\":${quote("$again --write")}}\n")?
+        return 0
+    }
+    write_all(ask, work, seen, changes)?
+    retour.taken(ask.root, bytes_at(ask.file)?)?
+    std.sys.Stdio.write_out("{\"ok\":true,\"finding\":\"WRITTEN\",\"written\":true$body,\"next\":${quote("studio undo ${shell(ask.root)}")}}\n")?
+    0
+}
+
+// The start of a long list; its total is beside it.
+priv fn first(all: Vec<str>, most: u64) -> Vec<str> { all[0..std.num.min(all.len(), most)].to_vec() }
+
+priv fn waiting_first(todo: Vec<retour.Fact>, skip: Set<u64>, ask: Ask) -> str { std.text.join(["${i + 1}" for i in 0..todo.len() if skip.contains(i) && !asked(ask.text, i + 1)], ",") }
+
+// Every file at once, in one turn of the journal: one undo gives all of them back.
+priv fn write_all(ask: Ask, work: str, seen: Map<str, str>, changes: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let turn = journal.begin(ask.root, journal.Who { by: ask.by.clone(), asked: "retour ${std.path.relative(std.path.parent(ask.file) ?? ".", ask.file)}", why: ask.why.clone() }) catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    let why = try {
+        let now = files_of(ask.root)?
+        let same = now.len() == seen.len()
+        for path in now { if seen.lookup(path) != .Some(retour.sum_of(bytes_at("${ask.root}/$path")?)) { same = false } }
+        if same { for path in changes { if std.sys.Fs.exists("$work/$path")? { put("${ask.root}/$path", bytes_at("$work/$path")?)? } else { std.sys.Fs.remove("${ask.root}/$path")? } }; "" }
+        else { "le jeu a changé pendant ce temps. Rien n'est écrit : relancer la même commande" }
+    } catch { std.sys.IoError { kind, path } => "$path : $kind" }
+    let _ = journal.end(move turn) catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    if !why.is_empty() { fail refuse("CONFLICT", why) }
+}
+
+// What must still be said, between the place made now and the one that came back.
+priv struct Wanted { theirs: retour.Diff, ours: retour.Diff, delivered: retour.Book, chosen: Set<str>, stay: Set<i32> }
+
+priv fn keys(d: retour.Diff) -> Set<str> {
+    let out = Set.new<str>()
+    for c in d.changes { let _ = out.insert(if c.a >= 0 { "${c.a} ${if c.what == .Into { "Parent" } else { c.name }}" } else { "${c.path} ${c.name}" }) }
+    out
+}
+
+// Gives the changes to write, and how many other values differ because of them.
+priv fn Wanted.left(w: Wanted, now: retour.Book, back: retour.Book) -> (Vec<retour.Change>, u64) {
+    let d = retour.diff(now, back)
+    let (theirs, ours) = (keys(w.theirs), keys(w.ours))
+    let from = retour.pairs(w.delivered, now)
+    let out = Vec.new<retour.Change>()
+    let beside: u64 = 0
+    for c in retour.seen(now, back, d) {
+        let old = if c.b >= 0 { w.theirs.pairs.before(c.b) ?? -1 } else { -1 }
+        let key = "$old ${if c.what == .Into { "Parent" } else { c.name }}"
+        let keep = match c.what {
+            .Set | .Into => if c.b >= 0 && old < 0 { c.a >= 0 || theirs.contains("${c.path} ${c.name}") } else if !theirs.contains(key) { beside += 1; false } else { !ours.contains(key) || w.chosen.contains(key) },
+            .Gone => { let was = from.before(c.a) ?? -1; was >= 0 && w.theirs.pairs.of(was).is_none() && !w.stay.contains(was) },
+            .Added => old < 0 || (w.ours.pairs.of(old).is_none() && chosen_in(w, old)),
+        }
+        if keep { out.push(c.clone()) }
+    }
+    (out, beside)
+}
+
+priv fn chosen_in(w: Wanted, id: i32) -> bool {
+    for k in w.chosen.items_view() { if k.starts_with("$id ") { return true } }
+    for c in w.delivered.place.children(id) { if chosen_in(w, c) { return true } }
+    false
+}

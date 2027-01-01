@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The shapes of whole models. Roblox takes none alone (usage-assets.md:123): those without
+// a number leave in a GLB, Roblox makes a model of it, and that model is read again to
+// learn the number of each. What is in a GLB is kept in build/envoi/formes until it is read.
+namespace envoi
+
+priv const SHAPES: str = "build/maillage"
+
+// Below the 20 MB of a file (usage-assets.md:20).
+priv const MOST_GLB: u64 = 18_000_000
+
+/// One GLB that left, or is about to.
+@derive(std.Json)
+priv struct Parcel { model: str, parts: Vec<maillage.Partie> }
+
+// What left for each creator: `u333-SUM.json`, and its `.glb`.
+priv fn shapes_dir(root: str) -> str { "$root/build/envoi/formes" }
+
+priv fn neighbour(name: str) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return name.clone() }
+    "${std.path.parent(me) ?? "."}/$name"
+}
+
+// What the whole models of the game are made of, asked each time: a model may have changed.
+priv fn needs_of(root: str) -> Option<maillage.Besoins> needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let list = "$root/$SHAPES/${maillage.LISTE}"
+    if !there("$root/models") && !there(list) { return .None }
+    let tool = neighbour("bloodstudio-maillage")
+    if !there(tool) { fail Stop { why: "$tool manque : make game-tools", code: 1 } }
+    let cmd = std.sys.argv_command([tool, root.clone(), "--fichiers", "$root/$SHAPES"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 300 * SECOND)
+    let ran = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail Stop { why: "bloodstudio-maillage : $kind", code: 1 } }
+    let good = match ran.status { .Code { code } => code == 0, _ => false }
+    if !good { fail Stop { why: "les modèles du jeu ne se lisent pas : ${"${ran.stderr}".trim()}", code: 1 } }
+    let text = text_at(list, "")?
+    .Some(std.json.decode<maillage.Besoins>(text) catch { std.json.Bad { .. } => fail Stop { why: "$list ne se lit pas", code: 1 } })
+}
+
+// A shape for each piece, a picture for each file.
+priv fn shape_items(n: maillage.Besoins) -> Vec<Item> {
+    let (out, seen) = (Vec.new<Item>(), Set.new<str>())
+    for m in n.modeles {
+        for f in m.formes {
+            // Two pieces of one name: `--numero` must reach both.
+            let (piece, n) = (f.piece.replace("/", " "), 2u64)
+            while !seen.insert("${m.modele}/$piece") { piece = "${f.piece.replace("/", " ")}#$n"; n += 1 }
+            out.push(Item { slot: "forme/${m.modele}/$piece", kind: "Mesh", file: "$SHAPES/${f.sha}.mesh", place: f.place.clone() })
+        }
+        for i in m.images { if seen.insert(i.clone()) { out.push(Item { slot: "forme/${i.split(".")[0]}", kind: "Image", file: "$SHAPES/$i" }) } }
+    }
+    out
+}
+
+/// Why Roblox would not take this shape.
+priv fn shape(d: [u8]) -> Checked {
+    let c = Checked { mime: "model/gltf-binary", no: "", perhaps: "", wide: 0, high: 0 }
+    let m = mesh.read_mesh(d) catch { mesh.BadMesh { reason } => { c.no = "forme illisible : $reason"; return c } }
+    let count = m.finest().len() / 3
+    if count == 0 { c.no = "forme vide" }
+    else if count > 20_000 { c.no = "$count triangles : 20 000 au plus par pièce (art/modeling/specifications.md:29)" }
+    if (try mesh.read_skinned(d)) is .Ok(found) { if found.is_some() { c.no = "forme qui bouge sur ses os : ils se perdraient. L'importer dans Roblox Studio, puis --numero" } }
+    c
+}
+
+priv fn part_of(root: str, it: Item) -> (maillage.Partie, mesh.Mesh) needs { std.sys.Fs } fails { Stop } {
+    let data = bytes_of(root, it.file) catch { Stop { why, .. } => fail Stop { why, code: 1 } }
+    if sum_of(data.view_of()) != it.sum { fail Stop { why: "${it.file} a changé pendant l'envoi : relancer", code: 1 } }
+    let m = mesh.read_mesh(data) catch { mesh.BadMesh { reason } => fail Stop { why: "${it.file} : $reason", code: 1 } }
+    (maillage.Partie { sha: it.sum.clone(), piece: it.slot.split("/")[2].clone(), place: it.place.clone(), signe: maillage.signe(m) }, move m)
+}
+
+priv struct Box { model: str, size: u64, parts: Vec<maillage.Partie>, forms: Vec<mesh.Mesh> }
+
+// The shapes that wait for a number, each once, by model. Two that nothing would tell apart
+// at the return never leave together.
+priv fn boxes(root: str, items: Vec<Item>) -> Vec<Box> needs { std.sys.Fs } fails { Stop } {
+    let (out, seen) = (Vec.new<Box>(), Set.new<str>())
+    for it in items {
+        if it.kind != "Mesh" || (it.state != "nouveau" && it.state != "change") || !seen.insert(it.sum.clone()) { continue }
+        let (part, form) = part_of(root, it)?
+        let (model, size, at) = (it.slot.split("/")[1].clone(), form.points.len() * 16, out.len())
+        for i in 0u64..out.len() {
+            if out[i].model != model || out[i].size + size > MOST_GLB { continue }
+            let twin = false
+            for p in out[i].parts { if maillage.confondues(p, part) { twin = true } }
+            if !twin { at = i; break }
+        }
+        if at == out.len() { out.push(Box { model, size: 0, parts: [], forms: [] }) }
+        out[at].size += size
+        out[at].parts.push(part)
+        out[at].forms.push(move form)
+    }
+    out
+}
+
+// What became of a parcel: `Later` may be asked again, `Done` has its numbers, `No` never will.
+@derive(Copy, Eq, Show)
+priv enum Fate { Done, Later, No }
+
+pub fn Run.forget_parcel(r: Run, sum: str) needs { std.sys.Fs } fails { Stop } {
+    for end in ["json", "glb"] {
+        let path = "${shapes_dir(r.root)}/${r.target.creator}-$sum.$end"
+        if there(path) { std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$path ne s'enlève pas : $kind", code: 1 } } }
+    }
+}
+
+// The model that Roblox made: each of its pieces gives its number to one of ours, all or none.
+pub fn Run.unpack(mut r: Run, sum: str, p: Parcel) -> Fate needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let .Some(s) = r.ledger.sent(r.target.creator, "Model", sum) else { return .Later }
+    let label = "modèle ${p.model} (numéro ${s.number})"
+    if s.state == "refus" { r.refusals.push("$label : refusé par les modérateurs de Roblox. Changer une de ses pièces : ${std.text.join([x.piece.clone() for x in p.parts], ", ")}"); return .No }
+    let file: Option<Vec<u8>> = .None
+    for wait in [0i64, 1, 2, 4, 8] {
+        if wait > 0 { std.sys.Clock.sleep(std.time.millis(if r.site.local { 100 * wait } else { 1000 * wait })) }
+        let (got, why, again) = r.fetch([s.number.clone()])
+        if why.is_empty() { file = .Some(got[0].clone()); break }
+        // Just made, it may not be there yet.
+        if !again || wait == 8 || !time_left(r.site) { r.doubts.push("$label : envoyé, mais ne se relit pas encore. $why"); return .Later }
+    }
+    let .Some(data) = file else { return .Later }
+    let no = "$label : ses formes restent sans numéro. "
+    let back = maillage.recues(data) catch { maillage.Refus { raison } => { r.refusals.push("$no${clean(r.site, raison)}"); return .No } }
+    for b in back { if b.numero.is_empty() { r.refusals.push("$no${clean(r.site, b.nom)} est revenue sans numéro de forme"); return .No } }
+    if !back.is_empty() {
+        let (files, why, _) = r.fetch([b.numero.clone() for b in back])
+        if !why.is_empty() { r.doubts.push("$label : envoyé, mais ses formes ne se relisent pas encore. $why"); return .Later }
+        for i in 0u64..back.len() { if (try mesh.read_mesh(files[i])) is .Ok(m) { back[i].signe = .Some(maillage.signe(m)) } }
+    }
+    let found = maillage.retrouve(p.parts, back) catch { maillage.Refus { raison } => { r.refusals.push("$no${compte.masked(r.site.key, raison)}. Donner son numéro à chaque pièce : --numero forme/${p.model}/PIÈCE NUMÉRO, ou changer la pièce"); return .No } }
+    for i in 0u64..found.len() { if r.ledger.sent(r.target.creator, "Mesh", p.parts[i].sha).is_none() { r.ledger.keep(numeros.Sent { creator: r.target.creator.clone(), kind: "Mesh", sum: p.parts[i].sha.clone(), number: back[found[i]].numero.clone(), state: s.state.clone() }) } }
+    r.save()?
+    r.shapes += found.len()
+    r.forget_parcel(sum)?
+    .Done
+}
+
+// Files of Roblox by their numbers: all, or why, and whether asking again may help.
+pub fn Run.fetch(r: Run, numbers: Vec<str>) -> (Vec<Vec<u8>>, str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let out = Vec.new<Vec<u8>>()
+    let at: u64 = 0
+    while at < numbers.len() {
+        // All the questions of one call leave at the same time.
+        let some = numbers[at..std.num.min(at + TOGETHER, numbers.len())].to_vec()
+        at += some.len()
+        let all = cloud.assets(some) catch { cloud.Failure { reason, .. } => return ([], clean(r.site, reason), false) }
+        for one in all { match one {
+            .Ok(data) => out.push(data.clone()),
+            .Err(cloud.Failure { reason, status, .. }) => return ([], clean(r.site, reason), status != 401 && status != 403),
+        } }
+    }
+    (out, "", false)
+}
+
+// Parcels of an earlier run, cut before its end. Gives the shapes that are still on their way.
+pub fn Run.resume(mut r: Run, mut told: Set<str>) -> Set<str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let away = Set.new<str>()
+    let dir = shapes_dir(r.root)
+    if !there(dir) { return away }
+    // First what has an operation to wait for.
+    r.send_files([])?
+    let start = "${r.target.creator}-"
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$dir : $kind", code: 1 } } if e.name.starts_with(start) && e.name.ends_with(".json")]
+    names.sort()
+    for name in names {
+        let sum = name[start.len()..name.len() - 5].clone()
+        let text = text_at("$dir/$name", "")?
+        let p = std.json.decode<Parcel>(text) catch { std.json.Bad { .. } => { r.forget_parcel(sum)?; continue } }
+        let what = what_of(r.target, "Model", sum)
+        // Every shape has its number: read before a cut, or given by hand.
+        if [0u8 for x in p.parts if r.ledger.sent(r.target.creator, "Mesh", x.sha).is_none()].is_empty() && r.at(what).is_none() { r.forget_parcel(sum)?; continue }
+        if r.ledger.sent(r.target.creator, "Model", sum).is_none() {
+            // It never left.
+            if r.at(what).is_none() { continue }
+            if !r.blind { r.look("Model")?; let _ = r.recover(Item { slot: p.model.clone(), kind: "Model", file: "", sum: sum.clone() })? }
+            if r.ledger.sent(r.target.creator, "Model", sum).is_none() && !r.blind && r.young(what) == 0 { r.back(what)?; continue }
+        }
+        let _ = told.insert(sum.clone())
+        let fate: Fate = if r.ledger.sent(r.target.creator, "Model", sum).is_some() { r.unpack(sum, p)? } else {
+            r.doubts.push("modèle ${p.model} : envoyé peut-être ; ${if r.blind { "sans la liste, rien ne le dit" } else { "relancer dans ${r.young(what)} s" }}")
+            .Later
+        }
+        if fate == .Later { for x in p.parts { let _ = away.insert(x.sha.clone()) } }
+    }
+    away
+}
+
+/// Every shape without a number leaves once, and comes back with one.
+pub fn Run.send_shapes(mut r: Run, items: Vec<Item>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let told = Set.new<str>()
+    let away = r.resume(mut told)?
+    let left = [it.clone() for it in items if it.kind == "Mesh" && !away.contains(it.sum) && r.ledger.sent(r.target.creator, "Mesh", it.sum).is_none()]
+    let (models, parcels) = (Vec.new<Item>(), Vec.new<Parcel>())
+    for b in boxes(r.root, left)? {
+        let data = maillage.glb(b.parts, b.forms)
+        let sum = sum_of(data.view_of())
+        // Read a moment ago, and Roblox's answer will not change.
+        if told.contains(sum) { continue }
+        let (dir, name, parcel) = (shapes_dir(r.root), "${r.target.creator}-$sum", Parcel { model: b.model.clone(), parts: b.parts.clone() })
+        // Written before it leaves: after a cut, they say what is in the model of Roblox.
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic("$dir/$name.glb", data)?
+            std.sys.Fs.write_atomic("$dir/$name.json", std.json.encode(parcel))?
+        } catch { std.sys.IoError { path, kind } => fail Stop { why: "$path ne s'écrit pas ($kind) : rien de plus n'est envoyé", code: 1 } }
+        models.push(Item { slot: "modeles/${b.model}", kind: "Model", file: "build/envoi/formes/$name.glb", state: "nouveau", sum, size: data.len(), mime: "model/gltf-binary" })
+        parcels.push(parcel)
+    }
+    r.send_files(models)?
+    for i in 0u64..models.len() { if r.ledger.sent(r.target.creator, "Model", models[i].sum).is_some() { let _ = r.unpack(models[i].sum, parcels[i])? } }
+}

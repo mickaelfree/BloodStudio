@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Synthetic RBXM/RBXL rigs. Only the optional Rustudio Play test runs a fixed inspector."""
+import re
 import itertools
 import json
 import os
@@ -188,15 +189,32 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
 """
 
 
+def copy_packages(work, *wanted):
+    """These packages of studio/ in `work`, with every package that they hold. Gives their folders."""
+    studio = ROOT / "studio"
+    folders = {}
+    for file in studio.rglob("package.blood"):
+        found = re.search(r'name: "([^"]+)"', file.read_text())
+        if found:
+            folders[found[1]] = file.parent.relative_to(studio).as_posix()
+    members, queue = [], list(wanted)
+    while queue:
+        folder = folders[queue.pop(0)]
+        if folder in members:
+            continue
+        members.append(folder)
+        (work / folder).mkdir(parents=True, exist_ok=True)
+        for file in (studio / folder).glob("*.blood"):
+            shutil.copyfile(file, work / folder / file.name)
+        queue += re.findall(r'Dep \{ name: "([^"]+)"', (studio / folder / "package.blood").read_text())
+    return members
+
+
 def build_probe(work):
     studio = ROOT / "studio"
-    for module in ("inspect", "vendor/lz4", "scene"):
-        folder = work / module
-        folder.mkdir(parents=True)
-        for file in (studio / module).glob("*.blood"):
-            shutil.copyfile(file, folder / file.name)
+    held = copy_packages(work, "inspect", "scene")
     (work / "workspace.blood").write_text(
-        'Workspace { members: ["native", "inspect", "vendor/lz4", "scene"], toolchain: "0.0.29" }\n')
+        'Workspace { members: %s, toolchain: "0.0.29" }\n' % json.dumps(["native", *held]))
     native = work / "native"
     native.mkdir()
     (native / "package.blood").write_text(

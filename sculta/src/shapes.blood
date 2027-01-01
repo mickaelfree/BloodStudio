@@ -45,6 +45,7 @@ priv fn append_mesh(mut a: Mesh, b: Mesh) {
     } else { a.tints.clear() }
     if !keep || !lit { a.normals.clear() } else { for n in b.normals { a.normals.push(n.clone()) } }
     for l in b.own_looks() { looks.push(l.clone()) }
+    for s in b.stickers { a.stick(s) }
     let shift = a.points.len()
     for p in b.points { a.points.push(p) }
     for i in 0u64..b.faces.len() {
@@ -80,7 +81,7 @@ pub fn Machine.combine(mut m: Machine, a: Mesh, b: Mesh, op: str) -> Mesh fails 
     let note = Vec.new<str>()
     let made = try combine(x, y, op, mut note)
     for n in note { m.note.push(n.clone()) }
-    if made is .Ok(s) { let out = mesh_of(s, a); out.seams = s.seams.clone(); return out }
+    if made is .Ok(s) { let out = mesh_of(s, a); out.seams = s.seams.clone(); out.stickers = a.stickers.clone(); if op == "union" { for s in b.stickers { out.stick(s) } }; return out }
     let why = ""
     if made is .Err(e) {
         if e.why == "nothing is left" || e.why == "the shapes do not overlap" { fail no("$op: ${e.why}") }
@@ -92,6 +93,9 @@ pub fn Machine.combine(mut m: Machine, a: Mesh, b: Mesh, op: str) -> Mesh fails 
     m.rough = true
     out.color = a.color
     out.group = a.group.clone()
+    out.path = a.path.clone()
+    out.stickers = a.stickers.clone()
+    if op == "union" { for s in b.stickers { out.stick(s) } }
     out
 }
 
@@ -423,12 +427,26 @@ priv fn Machine.shaped(mut m: Machine, mut g: Given) -> Mesh fails { Wrong } {
             skin(grid, [t * 0.5, -t * 0.5], round)?
         }
         "heightfield" => {
-            let i = g.place(0, "source path file grid heights") ?? fail no("heightfield needs rows of heights")
-            let rows = if g.values[i] is .List(l) { [if r is .List(c) { [number_of(x, "a height")? for x in c] } else { fail no("heightfield needs rows of heights") } for r in l] } else { fail no("heightfield takes rows of heights, [[0, 1], [1, 2]]") }
-            let cell = g.number(1, "cell", 1.0)?
+            let i = g.place(0, "source path file grid heights") ?? fail no("heightfield needs rows of heights, or a file")
+            let many = g.count(99, "cells", 0.0, 0.0, 512.0)?
+            let (rows, own): (Vec<Vec<f64>>, Option<f64>) = match g.values[i] {
+                .List(l) => ([if r is .List(c) { [number_of(x, "a height")? for x in c] } else { fail no("heightfield needs rows of heights") } for r in l], .None),
+                .Text(path) => { let .Some(f) = m.files.get_view(path) else { fail no("$path cannot be read here") }; heights_of(f, path, many) catch { Wrong { why } => fail no(if why.starts_with(path) { why } else { "$path: $why" }) } }
+                _ => fail no("heightfield takes a file, or rows of heights such as [[0, 1], [1, 2]]"),
+            }
+            if rows.is_empty() { fail no("heightfield needs at least 2 rows of 2, and at most 65536 heights") }
+            let long = std.num.max(rows.len(), rows[0].len())
+            let whole = g.number(99, "size", 0.0)?
+            let cell = if whole > 0.0 && long > 1 { whole / (long - 1).to_f64() } else { g.number(1, "cell", own ?? 1.0)? }
             let base = g.number(2, "base base_z", 0.0)?
-            let scale = g.number(3, "z_scale scale_z", 1.0)?
-            ground(rows, g.number(99, "cell_x", cell)?, g.number(99, "cell_y", cell)?, base, scale)?
+            let scale = g.number(3, "z_scale scale_z height", 1.0)?
+            let (cx, cy) = (g.number(99, "cell_x", cell)?, g.number(99, "cell_y", cell)?)
+            let part: Option<(u64, u64, u64)> = if g.place(99, "tile") is .Some(k) {
+                let t = point_of(g.values[k], "tile")?
+                if !(t.z >= 1.0 && t.z <= 32.0 && t.x >= 0.0 && t.y >= 0.0 && t.x < t.z && t.y < t.z) { fail no("tile=(column, row, how many on a side), columns from the left, rows from the front") }
+                .Some((t.x.to_u64(), t.y.to_u64(), t.z.to_u64()))
+            } else { .None }
+            ground(rows, cx, cy, base, scale, part)?
         }
         "facets" => {
             let pts = points_of(g.values[g.place(0, "points pts verts") ?? fail no("facets needs points")], "facets")?
@@ -442,7 +460,12 @@ priv fn Machine.shaped(mut m: Machine, mut g: Given) -> Mesh fails { Wrong } {
         "text3d" | "text" => {
             let said = match g.values[g.place(0, "text") ?? fail no("text3d needs words")] { .Text(s) | .Raw(s) => s.clone(), .Number(n) => "$n", _ => fail no("text3d needs words in quotes") }
             let tall = g.number(1, "size h height", 0.5)?
-            letters(said, tall, g.number(2, "depth d t", 0.1)?)?
+            let deep = g.number(2, "depth d t", 0.1)?
+            let (font, segs) = (g.text(99, "font", "")?, g.count(99, "segs", 4.0, 1.0, 16.0)?)
+            if font == "" { letters(said, tall, deep)? } else {
+                let .Some(f) = m.files.get_view(font) else { fail no("$font cannot be read here") }
+                font_letters(said, f.raw, tall, deep, segs) catch { Wrong { why } => fail no("$font: $why") }
+            }
         }
         "hull" | "merge" => {
             let all = Vec.new<Mesh>()
@@ -621,6 +644,14 @@ priv fn Machine.copies(mut m: Machine, mut g: Given) -> Value fails { Wrong } {
     if rot.len() != 1 && rot.len() != at.len() || size.len() != 1 && size.len() != at.len() { fail no("inst: as many turns and sizes as places, or one") }
     if at.len() > 512 { fail no("inst goes up to 512 copies") }
     let out = Vec.new<Value>()
+    base.alone()
+    // Two shapes with the same number are the same shape.
+    let of = stir(base.points.len() + 1, base.faces.len())
+    for p in base.points { of = stir(stir(stir(of, bits_of(p.x)), bits_of(p.y)), bits_of(p.z)) }
+    for f in base.faces { for id in f { of = stir(of, id) } }
+    for l in base.own_looks() { of = stir(stir(stir(stir(of, text_key(l.name)), bits_of(l.color.x)), bits_of(l.color.y)), bits_of(l.color.z)); of = stir(stir(stir(stir(of, bits_of(l.rough)), bits_of(l.metal)), bits_of(l.glow)), bits_of(l.alpha)) }
+    for k in base.look_of { of = stir(of, k) }
+    for s in base.stickers { of = stir(stir(stir(of, text_key(s.name)), bits_of(s.at.dot(v(1.0, 7.0, 49.0)))), text_key(s.picture)) }
     for i in 0u64..at.len() {
         let one = base.clone()
         let s = size[if size.len() == 1 { 0 } else { i }]
@@ -628,9 +659,14 @@ priv fn Machine.copies(mut m: Machine, mut g: Given) -> Value fails { Wrong } {
         for p in mut one.points { p = v(p.x * s.x, p.y * s.y, p.z * s.z) }
         rotate(mut one, rot[if rot.len() == 1 { 0 } else { i }])
         translate(mut one, at[i])
-        if group != "" { one.group = grouped(group) }
+        if group != "" { one.path = clean_path(group); one.group = grouped(group) }
         one.name = if word != "" { word.clone() } else { own.clone() }
         one.copy = true
+        let axes = Mesh { points: [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)] }
+        rotate(mut axes, rot[if rot.len() == 1 { 0 } else { i }])
+        one.put = .Some(Put { x: axes.points[0], y: axes.points[1], z: axes.points[2], size: s, at: at[i] })
+        one.of = of
+        one.shape = one.name.clone()
         out.push(.Shape(move one))
     }
     .List(move out)
@@ -963,7 +999,7 @@ pub fn smooth_noise(p: V, seed: i64) -> f64 {
 }
 
 // The first face met from far away along `way`, with its normal.
-priv fn struck(m: Mesh, from: V, way: V) -> Option<(V, V)> {
+pub fn struck(m: Mesh, from: V, way: V) -> Option<(V, V)> {
     let best = std.f64.MAX
     let out: Option<(V, V)> = .None
     let corners = Vec.new<u64>()
@@ -987,6 +1023,15 @@ priv fn struck(m: Mesh, from: V, way: V) -> Option<(V, V)> {
 }
 
 pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
+    let old = Mesh {}
+    if g.values[0] is .Shape(s) { if !s.stickers.is_empty() { old = s.clone(); old.alone() } }
+    let name = g.name.clone()
+    let out = m.changed(move g)?
+    if !old.stickers.is_empty() { if out is .Shape(s) { let one = s.clone(); m.stickers_follow(name, old, mut one); return .Shape(move one) } }
+    out
+}
+
+priv fn Machine.changed(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     let name = g.name.clone()
     // All the objects of a file go together, and stay apart.
     if g.values[0] is .List(l) { if all_received(l) && name is "move" | "translate" | "rot" | "rotate" | "scale" | "mat" | "color" | "flat" | "smooth" {
@@ -996,21 +1041,22 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
     } }
     g.used[0] = true
     let mesh = m.gather(g.values[0])?
+    mesh.alone()
     // Colours of the corners stay while the faces do.
-    if mesh.tints.len() == mesh.faces.len() && !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "align" | "align_z0" | "on" | "place_on" | "group" | "pivot" | "add" | "union" | "join" | "mat" | "color" | "vcolor" | "bake_color" | "smooth" | "flat" | "triangulate" | "unwrap" | "uv" | "merge" | "tangents" | "intent" | "decal_anchor" | "anchor" | "box_uv" | "uv_box") {
+    if mesh.tints.len() == mesh.faces.len() && !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "align" | "align_z0" | "on" | "place_on" | "group" | "pivot" | "add" | "union" | "join" | "mat" | "color" | "vcolor" | "bake_color" | "smooth" | "flat" | "triangulate" | "unwrap" | "uv" | "merge" | "tangents" | "intent" | "decal_anchor" | "decal" | "anchor" | "box_uv" | "uv_box") {
         mesh.tints.clear()
         m.note.push("$name comes after vcolor: the colours of the corners are lost, put vcolor last")
     }
     // Its detail stays with a shape that only moves.
-    if !mesh.fine.is_empty() && !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "group" | "pivot" | "mat" | "color" | "smooth" | "flat" | "vcolor" | "bake_color" | "detail" | "limit_tris" | "lod") {
+    if !mesh.fine.is_empty() && !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "group" | "pivot" | "mat" | "color" | "smooth" | "flat" | "vcolor" | "bake_color" | "decal_anchor" | "decal" | "anchor" | "detail" | "limit_tris" | "lod") {
         mesh.fine.clear()
         m.note.push("$name comes after detail: the fine normals are lost, put detail last")
     }
     // The lines of the last cut are good until the shape moves.
     let seams = mesh.seams.clone()
-    if !(name is "bevel" | "chamfer" | "round" | "fillet" | "mat" | "color" | "group" | "pivot") { mesh.seams.clear() }
+    if !(name is "bevel" | "chamfer" | "round" | "fillet" | "mat" | "color" | "group" | "pivot" | "decal_anchor" | "decal" | "anchor") { mesh.seams.clear() }
     // The normals of a file are right until its surface changes.
-    if !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "mat" | "color" | "align" | "align_z0" | "on" | "group" | "pivot" | "material" | "add" | "union" | "join" | "triangulate") { mesh.normals.clear() }
+    if !(name is "move" | "translate" | "rot" | "rotate" | "turn" | "scale" | "mat" | "color" | "align" | "align_z0" | "on" | "group" | "pivot" | "material" | "add" | "union" | "join" | "triangulate" | "decal_anchor" | "decal" | "anchor") { mesh.normals.clear() }
     match name {
         "cut" | "sub" | "diff" | "subtract" | "difference" | "add" | "union" | "join" | "intersect" | "intersection" => {
             let op = match name { "cut" | "sub" | "diff" | "subtract" | "difference" => "difference", "add" | "union" | "join" => "union", _ => "intersection" }
@@ -1364,9 +1410,10 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
             let s = solid_of(mesh)?
             mesh = like(grid_on(s, picked(s, what)?, du, dv, wide, deep, at, way)?, mesh)
         }
-        "intent" | "tangents" | "decal_anchor" | "anchor" => {
+        "decal_anchor" | "decal" | "anchor" => { let s = m.sticker(mut g, mesh)?; mesh.stick(s) }
+        "intent" | "tangents" => {
             for i in 1u64..g.used.len() { g.used[i] = true }
-            if name != "intent" { m.note.push("$name is left out: Roblox makes its own") }
+            if name == "tangents" { m.note.push("$name is left out: Roblox makes its own") }
         }
         "vcolor" | "bake_color" => mesh = m.corner_colors(mesh, mut g)?,
         "unwrap" | "uv" => {
@@ -1409,7 +1456,8 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
         }
         "group" => {
             // A path of Sculta becomes one name: a game has one level of objects.
-            mesh.group = grouped(g.text(1, "path name", "")?)
+            mesh.path = clean_path(g.text(1, "path name", "")?)
+            mesh.group = grouped(mesh.path)
             mesh.turn_at = ""
             if g.place(2, "pivot") is .Some(i) {
                 mesh.pivot = .Some(pivot_of(g.values[i], mesh.points)?)
@@ -1453,7 +1501,7 @@ pub fn Machine.operate(mut m: Machine, move g: Given) -> Value fails { Wrong } {
             }
             transform(mut mesh, f) catch { Unsupported {} => fail no("$name: wrong values") }
             for one in mut mesh.fine { transform(mut one, f) catch { Unsupported {} => fail no("$name: wrong values") } }
-            if mesh.received && name is "rot" | "rotate" | "scale" && mesh.normals.len() == mesh.faces.len() {
+            if name is "rot" | "rotate" | "scale" && !mesh.normals.is_empty() && mesh.normals.len() == mesh.faces.len() {
                 // A stretched surface turns its normals the other way.
                 let by = [1.0f64, 1.0, 1.0]
                 if name == "scale" { let q = Mesh { points: [v(1.0, 1.0, 1.0)] }
@@ -1582,10 +1630,19 @@ priv fn rgba_of(x: Value, what: str) -> (V, f64) fails { Wrong } {
 }
 
 /// The words that change a shape.
+/// Without spaces around its names, nor empty ones.
+pub fn clean_path(path: str) -> str { std.text.join([p.trim() for p in path.split("/") if p.trim() != ""], "/") }
+/// The groups that hold this one, the nearest first.
+pub fn holders_of(path: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let w = path.split("/")
+    for k in 1u64..w.len() { out.push(std.text.join(w.slice(0, w.len() - k), "/")) }
+    out
+}
 /// An object has a simple name: house/roof becomes house_roof.
 pub fn grouped(path: str) -> str { std.text.join([p.trim() for p in path.split("/") if p.trim() != ""], "_") }
 
-pub const CHANGES: str = "along detail add union join cut sub diff subtract difference intersect intersection smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel chamfer round fillet inset panel hollow extrude mat material color align on place_on mirror flip array pattern_linear radial pattern_radial taper twist bend noise deform map_surface shell solidify subsurf subdiv remesh repair bisect hull offset grid_on group pivot move translate rot rotate turn scale align_z0 flat smooth vcolor bake_color imprint uv_box uv_planar uv_cyl box_uv unwrap uv triangulate weld decimate lod limit_tris boxify prepare merge intent tangents decal_anchor anchor"
+pub const CHANGES: str = "along detail add union join cut sub diff subtract difference intersect intersection smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel chamfer round fillet inset panel hollow extrude mat material color align on place_on mirror flip array pattern_linear radial pattern_radial taper twist bend noise deform map_surface shell solidify subsurf subdiv remesh repair bisect hull offset grid_on group pivot move translate rot rotate turn scale align_z0 flat smooth vcolor bake_color imprint uv_box uv_planar uv_cyl box_uv unwrap uv triangulate weld decimate lod limit_tris boxify prepare merge intent tangents decal_anchor decal anchor"
 
 priv fn point_value(p: V) -> Value { .List([.Number(p.x), .Number(p.y), .Number(p.z)]) }
 

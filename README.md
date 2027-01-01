@@ -66,6 +66,7 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 
 | Je veux… | Page |
 | --- | --- |
+| un premier jeu, tout de suite | [DIX-MINUTES](docs/DIX-MINUTES.md) |
 | faire un jeu depuis mon idée | [DEMARRAGE](docs/DEMARRAGE.md) |
 | essayer le studio en dix minutes | [DIX-MINUTES](docs/DIX-MINUTES.md) |
 | trouver une commande | `build/studio aide "ce que je veux"`, ou [COMMANDES](docs/COMMANDES.md) |

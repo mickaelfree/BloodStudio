@@ -41,7 +41,7 @@ build/bloodstudio-art thumbs generate --kind icon --name "Jump Lab" --dry-run
 
 - `vfx chain` : une planche de 16 images, un aperçu et les réglages Roblox qui vont avec.
 - `interior` : un vaisseau de 6 à 12 salles, en plan et en 3D. La même graine donne les mêmes salles.
-- `thumbs` écrit un texte pour un service d'images. `--dry-run` n'envoie rien ; seul `--live` appelle un service **payant**, avec sa clé dans `GEMINI_API_KEY` ou `OPENAI_API_KEY`.
+- `thumbs` écrit un texte pour un service d'images. `--dry-run` n'envoie rien ; seul `--live` appelle un service **payant**, avec sa clé dans `GEMINI_API_KEY` ou `OPENAI_API_KEY`. Elle ne va ni dans un argument, ni sur le disque. Avant le 1er janvier 2027, elle restait dans `SORTIE.response.json.curl`, à côté de l'image : effacer ce fichier et changer la clé.
 
 Pour du pixel art : [studio/pixel](../studio/pixel/README.md). Pour une matière : [studio/texture](../studio/texture/README.md). Pour une vidéo : [FILMS](FILMS.md).
 
