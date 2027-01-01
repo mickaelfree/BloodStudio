@@ -2,6 +2,8 @@
 
 ```
 build/studio note JEU [--json]                 une note sur 100, et chaque point perdu : pourquoi, où, quelle commande
+build/studio note JEU --visite                 ce qu'un nouveau joueur a vu et fait, seconde par seconde
+build/studio note JEU --bareme 1               la même, avec l'ancien barème
 build/studio next JEU [--json]                 la seule action la plus utile, avec sa commande
 build/studio fix JEU [--write] [--json]        corrige ce qui est sûr ; n'écrit qu'avec --write
 build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écrits par la session, sinon « inconnus »
@@ -10,23 +12,78 @@ build/studio proof judge                       les épreuves ; `blood test judge
 
 Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.
 
-## La note
+## Ce qui est regardé
+
+Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
+
+| Question | Mesure |
+| --- | --- |
+| Qu'est-ce que je dois faire ? | le texte lisible à l'écran après cinq secondes demande quelque chose |
+| Où ? Est-ce que ça répond ? | secondes de marche jusqu'au premier objet qui réagit, et sa réponse |
+| Est-ce que je gagne vite, et souvent ? | secondes avant le premier score, nombre de gains, attente avant chaque achat |
+| Est-ce que je reviens demain ? | le score est-il rendu au retour ; quand n'y a-t-il plus rien de neuf ; un rendez-vous du jour |
+| Est-ce beau, ou vide et répété ? | objets debout et visibles, aspects différents, part du sol sans rien |
+| Est-ce que ça se sent ? | part des actions qui font un son, et qui montrent autre chose qu'un texte |
+
+**La visite.** Un nouveau joueur arrive, ne bouge pas pendant dix secondes, va vers ce qui est proche, touche, clique ou frappe pendant 75 secondes, part et revient. Ce qui bouge tout seul n'est la réponse de rien. Son nom est tiré des textes du jeu : un script ne peut pas le prévoir, et le même jeu donne le même nom. `studio note JEU --visite` raconte la visite, ligne par ligne : c'est la preuve des sujets début, rythme, retour et sons.
+
+**Le mois.** `studio balance` joue trente jours d'un jeu qui a sa fiche.
+
+## Le barème 2
 
 | Sujet | Points | Ce qui en coûte |
 | --- | --- | --- |
-| boucle | 30 | aucun script, erreur de script, partie absente, qui échoue ou qui ne contrôle rien, aucun but écrit au début, défauts du robot (15 au plus ; les 30 s'il n'y a rien à faire) |
-| UX | 20 | les défauts de `studio ux`, un seul compte par sorte ; aucun écran |
-| beauté | 15 | carte vide ou d'une seule sorte d'objets, modèle jamais posé |
-| sons | 10 | aucun son, son muet ou que rien ne joue |
-| vitesse | 10 | plus de 5 000, 10 000 ou 20 000 blocs |
-| oublis | 15 | icône, miniature, partie d'une image qui n'existe pas, texte d'essai, réglage d'un kit qui ne va pas avec la carte ou les mots du jeu, deux langues, fautes que Roblox ne dit pas |
+| boucle | 20 | aucun script, erreur de script, partie absente, qui échoue ou qui ne prouve rien, défauts du robot (15 au plus ; les 20 s'il n'y a rien à faire), jeu qui reconnaît le joueur de l'examen |
+| début | 12 | aucun but clair, trop de mots, première chose trop loin ou muette |
+| rythme | 12 | premier gain lent, gains rares, achats trop tôt ou trop tard, constats de `studio balance` |
+| retour | 12 | score perdu au retour, plus rien de neuf après une minute, une visite ou une semaine, rien du jour |
+| UX | 13 | les défauts de `studio ux`, un seul compte par sorte ; aucun écran |
+| beauté | 12 | carte vide, sol nu, décor qui se répète, modèle jamais posé |
+| sons | 7 | actions sans son ou sans effet, numéro de son inventé |
+| vitesse | 5 | plus de 5 000, 10 000 ou 20 000 blocs, scripts trop lourds |
+| oublis | 7 | icône, miniature, partie d'une image qui n'existe pas, texte d'essai, kit retiré de `studio.kits`, réglages, deux langues, fautes que Roblox ne dit pas |
 
-- Un jeu qui ne se construit pas a 0 : rien d'autre ne se mesure.
-- Un jeu qui s'arrête au démarrage a 0 aussi : personne n'y entre.
-- Un outil **absent** est dit dans `regarder`, sans point : deux notes ne se comparent que si `robot` est pareil. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever (robot 15, écrans 20) : s'arrêter ne fait jamais monter la note.
-- Une partie prouve le jeu quand elle agit (`touch`, `click`, `key`…) ou lit un score, un texte, une ligne. Un bloc présent dès le début ne prouve rien. Si le robot n'a rien vu à faire, seule une partie qui agit compte.
+- **Deux barèmes ne se comparent pas.** Chaque réponse dit le sien : `"bareme":2`. L'ancienne note est à côté, `"anciens":[{"bareme":1,"note":92}]`, et `--bareme 1` (ou `STUDIO_BAREME=1`) la donne en entier, avec ses points, ses commandes et ses corrections. Un prix, une limite ou une règle qui change : monter `SCALE` dans `model.blood` et garder l'ancien.
+- **Perdu n'est pas « pas mesuré ».** `perdus` compte les défauts ; `nonMesures` les points que personne n'a pu regarder : robot absent, jeu sans fiche, visite sans gain. Ils ne sont pas donnés, et ne sont pas une faute. Un jeu sans fiche ne dépasse donc pas 89.
+- **Chaque perte** dit `ou` (le fichier), `preuve` (ce qui a été vu), `gain` (ce que l'action seule rend), `commande`, et `verifier` (revoir ce fait seul).
+- **`next`** va d'abord à ce qui arrête le jeu, puis à ce qui sert le plus de joueurs : points × le sujet (début 6, boucle 5, rythme et retour 4, UX, beauté et vitesse 3, le reste 2). Une icône ne passe plus devant un début sans but.
+- Un jeu qui ne se construit pas, ou qui s'arrête au démarrage, a 0. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever : s'arrêter ne fait jamais monter la note.
+- Les prix et les limites sont des valeurs de départ. De vrais joueurs ne les ont pas confirmés, et la note ne dit pas si le jeu est amusant.
+
+### Avant et après
+
+| Jeu | Barème 1 | Barème 2 | Ce qui fait la différence |
+| --- | --- | --- | --- |
+| ArenaQuest | 92 | 88 | tout est acheté après 2 minutes de jeu |
+| RoyaumeMine | 92 | 87 | après 3 minutes ; un seul objet donne 81 % de l'or |
+| SlimeArena | 92 | 85 | après 14 secondes |
+| SweetSpace | 92 | 84 | après 27 secondes ; 29 % du sol nu |
+| SkyJump | 92 | 83 | après 1 minute ; 66 % du sol nu |
+| TurboRun | 92 | 82 | premier gain après 41 secondes ; une monnaie qui ne paie rien |
+| CandyFactory | 92 | 80 | un seul gain pendant la visite, la moitié du sol nu |
+| CoinRush | 91 | 77 | score perdu au retour, muet ; 11 points pas mesurés, sans fiche |
+| `tests/judge/bon` | 100 | 80 | score perdu au retour, 13 aspects ; 11 pas mesurés |
+| MineRush | 32 | 34 | les mêmes défauts, d'autres prix |
+
+Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une fois à corriger les fausses alertes de la visite et des verbes : ce ne sont donc plus des jeux inconnus. Résultat : 33 notes différentes au lieu de 23. Le plus haut a 78. Aucun n'est accusé de reconnaître l'examen. Dix perdent des points de but ; sept disent un décor ou un accueil et rien à faire, trois n'ont aucun texte.
+
+`next` sur RoyaumeMine donne `studio balance … --write && studio game …` : 87 → 91, et le contenu dure plus longtemps. Le barème 1 ne bougeait pas.
+
+Temps, même machine, l'un après l'autre : CoinRush 0,31 s → 0,31 s, SweetSpace 2,5 → 2,5, CandyFactory 4,4 → 4,4. Le robot fait presque tout ; rien n'attend derrière lui.
+
+### Tricher
+
+`cheats_tests.blood` a douze tricheurs. Chacun gagne des points au barème 1 et aucun au barème 2 : phrase vide, but illisible, objets sous le sol, objets empilés, modèle enterré, son jamais joué, numéro de son inventé, partie qui touche puis regarde le sol, partie qui donne l'argent et le compte, jeu qui reconnaît le joueur de l'examen (nom écrit, nom caché), `studio.kits` effacé. Une nouvelle triche s'ajoute là d'abord, puis sa règle.
+
+- **Une partie prouve le jeu** si elle échoue quand le joueur ne fait rien : chaque action est remplacée par `wait 1`, et la partie est rejouée.
+- **Un objet compte** s'il est debout, visible, au-dessus du sol et seul à sa place. Deux noms pour le même bloc font une sorte.
+- **Un but** est une phrase lisible avec un nombre, un verbe d'action français ou anglais, ou le nom d'un objet du jeu. Une phrase qui n'en a pas coûte 3 ; un accueil, ou rien, 5. Une autre langue est acceptée sans être comprise.
+
+## Le barème 1
+
+Six sujets : boucle 30, UX 20, beauté 15, sons 10, vitesse 10, oublis 15. Il lit surtout les fichiers : un but est une phrase de deux mots, un son est bon si son numéro est écrit et joué quelque part dans le code, une carte se compte dans `maps/`. Un outil absent est seulement dit dans `regarder`.
+
 - `gain` est ce que l'action seule rend : ajouter le kit sons ne rend pas les points des fichiers à envoyer.
-- Les limites (blocs, nombre d'objets pour un sol, prix des défauts) sont des valeurs de départ. De vrais joueurs ne les ont pas confirmées, et la note ne dit pas si le jeu est amusant.
 
 ## Les fautes que Roblox ne dit pas
 
@@ -57,16 +114,21 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 
 ## Limites
 
-- Un but est une phrase de deux mots, ou de quatre signes japonais, chinois ou thaïs, hors bouton, ou un compte comme « 2 / 5 », même sur un bouton. Son sens n'est pas lu : « Bienvenue ici » compte.
-- La carte se compte dans `maps/`. Les blocs de même nom, au numéro près, sont d'une seule sorte. Pour un jeu existant, seul le nombre de blocs est regardé.
-- Un son est bon s'il a un numéro et si le jeu le joue ; la recherche se fait dans le texte du code. Personne n'a vérifié ici que Roblox le joue.
+- La visite va en ligne droite, sans saut ni détour : le robot, lui, cherche un chemin. Elle essaie peu. Si elle ne gagne rien alors que le robot a trouvé quoi faire, les points sont « pas mesurés », pas perdus.
+- Un script qui saurait reconnaître la visite par autre chose que le nom (les instants, le chemin) pourrait encore la tromper. Seuls les mots et le nombre de blocs à cinq secondes sont comparés entre deux joueurs.
+- Le mois est celui de la fiche : un jeu écrit à la main n'a pas ces 11 points.
+- Un score qui revient à zéro peut être voulu, pour une partie courte. Il coûte quand même : rien n'est gardé.
+- L'aspect d'un bloc est sa taille et sa couleur. Deux modèles faits des mêmes blocs se ressemblent pour la note, et la lumière ne compte pas.
+- Personne n'a vérifié ici que Roblox joue les sons. Un numéro d'au moins six chiffres, pas tous pareils, est cru.
 - `cost` additionne toute la session du journal, même si elle a fait autre chose que ce jeu.
 
 | Fichier | Rôle |
 | --- | --- |
 | `model.blood` | ce qui est su d'un jeu, les points, la lecture des réglages |
 | `gather.blood` | copier, construire, jouer, lire |
-| `rules.blood` | ce qui coûte des points |
+| `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
+| `player.blood` | barème 2 : début, rythme, retour, décor, sons |
+| `rules.blood` | ce qui coûte des points dans les deux barèmes |
 | `fix.blood` `ui_file.blood` | les corrections |
 | `silent.blood` `mend.blood` | les fautes que Roblox ne dit pas, et leur correction |
 | `names.blood` `old_names.blood` | les noms déconseillés |
