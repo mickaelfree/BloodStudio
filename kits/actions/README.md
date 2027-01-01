@@ -32,7 +32,7 @@ Un nom est celui d'un bloc ou d'un modèle de la carte. Plusieurs `Feu` : le kit
 | `gain 5`, `gain 5 Gemmes`, `partage` | à chacun de ceux qui ont aidé, ou partagé entre eux |
 | `retour 30` | secondes avant qu'elle revienne (30 sans ce mot) |
 | `reste` | elle reste là, à refaire après `retour` : une machine qui retombe en panne |
-| `devient Fleur` | une autre chose prend sa place ; un bloc `Modele_Fleur` ne se voit pas et lui sert de modèle |
+| `devient Fleur` | une autre chose prend sa place ; elle ressemble à la première `Fleur` de la carte, sinon à `models/Fleur`, sinon au bloc caché `Modele_Fleur` |
 | `besoin 120` | une jauge qui se vide en 120 secondes : nourrir, brosser, soigner ; pleine aux trois quarts, elle attend |
 | `jet`, `portee 20` | de loin, avec un jet ; de 20 studs |
 | `moment` | attendre le signe, puis appuyer aussitôt : pêcher, attraper |
@@ -89,4 +89,4 @@ Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.
 - Une chose posée par `propage` n'est pas dans la carte de départ : une zone fermée par `zones` la protège si l'original est sous `Workspace/ZONE`.
 - La carte d'exemple est à l'écart du sol d'un jeu neuf : on n'y va pas à pied.
 
-Épreuves : `kits/tests/actions`, quatorze parties.
+Épreuves : `kits/tests/actions`, treize parties.
