@@ -57,6 +57,8 @@ Une carte s'écrit comme une pièce. Le décalage dit ce qui est dans quoi. `stu
 
 Si la pièce n'a plus de `Toit`, la ligne `change Toit …` d'une carte est **perdue** : `studio check` donne le fichier et la ligne, et le jeu ne se construit pas. Rien n'est oublié en silence. `studio change` et `studio piece` refusent un changement qui en perdrait un ailleurs.
 
+Un script, une partie ou une règle trouve un objet par son nom. Quand une commande lui en donne un autre, l'enlève ou le range dans une pièce, `notes` donne chaque ligne qui le cite encore, et où il est maintenant. Rien n'y est changé : le même nom peut dire un autre objet.
+
 Pour s'en sortir : `studio piece nomme` au lieu d'effacer et refaire, `etait ANCIEN` à la main, ou `studio piece perdus JEU --write`, qui met ces lignes en commentaire.
 
 ## Changer
@@ -80,7 +82,7 @@ Le reste :
 | `remonte JEU Village/M3 [Toit]` | la pièce prend le changement : toutes les poses le suivent |
 | `defait JEU Village/M3` | la pose devient des objets simples, écrits dans la carte |
 | `fait JEU NOM Village Mur Toit` | une pièce depuis des objets déjà posés ; la carte reste la même |
-| `nomme JEU PIECE [OBJET] NOUVEAU` | un autre nom, sans rien perdre |
+| `nomme JEU PIECE [OBJET] NOUVEAU` | un autre nom, sans rien perdre de ce qui a été changé |
 | `perdus JEU` | les lignes perdues deviennent des commentaires |
 | `prend JEU PIECE AUTRE` | la pièce va dans un autre jeu, avec pièces, modèles, scripts et modules |
 | `copies JEU` ou `copies PLACE.rbxl --dans JEU` | les modèles presque pareils deviennent une pièce et ses poses |
