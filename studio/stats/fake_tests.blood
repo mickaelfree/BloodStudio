@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A fake Roblox for the tests, on 127.0.0.1 only. Place 123456 belongs to the
+// game 777, place 403403 to the game 403, which refuses the key.
+namespace stats
+
+priv const KEY: str = "fake\"key\\with$$signs%5f3a"
+
+// A trouble for the next `times` requests whose path or body holds `at`.
+priv struct Fault { at: str, times: u64 = 1, status: u64 = 0, retry: str = "", body: Option<str> = Option.None, wait: i64 = 0, cut: bool = false }
+
+priv struct Plan {
+    faults: Vec<Fault> = [],
+    // Times an operation answers "not finished" first.
+    polls: u64 = 0,
+    // Figures without any day, with days worth zero, and without the last two days.
+    empty: str = "", zero: str = "", late: str = "",
+    // The place belongs to another game from the second time it is asked.
+    moves: bool = false,
+}
+
+priv struct Asked { method: str, path: str, key: str, kind: str, body: str }
+
+priv struct Told { status: u64, body: str }
+
+// What the server saw. `leak` names a curl that showed the key in its arguments.
+priv struct Seen { asked: Vec<Asked> = [], curls: u64 = 0, leak: bool = false }
+
+priv fn requests(s: Seen, part: str) -> u64 {
+    let n: u64 = 0
+    for a in s.asked { if "${a.method} ${a.path} ${a.body}".contains(part) { n += 1 } }
+    n
+}
+
+// The value of a day, in the period before and in the period asked.
+priv fn usual(id: str) -> Option<(str, str)> {
+    for (name, before, now) in [
+        ("DailyActiveUsers", "1000", "1500"), ("DailyRevenue", "200", "300"), ("AverageRevenuePerUser", "0.2", "0.2"), ("PayingUsersCVR", "0.02", "0.03"),
+        ("AverageSessionLengthMinutes", "8", "9.5"), ("ForwardD1Retention", "0.2", "0.1"), ("ForwardD7Retention", "0.05", "0.05"), ("ForwardD30Retention", "0.01", "0.01"),
+        ("ClientFpsP10", "40", "41"), ("ClientMemoryUsageP90", "800", "1200"), ("ClientCrashRate15m", "0.01", "0.01"),
+    ] { if name == id { return .Some((before.clone(), now.clone())) } }
+    .None
+}
+
+@derive(std.Json)
+priv struct Question { metric: str, granularity: str, startTime: str, endTime: str }
+
+priv fn series(p: Plan, body: str) -> Told needs { std.sys.Clock } {
+    let bad = Told { status: 400, body: "{\"error\":{\"code\":2001,\"message\":\"Bad question.\"}}" }
+    let q = std.json.decode<Question>(body) ?? return bad
+    let .Some((before, now)) = usual(q.metric) else { return bad }
+    let (a, b) = (day_of(q.startTime) ?? 0, day_of(q.endTime) ?? 0)
+    let today = std.time.days_from_civil(std.time.utc(std.sys.Clock.wall()).date)
+    if q.granularity != "OneDay" || a == 0 || a >= b || b > today || !q.startTime.ends_with("T00:00:00Z") || !q.endTime.ends_with("T00:00:00Z") { return bad }
+    if q.metric.starts_with("Client") && a < today - 27 { return bad }
+    let points = Vec.new<str>()
+    let end = if p.late == q.metric { b - 2 } else { b }
+    for day in a..end {
+        let value = if p.zero == q.metric { "0" } else if day - a < (b - a) / 2 { before } else { now }
+        points.push("{\"time\":\"${day_text(day)}T00:00:00Z\",\"value\":$value}")
+    }
+    Told { status: 200, body: if p.empty == q.metric { "{\"values\":[]}" } else { "{\"values\":[{\"breakdowns\":[],\"dataPoints\":[${std.text.join(points, ",")}]}]}" } }
+}
+
+priv struct Later { path: str, left: u64, response: str }
+
+priv fn route(p: Plan, a: Asked, mut later: Vec<Later>, lookups: u64) -> Told needs { std.sys.Clock } {
+    let start = "/analytics-query-api/v1/"
+    if a.path.starts_with(start) {
+        if a.key != KEY { return Told { status: 401, body: "Invalid API Key" } }
+        if a.path.contains("/403/") { return Told { status: 403, body: "{\"message\":${quote("No access with $KEY")}}" } }
+        if a.method == "POST" && a.path == "${start}universes/777/metrics" && a.kind == "application/json" {
+            let found = series(p, a.body)
+            if found.status != 200 { return found }
+            let path = "universes/777/operations/metrics/op=1.${later.len()}"
+            if p.polls == 0 { return Told { status: 200, body: "{\"path\":\"$path\",\"done\":true,\"metadata\":{\"createdTime\":\"2027-01-01T00:00:00Z\"},\"response\":${found.body}}" } }
+            later.push(Later { path: path.clone(), left: p.polls, response: found.body.clone() })
+            return Told { status: 202, body: "{\"path\":\"v1/$path\",\"done\":false}" }
+        }
+        for i in 0..later.len() {
+            if a.method == "GET" && a.path == "$start${later[i].path}" {
+                later[i].left -= 1
+                if later[i].left > 0 { return Told { status: 202, body: "{\"path\":\"${later[i].path}\",\"done\":false}" } }
+                return Told { status: 200, body: "{\"path\":\"${later[i].path}\",\"done\":true,\"response\":${later[i].response}}" }
+            }
+        }
+        return Told { status: 404, body: "{}" }
+    }
+    // Public pages must never see the key.
+    if !a.key.is_empty() || a.method != "GET" { return Told { status: 400, body: "{\"message\":\"The key must not come here.\"}" } }
+    if a.path == "/universes/v1/places/123456/universe" { return Told { status: 200, body: if p.moves && lookups > 1 { "{\"universeId\":778}" } else { "{\"universeId\":777}" } } }
+    if a.path == "/universes/v1/places/403403/universe" { return Told { status: 200, body: "{\"universeId\":403}" } }
+    if a.path.starts_with("/universes/v1/places/") { return Told { status: 200, body: "{\"universeId\":null}" } }
+    for id in ["777", "403"] {
+        if a.path == "/v1/games?universeIds=$id" { return Told { status: 200, body: "{\"data\":[{\"id\":$id,\"name\":\"<b>Jeu</b>\",\"playing\":0,\"visits\":1234567,\"favoritedCount\":89,\"maxPlayers\":20}]}" } }
+        if a.path == "/v1/games/votes?universeIds=$id" { return Told { status: 200, body: "{\"data\":[{\"id\":$id,\"upVotes\":90,\"downVotes\":10}]}" } }
+    }
+    Told { status: 404, body: "{\"message\":\"Unknown route.\"}" }
+}
+
+// One whole request, or nothing when the other side left.
+priv fn receive(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } fails { std.sys.IoError } {
+    let raw = std.bytes.Bytes.new()
+    let (end, size): (u64, u64) = (0, 0)
+    let (method, path, key, kind) = ("", "", "", "")
+    while end == 0 || raw.len() < end + size {
+        if std.sys.Net.recv(fd, mut raw)? == 0 { return .None }
+        if end > 0 { continue }
+        let at = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
+        if at == raw.len() { continue }
+        end = at + 4
+        let lines = std.text.from_utf8_lossy(raw.view_of()[0..at]).lines()
+        let first = lines[0].split(" ")
+        method = first[0].clone()
+        path = first[1].clone()
+        for line in lines {
+            let colon = line.find(": ") ?? continue
+            let (name, value) = (std.text.lower(line[0..colon]), line[colon + 2..line.len()].trim().clone())
+            if name == "content-length" { size = std.num.parse_u64(value) ?? 0 }
+            if name == "x-api-key" { key = value.clone() }
+            if name == "content-type" { kind = value.clone() }
+        }
+    }
+    .Some(Asked { method, path, key, kind, body: std.text.from_utf8_lossy(raw.view_of()[end..raw.len()]) })
+}
+
+// What anyone on this machine can see of the curl that is asking.
+priv fn spy(mut seen: Seen) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        if !digits(e.name) { continue }
+        let line = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${e.name}/cmdline") ?? continue)
+        if !line.split("\0")[0].ends_with("curl") { continue }
+        seen.curls += 1
+        if line.contains("signs%5f3a") || line.contains("x-api-key") { seen.leak = true }
+    }
+}
+
+priv fn serve(listener: std.os.Fd, p: Plan) -> Seen needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let seen = Seen {}
+    let faults = p.faults.clone()
+    let later = Vec.new<Later>()
+    let lookups: u64 = 0
+    while true {
+        let fd = std.sys.Net.accept(listener)?
+        let asked: Option<Asked> = receive(fd) catch { std.sys.IoError { .. } => .None }
+        let .Some(a) = asked else { std.sys.Net.close_quiet(move fd); continue }
+        if a.path == "/stop" { std.sys.Net.close_quiet(move fd); return seen }
+        spy(mut seen)
+        if a.path.ends_with("/universe") { lookups += 1 }
+        seen.asked.push(a.clone())
+        let fault = Fault { at: "", times: 0 }
+        for i in 0..faults.len() {
+            if faults[i].times > 0 && "${a.path} ${a.body}".contains(faults[i].at) { faults[i].times -= 1; fault = faults[i].clone(); break }
+        }
+        if fault.wait > 0 { std.sys.Clock.sleep(std.time.seconds(fault.wait)) }
+        let told = route(p, a, mut later, lookups)
+        let status = if fault.status > 0 { fault.status } else { told.status }
+        let body = fault.body ?? (if fault.status > 0 { "" } else { told.body })
+        let sent = if fault.cut { body[0..body.len() / 2].clone() } else { body.clone() }
+        let more = if fault.retry.is_empty() { "" } else { "Retry-After: ${fault.retry}\r\n" }
+        if status == 302 { more = "Location: http://127.0.0.1:9/\r\n" }
+        // A client tired of waiting has left: the next one is served all the same.
+        let _ = reach(fd, "HTTP/1.1 $status X\r\n${more}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n$sent")
+        std.sys.Net.close_quiet(move fd)
+    }
+    seen
+}
+
+priv fn reach(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net } {
+    try { std.sys.Net.send(fd, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Ask the server to end. False when it was not there.
+priv fn hang_up(port: u16) -> bool needs { std.sys.Net } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { std.sys.IoError { .. } => return false }
+    let heard = reach(fd, "GET /stop HTTP/1.1\r\n\r\n")
+    std.sys.Net.close_quiet(move fd)
+    heard
+}
