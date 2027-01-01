@@ -22,7 +22,7 @@ Dans `studio pull`, même famille que la 1.
 - **Entrée B** : une réponse 200 dont `entries` a un réglage nommé comme la clé, ou une valeur qui la contient.
 - **Sortie** : `En ligne, et pas dans la liste du jeu : FAUSSECLEzq81xk29vmw37pt64rd 1`. Pareil avec `--json`, dans `unknown`, et dans le `message` de `historique --json`.
 - **Attendu** : `***`, comme `studio envoi`.
-- **Piste** : `studio/enligne/reseau.blood:125`, `clean` masque avant d'enlever U+007F ; `envoi/reseau.blood` fait l'inverse, exprès. `studio/enligne/main.blood`, `far_of`, `history` et `state` : les noms et les valeurs ne passent pas par `clean`.
+- **Piste** : `studio/enligne/reseau.blood:119`, `clean` masque avant d'enlever U+007F ; `envoi/reseau.blood` fait l'inverse, exprès. `studio/enligne/main.blood`, `far_of`, `history` et `state` : les noms et les valeurs ne passent pas par `clean`.
 
 ### 4. Moyenne : la clé en morceaux de 7 signes, montrée et gardée sur le disque
 
