@@ -42,7 +42,7 @@ Un essai disait « fermé » dès qu'**une** de ses lignes manquait. E5 en a deu
 - `ouvert en partie, 1 sur 2` quand il en reste ;
 - `pas joué`, et un code d'erreur, quand une phrase manque. Sans `build/studio`, l'outil le dit au lieu de se taire.
 
-Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E8, E11, E16, E17 et E19 fermés ; E5 ouvert en partie ; E12 à E15 et E18 ouverts.
+Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E8, E11, E15, E16, E17 et E19 fermés ; E5 ouvert en partie ; E12 à E14 et E18 ouverts.
 
 ## Les idées neuves
 
@@ -53,7 +53,7 @@ Trouvées en relisant les dépôts « rien à prendre », « pas commencé » et
 | **Planter des fautes dans un jeu, et compter celles que ses parties voient.** | Bones | 120 fautes dans RoyaumeMine : 28 vues, 92 manquées, sans trier celles qui n'ont pas d'effet. E14 : la série du cadeau du jour ne grandit plus, tout passe. | `fautes-plantees` |
 | **Ce qui s'accumule.** | Godot | E12 : dix pièces de plus par seconde, jamais retirées ; aucun défaut, vitesse 10/10. | `robot-dehors` |
 | **Une panne de sauvegarde.** | OpenTelemetry Collector | E13 : une lecture ratée efface tout ; « 0 grave ». | `robot-dehors` |
-| **La largeur d'un corps.** | Recast | E15 : un trou d'un stud, passé ou refusé selon sa place. | `robot-largeur` |
+| **La largeur d'un corps.** | Recast | E15 fermé : moins de deux studs refusé, partout. Reste la marche de `studio/world`, encore large d'un stud. | `robot-largeur` |
 | **Une image de hauteurs.** | Basalt | E17 : « n'est pas compris ». | `relief-image` |
 
 `fautes-plantees` ne dépend de rien. Les autres attendent la tâche écrite dans `needs`.

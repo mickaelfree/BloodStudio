@@ -188,6 +188,13 @@ done
 cmp "$out/moves-once.png" "$out/moves-twice.png" || fail "a part moved twice is elsewhere"
 cmp "$out/moves-gone.png" "$out/forms.png" || fail "a part that is gone is still there"
 
+# A form told by a script is the one a file would give, and a ball stays round.
+printf "form\\t90001\\t0\\npart\\t90001\\t0\\t4\\t10\\t4\\t6\\t4\\t255\\t120\\t0\\t0\\t0\\t1\\t0\\t0\\n" > "$out/ball"
+printf "part\\t90001\\t0\\t4\\t10\\t4\\t4\\t4\\t255\\t120\\t0\\t0\\t0\\t1\\t0\\t0\\n\\nform\\t90001\\t0\\n" > "$out/ball-later"
+for moves in ball ball-later; do "$build/render-bin" --flat "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --moves "$out/$moves" -o "$out/moves-$moves.png" >/dev/null; done
+cmp "$out/moves-ball.png" "$out/moves-ball-later.png" || fail "a ball told by a script is not round, or is another one when told later"
+! cmp -s "$out/moves-ball.png" "$out/moves-once.png" || fail "a ball told by a script is a box"
+
 # A model kept in ReplicatedStorage is not seen, then a copy of it is.
 store() { "$build/render-bin" --flat "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --store "$@" >/dev/null; }
 printf "copy\\t$(cat "$out/kept")\\t90003\\npart\\t90003\\t0\\t6\\t8\\t4\\t4\\t4\\t255\\t255\\t255\\t0\\t0\\t1\\t0\\t0\\n" > "$out/copied"
