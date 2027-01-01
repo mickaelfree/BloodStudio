@@ -14,6 +14,8 @@ priv const REST_NS: u64 = 100_000_000
 priv const CALM_NS: u64 = 12_000_000
 priv const REQUEST_NS: u64 = 10_000_000_000
 priv const MOST_OPEN: u64 = 32
+// Above this many objects, the whole game takes longer to make than its scripts alone.
+priv const LARGE: u64 = 5000
 // What is kept for who comes back, and what waits for who does not read.
 priv const KEPT: u64 = 64_000_000
 
@@ -245,8 +247,48 @@ priv fn Link.listen(mut l: Link, mut g: Guest, sockets: u64) needs { std.sys.Net
 
 // ---- The files
 
+/// A message for everybody, and for who comes back later.
+priv fn Link.keep(mut l: Link, message: std.bytes.Bytes) {
+    l.weight += message.len()
+    l.said.push(message.clone())
+    while l.weight > KEPT && l.said.len() > 1 { l.weight -= l.said[0].len(); let _ = l.said.remove(0) catch { std.NotFound => break }; l.base += 1 }
+}
+
+/// In a large game, a script goes first: the scripts alone are made, in a copy that holds
+/// nothing else, and the whole game is made behind, as always. True when something was sent.
+fn Link.hurry(mut l: Link, files: Vec<str>, start: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if l.tree.nodes.len() < LARGE || !l.why.is_empty() { return false }
+    for f in files { if !f.starts_with("code/") { return false } }
+    let place = scripts_of(l.root, l.room) catch { Broken { .. } => return false }
+    let (rows, paths) = (std.bytes.Bytes.new(), Vec.new<str>())
+    for id in place.all() {
+        if !place.class_name(id).ends_with("Script") { continue }
+        let path = place.path(id)
+        let .Some(n) = l.tree.at_path(path) else { continue }
+        let b = std.bytes.Bytes.new()
+        put_data(mut b, place.bytes(id, "Source") ?? continue)
+        let was = l.tree.nodes[n].value("Source")
+        if was is .Nil || was == (unpack(b.view_of()) catch { BadPack { .. } => .Nil }) { continue }
+        let props = std.bytes.Bytes.new()
+        put_text(mut props, "Source"); props.push_bytes(b.view_of())
+        put_update(mut rows, l.tree.nodes[n].wire, .None, 1, props.view_of())
+        l.tree.nodes[n].take("Source", b)
+        paths.push("~ $path Source")
+    }
+    if paths.is_empty() { return false }
+    let m = std.bytes.Bytes.new()
+    put_map(mut m, 3)
+    put_text(mut m, "removed"); put_list(mut m, 0)
+    put_text(mut m, "added"); put_map(mut m, 0)
+    put_text(mut m, "updated"); put_list(mut m, paths.len()); m.push_bytes(rows.view_of())
+    l.keep(m)
+    l.say(Event { event: "sent", text: "✓ ${paths.len()} changés, 0 ajoutés, 0 retirés", ms: (std.sys.Clock.now() - start) / 1000000, changes: paths.len(), more: paths })
+    true
+}
+
 /// The game made again after a save. A fault keeps everything as it was on the other side.
-fn Link.renew(mut l: Link, files: Vec<str>, start: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+/// `told`: the scripts went first, so nothing new is nothing to say.
+fn Link.renew(mut l: Link, files: Vec<str>, start: u64, told: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let (name, place) = built(l.root, l.room) catch { Broken { why } => {
         l.why = why.clone()
         l.say(Event { event: "broken", text: "✗ $why", ms: (std.sys.Clock.now() - start) / 1000000, more: ["Roblox Studio garde la version d'avant."] })
@@ -260,10 +302,8 @@ fn Link.renew(mut l: Link, files: Vec<str>, start: u64) -> bool needs { std.sys.
     let mended = !l.why.is_empty()
     l.why = ""
     let ms = (std.sys.Clock.now() - start) / 1000000
-    if c.nothing() { l.say(Event { event: "same", text: if mended { "✓ corrigé, rien de neuf pour Roblox Studio" } else { "= rien ne change dans Roblox Studio" }, ms }); return true }
-    l.weight += c.message.len()
-    l.said.push(c.message.clone())
-    while l.weight > KEPT && l.said.len() > 1 { l.weight -= l.said[0].len(); let _ = l.said.remove(0) catch { std.NotFound => break }; l.base += 1 }
+    if c.nothing() { if !told { l.say(Event { event: "same", text: if mended { "✓ corrigé, rien de neuf pour Roblox Studio" } else { "= rien ne change dans Roblox Studio" }, ms }) }; return true }
+    l.keep(c.message)
     let few = [c.said[i].clone() for i in 0..std.num.min(c.said.len(), 6)]
     if c.said.len() > 6 { few.push("et ${c.said.len() - 6} autres") }
     l.say(Event { event: "sent", text: "✓ ${c.updated} changés, ${c.added} ajoutés, ${c.removed} retirés", ms, changes: c.updated + c.added + c.removed, more: few })
@@ -324,7 +364,9 @@ pub fn serve(mut l: Link, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll
                 }
                 let files = differences(seen, after)
                 seen = after
-                let _ = l.renew(files, now)
+                let first = l.hurry(files, now)
+                if first { for i in 0..guests.len() { l.catch_up(mut guests[i]) } }
+                let _ = l.renew(files, now, first)
                 moved = std.sys.Clock.now()
                 looked = moved
                 for i in 0..guests.len() { l.catch_up(mut guests[i]) }
