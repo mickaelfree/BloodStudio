@@ -1,0 +1,250 @@
+//! luau
+// Kit recolte: objects of the map that players hit to earn money. The client only
+// clicks or walks; the server counts the hits, breaks the object and pays.
+//
+//   let Recolte = require(game.GetService("ServerScriptService").Recolte)
+//   Recolte.strike(player, object)     one hit: "hit", "broken", or why it is refused:
+//                                      "loading" "dead" "gone" "far" "fast" "closed"
+//   Recolte.add_power({ player => return 2 })              multiplies the strength
+//   Recolte.add_rule({ player, object => return true })    a hit needs every rule
+//   Recolte.on_break({ player, kind, object => … })        for each player who earned
+//
+// The objects take the names Rock1, Rock2… in the order of the map.
+namespace recolte
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.RecolteSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Recolte = Table {}
+    let (powers, rules, listeners) = (Table {}, Table {}, Table {})
+    // The settings that are right: kind → its line, item of the shop → strength.
+    let (kinds, tools) = (Table {}, Table {})
+    // Object → its kind, hits left, who hit it, last contact of each player.
+    let objects = Table {}
+    let counts = Table {}
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("RecolteSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let reach = setting("Reach", 1, 1000, 14)
+    let pace = setting("PerSecond", 1, 100, 4)
+
+    // A list of the settings. One that is wrong is empty.
+    fn lines(name) {
+        if typeof(Settings[name]) == "table" { return Settings[name] }
+        warn("RecolteSettings: ${name} must be a Table { … }")
+        return Table {}
+    }
+
+    // What is wrong with this line of Objects, or nil.
+    fn mistake(kind, about) {
+        if typeof(kind) != "string" || typeof(about) != "table" { return "Objects needs lines such as Rock: Table { Gain: 5, Hits: 3, Seconds: 8 }" }
+        if !Demandes.whole(about.Gain, 1, 1000000000000) { return "the Gain of ${kind} must be a whole number above 0" }
+        if !Demandes.whole(about.Hits, 1, 1000000000000) { return "the Hits of ${kind} must be a whole number above 0" }
+        if !within(about.Seconds, 0, 86400) { return "the Seconds of ${kind} must be a number from 0 to 86400" }
+        if !Monnaie.known(about.Money) { return "${kind} gives ${about.Money}, which is not in MonnaieSettings" }
+        return ()
+    }
+
+    for (kind, about) in lines("Objects") {
+        let why = mistake(kind, about)
+        if why { warn("RecolteSettings: ${why}") } else { kinds[kind] = about }
+    }
+
+    let shop = script.Parent.FindFirstChild("Boutique")
+    for (id, power) in lines("Tools") {
+        if !shop {
+            warn("RecolteSettings: ${id} in Tools needs the kit boutique")
+        } else if !within(power, 1, 1000000000000) {
+            warn("RecolteSettings: the strength of ${id} must be a number from 1")
+        } else {
+            let Boutique = require(shop)
+            if Boutique.known(id) { tools[id] = power } else { warn("RecolteSettings: ${id} in Tools is not in BoutiqueSettings") }
+        }
+    }
+
+    // Broken objects wait here, whole.
+    let away = Instance.new("Folder")
+    away.Name = "RecolteLoin"
+    away.Parent = ReplicatedStorage
+    // To the players around: object, its top, hits left, words for who hit it.
+    let hit_event = Instance.new("RemoteEvent")
+    hit_event.Name = "RecolteHit"
+    hit_event.Parent = ReplicatedStorage
+    // To who earned: where it was, and "+5".
+    let gain_event = Instance.new("RemoteEvent")
+    gain_event.Name = "RecolteGain"
+    gain_event.Parent = ReplicatedStorage
+
+    fn renew(state) {
+        state.up = true
+        state.left = state.about.Hits
+        state.hitters = Table {}
+        state.contacts = Table {}
+    }
+
+    fn box(object) {
+        if object.IsA("Model") { return object.GetBoundingBox() }
+        return (object.CFrame, object.Size)
+    }
+
+    // The middle of a living character, or nil.
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return player.Character.FindFirstChild("HumanoidRootPart")
+    }
+
+    fn strength(player) {
+        let most = 1
+        if next(tools) != () {
+            let Boutique = require(shop)
+            for (id, power) in tools { if Boutique.count(player, id) > 0 { most = math.max(most, power) } }
+        }
+        for (_, f) in powers {
+            let more = f(player)
+            if typeof(more) == "number" && more > 0 { most *= more }
+        }
+        return most
+    }
+
+    fn tell(player, object, top, left, words) {
+        for (_, other) in Players.GetPlayers() {
+            if other == player || other.DistanceFromCharacter(top) < 150 {
+                hit_event.FireClient(other, object, top, left, if other == player { words } else { () })
+            }
+        }
+    }
+
+    // `gained` and not Gain: a pet may have added something, or the purse is full.
+    fn pay(player, object, state, top) {
+        let money = state.about.Money
+        let before = Monnaie.amount(player, money)
+        if !Monnaie.earn(player, state.about.Gain, money) { return }
+        let gained = Monnaie.amount(player, money) - before
+        if gained > 0 { gain_event.FireClient(player, top, if money { "+${gained} ${money}" } else { "+${gained}" }) }
+        for (_, f) in listeners { task.spawn(f, player, state.kind, object) }
+    }
+
+    fn fall(object, state, top) {
+        let home = object.Parent
+        state.up = false
+        object.Parent = away
+        // Numbers and not players: who left and came back earns too, who left does not.
+        for (_, id) in state.hitters {
+            let player = Players.GetPlayerByUserId(id)
+            if player { pay(player, object, state, top) }
+        }
+        task.delay(state.about.Seconds, { =>
+            // A script may have destroyed it meanwhile.
+            if !objects[object] { return }
+            renew(state)
+            object.Parent = home
+        })
+    }
+
+    fn Recolte.strike(player, object) {
+        let state = objects[object]
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        let root = alive(player)
+        if !root { return "dead" }
+        if !state || !state.up || !object.IsDescendantOf(workspace) { return "gone" }
+        let (at, size) = box(object)
+        let near = at.PointToObjectSpace(root.Position)
+        let out = Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0))
+        if !(out.Magnitude <= reach) { return "far" }
+        if !Demandes.allow(player, "Recolte", pace) { return "fast" }
+        for (_, rule) in rules { if !rule(player, object) { return "closed" } }
+        let power = strength(player)
+        // A rule or a power of the game may have waited.
+        if !state.up { return "gone" }
+
+        state.left -= power
+        state.contacts[player.UserId] = os.clock()
+        if !table.find(state.hitters, player.UserId) { table.insert(state.hitters, player.UserId) }
+        let top = at.Position + Vector3.new(0, size.Y / 2, 0)
+        if state.left > 0 {
+            tell(player, object, top, state.left, "${state.about.Name || state.kind} ${math.ceil(state.left)}/${state.about.Hits}")
+            return "hit"
+        }
+        tell(player, object, top, 0, "")
+        fall(object, state, top)
+        return "broken"
+    }
+
+    fn Recolte.add_power(f) {
+        table.insert(powers, f)
+    }
+
+    fn Recolte.add_rule(f) {
+        table.insert(rules, f)
+    }
+
+    fn Recolte.on_break(f) {
+        table.insert(listeners, f)
+    }
+
+    // Walking into it is one hit, however many limbs touch and however long.
+    fn contact(object, state, limb) {
+        let player = Players.GetPlayerFromCharacter(limb.Parent)
+        if !player { return }
+        let now = os.clock()
+        let before = state.contacts[player.UserId]
+        state.contacts[player.UserId] = now
+        if !before || now - before > 0.5 { Recolte.strike(player, object) }
+    }
+
+    fn find(object) {
+        let kind = object.Name
+        if !kinds[kind] || objects[object] || !object.IsDescendantOf(workspace) { return }
+        if !object.IsA("Model") && !object.IsA("BasePart") { return }
+        // Not a piece of another object, nor a player who has this name.
+        let up = object
+        while up != workspace {
+            if objects[up] || Players.GetPlayerFromCharacter(up) { return }
+            up = up.Parent
+        }
+        let number = (counts[kind] || 0) + 1
+        while kinds["${kind}${number}"] { number += 1 }
+        counts[kind] = number
+        object.Name = "${kind}${number}"
+
+        let state = Table { kind: kind, about: kinds[kind] }
+        renew(state)
+        objects[object] = state
+        object.Destroying.Connect({ => objects[object] = () })
+        object.AddTag("Recolte")
+
+        let (_, size) = box(object)
+        let click = object.FindFirstChildOfClass("ClickDetector") || Instance.new("ClickDetector")
+        click.MaxActivationDistance = reach + size.Magnitude / 2
+        click.MouseClick.Connect({ player => Recolte.strike(player, object) })
+        click.Parent = object
+        if !Settings.Contact { return }
+        let parts = object.GetDescendants()
+        table.insert(parts, object)
+        for (_, part) in parts {
+            if part.IsA("BasePart") { part.Touched.Connect({ limb => contact(object, state, limb) }) }
+        }
+    }
+
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ object => task.defer(find, object) })
+    for (_, object) in workspace.GetDescendants() { find(object) }
+    task.delay(10, { =>
+        for (kind, _) in kinds { if !counts[kind] { warn("Recolte: no model and no block of the map is named ${kind}") } }
+    })
+    return Recolte
+}
