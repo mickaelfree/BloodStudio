@@ -78,7 +78,7 @@ pub fn main() {
 
 ## Limites
 
-- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin` et `pets` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
+- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin`, `pets`, `recolte`, `heros`, `evenements` et `rebirth` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
 - `boutique` : l'attribut `Owned_ID` n'existe pas tant que le joueur n'en a aucun. Écrire `(GetAttribute(...) || 0) > 0` marche dans tous les cas.
 - `ameliorations` : l'attribut `Level_ID` n'existe pas tant que le joueur n'a aucun niveau.
 - `creuser` : une seule mine par carte, posée droite. Un objet enfermé dans le bloc `Mine` est retiré, avec un avertissement. Le robot ne sait pas encore creuser.
