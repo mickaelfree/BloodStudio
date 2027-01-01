@@ -53,6 +53,9 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. Y
 | [cartes](https://youtu.be/XfoDWyIJSjY) | trois plans, une planche d'éléments, l'assemblage ; un repère géant ; une seule palette | `monde-vivant` |
 | [modèles](https://youtu.be/Q7XLUqsApeQ) | formes trapues, larges biseaux, un seul accent ; mesurer le dessin avant de modeler | `catalogue-libre` |
 | [personnages](https://youtu.be/DEuUyQ3rCmY) | vêtements modelés un par un, cheveux en grosses mèches, armure | `heros` |
+| [un mouvement, tous les corps](https://youtu.be/Q3OczJ2nV-A) | le même geste sur trois corps ; un contrôleur relit chaque pose (pieds dans le sol, geste sans élan) | `corps-vivant` |
+| [arène aquarelle](https://youtu.be/uwIY2SN4zoI) | cour à arcades, matières peintes, sable rosé et bleu-vert, explosion dessinée, jeu de tir | `monde-vivant`, `matieres-riches`, `kit-tir` |
+| [famille de modèles](https://youtu.be/BexQk5nifms) | une scène dessinée fixe la palette, chaque modèle en sort ; le visage est une image qui cligne | `heros` |
 | [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
