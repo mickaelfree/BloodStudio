@@ -18,6 +18,17 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 
 `secondes` compte le temps **du jeu**, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Repères : 0,1 s pour CoinRush, 3 s avec tous les kits, 15 s pour la plus grande fiche.
 
+## Deux résultats séparés
+
+`joueur` et `etat` ont chacun leur `ok` et leurs défauts ; `par` le dit pour chaque défaut.
+
+- **`joueur`** : ce que prouve un joueur qui marche, saute, appuie sur les boutons visibles et lit l'écran et les scores. Il ne vise que des objets visibles.
+- **`etat`** : ce qui demande de lire les attributs ou la console, de recevoir une somme, ou de mentir au serveur.
+
+Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. Limite : le joueur connaît la place des objets visibles par le simulateur, pas par une image. Un objet caché derrière un mur mais accessible n'est donc pas signalé.
+
+`partie-impossible` compare avec `play/` : une partie touche un objet directement et passe, même si personne ne peut y aller. Preuve : les jumeaux `minerai` et `minerai-loin`.
+
 ## Les défauts
 
 | Code | Niveau | Sens |
@@ -30,6 +41,7 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 | `progres-perdu` | grave, à regarder | un score plus bas au retour ; grave s'il sert à payer ou si rien n'est gardé |
 | `bloque` | grave | plus rien à gagner alors qu'il reste à acheter, ou rien à faire |
 | `zone-jamais-atteinte` | grave, à regarder | un sol où l'on ne peut pas aller ; grave s'il porte un objet |
+| `partie-impossible` | grave | une partie de `play/` utilise un objet que le joueur ne peut pas atteindre |
 | `objet-jamais-atteint` | moyen | ni en marchant, ni en sautant, ni en tombant |
 | `argent-negatif` `argent-faux` | grave | une somme sous zéro, ou qui n'est plus un nombre |
 | `argent-triche` `prix-client` | grave | le client choisit la somme reçue, ou le prix payé |
@@ -54,7 +66,7 @@ Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre.
 | `play.blood` `cheat.blood` | le joueur honnête, puis le tricheur |
 | `report.blood` | texte et JSON |
 
-Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`. Un jeu sans ligne est sain : le robot ne doit rien en dire.
+Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis le compte dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire.
 
 ## Limites
 
