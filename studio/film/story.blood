@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A play of play/ as a story: the same actions in the same order, but the
+// players walk to what they touch, at the speed that the game gives them. The
+// real scripts answer through bloodstudio-luau --live (docs/PLAY.md).
+namespace film
+
+// Two more orders for the live game. `find` says where a thing is; the others
+// are the actions of studio play, by name.
+priv const MARK: str = "function orders.touch(name, id)"
+priv const MORE: str = r##"function orders.film(tag, verb, name, target, more)
+	if verb ~= "find" then return actions[verb](name, target, more) end
+	local item = locate(workspaceItem, target)
+	if not item then return say("film\t" .. tag .. "\tnone") end
+	local touched = item[1].part and item or touchable(target)
+	local low, high = vec(1e9, 1e9, 1e9), vec(-1e9, -1e9, -1e9)
+	for _, one in item[1].part and { item } or partsOf(item) do
+		if one.Transparency < 1 or one == touched then
+			local p, s = one.Position, extents(one, dataOf(one)) / 2
+			low, high = vec(math.min(low.X, p.X - s.X), math.min(low.Y, p.Y - s.Y), math.min(low.Z, p.Z - s.Z)), vec(math.max(high.X, p.X + s.X), math.max(high.Y, p.Y + s.Y), math.max(high.Z, p.Z + s.Z))
+		end
+	end
+	local m, s = (low + high) / 2, high - low
+	say(string.format("film\t%s\t%d\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%.6g\t%d", tag, number(touched), m.X, m.Y, m.Z, s.X, s.Y, s.Z, touched.CanCollide and 1 or 0))
+end
+"##
+
+priv const GRAVITY: f32 = 196.2
+
+pub struct Actor {
+    pub name: str,
+    // The middle of the body: three studs over the ground.
+    pub at: render.V3,
+    // Degrees, as a camera: 0 looks towards -Z.
+    pub yaw: f32 = 0.0,
+    pub fall: f32 = 0.0,
+    pub air: bool = false,
+    // Distance walked, for the legs, and how fast now.
+    pub walked: f32 = 0.0,
+    pub pace: f32 = 0.0,
+    pub speed: f32 = 16.0,
+    pub jump: f32 = 50.0,
+    // Seconds since the last hit.
+    pub hit: f32 = 9.0,
+    pub here: bool = false,
+    pub still: f32 = 0.0,
+}
+
+@derive(Copy)
+pub struct Found { pub id: u64, pub at: render.V3, pub size: render.V3, pub solid: bool }
+
+/// What is heard, and where.
+pub struct Noise { pub at: f32, pub kind: str, pub place: render.V3 }
+
+pub struct Story {
+    child: std.sys.IoChild,
+    rest: std.bytes.Bytes,
+    steps: Vec<sim.Step>,
+    next: u64 = 0,
+    // Nothing starts before.
+    ready: f32 = 0.0,
+    last: f32 = 0.0,
+    pub clock: f32 = 0.0,
+    pub actors: Vec<Actor> = [],
+    pub boxes: Boxes,
+    // Where the actor of the present action goes, and what waits there.
+    way: Vec<render.V3> = [],
+    walking: bool = false,
+    found: Option<Found> = .None,
+    // Parts touched a moment ago: they may break.
+    watched: Vec<(u64, f32, bool)> = [],
+    pub noises: Vec<Noise> = [],
+    pub wrong: Vec<str> = [],
+    orders: str = "",
+    steps_heard: f32 = 0.0,
+    pub over: bool = false,
+}
+
+priv fn flat_length(a: render.V3) -> f32 { (a.x * a.x + a.z * a.z).sqrt() }
+
+// The shortest turn from one angle to another.
+pub fn around(from: f32, to: f32) -> f32 {
+    let d = (to - from) % 360.0
+    if d > 180.0 { d - 360.0 } else if d < -180.0 { d + 360.0 } else { d }
+}
+
+// The angle that looks along a way.
+pub fn yaw_of(way: render.V3) -> f32 { (-way.x).atan2(-way.z) * 180.0 / std.f32.PI }
+
+/// Starts the game. `program` is what studio play writes for the window.
+pub fn Story.start(tool: str, program: str, play: str, w: i32, h: i32) -> Story needs { std.sys.Process } fails { Sorry } {
+    let steps = sim.parse(play) catch { sim.Bad { line, reason } => fail Sorry { why: "la partie, ligne $line : $reason" } }
+    if !program.contains(MARK) { fail Sorry { why: "le simulateur a changé : « $MARK » n'y est plus" } }
+    let text = program.replace(MARK, "$MORE$MARK")
+    let cmd = std.sys.argv_command([tool.clone(), "--live", "--game"])
+    std.sys.timeout(mut cmd, 600_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch {
+        std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-luau manque à côté du programme : make luau" }
+    }
+    let s = Story { child, rest: std.bytes.Bytes.new(), steps, boxes: Boxes.new() }
+    s.orders = "program ${text.len()}\n${text}screen\t$w\t$h\n"
+    s
+}
+
+/// Stops the game, and gives back what it said at the end.
+pub fn Story.close(move s: Story) needs { std.sys.Process } {
+    s.child.close_stdin()
+    let _ = try std.sys.IoChild.close(move s.child)
+}
+
+// Sends what waits and a step, then gives the lines of the answer.
+priv fn Story.tell(mut s: Story, seconds: f32) -> Vec<str> needs { std.sys.Process } fails { Sorry } {
+    s.orders.push("step\t$seconds\n")
+    let text = std.mem.replace(mut s.orders, "")
+    s.child.write_all(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Sorry { why: "le jeu s'est arrêté" } }
+    while !(s.rest.view_of() == b".\n" || std.bytes.ends_with(s.rest.view_of(), b"\n.\n")) {
+        let n = s.child.read_stdout_some(mut s.rest) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { fail Sorry { why: "le jeu s'est arrêté : ${std.text.from_utf8_lossy(s.rest.view_of()).trim()}" } }
+    }
+    let said = std.text.from_utf8_lossy(s.rest.view_of())
+    s.rest.clear()
+    let out = Vec.new<str>()
+    for line in said.split("\n") { if !line.is_empty() && line != "." { out.push(line.clone()) } }
+    out
+}
+
+pub fn Story.who(s: Story, name: str) -> Option<u64> {
+    for i in 0u64..s.actors.len() { if s.actors[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Where something of the game is, now.
+pub fn Story.find(mut s: Story, name: str, mut seen: Vec<str>) -> Option<Found> needs { std.sys.Process } fails { Sorry } {
+    s.orders.push("film\tfind\tfind\t\t$name\n")
+    let out: Option<Found> = .None
+    for line in s.tell(0.0)? {
+        if !line.starts_with("film\t") { s.hear(line); seen.push(line.clone()); continue }
+        let f = line.split("\t")
+        if f.len() > 9 {
+            out = .Some(Found { id: std.num.parse_u64(f[2]) ?? 0, at: render.v3(num(f, 3), num(f, 4), num(f, 5)), size: render.v3(num(f, 6), num(f, 7), num(f, 8)), solid: f[9] == "1" })
+        }
+    }
+    out
+}
+
+priv fn Story.noise(mut s: Story, kind: str, place: render.V3) { s.noises.push(Noise { at: s.clock, kind: kind.clone(), place }) }
+
+// What a line changes for the players and the ground.
+priv fn Story.hear(mut s: Story, line: str) {
+    let f = line.split("\t")
+    match f[0] {
+        "part" | "gone" => {
+            let was = s.boxes.at.lookup(std.num.parse_u64(f[1]) ?? 0)
+            s.boxes.follow(f)
+            // A thing touched a moment ago that is no longer seen.
+            let id = std.num.parse_u64(f[1]) ?? 0
+            for i in 0u64..s.watched.len() {
+                let (part, until, solid) = s.watched[i]
+                if part != id || s.clock > until { continue }
+                let lost = f[0] == "gone" || num(f, 12) >= 0.99
+                if lost && was is .Some(b) { s.noise(if solid { "casse" } else { "prise" }, b.at); s.watched[i] = (0, 0.0, false) }
+            }
+        },
+        "walk" => {
+            if f.len() > 4 && s.who(f[1]) is .Some(i) { s.actors[i].speed = num(f, 2).max(1.0); s.actors[i].jump = num(f, 3) }
+        },
+        "at" => {
+            if f.len() < 5 { return }
+            let p = render.v3(num(f, 2), num(f, 3), num(f, 4))
+            let i = s.who(f[1]) ?? return
+            // A script moved him: a door, a fall, a new life.
+            if !s.actors[i].here || p.minus(s.actors[i].at).length() > 1.0 {
+                s.actors[i].at = p
+                s.actors[i].fall = 0.0
+                s.actors[i].here = true
+                s.way.clear()
+            }
+        },
+        "log" => { if f.len() > 2 && f[1] == "error" { s.wrong.push(f[2].clone()) } },
+        "fail" => s.wrong.push(line.clone()),
+        _ => {},
+    }
+}
+
+priv fn Story.arrive(mut s: Story, a: sim.Step, i: u64) {
+    let name = a.args[0].clone()
+    if s.found is .Some(f) {
+        if f.solid { s.actors[i].hit = 0.0 }
+        s.watched.push((f.id, s.clock + 1.2, f.solid))
+        if a.action == "touch" { s.orders.push("touch\t$name\t${f.id}\n") } else { s.orders.push("film\tdo\t${a.action}\t$name\t${a.args[1]}\n") }
+        if f.solid { s.noise("coup", f.at) }
+    }
+    s.ready = s.clock + 0.35
+    s.next += 1
+    s.walking = false
+    s.found = .None
+}
+
+// Starts the next action when its time has come.
+priv fn Story.act(mut s: Story, mut seen: Vec<str>) needs { std.sys.Process } fails { Sorry } {
+    while s.next < s.steps.len() {
+        let a = sim.Step { at: s.steps[s.next].at, action: s.steps[s.next].action.clone(), args: s.steps[s.next].args.clone() }
+        if a.action.starts_with("expect-") { s.next += 1; continue }
+        // `wait` of the play: what is more than the second of each action.
+        if a.at > s.last + 1.001 { s.ready = s.ready.max(s.clock) + (a.at - s.last - 1.0) }
+        s.last = a.at
+        if s.clock + 0.0001 < s.ready { return }
+        if a.action == "join" {
+            s.actors.push(Actor { name: a.args[0].clone(), at: render.v3(0.0, 3.0, 0.0) })
+            s.orders.push("join\t${a.args[0]}\t0\t3\t0\n")
+            s.next += 1
+            s.ready = s.clock + 0.3
+            return
+        }
+        if a.action == "close" { s.next += 1; continue }
+        if a.action == "leave" {
+            s.orders.push("film\tdo\tleave\t${a.args[0]}\n")
+            if s.who(a.args[0]) is .Some(i) { let _ = try s.actors.remove(i) }
+            s.next += 1
+            s.ready = s.clock + 0.3
+            return
+        }
+        if a.action is "touch" | "click" | "use" {
+            let i = s.who(a.args[0]) ?? fail Sorry { why: "« ${a.action} ${std.text.join(a.args, " ")} » : ce joueur n'est pas là" }
+            let found = s.find(a.args[1], mut seen)?
+            if found is .Some(f) {
+                s.found = found
+                let here = s.actors[i].at
+                let way = f.at.minus(here)
+                let far = flat_length(way).max(0.001)
+                // Beside a thing that stops him, in the middle of the others.
+                let aside = if f.solid {
+                    let (ux, uz) = ((way.x / far).abs(), (way.z / far).abs())
+                    let edge = (f.size.x * 0.5 / ux.max(0.0001)).min(f.size.z * 0.5 / uz.max(0.0001))
+                    edge + 1.7
+                } else { 0.0 }
+                let to = if far <= aside + 0.3 { here } else { here.plus(render.v3(way.x / far * (far - aside), 0.0, way.z / far * (far - aside))) }
+                s.way = if flat_length(to.minus(here)) < 0.3 { [] } else { way_to(s.boxes, here, to, here.y - 3.0) }
+                s.walking = true
+                return
+            }
+            if a.action == "touch" { fail Sorry { why: "« touch ${a.args[1]} » : rien ne porte ce nom dans la carte" } }
+            // A button of the screen.
+            s.orders.push("film\tdo\t${a.action}\t${a.args[0]}\t${a.args[1]}\n")
+            s.noise("clic", s.actors[i].at)
+            s.next += 1
+            s.ready = s.clock + 0.7
+            return
+        }
+        let words = Vec.new<str>()
+        for w in a.args { words.push(w.clone()) }
+        s.orders.push("film\tdo\t${a.action}\t${std.text.join(words, "\t")}\n")
+        s.next += 1
+        if !(a.action is "datastore" | "policy" | "give") { s.ready = s.clock + 0.5; return }
+    }
+    if s.clock >= s.ready { s.over = true }
+}
+
+// One player for `dt` seconds: towards the next point, on the ground.
+priv fn Story.walk(mut s: Story, i: u64, going: bool, dt: f32) {
+    let a = s.actors[i].at
+    let want = 0.0f32
+    let goal = a
+    if going {
+        while !s.way.is_empty() && flat_length(s.way[0].minus(a)) < 0.25 { s.way = s.way[1..s.way.len()].to_vec() }
+        if !s.way.is_empty() { goal = s.way[0]; want = s.actors[i].speed }
+    }
+    let way = goal.minus(a)
+    let far = flat_length(way)
+    let step = (want * dt).min(far)
+    // A run starts and stops in a tenth of a second.
+    s.actors[i].pace += (want - s.actors[i].pace) * (dt * 12.0).min(1.0)
+    let at = a
+    if step > 0.0001 {
+        at = a.plus(render.v3(way.x / far * step, 0.0, way.z / far * step))
+        s.actors[i].yaw += around(s.actors[i].yaw, yaw_of(way)) * (dt * 11.0).min(1.0)
+        s.actors[i].still = 0.0
+    } else { s.actors[i].still += dt }
+    let feet = a.y - 3.0
+    let list = s.boxes.near(render.v3(at.x - 6.0, feet - 40.0, at.z - 6.0), render.v3(at.x + 6.0, feet + 9.0, at.z + 6.0), true)
+    // From the middle of the body: a roof is not the ground.
+    let under = ground(list, at.x, feet + STEP + 0.6, at.z, 42.0)
+    let was = s.actors[i].air
+    if s.actors[i].air {
+        s.actors[i].fall -= GRAVITY * dt
+        let y = feet + s.actors[i].fall * dt
+        if under is .Some(g) {
+            if s.actors[i].fall <= 0.0 && y <= g { y = g; s.actors[i].air = false; s.actors[i].fall = 0.0 }
+        }
+        feet = y
+    } else {
+        let low = under ?? -1.0e9
+        // What comes: a hole or a step that needs a jump.
+        if step > 0.0001 {
+            let ahead = at.plus(render.v3(way.x / far * 1.6, 0.0, way.z / far * 1.6))
+            let next = ground(list, ahead.x, feet + 7.0, ahead.z, 12.0)
+            let more = far > 2.0
+            if more && (next is .None || (next ?? 0.0) > feet + STEP && (next ?? 0.0) < feet + 6.5) {
+                s.actors[i].air = true
+                s.actors[i].fall = s.actors[i].jump.max(20.0)
+            }
+        }
+        if !s.actors[i].air {
+            if low < feet - 2.0 { s.actors[i].air = true; s.actors[i].fall = 0.0 }
+            else { feet += (low - feet) * (dt * 18.0).min(1.0) }
+        }
+    }
+    if s.actors[i].air && !was { s.noise("saut", at) }
+    if !s.actors[i].air && was { s.noise("pas", at) }
+    s.actors[i].at = render.v3(at.x, feet + 3.0, at.z)
+    let before = s.actors[i].walked
+    if !s.actors[i].air { s.actors[i].walked += step }
+    // One step every four studs.
+    if (before / 4.0).floor() != (s.actors[i].walked / 4.0).floor() { s.noise("pas", at) }
+    s.actors[i].hit += dt
+}
+
+/// Lets `dt` seconds pass. Gives every line that the game said.
+pub fn Story.advance(mut s: Story, dt: f32) -> Vec<str> needs { std.sys.Process } fails { Sorry } {
+    let seen = Vec.new<str>()
+    if !s.walking { s.act(mut seen)? }
+    for i in 0u64..s.actors.len() {
+        if !s.actors[i].here { continue }
+        let mine = s.walking && s.next < s.steps.len() && s.steps[s.next].args[0] == s.actors[i].name
+        s.walk(i, mine, dt)
+        if mine && s.way.is_empty() && !s.actors[i].air {
+            if s.found is .Some(f) { if f.solid { s.actors[i].yaw = yaw_of(f.at.minus(s.actors[i].at)) } }
+            s.arrive(sim.Step { at: 0.0, action: s.steps[s.next].action.clone(), args: s.steps[s.next].args.clone() }, i)
+        }
+        let p = s.actors[i].at
+        s.orders.push("at\t${s.actors[i].name}\t${p.x}\t${p.y}\t${p.z}\n")
+    }
+    s.clock += dt
+    for line in s.tell(dt)? { s.hear(line); seen.push(line.clone()) }
+    if !s.wrong.is_empty() { fail Sorry { why: "le jeu a une erreur : ${s.wrong[0]}" } }
+    seen
+}
+
+/// More orders, answered at once.
+pub fn Story.also(mut s: Story, orders: str) -> Vec<str> needs { std.sys.Process } fails { Sorry } {
+    s.orders.push(orders)
+    let out = s.tell(0.0)?
+    for line in out { s.hear(line) }
+    out
+}
+
+test "angles turn the short way and look where one goes" {
+    assert (around(350.0, 10.0) - 20.0).abs() < 0.001 && (around(10.0, 350.0) + 20.0).abs() < 0.001
+    assert yaw_of(render.v3(0.0, 0.0, -1.0)).abs() < 0.001 && (yaw_of(render.v3(-1.0, 0.0, 0.0)) - 90.0).abs() < 0.001
+}

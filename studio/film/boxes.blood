@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The blocks of a running game, as boxes: where the ground is, what hides the
+// player from the camera, and a way to walk around what stands in between.
+namespace film
+
+@derive(Copy)
+pub struct Solid { at: render.V3, half: render.V3, turn: render.Turn, solid: bool, alpha: f32 }
+
+pub struct Boxes { at: Map<u64, Solid> }
+
+pub fn Boxes.new() -> Boxes { Boxes { at: Map.new<u64, Solid>() } }
+
+priv fn num(words: Vec<str>, i: u64) -> f32 { if i < words.len() { std.num.parse_f32(words[i]) ?? 0.0 } else { 0.0 } }
+
+// The angles of Orientation in Roblox: first around Y, then X, then Z.
+pub fn turn_of(yaw: f32, pitch: f32, roll: f32) -> render.Turn {
+    let k = std.f32.PI / 180.0
+    let (cy, sy) = ((yaw * k).cos(), (yaw * k).sin())
+    let (cx, sx) = ((pitch * k).cos(), (pitch * k).sin())
+    let (cz, sz) = ((roll * k).cos(), (roll * k).sin())
+    let y = render.Turn { right: render.v3(cy, 0.0, -sy), up: render.v3(0.0, 1.0, 0.0), back: render.v3(sy, 0.0, cy) }
+    let x = render.Turn { right: render.v3(1.0, 0.0, 0.0), up: render.v3(0.0, cx, sx), back: render.v3(0.0, -sx, cx) }
+    let z = render.Turn { right: render.v3(cz, sz, 0.0), up: render.v3(-sz, cz, 0.0), back: render.v3(0.0, 0.0, 1.0) }
+    y.after(x).after(z)
+}
+
+/// `part` and `gone` lines of docs/PLAY.md.
+pub fn Boxes.follow(mut b: Boxes, words: Vec<str>) {
+    if words.len() < 2 { return }
+    let id = std.num.parse_u64(words[1]) ?? return
+    if words[0] == "gone" { let _ = b.at.remove(id); return }
+    if words[0] != "part" || words.len() < 13 { return }
+    b.at.insert(id, Solid {
+        at: render.v3(num(words, 2), num(words, 3), num(words, 4)),
+        half: render.v3(num(words, 5) * 0.5, num(words, 6) * 0.5, num(words, 7) * 0.5),
+        turn: turn_of(num(words, 11), num(words, 14), num(words, 15)),
+        solid: words.len() < 14 || words[13] == "1", alpha: 1.0 - num(words, 12),
+    })
+}
+
+/// Where a ray enters the box, in lengths of `way`. None when it misses, or
+/// starts inside.
+pub fn Solid.hit(s: Solid, from: render.V3, way: render.V3) -> Option<f32> {
+    let d = from.minus(s.at)
+    let (near, far) = (-1.0e9f32, 1.0e9f32)
+    for (axis, half) in [(s.turn.right, s.half.x), (s.turn.up, s.half.y), (s.turn.back, s.half.z)] {
+        let (p, v) = (d.dot(axis), way.dot(axis))
+        if v.abs() < 1.0e-7 {
+            if p.abs() > half { return .None }
+            continue
+        }
+        let (a, c) = ((-half - p) / v, (half - p) / v)
+        near = near.max(a.min(c))
+        far = far.min(a.max(c))
+    }
+    if near > far || near < 0.0 { .None } else { .Some(near) }
+}
+
+pub fn Solid.holds(s: Solid, p: render.V3, more: f32) -> bool {
+    let d = p.minus(s.at)
+    d.dot(s.turn.right).abs() < s.half.x + more && d.dot(s.turn.up).abs() < s.half.y + more && d.dot(s.turn.back).abs() < s.half.z + more
+}
+
+/// The blocks that stop a player, or those that hide him, near a place.
+pub fn Boxes.near(b: Boxes, low: render.V3, high: render.V3, solid: bool) -> Vec<Solid> {
+    let out = Vec.new<Solid>()
+    for id in b.at.keys_view() {
+        let s = b.at.lookup(id) ?? continue
+        if solid && !s.solid || !solid && s.alpha < 0.4 { continue }
+        let r = s.half.length()
+        if s.at.x + r < low.x || s.at.x - r > high.x || s.at.y + r < low.y || s.at.y - r > high.y || s.at.z + r < low.z || s.at.z - r > high.z { continue }
+        out.push(s)
+    }
+    out
+}
+
+/// Height of the ground under a point, or None over a hole.
+pub fn ground(list: [Solid], x: f32, y: f32, z: f32, deep: f32) -> Option<f32> {
+    let best: Option<f32> = .None
+    for s in list {
+        if (s.at.x - x).abs() > s.half.length() || (s.at.z - z).abs() > s.half.length() { continue }
+        let .Some(t) = s.hit(render.v3(x, y, z), render.v3(0.0, -1.0, 0.0)) else { continue }
+        if t > deep { continue }
+        if y - t > (best ?? -1.0e9) { best = .Some(y - t) }
+    }
+    best
+}
+
+/// How much of the way to `to` is free, from 0 to 1.
+pub fn clear_way(list: [Solid], from: render.V3, to: render.V3) -> f32 {
+    let way = to.minus(from)
+    let best: f32 = 1.0
+    for s in list { if s.hit(from, way) is .Some(t) { if t < best { best = t } } }
+    best
+}
+
+// Side of a square of the grid used to walk, and how many around.
+priv const CELL: f32 = 1.5
+priv const MOST: i32 = 110
+// A step higher than this needs a jump.
+pub const STEP: f32 = 1.6
+
+priv const WAYS: [(i32, i32, f32); 8] = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414)]
+
+@derive(Copy)
+priv struct Spot { high: f32, open: bool, hole: bool }
+
+// What a body finds on a square: its ground, and whether it can stand there.
+priv fn spot(list: [Solid], x: f32, z: f32, feet: f32) -> Spot {
+    let here = ground(list, x, feet + 7.0, z, 16.0)
+    let .Some(top) = here else { return Spot { high: feet, open: true, hole: true } }
+    if top > feet + 6.5 { return Spot { high: top, open: false, hole: false } }
+    for s in list {
+        if s.at.y + s.half.length() < top + STEP { continue }
+        // The middle of the body, and its sides.
+        for (dx, dz) in [(0.0f32, 0.0f32), (1.2, 0.0), (-1.2, 0.0), (0.0, 1.2), (0.0, -1.2)] {
+            for up in [2.0f32, 4.2] { if s.holds(render.v3(x + dx, top + up, z + dz), 0.05) { return Spot { high: top, open: false, hole: false } } }
+        }
+    }
+    Spot { high: top, open: true, hole: false }
+}
+
+@derive(Copy)
+priv struct Grid { x0: f32, z0: f32, side: i32 }
+
+priv fn Grid.cell(g: Grid, x: f32, z: f32) -> u64 {
+    let (a, b) = (std.num.clamp(((x - g.x0) / CELL).to_i32(), 0, g.side - 1), std.num.clamp(((z - g.z0) / CELL).to_i32(), 0, g.side - 1))
+    (b * g.side + a).to_u64()
+}
+priv fn Grid.place(g: Grid, c: u64, highs: [f32]) -> render.V3 {
+    let n = g.side.to_u64()
+    render.v3(g.x0 + ((c % n).to_f32() + 0.5) * CELL, highs[c], g.z0 + ((c / n).to_f32() + 0.5) * CELL)
+}
+
+/// Points to walk through, the last one included. `feet` is the height of the
+/// ground at the start. Without a way, straight on.
+pub fn way_to(boxes: Boxes, from: render.V3, to: render.V3, feet: f32) -> Vec<render.V3> {
+    let flat = to.minus(from)
+    let long = (flat.x * flat.x + flat.z * flat.z).sqrt()
+    let straight: Vec<render.V3> = [to]
+    if long < CELL * 2.0 || long > CELL * (MOST - 24).to_f32() { return straight }
+    let middle = render.v3((from.x + to.x) * 0.5, feet, (from.z + to.z) * 0.5)
+    let side = std.num.min((long / CELL).ceil().to_i32() + 24, MOST)
+    let reach = side.to_f32() * CELL * 0.5
+    let list = boxes.near(render.v3(middle.x - reach, feet - 30.0, middle.z - reach), render.v3(middle.x + reach, feet + 30.0, middle.z + reach), true)
+    let n = side.to_u64()
+    let (x0, z0) = (middle.x - reach, middle.z - reach)
+    let spots = Vec.filled<i8>(n * n, -1)
+    let highs = Vec.filled<f32>(n * n, feet)
+    let cost = Vec.filled<f32>(n * n, 1.0e9)
+    let back = Vec.filled<u32>(n * n, 0)
+    let done = Vec.filled<bool>(n * n, false)
+    let grid = Grid { x0, z0, side }
+    let (start, goal) = (grid.cell(from.x, from.z), grid.cell(to.x, to.z))
+    cost[start] = 0.0
+    highs[start] = feet
+    spots[start] = 1
+    // Buckets of whole costs: the order never depends on anything else.
+    let open = Vec.new<Vec<u32>>()
+    for _ in 0..(n * 40) { open.push([]) }
+    open[0].push(start.to_u32())
+    let found = false
+    let level: u64 = 0
+    while level < open.len() && !found {
+        let k: u64 = 0
+        while k < open[level].len() {
+            let c = open[level][k].to_u64()
+            k += 1
+            if done[c] { continue }
+            done[c] = true
+            if c == goal { found = true; break }
+            let (cx, cz) = ((c % n).to_i32(), (c / n).to_i32())
+            for (dx, dz, far) in WAYS {
+                let (x, z) = (cx + dx, cz + dz)
+                if x < 0 || z < 0 || x >= side || z >= side { continue }
+                let i = z.to_u64() * n + x.to_u64()
+                if done[i] { continue }
+                if spots[i] == -1 {
+                    let s = spot(list, x0 + (x.to_f32() + 0.5) * CELL, z0 + (z.to_f32() + 0.5) * CELL, highs[c])
+                    spots[i] = if !s.open { 0 } else if s.hole { 2 } else { 1 }
+                    highs[i] = if s.hole { highs[c] } else { s.high }
+                }
+                if spots[i] == 0 && i != goal { continue }
+                let rise = highs[i] - highs[c]
+                if rise > 6.5 { continue }
+                let price = far * (if spots[i] == 2 { 5.0f32 } else if spots[i] == 0 { 3.0 } else if rise.abs() > STEP { 4.0 } else { 1.0 })
+                if cost[c] + price < cost[i] - 0.001 {
+                    cost[i] = cost[c] + price
+                    back[i] = c.to_u32()
+                    let to_level = (cost[i] * 2.0).to_i32().to_u64()
+                    // Never behind the one being read.
+                    if to_level < open.len() { open[if to_level > level { to_level } else { level }].push(i.to_u32()) }
+                }
+            }
+        }
+        level += 1
+    }
+    if !found { return straight }
+    let steps = Vec.new<u64>()
+    let c = goal
+    while c != start && steps.len() < n * n { steps.push(c); c = back[c].to_u64() }
+    // Keep only the corners: as far as the line stays on open squares.
+    let out = Vec.new<render.V3>()
+    let here = render.v3(from.x, feet, from.z)
+    let i = steps.len()
+    while i > 0 {
+        // steps[i - 1] is the next one. Look for the farthest seen from here.
+        let pick = i - 1
+        for j in 0..i {
+            let p = if j == 0 { render.v3(to.x, highs[steps[0]], to.z) } else { grid.place(steps[j], highs) }
+            let way = p.minus(here)
+            let far = (way.x * way.x + way.z * way.z).sqrt()
+            let many = (far / (CELL * 0.5)).ceil().max(1.0).to_i32()
+            let free = true
+            for m in 1..many {
+                let q = here.plus(way.scaled(m.to_f32() / many.to_f32()))
+                let at = grid.cell(q.x, q.z)
+                if spots[at] != 1 || (highs[at] - here.y).abs() > STEP { free = false; break }
+            }
+            if free { pick = j; break }
+        }
+        let p = if pick == 0 { to } else { grid.place(steps[pick], highs) }
+        out.push(p)
+        here = render.v3(p.x, highs[steps[pick]], p.z)
+        i = pick
+    }
+    out
+}
+
+priv fn box(x: f32, y: f32, z: f32, w: f32, h: f32, d: f32) -> Solid {
+    Solid { at: render.v3(x, y, z), half: render.v3(w * 0.5, h * 0.5, d * 0.5), turn: render.Turn.none(), solid: true, alpha: 1.0 }
+}
+
+test "the ground, a slope, a hole and what hides" {
+    let list = [box(0.0, -0.5, 0.0, 40.0, 1.0, 40.0), box(5.0, 2.0, 0.0, 2.0, 4.0, 2.0)]
+    assert ((ground(list, 0.0, 9.0, 0.0, 50.0) ?? 9.0)).abs() < 0.001
+    assert ((ground(list, 5.0, 9.0, 0.0, 50.0) ?? 0.0) - 4.0).abs() < 0.001
+    assert ground(list, 90.0, 9.0, 0.0, 50.0) is .None
+    let slope = Boxes.new()
+    slope.follow("part\t1\t0\t0\t0\t10\t1\t10\t1\t1\t1\t0\t0\t1\t30\t0".split("\t"))
+    let tilted = slope.near(render.v3(-9.0, -9.0, -9.0), render.v3(9.0, 9.0, 9.0), true)
+    // A positive X turn lifts the front, towards -Z.
+    assert (ground(tilted, 0.0, 9.0, -3.0, 50.0) ?? 0.0) > 1.5 && (ground(tilted, 0.0, 9.0, 3.0, 50.0) ?? 9.0) < 0.0
+    assert (clear_way(list, render.v3(0.0, 2.0, 0.0), render.v3(10.0, 2.0, 0.0)) - 0.4).abs() < 0.001
+    assert clear_way(list, render.v3(0.0, 6.0, 0.0), render.v3(10.0, 6.0, 0.0)) == 1.0
+    slope.follow(["gone", "1"])
+    assert slope.at.len() == 0
+}
+
+test "a player walks around a wall and straight where nothing stands" {
+    let b = Boxes.new()
+    b.at.insert(1, box(0.0, -0.5, 0.0, 80.0, 1.0, 80.0))
+    assert way_to(b, render.v3(0.0, 0.0, 15.0), render.v3(0.0, 0.0, -15.0), 0.0).len() == 1
+    b.at.insert(2, box(0.0, 5.0, 0.0, 20.0, 10.0, 2.0))
+    let way = way_to(b, render.v3(0.0, 0.0, 15.0), render.v3(0.0, 0.0, -15.0), 0.0)
+    assert way.len() > 1
+    let wide: f32 = 0.0
+    for p in way { wide = wide.max(p.x.abs()) }
+    assert wide > 10.0 && wide < 18.0
+    let here = render.v3(0.0, 0.0, 15.0)
+    for p in way {
+        for k in 0..20 {
+            let q = here.plus(p.minus(here).scaled(k.to_f32() / 20.0))
+            assert !box(0.0, 5.0, 0.0, 20.0, 10.0, 2.0).holds(render.v3(q.x, 2.0, q.z), 0.3)
+        }
+        here = p
+    }
+}
