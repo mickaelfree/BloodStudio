@@ -20,6 +20,7 @@ make game-tools
 ## Vérifier
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
+- `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr.
 - `build/studio make games/NOM` : jeu, images, sons, vidéos, métriques et page `build/NOM.html`.
 - `make smoke` : jeux complets, de Blood à la place relue. À lancer souvent.
 - `make smoke-editor` : un jeu ouvert dans la fenêtre reçoit et publie des changements.
