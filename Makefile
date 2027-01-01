@@ -28,6 +28,8 @@ studio: fetch
 	bash studio/styles/build.sh
 	cd studio && blood build --release vfx.main --opt 3 -o "$(BUILD)/bloodstudio-vfx"
 	cd studio && blood build --release anim_cli.main --opt 2 -o "$(BUILD)/bloodstudio-anim"
+	cd studio && blood build --release model_view.main --opt 2 -o "$(BUILD)/bloodstudio-model"
+	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
 
 art: fetch
@@ -53,6 +55,7 @@ test: game-tools art check
 	bash tests/studio_styles.sh
 	bash tests/studio_attaques.sh
 	bash tests/studio_anim.sh
+	bash tests/studio_models.sh
 	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
 	bash tests/convert/run.sh
