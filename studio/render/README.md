@@ -26,6 +26,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
 | `day.blood` | Le ciel et les effets d'image, objet par objet. |
+| `after.blood` | Flou, rayons du soleil et profondeur de champ, sur l'image entière. |
 | `changes.blood` | Effets et lumières qu'un script crée, change ou appelle pendant Play. |
 | `terrain.blood`, `terrain_table.blood` | Le terrain : cubes de `SmoothGrid`, surface, eau, couleurs des matières. |
 | `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
@@ -120,13 +121,14 @@ gone ID
 - `look PIECE MATIERE REFLET` change la matière (son numéro dans Roblox) et `Reflectance`. Une pièce qui montre sa propre image la garde.
 - `world.duplicate_form(de, id)` copie une pièce sans ses lampes ni ses effets ; `copy` les copie.
 - Après `fx`, appeler `stage.changed`. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
+- Une lumière créée, changée ou éteinte se voit à l'image suivante : seuls les cubes qu'elle touche sont refaits. Un objet qui bouge garde l'ancienne ombre des lampes au plus 30 images.
 - Une ligne `fx` coûte moins de 0,1 ms. Un effet à plus de 1 024 studs de la caméra est arrêté.
 
 Dans le programme d'essai, `--steps S` fait passer S secondes à chaque ligne vide de `--moves`, et `--ranked` donne à chaque effet les tirages de Rustudio lancé avec `--fixed-dt 1/60`.
 
 ## Écart avec Rustudio 0.11.5
 
-Dix-huit jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Vingt-deux jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -138,6 +140,9 @@ Dix-huit jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écar
 | Ciel | 1,07 | 4,83 % | 0,04 % | Reflet du ciel plus fort sur le sol vu de biais. |
 | Ombres | 0,35 | 0,46 % | 0,12 % | Bord des ombres. |
 | Brouillard | 0,24 | 0,10 % | 0,01 % | Rien de visible. |
+| Flou et halo | 0,31 | 0,35 % | 0,00 % | Rien de visible. |
+| Rayons du soleil | 0,18 | 0,10 % | 0,00 % | Rien de visible. |
+| Profondeur de champ | 0,35 | 0,47 % | 0,07 % | Rien de visible. |
 | Particules | 0,48 | 0,53 % | 0,01 % | Rien de visible : quinze réglages, comparés grain par grain. |
 | Effets joués par un script | 0,42 | 0,25 % | 0,00 % | Rien de visible : traînées, faisceau, `Emit`, lumière créée. |
 | Atmosphère | 0,24 | 0,13 % | 0,02 % | Rien de visible. |
@@ -169,7 +174,7 @@ Terrain seul, 2 048 x 2 048 studs à moitié sous l'eau (512 blocs lus) : 166 ms
 
 Un `Highlight` ajoute environ 0,7 ms en rapide avec `--share 0.5`, 3 ms en normal.
 
-Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. La caméra qui marche et tourne coûte autant qu'une image immobile. Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
+Le dessin rapide enlève les ombres précises, les reflets, le verre qui déforme, le halo, les rayons du soleil, la profondeur de champ, les coins sombres et les bords lisses. La lumière en cubes garde des ombres douces. Quand un objet bouge, seule la partie des ombres qu'il touche est refaite. La caméra qui marche et tourne coûte autant qu'une image immobile. Dessiner d'abord la profondeur a été essayé : plus lent ici (192 contre 224 ms), donc pas gardé.
 
 Les appels comptent peu ici : le même jeu avec 40 formes au lieu de 700 passe de 701 à 41 appels et gagne environ 5 ms.
 
@@ -184,7 +189,7 @@ Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine
 - `SurfaceGui` courbé, écran porté par un `Model`, `ZIndex` entre écrans.
 - Les images des matières de Roblox (herbe, bois, brique...) : seule leur couleur moyenne est là. Les `MaterialVariant` du jeu sont dessinés avec leurs images.
 - Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace.
-- `BlurEffect`, `SunRaysEffect`, `DepthOfFieldEffect`, `Explosion`, `ForceField` autour d'un personnage.
+- `Explosion`, `ForceField` autour d'un personnage.
 - Ombres des lampes dans le style Realistic, personnages animés.
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.

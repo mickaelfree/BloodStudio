@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What changes the whole picture before the tone curve: depth of field, rays
+// of the sun and blur. After Rustudio 0.11.5 (postfx.rs, postfx.wgsl), GPL-3.0,
+// see NOTICE.md. Pictures here go up, those of Rustudio go down: steps along
+// the height have the other sign.
+namespace render
+
+priv const AFTER: str = """
+in vec2 at;
+uniform sampler2D t0;
+uniform sampler2D t1;
+uniform sampler2D t2;
+uniform vec4 pass[4];
+out vec4 color;
+vec4 pick(sampler2D t, vec2 p) { vec2 h = 0.5 / vec2(textureSize(t, 0)); return textureLod(t, clamp(p, h, 1.0 - h), 0.0); }
+vec3 open4(vec3 e) { return 4.0 * e * e; }
+vec3 shut4(vec3 c) { return sqrt(clamp(c * 0.25, 0.0, 1.0)); }
+"""
+
+// pass[2]: half of the view across and up, what makes a depth grow, focus.
+// pass[3]: sharp studs around.
+priv const FOCUS: str = """
+float studs(sampler2D t, vec2 p) {
+    ivec2 size = textureSize(t, 0);
+    float raw = texelFetch(t, clamp(ivec2(p * vec2(size)), ivec2(0), size - 1), 0).r;
+    vec2 ray = (p * 2.0 - 1.0) * pass[2].xy;
+    return min(0.1 / max(pass[2].z > 0.5 ? raw : 1.0 - raw, 1e-8) * sqrt(1.0 + dot(ray, ray)), 500.0);
+}
+float beyond(sampler2D t, vec2 p) {
+    float d = studs(t, p);
+    return clamp((d - max(pass[2].w + pass[3].x, 0.001) - 0.5) / d, 0.0, 1.0);
+}
+float before(sampler2D t, vec2 p) {
+    float d = studs(t, p);
+    return clamp((clamp(pass[2].w - pass[3].x, 0.001, 200.0) + 0.5 - d) / d, 0.0, 1.0);
+}
+"""
+
+// pass[0]: one point of the small picture.
+priv const BLUR_DOWN_FS: str = """
+void main() {
+    vec2 o = pass[0].xy * 0.25;
+    color = vec4((pick(t0, at - o).rgb + pick(t0, at + o).rgb + pick(t0, at + vec2(o.x, -o.y)).rgb + pick(t0, at + vec2(-o.x, o.y)).rgb) * 0.25, 1.0);
+}
+"""
+// The glow and the rays are blurred with the rest. pass[0]: has them.
+priv const BLUR_JOIN_FS: str = """
+void main() {
+    vec3 c = open4(textureLod(t0, at, 0.0).rgb);
+    if (pass[0].x > 0.5) c += textureLod(t1, at, 0.0).rgb;
+    if (pass[0].y > 0.5) c += textureLod(t2, at, 0.0).rgb;
+    color = vec4(shut4(c), 1.0);
+}
+"""
+// pass[0]: step, width of the bell, pairs.
+priv const BLUR_LINE_FS: str = """
+void main() {
+    float sum = 1.0, denom = 2.0 * pass[0].z * pass[0].z;
+    vec3 c = pick(t0, at).rgb;
+    int pairs = int(pass[0].w + 0.5);
+    for (int k = 0; k < pairs; k++) {
+        float a = float(2 * k + 1), b = a + 1.0;
+        float wb = exp(-(b * b) / denom), w = exp(-(a * a) / denom) + wb;
+        vec2 o = pass[0].xy * (a + wb / max(w, 1e-8));
+        c += (pick(t0, at + o).rgb + pick(t0, at - o).rgb) * w;
+        sum += 2.0 * w;
+    }
+    color = vec4(c / sum, 1.0);
+}
+"""
+
+// The sky seen from afar: 1 where nothing hides it. pass[0].x: nearer is more.
+priv const RAYS_SKY_FS: str = """
+float way(ivec2 p) {
+    ivec2 size = textureSize(t0, 0);
+    p.y = size.y - 1 - p.y;
+    float raw = texelFetch(t0, clamp(p, ivec2(0), size - 1), 0).r;
+    float d = pass[0].x > 0.5 ? raw : 1.0 - raw;
+    return d <= 1e-6 ? 1.0 : min(0.1 / d * 0.002, 1.0);
+}
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.x, pass[0].y - gl_FragCoord.y) * 4;
+    float best = 0.0;
+    for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+        ivec2 q = p + ivec2(x, y) * 2;
+        best = max(best, (way(q) + way(q + ivec2(1, 0)) + way(q + ivec2(0, 1)) + way(q + ivec2(1, 1))) * 0.25);
+    }
+    color = vec4(best, 0.0, 0.0, 1.0);
+}
+"""
+// pass[0]: sun on the picture, taps, strength. pass[1]: sun from the eye, how
+// narrow. pass[2]: colour. pass[3]: half of the view across and up.
+priv const RAYS: str = """
+float clipped(vec2 p) {
+    vec2 d = pass[0].xy - p;
+    float x = abs(d.x) < 1e-6 ? 1.0 : (sign(d.x) - p.x) / d.x, y = abs(d.y) < 1e-6 ? 1.0 : (sign(d.y) - p.y) / d.y;
+    return min(min(x < 0.0 ? 1.0 : x, y < 0.0 ? 1.0 : y), 1.0);
+}
+"""
+priv const RAYS_MARCH_FS: str = """
+void main() {
+    vec2 p = at * 2.0 - 1.0;
+    int taps = int(pass[0].z + 0.5);
+    vec2 go = (p - pass[0].xy) * 0.5 * clipped(p) / float(taps);
+    ivec2 cell = ivec2(gl_FragCoord.x, float(textureSize(t0, 0).y) - gl_FragCoord.y) & 7;
+    vec2 q = at + go * texelFetch(t1, cell, 0).r;
+    float seen = 0.0;
+    ivec2 size = textureSize(t0, 0);
+    for (int i = 0; i < taps; i++) {
+        q -= go;
+        if (texelFetch(t0, clamp(ivec2(floor(q * vec2(size))), ivec2(0), size - 1), 0).r >= 0.999) seen += 1.0;
+    }
+    float g = pass[1].w, toward = dot(normalize(vec3(p * pass[3].xy, -1.0)), pass[1].xyz);
+    float s = inversesqrt(clamp(1.0 + g * g - 2.0 * g * toward, 0.01, 1.0));
+    color = vec4(pass[2].rgb * (seen * 12.0 / float(taps) * pass[0].w * (1.0 - g * g) * s * s * s), 1.0);
+}
+"""
+priv const RAYS_SPREAD_FS: str = """
+void main() {
+    vec2 p = at * 2.0 - 1.0, h = 0.5 / vec2(textureSize(t0, 0));
+    int taps = int(pass[0].z + 0.5);
+    vec2 go = (p - pass[0].xy) * 0.25 * clipped(p) / float(taps), q = at;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < taps; i++) {
+        q = clamp(q - go, h, 1.0 - h);
+        sum += textureLod(t0, q, 0.0).rgb;
+    }
+    color = vec4(sum / float(taps), 1.0);
+}
+"""
+
+// A weak blur works on the whole picture. pass[0].x: 1 before, 0 after.
+priv const FOCUS_WEAK_FS: str = """
+void main() { color = vec4(open4(pick(t0, at).rgb), pass[0].x > 0.5 ? before(t1, at) : beyond(t1, at)); }
+"""
+priv const FOCUS_WEAK_DISK_FS: str = """
+const vec2 disk[27] = vec2[27](
+    vec2(0.54000002, 0.0), vec2(0.4368692, 0.31740406), vec2(0.16686918, 0.51357055), vec2(-0.16686918, 0.51357055), vec2(-0.4368692, 0.31740406),
+    vec2(-0.54000002, 0.0), vec2(-0.4368692, -0.31740406), vec2(-0.16686918, -0.51357055), vec2(0.16686918, -0.51357055), vec2(0.4368692, -0.31740406),
+    vec2(1.0, 0.0), vec2(0.93247223, 0.36124167), vec2(0.7390089, 0.67369562), vec2(0.44573835, 0.8951633), vec2(0.09226836, 0.99573416),
+    vec2(-0.27366298, 0.96182567), vec2(-0.60263461, 0.7980172), vec2(-0.85021716, 0.52643216), vec2(-0.9829731, 0.18374951), vec2(-0.9829731, -0.18374951),
+    vec2(-0.85021716, -0.52643216), vec2(-0.60263461, -0.7980172), vec2(-0.27366298, -0.96182567), vec2(0.09226836, -0.99573416), vec2(0.44573835, -0.8951633),
+    vec2(0.7390089, -0.67369562), vec2(0.93247223, -0.36124167));
+void main() {
+    vec2 size = vec2(textureSize(t0, 0));
+    vec4 own = pick(t0, at);
+    float c2 = own.a * own.a, weight = c2;
+    vec4 sum = own * c2;
+    for (int i = 0; i < 27; i++) {
+        vec2 p = at + disk[i] * (c2 * 1.4 * pass[0].x) * vec2(size.y / size.x, 1.0) * 0.014;
+        if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) continue;
+        vec4 tap = pick(t0, p);
+        sum += tap * tap.a;
+        weight += tap.a;
+    }
+    color = vec4(shut4(mix(own.rgb, sum.rgb * clamp(1.0 / (weight + 0.001), 0.0, 1.0), own.a > 0.0 ? c2 : 0.0)), 1.0);
+}
+"""
+// Half or a quarter across. pass[0]: step, taps, 1 before.
+priv const FOCUS_ACROSS_FS: str = """
+void main() {
+    vec3 c = vec3(0.0);
+    float a = 0.0;
+    vec2 h = 0.5 / vec2(textureSize(t0, 0));
+    int taps = int(pass[0].y + 0.5);
+    for (int i = 0; i < taps; i++) {
+        vec2 p = clamp(at + vec2((float(i) - 0.5 * float(taps - 1)) * pass[0].x, 0.0), h, 1.0 - h);
+        c += open4(textureLod(t0, p, 0.0).rgb);
+        a = max(a, pass[0].z > 0.5 ? before(t1, p) : beyond(t1, p));
+    }
+    color = vec4(c / float(taps), a);
+}
+"""
+priv const FOCUS_DOWN_FS: str = """
+void main() {
+    vec4 a = pick(t0, at + vec2(0.0, pass[0].x)), b = pick(t0, at - vec2(0.0, pass[0].x));
+    color = vec4((a.rgb + b.rgb) * 0.5, max(a.a, b.a));
+}
+"""
+// pass[0]: step, 0 most, 1 least, 2 middle; 1 when it is in the alpha.
+priv const FOCUS_MASK_FS: str = """
+float of(vec2 p) { vec4 s = pick(t0, p); return pass[0].w > 0.5 ? s.a : s.r; }
+void main() {
+    vec2 o = pass[0].xy;
+    float a = of(at), b = of(at + o), c = of(at + 2.0 * o), d = of(at - o), e = of(at - 2.0 * o);
+    float r = pass[0].z < 0.5 ? max(a, max(max(b, c), max(d, e))) : pass[0].z < 1.5 ? min(a, min(max(b, c), min(d, e))) : max((b + c + d + e) * 0.25, a);
+    color = vec4(r, 0.0, 0.0, 1.0);
+}
+"""
+priv const FOCUS_EDGE_FS: str = """
+void main() {
+    vec2 o = 1.0 / vec2(textureSize(t0, 0));
+    vec4 own = pick(t0, at), a = pick(t0, at - o), b = pick(t0, at + vec2(o.x, -o.y)), c = pick(t0, at + vec2(-o.x, o.y)), d = pick(t0, at + o);
+    color = own;
+    if (own.a * own.a > 0.0028) return;
+    float most = max(max(a.a, b.a), max(c.a, d.a));
+    vec4 w = step(vec4(most), vec4(a.a, b.a, c.a, d.a));
+    color = vec4((a * w.x + b * w.y + c * w.z + d * w.w).rgb * min(1.0, 1.0 / (dot(w, vec4(1.0)) + 0.001)), most);
+}
+"""
+// Studio tests the colour itself in one of the four corners.
+priv const FOCUS_MEND_FS: str = """
+void main() {
+    vec2 o = 1.0 / vec2(textureSize(t0, 0));
+    vec4 own = pick(t0, at);
+    float most = pick(t1, at).r * 1.05, n = 1.0;
+    vec3 sum = own.rgb;
+    for (int i = 0; i < 4; i++) {
+        vec2 p = at + vec2((i & 1) == 0 ? -o.x : o.x, i < 2 ? o.y : -o.y);
+        vec3 c = pick(t0, p).rgb;
+        if ((i == 1 ? c.r : pick(t1, p).r) <= most) { sum += c; n += 1.0; }
+    }
+    color = vec4(sum / n, own.a);
+}
+"""
+// pass[0]: strength, 1 before.
+priv const FOCUS_DISK_FS: str = """
+const vec2 disk[45] = vec2[45](
+    vec2(0.22490673, 0.1634043), vec2(-0.08590672, 0.26439372), vec2(-0.278, 0.0), vec2(-0.08590672, -0.26439372), vec2(0.22490673, -0.1634043),
+    vec2(0.54000002, 0.0), vec2(0.4368692, 0.31740406), vec2(0.16686918, 0.51357055), vec2(-0.16686918, 0.51357055), vec2(-0.4368692, 0.31740406),
+    vec2(-0.54000002, 0.0), vec2(-0.4368692, -0.31740406), vec2(-0.16686918, -0.51357055), vec2(0.16686918, -0.51357055), vec2(0.4368692, -0.31740406),
+    vec2(0.76510215, 0.18858074), vec2(0.58982646, 0.52254063), vec2(0.27942866, 0.7367928), vec2(-0.0949829, 0.78225458), vec2(-0.44763502, 0.64851129),
+    vec2(-0.69773936, 0.36620185), vec2(-0.78799999, 0.0), vec2(-0.69773936, -0.36620185), vec2(-0.44763502, -0.64851129), vec2(-0.0949829, -0.78225458),
+    vec2(0.27942866, -0.7367928), vec2(0.58982646, -0.52254063), vec2(0.76510215, -0.18858074), vec2(1.0, 0.0), vec2(0.93247223, 0.36124167),
+    vec2(0.7390089, 0.67369562), vec2(0.44573835, 0.8951633), vec2(0.09226836, 0.99573416), vec2(-0.27366298, 0.96182567), vec2(-0.60263461, 0.7980172),
+    vec2(-0.85021716, 0.52643216), vec2(-0.9829731, 0.18374951), vec2(-0.9829731, -0.18374951), vec2(-0.85021716, -0.52643216), vec2(-0.60263461, -0.7980172),
+    vec2(-0.27366298, -0.96182567), vec2(0.09226836, -0.99573416), vec2(0.44573835, -0.8951633), vec2(0.7390089, -0.67369562), vec2(0.93247223, -0.36124167));
+void main() {
+    vec2 size = vec2(textureSize(t0, 0));
+    vec4 own = pick(t0, at);
+    bool near = pass[0].y > 0.5;
+    float c = near ? pick(t1, at).r : own.a, c2 = c * c, weight = c2;
+    vec4 sum = near ? own : own * c2;
+    for (int i = 0; i < 45; i++) {
+        vec2 o = disk[i] * (c2 * pass[0].x), p = at + o * vec2(size.y / size.x, 1.0) * 0.014;
+        if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) continue;
+        vec4 tap = pick(t0, p);
+        float w = tap.a;
+        if (!near) {
+            w = 0.5 * (pick(t1, p).r + tap.a);
+            if (w * w < dot(o, o) * 0.995) continue;
+        }
+        sum += tap * w;
+        weight += w;
+    }
+    color = sum * clamp(1.0 / (weight + 0.001), 0.0, 1.0);
+}
+"""
+priv const FOCUS_TENT_FS: str = """
+void main() {
+    vec2 h = 0.5 / vec2(textureSize(t0, 0));
+    color = (pick(t0, at - h) + pick(t0, at + h) + pick(t0, at + vec2(h.x, -h.y)) + pick(t0, at + vec2(-h.x, h.y))) * 0.25;
+}
+"""
+// Put the blurred picture t1 over the sharp one. pass[0].y: 1 before.
+priv const FOCUS_OVER_FS: str = """
+void main() {
+    vec3 own = open4(pick(t0, at).rgb);
+    vec4 soft = vec4(0.0);
+    float a;
+    if (pass[0].y > 0.5) {
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
+            soft += pick(t1, at + vec2(float(x), float(y)) * 4.0 / vec2(textureSize(t0, 0))) * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0) * 0.0625);
+        a = max(soft.a, before(t2, at));
+    } else {
+        soft = pick(t1, at);
+        a = beyond(t2, at);
+    }
+    a = min(a * 1.5, 1.0);
+    color = vec4(shut4(mix(own, max(soft.rgb, vec3(0.0)), a * a)), 1.0);
+}
+"""
+
+priv const BLUR_DOWN: u64 = 0
+priv const BLUR_JOIN: u64 = 1
+priv const BLUR_LINE: u64 = 2
+priv const RAYS_SKY: u64 = 3
+priv const RAYS_MARCH: u64 = 4
+priv const RAYS_SPREAD: u64 = 5
+priv const FOCUS_WEAK: u64 = 6
+priv const FOCUS_WEAK_DISK: u64 = 7
+priv const FOCUS_ACROSS: u64 = 8
+priv const FOCUS_DOWN: u64 = 9
+priv const FOCUS_MASK: u64 = 10
+priv const FOCUS_EDGE: u64 = 11
+priv const FOCUS_MEND: u64 = 12
+priv const FOCUS_DISK: u64 = 13
+priv const FOCUS_TENT: u64 = 14
+priv const FOCUS_OVER: u64 = 15
+
+/// A picture to draw in, made when first needed.
+@derive(Copy)
+pub struct Bench { picture: i32, target: i32, w: i32, h: i32 }
+
+/// Programs and pictures of these effects. A place without them has none.
+pub struct After { tools: Vec<i32>, benches: Vec<Bench>, noise: i32 }
+
+pub fn After.new() -> After {
+    After { tools: Vec.filled<i32>(16, 0), benches: Vec.filled<Bench>(20, Bench { picture: 0, target: 0, w: 0, h: 0 }), noise: 0 }
+}
+
+/// Give the pictures back, and the programs too when all is over.
+pub fn After.drop_all(mut a: After, over: bool) needs { Gl } {
+    for i in 0u64..a.benches.len() {
+        if a.benches[i].picture == 0 { continue }
+        Gl.drop_name(3, a.benches[i].target)
+        Gl.drop_name(2, a.benches[i].picture)
+        a.benches[i] = Bench { picture: 0, target: 0, w: 0, h: 0 }
+    }
+    if !over { return }
+    for i in 0u64..a.tools.len() {
+        if a.tools[i] != 0 { Gl.drop_name(5, a.tools[i]) }
+        a.tools[i] = 0
+    }
+    if a.noise != 0 { Gl.drop_name(2, a.noise) }
+    a.noise = 0
+}
+
+pub fn After.bench(mut a: After, i: u64, w: i32, h: i32) -> Bench needs { Gl } {
+    let b = a.benches[i]
+    if b.picture != 0 && b.w == w && b.h == h { return b }
+    if b.picture != 0 {
+        Gl.drop_name(3, b.target)
+        Gl.drop_name(2, b.picture)
+    }
+    // Distances alone need one number per point.
+    let picture = Gl.texture(0, 0, if i is 2 | 12 | 13 | 18 | 19 { 5 } else { 2 }, w, h, 1, [], SMOOTH)
+    let made = Bench { picture, target: Gl.target(picture, 0, 0), w, h }
+    a.benches[i] = made
+    made
+}
+
+/// Run a program over a whole picture.
+pub fn After.work(mut a: After, which: u64, to: Bench, from: [i32], values: [f32]) needs { Gl } fails { NoPicture } {
+    if a.tools[which] == 0 {
+        let (more, body) = match which {
+            BLUR_DOWN => ("", BLUR_DOWN_FS), BLUR_JOIN => ("", BLUR_JOIN_FS), BLUR_LINE => ("", BLUR_LINE_FS),
+            RAYS_SKY => ("", RAYS_SKY_FS), RAYS_MARCH => (RAYS, RAYS_MARCH_FS), RAYS_SPREAD => (RAYS, RAYS_SPREAD_FS),
+            FOCUS_WEAK => (FOCUS, FOCUS_WEAK_FS), FOCUS_WEAK_DISK => ("", FOCUS_WEAK_DISK_FS),
+            FOCUS_ACROSS => (FOCUS, FOCUS_ACROSS_FS), FOCUS_DOWN => ("", FOCUS_DOWN_FS), FOCUS_MASK => ("", FOCUS_MASK_FS),
+            FOCUS_EDGE => ("", FOCUS_EDGE_FS), FOCUS_MEND => ("", FOCUS_MEND_FS), FOCUS_DISK => ("", FOCUS_DISK_FS),
+            FOCUS_TENT => ("", FOCUS_TENT_FS), _ => (FOCUS, FOCUS_OVER_FS),
+        }
+        a.tools[which] = program(Gl.limit(1) != 0, [COVER_VS], [AFTER, more, body])?
+    }
+    Gl.into(to.target, 0, 0, to.w, to.h)
+    Gl.use_program(a.tools[which])
+    if !values.is_empty() { Gl.pass(a.tools[which], values) }
+    for i in 0u64..from.len() { Gl.bind(i.to_i32(), 0, from[i]) }
+    Gl.cover()
+}
+
+/// Strength, width of the bell and pairs of taps of a BlurEffect.
+pub fn blur_of(w: i32, h: i32, size: f32) -> (f32, f32, f32) {
+    let scale = (w.to_f32() * h.to_f32() / 2073600.0).sqrt().max(0.0001)
+    let wide = (size * 0.125).max(1.0).min(7.0) * scale
+    ((size * 0.125 * (2.0 / 3.0)).max(0.0).min(1.0), wide, if wide <= 1.0 { 1.0 } else if wide <= 3.0 { 3.0 } else if wide <= 5.0 { 5.0 } else { 7.0 })
+}
+
+/// Blur the picture, its glow and its rays. Gives a small picture.
+pub fn After.blur(mut a: After, t: Targets, color: i32, halo: i32, rays: i32, size: f32) -> i32 needs { Gl } fails { NoPicture } {
+    let w = smaller(t.w, 2)
+    let h = smaller(t.h, 2)
+    let (_, wide, pairs) = blur_of(t.w, t.h, size)
+    let one = a.bench(0, w, h)
+    let two = a.bench(1, w, h)
+    let step = [1.0 / w.to_f32(), 1.0 / h.to_f32()]
+    Gl.state(COLOR)
+    if halo != 0 || rays != 0 {
+        a.work(BLUR_DOWN, two, [color], [step[0], step[1], 0.0, 0.0])?
+        a.work(BLUR_JOIN, one, [two.picture, if halo != 0 { halo } else { two.picture }, if rays != 0 { rays } else { two.picture }], [if halo != 0 { 1.0 } else { 0.0 }, if rays != 0 { 1.0 } else { 0.0 }, 0.0, 0.0])?
+    } else { a.work(BLUR_DOWN, one, [color], [step[0], step[1], 0.0, 0.0])? }
+    a.work(BLUR_LINE, two, [one.picture], [step[0], 0.0, wide, pairs])?
+    a.work(BLUR_LINE, one, [two.picture], [0.0, step[1], wide, pairs])?
+    one.picture
+}
+
+/// The 64 values of the picture that hides the steps of the rays.
+pub fn rays_noise() -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for i in 0u32..64 { out.push((i.to_f32() * 0.015625 * 255.0).to_u8()) }
+    let seed: u32 = 0x9e3779b9
+    for i in 0u64..64 {
+        seed = seed.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f)
+        let j = ((seed >> 8) & 63).to_u64()
+        let kept = out[i]
+        out[i] = out[j]
+        out[j] = kept
+    }
+    out
+}
+
+/// Rays from the sun through what stands before it. 0 when none is seen.
+pub fn After.rays(mut a: After, t: Targets, w: Weather, view: View, nearer: bool) -> i32 needs { Gl } fails { NoPicture } {
+    if w.rays <= 0.0 { return 0 }
+    let sun = sun_direction(w.clock, w.latitude)
+    let ahead = sun.dot(view.ahead)
+    let strength = (sun.y * 10.0).max(0.0).min(1.0) * ahead.max(0.0).min(1.0) * w.rays * 0.05
+    if strength <= 0.0 || ahead <= 0.0001 { return 0 }
+    if a.noise == 0 {
+        let pixels = Vec.new<u8>()
+        for v in rays_noise() { for k in 0..4 { pixels.push(v) } }
+        a.noise = Gl.texture(0, 0, 0, 8, 8, 1, pixels, 0)
+    }
+    let qw = smaller(t.w, 2)
+    let qh = smaller(t.h, 2)
+    let sky = a.bench(2, qw, qh)
+    let marched = a.bench(3, qw, qh)
+    let spread = a.bench(4, qw, qh)
+    let want = (t.w.to_f32() * t.h.to_f32() / 2073600.0).sqrt() * 12.0
+    let taps: f32 = if want <= 3.0 { 3.0 } else if want <= 6.0 { 6.0 } else if want <= 9.0 { 9.0 } else { 12.0 }
+    let k = ((sun.y - 0.25) * 6.6666665).max(0.0).min(1.0)
+    let tint = squared(v3(1.0 - 0.25 * k, 0.6196079 + 0.1803921 * k, 0.007843138 + 0.9921569 * k)).scaled(w.exposure.exp2())
+    let x = sun.dot(view.right)
+    let y = sun.dot(view.up)
+    let values = [x / (ahead * view.half_w), y / (ahead * view.half_h), taps.max(6.0), strength, x, y, -ahead, 0.99 - w.rays_spread.max(0.0) * 0.39,
+        tint.x, tint.y, tint.z, 0.0, view.half_w, view.half_h, 0.0, 0.0]
+    Gl.state(COLOR)
+    a.work(RAYS_SKY, sky, [t.deep], [if nearer { 1.0 } else { 0.0 }, qh.to_f32(), 0.0, 0.0])?
+    a.work(RAYS_MARCH, marched, [sky.picture, a.noise], values)?
+    values[2] = taps
+    a.work(RAYS_SPREAD, spread, [marched.picture], values)?
+    spread.picture
+}
+
+/// Blur what is far from the focus. Gives the picture to use from now on.
+pub fn After.focus(mut a: After, t: Targets, f: Focus, view: View, nearer: bool) -> i32 needs { Gl } fails { NoPicture } {
+    let color = t.color
+    Gl.state(COLOR)
+    if f.far > 0.0 { color = a.soften(t, color, f, view, nearer, false)? }
+    if f.near > 0.0 { color = a.soften(t, color, f, view, nearer, true)? }
+    color
+}
+
+priv fn with_eye(first: [f32; 3], eye: [f32; 8]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for v in first { out.push(v) }
+    while out.len() < 8 { out.push(0.0) }
+    for v in eye { out.push(v) }
+    out
+}
+
+pub fn After.soften(mut a: After, t: Targets, color: i32, f: Focus, view: View, nearer: bool, near: bool) -> i32 needs { Gl } fails { NoPicture } {
+    let strength = if near { f.near } else { f.far }
+    let before: f32 = if near { 1.0 } else { 0.0 }
+    let result = a.bench(if near { 7 } else { 6 }, t.w, t.h)
+    let eye = [view.half_w, view.half_h, if nearer { 1.0f32 } else { 0.0 }, f.distance, f.sharp, 0.0, 0.0, 0.0]
+    if strength < 0.22 {
+        let whole = a.bench(5, t.w, t.h)
+        a.work(FOCUS_WEAK, whole, [color, t.deep], with_eye([before, 0.0, 0.0], eye))?
+        a.work(FOCUS_WEAK_DISK, result, [whole.picture], [strength, 0.0, 0.0, 0.0])?
+        return result.picture
+    }
+    let quarter = near && t.h > 540 && strength >= 0.36
+    let by: i32 = if quarter { 4 } else { 2 }
+    let first: u64 = if quarter { 14 } else { 8 }
+    let w = std.num.max((t.w + (t.w & 1)) / by, 1)
+    let h = std.num.max((t.h + (t.h & 1)) / by, 1)
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let across = a.bench(first, w, t.h)
+    let small = a.bench(first + 1, w, h)
+    let one = a.bench(first + 2, w, h)
+    let two = a.bench(first + 3, w, h)
+    let mask = a.bench(first + 4, w, h)
+    let other = a.bench(first + 5, w, h)
+    let full = t.w.to_f32()
+    let sx = 2.0 * (full - fw) / full / fw
+    let sy = (full - fh) / full / fh
+    // The far side steps by half of it over two taps, so the same.
+    a.work(FOCUS_ACROSS, across, [color, t.deep], with_eye([sx, by.to_f32(), before], eye))?
+    a.work(FOCUS_DOWN, small, [across.picture], [0.5 * sy, 0.0, 0.0, 0.0])?
+    let then: f32 = if near { 0.0 } else { 1.0 }
+    let last: f32 = if near { 1.0 } else { 2.0 }
+    a.work(FOCUS_MASK, other, [small.picture], [sx, 0.0, then, 1.0])?
+    a.work(FOCUS_MASK, mask, [other.picture], [0.0, -sy, then, 0.0])?
+    for kind in [then, last] {
+        a.work(FOCUS_MASK, other, [mask.picture], [strength / fw, 0.0, kind, 0.0])?
+        a.work(FOCUS_MASK, mask, [other.picture], [0.0, -strength / fh, kind, 0.0])?
+    }
+    if !near { a.work(FOCUS_EDGE, one, [small.picture], [])? }
+    a.work(FOCUS_MEND, two, [if near { small.picture } else { one.picture }, mask.picture], [])?
+    a.work(FOCUS_DISK, one, [two.picture, mask.picture], [strength, before, 0.0, 0.0])?
+    a.work(FOCUS_TENT, two, [one.picture], [])?
+    a.work(FOCUS_OVER, result, [color, two.picture, t.deep], with_eye([0.0, before, 0.0], eye))?
+    result.picture
+}
+
+test "blur and rays follow the size of the picture" {
+    assert blur_of(1920, 1080, 12.0) == (1.0, 1.5, 3.0)
+    assert blur_of(1920, 1080, 0.0).0 == 0.0
+    let (weight, wide, pairs) = blur_of(1920, 1080, 56.0)
+    assert weight == 1.0 && wide == 7.0 && pairs == 7.0
+    let noise = rays_noise()
+    let seen = Vec.filled<bool>(64, false)
+    assert noise.len() == 64
+    for v in noise { seen[((v.to_u64() + 1) * 64 / 255)] = true }
+    for s in seen { assert s }
+}

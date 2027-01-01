@@ -27,7 +27,7 @@ mkdir -p "$out/screens-of" && rm -rf "$out/screens-of/screens" && cp -r "$out/sc
 
 fail() { echo "studio_render: $1" >&2; exit 1; }
 
-# Name, camera, objects, forms and pictures missing, then the largest mean
+# Name, camera, objects (/those in view), forms and pictures missing, then the largest mean
 # difference with Rustudio 0.11.5, in hundredths of a level out of 255, and
 # options: with --ranked each grain is the one of Rustudio. The
 # reference pictures were made once from the same invented places.
@@ -48,6 +48,10 @@ terrain 0,60,110,0,-30 14 0 160
 marks 3,13,26,6,-16 12 0 80
 effects 0,18,34,0,-22 4 0 110
 particles 0,16,26,0,-32 16 0 70 --ranked --time 3.001
+blur 0,12,42,0,-12 26 0 50
+rays -34,4,4,262,14 26/21 0 50
+focus 0,12,42,0,-12 26 0 60
+focus-weak 0,12,42,0,-12 26 0 60
 played 0,9,24,0,-15 4 0 60 --ranked --time 0 --steps 0.016666667 --moves $out/played"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
@@ -60,7 +64,7 @@ one() {
     cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
-    [[ "$said" == "objects=$objects drawn=$objects "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
+    [[ "$said" == "objects=${objects%/*} drawn=${objects#*/} "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
     gap="$("$build/scenes-bin" compare "$out/$name.png" "$root/tests/render/rustudio/$name.png")"
     [[ "$gap" =~ ^mean=([0-9]+)\.([0-9][0-9]) ]] || return 1
     echo "$name: $gap"
@@ -106,6 +110,33 @@ land 0,120,0,30,-15 >/dev/null
 gap="$("$build/scenes-bin" compare "$out/land.png" "$root/tests/render/rustudio/land.png")"
 echo "land: $gap"
 [[ "$gap" =~ ^mean=[01]\. ]] || fail "land: too far from Rustudio"
+
+# What a script changes in the sky gives the picture of a file saved that way.
+for name in blur rays focus; do
+    from=blur && [[ "$name" != blur ]] || from=focus
+    camera="$(awk -v n="$name" '$1 == n { print $2 }' <<< "$subjects")"
+    "$build/render-bin" "$out/$from.rbxl" --camera "$camera" --size 480x270 --moves "$out/$name-told" -o "$out/$name-told.png" >/dev/null
+    cmp "$out/$name.png" "$out/$name-told.png" || fail "$name: changed by a script, it gives another picture"
+done
+echo "sky from scripts: same pictures"
+
+# A light made, changed and put out by a script shows at the next picture, as
+# if it had always been so.
+here="$(sed -n 's/^kept=//p' "$out/light-part")"
+lamp() { printf 'fx\t9001\tPointLight\t%s\tBrightness=%s\tRange=%s\tColor=%s\tShadows=true\n' "$here" "$1" "$2" "$3"; }
+{ lamp 2 20 "1 0 0"; echo; lamp 3 30 "0.2 0.4 1"; } > "$out/lamp-moved"
+lamp 3 30 "0.2 0.4 1" > "$out/lamp-made"
+{ lamp 3 30 "0.2 0.4 1"; echo; printf 'gone\t9001\n'; } > "$out/lamp-gone"
+for name in moved made gone; do
+    "$build/render-bin" "$out/light.rbxl" --camera 0,20,32,0,-25 --size 480x270 --moves "$out/lamp-$name" -o "$out/lamp-$name.png" >/dev/null
+done
+gap="$("$build/scenes-bin" compare "$out/lamp-moved.png" "$out/lamp-made.png")"
+[[ "$gap" == "mean=0.0"[0-2]" "*"over32=0.00%" ]] || fail "a light changed by a script: $gap"
+gap="$("$build/scenes-bin" compare "$out/lamp-gone.png" "$out/light.png")"
+[[ "$gap" == "mean=0.0"[0-2]" "*"over32=0.00%" ]] || fail "a light put out by a script: $gap"
+gap="$("$build/scenes-bin" compare "$out/lamp-made.png" "$out/light.png")"
+[[ "$gap" != "mean=0."* ]] || fail "a light made by a script shows nothing: $gap"
+echo "lights from scripts: at once"
 
 # The quick way draws the same objects at the same place, and never by default.
 "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null
