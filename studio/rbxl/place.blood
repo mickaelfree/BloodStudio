@@ -69,6 +69,9 @@ pub struct Place {
     priv spans: Vec<(u64, u64)>,
     // Shared strings added by edits, numbered after those of the source.
     priv extra: Vec<Vec<u8>>,
+    // Pairs of the META block, such as ExplicitAutoJoints and true.
+    priv meta: Vec<(str, str)>,
+    priv meta_edited: bool,
 }
 
 priv fn blank() -> Place {
@@ -76,7 +79,7 @@ priv fn blank() -> Place {
         data: [], chunks: [], owners: [], nodes: [], ids: Map.new<i32, u64>(), classes: [],
         class_index: Map.new<str, u64>(), columns: [], groups: Map.new<Vec<u8>, Vec<u64>>(),
         first: -1, last: -1, next_id: 0, next_order: 0, dense: true, edited: false,
-        moved: false, removed: false, shared: 0, texts: [], spans: [], extra: [],
+        moved: false, removed: false, shared: 0, texts: [], spans: [], extra: [], meta: [], meta_edited: false,
     }
 }
 
@@ -282,13 +285,18 @@ priv fn read_shared(raw: [u8]) -> Vec<(u64, u64)> fails { Bad } {
     out
 }
 
-/// Pairs of texts. Kept as they are, only their lengths are checked.
-priv fn check_meta(raw: [u8]) fails { Bad } {
+/// Pairs of texts. The block keeps its bytes unless `set_meta` changes it.
+priv fn read_meta(raw: [u8], mut out: Vec<(str, str)>) fails { Bad } {
     let r = std.bytes.Reader.new(raw)
     let .Some(count) = r.u32_le() else { fail Bad { reason: "truncated metadata" } }
-    for _ in 0..2 * count.to_u64() {
-        let .Some(len) = r.u32_le() else { fail Bad { reason: "truncated metadata" } }
-        let .Some(_) = r.skip(len.to_u64()) else { fail Bad { reason: "truncated metadata" } }
+    for _ in 0..count.to_u64() {
+        let pair = Vec.new<str>()
+        for _ in 0..2u64 {
+            let .Some(len) = r.u32_le() else { fail Bad { reason: "truncated metadata" } }
+            let .Some(text) = r.take(len.to_u64()) else { fail Bad { reason: "truncated metadata" } }
+            pair.push(std.text.from_utf8_lossy(text))
+        }
+        out.push((pair[0].clone(), pair[1].clone()))
     }
     if r.remaining() != 0 { fail Bad { reason: "wrong metadata length" } }
 }
@@ -321,7 +329,7 @@ pub fn open(data: [u8]) -> Place fails { Bad } {
             p.spans = read_shared(p.texts)?
             p.shared = p.spans.len().to_u32()
         } else if c.tag == TAG_META {
-            check_meta(payload(data, c)?)?
+            read_meta(payload(data, c)?, mut p.meta)?
         }
         p.owners.push(owner)
     }
@@ -461,6 +469,16 @@ pub fn Place.properties(p: Place, id: i32) -> Vec<str> {
     p.classes[p.nodes[node].class].names.clone()
 }
 
+/// Facts about the whole file, such as ("ExplicitAutoJoints", "true").
+pub fn Place.meta(p: Place) -> Vec<(str, str)> { p.meta.clone() }
+
+pub fn Place.set_meta(mut p: Place, name: str, value: str) {
+    p.edited = true
+    p.meta_edited = true
+    for pair in mut p.meta { if pair.0 == name { pair = (name.clone(), value.clone()); return } }
+    p.meta.push((name.clone(), value.clone()))
+}
+
 /// Row and column of a stored property, by its name in the file or in Studio.
 priv fn Place.locate(p: Place, id: i32, name: str) -> Option<(u64, u64)> {
     let .Some(node) = node_of(p, id) else { return .None }
@@ -473,6 +491,29 @@ priv fn Place.locate(p: Place, id: i32, name: str) -> Option<(u64, u64)> {
         if p.columns[column].kind == T_CONTENT { return .Some((row, column)) }
     }
     .None
+}
+
+/// Names in the file of what `set` would change under this name: none, one, or
+/// four for the radius of a corner.
+pub fn Place.stored(p: Place, id: i32, name: str) -> Vec<str> {
+    if p.locate(id, name) is .Some(at) { return [p.columns[at.1].name.clone()] }
+    let others: Vec<str> = match name.clone() {
+        "Font" => ["FontFace"],
+        "IgnoreGuiInset" => ["ScreenInsets"],
+        "CornerRadius" => ["TopLeftRadius", "TopRightRadius", "BottomLeftRadius", "BottomRightRadius"],
+        _ => [],
+    }
+    [x.clone() for x in others if p.locate(id, x).is_some()]
+}
+
+/// True when a stored value is the one Roblox gives an object that says nothing.
+pub fn Place.is_usual(p: Place, id: i32, name: str) -> bool {
+    let .Some(at) = p.locate(id, name) else { return true }
+    let c = p.columns[at.1]
+    if c.unknown { return false }
+    let .Some(cell) = default_cell(p.classes[c.class].name, c.name, c.kind) else { return false }
+    if c.kind == T_SHARED { return (p.bytes(id, c.name) ?? [1u8]) == cell }
+    show_cell(p, c.kind, cell) != "?" && std.bytes.eq(cell, cell_at(c, at.0))
 }
 
 /// Text form of a value, see README.md. None when absent. `opaque` types return "?".
@@ -533,6 +574,32 @@ pub fn Place.set(mut p: Place, id: i32, name: str, kind: str, text: str) fails {
     p.write(node, stored, code, cell)?
 }
 
+/// Like `set`, under this very name of the file: an old name that `set` turns
+/// into the recent one stays. For a file that gives both.
+pub fn Place.set_exact(mut p: Place, id: i32, name: str, kind: str, text: str) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    let code = kind_code(kind)
+    if p.column(p.nodes[node].class, name) is .Some(at) {
+        if p.columns[at].unknown || p.columns[at].kind != code { fail Bad { reason: "$name is not a $kind" } }
+    }
+    if code == 0 { fail Bad { reason: "$name: unknown type $kind" } }
+    let cell = read_cell(p, code, text) catch { Bad { reason } => fail Bad { reason: "$name: $reason" } }
+    p.write(node, name, code, cell)?
+}
+
+/// Make room for a property that every one of these objects, all of one class,
+/// is about to receive. Only the other objects of the class then need a value
+/// that Roblox is known to give.
+pub fn Place.prepare(mut p: Place, ids: Vec<i32>, name: str, kind: str) fails { Bad } {
+    if ids.is_empty() || p.locate(ids[0], name).is_some() { return }
+    let .Some(node) = node_of(p, ids[0]) else { fail Bad { reason: "object ${ids[0]} does not exist" } }
+    let class = p.classes[p.nodes[node].class].name.clone()
+    let code = kind_code(kind)
+    let set = Set.new<i32>()
+    for id in ids { let _ = set.insert(id) }
+    let _ = p.new_column(p.nodes[node], stored_name(class, name), code, set)?
+}
+
 /// Exact bytes of a string-like property. Script code lives in `Source`.
 /// A shared string, such as newer Tags, gives its content.
 pub fn Place.bytes(p: Place, id: i32, name: str) -> Option<Vec<u8>> {
@@ -548,8 +615,32 @@ pub fn Place.bytes(p: Place, id: i32, name: str) -> Option<Vec<u8>> {
         let (from, to) = p.spans[n.to_u64()]
         return .Some(p.texts[from..to].to_vec())
     }
-    if c.kind != T_STRING && c.kind != T_BYTECODE { return .None }
+    if c.unknown || c.kind != T_STRING && c.kind != T_BYTECODE && c.kind != T_ASSET_MAP { return .None }
     .Some(cell_at(c, at.0).to_vec())
+}
+
+/// Bytes of a "string", a "SharedString" or an "AssetContentMap". The first two
+/// hold the same thing: a value already in the file keeps its own type.
+pub fn Place.set_data(mut p: Place, id: i32, name: str, kind: str, data: [u8]) fails { Bad } {
+    let .Some(node) = node_of(p, id) else { fail Bad { reason: "object $id does not exist" } }
+    let code = kind_code(kind)
+    let stored = stored_name(p.classes[p.nodes[node].class].name, name)
+    if p.locate(id, name) is .Some(at) {
+        let c = p.columns[at.1]
+        let close = (c.kind == T_STRING || c.kind == T_SHARED) && (code == T_STRING || code == T_SHARED)
+        if c.unknown || c.kind != code && !close { fail Bad { reason: "$name is a ${if c.unknown { "opaque" } else { kind_name(c.kind) }}, not a $kind" } }
+        stored = c.name.clone()
+        code = c.kind
+    }
+    if code == T_STRING { return p.write(node, stored, code, data)? }
+    if code == T_SHARED {
+        let cell = Vec.new<u8>()
+        push_be32(mut cell, p.shared_number(data)?)
+        return p.write(node, stored, code, cell)?
+    }
+    if code != T_ASSET_MAP { fail Bad { reason: "$name: a $kind is not made of bytes" } }
+    if !is_asset_map(data) { fail Bad { reason: "$name is not a list of assets" } }
+    p.write(node, stored, code, data)?
 }
 
 pub fn Place.set_bytes(mut p: Place, id: i32, name: str, data: [u8]) fails { Bad } {
@@ -572,7 +663,9 @@ priv fn Place.write(mut p: Place, node: u64, name: str, kind: u8, cell: [u8]) fa
         column = found
         if std.bytes.eq(cell_at(p.columns[column], n.row), cell) { return }
     } else {
-        column = p.new_column(n, name, kind)?
+        let alone = Set.new<i32>()
+        let _ = alone.insert(n.id)
+        column = p.new_column(n, name, kind, alone)?
     }
     let renamed = name == "Name"
     if renamed { p.unroll(node) }
@@ -581,8 +674,8 @@ priv fn Place.write(mut p: Place, node: u64, name: str, kind: u8, cell: [u8]) fa
     p.edited = true
 }
 
-/// The other objects of the class get the value Roblox gives them today.
-priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8) -> u64 fails { Bad } {
+/// The objects of the class that are not in `given` get the value Roblox gives them today.
+priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8, given: Set<i32>) -> u64 fails { Bad } {
     let class = p.classes[n.class].name.clone()
     if name.is_empty() || name.len() > 1024 { fail Bad { reason: "wrong property name" } }
     let width: u64 = match layout(kind) {
@@ -594,10 +687,16 @@ priv fn Place.new_column(mut p: Place, n: Node, name: str, kind: u8) -> u64 fail
     }
     let c = Column { class: n.class, name: name.clone(), kind, width, data: [], spans: [], unknown: false, dirty: true, gone: false, template: .None }
     let known = default_cell(class, name, kind)
+    if kind == T_SHARED && known is .Some(text) {
+        // Files store the number of a shared string.
+        let number = Vec.new<u8>()
+        push_be32(mut number, p.shared_number(text)?)
+        known = .Some(number)
+    }
     let blank = zero_cell(kind)
     for row in p.classes[n.class].rows {
         let other = p.nodes[row]
-        if other.id == n.id || !other.alive { cell_append(mut c, blank)? }
+        if given.contains(other.id) || !other.alive { cell_append(mut c, blank)? }
         else if known is .Some(cell) { cell_append(mut c, cell)? }
         else {
             fail Bad { reason: "no $class stores $name and its default value is not known: setting it would change the other $class objects" }
@@ -631,7 +730,7 @@ priv fn Place.class_of(mut p: Place, name: str, root: bool) -> u64 fails { Bad }
 
 /// Columns of a type this package cannot take apart have no known width.
 priv fn Place.opaque_column(p: Place, class: u64) -> Option<u64> {
-    for c in p.classes[class].columns { if p.columns[c].unknown { return .Some(c) } }
+    for c in p.classes[class].columns { if p.columns[c].unknown || p.columns[c].kind == T_ASSET_MAP { return .Some(c) } }
     .None
 }
 
@@ -716,7 +815,7 @@ pub fn Place.add(mut p: Place, class_name: str, name: str, parent: i32) -> i32 f
     p.classes[class].alive += 1
     p.classes[class].dirty = true
     let label = std.bytes.of_str(name)
-    let column = if p.column(class, "Name") is .Some(c) { c } else { p.new_column(p.nodes[node], "Name", T_STRING)? }
+    let column = if p.column(class, "Name") is .Some(c) { c } else { p.new_column(p.nodes[node], "Name", T_STRING, Set.new<i32>())? }
     cell_put(mut p.columns[column], row, label)?
     p.attach(node, above)
     p.edited = true

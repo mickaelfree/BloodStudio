@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One property of a place as an XML element, the way Roblox Studio writes it.
+namespace rbxlx
+
+// What new elements need beside them: shared strings and the names of objects.
+priv struct Writer {
+    referents: Map<i32, str>
+    taken: Set<str>
+    // Key of each shared string, by content, and the ones the text lacks.
+    keys: Map<Vec<u8>, str>
+    content: Map<str, Vec<u8>>
+    added: Vec<str>
+}
+
+fn Writer.referent(mut w: Writer, id: i32) -> str {
+    if w.referents.lookup(id) is .Some(known) { return known }
+    let n = w.taken.len()
+    while true {
+        let name = "RBX${std.text.fmt_hex_u64_upper(n, 32)}"
+        if w.taken.insert(name.clone()) {
+            w.referents.insert(id, name.clone())
+            return name
+        }
+        n += 1
+    }
+    ""
+}
+
+// Roblox only asks for a key that no other shared string has.
+priv fn Writer.key(mut w: Writer, data: [u8]) -> str {
+    if w.keys.lookup(data.to_vec()) is .Some(known) { return known }
+    let mark = std.crypto.sha256(data)
+    let key = std.enc.base64_str(mark[..16], .Standard)
+    while w.content.contains(key) { key = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(key))[..16], .Standard) }
+    w.content.insert(key.clone(), data.to_vec())
+    w.keys.insert(data.to_vec(), key.clone())
+    w.added.push(key.clone())
+    key
+}
+
+priv fn escaped(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    xml.escape_text(mut out, text)
+    out.to_str() ?? ""
+}
+
+priv fn attribute(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    xml.escape_attr(mut out, text)
+    out.to_str() ?? ""
+}
+
+// None: XML has no way to write one of these characters.
+priv fn readable(data: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_slice(data) ?? return .None
+    let back = std.bytes.Bytes.new()
+    xml.decode_into(std.bytes.of_str(escaped(text)), mut back)
+    if std.bytes.eq(back.view_of(), data) { .Some(text) } else { .None }
+}
+
+priv fn number(word: str) -> str {
+    match word.clone() { "inf" => "INF", "-inf" => "-INF", "nan" => "NAN", _ => word.clone() }
+}
+
+priv fn tree_of(text: str, names: [str]) -> str {
+    let words = text.split(" ")
+    let out = ""
+    for i in 0..names.len() { out.push("<${names[i]}>${number(words[i])}</${names[i]}>") }
+    out
+}
+
+priv fn url(text: str) -> str { if text.is_empty() { "<null></null>" } else { "<url>${escaped(text)}</url>" } }
+
+// These texts are made of any bytes. A binary file does not say which ones.
+priv const BYTES: [str; 17] = [
+    "Tags", "SerializedOverrides", "SerializedEmulatedPolicyInfo", "HiddenServices", "VisibleServices", "CollisionGroupData", "MaterialColors", "SmoothGrid", "PhysicsGrid",
+    "PhysicsData", "MeshData", "ChildData", "LODData", "InternalSyncItems", "ValuesAndTimes", "EventData", "FacsData",
+]
+
+priv fn bytes_by_name(class: str, name: str) -> bool {
+    if name.ends_with("Serialize") || class == "BinaryStringValue" && name == "Value" { return true }
+    for known in BYTES { if known == name { return true } }
+    false
+}
+
+priv fn unpacked(data: [u8]) -> Option<str> {
+    let r = std.bytes.Reader.new(data)
+    let .Some(kind) = r.take(1) else { return .None }
+    // 1: the number of an uploaded asset, which has no place in XML.
+    if kind[0] != 2 { return .None }
+    let .Some(count) = r.u32_le() else { return .None }
+    let .Some(_) = r.skip(4) else { return .None }
+    let rows = Vec.new<str>()
+    for _ in 0..count.to_u64() {
+        let .Some(m) = r.u32_le() else { return .None }
+        let .Some(key) = r.take(m.to_u64()) else { return .None }
+        let .Some(n) = r.u32_le() else { return .None }
+        let .Some(value) = r.take(n.to_u64()) else { return .None }
+        let name = std.text.from_utf8_slice(key) ?? return .None
+        rows.push("{\"key\":${std.json.encode(name)},\"data\":\"${std.enc.base64_str(value, .Standard)}\"}")
+    }
+    .Some("[${std.text.join(rows, ",")}]")
+}
+
+// Element and inner text. `old`: the element this value had in the source.
+priv fn inner(mut w: Writer, place: rbxl.Place, id: i32, name: str, old: str) -> (str, str) fails { rbxl.Bad } {
+    let kind = place.kind(id, name) ?? "opaque"
+    let text = place.get(id, name) ?? "?"
+    match kind.clone() {
+        "string" => {
+            let data = place.bytes(id, name) ?? []
+            let class = place.class_name(id)
+            let element = if old == "ProtectedString" || old == "Content" || old == "BinaryString" || old == "string" { old.clone() }
+                else if name == "Source" { "ProtectedString" }
+                else if rbxl.is_address(class, name) { "Content" }
+                else if bytes_by_name(class, name) { "BinaryString" }
+                else { "string" }
+            if element == "BinaryString" { return (element, std.enc.base64_str(data, .Standard)) }
+            let .Some(words) = readable(data) else { fail rbxl.Bad { reason: "$name has a character that XML cannot hold" } }
+            return (element.clone(), if element == "Content" { url(words) } else { escaped(words) })
+        },
+        "SharedString" => {
+            let data = place.bytes(id, name) ?? []
+            return (if old == "NetAssetRef" { old.clone() } else { "SharedString" }, w.key(data))
+        },
+        "AssetContentMap" => {
+            let .Some(words) = unpacked(place.bytes(id, name) ?? []) else { fail rbxl.Bad { reason: "$name is an uploaded asset, which XML cannot hold" } }
+            return ("AssetContentMap", escaped(words))
+        },
+        "Ref" => {
+            let .Some(to) = place.find(text) else { return ("Ref", "null") }
+            return ("Ref", w.referent(to))
+        },
+        _ => {},
+    }
+    if text == "?" { fail rbxl.Bad { reason: "$name has the type $kind, which XML cannot hold" } }
+    let words = text.split(" ")
+    match kind.clone() {
+        "bool" => ("bool", text),
+        "int32" | "BrickColor" => ("int", text),
+        "int64" => ("int64", text),
+        "float32" => ("float", number(text)),
+        "float64" => ("double", number(text)),
+        "Enum" => ("token", text),
+        "SecurityCapabilities" | "UniqueId" => (kind, text),
+        "Vector2" => (kind, tree_of(text, ["X", "Y"])),
+        "Vector3" | "Vector3int16" => (kind, tree_of(text, ["X", "Y", "Z"])),
+        "UDim" => (kind, tree_of(text, ["S", "O"])),
+        "UDim2" => (kind, tree_of(text, ["XS", "XO", "YS", "YO"])),
+        "Color3" => (kind, tree_of(text, ["R", "G", "B"])),
+        "Color3uint8" => {
+            let n = std.enc.hex_decode_vec(text[1..]) ?? [0u8, 0, 0]
+            (kind, "${0xff000000u64 + n[0].to_u64() * 65536 + n[1].to_u64() * 256 + n[2].to_u64()}")
+        },
+        "CFrame" => ("CoordinateFrame", tree_of(text, CFRAME)),
+        "OptionalCFrame" => ("OptionalCoordinateFrame", if text == "nil" { "" } else { "<CFrame>${tree_of(text, CFRAME)}</CFrame>" }),
+        "Rect" => ("Rect2D", "<min>${tree_of("${words[0]} ${words[1]}", ["X", "Y"])}</min><max>${tree_of("${words[2]} ${words[3]}", ["X", "Y"])}</max>"),
+        "Ray" => {
+            let from = tree_of(std.text.join(words[..3].to_vec(), " "), ["X", "Y", "Z"])
+            let way = tree_of(std.text.join(words[3..].to_vec(), " "), ["X", "Y", "Z"])
+            ("Ray", "<origin>$from</origin><direction>$way</direction>")
+        },
+        "Faces" => (kind, "<faces>$text</faces>"),
+        "Axes" => (kind, "<axes>$text</axes>"),
+        "NumberRange" | "NumberSequence" | "ColorSequence" => (kind, "${std.text.join([number(x) for x in words], " ")} "),
+        "PhysicalProperties" => (kind, if text == "default" { "<CustomPhysics>false</CustomPhysics>" } else { "<CustomPhysics>true</CustomPhysics>${tree_of(text, PHYSICS[..words.len()])}" }),
+        "Font" => {
+            let family = unquoted(words[2])
+            let style = match words[1].clone() { "0" => "Normal", "1" => "Italic", _ => fail rbxl.Bad { reason: "$name has an unknown style" } }
+            let cached = if words.len() > 3 { "<CachedFaceId>${url(unquoted(words[3]))}</CachedFaceId>" } else { "" }
+            (kind, "<Family>${url(family)}</Family><Weight>${words[0]}</Weight><Style>$style</Style>$cached")
+        },
+        "Content" => {
+            let data = unquoted(text)
+            (kind, if data.is_empty() { "<null></null>" } else { "<uri>${escaped(data)}</uri>" })
+        },
+        _ => { fail rbxl.Bad { reason: "$name has the type $kind, which XML cannot hold" } },
+    }
+}
+
+// Back from `quoted`: every escape stands for one byte.
+priv fn unquoted(text: str) -> str {
+    let b: [u8] = text
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != 92 || i + 1 >= b.len() { out.push(b[i]); i += 1; continue }
+        let c = b[i + 1]
+        i += 2
+        if c == 'n' { out.push(10) } else if c == 'r' { out.push(13) } else if c == 't' { out.push(9) }
+        else if c == 'x' && i + 2 <= b.len() {
+            for d in std.enc.hex_decode_vec(text[i..i + 2]) ?? [] { out.push(d) }
+            i += 2
+        } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn element(mut w: Writer, place: rbxl.Place, id: i32, name: str, old: str) -> str fails { rbxl.Bad } {
+    let (tag, body) = inner(mut w, place, id, name, old) catch { rbxl.Bad { reason } => fail rbxl.Bad { reason: "${place.path(id)}: $reason" } }
+    "<$tag name=\"${attribute(name)}\">$body</$tag>"
+}
