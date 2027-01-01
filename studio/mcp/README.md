@@ -55,7 +55,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 | changer | les sources du jeu | finit, pour ne pas laisser un jeu à moitié écrit ; la réponse n'est pas envoyée |
 | accord | rien : sortirait de la machine | arrêté |
 
-`capabilities` donne l'état de chacune : `ready`, `unavailable` avec `why` et `check` (la commande pour le voir), `read_only` ou `approval_required`. Avec `name`, toute sa ligne. `tools/list` ne montre que ce qui marche maintenant.
+`capabilities` donne l'état de chacune : `ready`, `unavailable` avec `why` et `check` (la commande pour le voir), `read_only`, `one_game` (fermée par `--only`) ou `approval_required`. Avec `name`, toute sa ligne. `tools/list` ne montre que ce qui marche maintenant.
 
 ## Ce qui est garanti
 
