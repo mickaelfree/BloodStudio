@@ -38,6 +38,7 @@ Avec le kit `boss`, la dernière salle prend `Boss` ; sans lui, `Giant`, un enne
 - Qui quitte le jeu et revient ne retrouve pas son groupe.
 - Aucun contrôle de vitesse dans une salle : seulement d'une salle à l'autre.
 - Le bouton « y aller » d'un autre kit ne sort pas du donjon : `Leave` le fait.
+- Avec le kit `course`, un avertissement dit que `Porte_1` n'est pas une porte de course : sans effet.
 - Avec les salles de la carte, `Rooms` des difficultés ne sert pas.
 - Le salon ressemble à celui de `manches`, mais n'en reprend pas le code : ce kit n'a qu'une manche à la fois pour tout le serveur, et ses fonctions de salon ne se prennent pas séparément.
 - Le simulateur n'a ni chute ni vraie caméra : la caméra contre un mur et la montée de la porte sont à voir dans Roblox Studio.
