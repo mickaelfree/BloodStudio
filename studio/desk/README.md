@@ -243,6 +243,25 @@ La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vé
 
 Si quelqu'un a changé le même script entre-temps, rien n'est écrit : on prend son texte ou on garde le sien, et l'autre reste à un Annuler. La fenêtre ne se ferme pas sans le dire sur un script qui n'est pas enregistré.
 
+### S'arrêter et comprendre
+
+F9 sur une ligne d'un script pose un arrêt ; Plus, puis Arrêts et causes, ouvre la page : les parties de `play/`, les arrêts, le script, et un panneau. Un jeu joué à la main s'arrête aux mêmes arrêts : la page s'ouvre seule, tout attend, puis la partie reprend où elle en était. Sans arrêt, rien n'est entre la fenêtre et la machine. Les arrêts sont dans `.studio/arrets.txt` : ceux qu'une IA pose avec `studio arret JEU --poser` arrivent en une demi-seconde, même dans une partie qui court.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Poser, enlever un arrêt | toucher le numéro de la ligne, ou Arrêt ici | F9 ; Suppr sur sa ligne dans la liste |
+| Jusqu'au prochain arrêt, un pas, entrer, sortir | boutons | C P E S, ou F8 F10 F11 Maj F11 |
+| S'arrêter à chaque erreur | bouton Erreurs | Tab, Entrée |
+| Valeurs, Appels, Fils, Jeu, Journal, Réponse | les six boutons | 1 à 6 |
+| Ouvrir une table, un objet ; suivre un appel, une ligne | toucher | Haut, Bas, Droite, Gauche, Entrée |
+| Changer une valeur | toucher sa ligne, puis écrire | V, la valeur, Entrée |
+| Demander : `mine.Cash`, `qui Cash=90`, `message Acheter`, `objet Porte`, `ligne Main:12`, `journal Ana`, `arrêt Main:12 si x < 0` | la case du bas | Q |
+| Annuler, rétablir un arrêt ou une valeur | bouton Annuler | Ctrl Z, Ctrl Y |
+| Lire le script | molette | Page, Maj et Haut ou Bas |
+| Ouvrir le script pour l'écrire | bouton | O |
+
+Exemples : `exemples/arret-valeur.gestes`, `arret-cause`, `arret-main`, `arret-telephone`. La page appelle `studio arret` ([`studio/vm/arret`](../vm/arret/README.md)) : mêmes mots, mêmes réponses.
+
 ### Les outils ajoutés
 
 Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), avec ce qu'ils ont le droit de faire. Ce qui est demandé a déjà une valeur : la zone où l'on regarde, un modèle du jeu. Un même bouton fait le tour :
