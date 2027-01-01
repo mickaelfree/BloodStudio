@@ -3,7 +3,7 @@
 ```sh
 studio film JEU --modele simulateur       # écrit films/Bande.film à partir des parties du jeu (ou combat, course)
 studio film JEU Bande --still 4.5         # une image, à 4,5 s : 1,5 s d'attente
-studio film JEU Bande --rapide            # tout le film en petit : environ 15 s d'attente
+studio film JEU Bande --rapide            # tout le film en petit : environ 25 s d'attente
 studio film JEU Bande                     # build/films/Bande.mp4, 1920 x 1080
 studio film JEU Bande --vertical          # build/films/Bande-vertical.mp4, 1080 x 1920
 studio film JEU --partie Win              # à quelle seconde chaque action arrive, pour choisir « debut »
@@ -60,25 +60,30 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 | `story.blood`, `boxes.blood` | la partie jouée, la marche, les obstacles |
 | `camera.blood`, `body.blood`, `world.blood`, `shoot.blood` | cadrer, habiller, dessiner une prise |
 | `letters.blood`, `edit.blood`, `score.blood` | textes, montage, son |
-| `encode.blood` | écrire et relire les vidéos : le seul fichier qui connaît ffmpeg |
+| `encode.blood` | écrire et relire les vidéos par `bloodstudio-clip` : le seul fichier qui le connaît |
 | `shot.blood`, `bloodshot/` | le montage par Bloodshot |
+| `film_tests.blood` | le vrai programme, d'un plan à un film relu |
 
-## Brancher un autre encodeur
+## La vidéo
 
-Le montage ne connaît que trois fonctions de `encode.blood`. La première suffit pour le film :
+`bloodstudio-clip` écrit et relit tout : **aucun programme extérieur n'est appelé**, même avec un `PATH` vide. Il doit être à côté de `bloodstudio-film` : `bash tools/build-tools.sh clip`.
 
-```
-let out = film_out(taille, images_par_seconde, "son.wav", "film.mp4")?
-out.write_all(image)          // pour chaque image, dans l'ordre
-finish(move out, ENCODER)?    // termine le fichier, ou dit l'erreur
-```
+- Les prises sont gardées à la qualité 12, le film est écrit à 18, et à 24 avec `--rapide`.
+- Une prise abîmée n'est jamais montrée comme une image figée : le film est refusé, l'ancien reste, `--refaire` répare.
+- Changer `bloodstudio-clip` refait les prises.
+- Pour un autre encodeur, seules `film_out`, `take_out` et `take_in` de `encode.blood` sont à changer.
 
-- `image` : largeur x hauteur x 3 octets, rouge vert bleu, première ligne en haut, sans espace entre les lignes.
-- `son.wav` : 16 bits, 48 kHz, stéréo, déjà mélangé et aussi long que le film.
-- Mêmes images et même son : mêmes octets.
-- `out` est un programme qui lit les images sur son entrée. `studio/clip` prendra cette place.
+Le même plan de 15 s (`exemples/CoinRush.film`, 450 images), par l'ancien chemin et par celui-ci, sur 4 cœurs :
 
-`take_out` et `take_in` gardent puis relisent les prises. Elles utilisent aussi ffmpeg : **sans ffmpeg, le film ne se fait pas encore**. `--still`, `--partie` et `--modele` s'en passent. Bloodshot lit les prises en MP4 H.264 et encode avec son propre ffmpeg.
+| | ffmpeg | `bloodstudio-clip` |
+| --- | --- | --- |
+| durée, images | 15 s, 450 | 15 s, 450 |
+| son des deux films | | le même, sans décalage |
+| qualité, en 960 x 540 | 49,2 dB | 49,4 dB |
+| 1920 x 1080 : taille | 8,6 Mo | 14,7 Mo |
+| 1920 x 1080 : prises, puis montage | 73 s, 26 s | 97 s, 39 s |
+| `--rapide` : taille, temps en tout | 3,5 Mo, 15 s | 3,6 Mo, 27 s |
+| son, demandé à 1,5 s | | à 1 instant de sa place, sur 48 000 par seconde |
 
 ## Limites
 
@@ -86,6 +91,7 @@ finish(move out, ENCODER)?    // termine le fichier, ou dit l'erreur
 - Deux joueurs ne bougent pas en même temps : une partie est une suite d'actions.
 - Les images 3D plus riches de Bloodshot, annoncées comme telles, ne sont pas faites.
 - Bloodshot montre 30 lettres à la fois au plus ; au-delà, le montage est fait ici.
+- Bloodshot n'a pas été essayé avec les prises de `bloodstudio-clip`.
 - Sans carte graphique, Bloodshot est lent, et `studio` arrête un outil au bout de 10 minutes. Relancer reprend les prises déjà faites.
 
-Essai : `bash tests/studio_film.sh`.
+Essais : `cd studio && blood test film`, puis `bash tests/studio_film.sh`. ffmpeg y est un témoin : sans lui, ils passent et disent ce qui n'est pas vérifié.
