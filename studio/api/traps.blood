@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What Luau takes without a word, and that never does what was meant: the place
+// given for the value, a zero that is true, a count of a table with holes, an item
+// compared with a text, a loop or a wait without end, a listener that is never cut.
+// Each says what the game does and what to write. Said only when it is sure.
+namespace api
+
+/// What the scripts write in one attribute, all added up.
+priv const ZERO: u8 = 1
+priv const ONE: u8 = 2
+priv const NUMBER: u8 = 4
+priv const OTHER: u8 = 8
+
+pub fn Reader.trap(mut r: Reader, n: u64, name: str, does: str, good: str) {
+    let line = r.tree.nodes[n].line
+    for f in r.faults { if f.kind == .Trap && f.line == line && f.name == name { return } }
+    r.faults.push(Fault { line, kind: .Trap, name: name.clone(), of: "", near: "", wants: "", got: does.clone(), good: good.clone() })
+}
+
+// ---- The words of the script ----
+
+/// The expression as the script wrote it, or "" when it is too long to say again.
+pub fn Reader.expr(r: Reader, n: u64) -> str {
+    let node = r.tree.nodes[n]
+    match node.kind {
+        .Name | .Number => node.text.clone(),
+        .Str => "\"${node.text}\"",
+        .True => "true",
+        .Paren => r.expr(node.kids[0]),
+        .Field => { let at = r.expr(node.kids[0]); if at.is_empty() { "" } else { "$at.${node.text}" } },
+        .Unary => {
+            let one = r.expr(node.kids[0])
+            if one.is_empty() { "" } else if node.text == "#" { if r.blood { "luau.len($one)" } else { "#$one" } } else if node.text == "-" { "-$one" } else { "" }
+        },
+        .Interp => {
+            let out = ""
+            for k in node.kids {
+                if r.tree.nodes[k].kind == .Str { out.push(r.tree.nodes[k].text); continue }
+                let one = r.expr(k)
+                if one.is_empty() || one.contains("\"") { return "" }
+                out.push(if r.blood { "$${$one}" } else { "{$one}" })
+            }
+            if r.blood { "\"$out\"" } else { "`$out`" }
+        },
+        .Method => {
+            let at = r.expr(node.kids[0])
+            let args = [r.expr(k) for k in node.kids[1..node.kids.len()]]
+            if at.is_empty() || args.contains("") { return "" }
+            "$at${if r.blood { "." } else { ":" }}${node.text}(${std.text.join(args, ", ")})"
+        },
+        _ => "",
+    }
+}
+
+// The node above each node, made the first time that it is asked for.
+pub fn Reader.above(mut r: Reader, n: u64) -> u64 {
+    if r.up.is_empty() {
+        let up = Vec.filled<u64>(r.tree.nodes.len(), NO_MEMBER)
+        for i in 0..r.tree.nodes.len() { for k in r.tree.nodes[i].kids { up[k] = i } }
+        r.up = move up
+    }
+    r.up[n]
+}
+
+// Every node under `n`. `deep`: those of the functions written there too.
+pub fn Reader.under(r: Reader, n: u64, deep: bool) -> Vec<u64> {
+    let (out, left) = (Vec.new<u64>(), Vec.new<u64>())
+    left.push(n)
+    while !left.is_empty() {
+        let one = left.pop() ?? n
+        out.push(one)
+        if !deep && r.tree.nodes[one].kind == .Func { continue }
+        for k in r.tree.nodes[one].kids { left.push(k) }
+    }
+    out
+}
+
+pub fn Reader.bare(r: Reader, n: u64) -> u64 { if r.tree.nodes[n].kind == .Paren { r.bare(r.tree.nodes[n].kids[0]) } else { n } }
+
+// What a variable that never changes was made with, or the node itself.
+pub fn Reader.origin(r: Reader, n: u64) -> u64 {
+    let m = r.bare(n)
+    let d = r.fixed(m)
+    if d < 0 { return m }
+    let v = r.b.vars[d.to_u64()]
+    if v.sources.len() != 1 { return m }
+    if v.sources[0] is .Value { n: made } { r.bare(made) } else { m }
+}
+
+// ---- `for side in [-1, 1]` ----
+
+priv const PLACES: [str; 14] = ["_", "i", "j", "k", "n", "index", "place", "rang", "key", "cle", "num", "numero", "slot", "id"]
+
+pub fn Reader.place_for_value(mut r: Reader, n: u64) {
+    let kids = r.tree.nodes[n].kids.clone()
+    let (names, lists) = (r.tree.nodes[kids[0]].kids.clone(), r.tree.nodes[kids[1]].kids.clone())
+    if names.len() != 1 || lists.len() != 1 { return }
+    let name = r.tree.nodes[names[0]].text.clone()
+    let (list, d) = (lists[0], r.b.decl[names[0]])
+    if r.tree.nodes[list].line == 0 || name.starts_with("_") { return }
+    let made = r.origin(list)
+    let all_items = r.tree.nodes[made].kind == .Table && !r.tree.nodes[made].kids.is_empty()
+    if all_items { for k in r.tree.nodes[made].kids { if r.tree.nodes[k].kind != .Item { all_items = false } } }
+    // `game.Players:GetPlayers()`, or a list that only grows by its end: a table whose
+    // keys are players or names gives them, and that is what is wanted.
+    let held = r.type_of(list).is_a is .Objects | .Values && (r.tree.nodes[made].kind == .Method || r.only_inserted(list))
+    if !all_items && !held { return }
+    // `{ 1, 2, 3 }`: the place is the value.
+    let same = all_items
+    if all_items { for i in 0..r.tree.nodes[made].kids.len() { if r.number(r.tree.nodes[r.tree.nodes[made].kids[i]].kids[0]) != .Some((i + 1).to_f64()) { same = false } } }
+    if same { return }
+    // The value is looked into, or the place reads the list.
+    let (looked, reads, used, written_here) = (false, false, false, r.tree.nodes[r.bare(list)].kind == .Table)
+    for one in r.under(kids[2], true) {
+        let node = r.tree.nodes[one]
+        if node.kind is .Field | .Method { if r.tree.nodes[node.kids[0]].kind == .Name && r.b.decl[node.kids[0]] == d { looked = true } }
+        if node.kind == .Name && r.b.decl[one] == d { used = true }
+        if node.kind == .Method && node.kids.len() > 1 && (among(BY_NAME, node.text) || among(SERVICES, node.text)) { if r.tree.nodes[node.kids[1]].kind == .Name && r.b.decl[node.kids[1]] == d { looked = true } }
+        // `3 of #list`: the place is what is shown.
+        if node.kind == .Unary && node.text == "#" { let said = r.expr(node.kids[0]); if !said.is_empty() && said == r.expr(list) { reads = true } }
+        if node.kind == .Index { if r.tree.nodes[node.kids[1]].kind == .Name && r.b.decl[node.kids[1]] == d { reads = true } }
+    }
+    // A list kept in a variable: its place may be given to who reads it.
+    if !looked && (reads || !all_items || !used || !written_here || among(PLACES, std.text.ascii_lower_str(name))) { return }
+    let what = r.expr(list)
+    if what.is_empty() { what = if r.blood { "[…]" } else { "{…}" } }
+    r.trap(n, name, "« $name » reçoit le rang, 1, 2, 3…, et non la valeur", if r.blood { "for (_, $name) in $what { … }" } else { "for _, $name in $what do … end" })
+}
+
+// ---- Zero is true ----
+
+// The name of an attribute: `Owned_*` when its end is only known while the game runs.
+pub fn Reader.attribute(r: Reader, n: u64) -> str {
+    let m = r.origin(n)
+    let node = r.tree.nodes[m]
+    if node.kind == .Str { return node.text.clone() }
+    if node.kind == .Interp && !node.kids.is_empty() { if r.tree.nodes[node.kids[0]].kind == .Str { return "${r.tree.nodes[node.kids[0]].text}*" } }
+    if node.kind == .Binary && node.text == ".." { if r.tree.nodes[node.kids[0]].kind == .Str { return "${r.tree.nodes[node.kids[0]].text}*" } }
+    ""
+}
+
+pub fn Reader.written_bits(mut r: Reader, n: u64) -> u8 {
+    let m = r.bare(n)
+    let node = r.tree.nodes[m].clone()
+    if node.kind == .Number { return if r.number(m) is .Some(x) { if x == 0.0 { ZERO } else if x == 1.0 { ONE } else { NUMBER } } else { OTHER } }
+    if node.kind == .IfExpr { return r.written_bits(node.kids[1]) | r.written_bits(node.kids[2]) }
+    if node.kind == .Binary && node.text == "or" {
+        let (left, right) = (r.bare(node.kids[0]), r.written_bits(node.kids[1]))
+        let head = r.tree.nodes[left]
+        if head.kind == .Binary && head.text == "and" { return r.written_bits(head.kids[1]) | right }
+        // `data.count or 0` keeps a number.
+        return if right & OTHER == 0 { NUMBER | right } else { OTHER }
+    }
+    if r.type_of(m).is_a == .Number { NUMBER } else { OTHER }
+}
+
+// The first word of a name that says yes or no.
+priv const FLAGS: [str; 16] = ["Owned", "Own", "Has", "Is", "Can", "Unlocked", "Bought", "Got", "Done", "Opened", "Claimed", "Taken", "Ouvert", "Possede", "Achete", "Fini"]
+
+priv fn says_yes(name: str) -> bool {
+    for f in FLAGS { if name == f || name.starts_with("${f}_") { return true } }
+    false
+}
+
+// A condition, and every part of it that decides alone.
+// `no`: the condition is turned over by a `not`.
+pub fn Reader.truth(mut r: Reader, n: u64, loop_: bool, no: bool) {
+    let node = r.tree.nodes[n].clone()
+    if node.line == 0 { return }
+    if node.kind == .Paren { r.truth(node.kids[0], loop_, no); return }
+    if node.kind == .Unary && node.text == "not" { r.truth(node.kids[0], loop_, !no); return }
+    if node.kind == .Binary && (node.text == "and" || node.text == "or") { r.truth(node.kids[0], loop_, no); r.truth(node.kids[1], loop_, no); return }
+    // `if n and n > 0`: the number is looked at too.
+    if r.said_again(n) { return }
+    let m = r.origin(n)
+    let made = r.tree.nodes[m].clone()
+    if made.kind == .Method && made.text == "GetAttribute" && made.kids.len() == 2 {
+        if loop_ { return }
+        let name = r.attribute(made.kids[1])
+        let bits = r.game.attributes.lookup(name) ?? 0
+        if name.is_empty() || bits & ZERO == 0 || bits & OTHER != 0 || (bits & ONE == 0 || bits & NUMBER != 0) && !says_yes(name) { return }
+        // A map may give it too, as true or false.
+        if r.game.outside.contains(name) || r.only_asks_if_there(n, m, name) { return }
+        let text = r.expr(n)
+        if text.is_empty() { text = name.clone() }
+        r.trap(n, name, "0 est vrai en Luau : « $name » vaut parfois 0, et ce test passe quand même", r.turned(if bits & NUMBER == 0 { "$text == 1" } else { r.spoken_or("$text", " > 0") }, no))
+        return
+    }
+    if !r.a_number(n, 0) || r.never_zero(n, 0) { return }
+    let text = r.expr(n)
+    r.trap(n, if text.is_empty() { "0" } else { text }, "0 est vrai en Luau : ce nombre passe toujours le test", if text.is_empty() { "comparer le nombre : … > 0" } else { r.turned("$text > 0", no) })
+}
+
+pub fn Reader.turned(r: Reader, good: str, no: bool) -> str { if !no { good.clone() } else if r.blood { "!($good)" } else { "not ($good)" } }
+
+// The same expression is read elsewhere in the same condition.
+pub fn Reader.said_again(mut r: Reader, n: u64) -> bool {
+    let (text, top) = (r.expr(n), n)
+    if text.is_empty() { return false }
+    while true {
+        let up = r.above(top)
+        if up == NO_MEMBER { break }
+        if !(r.tree.nodes[up].kind is .Paren | .Binary | .Unary) { break }
+        top = up
+    }
+    let times = 0u64
+    for one in r.under(top, false) { if r.expr(one) == text { times += 1 } }
+    times > 1
+}
+
+// A number written in the script, and it is not 0: `local DEBUG = 1`.
+pub fn Reader.never_zero(mut r: Reader, n: u64, depth: u64) -> bool {
+    let m = r.bare(n)
+    if r.tree.nodes[m].kind is .Number | .Unary { return if r.number(m) is .Some(x) { x != 0.0 } else { false } }
+    if r.tree.nodes[m].kind != .Name || r.b.decl[m] < 0 || depth > 4 { return false }
+    for s in r.b.vars[r.b.decl[m].to_u64()].sources.clone() { if s is .Value { n: v } { if !r.never_zero(v, depth + 1) { return false } } else { return false } }
+    true
+}
+
+// Is the attribute there at all? `n` is the condition, `m` the call that reads it.
+pub fn Reader.only_asks_if_there(mut r: Reader, n: u64, m: u64, name: str) -> bool {
+    // Kept in a variable that is used for itself elsewhere.
+    let here = r.bare(n)
+    if r.tree.nodes[here].kind == .Name {
+        let d = r.b.decl[here]
+        for i in 0..r.tree.nodes.len() {
+            if r.b.decl[i] != d || r.tree.nodes[i].kind != .Name || i == here { continue }
+            let up = r.above(i)
+            if r.tree.nodes[up].kind == .Names { continue }
+            while r.tree.nodes[up].kind is .Paren | .Unary || (r.tree.nodes[up].kind == .Binary && (r.tree.nodes[up].text == "and" || r.tree.nodes[up].text == "or")) { up = r.above(up) }
+            if !(r.tree.nodes[up].kind is .If | .While | .Repeat) { return true }
+        }
+    }
+    // What is around: the branches, then what follows `if there then return end`.
+    let (up, last) = (r.above(n), n)
+    while up != NO_MEMBER && !(r.tree.nodes[up].kind is .If | .IfExpr | .Func) { last = up; up = r.above(up) }
+    if up == NO_MEMBER { return false }
+    if r.tree.nodes[up].kind == .Func { return false }
+    let _ = last
+    let places = r.tree.nodes[up].kids[1..r.tree.nodes[up].kids.len()].to_vec()
+    if r.tree.nodes[up].kind == .If && r.leaves(r.tree.nodes[up].kids[1]) {
+        let (block, after) = (r.above(up), false)
+        if block != NO_MEMBER { for k in r.tree.nodes[block].kids.clone() { if after { places.push(k) }; if k == up { after = true } } }
+    }
+    for p in places {
+        for one in r.under(p, false) {
+            let node = r.tree.nodes[one].clone()
+            if node.kind != .Method || node.kids.len() < 2 || one == m { continue }
+            // Given its first 0, or read for its value.
+            if node.text == "SetAttribute" && node.kids.len() == 3 { if r.attribute(node.kids[1]) == name && r.written_bits(node.kids[2]) & ZERO != 0 && r.written_bits(node.kids[2]) & ONE == 0 { return true } }
+            if node.text == "GetAttribute" { if r.attribute(node.kids[1]) == name { return true } }
+        }
+    }
+    false
+}
+
+pub fn Reader.spoken_or(r: Reader, text: str, end: str) -> str { "($text ${if r.blood { "||" } else { "or" }} 0)$end" }
+
+// Surely a number each time, and never nil.
+pub fn Reader.a_number(mut r: Reader, n: u64, depth: u64) -> bool {
+    if depth > 8 { return false }
+    let m = r.bare(n)
+    let node = r.tree.nodes[m].clone()
+    match node.kind {
+        .Number => true,
+        .Unary => node.text == "#" || (node.text == "-" && r.a_number(node.kids[0], depth + 1)),
+        .Binary => among(["+", "-", "*", "/", "%", "//", "^"], node.text) && r.a_number(node.kids[0], depth + 1) && r.a_number(node.kids[1], depth + 1),
+        .Field => {
+            let of = r.type_of(node.kids[0])
+            if of.claimed { return false }
+            let id = match of.is_a {
+                .Object => r.table.member(of.id, node.text) ?? NO_MEMBER,
+                .Value => r.table.things[of.id].members.lookup(node.text) ?? NO_MEMBER,
+                _ => NO_MEMBER,
+            }
+            if id == NO_MEMBER { return false }
+            r.table.members[id].role == .Property && among(NUMBERS, r.table.members[id].gives)
+        },
+        .Name => {
+            let d = r.b.decl[m]
+            if d < 0 { return false }
+            let all = r.b.vars[d.to_u64()].sources.clone()
+            if all.is_empty() || r.b.vars[d.to_u64()].empty || r.b.vars[d.to_u64()].mixed { return false }
+            for s in all { if s is .Value { n: from } { if !r.a_number(from, depth + 1) { return false } } else { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+
+// ---- An item and a text ----
+
+pub fn Reader.never_equal(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    if node.line == 0 { return }
+    for (one, other) in [(node.kids[0], node.kids[1]), (node.kids[1], node.kids[0])] {
+        let (a, b) = (r.type_of(one), r.type_of(other))
+        if a.claimed || b.claimed { continue }
+        let brick = a.is_a == .Value && r.table.things[a.id].name == "BrickColor"
+        if a.is_a == .Item && b.is_a == .Item && a.id != b.id && one == node.kids[0] {
+            r.trap(n, r.short_expr(one), "un Enum.${r.table.enums[a.id].name} n'est jamais égal à un Enum.${r.table.enums[b.id].name} : ${r.always(node.text)}", "${r.short_expr(one)} ${r.sign(node.text)} ${r.table.example_of(a)}")
+        }
+        if r.also_right(n) { continue }
+        if (a.is_a != .Item && !brick) || !(b.is_a is .Text | .Number) { continue }
+        // A text or a number that is surely there: a nil may be looked for.
+        let word = r.literal(other) ?? ""
+        let left = r.short_expr(one)
+        let good = if brick { "$left.Name ${r.sign(node.text)} ${if word.is_empty() { "\"Bright red\"" } else { "\"$word\"" }}" } else if b.is_a == .Number { "$left.Value ${r.sign(node.text)} ${r.text_of(other)}" } else if !word.is_empty() && r.table.item(a.id, word).is_some() { "$left ${r.sign(node.text)} Enum.${r.table.enums[a.id].name}.$word" } else { "$left.Name ${r.sign(node.text)} ${if word.is_empty() { "texte" } else { "\"$word\"" }}" }
+        r.trap(n, left, "${r.table.said(a)} n'est jamais égal à ${if b.is_a == .Text { "un texte" } else { "un nombre" }} : ${r.always(node.text)}", good)
+    }
+}
+
+// `m == "Wood" or m == Enum.Material.Wood`: the other half does the work.
+pub fn Reader.also_right(mut r: Reader, n: u64) -> bool {
+    let (up, last) = (r.above(n), n)
+    while up != NO_MEMBER && r.tree.nodes[up].kind == .Paren { last = up; up = r.above(up) }
+    if up == NO_MEMBER { return false }
+    let node = r.tree.nodes[up].clone()
+    if node.kind != .Binary || node.text != "or" { return false }
+    for one in r.under(if node.kids[0] == last { node.kids[1] } else { node.kids[0] }, false) {
+        let other = r.tree.nodes[one].clone()
+        if other.kind == .Binary && other.text == "==" { let (a, b) = (r.type_of(other.kids[0]), r.type_of(other.kids[1])); if a.is_a == .Item && a == b { return true } }
+    }
+    false
+}
+
+pub fn Reader.always(r: Reader, sign: str) -> str { if sign == "==" { "ce test ne passe jamais" } else { "ce test passe toujours" } }
+pub fn Reader.sign(r: Reader, sign: str) -> str { if sign == "~=" && r.blood { "!=" } else { sign.clone() } }
+pub fn Reader.short_expr(r: Reader, n: u64) -> str {
+    let text = r.expr(n)
+    if text.is_empty() { "valeur" } else { text }
+}
+
+// ---- A count of a table with holes ----
+
+/// Every `#list` of the script whose list has holes, or is no list.
+pub fn Reader.holes(mut r: Reader) {
+    let counted = Map.new<u64, Vec<u64>>()  // the variable → the places that count it
+    for n in 0..r.tree.nodes.len() {
+        let node = r.tree.nodes[n]
+        if node.kind != .Unary || node.text != "#" || node.line == 0 { continue }
+        let m = r.bare(node.kids[0])
+        if r.tree.nodes[m].kind != .Name || r.b.decl[m] < 0 { continue }
+        let d = r.b.decl[m].to_u64()
+        // `list[#list + 1]` and `list[#list]` are how a list grows and ends.
+        let up = r.above(n)
+        if r.tree.nodes[up].kind == .Binary { up = r.above(up) }
+        if r.tree.nodes[up].kind == .Index { let to = r.bare(r.tree.nodes[up].kids[0]); if r.tree.nodes[to].kind == .Name && r.b.decl[to] == d.to_i64() { continue } }
+        let all = counted.lookup(d) ?? []
+        all.push(n)
+        counted.insert(d, all)
+    }
+    for d in counted.keys_view().to_vec() { r.one_table(d, counted.lookup(d) ?? []) }
+}
+
+pub fn Reader.one_table(mut r: Reader, d: u64, all: Vec<u64>) {
+    let at = all[0]
+    let v = r.b.vars[d].clone()
+    if v.loose || v.sources.is_empty() { return }
+    let .Value { n: made } = v.sources[0] else { return }
+    let start = r.tree.nodes[made].clone()
+    if start.kind != .Table { return }
+    let name = r.short_expr(r.tree.nodes[at].kids[0])
+    // A module gives it away: who requires it may fill it.
+    for k in r.tree.nodes[r.tree.root].kids.clone() { if r.tree.nodes[k].kind == .Return { for one in r.under(k, false) { if r.is_variable(one, d) { return } } } }
+    let (items, hole, keyed) = (0u64, false, 0u64)
+    for i in 0..start.kids.len() {
+        let k = r.tree.nodes[start.kids[i]].clone()
+        if k.kind == .Item { items += 1; if r.tree.nodes[k.kids[0]].kind == .Nil && i + 1 < start.kids.len() { hole = true } } else if k.kind == .Keyed && !(r.type_of(k.kids[0]).is_a is .Text | .Object | .Item) { items += 1 } else { keyed += 1 }
+    }
+    let count = if r.blood { "let count = 0 ; for (_, _) in $name { count += 1 }" } else { "local count = 0 for _ in $name do count += 1 end" }
+    if hole && !r.filled_again(d, NO_MEMBER) { r.trap(at, name, "« $name » a un trou, une valeur vide au milieu : sa longueur peut s'arrêter au trou", "retirer la valeur vide, ou ${count}"); return }
+    let (grows, by_name, odd) = (items > 0, keyed > 0, false)
+    for n in 0..r.tree.nodes.len() {
+        let node = r.tree.nodes[n].clone()
+        if node.kind == .Call && node.kids.len() > 2 {
+            let head = r.tree.nodes[node.kids[0]].clone()
+            if head.kind == .Field && head.text == "insert" && r.is_variable(node.kids[1], d) { grows = true }
+        }
+        if node.kind != .Assign && node.kind != .Compound { continue }
+        let (to, what) = if node.kind == .Compound { ([node.kids[0]].to_vec(), [node.kids[1]].to_vec()) } else { (r.tree.nodes[node.kids[0]].kids.clone(), r.tree.nodes[node.kids[1]].kids.clone()) }
+        for i in 0..to.len() {
+            let target = r.tree.nodes[to[i]].clone()
+            if target.kind == .Name && r.b.decl[to[i]] == d.to_i64() { odd = true }
+            if target.kind == .Field && r.is_variable(target.kids[0], d) { by_name = true }
+            if target.kind != .Index || !r.is_variable(target.kids[0], d) { continue }
+            let key = r.type_of(target.kids[1]).is_a
+            if key is .Text | .Object | .Item || r.is_user_id(target.kids[1]) { by_name = true; continue }
+            let gone = i < what.len() && r.tree.nodes[what[i]].kind == .Nil
+            if !gone { grows = true; continue }
+            // The last one of the list leaves no hole, and nothing is known of one further.
+            if r.number(target.kids[1]) is .Some(x) { if x >= items.to_f64() || x < 1.0 { continue } }
+            if r.filled_again(d, target.kids[1]) || !r.counted_after(all, n) { continue }
+            if !r.cut_in_the_middle(n, target.kids[1], d) { continue }
+            let key_text = r.short_expr(target.kids[1])
+            r.trap(n, name, "vider une case laisse un trou : la longueur de « $name », lue ligne ${r.tree.nodes[at].line}, peut s'arrêter là", "table.remove($name, $key_text)")
+            return
+        }
+    }
+    if by_name && !grows && !odd { r.trap(at, name, "« $name » est rangée par nom, pas par numéro : sa longueur reste 0", count) }
+}
+
+// `list[i] = …` somewhere, for this same key, or for any key that is not the end.
+pub fn Reader.filled_again(r: Reader, d: u64, key: u64) -> bool {
+    let wanted = if key == NO_MEMBER { "" } else { r.expr(key) }
+    for node in r.tree.nodes {
+        if node.kind != .Assign { continue }
+        let (to, what) = (r.tree.nodes[node.kids[0]].kids.clone(), r.tree.nodes[node.kids[1]].kids.clone())
+        for i in 0..to.len() {
+            if r.tree.nodes[to[i]].kind != .Index || !r.is_variable(r.tree.nodes[to[i]].kids[0], d) { continue }
+            if i < what.len() { if r.tree.nodes[what[i]].kind == .Nil { continue } }
+            if key == NO_MEMBER || r.expr(r.tree.nodes[to[i]].kids[1]) == wanted { return true }
+        }
+    }
+    false
+}
+
+// Is the list counted once it has its hole? Before, its length was right.
+pub fn Reader.counted_after(mut r: Reader, all: Vec<u64>, n: u64) -> bool {
+    for one in all {
+        if r.tree.nodes[one].line > r.tree.nodes[n].line { return true }
+        let up = r.above(one)
+        while up != NO_MEMBER { if r.tree.nodes[up].kind is .Func | .While | .Repeat { return true }; up = r.above(up) }
+    }
+    false
+}
+
+// A list in a variable that no key but a number ever fills.
+pub fn Reader.only_inserted(mut r: Reader, n: u64) -> bool {
+    let m = r.bare(n)
+    if r.tree.nodes[m].kind != .Name || r.b.decl[m] < 0 { return false }
+    let d = r.b.decl[m].to_u64()
+    if r.b.vars[d].loose || !r.b.vars[d].mixed { return false }
+    for i in 0..r.tree.nodes.len() {
+        if r.tree.nodes[i].kind != .Assign { continue }
+        for to in r.tree.nodes[r.tree.nodes[i].kids[0]].kids.clone() {
+            let target = r.tree.nodes[to].clone()
+            if target.kind == .Index { if r.is_variable(target.kids[0], d) { return false } }
+        }
+    }
+    true
+}
+
+pub fn Reader.is_variable(r: Reader, n: u64, d: u64) -> bool { let m = r.bare(n); r.tree.nodes[m].kind == .Name && r.b.decl[m] == d.to_i64() }
+pub fn Reader.is_user_id(r: Reader, n: u64) -> bool { let m = r.origin(n); r.tree.nodes[m].kind == .Field && r.tree.nodes[m].text == "UserId" }
+
+// `list[3] = nil`, and not `list[#list] = nil` nor a loop that empties it all.
+pub fn Reader.cut_in_the_middle(mut r: Reader, n: u64, key: u64, d: u64) -> bool {
+    let m = r.bare(key)
+    let node = r.tree.nodes[m].clone()
+    if node.kind == .Name {
+        let k = r.b.decl[m]
+        if k < 0 { return false }
+        let v = r.b.vars[k.to_u64()].clone()
+        if v.changed || v.sources.len() != 1 { return false }
+        // A place received by a function, the one of a click or of a slot.
+        if !(v.sources[0] is .Param { .. }) { return false }
+    } else if node.kind != .Number { return false }
+    let up = r.above(n)
+    while up != NO_MEMBER {
+        if r.tree.nodes[up].kind is .ForNum | .ForIn | .While | .Repeat { return false }
+        up = r.above(up)
+    }
+    true
+}
+
+// ---- Without end ----
+
+// Calls that give the hand back at once. Of any other, nothing is known.
+pub fn Reader.may_wait(mut r: Reader, n: u64, depth: u64) -> bool {
+    for one in r.under(n, false) {
+        let node = r.tree.nodes[one].clone()
+        if node.kind == .Method {
+            let of = r.type_of(node.kids[0])
+            if of.is_a != .Object || of.claimed { return true }
+            if r.table.member(of.id, node.text) is .Some(m) { if r.table.members[m].yields { return true } } else { return true }
+        }
+        if node.kind != .Call { continue }
+        let head = r.tree.nodes[node.kids[0]].clone()
+        if head.kind == .Name {
+            let d = r.b.decl[node.kids[0]]
+            if d < 0 { if r.b.globals.contains(head.text) || !among(QUICK, head.text) { return true }; continue }
+            let v = r.b.vars[d.to_u64()].clone()
+            if v.func < 0 || v.changed || depth > 3 { return true }
+            let body = r.tree.nodes[r.b.funcs[v.func.to_u64()].n].kids[1]
+            if r.may_wait(body, depth + 1) { return true }
+            continue
+        }
+        if head.kind != .Field { return true }
+        let of = r.type_of(head.kids[0])
+        if of.is_a != .Root { return true }
+        if among(["task", "coroutine"], r.table.things[of.id].name) { return true }
+    }
+    false
+}
+
+priv const QUICK: [str; 17] = ["print", "warn", "pairs", "ipairs", "next", "tostring", "tonumber", "type", "typeof", "select", "rawget", "rawset", "rawequal", "rawlen", "unpack", "tick", "time"]
+
+// Does something in this body leave the loop?
+pub fn Reader.way_out(r: Reader, n: u64) -> bool {
+    for one in r.under(n, false) {
+        let node = r.tree.nodes[one]
+        if node.kind is .Return | .Break { return true }
+        if node.kind == .Call { let head = r.tree.nodes[node.kids[0]]; if head.kind == .Name && head.text == "error" { return true } }
+    }
+    false
+}
+
+pub fn Reader.endless(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    if node.line == 0 { return }
+    let (asks, body) = if node.kind == .While { (r.bare(node.kids[0]), node.kids[1]) } else { (r.bare(node.kids[1]), node.kids[0]) }
+    let always = r.tree.nodes[asks].kind == (if node.kind == .While { .True } else { .False })
+    // `repeat … until true` runs once, `while false` never.
+    if r.tree.nodes[asks].kind is .True | .False && !always { return }
+    let empty = true
+    for k in r.tree.nodes[body].kids { if !(r.tree.nodes[k].kind is .Comment | .Blank) { empty = false } }
+    // Nothing in the loop can change what it asks.
+    if !always && (!empty || r.calls_something(asks)) { return }
+    if always && r.way_out(body) { return }
+    if r.may_wait(body, 0) { return }
+    r.trap(n, if node.kind == .While { "while" } else if r.blood { "loop" } else { "repeat" }, "cette boucle n'attend jamais : le jeu se fige, puis Roblox arrête le script", if always { "task.wait() dans la boucle" } else { if r.blood { "while … { task.wait() }" } else { "while … do task.wait() end" } })
+}
+
+pub fn Reader.calls_something(r: Reader, n: u64) -> bool {
+    for one in r.under(n, false) { if r.tree.nodes[one].kind is .Call | .Method { return true } }
+    false
+}
+
+// Names that Roblox makes by itself, and that no file of a game says; then the
+// folder that `studio build` makes.
+priv const BY_ROBLOX: [str; 23] = [
+    "Models"
+    "PlayerModule", "ControlModule", "CameraModule", "PlayerScriptsLoader", "RbxCharacterSounds", "DefaultChatSystemChatEvents", "SayMessageRequest", "OnMessageDoneFiltering", "RBXGeneral", "RBXSystem"
+    "TextChannels", "TextChatCommands", "BubbleChat", "ChatScript", "TouchGui", "TouchControlFrame", "JumpButton", "Freecam", "StarterGear", "Body Colors", "Shirt Graphic", "Root"
+]
+
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// `WaitForChild("Gate")` with no time, for a name that nothing in the whole game gives.
+pub fn Reader.waits_for_nobody(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    if !r.game.whole || r.game.sealed || r.game.brought || node.line == 0 || node.text != "WaitForChild" || node.kids.len() != 2 || r.guarded > 0 { return }
+    let name = r.text(node.kids[1])
+    if name.is_empty() || among(COMMON, name) || among(BY_ROBLOX, name) || r.table.classes.contains(name) || r.game.given.contains(name) || r.game.written.contains(name) { return }
+    // What is under a character comes from the avatar of the player.
+    let owner = std.text.ascii_lower_str(r.expr(node.kids[0]))
+    for word in ["char", "avatar", "rig"] { if owner.contains(word) { return } }
+    // `"P" .. i`, `tostring(i)`, and a name taken from an enumeration.
+    let stem = name.clone()
+    while !stem.is_empty() && digit(stem.byte(stem.len() - 1)) { stem = stem[0..stem.len() - 1].clone() }
+    if stem.is_empty() || r.game.said.contains(stem) { return }
+    for e in r.table.enums { for i in e.items { if i.name == name { return } } }
+    // The parts of a character: `LeftUpperArm`, `RightWrist`.
+    for part in ["Left", "Right", "Upper", "Lower", "Attachment"] { if name.starts_with(part) || name.ends_with(part) { return } }
+    // A tool may have made the name from a word of the map: `Mine` gives `Porte_Mine`.
+    let low = std.text.ascii_lower_str(name)
+    for w in r.game.outside.items_view() { if w == name || (w.len() > 2 && (low.contains(std.text.ascii_lower_str(w)) || std.text.ascii_lower_str(w).contains(low))) { return } }
+    // Said elsewhere, alone or as the beginning of a longer name.
+    for one in r.game.said.keys_view() { if one.len() > 1 && name.contains(one) || one.contains(name) { return } }
+    r.trap(n, name, "rien dans le jeu ne s'appelle « $name » : ce script attend pour toujours", "créer « $name », corriger son nom, ou donner une durée : WaitForChild(\"$name\", 5)")
+}
+
+// ---- A listener that is never cut ----
+
+// Events that come again and again.
+priv const OFTEN: [str; 23] = [
+    "PlayerAdded", "CharacterAdded", "Touched", "TouchEnded", "Activated", "MouseButton1Click", "MouseButton1Down", "MouseClick", "Triggered", "OnServerEvent", "Equipped"
+    "ChildAdded", "DescendantAdded", "Heartbeat", "Stepped", "RenderStepped", "PreRender", "PreSimulation", "PostSimulation", "InputBegan", "InputEnded", "Chatted", "Changed"
+]
+
+pub fn Reader.comes_often(mut r: Reader, f: u64, depth: u64) -> str {
+    if depth > 4 { return "" }
+    for listen in r.b.funcs[f].told.clone() {
+        let node = r.tree.nodes[listen].clone()
+        let event = r.tree.nodes[node.kids[0]].clone()
+        if event.kind == .Field { if r.ends_itself(r.b.funcs[f].n, r.expr(event.kids[0])) { continue } }
+        if node.text != "Once" && event.kind == .Field && among(OFTEN, event.text) { return event.text.clone() }
+    }
+    for call in r.b.funcs[f].calls.clone() { let why = r.often_at(call, depth + 1); if !why.is_empty() { return why } }
+    ""
+}
+
+// The event that runs this place again and again, or "".
+pub fn Reader.often_at(mut r: Reader, n: u64, depth: u64) -> str {
+    let (last, up) = (n, r.above(n))
+    while up != NO_MEMBER {
+        let node = r.tree.nodes[up].clone()
+        if node.kind == .If { if node.kids[0] != last && r.picks_one(node.kids[0], node.kids[1] == last) { return "" } }
+        if node.kind == .Block { for k in node.kids {
+            if k == last { break }
+            let one = r.tree.nodes[k].clone()
+            if one.kind == .If && one.kids.len() == 2 { if r.leaves(one.kids[1]) && r.picks_one(one.kids[0], false) { return "" } }
+        } }
+        if node.kind == .Func {
+            if r.b.of_node.lookup(up) is .Some(f) { let why = r.comes_often(f, depth); if !why.is_empty() { return why } }
+        }
+        last = up
+        up = r.above(up)
+    }
+    ""
+}
+
+// The function cuts what calls it, or destroys it: it runs once.
+pub fn Reader.ends_itself(r: Reader, func: u64, owner: str) -> bool {
+    for one in r.under(func, true) {
+        let node = r.tree.nodes[one]
+        if node.kind != .Method { continue }
+        if node.text == "Disconnect" || node.text == "disconnect" { return true }
+        if node.text == "Destroy" && !owner.is_empty() && r.expr(node.kids[0]) == owner { return true }
+    }
+    false
+}
+
+// Does this test, when it is `yes`, let only some calls go on? A flag that goes up once,
+// a comparison, something asked outside. Not a value of the function itself
+// (`if data`), nor a flag that is put down again.
+pub fn Reader.picks_one(mut r: Reader, n: u64, yes: bool) -> bool {
+    let m = r.bare(n)
+    let node = r.tree.nodes[m].clone()
+    if node.kind == .Unary && node.text == "not" { return r.picks_one(node.kids[0], !yes) }
+    if node.kind == .Binary && (node.text == "and" || node.text == "or") { return r.picks_one(node.kids[0], yes) || r.picks_one(node.kids[1], yes) }
+    if node.kind != .Name || r.b.decl[m] < 0 {
+        // `player.Character == nil` is asked of each player.
+        if node.kind == .Binary { for k in node.kids { if r.tree.nodes[r.bare(k)].kind == .Nil { return false } } }
+        return true
+    }
+    let d = r.b.decl[m]
+    let (raised, lowered, other) = (0u64, 0u64, false)
+    for s in r.b.vars[d.to_u64()].sources {
+        if s is .Value { n: v } { if r.tree.nodes[v].kind == .True { raised += 1 } else if r.tree.nodes[v].kind is .False | .Nil { lowered += 1 } else { other = true } } else { other = true }
+    }
+    if !other { return raised > 0 && lowered <= 1 && !yes }
+    // Made inside the function that runs: a new one each time.
+    let up = r.above(m)
+    while up != NO_MEMBER && r.tree.nodes[up].kind != .Func { up = r.above(up) }
+    if up == NO_MEMBER { return true }
+    for one in r.under(up, true) {
+        if r.tree.nodes[one].kind != .Name || r.b.decl[one] != d { continue }
+        if r.tree.nodes[r.above(one)].kind is .Names | .Params { return false }
+    }
+    true
+}
+
+/// `n`: the call to Connect whose answer is lost.
+pub fn Reader.never_cut(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    if node.kind != .Method || node.line == 0 || !among(["Connect", "ConnectParallel", "connect"], node.text) { return }
+    let event = r.tree.nodes[node.kids[0]].clone()
+    if event.kind != .Field { return }
+    let of = r.type_of(event.kids[0])
+    // What lives as long as the game: its listeners are never freed by Destroy.
+    if of.is_a != .Object || of.claimed || !r.table.things[of.id].service { return }
+    if r.type_of(node.kids[0]).is_a != .Signal { return }
+    let why = r.often_at(n, 0)
+    if why.is_empty() { return }
+    let whole = "${r.table.things[of.id].name}.${event.text}"
+    r.trap(n, whole, "chaque $why ajoute une écoute de $whole, et aucune ne s'arrête : le jeu ralentit de plus en plus", if r.blood { "let link = ${r.short_expr(node.kids[0])}.Connect(f), puis link.Disconnect() quand c'est fini" } else { "local link = ${r.short_expr(node.kids[0])}:Connect(f), puis link:Disconnect() quand c'est fini" })
+}
+
+// `local link = event:Connect(f)`, and `link` is never said again.
+pub fn Reader.lost_link(mut r: Reader, n: u64) {
+    let kids = r.tree.nodes[n].kids.clone()
+    let (names, values) = (r.tree.nodes[kids[0]].kids.clone(), r.tree.nodes[kids[1]].kids.clone())
+    if names.len() != 1 || values.len() != 1 || r.tree.nodes[values[0]].kind != .Method { return }
+    if !among(LISTENS, r.tree.nodes[values[0]].text) { return }
+    let d = r.b.decl[names[0]]
+    for i in 0..r.tree.nodes.len() { if r.b.decl[i] == d && i != names[0] { return } }
+    r.never_cut(values[0])
+}

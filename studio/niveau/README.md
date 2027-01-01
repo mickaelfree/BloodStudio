@@ -41,21 +41,53 @@ Les pixels sont posés en blocs dans la carte et sur l'écran de chaque joueur :
 
 Réglages : `code/shared/CoteSettings.blood`.
 
+## Un monde
+
+```sh
+build/studio niveau studio/niveau/exemples/LaLanterneVolee.niveau              # essaie et juge, n'écrit rien
+build/studio niveau studio/niveau/exemples/LaLanterneVolee.niveau games/Lanterne
+build/studio niveau graine 42 3 grotte > mine.niveau                           # un niveau tiré d'un nombre
+```
+
+Une ligne `pays` suffit : les niveaux vont alors sur une carte où l'on choisit, trois pays et douze niveaux dans l'exemple. Ennemis qui marchent, volent, chargent ou tirent, plateformes, dalles, ressorts, courants, échelles, clefs, portes, secrets, un gardien par pays, deux pouvoirs à gagner. `studio niveau` seul donne les lettres.
+
+**Une seule règle du jeu.** `lettres/corps.blood` fait bouger le corps, en nombres entiers, soixante fois par seconde. Le studio le compile pour la preuve ; le jeu reçoit le même fichier, pour l'écran et pour le serveur. Après un changement, recopier son texte dans `corps_texte.blood` (un essai le rappelle).
+
+**Le serveur rejoue les touches.** Un écran n'envoie que ses touches. Pièces, drapeau, secret, pouvoir et temps sont trouvés par le serveur, à soixante pas par seconde au plus. Le corps de Roblox attend, tenu, derrière le ciel.
+
+**Le faux joueur** (`lettres/cherche.blood`) cherche les touches qui finissent le niveau, avec ennemis et gardien, en changeant d'idée dix fois par seconde au plus. Il faut :
+
+| | |
+| --- | --- |
+| finir avec les pouvoirs promis, aucun sans ligne `avec` | sinon refusé, avec la ligne et la colonne du plus loin atteint |
+| finir aussi en courant 8 % moins vite et en sautant 4 % moins fort | « trop juste » |
+| finir avec les pouvoirs gagnés avant | la partie `play/Monde.play` est faite de ces touches |
+| toucher chaque pièce, secret et pouvoir | `plus_tard` et `secret` disent ce qui demande un pouvoir de plus |
+
+**Le juge** (`lettres/juge.blood`) rejoue chaque seconde avec douze mains en avance ou en retard. `courbe` dit combien tombent, `avis` nomme les pics, les endroits morts, ce qui est court ou long.
+
+Réglages du saut, du bord pardonné, de l'appui en avance, de la caméra et des vies : `code/shared/CoteSettings.blood`. Changer `Body` sort de ce qui est prouvé.
+
 ## Fichiers
 
 | Fichier | Rôle |
 | --- | --- |
-| `main.blood` `guide.blood` | la commande et son aide |
+| `main.blood` `monde.blood` `guide.blood` | la commande et son aide |
 | `lettres/lire.blood` `carte.blood` | lire le texte ; mettre les niveaux bout à bout |
-| `lettres/sauts.blood` | la preuve |
+| `lettres/sauts.blood` | la preuve des niveaux bout à bout |
 | `lettres/dessins.blood` | les trois décors, les deux héros, des pixels aux blocs |
 | `lettres/cote.blood` | scripts et boutons |
 | `lettres/ecrire.blood` `faire.blood` | carte, réglages, parties ; tous les fichiers |
 | `lettres/etapes.blood` | d'un obby à des niveaux |
+| `lettres/monde.blood` | lire un monde |
+| `lettres/corps.blood` `corps_texte.blood` | les règles, et leur texte pour le jeu |
+| `lettres/cherche.blood` `juge.blood` `graine.blood` | faux joueur, juge, niveaux tirés d'un nombre |
+| `lettres/monde_serveur.blood` `monde_ecran.blood` `monde_carte.blood` | les scripts et les écrans du jeu |
+| `lettres/monde_dessins.blood` `monde_ecrire.blood` | `pixels/Monde.pixel` ; tous les fichiers du jeu |
 
 `lettres` est un paquet à part, car `studio variant` s'en sert : un programme ne peut pas être dans les `deps` d'un autre.
 
-Essais : `cd studio && blood test variant niveau` (prend aussi `lettres`).
+Essais : `cd studio && blood test niveau` ; `blood test variant` après un changement dans `lettres`.
 
 ## Limites
 
@@ -66,3 +98,8 @@ Essais : `cd studio && blood test variant niveau` (prend aussi `lettres`).
 - La fenêtre et `studio replay` dessinent leur figure par-dessus le héros, même quand un script l'a rendue transparente.
 - La miniature et la bande-annonce de `studio make` cadrent mal une carte aussi longue : leur caméra ne connaît pas encore la vue de côté. Les images justes viennent de la fenêtre, `--gestes` et `--image`.
 - Dans une variante, un dessin changé dans `pixels/` est gardé, mais la carte n'est pas repeinte.
+- Un monde : lire les temps des amis d'un autre serveur passe par `GetFriendsAsync`, que le simulateur n'a pas. Entre amis du même serveur, c'est prouvé.
+- Un monde : « on n'arrive pas » veut dire que le faux joueur a essayé 60 000 états, deux fois. Ce n'est pas une preuve d'impossible.
+- Un monde : un trou d'où l'on ne ressort ni vivant ni mort n'est pas signalé. Le bouton Carte en sort.
+- Un monde : un objet de la boutique qui fait courir ou sauter plus n'est pas prouvé, et son temps n'est pas gardé.
+- Un monde : `studio robot` et `studio balance` ne connaissent que l'obby de la fiche ; ils disent à tort qu'il n'y a rien à ramasser. `studio ux` compte les douze niveaux de la carte comme douze boutons de trop.

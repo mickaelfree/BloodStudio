@@ -20,14 +20,18 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Choisir | toucher l'objet, ou sa ligne | Tab jusqu'à la liste, puis Haut et Bas |
 | En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; Maj et tirer dans la scène : un cadre ; bouton En choisir plusieurs, pour le doigt | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
 | Déplacer (D) | tirer l'objet choisi ou une flèche X, Y, Z ; Maj : en hauteur | flèches, Page ; Maj : 5 studs |
-| Tourner (T) | tirer l'objet à droite ou à gauche ; boutons Gauche, Droite | Gauche, Droite |
-| Agrandir (G) | tirer une flèche : ce côté seul bouge | flèches, Page |
+| Tourner (T) | tirer l'objet à droite ou à gauche ; boutons Gauche, Droite ; une flèche X, Y ou Z : autour d'elle | Gauche, Droite |
+| Agrandir (G) | six poignées, X Y Z et −X −Y −Z : chacune tire son côté, l'autre ne bouge pas | flèches, Page |
+| Changer le pas de l'outil : un pour la place, un pour la taille, un pour l'angle | bouton Pas, en bas de la scène | P, Maj P ; ou Ctrl K, « pas 2 », « pas taille 4 », « pas angle 15 » |
+| Trouver une commande ou un objet par son nom | Plus, Chercher | Ctrl K, des mots, Entrée |
 | Régler | toucher une valeur, l'écrire ; boutons − et + dessous | Tab, Entrée ; Haut et Bas changent un nombre |
 | Caméra | tirer la scène ; bouton droit : glisser ; molette ; − + Cadrer | C cadrer, + et − ; Ctrl et flèches : tourner |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
 | Copier, couper, coller, même dans une autre carte ou un autre jeu | boutons Copier, Coller | Ctrl C, X, V |
 | Doubler à côté, supprimer | boutons | Ctrl D, Suppr |
 | Ajouter | bouton Ajouter, puis toucher la scène ; Maj : plusieurs | A ; flèches, T tourner, Entrée poser, Échap laisser |
+| Poser en ligne, ou en semis | boutons En ligne, En semis, puis tirer ; Écart change la distance | L ou M, Entrée, flèches, Entrée |
+| Suivre la pente, ou rester droit | bouton Penché / Droit | N |
 | Chercher dans la liste | la case au-dessus | |
 | Changer de carte ou de dossier | réglage Dans : écrire le nom | Tab, Entrée |
 | Aller à ce qu'un objet nomme (bouts d'une corde, bloc principal, ce qui le tient) | bouton sous ses réglages, jeu reçu | Tab, Entrée |
@@ -43,7 +47,7 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 
 Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour de leur milieu, doubler, copier, couper, coller, supprimer, et les réglages qu'ils ont tous. Agrandir en change un à la fois. Annuler une suppression choisit de nouveau ce qui revient.
 
-Un pas vaut 0,5 stud ; en tirant avec Ctrl, 0,1. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
+Le pas vaut 0,5 stud et 90° au départ ; en tirant avec Ctrl, un cinquième de pas, ou 1°. Avec Maj, les flèches font dix pas. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
 
 ### En jeu
 
@@ -71,6 +75,29 @@ Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son
 ### Ajouter
 
 Un bloc, un départ, un siège, un modèle du jeu : il suit la main, puis se pose, en un seul changement. Les mots cherchés passent par `studio find` ; un modèle trouvé arrive dans la main, un morceau de jeu (`studio add`) arrive avec ses fichiers. Annuler enlève aussi ces fichiers tant que personne ne les a changés, même après avoir fermé la fenêtre ; une conversion de scripts aussi. Ils sont gardés dans `.studio/desk.json`, sur cet ordinateur seulement : quarante au plus, 64 Mio en tout, les plus anciens oubliés.
+
+Sur une pente, l'objet se penche comme le sol, à l'endroit exact de la souris ; sur un mur, il reste droit. En ligne, chaque pièce regarde le long de la ligne : une clôture se suit. En semis, chaque pièce a son angle, toujours le même pour les mêmes gestes. Rien n'est posé sur un modèle, sur un mur ou dans le vide. Soixante au plus, un seul changement, une seule annulation.
+
+### Chercher une commande
+
+Ctrl K, puis des mots, sans accents ni ordre : « nuit », « semis », « poser tree », « aller à rocher », « sapin » (puis le catalogue). Avec un nombre : `pas 2`, `pas taille 4`, `pas angle 15`, `écart 6`, `tourner 30` (autour de Y), `pencher 10` (X), `rouler 10` (Z). Haut, Bas, Entrée ; Échap ferme.
+
+### Les angles
+
+Un jeu reçu garde tout angle. Dans un jeu écrit ici, cela dépend des outils du studio : la fenêtre leur demande à l'ouverture, sans rien écrire. S'ils ne gardent que des quarts de tour, un autre angle est refusé et c'est dit ; la pose reste droite et les flèches pour tourner ne se montrent pas. Le correctif qui les fait garder est `studio/scene/a-brancher.patch`, de la tâche `carte-libre`.
+
+### Lumière, armes, vitrine, niveaux
+
+Bouton Plus, ou Ctrl K.
+
+| Page | Ce qu'elle fait | Programme |
+| --- | --- | --- |
+| Lumière et style | une ambiance change la scène tout de suite ; un style change tout le jeu, essayé d'abord sur une copie | `studio theme` |
+| Armes | famille, élément, rang : la voir, en voir une autre, puis Dans le jeu : elle rejoint `armes/Jeu.armes`, avec celles du kit `armes` | `bloodstudio-armes` |
+| Vitrine | l'icône et les quatre miniatures, regardées ici | `studio vitrine` |
+| Niveau de côté | la scène vue de côté ; un carreau se choisit, puis se peint dans la scène. Le jeu est refait au bout du trait ; un passage que personne ne peut prendre est refusé et rien n'est écrit | `studio niveau` |
+
+Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
 ### Ouvrir, créer, recevoir
 
@@ -189,6 +216,8 @@ La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une c
 
 ## Sans écran
 
+Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`.
+
 `--gestes` suit un fichier, une ligne par geste, et rend une ligne de JSON (révision, objet choisi, annulations possibles). `--image` dessine la fenêtre. `--note FICHIER` écrit, dans ce même format, ce qu'une personne fait dans la vraie fenêtre. `--main` fait suivre le fichier par une souris et un clavier d'essai (XTEST) dans la vraie fenêtre ; `--image` relit alors l'écran.
 
 ```
@@ -251,6 +280,9 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 - Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
 - Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
 - La ligne de Blood d'une erreur en marche est retrouvée par les mots de la ligne de Luau. Sans ressemblance suffisante, la ligne de Luau est dite, et rien n'est marqué.
+- Une flèche qui vient droit vers l'œil ne se montre pas : tourner la vue la rend.
+- Le sol d'une ligne ou d'un semis est vu d'en haut, depuis le départ : sous un toit ou dans une grotte, des places manquent.
+- La fenêtre attend pendant qu'un style (1 à 3 secondes), une arme mise dans le jeu (5 secondes) ou un trait de niveau (1,5 seconde) s'écrit. Une ambiance est refusée dans un jeu dont la lumière vient d'un script : elle se change dans `AmbianceSettings`.
 - Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
@@ -274,6 +306,10 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
 | `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
 | `bench.blood` | les outils ajoutés, et l'envoi |
+| `free.blood` | angles, pas, et le sol sous la souris |
+| `sow.blood` | en ligne, en semis |
+| `seek.blood` | les commandes par leur nom |
+| `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
 | `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
 | `files.blood` | ouvrir, créer, copier, recevoir |
