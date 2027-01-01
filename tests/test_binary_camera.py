@@ -90,7 +90,7 @@ def build_blood(work, exe):
         shutil.copyfile(source, work / "scene" / source.name)
     (work / "probe").mkdir()
     (work / "workspace.blood").write_text(
-        'Workspace { members: ["probe", "scene"], toolchain: "0.0.26" }\n')
+        'Workspace { members: ["probe", "scene"], toolchain: "0.0.29" }\n')
     (work / "probe/package.blood").write_text(
         'Package { name: "probe", entry: "probe.main", caps: [.Stdio], '
         'deps: [Dep { name: "scene" }] }\n')
@@ -124,7 +124,7 @@ class CameraParityTests(unittest.TestCase):
         self.assertAlmostEqual(expected((30, 0, 0, 1, 1, 0, 0))[0], 29.8, places=5)
 
     @unittest.skipUnless(shutil.which("rustc") and shutil.which("blood"),
-                         "requires rustc and Blood 0.0.26")
+                         "requires rustc and Blood 0.0.29")
     def test_release_orbit(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

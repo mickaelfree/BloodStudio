@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The play that stays open, as in docs/PLAY.md, and the player who opens every menu.
+namespace ux
+
+priv const WHO: str = "Joueur"
+/// Most buttons pressed on one device, and most menus one behind the other.
+priv const CLICKS: u64 = 90
+priv const DEPTH: u64 = 5
+
+pub linear struct Live {
+    child: std.sys.IoChild,
+    rest: std.bytes.Bytes,
+    at: u64,
+    rows: Map<i64, Item>,
+    errors: Vec<str>,
+    /// Lines of the last answer that changed the screen, then those that said something.
+    changed: u64, said: u64,
+}
+
+fn Live.open(engine: str, program: str, d: Device) -> Live needs { std.sys.Process } fails { BadPlay } {
+    let cmd = std.sys.argv_command([engine.clone(), "--live", "--game"])
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => fail BadPlay { reason: "bloodstudio-luau est introuvable : make game-tools" } }
+    let l = Live { child: move child, rest: std.bytes.Bytes.new(), at: 0, rows: Map.new<i64, Item>(), errors: [], changed: 0, said: 0 }
+    let ready = try {
+        l.send("program ${program.len()}\n")?
+        l.send(program)?
+        l.send("screen\t${num(d.w)}\t${num(d.h)}\njoin\t$WHO\t0\t5\t0\n")?
+        for _n in 0..5 { l.step("1")? }
+        // A loading picture hides the game: wait for its end, 30 s at most.
+        let waited: u64 = 5
+        while waited < 30 && loading(l.shot(), d) { l.step("1")?; waited += 1 }
+        l.look()?
+    }
+    match ready {
+        .Ok(_) => l,
+        .Err(e) => { l.close(); fail e },
+    }
+}
+
+fn Live.close(move l: Live) needs { std.sys.Process } {
+    let Live { child, .. } = move l
+    std.sys.IoChild.abort(move child)
+}
+
+fn Live.send(mut l: Live, orders: str) fails { BadPlay } {
+    l.child.write_all(std.bytes.of_str(orders)) catch { std.sys.IoError { .. } => fail BadPlay { reason: "la partie ne répond plus" } }
+}
+
+/// One line of the answer, without its end.
+fn Live.line(mut l: Live) -> str fails { BadPlay } {
+    let from = l.at
+    while true {
+        let all = l.rest.view_of()
+        while from < all.len() && all[from] != 10 { from += 1 }
+        if from < all.len() {
+            let out = std.text.from_utf8_slice(all[l.at..from]) ?? ""
+            l.at = from + 1
+            return out
+        }
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(all[l.at..all.len()])
+        from -= l.at
+        l.at = 0
+        l.rest = move kept
+        if (l.child.read_stdout_some(mut l.rest) ?? 0) == 0 { fail BadPlay { reason: "la partie s'est arrêtée" } }
+    }
+    ""
+}
+
+/// Let time pass, and keep what the screen has become.
+fn Live.step(mut l: Live, seconds: str) fails { BadPlay } {
+    l.send("step\t$seconds\n")?
+    l.changed = 0
+    l.said = 0
+    while true {
+        let line = l.line()?
+        if line == "." { break }
+        if line.starts_with("gui\t") {
+            l.changed += 1
+            let f = line.split("\t")
+            let item = item_of(f)?
+            if l.rows.lookup(item.id) is .Some(old) { item = told(item, old) }
+            l.rows.insert(item.id, item)
+        }
+        else if line.starts_with("gone\t") {
+            let id = whole(line[5..line.len()])
+            if id >= 1_000_000_000 { l.changed += 1 }
+            let _ = l.rows.remove(id)
+        }
+        else if line.starts_with("ux\t") {
+            let f = line.split("\t")
+            if f.len() < 19 { continue }
+            if l.rows.lookup(whole(f[1])) is .Some(item) {
+                item.path = f[2].clone(); item.class = f[3].clone(); item.flags = f[4].clone()
+                item.insets = f[5].clone(); item.scroll = f[6].clone(); item.layout = f[7].clone()
+                item.sizes = [real(f[8]), real(f[9]), real(f[10]), real(f[11])]
+                item.place = [real(f[12]), real(f[13]), real(f[14]), real(f[15])]
+                item.anchor = [real(f[16]), real(f[17])]
+                item.letters = real(f[18])
+                l.rows.insert(item.id, item)
+            }
+        }
+        else if line.starts_with("log\t") {
+            l.said += 1
+            if line.starts_with("log\terror\t") {
+                let text = line[10..line.len()].clone()
+                if l.errors.len() < 20 && !l.errors.contains(text) { l.errors.push(text) }
+            }
+        }
+        else if line.starts_with("fail\t") { fail BadPlay { reason: line[5..line.len()].clone() } }
+    }
+}
+
+/// Ask the probe for the names of what is shown.
+fn Live.look(mut l: Live) fails { BadPlay } {
+    l.send("ux\n")?
+    let (changed, said) = (l.changed, l.said)
+    l.step("0")?
+    l.changed += changed
+    l.said += said
+}
+
+fn Live.shot(l: Live) -> Shot {
+    let items = Vec.new<Item>()
+    for id in l.rows.keys_view() { if l.rows.lookup(id) is .Some(i) { items.push(i) } }
+    items.sort_by({ (a: Item, b: Item) -> std.Ordering => a.order.cmp(b.order) })
+    Shot { items }
+}
+
+priv fn whole(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
+priv fn real(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+priv fn told(new: Item, old: Item) -> Item {
+    Item { path: old.path.clone(), class: old.class.clone(), flags: old.flags.clone(), insets: old.insets.clone(), scroll: old.scroll.clone(),
+        layout: old.layout.clone(), sizes: old.sizes, place: old.place, anchor: old.anchor, letters: old.letters, ..new.clone() }
+}
+
+priv fn plain_text(s: str) -> str {
+    if !s.contains("\\") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) != 92 { i += 1; continue }
+        out.push(s[from..i])
+        let c = s.byte(i + 1)
+        out.push(if c == 110 { "\n" } else if c == 116 { "\t" } else { "\\" })
+        i += 2
+        from = i
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn box_of(f: Vec<str>, n: u64) -> Box { Box { x: real(f[n]), y: real(f[n + 1]), w: real(f[n + 2]), h: real(f[n + 3]) } }
+priv fn tint_of(f: Vec<str>, n: u64) -> Tint { Tint { r: real(f[n]), g: real(f[n + 1]), b: real(f[n + 2]) } }
+
+/// The cells of a `gui` line: docs/PLAY.md, then the top of existing_gui.blood.
+fn item_of(f: Vec<str>) -> Item fails { BadPlay } {
+    if f.len() < 46 { fail BadPlay { reason: "ligne gui trop courte" } }
+    Item {
+        id: whole(f[1]), order: whole(f[2]), seen: box_of(f, 3), kind: f[7].clone(), back: tint_of(f, 8), clear: real(f[11]), ink: tint_of(f, 12), faint: real(f[15]),
+        size: real(f[16]), radius: real(f[17]), click: whole(f[18]), text: plain_text(f[19]), whole: box_of(f, 20), clip: box_of(f, 24),
+        ax: real(f[28]) / 2.0, ay: real(f[29]) / 2.0, mode: whole(f[30]), bold: real(f[31]) >= 600.0,
+        edge: tint_of(f, 32), edge_clear: real(f[35]), edge_w: real(f[36]), rim: tint_of(f, 37), rim_clear: real(f[40]), rim_w: real(f[41]),
+        left: real(f[42]), top: real(f[43]), right: real(f[44]), under: real(f[45]),
+        path: "", class: "", flags: "", insets: "", scroll: "", layout: "",
+        sizes: [0.0, 0.0, 0.0, 0.0], place: [0.0, 0.0, 0.0, 0.0], anchor: [0.0, 0.0], letters: 0.0,
+    }
+}
+
+priv fn full(b: Box, d: Device) -> bool { b.w * b.h >= d.w * (d.h - 58.0) * 0.9 }
+// Nothing to press, under something that fills the screen.
+priv fn loading(s: Shot, d: Device) -> bool {
+    let over = false
+    for i in s.items { if full(i.seen, d) && i.clear < 0.1 { over = true }; if i.click == 1 && i.class != "TextBox" { return false } }
+    over
+}
+
+/// Is the element under something else, at its middle? What it holds does not count.
+pub fn covered(s: Shot, n: u64, d: Device) -> bool {
+    let it = s.items[n]
+    let x = it.seen.x + it.seen.w / 2.0
+    let y = it.seen.y + it.seen.h / 2.0
+    for k in n + 1..s.items.len() {
+        let top = s.items[k]
+        if !top.seen.holds(x, y) || (!it.path.is_empty() && inside(top.path, it.path)) { continue }
+        if top.clear < 0.5 || (top.kind == "image" && top.faint < 0.5) || top.button() { return true }
+        // A dark glass over the whole game: a menu is open.
+        if full(top.seen, d) && top.clear < 0.95 { return true }
+    }
+    false
+}
+
+/// What a finger can press now.
+pub fn targets(s: Shot, root: str, d: Device) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for n in 0..s.items.len() {
+        let i = s.items[n]
+        if i.button() && !i.path.is_empty() && inside(i.path, root) && !covered(s, n, d) { out.push(n) }
+    }
+    out
+}
+
+pub fn closes(i: Item) -> bool {
+    let words = ["close", "fermer", "exit", "quit", "back", "retour", "cancel", "annuler"]
+    let name = lower(leaf(i.path))
+    let text = lower(i.text.trim())
+    for w in words { if name.contains(w) || text == w { return true } }
+    text == "x" || text == "×" || text == "✕" || text == "✖" || text == "❌" || name == "x"
+}
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b }) }
+    out.to_str() ?? ""
+}
+
+/// Rows of a list that do the same thing have the same name here, so that the
+/// player tries one and does not buy the whole shop.
+pub fn kind_of(i: Item) -> str {
+    if i.scroll.is_empty() { return i.path.clone() }
+    if !inside(i.path, i.scroll) || i.path == i.scroll { return i.path.clone() }
+    let rest = i.path[i.scroll.len() + 1..i.path.len()].clone().split("/")
+    if rest.len() < 2 { return i.path.clone() }
+    let out = "${i.scroll}/*"
+    for k in 1..rest.len() { out.push("/"); out.push(rest[k]) }
+    out
+}
+
+struct Trip { engine: str, program: str, out: Visit, done: Set<str>, same: Map<str, u64> }
+
+/// The whole game on one device.
+pub fn visit(engine: str, source: str, d: Device) -> Visit needs { std.sys.Process } fails { BadPlay } {
+    let program = probed(source, d)?
+    let t = Trip { engine: engine.clone(), program, out: Visit { device: d.clone(), screens: [], findings: [], clicks: 0, errors: [], full: true },
+        done: Set.new<str>(), same: Map.new<str, u64>() }
+    let l = Live.open(engine, t.program, d)?
+    let told = try {
+        t.out.screens.push(Screen { steps: [], name: "Jeu", root: "", game: true, shot: l.shot(), exits: [] })
+        t.walk(mut l, 0)?
+    }
+    let pairs = try { t.pairs(mut l)? }
+    t.out.errors = l.errors.clone()
+    l.close()
+    if pairs is .Err(e) { fail e }
+    match told { .Ok(_) => t.out, .Err(e) => fail e }
+}
+
+// Press again the buttons that lead to this screen, in a new play.
+fn Trip.again(mut t: Trip, mut l: Live, steps: Vec<str>) needs { std.sys.Process } fails { BadPlay } {
+    let fresh = Live.open(t.engine, t.program, t.out.device)?
+    let old = std.mem.replace(mut l, move fresh)
+    for e in old.errors { if !l.errors.contains(e) { l.errors.push(e.clone()) } }
+    old.close()
+    for path in steps { let _ = l.press(path)? }
+}
+
+// With one menu open, can the next one open over it?
+fn Trip.pairs(mut t: Trip, mut l: Live) needs { std.sys.Process } fails { BadPlay } {
+    let menus = Vec.new<Screen>()
+    for s in t.out.screens { if s.steps.len() == 1 && !s.root.is_empty() { menus.push(s.clone()) } }
+    if menus.len() < 2 { return }
+    for n in 0..std.num.min(menus.len(), 8) {
+        let a = menus[n].clone()
+        let b = menus[(n + 1) % menus.len()].clone()
+        t.again(mut l, a.steps)?
+        let s = l.shot()
+        let .Some(k) = s.find(b.steps[0]) else { continue }
+        if !s.shows(a.root) || covered(s, k, t.out.device) { continue }
+        let _ = l.press(b.steps[0])?
+        let now = l.shot()
+        if !now.shows(a.root) || !now.shows(b.root) { continue }
+        let (x, y) = (now.area(a.root), now.area(b.root))
+        if !x.meets(y, 4.0) { continue }
+        t.out.findings.push(Finding { level: .Middle, rule: "Chemin", code: "chemin.deux", key: "chemin.deux|${b.name}", each: ["", ""], device: t.out.device.name.clone(), screen: b.name.clone(), paths: [b.root.clone(), a.root.clone()], at: [y, x],
+            measure: "il s'ouvre par-dessus « ${a.name} », qui reste ouvert", want: "un seul menu à la fois", fix: "fermer l'autre menu à l'ouverture de celui-ci" })
+    }
+}
+
+/// Did it change something in 0.1 s, then in one second?
+fn Live.press(mut l: Live, path: str) -> (bool, bool) fails { BadPlay } {
+    let .Some(n) = l.shot().find(path) else { return (false, false) }
+    l.send("click\t$WHO\t${l.shot().items[n].id}\n")?
+    l.step("0.1")?
+    let soon = l.changed + l.said > 0
+    l.step("1")?
+    let late = l.changed + l.said > 0
+    l.look()?
+    (soon, late)
+}
+
+// The next button to try on this screen: a way out comes last.
+fn Trip.next(t: Trip, s: Shot, at: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    let here = t.out.screens[at]
+    for n in targets(s, here.root, t.out.device) {
+        let i = s.items[n]
+        if t.done.contains("$at ${i.path}") || (here.game && t.done.contains("0 ${i.path}")) { continue }
+        let most: u64 = if kind_of(i) == i.path { if i.scroll.is_empty() { 1000 } else { 4 } } else { 1 }
+        let group = if kind_of(i) == i.path { holder(i.path) } else { kind_of(i) }
+        if most < 1000 && (t.same.get(group) ?? 0) >= most { continue }
+        if !closes(i) { return .Some(n) }
+        if last is .None { last = .Some(n) }
+    }
+    last
+}
+
+// The first folder that holds everything new. Empty: several screens changed.
+priv fn common_root(paths: Vec<str>) -> str {
+    let root = paths[0].clone()
+    for p in paths { while !root.is_empty() && !inside(p, root) { root = holder(root) } }
+    root
+}
+
+priv fn title(root: str, shot: Shot, from: str) -> str {
+    let parts = root.split("/")
+    let name = parts[parts.len() - 1].clone()
+    for plain in ["Frame", "Main", "Panel", "Container", "Background", "Holder", "Window", "Menu", "Root"] { if name == plain && parts.len() > 1 { name = parts[0].clone() } }
+    let _ = shot
+    if root.is_empty() { "Après ${leaf(from)}" } else { name }
+}
+
+fn Trip.walk(mut t: Trip, mut l: Live, at: u64) needs { std.sys.Process } fails { BadPlay } {
+    while true {
+        let before = l.shot()
+        let root = t.out.screens[at].root.clone()
+        if !before.shows(root) {
+            t.again(mut l, t.out.screens[at].steps)?
+            before = l.shot()
+            if !before.shows(root) { return }
+        }
+        let .Some(n) = t.next(before, at) else { break }
+        if t.out.clicks >= CLICKS { t.out.full = false; return }
+        let button = before.items[n].clone()
+        let group = if kind_of(button) == button.path { holder(button.path) } else { kind_of(button) }
+        t.done.insert("$at ${button.path}")
+        t.same.insert(group.clone(), (t.same.get(group) ?? 0) + 1)
+        t.out.clicks += 1
+        let (soon, late) = l.press(button.path)?
+        let after = l.shot()
+        if !root.is_empty() && !after.shows(root) {
+            if !t.out.screens[at].exits.contains(button.path) { t.out.screens[at].exits.push(button.path.clone()) }
+            let more = appeared(before, after)
+            if !more.is_empty() && !back_home(t.out.screens[0].shot, more) { t.enter(mut l, at, button, before, after, more)? }
+            continue
+        }
+        t.answer(at, button, soon, late)
+        let more = appeared(before, after)
+        if more.len() >= 3 || panel(after, more, t.out.device) { t.enter(mut l, at, button, before, after, more)? }
+        else { t.out.screens[at].shot = after }
+    }
+    // No button closes it. Does the one that opened it?
+    let here = t.out.screens[at].clone()
+    if here.game || !here.exits.is_empty() || here.steps.is_empty() { return }
+    let opener = here.steps[here.steps.len() - 1].clone()
+    let now = l.shot()
+    let .Some(n) = now.find(opener) else { return }
+    if covered(now, n, t.out.device) { return }
+    let _ = l.press(opener)?
+    if !l.shot().shows(here.root) { t.out.screens[at].exits.push(opener) }
+}
+
+priv fn appeared(before: Shot, after: Shot) -> Vec<str> {
+    let out = Vec.new<str>()
+    for i in after.items { if !i.path.is_empty() && before.find(i.path) is .None { out.push(i.path.clone()) } }
+    out
+}
+priv fn back_home(home: Shot, paths: Vec<str>) -> bool {
+    for p in paths { if home.find(p) is .None { return false } }
+    true
+}
+priv fn panel(s: Shot, paths: Vec<str>, d: Device) -> bool {
+    for p in paths {
+        if s.find(p) is .Some(n) { let b = s.items[n].seen; if b.w * b.h > d.w * d.h * 0.12 && s.items[n].click != 1 { return true } }
+    }
+    false
+}
+
+fn Trip.enter(mut t: Trip, mut l: Live, at: u64, button: Item, before: Shot, after: Shot, more: Vec<str>) needs { std.sys.Process } fails { BadPlay } {
+    let from = t.out.screens[at].clone()
+    let root = common_root(more)
+    let steps = from.steps.clone()
+    steps.push(button.path.clone())
+    let part = !from.root.is_empty() && inside(root, from.root)
+    for s in t.out.screens { if s.root == root && !part && !root.is_empty() { return } }
+    let name = if part { "${from.name} · ${if readable_name(button.text) { button.text.trim().clone() } else { leaf(button.path) }}" } else { title(root, after, button.path) }
+    for s in t.out.screens { if s.name == name { name = "$name (${root})"; break } }
+    for s in t.out.screens { if s.name == name { return } }
+    // A list row that grew is not a new screen.
+    if steps.len() > DEPTH || t.out.screens.len() >= 40 { t.out.full = false; return }
+    let _ = before
+    let mine = t.out.screens.len()
+    t.out.screens.push(Screen { steps, name, root: if part { from.root.clone() } else { root }, game: false, shot: after.clone(), exits: [] })
+    // A tab stays in its menu: its new buttons are tried from there.
+    t.walk(mut l, mine)?
+    let all = t.out.screens[mine].exits.clone()
+    if part { for e in all { if !t.out.screens[at].exits.contains(e) { t.out.screens[at].exits.push(e.clone()) } } }
+}
+priv fn readable_name(s: str) -> bool { !s.trim().is_empty() && !(s.trim().byte(0) >= 48 && s.trim().byte(0) <= 57) && s.len() < 24 && !s.contains("\n") }
+
+fn Trip.answer(mut t: Trip, at: u64, b: Item, soon: bool, late: bool) {
+    let dims = b.has("a") && (b.clear < 0.9 || b.kind == "image")
+    let here = t.out.screens[at].name.clone()
+    let base = Finding { level: .Look, rule: "Réponse", code: "réponse", key: "", each: [], device: t.out.device.name.clone(), screen: here, paths: [b.path.clone()], at: [b.seen], measure: "", want: "", fix: "" }
+    let same = "réponse|${place_name(t.out.screens[at].name)}"
+    if !b.has("h") && !soon && !late {
+        t.out.findings.push(Finding { key: "$same|rien", measure: "rien ne se passe et aucun script n'écoute ce bouton", want: "un bouton fait quelque chose, ou n'a pas l'air d'un bouton", fix: "le relier à un script, ou en faire un simple texte", each: [""], ..base })
+        return
+    }
+    if soon || dims { return }
+    if late { t.out.findings.push(Finding { level: .Middle, key: "$same|lent", measure: "premier signe après plus de 0,1 s", want: "un signe en moins de 0,1 s", fix: "changer la couleur ou la taille dès l'appui, avant la réponse du serveur", each: [""], ..base }) }
+    else { t.out.findings.push(Finding { level: .Middle, key: "$same|muet", measure: "aucun signe à l'appui", want: "un signe en moins de 0,1 s", fix: "remettre AutoButtonColor, ou animer le bouton à l'appui", each: [""], ..base }) }
+}

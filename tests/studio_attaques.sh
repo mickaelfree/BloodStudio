@@ -5,7 +5,7 @@
 # With an argument, the films go there. With --tool, only builds the program.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 build="$root/build/vfx-test"
 out="${1:-}"
 fail() { echo "studio_attaques: $1" >&2; exit 1; }
@@ -16,7 +16,7 @@ fail() { echo "studio_attaques: $1" >&2; exit 1; }
 rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
 for name in rbxl mesh render vfx vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "vfx", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' >"$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "vfx", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' >"$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release vfx.main --opt 3 -o ../vfx >&2)
 cp "$build/vfx" "$root/build/bloodstudio-vfx.new" && mv "$root/build/bloodstudio-vfx.new" "$root/build/bloodstudio-vfx"

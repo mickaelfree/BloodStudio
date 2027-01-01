@@ -121,7 +121,7 @@ void bs_binary_mark(BinaryView *v, uint64_t i, int32_t kind) {
 
 // Rows already on screen change in place: the list keeps its position.
 void bs_binary_marked(BinaryView *v) {
-    if (v) gtk_label_set_text(GTK_LABEL(v->hint), v->limit ? "Trop de blocs pour la vue : la liste contient tous les objets." :
+    if (v && !edit_playing) gtk_label_set_text(GTK_LABEL(v->hint), v->limit ? "Trop de blocs pour la vue : la liste contient tous les objets." :
         v->faces->len ? edit_hint : "Aucun bloc visible dans ce jeu.");
     for (guint i = 0; v && i < PAGE_ROWS && v->buttons[i]; ++i) {
         BinaryRow *r = g_object_get_data(G_OBJECT(v->buttons[i]), "instance");
@@ -134,6 +134,7 @@ void bs_binary_marked(BinaryView *v) {
 // The line above the view, for the keys of a play or those of the edited place.
 void bs_binary_playing(bool on) {
     BinaryView *v = bs_binary_current();
+    edit_playing = on;
     if (v && on) gtk_label_set_text(GTK_LABEL(v->hint), "ZQSD / WASD ou flèches : marcher   ·   Espace : sauter   ·   Clic droit : tourner   ·   Molette : zoom   ·   Échap : arrêter");
     else if (v && v->edit) bs_binary_marked(v);
 }
@@ -254,6 +255,7 @@ bool bs_edit_test_pick(BinaryView *v, const char *name) {
 }
 const char *bs_edit_test_class(BinaryView *v) { return v && v->selected ? v->selected->class_name : ""; }
 const char *bs_edit_test_name(BinaryView *v) { return v && v->selected ? v->selected->name : ""; }
+const char *bs_edit_test_hint(BinaryView *v) { return v ? gtk_label_get_text(GTK_LABEL(v->hint)) : ""; }
 void bs_edit_test_type(BinaryView *v, int field, const char *text) {
     gtk_editable_set_text(GTK_EDITABLE(v->edit->entries[field]), text);
 }

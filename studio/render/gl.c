@@ -258,6 +258,15 @@ int32_t bs_gl_texture(int32_t id, int32_t form, int32_t kind, int32_t w, int32_t
     return (int32_t)tex;
 }
 
+// Change a box of a volume of colours.
+void bs_gl_cubes(int32_t id, int32_t x, int32_t y, int32_t z, int32_t w, int32_t h, int32_t d, const uint8_t *bytes, size_t n) {
+    if (n != (size_t)w * (size_t)h * (size_t)d * 4) return;
+    glActiveTexture(GL_TEXTURE15);
+    glBindTexture(GL_TEXTURE_3D, (GLuint)id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage3D(GL_TEXTURE_3D, 0, x, y, z, w, h, d, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+}
+
 // One smaller copy of a flat picture, given by Blood.
 void bs_gl_level(int32_t id, int32_t kind, int32_t level, int32_t w, int32_t h, const uint8_t *bytes, size_t n) {
     const Kind *k = &kinds[kind];

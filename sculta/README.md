@@ -1,6 +1,6 @@
 # ScultaBlood for BloodStudio
 
-This standalone Blood 0.0.26 executable implements a subset of [Sculta v0.4.7](https://github.com/wrong-nebula/sculta/tree/72f85d57e766fcaab7cf7d23e638c77cd653566a) by the Sculta contributors. The adapted parser, compact dialect, geometry, mesh checks, exporters and tests in this directory retain [GPL-3.0-or-later](LICENSE). BloodStudio itself uses GPL-3.0-only.
+This standalone Blood 0.0.29 executable implements a subset of [Sculta v0.4.7](https://github.com/wrong-nebula/sculta/tree/72f85d57e766fcaab7cf7d23e638c77cd653566a) by the Sculta contributors. The adapted parser, compact dialect, geometry, mesh checks, exporters and tests in this directory retain [GPL-3.0-or-later](LICENSE). BloodStudio itself uses GPL-3.0-only.
 
 On 30 December 2026 we adapted the BloodStudio × Sculta prototype. We removed its Rust fallback, host FFI and separate MCP backend. This edition adds an independent isometric software preview in Blood, bounded file reads, and exclusive creation of exported files. There is no runtime dependency on Sculta or Rust.
 

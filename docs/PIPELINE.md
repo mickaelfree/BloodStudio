@@ -9,11 +9,11 @@ toolchain="$(bash tools/install-blood.sh)" || exit 1
 export PATH="$toolchain:$PATH"
 tools="$(bash tools/install-rojo-lune.sh "$PWD/build/tools")" || exit 1
 export PATH="$tools:$PATH"
-export BLOOD_TOOLCHAIN=0.0.26
+export BLOOD_TOOLCHAIN=0.0.29
 make studio art
 ```
 
-`make tools` installe Rojo 7.7.1 et Lune 0.11.2 dans `build/tools` après vérification SHA-256. `make test` utilise Blood 0.0.26 même si une version plus récente est le défaut de la machine.
+`make tools` installe Rojo 7.7.1 et Lune 0.11.2 dans `build/tools` après vérification SHA-256. `make test` utilise Blood 0.0.29 même si une version plus récente est le défaut de la machine.
 
 ## Copie d’agent, build et playtest local
 

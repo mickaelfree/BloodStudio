@@ -31,6 +31,7 @@ void bs_gui_listen(GtkWidget *view) {
     gtk_widget_add_controller(view, motion);
 }
 // "x y", or "-1 -1" when the pointer is elsewhere. The caller frees it.
+cairo_surface_t *bs_gui_layer(void) { return gui_layer; } // for the tests
 char *bs_gui_pointer(void) { return g_strdup_printf("%d %d", (int)floor(gui_x), (int)floor(gui_y)); }
 
 static bool gui_open(int w, int h) {

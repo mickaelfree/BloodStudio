@@ -3,14 +3,14 @@
 # Prints the directory to add to PATH on stdout. All logs go to stderr.
 set -euo pipefail
 
-version=0.0.26
+version=0.0.29
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
     arch=x86_64
-    digest=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+    digest=9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 ;;
   Linux-aarch64|Linux-arm64)
     arch=arm64
-    digest=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+    digest=7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025 ;;
   *) echo "Expected Linux x86_64 or arm64." >&2; exit 2 ;;
 esac
 for cmd in clang ld.lld tar sha256sum; do
