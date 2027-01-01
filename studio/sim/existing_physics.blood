@@ -500,25 +500,58 @@ end
 
 -- Joints. "An assembly is one or more parts welded by a WeldConstraint or connected
 -- through movable joints, like Motor6Ds".
-local function snap(joint, about, a, b)
-	if about.class == "WeldConstraint" or a == b then return end
-	if read(a, known(a), "Anchored") and read(b, known(b), "Anchored") then return end
-	-- The side of Part1 goes to its place, or that of Part0 if the first one cannot move.
-	local list = gather(b, joint)
-	local fixedB = fixedOf(list)
-	if fixedB then
-		list = gather(a, joint)
-		if fixedOf(list) then return end
+-- What the side that made the joint sees of this part.
+local function here_(item) return side and dataOf(item) or known(item) end
+-- What a joint moves least: 2 with an anchored part, 1 with a limb of a player, else 0.
+local function heldOf(list)
+	local most = 0
+	for _, item in list do
+		if read(item, here_(item), "Anchored") then return 2 end
+		if core(item).body then most = 1 end
 	end
+	return most
+end
+-- `again`: its C0, C1 or Transform changed.
+local function snap(joint, about, a, b, again)
+	if about.class == "WeldConstraint" or a == b then return end
+	if read(a, here_(a), "Anchored") and read(b, here_(b), "Anchored") then return end
+	-- The side of Part1 goes to its place, or that of Part0 if the first one cannot move.
+	local list, other = gather(b, joint), gather(a, joint)
+	local p, q = heldOf(other), heldOf(list)
+	if q == 2 and p == 2 then return end
+	local fixedB = q > p
+	-- "When a weld's C0/C1 is modified, the root part will stay where it was."
+	-- https://create.roblox.com/docs/reference/engine/classes/Weld
+	if again and p == 0 and q == 0 then fixedB = table.find(list, rootOf(gather(a))) ~= nil end
+	if fixedB then list = other end
 	if table.find(list, fixedB and b or a) then return end
 	local turnOf = about.info.is.Motor6D and read(joint, about, "Transform") or origin
 	local way = read(joint, about, "C0") * turnOf * read(joint, about, "C1"):Inverse()
 	local from, to = a, b
 	if fixedB then from, to, way = b, a, way:Inverse() end
-	local now = read(to, known(to), "CFrame")
-	local goal = read(from, known(from), "CFrame") * way
+	local now = read(to, here_(to), "CFrame")
+	local goal = read(from, here_(from), "CFrame") * way
 	if goal:FuzzyEq(now, 1e-4) then return end
-	realm.shiftList(list, goal * now:Inverse())
+	local delta = (goal * now:Inverse()):Orthonormalize()
+	realm.shiftList(list, delta)
+	realm.bring(list, delta)
+end
+-- A model enters the world one object at a time: its joints take their place once all of
+-- it is there, or a part would leave before what is welded to it.
+-- https://create.roblox.com/docs/physics/assemblies : joints "are only active in the Workspace".
+local holding, late = 0, {}
+function realm.hold() holding += 1 end
+function realm.letGo()
+	holding -= 1
+	if holding > 0 or #late == 0 then return end
+	local list = late
+	late = {}
+	for _, joint in list do
+		as(core(joint).home, function()
+			local a, b, about = endsOf(joint)
+			if a and b then snap(joint, about, a, b) end
+		end)
+	end
 end
 -- part -> the joints that wait for it: a model enters the world one object at a time.
 local waiting = setmetatable({}, { __mode = "k" })
@@ -556,12 +589,15 @@ function realm.rejoin(joint)
 		node.rebuild = true
 		queue(node)
 	end
-	if about.info.joint then snap(joint, about, a, b) end
+	if about.info.joint then
+		if data.home then realm.hosted = true end
+		if holding > 0 then table.insert(late, joint) else snap(joint, about, a, b) end
+	end
 end
 -- The part enters the world or leaves it, or its Anchored changed.
 function realm.loosen(item, data)
 	local node = rawget(item, 4)
-	if node then version += 1 end
+	if node or data.body then version += 1 end
 	if not data.inWorld then
 		if node then
 			for _, joint in table.clone(node.ties) do realm.rejoin(joint) end
@@ -606,18 +642,28 @@ local function followers(item)
 	local node = rawget(item, 4)
 	if not node or #node.ties == 0 then return none end
 	if node.pulls and node.pulled == version then return node.pulls end
-	-- What an anchored part holds does not pull it: a driver put back in the seat
-	-- leaves the car where it is.
-	local list, out = gather(item), none
-	local free = not read(item, known(item), "Anchored")
-	for _, other in list do
+	-- "When setting CFrame on a part, other joined parts are also moved relative to the
+	-- part", anchored or not: https://create.roblox.com/docs/reference/engine/classes/BasePart#CFrame
+	local out = none
+	for _, other in gather(item) do
 		if other == item then continue end
-		if free and read(other, known(other), "Anchored") then out = none break end
 		if out == none then out = {} end
 		table.insert(out, other)
 	end
 	node.pulls, node.pulled = out, version
 	return out
+end
+-- Is this character held by something anchored? Then "all of the other parts become
+-- implicitly anchored with it", and "the server always owns anchored BaseParts": its player
+-- no longer moves it for the others. https://create.roblox.com/docs/physics/network-ownership
+function realm.moored(body)
+	local data = core(body)
+	if data.mooredAt ~= version then
+		data.mooredAt, data.moored = version, false
+		local lead = child(data, "HumanoidRootPart")
+		for _, item in lead and core(lead).body and gather(lead) or {} do if read(item, known(item), "Anchored") then data.moored = true break end end
+	end
+	return data.moored
 end
 -- The same for one part alone. nil: nothing follows it.
 function realm.pulls(item, alone)
@@ -647,7 +693,83 @@ function realm.tow(moved, delta)
 			end
 		end
 	end
-	if rest then realm.shiftList(rest, delta) end
+	if rest then
+		realm.shiftList(rest, delta)
+		realm.bring(rest, delta)
+	end
+	realm.bring(moved, delta)
+end
+-- What a player alone holds to this part: a cape that their own script made. It follows
+-- in their world. player -> parts, or nil.
+local function guestsOf(item)
+	local node = rawget(item, 4)
+	if not node or core(item).home then return nil end
+	if node.guestsAt == version then return node.guests end
+	node.guests, node.guestsAt = nil, version
+	for _, first in node.ties do
+		local who = core(first).home
+		if not who then continue end
+		node.guests = node.guests or {}
+		local list = node.guests[who] or {}
+		node.guests[who] = list
+		local i, from, ties = 0, item, { first }
+		while from do
+			for _, joint in ties do
+				local a, b, about = endsOf(joint)
+				local other = a == from and b or a
+				if a and b and about.info.joint and core(other).home == who and not table.find(list, other) then table.insert(list, other) end
+			end
+			i += 1
+			from = list[i]
+			ties = from and rawget(from, 4).ties
+		end
+	end
+	return node.guests
+end
+function realm.bring(moved, delta)
+	if not realm.hosted then return end
+	for _, who in clients do
+		if side and side ~= who then continue end
+		local seen, list = {}, {}
+		for _, item in moved do seen[item] = true end
+		for _, item in moved do
+			local all = guestsOf(item)
+			for _, part in all and all[who] or {} do
+				if not seen[part] then
+					seen[part] = true
+					table.insert(list, part)
+				end
+			end
+		end
+		if #list > 0 then as(who, realm.shiftList, list, delta) end
+	end
+end
+-- The tool that a character holds: its Handle "will attach to the character model's
+-- RightHand", https://create.roblox.com/docs/players/tools#set-the-handle , and its Grip
+-- says how. Not confirmed, no page says it: the joint is the Weld `RightGrip` of the hand,
+-- and its C0 the attachment of the hand, or what it is on a usual body.
+local palm = cf(0, -0.15, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0)
+function realm.grasp(tool)
+	local data = core(tool)
+	local up = data.inWorld and upOf(data) or nil
+	local human = up and base.FindFirstChildOfClass(up, "Humanoid")
+	local hand = human and (child(core(up), "RightHand") or child(core(up), "Right Arm"))
+	local handle = child(core(tool), "Handle")
+	if hand and not core(hand).part then hand = nil end
+	if handle and not core(handle).part then handle = nil end
+	local weld = data.grip
+	if weld and not core(weld).locked then
+		if hand and core(weld).props.Part0 == hand and core(weld).props.Part1 == handle then return end
+		destroy(weld)
+	end
+	data.grip = nil
+	if not hand or not handle then return end
+	local place = child(core(hand), "RightGripAttachment")
+	weld = make("Weld", "RightGrip")
+	weld.C0 = place and place.CFrame or core(hand).name == "RightHand" and palm or cf(0, -1, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0)
+	weld.C1, weld.Part0, weld.Part1 = read(tool, data, "Grip"), hand, handle
+	data.grip = weld
+	weld.Parent = hand
 end
 -- At the start of a play: the parts of the files that are free, and their joints.
 function realm.settle()
@@ -709,7 +831,7 @@ function realm.altered(item, data, key)
 		-- Only its place changed: the same parts hold together.
 		if joins[key] == 2 and data.holds then
 			local a, b, about = endsOf(item)
-			if a and b and about.info.joint then snap(item, about, a, b) end
+			if a and b and about.info.joint then snap(item, about, a, b, true) end
 			return
 		end
 		realm.rejoin(item)
@@ -892,14 +1014,22 @@ end
 -- physics-related changes", https://create.roblox.com/docs/reference/engine/classes/Object#Changed
 local lost = {}
 local function put(b, floorAt)
+	local lead = realm.hosted and b.nodes[1]
+	local before = lead and lead.frame
 	for _, node in b.nodes do
 		local s, item = node.shape, node.item
 		local data = core(item)
 		local frame = cf(s.x, s.y, s.z, s.a1, s.a2, s.a3, s.a4, s.a5, s.a6, s.a7, s.a8, s.a9)
+		if s.solid and clients[1] then realm.budge(item, data.props.CFrame) end
 		data.props.CFrame, node.frame, s.frame = frame, frame, frame
 		spread(item, data, "CFrame")
 		mark(item, data)
 		if s.y < floorAt or s.y ~= s.y then table.insert(lost, item) end
+	end
+	if before then
+		local list = {}
+		for _, node in b.nodes do table.insert(list, node.item) end
+		realm.bring(list, lead.frame * before:Inverse())
 	end
 end
 local function announce()
@@ -948,9 +1078,174 @@ local function drop()
 	end
 end
 
+-- Who stands on what moves, and who is in its way. A character has no weight here: it
+-- neither falls nor slides, but what moves takes it along. Its own computer does it, with
+-- what it sees, as Roblox: https://create.roblox.com/docs/physics/network-ownership
+--   * A part held in place that has a speed: "Any object that touches the part will begin
+--     to move in accordance with the Velocity",
+--     https://create.roblox.com/docs/reference/engine/classes/BasePart#Velocity , and the
+--     speed of a part is its AssemblyLinearVelocity and its turn. A free part has one too.
+--   * "The physics solver will attempt to resolve any overlap",
+--     https://create.roblox.com/docs/reference/engine/classes/BasePart#CFrame : a floor that
+--     rises lifts, a wall that comes pushes.
+-- Not confirmed, no page says it: a floor that a script or a Tween only moves, without a
+-- speed, goes away from under the feet; who rides a floor that turns does not turn.
+local belts, budged, many = {}, {}, 0
+function realm.belt(item) if not table.find(belts, item) then table.insert(belts, item) realm.frame = nil end end
+-- `old`: where the part was. The first place of this image counts.
+function realm.budge(item, old)
+	local own = budged[side or 0]
+	if not own then
+		own = { list = {}, from = {} }
+		budged[side or 0] = own
+	end
+	if own.from[item] then return end
+	if many == 0 then realm.frame = nil end
+	many += 1
+	own.from[item] = old
+	table.insert(own.list, item)
+end
+-- The height of the top of a part above this place, or nil.
+local function topOf(m, s, x, z)
+	local dx, dz, hx, hy, hz = x - m[1], z - m[3], s.X / 2, s.Y / 2, s.Z / 2
+	local a, b, c = m[4] * dx + m[10] * dz, m[5] * dx + m[11] * dz, m[6] * dx + m[12] * dz
+	if m[8] == 1 then return abs(a) <= hx and abs(c) <= hz and m[2] + hy or nil end
+	local low, high = -huge, huge
+	for _, axis in { { a, m[7], hx }, { b, m[8], hy }, { c, m[9], hz } } do
+		local o, d, h = axis[1], axis[2], axis[3]
+		if abs(d) < 1e-9 then
+			if abs(o) > h then return nil end
+		else
+			local p, q = (-h - o) / d, (h - o) / d
+			low, high = max(low, min(p, q)), min(high, max(p, q))
+		end
+	end
+	return low <= high and m[2] + high or nil
+end
+-- How a part that came from `old` to `m` pushes a ball of one stud, sideways. nil: it does not.
+local function shove(old, m, s, p)
+	local q, hx, hy, hz = m:PointToObjectSpace(p), s.X / 2, s.Y / 2, s.Z / 2
+	local cx, cy, cz = clamp(q.X, -hx, hx), clamp(q.Y, -hy, hy), clamp(q.Z, -hz, hz)
+	local away = vec(q.X - cx, q.Y - cy, q.Z - cz)
+	local far = away.Magnitude
+	if far >= 1 then return nil end
+	local was = old:PointToObjectSpace(p)
+	local before = vec(was.X - clamp(was.X, -hx, hx), was.Y - clamp(was.Y, -hy, hy), was.Z - clamp(was.Z, -hz, hz))
+	local n, deep
+	if far > 1e-6 then
+		if before.Magnitude <= far + 1e-6 then return nil end -- it goes away, or only slides by
+		n, deep = away / far, 1 - far
+	else
+		-- It went past the middle in one image: out by the side where it came in.
+		local x, y, z = abs(before.X), abs(before.Y), abs(before.Z)
+		if x + y + z < 1e-6 then return nil end -- already inside
+		if x >= y and x >= z then n, deep = vec(math.sign(before.X), 0, 0), hx + 1 - q.X * math.sign(before.X)
+		elseif z >= y then n, deep = vec(0, 0, math.sign(before.Z)), hz + 1 - q.Z * math.sign(before.Z)
+		else return nil end
+	end
+	n = turn(m, n)
+	local flat = sqrt(n.X * n.X + n.Z * n.Z)
+	if flat < 0.5 then return nil end
+	return n.X / flat * deep / flat, n.Z / flat * deep / flat
+end
+local STEP = 2 -- a floor that jumps further in one image leaves who stands on it
+local function ride(body, dt)
+	local lead, human = child(body[1], "HumanoidRootPart"), base.FindFirstChildOfClass(body, "Humanoid")
+	if not lead or not human or human.Health <= 0 or human.Sit or not body[1].inWorld then return end
+	local frame = lead.CFrame
+	local x, y, z = frame[1], frame[2], frame[3]
+	local high = human.HipHeight + lead.Size.Y / 2
+	local mine = nil -- all that holds with this body, once something is near
+	local floorPart, floorTop, pushers = nil, nil, {}
+	local function look(item, old)
+		local data = item[1]
+		if data.raw then decode(item, data) end
+		if not data.inWorld or data.body == body or not read(item, data, "CanCollide") then return end
+		local m, s = read(item, data, "CFrame"), realm.sizeOf(item, data)
+		old = old or m
+		local r = s.Magnitude / 2 + high + 3
+		if abs(m[1] - x) > r or abs(m[2] - y) > r or abs(m[3] - z) > r then return end
+		mine = mine or gather(lead)
+		if table.find(mine, item) then return end
+		local parted = next(realm.parted) and realm.parted[read(lead, lead[1], "CollisionGroup")]
+		if parted and parted[read(item, data, "CollisionGroup")] then return end
+		local top = topOf(old, s, x, z)
+		local gap = top and y - high - top
+		if gap and gap >= -0.3 and gap <= 0.6 then
+			if not floorTop or top > floorTop then floorPart, floorTop = item, top end
+		elseif old ~= m then table.insert(pushers, { item, old, m, s }) end
+	end
+	local own, all = budged[side], budged[0]
+	for _, item in own and own.list or {} do look(item, own.from[item]) end
+	for _, item in all and all.list or {} do if not (own and own.from[item]) then look(item, all.from[item]) end end
+	for _, item in belts do if not (own and own.from[item]) and not (all and all.from[item]) then look(item, nil) end end
+	if not floorPart and #pushers == 0 then return end
+	for _, item in mine do if read(item, item[1], "Anchored") then return end end
+	local dx, dy, dz = 0, 0, 0
+	if floorPart then
+		local m, v, w = floorPart.CFrame, floorPart.AssemblyLinearVelocity, floorPart.AssemblyAngularVelocity
+		if v ~= zero or w ~= zero then
+			local p = vec(x, floorTop, z) - floorPart.AssemblyCenterOfMass
+			-- On a circle, not along its tangent: a wheel does not throw its rider out.
+			local c, d = math.cos(w.Y * dt), math.sin(w.Y * dt)
+			dx, dz = (v.X - w.Z * p.Y) * dt + c * p.X + d * p.Z - p.X, (v.Z + w.X * p.Y) * dt + c * p.Z - d * p.X - p.Z
+			if not (abs(dx) + abs(dz) < 100) then dx, dz = 0, 0 end
+		end
+	end
+	for _, one in pushers do
+		local old, m, s = one[2], one[3], one[4]
+		-- It comes from under the feet.
+		local top, was = topOf(m, s, x, z), topOf(old, s, x, z)
+		if top and was and was <= y - high + 0.3 and top > y - high and top - was <= STEP then
+			dy = max(dy, top - (y - high))
+			continue
+		end
+		local px, pz, most = 0, 0, 0
+		for _, up in { 1.2 - high, 0, 1.6 } do
+			local a, b = shove(old, m, s, vec(x + dx, y + up, z + dz))
+			if a and a * a + b * b > most then px, pz, most = a, b, a * a + b * b end
+		end
+		dx, dz = dx + px, dz + pz
+	end
+	local far = sqrt(dx * dx + dz * dz)
+	if far > 1e-9 then
+		-- A wall stops who is carried or pushed.
+		local hit = realm.raycast(vec(x, y, z), vec(dx, 0, dz) * ((far + 1) / far), function(item)
+			if item == floorPart or item[1].body or not item.CanCollide or table.find(mine, item) then return false end
+			for _, one in pushers do if one[1] == item then return false end end
+			return true
+		end)
+		if hit then
+			local left = max(hit.Distance - 1, 0) / far
+			dx, dz = dx * left, dz * left
+		end
+	end
+	if floorPart then
+		local top = topOf(floorPart.CFrame, realm.sizeOf(floorPart, floorPart[1]), x + dx, z + dz)
+		if top and abs(top - floorTop) <= STEP then dy = max(dy, top - floorTop) if top < floorTop and dy <= 0 then dy = top - floorTop end end
+	end
+	if dx ~= 0 or dy ~= 0 or dz ~= 0 then lead.CFrame = moved(frame, x + dx, y + dy, z + dz) end
+end
+local function carry(dt)
+	if many == 0 and #belts == 0 then return end
+	for i = #belts, 1, -1 do
+		local item, runs = belts[i], false
+		for _, data in rawget(item, 2) or { rawget(item, 1) } do
+			if (data.props.AssemblyLinearVelocity or zero) ~= zero or (data.props.AssemblyAngularVelocity or zero) ~= zero then runs = true end
+		end
+		if not runs or core(item).locked then table.remove(belts, i) end
+	end
+	for _, who in clients do
+		local body = core(who).props.Character
+		-- The window walks the character of its player itself.
+		if body and not core(who).driven and not core(body).locked then as(who, ride, body, dt) end
+	end
+	budged, many = {}, 0
+end
+
 -- Is there an image to compute?
-function realm.restless() return #stale > 0 or (#awake > 0 and not tired) end
-function realm.step()
+function realm.restless() return #stale > 0 or (#awake > 0 and not tired) or many > 0 or (#belts > 0 and clients[1] ~= nil) end
+local function fall()
 	sync()
 	if #awake == 0 or tired then return end
 	local rate = realm.grids[1].rate
@@ -993,6 +1288,10 @@ function realm.step()
 		tired = true
 		log("warn: too many parts move for too long: the simulator stops them at " .. string.format("%.1f", clock) .. " s")
 	end
+end
+function realm.step()
+	fall()
+	carry(1 / realm.grids[1].rate)
 end
 end)()
 "##
