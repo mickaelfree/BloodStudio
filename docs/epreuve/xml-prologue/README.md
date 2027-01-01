@@ -8,3 +8,5 @@ Témoin sain : `sain.rbxlx` répond `"ok":true`.
 Cause : `studio/project/project.blood:41`, `is_xml` ne saute que la marque UTF-8 et les blancs.
 Roblox Studio n'écrit pas ces lignes : seuls des fichiers passés par un autre outil sont touchés (supposé).
 La conclusion change si les trois fichiers sont importés.
+
+Fermé le 1er janvier 2027 : les trois fichiers sont importés, et la place refaite garde la ligne ou le commentaire, aux mêmes octets (`studio/project/forms_tests.blood`).
