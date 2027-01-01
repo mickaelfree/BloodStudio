@@ -61,7 +61,7 @@ Ce qui reste nombreux dans l'arbre et la maison : leurs boîtes de collision, po
 
 - Rien n'a été ouvert dans le vrai Roblox : ni `--content`, ni la `SurfaceAppearance`, ni ce que Studio fait de `BinaryStringValue`.
 - Une union sans numéro est refusée : sa forme ne s'écrit pas dans la place XML. L'exporter en `MeshPart`.
-- Squelettes, mouvements et formes cibles d'un GLB restent dehors. `.fbx` : l'exporter en `.glb`.
+- Squelettes, mouvements et formes cibles d'un GLB restent dehors. Un corps ou un `.fbx` : `bloodstudio-rig corps FICHIER DOSSIER` (studio/rig) écrit un `.rbxm` avec ses os, à mettre dans `models/`. Le FBX témoin est entré ainsi, ses quatre pièces et sa peau vues ; qu'il bouge dans un jeu n'a pas été essayé.
 - Une maison en GLB reçoit les boîtes que `sculta` devine : rien ne prouve qu'on y entre. Celle de `studio objets --jeu` a les siennes.
 - Les images de `studio make` (icône, bande-annonce en blocs) montrent les boîtes du modèle ; `vitrine`, `film`, `replay`, `desk` montrent le modèle.
 - Un `.rbxm` peut apporter des scripts : la réponse les nomme (`scripts`), elle ne les enlève pas.
