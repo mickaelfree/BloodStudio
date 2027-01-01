@@ -97,6 +97,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
 | `build/studio add JEU` | liste les morceaux prêts : sauvegarde, boutique, animaux, quêtes, boss… | rien |
+| `build/studio add JEU --detail` | liste les morceaux prêts avec leurs réglages et ce qu'il leur faut ; longue | rien |
 | `build/studio add JEU quotidien` | ajoute un morceau prêt au jeu ; studio add JEU en donne la liste | ajoute des fichiers |
 | `build/studio add JEU --update` | montre ce que les kits du jeu ont corrigé depuis ; --write l'écrit | rien sans --write |
 | `build/studio find épée` | cherche un objet prêt : modèle, son, écran, animation, matière, dessin, carte | rien |
