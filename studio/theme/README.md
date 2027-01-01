@@ -77,7 +77,7 @@ Aucun style n'ajoute de défaut grave ou moyen à un écran de ces jeux de `test
 
 - Un style n'écrit que ce qu'il change. Un jeu dont les kits sont plus vieux que ceux du studio les garde : ses couleurs changent, pas ses scripts. Un vieux fichier déjà dans un autre style reste, dans `kept` ; `build/studio add JEU --update --write` le met à jour.
 - `studio.made` garde les textes des kits après un style : `studio game` mêle toujours le travail du propriétaire au neuf.
-- Un fichier changé ou effacé par le propriétaire n'est jamais écrit ; il est dans `kept`. Une carte est un tout : un seul fichier de `maps/` changé, et toute la carte reste.
+- Un fichier changé ou effacé par le propriétaire n'est jamais écrit ; il est dans `kept`. Une carte est un tout : un seul fichier de `maps/` changé, et toute la carte reste ; `carte` le dit et nomme le fichier. Si rien d'autre ne change, la réponse est `ok:false`.
 - Avant d'écrire, le programme marche dans la carte redessinée, relue depuis son texte. `map.zones` donne, pour chaque zone, les objets, ceux qu'on touche à pied, l'arrivée, et si la barrière tient. `falls` compte les trous.
 - 1800 blocs au plus. Une fiche pleine a moins de décor.
 - Même fiche, même mot, mêmes octets.
