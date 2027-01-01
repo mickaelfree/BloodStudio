@@ -45,6 +45,8 @@ Tout marche sur un jeu d'ici et sur un jeu reçu de Roblox, en Luau comme en Blo
 - **Sûr ou dit.** Un mot change quand sa place dit ce qu'il est. Les autres sont dans `uncertain`, avec la raison ; `avec=FICHIER:LIGNE` en prend un. `notes` compte le même mot dans les scripts qui ne parlent jamais de cette chose.
 - Un nom qui désigne plusieurs choses est refusé (`WHICH`) avec la liste ; ajouter `genre=…`, ou écrire son chemin.
 - **Ce que les joueurs possèdent suit** : une ligne de `Before` dans `SauvegardeSettings` mène l'ancien nom au nouveau, et la fiche reçoit `avant ANCIEN NOM`. `studio game JEU` refait alors le même jeu.
+- **Le jeu obéit encore à sa fiche** : ce que le studio avait écrit (`studio.made`), les retouches qui attendent, `monde.world` et un tableau `articles` prennent le même nom, dans le même événement. Un prix changé ensuite dans la fiche arrive, et seul ce qui a été fait à la main reste une retouche. Un tableau n'a pas de place pour l'ancien nom (`avant`) : `notes` le dit.
+- Un circuit est aussi une zone : les deux listes changent ensemble. Les modèles d'une machine ou d'un ennemi (`Bouton_Presse`, `Lieu_Slime`) changent de nom avec lui.
 - Une fonction sortie doit être le même programme à sa nouvelle place : les deux arbres sont comparés. En Blood, `Banque.donne(p)` change de sens quand `Banque` est reçue en paramètre ; l'outil écrit alors `(Banque.donne)(p)`.
 - Un script envoyé aux joueurs ne peut pas dépendre d'un module caché sur le serveur : refusé, avec la ligne.
 - `risque` joue les parties sur une copie ; rien n'est écrit dans le jeu.
@@ -267,5 +269,6 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre, et le même avis que `studio check` sur ce qui casse un jeu.
 - `screen_tests.blood` : chaque élément de chaque écran des kits change seul.
 - `together_tests.blood` : dix programmes font cent changements lus à la même révision, sans un refus, et le jeu est octet pour octet celui de cent changements l'un après l'autre ; les dix annulent les leurs en même temps, et le départ revient. Deux sur une même propriété : un gagne, l'autre est refusé. Et trois personnes au hasard, sur de vieilles révisions, sur un jeu écrit ici et un jeu reçu.
+- `fiche_tests.blood` : sept noms changés dans des jeux faits par une fiche ; la fiche change ensuite, et le jeu suit, sans retouche inventée. `undo` puis `redo` rendent les mêmes octets, `studio.made` compris.
 - `whole_tests.blood` : vingt changements sur un jeu en Blood, quinze sur le même reçu de Roblox en Luau, et vingt l'un sur l'autre sur un jeu de tous les kits. Les parties d'avant passent après ; chaque annulation rend les mêmes octets. Une fiche renommée quatre fois refait le même jeu, et un joueur d'avant garde son argent et sa pioche. Cinq personnes écrivent dans le même script depuis la même révision.
 - `merge.blood` : deux textes venus du même se réunissent ou se refusent.
