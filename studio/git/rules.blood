@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// .gitignore and .gitattributes: patterns, and what they decide for a path.
+namespace git
+
+/// `base` is the folder of the file it comes from, with its `/`, or empty.
+priv struct Rule { base: str, glob: Vec<u8>, whole: bool, folder: bool, not: bool, sets: Vec<str> }
+
+/// From the weakest to the strongest: the last that matches decides, and
+/// `strong` is asked first.
+pub struct Rules { all: Vec<Rule>, strong: Vec<Rule> }
+
+/// What the files of rules say, each folder read once, the nearest to the top first.
+/// `others` are the folders that hold another repository: nobody enters them.
+pub struct Eyes { ignore: Rules, ways: Rules, seen: Set<str>, others: Vec<str> }
+
+/// The rules that are not beside the files.
+priv fn open_eyes(r: Repo) -> Eyes needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let eyes = Eyes { ignore: Rules { all: [], strong: [] }, ways: Rules { all: [], strong: [] }, seen: Set.new<str>(), others: [] }
+    let file = at_home(r.config.get("core.excludesfile"))
+    eyes.ignore.ignore_lines("", text_or(if file.is_empty() { "${xdg()}/ignore" } else { file }, "")?)
+    eyes.ignore.ignore_lines("", text_or("${r.common}/info/exclude", "")?)
+    let more = at_home(r.config.get("core.attributesfile"))
+    if (std.sys.Env.var("GIT_ATTR_NOSYSTEM") ?? "").is_empty() { eyes.ways.attribute_lines("", text_or("/etc/gitattributes", "")?)? }
+    eyes.ways.attribute_lines("", text_or(if more.is_empty() { "${xdg()}/attributes" } else { more }, "")?)?
+    let strong = Rules { all: [], strong: [] }
+    strong.attribute_lines("", text_or("${r.common}/info/attributes", "")?)?
+    eyes.ways.strong = strong.all
+    eyes
+}
+
+/// How files will be written once `all` is done: a version can bring new rules.
+priv fn ways_after(r: Repo, all: Vec<Change>) -> Rules needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let eyes = open_eyes(r)?
+    let next = Map.new<str, Option<Leaf>>()
+    for c in all { if c.path == ".gitattributes" || c.path.ends_with("/.gitattributes") { next.insert(c.path.clone(), c.new) } }
+    if next.len() == 0 { for c in all { eyes.learn(r, c.path)? }; return eyes.ways }
+    for c in all {
+        let base = ""
+        for part in c.path.split("/") {
+            let name = "$base.gitattributes"
+            if eyes.seen.insert(base.clone()) {
+                if next.get_view(name) is .Some(one) {
+                    if one is .Some(leaf) && leaf.mode != LINK { eyes.ways.attribute_lines(base, std.text.from_utf8_lossy(r.store.get(leaf.id)?.body))? }
+                } else if look("${r.top}/$name")? is .Some(s) && s.kind is .File { eyes.ways.attribute_lines(base, text_or("${r.top}/$name", "")?)? }
+            }
+            base = "$base$part/"
+        }
+    }
+    eyes.ways
+}
+
+/// Read the rules of every folder that holds `path`.
+fn Eyes.learn(mut e: Eyes, r: Repo, path: str) needs { std.sys.Fs } fails { Stop } {
+    let base = ""
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        if e.seen.insert(base.clone()) {
+            for name in [".gitignore", ".gitattributes"] {
+                // Like Git, a link is not followed here.
+                if !(look("${r.top}/$base$name")? is .Some(s)) || !(s.kind is .File) { continue }
+                let text = text_or("${r.top}/$base$name", "")?
+                if name == ".gitignore" { e.ignore.ignore_lines(base, text) } else { e.ways.attribute_lines(base, text)? }
+            }
+        }
+        base = "$base${parts[i]}/"
+    }
+}
+
+priv fn rule_of(base: str, text: str) -> Option<Rule> {
+    let r = Rule { base: base.clone(), glob: [], whole: false, folder: false, not: false, sets: [] }
+    let t = text.clone()
+    if t.starts_with("!") { r.not = true; t = t[1..t.len()].clone() }
+    if t.ends_with("/") { r.folder = true; t = t[0..t.len() - 1].clone() }
+    r.whole = t.contains("/")
+    if t.starts_with("/") { t = t[1..t.len()].clone() }
+    if t.is_empty() { return .None }
+    r.glob = std.bytes.of_str(t)
+    .Some(r)
+}
+
+/// Without the spaces at the end, unless a `\` keeps them.
+priv fn trimmed(line: str) -> str {
+    let raw = std.bytes.of_str(line)
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == 92 && i + 1 < raw.len() { i += 2; end = i; continue }
+        i += 1
+        if raw[i - 1] != 32 { end = i }
+    }
+    line[0..end].clone()
+}
+
+fn Rules.ignore_lines(mut r: Rules, base: str, text: str) {
+    let t = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
+    for raw in t.split("\n") {
+        let line = raw.clone()
+        if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+        if line.is_empty() || line.starts_with("#") { continue }
+        if rule_of(base, trimmed(line)) is .Some(one) { r.all.push(one) }
+    }
+}
+
+/// Whether a path matches: `is_folder` says what it is on the disk.
+fn Rule.hits(r: Rule, path: str, is_folder: bool) -> bool {
+    if (r.folder && !is_folder) || !path.starts_with(r.base) { return false }
+    let inside = path[r.base.len()..path.len()].clone()
+    if !r.whole {
+        let parts = inside.split("/")
+        inside = parts[parts.len() - 1].clone()
+    }
+    wild(r.glob, std.bytes.of_str(inside), 0, 0)
+}
+
+/// Whether this path alone is ignored. Its folders are asked before it.
+fn Rules.ignores(r: Rules, path: str, is_folder: bool) -> bool {
+    let i = r.all.len()
+    while i > 0 { i -= 1; if r.all[i].hits(path, is_folder) { return !r.all[i].not } }
+    false
+}
+
+/// `*` and `?` stay in one folder, `**` between two `/` crosses them.
+priv fn wild(g: [u8], t: [u8], from: u64, at: u64) -> bool {
+    let (p, i) = (from, at)
+    while p < g.len() {
+        let c = g[p]
+        if c == 42 {
+            let first = p
+            while p < g.len() && g[p] == 42 { p += 1 }
+            let deep = p - first > 1 && (first == 0 || g[first - 1] == 47) && (p == g.len() || g[p] == 47)
+            if deep && p == g.len() { return true }
+            // `**/` is also no folder at all.
+            if deep && wild(g, t, p + 1, i) { return true }
+            if p == g.len() { return std.bytes.find_byte(t, i, t.len(), 47) == t.len() }
+            while i < t.len() {
+                if wild(g, t, p, i) { return true }
+                if !deep && t[i] == 47 { return false }
+                i += 1
+            }
+            return wild(g, t, p, i)
+        }
+        if i >= t.len() { return false }
+        if c == 63 { if t[i] == 47 { return false } }
+        else if c == 91 {
+            let .Some(end) = one_of(g, p, t[i]) else { return false }
+            p = end
+        } else {
+            if c == 92 { p += 1; if p >= g.len() { return false } }
+            if g[p] != t[i] { return false }
+        }
+        p += 1
+        i += 1
+    }
+    i == t.len()
+}
+
+/// `[a-z]`: where it ends if `b` is in it.
+priv fn one_of(g: [u8], start: u64, b: u8) -> Option<u64> {
+    let p = start + 1
+    let not = p < g.len() && g[p] is 33 | 94
+    if not { p += 1 }
+    let first = p
+    let found = false
+    let last: u8 = 0
+    while true {
+        if p >= g.len() { return .None }
+        if g[p] == 93 && p > first { break }
+        if g[p] == 91 && p + 1 < g.len() && g[p + 1] == 58 {
+            let end = std.bytes.find(g, p + 2, g.len(), ":]")
+            if end == g.len() { return .None }
+            if class(std.text.from_utf8_lossy(g[p + 2..end]), b) ?? return .None { found = true }
+            p = end + 2
+            last = 0
+            continue
+        }
+        if g[p] == 45 && last != 0 && p + 1 < g.len() && g[p + 1] != 93 {
+            p += 1
+            if g[p] == 92 { p += 1; if p >= g.len() { return .None } }
+            if b >= last && b <= g[p] { found = true }
+            last = 0
+        } else {
+            if g[p] == 92 { p += 1; if p >= g.len() { return .None } }
+            last = g[p]
+            if last == b { found = true }
+        }
+        p += 1
+    }
+    if found == not || b == 47 { .None } else { .Some(p) }
+}
+
+priv fn class(name: str, b: u8) -> Option<bool> {
+    let (digit, low, up) = (b >= 48 && b <= 57, b >= 97 && b <= 122, b >= 65 && b <= 90)
+    .Some(match name {
+        "alnum" => digit || low || up, "alpha" => low || up, "digit" => digit, "lower" => low, "upper" => up,
+        "blank" => b is 32 | 9, "space" => b == 32 || (b >= 9 && b <= 13), "cntrl" => b < 32 || b == 127,
+        "graph" => b > 32 && b < 127, "print" => b >= 32 && b < 127, "punct" => b > 32 && b < 127 && !(digit || low || up),
+        "xdigit" => digit || (b >= 97 && b <= 102) || (b >= 65 && b <= 70),
+        _ => return .None,
+    })
+}
+
+// ---- attributes
+
+fn Rules.attribute_lines(mut r: Rules, base: str, text: str) fails { Stop } {
+    for line in text.lines() {
+        let t = line.trim().clone()
+        if t.is_empty() || t.starts_with("#") { continue }
+        if t.starts_with("[attr]") || t.starts_with("\"") || t.starts_with("!") { fail uncovered("a un .gitattributes qui définit ses propres mots") }
+        let words = [w.clone() for w in t.replace("\t", " ").split(" ") if !w.is_empty()]
+        // A folder alone names no file.
+        if words[0].ends_with("/") { continue }
+        let .Some(one) = rule_of(base, words[0]) else { continue }
+        one.sets = words.view_of()[1..words.len()].to_vec()
+        r.all.push(one)
+    }
+}
+
+/// `.None` when nothing speaks of it, "set", "unset" or its value.
+fn Rules.attribute(r: Rules, path: str, name: str) -> Option<str> {
+    let i = r.all.len() + r.strong.len()
+    while i > 0 {
+        i -= 1
+        let one = if i < r.all.len() { r.all[i] } else { r.strong[i - r.all.len()] }
+        if !one.hits(path, false) { continue }
+        let j = one.sets.len()
+        while j > 0 {
+            j -= 1
+            let s = one.sets[j].clone()
+            if s == name { return .Some("set") }
+            if s == "-$name" { return .Some("unset") }
+            if s == "!$name" { return .None }
+            if s.starts_with("$name=") { return .Some(s[name.len() + 1..s.len()].clone()) }
+            if s == "binary" && name is "text" | "merge" { return .Some("unset") }
+        }
+    }
+    .None
+}
+
+/// How the ends of lines change between the disk and a version.
+@derive(Copy, Eq)
+priv enum Ends { Same, Always, Auto }
+
+/// How a file goes from the disk to a version, and back. `crlf`: back with Windows ends.
+@derive(Copy, Eq)
+priv struct Way { ends: Ends, crlf: bool }
+
+priv fn way_of(r: Rules, c: Config, path: str) -> Way fails { Stop } {
+    if r.attribute(path, "filter") is .Some(f) && f != "unset" {
+        fail stop("not_covered", if f == "lfs" { "$path est gardé par Git LFS : ce n’est pas couvert." } else { "$path passe par un filtre de Git : ce n’est pas couvert." })
+    }
+    for name in ["ident", "working-tree-encoding"] { if r.attribute(path, name) is .Some(v) && v != "unset" { fail stop("not_covered", "$path se sert de $name : ce n’est pas couvert.") } }
+    let text = r.attribute(path, "text")
+    if text is .None { text = r.attribute(path, "crlf") }
+    let eol = r.attribute(path, "eol") ?? ""
+    let auto = std.text.lower(c.get("core.autocrlf"))
+    let usual = if auto == "input" { false } else { c.on("core.autocrlf", false) || std.text.lower(c.get("core.eol")) == "crlf" }
+    let back = if eol == "crlf" { true } else if eol == "lf" || text == .Some("input") { false } else { usual }
+    if text == .Some("unset") { return Way { ends: .Same, crlf: false } }
+    if text == .Some("auto") { return Way { ends: .Auto, crlf: back } }
+    if text is .Some(_) || eol is "lf" | "crlf" { return Way { ends: .Always, crlf: back } }
+    if auto == "input" { return Way { ends: .Auto, crlf: false } }
+    if c.on("core.autocrlf", false) { Way { ends: .Auto, crlf: true } } else { Way { ends: .Same, crlf: false } }
+}
+
+priv fn has_crlf(raw: [u8]) -> bool { std.bytes.find(raw, 0, raw.len(), "\r\n") < raw.len() }
+
+/// What Git takes for a file that is not text.
+priv fn binary(raw: [u8]) -> bool {
+    let (odd, good) = (0u64, 0u64)
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == 13 { if i + 1 >= raw.len() || raw[i + 1] != 10 { return true }; continue }
+        if b == 10 { continue }
+        if b == 0 { return true }
+        if b == 127 || (b < 32 && !(b is 8 | 9 | 27 | 12)) { odd += 1 } else { good += 1 }
+    }
+    if !raw.is_empty() && raw[raw.len() - 1] == 26 { odd -= 1 }
+    (good >> 7) < odd
+}
+
+/// The bytes a version keeps. `kept` tells that the version before has Windows ends.
+priv fn inward(w: Way, move raw: Vec<u8>, kept: bool) -> Vec<u8> {
+    if w.ends == Ends.Same || !has_crlf(raw) { return raw }
+    if w.ends == Ends.Auto && (kept || binary(raw)) { return raw }
+    let out = Vec.with_capacity<u8>(raw.len())
+    for i in 0..raw.len() { if raw[i] != 13 || i + 1 >= raw.len() || raw[i + 1] != 10 { out.push(raw[i]) } }
+    out
+}
+
+/// Whether the disk gets these bytes as they are.
+priv fn same_outward(w: Way, raw: [u8]) -> bool { !w.crlf || w.ends == Ends.Same || std.bytes.find_byte(raw, 0, raw.len(), 10) == raw.len() || (w.ends == Ends.Auto && (binary(raw) || has_crlf(raw))) }

@@ -3,7 +3,12 @@
 // Only text here: no file, no program. See README.md for why pkg/mcp is not used.
 namespace mcp
 
+/// The versions that open a session with `initialize`.
 pub const VERSIONS: [str; 2] = ["2025-11-25", "2025-06-18"]
+/// The versions without a session: each request says its own in `_meta`.
+pub const MODERN: [str; 1] = ["2026-07-28"]
+priv const SERVER: str = "{\"name\":\"bloodstudio\",\"version\":\"1.0.0\"}"
+priv const META: str = "io.modelcontextprotocol/"
 /// The longest line that is read, the same as the Node server.
 pub const LINE_MAX: u64 = 16_777_216
 /// Calls that wait their turn.
@@ -11,17 +16,20 @@ pub const QUEUE_MAX: u64 = 64
 
 @derive(Copy, Eq) pub enum Phase { New, Starting, Ready }
 
+/// How one request speaks. Nothing is kept from one modern request to the next.
+@derive(Copy, Eq) pub enum Era { Session, Modern }
+
 /// How this server was started.
 pub struct Setting { pub root: str, pub only: str = "", pub read_only: bool = false }
 
 /// One tool to run. `id` and `token` stay as the client wrote them.
-pub struct Call { pub id: str, pub cap: Cap, pub args: std.json.Value, pub token: str }
+pub struct Call { pub id: str, pub cap: Cap, pub args: std.json.Value, pub token: str, pub era: Era = .Session }
 
 pub enum Heard {
     Nothing,
     Answer { text: str },
     /// The list of tools depends on the programs that are there.
-    List { id: str },
+    List { id: str, era: Era },
     Run { call: Call },
     Cancel { id: str },
 }
@@ -32,6 +40,15 @@ pub fn failure(id: str, code: i64, message: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quote(message)}}}"
 }
 
+/// A result as its era writes it. `result` is an object with something in it.
+pub fn result_in(era: Era, result: str) -> str {
+    if era is .Session { return result.clone() }
+    "{\"resultType\":\"complete\",\"_meta\":{\"${META}serverInfo\":$SERVER},${result[1..result.len()]}"
+}
+
+/// How long a client may keep an answer: the list changes when a program is built.
+pub fn kept_for(milliseconds: u64) -> str { "\"ttlMs\":$milliseconds,\"cacheScope\":\"private\"" }
+
 /// The result of a tool. `body` is one JSON object that says `ok`.
 pub fn tool_result(body: str, bad: bool) -> str {
     let flag = if bad { ",\"isError\":true" } else { "" }
@@ -39,7 +56,7 @@ pub fn tool_result(body: str, bad: bool) -> str {
 }
 
 pub fn open_to(c: Cap, s: Setting) -> bool {
-    (!s.read_only || (c.right is .Read | .Leave)) && (s.only.is_empty() || !c.takes("to"))
+    (!s.read_only || (c.right is .Read | .Leave)) && (s.only.is_empty() || !c.goes_out())
 }
 
 fn id_of(v: std.json.Value) -> Option<str> {
@@ -54,7 +71,7 @@ pub fn bad_args(c: Cap, args: std.json.Value, only: str) -> str {
         let (key, value) = (keys[n].clone(), values[n].clone())
         let known = false
         for i in inputs {
-            if i.param.name != key || (i.param.name == "project" && !only.is_empty()) { continue }
+            if i.param.name != key || (i.param.kind is .Folder && !only.is_empty()) { continue }
             known = true
             let fits = match i.param.kind {
                 .Flag => value.is_bool(),
@@ -63,7 +80,7 @@ pub fn bad_args(c: Cap, args: std.json.Value, only: str) -> str {
             }
             if !fits { return "${key} : un ${match i.param.kind { .Flag => "booléen", .Count => "nombre entier à partir de 1", _ => "texte" }} est attendu" }
         }
-        if !known { return "argument inconnu : ${key}. Acceptés : ${std.text.join([i.param.name.clone() for i in inputs if i.param.name != "project" || only.is_empty()], ", ")}" }
+        if !known { return "argument inconnu : ${key}. Acceptés : ${std.text.join([i.param.name.clone() for i in inputs if !(i.param.kind is .Folder) || only.is_empty()], ", ")}" }
     }
     for i in inputs {
         if i.required && !(i.param.name == "project" && !only.is_empty()) && args.get_view(i.param.name) is .None { return "il manque ${i.param.name}" }
@@ -71,13 +88,40 @@ pub fn bad_args(c: Cap, args: std.json.Value, only: str) -> str {
     ""
 }
 
+fn guide(s: Setting) -> str {
+    let words = if s.read_only { "Session en lecture seule. " } else { "" }
+    let first = if s.only.is_empty() { "Nouveau jeu : game_sheet montre une fiche, game en fait le jeu dans project." } else { "Un seul jeu : ${s.only}." }
+    "$words$first Puis play, note et next. Pour changer : context, read, edit, play. Ce qui manque : capabilities. Rien ne part sur Roblox d'ici."
+}
+
 fn hello(asked: str, s: Setting) -> str {
     let version = VERSIONS[0].clone()
     for v in VERSIONS { if v == asked { version = v.clone() } }
-    let words = if s.read_only { "Session en lecture seule. " } else { "" }
-    let first = if s.only.is_empty() { "Nouveau jeu : game_sheet montre une fiche, game en fait le jeu dans project." } else { "Un seul jeu : ${s.only}." }
-    let guide = "$words$first Puis play, note et next. Pour changer : context, read, edit, play. Ce qui manque : capabilities. Rien ne part sur Roblox d'ici."
-    "{\"protocolVersion\":${quote(version)},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"bloodstudio\",\"version\":\"1.0.0\"},\"instructions\":${quote(guide)}}"
+    "{\"protocolVersion\":${quote(version)},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":$SERVER,\"instructions\":${quote(guide(s))}}"
+}
+
+fn discovered(s: Setting) -> str {
+    "{\"supportedVersions\":[${std.text.join([quote(v) for v in MODERN], ",")}],\"capabilities\":{\"tools\":{}},\"instructions\":${quote(guide(s))},${kept_for(3_600_000)}}"
+}
+
+/// Before `initialize`, a request belongs to the new protocol, which has no opening.
+/// After it, only one that carries the new fields does.
+fn era_of(method: str, meta: std.json.Value, phase: Phase) -> Era {
+    if method == "server/discover" { return .Modern }
+    for name in ["protocolVersion", "clientCapabilities", "clientInfo"] { if meta.get_view("$META$name") is .Some(_) { return .Modern } }
+    if phase is .New && method != "initialize" && method != "ping" { .Modern } else { .Session }
+}
+
+/// The error for a modern request whose `_meta` is not whole, or not for us.
+fn bad_meta(id: str, meta: std.json.Value) -> Option<str> {
+    let asked = match meta.get_view("${META}protocolVersion") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if asked.is_empty() { return .Some(failure(id, -32602, "Il manque ${META}protocolVersion dans _meta. Avec une version d'avant 2026 : initialize d'abord")) }
+    if asked != MODERN[0] {
+        let data = "{\"supported\":[${std.text.join([quote(v) for v in MODERN], ",")}],\"requested\":${quote(asked)}}"
+        return .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32022,\"message\":\"Version du protocole inconnue ici\",\"data\":$data}}")
+    }
+    let able = match meta.get_view("${META}clientCapabilities") { .Some(v) => v.is_object(), .None => false }
+    if able { .None } else { .Some(failure(id, -32602, "Il manque ${META}clientCapabilities dans _meta : un objet, vide s'il n'y a rien à dire")) }
 }
 
 /// One line of the client. `phase` follows the opening of the session.
@@ -95,6 +139,13 @@ pub fn hear(line: [u8], mut phase: Phase, s: Setting) -> Heard {
     }
     let .Some(id) = id_of(raw) else { return .Answer { text: failure("null", -32600, "id : un nombre entier ou un texte est attendu") } }
     if !params.is_object() { return .Answer { text: failure(id, -32602, "params doit être un objet") } }
+    let meta = match params.get_view("_meta") { .Some(v) => v.to_owned(), .None => none.clone() }
+    let era = era_of(method, meta, phase)
+    if era is .Modern {
+        if bad_meta(id, meta) is .Some(text) { return .Answer { text } }
+        if method == "server/discover" { return .Answer { text: success(id, result_in(era, discovered(s))) } }
+        return asked_for(id, method, params, era, s)
+    }
     if method == "ping" { return .Answer { text: success(id, "{}") } }
     if method == "initialize" {
         if !(phase is .New) { return .Answer { text: failure(id, -32600, "La session est déjà ouverte") } }
@@ -104,17 +155,24 @@ pub fn hear(line: [u8], mut phase: Phase, s: Setting) -> Heard {
         return .Answer { text: success(id, hello(asked, s)) }
     }
     if !(phase is .Ready) { return .Answer { text: failure(id, -32002, "Ouvrir d'abord la session : initialize, puis notifications/initialized") } }
+    asked_for(id, method, params, era, s)
+}
+
+/// What both protocols ask for with the same words.
+fn asked_for(id: str, method: str, params: std.json.Value, era: Era, s: Setting) -> Heard {
     if method == "tools/list" {
         if params.get_view("cursor") is .Some(_) { return .Answer { text: failure(id, -32602, "La liste tient en une page : pas de cursor") } }
-        return .List { id }
+        return .List { id: id.clone(), era }
     }
     if method != "tools/call" { return .Answer { text: failure(id, -32601, "Méthode inconnue : $method") } }
     let name = match params.get_view("name") { .Some(v) => v.as_str() ?? "", .None => "" }
     let .Some(cap) = cap_of(name) else { return .Answer { text: failure(id, -32602, "Outil inconnu : $name") } }
     if !open_to(cap, s) { return .Answer { text: failure(id, -32602, if s.read_only { "$name change le jeu, et cette session est en lecture seule" } else { "$name sort du jeu, et cette session est gardée à un seul" }) } }
-    let args = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => none.clone() }
+    let args = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => std.json.object().finish() }
     let why = bad_args(cap, args, s.only)
+    // A model can correct its arguments: the new protocol wants it told as a result.
+    if !why.is_empty() && era is .Modern && args.is_object() { let (body, bad) = refusal("$name : $why"); return .Answer { text: success(id, result_in(era, tool_result(body, bad))) } }
     if !why.is_empty() { return .Answer { text: failure(id, -32602, "$name : $why") } }
     let token = match params.get_view("_meta") { .Some(meta) => match meta.get_view("progressToken") { .Some(t) => id_of(t) ?? "", .None => "" }, .None => "" }
-    .Run { call: Call { id, cap, args, token } }
+    .Run { call: Call { id: id.clone(), cap, args, token, era } }
 }

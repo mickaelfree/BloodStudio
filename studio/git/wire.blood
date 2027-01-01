@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The protocol of Git over HTTP. Another program carries each request: the one
+// of studio/cloud/https, in Blood, or curl. The token goes through a pipe.
+namespace git
+
+priv const MOST: u64 = 1_073_741_824
+
+
+/// `tool` is the program of https/, empty for curl. `token` is empty when the
+/// server is not the one it is meant for.
+priv struct Road { url: str, tool: str, token: str, room: str }
+
+priv struct Answer { status: u64, body: Vec<u8> }
+
+priv fn host_of(url: str) -> str {
+    let rest = if url.starts_with("https://") { url[8..url.len()].clone() } else if url.starts_with("http://") { url[7..url.len()].clone() } else { return "" }
+    rest.split("/")[0].clone()
+}
+
+/// The token is for one server, github.com unless STUDIO_GIT_HOST says another:
+/// an address found in a game must not receive it.
+priv fn road_to(r: Repo, url: str) -> Road needs { std.sys.Env } fails { Stop } {
+    let host = host_of(url)
+    if host.contains("@") { fail stop("not_covered", "L’adresse en ligne contient un nom ou un mot de passe : mettez le jeton dans STUDIO_GIT_TOKEN.") }
+    if !url.starts_with("https://") && !host.starts_with("127.0.0.1:") { fail stop("not_covered", "Cette sorte d’adresse en ligne n’est pas couverte : il faut https://.") }
+    for b in std.bytes.of_str(url) { if b < 33 || b > 126 || b is 34 | 92 | 35 | 63 { fail stop("not_covered", "L’adresse en ligne contient un signe qui n’est pas couvert.") } }
+    let tool = (std.sys.Env.var("STUDIO_HTTPS") ?? "").clone()
+    if tool == "curl" { tool = "" }
+    if !tool.is_empty() && !tool.starts_with("/") && !(tool.len() > 3 && tool[1..2] == ":") { fail stop("bad_ask", "STUDIO_HTTPS doit valoir curl ou le chemin complet de bloodstudio-https.") }
+    let token = ""
+    if host == (std.sys.Env.var("STUDIO_GIT_HOST") ?? "github.com") { token = (std.sys.Env.var("STUDIO_GIT_TOKEN") ?? "").trim().clone() }
+    for b in std.bytes.of_str(token) { if b < 33 || b > 126 { fail stop("bad_ask", "STUDIO_GIT_TOKEN ne contient pas un jeton valide.") } }
+    Road { url: if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }, tool, token, room: r.common.clone() }
+}
+
+priv fn Road.head(r: Road) -> str {
+    if r.token.is_empty() { "" } else { "Basic ${std.enc.base64_str(std.bytes.of_str("x-access-token:${r.token}"), std.enc.Base64.Standard)}" }
+}
+
+/// What curl or the program of https/ reads. The body of a request holds no secret: curl takes it from a file.
+priv fn asked(r: Road, path: str, content: str, body: [u8]) -> (Vec<str>, std.bytes.Bytes) {
+    let out = std.bytes.Bytes.new()
+    let (method, most, auth) = (if content.is_empty() { "GET" } else { "POST" }, if content.is_empty() { 60u64 } else { 900 }, r.head())
+    if !r.tool.is_empty() {
+        out.push_str("method $method\nurl ${r.url}$path\nlimit $MOST\nconnect 15\nmost $most\n")
+        if !auth.is_empty() { out.push_str("auth $auth\n") }
+        if !content.is_empty() { out.push_str("content $content\n") }
+        out.push_str("\n")
+        out.push_bytes(body)
+        return ([r.tool.clone()], out)
+    }
+    // No redirect is followed: the token stays with its server.
+    out.push_str("silent\ninclude\nsuppress-connect-headers\ngloboff\nproto = \"${if r.url.starts_with("https:") { "=https" } else { "=http" }}\"\n")
+    if r.url.starts_with("http:") { out.push_str("noproxy = \"127.0.0.1\"\n") }
+    out.push_str("connect-timeout = \"15\"\nmax-time = \"$most\"\nmax-filesize = \"$MOST\"\nuser-agent = \"BloodStudio\"\nrequest = \"$method\"\nurl = \"${r.url}$path\"\n")
+    if !auth.is_empty() { out.push_str("header = \"Authorization: $auth\"\n") }
+    if !content.is_empty() {
+        let file = "${r.room}/bloodstudio.body".replace("\\", "\\\\").replace("\"", "\\\"")
+        out.push_str("header = \"Content-Type: $content\"\nheader = \"Expect:\"\ndata-binary = \"@$file\"\n")
+    }
+    (["curl", "-q", "-K", "-"], out)
+}
+
+/// One request, once. `offline` before anything has left, `unknown` when nobody
+/// can say whether the server has done it.
+priv fn exchange(r: Road, path: str, content: str, body: [u8]) -> Answer needs { std.sys.Fs, std.sys.Process, Step } fails { Stop } {
+    if r.tool.is_empty() && !content.is_empty() { write_own("${r.room}/bloodstudio.body", body, 0)? }
+    let (words, input) = asked(r, path, content, body)
+    let lost = stop("unknown", "La réponse du serveur s’est perdue.")
+    let raw = std.bytes.Bytes.new()
+    let code = try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let _ = try { child.write_all(input)?; true } catch { std.sys.IoError { .. } => false }
+        child.close_stdin()
+        let fits = try { while raw.len() <= MOST + 65536 && child.read_stdout_some(mut raw)? > 0 {}; raw.len() <= MOST + 65536 } catch { std.sys.IoError { .. } => false }
+        if !fits { std.sys.IoChild.abort(move child); fail lost }
+        match std.sys.IoChild.close_exit(move child)? { .Code { code } => code.to_u64(), _ => 255 }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail stop("offline", "Le programme ${words[0]} manque."),
+        std.sys.IoError { .. } => fail lost,
+        Stop { code, why } => fail stop(code, why),
+    }
+    if !content.is_empty() && r.tool.is_empty() { drop_path("${r.room}/bloodstudio.body")? }
+    if code is 5 | 6 | 7 | 35 | 60 | 77 { fail stop("offline", "Le serveur est injoignable.") }
+    if code is 2 | 3 { fail stop("offline", "Le programme ${words[0]} a refusé la demande. S’il y a un jeton, il doit connaître la ligne « auth ».") }
+    if code != 0 { fail lost }
+    let at: u64 = 0
+    // A server may say "wait" first.
+    for _ in 0..5 {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if end == raw.len() { fail lost }
+        let words = std.text.from_utf8_lossy(raw.view_of()[at..end]).split("\r\n")[0].split(" ")
+        if words.len() < 2 || !words[0].starts_with("HTTP/") { fail lost }
+        let status = std.num.parse_u64(words[1]) ?? 0
+        at = end + 4
+        if status >= 200 { return Answer { status, body: raw.view_of()[at..raw.len()].to_vec() } }
+    }
+    fail lost
+}
+
+priv fn refusal(r: Road, status: u64) -> Stop {
+    match status {
+        401 | 403 | 404 => stop("refused", "Le serveur répond $status : dépôt introuvable, ou droits insuffisants${if r.token.is_empty() { ". Aucun jeton n’a été donné (STUDIO_GIT_TOKEN)" } else { "" }}."),
+        _ => stop("offline", "Le serveur répond $status."),
+    }
+}
+
+// ---- packets: four letters that say how long a line is
+
+priv fn packet(mut out: std.bytes.Bytes, text: str) {
+    let n = text.len() + 4
+    let digits = std.bytes.of_str("0123456789abcdef")
+    for shift in [12u64, 8, 4, 0] { out.push_byte(digits[(n >> shift) & 15]) }
+    out.push_str(text)
+}
+
+/// The next packet, `.None` for a pause. `at` goes past it.
+priv fn unpacket(raw: [u8], mut at: u64) -> Option<Vec<u8>> fails { Stop } {
+    let strange = stop("offline", "Le serveur ne parle pas comme Git.")
+    if at + 4 > raw.len() { fail strange }
+    let n: u64 = 0
+    for b in raw[at..at + 4] {
+        let d: u8 = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { fail strange }
+        n = n * 16 + d.to_u64()
+    }
+    if n == 0 { at += 4; return .None }
+    if n < 4 || at + n > raw.len() { fail strange }
+    let out = raw[at + 4..at + n].to_vec()
+    at += n
+    .Some(out)
+}
+
+priv fn packet_text(raw: [u8]) -> str {
+    let t = std.text.from_utf8_lossy(raw)
+    if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t }
+}
+
+/// What the server has: its branches, and what it can do.
+priv struct Shop { names: Vec<(str, Id)>, skills: Vec<str> }
+
+fn Shop.at(s: Shop, name: str) -> Option<Id> { for (one, id) in s.names { if one == name { return .Some(id) } }; .None }
+
+priv fn visit(r: Road, service: str) -> Shop needs { std.sys.Fs, std.sys.Process, Step } fails { Stop } {
+    let a = exchange(r, "/info/refs?service=$service", "", []) catch { Stop { code, why } => fail stop(if code == "unknown" { "offline" } else { code }, why) }
+    if a.status != 200 { fail refusal(r, a.status) }
+    let strange = stop("offline", "Le serveur ne parle pas comme Git.")
+    let at: u64 = 0
+    let first = unpacket(a.body, mut at)? ?? fail strange
+    if packet_text(first) != "# service=$service" || unpacket(a.body, mut at)? is .Some(_) { fail strange }
+    let s = Shop { names: [], skills: [] }
+    while unpacket(a.body, mut at)? is .Some(line) {
+        let text = packet_text(line)
+        if s.names.is_empty() && s.skills.is_empty() && text.contains("\0") {
+            let cut = text.find("\0") ?? 0
+            let rest = text[cut + 1..text.len()].clone()
+            s.skills = rest.split(" ")
+            text = text[0..cut].clone()
+        }
+        if text.starts_with("shallow ") { fail stop("not_covered", "Le dépôt en ligne est incomplet : ce n’est pas couvert.") }
+        if text.len() < 42 { fail strange }
+        let id = id_of(text[0..40]) ?? fail stop("not_covered", "Le serveur numérote autrement : ce n’est pas couvert.")
+        let name = text[41..text.len()].clone()
+        if name != "capabilities^{}" { s.names.push((name, id)) }
+    }
+    for k in s.skills { if k.starts_with("object-format=") && k != "object-format=sha1" { fail stop("not_covered", "Le serveur numérote autrement : ce n’est pas couvert.") } }
+    s
+}
+
+/// Ask for `want`, saying what is already here. The pack, whole.
+priv fn bring(r: Road, s: Shop, want: Id, have: Vec<Id>, shallow: Vec<Id>) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, Step } fails { Stop } {
+    let skills = [k.clone() for k in s.skills if k is "ofs-delta" | "side-band-64k" | "no-progress"]
+    let ask = std.bytes.Bytes.new()
+    packet(mut ask, "want ${want.hex()} ${std.text.join(skills, " ")} agent=bloodstudio\n")
+    if !shallow.is_empty() && !s.skills.contains("shallow") { fail stop("not_covered", "Ce serveur ne sait pas compléter un dépôt court.") }
+    for id in shallow { packet(mut ask, "shallow ${id.hex()}\n") }
+    ask.push_str("0000")
+    for id in have { packet(mut ask, "have ${id.hex()}\n") }
+    packet(mut ask, "done\n")
+    let a = exchange(r, "/git-upload-pack", "application/x-git-upload-pack-request", ask) catch { Stop { code, why } => fail stop(if code == "unknown" { "offline" } else { code }, why) }
+    if a.status != 200 { fail refusal(r, a.status) }
+    let strange = stop("offline", "Le serveur ne parle pas comme Git.")
+    let at: u64 = 0
+    // One line for each version we share, or one that says there is none.
+    let lines: u64 = 0
+    while at + 4 <= a.body.len() && a.body.view_of()[at..at + 4] != b"PACK" {
+        let next = at
+        let line = packet_text(unpacket(a.body, mut next)? ?? fail strange)
+        if line.starts_with("ERR ") { fail stop("refused", "Le serveur répond : ${line[4..line.len()]}") }
+        if line != "NAK" && !line.starts_with("ACK ") { break }
+        at = next
+        lines += 1
+    }
+    if lines == 0 { fail strange }
+    if !skills.contains("side-band-64k") { return a.body.view_of()[at..a.body.len()].to_vec() }
+    let pack = Vec.new<u8>()
+    while unpacket(a.body, mut at)? is .Some(line) {
+        if line.is_empty() { fail strange }
+        match line[0] {
+            1 => pack.push_bytes(line.view_of()[1..line.len()]),
+            2 => (),
+            3 => fail stop("refused", "Le serveur répond : ${packet_text(line.view_of()[1..line.len()])}"),
+            _ => fail strange,
+        }
+    }
+    pack
+}
+
+/// Ask the server to move one branch forward. It moves only if it still says `old`.
+priv fn give(r: Road, s: Shop, name: str, old: Id, new: Id, pack: [u8]) needs { std.sys.Fs, std.sys.Process, Step } fails { Stop } {
+    if !s.skills.contains("report-status") { fail stop("not_covered", "Ce serveur ne dit pas s’il a bien reçu.") }
+    let ask = std.bytes.Bytes.new()
+    packet(mut ask, "${old.hex()} ${new.hex()} $name\0report-status agent=bloodstudio\n")
+    ask.push_str("0000")
+    ask.push_bytes(pack)
+    let a = exchange(r, "/git-receive-pack", "application/x-git-receive-pack-request", ask)?
+    if a.status != 200 { fail if a.status >= 500 { stop("unknown", "Le serveur répond ${a.status}.") } else { refusal(r, a.status) } }
+    let at: u64 = 0
+    let good = false
+    while at < a.body.len() {
+        let .Some(line) = unpacket(a.body, mut at)? else { break }
+        let text = packet_text(line)
+        if text.starts_with("ng ") || (text.starts_with("unpack ") && text != "unpack ok") { fail stop("refused", "Le serveur a refusé : $text") }
+        if text == "ok $name" { good = true }
+    }
+    if !good { fail stop("unknown", "Le serveur n’a pas confirmé.") }
+}

@@ -1,8 +1,115 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Place réservée : la tâche est dans swarm/tasks/git-blood.task.
+// bloodstudio-git: keep a game in a Git repository without the `git` program.
+// Every answer is one line of JSON.
 namespace git
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks/git-blood.task\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+const HELP: str = "bloodstudio-git status DOSSIER                      ce qui n'est pas encore dans une version
+bloodstudio-git log DOSSIER [--most 20]             les dernières versions
+bloodstudio-git branches DOSSIER                    les noms et leur version
+bloodstudio-git add DOSSIER CHEMIN…                 prépare des fichiers pour la prochaine version
+bloodstudio-git commit DOSSIER --message TEXTE [CHEMIN…]
+                                                    fait une version : ces chemins, ou ce qui est préparé
+bloodstudio-git update DOSSIER                      reçoit et avance, si rien ne gêne
+bloodstudio-git share DOSSIER --message TEXTE CHEMIN…
+                                                    fait une version, la place après celles en ligne, l'envoie
+  --online CHEMIN                                   share : là où ce fichier a changé aux mêmes lignes, celles en ligne gagnent
+  --date 'SECONDES +HHMM'                           la date à écrire ; sinon maintenant
+Jeton pour un serveur : variable STUDIO_GIT_TOKEN, donnée à github.com seulement (ou à STUDIO_GIT_HOST).
+Jamais d'envoi forcé, jamais d'effacement en ligne. Limites : studio/git/README.md
+"
+
+priv struct Said2 { verb: str, at: str, paths: Vec<str>, message: str, date: str, most: u64, online: Vec<str> }
+
+priv fn listen(args: Vec<str>) -> Said2 fails { Stop } {
+    let s = Said2 { verb: "", at: "", paths: [], message: "", date: "", most: 20, online: [] }
+    let i: u64 = 0
+    let plain = false
+    while i < args.len() {
+        let w = args[i].clone()
+        i += 1
+        if !plain && w == "--" { plain = true; continue }
+        if !plain && w is "--message" | "-m" | "--date" | "--most" | "--online" {
+            if i >= args.len() { fail stop("bad_ask", "$w attend une valeur.") }
+            let v = args[i].clone()
+            i += 1
+            match w { "--online" => s.online.push(v), "--date" => s.date = v, "--most" => s.most = std.num.parse_u64(v) ?? fail stop("bad_ask", "--most attend un nombre."), _ => s.message = v }
+            continue
+        }
+        if !plain && w.starts_with("-") { fail stop("bad_ask", "$w n’est pas une option.") }
+        if s.verb.is_empty() { s.verb = w } else if s.at.is_empty() { s.at = w } else { s.paths.push(w) }
+    }
+    if !s.date.is_empty() && !good_date(s.date) { fail stop("bad_ask", "La date s’écrit « SECONDES +HHMM », comme 1700000000 +0100.") }
+    s
+}
+
+priv fn q(t: str) -> str { std.json.encode(t) }
+
+priv fn status_text(at: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let r = find_repo(at)?
+    if r.top.is_empty() { fail uncovered("n’a pas de dossier de travail") }
+    let eyes = open_eyes(r)?
+    let all = news(r, mut eyes, read_index(r)?)?
+    let files = ["{\"path\":${q(n.path)},\"staged\":${q(n.staged)},\"work\":${q(n.work)}}" for n in all]
+    "{\"ok\":true,\"branch\":${q(r.branch()?)},\"head\":${q(if r.head()? is .Some(id) { id.hex() } else { "" })},\"files\":[${std.text.join(files, ",")}]}"
+}
+
+priv fn log_text(at: str, most: u64) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let r = find_repo(at)?
+    let rows = Vec.new<str>()
+    let next = r.head()?
+    while next is .Some(id) && rows.len() < most {
+        let c = r.commit(id)?
+        rows.push("{\"id\":${q(id.hex())},\"parents\":[${std.text.join([q(p.hex()) for p in c.parents], ",")}],\"author\":${q(c.author)},\"committer\":${q(c.committer)},\"message\":${q(std.text.from_utf8_lossy(c.message))}}")
+        next = if c.parents.is_empty() { .None } else { .Some(c.parents[0]) }
+    }
+    "{\"ok\":true,\"versions\":[${std.text.join(rows, ",")}]}"
+}
+
+priv fn head_text(r: Repo) -> str needs { std.sys.Fs } fails { Stop } { q(if r.head()? is .Some(id) { id.hex() } else { "" }) }
+
+priv fn change_text(s: Said2) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Step } fails { Stop } {
+    let r = find_repo(s.at)?
+    writable(r)?
+    let paths = all_from_top(r, s.at, s.paths)?
+    let fd = alone(r)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let eyes = open_eyes(r)?
+    finish(r, mut eyes, passer(r, s.date)?)?
+    if s.verb == "add" {
+        if paths.is_empty() { fail stop("bad_ask", "Il manque les chemins à préparer.") }
+        stage(mut r, mut eyes, paths)?
+        return "{\"ok\":true,\"head\":${head_text(r)?}}"
+    }
+    let made = save(mut r, mut eyes, Wish { all: paths.is_empty(), paths, message: s.message.clone(), date: s.date.clone(), prefer: s.online.clone() })?
+    "{\"ok\":true,\"made\":${made.is_some()},\"head\":${head_text(r)?}}"
+}
+
+/// One command: its exit status and its line.
+pub fn answer(args: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Step } {
+    try {
+        let s = listen(args)?
+        if s.verb is "" | "help" { return (0, HELP.clone()) }
+        if s.at.is_empty() { fail stop("bad_ask", "Il manque le dossier.") }
+        let text = match s.verb {
+            "status" => status_text(s.at)?,
+            "log" => log_text(s.at, s.most)?,
+            "branches" => {
+                let r = find_repo(s.at)?
+                "{\"ok\":true,\"branch\":${q(r.branch()?)},\"names\":{${std.text.join(["${q(name)}:${q(id.hex())}" for (name, id) in r.names()?], ",")}}}"
+            },
+            "add" | "commit" => change_text(s)?,
+            "update" => std.json.encode(answer_update(s.at, s.date)),
+            "share" => std.json.encode(answer_share(s.at, Wish { paths: s.paths.clone(), all: false, message: s.message.clone(), date: s.date.clone(), prefer: s.online.clone() })),
+            _ => fail stop("bad_ask", "Écrire status, log, branches, add, commit, update ou share."),
+        }
+        (if text.starts_with("{\"ok\":true") { 0 } else { 2 }, "$text\n")
+    } catch { Stop { code, why } => (2, "{\"ok\":false,\"code\":${q(code)},\"error\":${q(why)}}\n") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Go } {
+        let (code, text) = if std.os.args().len() > 0 && std.os.args()[0] is "--help" | "-h" { (0u8, HELP.clone()) } else { answer(std.os.args()) }
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+        code
+    }
 }

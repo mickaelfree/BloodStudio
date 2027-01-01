@@ -58,6 +58,7 @@ test: game-tools art check
 	bash tests/studio_roblox.sh
 	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
 	cd tests/pieges/epreuve && blood test
+	cd tests/pieges-deux/epreuve && blood test
 	bash tests/studio_sons.sh
 	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh

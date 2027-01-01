@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The names that Roblox does not know, or that it refuses there. A name is only
+// looked at when the type of what holds it is sure.
+namespace api
+
+@derive(Copy, Eq) pub enum Fault_Kind {
+    Member      // a class or a type without this property, method or event
+    Class       // a class that is not there
+    NoNew       // Instance.new of a class that a script cannot make
+    Enum        // an enumeration or an item that is not there
+    ReadOnly    // written, and Roblox refuses it
+    Closed      // for Roblox or for the Studio only
+    Role        // a property that is called, a method that is written
+    Screen      // a screen file that does not read
+    Doubt       // the table says no, and it is not proof enough
+    Old         // it works, and Roblox says to write something else
+}
+
+pub fn Fault_Kind.word(k: Fault_Kind) -> str {
+    match k {
+        .Member => "nom inconnu", .Class => "classe inconnue", .NoNew => "ne se crée pas", .Enum => "énumération inconnue"
+        .ReadOnly => "lecture seule", .Closed => "fermé aux jeux", .Role => "mauvais usage", .Screen => "écran illisible", .Doubt => "à vérifier", .Old => "déconseillé"
+    }
+}
+
+pub struct Fault {
+    pub line: u64, pub kind: Fault_Kind
+    pub name: str
+    /// The class, the type or the enumeration that was looked at.
+    pub of: str
+    /// The nearest name, or what replaces an old one. Empty when there is none.
+    pub near: str
+}
+
+@derive(Copy, Eq) priv enum Use { Read, Write, Call, Dot, Listen }
+
+// A value of these types never changes: a script makes another one.
+priv const FIXED: [str; 17] = ["Vector3", "Vector2", "CFrame", "Color3", "UDim", "UDim2", "BrickColor", "NumberRange", "NumberSequence", "ColorSequence", "Rect", "Ray", "TweenInfo", "Region3", "Vector3int16", "Vector2int16", "RaycastResult"]
+
+priv fn Reader.say(mut r: Reader, n: u64, kind: Fault_Kind, name: str, of: str, near: str) {
+    r.faults.push(Fault { line: r.tree.nodes[n].line, kind, name: name.clone(), of: of.clone(), near: near.clone() })
+}
+
+/// What is wrong in one script, in the order of its lines.
+priv fn look(table: Table, game: Game, tree: convert.Tree) -> (Vec<Fault>, u64) {
+    let b = bind(tree)
+    let r = reader(table, game, tree, b)
+    r.walk(tree.root)
+    let Reader { faults, sure, .. } = move r
+    (faults, sure)
+}
+
+// Does this block always leave what is around it?
+priv fn Reader.leaves(r: Reader, block: u64) -> bool {
+    let i = r.tree.nodes[block].kids.len()
+    while i > 0 {
+        i -= 1
+        let node = r.tree.nodes[r.tree.nodes[block].kids[i]].clone()
+        if node.kind is .Comment | .Blank { continue }
+        if node.kind is .Return | .Break | .Continue { return true }
+        if node.kind != .CallStmt { return false }
+        let call = r.tree.nodes[node.kids[0]].clone()
+        if call.kind != .Call { return false }
+        return r.tree.nodes[call.kids[0]].kind == .Name && r.tree.nodes[call.kids[0]].text == "error" && r.b.decl[call.kids[0]] < 0
+    }
+    false
+}
+
+priv fn Reader.walk(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    let kids = node.kids.clone()
+    match node.kind {
+        .Block => {
+            let held = r.facts.len()
+            for k in kids {
+                r.walk(k)
+                let one = r.tree.nodes[k].clone()
+                if one.kind == .If && one.kids.len() == 2 { if r.leaves(one.kids[1]) { r.learn(one.kids[0], false) } }
+            }
+            r.facts.truncate(held)
+        },
+        .If | .IfExpr => {
+            r.walk(kids[0])
+            let held = r.facts.len()
+            r.learn(kids[0], true)
+            r.walk(kids[1])
+            r.facts.truncate(held)
+            if kids.len() > 2 { r.learn(kids[0], false); r.walk(kids[2]); r.facts.truncate(held) }
+        },
+        .While => {
+            r.walk(kids[0])
+            let held = r.facts.len()
+            r.learn(kids[0], true)
+            r.walk(kids[1])
+            r.facts.truncate(held)
+        },
+        .Binary => {
+            r.walk(kids[0])
+            let held = r.facts.len()
+            if node.text == "and" { r.learn(kids[0], true) }
+            if node.text == "or" { r.learn(kids[0], false) }
+            r.walk(kids[1])
+            r.facts.truncate(held)
+            if node.text == "==" || node.text == "~=" { r.compared(kids[0], kids[1]) }
+        },
+        .Local => {
+            r.walk(kids[1])
+            // The tests around count here: the variable starts inside them.
+            for name in r.tree.nodes[kids[0]].kids.clone() {
+                let d = r.b.decl[name].to_u64()
+                if r.b.vars[d].changed || r.b.vars[d].sources.len() != 1 { continue }
+                let only = r.b.vars[d].sources[0]
+                let t = r.from(only)
+                if t.is_a != .Any { r.kept[d] = .Done { t } }
+            }
+        },
+        .Assign => {
+            let (targets, values) = (r.tree.nodes[kids[0]].kids.clone(), r.tree.nodes[kids[1]].kids.clone())
+            for v in values { r.walk(v) }
+            for i in 0..targets.len() { r.target(targets[i], if i < values.len() { values[i].to_i64() } else { -1 }) }
+        },
+        .Compound => { r.walk(kids[1]); r.target(kids[0], -1) },
+        .Fn => { r.walk(kids[1]) },
+        .Field => r.field(n, .Read),
+        .Index => { r.walk(kids[1]); if r.text(kids[1]).is_empty() { r.walk(kids[0]) } else { r.field(n, .Read) } },
+        .Call => r.call(n),
+        .Method => r.method_call(n),
+        .Func => {
+            let quiet = r.b.funcs[r.b.of_node.lookup(n) ?? 0].guarded
+            if quiet { r.guarded += 1 }
+            for k in kids { r.walk(k) }
+            if quiet { r.guarded -= 1 }
+        },
+        .Name | .Names | .Params | .TypeDecl | .Comment | .Blank => {},
+        _ => for k in kids { r.walk(k) },
+    }
+}
+
+// `object.name` or `object["name"]`, and what holds it.
+priv fn Reader.field(mut r: Reader, n: u64, use: Use) {
+    let node = r.tree.nodes[n].clone()
+    let name = if node.kind == .Index { r.text(node.kids[1]) } else { node.text.clone() }
+    r.walk(node.kids[0])
+    let of = r.type_of(node.kids[0])
+    r.ask(n, of, name, use)
+}
+
+priv fn Reader.target(mut r: Reader, n: u64, value: i64) {
+    let node = r.tree.nodes[n].clone()
+    if node.kind == .Name { return }
+    if node.kind == .Index { if r.text(node.kids[1]).is_empty() { r.walk(n); return } }
+    if node.kind != .Field && node.kind != .Index { r.walk(n); return }
+    r.field(n, .Write)
+    if value < 0 { return }
+    let of = r.type_of(node.kids[0])
+    let name = if node.kind == .Index { r.text(node.kids[1]) } else { node.text.clone() }
+    r.word_for(value.to_u64(), of, name)
+}
+
+// A text is also a way to write an item: `part.Material = "Wood"`.
+priv fn Reader.word_for(mut r: Reader, value: u64, of: Type, name: str) {
+    if of.is_a != .Object || r.tree.nodes[value].kind != .Str { return }
+    let m = r.table.member(of.id, name) ?? NO_MEMBER
+    if m == NO_MEMBER { return }
+    let wants = r.table.type_named(r.table.members[m].gives)
+    if r.table.members[m].role == .Property && wants.is_a == .Item { r.item(value, wants.id, r.text(value)) }
+}
+
+priv fn Reader.item(mut r: Reader, n: u64, e: u64, name: str) {
+    r.sure += 1
+    let all = r.table.enums[e].name.clone()
+    if r.table.item(e, name) is .Some(i) { if i.old { r.say(n, .Old, name, "Enum.$all", "") }; return }
+    if r.table.renamed.lookup("$all.$name") is .Some(now) { if !now.is_empty() { r.say(n, .Old, name, "Enum.$all", now) }; return }
+    r.say(n, .Enum, name, "Enum.$all", nearest(name, [i.name.clone() for i in r.table.enums[e].items]))
+}
+
+// A class written as a text. `sure`: what asks it is an object for certain.
+priv fn Reader.class_word(mut r: Reader, n: u64, sure: bool) {
+    let name = r.text(n)
+    if name.is_empty() { return }
+    r.sure += 1
+    if r.table.classes.contains(name) || r.table.unlisted.contains(name) { return }
+    let near = nearest(name, r.table.classes.keys_view().to_vec())
+    if sure || slip(name, near) { r.say(n, .Class, name, "", near) }
+}
+
+// `part.ClassName == "Prat"`, `typeof(x) == "Vectro3"`.
+priv fn Reader.compared(mut r: Reader, left: u64, right: u64) {
+    let node = r.tree.nodes[left].clone()
+    if node.kind != .Field || node.text != "ClassName" || r.text(right).is_empty() { return }
+    let of = r.type_of(node.kids[0])
+    if of.is_a == .Object { r.class_word(right, true) }
+}
+
+priv fn Reader.call(mut r: Reader, n: u64) {
+    let kids = r.tree.nodes[n].kids.clone()
+    let head = r.tree.nodes[kids[0]].clone()
+    if head.kind == .Field { r.field(kids[0], .Dot) } else { r.walk(kids[0]) }
+    for k in kids[1..kids.len()] { r.walk(k) }
+    if head.kind == .Name && r.b.decl[kids[0]] < 0 && !r.b.globals.contains(head.text) {
+        if r.table.globals.lookup(head.text) is .Some(m) {
+            if r.table.members[m].old { r.say(n, .Old, head.text, "", instead_of_global(head.text)) }
+        }
+    }
+    if head.kind != .Field || head.text != "new" || kids.len() < 2 { return }
+    let of = r.type_of(head.kids[0])
+    if of.is_a != .Root || r.table.things[of.id].name != "Instance" || r.text(kids[1]).is_empty() { return }
+    let name = r.text(kids[1])
+    r.class_word(kids[1], true)
+    if r.table.classes.lookup(name) is .Some(c) {
+        if r.table.things[c].no_new || r.table.things[c].service {
+            // A class that is made and is just above or below: `BasePart` → `Part`.
+            r.say(kids[1], .NoNew, name, "", r.table.made_near(c))
+        } else if r.table.things[c].old { r.say(kids[1], .Old, name, "", new_class(name)) }
+    }
+}
+
+/// The class a script can make in place of one that it cannot.
+pub fn Table.made_near(t: Table, c: u64) -> str {
+    let name = t.things[c].name.clone()
+    if t.things[c].service { return "game:GetService" }
+    for word in ["Base", "Gui", "Abstract"] {
+        if !name.starts_with(word) { continue }
+        for one in [name[word.len()..name.len()].clone(), "Text${name[word.len()..name.len()]}"] {
+            if t.classes.lookup(one) is .Some(k) { if !t.things[k].no_new && t.below(k, c) { return one.clone() } }
+        }
+    }
+    ""
+}
+
+priv fn Reader.method_call(mut r: Reader, n: u64) {
+    let node = r.tree.nodes[n].clone()
+    let (name, kids) = (node.text.clone(), node.kids.clone())
+    let before = r.faults.len()
+    if (among(LISTENS, name) || name == "Wait" || name == "wait") && r.tree.nodes[kids[0]].kind == .Field { r.field(kids[0], .Listen) } else { r.walk(kids[0]) }
+    let of = r.type_of(kids[0])
+    // A wrong event is said once, not again for its Connect.
+    if r.faults.len() == before || of.is_a != .Object { r.ask(n, of, name, .Call) }
+    for k in kids[1..kids.len()] { r.walk(k) }
+    if kids.len() < 2 { return }
+    let word = r.text(kids[1])
+    let sure = of.is_a == .Object
+    if name == "IsA" || among(BY_CLASS, name) || among(BY_KIND, name) { if sure || of.is_a == .Any { r.class_word(kids[1], sure) }; return }
+    if !sure { return }
+    if among(SERVICES, name) && !word.is_empty() && r.table.member(of.id, name).is_some() {
+        r.sure += 1
+        let all = Vec.new<str>()
+        let found = false
+        for t in r.table.things { if t.family == .Class && (t.service || t.name == word) { all.push(t.name.clone()); if t.name == word { found = true } } }
+        // Roblox has services that its documentation does not name: only a slip is sure.
+        let near = nearest(word, all)
+        if !found && !r.table.unlisted.contains(word) && (one_off(word, near) || slip(word, near)) { r.say(kids[1], .Class, word, "", near) }
+    }
+    if name == "GetPropertyChangedSignal" && !word.is_empty() { r.property_word(kids[1], of, word) }
+    if name == "Create" && r.named(of, "TweenService") && kids.len() > 3 && r.tree.nodes[kids[3]].kind == .Table {
+        let moved = r.type_of(kids[1])
+        if moved.is_a != .Object { return }
+        for k in r.tree.nodes[kids[3]].kids.clone() {
+            let goal = r.tree.nodes[k].clone()
+            if goal.kind == .Named { r.ask(k, moved, goal.text, .Write) }
+        }
+    }
+}
+
+priv fn Reader.property_word(mut r: Reader, n: u64, of: Type, name: str) {
+    if r.table.member(of.id, name) is .Some(m) { if r.table.members[m].role == .Property { r.sure += 1 } else { r.say(n, .Role, name, r.table.things[of.id].name, "") }; return }
+    if (!of.exact && r.table.lower(of.id, name)) || r.table.is_forgotten(of.id, of.exact, name) { return }
+    r.sure += 1
+    r.say(n, .Member, name, r.table.things[of.id].name, nearest(name, r.table.names(of.id, .Some(.Property))))
+}
+
+// The nearest name for this use, in the class, then in those under it.
+priv fn Reader.meant(r: Reader, of: Type, name: str, role: Option<Role>) -> str {
+    let near = nearest(name, r.table.names(of.id, role))
+    if !near.is_empty() || of.exact { return near }
+    let below = Vec.new<str>()
+    for one in r.table.holders.keys_view() {
+        if !r.table.lower(of.id, one) { continue }
+        for c in r.table.holders.lookup(one) ?? [] {
+            let m = r.table.members[r.table.things[c].members.lookup(one) ?? 0]
+            if r.table.below(c, of.id) && !m.old && !m.closed && (if role is .Some(x) { x == m.role } else { true }) { below.push(one.clone()); break }
+        }
+    }
+    nearest(name, below)
+}
+
+priv fn Reader.ask(mut r: Reader, n: u64, of: Type, name: str, use: Use) {
+    match of.is_a {
+        .Object => r.ask_object(n, of, name, use),
+        .Value | .Root => r.ask_thing(n, of, name, use),
+        .Enums => {
+            if use == .Call { return }
+            r.sure += 1
+            if !r.table.enum_of.contains(name) && !r.table.unlisted.contains(name) { r.say(n, .Enum, name, "Enum", nearest(name, [e.name.clone() for e in r.table.enums])) }
+        },
+        .Enumeration => if use != .Call && use != .Dot { r.item(n, of.id, name) },
+        .Signal => if use == .Call {
+            r.sure += 1
+            if among(LISTENS[0..3], name) || name == "Wait" { return }
+            if name == "connect" || name == "wait" { r.say(n, .Old, name, "RBXScriptSignal", big(name)); return }
+            r.say(n, .Member, name, "RBXScriptSignal", nearest(name, ["Connect", "Once", "ConnectParallel", "Wait"]))
+        },
+        _ => {},
+    }
+}
+
+priv fn Reader.ask_object(mut r: Reader, n: u64, of: Type, name: str, use: Use) {
+    let class = r.table.things[of.id].name.clone()
+    if r.table.member(of.id, name) is .Some(id) {
+        r.sure += 1
+        let m = r.table.members[id]
+        let role = m.role
+        if m.closed {
+            // A try in pcall is how a game asks if it may.
+            if r.guarded == 0 && !r.b.plugin && !class.starts_with("Plugin") { r.say(n, .Closed, name, class, "") }
+        } else if use == .Write && role != .Callback && (role != .Property || m.readonly || m.shut) {
+            if role != .Property { r.say(n, .Role, name, class, "") } else if r.guarded == 0 { r.say(n, .ReadOnly, name, class, "") }
+        } else if use == .Call && role != .Method { r.say(n, .Role, name, class, "") } else if m.old { r.say(n, .Old, name, class, r.table.instead(of.id, name)) }
+        return
+    }
+    if (!of.exact && r.table.lower(of.id, name)) || r.table.is_forgotten(of.id, of.exact, name) { return }
+    r.sure += 1
+    // The annotation may be wrong: a name of another class is left alone.
+    if of.claimed && r.table.holders.contains(name) { return }
+    if use == .Write || use == .Call || use == .Dot {
+        let near = r.meant(of, name, .Some(if use == .Write { .Property } else { .Method }))
+        // Roblox keeps functions of its services that its documentation does not name.
+        // `Seated` says Seat, and gives a VehicleSeat too: only an exact class cannot have it.
+        if !of.exact && r.table.holders.contains(name) { r.say(n, .Doubt, name, class, near); return }
+        let hidden = near.is_empty() && (class == "DataModel" || r.table.things[of.id].service) && (use != .Write || !r.table.holders.contains(name))
+        if of.claimed && near.is_empty() { return }
+        r.say(n, if hidden { .Doubt } else { .Member }, name, class, near)
+        return
+    }
+    // Read: it may be a child. A name that is written somewhere in the game, or that
+    // looks like nothing, is left alone.
+    if r.game.names.contains(name) { return }
+    let (all, children) = (r.table.names(of.id, if use == .Listen { .Some(.Event) } else { .None }), Vec.new<str>())
+    if class == "DataModel" { for t in r.table.things { if t.service { if t.name == name { return }; children.push(t.name.clone()) } } }
+    if of.screen > 0 || class == "PlayerGui" || class == "StarterGui" { for s in r.game.screens { if s.up == of.screen { children.push(s.name.clone()) } } }
+    for one in children { all.push(one.clone()) }
+    let near = nearest(name, all)
+    // What is listened to is an event: no child can be meant.
+    if slip(name, near) || (use == .Listen && !near.is_empty()) { r.say(n, .Member, name, class, near) }
+}
+
+priv fn Reader.ask_thing(mut r: Reader, n: u64, of: Type, name: str, use: Use) {
+    let thing = r.table.things[of.id]
+    let what = thing.name.clone()
+    r.sure += 1
+    if thing.members.lookup(name) is .Some(id) {
+        let m = r.table.members[id]
+        if use == .Write && of.is_a == .Value && m.role == .Property && among(FIXED, what) { if r.guarded == 0 { r.say(n, .ReadOnly, name, what, "") } }
+        else if use == .Call && of.is_a == .Value && m.role == .Property { r.say(n, .Role, name, what, "") }
+        else if m.old { r.say(n, .Old, name, what, r.table.instead(of.id, name)) }
+        return
+    }
+    if use == .Write && of.is_a == .Root { return }
+    // Roblox answers `item:IsA("KeyCode")`, and its documentation does not say it.
+    if what == "EnumItem" && name == "IsA" { return }
+    if what == "RBXScriptConnection" && name == "disconnect" { r.say(n, .Old, name, what, "Disconnect"); return }
+    r.say(n, .Member, name, what, nearest(name, r.table.names(of.id, .None)))
+}

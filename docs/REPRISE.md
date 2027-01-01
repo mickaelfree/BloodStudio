@@ -28,11 +28,11 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 
 | Aujourd'hui | Sert à | Suite |
 | --- | --- | --- |
-| VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans la fenêtre |
+| VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans l'ancienne fenêtre ; `studio desk` la prend toujours en premier |
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
-| git | `studio sync` et `studio share` | à écrire |
+| git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
 | Node (`agents/`) | ancien serveur ; `studio mcp` est en Blood | à retirer une fois les outils restants repris |
-| GTK, pango, cairo et une couche C (`studio/native`) | la fenêtre | `studio desk` fait la scène, les réglages et l'historique ; restent jouer soi-même, le code, la publication |
+| GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait la scène, les réglages, l'historique, jouer soi-même, les scripts, les outils ajoutés et l'envoi ; restent deux joueurs, ajouter un bloc, convertir, recevoir un jeu, compte et avatar (`studio/desk/README.md`) |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 
 `build/studio proof audit` refait ce relevé en lançant chaque commande. Tant que cette table n'est pas vide, le statut est « migration partielle ».
@@ -47,9 +47,10 @@ Défauts connus :
 
 - L'archive à copier se fait par `studio pack make` ([INSTALLER.md](INSTALLER.md)) ; `tools/package_linux.py` reste pour la fenêtre.
 - Un jeu reçu en XML est rendu en XML. Avec des ajouts Blood (`code/`, `maps/`…), il n'est rendu qu'en RBXL. Ce qui est encore refusé : [COMPATIBILITE.md](COMPATIBILITE.md).
-- `studio ux` peut montrer plusieurs fois le même écran, et son parcours s'arrête à un nombre maximal de boutons.
 - Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Corrigés, chacun avec son essai ; ce qui reste est écrit dans les « Limites » de chaque README.
-- Le robot, mesuré le 1er janvier sur les 35 jeux de `tests/pieges`, qu'il n'a jamais vus : 6 défauts trouvés sur 15, et 5 jeux sains sur 20 accusés à tort (53 sur 53 sur ses propres jeux). `robot-curieux` s'en occupe ; `examen-deux` écrit l'examen suivant. Qui corrige ne lit pas les réponses.
+- Le robot, mesuré le 1er janvier sur des jeux qu'il n'a jamais vus : premier examen (`tests/pieges`), 6 défauts sur 15 et 5 jeux sains sur 20 accusés à tort ; second (`tests/pieges-deux`), 3 sur 20 et 7 sur 30. Sur ses propres jeux, 53 sur 53 : ce nombre-là ne dit rien. `robot-curieux` s'en occupe. Qui corrige ne lit pas les réponses.
+- Essai des petits modèles, 1er janvier : sept jeux à 90 ou 91 sur 100, moins de 10 000 tokens chacun, aucun code. Une idée imprévue garde pourtant la mine et ses rochers sous d'autres noms, et la note ne le voit pas (`swarm/essais/README.md`, tâche `idee-comprise`).
+- `tests/studio_styles.sh` rate depuis le 1er janvier : `studio ux` voit maintenant tous les écrans, et l'écran Invocation a des noms à 11 points et des rangs peu contrastés. Vrai défaut, tâche `ecrans-ensemble`.
 - `studio proof h0` fait des liens durs des programmes de `build/` : ne pas lancer `node --test` en même temps, l'atelier photo refuse un fichier à plusieurs liens.
 - La fusion automatique attend le déblocage de la facturation GitHub.
 

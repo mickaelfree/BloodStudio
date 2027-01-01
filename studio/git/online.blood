@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The repository at the other end: a folder of this machine, or a server.
+// Only the branch that HEAD follows is ever asked for or moved, forward only.
+namespace git
+
+/// `theirs` is the name of the branch there, `ours` what is remembered of it here.
+pub struct Far { remote: str, url: str, theirs: str, ours: str }
+
+/// The address that Git would really call: the longest `insteadOf` wins.
+priv fn rewritten(c: Config, url: str) -> str {
+    let (best, out) = (0u64, url.clone())
+    for (key, value) in c.rows {
+        if key.starts_with("url.") && key.ends_with(".insteadof") && value.len() > best && url.starts_with(value) {
+            best = value.len()
+            out = "${key[4..key.len() - 10]}${url[value.len()..url.len()]}"
+        }
+    }
+    out
+}
+
+/// What the branch of HEAD follows, `.None` when it follows nothing.
+pub fn far_of(r: Repo) -> Option<Far> needs { std.sys.Fs } fails { Stop } {
+    let branch = r.branch()?
+    if !branch.starts_with("refs/heads/") { return .None }
+    let key = "branch.${branch[11..branch.len()]}"
+    let (remote, theirs) = (r.config.get("$key.remote"), r.config.get("$key.merge"))
+    if remote.is_empty() || theirs.is_empty() { return .None }
+    if r.config.all("$key.merge").len() > 1 || remote == "." || !theirs.starts_with("refs/heads/") || !good_name(theirs) { fail uncovered("suit une branche d’une façon inhabituelle") }
+    let urls = r.config.all("remote.$remote.url")
+    if urls.is_empty() { return .None }
+    let pushes = r.config.all("remote.$remote.pushurl")
+    if urls.len() > 1 || (!pushes.is_empty() && (pushes.len() > 1 || pushes[0] != urls[0])) { fail uncovered("a plusieurs adresses en ligne") }
+    for (name, _) in r.config.rows { if name.starts_with("url.") && name.ends_with(".pushinsteadof") { fail uncovered("a une autre adresse pour envoyer") } }
+    let ours = ""
+    for spec in r.config.all("remote.$remote.fetch") {
+        if spec.starts_with("^") { fail uncovered("choisit ses branches d’une façon inhabituelle") }
+        let t = if spec.starts_with("+") { spec[1..spec.len()].clone() } else { spec.clone() }
+        let both = t.split(":")
+        if both.len() != 2 { continue }
+        if both[0] == theirs { ours = both[1].clone() }
+        if both[0].ends_with("/*") && both[1].ends_with("/*") && theirs.starts_with(both[0][0..both[0].len() - 1]) {
+            ours = "${both[1][0..both[1].len() - 1]}${theirs[both[0].len() - 1..theirs.len()]}"
+        }
+    }
+    if ours.is_empty() { return .None }
+    if !ours.starts_with("refs/remotes/") || !good_name(ours) { fail uncovered("choisit ses branches d’une façon inhabituelle") }
+    .Some(Far { remote, url: rewritten(r.config, urls[0]), theirs, ours })
+}
+
+/// The folder of an address of this machine, empty for a server.
+priv fn near_path(r: Repo, url: str) -> str {
+    if url.starts_with("file://") { return url[7..url.len()].clone() }
+    if url.starts_with("/") { return url.clone() }
+    // Like Git: `host:path` is a machine, unless a `/` comes first.
+    let colon = url.find(":") catch { std.NotFound => url.len() }
+    let slash = url.find("/") catch { std.NotFound => url.len() }
+    if colon < slash { return "" }
+    std.path.normalize("${if r.top.is_empty() { r.dir.clone() } else { r.top.clone() }}/$url")
+}
+
+/// The objects of these versions that none of the `known` ones holds, oldest versions first.
+priv fn missing(r: Repo, tip: Id, known: Set<Id>) -> Vec<Id> needs { std.sys.Fs } fails { Stop } {
+    let found = Vec.new<Id>()
+    let seen = Set.new<Id>()
+    let next: Vec<Id> = [tip]
+    let edge = Vec.new<Id>()
+    while !next.is_empty() {
+        let id = next.pop() ?? ZERO
+        if known.contains(id) { edge.push(id); continue }
+        if !seen.insert(id) { continue }
+        if r.store.shallow.contains(id) { fail stop("not_covered", "Ce dépôt est trop court pour cet envoi.") }
+        found.push(id)
+        for p in r.commit(id)?.parents { next.push(p) }
+    }
+    let had = Had { folders: Set.new<Id>(), files: Set.new<Id>() }
+    for id in edge { mark_tree(r.store, r.commit(id)?.tree, mut had, 0)? }
+    let out = Vec.new<Id>()
+    let i = found.len()
+    while i > 0 {
+        i -= 1
+        add_missing(r.store, r.commit(found[i])?.tree, mut had, mut out, 0)?
+        out.push(found[i])
+    }
+    out
+}
+
+/// What was met, and as what: a file that is said to be a folder is refused.
+priv struct Had { folders: Set<Id>, files: Set<Id> }
+
+priv fn mark_tree(s: Store, tree: Id, mut had: Had, deep: u64) needs { std.sys.Fs } fails { Stop } {
+    not_too_deep(deep)?
+    if !had.folders.insert(tree) { return }
+    for t in twigs(s, tree)? { if t.leaf.mode == FOLDER { mark_tree(s, t.leaf.id, mut had, deep + 1)? } else { let _ = had.files.insert(t.leaf.id) } }
+}
+
+/// Each new object is read and compared with its number.
+priv fn add_missing(s: Store, tree: Id, mut had: Had, mut out: Vec<Id>, deep: u64) needs { std.sys.Fs } fails { Stop } {
+    not_too_deep(deep)?
+    if !had.folders.insert(tree) { return }
+    for t in twigs(s, tree)? {
+        if t.leaf.mode == FOLDER { add_missing(s, t.leaf.id, mut had, mut out, deep + 1)? } else if had.files.insert(t.leaf.id) {
+            if s.get(t.leaf.id)?.kind != Kind.Blob { fail broken("${t.leaf.id.hex()} n’est pas un fichier") }
+            out.push(t.leaf.id)
+        }
+    }
+    out.push(tree)
+}
+
+/// Every version that a name of this repository leads to.
+priv fn everything(r: Repo) -> Set<Id> needs { std.sys.Fs } fails { Stop } {
+    let tips = Vec.new<Id>()
+    for (_, id) in r.names()? { if r.store.has(id)? && version_under(r, id)? is .Some(v) { tips.push(v) } }
+    if r.head()? is .Some(id) { tips.push(id) }
+    r.before(tips)?
+}
+
+/// The version a number leads to, through its labels.
+priv fn version_under(r: Repo, id: Id) -> Option<Id> needs { std.sys.Fs } fails { Stop } {
+    let at = id
+    for _ in 0..10 {
+        let t = r.store.get(at)?
+        if t.kind == Kind.Commit { return .Some(at) }
+        if t.kind != Kind.Tag { return .None }
+        let line = std.text.from_utf8_lossy(t.body).split("\n")[0].clone()
+        if line.len() != 47 { return .None }
+        at = id_of(line[7..47]) ?? return .None
+        if !r.store.has(at)? { return .None }
+    }
+    .None
+}
+
+/// Receive the branch. What it was is never lost: if it was written again
+/// online, this stops and the memory of it stays.
+pub fn receive(mut r: Repo, f: Far, by: Signer) -> Id needs { std.sys.Fs, std.sys.Env, std.sys.Process, Step } fails { Stop } {
+    let old = r.named(f.ours)?
+    let known = everything(r)?
+    let near = near_path(r, f.url)
+    let gone = stop("offline", "La branche ${f.theirs} n’existe plus en ligne.")
+    let tip = if !near.is_empty() {
+        let other = near_repo(near)?
+        let id = other.named(f.theirs)? ?? fail gone
+        if !known.contains(id) {
+            for one in missing(other, id, shared(other, known)?)? { let t = other.store.get(one)?; let _ = r.store.add(t.kind, t.body)? }
+            r.store.keep()?
+        }
+        id
+    } else {
+        let road = road_to(r, f.url)?
+        let shop = visit(road, "git-upload-pack")?
+        let id = shop.at(f.theirs) ?? fail gone
+        if !known.contains(id) {
+            let pack = bring(road, shop, id, haves(r)?, r.store.shallow.items_view().to_vec())?
+            let (raw, marks) = open_received(pack)?
+            if !marks.is_empty() { let p = keep_pack(r.store.dirs[0], raw, marks)?; r.store.packs.push(open_pack(p)?) }
+        }
+        id
+    }
+    // Every object of the new versions is here before a name leads to them.
+    let _ = missing(r, tip, known)?
+    if old is .Some(was) && was != tip && !r.before([tip])?.contains(was) { fail stop("rewritten", "La branche en ligne a été réécrite : rien n’a été changé ici.") }
+    move_name(r, f.ours, old, tip, by, "fetch ${f.remote}: fast-forward")?
+    tip
+}
+
+/// Among these versions, those the other repository has too.
+priv fn shared(other: Repo, known: Set<Id>) -> Set<Id> needs { std.sys.Fs } fails { Stop } {
+    let out = Set.new<Id>()
+    for id in known.items_view() { if other.store.has(id)? { let _ = out.insert(id) } }
+    out
+}
+
+/// A thousand versions to start from, the names first, then what is before HEAD.
+priv fn haves(r: Repo) -> Vec<Id> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<Id>()
+    let seen = Set.new<Id>()
+    let next = Vec.new<Id>()
+    if r.head()? is .Some(id) { next.push(id) }
+    for (_, id) in r.names()? { if r.store.has(id)? && version_under(r, id)? is .Some(v) { next.push(v) } }
+    let i: u64 = 0
+    while i < next.len() && out.len() < 1000 {
+        let id = next[i]
+        i += 1
+        if !seen.insert(id) { continue }
+        out.push(id)
+        for p in r.commit(id)?.parents { next.push(p) }
+    }
+    out
+}
+
+/// Send `new`, which comes after what is online. Never by force.
+pub fn send(mut r: Repo, f: Far, new: Id, by: Signer) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, Step } fails { Stop } {
+    let near = near_path(r, f.url)
+    let ahead = r.before([new])?
+    let late = stop("refused", "La branche en ligne a avancé entre-temps. Recommencez.")
+    if !near.is_empty() {
+        let other = near_repo(near)?
+        if !other.top.is_empty() && other.branch()? == f.theirs { fail stop("refused", "Le dépôt d’en face travaille sur cette branche.") }
+        for hook in ["pre-receive", "update", "post-receive", "post-update", "reference-transaction", "proc-receive"] {
+            if there("${other.common}/hooks/$hook")? || !other.config.get("core.hookspath").is_empty() { fail stop("not_covered", "Le dépôt d’en face lance ses propres programmes à chaque envoi : ce n’est pas couvert.") }
+        }
+        let fd = alone(other)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let old = other.named(f.theirs)?
+        if old is .Some(id) && !ahead.contains(id) { fail late }
+        for one in missing(r, new, shared(other, ahead)?)? { let t = r.store.get(one)?; let _ = other.store.add(t.kind, t.body)? }
+        other.store.keep()?
+        move_name(other, f.theirs, old, new, by, "push")?
+    } else {
+        let road = road_to(r, f.url)?
+        let shop = visit(road, "git-receive-pack")?
+        let old = shop.at(f.theirs)
+        if old is .Some(id) && !ahead.contains(id) { fail late }
+        if old != .Some(new) {
+            let tips = Vec.new<Id>()
+            for (_, id) in shop.names { if ahead.contains(id) { tips.push(id) } }
+            let p = new_packing()
+            for one in missing(r, new, r.before(tips)?)? { let t = r.store.get(one)?; p.add(one, t.kind, t.body) }
+            p.end()
+            give(road, shop, f.theirs, old ?? ZERO, new, p.raw) catch {
+                Stop { code, why } => {
+                    // The answer was lost, not always the work: ask again what is there.
+                    if code != "unknown" || visit(road, "git-receive-pack")?.at(f.theirs) != .Some(new) { fail stop(if code == "unknown" { "offline" } else { code }, why) }
+                },
+            }
+        }
+    }
+    move_name(r, f.ours, r.named(f.ours)?, new, by, "update by push")?
+}

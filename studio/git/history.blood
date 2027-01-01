@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Making versions, and moving from one to the next.
+namespace git
+
+/// `role` is AUTHOR or COMMITTER. `date` is `SECONDS +HHMM`, or empty for now.
+pub fn signer(r: Repo, role: str, date: str) -> Signer needs { std.sys.Env, std.sys.Clock } fails { Stop } {
+    let low = std.text.lower(role)
+    let found = Vec.new<str>()
+    for (word, more) in [("NAME", "name"), ("EMAIL", "email")] {
+        let one = std.sys.Env.var("GIT_${role}_$word") ?? ""
+        // A setting that hangs on a condition may name someone else.
+        if one.is_empty() && r.config.elsewhere { fail stop("not_covered", "Les réglages Git ont un includeIf : donnez GIT_${role}_NAME et GIT_${role}_EMAIL.") }
+        if one.is_empty() { one = r.config.get("$low.$more") }
+        if one.is_empty() { one = r.config.get("user.$more") }
+        one = clean_name(one)
+        if one.is_empty() { fail stop("bad_ask", "Git ne sait pas qui vous êtes : réglez user.name et user.email.") }
+        found.push(one)
+    }
+    let when = if date.is_empty() { std.sys.Env.var("GIT_${role}_DATE") ?? "" } else { date.clone() }
+    if when.is_empty() { when = "${std.num.max(std.time.wall_ns(), 0) / 1_000_000_000} +0000" }
+    if when.starts_with("@") { when = when[1..when.len()].clone() }
+    if !good_date(when) { fail stop("bad_ask", "La date s’écrit « SECONDES +HHMM », comme 1700000000 +0100.") }
+    Signer { name: found[0].clone(), mail: found[1].clone(), when }
+}
+
+priv fn good_date(t: str) -> bool {
+    let words = t.split(" ")
+    if words.len() != 2 || words[0].is_empty() || words[0].len() > 12 || words[1].len() != 5 || !(words[1][0..1] is "+" | "-") { return false }
+    if words[0].len() > 1 && words[0].starts_with("0") { return false }
+    for b in std.bytes.of_str("${words[0]}${words[1][1..5]}") { if b < 48 || b > 57 { return false } }
+    true
+}
+
+priv fn crud(b: u8) -> bool { b <= 32 || b is 46 | 44 | 58 | 59 | 60 | 62 | 34 | 92 | 39 }
+
+/// A name as Git writes it: nothing that would break the line.
+priv fn clean_name(text: str) -> str {
+    let raw = std.bytes.of_str(text)
+    let (from, to) = (0u64, raw.len())
+    while from < to && crud(raw[from]) { from += 1 }
+    while to > from && crud(raw[to - 1]) { to -= 1 }
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of()[from..to] { if !(b is 10 | 60 | 62) { out.push_byte(b) } }
+    out.to_str() ?? ""
+}
+
+/// Who the journal names when nobody is known: moving a branch needs no author.
+priv fn passer(r: Repo, date: str) -> Signer needs { std.sys.Env, std.sys.Clock } fails { Stop } {
+    let when = if date.is_empty() { "${std.num.max(std.time.wall_ns(), 0) / 1_000_000_000} +0000" } else { date.clone() }
+    if !good_date(when) { return signer(r, "COMMITTER", date)? }
+    signer(r, "COMMITTER", date) catch { Stop { .. } => Signer { name: "Blood Studio", mail: "bloodstudio@localhost", when } }
+}
+
+/// What a new version is made with. `prefer` are the files whose lines online
+/// win, where both sides changed them.
+pub struct Wish { paths: Vec<str>, all: bool, message: str, date: str, prefer: Vec<str> }
+
+/// Make the version that HEAD will be. With `all`, it holds the whole index.
+/// Otherwise only `paths` change, and what else the index holds waits there.
+/// `.None` when nothing changes. Nothing is on the disk yet.
+priv fn new_version(mut r: Repo, x: Index, w: Wish) -> Option<Id> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop } {
+    let lines = Vec.new<Line>()
+    if !w.all { for l in head_lines(r)? { if !any_inside(l.path, w.paths) { lines.push(Line { path: l.path.clone(), leaf: l.leaf }) } } }
+    for row in x.rows { if w.all || any_inside(row.path, w.paths) { lines.push(Line { path: row.path.clone(), leaf: row.leaf }) } }
+    lines.sort_by { (a: Line, b: Line) -> std.Ordering => a.path.cmp(b.path) }
+    let tree = make_tree(mut r.store, lines)?
+    let head = r.head()?
+    if head_tree(r)? is .Some(t) && t == tree { return .None }
+    if head is .None && lines.is_empty() { return .None }
+    if r.config.on("commit.gpgsign", false) { fail stop("not_covered", "Git doit signer chaque version (commit.gpgsign) : ce n’est pas couvert.") }
+    if !(std.text.lower(r.config.get("i18n.commitencoding")) is "" | "utf-8" | "utf8") { fail uncovered("n’écrit pas ses messages en UTF-8") }
+    let message = clean_message(w.message)
+    if message.is_empty() { fail stop("bad_ask", "Il manque un message pour cette version.") }
+    let (author, by) = (signer(r, "AUTHOR", w.date)?, signer(r, "COMMITTER", w.date)?)
+    let c = Commit { tree, parents: if head is .Some(id) { [id] } else { [] }, author: author.line(), committer: by.line(), more: [], message: std.bytes.of_str(message) }
+    .Some(r.store.add(.Commit, commit_bytes(c))?)
+}
+
+priv fn any_inside(path: str, folders: Vec<str>) -> bool { for f in folders { if inside(path, f) { return true } }; false }
+
+priv fn first_line(message: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(message)
+    text.split("\n")[0].clone()
+}
+
+/// Take `w.paths` as they are now and make a version of them. The objects reach
+/// the disk first, then the index, then the branch: killed in between, the
+/// files are still there and the index already holds them.
+pub fn save(mut r: Repo, mut eyes: Eyes, w: Wish) -> Option<Id> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Step } fails { Stop } {
+    lock(r, "${r.dir}/index")?
+    defer unlock("${r.dir}/index")
+    let x = read_index(r)?
+    take(mut r, mut eyes, mut x, w.paths)?
+    let made = new_version(mut r, x, w)?
+    r.store.keep()?
+    write_index(r, mut eyes, mut x)?
+    let .Some(id) = made else { return .None }
+    let head = r.head()?
+    move_head(r, head, id, signer(r, "COMMITTER", w.date)?, "commit${if head is .None { " (initial)" } else { "" }}: ${first_line(r.commit(id)?.message)}")?
+    made
+}
+
+/// Put `paths` in the index, no more.
+pub fn stage(mut r: Repo, mut eyes: Eyes, paths: Vec<str>) needs { std.sys.Fs, Step } fails { Stop } {
+    lock(r, "${r.dir}/index")?
+    defer unlock("${r.dir}/index")
+    let x = read_index(r)?
+    take(mut r, mut eyes, mut x, paths)?
+    r.store.keep()?
+    write_index(r, mut eyes, mut x)?
+}
+
+// ---- moving
+
+/// Go from HEAD, which is `old`, to `new`: files, index, then branch. What is
+/// being done is written first, so that the next run of a killed program ends it.
+priv fn advance(r: Repo, mut eyes: Eyes, old: Option<Id>, new: Id, by: Signer, why: str) needs { std.sys.Fs, std.sys.Env, Step } fails { Stop } {
+    lock(r, "${r.dir}/index")?
+    defer unlock("${r.dir}/index")
+    let x = read_index(r)?
+    let from: Option<Id> = if old is .Some(id) { .Some(r.commit(id)?.tree) } else { .None }
+    let all = changes(r.store, from, .Some(r.commit(new)?.tree))?
+    // Refused here, nothing has been written at all.
+    let _ = plan_moves(r, mut eyes, x, all)?
+    let note = "${r.dir}/bloodstudio.next"
+    write_own("$note.new", std.bytes.of_str("${(old ?? ZERO).hex()} ${new.hex()} $why\n"), 0)?
+    rename("$note.new", note)?
+    put_in_place(r, mut eyes, mut x, all)?
+    move_head(r, old, new, by, why)?
+    drop_path(note)?
+}
+
+/// End what a killed program had begun. If the player has changed a file since,
+/// it is not forced: what was already in place is then seen as their own change.
+priv fn finish(r: Repo, mut eyes: Eyes, by: Signer) needs { std.sys.Fs, std.sys.Env, Step } fails { Stop } {
+    sweep_locks(r)?
+    let note = "${r.dir}/bloodstudio.next"
+    let text = text_or(note, "")?.trim().clone()
+    if text.is_empty() { return }
+    if text.len() > 82 && id_of(text[0..40]) is .Some(old) && id_of(text[41..81]) is .Some(new) && (r.head()? ?? ZERO) == old && r.store.has(new)? {
+        let from: Option<Id> = if old == ZERO { .None } else { .Some(old) }
+        advance(r, mut eyes, from, new, by, text[82..text.len()]) catch { Stop { code, why } => if !(code is "dirty" | "not_covered") { fail stop(code, why) } }
+    }
+    drop_path(note)?
+}
+
+/// The versions that are here and not in `there`, oldest first.
+priv fn only_here(r: Repo, head: Id, there: Set<Id>) -> Vec<Id> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<Id>()
+    let at = head
+    while !there.contains(at) {
+        let c = r.commit(at)?
+        if c.parents.len() != 1 { fail stop("not_covered", if c.parents.is_empty() { "Les deux histoires n’ont rien en commun." } else { "Il y a une fusion parmi vos versions : ce n’est pas couvert." }) }
+        out.push(at)
+        at = c.parents[0]
+    }
+    out.reverse()
+    out
+}

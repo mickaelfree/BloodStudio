@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Which lines changed between two texts, exactly as Git finds them: another
+// answer, even a good one, would not merge the same way. Rewritten in Blood from
+// LibXDiff as Git 2.43 has it, Copyright (C) 2003-2006 Davide Libenzi and Johannes
+// E. Schindelin, LGPL-2.1-or-later. Its histogram is Copyright (C) 2010 Google
+// Inc. and the owners of JGit: see LICENSE-histogram.txt.
+namespace git
+
+/// How lines are paired. `git rebase` uses `Histogram`, `git merge-file` uses `Myers`.
+@derive(Copy, Eq)
+pub enum Pairing { Histogram, Myers }
+
+/// A text cut in lines. `cuts` holds where each begins, then the end. Equal
+/// lines, their ends included, have the same number in `words`.
+priv struct Text { raw: Vec<u8>, cuts: Vec<u64>, words: Vec<u32> }
+
+fn Text.len(t: Text) -> u64 { t.words.len() }
+
+fn Text.line(t: Text, i: u64) -> [u8] { t.raw.view_of()[t.cuts[i]..t.cuts[i + 1]] }
+
+/// Lines already met. `heads` and `next` chain those of the same sum, from 1.
+priv struct Words { heads: Vec<u32>, next: Vec<u32>, sums: Vec<u64>, at: Vec<(u64, u64)>, from: Vec<u64> }
+
+priv fn cut_lines(raw: [u8]) -> Vec<u64> {
+    let cuts: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < raw.len() {
+        at = std.num.min(std.bytes.find_byte(raw, at, raw.len(), 10) + 1, raw.len())
+        cuts.push(at)
+    }
+    cuts
+}
+
+/// Three texts whose lines are numbered together.
+priv fn numbered(raws: Vec<Vec<u8>>) -> Vec<Text> {
+    let out = Vec.new<Text>()
+    let many: u64 = 1
+    for raw in raws { let cuts = cut_lines(raw); many += cuts.len(); out.push(Text { raw: raw.clone(), cuts, words: [] }) }
+    let size: u64 = 16
+    while size < many { size *= 2 }
+    let heads = Vec.filled<u32>(size, 0)
+    // For each number: the one before it with the same head, its sum, and where it was first met.
+    let (next, sums, place) = (Vec.new<u32>(), Vec.new<u64>(), Vec.new<(u64, u64)>())
+    for k in 0..out.len() {
+        let words = Vec.with_capacity<u32>(out[k].cuts.len())
+        for i in 0..out[k].cuts.len() - 1 {
+            let line = out[k].line(i)
+            let sum = sum_of(line)
+            let head = (sum ^ (sum >> 32)) & (size - 1)
+            let one = heads[head]
+            while one != 0 {
+                let n = (one - 1).to_u64()
+                if sums[n] == sum { let (a, b) = place[n]; if out[a].line(b) == line { break } }
+                one = next[n]
+            }
+            if one == 0 {
+                next.push(heads[head])
+                sums.push(sum)
+                place.push((k, i))
+                one = sums.len().to_u32()
+                heads[head] = one
+            }
+            words.push(one - 1)
+        }
+        out[k].words = words
+    }
+    out
+}
+
+priv fn sum_of(line: [u8]) -> u64 {
+    let sum: u64 = 1469598103934665603
+    for b in line { sum = (((sum << 5) & 0x7fff_ffff_ffff_ffff) | (sum >> 58)) ^ b.to_u64(); sum = sum & 0x7fff_ffff_ffff_ffff }
+    sum ^ (sum >> 17)
+}
+
+/// Lines that leave the first text, from `at1`, and those that take their place, from `at2`.
+@derive(Copy, Eq, Show)
+priv struct Hunk { at1: u64, n1: u64, at2: u64, n2: u64 }
+
+/// A text while it is compared. `marks[i + 1]` is 1 when line `i` changed; the
+/// two ends stay at 0.
+priv struct Face { words: Vec<u32>, marks: Vec<u8> }
+
+priv fn face(words: [u32]) -> Face { Face { words: words.to_vec(), marks: Vec.filled<u8>(words.len() + 2, 0) } }
+
+/// Room used again from one part to the next, empty between two. One place for
+/// each number of line, but `next`, which has one for each line.
+priv struct Desk { first: Vec<u64>, count: Vec<u64>, other: Vec<u64>, next: Vec<u64> }
+
+/// From `a` to `b`, whose numbers are all below `kinds`.
+priv fn hunks(a: [u32], b: [u32], kinds: u64, how: Pairing) -> Vec<Hunk> {
+    let (x, y) = (face(a), face(b))
+    let d = Desk { first: Vec.filled<u64>(kinds, 0), count: Vec.filled<u64>(kinds, 0), other: Vec.filled<u64>(kinds, 0), next: Vec.filled<u64>(a.len() + 1, 0) }
+    match how {
+        .Histogram => histogram(mut x, mut y, mut d),
+        .Myers => myers(mut x, mut y, Part { at1: 1, n1: a.len(), at2: 1, n2: b.len() }, mut d),
+    }
+    slide(mut x, y)
+    slide(mut y, x)
+    let out = Vec.new<Hunk>()
+    let (i, j) = (0u64, 0u64)
+    while i <= a.len() || j <= b.len() {
+        let (from, to) = (i, j)
+        while x.marks[i + 1] == 1 { i += 1 }
+        while y.marks[j + 1] == 1 { j += 1 }
+        if i > from || j > to { out.push(Hunk { at1: from, n1: i - from, at2: to, n2: j - to }) }
+        i += 1
+        j += 1
+    }
+    out
+}
+
+// ---- histogram: the longest run around the rarest lines, then what is on each side
+
+/// A part of both texts. The first line is number 1, as in the original.
+@derive(Copy)
+priv struct Part { at1: u64, n1: u64, at2: u64, n2: u64 }
+
+/// The best run found, from `from1` to `to1` included; zeros when there is none.
+@derive(Copy)
+priv struct Run { from1: u64, to1: u64, from2: u64, to2: u64, rare: u64, common: bool }
+
+/// A line met more often than this says nothing.
+priv const OFTEN: u64 = 64
+
+priv fn histogram(mut x: Face, mut y: Face, mut d: Desk) {
+    let left: Vec<Part> = [Part { at1: 1, n1: x.words.len(), at2: 1, n2: y.words.len() }]
+    while !left.is_empty() {
+        let p = left.pop() ?? return
+        if p.n1 == 0 || p.n2 == 0 { mark(mut x, p.at1, p.n1); mark(mut y, p.at2, p.n2); continue }
+        let r = longest(x.words, y.words, p, mut d)
+        if r.common && r.rare > OFTEN { myers(mut x, mut y, p, mut d); continue }
+        if r.from1 == 0 && r.from2 == 0 { mark(mut x, p.at1, p.n1); mark(mut y, p.at2, p.n2); continue }
+        left.push(Part { at1: r.to1 + 1, n1: p.at1 + p.n1 - 1 - r.to1, at2: r.to2 + 1, n2: p.at2 + p.n2 - 1 - r.to2 })
+        left.push(Part { at1: p.at1, n1: r.from1 - p.at1, at2: p.at2, n2: r.from2 - p.at2 })
+    }
+}
+
+priv fn mark(mut f: Face, at: u64, n: u64) { for i in at..at + n { f.marks[i] = 1 } }
+
+priv fn longest(a: [u32], b: [u32], p: Part, mut d: Desk) -> Run {
+    let (end1, end2) = (p.at1 + p.n1 - 1, p.at2 + p.n2 - 1)
+    let i = end1
+    while i >= p.at1 {
+        let w = a[i - 1].to_u64()
+        d.next[i] = d.first[w]
+        d.first[w] = i
+        d.count[w] += 1
+        i -= 1
+    }
+    let r = Run { from1: 0, to1: 0, from2: 0, to2: 0, rare: OFTEN + 1, common: false }
+    let at = p.at2
+    while at <= end2 {
+        let w = b[at - 1].to_u64()
+        let after = at + 1
+        if d.count[w] > 0 { r.common = true }
+        let from1 = if d.count[w] <= r.rare { d.first[w] } else { 0 }
+        while from1 != 0 {
+            let follow = d.next[from1]
+            let (to1, from2, to2, rare) = (from1, at, at, d.count[w])
+            while p.at1 < from1 && p.at2 < from2 && a[from1 - 2] == b[from2 - 2] {
+                from1 -= 1
+                from2 -= 1
+                if rare > 1 { rare = std.num.min(rare, d.count[a[from1 - 1].to_u64()]) }
+            }
+            while to1 < end1 && to2 < end2 && a[to1] == b[to2] {
+                to1 += 1
+                to2 += 1
+                if rare > 1 { rare = std.num.min(rare, d.count[a[to1 - 1].to_u64()]) }
+            }
+            after = std.num.max(after, to2 + 1)
+            if r.to1 - r.from1 < to1 - from1 || rare < r.rare { r = Run { from1, to1, from2, to2, rare, common: true } }
+            while follow != 0 && follow <= to1 { follow = d.next[follow] }
+            from1 = follow
+        }
+        at = after
+    }
+    for i in p.at1..end1 + 1 { let w = a[i - 1].to_u64(); d.first[w] = 0; d.count[w] = 0 }
+    r
+}
+
+// ---- Myers: the shortest way from one text to the other, or nearly, when it is long
+
+/// The lines that are really compared, and where each was.
+priv struct Kept { words: Vec<u32>, places: Vec<u64> }
+
+priv const FAR: i64 = 9_223_372_036_854_775_807
+priv const SNAKE: i64 = 20
+priv const PATIENT: i64 = 256
+
+priv fn myers(mut x: Face, mut y: Face, p: Part, mut d: Desk) {
+    let (a, b) = (x.words.slice(p.at1 - 1, p.at1 - 1 + p.n1), y.words.slice(p.at2 - 1, p.at2 - 1 + p.n2))
+    for w in a { d.count[w.to_u64()] += 1 }
+    for w in b { d.other[w.to_u64()] += 1 }
+    // What is the same at both ends is not looked at.
+    let least = std.num.min(a.len(), b.len())
+    let (head, tail) = (0u64, 0u64)
+    while head < least && a[head] == b[head] { head += 1 }
+    while tail < least - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let one = useful(mut x, a, d.other, p.at1, head, a.len() - tail)
+    let two = useful(mut y, b, d.count, p.at2, head, b.len() - tail)
+    for w in a { d.count[w.to_u64()] = 0 }
+    for w in b { d.other[w.to_u64()] = 0 }
+    let lanes = one.words.len() + two.words.len() + 3
+    let way = Way2 { ahead: Vec.filled<i64>(lanes + 1, 0), back: Vec.filled<i64>(lanes + 1, 0), zero: two.words.len().to_i64() + 1, most: std.num.max(rough_root(lanes).to_i64(), PATIENT) }
+    let left: Vec<Box> = [Box { off1: 0, lim1: one.words.len().to_i64(), off2: 0, lim2: two.words.len().to_i64(), best: false }]
+    while !left.is_empty() {
+        let c = left.pop() ?? return
+        while c.off1 < c.lim1 && c.off2 < c.lim2 && one.words[c.off1.to_u64()] == two.words[c.off2.to_u64()] { c.off1 += 1; c.off2 += 1 }
+        while c.off1 < c.lim1 && c.off2 < c.lim2 && one.words[(c.lim1 - 1).to_u64()] == two.words[(c.lim2 - 1).to_u64()] { c.lim1 -= 1; c.lim2 -= 1 }
+        if c.off1 == c.lim1 { for i in c.off2.to_u64()..c.lim2.to_u64() { y.marks[two.places[i]] = 1 }; continue }
+        if c.off2 == c.lim2 { for i in c.off1.to_u64()..c.lim1.to_u64() { x.marks[one.places[i]] = 1 }; continue }
+        let s = split(one.words, two.words, c, mut way)
+        left.push(Box { off1: s.i1, lim1: c.lim1, off2: s.i2, lim2: c.lim2, best: s.best_after })
+        left.push(Box { off1: c.off1, lim1: s.i1, off2: c.off2, lim2: s.i2, best: s.best_before })
+    }
+}
+
+priv fn rough_root(n: u64) -> u64 {
+    let (root, left) = (1u64, n)
+    while left > 0 { root *= 2; left >>= 2 }
+    root
+}
+
+/// A line that the other text does not have is changed, without looking. So is
+/// one that it has too often, in the middle of such lines.
+priv fn useful(mut f: Face, words: [u32], there: [u64], at: u64, from: u64, to: u64) -> Kept {
+    let much = std.num.min(rough_root(words.len()), 1024)
+    let sort = Vec.filled<u8>(words.len(), 0)
+    for i in from..to { let n = there[words[i].to_u64()]; sort[i] = if n == 0 { 0 } else if n >= much { 2 } else { 1 } }
+    let out = Kept { words: [], places: [] }
+    for i in from..to {
+        if sort[i] == 1 || (sort[i] == 2 && !drowned(sort, i, from, to)) { out.words.push(words[i]); out.places.push(at + i) } else { f.marks[at + i] = 1 }
+    }
+    out
+}
+
+priv fn drowned(sort: [u8], i: u64, from: u64, to: u64) -> bool {
+    let (low, high) = (if i - from > 100 { i - 100 } else { from }, if to - 1 - i > 100 { i + 100 } else { to - 1 })
+    let (none, many) = (0u64, 1u64)
+    let j = i
+    while j > low { j -= 1; if sort[j] == 0 { none += 1 } else if sort[j] == 2 { many += 1 } else { break } }
+    if none == 0 { return false }
+    let before = none
+    many += 1
+    j = i + 1
+    while j <= high { if sort[j] == 0 { none += 1 } else if sort[j] == 2 { many += 1 } else { break }; j += 1 }
+    none > before && many * 4 < many + none
+}
+
+@derive(Copy)
+priv struct Box { off1: i64, lim1: i64, off2: i64, lim2: i64, best: bool }
+
+@derive(Copy)
+priv struct Split { i1: i64, i2: i64, best_before: bool, best_after: bool }
+
+/// How far each diagonal went, from the start and from the end. `zero` is the place of diagonal 0.
+priv struct Way2 { ahead: Vec<i64>, back: Vec<i64>, zero: i64, most: i64 }
+
+/// Where to cut a box: the two ways meet there, or went far enough.
+priv fn split(a: [u32], b: [u32], c: Box, mut w: Way2) -> Split {
+    let z = w.zero
+    let (least, most) = (c.off1 - c.lim2, c.lim1 - c.off2)
+    let (fmid, bmid) = (c.off1 - c.off2, c.lim1 - c.lim2)
+    let odd = (fmid - bmid) % 2 != 0
+    let (fmin, fmax, bmin, bmax) = (fmid, fmid, bmid, bmid)
+    w.ahead[(z + fmid).to_u64()] = c.off1
+    w.back[(z + bmid).to_u64()] = c.lim1
+    let cost: i64 = 0
+    while true {
+        cost += 1
+        let snake = false
+        if fmin > least { fmin -= 1; w.ahead[(z + fmin - 1).to_u64()] = -1 } else { fmin += 1 }
+        if fmax < most { fmax += 1; w.ahead[(z + fmax + 1).to_u64()] = -1 } else { fmax -= 1 }
+        let d = fmax
+        while d >= fmin {
+            let (down, up) = (w.ahead[(z + d - 1).to_u64()], w.ahead[(z + d + 1).to_u64()])
+            let i1 = if down >= up { down + 1 } else { up }
+            let was = i1
+            while i1 < c.lim1 && i1 - d < c.lim2 && a[i1.to_u64()] == b[(i1 - d).to_u64()] { i1 += 1 }
+            if i1 - was > SNAKE { snake = true }
+            w.ahead[(z + d).to_u64()] = i1
+            if odd && bmin <= d && d <= bmax && w.back[(z + d).to_u64()] <= i1 { return Split { i1, i2: i1 - d, best_before: true, best_after: true } }
+            d -= 2
+        }
+        if bmin > least { bmin -= 1; w.back[(z + bmin - 1).to_u64()] = FAR } else { bmin += 1 }
+        if bmax < most { bmax += 1; w.back[(z + bmax + 1).to_u64()] = FAR } else { bmax -= 1 }
+        d = bmax
+        while d >= bmin {
+            let (down, up) = (w.back[(z + d - 1).to_u64()], w.back[(z + d + 1).to_u64()])
+            let i1 = if down < up { down } else { up - 1 }
+            let was = i1
+            while i1 > c.off1 && i1 - d > c.off2 && a[(i1 - 1).to_u64()] == b[(i1 - d - 1).to_u64()] { i1 -= 1 }
+            if was - i1 > SNAKE { snake = true }
+            w.back[(z + d).to_u64()] = i1
+            if !odd && fmin <= d && d <= fmax && i1 <= w.ahead[(z + d).to_u64()] { return Split { i1, i2: i1 - d, best_before: true, best_after: true } }
+            d -= 2
+        }
+        if c.best { continue }
+        // Long already: a diagonal that went much further than it cost is good enough.
+        if snake && cost > PATIENT {
+            let (best, s) = (0i64, Split { i1: 0, i2: 0, best_before: true, best_after: false })
+            d = fmax
+            while d >= fmin {
+                let i1 = w.ahead[(z + d).to_u64()]
+                let i2 = i1 - d
+                let v = (i1 - c.off1) + (i2 - c.off2) - (if d > fmid { d - fmid } else { fmid - d })
+                if v > 4 * cost && v > best && c.off1 + SNAKE <= i1 && i1 < c.lim1 && c.off2 + SNAKE <= i2 && i2 < c.lim2 && same_run(a, b, i1 - SNAKE, i2 - SNAKE) { best = v; s.i1 = i1; s.i2 = i2 }
+                d -= 2
+            }
+            if best > 0 { return s }
+            s = Split { i1: 0, i2: 0, best_before: false, best_after: true }
+            d = bmax
+            while d >= bmin {
+                let i1 = w.back[(z + d).to_u64()]
+                let i2 = i1 - d
+                let v = (c.lim1 - i1) + (c.lim2 - i2) - (if d > bmid { d - bmid } else { bmid - d })
+                if v > 4 * cost && v > best && c.off1 < i1 && i1 <= c.lim1 - SNAKE && c.off2 < i2 && i2 <= c.lim2 - SNAKE && same_run(a, b, i1, i2) { best = v; s.i1 = i1; s.i2 = i2 }
+                d -= 2
+            }
+            if best > 0 { return s }
+        }
+        // Too long: the furthest point of the two ways.
+        if cost >= w.most {
+            let (fbest, fat, bbest, bat) = (-1i64, -1i64, FAR, FAR)
+            d = fmax
+            while d >= fmin {
+                let i1 = std.num.min(w.ahead[(z + d).to_u64()], c.lim1)
+                let i2 = i1 - d
+                if c.lim2 < i2 { i1 = c.lim2 + d; i2 = c.lim2 }
+                if fbest < i1 + i2 { fbest = i1 + i2; fat = i1 }
+                d -= 2
+            }
+            d = bmax
+            while d >= bmin {
+                let i1 = std.num.max(c.off1, w.back[(z + d).to_u64()])
+                let i2 = i1 - d
+                if i2 < c.off2 { i1 = c.off2 + d; i2 = c.off2 }
+                if i1 + i2 < bbest { bbest = i1 + i2; bat = i1 }
+                d -= 2
+            }
+            return if (c.lim1 + c.lim2) - bbest < fbest - (c.off1 + c.off2) { Split { i1: fat, i2: fbest - fat, best_before: true, best_after: false } } else { Split { i1: bat, i2: bbest - bat, best_before: false, best_after: true } }
+        }
+    }
+    Split { i1: c.off1, i2: c.off2, best_before: true, best_after: true }
+}
+
+/// Twenty equal lines from here on.
+priv fn same_run(a: [u32], b: [u32], i1: i64, i2: i64) -> bool {
+    for k in 0..SNAKE { if a[(i1 + k).to_u64()] != b[(i2 + k).to_u64()] { return false } }
+    true
+}
+
+// ---- sliding: a group of changed lines can often move up or down
+
+/// Changed lines, from `from` to before `to`; an empty one stands between two equal lines.
+@derive(Copy)
+priv struct Group { from: u64, to: u64 }
+
+priv fn first_group(f: Face) -> Group { let g = Group { from: 0, to: 0 }; while f.marks[g.to + 1] == 1 { g.to += 1 }; g }
+
+priv fn next_group(f: Face, mut g: Group) -> bool {
+    if g.to == f.words.len() { return false }
+    g.from = g.to + 1
+    g.to = g.from
+    while f.marks[g.to + 1] == 1 { g.to += 1 }
+    true
+}
+
+priv fn last_group(f: Face, mut g: Group) -> bool {
+    if g.from == 0 { return false }
+    g.to = g.from - 1
+    g.from = g.to
+    while f.marks[g.from] == 1 { g.from -= 1 }
+    true
+}
+
+priv fn group_up(mut f: Face, mut g: Group) -> bool {
+    if g.from == 0 || f.words[g.from - 1] != f.words[g.to - 1] { return false }
+    f.marks[g.from] = 1
+    f.marks[g.to] = 0
+    g.from -= 1
+    g.to -= 1
+    while f.marks[g.from] == 1 { g.from -= 1 }
+    true
+}
+
+priv fn group_down(mut f: Face, mut g: Group) -> bool {
+    if g.to >= f.words.len() || f.words[g.from] != f.words[g.to] { return false }
+    f.marks[g.from + 1] = 0
+    f.marks[g.to + 1] = 1
+    g.from += 1
+    g.to += 1
+    while f.marks[g.to + 1] == 1 { g.to += 1 }
+    true
+}
+
+/// Each group of `f` goes as low as it can, or beside the last group of `other` it can meet.
+priv fn slide(mut f: Face, other: Face) {
+    let (g, o) = (first_group(f), first_group(other))
+    while true {
+        if g.to > g.from {
+            let (size, top, met) = (0u64, 0u64, false)
+            while size != g.to - g.from {
+                size = g.to - g.from
+                while group_up(mut f, mut g) { let _ = last_group(other, mut o) }
+                top = g.to
+                met = o.to > o.from
+                while group_down(mut f, mut g) { let _ = next_group(other, mut o); if o.to > o.from { met = true } }
+            }
+            if g.to != top && met { while o.to == o.from && group_up(mut f, mut g) { let _ = last_group(other, mut o) } }
+        }
+        if !next_group(f, mut g) { break }
+        let _ = next_group(other, mut o)
+    }
+}
