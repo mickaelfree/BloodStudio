@@ -1,0 +1,376 @@
+//! luau
+// Kit garage: one vehicle for each player, those he bought, and who races in them. A
+// player only asks: the price, the speed and the place of a vehicle are decided here,
+// and the kit course counts no gate for who is not in his own.
+//
+//   let Garage = require(game.GetService("ServerScriptService").Garage)
+//   Garage.owns(player, "Racer")       did he buy it?
+//   Garage.give(player, "Racer")       for free
+//   Garage.chosen(player)              the Id of the one he drives
+//   Garage.vehicle(player)             its Model, or nil
+//   Garage.back(player)                to his last gate, or behind the grid
+//   Garage.on_get({ player, id => … })  after each new one
+//
+// For the screens, the attributes "Owned_Racer" and "GarageCar" of the player.
+namespace garage
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let Tags = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.GarageSettings)
+    let Drive = require(ReplicatedStorage.VehiculeSettings)
+    let Races = require(ReplicatedStorage.CourseSettings)
+    let Modeles = require(ReplicatedStorage.GarageModeles)
+    let Nombres = require(ReplicatedStorage.Nombres)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Conduite = require(script.Parent.VehiculeConduite)
+    let Course = require(script.Parent.Course)
+
+    let Garage = Table {}
+    // Id → its line. `first`: the one that everyone has.
+    let vehicles = Table {}
+    let first = ()
+    let listeners = Table {}
+    // Player → his vehicle, his number on the grid, the track where he is.
+    let drivers = Table {}
+    let count = 0
+    // Id of a track → its grid and its gates.
+    let grids = Table {}
+    let gates = Table {}
+
+    Sauvegarde.add("Garage", Table { Owned: Table {}, Chosen: "" })
+
+    // What is wrong with this vehicle, or nil.
+    fn mistake(one) {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 40 { return "each vehicle needs an Id, with letters, digits and _ only" }
+        if vehicles[one.Id] { return "two vehicles have the Id ${one.Id}" }
+        if !Demandes.whole(one.Price, 0, Nombres.Most) { return "the Price of ${one.Id} must be a whole number" }
+        if !Monnaie.known(one.Money) { return "${one.Id} is paid in ${one.Money}, which is not in MonnaieSettings" }
+        if !Modeles.known(one.Model) { return "${one.Id} has the Model ${one.Model}, which is not in GarageModeles" }
+        for (_, key) in ["Speed", "Power", "Turn"] {
+            if typeof(one[key]) != "number" || !(one[key] > 0 && one[key] <= 400) { return "the ${key} of ${one.Id} must be a number from 1 to 400" }
+        }
+        return ()
+    }
+    for (_, one) in Settings.Vehicles {
+        let why = mistake(one)
+        if why { warn("GarageSettings: ${why}"); continue }
+        vehicles[one.Id] = one
+        first = first || one.Id
+    }
+    if !first { error("GarageSettings: Vehicles has no vehicle") }
+
+    // What one buys ----------------------------------------------------------------
+
+    fn Garage.owns(player, id) {
+        if !vehicles[id] { return false }
+        let saved = Sauvegarde.get(player, "Garage")
+        return id == first || saved != () && saved.Owned[id] == true
+    }
+
+    fn Garage.chosen(player) {
+        let saved = Sauvegarde.get(player, "Garage")
+        return if saved && Garage.owns(player, saved.Chosen) { saved.Chosen } else { first }
+    }
+
+    fn Garage.on_get(f) { table.insert(listeners, f) }
+
+    fn tell(player) {
+        // Without it, the attribute is not there: 0 is true in Luau.
+        for (id, _) in vehicles { player.SetAttribute("Owned_${id}", if Garage.owns(player, id) { 1 } else { () }) }
+        player.SetAttribute("GarageCar", Garage.chosen(player))
+    }
+
+    fn Garage.give(player, id) {
+        let saved = Sauvegarde.get(player, "Garage")
+        if !saved || !vehicles[id] { return false }
+        if Garage.owns(player, id) { return true }
+        saved.Owned[id] = true
+        tell(player)
+        for (_, f) in listeners { task.spawn(f, player, id) }
+        return true
+    }
+
+    // Nothing waits between the payment and the vehicle: both happen, or neither.
+    fn take(player, id) {
+        let (one, saved) = (vehicles[id], Sauvegarde.get(player, "Garage"))
+        if !one || !saved { return "failed" }
+        let answer = "chosen"
+        if !Garage.owns(player, id) {
+            if !Monnaie.take(player, one.Price, one.Money) { return "poor" }
+            Garage.give(player, id)
+            answer = "bought"
+        }
+        saved.Chosen = id
+        tell(player)
+        // The one he races in stays until the end.
+        return if Course.racing(player) { "later" } else { answer }
+    }
+
+    // What the items of the kit boutique add: the best of each.
+    fn stats(player) {
+        let out = table.clone(vehicles[Garage.chosen(player)])
+        let more = Table { Speed: 0, Power: 0, Turn: 0 }
+        for (id, part) in Settings.Parts {
+            if (player.GetAttribute("Owned_${id}") || 0) == 0 { continue }
+            for (key, _) in more { more[key] = math.max(more[key], part[key] || 0) }
+        }
+        for (key, value) in more { out[key] += value }
+        return out
+    }
+
+    // The road ---------------------------------------------------------------------
+
+    fn find(block) {
+        if !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let id = string.match(block.Name, "^Grille_([%w_]+)$")
+        if id { grids[id] = block; return }
+        let (name, number) = string.match(block.Name, "^Porte_([%w_]+)_(%d+)$")
+        if !name { return }
+        gates[name] = gates[name] || Table {}
+        gates[name][tonumber(number)] = block
+    }
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    fn yaw_of(block) {
+        let look = block.CFrame.LookVector
+        return math.atan2(-look.X, -look.Z)
+    }
+
+    // A place on the grid, two by two, or behind it, where the race does not begin.
+    fn slot(grid, number, behind) {
+        let row = math.floor(number / 2) % 4
+        let x = (if number % 2 == 0 { -1 } else { 1 }) * math.min(grid.Size.X / 4, 8)
+        let z = if behind { grid.Size.Z / 2 + 9 + row * 12 } else { -grid.Size.Z / 2 + 8 + row * math.max(0, grid.Size.Z - 14) / 4 }
+        return (grid.CFrame * CFrame.new(x, grid.Size.Y / 2, z)).Position
+    }
+
+    fn start_of(mine) {
+        for (_, one) in Races.Tracks { mine.Track = mine.Track || one.Id }
+        return grids[mine.Track] || select(2, next(grids))
+    }
+
+    let put = Conduite.put
+    // Put there by the game: it is not a jump.
+    fn place_at(mine, place, yaw) {
+        mine.Calm = os.clock() + 0.3
+        return put(mine.Model, place, yaw)
+    }
+    fn pit(player) {
+        let mine = drivers[player]
+        let grid = mine && start_of(mine)
+        if !grid || !mine.Model { return false }
+        mine.Again = ()
+        Conduite.hold(mine.Model, false)
+        mine.Held = false
+        return place_at(mine, slot(grid, mine.Number, true), yaw_of(grid))
+    }
+
+    fn Garage.back(player) {
+        let mine = drivers[player]
+        if !mine || !mine.Model || mine.Held { return false }
+        let id = Course.racing(player)
+        let all = id && gates[id]
+        if !all { return pit(player) }
+        // The gate that he passed last. Before the first one, it is the grid.
+        let last = (player.GetAttribute("RaceGate") || 1) - 1
+        if last < 1 && (player.GetAttribute("RaceLap") || 1) > 1 { last = luau.len(all) }
+        let gate = all[last]
+        if !gate { return place_at(mine, slot(grids[id], mine.Number, false), yaw_of(grids[id])) }
+        return place_at(mine, (gate.CFrame * CFrame.new(0, -gate.Size.Y / 2, 0)).Position, yaw_of(gate))
+    }
+
+    // The button Go of the kit zones knows a place, not a direction: he arrives behind
+    // the grid that is the nearest to it.
+    Conduite.put = { model, place, yaw =>
+        for (player, mine) in drivers {
+            if yaw || mine.Model != model { continue }
+            let (best, least) = ((), 200)
+            for (id, grid) in grids {
+                let far = (grid.Position - place).Magnitude
+                if far < least { best = id; least = far }
+            }
+            if !best { break }
+            Course.leave(player)
+            mine.Track = best
+            mine.Race = ()
+            return pit(player)
+        }
+        return put(model, place, yaw)
+    }
+
+    // His vehicle -------------------------------------------------------------------
+
+    fn body_of(player) {
+        let body = player.Character
+        let human = body && body.FindFirstChildOfClass("Humanoid")
+        let root = body && body.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    fn build(player, mine, want) {
+        let grid = start_of(mine)
+        if !grid { return false }
+        let at = CFrame.new(slot(grid, mine.Number, true) + Vector3.new(0, 2, 0)) * CFrame.Angles(0, yaw_of(grid), 0)
+        if mine.Model { mine.Model.Destroy() }
+        let model = Modeles.build(want.Model, want.Color)
+        model.Name = "Vehicule_${player.Name}"
+        for (_, key) in ["Speed", "Power", "Turn"] { model.SetAttribute(key, want[key]) }
+        model.PivotTo(at)
+        // Its wheels come first: a vehicle in the world is measured at once.
+        Conduite.give(model, player)
+        Tags.AddTag(model, Drive.Tag)
+        model.Parent = workspace
+        mine.Model = model
+        mine.Calm = os.clock() + 0.3
+        mine.Look = want.Id
+        mine.Held = false
+        return true
+    }
+
+    fn arrive(player) {
+        if drivers[player] { return }
+        drivers[player] = Table { Number: count % 8, Since: 0, Beat: 0 }
+        count += 1
+    }
+    Players.PlayerAdded.Connect(arrive)
+    for (_, player) in Players.GetPlayers() { arrive(player) }
+    Players.PlayerRemoving.Connect({ player =>
+        if drivers[player] && drivers[player].Model { drivers[player].Model.Destroy() }
+        drivers[player] = ()
+    })
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Garage")
+        for (_, step) in Settings.Before {
+            if saved.Owned[step.From] { saved.Owned[step.To] = true; saved.Owned[step.From] = () }
+            if saved.Chosen == step.From { saved.Chosen = step.To }
+        }
+        tell(player)
+    })
+
+    fn Garage.vehicle(player) { return drivers[player] && drivers[player].Model }
+
+    // The kit course compares the time between two gates with the speed of the legs. He
+    // sits: this speed moves nobody, and is given back to who stands again.
+    fn legs(mine, human, speed) {
+        if speed {
+            if !mine.Legs { mine.Legs = human.WalkSpeed }
+            if human.WalkSpeed < speed { human.WalkSpeed = speed }
+        } else if mine.Legs {
+            human.WalkSpeed = mine.Legs
+            mine.Legs = ()
+        }
+    }
+
+    // Is there a road under it? In the air, nobody knows.
+    fn off_road(hull, model) {
+        let eyes = RaycastParams.new()
+        eyes.FilterType = Enum.RaycastFilterType.Exclude
+        eyes.RespectCanCollide = true
+        let hidden = [model]
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(hidden, player.Character) } }
+        eyes.FilterDescendantsInstances = hidden
+        let hit = workspace.Raycast(hull.Position, Vector3.new(0, -12, 0), eyes)
+        if !hit { return false }
+        for (_, start) in Settings.Road { if string.sub(hit.Instance.Name, 1, luau.len(start)) == start { return false } }
+        return true
+    }
+
+    // Nobody goes from a place to another without the road, whoever moved him.
+    fn jumped(mine, hull, dt) {
+        let (was, now) = (mine.At, hull.Position)
+        mine.At = now
+        return was && os.clock() > (mine.Calm || 0) && (now - was).Magnitude > 14 + 2 * dt * Settings.Boost * (mine.Model.GetAttribute("Speed") || 0)
+    }
+
+    fn look(player, mine, now, dt) {
+        let (root, human) = body_of(player)
+        let race = Course.racing(player)
+        if !root || !Sauvegarde.get(player, "Garage") {
+            if race { Course.leave(player) }
+            return
+        }
+        let want = stats(player)
+        if !race && (!mine.Model || mine.Look != want.Id || !mine.Model.IsDescendantOf(workspace)) {
+            if !build(player, mine, want) { return }
+        }
+        let hull = mine.Model.PrimaryPart
+        if Conduite.vehicle(player) != mine.Model || (root.Position - hull.Position).Magnitude > 12 {
+            // Only who sits in his own vehicle races: a gate reached by legs, or by who
+            // put himself there, counts for nothing.
+            if race { Course.leave(player); mine.Race = () }
+            legs(mine, human, ())
+            if Conduite.vehicle(player) { return }
+            if now < (mine.Seat || 0) { return }
+            mine.Seat = now + 0.5
+            root.CFrame = hull.CFrame * CFrame.new(0, 3, 1)
+            Conduite.ride(player, mine.Model)
+            return
+        }
+
+        if jumped(mine, hull, dt) && race { Course.leave(player); return }
+
+        // Each value is written once: the players read them too.
+        let fast = player.GetAttribute("RaceBoost") == true
+        for (_, key) in ["Speed", "Power", "Turn"] {
+            let value = want[key]
+            if fast && key == "Speed" { value *= Settings.Boost }
+            if fast && key == "Power" { value *= 2.5 }
+            if mine.Model.GetAttribute(key) != value { mine.Model.SetAttribute(key, value) }
+        }
+        legs(mine, human, want.Speed)
+
+        // On the grid: in his place, the brakes on, until the start.
+        let waits = player.GetAttribute("RaceWait") != () && !race
+        if waits && !mine.Held {
+            for (id, grid) in grids {
+                let at = grid.CFrame.PointToObjectSpace(hull.Position)
+                if math.abs(at.X) > grid.Size.X / 2 + 4 || math.abs(at.Z) > grid.Size.Z / 2 + 4 || math.abs(at.Y) > 20 { continue }
+                mine.Track = id
+                mine.Held = true
+                place_at(mine, slot(grid, mine.Number, false), yaw_of(grid))
+                Conduite.hold(mine.Model, true)
+            }
+        } else if !waits && mine.Held {
+            mine.Held = false
+            Conduite.hold(mine.Model, false)
+        }
+
+        // The race is over, or was left: back behind the grid for another.
+        if race { mine.Race = race; mine.Again = () } else if mine.Race {
+            mine.Race = ()
+            mine.Again = now + Settings.Again
+        }
+        if mine.Again && now >= mine.Again { pit(player) }
+
+        if now < mine.Beat { return }
+        mine.Beat = now + 0.2
+        mine.Off = if race && off_road(hull, mine.Model) { mine.Off || now } else { () }
+        if mine.Off && now - mine.Off > Settings.Off {
+            mine.Off = ()
+            Garage.back(player)
+        }
+    }
+
+    RunService.Heartbeat.Connect({ dt =>
+        let now = os.clock()
+        for (player, mine) in table.clone(drivers) { if drivers[player] == mine { look(player, mine, now, dt) } }
+    })
+
+    let remote = Instance.new("RemoteFunction")
+    remote.Name = "GarageAsk"
+    remote.OnServerInvoke = { player, what, value =>
+        if !Demandes.allow(player, "Garage", 4) { return "failed" }
+        if what == "back" { return if Garage.back(player) { "there" } else { "failed" } }
+        let id = Demandes.word(value, 40)
+        return if what == "take" && id { take(player, id) } else { "failed" }
+    }
+    remote.Parent = ReplicatedStorage
+    return Garage
+}
