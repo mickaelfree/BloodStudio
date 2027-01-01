@@ -28,6 +28,7 @@ apart+=(
   ecrans
   envoi
   essai
+  garde
   graphe
   lignes
   maillage
