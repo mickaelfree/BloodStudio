@@ -51,7 +51,7 @@ Seuils écrits le 1er janvier 2027, avant la première mesure des sons ajoutés 
 | silence au début | 5 ms pour un coup, 60 ms pour le reste, sous -40 dB de la crête |
 | coupure à la fin | les 2 dernières ms sous -50 dB ; une boucle : couture au plus 1,05 |
 | bande vide | de 500 Hz à 4 kHz : au plus 12 dB sous le tout ; au-dessus de 4 kHz : au plus 45 dB sous le tout |
-| six variantes d'un son | deux à deux à 1 dB au moins ; chacune plus proche de la première que de tout autre son |
+| six variantes d'un son (sauf ambiance et musique, qui durent) | deux à deux à 1 dB au moins ; chacune plus proche de la première que de tout autre son |
 | loin (120 studs) contre près (10) | au moins 10 dB de moins, et plus sourd |
 | derrière un mur | au moins 6 dB de moins ; au-dessus de 2 kHz, 12 dB de plus perdus que sous 500 Hz |
 | à droite | l'oreille droite 3 dB plus forte, la gauche en retard de 0,3 à 0,7 ms |
