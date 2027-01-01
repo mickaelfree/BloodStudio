@@ -134,6 +134,7 @@ oeuf Œuf prix 100
 - **L'arène** est une grille de sept sortes de couverts, la même vue des deux bouts : murs, caisses, piliers, balcon à marches. 3 x 5 couverts, 5 x 5 à partir de sept combattants. Un autre `nom` donne une autre arène. `shoot_tests.blood` la parcourt à pied, dans les quatre thèmes : départs, zone et balcons atteints, et un chemin droit entre tous les repères des adversaires.
 - **Ce qui paie** : une élimination, la fin d'une partie, et quelques pièces au sol. Le reste (quêtes, premiers pas) suit, dans `code/server/PremierPas.blood`.
 - **Les écrans** des kits `tir` et `menu` sont rangés pour un téléphone de 667 x 375 (`shoot_screen`) : deux fenêtres côte à côte, et le bouton du menu loin des armes. À enlever le jour où les kits le font eux-mêmes.
+- **`Partie.play`** va jusqu'à la fin de la manche, qui paie, tant que combattants x secondes ne dépasse pas 1800. Au-delà, elle en joue une trentaine de secondes : une partie a 30 secondes de calcul.
 - **Le robot** finit une manche et touche ce qu'elle donne (`shoot_tests.blood` y cache une erreur, qu'il trouve). Il ne sait pas viser : il n'élimine personne. Compter une à cinq minutes, selon le nombre de combattants.
 - **Un article ne donne que `saut`.** Le serveur du kit tient la même vitesse pour tous, et les dégâts viennent des armes.
 - **Refusés avec `avec`**, chacun avec sa raison : `arbre`, `attaques`, `cinematique`, `classement`, `equipes`, `mouvements`.
