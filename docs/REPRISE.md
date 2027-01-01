@@ -31,7 +31,7 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 | VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans l'ancienne fenêtre ; `studio desk` la prend toujours en premier |
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
-| Node (`agents/`) | ancien serveur ; `studio mcp` est en Blood | à retirer une fois les outils restants repris |
+| Node (`agents/`) | ancien serveur ; 35 de ses 40 outils sont prouvés en Blood (`studio/mcp/README.md`) | à retirer après `rojo-blood` |
 | GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait la scène, les réglages, l'historique, jouer soi-même, les scripts, les outils ajoutés et l'envoi ; restent deux joueurs, ajouter un bloc, convertir, recevoir un jeu, compte et avatar (`studio/desk/README.md`) |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 

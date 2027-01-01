@@ -18,16 +18,17 @@ make game-tools
 - Un autre jeu sur la même progression : `build/studio variant` montre la fiche ; `build/studio variant games/NOM FICHE games/NOUVEAU`. Une seule pièce : `build/studio variant prendre games/NOM PIECE games/AUTRE`.
 - Beaucoup de jeux d'un coup : `build/studio plan IDEE DOSSIER` coupe une page d'idées en fiches et en tâches, sans rien lancer ; `build/studio plan usine DOSSIER FICHE…` les fabrique et reprend après une coupure.
 - Une carte avec du relief : `build/studio world` montre la fiche ; `build/studio world FICHE.world games/NOM` l'écrit, prouvée à pied. Pour la changer : `games/NOM/monde.world`, puis `build/studio world games/NOM`.
+- Fermer un lieu : `barriere Mine` et `joueur saut 14 course 30` dans la fiche ; la réponse dit qui passe porte fermée. Le jeu doit ouvrir les blocs `Porte_Mine`. Formes : `ile archipel plaine vallee volantes canyon ville foret grotte banquise`.
 - Savoir et changer sans lire les fichiers : `build/studio state games/NOM`, `query`, puis `change … --at REVISION --write`, `undo`, `redo`.
 - Avant de lire un jeu : `build/studio context JEU MOT…` (ou `--who NOM`, `--map`). Lire ensuite seulement les lignes données. `~` marque un lien à vérifier.
-- Avant de fabriquer un modèle, un son, un écran, une animation, une matière, un dessin en pixels, un thème ou une carte : `build/studio find MOT…`, puis `--add JEU`. `--libre` ne montre que ce qui a une licence écrite.
+- Avant de fabriquer un modèle, un son, un écran, une animation, une matière, un dessin en pixels, un thème ou une carte : `build/studio find MOT…`, puis `--add JEU`. `--libre` ne montre que ce qui a une licence écrite ; `--licences JEU` dit ce que le jeu a pris sans licence.
 - Pour une matière (sol, mur, tissu…) : `build/studio texture --list`, puis `build/studio texture NOM DOSSIER`. Pour du pixel art : `build/studio pixel recettes`.
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
 - Un kit a été corrigé depuis : `build/studio add JEU --update` montre, `--write` écrit ; les réglages changés restent. Jeu fait par une fiche : `build/studio game JEU`.
 - Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
 - Voir, changer et jouer un jeu à la main, seul ou à deux (F7), avec ses scripts : `build/studio desk games/NOM`, ou `build/studio desk PLACE.rbxl`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
 - Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun. Chacun écrit avec `--by NOM` : deux changements qui ne touchent pas la même chose passent à la même révision, et `undo --by NOM` ne rend que le sien.
-- Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026, voir `studio/mcp/README.md`.
+- Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026 ; `--groups juger,images` ne charge que ces outils, voir `studio/mcp/README.md`. Une partie en une image, douze moments : `build/studio mcp planche games/NOM PARTIE`.
 
 ## Vérifier
 
