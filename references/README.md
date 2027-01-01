@@ -3,6 +3,7 @@
 55 dépôts, 20 fichiers de Rustudio et 50 outils ouverts trouvés depuis, pour savoir quoi améliorer ici. Rien n'en est installé, lancé par le studio ni copié dans le produit.
 
 - **[`GAINS.md`](GAINS.md)** : ce qui manque le plus, par gain de temps. À lire en premier.
+- **[`VITESSE.md`](VITESSE.md)** : ce qu'on fait plus vite dans Godot, Unity, Unreal, Blender, Blockbench et Material Maker, compté en gestes.
 - `correctifs/` : deux corrections prêtes pour des dossiers tenus par d'autres ; `git apply references/correctifs/attente-et-find.patch`.
 - `taches/` : les tâches prêtes et pas encore ouvertes. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`.
 - `projets.blood` : une fiche par dépôt de la mission : révision, licence, ce qui a été lu, l'état, ce qui a été vu, et **ce que perd quelqu'un qui fait un jeu Roblox avec cet outil en passant chez nous**.
