@@ -28,8 +28,9 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 - **`--write`** change seulement les nombres après `prix`, et seulement si tous les temps arrivent dans la cible. Sinon : rien n'est écrit, statut 2. Le refaire ne change plus rien. Une variante refuse : ses prix sont ceux du premier jeu.
 - **Le vrai jeu d'abord.** Prix, gains, ennemis, circuits, étapes, quêtes, pièces, et toutes les cartes de `maps/` sont lus dans le jeu ; la fiche ne sert qu'à ce qui manque. `reglagesLus` dit ce qui a été changé à la main et lu ; `reglagesChanges`, ce qui change le mois et que personne ne lit. Une phrase, une couleur ou le tutoriel ne comptent pas. Des prix écrits à la main dans le jeu : `--write` refuse et nomme le fichier.
 - **`duree`** : `trop court` (tout est acheté en moins de deux heures de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
-- **Une partie coupée le dit.** Une partie de `play/` qui n'a pas fini dans son temps sur cette machine porte `coupee` et ne compte pas. `STUDIO_BALANCE_SECONDS` donne plus de temps à la réponse, et à chaque partie.
-- **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait. À 55 secondes il s'arrête, et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON. Seul `--minutes` au-delà de 10 donne plus de temps.
+- **Machine occupée, mêmes octets.** Rien n'est coupé au temps : ce qui limite le travail est compté dans le jeu (quatre parties, quinze minutes de jeu chacune). Une machine chargée répond plus tard, et dit la même chose.
+- **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait.
+- **Couper, si on le demande.** `STUDIO_BALANCE_SECONDS=30` arrête tout à 30 secondes et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON ; une partie de `play/` coupée porte `coupee` et ne compte pas. Cette réponse-là dépend de la machine.
 
 ## Constats
 
@@ -53,7 +54,7 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 Une marée, une horloge : un script du jeu qui donne de l'argent ou change les coups est nommé (`scriptsInconnus`). Le mois joue le reste, et les gains sont alors **vus** :
 
 - Quatre parties de `play/`, les plus longues qui ne se donnent pas d'argent, et celles qui chronomètrent un circuit, sont rejouées sur une copie, avec un regard sur la bourse après chaque geste. Cadeaux, quêtes et sommes offertes sont ôtés. `vu` donne les gains par minute.
-- Sans `studio.fiche`, tout vient de là, et de la marche du robot s'il finit en 20 secondes.
+- Sans `studio.fiche`, tout vient de là, et de la marche du robot.
 - Un obby qui tourne ou dont un script fait les marches est mis à plat, de point de retour en point de retour. Ses marches sont celles que touche une partie, sinon des sauts faisables : le rapport compte les deux.
 - Une course a le temps qu'une partie vérifie (`@Best_CIRCUIT`), et les pièces qu'elle a ramassées. Un article la raccourcit selon la table du jeu (`Usual`, puis `Id` et `Speed`).
 
@@ -172,5 +173,5 @@ Ce que cela ne prouve pas :
 | `play.blood` | la même visite dans le vrai jeu |
 | `actual.blood` | les réglages et les cartes du jeu, à la place de ceux de la fiche |
 | `seen.blood` | les parties et le robot, avec un regard sur la bourse |
-| `copies.blood`, `guard.blood` | la copie qu'on joue ; moins d'une minute, et jamais muet |
+| `copies.blood`, `guard.blood` | la copie qu'on joue ; jamais muet, coupé seulement sur demande |
 | `report.blood`, `main.blood` | le rapport et la commande |
