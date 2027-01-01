@@ -38,10 +38,10 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `extrude2d(points, h=, holes=, plane="xy"\|"xz"\|"yz")` | a flat outline with a thickness |
 | `add cut intersect`, with `at=[...]` | exact; a list `[a, b]` is a union |
 | `bevel(w)`, `bevel("top", w)`, `round(w)` | `all sharp inner vertical along_x along_y top bottom left right front back rims` |
-| `inset(faces, by, depth, mat=)`, `extrude(faces, d)` | panels and hollows |
+| `inset(faces, by, depth, mat=)`, `hollow(faces, by, depth)`, `extrude(faces, d)` | panels; hollows with straight walls |
 | `array radial mirror flip taper twist bend noise map_surface` | repeat and deform |
-| `move rot scale align on align_z0` | place |
-| `mat(name, color=(r,g,b), metal=, rough=, glow=, wear=, along=, faces=)` | steel iron dark gold bronze white wood bark leather rubber stone leaf gem glow, or any name with a colour |
+| `move rot scale align on align_z0`, `turn(axis, degrees, at=)` | place; `turn` goes around the middle of the shape |
+| `mat(name, color=(r,g,b), metal=, rough=, glow=, wear=, along=, faces=, fade=(r,g,b), picture="x.png", tile=4)` | steel iron dark gold bronze white wood bark leather rubber stone leaf gem glow, or any name with a colour |
 | `group("Lid")`, `pivot(x,y,z)` | an object of its own, and where it turns |
 | `hinge(name, on=, axis=, at=, low=, high=, speed=)` | the group `name` turns on the group `on`; degrees, and degrees by second. Without limits it turns for ever. `at=`: where its pivot goes; a list of places puts the same piece many times, `Roue1`, `Roue2`… |
 | `slide(name, on=, axis=, at=, low=, high=, speed=)` | the same along a line, in studs |
@@ -56,6 +56,42 @@ A vehicle looks towards +Y, which is the front (-Z) of Roblox. [examples/Char.sc
 Cuts are exact, faces that touch included. When one fails the shape is made of small cubes, and the tool says so. A shape that goes through itself has no exact cut: `noise` checks this and uses less.
 
 The painting puts each face in its own place of the picture, then gives each matter its colour, a gradient, hollows found with rays, light worn edges, and brush strokes. It only depends on the text.
+
+## Changing a text by gestures
+
+```sh
+sculta-blood edit sword.sculta                                          what each line makes: pieces, values, settings, cost
+sculta-blood edit sword.sculta --do "pull Blade top 0.5"                what would change, nothing is written
+sculta-blood edit sword.sculta --do "pull Blade top 0.5" --do "round Blade sharp 0.1" --write
+sculta-blood edit sword.sculta --undo                                   and --redo
+```
+
+A gesture changes the line of its piece and keeps every other byte: notes, spaces, rules. It changes the number that already says it (a length, `at=`, the last `move`, a rule's own place, a setting used nowhere else) before it adds an operation, and the same gesture at the same place changes the last one.
+
+| Gesture | What it writes |
+|---|---|
+| `move PIECE X Y Z`, `turn PIECE z 30` | the place, or `move(...)`; `turn("z", 30)`, around its own middle |
+| `pull PIECE FACE BY` | a length or a radius, the other side stays; else `extrude(...)` |
+| `hollow PIECE FACE BORDER DEPTH`, `inset` | straight walls, or slanted ones. A depth below 0 comes out |
+| `hole PIECE X,Y,Z RADIUS [DEPTH]` | `cut(cyl(...))`, straight into the face; without a depth, through |
+| `round PIECE SIDE WIDTH`, `bevel` | a width of 0 takes it away |
+| `row PIECE 4 2 0 0`, `ring PIECE 6 z [X,Y,Z]`, `mirror PIECE x [AT]` | `array`, `radial`, `mirror` |
+| `join A B`, `cut A B` | `add(_B)`, `cut(_B)`: B stays in the text, hidden, above A |
+| `paint PIECE mat=wood color=#8a5a34 fade=#f2c53d wear=0.5 picture=textures/x.png tile=4 faces=top` | its `mat(...)`, one value at a time; `color=` with nothing takes it away |
+| `knob NAME VALUE`, `name PIECE STEP VALUE NAME` | a setting; a number that becomes one |
+| `set PIECE STEP VALUE TEXT`, `drop PIECE STEP`, `text PIECE WORDS` | one value, one operation, the whole line |
+| `add NAME WORDS`, `copy PIECE X Y Z`, `rename`, `delete` | lines. `add` on a file that is not there begins it |
+
+`FACE` is `top bottom left right front back` or a place, `X,Y,Z`; so is `SIDE`, with the words of `bevel`. In the text a place is `near=(x,y,z)`, or a list of them, for `bevel round inset hollow extrude mat`: the closest face, or the closest side with what carries it on, such as a whole rim.
+
+The answer is JSON: `finding` (`CHANGED WOULD_CHANGE NO_CHANGE SHOWN UNDONE REDONE`, or `REFUSED CONFLICT CHANGED_SINCE NOTHING_TO_UNDO` with status 2 and nothing written), `revision`, `changes` line by line, `lines` with their values, `cost`, and `doubled`: faces of two pieces in one plane. `--at REVISION` refuses when the text changed meanwhile, `--by NAME` signs, `--drag KEY` joins the gestures of one pull in one undo. 200 undos are kept in `.studio/` of the game. A change by hand is never taken back. `--mesh FILE` writes the faces for a program that draws them, `--far` shows the lightest level.
+
+A number on a line of its own is a setting. A note after it says how far it goes: `Height = 5  # 3 à 9 pas 0.5 : of the trunk`.
+
+```sh
+sculta-blood family tree.sculta Height=3,5,8 Seed=1,2,3,4 -o trees.png     every mix in one picture, 24 at most
+sculta-blood compare sword.sculta drawing.png --from front                 the overlap with a drawing, without painting
+```
 
 ## A file from elsewhere
 

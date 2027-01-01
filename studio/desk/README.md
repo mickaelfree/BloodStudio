@@ -130,6 +130,8 @@ Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, ave
 
 Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regarde et s'ouvre ici.
 
+Pour faire un modèle à la main : Plus, Sculpter un modèle (ou Ctrl K). Les gestes : `studio/model/README.md`.
+
 ### Compte et avatar
 
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
