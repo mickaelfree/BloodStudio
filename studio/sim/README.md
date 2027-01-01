@@ -130,6 +130,47 @@ Un joueur peut avoir un écran à 30, 120, 144 ou 240 : la ligne `images 144` jo
 - **Les [limites des sauvegardes](https://create.roblox.com/docs/cloud-services/data-stores/error-codes-and-limits)** : 4 194 304 caractères par valeur, 50 par nom, 60 + 40 × joueurs demandes par minute (écritures triées : 30 + 5 × joueurs), 4 Mio écrits et 25 Mio lus par clé et par minute. Au-delà du nombre, une demande attend ; la 31e qui attend est refusée. `GetRequestBudgetForRequestType` dit ce qui reste.
 - **Les [limites des messages](https://create.roblox.com/docs/scripting/events/remote#throttling-and-size-limits)** : 500 par seconde et par joueur vers le serveur ; les suivants arrivent plus tard, ou jamais pour un `UnreliableRemoteEvent`. Celui-ci perd aussi un message de plus de 1000 octets (taille estimée) et ce que personne n'écoute. Roblox ne donne pas de taille limite pour un `RemoteEvent` : rien n'est refusé ici.
 
+### Ce qui tombe
+
+Une pièce du Workspace sans `Anchored` tombe à `Workspace.Gravity`, se pose, glisse, bascule, roule si c'est une boule, et s'endort. Jeu existant seulement. Les programmes : `existing_solids.blood` (contacts et calcul) et `existing_physics.blood` (lien avec les pièces).
+
+- **Pousser.** `AssemblyLinearVelocity`, `AssemblyAngularVelocity`, `ApplyImpulse`, `ApplyImpulseAtPosition`, `ApplyAngularImpulse`. Un joueur ne pousse que ce que `SetNetworkOwner` lui a donné, et ce qu'il a créé.
+- **Toucher.** `Touched` et `TouchEnded` au contact, `CanCollide` ou non, dès qu'une des deux pièces est libre. Contre un personnage, c'est comme s'il marchait dessus : son `Humanoid` l'entend, et il prend l'outil dont c'est la poignée.
+- **Aller vite.** Un projectile ne traverse pas un mur, et touche ce qu'il a traversé entre deux images.
+- **Souder.** `WeldConstraint`, `Weld`, `Motor6D` et les autres joints font un seul corps. Une pièce ancrée tient tout le corps. Changer `CFrame` emmène les pièces soudées ; changer `Position` ne les emmène pas avec un `WeldConstraint`.
+- **Porter.** Un ascenseur déplacé par un `Tween` soulève ce qui est posé dessus. Une pièce ancrée qui a une vitesse est un tapis roulant.
+- **Filtrer.** `PhysicsService:CollisionGroupSetCollidable`, `NoCollisionConstraint`.
+- **Perdre.** Sous `FallenPartsDestroyHeight`, la pièce est retirée, et son `Model` s'il est vide.
+- Masse, frottement et rebond viennent du [tableau des matières](https://create.roblox.com/docs/parts/materials#default-physical-properties) ou de `CustomPhysicalProperties`. Comme dans Roblox, `GetPropertyChangedSignal("CFrame")` ne dit rien d'une chute.
+
+**Un jeu écrit à la main sans `Anchored`** voit maintenant ses pièces tomber, comme dans Roblox. C'était le cas de deux jeux d'essai, `tests/sim/games/Obby` et `Tycoon` : leurs cartes sont maintenant ancrées. Aucun jeu de `games/`, `kits/tests`, `tests/game` ou `tests/robot` n'a changé de résultat.
+
+Témoin : [bbox3d](https://github.com/Joseluk/bbox3d) 0.2.4 (`16ed1bce`, MIT), tout en Blood, sur les 22 scènes de `tests/sim/chute/scenes.txt`, avec les écarts écrits avant la mesure. 19 scènes sont dans l'écart permis. Les trois autres :
+
+| Scène | Écart permis | Mesuré | Pourquoi |
+| --- | --- | --- | --- |
+| `haut`, une boîte à plat tombe de 50 studs | 0,05 stud | 0,36 | bbox3d part de côté ; la bonne réponse est 0, et le simulateur la donne |
+| `rebond`, la même rebondit | 0,3 stud, 2° | 0,36, 6° | la même chose |
+| `projectile`, 300 studs par seconde contre un mur | 0,5 stud | 1,02 | les deux s'arrêtent au mur, puis roulent autrement |
+
+Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 6 % de temps en plus, sur vingt jeux et kits. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
+
+| Pièces en piles de dix, deux secondes | Simulateur | bbox3d seul |
+| --- | --- | --- |
+| 100 | 0,2 s | 0,006 s |
+| 300 | 0,6 s | 0,019 s |
+| 1000 | 2,5 s | 0,052 s |
+
+**Pourquoi pas bbox3d à côté d'une partie ouverte.** Par image, en millisecondes, mesuré avec `--live` :
+
+| Pièces éveillées | Ici, tout compris | Avec bbox3d : lire les ordres + placer et envoyer les pièces + calcul |
+| --- | --- | --- |
+| 20 | 0,42 | 0,08 + 0,15 + 0,01 = 0,24 |
+| 100 | 2,0 | 0,32 + 0,58 + 0,04 = 0,94 |
+| 300 | 6,2 | 0,94 + 1,73 + 0,13 = 2,8 |
+
+Deux fois plus vite au mieux, car c'est le transport qui coûte, pas le calcul. Il faudrait deux échanges par image, au milieu de l'image, pour que `Touched` arrive à sa place, et un second programme pour `studio play` et le robot. Une image dure 16,7 ms : à revoir si un vrai jeu garde plus de 600 pièces éveillées.
+
 ### Événements différés
 
 `Workspace.SignalBehavior` est suivi. `Deferred`, le choix des places neuves : [une fonction reliée à un événement tourne après le script qui l'a causé](https://create.roblox.com/docs/scripting/events/deferred). Sans cette propriété, ou avec `Default` : tout de suite, comme Roblox aujourd'hui. `AncestryDeferred` est joué comme `Immediate`. Les jeux de Blood Studio n'écrivent pas encore cette propriété.
@@ -163,7 +204,12 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 
 ## Limites
 
-- Pas de physique : rien ne tombe et un contact est demandé par la partie ou vu par l'éditeur. Un bloc soudé ne suit pas l'autre.
+- Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe.
+- Un personnage ne tombe pas et n'est pas poussé : la partie ou la fenêtre le déplace. Il en va de même de tout modèle qui a un `Humanoid`. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
+- Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
+- `BodyVelocity`, `LinearVelocity`, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
+- Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
+- Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
 - Un changement du serveur arrive tout de suite chez les joueurs, même avec `network … slow` : seuls les messages prennent du retard. `StreamingEnabled` est ignoré : un joueur a toute la carte.
 - Seuls le personnage et les pièces de `SetNetworkOwner` sont commandés par un joueur. Roblox donne aussi les pièces libres au joueur le plus proche : pas ici.
 - Un script du serveur entend encore le clic d'un bouton copié de `StarterGui`, et le voit : supposé, sans comparaison avec Roblox.
@@ -213,4 +259,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood` et `motion_tests.blood`, un petit jeu et la page qui donne la réponse), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, `motion_tests.blood` et `fall_tests.blood`, un petit jeu et la page qui donne la réponse), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
