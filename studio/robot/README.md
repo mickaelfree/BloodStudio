@@ -30,7 +30,31 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 
 Les visites 7 à 12 jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
 
-`secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Une attente est coupée en pas d'une seconde : le simulateur arrête un jeu qui calcule plus de trois secondes dans un pas. Repères sur quatre cœurs : 0,2 s pour CoinRush, 6 s avec tous les kits, 4 à 8 s pour une course ou un obby complet, 19 s pour une grande arène pleine d'ennemis.
+`secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Une attente est coupée en pas d'une seconde : le simulateur arrête un jeu qui calcule plus de trois secondes dans un pas. Combien cela dure : « Le temps », plus bas.
+
+## Le temps
+
+| Jeu | Avant le 1er janvier 2027 | Maintenant |
+| --- | --- | --- |
+| `games/CoinRush` | 0,4 s | 0,4 s |
+| `games/HorlogeFolle` | 220 à 300 s | 15 à 18 s |
+| `games/ForgeDesAbysses` | plus de 100 s | 26 à 30 s |
+| `games/DernierPhare` | plus de 100 s | 32 à 38 s |
+| `games/GlisseAurore` | jamais fini en 24 min | 57 à 69 s |
+| les onze fiches | 6 à 48 s | 3 à 16 s |
+| `games/RucheDesVents` | le robot s'arrêtait lui-même | 39 à 43 s |
+| tous les kits | coupé à 300 s | 57 à 77 s |
+
+Le même travail varie de 15 à 30 % d'une heure à l'autre sur une machine partagée. Deux jeux dépassent encore parfois la minute.
+
+Le temps part dans les scripts du jeu, rejoués à chaque image. Quatre règles, aucune ne regarde la montre : le même jeu donne les mêmes octets sur un ordinateur lent ou occupé.
+
+- **Les boucles se reposent** (`EASIER` dans `probe.blood`). Une partie ouverte joue 60 tours par seconde sans fin, pour la fenêtre qui la montre. Ici personne ne regarde : 10 tours après dix secondes, comme `studio play`, 5 pour ce qui dessine, et 20 images par seconde.
+- **Ce qui bouge tout seul est dit une fois.** Après douze pas où personne n'a rien demandé, un nuage ou une lampe n'est plus la réponse à rien.
+- **Un grand jeu a moins de temps pour recommencer** (`share_of`), selon la taille de son programme. Il est vu partout, et refait moins. Une accusation qui demande de tout rejouer descend à « à regarder » avec les mots « vu une seule fois ». L'erreur d'un script reste une erreur.
+- **Les accusations du premier joueur se vérifient pendant les autres visites.**
+
+Un jeu qui calcule plus de trois secondes **de processeur** dans un pas est arrêté, et doit s'arrêter une deuxième fois sur les mêmes actions avant d'être accusé. Si l'ordinateur ne répond plus pendant dix minutes, le rapport dit « l'ordinateur était trop occupé », sous `simulateur`, et jamais `jeu-arrete`.
 
 ## Un parcours, sans qu'on le lui dise
 
@@ -139,7 +163,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
 | `prix-menteur` `gain-menteur` | grave | le prix ou le gain écrit n'est pas celui qui arrive, aussi au troisième achat |
 | `prix-refuse` `achat-double` | grave | avoir exactement le prix ne suffit pas ; racheter ce qu'on a déjà prend l'argent pour rien |
-| `promesse-cassee` | grave | une ligne de `play/promesses.txt` n'est pas tenue |
+| `promesse-cassee` | grave | une ligne de `play/promesses.txt` n'est pas tenue ; une règle `always` est écoutée dans toutes les visites |
 | `promesse-vide` | grave | vitesse, gains doublés, durée, soin ou prime promis, et rien ne vient |
 | `perdu-en-mourant` `gain-apres-mort` `bouton-mort` | grave, moyen | ce qu'une mort enlève sans le dire, ce qu'elle multiplie, les boutons qu'elle rend muets |
 | `code-repete` `cadeau-repete` | grave | un code ou un cadeau « une seule fois », repris tout de suite ou au retour |
@@ -157,7 +181,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `echange-trompeur` `abri-perce` | grave | l'offre change après l'accord ; on est blessé là où c'est promis impossible |
 | `accumulation` | grave, moyen | des objets, ou des fonctions branchées, qui s'ajoutent sans fin, avec le temps ou à chaque visite ; grave à partir de 60 par minute |
 | `affichage-faux` `texte-casse` `compteur-negatif` | moyen | l'écran ne suit plus le nombre, montre `nil`, ou descend sous zéro |
-| `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute |
+| `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute ; à regarder si un bouton de la même rangée répond et que celui-ci n'a pas pu être essayé après lui (un onglet déjà choisi) |
 | `valeur-cassee` | moyen | un script du serveur s'arrête quand un client ment |
 | `attente-infinie` | moyen | `WaitForChild` sur ce qui n'arrive jamais |
 | `argent-perdu` `rien-a-gagner` `simulateur` | à regarder | à juger par une personne |
@@ -229,7 +253,8 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - L'état d'un client qui remonte au serveur n'est pas cherché : le simulateur partage encore les objets entre les deux (`clients-isoles`).
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
-- Si le simulateur s'arrête sans donner de raison (mémoire, ou cinq minutes de calcul), le robot dit `jeu-arrete` sans savoir laquelle.
+- Si le simulateur s'arrête sans donner de raison (la mémoire), le robot dit `jeu-arrete` sans savoir laquelle.
+- Les scripts d'un grand jeu tournent à 5 ou 10 tours par seconde : ce qui n'arrive qu'à 60 n'est pas vu. Au-delà de 2,2 mégaoctets de programme, un seul tour avec la fortune, et au plus trois demandes par RemoteEvent chez le tricheur.
 - Le chemin est généreux : saut de 12 studs, coins arrondis. Entre deux murs, il passe si le trou fait deux studs ou plus, où que soit le trou et même en biais. De un à deux studs, il dit que le passage est trop étroit de face : un joueur peut s'y glisser de côté. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).

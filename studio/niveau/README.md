@@ -102,4 +102,4 @@ Essais : `cd studio && blood test niveau` ; `blood test variant` après un chang
 - Un monde : « on n'arrive pas » veut dire que le faux joueur a essayé 60 000 états, deux fois. Ce n'est pas une preuve d'impossible.
 - Un monde : un trou d'où l'on ne ressort ni vivant ni mort n'est pas signalé. Le bouton Carte en sort.
 - Un monde : un objet de la boutique qui fait courir ou sauter plus n'est pas prouvé, et son temps n'est pas gardé.
-- Un monde : `studio robot` et `studio balance` ne connaissent que l'obby de la fiche ; ils disent à tort qu'il n'y a rien à ramasser. `studio ux` compte les douze niveaux de la carte comme douze boutons de trop.
+- Un monde : `studio robot` et `studio balance` ne connaissent que l'obby de la fiche ; ils disent à tort qu'il n'y a rien à ramasser. `studio ux` compte les douze niveaux de la carte comme douze boutons de trop. `studio note` corrige les deux : elle joue les niveaux.

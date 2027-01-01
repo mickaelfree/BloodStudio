@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the scripts of a game do, read from their program trees: which objects they name,
+// what they listen to, what they send, save and count. Names are followed inside one
+// script; what cannot be followed is left out, never guessed.
+namespace rojo
+
+priv const NOWHERE: u64 = 18446744073709551615
+
+/// A function that the game calls by itself: after a touch, a click, a message…
+pub struct Hook { code: u64, line: u64, event: str, on: str, shown: str, home: u64, body: u64 }
+/// A message sent to the other side, or a call to the saves.
+pub struct Sent { code: u64, line: u64, verb: str, on: str, shown: str, safe: bool }
+/// Something worth a line in the list of risks.
+pub struct Seen { code: u64, line: u64, kind: str, text: str }
+
+pub struct Facts {
+    hooks: Vec<Hook>, sent: Vec<Sent>, saves: Vec<Sent>, seen: Vec<Seen>,
+    // (from, to): the script `from` needs the module `to`.
+    needs_: Vec<(u64, u64)>,
+    services: Vec<str>, stores: Vec<str>, scores: Vec<str>, screens: Vec<(u64, u64, str)>,
+}
+
+// What is known while one script is read.
+priv struct Sense {
+    at: u64, path: str, names: Map<str, str>, mixed: Set<str>,
+    functions: Map<str, u64>, declared: Set<str>, safe: u64, first: bool,
+}
+
+priv fn kid(t: convert.Tree, n: u64, i: u64) -> u64 { if i < t.nodes[n].kids.len() { t.nodes[n].kids[i] } else { NOWHERE } }
+priv fn is(t: convert.Tree, n: u64, kind: convert.Kind) -> bool { n != NOWHERE && t.nodes[n].kind == kind }
+priv fn named(t: convert.Tree, n: u64, text: str) -> bool { is(t, n, .Name) && t.nodes[n].text == text }
+
+/// The expression in a few letters, for people.
+priv fn spell(t: convert.Tree, n: u64) -> str {
+    if n == NOWHERE { return "" }
+    let x = t.nodes[n]
+    match x.kind {
+        .Name | .Number => x.text.clone(),
+        .Str => "\"${x.text}\"",
+        .Field => "${spell(t, kid(t, n, 0))}.${x.text}",
+        .Index => "${spell(t, kid(t, n, 0))}[${spell(t, kid(t, n, 1))}]",
+        .Cast | .Paren => spell(t, kid(t, n, 0)),
+        .Call => "${spell(t, kid(t, n, 0))}(${if x.kids.len() > 1 { spell(t, x.kids[1]) } else { "" }})",
+        .Method => "${spell(t, kid(t, n, 0))}:${x.text}(${if x.kids.len() > 1 { spell(t, x.kids[1]) } else { "" }})",
+        _ => "…",
+    }
+}
+
+priv fn down(base: str, name: str) -> str { if base == "@" { "@$name" } else { "$base/$name" } }
+
+priv fn library(name: str) -> bool { name is "math" | "string" | "table" | "os" | "bit32" | "utf8" | "buffer" | "Vector3" | "CFrame" | "Color3" | "UDim2" | "UDim" | "Vector2" | "BrickColor" | "TweenInfo" | "tostring" | "tonumber" | "type" | "typeof" | "pairs" | "ipairs" | "next" | "print" | "warn" | "select" | "unpack" | "rawget" | "rawset" | "setmetatable" | "getmetatable" }
+
+/// The object that an expression names: `@Workspace/Door`, `#Tag` for every object with a
+/// tag, `=3` for the module number 3. Empty when it is not sure.
+priv fn Sense.place(s: Sense, t: convert.Tree, n: u64) -> str {
+    if n == NOWHERE { return "" }
+    let x = t.nodes[n]
+    match x.kind {
+        .Name => {
+            if s.names.lookup(x.text) is .Some(known) { return if s.mixed.contains(x.text) { "" } else { known } }
+            match x.text.clone() { "script" => "@${s.path}", "game" | "Game" => "@", "workspace" | "Workspace" => "@Workspace", _ => "" }
+        },
+        .Cast | .Paren => s.place(t, kid(t, n, 0)),
+        .Binary => if x.text == "or" { s.place(t, kid(t, n, 0)) } else { "" },
+        .Field => s.below(s.place(t, kid(t, n, 0)), x.text),
+        .Index => if is(t, kid(t, n, 1), .Str) { s.below(s.place(t, kid(t, n, 0)), t.nodes[x.kids[1]].text) } else { "" },
+        .Method => {
+            let from = s.place(t, kid(t, n, 0))
+            if from.is_empty() || !from.starts_with("@") { return "" }
+            if x.text == "Clone" || x.text == "clone" { return from }
+            if x.text is "GetChildren" | "getChildren" | "GetDescendants" { return "$from/*" }
+            let arg = kid(t, n, 1)
+            if !is(t, arg, .Str) { return "" }
+            let text = t.nodes[arg].text.clone()
+            match x.text.clone() {
+                "GetService" | "FindService" | "service" => "@$text",
+                "WaitForChild" | "FindFirstChild" | "findFirstChild" | "waitForChild" => down(from, text),
+                "GetTagged" => "#$text",
+                _ => "",
+            }
+        },
+        .Call => {
+            let f = kid(t, n, 0)
+            if named(t, f, "require") || (is(t, f, .Paren) && named(t, kid(t, f, 0), "require")) { let to = s.place(t, kid(t, n, 1)); return if to.is_empty() { "" } else { "=$to" } }
+            if named(t, f, "pairs") || named(t, f, "ipairs") { return s.place(t, kid(t, n, 1)) }
+            // An object made here, and a message that a library finds by its name.
+            if !is(t, kid(t, n, 1), .Str) { return "" }
+            if is(t, f, .Field) && t.nodes[f].text == "new" && named(t, kid(t, f, 0), "Instance") { return "+${t.nodes[x.kids[1]].text}" }
+            if is(t, f, .Field) && is(t, kid(t, f, 0), .Name) && !library(t.nodes[t.nodes[f].kids[0]].text) { return "~${t.nodes[x.kids[1]].text}" }
+            ""
+        },
+        _ => "",
+    }
+}
+
+priv fn Sense.below(s: Sense, base: str, name: str) -> str {
+    if base.is_empty() || !base.starts_with("@") { return "" }
+    if name == "Parent" {
+        if base.ends_with("/*") { return "" }
+        let cut = above(base)
+        return if cut.is_empty() { "@" } else { cut }
+    }
+    if name is "LocalPlayer" | "Character" | "PlayerGui" | "CurrentCamera" { return "" }
+    down(base, name)
+}
+
+priv fn Sense.call_it(mut s: Sense, name: str, what: str) {
+    if what.is_empty() { return }
+    // `p.Name = "Meteor"` was read before: it says more than its class.
+    if what.starts_with("+") && (s.names.lookup(name) ?? "").starts_with("+") { return }
+    if s.names.lookup(name) is .Some(had) { if had != what { s.mixed.insert(name.clone()) }; return }
+    s.names.insert(name.clone(), what.clone())
+}
+
+/// First reading of a script: the names of its objects and of its functions.
+priv fn Sense.learn(mut s: Sense, t: convert.Tree, n: u64) {
+    let x = t.nodes[n]
+    match x.kind {
+        .Local | .Assign => {
+            let (names, values) = (kid(t, n, 0), kid(t, n, 1))
+            for i in 0..t.nodes[names].kids.len() {
+                let name = t.nodes[names].kids[i]
+                if !is(t, name, .Name) {
+                    let value = if values == NOWHERE { NOWHERE } else { kid(t, values, i) }
+                    if x.kind == .Assign && is(t, name, .Field) && t.nodes[name].text == "Name" && is(t, value, .Str) && is(t, kid(t, name, 0), .Name) {
+                        let object = t.nodes[kid(t, name, 0)].text.clone()
+                        if (s.names.lookup(object) ?? "").starts_with("+") { s.names.insert(object, "+${t.nodes[value].text}") }
+                    }
+                    continue
+                }
+                if x.kind == .Local { s.declared.insert(t.nodes[name].text.clone()) }
+                if values == NOWHERE || i >= t.nodes[values].kids.len() { continue }
+                let value = t.nodes[values].kids[i]
+                if is(t, value, .Func) { s.functions.insert(t.nodes[name].text.clone(), value) }
+                s.call_it(t.nodes[name].text, s.place(t, value))
+            }
+        },
+        .LocalFn => { s.declared.insert(x.text.clone()); s.functions.insert(x.text.clone(), kid(t, n, 0)) },
+        .Fn => s.functions.insert(if is(t, kid(t, n, 0), .Name) { t.nodes[x.kids[0]].text.clone() } else { spell(t, kid(t, n, 0)) }, kid(t, n, 1)),
+        .Params | .Names => for k in x.kids { if is(t, k, .Name) { s.declared.insert(t.nodes[k].text.clone()) } },
+        .ForIn => {
+            let names = kid(t, n, 0)
+            let from = s.place(t, kid(t, kid(t, n, 1), 0))
+            if (from.ends_with("/*") || from.starts_with("#")) && !t.nodes[names].kids.is_empty() { s.call_it(t.nodes[t.nodes[names].kids[t.nodes[names].kids.len() - 1]].text, from) }
+        },
+        .Call => {
+            // `setup(door)`: the first parameter of `setup` is this door.
+            if is(t, kid(t, n, 0), .Name) && x.kids.len() > 1 {
+                if s.functions.lookup(t.nodes[x.kids[0]].text) is .Some(f) { if params(t, f).len() > 0 { s.call_it(params(t, f)[0], s.place(t, x.kids[1])) } }
+            }
+        },
+        _ => {},
+    }
+    for k in x.kids { s.learn(t, k) }
+}
+
+/// The names of the parameters of a function.
+priv fn params(t: convert.Tree, f: u64) -> Vec<str> {
+    if !is(t, f, .Func) { return [] }
+    [t.nodes[p].text.clone() for p in t.nodes[t.nodes[f].kids[0]].kids if t.nodes[p].kind == .Name]
+}
+
+/// Does `test` say yes somewhere in this part of the program?
+priv fn any(t: convert.Tree, n: u64, f: (convert.Tree, u64) -> bool) -> bool {
+    if n == NOWHERE { return false }
+    if f(t, n) { return true }
+    for k in t.nodes[n].kids { if any(t, k, f) { return true } }
+    false
+}
+
+priv const WAITS: str = " wait Wait task.wait RenderStepped Heartbeat Stepped yield WaitForChild InvokeServer InvokeClient GetAsync SetAsync UpdateAsync await "
+
+/// Is it sure that this loop never lets the rest of the game run?
+priv fn Sense.endless(s: Sense, t: convert.Tree, n: u64, depth: u64) -> bool {
+    !any(t, n, { (t: convert.Tree, k: u64) -> bool =>
+        let x = t.nodes[k]
+        match x.kind {
+            .Break | .Return => true,
+            .Method => true,
+            .Call => {
+                let f = t.nodes[x.kids[0]]
+                if f.kind == .Field { return !is(t, f.kids[0], .Name) || !library(t.nodes[f.kids[0]].text) }
+                if f.kind != .Name { return true }
+                if library(f.text) { return false }
+                // A function of this script is read too.
+                match s.functions.lookup(f.text) { .Some(body) => depth > 4 || !s.quiet(t, body, depth + 1), .None => true }
+            },
+            _ => false,
+        }
+    })
+}
+
+/// The same for a function: its own `return` stops nothing.
+priv fn Sense.quiet(s: Sense, t: convert.Tree, f: u64, depth: u64) -> bool {
+    !any(t, f, { (t: convert.Tree, k: u64) -> bool =>
+        let x = t.nodes[k]
+        if x.kind == .Method { return true }
+        if x.kind != .Call { return false }
+        let c = t.nodes[x.kids[0]]
+        if c.kind == .Field { return !is(t, c.kids[0], .Name) || !library(t.nodes[c.kids[0]].text) }
+        if c.kind != .Name { return true }
+        if library(c.text) { return false }
+        match s.functions.lookup(c.text) { .Some(body) => depth > 4 || !s.quiet(t, body, depth + 1), .None => true }
+    })
+}
+
+priv const LISTENS: str = " Connect connect Once ConnectParallel "
+priv const SENDS: str = " FireServer InvokeServer FireClient FireAllClients InvokeClient "
+priv const SAVES: str = " GetAsync SetAsync UpdateAsync IncrementAsync RemoveAsync GetSortedAsync "
+priv const OLD: [(str, str); 12] = [
+    ("connect", "Connect"), ("disconnect", "Disconnect"), ("remove", "Destroy"), ("destroy", "Destroy"), ("clone", "Clone"), ("findFirstChild", "FindFirstChild"), ("children", "GetChildren"), ("getChildren", "GetChildren"),
+    ("playerFromCharacter", "GetPlayerFromCharacter"), ("isA", "IsA"), ("breakJoints", "BreakJoints"), ("LoadAnimation", "Animator:LoadAnimation"),
+]
+
+priv fn Facts.note(mut out: Facts, code: u64, line: u64, kind: str, text: str) { out.seen.push(Seen { code, line, kind: kind.clone(), text: text.clone() }) }
+
+/// Second reading: what the script does.
+priv fn Sense.read(mut s: Sense, t: convert.Tree, n: u64, mut out: Facts) {
+    let x = t.nodes[n]
+    let (at, line) = (s.at, x.line)
+    let shield = false
+    match x.kind {
+        .Method => {
+            let on = kid(t, n, 0)
+            if LISTENS.contains(" ${x.text} ") && is(t, on, .Field) {
+                let who = kid(t, on, 0)
+                out.hooks.push(Hook { code: s.at, line: x.line, event: t.nodes[on].text.clone(), on: s.place(t, who), shown: spell(t, who), home: s.at, body: kid(t, n, 1) })
+            }
+            if SENDS.contains(" ${x.text} ") { out.sent.push(Sent { code: s.at, line: x.line, verb: x.text.clone(), on: s.place(t, on), shown: spell(t, on), safe: s.safe > 0 }) }
+            if SAVES.contains(" ${x.text} ") { out.saves.push(Sent { code: s.at, line: x.line, verb: x.text.clone(), on: "", shown: spell(t, on), safe: s.safe > 0 }) }
+            if x.text is "GetDataStore" | "GetOrderedDataStore" && is(t, kid(t, n, 1), .Str) { let name = t.nodes[x.kids[1]].text.clone(); if !out.stores.contains(name) { out.stores.push(name) } }
+            if x.text is "GetService" | "service" && is(t, kid(t, n, 1), .Str) { let name = t.nodes[x.kids[1]].text.clone(); if !out.services.contains(name) { out.services.push(name) } }
+            if x.text == "BindToClose" { out.note(at, line, "close", "") }
+            if x.text is "UserOwnsGamePassAsync" { out.note(at, line, "owns", "") }
+            if x.text is "PromptProductPurchase" { out.note(at, line, "product", "") }
+            if x.text is "PromptGamePassPurchase" { out.note(at, line, "pass", "") }
+            if x.text == "GetPlayers" || x.text == "getPlayers" { out.note(at, line, "everyone", "") }
+            for (old, new) in OLD { if x.text == old { out.note(at, line, "old", "$old → $new") } }
+            if x.text == "UpdateAsync" && is(t, kid(t, n, 2), .Func) && params(t, x.kids[2]).is_empty() { out.note(at, line, "blind", "") }
+        },
+        .Call => {
+            let f = kid(t, n, 0)
+            if named(t, f, "pcall") || named(t, f, "xpcall") {
+                shield = true
+                // pcall(store.GetAsync, store, key)
+                if x.kids.len() > 1 && is(t, x.kids[1], .Field) && SAVES.contains(" ${t.nodes[x.kids[1]].text} ") { out.saves.push(Sent { code: s.at, line: x.line, verb: t.nodes[x.kids[1]].text.clone(), on: "", shown: spell(t, kid(t, x.kids[1], 0)), safe: true }) }
+            }
+            let to = s.place(t, n)
+            if to.starts_with("=") { out.note(at, line, "module", to[2..].clone()) }
+            else if named(t, f, "require") && is(t, kid(t, n, 1), .Number) { out.note(at, line, "foreign", t.nodes[x.kids[1]].text) }
+            for old in ["wait", "spawn", "delay"] { if named(t, f, old) && !s.declared.contains(old) { out.note(at, line, "old", "$old → task.$old") } }
+            for odd in ["loadstring", "getfenv", "setfenv"] { if named(t, f, odd) { out.note(at, line, "hidden", odd) } }
+            if is(t, f, .Field) && t.nodes[f].text == "new" && named(t, kid(t, f, 0), "Instance") {
+                let class = if is(t, kid(t, n, 1), .Str) { t.nodes[x.kids[1]].text.clone() } else { "" }
+                if class is "ScreenGui" | "BillboardGui" | "SurfaceGui" { out.screens.push((s.at, x.line, class.clone())) }
+                if x.kids.len() > 2 { out.note(at, line, "parent", class) }
+            }
+        },
+        .While => if is(t, kid(t, n, 0), .True) && s.endless(t, kid(t, n, 1), 0) { out.note(at, line, "freeze", "") },
+        .Repeat => if (is(t, kid(t, n, 1), .False) || is(t, kid(t, n, 1), .Nil)) && s.endless(t, kid(t, n, 0), 0) { out.note(at, line, "freeze", "") },
+        .Assign => {
+            for target in t.nodes[x.kids[0]].kids {
+                let y = t.nodes[target]
+                let value = kid(t, x.kids[1], 0)
+                if y.kind == .Name && !s.declared.contains(y.text) { out.note(at, line, "global", y.text) }
+                if y.kind == .Field && y.text is "OnServerInvoke" | "OnClientInvoke" | "ProcessReceipt" {
+                    out.hooks.push(Hook { code: s.at, line: x.line, event: y.text.clone(), on: s.place(t, kid(t, target, 0)), shown: spell(t, kid(t, target, 0)), home: s.at, body: value })
+                }
+                if y.kind == .Field && named(t, kid(t, target, 0), "_G") { out.note(at, line, "shared", y.text) }
+                if y.kind == .Field && y.text == "Value" && spell(t, target).contains("leaderstats") { out.note(at, line, "score", "") }
+            }
+        },
+        .Compound => if spell(t, kid(t, n, 0)).contains("leaderstats") { out.note(at, line, "score", "") },
+        .Fn => {
+            let target = kid(t, n, 0)
+            if is(t, target, .Name) && !s.declared.contains(t.nodes[target].text) { out.note(at, line, "global", t.nodes[target].text) }
+            // `function Shop.Client:Buy(player)`: frameworks of services make a message of it.
+            if x.note == "method" && is(t, target, .Field) && is(t, kid(t, target, 0), .Field) && t.nodes[kid(t, target, 0)].text == "Client" { out.hooks.push(Hook { code: s.at, line: x.line, event: "Client", on: "", shown: spell(t, target), home: s.at, body: kid(t, n, 1) }) }
+        },
+        _ => {},
+    }
+    if shield { s.safe += 1 }
+    for k in x.kids { s.read(t, k, mut out) }
+    if shield { s.safe -= 1 }
+}
+
+/// The names given to IntValue, NumberValue… in `leaderstats`, in the order of the script.
+priv fn scores_of(t: convert.Tree, mut out: Vec<str>) {
+    if !any(t, t.root, { (t: convert.Tree, k: u64) -> bool => t.nodes[k].kind == .Assign && is(t, kid(t, kid(t, k, 1), 0), .Str) && t.nodes[kid(t, kid(t, k, 1), 0)].text == "leaderstats" }) { return }
+    let values = Set.new<str>()
+    for n in t.nodes {
+        if n.kind != .Local && n.kind != .Assign { continue }
+        let (left, right) = (t.nodes[n.kids[0]].kids.clone(), if n.kids.len() > 1 { t.nodes[n.kids[1]].kids.clone() } else { [] })
+        if left.is_empty() || right.is_empty() { continue }
+        let (to, from) = (t.nodes[left[0]].clone(), t.nodes[right[0]].clone())
+        if to.kind == .Name && from.kind == .Call && from.kids.len() > 1 && is(t, from.kids[0], .Field) && t.nodes[from.kids[0]].text == "new" && t.nodes[from.kids[1]].text is "IntValue" | "NumberValue" | "StringValue" { values.insert(to.text.clone()) }
+        if to.kind == .Field && to.text == "Name" && from.kind == .Str && from.text != "leaderstats" && is(t, to.kids[0], .Name) && values.contains(t.nodes[to.kids[0]].text) && !out.contains(from.text) { out.push(from.text.clone()) }
+    }
+}
+
+pub fn facts_of(known: Known) -> Facts {
+    let out = Facts { hooks: [], sent: [], saves: [], seen: [], needs_: [], services: [], stores: [], scores: [], screens: [] }
+    let by_path = Map.new<str, u64>()
+    for i in 0..known.codes.len() { if known.codes[i].class == "ModuleScript" { by_path.insert(known.codes[i].path.clone(), i) } }
+    let minds = Vec.new<Sense>()
+    for i in 0..known.codes.len() {
+        let c = known.codes[i]
+        let s = Sense { at: i, path: c.path.clone(), names: Map.new<str, str>(), mixed: Set.new<str>(), functions: Map.new<str, u64>(), declared: Set.new<str>(), safe: 0, first: true }
+        if c.tree is .Some(t) {
+            s.learn(t, t.root)
+            // Names may be used before the line that gives them.
+            s.learn(t, t.root)
+            s.read(t, t.root, mut out)
+            scores_of(t, mut out.scores)
+        }
+        minds.push(s)
+    }
+    for s in out.seen { if s.kind == "module" { if by_path.lookup(s.text) is .Some(to) { if !out.needs_.contains((s.code, to)) { out.needs_.push((s.code, to)) } } } }
+    // A handler given by its name is a function of this script, or of a module.
+    for h in mut out.hooks {
+        if h.body == NOWHERE { continue }
+        let .Some(t) = known.codes[h.code].tree else { continue }
+        let n = t.nodes[h.body]
+        if n.kind == .Func { continue }
+        let found = NOWHERE
+        if n.kind == .Name { found = minds[h.code].functions.lookup(n.text) ?? NOWHERE }
+        if n.kind == .Field && is(t, n.kids[0], .Name) {
+            let owner = minds[h.code].names.lookup(t.nodes[n.kids[0]].text) ?? ""
+            if owner.starts_with("=") { if by_path.lookup(owner[2..].clone()) is .Some(m) { for name in minds[m].functions.keys_view() { if name.ends_with(".${n.text}") { h.home = m; found = minds[m].functions.lookup(name) ?? NOWHERE } } } }
+        }
+        h.body = found
+    }
+    out
+}

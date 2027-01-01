@@ -11,4 +11,4 @@ said() { "$@" >"$said" 2>&1 || { cat "$said" >&2; exit 1; }; }
 said blood check ux
 said blood build --release ux.main --opt 3 -o "$root/build/bloodstudio-ux"
 said blood lint ux
-said blood test ux
+said blood test ux --timeout 90

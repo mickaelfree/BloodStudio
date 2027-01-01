@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// How long a person waits after one changed line, command by command, on a small
+// game, a middle one and a very big one. Nothing is a game of the repository: each
+// one is made in a folder that goes away.
+//   cd tools/mesure && blood run --release -- boucle                     the table
+//   cd tools/mesure && blood run --release -- boucle --garde             refuse 20 % slower than boucle.txt
+//   cd tools/mesure && blood run --release -- boucle --ecrire            write boucle.txt again
+//   … boucle gros/check petit                                            only these rows
+//   … boucle --long                                                      also the rows that take minutes
+namespace mesure
+
+/// One row: what is run on which game. `edit` is a file that changes before each run.
+pub struct Row { pub game: str, pub name: str, pub words: Vec<str>, pub edit: str = "", pub long: bool = false }
+
+/// What one row costs. 0 processes: nothing could count them here.
+@derive(std.Json)
+pub struct Cost { pub row: str, pub ms: f64, pub programs: u64 = 0, pub files: u64 = 0, pub opened: u64 = 0, pub mib: u64 = 0, pub code: u64 = 0 }
+
+/// `@` is the folder of the game. The games: petit, horloge, gros.
+pub fn rows() -> Vec<Row> {
+    let out = Vec.new<Row>()
+    for game in GAMES {
+        let code = match game { "petit" => "code/shared/Rules.blood", _ => "code/shared/BoutiqueSettings.blood" }
+        for verb in ["check", "build"] { out.push(Row { game: game.clone(), name: verb.clone(), words: [verb.clone(), "@"], edit: code.clone() }) }
+        out.push(Row { game: game.clone(), name: "partie", words: ["play", "@+une"], edit: code.clone() })
+        for verb in ["play", "note", "make"] { out.push(Row { game: game.clone(), name: verb.clone(), words: [verb.clone(), "@"], edit: code.clone(), long: verb == "make" || game == "gros" }) }
+        out.push(Row { game: game.clone(), name: "state", words: ["state", "@"], edit: code.clone() })
+        out.push(Row { game: game.clone(), name: "change", words: ["change", "@", "move", "%", "0", "1", "0"] })
+        out.push(Row { game: game.clone(), name: "fenetre", words: [], edit: code })
+    }
+    out.push(Row { game: "horloge", name: "game", words: ["game", "@"] })
+    out.push(Row { game: "horloge", name: "theme", words: ["theme", "@", "pirate"] })
+    out
+}
+
+priv const GAMES: [str; 3] = ["petit", "horloge", "gros"]
+
+/// Blocks of the big game, besides its kits. One map holds 8192 at most.
+priv const BLOCKS: u64 = 17000
+priv const ONE_MAP: u64 = 6000
+
+priv fn host_build() -> str needs { std.sys.Fs } fails { Stop } {
+    let dir = "${modules()?}/../build"
+    must(std.sys.Fs.exists("$dir/studio") ?? false, "$dir/studio is missing: run make game-tools")?
+    std.sys.Fs.resolve(dir) catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+}
+
+priv fn well(words: Vec<str>) -> str needs { std.sys.Process } fails { Stop } {
+    let o = start(words, "")?
+    must(o.status == (.Code { code: 0 }), "${std.text.join(words, " ")}: ${bad(o)}")?
+    "${o.stdout}"
+}
+
+/// The very big game: a new one, every kit of the studio, and a floor of thousands of blocks.
+priv fn big_game(build: str, root: str) needs { std.sys.Process, std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let _ = well(["$build/studio", "new", root.clone()])?
+    let names = Vec.new<str>()
+    for e in std.sys.Fs.list("$build/../kits")? { if std.sys.Fs.exists("$build/../kits/${e.name}/kit.txt")? { names.push(e.name.clone()) } }
+    names.sort()
+    for name in names { let _ = well(["$build/studio", "add", root.clone(), name.clone()])? }
+    for map in 0u64..(BLOCKS + ONE_MAP - 1) / ONE_MAP {
+        let text = ""
+        for i in map * ONE_MAP..std.num.min((map + 1) * ONE_MAP, BLOCKS) {
+            text.push("add B$i ${(i % 130).to_i64() * 6 - 390} 40 ${(i / 130).to_i64() * 6 - 390} 4 1 4\n")
+        }
+        std.sys.write_text("$root/maps/Blocs$map.scene", text)?
+    }
+}
+
+priv fn game_folder(build: str, name: str, dir: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Stop, std.sys.IoError } {
+    // `studio new` names the game after its folder.
+    let root = "$dir/${match name { "petit" => "Petit", "horloge" => "Horloge", _ => "Gros" }}"
+    match name {
+        "petit" => { let _ = well(["$build/studio", "new", root.clone()])? },
+        "horloge" => { let _ = well(["cp", "-r", "$build/../games/HorlogeFolle", root.clone()])? },
+        _ => big_game(build, root)?,
+    }
+    // The same game with one play, for the time of one.
+    let one = "${root}une"
+    let _ = well(["cp", "-r", root.clone(), one.clone()])?
+    for e in std.sys.Fs.list("$one/play")? { if e.name.ends_with(".play") && e.name != "Boutique.play" && name != "petit" { std.sys.Fs.remove("$one/play/${e.name}")? } }
+    root
+}
+
+/// The same source with another last line: what a person does, without changing the game.
+pub fn touched(text: str, turn: u64) -> str {
+    let end = text.find("\n// mesure ") ?? text.len()
+    let sep = if text[0..end].ends_with("\n") { "" } else { "\n" }
+    "${text[0..end]}$sep\n// mesure $turn\n"
+}
+
+/// The unit of this machine: what a fixed piece of work takes, in milliseconds. Two
+/// machines, or a tired one, are compared in this unit.
+pub fn unit_ms() -> f64 needs { std.sys.Clock } {
+    let data = Vec.filled<u8>(1_000_000, 7)
+    let best: f64 = 1.0e9
+    for _ in 0u64..5 {
+        let t = std.time.Timer.start()
+        let sum: u64 = 0
+        for _ in 0u64..10 { let h = std.crypto.sha256(data); data[sum % 1000] = h[0]; sum += h[1].to_u64() + 1 }
+        best = best.min(t.elapsed_ns().to_f64() / 1e6)
+        if sum == 0 { return 0.0 }
+    }
+    best
+}
+
+priv struct Once { ms: f64, code: u64 }
+
+priv fn once(words: Vec<str>) -> Once needs { std.sys.Process, std.sys.Clock } fails { Stop } {
+    let t = std.time.Timer.start()
+    let o = start(words, "")?
+    Once { ms: t.elapsed_ns().to_f64() / 1e6, code: match o.status { .Code { code } => code.to_u64(), _ => 255 } }
+}
+
+/// The programs started and the files of the game opened, from what strace wrote.
+pub fn traced(text: str, root: str) -> (u64, u64, u64) {
+    let (programs, opened) = (0u64, 0u64)
+    let files = Set.new<str>()
+    for line in text.lines() {
+        if line.contains("execve") && line.ends_with("= 0") { programs += 1; continue }
+        if !line.contains("openat(") || !line.contains("O_RDONLY") || line.contains("O_DIRECTORY") || line.contains("= -1") { continue }
+        let from = (line.find("\"") ?? continue) + 1
+        let to = line.find_from("\"", from) ?? continue
+        let path = line[from..to].clone()
+        if !path.starts_with("$root/") || path.contains("/build/") { continue }
+        // A folder that is listed is not a text that is read.
+        let parts = path.split("/")
+        if !parts[parts.len() - 1].contains(".") { continue }
+        opened += 1
+        let _ = files.insert(path)
+    }
+    (programs, files.len(), opened)
+}
+
+/// The largest memory of one program started from here, as the system counts it.
+priv fn peak(pid: str) -> u64 needs { std.sys.Fs } {
+    let most: u64 = 0
+    for line in (std.sys.Fs.read_text("/proc/$pid/status") ?? "").lines() {
+        if line.starts_with("VmHWM:") { most = (std.num.parse_u64(std.text.split_whitespace(line)[1]) ?? 0) / 1024 }
+    }
+    std.num.max(most, children(pid))
+}
+
+// A program is under the thread that started it.
+priv fn children(pid: str) -> u64 needs { std.sys.Fs } {
+    let most: u64 = 0
+    for thread in std.sys.Fs.list("/proc/$pid/task") ?? [] {
+        for child in std.text.split_whitespace(std.sys.Fs.read_text("/proc/$pid/task/${thread.name}/children") ?? "") { most = std.num.max(most, peak(child)) }
+    }
+    most
+}
+
+/// One run, looked at every few milliseconds: a peak in its very last ones is not seen.
+priv fn memory(words: Vec<str>, dir: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let done = "$dir/fini"
+    let _ = std.sys.Fs.remove(done) catch { std.sys.IoError { .. } => () }
+    let seen = std.tasks.for_n_bounded(2, 2) { i =>
+        if i == 0 { let _ = try start(words, ""); std.sys.write_text(done, "") catch { std.sys.IoError { .. } => () }; 0u64 }
+        else {
+            let most: u64 = 0
+            let me = "${std.sys.Process.pid()}"
+            for _ in 0u64..100000 {
+                most = std.num.max(most, children(me))
+                if std.sys.Fs.exists(done) ?? true { break }
+                std.time.sleep(std.time.millis(3))
+            }
+            most
+        }
+    }
+    seen[1]
+}
+
+/// The steps of the window: open the scripts and the first of them. With `save`, Ctrl S: the
+/// game is checked, read again, and played until its first tenth of a second.
+pub fn gestures(save: bool) -> str { "key s\nkey Escape\nkey Tab\nkey Tab\nkey Enter\n${if save { "key s ctrl\nwait 0.1\n" } else { "" }}" }
+
+/// Smallest time of a few runs: what disturbs a machine only adds.
+priv fn cost(build: str, root: str, r: Row, dir: str, tries: u64, whole: bool) -> Cost needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let here = if r.words.contains("@+une") { "${root}une" } else { root.clone() }
+    let words: Vec<str> = ["$build/studio"]
+    let part = ""
+    if r.words.contains("%") {
+        // `change` names an object: the first block of the game.
+        let said = well(["$build/studio", "query", root.clone(), "--class", "Part", "--limit", "1"]) catch { Stop { why } => fail Stop { why: "query: $why" } }
+        let at = said.find("\"id\":\"") ?? fail Stop { why: "query gives no object: $said" }
+        part = said[at + 6..said.find_from("\"", at + 6) ?? said.len()].clone()
+    }
+    for w in r.words { words.push(match w { "@" | "@+une" => here.clone(), "%" => part.clone(), _ => w.clone() }) }
+    let most: Cost = Cost { row: "${r.game}/${r.name}", ms: 1.0e12 }
+    let text = if r.edit.is_empty() { "" } else { read("$here/${r.edit}")? }
+    if r.name == "fenetre" {
+        for (name, save) in [("sans", false), ("avec", true)] { std.sys.write_text("$dir/$name.gestes", gestures(save))? }
+        words = ["$build/bloodstudio-desk", here.clone(), "--gestes", "$dir/avec.gestes"]
+    }
+    for turn in 0..tries {
+        if !text.is_empty() { std.sys.write_text("$here/${r.edit}", touched(text, turn + 1))? }
+        let o = once(words)?
+        let ms = o.ms
+        // The time of the window itself is not the time of its save.
+        if r.name == "fenetre" { ms -= once(["$build/bloodstudio-desk", here.clone(), "--gestes", "$dir/sans.gestes"])?.ms }
+        most.ms = most.ms.min(ms)
+        most.code = o.code
+    }
+    if whole {
+        most.mib = memory(words, dir)?
+        if std.sys.which("strace", .BinaryOnly) is .Some(tool) {
+            let _ = start(words_in(["$tool", "-f", "-qq", "-s", "400", "-e", "trace=execve,openat", "-o", "$dir/trace"], words), "")?
+            let (programs, files, opened) = traced(std.text.from_utf8_lossy(std.sys.Fs.read("$dir/trace")?), here)
+            most.programs = programs
+            most.files = files
+            most.opened = opened
+        }
+    }
+    if !text.is_empty() { std.sys.write_text("$here/${r.edit}", text)? }
+    most
+}
+
+priv fn words_in(head: Vec<str>, tail: Vec<str>) -> Vec<str> { let out = head.clone(); for w in tail { out.push(w.clone()) }; out }
+
+/// What boucle.txt keeps: `unit 21.4`, then `gros/check 322.0` in milliseconds.
+pub fn kept(text: str) -> Map<str, f64> {
+    let out = Map.new<str, f64>()
+    for line in text.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() == 2 && !line.starts_with("#") { out.insert(w[0].clone(), std.num.parse_f64(w[1]) ?? 0.0) }
+    }
+    out
+}
+
+/// Is this time a step back? More than 20 % once the speed of the machine is taken off,
+/// and more than the 15 ms that starting programs moves by itself.
+pub fn slower(ms: f64, unit: f64, before: f64, its_unit: f64) -> bool {
+    if before <= 0.0 || unit <= 0.0 || its_unit <= 0.0 { return false }
+    let fair = before * unit / its_unit
+    ms > fair * 1.2 && ms - fair > 15.0
+}
+
+priv fn cell(text: str, wide: u64) -> str { if text.len() >= wide { text.clone() } else { "${std.text.repeat(" ", wide - text.len())}$text" } }
+
+/// The table, and the verdict. 0: good, 1: a row is slower than what is kept.
+pub fn boucle(args: Vec<str>, dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let (keep, guard, long, wanted) = (false, false, false, Vec.new<str>())
+    for a in args { match a { "--ecrire" => keep = true, "--garde" => guard = true, "--long" => long = true, _ => { must(!a.starts_with("-"), "unknown word $a")?; wanted.push(a.clone()) } } }
+    let build = host_build()?
+    let file = "$build/../tools/mesure/boucle.txt"
+    let before = kept(if std.sys.Fs.exists(file)? { read(file)? } else { "" })
+    must(!guard || !before.is_empty(), "$file holds no measure: boucle --ecrire first")?
+    let unit = unit_ms()
+    let roots = Map.new<str, str>()
+    let (text, back, tried) = ("# Milliseconds of each row, and of the unit of the machine that measured them.\n# Written by: cd tools/mesure && blood run --release -- boucle --ecrire\nunit ${tenths(unit)}\n", 0u64, 0u64)
+    std.sys.Stdio.write_out("${cell("", 16)}${cell("ms", 9)}${cell("programs", 10)}${cell("files", 7)}${cell("opened", 8)}${cell("MiB", 6)}${cell("code", 6)}\n")?
+    for r in rows() {
+        let key = "${r.game}/${r.name}"
+        let asked = wanted.contains(key) || wanted.contains(r.game) || wanted.contains(r.name)
+        if (!wanted.is_empty() && !asked) || (r.long && !long && !wanted.contains(key)) { continue }
+        if guard && !before.contains(key) { continue }
+        if !roots.contains(r.game) { roots.insert(r.game.clone(), game_folder(build, r.game, dir)?) }
+        let root = roots.lookup(r.game) ?? ""
+        let c = cost(build, root, r, dir, if r.long { 1 } else { 3 }, !guard)?
+        // A busy moment is not a step back: a slow row is asked again before it is refused.
+        let old = before.lookup(key) ?? 0.0
+        let its_unit = before.lookup("unit") ?? 0.0
+        if guard && slower(c.ms, unit, old, its_unit) { unit = unit_ms(); c.ms = c.ms.min(cost(build, root, r, dir, 5, false)?.ms) }
+        let bad_row = guard && slower(c.ms, unit, old, its_unit)
+        if bad_row { back += 1 }
+        tried += 1
+        text.push("$key ${tenths(c.ms)}\n")
+        std.sys.Stdio.write_out("${cell(key, 16)}${cell("${tenths(c.ms)}", 9)}${cell(number_or_dash(c.programs), 10)}${cell(number_or_dash(c.files), 7)}${cell(number_or_dash(c.opened), 8)}${cell(number_or_dash(c.mib), 6)}${cell("${c.code}", 6)}${if bad_row { "  RECUL : ${tenths(old)} gardé" } else { "" }}\n")?
+    }
+    must(tried > 0, "no row has this name")?
+    if keep { std.sys.write_text(file, text)? }
+    if back > 0 { std.sys.Stdio.write_out("$back mesures reculent de plus de 20 %\n")?; return 1 }
+    0
+}
+priv fn number_or_dash(n: u64) -> str { if n == 0 { "-" } else { "$n" } }
+priv fn tenths(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
