@@ -38,16 +38,27 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 - **Lire** : Vérifiée. Par ses sources, sans Rojo, ou par le RBXL que Rojo construit.
   - passe : `compat.studio import reads the sources of a Rojo project without Rojo`
+  - passe : `rojo.a project that just came from Git is taken, and what it lacks is said`
+  - passe : `rojo.a TOML file is read as its page says`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
   - passe : `compat.the XML and the binary place of Rojo say the same thing`
-- **Changer** : Partielle. Un script changé dans les sources ne change que lui dans le jeu construit ; `studio` ne change pas ces sources.
+- **Changer** : Partielle. Un script changé dans le jeu revient seul dans les sources, avec `studio reprise rendre` ; un objet changé y est seulement dit.
+  - passe : `compat.a line changed in a received game goes back to one line of its Rojo project`
+  - passe : `compat.two changes of one script stop the way back, and what cannot go back is said`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
-- **Jouer** : Vérifiée. Après `studio import` du RBXL.
+  - écart « rojo-sources » : Un objet changé dans le jeu ne revient pas dans le projet Rojo
+- **Jouer** : Vérifiée. Après `studio import` ; ce que 54 projets publics emploient le plus et qui manquait (`tests/projets`) est joué.
+  - passe : `sim.the six faces of a part are kept, and a new part has those of Roblox`
+  - passe : `sim.a part of the screen of Roblox that a script hides is hidden, for this player alone`
+  - passe : `sim.the settings that a player chose are read by a script of this player`
+  - passe : `sim.a module is asked for by its path, as Roblox reads it`
+  - passe : `sim.the options of a data store are made, and change nothing that they should not`
+  - passe : `sim.a test speaks in the log, and an actor hears its messages`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-- **Réécrire** : Partielle. Le RBXL garde ses octets ; rien ne revient dans les sources Rojo.
+- **Réécrire** : Partielle. Le RBXL garde ses octets ; les scripts reviennent dans les sources Rojo, pas les objets.
+  - passe : `compat.a line changed in a received game goes back to one line of its Rojo project`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
+  - écart « rojo-sources » : Un objet changé dans le jeu ne revient pas dans le projet Rojo
 - **Valider chez Roblox** : Bloquée par prérequis. Même chemin que le RBXL.
   - manque : la clé et l’accord du propriétaire manquent (tâche `vrai-roblox`) ; prochaine commande : `build/studio push JEU`, un brouillon
   - passe : `compat.without a key a game is ready and nothing leaves for Roblox`
@@ -82,6 +93,7 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `compat.every property type of Roblox Studio is read in XML, and comes back`
   - passe : `compat.a built game says X = 6 then X = 9 in its two files on the disk`
   - passe : `compat.the XML and the binary place of Rojo say the same thing`
+  - passe : `rbxlx.a file that says it is XML, as other tools write, is read and given back whole`
   - passe : `rbxlx.nothing unknown is dropped`
   - passe : `rbxlx.a cut or damaged file never crashes, and what is read is written again`
   - passe : `compat.a stretched picture says the same in XML and in binary`
@@ -144,12 +156,12 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 Chaque écart a un test qui passe tant que la faute est là. Une fois la faute corrigée, ce test échoue : le retourner en test de conformité.
 
-### rojo-sources · Les sources d’un projet Rojo ne sont pas récrites par `studio`
+### rojo-sources · Un objet changé dans le jeu ne revient pas dans le projet Rojo
 
-- État : reproduit, test `compat.gap: no command of studio writes back the sources of a Rojo project`
+- État : reproduit, test `compat.gap: an object changed in the game is only said, not written in the Rojo project`
 - Plus petit fichier : `rojo_project` dans studio/compat/rojo_tests.blood
-- Vu : `studio import` du projet en fait un jeu ; un script changé dans ce jeu ne revient pas dans le projet
-- Correction proposée : aucune pour l’instant : continuer dans le jeu importé, ou changer les sources puis importer de nouveau.
+- Vu : un `changes/*.edit` du jeu, rendu par `studio reprise rendre`, est donné dans `left` avec sa ligne ; le `.project.json` ne change pas
+- Correction proposée : récrire la seule valeur dans le `.project.json` ou le `.model.json` qui a fait l’objet ; en attendant, la changer là à la main.
 
 ## Anciens bancs
 
@@ -159,7 +171,7 @@ Des témoins dans d’autres langages, lancés par la même commande. La matrice
 | --- | --- | --- |
 | `build/studio proof places --strict` | neuf jeux générés, 60 fichiers de Roblox Studio, 500 fichiers abîmés, lecteur indépendant | passe |
 | `build/studio proof graft --strict` | RBXLX comparé au RBXL par Lune, pour tous les jeux de `games/` | passe |
-| `build/studio proof roblox --strict` | recevoir, changer, envoyer et conflits, contre un faux Roblox local | passe |
+| `build/studio proof roblox --strict` | recevoir, changer, envoyer et conflits, contre un faux Roblox local | échoue (code 2) |
 | `build/studio proof convert --strict` | scripts en Blood et retour, mêmes octets | passe |
 | `node --test tests/workspace.test.mjs tests/portable.test.mjs` | copies de travail Rojo des agents (MCP) | passe |
 
