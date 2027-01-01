@@ -102,9 +102,9 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
 | `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses ; il est déjà pris ; ces deux fonctions ne sont pas la même |
 | `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 32 pour `studio.kits`, 256 pour la place ; `error` dit sa taille |
-| `NOT_LAST` | `undo` : une autre commande a écrit après ce changement ; rien n'est rendu |
+| `NOT_LAST` | `undo` : un éditeur, une main ou Git a écrit après cette commande ; rien n'est rendu |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
-| `BUSY` | une autre commande écrit depuis plus de dix secondes |
+| `BUSY` | une autre commande écrit depuis plus de 45 secondes ; `error` dit qui et quoi |
 
 ## Identités
 
@@ -130,7 +130,7 @@ Dans un jeu reçu de Roblox, un changement devient des lignes de `changes/studio
 
 ### `state DOSSIER [--since CURSEUR] [--limit N]`
 
-Ne change rien, sauf réparer une écriture coupée. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `since` contient les événements d'après ce curseur, `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
+Ne change rien, sauf réparer une écriture coupée. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `lines` dit chaque événement en une ligne courte (`7 · mia · theme pirate · 37 fichiers`), `since` contient les événements d'après ce curseur (`--full` : tous les fichiers d'une commande large), `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
 
 ### `query DOSSIER [filtres] [--sort CLÉ[:desc]] [--limit N] [--after PLUS] [--full]`
 
@@ -210,19 +210,19 @@ Annuler : `undo`.
 
 ### `undo DOSSIER [--under] [--by NOM] [--at RÉVISION] [--key CLÉ]` et `redo`
 
-Écrit tout de suite. Sans `--by`, annule le dernier changement, de qui que ce soit. Avec `--by NOM`, le dernier de NOM, sous ceux des autres, qui restent. Marche après fermeture. 1000 changements au plus.
+Écrit tout de suite. Annule aussi bien `theme`, `add` ou `game` qu'un `change`. Sans `--by`, annule la dernière commande, de qui que ce soit. Avec `--by NOM`, le dernier de NOM, sous ceux des autres, qui restent. Marche après fermeture. 1000 changements au plus.
 
 - Rend les octets d'avant quand le fichier n'a pas changé depuis, ou quand les lignes ou les mots se séparent. Un objet supprimé revient après celui qu'il suivait. Si plusieurs voisins ont été supprimés par des personnes différentes, l'ordre des lignes peut changer, pas les objets.
 - `CONFLICT` si la même chose a changé après : `Position of Wall (o…) was changed by bob at event 2`. Une fois ce changement annulé, l'autre peut l'être.
 - `CONFLICT` si un autre programme a changé le même fichier depuis.
 - `--at` est strict sans `--by`. Avec `--by`, il est accepté si NOM n'a rien fait depuis, et si personne n'a annulé un de ses changements.
-- `NOT_LAST` si la dernière chose faite ne vient pas d'ici : `studio theme`, `studio game`, un éditeur. Sans cela, `undo` rendrait le changement d'avant, pas celui qu'on croit. La réponse nomme les fichiers et ce qu'elle aurait annulé ; `--under` le fait quand même. Avec `--by NOM`, c'est déjà dit : le sien, sous le reste.
+- `NOT_LAST` si la dernière chose faite vient d'un éditeur, d'une main ou de Git. Sans cela, `undo` rendrait le changement d'avant, pas celui qu'on croit. La réponse nomme les fichiers et ce qu'elle aurait annulé ; `--under` le fait quand même. Avec `--by NOM`, c'est déjà dit : le sien, sous le reste.
 - Un changement de NOM efface ce que NOM pouvait refaire, pas ce que les autres pouvaient refaire.
 
 ## Fichiers
 
 - `studio.ids`, à versionner : les identités.
-- `.studio/`, local, ignoré par Git : le journal. Le supprimer perd l'historique, pas le jeu.
+- `.studio/`, local, ignoré par Git : le journal de toutes les commandes, `studio/journal/README.md`. Le supprimer perd l'historique, pas le jeu.
 - Une commande tuée pendant l'écriture est annulée ou finie par la suivante, quelle qu'elle soit, même `state` ou `query`, dès le premier changement du jeu. La réponse a alors `repaired` : `TAKEN_BACK` (le jeu est comme avant) ou `FINISHED` (le changement est entier). Un `undo` qui suit une coupure rend l'état d'avant elle, et rien de plus.
 
 ## Taille des réponses
@@ -238,12 +238,12 @@ Octets, mesurés sur la ligne de commande :
 | `query --near` | 717 | 379 |
 | temps d'un `query` | 10 ms | 0,2 à 0,45 s |
 
-Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du moment, 0,8 s à une plus vieille ; `undo --by` sous le travail des autres, 1,2 s. Une seule commande écrit à la fois : au-delà de dix secondes d'attente, `BUSY`.
+Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du moment, 0,8 s à une plus vieille ; `undo --by` sous le travail des autres, 1,2 s. Une seule commande écrit à la fois, `theme` et `game` compris : au-delà de 45 secondes d'attente, `BUSY`.
 
 ## Limites
 
 - `state` demande ses problèmes à `studio check`, lancé à côté. S'il manque, `CHECK_MISSING` le dit.
-- Un changement fait par l'éditeur ou à la main n'est pas dans le journal. Il est vu (`CHANGED_OUTSIDE`) et jamais écrasé, mais `undo` ne sait pas le reprendre.
+- Un changement fait par l'éditeur ou à la main est noté à la commande suivante, comme « un autre programme ». Il n'est jamais écrasé : `undo` s'arrête devant (`NOT_LAST`, `CONFLICT`).
 - Écrire plusieurs fichiers n'est d'un seul coup que pour les programmes qui passent par ici : un autre, qui lit au même moment sans le verrou, peut voir un fichier déjà changé et l'autre pas encore.
 - Les éléments dans un `repeat` ou une `piece` changent partout où ils servent.
 - `--by` est un nom donné, pas une preuve d'identité.
@@ -251,7 +251,7 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - Un journal d'avant `--by` se lit encore. On ne remonte pas au milieu d'un de ses gestes : `CONFLICT`, comme avant.
 - Une police d'un jeu reçu est son adresse : chercher `Font~Gotham`, pas `Font=Gotham`. Un attribut de type séquence n'est pas comparé.
 - Sans `references/api.txt` à côté de `build/`, seules les classes et les propriétés du jeu sont connues ; `UNKNOWN_CLASS` le dit.
-- Le journal garde tous ses événements ; rien ne les efface.
+- Le journal garde 64 Mio par jeu. Au-delà, les plus vieux événements sont oubliés, et `state` le dit.
 
 ## Preuves
 
