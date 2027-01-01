@@ -351,7 +351,7 @@ priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = [])
             let n = next.fetch_add(1, .Relaxed)
             if n >= stop.load(.Acquire) { break }
             let one: Result<Played, str> = try { .Ok(play_named(all, s, m, names[n])?) } catch { BadTask { reason } => .Err(reason) }
-            if one is .Ok(p) { for line in p.result.log { if line.contains(NO_WAIT) { lower(stop, n + 1); break } } }
+            if one is .Ok(p) { if never_waits(p) { lower(stop, n + 1) } }
             mine.push((n, one))
         }
         mine
@@ -361,6 +361,8 @@ priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = [])
     for n in 0..end { for mine in lanes_told { for (at, one) in mine { if at == n { match one { .Ok(p) => out.played.push(p.clone()), .Err(reason) => fail BadTask { reason: reason.clone() } } } } } }
     out
 }
+
+priv fn never_waits(p: Played) -> bool { for line in p.result.log { if line.contains(NO_WAIT) { return true } }; false }
 
 // No lane puts back a higher end than the one of another lane.
 priv fn lower(a: std.sync.Atomic<u64>, to: u64) {
@@ -400,6 +402,7 @@ priv fn walker(s: Session, moves: Vec<sim.Move>, t: f32) -> scene.Vec3 {
     from
 }
 
+@derive(std.Json)
 pub struct Made { path: str, kind: str, bytes: u64, sha256: str }
 
 priv fn keep(root: str, name: str, kind: str, data: Vec<u8>, mut out: Vec<Made>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -1161,22 +1164,62 @@ priv fn make_showcase(root: str, mut out: Vec<Made>) needs { std.sys.Fs, std.sys
     }
 }
 
-priv fn make_media(root: str, all: Vec<Source>, s: Session, mut steps: Steps) -> Vec<Made> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { BadTask, std.sys.IoError } {
+/// One image, sound or video of the game, or the whole showcase.
+priv enum Piece { One { source: Source }, Showcase }
+
+// What one piece writes, and what it is called for the one who waits.
+priv fn make_piece(root: str, all: Vec<Source>, s: Session, piece: Piece, steps: Steps) -> Vec<Made> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { BadTask, std.sys.IoError } {
     let out = Vec.new<Made>()
-    std.sys.Fs.make_dir_all("$root/build/media")?
-    for source in all {
-        if kind_of(source.path) is .Image | .Sound | .Video { steps.next("${source.path}") }
-        try {
-            match kind_of(source.path) {
-                .Image => make_photo(root, all, s, source, mut out)?,
-                .Sound => make_sound(root, source, mut out)?,
-                .Video => make_video(root, all, s, source, mut out)?,
-                _ => {},
-            }
-        } catch { BadRecipe { reason } => fail BadTask { reason: "${source.path}: $reason" }, _ => ? }
+    match piece {
+        .Showcase => { steps.next("l'icône et les miniatures de la vitrine"); make_showcase(root, mut out)? },
+        .One { source } => {
+            steps.next(source.path)
+            try {
+                match kind_of(source.path) {
+                    .Image => make_photo(root, all, s, source, mut out)?,
+                    .Sound => make_sound(root, source, mut out)?,
+                    _ => make_video(root, all, s, source, mut out)?,
+                }
+            } catch { BadRecipe { reason } => fail BadTask { reason: "${source.path}: $reason" }, _ => ? }
+        },
     }
-    steps.next("l'icône et les miniatures de la vitrine, le plus long")
-    make_showcase(root, mut out)?
+    out
+}
+
+/// Three things go on at once: the videos; the images, then the showcase, whose sheet shows one of
+/// them; the sounds. What they write is told in the order of the files, as if one came after the
+/// other, and the first that fails in that order is the one that is told.
+priv fn make_media(root: str, all: Vec<Source>, s: Session, steps: Steps) -> Vec<Made> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/build/media")?
+    let pieces = [Piece.One { source: f.clone() } for f in all if kind_of(f.path) is .Image | .Sound | .Video]
+    pieces.push(Piece.Showcase)
+    let shelf = pictures_kept(root)
+    let told = std.tasks.for_n_bounded(3, 3) { lane =>
+        let mine = Vec.new<(u64, Result<Drawn, (str, str, Option<std.sys.IoKind>)>)>()
+        for i in 0..pieces.len() {
+            let here: u64 = match pieces[i] { .Showcase => 1, .One { source } => match kind_of(source.path) { .Video => 0, .Image => 1, _ => 2 } }
+            if here != lane { continue }
+            let (name, key) = shelf.key_of(pieces[i])
+            if shelf.still(root, name, key) is .Some(kept) { steps.next("$name, inchangé"); mine.push((i, .Ok(kept))); continue }
+            let one: Result<Drawn, (str, str, Option<std.sys.IoKind>)> = try { let made = make_piece(root, all, s, pieces[i], steps)?; .Ok(drawn_now(root, name, key, made)) }
+                catch { BadTask { reason } => .Err((reason, "", .None)), std.sys.IoError { path, kind } => .Err(("", path, .Some(kind))) }
+            let stop = one is .Err(_)
+            mine.push((i, one))
+            if stop { break }
+        }
+        mine
+    }
+    let (out, kept) = (Vec.new<Made>(), Vec.new<Drawn>())
+    let wrong: Option<(str, str, Option<std.sys.IoKind>)> = .None
+    for i in 0..pieces.len() { for mine in told { for (at, one) in mine {
+        if at != i { continue }
+        match one {
+            .Ok(d) => { kept.push(d.clone()); if wrong is .None { for m in d.made { out.push(m.clone()) } } },
+            .Err(e) => { if wrong is .None { wrong = .Some(e.clone()) } },
+        }
+    } } }
+    shelf.keep(kept)
+    if wrong is .Some((reason, path, kind)) { if kind is .Some(k) { fail std.sys.IoError { path: path.clone(), kind: k } }; fail BadTask { reason: reason.clone() } }
     out
 }
 
@@ -1336,11 +1379,11 @@ priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
 }
 
 /// What a long command is doing, one line a step, for the one who waits at a terminal. Never on the output.
-priv struct Steps { told: bool, all: u64, at: u64 = 0, begin: u64 }
+priv struct Steps { told: bool, all: u64, at: std.sync.Atomic<u64>, begin: u64 }
 
-priv fn Steps.next(mut s: Steps, what: str) needs { std.sys.Stdio, std.sys.Clock } {
-    s.at += 1
-    if s.told { std.sys.Stdio.eprintln(step_line(s.at, s.all, (std.sys.Clock.now() - s.begin) / 1_000_000_000, what)) }
+fn Steps.next(s: Steps, what: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let at = s.at.fetch_add(1, .Relaxed) + 1
+    if s.told { std.sys.Stdio.eprintln(step_line(at, s.all, (std.sys.Clock.now() - s.begin) / 1_000_000_000, what)) }
 }
 priv fn step_line(at: u64, all: u64, seconds: u64, what: str) -> str {
     let time = if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60} s" }
@@ -1354,7 +1397,7 @@ priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     let name = i.name.clone()
     let all = sources(root)?
     let before = std.sys.Clock.now()
-    let steps = Steps { told: std.sys.Stdio.is_tty(2), all: 5, begin: before }
+    let steps = Steps { told: std.sys.Stdio.is_tty(2), all: 5, at: std.sync.Atomic.new(0u64), begin: before }
     for f in all { if kind_of(f.path) is .Image | .Sound | .Video { steps.all += 1 } }
     steps.next("la place : scripts, cartes, modèles, écrans")
     let built = compose_made(all, i.existing, all_made(all))
@@ -1382,7 +1425,7 @@ priv fn make_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
     let file = if i.existing { "build/$name.rbxl" } else { "build/$name.rbxlx" }
     if i.existing { std.sys.Fs.write_atomic("$root/$file", whole.data)? } else { std.sys.Fs.write_atomic("$root/$file", built.place)? }
     // A game that fails its own play script gets no advertising.
-    let made = if ok { make_media(root, all, s, mut steps)? } else { [] }
+    let made = if ok { make_media(root, all, s, steps)? } else { [] }
     if ok { steps.next("la page build/$name.html") }
     let files = Vec.new<str>()
     for m in made { files.push("{\"path\":${quote(m.path)},\"kind\":\"${m.kind}\",\"bytes\":${m.bytes},\"sha256\":\"${m.sha256}\"}") }
