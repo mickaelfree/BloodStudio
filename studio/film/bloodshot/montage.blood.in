@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The montage of `studio film`, played by Bloodshot. It reads the list made by
+// studio/film/shot.blood: takes already filmed, letters already drawn, a sound
+// already mixed. Bloodshot moves them: shutter blur, glow, grade, passages.
+// construire.sh copies this file in a Bloodshot checkout and compiles it with
+// the compiler of Bloodshot, not the one of Blood Studio.
+namespace bloodshot.studio_montage
+
+priv const PASSAGE: f32 = 0.36
+
+priv struct Clip { first: u64, frames: u64, tail: u64, effect: str, words: str, plate: bloodshot.VideoPlate }
+
+@derive(Copy)
+priv struct Letter { under: [f32; 4], face: [f32; 4], x: f32, y: f32, from: f32, until: f32, size: f32, button: bool }
+
+priv struct Montage {
+    w: f32, h: f32, fps: f32, frames: u64,
+    atlas: [f32; 2], picture: str, sound: str,
+    band: ui.Color, ink: ui.Color,
+    clips: Vec<Clip>, letters: Vec<Letter>,
+}
+
+priv fn clamped(v: f32) -> f32 { v.max(0.0).min(1.0) }
+priv fn soft(t: f32) -> f32 { let u = clamped(t); u * u * (3.0 - 2.0 * u) }
+priv fn quick(t: f32) -> f32 { let k = 1.0 - clamped(t); 1.0 - k * k * k * k }
+
+// The same movement as Letter.pose in studio/film/letters.blood.
+priv fn pose(l: Letter, t: f32) -> (f32, f32, f32) {
+    let u = t - l.from
+    if u < 0.0 || t >= l.until { return (0.0, 0.0, 0.0) }
+    let spring = 1.0 - std.f32.exp(-9.5 * u) * std.f32.cos(15.0 * u)
+    let scale = 0.35 + 0.65 * spring
+    let rise = (1.0 - soft(u / 0.22)) * 0.45 * l.size
+    let alpha = (u / 0.07).min(1.0)
+    let left = l.until - t
+    if left < 0.16 {
+        let k = 1.0 - left / 0.16
+        alpha *= 1.0 - k
+        rise -= k * k * 0.25 * l.size
+        scale *= 1.0 + 0.08 * k
+    }
+    if l.button && u > 0.8 { scale *= 1.0 + 0.025 * std.f32.sin((u - 0.8) * 2.0 * std.f32.PI) }
+    (scale, rise, alpha)
+}
+
+// Points of the canvas are half pixels of the film.
+priv fn Montage.letter(m: Montage, mut stage: bloodshot.Stage, cell: [f32; 4], l: Letter, t: f32) {
+    if cell[2] <= 0.0 { return }
+    let (scale, rise, alpha) = pose(l, t)
+    if alpha <= 0.0 || scale < 0.02 { return }
+    let k = scale * 0.5
+    let (x, y) = (l.x * 0.5 - cell[2] * k * 0.5, (l.y + rise) * 0.5 - cell[3] * k * 0.5)
+    let whole = ui.Rect.new(x - cell[0] * k, y - cell[1] * k, m.atlas[0] * k, m.atlas[1] * k)
+    stage.image_clipped(1u32, whole, ui.Rect.new(x, y, cell[2] * k, cell[3] * k), alpha, false)
+}
+
+priv fn Montage.film(m: Montage, mut stage: bloodshot.Stage, c: u64, frame: u64, x: f32, scale: f32, alpha: f32) {
+    let (w, h) = (m.w * 0.5, m.h * 0.5)
+    let at = (frame.to_f64() + 0.5) / m.fps.to_f64() * 1_000_000_000.0
+    // Only what is in the frame: Bloodshot refuses a picture that spills out.
+    let (left, right) = (x.max(0.0), (x + w).min(w))
+    if right - left < 0.5 { return }
+    stage.video_clipped(m.clips[c].plate, at.to_u64(), ui.Rect.new(x + w * (1.0 - scale) * 0.5, h * (1.0 - scale) * 0.5, w * scale, h * scale), ui.Rect.new(left, 0.0, right - left, h), alpha, false)
+}
+
+// A rectangle whose top and bottom have their own darkness.
+priv fn shade(mut stage: bloodshot.Stage, x0: f32, x1: f32, y0: f32, y1: f32, top: f32, low: f32) {
+    if top <= 0.002 && low <= 0.002 { return }
+    let (a, b) = (ui.Color.srgb(0u8, 0u8, 0u8, top), ui.Color.srgb(0u8, 0u8, 0u8, low))
+    stage.fill_quad_gradient([ui.canvas.Pt { x: x0, y: y0 }, ui.canvas.Pt { x: x1, y: y0 }, ui.canvas.Pt { x: x1, y: y1 }, ui.canvas.Pt { x: x0, y: y1 }], [a, a, b, b], 1.0)
+}
+
+priv fn flood(mut stage: bloodshot.Stage, w: f32, h: f32, ink: ui.Color, alpha: f32) {
+    stage.fill_quad_gradient([ui.canvas.Pt { x: 0.0, y: 0.0 }, ui.canvas.Pt { x: w, y: 0.0 }, ui.canvas.Pt { x: w, y: h }, ui.canvas.Pt { x: 0.0, y: h }], [ink, ink, ink, ink], alpha)
+}
+
+impl bloodshot.Painter for Montage {
+    fn draw(m: Montage, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let (w, h) = (m.w * 0.5, m.h * 0.5)
+        let frame = std.num.min(sample.frame, m.frames - 1)
+        // Takes hold one picture through the shutter; passages and words move in it.
+        let t = (sample.t_ns.to_f64() / 1_000_000_000.0).to_f32() + 0.5 / m.fps
+        let c: u64 = 0
+        while c + 1 < m.clips.len() && frame >= m.clips[c + 1].first { c += 1 }
+        let clip = m.clips[c].clone()
+        let f = frame - clip.first
+        let since = t - clip.first.to_f32() / m.fps - 0.5 / m.fps
+        let u = clamped(since / PASSAGE)
+        let passing = f.to_f32() / m.fps < PASSAGE
+        let old = m.clips[if c > 0 { c - 1 } else { 0 }].frames + f
+        let k = quick(u)
+        let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+        v.stack("root", ui.Box { style: back, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+            if passing && clip.effect == "glisse" && c > 0 {
+                m.film(mut stage, c - 1, old, -k * w, 1.0, 1.0)
+                m.film(mut stage, c, f, (1.0 - k) * w, 1.0, 1.0)
+                let speed = (quick(u + 0.06) - quick(u - 0.06)) * m.w * 0.5
+                stage.layer_effect(bloodshot.gpu.LayerEffect.directional_blur(bloodshot.gpu.DirectionalBlur { length_px: speed.min(160.0), angle_deg: 0.0, edge: .Clamp }))
+            } else if passing && clip.effect == "zoom" { m.film(mut stage, c, f, 0.0, 1.0 + 0.45 * (1.0 - k), 1.0) }
+            else if passing && clip.effect == "eclair" { m.film(mut stage, c, f, 0.0, 1.0 + 0.07 * (1.0 - k), 1.0) }
+            else if passing && clip.effect == "fondu" {
+                if c > 0 { m.film(mut stage, c - 1, old, 0.0, 1.0, 1.0) }
+                m.film(mut stage, c, f, 0.0, 1.0, soft(u))
+            } else if passing && clip.effect == "volet" && c > 0 {
+                let band = m.w.max(m.h) * 0.08
+                let slant = (h * 0.35).min(band * 1.4)
+                let edge = -slant - band * 2.0 + (w + slant + band * 3.0) * k
+                m.film(mut stage, c - 1, old, 0.0, 1.0, 1.0)
+                // The cut is straight, and hidden by the band.
+                let cut = edge + slant * 0.5 + band
+                if cut > 0.5 {
+                    let at = (f.to_f64() + 0.5) / m.fps.to_f64() * 1_000_000_000.0
+                    stage.video_clipped(clip.plate, at.to_u64(), ui.Rect.new(0.0, 0.0, w, h), ui.Rect.new(0.0, 0.0, cut.min(w), h), 1.0, false)
+                }
+            } else { m.film(mut stage, c, f, 0.0, 1.0, 1.0) }
+            stage.layer_effect(bloodshot.gpu.LayerEffect.grade(bloodshot.gpu.LayerGrade { contrast: 1.05, saturation: 1.13 }))
+            stage.layer_end(v)
+
+            // Over the picture: band, flash, veils for the words.
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+            if passing && clip.effect == "volet" && c > 0 {
+                let band = m.w.max(m.h) * 0.08
+                let slant = (h * 0.35).min(band * 1.4)
+                let edge = -slant - band * 2.0 + (w + slant + band * 3.0) * k
+                for (side, ink) in [(0.0f32, m.band), (1.0, m.ink)] {
+                    let x = edge + band * side
+                    stage.fill_quad_gradient([ui.canvas.Pt { x: x + slant, y: 0.0 }, ui.canvas.Pt { x: x + slant + band, y: 0.0 }, ui.canvas.Pt { x: x + band, y: h }, ui.canvas.Pt { x, y: h }], [ink, ink, ink, ink], 1.0)
+                }
+            }
+            let veil = soft(since / 0.3)
+            match clip.words {
+                "logo" => { shade(mut stage, 0.0, w, 0.0, h * 0.25, 0.46 * veil, 0.4 * veil); shade(mut stage, 0.0, w, h * 0.25, h * 0.7, 0.4 * veil, 0.0); shade(mut stage, 0.0, w, h * 0.74, h, 0.0, 0.4 * veil) }
+                "haut" => shade(mut stage, 0.0, w, 0.0, h * 0.42, 0.5 * veil, 0.0),
+                "milieu" => { shade(mut stage, 0.0, w, h * 0.2, h * 0.5, 0.0, 0.4 * veil); shade(mut stage, 0.0, w, h * 0.5, h * 0.8, 0.4 * veil, 0.0) }
+                "bas" => shade(mut stage, 0.0, w, h * 0.52, h, 0.0, 0.6 * veil),
+                _ => {}
+            }
+            if passing && clip.effect == "eclair" { flood(mut stage, w, h, ui.Color.srgb(255u8, 255u8, 255u8, 1.0), (1.0 - k) * 0.82) }
+            stage.layer_end(v)
+
+            // Words: what is under them first, then their faces, with a little glow.
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+            for l in m.letters { m.letter(mut stage, l.under, l, t) }
+            stage.layer_end(v)
+            stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+            for l in m.letters { if !l.button { m.letter(mut stage, l.face, l, t) } }
+            stage.layer_effect(bloodshot.gpu.LayerEffect.glow(bloodshot.gpu.Glow { threshold: 0.5, radius_px: 26.0, intensity: 0.5, tint: ui.Color.srgb(255u8, 236u8, 200u8, 0.5) }))
+            stage.layer_end(v)
+
+            // The film opens and ends on black.
+            let end = m.frames.to_f32() / m.fps - t + 0.5 / m.fps
+            let light = soft(t / 0.15).min(soft(end / 0.3))
+            if light < 0.999 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+                flood(mut stage, w, h, ui.Color.srgb(0u8, 0u8, 0u8, 1.0), 1.0 - light)
+                stage.layer_end(v)
+            }
+        }
+    }
+}
+
+priv fn bad(why: str) -> bloodshot.Error { bloodshot.Error { kind: bloodshot.ErrorKind.Io, detail: why.clone() } }
+
+priv fn number(w: [str], i: u64) -> f32 fails { bloodshot.Error } {
+    if i >= w.len { fail bad("montage: a line is too short") }
+    std.num.parse_f32(w[i]) catch { _ => fail bad("montage: a number is not one: ${w[i]}") }
+}
+
+priv fn tint(w: [str], i: u64) -> ui.Color fails { bloodshot.Error } {
+    ui.Color.srgb(number(w, i)?.to_i32().to_u8(), number(w, i + 1)?.to_i32().to_u8(), number(w, i + 2)?.to_i32().to_u8(), 1.0)
+}
+
+// Everything after the n first words: a path may hold spaces.
+priv fn after(line: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n { at = (line.find_from(" ", at) ?? return "") + 1 }
+    line[at..line.len()].clone()
+}
+
+priv fn read_list(text: str, mut open: Vec<bloodshot.VideoSource>) -> Montage needs { bloodshot.Host } fails { bloodshot.Error } {
+    let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+    let m = Montage { w: 0.0, h: 0.0, fps: 30.0, frames: 1, atlas: [1.0, 1.0], picture: "", sound: "", band: black, ink: black, clips: [], letters: [] }
+    for line in text.lines() {
+        let w = line.split(" ")
+        match w[0] {
+            "size" => { m.w = number(w, 1)?; m.h = number(w, 2)?; m.fps = number(w, 3)?; m.frames = number(w, 4)?.to_i32().to_u64() }
+            "atlas" => { m.atlas = [number(w, 1)?, number(w, 2)?]; m.picture = after(line, 3) }
+            "sound" => { m.sound = after(line, 1) }
+            "band" => { m.band = tint(w, 1)?; m.ink = tint(w, 4)? }
+            "clip" => {
+                let (first, frames, tail) = (number(w, 1)?.to_i32().to_u64(), number(w, 2)?.to_i32().to_u64(), number(w, 3)?.to_i32().to_u64())
+                let source = bloodshot.VideoSource.open(after(line, 6))?
+                m.clips.push(Clip { first, frames, tail, effect: w[4].clone(), words: w[5].clone(), plate: source.plate() })
+                open.push(move source)
+            }
+            "letter" => {
+                let n: [f32; 14] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                for i in 0u64..14 { n[i] = number(w, i + 1)? }
+                m.letters.push(Letter { under: [n[0], n[1], n[2], n[3]], face: [n[4], n[5], n[6], n[7]], x: n[8], y: n[9], from: n[10], until: n[11], size: n[12], button: n[13] > 0.5 })
+            }
+            _ => {}
+        }
+    }
+    if m.w <= 0.0 || m.clips.is_empty() { fail bad("montage: nothing to show") }
+    m
+}
+
+priv fn scene_of(move m: Montage) -> bloodshot.Scene<Montage> fails { bloodshot.Error } {
+    let rate = m.fps.to_f64()
+    let seq = bloodshot.Seq.new()
+    let cuts = Vec.new<u64>()
+    for i in 0u64..m.clips.len() {
+        let at = (m.clips[i].first.to_f64() / rate * 1_000_000_000.0 + 0.5).to_u64()
+        seq.seek(at)
+        let _ = seq.beat("prise$i")
+        if i > 0 { cuts.push(at) }
+    }
+    let long = (m.frames.to_f64() / rate * 1_000_000_000.0 + 0.5).to_u64()
+    seq.seek(long)
+    bloodshot.Scene<Montage> {
+        title: "Blood Studio", duration_ns: long, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(m.w.to_i32().to_u32()), height_px: bloodshot.EvenPx(m.h.to_i32().to_u32())
+            fps: bloodshot.Fps(m.fps.to_i32().to_u32()), shutter_samples: bloodshot.SubSamples(4u8), shutter_deg: bloodshot.ShutterDeg(180u16)
+        }
+        images: [bloodshot.ImageSpec { slot: 1u32, path: m.picture.clone() }]
+        audio: [bloodshot.AudioClip.single(m.sound)]
+        cuts
+        rig: move m
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, ui.WindowHost, bloodshot.Host, bloodshot.TextHost } fails { bloodshot.Error } {
+    let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+    params.apply_cli_overrides()?
+    let .Some(opts) = params.finish()? else { return 0u8 }
+    let path = std.sys.Env.var("BLOODSTUDIO_MONTAGE_LIST") ?? fail bad("BLOODSTUDIO_MONTAGE_LIST names the list written by studio film")
+    let text = std.sys.Fs.read_text(path) catch { _ => fail bad("the list cannot be read: $path") }
+    let open = Vec.new<bloodshot.VideoSource>()
+    let code = try { bloodshot.run_scene_cli(scene_of(read_list(text, mut open)?)?, opts) } catch { e => { std.sys.Stdio.eprintln(e.detail); 1u8 } }
+    for source in move open { bloodshot.VideoSource.close(move source) }
+    code
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run() catch { e => { std.sys.Stdio.eprintln(e.detail); 1u8 } }
+    }
+}
