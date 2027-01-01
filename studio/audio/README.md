@@ -39,6 +39,25 @@ build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.
 
 `judge` refuse : une crête au-dessus de -0.5 dB, un niveau faux, une fin coupée, une couture de boucle, un coup en retard, plus de 6 dB perdus sur un petit haut-parleur, deux sons presque aussi proches que deux variantes d'un même son. **Ces mesures ne disent pas qu'un son est beau : il faut l'écouter.**
 
+## Ce qu'un son livré doit tenir
+
+Seuils écrits le 1er janvier 2027, avant la première mesure des sons ajoutés ce jour-là. `judge` les applique.
+
+| Mesure | Seuil |
+| --- | --- |
+| durée | de 50 ms à la durée annoncée + 30 % + 0,3 s |
+| niveau | à 2 dB de celui du catalogue |
+| crête réelle | au plus -0,5 dB |
+| silence au début | 5 ms pour un coup, 60 ms pour le reste, sous -40 dB de la crête |
+| coupure à la fin | les 2 dernières ms sous -50 dB ; une boucle : couture au plus 1,05 |
+| bande vide | de 500 Hz à 4 kHz : au plus 12 dB sous le tout ; au-dessus de 4 kHz : au plus 45 dB sous le tout |
+| six variantes d'un son | deux à deux à 1 dB au moins ; chacune plus proche de la première que de tout autre son |
+| loin (120 studs) contre près (10) | au moins 10 dB de moins, et plus sourd |
+| derrière un mur | au moins 6 dB de moins ; au-dessus de 2 kHz, 12 dB de plus perdus que sous 500 Hz |
+| à droite | l'oreille droite 3 dB plus forte, la gauche en retard de 0,3 à 0,7 ms |
+| ambiance et musique | au moins 4 dB sous le son le plus faible du jeu |
+| musique qui suit l'action | chaque cran ajoute 2 dB au moins, sans saut |
+
 ## OGG and MP3
 
 Every `--in` takes a WAV, an OGG Vorbis or an MP3 file: its bytes say what it is, not its name. To use a sound of yours in a film or a game: `bloodstudio-audio export --in mine.mp3 --out mine.wav --format wav`.
