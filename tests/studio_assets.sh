@@ -47,7 +47,7 @@ chmod +x "$net/bin/curl"
 cp "$work/v4.01.mesh" "$files/11-1.rbxl"
 echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg== | base64 -d > "$net/dot.png"
 places='"11":{"universe":"1","name":"a","versions":[{"number":1,"published":true}]}'
-for id in 21 22 23 24 25 26 27 28 29; do
+for id in 21 22 23 24 25 26 27 28 29 31 32; do
   cp "$net/dot.png" "$files/$id-1.rbxl"
   places+=",\"$id\":{\"universe\":\"1\",\"name\":\"a\",\"versions\":[{\"number\":1,\"published\":true}]}"
 done
@@ -68,6 +68,22 @@ local folder = require("@lune/process").args[1]
 fs.writeFile(folder .. "/game.rbxl", roblox.serializePlace(roblox.deserializePlace(fs.readFile(folder .. "/game.rbxlx"))))
 END
 lune run "$net/pack.luau" "$net"
+# A game with two unions: their forms are small Roblox files, the second one is empty.
+cat > "$net/unions.luau" <<'END'
+local fs, roblox = require("@lune/fs"), require("@lune/roblox")
+local args = require("@lune/process").args
+local game = roblox.Instance.new("DataModel")
+local world = game:GetService("Workspace")
+for id, form in { ["31"] = string.rep("x", 40), ["32"] = "" } do
+	local union = roblox.Instance.new("UnionOperation")
+	union.Name, union.AssetId, union.Parent = "U" .. id, "https://www.roblox.com//asset/?id=" .. id, world
+	local file = roblox.Instance.new("PartOperationAsset")
+	file.MeshData = form
+	fs.writeFile(args[2] .. "/" .. id .. "-1.rbxl", roblox.serializeModel({ file }))
+end
+fs.writeFile(args[1] .. "/unions.rbxl", roblox.serializePlace(game))
+END
+lune run "$net/unions.luau" "$net" "$files"
 
 printf '<roblox!' > "$net/online.rbxl"
 FAKE_ROBLOX_KEY="$key" lune run "$root/tests/cloud/server.luau" "$net/online.rbxl" > "$net/server.log" 2>&1 &
@@ -164,6 +180,12 @@ seen > "$net/proxy.json"
 same "hosts reached" '"host":"apis.roblox.com:443","key":false' "$(grep -o '"host":"[^"]*","key":[a-z]*' "$net/proxy.json" | grep -v '"127.0.0.1' | sort -u)"
 run 0 env BLOODSTUDIO_ASSETS="$net/other" "$studio" assets "$net/game"
 same "chosen folder" 10 "$(ls "$net/other" | wc -l)"
+
+# Unions.
+run 0 "$studio" import "$net/unions.rbxl" "$net/unions"
+run 0 env BLOODSTUDIO_ASSETS="$net/forms" "$studio" assets "$net/unions"
+has '"shapes":2,"pictures":0,"present":0,"downloaded":2,"missing":0'
+has '"unreadable":[{"id":"32","reason":"Cette union ne contient aucune forme."}]'
 
 same "the game is unchanged" "$before" "$(cd "$net/game" && find . -type f -exec sha256sum {} + | LC_ALL=C sort)"
 grep -q '^curl$' "$net/args.log"
