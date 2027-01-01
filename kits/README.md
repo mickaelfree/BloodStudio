@@ -46,7 +46,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
-| `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
+| `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
 | `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
 | `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
