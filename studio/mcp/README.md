@@ -43,20 +43,24 @@ La liste des outils est lue par l'IA à chaque session. `--groups` la réduit ; 
 | Session | Outils | Octets |
 | --- | --- | --- |
 | avant les groupes, tout | 49 | 26548 |
-| tout | 101 | 58118 |
-| `--groups base` | 21 | 10302 |
-| `--groups juger` | 26 | 13457 |
-| `--groups monde` | 32 | 17273 |
-| `--groups morceaux` | 25 | 12024 |
-| `--groups variantes` | 28 | 14247 |
-| `--groups ecrans` | 30 | 14853 |
-| `--groups images` | 29 | 14848 |
-| `--groups formes` | 29 | 15636 |
-| `--groups sons` | 31 | 16722 |
-| `--groups atelier` | 33 | 18752 |
-| `--groups roblox` | 27 | 13024 |
+| tout | 101 | 61184 |
+| `--groups base` | 21 | 10765 |
+| `--groups juger` | 26 | 14067 |
+| `--groups monde` | 32 | 18773 |
+| `--groups morceaux` | 25 | 12577 |
+| `--groups variantes` | 28 | 14867 |
+| `--groups ecrans` | 30 | 15516 |
+| `--groups images` | 29 | 15489 |
+| `--groups formes` | 29 | 16275 |
+| `--groups sons` | 31 | 17405 |
+| `--groups atelier` | 33 | 19479 |
+| `--groups roblox` | 27 | 13621 |
 
 Un outil d'un autre groupe répond en disant avec quoi relancer. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
+
+## Refaire un appel après une coupure
+
+`tools/list` donne `idempotentHint` : vrai quand le même appel peut repartir si sa réponse s'est perdue. Le deuxième ne fait rien de plus, ou il est refusé. C'est le cas de ce qui lit, de ce qui n'écrit que dans `build/`, et de `edit`, `create`, `remove`, `copy`, `new`, `game`, `map`, `theme`, `world`, `lang`, `variant` : les tests les lancent deux fois et comparent les sources. `change`, `undo` et `redo` ne se refont qu'avec la même `key`, ce que `capabilities` dit dans `again`.
 
 ## Voir les images
 
@@ -174,7 +178,7 @@ Les 40 outils de `agents/`, demandés aux deux serveurs par `parity_tests.blood`
 | `interior_gen` | `interior_gen` | prouvé | Même fichier, octet pour octet |
 | `interior_check` | `interior_check` | prouvé | Mêmes valeurs dans la réponse |
 
-**Avant de retirer Node** : les projets Rojo seuls (`examples/JumpLab`) n'ont pas de chemin en Blood pour `build` et `play`. Le reste de `agents/` n'est pas un outil MCP et n'est pas comparé ici : la page web (`ui.mjs`), la commande `compare`, et le choix `--workspace`, qui est `--only` ici.
+**Avant de retirer Node** : les projets Rojo seuls (`examples/JumpLab`) n'ont pas de chemin en Blood pour `build` et `play`. Il ne manque que la lecture du projet : une fois la place faite par `rojo build`, `import`, `build` et `play` marchent. C'est la tâche `rojo-blood`. Le reste de `agents/` n'est pas un outil MCP et n'est pas comparé ici : la page web (`ui.mjs`), la commande `compare`, et le choix `--workspace`, qui est `--only` ici.
 
 Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `document`, `sheet` et `plan`, `text` au lieu de `source`, `out` au lieu de `output`, toujours dans `build/`. Demander un ancien nom répond avec le nouveau.
 
