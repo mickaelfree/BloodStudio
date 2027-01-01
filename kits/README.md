@@ -23,6 +23,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, contournent les murs, frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `armes` | des armes à ramasser, choisir, comparer et équiper, avec leur traînée ; un bloc `Arme_ID` de la carte en donne une ; avec `ennemis`, `attaques`, `mouvements`, `butin`, `boutique`, `zones`, `sac` s'ils sont là ; d'autres armes : `studio armes` |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `boss` | des boss qui préviennent : le sol montre la forme du coup avant qu'il tombe, chaque phase est une ligne, un gros coup raté l'étourdit ; trois boss prêts, un bloc `Boss_ID` est la place de l'un d'eux ; mène aussi le boss de `vagues` |
 | `donjon` | un donjon en salles, seul ou jusqu'à quatre : un bloc `Donjon_Salon` où l'on choisit la difficulté, des portes qui se ferment puis s'ouvrent quand la salle est vide, coffres, salle calme, boss, sortie ; salles tirées d'une graine, ou celles de la carte par `Salle_N`, `Porte_N`, `Ennemi_GENRE` ; deux groupes jouent chacun chez soi |
 | `classement` | les meilleurs de tous les serveurs, du jour, de la semaine et de toujours, pour une monnaie ou un record (`vagues`, `course`, `obby`, ou un script) ; ma place, même loin ; un bloc `Classement_ID` est le panneau, `Marche_ID_1` à `Marche_ID_3` le podium |
 | `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
@@ -41,7 +42,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `echange` | deux joueurs échangent pets et monnaie ; chacun confirme deux fois, rien n'est perdu ni doublé |
 | `equipes` | équipes équilibrées, couleurs, points et manches, changement contrôlé |
 | `tutoriel` | quelques étapes au premier passage, avec une flèche, jamais revues ensuite |
-| `evenements` | gains doublés ou objet rare à heures fixes (UTC), avec compte à rebours et calendrier |
+| `evenements` | gains doublés, objet rare ou boss pour tout le serveur à heures fixes (UTC), avec compte à rebours, bouton pour y aller et calendrier |
 | `mesures` | où les nouveaux joueurs s'arrêtent, et d'où vient et où va la monnaie, dans le tableau de bord de Roblox ; aucune donnée personnelle |
 | `menu` | un bouton Menu et une grille de tous les écrans ; un écran y entre tout seul |
 | `ameliorations` | des niveaux à acheter, toujours plus chers : gains, force, vitesse, saut |
