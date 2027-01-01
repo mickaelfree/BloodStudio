@@ -44,31 +44,37 @@ art: fetch
 tools:
 	bash tools/install-rojo-lune.sh "$(TOOLS)"
 
+# Parts that share nothing, side by side: two `blood test` in one workspace wait for
+# each other, so studio/ is one part. A real program is slower beside others: 90 s.
+CHECK_PARTS := studio art studio/cloud/https tests/cloud/witness references agents kits/tests/mesures/passage sculta tools/mesure
+CHECK_ALONE := $(addprefix check-in/,$(CHECK_PARTS))
+.PHONY: $(CHECK_ALONE)
 check: fetch
-	cd studio && blood check && blood lint && blood test && blood test --engine native --release
-	cd art && blood check && blood lint && blood test
-	cd studio/cloud/https && blood check && blood lint && blood test
-	cd tests/cloud/witness && blood check && blood lint
-	cd references && blood check && blood lint && blood test
-	cd agents && blood check && blood lint && blood test
-	cd kits/tests/mesures/passage && blood check && blood lint && blood test
-	cd sculta && blood check && blood lint && blood test --engine native --release
-	cd tools/mesure && blood check && blood lint && blood test && blood run --release -- --check-only
+	$(MAKE) --no-print-directory --output-sync=target -j3 $(CHECK_ALONE)
+
+$(CHECK_ALONE): check-in/%:
+	cd $* && blood check && blood lint
+	cd $* && $(CHECK_RUN)
+check-in/%: CHECK_RUN = blood test --timeout 90
+check-in/studio: CHECK_RUN = blood test --timeout 90 && blood test --engine native --release --timeout 90
+check-in/tests/cloud/witness: CHECK_RUN = true
+check-in/sculta: CHECK_RUN = blood test --engine native --release
+check-in/tools/mesure: CHECK_RUN = blood test && blood run --release -- --check-only
+
+# Each one has its own folder, or makes one for itself.
+TEST_SHELLS := film styles ux robot sons attaques anim render
+TEST_ALONE := $(addprefix check-in/,docs/epreuve kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve) $(addprefix shell-in/,$(TEST_SHELLS))
+.PHONY: $(TEST_ALONE)
+$(filter check-in/%,$(TEST_ALONE)): check-in/%:
+	cd $* && blood check && blood lint
+	cd $* && $(CHECK_RUN)
+check-in/docs/epreuve: CHECK_RUN = blood test --timeout 300
+$(filter shell-in/%,$(TEST_ALONE)): shell-in/%:
+	bash tests/studio_$*.sh
 
 test: game-tools art check
 	"$(BUILD)/studio" proof --all --strict
-	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
-	cd tests/pieges/epreuve && blood test
-	cd tests/pieges-deux/epreuve && blood test
-	cd docs/epreuve && blood check && blood lint && blood test --timeout 300
-	bash tests/studio_sons.sh
-	bash tests/studio_ux.sh
-	bash tests/studio_robot.sh
-	bash tests/studio_styles.sh
-	bash tests/studio_attaques.sh
-	bash tests/studio_anim.sh
-	bash tests/studio_render.sh
-	bash tests/studio_film.sh
+	$(MAKE) --no-print-directory --output-sync=target -j3 $(TEST_ALONE)
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
