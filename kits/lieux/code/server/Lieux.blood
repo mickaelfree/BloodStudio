@@ -1,0 +1,526 @@
+//! luau
+// Kit lieux: a lobby, groups, a line shared by all the servers, a trip together to a
+// server of its own, and the way back with the group. The server decides of everything:
+// a client only says what it would like, and nothing it carries on a trip is read.
+//
+//   let Lieux = require(game.GetService("ServerScriptService").Lieux)
+//   Lieux.here()                          "Arena" in a server of this place, "Home" in the lobby
+//   Lieux.on_arrive({ player, late => })  arrived from the lobby, with the saved data here
+//   Lieux.on_start({ players, place => }) everyone is here, or those who came in time
+//   Lieux.on_end({ players, place => })   before the way back: the place to give prizes
+//   Lieux.finish()                        the end, now
+//   Lieux.group(player)                   the players of this group, the leader first
+//   Lieux.only({ player, id => })         true lets this player go to this place
+namespace lieux
+
+pub fn module() {
+    let HttpService = game.GetService("HttpService")
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.LieuxSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Voyage = require(script.Parent.LieuxVoyage)
+    let File = require(script.Parent.LieuxFile)
+    let Lieux = Table {}
+    let (arrivals, starts, ends, rules) = (Table {}, Table {}, Table {}, Table {})
+
+    let ask = Instance.new("RemoteFunction")
+    ask.Name = "LieuxAsk"
+    // Its attributes say what this server is: Here, Phase, Left, Count, Of.
+    let tell = Instance.new("RemoteEvent")
+    tell.Name = "LieuxTell"
+
+    let places = Table {}
+    for (_, one) in Settings.Places {
+        if typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || one.Id == "Home" || places[one.Id] {
+            warn("LieuxSettings: ${tostring(one.Id)} is not a good Id, or is there twice")
+            continue
+        }
+        one.Most = math.clamp(one.Most || 8, 1, 50)
+        one.Least = math.clamp(one.Least || 1, 1, one.Most)
+        one.Wait = one.Wait || 20
+        places[one.Id] = one
+    }
+
+    // What this server is. nil: not known yet. "Home", or the Id of a place.
+    let role = ()
+    // The place of Roblox that is only for trips, when this server is in one.
+    let special = ()
+    for (_, one) in places { if one.Place && one.Place != 0 && one.Place == game.PlaceId { special = one } }
+    // What the lobby wrote of this trip: Place, Home, Groups. Never what a player brings.
+    let trip = ()
+
+    fn say(player, word, more) { if player.Parent { tell.FireClient(player, word, more) } }
+
+    // Groups -------------------------------------------------------------------
+    // group: id, list (the leader first), search (place, key, since) and moving.
+    let groups = Table {}
+    // Who is asked → group, who asks, until when. Who refused whom → until when.
+    let (invites, quiet) = (Table {}, Table {})
+    // Who stayed when the group left → id and place of the trip.
+    let missed = Table {}
+
+    fn show(group) {
+        for (place, player) in group.list {
+            let search = group.search
+            player.SetAttribute("LieuxGroup", group.id)
+            player.SetAttribute("LieuxLead", place == 1)
+            player.SetAttribute("LieuxState", if group.moving { "trip" } else if search { "search" } else { "" })
+            player.SetAttribute("LieuxPlace", if group.moving { group.moving } else { search && search.place.Id })
+            player.SetAttribute("LieuxSince", search && search.since)
+        }
+    }
+    fn alone(player) {
+        let group = Table { id: HttpService.GenerateGUID(false), list: [player] }
+        groups[player] = group
+        show(group)
+        return group
+    }
+    fn put(group, player, first) {
+        if first { table.insert(group.list, 1, player) } else { table.insert(group.list, player) }
+        groups[player] = group
+        show(group)
+    }
+    fn take(player) {
+        let group = groups[player]
+        groups[player] = ()
+        if !group { return }
+        let place = table.find(group.list, player)
+        if place { table.remove(group.list, place) }
+        show(group)
+    }
+    fn uninvite(player) {
+        invites[player] = ()
+        player.SetAttribute("LieuxInvite", ())
+    }
+    fn ids(list) {
+        let out = Table {}
+        for (_, player) in list { table.insert(out, player.UserId) }
+        return out
+    }
+    fn free(player) {
+        let group = groups[player]
+        return group && !group.search && !group.moving
+    }
+
+    // Trips --------------------------------------------------------------------
+
+    fn depart(group, id, place) {
+        let list = table.clone(group.list)
+        group.search = ()
+        group.moving = place.Id
+        show(group)
+        for (_, player) in list { uninvite(player) }
+        let stayed = Voyage.go(list, if place.Place && place.Place != 0 { place.Place } else { game.PlaceId }, id)
+        group.moving = ()
+        let gone = luau.len(list)
+        for (_, player) in list { if stayed[player] { gone -= 1 } }
+        for (player, why) in stayed {
+            if !player.Parent { continue }
+            // There is somebody to go to.
+            if gone > 0 || !place.Private {
+                missed[player] = Table { id: id, place: place }
+                player.SetAttribute("LieuxMissed", true)
+            }
+            say(player, why)
+        }
+        show(group)
+    }
+
+    fn search(group, place) {
+        let mine = Table { place: place, key: HttpService.GenerateGUID(false), since: os.time() }
+        group.search = mine
+        show(group)
+        let failures = 0
+        while group.search == mine && luau.len(group.list) > 0 {
+            let (ok, id) = File.wait(place.Id, mine.key, ids(group.list), mine.since)
+            if group.search != mine { return }
+            if id { return depart(group, id, place) }
+            failures = if ok { 0 } else { failures + 1 }
+            if failures >= 4 {
+                group.search = ()
+                show(group)
+                for (_, player) in group.list { say(player, "closed") }
+                return
+            }
+            if ok { File.make(place) }
+            task.wait(File.Beat)
+        }
+    }
+
+    fn play(player, id) {
+        let (place, group) = (places[id], groups[player])
+        if !place || !group { return "closed" }
+        if group.list[1] != player { return "lead" }
+        if !free(player) { return "busy" }
+        if luau.len(group.list) > place.Most { return "many" }
+        for (_, one) in group.list {
+            if !Sauvegarde.get(one, "Visits") { return "early" }
+            for (_, rule) in rules { if !rule(one, id) { return "busy" } }
+        }
+        for (_, one) in group.list {
+            missed[one] = ()
+            one.SetAttribute("LieuxMissed", ())
+        }
+        if !place.Private {
+            task.spawn(search, group, place)
+            return "ok"
+        }
+        // No line for a group that meets nobody.
+        group.moving = place.Id
+        show(group)
+        let trip_id = HttpService.GenerateGUID(false)
+        if !File.write_trip(trip_id, File.about(place.Id, [ids(group.list)])) {
+            group.moving = ()
+            show(group)
+            return "closed"
+        }
+        task.spawn(depart, group, trip_id, place)
+        return "ok"
+    }
+
+    // The way back -------------------------------------------------------------
+
+    fn home_place() {
+        if trip { return trip.Home }
+        return if Settings.Home && Settings.Home != 0 { Settings.Home } else if special { () } else { game.PlaceId }
+    }
+    let returning = Table {}
+
+    // These players, each with their group. Who cannot leave is asked again, as long as
+    // it takes: what they have is saved here in between.
+    fn back(list) {
+        let place = home_place()
+        let parts = Table {}
+        for (_, player) in list {
+            if returning[player] || !player.Parent { continue }
+            returning[player] = true
+            player.SetAttribute("LieuxState", "return")
+            let part = Table { ids: [player.UserId] }
+            for (_, one) in trip && trip.Groups || Table {} { if table.find(one, player.UserId) { part.ids = one } }
+            let found = ()
+            for (_, one) in parts { if one.ids == part.ids { found = one } }
+            if !found {
+                part.list = Table {}
+                table.insert(parts, part)
+                found = part
+            }
+            table.insert(found.list, player)
+        }
+        for (_, part) in parts {
+            task.spawn({ =>
+                // The leader first, as they came.
+                table.sort(part.list, { a, b => return table.find(part.ids, a.UserId) < table.find(part.ids, b.UserId) })
+                while luau.len(part.list) > 0 {
+                    let going = ids(part.list)
+                    if luau.len(going) > 1 { for (_, user) in going { File.write_group(user, Table { Ids: going }) } }
+                    let stayed = if place { Voyage.go(part.list, place) } else { Table {} }
+                    let left = Table {}
+                    for (_, player) in part.list {
+                        if !player.Parent { continue }
+                        say(player, stayed[player] || "closed")
+                        table.insert(left, player)
+                    }
+                    part.list = left
+                    task.wait(10)
+                }
+            })
+        }
+    }
+
+    // At the other end ---------------------------------------------------------
+    let here = Table {} // who arrived → true
+    let (began, ended, first) = (false, false, ())
+
+    fn present() {
+        let out = Table {}
+        for (_, player) in Players.GetPlayers() { if here[player] { table.insert(out, player) } }
+        return out
+    }
+    fn expected() {
+        let out = Table {}
+        for (_, one) in trip && trip.Groups || Table {} { for (_, user) in one { table.insert(out, user) } }
+        return out
+    }
+
+    fn Lieux.finish() {
+        if !trip || ended { return }
+        ended = true
+        let place = places[role]
+        tell.SetAttribute("Phase", "end")
+        let list = present()
+        for (_, f) in ends { task.spawn(f, list, role) }
+        for (_, player) in list {
+            let gain = place.Gain || 0
+            if gain > 0 && !Monnaie.earn(player, gain, place.Money) { gain = 0 }
+            say(player, "end", gain)
+        }
+        task.wait(Settings.EndSeconds)
+        back(Players.GetPlayers())
+    }
+
+    fn clock() {
+        let place = places[role]
+        let of = luau.len(expected())
+        tell.SetAttribute("Of", of)
+        tell.SetAttribute("Phase", "expect")
+        while !began {
+            let count = luau.len(present())
+            tell.SetAttribute("Count", count)
+            if count > 0 && (count >= of || first && os.clock() - first >= Settings.ArriveSeconds) { began = true } else { task.wait(0.5) }
+        }
+        tell.SetAttribute("Phase", "play")
+        let list = present()
+        if luau.len(list) < of { for (_, player) in list { say(player, "short") } }
+        for (_, f) in starts { task.spawn(f, list, role) }
+        if !place.Seconds || place.Seconds == 0 { return }
+        let stop = os.clock() + place.Seconds
+        while !ended && os.clock() < stop {
+            tell.SetAttribute("Left", math.ceil(stop - os.clock()))
+            task.wait(1)
+        }
+        Lieux.finish()
+    }
+
+    fn stand(player) {
+        let spot = workspace.FindFirstChild("Arrivee_${role}", true)
+        if !spot || !spot.IsA("BasePart") { return }
+        let body = player.Character || player.CharacterAdded.Wait()
+        let place = math.max(table.find(expected(), player.UserId) || 1, 1) - 1
+        // Side by side, never one in the other.
+        let wide = math.max(math.floor(spot.Size.X / 4), 1)
+        let x = (place % wide - (wide - 1) / 2) * 4
+        body.PivotTo(spot.CFrame * CFrame.new(x, spot.Size.Y / 2 + 3, 0))
+    }
+
+    // In the lobby -------------------------------------------------------------
+
+    // Who came back together → their group.
+    let reunited = Table {}
+
+    fn welcome(player) {
+        if groups[player] { return }
+        alone(player)
+        // Roblox says it, not the player: who just arrived in the game has no group to find.
+        if !player.GetJoinData().SourcePlaceId { return }
+        let (ok, old) = File.group(player.UserId)
+        if !ok || !old || !player.Parent { return }
+        let key = table.concat(old.Ids, " ")
+        let group = reunited[key]
+        // Meanwhile, this player may have done something else.
+        if luau.len(groups[player].list) > 1 || !free(player) { return }
+        if !group || luau.len(group.list) == 0 || group.search || group.moving || luau.len(group.list) >= luau.len(old.Ids) {
+            reunited[key] = groups[player]
+            groups[player].old = old.Ids
+            task.delay(Settings.ArriveSeconds, { =>
+                let mine = reunited[key]
+                reunited[key] = ()
+                if mine && luau.len(mine.list) < luau.len(old.Ids) { for (_, one) in mine.list { say(one, "short") } }
+            })
+            return
+        }
+        uninvite(player)
+        put(group, player, old.Ids[1] == player.UserId)
+    }
+
+    fn receive(player) {
+        while role == () { task.wait(0.1) }
+        if role == "Home" { return welcome(player) }
+        if !trip || !table.find(expected(), player.UserId) || ended {
+            say(player, if trip && ended { "over" } else { "unknown" })
+            if Sauvegarde.wait(player) { back([player]) }
+            return
+        }
+        first = first || os.clock()
+        player.CharacterAdded.Connect({ _ => 
+            task.wait()
+            stand(player)
+        })
+        if !Sauvegarde.wait(player) { return }
+        stand(player)
+        here[player] = true
+        for (_, f) in arrivals { task.spawn(f, player, began) }
+    }
+
+    fn invite(player, id) {
+        let other = Demandes.whole(id, -math.huge, math.huge) && Players.GetPlayerByUserId(id)
+        if !other || other == player { return "busy" }
+        let group = groups[player]
+        if group.list[1] != player { return "lead" }
+        if luau.len(group.list) >= Settings.Group { return "full" }
+        let theirs = groups[other]
+        if !free(player) || !free(other) || luau.len(theirs.list) > 1 || invites[other] { return "busy" }
+        if (quiet["${player.UserId} ${other.UserId}"] || 0) > os.clock() { return "refused" }
+        let one = Table { group: group, by: player }
+        invites[other] = one
+        other.SetAttribute("LieuxInvite", player.DisplayName)
+        task.delay(Settings.InviteSeconds, { => if invites[other] == one { uninvite(other) } })
+        return "sent"
+    }
+
+    fn answer(player, yes) {
+        let one = invites[player]
+        if !one { return "busy" }
+        uninvite(player)
+        if !yes {
+            quiet["${one.by.UserId} ${player.UserId}"] = os.clock() + Settings.InviteSeconds
+            say(one.by, "refused")
+            return "ok"
+        }
+        let group = one.group
+        if !free(player) || luau.len(groups[player].list) > 1 || group.search || group.moving || luau.len(group.list) == 0 || groups[one.by] != group { return "busy" }
+        if luau.len(group.list) >= Settings.Group { return "full" }
+        take(player)
+        put(group, player)
+        return "ok"
+    }
+
+    fn stop(player) {
+        let group = groups[player]
+        if group.moving { return "late" }
+        if group.list[1] != player { return "lead" }
+        let mine = group.search
+        if !mine { return "ok" }
+        let (_, id) = File.leave(mine.place.Id, mine.key)
+        if id || group.moving { return "late" }
+        if group.search == mine { group.search = () }
+        show(group)
+        return "stopped"
+    }
+
+    fn join(player) {
+        let one = missed[player]
+        if !one || !free(player) { return "busy" }
+        missed[player] = ()
+        player.SetAttribute("LieuxMissed", ())
+        let (ok, known) = File.trip(one.id)
+        if !ok || !known { return "closed" }
+        if luau.len(groups[player].list) > 1 {
+            take(player)
+            alone(player)
+        }
+        task.spawn(depart, groups[player], one.id, one.place)
+        return "ok"
+    }
+
+    // The place is a word of the list, checked here. No number of a place, of a server
+    // or of a sum comes from a client.
+    ask.OnServerInvoke = { player, what, value =>
+        if !Demandes.allow(player, "Lieux", 4) { return "busy" }
+        if role && role != "Home" {
+            if what == "home" && here[player] && !ended {
+                here[player] = ()
+                task.spawn(back, [player])
+                return "ok"
+            }
+            return "busy"
+        }
+        if !groups[player] { return "early" }
+        if what == "play" { return if Demandes.word(value, 40) { play(player, value) } else { "closed" } }
+        if what == "invite" { return invite(player, value) }
+        if what == "yes" || what == "no" { return answer(player, what == "yes") }
+        if what == "stop" { return stop(player) }
+        if what == "join" { return join(player) }
+        if what == "leave" {
+            if groups[player].moving { return "late" }
+            take(player)
+            alone(player)
+            return "ok"
+        }
+        return "busy"
+    }
+
+    Players.PlayerRemoving.Connect({ player =>
+        take(player)
+        for (_, list) in [invites, missed, here, returning] { list[player] = () }
+    })
+
+    // The leader stands on a block Voyage_ID. Seen from here: a client cannot invent it.
+    // One leaves the block before it counts again.
+    fn pads() {
+        let list = Table {}
+        for (id, _) in places {
+            for (_, block) in workspace.GetDescendants() { if block.Name == "Voyage_${id}" && block.IsA("BasePart") { table.insert(list, Table { id: id, block: block }) } }
+        }
+        if luau.len(list) == 0 { return }
+        let stood = Table {}
+        Players.PlayerRemoving.Connect({ player => stood[player] = () })
+        while true {
+            for (_, player) in Players.GetPlayers() {
+                let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+                let on = ()
+                for (_, pad) in list {
+                    let at = root && pad.block.CFrame.PointToObjectSpace(root.Position)
+                    let size = pad.block.Size / 2
+                    if at && math.abs(at.X) <= size.X && math.abs(at.Z) <= size.Z && at.Y >= 0 && at.Y <= size.Y + 8 { on = pad }
+                }
+                if !on { stood[player] = () } else if stood[player] != on && groups[player] {
+                    let word = play(player, on.id)
+                    // Still loading: it is tried again.
+                    if word != "early" { stood[player] = on }
+                    if word != "ok" && word != "early" { say(player, word) }
+                }
+            }
+            task.wait(0.5)
+        }
+    }
+
+    fn Lieux.here() {
+        while role == () { task.wait(0.1) }
+        return role
+    }
+    fn Lieux.group(player) { return if groups[player] { table.clone(groups[player].list) } else { [player] } }
+    fn Lieux.only(f) { table.insert(rules, f) }
+    fn Lieux.on_arrive(f) {
+        table.insert(arrivals, f)
+        for (player, _) in here { task.spawn(f, player, began) }
+    }
+    fn Lieux.on_start(f) {
+        table.insert(starts, f)
+        if began { task.spawn(f, present(), role) }
+    }
+    fn Lieux.on_end(f) { table.insert(ends, f) }
+
+    // Is this the server of a trip? Only its own number and the memory store say it.
+    fn learn() {
+        if game.PrivateServerId == "" || game.PrivateServerOwnerId != 0 {
+            role = if special { special.Id } else { "Home" }
+            return
+        }
+        for i in 1..=8 {
+            let (ok, found) = File.trip(game.PrivateServerId)
+            if ok {
+                if found && places[found.Place] {
+                    trip = found
+                    role = found.Place
+                    return
+                }
+                // In Roblox Studio with a team, the lobby too is a reserved server.
+                role = if special { special.Id } else { "Home" }
+                return
+            }
+            task.wait(3)
+        }
+        // A server for a trip that nobody can describe: everyone goes back.
+        role = if special { special.Id } else { "?" }
+    }
+
+    task.spawn({ =>
+        learn()
+        tell.SetAttribute("Here", role)
+        // The folder of each other place only takes room here.
+        for (_, item) in workspace.GetDescendants() {
+            let id = string.match(item.Name, "^Lieu_([%w_]+)$")
+            if id && (places[id] || id == "Home") && id != role { item.Destroy() }
+        }
+        if role == "Home" { pads() } else if trip { clock() }
+    })
+    Players.PlayerAdded.Connect(receive)
+    for (_, player) in Players.GetPlayers() { task.spawn(receive, player) }
+
+    ask.Parent = ReplicatedStorage
+    tell.Parent = ReplicatedStorage
+    return Lieux
+}
