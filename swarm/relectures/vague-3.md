@@ -1,0 +1,169 @@
+# Relecture de la troisième vague, 1er janvier 2027
+
+Un seul relecteur, sur le commit `06bb471d`, avec les vrais programmes, sur de petits jeux d'essai faits par les fiches de `tests/game`. Chaque faute ci-dessous a été reproduite, sauf ce qui est dit « lu ». **La contre-relecture par quelqu'un qui n'a pas vu la preuve n'a pas été faite** : un agent du swarm n'ouvre pas d'autre session. Aucune correction n'a été essayée. Rien n'est allé vers Roblox ; les clés d'essai sont inventées.
+
+Les deux premières perdent le travail de la personne : elles passent avant le reste.
+
+| Gravité | Dossier | Faute |
+| --- | --- | --- |
+| grave | `studio/journal` | après une commande arrêtée, `studio check` efface ce qui a été écrit à la main depuis |
+| grave | `studio/desk` | une réponse refusée dans la fenêtre efface ce qui a été fait pendant la question |
+| important | `studio/journal` | un script créé pendant une commande est effacé par son `undo`, sans conflit |
+| important | `studio/sauve` | `StoreName` changé : tous les joueurs à zéro, et `verifie` dit que personne ne perd rien |
+| important | `studio/poids` | le jeu le plus lourd est dit « rien de trop lourd » |
+| important | `studio/forge` | `studio sauve`, `graphe`, `demande` et `aide` répondent « unknown command » |
+| important | `studio/prefab` | `piece nomme` casse un script sans le dire |
+| important | `studio/regles` | un `$mot` dans un message devient du code |
+| important | `studio/regles` | `quitte le jeu : donner 5 Or` ne donne jamais rien |
+| mineur | `studio/api` | fausse alerte sur un objet qui vient d'une pièce |
+| mineur | `studio/envoi` | un morceau de la clé peut s'afficher |
+| mineur | `studio/desk` | la clé collée dans la mauvaise case se voit en clair (lu) |
+
+## Pour `studio/journal`
+
+### Après une commande arrêtée au milieu, la commande suivante efface ce que la personne a écrit entre-temps
+
+`studio/journal/turn.blood`, `heal_open` ; appelée par `heal` avant toute commande, même celles qui ne font que lire. **Grave.**
+
+**Ce qui arrive.** `heal_open` compare tous les fichiers du jeu au dernier état connu et rend tout ce qui diffère. Il ne sait pas ce que la commande arrêtée avait écrit : il rend aussi ce qui a été fait à la main après l'arrêt, une heure ou trois jours plus tard.
+
+**Vérifié.** Jeu `K` fait de `CandyFactory.fiche`, un prix changé dans `K/studio.fiche`.
+1. `timeout -s INT 0.1 studio game K` (Ctrl-C) : il reste `K/.studio/open.json`. Même chose avec `KILL`.
+2. Créer `K/code/server/MonScript.blood` ; avec `KILL`, ajouter aussi une ligne à un script qui existait.
+3. `studio check K` : sur la sortie d'erreur, « « game » was stopped after 7 files: the game is again as it was before it, and redo gives what it had written » ; sur la sortie, `"ok":true`. `MonScript.blood` n'existe plus, la ligne ajoutée non plus.
+
+`studio redo` les rend, mais seulement tout de suite. Après un `studio game K`, `redo` répond `NOTHING_TO_REDO` : le contenu n'est plus que dans `.studio/blobs`, sous un nom que personne ne connaît.
+
+**Attendu.** Rendre seulement ce que la commande avait écrit. Ce qui a changé après elle reste, et c'est dit.
+
+**Piste.** Au minimum, avant de rendre, refuser quand un fichier a une date bien plus récente que les autres, et laisser choisir. Mieux : la commande note dans `open.json` chaque chemin qu'elle écrit, avec son contenu ; un fichier qui n'y est pas, ou qui n'a plus ce contenu, n'est pas touché. Attention : les outils lancés par la commande écrivent sans passer par le journal.
+
+### Ce que la personne écrit pendant une commande est noté au nom de cette commande, et part avec son `undo`
+
+`studio/journal/turn.blood`, `end`. **Important.**
+
+**Ce qui arrive.** `end` met dans l'événement tout ce qui a changé depuis `begin`. La règle « ce qu'une main a écrit n'est mêlé à rien » ne vaut donc pas pendant qu'une commande tourne : une seconde pour `game`, bien plus pour d'autres.
+
+**Vérifié.** `studio game K5` en fond ; 0,4 s après, créer `K5/code/server/MonScript.blood` ; attendre la fin ; `studio undo K5` : `"finding":"UNDONE","what":"2 · sans nom · game · 7 fichiers"`, avec `code/server/MonScript.blood` dans `files`. Le script n'existe plus. Aucun conflit.
+
+**Piste.** La même liste d'écritures réglerait les deux fautes : le reste devient un événement `outside`, que `undo` respecte déjà.
+
+## Pour `studio/desk`
+
+### Une réponse refusée rend tout le jeu comme avant la question, avec le travail fait pendant ce temps
+
+`studio/desk/first_form.blood:172` (`sheet_heard`) et `first_style.blood:90` (lu), par `give_files_back`, `studio/desk/pages.blood:213`. **Grave.**
+
+**Ce qui arrive.** La page « Le jeu en questions » photographie tous les fichiers, lance `studio game`, et la fenêtre reste vivante. Si la commande refuse, tous les fichiers reprennent la photo et ceux qui sont nés depuis sont supprimés. La fenêtre dit : « Refusé, le jeu n'a pas changé. »
+
+**Vérifié.** Une épreuve jetable dans le paquet `desk`, avec les vrais programmes : jeu de `2-combat.fiche`, page `sheet`, la ligne devient `ennemi Slime vie 30 nombre`, `k.serve(mut d, false)` pour que la commande parte. Pendant qu'elle tourne, un fichier `code/server/MonScript.blood` est créé, et un bloc est déplacé par `d.commit` de `10.5 12.3 -204.2` à `3 40 3` (« pose. »). Après `k.serve(mut d, true)` : le bloc est revenu à `10.5 12.3 -204.2`, et le script n'existe plus.
+
+C'est court quand la commande est seule. Mais `studio game` attend son tour jusqu'à 60 s quand une autre commande travaille : ce qu'un agent écrit pendant cette attente partirait aussi (lu, pas rejoué avec deux vraies commandes).
+
+**Piste.** Ne rendre que la fiche, et seulement si elle a encore le texte que la fenêtre y a mis. Le journal a déjà le reste. Dans le cas où la réponse est acceptée, `keep_files` a le même défaut que `journal.end` (lu) : il attribue à la question tout ce qui a changé pendant.
+
+### La clé collée dans la mauvaise case se voit, et passe dans une ligne de commande
+
+`studio/desk/compte.blood`, `set_roblox`. Mineur, **lu**.
+
+Quand une clé est déjà gardée, la première case de la page est « Ton nom Roblox ». Une clé collée là s'affiche en clair, et Entrée lance `studio compte jeux LA_CLÉ`, visible dans la liste des programmes. Elle ne part pas vers Roblox : `valid_name` la refuse. Refuser dans `set_roblox` ce qui n'est pas un nom, sans le garder.
+
+## Pour `studio/sauve`
+
+### Changer `StoreName` remet tous les joueurs à zéro, et `verifie` dit que tout va bien
+
+`studio/sauve/witness.blood:15`. **Important.**
+
+**Ce qui arrive.** Le témoin écrit l'ancienne sauvegarde dans le magasin de données que nomme le code d'aujourd'hui. Il la met donc sous le nouveau nom, où aucun vrai joueur n'a rien. Le nom du magasin n'est pas dans l'exemple gardé.
+
+**Vérifié.** `bloodstudio-sauve V` garde `v1.json`. Dans `SauvegardeSettings`, `StoreName: "Players1"` devient `"Players2"`. `bloodstudio-sauve verifie V` : « Aucun joueur d'avant ne perd quelque chose dans ces 1 exemples. », sortie 0. `retour` ne dit rien non plus. `kits/sauvegarde/kit.txt` prévient pourtant : « le changer remet tous les joueurs à zéro ».
+
+**Piste.** Écrire le nom du magasin dans l'exemple. S'il n'est plus le même : « PERDU : tout », sortie 2, dans `verifie` et dans `retour`.
+
+## Pour `studio/forge`
+
+### Quatre commandes décrites n'existent pas
+
+`studio/forge/main.blood:627`, `TOOLS`. **Important.**
+
+**Vérifié.** `build/studio sauve`, `graphe`, `demande` et `aide` répondent `unknown command, see studio --help`. `bloodstudio-sauve`, `bloodstudio-graphe` et `bloodstudio-demande` sont construits et ne se trouvent pas par `studio` ; `bloodstudio-sauve` et `bloodstudio-graphe` marchent appelés directement, `demande` n'a pas été essayé. Pour `aide`, aucun programme n'est construit, alors que `docs/COMMANDES.md`, `DEMARRAGE.md`, `DIX-MINUTES.md` et `AGENTS.md` envoient la personne vers elle. L'entête de `SauvegardeEtapes` demande aussi `studio sauve JEU` avant de publier.
+
+**Piste.** Une ligne par outil dans `TOOLS` ; une épreuve qui lance chaque `build/studio MOT` des README et refuse « unknown command ».
+
+## Pour `studio/poids`
+
+### Un jeu trop lourd pour être compté est dit « rien de trop lourd »
+
+`studio/poids/report.blood`, `text_of`. **Important.**
+
+**Vérifié.** `RoyaumeMine` avec un script serveur qui crée 20 blocs libres à chaque image : après 85 s, « L2 : rien de trop lourd pour un téléphone dans 6 parties, 6 non comptées (Animaux : Luau runtime: not enough memory). », sortie 0. Aucune partie n'a été comptée.
+
+Même phrase, sans réserve, pour un script `while true { n += 1 }` : `studio play` dit dans chaque partie « this loop never waits: it is stopped, as Roblox does », `poids` dit « rien de trop lourd pour un téléphone dans 6 parties ».
+
+**Piste.** Une partie non comptée n'est jamais « rien de trop lourd » : la mettre en tête, avec sa raison, et sortir 2. Une boucle arrêtée est une cause, avec sa ligne.
+
+## Pour `studio/prefab`
+
+### `piece nomme` casse un script qui cite l'objet, et ne dit rien
+
+`studio/prefab/work.blood`. **Important.**
+
+**Vérifié.** Une pièce `Maison` avec un groupe `Toit` ; un script fait `workspace.WaitForChild("Village").WaitForChild("M1")`, puis `maison.WaitForChild("Toit")`, et la partie passe. `studio piece nomme P6 Maison Toit Chapeau --write` : `"finding":"CHANGED","lost":[],"notes":[]`. La partie échoue ensuite : « Infinite yield possible on Workspace.Village.M1:WaitForChild("Toit") ». `studio check` ne montre pas `Toit`. Le README promet « un autre nom, sans rien perdre ».
+
+**Piste.** Chercher l'ancien nom entre guillemets dans `code/` et `play/`, et donner fichier et ligne dans `notes`, comme `uncertain` de `studio renomme`.
+
+## Pour `studio/regles`
+
+### Un `$` dans un message est lu comme du code
+
+`studio/regles/write.blood:9`, `said`. **Important.**
+
+**Vérifié.** `quand un joueur arrive : message "Tu as gagné $prix !"` est accepté, sortie 0, et écrit `"Tu as gagné $prix !"` tel quel dans `Regles_Jeu.blood`. `studio check` refuse alors le jeu en montrant le script généré, pas la règle : « « prix » n'est déclaré nulle part ». En jeu, le message est « Tu as gagné function: 0x00005592ff5f59a0 ! », différent à chaque fois. `studio dialogue` écrit bien `$$`.
+
+**Piste.** doubler chaque `$` du texte avant de le mettre entre guillemets, dans `said`, et le même soin pour les autres textes écrits dans le script.
+
+### `quand un joueur quitte le jeu : donner 5 Or` ne donne rien
+
+`studio/regles/judge.blood:219`. **Important.**
+
+**Ce qui arrive.** Le kit `sauvegarde` a déjà commencé à rendre le joueur quand la règle part : le don n'est pas gardé. Le jugement « vide » connaît `message`, `vitesse`, `tuer`… pour un joueur parti, pas l'argent. L'outil dit seulement « pas de partie ».
+
+**Vérifié.** Partie : `join Mia`, 50 Or, `leave Mia`, `wait 5`, `join Mia` : 50 Or et non 55.
+
+**Piste.** Ajouter `donner`, `payer` et `enlever` une monnaie au cas `.Quit`.
+
+## Pour `studio/api`
+
+### « rien dans le jeu ne s'appelle M1 », alors qu'une carte en pièces le pose
+
+`studio/api/traps.blood`, `waits_for_nobody`. Mineur.
+
+**Vérifié.** Dans le même jeu, `maps/Village.pieces` a `piece Maison M1 -30 0 10`, et la partie trouve `M1` puis `Pente`. `studio check` dit pour les deux : « ce script attend pour toujours. Écrire : créer « M1 » ». Les noms posés par `maps/*.pieces` et `pieces/*.piece` ne sont pas donnés au lecteur.
+
+## Pour `studio/envoi`
+
+### Une réponse qui cite le début de la clé l'affiche
+
+`studio/envoi/reseau.blood`, `clean`. Mineur : il faut que Roblox la cite.
+
+**Vérifié.** Un faux serveur répond 403 avec `API key ` suivi des 30 premiers signes de la clé. `studio envoi G --write …` les affiche. `compte`, `versions` et `stats` affichent `***` devant la même réponse : `clean` ne remplace que la clé entière, alors que `compte.masked` cache tout morceau de huit signes.
+
+**Piste.** `compte.masked(s.key, text)`.
+
+## Ce qui a tenu
+
+- **La clé.** Chemin lu en entier : `studio/compte`, `studio/cloud`, `link.blood`, `compte.blood`. Elle passe par un tuyau ou par l'environnement du seul programme demandé, jamais dans ses mots ; elle ne suit ni redirection ni adresse de téléchargement ; les frappes dans sa case ne sont pas notées ; `plan usine` et le serveur MCP ne la donnent pas.
+- **Annuler, une commande après l'autre.** 36 suites de 14 gestes au hasard (déplacer, tourner, supprimer, écrire à la main, refaire la fiche, changer de style, annuler, refaire) : aucune ligne écrite à la main perdue, chaque `undo` vérifiable rend les mêmes octets. Beaucoup de ces `undo` n'avaient rien à annuler.
+- **Retouches.** 32 cartes changées au hasard (un objet sur quatre enlevé, déplacé, tourné, remplacé ou ajouté), fiche changée puis remise : toutes reviennent, sans attente. Seule l'écriture `-112.0` devient `-112`. Seuls les fichiers `.place` ont été changés au hasard. Un aller-retour de style rend aussi les ajouts et la remarque.
+- **Pièces.** `rend`, `remonte`, `defait`, `fait` et `nomme` : le reste de la carte ne bouge pas. Un nom repris par une autre pièce est dit « perdu ».
+- **Dialogues.** `$`, `%`, guillemets et barres passent ; un dialogue effacé part du jeu.
+
+## Ce qui n'a pas été relu
+
+- Toute la liste d'origine de la tâche : `studio/sim`, le film, la vitrine et `studio make`, le genre `tir` et les lignes neuves de la fiche, `studio/balance` (lancé une fois, sans rien chercher), `studio/perso`, `studio/armes`, les kits `pets`, `ennemis` et `boss`, `tools/outils`, le robot.
+- Les fautes de `vague-2.md` n'ont pas été rejouées.
+- Le kit `sauvegarde` a été lu, pas attaqué : deux serveurs, un magasin en panne et un joueur qui revient vite n'ont pas été essayés. Un nombre NaN dans une sauvegarde reste une question ouverte : rien ici ne dit ce que Roblox en fait.
+- `kits/comportement` et `studio/graphe` : lus en partie, lancés une fois ; rien trouvé, ce qui ne prouve rien.
+- Dans `studio/desk` : seulement le compte, la fiche, le style et l'annulation. Dans `studio/ops` : `renomme`, `deplace`, `sortir`, `fusionne` et `ecris` n'ont pas été essayés.
+- La page du compte n'a pas été ouverte dans une vraie fenêtre.
+- Les suites du dépôt n'ont pas été lancées : rien d'autre que ce fichier n'a changé.
