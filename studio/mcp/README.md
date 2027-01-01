@@ -90,7 +90,7 @@ Avec un `progressToken`, une nouvelle par seconde dit qui travaille et ce qui es
 
 ## Refaire un appel après une coupure
 
-`tools/list` donne `idempotentHint` : vrai quand le même appel peut repartir si sa réponse s'est perdue. Le deuxième ne fait rien de plus, ou il est refusé. C'est le cas de ce qui lit, de ce qui n'écrit que dans `build/`, et de `edit`, `create`, `remove`, `copy`, `new`, `game`, `map`, `theme`, `world`, `lang`, `variant` : les tests les lancent deux fois et comparent les sources. `readOnlyHint` est éprouvé aussi : chaque exemple qui lit ne change aucun fichier, `build/` compris, sauf une réponse longue dans `build/mcp/` ; ceux qui durent moins de cinq minutes au plus, et `note`, sont appelés deux fois et répondent la même chose. `change`, `undo` et `redo` ne se refont qu'avec la même `key`, ce que `capabilities` dit dans `again`.
+`tools/list` donne `idempotentHint` : vrai quand le même appel peut repartir si sa réponse s'est perdue. Le deuxième ne fait rien de plus, ou il est refusé. C'est le cas de ce qui lit, de ce qui n'écrit que dans `build/`, et de `edit`, `create`, `remove`, `copy`, `new`, `game`, `map`, `theme`, `world`, `lang`, `variant` : les tests les lancent deux fois et comparent les sources. `readOnlyHint` est éprouvé aussi : chaque exemple qui lit ne change aucun fichier, `build/` compris, sauf une réponse longue dans `build/mcp/` ; ce qui fabrique `build/` ne change aucune source ; ceux qui durent moins de cinq minutes au plus, et `note`, sont appelés deux fois et répondent la même chose. `change`, `undo` et `redo` ne se refont qu'avec la même `key`, ce que `capabilities` dit dans `again`.
 
 ## Voir les images
 
