@@ -70,7 +70,7 @@ Actions.count(player, "Eteindre")   Actions.left("Feu")   Actions.again("Feu")
 Actions.give(player, "Tuyau")       Actions.holds(player, "Tuyau")   Actions.drop(player)
 ```
 
-Une quête de `quetes` : `Kind: "gesture", What: "Eteindre"`, ou `What: "Habitant"` pour ce qu'on apporte. Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.again Feu`. Les attributs du joueur `Fait_Eteindre` et `Fait_Habitant` comptent cette visite ; ils ne sont pas gardés.
+Une quête de `quetes` : `Kind: "gesture", What: "Eteindre"`, ou `What: "Habitant"` pour ce qu'on apporte. Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.again Feu`. Les attributs du joueur comptent cette visite et ne sont pas gardés : `Fait_Eteindre` et `Fait_Eteindre_Feu` pour une action, `Fait_Habitant` et `Fait_porter_Habitant` pour ce qu'on apporte. Rien pour un geste commencé, refusé ou triché. `Fait_propager_Feu`, sur Workspace, compte les copies faites par `propage`.
 
 ## Coût
 
