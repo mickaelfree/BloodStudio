@@ -38,7 +38,7 @@ build/bloodstudio-audio levels MonJeu/build/sons [--write]               # chaqu
 - **Mitrailleuse** : jouer `armes_elan`, puis `armes_rafale` en boucle, puis `armes_arret`, de la même prise.
 - **`like`** : un son donné sert d'exemple. L'outil rend la recette du catalogue et les réglages les plus proches, à recopier après `sound`. Rien de l'exemple n'est copié. Il ne sait faire que ce que ses recettes savent faire : regarder l'image, et la distance donnée.
 - **`space`** : plus faible et plus sourd avec la distance (mêmes 14 et 180 studs que le kit), étouffé par un mur, une oreille avant l'autre sur un côté. C'est un essai hors du jeu : Roblox place les sons à sa façon, et les deux n'ont pas été comparés.
-- **`follow`** : 0 calme, 1 action, 2 danger. Les trois couches `musique_*` ont la même longueur et les mêmes accords ; prendre la même prise pour les trois. Le kit `sons` ne fait pas encore ce mélange dans le jeu.
+- **`follow`** : 0 calme, 1 action, 2 danger. Les trois couches `musique_*` ont la même longueur et les mêmes accords ; prendre la même prise pour les trois. Le kit `sons` fait ce mélange dans le jeu : `Music` dans SonsSettings, même rang dans `Files` pour les trois.
 - **`levels`** : un son inconnu du catalogue vise -16 LUFS. `--write` ne change que les WAV, sans dépasser -1 dB de crête.
 
 1. **Écouter.** La page marche seule, sans réseau. Trois prises par son : équilibrée, plus lourde, plus vive.
