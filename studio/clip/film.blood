@@ -12,36 +12,66 @@ pub struct Shot { pic: Picture, index: u64, first: bool, both: bool, qp: u64, qp
 pub struct Sample { data: Vec<u8>, shown: u64, key: bool }
 
 /// Pictures in, samples of H.264 out, in the order a reader needs them.
+///
+/// While some pictures are written, the next ones are looked at: two halves of
+/// the work that share nothing, so that no core waits.
 pub struct Coder {
-    shape: Shape, format: Format, count: u64, keys: u32, fresh: u64,
+    shape: Shape, format: Format, count: u64,
+    /// Just arrived; then seen by the scout, and waiting for their turn.
+    fresh: Vec<Shot>, queue: Vec<Shot>,
+    scout: Scout, pace: Pace, desk: Desk,
+    /// The last picture decided that others look at, and the last one made alone.
+    begun: bool, last: u64, alone: u64,
+    next_seen: u64, out: Vec<Sample>,
+}
+
+/// Some pictures between two others, and the one after them.
+priv struct Group { between: Vec<Shot>, end: Shot }
+
+/// Where pictures are written.
+pub struct Desk {
+    format: Format, keys: u32,
     /// Finished pictures others look at, the last one first, and how many count.
     past: Vec<Past>, known: u64,
     /// Pictures between the two last ones of `past`, not written yet.
     between: Vec<Shot>,
-    queue: Vec<Shot>, spare: Vec<Shot>,
     jobs: Vec<Job>, done: Picture, number: u32, origin: u64,
     /// Where the last finished picture was among those made with it.
     last: u64,
-    /// What a reader shows, in order, when somebody asks.
-    watched: bool, seen: Vec<(u64, Vec<u8>)>, next_seen: u64,
-    out: Vec<Sample>,
-    scout: Scout, last_index: u64, count_out: u64,
-    pace: Pace,
+    /// What a reader shows, when somebody asks.
+    watched: bool, seen: Vec<(u64, Vec<u8>)>,
+    out: Vec<Sample>, spare: Vec<Shot>,
+    /// What each picture was thought to weigh, and its weight.
+    weights: Vec<(Coming, f64, u64, u64)>,
 }
+
+priv enum Half { Write { desk: Desk, groups: Vec<Group>, end: bool }, See { scout: Scout, fresh: Vec<Shot> }, Nothing }
+
+// How many pictures are looked at while others are written.
+const BATCH: u64 = 4
 
 pub fn Coder.new(shape: Shape, format: Format) -> Coder {
     Coder {
-        shape, format, count: 0, keys: 0, fresh: 0, past: Vec.new<Past>(), known: 0, between: [], queue: [], spare: [],
-        jobs: Vec.new<Job>(), done: Picture.new(format.cols() * 16, format.rows() * 16), number: 0, origin: 0, last: 0,
-        watched: false, seen: [], next_seen: 0, out: [], scout: Scout { sights: [] }, last_index: 0, count_out: 0, pace: Pace.new(format.rate.to_f64() / format.unit.to_f64()),
+        shape, format, count: 0, fresh: [], queue: [], scout: Scout { sights: [] }, pace: Pace.new(format.rate.to_f64() / format.unit.to_f64()), desk: Desk.new(format),
+        begun: false, last: 0, alone: 0, next_seen: 0, out: [],
     }
 }
+
+fn Desk.new(format: Format) -> Desk {
+    Desk {
+        format, keys: 0, past: Vec.new<Past>(), known: 0, between: [], jobs: Vec.new<Job>(), done: Picture.new(format.cols() * 16, format.rows() * 16), number: 0, origin: 0, last: 0,
+        watched: false, seen: [], out: [], spare: [], weights: [],
+    }
+}
+
+// Nothing is in it: it stands where the real one was.
+fn Desk.hollow(format: Format) -> Desk { let d = Desk { format, keys: 0, past: Vec.new<Past>(), known: 0, between: [], jobs: Vec.new<Job>(), done: Picture { w: 0, h: 0, light: [], tint: [] }, number: 0, origin: 0, last: 0, watched: false, seen: [], out: [], spare: [], weights: [] }; d }
 
 /// How many pictures a reader may have to go back to start anywhere.
 priv fn Coder.stride(c: Coder) -> u64 { if c.format.stride > 0 { c.format.stride } else { std.num.max(4 * c.format.rate / c.format.unit, 1) } }
 
 /// The bands of one more picture.
-priv fn Coder.more_jobs(mut c: Coder) {
+priv fn Desk.more_jobs(mut c: Desk) {
     let (rows, top) = (c.format.rows(), 0u64)
     while top < rows {
         let h = std.num.min(c.format.band(), rows - top)
@@ -53,65 +83,107 @@ priv fn Coder.more_jobs(mut c: Coder) {
 /// Takes one picture. Samples come in `out` when they are ready.
 pub fn Coder.add(mut c: Coder, rgb: [u8]) needs { std.tasks.Tasks } {
     let (w, h) = (c.format.cols() * 16, c.format.rows() * 16)
-    let s = c.spare.try_pop().unwrap_or(Shot { pic: Picture.new(w, h), index: 0, first: false, both: false, qp: 0, qps: [] })
+    let s = c.desk.spare.try_pop().unwrap_or(Shot { pic: Picture.new(w, h), index: 0, first: false, both: false, qp: 0, qps: [] })
     if c.shape.planes { s.pic.planes(rgb, c.shape.w, c.shape.h) } else { s.pic.load(rgb, c.shape) }
-    c.scout.add(s.pic, c.count)
     s.index = c.count
     c.count += 1
-    c.queue.push(move s)
-    while c.queue.len() > AHEAD { c.step() }
+    c.fresh.push(move s)
+    if c.fresh.len() == BATCH {
+        let groups = Vec.new<Group>()
+        while c.queue.len() > AHEAD - BATCH { if c.decide() is .Some(g) { groups.push(move g) } }
+        c.turn(move groups, false)
+    }
 }
 
 /// No more pictures: writes those that wait.
 pub fn Coder.end(mut c: Coder) needs { std.tasks.Tasks } {
-    while c.queue.len() > 0 || !c.between.is_empty() { c.step() }
+    if !c.fresh.is_empty() { c.turn([], false) }
+    while !c.queue.is_empty() {
+        let groups = Vec.new<Group>()
+        if c.decide() is .Some(g) { groups.push(move g) }
+        c.turn(move groups, c.queue.is_empty())
+    }
 }
 
-// Writes the next picture that others look at, and those that waited for the last one.
-priv fn Coder.step(mut c: Coder) needs { std.tasks.Tasks } {
-    let shots = std.mem.take(mut c.between)
-    let waiting = Vec.new<Shot>()
-    let has = c.queue.len() > 0
-    if has {
-        let begin = c.keys == 0 && c.count_out == 0
-        let from = if begin { 0 } else { c.scout.at(c.last_index) }
-        let plan = c.scout.plan(from, begin, c.last_index - c.origin, c.stride(), c.format.k)
-        let (at, alone) = plan[0]
-        let n = if begin { 0 } else { at - from - 1 }
-        let (tree, base) = (c.scout.tree(plan, from), c.format.qp.to_f32() + c.pace.next(c.coming(plan, from, begin)).to_f32())
-        for i in 0..n {
-            if c.queue.try_remove(0) is .Some(s) {
-                s.both = true; s.first = false
-                s.qps = strengths(c.scout.sights[from + 1 + i].hide, [], base + c.format.k[2], c.format.k)
-                s.qp = mean_of(s.qps)
-                s.coming = Coming { kind: 2, cost: c.scout.between_cost(from, at, from + 1 + i), qp: s.qp.to_f64() }
-                s.guess = c.pace.decided(s.coming)
-                waiting.push(move s)
-            }
+// Writes some groups while the scout looks at what has just arrived.
+priv fn Coder.turn(mut c: Coder, move groups: Vec<Group>, end: bool) needs { std.tasks.Tasks } {
+    let f = c.format
+    let halves: Vec<Half> = [
+        Half.Write { desk: std.mem.replace(mut c.desk, Desk.hollow(f)), groups: move groups, end },
+        Half.See { scout: std.mem.replace(mut c.scout, Scout { sights: [] }), fresh: std.mem.take(mut c.fresh) },
+    ]
+    std.tasks.par_for_chunks_mut(mut halves, 1) { _, mut h =>
+        h[0] = match move std.mem.replace(mut h[0], Half.Nothing) {
+            .Write { desk, groups, end } => {
+                let d = move desk
+                for g in move groups { d.step(.Some(move g)) }
+                if end { d.step(.None) }
+                Half.Write { desk: move d, groups: [], end }
+            },
+            .See { scout, fresh } => {
+                let s = move scout
+                for x in fresh { s.add(x.pic, x.index) }
+                Half.See { scout: move s, fresh: move fresh }
+            },
+            .Nothing => Half.Nothing,
         }
-        if c.queue.try_remove(0) is .Some(s) {
-            s.both = false; s.first = alone
-            s.qps = strengths(c.scout.sights[at].hide, tree, if alone { base - c.format.k[3] } else { base }, c.format.k)
-            s.qp = mean_of(s.qps)
-            s.coming = Coming { kind: if alone { 0 } else { 1 }, cost: if alone { c.scout.sights[at].sum.to_f64() } else { c.scout.sights[at].back[at - from - 1].sum.to_f64() }, qp: s.qp.to_f64() }
-            s.guess = c.pace.decided(s.coming)
-            c.last_index = s.index
-            shots.push(move s)
-        }
-        c.count_out += 1
-        c.scout.forget(c.last_index)
     }
+    for h in move halves {
+        match move h {
+            .Write { desk, .. } => { c.desk = move desk },
+            .See { scout, fresh } => { c.scout = move scout; for x in move fresh { c.queue.push(move x) } },
+            .Nothing => {},
+        }
+    }
+    for (coming, guess, bytes, shown) in std.mem.take(mut c.desk.weights) { c.pace.written(coming, guess, bytes, shown) }
+    for x in move std.mem.take(mut c.desk.out) { c.out.push(move x) }
+}
+
+// Decides what the next pictures are, and how hard each block is divided.
+priv fn Coder.decide(mut c: Coder) -> Option<Group> {
+    let waiting = Vec.new<Shot>()
+    let from = if !c.begun { 0 } else { c.scout.at(c.last) }
+    let plan = c.scout.plan(from, !c.begun, c.last - c.alone, c.stride())
+    let (at, alone) = plan[0]
+    let n = if !c.begun { 0 } else { at - from - 1 }
+    let (tree, base) = (c.scout.tree(plan), c.format.qp.to_f32() + c.pace.next(c.coming(plan, from)).to_f32())
+    c.begun = true
+    for i in 0..n {
+        if c.queue.try_remove(0) is .Some(s) {
+            s.both = true; s.first = false
+            s.qps = strengths(c.scout.sights[from + 1 + i].hide, [], base + 2.0)
+            s.qp = mean_of(s.qps)
+            s.coming = Coming { kind: 2, cost: c.scout.between_cost(from, at, from + 1 + i), qp: s.qp.to_f64() }
+            s.guess = c.pace.decided(s.coming)
+            waiting.push(move s)
+        }
+    }
+    let .Some(s) = c.queue.try_remove(0) else { return .None }
+    s.both = false; s.first = alone
+    s.qps = strengths(c.scout.sights[at].hide, tree, if alone { base - 1.0 } else { base })
+    s.qp = mean_of(s.qps)
+    s.coming = Coming { kind: if alone { 0 } else { 1 }, cost: if alone { c.scout.sights[at].sum.to_f64() } else { c.scout.sights[at].back[at - from - 1].sum.to_f64() }, qp: s.qp.to_f64() }
+    s.guess = c.pace.decided(s.coming)
+    c.last = s.index
+    if alone { c.alone = s.index }
+    c.scout.forget(c.last)
+    .Some(Group { between: move waiting, end: move s })
+}
+
+// Writes the picture that ends a group, and those that waited for the last one.
+priv fn Desk.step(mut c: Desk, move group: Option<Group>) needs { std.tasks.Tasks } {
+    let shots = std.mem.take(mut c.between)
+    let has = group.is_some()
+    if move group is .Some(g) { let Group { between, end } = move g; shots.push(move end); c.between = move between }
+    if shots.is_empty() { return }
     c.write(shots, has)
     // The last one is now one to look at.
-    if has {
-        if shots.try_pop() is .Some(s) { c.remember(s); c.spare.push(move s) }
-    }
+    if has { if shots.try_pop() is .Some(s) { c.remember(s); c.spare.push(move s) } }
     for s in move shots { c.spare.push(move s) }
-    c.between = move waiting
 }
 
 // The pictures of the plan, in the order they are written.
-priv fn Coder.coming(c: Coder, plan: [(u64, bool)], from: u64, begin: bool) -> Vec<Coming> {
+priv fn Coder.coming(c: Coder, plan: [(u64, bool)], from: u64) -> Vec<Coming> {
     let (out, last, q) = (Vec.new<Coming>(), from, c.format.qp.to_f64())
     for i in 0..plan.len() {
         let (at, alone) = plan[i]
@@ -122,26 +194,28 @@ priv fn Coder.coming(c: Coder, plan: [(u64, bool)], from: u64, begin: bool) -> V
         }
         last = at
     }
-    let _ = begin
     out
 }
 
+// How many steps harder a block is divided when it varies twice as much: the eye
+// sees less there. And how many better, when those that look at it count twice as much as itself.
+const EYE: f32 = 0.65
+const TREE: f32 = 2.0
+
 // How hard each block is divided: `hide` for the eye, `tree` for those that will look at it.
-priv fn strengths(hide: [f32], tree: [f32], base: f32, k: [f32; 8]) -> Vec<u8> {
+priv fn strengths(hide: [f32], tree: [f32], base: f32) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(hide.len())
     for i in 0..hide.len() {
-        let v = base + k[0] * (hide[i] - k[4]) - (if tree.is_empty() { 0.0 } else { k[1] * tree[i] })
+        let v = base + EYE * (hide[i] - 13.0) - (if tree.is_empty() { 0.0 } else { TREE * tree[i] })
         out.push(std.num.clamp((v + 0.5).floor().to_i32(), 8, 51).to_u8())
     }
     out
 }
-const EYE: f32 = 1.0
-const TREE: f32 = 2.0
 
 priv fn mean_of(v: [u8]) -> u64 { let sum: u64 = 0; for q in v { sum += q.to_u64() }; (sum + v.len() / 2) / v.len() }
 
 /// What the blocks of a picture have to know.
-priv fn Coder.look(c: Coder, s: Shot) -> Look {
+priv fn Desk.look(c: Desk, s: Shot) -> Look {
     let l = Look { first: s.first, both: s.both, qp: s.qp, number: c.number & 255, again: c.keys % 2, place: ((s.index - (if s.first { s.index } else { c.origin })) * 2).to_u32(), kept: !s.both }
     if s.first { l.number = 0; return l }
     if !s.both { l.count = [std.num.min(c.known, KEPT), 0]; l.lists[0] = [0, 1, 2, 3]; return l }
@@ -159,7 +233,7 @@ priv fn Coder.look(c: Coder, s: Shot) -> Look {
 }
 
 // Writes some pictures at the same time: each looks only at those already finished.
-priv fn Coder.write(mut c: Coder, shots: [Shot], last: bool) needs { std.tasks.Tasks } {
+priv fn Desk.write(mut c: Desk, shots: [Shot], last: bool) needs { std.tasks.Tasks } {
     let bands = (c.format.rows() + c.format.band() - 1) / c.format.band()
     while c.jobs.len() < shots.len() * bands { c.more_jobs() }
     for i in 0..shots.len() {
@@ -178,7 +252,7 @@ priv fn Coder.write(mut c: Coder, shots: [Shot], last: bool) needs { std.tasks.T
     for i in 0..shots.len() {
         let out = Vec.new<u8>()
         for b in 0..bands { let u = c.jobs[i * bands + b].unit.view_of(); out.push_u32_be(u.len().to_u32()); out.push_bytes(u) }
-        c.pace.written(shots[i].coming, shots[i].guess, out.len(), shots[i].index)
+        c.weights.push((shots[i].coming, shots[i].guess, out.len(), shots[i].index))
         c.out.push(Sample { data: move out, shown: shots[i].index, key: shots[i].first })
         if c.watched { c.gather(i * bands, bands); c.seen.push((shots[i].index, c.shown())) }
     }
@@ -186,7 +260,7 @@ priv fn Coder.write(mut c: Coder, shots: [Shot], last: bool) needs { std.tasks.T
 }
 
 /// Puts the bands of a picture together.
-priv fn Coder.gather(mut c: Coder, from: u64, bands: u64) {
+priv fn Desk.gather(mut c: Desk, from: u64, bands: u64) {
     for k in from..from + bands {
         let (w, top, h) = (c.jobs[k].s.w, c.jobs[k].top, c.jobs[k].g.h)
         copy(mut c.done.light[top * 16 * w..(top + h) * 16 * w], c.jobs[k].s.light)
@@ -195,7 +269,7 @@ priv fn Coder.gather(mut c: Coder, from: u64, bands: u64) {
 }
 
 /// The finished picture becomes one to look at, and the oldest is forgotten.
-priv fn Coder.remember(mut c: Coder, s: Shot) needs { std.tasks.Tasks } {
+priv fn Desk.remember(mut c: Desk, s: Shot) needs { std.tasks.Tasks } {
     if s.first { c.known = 0; c.keys += 1; c.number = 0; c.origin = s.index }
     if c.past.len() < KEPT { c.past.push(Past.new(c.done.w, c.done.h)) }
     for k in 1u64..c.past.len() { let to = c.past.len() - k; c.past.swap(to, to - 1) }
@@ -220,7 +294,7 @@ priv fn Past.calmed(mut p: Past, g: Grid, top: u64) {
 }
 
 /// The finished picture as yuv420p, without the hidden edges.
-priv fn Coder.shown(c: Coder) -> Vec<u8> {
+priv fn Desk.shown(c: Desk) -> Vec<u8> {
     let (w, h, wide) = (c.format.w, c.format.h, c.done.w)
     let out = Vec.with_capacity<u8>(w * h * 3 / 2)
     for y in 0..h { out.push_bytes(c.done.light[y * wide..y * wide + w]) }
@@ -230,7 +304,7 @@ priv fn Coder.shown(c: Coder) -> Vec<u8> {
 
 /// The next picture to show, when it is ready.
 pub fn Coder.next_shown(mut c: Coder) -> Option<Vec<u8>> {
-    for i in 0..c.seen.len() { if c.seen[i].0 == c.next_seen { c.next_seen += 1; if c.seen.try_remove(i) is .Some(v) { return .Some(v.1) } } }
+    for i in 0..c.desk.seen.len() { if c.desk.seen[i].0 == c.next_seen { c.next_seen += 1; if c.desk.seen.try_remove(i) is .Some(v) { return .Some(v.1) } } }
     .None
 }
 
@@ -353,7 +427,7 @@ priv fn fill(mut coder: Coder, mut feed: Feed, kept: Option<std.os.Fd>, media: s
     defer shut(move proof)
     let format = coder.format
     let w = Written { pictures: Track.new(), sounds: Track.new(), video: 0, sound: 0, sizes: [] }
-    coder.watched = proof.is_some()
+    coder.desk.watched = proof.is_some()
     let size = feed.shape.size()
     // Half a second of pictures, then the sound that goes with it.
     let group = std.num.max(format.rate / format.unit / 2, 1)
