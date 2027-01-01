@@ -18,7 +18,7 @@ ui/*.ui              →  StarterGui
 play/*.play          →  parties jouées et vérifiées sans Roblox
 images/*.photo       →  icône ou miniature retouchée par Blood Photo
 sounds/*.sound       →  bruitage ou musique WAV
-videos/*.video       →  film MP4 d'une partie, paysage ou vertical
+videos/*.video       →  film MP4 d'une partie, paysage ou vertical ; `vue epaule|dessus|orbite`, `hauteur`, `distance`, `title`
 films/*.film         →  bande-annonce montée, paysage ou vertical (studio film)
 pixels/*.pixel       →  planche de pixel art (studio pixel)
 tests/*.blood        →  tests natifs, absents du jeu
