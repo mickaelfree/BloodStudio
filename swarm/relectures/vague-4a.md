@@ -40,7 +40,36 @@ Il reste :
 
 À savoir : cinq demandes au même instant à `ameliorations`, `clients` ou `pets` font cinq achats, chacun payé à son prix. Rien n'est perdu, mais un double appui achète deux niveaux. `arbre`, `sac` et `rebirth` l'évitent, car l'écran dit le niveau qu'il montrait.
 
-Pas passés au crible : les gains répétés (`recolte`, `ennemis`, `boss`, `butin`, `course`, `tours`, `donjon`, `manches`, `creuser`, `actions`, `lieux`), et les remerciements entre amis de `codes` avec une part retenue (corrigés, sans épreuve).
+**Double appui.** Décidé depuis : deux appuis collés n'achètent qu'une fois, partout. Parties dans `kits/tests/appuis`.
+
+| Kit | Comment |
+| --- | --- |
+| `ameliorations` `clients` `boutique` `pets` | l'écran envoie ce qu'il montrait (niveau, nombre) ; corrigé, rouge avant |
+| `nuit` | une touche, pas un écran : deux appuis à moins de 0,4 s comptent pour un ; corrigé, rouge avant |
+| `arbre` `sac` `rebirth` | l'envoyaient déjà |
+| `zones` `heros` `tycoon` `maison` | la chose ne se vend qu'une fois, ou n'a qu'une place |
+| `dialogue` `echange` | chaque demande porte le numéro de ce qui était à l'écran |
+| `produits` | la fenêtre de Roblox demande à chaque fois |
+
+Une demande sans ce nombre est encore acceptée, pour les écrans que les jeux ont dessinés eux-mêmes.
+
+## Les gains répétés
+
+« Gains » : la partie ajoutée par cette relecture. Les autres noms sont des parties que le kit avait déjà. Aucune faute trouvée.
+
+| Kit | Dix fois | Hors de portée | Mort | Parti, puis revenu | Avant d'être chargé | Nombres impossibles | À deux, l'un part |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `recolte` | Fast | Far | Dead | Leave | Loading | rien à envoyer | Leave |
+| `ennemis` | Cheat | Cheat | Dead | Together | Loading | Cheat | Together |
+| `boss` | Cheat | Far | pas essayé | Two | pas essayé | rien à envoyer | Two |
+| `butin` | Gains | Chest | Gains | Gains | Gains | rien à envoyer | Other |
+| `course` | Gains | Cheat | Gains | Gains | Gains | Cheat | Gains |
+| `tours` | Twice | Cheat | Dead | Gains | Gains | Cheat | Left |
+| `donjon` | Gains, le coffre | Cheat | Fall | Gains | pas essayé | Cheat | Gains |
+| `manches` | pas essayé | Cheat | Death | Gains | pas essayé | Cheat | Gains |
+| `creuser` | Gains | Cheater | Gains | Leave | Gains | Cheater | Leave |
+| `actions` | Gains | Cheat | Gains | Gains | Gains | Cheat | Fall |
+| `lieux` | Cheat | pas de distance | pas essayé | Left | pas essayé | Cheat | Left |
 
 ## Perd du travail ou un joueur
 
