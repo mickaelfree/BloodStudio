@@ -10,4 +10,42 @@ studio-model build/chest Coffre --open -70                      turns the other 
 
 It reads only these files, and needs no Roblox number. `bash tests/studio_models.sh` builds and draws all the models of `examples/models`.
 
-`forge.patch` adds `studio model DIR NAME` to `studio/forge/main.blood` and builds this program in the `Makefile`; `git apply studio/model/forge.patch` puts it in place. It calls `sculta-blood`, built by `tools/build_sculta.py`, then this viewer.
+## A vehicle
+
+```sh
+studio-model build/char Char --pose "Tourelle=40,Masque=10,Canon=-0.9"   pieces turned or moved, inside their limits
+studio-model build/char Char --level 2                                   its lightest level, seen from close
+studio-model place build/char Char -o Char.rbxl                          the objects of Roblox (.rbxm: the model alone)
+studio-model read Char.rbxl Workspace/Char                               weights, joints, limits, and any piece off its joint
+studio-model build/char Char --in GAME.rbxl --moves LINES                the pieces where a running game put them
+```
+
+In the place, each piece is a `MeshPart` with:
+
+- a `Motor6D` and its two `Attachment`, whose X is the axis; `C0` and `C1` are on the pivot of the text;
+- `Limites`, a `HingeConstraint` or a `PrismaticConstraint` with the limits and the speed. It is off: the motor holds the piece. For a vehicle of the physics engine, turn the motor off and `Limites` on, and unanchor the parts;
+- `Choc1`…, invisible boxes or one cylinder, which alone touch and carry the weight of the piece. Limit: one density for a piece, from 0.01 to 100;
+- `Peinture`, a `SurfaceAppearance`. Its numbers are empty until the owner sends the files.
+
+`sculta/examples/vehicule/Vehicule.blood` moves the pieces in a game: aim, recoil, wheels that roll. The simulator has no physics, so the parts stay anchored and the script applies the law of the joints itself: `Part1 = Part0 * C0 * C1^-1`. Without anchors it only writes `C0`.
+
+## What Roblox loses
+
+One `SurfaceAppearance` reads five pictures: colour, roughness, metal, relief, and where it glows. From our text:
+
+| Channel | In Roblox |
+|---|---|
+| colour | kept, in one picture for each piece. The shade of the hollows and the worn edges are painted in it: they do not follow the light |
+| roughness, metal | kept as grey, 256 steps, half the size of the colour |
+| glow | where and how much, in grey. `EmissiveTint` gives one tint for the whole piece |
+| relief | not made: the bevels are real triangles |
+| wood fibres, wear, name of the matter | only in the painting. Sound and friction of the steps come from `Material`, one for the whole piece |
+| glass, varnish, cloth | nothing like it |
+
+This comes from the list of properties of Roblox, not from a trial in Roblox. A script cannot change these pictures while the game runs: three finishes are three `SurfaceAppearance`, or three models. `studio push` refuses a game with a `SurfaceAppearance`: publish it from Roblox Studio.
+
+## Proofs
+
+`bash tests/studio_models.sh` builds and draws all the models, then runs the tests of this folder on the tank: another wheel leaves the other pieces, every pivot and the outline as they were once the place is read again; one body in three matters keeps its shape; in the simulator the turret aims, the gun recoils, the wheels turn, and at each step every piece is on its joint.
+
+`forge.patch` adds `studio model DIR NAME --place`, which also writes the `.rbxm`: `git apply studio/model/forge.patch`.

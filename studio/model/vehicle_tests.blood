@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The tank of sculta/examples, with the real programs: made from its text, put
+// in a place, opened again, played in the simulator, then changed.
+namespace model_view
+
+priv fn stop(why: str) -> proof.Stop { proof.Stop { why: why.clone() } }
+
+priv fn tool(name: str) -> str needs { std.sys.Fs, std.sys.Env } { "${proof.build_dir()}/$name" }
+
+priv fn example(file: str) -> str needs { std.sys.Fs } fails { proof.Stop } {
+    for dir in ["../sculta/examples", "../../sculta/examples", "sculta/examples"] {
+        if std.sys.Fs.exists("$dir/$file") catch { std.sys.IoError { .. } => false } { return proof.read("$dir/$file")? }
+    }
+    fail stop("sculta/examples/$file is missing")
+}
+
+// Angle around its joint, or way along it, of one piece of a running game.
+priv fn value_of(p: rbxl.Place, model: str, name: str, moved: Map<u64,Frame>) -> f32 fails { Bad } {
+    let .Some(b) = p.find("$model/$name") else { fail Bad { why: "there is no $name" } }
+    let .Some(id) = p.find("$model/$name/$name") else { fail Bad { why: "$name has no joint" } }
+    let .Some(a) = p.find(value(p, id, "Part0")?) else { fail Bad { why: "nothing holds $name" } }
+    let numbers = numbered(p)
+    let first = (moved.lookup(numbers.lookup(a) ?? 0) ?? frame_of(value(p, a, "CFrame")?)?).after(frame_of(value(p, id, "C0")?)?)
+    let second = (moved.lookup(numbers.lookup(b) ?? 0) ?? frame_of(value(p, b, "CFrame")?)?).after(frame_of(value(p, id, "C1")?)?)
+    let way = first.back().after(second)
+    if p.find("$model/$name/Limites") is .Some(l) { if p.class_name(l) == "PrismaticConstraint" { return way.at.x } }
+    way.turn.up.z.atan2(way.turn.up.y) * 180.0 / std.f32.PI
+}
+
+// The outline of a model seen along X, Y or Z: 300 texels on its longest side
+// around a fixed middle, so that two models compare. The pieces are where
+// `frames` puts them. `out`: an object that is not drawn.
+priv fn shadow(made: Made, forms: Vec<mesh.Mesh>, frames: Vec<Frame>, side: u64, long: f32, out: str) -> Vec<bool> fails { Bad } {
+    let n = 300i64
+    let full = Vec.filled<bool>((n * n).to_u64(), false)
+    let scale = n.to_f32() / long
+    for k in 0u64..made.pieces.len() {
+        if made.pieces[k].object == out { continue }
+        let m = forms[made.object(made.pieces[k].object)?]
+        let flat = Vec.with_capacity<(f32, f32)>(m.vertices())
+        for i in 0u64..m.vertices() {
+            let p = frames[k].at.plus(frames[k].turn.of(render.v3(m.points[3 * i], m.points[3 * i + 1], m.points[3 * i + 2])))
+            let (x, y) = match side { 0 => (p.z, p.y), 1 => (p.x, p.z), _ => (p.x, p.y) }
+            flat.push((x * scale + 150.0, y * scale + 150.0))
+        }
+        let f = m.finest()
+        for t in 0u64..f.len() / 3 {
+            let (a, b, c) = (flat[f[3 * t].to_u64()], flat[f[3 * t + 1].to_u64()], flat[f[3 * t + 2].to_u64()])
+            let whole = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+            if whole.abs() < 1.0e-6 { continue }
+            let last = n.to_f32() - 1.0
+            let (x0, x1) = (a.0.min(b.0).min(c.0).clamp(0.0, last).to_i64(), a.0.max(b.0).max(c.0).clamp(0.0, last).to_i64())
+            let (y0, y1) = (a.1.min(b.1).min(c.1).clamp(0.0, last).to_i64(), a.1.max(b.1).max(c.1).clamp(0.0, last).to_i64())
+            for y in y0..=y1 { for x in x0..=x1 {
+                let at = (y * n + x).to_u64()
+                if full[at] { continue }
+                let (u, v) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+                let p = ((b.0 - a.0) * (v - a.1) - (b.1 - a.1) * (u - a.0)) / whole
+                let q = ((c.0 - b.0) * (v - b.1) - (c.1 - b.1) * (u - b.0)) / whole
+                if p >= 0.0 && q >= 0.0 && p + q <= 1.0 { full[at] = true }
+            } }
+        }
+    }
+    full
+}
+
+// Common surface of two outlines over their joined surface.
+priv fn overlap(a: Vec<bool>, b: Vec<bool>) -> f32 {
+    let (both, any) = (0u64, 0u64)
+    for i in 0u64..a.len() { if a[i] && b[i] { both += 1 }; if a[i] || b[i] { any += 1 } }
+    both.to_f32() / std.num.max(any, 1).to_f32()
+}
+
+// A model that was made, put in a place, and read again from that place.
+priv struct Case { made: Made, place: rbxl.Place, file: Vec<u8>, frames: Vec<Frame>, forms: Vec<mesh.Mesh> }
+
+priv fn make(dir: str, text: str) -> Case needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { proof.Stop, Bad } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail stop("$dir cannot be made") }
+    proof.write("$dir/Char.sculta", text)?
+    let shaped = proof.run([tool("sculta-blood"), "make", "$dir/Char.sculta", "-o", dir.clone()], 100)
+    proof.must(shaped.ok(), "sculta: ${shaped.out}${shaped.err}")?
+    let placed = proof.run([tool("bloodstudio-model"), "place", dir.clone(), "Char", "-o", "$dir/Char.rbxl"], 20)
+    proof.must(placed.ok(), "place: ${placed.err}")?
+    let told = proof.run([tool("bloodstudio-model"), "read", "$dir/Char.rbxl", "Workspace/Char"], 20)
+    proof.must(told.ok() && told.out.contains("Canon slides on Masque") && told.out.contains("every piece is on its joint"), "read: ${told.out}${told.err}")?
+    let made = read_made(dir, "Char")?
+    let file = bytes_of(dir, "Char.rbxl")?
+    let place = rbxl.open(file) catch { rbxl.Bad { reason } => fail stop(reason) }
+    let forms = Vec.new<mesh.Mesh>()
+    for o in made.objects {
+        let data = bytes_of(dir, o.mesh)?
+        forms.push(mesh.read_mesh(data) catch { mesh.BadMesh { reason } => fail stop(reason) })
+    }
+    let frames = frames_in(made, "$dir/Char.rbxl", "")?
+    Case { made: move made, place: move place, file: move file, frames: move frames, forms: move forms }
+}
+
+// Smaller pictures: these proofs look at the shapes.
+priv fn small(text: str) -> str { "$text\npaint(size=256)\n" }
+
+priv fn is_near(a: f32, b: f32) -> bool { (a - b).abs() < 0.001 }
+
+priv fn whole_vehicle(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { proof.Stop, Bad } {
+    let text = small(example("Char.sculta")?)
+    let c = make("$dir/a", text)?
+    let again = make("$dir/b", text)?
+    proof.must(c.file == again.file, "the same text gives two places")?
+
+    // Pieces, pivots and limits are those of the text, after the place is read.
+    let joints = joints_in(c.place, "Workspace/Char")?
+    proof.must(joints.len() == 17, "${joints.len()} joints")?
+    for j in joints { proof.must(j.error < 0.0001, "${j.name} is ${j.error} away from its pivot")? }
+    let seen = 0u64
+    for j in joints {
+        let wanted: Option<(str, render.V3, render.V3, f32, f32)> = match j.name {
+            "Tourelle" => .Some(("Coque", render.v3(0.0, 3.35, 0.4), render.v3(0.0, 1.0, 0.0), 0.0, 0.0)),
+            "Masque" => .Some(("Tourelle", render.v3(0.0, 4.35, -1.35), render.v3(1.0, 0.0, 0.0), -6.0, 22.0)),
+            "Canon" => .Some(("Masque", render.v3(0.0, 4.35, -1.9), render.v3(0.0, 0.0, -1.0), -0.9, 0.0)),
+            "Roue1" => .Some(("Coque", render.v3(-3.15, 1.15, 3.6), render.v3(1.0, 0.0, 0.0), 0.0, 0.0)),
+            "Roue10" => .Some(("Coque", render.v3(3.15, 1.15, -3.6), render.v3(1.0, 0.0, 0.0), 0.0, 0.0)),
+            _ => .None,
+        }
+        if wanted is .Some((on, at, axis, low, high)) {
+            seen += 1
+            proof.must(j.on == on && j.at.minus(at).length() < 0.0001 && j.axis.minus(axis).length() < 0.0001, "the joint of ${j.name} is not the one of the text")?
+            proof.must(is_near(j.low, low) && is_near(j.high, high) && j.free == (low == high), "the limits of ${j.name}: ${j.low} to ${j.high}")?
+        }
+    }
+    proof.must(seen == 5, "$seen joints looked at")?
+
+    // Weights, simple collisions and three levels.
+    for a in c.made.pieces {
+        let o = c.made.objects[c.made.object(a.object)?]
+        let w = weight_in(c.place, "Workspace/Char/${a.name}")?
+        proof.must((w - o.weight.to_f32()).abs() < 0.01 * o.weight.to_f32(), "${a.name} weighs $w, not ${o.weight}")?
+        proof.must(o.collision.len() >= 1 && o.collision.len() <= 6, "${a.name}: ${o.collision.len()} collisions")?
+        if a.object == "Roue" { proof.must(o.collision.len() == 1 && o.collision[0].round == "x", "a wheel does not roll on a cylinder")? }
+        proof.must(o.triangles.len() == 3, "${a.name} has ${o.triangles.len()} levels")?
+    }
+    let (fine, light) = (0u64, 0u64)
+    for a in c.made.pieces {
+        let o = c.made.objects[c.made.object(a.object)?]
+        fine += o.triangles[0]
+        light += o.triangles[2]
+        proof.must(o.outline_kept[2] >= 0.92, "${o.name}: the light level keeps ${o.outline_kept[2]} of its outline")?
+    }
+    proof.must(light * 100 >= fine * 10 && light * 100 <= fine * 25, "the light vehicle has $light triangles for $fine")?
+
+    let far = [one.clone() for one in c.forms]
+    for m in mut far { m.lods = [m.lods[2]] }
+    for side in 0u64..3 {
+        let kept = overlap(shadow(c.made, c.forms, c.frames, side, 18.0, "")?, shadow(c.made, far, c.frames, side, 18.0, "")?)
+        proof.must(kept > 0.97, "the light vehicle keeps $kept of its outline from side $side")?
+    }
+
+    // Another wheel: more hollows, a larger hub. Same rim.
+    let wheel = text.replace("sin(rad(i*72))) for i in range(5)", "sin(rad(i*60))) for i in range(6)").replace("0.39*cos(rad(i*72))", "0.39*cos(rad(i*60))").replace("Moyeu = cyl(0.2,", "Moyeu = cyl(0.26,")
+    proof.must(wheel != text, "the wheel of the text was not found")?
+    let d = make("$dir/wheel", wheel)?
+    let n = c.made.object("Roue")?
+    proof.must(c.forms[n].points != d.forms[n].points, "the wheel did not change")?
+    for i in 0u64..c.made.objects.len() { if i != n {
+        let file = c.made.objects[i].mesh.clone()
+        proof.must(bytes_of("$dir/a", file)? == bytes_of("$dir/wheel", file)?, "$file changed with the wheel")?
+    } }
+    let after = joints_in(d.place, "Workspace/Char")?
+    for i in 0u64..joints.len() {
+        proof.must(joints[i].name == after[i].name && joints[i].at.minus(after[i].at).length() == 0.0 && joints[i].axis.minus(after[i].axis).length() == 0.0, "the pivot of ${joints[i].name} moved")?
+    }
+    let hits = 0u64
+    for id in c.place.all() {
+        let path = c.place.path(id)
+        if c.place.class_name(id) != "Part" || path.contains("/Roue") { continue }
+        hits += 1
+        let there = d.place.find(path) ?? -1
+        for name in ["CFrame", "size", "shape", "CustomPhysicalProperties"] { proof.must(c.place.get(id, name) == d.place.get(there, name), "$path: $name changed with the wheel")? }
+    }
+    proof.must(hits >= 10, "only $hits collisions looked at")?
+    for side in 0u64..3 {
+        let a = shadow(c.made, c.forms, c.frames, side, 18.0, "")?
+        let b = shadow(d.made, d.forms, d.frames, side, 18.0, "")?
+        proof.must(overlap(a, b) > 0.999, "the outline from side $side: ${overlap(a, b)}")?
+        // The measure sees it when a piece goes away.
+        if side == 1 { proof.must(overlap(a, shadow(d.made, d.forms, d.frames, side, 18.0, "Canon")?) < 0.99, "the measure of outlines is blind")? }
+    }
+}
+
+test "a tank keeps its pivots, its weights and its outline in a place, whatever wheel it has" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vehicle")?
+        let why = try { whole_vehicle(temp.path())?; "" } catch { proof.Stop { why } => why, Bad { why } => why }
+        temp.close()?
+        assert why == ""
+    }
+}
+
+priv fn mean(dir: str, file: str) -> f32 needs { std.sys.Fs } fails { proof.Stop, Bad } {
+    let data = bytes_of(dir, file)?
+    let p = mesh.read_picture(data) catch { mesh.BadMesh { reason } => fail stop(reason) }
+    let sum = 0.0
+    for i in 0u64..p.pixels.len() / 4 { sum += p.pixels[i * 4].to_f64() }
+    (sum / (p.pixels.len() / 4).to_f64() / 255.0).to_f32()
+}
+
+priv fn three_matters(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { proof.Stop, Bad } {
+    let text = small(example("Char.sculta")?)
+    let (paint, rust, gold) = (make("$dir/paint", text)?, make("$dir/bark", text.replace("Corps = \"paint\"", "Corps = \"rubber\""))?, make("$dir/gold", text.replace("Corps = \"paint\"", "Corps = \"gold\""))?)
+    let file = "Char-Tourelle.mesh"
+    let same = bytes_of("$dir/paint", file)?
+    proof.must(same == bytes_of("$dir/bark", file)? && same == bytes_of("$dir/gold", file)?, "the matter changes the shape")?
+    let (m0, m1, m2) = (mean("$dir/paint", "Char-Tourelle-metal.png")?, mean("$dir/bark", "Char-Tourelle-metal.png")?, mean("$dir/gold", "Char-Tourelle-metal.png")?)
+    let (r0, r1, r2) = (mean("$dir/paint", "Char-Tourelle-rough.png")?, mean("$dir/bark", "Char-Tourelle-rough.png")?, mean("$dir/gold", "Char-Tourelle-rough.png")?)
+    proof.must(m2 > m0 + 0.3 && m2 > m1 + 0.3, "metal: $m0 $m1 $m2")?
+    proof.must(r1 > r0 + 0.05 && r0 > r2 + 0.05, "roughness: $r0 $r1 $r2")?
+    // The place has a skin with its four empty numbers for each piece.
+    for c in [paint, rust, gold] { for a in c.made.pieces {
+        let .Some(skin) = c.place.find("Workspace/Char/${a.name}/Peinture") else { fail stop("${a.name} has no skin") }
+        for name in ["ColorMapContent", "RoughnessMapContent", "MetalnessMapContent", "EmissiveMaskContent"] { proof.must((c.place.get(skin, name) ?? "missing") == "", "${a.name}: $name")? }
+    } }
+}
+
+test "one body in three matters has the same shape and three skins" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("matters")?
+        let why = try { three_matters(temp.path())?; "" } catch { proof.Stop { why } => why, Bad { why } => why }
+        temp.close()?
+        assert why == ""
+    }
+}
+
+priv fn talk(mut child: std.sys.IoChild, data: [u8]) -> Vec<u8> needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(data)?
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut out)? > 0 {}
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Send the orders of a window to a running game and read all it says.
+priv fn live(program: str, orders: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { proof.Stop } {
+    let data = "program ${program.len()}\n$program$orders"
+    try {
+        let cmd = std.sys.argv_command([tool("bloodstudio-luau"), "--live", "--game"])
+        std.sys.timeout(mut cmd, 60_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+        let out = talk(mut child, std.bytes.of_str(data)) catch { std.sys.IoError { .. } => [] }
+        let _ = std.sys.IoChild.close(move child)?
+        std.text.from_utf8_lossy(out)
+    } catch { std.sys.IoError { kind, .. } => fail stop("bloodstudio-luau: $kind") }
+}
+
+priv fn played(dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { proof.Stop, Bad } {
+    let c = make("$dir/a", small(example("Char.sculta")?))?
+    let game = "$dir/Essai"
+    let got = proof.run([tool("studio"), "import", "$dir/a/Char.rbxl", game.clone()], 30)
+    proof.must(got.ok(), "import: ${got.out}${got.err}")?
+    for folder in ["src/ReplicatedStorage", "src/ServerScriptService", "play"] { std.sys.Fs.make_dir_all("$game/$folder") catch { std.sys.IoError { .. } => fail stop("$folder cannot be made") } }
+    proof.write("$game/src/ReplicatedStorage/Vehicule.blood", example("vehicule/Vehicule.blood")?)?
+    proof.write("$game/src/ServerScriptService/Essai.server.blood", example("vehicule/Essai.server.blood")?)?
+    proof.write("$game/play/Essai.play", "join Mia\nwait 30\nexpect-log vise 1 true 0\nexpect-log vise 2 true 0\nexpect-log vise 3 true 0\nexpect-log trop haut false 22 -6\nexpect-log recul -0.9 0.9\nexpect-log revient 0\nexpect-log avance 10 roue 37.91 37.91\nexpect-log tourne 90\nexpect-log fini\n")?
+    let first = proof.studio("play", game)
+    proof.must(first.ok(), "play: ${first.out}${first.err}")?
+    proof.must(proof.studio("play", game).out == first.out, "the same play gives two answers")?
+
+    // The same game step by step: at each one, every piece is on its joint.
+    let asked = proof.run(["env", "STUDIO_PLAY_PROGRAM=$dir/live.luau", "STUDIO_PLAY_PLACE=$dir/live.rbxl", tool("studio"), "play", game], 30)
+    proof.must(asked.ok(), "program: ${asked.out}${asked.err}")?
+    let orders = "join\tMia\t0\t5\t40\n"
+    for _ in 0u64..290 { orders.push("step\t0.1\n") }
+    let said = live(proof.read("$dir/live.luau")?, orders)?
+    let data = bytes_of(dir, "live.rbxl")?
+    let place = rbxl.open(data) catch { rbxl.Bad { reason } => fail stop(reason) }
+    let now = Map.new<u64,Frame>()
+    let steps = 0u64
+    let (left, right, up, back, roll) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for step in said.split("\n.\n") {
+        for (id, f) in moved(step)?.entries() { now.insert(id, f) }
+        if now.is_empty() { continue }
+        steps += 1
+        let (gap, who) = worst_gap(place, "Workspace/Char", now)?
+        proof.must(gap < 0.002, "step $steps: $who is $gap away from its joint")?
+        let turret = value_of(place, "Workspace/Char", "Tourelle", now)?
+        left = left.max(turret)
+        right = right.min(turret)
+        up = up.max(value_of(place, "Workspace/Char", "Masque", now)?)
+        back = back.min(value_of(place, "Workspace/Char", "Canon", now)?)
+        roll = roll.max(value_of(place, "Workspace/Char", "Roue1", now)?.abs())
+    }
+    // A step where nothing moves says nothing.
+    proof.must(steps > 200 && !said.contains("\nfail"), "only $steps steps")?
+    proof.must(left > 100.0 && right < -100.0 && up > 11.0 && back < -0.5 && roll > 100.0, "what moved: turret $right to $left, gun up $up, recoil $back, wheel $roll")?
+    // A piece that goes away by a tenth of a stud is seen.
+    let numbers = numbered(place)
+    let wheel = numbers.lookup(place.find("Workspace/Char/Roue3") ?? -1) ?? 0
+    let f = now.lookup(wheel) ?? fail stop("the wheel has no place")
+    now.insert(wheel, Frame { at: f.at.plus(render.v3(0.0, 0.1, 0.0)), turn: f.turn })
+    let (gap, who) = worst_gap(place, "Workspace/Char", now)?
+    proof.must(gap > 0.09 && who.contains("Roue3"), "a lost wheel is not seen: $gap $who")?
+    let _ = c
+}
+
+test "in the simulator the turret aims, the gun recoils, the wheels turn and nothing comes off" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("drive")?
+        let why = try { played(temp.path())?; "" } catch { proof.Stop { why } => why, Bad { why } => why }
+        temp.close()?
+        assert why == ""
+    }
+}

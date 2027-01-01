@@ -26,7 +26,9 @@ sculta-blood make examples/models/Pistolet.sculta -o build/pistol
 sculta-blood make sword.sculta -o build/sword --against drawing.png --from front
 ```
 
-`make` writes `NAME.mesh` (Roblox shape file with its levels of detail), `NAME-color.png`, `-rough`, `-metal` and `-glow`, `NAME.glb` with the painted colours, and `NAME.json`: sizes, pivot, collision boxes, problems. Roblox numbers stay empty in it. It replaces its own earlier files, and ends with 2 when something is wrong. `studio/model` draws the result.
+`make` writes `NAME.mesh` (Roblox shape file with its levels of detail), `NAME-color.png`, `-rough`, `-metal` and `-glow`, `NAME.glb` with its colours, roughness, metal and glow, each piece under the one that holds it, and `NAME.json`: sizes, pivot, collision boxes (one cylinder for a wheel), pieces and joints, problems. Roblox numbers stay empty in it. It replaces its own earlier files, and ends with 2 when something is wrong. `studio/model` draws the result.
+
+Each object has three levels: the whole shape, half of it, and a light one between a tenth and a quarter. The light one is the smallest that keeps 98 % of its outline from the front, the side and the top; when none does, it is the one closest to a quarter. Its picture is the same, pulled a little at the edges of its patches. `outline_kept` in `NAME.json` says what each level keeps.
 
 `--against` lays the outline of the model over the one of a drawing, brought to the same length. It prints the overlap, then where the model is too high or too low, in the unit of the text, and writes `NAME-against.png`: grey for both, red for the drawing alone, blue for the model alone. A transparent or plain background works best.
 
@@ -41,10 +43,15 @@ sculta-blood make sword.sculta -o build/sword --against drawing.png --from front
 | `move rot scale align on align_z0` | place |
 | `mat(name, color=(r,g,b), metal=, rough=, glow=, wear=, along=, faces=)` | steel iron dark gold bronze white wood bark leather rubber stone leaf gem glow, or any name with a colour |
 | `group("Lid")`, `pivot(x,y,z)` | an object of its own, and where it turns |
+| `hinge(name, on=, axis=, at=, low=, high=, speed=)` | the group `name` turns on the group `on`; degrees, and degrees by second. Without limits it turns for ever. `at=`: where its pivot goes; a list of places puts the same piece many times, `Roue1`, `Roue2`… |
+| `slide(name, on=, axis=, at=, low=, high=, speed=)` | the same along a line, in studs |
+| `attach(name, on=, at=, look=)`, `weight(name, mass)` | a place fixed on a piece; what a piece weighs in Roblox (without it, that of its plastic volume) |
 | `def f(a, b=1) = ...`, `[f(i) for i in range(5) if i != 2]`, `x if a > b else y`, `rand(low, high, i)` | rules and repeats |
 | `paint(size=1024, seed=1, strokes=1, edges=1, dark=1, shade=1, grain=1, scale=1)` | how strong the brush is |
 
 Names that start with `_` stay hidden. A mistake is given with its line. Lengths are studs, X to the right, Z up, the front towards -Y.
+
+A vehicle looks towards +Y, which is the front (-Z) of Roblox. [examples/Char.sculta](examples/Char.sculta) is a tank: hull, turret, gun that lifts and recoils, fourteen wheels from two shapes. [studio/model](../studio/model/README.md) makes a place of Roblox from it, and `examples/vehicule/Vehicule.blood` moves it in a game.
 
 Cuts are exact, faces that touch included. When one fails the shape is made of small cubes, and the tool says so. A shape that goes through itself has no exact cut: `noise` checks this and uses less.
 
