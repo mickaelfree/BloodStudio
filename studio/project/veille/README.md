@@ -26,7 +26,9 @@ Avec `--json`, un événement a `ms` (depuis l'enregistrement), `event`, `path`,
 
 Une partie est un programme Luau entier, et le même programme donne toujours la même réponse. `studio play`, `make` et `game` gardent donc la réponse de chaque partie dans `build/garde`, sous l'empreinte de tout ce qui l'a faite : moteur, machine Luau, scripts, blocs, écrans, partie, règles. Jamais une date.
 
-En plus, chaque fonction des scripts dit quand on y entre. Une partie n'est pas rejouée si seul a changé l'intérieur de fonctions où elle n'est pas entrée, ou un commentaire. Il faut que les lignes n'aient pas bougé : une erreur montre la sienne. Une ligne ajoutée fait donc tout rejouer, en commençant par ce qui a vraiment changé.
+En plus, chaque fonction des scripts dit quand on y entre. Une partie n'est pas rejouée si seul a changé l'intérieur de fonctions où elle n'est pas entrée, ou un commentaire.
+
+Une ligne ajoutée ou retirée déplace les suivantes. Le simulateur note s'il a donné un numéro de ligne pendant la partie, à un script ou dans une sortie : une erreur, même attrapée, `debug.traceback`, `debug.info`, une attente sans fin. S'il n'en a donné aucun, la réponse reste ; sinon la partie est rejouée. Un jeu qui peut appeler `coroutine.resume` ou `coroutine.close` est toujours rejoué dans ce cas, car la machine y donne l'erreur sans passer par le simulateur.
 
 - Les quatre dernières réponses restent : annuler un changement rend la réponse d'avant, sans rejouer.
 - Une partie arrêtée avant sa fin n'est pas gardée. Un fichier abîmé n'est pas cru.
