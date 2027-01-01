@@ -3,7 +3,7 @@
 55 dépôts, 20 fichiers de Rustudio et 50 outils ouverts trouvés depuis, pour savoir quoi améliorer ici. Rien n'en est installé, lancé par le studio ni copié dans le produit.
 
 - **[`GAINS.md`](GAINS.md)** : ce qui manque le plus, par gain de temps. À lire en premier.
-- `taches/` : les dix tâches prêtes qui en sortent. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`.
+- `taches/` : les tâches prêtes et pas encore ouvertes. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`.
 - `projets.blood` : une fiche par dépôt de la mission : révision, licence, ce qui a été lu, l'état, ce qui a été vu, et **ce que perd quelqu'un qui fait un jeu Roblox avec cet outil en passant chez nous**.
 - `rustudio.blood` : les 20 fichiers, ce que nous avons à la place, l'état, et l'épreuve à écrire.
 - `candidats.blood` : les 50 autres, dix gardés.
@@ -34,7 +34,7 @@ Les mots de `docs/MISSION.md`, section 7. Tout a été vu sur processeur et dans
 | Bloquée par prérequis | 2 (2) | 0 (0) |
 | Non testée | 3 (8) | 0 (0) |
 
-Chaque ligne qui n'était pas « Vérifiée » a été reprise ; sa fiche dit ce qui a été joué et ce qui n'a été que lu. **Les lignes passées à « Vérifiée » n'ont pas encore été attaquées par quelqu'un d'autre** : seul leur auteur a essayé de les démentir. Les 21 « Vérifiée » du matin n'ont pas été rejouées.
+Chaque ligne qui n'était pas « Vérifiée » a été reprise ; sa fiche dit ce qui a été joué et ce qui n'a été que lu. **Les lignes passées à « Vérifiée » n'ont pas encore été attaquées par quelqu'un d'autre** : seul leur auteur a essayé de les démentir. Des 21 « Vérifiée » du matin, 20 n'ont pas été rejouées ; la vingt et unième, Rojo, redevient « Partielle » : rien ne sert un jeu à Roblox Studio ouvert.
 
 Les témoins lancés hors du dépôt : l'inspecteur MCP 2.21.0 et OpenCode 1.19.6 parlent à `build/studio mcp` ; les fichiers de conformité de Luau.
 
