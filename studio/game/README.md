@@ -47,6 +47,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `sac` | 0 à 6 | les places, juste après le mot, 1 à 100000 ; `prix`, sauf pour le premier ; chacun plus grand que celui d'avant |
 | `marchand` | 0 ou 1 par zone | rien d'autre ; le premier est dans la première zone |
 | `nuit` | 0 ou 1, au bout de la zone au-dessus | `vie` de la base 50 à 1000000, sinon 200 ; `jour` 30 à 3600 secondes, sinon 180 ; `duree` de la nuit 30 à 3600 secondes, sinon 90 |
+| `lieu` | 0 à 6 | un lieu où l'on part en groupe, dans un serveur à part, par le kit `lieux` ; `gain` de qui reste jusqu'au bout ; `joueurs` 1 à 50, sinon 8 ; `mini` pour partir, sinon 1 ; `attente` des autres, sinon 20 secondes ; `duree` 30 à 3600, sinon 180 ; `groupe`, seul : entre amis seulement ; `numero` du lieu sur Roblox, sans lui le même lieu. Un sol vide attend loin à droite de la carte : ce qu'on y met à la main tient (`studio retouches`) |
 | `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mesures mouvements musique quetes rebirth` |
 
 `zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
@@ -149,7 +150,7 @@ Une ligne chacun. Sans elles, une fiche garde ses octets.
 - `objets` cherche des places libres : jamais sur le chemin, à 4,5 studs de tout, pas dans une arène. S'il n'y a plus de place, il en pose moins. Seules les petites choses du catalogue sont prises (11 studs, 35 blocs).
 - **`mesures` n'est pas ajouté à une fiche qui ne le dit pas** : elle changerait. Les huit exemples de `studio game GENRE` l'ont, donc tout jeu neuf l'a ; ôter le mot l'enlève.
 - Avec `carte`, `donjon`, `boss` debout et `objets` sont refusés : la carte ne sait pas les poser.
-- Exemples : `CryptesDuRoi`, `BoisDuCrabe`, `TourSucree`, `TourDesVents` (notes 88, 89, 84, 86).
+- Exemples : `CryptesDuRoi`, `BoisDuCrabe`, `TourSucree`, `TourDesVents` (notes 88, 89, 84, 86). `lieu` : `GrotteAuxAmis`. Avec `groupe`, sur un petit téléphone, la ligne « C'est parti » du kit `lieux` couvre la croix des fenêtres jusqu'au départ.
 
 ## Un jeu de tir
 
@@ -341,6 +342,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `large.blood` | donjon, boss debout, événements, mesures : lignes, réglages, places et parties |
 | `tower.blood` | `forme tour` : chaque étape est un côté du carré |
 | `garnish.blood` | `objets` : les choses du catalogue, là où rien ne gêne |
+| `trips.blood` | `lieu` : lignes, réglages, sol vide et partie à plusieurs serveurs |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
 | `bag.blood` | sac, marchand et nuit : lignes, réglages, blocs et parties |
 | `hands.blood` | les gestes : lignes, formes, réglages, premiers pas et parties |
