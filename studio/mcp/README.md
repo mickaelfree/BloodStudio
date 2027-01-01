@@ -22,7 +22,7 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 | --- | --- |
 | `--root DOSSIER` | les jeux sont dedans ; sans elle, le dossier courant |
 | `--only games/MonJeu` | un seul jeu : les outils ne demandent plus `project` et ne peuvent pas en nommer un autre |
-| `--groups juger,images` | seulement les outils de ces groupes, et `base` |
+| `--groups juger,images` | les outils de ces groupes, et `base` ; sans elle, `base` seul ; `--groups tout` : tous |
 | `--read-only` | rien qui change un jeu ou son `build/` |
 | `--help` | la liste des capacités |
 
@@ -31,32 +31,32 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 1. `game_sheet` montre une fiche. `game` en fait le jeu, construit et joué.
 2. `play`, `note`, `next` disent ce qui va et quoi faire ensuite.
 3. `board` montre une partie en douze moments, `see` une image.
-4. `context` dit où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr.
+4. `notes` dit pourquoi le jeu est ainsi, `context` où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr. `write_note` garde le pourquoi d'un choix : règle, décision, essai ou style, lié à un script, un réglage ou un objet.
 5. `replay` revoit une partie : un instant, l'histoire d'un joueur ou d'un objet, ce qu'une valeur changée fait.
 6. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix.
 7. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
 
 ## Les groupes : ne charger que son travail
 
-La liste des outils est lue par l'IA à chaque session. `--groups` la réduit ; `base` est toujours là. Mesuré sur les octets de la réponse à `tools/list`, tous les programmes construits (`blood` absent du PATH : trois outils de moins) :
+La liste des outils est lue par l'IA à chaque session. Sans rien, elle est courte : `base` seul, qui est toujours là. L'outil `groups` montre les autres groupes ; avec `open` (`"monde"`, `"sons images"` ou `"tout"`), il les ajoute à la session et le client reçoit `notifications/tools/list_changed`. Un client qui ne relit pas sa liste prend `--groups` au départ. Ouvrir un groupe n'ouvre pas ce que `--only` ou `--read-only` ferment. Sans session (2026), l'ouverture vaut pour tout le serveur, et le client relit la liste après ses 60 secondes. Mesuré sur les octets de la réponse à `tools/list`, tous les programmes construits (`blood` absent du PATH : trois outils de moins) :
 
 | Session | Outils | Octets |
 | --- | --- | --- |
 | avant les groupes, tout | 49 | 26548 |
-| tout | 101 | 61184 |
-| `--groups base` | 21 | 10765 |
-| `--groups juger` | 26 | 14067 |
-| `--groups monde` | 32 | 18773 |
-| `--groups morceaux` | 25 | 12577 |
-| `--groups variantes` | 28 | 14867 |
-| `--groups ecrans` | 30 | 15516 |
-| `--groups images` | 29 | 15489 |
-| `--groups formes` | 29 | 16275 |
-| `--groups sons` | 31 | 17405 |
-| `--groups atelier` | 33 | 19479 |
-| `--groups roblox` | 27 | 13621 |
+| sans rien : `base` seul | 24 | 12695 |
+| `--groups tout` | 104 | 63274 |
+| `--groups juger` | 29 | 16036 |
+| `--groups monde` | 35 | 20824 |
+| `--groups morceaux` | 28 | 14507 |
+| `--groups variantes` | 31 | 16797 |
+| `--groups ecrans` | 33 | 17446 |
+| `--groups images` | 32 | 17419 |
+| `--groups formes` | 32 | 18205 |
+| `--groups sons` | 34 | 19335 |
+| `--groups atelier` | 36 | 21409 |
+| `--groups roblox` | 30 | 15551 |
 
-Un outil d'un autre groupe répond en disant avec quoi relancer. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
+Un outil d'un groupe fermé répond en disant comment l'ouvrir. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
 
 ## Refaire un appel après une coupure
 
@@ -220,7 +220,7 @@ Chaque règle de 2026-07-28 qui touche un serveur d'outils sur l'entrée standar
 
 Ne nous touchent pas : HTTP, ressources, modèles de texte, journal, questions au client (-32021), abonnements. Une ligne dont l'`id` ne se lit pas reçoit `"id":null`, comme JSON-RPC le veut ; le schéma de 2026 voudrait qu'il soit absent.
 
-**Un client d'aujourd'hui reçoit les mêmes octets**, à part la liste et le guide, qui ont grandi. Une seule autre réponse change : une demande autre que `ping` envoyée avant `initialize` était refusée par -32002, elle l'est par -32602. Entre `initialize` et `notifications/initialized`, rien ne change.
+**Un client d'aujourd'hui reçoit les mêmes octets**, à part la liste, le guide, et `listChanged`, vrai depuis que `groups` ouvre des outils. Une seule autre réponse change : une demande autre que `ping` envoyée avant `initialize` était refusée par -32002, elle l'est par -32602. Entre `initialize` et `notifications/initialized`, rien ne change.
 
 ## Pourquoi pas `pkg/mcp`
 
