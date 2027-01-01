@@ -26,9 +26,9 @@ fail() { echo "studio_anim: $1" >&2; exit 1; }
 # Two drawings are the same, byte for byte, and the two bodies differ.
 for turn in 1 2; do
     rm -rf "$build/$turn" && mkdir -p "$build/$turn" && cp -r "$root/kits/mouvements/anims" "$build/$turn/anims"
-    "$build/anim" "$build/$turn" poings --film >/dev/null || fail "no picture"
+    "$build/anim" "$build/$turn" poings --film --rbxm >/dev/null || fail "no picture"
 done
-for name in poings-r15 poings-r6 poings; do cmp "$build/1/build/anims/$name.png" "$build/2/build/anims/$name.png" || fail "$name: two drawings differ"; done
+for name in poings-r15.png poings-r6.png poings.png poings-r15.rbxm poings-r6.rbxm; do cmp "$build/1/build/anims/$name" "$build/2/build/anims/$name" || fail "$name: two drawings differ"; done
 ! cmp -s "$build/1/build/anims/poings-r15.png" "$build/1/build/anims/poings-r6.png" || fail "R6 looks like R15"
 
 # A bad movement stops with 2 and says why; a wrong order draws nothing.
