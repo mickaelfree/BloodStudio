@@ -17,13 +17,16 @@ let Conduite = require(game.GetService("ServerScriptService").VehiculeConduite)
 Conduite.give(model, player)      // le sien : personne d'autre ne le conduit
 Conduite.ride(player, model)      // le fait monter
 Conduite.leave(player)            // freine, puis le fait sortir à côté
-Conduite.put(model, place)        // le pose ailleurs, à l'arrêt, avec son conducteur
+Conduite.put(model, place, yaw)   // le pose ailleurs, à l'arrêt, avec son conducteur ; yaw au choix, en radians
+Conduite.hold(model, true)        // freins serrés, comme sur une grille de départ ; false le libère
 ```
 
 - **Le serveur décide.** Un joueur n'envoie que deux nombres de -1 à 1. La vitesse, les murs, les chutes et la place sont calculés par le serveur. Qui conduit voit son véhicule partir tout de suite, par la même loi (`VehiculeRoute`), puis se rapproche sans à-coup de ce que dit le serveur. Les autres le voient un dixième de seconde plus tard.
 - **Sortir** : le véhicule freine, puis pose le joueur à côté, là où rien ne gêne. La vitesse de marche et le saut ne sont jamais touchés : rien à rendre, même si un autre kit les change pendant le trajet.
 - **Avec `zones`** : une barrière ouverte laisse passer le véhicule de qui l'a ouverte, et arrête celui des autres ; le bouton « Aller » emmène le véhicule et son conducteur.
 - **Retourné** : remis droit après `Upside` secondes. **Tombé** : il revient avec son conducteur au dernier bon sol ; deux fois en six secondes, à sa place de départ.
+- **Le changer en route** : les attributs `Speed`, `Power`, `Turn`… du modèle sont relus dès qu'ils changent, par le serveur et par qui conduit. Un turbo, un moteur acheté.
+- **Ne jamais descendre** : `Exit: false`, pour un jeu où tout se conduit. Le kit `garage` donne un véhicule à chaque joueur, les vend et juge une course.
 - **Garé, il ne coûte rien** : les boucles ne tournent que si un véhicule bouge ou a un conducteur.
 - **Avec `mouvements`** : un modèle qui a aussi les `Attachment` `Poignee` et `Marche` est monté et quitté avec le mouvement. Sans elles, on s'assoit d'un coup.
 - Un char : attribut `Spot` à `true`, il tourne sur place. Le jeu garde la tourelle (`Vehicule.goal`, `Vehicule.step`) : la conduite n'écrit que la coque, les roues et le volant.
