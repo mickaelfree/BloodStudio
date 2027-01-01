@@ -332,7 +332,7 @@ Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms p
 
 ## Limites
 
-- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. Le fondu gardé dans un geste n'est pas encore lu par le kit `mouvements`. L'ennemi est une figure, pas un personnage du jeu.
+- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. L'ennemi est une figure, pas un personnage du jeu.
 
 Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenêtre réelle de 1280 x 800 : 23 ms par mouvement, les six appareils jugés et dessinés compris. Le moteur des écrans en prend 16.
 - Dessiner les écrans : l'arrivée d'une fenêtre se regarde image par image ; dans une partie d'un jeu écrit ici, elle saute à sa fin. Pas de loupe : sur PC et Télé, un petit élément se règle par ses nombres. Les images d'un `ImageLabel` ne sont pas dessinées. Un jeu reçu de Roblox n'a pas d'écrans à dessiner ici.
