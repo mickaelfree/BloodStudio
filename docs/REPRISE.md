@@ -59,6 +59,7 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. Y
 | [armes en série](https://youtu.be/FA_d0M3-Onw) | des images de face deviennent des centaines d'armes 3D rangées par familles | `armurerie` |
 | [poses triées](https://youtu.be/k4PxHIhvAz8) | gauche et droite en deux couleurs, la moitié des poses barrées (copies, mauvais bras), pas de coude sur six blocs : l'épaule se décale | `corps-vivant` |
 | [guide complet](https://youtu.be/1ooI4ouMFbs) | des étapes de l'idée à la publication, règles ouvertes au bon moment, publier sans risque, niveaux graphiques | `jeu-pret`, `docs-justes`, `memoire-jeu` |
+| [effets reportés](https://youtu.be/PCqbjtha_6o) | un effet de grand moteur refait dans Roblox, comparé côte à côte, couche par couche | `effets-importes`, `attaques-mieux` |
 | [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
