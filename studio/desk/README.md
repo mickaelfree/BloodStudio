@@ -137,6 +137,7 @@ Plus, puis Modèles, images, films, puis Gestes des personnages (ou Ctrl K, « g
 - Le corps s'arrête à ses limites, et c'est dit. Tirer un pied posé déplace tout son appui. Une pose naît à l'instant où l'on tire.
 - Les remarques de `studio anim coach` arrivent à côté du travail, chacune à son instant : un point sur la ligne, un mot sur l'image quand on y passe.
 - La courbe sur la ligne est la vitesse de la partie choisie : un coup est un pic.
+- **Graphe** : avec le kit `animateur`, les états du corps à la place du corps ; une touche sur sa vie, en bas, choisit le moment. Un second appui montre le graphe suivant du jeu, puis le corps.
 - **Dans le jeu** : la carte, l'arme tenue, un ennemi là où le premier coup arrive. En pause, la pose dessinée ; en jouant, ce que les scripts du jeu ont vraiment fait d'une copie, et l'écart avec le dessin quand il y en a un.
 - **Mettre les gestes dans le jeu** ajoute le kit `mouvements`, les gestes et `GestesMoments`, qui lance les sons et les effets nommés. Annuler, dans la scène, retire le tout.
 - **Depuis un dessin ou un film** : une image, ou un dossier d'images, un corps entier par image sur un fond uni. Ce qui est deviné (profondeur, côté, longueurs) est écrit à droite.
