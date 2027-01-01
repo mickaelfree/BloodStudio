@@ -9,6 +9,8 @@ studio anim DOSSIER NOM --film        une vidéo courte
 studio anim DOSSIER NOM --rbxm        un KeyframeSequence R6 et un R15 à ouvrir dans Roblox Studio
 ```
 
+Tenir un outil, une poignée, une marche : les mots sont dans `studio/anim/README.md`. `studio anim DOSSIER --suite FICHIER` dessine ce qu'une partie a vraiment montré.
+
 ## Un mouvement est un fichier `anims/NOM.anim`
 
 Des poses avec leur moment, dites avec les mots d'un corps : tourner le buste, poser ce pied ici, main vers ce point, lame dans ce plan. L'outil calcule les angles, les courbes entre les poses et la version R6 à partir de la R15 (le R6 n'a ni coude ni genou : le buste et le bassin compensent). Des repères nommés (`contact`, `pas`, `depart`) disent au jeu quand frapper, faire un bruit ou lancer un effet : ce sont les moments de `docs/ATTAQUES.md`.
@@ -19,6 +21,7 @@ Des poses avec leur moment, dites avec les mots d'un corps : tourner le buste, p
 - Une articulation au-delà d'un corps humain, un tour brusque entre deux images, un bras qui traverse le buste.
 - Une boucle qui saute, un saut dont le corps ne suit pas une seule courbe de chute.
 - Une arme qui frappe avec le plat de la lame.
+- Une main à plus de 0,1 stud de ce qu'elle tient, un corps qui traverse ce sur quoi il monte.
 
 ## Dans le jeu
 

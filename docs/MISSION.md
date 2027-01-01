@@ -80,10 +80,10 @@ Import et reconstruction RBXL, modifications ciblées et conservation des propri
 bash tests/roblox/run.sh "$PWD/build/studio" et description du banc. Neuf jeux générés dont un de 50 000 objets, corpus de fichiers Roblox, lecteur indépendant et 500 fichiers dégradés
 Exiger les mêmes octets pour le retour inchangé sur les cas couverts. Après édition, comparer les différences autorisées. Le banc télécharge ses fichiers de référence si le cache manque
 Lecture, écriture et ajout d’objets RBXLX
-bash studio/rbxlx/verify.sh, puis bash tests/studio_smoke.sh "$PWD/build/studio" avec Lune disponible
+bash studio/rbxlx/verify.sh, puis build/studio proof smoke --strict avec Lune disponible
 Tester séparément les classes peu courantes. Reproduire sur la branche actuelle le cas Rect2D signalé dans la note de reprise avant de le déclarer ouvert
 Conversion Luau ↔ Blood exact
-bash tests/convert/run.sh puis bash tests/studio_convert.sh. Le banc des convertisseurs compare bytecode, tokens et comportement
+bash tests/convert/run.sh puis build/studio proof convert --strict. Le banc des convertisseurs compare bytecode, tokens et comportement
 Le dialecte marqué //! luau est relu par BloodStudio. Il diffère du Blood natif compilable. Conserver en Luau ce que le convertisseur refuse et expliquer la cause
 Travail sur un jeu existant, conflits de versions et opérations cloud
 bash tests/studio_roblox.sh. Examiner studio/project/, studio/cloud/ et tests/cloud/server.luau
@@ -102,7 +102,7 @@ Fichiers ou dossiers à lire
 Produit, historique, essais
 README.md, docs/CAHIER-DES-CHARGES.md, docs/ARCHITECTURE.md, docs/PORTING.md, swarm/essais/README.md, swarm/tasks/, swarm/done/
 Commandes et fabrication
-Makefile, studio/workspace.blood, studio/forge/main.blood, studio/forge/media.blood, tests/studio_smoke.sh
+Makefile, studio/workspace.blood, studio/forge/main.blood, studio/forge/media.blood, studio/proof/smoke.blood
 État et jeu
 studio/scene/, studio/sim/README.md, studio/sim/, studio/native/, studio/transpile/, tests/sim/, tests/studio_play.sh
 IA

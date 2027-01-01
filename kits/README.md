@@ -33,7 +33,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
-| `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
+| `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
 | `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
 | `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
@@ -60,6 +60,13 @@ pub fn main() {
 ## Limites
 
 - `sauvegarde` écrit dans ses propres entrées. Elle ne lit pas l'ancienne sauvegarde d'un jeu existant.
+- `sauvegarde` ne peut pas garder ce qui suit la dernière écriture d'un serveur arrêté net (`AutosaveSeconds` au plus), ni une visite commencée pendant une panne du DataStore : un bandeau le dit au joueur. Après un arrêt net, le joueur attend `LoadSeconds`, puis reprend sa dernière sauvegarde. Un joueur parti pendant une panne est réessayé pendant `LockSeconds`.
+- `monnaie` : `Monnaie.give(player, 10, (), true)` est de l'argent déplacé (échange, remise à zéro), pas gagné. `Monnaie.on_gain({ player, more, name => … })` est appelé après chaque somme vraiment gagnée. Si une autre monnaie devient la première, chacune garde son solde, à condition que le joueur soit venu une fois avec cette version du kit.
+- `zones` n'entre pas dans le `menu` : son bouton montre l'objectif. Pour une tuile à la place : `Screens: Table { Zones: "Zones" }` dans MenuSettings ; le bouton est alors caché.
+- `rebirth` avec `"Boutique"` dans `Reset` garde les objets payés en Robux. Ceux achetés avant cette version du kit ne sont pas connus et repartent. Un objet `Many` payé, utilisé, puis racheté en monnaie du jeu peut rester une fois.
+- Un rebirth peut être contourné : avec `echange`, un joueur confie sa monnaie à un ami et la reprend après.
+- `equipes` : changer de serveur remet à zéro l'attente entre deux changements.
+- `vagues` : hors de l'arène, un joueur et les ennemis de la vague s'ignorent. `Again: true` rejoue une vague finie par le temps au lieu de passer à la suivante.
 - `produits` prend `ProcessReceipt`, qui n'existe qu'une fois par jeu : `studio add` refuse si un script l'utilise déjà.
 - Les œufs payés en Robux sont fermés aux joueurs pour qui Roblox les interdit. Le simulateur ne sait pas jouer ce refus.
 - La partie `Vagues.play` compte sur les deux places de Slime de la carte d'exemple : ajuster les numéros si on en ajoute.
@@ -72,6 +79,6 @@ pub fn main() {
 
 ## Ajouter un kit
 
-`kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `bash tests/studio_kits.sh`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
+`kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `build/studio proof kits`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
 
 Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`, ou à défaut un enfant caché du ScreenGui nommé `MenuIcon`. Tant qu'un écran a sa tuile, il porte l'attribut `InMenu`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.

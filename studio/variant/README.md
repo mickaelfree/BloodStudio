@@ -2,12 +2,12 @@
 
 ```sh
 build/studio variant --help                                    # une fiche d'exemple, avec tous les mots
-build/studio variant games/Mine tests/game/BatailleNavale.fiche games/BatailleNavale
+build/studio variant games/Mine tests/variant/BatailleNavale.fiche games/BatailleNavale
 build/studio variant games/Mine games/BatailleNavale           # après avoir changé games/BatailleNavale/studio.variant
 build/studio variant prendre games/BatailleNavale tir games/Mine   # une seule pièce
 ```
 
-La fiche d'une variante dit seulement ce qui change. Exemple : `tests/game/BatailleNavale.fiche`, sur `RoyaumeMine.fiche`.
+La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/BatailleNavale.fiche`, sur `RoyaumeMine.fiche`.
 
 ## Ce qui reste, ce qui change
 

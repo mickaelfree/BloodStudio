@@ -42,14 +42,14 @@ build/references api DOSSIER                          # refait api.txt depuis un
 | Écart | Aujourd'hui |
 | --- | --- |
 | 1 nom faux accepté | ouvert, E1 : idée 4, et `sim-fidele` |
-| 2 point au lieu de deux-points | ouvert, E2 : `appels-justes` |
-| 3 visite perdue après un arrêt du serveur | ouvert, E3 : `achats-surs` |
+| 2 point au lieu de deux-points | **fermé** : `appels-justes`, l'erreur donne aussi la ligne du Blood |
+| 3 visite perdue après un arrêt du serveur | **fermé** : `kits/sauvegarde` reprend le verrou après `LoadSeconds` s'il n'a pas bougé. Joué : E3, sauvegarde gardée à 360 s |
 | 4 le serveur voit le client | fermé, E4 |
 | 5 tables des messages | fermé, E5 |
 | 6 événements différés | `sim-fidele` |
 | 7 aucune limite | E7 ouvert pour les messages ; 5 Mo se sauvent encore (joué à la main) ; un client ne lit plus la sauvegarde : `sim-fidele` |
 | 8 MCP en Blood | fait ; reste l'idée 8 |
-| 9 épreuves de conformité de Luau | `luau-entier` |
+| 9 épreuves de conformité de Luau | fermé pour la lecture : `luau-entier` |
 | 10 réduire un modèle sans dire l'erreur | fermé pour `sculta-blood make` : `outline_kept`. Pas revérifié pour `limit_tris` |
 
 ## La table des noms

@@ -14,19 +14,25 @@ make game-tools
 
 - Nouveau jeu : `build/studio game` montre la fiche, un texte de 40 lignes ; `build/studio game FICHE games/NOM` en fait le jeu entier, joué. Pour le changer : modifier `games/NOM/studio.fiche`, puis `build/studio game games/NOM`. Genres : `simulateur`, `combat`, `tycoon`, `obby`, `course` ; exemples dans `tests/game/*.fiche`.
 - Changer tout le style d'un jeu : `build/studio theme games/NOM pirate` (sans mot : la liste). La carte seule : `build/studio map games/NOM`.
+- Hésiter entre plusieurs jeux : `build/studio ways FICHE DOSSIER` en fait trois, côte à côte. Prendre une seule pièce : `build/studio ways take JEU`, puis `take JEU PIÈCE AUTRE_JEU`.
+- Un autre jeu sur la même progression : `build/studio variant` montre la fiche ; `build/studio variant games/NOM FICHE games/NOUVEAU`. Une seule pièce : `build/studio variant prendre games/NOM PIECE games/AUTRE`.
+- Beaucoup de jeux d'un coup : `build/studio plan IDEE DOSSIER` coupe une page d'idées en fiches et en tâches, sans rien lancer ; `build/studio plan usine DOSSIER FICHE…` les fabrique et reprend après une coupure.
 - Une carte avec du relief : `build/studio world` montre la fiche ; `build/studio world FICHE.world games/NOM` l'écrit, prouvée à pied. Pour la changer : `games/NOM/monde.world`, puis `build/studio world games/NOM`.
 - Savoir et changer sans lire les fichiers : `build/studio state games/NOM`, `query`, puis `change … --at REVISION --write`, `undo`, `redo`.
 - Avant de lire un jeu : `build/studio context JEU MOT…` (ou `--who NOM`, `--map`). Lire ensuite seulement les lignes données. `~` marque un lien à vérifier.
-- Avant de fabriquer un modèle, un son, un écran ou une animation : `build/studio find MOT…`, puis `--add JEU`.
+- Avant de fabriquer un modèle, un son, un écran, une animation, une matière, un dessin en pixels, un thème ou une carte : `build/studio find MOT…`, puis `--add JEU`. `--libre` ne montre que ce qui a une licence écrite.
 - Pour une matière (sol, mur, tissu…) : `build/studio texture --list`, puis `build/studio texture NOM DOSSIER`. Pour du pixel art : `build/studio pixel recettes`.
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
+- Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
+- Voir et changer un jeu à la main : `build/studio desk games/NOM`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
 - Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun.
 - Piloter le studio depuis une autre IA : `build/studio mcp --root .`, voir `studio/mcp/README.md`.
 
 ## Vérifier
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
-- `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas. `--preuves DOSSIER` donne la partie la plus courte qui le montre.
+- `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas. `--preuves DOSSIER` donne la partie la plus courte qui le montre. Il finit courses et obbys, combat les ennemis ; `trop_cher` dit ce qu'on n'achète pas sans argent offert.
+- `build/studio replay games/NOM PARTIE` : revoir une partie. `--at 12.5` l'état et l'image, `--who Mia`, `--object Rock3` leur histoire et ce qui l'a changée, `--change FICHIER:CLÉ=VALEUR` ou `--with DOSSIER` ce qui diffère entre deux versions, `--reduce` la plus courte partie qui échoue pareil.
 - `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr.
 - `build/studio balance games/NOM` : trente jours pour trois joueurs, ce qui ne va pas et des prix ; `--write` les écrit dans la fiche, `--compare` rejoue la visite dans le vrai jeu.
 - `build/studio stats --all games` : où les joueurs s'arrêtent, jeu par jeu, et quoi essayer ; `--try games/NOM achat` l'essaie sur une copie.

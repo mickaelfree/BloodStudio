@@ -8,9 +8,9 @@ Cible de chaque statut : Linux sans écran, hors de Roblox. Un statut vient de t
 | Forge | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
 | Rojo | Partielle | Partielle | Vérifiée | Partielle | Bloquée par prérequis |
 | RBXL | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
-| RBXLX | Vérifiée | Vérifiée | Vérifiée | Partielle | Non testée |
-| RBXM | Vérifiée | Vérifiée | Échec reproduit | Vérifiée | Non testée |
-| RBXMX | Vérifiée | Vérifiée | Échec reproduit | Partielle | Non testée |
+| RBXLX | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Non testée |
+| RBXM | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Non testée |
+| RBXMX | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Non testée |
 
 Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’autres échouent ; les deux sont nommés plus bas. **Bloquée par prérequis** : tout est prêt jusqu’à l’envoi, rien n’a été essayé chez Roblox.
 
@@ -93,7 +93,8 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `import_scene.class, gaps, orientation and Main survive a mixed Workspace round trip`
 - **Jouer** : Vérifiée. Après `studio import`, il joue comme son jumeau RBXL.
   - passe : `compat.a place and a model in XML are received as their binary twins`
-- **Réécrire** : Partielle. `rbxlx` et `project` rendent les mêmes octets en XML, et ne changent que les lignes demandées ; `studio build` rend encore un fichier reçu en RBXL, même contenu mais autre forme.
+- **Réécrire** : Vérifiée. `studio build` rend un fichier reçu en XML avec les mêmes octets, sauf les lignes demandées, et son jumeau RBXL à côté.
+  - passe : `compat.the command gives an XML file back in XML, with what nobody knows`
   - passe : `compat.the 61 public XML files of Roblox Studio keep their bytes and change by one value`
   - passe : `compat.59 of the 60 public binary files are written in XML and read again`
   - passe : `compat.an unknown type stays in its XML file while the rest changes, and a binary file says it has no room`
@@ -101,7 +102,6 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `compat.a place and a model in XML are received as their binary twins`
   - passe : `compat.the document of the editor keeps its bytes and changes by one value`
   - passe : `import_scene.extra properties, instance types, nested instances and rotations are rejected`
-  - écart « xml-rendu » : `studio build` rend en RBXL un fichier reçu en XML
 - **Valider chez Roblox** : Non testée. `studio push` n’envoie que du RBXL.
 
 ### RBXM
@@ -114,8 +114,8 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `project.the first object of a model changes like any other, a service does not`
   - passe : `compat.an rbxm model keeps its bytes and changes by one value`
   - passe : `compat.a value the file did not have says the usual value for its class`
-- **Jouer** : Échec reproduit. Le modèle n’est pas posé dans le monde.
-  - écart « modele-joue » : Un modèle seul n’est pas joué
+- **Jouer** : Vérifiée. Posé dans une place vide, pour la partie seulement.
+  - passe : `compat.a model alone is played in an empty place`
 - **Réécrire** : Vérifiée. Mêmes octets, inconnu gardé ; le fichier rendu s’appelle `.rbxl`.
   - passe : `compat.an rbxm model keeps its bytes and changes by one value`
   - passe : `compat.unknown properties and blocks stay when something else changes`
@@ -133,31 +133,16 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `compat.the first object of a model is renamed and removed, a service is not`
   - passe : `compat.a place and a model in XML are received as their binary twins`
   - passe : `compat.an rbxm model keeps its bytes and changes by one value`
-- **Jouer** : Échec reproduit. Le modèle n’est pas posé dans le monde.
-  - écart « modele-joue » : Un modèle seul n’est pas joué
-- **Réécrire** : Partielle. Comme un RBXLX ; nos écrans savent aussi écrire un RBXMX.
+- **Jouer** : Vérifiée. Posé dans une place vide, pour la partie seulement.
+  - passe : `compat.a model alone is played in an empty place`
+- **Réécrire** : Vérifiée. Comme un RBXLX ; nos écrans savent aussi écrire un RBXMX.
   - passe : `compat.the 61 public XML files of Roblox Studio keep their bytes and change by one value`
   - passe : `compat.a place and a model in XML are received as their binary twins`
-  - écart « xml-rendu » : `studio build` rend en RBXL un fichier reçu en XML
 - **Valider chez Roblox** : Non testée. Aucun envoi de modèle n’existe.
 
 ## Écarts reproduits
 
 Chaque écart a un test qui passe tant que la faute est là. Une fois la faute corrigée, ce test échoue : le retourner en test de conformité.
-
-### xml-rendu · `studio build` rend en RBXL un fichier reçu en XML
-
-- État : reproduit, test `compat.gap: the command gives an XML file back in binary only`
-- Plus petit fichier : `xml_rendered` dans studio/compat/xml_tests.blood
-- Vu : aucun `.rbxlx` ni `.rbxmx` dans `build/`, et `studio import` refuse un fichier dont un type est inconnu : `which a binary file cannot hold`
-- Correction proposée : essayée sur une copie, à brancher : dans `import_file` de `studio/forge/roblox.blood`, garder le XML reçu à côté de son jumeau binaire ; dans `build_existing`, lui appliquer `project.build` et écrire le résultat.
-
-### modele-joue · Un modèle seul n’est pas joué
-
-- État : reproduit, test `compat.gap: a model alone is not played`
-- Plus petit fichier : `a_model` dans studio/compat/binary_tests.blood
-- Vu : `parts` vaut 0 et son script ne parle pas
-- Correction proposée : essayée sur une copie, à brancher : appeler `project.stage` dans `existing_session` de `studio/forge/media.blood`. Le modèle entre dans une place vide, pour la partie seulement.
 
 ### rojo-sources · Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
 
@@ -175,7 +160,7 @@ Des témoins dans d’autres langages, lancés par la même commande. La matrice
 | `bash tests/roblox/run.sh build/studio` | neuf jeux générés, 60 fichiers de Roblox Studio, 500 fichiers abîmés, lecteur indépendant | passe |
 | `bash studio/rbxlx/verify.sh build/studio` | RBXLX comparé au RBXL par Lune, pour tous les jeux de `games/` | passe |
 | `bash tests/studio_roblox.sh` | recevoir, changer, envoyer et conflits, contre un faux Roblox local | passe |
-| `bash tests/studio_convert.sh` | scripts en Blood et retour, mêmes octets | passe |
+| `build/studio proof convert --strict` | scripts en Blood et retour, mêmes octets | passe |
 | `node --test tests/workspace.test.mjs tests/portable.test.mjs` | copies de travail Rojo des agents (MCP) | passe |
 
 ## Ce qui n’est pas mesuré ici

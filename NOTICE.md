@@ -32,8 +32,13 @@ The vendored Linux `luau` and `luau-analyze` binaries come from the official [Lu
 
 The separately compiled [ScultaBlood](sculta/README.md) program adapts parts of [Sculta 0.4.7](https://github.com/wrong-nebula/sculta/tree/72f85d57e766fcaab7cf7d23e638c77cd653566a) by the Sculta contributors. It retains [GPL-3.0-or-later](sculta/LICENSE). The editor, adapter, translator and film source generator use GPL-3.0-only.
 
-The [audio tools](studio/audio/README.md) call Blood 0.0.26 `pkg/audio` and `pkg/audio.sfx` by Anomaly for synthesis, WAV I/O and loudness measurement. OGG and MP3 encoding uses a local FFmpeg install.
+The [audio tools](studio/audio/README.md) call Blood 0.0.26 `pkg/audio` and `pkg/audio.sfx` by Anomaly for synthesis, WAV I/O and loudness measurement. OGG and MP3 are read and written in Blood; FFmpeg is only a witness in the tests.
 
 Thumbnail, VFX sheet and particle-frame algorithms were adapted on 30 December 2026 from Mickael's private Roblox-Factory-Blood sources. BloodStudio keeps those operations local: API keys stay in the environment, and nothing is uploaded to Roblox. The later Périgée VFX presets and ship-interior generator are original BloodStudio work built on that raster and sheet pipeline.
 
 The optional external renderer targets [Bloodshot](https://github.com/anomalyco/bloodshot/tree/5c37f59902df73a928a545329934458895f4ed81), copyright 2026 Anomaly, MIT. The montage of `studio film` targets [Bloodshot at 1109fe7](https://github.com/anomalyco/bloodshot/tree/1109fe730da28542df982c8d6bfe0d7a88018ce1), 31 December 2026, MIT, with Blood 0.0.30 and wgpu-native 29.0.1.1; [construire.sh](studio/film/bloodshot/construire.sh) fetches them on request. The renderer build uses wgpu-native, Vulkan and FFmpeg. These external components, drivers and compiled renderer are excluded from this source change and the Linux packaging script.
+
+## Tables et noms repris · 1 January 2027
+
+- The number tables of the MP3 norm in [mp3_tables.blood](studio/audio/mp3_tables.blood) keep the layout of [minimp3](https://github.com/lieff/minimp3), public domain (CC0). Its code was not copied.
+- [`references/api.txt`](references/api.txt): names, types and rules taken from Roblox/creator-docs, revision 589c6d4227f1c89145ba8735f279362ae51233cc, Creator Documentation by Roblox Corporation and contributors, CC BY 4.0. Sentences removed.

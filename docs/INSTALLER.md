@@ -44,9 +44,7 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 
 | Fonction | Demande | Pour s'en passer |
 | --- | --- | --- |
-| `vfx`, et l'image d'une attaque dans `find --images` | `sh` | donner l'entrée au programme directement |
-| `ui --film` | `/usr/bin/env`, par son chemin entier | `env` tout court : l'archive a le sien |
-| `film` | pango, cairo, EGL ; `ffmpeg` pour la vidéo | tâche `film-blood` |
+| `film` | pango, cairo, EGL | les lettres et la carte graphique en Blood |
 | `texture` | EGL et epoxy, même sans carte graphique | ne charger la carte que si on la demande, comme `vfx` |
 | `test` | `blood` et `clang` | le compilateur n'est pas dans l'archive |
 | `sync`, `share`, pour un jeu dans Git | `git` | à écrire |

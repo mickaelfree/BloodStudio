@@ -28,12 +28,11 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 
 | Aujourd'hui | Sert à | Suite |
 | --- | --- | --- |
-| VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place quand elle n'est pas construite ; `studio ux`, `vfx` et `robot` demandent encore l'officielle |
-| ffmpeg | `studio film`, sons OGG et MP3 | passer à `bloodstudio-clip` |
+| VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans la fenêtre |
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | à écrire |
 | Node (`agents/`) | ancien serveur ; `studio mcp` est en Blood | à retirer une fois les outils restants repris |
-| GTK, pango, cairo et une couche C (`studio/native`) | la fenêtre | `bureau-blood` |
+| GTK, pango, cairo et une couche C (`studio/native`) | la fenêtre | `studio desk` fait la scène, les réglages et l'historique ; restent jouer soi-même, le code, la publication |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 
 `build/studio proof audit` refait ce relevé en lançant chaque commande. Tant que cette table n'est pas vide, le statut est « migration partielle ».
@@ -46,10 +45,10 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux : 
 
 Défauts connus :
 
-- L'archive Linux (`tools/package_linux.py`) ne contient ni `kits/` ni `styles-jeu/`.
-- Les fichiers XML écrits par Roblox Studio ne se lisent pas encore (lignes `<Meta>` et seize types) ; les binaires, si : [COMPATIBILITE.md](COMPATIBILITE.md).
+- L'archive à copier se fait par `studio pack make` ([INSTALLER.md](INSTALLER.md)) ; `tools/package_linux.py` reste pour la fenêtre.
+- Un jeu reçu en XML est rendu en XML. Avec des ajouts Blood (`code/`, `maps/`…), il n'est rendu qu'en RBXL. Ce qui est encore refusé : [COMPATIBILITE.md](COMPATIBILITE.md).
 - `studio ux` peut montrer plusieurs fois le même écran, et son parcours s'arrête à un nombre maximal de boutons.
-- Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Chacun a une tâche dans `swarm/tasks/`.
+- Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Corrigés, chacun avec son essai ; ce qui reste est écrit dans les « Limites » de chaque README.
 - Le robot, mesuré le 1er janvier sur les 35 jeux de `tests/pieges` : 5 défauts trouvés sur 15, et 5 alertes inventées sur 20 jeux sains. La tâche `robot-juste` s'en occupe ; qui corrige ne lit pas les réponses.
 - `studio proof h0` fait des liens durs des programmes de `build/` : ne pas lancer `node --test` en même temps, l'atelier photo refuse un fichier à plusieurs liens.
 - La fusion automatique attend le déblocage de la facturation GitHub.

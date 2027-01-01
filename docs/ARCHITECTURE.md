@@ -40,6 +40,7 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio test DOSSIER` | Exécute les règles du jeu en Blood natif. |
 | `studio play DOSSIER` | Joue chaque fichier de `play/` avec les vrais scripts et vérifie le résultat. |
 | `studio robot DOSSIER [--json]` | Un faux joueur essaie tout le jeu, puis triche, et dit les défauts : [`studio/robot/README.md`](../studio/robot/README.md). |
+| `studio ways FICHE DOSSIER`, `ways diff`, `ways take` | Trois directions jouables d'une même fiche, leur écart mesuré, et une seule pièce d'un jeu dans un autre : [`studio/ways/README.md`](../studio/ways/README.md). |
 | `studio world FICHE.world JEU` | Une vraie carte depuis un texte et une graine : relief, eau, chemins, ponts, grottes, biomes, et la preuve que tout est atteignable : [`studio/world/README.md`](../studio/world/README.md). |
 | `studio theme JEU [MOT]`, `studio map JEU` | Un mot change carte, lumière, matières, écrans, effets et sons ensemble : [`studio/theme/README.md`](../studio/theme/README.md). |
 | `studio state`, `query`, `change`, `undo`, `redo` | Ce que le jeu contient, puis un changement contrôlé par révision : [`studio/ops/README.md`](../studio/ops/README.md). |

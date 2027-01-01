@@ -5,7 +5,7 @@ build/studio note JEU [--json]                 une note sur 100, et chaque point
 build/studio next JEU [--json]                 la seule action la plus utile, avec sa commande
 build/studio fix JEU [--write] [--json]        corrige ce qui est sûr ; n'écrit qu'avec --write
 build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écrits par la session, sinon « inconnus »
-bash tests/studio_judge.sh                     les épreuves ; `blood test judge` lance aussi les vrais programmes de build/
+build/studio proof judge                       les épreuves ; `blood test judge` lance aussi les vrais programmes de build/
 ```
 
 Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.

@@ -104,7 +104,7 @@ class AudioCliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('BLOODSTUDIO_AUDIO_API_KEY', result.stderr)
 
-    @unittest.skipUnless(FFMPEG, 'ffmpeg is required for OGG/MP3 export')
+    @unittest.skipUnless(FFMPEG, 'ffmpeg is the witness of the OGG/MP3 files')
     def test_ogg_and_mp3_export_are_valid_containers(self):
         with tempfile.TemporaryDirectory() as tmp:
             wav = Path(tmp) / 'jump.wav'

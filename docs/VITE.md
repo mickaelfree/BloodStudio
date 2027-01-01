@@ -14,6 +14,8 @@ La fiche choisit monnaies, zones, objets, boutique, pets et cadeaux. Le studio a
 
 Pour changer le jeu : modifier `games/MineRush/studio.fiche`, puis `studio game games/MineRush`. Un fichier changé ou supprimé à la main n'est plus jamais touché ; la réponse le cite dans `kept`. `studio.made` retient ce que la commande a écrit.
 
+Jeu en ligne : garder les noms (monnaie, zone, article, pet) et l'ordre des monnaies, sinon les joueurs perdent ce qu'ils ont. `studio game` les cite dans `lost`.
+
 ## `studio context DOSSIER MOT…`
 
 Répond, sur un jeu neuf ou existant, avec le peu de choses utiles à une tâche : un nom de script, un chemin, un objet du jeu, ou des mots (`boutique prix`).

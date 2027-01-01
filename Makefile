@@ -56,13 +56,11 @@ check: fetch
 test: game-tools art check
 	"$(BUILD)/studio" proof --all --strict
 	bash tests/studio_roblox.sh
-	bash tests/studio_convert.sh
 	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
 	cd tests/pieges/epreuve && blood test
 	bash tests/studio_sons.sh
 	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh
-	bash tests/studio_judge.sh
 	bash tests/studio_robot.sh
 	bash tests/studio_styles.sh
 	bash tests/studio_find.sh
@@ -119,9 +117,8 @@ game-tools: studio sculta photo
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools
-	"$(BUILD)/studio" proof recipe smoke kits context --strict
+	"$(BUILD)/studio" proof recipe smoke kits context convert --strict
 	bash tests/studio_roblox.sh
-	bash tests/studio_convert.sh
 	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
 	bash tests/convert/run.sh

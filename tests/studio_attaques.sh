@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 # The pictures and the films of the attacks: the same twice, something new at
-# each moment, few grains for a phone. Rules and cheaters: tests/studio_kits.sh.
+# each moment, few grains for a phone. Rules and cheaters: build/studio proof kits.
 # With an argument, the films go there. With --tool, only builds the program.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

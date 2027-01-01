@@ -6,6 +6,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build
-[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay desk variant compat texture world lang plugin pack ways
-# `theme` is also a part of `studio game`: its program is a package of its own.
-printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; [ $pkg != theme ] || pkg=theme_cli; exec blood build --release $pkg.main --opt 2 -o ../build/bloodstudio-{}'
+[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git
+# `theme` and `lang` are also parts of `studio game`: their programs are packages of their own.
+printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; case $pkg in theme|lang) pkg=${pkg}_cli ;; esac; exec blood build --release $pkg.main --opt 2 -o ../build/bloodstudio-{}'
