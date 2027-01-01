@@ -56,6 +56,7 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. Y
 | [un mouvement, tous les corps](https://youtu.be/Q3OczJ2nV-A) | le même geste sur trois corps ; un contrôleur relit chaque pose (pieds dans le sol, geste sans élan) | `corps-vivant` |
 | [arène aquarelle](https://youtu.be/uwIY2SN4zoI) | cour à arcades, matières peintes, sable rosé et bleu-vert, explosion dessinée, jeu de tir | `monde-vivant`, `matieres-riches`, `kit-tir` |
 | [famille de modèles](https://youtu.be/BexQk5nifms) | une scène dessinée fixe la palette, chaque modèle en sort ; le visage est une image qui cligne | `heros` |
+| [armes en série](https://youtu.be/FA_d0M3-Onw) | des images de face deviennent des centaines d'armes 3D rangées par familles | `armurerie` |
 | [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
