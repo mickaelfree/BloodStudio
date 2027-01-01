@@ -117,11 +117,17 @@ refused() {
     printf 'prise A 2\npartie Win\ncamera lune\n' > "$tmp/Bad/films/Lune.film"
     printf 'prise A 2\npartie Win\nvise Rien\n' > "$tmp/Bad/films/Vise.film"
     local said
-    for words in "Lune" "Vise --rapide" "Absent" "../x" "Lune --still" "--modele opera" "--partie Rien"; do
+    while IFS='|' read -r words why; do
         # shellcheck disable=SC2086
         ! said="$(film "$tmp/Bad" $words)" || fail "accepted: $words"
-        [[ "$said" == '{"ok":false,"error":"'* ]] || fail "$words: no reason given: $said"
-    done
+        [[ "$said" == '{"ok":false,"error":"'*"$why"* ]] || fail "$words: not the reason expected ($why): $said"
+    done <<< "Lune|ligne 3 : camera est un de ces mots
+Vise --rapide|rien ne porte ce nom
+Absent|Plans de ce jeu : Lune, Vise
+../x|le nom d'un plan
+Lune --still|--still attend une valeur
+--modele opera|simulateur, combat, course
+--partie Rien|play/Rien.play n'existe pas"
     ! said="$(film "$tmp/nowhere" x)" || fail "a folder that is no game"
     ! ls "$tmp/Bad/build/films/"*.mp4 2>/dev/null || fail "a refused plan made a film"
     echo "mistakes: refused, with a reason"

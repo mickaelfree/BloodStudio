@@ -47,7 +47,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 ## Avec Bloodshot
 
 ```sh
-bash studio/film/bloodshot/construire.sh --paquets    # une fois : environ 3 minutes
+bash studio/film/bloodshot/construire.sh --paquets    # une fois : une à trois minutes
 ```
 
 Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révision de `bloodshot/REVISION` et fabrique `build/bloodstudio-montage`. Ensuite `studio film` lui confie le montage : flou de mouvement, passages, titres, couleurs, encodage. Le son, mélangé par `pkg/audio.sfx` de Blood, est le même dans les deux cas. Sans ce programme, ou s'il s'arrête, le montage est fait ici et la réponse le dit (`"montage":"studio"`). `--sans-bloodshot` le demande. `--rapide` et `--still` ne l'utilisent jamais.
