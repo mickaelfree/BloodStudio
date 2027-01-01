@@ -1,0 +1,713 @@
+//! luau
+// Kit tours: a tower defense. The server decides everything: the gold, the places,
+// who is hit. An enemy is not an object here, only a distance along the road: a
+// hundred of them stay light, and each client draws them by the same rule.
+//
+// Map: blocks Chemin_1, Chemin_2… where the road begins, turns and ends, and a block
+// Socle_1, Socle_2… for each place of a tower.
+//
+//   let Tours = require(game.GetService("ServerScriptService").Tours)
+//   Tours.wave()                        the wave under way, 0 when nobody plays
+//   Tours.gold(player)                  nil before the data of this player is here
+//   Tours.give(player, 50)              gold for the game under way
+//   Tours.best(player)                  the best wave, kept from a visit to the next
+//   Tours.build(player, place, "Archer")     "done", or why not:
+//        "loading" "gone" "closed" "taken" "full" "poor"
+//   Tours.better(player, place, 1)      one step in the branch 1 or 2
+//   Tours.sell(player, place)
+//   Tours.enemies()                     who is on the road: Id, Kind, Life, Place (a Vector3)
+//   Tours.on_kill({ player, kind, share => … })    for each player who hurt it; share is
+//                                       from 0 to 1
+//   Tours.on_wave({ player, wave => … })           a wave is over, for who has a tower
+//   Tours.on_end({ won, wave => … })
+namespace tours
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ToursSettings)
+    let Regles = require(ReplicatedStorage.ToursRegles)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Tours = Table {}
+    let (kills, waves_over, ends) = (Table {}, Table {}, Table {})
+    Sauvegarde.add("Tours", Table { Best: 0, Wins: 0 })
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("ToursSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let whole_lives = math.floor(setting("Lives", 1, 1000000, 20))
+    let start = math.floor(setting("Start", 0, 1000000000, 200))
+    let wave_gold = math.floor(setting("WaveGold", 0, 1000000000, 50))
+    let sell_part = setting("SellPart", 0, 1, 0.7)
+    let most = setting("Most", 1, 200, 12)
+    let harder = setting("Harder", 0, 100, 0.1)
+    let per_player = setting("PerPlayer", 0, 100, 0.5)
+    let first_pause = setting("FirstPause", 0, 3600, 15)
+    let pause = setting("Pause", 0, 3600, 12)
+    let gap = setting("Gap", 0.05, 60, 0.8)
+    let reward = math.floor(setting("Reward", 0, 1000000000, 5))
+    let win_reward = math.floor(setting("WinReward", 0, 1000000000, 50))
+    let away = setting("Away", 0, 86400, 120)
+
+    fn lines(name) {
+        if typeof(Settings[name]) == "table" { return Settings[name] }
+        warn("ToursSettings: ${name} must be a list")
+        return Table {}
+    }
+
+    // What is wrong with these numbers of a tower, or nil. A step writes only some.
+    fn bad_stats(about, all) {
+        let limits = [["Damage", 0, 1000000000], ["Range", 1, 2000], ["Every", 0.1, 3600], ["Splash", 0, 2000], ["Slow", 0, 0.95], ["SlowSeconds", 0, 3600]]
+        for (place, line) in limits {
+            let value = about[line[1]]
+            if value == () && (!all || place > 3) { continue }
+            if !within(value, line[2], line[3]) { return "${line[1]} must be a number from ${line[2]} to ${line[3]}" }
+        }
+        if !Demandes.whole(about.Price, 0, 1000000000) { return "Price must be a whole number" }
+        return ()
+    }
+
+    fn mistake(about) {
+        if typeof(about) != "table" || typeof(about.Id) != "string" { return "Towers needs lines such as Table { Id: \"Archer\", Price: 60, … }" }
+        let why = bad_stats(about, true)
+        if why { return "${about.Id}: ${why}" }
+        if typeof(about.Color) != "Color3" { return "${about.Id}: Color must be a Color3" }
+        if typeof(about.Branches) != "table" { return "${about.Id}: Branches must be a list, empty for none" }
+        for (_, branch) in about.Branches {
+            if typeof(branch) != "table" || typeof(branch.Steps) != "table" { return "${about.Id}: a branch needs a Name and Steps" }
+            for (place, step) in branch.Steps {
+                let wrong = if typeof(step) == "table" { bad_stats(step, false) } else { "it must be a Table { … }" }
+                if wrong { return "${about.Id}, ${tostring(branch.Name)}, step ${place}: ${wrong}" }
+            }
+        }
+        return ()
+    }
+
+    let towers = Table {}
+    for (_, about) in lines("Towers") {
+        let why = mistake(about)
+        if why { warn("ToursSettings: ${why}") } else { towers[about.Id] = about }
+    }
+    let kinds = Table {}
+    for (kind, about) in lines("Kinds") {
+        let good = typeof(about) == "table" && within(about.Life, 1, 1000000000) && within(about.Speed, 0.1, 500) && within(about.Armor || 0, 0, 1000000000)
+        good = good && within(about.Gold, 0, 1000000000) && within(about.Bite, 0, 1000000) && within(about.Size, 0.1, 20) && within(about.Gap || 1, 0.05, 60) && typeof(about.Color) == "Color3"
+        if good { kinds[kind] = about } else { warn("ToursSettings: ${tostring(kind)} in Kinds needs Life, Speed, Gold, Bite, Size and Color") }
+    }
+    let waves = Table {}
+    for (place, words) in lines("Waves") {
+        let list = Table {}
+        for (_, one) in Regles.wave(words) {
+            if !kinds[one[2]] { warn("ToursSettings: ${one[2]} of the wave ${place} is not in Kinds") } else if !within(one[1], 1, 500) { warn("ToursSettings: the wave ${place} needs from 1 to 500 ${one[2]}") } else { table.insert(list, one) }
+        }
+        if luau.len(list) > 0 { table.insert(waves, list) } else { warn("ToursSettings: the wave ${place} must be as \"6 Walker, 2 Flyer\"") }
+    }
+
+    let folder = Instance.new("Folder")
+    folder.Name = "ToursPosees"
+    folder.Parent = workspace
+    // What the screens show.
+    let state = Instance.new("Configuration")
+    state.Name = "ToursEtat"
+    state.Parent = ReplicatedStorage
+    fn tell(name, value) { state.SetAttribute(name, value) }
+    // To every client, ten times a second at most: what happened on the road.
+    let news = Instance.new("RemoteEvent")
+    news.Name = "ToursVu"
+    news.Parent = ReplicatedStorage
+    let ask = Instance.new("RemoteFunction")
+    ask.Name = "ToursAsk"
+
+    let (phase, wave, lives, over) = ("wait", 0, whole_lives, 0)
+    // The line of the road, or nil when it is not found yet.
+    let road = ()
+    // Block Socle → its tower, and the towers in the order they were built.
+    let places = Table {}
+    let posts = Table {}
+    let built = 0
+    // Number of a player → its gold, also after it left.
+    let purses = Table {}
+    // Enemies on the road, and those that still have to come: [kind, when].
+    let foes = Table {}
+    let (queue, next_one, born) = (Table {}, 1, 0)
+    let votes = Table {}
+    let events = Table {}
+    let running = false
+
+    // The same clock on the server and on each client.
+    fn clock() { return workspace.GetServerTimeNow() }
+
+    fn enter(name, seconds) {
+        phase = name
+        over = clock() + seconds
+        tell("Phase", name)
+        tell("Count", math.ceil(seconds))
+    }
+
+    fn words_of(number) {
+        let text = Table {}
+        for (_, one) in waves[math.min(number, luau.len(waves))] || Table {} { table.insert(text, "${one[1]} ${one[2]}") }
+        return table.concat(text, ", ")
+    }
+
+    // The gold of this player, opened at its first need.
+    fn purse(player) {
+        if !Sauvegarde.get(player, "Tours") { return () }
+        let mine = purses[player.UserId]
+        if !mine {
+            mine = Table { gold: start, rest: 0, towers: 0, left: () }
+            purses[player.UserId] = mine
+        }
+        return mine
+    }
+
+    fn show(player) {
+        let mine = purse(player)
+        if mine { player.SetAttribute("ToursOr", mine.gold) }
+    }
+
+    // A part of a coin is kept for the next time.
+    fn earn(id, amount) {
+        let mine = purses[id]
+        if !mine { return }
+        let exact = mine.rest + amount
+        let count = math.floor(exact + 0.000001)
+        mine.rest = math.max(exact - count, 0)
+        if count == 0 { return }
+        mine.gold = math.min(mine.gold + count, 1000000000000)
+        let player = Players.GetPlayerByUserId(id)
+        if player { player.SetAttribute("ToursOr", mine.gold) }
+    }
+
+    // Who is here and has a tower: they vote, and make the enemies stronger.
+    fn builders() {
+        let list = Table {}
+        for (_, player) in Players.GetPlayers() {
+            let mine = purses[player.UserId]
+            if mine && mine.towers > 0 { table.insert(list, player) }
+        }
+        return list
+    }
+
+    fn count_votes() {
+        let (yes, all) = (0, builders())
+        for (_, player) in all { if votes[player.UserId] { yes += 1 } }
+        tell("Votes", yes)
+        tell("Voters", luau.len(all))
+        return yes * 2 > luau.len(all)
+    }
+
+    // The blocks Chemin_1, Chemin_2… of the map, at the height of their tops.
+    fn read_road() {
+        let points = Table {}
+        while true {
+            let block = workspace.FindFirstChild("Chemin_${luau.len(points) + 1}", true)
+            if !block || !block.IsA("BasePart") { break }
+            table.insert(points, block.Position + Vector3.new(0, block.Size.Y / 2, 0))
+        }
+        if luau.len(points) < 2 { return () }
+        let found = Regles.road(points)
+        return if found.long > 0 { found } else { () }
+    }
+
+    // The kit zones: nothing on a place that is closed for the player.
+    fn allowed(player, place) {
+        let other = script.Parent.FindFirstChild("Zones")
+        if !other || !other.IsA("ModuleScript") { return true }
+        let Zones = require(other)
+        return Zones.allows(player, place)
+    }
+
+    fn apply(tower) {
+        tower.stats = Regles.stats(tower.about, tower.branch, tower.level)
+        tower.spans = Regles.spans(road, tower.place.Position, tower.stats.Range)
+        let part = tower.part
+        part.SetAttribute("Branch", tower.branch)
+        part.SetAttribute("Level", tower.level)
+        part.SetAttribute("Aim", tower.aim)
+        part.SetAttribute("Worth", math.floor(tower.paid * sell_part))
+    }
+
+    fn take_away(tower) {
+        places[tower.place] = false
+        table.remove(posts, table.find(posts, tower))
+        tower.place.SetAttribute("Tour", ())
+        let prompt = tower.place.FindFirstChild("ToursPrompt")
+        if prompt { prompt.ActionText = Settings.Build }
+        tower.part.Destroy()
+        let mine = purses[tower.owner]
+        if mine { mine.towers -= 1 }
+    }
+
+    // The game can take a build or an upgrade now, from this player.
+    fn closed() {
+        return phase == "won" || phase == "lost"
+    }
+
+    let loop_ = ()
+
+    fn Tours.build(player, place, id) {
+        let mine = purse(player)
+        if !mine { return "loading" }
+        let about = towers[id]
+        if places[place] == () || !about || !place.IsDescendantOf(workspace) { return "gone" }
+        if closed() || !allowed(player, place) || luau.len(waves) == 0 { return "closed" }
+        if places[place] { return "taken" }
+        if mine.towers >= most { return "full" }
+        road = road || read_road()
+        if !road { return "closed" }
+        if mine.gold < about.Price { return "poor" }
+        mine.gold -= about.Price
+        mine.towers += 1
+        built += 1
+
+        // Clients draw the tower on this hidden block.
+        let part = Instance.new("Part")
+        part.Name = "Tour_${built}"
+        part.Size = Vector3.new(3, 5, 3)
+        part.Position = place.Position + Vector3.new(0, place.Size.Y / 2 + 2.5, 0)
+        part.Transparency = 1
+        part.Anchored = true
+        part.CanTouch = false
+        part.SetAttribute("Kind", id)
+        part.SetAttribute("Owner", player.UserId)
+        part.SetAttribute("OwnerName", player.DisplayName)
+        part.SetAttribute("Number", built)
+        let click = Instance.new("ClickDetector")
+        click.MaxActivationDistance = 100
+        click.Parent = part
+        let link = Instance.new("ObjectValue")
+        link.Name = "Place"
+        link.Value = place
+        link.Parent = part
+        let tower = Table { number: built, place: place, part: part, about: about, owner: player.UserId, branch: 0, level: 0, aim: 1, paid: about.Price, ready: 0 }
+        places[place] = tower
+        table.insert(posts, tower)
+        apply(tower)
+        part.AddTag("Tour")
+        part.Parent = folder
+        place.SetAttribute("Tour", built)
+        let prompt = place.FindFirstChild("ToursPrompt")
+        if prompt { prompt.ActionText = Settings.Look }
+        show(player)
+        if phase == "wait" {
+            wave = 0
+            tell("Wave", 1)
+            tell("Next", words_of(1))
+            enter("pause", first_pause)
+        }
+        count_votes()
+        if !running { task.spawn(loop_) }
+        return "done"
+    }
+
+    // The tower of this place, if this player can change it, or why not.
+    fn own(player, place) {
+        if !purse(player) { return ((), "loading") }
+        let tower = places[place]
+        if !tower || tower.owner != player.UserId { return ((), "gone") }
+        if closed() { return ((), "closed") }
+        return (tower, "done")
+    }
+
+    fn Tours.better(player, place, branch) {
+        let (tower, why) = own(player, place)
+        if !tower { return why }
+        let way = (branch == 1 || branch == 2) && tower.about.Branches[branch]
+        if !way || (tower.branch != 0 && tower.branch != branch) { return "closed" }
+        let step = way.Steps[tower.level + 1]
+        if !step { return "closed" }
+        let mine = purse(player)
+        if mine.gold < step.Price { return "poor" }
+        mine.gold -= step.Price
+        tower.paid += step.Price
+        tower.branch = branch
+        tower.level += 1
+        apply(tower)
+        show(player)
+        return "done"
+    }
+
+    fn Tours.sell(player, place) {
+        let (tower, why) = own(player, place)
+        if !tower { return why }
+        take_away(tower)
+        earn(player.UserId, math.floor(tower.paid * sell_part))
+        count_votes()
+        return "done"
+    }
+
+    fn aim(player, place, mode) {
+        let (tower, why) = own(player, place)
+        if !tower { return why }
+        if !Demandes.whole(mode, 1, 4) { return "gone" }
+        tower.aim = mode
+        apply(tower)
+        return "done"
+    }
+
+    fn vote(player) {
+        let mine = purse(player)
+        if phase != "pause" || !mine || mine.towers == 0 { return "closed" }
+        votes[player.UserId] = true
+        if count_votes() { over = clock() }
+        return "done"
+    }
+
+    // What a client that just came has to draw.
+    fn picture() {
+        let list = Table {}
+        for (_, foe) in foes { table.insert(list, [foe.id, foe.kind, foe.at, foe.since, foe.speed, foe.life, foe.whole]) }
+        return Table { road: road && road.points, foes: list }
+    }
+
+    ask.OnServerInvoke = { player, what, place, value =>
+        if !Demandes.allow(player, "Tours", 8) { return "fast" }
+        if what == "all" { return picture() }
+        if what == "now" { return vote(player) }
+        // A table or a missing thing is not a place. NaN and nil are not keys either.
+        if typeof(place) != "Instance" || !place.IsA("BasePart") { return "gone" }
+        if what == "build" { return if typeof(value) == "string" { Tours.build(player, place, value) } else { "gone" } }
+        if what == "better" { return Tours.better(player, place, value) }
+        if what == "aim" { return aim(player, place, value) }
+        if what == "sell" { return Tours.sell(player, place) }
+        return "gone"
+    }
+    ask.Parent = ReplicatedStorage
+
+    fn inside(spans, far) {
+        for i in luau.range(1, luau.len(spans), 2) { if far >= spans[i] && far <= spans[i + 1] { return true } }
+        return false
+    }
+
+    // The enemy this tower wants: the first, the last, the strongest or the nearest.
+    fn choose(tower) {
+        let (spans, mode, air) = (tower.spans, tower.aim, tower.stats.Air)
+        let count = luau.len(spans)
+        if count == 0 { return () }
+        let (found, best) = ((), -math.huge)
+        let (low, high) = (spans[1], spans[count])
+        for (_, foe) in foes {
+            let far = foe.far
+            if far < low || far > high || foe.life <= 0 || (foe.about.Fly && !air) { continue }
+            if count > 2 && !inside(spans, far) { continue }
+            let value = far
+            if mode == 2 { value = -far } else if mode == 3 { value = foe.life } else if mode == 4 {
+                let at = Regles.at(road, far, foe.piece)
+                value = -(at - tower.place.Position).Magnitude
+            }
+            if value > best { (found, best) = (foe, value) }
+        }
+        return found
+    }
+
+    // Another speed from now on. The clients compute the same places.
+    fn pace(foe, speed, now) {
+        if foe.speed == speed { return }
+        foe.at = foe.far
+        foe.since = now
+        foe.speed = speed
+        table.insert(events, ["pace", foe.id, foe.at, now, speed])
+    }
+
+    fn hit(tower, foe, now) {
+        let stats = tower.stats
+        let damage = if stats.Pierce { stats.Damage } else { math.max(stats.Damage - (foe.about.Armor || 0), math.min(stats.Damage, 1)) }
+        let real = math.min(damage, foe.life)
+        foe.life -= real
+        foe.hurt[tower.owner] = (foe.hurt[tower.owner] || 0) + real
+        foe.fresh = true
+        if stats.Slow && foe.life > 0 {
+            // The strongest cold wins; the same one only lasts longer.
+            if stats.Slow >= foe.cold {
+                foe.cold = stats.Slow
+                foe.warm = now + (stats.SlowSeconds || 1)
+                pace(foe, foe.about.Speed * (1 - stats.Slow), now)
+            }
+        }
+    }
+
+    fn shoot(tower, foe, now) {
+        table.insert(events, ["shot", tower.number, foe.id])
+        let splash = tower.stats.Splash || 0
+        if splash <= 0 { return hit(tower, foe, now) }
+        let center = Regles.at(road, foe.far, foe.piece)
+        for (_, other) in foes {
+            if other.life <= 0 || (other.about.Fly && !tower.stats.Air) { continue }
+            // A road is never shorter than the straight line.
+            if other != foe {
+                let at = Regles.at(road, other.far, other.piece)
+                if (at - center).Magnitude > splash { continue }
+            }
+            hit(tower, other, now)
+        }
+    }
+
+    fn fall(foe) {
+        for (id, part) in foe.hurt {
+            let share = part / foe.whole
+            earn(id, foe.about.Gold * share)
+            let player = Players.GetPlayerByUserId(id)
+            if player { for (_, f) in kills { task.spawn(f, player, foe.kind, share) } }
+        }
+    }
+
+    fn begin(now) {
+        wave += 1
+        votes = Table {}
+        (queue, next_one) = (Table {}, 1)
+        let when = now
+        for (_, one) in waves[math.min(wave, luau.len(waves))] {
+            for _ in 1..=one[1] {
+                table.insert(queue, [one[2], when])
+                when += kinds[one[2]].Gap || gap
+            }
+        }
+        tell("Wave", wave)
+        enter("wave", 0)
+    }
+
+    fn come(now) {
+        // More players, more life. Who leaves during a wave does not change it.
+        let strong = (1 + harder * (wave - 1)) * (1 + per_player * math.max(luau.len(builders()) - 1, 0))
+        while next_one <= luau.len(queue) && queue[next_one][2] <= now {
+            let (kind, when) = (queue[next_one][1], queue[next_one][2])
+            let about = kinds[kind]
+            next_one += 1
+            born += 1
+            let life = math.ceil(about.Life * strong)
+            let foe = Table { id: born, kind: kind, about: about, at: 0, since: when, far: 0, piece: 1, speed: about.Speed, life: life, whole: life, hurt: Table {}, cold: 0, warm: 0 }
+            table.insert(foes, foe)
+            table.insert(events, ["new", born, kind, 0, when, about.Speed, life, life])
+        }
+    }
+
+    fn finish(won) {
+        foes = Table {}
+        queue = Table {}
+        next_one = 1
+        table.insert(events, ["none"])
+        enter(if won { "won" } else { "lost" }, 8)
+        for (_, f) in ends { task.spawn(f, won, wave) }
+    }
+
+    fn wave_won() {
+        let last = !Settings.Endless && wave >= luau.len(waves)
+        for (_, player) in Players.GetPlayers() { if purse(player) { earn(player.UserId, wave_gold) } }
+        // The rewards that stay are for who defends.
+        for (_, player) in builders() {
+            let saved = Sauvegarde.get(player, "Tours")
+            if !saved { continue }
+            if reward > 0 { Monnaie.earn(player, reward) }
+            if last {
+                saved.Wins += 1
+                if win_reward > 0 { Monnaie.earn(player, win_reward) }
+            }
+            if wave > saved.Best {
+                saved.Best = wave
+                player.SetAttribute("ToursBest", wave)
+            }
+            for (_, f) in waves_over { task.spawn(f, player, wave) }
+        }
+        if last { return finish(true) }
+        tell("Wave", wave + 1)
+        tell("Next", words_of(wave + 1))
+        count_votes()
+        enter("pause", pause)
+    }
+
+    // Everything as before the first tower.
+    fn clean() {
+        for (_, tower) in table.clone(posts) { take_away(tower) }
+        purses = Table {}
+        votes = Table {}
+        foes = Table {}
+        (queue, next_one) = (Table {}, 1)
+        (wave, lives, road) = (0, whole_lives, ())
+        tell("Lives", lives)
+        tell("Wave", 0)
+        tell("Next", "")
+        enter("wait", 0)
+        table.insert(events, ["none"])
+        for (_, player) in Players.GetPlayers() { show(player) }
+    }
+
+    // The enemies go on, and bite the base at the end of the road.
+    fn walk(now) {
+        for (_, foe) in foes {
+            if foe.cold > 0 && now >= foe.warm {
+                foe.far = foe.at + (now - foe.since) * foe.speed
+                foe.cold = 0
+                pace(foe, foe.about.Speed, now)
+            }
+            foe.far = foe.at + math.max(now - foe.since, 0) * foe.speed
+            let (_, piece) = Regles.at(road, foe.far, foe.piece)
+            foe.piece = piece
+            if foe.far >= road.long {
+                foe.life = 0
+                foe.home = true
+                lives = math.max(lives - foe.about.Bite, 0)
+                tell("Lives", lives)
+            }
+        }
+    }
+
+    // Takes away who fell or arrived, and says who was hurt.
+    fn sort() {
+        let left = Table {}
+        for (_, foe) in foes {
+            if foe.life > 0 {
+                if foe.fresh { table.insert(events, ["life", foe.id, foe.life]) }
+                foe.fresh = false
+                table.insert(left, foe)
+            } else {
+                table.insert(events, [if foe.home { "home" } else { "dead" }, foe.id])
+                if !foe.home { fall(foe) }
+            }
+        }
+        foes = left
+    }
+
+    fn turn(now) {
+        // The towers of who left wait a while for them.
+        for (id, mine) in purses {
+            if mine.left && now - mine.left >= away && mine.towers > 0 {
+                for (_, tower) in table.clone(posts) {
+                    if tower.owner == id {
+                        take_away(tower)
+                        mine.gold += math.floor(tower.paid * sell_part)
+                    }
+                }
+                count_votes()
+            }
+        }
+        if phase == "pause" {
+            tell("Count", math.max(math.ceil(over - now), 0))
+            if now >= over { begin(now) }
+        }
+        if phase == "wave" {
+            come(now)
+            walk(now)
+            for (_, tower) in posts {
+                if now < tower.ready { continue }
+                let foe = choose(tower)
+                if !foe { continue }
+                // A late turn does not slow the tower down.
+                tower.ready = math.max(tower.ready, now - 0.1) + tower.stats.Every
+                shoot(tower, foe, now)
+            }
+            sort()
+            let count = luau.len(foes) + luau.len(queue) - next_one + 1
+            tell("Count", count)
+            if lives <= 0 { finish(false) } else if count == 0 { wave_won() }
+        } else if closed() && now >= over {
+            clean()
+        }
+    }
+
+    loop_ = { =>
+        running = true
+        news.FireAllClients(road.points, Table {})
+        while phase != "wait" {
+            // Nobody is here any more: the next one begins a new game.
+            if luau.len(Players.GetPlayers()) == 0 { clean() } else { turn(clock()) }
+            if luau.len(events) > 0 {
+                news.FireAllClients((), events)
+                events = Table {}
+            }
+            if phase != "wait" { task.wait(0.1) }
+        }
+        running = false
+    }
+
+    fn Tours.wave() {
+        return if phase == "wave" { wave } else { 0 }
+    }
+
+    fn Tours.gold(player) {
+        let mine = purse(player)
+        return mine && mine.gold
+    }
+
+    fn Tours.give(player, amount) {
+        if !purse(player) || !Demandes.whole(amount, 0, 1000000000) { return false }
+        earn(player.UserId, amount)
+        return true
+    }
+
+    fn Tours.best(player) {
+        let saved = Sauvegarde.get(player, "Tours")
+        return saved && saved.Best
+    }
+
+    fn Tours.enemies() {
+        let list = Table {}
+        let now = clock()
+        for (_, foe) in foes {
+            let at = Regles.at(road, foe.at + math.max(now - foe.since, 0) * foe.speed, foe.piece)
+            table.insert(list, Table { Id: foe.id, Kind: foe.kind, Life: foe.life, Place: at })
+        }
+        return list
+    }
+
+    fn Tours.on_kill(f) { table.insert(kills, f) }
+    fn Tours.on_wave(f) { table.insert(waves_over, f) }
+    fn Tours.on_end(f) { table.insert(ends, f) }
+
+    tell("Lives", whole_lives)
+    tell("Wave", 0)
+    tell("Last", if Settings.Endless == true { 0 } else { luau.len(waves) })
+    tell("Next", "")
+    tell("Votes", 0)
+    tell("Voters", 0)
+    tell("Count", 0)
+    tell("Phase", "wait")
+
+    Sauvegarde.on_ready({ player =>
+        let mine = purse(player)
+        if mine { mine.left = () }
+        show(player)
+        player.SetAttribute("ToursBest", Tours.best(player))
+        count_votes()
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        let mine = purses[player.UserId]
+        if mine { mine.left = clock() }
+        votes[player.UserId] = ()
+        // It is still in the list of players for a moment.
+        task.defer({ => count_votes() })
+    })
+
+    // A place for a tower: false while it is free.
+    fn place(block) {
+        if !block.IsA("BasePart") || !string.match(block.Name, "^Socle_") || places[block] != () { return }
+        places[block] = false
+        let click = Instance.new("ClickDetector")
+        click.MaxActivationDistance = 100
+        click.Parent = block
+        let prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "ToursPrompt"
+        prompt.ActionText = Settings.Build
+        prompt.RequiresLineOfSight = false
+        prompt.MaxActivationDistance = 9
+        prompt.Parent = block
+        block.AddTag("ToursSocle")
+    }
+    workspace.DescendantAdded.Connect(place)
+    for (_, block) in workspace.GetDescendants() { place(block) }
+    task.delay(10, { =>
+        if !read_road() { warn("Tours: the map needs blocks named Chemin_1, Chemin_2… for the road") }
+        if next(places) == () { warn("Tours: the map needs blocks named Socle_1, Socle_2… for the towers") }
+    })
+    return Tours
+}

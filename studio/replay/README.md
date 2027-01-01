@@ -7,6 +7,7 @@ studio replay JEU PARTIE                              # enregistre play/PARTIE.p
 studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
+studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
 studio replay JEU PARTIE --change code/shared/BoutiqueSettings.blood:Torche.Price=75 [--film]
 studio replay JEU PARTIE --with AUTRE_DOSSIER [--film]
 studio replay JEU PARTIE --reduce [TEXTE]             # la plus courte partie qui échoue pour la même raison
@@ -38,6 +39,7 @@ Mesures, A puis B
 
 - **Une cause** se lit de gauche à droite : l'action de la partie, puis la ligne qui a écrit, puis celles qui l'ont appelée. Sans action : le script a agi plus tard, de lui-même. `(Luau 72)` est une ligne du Luau produit, pas du `.blood`. `?` : le changement n'a été vu que par une photo.
 - **`--change FICHIER:CLÉ=VALEUR`.** Une clé à plusieurs endroits est refusée, avec la liste : `PiocheEnFer.Price (150), PiocheDOr.Price (5)…`. Pour changer un comportement, copier le jeu, modifier la copie, puis `--with`.
+- **`--object NOM`** accepte tout nom porté pendant la partie, et le chemin qu'il avait à un instant (`Workspace/Carriere/Rocher1/Bloc_1`). Un objet qui a changé de nom dit quand : `Workspace/Carriere/Rocher, appelé « Rocher1 » de 0 s à la fin`. Le chemin du début est celui de l'objet, toute la partie. Si plusieurs objets ont porté ce nom et que l'un d'eux en a changé, la réponse est une question, avec les heures : `quel objet ? 2 ont porté le nom « Coin1 » : Workspace/Coin1 de 0 à 3 s, puis « Vieille » ; Workspace/Coin2 de 5 s à la fin`. Avec `--json` : `called`, et `others` pour ceux qui ont eu le même nom.
 - **`voit autrement que le serveur`** : ce que l'ordinateur de ce joueur a de différent, hors de son écran.
 - **`--reduce`** garde la même raison : mêmes mots, même valeur trouvée, et aucun autre problème en plus. `TEXTE` choisit le problème. Le résultat est une vraie partie, à copier dans `play/`.
 
@@ -54,6 +56,7 @@ Mesures, A puis B
 | `watch.blood` | la sonde, greffée à la partie ouverte (`docs/PLAY.md`) : elle note, n'écrit rien dans le jeu |
 | `live.blood`, `take.blood` | jouer et enregistrer ; le fichier `.replay` ; retrouver un instant |
 | `state.blood`, `look.blood` | l'état du serveur et de chaque joueur ; ce qu'on en dit, les histoires |
+| `names.blood` | les noms de chaque objet, et leurs heures |
 | `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
 | `reduce.blood` | la plus courte partie |
 | `picture.blood`, `page.blood` | images et films ; pages |
@@ -73,6 +76,8 @@ Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 0
 - Les images d'un écran ne sont pas dessinées (leur place, en gris), ni les `BillboardGui` et `SurfaceGui`.
 - Des membres d'un personnage, seuls sa place, sa vie et ses outils sont gardés.
 - Un `ObjectValue` qui montre un objet caché à un joueur n'est vu qu'à la photo suivante.
+- La page et les histoires montrent un objet sous son chemin du début, comme titre. Deux noms donnés dans le même pas (0,1 s) : seul le dernier est connu.
+- `--object` ne connaît pas les noms avec des points (`Boutique.Panel.Open`) : les écrire avec `/`.
 - Le joueur saute d'un objet à l'autre, comme dans `studio play` : pour le voir marcher, `studio film`.
 - Deux versions qui créent leurs objets dans un autre ordre, avec le même nom, peuvent être appariées de travers : `Coin[2]` est le deuxième vu.
 
