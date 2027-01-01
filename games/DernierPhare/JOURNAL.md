@@ -18,6 +18,19 @@ Le jeu, puis ce que le studio a empêché, rendu long ou laid. Chaque défaut a 
 - **Fait ici** : `Phare`, `Tour`, `PhareVue`, trois tenues, quatre créatures, cinq modèles, la carte. Le reste vient des kits, réglés et repeints.
 - **Changé dans des kits** : `Nuit.mend` et un boss sans le kit `vagues` (`Nuit.blood`) ; le corps et la lumière des ombres (`EnnemisScreen.blood`) ; la place du but, de l'heure et des mots (`ZonesScreen`, `NuitScreen`, `TutorielScreen`).
 
+### Notes et durée
+
+| Contrôle | Résultat |
+| --- | --- |
+| `studio check`, `studio api check`, `studio play` | tout passe, 14 parties |
+| `studio ux` | 0 grave, 0 moyen, 0 léger |
+| `studio robot`, lancé par la note | aucun défaut |
+| `studio note` | 75 sur 100, barème 2, machine au repos |
+
+Les 25 points perdus : 10 à tort sur la carte (voir « Ce qui trompe »), 11 que `balance` ne mesure pas, 4 pour les sons, muets tant que leurs fichiers ne sont pas envoyés à Roblox par le propriétaire. Le jeu n'a jamais été essayé dans Roblox ni sur un vrai téléphone, et personne n'a écouté les sons.
+
+Fait en une heure environ, et une centaine de commandes ; les tokens ne sont pas connus.
+
 ### Refaire la carte
 
 `monde.world` donne le relief. Ensuite les couleurs de `maps/Ile.scene` et des modèles `Borne1`, `Cabane`, `Epave` ont été passées en encre et os, et `Porte_Epaves` renommé `Wall_Epaves`. `studio world games/DernierPhare` garde donc ces fichiers.
@@ -41,7 +54,7 @@ Un faux joueur seul, qui tourne autour du phare et frappe trois fois toutes les 
 ## Ce qui trompe
 
 1. **`studio note`, 10 points à tort sur une carte de `studio world`.** « 98 % du sol est nu » compte la mer. `Epave` et `Cabane` sont « posés nulle part » alors que `maps/IleDecor.place` les pose ; la commande proposée les met à -708, dans l'eau.
-2. **`studio note` dépend de la charge de la machine** : « Luau: time limit exceeded », 10 points perdus, quand un autre essai tourne.
+2. **`studio note` dépend de la charge de la machine.** Le même jeu a eu 60 avec d'autres essais en route, 75 seul : « le robot n'a pas fini, 300 s au plus », 15 points. Une autre fois : « Luau: time limit exceeded », 10 points.
 3. **`studio balance` ne connaît que la fiche** : ni nuit, ni prix changés à la main, ni quêtes. 4 ennemis battus en 30 jours sur ce jeu, 25 sur la même fiche sans la carte. La note en déduit « balance ne sait pas jouer ce jeu » et garde 11 points.
 4. **Sur la fiche seule, tout est acheté en moins de deux minutes** : les quêtes donnent plus que le combat (228 braises gagnées, 750 dépensées). `studio balance FICHE`.
 5. **Une partie sans `expect` est `"ok":false` sans un mot** : `failed` et `errors` sont vides. Une partie de `join` et `wait` suffit.
