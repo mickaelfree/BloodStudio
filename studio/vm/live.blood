@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! `--live`: the game stays in memory and answers orders until stdin ends, see
+//! docs/PLAY.md.
+namespace vm
+
+/// Why a play stops.
+priv struct Over { why: Vec<u8> }
+
+/// What stdin gave and is not read yet.
+priv struct Input { data: std.bytes.Bytes, at: u64, ended: bool }
+
+priv fn more(mut i: Input) needs { std.sys.Stdio } {
+    let got = std.sys.Stdio.read_in(mut i.data) catch { std.sys.IoError { .. } => 0 }
+    if got == 0 { i.ended = true }
+}
+
+/// The next line without its end, or nothing after the last one.
+priv fn next_line(mut i: Input) -> Option<Vec<u8>> needs { std.sys.Stdio } {
+    let from = i.at
+    loop {
+        while from < i.data.len() && i.data.view_of()[from] != 10 { from += 1 }
+        if from < i.data.len() || i.ended { break }
+        // Keep only what is not read.
+        if i.at > 0 { let used = i.at; i.data.consume(used); from -= used; i.at = 0 }
+        more(mut i)
+    }
+    if from >= i.data.len() && from == i.at { return .None }
+    let line = i.data.view_of()[i.at..from].to_vec()
+    i.at = std.num.min(from + 1, i.data.len())
+    .Some(line)
+}
+
+priv fn next_bytes(mut i: Input, size: u64) -> Option<Vec<u8>> needs { std.sys.Stdio } {
+    while i.data.len() - i.at < size && !i.ended { more(mut i) }
+    if i.data.len() - i.at < size { return .None }
+    let found = i.data.view_of()[i.at..i.at + size].to_vec()
+    i.at += size
+    .Some(found)
+}
+
+priv fn write(b: [u8]) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(b) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn live() -> u8 needs { Libm, std.sys.Stdio, std.sys.Clock } {
+    let i = Input { data: std.bytes.Bytes.new(), at: 0, ended: false }
+    try { play(mut i)? } catch { Over { why } => {
+        let out: Vec<u8> = []
+        push_text(mut out, "fail\t")
+        for c in why { if c == 10 { push_text(mut out, "\\n") } else if c == 9 { push_text(mut out, "\\t") } else if c == 92 { push_text(mut out, "\\\\") } else { out.push(c) } }
+        push_text(mut out, "\n.\n")
+        let _ = write(out)
+        3
+    } }
+}
+
+priv fn over(why: str) -> Over { Over { why: std.bytes.of_str(why) } }
+
+/// `program 1234` gives the size.
+priv fn program_size(line: [u8]) -> Option<u64> {
+    let word: [u8] = "program "
+    if !starts_at(line, 0, word) { return .None }
+    let at = word.len()
+    let n: u64 = 0
+    if !is_digit(peek(line, at)) { return .None }
+    while is_digit(peek(line, at)) && n < 1000000000000 { n = n * 10 + digit_of(line[at]); at += 1 }
+    .Some(n)
+}
+
+priv fn play(mut i: Input) -> u8 needs { Libm, std.sys.Stdio, std.sys.Clock } fails { Over } {
+    let first = next_line(mut i) ?? []
+    let size = program_size(first) ?? NOWHERE
+    if size > 24 * MIB { fail over("expected: program BYTES, up to 24 MiB") }
+    let .Some(source) = next_bytes(mut i, size) else { return 1 }
+    if !is_source(source) { fail over("expected UTF-8 source") }
+    let vm = new_vm(Limits { seconds: 20, ..WHOLE })
+    vm.playing = true
+    open_libraries(mut vm)
+    close_libraries(mut vm)
+    let _ = add_library(mut vm, vm.genv, "__bs_line", F_LINE)
+    let p = try { translate(mut vm, source)? } catch { Stop { line, why } => fail over("Luau compile: Main:$line: $why") }
+    vm.began = std.sys.Clock.now().to_i64()
+    let main_ = add_fun(mut vm, Fun { proto: 0, fid: 0, ups: [] })
+    room(mut vm, 0)
+    vm.st[0] = V.Fun(main_)
+    let good = try { call(mut vm, p, 0, 0, 3)?; true } catch { Raised => false }
+    if !good { fail why_over(mut vm, p, V.Nil) }
+    let order = vm.st[0]
+    let step = vm.st[1]
+    let place_ = vm.st[2]
+    if !(order is .Fun(_)) || !(step is .Fun(_)) || !(place_ is .Fun(_)) { fail over("this program cannot be played live") }
+    vm.limits.seconds = 10
+    // The three functions stay under everything.
+    while next_line(mut i) is .Some(line) {
+        if line.len() == 0 { continue }
+        let fields = cut(line)
+        let stepping = fields[0].len() == 4 && starts_at(fields[0], 0, "step")
+        let from: u64 = if stepping { 1 } else { 0 }
+        vm.st[3] = if stepping { step } else { order }
+        let n: u64 = 0
+        for k in from..fields.len() {
+            if n >= 16 { break }
+            n += 1
+            vm.st[3 + n] = intern(mut vm, fields[k])
+        }
+        vm.began = std.sys.Clock.now().to_i64()
+        vm.top = 4 + n
+        let fine = try { call(mut vm, p, 3, n, 0)?; true } catch { Raised => false }
+        if !fine { fail why_over(mut vm, p, place_) }
+        if !stepping { continue }
+        vm.limits.seconds = 3
+        push_text(mut vm.answer, ".\n")
+        let said = std.mem.take(mut vm.printed)
+        let answer = std.mem.take(mut vm.answer)
+        if !write(said) || !write(answer) { return 1 }
+    }
+    0
+}
+
+/// The fields of an order, between tabs. The last one can be empty: it does not
+/// count, as for the official machine.
+priv fn cut(line: [u8]) -> Vec<Vec<u8>> {
+    let all_: Vec<Vec<u8>> = []
+    let one_: Vec<u8> = []
+    let k: u64 = 0
+    while k < line.len() {
+        let c = line[k]
+        if c == 9 { all_.push(std.mem.take(mut one_)); k += 1; continue }
+        if c == 92 && k + 1 < line.len() && line[k + 1] != 9 {
+            k += 1
+            c = line[k]
+            c = if c == 110 { 10 } else if c == 116 { 9 } else { c }
+        }
+        one_.push(c)
+        k += 1
+    }
+    if one_.len() > 0 || all_.len() == 0 { all_.push(move one_) }
+    all_
+}
+
+/// What to say when the game stops: its error, or the script that never ends.
+priv fn why_over(mut vm: Vm, p: Prog, place_: V) -> Over needs { Libm, std.sys.Clock } {
+    if !vm.spent {
+        vm.frames.clear()
+        vm.calls = 0
+        vm.fatal = false
+        let e = vm.err
+        vm.frames.push(Frame { pc: 0, base: 32, func: 0, cl: NONE, nvar: 0, nres: 0, kind: LIBRARY, calls: 0 })
+        let shown = try { show(mut vm, p, e)? } catch { Raised => V.Nil }
+        return if shown is .Str { id, .. } { Over { why: bytes_of(vm, id).to_vec() } } else { over("unknown error") }
+    }
+    let lines = vm.late.clone()
+    vm.spent = false
+    vm.fatal = false
+    vm.frames.clear()
+    vm.began = std.sys.Clock.now().to_i64()
+    vm.fuel = TURN
+    let found: Vec<u8> = []
+    for l in lines {
+        if place_ is .Nil || found.len() > 0 { break }
+        vm.calls = 0
+        vm.base_calls = 0
+        vm.st[32] = place_
+        vm.st[33] = V.Num(l.to_f64())
+        let good = try { call(mut vm, p, 32, 1, 1)?; true } catch { Raised => false }
+        if good { match vm.st[32] { .Str { id, .. } => found = bytes_of(vm, id).to_vec(), .Num(x) => found = number_text(x), _ => () } }
+        vm.frames.clear()
+    }
+    if found.len() == 0 { push_text(mut found, "the game") }
+    push_text(mut found, ": this code runs for too long without task.wait, the play is stopped")
+    Over { why: found }
+}
