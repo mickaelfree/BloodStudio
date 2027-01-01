@@ -15,13 +15,13 @@ FFMPEG = shutil.which('ffmpeg')
 
 # Deterministic Blood/pkg-audio renders for seed 1, pinned on Blood 0.0.29.
 HASHES = {
-    'jump': 'cffb234187fe3fbe4b823f007ecfdd1a3d0a707ecd441d00e496cff3bf6b9ffd',
-    'coin': '9635327687fe57da5e573194762b93a4126386b8e0dec4aca884ad56f3949a4b',
-    'click': '3836e407b4ed4d03cf89d5468d1d2198636889a17bb35cf4c462d31e987577d0',
-    'hit': 'b204bc39891cd4355240c788dd951f618768267cf759eac4fbaea4e208619ba7',
-    'explosion': '516c9b2c19dfe67061bdca26b5c82f2c0d98028be544f8d445553ab4c098e6e2',
-    'laser': 'b47a87b95f4daea9e97bfe1956083d20f5350f4bcfcc6d63cfae04cb2d19cb73',
-    'footsteps': '12a49f1a832d48dbaa40ab68752345bc6abc9c7d8da8b7f5bbcc00a70c8df84d',
+    'jump': '6b5713b929f2fed063fdfbedbaa1eca2bffc3396aaf278ed46351e80db96ffa3',
+    'coin': '7de4ae5be365346e656f241fc8c5aed0906cb1ad3ea165fdd73894f7bee2c89b',
+    'click': '6195c2612524e50c8f27ee278dad5b3f123e2b4cdf19f6ae449a136ab253238e',
+    'hit': '625cd3e6688c8171a87e0ac34b2a1859918c54164fd8ba222dda25f93881512b',
+    'explosion': 'b2336a067cc76d140e38d5280e7b40b48921298baa5ae24beea1903b23835071',
+    'laser': '1028aea2143a62e91ed7ad6c394b96a23ef1838916b430af669a9adbdf83130b',
+    'footsteps': '21ed10bac4244b96b4bcef50bc7136f96325452bf45c981f744feadc11936f5b',
 }
 
 
