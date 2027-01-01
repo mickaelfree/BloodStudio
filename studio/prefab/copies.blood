@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// In a place received from Roblox, find the models that are nearly the same, and
+// write them as one piece with its poses. What differs stays, pose by pose.
+namespace prefab
+
+/// One family of copies, and what becomes of it.
+pub struct Family {
+    pub name: str,
+    // Paths of the models in the place, the one that gives the piece first.
+    pub paths: Vec<str>,
+    pub same: u64,
+    pub objects: u64,
+    pub piece: str,
+    pub poses: Vec<str>,
+    // Why some look-alikes were left out.
+    pub left: Vec<str>,
+    pub notes: Vec<str> = [],
+}
+
+priv struct Thing { path: Vec<str>, id: i32, class_name: str, block: bool, volume: f64, frame: Frame }
+
+priv struct Look { id: i32, all: Vec<Thing>, at: Map<str, u64>, sign: str }
+
+priv fn frame_of(text: str) -> Option<Frame> {
+    let w = [std.num.parse_f64(x) ?? std.f64.NAN for x in text.split(" ")]
+    if w.len() != 12 { return .None }
+    for x in w { if !x.is_finite() { return .None } }
+    let m = [w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]]
+    .Some(Frame { p: [w[0], w[1], w[2]], m, s: 1.0, turned: m != STILL.m })
+}
+
+priv fn upside(m: [f64; 9]) -> [f64; 9] { [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]] }
+
+// What undoes this frame.
+priv fn Frame.back(f: Frame) -> Frame {
+    let out = Frame { p: [0.0, 0.0, 0.0], m: upside(f.m), s: 1.0, turned: f.turned }
+    let p = out.point(f.p)
+    out.p = [-p[0], -p[1], -p[2]]
+    out
+}
+
+priv fn watched(place: rbxl.Place, id: i32) -> Look {
+    let out = Look { id, all: [], at: Map.new<str, u64>(), sign: "" }
+    watch(place, id, [], mut out)
+    let names = [std.text.join(t.path, "/") for t in out.all]
+    names.sort()
+    out.sign = std.text.join(names, "\n")
+    out
+}
+
+// Brothers of one name get a number: in a piece each object has its own.
+priv fn watch(place: rbxl.Place, id: i32, above: Vec<str>, mut out: Look) {
+    let used = Set.new<str>()
+    for child in place.children(id) {
+        let plain = place.name(child).replace("/", "%2F").replace("$$", "S").replace("=", "_").trim()
+        if plain.is_empty() { plain = place.class_name(child) }
+        let (name, n) = (plain.clone(), 2u64)
+        while !used.insert(name.clone()) { name = "${plain}_$n"; n += 1 }
+        let class = place.class_name(child)
+        let size = vector(place.get(child, "size") ?? "") ?? [0.0, 0.0, 0.0]
+        let path = above.clone()
+        path.push(name)
+        let block = is_base_part(class)
+        out.at.insert(std.text.join(path, "/"), out.all.len())
+        out.all.push(Thing { path: path.clone(), id: child, class_name: class, block, volume: size[0] * size[1] * size[2], frame: if block { frame_of(place.get(child, "CFrame") ?? "") ?? STILL } else { STILL } })
+        watch(place, child, path, mut out)
+    }
+}
+
+// Properties that Roblox Studio writes for itself.
+priv fn for_itself(name: str) -> bool {
+    for w in ["Name", "UniqueId", "HistoryId", "SourceAssetId", "Capabilities", "DefinesCapabilities", "ScriptGuid", "WorldPivotData", "ModelMeshCFrame", "ModelMeshSize", "ModelMeshData", "NeedsPivotMigration", "LevelOfDetail", "CollisionGroupId", "ModelStreamingMode", "ScaleFactor", "archivable"] { if w == name { return true } }
+    false
+}
+
+priv fn attributes(data: Vec<u8>) -> Option<Vec<(str, str)>> {
+    let r = std.bytes.Reader.new(data)
+    let out = Vec.new<(str, str)>()
+    for _ in 0..r.u32_le()?.to_u64() {
+        let n = r.u32_le()?.to_u64()
+        let name = std.text.from_utf8_slice(r.take(n)?) ?? return .None
+        let kind = r.take(1)?[0]
+        let value = match kind {
+            2 => { let m = r.u32_le()?.to_u64(); std.text.from_utf8_slice(r.take(m)?) ?? return .None },
+            3 => if r.take(1)?[0] == 0 { "non" } else { "oui" },
+            6 => tidy("${std.f64.from_bits(r.u64_le()?)}"),
+            15 => {
+                let c: u32 = 0
+                for _ in 0u64..3 { c = c * 256 + (std.f32.from_bits(r.u32_le()?) * 255.0).round().to_u32() }
+                hex(c)
+            },
+            17 => three(scene.vec(std.f32.from_bits(r.u32_le()?), std.f32.from_bits(r.u32_le()?), std.f32.from_bits(r.u32_le()?))),
+            _ => return .None,
+        }
+        // A text that looks like a number would come back as a number.
+        if value.contains("\n") || (kind == 2 && kind_of(value) != .Text) { return .None }
+        out.push((name, value))
+    }
+    .Some(out)
+}
+
+priv fn degrees_of(m: [f64; 9]) -> str {
+    let a = scene.angle_of(m)
+    if a.x == 0.0 && a.y == 0.0 && a.z == 0.0 { "" } else { three(a) }
+}
+
+priv fn spot(p: [f64; 3]) -> str { "${near_to(p[0], 10000.0)} ${near_to(p[1], 10000.0)} ${near_to(p[2], 10000.0)}" }
+
+// One object as the words of a piece, seen from `home`. A reason when it cannot be.
+priv fn Look.node(l: Look, place: rbxl.Place, i: u64, home: Frame) -> Node fails { Bad } {
+    let t = l.all[i]
+    let n = Node { verb: if t.class_name == "Model" { .Group } else { .Object }, of: t.class_name.clone(), name: t.path[t.path.len() - 1].clone() }
+    let full = std.text.join(t.path, "/")
+    if t.class_name == "Model" { n.say("Position", "0 0 0") }
+    if !known_class(t.class_name) { fail Bad { reason: "$full : la classe ${t.class_name} n'est pas connue" } }
+    if t.block {
+        let f = home.back().then(t.frame)
+        n.say("Position", spot(f.p))
+        let size = vector(place.get(t.id, "size") ?? "") ?? [1.0, 1.0, 1.0]
+        n.say("Size", spot(size))
+        let a = degrees_of(f.m)
+        if !a.is_empty() { n.say("Angle", a) }
+        let color = place.get(t.id, "Color3uint8") ?? GREY
+        if color != GREY { n.say("Color", color) }
+        let material = std.num.parse_u32(place.get(t.id, "Material") ?? "256") ?? 256
+        if scene.material_name(material).is_empty() { fail Bad { reason: "$full : la matière $material n'est pas connue" } }
+        if material != 256 { n.say("Material", scene.material_name(material)) }
+        let clear = place.get(t.id, "Transparency") ?? "0"
+        if clear != "0" { n.say("Transparency", clear) }
+        let form = scene.shape_numbered(std.num.parse_u32(place.get(t.id, "shape") ?? "1") ?? 1) ?? .Block
+        if t.class_name == "Part" && form != .Block { n.say("Shape", form.word()) }
+        if (place.get(t.id, "Anchored") ?? "false") != "true" { n.say("Anchored", "non") }
+    }
+    for name in place.properties(t.id) {
+        if for_itself(name) || (t.block && ["CFrame", "size", "Color3uint8", "Material", "Transparency", "shape", "Anchored"].to_vec().contains(name)) { continue }
+        if name == "Tags" {
+            let data = place.bytes(t.id, name) ?? []
+            if !data.is_empty() { n.tags = [x.clone() for x in std.text.from_utf8_lossy(data).split("\0") if !x.is_empty()] }
+            continue
+        }
+        if name == "AttributesSerialize" {
+            let data = place.bytes(t.id, name) ?? []
+            if data.is_empty() { continue }
+            let .Some(all) = attributes(data) else { fail Bad { reason: "$full : un attribut n'a pas d'écriture ici" } }
+            for (k, v) in all { n.say("@$k", v) }
+            continue
+        }
+        let kind = place.kind(t.id, name) ?? ""
+        let value = place.get(t.id, name) ?? "?"
+        if kind == "Ref" {
+            if value == "nil" { continue }
+            let to = place.find(value) ?? -1
+            let found = ""
+            for other in l.all { if other.id == to { found = std.text.join(other.path, "/") } }
+            if found.is_empty() { if to == l.id { continue }; fail Bad { reason: "$full : $name montre $value, hors du modèle" } }
+            n.say(name, "@$found")
+            continue
+        }
+        if name == "CFrame" && rbxl.usual_kind(t.class_name, "CFrame") == "CFrame" {
+            let .Some(f) = frame_of(value) else { continue }
+            if spot(f.p) != "0 0 0" { n.say("Position", spot(f.p)) }
+            if !degrees_of(f.m).is_empty() { n.say("Angle", degrees_of(f.m)) }
+            continue
+        }
+        if place.is_usual(t.id, name) { continue }
+        if value == "?" {
+            if (place.bytes(t.id, name) ?? [1u8]).is_empty() { continue }
+            fail Bad { reason: "$full : $name n'a pas d'écriture en texte" }
+        }
+        // These words are read as something else in a file of pieces.
+        n.say(name, if value.starts_with("@") || value.trim() != value { fail Bad { reason: "$full : $name commence ou finit par un signe réservé" } } else { sealed(value) })
+    }
+    n
+}
+
+priv fn common(a: Look, b: Look) -> u64 {
+    let n: u64 = 0
+    for t in a.all { if b.at.lookup(std.text.join(t.path, "/")) is .Some(k) && b.all[k].class_name == t.class_name { n += 1 } }
+    n
+}
+
+// The frame that puts `home`, seen from the block `anchor` of the first copy, on another copy.
+priv fn carried(a: Frame, b: Frame, home: Frame) -> Frame { b.then(a.back()).then(home) }
+
+priv fn off(a: Frame, b: Frame) -> f64 {
+    let most = 0.0f64
+    for k in 0u64..3 { most = std.num.max(most, (a.p[k] - b.p[k]).abs()) }
+    for k in 0u64..9 { most = std.num.max(most, (a.m[k] - b.m[k]).abs()) }
+    most
+}
+
+priv fn flat(l: Look, place: rbxl.Place, home: Frame) -> Vec<(str, Node)> fails { Bad } { [(std.text.join(l.all[i].path, "/"), l.node(place, i, home)?) for i in 0..l.all.len()] }
+
+// Hang every object under the one that holds it.
+priv fn hung(all: Vec<(str, Node)>, above: str) -> Vec<Node> {
+    let out = Vec.new<Node>()
+    for (path, n) in all {
+        let cut: Option<u64> = try path.rfind("/")
+        let up = if cut is .Some(c) { path[0..c].clone() } else { "" }
+        if up != above { continue }
+        let one = n.clone()
+        one.below = hung(all, path)
+        out.push(one)
+    }
+    out
+}
+
+priv fn differs(name: str, a: str, b: str) -> bool {
+    if a == b { return false }
+    if name != "Position" && name != "Size" && name != "Angle" { return true }
+    let (x, y) = (vector(a) ?? [0.0, 0.0, 0.0], vector(b) ?? [0.0, 0.0, 0.0])
+    for k in 0u64..3 {
+        let d = (x[k] - y[k]).abs()
+        if name == "Angle" && d > 180.0 { d = 360.0 - d }
+        if d > 0.02 { return true }
+    }
+    false
+}
+
+// The lines under the pose of a copy: what is not as in the piece.
+priv fn told_apart(first: Vec<(str, Node)>, other: Vec<(str, Node)>, above: Vec<Node>) -> Vec<str> fails { Bad } {
+    let out = Vec.new<str>()
+    let (here, there) = (Map.new<str, Node>(), Map.new<str, Node>())
+    for (p, n) in first { here.insert(p.clone(), n.clone()) }
+    for (p, n) in other { there.insert(p.clone(), n.clone()) }
+    let gone = Set.new<str>()
+    for (p, n) in first {
+        let cut: Option<u64> = try p.rfind("/")
+        let up = if cut is .Some(c) { p[0..c].clone() } else { "" }
+        if gone.contains(up) { let _ = gone.insert(p.clone()); continue }
+        let .Some(m) = there.lookup(p) else { let _ = gone.insert(p.clone()); out.push("enleve ${quoted(p)}"); continue }
+        if m.of != n.of { fail Bad { reason: "$p est un ${m.of}, et un ${n.of} dans la pièce" } }
+        if m.tags != n.tags { fail Bad { reason: "$p a d'autres étiquettes" } }
+        for a in n.props { if m.said(a.name).is_none() {
+            let back = match a.name.clone() { "Color" => GREY.clone(), "Angle" => "0 0 0", "Material" => "Plastic", "Transparency" => "0", "Shape" => "block", "Anchored" => "oui", _ => fail Bad { reason: "$p n'a plus ${a.name}" } }
+            out.push("change ${quoted(p)} ${short_name(a.name)} $back")
+        } }
+        for b in m.props { if differs(b.name, b.value, n.said(b.name) ?? if b.name == "Angle" { "0 0 0" } else { "" }) { out.push("change ${quoted(p)} ${short_name(b.name)} ${b.value}") } }
+    }
+    for (p, n) in other {
+        if here.contains(p) { continue }
+        let cut: Option<u64> = try p.rfind("/")
+        let up = if cut is .Some(c) { p[0..c].clone() } else { "" }
+        if !up.is_empty() && !here.contains(up) { continue }
+        let one = n.clone()
+        one.below = hung(other, p)
+        if !up.is_empty() { one.name = p.clone() }
+        for l in one.show("").lines() { out.push(l.clone()) }
+    }
+    out
+}
+
+priv fn root_words(place: rbxl.Place, id: i32) -> (Vec<(str, str)>, Vec<str>) fails { Bad } {
+    let data = place.bytes(id, "AttributesSerialize") ?? []
+    let all: Vec<(str, str)> = if data.is_empty() { [] } else { attributes(data) ?? fail Bad { reason: "un attribut n'a pas d'écriture ici" } }
+    let tags = place.bytes(id, "Tags") ?? []
+    (all, [x.clone() for x in std.text.from_utf8_lossy(tags).split("\0") if !x.is_empty()])
+}
+
+// One family: the piece from its first model, then a pose for each.
+priv fn written(place: rbxl.Place, all: Vec<Look>, taken: Set<str>) -> Option<Family> {
+    let first = all[0].clone()
+    // The biggest block that every copy has holds the copies together.
+    let (anchor, best) = ("", 0.0f64)
+    for t in first.all {
+        if !t.block || t.volume <= best { continue }
+        let path = std.text.join(t.path, "/")
+        let missing = false
+        for l in all { if l.at.lookup(path) is .Some(k) && l.all[k].block { continue }; missing = true }
+        if !missing { anchor = path; best = t.volume }
+    }
+    if anchor.is_empty() { return .None }
+    let a = first.all[first.at.lookup(anchor)?].frame
+    let (low, high) = ([1.0e18f64, 1.0e18, 1.0e18], [-1.0e18f64, -1.0e18, -1.0e18])
+    for t in first.all { if t.block {
+        let size = vector(place.get(t.id, "size") ?? "") ?? [0.0, 0.0, 0.0]
+        for k in 0u64..3 {
+            let h = ((t.frame.m[k * 3] * size[0]).abs() + (t.frame.m[k * 3 + 1] * size[1]).abs() + (t.frame.m[k * 3 + 2] * size[2]).abs()) / 2.0
+            low[k] = std.num.min(low[k], t.frame.p[k] - h)
+            high[k] = std.num.max(high[k], t.frame.p[k] + h)
+        }
+    } }
+    // On the ground, in the middle, and straight when the model only turns about the vertical.
+    let home = Frame { p: [(low[0] + high[0]) / 2.0, low[1], (low[2] + high[2]) / 2.0], m: if (a.m[4] - 1.0).abs() < 1.0e-5 { a.m } else { STILL.m }, s: 1.0, turned: true }
+    let name = game.spell_id(place.name(first.id))
+    if name.is_empty() || !well_named(name) { name = "Piece" }
+    let (base, n) = (name.clone(), 2u64)
+    while taken.contains(name) { name = "$base$n"; n += 1 }
+    let out = Family { name: name.clone(), paths: [], same: 0, objects: first.all.len() + 1, piece: "", poses: [], left: [] }
+    let parts = flat(first, place, home) catch { Bad { reason } => { out.left.push("${place.path(first.id)} : $reason"); return .Some(out) } }
+    let (said, tags) = root_words(place, first.id) catch { Bad { reason } => { out.left.push("${place.path(first.id)} : $reason"); return .Some(out) } }
+    for (k, v) in said { if setting_name(k) { out.piece.push("reglage $k $v\n") } }
+    if !tags.is_empty() { out.piece.push("etiquette ${std.text.join(tags, " ")}\n") }
+    for node in hung(parts, "") { out.piece.push(node.show("")) }
+    let used = Set.new<str>()
+    for l in all {
+        let path = place.path(l.id)
+        try {
+            let b = l.all[l.at.lookup(anchor) ?? 0].frame
+            let here = carried(a, b, home)
+            let (own, marks) = root_words(place, l.id)?
+            if marks != tags { fail Bad { reason: "d'autres étiquettes" } }
+            let lines = if l.id == first.id { [] } else { told_apart(parts, flat(l, place, here)?, [])? }
+            if lines.len() > parts.len() + 2 { fail Bad { reason: "trop différent : ${lines.len()} lignes pour ${parts.len()} objets" } }
+            let extra = Vec.new<str>()
+            for (k, v) in own {
+                let was = ""
+                for (x, y) in said { if x == k { was = y.clone() } }
+                if setting_name(k) && !was.is_empty() { if was != v { if kind_of(was) != kind_of(v) { fail Bad { reason: "$k n'est plus ${kind_of(was).word()}" } }; lines.push("$k $v") } } else { extra.push("@$k $v") }
+            }
+            for (k, _) in said { if setting_name(k) { let kept = false; for (x, _) in own { if x == k { kept = true } }; if !kept { fail Bad { reason: "l'attribut $k manque" } } } }
+            let plain = place.name(l.id).replace("/", "%2F").replace("$$", "S").replace("=", "_").trim()
+            if plain.is_empty() { plain = name.clone() }
+            let (pose, k) = (plain.clone(), 2u64)
+            while !used.insert(pose.clone()) { pose = "${plain}_$k"; k += 1 }
+            let angle = degrees_of(here.m)
+            let turn = if angle.is_empty() { "" } else { " ${std.text.join(angle_words(angle)?, " ")}" }
+            let text = "piece $name ${quoted(pose)} ${spot(here.p)}${if turn == " " { "" } else { turn }}\n"
+            if lines.is_empty() { out.same += 1 }
+            for x in lines { text.push("  $x\n") }
+            for x in extra { text.push("  $x\n") }
+            out.poses.push(text)
+            out.paths.push(path.clone())
+        } catch { Bad { reason } => out.left.push("$path : $reason") }
+    }
+    .Some(out)
+}
+
+// What Roblox gives a block that says no colour.
+priv const GREY: str = "#A3A2A5"
+
+// Nobody is moved by more than this, in studs.
+priv const CLOSE: f64 = 0.03
+
+/// Do the poses give back the blocks of the models, one by one? The first that does not.
+pub fn proved(place: rbxl.Place, f: Family) -> str {
+    let l = library([File { path: "pieces/${f.name}.piece", text: f.piece.clone() }])
+    let s = l.map(File { path: "maps/A.pieces", text: std.text.join(f.poses, "") })
+    if !l.issues().is_empty() { return "${l.issues()[0].path} ligne ${l.issues()[0].line} : ${l.issues()[0].message}" }
+    let back = rbxlx.parse("<roblox version=\"4\">\n<Item class=\"Workspace\" referent=\"W\"><Properties><string name=\"Name\">Workspace</string></Properties>\n${l.items(s, "M")}</Item></roblox>") catch { rbxl.Bad { reason } => return reason }
+    let root = back.find("Workspace") ?? return "rien"
+    let made = back.children(root)
+    for i in 0..made.len() {
+        let old = watched(place, place.find(f.paths[i]) ?? return f.paths[i].clone())
+        let new = watched(back, made[i])
+        if old.all.len() != new.all.len() { return "${f.paths[i]} : ${new.all.len()} objets au lieu de ${old.all.len()}" }
+        for t in old.all {
+            let .Some(k) = new.at.lookup(std.text.join(t.path, "/")) else { return "${f.paths[i]} : ${std.text.join(t.path, "/")} manque" }
+            let n = new.all[k]
+            if n.class_name != t.class_name || (t.block && off(t.frame, n.frame) > CLOSE) { return "${f.paths[i]} : ${std.text.join(t.path, "/")} n'est pas à sa place" }
+            for name in place.properties(t.id) {
+                if for_itself(name) || name == "CFrame" || name == "size" || name == "AttributesSerialize" || (place.kind(t.id, name) ?? "") == "Ref" { continue }
+                if place.get(t.id, name) != back.get(n.id, name) && !(place.is_usual(t.id, name) && back.get(n.id, name).is_none()) && !(back.is_usual(n.id, name) && place.is_usual(t.id, name)) { return "${f.paths[i]} : ${std.text.join(t.path, "/")} a un autre $name" }
+            }
+        }
+    }
+    ""
+}
+
+/// The families of a place, the one that saves most first. `taken`: names of pieces already there.
+pub fn families(place: rbxl.Place, taken: Vec<str>) -> Vec<Family> {
+    let all = Vec.new<Look>()
+    for id in place.all() {
+        if place.class_name(id) != "Model" || !place.path(id).starts_with("Workspace/") { continue }
+        let l = watched(place, id)
+        let solid = [t.id for t in l.all if t.block].len()
+        if l.all.len() >= 2 && l.all.len() <= 2000 && solid > 0 { all.push(l) }
+    }
+    // The same names first, then look-alikes: seven objects out of ten.
+    let groups = Map.new<str, Vec<u64>>()
+    for i in 0..all.len() { groups.push_entry(all[i].sign.clone(), i) }
+    let lists = [groups.lookup(k) ?? [] for k in groups.keys_view()]
+    lists.sort_by { (a: Vec<u64>, b: Vec<u64>) -> std.Ordering => b.len().cmp(a.len()) }
+    let merged = Vec.new<Vec<u64>>()
+    for g in lists {
+        let home: Option<u64> = .None
+        for k in 0..std.num.min(merged.len(), 400) {
+            let (i, j) = (merged[k][0], g[0])
+            let (a, b) = (all[i].all.len(), all[j].all.len())
+            if a * 2 < b || b * 2 < a { continue }
+            if common(all[i], all[j]) * 20 >= (a + b) * 7 { home = .Some(k); break }
+        }
+        if home is .Some(k) { for i in g { merged[k].push(i) } } else { merged.push(g.clone()) }
+    }
+    let many = [g.clone() for g in merged if g.len() > 1]
+    many.sort_by { (a: Vec<u64>, b: Vec<u64>) -> std.Ordering => ((b.len() - 1) * all[b[0]].all.len()).cmp((a.len() - 1) * all[a[0]].all.len()) }
+    let out = Vec.new<Family>()
+    let names = Set.new<str>()
+    for t in taken { let _ = names.insert(t.clone()) }
+    // What is inside a copy is already told by it.
+    let covered = Vec.new<str>()
+    for g in many {
+        let looks = Vec.new<Look>()
+        for i in g {
+            let (path, free) = (place.path(all[i].id), true)
+            for c in covered { if path.starts_with("$c/") || c.starts_with("$path/") || c == path { free = false; break } }
+            if free { looks.push(all[i].clone()) }
+        }
+        if looks.len() < 2 { continue }
+        let .Some(f) = written(place, looks, names) else { continue }
+        if f.poses.len() < 2 { if !f.left.is_empty() { f.poses = []; f.paths = []; out.push(f) }; continue }
+        let why = proved(place, f)
+        if !why.is_empty() { f.left.push("rien n'est proposé : $why"); f.poses = []; f.paths = []; f.same = 0 }
+        else { let _ = names.insert(f.name.clone()); for p in f.paths { covered.push(p.clone()) } }
+        out.push(f)
+    }
+    out
+}
