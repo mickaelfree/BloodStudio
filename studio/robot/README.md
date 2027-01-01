@@ -4,6 +4,7 @@
 studio robot JEU                        le rapport, en français
 studio robot JEU --json                 le même, pour `studio note`
 studio robot JEU --preuves DOSSIER      pour chaque défaut : une partie, son histoire, une image
+studio robot JEU --journal              avant le rapport, chaque action du joueur honnête, avec sa seconde
 studio robot JEU --partie FICHIER       rejoue une de ces parties : le défaut est-il encore là ?
 bash tests/studio_robot.sh [DOSSIER]    les épreuves ; rapports dans DOSSIER
 ```
@@ -21,7 +22,10 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 7. Un autre joueur arrive avec un client modifié, et cent pièces : clics à 4000 studs, quarante demandes au même instant, seize mauvaises valeurs à chaque place de chaque RemoteEvent et RemoteFunction. Si le serveur s'arrête, la partie est rejouée jusque-là et le robot passe au suivant.
 8. Deux joueurs recommencent ensemble : l'un agit pendant que l'autre attend, ils prennent le même objet au même instant, se frappent, échangent, puis l'un part et un inconnu arrive.
 
-Les deux dernières visites jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
+9. Le curieux, qui connaît le jeu par la première visite, change **une seule chose à la fois**, avec un nouveau joueur à chaque essai : payer avec exactement le prix, avec un de moins, deux fois, jusqu'au sac plein ; mourir ; écrire un code deux fois ; repasser sur une vieille étape ; partir trois secondes.
+10. Deux amis jouent tout le jeu : ce que l'un paie, l'autre le reçoit-il ? Le classement suit-il ? Un échange changé après l'accord ? Et quand l'un part au milieu d'une manche ?
+
+Les quatre dernières visites jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
 
 `secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Une attente est coupée en pas d'une seconde : le simulateur arrête un jeu qui calcule plus de trois secondes dans un pas. Repères sur quatre cœurs : 0,2 s pour CoinRush, 6 s avec tous les kits, 4 à 8 s pour une course ou un obby complet, 19 s pour une grande arène pleine d'ennemis.
 
@@ -53,6 +57,14 @@ Le robot tient un journal dans les mots d'une partie. Il en retire des actions, 
 | `#robot screen NOM L H` | la fenêtre a cette taille |
 
 `studio play` comprend aussi les trois premiers : le robot essaie d'abord ces lignes sans `#robot`, et garde cette forme quand elle montre le défaut.
+
+## Ce que le jeu promet
+
+Le robot lit les textes de l'écran, des panneaux et des boutons de la carte (`words.blood`) : un prix, un gain, une durée, `3 / 10`, « une seule fois », « un seul à la fois ». Il n'accuse que si le jeu se contredit : ce qu'il écrit contre ce qui arrive, ou le même geste qui ne donne plus la même chose quand rien ne l'explique. Une remise, un hasard, une durée ou une règle écrite (« tout repart à zéro », « stock : 1 ») le font taire.
+
+- **Une phrase n'est pas un objet.** Un jeu peut garder ses textes dans les attributs du joueur : les recevoir n'est pas être servi.
+- **L'argent peut être ailleurs que dans le score.** Si le cadeau du robot disparaît au premier gain, il gagne la somme en jouant, comme un vrai joueur.
+- **Un refus s'écoute.** « Approche-toi de l'étal » : il va près de l'étal et recommence. Un compte qui avance (`95 / 100`) : il insiste.
 
 ## Ce qui compte comme accessible
 
@@ -102,6 +114,24 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `sauvegarde-partagee` | grave | un inconnu arrive avec le score d'un autre |
 | `expulse` `sans-corps` `mort-sans-retour` | grave | le joueur honnête ne peut pas jouer |
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
+| `prix-menteur` `gain-menteur` | grave | le prix ou le gain écrit n'est pas celui qui arrive, aussi au troisième achat |
+| `prix-refuse` `achat-double` | grave | avoir exactement le prix ne suffit pas ; racheter ce qu'on a déjà prend l'argent pour rien |
+| `promesse-vide` | grave | vitesse, gains doublés, durée, soin ou prime promis, et rien ne vient |
+| `perdu-en-mourant` `gain-apres-mort` `bouton-mort` | grave, moyen | ce qu'une mort enlève sans le dire, ce qu'elle multiplie, les boutons qu'elle rend muets |
+| `code-repete` `cadeau-repete` | grave | un code ou un cadeau « une seule fois », repris tout de suite ou au retour |
+| `etape-reculee` `etape-oubliee` | grave | une vieille étape efface les suivantes ; une étape « gardée » renvoie au départ |
+| `objet-fantome` `vente-sans-fin` `arrivee-repayee` `toujours-le-meme` | grave | payé sans rien refaire : un objet déjà pris, une vente de rien, une arrivée sans course, le même endroit quand il en faut trois |
+| `stock-negatif` `limite-depassee` `record-perdu` | grave, moyen | une recette prend ce qu'on n'a pas ; le sac déborde ; un record remplacé par un plus mauvais |
+| `elimine-qui-joue` `plus-d-un` | grave | éliminé, et l'on gagne encore ; « un seul par joueur », et l'on en prend trois |
+| `mauvais-objet` | grave | le bouton de la poule donne le mouton |
+| `ecran-d-un-autre` `etat-pas-recu` | grave | un écran montre l'argent d'un autre ; qui arrive en cours de route ne voit pas où l'on en est |
+| `bonus-cumule` `absence-fausse` `attente-sans-fin` | grave | « un seul à la fois » qui s'ajoute ; une absence payée trop ; « reviens dans 20 s » pour toujours |
+| `sauvegarde-ecrasee` `place-jamais-rendue` | grave | partir pendant le chargement efface tout ; ceux qui sont partis gardent leur place |
+| `recompense-volee` `objet-vole` | grave | seul l'écran vérifie : un client menteur a la prime à 0 / 5, ou l'objet jamais payé |
+| `donne-a-un-autre` `un-seul-servi` `cadeau-perdu` | grave | l'un paie et l'autre est servi ; le deuxième n'a plus droit à rien ; un envoi perdu quand l'ami part |
+| `classement-faux` `compte-fantome` | grave | 9 devant 12 ; un joueur parti compté encore debout |
+| `echange-trompeur` `abri-perce` | grave | l'offre change après l'accord ; on est blessé là où c'est promis impossible |
+| `affichage-faux` `texte-casse` `compteur-negatif` | moyen | l'écran ne suit plus le nombre, montre `nil`, ou descend sous zéro |
 | `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute |
 | `valeur-cassee` | moyen | un script du serveur s'arrête quand un client ment |
 | `attente-infinie` | moyen | `WaitForChild` sur ce qui n'arrive jamais |
@@ -124,9 +154,33 @@ Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors
 | `route.blood` `fight.blood` | les parcours, puis les combats |
 | `cheat.blood` `pair.blood` | le tricheur, puis deux joueurs |
 | `acts.blood` `again.blood` `prove.blood` `picture.blood` | le journal, la réduction, la preuve, l'image |
+| `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
+| `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
+| `friends.blood` | les deux amis |
 | `report.blood` | texte et JSON |
 
-Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis la taille de l'épreuve dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire. Dans `prove_tests.blood`, `CURES` corrige un jeu et vérifie que la preuve se tait.
+Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis la taille de l'épreuve dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire. Une promesse : une faute d'une ligne dans `tests/robot/promesses/fautes.txt`, sur un des jeux sains de `promesses/jeux` ; `promises_tests.blood` demande que la faute soit trouvée et que le jeu sain reste silencieux. Dans `prove_tests.blood`, `CURES` corrige un jeu et vérifie que la preuve se tait.
+
+## Ce qu'il vaut sur un jeu qu'il n'a jamais vu
+
+Cinq lots de 26 jeux écrits par quelqu'un d'autre : 10 défauts, leurs 10 jumeaux sains, 6 jeux sains qui ont l'air bizarres. Chaque lot est mesuré **une fois, avant d'apprendre dessus**. « Trouvé » : pour la bonne raison. « Accusé » : un jeu sain avec une alerte grave ou moyenne.
+
+| Lot neuf | Robot d'avant | Robot au moment de la mesure |
+| --- | --- | --- |
+| 1 | 0 trouvé sur 10, 10 accusés sur 16 | pas mesuré |
+| 2 | 0, 6 accusés | 0, 6 accusés |
+| 3 | 3, 9 accusés | 4, 1 accusé |
+| 4 | 4, 10 accusés | 4, 4 accusés |
+| 5 | 1, 6 accusés | 1, 4 accusés |
+
+Une fois appris, le même lot donne 5 à 10 défauts et aucun jeu sain accusé : ce n'est **pas** une mesure. Le robot accuse donc moitié moins à tort, mais ne trouve presque pas mieux ce qu'il n'a jamais vu : chaque jeu se trompe à sa façon, et chaque règle neuve attrape surtout le cas qui l'a fait écrire.
+
+Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
+
+- **Ce qui demande de comprendre une phrase.** « Tout vendre sauf les pierres gardées » vend les pierres gardées ; le poissonnier « achète aussi celui qu'on tient à la main », et le refuse.
+- **Un but presque atteint.** Sept chouettes sur huit, car deux portent le même nom : rien ne dit s'il en manque une ou si le robot l'a ratée.
+- **Une règle propre à un genre.** Le drapeau qui devait rentrer à la mort du porteur.
+- **Le goût.** Trop long, trop laid, injuste.
 
 ## Limites
 
@@ -137,7 +191,6 @@ Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa 
 - `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.
 - À deux, deux coéquipiers payés ensemble ne sont pas un défaut, et un tir entre coéquipiers n'est pas signalé. Un échange n'est mené au bout que s'il se fait par des boutons. Un coup donné par le contact d'une arme n'est essayé que contre les ennemis, pas entre joueurs.
 - L'état d'un client qui remonte au serveur n'est pas cherché : le simulateur partage encore les objets entre les deux (`clients-isoles`).
-- Un script qui garde l'ancien écran après une mort (`ResetOnSpawn`) rend les boutons muets : le robot ne le dit pas encore.
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
 - Si le simulateur s'arrête sans donner de raison (mémoire, ou cinq minutes de calcul), le robot dit `jeu-arrete` sans savoir laquelle.
