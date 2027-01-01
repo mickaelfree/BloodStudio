@@ -70,3 +70,45 @@ Limites : un seul personnage, debout, de face, entier, sur un fond uni ; un vêt
 ## Poids
 
 La plus lourde : 53 blocs avec son corps. Vingt des plus lourdes : 1060 blocs et 49 720 faces, comptées avec les formes de notre rendu. Roblox a les siennes, et aucun téléphone n'a été mesuré.
+
+## Des créatures par centaines
+
+```sh
+studio perso creatures                                         l'aide et un exemple de fiche
+studio perso creatures mots                                    tous les mots
+studio perso creatures exemples/menagerie.creatures DOSSIER    200 créatures, une douzaine de secondes
+studio perso creatures DESSIN.png DOSSIER [--profil]           une créature depuis un dessin à soi
+studio perso creatures --gestes kits/pets/code/shared/CreaturesGestes.blood   après un changement de gestes.blood
+```
+
+```
+serie Ménagerie                          creature Veilleur des Braises
+  familles pattes oiseau dragon slime      famille dragon
+  elements feu glace nature ombre          element feu
+  rangs 5                                  rang 5 sur 5
+  formes 2      la bête et sa grande       forme 2
+  graine 7                                 corps cou    cornes belier    queue massue
+```
+
+Une ligne par mot. Onze familles : pattes oiseau poisson dragon slime insecte golem plante serpent esprit boule. Ce qui n'est pas dit est choisi par la graine. Deux silhouettes noires, de côté et de face, qui partagent plus de 90 % (`ressemblance`) : la créature est refaite. Un commun est nu et terne ; un légendaire a quatre ailes, des cornes, une parure sur le dos et autour de la tête, et ce qui flotte autour.
+
+| Fichier | Pour quoi |
+| --- | --- |
+| `planche.png`, `planche-blocs.png` | à regarder d'abord : les modèles, puis ce que le jeu montre sans modèle envoyé |
+| `vues/` | avec `--vues` : quatre côtés, coup, deux pas, vol, repas, sommeil |
+| `glb/` | un modèle par créature : douze os et six mouvements |
+| `couleur-1.png`, `dur-1.png`, `metal-1.png`, `feu-1.png` | les images partagées, jusqu'à 256 créatures chacune |
+| `CreaturesCatalogue*.blood` | à copier dans `code/shared` d'un jeu qui a le kit `pets` |
+| `heros/creatures/` | les mêmes pour le kit `heros`, qui dessine les ennemis |
+| `numeros.txt`, `creatures.rbxm` | noter les numéros de Roblox, relancer : le dossier `Creatures3D` est prêt pour `ReplicatedStorage` |
+| `icones/`, `icones-N.png`, `serie.json` | images de 256 et planches ; faces, points, voisine la plus proche |
+
+Dans `PetsSettings` : `Creature: "fox"` pour un pet ; `Creatures: Table { Element: "feu" }` à la place de `Pets` pour un œuf entier, chances et gains selon le rang. Trois pareilles deviennent la grande forme.
+
+Un dessin : fond uni, une seule bête entière. Il est gonflé comme une peluche, avec ses couleurs ; le dos est celui de la face, sans les yeux. Deux pattes vues séparées bougent ; le reste va d'un bloc et ses yeux ne se ferment pas.
+
+Limites : `studio anim` ne connaît que le corps humain ; les bêtes prennent ses calculs et les vagues des fiches `.creature`, dans `gestes.blood`. Le `.glb` et `creatures.rbxm` n'ont jamais été ouverts dans Roblox. Les silhouettes sont comparées entre elles, pas à celles d'autres jeux.
+
+## Des tenues par dizaines
+
+`studio perso tenues exemples/garderobe.garderobe DOSSIER` : quarante tenues, chacune passée par les contrôles ci-dessus, en deux secondes. Copier `HerosTenues.blood` dans `code/shared`, coller `HerosSettings.txt` dans `Tenues`. Pour garder les créatures du kit, mettre d'abord `kits/heros/creatures` dans DOSSIER. Une cinquantaine au plus : un script de Roblox tient 200 000 lettres.
