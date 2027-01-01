@@ -2,15 +2,27 @@
 
 ```sh
 build/studio pixel recettes            # ce que les recettes savent dessiner, leurs réglages, les rampes
+build/studio pixel gestes              # les gestes, et les modes de fusion des calques
 build/studio pixel JEU                 # les planches de JEU/pixels/
 build/studio pixel JEU NOM             # planche, coordonnées, aperçu, défauts
 build/studio pixel JEU NOM --code      # écrit aussi code/shared/PlancheNOM.blood pour le kit
-build/studio pixel JEU NOM --fige DESSIN   # le dessin d'une recette en lettres, à retoucher
+build/studio pixel JEU NOM --fige DESSIN            # un dessin de recette ou d'os en lettres, à retoucher
+build/studio pixel JEU NOM --pelure DESSIN          # chaque image, l'avant en rouge, l'après en bleu
+build/studio pixel JEU NOM --vers DESSIN.aseprite   # avec ses calques ; .pxo aussi
+build/studio pixel JEU NOM --ecrans                 # la scène de l'aperçu sur les écrans de `studio ux`
+build/studio pixel peint JEU NOM DESSIN 'calque main' 'trait 2 2 9 2 or4' 'annule'
+build/studio pixel photo JEU NOM IMAGE… --taille 48 48 [--couleurs 16] [--rampes or,mer] [--trame 4] [--contour] [--fond]
+build/studio pixel compare DESSIN.png MODELE.png [COTE-A-COTE.png]
+build/studio pixel apprend vieux/*.png              # les rampes d'un jeu qui existe, à mettre en tête de fiche
+build/studio pixel lit heros.aseprite [APERCU.png]
+build/studio pixel convertit heros.aseprite heros.pxo
 ```
+
+À la main, dans la fenêtre : `build/studio desk JEU`, Plus, Pixel art. Mêmes gestes, même fichier.
 
 Dans `JEU/build/pixels/` : `NOM.png` à envoyer sur Roblox (puis `NOM-2.png`…, 1024 pixels au plus), `NOM-grand.png` et `NOM-apercu.png` (animé) à regarder, `NOM.json`.
 
-Rien n'est flou : un pixel prend une seule couleur de la palette, et chaque direction est dessinée, jamais tournée. Même fichier, mêmes octets.
+Rien n'est flou : un pixel prend une seule couleur de la palette. Une direction d'une recette est dessinée, jamais tournée. Même fichier, mêmes octets.
 
 ## Un fichier `pixels/NOM.pixel`
 
@@ -32,10 +44,12 @@ dessin coque
   anime houle 6 vitesse 8        sans cette ligne : tous les mouvements de la recette
   ancre drapeau 30 12 fixe       [MOUVEMENT [NUMÉRO]] [direction N] à la fin
   seul b                         cette couleur peut être un pixel isolé
-  calque retouche                par-dessus la recette ; `dessous` : derrière
+  calque retouche mode multiplie opacite 60     par-dessus ; `dessous` : derrière
     image houle 2 direction 3    sans rien : toutes les images ; la dernière qui convient gagne
 |......ab......|
     fichier voile.png            une image d'un autre logiciel, à la taille du dessin
+  effet contour contour          un geste sur l'image entière, calques mêlés
+  serre                          deux images pareilles n'en font qu'une sur la planche
 
 apercu 112 96 x6 6               largeur, hauteur, agrandissement, secondes
   pose mer partout joue houle
@@ -44,13 +58,95 @@ apercu 112 96 x6 6               largeur, hauteur, agrandissement, secondes
   pose tourelle sur coque tourelle tourne 6 joue tir
 ```
 
-Exemples : [`kits/pixel/pixels/`](../../kits/pixel/pixels), à copier dans le dossier `pixels/` du jeu.
+Exemples : [`kits/pixel/pixels/`](../../kits/pixel/pixels), à copier dans le dossier `pixels/` du jeu ; [`exemples/Atelier.pixel`](exemples/Atelier.pixel) montre tout ce qui suit.
+
+### Dessiner par gestes
+
+Sous une `image`, un geste par ligne, dans l'ordre, mêlés aux lettres si l'on veut. `C` est une lettre, un nom (`mer3`, `contour`) ou `-` pour rien.
+
+| Geste | |
+| --- | --- |
+| `point`, `trait … epais 3`, `courbe`, `rectangle … plein`, `ovale … plein`, `polygone`, `remplir` | formes |
+| `symetrie verticale` | tout ce qui suit se répète ; `horizontale`, `quatre`, `diagonale`, `non` ; `verticale 7.5` : entre deux pixels |
+| `degrade X Y L H RAMPE bas trame 4` | d'un bout de la rampe à l'autre, avec une trame de 2 ou 4 |
+| `ombre force 2 par_couleur` | arrondit les aplats d'après `lumiere` ; chaque pixel reste dans la rampe de sa couleur |
+| `contour C`, `tombe X Y C` | un trait autour, `dedans` ou `coins` ; une ombre portée |
+| `texte X Y C Bonjour` | la police du studio, français compris |
+| `tourne DEGRES`, `miroir`, `deplace`, `copie`, `gomme`, `remplace A par B` | sans flou ni couleur nouvelle |
+| `reduit RAMPE…` | ramène à ces rampes, sans pixel isolé |
+
+Un calque a un des 23 modes d'Aseprite et de Pixelorama. Le résultat prend la couleur la plus proche de la palette.
+
+### Un squelette
+
+```
+  os cuisse_g 20 27 20 34        du bout qui tourne vers l'autre ; un parent à la fin
+  os tibia_g 20 34 20 41 cuisse_g
+  calque jambe os cuisse_g       ce calque tourne avec cet os
+  allure marche 8 vitesse 10     course 6 ; `ample 70` : de plus petits pas
+  anime salut 4
+  cle salut 1 bras_g -150        degrés, comme une montre ; [DX DY]
+```
+
+`allure` reconnaît `torse tete cuisse_ tibia_ pied_ bras_ avant_`, puis `g` ou `d`. Le corps regarde à droite. En marche, le pied le plus bas touche toujours le sol.
+
+### Carreaux, cadres, lettres
+
+- `carreaux 47` ou `16`, puis cinq images `image modele 1` à `5` : coin, bords de gauche et de droite, bords du haut et du bas, creux, plein. Dans l'aperçu : `plan DESSIN X Y`, puis des lignes `|##.#|`.
+- `etire GAUCHE HAUT DROITE BAS` : ce qui ne s'étire pas. Aperçu : `pose cadre 4 4 taille 60 26`, `pose jauge 4 4 part 0.6`.
+- `police blanc5` : 163 signes. Une police à soi : `signes ABC…`, une image par signe. Aperçu : `pose mots 4 4 ecrit Été`.
+
+### Aseprite et Pixelorama
+
+```
+dessin heros
+  source heros.aseprite calques corps,tete     ou `sans notes` ; .pxo aussi
+```
+
+Chaque étiquette devient un mouvement, avec la durée de chaque image et son aller-retour. Une tranche à pivot devient une ancre (`pied` : le pied du dessin) ; une tranche à neuf pièces, un cadre. Enregistrer dans l'autre logiciel, puis refaire la planche : rien d'autre.
+
+`lit` et `convertit` disent dans `perdu` ce qui n'a pas de place dans l'autre format.
+
+## Photo, rendu, faux pixel art
+
+`photo` prend une image ou une suite. Chaque carré garde la couleur qui le couvre le plus, jamais la moyenne de deux. Les images d'une suite ont le même cadre et la même palette, et un pixel qui ne change presque pas garde sa couleur : `tenus` les compte. Sans `--taille`, il cherche la grille d'un dessin agrandi et flou, et rend ses vrais pixels.
+
+`compare` dit ce qui manque, le plus visible d'abord : silhouette, valeurs, couleurs, zones vides. Rouge : il manque ; bleu : en trop ; jaune : vide. Il mesure, il ne juge pas le goût.
 
 ## Défauts
 
 `hors_palette`, `ancrage` (une ancre `fixe` qui bouge) et `planche` (trop grande) sont graves : réponse `ok: false`. `pixel_isole`, `contraste` et `coupe` sont à regarder.
 
+## Ce que font les autres, et nous
+
+Lu le 1er janvier 2027 : Pixelorama 9328f96e et Platelet dbdaadc3 (MIT), la description publique du format d'Aseprite (`docs/ase-file-specs.md` à 7a2e5d1f ; son code n'est pas libre et n'a pas été lu).
+
+| Ce qu'ils savent faire | Utile à Roblox ? | Chez nous | Preuve |
+| --- | --- | --- | --- |
+| `.aseprite` : calques, groupes, images liées, durées, étiquettes, palette, carreaux, tranches, notes | oui | lu et écrit | `art_tests` ; les 10 fichiers d'essai d'Aseprite lus, réécrits, mêmes pixels |
+| `.pxo` : les mêmes | oui | lu (versions 1 à 8) et écrit | `art_tests` ; 3 exemples de Pixelorama ; ses carreaux dessinés comme lui, pixel pour pixel |
+| 23 modes de fusion, masque d'écrêtage, ordre par image | oui | faits | « the modes give the numbers of the note of the W3C » |
+| Planche et table, ancres, script qui joue | oui | fait, doublons serrés, durées gardées | « the kit turns, fires… in a game without Roblox » |
+| Dessiner : formes, symétrie, remplir, dégradé tramé | oui | 20 gestes, texte ou souris | `draw_tests`, `studio/desk/pixels_tests` |
+| Ombre, contour, ombre portée, réduction à une palette | oui | faits | « a shadow stays in the ramp » |
+| Tourner sans abîmer (cleanEdge, RotSprite) | oui | agrandi 8 fois, puis relu | « a turned drawing keeps its colours » |
+| Pelure, lecture, étiquettes | oui | fait | image et fenêtre |
+| Carreaux automatiques | oui | 16 et 47 depuis cinq images | « five pictures make 47 tiles » |
+| Tous les côtés et tous les gestes d'une forme (Platelet) | oui | recettes, 32 directions | `pixel_tests` |
+| Comparer à une image modèle (Platelet) | oui | `compare` | « a drawing beside its model » |
+| Apprendre un style d'images (Platelet) | oui | `apprend` : les rampes, et s'il y a un contour | « the ramps of a game are learned » |
+| Effets de calque animés de Pixelorama | un peu | dits dans `perdu` : les appliquer dans Pixelorama d'abord | `lit` |
+| Calques 3D et son de Pixelorama | non : Roblox a les siens | dits dans `perdu` | `lit` |
+| Carreaux en losange et hexagone | non : le kit pose des carrés | refusés, avec la raison | — |
+| `.psd`, `.kra`, `.ora`, `.piskel` | peu : ces logiciels écrivent des PNG | non lus | — |
+| Pression du stylet, pinceaux, perspective, règles | non : la fiche garde des gestes simples | non | — |
+| Profil de couleurs ICC | non : Roblox lit du sRGB | lu comme sRGB, et dit | — |
+
 ## Limites
 
+- Aucun fichier écrit ici n'a été ouvert dans Aseprite ni Pixelorama : ils ne sont pas sur la machine d'essai. La preuve est notre relecture, et leur description.
+- Une fusion peut différer d'une unité sur 255 de celle d'Aseprite : il compte en entiers, nous suivons la formule du W3C.
+- `--ecrans` calcule, il ne regarde pas un téléphone. À 2,6 ou 1,5 pixels par point, une ligne sur cinq ou sur deux est plus large d'un pixel d'écran ; Roblox ne dit pas ce nombre à un jeu.
+- Une planche a 250 couleurs au plus, celles du studio comprises : il en reste 163 pour un fichier d'un autre logiciel.
 - De trois quarts, une tourelle posée devant une cabine est toujours montrée par-dessus elle, même quand le bateau s'éloigne. Vu du dessus, pas de problème.
 - `studio ux` ne dessine pas les images d'un jeu : regarder l'aperçu.

@@ -73,7 +73,8 @@ bool bs_project_run(int32_t kind, const uint8_t *root, size_t rn, const uint8_t 
     // A periodic update never waits behind other work.
     if (kind == BS_RUN_SYNC && running) return false;
     g_autofree char *dir = copy_text(root, rn), *word = copy_text(verb, vn);
-    const char *args[] = {word, dir, NULL};
+    g_auto(GStrv) words = g_strsplit(word, " ", 3);
+    const char *args[] = {words[0], dir, words[1], words[1] ? words[2] : NULL, NULL};
     return bs_run_studio(kind, args, dir, NULL);
 }
 
@@ -133,7 +134,8 @@ static void code_back(GtkButton *button, gpointer data) {
 
 static void code_saved(GtkButton *button, gpointer data) {
     (void)button; (void)data;
-    if (code_modified()) post(126, 0, 0, 0);
+    // With nothing to save, it sends to Git what the window has just shown.
+    post(126, 0, 0, 0);
 }
 
 static void code_build(void) {

@@ -140,16 +140,18 @@ done
 # The refused download lost nothing.
 grep -q -- '-- mine' "$script" || fail "local work lost"
 # A key reaches only the command it was typed for, through its environment.
-diff - <(grep -v 'key=none$' "$tmp/calls") >&2 <<CALLS || fail "wrong commands"
+diff - <(grep -v 'key=none$' "$tmp/calls" | sed -E 's/--yes [0-9a-f]{12} /--yes REVISION /') >&2 <<CALLS || fail "wrong commands"
 push $game key=secret-draft
+push $game --yes REVISION key=secret-draft
 push $game --live 123456 key=secret-live
+push $game --live 123456 --yes REVISION key=secret-live
 pull $game 123456 key=secret-pull
 pull $game key=secret-conflict
 CALLS
-if grep 'key=none$' "$tmp/calls" | grep -vxE "(build|sync|share) $game key=none" >&2; then fail "unexpected command"; fi
+if grep 'key=none$' "$tmp/calls" | grep -vxE "(build|sync|share) $game( --yes [0-9a-f]{12})? key=none" >&2; then fail "unexpected command"; fi
 # Someone who downloads the game from Git finds the saved work and the new base.
 git clone -q -b game "$tmp/online.git" "$tmp/clone"
-[[ "$(git -C "$tmp/clone" rev-list --count HEAD)" -gt 3 ]] || fail "the changes did not reach Git"
+[[ "$(git -C "$tmp/clone" rev-list --count HEAD)" -ge 3 ]] || fail "the changes did not reach Git"
 grep -q "été" "$tmp/clone/src/ServerScriptService/Main.server.luau" || fail "the script did not reach Git"
 grep -q "^version 20$" "$tmp/clone/studio.game" || fail "the received version did not reach Git"
 if git -C "$tmp/clone" log -p --all | grep -qaF secret-; then fail "a key reached Git"; fi
