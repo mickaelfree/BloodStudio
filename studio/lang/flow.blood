@@ -22,6 +22,9 @@ pub struct Shown {
     pub texts: Vec<Found>
     /// Texts without a word, whose holes hold some: `{1} {2}`.
     pub joints: Vec<str>
+    /// Pieces that a script adds to a text, one after the other: no sentence of theirs
+    /// can be whole in another language.
+    pub glued: Vec<Found>
     /// Maybe names of the code, left out.
     pub doubts: Vec<Found>
 }
@@ -62,6 +65,8 @@ priv struct Flow {
     answers: Vec<(At, At)>          // remote, and the function that answers InvokeServer
     stored: Map<u64, Vec<At>>       // variable → what is put inside it: `all.pets[id] = one`
     boards: Vec<At>                 // parents given to an object: `line.Parent = scores`
+    grown: Set<u64>                 // variables made longer by `..=`
+    added: Set<str>                 // the pieces they receive, "file node"
     codes: Set<str>                 // words that a script uses as keys, or compares
     signs: Map<u64, At>             // variable → the value of `it.Name = …`
     homes: Map<str, Set<u64>>       // an object already asked for → the files it may come from
@@ -300,7 +305,12 @@ priv fn Flow.read(mut w: Flow, f: u64, n: u64) {
         },
         .Compound => {
             w.read_all(f, kids)
-            if text == ".." { w.assign(f, kids[0], .Value { at: At { f, n: kids[1] } }) }
+            if text == ".." {
+                w.assign(f, kids[0], .Value { at: At { f, n: kids[1] } })
+                let d = w.root_of(f, kids[0])
+                if d >= 0 { w.grown.insert(d.to_u64()) }
+                let _ = w.added.insert("$f ${kids[1]}")
+            }
         },
         .ForNum => {
             w.read_all(f, kids[1..kids.len() - 1].to_vec())
@@ -824,15 +834,113 @@ priv fn Flow.pieces(w: Flow, at: At, mut out: Vec<u64>) {
     if node.kind == .Binary && node.text == ".." { for k in node.kids { w.pieces(At { f: at.f, n: k }, mut out) } } else { out.push(at.n) }
 }
 
-// A text with values inside.
+// What a piece of a sentence may say, when it is only words written in the scripts:
+// `if n > 1 then "s" else ""`, or a word of the settings. Empty when a value is inside.
+priv fn Flow.options(w: Flow, at: At, depth: u64) -> Vec<str> {
+    if at.f == VARIABLE || depth > 5 { return [] }
+    let (f, node) = (at.f, w.node(at))
+    match node.kind {
+        .Str => [node.text.clone()],
+        .Paren | .Cast => w.options(At { f, n: node.kids[0] }, depth),
+        .IfExpr => either(w.options(At { f, n: node.kids[1] }, depth + 1), w.options(At { f, n: node.kids[2] }, depth + 1)),
+        .Interp => w.options_of_all(f, node.kids, depth),
+        .Binary => {
+            if node.text == ".." { let parts = Vec.new<u64>(); w.pieces(at, mut parts); return w.options_of_all(f, parts, depth) }
+            if node.text != "or" { return [] }
+            // `n > 1 and "s" or ""`
+            let first = w.node(At { f, n: node.kids[0] })
+            let left = if first.kind == .Binary && first.text == "and" { first.kids[1] } else { node.kids[0] }
+            either(w.options(At { f, n: left }, depth + 1), w.options(At { f, n: node.kids[1] }, depth + 1))
+        },
+        .Name => {
+            let d = w.decl[f][at.n]
+            if d < 0 || w.grown.contains(d.to_u64()) { return [] }
+            let out = Vec.new<str>()
+            for s in w.sources[d.to_u64()] {
+                let .Value { at: from } = s else { return [] }
+                // `local word` before its choice says nothing.
+                if w.node(from).kind == .Nil { continue }
+                let more = w.options(from, depth + 1)
+                if more.is_empty() { return [] }
+                for one in more { if !out.contains(one) { out.push(one.clone()) } }
+            }
+            out
+        },
+        .Field => {
+            let d = w.root_of(f, node.kids[0])
+            if d < 0 || w.node(At { f, n: node.kids[0] }).kind != .Name || w.sources[d.to_u64()].len() != 1 { return [] }
+            let .Value { at: from } = w.sources[d.to_u64()][0] else { return [] }
+            let (files, out) = (w.required(from), Vec.new<str>())
+            for one in w.fields.lookup(node.text) ?? [] { if files.contains(one.f) { if w.node(one).kind != .Str { return [] }; out.push(w.node(one).text.clone()) } }
+            if out.len() == 1 { out } else { [] }
+        },
+        _ => [],
+    }
+}
+
+priv fn either(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    if a.is_empty() || b.is_empty() { return [] }
+    let out = a.clone()
+    for one in b { if !out.contains(one) { out.push(one.clone()) } }
+    out
+}
+
+priv fn Flow.options_of_all(w: Flow, f: u64, parts: Vec<u64>, depth: u64) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for p in parts { out = each_with(out, w.options(At { f, n: p }, depth + 1)) }
+    out
+}
+
+// Every start with every end; nothing when there are too many.
+priv fn each_with(starts: Vec<str>, ends: Vec<str>) -> Vec<str> {
+    if starts.len() * ends.len() > 16 { return [] }
+    let out = Vec.new<str>()
+    for a in starts { for b in ends { out.push("$a$b") } }
+    out
+}
+
+// Words for a place in a sentence, which another language may write elsewhere. An
+// empty list: they stand alone (`Shop`), or hold a value.
+priv fn Flow.fragments(w: Flow, at: At) -> Vec<str> {
+    let all = w.options(at, 0)
+    for one in all { if is_fragment(one) { return all } }
+    []
+}
+
+// A text with values inside. A piece that is no text by itself is written in the
+// sentence, which then is whole in the table: `{1} player` and `{1} players`.
 priv fn Flow.holed(mut w: Flow, at: At, parts: Vec<u64>, direct: bool) {
-    let (text, hole) = ("", 0u64)
+    let (texts, hole): (Vec<str>, u64) = ([""], 0)
+    let values = Vec.new<u64>()
     for p in parts {
         let node = w.node(At { f: at.f, n: p })
-        if node.kind == .Str { text.push(node.text) } else { hole += 1; text.push("{$hole}") }
+        let words: Vec<str> = if node.kind == .Str { [node.text.clone()].to_vec() } else { w.fragments(At { f: at.f, n: p }) }
+        let longer = if words.is_empty() { [] } else { each_with(texts, words) }
+        if longer.is_empty() { hole += 1; values.push(p); texts = [("$t{$hole}") for t in texts] } else { texts = longer }
     }
-    w.tell(at, text, direct)
-    for p in parts { if w.node(At { f: at.f, n: p }).kind != .Str { w.show(At { f: at.f, n: p }, false) } }
+    for text in texts { w.tell(at, text, direct) }
+    for p in values { w.show(At { f: at.f, n: p }, false) }
+}
+
+// `string.format("%d player%s", n, if n > 1 then "s" else "")`: the same, for a format
+// written right there. Says whether it did.
+priv fn Flow.format_whole(mut w: Flow, at: At, text: u64, args: Vec<u64>) -> bool {
+    let f = at.f
+    if w.node(At { f, n: text }).kind != .Str { return false }
+    let pieces = format_pieces(w.node(At { f, n: text }).text)
+    let (texts, some, place): (Vec<str>, bool, u64) = ([""], false, 0)
+    let values = Vec.new<u64>()
+    for piece in pieces {
+        if !piece.1 { texts = ["$t${piece.0}" for t in texts]; continue }
+        let words = if place < args.len() && piece.0 == "%s" { w.fragments(At { f, n: args[place] }) } else { [] }
+        let longer = if words.is_empty() { [] } else { each_with(texts, [one.replace("%", "%%") for one in words]) }
+        if longer.is_empty() { texts = ["$t${piece.0}" for t in texts]; if place < args.len() { values.push(args[place]) } } else { texts = longer; some = true }
+        place += 1
+    }
+    if !some { return false }
+    for one in texts { w.tell(At { f, n: text }, from_format(one), false) }
+    for v in values { w.show(At { f, n: v }, false) }
+    true
 }
 
 priv fn Flow.is_object(w: Flow, at: At) -> bool {
@@ -902,6 +1010,12 @@ priv fn Flow.show_call(mut w: Flow, at: At) {
         return
     }
     if has(MAKERS, name) && (w.decl[f][object] < 0 || holder.is_empty()) {
+        if name == "format" {
+            // `("%d left"):format(n)` and `string.format("%d left", n)`
+            let own = if w.node(At { f, n: object }).kind == .Paren { w.node(At { f, n: object }).kids[0] } else { object }
+            if holder == "string" && !args.is_empty() { if w.format_whole(at, args[0], args[1..args.len()].to_vec()) { return } }
+            else if holder.is_empty() && w.format_whole(at, own, args) { return }
+        }
         if name == "concat" && args.len() > 1 && w.node(At { f, n: args[1] }).kind == .Str {
             let sign = w.node(At { f, n: args[1] }).text.clone()
             w.joint("{1}$sign{2}")
@@ -926,6 +1040,9 @@ priv fn Flow.tell(mut w: Flow, at: At, text: str, direct: bool) {
     let script = w.scripts[at.f]
     if is_spare(script, at.n) { return }
     let found = Found { text: text.clone(), key: key_of(script, at.n), path: script.path.clone(), line: script.tree.nodes[at.n].line, via: w.way() }
+    let piece = false
+    for a in w.trail { if w.added.contains("${a.f} ${a.n}") { piece = true } }
+    if piece { w.out.glued.push(Found { text: text.clone(), key: "", path: found.path.clone(), line: found.line, via: [] }) }
     if !direct && is_doubtful(text) && (text.contains("_") || text.contains(".") || w.codes.contains(text)) { w.out.doubts.push(found) } else { w.out.texts.push(found) }
 }
 
@@ -1053,7 +1170,7 @@ pub fn script(path: str, move tree: convert.Tree) -> Script {
 pub fn shown(scripts: [Script]) -> Shown {
     let w = Flow {
         scripts, sources: [], decl: [], funcs: [], of_decl: Map.new(), rests: Map.new(), methods: Map.new(), of_node: Map.new(), fields: Map.new(), loose: [], from_loose: Map.new(), attrs: [], called_so: []
-        uses: [], sends: [], answers: [], modules: Map.new(), near: [], needs_of: [], wired: [], titles: Map.new(), stored: Map.new(), boards: [], codes: Set.new(), signs: Map.new(), homes: Map.new(), seeds: [], names: [], inside: [], seen: Set.new(), trail: [], frames: [], out: Shown { texts: [], joints: [], doubts: [] }
+        uses: [], sends: [], answers: [], modules: Map.new(), near: [], needs_of: [], wired: [], titles: Map.new(), stored: Map.new(), boards: [], grown: Set.new(), added: Set.new(), codes: Set.new(), signs: Map.new(), homes: Map.new(), seeds: [], names: [], inside: [], seen: Set.new(), trail: [], frames: [], out: Shown { texts: [], joints: [], glued: [], doubts: [] }
     }
     for f in 0..scripts.len() {
         w.decl.push(Vec.filled<i64>(scripts[f].tree.nodes.len(), -1))
