@@ -10,7 +10,7 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 |---|---|---|---|
 | Language: names, `def`, lists, lambdas, slices, `if`, `;`, `assert`, `del`, `checkpoint`, text joins, numbers, `did you mean` | yes | done | `original_tests`, `lang_tests` |
 | Shapes: box cyl cone sphere icosphere torus pipe revolve tube arc_tube sweep loft thread gear | yes | done | the same, `words` |
-| Shapes: ellipsoid capsule text3d facets sheet heightfield hull merge bevel_gear worm nurbs_surface conform | yes | done; `heightfield` takes rows of numbers, not a picture | the same |
+| Shapes: ellipsoid capsule text3d facets sheet heightfield hull merge bevel_gear worm nurbs_surface conform | yes | done; `heightfield` also takes a grey picture (16 bits too), a table or a map grid, and cuts it in tiles | the same, `src/heights_tests.blood` |
 | Flat drawing: `rect2d` … `lens`, `fillet2d chamfer2d offset2d union2d cut2d intersect2d` | yes | done, exact | the same |
 | `add cut intersect` with lists | yes | done, exact: none of the 879 texts and none of our 136 models falls back to small cubes | `exact_tests` |
 | `smooth_add smooth_cut smooth_intersect` | yes: bodies, rocks | done | `original_tests` |
