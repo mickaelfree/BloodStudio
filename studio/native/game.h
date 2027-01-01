@@ -316,6 +316,12 @@ static gboolean play_step(gpointer data) {
 
 // The full picture (full_view.h) in the edited place, in a play, and the choice
 // between it and the boxes.
+// Where the full picture stands, for a test that waited too long.
+static void full_told(int waited, const FullView *v) {
+    if (waited != 1490) return;
+    g_print("step %d: program %d, given up %d, shown %d, drawing %d for %d ms, pictures %d, missing %d, detail %.2f, output %s\n", test_step, v->child != NULL, v->gave_up,
+            v->shown, v->drawing, (int)((g_get_monotonic_time() - v->asked) / 1000), (int)v->pictures, v->missing, v->detail, gtk_label_get_text(GTK_LABEL(message)));
+}
 static bool in_output(const char *text) {
     for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w))
         if (gtk_widget_get_visible(w) && strstr(gtk_label_get_text(GTK_LABEL(w)), text)) return true;
@@ -334,7 +340,7 @@ static bool copy_seen(void) {
     if (!live.frame) return false;
     int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame);
     const uint8_t *row = cairo_image_surface_get_data(live.frame) + (size_t)(h * 0.215) * (size_t)cairo_image_surface_get_stride(live.frame);
-    const uint8_t *mid = row + (size_t)(w * 0.4096) * 4, *side = row + (size_t)(w * 0.3935) * 4;
+    const uint8_t *mid = row + (size_t)(w * 0.5 - h * 0.238) * 4, *side = row + (size_t)(w * 0.5 - h * 0.281) * 4;
     return mid[2] > 120 && mid[1] < 90 && side[1] > 150;
 }
 static gboolean full_step(gpointer data) {
@@ -347,6 +353,7 @@ static gboolean full_step(gpointer data) {
     int before = test_step;
     FullView *edit = &full[FULL_EDIT], *play = &full[FULL_PLAY];
     void *v = bs_binary_current();
+    full_told(wait, live_on ? play : edit);
     switch (test_step) {
     case 0:
         if (!v || !project_view || !said("Jeu Roblox ouvert")) break;
@@ -390,8 +397,8 @@ static gboolean full_step(gpointer data) {
         g_print("full: %" G_GINT64_FORMAT " pictures of the play in 2 s\n", play->pictures - pictures);
         require_test(play->shown && play->pictures > pictures, "the play moves in full");
         require_test(light_seen(), "a part removed at the start is not drawn");
-        require_test(copy_seen(), "a copy made by a script has the form of its model");
         if (!test_capture("full-play.png")) break;
+        require_test(copy_seen(), "a copy made by a script has the form of its model");
         require_test(live_pressed(GDK_KEY_s, 0), "walk");
         since = now;
         test_step = 9;
@@ -437,6 +444,7 @@ static gboolean download_step(gpointer data) {
     static int wait;
     require_test(++wait < 1500, "download test timeout");
     FullView *edit = &full[FULL_EDIT];
+    full_told(wait, edit);
     if (test_step == 0) {
         if (!bs_binary_current() || !project_view || !edit->shown || edit->missing < 0) return G_SOURCE_CONTINUE;
         require_test(edit->missing == 2, "two files are missing");
@@ -501,6 +509,7 @@ static gboolean scene_step(gpointer data) {
     static int64_t before;
     require_test(++wait < 1500, "scene test timeout");
     FullView *v = &full[FULL_SCENE];
+    full_told(wait, v);
     bool idle = v->shown && !v->drawing && g_queue_is_empty(&queue);
     float w = (float)gtk_widget_get_width(canvas), h = (float)gtk_widget_get_height(canvas);
     switch (test_step) {

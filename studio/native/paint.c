@@ -11,9 +11,16 @@
 static cairo_surface_t *frame, *sky;
 static cairo_t *brush;
 static BsDepthFrame depth_frame;
-// The full picture behind this frame, with what is needed to fill a face with it.
-extern cairo_surface_t *bs_backdrop(void); // full_view.h
+// The full picture behind this frame, which also fills the faces.
 static cairo_pattern_t *backdrop;
+static cairo_surface_t *next_backdrop;
+
+// For the next frame only: see backdrop.blood.
+void bs_backdrop(cairo_surface_t *picture);
+void bs_backdrop(cairo_surface_t *picture) {
+    if (next_backdrop) cairo_surface_destroy(next_backdrop);
+    next_backdrop = picture ? cairo_surface_reference(picture) : NULL;
+}
 
 void bs_end(void) {
     g_clear_pointer(&brush, cairo_destroy);
@@ -81,11 +88,12 @@ void bs_begin(int32_t w, int32_t h, float up, float back) {
     brush = cairo_create(frame);
     cairo_set_line_join(brush, CAIRO_LINE_JOIN_ROUND);
     cairo_set_line_cap(brush, CAIRO_LINE_CAP_ROUND);
-    cairo_surface_t *picture = bs_backdrop();
+    cairo_surface_t *picture = g_steal_pointer(&next_backdrop);
     if (!picture) { draw_sky(w, h, up, back); return; }
-    backdrop = cairo_pattern_create_for_surface(picture);
     cairo_matrix_t fit;
     cairo_matrix_init_scale(&fit, (double)cairo_image_surface_get_width(picture) / w, (double)cairo_image_surface_get_height(picture) / h);
+    backdrop = cairo_pattern_create_for_surface(picture);
+    cairo_surface_destroy(picture);
     cairo_pattern_set_matrix(backdrop, &fit);
     cairo_pattern_set_extend(backdrop, CAIRO_EXTEND_PAD);
     cairo_pattern_set_filter(backdrop, CAIRO_FILTER_BILINEAR);

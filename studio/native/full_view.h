@@ -25,6 +25,7 @@ typedef struct {
     bool gave_up;
     char *last, *next;     // the last order to draw, and one that waits
     gint64 asked;
+    guint sized;
     int late, total, missing;
     int64_t pictures;
 } FullView;
@@ -33,7 +34,6 @@ typedef struct {
 enum { FULL_EDIT, FULL_PLAY, FULL_SCENE, FULL_VIEWS };
 static FullView full[FULL_VIEWS] = { { .place = -1, .detail = 1 }, { .place = -1, .detail = 1 }, { .place = -1, .detail = 1 } };
 static cairo_surface_t *full_scene; // the picture under the blocks of a new game
-static bool full_scene_used;
 static GtkWidget *full_choice, *full_get;
 static bool full_fast, full_insists, full_downloading;
 
@@ -49,13 +49,7 @@ static char *full_file(void) { return g_build_filename(g_get_user_config_dir(), 
 static FullView *full_now(void) { return &full[live_on ? FULL_PLAY : binary_dock ? FULL_EDIT : FULL_SCENE]; }
 static FullView *full_of(int32_t field) { return &full[field == 36 ? FULL_SCENE : field - 32]; }
 
-// For the frame that Blood starts now, once: see backdrop.blood.
-cairo_surface_t *bs_backdrop(void);
-cairo_surface_t *bs_backdrop(void) {
-    bool used = full_scene_used;
-    full_scene_used = false;
-    return used ? full_scene : NULL;
-}
+extern void bs_backdrop(cairo_surface_t *picture); // paint.c
 
 static void full_label(void) {
     if (!full_choice) return;
@@ -236,7 +230,8 @@ static void full_line(GObject *source, GAsyncResult *result, gpointer data) {
         v->missing = done ? atoi(words[3]) : -1;
         full_label();
         // The same view again, with what came.
-        if (v->last) { g_autofree char *order = g_strdup(v->last); full_draw(v, order); }
+        const char *latest = v->next ? v->next : v->last;
+        if (latest) { g_autofree char *order = g_strdup(latest); full_draw(v, order); }
     } else if (n >= 2 && !strcmp(words[0], "wants")) {
         if (!strcmp(words[1], "0")) v->missing = 0; // and no "read" will come
     } else if (n >= 2 && !strcmp(words[0], "fail")) {
@@ -265,6 +260,21 @@ static void full_size(FullView *v, int *w, int *h, int *scale) {
     if (live.view) *scale = gtk_widget_get_scale_factor(live.view);
 }
 
+// The view had no size yet when its first picture was asked for. Blood asks
+// again when it has one: the field of view depends on it.
+static gboolean full_sized(gpointer data) {
+    FullView *v = data;
+    int w, h, scale;
+    full_size(v, &w, &h, &scale);
+    if (v->child && (w < 1 || h < 1)) return G_SOURCE_CONTINUE;
+    v->sized = 0;
+    if (!v->child) return G_SOURCE_REMOVE;
+    v->changed = true;
+    if (v == &full[FULL_EDIT]) bs_binary_full_changed();
+    if (v == &full[FULL_SCENE]) post(156, 0, 0, 0);
+    return G_SOURCE_REMOVE;
+}
+
 // `order` is where the eye is. Only the last one waits.
 static void full_draw(FullView *v, const char *order) {
     if (!v->child) return;
@@ -275,7 +285,10 @@ static void full_draw(FullView *v, const char *order) {
     }
     int w, h, scale;
     full_size(v, &w, &h, &scale);
-    if (w < 1 || h < 1) return;
+    if (w < 1 || h < 1) {
+        if (!v->sized) v->sized = g_timeout_add(50, full_sized, v);
+        return;
+    }
     double k = fmin(scale * v->detail, sqrt((double)FULL_PIXELS / ((double)w * h)));
     v->w = MAX(1, (int)(w * k));
     v->h = MAX(1, (int)(h * k));
@@ -320,7 +333,7 @@ static void full_open_file(FullView *v, const char *path) {
 // full_state, or lines for the program as they are.
 static void full_set(FullView *v, const uint8_t *text, size_t n) {
     if (n == 4 && !memcmp(text, "seen", 4)) { v->resend = v->changed = false; return; }
-    if (n == 3 && !memcmp(text, "use", 3)) { full_scene_used = true; return; }
+    if (n == 3 && !memcmp(text, "use", 3)) { bs_backdrop(full_scene); return; }
     if (!v->child || !n) return;
     if (n > 5 && !memcmp(text, "draw\t", 5)) {
         g_autofree char *order = copy_text(text + 5, n - 5);
