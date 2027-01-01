@@ -1,40 +1,43 @@
-# BloodStudio Agents
+# agents : plusieurs IA sur un jeu, et ce qu'elles ont changé
 
-[Start with Jump Lab](../docs/AGENTS.md) · [MCP protocol](protocol.mjs) · [Project operations](workspace.mjs) · [Browser UI](ui.mjs) · [CLI](bloodstudio.mjs)
-
-The Linux desktop build also supports [render_photo](../docs/PHOTO.md) in isolated workspaces. By default the MCP response contains file metadata. Start a scoped client with `--photo-preview` and request `preview: true` to include a reduced PNG. The tool has no upload operation.
-
-Give each agent its own Rojo working copy. Review the changes in Luau, build locally and playtest the resulting place before publishing.
-
-## Translate Blood into Luau over MCP
-
-The local stdio server offers `transpile_blood` when the selected native BloodStudio CLI passes a translation probe at initialization. It also offers the `audio_*` tools when `bloodstudio-audio` passes a presets probe. Reconnect after rebuilding the CLI. The portable kit works without this tool. The tool is hidden with `--portable`, `--rustudio`, a missing executable or an older checker.
-
-Send one to eight functions in the [supported Blood gameplay subset](../studio/transpile/README.md), at most 8,192 UTF-8 bytes. For example, these are the arguments for `tools/call`.
-
-```json
-{
-  "name": "transpile_blood",
-  "arguments": {
-    "source": "namespace gameplay\npub fn armor(hit: i32) -> i32 { return hit - 5 }"
-  }
-}
-```
-
-The result contains the generated local Luau functions in `structuredContent.luau`. Only the source string goes to the CLI on standard input. The operation has no workspace or path argument, writes no files and runs no gameplay code. It is also available in scoped and read-only sessions. Review the result before any separate edit. Invalid input returns an error without partial code.
-
-## Evaluate and check meshes
-
-When `build/sculta-blood` or `SCULTA_BLOOD` answers `--version`, the same server also offers mesh tools. `--portable` hides them. Read-only sessions keep `sculta_eval`, `sculta_check`, `sculta_weights` and `blender_status`. Writable sessions also get `sculta_import`, `sculta_rig`, `sculta_animate` and `blender_mesh`. Paths stay project-relative. Parent traversal, absolute paths and symbolic links are rejected.
-
-`sculta_eval` takes Sculta source of at most 256 KiB and returns the native JSON observation. Optional `scene` and `preview` strings are `"true"` or `"false"`. The CLI reads that source from standard input:
+L'ancien serveur Node qui vivait ici est remplacé par [`build/studio mcp`](../studio/mcp/README.md). Il reste ce que ce serveur-là ne fait pas : comparer deux copies.
 
 ```sh
-node agents/bloodstudio.mjs mesh eval < model.sculta
-node agents/bloodstudio.mjs mesh check model.obj
-node agents/bloodstudio.mjs mesh blender-status
-node agents/bloodstudio.mjs mesh rig biped --out biped.glb
-node agents/bloodstudio.mjs mesh weights walker
+cd agents && blood build --release copies.main --opt 2 -o ../build/bloodstudio-copies
+build/bloodstudio-copies JEU COPIE_A COPIE_B
 ```
 
-If the current Blood binary has no `import` or `check` command, those tools return a clear error. `blender_mesh` calls `tools/mesh_pipeline.py` and skips when Blender is not installed.
+Une IA fait sa copie avec l'outil `copy`, y travaille, et cette commande dit qui a changé quoi depuis le jeu de départ. Rien n'est écrit, rien n'est réuni : on reprend soi-même ce qu'on garde.
+
+La réponse est une ligne de JSON, 64 Ko au plus :
+
+- `changes`, `conflicts` : combien de fichiers ont changé, et combien ont été changés différemment des deux côtés.
+- `files` : les conflits d'abord. `who` vaut `A`, `B`, `les deux pareil` ou `conflit` ; `a` et `b` valent `pareil`, `ajouté`, `retiré` ou `changé`. `from_a` et `to_a` donnent la première ligne qui diffère, avant et après ; `from_b` et `to_b` de même. Un fichier qui n'est pas un texte donne ses octets.
+- `more` : combien de fichiers changés ne sont pas montrés.
+- `revision` : change dès qu'un octet change dans un des trois dossiers.
+
+Code 0, ou 2 avec `error` : deux fois le même dossier, un dossier sans `studio.game` ni `*.project.json`, un lien, un lien dur, plus de 25 000 fichiers ou de 256 Mio. `build/` et ce qui commence par un point sont laissés de côté. Une lettre invisible, ou qui retourne le texte, est écrite avec son numéro.
+
+## Preuves
+
+`cd agents && blood test`, après `make game-tools`. Huit épreuves sur la comparaison. Quatre lancent `studio mcp` et gardent ce que seules les épreuves de Node montraient : les octets d'un fichier Windows, trois IA à la fois, un projet Rojo jusqu'à la partie jouée, une image abîmée. S'il manque un programme, l'épreuve écrit `IGNORÉ`, avec `--show-output` : ce n'est pas une réussite.
+
+## Où sont passées les épreuves de Node
+
+| Fichier de `tests/` | Ce qu'il montrait est maintenant dans |
+| --- | --- |
+| `protocol`, `portable` | `studio/mcp` : `era_tests`, `safety_tests`, `client_tests`, `node_tests` |
+| `workspace` | `studio/mcp/safety_tests` ; ici, `promises_tests` ; la lecture d'un projet, `studio/rojo` |
+| `compare` | ici, `compare_tests` |
+| `transpile-mcp` | `studio/temoins/transpile_tests`, et l'exemple du registre de `studio/mcp` |
+| `photo` | `studio/temoins/photo_tests` ; ici, `promises_tests` |
+| `mesh-mcp`, `audio-mcp`, `art-mcp`, `ui-mcp` | `studio/mcp/register_tests`, `studio/temoins` |
+| `drafts` | rien : la liste `bloodstudio.drafts.json` n'existe plus, `copy` prend tout le jeu |
+| `export-xml`, `ui` | rien : la page web n'existe plus ; `build/studio desk` ouvre un jeu à la main |
+
+## Différences avec Node
+
+- `compare.mjs` savait si le jeu avait changé **depuis** la copie. Ici la comparaison se fait avec le jeu d'aujourd'hui : un changement fait dans le jeu après les copies est vu comme `les deux pareil`.
+- `copy` enlève de `studio.game` les lignes `place` et `version` : elles sont vues comme `les deux pareil`.
+- `render_photo` de Node refusait de remplacer une image. Celui d'ici la refait, et l'enlève avant de travailler : si le travail est refusé, l'ancienne n'est plus là.
+- La copie se fait une à la fois pour un même jeu. La deuxième IA reçoit « Recommencer ensuite ».
