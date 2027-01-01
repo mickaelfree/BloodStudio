@@ -850,8 +850,7 @@ echo "ok   the six screens with all the kits, and a client that lies"
 }
 
 # Every screen with the money, then with every kit in a film: the home comes
-# first, a gift and a result wait for their turn, and a quest sees the shop. The
-# heap of `studio play` has no room for every screen with every kit.
+# first, a gift and a result wait for their turn, and a quest sees the shop.
 every() {
 local g="$tmp/Every" file word; "$studio" new "$g" >/dev/null; rm "$g"/play/*
 "$studio" add "$g" monnaie >/dev/null; rm -f "$g"/play/*
@@ -889,6 +888,9 @@ for file in "$root"/kits/*/kit.txt; do
   word="$(basename "$(dirname "$file")")"; case "$word" in echange | quetes) continue;; esac
   "$studio" add "$g" "$word" >"$tmp/every.out" 2>&1 || stop "the kit $word beside every screen" "$tmp/every.out"
 done; rm -f "$g"/play/*
+# Two visits with all of it.
+printf 'join Ana\nwait 30\nleave Ana\nwait 5\njoin Ana\nwait 10\nexpect-text Ana Accueil.Scene.Titre.Texte MON JEU\n' >"$g/play/Visits.play"
+"$studio" play "$g" >"$tmp/every.out" || stop "two visits with every screen and every kit" "$tmp/every.out"
 printf 'size 844 390\nset Energie 60\nset Experience 30\nstep 3\nshot arrivee\nclick Accueil.Scene.Jouer\nstep 1\nclick Recompense.Scene.Fermer\nstep 1\nshot jeu\nsize 390 844\nstep 1\nshot jeu-debout\nsize 1920 1080\nstep 1\nshot jeu-grand\nset OpenPanel Magasin\nstep 1\nfire FinMontrer\nstep 1\nclick Magasin.Scene.Fermer\nstep 2\nshot fin\n' >"$tmp/Every.film"
 "$styles" "$g" --film "$tmp/Every.film" "$tmp/every" >"$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"
 grep -q '"problems":\[\]' "$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"

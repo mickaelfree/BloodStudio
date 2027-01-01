@@ -91,7 +91,6 @@ Un écran que seul un script du jeu ouvre a un petit script d'essai dans `essais
 
 ## Limites
 
-- `studio play` a une mémoire limitée : les onze écrans avec tous les kits ne tiennent pas dans une partie. Les onze avec `monnaie` tiennent. `studio ux` et `--film` n'ont pas cette limite.
 - Essayé dans le simulateur de Blood Studio, pas encore dans Roblox.
 - Le simulateur partage les attributs écrits par un client avec le serveur ; Roblox ne le fait pas.
 - Les polices sont des versions proches et libres de celles de Roblox : une coupure de ligne peut changer un peu.
