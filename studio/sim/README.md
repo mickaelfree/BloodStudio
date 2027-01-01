@@ -259,7 +259,11 @@ Les pages citées dans cette partie sont celles où la règle est écrite ; le s
 
 **Supposé**, à notre connaissance aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
 
-**Pas encore** : dans la fenêtre, le personnage que le joueur conduit n'est ni lancé ni assis, car c'est elle qui le déplace. Un siège posé sur une pièce libre la fige tant qu'on est assis. `VehicleSeat` ne roule pas. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+**Dans la fenêtre**, c'est elle qui fait marcher, sauter et tomber le personnage de son joueur (`at`). Le simulateur en déduit sa vitesse, `FloorMaterial` et les états du `Humanoid`, et lui dit quand un script le lance (`throw`) ou l'assoit (`walk … 0`). Espace fait sortir du siège.
+
+**Un siège sur une pièce libre** tombe et roule avec elle et avec qui est assis : ils font [un seul corps](https://create.roblox.com/docs/physics/assemblies), dont le poids compte.
+
+**Pas encore** : `VehicleSeat` ne roule pas tout seul. Un personnage debout sur une pièce libre l'empêche de monter. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
 
 ### Événements différés
 
