@@ -32,7 +32,7 @@ Direction tenue partout : papier sombre plié, glace, une seule lampe chaude. Au
 2. **Un monde fait par script n'est pas compté.** `build/studio note games/GlisseAurore` répondait « carte presque vide : 4 objets visibles » et « 58 % du sol est nu » (8 points) pour un monde d'environ 7 000 blocs.
 3. **`studio make` ne dessine pas le jeu que montre `studio film`.** Même partie, même instant : les coins sont des boîtes, plus de néon ni d'aurore, une partie de la piste manque. La vignette et l'icône sont inutilisables. Commande : `build/studio make games/GlisseAurore`, puis regarder `build/media/Thumbnail.png`. À la place : `build/studio film games/GlisseAurore Vignette --still 1.5`.
 4. **`play` et `replay` se contredisent.** Même partie, même contrôle : « Départ dans 5 » pour l'un, « PARTEZ ! » pour l'autre, quand un script déplace un véhicule occupé. Contourné ici par `mine.Quiet` dans `Traineaux.blood` ; sans cette attente, `play/Retour.play` le montre.
-5. **Le robot ne finit pas.** `build/studio robot games/GlisseAurore` s'est arrêté à 300 s de calcul et l'a compté comme un défaut grave du jeu : « la partie s'est arrêtée sans rien dire ». `studio note` enlève alors 15 points. Dire « pas fini » serait juste.
+5. **Le robot ne finit pas.** Une fois, `build/studio robot games/GlisseAurore` s'est arrêté à 300 s et l'a compté comme un défaut grave du jeu : « la partie s'est arrêtée sans rien dire ». Une autre fois, arrêté à la main après 24 minutes sans réponse, à côté d'autres outils. `studio note` enlève alors 15 points. Dire « pas fini » serait juste. Donc **le robot n'a pas validé ce jeu**.
 6. **Une partie finie par `wait` est fausse sans raison.** `join Ana` puis `wait 30` donne `"ok":false`, `"failed":[]`, `"seconds":1.5` : l'attente finale est ignorée, et rien ne dit qu'il faut un contrôle.
 7. **Les kits `zones` et `vehicule` ne vont pas ensemble.** Le bouton « Aller » déplace le corps par `PivotTo` : soudé au véhicule, il est parti à x = 4516 au lieu de 1500 dans le simulateur. Lu dans le code, pas lancé : une barrière ouverte ne l'est que chez son joueur (`ZonesScreen.blood:232`), alors que le serveur y cherche un mur pour le véhicule.
 8. **Le kit `course` ne sait pas abandonner.** Passé la première porte, revenir sur la grille ne relance rien avant `Longest`. Il manque `Course.leave(player)`, ajouté ici. Et son contrôle de vitesse lit `WalkSpeed` : un véhicule passe les portes trop vite, d'où `Boost: 5`.
@@ -46,10 +46,13 @@ Direction tenue partout : papier sombre plié, glace, une seule lampe chaude. Au
 16. **`article` exige un effet.** Un objet pour les yeux, comme les traînes, ne peut pas être dans la fiche ; `balance` ne le compte donc pas.
 17. **Deux `studio replay` du même jeu en même temps** se gênent : réponses vides, sans erreur.
 
+18. **`note` joue les parties pendant que le robot tourne.** Seules, les parties passent en 39 s ; dans `note`, « Luau: time limit exceeded » a enlevé 5 points, sans dire quelle partie.
+19. **La première image de `studio mcp planche` est vide** : le monde fait par script n'est pas encore là.
+
 ## Ce qui a été long
 
 - Une image de `studio replay` : 3 à 5 s. La bande-annonce en petit : 5 min, dont 47 s de montage.
-- `studio mcp planche games/GlisseAurore Lac` : arrêté à 110 s sans image, pendant que d'autres outils tournaient.
+- `studio mcp planche games/GlisseAurore Lac` : 3 minutes, pendant que d'autres outils tournaient.
 - `studio play` ne joue pas une seule partie : il faut copier le jeu avec cette partie seule.
 - `make game-tools` : 9 minutes sur quatre cœurs.
 
@@ -61,4 +64,4 @@ Direction tenue partout : papier sombre plié, glace, une seule lampe chaude. Au
 
 ## Temps
 
-Environ une heure, et près de 90 appels d'outils. Les tokens ne sont pas connus de la session.
+Environ une heure et vingt minutes, et près de 100 appels d'outils. Les tokens ne sont pas connus de la session.
