@@ -191,6 +191,7 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ]` | pose un modèle dans un `.place` |
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
 | `add FICHIER PIECE NOM X Y Z [QUARTS, ou RX RY RZ]` | pose une pièce dans une carte `.pieces` |
+| `script NOM [serveur\|joueur\|partage] [touche\|arrivee\|boucle\|bouton\|vide] [objet=NOM]` | un nouveau script qui marche tout de suite : `code/server`, `client` ou `shared`. Les mots vont dans tout ordre ; sans eux, `vide` sur le serveur. Un nom pris (`TAKEN`) ou mal écrit (`BAD_NAME`) est refusé avec un nom qui va. Seul dans sa demande |
 | `text FICHIER EMPREINTE TEXTE` | pour les outils : un fichier entier, si son SHA-256 est encore EMPREINTE ; `-` : pas de fichier, avant ou après |
 | `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
 

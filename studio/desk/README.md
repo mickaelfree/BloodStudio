@@ -18,8 +18,8 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Geste | Souris ou doigt | Clavier |
 | --- | --- | --- |
 | Choisir | toucher l'objet, ou sa ligne | Tab jusqu'à la liste, puis Haut et Bas |
-| En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; Maj et tirer dans la scène : un cadre ; bouton En choisir plusieurs, pour le doigt | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
-| Déplacer (D) | tirer l'objet choisi ou une flèche X, Y, Z ; Maj : en hauteur | flèches, Page ; Maj : 5 studs |
+| En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; Maj et tirer dans la scène : un cadre, qui prend ce qui s'y voit en entier, jamais le sol ni le ciel ; bouton En choisir plusieurs, pour le doigt ; bouton Choisir les pareils : tous ceux faits comme lui | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
+| Déplacer (D) | tirer l'objet choisi ou une flèche X, Y, Z ; Maj : en hauteur | flèches, Page ; Maj : 5 studs ; plusieurs choisis : aussi quand la liste a la main |
 | Tourner (T) | tirer l'objet à droite ou à gauche ; boutons Gauche, Droite ; une flèche X, Y ou Z : autour d'elle | Gauche, Droite |
 | Agrandir (G) | six poignées, X Y Z et −X −Y −Z : chacune tire son côté, l'autre ne bouge pas | flèches, Page |
 | Changer le pas de l'outil : un pour la place, un pour la taille, un pour l'angle | bouton Pas, en bas de la scène | P, Maj P ; ou Ctrl K, « pas 2 », « pas taille 4 », « pas angle 15 » |
@@ -27,6 +27,8 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Régler | toucher une valeur, l'écrire ; boutons − et + dessous | Tab, Entrée ; Haut et Bas changent un nombre |
 | Caméra | tirer la scène ; bouton droit : glisser ; molette ; − + Cadrer | C cadrer, + et − ; Ctrl et flèches : tourner |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+| Revenir à un moment, ou y repartir | toucher sa ligne dans l'historique | Ctrl K, « historique », puis Tab, Entrée |
+| Un nouveau script | Plus, Nouveau script ; Nouveau, au-dessus des scripts | Ctrl K, « nouveau script », son nom, Entrée, Entrée |
 | Copier, couper, coller, même dans une autre carte ou un autre jeu | boutons Copier, Coller | Ctrl C, X, V |
 | Doubler à côté, supprimer | boutons | Ctrl D, Suppr |
 | Ajouter | bouton Ajouter, puis toucher la scène ; Maj : plusieurs | A ; flèches, T tourner, Entrée poser, Échap laisser |
@@ -68,7 +70,7 @@ Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fe
 
 Une caméra dirigée par un script (`CameraType`, `CFrame`, `FieldOfView`, `CameraSubject`) est suivie, sans à-coups entre deux réponses du jeu ; les scripts lisent celle de la fenêtre. Toucher un champ de texte permet d'y écrire : Entrée le valide, Échap le laisse, Ctrl V colle. Chaque son qui part est nommé en haut à gauche, puis dans la Console ; il ne s'entend pas.
 
-Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
+Les autres touches vont au jeu. Une erreur d'un script dit la même phrase que `studio play`, en entier, avec son fichier et sa ligne de Blood : « Monnaie.giv n'existe pas… peut-être Monnaie.give ». Voir la ligne y mène ; Laisser continue.
 
 ### Régler en jouant
 
@@ -100,6 +102,18 @@ Sans fenêtre, les mêmes ordres : `build/bloodstudio-desk --essai JEU "set code
 Un bloc, un départ, un siège, un modèle du jeu : il suit la main, puis se pose, en un seul changement. Les mots cherchés passent par `studio find` ; un modèle trouvé arrive dans la main, un morceau de jeu (`studio add`) arrive avec ses fichiers. Annuler enlève aussi ces fichiers tant que personne ne les a changés, même après avoir fermé la fenêtre ; une conversion de scripts aussi. Ils sont gardés dans `.studio/desk.json`, sur cet ordinateur seulement : quarante au plus, 64 Mio en tout, les plus anciens oubliés.
 
 Sur une pente, l'objet se penche comme le sol, à l'endroit exact de la souris ; sur un mur, il reste droit. En ligne, chaque pièce regarde le long de la ligne : une clôture se suit. En semis, chaque pièce a son angle, toujours le même pour les mêmes gestes. Rien n'est posé sur un modèle, sur un mur ou dans le vide. Soixante au plus, un seul changement, une seule annulation.
+
+### Ajouter au jeu
+
+Mon jeu, puis Ajouter au jeu ; ou Ctrl K, « ennemi », « boss », « article »… Chaque ligne que la fiche connaît, même quand le jeu n'en a aucune : les mots viennent de `studio game`, et c'est lui qui dit, sur un brouillon, si l'une va dans ce jeu. Ce qui manque autour vient avec (un boss apporte son arène, un œuf ses animaux). Elle se range après les siennes, ou dans la zone de la ligne ouverte ; son prix suit ceux déjà là et n'est jamais le leur ; la caméra va la voir. « Une de plus » suit la même règle. Une quête s'ajoute dans `QuetesSettings`. Sans fiche : script, écran, bloc, arme et morceaux prêts.
+
+### Un nouveau script
+
+Un nom, où il travaille (serveur, joueur, partagé), ce qu'il fait au départ : quand on touche un objet (celui qui est choisi), quand un joueur arrive, un bouton à l'écran, une boucle qui attend, vide. Il s'ouvre sur la ligne où l'on écrit ; Ctrl Z l'enlève tant que rien n'y est écrit. C'est une opération de `studio change`, la même au terminal et pour une IA : `build/studio change games/Mine script Porte serveur touche objet=Mur`.
+
+### L'historique
+
+Chaque chose par son nom : « Prix de Bonne hache : 600 → 900 », « Souche et 9 de plus déplacés », « Style : Pirate ». Une touche sur une ligne ramène le jeu à ce moment ; les lignes d'après restent au-dessus, plus pâles, et y repartent d'une touche.
 
 ### Chercher une commande
 
@@ -427,7 +441,9 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 - Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
-- L'historique est une liste à lire : on revient en arrière pas à pas.
+- L'historique montre seize lignes au plus ; revenir plus loin se fait par Annuler. Un script écrit dans la fenêtre n'y est pas.
+- Le cadre juge sur ce qui se voit : un objet caché derrière un mur n'est pas pris. Un bloc plat de trois studs ou plus compte pour du sol.
+- Les noms de l'historique viennent des noms courts des fichiers : les accents y manquent.
 
 ## Preuves
 
@@ -457,6 +473,8 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `first_style.blood` | un style essayé sur une copie |
 | `first_hall.blood` | la bibliothèque en images |
 | `first_todo.blood` | quoi faire maintenant |
+| `ajout.blood`, `ajout_fiche.blood` | un nouveau script ; ce que l'on ajoute à la fiche |
+| `ajout_faute.blood`, `ajout_passe.blood` | une faute en jouant ; l'historique nommé |
 | `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
 | `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
