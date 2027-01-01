@@ -185,14 +185,18 @@ priv fn shown(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env
 // Scripts and plays that still say a name that no object has any more.
 priv fn orphans(g: Game, next: Next, rows: Vec<Row>) -> Vec<str> {
     let out = Vec.new<str>()
+    // The names that are left, read once, and only if a name went.
+    let (left, read, seen) = (Set.new<str>(), false, Set.new<str>())
     for r in rows {
         let old = ""
         for p in r.before { if p.name == "Name" { old = p.value.clone() } }
-        if old.is_empty() || out.len() >= 5 || r.what == "added" { continue }
-        let alive = false
-        for p in next.pages { for t in p.things { if t.name == old { alive = true } } }
-        if next.live is .Some(l) { for id in l.all { if l.place.name(id) == old { alive = true; break } } }
-        if alive { continue }
+        if old.is_empty() || out.len() >= 5 || r.what == "added" || !seen.insert(old.clone()) { continue }
+        if !read {
+            read = true
+            for p in next.pages { for t in p.things { let _ = left.insert(t.name.clone()) } }
+            if next.live is .Some(l) { for id in l.all { let _ = left.insert(l.place.name(id)) } }
+        }
+        if left.contains(old) { continue }
         let users = Vec.new<str>()
         for p in next.pages { if (p.path.starts_with("code/") || p.path.starts_with("play/")) && says(p.text, old) { users.push(p.path.clone()) } }
         for s in g.scripts { if says(std.text.from_utf8_lossy(s.data), old) { users.push(s.path.clone()) } }
@@ -269,7 +273,7 @@ fn worked(g: Game, ops: Vec<Op>) -> Next fails { Refused } {
     let next = Next { pages: g.pages.clone(), live: g.place.clone(), touched: [], notes: [] }
     // One for a game received from Roblox, none for the others.
     let work = Vec.new<LiveWork>()
-    if g.place is .Some(live) { work.push(LiveWork { live: live.clone(), lines: [], touched: [], notes: [] }) }
+    if g.place is .Some(live) { work.push(live_work(live)) }
     let known = Set.new<str>()
     for id in used.items_view() { let _ = known.insert(id.clone()) }
     if wide_ops(ops) { return worked_wide(g, next, ops)? }
@@ -306,7 +310,7 @@ fn worked(g: Game, ops: Vec<Op>) -> Next fails { Refused } {
     for w in work {
         if w.lines.is_empty() { continue }
         edit_page(mut next.pages, w.lines)
-        let again = open_live(g.base, g.scripts_at(next.pages), next.pages, w.names(), true, g.stamp)?
+        let again = open_from(w.live.first, w.live.plain, g.base, g.scripts_at(next.pages), next.pages, w.names(), true, g.stamp)?
         let odd = same_live(w.live, again)
         if !odd.is_empty() { fail refuse("NOT_SAFE", "studio build would not do the same thing: $odd") }
         next.live = .Some(move again)
@@ -355,8 +359,9 @@ priv fn several(pages: Vec<Page>, work: Vec<LiveWork>, op: Op) -> (Vec<Op>, Vec<
     let out = Vec.new<Op>()
     for id in ids {
         if inside.contains(id) { continue }
-        let words = op.words.clone()
-        words[1] = id.clone()
+        // The list of all the ids is not copied for each of them.
+        let words: Vec<str> = [verb.clone(), id.clone()]
+        for w in op.words[2..op.words.len()] { words.push(w.clone()) }
         out.push(Op { words })
     }
     (out, ids)
@@ -391,18 +396,34 @@ priv fn perform(mut pages: Vec<Page>, mut work: Vec<LiveWork>, op: Op, mut used:
     apply(mut pages, op, mut used)?
 }
 
-fn rows_of(g: Game, next: Next) -> Vec<Row> {
+// After `most` objects of a received game, one that surely changed is only counted.
+fn rows_of(g: Game, next: Next, most: u64) -> Vec<Row> {
     let (old, new) = (all_things(g.pages), all_things(next.pages))
+    let (counted, whole) = (Vec.new<Row>(), 0u64)
     for id in next.touched {
+        // Some of the first ones may be as before in the end: twice as many are read.
+        if whole > most * 2 {
+            if g.place is .Some(a) { if next.live is .Some(b) {
+                let (x, y) = (a.by_id.lookup(id) ?? -1, b.by_id.lookup(id) ?? -1)
+                if x != -1 && y != -1 && a.place.name(x) == b.place.name(y) && a.place.parent(x) == b.place.parent(y) && a.place.surely_apart(x, b.place, y) {
+                    counted.push(Row { what: "changed", thing: Thing { id: id.clone(), class_name: "", name: "", file: BASE }, before: [], after: [] })
+                    continue
+                }
+            } }
+        }
+        whole += 1
         if g.place is .Some(l) { if l.by_id.lookup(id) is .Some(at) { old.push(l.thing(at, true)) } }
         if next.live is .Some(l) { if l.by_id.lookup(id) is .Some(at) { new.push(l.thing(at, true)) } }
     }
-    compared(old, new)
+    let out = compared(old, new)
+    for r in counted { out.push(r.clone()) }
+    out
 }
 
 // A change that goes through many files is shown line by line, settings too.
 priv fn told_rows(g: Game, pages: Vec<Page>, rows: Vec<Row>, wide: bool) -> Vec<str> {
-    if !wide { return [r.json() for r in rows] }
+    // Only the first ones are shown; the others count.
+    if !wide { return [if i < SHOWN { rows[i].json() } else { "" } for i in 0..rows.len()] }
     let out = [r.json() for r in rows if !holds_settings(r.thing.file)]
     for r in line_rows(g.pages, pages) { out.push(r.clone()) }
     out
@@ -420,8 +441,11 @@ priv fn touched(old: Vec<Page>, new: Vec<Page>) -> Vec<journal.Piece> {
 
 // What the new text breaks that was whole before.
 fn broken_by(g: Game, pages: Vec<Page>) -> Vec<Fault> {
+    let now = issues_of(pages, g.existing)
+    // Nothing is wrong: what was wrong before does not matter.
+    if now.is_empty() { return [] }
     let before = ["${i.path}\n${i.message}" for i in issues_of(g.pages, g.existing)]
-    [fault("error", "BUILD", i.path, i.message) for i in issues_of(pages, g.existing) if !before.contains("${i.path}\n${i.message}")]
+    [fault("error", "BUILD", i.path, i.message) for i in now if !before.contains("${i.path}\n${i.message}")]
 }
 
 // What others did since the revision of the request, when it was done anyway.
@@ -439,7 +463,7 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
     let pages = next.pages.clone()
     let (was, all) = (g.everything(), joined(pages, if next.beside.is_empty() { g.beside } else { next.beside }))
     let files = touched(was, all)
-    let rows = rows_of(g, next)
+    let rows = rows_of(g, next, if next.wide { std.u64.MAX / 4 } else { SHOWN })
     let told = told_rows(g, pages, rows, next.wide)
     let where = shell(ask.root)
     // A script or a sound changes without any object.
@@ -677,7 +701,7 @@ priv fn turned(ask: Ask, back: bool, left: Vec<Fault>) -> Answer needs { std.sys
         }
     }
     if back { head.future.push(n) } else { head.past.push(n) }
-    let rows = told_rows(g, pages, rows_of(g, next), wide_asked(old))
+    let rows = told_rows(g, pages, rows_of(g, next, if wide_asked(old) { std.u64.MAX / 4 } else { SHOWN }), wide_asked(old))
     let shown = rows[0..std.num.min(rows.len(), SHOWN)].to_vec()
     let all = joined(pages, if next.beside.is_empty() { g.beside } else { next.beside })
     let files = touched(was, all)

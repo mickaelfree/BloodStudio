@@ -22,6 +22,9 @@ struct Live {
     by_id: Map<str, i32>,
     names: Vec<LiveName>,
     stamp: str,
+    // The original file, read once, and the id that each of its objects has by its path.
+    first: rbxl.Place,
+    plain: Map<i32, str>,
 }
 
 priv const WRITTEN: str = "# Written by studio change. You may add your own lines in another file."
@@ -45,10 +48,17 @@ fn live_text(live: Live) -> str {
 /// The original file, its scripts and its changes, as `studio build` does.
 /// `names` comes from this original file when `same` is true.
 fn open_live(base: [u8], scripts: Vec<project.File>, pages: Vec<Page>, names: Vec<LiveName>, same: bool, stamp: str) -> Live fails { Refused } {
+    let first = rbxl.open(base) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "$BASE: $reason") }
+    let (plain, none) = (Map.with_capacity<i32, str>(first.all().len()), Set.new<str>())
+    for id in first.all() { plain.insert(id, make_id(BASE, first.path(id), none)) }
+    open_from(first, plain, base, scripts, pages, names, same, stamp)?
+}
+
+/// The same, when the original file is already read.
+fn open_from(first: rbxl.Place, plain: Map<i32, str>, base: [u8], scripts: Vec<project.File>, pages: Vec<Page>, names: Vec<LiveName>, same: bool, stamp: str) -> Live fails { Refused } {
     let files = Vec.new<project.File>()
     for s in scripts { files.push(s.clone()) }
     for p in pages { if p.there && p.path.starts_with("changes/") { files.push(project.File { path: p.path.clone(), data: std.bytes.of_str(p.text) }) } }
-    let first = rbxl.open(base) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "$BASE: $reason") }
     let built = project.build(base, files) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "$BASE: $reason") }
     if !built.issues.is_empty() { fail refuse("BUILD", "${built.issues[0].path}: ${built.issues[0].message}") }
     let last = if built.data == base { first.clone() } else { rbxl.open(built.data) catch { rbxl.Bad { reason } => fail refuse("BROKEN_FILE", "the game does not read back: $reason") } }
@@ -58,15 +68,17 @@ fn open_live(base: [u8], scripts: Vec<project.File>, pages: Vec<Page>, names: Ve
     let said = Map.new<str, str>()
     for n in names { if n.kind == (if same { "base" } else { "now" }) { said.insert("${n.path}\t${n.class_name}", n.id.clone()) } }
     let used = Set.new<str>()
-    let out = Live { all: last.all(), ids: Map.new<i32, str>(), by_id: Map.new<str, i32>(), names: [], stamp: stamp.clone(), place: last }
+    let out = Live { all: last.all(), ids: Map.new<i32, str>(), by_id: Map.new<str, i32>(), names: [], stamp: stamp.clone(), place: last, first: first.clone(), plain: plain.clone() }
     let origin = Map.with_capacity<i32, str>(first.all().len())
     for id in first.all() { if said.lookup("${first.path(id)}\t${first.class_name(id)}") is .Some(known) { if used.insert(known.clone()) { origin.insert(id, known) } } }
+    let none = Set.new<str>()
     for id in first.all() {
         let path = first.path(id)
         if origin.lookup(id) is .Some(known) { out.names.push(LiveName { id: known, kind: "base", path, class_name: first.class_name(id) }); continue }
-        let made = make_id(BASE, path, used)
+        let usual = plain.lookup(id) ?? ""
+        let made = if used.contains(usual) { make_id(BASE, path, used) } else { usual.clone() }
         let _ = used.insert(made.clone())
-        if made != make_id(BASE, path, Set.new<str>()) { out.names.push(LiveName { id: made.clone(), kind: "base", path, class_name: first.class_name(id) }) }
+        if made != usual { out.names.push(LiveName { id: made.clone(), kind: "base", path, class_name: first.class_name(id) }) }
         origin.insert(id, made)
     }
     let added = Map.new<str, str>()
@@ -74,12 +86,16 @@ fn open_live(base: [u8], scripts: Vec<project.File>, pages: Vec<Page>, names: Ve
     for id in out.all {
         let path = out.place.path(id)
         let class = out.place.class_name(id)
-        let name = ""
-        if from.lookup(id) is .Some(old) { name = origin.lookup(old) ?? "" }
+        let (name, usual) = ("", "")
+        if from.lookup(id) is .Some(old) {
+            name = origin.lookup(old) ?? ""
+            if plain.lookup(old) is .Some(known) { if first.path(old) == path { usual = known } }
+        }
         else if added.lookup("$path\t$class") is .Some(known) { if !used.contains(known) { name = known } }
         if name.is_empty() { name = make_id("added", path, used) }
         let _ = used.insert(name.clone())
-        if name != make_id(BASE, path, Set.new<str>()) { out.names.push(LiveName { id: name.clone(), kind: "now", path, class_name: class }) }
+        if usual.is_empty() { usual = make_id(BASE, path, none) }
+        if name != usual { out.names.push(LiveName { id: name.clone(), kind: "now", path, class_name: class }) }
         out.by_id.insert(name.clone(), id)
         out.ids.insert(id, name)
     }
@@ -156,7 +172,9 @@ priv fn last_name(path: str) -> str {
 }
 
 /// What one request writes: lines to add, objects it touches.
-struct LiveWork { live: Live, lines: Vec<str>, touched: Vec<str>, notes: Vec<str> }
+struct LiveWork { live: Live, lines: Vec<str>, touched: Vec<str>, notes: Vec<str>, hit: Set<str> }
+
+fn live_work(live: Live) -> LiveWork { LiveWork { live: live.clone(), lines: [], touched: [], notes: [], hit: Set.new<str>() } }
 
 /// The game as a request leaves it.
 /// `picked`: the objects that the request names. `made`: the ones it makes.
@@ -165,7 +183,7 @@ struct LiveWork { live: Live, lines: Vec<str>, touched: Vec<str>, notes: Vec<str
 struct Next { pages: Vec<Page>, live: Option<Live>, touched: Vec<str>, notes: Vec<str>, picked: Vec<str> = [], made: Vec<str> = [], doubts: Vec<str> = [], wide: bool = false, chosen: Option<Chosen> = .None, beside: Vec<Page> = [] }
 
 
-priv fn LiveWork.say(mut w: LiveWork, id: i32) { let name = w.live.ids.lookup(id) ?? ""; if !w.touched.contains(name) { w.touched.push(name) } }
+priv fn LiveWork.say(mut w: LiveWork, id: i32) { let name = w.live.ids.lookup(id) ?? ""; if w.hit.insert(name.clone()) { w.touched.push(name) } }
 
 fn LiveWork.set(mut w: LiveWork, id: i32, typed: str, value: str) fails { Refused } {
     let cut = typed.find(":") ?? typed.len()
@@ -425,6 +443,10 @@ priv fn set_head(line: str) -> str {
 
 /// The names to keep after a change: where each object is now.
 fn LiveWork.names(w: LiveWork) -> Vec<LiveName> {
+    // Only values changed: every object is where it was.
+    let still = true
+    for l in w.lines { if !l.starts_with("set ") { still = false; break } }
+    if still { return w.live.names.clone() }
     let out = [n.clone() for n in w.live.names if n.kind == "base"]
     for id in w.live.place.all() {
         let path = w.live.place.path(id)
