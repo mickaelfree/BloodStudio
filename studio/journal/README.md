@@ -20,7 +20,9 @@ build/studio point games/Mine retour "avant pirate"
 - Annuler puis refaire rend les mêmes octets, pour tous les fichiers du dossier sauf `build/`, les noms qui commencent par un point, les liens, et `studio.ids` (les identités, tenues par `studio/ops`).
 - Ce qu'un éditeur, une main ou Git a écrit n'est jamais écrasé : `undo` et `point retour` refusent (`CONFLICT`), donnent la première ligne des deux versions et l'endroit où l'autre est gardée. Ce travail devient lui-même un événement, « un autre programme ». Pour un repère, `--under` passe outre, et `undo` rend alors ce qui était là.
 - Deux commandes qui ont changé le même texte à des lignes différentes s'annulent l'une sans l'autre. Aux mêmes lignes, c'est refusé, avec qui et quand.
-- Une commande tuée au milieu n'efface rien : la première commande qui suit, `check` compris, dit quels fichiers ont changé depuis son début, et les laisse. Si on veut le jeu d'avant, `studio undo` ; `redo` redonne ce qui était là.
+- Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`).
+- Une commande tuée au milieu se remet toute seule : la première commande qui suit, `check` compris, rend les fichiers que la commande avait écrits et que personne n'a touchés depuis, et le dit. Le reste ne bouge pas, et il est nommé.
+- Un programme resté en vie après la mort de sa commande ne peut plus écrire dans le jeu : son tour est fini, son écriture est refusée.
 - Une seule commande écrit à la fois dans un jeu. Une autre attend son tour, 45 secondes pour `change`, une minute pour les larges, puis `BUSY` avec qui travaille et à quoi.
 - 64 Mio par jeu (`STUDIO_JOURNAL_OCTETS` pour changer). Au-delà, les plus vieux événements sont oubliés et `state` le dit ; le jeu d'aujourd'hui et les repères restent toujours. Un fichier de plus de 64 Mio n'est pas gardé.
 
@@ -34,7 +36,30 @@ let turn = journal.begin(root, journal.Who { by, asked: "peindre rouge", why })?
 let _ = journal.end(move turn)?
 ```
 
+Pour que le journal sache lesquels de ces fichiers sont à lui, la partie qui écrit se met sous le stylo : `provide { noted.Pen(turn.pen()) } { … }`. Un programme lancé par `studio` fait de même dans son `main` : `provide { noted.Pen(noted.mine()) } { … }`, et ajoute son nom à `WITH_A_PEN` (`noted/noted.blood`) une fois que « each command notes every file… » le prouve. Il continue d'écrire avec `std.sys.Fs`, sans rien changer.
+
+Sans le stylo, rien n'est pire qu'avant : tout ce qui a changé pendant la commande est compté comme le sien, et après un arrêt rien ne revient seul ; `studio undo` rend tout. C'est le cas de `compat`.
+
 Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
+
+## Qui a écrit : les notes
+
+Pendant une commande, `.studio/notes-…` reçoit une ligne avant chaque écriture, remplacement, déplacement ou retrait dans le jeu : le chemin, l'empreinte de ce qui était là, celle de ce qui vient. Les deux contenus sont d'abord dans `blobs/`. À la fin, pour chaque fichier : l'empreinte du disque est une des siennes, il est à la commande ; sinon il est à quelqu'un d'autre.
+
+Ce qui a été comparé :
+
+| Moyen | Pourquoi oui ou non |
+| --- | --- |
+| Une couche entre le programme et le disque (`noted.Pen`), choisie | Blood passe toute écriture par le service `std.sys.Fs`. Une ligne dans chaque `main` suffit, les 300 écritures du studio restent comme elles sont, et une nouvelle est notée sans y penser |
+| Une fonction `écrire` à appeler partout | 300 lignes à changer dans 25 dossiers, et un oubli ne se voit pas |
+| La commande travaille sur une copie du jeu, fondue à la fin | Rien à noter, mais les réponses, les chemins et les jeux voisins (`ways`, `variant`) montreraient la copie, et chaque commande la paierait |
+| Surveiller le dossier depuis le système (inotify, fanotify) | Dit qu'un fichier a changé, pas qui ; en perd quand il y en a trop ; propre à Linux |
+
+L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire, et nommer un contenu par son empreinte. Aucun code n'en vient.
+
+- Chaque écriture prend le verrou des notes, de la ligne jusqu'au fichier en place. Qui ferme les notes sait donc que personne n'est entre les deux.
+- Un fichier ouvert pour être écrit morceau par morceau est noté sans empreinte : il est à la commande, et ne revient pas seul après un arrêt.
+- Un `undo` ou un `redo` de commande entière écrit toutes ses notes avant son premier fichier : arrêté, il se défait.
 
 ## Fichiers
 
@@ -46,6 +71,7 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 | `points.json` | les repères |
 | `dates` | dates et tailles vues, pour ne pas tout relire |
 | `open.json` | seulement pendant une commande |
+| `notes-…` | seulement pendant une commande : ce que ses programmes écrivent |
 | `tour`, `state` | les deux verrous ; toujours dans cet ordre |
 
 ## Limites
@@ -53,7 +79,10 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 - Hors du journal : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), ce que la fenêtre `desk` écrit elle-même sans `change`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
 - Le tour est tenu pendant toute la commande. `fix` fait exception : il essaie sur une copie et ne le prend que pour écrire.
 - Après une commande large sur le même fichier, `undo --by` d'un `change` plus ancien se juge par lignes, plus par objets.
-- Si `studio` seul est tué (`kill -9` sur lui et pas sur son groupe), le programme qu'il a lancé continue un moment sans le verrou.
+- Une main qui écrit dans le même fichier entre la lecture de l'ancien contenu et son remplacement, quelques microsecondes, n'est pas vue.
+- Tous les programmes de `build/` viennent de la même version : un `studio` neuf avec un ancien `bloodstudio-theme` compterait le travail de celui-ci comme celui d'une main. `make game-tools` les refait tous.
+- Un programme étranger (`git`, `ffmpeg`…) qui écrirait dans les sources du jeu pendant une commande serait compté comme une main. Aucune des vingt commandes éprouvées n'en a.
+- L'événement « un autre programme » ne s'annule pas par `undo` : il reste. Pour le retirer, `point retour … --under`.
 - Après une coupure de courant, un contenu peut manquer. Il est vérifié par son empreinte : `undo` refuse, il ne rend pas un faux fichier.
 
 ## Preuves
@@ -63,6 +92,10 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 - Dix-neuf commandes, chacune faite, annulée, refaite deux fois : mêmes octets.
 - Cent commandes tirées au sort, cent annulations : le jeu du départ ; cent reprises : le jeu de la fin.
 - Dix agents à la fois, puis tout annulé et tout refait.
-- Une commande morte après chacun de ses fichiers, du premier à l'avant-dernier, puis une autre commande ; et un vrai `theme` tué au milieu.
+- Une commande sans stylo morte après chacun de ses fichiers, puis une autre commande ; et un vrai `theme` tué au milieu.
+- Un vrai `theme` arrêté à vingt moments, du premier au trente-huitième fichier, avec une main avant, pendant et après, et sur un de ses fichiers : chaque octet de la main reste, le reste du jeu est celui d'avant.
+- Une main qui écrit quarante-deux fichiers pendant un `theme` ; quatre agents et une main pendant un `theme`, chacun annulé et refait seul, puis tous.
+- Vingt commandes, retenues avant leur première écriture pendant qu'une main écrit un fichier : ce fichier, et lui seul, est à la main.
+- Ce que les notes ajoutent à un `theme` : moins d'un vingtième, écrit dans `build/journal-stylo.txt`.
 - Un `change` demandé pendant un `theme` ; un fichier changé à la main ; un journal trop plein. Un jeu avec tous les kits, changé vingt fois et rendu : `ops/whole_tests.blood`.
 - Le coût ajouté à une commande : le milieu de onze mesures sous 50 ms, écrit dans `build/journal-cout.txt`.
