@@ -33,7 +33,11 @@ priv fn lead_of(s: Story, t: Take) -> Option<u64> {
     if s.actors.is_empty() { .None } else { .Some(0) }
 }
 
-priv struct Scouted { poses: Vec<Pose>, boxes: Boxes, noises: Vec<Noise>, mishaps: Vec<str>, crowd: Vec<Vec<Solid>> }
+// What the play says of a take before it is drawn.
+priv struct Scouted {
+    poses: Vec<Pose> = [], boxes: Boxes, noises: Vec<Noise> = [], mishaps: Vec<str> = [], crowd: Vec<Vec<Solid>> = [],
+    mate: Option<render.V3> = .None, left: f32 = 0.0, aim: Option<Found> = .None, why: str = "",
+}
 
 /// When something is hit in a take: a blow, a tool that strikes, then what is
 /// taken, then a landing.
@@ -63,47 +67,105 @@ pub fn pace_of(t: Take, fps: f32, count: u64, impact: Option<f32>) -> Vec<f32> {
     out
 }
 
-// The play without pictures.
-priv fn scout(g: Stageset, t: Take, text: str, paces: [f32], fps: f32, screen: (i32, i32)) -> Scouted needs { std.sys.Fs, std.sys.Process } fails { Sorry } {
-    let s = Story.start(machine(g.tools), g.program, g.dangers, text, screen.0, screen.1)?
-    let out = try scouted(mut s, t, paces, fps)
-    s.close()
-    out?
+// As many games at once as an ordinary computer has cores.
+priv const LANES: u64 = 4
+
+/// A take to draw: in `path`, or only the picture `only`.
+pub struct Job { pub take: Take, pub count: u64, pub path: str, pub only: Option<u64> = .None }
+
+// One game that runs for the takes that see it at the same pace.
+priv struct Lane { story: Vec<Story>, jobs: Vec<u64>, at: u64 = 0, last: u64 = 0 }
+
+// The plays without pictures. Takes at the speed of the game look at the same
+// one; each of the others has its own. All of them go on together, and with them
+// the games that will be drawn.
+priv fn scouts(g: Stageset, jobs: [Job], wanted: [u64], texts: [str], paces: [Vec<f32>], fps: f32, screen: (i32, i32), mut warm: Vec<Warm>) -> Vec<Scouted> needs { std.sys.Fs, std.sys.Process } {
+    let out = [Scouted { boxes: Boxes.new() } for _ in jobs]
+    let groups = Vec.new<Vec<u64>>()
+    for i in wanted {
+        let found = false
+        for g in mut groups { if steady(jobs[g[0]].take) && steady(jobs[i].take) && jobs[g[0]].take.play == jobs[i].take.play { g.push(i); found = true; break } }
+        if !found { groups.push([i]) }
+    }
+    let from: u64 = 0
+    while from < groups.len() {
+        let lanes = Vec.new<Lane>()
+        for k in from..std.num.min(from + LANES, groups.len()) {
+            let mine = [i for i in groups[k]]
+            let story = Story.start(machine(g.tools), g.program, g.dangers, texts[mine[0]], screen.0, screen.1) catch { Sorry { why } => { for i in mine { out[i].why = why.clone() }; continue } }
+            let last: u64 = 0
+            for i in mine { last = std.num.max(last, before_of(jobs[i].take, fps) + paces[i].len()) }
+            let all = Vec.new<Story>()
+            all.push(move story)
+            lanes.push(Lane { story: all, jobs: mine, last })
+        }
+        from += LANES
+        // A game is asked again as soon as it has answered: it works while the others are heard.
+        for l in mut lanes { l.story[0].begin(dt_at(l, jobs, paces, fps)) catch { Sorry { why } => { l.broken(mut out, why) } } }
+        let busy = true
+        while busy {
+            busy = false
+            for l in mut lanes {
+                if l.story.is_empty() { continue }
+                busy = true
+                let _ = l.story[0].end() catch { Sorry { why } => { l.broken(mut out, why); continue } }
+                l.at += 1
+                for i in l.jobs {
+                    let before = before_of(jobs[i].take, fps)
+                    // What is there just before the first picture.
+                    if l.at == std.num.max(before, 1) { out[i].boxes = Boxes { at: l.story[0].boxes.at.clone(), bad: l.story[0].boxes.bad.clone() } }
+                    if l.at <= before || l.at > before + paces[i].len() || !out[i].why.is_empty() { continue }
+                    seen_by(mut out[i], mut l.story[0], jobs[i].take, l.at - before - 1, fps) catch { Sorry { why } => { out[i].why = why } }
+                }
+                l.story[0].noises.clear()
+                l.story[0].mishaps.clear()
+                if l.at >= l.last { l.stop(); continue }
+                l.story[0].begin(dt_at(l, jobs, paces, fps)) catch { Sorry { why } => { l.broken(mut out, why) } }
+            }
+            let _ = go_on(mut warm, g.place, fps)
+        }
+        for l in move lanes { let Lane { story, .. } = move l; for s in move story { s.close() } }
+    }
+    for i in wanted { if out[i].why.is_empty() && !jobs[i].take.aim.is_empty() && out[i].aim is .None { out[i].why = "vise ${jobs[i].take.aim} : rien ne porte ce nom pendant la prise, ni dans la carte ni parmi ce que les scripts ont créé" } }
+    out
 }
 
-priv fn scouted(mut s: Story, t: Take, paces: [f32], fps: f32) -> Scouted needs { std.sys.Process } fails { Sorry } {
-    for _ in 0..(t.from / (1.0 / fps)).round().to_i32() { let _ = s.advance(1.0 / fps)? }
-    let boxes = Boxes { at: s.boxes.at.clone(), bad: s.boxes.bad.clone() }
-    s.noises.clear()
-    s.mishaps.clear()
-    let noises = Vec.new<Noise>()
-    let crowd = Vec.new<Vec<Solid>>()
-    let (mate, left): (Option<render.V3>, f32) = (.None, 0.0)
-    let poses = Vec.new<Pose>()
-    let aim: Option<Found> = .None
-    let spare = Vec.new<str>()
-    for f in 0u64..paces.len() {
-        let _ = s.advance(paces[f])?
-        // Heard with the picture that shows it, whatever the speed.
-        for n in s.noises { noises.push(Noise { at: f.to_f32() / fps, kind: n.kind.clone(), place: n.place }) }
-        s.noises.clear()
-        if !t.aim.is_empty() {
-            let now = s.find("", t.aim, mut spare)?
-            if now is .Some(_) { aim = now }
-            if aim is .None { fail Sorry { why: "vise ${t.aim} : rien ne porte ce nom dans la carte" } }
-        }
-        let who = lead_of(s, t) ?? fail Sorry { why: if t.who.is_empty() { "il n'y a personne dans une partie de la prise, ${((s.clock) * 10.0).round() / 10.0} s après le début : changer « debut » (studio film JEU --partie ${t.play})" } else { "${t.who} n'est pas là à ce moment" } }
-        let a = s.actors[who]
-        if f % LOOK == 0 {
-            let r = render.v3(14.0, 9.0, 14.0)
-            crowd.push([b for b in s.boxes.near(a.at.minus(r), a.at.plus(r), false) if b.moves])
-        }
-        // What he goes to stays a moment in the picture once it is hit.
-        left -= 1.0 / fps
-        if a.goal() is .Some(g) { mate = .Some(g); left = 0.6 } else if left <= 0.0 { mate = .None }
-        poses.push(Pose { at: a.at, yaw: a.yaw, aim: if aim is .Some(f) { .Some(f.at) } else { .None }, mate })
+priv fn steady(t: Take) -> bool { t.speed == 1.0 && !t.slow }
+priv fn before_of(t: Take, fps: f32) -> u64 { (t.from * fps).round().to_i32().to_u64() }
+priv fn dt_at(l: Lane, jobs: [Job], paces: [Vec<f32>], fps: f32) -> f32 {
+    let i = l.jobs[0]
+    let before = before_of(jobs[i].take, fps)
+    if l.jobs.len() > 1 || l.at < before || l.at - before >= paces[i].len() { 1.0 / fps } else { paces[i][l.at - before] }
+}
+priv fn Lane.stop(mut l: Lane) needs { std.sys.Process } { if (try l.story.pop()) is .Ok(s) { s.close() } }
+// The takes that this game had finished to look at are good.
+priv fn Lane.broken(mut l: Lane, mut out: Vec<Scouted>, why: str) needs { std.sys.Process } {
+    for i in l.jobs { if out[i].why.is_empty() { out[i].why = why.clone() } }
+    l.stop()
+}
+
+// One picture of a take, as the game is now.
+priv fn seen_by(mut o: Scouted, mut s: Story, t: Take, f: u64, fps: f32) needs { std.sys.Process } fails { Sorry } {
+    // Heard with the picture that shows it, whatever the speed.
+    for n in s.noises { o.noises.push(Noise { at: f.to_f32() / fps, kind: n.kind.clone(), place: n.place }) }
+    for m in s.mishaps { if o.mishaps.len() < 20 { o.mishaps.push(m.clone()) } }
+    if !t.aim.is_empty() {
+        let spare = Vec.new<str>()
+        let now = s.find("", t.aim, false, mut spare)?
+        // A script may make it during the take: looked at from the start.
+        if o.aim is .None && now is .Some(n) { for k in 0u64..o.poses.len() { o.poses[k].aim = .Some(n.at) } }
+        if now is .Some(_) { o.aim = now }
     }
-    Scouted { poses, boxes, noises, mishaps: s.mishaps.clone(), crowd }
+    let who = lead_of(s, t) ?? fail Sorry { why: if t.who.is_empty() { "il n'y a personne dans une partie de la prise, ${((s.clock) * 10.0).round() / 10.0} s après le début : changer « debut » (studio film JEU --partie ${t.play})" } else { "${t.who} n'est pas là à ce moment" } }
+    let a = s.actors[who]
+    if f % LOOK == 0 {
+        let r = render.v3(14.0, 9.0, 14.0)
+        o.crowd.push([b for b in s.boxes.near(a.at.minus(r), a.at.plus(r), false) if b.moves])
+    }
+    // What he goes to stays a moment in the picture once it is hit.
+    o.left -= 1.0 / fps
+    if a.goal() is .Some(g) { o.mate = .Some(g); o.left = 0.6 } else if o.left <= 0.0 { o.mate = .None }
+    o.poses.push(Pose { at: a.at, yaw: a.yaw, aim: if o.aim is .Some(f) { .Some(f.at) } else { .None }, mate: o.mate })
 }
 
 // The screen of the player over the picture. The layer has its first row at the
@@ -121,36 +183,117 @@ priv fn overlay(mut pixels: [u8], layer: [u8], w: u64, h: u64) {
     }
 }
 
-/// Draws a take into `path`, or only the picture `only` as rows of four bytes,
-/// the last row first.
-pub fn shoot(g: Stageset, t: Take, z: Size, fps: u64, count: u64, path: str, only: Option<u64>, quick: bool, seed: u64) -> (Reel, Vec<u8>)
-    needs { render.Board, std.sys.Fs, std.sys.Process } fails { Sorry } {
-    let text = play_text(g, t.play)?
+// A game that has played up to two seconds before its take.
+priv struct Warm { job: u64, story: Vec<Story>, decor: Vec<Decor>, told: Set<u64>, at: u64 = 0, to: u64 = 0, asked: bool = false, why: str = "" }
+priv fn Warm.stop(mut w: Warm) needs { std.sys.Process } { if (try w.story.pop()) is .Ok(s) { s.close() } }
+
+// What the game said in a step, for the pictures.
+priv fn Warm.hear(mut w: Warm, lines: [str], place: [u8]) {
+    for line in lines {
+        if w.at == 0 && line.starts_with("part\t") { let words = line.split("\t"); w.told.insert(std.num.parse_u64(words[1]) ?? 0) }
+        w.decor[0].change(line)
+    }
+    if w.at == 0 { w.decor[0].keep_only(place, w.told) }
+    w.at += 1
+}
+
+/// Draws takes, each into its path, or gives the picture `only` as rows of four
+/// bytes, the last row first. What goes wrong with one does not stop the others.
+/// The second list: milliseconds for each, without the time before its first picture.
+pub fn shoot(g: Stageset, jobs: [Job], z: Size, fps: u64, quick: bool, seed: u64) -> Vec<Result<(Reel, Vec<u8>, u64), Sorry>>
+    needs { render.Board, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let rate = fps.to_f32()
     let k = z.scale()
     let screen = ((z.w.to_f32() / k).round().to_i32(), (z.h.to_f32() / k).round().to_i32())
-    let paces = pace_of(t, rate, count, .None)
-    let plan = scout(g, t, text, paces, rate, screen)?
-    if t.slow && impact_of(plan.noises, t.seconds) is .Some(hit) {
-        paces = pace_of(t, rate, count, .Some(hit))
-        plan = scout(g, t, text, paces, rate, screen)?
+    let why = ["" for _ in jobs]
+    let texts = ["" for _ in jobs]
+    for i in 0u64..jobs.len() { texts[i] = play_text(g, jobs[i].take.play) catch { Sorry { why: said } => { why[i] = said; "" } } }
+    let paces = [pace_of(j.take, rate, j.count, .None) for j in jobs]
+    let good = [i for i in 0u64..jobs.len() if why[i].is_empty()]
+    // The first games to draw start with the scouts: they do not wait for them.
+    let warm = warmed(g, jobs, [i for i in good if i < LANES], texts, k, screen, rate)
+    let plans = scouts(g, jobs, good, texts, paces, rate, screen, mut warm)
+    // A slow moment is known once the blow is.
+    let again = Vec.new<u64>()
+    for i in good { if jobs[i].take.slow && plans[i].why.is_empty() && impact_of(plans[i].noises, jobs[i].take.seconds) is .Some(hit) { paces[i] = pace_of(jobs[i].take, rate, jobs[i].count, .Some(hit)); again.push(i) } }
+    if !again.is_empty() {
+        let more = scouts(g, jobs, again, texts, paces, rate, screen, mut warm)
+        for i in again { plans[i] = std.mem.replace(mut more[i], Scouted { boxes: Boxes.new() }) }
     }
-    let shakes = Vec.new<f32>()
-    for n in plan.noises { if n.kind is "coup" | "casse" { shakes.push(n.at) } }
-    let lenses = cameras(t, plan.poses, plan.boxes, Framing { wide: z.w > z.h, fps: rate, shakes, hand: (seed % 97).to_f32(), impact: impact_of(plan.noises, t.seconds), crowd: plan.crowd })
+    for i in good { if why[i].is_empty() { why[i] = plans[i].why.clone() } }
+    let out = Vec.new<Result<(Reel, Vec<u8>, u64), Sorry>>()
+    let from: u64 = 0
+    while from < jobs.len() {
+        let end = std.num.min(from + LANES, jobs.len())
+        if from > 0 { for w in move warmed(g, jobs, [i for i in from..end if why[i].is_empty()], texts, k, screen, rate) { warm.push(w) } }
+        while go_on(mut warm, g.place, rate) {}
+        for w in warm { if why[w.job].is_empty() { why[w.job] = w.why.clone() } }
+        for i in from..end {
+            let begin = std.sys.Clock.now()
+            if !why[i].is_empty() { out.push(.Err(Sorry { why: why[i].clone() })); continue }
+            let lenses = lenses_of(jobs[i].take, mut plans[i], z, rate, seed)
+            let at: u64 = 0
+            while warm[at].job != i { at += 1 }
+            let done = try one_take(mut warm[at], g, jobs[i], z, fps, paces[i], quick, lenses)
+            warm[at].stop()
+            warm[at].decor.clear()
+            match move done {
+                .Ok((drawn, pixels, missing)) => out.push(.Ok((Reel { noises: [Noise { at: n.at, kind: n.kind.clone(), place: n.place } for n in plans[i].noises], drawn, missing, mishaps: plans[i].mishaps.clone() }, move pixels, (std.sys.Clock.now() - begin) / 1000000))),
+                .Err(e) => out.push(.Err(e)),
+            }
+        }
+        while (try warm.pop()) is .Ok(w) { let Warm { story, .. } = move w; for s in move story { s.close() } }
+        from = end
+    }
+    for w in move warm { let Warm { story, .. } = move w; for s in move story { s.close() } }
+    out
+}
 
-    let s = Story.start(machine(g.tools), g.program, g.dangers, text, screen.0, screen.1)?
-    // A single picture is given back instead: nothing is written.
-    let sink = match move (try sinks(g.tools, z, fps, path, only is .Some(_))) {
-        .Ok(c) => c,
-        .Err(e) => { s.close(); fail e },
+priv fn lenses_of(t: Take, mut o: Scouted, z: Size, rate: f32, seed: u64) -> Vec<render.Lens> {
+    let shakes = Vec.new<f32>()
+    for n in o.noises { if n.kind is "coup" | "casse" { shakes.push(n.at) } }
+    cameras(t, o.poses, o.boxes, Framing { wide: z.w > z.h, fps: rate, shakes, hand: (seed % 97).to_f32(), impact: impact_of(o.noises, t.seconds), crowd: std.mem.replace(mut o.crowd, []) })
+}
+
+// The games of these takes, ready to start.
+priv fn warmed(g: Stageset, jobs: [Job], list: [u64], texts: [str], k: f32, screen: (i32, i32), rate: f32) -> Vec<Warm> needs { std.sys.Fs, std.sys.Process } {
+    let all = Vec.new<Warm>()
+    for i in list {
+        let two = (2.0 * rate).to_i32().to_u64()
+        let w = Warm { job: i, story: Vec.new<Story>(), decor: Vec.new<Decor>(), told: Set.new<u64>(), to: std.num.max(before_of(jobs[i].take, rate), two) - two }
+        try { w.decor.push(Decor.new(g.place, g.assets, k)?); w.story.push(Story.start(machine(g.tools), g.program, g.dangers, texts[i], screen.0, screen.1)?) } catch { Sorry { why } => { w.why = why } }
+        all.push(move w)
     }
-    let out = try shown(mut s, mut sink, g, t, z, fps, paces, only, quick, lenses)
-    s.close()
+    all
+}
+
+// Hears each of them, and asks for one more step. False: all are at their take.
+priv fn go_on(mut all: Vec<Warm>, place: [u8], rate: f32) -> bool needs { std.sys.Process } {
+    let busy = false
+    for w in mut all {
+        if !w.why.is_empty() { continue }
+        if w.asked {
+            w.asked = false
+            let lines = w.story[0].end() catch { Sorry { why } => { w.why = why; continue } }
+            w.hear(lines, place)
+        }
+        if w.at >= w.to { continue }
+        w.story[0].begin(1.0 / rate) catch { Sorry { why } => { w.why = why; continue } }
+        w.asked = true
+        busy = true
+    }
+    busy
+}
+
+priv fn one_take(mut w: Warm, g: Stageset, job: Job, z: Size, fps: u64, paces: [f32], quick: bool, lenses: [render.Lens]) -> (u64, Vec<u8>, Vec<str>)
+    needs { render.Board, std.sys.Fs, std.sys.Process } fails { Sorry } {
+    // A single picture is given back instead: nothing is written.
+    let sink = sinks(g.tools, z, fps, job.path, job.only is .Some(_))?
+    let out = try shown(mut w, mut sink, g, job.take, z, fps, paces, job.only, quick, lenses)
     let ended = try finish_all(move sink)
-    let (drawn, pixels, missing) = out?
+    let done = out?
     ended?
-    (Reel { noises: plan.noises, drawn, missing, mishaps: plan.mishaps }, move pixels)
+    done
 }
 
 priv fn sinks(tools: str, z: Size, fps: u64, path: str, none: bool) -> Vec<std.sys.IoChild> needs { std.sys.Process } fails { Sorry } {
@@ -167,17 +310,14 @@ priv fn finish_all(move sink: Vec<std.sys.IoChild>) needs { std.sys.Process } fa
     if !bad.is_empty() { fail Sorry { why: bad } }
 }
 
-priv fn shown(mut s: Story, mut sink: Vec<std.sys.IoChild>, g: Stageset, t: Take, z: Size, fps: u64, paces: [f32], only: Option<u64>, quick: bool, lenses: [render.Lens]) -> (u64, Vec<u8>, Vec<str>)
+priv fn shown(mut warm: Warm, mut sink: Vec<std.sys.IoChild>, g: Stageset, t: Take, z: Size, fps: u64, paces: [f32], only: Option<u64>, quick: bool, lenses: [render.Lens]) -> (u64, Vec<u8>, Vec<str>)
     needs { render.Board, std.sys.Fs, std.sys.Process } fails { Sorry } {
     let rate = fps.to_f32()
     let k = z.scale()
     let screen = ((z.w.to_f32() / k).round().to_i32(), (z.h.to_f32() / k).round().to_i32())
-    let decor = Decor.new(g.place, g.assets, k)?
     let stage = render.Stage.new() catch { render.NoPicture { reason } => fail Sorry { why: "le dessin ne démarre pas : $reason" } }
     stage.hurry(quick)
-    let before = (t.from * rate).round().to_i32().to_u64()
-    let told = Set.new<u64>()
-    let begun = false
+    let before = before_of(t, rate)
     let (w, h) = (z.w.to_u64(), z.h.to_u64())
     let pixels = Vec.filled<u8>(w * h * 4, 0)
     let layer = if t.screen { Vec.filled<u8>(w * h * 4, 0) } else { [] }
@@ -185,39 +325,34 @@ priv fn shown(mut s: Story, mut sink: Vec<std.sys.IoChild>, g: Stageset, t: Take
     let target = render.Gl.target(color, 0, 0)
     let last = if only is .Some(n) { n + 1 } else { paces.len() }
     let drawn: u64 = 0
-    for f in 0..before + last {
+    for f in warm.at..before + last {
         let here = f >= before
         let dt = if here { paces[f - before] } else { 1.0 / rate }
-        for line in s.advance(dt)? {
-            if !begun && line.starts_with("part\t") { let words = line.split("\t"); told.insert(std.num.parse_u64(words[1]) ?? 0) }
-            decor.change(line)
-        }
-        if !begun { begun = true; decor.keep_only(g.place, told) }
+        let lines = warm.story[0].advance(dt)?
+        warm.hear(lines, g.place)
         // The smoke and sparks of the last two seconds are enough.
         if !here && f + 2 * fps < before { continue }
-        decor.dress(s.actors, t.gesture, s.clock)
-        if decor.grown { stage.load(decor.world); decor.grown = false }
-        else if decor.moved { stage.changed(decor.world) }
-        decor.moved = false
-        stage.advance(decor.world, dt)
+        warm.decor[0].dress(warm.story[0].actors, t.gesture, warm.story[0].clock)
+        if warm.decor[0].grown { stage.load(warm.decor[0].world); warm.decor[0].grown = false }
+        else if warm.decor[0].moved { stage.changed(warm.decor[0].world) }
+        warm.decor[0].moved = false
+        stage.advance(warm.decor[0].world, dt)
         if !here { continue }
         let i = f - before
         if only is .Some(n) { if i != n { continue } }
-        if !decor.world.missing.is_empty() {
-            let shelf = shelf_of([], decor.world.missing, g.assets)
-            if !shelf.pictures.is_empty() { supply(mut decor, g.place, move shelf); stage.load(decor.world) }
+        if !warm.decor[0].world.missing.is_empty() {
+            let shelf = shelf_of([], warm.decor[0].world.missing, g.assets)
+            if !shelf.pictures.is_empty() { supply(mut warm.decor[0], g.place, move shelf); stage.load(warm.decor[0].world) }
         }
         // The boards are laid out for the size at which they are seen.
-        let orders = decor.ask(lenses[i], z.w, z.h)
-        if !orders.is_empty() { for line in s.also(orders)? { decor.change(line) } }
-        decor.paint(g.assets)
+        let orders = warm.decor[0].ask(lenses[i], z.w, z.h)
+        if !orders.is_empty() { for line in warm.story[0].also(orders)? { warm.decor[0].change(line) } }
+        warm.decor[0].paint(g.assets)
         if drawn == 0 { stage.settle() }
-        stage.draw(decor.world, lenses[i], z.w, z.h, target) catch { render.NoPicture { reason } => fail Sorry { why: reason } }
+        stage.draw(warm.decor[0].world, lenses[i], z.w, z.h, target) catch { render.NoPicture { reason } => fail Sorry { why: reason } }
         render.Gl.read(target, z.w, z.h, mut pixels)
         if t.screen {
-            decor.gui.load(g.assets)
-            let packet = decor.gui.picture(screen.0, screen.1, -1.0, -1.0)
-            if packet.len() > 0 { let _ = decor.front.paint(packet.view_of(), mut layer, z.w, z.h, k, k) }
+            warm.decor[0].screen(g.assets, mut layer, screen.0, screen.1, z.w, z.h)
             overlay(mut pixels, layer, w, h)
         }
         drawn += 1
@@ -226,7 +361,7 @@ priv fn shown(mut s: Story, mut sink: Vec<std.sys.IoChild>, g: Stageset, t: Take
     stage.close()
     render.Gl.drop_name(3, target)
     render.Gl.drop_name(2, color)
-    (drawn, if only is .Some(_) { pixels } else { [] }, decor.missing())
+    (drawn, if only is .Some(_) { pixels } else { [] }, warm.decor[0].missing())
 }
 
 priv fn supply(mut d: Decor, data: [u8], move shelf: render.Shelf) {

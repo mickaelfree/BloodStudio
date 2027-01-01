@@ -61,6 +61,6 @@ node tools/agent_bench.mjs --engine ./build/bloodstudio --rustudio /absolute/pat
 node tools/agent_bench.mjs --portable --cycles 320 --output build/portable-run.json
 ```
 
-[Native measurements](agent-linux.json) · [Portable measurements](agent-portable.json) · [Driver](../tools/agent_bench.mjs) · [Chart generator](../tools/agent_chart.mjs)
+[Native measurements](agent-linux.json) · [Portable measurements](agent-portable.json) · [Driver](../tools/agent_bench.mjs) · [Chart generator](../tools/outils/chart.blood)
 
-To regenerate the figure from the committed reports, run `node tools/agent_chart.mjs`. For a live trial, use the three tasks in the [agent guide](../docs/AGENTS.md) with your own clients. Report model and inference settings if comparing clients.
+To regenerate the figure from the committed reports, run `build/bloodstudio-outils graphique`. For a live trial, use the three tasks in the [agent guide](../docs/AGENTS.md) with your own clients. Report model and inference settings if comparing clients.
