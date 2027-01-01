@@ -45,10 +45,11 @@ oeuf Œuf de pierre prix 100
 cadeau 25 50 100
 ```
 
-Tous les mots permis, pour chaque genre :
+Les mots permis et une fiche entière, genre par genre (`build/studio game` seul : la liste) ; tout sur un mot :
 
 ```sh
-build/studio game
+build/studio game combat
+build/studio game aide zone
 ```
 
 **Regarde :** une fiche toute faite de chaque genre, dans `tests/game/`.
