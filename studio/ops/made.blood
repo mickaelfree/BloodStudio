@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A game made from a fiche remembers, in studio.made, what the studio wrote: whatever
+// differs is the work of its owner. When a name changes in the fiche, what the studio had
+// written changes with the same rules as the game. Else every new name would look like
+// work done by hand, and the game would no longer follow its fiche.
+namespace ops
+
+priv const MADE: str = "studio.made"
+// What was changed by hand in the maps, and waits: see studio/retouches.
+priv const WAITS: str = "studio.retouches"
+priv const SHEET: str = "monde.world"
+priv const ROW: str = "#= "
+
+/// A name that the fiche says: its line changed too.
+struct Follow { old: str, sort: Sort, id: str, fresh: str }
+
+/// The tables of a fiche, `# articles objets.csv`: they stand beside it.
+priv fn tables_of(fiche: str) -> Vec<str> {
+    [line.trim()[11..line.trim().len()].trim().clone() for line in fiche.lines() if line.trim().starts_with("# articles ") && !line.contains("/") && !line.contains("\\")]
+}
+
+/// The files that go with the fiche, and that no other command of this package reads.
+fn beside_of(root: str, pages: Vec<Page>) -> Vec<Page> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("$root/$MADE")? { return [] }
+    let names: Vec<str> = [MADE.clone(), WAITS.clone(), SHEET.clone()]
+    for p in pages { if p.path == "studio.fiche" { for name in tables_of(p.text) { if !names.contains(name) { names.push(name.clone()) } } } }
+    let out = Vec.new<Page>()
+    for name in names {
+        let there = std.sys.Fs.exists("$root/$name")?
+        out.push(Page { path: name.clone(), text: if there { optional_text("$root/$name", KITS_LIMIT)? } else { "" }, there, things: [] })
+    }
+    out
+}
+
+fn Game.is_beside(g: Game, path: str) -> bool { for p in g.beside { if p.path == path { return true } }; false }
+
+/// Every file that an event may hold.
+fn Game.everything(g: Game) -> Vec<Page> { joined(g.pages, g.beside) }
+
+fn joined(a: Vec<Page>, b: Vec<Page>) -> Vec<Page> { let out = a.clone(); for p in b { out.push(p.clone()) }; out }
+
+/// The two kinds of files apart again.
+fn Game.parted(g: Game, all: Vec<Page>) -> (Vec<Page>, Vec<Page>) {
+    ([p.clone() for p in all if !g.is_beside(p.path)], [p.clone() for p in all if g.is_beside(p.path)])
+}
+
+fn changed_page(p: Page, text: str) -> Page { Page { path: p.path.clone(), text: text.clone(), there: p.there, things: [] } }
+
+/// The files beside the fiche after this change of name, and what could not follow.
+fn follow_made(g: Game, t: Turn, after: Vec<Page>) -> (Vec<Page>, Vec<str>) {
+    if t.follow.is_empty() { return (g.beside.clone(), []) }
+    let f = t.follow[0].clone()
+    let (out, notes) = (Vec.new<Page>(), Vec.new<str>())
+    for p in g.beside {
+        if !p.there { out.push(p.clone()); continue }
+        if p.path == WAITS { out.push(changed_page(p, waiting_renamed(p.text, f))); continue }
+        if p.path == SHEET { out.push(changed_page(p, sheet_renamed(p.text, f))); continue }
+        if p.path != MADE {
+            let text = table_renamed(p.text, f)
+            // The lines of the fiche are made again from the table, which has no column for it.
+            if text != p.text && !f.sort.save.is_empty() && f.id != f.old && f.sort.genre == "article" { notes.push("${p.path} follows, but a table cannot say the former name: if the game is online, take this line out of the table and write it in studio.fiche, with its line « avant », or players lose ${f.old}") }
+            out.push(changed_page(p, text))
+            continue
+        }
+        try { out.push(changed_page(p, made_renamed(g, t, after, p.text, f)?)) } catch {
+            Refused { why, .. } => { out.push(p.clone()); notes.push("$MADE could not follow: $why. studio game will take the new name for a change by hand") }
+        }
+    }
+    (out, notes)
+}
+
+// `HASH PATH`, a file that the studio wrote. Not a kit, a name or the fiche.
+priv fn mark_of(line: str) -> Option<(str, str)> {
+    if line.len() < 66 || line.byte(64) != 32 || line.starts_with("#") { return .None }
+    .Some((line[0..64].clone(), line[65..line.len()].clone()))
+}
+
+priv fn of_game(path: str) -> bool {
+    for start in ["kit/", "lost/", "from/", "next/", "plain/"] { if path.starts_with(start) { return false } }
+    path != "studio.fiche" && path != SHEET
+}
+
+priv fn unpacked(row: str) -> Option<str> {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(row[68..row.len()]), .Standard) catch { std.Malformed { .. } => return .None }
+    let bytes = std.compress.deflate.inflate_zlib(raw, std.compress.deflate.Options { max_out: 16_777_216 }) catch { std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => return .None }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .None }
+    if hash_of(std.bytes.of_str(text)) == row[3..67] { .Some(text.clone()) } else { .None }
+}
+
+priv fn packed(text: str, sum: str) -> str { "$ROW$sum ${std.enc.base64_str(std.compress.deflate.deflate_zlib(std.bytes.of_str(text)), .Standard)}" }
+
+priv fn made_renamed(g: Game, t: Turn, after: Vec<Page>, list: str, f: Follow) -> str fails { Refused } {
+    let (rows, disk, base) = (Map.new<str, str>(), Map.new<str, str>(), Map.new<str, str>())
+    let lines = list.lines()
+    for line in lines { if line.starts_with(ROW) && line.len() > 68 { rows.insert(line[3..67].clone(), line.trim().clone()) } }
+    for m in g.marks { disk.insert(m.path.clone(), m.hash.clone()) }
+    // What the studio had written, where its owner wrote since.
+    let other = false
+    for line in lines {
+        let .Some((sum, path)) = mark_of(line) else { continue }
+        if !of_game(path) || disk.lookup(path) == .Some(sum.clone()) { continue }
+        other = true
+        let text: Option<str> = if rows.lookup(sum) is .Some(row) { unpacked(row) } else { .None }
+        if text is .Some(was) { base.insert(path, was) }
+    }
+    // The game itself, when nobody touched it: the work is already done.
+    let (turn, done) = (t.clone(), after.clone())
+    if other || !t.also.is_empty() {
+        let pages = Vec.new<Page>()
+        let seen = Set.new<str>()
+        for p in g.pages {
+            let _ = seen.insert(p.path.clone())
+            if base.lookup(p.path) is .Some(was) { pages.push(Page { path: p.path.clone(), text: was.clone(), there: true, things: read_things(p.path, was) catch { Refused { .. } => [] } }) } else { pages.push(p.clone()) }
+        }
+        for (path, was) in base.entries() { if !seen.contains(path) { pages.push(Page { path: path.clone(), text: was.clone(), there: true, things: read_things(path, was) catch { Refused { .. } => [] } }) } }
+        pages.sort_by { (a: Page, b: Page) -> Ordering => std.text.cmp(a.path, b.path) }
+        turn = turn_of(pages, [])
+        turn.comments = "quote"
+        let found = Vec.new<Aim>()
+        turn.listed(f.sort, f.old, mut found)
+        if f.sort.genre == "circuit" { for s in sorts() { if s.genre == "zone" { turn.listed(s, f.old, mut found) } } }
+        fold_twins(mut found)
+        // The owner had made it: the studio never wrote this name.
+        let own = [a.clone() for a in found if a.old == f.old]
+        if own.is_empty() { fail refuse("NOT_FOUND", "${f.old} is not in what the studio had written") }
+        turn.rename_as(own[0], f.sort, f.id, f.fresh)
+        done = turn.done()?
+    }
+    let now = Map.new<str, str>()
+    for p in done { if p.there { now.insert(p.path.clone(), p.text.clone()) } }
+    let (old_fiche, new_fiche) = (page_text(t.pages, "studio.fiche"), page_text(after, "studio.fiche"))
+    let out = Vec.new<str>()
+    let kept = Set.new<str>()
+    for line in lines {
+        if line.starts_with(ROW) { continue }
+        let .Some((sum, path)) = mark_of(line) else { out.push(line.clone()); continue }
+        // The line of the fiche says which one made the game: this game is now the one of the new fiche.
+        if path == "studio.fiche" && sum == hash_of(std.bytes.of_str(old_fiche)) { out.push("${hash_of(std.bytes.of_str(new_fiche))} $path"); continue }
+        let known = base.contains(path) || disk.lookup(path) == .Some(sum.clone())
+        if path == SHEET && rows.lookup(sum) is .Some(row) {
+            let text = sheet_renamed(unpacked(row) ?? "", f)
+            let next = hash_of(std.bytes.of_str(text))
+            if next != sum && !text.is_empty() { out.push("$next $path"); if kept.insert(next.clone()) { out.push(packed(text, next)) }; continue }
+        }
+        let goal = turn.moved.lookup(path) ?? path
+        let text = now.lookup(goal)
+        if !of_game(path) || !known || text.is_none() {
+            out.push(line.clone())
+            if rows.lookup(sum) is .Some(row) { if kept.insert(sum.clone()) { out.push(row.clone()) } }
+            continue
+        }
+        let next = hash_of(std.bytes.of_str(text ?? ""))
+        out.push("$next $goal")
+        if kept.insert(next.clone()) { out.push(if rows.lookup(next) is .Some(row) { row.clone() } else { packed(text ?? "", next) }) }
+    }
+    // The texts that no line above names: a run that was stopped needs them.
+    for line in lines { if line.starts_with(ROW) && line.len() > 68 && list.contains(" next/") && kept.insert(line[3..67].clone()) { out.push(line.trim().clone()) } }
+    "${std.text.join(out, "\n")}\n"
+}
+
+priv fn page_text(pages: Vec<Page>, path: str) -> str { for p in pages { if p.there && p.path == path { return p.text.clone() } }; "" }
+
+// The name of an object made with this one: `Bloc_Grotte_12`, `Arrive_Grotte`.
+priv fn name_renamed(name: str, f: Follow) -> str {
+    let at = made_with(name, f.old) ?? return name.clone()
+    "${name[0..at]}${f.id}${name[at + f.old.len()..name.len()]}"
+}
+
+priv fn waiting_renamed(text: str, f: Follow) -> str {
+    if f.sort.genre == "monnaie" { return text.clone() }
+    let out = ""
+    for line in journal.cut_lines(text) {
+        let w = places_of(line)
+        if w.is_empty() || w[0].0.starts_with("#") || w[0].0 == "remarque" { out.push(line); continue }
+        // `maps/Grotte.place`, over the lines of this file.
+        if w.len() == 1 && (w[0].0.starts_with("maps/") || w[0].0.starts_with("models/")) {
+            let own = stem(w[0].0) == f.old && (f.sort.genre == "zone" || f.sort.genre == "objet" && w[0].0.starts_with("models/"))
+            out.push(if own { line.replace("/${f.old}.", "/${f.id}.") } else { line.clone() })
+            continue
+        }
+        let at: u64 = 0
+        for k in 1..w.len() {
+            // After ` # `: why it waits.
+            if w[k].0 == "#" { break }
+            if !(k == 1 && w[0].0 != "ajoute" || k == 2 && w[0].0 == "ajoute" || ["pres", "nom", "modele"].to_vec().contains(w[k - 1].0)) { continue }
+            out.push(line[at..w[k].1])
+            out.push(name_renamed(w[k].0, f))
+            at = w[k].1 + w[k].0.len()
+        }
+        out.push(line[at..line.len()])
+    }
+    out
+}
+
+// The places of a world that carry the name of a zone.
+priv fn sheet_renamed(text: str, f: Follow) -> str {
+    if f.sort.genre != "zone" { return text.clone() }
+    let out = ""
+    for line in journal.cut_lines(text) {
+        let (w, at) = (places_of(line), 0u64)
+        for k in 1..w.len() {
+            if w[0].0.starts_with("#") || w[0].0 == "monde" || w[k].0 != f.old { continue }
+            out.push(line[at..w[k].1])
+            out.push(f.id)
+            at = w[k].1 + w[k].0.len()
+        }
+        out.push(line[at..line.len()])
+    }
+    out
+}
+
+// A cell of a table is this name whole, whatever separates the cells.
+priv fn table_renamed(text: str, f: Follow) -> str {
+    if f.sort.genre != "article" && f.sort.genre != "monnaie" { return text.clone() }
+    let out = ""
+    for line in journal.cut_lines(text) {
+        if line.trim().starts_with("#") { out.push(line); continue }
+        let (from, quoted) = (0u64, false)
+        for i in 0..line.len() + 1 {
+            let c = if i < line.len() { line.byte(i) } else { 10u8 }
+            if c == 34 { quoted = !quoted }
+            if quoted && i < line.len() || ![59u8, 44, 9, 10, 13].to_vec().contains(c) { continue }
+            if i > line.len() || from > line.len() { break }
+            let cell = line[from..i].clone()
+            let bare = cell.trim().replace("\"", "")
+            out.push(if !bare.is_empty() && game.spell_id(bare) == f.old { cell.replace(bare, f.fresh) } else { cell })
+            if i < line.len() { out.push(line[i..i + 1]) }
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// The files beside the fiche without event n. `sides`: each one, as this event left it and
+/// as it was before. `pages` is the game without that event.
+fn Game.beside_back(g: Game, sides: Vec<(Page, str, str)>, pages: Vec<Page>, n: u64) -> Vec<Page> fails { Refused } {
+    let out = Vec.new<Page>()
+    for (p, then, goal) in sides {
+        let .Some(text) = rejoined(p.path, Sides { then: then.clone(), now: p.text.clone(), goal: goal.clone() }, g.marks, pages) else { fail refuse("CONFLICT", "what event $n did in ${p.path} cannot be told apart from what was written after it. Nothing was written: change it with studio change") }
+        out.push(changed_page(p, text))
+    }
+    out
+}
+
+/// One text: as an event left it, as it is now, and as it was before that event.
+priv struct Sides { then: str, now: str, goal: str }
+
+/// A file beside the fiche without what an event did to it, and with what came since.
+/// The list of what was made is joined text by text: its lines are packed.
+fn rejoined(path: str, all: Sides, disk: Vec<journal.Mark>, pages: Vec<Page>) -> Option<str> {
+    let (then, now, goal) = (all.then.clone(), all.now.clone(), all.goal.clone())
+    if now == then { return .Some(goal.clone()) }
+    if path != MADE { return joined_text(then, now, goal) }
+    let (a, b, c) = (read_made(then), read_made(now), read_made(goal))
+    let here = Map.new<str, str>()
+    for m in disk { here.insert(m.path.clone(), m.hash.clone()) }
+    let (out, rows) = (Vec.new<str>(), Set.new<str>())
+    let back = Map.new<str, str>()
+    for i in 0..std.num.min(a.order.len(), c.order.len()) { if a.order[i] != c.order[i] { back.insert(a.order[i].clone(), c.order[i].clone()) } }
+    for own in b.order {
+        let goal_path = back.lookup(own) ?? own
+        let sum = b.sums.lookup(own) ?? ""
+        let (was, want) = (a.sums.lookup(own) ?? "", c.sums.lookup(goal_path) ?? "")
+        let text: Option<str> = .None
+        if was == want || want.is_empty() { text = b.text(own) }
+        else if here.lookup(own) == .Some(sum.clone()) && page_text(pages, goal_path) != "" {
+            // Nobody wrote in it by hand: it is what the game becomes.
+            let whole = page_text(pages, goal_path)
+            sum = hash_of(std.bytes.of_str(whole))
+            text = .Some(whole)
+        }
+        else if sum == was { sum = want.clone(); text = c.text(goal_path) }
+        else {
+            let (.Some(x), .Some(y), .Some(z)) = (a.text(own), b.text(own), c.text(goal_path)) else { return .None }
+            let whole = joined_text(x, y, z)?
+            sum = hash_of(std.bytes.of_str(whole))
+            text = .Some(whole)
+        }
+        out.push("$sum $goal_path")
+        if text is .Some(t) { if rows.insert(sum.clone()) { out.push(packed(t, sum)) } }
+    }
+    .Some("${std.text.join(out, "\n")}\n")
+}
+
+priv struct Made { order: Vec<str>, sums: Map<str, str>, rows: Map<str, str> }
+
+priv fn read_made(list: str) -> Made {
+    let out = Made { order: [], sums: Map.new<str, str>(), rows: Map.new<str, str>() }
+    for line in list.lines() {
+        if line.starts_with(ROW) && line.len() > 68 { out.rows.insert(line[3..67].clone(), line.trim().clone()); continue }
+        if mark_of(line) is .Some((sum, path)) { if !out.sums.contains(path) { out.order.push(path.clone()) }; out.sums.insert(path, sum) }
+    }
+    out
+}
+
+priv fn Made.text(m: Made, path: str) -> Option<str> { unpacked(m.rows.lookup(m.sums.lookup(path)?)?) }
+
+priv fn joined_text(then: str, now: str, goal: str) -> Option<str> {
+    if now == then { return .Some(goal.clone()) }
+    if goal == then { return .Some(now.clone()) }
+    // From the strictest way to the loosest, as for the game itself.
+    for loose in [false, true] { for fine in [false, true] { for first in [false, true] {
+        let cut = [if fine { journal.cut_words(t) } else { journal.cut_lines(t) } for t in [then.clone(), now.clone(), goal.clone()]]
+        if journal.both(cut[0].clone(), cut[1].clone(), cut[2].clone(), first, loose) is .Some(t) { return .Some(t) }
+    } } }
+    .None
+}
+
+test "what goes beside a fiche takes the new name, and nothing else" {
+    let zone = sorts()[4].clone()
+    let f = Follow { old: "Grotte", sort: zone, id: "Caverne", fresh: "Caverne" }
+    let kept = "# Ce qui a été changé\nmaps/Grotte.place\n  change Bloc_Grotte_12 1 place +3 0 0 ; pres Arrive_Grotte # Grotte n'existe plus\n  ajoute modele Grotte2D place 1 0 0 ; pres Arrive_Grotte\n  remarque # Grotte à moi\nmaps/Lac.place\n  enleve Grottes 1\n"
+    assert waiting_renamed(kept, f) == kept.replace("maps/Grotte.", "maps/Caverne.").replace("Bloc_Grotte_", "Bloc_Caverne_").replace("Arrive_Grotte", "Arrive_Caverne")
+    assert sheet_renamed("monde Grotte\nlieu Grotte nord rayon 24\nchemin Depart Grotte\nbarriere Grotte\nlieu Lac est rayon 9\n", f) == "monde Grotte\nlieu Caverne nord rayon 24\nchemin Depart Caverne\nbarriere Caverne\nlieu Lac est rayon 9\n"
+    let item = Follow { old: "BottesRapides", sort: sorts()[1].clone(), id: "BottesVives", fresh: "Bottes vives" }
+    assert table_renamed("# Bottes rapides\r\nNom;Prix\r\n\"Bottes rapides\";80\r\nBottes rapides;1 500,00\r\nBottes;3", item) == "# Bottes rapides\r\nNom;Prix\r\n\"Bottes vives\";80\r\nBottes vives;1 500,00\r\nBottes;3"
+}
+
+priv fn listed_text(path: str, text: str) -> str { let sum = hash_of(std.bytes.of_str(text)); "$sum $path\n${packed(text, sum)}\n" }
+
+test "two changes of a list of made files come apart" {
+    let then = "${listed_text("maps/B.place", "B 1\n")}${listed_text("code/S.blood", "Id: B, C\n")}"
+    let goal = "${listed_text("maps/A.place", "A 1\n")}${listed_text("code/S.blood", "Id: A, C\n")}"
+    let now = "${listed_text("maps/B.place", "B 1\n")}${listed_text("code/S.blood", "Id: B, D\n")}"
+    assert rejoined(MADE, Sides { then: then.clone(), now, goal: goal.clone() }, [], []) == .Some("${listed_text("maps/A.place", "A 1\n")}${listed_text("code/S.blood", "Id: A, D\n")}")
+    assert rejoined(MADE, Sides { then: then.clone(), now: then, goal: goal.clone() }, [], []) == .Some(goal) && rejoined(WAITS, Sides { then: "a\nb\n", now: "a\nc\n", goal: "x\nb\n" }, [], []) == .Some("x\nc\n")
+}
