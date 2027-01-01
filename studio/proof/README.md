@@ -16,6 +16,7 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 | `studio proof build [NOM…]` | construire les programmes de `build/` |
 | `studio proof faults [NOM…]` | remettre chaque faute dans une copie : son épreuve doit la voir |
 | `studio proof h0` | la recette sans réseau, écran, carte graphique ni interpréteur |
+| `studio proof helper NOM` | construire un outil des épreuves et dire son chemin : `probe`, `simplayer`, `convbench` |
 | `studio proof audit` | langages, programmes, bibliothèques, programmes lancés |
 | `studio proof case FICHIER` | essayer un blocage et écrire son dossier |
 
@@ -41,10 +42,46 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 | `tests/studio_context.sh` | `studio proof context --strict` (le script refaisait le studio d'abord : `studio proof build studio`) |
 | `tests/studio_convert.sh` | `studio proof convert --strict` |
 | `tests/studio_judge.sh` | `studio proof judge --strict` |
+| `tests/studio_roblox.sh` | `studio proof roblox --strict` |
+| `tests/roblox/run.sh` | `studio proof places --strict` |
+| `studio/rbxlx/verify.sh` | `studio proof graft --strict` |
+| `tests/sim/run.sh`, `build.sh`, `play.sh` | `studio proof sim --strict` ; l'outil seul : `studio proof helper simplayer` |
+| `tests/convert/run.sh`, `build.sh` | `studio proof bench --strict` ; `STUDIO_BENCH_COUNT=20000` pour plus de programmes ; l'outil seul : `studio proof helper convbench` |
+| `tests/studio_models.sh` | `studio proof models --strict` |
+| `tests/studio_assets.sh` | `studio proof assets --strict` ; `--probe` : `studio proof helper probe` |
+| `tests/studio_find.sh` | `studio proof find --strict` ; ses pages d'images : `studio find MOT --images DOSSIER` |
+| `tests/studio_stats.sh` | `studio proof stats --strict` |
+| `tools/build-tools.sh` | `studio proof build`, ou `studio proof build robot judge` |
+
+### Ce que vérifiait chaque script, et où c'est maintenant
+
+| Script | Avant | Partie |
+| --- | --- | --- |
+| `studio_roblox` | la même vie par curl et par Blood avec TLS, 20 étapes | `roblox/life by curl`, `life by Blood` |
+| | `check`, `lint`, `test` du client HTTPS ; `check`, `lint` du témoin | `roblox/https`, `roblox/witness` |
+| `tests/roblox` | épreuve des outils ; 76 scénarios ; 500 fichiers abîmés | `places/tools`, `scenarios 1-4`, `damaged 1-4` |
+| `rbxlx/verify` | mêmes octets deux fois, même arbre, greffe `full` et `sparse`, greffe refaite, pour `All` et chaque jeu | `graft/same`, `full`, `sparse` × jeu |
+| `tests/sim` | chaque partie deux fois, erreurs attendues, verdict | `sim/game NOM` |
+| | arrêt du serveur ; `give` et `repeat` dans les deux moteurs ; 40 000 objets, 600 et 1 300 scripts | `sim/ends`, `given`, `limits` |
+| `tests/convert` | corpus, profondeur, extraits, à la main, refusés, 2 000 inventés, 2 000 abîmés, 2 000 arbres, même sortie deux fois, vitesse | `bench/…`, une partie chacun, les grands en quatre |
+| `studio_models` | chaque modèle deux fois, ni `OPEN` ni `PROBLEM`, dessiné, aucun numéro Roblox | `models/make NOM` |
+| | mot faux nommé ; même contour et autre contour ; trois essais du véhicule | `models/mistakes told`, `drawings`, `vehicle …` |
+| `studio_assets` | nombres de Rustudio ; vitesse ; clé, pannes, cache, mandataire, unions, jeu inchangé | `assets/numbers`, `speed`, `brought` |
+| `studio_find` | la liste contre les fichiers, licences, une demande par chose | `find/list`, `asks 1-4` |
+| | mots, rien d'inventé, chaque entrée dans un jeu, refus, dépôt de demain, images | `find/words`, `nothing invented`, `mixed`, `kits`, `models`, `refusals`, `tomorrow`, `pictures` |
+| `studio_stats` | `blood test stats`, puis un jeu sans place | `stats/tests`, `no place yet` |
+
+Plus sévère qu'avant : une étape que le juge dit « pas encore écrite » est ignorée, donc ratée avec `--strict` ; `studio find` compte aussi ce qu'il compare. `studio_models` refaisait ses deux programmes, l'épreuve prend ceux de `build/` : `studio proof build model_view scultab` d'abord après un changement.
+
+Lune reste un témoin, comme curl : sans eux, la partie est ignorée et le dit. Les juges de `tests/convert/judge` et les scénarios de `tests/roblox` sont encore des scripts Lune.
+
+## Ensemble sur une machine
+
+`--all`, `h0`, `audit` et `faults` peuvent tourner en même temps : ils se partagent les cœurs par des verrous dans `build/proofs/apart/cores/`, et une partie qui mesure un temps attend d'avoir la machine pour elle. Un outil que plusieurs parties demandent est construit une fois, sous la somme de ses sources. `--all` dit la partie la plus longue ; au-delà de trente secondes, la couper.
 
 ## L'audit
 
-Il ne lit pas une liste écrite à la main. Il joue chaque commande du studio avec un témoin sous le nom de chaque programme de la machine, note qui lance quoi, puis recommence sans chaque programme étranger :
+Il ne lit pas une liste écrite à la main. Il joue chaque commande du studio avec un témoin sous le nom de chaque programme de la machine, note qui lance quoi, puis recommence sans chaque programme étranger (sauf si la commande refusait déjà avec tout : retirer une chose n'y dirait rien) :
 
 - **indispensable** : la commande s'arrête sans lui ;
 - **change** : elle finit, avec une autre réponse ;
