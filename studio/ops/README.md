@@ -80,7 +80,7 @@ build/studio undo games/Mine --by ana                                           
 - `BREAKS_GAME` se juge sur le résultat réuni : deux changements justes peuvent enlever ensemble les deux derniers départs.
 - Après une écriture réunie, `asked_at`, `since_total` et `since` (les dix derniers) disent ce que les autres ont fait. Un `CONFLICT` nomme l'objet, la propriété, et qui l'a changée quand le journal le sait.
 - Son propre travail ne gêne personne : avec `--by`, ce que NOM a changé seul depuis la révision donnée n’est pas un conflit pour NOM.
-- Un endroit réservé par un autre (`build/bloodstudio-git take`) est refusé : `HELD`, avec son nom et sa tâche. Resté sans travail trop longtemps, il est libre.
+- Un endroit réservé par un autre (`build/studio ensemble take`) est refusé : `HELD`, avec son nom et sa tâche. Resté sans travail trop longtemps, il est libre.
 - `--strict` refuse dès que quelque chose a changé, même ailleurs. À mettre quand la demande dépend de tout le jeu : un outil qui place des arbres là où il n'y a rien.
 - Un fichier changé sans passer par ici n'est pas dans le journal : ce qui touche ce fichier est refusé, le reste passe.
 
