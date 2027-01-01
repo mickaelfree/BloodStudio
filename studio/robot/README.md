@@ -69,6 +69,26 @@ Le robot lit les textes de l'écran, des panneaux et des boutons de la carte (`w
 - **L'argent peut être ailleurs que dans le score.** Si le cadeau du robot disparaît au premier gain, il gagne la somme en jouant, comme un vrai joueur.
 - **Un refus s'écoute.** « Approche-toi de l'étal » : il va près de l'étal et recommence. Un compte qui avance (`95 / 100`) : il insiste.
 
+## Ce que le jeu dit de lui-même
+
+`play/promesses.txt` (et `play/*.promesses`, pour un kit) contient une promesse par ligne ; la grammaire est dans `studio/sim/README.md`. Le robot ne peut pas deviner qu'une épée devait coûter 25 et non 100 quand l'écran dit aussi 100 : le jeu doit le dire. Une promesse cassée est `promesse-cassee`, grave, avec sa plus courte partie.
+
+| Promesse | Ce que fait le robot |
+| --- | --- |
+| `always stat …`, `limit` | regardée à chaque instant par le simulateur, chez le joueur honnête et le tricheur ; une limite dépassée par un cadeau du robot ne compte pas |
+| `price NOM N` | un nouveau joueur paie : exactement N partent ; avec N - 1, rien ; avec N juste, il l'a. Ce qu'un nouveau ne peut pas acheter tout de suite est jugé sur l'achat de la première visite |
+| `gives NOM N` | la première récolte d'un nouveau joueur, en douze gestes au plus |
+| `lasts NOM N` | de l'achat au retour d'une valeur ou d'un texte à ce qu'il était, à 2,5 s ou un dixième près |
+| `kept` `lost`, avec ou sans `death` | obtenir, partir et revenir (ou mourir), comparer ; pour un article sans valeur visible, les mots de son bouton |
+| `shared` `own` | deux joueurs, un seul agit |
+
+- **Un nom** est celui d'un score, d'un attribut, d'un objet, d'un article ou d'un bouton, sans tenir compte des majuscules, des espaces et des accents ; `Bouton_Mixeur1` vend `Mixeur`. `%20` est un espace.
+- **Rien n'est passé sous silence** : le rapport, et `promesses` dans le JSON, donnent les tenues, les cassées et celles qui n'ont pas pu être essayées, avec la raison. `always sum` ne vaut que dans une partie : le robot gagne de l'argent.
+- `lost X` fait taire `progres-perdu` et `achat-perdu` pour X ; `death lost X` fait taire `perdu-en-mourant`.
+- `sans_promesse`, dans le JSON, donne les lignes à écrire pour ce qui se vend et se compte sans promesse. Elles disent ce que le jeu **fait** : les relire avant de les garder.
+
+Mesuré sur trois jeux faits par une fiche : sur 27 nombres de leurs réglages doublés un par un (prix, gains, exemples en commentaire), le robot en voit 0 sans les promesses de la fiche et 9 avec ; les autres n'ont pas de promesse (gains d'étapes, d'ennemis, de coffres). Sur 56 fautes d'un mot dans les scripts des kits, que les parties manquent, il en voit 1 dans les deux cas : une promesse ne dit que ce qu'elle dit. Dans ces trois jeux et huit autres, aucune promesse juste n'est accusée. Pas mesuré : des jeux écrits par un autre auteur.
+
 ## Ce qui compte comme accessible
 
 Le robot marche à 16 studs par seconde, saute, tombe, prend une plateforme qui bouge, et passe une porte une fois ouverte. Il ne se téléporte jamais de lui-même. Un objet cliqué doit être à portée. Il ne voit pas les intentions, et ne lit les noms que pour l'ordre d'un parcours.
@@ -119,6 +139,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
 | `prix-menteur` `gain-menteur` | grave | le prix ou le gain écrit n'est pas celui qui arrive, aussi au troisième achat |
 | `prix-refuse` `achat-double` | grave | avoir exactement le prix ne suffit pas ; racheter ce qu'on a déjà prend l'argent pour rien |
+| `promesse-cassee` | grave | une ligne de `play/promesses.txt` n'est pas tenue |
 | `promesse-vide` | grave | vitesse, gains doublés, durée, soin ou prime promis, et rien ne vient |
 | `perdu-en-mourant` `gain-apres-mort` `bouton-mort` | grave, moyen | ce qu'une mort enlève sans le dire, ce qu'elle multiplie, les boutons qu'elle rend muets |
 | `code-repete` `cadeau-repete` | grave | un code ou un cadeau « une seule fois », repris tout de suite ou au retour |
