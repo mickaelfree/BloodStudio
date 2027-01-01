@@ -117,7 +117,7 @@ Annuler : `undo`.
 
 Écrit tout de suite. Sans `--by`, annule le dernier changement, de qui que ce soit. Avec `--by NOM`, le dernier de NOM, sous ceux des autres, qui restent. Marche après fermeture. 1000 changements au plus.
 
-- Rend les octets d'avant quand le fichier n'a pas changé depuis, ou quand les lignes ou les mots se séparent. Sinon l'objet revient, pas toujours à la même place dans le fichier.
+- Rend les octets d'avant quand le fichier n'a pas changé depuis, ou quand les lignes ou les mots se séparent. Un objet supprimé revient après celui qu'il suivait. Si plusieurs voisins ont été supprimés par des personnes différentes, l'ordre des lignes peut changer, pas les objets.
 - `CONFLICT` si la même chose a changé après : `Position of Wall (o…) was changed by bob at event 2`. Une fois ce changement annulé, l'autre peut l'être.
 - `CONFLICT` si un autre programme a changé le même fichier depuis.
 - `--at` est strict sans `--by`. Avec `--by`, il est accepté si NOM n'a rien fait depuis, et si personne n'a annulé un de ses changements.

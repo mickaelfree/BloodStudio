@@ -150,6 +150,71 @@ priv fn operations(all: Vec<Wish>, goal: Look, now: Look) -> Option<Vec<Op>> {
 
 priv fn cut(text: str, fine: bool) -> Vec<str> { if fine { cut_words(text) } else { cut_lines(text) } }
 
+// One way to take the event back in its files. Turn 4 follows the objects, the
+// others follow the text, from the strictest to the loosest.
+priv fn put_back(g: Game, e: Event, then: Vec<Page>, goal: Vec<Page>, now: Look, all: Vec<Wish>, turn: u64) -> Option<Next> {
+    let next = Next { pages: g.pages.clone(), live: .None, touched: e.touched.clone(), notes: [] }
+    for f in e.files {
+        let (a, b, c) = (page_at(then, f.path), page_at(g.pages, f.path), page_at(goal, f.path))
+        if !b.there { return .None }
+        let edits = f.path.starts_with("changes/")
+        // The file was made by this event, and others wrote in it: its first line stays.
+        if !c.there && edits { c.text = "$WRITTEN\n" }
+        let fine = turn == 2 || turn == 3 || turn > 6
+        let text = if turn == 4 { after_neighbours(b, c, all)? } else { both(cut(a.text, fine), cut(b.text, fine), cut(c.text, fine), turn % 2 == 1, turn > 4)? }
+        let page = Page { path: f.path.clone(), text: text.clone(), there: true, things: [] }
+        if !edits { page = renamed_page(f.path, text, now, b, all)? }
+        else if text == "$WRITTEN\n" { page = page_at([], f.path) }
+        for i in 0..next.pages.len() { if next.pages[i].path == f.path { next.pages[i] = page.clone() } }
+    }
+    .Some(next)
+}
+
+// Objects that only come back, in a file of lines: each one goes after the one
+// that it followed.
+priv fn after_neighbours(now: Page, goal: Page, all: Vec<Wish>) -> Option<str> {
+    let kind = kind_of(now.path)
+    if !(kind is .Map) && !(kind is .Model) && !(kind is .Place) { return .None }
+    let back = Set.new<str>()
+    for w in all {
+        if (if w.what == "deleted" { w.was } else { w.now }).lookup("File") != .Some(now.path.clone()) { continue }
+        if w.what != "added" { return .None }
+        let _ = back.insert(w.id.clone())
+    }
+    let lines = cut_lines(now.text)
+    let from = cut_lines(goal.text)
+    // What comes before line i of the file of now.
+    let more = Map.new<u64, str>()
+    let at = if now.things.is_empty() { lines.len() } else { now.things[0].line - 1 }
+    for t in goal.things {
+        if back.contains(t.id) {
+            let own = more.lookup(at) ?? ""
+            for k in t.line - 1..std.num.min(t.end - 1, from.len()) { if !silent(from[k]) { own.push(if from[k].ends_with("\n") { from[k].clone() } else { "${from[k]}\n" }) } }
+            more.insert(at, own)
+            continue
+        }
+        for o in now.things { if o.id == t.id { at = std.num.min(o.end - 1, lines.len()) } }
+    }
+    let out = ""
+    for i in 0..lines.len() + 1 {
+        if more.lookup(i) is .Some(own) { if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }; out.push(own) }
+        if i < lines.len() { out.push(lines[i]) }
+    }
+    .Some(out)
+}
+
+// Do the objects of these files follow each other as they did?
+priv fn in_order(e: Event, goal: Vec<Page>, next: Vec<Page>) -> bool {
+    for f in e.files {
+        let (a, b) = ([t.id.clone() for t in page_at(goal, f.path).things], [t.id.clone() for t in page_at(next, f.path).things])
+        let (x, y) = (Set.new<str>(), Set.new<str>())
+        for id in a { let _ = x.insert(id.clone()) }
+        for id in b { let _ = y.insert(id.clone()) }
+        if [id.clone() for id in a if y.contains(id)] != [id.clone() for id in b if x.contains(id)] { return false }
+    }
+    true
+}
+
 // How many older states are tried: each one of a big place takes half a second.
 priv const FURTHER: u64 = 12
 
@@ -193,28 +258,20 @@ fn apart_from(g: Game, head: Head, n: u64, back: bool) -> Next needs { std.sys.F
     let all = wishes(left, want, touched_ids(then.pages, goal.pages, e.touched))
     if clash(left, now, all, true) is .Some((w, name)) { fail refuse("CONFLICT", "${clash_words(w, name, now, past.events)}, after event $n was $verb. Nothing was written: change it with studio change") }
 
-    // First the text itself, by lines then by words, so that it is the one of before.
-    for turn in 0u64..4 {
-        let next = Next { pages: g.pages.clone(), live: .None, touched: e.touched.clone(), notes: [] }
-        let good = true
-        for f in e.files {
-            let (a, b, c) = (page_at(then.pages, f.path), page_at(g.pages, f.path), page_at(goal.pages, f.path))
-            if !b.there { good = false; break }
-            // The file was made by this event, and others wrote in it: its first line stays.
-            if !c.there && f.path.starts_with("changes/") { c.text = "$WRITTEN\n" }
-            let .Some(text) = both(cut(a.text, turn > 1), cut(b.text, turn > 1), cut(c.text, turn > 1), turn % 2 == 1) else { good = false; break }
-            let page = Page { path: f.path.clone(), text: text.clone(), there: text != "$WRITTEN\n", things: [] }
-            if !f.path.starts_with("changes/") { page = renamed_page(f.path, text, now, b, all) ?? { good = false; break } }
-            else if !page.there { page.text = "" }
-            for i in 0..next.pages.len() { if next.pages[i].path == f.path { next.pages[i] = page.clone() } }
-        }
-        if !good { continue }
+    // First the text itself, by lines then by words, so that it is the one of
+    // before. Among the right ones, the first that keeps the order of before.
+    let kept = Vec.new<Next>()
+    for turn in 0u64..9 {
+        let .Some(next) = put_back(g, e, then.pages, goal.pages, now, all, turn) else { continue }
         if g.existing {
             let names = live_rows(swapped_names(names_of(g.place), e, true))
             next.live = .Some(open_live(g.base, g.scripts, next.pages, names, true, g.stamp) catch { Refused { .. } => continue })
         }
-        if only_these(now, all, next) { return next }
+        if !only_these(now, all, next) { continue }
+        if in_order(e, goal.pages, next.pages) { return next }
+        kept.push(next)
     }
+    if !kept.is_empty() { return kept[0].clone() }
     if operations(all, want, now) is .Some(ops) {
         let done = try worked(g, ops)
         if done is .Ok(next) { if only_these(now, all, next) { return next } }
@@ -226,7 +283,7 @@ fn apart_from(g: Game, head: Head, n: u64, back: bool) -> Next needs { std.sys.F
     for _turn in 0..FURTHER {
         if built_on(g, e, old, now, all) is .Some(next) { return next }
         if last.n < 2 || !last.outside.is_empty() { break }
-        let more = read_event(g.root, last.n - 1) catch { _ => break }
+        let .Some(more) = known_event(g.root, last.n - 1) else { break }
         if more.after != last.before || !walkable(g, more) || !earlier.take_back(g, more) { break }
         last = more
         old = earlier.game(g) catch { Refused { .. } => break }
