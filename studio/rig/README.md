@@ -75,7 +75,6 @@ Un pied posé est tenu à sa place, puis la jambe est pliée pour l'atteindre.
 
 C'est `fbx`, pas celui de Sculta : il lit en plus Draco, meshopt, les données creuses, les squelettes, les mouvements et six autres formats, et n'a aucun droit sur la machine. `correctifs/sculta-un-seul-lecteur.patch` fait passer Sculta par lui : `git apply studio/rig/correctifs/sculta-un-seul-lecteur.patch` depuis la racine ; il ajoute un `workspace.blood` et un `package.lock` à la racine. Ses 77 tests passent, et cinq GLB donnent le même modèle avant et après. `studio/model/gltf.blood` reste : il relit nos propres fichiers sans partager une ligne avec ce qui les écrit.
 
-`correctifs/brancher-rig.patch` ajoute la commande aux fichiers partagés du studio (`git apply` aussi). Les deux correctifs s'effacent une fois appliqués.
 
 ## Sources
 
