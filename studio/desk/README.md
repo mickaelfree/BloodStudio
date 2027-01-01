@@ -119,6 +119,7 @@ Bouton Plus, ou Ctrl K.
 | Armes | famille, élément, rang : la voir, en voir une autre, puis Dans le jeu : elle rejoint `armes/Jeu.armes`, avec celles du kit `armes` | `bloodstudio-armes` |
 | Vitrine | l'icône et les quatre miniatures, regardées ici | `studio vitrine` |
 | Niveau de côté | la scène vue de côté ; un carreau se choisit, puis se peint dans la scène. Le jeu est refait au bout du trait ; un passage que personne ne peut prendre est refusé et rien n'est écrit | `studio niveau` |
+| Carte au carreau | une carte inventée (donjon, ville, nature), puis peinte d'en haut : terrains, gomme, portes, étages. Un trait après lequel on ne passe plus partout est refusé | `studio tuiles` |
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
@@ -441,6 +442,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `look.blood` | où est chaque bouton, et le dessin |
 | `game.blood`, `ask.blood` | le jeu lu par `ops`, `build` et `play` |
 | `letters.blood`, `sheet.blood` | lettres et formes |
+| `tiles.blood` | la carte au carreau |
 | `gesture.blood` | les gestes écrits en lignes |
 | `play.blood`, `link.blood` | la partie jouée, et les programmes derrière elle |
 | `walk.blood` | le corps : marcher, sauter, se heurter |
