@@ -258,6 +258,16 @@ int32_t bs_gl_texture(int32_t id, int32_t form, int32_t kind, int32_t w, int32_t
     return (int32_t)tex;
 }
 
+// One smaller copy of a flat picture, given by Blood.
+void bs_gl_level(int32_t id, int32_t kind, int32_t level, int32_t w, int32_t h, const uint8_t *bytes, size_t n) {
+    const Kind *k = &kinds[kind];
+    (void)n;
+    glActiveTexture(GL_TEXTURE15);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, level, k->inside, w, h, 0, k->format, k->type, bytes);
+}
+
 // One smaller copy of a cube, given by Blood instead of glGenerateMipmap.
 void bs_gl_cube_level(int32_t id, int32_t kind, int32_t level, int32_t side, const uint8_t *bytes, size_t n) {
     const Kind *k = &kinds[kind];
