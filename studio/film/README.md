@@ -60,7 +60,25 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 | `story.blood`, `boxes.blood` | la partie jouée, la marche, les obstacles |
 | `camera.blood`, `body.blood`, `world.blood`, `shoot.blood` | cadrer, habiller, dessiner une prise |
 | `letters.blood`, `edit.blood`, `score.blood` | textes, montage, son |
+| `encode.blood` | écrire et relire les vidéos : le seul fichier qui connaît ffmpeg |
 | `shot.blood`, `bloodshot/` | le montage par Bloodshot |
+
+## Brancher un autre encodeur
+
+Le montage ne connaît que trois fonctions de `encode.blood`. La première suffit pour le film :
+
+```
+let out = film_out(taille, images_par_seconde, "son.wav", "film.mp4")?
+out.write_all(image)          // pour chaque image, dans l'ordre
+finish(move out, ENCODER)?    // termine le fichier, ou dit l'erreur
+```
+
+- `image` : largeur x hauteur x 3 octets, rouge vert bleu, première ligne en haut, sans espace entre les lignes.
+- `son.wav` : 16 bits, 48 kHz, stéréo, déjà mélangé et aussi long que le film.
+- Mêmes images et même son : mêmes octets.
+- `out` est un programme qui lit les images sur son entrée. `studio/clip` prendra cette place.
+
+`take_out` et `take_in` gardent puis relisent les prises. Elles utilisent aussi ffmpeg : **sans ffmpeg, le film ne se fait pas encore**. `--still`, `--partie` et `--modele` s'en passent. Bloodshot lit les prises en MP4 H.264 et encode avec son propre ffmpeg.
 
 ## Limites
 
