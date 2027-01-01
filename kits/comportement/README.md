@@ -104,14 +104,24 @@ Tout ce que fait le serveur dans son image la plus lourde, en instructions, nais
 | Cinquante corps à la fois | image la plus lourde | image du milieu |
 | --- | --- | --- |
 | terrain ouvert : patrouiller, suivre, fuir | 5 400 | 3 100 |
-| les mêmes, un mur de 30 studs en travers | 7 900 | 4 600 |
-| les mêmes, avec une recherche par lieu (voir Limites) | 6 400 | 3 900 |
-| `loup` : tous attaquent le même joueur | 7 200, dont 5 800 du kit `ennemis` | 3 400 |
+| les mêmes, un mur de 30 studs en travers | 8 200 | 4 600 |
+| les mêmes, avec une recherche par lieu (voir Limites) | 6 600 | 4 000 |
+| `loup` : tous attaquent le même joueur | 7 500, dont 6 000 du kit `ennemis` | 3 200 |
 | cinquante ennemis sans conduite | 3 800 | 1 200 |
 
 Les rayons ne sont pas comptés, comme dans `kits/ennemis/README.md`. Lire les conduites au démarrage : 2 000 chacune.
 
 Au-delà d'une vingtaine de corps, chacun décide et avance moins souvent : à cinquante, deux décisions et trois pas par seconde environ, au lieu de cinq et dix.
+
+## Les kits qui décident déjà
+
+Aucun ne gagne à passer par ici ; chacun garde sa façon.
+
+| Kit | Ce que dirait une conduite | Mesuré |
+| --- | --- | --- |
+| `ennemis` | une ligne, `si un joueur à moins de 30 : attaquer` | cinquante corps : image la plus lourde de 3 800 à 5 200, toute la partie de 880 000 à 1 330 000. Pour un ennemi simple, son genre suffit |
+| `boss` | marcher, prévenir, frapper, se reposer | pas mesuré : ses phases et ses coups sont déjà des lignes de réglages ; le reste (vie par joueur, zone au sol, parts de chacun) n'est pas une décision |
+| `clients` | entrer, attendre, demander, partir | sa boucle entière coûte 200 à 270 par image ; un corps qui marche en coûte à lui seul autant |
 
 ## Limites
 
