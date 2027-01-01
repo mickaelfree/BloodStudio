@@ -65,8 +65,8 @@ Ce qui est un objet :
 
 | Dans | Objets | `set` accepte |
 | --- | --- | --- |
-| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts), `Transparency` (0 à 1), `Material` (nom Roblox) |
-| `maps/*.place` | chaque modèle posé | `Position`, `Turn`, `Model` |
+| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) ou `Angle` (RX RY RZ, degrés), `Shape` (block, ball, cylinder, wedge, corner), `Transparency` (0 à 1), `Material` (nom Roblox) |
+| `maps/*.place` | chaque modèle posé | `Position`, `Turn` ou `Angle`, `Model` |
 | `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
 | `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |
 | jeu reçu de Roblox | chaque objet de la place | toute propriété que `studio/rbxl` sait écrire |
@@ -136,7 +136,7 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `copy ID [DX DY DZ]` | copie, avec un nouvel id |
 | `delete ID` | supprime |
 | `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
-| `add FICHIER Model NOM X Y Z [QUARTS]` | pose un modèle dans un `.place` |
+| `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ]` | pose un modèle dans un `.place` |
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
 | `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
 
