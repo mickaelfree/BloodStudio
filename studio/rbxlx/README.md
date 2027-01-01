@@ -28,5 +28,5 @@ Une adresse qui désigne un objet du fichier plutôt qu'un numéro n'a pas été
 
 ```sh
 cd studio && blood test rbxlx
-bash studio/rbxlx/verify.sh      # avec Lune, sur All.ui et tous les jeux de games/
+build/studio proof graft      # avec Lune, sur All.ui et tous les jeux de games/
 ```

@@ -16,14 +16,14 @@
 ## Essayer sur des fichiers
 
 ```sh
-bash tests/studio_assets.sh --probe          # compile build/mesh-test/probe-bin
+build/studio proof helper probe          # compile build/mesh-test/probe-bin
 build/mesh-test/probe-bin FICHIER...         # une ligne par fichier
 build/mesh-test/probe-bin --speed
 ```
 
 ## Comparaison avec Rustudio
 
-`expected.txt` vient de Rustudio, sur les fichiers de `probe-bin --make DOSSIER` : nombre de sommets et de triangles, somme de la boîte, somme de toutes les valeurs du niveau le plus fin (`rustudio_core::mesh::stored`). `tests/studio_assets.sh` compare. En 1.00 et 1.01, Rustudio change un peu la longueur des normales : seuls les nombres et la boîte sont comparés.
+`expected.txt` vient de Rustudio, sur les fichiers de `probe-bin --make DOSSIER` : nombre de sommets et de triangles, somme de la boîte, somme de toutes les valeurs du niveau le plus fin (`rustudio_core::mesh::stored`). `studio proof assets` compare. En 1.00 et 1.01, Rustudio change un peu la longueur des normales : seuls les nombres et la boîte sont comparés.
 
 Les formes Draco de `draco_sample.blood` sont faites avec l'encodeur de draco-core 2.3.3. Un essai plus large, fait une fois et non versionné : 1073 fichiers (grilles, trous, tores, cubes ; vitesses 0 à 10 ; les deux méthodes ; avec et sans arrondi) donnent les mêmes valeurs, bit pour bit.
 
