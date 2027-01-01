@@ -12,7 +12,7 @@ Les chiffres sont dans [`CHIFFRES.md`](CHIFFRES.md).
 
 ## Un fichier, plusieurs noms
 
-`bash tools/build-tools.sh`, sans nom, fait de la plupart des outils un seul programme, `build/leger/ensemble`. Chaque `build/bloodstudio-NOM` est un autre nom de ce fichier (un lien dur) : il regarde comment on l'a appelé, et fait ce travail. Commandes, réponses et fichiers produits ne changent pas.
+`bash tools/build-tools.sh`, sans nom, fait de la plupart des outils un seul programme, `build/leger/ensemble`. Chaque `build/bloodstudio-NOM` est un autre nom de ce fichier (un lien dur) : il regarde le nom du fichier lancé, et fait ce travail. Un fichier mis de côté (`vrai-bloodstudio-robot`, `bloodstudio-robot.ancien`, `robot`) marche encore ; sous un nom sans rapport, il le dit et s'arrête. Commandes, réponses et fichiers produits ne changent pas.
 
 Blood 0.0.29 ne laisse pas un programme appeler le `main` d'un autre. `construire` copie donc `studio/` dans `build/leger/studio` et y change une seule chose : `pub fn main` devient une fonction. Les sources du dépôt ne bougent pas, et chaque outil se construit encore seul : `bash tools/build-tools.sh robot`, plus court après un changement. Le nom redevient alors un fichier à part, jusqu'à la construction suivante sans nom.
 
@@ -29,6 +29,7 @@ Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` 
 - Le code en double se compte par empreinte, adresses effacées : c'est un minimum.
 - Un disque sans liens durs garde des copies : `cp -r build` aussi. Tout marche, le poids revient.
 - Le départ gardé est un rapport avec le départ de `leger` : il supporte une autre machine, pas une machine très occupée.
+- La mémoire au départ bouge d'environ 10 % pour le même programme : Linux compte aussi les pages du fichier qu'il avait déjà lues. Le chiffre gardé est pris du côté haut.
 - Le temps de construction n'est pas gardé : il dépend trop de la machine.
 
 ## Windows et macOS
