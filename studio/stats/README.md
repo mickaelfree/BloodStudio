@@ -27,7 +27,7 @@ Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `bu
 - La clé n'est jamais montrée : ni entière, ni un morceau de huit signes ou plus, en petites lettres ou en majuscules.
 - Une limite (429) ou une panne courte (503) est attendue quatre fois au plus, 60 s au plus chacune, cinq minutes en tout.
 
-Test : `bash tests/studio_stats.sh` construit le programme et lance `blood test stats` : le vrai programme et le vrai curl devant deux faux Roblox en Blood (`fake_tests.blood`, `server_tests.blood`). `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` vise un faux serveur ; une autre adresse est refusée.
+Test : `build/studio proof stats` construit le programme et lance `blood test stats` : le vrai programme et le vrai curl devant deux faux Roblox en Blood (`fake_tests.blood`, `server_tests.blood`). `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` vise un faux serveur ; une autre adresse est refusée.
 
 **Jamais essayé avec le vrai Roblox.** À confirmer avec la clé du propriétaire : les noms des champs reçus, l'échelle des taux (0,2 ou 20 pour 20 %), l'unité de `DailyRevenue` (Robux, sans doute).
 
