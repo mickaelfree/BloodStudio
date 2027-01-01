@@ -29,6 +29,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `boss` | des boss qui préviennent : le sol montre la forme du coup avant qu'il tombe, chaque phase est une ligne, un gros coup raté l'étourdit ; trois boss prêts, un bloc `Boss_ID` est la place de l'un d'eux ; mène aussi le boss de `vagues` |
 | `donjon` | un donjon en salles, seul ou jusqu'à quatre : un bloc `Donjon_Salon` où l'on choisit la difficulté, des portes qui se ferment puis s'ouvrent quand la salle est vide, coffres, salle calme, boss, sortie ; salles tirées d'une graine, ou celles de la carte par `Salle_N`, `Porte_N`, `Ennemi_GENRE` ; deux groupes jouent chacun chez soi |
 | `classement` | les meilleurs de tous les serveurs, du jour, de la semaine et de toujours, pour une monnaie ou un record (`vagues`, `course`, `obby`, ou un script) ; ma place, même loin ; un bloc `Classement_ID` est le panneau, `Marche_ID_1` à `Marche_ID_3` le podium |
+| `lieux` | un jeu en plusieurs lieux : groupes, file d'attente entre tous les serveurs, départ ensemble dans un serveur réservé, retour avec son groupe et ses gains ; un seul lieu suffit aussi ; blocs `Voyage_ID`, `Arrivee_ID`, dossier `Lieu_ID` |
 | `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
 | `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
 | `clients` | des personnes entrent, font la queue et demandent ; on prend, on transforme, on assemble, on sert ; restaurant, hôpital, garage, magasin ou salon ; blocs `Poste_ID`, `Comptoir`, `File_Clients`, `Entree_Clients` |
@@ -165,6 +166,7 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `donjon` | -30..-25, 20..94 ; -32..-30, 86..94 ; -56..-32, 86..112 |
 | `ennemis` | 32..72, 12..52 |
 | `evenements` | -13..13, 5..7 ; -1..1, -11..-9 |
+| `lieux` | 18..30, 8..14 ; 400..460, -30..70 |
 | `maison` | -39..-32, 14..20 ; -39..-31, 20..60 ; -123..-32, 44..84 |
 | `manches` | 32..54, -12..-6 ; 46..54, -62..-12 ; 48..92, -102..-62 ; -48..168, -260..-160 |
 | `nuit` | 32..79, 5..11 ; 73..79, 11..54 ; 74..140, 54..120 |
