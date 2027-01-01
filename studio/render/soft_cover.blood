@@ -16,21 +16,29 @@ pub fn Store.sheet(s: Store, o: Order, mut strip: Strip, y0: i32, y1: i32, top: 
                 let n = packed(s.kind, c)
                 for y in y0..y1 {
                     let row = (y - top).to_u64() * s.w
-                    for k in (row + x0.to_u64()) * s.per..(row + x1.to_u64()) * s.per { strip.ink[k] = n }
+                    let (k, end, all) = ((row + x0.to_u64()) * s.per, (row + x1.to_u64()) * s.per, std.simd.u32x8.splat(n))
+                    while k + 8 <= end { std.simd.u32x8.store_slice(all, mut strip.ink, k); k += 8 }
+                    while k < end { strip.ink[k] = n; k += 1 }
                 }
                 what &= 2
             }
-            for y in y0..y1 { for x in x0..x1 {
-                let at = ((y - top).to_u64() * s.w + x.to_u64()) * s.per
-                if what & 1 != 0 && s.kind >= 0 { s.put(mut strip, at, 15, c, 0) }
-                if what & 2 != 0 && s.deep { for k in 0..s.per { strip.deep[at + k] = o.pass[5] } }
-            } }
+            for y in y0..y1 {
+                let row = (y - top).to_u64() * s.w
+                if what & 1 != 0 && s.kind >= 0 { for x in x0..x1 { s.put(mut strip, (row + x.to_u64()) * s.per, 15, c, 0) } }
+                if what & 2 != 0 && s.deep {
+                    let (k, end, all) = ((row + x0.to_u64()) * s.per, (row + x1.to_u64()) * s.per, std.simd.f32x8.splat(o.pass[5]))
+                    while k + 8 <= end { std.simd.f32x8.store_slice(all, mut strip.deep, k); k += 8 }
+                    while k < end { strip.deep[k] = o.pass[5]; k += 1 }
+                }
+            }
         }
         DO_COPY | DO_COPY_DEPTH => s.copied(o, mut strip, x0, x1, y0, y1, top),
         DO_ACROSS => s.across(o, mut strip, x0, x1, y0, y1, top),
         DO_DOWN => s.down(o, mut strip, x0, x1, y0, y1, top),
         _ => {
             if (o.what == DO_GLOW || o.what == DO_SPREAD) && s.ringed(o, mut strip, x0, x1, y0, y1, top) { return }
+            if o.what == DO_HALVES && s.halved(o, mut strip, x0, x1, y0, y1, top) { return }
+            if o.what == DO_CORNER && s.creased(o, mut strip, x0, x1, y0, y1, top) { return }
             if o.what == DO_EVEN && s.evened(o, mut strip, x0, x1, y0, y1, top) { return }
             if o.what == DO_FINISH && s.finished(o, mut strip, x0, x1, y0, y1, top) { return }
             if o.what == DO_DARKEN && s.darkened(o, mut strip, x0, x1, y0, y1, top) { return }
@@ -55,6 +63,25 @@ pub fn Store.sheet(s: Store, o: Order, mut strip: Strip, y0: i32, y1: i32, top: 
                         }
                     }
                 }
+                if tests && s.per == 4 && x + 8 <= x1 && o.what == DO_SKY && o.state & (MIX | ADD | TIMES) == 0 {
+                    // The same with four samples for each point.
+                    let seen: u32 = 0
+                    for i in 0u64..4 {
+                        let old = std.simd.f32x8.load_slice(strip.deep, at + i * 8)
+                        seen |= std.simd.boolx8.bitmask(if nearer { std.simd.f32x8.splat(far) >= old } else { std.simd.f32x8.splat(far) <= old }) << (i.to_u32() * 8)
+                    }
+                    if seen == 0 { x += 7; continue }
+                    if seen & 0xfff == 0xfff && s.sky8(o, x, y) is .Some(made) {
+                        let all = std.simd.u32x8.to_array(made)
+                        for i in 0u64..8 {
+                            let some = seen >> (i.to_u32() * 4) & 15
+                            if some == 15 { std.simd.u32x4.store_slice(std.simd.u32x4.splat(all[i]), mut strip.ink, at + i * 4) }
+                            else { for k in 0u32..4 { if some >> k & 1 == 1 { strip.ink[at + i * 4 + k.to_u64()] = all[i] } } }
+                        }
+                        x += 7
+                        continue
+                    }
+                }
                 let mask: u32 = 0
                 if tests && s.per == 4 {
                     let old = std.simd.f32x4.load_slice(strip.deep, at)
@@ -77,6 +104,12 @@ pub fn Store.copied(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: 
         let to = (y - top.to_u64()) * s.w
         if o.what == DO_COPY_DEPTH {
             let deep: [f32] = from.num[y >> from.shift]
+            if s.per == 1 {
+                let out = strip.deep.slice_mut(to + first, to + last)
+                let in_ = deep[(row + first) * from.per..(row + last) * from.per]
+                for x in 0..out.len() { out[x] = in_[x * from.per] }
+                continue
+            }
             for x in first..last {
                 let d = deep[(row + x) * from.per]
                 for k in 0..s.per { strip.deep[(to + x) * s.per + k] = d }
@@ -93,9 +126,15 @@ pub fn Store.copied(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: 
             while x < last { strip.ink[to + x] = ink[row + x]; x += 1 }
             continue
         }
-        for x in first..last {
+        let x = first
+        while x < last {
             let i = (row + x) * from.per
             let one = ink[i]
+            // Two points at a time where each has one colour.
+            if from.per == 4 && s.per == 1 && x + 2 <= last {
+                let (all, next) = (std.simd.u32x8.load_slice(ink, i), ink[i + 4])
+                if std.simd.boolx8.all(all == std.simd.u32x8.from_array([one, one, one, one, next, next, next, next])) { strip.ink[to + x] = one; strip.ink[to + x + 1] = next; x += 2; continue }
+            }
             // Most points have one colour in all their samples.
             if from.per == 4 {
                 let all = std.simd.u32x4.load_slice(ink, i)
@@ -107,6 +146,7 @@ pub fn Store.copied(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: 
                 }
             }
             for k in 0..s.per { strip.ink[(to + x) * s.per + k] = one }
+            x += 1
         }
     }
 }
@@ -771,6 +811,118 @@ pub fn Store.creases(s: Store, o: Order, x: i32, y: i32, u: f32, v: f32) -> V4 {
     v4(1.0 - (dark * 0.04357143119).min(1.0), d, 0.0, 1.0)
 }
 
+/// Half the size: the nearest of four depths. As DO_HALVES in `wide`.
+pub fn Store.halved(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) -> bool {
+    let .Some(pic) = s.pic(o.tex[0]) else { return false }
+    let p = pic.levels[0]
+    if s.kind != 2 || p.per != 1 || !(pic.kind is 3 | 5) || o.state & (TEST | MIX | ADD | TIMES) != 0 { return false }
+    for y in y0..y1 {
+        let (ya, yb) = (std.num.min(y.to_u64() * 2, p.h - 1), std.num.min(y.to_u64() * 2 + 1, p.h - 1))
+        let mask = (1u64 << p.shift) - 1
+        let (above, below): ([f32], [f32]) = (p.num[ya >> p.shift][(ya & mask) * p.w..((ya & mask) + 1) * p.w], p.num[yb >> p.shift][(yb & mask) * p.w..((yb & mask) + 1) * p.w])
+        for x in x0..x1 {
+            let (xa, xb) = (std.num.min(x.to_u64() * 2, p.w - 1), std.num.min(x.to_u64() * 2 + 1, p.w - 1))
+            // `flat_depth` grows one way with the number kept, so one is enough.
+            let m = if o.pass[3] > 0.5 { above[xa].max(above[xb]).max(below[xa]).max(below[xb]) } else { above[xa].min(above[xb]).min(below[xa]).min(below[xb]) }
+            lay(mut strip.num, (y - top).to_u64() * s.w + x.to_u64(), v4(flat_depth(o.pass, m).min(1.0), 0.0, 0.0, 1.0))
+        }
+    }
+    true
+}
+
+// The small picture of distances, and what makes places of it.
+@derive(Copy)
+priv struct Small { w: simd<f32, 8>, h: simd<f32, 8>, hw: simd<f32, 8>, hh: simd<f32, 8>, last_x: simd<u32, 8>, last_y: simd<u32, 8>, step: simd<u32, 8> }
+
+// Eight distances at once. Cutting what is not under 0 is `floor`.
+@inline(always)
+@overflow(wrap)
+priv fn read_far(far: [f32], x: simd<f32, 8>, y: simd<f32, 8>, last_x: simd<u32, 8>, last_y: simd<u32, 8>, step: simd<u32, 8>) -> simd<f32, 8> {
+    let (px, py) = (std.simd.u32x8.min(std.simd.f32x8.to_u32(std.simd.f32x8.max(x, all8(0.0))), last_x), std.simd.u32x8.min(std.simd.f32x8.to_u32(std.simd.f32x8.max(y, all8(0.0))), last_y))
+    let at = std.simd.u32x8.to_array(py * step + px)
+    std.simd.f32x8.from_array([far[at[0].to_u64()], far[at[1].to_u64()], far[at[2].to_u64()], far[at[3].to_u64()], far[at[4].to_u64()], far[at[5].to_u64()], far[at[6].to_u64()], far[at[7].to_u64()]])
+}
+@inline(always)
+priv fn point8(far: [f32], u: simd<f32, 8>, v: simd<f32, 8>, l: Small) -> Ways {
+    let d = read_far(far, u * l.w, v * l.h, l.last_x, l.last_y, l.step)
+    Ways { x: (u - all8(0.5)) * d / l.hw, y: (v - all8(0.5)) * d / l.hh, z: std.simd.f32x8.neg(d) }
+}
+
+/// As `creases`, eight points at a time. `Store.flat` has the distances.
+@overflow(wrap)
+pub fn Store.creased(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) -> bool {
+    if s.single || s.flat.is_empty() || s.kind != 2 || o.state & (TEST | MIX | ADD | TIMES) != 0 { return false }
+    let .Some(pic) = s.pic(o.tex[0]) else { return false }
+    let plate = pic.levels[0]
+    let far: [f32] = s.flat
+    let (w, h, hw, hh) = (plate.w.to_f32(), plate.h.to_f32(), all8(o.pass[0]), all8(o.pass[1]))
+    let (tx, ty) = (1.0 / w, 1.0 / h)
+    let (wide8, high8) = (all8(w), all8(h))
+    let (one, half, zero) = (all8(1.0), all8(0.5), all8(0.0))
+    let (last_x, last_y, step) = (std.simd.u32x8.splat(plate.w.to_u32() - 1), std.simd.u32x8.splat(plate.h.to_u32() - 1), std.simd.u32x8.splat(plate.w.to_u32()))
+    let lens = Small { w: wide8, h: high8, hw, hh, last_x, last_y, step }
+    let (left_edge, right_edge, low_edge, high_edge) = (all8(tx * 0.5), all8(1.0 - tx * 0.5), all8(ty * 0.5), all8(1.0 - ty * 0.5))
+    let (tx8, ty8) = (all8(tx), all8(ty))
+    for y in y0..y1 {
+        let fy = (y.to_f32() + 0.5 - o.at[1].to_f32()) / o.at[3].to_f32()
+        let (v, x, row) = (all8(fy), x0, plate.h.to_i32() - 1 - y)
+        while x < x1 {
+            let to = (y - top).to_u64() * s.w + x.to_u64()
+            if x + 8 > x1 {
+                lay(mut strip.num, to, s.creases(o, x, y, (x.to_f32() + 0.5 - o.at[0].to_f32()) / o.at[2].to_f32(), fy))
+                x += 1
+                continue
+            }
+            let u = (all8(x.to_f32()) + std.simd.f32x8.from_array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]) - all8(o.at[0].to_f32())) / all8(o.at[2].to_f32())
+            let p = point8(far, u, v, lens)
+            let d = (zero - p.z) * all8(0.002)
+            let sky = d > all8(0.99)
+            let out = std.simd.f32x8.to_array(one)
+            if !std.simd.boolx8.all(sky) {
+                let (right, left) = (point8(far, u + tx8, v, lens).minus(p), p.minus(point8(far, u - tx8, v, lens)))
+                let (down, up) = (point8(far, u, v - ty8, lens).minus(p), p.minus(point8(far, u, v + ty8, lens)))
+                let dx = left.or(std.simd.f32x8.abs(left.z) < std.simd.f32x8.abs(right.z), right)
+                let dy = up.or(std.simd.f32x8.abs(up.z) < std.simd.f32x8.abs(down.z), down)
+                let n = Ways { x: dy.y * dx.z - dy.z * dx.y, y: dy.z * dx.x - dy.x * dx.z, z: dy.x * dx.y - dy.y * dx.x }.unit()
+                let origin = p.plus(n.scaled(all8(2.0) * (zero - p.z) / all8(h * o.pass[1])))
+                let us = std.simd.f32x8.to_array(u)
+                let (jitters, sins, coss) = ([0.0f32; 8], [0.0f32; 8], [0.0f32; 8])
+                for i in 0u64..8 {
+                    let grain = (us[i] * 0.5 * 0.06711056 + (1.0 - fy) * 0.5 * 0.00583715).fract() * 52.9829189
+                    jitters[i] = ((row - x - i.to_i32()) & 3).to_f32() * 0.25 + grain.fract() * 0.5
+                    let (sin, cos) = std.f32.sin_cos((jitters[i] - 0.25) * 1.57079632679)
+                    sins[i] = sin
+                    coss[i] = cos
+                }
+                let (jitter, sin, cos) = (std.simd.f32x8.from_array(jitters), std.simd.f32x8.from_array(sins), std.simd.f32x8.from_array(coss))
+                let reach = std.simd.f32x8.max(all8(4.0) / std.simd.f32x8.max(origin.dot(origin), all8(1.0e-8)), all8(21.0)) * all8(0.125)
+                let (none_sin, none_cos) = (std.simd.f32x8.neg(sin), std.simd.f32x8.neg(cos))
+                let way_x = [cos * tx8, none_sin * tx8, none_cos * tx8, sin * tx8]
+                let way_y = [none_sin * ty8, none_cos * ty8, sin * ty8, cos * ty8]
+                let dark = zero
+                for i in 0i32..7 {
+                    let r = std.simd.f32x8.max((jitter - all8(0.25) + all8(i.to_f32())) * reach, all8(std.num.min(i + 1, 2).to_f32()))
+                    for k in 0u64..4 {
+                        let pu = std.simd.f32x8.min(std.simd.f32x8.max(u + way_x[k] * r, left_edge), right_edge)
+                        let pv = std.simd.f32x8.min(std.simd.f32x8.max(v + way_y[k] * r, low_edge), high_edge)
+                        let z = read_far(far, pu * wide8, pv * high8, last_x, last_y, step)
+                        let a = Ways { x: (pu - half) * z / hw - origin.x, y: (pv - half) * z / hh - origin.y, z: std.simd.f32x8.neg(z) - origin.z }
+                        let away = a.dot(a)
+                        let c = (n.x * a.x + n.y * a.y + n.z * a.z) / std.simd.f32x8.sqrt(std.simd.f32x8.max(away, all8(1.0e-8)))
+                        let some = (away < all8(16.0)) & (c > all8(0.18))
+                        dark = dark + std.simd.f32x8.select(some, (one - away * all8(0.0625)) * std.simd.f32x8.min(c, one), zero)
+                    }
+                }
+                out = std.simd.f32x8.to_array(std.simd.f32x8.select(sky, one, one - std.simd.f32x8.min(dark * all8(0.04357143119), one)))
+            }
+            let ds = std.simd.f32x8.to_array(d)
+            for i in 0u64..8 { lay(mut strip.num, to + i, v4(out[i], ds[i], 0.0, 1.0)) }
+            x += 8
+        }
+    }
+    true
+}
+
 // --------------------------------------------------------------------- sky
 
 priv fn noise(p: V3) -> f32 {
@@ -778,17 +930,29 @@ priv fn noise(p: V3) -> f32 {
     v - v.floor()
 }
 
-/// Points of light, one at most in each square of a cube around the camera.
-pub fn Scene.stars_at(e: Scene, d: V3, pixel: f32) -> V3 {
-    if e.stars <= 0.5 || d.y <= 0.0 || e.fog.w >= 0.999 { return grey(0.0) }
+/// The square of a cube around the camera a way goes through, and where it is on its side.
+@inline(always)
+priv fn star_square(d: V3) -> (f32, f32, f32, V3) {
     let a = v3(d.x.abs(), d.y.abs(), d.z.abs())
     let (face, u, v): (f32, f32, f32) = if a.x >= a.y && a.x >= a.z { (if d.x >= 0.0 { 0.0 } else { 1.0 }, d.z / a.x, d.y / a.x) } else if a.y >= a.z { (2.0, d.x / a.y, d.z / a.y) } else { (if d.z >= 0.0 { 4.0 } else { 5.0 }, d.x / a.z, d.y / a.z) }
     let n: f32 = 48.0
     let (cx, cy) = (((u * 0.5 + 0.5) * n).floor(), ((v * 0.5 + 0.5) * n).floor())
+    (face, cx, cy, v3(cx, cy, face * 19.37 + 1.0))
+}
+/// Whether the square of a way has a star: most have none.
+pub fn Scene.star_near(e: Scene, d: V3) -> bool {
+    let n: f32 = 48.0
+    let (_, cx, cy, seed) = star_square(d)
     let (mx, my) = ((cx + 0.5) / n * 2.0 - 1.0, (cy + 0.5) / n * 2.0 - 1.0)
     let share = 4.0 / (n * n) * (1.0 + mx * mx + my * my).pow(-1.5)
-    let seed = v3(cx, cy, face * 19.37 + 1.0)
-    if noise(seed) >= (e.stars * share / 12.5663706).max(0.0).min(0.95) { return grey(0.0) }
+    noise(seed) < (e.stars * share / 12.5663706).max(0.0).min(0.95)
+}
+
+/// Points of light, one at most in each square of a cube around the camera.
+pub fn Scene.stars_at(e: Scene, d: V3, pixel: f32) -> V3 {
+    if e.stars <= 0.5 || d.y <= 0.0 || e.fog.w >= 0.999 || !e.star_near(d) { return grey(0.0) }
+    let n: f32 = 48.0
+    let (face, cx, cy, seed) = star_square(d)
     let (jx, jy) = (noise(seed.plus(v3(11.7, 3.1, 5.9))) * 0.7 + 0.15, noise(seed.plus(v3(2.3, 17.3, 9.7))) * 0.7 + 0.15)
     let (x, y) = ((cx + jx) / n * 2.0 - 1.0, (cy + jy) / n * 2.0 - 1.0)
     let way = if face < 0.5 { v3(1.0, y, x) } else if face < 1.5 { v3(-1.0, y, x) } else if face < 2.5 { v3(x, 1.0, y) } else if face < 4.5 { v3(x, y, 1.0) } else { v3(x, y, -1.0) }
@@ -831,16 +995,21 @@ pub fn Store.body(s: Store, o: Order, c: V3, d: V3, where: V4, how: V4, is_sun: 
     squared(sum).scaled(1.0 / (0.25 * e.bright.max(0.0001)))
 }
 
-pub fn Store.sky(s: Store, o: Order, x: f32, y: f32) -> V4 {
+/// The way of a point of the picture, and the light of a star there.
+pub fn Store.star(s: Store, o: Order, x: f32, y: f32) -> (V3, V3) {
     let e = s.scene
     let ray = e.ahead.plus(e.right.scaled(x)).plus(e.up.scaled(y))
     let d = ray.unit()
-    let c = s.sky_color(o, d, 0.0, e.sky_level(d))
     // By day, or under the horizon, there is none.
-    if e.stars > 0.5 && d.y > 0.0 && e.fog.w < 0.999 {
-        let (across, above) = (ray.plus(e.right.scaled(2.0 / o.at[2].to_f32())).unit().minus(d).length(), ray.plus(e.up.scaled(2.0 / o.at[3].to_f32())).unit().minus(d).length())
-        c = c.plus(e.stars_at(d, across.max(above)))
-    }
+    if !(e.stars > 0.5 && d.y > 0.0 && e.fog.w < 0.999) { return (d, grey(0.0)) }
+    let (across, above) = (ray.plus(e.right.scaled(2.0 / o.at[2].to_f32())).unit().minus(d).length(), ray.plus(e.up.scaled(2.0 / o.at[3].to_f32())).unit().minus(d).length())
+    (d, e.stars_at(d, across.max(above)))
+}
+
+pub fn Store.sky(s: Store, o: Order, x: f32, y: f32) -> V4 {
+    let e = s.scene
+    let (d, star) = s.star(o, x, y)
+    let c = s.sky_color(o, d, 0.0, e.sky_level(d)).plus(star)
     c = s.body(o, c, d, e.disc, e.disc_color, true)
     c = s.body(o, c, d, e.moon, e.moon_color, false)
     if e.fog.z > 1.5 && e.fog.z < 2.5 { c = e.fog_color }

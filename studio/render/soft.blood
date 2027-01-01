@@ -106,6 +106,8 @@ pub struct Store {
     pics: Vec<Option<Pic>>, heaps: Vec<Heap>, scene: Scene, orders: Vec<Order>, shares: Vec<Share>,
     // Light of each byte.
     light: Vec<f32>,
+    // For the dark corners, the distance of each point of the small picture of depths.
+    flat: Vec<f32>,
     // The place drawn into.
     w: u64, h: u64, kind: i32, per: u64, deep: bool,
     // Never eight points at once: soft_eight.blood must change nothing.
@@ -149,7 +151,7 @@ pub fn Soft.new() -> Soft {
         shade.push(((if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }) * 255.0 + 0.5).to_u8())
     }
     Soft {
-        store: Store { pics: [], heaps: [], scene: Scene.of(Vec.filled<f32>(FRAME_FLOATS, 0.0)), orders: [], shares: [], light, w: 0, h: 0, kind: 0, per: 1, deep: false, single: false },
+        store: Store { pics: [], heaps: [], scene: Scene.of(Vec.filled<f32>(FRAME_FLOATS, 0.0)), orders: [], shares: [], light, flat: [], w: 0, h: 0, kind: 0, per: 1, deep: false, single: false },
         free: [], heap_free: [], aims: [], tools: [], forms: [],
         tool: 0, state: 0, tex: [0i32; 11], aim: 0, at: [0i32; 4], cut: [0i32; 4], shade,
     }
@@ -510,6 +512,8 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
         }
     }
     Crew.cut(s.store, mut shares)
+    s.store.flat.clear()
+    for i in 0u64..s.store.orders.len() { if s.store.orders[i].what == DO_CORNER && s.store.flat.is_empty() { s.store.flat = s.store.distances(s.store.orders[i].tex[0]) } }
     s.store.shares = move shares
 
     if low < high {
@@ -541,6 +545,15 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
     }
     s.store.orders.clear()
     s.store.shares.clear()
+}
+
+/// The first number of each point of a picture of four, as `point_at` reads it.
+priv fn Store.distances(s: Store, id: i32) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    let .Some(pic) = s.pic(id) else { return out }
+    if pic.kind != 2 { return out }
+    for side in pic.levels[0].num { for i in 0..side.len() / 4 { out.push(side[i * 4] / 0.002) } }
+    out
 }
 
 // Triangles of one share, at most.
@@ -757,6 +770,19 @@ priv fn Store.settle(s: Store, mut strip: Strip) {
                     break
                 }
             }
+            if s.per == 4 && mask == 15 && at + 32 <= strip.who.len() && x.to_u64() + 8 <= s.w && s.wholefold(o, strip.faces[(l.face - 1).to_u64()]) {
+                let mine: u32 = 0
+                for i in 0u64..4 { mine |= std.simd.boolx8.bitmask(std.simd.u32x8.load_slice(strip.who, at + i * 8) == std.simd.u32x8.splat(n)) << (i.to_u32() * 8) }
+                // Points whose four samples show it.
+                if mine & 0xfff == 0xfff {
+                    let made = std.simd.u32x8.to_array(s.whole8(o, strip.faces[(l.face - 1).to_u64()], l.edges, x, y))
+                    for i in 0u64..8 { if mine >> (i.to_u32() * 4) & 15 == 15 {
+                        std.simd.u32x4.store_slice(std.simd.u32x4.splat(made[i]), mut strip.ink, at + i * 4)
+                        if i > 0 { std.simd.u32x4.store_slice(std.simd.u32x4.splat(0), mut strip.who, at + i * 4) }
+                    } }
+                    break
+                }
+            }
             // Without a picture nobody asks how the place changes.
             let spot = if strip.faces[(l.face - 1).to_u64()].plain { l.edges.place(x, y) } else { l.edges.spot(x, y) }
             let (color, _) = s.shade(o, strip.faces[(l.face - 1).to_u64()], spot)
@@ -829,6 +855,7 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
     let (o0, o1, o2, oz) = (along4(a[0], b[0], sx, sy), along4(a[1], b[1], sx, sy), along4(a[2], b[2], sx, sy), along4(za, zb, sx, sy))
     let owns: [bool; 3] = [false; 3]
     for i in 0u64..3 { owns[i] = a[i] > 0.0 || a[i] == 0.0 && b[i] > 0.0 }
+    let (across4, slack4) = (std.simd.f64x4.from_array([a[0], a[1], a[2], 0.0]), std.simd.f64x4.from_array([slack[0], slack[1], slack[2], 0.0]))
     let held: Option<Face> = .None
     let edges = Edges { a, b, c, sa, sb, side }
     let wait = waits && !s.has_holes(o, t.row)
@@ -875,6 +902,44 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
                 }
                 x += 4
             }
+        }
+        // The same with four samples for each point, one point at a time.
+        if wait && many && tests && write && pull == 0.0 && !flatten {
+            let ends = std.simd.f64x4.from_array([e[0], e[1], e[2], 1.0])
+            let zr = zb * yc
+            let (from4, to4) = ((line + x.to_u64()) * 4, (line + stop.to_u64() + 1) * 4)
+            let (deep, who) = (strip.deep.slice_mut(from4, to4), strip.who.slice_mut(from4, to4))
+            let at: u64 = 0
+            while at + 4 <= deep.len() {
+                let xc = x.to_f64() + 0.5
+                x += 1
+                let here = across4 * std.simd.f64x4.splat(xc) + ends
+                let mask: u32 = 15
+                if std.simd.boolx4.bitmask(here > slack4) != 15 {
+                    let f = std.simd.f64x4.to_array(here)
+                    mask = past(f[0], o0, owns[0]) & past(f[1], o1, owns[1]) & past(f[2], o2, owns[2])
+                    if mask == 0 { at += 4; continue }
+                }
+                let d4 = std.simd.f64x4.to_array(std.simd.f64x4.splat(za * xc + zr + zc) + oz)
+                let d = std.simd.f32x4.from_array([d4[0].to_f32(), d4[1].to_f32(), d4[2].to_f32(), d4[3].to_f32()])
+                let old = std.simd.f32x4.load_slice(deep, at)
+                mask &= std.simd.boolx4.bitmask(if nearer { d >= old } else { d <= old }) & std.simd.boolx4.bitmask(d <= std.simd.f32x4.splat(1.0))
+                if mask == 0 { at += 4; continue }
+                if mine == 0 {
+                    strip.laid.push(Laid { order: s.shares[from_share].order, share: from_share, facet: number, edges, face: 0 })
+                    mine = strip.laid.len().to_u32()
+                }
+                if mask == 15 {
+                    std.simd.f32x4.store_slice(d, mut deep, at)
+                    std.simd.u32x4.store_slice(std.simd.u32x4.splat(mine), mut who, at)
+                } else {
+                    let all = std.simd.f32x4.to_array(d)
+                    for k in 0u64..4 { if mask >> k.to_u32() & 1 == 1 { who[at + k] = mine; deep[at + k] = all[k] } }
+                }
+                at += 4
+            }
+            y += 1
+            continue
         }
         while x <= stop {
             let xc = x.to_f64() + 0.5
