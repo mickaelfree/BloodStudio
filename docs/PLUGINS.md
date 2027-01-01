@@ -2,6 +2,8 @@
 
 [Sommaire](../README.md#toutes-les-pages)
 
+Pour un morceau de jeu (règles, écran, sauvegarde), faire un kit : [KITS.md](KITS.md). Un outil, lui, change les cartes.
+
 Un outil ajouté est un dossier de texte, rangé dans le jeu : `games/NOM/outils/OUTIL/`. Il contient `studio.outil`, qui dit ce qu'il est et ce qu'il a le droit de faire, et son programme en Blood. Le studio ne change pas.
 
 ## S'en servir
