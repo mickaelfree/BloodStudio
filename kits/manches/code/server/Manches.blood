@@ -1,0 +1,583 @@
+//! luau
+// Kit manches: the lobby, the vote, the round and its end. A client only sends the
+// number of its vote: where players stand, who is out and who wins is read here.
+//
+//   let Manches = require(game.GetService("ServerScriptService").Manches)
+//   Manches.phase()                 "wait" "vote" "ready" "play" or "podium"
+//   Manches.rule(), Manches.map()   the Id of this round, or nil
+//   Manches.playing(player)         still up in this round
+//   Manches.wins(player)            rounds won; nil while the data is not here
+//   Manches.out(player)             takes this player out of the round
+//   Manches.on_end({ player, place, count, rule, won => … })     for each player who stayed in the game
+//   Manches.add_rule("Race", Table { turn: { round, passed => … } })
+//                                   a rule of the game: see the top of ManchesRegles
+namespace manches
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ManchesSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Regles = require(script.Parent.ManchesRegles)
+
+    let Manches = Table {}
+    let listeners = Table {}
+    let random = Random.new()
+    Sauvegarde.add("Manches", Table { Wins: 0, Played: 0 })
+
+    fn number(whose, name, value, low, high, usual) {
+        // NaN fails the comparison.
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("ManchesSettings: ${name}${whose} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let enough = number("", "Enough", Settings.Enough, 1, 200, 1)
+    let vote_seconds = number("", "VoteSeconds", Settings.VoteSeconds, 1, 600, 12)
+    let ready_seconds = number("", "ReadySeconds", Settings.ReadySeconds, 0, 60, 3)
+    let podium_seconds = number("", "PodiumSeconds", Settings.PodiumSeconds, 1, 600, 7)
+    let part = number("", "Part", Settings.Part, 0, 1000000000000, 10)
+    let alone = number("", "Alone", Settings.Alone, 0, 1000, 0.5)
+    let gains = Table {}
+    for i in 1..=3 {
+        let one = typeof(Settings.Gains) == "table" && Settings.Gains[i] || 0
+        gains[i] = number("", "Gains ${i}", one, 0, 1000000000000, 0)
+    }
+    let money = Settings.Money
+    if !Monnaie.known(money) {
+        warn("ManchesSettings: Money ${money} is not in MonnaieSettings")
+        money = ()
+    }
+
+    // The lines of Maps and Rules that can be used, by Id, and their order.
+    fn read(name, more) {
+        let (by, order) = (Table {}, Table {})
+        for (_, one) in if typeof(Settings[name]) == "table" { Settings[name] } else { Table {} } {
+            if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 40 {
+                warn("ManchesSettings: each line of ${name} needs an Id, with letters, digits and _ only")
+            } else if by[one.Id] {
+                warn("ManchesSettings: two lines of ${name} have the Id ${one.Id}")
+            } else {
+                let line = table.clone(one)
+                more(line)
+                by[line.Id] = line
+                table.insert(order, line.Id)
+            }
+        }
+        return (by, order)
+    }
+    let (maps, map_order) = read("Maps", { one =>
+        let whose = " of ${one.Id}"
+        one.Height = number(whose, "Height", one.Height || 50, 5, 2000, 50)
+        if one.Lava { one.Lava = number(whose, "Lava", one.Lava, 1, one.Height, one.Height * 0.5) }
+    })
+    let numbers = Table {
+        Survive: [["Every", 0.1, 60, 1.2], ["Fastest", 0.1, 60, 0.35], ["Warn", 0.3, 20, 1.6], ["Wide", 1, 200, 12]],
+        Hidden: [["Hide", 1, 120, 10], ["Reach", 1, 50, 6]],
+        Last: [["Tile", 3, 50, 6], ["Fall", 0.1, 20, 0.7]],
+        Lava: [["Rise", 1, 3600, 45], ["Wait", 0, 600, 5]],
+        Potato: [["Fuse", 2, 120, 15], ["Shortest", 1, 120, 6], ["Reach", 1, 50, 5]],
+    }
+    let (rules, rule_order) = read("Rules", { one =>
+        let whose = " of ${one.Id}"
+        one.Seconds = number(whose, "Seconds", one.Seconds, 5, 3600, 60)
+        for (_, line) in numbers[one.Id] || Table {} { one[line[1]] = number(whose, line[1], one[line[1]], line[2], line[3], line[4]) }
+    })
+    if !map_order[1] { warn("ManchesSettings: Maps has no map") }
+    if !rule_order[1] { warn("ManchesSettings: Rules has no rule") }
+
+    // What the screens show. Choice_1 to Choice_3 are the Ids of the vote, and
+    // Votes_1 to Votes_3 what each one has. Top_1 to Top_3: names on the podium.
+    let state = Instance.new("Configuration")
+    state.Name = "ManchesEtat"
+    state.SetAttribute("Phase", "wait")
+    state.SetAttribute("Left", 0)
+    state.SetAttribute("Count", 0)
+    state.Parent = ReplicatedStorage
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "ManchesVote"
+    ask.Parent = ReplicatedStorage
+    // To one player: ("go"), ("out"), ("cheer"), ("end", place, count, gained, won).
+    let show = Instance.new("RemoteEvent")
+    show.Name = "ManchesShow"
+    show.Parent = ReplicatedStorage
+
+    let (phase, now, over) = ("wait", os.clock(), 0)
+    // Who stands in the lobby, in the order of the server.
+    let lobby = Table {}
+    let choices = Table {}
+    // Player → the number of its vote.
+    let votes = Table {}
+    let round = ()
+    // Player → true: to bring back to the lobby once alive.
+    let back = Table {}
+    // Player → how many times it hid. Kept from one round to the next.
+    let turns = Table {}
+    let seats = 0
+    // Studs at most at once: a second and a half of running, for a slow network.
+    let leap = 26
+
+    fn enter(name, seconds) {
+        phase = name
+        over = now + seconds
+        state.SetAttribute("Phase", name)
+        state.SetAttribute("Left", math.ceil(seconds))
+    }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    fn named(name) {
+        let found = workspace.FindFirstChild(name, true)
+        return if found && found.IsA("BasePart") { found } else { () }
+    }
+
+    // Above this block, and not too high.
+    fn above(block, place, more, low, high) {
+        let at = block.CFrame.PointToObjectSpace(place)
+        let half = block.Size / 2
+        return math.abs(at.X) <= half.X + more && math.abs(at.Z) <= half.Z + more && at.Y >= half.Y + low && at.Y <= half.Y + high
+    }
+
+    // On this block, its feet on the top and its eyes to the middle of `toward`.
+    fn stand(player, block, spot, hold, toward) {
+        let (root, human) = alive(player)
+        if !root { return false }
+        let tall = human.HipHeight + root.Size.Y / 2
+        let to = block.CFrame.PointToWorldSpace(spot + Vector3.new(0, block.Size.Y / 2 + tall + 0.1, 0))
+        let look = Vector3.new(toward.X - to.X, 0, toward.Z - to.Z)
+        human.Sit = false
+        root.Anchored = hold
+        root.AssemblyLinearVelocity = Vector3.zero
+        player.Character.PivotTo(if look.Magnitude > 0.1 { CFrame.lookAt(to, to + look) } else { CFrame.new(to) })
+        let one = round && round.seen[player]
+        if one {
+            one.frame = root.CFrame
+            one.credit = leap
+        }
+        return true
+    }
+
+    fn to_lobby(player) {
+        let floor = named(tostring(Settings.Lobby))
+        if !floor { return true }
+        seats += 1
+        let (angle, far) = (seats * 2.4, 0.3 + 0.1 * (seats % 4))
+        let spot = Vector3.new(math.cos(angle) * floor.Size.X / 2 * far, 0, math.sin(angle) * floor.Size.Z / 2 * far)
+        return stand(player, floor, spot, false, floor.Position)
+    }
+
+    // The round ---------------------------------------------------------------
+
+    fn clear(player) {
+        player.SetAttribute("Round", ())
+        player.SetAttribute("RoundRole", ())
+    }
+
+    fn call(name, more) {
+        let f = round && round.rule[name]
+        if f { f(round, more) }
+    }
+
+    fn up() {
+        let count = 0
+        for (_, _) in round.here { count += 1 }
+        return count
+    }
+
+    // Out of the round: died, left, caught by the rule, or nowhere to be.
+    fn out(player) {
+        if !round || !round.here[player] { return }
+        round.here[player] = ()
+        round.out_at[player] = round.now
+        player.SetAttribute("Round", "out")
+        player.SetAttribute("RoundRole", ())
+        state.SetAttribute("Count", up())
+        let (root, human) = alive(player)
+        if root { root.Anchored = false }
+        back[player] = true
+        if player.Parent { show.FireClient(player, "out") }
+        call("gone", player)
+    }
+
+    fn forget() {
+        if !round { return }
+        let (ok, why) = pcall({ => call("done") })
+        if !ok { warn("Manches: ${why}") }
+        for (_, player) in round.players {
+            if round.here[player] {
+                let root = alive(player)
+                if root { root.Anchored = false }
+                back[player] = true
+            }
+            clear(player)
+        }
+        round.box.Destroy()
+        for (_, name) in ["Fuse", "Hiding", "Rule", "Map"] { state.SetAttribute(name, ()) }
+        state.SetAttribute("Count", 0)
+        round = ()
+    }
+
+    // 1 for the winners, then who was still up, then who was out last. The same
+    // moment gives the same place.
+    fn places() {
+        let score = Table {}
+        for (_, player) in round.players { score[player] = if round.here[player] { math.huge } else { round.out_at[player] || 0 } }
+        if round.winners {
+            for (_, player) in round.players { if score[player] == math.huge { score[player] = round.now + 1 } }
+            for (_, player) in round.winners { score[player] = math.huge }
+        }
+        let place = Table {}
+        for (player, mine) in score {
+            let before = 1
+            for (_, other) in score { if other > mine { before += 1 } }
+            place[player] = before
+        }
+        return place
+    }
+
+    fn finish() {
+        if !round.players[1] {
+            forget()
+            return enter("wait", 0)
+        }
+        let place = places()
+        let single = round.started == 1
+        // Alone, one wins only by staying up, or by what the rule says.
+        let won = Table {}
+        for (_, player) in round.players {
+            won[player] = if round.winners { table.find(round.winners, player) != () } else { place[player] == 1 && (!single || round.here[player] == true) }
+        }
+        let best = table.clone(round.players)
+        table.sort(best, { a, b => return if place[a] != place[b] { place[a] < place[b] } else { round.order[a] < round.order[b] } })
+        let (id, started) = (round.about.Id, round.started)
+        forget()
+        let shown = 0
+        for i in 1..=3 {
+            state.SetAttribute("Top_${i}", ())
+            state.SetAttribute("TopPlace_${i}", ())
+        }
+        for (_, player) in best {
+            if !player.Parent { continue }
+            // Nobody won: there is no first.
+            if shown < 3 && (won[player] || place[player] > 1) {
+                shown += 1
+                state.SetAttribute("Top_${shown}", player.DisplayName)
+                state.SetAttribute("TopPlace_${shown}", place[player])
+                let step = named("Podium_${shown}")
+                let floor = named(tostring(Settings.Lobby))
+                if step && stand(player, step, Vector3.zero, false, if floor { floor.Position } else { step.Position }) { back[player] = () }
+            }
+        }
+        enter("podium", podium_seconds)
+        for (_, player) in best {
+            if !player.Parent { continue }
+            let saved = Sauvegarde.get(player, "Manches")
+            if saved {
+                saved.Played += 1
+                if won[player] { saved.Wins += 1 }
+                player.SetAttribute("RoundWins", saved.Wins)
+            }
+            let gain = if won[player] || place[player] > 1 { math.max(gains[place[player]] || 0, part) } else { part }
+            if single { gain = math.floor(gain * alone) }
+            let before = Monnaie.amount(player, money) || 0
+            if gain > 0 { Monnaie.earn(player, gain, money) }
+            // What was really gained: a pet may have added something.
+            let gained = (Monnaie.amount(player, money) || 0) - before
+            show.FireClient(player, "end", place[player], started, if money { "${gained} ${money}" } else { "${gained}" }, won[player])
+            for (_, f) in listeners { task.spawn(f, player, place[player], started, id, won[player]) }
+        }
+    }
+
+    fn pair() {
+        // The vote chose one; the other one takes its turn.
+        let best = 1
+        for i in 2..=luau.len(choices) { if (state.GetAttribute("Votes_${i}") || 0) > (state.GetAttribute("Votes_${best}") || 0) { best = i } }
+        return choices[best]
+    }
+
+    fn prepare(choice, players) {
+        let map = maps[choice.map]
+        let about = rules[choice.rule]
+        let floor = named("Manche_${map.Id}")
+        if !floor { return }
+        let box = Instance.new("Folder")
+        box.Name = "ManchesObjets"
+        box.Parent = workspace
+        round = Table {
+            about: about, rule: Regles[about.Id], map: map, floor: floor, top: floor.Position.Y + floor.Size.Y / 2,
+            players: players, started: luau.len(players), here: Table {}, order: Table {}, out_at: Table {}, seen: Table {}, lift: 0,
+            now: now, start: now, over: now, random: random, box: box, state: state, turns: turns,
+            // Called as round.out(player): the round itself comes first.
+            out: { _, player => out(player) },
+            win: { _, list => round.winners = round.winners || list },
+            role: { _, player, name => player.SetAttribute("RoundRole", name) },
+            cheer: { _, player => show.FireClient(player, "cheer") },
+            root: { _, player => return (alive(player)) },
+            foot: { _, player =>
+                let (root, human) = alive(player)
+                return if root { root.Position.Y - root.Size.Y / 2 - human.HipHeight } else { () }
+            },
+            hold: { _, player, on =>
+                let root = alive(player)
+                if root { root.Anchored = on }
+            },
+        }
+        for (i, player) in players {
+            round.here[player] = true
+            round.order[player] = i
+            round.seen[player] = Table { credit: leap, away: 0, air: 0, look: 0 }
+        }
+        state.SetAttribute("Rule", about.Id)
+        state.SetAttribute("Map", map.Id)
+        state.SetAttribute("Started", round.started)
+        state.SetAttribute("Count", round.started)
+        call("place")
+        let half = floor.Size / 2
+        let ring = math.min(half.X, half.Z) * 0.7
+        for (i, player) in players {
+            player.SetAttribute("Round", "play")
+            back[player] = ()
+            let place = round.lift == 0 && named("Depart_${map.Id}_${i}")
+            if place { stand(player, place, Vector3.zero, true, floor.Position) } else {
+                let angle = (i - 1) / round.started * 2 * math.pi
+                // A tile of Last is under each one: never on the line between two.
+                stand(player, floor, Vector3.new(math.cos(angle) * ring, round.lift, math.sin(angle) * ring), true, floor.Position)
+            }
+        }
+        enter("ready", ready_seconds)
+    }
+
+    // A player cannot go faster than one runs: who does is put back. Nor leave the
+    // map, nor stay in the air.
+    fn watch(player, passed) {
+        let (root, human) = alive(player)
+        if !root { return out(player) }
+        let one = round.seen[player]
+        if root.Anchored { return }
+        let way = root.Position - one.frame.Position
+        let far = Vector3.new(way.X, 0, way.Z).Magnitude + math.max(way.Y, 0)
+        one.credit = math.min(leap, one.credit + (math.max(human.WalkSpeed, 16) * 1.5 + 12) * passed)
+        // A place that is not a number fails this too.
+        if !(far <= one.credit) {
+            root.CFrame = one.frame
+            return
+        }
+        one.credit -= far
+        one.frame = root.CFrame
+        if root.Position.Y < round.top - 12 { return out(player) }
+        one.away = if above(round.floor, root.Position, 3, -12, round.map.Height) { 0 } else { one.away + passed }
+        if one.away > 1 { return out(player) }
+        one.look += passed
+        if one.look < 0.5 { return }
+        let params = OverlapParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = [player.Character]
+        params.RespectCanCollide = true
+        params.MaxParts = 1
+        // Something solid under the feet or beside: a ladder counts.
+        let near = workspace.GetPartBoundsInBox(CFrame.new(root.Position - Vector3.new(0, 5, 0)), Vector3.new(5, 16, 5), params)
+        one.air = if near[1] { 0 } else { one.air + one.look }
+        one.look = 0
+        if one.air > 4 { out(player) }
+    }
+
+    fn play(passed) {
+        round.now = now
+        for (_, player) in round.players { if round.here[player] { watch(player, passed) } }
+        if !round.winners { call("turn", passed) }
+        let left = up()
+        let enough_out = left == 0 || round.started > 1 && left == 1 && !round.rule.Endless
+        if round.winners || enough_out { return finish() }
+        if now >= round.over {
+            call("late")
+            return finish()
+        }
+        state.SetAttribute("Left", math.ceil(round.over - now))
+    }
+
+    // The vote -----------------------------------------------------------------
+
+    // The line goes round: what was shown goes to its end.
+    fn later(order, id) {
+        let at = table.find(order, id)
+        if at { table.insert(order, table.remove(order, at)) }
+    }
+
+    fn fits(map, rule) {
+        if !Regles[rule] || !named("Manche_${map}") { return false }
+        let only = maps[map].Rules
+        return typeof(only) != "table" || table.find(only, rule) != ()
+    }
+
+    fn choose() {
+        choices = Table {}
+        let by_map = Settings.Vote == "Maps"
+        let fixed = if by_map { rule_order } else { map_order }
+        let free = if by_map { map_order } else { rule_order }
+        for (_, one) in table.clone(fixed) {
+            for (_, other) in free {
+                let choice = if by_map { Table { map: other, rule: one } } else { Table { map: one, rule: other } }
+                if luau.len(choices) < 3 && fits(choice.map, choice.rule) { table.insert(choices, choice) }
+            }
+            if choices[1] {
+                later(fixed, one)
+                break
+            }
+        }
+        for (_, choice) in choices { later(free, if by_map { choice.map } else { choice.rule }) }
+        votes = Table {}
+        for i in 1..=3 {
+            let choice = choices[i]
+            state.SetAttribute("Choice_${i}", choice && if by_map { choice.map } else { choice.rule })
+            state.SetAttribute("Votes_${i}", if choice { 0 } else { () })
+        }
+        state.SetAttribute("Other", choices[1] && if by_map { choices[1].rule } else { choices[1].map })
+        return choices[1] != ()
+    }
+
+    // Only who is in the lobby now counts.
+    fn count() {
+        let (sums, all) = ([0, 0, 0], true)
+        for (_, player) in lobby {
+            if votes[player] { sums[votes[player]] += 1 } else { all = false }
+        }
+        for i in 1..=luau.len(choices) { state.SetAttribute("Votes_${i}", sums[i]) }
+        return all
+    }
+
+    ask.OnServerEvent.Connect({ player, number =>
+        if !Demandes.allow(player, "ManchesVote", 5) { return }
+        let choice = Demandes.whole(number, 1, 3)
+        if phase != "vote" || !choice || !choices[choice] || !table.find(lobby, player) { return }
+        votes[player] = choice
+        player.SetAttribute("RoundVote", choice)
+        count()
+    })
+
+    // Who waits in the lobby: alive, with its data, and not in a round.
+    fn look(floor) {
+        lobby = Table {}
+        for (_, player) in Players.GetPlayers() {
+            if back[player] && alive(player) && to_lobby(player) { back[player] = () }
+            let root = alive(player)
+            let inside = floor != () && root != () && !(round && round.here[player]) && above(floor, root.Position, 0, 0, 30) && Sauvegarde.get(player, "Manches") != ()
+            if inside { table.insert(lobby, player) } else if votes[player] && !(round && round.here[player]) {
+                votes[player] = ()
+                player.SetAttribute("RoundVote", ())
+            }
+            if inside != (player.GetAttribute("InLobby") == true) { player.SetAttribute("InLobby", inside) }
+        }
+    }
+
+    fn turn(passed) {
+        let floor = named(tostring(Settings.Lobby))
+        look(floor)
+        let many = luau.len(lobby)
+        if phase == "wait" {
+            state.SetAttribute("Count", many)
+            if many >= enough && choose() {
+                for (_, player) in Players.GetPlayers() { player.SetAttribute("RoundVote", ()) }
+                enter("vote", vote_seconds)
+            }
+        } else if phase == "vote" {
+            if many < enough { return enter("wait", 0) }
+            // Everyone voted: no need to wait for the end.
+            if count() { over = math.min(over, now + 2) }
+            state.SetAttribute("Left", math.ceil(math.max(over - now, 0)))
+            if now >= over {
+                prepare(pair(), table.clone(lobby))
+                if !round { enter("wait", 0) }
+            }
+        } else if phase == "ready" {
+            round.now = now
+            for (_, player) in round.players { if round.here[player] && !alive(player) { out(player) } }
+            if up() == 0 {
+                forget()
+                return enter("wait", 0)
+            }
+            state.SetAttribute("Left", math.ceil(math.max(over - now, 0)))
+            if now < over { return }
+            round.start = now
+            round.over = now + round.about.Seconds
+            for (player, _) in round.here {
+                round.hold(player, false)
+                show.FireClient(player, "go")
+            }
+            enter("play", round.about.Seconds)
+            call("begin")
+        } else if phase == "play" {
+            play(passed)
+        } else if phase == "podium" {
+            state.SetAttribute("Left", math.ceil(math.max(over - now, 0)))
+            if now >= over { enter("wait", 0) }
+        }
+    }
+
+    Players.PlayerRemoving.Connect({ player =>
+        if round {
+            out(player)
+            // Nobody keeps a player who left.
+            let at = table.find(round.players, player)
+            if at { table.remove(round.players, at) }
+        }
+        votes[player] = ()
+        back[player] = ()
+        turns[player] = ()
+        let at = table.find(lobby, player)
+        if at { table.remove(lobby, at) }
+    })
+
+    fn Manches.phase() { return phase }
+    fn Manches.rule() { return round && round.about.Id }
+    fn Manches.map() { return round && round.map.Id }
+    fn Manches.playing(player) { return round != () && round.here[player] == true }
+    fn Manches.out(player) { out(player) }
+    fn Manches.wins(player) {
+        let saved = Sauvegarde.get(player, "Manches")
+        return saved && saved.Wins
+    }
+    fn Manches.on_end(f) { table.insert(listeners, f) }
+    fn Manches.add_rule(name, rule) {
+        if typeof(name) != "string" || typeof(rule) != "table" { return warn("Manches: add_rule needs a name and a table of functions") }
+        Regles[name] = rule
+    }
+
+    // A place of the map for the star is for the kit: no player sees it.
+    fn veil(block) {
+        if block.IsA("BasePart") && string.match(block.Name, "^Cachette_") {
+            block.Transparency = 1
+            block.CanCollide = false
+            block.CanQuery = false
+        }
+    }
+    workspace.DescendantAdded.Connect({ block => task.defer(veil, block) })
+    for (_, block) in workspace.GetDescendants() { veil(block) }
+
+    Sauvegarde.on_ready({ player => player.SetAttribute("RoundWins", Manches.wins(player)) })
+
+    task.spawn({ =>
+        while true {
+            let passed = task.wait(0.1)
+            now = os.clock()
+            let (ok, why) = pcall(turn, passed)
+            if !ok {
+                // A mistake in a rule ends this round, not the game.
+                warn("Manches: ${why}")
+                forget()
+                enter("wait", 0)
+            }
+        }
+    })
+    task.delay(10, { =>
+        if !named(tostring(Settings.Lobby)) { warn("Manches: no block of the map is named ${Settings.Lobby} yet") }
+        for (_, id) in map_order { if !named("Manche_${id}") { warn("Manches: no block of the map is named Manche_${id} yet") } }
+        for (_, id) in rule_order { if !Regles[id] { warn("Manches: the rule ${id} is not one of the kit; Manches.add_rule gives one") } }
+    })
+    return Manches
+}
