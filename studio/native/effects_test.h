@@ -186,3 +186,65 @@ static gboolean effects_step(gpointer data) {
     if (test_step != before) wait = 0;
     return G_SOURCE_CONTINUE;
 }
+
+// A click on a part: particles, a light, a beam and a trail on a part that
+// moves, then nothing is left.
+static gboolean spell_step(gpointer data) {
+    (void)data;
+    static int wait, calm;
+    static gint64 since;
+    gint64 now = g_get_monotonic_time();
+    if (wait == 1000) test_capture("spell-stuck.png");
+    require_test(++wait < 1100, "spell test timeout");
+    int before = test_step;
+    FullView *edit = &full[FULL_EDIT], *play = &full[FULL_PLAY];
+    Spot trail = spot_of(live.frame, 25, 170, 145), beam = spot_of(live.frame, 215, 90, 230);
+    switch (test_step) {
+    case 0:
+        if (!bs_binary_current() || !project_view || !edit->shown || edit->drawing) break;
+        test_click(13);
+        test_step = 1;
+        break;
+    case 1:
+        if (!play->shown || !live.frame) break;
+        if (!since) since = now;
+        if (now - since < 1000000 || !test_capture("spell-0-before.png")) break;
+        calm = fx_hue(0, 120, 20, 0.2, 0.8);
+        require_test(trail.count < 20 && beam.count < 20, "nothing before the click");
+        post(152, 1, live.w / 2.0f, live.h * 0.42f);
+        since = now;
+        test_step = 2;
+        break;
+    case 2:
+        if (fx_hue(2, 200, 50, 0.3, 0.7) < 150 || !test_capture("spell-1-particles.png")) break;
+        g_print("effects: a click, and 40 particles\n");
+        test_step = 3;
+        break;
+    case 3:
+        if (trail.count < 300 || beam.count < 60 || fx_hue(0, 120, 20, 0.2, 0.8) < calm + 1000) break;
+        if (!test_capture("spell-2-all.png")) break;
+        g_print("effects: a light, a beam and a trail on a part that moves\n");
+        since = now;
+        test_step = 4;
+        break;
+    case 4:
+        if (now - since < 600000 || !test_capture("spell-3-moved.png")) break;
+        test_step = 5;
+        break;
+    case 5:
+        if (!in_output("spell over")) break;
+        if (trail.count > 20 || beam.count > 20 || fx_hue(0, 120, 20, 0.2, 0.8) > calm + 100) break;
+        if (!test_capture("spell-4-after.png")) break;
+        g_print("effects: all of it destroyed\n");
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 6;
+        break;
+    case 6:
+        if (live_on || mode) break;
+        g_print("Effects OK\n"); fflush(stdout);
+        post(91, 0, 0, 0);
+        return G_SOURCE_REMOVE;
+    }
+    if (test_step != before) wait = 0;
+    return G_SOURCE_CONTINUE;
+}

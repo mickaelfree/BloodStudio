@@ -99,6 +99,7 @@ function acts.J()
 end
 function acts.F()
 	local ball = Instance.new("Part")
+	ball.Shape = Enum.PartType.Ball
 	ball.Anchored, ball.Size, ball.Position = true, Vector3.new(1, 2, 1), Vector3.new(-14, 11, 4)
 	local top, low = Instance.new("Attachment", ball), Instance.new("Attachment", ball)
 	top.Position, low.Position = Vector3.new(0, 1, 0), Vector3.new(0, -1, 0)
@@ -163,21 +164,94 @@ has "^gone\t$air\$"
 has '^look\t\d+\t288\t0$'
 has '^part\t\d+\t-9\t2\t4\t6\t8\t4\t255\t120\t0\t0\t0.1\t'
 has '^fx\t\d+\tTrail\t\d+\tPart0=\d+\tAt0=0 1 0 [01 ]+\tPart1=\d+\tAt1=0 -1 0 .*\tLifetime=20\t'
+has '^form\t\d+\t0$'
 has '^clear\t\d+$'
 has '^limb\t\d+\tJoueur\t'
 has '^fx\t\d+\tSpotLight\t'
 echo "Effect lines passed"
 
+# A spell, from one click to its end: what a game maker sees.
+cat >"$tmp/spell.luau" <<'LUAU'
+local fs, process, roblox = require("@lune/fs"), require("@lune/process"), require("@lune/roblox")
+local Instance, Vector3, CFrame, Color3 = roblox.Instance, roblox.Vector3, roblox.CFrame, roblox.Color3
+local game = Instance.new("DataModel")
+local world = game:GetService("Workspace")
+local function part(class, name, at, size, color)
+	local p = Instance.new(class)
+	p.Name, p.Anchored, p.CFrame, p.Size, p.Color, p.CanCollide, p.Transparency = name, true, CFrame.new(at), size, color, true, 0
+	p.Parent = world
+	return p
+end
+part("Part", "Ground", Vector3.new(0, -0.5, 0), Vector3.new(160, 1, 160), Color3.fromRGB(92, 120, 84))
+part("SpawnLocation", "Start", Vector3.new(0, 0.5, 16), Vector3.new(10, 1, 10), Color3.fromRGB(110, 110, 120))
+part("Part", "Altar", Vector3.new(0, 3.5, -2), Vector3.new(8, 7, 5), Color3.fromRGB(120, 124, 140))
+for i, x in { -12, 12 } do part("Part", "Pillar" .. i, Vector3.new(x, 6, -6), Vector3.new(3, 12, 3), Color3.fromRGB(150, 140, 125)) end
+local light = game:GetService("Lighting")
+light.ClockTime, light.Ambient, light.OutdoorAmbient = 18.4, Color3.fromRGB(110, 110, 130), Color3.fromRGB(110, 110, 130)
+fs.writeFile(process.args[1], roblox.serializePlace(game))
+LUAU
+"$lune" run "$tmp/spell.luau" "$tmp/spell.rbxl"
+"$build/studio" import "$tmp/spell.rbxl" "$tmp/Spell" >/dev/null
+mkdir -p "$tmp/Spell/src/ServerScriptService"
+cat >"$tmp/Spell/src/ServerScriptService/Spell.server.luau" <<'LUAU'
+local altar = workspace:WaitForChild("Altar")
+local click = Instance.new("ClickDetector", altar)
+local function at(place, parent)
+	local a = Instance.new("Attachment")
+	a.Position, a.Parent = place, parent
+	return a
+end
+click.MouseClick:Connect(function(player)
+	print("spell of", player.Name)
+	local top = at(Vector3.new(0, 4, 0), altar)
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Enabled, sparks.Lifetime, sparks.Speed, sparks.SpreadAngle = false, NumberRange.new(1.5, 2.5), NumberRange.new(6, 12), Vector2.new(60, 60)
+	sparks.Acceleration, sparks.LightEmission = Vector3.new(0, -6, 0), 1
+	sparks.Color = ColorSequence.new(Color3.fromRGB(255, 230, 120), Color3.fromRGB(255, 80, 20))
+	sparks.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) })
+	sparks.Parent = top
+	sparks:Emit(40)
+	local light = Instance.new("PointLight")
+	light.Color, light.Brightness, light.Range, light.Parent = Color3.fromRGB(80, 160, 255), 2, 26, top
+	local orb = Instance.new("Part")
+	orb.Name, orb.Shape, orb.Size, orb.Anchored, orb.CanCollide = "Orb", Enum.PartType.Ball, Vector3.new(2, 2, 2), true, false
+	orb.Material, orb.Color = Enum.Material.Neon, Color3.fromRGB(80, 220, 255)
+	local high, low = at(Vector3.new(0, 0.8, 0), orb), at(Vector3.new(0, -0.8, 0), orb)
+	local trail = Instance.new("Trail")
+	trail.Attachment0, trail.Attachment1, trail.Lifetime, trail.LightEmission, trail.FaceCamera = high, low, 1, 1, true
+	trail.Color, trail.Transparency, trail.Parent = ColorSequence.new(Color3.fromRGB(0, 255, 160)), NumberSequence.new(0, 1), orb
+	local beam = Instance.new("Beam")
+	beam.Attachment0, beam.Attachment1, beam.Width0, beam.Width1, beam.FaceCamera = top, at(Vector3.zero, orb), 0.5, 0.5, true
+	beam.Color, beam.Transparency, beam.LightEmission, beam.Parent = ColorSequence.new(Color3.fromRGB(190, 60, 255)), NumberSequence.new(0), 1, orb
+	local began = os.clock()
+	local function place()
+		local a = (os.clock() - began) * 3
+		orb.Position = Vector3.new(math.cos(a) * 9, 10 + math.sin(a * 2), -2 + math.sin(a) * 5)
+	end
+	place()
+	orb.Parent = workspace
+	while os.clock() - began < 3 do place() task.wait() end
+	orb:Destroy()
+	top:Destroy()
+	print("spell over")
+end)
+LUAU
+
 [[ -x "$build/BloodStudio" ]] || { echo "Run make native first" >&2; exit 2; }
 [[ -x "$build/bloodstudio-view" ]] || { echo "SKIP: no bloodstudio-view on this machine (OpenGL files are missing)"; exit 0; }
 [[ -x "$build/test-display" ]] || cc -std=c17 -O2 "$root/tests/wayland_test.c" -o "$build/test-display"
-mkdir -p "$tmp/home" "$tmp/shots"
-bad=
-env -u ROBLOX_API_KEY HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" \
-  GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory BLOODSTUDIO_TEST_FULL=effects \
-  timeout 90 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$tmp/Effects/studio.game" >"$tmp/log" 2>&1 || bad=1
-[[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/" || true; }
-[[ -z "$bad" ]] && grep -q "Effects OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
-if grep "screen not drawn" "$tmp/log" >&2; then exit 1; fi
-grep "^effects" "$tmp/log"
+mkdir -p "$tmp/home"
+window() { # KIND GAME
+  local bad=
+  mkdir -p "$tmp/shots"
+  env -u ROBLOX_API_KEY HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" \
+    GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory BLOODSTUDIO_TEST_FULL="$1" \
+    timeout 90 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$2/studio.game" >"$tmp/log" 2>&1 || bad=1
+  [[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/" || true; }
+  [[ -z "$bad" ]] && grep -q "Effects OK" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+  if grep "screen not drawn" "$tmp/log" >&2; then exit 1; fi
+  grep "^effects" "$tmp/log"
+}
+window effects "$tmp/Effects"
+window spell "$tmp/Spell"
 echo "Effects test passed"

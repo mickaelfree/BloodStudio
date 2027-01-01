@@ -562,6 +562,7 @@ void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "download")) { g_timeout_add(20, download_step, NULL); return; }
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "spell")) { g_timeout_add(20, spell_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "effects")) { g_timeout_add(20, effects_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "boards")) { g_timeout_add(20, boards_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "boxes")) { g_timeout_add(20, boxes_step, NULL); return; }
