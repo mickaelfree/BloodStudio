@@ -114,7 +114,7 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 
 ## Règles tenues
 
-- Un script est le seul fichier que cette fenêtre écrit elle-même, en entier et jamais par-dessus celui d'un autre. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
+- Cette fenêtre n'écrit elle-même que deux choses : un script, en entier et jamais par-dessus celui d'un autre ; les lignes `place` et `version` de `studio.game`. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
@@ -154,7 +154,7 @@ En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtu
 | --- | --- | --- | --- |
 | RoyaumeMine, 774 blocs | 25 ms | 30 ms | 36 ms |
 | SkyJump, 773 objets | 24 ms | 26 ms | 29 ms |
-| CoinRush | 20 ms | 25 ms | 65 ms, la première image |
+| CoinRush | 20 ms | 25 ms | 65 ms, en tombant hors de la carte |
 | RoyaumeMine, à côté d'un script | 21 ms | 21 ms | 24 ms |
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
