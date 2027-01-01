@@ -37,12 +37,15 @@ Les visites 7 à 12 jouent en même temps, chacune dans sa partie. Une accusatio
 | Jeu | Avant le 1er janvier 2027 | Maintenant |
 | --- | --- | --- |
 | `games/CoinRush` | 0,4 s | 0,4 s |
-| `games/HorlogeFolle` | 220 à 300 s | 15 s |
-| `games/ForgeDesAbysses` | plus de 100 s | 29 s |
-| `games/DernierPhare` | plus de 100 s | 34 s |
-| `games/GlisseAurore` | jamais fini en 24 min | 57 s |
+| `games/HorlogeFolle` | 220 à 300 s | 15 à 18 s |
+| `games/ForgeDesAbysses` | plus de 100 s | 26 à 30 s |
+| `games/DernierPhare` | plus de 100 s | 32 à 38 s |
+| `games/GlisseAurore` | jamais fini en 24 min | 57 à 69 s |
 | les onze fiches | 6 à 48 s | 3 à 16 s |
-| tous les kits | coupé à 300 s | 60 à 66 s |
+| `games/RucheDesVents` | le robot s'arrêtait lui-même | 39 à 43 s |
+| tous les kits | coupé à 300 s | 57 à 77 s |
+
+Le même travail varie de 15 à 30 % d'une heure à l'autre sur une machine partagée. Deux jeux dépassent encore parfois la minute.
 
 Le temps part dans les scripts du jeu, rejoués à chaque image. Quatre règles, aucune ne regarde la montre : le même jeu donne les mêmes octets sur un ordinateur lent ou occupé.
 
@@ -251,7 +254,7 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
 - Si le simulateur s'arrête sans donner de raison (la mémoire), le robot dit `jeu-arrete` sans savoir laquelle.
-- Les scripts d'un grand jeu tournent à 5 ou 10 tours par seconde : ce qui n'arrive qu'à 60 n'est pas vu. Un très grand jeu (plus de 2,2 mégaoctets de programme) n'a qu'un tour avec la fortune, et au plus trois demandes par RemoteEvent chez le tricheur.
+- Les scripts d'un grand jeu tournent à 5 ou 10 tours par seconde : ce qui n'arrive qu'à 60 n'est pas vu. Au-delà de 2,2 mégaoctets de programme, un seul tour avec la fortune, et au plus trois demandes par RemoteEvent chez le tricheur.
 - Le chemin est généreux : saut de 12 studs, coins arrondis. Entre deux murs, il passe si le trou fait deux studs ou plus, où que soit le trou et même en biais. De un à deux studs, il dit que le passage est trop étroit de face : un joueur peut s'y glisser de côté. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).
