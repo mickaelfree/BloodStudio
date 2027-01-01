@@ -75,7 +75,7 @@ Un mot gardé veut dire que son nom est dans le jeu, pas que le jeu est drôle n
 build/studio plan usine DOSSIER FICHE… --coeurs 4 --memoire 4000 --temps 600 --films
 ```
 
-Pour chaque fiche : le jeu, trente jours de trois joueurs, la note (six appareils et le faux joueur compris), la partie la plus courte d'un défaut grave, les images, la place et la page. `--films` ajoute la vidéo : environ cinq fois plus de calcul.
+Pour chaque fiche : le jeu, trente jours de trois joueurs, la note (six appareils et le faux joueur compris), la partie la plus courte d'un défaut grave, les images, la place et la page. `--films` ajoute la vidéo : environ cinq fois plus de calcul. `--sans-images` laisse l'icône et les vues, qui prennent 40 s par jeu : la place, la note et les trois joueurs arrivent en 4 s.
 
 | Fichier | Contenu |
 | --- | --- |
@@ -106,7 +106,8 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 ## Ce qui n'est pas prouvé
 
 - Rien n'a été essayé dans Roblox.
-- Trois joueurs sur trente jours : les cinq genres, par `studio balance`. `rebirth` n'est pas joué, `ameliorations` ni en simulateur ni en obby.
+- Trois joueurs sur trente jours : tous les genres, tir compris, par `studio balance`, `rebirth`, arbre, sac et nuits compris.
+- À côté de la note, l'index dit les points **pas mesurés** et pourquoi (`nonMesures`, `pasMesure`) : 72 avec 15 points pas mesurés n'est pas 72 sur tout.
 - Le plan suit la grammaire, il ne comprend pas. Les noms sont ceux de l'idée, les gestes restent ceux du genre : un verbe qui n'est pas dans `deeds.blood` y est un coup donné. Il est alors dit perdu.
 - Une idée en anglais est lue par mots seulement : le rôle des choses n'est suivi qu'en français.
 - Les jeux d'un palier portent d'autres noms mais viennent des mêmes fiches.
