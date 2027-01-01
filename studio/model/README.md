@@ -32,7 +32,7 @@ It reads only these files, and needs no Roblox number. `build/studio proof model
 
 What another program writes in the text appears in half a second, its pieces ringed in green. Undo takes back the gestures of everybody, the last one first.
 
-Measured on 4 cores without a graphics card, window of 1280 x 800, from the real pointer to the screen, the command run at each step: 27 ms for a model of three pieces. The command alone: 4 ms for an axe of 6 pieces, 40 ms for the tank of 19 pieces and 7,172 triangles; a step on the tank takes about 65 ms, over the 50 that were wanted.
+Measured on 4 cores without a graphics card, window of 1280 x 800, from the real pointer to the screen, the command run at each step: 27 ms for a model of three pieces. The command alone: 4 ms for an axe of 6 pieces, 40 ms for the tank of 19 pieces and 7,172 triangles; a step on the tank takes about 65 ms, over the 50 that were wanted. These times are of a machine that does nothing else: beside the whole test suite a step took 74 ms, so the test only refuses 250.
 
 Limits. The colours here are flat: brush, wear and laid pictures are seen in Le voir peint (the real `studio model`). Only the pieces of the text are moved, not the joints of a vehicle. A face of a round piece is pulled as its radius. Two undos of the same model in two windows share one list. Examples: `studio/desk/exemples/sculpter-*.gestes`.
 
