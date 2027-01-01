@@ -1,0 +1,252 @@
+# Toutes les commandes
+
+[Sommaire](../README.md#toutes-les-pages)
+
+Cette page est faite par `build/studio aide --page`, depuis `studio/mcp/commands.blood` et `studio/mcp/registry.blood` : ne pas la changer à la main. Chaque ligne est un exemple, lancé pour de vrai par `studio/mcp/commands_tests.blood`.
+
+Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois commandes à copier, en français ou en anglais, même avec des fautes. `build/studio` tout seul dit quoi faire maintenant.
+
+`JEU` est le dossier d'un jeu, comme `games/NOM`. `ID` et `REVISION` viennent de `build/studio query JEU`. Sans autre mot, une commande part de la racine du dépôt.
+## faire, lire, changer, jouer et noter un jeu, et voir ses images
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio game` | montre une fiche de jeu à remplir : quarante lignes, cinq genres | rien |
+| `build/studio game tests/game/RoyaumeMine.fiche JEU` | fait un jeu entier depuis une fiche : carte, écrans, scripts, et le joue | écrit les fichiers du jeu ; garde ceux changés à la main |
+| `build/studio game JEU` | refait le jeu après un changement de sa fiche studio.fiche. D'abord : `changer JEU/studio.fiche` | écrit les fichiers du jeu ; garde ceux changés à la main |
+| `build/studio play JEU` | joue les parties d'essai sans Roblox et dit ce qui rate | rien |
+| `build/studio play JEU --count` | dit quelle fonction coûte le plus, quand le jeu rame | rien |
+| `build/studio next JEU` | dit la seule chose la plus utile à faire maintenant | rien |
+| `build/studio note JEU` | donne une note sur 100 et chaque point perdu | rien |
+| `build/studio note JEU --visite` | raconte ce qu'un nouveau joueur voit et fait, seconde par seconde | rien |
+| `build/studio fix JEU` | montre ce qui se corrige tout seul | rien |
+| `build/studio fix JEU --write` | corrige tout seul ce qui est sûr, rejoue, et défait ce qui nuit | avec write, change les sources ; défait ce qui nuit |
+| `build/studio desk JEU` | ouvre la fenêtre : voir, changer et jouer le jeu à la main, seul ou à deux (F7) | ce que tu changes dans la fenêtre |
+| `build/studio context JEU boutique prix` | montre les seuls endroits à lire pour un changement : script, ligne, réglage | rien |
+| `build/studio context JEU --map` | montre tout le jeu sur une page | rien |
+| `build/studio context JEU --who Coins` | dit qui se sert d'un nom : une valeur, un objet, un événement | rien |
+| `build/studio mcp planche JEU Histoire` | montre une partie en une image : douze moments | écrit build/mcp |
+| `build/studio aide "faire pleuvoir la nuit"` | donne les trois commandes à copier pour ce que tu veux faire | rien |
+
+## vérifier, construire la place, tout fabriquer, petit jeu neuf, copie, fichier retiré, notes gardées ; marchent même sans ouvrir
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio new JEU` | crée un tout petit jeu vide, qui se construit déjà | crée le dossier du jeu |
+| `build/studio check JEU` | vérifie toutes les sources, en une seconde | rien |
+| `build/studio make JEU` | fait tout : la place, les images, les sons, les vidéos et une page à montrer | écrit build/ |
+| `build/studio build JEU` | écrit le fichier à ouvrir dans Roblox Studio | écrit build/ |
+| `build/studio pret JEU` | dit ce qui est fait et ce qui reste avant de publier, et la commande suivante | rien |
+| `build/studio pret risque JEU` | cherche les dangers avant de publier : triche, clé oubliée, règles de Roblox | rien |
+| `build/studio pret niveaux JEU` | dit si un vieux téléphone tient le jeu : dessins, triangles, lampes | rien |
+| `build/studio context JEU --notes` | relit pourquoi le jeu est ainsi | rien |
+| `build/studio context JEU --note "decision: les prix de départ restent bas" studio.fiche:depart` | garde le pourquoi d'un choix, lié à un réglage ou un objet | écrit notes/NOM.note |
+
+## robot, revoir une partie, trente jours, jeu fini ou non, tests, noms de Roblox
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio robot JEU` | un faux joueur essaie tout le jeu, puis triche, et dit les défauts | rien |
+| `build/studio robot JEU --preuves JEU/build/preuves` | donne pour chaque défaut la partie la plus courte qui le montre | écrit le dossier donné |
+| `build/studio fautes JEU 2 --sans-parties` | plante des fautes dans des copies et dit lesquelles les parties voient | rien |
+| `build/studio test JEU` | lance les règles du jeu et les épreuves de tests/ en Blood natif. D'abord : `une épreuve dans JEU/tests, comme studio new en écrit une` | écrit build/native |
+| `build/studio replay JEU Histoire` | enregistre une partie et en fait une page à revoir | écrit build/replay ; change travaille sur une copie |
+| `build/studio replay JEU Histoire --at 2` | montre l'état et l'image d'une partie à une seconde précise | écrit build/replay ; change travaille sur une copie |
+| `build/studio replay JEU Histoire --change code/shared/RecolteSettings.blood:Reach=6` | rejoue la même partie avec un réglage changé et dit ce qui diffère | écrit build/replay ; change travaille sur une copie |
+| `build/studio balance JEU` | joue trente jours pour trois joueurs : trop cher, trop vite, trop lent, et de meilleurs prix | rien |
+| `build/studio balance JEU --write` | écrit les meilleurs prix dans la fiche ; ensuite studio game JEU | avec write, change les prix de studio.fiche si les nouveaux sont bons |
+| `build/studio balance JEU --contenu soiree` | dit quoi ajouter pour que le jeu dure une soirée, une semaine ou un mois | rien |
+| `build/studio api check JEU` | trouve les noms que Roblox ne connaît pas, avec la ligne et le bon nom | rien |
+| `build/studio api show Part.Size` | dit ce que Roblox sait d'une classe ou d'une propriété, avec un exemple | rien |
+| `build/studio plan verifie JEU` | dit si le jeu est fini : note, parties, code écrit, et ce qui manque | rien |
+
+## objets un par un, carte, relief, thème, lumière, jeu de plateforme vu de côté, outils ajoutés
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio state JEU` | compte ce que le jeu contient, et dit ses problèmes | rien |
+| `build/studio query JEU --name Rocher` | trouve des objets du jeu par nom, zone, classe ou réglage | rien |
+| `build/studio change JEU move ID 3 0 0` | montre ce que donnerait un objet déplacé ; ID vient de studio query | rien |
+| `build/studio change JEU --at REVISION --write move ID 3 0 0` | déplace un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
+| `build/studio change JEU --at REVISION --write set ID Transparency 0.5` | change un réglage d'un objet : taille (Size), couleur (Color), matière… | avec write, change les sources et note le contraire |
+| `build/studio change JEU --at REVISION --write delete ID` | supprime un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
+| `build/studio undo JEU` | annule le dernier changement, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
+| `build/studio redo JEU` | refait le changement annulé. D'abord : `un undo` | refait le changement |
+| `build/studio theme JEU pirate` | change tout le style d'un mot : mine, foret, bonbon, espace, pirate, arene, grimoire | change les fichiers que personne n'a changés à la main ; les autres sont dans kept |
+| `build/studio theme JEU` | liste les styles, les couleurs et les lumières | rien |
+| `build/studio theme JEU --lumiere nuit` | change seulement la lumière et le ciel : matin, midi, soir, nuit, fete, grotte, neige | écrit maps/Lumiere.light |
+| `build/studio theme JEU --lumiere orage` | met un ciel gris et lourd d'orage ; les gouttes de pluie, elles, n'existent pas encore | écrit maps/Lumiere.light |
+| `build/studio theme JEU abysse` | change les huit couleurs de tous les écrans, par un nom prêt | change les couleurs des écrans et du kit palette |
+| `build/studio theme JEU "fond=#132B36 panneau=#24464F texte=#E8F6F2 accent=#C58A35 accent2=#2A7F96 bon=#1F8F78 mauvais=#B5483A rare=#E0B04A"` | donne aux écrans tes huit couleurs | change les couleurs des écrans et du kit palette |
+| `build/studio theme --ambiances JEU/build/ambiances` | montre chaque lumière sur le même décor, pour choisir | écrit le dossier donné |
+| `build/studio map JEU` | redessine la carte depuis la fiche, et marche dedans | change les fichiers de la carte que personne n'a changés à la main |
+| `build/studio world` | montre la fiche d'une carte avec du relief, à remplir | rien |
+| `build/studio world studio/world/exemples/vallee.world JEU` | fait une carte avec du relief : île, montagnes, canyon, ville, forêt, grotte, prouvée à pied | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
+| `build/studio world studio/world/exemples/volantes.world JEU` | fait des îles volantes dans le ciel, reliées par des ponts | écrit monde.world, monde.made, et des fichiers de maps/ et models/ ; garde ceux changés à la main ; une carte non prouvée n'est pas écrite |
+| `build/studio world studio/world/exemples/ile.world --plans plans.rbxl` | montre trois plans de la même carte, pour choisir avant de faire | écrit le fichier donné |
+| `build/studio plugin add JEU vegetation --write` | ajoute l'outil qui sème des plantes et des rochers au hasard | avec write, crée outils/NOM dans le jeu |
+| `build/studio plugin run JEU vegetation "zone=0 -40 80 60" modeles=Rocher` | montre ce que sèmerait l'outil dans une zone ; --at REVISION --write le fait. D'abord : `build/studio plugin add JEU vegetation --write` | rien sans --write |
+| `build/studio plugin list JEU` | liste les outils ajoutés au jeu, leurs droits et leurs paramètres | rien |
+| `build/studio plugin remove JEU vegetation --write` | enlève un outil ajouté ; ce qu'il a posé reste. D'abord : `build/studio plugin add JEU vegetation --write` | avec write, supprime outils/NOM dans le jeu |
+| `build/studio niveau` | montre la fiche d'un jeu de plateforme vu de côté | rien |
+| `build/studio niveau studio/niveau/exemples/LaLanterneVolee.niveau games/Nouveau` | fait un jeu de plateforme en 2D, vu de côté, depuis des niveaux dessinés en lettres | écrit les fichiers du jeu |
+| `build/studio niveau graine 42 3` | invente un niveau de plateforme d'un nombre et d'une difficulté, de 1 à 5 | rien |
+
+## kits et objets prêts du dépôt
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio add JEU` | liste les morceaux prêts : sauvegarde, boutique, animaux, quêtes, boss… | rien |
+| `build/studio add JEU quotidien` | ajoute un morceau prêt au jeu ; studio add JEU en donne la liste | ajoute des fichiers |
+| `build/studio add JEU --update` | montre ce que les kits du jeu ont corrigé depuis ; --write l'écrit | rien sans --write |
+| `build/studio find épée` | cherche un objet prêt : modèle, son, écran, animation, matière, dessin, carte | rien |
+| `build/studio find kit musique --add JEU` | branche dans le jeu l'objet trouvé, avec ses mots exacts | ajoute des fichiers ; un thème ou une carte change aussi ceux du jeu |
+| `build/studio find --licences JEU` | dit ce que le jeu a pris ici sans licence écrite | rien |
+
+## un autre jeu depuis celui-ci, trois directions, prendre une pièce
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio variant JEU tests/variant/BatailleNavale.fiche games/Nouveau` | fait un autre jeu sur la même progression, d'une autre allure | écrit le dossier to ; garde ses fichiers changés à la main |
+| `build/studio variant --help` | montre la fiche d'une variante | rien |
+| `build/studio variant prendre JEU carte games/Autre` | prend la carte, un kit ou un son d'un jeu pour un autre | ajoute, change ou retire des fichiers de project : written et removed |
+| `build/studio ways tests/game/RoyaumeMine.fiche games/Trois` | fait trois petits jeux différents de la même idée, côte à côte | crée le dossier to ; un refus n'y laisse rien |
+| `build/studio ways diff JEU games/Autre` | dit en quoi deux jeux diffèrent, en images et en gestes | rien |
+| `build/studio ways take JEU` | liste les pièces d'un jeu qu'un autre peut prendre | rien |
+| `build/studio ways take JEU boutique games/Autre` | prend une pièce d'un jeu pour un autre, essayée d'abord sur une copie | avec write, ajoute ou change ceux de fichiers, et studio.kits |
+
+## écrans, appareils, langues
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio ui JEU` | liste les styles et les écrans finis | rien |
+| `build/studio ui JEU arene inventaire` | ajoute un écran fini, avec ses scripts : inventaire, réglages, boutique… | ajoute des fichiers |
+| `build/studio ux JEU` | joue sur six appareils et dit ce qui gêne : bouton trop petit, texte coupé, écran caché | rien |
+| `build/studio ux JEU --fix Boutique` | montre la correction d'un écran ; --write l'écrit | rien sans --write |
+| `build/studio lang JEU` | relève tous les textes, garde les traductions et dit ce qui manque. D'abord : `build/studio add JEU langues` | écrit langues/ dans le jeu |
+
+## matières, dessins en pixels, attaques à voir et à faire, mouvements, bandes-annonces
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio texture --list` | liste les matières prêtes et leurs réglages | rien |
+| `build/studio texture pierre JEU/build/textures` | fait une matière sans couture : pierre, planches, herbe… en quatre images | écrit build/textures |
+| `build/studio texture --sol JEU/build/sol foret-sousbois` | montre un grand sol dans une matière, et si la répétition se voit | écrit le dossier donné |
+| `build/studio pixel recettes` | liste les dessins en pixels tout prêts | rien |
+| `build/studio pixel JEU IconeEpee` | dessine en pixel art la fiche pixels/IconeEpee.pixel. D'abord : `build/studio find pixel IconeEpee --add JEU` | écrit build/pixels ; avec code ou freeze, aussi dans le jeu |
+| `build/studio vfx JEU lame` | montre une attaque du jeu, moment par moment. D'abord : `build/studio add JEU attaques` | écrit build/vfx |
+| `build/studio vfx JEU fiche tempete.fiche --write` | crée une attaque en quelques mots : feu, foudre, glace…. D'abord : `build/studio add JEU attaques` | avec write, change les réglages des attaques |
+| `build/studio effets etapes studio/effets/fiches/soin.effet JEU/build/soin` | montre un grand effet, construit couche par couche | écrit le dossier donné |
+| `build/studio effets ajouter studio/effets/fiches/choc-au-sol.effet JEU` | met un grand effet dans le jeu : foudre, tornade, portail, jet de feu, soin… | ajoute les modules de l'effet ; les images dans build/effets |
+| `build/studio anim JEU` | liste les mouvements du jeu. D'abord : `build/studio anim JEU --neuf bonjour.geste` | rien |
+| `build/studio anim JEU --neuf bonjour.geste` | fait un mouvement de deux lignes : saluer, montrer, applaudir, fêter… ; pas encore de danse | écrit anims/bonjour.anim |
+| `build/studio anim JEU bonjour` | vérifie un mouvement et le montre en douze moments. D'abord : `build/studio anim JEU --neuf bonjour.geste` | écrit build/anims |
+| `build/studio film JEU --modele simulateur Annonce` | prépare une bande-annonce avec les moments les plus vifs du jeu | ajoute un fichier dans films/ |
+| `build/studio film JEU Annonce --rapide` | fait la vidéo du jeu ; sans --rapide, en grand et plus long. D'abord : `build/studio film JEU --modele simulateur Annonce` | écrit build/films |
+| `build/studio film JEU Annonce --vertical --rapide` | fait la vidéo debout, pour téléphone : TikTok, Shorts. D'abord : `build/studio film JEU --modele simulateur Annonce` | écrit build/films |
+| `build/studio film JEU Annonce --still 1` | montre une seule image de la vidéo, en une seconde. D'abord : `build/studio film JEU --modele simulateur Annonce` | écrit build/films |
+
+## modèles en volume, armes 3D, personnages et créatures, squelettes
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio model JEU Tonneau` | fait et montre le modèle 3D écrit dans models/Tonneau.sculta. D'abord : `écrire models/Tonneau.sculta` | écrit build/models |
+| `build/studio objets kits/decors/depart.objets JEU/build/objets` | fait des objets de décor par centaines : arbres, lampes, étals, maisons où l'on entre, clôtures | écrit le dossier donné |
+| `build/studio armes` | montre la fiche d'une arme ou d'une série d'armes | rien |
+| `build/studio armes kits/armes/armes/depart.armes JEU/build/armes` | fait des armes 3D, une ou des centaines : épées, haches, lances, arcs, bâtons | écrit le dossier out, dans build/ ; ArmesCatalogue.blood s'y copie dans code/shared avec create |
+| `build/studio perso kits/heros pilote -o JEU/build/perso` | montre une tenue de face, de côté, de dos et en mouvement | écrit build/perso |
+| `build/studio perso kits/heros` | liste les tenues et les créatures prêtes | rien |
+| `build/studio perso creatures betes.creatures JEU/build/creatures` | fait une créature ou des centaines : dragon, oiseau, poisson, slime, insecte, golem… | écrit le dossier donné |
+| `build/sculta-blood render forme.sculta --strict --no-fs --view iso --size 768 --out forme.png` | montre tout de suite une forme écrite en Sculta | écrit l'image donnée |
+
+## bruits et musiques
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio sons JEU orbe` | fait une page pour écouter les sons d'un groupe et les choisir ; sans groupe : tous | écrit build/ |
+| `build/bloodstudio-audio list` | liste les sons prêts, avec leurs mots | rien |
+| `build/bloodstudio-audio sfx --preset coin --out piece.wav` | fabrique un bruit : hit, jump, coin, explosion, laser, click, footsteps | écrit out, dans build/ |
+| `build/bloodstudio-audio music --preset loop --bars 2 --out boucle.wav` | compose une musique courte : loop, adventure ou battle | écrit out, dans build/ |
+| `build/bloodstudio-audio edit --in piece.wav --pitch -3 --out grave.wav` | retouche un son : couper, adoucir, hauteur, vitesse, niveau. D'abord : `build/bloodstudio-audio sfx --preset coin --out piece.wav` | écrit out, dans build/ |
+| `build/bloodstudio-audio export --in piece.wav --format ogg --out piece.ogg` | change un son de format : wav, ogg, mp3. D'abord : `build/bloodstudio-audio sfx --preset coin --out piece.wav` | écrit out, dans build/ |
+
+## icône et miniatures du jeu, retouches, planches d'effets, intérieurs
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio vitrine JEU` | fait l'icône et quatre miniatures, prises dans les parties | écrit build/vitrine |
+
+## recevoir et convertir un jeu, ce qui attend un accord
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio import place.rbxl games/Nouveau` | fait un jeu d'un fichier .rbxl, .rbxm ou d'un projet Rojo | crée le dossier du jeu |
+| `build/studio convert JEU` | réécrit les scripts Luau de src/ en Blood, sans changer le jeu. D'abord : `build/studio import place.rbxl JEU` | change les fichiers de src/ |
+| `build/studio convert JEU --to luau` | réécrit les scripts de src/ en Luau. D'abord : `build/studio convert JEU` | change les fichiers de src/ |
+| `build/studio push JEU` | envoie un brouillon sur Roblox ; personne d'autre ne le voit. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | la version brouillon en ligne ; demande ta clé |
+| `build/studio push JEU --live 123456` | publie le jeu pour tous les joueurs. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
+| `build/studio pull games/Nouveau 123456` | reçoit un jeu qui est sur Roblox, ou sa version la plus récente | le dossier du jeu ; demande ta clé |
+| `build/studio versions JEU` | compare la version en ligne et celle d'ici. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | rien ; demande ta clé |
+| `build/studio rollback JEU 1 123456` | remet en ligne une version plus ancienne. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | le jeu que voient les joueurs ; demande ta clé |
+| `build/studio assets JEU` | télécharge les formes et les images d'un jeu reçu. D'abord : `build/studio import place.rbxl JEU` | les images et les formes, gardées hors du jeu |
+| `build/studio stats JEU` | lit les chiffres d'un jeu publié : joueurs, et où ils s'arrêtent. D'abord : `écrire la ligne « place NUMÉRO » dans JEU/studio.game` | rien ; demande ta clé |
+| `build/studio stats --try JEU achat` | essaie sur une copie une idée pour que les joueurs restent | rien : tout est dans une copie |
+
+## en ligne, à plusieurs, et le studio lui-même
+
+| Commande | Ce qu'elle fait | Ce qu'elle change |
+| --- | --- | --- |
+| `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
+| `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
+| `build/studio share JEU` | envoie tes changements sur Git, pour les autres | une version dans Git, et en ligne |
+| `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
+| `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
+| `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
+| `build/studio mcp --help` | liste les outils que le studio donne à une IA | avec open, allonge la liste des outils de cette session |
+| `build/studio cost JEU` | compte les tokens et les appels d'une session | rien |
+| `build/studio swarm . 100` | dit quelles tâches du studio peuvent partir en même temps | rien |
+| `build/studio compat .` | dit ce que le studio lit, change et réécrit de chaque fichier Roblox | rien sans --write |
+| `build/studio pack make studio.tar.gz` | met tout le studio dans une archive, pour un Linux où rien n'est installé | écrit l'archive donnée |
+| `build/studio proof h0 --help` | lance les vraies épreuves du studio | rien |
+
+## Seulement pour une IA
+
+Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio mcp` ([le guide](../studio/mcp/README.md)).
+
+| Outil | Ce qu'il fait |
+| --- | --- |
+| `copy` | Copie un jeu dans un dossier nouveau, pour essayer ou pour qu'un autre agent y travaille. Sans build/ ni le numéro de la place en ligne. |
+| `files` | Liste les fichiers d'un jeu, 200 par page. folder pour un seul dossier, after pour la suite. |
+| `read` | Lit un fichier texte d'un jeu, par pages, avec sa révision. Lire avant edit. |
+| `edit` | Remplace un texte trouvé une seule fois, si le fichier est encore à la révision lue. |
+| `create` | Crée un fichier qui n'existe pas, depuis text ou depuis from_path, un autre fichier du jeu. |
+| `remove` | Retire un fichier, si sa révision n'a pas changé. Une copie reste dans build/mcp. |
+| `games` | Les jeux de ce dossier, copies comprises. |
+| `see` | Montre une image d'un jeu : PNG, JPEG ou WebP, réduite à width points de large, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
+| `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
+| `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
+| `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |
+| `sculta_rig` | Squelette, poids et mouvements d'une créature. kind, ou path : un .rig du jeu. out : un .glb ; preview : un .png, montré. |
+| `sculta_weights` | Les poids de la peau d'une créature. override : « SOMMET OS POIDS » pour essayer. |
+| `sculta_animate` | Met une créature dans un moment de clip. out : un .glb ; preview : un .png, montré. |
+| `sound` | Écrit un son prêt dans out. name : comme sound_list le donne. |
+| `audio_presets` | Les bruits et les musiques calculés que audio_sfx et audio_music savent faire. |
+| `audio_layer` | Mélange des sons en un seul. paths : un fichier par ligne. |
+| `audio_loudness` | Mesure un son : niveau, crêtes, et ce que Roblox en accepte. |
+| `ui_devices` | Les appareils et les thèmes des écrans écrits en texte. |
+| `ui_check` | Vérifie le texte d'un écran : text, ou path dans le jeu. |
+| `ui_preview` | Montre un écran écrit en texte sur un appareil : text, ou path dans le jeu. |
+| `ui_export` | Écrit un écran dans out, pour Roblox Studio ou en image : text, ou path dans le jeu. |
+| `render_photo` | Recadre et retouche un PNG du jeu en miniature 1920×1080 ou en icône 512×512, montrée. zoom de 100 à 300 ; x et y de 0 à 100 ; brightness, contrast et saturation de -100 à 100 ; vignette, rays et glow de 0 à 100. |
+| `craft_export` | Assemble les calques d'un document craft du jeu en un PNG, montré. |
+| `thumbs_brief` | Des textes de miniature ou d'icône à donner à un dessinateur. N'appelle rien. |
+| `thumbs_generate` | Prépare la demande d'une miniature à un service payant, et la montre. N'appelle jamais le service. |
+| `thumbs_compare` | Deux miniatures : laquelle attire, et est-ce sûr ? |
+| `thumbs_critique` | Joint une critique à une analyse, deux fichiers JSON du jeu. |
+| `vfx_gen` | Une planche d'effet de seize images, montrée. |
+| `vfx_check` | Une planche d'effet de 1024 points est-elle bonne ? |
+| `vfx_presets` | Les effets à réglages que vfx_chain sait faire. |
+| `vfx_chain` | Un effet entier dans le dossier out : planche, aperçu montré, réglages de l'émetteur Roblox. |
+| `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
+| `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
+| `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
