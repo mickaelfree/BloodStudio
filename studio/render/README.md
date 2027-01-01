@@ -8,10 +8,11 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - Les formes et les images viennent de `$BLOODSTUDIO_ASSETS`, sinon de `~/.cache/blood-studio/assets/ID`. Rien n'est téléchargé. Ce qui manque est compté (`missing=`), et une forme absente reste une boîte.
 - `--time S` laisse vivre les particules et les traînées S secondes avant l'image (2 par défaut).
 - `--moves FICHIER` applique ensuite les lignes `part` et `gone` d'une partie (`docs/PLAY.md`).
-- `--screens DOSSIER` : l'image de chaque `SurfaceGui` et `BillboardGui`, dans `ID.png` (numéro de l'objet dans le jeu ouvert).
+- `--screens DOSSIER` : l'image de chaque `SurfaceGui` et `BillboardGui`, dans `ID.png` (numéro de l'objet dans le jeu ouvert, ou de la ligne `screen` de `--moves`).
 - `--store` lit aussi les objets rangés hors de `Workspace`, cachés : une ligne `copy` les fait apparaître.
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
+- `--flat` : une couleur par matière, une boîte pour `TrussPart`, un nuage rond pour le feu. C'est ainsi que les images de Rustudio ont été faites ; `Shelf.flat` fait de même dans un programme.
 - `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
 - `--speed N` dessine N fois et donne les temps.
 - Même jeu, même caméra, même machine : même image, octet pour octet. Le hasard des particules vient du numéro de l'objet.
@@ -57,6 +58,8 @@ render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-de
 | `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
 | `union.blood` | La forme d'une union, lue dans le jeu (`CSGMDL` 2 à 6, `SolidMesh`). |
 | `screens.blood` | Où va l'image d'un `SurfaceGui` ou d'un `BillboardGui`. |
+| `stuff.blood` | Les images des 38 matières de Roblox qui ne sont pas lisses, calculées ici. |
+| `easel.blood`, `emoji.blood` | L'image d'un écran : cadres, textes, images. Lit le paquet de `panels.Sheet.picture`. Copie de `studio/film/screen.blood`, pour tous les programmes. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
 | `cli/` | Le programme `render`, dans son propre paquet : `render` seul est une bibliothèque. |
 | `gl.blood` | Les appels de dessin, et qui y répond : la carte ou le processeur. |
@@ -98,15 +101,16 @@ Les couleurs sont multipliées par l'opacité, comme dans cairo. Le nombre d'oct
 Pendant Play, `world.follow` ajoute ou déplace un écran et garde son image. Les champs sont séparés par des tabulations :
 
 ```
-screen ID PORTEUR FACE DESSUS LUMIERE ECLAT LOIN LARGEUR HAUTEUR
-screen ID PORTEUR -1 DESSUS LUMIERE ECLAT LOIN XS XO YS YO [X Y Z [CX CY CZ]]
+screen ID PORTEUR FACE DESSUS LUMIERE ECLAT LOIN LARGEUR HAUTEUR [POINTS [ORDRE]]
+screen ID PORTEUR -1 DESSUS LUMIERE ECLAT LOIN XS XO YS YO [X Y Z [CX CY CZ [EX EY EZ GX GY PRES LIMITE]]]
 unscreen ID
 ```
 
 - `PORTEUR` : le numéro de la pièce. `FACE` : 0 droite, 1 dessus, 2 arrière, 3 gauche, 4 dessous, 5 avant ; -1 pour un `BillboardGui`.
 - `DESSUS` : `AlwaysOnTop`, 0 ou 1. `LUMIERE` : `LightInfluence`. `ECLAT` : `Brightness`. `LOIN` : `MaxDistance`, 0 sans limite.
 - `LARGEUR HAUTEUR` : `CanvasSize`. `XS XO YS YO` : `Size`. `X Y Z` : décalage dans les axes de la pièce (`StudsOffsetWorldSpace`). `CX CY CZ` : dans ceux de la caméra (`StudsOffset`).
-- `World.screen(Screen)` donne les autres réglages : `SizeOffset`, `ExtentsOffset`, limites de distance, points par stud.
+- `POINTS` : points par stud, 0 pour `CanvasSize`. `ORDRE` : `ZOffset`, le plus grand est devant sur une même face. `EX EY EZ` : `ExtentsOffset`. `GX GY` : `SizeOffset`. `PRES LIMITE` : `DistanceLowerLimit` et `DistanceUpperLimit`, -1 sans limite.
+- `World.screen(Screen)` donne les mêmes réglages sans passer par une ligne.
 
 Un écran `AlwaysOnTop` est dessiné à la taille réelle même avec `shrink` : son texte reste net. Quand l'image a la taille de `canvas`, ses points tombent sur ceux de la fenêtre.
 
@@ -217,25 +221,45 @@ Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine
 
 ### Par le processeur
 
-RoyaumeMine (774 objets), 1280 x 720, 4 cœurs, même machine. Dix secondes : 300 images, la caméra marche et tourne ; le dessin seul, sans encoder de vidéo. Une image : le programme entier, ouverture et PNG compris.
+La couleur d'un point n'est calculée qu'une fois, pour l'objet qu'on y voit : d'abord la distance de tous les objets pleins, ensuite leurs couleurs. Le flou des ombres, le halo, les coins sombres et les dernières couleurs vont par quatre ou huit nombres à la fois (`std.simd`). Les sommes se font dans le même ordre : 46 images (les 23 scènes, en normal et en rapide) sont les mêmes, octet pour octet, qu'avant ce changement.
 
-| | Une image | Mémoire | Dix secondes | Mémoire |
-| --- | --- | --- | --- | --- |
-| processeur, normal | 0,22 s | 135 Mo | 41 s (138 ms par image) | 197 Mo |
-| processeur, rapide (`--quick yes`) | | | 15 s (48 ms par image) | 173 Mo |
+4 cœurs, 1er janvier 2027, les deux programmes lancés l'un après l'autre. « Avant » est le commit 851c22e.
 
-llvmpipe, qui fabrique du code machine pour huit points à la fois, met 76 ms et 18 ms par image sur la même promenade, et 292 Mo pour une image. Le processeur est donc deux à trois fois plus lent sur ce jeu ; sur `big` (1 001 objets, 119 692 triangles, 480 x 270) il est un peu plus rapide (40 contre 48 ms).
+| | avant | maintenant |
+| --- | --- | --- |
+| `studio film`, CoinRush 1920 x 1080, deux prises, moyenne de trois essais | 227 ms | 168 ms |
+| le même, `--rapide` | 38,6 ms | 33,3 ms |
+| CoinRush 960 x 540, la caméra marche | 50 ms | 33 ms |
+| le même, rapide | 20 ms | 15 ms |
+| `big`, 1 001 objets, 960 x 540 | 105 ms | 88 ms |
+| le même, rapide | 38 ms | 29 ms |
+
+Les temps du film comptent les matières neuves et la vidéo. Le dessin en C par Mesa était 24 % plus rapide que l'ancien en normal et 27 % en rapide : ce temps est regagné en normal, à moitié en rapide. `--lto full` a été essayé : plus lent.
 
 ## Ce qui manque
 
 - Processeur : les bords des images très inclinées sont lus par le calcul exact, pas par groupes de quatre points comme une carte ; c'est sans doute l'essentiel de l'écart sur les matières (pas prouvé). Pas d'instructions vectorielles écrites à la main.
 
 - Terrain : les images des matières, l'herbe qui dépasse (`Decoration`), la lave qui brille, les petites rides de l'eau. Le sol modifié pendant Play.
-- Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus. `TrussPart` : une boîte.
-- `SurfaceGui` courbé, écran porté par un `Model`, `ZIndex` entre écrans.
-- Les images des matières de Roblox (herbe, bois, brique...) : seule leur couleur moyenne est là. Les `MaterialVariant` du jeu sont dessinés avec leurs images.
-- Les images de Studio pour `Fire`, `Smoke`, `Sparkles` : un nuage rond les remplace. Pour `Explosion` aussi, les images sont inventées : mouvement, taille et couleurs suivent Rustudio, pas le détail du feu.
+- Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus.
+- `Explosion` : images inventées ; mouvement, taille et couleurs suivent Rustudio, pas le détail du feu.
 - `ForceField` autour d'un personnage.
-- Ombres des lampes dans le style Realistic, personnages animés.
+- Ombres des lampes dans le style Realistic : Roblox dit que `Shadows` « projette des ombres là où la lumière est arrêtée » ; ici, dans ce style, une lampe traverse les murs. Il faudrait une image de distances par lampe, lue par les deux moteurs.
+- Personnages animés. Un `Tool` enregistré dans un personnage est dessiné à sa place ; en jeu, sa place vient du programme qui joue.
+
+## Écarts fermés
+
+![Avant à gauche, après à droite](avant-apres.png)
+
+Avant à gauche (`--flat`), après à droite. `LOOKS_TO=DOSSIER blood test render_cli -k looks` refait ces images. Aucune n'a été comparée à Roblox Studio : la source dit ce que Roblox fait, pas que le résultat est le même.
+
+| Écart | Ce que dit la source | Ici | Pas prouvé |
+| --- | --- | --- | --- |
+| Images des matières | Chaque matière de base a une image de couleur, de relief, de rugosité et de métal ([Materials](https://create.roblox.com/docs/parts/materials)) | 38 images originales calculées, sans couture, avec relief ; la couleur moyenne reste celle de la table | Le dessin exact, le sens du bois, la rugosité et le métal (gardés comme avant) |
+| `TrussPart` | 2 x 2 x n studs, trois `Style` ([TrussPart](https://create.roblox.com/docs/reference/engine/classes/TrussPart)) ; les appuis changent de sens à chaque section de 2 studs, ou sur deux côtés et à la moitié ([wiki](https://breezewiki.discard.no/roblox/wiki/Part)) | Les trois styles, creux, avec leur ombre | L'épaisseur des barres |
+| `Fire`, `Smoke`, `Sparkles` | Mouvement, taille et couleurs de Rustudio, inchangés | Une flamme, une étincelle, une fumée et une étoile dessinées ici | Le dessin des images de Studio |
+| Écran porté par un `Model` | Il est montré ([forum](https://devforum.roblox.com/t/billboardguis-adorned-to-models-dont-update-their-position-properly/2745851)), alors que la page de `Adornee` ne parle que de `BasePart` et `Attachment` | Au milieu de la boîte du modèle | Le point exact : milieu ou pivot |
+| Ordre entre écrans | `SurfaceGui.ZOffset` existe (`references/api.txt`) | De deux écrans sur une face, le plus grand est devant | Le sens, pris du nom |
+| `SurfaceGui` courbé | `Shape` et `HorizontalCurvature` sont réservés aux scripts de Roblox ([forum](https://devforum.roblox.com/t/surfaceguiwrapable/17853)) et absents de `references/api.txt` | Rien à dessiner : un jeu ne peut pas s'en servir | |
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.
