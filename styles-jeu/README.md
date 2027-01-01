@@ -17,7 +17,7 @@ build/studio ui games/MonJeu --film boutique      # ses images, avec les vrais s
 | `boutique` | `Magasin` | rayons, objets, prix, achat |
 | `inventaire` | `Sac` | objets et héros possédés, un équipé à la fois |
 | `barre` | `Jauges` | vie, énergie, expérience, niveau |
-| `recompense` | `Recompense` | un cadeau et ce qu'il contient |
+| `recompense` | `Recompense` | un cadeau et ce qu'il contient ; il donne 100 de la monnaie du jeu à la première arrivée de chaque joueur, anciens compris |
 | `reglages` | `Options` | musique, sons, moins d'animations |
 | `accueil` | `Accueil` | premier écran : nom du jeu, nouveautés, jouer |
 | `pets` | `Compagnons` | œufs aux chances affichées, pets gardés, sortis, libérés |
@@ -27,7 +27,9 @@ build/studio ui games/MonJeu --film boutique      # ses images, avec les vrais s
 
 Styles : `arene`, `bonbon`, `grimoire`, `pirate`. Chacun a ses images dans `STYLE/images/` : sept écrans et la page étirable. `bash tests/studio_styles.sh DOSSIER` les refait toutes (`DOSSIER/STYLE/invocation/telephone.png`, `DOSSIER/STYLE/boutique/telephone.png`, `DOSSIER/STYLE/page.png`).
 
-Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur décide des prix, des tirages et des gains. Avec les kits `sauvegarde` et `monnaie`, tout est gardé d'une visite à l'autre. Sans eux, le jeu prévient que rien n'est gardé.
+Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur décide des prix, des tirages et des gains. Avec le kit `sauvegarde`, tout est gardé d'une visite à l'autre, l'argent compris. Sans lui, le jeu prévient que rien n'est gardé. Le kit `monnaie`, ajouté après, reprend le même argent.
+
+Les fichiers communs, `Ecran….blood`, arrivent avec le premier écran et sont ensuite au jeu : un nouvel écran ne les change pas. Un écran dont le nom est déjà pris dans le jeu est refusé, et rien ne change.
 
 ## Parler aux écrans depuis un script
 
@@ -35,7 +37,7 @@ Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur d�
 - Achat fait : `ServerStorage.MagasinAchat.Event` donne le joueur et l'objet. L'effet de l'objet est à écrire.
 - Ce que le joueur a : attributs `Objet_ID` et `Heros_NOM` ; ce qu'il porte : `Porte_Objets` et `Porte_Heros`.
 - Jauges : attributs `Energie`, `EnergieMax`, `Experience`, `ExperienceMax`, `Niveau`, écrits par le serveur. Une jauge sans attribut est cachée.
-- Cadeau : `ServerStorage.RecompenseMontrer.Fire(player, Table { Titre: "…", Texte: "…", Gains: […] })`. Il montre ; il ne donne rien.
+- Cadeau : `ServerStorage.RecompenseMontrer.Fire(player, Table { Titre: "…", Texte: "…", Gains: […] })`. Cet ordre montre ; il ne donne rien. Seul le cadeau d'arrivée donne : `Bienvenue: false` dans `RecompenseReglages.blood` l'enlève. Sinon, ajuster les parties des kits qui comptent l'argent.
 - Accueil : il s'ouvre à l'arrivée. `ServerStorage.AccueilJoue.Event` donne le joueur qui appuie sur JOUER, une fois par visite.
 - Quêtes : `ServerStorage.QueteAvance.Fire(player, "Monstres", 1)` fait avancer toutes les quêtes dont `Compte` est `"Monstres"`. Minutes, jours de visite, argent gagné, achats et œufs se comptent seuls. `QuetePrise.Event` : une récompense a été prise.
 - Fin de partie : `ServerStorage.FinMontrer.Fire(player, Table { Victoire: true, Etoiles: 3, Lignes: […], Gains: […] })`. Un gain `Argent: true` est donné par le serveur ; les autres, à donner soi-même. Sans table, il montre un exemple et ne donne rien. `FinRejouer.Event` : le joueur veut rejouer.
@@ -45,7 +47,7 @@ Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur d�
 
 ## Avec les kits
 
-- `sauvegarde` et `monnaie` : `EcranDonnees` les trouve seul ; tout est gardé.
+- `sauvegarde` et `monnaie` : `EcranDonnees` les trouve seul. Sans `monnaie`, l'argent est l'attribut `Money` du joueur.
 - `pets` : l'écran `pets` montre les œufs et les pets du kit (`PetsSettings`) et cache le panneau du kit. Sa partie `play/Pets.play` clique l'ancien panneau : l'enlever. Sans ce kit, l'écran a ses propres pets, mais ils ne marchent pas derrière le joueur.
 
 - `menu` : les écrans entrent seuls dans sa grille et leurs boutons disparaissent du jeu.
