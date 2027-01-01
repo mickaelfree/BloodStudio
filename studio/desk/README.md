@@ -4,7 +4,7 @@
 bash tools/build-tools.sh desk ops vm plugin find git
 build/studio desk games/Mine                    # la fenêtre
 build/studio desk games/Mine --texte 150 --clair
-build/studio desk                               # sans jeu : le premier de games/, et la page Ouvrir
+build/studio desk                               # sans jeu : l'accueil, pour faire son premier jeu ou en rouvrir un
 build/studio desk Ville.rbxl                    # une place reçue : elle devient le jeu Ville/, à côté
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
@@ -325,6 +325,11 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `sow.blood` | en ligne, en semis |
 | `seek.blood` | les commandes par leur nom |
 | `land.blood`, `land_look.blood` | le monde peint à la main |
+| `first.blood`, `first_look.blood` | l'accueil, un nouveau jeu, « Mon jeu », et leur dessin |
+| `first_form.blood` | la fiche en questions, les réglages des kits |
+| `first_style.blood` | un style essayé sur une copie |
+| `first_hall.blood` | la bibliothèque en images |
+| `first_todo.blood` | quoi faire maintenant |
 | `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
 | `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
