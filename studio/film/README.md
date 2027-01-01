@@ -69,17 +69,17 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 | `joints.blood` | les articulations données au jeu, et les outils tenus |
 | `camera.blood`, `body.blood`, `world.blood`, `shoot.blood` | cadrer, habiller, dessiner une prise |
 | `letters.blood`, `edit.blood`, `score.blood` | textes, montage, son |
-| `screen.blood`, `emoji.blood`, `lettres/` | l'écran du joueur : cadres, images, textes en Inter, emoji |
+| `render/easel.blood`, `render/emoji.blood`, `lettres/` | l'écran du joueur : cadres, images, textes en Inter, emoji |
 | `encode.blood` | écrire et relire les vidéos par `bloodstudio-clip` : le seul fichier qui le connaît |
 | `shot.blood`, `bloodshot/` | le montage par Bloodshot |
 | `actors_tests.blood` | épée tenue et agitée par le jeu, deux joueurs à la fois, un obby de dix étapes sans une chute |
-| `film_tests.blood`, `screen_tests.blood` | le vrai programme, d'un plan à un film relu ; l'écran du joueur, paquets abîmés compris |
+| `film_tests.blood`, `render/easel_tests.blood` | le vrai programme, d'un plan à un film relu ; l'écran du joueur, paquets abîmés compris |
 
 ## Le dessin
 
 Blood seul, sans pango, cairo ni OpenGL : le programme ne lie que la bibliothèque C. Le processeur dessine, sur tous les cœurs. `BLOODSTUDIO_ENGINE=gpu` demande la carte graphique ; les prises d'un moteur ne servent pas à l'autre.
 
-`screen.blood` lit le paquet de `studio/panels`, celui que la fenêtre dessine avec `paint.h`, et prend ses contours dans `studio/render/font.blood`, comme `studio/paint`. Un changement dans `paint.h` va dans `screen.blood`, et inversement. Les différences voulues avec l'ancien dessin :
+`render/easel.blood` lit le paquet de `studio/panels`, celui que la fenêtre dessine avec `paint.h`, et prend ses contours dans `studio/render/font.blood`, comme `studio/paint`. Un changement dans `paint.h` va dans `render/easel.blood`, et inversement. Les différences voulues avec l'ancien dessin :
 
 - les lettres sont posées à leur vraie place ; pango arrondissait chaque largeur au point entier de l'écran du joueur, d'où une ligne parfois coupée un mot plus tôt ou plus tard ;
 - un mot coupé parce qu'il est trop long ne reçoit pas de tiret, comme dans Roblox ;
