@@ -44,8 +44,6 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 
 | Fonction | Demande | Pour s'en passer |
 | --- | --- | --- |
-| `film` | pango, cairo, EGL | les lettres et la carte graphique en Blood |
-| `texture` | EGL et epoxy, même sans carte graphique | ne charger la carte que si on la demande, comme `vfx` |
 | `test` | `blood` et `clang` | le compilateur n'est pas dans l'archive |
 | `sync`, `share`, pour un jeu dans Git | rien : `bloodstudio-git` prend la place de `git` quand il manque ; `ssh` et les mots de passe gardés par git non couverts | fait |
 | `pull`, `push`, `versions`, `rollback`, `stats` | `curl`, et `sh` pour envoyer | `STUDIO_HTTPS=…/build/bloodstudio-https`, client en Blood jeune et non audité : au propriétaire de choisir. `stats` ne le connaît pas encore. |
@@ -55,7 +53,6 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 
 Ce que la preuve ne voit pas :
 
-- `anim`, `model`, `vfx`, `film` et `texture` contiennent du C (`gl.c`, pour la carte graphique). Les trois premiers marchent sans carte, mais ce C est dedans. `studio proof audit` le dit, dans le dépôt.
 - La bibliothèque C du système, son chargeur et le noyau Linux restent nécessaires.
 - Rien ici n'a parlé à Roblox : avec `curl`, les commandes vont jusqu'à « Roblox est injoignable ».
 

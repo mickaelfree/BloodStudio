@@ -32,4 +32,4 @@ Refaire la même demande à chaque grande version et ajouter une ligne ici.
 - Objectif de la mission (moins de 20 000 tokens, 80 sur 100, aucun code) : tenu sur les cinq. **Mais le modèle n'y est pour rien** : il a recopié la fiche de `studio plan`, qui donne déjà 90 sans lui. L'essai prouve l'usine, pas le petit modèle.
 - Les abeilles sont devenues une mine où les noms seuls ont changé : mêmes rochers, mêmes galeries, pas de nuit ni d'ours, et 91 sur 100. La bataille navale n'a pas de bateau ; le plan, lui, le dit (`navigation`, `tourelles` manquent). Une note de 90 ne dit donc pas que le jeu est celui qu'on a demandé : tâche `idee-comprise`.
 - Le point perdu en commun vient des kits, pas des jeux : un libellé trop petit sur une télé. Tâche `menu-lisible`.
-- `plan verifie --temoin` se trompe quand le début est déjà dans le cache : il annonce 29 168 tokens neufs pour un témoin à 65 740. Le compte ci-dessus vient des tailles de chaque appel.
+- `plan verifie --temoin` compte maintenant la taille de la conversation à la fin, moins le début du témoin : le cache ne change plus le résultat.

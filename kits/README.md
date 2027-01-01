@@ -38,8 +38,8 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
 | `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
 | `langues` | chaque joueur voit le jeu dans sa langue, nombres et pluriels compris ; `studio lang MonJeu` relève les textes et écrit les langues |
-| `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc |
-| `vehicule` | la tourelle vise, le canon recule, les roues roulent, chaque pièce dans ses limites ; pour un modèle de `studio model --place` |
+| `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc ; net sur tous les écrans, sans sauter d'image |
+| `vehicule` | conduire au clavier, au doigt ou à la manette, le serveur décide ; la tourelle vise, le canon recule, les roues roulent ; pour un modèle de `studio model --place` ou fait de blocs |
 
 Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés et la somme de chaque fichier donné : ne pas changer ses lignes `#`. Pour recevoir les corrections faites depuis : `studio add MonJeu --update`, puis `--write`. Ce que l'auteur a changé reste ; un fichier changé des deux côtés est montré, et `--keep FICHIER` ou `--take FICHIER` décide. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
 

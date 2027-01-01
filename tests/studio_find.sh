@@ -161,7 +161,7 @@ tomorrow() {
   mkdir -p "$far/build" "$far/docs" "$far/examples" "$far/swarm" "$far/src"
   cp -r "$root/kits" "$root/styles-jeu" "$root/games" "$far/"
   cp -r "$root/examples/models" "$far/examples/"; cp "$root/docs/ATTAQUES.md" "$far/docs/"
-  for f in studio styles bloodstudio-find sculta-blood; do cp "$build/$f" "$far/build/"; done
+  for f in studio bloodstudio-api styles bloodstudio-find sculta-blood; do cp "$build/$f" "$far/build/"; done
   (cd "$root/studio" && tar cf - --exclude=.blood --exclude=.blood-cache audio workspace.blood package.lock) | tar xf - -C "$far/src"
   sed -i 's/members: \[.*\]/members: ["audio"]/' "$far/src/workspace.blood"
   sed -i 's/^    out$/    out.push(Sound { group: "animaux", part: "hibou", words: "un hibou appelle dans la nuit", seconds: 0.4, loud: -19.0 })\n    out/' "$far/src/audio/catalog.blood"

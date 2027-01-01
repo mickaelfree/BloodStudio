@@ -45,6 +45,7 @@ Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood
 - Rien n'est publié ni envoyé sur Roblox. Le dépôt est public : aucune clé, aucune donnée personnelle, aucun jeu reçu de Roblox, aucun nom de modèle d'IA dans un fichier ou un commit.
 - Un test ignoré n'est pas un test réussi : il le dit.
 - Il n'ouvre ni sous-agent ni session : le chef s'en charge.
+- Vague en cours : beaucoup de tâches partent en même temps. Pousser une première tranche prouvée dans l'heure, avertir le chef d'un défaut grave ailleurs sans le corriger, et finir court plutôt que large : ce qui reste devient une tâche.
 - Avant de rendre, il fusionne la dernière base dans sa branche, relance son `check` et relit son travail comme s'il voulait le casser.
 - Son message de fin dit : ce qui marche, avec la preuve ; ce qui n'est pas prouvé ; ce que le chef doit brancher ; temps, tokens et appels s'il les connaît.
 

@@ -12,6 +12,12 @@ build/bloodstudio-git share JEU --message 'Un pont' maps src      # garder, plac
 
 `build/bloodstudio-git` seul donne la liste. Chaque réponse est une ligne de JSON. `--date '1700000000 +0100'` remplace l'horloge. Sortie 0, ou 2 si c'est refusé.
 
+Quand deux personnes changent le même fichier, `share` réunit les lignes. S’il ne peut pas, rien ne bouge, et `message` dit où et quoi faire :
+
+```sh
+build/bloodstudio-git share JEU --message 'Un pont' --online maps/Carte.scene maps src    # aux lignes en conflit de ce fichier, celles en ligne gagnent
+```
+
 `update` et `share` rendent `state` et `message`, la phrase que montrent `studio sync` et `studio share` ; `why` et `path` disent ce qui gêne.
 
 | `state` | Sens |
@@ -19,9 +25,19 @@ build/bloodstudio-git share JEU --message 'Un pont' maps src      # garder, plac
 | `updated`, `same`, `ahead`, `sent` | fait, ou rien à faire |
 | `alone` | la branche ne suit rien en ligne |
 | `offline` | rien reçu ; `why` dit pourquoi, même si le serveur a répondu |
-| `blocked`, `apart` | un fichier a changé des deux côtés, ou les versions ont divergé : rien n'a bougé |
+| `blocked` | un changement d'ici, gardé ou non, gêne `update` : rien n'a bougé |
+| `apart` | gardé ici ; les deux côtés ont changé les mêmes lignes, ou un changement non gardé gêne : aucun fichier n'a bougé |
 | `unsent` | gardé ici, pas envoyé |
 | `not_git`, `not_covered`, `busy`, `broken`, `bad_ask`, `disk`, `refused` | arrêté avant de commencer |
+
+## Réunir les lignes
+
+- À trois, comme `git rebase` : la version d'avant, celle d'ici, celle en ligne. Lignes différentes : réunies, mêmes octets et mêmes numéros de version que `git`. Mêmes lignes, ou lignes qui se touchent : conflit.
+- Un conflit n'écrit jamais de marques (`<<<<<<<`) : le fichier reste celui d'ici.
+- `troubles` donne chaque endroit : `path`, `what` (`lines`, `gone_online`, `gone_here`, `binary`, `kind`), `from` et `to`, comptés dans le fichier d'ici, `here` et `online`, les deux textes, coupés à 2 000 octets.
+- Pour en sortir : `share` avec `--online CHEMIN` pour chaque fichier, puis refaire son changement et partager encore. Hors des lignes en conflit, tout est réuni comme d'habitude. Ce que le fichier était ici est copié dans `.git/bloodstudio-mine/` ; `why` donne le nom. `:/CHEMIN` part du haut du dépôt.
+- Réunir des lignes ne prouve pas que le jeu marche : le rejouer (`build/studio play JEU`).
+- `studio game` écrit dans `studio.made` les empreintes de ses fichiers. Deux fiches changées se réunissent, pas ces empreintes : `--online studio.made`, puis `studio game JEU`.
 
 ## En ligne
 
@@ -44,7 +60,7 @@ Sous-modules, LFS et autres filtres, dépôt partiel, index de version 3 ou 4, i
 
 ## Différences avec `git`
 
-- Deux versions qui changent le même fichier sont refusées, même à des lignes différentes. `git rebase` mélange les lignes.
+- Un mélange demandé autrement dans `.gitattributes` (`merge=union`, un programme) ou par `merge.renormalize` est refusé. `merge.conflictStyle` n'est pas lu.
 - Un fichier renommé d'un côté et changé de l'autre est refusé. `git` devine le renommage.
 - Un fichier local qui contient déjà ce qui arrive n'arrête pas `update`. `git` refuse.
 - Une branche effacée en ligne n'est pas recréée : `offline`. `git push` la recrée.
@@ -53,9 +69,10 @@ Sous-modules, LFS et autres filtres, dépôt partiel, index de version 3 ou 4, i
 
 ## Limites
 
-- Essayé sur Linux. Jamais contre un serveur en ligne.
+- Le mélange est comparé à `git` 2.43 ; une version qui change sa façon de comparer deux textes peut placer autrement des lignes répétées. Essayé sur Linux. Jamais contre un serveur en ligne.
 - Un fichier de plus de 1 Gio est refusé. Un objet est lu en entier en mémoire, un paquet reçu aussi.
 - Un éditeur qui garde un fichier ouvert et continue d'y écrire pendant l'échange écrit dans l'ancien ; un éditeur qui sauve par remplacement n'a pas ce défaut.
+- Temps, 20 000 fichiers, 4 cœurs, gardé, reçu, réuni et envoyé vers un dossier, trois mesures : 1 fichier changé des deux côtés, 131 à 171 ms (`git` : 189 à 351 ms) ; 1 000 fichiers, 684 à 719 ms, une fois 3,5 s (`git` : 628 à 1 148 ms).
 - Pas de `clone`, de changement de branche, ni de ménage (`gc`).
 
 ## Épreuves
@@ -66,8 +83,12 @@ Sous-modules, LFS et autres filtres, dépôt partiel, index de version 3 ou 4, i
 | --- | --- |
 | `read_tests`, `write_tests` | même état et mêmes numéros que `git` ; 24 refus sans un octet changé |
 | `move_tests`, `chance_tests` | mêmes versions qu'un `git rebase`, aussi sur des situations tirées au sort ; dix programmes à la fois |
+| `blend_tests` | 2 400 textes à trois versions, les mêmes octets et les mêmes conflits que `git merge-file` et `git rebase` ; 681 fichiers réunis sur trois versions à la suite, mêmes numéros que `git rebase` |
+| `game_tests` | deux personnes sur un vrai jeu : la carte, puis la fiche ; le jeu se joue encore |
 | `studio_tests` | `studio sync` et `studio share` d'aujourd'hui, comparés sur douze situations et deux sortes de jeux |
 | `cut_tests`, `power_tests` | arrêt avant chaque changement du disque, et coupure de courant |
 | `race_tests` | le joueur sauve un fichier à chaque moment du travail |
 | `web_tests` | un serveur de `git` sur `127.0.0.1`, avec ses pannes, par `curl` et par Blood |
 | `hostile_tests` | paquets abîmés, versions faites pour écrire hors du jeu |
+
+`diff.blood` et `blend.blood` sont récrits en Blood d'après LibXDiff (LGPL-2.1 ou plus) et l'histogramme de JGit ([licence](LICENSE-histogram.txt)).
