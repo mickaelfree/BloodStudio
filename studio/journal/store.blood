@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The files of a game, kept by what they hold. `.studio/blobs/HASH` is one
+// content, whatever the number of files and of events that have it.
+namespace journal
+
+/// What cannot be done, for a program (`finding`) and for a person (`why`).
+pub struct Refused { pub finding: str, pub why: str }
+
+fn refuse(finding: str, why: str) -> Refused { Refused { finding: finding.clone(), why: why.clone() } }
+
+/// One file of the game, and the hash of what it holds.
+@derive(std.Json, Eq)
+pub struct Mark { pub path: str, pub hash: str }
+
+pub const NAMES: str = "studio.ids"
+priv const BASE: str = "base/Place.rbxl"
+/// The folders that make the revision of a game. The others are kept too, without it.
+pub const FOLDERS: [str; 11] = ["code", "maps", "models", "ui", "play", "images", "sounds", "videos", "tests", "src", "changes"]
+
+/// More than this in one file is not kept: undo then says so.
+priv const LARGEST: u64 = 67_108_864
+
+fn home(root: str) -> str { "$root/.studio" }
+
+fn hash_of(data: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for b in std.crypto.sha256(data) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+fn optional_text(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let data = std.sys.Fs.read_regular_bounded(path, limit)?
+    data.to_str() catch { std.Malformed { .. } => fail refuse("BROKEN_FILE", "$path is not text") }
+}
+
+fn store(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Ordered)?
+}
+
+fn above(path: str) -> str { let p = path.split("/"); std.text.join(p[0..p.len() - 1].to_vec(), "/") }
+fn leaf_of(path: str) -> str { let p = path.split("/"); p[p.len() - 1].clone() }
+
+pub fn sorted(mut marks: Vec<Mark>) { marks.sort_by { (a: Mark, b: Mark) -> Ordering => std.text.cmp(a.path, b.path) } }
+
+/// Is this file one of those that make the revision?
+pub fn counts(path: str) -> bool {
+    if path is "studio.game" | "studio.fiche" | "studio.kits" || path == BASE { return true }
+    let cut = path.find("/") ?? return false
+    for f in FOLDERS { if path[0..cut] == f { return true } }
+    false
+}
+
+/// The same files, the same revision, on any machine.
+pub fn revision(marks: Vec<Mark>) -> str {
+    let all = ""
+    for m in marks { if counts(m.path) { all.push("${m.hash} ${m.path}\n") } }
+    "r${hash_of(std.bytes.of_str(all))[0..12]}"
+}
+
+/// Keep a content. Gives the bytes it added to the folder.
+fn put(root: str, hash: str, data: [u8]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${home(root)}/blobs/$hash"
+    if std.sys.Fs.exists(path)? { return 0 }
+    std.sys.Fs.write_atomic(path, data)?
+    data.len()
+}
+
+/// A content, or nothing when it was forgotten or damaged.
+pub fn kept(root: str, hash: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${home(root)}/blobs/$hash"
+    if hash.is_empty() || hash.starts_with("~") || !std.sys.Fs.exists(path)? { return .None }
+    let data = std.sys.Fs.read(path)?
+    if hash_of(data) == hash { .Some(data) } else { .None }
+}
+
+/// Prepare the folder of the journal. Git never sees it.
+pub fn open_folder(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = home(root)
+    for name in ["events", "keys", "blobs"] { if !std.sys.Fs.exists("$dir/$name")? { std.sys.Fs.make_dir_all("$dir/$name")? } }
+    if !std.sys.Fs.exists("$dir/.gitignore")? { std.sys.Fs.write_atomic("$dir/.gitignore", std.bytes.of_str("*\n"))? }
+}
+
+// What was seen of a file when it was read: while nothing of this moved, it is not read again.
+priv struct Seen { len: u64, mtime: i64, ctime: i64, inode: u64, at: i64, hash: str }
+
+// A file written again in the same tick of the clock has the same dates.
+priv const TICK: i64 = 50_000_000
+
+priv fn read_seen(root: str) -> Map<str, Seen> needs { std.sys.Fs } {
+    let out = Map.new<str, Seen>()
+    let text = optional_text("${home(root)}/seen", LARGEST) catch { std.sys.IoError { .. } | Refused { .. } => return out }
+    for line in text.lines() {
+        let w = line.split("\t")
+        if w.len() != 7 { continue }
+        let one: Option<Seen> = try { Seen { len: std.num.parse_u64(w[0])?, mtime: std.num.parse_i64(w[1])?, ctime: std.num.parse_i64(w[2])?, inode: std.num.parse_u64(w[3])?, at: std.num.parse_i64(w[4])?, hash: w[5].clone() } }
+        if one is .Some(s) { out.insert(w[6].clone(), s) }
+    }
+    out
+}
+
+/// The files of the game as they are now. What was not seen before is kept.
+struct Scan { files: Vec<Mark>, added: u64 }
+
+priv fn walk(root: str, inside: str, old: Map<str, Seen>, now: i64, mut out: Scan, mut lines: str, mut fresh: bool) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for e in std.sys.Fs.list("$root/$inside")? {
+        if e.name.starts_with(".") || (inside.is_empty() && e.name == "build") { continue }
+        let path = "$inside${e.name}"
+        if path.contains("\n") || path.contains("\t") { fail refuse("BROKEN_FILE", "a file of $root/$inside has a new line in its name") }
+        match e.kind {
+            .Dir => { walk(root, "$path/", old, now, mut out, mut lines, mut fresh)?; continue },
+            .File => {},
+            // A link belongs to somebody else: neither read nor written.
+            _ => continue,
+        }
+        let s = std.sys.Fs.lstat("$root/$path")?
+        let (mtime, ctime, hash, at) = (s.modified.ns, s.changed.ns, "", now)
+        if old.lookup(path) is .Some(k) {
+            if k.len == s.len && k.mtime == mtime && k.ctime == ctime && k.inode == s.inode && ctime + TICK < k.at { hash = k.hash.clone(); at = k.at }
+        }
+        if hash.is_empty() {
+            fresh = true
+            if s.len > LARGEST { hash = "~${s.len}~$mtime" } else {
+                let data = std.sys.Fs.read("$root/$path")?
+                hash = hash_of(data)
+                out.added += put(root, hash, data)?
+            }
+        }
+        lines.push("${s.len}\t$mtime\t$ctime\t${s.inode}\t$at\t$hash\t$path\n")
+        out.files.push(Mark { path, hash })
+    }
+}
+
+fn scan(root: str) -> Scan needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let out = Scan { files: [], added: 0 }
+    let (lines, fresh, old) = ("", false, read_seen(root))
+    walk(root, "", old, std.time.wall_ns(), mut out, mut lines, mut fresh)?
+    if fresh || old.len() != out.files.len() { std.sys.Fs.write_atomic("${home(root)}/seen", std.bytes.of_str(lines))? }
+    sorted(mut out.files)
+    out
+}
+
+/// What is not the same in two lists of files. An empty hash: the file is not there.
+pub fn differing(old: Vec<Mark>, new: Vec<Mark>) -> Vec<(str, str, str)> {
+    let was = Map.new<str, str>()
+    for m in old { was.insert(m.path.clone(), m.hash.clone()) }
+    let out = Vec.new<(str, str, str)>()
+    for m in new {
+        let before = was.remove(m.path) ?? ""
+        if before != m.hash { out.push((m.path.clone(), before, m.hash.clone())) }
+    }
+    for path in was.keys_view() { out.push((path.clone(), was.lookup(path) ?? "", "")) }
+    out.sort_by { (a: (str, str, str), b: (str, str, str)) -> Ordering => std.text.cmp(a.0, b.0) }
+    out
+}
+
+// The names follow the objects: alone, they are not a change of the game.
+fn changes(old: Vec<Mark>, new: Vec<Mark>) -> Vec<(str, str, str)> {
+    let out = Vec.new<(str, str, str)>()
+    for (path, a, b) in differing(old, new) { if path != NAMES { out.push((path.clone(), a.clone(), b.clone())) } }
+    out
+}
+
+/// Put a content back in its file, or take the file away.
+fn give_back(root: str, path: str, hash: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let full = "$root/$path"
+    if hash.is_empty() {
+        if std.sys.Fs.exists(full)? { std.sys.Fs.remove(full)? }
+        // A folder that only this command filled goes with its last file.
+        let dir = above(path)
+        while dir.contains("/") && std.sys.Fs.exists("$root/$dir")? && std.sys.Fs.list("$root/$dir")?.is_empty() { std.sys.Fs.remove_tree("$root/$dir")?; dir = above(dir) }
+        return
+    }
+    let .Some(data) = kept(root, hash)? else { fail forgotten(path) }
+    if path.contains("/") { std.sys.Fs.make_dir_all("$root/${above(path)}")? }
+    std.sys.Fs.write_atomic(full, data)?
+}
+
+fn forgotten(path: str) -> Refused { refuse("FORGOTTEN", "the journal no longer has the older $path: it keeps the newest 64 MiB, and files of 64 MiB at most. Nothing was written") }
