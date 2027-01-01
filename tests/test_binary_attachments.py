@@ -196,7 +196,7 @@ def build_probe(work):
         for file in (studio / module).glob("*.blood"):
             shutil.copyfile(file, folder / file.name)
     (work / "workspace.blood").write_text(
-        'Workspace { members: ["native", "inspect", "vendor/lz4", "scene"], toolchain: "0.0.26" }\n')
+        'Workspace { members: ["native", "inspect", "vendor/lz4", "scene"], toolchain: "0.0.29" }\n')
     native = work / "native"
     native.mkdir()
     (native / "package.blood").write_text(
@@ -260,7 +260,7 @@ class AttachmentFrameTests(unittest.TestCase):
         self.assertEqual(reference_frames(data), reference_frames(attachment_fixture())[:5])
 
     @unittest.skipUnless(os.environ.get("RUSTUDIO") and shutil.which("blood"),
-                         "requires RUSTUDIO and Blood 0.0.26")
+                         "requires RUSTUDIO and Blood 0.0.29")
     def test_rustudio_world_frames(self):
         data = reference_place()
         compare_rustudio_frames(self, data, reference_frames(data), INSPECTOR)
@@ -324,7 +324,7 @@ class AttachmentFrameTests(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 expected(attachment_fixture(posed=True, fault=fault), None)
 
-    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.26")
+    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.29")
     def test_release_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

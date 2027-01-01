@@ -53,7 +53,7 @@ node agents/bloodstudio.mjs playtest --workspace scout
 node agents/bloodstudio.mjs config --workspace scout
 ```
 
-Append `--project /absolute/path/to/your.project.json` to **every** command for another project. Use `ui` for the browser editor or `config --read-only` for a review session. Supply `--rojo` with an absolute executable path if the client's PATH differs. The portable ZIP includes the Node reader. In a full source checkout, `node tools/build_engine.mjs` compiles the optional native checker with Blood 0.0.26. The full Linux ZIP includes that executable. Select `--portable` to force the Node reader or `--engine` to select a trusted BloodStudio binary. The build reports which verifier ran.
+Append `--project /absolute/path/to/your.project.json` to **every** command for another project. Use `ui` for the browser editor or `config --read-only` for a review session. Supply `--rojo` with an absolute executable path if the client's PATH differs. The portable ZIP includes the Node reader. In a full source checkout, `node tools/build_engine.mjs` compiles the optional native checker with Blood 0.0.29. The full Linux ZIP includes that executable. Select `--portable` to force the Node reader or `--engine` to select a trusted BloodStudio binary. The build reports which verifier ran.
 
 ## MCP integration
 

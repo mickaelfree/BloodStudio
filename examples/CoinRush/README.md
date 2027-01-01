@@ -2,7 +2,7 @@
 
 A small Roblox game written in Blood and translated to Luau for Rojo.
 
-1. Build the BloodStudio CLI with `BLOOD_TOOLCHAIN=0.0.26 make studio`.
+1. Build the BloodStudio CLI with `BLOOD_TOOLCHAIN=0.0.29 make studio`.
 2. Translate the Blood sources:
 
 ```sh

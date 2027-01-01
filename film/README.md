@@ -13,7 +13,7 @@ Run from the root of the source checkout. The renderer uses Linux, Node.js 24+, 
 3. Edit the instrumental in [score.mjs](score.mjs). Each beat is half a second. The mix in [ruby.sh](ruby.sh) reprises the opening motif and preserves the ending.
 4. Run `./film/ruby.sh stills` for composition checks under `build/film`. Run `./film/ruby.sh` to replace the 1080p24 MP4 and the excerpt GIF in `docs/media`. Both 1280 × 720 renders are composited and scaled to 1920 × 1080. Use `./film/ruby.sh reuse-intro` for subsequent edits without changes to the first shot.
 
-The red lettering on the repository page is drawn by [a small Blood program](lettering/main.blood). Use Blood 0.0.26 and `./film/render.sh lettering` to update [the SVG](../docs/media/wordmark.svg). The visual direction draws on the red typography and code animations of [Blood](https://github.com/anomalyco/blood). All rendered shots and the score were created for BloodStudio. The earlier 36-second print-style cut can still be rebuilt with `./film/render.sh` using rsvg-convert and Noto Sans Black. It replaces the same media files.
+The red lettering on the repository page is drawn by [a small Blood program](lettering/main.blood). Use Blood 0.0.29 and `./film/render.sh lettering` to update [the SVG](../docs/media/wordmark.svg). The visual direction draws on the red typography and code animations of [Blood](https://github.com/anomalyco/blood). All rendered shots and the score were created for BloodStudio. The earlier 36-second print-style cut can still be rebuilt with `./film/render.sh` using rsvg-convert and Noto Sans Black. It replaces the same media files.
 
 ## Timeline
 

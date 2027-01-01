@@ -112,6 +112,7 @@ extern bool bs_edit_test_hit(void *v, double x, double y, const char *name);
 extern double bs_edit_test_view(void *v);
 extern bool bs_edit_test_pick(void *v, const char *name);
 extern const char *bs_edit_test_name(void *v);
+extern const char *bs_edit_test_hint(void *v);
 extern bool bs_edit_test_dense(void *v);
 extern void bs_edit_test_orbit(void *v);
 extern bool bs_edit_test_filled(void *v);
@@ -262,6 +263,8 @@ static gboolean play_step(gpointer data) {
         gtk_text_view_get_visible_rect(GTK_TEXT_VIEW(code_view), &seen);
         gtk_text_buffer_get_iter_at_mark(code_text, &spot, gtk_text_buffer_get_insert(code_text));
         gtk_text_view_get_iter_location(GTK_TEXT_VIEW(code_view), &spot, &at);
+        if (abs(at.y + at.height / 2 - seen.y - seen.height / 2) >= seen.height / 8)
+            g_print("line at %d + %d, seen %d + %d\n", at.y, at.height, seen.y, seen.height);
         require_test(abs(at.y + at.height / 2 - seen.y - seen.height / 2) < seen.height / 8, "the error is in the middle");
         gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 0);
         if (!test_capture("play-script.png")) break;
@@ -559,6 +562,7 @@ void bs_game_test(const uint8_t *folder, size_t len) {
     test_dir = copy_text(folder, len);
     test_step = 0;
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "download")) { g_timeout_add(20, download_step, NULL); return; }
+    if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "spell")) { g_timeout_add(20, spell_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "effects")) { g_timeout_add(20, effects_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "boards")) { g_timeout_add(20, boards_step, NULL); return; }
     if (!g_strcmp0(g_getenv("BLOODSTUDIO_TEST_FULL"), "boxes")) { g_timeout_add(20, boxes_step, NULL); return; }
