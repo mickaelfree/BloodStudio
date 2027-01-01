@@ -43,6 +43,7 @@ water 0,18,34,0,-22 18 0 170
 unions 0,18,34,0,-22 6 0 60
 screens 0,12,26,0,-16 8 0 80
 far 0,14,40,0,-8 31 0 60
+terrain 0,60,110,0,-30 14 0 160
 effects 0,18,34,0,-22 4 0 110"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
@@ -81,6 +82,26 @@ said="$(BLOODSTUDIO_ASSETS="$out/nothing" "$build/render-bin" "$out/textures.rbx
 # Particles live with the time asked.
 "$build/render-bin" "$out/effects.rbxl" --camera 0,18,34,0,-22 --size 480x270 --time 0 -o "$out/effects-0.png" >/dev/null
 ! cmp -s "$out/effects-0.png" "$out/effects.png" || fail "particles do not move"
+
+# The same ground seen from inside its lake, then with waves that move.
+"$build/render-bin" "$out/terrain.rbxl" --camera 8,2,30,0,5 --size 480x270 -o "$out/under.png" >/dev/null
+gap="$("$build/scenes-bin" compare "$out/under.png" "$root/tests/render/rustudio/terrain-under.png")"
+echo "under water: $gap"
+[[ "$gap" =~ ^mean=[01]\. ]] || fail "under water: too far from Rustudio"
+for time in 0 1; do "$build/render-bin" "$out/waves.rbxl" --camera 0,60,110,0,-30 --size 480x270 --time $time -o "$out/waves-$time.png" >/dev/null; done
+! cmp -s "$out/waves-0.png" "$out/waves-1.png" || fail "waves do not move"
+
+# Far blocks of a large ground use fewer triangles and stay close to the full ones.
+mkdir -p "$out/land" && "$build/scenes-bin" "$out/land" land 8
+land() { "$build/render-bin" "$out/land/land.rbxl" --camera "$1" --size 480x270 -o "$out/land.png"; }
+far="$(land 0,900,1600,0,-30)"
+echo "land: $far"
+# In full, these blocks hold 505000 triangles.
+[[ "$far" =~ ^objects=279\ drawn=279\ triangles=([0-9]+) ]] && (( BASH_REMATCH[1] < 170000 )) || fail "far blocks are not coarser: $far"
+land 0,120,0,30,-15 >/dev/null
+gap="$("$build/scenes-bin" compare "$out/land.png" "$root/tests/render/rustudio/land.png")"
+echo "land: $gap"
+[[ "$gap" =~ ^mean=[01]\. ]] || fail "land: too far from Rustudio"
 
 # The quick way draws the same objects at the same place, and never by default.
 "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null

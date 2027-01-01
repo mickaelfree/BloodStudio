@@ -1,0 +1,880 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The ground of a place: cubes of four studs, each with a material and how full
+// it is, made into a smooth surface. Same file, same surface and same numbers
+// as Rustudio 0.11.5 (terrain.rs, terrain_mat.rs), GPL-3.0.
+namespace render
+
+priv const VOXEL: f32 = 4.0
+priv const WATER_STUFF: u8 = 1
+priv const STUFFS: u32 = 31
+// A file holds blocks of 32 x 32 x 32 cubes: X first, then Z, then Y.
+priv const FLOOR: u64 = 1024
+priv const ONE_CELL: u32 = 0x8000_0000
+// Blocks further than this from the middle are not believed.
+priv const FAR_BLOCK: i64 = 524288
+// A block drawn is a cube of this side: its surface goes a little further.
+pub const GROUND_SIDE: f32 = 132.0
+
+/// A block. A floor made of a single kind of cube is kept as one cell.
+priv struct Soil { start: [u32; 32], stuff: Vec<u8>, full: Vec<u8>, wet: Vec<u8>, has_water: bool }
+
+/// The water of the place, as its own fields.
+@derive(Copy)
+pub struct Water { color: V3, clear: f32, mirror: f32, wave: f32, speed: f32 }
+
+pub fn Water.new() -> Water { Water { color: v3(12.0 / 255.0, 84.0 / 255.0, 92.0 / 255.0), clear: 0.3, mirror: 1.0, wave: 0.15, speed: 10.0 } }
+
+/// What the shader of the water reads: waves, then depth, then colour.
+pub fn Water.values(w: Water, time: f32) -> Vec<f32> {
+    let k = 2.0 * std.f32.PI / (w.wave.sqrt() * 85.0).max(0.001)
+    let phase = (time * w.speed * k) % (2.0 * std.f32.PI)
+    let c = w.color
+    [k, phase, w.wave, 1.0 / 800.0, w.clear / (1990.0 * w.clear + 10.0), 1.0 - w.clear, 0.0, 0.0, c.x * c.x, c.y * c.y, c.z * c.z, w.mirror]
+}
+
+pub struct Ground {
+    blocks: Vec<Soil>, where: Vec<[i32; 3]>, find: Map<i64, u32>,
+    water: Water,
+    // Colours and borders of the materials, as the shader takes them.
+    looks: Vec<f32>,
+    // How each material bends the surface.
+    bends: Vec<Bend>,
+}
+
+pub fn Ground.new() -> Ground {
+    Ground { blocks: [], where: [], find: Map.new<i64, u32>(), water: Water.new(), looks: [], bends: [] }
+}
+
+priv fn block_key(x: i32, y: i32, z: i32) -> i64 { ((x.to_i64() + 1048576) << 42) + ((y.to_i64() + 1048576) << 21) + z.to_i64() + 1048576 }
+
+priv fn Ground.block(g: Ground, x: i32, y: i32, z: i32) -> Option<u32> { g.find.lookup(block_key(x, y, z)) }
+
+/// Material, fullness, and water beside the ground, of cell `i` of floor `y`.
+priv fn Soil.cell(s: Soil, y: u64, i: u64) -> (u8, u8, u8) {
+    let at = s.start[y]
+    let k = if at >= ONE_CELL { (at - ONE_CELL).to_u64() } else { at.to_u64() + i }
+    (s.stuff[k], s.full[k], if s.wet.is_empty() { 0 } else { s.wet[k] })
+}
+
+// ------------------------------------------------------------------- reading
+
+/// The cubes of `SmoothGrid`. Nothing when the bytes are not whole: half a
+/// ground would hide the error.
+pub fn read_ground(data: [u8]) -> Option<Ground> {
+    let g = Ground.new()
+    if data.is_empty() { return .Some(move g) }
+    // Version 1, sides of two to the power of five.
+    if data.len() < 2 || data[0] != 1 || data[1] != 5 { return .None }
+    let at: [i64; 3] = [0, 0, 0]
+    let p: u64 = 2
+    while p < data.len() {
+        if p + 12 > data.len() { return .None }
+        for a in 0u64..3 {
+            let step: i64 = 0
+            for k in 0u64..4 { step = step * 256 + data[p + k * 3 + a].to_i64() }
+            if step >= 2147483648 { step -= 4294967296 }
+            at[a] += step
+            if at[a] > FAR_BLOCK || at[a] < -FAR_BLOCK { return .None }
+        }
+        let (soil, next) = read_soil(data, p + 12) ?? return .None
+        p = next
+        let here: [i32; 3] = [at[0].to_i32(), at[1].to_i32(), at[2].to_i32()]
+        let key = block_key(here[0], here[1], here[2])
+        if g.find.lookup(key) is .Some(n) { g.blocks[n] = move soil; continue }
+        g.find.insert(key, g.blocks.len().to_u32())
+        g.blocks.push(move soil)
+        g.where.push(here)
+    }
+    .Some(move g)
+}
+
+priv fn read_soil(data: [u8], first: u64) -> Option<(Soil, u64)> {
+    let s = Soil { start: [0u32; 32], stuff: [], full: [], wet: [], has_water: false }
+    let p = first
+    let n = data.len()
+    let (stuff, full, wet, left) = (0u8, 0u8, 0u8, 0u64)
+    let any_wet = false
+    for y in 0u64..32 {
+        // A run may cover several floors, which then hold one cell each.
+        if left >= FLOOR {
+            s.start[y] = ONE_CELL + s.stuff.len().to_u32()
+            s.stuff.push(stuff)
+            s.full.push(full)
+            s.wet.push(wet)
+            left -= FLOOR
+            continue
+        }
+        let begin = s.stuff.len()
+        s.start[y] = begin.to_u32()
+        let same = true
+        let done: u64 = 0
+        while done < FLOOR {
+            if left == 0 {
+                if p >= n { return .None }
+                let flag = data[p]
+                p += 1
+                let run: u64 = 1
+                let (m, f, w) = (flag & 63, 255u8, 0u8)
+                if m.to_u32() >= STUFFS { return .None }
+                if flag & 64 != 0 {
+                    if p >= n { return .None }
+                    f = data[p]
+                    p += 1
+                }
+                if flag & 128 != 0 {
+                    if p >= n { return .None }
+                    let c = data[p].to_u64()
+                    p += 1
+                    if c == 0 {
+                        if p >= n { return .None }
+                        // Zero would say none, so a trace counts as the next step.
+                        w = if data[p] == 255 { 255 } else { data[p] + 1 }
+                        p += 1
+                    } else { run = c + 1 }
+                }
+                if run > (32 - y) * FLOOR - done { return .None }
+                if m == 0 { f = 0 }
+                // Water beside the ground needs a cube that is not full.
+                if m <= WATER_STUFF || f == 255 { w = 0 }
+                if w != 0 { any_wet = true }
+                if m == WATER_STUFF || w != 0 { s.has_water = true }
+                stuff = m
+                full = f
+                wet = w
+                left = run
+            }
+            let take = std.num.min(left, FLOOR - done)
+            for _ in 0..take {
+                s.stuff.push(stuff)
+                s.full.push(full)
+                s.wet.push(wet)
+            }
+            if stuff != s.stuff[begin] || full != s.full[begin] || wet != s.wet[begin] { same = false }
+            done += take
+            left -= take
+        }
+        if same {
+            s.stuff.truncate(begin + 1)
+            s.full.truncate(begin + 1)
+            s.wet.truncate(begin + 1)
+            s.start[y] = ONE_CELL + begin.to_u32()
+        }
+    }
+    if left != 0 { return .None }
+    if !any_wet { s.wet = [] }
+    .Some((move s, p))
+}
+
+/// Whether a point is under the drawn water.
+pub fn Ground.under_water(g: Ground, p: V3) -> bool {
+    if g.blocks.is_empty() || p.x.abs() + p.y.abs() + p.z.abs() > 100000000.0 { return false }
+    // The water is drawn half a cube lower than it is kept.
+    let y = p.y + VOXEL * 0.5
+    let (vx, vy, vz) = ((p.x / VOXEL).floor().to_i32(), (y / VOXEL).floor().to_i32(), (p.z / VOXEL).floor().to_i32())
+    let here = g.water_at(vx, vy, vz)
+    if here > 0.0 { return g.water_at(vx, vy + 1, vz) > 0.0 || y < (vy.to_f32() + 0.5 + here) * VOXEL }
+    let below = g.water_at(vx, vy - 1, vz)
+    below > 0.0 && y < (vy.to_f32() - 0.5 + below) * VOXEL
+}
+
+priv fn Ground.water_at(g: Ground, x: i32, y: i32, z: i32) -> f32 {
+    let .Some(n) = g.block(x >> 5, y >> 5, z >> 5) else { return 0.0 }
+    let (m, f, w) = g.blocks[n].cell((y & 31).to_u64(), ((x & 31) + 32 * (z & 31)).to_u64())
+    if m == WATER_STUFF { (f.to_f32() + 1.0) / 256.0 } else { w.to_f32() / 256.0 }
+}
+
+/// The ground stops the light of the sky and of the sun.
+pub fn Cubes.add_ground(mut c: Cubes, g: Ground) {
+    for n in 0u64..g.blocks.len() {
+        let b = g.where[n]
+        let (x0, y0, z0) = (b[0] * 32 - c.origin[0], b[1] * 32 - c.origin[1], b[2] * 32 - c.origin[2])
+        if x0 <= -32 || y0 <= -32 || z0 <= -32 || x0 >= NX || y0 >= NY || z0 >= NZ { continue }
+        for y in 0i32..32 {
+            if y0 + y < 0 || y0 + y >= NY { continue }
+            for z in 0i32..32 {
+                if z0 + z < 0 || z0 + z >= NZ { continue }
+                for x in 0i32..32 {
+                    let (m, f, _) = g.blocks[n].cell(y.to_u64(), (x + 32 * z).to_u64())
+                    if m > WATER_STUFF { c.put(x0 + x, y0 + y, z0 + z, f.to_i32(), f.to_i32(), f.to_i32()) }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- materials
+
+/// How a material bends the surface.
+@derive(Copy)
+priv struct Bend { shift: f32, step: f32, cube: bool, flat: bool, soft: bool }
+
+// Materials newer than the tables look like an older one.
+priv const LIKE: [u64; 8] = [11, 14, 22, 5, 3, 12, 21, 16]
+
+priv fn row_of(stuff: u64, modern: bool) -> [f32; 23] {
+    let n = if stuff > 22 { LIKE[stuff - 23] } else { stuff }
+    if modern { MODERN[n - 2] } else { CLASSIC[n - 2] }
+}
+
+/// Hue, saturation and value.
+priv fn hues(c: V3) -> V3 {
+    let most = c.x.max(c.y).max(c.z)
+    let d = most - c.x.min(c.y).min(c.z)
+    let h: f32 = if d <= 0.0 { 0.0 } else if most == c.x { let t = (c.y - c.z) / d; (if t < 0.0 { t + 6.0 } else { t }) / 6.0 }
+        else if most == c.y { ((c.z - c.x) / d + 2.0) / 6.0 } else { ((c.x - c.y) / d + 4.0) / 6.0 }
+    v3(h, if most > 0.0 { d / most } else { 0.0 }, most)
+}
+
+priv fn part_of(a: f32, b: f32) -> f32 { if b > 0.0 { (a / b).max(0.0).min(2.0) } else if a > 0.0 { 2.0 } else { 1.0 } }
+
+/// The mean colour of a material once the place changed its colour: lighter or
+/// darker, and turned by as much as the colour was.
+priv fn turned_color(mean: V3, usual: V3, now: V3) -> V3 {
+    let a = hues(usual)
+    let b = hues(now)
+    let light = part_of(b.z, a.z)
+    let strong = part_of(b.y, a.y) * light
+    let angle = (b.x - a.x) * 2.0 * std.f32.PI
+    let y = (mean.x + 2.0 * mean.y + mean.z) * 0.25 * light
+    let (co, cg) = ((mean.x - mean.z) * 0.5, (2.0 * mean.y - mean.x - mean.z) * 0.25)
+    let o = (angle.cos() * co - angle.sin() * cg) * strong
+    let g = (angle.sin() * co + angle.cos() * cg) * strong
+    v3(y - g + o, y + g, y - g - o)
+}
+
+/// `colors` is `MaterialColors`: three bytes for each material.
+pub fn Ground.dress(mut g: Ground, colors: [u8], modern: bool) {
+    g.looks.clear()
+    g.bends.clear()
+    let plain = Bend { shift: 0.0, step: 0.0, cube: false, flat: false, soft: false }
+    let hue = Vec.new<f32>()
+    for m in 0u64..STUFFS.to_u64() {
+        if m < 2 {
+            g.bends.push(plain)
+            for _ in 0u64..12 { g.looks.push(0.0) }
+            for _ in 0u64..4 { hue.push(0.0) }
+            continue
+        }
+        let r = row_of(m, modern)
+        g.bends.push(Bend { shift: r[0], step: r[1], cube: r[2] > 0.0, flat: r[3] > 0.0, soft: r[3] > 1.5 })
+        for i in 11u64..23 { g.looks.push(r[i]) }
+        let usual = v3(r[4], r[5], r[6]).scaled(1.0 / 255.0)
+        let mean = v3(r[7], r[8], r[9]).scaled(1.0 / 255.0)
+        let now = if m * 3 + 3 <= colors.len() && colors.len() >= 69 { v3(colors[m * 3].to_f32(), colors[m * 3 + 1].to_f32(), colors[m * 3 + 2].to_f32()).scaled(1.0 / 255.0) } else { usual }
+        // The materials of 2022 are white and take the colour where asked.
+        let c = if modern { mean.times(grey(1.0 - r[10]).plus(now.scaled(r[10]))) } else { turned_color(mean, usual, now) }
+        for v in [c.x, c.y, c.z, 0.0f32] { hue.push(v) }
+    }
+    for v in hue { g.looks.push(v) }
+}
+
+// ------------------------------------------------------------------- surface
+
+// Samples of a block and its neighbours: from one cube before to two after.
+priv const WIDE: u64 = 35
+priv const SHEET: u64 = 1225
+priv const NO_CORNER: u32 = 0xffff_ffff
+
+priv struct Samples { solid: Vec<f32>, stuff: Vec<u8>, count: [u32; 35] }
+
+/// One point of the surface, in the middle of eight samples.
+priv struct Corner { at: V3, normal: V3, stuff: u8, inner: bool, sum: V3, kept: u32,
+    // Its cell, for the coarser copies, or FIXED.
+    cell: u32 }
+
+// The last 48 bits are enough: only 32 are kept, after small shifts.
+priv fn wide(n: i32) -> u64 { (n.to_i64() + 281474976710656).to_u64() & 0xffff_ffff_ffff }
+
+/// A number that depends only on the place of a cube.
+priv fn cube_mark(x: i32, y: i32, z: i32) -> u32 {
+    let more: u64 = 0x9e37_79b9
+    let all: u64 = 0xffff_ffff_ffff
+    let low: u64 = 0xffff_ffff
+    let a = (more + wide(x)) & all
+    let b = a ^ ((wide(y) + more + ((a << 6) & all) + (a >> 2)) & all)
+    let h = ((wide(z) + more + ((b & low) << 6) + (b >> 2)) & low) ^ (b & low)
+    h = (h + (low ^ ((h << 15) & low))) & low
+    h ^= h >> 10
+    h = (h * 9) & low
+    h ^= h >> 6
+    h = (h + (low ^ ((h << 11) & low))) & low
+    (h ^ (h >> 16)).to_u32()
+}
+
+priv const EDGES: [[u64; 2]; 12] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+/// Middle of the crossings of the surface with the edges of a cell.
+priv fn crossing(d: [f32; 8], inside: [bool; 8]) -> [f32; 3] {
+    let sum: [f32; 3] = [0.0, 0.0, 0.0]
+    let n: f32 = 0.0
+    for e in EDGES {
+        let (a, b) = (e[0], e[1])
+        if inside[a] == inside[b] { continue }
+        let t = if inside[a] { ((d[a] - 0.5) * 2.0).max(0.0).min(1.0) } else { 1.0 - ((d[b] - 0.5) * 2.0).max(0.0).min(1.0) }
+        for k in 0u64..3 {
+            let from = ((a >> k) & 1).to_f32()
+            sum[k] += from + (((b >> k) & 1).to_f32() - from) * t
+        }
+        n += 1.0
+    }
+    if n > 0.0 { [sum[0] / n, sum[1] / n, sum[2] / n] } else { [0.5, 0.5, 0.5] }
+}
+
+/// Away from where it is fuller, or nothing when it is the same all around.
+priv fn slope(d: [f32; 8], f: [f32; 3]) -> Option<V3> {
+    let (x, y, z) = (f[0], f[1], f[2])
+    let (u, v, w) = (1.0 - x, 1.0 - y, 1.0 - z)
+    let n = v3(
+        v * w * (d[1] - d[0]) + y * w * (d[3] - d[2]) + v * z * (d[5] - d[4]) + y * z * (d[7] - d[6]),
+        u * w * (d[2] - d[0]) + x * w * (d[3] - d[1]) + u * z * (d[6] - d[4]) + x * z * (d[7] - d[5]),
+        u * v * (d[4] - d[0]) + x * v * (d[5] - d[1]) + u * y * (d[6] - d[2]) + x * y * (d[7] - d[3]))
+    let long = n.length()
+    if long > 0.000001 { .Some(n.scaled(-1.0 / long)) } else { .None }
+}
+
+priv fn slope_or_up(d: [f32; 8], f: [f32; 3]) -> V3 { slope(d, f) ?? slope(d, [0.5, 0.5, 0.5]) ?? v3(0.0, 1.0, 0.0) }
+
+/// Where the point of cell `c` is, from the middle of its block.
+priv fn placed(c: [u64; 3], f: [f32; 3]) -> V3 {
+    let at: [f32; 3] = [0.0, 0.0, 0.0]
+    for k in 0u64..3 { at[k] = (c[k].to_f32() - 0.5 + f[k].max(0.0).min(1.0)) * VOXEL - 64.0 }
+    v3(at[0], at[1], at[2])
+}
+
+/// Top, side or bottom of a material, by the way a corner faces.
+priv fn side_of(n: V3, cube: bool) -> u32 {
+    if cube { return if n.x.abs() < n.y && n.z.abs() < n.y { 0 } else if n.y >= -n.x.abs() || n.y >= -n.z.abs() { 1 } else { 2 } }
+    if n.y > 0.4 { 0 } else if n.y >= -0.6 { 1 } else { 2 }
+}
+
+// Cubes before, in and after a block: first one read, where it goes, how many.
+priv fn rows_from(side: i32, more: u64) -> (u64, u64, u64) {
+    if side < 0 { (32 - more, 0, more) } else if side == 0 { (0, more, 32) } else { (0, 32 + more, more + 1) }
+}
+
+priv fn Ground.samples(g: Ground, b: [i32; 3]) -> Samples {
+    let s = Samples { solid: Vec.filled<f32>(WIDE * SHEET, 0.0), stuff: Vec.filled<u8>(WIDE * SHEET, 0), count: [0u32; 35] }
+    for dz in -1i32..2 {
+        for dy in -1i32..2 {
+            for dx in -1i32..2 {
+                let .Some(n) = g.block(b[0] + dx, b[1] + dy, b[2] + dz) else { continue }
+                let (x0, tx, nx) = rows_from(dx, 1)
+                let (y0, ty, ny) = rows_from(dy, 1)
+                let (z0, tz, nz) = rows_from(dz, 1)
+                for y in 0..ny {
+                    if g.blocks[n].start[y0 + y] >= ONE_CELL && g.blocks[n].cell(y0 + y, 0).0 == 0 { continue }
+                    for z in 0..nz {
+                        let to = tx + WIDE * (ty + y) + SHEET * (tz + z)
+                        for x in 0..nx {
+                            let (m, f, _) = g.blocks[n].cell(y0 + y, x0 + x + 32 * (z0 + z))
+                            if m == 0 { continue }
+                            s.stuff[to + x] = m
+                            if m == WATER_STUFF { continue }
+                            s.solid[to + x] = 0.5 + 0.5 * ((f.to_f32() + 1.0) / 256.0)
+                            s.count[ty + y] += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+
+priv fn Ground.corner(g: Ground, s: Samples, b: [i32; 3], c: [u64; 3]) -> Corner {
+    let base = c[0] + WIDE * c[1] + SHEET * c[2]
+    let d: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let inside: [bool; 8] = [false, false, false, false, false, false, false, false]
+    let kinds: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let sums: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let n: u64 = 0
+    for i in 0u64..8 {
+        let at = base + (i & 1) + ((i >> 1) & 1) * WIDE + ((i >> 2) & 1) * SHEET
+        d[i] = s.solid[at]
+        inside[i] = d[i] >= 0.5
+        let m = s.stuff[at]
+        if m <= WATER_STUFF { continue }
+        let k: u64 = 0
+        while k < n && kinds[k] != m { k += 1 }
+        if k == n { kinds[k] = m; n += 1 }
+        sums[k] += d[i]
+    }
+    // The fullest material, the first one of the list when equal.
+    let (stuff, most) = (0u8, -1.0f32)
+    for k in 0..n {
+        if sums[k] > most + 0.000001 || (sums[k] - most).abs() <= 0.000001 && kinds[k] < stuff {
+            stuff = kinds[k]
+            most = sums[k]
+        }
+    }
+    let f = crossing(d, inside)
+    let normal = slope_or_up(d, f)
+    let bend = g.bends[stuff]
+    if bend.cube { f = [0.5, 0.5, 0.5] } else if bend.step > 0.0 {
+        for k in 0u64..3 { f[k] = ((f[k] - 0.5) / bend.step).round() * bend.step + 0.5 }
+    } else if bend.shift > 0.0 {
+        let h = cube_mark(b[0] * 32 + c[0].to_i32() - 1, b[1] * 32 + c[1].to_i32() - 1, b[2] * 32 + c[2].to_i32() - 1)
+        for k in 0u64..3 { f[k] += (2.0 * ((h >> (8 * k.to_u32())) & 255).to_f32() / 255.0 - 1.0) * bend.shift }
+    }
+    let state: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0u64..8 { if inside[i] { state[i] = 1 } }
+    let inner = true
+    for v in c { if v < 1 || v > 31 { inner = false } }
+    Corner { at: placed(c, f), normal, stuff, inner, sum: grey(0.0), kept: NO_CORNER, cell: with_stuff(cell_of(c, state), stuff) }
+}
+
+/// Numbers of the corners of each side between a full and an empty sample, in
+/// the order seen from outside.
+priv fn quads_of(make: ([u64; 3]) -> u32 from { make }, skip: (u64) -> bool from { skip }, state: (u64) -> i32 from { state }) -> Vec<[u32; 4]> {
+    let out = Vec.new<[u32; 4]>()
+    let strides: [u64; 3] = [1, WIDE, SHEET]
+    for z in 1u64..33 {
+        for y in 1u64..33 {
+            if skip(y) { continue }
+            for x in 1u64..33 {
+                let p = x + WIDE * y + SHEET * z
+                let a = state(p)
+                if a > 1 { continue }
+                for axis in 0u64..3 {
+                    let b = state(p + strides[axis])
+                    if b > 1 || a == b { continue }
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+                    let c00: [u64; 3] = [x, y, z]
+                    let c10 = c00
+                    c10[u] -= 1
+                    let c01 = c00
+                    c01[v] -= 1
+                    let c11 = c10
+                    c11[v] -= 1
+                    let (i, j, k, l) = (make(c00), make(c10), make(c11), make(c01))
+                    out.push(if a == 1 { [i, j, k, l] } else { [i, l, k, j] })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn put_point(mut out: Shape, at: V3, n: V3, a: f32, b: f32, looks: [f32; 3]) -> u32 {
+    let by: f32 = 1.0 / GROUND_SIDE
+    for v in [at.x * by, at.y * by, at.z * by, n.x, n.y, n.z, a, b, looks[0], looks[1], looks[2], 1.0] { out.vertices.push(v) }
+    (out.vertices.len() / 12 - 1).to_u32()
+}
+
+priv fn block_shape(name: str) -> Shape {
+    let s = Shape.empty(name)
+    s.extent = grey(GROUND_SIDE)
+    s.painted = true
+    s
+}
+
+priv fn name_of(what: str, b: [i32; 3]) -> str { "$what ${b[0]} ${b[1]} ${b[2]}" }
+
+/// The surface of the ground that belongs to a block, or nothing.
+priv fn Ground.surface(g: Ground, b: [i32; 3]) -> Option<Shape> {
+    let s = g.samples(b)
+    let total: u64 = 0
+    for n in s.count { total += n.to_u64() }
+    if total == 0 || total == WIDE * SHEET { return .None }
+    let numbers = Vec.filled<u32>(33 * 33 * 33, NO_CORNER)
+    let corners = Vec.new<Corner>()
+    let quads = quads_of({ c =>
+        let at = c[0] + 33 * (c[1] + 33 * c[2])
+        if numbers[at] == NO_CORNER {
+            numbers[at] = corners.len().to_u32()
+            corners.push(g.corner(s, b, c))
+        }
+        numbers[at]
+    }, { y => s.count[y] + s.count[y + 1] == 0 || s.count[y] + s.count[y + 1] == 2450 }, { p => if s.solid[p] >= 0.5 { 1 } else { 0 } })
+    if quads.is_empty() { return .None }
+    // The material decides which diagonal cuts a side.
+    let faces = Vec.with_capacity<[u32; 3]>(quads.len() * 2)
+    for q in quads {
+        let m: [u8; 4] = [corners[q[0]].stuff, corners[q[1]].stuff, corners[q[2]].stuff, corners[q[3]].stuff]
+        if m[1] == m[3] && (m[1] == m[2] || m[1] == m[0]) {
+            faces.push([q[0], q[1], q[3]])
+            faces.push([q[3], q[1], q[2]])
+        } else {
+            faces.push([q[0], q[1], q[2]])
+            faces.push([q[0], q[2], q[3]])
+        }
+    }
+    for t in faces {
+        let n = across(corners[t[0]].at, corners[t[1]].at, corners[t[2]].at)
+        for i in t { corners[i].sum = corners[i].sum.plus(n) }
+    }
+    for i in 0u64..corners.len() {
+        // On the border, both blocks must find the same: they keep the slope.
+        let long = corners[i].sum.length()
+        if corners[i].inner && long > 0.000001 { corners[i].normal = corners[i].sum.scaled(1.0 / long) }
+    }
+    let out = block_shape(name_of("ground", b))
+    let owners = Vec.new<u32>()
+    for t in faces {
+        let own: [u8; 3] = [corners[t[0]].stuff, corners[t[1]].stuff, corners[t[2]].stuff]
+        // A corner without ground of its own takes the material beside it.
+        let other: u8 = if own[0] != 0 { own[0] } else if own[1] != 0 { own[1] } else if own[2] != 0 { own[2] } else { 2 }
+        for i in 0u64..3 { if own[i] == 0 { own[i] = other } }
+        let flat = g.bends[own[0]].flat || g.bends[own[1]].flat || g.bends[own[2]].flat
+        if own[0] == own[1] && own[1] == own[2] && !flat {
+            // One colour: triangles side by side share their corners.
+            let look = (own[0].to_u32() * 3).to_f32()
+            for i in t {
+                if corners[i].stuff == own[0] {
+                    if corners[i].kept == NO_CORNER { owners.push(i); corners[i].kept = put_point(mut out, corners[i].at, corners[i].normal, 0.0, 0.0, [look, look, look]) }
+                    out.indices.push(corners[i].kept)
+                } else {
+                    owners.push(i)
+                    corners[i].cell = FIXED
+                    let n = put_point(mut out, corners[i].at, corners[i].normal, 0.0, 0.0, [look, look, look])
+                    out.indices.push(n)
+                }
+            }
+            continue
+        }
+        let n = across(corners[t[0]].at, corners[t[1]].at, corners[t[2]].at)
+        let long = n.length()
+        let face = if long > 0.0 { n.scaled(1.0 / long) } else { grey(0.0) }
+        let looks: [f32; 3] = [0.0, 0.0, 0.0]
+        for i in 0u64..3 {
+            let bend = g.bends[own[i]]
+            let smooth = corners[t[i]].normal
+            let way = if long == 0.0 || !bend.flat || bend.soft && face.dot(smooth) > 0.75 { smooth } else { face }
+            looks[i] = (own[i].to_u32() * 3 + side_of(way, bend.cube)).to_f32()
+        }
+        for i in 0u64..3 {
+            let c = t[i]
+            owners.push(c)
+            corners[c].cell = FIXED
+            let normal = if long > 0.0 && g.bends[own[i]].flat { face } else { corners[c].normal }
+            let k = put_point(mut out, corners[c].at, normal, if i == 0 { 1.0 } else { 0.0 }, if i == 1 { 1.0 } else { 0.0 }, looks)
+            out.indices.push(k)
+        }
+    }
+    let cells = Vec.with_capacity<u32>(owners.len())
+    for i in owners { cells.push(corners[i].cell) }
+    add_levels(mut out, cells)
+    .Some(move out)
+}
+
+// A point that coarser copies leave where it is: on the border of the block,
+// where the next one may be finer, and where materials meet.
+priv const FIXED: u32 = 0xffff_ffff
+
+// `state` is the state of the eight samples around the cell. In the last cells
+// of a block, the next one only has a part when its own samples differ: a sea
+// at the limit of two blocks belongs to one.
+priv fn cell_of(c: [u64; 3], state: [i32; 8]) -> u32 {
+    for k in 0u64..3 {
+        if c[k] < 1 { return FIXED }
+        if c[k] < 32 { continue }
+        let bit = 1u64 << k
+        for i in 0u64..8 { if i & bit != 0 && state[i] != state[7] { return FIXED } }
+    }
+    ((c[0] - 1) | ((c[1] - 1) << 5) | ((c[2] - 1) << 10)).to_u32()
+}
+
+// Points of two materials never become one.
+priv fn with_stuff(cell: u32, stuff: u8) -> u32 { if cell == FIXED { FIXED } else { cell | (stuff.to_u32() << 15) } }
+
+priv fn group_of(c: u32, shift: u32, side: u32) -> u64 { (((c & 31) >> shift) + side * ((((c >> 5) & 31) >> shift) + side * (((c >> 10) & 31) >> shift))).to_u64() }
+
+priv fn Shape.place_of(s: Shape, i: u64) -> V3 { v3(s.vertices[i * 12], s.vertices[i * 12 + 1], s.vertices[i * 12 + 2]) }
+
+/// Coarser copies for far blocks: points of the same group of 2, then 4 cells
+/// on each side become one, and the triangles left without surface go.
+priv fn add_levels(mut s: Shape, cells: [u32]) {
+    let n = s.indices.len()
+    s.levels.push((0, n.to_u32()))
+    for shift in [1u32, 2] {
+        let side = (31u32 >> shift) + 1
+        let groups = (side * side * side).to_u64()
+        // The point nearest the middle of its group stays, the others join it.
+        let sum = Vec.filled<V3>(groups, grey(0.0))
+        let count = Vec.filled<f32>(groups, 0.0)
+        for i in 0u64..cells.len() {
+            if cells[i] == FIXED { continue }
+            let k = group_of(cells[i], shift, side)
+            sum[k] = sum[k].plus(s.place_of(i))
+            count[k] += 1.0
+        }
+        let best = Vec.filled<u32>(groups, NO_CORNER)
+        let gap = Vec.filled<f32>(groups, 1000000.0)
+        for i in 0u64..cells.len() {
+            if cells[i] == FIXED { continue }
+            let k = group_of(cells[i], shift, side)
+            let d = s.place_of(i).minus(sum[k].scaled(1.0 / count[k])).length()
+            if d < gap[k] { gap[k] = d; best[k] = i.to_u32() }
+        }
+        let now = Vec.with_capacity<u32>(cells.len())
+        for i in 0u64..cells.len() {
+            let c = cells[i]
+            if c == FIXED { now.push(i.to_u32()); continue }
+            let one = best[group_of(c, shift, side)]
+            now.push(if cells[one] >> 15 == c >> 15 { one } else { i.to_u32() })
+        }
+        let start = s.indices.len()
+        for k in 0u64..n / 3 {
+            let (a, b, c) = (now[s.indices[k * 3]], now[s.indices[k * 3 + 1]], now[s.indices[k * 3 + 2]])
+            if a == b || b == c || a == c { continue }
+            s.indices.push(a)
+            s.indices.push(b)
+            s.indices.push(c)
+        }
+        s.levels.push((start.to_u32(), (s.indices.len() - start).to_u32()))
+    }
+}
+
+/// Which copy to draw, by the pixels one cube takes.
+pub fn ground_level(levels: u64, pixels: f32, quick: bool) -> u32 {
+    let n = if quick { pixels * 0.5 } else { pixels }
+    let level: u32 = if n > 5.0 { 0 } else if n > 2.5 { 1 } else { 2 }
+    std.num.min(level, levels.to_u32() - 1)
+}
+
+priv fn across(a: V3, b: V3, c: V3) -> V3 { b.minus(a).cross(c.minus(a)) }
+
+// --------------------------------------------------------------------- water
+
+// The water needs two cubes more on each side.
+priv const LONG: u64 = 39
+priv const PLATE: u64 = 1521
+
+/// The surface of the water that belongs to a block. The water enters the
+/// ground beside it, so that no hole is left along the banks.
+priv fn Ground.pond(g: Ground, b: [i32; 3]) -> Option<Shape> {
+    // 0 air, 1 water, 2 ground.
+    let kind = Vec.filled<u8>(LONG * PLATE, 0)
+    let amount = Vec.filled<f32>(LONG * PLATE, 0.0)
+    let bank = Vec.filled<bool>(LONG * PLATE, false)
+    let any = false
+    for dz in -1i32..2 {
+        for dy in -1i32..2 {
+            for dx in -1i32..2 {
+                let .Some(n) = g.block(b[0] + dx, b[1] + dy, b[2] + dz) else { continue }
+                if g.blocks[n].has_water { any = true }
+                let (x0, tx, nx) = rows_from(dx, 3)
+                let (y0, ty, ny) = rows_from(dy, 3)
+                let (z0, tz, nz) = rows_from(dz, 3)
+                for y in 0..ny {
+                    if g.blocks[n].start[y0 + y] >= ONE_CELL && g.blocks[n].cell(y0 + y, 0).0 == 0 { continue }
+                    for z in 0..nz {
+                        let to = tx + LONG * (ty + y) + PLATE * (tz + z)
+                        for x in 0..nx {
+                            let (m, f, w) = g.blocks[n].cell(y0 + y, x0 + x + 32 * (z0 + z))
+                            if m == 0 { continue }
+                            let i = to + x
+                            let full = (f.to_f32() + 1.0) / 256.0
+                            if m == WATER_STUFF { kind[i] = 1; amount[i] = full } else if w != 0 { kind[i] = 1; amount[i] = w.to_f32() / 256.0; bank[i] = f > 0 } else { kind[i] = 2; amount[i] = full; bank[i] = true }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !any { return .None }
+    let to_kind = kind.clone()
+    let to_amount = amount.clone()
+    for z in 1..LONG - 1 {
+        for y in 1..LONG - 1 {
+            for x in 1..LONG - 1 {
+                let i = x + LONG * y + PLATE * z
+                if !bank[i] { continue }
+                if kind[i + LONG] == 1 { to_kind[i] = 1; to_amount[i] = 1.0; continue }
+                let most: f32 = 0.0
+                for near in [i - PLATE - 1, i - PLATE, i - PLATE + 1, i - 1, i + 1, i + PLATE - 1, i + PLATE, i + PLATE + 1] { if kind[near] == 1 { most = most.max(amount[near]) } }
+                if most > 0.0 { to_kind[i] = 1; to_amount[i] = most }
+            }
+        }
+    }
+    // Then samples as for the ground: 0 air, 1 water, 2 neither.
+    let state = Vec.filled<i32>(WIDE * SHEET, 0)
+    let fill = Vec.filled<f32>(WIDE * SHEET, 0.0)
+    let wet: [bool; 35] = [false; 35]
+    let dry: [bool; 35] = [false; 35]
+    for z in 0..WIDE {
+        for y in 0..WIDE {
+            for x in 0..WIDE {
+                let c = x + 2 + LONG * (y + 2) + PLATE * (z + 2)
+                let k = to_kind[c]
+                if k == 2 && (to_amount[c] < 1.0 || to_kind[c - 1] == 0 || to_kind[c + 1] == 0 || to_kind[c - LONG] != 2 || to_kind[c + LONG] == 0 || to_kind[c - PLATE] == 0 || to_kind[c + PLATE] == 0) { k = 0 }
+                let i = x + WIDE * y + SHEET * z
+                state[i] = k.to_i32()
+                if k == 1 { wet[y] = true }
+                if k == 0 { dry[y] = true } else { fill[i] = 0.5 + 0.5 * to_amount[c] }
+            }
+        }
+    }
+    let out = block_shape(name_of("water", b))
+    let numbers = Vec.filled<u32>(33 * 33 * 33, NO_CORNER)
+    let cells = Vec.new<u32>()
+    let quads = quads_of({ c =>
+        let at = c[0] + 33 * (c[1] + 33 * c[2])
+        if numbers[at] == NO_CORNER {
+            let base = c[0] + WIDE * c[1] + SHEET * c[2]
+            let d: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            let inside: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+            for i in 0u64..8 {
+                let from = base + (i & 1) + ((i >> 1) & 1) * WIDE + ((i >> 2) & 1) * SHEET
+                d[i] = fill[from]
+                inside[i] = state[from]
+            }
+            cells.push(cell_of(c, inside))
+            let f = water_crossing(d, inside)
+            numbers[at] = put_point(mut out, placed(c, f).minus(v3(0.0, VOXEL * 0.5, 0.0)), slope_or_up(d, f), 0.0, 0.0, [0.0, 0.0, 0.0])
+        }
+        numbers[at]
+    }, { y => !wet[y] && !wet[y + 1] || !dry[y] && !dry[y + 1] }, { p => state[p] })
+    if quads.is_empty() { return .None }
+    for q in quads { for i in [q[0], q[1], q[3], q[1], q[2], q[3]] { out.indices.push(i) } }
+    add_levels(mut out, cells)
+    .Some(move out)
+}
+
+/// As `crossing`, but only between water and air.
+priv fn water_crossing(d: [f32; 8], state: [i32; 8]) -> [f32; 3] {
+    let sum: [f32; 3] = [0.0, 0.0, 0.0]
+    let n: f32 = 0.0
+    for e in EDGES {
+        let (a, b) = (e[0], e[1])
+        if state[a] + state[b] != 1 { continue }
+        let t = if state[a] == 1 { ((d[a] - 0.5) * 2.0).max(0.0).min(1.0) } else { 1.0 - ((d[b] - 0.5) * 2.0).max(0.0).min(1.0) }
+        for k in 0u64..3 {
+            let from = ((a >> k) & 1).to_f32()
+            sum[k] += from + (((b >> k) & 1).to_f32() - from) * t
+        }
+        n += 1.0
+    }
+    if n > 0.0 { [sum[0] / n, sum[1] / n, sum[2] / n] } else { [0.5, 0.5, 0.5] }
+}
+
+// --------------------------------------------------------------------- world
+
+/// Put the surfaces of a ground among the things to draw. `dress` comes first.
+pub fn World.lay(mut w: World, id: i32, move g: Ground) {
+    // A block holds the sides before its first cubes of the next block, so
+    // empty blocks before the full ones have some too.
+    let seen = Set.new<i64>()
+    for b in g.where {
+        for k in 0u64..4 {
+            let at: [i32; 3] = [b[0] - (if k == 1 { 1i32 } else { 0 }), b[1] - (if k == 2 { 1i32 } else { 0 }), b[2] - (if k == 3 { 1i32 } else { 0 })]
+            if !seen.insert(block_key(at[0], at[1], at[2])) { continue }
+            let middle = v3((at[0].to_f32() + 0.5) * 128.0, (at[1].to_f32() + 0.5) * 128.0, (at[2].to_f32() + 0.5) * 128.0)
+            if g.surface(at) is .Some(shape) { w.slab(id, move shape, middle, GROUND) }
+            if g.pond(at) is .Some(shape) { w.slab(id, move shape, middle, WATER) }
+        }
+    }
+    w.ground = .Some(move g)
+}
+
+priv fn World.slab(mut w: World, id: i32, move shape: Shape, at: V3, kind: u32) {
+    let t = Thing.new(id, w.shapes.len().to_u32(), at, grey(GROUND_SIDE), grey(1.0))
+    t.kind = kind
+    t.shadow = kind == GROUND
+    w.shapes.push(move shape)
+    w.things.push(t)
+}
+
+// --------------------------------------------------------------------- tests
+
+/// The bytes of one block whose cells are given by `cell`: material, fullness,
+/// and water beside it.
+priv fn block_bytes(mut out: Vec<u8>, step: [i64; 3], cell: (i32, i32, i32) -> (u8, u8, u8) from { cell }) {
+    for k in 0i64..4 { for a in 0u64..3 { out.push(((step[a] >> (24 - 8 * k)) & 255).to_u8()) } }
+    for y in 0i32..32 { for z in 0i32..32 { for x in 0i32..32 {
+        let (m, f, w) = cell(x, y, z)
+        out.push(m | 64 | if w > 0 { 128u8 } else { 0 })
+        out.push(f)
+        if w > 0 { out.push(0); out.push(w - 1) }
+    } } }
+}
+
+test "a ground is read, and damaged bytes are refused" {
+    let data: Vec<u8> = [1, 5]
+    block_bytes(mut data, [0, -1, 2], { _, y, _ => if y < 4 { (2, 255, 0) } else if y == 4 { (6, 99, 41) } else { (0, 0, 0) } })
+    block_bytes(mut data, [-3, 0, 0], { x, _, _ => if x == 0 { (1, 127, 0) } else { (0, 0, 0) } })
+    let .Some(g) = read_ground(data) else { assert(false); return }
+    assert(g.blocks.len() == 2)
+    assert(g.where[0][1] == -1 && g.where[1][0] == -3 && g.where[1][2] == 2)
+    assert(g.blocks[0].stuff.len() == 32)
+    assert(g.blocks[0].cell(4, 1000).2 == 41)
+    assert(g.water_at(-96, -5, 64) == 0.5)
+    assert(g.water_at(-95, -5, 64) == 0.0)
+    for n in [1u64, 9, 14, 500, data.len() - 1] { assert(read_ground(data[0..n]) is .None) }
+    for (at, bad) in [(0u64, 2u8), (1, 9), (14, 40 | 64)] {
+        let broken = data.clone()
+        broken[at] = bad
+        assert(read_ground(broken) is .None)
+    }
+    // A run longer than what is left of the block.
+    let long: Vec<u8> = [1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for _ in 0u64..128 { long.push(2 | 128); long.push(255) }
+    assert(read_ground(long) is .Some(_))
+    long[14 + 2 * 127] = 2
+    assert(read_ground(long) is .None)
+}
+
+priv fn point_of(s: Shape, k: u64, at: V3) -> V3 {
+    let i = s.indices[k].to_u64() * 12
+    v3(s.vertices[i], s.vertices[i + 1], s.vertices[i + 2]).scaled(GROUND_SIDE).plus(at)
+}
+
+test "a flat ground is flat, whole and turned outside" {
+    let data: Vec<u8> = [1, 5]
+    block_bytes(mut data, [0, 0, 0], { _, y, _ => if y < 3 { (2, 255, 0) } else if y == 3 { (2, 127, 0) } else { (0, 0, 0) } })
+    let .Some(g) = read_ground(data) else { assert(false); return }
+    g.dress([], false)
+    let w = World.new()
+    let before = w.shapes.len()
+    w.lay(7, move g)
+    assert(w.things.len() == 4)
+    // Six times the volume inside all triangles: the ground is closed, and its
+    // coarser copies too, next to finer ones.
+    let finest: u32 = 0
+    for level in 0u64..6 {
+    let volume: f64 = 0.0
+    let sides: u32 = 0
+    for t in w.things {
+        let s = w.shapes.get_view(t.shape.to_u64()) ?? continue
+        let (start, count) = s.levels[if level < 3 { level } else { (level + t.shape.to_u64()) % 3 }]
+        sides += count / 3
+        for k in (start / 3).to_u64()..((start + count) / 3).to_u64() { volume += point_of(s, k * 3, t.at).dot(point_of(s, k * 3 + 1, t.at).cross(point_of(s, k * 3 + 2, t.at))).to_f64() }
+    }
+    // 32 x 32 cubes, three and a half high: the surface is half a cube further.
+    assert((volume / 6.0 / 64.0 - 33.0 * 33.0 * 4.5).abs() < 450.0)
+    assert(level != 2 || sides * 3 < finest * 2)
+    if level == 0 { finest = sides }
+    }
+    assert(w.shapes.len() == before + 4)
+    let top = w.shapes.get_view(before) ?? { assert(false); return }
+    let high: f32 = -1.0
+    for i in 0u64..top.vertices.len() / 12 { high = high.max(top.vertices[i * 12 + 1]) }
+    assert((high * GROUND_SIDE + 64.0 - 16.0).abs() < 0.01)
+}
+
+test "the mark of a cube is the one of Studio" {
+    assert(cube_mark(0, 0, 0) == 3151361089)
+    assert(cube_mark(-5, 12, -300) == 638301453)
+    assert(cube_mark(70000, -1, 31) == 4122863529)
+}
+
+test "water has a level and ends at the bank" {
+    let data: Vec<u8> = [1, 5]
+    block_bytes(mut data, [0, 0, 0], { x, y, _ => if x < 8 && y < 6 { (8, 255, 0) } else if y < 4 { (1, 255, 0) } else { (0, 0, 0) } })
+    let .Some(g) = read_ground(data) else { assert(false); return }
+    g.dress([], false)
+    assert(g.under_water(v3(80.0, 5.0, 60.0)))
+    assert(!g.under_water(v3(80.0, 17.0, 60.0)))
+    assert(!g.under_water(v3(10.0, 5.0, 60.0)))
+    let .Some(s) = g.pond([0, 0, 0]) else { assert(false); return }
+    let high: f32 = -1.0
+    for i in 0u64..s.vertices.len() / 12 { high = high.max(s.vertices[i * 12 + 1]) }
+    assert((high * GROUND_SIDE + 64.0 - 16.0).abs() < 0.01)
+}
+
+test "a colour of the place turns the one of the material" {
+    let same = turned_color(v3(0.4, 0.5, 0.3), v3(0.2, 0.6, 0.3), v3(0.2, 0.6, 0.3))
+    assert(same.minus(v3(0.4, 0.5, 0.3)).length() < 0.00001)
+    let dark = turned_color(v3(0.4, 0.5, 0.3), v3(0.2, 0.6, 0.3), v3(0.1, 0.3, 0.15))
+    assert(dark.minus(v3(0.2, 0.25, 0.15)).length() < 0.00001)
+}
