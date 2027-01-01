@@ -1,0 +1,921 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Who listens to which key, and when, as the settings and the scripts say it.
+// Nothing is played: `studio add` asks for this each time a kit arrives.
+//
+// A key is followed from where it is written (a setting, or Enum.KeyCode in a
+// script) to what it does. What it does only behind a closed window, in a mode or
+// in a round does not meet what another script does all the time.
+namespace ux
+
+/// When a key does something: during the game, only sometimes (a window, a mode),
+/// or beside an object that shows it.
+@derive(Copy, Eq) pub enum When { Always, Sometimes, Near }
+
+/// One key, and who listens to it. `place`: the setting, as `Keys.Fire`, or nothing
+/// when the key is written in the script.
+pub struct Heard { key: str, who: str, file: str, line: u64, place: str, when: When }
+
+/// What a game says about its keys. `shared`: who, the key, and with whom, on purpose.
+pub struct Keys { all: Vec<Heard>, shared: Vec<(str, str, str)>, kits: Vec<str>, met: Vec<(str, str)> }
+
+/// The value of an expression, as far as it matters for a key.
+enum Val {
+    /// A text or a key, with the file, the line and the setting that hold it.
+    Word { text: str, key: bool, doc: u64, line: u64, place: str },
+    /// Any key of an Enum: a loop over GetEnumItems.
+    Any,
+    /// Enum.KeyCode itself.
+    Names,
+    /// A table written in a file, with its own path of settings.
+    Tab { doc: u64, node: u64, place: str },
+    /// What a name holds, when a script fills its table.
+    Bag { doc: u64, decl: u64 },
+    /// What a module gives.
+    Module { doc: u64 },
+    /// The input that a listener receives, and its KeyCode.
+    Input, Code,
+    /// Anything else. `no` is false or nil.
+    Other { no: bool },
+}
+
+priv enum Born { Value { node: u64, nth: u64 }, Key { node: u64 }, Each { node: u64 }, Param { func: u64, nth: u64 }, Func { node: u64 }, Bare }
+/// A write in a name: the value, and the conditions around it.
+priv struct Put { key: u64, node: u64, under: Vec<u64> }
+priv struct Decl { name: str, born: Born, writes: Vec<Put>, adds: Vec<Put>, calls: Vec<u64> }
+
+priv struct Doc {
+    file: str, who: str, stem: str, tree: convert.Tree, lines: Vec<u64>,
+    /// For each name, its declaration plus one; 0 for a name that the script does not make.
+    bound: Vec<u64>, decls: Vec<Decl>,
+    /// Methods and fields that the script names.
+    says: Set<str>,
+    /// Elements that are seen during the game, by their own name.
+    shown: Set<str>,
+}
+
+priv const NONE: u64 = 0xffff_ffff
+priv const DEEP: u64 = 40
+
+// ---- Reading a script: every name goes to its declaration ----
+
+priv struct Reader { d: Doc, scope: Vec<(str, u64)>, under: Vec<u64>, inside_: u64 }
+
+priv fn read_doc(s: Script, who: str) -> Option<Doc> {
+    let (tree, lines) = try {
+        if !s.file.ends_with(".blood") { (convert.read_luau_to_run(s.text)?, Vec.new<u64>()) }
+        else if convert.is_exact(s.text) { (convert.read_blood(s.text)?, Vec.new<u64>()) }
+        else { let made = transpile.translate_lines(s.text)?; (convert.read_luau(made.luau)?, made.lines.clone()) }
+    } catch { convert.Refused { .. } => return .None, transpile.Invalid { .. } => return .None }
+    let count = tree.nodes.len()
+    let root = tree.root
+    let r = Reader { d: Doc { file: s.file.clone(), who: who.clone(), stem: stem_of(s.file), tree, lines, bound: [0u64 for _ in 0..count], decls: [], says: Set.new<str>(), shown: Set.new<str>() }, scope: [], under: [], inside_: 0 }
+    r.see(root, 0)
+    .Some(r.d)
+}
+priv fn stem_of(file: str) -> str { leaf(file).split(".")[0].clone() }
+
+priv fn Doc.line(d: Doc, node: u64) -> u64 {
+    let at = d.tree.nodes[node].line
+    if d.lines.is_empty() { at } else if at == 0 || at > d.lines.len() { 0 } else { d.lines[at - 1] }
+}
+
+priv fn Reader.node(r: Reader, id: u64) -> convert.Node { r.d.tree.nodes[id].clone() }
+priv fn Reader.declare(mut r: Reader, id: u64, name: str, born: Born) {
+    r.d.decls.push(Decl { name: name.clone(), born: born.clone(), writes: [], adds: [], calls: [] })
+    if id != NONE { r.d.bound[id] = r.d.decls.len() }
+    r.scope.push((name.clone(), r.d.decls.len()))
+}
+priv fn Reader.find(r: Reader, name: str) -> u64 {
+    for i in 0..r.scope.len() { let at = r.scope.len() - 1 - i; if r.scope[at].0 == name { return r.scope[at].1 } }
+    0
+}
+priv fn Reader.func(mut r: Reader, id: u64, deep: u64) {
+    let n = r.node(id)
+    let mark = r.scope.len()
+    let params = r.node(n.kids[0]).kids
+    for i in 0..params.len() { let p = r.node(params[i]); if p.kind == .Name { r.declare(params[i], p.text, .Param { func: id, nth: i }) } }
+    let under = std.mem.take(mut r.under)
+    r.inside_ += 1
+    r.see(n.kids[1], deep)
+    r.inside_ -= 1
+    r.under = under
+    r.scope.truncate(mark)
+}
+priv fn Reader.all(mut r: Reader, ids: Vec<u64>, deep: u64) { for i in ids { r.see(i, deep) } }
+
+priv fn Reader.see(mut r: Reader, id: u64, level: u64) {
+    if level > 400 { return }
+    let deep = level + 1
+    let n = r.node(id)
+    match n.kind {
+        .Block => { let mark = r.scope.len(); r.all(n.kids, deep); r.scope.truncate(mark) },
+        .Local => {
+            r.see(n.kids[1], deep)
+            let (to, values) = (r.node(n.kids[0]).kids, r.node(n.kids[1]).kids)
+            for i in 0..to.len() {
+                let born: Born = if i < values.len() { .Value { node: values[i], nth: 0 } } else if !values.is_empty() { .Value { node: values[values.len() - 1], nth: i + 1 - values.len() } } else { .Bare }
+                r.declare(to[i], r.node(to[i]).text, born)
+            }
+        },
+        .LocalFn => { r.declare(NONE, n.text, .Func { node: n.kids[0] }); r.func(n.kids[0], deep) },
+        .Fn => { r.see(n.kids[0], deep); r.func(n.kids[1], deep) },
+        .Func => r.func(id, deep),
+        .ForNum => {
+            for k in n.kids[1..n.kids.len() - 1] { r.see(k, deep) }
+            let mark = r.scope.len()
+            for v in r.node(n.kids[0]).kids { r.declare(v, r.node(v).text, .Value { node: n.kids[1], nth: 0 }) }
+            r.see(n.kids[n.kids.len() - 1], deep)
+            r.scope.truncate(mark)
+        },
+        .ForIn => {
+            r.see(n.kids[1], deep)
+            let source = r.node(n.kids[1]).kids[0]
+            let s = r.node(source)
+            if s.kind == .Call && s.kids.len() == 2 { let f = r.node(s.kids[0]); if f.kind == .Name && (f.text == "ipairs" || f.text == "pairs") { source = s.kids[1] } }
+            let mark = r.scope.len()
+            let to = r.node(n.kids[0]).kids
+            for i in 0..to.len() { r.declare(to[i], r.node(to[i]).text, if i == 0 { .Key { node: source } } else { .Each { node: source } }) }
+            r.see(n.kids[2], deep)
+            r.scope.truncate(mark)
+        },
+        .If => {
+            r.see(n.kids[0], deep)
+            r.under.push(n.kids[0])
+            r.see(n.kids[1], deep)
+            r.under.truncate(r.under.len() - 1)
+            if n.kids.len() > 2 { r.see(n.kids[2], deep) }
+        },
+        .Assign => {
+            r.all(n.kids, deep)
+            let (to, values) = (r.node(n.kids[0]).kids, r.node(n.kids[1]).kids)
+            for i in 0..to.len() {
+                if i >= values.len() { break }
+                let t = r.node(to[i])
+                if t.kind == .Field && t.text == "Visible" && r.inside_ < 2 && r.under.is_empty() && r.node(values[i]).kind == .True { let _ = r.d.shown.insert(r.node(t.kids[0]).text.clone()) }
+                if t.kind == .Name && r.d.bound[to[i]] > 0 { r.d.decls[r.d.bound[to[i]] - 1].writes.push(Put { key: NONE, node: values[i], under: r.under.clone() }) }
+                else if t.kind == .Index && r.d.bound[t.kids[0]] > 0 { r.d.decls[r.d.bound[t.kids[0]] - 1].adds.push(Put { key: t.kids[1], node: values[i], under: r.under.clone() }) }
+            }
+        },
+        .Name => r.d.bound[id] = r.find(n.text),
+        .Call => {
+            r.all(n.kids, deep)
+            let f = r.node(n.kids[0])
+            if f.kind == .Name && r.d.bound[n.kids[0]] > 0 { r.d.decls[r.d.bound[n.kids[0]] - 1].calls.push(id) }
+            if f.kind == .Field && f.text == "insert" && n.kids.len() > 2 && r.d.bound[n.kids[1]] > 0 {
+                r.d.decls[r.d.bound[n.kids[1]] - 1].adds.push(Put { key: NONE, node: n.kids[n.kids.len() - 1], under: r.under.clone() })
+            }
+        },
+        .Field | .Method => {
+            // A button of the game is on the screen, a window is not.
+            if n.text == "Activated" { let on = r.node(n.kids[0]); if on.kind == .Field { let _ = r.d.shown.insert(on.text.clone()) } }
+            let _ = r.d.says.insert(n.text.clone()); r.all(n.kids, deep) },
+        .TypeDecl => {},
+        _ => r.all(n.kids, deep),
+    }
+}
+
+// ---- What an expression holds ----
+
+/// The values given to the parameters of the functions that are being followed.
+priv struct Env { at: Vec<(u64, u64, Vec<Val>)> }
+
+priv struct Game { docs: Vec<Doc>, modules: Map<str, u64> }
+
+priv fn Game.node(g: Game, d: u64, id: u64) -> view convert.Node from { g } { g.docs[d].tree.nodes[id] }
+priv fn Game.find(g: Game, name: str) -> Option<u64> { if g.modules.contains(name) { .Some(g.modules.get(name) ?? 0) } else { .None } }
+priv fn Game.decl(g: Game, d: u64, id: u64) -> Option<u64> { let b = g.docs[d].bound[id]; if b == 0 { .None } else { .Some(b - 1) } }
+
+priv fn words(vals: Vec<Val>) -> Vec<str> { let out = Vec.new<str>(); for v in vals { if v is .Word { text, .. } { out.push(text.clone()) } }; out }
+priv fn has_code(vals: Vec<Val>) -> bool { for v in vals { if v is .Code { return true } }; false }
+
+/// The function that a name or an expression is, in the same file.
+priv fn Game.func_of(g: Game, d: u64, id: u64) -> Option<u64> {
+    let n = g.node(d, id)
+    if n.kind == .Func { return .Some(id) }
+    if n.kind != .Name { return .None }
+    let .Some(k) = g.decl(d, id) else { return .None }
+    match g.docs[d].decls[k].born {
+        .Func { node } => .Some(node),
+        .Value { node, nth: 0 } => if g.node(d, node).kind == .Func { .Some(node) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn Game.returns(g: Game, d: u64, id: u64, mut out: Vec<u64>, deep: u64) {
+    if deep > 200 { return }
+    let n = g.node(d, id)
+    if n.kind == .Func { return }
+    if n.kind == .Return { out.push(n.kids[0]); return }
+    for k in n.kids { g.returns(d, k, mut out, deep + 1) }
+}
+/// The value number `nth` that a function gives.
+priv fn Game.given(g: Game, d: u64, func: u64, nth: u64, env: Env, deep: u64) -> Vec<Val> {
+    let found = Vec.new<u64>()
+    g.returns(d, g.node(d, func).kids[1], mut found, 0)
+    let out = Vec.new<Val>()
+    for r in found { let list = g.node(d, r).kids; if nth < list.len() { for v in g.eval(d, list[nth], env, deep + 1) { out.push(v.clone()) } } }
+    out
+}
+/// The values of the parameters for one call.
+priv fn Game.enter(g: Game, d: u64, func: u64, args: Vec<Vec<Val>>, env: Env) -> Env {
+    let out = Env { at: env.at.clone() }
+    let params = g.node(d, g.node(d, func).kids[0]).kids
+    for i in 0..params.len() { if g.decl(d, params[i]) is .Some(k) { out.at.push((d, k, if i < args.len() { args[i].clone() } else { [Val.Other { no: true }] })) } }
+    out
+}
+
+priv fn Game.decl_value(g: Game, d: u64, k: u64, env: Env, deep: u64) -> Vec<Val> {
+    for i in 0..env.at.len() { let e = env.at[env.at.len() - 1 - i]; if e.0 == d && e.1 == k { return e.2.clone() } }
+    let decl = g.docs[d].decls[k]
+    let out = Vec.new<Val>()
+    match decl.born {
+        .Value { node, nth } => {
+            let n = g.node(d, node)
+            if nth == 0 { out = g.eval(d, node, env, deep + 1) }
+            // `let (ok, code) = pcall({ => return … })`: the values of the function come after.
+            else if n.kind == .Call && n.kids.len() > 1 {
+                let f = g.node(d, n.kids[0])
+                if f.kind == .Name && f.text == "pcall" { if g.func_of(d, n.kids[1]) is .Some(inner) { out = g.given(d, inner, nth - 1, env, deep + 1) } }
+                else if g.func_of(d, n.kids[0]) is .Some(inner) { out = g.given(d, inner, nth, env, deep + 1) }
+            }
+        },
+        .Key { node } => out = g.keys_in(g.eval(d, node, env, deep + 1), deep + 1),
+        .Each { node } => out = g.each_in(g.eval(d, node, env, deep + 1), deep + 1),
+        .Param { func, nth } => {
+            // Nobody follows this call: what all the calls of the function give.
+            for c in g.callers(d, func) { let kids = g.node(d, c).kids; if nth + 1 < kids.len() { for v in g.eval(d, kids[nth + 1], Env { at: [] }, deep + 1) { out.push(v.clone()) } } }
+        },
+        _ => {},
+    }
+    for w in decl.writes {
+        for v in g.eval(d, w.node, env, deep + 1) {
+            if v is .Any { for one in g.chosen(d, w.under, env, deep + 1) { out.push(one.clone()) } } else { out.push(v.clone()) }
+        }
+    }
+    if !decl.adds.is_empty() { out.push(.Bag { doc: d, decl: k }) }
+    out
+}
+priv fn Game.callers(g: Game, d: u64, func: u64) -> Vec<u64> {
+    for k in g.docs[d].decls { match k.born { .Func { node } | .Value { node, .. } => if node == func { return k.calls.clone() }, _ => {} } }
+    []
+}
+/// `if key.Name == name { found = key }`: the key that has this name.
+priv fn Game.chosen(g: Game, d: u64, under: Vec<u64>, env: Env, deep: u64) -> Vec<Val> {
+    let out = Vec.new<Val>()
+    for c in under {
+        let n = g.node(d, c)
+        if n.kind != .Binary || n.text != "==" { continue }
+        for i in 0u64..2 {
+            // On the other side, the name of the key that the loop holds.
+            let any = false
+            for v in g.eval(d, n.kids[1 - i], env, deep) { if v is .Any { any = true } }
+            if any { for v in g.eval(d, n.kids[i], env, deep) { if v is .Word { text, doc, line, place, .. } { out.push(.Word { text: text.clone(), key: true, doc, line, place: place.clone() }) } } }
+        }
+    }
+    out
+}
+
+priv fn inner(place: str, name: str) -> str { if place.is_empty() { name.clone() } else { "$place.$name" } }
+/// The values of a table, each with its path of settings.
+priv fn Game.rows(g: Game, d: u64, node: u64, place: str) -> Vec<(Vec<Val>, u64, str)> {
+    let out = Vec.new<(Vec<Val>, u64, str)>()
+    let n = g.node(d, node)
+    let rank: u64 = 0
+    for k in n.kids {
+        let item = g.node(d, k)
+        match item.kind {
+            .Named => out.push(([.Word { text: item.text.clone(), key: false, doc: d, line: g.docs[d].line(k), place: inner(place, item.text) }], item.kids[0], inner(place, item.text))),
+            .Keyed => out.push((g.eval(d, item.kids[0], Env { at: [] }, DEEP / 2), item.kids[1], place.clone())),
+            .Item => { rank += 1; out.push(([.Other { no: false }], item.kids[0], place.clone())) },
+            _ => {},
+        }
+    }
+    out
+}
+priv fn Game.at(g: Game, d: u64, node: u64, place: str, deep: u64) -> Vec<Val> {
+    [match v { .Word { text, key, doc, line, .. } => Val.Word { text: text.clone(), key, doc, line, place: place.clone() }, .Tab { doc, node: t, .. } => Val.Tab { doc, node: t, place: place.clone() }, _ => v.clone() } for v in g.eval(d, node, Env { at: [] }, deep)]
+}
+priv fn Game.each_in(g: Game, vals: Vec<Val>, deep: u64) -> Vec<Val> {
+    let out = Vec.new<Val>()
+    if deep > DEEP { return out }
+    for v in vals { match v {
+        .Tab { doc, node, place } => for (_, value, at) in g.rows(doc, node, place) { for x in g.at(doc, value, at, deep + 1) { out.push(x.clone()) } },
+        .Bag { doc, decl } => for a in g.docs[doc].decls[decl].adds { for x in g.eval(doc, a.node, Env { at: [] }, deep + 1) { if x is .Any { for one in g.chosen(doc, a.under, Env { at: [] }, deep + 1) { out.push(one.clone()) } } else { out.push(x.clone()) } } },
+        .Module { doc } => for x in g.each_in(g.module(doc, deep + 1), deep + 1) { out.push(x.clone()) },
+        .Any => out.push(.Any),
+        _ => {},
+    } }
+    out
+}
+priv fn Game.keys_in(g: Game, vals: Vec<Val>, deep: u64) -> Vec<Val> {
+    let out = Vec.new<Val>()
+    if deep > DEEP { return out }
+    for v in vals { match v {
+        .Tab { doc, node, place } => for (keys, _, _) in g.rows(doc, node, place) { for x in keys { if !(x is .Other { .. }) { out.push(x.clone()) } } },
+        .Bag { doc, decl } => for a in g.docs[doc].decls[decl].adds { if a.key != NONE { for x in g.eval(doc, a.key, Env { at: [] }, deep + 1) { out.push(x.clone()) } } },
+        .Module { doc } => for x in g.keys_in(g.module(doc, deep + 1), deep + 1) { out.push(x.clone()) },
+        _ => {},
+    } }
+    out
+}
+/// A field, by its name. `known` says if a table was there to hold it.
+priv fn Game.field(g: Game, vals: Vec<Val>, name: str, deep: u64) -> (Vec<Val>, bool) {
+    let out = Vec.new<Val>()
+    let known = false
+    if deep > DEEP { return (out, known) }
+    for v in vals { match v {
+        .Tab { doc, node, place } => {
+            known = true
+            for (keys, value, at) in g.rows(doc, node, place) { if words(keys).contains(name) { for x in g.at(doc, value, at, deep + 1) { out.push(x.clone()) } } }
+        },
+        .Module { doc } => { let (more, had) = g.field(g.module(doc, deep + 1), name, deep + 1); known = known || had; for x in more { out.push(x.clone()) } },
+        _ => {},
+    } }
+    (out, known)
+}
+/// What a file gives to who requires it. The exact Blood gives the value of `module`.
+priv fn Game.module(g: Game, d: u64, deep: u64) -> Vec<Val> {
+    let root = g.node(d, g.docs[d].tree.root)
+    for k in root.kids {
+        let n = g.node(d, k)
+        if (n.kind == .LocalFn || n.kind == .Fn) && (n.text == "module" || (n.kind == .Fn && g.node(d, n.kids[0]).text == "module")) { return g.given(d, n.kids[n.kids.len() - 1], 0, Env { at: [] }, deep + 1) }
+    }
+    let out = Vec.new<Val>()
+    for k in root.kids { let n = g.node(d, k); if n.kind == .Return { for e in g.node(d, n.kids[0]).kids { for v in g.eval(d, e, Env { at: [] }, deep + 1) { out.push(v.clone()) } } } }
+    out
+}
+
+/// Is it nil here? `if Settings.Guard == nil { the usual } else { Settings.Guard }`.
+priv fn Game.missing(g: Game, d: u64, cond: u64, env: Env, deep: u64) -> Option<bool> {
+    let n = g.node(d, cond)
+    if n.kind != .Binary || (n.text != "==" && n.text != "~=") { return .None }
+    for i in 0u64..2 {
+        if g.node(d, n.kids[i]).kind != .Nil { continue }
+        let vals = g.eval(d, n.kids[1 - i], env, deep)
+        return .Some((vals.is_empty()) == (n.text == "=="))
+    }
+    .None
+}
+
+fn Game.eval(g: Game, d: u64, id: u64, env: Env, deep: u64) -> Vec<Val> {
+    if deep > DEEP { return [] }
+    let n = g.node(d, id)
+    match n.kind {
+        .Str => [.Word { text: n.text.clone(), key: false, doc: d, line: g.docs[d].line(id), place: "" }],
+        .Nil => [],
+        .False => [.Other { no: true }],
+        .True | .Number => [.Other { no: false }],
+        .Paren | .Cast => g.eval(d, n.kids[0], env, deep + 1),
+        .Table => [.Tab { doc: d, node: id, place: "" }],
+        .Name => if g.decl(d, id) is .Some(k) { g.decl_value(d, k, env, deep + 1) } else { [] },
+        .Binary => match n.text {
+            "or" => { let a = g.eval(d, n.kids[0], env, deep + 1); if a.is_empty() || a[0] is .Other { no: true } { g.eval(d, n.kids[1], env, deep + 1) } else { a } },
+            "and" => g.eval(d, n.kids[1], env, deep + 1),
+            _ => [],
+        },
+        .IfExpr => {
+            if g.missing(d, n.kids[0], env, deep + 1) is .Some(yes) { return g.eval(d, n.kids[if yes { 1 } else { 2 }], env, deep + 1) }
+            let out = g.eval(d, n.kids[1], env, deep + 1)
+            for v in g.eval(d, n.kids[2], env, deep + 1) { out.push(v.clone()) }
+            out
+        },
+        .Interp => {
+            let out: Vec<Val> = [.Word { text: "", key: false, doc: d, line: g.docs[d].line(id), place: "" }]
+            for k in n.kids {
+                let next = Vec.new<Val>()
+                for a in out { for b in g.eval(d, k, env, deep + 1) { if a is .Word { text: one, doc: da, line: la, place: pa, .. } { if b is .Word { text: two, doc, line, place, .. } {
+                    next.push(if place.is_empty() { .Word { text: "$one$two", key: false, doc: da, line: la, place: pa.clone() } } else { .Word { text: "$one$two", key: false, doc, line, place: place.clone() } })
+                } } } }
+                out = next
+            }
+            out
+        },
+        .Field => {
+            let on = g.node(d, n.kids[0])
+            if on.kind == .Name && on.text == "Enum" && g.decl(d, n.kids[0]) is .None { return if n.text == "KeyCode" || n.text == "UserInputType" { [.Names] } else { [] } }
+            let vals = g.eval(d, n.kids[0], env, deep + 1)
+            for v in vals { match v {
+                .Names => return [.Word { text: n.text.clone(), key: true, doc: d, line: g.docs[d].line(id), place: "" }],
+                .Input => return if n.text == "KeyCode" || n.text == "UserInputType" { [.Code] } else { [] },
+                .Code => return [.Code],
+                .Word { key: true, .. } | .Any => if n.text == "Name" { return vals },
+                _ => {},
+            } }
+            let (out, known) = g.field(vals, n.text, deep + 1)
+            if !known && vals.is_empty() { if g.find(n.text) is .Some(m) { return [.Module { doc: m }] } }
+            out
+        },
+        .Index => {
+            let (vals, key) = (g.eval(d, n.kids[0], env, deep + 1), g.eval(d, n.kids[1], env, deep + 1))
+            for v in vals { if v is .Names { return [match k { .Word { text, doc, line, place, .. } => Val.Word { text: text.clone(), key: true, doc, line, place: place.clone() }, _ => k.clone() } for k in key] } }
+            let names = words(key)
+            if names.is_empty() { return g.each_in(vals, deep + 1) }
+            let out = Vec.new<Val>()
+            for name in names { for v in g.field(vals, name, deep + 1).0 { out.push(v.clone()) } }
+            out
+        },
+        .Method | .Call => g.call_value(d, id, env, deep + 1),
+        _ => [],
+    }
+}
+
+priv fn Game.call_value(g: Game, d: u64, id: u64, env: Env, deep: u64) -> Vec<Val> {
+    let n = g.node(d, id)
+    let f = g.node(d, n.kids[0])
+    let named = if n.kind == .Method { n.text.clone() } else if f.kind == .Field { f.text.clone() } else { "" }
+    if named == "GetEnumItems" { return [.Any] }
+    if (named == "WaitForChild" || named == "FindFirstChild") && n.kids.len() > 1 {
+        for w in words(g.eval(d, n.kids[1], env, deep)) { if g.find(w) is .Some(m) { return [.Module { doc: m }] } }
+        return []
+    }
+    if n.kind == .Method { return [] }
+    if f.kind == .Name && f.text == "require" && n.kids.len() > 1 {
+        let out = Vec.new<Val>()
+        for v in g.eval(d, n.kids[1], env, deep) { if v is .Module { doc } { for x in g.module(doc, deep) { out.push(x.clone()) } } }
+        return out
+    }
+    if (f.text == "unpack" || f.text == "clone" || f.text == "freeze") && n.kids.len() > 1 { let vals = g.eval(d, n.kids[1], env, deep); return if f.text == "unpack" { g.each_in(vals, deep) } else { vals } }
+    if f.text == "tostring" && n.kids.len() > 1 { return g.eval(d, n.kids[1], env, deep) }
+    let .Some(func) = g.func_of(d, n.kids[0]) else { return [] }
+    let args = [g.eval(d, a, env, deep) for a in n.kids[1..n.kids.len()]]
+    g.given(d, func, 0, g.enter(d, func, args, env), deep)
+}
+
+// ---- When: what must be true before a key does something ----
+
+/// `keys`: those that pass, nothing when any key does. `shut`: closed in the usual game.
+priv struct Gate { keys: Option<Vec<Val>>, shut: bool }
+priv fn open() -> Gate { Gate { keys: .None, shut: false } }
+
+priv fn meet(a: Gate, b: Gate) -> Gate {
+    let keys: Option<Vec<Val>> = match a.keys {
+        .None => b.keys.clone(),
+        .Some(x) => match b.keys { .None => .Some(x.clone()), .Some(y) => { let names = words(y); .Some([v.clone() for v in x if v is .Word { text, .. } && names.contains(text)]) } },
+    }
+    Gate { keys, shut: a.shut || b.shut }
+}
+priv fn any_of(a: Gate, b: Gate) -> Gate {
+    if a.shut && !b.shut { return b.clone() }
+    if b.shut && !a.shut { return a.clone() }
+    let keys: Option<Vec<Val>> = match a.keys { .None => .None, .Some(x) => match b.keys { .None => .None, .Some(y) => .Some(joined(x, y)) } }
+    Gate { keys, shut: a.shut && b.shut }
+}
+priv fn joined(x: Vec<Val>, y: Vec<Val>) -> Vec<Val> { let out = x.clone(); for v in y { out.push(v.clone()) }; out }
+priv fn for_keys(vals: Vec<Val>) -> Gate { Gate { keys: .Some([v.clone() for v in vals if v is .Word { .. }]), shut: false } }
+
+/// A name that starts at false or nil, and that something changes later: a window, a round, a mode.
+priv fn Game.starts_off(g: Game, d: u64, k: u64) -> Option<bool> {
+    let decl = g.docs[d].decls[k]
+    if decl.writes.is_empty() { return .None }
+    match decl.born {
+        .Bare => .Some(true),
+        .Value { node, nth: 0 } => { let kind = g.node(d, node).kind; if kind == .Nil || kind == .False { .Some(true) } else if kind == .True { .Some(false) } else { .None } },
+        _ => .None,
+    }
+}
+priv fn shut_if(yes: bool) -> Gate { Gate { keys: .None, shut: yes } }
+
+/// What passes when `id` is as `want` says.
+fn Game.gate(g: Game, d: u64, id: u64, want: bool, env: Env, deep: u64) -> Gate {
+    if deep > DEEP { return open() }
+    let n = g.node(d, id)
+    match n.kind {
+        .Paren | .Cast => g.gate(d, n.kids[0], want, env, deep + 1),
+        .Unary => if n.text == "not" { g.gate(d, n.kids[0], !want, env, deep + 1) } else { open() },
+        .True => shut_if(!want),
+        .False | .Nil => shut_if(want),
+        .Binary => match n.text {
+            "and" | "or" => {
+                let (a, b) = (g.gate(d, n.kids[0], want, env, deep + 1), g.gate(d, n.kids[1], want, env, deep + 1))
+                if (n.text == "and") == want { meet(a, b) } else { any_of(a, b) }
+            },
+            "==" | "~=" => g.same(d, n.kids[0], n.kids[1], (n.text == "==") == want, env, deep + 1),
+            _ => open(),
+        },
+        .Name => {
+            let .Some(k) = g.decl(d, id) else { return open() }
+            for i in 0..env.at.len() { let e = env.at[env.at.len() - 1 - i]; if e.0 == d && e.1 == k { return g.known(e.2, want) } }
+            if g.starts_off(d, k) is .Some(off) { return shut_if(off == want) }
+            match g.docs[d].decls[k].born { .Value { node, nth: 0 } => g.gate(d, node, want, env, deep + 1), _ => open() }
+        },
+        .Field => {
+            if n.text == "Visible" || n.text == "Enabled" { return shut_if(want != g.docs[d].shown.contains(g.node(d, n.kids[0]).text)) }
+            g.known(g.eval(d, id, env, deep + 1), want)
+        },
+        .Index => {
+            if !has_code(g.eval(d, n.kids[1], env, deep + 1)) { return open() }
+            if want { for_keys(g.keys_in(g.eval(d, n.kids[0], env, deep + 1), deep + 1)) } else { open() }
+        },
+        .Method | .Call => g.asked(d, id, want, env, deep + 1),
+        _ => open(),
+    }
+}
+/// A value that a setting or a call gives: false or nothing never passes.
+priv fn Game.known(_g: Game, vals: Vec<Val>, want: bool) -> Gate {
+    if vals.is_empty() { return open() }
+    for v in vals { match v { .Other { no: true } => {}, .Word { text, .. } => if text == "taken" && vals.len() == 1 { return shut_if(want) } else { return open() }, _ => return open() } }
+    shut_if(want)
+}
+priv fn Game.same(g: Game, d: u64, a: u64, b: u64, want: bool, env: Env, deep: u64) -> Gate {
+    let (x, y) = (g.eval(d, a, env, deep), g.eval(d, b, env, deep))
+    if has_code(x) || has_code(y) { return if want { for_keys(if has_code(x) { y } else { x }) } else { open() } }
+    for (one, other) in [(a, b), (b, a)] {
+        let o = g.node(d, other)
+        let none = o.kind == .Nil || o.kind == .False || (o.kind == .Str && o.text.is_empty())
+        // `x == nil` and `x ~= nil` are `not x` and `x`.
+        if none { return if o.kind == .Str { open() } else { g.gate(d, one, !want, env, deep) } }
+        if o.kind == .True { return g.gate(d, one, want, env, deep) }
+        if !want { continue }
+        // What a key gives (`action == "Leave"`), or a state of the game that is not the usual one.
+        let sure = g.gate(d, one, true, env, deep)
+        if sure.keys is .Some(_) || (sure.shut && (o.kind == .Str || o.kind == .Number)) { return sure }
+    }
+    open()
+}
+
+/// What a call answers.
+priv fn Game.asked(g: Game, d: u64, id: u64, want: bool, env: Env, deep: u64) -> Gate {
+    let n = g.node(d, id)
+    let f = g.node(d, n.kids[0])
+    let named = if n.kind == .Method { n.text.clone() } else { f.text.clone() }
+    if named == "GetAttribute" || named == "GetFocusedTextBox" { return shut_if(want) }
+    if named == "find" && n.kids.len() > 2 && has_code(g.eval(d, n.kids[2], env, deep)) { return if want { for_keys(g.each_in(g.eval(d, n.kids[1], env, deep), deep)) } else { open() } }
+    if n.kind == .Method || !want { return open() }
+    let .Some(func) = g.func_of(d, n.kids[0]) else { return open() }
+    let args = [g.eval(d, a, env, deep) for a in n.kids[1..n.kids.len()]]
+    let asks = false
+    for a in args { for v in a { if v is .Code | .Input { asks = true } } }
+    if !asks { return open() }
+    let inside_ = g.enter(d, func, args, env)
+    let w = Walk { d, acts: [], answers: [], own: Set.new<u64>() }
+    g.walk(mut w, g.node(d, func).kids[1], open(), inside_, deep + 1)
+    let out: Option<Gate> = .None
+    for a in w.answers { out = if out is .Some(o) { .Some(any_of(o, a)) } else { .Some(a.clone()) } }
+    out ?? open()
+}
+
+// ---- What a listener does ----
+
+/// `acts`: each thing that is done, and what it takes. `answers`: each value that is
+/// returned and that is not false or nil.
+priv struct Walk { d: u64, acts: Vec<Gate>, answers: Vec<Gate>, own: Set<u64> }
+
+priv fn Game.leaves(g: Game, d: u64, id: u64) -> bool {
+    let n = g.node(d, id)
+    match n.kind {
+        .Return | .Break | .Continue => true,
+        .Block | .Do => { for k in n.kids { if g.leaves(d, k) { return true } }; false },
+        .If => n.kids.len() > 2 && g.leaves(d, n.kids[1]) && g.leaves(d, n.kids[2]),
+        _ => false,
+    }
+}
+
+/// Follow a block. What comes back is what the lines after it still need.
+fn Game.walk(g: Game, mut w: Walk, id: u64, way: Gate, env: Env, deep: u64) -> Gate {
+    if deep > DEEP { return way.clone() }
+    let d = w.d
+    let n = g.node(d, id)
+    match n.kind {
+        .Block | .Do => {
+            let now = way.clone()
+            for k in n.kids { now = g.walk(mut w, k, now, env, deep + 1) }
+            return if n.kind == .Do { now } else { way.clone() }
+        },
+        .If => {
+            let (yes, no) = (meet(way, g.gate(d, n.kids[0], true, env, deep + 1)), meet(way, g.gate(d, n.kids[0], false, env, deep + 1)))
+            let _ = g.walk(mut w, n.kids[1], yes, env, deep + 1)
+            if n.kids.len() > 2 { let _ = g.walk(mut w, n.kids[2], no, env, deep + 1) }
+            if g.leaves(d, n.kids[1]) { return no }
+            if n.kids.len() > 2 && g.leaves(d, n.kids[2]) { return yes }
+        },
+        .While | .ForIn | .ForNum | .Repeat => { let block = if n.kind == .Repeat { n.kids[0] } else { n.kids[n.kids.len() - 1] }; let _ = g.walk(mut w, block, way, env, deep + 1) },
+        .Local => for name in g.node(d, n.kids[0]).kids { if g.decl(d, name) is .Some(k) { let _ = w.own.insert(k) } },
+        .Assign => {
+            for t in g.node(d, n.kids[0]).kids { if g.node(d, t).kind == .Name { if g.decl(d, t) is .Some(k) { if w.own.contains(k) { return way.clone() } } } }
+            w.acts.push(way.clone())
+        },
+        .Compound => w.acts.push(way.clone()),
+        .CallStmt => g.done(mut w, n.kids[0], way, env, deep + 1),
+        .Return => for e in g.node(d, n.kids[0]).kids {
+            let kind = g.node(d, e).kind
+            if kind == .Call || kind == .Method { g.done(mut w, e, way, env, deep + 1) }
+            if kind != .Nil && kind != .False { w.answers.push(meet(way, g.gate(d, e, true, env, deep + 1))) }
+        },
+        _ => {},
+    }
+    way.clone()
+}
+/// A call: followed when it is a function of this file, else it is something done.
+priv fn Game.done(g: Game, mut w: Walk, id: u64, way: Gate, env: Env, deep: u64) {
+    let d = w.d
+    let n = g.node(d, id)
+    if n.kind == .Call {
+        let f = g.node(d, n.kids[0])
+        if f.kind == .Name && (f.text == "print" || f.text == "warn") { return }
+        if g.func_of(d, n.kids[0]) is .Some(func) {
+            if deep + 8 > DEEP { w.acts.push(way.clone()); return }
+            let args = [g.eval(d, a, env, deep) for a in n.kids[1..n.kids.len()]]
+            let _ = g.walk(mut w, g.node(d, func).kids[1], way, g.enter(d, func, args, env), deep + 4)
+            return
+        }
+        // `task.spawn(f)`, `pcall(f)`.
+        if f.text == "spawn" || f.text == "defer" || f.text == "delay" || f.text == "pcall" {
+            for a in n.kids[1..n.kids.len()] { if g.func_of(d, a) is .Some(func) { let _ = g.walk(mut w, g.node(d, func).kids[1], way, g.enter(d, func, [], env), deep + 4); return } }
+        }
+    }
+    w.acts.push(way.clone())
+}
+
+// ---- The listeners of a file ----
+
+priv fn Game.service(g: Game, d: u64, id: u64, name: str, deep: u64) -> bool {
+    if deep > 8 { return false }
+    let n = g.node(d, id)
+    match n.kind {
+        .Name => if g.decl(d, id) is .Some(k) { match g.docs[d].decls[k].born { .Value { node, nth: 0 } => g.service(d, node, name, deep + 1), _ => false } } else { false },
+        .Paren | .Cast => g.service(d, n.kids[0], name, deep + 1),
+        .Field => n.text == name,
+        .Call | .Method => { for k in n.kids { let a = g.node(d, k); if a.kind == .Str && a.text == name { return true } }; n.kind == .Call && g.node(d, n.kids[0]).text == name },
+        _ => false,
+    }
+}
+
+priv struct Found { all: Vec<Heard> }
+priv fn Found.add(mut f: Found, g: Game, d: u64, vals: Vec<Val>, when: When) {
+    for v in vals {
+        let .Word { text, doc, line, place, .. } = v else { continue }
+        if text.is_empty() || (when == .Always && text == "taken") || " Touch Keyboard MouseMovement MouseWheel Gamepad1 Focus TextInput ".contains(" $text ") { continue }
+        let h = Heard { key: text.clone(), who: g.docs[d].who.clone(), file: g.docs[doc].file.clone(), line, place: place.clone(), when }
+        let old = false
+        for o in mut f.all { if o.key == h.key && o.who == h.who && o.file == h.file && o.line == h.line && o.place == h.place { old = true; if when == .Always || (when == .Near && o.when == .Sometimes) { o.when = when } } }
+        if !old { f.all.push(h) }
+    }
+}
+priv fn Found.acts(mut f: Found, g: Game, d: u64, w: Walk, calm: bool) {
+    for a in w.acts { if a.keys is .Some(keys) { f.add(g, d, keys, if a.shut || calm { .Sometimes } else { .Always }) } }
+}
+
+priv fn Game.listen(g: Game, d: u64, mut f: Found) {
+    let doc = g.docs[d]
+    // A connection that the script keeps and cuts belongs to a mode.
+    let kept = Set.new<u64>()
+    if doc.says.contains("Disconnect") {
+        for n in doc.tree.nodes { if n.kind == .Local || n.kind == .Assign { for v in g.node(d, n.kids[1]).kids { if g.node(d, v).kind == .Method || g.node(d, v).kind == .Call { kept.insert(v) } } } }
+    }
+    let unbinds = doc.says.contains("UnbindAction") || doc.says.contains("UnbindAllActions")
+    let none = Env { at: [] }
+    for id in 0..doc.tree.nodes.len() {
+        let n = doc.tree.nodes[id]
+        if n.kind == .Assign {
+            let (to, values) = (g.node(d, n.kids[0]).kids.clone(), g.node(d, n.kids[1]).kids.clone())
+            for i in 0..to.len() { let t = g.node(d, to[i]); if i < values.len() && t.kind == .Field && (t.text == "KeyboardKeyCode" || t.text == "GamepadKeyCode") { f.add(g, d, g.eval(d, values[i], none, 0), .Near) } }
+        }
+        if n.kind != .Method && n.kind != .Call { continue }
+        // `a.b(…)` and `a:b(…)`: the object, then the arguments.
+        let callee = g.node(d, n.kids[0])
+        if n.kind == .Call && callee.kind != .Field { continue }
+        let (on, verb) = if n.kind == .Method { (n.kids[0], n.text.clone()) } else { (callee.kids[0], callee.text.clone()) }
+        let args = n.kids[1..n.kids.len()].to_vec()
+        match verb {
+            "Connect" | "Once" => {
+                let event = g.node(d, on)
+                if args.is_empty() || event.kind != .Field || event.text != "InputBegan" || !g.service(d, event.kids[0], "UserInputService", 0) { continue }
+                let .Some(func) = g.func_of(d, args[0]) else { continue }
+                let w = Walk { d, acts: [], answers: [], own: Set.new<u64>() }
+                let _ = g.walk(mut w, g.node(d, func).kids[1], open(), g.enter(d, func, [[.Input], [.Word { text: "taken", key: false, doc: d, line: 0, place: "" }]], none), 0)
+                f.acts(g, d, w, kept.contains(id))
+            },
+            "BindAction" | "BindActionAtPriority" => {
+                let from: u64 = if verb == "BindAction" { 3 } else { 4 }
+                let keys = Vec.new<Val>()
+                for i in from..std.num.max(args.len(), from) { for v in g.eval(d, args[i], none, 0) { keys.push(v.clone()) } }
+                let free = !unbinds
+                if free { if args.len() > 1 { if g.func_of(d, args[1]) is .Some(func) {
+                    let w = Walk { d, acts: [], answers: [], own: Set.new<u64>() }
+                    let _ = g.walk(mut w, g.node(d, func).kids[1], open(), g.enter(d, func, [[], [], [.Input]], none), 0)
+                    let calm = !w.acts.is_empty()
+                    for a in w.acts { if !a.shut { calm = false } }
+                    free = !calm
+                } } }
+                f.add(g, d, keys, if free { .Always } else { .Sometimes })
+            },
+            // Left alone by a finger that runs or bends: those keys go with others.
+            "IsKeyDown" | "IsGamepadButtonDown" => if !args.is_empty() { f.add(g, d, [v.clone() for v in g.eval(d, args[args.len() - 1], none, 0) if v is .Word { text, .. } && !with_others(text)], .Always) },
+            "new" => if g.node(d, on).text == "Instance" && !args.is_empty() && g.node(d, args[0]).text == "ProximityPrompt" {
+                let line = doc.line(id)
+                for (key, field) in [("E", "KeyboardKeyCode"), ("ButtonX", "GamepadKeyCode")] { if !doc.says.contains(field) { f.add(g, d, [.Word { text: key.clone(), key: true, doc: d, line, place: "" }], .Near) } }
+            },
+            _ => {},
+        }
+    }
+}
+priv fn with_others(key: str) -> bool { key.ends_with("Shift") || key.ends_with("Control") || key.ends_with("Alt") || key.ends_with("Meta") }
+
+// ---- A game ----
+
+/// Which kit gave a file: the list of the game says it, else the name of the file.
+fn owners(list: str) -> (Vec<str>, Map<str, str>) {
+    let (kits, files) = (Vec.new<str>(), Map.new<str, str>())
+    for line in list.lines() {
+        let w = std.text.split_whitespace(line)
+        if w.len() >= 4 && w[0] == "#" && w[1].len() == 64 { files.insert(w[3].clone(), w[2].clone()) }
+        else if w.len() == 1 && !w[0].starts_with("#") { kits.push(w[0].clone()) }
+    }
+    (kits, files)
+}
+fn owner(file: str, kits: Vec<str>, files: Map<str, str>) -> str {
+    if files.get_view(file) is .Some(k) { return k.to_owned() }
+    let name = std.text.ascii_lower_str(stem_of(file))
+    let best = ""
+    for k in kits { if name.starts_with(k) && k.len() > best.len() { best = k.clone() } }
+    if best.is_empty() { stem_of(file) } else { best }
+}
+
+/// Every key of a game. `list` is the text of `studio.kits`, empty without it.
+pub fn heard(scripts: Vec<Script>, list: str) -> Keys {
+    let (kits, files) = owners(list)
+    let g = Game { docs: [], modules: Map.new<str, u64>() }
+    for s in scripts {
+        if leaf(s.file).starts_with(".") || s.file.starts_with("play/") { continue }
+        // Only what speaks of a key, and what holds the settings, is read.
+        let mine = false
+        for word in ["KeyCode", "InputBegan", "BindAction", "ProximityPrompt", "IsKeyDown"] { if s.text.contains(word) { mine = true } }
+        if !mine && !s.text.contains("Table {") && !stem_of(s.file).ends_with("Settings") { continue }
+        let .Some(d) = read_doc(s, owner(s.file, kits, files)) else { continue }
+        if !g.modules.contains(d.stem) { g.modules.insert(d.stem.clone(), g.docs.len()) }
+        g.docs.push(d)
+    }
+    let f = Found { all: [] }
+    for d in 0..g.docs.len() { g.listen(d, mut f) }
+    let out = Keys { all: f.all, shared: [], kits, met: [] }
+    for d in 0..g.docs.len() {
+        let doc = g.docs[d]
+        // `Shared: Table { F: ["mouvements"] }` in a setting.
+        if doc.stem.ends_with("Settings") {
+            let (vals, _) = g.field(g.module(d, 0), "Shared", 0)
+            for v in vals { if v is .Tab { doc: at, node, place } { for (keys, value, where) in g.rows(at, node, place) { for key in words(keys) {
+                let given = g.at(at, value, where, 0)
+                for who in words(joined(given, g.each_in(given, 0))) { out.shared.push((doc.who.clone(), key.clone(), who.clone())) }
+            } } } }
+        }
+        // A script that reads the settings of another kit knows its keys: they agree already.
+        for name in doc.says.items_view() { told_apart(mut out, g, doc, name) }
+        for n in doc.tree.nodes { if n.kind == .Str { told_apart(mut out, g, doc, n.text) } }
+    }
+    out.all.sort_by({ (a: Heard, b: Heard) -> std.Ordering => a.key.cmp(b.key).then(a.who.cmp(b.who)).then(a.place.cmp(b.place)).then(a.file.cmp(b.file)).then(a.line.cmp(b.line)) })
+    out.met.sort_by({ (a: (str, str), b: (str, str)) -> std.Ordering => a.0.cmp(b.0).then(a.1.cmp(b.1)) })
+    out
+}
+priv fn told_apart(mut k: Keys, g: Game, doc: Doc, name: str) {
+    if !name.ends_with("Settings") { return }
+    let .Some(m) = g.find(name) else { return }
+    let pair = (doc.who.clone(), g.docs[m].who.clone())
+    if pair.0 != pair.1 && !k.met.contains(pair) { k.met.push(pair) }
+}
+
+/// Do these two have a reason to answer to the same key?
+priv fn Keys.agree(k: Keys, key: str, a: str, b: str) -> bool {
+    for (x, y) in k.met { if (x == a && y == b) || (x == b && y == a) { return true } }
+    for (who, of, with) in k.shared { if of == key && ((who == a && with == b) || (who == b && with == a)) { return true } }
+    false
+}
+
+/// A key that does two things at once. `near`: one of them only beside an object.
+pub struct Clash { key: str, all: Vec<Heard>, near: bool, free: str, change: Heard }
+
+pub fn pad_key(key: str) -> bool { key.starts_with("Button") || key.starts_with("DPad") || key.starts_with("Thumbstick") }
+
+// Walking and jumping: who listens to them wants to hear them too.
+priv const WALKS: str = " W A S D Up Down Left Right Space Thumbstick1 Thumbstick2 ButtonA "
+// Under the left hand first. I and O move the camera of Roblox.
+priv const LETTERS_FREE: str = "F G R T C V B H J K L Y U N X Z Q E P M Comma Period Quote LeftBracket RightBracket Minus Equals"
+priv const PADS_FREE: str = "ButtonY ButtonL3 ButtonR3 DPadUp DPadLeft DPadRight DPadDown ButtonB ButtonX ButtonL1 ButtonR1 ButtonL2 ButtonR2"
+
+/// A key that nobody listens to, or nothing. What is heard only sometimes comes last.
+fn Keys.free(k: Keys, like: str, given: Vec<str>) -> str {
+    for late in [false, true] {
+        for one in std.text.split_whitespace(if pad_key(like) { PADS_FREE } else { LETTERS_FREE }) {
+            if given.contains(one) { continue }
+            let used = false
+            for h in k.all { if h.key == one && (!late || h.when != .Sometimes) { used = true } }
+            if !used { return one.clone() }
+        }
+    }
+    ""
+}
+
+pub fn Keys.clashes(k: Keys) -> Vec<Clash> {
+    let out = Vec.new<Clash>()
+    let given = Vec.new<str>()
+    let at: u64 = 0
+    while at < k.all.len() {
+        let end = at
+        while end < k.all.len() && k.all[end].key == k.all[at].key { end += 1 }
+        let here = k.all[at..end].to_vec()
+        at = end
+        let key = here[0].key.clone()
+        if WALKS.contains(" $key ") { continue }
+        for near in [false, true] {
+            let inside_ = Vec.new<Heard>()
+            let pairs = Vec.new<(Heard, Heard)>()
+            for i in 0..here.len() { for j in i + 1..here.len() {
+                let (a, b) = (here[i].clone(), here[j].clone())
+                let fits = if near { (a.when == .Near) != (b.when == .Near) && a.when != .Sometimes && b.when != .Sometimes } else { a.when == .Always && b.when == .Always }
+                // Twice in one kit: only when two of its settings say the same key.
+                let apart = if a.who == b.who { !near && !a.place.is_empty() && !b.place.is_empty() && (a.line != b.line || a.file != b.file) } else { !k.agree(key, a.who, b.who) }
+                if !fits || !apart { continue }
+                pairs.push((a.clone(), b.clone()))
+                for h in [a.clone(), b.clone()] { let old = false; for o in inside_ { if o.who == h.who && o.place == h.place && o.line == h.line { old = true } }; if !old { inside_.push(h.clone()) } }
+            } }
+            if inside_.is_empty() { continue }
+            let free = k.free(key, given)
+            if !free.is_empty() { given.push(free.clone()) }
+            out.push(Clash { key: key.clone(), near, free, change: k.to_change(inside_, pairs), all: inside_ })
+        }
+    }
+    out
+}
+/// Who moves: the one that ends the most double presses, then a setting before a
+/// script, then the kit that came last.
+priv fn Keys.to_change(k: Keys, all: Vec<Heard>, pairs: Vec<(Heard, Heard)>) -> Heard {
+    let (best, most) = (all[0].clone(), 0u64)
+    for h in all {
+        if h.when == .Near { continue }
+        let rank: u64 = 1
+        for n in 0..k.kits.len() { if k.kits[n] == h.who { rank = n + 2 } }
+        if !h.place.is_empty() { rank += 10000 }
+        for (a, b) in pairs { if (a.who == h.who) != (b.who == h.who) || (a.who == h.who && (a.line == h.line || b.line == h.line)) { rank += 100000 } }
+        if rank > most { best = h.clone(); most = rank }
+    }
+    best
+}
+
+pub fn Heard.named(h: Heard) -> str { if h.place.is_empty() { h.who.clone() } else { "${h.who} (${h.place})" } }
+priv fn who_all(all: Vec<Heard>) -> str {
+    let names = Vec.new<str>()
+    for h in all { let n = h.named(); if !names.contains(n) { names.push(n) } }
+    let last = names.pop() ?? ""
+    if names.is_empty() { last } else { "${std.text.join(names, ", ")} et $last" }
+}
+pub fn Clash.measure(c: Clash) -> str {
+    if c.near { "${c.key} agit deux fois près d'un objet : ${who_all(c.all)}" } else { "${c.key} fait ${count_word(c.all)} choses à la fois : ${who_all(c.all)}" }
+}
+priv fn count_word(all: Vec<Heard>) -> str { match all.len() { 2 => "deux", 3 => "trois", 4 => "quatre", _ => "${all.len()}" } }
+pub fn Clash.cure(c: Clash) -> str {
+    let h = c.change
+    let others = Vec.new<str>()
+    for o in c.all { if o.who != h.who && !others.contains("\"${o.who}\"") { others.push("\"${o.who}\"") } }
+    let where = "${h.file}:${h.line}"
+    let move_ = if c.free.is_empty() { "aucune touche n'est libre : en retirer une" } else if h.place.is_empty() { "dans $where, prendre ${c.free}, qui est libre" } else { "dans $where (${h.place}), mettre \"${c.free}\", qui est libre" }
+    if others.is_empty() { return move_ }
+    "$move_ ; si c'est voulu, écrire Shared: Table { ${c.key}: [${std.text.join(others, ", ")}] } dans les réglages de ${h.who}"
+}
+
+/// The faults of the keys, for the device that has them: a keyboard, or a gamepad.
+pub fn key_faults(k: Keys, d: Device) -> Vec<Finding> {
+    let out = Vec.new<Finding>()
+    if d.touch { return out }
+    for c in k.clashes() {
+        if pad_key(c.key) != d.pad { continue }
+        let code = "touches.${c.key}"
+        out.push(Finding { level: if c.near { .Look } else { .Middle }, rule: "Touches", code, key: "$code|${c.near}", each: [], device: d.name.clone(), screen: "Jeu", paths: [], at: [], measure: c.measure(), want: "une touche fait une seule chose à la fois", fix: c.cure() })
+    }
+    out
+}
+
+// ---- The quick answer ----
+
+priv fn when_word(w: When) -> str { match w { .Always => "toujours", .Sometimes => "parfois", .Near => "près d'un objet" } }
+
+pub fn keys_text(name: str, k: Keys, covers: Vec<Cover>) -> str {
+    let all = k.clashes()
+    let sure = [c.clone() for c in all if !c.near]
+    let out = "$name : ${if sure.is_empty() { "aucune touche prise deux fois" } else { "${sure.len()} ${if sure.len() > 1 { "touches prises" } else { "touche prise" }} deux fois" }}${if covers.is_empty() { "" } else { ", ${covers.len()} ${if covers.len() > 1 { "boutons" } else { "bouton" }} sur un autre" }}\n"
+    for c in all { out.push("\n${if c.near { "à regarder" } else { "moyen" }} · ${c.measure()}\n  correction : ${c.cure()}\n") }
+    for c in covers { out.push("\ngrave · ${c.measure()}\n  correction : ${c.cure()}\n") }
+    out.push("\nQui écoute quoi\n")
+    let n: u64 = 0
+    while n < k.all.len() {
+        let key = k.all[n].key.clone()
+        let parts = Vec.new<str>()
+        while n < k.all.len() && k.all[n].key == key { let h = k.all[n]; parts.push("${h.named()} ${when_word(h.when)}"); n += 1 }
+        out.push("  $key : ${std.text.join(parts, ", ")}\n")
+    }
+    out.push("\n« parfois » : seulement fenêtre ouverte, dans un mode ou pendant une manche.\n")
+    out
+}
+pub fn keys_json(name: str, k: Keys, covers: Vec<Cover>, only: Vec<str>) -> str {
+    let rows = Vec.new<str>()
+    for c in k.clashes() {
+        if !only.is_empty() { let mine = false; for h in c.all { if only.contains(h.who) { mine = true } }; if !mine { continue } }
+        let who = Vec.new<str>()
+        for h in c.all { who.push("{\"qui\":${std.json.encode(h.who)},\"reglage\":${std.json.encode(h.place)},\"ou\":${std.json.encode("${h.file}:${h.line}")}}") }
+        rows.push("\n{\"touche\":${std.json.encode(c.key)},\"niveau\":${std.json.encode(if c.near { "à regarder" } else { "moyen" })},\"qui\":[${std.text.join(who, ",")}],\"libre\":${std.json.encode(c.free)},\"mesure\":${std.json.encode(c.measure())},\"correction\":${std.json.encode(c.cure())}}")
+    }
+    let over = Vec.new<str>()
+    for c in covers {
+        if !only.is_empty() && !only.contains(c.a.who) && !only.contains(c.b.who) { continue }
+        over.push("\n{\"boutons\":[${std.json.encode(c.a.path)},${std.json.encode(c.b.path)}],\"ou\":${std.json.encode(c.b.file)},\"place\":${std.json.encode(c.place)},\"mesure\":${std.json.encode(c.measure())},\"correction\":${std.json.encode(c.cure())}}")
+    }
+    "{\"ok\":${rows.is_empty() && over.is_empty()},\"game\":${std.json.encode(name)},\"touches\":[${std.text.join(rows, ",")}],\"boutons\":[${std.text.join(over, ",")}]}\n"
+}
