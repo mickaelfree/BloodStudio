@@ -128,7 +128,7 @@ Un nom, où il travaille (serveur, joueur, partagé), ce qu'il fait au départ :
 
 ### L'historique
 
-Chaque chose par son nom : « Prix de Bonne hache : 600 → 900 », « Souche et 9 de plus déplacés », « Style : Pirate ». Une touche sur une ligne ramène le jeu à ce moment ; les lignes d'après restent au-dessus, plus pâles, et y repartent d'une touche.
+Chaque chose par son nom : « Prix de Bonne hache : 600 → 900 », « Souche et 9 de plus déplacés », « Style : Pirate ». Une touche sur une ligne ramène le jeu à ce moment ; les lignes d'après restent au-dessus, plus pâles, et y repartent d'une touche. « Plus loin : encore N » montre la suite. Les noms sont ceux du jeu, accents compris, et un script enregistré dans la fenêtre y est : « Script Porte modifié ».
 
 ### Chercher une commande
 
@@ -451,7 +451,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 - Un bloc ajouté dans la main se voit avec la forme d'un objet déjà posé ; un modèle courbe jamais posé se voit comme une boîte.
 - Pas de macOS ni de Windows.
 - Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
-- Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
+- Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, l'historique de chaque frappe vit tant que le script reste ouvert ; ensuite, `studio undo` rend un enregistrement à la fois.
 - La ligne de Blood d'une erreur en marche est retrouvée par les mots de la ligne de Luau. Sans ressemblance suffisante, la ligne de Luau est dite, et rien n'est marqué.
 - Une flèche qui vient droit vers l'œil ne se montre pas : tourner la vue la rend.
 - Le sol d'une ligne ou d'un semis est vu d'en haut, depuis le départ : sous un toit ou dans une grotte, des places manquent.
@@ -459,9 +459,9 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 - Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
-- L'historique montre seize lignes au plus ; revenir plus loin se fait par Annuler. Un script écrit dans la fenêtre n'y est pas.
+- L'historique lit les 400 derniers événements ; au-delà, `studio undo`.
 - Le cadre juge sur ce qui se voit : un objet caché derrière un mur n'est pas pris. Un bloc plat de trois studs ou plus compte pour du sol.
-- Les noms de l'historique viennent des noms courts des fichiers : les accents y manquent.
+- Dans l'historique, une chose sans nom écrit dans les réglages garde le nom court de son fichier, sans accents.
 
 ## Preuves
 
