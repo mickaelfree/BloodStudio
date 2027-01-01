@@ -68,6 +68,8 @@ Une ligne `pays` suffit : les niveaux vont alors sur une carte où l'on choisit,
 
 Réglages du saut, du bord pardonné, de l'appui en avance, de la caméra et des vies : `code/shared/CoteSettings.blood`. Changer `Body` sort de ce qui est prouvé.
 
+**Les graines** : vingt niveaux de difficulté 3 mis côte à côte avaient tous le même sol plat et le même secret, et 44 % de leurs fenêtres de douze carreaux se retrouvaient dans une autre graine. Le sol monte et descend, un morceau sur deux est en miroir quand il le peut, le secret a cinq cachettes : 7 %. Il faut 0,4 s par graine au lieu de 0,2. Ce qui se répète encore : quarante morceaux en tout, et la dernière épreuve est toujours la plus dure de son idée.
+
 ## Tes règles
 
 Pour un pouvoir, un objet, un ennemi, un décor ou un effet de plus, ne pas modifier `CoteMonde`, `CoteVue` ou `CoteEcran` : ils ne recevraient plus les corrections.
