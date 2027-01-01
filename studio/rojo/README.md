@@ -53,7 +53,35 @@ Un mot inconnu, une propriété ou une valeur inconnue, un type qui n'est pas ce
 BLOODSTUDIO_ROJO_CASES=DOSSIER blood test rojo -k hand
 ```
 
+## Prendre en main un jeu fait par quelqu'un d'autre : `studio reprise`
+
+```sh
+build/bloodstudio-rojo reprise JEU                       # une page ; --json pour un programme
+build/bloodstudio-rojo reprise parties JEU --write       # trois premières parties
+build/bloodstudio-rojo reprise rendre JEU PROJET --write # les scripts changés, dans les sources Rojo
+```
+
+`studio reprise …` fait la même chose une fois `a-brancher.patch` appliqué. `JEU` est un jeu importé ; pour la page seule, aussi un `.rbxl`, `.rbxlx`, `.rbxm`, `.rbxmx` ou un projet Rojo.
+
+**La page** dit ce que le jeu contient, ce qui démarre tout seul, ce que fait un joueur et quelle ligne répond, les messages entre joueur et serveur, la sauvegarde, puis les dix plus gros risques, chacun avec sa ligne et quoi faire. Elle lit l'arbre de chaque script, sans le jouer. Un nom est suivi dans un script (`local shop = game.ReplicatedStorage.Shop`), une fonction jusque dans un module ; ce qui n'est pas sûr n'accuse personne. Une page sans risque ne prouve pas un jeu sain : `studio robot` le joue.
+
+**Les parties** viennent d'essais, sur une copie : chaque objet touché, cliqué, chaque bouton et chaque touche que les scripts écoutent est essayé dans le simulateur ; l'action qui donne le plus est gardée, cinq fois de suite. Si aucune ne montre rien seule (trois portes, puis l'arrivée), toutes les autres passent d'abord, puis ce qui ne sert pas est enlevé. Une valeur attendue a été vue avec deux tirages différents. Une partie dit ce que le jeu fait aujourd'hui, pas ce qu'il devrait faire. `faults` donne les erreurs de scripts rencontrées. Un fichier `play/` déjà là n'est jamais remplacé.
+
+**Le retour** compare trois textes : celui de l'import, celui du jeu, celui du projet aujourd'hui. Seules les lignes changées sont écrites, avec les fins de ligne du fichier ; le reste garde ses octets. Un script neuf va dans le dossier de ses voisins. Un script changé des deux côtés arrête tout (code 2, rien n'est écrit). `left` dit ce qui ne revient pas : un objet changé par `changes/`, un module fait d'un `.json`, un script supprimé, les ajouts en Blood.
+
+| Fichier | Rôle |
+| --- | --- |
+| `known.blood` | lire un jeu, un fichier Roblox ou un projet : ses objets et l'arbre de chaque script |
+| `sense.blood` | ce que les scripts écoutent, envoient, sauvent ; quel objet un nom désigne |
+| `risks.blood`, `sheet.blood` | les risques ; la page |
+| `firsts.blood` | les parties essayées |
+| `back.blood` | le retour dans les sources Rojo |
+
+Limites des trois : un combat ou un saut n'est pas trouvé (le joueur ne s'approche pas d'un ennemi) ; un objet fabriqué par un script n'est pas touché ; un nom donné par un calcul n'est pas suivi.
+
+`a-brancher.patch` : ce qui manque hors de ce dossier. Il s'applique à la racine du dépôt avec `git apply` et se supprime ensuite.
+
 ## Limites
 
-- Rojo met à jour un jeu ouvert et récrit les sources ; ici, le projet est seulement lu.
+- Rojo met à jour un jeu ouvert et récrit les sources ; ici, seuls les scripts reviennent, par `reprise rendre`.
 - Un objet rangé dans une propriété `Content` d'un modèle est refusé.
