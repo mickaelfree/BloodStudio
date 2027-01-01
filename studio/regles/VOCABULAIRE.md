@@ -12,8 +12,8 @@ Pour `regles`, `comportements` et `dialogues` : la même chose s'écrit partout 
 | un texte à lire est entre guillemets | `message "Bonjour {joueur}"` ; aussi `« … »` |
 | `{joueur}`, `{vie}`, `{Or}` dans un texte | le nom du joueur, sa vie, sa monnaie |
 | majuscules et accents des **mots** : sans importance | `Degats 20` |
-| les **noms** du jeu s'écrivent comme dans le jeu | `Coffre`, pas `coffre` ; un article devant est permis : `le Coffre` |
-| un nom inconnu est une erreur, avec la ligne et le nom le plus proche | `ligne 3 : « Cofre » n'existe pas. Écrire « Coffre » ?` |
+| les **noms** sont ceux du jeu ; un article, une majuscule ou un `s` de trop passent s'il n'y a qu'un nom possible | `le coffre` est `Coffre` |
+| un nom inconnu est une erreur, avec la ligne et le nom le plus proche | `ligne 3 : « Cofre » n'est pas un objet de la carte. Écrire « Coffre » ?` |
 | un temps : nombre et unité | `30 s`, `2 min`, `0,5 s` |
 
 Seul un dialogue met le nom de qui parle devant `:` (`Mia : Bonjour`) ; il n'y a pas de guillemets à cet endroit.
