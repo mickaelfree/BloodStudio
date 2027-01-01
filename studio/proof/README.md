@@ -27,7 +27,20 @@ Chaque partie tourne dans son propre programme et son propre dossier, une par c�
 
 Ajouter une épreuve : une fonction qui s'arrête avec `must`, une ligne dans `PROOFS`, `parts_of` et `do_part` (`proofs.blood`), et au moins une faute dans `faults.blood`. Un test refuse une épreuve sans faute.
 
-Les tests de `blood test proof` lancent les parties courtes avec les sources du moment. `studio proof` prévient quand `build/studio` est plus vieux que ses sources.
+Les tests de `blood test proof` lancent les parties courtes avec les sources du moment. `studio proof` prévient quand un programme de `build/` est plus vieux que ses sources, et dit lequel refaire. Ce n'est qu'un avis, même avec `--strict` : le compilateur ne réécrit pas un programme que le changement ne touche pas.
+
+Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appelle.
+
+`convert` a besoin d'un faux Roblox : c'est `tests/cloud/witness`, en Blood, construit une fois dans `build/proofs/faux-roblox/`. Il n'écoute que sur `127.0.0.1`, avec une fausse clé. `judge` note les jeux sans le robot, puis avec un faux qui dit toujours la même chose ; les lignes de `studio next` y sont faites sans shell, et une forme inconnue est refusée.
+
+| Ancien script | Épreuve |
+| --- | --- |
+| `tests/studio_smoke.sh` | `studio proof smoke --strict` |
+| `tests/studio_kits.sh` | `studio proof kits --strict` |
+| `tests/studio_game.sh` | `studio proof game --strict` |
+| `tests/studio_context.sh` | `studio proof context --strict` (le script refaisait le studio d'abord : `studio proof build studio`) |
+| `tests/studio_convert.sh` | `studio proof convert --strict` |
+| `tests/studio_judge.sh` | `studio proof judge --strict` |
 
 ## L'audit
 

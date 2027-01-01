@@ -22,6 +22,9 @@ priv struct World {
     zero: str = "",
     late: i64 = 0,
     funnels: bool = true,
+    // Written in this file during the question about the votes: another program ends at that moment.
+    during: str = "",
+    during_text: str = "",
 }
 
 priv fn today_days() -> i64 needs { std.sys.Clock } { std.time.days_from_civil(std.time.utc(std.sys.Clock.wall()).date) }
@@ -132,7 +135,7 @@ priv fn route(mut w: World, method: str, target: str, key: str, body: str) -> (u
 }
 
 // One request, whole, then its answer. The connection closes.
-priv fn serve_one(mut w: World, fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn serve_one(mut w: World, fd: std.os.Fd) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
     let raw = std.bytes.Bytes.new()
     let (head, want) = (0u64, 0u64)
     while head == 0 || raw.len() < head + want {
@@ -151,6 +154,7 @@ priv fn serve_one(mut w: World, fd: std.os.Fd) needs { std.sys.Net } fails { std
     let first = lines[0].split(" ")
     let key = ""
     for line in lines { if std.text.lower(line).starts_with("x-api-key:") { key = line[10..line.len()].trim().clone() } }
+    if !w.during.is_empty() && first[1].starts_with("/v1/games/votes") { std.sys.write_text(w.during, w.during_text)? }
     let (status, more, body) = route(mut w, first[0], first[1], key, std.text.from_utf8_lossy(all[head..all.len()]))
     std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 $status X\r\nContent-Type: application/json\r\n${more}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"))?
 }
@@ -446,4 +450,80 @@ priv fn run_studio_at(verb: str, words: Vec<str>) -> (bool, str) needs { std.sys
     cmd.stdout = .Capture
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return (false, "$kind") }
     (match out.status { .Code { code } => code == 0, _ => false }, out.stdout.clone())
+}
+
+test "private figures that could not be read again keep their last values and their dates" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.keep(std.r#test.TempDir.with_prefix("studio-stats")?)
+        two_games(dir)?
+        let game = "$dir/Alpha"
+        let file = "$game/build/stats.json"
+        let w = world()
+        let day = day_text(w.yesterday - 1)
+        let asked: Vec<str> = [game.clone(), "--until", day.clone()]
+        assert ask_program(mut w, asked, TEST_KEY)?.code == 0
+        let first = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert list_at(first, "figures").len() == 11
+
+        // No key, then a key that is over, on another day: the same figures, and it is said.
+        for (key, code) in [("", 0u64), ("perimee", 2)] {
+            let s = ask_program(mut w, [game.clone()], key)?
+            let kept = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+            assert s.code == code
+            assert kept.get("figures")?.encode() == first.get("figures")?.encode()
+            assert text_at(kept, "to") == day && text_at(kept, "note").contains("au $day, pas relus cette fois")
+            assert list_at(kept, "missing").len() == code / 2 && list_at(kept, "now").len() == 5
+            assert std.sys.Fs.read_text("$game/build/metrics.json")?.contains("\"DailyRevenue\"")
+            assert list_at(heard(ask_program(mut w, [game.clone(), "--offline"], "")?)?.get("roblox")?, "figures").len() == 11
+        }
+
+        // The quota stops after the first figure: the ten others stay, each with its own dates.
+        w.faults.push(Fault { at: "DailyRevenue", times: 9, status: 429, more: "Retry-After: 3600\r\n", body: "" })
+        assert ask_program(mut w, [game.clone()], TEST_KEY)?.code == 2
+        let mixed = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert list_at(mixed, "figures").len() == 11 && text_at(mixed, "to") == day_text(w.yesterday)
+        for f in list_at(mixed, "figures") { if text_at(f, "id") == "DailyActiveUsers" { assert text_at(f, "to") == day_text(w.yesterday) } else if text_at(f, "id") == "DailyRevenue" { assert text_at(f, "to") == day } }
+        assert text_at(mixed, "note").contains("Revenus de la période") && !text_at(mixed, "note").contains("Joueurs par jour")
+
+        // Each kept figure says when it was read; so do public ones, when the public page is down.
+        for f in list_at(mixed, "figures") { assert text_at(f, "read").is_empty() == (text_at(f, "id") == "DailyActiveUsers") }
+        w = world()
+        w.faults.push(Fault { at: "/v1/games/votes", times: 9, status: 500, more: "", body: "" })
+        assert ask_program(mut w, [game.clone()], TEST_KEY)?.code == 2
+        let down = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert list_at(down, "now").len() == 5 && text_at(down, "note").contains("Votes pour")
+        for f in list_at(down, "now") { assert text_at(f, "read").is_empty() == !text_at(f, "id").ends_with("_votes") }
+
+        // A figure that Roblox says to have no data for is read, and not kept.
+        w = World { empty: "DailyRevenue", ..world() }
+        assert ask_program(mut w, [game.clone()], TEST_KEY)?.code == 0
+        let less = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert list_at(less, "figures").len() == 10 && text_at(less, "note").is_empty()
+        // Still said without a key.
+        assert ask_program(mut w, [game.clone()], "")?.code == 0
+        assert std.sys.Fs.read_text(file)?.contains("\"empty\":[\"DailyRevenue\"]")
+
+        // Another game on Roblox: nothing of the old one.
+        w = World { moves_after: 0, ..world() }
+        assert ask_program(mut w, [game.clone()], "")?.code == 0
+        let other = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert text_at(other, "universe") == "911" && list_at(other, "figures").is_empty()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a studio make that ends during the questions keeps its new measures" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.keep(std.r#test.TempDir.with_prefix("studio-stats")?)
+        two_games(dir)?
+        let file = "$dir/Alpha/build/metrics.json"
+        std.sys.Fs.make_dir_all("$dir/Alpha/build")?
+        std.sys.write_text(file, "{\"plays_passed\":1,\"media_files\":4}\n")?
+        let w = World { during: file.clone(), during_text: "{\"plays_passed\":0,\"media_files\":0}\n", ..world() }
+        assert ask_program(mut w, ["$dir/Alpha"], TEST_KEY)?.code == 0
+        let now = std.json.Value.parse(std.sys.Fs.read_text(file)?)?
+        assert number_at(now, "plays_passed") == .Some(0.0) && number_at(now, "media_files") == .Some(0.0)
+        assert list_at(now.get("roblox")?, "figures").len() == 11
+        std.sys.Fs.remove_tree(dir)?
+    }
 }

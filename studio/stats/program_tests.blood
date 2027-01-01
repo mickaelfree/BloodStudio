@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The real program and the real curl against the fake Roblox of fake_tests.blood.
+namespace stats
+
+// One run. `url` replaces the address of the fake server.
+priv struct Act { plan: Scenario, words: Vec<str> = [], key: str = KEY, url: Option<str> = Option.None, wait: u64 = 60 }
+
+priv struct Scene { ran: proof.Ran, seen: Seen, json: std.json.Value }
+
+priv const PAGE: str = "<!doctype html>\n<h1>Mine</h1>\n<dl></dl>\n<h2>Parties simulées</h2>\n<p>fin</p>\n</html>\n"
+priv const METRICS: str = "{\"place_bytes\":12345678901234567890,\"plays\":1}\n"
+
+// A game that `studio make` has just left.
+priv fn fresh(dir: str, place: str) needs { std.sys.Fs } fails { proof.Stop } {
+    try {
+        if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+        std.sys.Fs.make_dir_all("$dir/build")?
+    } catch { std.sys.IoError { path, kind } => fail proof.Stop { why: "$path: $kind" } }
+    proof.write("$dir/studio.game", "name Mine\n${if place.is_empty() { "" } else { "place $place\n" }}")?
+    proof.write("$dir/build/metrics.json", METRICS)?
+    proof.write("$dir/build/Mine.html", PAGE)?
+}
+
+priv fn act(bin: str, dir: str, a: Act) -> Scene needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    let (ran, seen) = try {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => 0 }
+        // The proxies lead nowhere: the test address must not use them.
+        let words: Vec<str> = ["env", "-u", "no_proxy", "-u", "NO_PROXY", "http_proxy=http://127.0.0.1:9", "https_proxy=http://127.0.0.1:9", "HTTPS_PROXY=http://127.0.0.1:9",
+            "ROBLOX_API_KEY=${a.key}", "STUDIO_ROBLOX_URL=${a.url ?? "http://127.0.0.1:$port"}", "STUDIO_STATS_WAIT=${a.wait}", bin.clone(), "stats", dir.clone()]
+        for w in a.words { words.push(w.clone()) }
+        let out = scope {
+            let server = fork { try serve(listener, a.plan) }
+            let ran = proof.run(words, 90)
+            let _ = hang_up(port)
+            (ran, std.tasks.Task.join(move server))
+        }
+        std.sys.Net.close_quiet(move listener)
+        out
+    } catch { std.sys.IoError { path, kind } => fail proof.Stop { why: "$path: $kind" } }
+    let .Ok(.Ok(watched)) = move seen else { fail proof.Stop { why: "the fake server stopped" } }
+    proof.must(!watched.leak, "the key is in the arguments of curl")?
+    proof.must(!"${ran.out}${ran.err}".contains("signs%5f3a"), "the key is in the answer")?
+    for f in proof.files_under(dir, []) { proof.must(!proof.read("$dir/$f")?.contains("signs%5f3a"), "the key is in $f")? }
+    let json = std.json.Value.parse(ran.out) catch { _ => fail proof.Stop { why: "not JSON: ${ran.out}${ran.err}" } }
+    Scene { ran: move ran, seen: move watched, json }
+}
+
+// All the figures of one part: "public" or "private".
+priv fn part(s: Scene, name: str) -> Vec<std.json.Value> {
+    let .Some(all) = s.json.get_view("roblox") else { return [] }
+    list_at(all, if name == "public" { "now" } else { "figures" })
+}
+
+priv fn value(s: Scene, id: str, field: str) -> str {
+    for name in ["public", "private"] { for f in part(s, name) { if text_at(f, "id") == id { if f.get_view(field) is .Some(v) { return v.encode() } } } }
+    ""
+}
+
+priv fn expect(s: Scene, code: u64, open: u64, closed: u64) fails { proof.Stop } {
+    let found = "status ${s.ran.code}, ${part(s, "public").len()} public, ${part(s, "private").len()} private"
+    proof.must(found == "status $code, $open public, $closed private", "expected status $code, $open public, $closed private: $found: ${s.ran.out}")?
+}
+
+priv fn has(text: str, words: str) fails { proof.Stop } { proof.must(text.contains(words), "missing « $words » in: $text")? }
+
+priv fn same(what: str, got: str, want: str) fails { proof.Stop } { proof.must(got == want, "$what: $got instead of $want")? }
+
+// The files of the game are as `studio make` left them.
+priv fn untouched(dir: str) needs { std.sys.Fs } fails { proof.Stop } {
+    proof.must(proof.read("$dir/build/metrics.json")? == METRICS && proof.read("$dir/build/Mine.html")? == PAGE, "the files of the game changed")?
+    proof.must(!(std.sys.Fs.exists("$dir/build/stats.json") ?? true), "stats.json was written")?
+}
+
+priv fn success(bin: str, dir: str) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    fresh(dir, "123456")?
+    let s = act(bin, dir, Act { plan: Scenario {} })?
+    expect(s, 0, 5, 11)?
+    proof.must(s.seen.curls > 0, "the arguments of curl were never looked at")?
+    same("visits", value(s, "visits", "value"), "1234567")?
+    // Nobody is connected: a real zero, shown as one.
+    same("playing", value(s, "playing", "value"), "0")?
+    same("players", "${value(s, "DailyActiveUsers", "value")} ${value(s, "DailyActiveUsers", "before")} ${value(s, "DailyActiveUsers", "change_percent")} ${value(s, "DailyActiveUsers", "days")}", "1500.0 1000.0 50 7")?
+    same("revenue", "${value(s, "DailyRevenue", "value")} ${value(s, "DailyRevenue", "before")}", "2100.0 1400.0")?
+    same("average", value(s, "AverageRevenuePerUser", "value"), "0.2")?
+    same("to look at", "${value(s, "ForwardD1Retention", "look")} ${value(s, "ClientMemoryUsageP90", "look")} ${value(s, "DailyActiveUsers", "look")}", "true true ")?
+    // Public pages without the key, questions with it, and nothing that writes.
+    let (open, closed, other) = (0u64, 0u64, 0u64)
+    for a in s.seen.asked {
+        if a.method == "GET" && a.key.is_empty() { open += 1 }
+        else if a.method == "POST" && a.path == "/analytics-query-api/v1/universes/777/metrics" { closed += 1 }
+        else { other += 1 }
+    }
+    same("requests", "$open $closed $other", "4 11 0")?
+
+    let metrics = proof.read("$dir/build/metrics.json")?
+    has(metrics, "{\"place_bytes\":12345678901234567890,\"plays\":1,\"roblox\":{\"origin\":\"essai\"")?
+    let page = proof.read("$dir/build/Mine.html")?
+    for words in ["Chiffres publics", "Chiffres privés du créateur", "ce ne sont pas de vrais joueurs", "<dt>Joueurs en ce moment</dt><dd>0</dd>", "à regarder", "<p>fin</p>", "(UTC)"] { has(page, words)? }
+
+    // After a new `studio make`, the last figures come back without Roblox.
+    proof.write("$dir/build/metrics.json", METRICS)?
+    proof.write("$dir/build/Mine.html", PAGE)?
+    let again = act(bin, dir, Act { plan: Scenario {}, words: ["--offline"], key: "", url: .Some("http://example.com") })?
+    expect(again, 0, 5, 11)?
+    same("asked offline", "${again.seen.asked.len()}", "0")?
+    proof.must(proof.read("$dir/build/metrics.json")? == metrics && proof.read("$dir/build/Mine.html")? == page, "--offline gives other files")?
+    same("one part in the page", "${proof.times(page, OPEN)}", "1")?
+
+    // The private figures cannot be read today: the last ones stay, with their time.
+    let kept = proof.read("$dir/build/stats.json")?.replace("\"private_read\":\"2", "\"private_read\":\"1")
+    proof.write("$dir/build/stats.json", kept)?
+    let old = act(bin, dir, Act { plan: Scenario {}, key: "other" })?
+    expect(old, 2, 5, 11)?
+    has(old.ran.out, "\"private_read\":\"1")?
+    has(old.ran.out, "Clé refusée")?
+    same("one refused question is enough", "${requests(old.seen, "POST")}", "1")?
+    // They are never given to another place.
+    proof.write("$dir/studio.game", "name Mine\nplace 403403\n")?
+    has(act(bin, dir, Act { plan: Scenario {}, words: ["--offline"] })?.ran.out, "autre place")?
+    expect(act(bin, dir, Act { plan: Scenario {} })?, 2, 5, 0)?
+}
+
+priv fn periods(bin: str, dir: str) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    let yesterday = std.time.days_from_civil(std.time.utc(std.sys.Clock.wall()).date) - 1
+    fresh(dir, "123456")?
+    // Around a version: the seven days up to this one, and the seven before.
+    let day = day_text(yesterday - 4)
+    let s = act(bin, dir, Act { plan: Scenario {}, words: ["--until", day.clone()] })?
+    expect(s, 0, 5, 11)?
+    same("ends", "${value(s, "DailyActiveUsers", "to")} ${value(s, "ForwardD1Retention", "to")} ${value(s, "ForwardD7Retention", "to")}", "\"$day\" \"$day\" \"${day_text(yesterday - 7)}\"")?
+    let long = act(bin, dir, Act { plan: Scenario {}, words: ["--days", "14"] })?
+    expect(long, 0, 5, 11)?
+    same("fourteen days", value(long, "DailyRevenue", "before"), "2800.0")?
+    let past = act(bin, dir, Act { plan: Scenario {}, words: ["--until", day_text(yesterday - 300)] })?
+    expect(past, 0, 5, 8)?
+    has(past.ran.out, "28 jours")?
+    has(act(bin, dir, Act { plan: Scenario {}, words: ["--until", day_text(yesterday + 1)] })?.ran.out, "dernier jour complet")?
+
+    // Long computations; no day at all; days worth zero; the last days not ready.
+    let slow = act(bin, dir, Act { plan: Scenario { polls: 2 } })?
+    expect(slow, 0, 5, 11)?
+    same("asked again", "${requests(slow.seen, "GET /analytics")}", "22")?
+    let empty = act(bin, dir, Act { plan: Scenario { empty: "DailyRevenue" } })?
+    expect(empty, 0, 5, 10)?
+    has(empty.ran.out, "\"empty\":[\"DailyRevenue\"]")?
+    has(proof.read("$dir/build/Mine.html")?, "Pas encore de données : Revenus de la période")?
+    let zero = act(bin, dir, Act { plan: Scenario { zero: "DailyRevenue" } })?
+    expect(zero, 0, 5, 11)?
+    same("a real zero", "${value(zero, "DailyRevenue", "value")} ${value(zero, "DailyRevenue", "days")} ${value(zero, "DailyRevenue", "change_percent")}", "0.0 7 ")?
+    has(proof.read("$dir/build/Mine.html")?, "<dt>Revenus de la période</dt><dd>0</dd>")?
+    let late = act(bin, dir, Act { plan: Scenario { late: "DailyActiveUsers" } })?
+    same("late days", "${value(late, "DailyActiveUsers", "days")} ${value(late, "DailyActiveUsers", "latest")}", "5 \"${day_text(yesterday - 2)}\"")?
+    has(proof.read("$dir/build/Mine.html")?, "incomplet : dernier jour reçu")?
+
+    fresh(dir, "123456")?
+    let open = act(bin, dir, Act { plan: Scenario {}, key: "" })?
+    expect(open, 0, 5, 0)?
+    has(open.ran.out, "sans clé dans ROBLOX_API_KEY")?
+    same("no question without a key", "${requests(open.seen, "analytics")}", "0")?
+
+    // The place goes to another game while it is read.
+    fresh(dir, "123456")?
+    has(act(bin, dir, Act { plan: Scenario { moves: true } })?.ran.out, "a changé pendant la lecture")?
+    untouched(dir)?
+
+    // A game without a place yet, then given one.
+    fresh(dir, "")?
+    has(act(bin, dir, Act { plan: Scenario {} })?.ran.out, "Place ID")?
+    expect(act(bin, dir, Act { plan: Scenario {}, words: ["123456"] })?, 0, 5, 11)?
+}
+
+priv fn orders(bin: str, dir: str) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    fresh(dir, "123456")?
+    for (words, why) in [("--days 0", "1 à 14"), ("--until 2026-02-30", "un jour comme"), ("--what", "usage"), ("999", "suit la place 123456"), ("--offline", "aucun chiffre gardé")] {
+        let s = act(bin, dir, Act { plan: Scenario {}, words: words.split(" ") })?
+        proof.must(s.ran.code == 2 && s.seen.asked.is_empty(), "$words: ${s.ran.out}")?
+        has(s.ran.out, why)?
+    }
+    for url in ["http://example.com", "http://127.0.0.1:80@example.com", "https://127.0.0.1:80", ""] { has(act(bin, dir, Act { plan: Scenario {}, url: .Some(url.clone()) })?.ran.out, "STUDIO_ROBLOX_URL")? }
+    has(act(bin, dir, Act { plan: Scenario {}, key: "a b" })?.ran.out, "clé valide")?
+    // Nobody listens there.
+    has(act(bin, dir, Act { plan: Scenario {}, url: .Some("http://127.0.0.1:9") })?.ran.out, "injoignable")?
+    untouched(dir)?
+    let bare = proof.run(["env", "PATH=/nowhere", "STUDIO_ROBLOX_URL=http://127.0.0.1:9", bin.clone(), "stats", dir.clone()], 20)
+    has(bare.out, "Installez curl")?
+    proof.write("$dir/build/metrics.json", "{\"a\":")?
+    let bad = act(bin, dir, Act { plan: Scenario {} })?
+    has(bad.ran.out, "abîmé")?
+    same("nothing asked", "${bad.seen.asked.len()}", "0")?
+    fresh(dir, "5")?
+    has(act(bin, dir, Act { plan: Scenario {} })?.ran.out, "n'existe pas")?
+    untouched(dir)?
+    fresh(dir, "403403")?
+    let no = act(bin, dir, Act { plan: Scenario {} })?
+    expect(no, 2, 5, 0)?
+    has(no.ran.out, "universe.analytics:read")?
+    has(no.ran.out, "No access with ***")?
+}
+
+priv struct Trouble { fault: Mishap, code: u64, open: u64, closed: u64, why: str, wait: u64 = 60 }
+
+priv fn troubles() -> Vec<Trouble> {
+    let users = "DailyActiveUsers"
+    let all: Vec<Trouble> = [
+        // Too many requests: wait as told, or stop there.
+        Trouble { fault: Mishap { at: users.clone(), times: 2, status: 429, retry: "1" }, code: 0, open: 5, closed: 11, why: "" },
+        Trouble { fault: Mishap { at: users.clone(), status: 429, retry: "3600" }, code: 2, open: 5, closed: 0, why: "Réessayez dans 3600 s" },
+        Trouble { fault: Mishap { at: "votes", status: 503 }, code: 0, open: 5, closed: 11, why: "" },
+        Trouble { fault: Mishap { at: "votes", status: 500 }, code: 2, open: 3, closed: 11, why: "en panne" },
+        // Slow, or cut.
+        Trouble { fault: Mishap { at: users.clone(), wait: 3 }, code: 2, open: 5, closed: 0, why: "trop lent", wait: 2 },
+        Trouble { fault: Mishap { at: users.clone(), cut: true }, code: 2, open: 5, closed: 10, why: "coupée" },
+        Trouble { fault: Mishap { at: "/universe", cut: true }, code: 2, open: 0, closed: 0, why: "coupée" },
+        Trouble { fault: Mishap { at: "/universe", status: 302 }, code: 2, open: 0, closed: 0, why: "pas été suivie" },
+        // One figure refused: the others stay, and the page stays safe.
+        Trouble { fault: Mishap { at: users.clone(), status: 400, body: .Some("{\"error\":{\"code\":2001,\"message\":\"<script>no</script>\"}}") }, code: 2, open: 5, closed: 10, why: "<script>no" },
+        Trouble { fault: Mishap { at: users.clone(), status: 200, body: .Some("{\"done\":true,\"error\":{\"code\":1,\"message\":\"Too big\"}}") }, code: 2, open: 5, closed: 10, why: "Too big" },
+        // Public figures of another game.
+        Trouble { fault: Mishap { at: "/v1/games?", status: 200, body: .Some("{\"data\":[{\"id\":1,\"visits\":5}]}") }, code: 2, open: 2, closed: 11, why: "incompréhensible" },
+    ]
+    for body in ["", "[]", "{}", "null", "{\"done\":true}", "{\"done\":false,\"path\":\"v1/universes/1/operations/metrics/x\"}", "{\"done\":false,\"path\":\"v1/universes/777/operations/metrics/../../x\"}",
+        "{\"done\":true,\"path\":\"universes/778/operations/metrics/x\",\"response\":{\"values\":[]}}", "{\"done\":true,\"response\":{\"values\":[{\"dataPoints\":[{\"time\":\"hier\",\"value\":1}]}]}}", "{\"done\":true,\"response\":{\"values\":[{},{}]}}"] {
+        all.push(Trouble { fault: Mishap { at: users.clone(), status: 200, body: .Some(body.clone()) }, code: 2, open: 5, closed: 10, why: "incompréhensible" })
+    }
+    all
+}
+
+priv fn trouble(bin: str, dir: str, t: Trouble) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    fresh(dir, "123456")?
+    let s = act(bin, dir, Act { plan: Scenario { faults: [t.fault.clone()] }, wait: t.wait })?
+    expect(s, t.code, t.open, t.closed)?
+    has(s.ran.out, t.why)?
+    if t.open + t.closed == 0 { untouched(dir)? } else { proof.must(!proof.read("$dir/build/Mine.html")?.contains("<script>"), "a script is in the page")? }
+}
+
+priv fn program() -> str needs { std.sys.Fs, std.sys.Env } { std.sys.Fs.resolve("${proof.build_dir()}/bloodstudio-stats") ?? "build/bloodstudio-stats is missing: bash tools/build-tools.sh stats" }
+
+// One scene, with the program of build/ and a folder of its own. Empty when it passes.
+priv fn scene(bin: str, home: str, i: u64) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let dir = "$home/$i"
+    try {
+        match i { 0 => success(bin, dir)?, 1 => periods(bin, dir)?, 2 => orders(bin, dir)?, _ => trouble(bin, dir, troubles()[i - 3])? }
+        ""
+    } catch { proof.Stop { why } => "scene $i: $why" }
+}
+
+priv fn scenes(first: u64, end: u64) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("studio-stats")?
+    let (bin, home) = (program(), temp.path().clone())
+    let all = [i for i in first..end]
+    let told = std.tasks.par_map(all, { i => scene(bin, home, i) })
+    temp.close()?
+    std.text.join([one.clone() for one in told if !one.is_empty()], "\n")
+}
+
+test "a whole reading, kept figures, and another place" { provide { std.sys.Host, std.tasks.PoolTasks } { assert scenes(0, 1)? == "" } }
+test "periods, zeros, late days and a place that moves" { provide { std.sys.Host, std.tasks.PoolTasks } { assert scenes(1, 2)? == "" } }
+test "wrong orders ask nothing and change nothing" { provide { std.sys.Host, std.tasks.PoolTasks } { assert scenes(2, 3)? == "" } }
+test "each trouble of the network leaves the other figures" { provide { std.sys.Host, std.tasks.PoolTasks } { assert scenes(3, troubles().len() + 3)? == "" } }
