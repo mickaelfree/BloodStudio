@@ -44,6 +44,17 @@ build/studio undo games/Mine                                              # tout
 - `rotate` tourne chaque objet sur lui-même, autour de la verticale ; un modèle reçu de Roblox tourne en entier, sur son pivot ou son milieu.
 - Une couleur est `#RRGGBB`, ou un mot : `rouge`, `bleu`, `red`… les mêmes que dans une fiche.
 
+Temps, programme entier, le meilleur de sept (cinq pour une écriture), sur une machine de 4 cœurs occupée par d'autres épreuves (charge 12) :
+
+| 10 000 objets | Jeu d'ici | Jeu reçu |
+| --- | --- | --- |
+| `query --nom Souche` | 26 ms | 32 ms |
+| `change`, un objet, montré | 98 ms | 72 ms |
+| `change --write`, un petit groupe | 112 ms | 96 ms |
+| `change`, 5 000 objets, montré | 110 ms | 182 ms |
+
+Ce qui dépasse 100 ms : toute la carte est relue avec le vrai lecteur après le changement, pour prouver que les autres objets n'ont pas bougé, et chaque fichier est résumé pour la révision. Dans une carte `.pieces`, un écran ou une piste (`arc`, `ahead`), un groupe se fait encore objet par objet : environ 4 ms chacun pour 1 500 objets, soit 6 s pour tous.
+
 ### La révision prise toute seule
 
 Sans `--at`, `--write` passe si **personne d'autre n'a écrit** depuis la dernière lecture de ce `--by` : un `query`, un `state`, un aperçu, ou sa dernière écriture. Sinon `REVISION_NEEDED`, qui dit qui a écrit et quoi relire ; rien n'est écrit. Un fichier changé à la main compte comme quelqu'un d'autre. Un refus ne compte pas comme une lecture. Chaque agent doit donc donner son nom, par `--by` ou `STUDIO_BY` : sans nom, tous sont la même personne. Les lectures sont dans `.studio/reads/`.
