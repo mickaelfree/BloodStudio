@@ -141,6 +141,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `cadeau-repete` | grave | ce qui s'annonce « du jour » est donné trois fois dans la même visite |
 | `progres-perdu` | grave, à regarder | un score plus bas au retour ; grave s'il sert à payer ou si rien n'est gardé |
 | `retour-double` | grave | ce que le joueur possède augmente parce qu'il est parti et revenu |
+| `recu-repaye` | grave | Roblox renvoie le même reçu (même `PurchaseId`), et le joueur est servi une deuxième fois |
 | `bloque` `ressource-absente` | grave | plus rien à gagner alors qu'il reste à acheter ; une monnaie que rien ne donne ; un prix à plus de 5000 heures ; ou rien à faire, même si un score monte seul ; la carte n'a jamais eu d'objet |
 | `carte-vide` | grave, à regarder | aucun sol, ou seulement le bloc d'arrivée |
 | `zone-jamais-atteinte` | grave, à regarder | un sol où l'on ne peut pas aller ; grave s'il porte un objet |
