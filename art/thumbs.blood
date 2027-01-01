@@ -163,32 +163,72 @@ priv fn fixture_response() -> str needs { std.sys.Env, std.sys.Fs } fails { Fail
     }
 }
 
-priv fn curl_post(url: str, header_name: str, key: str, body: str, out: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Fail } {
-    let cfg = "${out}.curl"
-    let payload = "${out}.json"
-    std.sys.write_text(payload, body) catch { std.sys.IoError { .. } => { fail Fail { reason: "cannot write request body" } } }
-    std.sys.write_text(cfg, "header = \"$header_name: $key\"\nheader = \"Content-Type: application/json\"\n") catch {
-        std.sys.IoError { .. } => { fail Fail { reason: "cannot write curl config" } }
+priv const KEYS: [str; 2] = ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+priv const MOST: u64 = 100_000_000
+
+/// Where the provider is. A test gives a false one, on this machine only.
+priv fn provider_url(real: str) -> str needs { std.sys.Env } fails { Fail } {
+    let given = env_key("BLOODSTUDIO_THUMBS_URL")
+    if given == "" { return real.clone() }
+    let start = "http://127.0.0.1:"
+    let port = if given.starts_with(start) { std.num.parse_u64(given[start.len()..given.len()]) ?? 0 } else { 0 }
+    if port == 0 || port > 65535 { fail Fail { reason: "BLOODSTUDIO_THUMBS_URL must be http://127.0.0.1:PORT" } }
+    "$start$port/"
+}
+
+priv fn option(mut out: str, name: str, value: str) {
+    out.push("$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+}
+
+// The key goes to curl through its standard input: never in arguments, in its environment
+// or on the disk. Nothing else is written either. No redirect is followed.
+priv fn curl_post(url: str, header_name: str, key: str, body: str) -> str needs { std.sys.Env, std.sys.Process } fails { Fail } {
+    for b in std.bytes.of_str(key) { if b < 32 || b > 126 { fail Fail { reason: "the key of the provider must be visible ASCII signs" } } }
+    let config = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
+    option(mut config, "proto", if url.starts_with("https://") { "=https" } else { "=http" })
+    if url.starts_with("http://") { option(mut config, "noproxy", "127.0.0.1") }
+    option(mut config, "connect-timeout", "15")
+    option(mut config, "max-time", "180")
+    option(mut config, "max-filesize", "$MOST")
+    option(mut config, "url", url)
+    option(mut config, "header", "$header_name: $key")
+    option(mut config, "header", "Content-Type: application/json")
+    option(mut config, "header", "Expect:")
+    option(mut config, "data-raw", body)
+    let cmd = std.sys.argv_command(["curl", "-q", "-K", "-"])
+    cmd.env = .Some(["$k=$v" for (k, v) in std.sys.Env.vars() if !KEYS.to_vec().contains(k)])
+    let raw = std.bytes.Bytes.new()
+    let code: u64 = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let _ = try { child.write_all(std.bytes.of_str(config))? }
+        child.close_stdin()
+        let fits = try { while raw.len() <= MOST + 65536 && child.read_stdout_some(mut raw)? > 0 {}; raw.len() <= MOST + 65536 } catch { std.sys.IoError { .. } => false }
+        if !fits { std.sys.IoChild.abort(move child); 63 } else { match std.sys.IoChild.close_exit(move child)? { .Code { code } => code.to_u64(), _ => 255 } }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Fail { reason: "curl is missing: install it to call the provider" },
+        std.sys.IoError { kind, .. } => fail Fail { reason: "curl failed ($kind)" },
     }
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-q")
-    std.sys.arg(mut cmd, "--silent")
-    std.sys.arg(mut cmd, "--show-error")
-    std.sys.arg(mut cmd, "--max-time")
-    std.sys.arg(mut cmd, "180")
-    std.sys.arg(mut cmd, "--config")
-    std.sys.arg(mut cmd, cfg)
-    std.sys.arg(mut cmd, "--data-binary")
-    std.sys.arg(mut cmd, "@$payload")
-    std.sys.arg(mut cmd, "--output")
-    std.sys.arg(mut cmd, out)
-    std.sys.arg(mut cmd, url)
-    std.sys.timeout(mut cmd, 180000000000)
-    let result = std.sys.Process.run(cmd) catch {
-        _ => { fail Fail { reason: "curl failed" } }
+    if code != 0 { fail Fail { reason: if code == 28 { "the provider is too slow" } else { "curl failed ($code)" } } }
+    answer_text(raw)?
+}
+
+// The body of an answer written as `curl --include` does.
+priv fn answer_text(raw: [u8]) -> str fails { Fail } {
+    let at: u64 = 0
+    // A server may say "wait" first.
+    for _ in 0..5 {
+        let end = std.bytes.find(raw, at, raw.len(), "\r\n\r\n")
+        if end == raw.len() { break }
+        let words = std.text.split_whitespace(std.text.from_utf8_lossy(raw[at..end]))
+        if words.len() < 2 || !words[0].starts_with("HTTP/") { break }
+        let status = std.num.parse_u64(words[1]) ?? 0
+        at = end + 4
+        if status < 200 { continue }
+        // Its body could repeat the key: it is not shown.
+        if status >= 300 { fail Fail { reason: "the provider answers $status" } }
+        return std.text.from_utf8_lossy(raw[at..raw.len()])
     }
-    if result.stdout != "" { }
-    std.sys.Fs.read_text(out) catch { _ => { fail Fail { reason: "empty provider response" } } }
+    fail Fail { reason: "empty provider response" }
 }
 
 priv fn extract_b64(engine: str, doc: str) -> str fails { Fail } {
@@ -257,7 +297,7 @@ pub fn generate(kind: str, name: str, genre: str, core_loop: str, provider: str,
         }
         let header = if engine == "gemini" { "x-goog-api-key" } else { "Authorization" }
         let token = if engine == "gemini" { key } else { "Bearer $key" }
-        curl_post(url, header, token, body, "${out}.response.json")?
+        curl_post(provider_url(url)?, header, token, body)?
     }
     let encoded = extract_b64(engine, raw)?
     let bytes = std.enc.base64_decode_vec(encoded, .Standard) catch {

@@ -26,7 +26,6 @@ La clé vient de [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle
 - `unknown: true` : la modification a peut-être eu lieu. Vérifier avec `latest` avant de recommencer.
 - Aucune redirection n'est suivie. Un fichier vient seulement de `https://*.rbxcdn.com` ou `https://*.roblox.com`.
 - Avec `curl`, l'envoi passe par `sh`, pour donner à `curl` ses options et le fichier sur deux tuyaux. Il ne marche donc pas sous Windows sans `sh`. Le programme Blood n'a pas besoin de `sh`.
-- L'attente entre deux lectures lance la commande `sleep`, par les deux voies.
 
 `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT`, ou `https://127.0.0.1:PORT`, vise le faux Roblox de [`tests/cloud`](../../tests/cloud/README.md). Une autre valeur est refusée.
 

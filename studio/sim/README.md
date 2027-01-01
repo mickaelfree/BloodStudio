@@ -66,14 +66,21 @@ images 144                            première ligne seulement : les écrans fo
 close                                 le serveur s'arrête : les fonctions de BindToClose sont appelées
 datastore fail 3                      les 3 prochains appels au DataStore échouent (0 : plus aucun)
 datastore slow 2                      chaque appel au DataStore prend 2 secondes (0 : tout de suite)
+config prix 50                        une valeur changée en ligne (ConfigService) ; `-` la retire ; nombre, true, texte ou JSON
+config off                            Roblox ne répond plus aux configs ; `config on` : il répond de nouveau
 policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
 ```
 
-`datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+`date`, `datastore`, `config` et `policy` ne prennent pas de temps. `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
 
-Pour un jeu existant seulement :
+Pour un jeu existant seulement (tout jeu fait par `studio new` ou `studio game` en est un) :
 
 ```
+date 2027-10-31 20:00                 la date, en UTC ; sur les premières lignes, celle où le jeu démarre (sans elle : 14 novembre 2023)
+date +8h                              la date saute, sans jouer chaque image ; `s`, `m`, `h` ou `d`. Ce qui attend attend encore autant
+save Ana v1                           avant `join` : ce qu'Ana a gardé, l'exemple `saves/v1.json` de `studio sauve`
+save Ana {"Money":{"Amount":7}}       la même chose, écrite ici
+expect-save Ana Money.Amount 50       ce que le kit `sauvegarde` a écrit pour elle : après son départ, ou une sauvegarde automatique
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
 network Mia slow 0.5                  ses messages, dans les deux sens, et ce que les scripts du serveur changent mettent une demi-seconde (60 au plus)
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
@@ -101,6 +108,32 @@ Un achat non accordé est redemandé avec le même numéro au prochain achat du 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
+
+## Plusieurs serveurs
+
+Pour un jeu existant ou un jeu avec des kits. Sans la première ligne, rien ne change : un voyage est une ligne du journal et le joueur reste.
+
+```
+servers 20 30                         première ligne : plusieurs serveurs ; 20 et 30 sont d'autres lieux du jeu, 1 celui où l'on arrive
+server Bob 2                          avant son `join` : Bob arrive dans le deuxième serveur
+travel Bob fail 1                     son prochain voyage ne part pas (TeleportInitFailed) ; `all` à la place de Bob : n'importe qui
+travel Bob late 5                     il arrive cinq secondes après les autres
+travel all error 2                    les deux prochains appels à TeleportAsync sont des erreurs
+memory fail 3                         les 3 prochains appels à la mémoire commune échouent ; memory slow 2 (marche aussi sans `servers`)
+on 2 close                            le deuxième serveur s'arrête ; aussi restart, expect-part, expect-missing, expect-seen, expect-unseen
+expect-server Ana 2                   le serveur où elle est, dans l'ordre où ils sont nés
+expect-together Ana Bob               dans le même serveur
+```
+
+`travel` sait aussi `stuck` (Roblox dit oui et rien ne se passe), `lost` (parti, jamais arrivé) et `cross` (l'ancien serveur voit le départ quatre secondes après).
+
+- Chaque serveur est le moteur entier, une fois de plus : scripts, `_G`, joueurs et images à lui. Ils avancent ensemble, celui qui a le travail le plus proche d'abord. Seuls passent de l'un à l'autre `DataStoreService`, `MemoryStoreService`, `MessagingService` et les joueurs.
+- Une action va au serveur où est son joueur. Un voyage dure deux secondes. Un groupe parti d'un même appel arrive dans le même serveur. Un serveur vide se ferme après cinq secondes, avec `BindToClose`, sauf le premier.
+- `TeleportAsync`, `TeleportOptions` (réservé, serveur précis, données), `GetJoinData`, `TeleportInitFailed`, l'ancien `Teleport` d'un client : ses données n'arrivent pas au serveur, comme chez Roblox. `MemoryStoreService` : cartes triées et cartes simples, durées, 32 Ko par valeur, limite de demandes par minute.
+- Une valeur changée par `UpdateAsync` l'est d'un seul coup : deux serveurs ne se croisent jamais au milieu.
+- Pas là : files `GetQueue`, serveurs privés payés (`VipServerId`), écran de voyage, la fenêtre et `studio replay` avec plusieurs serveurs. L'image montre le premier serveur.
+
+Pages suivies : [changer de lieu](https://create.roblox.com/docs/projects/teleport), [TeleportOptions](https://create.roblox.com/docs/reference/engine/classes/TeleportOptions), [mémoire commune](https://create.roblox.com/docs/cloud-services/memory-stores). Épreuves : `places_tests.blood`.
 
 ## Un monde par joueur
 
