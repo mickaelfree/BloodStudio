@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A piece of a picture taken from a past one, between its points: clause 8.4.2.
+namespace media
+
+/// A plane to look in.
+@derive(Copy)
+pub struct Plane { w: u64, h: u64 }
+
+/// Bytes after each plane, so that sixteen can always be read at once.
+pub const TAIL: u64 = 64
+
+/// Places for a piece on its way.
+pub struct Table { patch: Vec<u8>, sums: Vec<i16>, second: Vec<u8> }
+
+pub fn Table.new() -> Table { Table { patch: Vec.filled<u8>(64 * 32, 0), sums: Vec.filled<i16>(64, 0), second: Vec.filled<u8>(1024, 0) } }
+
+@inline(always)
+priv fn all16(v: i16) -> simd<i16, 16> { std.simd.i16x16.splat(v) }
+
+@inline(always)
+priv fn row16(src: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(src, at)) }
+
+// One, minus five, twenty, twenty, minus five, one.
+@inline(always) @overflow(wrap)
+priv fn six(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<i16, 16>, d: simd<i16, 16>, e: simd<i16, 16>, f: simd<i16, 16>) -> simd<i16, 16> {
+    (c + d) * all16(20) - (b + e) * all16(5) + (a + f)
+}
+
+@inline(always) @overflow(wrap)
+priv fn across(src: [u8], at: u64) -> simd<i16, 16> {
+    six(row16(src, at - 2), row16(src, at - 1), row16(src, at), row16(src, at + 1), row16(src, at + 2), row16(src, at + 3))
+}
+
+@inline(always) @overflow(wrap)
+priv fn down(src: [u8], at: u64, wide: u64) -> simd<i16, 16> {
+    six(row16(src, at - 2 * wide), row16(src, at - wide), row16(src, at), row16(src, at + wide), row16(src, at + 2 * wide), row16(src, at + 3 * wide))
+}
+
+@inline(always)
+priv fn held(v: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.min(std.simd.i16x16.max(v, all16(0)), all16(255)) }
+
+@inline(always) @overflow(wrap)
+priv fn point(v: simd<i16, 16>) -> simd<i16, 16> { held((v + all16(16)) >> all16(5)) }
+
+// The place in the middle of four points. The sums are too big for sixteen
+// bits: they are divided on the way, which gives the same answer.
+@inline(always) @overflow(wrap)
+priv fn middle(src: [u8], at: u64, wide: u64, mut sums: [i16]) -> simd<i16, 16> {
+    std.simd.i16x16.store_slice(down(src, at - 2, wide), mut sums, 0)
+    std.simd.i16x16.store_slice(down(src, at + 14, wide), mut sums, 16)
+    let a = std.simd.i16x16.load_slice(sums, 0) + std.simd.i16x16.load_slice(sums, 5)
+    let b = std.simd.i16x16.load_slice(sums, 1) + std.simd.i16x16.load_slice(sums, 4)
+    let c = std.simd.i16x16.load_slice(sums, 2) + std.simd.i16x16.load_slice(sums, 3)
+    let one = std.simd.i16x16.sat_add(std.simd.i16x16.sat_sub((a - b) >> all16(2), b), c) >> all16(2)
+    held(std.simd.i16x16.sat_add(one + all16(32), c) >> all16(6))
+}
+
+// Writes the first `w` lanes: 2, 4, 8 or 16.
+@inline(always) @overflow(wrap)
+priv fn put(v: simd<i16, 16>, mut out: [u8], at: u64, w: u64) {
+    let a = std.simd.i16x16.to_array(v)
+    let b: [u8; 16] = [0; 16]
+    for i in 0u64..16 { b[i] = a[i].to_u8() }
+    if w == 16 { std.simd.u8x16.store_slice(std.simd.u8x16.from_array(b), mut out, at) }
+    else if w == 8 { std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(b, 0)) }
+    else if w == 4 { std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(b, 0)) }
+    else { out[at] = b[0]; out[at + 1] = b[1] }
+}
+
+// A copy of a place that goes over the edges, with the edges drawn on. Returns
+// where the point (x, y) is in it; its rows are 64 long.
+@overflow(wrap)
+priv fn patched(mut t: [u8], src: [u8], p: Plane, x: i32, y: i32, w: u64, h: u64) -> u64 {
+    for r in 0..h + 5 {
+        let sy = std.num.clamp(y - 2 + r.to_i32(), 0, p.h.to_i32() - 1).to_u64() * p.w
+        for c in 0..w + 5 { t[r * 64 + c] = src[sy + std.num.clamp(x - 2 + c.to_i32(), 0, p.w.to_i32() - 1).to_u64()] }
+    }
+    2 * 64 + 2
+}
+
+/// Light: `x` and `y` are in quarters of a point.
+@overflow(wrap)
+pub fn light_from(mut t: Table, src: [u8], p: Plane, x: i32, y: i32, w: u64, h: u64, mut out: [u8], to: u64, step: u64) {
+    let (ix, iy, fx, fy) = (x >> 2, y >> 2, x & 3, y & 3)
+    if ix < 2 || iy < 2 || ix + w.to_i32() + 3 > p.w.to_i32() || iy + h.to_i32() + 3 > p.h.to_i32() {
+        let at = patched(mut t.patch, src, p, ix, iy, w, h)
+        light_way(mut t.sums, t.patch, at, 64, fx, fy, w, h, mut out, to, step)
+    } else { light_way(mut t.sums, src, iy.to_u64() * p.w + ix.to_u64(), p.w, fx, fy, w, h, mut out, to, step) }
+}
+
+@overflow(wrap)
+priv fn light_way(mut sums: [i16], src: [u8], from: u64, wide: u64, fx: i32, fy: i32, w: u64, h: u64, mut out: [u8], to: u64, step: u64) {
+    let one = all16(1)
+    if fx == 0 && fy == 0 { for r in 0..h { put(row16(src, from + r * wide), mut out, to + r * step, w) }; return }
+    if fy == 0 {
+        let near: u64 = if fx == 3 { 1 } else { 0 }
+        for r in 0..h {
+            let at = from + r * wide
+            let v = point(across(src, at))
+            put(if fx == 2 { v } else { (v + row16(src, at + near) + one) >> one }, mut out, to + r * step, w)
+        }
+        return
+    }
+    if fx == 0 {
+        let near = if fy == 3 { wide } else { 0 }
+        for r in 0..h {
+            let at = from + r * wide
+            let v = point(down(src, at, wide))
+            put(if fy == 2 { v } else { (v + row16(src, at + near) + one) >> one }, mut out, to + r * step, w)
+        }
+        return
+    }
+    if fx == 2 || fy == 2 {
+        let near = if fx == 2 { if fy == 3 { wide } else { 0 } } else if fx == 3 { 1 } else { 0 }
+        for r in 0..h {
+            let at = from + r * wide
+            let v = middle(src, at, wide, mut sums)
+            let o = if fx == 2 { if fy == 2 { v } else { point(across(src, at + near)) } } else { point(down(src, at + near, wide)) }
+            put((v + o + one) >> one, mut out, to + r * step, w)
+        }
+        return
+    }
+    let (below, right) = (if fy == 3 { wide } else { 0 }, if fx == 3 { 1u64 } else { 0 })
+    for r in 0..h {
+        let at = from + r * wide
+        put((point(across(src, at + below)) + point(down(src, at + right, wide)) + one) >> one, mut out, to + r * step, w)
+    }
+}
+
+/// One plane of colour: `x` and `y` are in eighths of a point.
+@overflow(wrap)
+pub fn tint_from(mut t: Table, src: [u8], p: Plane, x: i32, y: i32, w: u64, h: u64, mut out: [u8], to: u64, step: u64) {
+    let (ix, iy, fx, fy) = (x >> 3, y >> 3, (x & 7).to_i16(), (y & 7).to_i16())
+    if ix < 0 || iy < 0 || ix + w.to_i32() + 1 > p.w.to_i32() || iy + h.to_i32() + 1 > p.h.to_i32() {
+        let at = patched(mut t.patch, src, p, ix, iy, w, h)
+        tint_way(t.patch, at, 64, fx, fy, w, h, mut out, to, step)
+    } else { tint_way(src, iy.to_u64() * p.w + ix.to_u64(), p.w, fx, fy, w, h, mut out, to, step) }
+}
+
+@overflow(wrap)
+priv fn tint_way(src: [u8], from: u64, wide: u64, fx: i16, fy: i16, w: u64, h: u64, mut out: [u8], to: u64, step: u64) {
+    if fx == 0 && fy == 0 { for r in 0..h { put(row16(src, from + r * wide), mut out, to + r * step, w) }; return }
+    let (a, b, c, d) = (all16((8 - fx) * (8 - fy)), all16(fx * (8 - fy)), all16((8 - fx) * fy), all16(fx * fy))
+    for r in 0..h {
+        let at = from + r * wide
+        let v = row16(src, at) * a + row16(src, at + 1) * b + row16(src, at + wide) * c + row16(src, at + wide + 1) * d
+        put((v + all16(32)) >> all16(6), mut out, to + r * step, w)
+    }
+}
+
+/// The mean of what is in `out` and of `other`, whose rows are 32 long.
+@overflow(wrap)
+pub fn mixed(mut out: [u8], to: u64, step: u64, other: [u8], w: u64, h: u64) {
+    for r in 0..h {
+        let v = row16(out, to + r * step) + row16(other, r * 32) + all16(1)
+        put(v >> all16(1), mut out, to + r * step, w)
+    }
+}
+
+@inline @overflow(wrap)
+priv fn byte(v: i32) -> u8 { (if v < 0 { 0i32 } else if v > 255 { 255i32 } else { v }).to_u8() }
+
+/// The same, each with its own weight.
+@overflow(wrap)
+pub fn weighed(mut out: [u8], to: u64, step: u64, other: [u8], w: u64, h: u64, a: i32, b: i32, more: i32, shift: i32) {
+    let half = 1i32 << shift
+    for r in 0..h { for c in 0..w {
+        let at = to + r * step + c
+        out[at] = byte(((out[at].to_i32() * a + other[r * 32 + c].to_i32() * b + half) >> (shift + 1)) + more)
+    } }
+}
+
+/// What is in `out`, lighter or darker.
+@overflow(wrap)
+pub fn faded(mut out: [u8], to: u64, step: u64, w: u64, h: u64, scale: i32, more: i32, shift: i32) {
+    let half = if shift > 0 { 1i32 << (shift - 1) } else { 0 }
+    for r in 0..h { for c in 0..w { let at = to + r * step + c; out[at] = byte(((out[at].to_i32() * scale + half) >> shift) + more) } }
+}
+
+// The slow way of the norm, for the test.
+priv fn seen_at(src: [u8], x: i32, y: i32) -> i32 { src[std.num.clamp(y, 0, 39).to_u64() * 48 + std.num.clamp(x, 0, 47).to_u64()].to_i32() }
+
+priv fn slow(src: [u8], x: i32, y: i32, right: bool, under: bool) -> i32 {
+    let tap = [1i32, -5, 20, 20, -5, 1]
+    let s = 0i32
+    if right && under {
+        for i in 0u64..6 { for j in 0u64..6 { s += tap[i] * tap[j] * seen_at(src, x - 2 + i.to_i32(), y - 2 + j.to_i32()) } }
+        return byte((s + 512) >> 10).to_i32()
+    }
+    if !right && !under { return seen_at(src, x, y) }
+    for i in 0u64..6 { let k = i.to_i32() - 2; s += tap[i] * (if right { seen_at(src, x + k, y) } else { seen_at(src, x, y + k) }) }
+    byte((s + 16) >> 5).to_i32()
+}
+
+test "a piece between the points is the one of the norm, over the edges too" {
+    let (w, h) = (48u64, 40u64)
+    let src = Vec.filled<u8>(w * h + TAIL, 0)
+    let seed: u64 = 5
+    for i in 0..w * h { seed = (seed * 48271) % 2147483647; src[i] = if seed % 3 == 0 { 0 } else if seed % 3 == 1 { 255 } else { (seed / 7).to_u8() } }
+    let t = Table.new()
+    for k in 0i32..600 {
+        let (x, y) = (k * 37 % 260 - 30, k * 53 % 220 - 30)
+        let out = Vec.filled<u8>(16 * 16 + 16, 7)
+        light_from(mut t, src, Plane { w, h }, x, y, 16, 16, mut out, 0, 16)
+        for r in 0i32..16 { for c in 0i32..16 {
+            let (px, py, fx, fy) = ((x >> 2) + c, (y >> 2) + r, x & 3, y & 3)
+            let mid = slow(src, px, py, true, true)
+            let (side, above) = (slow(src, px, py + fy / 2, true, false), slow(src, px + fx / 2, py, false, true))
+            let want = match (fx, fy) {
+                (0, 0) => seen_at(src, px, py), (2, 0) => side, (0, 2) => above, (2, 2) => mid,
+                (_, 0) => (side + seen_at(src, px + fx / 2, py) + 1) >> 1, (0, _) => (above + seen_at(src, px, py + fy / 2) + 1) >> 1,
+                (2, _) => (mid + side + 1) >> 1, (_, 2) => (mid + above + 1) >> 1,
+                _ => (side + above + 1) >> 1,
+            }
+            assert out[(r * 16 + c).to_u64()].to_i32() == want
+        } }
+    }
+}
