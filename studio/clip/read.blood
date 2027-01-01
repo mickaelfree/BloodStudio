@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The films of this program, read back picture after picture. Any other film is
+// refused: this is not a player, it lets a film be made from takes.
+namespace clip
+
+/// A film of ours, open.
+pub struct Reel { file: std.os.Fd, format: Format, sizes: Vec<u32>, places: Vec<u64>, runs: Vec<(u64, u64)>, keys: Vec<u32> }
+
+// Where the inside of the box `name` begins and ends, between `from` and `to`.
+priv fn inside_box(d: [u8], name: str, from: u64, to: u64) -> (u64, u64) fails { Sorry } {
+    let at = from
+    while at + 8 <= to {
+        let size = std.bytes.load_u32_be(d, at).to_u64()
+        if size < 8 || size > to - at { break }
+        if std.bytes.cmp(d[at + 4..at + 8], name) is .Equal { return (at + 8, at + size) }
+        at += size
+    }
+    fail Sorry { why: "ce film n'a pas de partie « $name » : bloodstudio-clip ne relit que ses propres films" }
+}
+
+priv fn number(d: [u8], at: u64) -> u64 fails { Sorry } {
+    if at + 4 > d.len() { fail Sorry { why: "le film est coupé" } }
+    std.bytes.load_u32_be(d, at).to_u64()
+}
+
+/// Opens a film and reads its tables.
+pub fn Reel.open(path: str) -> Reel needs { std.sys.Fs } fails { Sorry } {
+    let file = std.sys.Fs.open(path, .Read) catch { e => fail told(move e, path) }
+    errdefer std.sys.Fs.close_quiet(move file)
+    let whole = std.sys.Fs.size(file) catch { e => fail told(move e, path) }
+    let d = std.bytes.Bytes.new()
+    // What comes before the media is small: a few bytes for each sample.
+    let n = std.sys.Fs.read_at(file, 0, std.num.min(whole, 64), mut d) catch { e => fail told(move e, path) }
+    if n < 40 { fail Sorry { why: "$path n'est pas un film" } }
+    let first = number(d.view_of(), 0)?
+    if first + 8 > d.len() { fail Sorry { why: "$path ne vient pas de bloodstudio-clip" } }
+    let size = first + number(d.view_of(), first)?
+    if size > 100_000_000 || size > whole { fail Sorry { why: "$path ne vient pas de bloodstudio-clip" } }
+    d.clear()
+    while d.len() < size { if (std.sys.Fs.read_at(file, d.len(), size - d.len(), mut d) catch { e => fail told(move e, path) }) == 0 { fail Sorry { why: "$path est coupé" } } }
+    let h = d.view_of()
+    let (a, b) = inside_box(h, "moov", first, size)?
+    let (ta, tb) = inside_box(h, "trak", a, b)?
+    let (ma, mb) = inside_box(h, "mdia", ta, tb)?
+    let (da, _) = inside_box(h, "mdhd", ma, mb)?
+    let (ia, ib) = inside_box(h, "minf", ma, mb)?
+    let (sa, sb) = inside_box(h, "stbl", ia, ib)?
+    let (ea, eb) = inside_box(h, "stsd", sa, sb)?
+    let (va, vb) = inside_box(h, "avc1", ea + 8, eb)?
+    if vb < va + 78 { fail Sorry { why: "$path est coupé" } }
+    let (ca, cb) = inside_box(h, "avcC", va + 78, vb)?
+    let (ra, _) = inside_box(h, "stts", sa, sb)?
+    let format = Format {
+        w: std.bytes.load_u16_be(h, va + 24).to_u64(), h: std.bytes.load_u16_be(h, va + 26).to_u64(),
+        rate: number(h, da + 12)?, unit: number(h, ra + 12)?, qp: 0,
+    }
+    if format.w < 16 || format.h < 16 || format.w > 4096 || format.h > 4096 || format.rate == 0 || format.unit == 0 { fail Sorry { why: "$path ne vient pas de bloodstudio-clip" } }
+    // The same settings write the same description: nothing else has to be understood.
+    for qp in 10u64..41 { let f = Format { qp, ..format }; if std.bytes.cmp(avc_notes(f), h[ca..cb]) is .Equal { format.qp = qp } }
+    if format.qp == 0 { fail Sorry { why: "$path ne vient pas de bloodstudio-clip, ou d'une autre version" } }
+    let (za, zb) = inside_box(h, "stsz", sa, sb)?
+    let (ka, kb) = inside_box(h, "stsc", sa, sb)?
+    let (sizes, runs, places, keys) = (Vec.new<u32>(), Vec.new<(u64, u64)>(), Vec.new<u64>(), Vec.new<u32>())
+    let at = za + 12
+    while at < zb { sizes.push(number(h, at)?.to_u32()); at += 4 }
+    at = ka + 8
+    while at < kb { runs.push((number(h, at)?, number(h, at + 4)?)); at += 12 }
+    let (la, lb) = inside_box(h, "stco", sa, sb) catch { Sorry { .. } => (0u64, 0u64) }
+    at = la + 8
+    while at < lb { places.push(number(h, at)?); at += 4 }
+    if la == 0 {
+        let (wa, wb) = inside_box(h, "co64", sa, sb)?
+        at = wa + 8
+        while at < wb { places.push((number(h, at)? << 32) | number(h, at + 4)?); at += 8 }
+    }
+    let (ya, yb) = inside_box(h, "stss", sa, sb)?
+    at = ya + 8
+    while at < yb { keys.push(number(h, at)?.to_u32()); at += 4 }
+    if runs.is_empty() || keys.is_empty() || sizes.is_empty() { fail Sorry { why: "$path est vide" } }
+    Reel { file, format, sizes, places, runs, keys }
+}
+
+/// What the blocks of a picture become when they are read.
+pub fn Band.read(mut b: Band, unit: [u8], past: [Past], qp: u64, first: bool) -> bool {
+    let data = Vec.with_capacity<u8>(unit.len())
+    for i in 1u64..unit.len() {
+        let v = unit[i]
+        if v == 3 && i >= 3 && unit[i - 1] == 0 && unit[i - 2] == 0 { continue }
+        data.push(v)
+    }
+    let e = Eye { data, at: 0 }
+    b.skipped = 0
+    if e.ue().to_u64() != b.top * b.w || e.ue() != (if first { 7u32 } else { 5u32 }) || e.ue() != 0 { return false }
+    e.take(8)
+    if first { e.ue(); e.take(2) } else { e.take(1); if e.ue().to_u64() + 1 != past.len() { return false }; e.take(2) }
+    let q = (qp.to_i32() + e.se()).to_u64()
+    if q > 51 { return false }
+    e.ue(); e.se(); e.se()
+    // How many blocks are still to be skipped, -1 when that has to be read.
+    let run: i32 = -1
+    for y in 0..b.h { for x in 0..b.w {
+        if e.over() { return false }
+        if !first {
+            if run < 0 { run = e.ue().to_i32() }
+            if run > 0 {
+                run -= 1
+                let m = b.quiet(x, y)
+                b.mark(x, y, 1, 2)
+                if !b.allowed(past, x, y, m) { return false }
+                b.still(past, x, y, m)
+                continue
+            }
+            run = -1
+        }
+        if !b.block_in(mut e, past, x, y, q, first) { return false }
+    } }
+    b.smooth(q)
+    true
+}
+
+priv fn pattern_of(code: u32, past: u64) -> u32 {
+    for i in 0u64..48 { if PATTERN[past][i].to_u32() == code { return i.to_u32() } }
+    0
+}
+
+pub fn Band.block_in(mut b: Band, mut e: Eye, past: [Past], x: u64, y: u64, qp: u64, first: bool) -> bool {
+    let w = b.w * 16
+    let at = y * 16 * w + x * 16
+    let kind = e.ue()
+    if !first && kind < 4 {
+        b.mark(x, y, 1, 2)
+        let cut = kind.to_u64()
+        if cut == 3 && e.take(4) != 15 { return false }
+        let who: [u8; 4] = [0; 4]
+        if past.len() > 1 { for i in 0..PIECES[cut] { who[i] = (if past.len() == 2 { 1 - e.take(1) } else { e.ue() }).to_u8(); if who[i].to_u64() >= past.len() { return false } } }
+        for i in 0..PIECES[cut] {
+            let q = CUTS[cut][i]
+            let hope = b.hope(x, y, q, who[i])
+            let dx = e.se()
+            let m = Move { x: hope.x + dx, y: hope.y + e.se(), who: who[i] }
+            if !b.allowed(past, x, y, m) { return false }
+            b.set(x, y, q, m)
+            b.draw(past, x, y, q, m, true)
+        }
+        let all = pattern_of(e.ue(), 1)
+        if all > 0 && e.se() != 0 { return false }
+        b.lights_in(mut e, x, y, all & 15, false)
+        b.paints_in(mut e, x, y, all / 16)
+        for k in 0u64..16 { let g = ROW[k].to_u64() * 64 + COL[k].to_u64() * 4; let o = b.guess.clone(); b.rebuilt(k, all & 15, qp, o, g, 16, at + ROW[k].to_u64() * 4 * w + COL[k].to_u64() * 4) }
+        b.tints_in(x, y, colour_qp(qp), all / 16)
+        return true
+    }
+    if !first && kind == 4 { return false }
+    let own = if first { kind } else { kind - 5 }
+    if own > 24 { return false }
+    b.mark(x, y, 0, 2)
+    let (left, top) = (x > 0, y > 0)
+    if own == 0 {
+        for k in 0u64..16 {
+            let (bx, by) = (x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+            let hope = b.expected(bx, by)
+            let way = if e.take(1) == 1 { hope } else { let v = e.take(3).to_u8(); if v < hope { v } else { v + 1 } }
+            b.way[by * b.w * 4 + bx] = way
+        }
+    }
+    let tint = e.ue()
+    if tint > 3 { return false }
+    let all = if own == 0 { pattern_of(e.ue(), 0) } else { ((own - 1) / 4 % 3) * 16 + (if own > 12 { 15u32 } else { 0u32 }) }
+    if (own > 0 || all > 0) && e.se() != 0 { return false }
+    if own > 0 {
+        let near = b.near(b.count, b.w * 4, x * 4, y * 4, left, top)
+        e.block(mut b.coef, DC, 16, near)
+    }
+    b.lights_in(mut e, x, y, all & 15, own > 0)
+    b.paints_in(mut e, x, y, all / 16)
+    if own == 0 {
+        for k in 0u64..16 {
+            let (bx, by) = (x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+            let right = by > 0 && (match k { 3 | 7 | 11 | 13 | 15 => false, 5 => y > 0 && x + 1 < b.w, _ => true })
+            let to = by * 4 * w + bx * 4
+            let way = b.way[by * b.w * 4 + bx].to_u64()
+            let need = NEEDS[way]
+            if (need & 1 == 1 && bx == 0) || (need & 2 == 2 && by == 0) { return false }
+            let g = small(around(b.light, to, w, bx > 0, by > 0, right), way, bx > 0, by > 0)
+            b.rebuilt(k, all & 15, qp, g, 0, 4, to)
+        }
+    } else {
+        if !flat(b.light, at, w, 16, ((own - 1) % 4).to_u64(), left, top, mut b.best, 0) { return false }
+        b.whole_in(x, y, qp, all & 15 != 0)
+    }
+    // The order of the norm is mean, left, above, slope.
+    let way = [2u64, 1, 0, 3][tint.to_u64()]
+    let to = y * 8 * w + x * 8
+    if way == 2 { b.mean2(to, left, top) }
+    else if !flat(b.colour, to, w, 8, way, left, top, mut b.guess2, 0) || !flat(b.colour, to + w / 2, w, 8, way, left, top, mut b.guess2, 64) { return false }
+    b.tints_in(x, y, colour_qp(qp), all / 16)
+    true
+}
+
+pub fn Band.lights_in(mut b: Band, mut e: Eye, x: u64, y: u64, pattern: u32, whole: bool) {
+    let wide = b.w * 4
+    for k in 0u64..16 {
+        let (bx, by) = (x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+        let n: u8 = 0
+        if (pattern >> (k / 4).to_u32()) & 1 == 1 {
+            let near = b.near(b.count, wide, bx, by, bx > 0, by > 0)
+            n = if whole { e.block(mut b.coef, k * 16 + 1, 15, near) } else { e.block(mut b.coef, k * 16, 16, near) }
+        }
+        b.count[by * wide + bx] = n
+    }
+}
+
+pub fn Band.paints_in(mut b: Band, mut e: Eye, x: u64, y: u64, level: u32) {
+    if level > 0 { for c in 0u64..2 { e.block(mut b.coef, DC2 + c * 4, 4, COLOUR_DC) } } else { clear(mut b.coef, DC2, 8) }
+    let wide = b.w * 4
+    for c in 0u64..2 { for i in 0u64..4 {
+        let (bx, by, at) = (x * 2 + (i & 1), y * 2 + (i >> 1), c * b.w * 2)
+        let n: u8 = 0
+        if level == 2 { let near = b.near(b.tint, wide, at + bx, by, bx > 0, by > 0); n = e.block(mut b.coef, TINT + (c * 4 + i) * 16 + 1, 15, near) }
+        b.tint[by * wide + at + bx] = n
+    } }
+}
+
+// The turned block that the coefficients at `at` stand for, without its first one.
+@overflow(wrap)
+priv fn multiplied(c: [i32], at: u64, qp: u64, skip: bool) -> [i32; 16] {
+    let t: [i32; 16] = [0; 16]
+    for i in (if skip { 1u64 } else { 0u64 })..16 { let p = ZIGZAG[i].to_u64(); t[p] = (c[at + i] * UP[qp % 6][KIND[p].to_u64()]) << (qp / 6).to_i32() }
+    t
+}
+
+pub fn Band.rebuilt(mut b: Band, k: u64, pattern: u32, qp: u64, g: [u8], from: u64, step: u64, to: u64) {
+    let w = b.w * 16
+    if (pattern >> (k / 4).to_u32()) & 1 == 0 { same(g, from, step, mut b.light, to, w); return }
+    back(multiplied(b.coef, k * 16, qp, false), g, from, step, mut b.light, to, w)
+}
+
+@overflow(wrap)
+pub fn Band.whole_in(mut b: Band, x: u64, y: u64, qp: u64, any: bool) {
+    let w = b.w * 16
+    let e = (qp / 6).to_i32()
+    let d: [i32; 16] = [0; 16]
+    for i in 0u64..16 { d[ZIGZAG[i].to_u64()] = b.coef[DC + i] }
+    hadamard(mut d)
+    for k in 0u64..16 {
+        let (cx, cy) = (COL[k].to_u64() * 4, ROW[k].to_u64() * 4)
+        let t = if any { multiplied(b.coef, k * 16, qp, true) } else { [0i32; 16] }
+        let v = d[cy + cx / 4] * UP[qp % 6][0] * 16
+        t[0] = if e >= 6 { v << (e - 6) } else { (v + (1i32 << (5 - e))) >> (6 - e) }
+        back(t, b.best, cy * 16 + cx, 16, mut b.light, (y * 16 + cy) * w + x * 16 + cx, w)
+    }
+}
+
+@overflow(wrap)
+pub fn Band.tints_in(mut b: Band, x: u64, y: u64, qp: u64, level: u32) {
+    let w = b.w * 16
+    for c in 0u64..2 {
+        let at = DC2 + c * 4
+        let (p, q, m, n) = (b.coef[at], b.coef[at + 1], b.coef[at + 2], b.coef[at + 3])
+        let f: [i32; 4] = [p + q + m + n, p - q + m - n, p + q - m - n, p - q - m + n]
+        for i in 0u64..4 {
+            let t = if level == 2 { multiplied(b.coef, TINT + (c * 4 + i) * 16, qp, true) } else { [0i32; 16] }
+            t[0] = ((f[i] * 16 * UP[qp % 6][0]) << (qp / 6).to_i32()) >> 5
+            let (cx, cy) = ((i & 1) * 4, (i >> 1) * 4)
+            back(t, b.guess2, c * 64 + cy * 8 + cx, 8, mut b.colour, (y * 8 + cy) * w + x * 8 + cx + c * (w / 2), w)
+        }
+    }
+}
+
+/// Samples in, pictures out.
+pub fn Coder.show(mut c: Coder, sample: [u8], first: bool) -> bool needs { std.tasks.Tasks } {
+    c.remember(first)
+    let units = Vec.new<(u64, u64)>()
+    let at: u64 = 0
+    while at + 4 <= sample.len() {
+        let n = std.bytes.load_u32_be(sample, at).to_u64()
+        if n == 0 || n > sample.len() - at - 4 { return false }
+        units.push((at + 4, at + 4 + n))
+        at += 4 + n
+    }
+    if units.len() != c.bands.len() { return false }
+    let bands = std.mem.take(mut c.bands)
+    std.tasks.par_for_chunks_mut(mut bands, 1) { i, mut b =>
+        let (from, to) = units[i]
+        b[0].broken = !b[0].read(sample[from..to], c.past, c.format.qp, first)
+    }
+    c.bands = bands
+    c.gather()
+    for b in c.bands { if b.broken { return false } }
+    true
+}
+
+// The red, green and blue of one row, between two rows of colour.
+@overflow(wrap)
+priv fn points(light: [u8], near: [u8], far: [u8], s: Shape, mut out: [u8]) {
+    let half = near.len() / 2
+    let last = s.w / 2 - 1
+    for x in 0..s.w {
+        let (i, j) = (x / 2, std.num.min(x / 2 + (x & 1), last))
+        let u = 3 * (near[i].to_i32() + near[j].to_i32()) + far[i].to_i32() + far[j].to_i32() - 1024
+        let v = 3 * (near[half + i].to_i32() + near[half + j].to_i32()) + far[half + i].to_i32() + far[half + j].to_i32() - 1024
+        let y = (light[x].to_i32() - 16) * 76309 + 32768
+        let at = x * s.step
+        out[at] = byte((y + ((117489 * v) >> 3)) >> 16)
+        out[at + 1] = byte((y - ((13975 * u + 34925 * v) >> 3)) >> 16)
+        out[at + 2] = byte((y + ((138438 * u) >> 3)) >> 16)
+        if s.step == 4 { out[at + 3] = 255 }
+    }
+}
+
+/// The finished picture in the given shape.
+pub fn Coder.rgb(c: Coder, s: Shape, mut out: Vec<u8>) needs { std.tasks.Tasks } {
+    let w = c.done.w
+    let (light, colour) = (c.done.light.view_of(), c.done.colour.view_of())
+    std.tasks.par_for_chunks_mut(mut out, s.w * s.step * 16) { i, mut rows =>
+        for k in 0..rows.len() / (s.w * s.step) {
+            let y = if s.flip { s.h - 1 - (i * 16 + k) } else { i * 16 + k }
+            let n = y / 2
+            // A row of colour lies between two rows of light.
+            let f = if y & 1 == 1 { std.num.min(n + 1, s.h / 2 - 1) } else if n > 0 { n - 1 } else { 0 }
+            points(light[y * w..y * w + w], colour[n * w..n * w + w], colour[f * w..f * w + w], s, mut rows[k * s.w * s.step..(k + 1) * s.w * s.step])
+        }
+    }
+}
+
+/// Writes every picture of a film on the output. Returns how many.
+pub fn play(path: str, shape: Shape, planes: bool) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Sorry } {
+    let reel = Reel.open(path)?
+    let Reel { file, format, sizes, places, runs, keys } = move reel
+    defer std.sys.Fs.close_quiet(move file)
+    let s = Shape { w: format.w, h: format.h, ..shape }
+    let coder = Coder.new(s, format)
+    let out = Vec.filled<u8>(s.size(), 0)
+    let data = std.bytes.Bytes.new()
+    let (n, run, key): (u64, u64, u64) = (0, 0, 0)
+    for k in 0u64..places.len() {
+        while run + 1 < runs.len() && runs[run + 1].0 <= k + 1 { run += 1 }
+        let at = places[k]
+        for _ in 0..runs[run].1 {
+            if n >= sizes.len() { fail Sorry { why: "$path : ses tables se contredisent" } }
+            data.clear()
+            let size = sizes[n].to_u64()
+            while data.len() < size { if (std.sys.Fs.read_at(file, at + data.len(), size - data.len(), mut data) catch { e => fail told(move e, path) }) == 0 { fail Sorry { why: "$path est coupé" } } }
+            at += size
+            n += 1
+            let first = key < keys.len() && keys[key].to_u64() == n
+            if first { key += 1 }
+            if !coder.show(data.view_of(), first) { fail Sorry { why: "$path : l'image $n est abîmée" } }
+            if planes { std.sys.Stdio.write_out(coder.shown()) catch { e => fail told(move e, "sortie") } }
+            else { coder.rgb(s, mut out); std.sys.Stdio.write_out(out) catch { e => fail told(move e, "sortie") } }
+        }
+    }
+    n
+}
