@@ -40,6 +40,5 @@ Avant, le genre `tir` a été mesuré sur un match d'une minute ; après, sur `N
 | Fichier | Ce qu'il fait |
 | --- | --- |
 | `studio-add.patch` | `studio/forge` : `studio add` prend dans le jeu les noms que les lignes `link` de `kit.txt` demandent (`renamed`), dit ce qui attend un autre kit avec la commande (`waits`), et ne donne pas une partie qui sort d'une arène fermée |
-| `textes-quetes.csv` | les quatre lignes de `kits/langues/textes.csv` qui changent |
 
 Depuis la racine : `git apply tests/ajouts/studio-add.patch`, puis `build/studio proof build studio`. Une fois appliqué, le retirer d'ici.
