@@ -12,6 +12,14 @@ Un jeu Roblox existant sous forme de dossier. Le format commun est dans `docs/RO
 | `scripts.blood` | Scripts de `src` en Blood exact : vers le Luau du jeu, et retour. |
 | `project.blood` | Les fonctions publiques. |
 
+## Formes acceptées
+
+`unpack`, `build`, `update` et `blockers` prennent un RBXL, un RBXM, un RBXLX ou un RBXMX. `build` rend la même forme : un fichier XML garde le texte de ce qui n'a pas changé, même une propriété dont le type est inconnu.
+
+- `binary(données)` : le même jeu en binaire ; `only_in_xml(données)` : ce qui n'y a pas de place.
+- `stage(mut jeu)` : un modèle seul entre dans une place vide, pour être joué. Une place ne change pas.
+- Un projet Rojo est refusé avec les deux commandes à lancer.
+
 ## Noms de fichiers
 
 Un nom reste lisible tant qu'il est sûr sous Linux, macOS et Windows. Sinon l'octet gênant est écrit `%XX` :
@@ -42,7 +50,7 @@ Un nouveau fichier doit porter le nom que le projet lui donnerait ; sinon `build
 - `src` est appliqué d'abord, puis les lignes, dans l'ordre. Un chemin désigne le jeu tel qu'il est à cette ligne : si `Door` est supprimé, `Door[2]` devient `Door`.
 - Entre guillemets, `\"` et `\\` donnent un guillemet et une barre inverse. Dans un nouveau nom, `/ [ ] %` s'écrivent `%2F %5B %5D %25`.
 - La valeur d'un `set` est tout le reste de la ligne, sans les espaces autour. Les guillemets y sont du texte, sauf pour un `Ref`.
-- Le code d'un script se change dans `src`, jamais dans un `.edit`. Un service ne peut être ni supprimé, ni déplacé, ni renommé.
+- Le code d'un script se change dans `src`, jamais dans un `.edit`. Un service ne peut être ni supprimé, ni déplacé, ni renommé. Le premier objet d'un modèle n'est pas un service : il change comme les autres.
 
 `build` donne toutes les erreurs : `path` est le fichier, `message` commence par `line N:` pour un `.edit`. S'il y a une erreur, `data` est vide. `changes` a une ligne par propriété (`Workspace/Door Size`), objet ajouté (`+ chemin`), supprimé (`- chemin`, avec tout son contenu) ou déplacé et renommé (`chemin → nouveau chemin`). Il compare le début et la fin : une valeur remise comme avant n'y figure pas.
 
