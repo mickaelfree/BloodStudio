@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! `--halts`, with `--live`: stop inside a script, look, change a value, go on.
+//! The compiler puts a library call in front of each instruction of a script,
+//! only when somebody may stop: without `--halts` the program is the same one,
+//! and the loop has nothing to do. Orders and answers are in README.md.
+namespace vm
+
+/// A variable of a function: its register, or the constant `k`, between two
+/// instructions counted from the start of the function.
+priv struct Named { name: str, reg: u64, k: i32, cell: bool, from: u64, to: u64 }
+
+/// A line to stop at. `skip`: how many times it goes by first. `bad`: why the
+/// condition could not be read the last time.
+priv struct Spot { line: u64, text: str, tree: Option<convert.Tree>, skip: u64, seen: u64, bad: str }
+
+priv struct Halts {
+    // `talk`: the orders `halt` are known. `on`: the program can stop.
+    talk: bool, on: bool, errors: bool, quiet: bool
+    step: u8, co: u32, depth: u64
+    spots: Vec<Spot>, marks: Vec<bool>
+    // The lines where an instruction starts, and how many times each one ran.
+    stops: Vec<bool>, hits: Vec<u32>
+    names: Vec<Vec<Named>>, ups: Vec<Vec<str>>
+    // The frame that is looked at, and what stdin gave and is not read yet.
+    look: u64, rest: Vec<u8>, at: u64
+}
+
+priv const STEP_NONE: u8 = 0
+priv const STEP_IN: u8 = 1
+priv const STEP_OVER: u8 = 2
+priv const STEP_OUT: u8 = 3
+
+priv fn no_halts() -> Halts {
+    Halts { talk: false, on: false, errors: false, quiet: false, step: STEP_NONE, co: 0, depth: 0, spots: [], marks: [], stops: [], hits: [], names: [], ups: [], look: 0, rest: [], at: 0 }
+}
+
+// ---- While the program is compiled ----
+
+/// A place to stop, in front of the instruction `id` of a script.
+priv fn place_halt(mut c: Comp, mut vm: Vm, t: convert.Tree, id: u64) {
+    let node = t.nodes[id]
+    if node.kind is .Comment | .Blank | .TypeDecl | .Block | .Do || c.b.top >= 255 { return }
+    if script_of_line(vm.meter.scripts, node.line) == NONE || counts_turns(vm.meter, t, id) { return }
+    while vm.halts.stops.len() <= node.line { vm.halts.stops.push(false) }
+    let first = !vm.halts.stops[node.line]
+    vm.halts.stops[node.line] = true
+    c.b.line = node.line.to_u32()
+    c.b.size = std.num.max(c.b.size, c.b.top + 1)
+    emit(mut c, .Library, c.b.top, 1, 1, (if first { F_HALT } else { F_HALT_MORE }).to_i32())
+}
+
+priv fn note_local(mut c: Comp, vm: Vm, v: u32, reg: u64, k: i32) {
+    let x = c.r.vars[v.to_u64()]
+    let name = if x.name is .Str { id, .. } { std.text.from_utf8_lossy(bytes_of(vm, id)) } else { "" }
+    // `studio/sim` counts the turns of each loop with a name of its own.
+    if name.starts_with("__") { return }
+    c.b.named.push(Named { name, reg, k, cell: x.held && x.written && k < 0, from: here_now(c), to: NOWHERE })
+}
+
+/// What was declared since `from` ends here.
+priv fn end_names(mut c: Comp, from: u64) {
+    let now = here_now(c)
+    for i in from..c.b.named.len() { if c.b.named[i].to == NOWHERE { c.b.named[i].to = now } }
+}
+
+priv fn keep_names(mut c: Comp, mut vm: Vm, proto: u32) {
+    end_names(mut c, 0)
+    while vm.halts.names.len() <= proto.to_u64() { vm.halts.names.push([]); vm.halts.ups.push([]) }
+    vm.halts.names[proto.to_u64()] = std.mem.take(mut c.b.named)
+    let ups: Vec<str> = []
+    for v in c.b.ups { ups.push(if c.r.vars[v.to_u64()].name is .Str { id, .. } { std.text.from_utf8_lossy(bytes_of(vm, id)) } else { "" }) }
+    vm.halts.ups[proto.to_u64()] = move ups
+}
+
+// ---- While it runs ----
+
+/// In front of each instruction of a script. `first`: the first one of its line.
+priv fn halt_here(mut vm: Vm, p: Prog, slot: u64, first: bool) needs { Libm, std.sys.Clock } fails { Raised } {
+    if vm.halts.quiet { return }
+    let depth = vm.frames.len()
+    let line = p.lines[vm.frames[depth - 1].pc.to_u64() - 1].to_u64()
+    if first {
+        while vm.halts.hits.len() <= line { vm.halts.hits.push(0) }
+        vm.halts.hits[line] += 1
+    }
+    let step = vm.halts.step
+    let which: u64 = 0
+    if step != STEP_NONE {
+        let co = vm.halts.co
+        let gone = vm.cos[co.to_u64()].state is 4 | 5
+        if step == STEP_IN || gone || co == vm.cur && (depth < vm.halts.depth || step == STEP_OVER && depth == vm.halts.depth) { halt_stop(mut vm, p, slot + 1, "step", line, 0, "")?; return }
+    }
+    if !first || line >= vm.halts.marks.len() { return }
+    if !vm.halts.marks[line] { return }
+    for i in 0..vm.halts.spots.len() {
+        if vm.halts.spots[i].line != line { continue }
+        if vm.halts.spots[i].tree is .Some(tree) { if !halt_true(mut vm, p, tree.clone(), slot + 1, i) { continue } }
+        vm.halts.spots[i].seen += 1
+        if vm.halts.spots[i].seen > vm.halts.spots[i].skip && which == 0 { which = i + 1 }
+    }
+    if which > 0 { halt_stop(mut vm, p, slot + 1, "spot", line, which, "")? }
+}
+
+/// Is the condition of the spot `i` true here? One that fails is not.
+priv fn halt_true(mut vm: Vm, p: Prog, tree: convert.Tree, at: u64, i: u64) -> bool needs { Libm, std.sys.Clock } {
+    vm.halts.look = vm.frames.len() - 1
+    let (v, why) = halt_value_of(mut vm, p, tree, at)
+    vm.halts.spots[i].bad = why.clone()
+    why.is_empty() && !is_false(v)
+}
+
+/// What the program must find again after a look: nothing stops meanwhile.
+priv struct Aside { err: V, ret: V, top: u64, calls: u32, turns: u64, handled: bool, deep: bool, errors: bool, step: u8, quiet: bool, moved: Vec<V> }
+
+priv fn halt_aside(mut vm: Vm) -> Aside {
+    let a = Aside { err: vm.err, ret: vm.ret, top: vm.top, calls: vm.calls, turns: vm.turns, handled: vm.handled, deep: vm.deep, errors: vm.halts.errors, step: vm.halts.step, quiet: vm.halts.quiet, moved: std.mem.take(mut vm.moved) }
+    vm.halts.errors = false
+    vm.halts.step = STEP_NONE
+    vm.halts.quiet = true
+    a
+}
+
+priv fn halt_back(mut vm: Vm, move a: Aside) {
+    vm.err = a.err; vm.ret = a.ret; vm.top = a.top; vm.calls = a.calls; vm.turns = a.turns
+    vm.handled = a.handled; vm.deep = a.deep; vm.halts.errors = a.errors; vm.halts.step = a.step
+    vm.halts.quiet = a.quiet
+    vm.moved = a.moved.clone()
+}
+
+/// The value of an expression in the frame `look`, or why it has none. The
+/// program that waits does not see that anything ran.
+priv fn halt_value_of(mut vm: Vm, p: Prog, tree: convert.Tree, at: u64) -> (V, str) needs { Libm, std.sys.Clock } {
+    let kept = halt_aside(mut vm)
+    let depth = vm.frames.len()
+    room(mut vm, at + 2)
+    vm.frames.push(Frame { pc: 0, base: at.to_u32(), func: 0, cl: NONE, nvar: 0, nres: 0, kind: LIBRARY, calls: vm.calls - vm.base_calls })
+    let value = V.Nil
+    let why = ""
+    let good = try { halt_eval(mut vm, p, tree, halt_expression(tree), at, depth)?; true } catch { Raised => false }
+    if good { value = vm.st[at] }
+    else {
+        let e = vm.err
+        why = if e is .Str { id, .. } { std.text.from_utf8_lossy(bytes_of(vm, id)) } else { "error" }
+    }
+    vm.frames.truncate(depth)
+    halt_back(mut vm, move kept)
+    (value, why)
+}
+
+priv fn halt_expression(t: convert.Tree) -> u64 {
+    for kid in t.nodes[t.root].kids { if t.nodes[kid].kind == .Return { let list = t.nodes[kid].kids[0]; if t.nodes[list].kids.len() == 1 { return t.nodes[list].kids[0] } } }
+    NOWHERE
+}
+
+priv fn halt_tree(text: str) -> Option<convert.Tree> {
+    let t = convert.read_luau_to_run("return $text") catch { convert.Refused { .. } => return .None }
+    if halt_expression(t) == NOWHERE || t.nodes[t.root].kids.len() != 1 { .None } else { .Some(t) }
+}
+
+/// Where a name is, in the frame `look`.
+@derive(Copy)
+priv enum Held { Register { at: u64 }, Kept { cell: u32 }, Alone { fun: u32, up: u64 }, Fixed { k: i32 }, Free }
+
+priv fn halt_find(vm: Vm, p: Prog, name: str) -> Held {
+    let f = vm.frames[vm.halts.look]
+    if f.cl == NONE { return Held.Free }
+    let fun = vm.funs[f.cl.to_u64()]
+    if fun.proto == NATIVE { return Held.Free }
+    let proto = fun.proto.to_u64()
+    let pc = f.pc.to_u64() - p.protos[proto].start.to_u64()
+    if proto >= vm.halts.names.len() { return Held.Free }
+    let all_ = vm.halts.names[proto]
+    let i = all_.len()
+    while i > 0 {
+        i -= 1
+        if all_[i].name != name || pc <= all_[i].from || pc > all_[i].to { continue }
+        if all_[i].k >= 0 { return Held.Fixed { k: all_[i].k } }
+        let at = f.base.to_u64() + all_[i].reg
+        if all_[i].cell { if vm.st[at] is .Cell(id) { return Held.Kept { cell: id } } }
+        return Held.Register { at }
+    }
+    for j in 0..vm.halts.ups[proto].len() {
+        if vm.halts.ups[proto][j] != name || j >= fun.ups.len() { continue }
+        return if fun.ups[j] is .Cell(id) { Held.Kept { cell: id } } else { Held.Alone { fun: f.cl, up: j } }
+    }
+    Held.Free
+}
+
+priv fn halt_read(vm: Vm, p: Prog, h: Held) -> V {
+    match h {
+        .Register { at } => vm.st[at], .Kept { cell } => vm.cells[cell.to_u64()],
+        .Alone { fun, up } => vm.funs[fun.to_u64()].ups[up], .Fixed { k } => p.ks[k.to_u64()], .Free => V.Nil
+    }
+}
+
+/// The value of the expression `id` goes in the stack at `at`; what is above is
+/// free. `own` is the frame of this work: it says what the calls must not touch.
+priv fn halt_eval(mut vm: Vm, p: Prog, t: convert.Tree, id: u64, at: u64, own: u64) needs { Libm, std.sys.Clock } fails { Raised } {
+    if id == NOWHERE || at > vm.frames[own].base.to_u64() + 200 { fail bare(mut vm, "one expression is expected, and a short one") }
+    room(mut vm, at + 4)
+    vm.frames[own].base = (at + 1).to_u32()
+    let node = t.nodes[id]
+    match node.kind {
+        .Nil => vm.st[at] = V.Nil,
+        .True => vm.st[at] = V.Bool(true),
+        .False => vm.st[at] = V.Bool(false),
+        .Number => vm.st[at] = V.Num(literal(node.text)),
+        .Str => vm.st[at] = letters(mut vm, node.text),
+        .Paren | .Cast => halt_eval(mut vm, p, t, node.kids[0], at, own)?,
+        .Name => {
+            let h = halt_find(vm, p, node.text)
+            if h is .Free { let g = V.Tab(vm.genv); let key = text(mut vm, node.text); read_field(mut vm, p, g, key)?; vm.st[at] = vm.ret }
+            else { vm.st[at] = halt_read(vm, p, h) }
+        },
+        .Field => {
+            halt_eval(mut vm, p, t, node.kids[0], at, own)?
+            let key = text(mut vm, node.text)
+            vm.frames[own].base = (at + 1).to_u32()
+            let o = vm.st[at]
+            read_field(mut vm, p, o, key)?
+            vm.st[at] = vm.ret
+        },
+        .Index => {
+            halt_eval(mut vm, p, t, node.kids[0], at, own)?
+            halt_eval(mut vm, p, t, node.kids[1], at + 1, own)?
+            let o = vm.st[at]
+            let key = vm.st[at + 1]
+            read_field(mut vm, p, o, key)?
+            vm.st[at] = vm.ret
+        },
+        .Unary => {
+            halt_eval(mut vm, p, t, node.kids[0], at, own)?
+            let v = vm.st[at]
+            if node.text == "not" { vm.st[at] = V.Bool(is_false(v)) }
+            else if node.text == "#" { size_of(mut vm, p, v)?; vm.st[at] = vm.ret }
+            else { halt_arith(mut vm, p, 7, v, v)?; vm.st[at] = vm.ret }
+        },
+        .Binary => {
+            halt_eval(mut vm, p, t, node.kids[0], at, own)?
+            if node.text == "and" { if is_false(vm.st[at]) { return }; halt_eval(mut vm, p, t, node.kids[1], at, own)?; return }
+            if node.text == "or" { if !is_false(vm.st[at]) { return }; halt_eval(mut vm, p, t, node.kids[1], at, own)?; return }
+            halt_eval(mut vm, p, t, node.kids[1], at + 1, own)?
+            let a = vm.st[at]
+            let b = vm.st[at + 1]
+            vm.frames[own].base = (at + 2).to_u32()
+            let out = match node.text {
+                "==" => V.Bool(equal(mut vm, p, a, b)?), "~=" => V.Bool(!equal(mut vm, p, a, b)?),
+                "<" => V.Bool(in_order(mut vm, p, a, b, false)?), "<=" => V.Bool(in_order(mut vm, p, a, b, true)?),
+                ">" => V.Bool(in_order(mut vm, p, b, a, false)?), ">=" => V.Bool(in_order(mut vm, p, b, a, true)?),
+                ".." => { concat(mut vm, p, at, 2)?; vm.ret },
+                _ => { halt_arith(mut vm, p, arith_code(node.text), a, b)?; vm.ret }
+            }
+            vm.st[at] = out
+        },
+        .IfExpr => { halt_eval(mut vm, p, t, node.kids[0], at, own)?; let yes = !is_false(vm.st[at]); halt_eval(mut vm, p, t, node.kids[if yes { 1 } else { 2 }], at, own)? },
+        .Table => {
+            let made = new_table(mut vm, 0, 0)
+            vm.st[at] = V.Tab(made)
+            let n: i32 = 1
+            for kid in node.kids {
+                let one = t.nodes[kid]
+                if one.kind == .Keyed { halt_eval(mut vm, p, t, one.kids[0], at + 1, own)? } else if one.kind == .Named { vm.st[at + 1] = text(mut vm, one.text) } else { vm.st[at + 1] = V.Num(n.to_f64()); n += 1 }
+                halt_eval(mut vm, p, t, one.kids[one.kids.len() - 1], at + 2, own)?
+                let key = vm.st[at + 1]
+                let v = vm.st[at + 2]
+                raw_write(mut vm, p, made, key, v)?
+            }
+        },
+        .Call | .Method => {
+            halt_eval(mut vm, p, t, node.kids[0], at, own)?
+            let n: u64 = 0
+            if node.kind == .Method {
+                let o = vm.st[at]
+                let key = text(mut vm, node.text)
+                vm.frames[own].base = (at + 1).to_u32()
+                read_field(mut vm, p, o, key)?
+                vm.st[at] = vm.ret
+                vm.st[at + 1] = o
+                n = 1
+            }
+            for i in 1..node.kids.len() { n += 1; halt_eval(mut vm, p, t, node.kids[i], at + n, own)? }
+            vm.frames[own].base = (at + n + 1).to_u32()
+            room(mut vm, at + n + 2)
+            call(mut vm, p, at, n, 1)?
+        },
+        _ => fail bare(mut vm, "only a value can be asked here, not a function or `...`")
+    }
+}
+
+priv fn halt_arith(mut vm: Vm, p: Prog, op: u8, a: V, b: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let f = arith(mut vm, p, op, a, b)?
+    if !(f is .Nil) { call_meta(mut vm, p, f, a, b, V.Nil, 2)? }
+}
+
+/// Write `v` in what the expression names. Why not, or nothing.
+priv fn halt_write(mut vm: Vm, p: Prog, t: convert.Tree, v: V, at: u64) -> str needs { Libm, std.sys.Clock } {
+    let id = halt_expression(t)
+    let node = t.nodes[id]
+    if node.kind == .Name {
+        match halt_find(vm, p, node.text) {
+            .Register { at: r } => vm.st[r] = v, .Kept { cell } => vm.cells[cell.to_u64()] = v, .Alone { fun, up } => vm.funs[fun.to_u64()].ups[up] = v,
+            .Fixed { .. } => return "${node.text} never changes: the compiler wrote its value everywhere",
+            .Free => { let key = text(mut vm, node.text); put(mut vm, vm.genv, key, v) }
+        }
+        return ""
+    }
+    if node.kind != .Field && node.kind != .Index { return "a name or a field is expected on the left" }
+    // The object and the key are read as any value, then written.
+    let (object, why) = halt_part(mut vm, p, t, node.kids[0], at)
+    if !why.is_empty() { return why }
+    vm.st[at] = object
+    vm.st[at + 1] = v
+    let (key, reason) = if node.kind == .Field { (text(mut vm, node.text), "") } else { halt_part(mut vm, p, t, node.kids[1], at + 2) }
+    if !reason.is_empty() { return reason }
+    let kept = halt_aside(mut vm)
+    let depth = vm.frames.len()
+    vm.frames.push(Frame { pc: 0, base: (at + 4).to_u32(), func: 0, cl: NONE, nvar: 0, nres: 0, kind: LIBRARY, calls: vm.calls - vm.base_calls })
+    room(mut vm, at + 8)
+    let good = try { write_field(mut vm, p, object, key, v)?; true } catch { Raised => false }
+    let said = if good { "" } else if vm.err is .Str { id: e, .. } { std.text.from_utf8_lossy(bytes_of(vm, e)) } else { "error" }
+    vm.frames.truncate(depth)
+    halt_back(mut vm, move kept)
+    said
+}
+
+/// The value of a part of an expression.
+priv fn halt_part(mut vm: Vm, p: Prog, t: convert.Tree, id: u64, at: u64) -> (V, str) needs { Libm, std.sys.Clock } {
+    let part = t.clone()
+    let list = part.add(.Exprs, "", "", 1, [id])
+    let back = part.add(.Return, "", "", 1, [list])
+    part.root = part.add(.Block, "", "", 1, [back])
+    halt_value_of(mut vm, p, part, at)
+}
+
+// ---- What is said ----
+
+priv fn halt_field(mut out: Vec<u8>, b: [u8]) {
+    out.push(9)
+    let n: u64 = 0
+    for c in b {
+        if n >= 400 && (c < 128 || c >= 192) { push_text(mut out, "…"); return }
+        n += 1
+        if c == 10 { push_text(mut out, "\\n") } else if c == 9 { push_text(mut out, "\\t") } else if c == 92 { push_text(mut out, "\\\\") } else if c < 32 { out.push(32) } else { out.push(c) }
+    }
+}
+
+/// The function `__halt` that the game gives, to speak of the objects of Roblox.
+priv fn halt_helper(mut vm: Vm) -> V { let key = text(mut vm, "__halt"); get_str(vm.tabs[vm.genv.to_u64()], key) }
+
+/// Ask the game about `v`. The results are at `at` and after. False: no answer.
+priv fn halt_ask(mut vm: Vm, p: Prog, what: str, v: V, at: u64, results: i32) -> bool needs { Libm, std.sys.Clock } {
+    let f = halt_helper(mut vm)
+    if !(f is .Fun(_)) { return false }
+    let kept = halt_aside(mut vm)
+    let depth = vm.frames.len()
+    room(mut vm, at + 8)
+    vm.st[at] = f
+    vm.st[at + 1] = text(mut vm, what)
+    vm.st[at + 2] = v
+    vm.frames.push(Frame { pc: 0, base: (at + 3).to_u32(), func: 0, cl: NONE, nvar: 0, nres: 0, kind: LIBRARY, calls: vm.calls - vm.base_calls })
+    let good = try { call(mut vm, p, at, 2, results)?; true } catch { Raised => false }
+    vm.frames.truncate(depth)
+    halt_back(mut vm, move kept)
+    good
+}
+
+priv fn halt_function(vm: Vm, proto: u32) -> str {
+    if proto == NATIVE || proto.to_u64() >= vm.meter.known.len() { return "" }
+    let k = vm.meter.known[proto.to_u64()]
+    if k.label.is_empty() || k.around == NONE || vm.meter.known[k.around.to_u64()].label.is_empty() || script_of_line(vm.meter.scripts, vm.meter.known[k.around.to_u64()].line.to_u64()) == NONE { return k.label.clone() }
+    // The function around it, when it is one of the same script with a name.
+    let around = vm.meter.known[k.around.to_u64()]
+    if around.label.contains("__") { k.label.clone() } else { "${around.label} > ${k.label}" }
+}
+
+/// Type, text and number to open it, or 0. Above `at` the stack is free.
+priv fn halt_show(mut vm: Vm, p: Prog, v: V, at: u64, mut out: Vec<u8>) needs { Libm, std.sys.Clock } {
+    let words: Vec<u8> = []
+    let name = type_name(v).clone()
+    let ref: u64 = 0
+    match v {
+        .Nil => push_text(mut words, "nil"),
+        .Bool(b) => push_text(mut words, if b { "true" } else { "false" }),
+        .Num(n) => push_number(mut words, n),
+        .Str { id, .. } => words = bytes_of(vm, id).to_vec(),
+        .Vec3 { x, y, z } => push_text(mut words, "$x, $y, $z"),
+        .Fun(id) => {
+            let proto = vm.funs[id.to_u64()].proto
+            push_text(mut words, halt_function(vm, proto))
+            if proto != NATIVE { let line = vm.meter.known[proto.to_u64()].line; if script_of_line(vm.meter.scripts, line.to_u64()) != NONE { push_text(mut words, "@$line") } }
+        },
+        .Tab(id) => {
+            ref = id.to_u64() + 1
+            let told = false
+            if vm.tabs[id.to_u64()].meta != NONE { if halt_ask(mut vm, p, "type", v, at, 2) {
+                if vm.st[at] is .Str { id: n, .. } { name = std.text.from_utf8_lossy(bytes_of(vm, n)); told = true }
+                if vm.st[at + 1] is .Str { id: w, .. } { words = bytes_of(vm, w).to_vec() }
+            } }
+            if !told { halt_preview(mut vm, p, id, at, mut words) }
+        },
+        .Co(id) => push_text(mut words, status_of(vm, id)),
+        _ => ()
+    }
+    halt_field(mut out, std.bytes.of_str(name))
+    halt_field(mut out, words)
+    halt_field(mut out, std.bytes.of_str("$ref"))
+}
+
+/// The first things of a table, on one line.
+priv fn halt_preview(mut vm: Vm, p: Prog, id: u32, at: u64, mut out: Vec<u8>) needs { Libm, std.sys.Clock } {
+    let t = id.to_u64()
+    push_text(mut out, "{")
+    let (n, place) = (0u64, walk(vm.tabs[t], 0))
+    while place != NOWHERE {
+        if n > 0 { push_text(mut out, ", ") }
+        if n == 4 || out.len() > 140 { push_text(mut out, "…"); break }
+        let key = walk_key(vm.tabs[t], place)
+        let v = walk_val(vm.tabs[t], place)
+        if !(key is .Num(_)) { halt_word(mut vm, p, key, at, mut out); push_text(mut out, " = ") }
+        if v is .Str { id: s, .. } { out.push(34); let b = bytes_of(vm, s); out.push_bytes(b[0..std.num.min(b.len(), 40)]); out.push(34) } else { halt_word(mut vm, p, v, at, mut out) }
+        n += 1
+        place = walk(vm.tabs[t], place + 1)
+    }
+    push_text(mut out, "}")
+}
+
+priv fn halt_word(mut vm: Vm, p: Prog, v: V, at: u64, mut out: Vec<u8>) needs { Libm, std.sys.Clock } {
+    match v {
+        .Nil => push_text(mut out, "nil"),
+        .Bool(b) => push_text(mut out, if b { "true" } else { "false" }),
+        .Num(n) => push_number(mut out, n),
+        .Str { id, .. } => { let b = bytes_of(vm, id); out.push_bytes(b[0..std.num.min(b.len(), 40)]) },
+        .Tab(id) => {
+            if vm.tabs[id.to_u64()].meta != NONE { if halt_ask(mut vm, p, "type", v, at, 2) { if vm.st[at + 1] is .Str { id: w, .. } { out.push_bytes(bytes_of(vm, w)); return } } }
+            push_text(mut out, "{…}")
+        },
+        _ => push_text(mut out, type_name(v))
+    }
+}
+
+priv fn halt_line(vm: Vm, p: Prog, f: Frame) -> u64 { if f.kind > GUARDED || f.pc == 0 { 0 } else { p.lines[f.pc.to_u64() - 1].to_u64() } }
+priv fn halt_ours(vm: Vm, line: u64) -> bool { script_of_line(vm.meter.scripts, line) != NONE }
+
+/// Where the program is: the calls of this coroutine, then of those that wait for it.
+priv fn halt_where(vm: Vm, p: Prog, mut out: Vec<u8>) {
+    let i = vm.frames.len()
+    while i > 0 {
+        i -= 1
+        let line = halt_line(vm, p, vm.frames[i])
+        if halt_ours(vm, line) { push_text(mut out, "frame\t$i\t$line"); halt_field(mut out, std.bytes.of_str(halt_function(vm, vm.funs[vm.frames[i].cl.to_u64()].proto))); out.push(10) }
+    }
+    let (co, most) = (vm.cos[vm.cur.to_u64()].parent, 0u64)
+    while co != NONE && most < 200 {
+        for line in halt_lines_of(vm, p, co) { push_text(mut out, "from\t$line\n") }
+        co = vm.cos[co.to_u64()].parent
+        most += 1
+    }
+}
+
+/// The lines of scripts where a coroutine that waits is, the deepest first.
+priv fn halt_lines_of(vm: Vm, p: Prog, co: u32) -> Vec<u64> {
+    let all_ = vm.cos[co.to_u64()].frames
+    let (out, i) = (Vec.new<u64>(), all_.len())
+    while i > 0 { i -= 1; let line = halt_line(vm, p, all_[i]); if halt_ours(vm, line) { out.push(line) } }
+    out
+}
+
+// ---- Stopped ----
+
+priv fn halt_say(b: [u8]) -> bool needs { Libm } {
+    let at: u64 = 0
+    while at < b.len() {
+        let n = Libm.write(1, b[at..b.len()])
+        if n <= 0 { return false }
+        at += n.to_u64()
+    }
+    true
+}
+
+/// The next order, or nothing when nobody speaks any more.
+priv fn halt_next(mut h: Halts) -> Option<Vec<u8>> needs { Libm } {
+    let from = h.at
+    loop {
+        while from < h.rest.len() && h.rest[from] != 10 { from += 1 }
+        if from < h.rest.len() { let line = h.rest[h.at..from].to_vec(); h.at = from + 1; return .Some(line) }
+        if h.at > 0 { h.rest = h.rest[h.at..h.rest.len()].to_vec(); from -= h.at; h.at = 0 }
+        let more_ = Vec.filled<u8>(4096, 0u8)
+        let n = Libm.read(0, mut more_)
+        if n <= 0 { return .None }
+        h.rest.push_bytes(more_[0..n.to_u64()])
+    }
+}
+
+/// The program waits here until an order lets it go. `at`: what is free in the stack.
+priv fn halt_stop(mut vm: Vm, p: Prog, at: u64, why: str, line: u64, spot: u64, words: str) needs { Libm, std.sys.Clock } fails { Raised } {
+    let came = std.sys.Clock.now().to_i64()
+    vm.halts.step = STEP_NONE
+    let i = vm.frames.len()
+    vm.halts.look = i - 1
+    while i > 0 { i -= 1; if halt_ours(vm, halt_line(vm, p, vm.frames[i])) { vm.halts.look = i; break } }
+    let out = std.mem.take(mut vm.printed)
+    let answer = std.mem.take(mut vm.answer)
+    out.push_bytes(answer)
+    push_text(mut out, "halt\t$why\t$line\t$spot")
+    halt_field(mut out, std.bytes.of_str(words))
+    out.push(10)
+    halt_where(vm, p, mut out)
+    push_text(mut out, ".\n")
+    let here = halt_say(out)
+    while here {
+        let line = halt_next(mut vm.halts) ?? break
+        let fields = cut(line)
+        if fields.len() < 2 { continue }
+        let word = std.text.from_utf8_lossy(fields[1])
+        if word is "go" | "in" | "over" | "out" {
+            vm.halts.step = match word { "in" => STEP_IN, "over" => STEP_OVER, "out" => STEP_OUT, _ => STEP_NONE }
+            vm.halts.co = vm.cur
+            // The function that is looked at, when a library function of the game runs above it.
+            vm.halts.depth = vm.halts.look + 1
+            let now = std.sys.Clock.now().to_i64()
+            vm.began += now - came
+            vm.since += now - came
+            return
+        }
+        if word == "end" { break }
+        here = halt_say(halt_answer(mut vm, p, fields, at))
+    }
+    vm.fatal = true
+    vm.spent = false
+    fail bare(mut vm, "the play was stopped")
+}
+
+priv fn halt_number(fields: Vec<Vec<u8>>, i: u64) -> u64 { if i < fields.len() { std.num.parse_u64(std.text.from_utf8_lossy(fields[i])) ?? 0 } else { 0 } }
+priv fn halt_words(fields: Vec<Vec<u8>>, i: u64) -> str { if i < fields.len() { std.text.from_utf8_lossy(fields[i]) } else { "" } }
+
+/// What an order gives: lines, then a point. `at` is 0 when nothing is stopped.
+priv fn halt_answer(mut vm: Vm, p: Prog, fields: Vec<Vec<u8>>, at: u64) -> Vec<u8> needs { Libm, std.sys.Clock } {
+    let out: Vec<u8> = []
+    let word = halt_words(fields, 1)
+    match word {
+        "spot" => {
+            let (line, text_) = (halt_number(fields, 2), halt_words(fields, 4))
+            // A line without an instruction: the next one that has some, in the same script.
+            let asked = line
+            while line < vm.halts.stops.len() && !vm.halts.stops[line] { line += 1 }
+            if line >= vm.halts.stops.len() || script_of_line(vm.meter.scripts, line) != script_of_line(vm.meter.scripts, asked) { push_text(mut out, "bad\tno instruction here or below\n") }
+            else if !text_.is_empty() && halt_tree(text_).is_none() { push_text(mut out, "bad\tthe condition cannot be read\n") }
+            else {
+                while vm.halts.marks.len() <= line { vm.halts.marks.push(false) }
+                vm.halts.marks[line] = true
+                vm.halts.spots.push(Spot { line, text: text_.clone(), tree: if text_.is_empty() { .None } else { halt_tree(text_) }, skip: halt_number(fields, 3), seen: 0, bad: "" })
+                push_text(mut out, "spot\t${vm.halts.spots.len()}\t$line\n")
+            }
+        },
+        "clear" => { vm.halts.spots = []; vm.halts.marks = [] },
+        "errors" => vm.halts.errors = halt_number(fields, 2) == 1,
+        "first" => { vm.halts.step = STEP_IN; vm.halts.co = 0; vm.halts.depth = 0 },
+        "spots" => for i in 0..vm.halts.spots.len() {
+            let s = vm.halts.spots[i]
+            push_text(mut out, "spot\t${i + 1}\t${s.line}\t${s.seen}"); halt_field(mut out, std.bytes.of_str(s.text)); halt_field(mut out, std.bytes.of_str(s.bad)); out.push(10)
+        },
+        "lines" => for i in 0..vm.halts.stops.len() { if vm.halts.stops[i] { push_text(mut out, "line\t$i\n") } },
+        "hits" => for i in 0..vm.halts.hits.len() { if vm.halts.hits[i] > 0 { push_text(mut out, "hit\t$i\t${vm.halts.hits[i]}\n") } },
+        "memory" => {
+            let count = [0u64; 4]
+            for m in vm.tab_mark { if m != 0 { count[0] += 1 } }
+            for m in vm.fun_mark { if m != 0 { count[1] += 1 } }
+            for m in vm.co_mark { if m != 0 { count[2] += 1 } }
+            for m in vm.str_mark { if m != 0 { count[3] += 1 } }
+            push_text(mut out, "memory\t${vm.bytes}\t${count[0]}\t${count[1]}\t${count[2]}\t${count[3]}\n")
+        },
+        "costs" => for i in 0..vm.meter.funs.len() {
+            let c = vm.meter.funs[i]
+            if c.own == 0 || vm.meter.script_of[i] == NONE { continue }
+            push_text(mut out, "cost\t${vm.meter.known[i].line}\t${c.calls}\t${c.own}\t${c.game}\t${c.engine}"); halt_field(mut out, std.bytes.of_str(halt_function(vm, i.to_u32()))); out.push(10)
+        },
+        _ => if at == 0 { push_text(mut out, "bad\tthe play is not stopped\n") } else { halt_looked(mut vm, p, fields, at, word, mut out) }
+    }
+    push_text(mut out, ".\n")
+    out
+}
+
+/// The orders that look at the place where the program is stopped.
+priv fn halt_looked(mut vm: Vm, p: Prog, fields: Vec<Vec<u8>>, at: u64, word: str, mut out: Vec<u8>) needs { Libm, std.sys.Clock } {
+    let look = vm.halts.look
+    match word {
+        "where" => halt_where(vm, p, mut out),
+        "look" => {
+            let n = halt_number(fields, 2)
+            if n >= vm.frames.len() || !halt_ours(vm, halt_line(vm, p, vm.frames[std.num.min(n, vm.frames.len() - 1)])) { push_text(mut out, "bad\tthere is no such call\n") } else { vm.halts.look = n }
+        },
+        "vars" => {
+            let f = vm.frames[look]
+            let proto = vm.funs[f.cl.to_u64()].proto.to_u64()
+            let pc = f.pc.to_u64() - p.protos[proto].start.to_u64()
+            let (names, seen) = (Vec.new<(str, str)>(), Set.new<str>())
+            let i = vm.halts.names[proto].len()
+            // The last one of a name hides the others.
+            while i > 0 { i -= 1; let n = vm.halts.names[proto][i]; if pc > n.from && pc <= n.to && seen.insert(n.name.clone()) { names.push((if n.k >= 0 { "fixed" } else { "local" }, n.name.clone())) } }
+            names.reverse()
+            for n in vm.halts.ups[proto] { if !n.is_empty() && seen.insert(n.clone()) { names.push(("up", n.clone())) } }
+            for (kind, name) in names {
+                let v = halt_read(vm, p, halt_find(vm, p, name))
+                push_text(mut out, "var\t$kind"); halt_field(mut out, std.bytes.of_str(name)); halt_show(mut vm, p, v, at, mut out); out.push(10)
+            }
+        },
+        "eval" => {
+            let .Some(tree) = halt_tree(halt_words(fields, 2)) else { push_text(mut out, "bad\tthis cannot be read: one expression is expected\n"); return }
+            let (v, why) = halt_value_of(mut vm, p, tree, at)
+            if why.is_empty() { vm.st[at] = v; push_text(mut out, "value"); halt_show(mut vm, p, v, at + 1, mut out); out.push(10) } else { push_text(mut out, "bad"); halt_field(mut out, std.bytes.of_str(why)); out.push(10) }
+        },
+        "set" => {
+            let (to, from) = (halt_tree(halt_words(fields, 2)), halt_tree(halt_words(fields, 3)))
+            let (.Some(left), .Some(right)) = (to, from) else { push_text(mut out, "bad\tthis cannot be read: a name, then a value\n"); return }
+            let (v, why) = halt_value_of(mut vm, p, right, at)
+            if why.is_empty() { vm.st[at] = v; why = halt_write(mut vm, p, left, v, at + 1) }
+            if why.is_empty() { push_text(mut out, "value"); halt_show(mut vm, p, v, at + 1, mut out); out.push(10) } else { push_text(mut out, "bad"); halt_field(mut out, std.bytes.of_str(why)); out.push(10) }
+        },
+        "open" => halt_open(mut vm, p, halt_number(fields, 2), halt_number(fields, 3), at, mut out),
+        "state" => {
+            if !halt_ask(mut vm, p, "state", V.Nil, at, 1) { return }
+            let .Tab(id) = vm.st[at] else { return }
+            for v in vm.tabs[id.to_u64()].arr.clone() { if v is .Str { id: s, .. } { out.push_bytes(bytes_of(vm, s)); out.push(10) } }
+        },
+        "waits" => {
+            // Each row that the game gives: its thread, when it wakes, its script.
+            let when = Map.new<u32, (str, str)>()
+            if halt_ask(mut vm, p, "waits", V.Nil, at, 1) { if vm.st[at] is .Tab(id) { for v in vm.tabs[id.to_u64()].arr.clone() { if v is .Tab(row) {
+                let t = vm.tabs[row.to_u64()]
+                if t.arr.len() < 3 { continue }
+                if t.arr[0] is .Co(co) { when.insert(co, (if t.arr[1] is .Str { id: a, .. } { std.text.from_utf8_lossy(bytes_of(vm, a)) } else { "" }, if t.arr[2] is .Str { id: b, .. } { std.text.from_utf8_lossy(bytes_of(vm, b)) } else { "" })) }
+            } } } }
+            for co in 0..vm.cos.len() {
+                if vm.co_mark[co] == 0 || !(vm.cos[co].state is 0 | 1) { continue }
+                let id = co.to_u32()
+                let lines = halt_lines_of(vm, p, id)
+                let (at_, who) = when.lookup(id) ?? ("", "")
+                if lines.is_empty() && who.is_empty() { continue }
+                push_text(mut out, "wait\t$at_\t$who")
+                for l in lines { push_text(mut out, "\t$l") }
+                out.push(10)
+            }
+        },
+        _ => push_text(mut out, "bad\tthis order is not known\n")
+    }
+}
+
+priv fn halt_open(mut vm: Vm, p: Prog, ref: u64, from: u64, at: u64, mut out: Vec<u8>) needs { Libm, std.sys.Clock } {
+    if ref == 0 || ref > vm.tabs.len() { push_text(mut out, "bad\tnothing to open\n"); return }
+    let id = ref - 1
+    if vm.tab_mark[id] == 0 { push_text(mut out, "bad\tnothing to open\n"); return }
+    // An object of Roblox says itself what it holds.
+    let pairs = false
+    vm.st[at] = V.Tab(id.to_u32())
+    if vm.tabs[id].meta != NONE { let v = V.Tab(id.to_u32()); if halt_ask(mut vm, p, "open", v, at, 1) { if vm.st[at] is .Tab(list) { pairs = true; id = list.to_u64() } } }
+    let (n, place) = (0u64, walk(vm.tabs[id], 0))
+    while place != NOWHERE {
+        let key = walk_key(vm.tabs[id], place)
+        let v = walk_val(vm.tabs[id], place)
+        if pairs { if v is .Tab(pair) { let two = vm.tabs[pair.to_u64()].arr.clone(); key = if two.len() > 0 { two[0] } else { V.Nil }; v = if two.len() > 1 { two[1] } else { V.Nil } } }
+        if n >= from + 200 { push_text(mut out, "more\t$n\n"); break }
+        if n >= from {
+            push_text(mut out, "item")
+            halt_field(mut out, std.bytes.of_str(type_name(key)))
+            let name: Vec<u8> = []
+            halt_word(mut vm, p, key, at + 1, mut name)
+            halt_field(mut out, name)
+            halt_show(mut vm, p, v, at + 1, mut out)
+            out.push(10)
+        }
+        n += 1
+        place = walk(vm.tabs[id], place + 1)
+    }
+}
+
+/// An error that no script catches: stop where it was made, before anything is closed.
+priv fn halt_error(mut vm: Vm, p: Prog) needs { Libm, std.sys.Clock } {
+    let (i, line) = (vm.frames.len(), 0u64)
+    while i > 0 {
+        i -= 1
+        let f = vm.frames[i]
+        if line == 0 { let l = halt_line(vm, p, f); if halt_ours(vm, l) { line = l } }
+        if f.kind != PCALL && f.kind != XPCALL { continue }
+        // Called by a script: the script looks at its errors itself.
+        if line == 0 || i > 0 && halt_ours(vm, halt_line(vm, p, vm.frames[i - 1])) { return }
+        break
+    }
+    if line == 0 { return }
+    let e = vm.err
+    let words = if e is .Str { id, .. } { std.text.from_utf8_lossy(bytes_of(vm, id)) } else { "error" }
+    let at = free_place_of_stack(vm, p)
+    room(mut vm, at + 2)
+    let _ = try { halt_stop(mut vm, p, at + 1, "error", line, 0, words)? }
+    if !vm.fatal { vm.err = e }
+}
