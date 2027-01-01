@@ -2,7 +2,7 @@
 
 Ce dossier tient les dessins et les scripts de jeu. L'outil qui les ajoute est dans `studio/styles`.
 
-Six écrans prêts à jouer, en quatre styles, ajoutés à un jeu en une commande.
+Onze écrans prêts à jouer, en quatre styles, ajoutés à un jeu en une commande.
 
 ```sh
 make game-tools                                   # une fois
@@ -19,8 +19,13 @@ build/studio ui games/MonJeu --film boutique      # ses images, avec les vrais s
 | `barre` | `Jauges` | vie, énergie, expérience, niveau |
 | `recompense` | `Recompense` | un cadeau et ce qu'il contient |
 | `reglages` | `Options` | musique, sons, moins d'animations |
+| `accueil` | `Accueil` | premier écran : nom du jeu, nouveautés, jouer |
+| `pets` | `Compagnons` | œufs aux chances affichées, pets gardés, sortis, libérés |
+| `quetes` | `Quetes` | quêtes du jour et longues, progrès, récompense à prendre |
+| `echange` | `Echange` | échange entre deux joueurs, confirmé deux fois par chacun |
+| `fin` | `FinPartie` | résultat, étoiles, gains, rejouer |
 
-Styles : `arene`, `bonbon`, `grimoire`, `pirate`. Chacun a trois images dans `STYLE/images/` : invocation, boutique et page étirable. `bash tests/studio_styles.sh DOSSIER` les refait toutes (`DOSSIER/STYLE/invocation/telephone.png`, `DOSSIER/STYLE/boutique/telephone.png`, `DOSSIER/STYLE/page.png`).
+Styles : `arene`, `bonbon`, `grimoire`, `pirate`. Chacun a ses images dans `STYLE/images/` : sept écrans et la page étirable. `bash tests/studio_styles.sh DOSSIER` les refait toutes (`DOSSIER/STYLE/invocation/telephone.png`, `DOSSIER/STYLE/boutique/telephone.png`, `DOSSIER/STYLE/page.png`).
 
 Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur décide des prix, des tirages et des gains. Avec les kits `sauvegarde` et `monnaie`, tout est gardé d'une visite à l'autre. Sans eux, le jeu prévient que rien n'est gardé.
 
@@ -31,11 +36,34 @@ Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur d�
 - Ce que le joueur a : attributs `Objet_ID` et `Heros_NOM` ; ce qu'il porte : `Porte_Objets` et `Porte_Heros`.
 - Jauges : attributs `Energie`, `EnergieMax`, `Experience`, `ExperienceMax`, `Niveau`, écrits par le serveur. Une jauge sans attribut est cachée.
 - Cadeau : `ServerStorage.RecompenseMontrer.Fire(player, Table { Titre: "…", Texte: "…", Gains: […] })`. Il montre ; il ne donne rien.
+- Accueil : il s'ouvre à l'arrivée. `ServerStorage.AccueilJoue.Event` donne le joueur qui appuie sur JOUER, une fois par visite.
+- Quêtes : `ServerStorage.QueteAvance.Fire(player, "Monstres", 1)` fait avancer toutes les quêtes dont `Compte` est `"Monstres"`. Minutes, jours de visite, argent gagné, achats et œufs se comptent seuls. `QuetePrise.Event` : une récompense a été prise.
+- Fin de partie : `ServerStorage.FinMontrer.Fire(player, Table { Victoire: true, Etoiles: 3, Lignes: […], Gains: […] })`. Un gain `Argent: true` est donné par le serveur ; les autres, à donner soi-même. Sans table, il montre un exemple et ne donne rien. `FinRejouer.Event` : le joueur veut rejouer.
+- Pets : attributs `PetsOut` (noms, avec des virgules) et `PetsGain` (1.25 pour 25 % de plus). `CompagnonsEclos.Event` : un œuf a donné un pet.
+- Échange : `EchangeFait.Event` donne, pour chacun des deux joueurs, ce qu'il a donné et reçu.
 - Sons : numéros vides dans les réglages, donc silence. Mettre la musique du jeu dans le `SoundGroup` `Musique` pour que le réglage agisse.
+
+## Avec les kits
+
+- `sauvegarde` et `monnaie` : `EcranDonnees` les trouve seul ; tout est gardé.
+- `pets` : l'écran `pets` montre les œufs et les pets du kit (`PetsSettings`) et cache le panneau du kit. Sa partie `play/Pets.play` clique l'ancien panneau : l'enlever. Sans ce kit, l'écran a ses propres pets, mais ils ne marchent pas derrière le joueur.
+
+## L'échange
+
+On échange la monnaie, les objets de `Magasin`, les héros d'`Invocation` et les pets. Les objets propres au `Sac` n'y sont pas : ils sont redonnés à chaque visite.
+
+1. L'un propose, l'autre dit oui. Un non bloque la demande 30 secondes.
+2. Tout changement annule les confirmations des deux et ferme le bouton 3 secondes.
+3. PRÊT, puis CONFIRMER, chacun. La confirmation porte le numéro de l'offre vue : une offre plus récente la refuse.
+4. Le serveur revérifie tout, puis déplace tout sans attendre : tout, ou rien. Avant, rien n'a quitté personne ; partir ne perd rien.
+
+Chaque joueur a sa propre sauvegarde, et Roblox n'en écrit pas deux d'un coup. Les deux sont écrites juste après l'échange. Si tout le serveur s'arrête dans ces secondes, l'un des deux peut revenir à avant.
 
 ## Images étirables
 
 Les écrans sont dessinés sans aucune image. Pour alléger un jeu, `build/studio ui --page STYLE page.png` dessine une page (1024 × 1024) de boutons, panneaux, cartes, rubans, pastilles et étoiles. L'envoyer soi-même à Roblox, puis écrire son numéro dans `Page`, dans `code/shared/EcranImages.blood`. Rien n'est envoyé par l'outil. Une pièce plus petite que son image garde son dessin sans image. Les jauges n'ont pas d'image : elles n'ont que deux boîtes.
+
+Sur un téléphone, les boutons des kits et ceux de ces écrans peuvent se couvrir quand un jeu a les deux pour la même chose (`boutique` et `Magasin`, par exemple) : n'en garder qu'un.
 
 ## Ajouter un style
 
@@ -51,11 +79,15 @@ Le dessin d'une pièce va dans son `Frame Peau`, dont `LayoutOrder` est son num�
 
 ## Essais
 
-`bash tests/studio_styles.sh [DOSSIER]` : environ une minute. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
+`bash tests/studio_styles.sh [DOSSIER]` : environ trois minutes sur quatre cœurs. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
 
 Une histoire (`.film`) est une suite d'ordres, expliqués en tête de `studio/styles/film.blood`.
 
+Un écran que seul un script du jeu ouvre a un petit script d'essai dans `essais/code/`. Il ne va jamais dans un jeu.
+
 ## Limites
+
+- `studio play` a une mémoire limitée : les onze écrans avec tous les kits ne tiennent pas dans une partie. Les onze avec `monnaie` tiennent. `studio ux` et `--film` n'ont pas cette limite.
 
 - Essayé dans le simulateur de Blood Studio, pas encore dans Roblox.
 - Le simulateur partage les attributs écrits par un client avec le serveur ; Roblox ne le fait pas.

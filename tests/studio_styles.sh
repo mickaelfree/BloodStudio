@@ -787,6 +787,21 @@ if test -n "$shots"; then mkdir -p "$shots/pirate/tout"; cp "$tmp"/every/*.png "
 echo "ok   every screen with every kit"
 }
 
+# A table full of things, objects, heroes and pets, in the four styles.
+full() {
+  local s word g
+  printf 'zoom 1\nsize 844 390\nset OpenPanel Echange\nstep 1\nshot pleine\nsize 640 360\nstep 0.5\nshot pleine-petit\nsize 390 844\nstep 0.5\nshot pleine-debout\nsize 1920 1080\nstep 0.5\nshot pleine-grand\n' >"$tmp/Full.film"
+  for s in arene bonbon grimoire pirate; do
+    g="$tmp/Full$s"; "$studio" new "$g" >/dev/null; rm "$g"/play/*
+    for word in boutique invocation pets echange; do "$styles" "$g" $s $word >/dev/null || stop "full: $word is not added"; done
+    cp "$here/essais/code/Echange.blood" "$g/code/server/EssaiEchange.blood"
+    "$styles" "$g" --film "$tmp/Full.film" "$tmp/full-$s" >"$tmp/full.out" || stop "a full table in $s" "$tmp/full.out"
+    grep -q '"problems":\[\]' "$tmp/full.out" || stop "a full table in $s" "$tmp/full.out"
+    if test -n "$shots"; then mkdir -p "$shots/$s/echange"; cp "$tmp/full-$s"/*.png "$shots/$s/echange/"; fi
+  done
+  echo "ok   a full table in four styles"
+}
+
 # The page of stretchable pictures of each style: same bytes twice, its places as
 # the script has them, and a screen dressed with it that still answers the same.
 pages() {
@@ -807,11 +822,11 @@ pages() {
 }
 # The check of the screens, one game for each style and screen: no fault above
 # "light" on ours. The title of a new game is not ours.
-checked() { # STYLE HELPER SCREEN…
+checked() { # STYLE HELPER SCREEN… (Seul: no helper)
   local style="$1" helper="$2" d="$tmp/Ux$1$2$3$#" faults word; shift 2
   local out="$tmp/ux-$style-$helper$1$#"
-  "$studio" new "$d" >/dev/null; for word in "$@"; do "$styles" "$d" "$style" "$word" >/dev/null || stop "ux $style: $word is not added"; done
-  test "$helper" = - || cp "$here/essais/code/$helper.blood" "$d/code/server/Essai$helper.blood"
+  "$studio" new "$d" >"$out.err" || stop "ux $style: new game" "$out.err"; for word in "$@"; do "$styles" "$d" "$style" "$word" >/dev/null || stop "ux $style: $word is not added"; done
+  test "$helper" = Seul || cp "$here/essais/code/$helper.blood" "$d/code/server/Essai$helper.blood"
   "$root/build/bloodstudio-ux" "$d" --json >"$out.json" 2>"$out.err" || stop "ux $style $*" "$out.err"
   faults="$(jq -r '.defauts[] | select(.niveau == "grave" or .niveau == "moyen") | select(any(.elements[]; startswith("Hud/") | not)) | "\(.code) \(.elements | join(" ")) \(.mesure)"' "$out.json")"
   test -z "$faults" || { echo "$faults" >&2; stop "ux finds a fault in $style $*"; }
@@ -819,17 +834,17 @@ checked() { # STYLE HELPER SCREEN…
 # Each screen alone, then the ones that need a helper, then together.
 faults() {
   local s="$1" w all; all="$(awk '$1 == "screen" { print $2 }' "$here/$s/style.txt")"
-  for w in $all; do checked "$s" - "$w"; done
+  for w in $all; do checked "$s" Seul "$w"; done
   checked "$s" FinPartie fin; checked "$s" Echange boutique pets echange
-  checked "$s" - accueil pets quetes echange fin; checked "$s" FinPartie accueil pets quetes echange fin
-  checked "$s" - $all
+  checked "$s" FinPartie accueil pets quetes echange fin
+  checked "$s" Seul $all
   echo "ok   no grave or medium fault in $s"
 }
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
 turn liar; turn all; turn shop; turn beside; turn pages
-turn trade; turn liars; turn visits; turn every
+turn trade; turn liars; turn visits; turn every; turn full
 for row in "$here"/*/style.txt; do turn faults "$(basename "$(dirname "$row")")"; done
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
