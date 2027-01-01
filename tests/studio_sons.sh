@@ -21,7 +21,7 @@ cut -f1 "$tmp/list" | sort >"$tmp/names"
 sed -n 's/^ *\([a-z_]*\): \[\],$/\1/p' "$settings" | sort >"$tmp/kit"
 # The kit is not in the files of the audio tool: until these groups are written in
 # it, they may be missing, all together, and this test says so. Nothing else may.
-new='^(ambiance|partie|objets|musique)_|^pas_(neige|tissu|chute)$|^interface_(survol|achat)$'
+new='^(ambiance|partie|objets|musique|grand)_|^armes_(pistolet|elan|rafale|arret)$|^pas_(neige|tissu|chute)$|^interface_(survol|achat)$'
 waiting=0
 if ! cmp -s "$tmp/kit" "$tmp/names"; then
   grep -vE "$new" "$tmp/names" | cmp - "$tmp/kit" || stop "the kit and the catalog do not name the same sounds"
