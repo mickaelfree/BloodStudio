@@ -150,6 +150,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio kit recevoir kit-a-donner` | montre un kit reçu d'un dossier ou d'une adresse, et ses droits ; --write le copie dans kits/. D'abord : `build/studio kit neuf > peche.fiche && build/studio kit neuf peche.fiche peche && build/studio kit publier peche kit-a-donner --licence MIT` | rien sans --write |
 | `build/studio regles JEU` | fait un script et des essais de règles en français : quand un joueur touche Lave : dégâts 20 | écrit le script des règles et une partie par règle |
 | `build/studio regles JEU --noms` | donne les noms du jeu qu'une règle peut employer | rien |
+| `build/studio messages JEU` | écrit les deux côtés de chaque message entre joueur et serveur, contrôles compris ; dit ce que le serveur ne contrôle pas | écrit code/server/Messages.blood et code/client/Messages.blood |
 | `build/studio dialogue JEU --neuf Mia` | commence un dialogue avec un personnage, par un exemple à changer | écrit dialogues/Mia.dialogue |
 | `build/studio dialogue JEU` | vérifie les dialogues, joue tous leurs chemins et écrit leurs scripts. D'abord : `build/studio dialogue JEU --neuf Mia` | écrit les scripts des dialogues |
 
