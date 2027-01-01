@@ -9,8 +9,8 @@ extern GtkWindow *bs_owner(void);
 typedef struct {
     GtkWindow *window;
     GtkWidget *lines, *folder, *place, *key, *live, *verify, *confirm, *next, *warning;
-    char *root, *target;
-    bool push;
+    char *root, *target, *yes;
+    bool push, busy;
 } Dialog;
 
 static GtkWindow *open_dialog;
@@ -19,6 +19,7 @@ static void dialog_free(gpointer data) {
     Dialog *d = data;
     g_free(d->root);
     g_free(d->target);
+    g_free(d->yes);
     g_free(d);
 }
 
@@ -75,10 +76,14 @@ static void refresh(GtkWidget *w, gpointer data) {
     if (d->push) {
         bool live = publishing(d);
         gtk_widget_set_visible(d->confirm, live);
-        gtk_button_set_label(GTK_BUTTON(d->next), live ? "Publier pour les joueurs" : "Envoyer le brouillon");
+        // Another key, place or public: what was shown is not agreed to any more.
+        if (w) g_clear_pointer(&d->yes, g_free);
+        gtk_button_set_label(GTK_BUTTON(d->next), d->busy ? "Lecture du jeu en ligne…" : !d->yes ? "Voir ce qui changerait" :
+                             live ? "Publier pour les joueurs" : "Envoyer le brouillon");
         if (live) gtk_widget_add_css_class(d->next, "destructive-action");
         else gtk_widget_remove_css_class(d->next, "destructive-action");
         if (live) ready = ready && !strcmp(text_of(d->verify), d->target);
+        ready = ready && !d->busy;
     } else {
         const char *place = text_of(d->place);
         ready = ready && *text_of(d->folder) && (!*place || bs_place_ok(place));
@@ -95,8 +100,19 @@ static void submit(GtkButton *button, gpointer data) {
     bool ok;
     if (d->push) {
         bool live = publishing(d);
-        const char *args[] = {"push", d->root, live ? "--live" : NULL, d->target, NULL};
+        const char *args[7] = {"push", d->root};
+        int n = 2;
+        if (live) { args[n++] = "--live"; args[n++] = d->target; }
+        if (d->yes) { args[n++] = "--yes"; args[n++] = d->yes; }
         ok = bs_run_studio(live ? BS_RUN_LIVE : BS_RUN_DRAFT, args, d->root, key);
+        if (ok && !d->yes) {
+            // Nothing leaves at the first press: the dialog waits for what the studio shows.
+            bs_forget(key);
+            g_free(key);
+            d->busy = true;
+            refresh(NULL, d);
+            return;
+        }
     } else {
         const char *folder = text_of(d->folder), *place = text_of(d->place);
         const char *args[] = {"pull", folder, *place ? place : NULL, NULL};
@@ -111,6 +127,19 @@ static void submit(GtkButton *button, gpointer data) {
     // Blood announces the work: 128 for a download, 129 for an upload.
     bs_command(d->push ? 129 : 128);
     close_dialog(d);
+}
+
+// What the studio has just shown. Without a revision, it cannot be sent.
+void bs_push_agree(const uint8_t *revision, size_t rn, const uint8_t *words, size_t wn) {
+    if (!open_dialog) return;
+    Dialog *d = g_object_get_data(G_OBJECT(open_dialog), "dialog");
+    if (!d->push || !d->busy) return;
+    d->busy = false;
+    g_clear_pointer(&d->yes, g_free);
+    if (rn) d->yes = borrowed(revision, rn);
+    g_autofree char *text = borrowed(words, wn);
+    gtk_label_set_text(GTK_LABEL(d->warning), text);
+    refresh(NULL, d);
 }
 
 static void field(GtkWidget *box, const char *caption, GtkWidget *input) {
@@ -373,6 +402,11 @@ GtkWindow *bs_dialog_test(const char *folder, const char *place, const char *key
     }
     *ready = gtk_widget_is_sensitive(d->next);
     return open_dialog;
+}
+// What would change is shown, and the button now sends it.
+bool bs_dialog_test_agreed(void) {
+    Dialog *d = open_dialog ? g_object_get_data(G_OBJECT(open_dialog), "dialog") : NULL;
+    return d && d->yes && *gtk_label_get_text(GTK_LABEL(d->warning)) && gtk_widget_is_sensitive(d->next);
 }
 void bs_dialog_test_send(void) {
     Dialog *d = g_object_get_data(G_OBJECT(open_dialog), "dialog");
