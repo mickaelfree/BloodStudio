@@ -64,6 +64,8 @@ Il dessine `NOM-atelier.png` : côté gauche bleu, côté droit orange, milieu g
 
 `anim DOSSIER --squelette NOM.points` : les points d'un squelette complet (`image 0.1`, puis `main_d DROITE DEVANT HAUT`…) deviennent un mouvement. La direction des membres est gardée, pas les longueurs. L'écart est donné pour quinze pièces et pour six blocs. Épreuve : bras 6 degrés, jambes 8, dos 6 au plus sur quinze pièces ; 45, 20 et 12 sur six blocs, qui n'ont ni coude ni genou.
 
+Le coin d'un tibia peut entrer de 0,2 stud dans le sol quand le talon est levé ; au-delà, c'est refusé.
+
 À six blocs, le haut du bras se décale à l'épaule pour que la main arrive au même point, 0,95 stud au plus. `coach` dit l'écart des mains et de l'arme entre les deux corps : au pire de `epee`, l'arme était à 1,80 stud, elle est à 1,15.
 
 `kits/mouvements/atelier` : trois mouvements d'essai qui ne sont pas dans le kit, `degainer`, `genou` et `trio` (trois coups enchaînés). Les prendre : `--avec`.

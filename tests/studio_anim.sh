@@ -64,7 +64,7 @@ for file in "$root"/kits/mouvements/anims/*.anim "$root"/kits/mouvements/atelier
     cp "$file" "$root/kits/mouvements/anims/poses.txt" "$build/1/anims/"
     "$build/anim" coach "$build/1/anims/$(basename "$file")" > "$build/coach.txt" || fail "the coach: $(cat "$build/coach.txt")"
 done
-printf 'duree 1\nappui pied_g 0 1\npose 0\n pied_d 0.5 -0.6\n pied_g -0.5 0.2\npose 0.5\n pied_d 0.5 0.1 -0.25\npose 1\n pied_d 0.5 0.9\n' > "$build/1/anims/brut.anim"
+printf 'duree 1\nappui pied_g 0 1\npose 0\n pied_d 0.5 -0.6\n pied_g -0.5 0.2\npose 0.5\n pied_d 0.5 0.1 -0.25\npose 1\n pied_d 0.5 0.6\n' > "$build/1/anims/brut.anim"
 code=0; "$build/anim" coach "$build/1/anims/brut.anim" > "$build/coach.txt" || code=$?
 [[ $code -eq 2 ]] && grep -q 'sol: pied droit' "$build/coach.txt" || fail "the coach misses a foot in the floor"
 cp "$build/1/build/anims/brut-corrige.anim" "$build/1/anims/brut.anim"
