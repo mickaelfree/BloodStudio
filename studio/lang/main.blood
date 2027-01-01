@@ -1,8 +1,199 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Place réservée : la tâche est dans swarm/tasks/langues.task.
+// studio lang JEU: the texts of a game, their translations, and what is missing.
 namespace lang
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks/langues.task\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+const USAGE: str = "usage : studio lang JEU [--source fr]      relève les textes, garde les traductions, écrit les langues du jeu\n        studio lang JEU --dry              dit la même chose sans rien écrire\n        studio lang JEU --play [LANGUE]    joue les parties de play/ et dit les textes vus sans traduction\n        studio lang JEU --double COPIE     fait une copie aux textes deux fois plus longs, pour studio ux\n"
+
+const TABLE: str = "langues/textes.csv"
+const PAST: str = "langues/anciens.csv"
+const PLURALS: str = "langues/pluriels.csv"
+const HOME: str = "langues/langue.txt"
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+priv fn listed(all: Vec<str>) -> str { "[${std.text.join([quote(a) for a in all], ",")}]" }
+
+// The first ones; the number says how many there are.
+priv fn some(all: Vec<str>) -> str { listed(all[0..std.num.min(all.len(), 20)].to_vec()) }
+
+priv fn beside(name: str) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return name.clone() }
+    let dir = std.path.parent(me) catch { std.NotFound => return name.clone() }
+    "$dir/$name"
+}
+
+// Ready translations are beside the kits, as `studio add` finds the kits.
+priv fn kits_home() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [beside("kits"), beside("../kits"), "../kits"] { if std.sys.Fs.exists("$dir/langues/kit.txt")? { return dir.clone() } }
+    ""
+}
+
+priv fn text_or(path: str, missing: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    if !std.sys.Fs.exists(path)? { return missing.clone() }
+    std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail Failure { reason: "$path n'est pas du texte" }, _ => ? }
+}
+
+priv fn sheet_at(path: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let text = text_or(path, "Source\n")?
+    parse(text) catch { BadSheet { reason } => fail Failure { reason: "$path : $reason" } }
+}
+
+priv fn plurals_at(path: str) -> Vec<Plural> needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let text = text_or(path, "Source,Language,Number,Form,Text\n")?
+    parse_plurals(text) catch { BadSheet { reason } => fail Failure { reason: "$path : $reason" } }
+}
+
+// The language the game is written in: told, kept from the last time, or that of the fiche.
+priv fn home_of(root: str, told: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    if !told.is_empty() { return told.clone() }
+    let kept = text_or("$root/$HOME", "")?.trim().clone()
+    if !kept.is_empty() { return kept }
+    for line in text_or("$root/studio.fiche", "")?.lines() {
+        let words = line.trim().split(" ")
+        if words[0] == "langue" && words[words.len() - 1].starts_with("fran") { return "fr" }
+    }
+    "en"
+}
+
+/// All that one reading of a game gives.
+pub struct Work {
+    pub root: str
+    pub home: str
+    pub kits: bool              // the folder of the kits, and not a game
+    pub merged: Merged
+    pub plurals: Vec<Plural>
+    pub joints: Vec<str>
+    pub doubts: Vec<Found>
+    pub skipped: Vec<Skipped>
+}
+
+pub fn work_of(root: str, told: str) -> Work needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let kits = std.sys.Fs.exists("$root/langues/kit.txt")?
+    let files = files_of(root)?
+    if files.is_empty() { fail Failure { reason: "$root n'a ni code/, ni src/, ni ui/" } }
+    let skipped = Vec.new<Skipped>()
+    let Shown { texts, joints, doubts } = read_files(files, mut skipped)
+    let home = home_of(root, told)?
+    let beside_kits = kits_home()?
+    let ready = if kits || beside_kits.is_empty() { Sheet { languages: [], rows: [] } } else { sheet_at("$beside_kits/$TABLE")? }
+    let forms = if kits || beside_kits.is_empty() { [] } else { plurals_at("$beside_kits/$PLURALS")? }
+    let merged = merge(sheet_at("$root/$TABLE")?, sheet_at("$root/$PAST")?, texts_of(texts), ready, home)
+    let plurals = merge_plurals(plurals_at("$root/$PLURALS")?, forms, merged.sheet)
+    Work { root: root.clone(), home, kits, merged, plurals, joints, doubts, skipped }
+}
+
+// Languages with a text, in the order of the table.
+priv fn spoken(s: Sheet) -> Vec<str> {
+    let out = Vec.new<str>()
+    for l in s.languages {
+        for i in 0..s.rows.len() { let c = s.cell(i, l); if !c.is_empty() && fits(s.rows[i].source, c) { out.push(l.clone()); break } }
+    }
+    out
+}
+
+priv fn put(path: str, text: str, mut wrote: Vec<str>, name: str) needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    if text_or(path, "")? == text { return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) catch { std.NotFound => "." })?
+    std.sys.Fs.write_atomic(path, text)?
+    wrote.push(name.clone())
+}
+
+/// The modules of the kit langues, for these languages. Those of a language that is gone are removed.
+priv fn write_modules(w: Work, sheet: Sheet, home: str, root: str, mut wrote: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let folder = "$root/code/shared"
+    let languages = spoken(sheet)
+    put("$folder/LanguesTextes.blood", index_module(home, languages, w.joints), mut wrote, "code/shared/LanguesTextes.blood")?
+    let keep = Vec.new<str>()
+    for l in languages {
+        let name = "${module_name(l)}.blood"
+        put("$folder/$name", language_module(sheet, w.plurals, l), mut wrote, "code/shared/$name")?
+        keep.push(name)
+    }
+    for (name, _) in sorted_names(folder)? {
+        if name.starts_with("Langue_") && !keep.contains(name) && is_made(text_or("$folder/$name", "")?) { std.sys.Fs.remove("$folder/$name")? }
+    }
+}
+
+// In a game, the kit langues is there when its index is.
+priv fn has_kit(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists("$root/code/shared/LanguesRegles.blood")? }
+
+priv fn write(w: Work) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let wrote = Vec.new<str>()
+    put("${w.root}/$TABLE", w.merged.sheet.write(), mut wrote, TABLE)?
+    if !w.kits { put("${w.root}/$HOME", "${w.home}\n", mut wrote, HOME)? }
+    if !w.merged.past.rows.is_empty() || std.sys.Fs.exists("${w.root}/$PAST")? { put("${w.root}/$PAST", w.merged.past.write(), mut wrote, PAST)? }
+    if !w.plurals.is_empty() { put("${w.root}/$PLURALS", write_plurals(w.plurals), mut wrote, PLURALS)? }
+    if !w.kits && has_kit(w.root)? { write_modules(w, w.merged.sheet, w.home, w.root, mut wrote)? }
+    wrote
+}
+
+priv fn place_of(r: Row) -> str { r.example.split(" ; ")[0].clone() }
+
+pub fn report(w: Work, wrote: Vec<str>, kit: bool) -> str {
+    let s = w.merged.sheet
+    let (languages, broken) = (Vec.new<str>(), Vec.new<str>())
+    let said = spoken(s)
+    for l in s.languages {
+        // French and English are asked for; another language, from its first translation.
+        if l == w.home || (l != "en" && l != "fr" && !said.contains(l)) { continue }
+        let missing = Vec.new<str>()
+        for i in 0..s.rows.len() {
+            let c = s.cell(i, l)
+            if c.is_empty() { missing.push("{\"text\":${quote(s.rows[i].source)},\"at\":${quote(place_of(s.rows[i]))}}") }
+            else if !fits(s.rows[i].source, c) { broken.push("{\"language\":${quote(l)},\"text\":${quote(s.rows[i].source)},\"translation\":${quote(c)},\"why\":${quote("les trous ne sont pas les mêmes : ${std.text.join(holes(s.rows[i].source), ", ")}")}}") }
+        }
+        languages.push("{\"language\":${quote(l)},\"done\":${s.rows.len() - missing.len()},\"missing\":${missing.len()},\"first\":[${std.text.join(missing[0..std.num.min(missing.len(), 20)].to_vec(), ",")}]}")
+    }
+    for p in w.plurals { if !fits_form(p.source, p.text) { broken.push("{\"language\":${quote(p.language)},\"text\":${quote(p.source)},\"translation\":${quote(p.text)},\"why\":\"un trou de plus que le texte\"}") } }
+    let changed = ["{\"key\":${quote(c.key)},\"before\":${quote(c.before)},\"now\":${quote(c.now)}}" for c in w.merged.changed]
+    let skipped = ["{\"path\":${quote(k.path)},\"line\":${k.line},\"reason\":${quote(k.reason)}}" for k in w.skipped]
+    let doubts = Vec.new<str>()
+    for d in w.doubts { if !doubts.contains(d.text) { doubts.push(d.text.clone()) } }
+    // Limits of Roblox for one file: docs of Roblox, localization/add-translations.
+    let heavy = s.rows.len() > 1000 || s.write().len() > 2_000_000
+    let next = Vec.new<str>()
+    if !w.kits && !kit { next.push("studio add ${w.root} langues, puis studio lang ${w.root}") }
+    next.push("compléter les cases vides de ${w.root}/$TABLE, puis studio lang ${w.root}")
+    if kit { next.push("studio lang ${w.root} --play") }
+    let out = "{\"ok\":${broken.is_empty() && w.skipped.is_empty()},\"source\":${quote(w.home)},\"texts\":${s.rows.len()},\"languages\":[${std.text.join(languages, ",")}]"
+    out.push(",\"new\":${w.merged.fresh.len()},\"new_first\":${some(w.merged.fresh)},\"changed\":[${std.text.join(changed, ",")}],\"gone\":${listed(w.merged.gone)},\"back\":${listed(w.merged.back)}")
+    out.push(",\"broken\":[${std.text.join(broken, ",")}],\"unread\":[${std.text.join(skipped, ",")}],\"left_out\":${doubts.len()},\"left_out_first\":${some(doubts)}")
+    if heavy { out.push(",\"warning\":\"Roblox prend 1000 lignes et 2 Mo par envoi : couper le fichier\"") }
+    out.push(",\"kit\":$kit,\"files\":${listed(wrote)},\"next\":${listed(next)}}\n")
+    out
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, Failure } {
+    let (root, told, twice, language, dry, play) = ("", "", "", "", false, false)
+    // `studio` gives its own verb first.
+    let n: u64 = if !args.is_empty() && args[0] == "lang" { 1 } else { 0 }
+    while n < args.len() {
+        let more = n + 1 < args.len()
+        if args[n] == "--source" && more { told = std.text.ascii_lower_str(args[n + 1]); n += 1 }
+        else if args[n] == "--double" && more { twice = args[n + 1].clone(); n += 1 }
+        else if args[n] == "--play" { play = true; if more && !args[n + 1].starts_with("--") && !root.is_empty() { language = args[n + 1].clone(); n += 1 } }
+        else if args[n] == "--dry" { dry = true }
+        else if args[n].starts_with("--") || !root.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
+        else { root = args[n].clone() }
+        n += 1
+    }
+    if root.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
+    while root.len() > 1 && root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    let w = work_of(root, told)?
+    if !twice.is_empty() { double(w, twice)?; std.sys.Stdio.write_out("{\"ok\":true,\"copy\":${quote(twice)},\"next\":[${quote("studio ux $twice")}]}\n")?; return 0 }
+    if play {
+        let seen = played(w, language)?
+        std.sys.Stdio.write_out(seen.0)?
+        return if seen.1 { 0 } else { 2 }
+    }
+    let wrote = if dry { [] } else { write(w)? }
+    std.sys.Stdio.write_out(report(w, wrote, has_kit(root)?))?
+    if w.skipped.is_empty() { 0 } else { 2 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    try { run(std.os.args())? } catch {
+        Failure { reason } => { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(reason)}}\n") catch { std.sys.IoError { .. } => return 1 }; 2 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"fichier ou programme : $kind\"}\n") catch { std.sys.IoError { .. } => return 1 }; 1 },
+    }
 }

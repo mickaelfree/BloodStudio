@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Which texts of the scripts reach the player. Nothing here knows a kit: each
+// screen says what it shows (`label.Text = …`), and each value is followed back to
+// where it was written, through variables, functions, tables, attributes and remotes.
+//
+// The link between files is the name: `label.Text = item.Name` shows the key `Name`
+// of every table. It finds a little too much rather than too little.
+namespace lang
+
+/// A script, in the one tree that both languages share.
+pub struct Script { pub path: str, pub tree: convert.Tree, pub up: Vec<u64> }
+
+/// A text that a player reads.
+pub struct Found { pub text: str, pub key: str, pub path: str, pub line: u64 }
+
+pub struct Shown {
+    pub texts: Vec<Found>
+    /// Texts without a word, whose holes hold some: `{1} {2}`.
+    pub joints: Vec<str>
+    /// Maybe names of the code, left out.
+    pub doubts: Vec<Found>
+}
+
+@derive(Copy, Eq) priv struct At { f: u64, n: u64 }
+
+priv enum Source {
+    Value { at: At }
+    Nth { at: At, place: u64 }      // the second result of a call
+    Param { func: u64, place: u64 }
+    Sent { place: u64 }             // what the server sends to a client
+}
+
+priv struct Func { at: At, returns: Vec<u64> }
+priv struct Use { func_name: str, decl: i64, f: u64, args: Vec<u64> }
+
+priv struct Flow {
+    scripts: view [Script]
+    sources: Vec<Vec<Source>>       // of each variable
+    decl: Vec<Vec<i64>>             // of each Name node, or -1
+    funcs: Vec<Func>
+    of_decl: Map<u64, u64>          // variable → function
+    methods: Map<str, Vec<u64>>     // `fn Shop.words` → words
+    of_node: Map<str, u64>          // "file node" → function
+    fields: Map<str, Vec<At>>
+    attrs: Map<str, Vec<At>>
+    uses: Vec<Use>
+    sends: Vec<(u64, Vec<u64>, u64)> // file, arguments, how many are not for the client
+    answers: Vec<At>                // functions that answer InvokeServer
+    modules: Map<str, u64>
+    seeds: Vec<At>
+    // While a script is read.
+    names: Vec<(str, u64)>
+    inside: Vec<u64>                // functions around
+    // While the texts are followed.
+    seen: Set<str>
+    out: Shown
+}
+
+// Where a player reads: properties of Roblox.
+priv const SINKS: [str; 5] = ["Text", "PlaceholderText", "ActionText", "ObjectText", "ToolTip"]
+// Keys that Roblox objects have too: `part.Name = …` is not a text.
+priv const OBJECT_KEYS: [str; 4] = ["Name", "Parent", "Value", "Id"]
+// Functions of Luau that give back a text made of what they receive.
+priv const MAKERS: [str; 11] = ["format", "concat", "upper", "lower", "sub", "gsub", "rep", "clone", "pack", "unpack", "pairs"]
+
+priv fn add_to(mut all: Map<str, Vec<At>>, key: str, at: At) {
+    let list = all.lookup(key) ?? []
+    list.push(at)
+    all.insert(key.clone(), list)
+}
+
+priv fn has(all: [str], word: str) -> bool {
+    for one in all { if one == word { return true } }
+    false
+}
+
+priv fn stem_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].split(".")[0].clone()
+}
+
+priv fn Flow.node(w: Flow, at: At) -> view convert.Node { w.scripts[at.f].tree.nodes[at.n] }
+
+priv fn Flow.declare(mut w: Flow, name: str) -> u64 {
+    w.sources.push([])
+    w.names.push((name.clone(), w.sources.len() - 1))
+    w.sources.len() - 1
+}
+
+priv fn Flow.resolve(w: Flow, name: str) -> i64 {
+    let i = w.names.len()
+    while i > 0 { i -= 1; if w.names[i].0 == name { return w.names[i].1.to_i64() } }
+    -1
+}
+
+// ---- Reading a script ----
+
+priv fn Flow.func(mut w: Flow, f: u64, n: u64) -> u64 {
+    let id = w.funcs.len()
+    w.funcs.push(Func { at: At { f, n }, returns: [] })
+    w.of_node.insert("$f $n", id)
+    id
+}
+
+// Parameters and body of a function that has its number already.
+priv fn Flow.body(mut w: Flow, f: u64, id: u64, sent: bool) {
+    let n = w.funcs[id].at.n
+    let held = w.names.len()
+    w.inside.push(id)
+    let kids = w.node(At { f, n }).kids.clone()
+    let place: u64 = 0
+    for p in w.node(At { f, n: kids[0] }).kids.clone() {
+        let node = w.node(At { f, n: p })
+        if node.kind == .Name {
+            let d = w.declare(node.text.clone())
+            w.sources[d].push(.Param { func: id, place })
+            if sent { w.sources[d].push(.Sent { place }) }
+        }
+        place += 1
+    }
+    w.read(f, kids[1])
+    let _ = w.inside.pop() catch { std.NotFound => 0 }
+    w.close(held)
+}
+
+priv fn Flow.close(mut w: Flow, held: u64) { w.names = w.names[0..held].to_vec() }
+
+// What is called: the function or the method, and the object before it.
+priv fn Flow.callee(w: Flow, at: At) -> (str, u64, Vec<u64>) {
+    let node = w.node(at)
+    let args = node.kids[1..node.kids.len()].to_vec()
+    if node.kind == .Method { return (node.text.clone(), node.kids[0], args) }
+    let head = w.node(At { f: at.f, n: node.kids[0] })
+    if head.kind == .Field { return (head.text.clone(), head.kids[0], args) }
+    if head.kind == .Paren {
+        let inner = w.node(At { f: at.f, n: head.kids[0] })
+        if inner.kind == .Field { return (inner.text.clone(), inner.kids[0], args) }
+    }
+    ("", node.kids[0], args)
+}
+
+priv fn Flow.name_at(w: Flow, at: At) -> str {
+    let node = w.node(at)
+    if node.kind == .Name { node.text.clone() } else { "" }
+}
+
+priv fn Flow.assign(mut w: Flow, f: u64, target: u64, move source: Source) {
+    let node = w.node(At { f, n: target })
+    if node.kind == .Name {
+        let d = w.decl[f][target]
+        if d >= 0 { w.sources[d.to_u64()].push(source) }
+        return
+    }
+    let .Value { at } = source else { return }
+    if node.kind == .Field {
+        let key = node.text.clone()
+        if has(SINKS, key) { w.seeds.push(at) }
+        if !has(OBJECT_KEYS, key) { add_to(mut w.fields, key, at) }
+        // `Shop.words = function…`
+        if w.node(at).kind == .Func && w.of_node.lookup("$f ${at.n}") is .Some(id) { w.method(key, id) }
+        if key == "OnServerInvoke" || key == "OnInvoke" { w.answers.push(at) }
+        return
+    }
+    if node.kind == .Index {
+        let key = w.node(At { f, n: node.kids[1] })
+        if key.kind == .Str { add_to(mut w.fields, key.text.clone(), at); return }
+        // `words[id] = "…"`: a value of the table.
+        let holder = w.node(At { f, n: node.kids[0] })
+        if holder.kind == .Field { add_to(mut w.fields, holder.text.clone(), at); return }
+        if holder.kind == .Name {
+            let d = w.decl[f][node.kids[0]]
+            if d >= 0 { w.sources[d.to_u64()].push(.Value { at }) }
+        }
+    }
+}
+
+priv fn Flow.method(mut w: Flow, key: str, id: u64) {
+    let list = w.methods.lookup(key) ?? []
+    list.push(id)
+    w.methods.insert(key.clone(), list)
+}
+
+priv fn Flow.assign_all(mut w: Flow, f: u64, targets: Vec<u64>, values: Vec<u64>) {
+    for i in 0..targets.len() {
+        if i < values.len() && !(i + 1 == values.len() && targets.len() > values.len()) {
+            w.assign(f, targets[i], .Value { at: At { f, n: values[i] } })
+        } else if !values.is_empty() {
+            // The results of the last call fill the rest.
+            let last = values.len() - 1
+            w.assign(f, targets[i], .Nth { at: At { f, n: values[last] }, place: i - last })
+        }
+    }
+}
+
+priv fn Flow.read_all(mut w: Flow, f: u64, kids: Vec<u64>) { for k in kids { w.read(f, k) } }
+
+priv fn Flow.read(mut w: Flow, f: u64, n: u64) {
+    let at = At { f, n }
+    let (kind, text, kids) = (w.node(at).kind, w.node(at).text.clone(), w.node(at).kids.clone())
+    match kind {
+        .Name => { w.decl[f][n] = w.resolve(text) },
+        .Block | .Do => { let held = w.names.len(); w.read_all(f, kids); w.close(held) },
+        // `until` sees the variables of the block.
+        .Repeat => {
+            let held = w.names.len()
+            w.read_all(f, w.node(At { f, n: kids[0] }).kids.clone())
+            w.read(f, kids[1])
+            w.close(held)
+        },
+        .Local => {
+            let values = if kids.len() > 1 { w.node(At { f, n: kids[1] }).kids.clone() } else { [] }
+            w.read_all(f, values)
+            let targets = w.node(At { f, n: kids[0] }).kids.clone()
+            for t in targets { let name = w.node(At { f, n: t }).text.clone(); let d = w.declare(name); w.decl[f][t] = d.to_i64() }
+            w.assign_all(f, targets, values)
+            for i in 0..std.num.min(targets.len(), values.len()) {
+                if w.of_node.lookup("$f ${values[i]}") is .Some(id) { w.of_decl.insert(w.decl[f][targets[i]].to_u64(), id) }
+            }
+        },
+        .LocalFn => {
+            let d = w.declare(text)
+            let id = w.func(f, kids[0])
+            w.of_decl.insert(d, id)
+            w.body(f, id, false)
+        },
+        .Fn => {
+            w.read(f, kids[0])
+            let id = w.func(f, kids[1])
+            let target = w.node(At { f, n: kids[0] })
+            let name = target.text.clone()
+            if target.kind == .Field { w.method(name, id) }
+            else if w.decl[f][kids[0]] >= 0 { w.of_decl.insert(w.decl[f][kids[0]].to_u64(), id) }
+            w.body(f, id, false)
+        },
+        .Func => { let id = w.func(f, n); w.body(f, id, false) },
+        .Assign => {
+            let (targets, values) = (w.node(At { f, n: kids[0] }).kids.clone(), w.node(At { f, n: kids[1] }).kids.clone())
+            w.read_all(f, targets)
+            w.read_all(f, values)
+            w.assign_all(f, targets, values)
+        },
+        .Compound => {
+            w.read_all(f, kids)
+            if text == ".." { w.assign(f, kids[0], .Value { at: At { f, n: kids[1] } }) }
+        },
+        .ForNum => {
+            w.read_all(f, kids[1..kids.len() - 1].to_vec())
+            let held = w.names.len()
+            for t in w.node(At { f, n: kids[0] }).kids.clone() { let _ = w.declare(w.node(At { f, n: t }).text.clone()) }
+            w.read(f, kids[kids.len() - 1])
+            w.close(held)
+        },
+        .ForIn => {
+            let values = w.node(At { f, n: kids[1] }).kids.clone()
+            w.read_all(f, values)
+            let held = w.names.len()
+            let names = w.node(At { f, n: kids[0] }).kids.clone()
+            for i in 0..names.len() {
+                let d = w.declare(w.node(At { f, n: names[i] }).text.clone())
+                // The value, not its place in the list.
+                if i == 1 && !values.is_empty() { w.sources[d].push(.Value { at: At { f, n: values[0] } }) }
+            }
+            w.read(f, kids[2])
+            w.close(held)
+        },
+        .Return => {
+            w.read_all(f, kids)
+            if !w.inside.is_empty() { w.funcs[w.inside[w.inside.len() - 1]].returns.push(n) }
+        },
+        .Named => { w.read_all(f, kids); add_to(mut w.fields, text, At { f, n: kids[0] }) },
+        .Keyed => {
+            w.read_all(f, kids)
+            let key = w.node(At { f, n: kids[0] })
+            if key.kind == .Str { add_to(mut w.fields, key.text.clone(), At { f, n: kids[1] }) }
+        },
+        .Call | .Method => w.read_call(at),
+        _ => w.read_all(f, kids),
+    }
+}
+
+priv fn Flow.read_call(mut w: Flow, at: At) {
+    let f = at.f
+    let (name, object, args) = w.callee(at)
+    w.read(f, w.node(at).kids[0])
+    // The closure that receives what the server sends.
+    let sent = (name == "Connect" || name == "Once") && w.node(At { f, n: object }).text == "OnClientEvent"
+    for a in args {
+        if sent && w.node(At { f, n: a }).kind == .Func { let id = w.func(f, a); w.body(f, id, true) } else { w.read(f, a) }
+    }
+    if sent && !args.is_empty() && w.decl[f][args[0]] >= 0 {
+        if w.of_decl.lookup(w.decl[f][args[0]].to_u64()) is .Some(id) {
+            let params = w.node(At { f, n: w.node(w.funcs[id].at).kids[0] }).kids.clone()
+            for i in 0..params.len() {
+                // The parameter was declared right after the function: found by its source.
+                for d in 0..w.sources.len() {
+                    let mine = false
+                    for s in w.sources[d] { if s is .Param { func, place } { if func == id && place == i { mine = true } } }
+                    if mine { w.sources[d].push(.Sent { place: i }) }
+                }
+            }
+        }
+    }
+    let value = if args.is_empty() { at } else { At { f, n: args[args.len() - 1] } }
+    let holder = w.name_at(At { f, n: object })
+    if name == "insert" && holder == "table" && args.len() >= 2 {
+        let into = w.node(At { f, n: args[0] })
+        if into.kind == .Field { add_to(mut w.fields, into.text.clone(), value) }
+        else if into.kind == .Name && w.decl[f][args[0]] >= 0 { w.sources[w.decl[f][args[0]].to_u64()].push(.Value { at: value }) }
+    }
+    if name == "SetAttribute" && args.len() == 2 {
+        let key = w.node(At { f, n: args[0] })
+        add_to(mut w.attrs, if key.kind == .Str { key.text.clone() } else { "*" }, value)
+    }
+    if name == "FireClient" { w.sends.push((f, args.clone(), 1)) }
+    if name == "FireAllClients" { w.sends.push((f, args.clone(), 0)) }
+    // Roblox shows the words of `Kick` in its own window.
+    if (name == "DisplaySystemMessage" || name == "Kick") && !args.is_empty() { w.seeds.push(At { f, n: args[0] }) }
+    if name == "SetCore" && args.len() == 2 && w.node(At { f, n: args[0] }).text == "SendNotification" && w.node(value).kind == .Table {
+        for k in w.node(value).kids.clone() {
+            let node = w.node(At { f, n: k })
+            if node.kind == .Named && (node.text == "Title" || node.text == "Text" || node.text == "Button1" || node.text == "Button2") { w.seeds.push(At { f, n: node.kids[0] }) }
+        }
+    }
+    let decl = if name.is_empty() && !holder.is_empty() { w.decl[f][object] } else { -1 }
+    if !name.is_empty() || decl >= 0 { w.uses.push(Use { func_name: name, decl, f, args }) }
+}
+
+// ---- Following a text back ----
+
+// `place` is which result is wanted from a function that gives several.
+priv fn Flow.returns(mut w: Flow, id: u64, place: u64) {
+    if !w.seen.insert("r $id $place") { return }
+    let f = w.funcs[id].at.f
+    for r in w.funcs[id].returns.clone() {
+        let values = w.node(At { f, n: w.node(At { f, n: r }).kids[0] }).kids.clone()
+        if place < values.len() { w.show(At { f, n: values[place] }, false) }
+        else if !values.is_empty() { w.nth(At { f, n: values[values.len() - 1] }, place - (values.len() - 1)) }
+    }
+}
+
+priv fn Flow.nth(mut w: Flow, at: At, place: u64) {
+    if place == 0 { w.show(at, false); return }
+    let node = w.node(at)
+    if node.kind != .Call && node.kind != .Method { return }
+    let (name, object, args) = w.callee(at)
+    if name.is_empty() && w.name_at(At { f: at.f, n: object }) == "pcall" && !args.is_empty() {
+        if w.of_node.lookup("${at.f} ${args[0]}") is .Some(id) { w.returns(id, place - 1) }
+        return
+    }
+    for id in w.called(at) { w.returns(id, place) }
+}
+
+priv fn Flow.called(w: Flow, at: At) -> Vec<u64> {
+    let (name, object, _) = w.callee(at)
+    if !name.is_empty() { return w.methods.lookup(name) ?? [] }
+    let d = if w.node(At { f: at.f, n: object }).kind == .Name { w.decl[at.f][object] } else { -1 }
+    if d >= 0 && w.of_decl.lookup(d.to_u64()) is .Some(id) { return [id] }
+    []
+}
+
+priv fn Flow.variable(mut w: Flow, d: u64) {
+    if !w.seen.insert("v $d") { return }
+    for i in 0..w.sources[d].len() {
+        match w.sources[d][i] {
+            .Value { at } => w.show(at, false),
+            .Nth { at, place } => w.nth(at, place),
+            .Param { func, place } => w.argument(func, place),
+            .Sent { place } => {
+                for s in 0..w.sends.len() {
+                    let (f, args, skip) = (w.sends[s].0, w.sends[s].1.clone(), w.sends[s].2)
+                    if place + skip < args.len() { w.show(At { f, n: args[place + skip] }, false) }
+                }
+            },
+        }
+    }
+}
+
+// What every call gives to this parameter.
+priv fn Flow.argument(mut w: Flow, func: u64, place: u64) {
+    if !w.seen.insert("a $func $place") { return }
+    for u in 0..w.uses.len() {
+        let mine = if w.uses[u].decl >= 0 { w.of_decl.lookup(w.uses[u].decl.to_u64()) == .Some(func) } else { (w.methods.lookup(w.uses[u].func_name) ?? []).contains(func) }
+        if mine && place < w.uses[u].args.len() { w.show(At { f: w.uses[u].f, n: w.uses[u].args[place] }, false) }
+    }
+}
+
+priv fn Flow.field(mut w: Flow, key: str) {
+    if !w.seen.insert("f $key") { return }
+    for at in w.fields.lookup(key) ?? [] { w.show(at, false) }
+}
+
+// Only the texts of the first level of what a module returns: `Settings[kind]`.
+priv fn Flow.module(mut w: Flow, at: At) {
+    let (_, _, args) = w.callee(at)
+    if args.is_empty() { return }
+    // The last name of the path: `…WaitForChild("ShopSettings")`, `script.Parent.Shop`.
+    let last = w.node(At { f: at.f, n: args[0] })
+    let name = last.text.clone()
+    if last.kind == .Call || last.kind == .Method {
+        let (_, _, more) = w.callee(At { f: at.f, n: args[0] })
+        if !more.is_empty() { name = w.node(At { f: at.f, n: more[0] }).text.clone() }
+    }
+    let f = w.modules.lookup(name) ?? return
+    let tree = w.scripts[f].tree
+    for n in tree.nodes[tree.root].kids {
+        if tree.nodes[n].kind != .Return { continue }
+        let values = tree.nodes[tree.nodes[n].kids[0]].kids
+        if values.is_empty() { continue }
+        let table = values[0]
+        if tree.nodes[table].kind != .Table { continue }
+        for k in tree.nodes[table].kids {
+            let value = tree.nodes[k].kids[tree.nodes[k].kids.len() - 1]
+            if tree.nodes[value].kind == .Str { w.show(At { f, n: value }, false) }
+        }
+    }
+}
+
+// `Settings["${name}Title"]`: every key that ends with Title.
+priv fn Flow.keys_like(mut w: Flow, at: At) {
+    let kids = w.node(at).kids.clone()
+    let (first, last) = (w.node(At { f: at.f, n: kids[0] }), w.node(At { f: at.f, n: kids[kids.len() - 1] }))
+    let (head, tail) = (if first.kind == .Str { first.text.clone() } else { "" }, if last.kind == .Str { last.text.clone() } else { "" })
+    if head.is_empty() && tail.is_empty() { return }
+    for key in w.fields.keys_view().to_vec() { if key.starts_with(head) && key.ends_with(tail) { w.field(key) } }
+}
+
+// `a .. b .. c`, from left to right.
+priv fn Flow.pieces(w: Flow, at: At, mut out: Vec<u64>) {
+    let node = w.node(at)
+    if node.kind == .Binary && node.text == ".." { for k in node.kids { w.pieces(At { f: at.f, n: k }, mut out) } } else { out.push(at.n) }
+}
+
+// A text with values inside.
+priv fn Flow.holed(mut w: Flow, at: At, parts: Vec<u64>, direct: bool) {
+    let (text, hole) = ("", 0u64)
+    for p in parts {
+        let node = w.node(At { f: at.f, n: p })
+        if node.kind == .Str { text.push(node.text) } else { hole += 1; text.push("{$hole}") }
+    }
+    w.tell(at, text, direct)
+    for p in parts { if w.node(At { f: at.f, n: p }).kind != .Str { w.show(At { f: at.f, n: p }, false) } }
+}
+
+priv fn Flow.is_object(w: Flow, at: At) -> bool {
+    if w.node(at).kind != .Table { return false }
+    for k in w.node(at).kids { if w.node(At { f: at.f, n: k }).kind == .Named { return true } }
+    false
+}
+
+/// `direct`: written right there, in `label.Text = "…"`.
+priv fn Flow.show(mut w: Flow, at: At, direct: bool) {
+    if !w.seen.insert("n ${at.f} ${at.n}") { return }
+    let (f, kind, text, kids) = (at.f, w.node(at).kind, w.node(at).text.clone(), w.node(at).kids.clone())
+    match kind {
+        .Str => w.tell(at, from_format(text), direct),
+        .Interp => w.holed(at, kids, direct),
+        .Name => { if w.decl[f][at.n] >= 0 { w.variable(w.decl[f][at.n].to_u64()) } },
+        .Field => w.field(text),
+        .Paren | .Cast => w.show(At { f, n: kids[0] }, direct),
+        .IfExpr => { w.show(At { f, n: kids[1] }, direct); w.show(At { f, n: kids[2] }, direct) },
+        .Binary => {
+            if text == ".." { let parts = Vec.new<u64>(); w.pieces(at, mut parts); w.holed(at, parts, direct) }
+            if text == "or" { w.show(At { f, n: kids[0] }, direct) }
+            if text == "or" || text == "and" { w.show(At { f, n: kids[1] }, direct) }
+        },
+        .Table => {
+            for k in kids {
+                let inner = w.node(At { f, n: k }).kids.clone()
+                // An object in the list is not a text: its keys are followed by name.
+                if !inner.is_empty() && !w.is_object(At { f, n: inner[inner.len() - 1] }) { w.show(At { f, n: inner[inner.len() - 1] }, false) }
+            }
+        },
+        .Index => {
+            let key = w.node(At { f, n: kids[1] })
+            if key.kind == .Str { w.field(key.text.clone()) }
+            else if key.kind == .Interp { w.keys_like(At { f, n: kids[1] }) }
+            else { w.show(At { f, n: kids[0] }, false) }
+        },
+        .Call | .Method => w.show_call(at),
+        _ => {},
+    }
+}
+
+priv fn Flow.show_call(mut w: Flow, at: At) {
+    let f = at.f
+    let (name, object, args) = w.callee(at)
+    let holder = w.name_at(At { f, n: object })
+    if name.is_empty() {
+        if holder == "require" { w.module(at); return }
+        if holder == "tostring" || holder == "ipairs" || holder == "pairs" { for a in args { w.show(At { f, n: a }, false) }; return }
+    }
+    if name == "GetAttribute" && !args.is_empty() {
+        let key = w.node(At { f, n: args[0] })
+        let word = if key.kind == .Str { key.text.clone() } else { "*" }
+        if w.seen.insert("t $word") { for a in w.attrs.lookup(word) ?? [] { w.show(a, false) } }
+        return
+    }
+    if name == "InvokeServer" {
+        for a in w.answers.clone() {
+            let id = if w.node(a).kind == .Name && w.decl[a.f][a.n] >= 0 { w.of_decl.lookup(w.decl[a.f][a.n].to_u64()) } else { w.of_node.lookup("${a.f} ${a.n}") }
+            if id is .Some(func) { w.returns(func, 0) }
+        }
+        return
+    }
+    if has(MAKERS, name) && (w.decl[f][object] < 0 || holder.is_empty()) {
+        if name == "concat" && args.len() > 1 && w.node(At { f, n: args[1] }).kind == .Str {
+            let sign = w.node(At { f, n: args[1] }).text.clone()
+            w.joint("{1}$sign{2}")
+        }
+        // The first value: the text itself. The others fill the holes of a format.
+        let many = if name == "format" { args.len() } else { std.num.min(args.len(), 1) }
+        if holder.is_empty() || (holder != "string" && holder != "table") { w.show(At { f, n: object }, false); many = args.len() }
+        for a in args[0..many].to_vec() { w.show(At { f, n: a }, false) }
+        return
+    }
+    for id in w.called(at) { w.returns(id, 0) }
+}
+
+priv fn Flow.joint(mut w: Flow, text: str) {
+    // Two holes side by side: nothing says where one ends.
+    if text != "{1}" && !text.contains("}{") && !w.out.joints.contains(text) { w.out.joints.push(text.clone()) }
+}
+
+priv fn Flow.tell(mut w: Flow, at: At, text: str, direct: bool) {
+    if text.trim().is_empty() || is_address(text) { return }
+    if !has_words(text) { if !holes(text).is_empty() { w.joint(text) }; return }
+    let script = w.scripts[at.f]
+    if is_spare(script, at.n) { return }
+    let found = Found { text: text.clone(), key: key_of(script, at.n), path: script.path.clone(), line: script.tree.nodes[at.n].line }
+    if !direct && is_doubtful(text) { w.out.doubts.push(found) } else { w.out.texts.push(found) }
+}
+
+// `Id` beside `Name`: shown only when there is no name.
+priv fn is_spare(s: Script, n: u64) -> bool {
+    let nodes = s.tree.nodes
+    let up = s.up[n]
+    if nodes[up].kind != .Named || (nodes[up].text != "Id" && nodes[up].text != "Key") { return false }
+    for k in nodes[s.up[up]].kids { if nodes[k].kind == .Named && nodes[k].text == "Name" { return true } }
+    false
+}
+
+// The place of a text in the table that a module returns: `ShopSettings.Items.Boots.Name`.
+// An entry with an Id is known by it, so that moving it changes nothing. Empty elsewhere.
+priv fn key_of(s: Script, from: u64) -> str {
+    let nodes = s.tree.nodes
+    let parts = Vec.new<str>()
+    let n = from
+    while n != s.tree.root {
+        let up = s.up[n]
+        if nodes[up].kind == .Named { parts.push(nodes[up].text.clone()) }
+        else if nodes[up].kind == .Item {
+            let word = ""
+            if nodes[n].kind == .Table {
+                for k in nodes[n].kids { if nodes[k].kind == .Named && (nodes[k].text == "Id" || nodes[k].text == "Kind") && nodes[nodes[k].kids[0]].kind == .Str && word.is_empty() { word = nodes[nodes[k].kids[0]].text.clone() } }
+            }
+            if word.is_empty() {
+                let place: u64 = 1
+                for k in nodes[s.up[up]].kids { if k == up { break }; if nodes[k].kind == .Item { place += 1 } }
+                word = "$place"
+            }
+            parts.push(word)
+        }
+        else if nodes[up].kind == .Exprs && nodes[s.up[up]].kind == .Return { break }
+        else if nodes[up].kind != .Table { return "" }
+        n = up
+    }
+    if parts.is_empty() { return "" }
+    let out = stem_of(s.path)
+    let i = parts.len()
+    while i > 0 { i -= 1; out.push(".${parts[i]}") }
+    out
+}
+
+/// A script ready to be followed.
+pub fn script(path: str, move tree: convert.Tree) -> Script {
+    let up = Vec.filled<u64>(tree.nodes.len(), 0)
+    for n in 0..tree.nodes.len() { for k in tree.nodes[n].kids { up[k] = n } }
+    Script { path: path.clone(), tree, up }
+}
+
+/// Every text of these scripts that a player reads, script after script.
+pub fn shown(scripts: [Script]) -> Shown {
+    let w = Flow {
+        scripts, sources: [], decl: [], funcs: [], of_decl: Map.new(), methods: Map.new(), of_node: Map.new(), fields: Map.new(), attrs: Map.new()
+        uses: [], sends: [], answers: [], modules: Map.new(), seeds: [], names: [], inside: [], seen: Set.new(), out: Shown { texts: [], joints: [], doubts: [] }
+    }
+    for f in 0..scripts.len() {
+        w.decl.push(Vec.filled<i64>(scripts[f].tree.nodes.len(), -1))
+        w.modules.insert(stem_of(scripts[f].path), f)
+    }
+    for f in 0..scripts.len() {
+        w.names = []
+        w.read(f, scripts[f].tree.root)
+    }
+    for at in w.seeds.clone() { w.show(at, true) }
+    let Flow { out, .. } = move w
+    out.joints.sort()
+    out
+}
