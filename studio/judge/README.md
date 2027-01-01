@@ -53,6 +53,8 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 ### Le temps
 
 - Chaque outil a un temps de processeur, et une limite à la montre quatre fois plus longue (deux fois pour le robot : 300 s et 600 s). Un autre programme à côté ne change donc presque plus la note.
+- La note n'a besoin d'aucun programme du système, ni `sh` ni `env` : elle se relance elle-même en gardien (`alone.blood`), qui donne son temps à l'outil et l'arrête si la note s'arrête.
+- S'il manque un programme de `build/` qu'elle utilise, elle dit lequel, avec le code 2, et ne donne pas de note. Seul le robot peut manquer : ses points sont alors « pas mesurés ».
 - Un outil ou une partie que la montre arrête quand même est rejoué une fois, quand les autres outils ont fini, si l'ordinateur était occupé (`/proc/pressure/cpu`). Dans ce cas, et si le robot ne finit vraiment pas, la note peut durer vingt minutes. S'il est encore arrêté : `robot.coupé`, `ux.coupé`, `boucle.coupée`, « pas mesuré ». Ce que le robot avait déjà trouvé compte.
 - Le robot arrête lui-même une partie après 300 s à la montre, et l'appelle `jeu-arrete`. La note reconnaît cette phrase, après 299 s seulement, et ne la compte pas. Un script qui ne rend jamais la main a une autre phrase, et coûte toujours.
 - La note dit ce qu'elle fait sur la sortie d'erreur, étape par étape. La réponse, elle, ne change pas.
@@ -180,6 +182,7 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 | `gather.blood` | copier, construire, jouer, lire |
 | `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
 | `levels.blood` | les étages, la mer, ce qui tient debout, ce que les scripts ont bâti |
+| `alone.blood` | un outil et son gardien, les programmes qui manquent |
 | `shapes.blood` | les blocs penchés, tournés ou ronds, les pistes |
 | `worlds.blood` | les niveaux vus de côté : preuve, rythme, écrans |
 | `words_only.blood` | un réglage changé : un mot, ou un prix |
