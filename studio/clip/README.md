@@ -19,6 +19,7 @@ build/bloodstudio-clip --read film.mp4 | PROGRAMME
 | `--out FICHIER` | mis à sa place quand il est entier. Une erreur laisse l'ancien film intact. |
 | `--sound F.wav[@S][*DB][+]` | autant que voulu. À `S` secondes, `DB` décibels en plus ou en moins, `+` pour recommencer sans fin. WAV mono ou stéréo, 8 à 32 bits. |
 | `--quality N` | de 10 (presque parfait) à 40 (léger). Sans rien dire : 24. |
+| `--rate KBPS` | débit des images à ne pas dépasser. Ce qui tient dedans garde la qualité demandée ; sinon elle baisse, image par image. |
 | `--rgba` | quatre octets par point, le dernier ignoré |
 | `--flip` | la dernière ligne d'abord, comme OpenGL |
 | `--seen F` | pour une preuve : les images yuv420p qu'un lecteur doit montrer |
@@ -60,13 +61,14 @@ Son : environ 120 kb/s pour de la musique en stéréo.
 | --- | --- |
 | `picture.blood` | RGB vers BT.709, images passées, demi-points |
 | `h264.blood`, `motion.blood`, `smooth.blood` | blocs faits de l'image, blocs venus du passé, bords |
-| `bits.blood`, `cavlc.blood` | bits et coefficients, dans les deux sens |
+| `bits.blood`, `cabac.blood` | bits simples, et bits arithmétiques dans les deux sens |
+| `said.blood` | ce qui est dit d'un bloc : les mêmes lignes écrivent et relisent |
 | `aac.blood`, `aac_tables.blood` | le son |
 | `sound.blood` | lire et mélanger les WAV |
 | `mp4.blood`, `film.blood` | la boîte, et le film du début à la fin |
 | `read.blood` | relire |
 
-H.264 « constrained baseline » : intra 16×16 et 4×4, mouvement au quart de point sur trois images, blocs 16×16 à 8×8, blocs sautés, filtre de bord, CAVLC. Une image complète toutes les 4 s. L'image est coupée en bandes faites en même temps ; leur nombre ne dépend que de la hauteur, donc les octets ne dépendent pas de la machine.
+H.264 « main » : intra 16×16 et 4×4, mouvement au quart de point sur trois images, blocs 16×16 à 8×8, blocs sautés, filtre de bord, CABAC. Une image complète toutes les 4 s. L'image est coupée en bandes faites en même temps ; leur nombre ne dépend que de la hauteur, donc les octets ne dépendent pas de la machine.
 
 ## Preuves
 
