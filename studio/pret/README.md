@@ -70,6 +70,6 @@ Le jeu démarre pour de bon pendant trois secondes, pour compter aussi ce que se
 | `steps.blood` | les étapes, et ce que dit chaque outil |
 | `danger.blood` `rules.blood` | ce qui est cherché ; les règles et leurs pages |
 | `code.blood` | les scripts en arbres, et le chemin d'une valeur |
-| `levels.blood` | compter, chercher la vue la plus chargée, dessiner |
+| `live.blood` `levels.blood` | démarrer le jeu ; compter, chercher la vue la plus chargée, dessiner |
 | `files.blood` `report.blood` `main.blood` | lire un jeu, lancer les outils, répondre |
 | `epreuve/` | onze jeux avec un danger et leurs jumeaux sains |
