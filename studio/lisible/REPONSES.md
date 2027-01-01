@@ -2,7 +2,7 @@
 
 Chaque commande de `studio/mcp/commands.blood` qui répond en JSON, lancée pour de vrai sur un petit jeu le 1er janvier 2027. JSON : ce qu'un programme reçoit. Avant et après : ce qu'une personne lit dans un terminal, en lignes et en octets, avant et après les règles de `lisible.blood` (un écran, les nombres côte à côte, la suite à la fin). Les réponses collées ici viennent de `STUDIO_REPONSES=DOSSIER blood test -k "each example runs" mcp`.
 
-148 commandes, 206958 octets de JSON ; en texte, 2833 → 2173 lignes et 155351 → 134076 octets. Seules `add JEU`, `add JEU --detail` et `play --mots`, des listes que l'on demande, passent un écran de 40 lignes. Les autres commandes de la liste répondent par un texte à elles et n'ont pas changé.
+148 commandes, 206958 octets de JSON ; en texte, 2833 → 2173 lignes et 155351 → 134076 octets. Seules `add JEU` et `add JEU --detail`, des listes que l'on demande, passent un écran de 40 lignes. Les autres commandes de la liste répondent par un texte à elles : seules celles qui passaient un écran ont changé, plus bas.
 
 | Commande | JSON (o) | lignes | octets |
 | --- | ---: | ---: | ---: |
@@ -154,3 +154,25 @@ Chaque commande de `studio/mcp/commands.blood` qui répond en JSON, lancée pour
 | `studio world studio/world/exemples/ile.world --plans plans.rbxl` | 339 | 17 → 14 | 398 → 365 |
 | `studio world studio/world/exemples/vallee.world games/Nouveau` | 3317 | 72 → 41 | 2829 → 1848 |
 | `studio world studio/world/exemples/volantes.world games/Nouveau` | 3000 | 67 → 41 | 2558 → 1838 |
+
+## Les textes plus longs qu'un écran
+
+Dans un terminal, ou avec `--texte`. `--entier` donne tout, comme avant ; dans un tuyau ou un fichier rien ne change.
+
+| Commande | lignes | octets |
+| --- | ---: | ---: |
+| `studio --help` | 288 → 40 | 29452 → 3140 |
+| `studio mcp --help` | 228 → 40 | 27402 → 3291 |
+| `build/bloodstudio-audio list` | 102 → 27 | 6894 → 1100 |
+| `studio game` | 86 → 32 | 6172 → 2295 |
+| `studio world` | 73 → 34 | 6187 → 1886 |
+| `studio balance JEU --contenu soiree` | 68 → 38 | 4045 → 2268 |
+| `studio reprise place.rbxl` | 60 → 40 | 4219 → 2194 |
+| `studio script` | 57 → 39 | 2809 → 1591 |
+| `studio comportement JEU Comportement --at 5` | 55 → 39 | 2497 → 1818 |
+| `studio kit neuf` | 54 → 40 | 2306 → 1767 |
+| `studio niveau` | 47 → 38 | 2595 → 1882 |
+| `studio play --mots` | 44 → 40 | 3824 → 3440 |
+| `studio balance JEU` | 45 → 40 | 2410 → 1989 |
+| `studio balance JEU --write` | 45 → 40 | 2393 → 1980 |
+| `studio armes` | 41 → 39 | 1785 → 1708 |
