@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Where a body can stand: the solids cut in columns, as Recast does.
+// After Recast (rcRasterizeTriangle, rcFilterLowHangingWalkableObstacles,
+// rcBuildCompactHeightfield, rcErodeWalkableArea), Copyright (c) 2009-2010 Mikko Mononen
+// memon@inside.org, zlib licence, recastnavigation b4acaf06. Altered: in Blood, heights
+// in studs, full solids, and an edge over nothing is not a wall.
+namespace chemins
+
+/// Who walks. In studs; `slope` in degrees; `jump` and `fall` are heights.
+pub struct Body { name: str, wide: f64, high: f64, step: f64, jump: f64, fall: f64, slope: f64, speed: f64 }
+
+pub fn player_body() -> Body { Body { name: "joueur", wide: 2.0, high: 5.0, step: 2.2, jump: 7.0, fall: 20.0, slope: 60.0, speed: 16.0 } }
+
+/// How the triangles of a solid fill it: `Full` is convex, `Shell` is closed or nearly.
+@derive(Copy)
+pub enum Fill { Full, Shell }
+
+/// What the ground is there. Above DOOR: the door of this number.
+pub const CLOSED: u16 = 0
+pub const PLAIN: u16 = 1
+pub const DOOR: u16 = 1000
+
+/// A solid of the map. `box`: its sides follow the axes, `low` and `high` say all.
+pub struct Solid { name: str, fill: Fill, tri: Vec<f64>, box: bool, low: [f64; 3], high: [f64; 3], area: u16, truss: bool }
+
+pub const NONE: u32 = 4294967295
+const SKY: f64 = 1000000000.0
+priv const HAIR: f64 = 0.01
+
+@derive(Copy)
+priv struct Raw { col: u32, low: f64, high: f64, area: u16, truss: bool }
+
+/// Full from `low` to `high`; the top can be walked when `area` is not CLOSED.
+@derive(Copy)
+struct Bar { low: f64, high: f64, area: u16, truss: bool }
+
+/// One place to stand. `to`: the cell beside it at -x, +z, +x, -z, or NONE.
+@derive(Copy)
+struct Cell { col: u32, floor: f64, roof: f64, area: u16, part: u32, to: [u32; 4], truss: bool }
+
+pub struct Field {
+    cell: f64, x: f64, z: f64, wide: u64, deep: u64,
+    /// The bars of the column n: bars[bar_from[n]..bar_from[n + 1]]. The same for cells.
+    bar_from: Vec<u32>, bars: Vec<Bar>,
+    from: Vec<u32>, cells: Vec<Cell>,
+}
+
+const DX: [i64; 4] = [-1, 0, 1, 0]
+const DZ: [i64; 4] = [0, 1, 0, -1]
+
+/// Columns of a map at most: a larger one has larger cells.
+pub const MOST: f64 = 4000000.0
+
+/// The side of a cell for these bounds.
+pub fn cell_for(asked: f64, wide: f64, deep: f64) -> f64 {
+    let c = asked
+    while (wide / c) * (deep / c) > MOST { c += 0.25 }
+    c
+}
+
+/// The bounds of all the solids.
+pub fn bounds(all: [Solid]) -> ([f64; 3], [f64; 3]) {
+    let (low, high) = ([SKY, SKY, SKY], [-SKY, -SKY, -SKY])
+    for s in all { for i in 0u64..3 { low[i] = std.num.min(low[i], s.low[i]); high[i] = std.num.max(high[i], s.high[i]) } }
+    (low, high)
+}
+
+/// A part of the polygon `p` (x y z …) on one side of `axis = at`.
+priv fn clip(p: Vec<f64>, mut out: Vec<f64>, axis: u64, at: f64, above: bool) {
+    out.clear()
+    let n = p.len() / 3
+    if n == 0 { return }
+    let side = if above { 1.0f64 } else { -1.0 }
+    let j = n - 1
+    for i in 0u64..n {
+        let (a, b) = ((p[j * 3 + axis] - at) * side, (p[i * 3 + axis] - at) * side)
+        if (a >= 0.0) != (b >= 0.0) {
+            let t = a / (a - b)
+            for k in 0u64..3 { out.push(p[j * 3 + k] + (p[i * 3 + k] - p[j * 3 + k]) * t) }
+        }
+        if b >= 0.0 { for k in 0u64..3 { out.push(p[i * 3 + k]) } }
+        j = i
+    }
+}
+
+@derive(Copy)
+priv struct Hit { col: u32, y: f64, up: bool }
+
+priv struct Mill { f: Field, raw: Vec<Raw>, a: Vec<f64>, b: Vec<f64>, c: Vec<f64>, d: Vec<f64>, steep: f64, hits: Vec<Hit> }
+
+priv fn index(v: f64, cell: f64, most: u64) -> u64 { std.num.clamp((v / cell).floor().to_i64(), 0, most.to_i64() - 1).to_u64() }
+
+/// The columns that this solid touches, each with what it fills there.
+priv fn Mill.pour(mut m: Mill, s: Solid) {
+    let (cell, wide, deep) = (m.f.cell, m.f.wide, m.f.deep)
+    if s.high[0] < m.f.x || s.low[0] > m.f.x + cell * wide.to_f64() || s.high[2] < m.f.z || s.low[2] > m.f.z + cell * deep.to_f64() { return }
+    let (i0, i1) = (index(s.low[0] - m.f.x + HAIR, cell, wide), index(s.high[0] - m.f.x - HAIR, cell, wide))
+    let (k0, k1) = (index(s.low[2] - m.f.z + HAIR, cell, deep), index(s.high[2] - m.f.z - HAIR, cell, deep))
+    if i1 < i0 || k1 < k0 { return }
+    if s.box {
+        for k in k0..=k1 { for i in i0..=i1 { m.raw.push(Raw { col: (k * wide + i).to_u32(), low: s.low[1], high: s.high[1], area: s.area, truss: s.truss }) } }
+        return
+    }
+    let w = i1 - i0 + 1
+    let full = s.fill is .Full
+    let (lows, highs, flat) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<bool>())
+    if full {
+        lows = Vec.filled<f64>(w * (k1 - k0 + 1), SKY)
+        highs = Vec.filled<f64>(w * (k1 - k0 + 1), -SKY)
+        flat = Vec.filled<bool>(w * (k1 - k0 + 1), true)
+    } else { m.hits.clear() }
+    let t: u64 = 0
+    while t + 9 <= s.tri.len() {
+        let p = [s.tri[t], s.tri[t + 1], s.tri[t + 2], s.tri[t + 3], s.tri[t + 4], s.tri[t + 5], s.tri[t + 6], s.tri[t + 7], s.tri[t + 8]]
+        t += 9
+        let (ux, uy, uz, vx, vy, vz) = (p[3] - p[0], p[4] - p[1], p[5] - p[2], p[6] - p[0], p[7] - p[1], p[8] - p[2])
+        let (nx, ny, nz) = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+        let long = (nx * nx + ny * ny + nz * nz).sqrt()
+        if long < 0.0000001 { continue }
+        let walked = ny / long >= m.steep
+        let (xl, xh) = (std.num.min(p[0], std.num.min(p[3], p[6])), std.num.max(p[0], std.num.max(p[3], p[6])))
+        let (zl, zh) = (std.num.min(p[2], std.num.min(p[5], p[8])), std.num.max(p[2], std.num.max(p[5], p[8])))
+        let (a0, a1) = (index(xl - m.f.x + HAIR, cell, wide), index(xh - m.f.x - HAIR, cell, wide))
+        let (c0, c1) = (index(zl - m.f.z + HAIR, cell, deep), index(zh - m.f.z - HAIR, cell, deep))
+        // A side seen from above is a line: its columns are those of its two ends.
+        for k in c0..=std.num.max(c0, c1) {
+            let z = m.f.z + k.to_f64() * cell
+            m.a.clear()
+            for v in p { m.a.push(v) }
+            clip(m.a, mut m.b, 2, z + HAIR, true)
+            clip(m.b, mut m.c, 2, z + cell - HAIR, false)
+            if m.c.is_empty() { continue }
+            for i in a0..=std.num.max(a0, a1) {
+                let x = m.f.x + i.to_f64() * cell
+                clip(m.c, mut m.b, 0, x + HAIR, true)
+                clip(m.b, mut m.d, 0, x + cell - HAIR, false)
+                if m.d.is_empty() { continue }
+                let (low, high) = (SKY, -SKY)
+                for q in 0u64..m.d.len() / 3 { low = std.num.min(low, m.d[q * 3 + 1]); high = std.num.max(high, m.d[q * 3 + 1]) }
+                if full {
+                    if i < i0 || i > i1 || k < k0 || k > k1 { continue }
+                    let n = (k - k0) * w + i - i0
+                    lows[n] = std.num.min(lows[n], low)
+                    if ny / long > 0.001 && high >= highs[n] - 0.001 { flat[n] = walked }
+                    highs[n] = std.num.max(highs[n], high)
+                    continue
+                }
+                let col = (k * wide + i).to_u32()
+                m.raw.push(Raw { col, low, high, area: if walked { s.area } else { CLOSED }, truss: false })
+                // The line through the middle of the column: where it enters, where it leaves.
+                if ny.abs() / long < 0.0001 { continue }
+                let (mx, mz) = (x + cell * 0.5003, z + cell * 0.4998)
+                let e0 = (p[3] - p[0]) * (mz - p[2]) - (p[5] - p[2]) * (mx - p[0])
+                let e1 = (p[6] - p[3]) * (mz - p[5]) - (p[8] - p[5]) * (mx - p[3])
+                let e2 = (p[0] - p[6]) * (mz - p[8]) - (p[2] - p[8]) * (mx - p[6])
+                if (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0) {
+                    m.hits.push(Hit { col, y: p[1] - (nx * (mx - p[0]) + nz * (mz - p[2])) / ny, up: ny > 0.0 })
+                }
+            }
+        }
+    }
+    if full {
+        for k in k0..=k1 { for i in i0..=i1 {
+            let n = (k - k0) * w + i - i0
+            if highs[n] > -SKY { m.raw.push(Raw { col: (k * wide + i).to_u32(), low: lows[n], high: highs[n], area: if flat[n] { s.area } else { CLOSED }, truss: s.truss }) }
+        } }
+        return
+    }
+    m.hits.sort_by({ (a: Hit, b: Hit) -> std.Ordering => if a.col != b.col { a.col.cmp(b.col) } else if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { .Equal } })
+    for n in 1u64..std.num.max(m.hits.len(), 1) {
+        let (a, b) = (m.hits[n - 1], m.hits[n])
+        // The top keeps what its triangle says: this only fills.
+        if a.col == b.col && !a.up && b.up && b.y - a.y > 0.1 { m.raw.push(Raw { col: a.col, low: a.y, high: b.y - 0.05, area: CLOSED, truss: false }) }
+    }
+}
+
+priv fn by_low(a: Bar, b: Bar) -> std.Ordering { if a.low < b.low { .Less } else if a.low > b.low { .Greater } else if a.high < b.high { .Less } else if a.high > b.high { .Greater } else { a.area.cmp(b.area) } }
+
+/// The columns of these solids, and where this body can stand.
+pub fn field_of(all: [Solid], body: Body, asked: f64, marks: [Solid]) -> Field {
+    let (low, high) = bounds(all)
+    if low[0] > high[0] { return Field { cell: asked, x: 0.0, z: 0.0, wide: 1, deep: 1, bar_from: [0, 0], bars: [], from: [0, 0], cells: [] } }
+    let cell = cell_for(asked, high[0] - low[0] + 2.0, high[2] - low[2] + 2.0)
+    // On whole cells: a map built on a grid loses nothing.
+    let (x, z) = ((low[0] / cell).floor() * cell - cell, (low[2] / cell).floor() * cell - cell)
+    let wide = ((high[0] - x) / cell).ceil().to_u64() + 1
+    let deep = ((high[2] - z) / cell).ceil().to_u64() + 1
+    let m = Mill { f: Field { cell, x, z, wide, deep, bar_from: [], bars: [], from: [], cells: [] }, raw: [], a: [], b: [], c: [], d: [], steep: (body.slope * std.f64.PI / 180.0).cos() - 0.0001, hits: [] }
+    for s in all { m.pour(s) }
+    let Mill { f, raw, .. } = move m
+    f.sort_bars(raw, body)
+    f.stand(body)
+    f.erode(body)
+    for s in marks { f.mark(s, body) }
+    f
+}
+
+priv fn Field.sort_bars(mut f: Field, raw: Vec<Raw>, body: Body) {
+    let n = f.wide * f.deep
+    let from = Vec.filled<u32>(n + 1, 0)
+    for r in raw { from[r.col.to_u64() + 1] += 1 }
+    for i in 0u64..n { from[i + 1] += from[i] }
+    let at = from.clone()
+    let all = Vec.filled<Bar>(raw.len(), Bar { low: 0.0, high: 0.0, area: 0, truss: false })
+    for r in raw { let k = at[r.col]; at[r.col] = k + 1; all[k] = Bar { low: r.low, high: r.high, area: r.area, truss: r.truss } }
+    let list = Vec.new<Bar>()
+    for c in 0u64..n {
+        f.bar_from.push(f.bars.len().to_u32())
+        let (a, b) = (from[c].to_u64(), from[c + 1].to_u64())
+        if a == b { continue }
+        if b - a == 1 { f.bars.push(all[a]); continue }
+        list.clear()
+        for k in a..b { list.push(all[k]) }
+        list.sort_by(by_low)
+        let first = f.bars.len()
+        let now = list[0]
+        for k in 1u64..list.len() {
+            let o = list[k]
+            if o.low > now.high + 0.05 { f.bars.push(now); now = o; continue }
+            if o.high > now.high + 0.05 { now.area = o.area; now.truss = o.truss } else if o.high > now.high - 0.05 { now.area = std.num.max(now.area, o.area); now.truss = now.truss || o.truss }
+            now.high = std.num.max(now.high, o.high)
+        }
+        f.bars.push(now)
+        // What is low over a ground is stepped on, whatever its slope.
+        let was = f.bars[first].area
+        for k in first + 1..f.bars.len() {
+            let mine = f.bars[k].area
+            if mine == CLOSED && was != CLOSED && f.bars[k].high - f.bars[k - 1].high <= body.step { f.bars[k].area = was }
+            was = mine
+        }
+    }
+    f.bar_from.push(f.bars.len().to_u32())
+}
+
+/// The neighbour of a column, or NONE outside.
+fn Field.beside(f: Field, col: u32, way: u64) -> u32 {
+    let (i, k) = ((col.to_u64() % f.wide).to_i64() + DX[way], (col.to_u64() / f.wide).to_i64() + DZ[way])
+    if i < 0 || k < 0 || i >= f.wide.to_i64() || k >= f.deep.to_i64() { return NONE }
+    (k.to_u64() * f.wide + i.to_u64()).to_u32()
+}
+
+priv fn Field.stand(mut f: Field, body: Body) {
+    for c in 0u64..f.wide * f.deep {
+        f.from.push(f.cells.len().to_u32())
+        for k in f.bar_from[c]..f.bar_from[c + 1] {
+            let b = f.bars[k]
+            let roof = if k + 1 < f.bar_from[c + 1] { f.bars[k + 1].low } else { SKY }
+            if b.area != CLOSED && roof - b.high >= body.high - 0.05 { f.cells.push(Cell { col: c.to_u32(), floor: b.high, roof, area: b.area, part: 0, to: [NONE, NONE, NONE, NONE], truss: b.truss }) }
+        }
+    }
+    f.from.push(f.cells.len().to_u32())
+    for n in 0u64..f.cells.len() {
+        let s = f.cells[n]
+        for way in 0u64..4 {
+            let c = f.beside(s.col, way)
+            if c == NONE { continue }
+            for k in f.from[c]..f.from[c.to_u64() + 1] {
+                let o = f.cells[k]
+                if (o.floor - s.floor).abs() <= body.step && std.num.min(o.roof, s.roof) - std.num.max(o.floor, s.floor) >= body.high - 0.05 { f.cells[n].to[way] = k; break }
+            }
+        }
+    }
+}
+
+/// Is there something for the chest of a body that stands at `floor` beside this column?
+fn Field.wall(f: Field, col: u32, floor: f64, body: Body) -> bool {
+    if col == NONE { return false }
+    for k in f.bar_from[col]..f.bar_from[col.to_u64() + 1] { let b = f.bars[k]; if b.low < floor + body.high - 0.05 && b.high > floor + body.step { return true } }
+    false
+}
+
+/// Near a wall there is no room for half a body. At an edge over nothing one cell is
+/// kept free, where there is one to spare: a beam stays.
+priv fn Field.erode(mut f: Field, body: Body) {
+    let n = f.cells.len()
+    let (far, edge) = (Vec.filled<u32>(n, 60000), Vec.filled<u8>(n, 0))
+    for i in 0u64..n {
+        let s = f.cells[i]
+        for way in 0u64..4 {
+            if s.to[way] != NONE { continue }
+            if f.wall(f.beside(s.col, way), s.floor, body) { far[i] = 0 } else { edge[i] |= 1u8 << way.to_u8() }
+        }
+        // A wall that only touches by its corner.
+        for way in 0u64..4 {
+            let (a, b) = (s.to[way], s.to[(way + 1) % 4])
+            if a == NONE || b == NONE || far[i] == 0 { continue }
+            if f.cells[a].to[(way + 1) % 4] == NONE && f.wall(f.beside(f.cells[a].col, (way + 1) % 4), s.floor, body) { far[i] = 1 }
+        }
+    }
+    // Two ways over the columns: 2 for a side, 3 for a corner.
+    for i in 0u64..n { far[i] = f.nearer(far, i, 0, 3) }
+    for b in 0u64..n { let i = n - 1 - b; far[i] = f.nearer(far, i, 2, 1) }
+    let least = (body.wide / f.cell).round().to_u32()
+    let gone = Vec.filled<bool>(n, false)
+    for i in 0u64..n {
+        if far[i] < least { gone[i] = true; continue }
+        if edge[i] == 0 { continue }
+        let (x, z) = ((edge[i] & 1 != 0) != (edge[i] & 4 != 0), (edge[i] & 2 != 0) != (edge[i] & 8 != 0))
+        let s = f.cells[i]
+        let back = if edge[i] & 1 != 0 { 2u64 } else { 0 }
+        let up = if edge[i] & 2 != 0 { 3u64 } else { 1 }
+        let (one, two) = (s.to[back], s.to[up])
+        if x && z { if one != NONE && f.cells[one].to[up] != NONE && edge[f.cells[one].to[up]] == 0 { gone[i] = true } }
+        else if x && edge[i] & 10 == 0 { if one != NONE && edge[one] == 0 { gone[i] = true } }
+        else if z && edge[i] & 5 == 0 { if two != NONE && edge[two] == 0 { gone[i] = true } }
+    }
+    for i in 0u64..n { if gone[i] { f.cells[i].area = CLOSED } }
+    for i in 0u64..n { for way in 0u64..4 { let o = f.cells[i].to[way]; if o != NONE && (gone[o] || gone[i]) { f.cells[i].to[way] = NONE } } }
+}
+
+priv fn Field.nearer(f: Field, far: Vec<u32>, i: u64, a: u64, b: u64) -> u32 {
+    let (best, s) = (far[i], f.cells[i])
+    for way in [a, b] {
+        let o = s.to[way]
+        if o == NONE { continue }
+        best = std.num.min(best, far[o] + 2)
+        let d = f.cells[o].to[(way + 3) % 4]
+        if d != NONE { best = std.num.min(best, far[d] + 3) }
+    }
+    best
+}
+
+/// The ground inside this volume, a little larger for a door, becomes of its area.
+priv fn Field.mark(mut f: Field, s: Solid, body: Body) {
+    let grow = if s.area >= DOOR { std.num.max(body.wide / 2.0 - f.cell, 0.0) } else { 0.0 }
+    let m = Mill { f: Field { cell: f.cell, x: f.x, z: f.z, wide: f.wide, deep: f.deep, bar_from: [], bars: [], from: [], cells: [] }, raw: [], a: [], b: [], c: [], d: [], steep: 0.5, hits: [] }
+    m.pour(s)
+    let reach = (grow / f.cell).round().to_i64()
+    for r in m.raw {
+        let (i, k) = ((r.col.to_u64() % f.wide).to_i64(), (r.col.to_u64() / f.wide).to_i64())
+        for dz in -reach..=reach { for dx in -reach..=reach {
+            let (a, b) = (i + dx, k + dz)
+            if a < 0 || b < 0 || a >= f.wide.to_i64() || b >= f.deep.to_i64() { continue }
+            let c = b.to_u64() * f.wide + a.to_u64()
+            for n in f.from[c]..f.from[c + 1] {
+                let t = f.cells[n]
+                if t.area != CLOSED && t.floor > r.low - 1.5 && t.floor < r.high - 0.3 + (if s.area >= DOOR { 0.0 } else { 0.5 }) { f.cells[n].area = std.num.max(t.area, s.area) }
+            }
+        } }
+    }
+}
+
+/// The cell of this place, whose floor is the nearest under these feet, or beside them.
+pub fn Field.at(f: Field, x: f64, y: f64, z: f64) -> u32 {
+    let (i, k) = (((x - f.x) / f.cell).floor().to_i64(), ((z - f.z) / f.cell).floor().to_i64())
+    if i < 0 || k < 0 || i >= f.wide.to_i64() || k >= f.deep.to_i64() { return NONE }
+    let c = k.to_u64() * f.wide + i.to_u64()
+    let (best, gap) = (NONE, 3.0f64)
+    for n in f.from[c]..f.from[c + 1] { let s = f.cells[n]; if s.area != CLOSED && (s.floor - y).abs() < gap { best = n; gap = (s.floor - y).abs() } }
+    best
+}
+
+pub fn Field.middle(f: Field, n: u32) -> [f64; 3] {
+    let s = f.cells[n]
+    [f.x + ((s.col.to_u64() % f.wide).to_f64() + 0.5) * f.cell, s.floor, f.z + ((s.col.to_u64() / f.wide).to_f64() + 0.5) * f.cell]
+}

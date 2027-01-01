@@ -39,7 +39,7 @@ Ce qui flotte par-dessus tout n'est pas dessiné : noms, main du tutoriel, conto
 
 ## Jugées à la taille d'un téléphone
 
-Cinq caméras sont essayées en petit à chaque instant, avec le joueur et sans lui : la différence est ce que l'on voit de lui. La meilleure est refaite en 1920 x 1080 (icône : 512 x 512), puis relue en 192 x 108, mots compris. Une image est refusée avec sa raison (`refusees`) si :
+Cinq caméras sont essayées en petit à chaque instant, avec le joueur et sans lui : la différence est ce que l'on voit de lui. La meilleure est refaite en 1920 x 1080 (icône : 512 x 512) une fois qu'elle a gagné, car une grande coûte autant que vingt petites ; au-delà de 30 s dans une partie, elle est faite tout de suite, ce qui coûte moins que de la rejouer. Puis elle est relue en 192 x 108, mots compris. Une image est refusée avec sa raison (`refusees`) si :
 
 - le joueur est trop petit, ou caché à plus d'un tiers ;
 - ses couleurs sont trop près de celles du fond, ou il est trop sombre ;
@@ -47,7 +47,28 @@ Cinq caméras sont essayées en petit à chaque instant, avec le joueur et sans 
 - les mots couvrent plus de 12 % de lui ;
 - sur l'icône, ses yeux et sa bouche ne se voient pas tous.
 
-La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `telephone` donne les mesures.
+La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `telephone` donne les mesures, `grandes` le nombre de grandes images dessinées.
+
+## Dans `studio make`
+
+L'icône, les miniatures, les recettes, les sons et les films ne sont refaits que si ce qu'ils montrent a changé. `build/garde/medias` garde pour chacun l'empreinte de sa recette, du jeu construit, des parties qu'il a regardées, des programmes du studio et des images Roblox reçues.
+
+- Un fichier effacé ou changé à la main revient. Une recette retirée emporte ses fichiers. Un `make` tué ne laisse rien de faux. Deux à la fois : le second attend.
+- `--liste` dit ce qui serait refait, sans rien faire ; `--tout` refait tout ; `--suivi` donne d'abord une ligne avec le jeu et ses parties. La réponse dit `redone`, et `spent` en millisecondes.
+- Le jeu construit compte en entier : changer un écran refait aussi l'icône, même si elle ne le montre pas.
+- Une police d'emoji ajoutée à la machine n'est pas vue : `--tout`.
+- Les films prennent la moitié des cœurs, les images l'autre (`STUDIO_COEURS`).
+
+Mesuré sur quatre cœurs, l'ancien et le nouveau l'un après l'autre, 1er janvier 2027 :
+
+| | avant | maintenant |
+| --- | --- | --- |
+| `make` d'un jeu neuf (`studio new`) | 77 à 82 s, 243 s de processeur | 26 s, 89 s de processeur |
+| encore `make`, rien n'a changé | le même temps | 0,16 s |
+| `make` de SkyJump, fait par sa fiche | non mesuré | 47 s |
+| `studio vitrine` seule, SkyJump | 26 s | 20 s |
+
+Le code est dans `studio/forge/media.blood`, les épreuves dans `studio/forge/media_tests.blood`.
 
 ## Dans le code
 
@@ -62,7 +83,6 @@ La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `teleph
 
 ## Limites
 
-- Mesuré sur sept jeux des fiches, quatre cœurs : 20 à 40 secondes pour un jeu seul.
 - Les seuils viennent de ces sept jeux regardés à l'œil, pas de vrais joueurs. Personne ne sait encore quelle image fait cliquer.
 - Le personnage est le nôtre : un `StarterCharacter`, un chapeau ou un véhicule ne sont pas montrés. Quand la partie le laisse immobile, c'est nous qui le faisons saluer ou sauter de joie.
 - `boss`, `familier` et `construire` se reconnaissent surtout au nom (`Boss`, `Pet…`, `Bouton…`) : un jeu qui nomme autrement les perd.
