@@ -35,6 +35,7 @@ build/studio proof kits game --strict >"$L/proof.log" 2>&1 || { tail -12 "$L/pro
 for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve studio/cloud/https references; do
   (cd "$d" && blood check && blood lint && blood test --timeout 90) >"$L/apart.log" 2>&1 || { tail -12 "$L/apart.log"; stop "$d"; }
 done
+(cd docs/epreuve && blood check && blood lint && blood test --timeout 300) >"$L/pages.log" 2>&1 || { tail -12 "$L/pages.log"; stop pages; }
 printf '%s\n' studio_styles studio_find studio_ux studio_judge studio_robot studio_sons studio_stats studio_anim studio_models studio_attaques | each || stop tests
 # The window, two tests at a time.
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
