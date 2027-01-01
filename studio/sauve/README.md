@@ -31,6 +31,7 @@ Le fichier : `de` la partie jouée, `bouge` ce que le jeu d'alors changeait de l
 
 ## Limites
 
+- Une sauvegarde de plus de 200 Ko est refusée, et dite. Un nombre qui n'en est pas un (NaN) est lu comme absent.
 - Seulement les jeux qui ont le kit `sauvegarde`, et le premier joueur de la partie.
 - Une valeur que le jeu ne regarde qu'au bout d'une minute, ou après un clic, n'est pas essayée.
 - L'exemple ne vaut que ce que la partie a fait gagner. En garder plusieurs : débutant, riche, dernière zone.
