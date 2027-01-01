@@ -39,4 +39,5 @@ Limites : la mesure a 64 cases sur le plus long côté ; une ouverture de moins 
 | `studio/theme`, `studio/variant` | `game.apart` quand la carte est refaite |
 | `studio/forge` | `studio build` et `check` donnent `lost`, la liste de ce que les modèles perdent ; le jeu se construit quand même |
 | `studio/judge` | `studio note` le dit dans « à regarder », sans point perdu ; les blocs tournés n'y sont pas comptés |
-| `studio/robot` | défaut `clignote`, « à regarder », blocs tournés compris |
+
+`brancher-robot.patch` est à part : le robot dit alors `clignote`, « à regarder », blocs tournés compris. Ses épreuves demandent qu'un jeu sain n'ait aucun défaut, et cinq échouent : leurs jeux clignotent vraiment, CoinRush à 7 endroits (le feuillage de `Tree`). Ne l'appliquer qu'avec ces jeux corrigés.
