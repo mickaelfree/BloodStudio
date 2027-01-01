@@ -160,6 +160,7 @@ Ce que cela ne prouve pas :
 | `night.blood` | nuits : assauts, coeur à tenir, aube |
 | `maps.blood` | les cartes avec angles, formes et arcs, mises en blocs simples |
 | `once.blood` | codes, amis et tenues |
+| `wheel.blood` | les circuits d'une fiche où l'on conduit : véhicules, articles, temps d'un tour |
 | `gun.blood` | les variantes : arme et engin |
 | `quests.blood` `levels.blood` | quêtes, collection, heures à gain doublé ; améliorations, arbre |
 | `halves.blood` | deux genres : où aller, et ce qui continue sans le joueur |
