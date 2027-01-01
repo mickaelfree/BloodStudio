@@ -41,9 +41,37 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `oeuf` | 0 à 6 | `prix` |
 | `pet` | 1 à 8 par œuf | `chance` 1 à 1000000, `bonus` 0 à 1000 %, `couleur` au choix ; pour un simulateur, `recolte` 1 à 1000 : il frappe seul avec cette force, `toutes` les 1 à 60 secondes, sinon 2, à `portee` 5 à 200 studs du joueur, sinon 24 |
 | `cadeau` | 0 ou 1 | 1 à 14 nombres, un par jour |
-| `avec` | 0 ou 1 | d'autres kits : `ameliorations attaques collection echange equipes evenements menu mouvements musique quetes rebirth` |
+| `sac` | 0 à 6 | les places, juste après le mot, 1 à 100000 ; `prix`, sauf pour le premier ; chacun plus grand que celui d'avant |
+| `marchand` | 0 ou 1 par zone | rien d'autre ; le premier est dans la première zone |
+| `nuit` | 0 ou 1, au bout de la zone au-dessus | `vie` de la base 50 à 1000000, sinon 200 ; `jour` 30 à 3600 secondes, sinon 180 ; `duree` de la nuit 30 à 3600 secondes, sinon 90 |
+| `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mouvements musique quetes rebirth` |
 
 `zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
+
+### Le sac et la nuit
+
+```
+zone Carrière
+  objet Rocher gain 5 coups 3
+  marchand
+  nuit Le camp vie 300 jour 180 duree 90
+sac 20
+sac 50 prix 150
+```
+
+- Avec un `sac`, un objet cassé ne paie plus : il prend une place, et se paie chez le marchand. `sac` sans `marchand` en met un dans la première zone ; `marchand` sans `sac` donne un sac de 20 places. Il faut au moins un `objet`. Les sacs gardent leur ordre une fois le jeu en ligne.
+- `nuit` va dans tout jeu qui a des zones. Les ennemis de sa zone attaquent, sinon ceux du jeu, sinon des ombres ; avec une `arene`, ceux des vagues. Réparer, renforcer et la récompense suivent le premier gain du jeu.
+
+### Ce que fait chaque mot de `avec`, d'après la fiche
+
+| Mot | Dans le jeu |
+| --- | --- |
+| `arbre` | l'arbre de talents du genre : `recolte` dès qu'on récolte, `combat` dès qu'on se bat, sinon `course` ; prix à l'échelle du premier gain, noms dans la langue |
+| `classement` | un panneau et un podium près du départ : la première monnaie, et le record du genre s'il y en a un : meilleure vague (arène), meilleur temps du premier circuit (course), arrivées (obby) |
+| `cinematique` | la première visite en trois plans, et l'arrivée du boss |
+| `codes` | un code, `BIENVENUE` ou `WELCOME`, et un merci quand un ami vient ; changer la liste dans `code/server/CodesListe.blood` |
+| `heros` | douze tenues, prix à l'échelle ; les animaux et les ennemis deviennent des créatures |
+| `rebirth` | recommencer plus fort. **Dans un tycoon, toutes les machines et tous les bâtiments partent aussi** : l'écran le dit avant les deux questions |
 
 ### Les façons de frapper
 
@@ -135,12 +163,11 @@ zone Île aux fleurs
 - Les quêtes, les premiers pas et les parties des deux genres sont là. `Zones.play` essaie chaque zone, fermée puis ouverte.
 - Un jeu d'un seul genre garde ses fichiers, octet pour octet.
 
-**La nuit et les clients** attendent leurs kits. Leurs lignes sont choisies, et refusées jusque-là avec ce qui s'en approche :
+**Les clients** : la ligne est choisie, et refusée tant que la fiche ne sait pas poser leurs comptoirs :
 
 | Ligne | En attendant |
 | --- | --- |
-| `nuit La ruche vie 200 jour 180 duree 90` | une `arene` sous une zone |
-| `clients Voyageurs gain 10 attente 30 nombre 4` | des `machine` |
+| `clients Voyageurs gain 10 attente 30 nombre 4` | des `machine`, ou `studio add JEU clients` et les blocs du kit à la main |
 
 Pour en ouvrir une quand son kit est là : ôter sa ligne de `SOON` (`genres.blood`), ajouter le mot à `read_kinds`, à `read_settings` et à `words` ou `also` de ses genres, lire sa ligne dans `Reader.row`, puis remplir `settings` et `kits`.
 
@@ -193,9 +220,10 @@ Sans ces réglages, le studio choisit d'après le nom (Rubis est un cristal roug
 - Les zones se suivent vers -Z, séparées par une barrière `Wall_ZONE` de 14 studs de haut sur toute la largeur. `Sol_ZONE` est le sol, `Arrive_ZONE` le point d'arrivée, `Depart` le début du jeu.
 - Un chemin libre de 10 studs passe au milieu. Chaque objet a 4 studs libres autour de lui.
 - 1800 blocs au plus : une fiche très remplie a des modèles plus simples et moins de décor.
+- `maps/Kits_Abords.scene` tient ce que les kits neufs posent autour du départ : panneaux, podiums, `Vue_1` et `Vue_2`. Une épreuve y va à pied, dans chaque genre et chaque thème. Le marchand et la base de la nuit sont dans leur zone.
 - Même fiche, mêmes fichiers. Les places viennent du thème et des noms des zones, jamais du hasard.
 
-Les autres genres ont leur carte : un combat garde les zones et ajoute l'arène ; un tycoon est une rue de terrains, un dossier par terrain ; un obby monte de plateforme en plateforme au-dessus d'une mer qui ramène au dernier point (trou de 6 studs et marche de 4 au plus : un test le prouve) ; une course a une boucle par circuit.
+Les autres genres ont leur carte : un combat garde les zones et ajoute l'arène ; un tycoon est une rue de terrains, un dossier par terrain ; un obby serpente et monte de plateforme en plateforme, sur 48 studs de large, au-dessus d'une mer qui ramène au dernier point (trou de 6 studs et marche de 4 au plus : un test le prouve) ; une course a une boucle par circuit.
 
 ## Les parties
 
@@ -206,7 +234,8 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 ## Limites
 
 - Aucune partie faite par le studio ne montre `autour`, `ligne` et `aimant` : il faudrait connaître les distances de la carte. `veins_tests.blood` les joue sur un jeu réel.
-- Dans un jeu de deux genres, `studio balance` joue seulement la première moitié.
+- `studio balance` ne compte encore ni l'arbre, ni les allers-retours du sac, ni la nuit, ni les codes, ni les tenues.
+- Le parcours d'un obby va toujours dans le même sens, de côté en côté : `studio balance` le lit ainsi. Pas de tour en spirale.
 - Une carte de deux genres peut avoir deux fois plus de blocs : 1000 à 1300 pour les quatre exemples, 4850 pour la plus grande fiche essayée, décor des kits compris.
 - `studio balance` compte la `force` d'un outil, pas encore les façons de frapper, les objets rares, le butin d'un objet ni les animaux qui récoltent.
 
@@ -231,8 +260,12 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `combat.blood` `tycoon.blood` `obby.blood` `course.blood` | réglages, carte et parties d'un genre |
 | `shoot.blood` `shoot_words.blood` `shoot_world.blood` | le genre `tir` : ses lignes, ses mots et ses armes, son arène |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
+| `bag.blood` | sac, marchand et nuit : lignes, réglages, blocs et parties |
+| `tree.blood` | l'arbre de talents, à l'échelle du jeu |
+| `fresh.blood` | classement, première visite, codes, tenues : réglages, blocs et parties |
 | `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
 | `extras.blood` | quêtes, améliorations, renaissance… d'après la fiche |
 | `games_tests.blood` | un jeu par genre, avec les vrais programmes |
+| `fresh_tests.blood` | les mots neufs : lus, refusés, et leurs blocs atteints à pied |
 | `again_tests.blood` | une fiche qui change, un passage coupé, un nom retiré : rien ne se perd |
 | `veins_tests.blood` | les façons de frapper, les objets rares, le partage et les animaux qui récoltent |
