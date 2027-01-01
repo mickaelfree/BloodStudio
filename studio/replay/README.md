@@ -99,6 +99,10 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 
 Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 000 blocs dont 200 repeints chaque seconde, 55 s : 3,5 s et 14 Mo. Film de 36 s : 7 s.
 
+## La page
+
+`PARTIE.html` se regarde seule, sans rien à côté : la carte de haut, **le monde par l'œil du joueur** avec son écran par-dessus, et ce qu'il entend, à quelle distance et avec quelle force. En jaune sur la carte, ce que voit sa caméra ; en vert, chaque son là où il part ; en gris, un son demandé sans fichier. `‹` `›`, ou `,` et `.` : un pas en arrière, en avant. Ce monde est fait de blocs pleins : pas de formes, de matières ni d'ombres, que `--at` dessine. Rien n'y est joué à voix haute : la page n'a pas les fichiers des sons.
+
 ## Plusieurs serveurs
 
 Une partie qui commence par `servers` (`studio/sim/README.md`) est jouée pour de vrai : chaque serveur est un enregistrement entier, dans le même fichier, avec les mêmes instants et les mêmes contrôles que `studio play`.

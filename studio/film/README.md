@@ -32,7 +32,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `titre COIN RUSH` | pour la dernière prise |
 | `style or` | `or feu glace bonbon nature nuit` : couleurs des textes et des bandes |
 | `police dessin` | `dessin bd forte technique legende` |
-| `musique aventure` | `aventure combat boucle aucune` |
+| `musique aventure` | `aventure combat boucle jeu aucune` ; `jeu` : celle que le jeu joue lui-même, en couches, telle que la partie la change |
 | `rythme 120` | temps par minute. À 120, couper toutes les 0,5 s tombe sur la musique. |
 | `images 30` | `24 30 60` par seconde |
 | `poids 8` | le film ne passe pas 8 Mo ; la qualité baisse où il le faut |
@@ -56,7 +56,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `logo oui`, `appel JOUE` | le titre et le bouton de la fin |
 | `son pieces_tas 1.2` | un son de `bloodstudio-audio list`, à 1,2 s. Les pas, coups et pièces viennent seuls, et **les sons que les scripts du jeu demandent** : un tir, une boutique, un cadeau. |
 
-Un son demandé par le jeu s'entend à son instant, plus faible de loin. Il prend la place du nôtre pour la même chose. Le kit `sons` sans numéro, ou absent, n'empêche rien : le film a ses propres fichiers. Un `Sound` que seul Roblox possède est nommé dans la réponse : `"sons_de_roblox_absents":["Cloche"]`. Les boucles et la musique du jeu ne sont pas prises.
+Un son demandé par le jeu s'entend à son instant, plus faible de loin. Il prend la place du nôtre pour la même chose. Le kit `sons` sans numéro, ou absent, n'empêche rien : le film a ses propres fichiers. Un `Sound` que seul Roblox possède est nommé dans la réponse : `"sons_de_roblox_absents":["Cloche"]`. **Ce qui tourne** dans le jeu (une ambiance, un moteur) dure, monte et baisse comme dans la partie, et une coupe ne le recommence pas. La musique du jeu ne s'entend qu'avec `musique jeu` : jamais deux musiques ensemble ; s'il n'en joue pas, la réponse nomme `musique`. Le kit `sons` la joue même sans numéro de fichier.
 
 **Un jeu qui mène lui-même la caméra** (vue de côté, de dessus) est filmé par elle, quel que soit le mot `camera` ; seul `fixe` s'en écarte.
 

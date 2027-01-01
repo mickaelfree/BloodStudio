@@ -125,7 +125,7 @@ expect-together Ana Bob               dans le même serveur
 - Une action va au serveur où est son joueur. Un voyage dure deux secondes. Un groupe parti d'un même appel arrive dans le même serveur. Un serveur vide se ferme après cinq secondes, avec `BindToClose`, sauf le premier.
 - `TeleportAsync`, `TeleportOptions` (réservé, serveur précis, données), `GetJoinData`, `TeleportInitFailed`, l'ancien `Teleport` d'un client : ses données n'arrivent pas au serveur, comme chez Roblox. `MemoryStoreService` : cartes triées et cartes simples, durées, 32 Ko par valeur, limite de demandes par minute.
 - Une valeur changée par `UpdateAsync` l'est d'un seul coup : deux serveurs ne se croisent jamais au milieu.
-- Pas là : files `GetQueue`, serveurs privés payés (`VipServerId`), écran de voyage, la fenêtre et `studio replay` avec plusieurs serveurs. L'image montre le premier serveur.
+- Pas là : files `GetQueue`, serveurs privés payés (`VipServerId`), écran de voyage, la fenêtre et `studio film` avec plusieurs serveurs. L'image montre le premier serveur.
 
 Pages suivies : [changer de lieu](https://create.roblox.com/docs/projects/teleport), [TeleportOptions](https://create.roblox.com/docs/reference/engine/classes/TeleportOptions), [mémoire commune](https://create.roblox.com/docs/cloud-services/memory-stores). Épreuves : `places_tests.blood`.
 
