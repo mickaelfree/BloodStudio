@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The shape of a script: where its blocks begin and end, what its first level
+// declares, and the names that a piece of it takes from around it.
+namespace ops
+
+/// A statement of the first level of a script: words `from..to`, both included.
+/// `name` is `hand`, or `Bank.hand` when the function belongs to a table.
+struct Part { from: u64, to: u64, name: str, function: bool }
+
+/// How deep each word is: brackets, and the blocks of Luau. A word that opens or
+/// closes has the depth of what is around it.
+fn depths(w: [convert.Word], luau: bool) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(w.len())
+    // b: a bracket, f: a block that `end` closes, r: one that `until` closes, e: an `if` that is a value.
+    let open = Vec.new<str>()
+    let value = false
+    let deep: u64 = 0
+    for i in 0..w.len() {
+        let v = w[i].value.clone()
+        if w[i].kind == .Sign {
+            if v == ")" || v == "]" || v == "}" { while open.try_pop() is .Some(k) { if k == "b" { break } }; deep -= if deep > 0 { 1 } else { 0 } }
+            out.push(deep)
+            if v == "(" || v == "[" || v.ends_with("{") { open.push("b"); deep += 1 }
+            continue
+        }
+        if !luau || w[i].kind != .Key { out.push(deep); continue }
+        if v == "end" || v == "until" { while open.try_pop() is .Some(k) { if k != "e" { break } }; deep -= if deep > 0 { 1 } else { 0 }; out.push(deep); continue }
+        out.push(deep)
+        let top = if open.is_empty() { "" } else { open[open.len() - 1].clone() }
+        if v == "if" {
+            let p = if i > 0 { w[i - 1].clone() } else { w[i].clone() }
+            let after_sign = i > 0 && p.kind == .Sign && p.value != ")" && p.value != "]" && p.value != "}" && p.value != ";"
+            let after_key = i > 0 && p.kind == .Key && ["return", "and", "or", "not", "in", "if", "elseif", "while", "until"].to_vec().contains(p.value)
+            let in_value = i > 0 && p.kind == .Key && ((p.value == "then" && top == "e") || (p.value == "else" && value))
+            if after_sign || after_key || in_value { open.push("e") } else { open.push("f"); deep += 1 }
+        }
+        if v == "else" { value = top == "e"; if value { let _ = open.try_pop() } }
+        if v == "function" || v == "do" { open.push("f"); deep += 1 }
+        if v == "repeat" { open.push("r"); deep += 1 }
+    }
+    out
+}
+
+// The last word of the statement that starts at `i`, a `let` or a `local`.
+priv fn statement_end(w: [convert.Word], deep: Vec<u64>, i: u64) -> u64 {
+    let k = i + 1
+    while k < w.len() {
+        if deep[k] == deep[i] && ends_here(w, k) && !(w[k].kind == .Key && w[k].value != "end" && w[k].value != "true" && w[k].value != "false" && w[k].value != "nil" && w[k].value != "luau") {
+            // `let x = f` then `(…)` on the same line goes on.
+            if k + 1 >= w.len() || w[k + 1].line > w[k].line || w[k + 1].kind != .Name { return k }
+        }
+        k += 1
+    }
+    w.len() - 1
+}
+
+/// What the first level of this script declares, in order.
+fn Script.parts(s: Script) -> Vec<Part> {
+    let w = s.words
+    let deep = depths(w, s.luau)
+    let level: u64 = if s.luau { 0 } else { 1 }
+    let out = Vec.new<Part>()
+    let i: u64 = 0
+    while i < w.len() {
+        if deep[i] != level || w[i].kind != .Key { i += 1; continue }
+        let v = w[i].value.clone()
+        let first = i
+        let at = i
+        if s.luau && v == "local" && says_key(w, i + 1, "function") { at = i + 1 }
+        if (!s.luau && v == "fn") || (s.luau && w[at].value == "function") {
+            let k = at + 1
+            let name = if k < w.len() { w[k].value.clone() } else { "" }
+            while says_sign(w, k + 1, ".") || says_sign(w, k + 1, ":") { name = "$name.${w[k + 2].value}"; k += 2 }
+            let end = k + 1
+            if !is_name(w, at + 1) { i += 1; continue }
+            if s.luau { while end < w.len() && !(w[end].kind == .Key && w[end].value == "end" && deep[end] == level) { end += 1 } }
+            else { while end < w.len() && !(says_sign(w, end, "{") && deep[end] == level) { end += 1 }; if end < w.len() { end = w[end].pair } }
+            if end >= w.len() { return out }
+            out.push(Part { from: first, to: end, name, function: true })
+            i = end + 1
+            continue
+        }
+        if (!s.luau && v == "let") || (s.luau && v == "local") {
+            let end = statement_end(w, deep, i)
+            let names = Vec.new<str>()
+            let k = i + 1
+            while k < end && !says_sign(w, k, "=") { if is_name(w, k) && !says_sign(w, k - 1, ":") { names.push(w[k].value.clone()) }; k += 1 }
+            out.push(Part { from: first, to: end, name: std.text.join(names, ","), function: false })
+            i = end + 1
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+// Does this name, everywhere in the part, mean the one that a `let` of the part declares?
+priv fn Script.meant_inside(s: Script, p: Part, n: str) -> bool {
+    let w = s.words
+    let deep = depths(w, s.luau)
+    let covered = Set.new<u64>()
+    for d in declared(w, s.luau) {
+        if d <= p.from + 1 || d > p.to || w[d].value != n { continue }
+        // Back to the `let` or `local` of this declaration.
+        let k = d
+        while k > p.from && w[k].kind != .Key { k -= 1 }
+        if w[k].value != "let" && w[k].value != "local" { return false }
+        for i in k..d + 1 { let _ = covered.insert(i) }
+        let i = statement_end(w, deep, k) + 1
+        while i <= p.to && deep[i] >= deep[k] { let _ = covered.insert(i); i += 1 }
+    }
+    for i in p.from + 1..p.to + 1 { if w[i].value == n && w[i].kind == .Name && s.local(i) && !covered.contains(i) { return false } }
+    true
+}
+
+/// The names of the first level that the words of this part use.
+fn Script.taken(s: Script, p: Part, all: Vec<Part>) -> Vec<str> {
+    let top = Set.new<str>()
+    for o in all { for n in o.name.split(",") { if !n.contains(".") { let _ = top.insert(n.clone()) } } }
+    let mine = s.own_params(p)
+    let redone = [s.words[i].value.clone() for i in declared(s.words, s.luau) if i > p.from + 1 && i <= p.to]
+    let out = Vec.new<str>()
+    for i in p.from..p.to + 1 {
+        let n = s.words[i].value.clone()
+        if s.words[i].kind == .Name && s.local(i) && top.contains(n) && !out.contains(n) && !own_name(p, n) && !mine.contains(n) && !(redone.contains(n) && s.meant_inside(p, n)) { out.push(n) }
+    }
+    out
+}
+
+priv fn own_name(p: Part, n: str) -> bool { p.name.split(",").contains(n) }
+
+// What a function receives is its own from its first word to its last.
+priv fn Script.own_params(s: Script, p: Part) -> Vec<str> {
+    if !p.function { return [] }
+    let k = p.from
+    while !says_sign(s.words, k, "(") { k += 1 }
+    [s.words[i].value.clone() for i in listed_names(s.words, k + 1, s.words[k].pair)]
+}
+
+/// A name that the part declares inside, and that the first level has too:
+/// nobody can tell them apart by the word alone.
+fn Script.shadowed(s: Script, p: Part, all: Vec<Part>) -> str {
+    let top = Set.new<str>()
+    for o in all { if o.from != p.from { for n in o.name.split(",") { let _ = top.insert(n.clone()) } } }
+    let mine = s.own_params(p)
+    for i in declared(s.words, s.luau) {
+        if i <= p.from + 1 || i > p.to || own_name(p, s.words[i].value) { continue }
+        if top.contains(s.words[i].value) && !mine.contains(s.words[i].value) && !s.meant_inside(p, s.words[i].value) { return s.words[i].value.clone() }
+    }
+    ""
+}
+
+/// The text of a part with its whole lines and the comments just above.
+/// None when something else is on its lines.
+fn Script.lines_of(s: Script, p: Part) -> Option<(u64, u64)> {
+    let (from, to) = (s.words[p.from].from, s.words[p.to].to)
+    // A text stops before its closing quote.
+    if s.words[p.to].kind == .Text { to += 1 }
+    while from > 0 && s.text.byte(from - 1) != 10 { from -= 1; if s.text.byte(from) != 32 && s.text.byte(from) != 9 { return .None } }
+    while to < s.text.len() && s.text.byte(to) != 10 {
+        // A comment at the end of the line goes with it.
+        if s.text.byte(to) == 47 || s.text.byte(to) == 45 { while to < s.text.len() && s.text.byte(to) != 10 { to += 1 }; break }
+        if s.text.byte(to) != 32 && s.text.byte(to) != 9 && s.text.byte(to) != 13 && s.text.byte(to) != 59 { return .None }
+        to += 1
+    }
+    if to < s.text.len() { to += 1 }
+    let mark = if s.luau { "--" } else { "//" }
+    while from > 0 {
+        let up = from - 1
+        while up > 0 && s.text.byte(up - 1) != 10 { up -= 1 }
+        if !s.text[up..from].trim().starts_with(mark) { break }
+        from = up
+    }
+    .Some((from, to))
+}
+
+test "the first level of a script, in both languages" {
+    let blood = read_script("code/server/A.blood", "//! luau\nnamespace a\n\npub fn module() {\n    let (x, y) = (1, 2)\n    let Bank = Table {}\n    // Adds.\n    fn add(n) {\n        let z = if n { x } else { y }\n        return z\n    }\n    fn Bank.give(p) { return add(p) }\n    return Bank\n}\n")
+    let p = blood.parts()
+    assert [o.name.clone() for o in p] == ["x,y", "Bank", "add", "Bank.give"]
+    let twice = read_script("code/server/A.blood", "//! luau\nnamespace a\n\npub fn module() {\n    let known = 1\n    fn add(n) { let known = n; return known }\n    fn sub(n) { if n { let known = n }; return known }\n    return add\n}\n")
+    let r = twice.parts()
+    assert twice.shadowed(r[1], r).is_empty() && twice.taken(r[1], r).is_empty() && twice.shadowed(r[2], r) == "known"
+    assert blood.taken(p[2], p) == ["x", "y"] && blood.taken(p[3], p) == ["Bank", "add"]
+    let (from, to) = blood.lines_of(p[2]) ?? (0, 0)
+    assert blood.text[from..to].starts_with("    // Adds.") && blood.text[from..to].ends_with("return z\n    }\n")
+    let luau = read_script("src/ServerScriptService/A.luau", "local x = 1\nlocal Bank = {}\nlocal function add(n)\n\tlocal z = if n then x elseif n == 2 then 3 else if n == 4 then 5 else 6\n\tif z then return z end\n\tfor i = 1, 2 do while true do break end end\n\trepeat z += 1 until z > 3\n\treturn function() return x end\nend\nfunction Bank:give(p) return add(p) end\nreturn Bank\n")
+    let q = luau.parts()
+    assert [o.name.clone() for o in q] == ["x", "Bank", "add", "Bank.give"] && luau.words[q[2].to].line == 9 && luau.taken(q[2], q) == ["x"]
+}
