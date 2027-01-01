@@ -10,6 +10,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
+| `console` | essayer vite, sans jouer jusque-là : `argent 5000`, `aller Volcan`, `boss Roi`, `vague 10`, `zone toutes` ; F2, les deux sticks ou trois doigts tenus ; un panneau change les réglages des kits pendant le jeu et les écrit pour `studio change` ; seulement pour les responsables de `code/server/ConsoleResponsables.blood` et dans Roblox Studio, les autres ne reçoivent rien ; `Console.add` ou un module `NOMOrdres` en ajoute ; dans une partie : `console Ana vague 10` |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
 | `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |

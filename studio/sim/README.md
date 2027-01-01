@@ -82,6 +82,7 @@ network Mia repeat 1                  son prochain message arrive deux fois
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
+console Mia vague 10                  une ligne du kit console, pour arriver d'un coup au moment à essayer
 buy Mia 501                           achète un produit ou un pass, sans payer
 reset Mia                             meurt et réapparaît
 touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
