@@ -237,7 +237,9 @@ pub fn Cubes.daylight(g: Cubes, sun: Option<V3>) -> Vec<u8> {
     let cells = (LAYER * NY).to_u64()
     let out = Vec.filled<u8>(cells * 2, 255)
     let top = g.top()
-    for i in ((top + 1) * LAYER).to_u64()..cells { out[i * 2] = 252 }
+    // Full light of the sky, then of the sun.
+    let pale = std.simd.u32x8.to_u8_bits(std.simd.u32x8.splat(0xfffc_fffc))
+    for k in ((top + 1) * LAYER).to_u64() / 16..cells / 16 { std.simd.u8x32.store_slice(pale, mut out, k * 32) }
     let table = Vec.new<u8>()
     for v in 0u64..256 { let d = 255 - v; table.push((252 - ((d * d * d * d) >> 24)).to_u8()) }
     let wide: u64 = 258
@@ -245,15 +247,27 @@ pub fn Cubes.daylight(g: Cubes, sun: Option<V3>) -> Vec<u8> {
     let above = Vec.filled<i32>(wide * wide, 255)
     let below = Vec.filled<i32>(wide * wide, 255)
     let rows = Vec.filled<i32>(wide * wide, 765)
+    // Rows where nothing stands, now and above: they stay in full light.
+    let open = Vec.filled<bool>(wide, true)
+    let next = Vec.filled<bool>(wide, true)
     let y = top
     while y >= 0 {
         for z in 0u64..wide {
+            if open[z] { continue }
             let at = z * wide
             for x in 1u64..257 { rows[at + x] = above[at + x - 1] + above[at + x] + above[at + x + 1] }
         }
         for z in 0u64..256 {
             let line = y.to_u64() * 65536 + z * 256
             let at = (z + 1) * wide + 1
+            let bare = open[z] && open[z + 1] && open[z + 2] && g.bare(line)
+            if bare {
+                for k in 0u64..16 { std.simd.u8x32.store_slice(pale, mut out, line * 2 + k * 32) }
+                if !next[z + 1] { for x in 0u64..256 { below[at + x] = 255 } }
+                next[z + 1] = true
+                continue
+            }
+            next[z + 1] = false
             for x in 0u64..256 {
                 let i = at + x
                 let got = (rows[i - wide] + rows[i] + rows[i + wide] - above[i] + 7) >> 3
@@ -266,10 +280,28 @@ pub fn Cubes.daylight(g: Cubes, sun: Option<V3>) -> Vec<u8> {
         let swap = above
         above = below
         below = swap
+        // `open` is about `above`; what it said before is about `below`.
+        for z in 0..wide {
+            let was = open[z]
+            open[z] = next[z]
+            next[z] = was
+            if open[z] && !was { for x in 1u64..257 { rows[z * wide + x] = 765 } }
+        }
         y -= 1
     }
     if sun is .Some(s) { g.sunshine(s, top, mut out) }
     out
+}
+
+/// Whether nothing stands in the 256 cubes from `line`.
+@inline
+priv fn Cubes.bare(g: Cubes, line: u64) -> bool {
+    let sum = std.simd.u8x32.splat(0)
+    for k in 0u64..8 {
+        let at = line + k * 32
+        sum = sum | std.simd.u8x32.load_slice(g.x, at) | std.simd.u8x32.load_slice(g.y, at) | std.simd.u8x32.load_slice(g.z, at)
+    }
+    std.simd.boolx32.all(sum == std.simd.u8x32.splat(0))
 }
 
 /// Sunlight goes through the cubes in the direction of the sun.
@@ -296,10 +328,20 @@ priv fn Cubes.sunshine(g: Cubes, sun: V3, top: i32, mut out: Vec<u8>) {
     let wide: u64 = 258
     let above = Vec.filled<i32>(wide * wide, 255)
     let now = Vec.filled<i32>(wide * wide, 255)
+    // Rows still in full sun, as in `daylight`.
+    let open = Vec.filled<bool>(wide, true)
+    let next = Vec.filled<bool>(wide, true)
     let y = top
     while y >= 0 {
         for zi in 0u64..256 {
             let z = if s.z < 0.0 { zi } else { 255 - zi }
+            let row = (z + 1) * wide + 1
+            if open[z + 1] && next[if s.z < 0.0 { z } else { z + 2 }] && g.bare(y.to_u64() * 65536 + z * 256) {
+                if !next[z + 1] { for x in 0u64..256 { now[row + x] = 255 } }
+                next[z + 1] = true
+                continue
+            }
+            next[z + 1] = false
             for xi in 0u64..256 {
                 let x = if s.x < 0.0 { xi } else { 255 - xi }
                 let i = (z + 1) * wide + 1 + x
@@ -314,6 +356,11 @@ priv fn Cubes.sunshine(g: Cubes, sun: V3, top: i32, mut out: Vec<u8>) {
         let swap = above
         above = now
         now = swap
+        for z in 0..wide {
+            let was = open[z]
+            open[z] = next[z]
+            next[z] = was
+        }
         y -= 1
     }
 }
@@ -594,4 +641,55 @@ test "a lamp lights around itself and a wall stops it" {
         } } }
     }
     assert(g.again([lamp, other], [lamp, other]).is_empty())
+}
+
+/// Sky and sun of each cube without leaving any row out, as they were written first.
+priv fn plain_daylight(g: Cubes, sun: V3) -> Vec<u8> {
+    let out = Vec.filled<u8>((LAYER * NY).to_u64() * 2, 255)
+    let side: u64 = 258
+    let (above, sunny) = (Vec.filled<i32>(side * side, 255), Vec.filled<i32>(side * side, 255))
+    let a: [f32; 3] = [sun.x.abs(), sun.y.abs(), sun.z.abs()]
+    // Only for a sun nearest to the vertical.
+    let (u, v) = (a[0] / a[1], a[2] / a[1])
+    let w: [f32; 3] = [u * 0.5 - u * v / 6.0, 0.0, v * 0.5 - u * v / 6.0]
+    w[1] = 1.0 - w[0] - w[2]
+    let q: [i32; 3] = [0, 0, 0]
+    for i in 0u64..3 { q[i] = (w[i].max(0.0).min(1.0) * 256.0 + 0.5).to_i32() }
+    q[2] = std.num.max(q[2] + (256 - q[0] - q[1] - q[2]) / 3, 0)
+    q[0] = std.num.max(q[0] + (256 - q[2] - q[1] - q[0]) / 2, 0)
+    q[1] = std.num.max(256 - q[2] - q[0], 0)
+    for down in 0u64..64 {
+        let y = 63 - down
+        let (below, now) = (Vec.filled<i32>(side * side, 255), Vec.filled<i32>(side * side, 255))
+        for zi in 0u64..256 { for xi in 0u64..256 {
+            let (x, z) = (if sun.x < 0.0 { xi } else { 255 - xi }, if sun.z < 0.0 { zi } else { 255 - zi })
+            let (i, o) = ((z + 1) * side + x + 1, y * 65536 + z * 256 + x)
+            let all: i32 = 0
+            for r in [i - side, i, i + side] { all += above[r - 1] + above[r] + above[r + 1] }
+            let got = (all - above[i] + 7) >> 3
+            let d = (255 - got).to_i64()
+            out[o * 2] = (252 - ((d * d * d * d) >> 24)).to_u8()
+            below[i] = std.num.max(got - std.num.max((std.num.max(g.x[o].to_i32(), g.z[o].to_i32()) * 180) >> 8, g.y[o].to_i32()), 0)
+            let light = (now[if sun.x < 0.0 { i - 1 } else { i + 1 }] * q[0] + sunny[i] * q[1] + now[if sun.z < 0.0 { i - side } else { i + side }] * q[2] + 255) >> 8
+            out[o * 2 + 1] = light.to_u8()
+            now[i] = std.num.max(light - ((g.x[o].to_i32() * (a[0] * 255.0).to_i32() + g.y[o].to_i32() * (a[1] * 255.0).to_i32() + g.z[o].to_i32() * (a[2] * 255.0).to_i32() + 127) >> 8), 0)
+        } }
+        above = move below
+        sunny = move now
+    }
+    out
+}
+
+test "rows in full light are left out, and every cube gets what it got" {
+    for sun in [v3(0.3, 0.9, 0.2).unit(), v3(-0.5, 0.8, 0.3).unit(), v3(0.1, 0.9, -0.4).unit()] {
+        let g = Cubes.new([-128, -32, -128])
+        for i in 0i32..14 {
+            let k = i.to_f32()
+            g.add(Blocker { id: i, form: if i % 3 == 0 { .Ball } else { .Box }, at: v3((k * 97.0) % 900.0 - 450.0, (k * 41.0) % 200.0 - 100.0, (k * 173.0) % 980.0 - 490.0), turn: Turn.none(), size: v3(9.0 + k * 6.0, 7.0 + k * 3.0, 12.0 + k * 5.0), transparency: 0.0 })
+        }
+        let (quick, plain) = (g.daylight(.Some(sun)), plain_daylight(g, sun))
+        let far: u64 = 0
+        for i in 0u64..plain.len() { if quick[i] != plain[i] { far += 1 } }
+        assert far == 0
+    }
 }
