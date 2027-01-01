@@ -25,7 +25,7 @@ node agents/compare.mjs "$PWD/examples/JumpLab/JumpLab.project.json" scout build
 
 ## Animated preview utility
 
-The optional Blood 0.0.26 tool combines full frames at 20 fps without re-encoding the pixel data. Use trusted PNG captures with the same dimensions, 8-bit RGB or RGBA, no interlacing. It checks framing and CRCs and discards ancillary metadata. It does not decode or validate compressed pixels. Write to a new filename and discard incomplete output on error.
+The optional Blood 0.0.29 tool combines full frames at 20 fps without re-encoding the pixel data. Use trusted PNG captures with the same dimensions, 8-bit RGB or RGBA, no interlacing. It checks framing and CRCs and discards ancillary metadata. It does not decode or validate compressed pixels. Write to a new filename and discard incomplete output on error.
 
 ~~~sh
 cd studio

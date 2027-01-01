@@ -63,7 +63,7 @@ def build(name, flags):
     tests = OUT / (name + '-tests')
     bins = {lang: OUT / f'{name}-{lang}' for lang in ('rust', 'blood')}
     env = dict(os.environ, BLOOD_CPU='native', BLOOD_OFFLINE='1',
-               BLOOD_TOOLCHAIN=os.environ.get('BLOOD_TOOLCHAIN', '0.0.26'))
+               BLOOD_TOOLCHAIN=os.environ.get('BLOOD_TOOLCHAIN', '0.0.29'))
     sp.run(['rustc', *flags, '--test', 'main.rs', '-o', tests], cwd=rust, check=True)
     sp.run([tests], cwd=folder, check=True)
     sp.run(['rustc', *flags, 'main.rs', '-o', bins['rust']], cwd=rust, check=True)
@@ -108,10 +108,10 @@ def main():
         parser.error('Use an even number of at least six pairs and at least one warm-up pair.')
     OUT.mkdir(exist_ok=True)
     flags = RFLAGS[:-2] if args.rust_release else RFLAGS
-    os.environ.setdefault('BLOOD_TOOLCHAIN', '0.0.26')
+    os.environ.setdefault('BLOOD_TOOLCHAIN', '0.0.29')
     info = metadata(flags)
-    if not info['blood'].startswith('blood 0.0.26 '):
-        parser.error('Use the pinned Blood 0.0.26 release')
+    if not info['blood'].startswith('blood 0.0.29 '):
+        parser.error('Use the pinned Blood 0.0.29 release')
     binaries = {name: build(name, flags) for name in CASES}
     if args.check_only:
         return

@@ -126,7 +126,7 @@ def panel_grid():
 
 
 class BloodDepthTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.26")
+    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.29")
     def test_release_camera_on_crossed_panels(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -135,7 +135,7 @@ class BloodDepthTests(unittest.TestCase):
                 shutil.copyfile(src, root / "scene" / src.name)
             (root / "probe").mkdir()
             (root / "workspace.blood").write_text(
-                'Workspace { members: ["probe", "scene"], toolchain: "0.0.26" }\n')
+                'Workspace { members: ["probe", "scene"], toolchain: "0.0.29" }\n')
             (root / "probe/package.blood").write_text(
                 'Package { name: "probe", entry: "probe.main", caps: [.Stdio], '
                 'deps: [Dep { name: "scene" }] }\n')

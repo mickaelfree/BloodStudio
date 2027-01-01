@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'build' / 'bloodstudio-audio'
 FFMPEG = shutil.which('ffmpeg')
 
-# Deterministic Blood/pkg-audio renders for seed 1, pinned on Blood 0.0.26.
+# Deterministic Blood/pkg-audio renders for seed 1, pinned on Blood 0.0.29.
 HASHES = {
     'jump': 'cffb234187fe3fbe4b823f007ecfdd1a3d0a707ecd441d00e496cff3bf6b9ffd',
     'coin': '9635327687fe57da5e573194762b93a4126386b8e0dec4aca884ad56f3949a4b',
