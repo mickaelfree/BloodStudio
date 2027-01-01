@@ -92,3 +92,5 @@ Une perte de 20 % à une étape, ou un chiffre plus mauvais d'un cinquième, don
 Épreuves : `bash tools/build-tools.sh stats`, puis `cd studio && blood test stats`. Le vrai programme et le vrai curl, devant un faux Roblox en Blood (`server_tests.blood`) ; il faut aussi `build/studio`.
 
 Noms et dimensions lus le 1er janvier 2027 dans github.com/Roblox/creator-docs, `content/en-us/cloud/guides/analytics/index.md` et `metrics.md`. **Jamais essayé avec le vrai Roblox** ; à confirmer : les valeurs `Console` et `VR` de `Platform`, la valeur de `IsNewUser` pour un nouveau joueur (`true` attendu), le nom affiché des étapes.
+
+Sans `curl` : `STUDIO_HTTPS=/chemin/complet/build/bloodstudio-https` met à sa place le client en Blood de [`studio/cloud/https`](../cloud/https/README.md), comme pour `pull` et `push`. Il est jeune et non audité : au propriétaire de choisir. Mêmes chiffres et mêmes phrases d'erreur, éprouvés devant le même faux Roblox.
