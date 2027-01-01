@@ -53,6 +53,23 @@ studio texture --regard DOSSIER FICHE…               boule, mur et sol, de pr�
 
 Un nœud que personne ne lit n'est pas calculé, et chaque image est oubliée après son dernier lecteur. Mesuré sur `enduit`, 16 nœuds : 0,09 s en 256, 0,37 s en 512, 1,6 s en 1024. `--garde` ne sert pas ici : un graphe se refait en entier.
 
+## À la souris, au clavier, par commande
+
+Dans la fenêtre : Plus, Matières (voir `studio/desk/README.md`). Chaque geste y est une ligne de cette commande, avec la même réponse ; l'outil MCP `graph` lance la même.
+
+```sh
+studio texture graphe games/NOM/textures/mur.graphe --neuf enduit --write      # commencer ; « vide » : une feuille simple
+studio texture graphe FICHE                                                    # ses nœuds, places, fils, fautes
+studio texture graphe FICHE --do 'relier grain.masque mur.b' --do 'regler mur force 0.5' --write
+studio texture graphe --gestes ; studio texture graphe --sortes voronoi        # les gestes ; les sortes de nœuds
+studio texture graphe FICHE --temps                                            # ce que cela coûte ici
+```
+
+- Sans `--write`, rien n'est écrit : la réponse donne les lignes d'avant et d'après. `--at REVISION` refuse (`CONFLICT`) si le fichier a changé.
+- Seules les lignes concernées changent ; remarques et ordre restent. Ce que le fabricant refuserait n'est pas écrit, sauf dans un fichier déjà fautif, pour pouvoir le corriger.
+- Places, groupes et commentaires sont des remarques à la fin du fichier : `studio/noeuds/README.md`.
+- Tout passe par le journal du jeu : `studio undo` rend les mêmes octets.
+
 ## Une photo
 
 La lumière est la part de l'image qui change lentement d'un bord à l'autre : une surface du troisième degré, retirée en logarithme. Le raccord recouvre les deux bords, puis coupe là où ils se ressemblent le plus ; le chemin se referme sur lui-même. Le relief et la rugosité sont **devinés**, et la réponse le dit dans `devine`.
@@ -109,7 +126,7 @@ Material Maker (MIT, révision notée dans `references/projets.blood`). Son dép
 | Rotation libre d'une image | oui, mais elle ouvre une couture | quarts de tour ; `rayures` en biais | |
 | Peindre sur un modèle 3D | oui | ailleurs : `studio/paint` | |
 | Formes 3D, SDF, lancer de rayons | non : ce sont des images plates qui sont envoyées | non fait | |
-| Écran pour relier les nœuds à la souris | oui | **manque** : texte seulement | |
+| Écran pour relier les nœuds à la souris | oui | la page Matières de `studio desk`, et `studio texture graphe --do` | `desk/stuff_tests`, `nodes_tests` |
 | Animation de texture | non : une `MaterialVariant` ne bouge pas | non fait | |
 
 ## Limites

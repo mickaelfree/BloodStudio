@@ -280,6 +280,31 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 2. **Écrire dans le jeu** : exactement ce qui était montré, en un seul changement.
 3. **Annuler tout**. Si quelqu'un a changé le jeu depuis, rien n'est annulé, et c'est dit.
 
+### Matières
+
+Plus, puis Matières (ou Ctrl K, « matières ») : les graphes de `textures/` du jeu, en boîtes et en fils. Chaque boîte montre ce qu'elle donne ; à droite, la matière entière sur une boule, un mur et un sol, puis les réglages.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Régler | tirer une barre ; Ctrl : cinq fois plus fin ; toucher : écrire la valeur, ou `$usure` | Entrée, puis Haut, Bas, Gauche, Droite ; Maj : dix pas |
+| Changer une couleur | toucher sa pastille, tirer teinte, vivacité, clarté ; + et − en ajoutent et en retirent | pareil |
+| Relier | tirer d'une prise à une autre, ou sur une boîte | L, des mots, Entrée |
+| Couper, reprendre un fil | tirer son bout, à droite ; dans le vide : coupé | X |
+| Ajouter un nœud | bouton droit, ou lâcher un fil dans le vide : il est relié | A, son nom ou ce qu'il fait (`voronoi`, `dégradé`), Entrée ; Maj Entrée : relié |
+| Choisir, déplacer | toucher, tirer ; Ctrl : un de plus ; Maj et tirer : un cadre | flèches ; Ctrl : un de plus ; Maj : déplacer ; Ctrl A : tout |
+| Doubler, retirer, renommer | boutons | D, Suppr, F2 |
+| Grouper, commenter | boutons ; le titre d'un groupe le tire en entier | G, N |
+| Ranger, cadrer | boutons ; molette : approcher ; tirer le vide : glisser | R, C, + et − |
+| Poser sur l'objet choisi dans la carte | bouton | P |
+| Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+
+- Un geste est une commande, `studio texture graphe … --do`, et un événement du journal. Pendant qu'on tire, rien n'est écrit.
+- Un fil qui ne va pas est refusé, et dit pourquoi. Un texte faux, écrit ailleurs, montre sa faute sur son nœud ; la page peut la corriger.
+- Relier, ajouter ou déplacer écrit une fois la place de toutes les boîtes, pour que rien ne bouge sous la main. Ranger retire ces lignes.
+- « Poser » écrit les quatre images dans `textures/`, prêtes pour `studio envoi`, puis change l'objet : par le nom de la matière si le jeu sait le lire, sinon la matière de Roblox la plus proche, teintée. C'est donc deux annulations.
+- Mesuré ici (4 cœurs, sans carte graphique, 1280 × 800), du geste à l'image montrée, milieu et pire de 41 mouvements : 16 et 22 ms sur 17 nœuds, 24 et 42 ms sur 60. Les boîtes ont alors 96 pixels ; à l'arrêt 192, puis la taille entière est faite à côté (0,6 s en 512 pour 60 nœuds).
+- Le même dessin montre le graphe du kit `animateur` dans la page Gestes, en lecture : toucher le nom d'une couche la montre.
+
 ### L'envoi
 
 Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
