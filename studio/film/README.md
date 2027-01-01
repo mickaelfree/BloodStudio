@@ -35,7 +35,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `musique aventure` | `aventure combat boucle aucune` |
 | `rythme 120` | temps par minute. À 120, couper toutes les 0,5 s tombe sur la musique. |
 | `images 30` | `24 30 60` par seconde |
-| `poids 8` | le film ne passe pas 8 Mo ; la qualité baisse où il le faut |
+| `poids 8` | le fichier entier, son compris, ne passe pas 8 Mo : écrit en deux à cinq passes, à la meilleure qualité qui y tient |
 | `graine 1` | change la main qui tient la caméra et les variantes des sons |
 
 | Prise | |
@@ -128,22 +128,22 @@ Le film entier de 15 s en `--rapide` : 23 s avant, 29 s maintenant. Mesa calcule
 
 `bloodstudio-clip` écrit et relit tout : **aucun programme extérieur n'est appelé**, même avec un `PATH` vide. Il doit être à côté de `bloodstudio-film` : `bash tools/build-tools.sh clip`.
 
-- Les prises sont gardées à la qualité 12, le film est écrit à 18, et à 24 avec `--rapide`.
+- Les prises sont gardées à la qualité 12, le film est écrit à 20, et à 26 avec `--rapide`, qui écrit aussi plus vite (`--for draft`).
+- Le montage a trois mains : l'une relit les prises, l'autre finit les images, la dernière les donne à l'encodeur. Aucune n'attend les autres, et les octets restent les mêmes.
 - Une prise abîmée n'est jamais montrée comme une image figée : le film est refusé, l'ancien reste, `--refaire` répare.
 - Changer `bloodstudio-clip` refait les prises.
 - Pour un autre encodeur, seules `film_out`, `take_out` et `take_in` de `encode.blood` sont à changer.
 
-Le même plan de 15 s (`exemples/CoinRush.film`, 450 images), par l'ancien chemin et par celui-ci, sur 4 cœurs :
+La bande de `games/CoinRush`, 15 s, 450 images en 1920 x 1080, 4 cœurs virtuels partagés :
 
-| | ffmpeg | `bloodstudio-clip` |
+| | avant le nouvel encodeur | maintenant |
 | --- | --- | --- |
-| durée, images | 15 s, 450 | 15 s, 450 |
-| son des deux films | | le même, sans décalage |
-| qualité, en 960 x 540 | 49,2 dB | 49,4 dB |
-| 1920 x 1080 : taille | 8,6 Mo | 14,7 Mo |
-| 1920 x 1080 : prises, puis montage | 73 s, 26 s | 97 s, 39 s |
-| `--rapide` : taille, temps en tout | 3,5 Mo, 15 s | 3,6 Mo, 27 s |
-| son, demandé à 1 s | | à 1 instant de sa place, sur 48 000 par seconde |
+| montage et écriture, prises déjà faites | 42,7 s | 26,9 s |
+| taille | 11,6 Mo | 10,1 Mo |
+| dessin des prises | 112 s | 135 s |
+| son | 1,0 s | 1,1 s |
+
+Le dessin n'a pas changé : l'écart est celui de la machine, d'un moment à l'autre. C'est lui qu'un film attend maintenant.
 
 ## Limites
 
