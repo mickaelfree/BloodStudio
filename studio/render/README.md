@@ -225,7 +225,7 @@ llvmpipe, qui fabrique du code machine pour huit points à la fois, met 76 ms et
 
 ## Ce qui manque
 
-- Processeur : les bords des images très inclinées sont lus par le calcul exact, pas par groupes de quatre points comme une carte ; d'où l'essentiel de l'écart sur les matières. Pas d'instructions vectorielles écrites à la main.
+- Processeur : les bords des images très inclinées sont lus par le calcul exact, pas par groupes de quatre points comme une carte ; c'est sans doute l'essentiel de l'écart sur les matières (pas prouvé). Pas d'instructions vectorielles écrites à la main.
 
 - Terrain : les images des matières, l'herbe qui dépasse (`Decoration`), la lave qui brille, les petites rides de l'eau. Le sol modifié pendant Play.
 - Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus. `TrussPart` : une boîte.
