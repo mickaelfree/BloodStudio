@@ -89,6 +89,8 @@ Test : `make smoke-editor`.
 - Les cartes contiennent des blocs, points d'apparition et sièges.
 - Il reste du Python et du Node autour des outils. Ils sont remplacés tâche par tâche.
 
+Ce qui reste à intégrer : [`CAHIER-DES-CHARGES.md`](CAHIER-DES-CHARGES.md).
+
 ## Le swarm
 
 Une session cloud par agent, une tâche par branche, un chef qui fusionne et relance. Règles et plafond : [`swarm/README.md`](../swarm/README.md).
