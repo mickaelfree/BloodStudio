@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Paint an unfolded shape as by hand: one colour for each matter, lighter
+// towards the top, dark hollows, light edges, and brush strokes. Every number
+// comes from the shape and the seed.
+namespace scultab
+
+/// Pictures of `size` texels a side, first line at the top.
+pub struct Coat {
+    size: u64
+    // Red, green, blue, 255.
+    color: Vec<u8>
+    rough: Vec<u8>
+    metal: Vec<u8>
+    glow: Vec<u8>
+    glows: bool
+}
+
+/// How strong each effect is. 1 is the usual strength, 0 takes it away.
+@derive(Copy)
+pub struct Hand {
+    size: u64 = 1024
+    seed: i64 = 1
+    strokes: f64 = 1.0
+    edges: f64 = 1.0
+    dark: f64 = 1.0
+    shade: f64 = 1.0
+    grain: f64 = 1.0
+    scale: f64 = 1.0
+}
+
+pub fn hand_of(settings: Map<str,f64>) -> Hand fails { Wrong } {
+    let h = Hand {}
+    for (k, x) in settings.entries() {
+        if !x.is_finite() || x < 0.0 { fail no("paint: $k must be 0 or more") }
+        match k {
+            "size" => { h.size = x.to_u64(); if !(h.size is 128 | 256 | 512 | 1024) { fail no("paint: the size is 128, 256, 512 or 1024") } }
+            "seed" => { h.seed = x.to_i64() }
+            "strokes" => { h.strokes = x }
+            "edges" => { h.edges = x }
+            "dark" => { h.dark = x }
+            "shade" => { h.shade = x }
+            "grain" => { h.grain = x }
+            _ => { h.scale = x.max(0.05) }
+        }
+    }
+    h
+}
+
+// One side between two faces that do not look the same way.
+priv struct Ridge { a: V, b: V, n: V, m: V, out: bool, sharp: f64 }
+
+priv struct Tri { a: V, b: V, c: V, n: V, na: V, nb: V, nc: V, ua: V, ub: V, uc: V, look: u64, patch: u64, tone: f64 }
+
+// All that one texel needs to be painted. Only read, so lines go in parallel.
+priv struct Easel {
+    tris: Vec<Tri>, looks: Vec<Look>, frames: Vec<(V, V)>, near: Vec<Vec<Ridge>>
+    cover: Vec<u32>, soft: Vec<(f64, V)>, hand: Hand
+    lo: V, hi: V, whole: f64, reach: f64, small: u64
+}
+
+priv const RAYS: u64 = 28
+priv const BLOCK: u64 = 4
+
+priv fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+priv fn blend(a: V, b: V, t: f64) -> V { a.add(b.sub(a).mul(t)) }
+priv fn step(a: f64, b: f64, x: f64) -> f64 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn times(a: V, b: V) -> V { v(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+// Noise without the straight sides of its grid: turned, and two sizes.
+priv fn cloud(p: V, seed: i64) -> f64 {
+    let q = v(0.36 * p.x + 0.48 * p.y - 0.80 * p.z, -0.80 * p.x + 0.60 * p.y, 0.48 * p.x + 0.64 * p.y + 0.60 * p.z)
+    smooth_noise(q, seed) * 0.72 + smooth_noise(v(q.y, q.z, q.x).mul(2.13), seed + 50) * 0.38
+}
+
+// Darker goes to a cold tone, lighter to a warm one, as painters do.
+priv fn toned(c: V, t: f64) -> V {
+    if t < 0.0 {
+        let d = (-t).min(1.0)
+        blend(c, times(c, v(0.20, 0.17, 0.30)), d)
+    } else {
+        let d = t.min(1.0)
+        let light = blend(c, v(1.0, 0.97, 0.90), 0.72)
+        blend(c, light, d)
+    }
+}
+
+// Group the faces that meet at a small angle.
+priv fn smooth_groups(m: Mesh, normals: Vec<V>, who: Map<u64,u64>, least: f64) -> Vec<u64> {
+    let group = Vec.filled<u64>(m.faces.len(), std.u64.MAX)
+    for seed in 0u64..m.faces.len() {
+        if group[seed] != std.u64.MAX { continue }
+        group[seed] = seed
+        let queue: Vec<u64> = [seed]
+        while !queue.is_empty() {
+            let i = queue.pop() ?? 0
+            for j in 0u64..3 {
+                let k = who.lookup(side_key(m.faces[i][(j + 1) % 3], m.faces[i][j])) ?? continue
+                if group[k] != std.u64.MAX || normals[i].dot(normals[k]) < least { continue }
+                group[k] = seed
+                queue.push(k)
+            }
+        }
+    }
+    group
+}
+
+/// The normal of each corner. Large flat faces keep theirs, so a narrow bevel
+/// between two of them looks round.
+pub fn corner_normals(m: Mesh) -> Vec<[V; 3]> {
+    let who = face_edges(m)
+    let normals = [newell(m.points, f).unit() for f in m.faces]
+    let flat = smooth_groups(m, normals, who, 0.99999)
+    let area = Vec.filled<f64>(m.faces.len(), 0.0)
+    for i in 0u64..m.faces.len() { area[flat[i]] += newell(m.points, m.faces[i]).norm() }
+    let around = Vec.new<Vec<u64>>()
+    for _ in m.points { around.push([]) }
+    for i in 0u64..m.faces.len() { for id in m.faces[i] { around[id].push(i) } }
+    let least = (m.smooth.max(50.0) * std.f64.PI / 180.0).cos() - 1.0e-6
+    let out = Vec.new<[V; 3]>()
+    for i in 0u64..m.faces.len() {
+        let set = [V {}, V {}, V {}]
+        if m.smooth <= 0.0 { out.push([normals[i], normals[i], normals[i]]); continue }
+        for j in 0u64..3 {
+            let id = m.faces[i][j]
+            let sum = V {}
+            for k in around[id] {
+                if normals[i].dot(normals[k]) < least { continue }
+                let at = m.faces[k]
+                let c = if at[0] == id { 0u64 } else if at[1] == id { 1 } else { 2 }
+                let u = m.points[at[(c + 1) % 3]].sub(m.points[id]).unit()
+                let w = m.points[at[(c + 2) % 3]].sub(m.points[id]).unit()
+                sum = sum.add(normals[k].mul(area[flat[k]] * u.dot(w).clamp(-1.0, 1.0).acos()))
+            }
+            set[j] = if sum.norm() > 1.0e-18 { sum.unit() } else { normals[i] }
+        }
+        out.push(set)
+    }
+    out
+}
+
+priv fn ridges_of(m: Mesh, normals: Vec<V>, who: Map<u64,u64>, looks: Vec<Look>) -> Vec<Ridge> {
+    let out = Vec.new<Ridge>()
+    for i in 0u64..m.faces.len() { for j in 0u64..3 {
+        let a = m.faces[i][j]
+        let b = m.faces[i][(j + 1) % 3]
+        let k = who.lookup(side_key(b, a)) ?? continue
+        if k < i { continue }
+        let lean = normals[i].dot(normals[k])
+        let other = looks[m.look_of[i]].name != looks[m.look_of[k]].name
+        if lean > 0.87 && !(other && lean > 0.99) { continue }
+        let far = m.points[m.faces[k][0]].add(m.points[m.faces[k][1]]).add(m.points[m.faces[k][2]]).mul(1.0 / 3.0)
+        // Two matters that meet on a flat face are parted by a thin dark line.
+        let out_side = far.sub(m.points[a]).dot(normals[i]) < 0.0 && lean <= 0.87
+        out.push(Ridge { a: m.points[a], b: m.points[b], n: normals[i], m: normals[k], out: out_side, sharp: if lean > 0.87 { 0.6 } else { (0.45 + 0.75 * (1.0 - lean)).min(1.0) } })
+    } }
+    out
+}
+
+priv fn to_side(p: V, a: V, b: V) -> f64 {
+    let d = b.sub(a)
+    let t = (p.sub(a).dot(d) / d.dot(d).max(1.0e-18)).clamp(0.0, 1.0)
+    p.sub(a.add(d.mul(t))).norm()
+}
+
+priv fn shares(q: V, a: V, b: V, c: V) -> (f64, f64, f64) {
+    let whole = orient2(a, b, c)
+    let x = orient2(b, c, q) / whole
+    let y = orient2(c, a, q) / whole
+    (x, y, 1.0 - x - y)
+}
+
+// Triangle of each texel, plus one. The middle of a texel decides.
+priv fn covered(tris: Vec<Tri>, size: u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(size * size, 0)
+    let side = size.to_f64()
+    for i in 0u64..tris.len() {
+        let t = tris[i]
+        let (a, b, c) = (t.ua.mul(side), t.ub.mul(side), t.uc.mul(side))
+        if orient2(a, b, c).abs() < 1.0e-9 { continue }
+        let y1 = a.y.max(b.y).max(c.y).min(side - 1.0).to_u64()
+        let x1 = a.x.max(b.x).max(c.x).min(side - 1.0).to_u64()
+        for y in a.y.min(b.y).min(c.y).max(0.0).to_u64()..=y1 { for x in a.x.min(b.x).min(c.x).max(0.0).to_u64()..=x1 {
+            let (r, s, u) = shares(v(x.to_f64() + 0.5, y.to_f64() + 0.5, 0.0), a, b, c)
+            if r >= -1.0e-9 && s >= -1.0e-9 && u >= -1.0e-9 && out[y * size + x] == 0 { out[y * size + x] = (i + 1).to_u32() }
+        } }
+    }
+    out
+}
+
+priv fn Tri.at(t: Tri, x: f64, y: f64, side: f64) -> (V, V) {
+    let (r, s, u) = shares(v((x + 0.5) / side, (y + 0.5) / side, 0.0), t.ua, t.ub, t.uc)
+    (t.a.mul(r).add(t.b.mul(s)).add(t.c.mul(u)), t.na.mul(r).add(t.nb.mul(s)).add(t.nc.mul(u)).unit())
+}
+
+// How open a place is, from 0 to 1, and the light that glowing faces send it.
+priv fn openness(rays: Rays, looks: Vec<Look>, look_of: Vec<u64>, p: V, n: V, spin: f64, far: f64) -> (f64, V) {
+    let seed = if n.z.abs() < 0.9 { v(0.0, 0.0, 1.0) } else { v(1.0, 0.0, 0.0) }
+    let x = seed.cross(n).unit()
+    let y = n.cross(x)
+    let open = 0.0f64
+    let glow = V {}
+    for k in 0u64..RAYS {
+        let share = (k.to_f64() + 0.5) / RAYS.to_f64()
+        let r = share.sqrt()
+        let angle = (k.to_f64() * 0.6180339887498949 + spin) * 2.0 * std.f64.PI
+        let way = x.mul(r * angle.cos()).add(y.mul(r * angle.sin())).add(n.mul((1.0 - share).sqrt()))
+        if rays.first(p.add(n.mul(far * 2.0e-3)), way, far) is .Some((t, i)) {
+            let near = 1.0 - t / far
+            let l = looks[look_of[i]]
+            if l.glow > 0.0 { glow = glow.add(l.color.mul(l.glow * near)); open += 1.0 } else { open += 1.0 - near * near.sqrt() }
+        } else { open += 1.0 }
+    }
+    (open / RAYS.to_f64(), glow.mul(1.0 / RAYS.to_f64()))
+}
+
+priv fn Easel.soft_at(e: Easel, x: u64, y: u64, patch: u64) -> (f64, V) {
+    let fx = (x.to_f64() + 0.5) / BLOCK.to_f64() - 0.5
+    let fy = (y.to_f64() + 0.5) / BLOCK.to_f64() - 0.5
+    let sum = 0.0f64
+    let open = 0.0f64
+    let glow = V {}
+    for j in 0i64..2 { for i in 0i64..2 {
+        let cx = fx.floor().to_i64() + i
+        let cy = fy.floor().to_i64() + j
+        if cx < 0 || cy < 0 || cx >= e.small.to_i64() || cy >= e.small.to_i64() { continue }
+        let at = cy.to_u64() * e.small + cx.to_u64()
+        let (o, g) = e.soft[at]
+        if o < 0.0 { continue }
+        let _ = patch
+        let w = (1.0 - (fx - cx.to_f64()).abs()) * (1.0 - (fy - cy.to_f64()).abs()) + 1.0e-4
+        sum += w
+        open += o * w
+        glow = glow.add(g.mul(w))
+    } }
+    if sum <= 0.0 { (1.0, V {}) } else { (open / sum, glow.mul(1.0 / sum)) }
+}
+
+// What the matter itself shows: a change of tone, and of colour.
+priv fn Easel.matter(e: Easel, l: Look, p: V, t: Tri) -> (f64, V) {
+    let (long, across) = e.frames[t.patch]
+    let k = 26.0 / e.whole / e.hand.scale
+    let seed = e.hand.seed + 7
+    let g = e.hand.grain
+    let u = p.dot(long) * k
+    let w = p.dot(across) * k
+    match l.name {
+        "wood" => {
+            let wave = smooth_noise(v(u * 0.35, w * 1.1, t.tone * 90.0), seed) * 1.3
+            let lines = smooth_noise(v(u * 0.16, (w + wave * 0.5) * 3.2, t.tone * 50.0), seed + 1)
+            let crack = step(0.16, 0.0, lines.abs()) * step(-0.3, 0.5, smooth_noise(v(u * 0.3, w * 2.0, 3.0), seed + 2))
+            ((lines * 0.20 - crack * 0.42) * g, v(1.0 + 0.10 * wave * g, 1.0, 1.0 - 0.08 * wave * g))
+        }
+        "bark" => {
+            let q = v(p.x * k * 1.5, p.y * k * 1.5, p.z * k * 0.32)
+            let bent = smooth_noise(q.mul(0.6), seed) * 0.8
+            let r = smooth_noise(q.add(v(bent, bent, 0.0)), seed + 1).abs()
+            ((step(0.0, 0.5, r) * 0.55 - 0.40) * g, v(1.0 + bent * 0.10 * g, 1.0, 1.0 - bent * 0.08 * g))
+        }
+        "leaf" => {
+            let a = smooth_noise(p.mul(k * 0.55), seed)
+            let b = smooth_noise(p.mul(k * 1.5), seed + 1)
+            let c = smooth_noise(p.mul(k * 3.2), seed + 2)
+            ((step(0.05, 0.2, b) * 0.20 - step(-0.1, -0.3, b) * 0.22 + step(0.3, 0.42, c) * 0.16 + a * 0.12) * g, v(1.0 + a * 0.22 * g, 1.0 + a * 0.04 * g, 1.0 - a * 0.15 * g))
+        }
+        "stone" => {
+            let a = smooth_noise(p.mul(k * 0.6), seed)
+            let b = smooth_noise(p.mul(k * 1.8).add(v(a, a, a)), seed + 1)
+            let crack = step(0.07, 0.0, b.abs()) * step(0.0, 0.4, a)
+            ((a * 0.14 + b * 0.12 - crack * 0.5) * g, v(1.0 - a * 0.05 * g, 1.0, 1.0 + a * 0.06 * g))
+        }
+        "leather" => {
+            let a = smooth_noise(p.mul(k * 3.5), seed)
+            let b = smooth_noise(p.mul(k * 0.7), seed + 1)
+            ((step(0.1, 0.35, a) * 0.10 - step(-0.15, -0.4, a) * 0.16 + b * 0.16) * g, v(1.0 + b * 0.08 * g, 1.0, 1.0))
+        }
+        "gem" | "glow" => ((t.tone - 0.5) * 0.5 * g, v(1.0, 1.0, 1.0)),
+        _ => {
+            // Metal and paint catch the light in slanted bands.
+            let slant = p.dot(v(0.62, 0.30, 0.72)) * 9.0 / e.whole / e.hand.scale
+            let bent = cloud(p.mul(k * 0.25), seed) * 0.8
+            let band = smooth_noise(v(slant * 1.3 + bent, 0.5, 0.5), seed + 3)
+            let thin = smooth_noise(v(slant * 5.0 + bent, 1.5, 0.5), seed + 4)
+            let sheen = (step(0.12, 0.26, band) * 0.5 + step(0.25, 0.35, thin) * 0.25) * (0.16 + l.metal * 0.34)
+            (sheen * g, v(1.0, 1.0, 1.0))
+        }
+    }
+}
+
+// Seven bytes: colour, 255, roughness, metal, glow.
+priv fn Easel.texel(e: Easel, x: u64, y: u64, mut out: Vec<u8>) {
+    let id = e.cover[y * e.hand.size + x]
+    if id == 0 { for _ in 0u64..7 { out.push(0) }; return }
+    let h = e.hand
+    let t = e.tris[id.to_u64() - 1]
+    let l = e.looks[t.look]
+    let (p, n) = t.at(x.to_f64(), y.to_f64(), h.size.to_f64())
+    let (open, glow) = e.soft_at(x, y, t.patch)
+    let k = 26.0 / e.whole / h.scale
+    let (long, across) = e.frames[t.patch]
+
+    // The nearest light and dark sides.
+    let ridge = 0.0f64
+    let crease = 0.0f64
+    let rim = e.reach * 4.0
+    let shake = 1.0 + 0.55 * cloud(p.mul(k * 1.3), h.seed + 11)
+    for r in e.near[id.to_u64() - 1] {
+        let d = to_side(p, r.a, r.b)
+        if r.out {
+            rim = rim.min(d)
+            ridge = ridge.max(r.sharp * (step(e.reach * 0.62 * shake, e.reach * 0.40 * shake, d) * 0.8 + step(e.reach * 1.5, 0.0, d) * 0.2))
+        } else { crease = crease.max(r.sharp * step(e.reach * 2.4, 0.0, d)) }
+    }
+    if l.glow >= 0.6 {
+        // Hot in the middle, coloured on its rim.
+        let hot = step(0.0, e.reach * 2.2, rim) * 0.72 + smooth_noise(p.mul(k * 0.8), h.seed) * 0.08
+        let c = blend(l.color.mul(0.92), v(1.0, 1.0, 1.0), hot.clamp(0.0, 0.8))
+        push_color(mut out, c)
+        for z in [l.rough, 0.0, (0.55 + 0.45 * hot) * l.glow.min(1.0)] { out.push(byte_of(z)) }
+        return
+    }
+
+    let high = (p.z - e.lo.z) / (e.hi.z - e.lo.z).max(1.0e-9)
+    let (own, tint) = e.matter(l, p, t)
+    let tone = own - 0.05 + (high - 0.55) * 0.42 * h.shade + n.z * 0.24 * h.shade + (n.x * -0.05 + n.y * -0.06) * h.shade + (t.tone - 0.5) * 0.10
+    // Brush: long soft touches with one crisp side.
+    let (u, w) = (p.dot(long) * k + p.dot(across) * k * 0.35, p.dot(across) * k)
+    let broad = cloud(p.mul(k * 0.34), h.seed + 22)
+    let brush = smooth_noise(v(u * 0.42 + broad * 0.5, w * 1.9 + broad * 1.6, t.tone * 70.0), h.seed + 21)
+    let fine = smooth_noise(v(u * 1.6, w * 6.5, t.tone * 30.0), h.seed + 23)
+    tone += (step(0.10, 0.20, brush) * 0.12 - step(-0.12, -0.24, brush) * 0.13 + broad * 0.14 + fine * 0.05) * h.strokes
+    // Hollows, and a dark line where two parts meet.
+    tone -= ((1.0 - open) * 1.05 + crease * 0.34) * h.dark
+    let c = toned(times(l.color, tint), tone)
+    // Edges: a light line, wider on the broken sides, worn in places.
+    let worn = cloud(p.mul(k * 1.5), h.seed + 31)
+    let line = if l.edge { 0.46 + 0.20 * step(-0.12, 0.3, worn) + ridge * 0.32 } else { ridge * (0.60 + 0.35 * step(-0.1, 0.1, worn)) }
+    line = (line * h.edges * l.wear * (0.45 + 0.55 * open)).clamp(0.0, 1.0)
+    let bare = blend(l.color.mul(1.12), v(1.0, 0.99, 0.95), if l.metal > 0.5 { 0.64 } else { 0.58 })
+    c = blend(c, toned(bare, (high - 0.5) * 0.15), line)
+    c = c.add(glow.mul(1.5))
+    push_color(mut out, c)
+    out.push(byte_of(l.rough + 0.10 * brush - 0.12 * line + (1.0 - open) * 0.2))
+    out.push(byte_of(l.metal * 0.55 * (1.0 - (1.0 - open) * 0.5)))
+    out.push(byte_of(l.glow * (0.5 + 0.5 * step(0.0, e.reach * 3.0, rim))))
+}
+
+priv fn byte_of(x: f64) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u64().to_u8() }
+priv fn push_color(mut out: Vec<u8>, c: V) { out.push(byte_of(c.x)); out.push(byte_of(c.y)); out.push(byte_of(c.z)); out.push(255) }
+
+/// Paint the pictures of an unfolded shape.
+pub fn paint(a: Atlas, corners: Vec<[V; 3]>, hand: Hand) -> Coat needs { std.tasks.Tasks } {
+    let m = a.mesh
+    let size = hand.size
+    let who = face_edges(m)
+    let normals = [newell(m.points, f).unit() for f in m.faces]
+    let group = smooth_groups(m, normals, who, 0.90)
+    let (lo, hi) = box_of(m.points)
+    let whole = hi.sub(lo).norm().max(1.0e-9)
+    let tris = Vec.new<Tri>()
+    for i in 0u64..m.faces.len() {
+        let f = m.faces[i]
+        tris.push(Tri { a: m.points[f[0]], b: m.points[f[1]], c: m.points[f[2]], n: normals[i], na: corners[i][0], nb: corners[i][1], nc: corners[i][2],
+            ua: m.uvs[i][0], ub: m.uvs[i][1], uc: m.uvs[i][2], look: m.look_of[i], patch: a.patch[i], tone: chance(group[i].to_i64(), hand.seed) })
+    }
+    // A light side is at least two texels wide.
+    let reach = (whole * 0.0095).max(2.2 / a.scale)
+    let ridges = ridges_of(m, normals, who, m.looks)
+    let wide = reach * 2.6
+    let near = std.tasks.par_map_dynamic(tris, 64) { (t: Tri) -> Vec<Ridge> =>
+        let low = glb_min(glb_min(t.a, t.b), t.c).sub(v(wide, wide, wide))
+        let high = glb_max(glb_max(t.a, t.b), t.c).add(v(wide, wide, wide))
+        let out = Vec.new<Ridge>()
+        for r in ridges {
+            if r.a.x.max(r.b.x) < low.x || r.a.y.max(r.b.y) < low.y || r.a.z.max(r.b.z) < low.z || r.a.x.min(r.b.x) > high.x || r.a.y.min(r.b.y) > high.y || r.a.z.min(r.b.z) > high.z { continue }
+            if r.n.dot(t.n) > 0.72 || r.m.dot(t.n) > 0.72 { out.push(r.clone()) }
+        }
+        out
+    }
+    let cover = covered(tris, size)
+    let rays = Rays.new(m)
+    let small = size / BLOCK
+    let far = whole * 0.13
+    let lines = [i for i in 0u64..small]
+    let raw = std.tasks.par_map_dynamic(lines, 4) { (cy: u64) -> Vec<(f64, V)> =>
+        let out = Vec.new<(f64, V)>()
+        for cx in 0u64..small {
+            // The texel in use that is nearest to the middle of the block.
+            let best = (99i64, 0u64, 0u64)
+            for j in 0u64..BLOCK { for i in 0u64..BLOCK {
+                if cover[(cy * BLOCK + j) * size + cx * BLOCK + i] == 0 { continue }
+                let d = (i.to_i64() * 2 - 3).abs() + (j.to_i64() * 2 - 3).abs()
+                if d < best.0 { best = (d, cx * BLOCK + i, cy * BLOCK + j) }
+            } }
+            if best.0 == 99 { out.push((-1.0, V {})); continue }
+            let i = cover[best.2 * size + best.1].to_u64() - 1
+            let (p, _) = tris[i].at(best.1.to_f64(), best.2.to_f64(), size.to_f64())
+            out.push(openness(rays, m.looks, m.look_of, p, tris[i].n, chance((cy * small + cx).to_i64(), 5), far))
+        }
+        out
+    }
+    // Few rays leave grain: average with the neighbours.
+    let soft = Vec.new<(f64, V)>()
+    for y in 0u64..small { for x in 0u64..small {
+        if raw[y][x].0 < 0.0 { soft.push((-1.0, V {})); continue }
+        let sum = 0.0f64
+        let open = 0.0f64
+        let glow = V {}
+        for j in (if y > 1 { y - 2 } else { 0 })..std.num.min(y + 3, small) { for i in (if x > 1 { x - 2 } else { 0 })..std.num.min(x + 3, small) {
+            let (o, g) = raw[j][i]
+            if o < 0.0 { continue }
+            let w = 1.0 / (1.0 + (i.to_f64() - x.to_f64()).abs() + (j.to_f64() - y.to_f64()).abs())
+            sum += w
+            open += o * w
+            glow = glow.add(g.mul(w))
+        } }
+        soft.push((open / sum, glow.mul(1.0 / sum)))
+    } }
+    let e = Easel { tris: move tris, looks: m.looks.clone(), frames: a.frames.clone(), near: move near, cover: move cover, soft: move soft, hand, lo, hi, whole, reach, small }
+    let rows = [i for i in 0u64..size]
+    let made = std.tasks.par_map_dynamic(rows, 8) { (y: u64) -> Vec<u8> =>
+        let out = Vec.with_capacity<u8>(size * 7)
+        for x in 0u64..size { e.texel(x, y, mut out) }
+        out
+    }
+    let c = Coat { size, color: [], rough: [], metal: [], glow: [], glows: false }
+    for line in made { for x in 0u64..size {
+        for k in 0u64..4 { c.color.push(line[x * 7 + k]) }
+        c.rough.push(line[x * 7 + 4])
+        c.metal.push(line[x * 7 + 5])
+        c.glow.push(line[x * 7 + 6])
+        if line[x * 7 + 6] > 0 { c.glows = true }
+    } }
+    c.spread(e.cover)
+    c
+}
+
+// Free texels take the colour of the nearest one in use, so that a picture
+// seen from far away shows no border.
+priv fn Coat.spread(mut c: Coat, cover: Vec<u32>) {
+    let n = c.size
+    let done = [x != 0 for x in cover]
+    let queue = Vec.new<u64>()
+    for i in 0u64..n * n { if done[i] { queue.push(i) } }
+    let at = 0u64
+    while at < queue.len() {
+        let i = queue[at]
+        at += 1
+        let (x, y) = (i % n, i / n)
+        for side in 0u64..4 {
+            if side == 0 && x == 0 || side == 1 && x + 1 == n || side == 2 && y == 0 || side == 3 && y + 1 == n { continue }
+            let k = match side { 0 => i - 1, 1 => i + 1, 2 => i - n, _ => i + n }
+            if done[k] { continue }
+            done[k] = true
+            for j in 0u64..4 { c.color[k * 4 + j] = c.color[i * 4 + j] }
+            c.rough[k] = c.rough[i]
+            c.metal[k] = c.metal[i]
+            c.glow[k] = c.glow[i]
+            queue.push(k)
+        }
+    }
+}
