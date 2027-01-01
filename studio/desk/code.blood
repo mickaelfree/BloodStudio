@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The scripts of the game: read, changed and saved here, and checked by `studio
+// check` each time. A script is the only file that this window writes itself:
+// `studio change` does not know them. It is written whole, and never over what
+// somebody else wrote since it was opened.
+namespace desk
+
+@derive(Copy, Eq)
+struct Mark { y: u64, x: u64 }
+fn Mark.before(a: Mark, b: Mark) -> bool { a.y < b.y || a.y == b.y && a.x < b.x }
+
+// What one change took away and put, at this place.
+struct Stroke { at: Mark, gone: str, came: str }
+
+/// A script being read or changed. Places are a line and a byte in it.
+pub struct Page {
+    path: str, lines: Vec<str>,
+    // The file as it was read or written last.
+    disk: str,
+    at: Mark, from: Option<Mark>,
+    done: Vec<Stroke>, undone: Vec<Stroke>, joined: bool,
+    top: i32, side: i32,
+    // The line that is wrong, and why.
+    fault: Option<(u64, str)>,
+    // Somebody else wrote the file while it was being changed.
+    clash: bool,
+}
+
+pub struct Code {
+    open: bool, files: Vec<str>, page: Option<Page>,
+    // The keys write in the text, and not in the game beside it.
+    typing: bool,
+    scroll: i32,
+    // The words looked for, while they are.
+    find: Option<str>,
+    // What was cut or copied here last.
+    cut: str,
+    // Play again when what was saved is right.
+    again: bool,
+    // The last script that went wrong, and its line from 1: for a button to go there.
+    wrong: Option<(str, u64)>,
+}
+
+pub fn Code.new() -> Code { Code { open: false, files: [], page: .None, typing: true, scroll: 0, find: .None, cut: "", again: true, wrong: .None } }
+
+fn Page.of(path: str, text: str) -> Page {
+    Page { path: path.clone(), lines: text.split("\n"), disk: text.clone(), at: Mark { y: 0, x: 0 }, from: .None, done: [], undone: [], joined: false, top: 0, side: 0, fault: .None, clash: false }
+}
+
+pub fn Page.text(p: Page) -> str { std.text.join(p.lines, "\n") }
+pub fn Page.changed(p: Page) -> bool { p.text() != p.disk }
+
+fn Page.line(p: Page, y: u64) -> str { if y < p.lines.len() { p.lines[y].clone() } else { "" } }
+
+// The chosen text goes from the first mark to the second.
+fn Page.chosen(p: Page) -> Option<(Mark, Mark)> {
+    let .Some(f) = p.from else { return .None }
+    if f == p.at { .None } else if f.before(p.at) { .Some((f, p.at)) } else { .Some((p.at, f)) }
+}
+
+fn Page.between(p: Page, a: Mark, b: Mark) -> str {
+    if a.y == b.y { return p.lines[a.y][a.x..b.x].clone() }
+    let out: Vec<str> = [p.lines[a.y][a.x..p.lines[a.y].len()].clone()]
+    for y in a.y + 1..b.y { out.push(p.lines[y].clone()) }
+    out.push(p.lines[b.y][0..b.x].clone())
+    std.text.join(out, "\n")
+}
+
+// Where a text ends when it is put at this place.
+priv fn after(at: Mark, text: str) -> Mark {
+    let rows = text.split("\n")
+    let last = rows[rows.len() - 1].len()
+    if rows.len() == 1 { Mark { y: at.y, x: at.x + last } } else { Mark { y: at.y + rows.len() - 1, x: last } }
+}
+
+priv fn Page.swap(mut p: Page, a: Mark, gone: str, came: str) {
+    let b = after(a, gone)
+    let middle = "${p.lines[a.y][0..a.x]}$came${p.lines[b.y][b.x..p.lines[b.y].len()]}".split("\n")
+    if middle.len() == 1 && a.y == b.y { p.lines[a.y] = middle[0].clone() } else {
+        let all = Vec.with_capacity<str>(p.lines.len() + middle.len())
+        for y in 0..a.y { all.push(p.lines[y].clone()) }
+        for m in middle { all.push(m.clone()) }
+        for y in b.y + 1..p.lines.len() { all.push(p.lines[y].clone()) }
+        p.lines = move all
+    }
+    // The mark of an error follows its line, and goes when the line changes.
+    if p.fault is .Some((y, why)) {
+        let moved = after(a, came).y
+        if y >= a.y && y <= b.y { p.fault = .None } else if y > b.y { let why = why.clone(); p.fault = .Some((y - b.y + moved, why)) }
+    }
+}
+
+/// Put a text in place of what is chosen. `join`: with the letters before it, for one undo.
+fn Page.write(mut p: Page, text: str, join: bool) {
+    let (a, b) = p.chosen() ?? (p.at, p.at)
+    let gone = p.between(a, b)
+    p.swap(a, gone, text)
+    p.at = after(a, text)
+    p.from = .None
+    p.undone = []
+    let n = p.done.len()
+    if join && p.joined && n > 0 && gone.is_empty() { if after(p.done[n - 1].at, p.done[n - 1].came) == a { p.done[n - 1].came = "${p.done[n - 1].came}$text"; return } }
+    if !(gone.is_empty() && text.is_empty()) { p.done.push(Stroke { at: a, gone, came: text.clone() }) }
+    p.joined = join
+}
+
+fn Page.undo(mut p: Page) -> bool {
+    let s = p.done.pop() ?? return false
+    p.swap(s.at, s.came, s.gone)
+    p.at = after(s.at, s.gone)
+    p.from = .None
+    p.joined = false
+    p.undone.push(move s)
+    true
+}
+fn Page.redo(mut p: Page) -> bool {
+    let s = p.undone.pop() ?? return false
+    p.swap(s.at, s.gone, s.came)
+    p.at = after(s.at, s.came)
+    p.from = .None
+    p.joined = false
+    p.done.push(move s)
+    true
+}
+
+priv fn left_of(t: str, x: u64) -> u64 { let n = x; while n > 0 { n -= 1; if t.is_char_boundary(n) { break } }; n }
+fn right_of(t: str, x: u64) -> u64 { let n = x + 1; while n < t.len() && !t.is_char_boundary(n) { n += 1 }; std.num.min(n, t.len()) }
+priv fn in_word(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+
+// One step to the left or to the right, over the ends of the lines; `word`: to the next word.
+priv fn Page.step(p: Page, way: i64, word: bool) -> Mark {
+    let (m, t) = (p.at, p.line(p.at.y))
+    if way < 0 {
+        if m.x == 0 { return if m.y == 0 { m } else { Mark { y: m.y - 1, x: p.line(m.y - 1).len() } } }
+        m.x = left_of(t, m.x)
+        if word {
+            while m.x > 0 && !in_word(t.byte(m.x)) { m.x = left_of(t, m.x) }
+            while m.x > 0 && in_word(t.byte(m.x - 1)) { m.x = left_of(t, m.x) }
+        }
+    } else {
+        if m.x >= t.len() { return if m.y + 1 >= p.lines.len() { m } else { Mark { y: m.y + 1, x: 0 } } }
+        m.x = right_of(t, m.x)
+        if word {
+            while m.x < t.len() && in_word(t.byte(m.x)) { m.x = right_of(t, m.x) }
+            while m.x < t.len() && !in_word(t.byte(m.x)) { m.x = right_of(t, m.x) }
+        }
+    }
+    m
+}
+
+// The same place on another line: as many letters from its start.
+priv fn Page.on_line(p: Page, y: i64) -> Mark {
+    let row = std.num.clamp(y, 0, p.lines.len().to_i64() - 1).to_u64()
+    let many: u64 = 0
+    for _ in p.line(p.at.y)[0..p.at.x].clone().chars() { many += 1 }
+    let (t, x) = (p.line(row), 0u64)
+    for _ in 0..many { if x < t.len() { x = right_of(t, x) } }
+    Mark { y: row, x }
+}
+
+fn Page.go(mut p: Page, to: Mark, keep: bool) {
+    if keep { if p.from.is_none() { p.from = .Some(p.at) } } else { p.from = .None }
+    p.at = to
+    p.joined = false
+}
+
+fn indent_of(t: str) -> u64 { let n: u64 = 0; while n < t.len() && (t.byte(n) == 32 || t.byte(n) == 9) { n += 1 }; n }
+
+// The lines that are chosen, four spaces further or back.
+priv fn Page.shift(mut p: Page, more: bool) {
+    let (a, b) = p.chosen() ?? (p.at, p.at)
+    let last = if b.y > a.y && b.x == 0 { b.y - 1 } else { b.y }
+    let out = Vec.new<str>()
+    for y in a.y..last + 1 {
+        let t = p.line(y)
+        if more { out.push(if t.is_empty() { t } else { "    $t" }); continue }
+        let n = std.num.min(indent_of(t), if t.starts_with("\t") { 1 } else { 4 })
+        out.push(t[n..t.len()].clone())
+    }
+    p.from = .Some(Mark { y: a.y, x: 0 })
+    p.at = Mark { y: last, x: p.line(last).len() }
+    p.write(std.text.join(out, "\n"), false)
+    p.from = .Some(Mark { y: a.y, x: 0 })
+    p.at = Mark { y: last, x: p.line(last).len() }
+}
+
+/// A key in the text. False when the text does nothing with it.
+fn Page.key(mut p: Page, sign: u32, held: u16, page: i64) -> bool {
+    let (shift, control) = ((held & SHIFT) != 0, (held & CONTROL) != 0)
+    let y = p.at.y.to_i64()
+    match sign {
+        LEFT | RIGHT => {
+            let way: i64 = if sign == LEFT { -1 } else { 1 }
+            if !shift && !control { if p.chosen() is .Some((a, b)) { p.go(if sign == LEFT { a } else { b }, false); return true } }
+            p.go(p.step(way, control), shift)
+        },
+        UP => p.go(p.on_line(y - 1), shift),
+        DOWN => p.go(p.on_line(y + 1), shift),
+        PAGE_UP => p.go(p.on_line(y - page), shift),
+        PAGE_DOWN => p.go(p.on_line(y + page), shift),
+        HOME => {
+            // To the first word, then to the edge.
+            let n = indent_of(p.line(p.at.y))
+            p.go(if control { Mark { y: 0, x: 0 } } else { Mark { y: p.at.y, x: if p.at.x == n { 0 } else { n } } }, shift)
+        },
+        END => { let row = if control { p.lines.len() - 1 } else { p.at.y }; p.go(Mark { y: row, x: p.line(row).len() }, shift) },
+        BACKSPACE => {
+            if p.chosen().is_none() {
+                let t = p.line(p.at.y)
+                let n = indent_of(t)
+                // Inside the spaces of the start: back to the stop before.
+                p.from = .Some(if !control && p.at.x > 0 && p.at.x <= n && !t[0..p.at.x].contains("\t") { Mark { y: p.at.y, x: (p.at.x - 1) / 4 * 4 } } else { p.step(-1, control) })
+            }
+            p.write("", false)
+        },
+        DELETE => { if p.chosen().is_none() { p.from = .Some(p.step(1, control)) }; p.write("", false) },
+        ENTER => {
+            let t = p.line(p.at.y)
+            let here = t[0..p.at.x].clone()
+            let n = std.num.min(indent_of(t), p.at.x)
+            let open = here.trim().ends_with("{") || here.trim().ends_with("(") || here.trim().ends_with("[")
+            p.write("\n${t[0..n]}${if open { "    " } else { "" }}", false)
+        },
+        TAB => if p.chosen() is .Some((a, b)) { if a.y != b.y { p.shift(true) } else { p.write("    ", false) } } else { let many = 4 - p.at.x % 4; p.write("    "[0..many].clone(), false) },
+        BACK_TAB => p.shift(false),
+        _ => {
+            if control { return false }
+            let .Some(c) = sign_text(sign) else { return false }
+            // The bracket that closes goes back under the line that opened.
+            let t = p.line(p.at.y)
+            if c == "}" && p.at.x == t.len() && p.at.x >= 4 && indent_of(t) == t.len() && p.chosen().is_none() && t.ends_with("    ") { p.from = .Some(Mark { y: p.at.y, x: p.at.x - 4 }) }
+            p.write(c, c != " ")
+        },
+    }
+    true
+}
+
+// The next place of these words after the pointer, and around the end.
+fn Page.seek(mut p: Page, words: str) -> bool {
+    if words.is_empty() { return false }
+    let low = std.text.ascii_lower_str(words)
+    let all = p.lines.len()
+    for n in 0..all + 1 {
+        let y = (p.at.y + n) % all
+        let t = std.text.ascii_lower_str(p.line(y))
+        let from = if n == 0 { p.at.x } else { 0 }
+        let x = t.find_from(low, from) ?? continue
+        p.from = .Some(Mark { y, x })
+        p.at = Mark { y, x: x + low.len() }
+        p.joined = false
+        return true
+    }
+    false
+}
+
+// ------------------------------------------------------------------ files
+
+priv fn scripts_in(root: str, folder: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 12 || out.len() > 2000 { return }
+    let all = std.sys.Fs.list("$root/$folder") catch { std.sys.IoError { .. } => return }
+    let names = Vec.new<str>()
+    for e in all { names.push(e.name.clone()) }
+    names.sort()
+    for n in names {
+        if n.starts_with(".") { continue }
+        if is_script(n) { out.push("$folder/$n") } else if !n.contains(".") || folder.starts_with("src") { scripts_in(root, "$folder/$n", depth + 1, mut out) }
+    }
+}
+
+fn Desk.scripts(mut d: Desk) needs { std.sys.Fs } {
+    d.code.files = []
+    for f in ["code", "src"] { scripts_in(d.g.root, f, 0, mut d.code.files) }
+}
+
+fn Desk.open_code(mut d: Desk) needs { std.sys.Fs } {
+    d.code.open = true
+    d.menu = false
+    d.scripts()
+    if d.code.page.is_none() && !d.code.files.is_empty() { d.open_script(d.code.files[0].clone(), 0) }
+    d.code.typing = d.code.page.is_some()
+    d.focus = "text"
+    if d.code.files.is_empty() { d.warn("Ce jeu n'a pas de script dans code/ ni dans src/.") } else { d.say("Écris, puis Ctrl S : le jeu est vérifié et rejoue seul.") }
+    d.clamp()
+}
+
+// A file that is a link leads out of the game: it is not written.
+priv fn Desk.safe(d: Desk, path: str) -> bool needs { std.sys.Fs } { let at = try std.sys.Fs.read_link("${d.g.root}/$path"); at.is_err() }
+
+/// Show a script at a line, from 1. 0: where it was.
+fn Desk.open_script(mut d: Desk, path: str, line: u64) needs { std.sys.Fs } {
+    if d.code.page is .Some(p) {
+        if p.path != path && p.changed() { d.warn("${p.path} n'est pas enregistré : Ctrl S d'abord, ou Annuler."); return }
+        if p.path == path { d.to_line(line); return }
+    }
+    let text = std.sys.Fs.read_text("${d.g.root}/$path") catch { std.sys.IoError { .. } => { d.warn("$path ne se lit pas."); return }, std.Malformed { .. } => { d.warn("$path n'est pas du texte."); return } }
+    d.code.page = .Some(Page.of(path, text))
+    d.say(path)
+    if d.narrow() { d.listed = false }
+    d.to_line(line)
+    d.show_file()
+}
+
+priv fn Desk.to_line(mut d: Desk, line: u64) {
+    d.code.typing = true
+    d.focus = "text"
+    if line > 0 { if d.code.page is .Some(p) {
+        let q = p.clone()
+        let y = std.num.min(line - 1, q.lines.len() - 1)
+        q.go(Mark { y, x: indent_of(q.line(y)) }, false)
+        d.code.page = .Some(move q)
+    } }
+    d.follow_mark()
+}
+
+/// Write the script, check the game, and play again when it is right.
+fn Desk.save(mut d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(old) = d.code.page else { return }
+    let p = old.clone()
+    let file = "${d.g.root}/${p.path}"
+    let now = std.sys.Fs.read_text(file) ?? ""
+    if now != p.disk {
+        p.clash = true
+        d.code.page = .Some(move p)
+        d.warn("Quelqu'un a changé ce script entre-temps. Rien n'est perdu : choisis lequel garder.")
+        return
+    }
+    let text = p.text()
+    if text != p.disk {
+        if !d.safe(p.path) { d.warn("${p.path} est un lien vers un autre endroit : il ne s'écrit pas d'ici."); return }
+        std.sys.Fs.write_atomic(file, text) catch { std.sys.IoError { kind, .. } => { d.warn("${p.path} ne s'écrit pas : $kind. Ton texte est toujours là."); return } }
+        p.disk = text
+    }
+    p.fault = .None
+    d.leaving = false
+    d.code.wrong = .None
+    let path = p.path.clone()
+    d.code.page = .Some(move p)
+    let playing = d.live.on()
+    d.look_again()
+    if !d.check() { if playing { d.end_play(d.note.clone(), true) }; return }
+    d.say("${path} enregistré. Le jeu est juste.")
+    if d.code.again { d.begin_play(); d.say("$path enregistré : le jeu rejoue.") }
+}
+
+// Ask `studio check`, and mark the line that it names. True when all is right.
+priv fn Desk.check(mut d: Desk) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let said = call("${d.g.build}/studio", ["check", d.g.root.clone()])
+    let (path, why) = (word_of(said.body, "error"), "")
+    if said.body.get_view("issues") is .Some(rows) { if rows.at_view(0) is .Some(r) { path = word_of(r, "path"); why = word_of(r, "message") } }
+    if said.code == 0 && why.is_empty() { return true }
+    if why.is_empty() { d.warn("Le jeu ne se construit pas. $path"); return false }
+    d.blame(path, line_in(why), why)
+    false
+}
+
+/// The line that a message names, or 0: « Ligne 5, … », « line 5: … ».
+fn line_in(why: str) -> u64 {
+    let low = std.text.ascii_lower_str(why)
+    for word in ["ligne ", "line "] {
+        let at = (low.find(word) ?? continue) + word.len()
+        let end = at
+        while end < low.len() && low.byte(end) >= 48 && low.byte(end) <= 57 { end += 1 }
+        if end > at { return std.num.parse_u64(low[at..end]) ?? 0u64 }
+    }
+    0
+}
+
+fn is_script(path: str) -> bool { path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua") }
+
+// Say what is wrong in a script, and mark its line.
+fn Desk.blame(mut d: Desk, path: str, line: u64, why: str) needs { std.sys.Fs } {
+    let words = why.replace("\n", " ").replace("line $line: ", "")
+    d.warn(if line > 0 && !std.text.ascii_lower_str(words).starts_with("ligne $line") { "$path, ligne $line : $words" } else { "$path · $words" })
+    if !is_script(path) || line == 0 { return }
+    d.code.wrong = .Some((path.clone(), line))
+    if d.code.open {
+        let same = if d.code.page is .Some(p) { p.path == path } else { false }
+        // Another script is not opened over one that is being written.
+        let busy = if d.code.page is .Some(p) { p.changed() } else { false }
+        if !same && !busy { let (note, bad) = (d.note.clone(), d.bad); d.open_script(path, line); d.note = note; d.bad = bad }
+        if d.code.page is .Some(p) { if p.path == path {
+            let q = p.clone()
+            q.fault = .Some((std.num.min(line - 1, q.lines.len() - 1), why.clone()))
+            d.code.page = .Some(move q)
+            if !same { d.follow_mark() } else if d.code.page is .Some(r) { if (r.at.y.to_i64() - line.to_i64()).abs() > 12 { d.to_line(line) } }
+        } }
+    }
+}
+
+/// An error that a script said while it ran. The line of a script in Blood is
+/// the one of the Luau that it became: here it is found again.
+fn Desk.blame_play(mut d: Desk, said: str) needs { std.sys.Fs } {
+    let words = said.replace("\n", " ")
+    d.warn("Erreur dans $words")
+    let .Some(end) = first_script(words) else { return }
+    let path = words[0..end].clone()
+    let n = end + 1
+    while n < words.len() && words.byte(n) >= 48 && words.byte(n) <= 57 { n += 1 }
+    let made = std.num.parse_u64(words[end + 1..n]) ?? return
+    let why = words[n..words.len()].clone().replace(" (ligne du Luau produit)", "")
+    while why.starts_with(":") || why.starts_with(" ") { why = why[1..why.len()].clone() }
+    let line = made
+    if words.contains("(ligne du Luau produit)") {
+        let source = std.sys.Fs.read_text("${d.g.root}/$path") ?? return
+        line = d.live.line_of(path, source, made)
+        if line == 0 { return }
+    }
+    d.blame(path, line, why)
+}
+
+// The end of the path of a script at the start of these words.
+priv fn first_script(words: str) -> Option<u64> {
+    for end in [".blood:", ".luau:", ".lua:"] { let at = words.find(end) ?? continue; if !words[0..at].contains(" ") { return .Some(at + end.len() - 1) } }
+    .None
+}
+
+// The names, numbers and texts of a line: what Blood and its Luau have in common.
+priv fn words_in(t: str) -> Vec<str> {
+    let (out, n) = (Vec.new<str>(), 0u64)
+    while n < t.len() {
+        if !in_word(t.byte(n)) { n += 1; continue }
+        let from = n
+        while n < t.len() && in_word(t.byte(n)) { n += 1 }
+        let w = t[from..n].clone()
+        if !(w is "let" | "local" | "if" | "then" | "else" | "end" | "fn" | "function" | "return" | "for" | "in" | "do" | "while" | "pub" | "nil" | "true" | "false" | "not" | "and" | "or") { out.push(w) }
+    }
+    out
+}
+
+/// The line of a script in Blood that became line `made` of its Luau, from 1, or 0.
+fn line_of(source: str, luau: str, made: u64) -> u64 {
+    let (b, l) = (source.split("\n"), luau.split("\n"))
+    if made == 0 || made > l.len() { return 0 }
+    let wanted = words_in(l[made - 1])
+    if wanted.is_empty() { return 0 }
+    // How many times this line was written before: the same words come in the same order.
+    let (best, line): (f64, u64) = (0.0, 0)
+    let before: u64 = 0
+    for y in 0..made - 1 { if l[y].trim() == l[made - 1].trim() { before += 1 } }
+    let same: u64 = 0
+    for y in 0..b.len() {
+        if b[y].trim().starts_with("//") { continue }
+        let have = words_in(b[y])
+        if have.is_empty() { continue }
+        let both: u64 = 0
+        for w in wanted { if have.contains(w) { both += 1 } }
+        let score = both.to_f64() * 2.0 / (wanted.len() + have.len()).to_f64()
+        if score > best + 0.0001 { best = score; line = y + 1; same = 0 }
+        else if score > best - 0.0001 && best > 0.0 { if same < before { same += 1; line = y + 1 } }
+    }
+    if best < 0.5 { 0 } else { line }
+}
+
+// ------------------------------------------------------------------ gestures
+
+fn Desk.edit_page(mut d: Desk, sign: u32, held: u16) -> bool {
+    let .Some(old) = std.mem.replace(mut d.code.page, .None) else { return false }
+    let p = move old
+    let done = p.key(sign, held, (d.code_rows() - 2).to_i64())
+    d.code.page = .Some(move p)
+    d.follow_mark()
+    done
+}
+
+/// Put a text that comes from this window or from another program.
+fn Desk.paste(mut d: Desk, text: str) {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+    if d.edit is .Some(old) { d.edit = .Some("$old${clean.replace("\n", " ")}"); return }
+    if !d.code.open || !d.code.typing || clean.is_empty() { return }
+    if d.code.find is .Some(f) { d.code.find = .Some("$f${clean.replace("\n", " ")}"); return }
+    let .Some(old) = std.mem.replace(mut d.code.page, .None) else { return }
+    let p = move old
+    p.write(clean, false)
+    d.code.page = .Some(move p)
+    d.follow_mark()
+}
+
+priv fn Desk.copy_text(mut d: Desk, cut: bool) {
+    let .Some(old) = d.code.page else { return }
+    let p = old.clone()
+    // Nothing chosen: the whole line.
+    if p.chosen().is_none() { let y = p.at.y; p.from = .Some(Mark { y, x: 0 }); p.at = if y + 1 < p.lines.len() { Mark { y: y + 1, x: 0 } } else { Mark { y, x: p.line(y).len() } } }
+    let .Some((a, b)) = p.chosen() else { return }
+    d.code.cut = p.between(a, b)
+    d.copied = true
+    if cut { p.write("", false); d.code.page = .Some(move p); d.follow_mark() }
+}
+
+fn Desk.key_in_code(mut d: Desk, sign: u32, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if sign >= 0xffe1 && sign <= 0xffee { return }
+    let control = (held & CONTROL) != 0
+    let word = letter(sign)
+    if control && sign is 43 | 61 | 45 | 54 { d.zoom = if sign is 43 | 61 { (d.zoom + 0.25).min(1.5) } else { (d.zoom - 0.25).max(1.0) }; d.clamp(); d.follow_mark(); return }
+    if sign == F5 { d.act(if d.live.on() { "stop" } else { "play" }); return }
+    if control && word == "s" { d.act("save"); return }
+    if control && word == "f" { d.act("find"); return }
+    if d.code.find is .Some(f) {
+        let text = f.clone()
+        if sign == ESCAPE { d.code.find = .None; d.focus = "text"; d.code.typing = true; return }
+        if sign == ENTER { d.seek(text); return }
+        if control && word == "v" { d.paste_asked = true; return }
+        d.code.find = .Some(if sign == BACKSPACE { if control { "" } else { without_last(text) } } else if !control && sign_text(sign).is_some() { "$text${sign_text(sign) ?? ""}" } else { text })
+        return
+    }
+    if d.code.typing {
+        if sign == ESCAPE { d.code.typing = false; d.ring = true; d.focus = "text"; d.say("Tab : aller d'un bouton à l'autre. Entrée : revenir au texte."); return }
+        if control {
+            match word {
+                "z" => { d.act(if (held & SHIFT) != 0 { "credo" } else { "cundo" }); return },
+                "y" => { d.act("credo"); return },
+                "c" => { d.copy_text(false); return },
+                "x" => { d.copy_text(true); return },
+                "v" => { d.paste_asked = true; return },
+                "a" => {
+                    let .Some(old) = d.code.page else { return }
+                    let p = old.clone()
+                    let last = p.lines.len() - 1
+                    p.from = .Some(Mark { y: 0, x: 0 })
+                    p.at = Mark { y: last, x: p.line(last).len() }
+                    d.code.page = .Some(move p)
+                    return
+                },
+                _ => {},
+            }
+        }
+        let _ = d.edit_page(sign, held)
+        return
+    }
+    // The keyboard goes through the buttons.
+    if sign == TAB || sign == BACK_TAB { d.walk_code(if sign == BACK_TAB || (held & SHIFT) != 0 { -1 } else { 1 }); return }
+    if d.focus.starts_with("file:") && (sign is UP | DOWN) {
+        for n in 0..d.code.files.len() {
+            if "file:${d.code.files[n]}" != d.focus { continue }
+            let to = std.num.clamp(n.to_i64() + (if sign == UP { -1 } else { 1 }), 0, d.code.files.len().to_i64() - 1).to_u64()
+            d.focus = "file:${d.code.files[to]}"
+            d.show_row_file(to)
+            break
+        }
+        return
+    }
+    if sign == ENTER || sign == 32 { if d.focus == "text" { d.code.typing = true } else { d.act(d.focus.clone()) }; return }
+    if sign == ESCAPE { d.act("scene") }
+}
+
+priv fn Desk.seek(mut d: Desk, words: str) {
+    let .Some(old) = d.code.page else { return }
+    let p = old.clone()
+    if p.seek(words) { d.say("Ligne ${p.at.y + 1}. Entrée : la suivante. Échap : revenir au texte.") } else { d.warn("« $words » n'est pas dans ce script.") }
+    d.code.page = .Some(move p)
+    d.follow_mark()
+}
+
+/// The buttons of the scripts. True when it was one of them.
+fn Desk.act_code(mut d: Desk, key: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if key == "code" { d.open_code() }
+    else if key == "scene" {
+        if d.code.page is .Some(p) { if p.changed() { d.warn("${p.path} n'est pas enregistré : Ctrl S, ou Annuler jusqu'au début."); return true } }
+        d.code.open = false
+        d.focus = "scene"
+        d.fresh = true
+        d.say("Choisis un objet dans la scène ou dans la liste.")
+    }
+    else if key == "save" { d.save() }
+    else if key == "again" { d.code.again = !d.code.again; d.say(if d.code.again { "Le jeu rejouera seul après chaque enregistrement." } else { "Le jeu ne rejouera plus seul." }) }
+    else if key == "find" { d.code.find = if d.code.find.is_some() { .None } else { .Some("") }; d.code.typing = true; d.focus = if d.code.find.is_some() { "words" } else { "text" }; d.say("Écris des mots, puis Entrée.") }
+    else if key == "cundo" || key == "credo" {
+        let .Some(old) = d.code.page else { return true }
+        let p = old.clone()
+        let ok = if key == "cundo" { p.undo() } else { p.redo() }
+        d.code.page = .Some(move p)
+        d.follow_mark()
+        if !ok { d.say(if key == "cundo" { "Il n'y a plus rien à annuler dans ce script." } else { "Il n'y a rien à rétablir dans ce script." }) }
+    }
+    else if key == "theirs" || key == "mine" {
+        let .Some(old) = d.code.page else { return true }
+        let p = old.clone()
+        let now = std.sys.Fs.read_text("${d.g.root}/${p.path}") ?? ""
+        p.clash = false
+        p.disk = now.clone()
+        if key == "theirs" {
+            // What was written here stays one undo away.
+            let last = p.lines.len() - 1
+            p.from = .Some(Mark { y: 0, x: 0 })
+            p.at = Mark { y: last, x: p.line(last).len() }
+            p.write(now, false)
+            p.at = Mark { y: 0, x: 0 }
+        }
+        d.code.page = .Some(move p)
+        d.follow_mark()
+        if key == "mine" { d.save() } else { d.say("Le texte de l'autre est là. Annuler rend le tien.") }
+    }
+    else if key == "wrong" { if d.code.wrong is .Some((path, line)) { let (path, line, why, bad) = (path.clone(), line, d.note.clone(), d.bad); d.told = []; if !d.code.open { d.open_code() }; d.open_script(path, line); if d.live.on() { d.live.paused = false }; if bad { d.warn(why) } } }
+    else if key.starts_with("file:") { d.open_script(key[5..key.len()].clone(), 0) }
+    else { return false }
+    true
+}
+
+// The file changed under a script that nobody was writing: show it as it is now.
+fn Desk.refresh_page(mut d: Desk) needs { std.sys.Fs } {
+    if !d.code.open { return }
+    d.scripts()
+    let .Some(old) = d.code.page else { return }
+    if old.changed() { return }
+    let now = std.sys.Fs.read_text("${d.g.root}/${old.path}") ?? return
+    if now == old.disk { return }
+    let p = Page.of(old.path, now)
+    p.at = old.at
+    p.at.y = std.num.min(p.at.y, p.lines.len() - 1)
+    p.at.x = p.line(p.at.y).floor_char_boundary(std.num.min(p.at.x, p.line(p.at.y).len()))
+    p.top = old.top
+    d.code.page = .Some(move p)
+}
+
+// ------------------------------------------------------------------ tests
+
+priv fn typed(mut p: Page, words: str) { for c in words.chars() { let code: u32 = c; let _ = p.key(if code == 10 { ENTER } else if code < 256 { code } else { 0x1000000 + code }, 0, 20) } }
+
+test "letters, lines and undo: the text of the start comes back byte for byte" {
+    let start = "fn a() {\n    un\n}\n"
+    let p = Page.of("code/A.blood", start)
+    assert p.text() == start && !p.changed()
+    p.go(Mark { y: 1, x: 6 }, false)
+    typed(mut p, "é€\nif x {\ny\n}")
+    assert p.text() == "fn a() {\n    uné€\n    if x {\n        y\n    }\n}\n"
+    let _ = p.key(BACKSPACE, 0, 20)
+    assert p.text() == "fn a() {\n    uné€\n    if x {\n        y\n    \n}\n"
+    p.go(Mark { y: 0, x: 3 }, false)
+    p.go(Mark { y: 2, x: 4 }, true)
+    typed(mut p, "b")
+    assert p.line(0) == "fn bif x {"
+    let after_ = p.text()
+    while p.undo() {}
+    assert p.text() == start
+    while p.redo() {}
+    assert p.text() == after_
+}
+
+test "moves stop on letters, words and ends" {
+    let p = Page.of("code/A.blood", "été = mot_2(x)\n\nfin")
+    let _ = p.key(RIGHT, 0, 20)
+    assert p.at.x == 2
+    let _ = p.key(RIGHT, CONTROL, 20)
+    assert p.at.x == 8
+    let _ = p.key(RIGHT, CONTROL | SHIFT, 20)
+    assert if p.chosen() is .Some((a, b)) { p.between(a, b) == "mot_2(" } else { false }
+    let _ = p.key(DOWN, 0, 20)
+    let _ = p.key(DOWN, 0, 20)
+    assert p.at == Mark { y: 2, x: 0 }
+    let _ = p.key(END, 0, 20)
+    let _ = p.key(RIGHT, 0, 20)
+    assert p.at == Mark { y: 2, x: 3 }
+    let _ = p.key(HOME, CONTROL, 20)
+    let _ = p.key(LEFT, 0, 20)
+    assert p.at == Mark { y: 0, x: 0 }
+    assert p.seek("FIN") && p.at == Mark { y: 2, x: 3 } && p.seek("été") && p.at.y == 0 && !p.seek("rien")
+}
+
+test "several lines go further and come back" {
+    let p = Page.of("code/A.blood", "a\n  b\n\nc")
+    p.from = .Some(Mark { y: 0, x: 0 })
+    p.at = Mark { y: 2, x: 0 }
+    let _ = p.key(TAB, 0, 20)
+    assert p.text() == "    a\n      b\n\nc"
+    let _ = p.key(BACK_TAB, 0, 20)
+    assert p.text() == "a\n  b\n\nc"
+    assert p.undo() && p.undo() && p.text() == "a\n  b\n\nc"
+}
+
+test "a message names its line, and a line of Luau is found again in Blood" {
+    assert line_in("Ligne 5, « , » attendu.") == 5 && line_in("bad line 12: x") == 12 && line_in("nothing") == 0
+    let blood = "namespace a\n\npub fn main() {\n    // absent.Name\n    let absent = workspace.FindFirstChild(\"Rien\")\n    print(absent.Name)\n    print(absent.Name)\n}\n"
+    let luau = "local x = {}\nlocal function main()\n\tlocal absent = workspace:FindFirstChild(\"Rien\")\n\tprint(absent.Name)\n\tprint(absent.Name)\nend\nmain()"
+    assert line_of(blood, luau, 3) == 5 && line_of(blood, luau, 4) == 6 && line_of(blood, luau, 5) == 7 && line_of(blood, luau, 90) == 0
+    assert first_script("code/server/A.blood:3: x") == .Some(19) && first_script("the game: x").is_none()
+}

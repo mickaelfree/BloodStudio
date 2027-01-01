@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Faults that Roblox never tells: the script runs, and does something else. Only
+// what is written is judged: a value that is computed is never guessed.
+namespace judge
+
+pub struct Fault {
+    code: str, path: str, line: u64, what: str, action: str,
+    /// The tree with the correction is made from this; nothing when a person has to choose.
+    mend: Option<Mend> = .None,
+}
+
+@derive(Copy, Eq) pub enum How { Rename, Task, Step }
+/// `node` takes the name `word`, goes under `task`, or counts down.
+pub struct Mend { how: How, node: u64, word: str }
+
+/// How a script is written: `//! luau`, the older Blood, or Luau.
+@derive(Copy, Eq) pub enum Written { Exact, Older, Luau }
+
+pub struct Script { tree: convert.Tree, lines: Vec<u64>, written: Written }
+
+/// Read a script, or nothing when it cannot be read: `studio check` says why.
+pub fn read_script(path: str, text: str) -> Option<Script> {
+    try {
+        if !path.ends_with(".blood") { return .Some(Script { tree: convert.read_luau_to_run(text)?, lines: [], written: .Luau }) }
+        if convert.is_exact(text) { return .Some(Script { tree: convert.read_blood(text)?, lines: [], written: .Exact }) }
+        let made = transpile.translate_lines(text)?
+        .Some(Script { tree: convert.read_luau(made.luau)?, lines: made.lines.clone(), written: .Older })
+    } catch { convert.Refused { .. } => .None, transpile.Invalid { .. } => .None }
+}
+
+/// The line of the file, or 0 for a helper that the translator added.
+fn Script.line(s: Script, node: u64) -> u64 {
+    let at = s.tree.nodes[node].line
+    if s.written != .Older { return at }
+    if at == 0 || at > s.lines.len() { 0 } else { s.lines[at - 1] }
+}
+
+/// Deeper than this, a script was written by a machine.
+priv const DEEP: u64 = 600
+
+priv struct Look {
+    s: Script, names: Names, path: str, out: Vec<Fault>,
+    /// The names that exist here, each with its type when it is sure.
+    scope: Vec<(str, str)>,
+    /// Names written again somewhere: their type is not sure.
+    written: Set<str>,
+    /// Types that the script makes itself: `Part` may be its own.
+    own: Set<str>,
+}
+
+/// The faults of these scripts, in their order. A script that cannot be read has none.
+pub fn silent_faults(files: Vec<File>) -> Vec<Fault> {
+    let l = Look { s: Script { tree: convert.Tree.empty(), lines: [], written: .Luau }, names: Names.read(OLD_NAMES), path: "", out: [], scope: [], written: Set.new<str>(), own: Set.new<str>() }
+    for f in files {
+        let .Some(s) = read_script(f.path, f.text) else { continue }
+        l.s = s
+        l.path = f.path.clone()
+        l.scope = []
+        l.written = Set.new<str>()
+        l.own = Set.new<str>()
+        l.prepare()
+        l.see(l.s.tree.root, 0)
+    }
+    l.out
+}
+
+fn Look.node(l: Look, id: u64) -> view convert.Node from { l } { l.s.tree.nodes[id] }
+fn Look.kid(l: Look, id: u64, n: u64) -> u64 { l.s.tree.nodes[id].kids[n] }
+
+fn Look.prepare(mut l: Look) {
+    for id in 0..l.s.tree.nodes.len() {
+        let n = l.node(id).to_owned()
+        if n.kind is .Assign { for t in l.node(n.kids[0]).kids.clone() { if l.node(t).kind is .Name { let _ = l.written.insert(l.node(t).text.clone()) } } }
+        else if n.kind is .Compound | .Fn { if l.node(n.kids[0]).kind is .Name { let _ = l.written.insert(l.node(n.kids[0]).text.clone()) } }
+        // The translator of the older Blood writes its own types at the top.
+        else if n.kind is .TypeDecl && l.s.line(id) > 0 {
+            let w = std.text.split_whitespace(n.text.replace("<", " ").replace("=", " "))
+            for i in 0..w.len() { if w[i] == "type" && i + 1 < w.len() { let _ = l.own.insert(w[i + 1].clone()) } }
+        }
+    }
+}
+
+// ---- Names and types ----
+
+priv fn Look.local(l: Look, name: str) -> Option<str> {
+    for i in 0..l.scope.len() { let at = l.scope.len() - 1 - i; if l.scope[at].0 == name { return .Some(l.scope[at].1.clone()) } }
+    .None
+}
+/// The name that Roblox gives, and not one of this script.
+fn Look.global(l: Look, id: u64, name: str) -> bool { l.node(id).kind is .Name && l.node(id).text == name && l.local(name).is_none() && !l.written.contains(name) }
+/// A field of a library or a type of Roblox: `Color3.new`.
+fn Look.from(l: Look, id: u64, owner: str, name: str) -> bool { l.node(id).kind is .Field && l.node(id).text == name && l.global(l.kid(id, 0), owner) }
+
+fn Look.declare(mut l: Look, id: u64, type: str) {
+    let n = l.node(id)
+    let name = n.text.clone()
+    let sure = if l.written.contains(name) { "" } else if !n.note.is_empty() && n.note != "any" { l.written_type(n.note) } else { type.clone() }
+    l.scope.push((name, sure))
+}
+priv fn Look.written_type(l: Look, note: str) -> str {
+    let t = if note.ends_with("?") { note[0..note.len() - 1].clone() } else { note.clone() }
+    if l.names.class(t) && !l.own.contains(t) { t } else { "" }
+}
+
+priv fn Look.said(l: Look, id: u64, n: u64) -> str {
+    let kids = l.node(id).kids
+    if n < kids.len() && l.node(kids[n]).kind is .Str { l.node(kids[n]).text.clone() } else { "" }
+}
+
+/// The class of a value, `*Class` for a list, `~Class` for an event, or nothing when it is not sure.
+fn Look.type_of(l: Look, id: u64, deep: u64) -> str {
+    if deep > DEEP { return "" }
+    let n = l.node(id)
+    match n.kind {
+        .Paren => l.type_of(n.kids[0], deep + 1),
+        .Cast => l.written_type(n.text),
+        .Name => {
+            if l.local(n.text) is .Some(t) { return t }
+            if l.written.contains(n.text) { "" } else if n.text == "game" { "DataModel" } else if n.text == "workspace" { "Workspace" } else { "" }
+        },
+        .Field => {
+            let on = l.node(n.kids[0])
+            if on.kind is .Name && l.names.fixed(on.text) && l.global(n.kids[0], on.text) { return l.names.link(on.text, n.text) }
+            let t = l.type_of(n.kids[0], deep + 1)
+            if t.is_empty() { return "" }
+            let found = l.names.link(t, n.text)
+            if found.is_empty() && t == "DataModel" && l.names.service(n.text) { n.text.clone() } else { found }
+        },
+        .Method => {
+            let t = l.type_of(n.kids[0], deep + 1)
+            if t.is_empty() { return "" }
+            let asked = l.said(id, 1)
+            match n.text {
+                "Clone" => t,
+                "GetService" | "FindService" => if t == "DataModel" && l.names.class(asked) { asked } else { "" },
+                "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA" => if l.names.class(asked) { asked } else { "" },
+                _ => l.names.link(t, n.text),
+            }
+        },
+        .Call => {
+            let f = l.node(n.kids[0])
+            if !(f.kind is .Field) { return "" }
+            let on = l.node(f.kids[0])
+            if !(on.kind is .Name) || (on.text != "roblox" && !l.global(f.kids[0], on.text)) { return "" }
+            // `roblox.Players()` of the older Blood is a helper of its translator.
+            if on.text == "roblox" { return if l.s.written is .Older && l.names.service(f.text) { f.text.clone() } else { "" } }
+            if on.text == "Instance" { let made = l.said(id, 1); return if f.text == "new" && l.names.class(made) { made } else { "" } }
+            let makes = f.text == "new" || f.text.starts_with("from") || f.text == "Angles" || f.text.starts_with("look")
+            if makes && l.names.class(on.text) { on.text.clone() } else { "" }
+        },
+        _ => "",
+    }
+}
+
+// ---- What is written ----
+
+/// The value of a number that is written, with its sign.
+fn Look.literal(l: Look, id: u64) -> Option<f64> {
+    let n = l.node(id)
+    match n.kind {
+        .Number => value_of(n.text),
+        .Paren => l.literal(n.kids[0]),
+        .Unary => if n.text == "-" { if l.literal(n.kids[0]) is .Some(v) { .Some(0.0 - v) } else { .None } } else { .None },
+        _ => .None,
+    }
+}
+/// A number of Luau: `1_000`, `0xFF`, `1e3`.
+pub fn value_of(text: str) -> Option<f64> {
+    let t = std.text.ascii_lower_str(text.replace("_", ""))
+    let base: u64 = if t.starts_with("0x") { 16 } else if t.starts_with("0b") { 2 } else { 10 }
+    if base == 10 {
+        let v = std.num.parse_f64(if t.starts_with(".") { "0$t" } else if t.ends_with(".") { "${t}0" } else { t }) catch { std.Malformed { .. } => return .None }
+        return .Some(v)
+    }
+    let v = 0.0
+    for i in 2..t.len() {
+        let c = t.byte(i)
+        let d = if c >= 97 && c <= 102 { c - 87 } else if c >= 48 && c <= 57 { c - 48 } else { return .None }
+        v = v * base.to_f64() + d.to_f64()
+    }
+    if t.len() > 2 { .Some(v) } else { .None }
+}
+
+/// The same words as in the script, for a person: `200, 120, x`.
+priv fn Look.shown(l: Look, ids: Vec<u64>) -> str {
+    std.text.join([if l.literal(i) is .Some(v) { number_text(v) } else if l.node(i).kind is .Name { l.node(i).text.clone() } else { "…" } for i in ids], ", ")
+}
+priv fn number_text(v: f64) -> str { if v == v.round() && v.abs() < 1000000000.0 { "${v.to_i64()}" } else { "$v" } }
+
+fn Look.say(mut l: Look, code: str, node: u64, what: str, action: str, mend: Option<Mend>) {
+    let line = l.s.line(node)
+    if line > 0 { l.out.push(Fault { code: code.clone(), path: l.path.clone(), line, what: what.clone(), action: action.clone(), mend: mend.clone() }) }
+}
+
+// ---- The rules ----
+
+priv fn Look.color(mut l: Look, id: u64) {
+    let n = l.node(id).to_owned()
+    let f = n.kids[0]
+    let args: Vec<u64> = [a for a in n.kids[1..n.kids.len()]]
+    let all = [l.literal(a) for a in args]
+    let (top, whole, known) = (0.0f64, true, args.len() == 3)
+    for v in all { if v is .Some(x) { if x > top { top = x }; if x != x.round() || x < 0.0 || x > 255.0 || x == 1.0 { whole = false } } else { known = false } }
+    if top <= 1.0 { return }
+    let list = l.shown(args)
+    // « 1 » may be a full color or almost nothing, and 2, 2, 2 a light: not sure.
+    let sure = known && whole && top > 10.0
+    l.say("muette.couleur", f, "Color3.new($list) : Color3.new compte de 0 à 1, la couleur n'est pas celle voulue", if sure { "écrire Color3.fromRGB($list)" } else { "des nombres de 0 à 255 vont dans Color3.fromRGB ; pour Color3.new, de 0 à 1" }, if sure { .Some(Mend { how: .Rename, node: f, word: "fromRGB" }) } else { .None })
+}
+
+priv fn Look.size(mut l: Look, id: u64) {
+    let n = l.node(id).to_owned()
+    if n.kids.len() != 3 { return }
+    let (f, a, b) = (n.kids[0], l.literal(n.kids[1]), l.literal(n.kids[2]))
+    if a.is_none() && b.is_none() { return }
+    // (0, 0) and (0.5, 0) already give what they say.
+    if a is .Some(x) { if b is .Some(y) { if y == 0.0 && x.abs() <= 1.0 { return } } }
+    let list = l.shown([n.kids[1], n.kids[2]])
+    let word = ""
+    if a is .Some(x) { if b is .Some(y) {
+        if x.abs() <= 1.0 && y.abs() <= 1.0 && (x != 0.0 || y != y.round()) { word = "fromScale" }
+        else if x.abs() > 1.0 && y.abs() > 1.0 && x == x.round() && y == y.round() { word = "fromOffset" }
+    } }
+    l.say("muette.taille", f, "UDim2.new($list) : deux nombres ne règlent que la largeur, la hauteur reste à 0", if word.is_empty() { "écrire UDim2.fromScale (parts de l'écran), UDim2.fromOffset (points), ou les quatre nombres" } else { "écrire UDim2.$word($list)" }, if word.is_empty() { .None } else { .Some(Mend { how: .Rename, node: f, word }) })
+}
+
+/// The length of a list: `#t`, or the one of the older Blood.
+priv fn Look.length(l: Look, id: u64) -> bool {
+    let n = l.node(id)
+    if n.kind is .Paren { return l.length(n.kids[0]) }
+    (n.kind is .Unary && n.text == "#") || (n.kind is .Call && l.node(n.kids[0]).kind is .Field && l.node(n.kids[0]).text == "len" && l.node(l.kid(n.kids[0], 0)).text == "__bs")
+}
+
+priv fn Look.down(mut l: Look, id: u64) {
+    let n = l.node(id).to_owned()
+    if n.kids.len() != 4 { return }
+    let (from, to) = (n.kids[1], n.kids[2])
+    let end = l.literal(to)
+    // `a..b` of Blood stops before b.
+    let before = false
+    if l.node(to).kind is .Binary { if l.node(to).text == "-" && l.s.written != .Luau { if l.literal(l.kid(to, 1)) is .Some(one) { if one == 1.0 { end = l.literal(l.kid(to, 0)); before = true } } } }
+    let .Some(last) = end else { return }
+    // « 1, 0 » is how an empty loop is written on purpose.
+    let start = if l.length(from) { if last > 1.0 { return }; if l.s.written is .Luau { "#liste" } else { "la longueur de la liste" } }
+        else if l.literal(from) is .Some(x) { if x <= last + 1.0 { return }; number_text(x) } else { return }
+    let sure = !before && l.s.written != .Older
+    l.say("muette.boucle", id, "la boucle va de $start à ${number_text(last)} sans pas : elle ne tourne pas", if l.s.written is .Luau { "ajouter le pas : , -1" } else if l.s.written is .Exact { "écrire for i in luau.range(début, ${number_text(last)}, -1)" } else { "compter avec while, ou lire la liste à l'envers : n - 1 - i" }, if sure { .Some(Mend { how: .Step, node: id, word: "" }) } else { .None })
+}
+
+/// A table made on the spot.
+priv fn Look.fresh(l: Look, id: u64) -> Option<bool> {
+    let n = l.node(id)
+    if n.kind is .Paren | .Cast { return l.fresh(n.kids[0]) }
+    if n.kind is .Table { return .Some(n.kids.is_empty()) }
+    if n.kind is .Call && n.kids.len() == 2 && l.node(n.kids[0]).kind is .Field && l.node(n.kids[0]).text == "vec" && l.node(l.kid(n.kids[0], 0)).text == "__bs" { return l.fresh(n.kids[1]) }
+    .None
+}
+priv fn Look.compare(mut l: Look, id: u64) {
+    let n = l.node(id).to_owned()
+    let found = l.fresh(n.kids[1])
+    if found.is_none() { found = l.fresh(n.kids[0]) }
+    let .Some(empty) = found else { return }
+    let todo = if !empty { "comparer les valeurs une par une" } else { match l.s.written { .Luau => "pour savoir si elle est vide : next(t) == nil", .Exact => "pour savoir si elle est vide : next(t) == ()", .Older => "pour savoir si elle est vide : t.len() == 0" } }
+    l.say("muette.table", id, "comparer avec une table neuve : toujours ${if n.text == "==" { "faux" } else { "vrai" }}, même si elles contiennent la même chose", todo, .None)
+}
+
+/// `wait`, `spawn` and `delay`. Shorter than this, `wait` sleeps longer than `task.wait`.
+priv const TURN: f64 = 0.0334
+priv fn Look.old_wait(mut l: Look, id: u64, alone: bool) {
+    let n = l.node(id).to_owned()
+    let f = n.kids[0]
+    let name = l.node(f).text.clone()
+    let long = n.kids.len() > 1 && (if l.literal(n.kids[1]) is .Some(s) { s >= TURN } else { false })
+    let free = l.local("task").is_none() && !l.written.contains("task")
+    let sure = free && long && match name {
+        // `wait` also gives the time: only its first value is the same.
+        "wait" => alone && n.kids.len() == 2,
+        // `delay` gives the time to its function.
+        "delay" => n.kids.len() == 3 && l.node(n.kids[2]).kind is .Func && l.node(l.kid(n.kids[2], 0)).kids.is_empty(),
+        _ => false,
+    }
+    let action = match name {
+        "wait" => if sure || long { "écrire task.wait" } else { "écrire task.wait ; sous 1/30 s il attend moins que wait : mettre la durée voulue, task.wait(1/30) pour garder le rythme" },
+        "delay" => "écrire task.delay",
+        _ => "écrire task.spawn (tout de suite) ou task.defer (un peu après, comme spawn)",
+    }
+    l.say("muette.attente", f, "$name est l'ancienne attente : en retard quand le jeu est chargé, sans le dire", action, if sure { .Some(Mend { how: .Task, node: f, word: "" }) } else { .None })
+}
+
+fn Look.old_name(mut l: Look, id: u64, shown: str, old: Old, mends: bool) {
+    let action = if old.new.is_empty() { "chercher son remplaçant dans la documentation de Roblox" } else { "écrire ${old.new}" }
+    l.say("muette.nom", id, "$shown est un nom déconseillé par Roblox : il peut partir sans prévenir", action, if mends && old.twin { .Some(Mend { how: .Rename, node: id, word: old.new.clone() }) } else { .None })
+}
+
+// A member of a value whose class is sure, or of a library.
+priv fn Look.member(mut l: Look, id: u64) {
+    let n = l.node(id).to_owned()
+    let on = l.node(n.kids[0]).to_owned()
+    if on.kind is .Field && l.global(l.kid(n.kids[0], 0), "Enum") {
+        if l.names.old("Enum.${on.text}", n.text) is .Some(o) { l.old_name(id, "Enum.${on.text}.${n.text}", o, true) }
+        return
+    }
+    if on.kind is .Name && l.names.fixed(on.text) && l.global(n.kids[0], on.text) {
+        if l.names.old(on.text, n.text) is .Some(o) { l.old_name(id, "${on.text}.${n.text}", o, true) }
+        return
+    }
+    let t = l.type_of(n.kids[0], 0)
+    if t.is_empty() { return }
+    if l.names.old(t, n.text) is .Some(o) { l.old_name(id, "${n.text} ($t)", o, true) }
+}
+
+// ---- The whole tree ----
+
+fn Look.see_all(mut l: Look, ids: Vec<u64>, deep: u64) { for i in ids { l.see(i, deep) } }
+
+fn Look.func(mut l: Look, id: u64, deep: u64, method: bool, first: str) {
+    let n = l.node(id).to_owned()
+    let mark = l.scope.len()
+    if method { l.scope.push(("self", "")) }
+    let params = l.node(n.kids[0]).kids.clone()
+    for i in 0..params.len() { if l.node(params[i]).kind is .Name { l.declare(params[i], if i == 0 { first } else { "" }) } }
+    l.see(n.kids[1], deep)
+    l.scope.truncate(mark)
+}
+
+fn Look.see(mut l: Look, id: u64, level: u64) {
+    if level > DEEP { return }
+    let deep = level + 1
+    let n = l.node(id).to_owned()
+    match n.kind {
+        .Block => { let mark = l.scope.len(); l.see_all(n.kids, deep); l.scope.truncate(mark) },
+        // The condition of `until` still sees the names of the block.
+        .Repeat => { let mark = l.scope.len(); l.see_all(l.node(n.kids[0]).kids.clone(), deep); l.see(n.kids[1], deep); l.scope.truncate(mark) },
+        .Local => {
+            l.see_values(n.kids[1], l.node(n.kids[0]).kids.len() == 1, deep)
+            let (to, values) = (l.node(n.kids[0]).kids.clone(), l.node(n.kids[1]).kids.clone())
+            let types = [l.type_of(v, 0) for v in values]
+            for i in 0..to.len() { l.declare(to[i], if i < types.len() { types[i] } else { "" }) }
+        },
+        .LocalFn => { l.scope.push((n.text.clone(), "")); l.func(n.kids[0], deep, false, "") },
+        .Fn => {
+            // `function t.wait()` names a field of the script, not a name of Roblox.
+            if !(l.node(n.kids[0]).kind is .Name) { l.see(l.kid(n.kids[0], 0), deep) }
+            l.func(n.kids[1], deep, n.note == "method", "")
+        },
+        .Func => l.func(id, deep, false, ""),
+        .ForNum => {
+            l.down(id)
+            for k in n.kids[1..n.kids.len() - 1] { l.see(k, deep) }
+            let mark = l.scope.len()
+            l.declare(l.kid(n.kids[0], 0), "")
+            l.see(n.kids[n.kids.len() - 1], deep)
+            l.scope.truncate(mark)
+        },
+        .ForIn => {
+            l.see(n.kids[1], deep)
+            let source = l.kid(n.kids[1], 0)
+            let s = l.node(source)
+            if s.kind is .Call && s.kids.len() == 2 && (l.global(s.kids[0], "ipairs") || l.global(s.kids[0], "pairs")) { source = s.kids[1] }
+            let list = l.type_of(source, 0)
+            let one = if list.starts_with("*") { list[1..list.len()].clone() } else { "" }
+            let mark = l.scope.len()
+            let to = l.node(n.kids[0]).kids.clone()
+            for i in 0..to.len() { l.declare(to[i], if i == 1 { one } else { "" }) }
+            l.see(n.kids[2], deep)
+            l.scope.truncate(mark)
+        },
+        .CallStmt => l.call(n.kids[0], true, deep),
+        .Call | .Method => l.call(id, false, deep),
+        .Assign => { l.see(n.kids[0], deep); l.see_values(n.kids[1], l.node(n.kids[0]).kids.len() == 1, deep) },
+        .While => { if l.node(n.kids[0]).kind is .Call { l.call(n.kids[0], true, deep) } else { l.see(n.kids[0], deep) }; l.see(n.kids[1], deep) },
+        .Binary => { if n.text == "==" || n.text == "~=" { l.compare(id) }; l.see_all(n.kids, deep) },
+        .Field => { l.member(id); l.see(n.kids[0], deep) },
+        .Name => if l.global(id, n.text) { if l.names.old("_G", n.text) is .Some(o) { l.old_name(id, n.text, o, false) } },
+        .TypeDecl => {},
+        _ => l.see_all(n.kids, deep),
+    }
+}
+
+// One value for one name: what a call gives after its first value is lost anyway.
+fn Look.see_values(mut l: Look, id: u64, one: bool, deep: u64) {
+    let kids = l.node(id).kids.clone()
+    if one && kids.len() == 1 && l.node(kids[0]).kind is .Call { l.call(kids[0], true, deep) } else { l.see_all(kids, deep) }
+}
+
+/// `alone`: nothing but the first value of this call is used.
+fn Look.call(mut l: Look, id: u64, alone: bool, level: u64) {
+    if level > DEEP { return }
+    let deep = level + 1
+    let n = l.node(id).to_owned()
+    let f = n.kids[0]
+    let heard = ""
+    if n.kind is .Method {
+        l.member(id)
+        let t = l.type_of(f, 0)
+        if t.starts_with("~") && (n.text == "Connect" || n.text == "Once" || n.text == "ConnectParallel") { heard = t[1..t.len()].clone() }
+        if t == "DataModel" && n.text == "GetService" { let asked = l.said(id, 1); if l.names.old_class(asked) is .Some(o) { l.old_name(id, asked, o, false) } }
+        l.see(f, deep)
+    } else {
+        if l.from(f, "Color3", "new") { l.color(id) }
+        else if l.from(f, "UDim2", "new") { l.size(id) }
+        else if l.from(f, "Instance", "new") { let made = l.said(id, 1); if l.names.old_class(made) is .Some(o) { l.old_name(f, "Instance.new(\"$made\")", o, false) } }
+        if l.global(f, "wait") || l.global(f, "spawn") || l.global(f, "delay") { l.old_wait(id, alone) } else { l.see(f, deep) }
+    }
+    for i in 1..n.kids.len() {
+        if i == 1 && !heard.is_empty() && l.node(n.kids[1]).kind is .Func { l.func(n.kids[1], deep, false, heard) } else { l.see(n.kids[i], deep) }
+    }
+}

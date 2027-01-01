@@ -21,7 +21,7 @@ Le TLS vient du paquet `tls` de Blood 0.0.29, couche `tls.Unaudited`. Ses auteur
 
 ## Demande
 
-Sur l'entrée standard : des lignes `nom valeur`, une ligne vide, puis le corps. Noms : `method`, `url`, `key`, `content`, `gzip`, `limit` (octets de réponse), `connect` et `most` (secondes). La clé n'est ni dans les arguments, ni dans l'environnement de ce programme, ni sur le disque.
+Sur l'entrée standard : des lignes `nom valeur`, une ligne vide, puis le corps. Noms : `method`, `url`, `key`, `auth` (valeur entière de `Authorization`), `content`, `gzip`, `limit` (octets de réponse), `connect` et `most` (secondes). La clé n'est ni dans les arguments, ni dans l'environnement de ce programme, ni sur le disque.
 
 Sur la sortie : la réponse, comme `curl --include`. Rien d'autre n'est écrit, même en cas d'erreur.
 

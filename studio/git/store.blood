@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The objects of a repository, alone in their file or in a pack.
+namespace git
+
+/// `fresh` holds what was made and is not on the disk yet: see `Store.keep`.
+pub struct Store { dirs: Vec<str>, packs: Vec<Pack>, fresh: Map<Id, Thing>, order: Vec<Id>, shallow: Set<Id> }
+
+/// From this many objects on, one pack is written instead of one file each.
+priv const MANY: u64 = 100
+
+pub fn open_store(objects: str) -> Store needs { std.sys.Fs } fails { Stop } {
+    let s = Store { dirs: [], packs: [], fresh: Map.new<Id, Thing>(), order: [], shallow: Set.new<Id>() }
+    add_dir(mut s, objects, 0)?
+    s
+}
+
+/// A folder of objects, then those it borrows from.
+priv fn add_dir(mut s: Store, dir: str, depth: u64) needs { std.sys.Fs } fails { Stop } {
+    if s.dirs.contains(dir) { return }
+    if depth > 5 || !is_dir(dir)? { fail broken("$dir manque") }
+    s.dirs.push(dir.clone())
+    if is_dir("$dir/pack")? {
+        for e in entries("$dir/pack")? {
+            if !e.name.ends_with(".idx") || !e.name.starts_with("pack-") { continue }
+            s.packs.push(open_pack("$dir/pack/${e.name[0..e.name.len() - 4]}")?)
+        }
+    }
+    for line in text_or("$dir/info/alternates", "")?.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let more = if line.starts_with("/") { line.clone() } else { std.path.normalize("$dir/$line") }
+        add_dir(mut s, more, depth + 1)?
+    }
+}
+
+priv fn loose(dir: str, id: Id) -> str { let h = id.hex(); "$dir/${h[0..2]}/${h[2..40]}" }
+
+pub fn Store.has(s: Store, id: Id) -> bool needs { std.sys.Fs } fails { Stop } {
+    if s.fresh.contains(id) { return true }
+    for p in s.packs { if p.find(id) is .Some(_) { return true } }
+    for dir in s.dirs { if there(loose(dir, id))? { return true } }
+    false
+}
+
+/// One object, its number checked against its bytes.
+pub fn Store.get(s: Store, id: Id) -> Thing needs { std.sys.Fs } fails { Stop } {
+    if s.fresh.get_view(id) is .Some(t) { return Thing { kind: t.kind, body: t.body.clone() } }
+    let t = s.fetch(id, 0)? ?? fail broken("l’objet ${id.hex()} manque")
+    if id_of_thing(t.kind, t.body) != id { fail broken("l’objet ${id.hex()} a changé") }
+    t
+}
+
+fn Store.fetch(s: Store, id: Id, depth: u64) -> Option<Thing> needs { std.sys.Fs } fails { Stop } {
+    if depth > 50 { fail broken("les différences tournent en rond") }
+    for p in s.packs { if p.find(id) is .Some(n) { return .Some(s.unpacked(p, p.mark(n)?, depth)?) } }
+    for dir in s.dirs { if look(loose(dir, id))? is .Some(_) { return .Some(loose_thing(bytes_of(loose(dir, id))?)?) } }
+    .None
+}
+
+/// An object of a pack: go down to a whole one, then come back up.
+fn Store.unpacked(s: Store, p: Pack, mark: u64, depth: u64) -> Thing needs { std.sys.Fs } fails { Stop } {
+    let steps = Vec.new<Vec<u8>>()
+    let t = loop (at: u64 = mark) {
+        let raw = p.piece(at)?
+        let f = front_of(raw, 0)?
+        let body = Vec.new<u8>()
+        let _ = puffed(raw.view_of()[f.data..raw.len()], f.size, mut body)?
+        if plain_kind(f.kind) is .Some(kind) { break Thing { kind, body } }
+        if steps.len() > 4095 { fail broken("les différences tournent en rond") }
+        steps.push(body)
+        if f.kind == 7 { break s.fetch(f.base, depth + 1)? ?? fail broken("l’objet ${f.base.hex()} manque") }
+        if f.back == 0 || f.back > at { fail broken("un objet de base manque") }
+        continue(at - f.back)
+    }
+    while !steps.is_empty() {
+        let d = steps.pop() ?? []
+        t.body = patched(t.body, d)?
+    }
+    t
+}
+
+priv fn loose_thing(raw: [u8]) -> Thing fails { Stop } {
+    let wrong = broken("un objet est illisible")
+    let all = Vec.new<u8>()
+    let opts = std.compress.deflate.Options { max_out: BIG + 64, size_hint: raw.len() * 3 }
+    let _ = std.compress.deflate.inflate_zlib_consumed_into(raw, opts, mut all) catch { _ => fail wrong }
+    let end = std.bytes.find_byte(all, 0, std.num.min(all.len(), 40), 0)
+    if end >= std.num.min(all.len(), 40) { fail wrong }
+    let words = std.text.from_utf8_lossy(all.view_of()[0..end]).split(" ")
+    if words.len() != 2 || words[1] != "${all.len() - end - 1}" { fail wrong }
+    let kind = kind_of(words[0]) ?? fail wrong
+    Thing { kind, body: all.view_of()[end + 1..all.len()].to_vec() }
+}
+
+/// Make an object. It reaches the disk with `keep`.
+pub fn Store.add(mut s: Store, kind: Kind, move body: Vec<u8>) -> Id needs { std.sys.Fs } fails { Stop } {
+    let id = id_of_thing(kind, body)
+    if !s.has(id)? { s.fresh.insert(id, Thing { kind, body }); s.order.push(id) }
+    id
+}
+
+/// Put every new object on the disk, whole, before anything names them.
+pub fn Store.keep(mut s: Store) needs { std.sys.Fs, Step } fails { Stop } {
+    if s.order.is_empty() { return }
+    let dir = s.dirs[0].clone()
+    if s.order.len() >= MANY {
+        let p = new_packing()
+        for id in s.order { if s.fresh.get_view(id) is .Some(t) { p.add(id, t.kind, t.body) } }
+        p.end()
+        let pack = keep_pack(dir, p.raw, p.marks)?
+        s.packs.push(open_pack(pack)?)
+    } else {
+        let folders = Set.new<str>()
+        for id in s.order { if s.fresh.get_view(id) is .Some(t) { let _ = folders.insert(keep_loose(dir, id, t)?) } }
+        for f in folders.items_view() { sync_dir(f)? }
+        sync_dir(dir)?
+    }
+    s.fresh = Map.new<Id, Thing>()
+    s.order = []
+}
+
+priv fn keep_loose(dir: str, id: Id, t: Thing) -> str needs { std.sys.Fs, Step } fails { Stop } {
+    let all = std.bytes.Bytes.with_capacity(t.body.len() + 32)
+    all.push_str("${t.kind.word()} ${t.body.len()}")
+    all.push_byte(0)
+    all.push_bytes(t.body)
+    let to = loose(dir, id)
+    let folder = std.path.parent(to) ?? dir
+    make_dirs(folder)?
+    // `git gc` sweeps this name if the program is killed here.
+    write_own("$dir/tmp_obj_bloodstudio", std.compress.deflate.deflate_zlib(all), 0o444)?
+    rename("$dir/tmp_obj_bloodstudio", to)?
+    folder
+}
+
+/// The pack first, its index last: without its index, Git does not see a pack.
+priv fn keep_pack(dir: str, raw: [u8], marks: Vec<Mark>) -> str needs { std.sys.Fs, Step } fails { Stop } {
+    let sum = id_at(raw, raw.len() - 20)
+    let name = "$dir/pack/pack-${sum.hex()}"
+    if there("$name.idx")? && there("$name.pack")? { return name }
+    make_dirs("$dir/pack")?
+    write_own("$dir/pack/tmp_pack_bloodstudio", raw, 0o444)?
+    write_own("$dir/pack/tmp_idx_bloodstudio", index_of_pack(marks, sum), 0o444)?
+    rename("$dir/pack/tmp_pack_bloodstudio", "$name.pack")?
+    rename("$dir/pack/tmp_idx_bloodstudio", "$name.idx")?
+    sync_dir("$dir/pack")?
+    name
+}
