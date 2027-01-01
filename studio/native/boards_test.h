@@ -27,6 +27,7 @@ static bool play_click(Spot s) {
     return true;
 }
 #define BOARD_GREEN 40, 180, 90 // the button of the shop
+#define BOARD_YELLOW 250, 235, 40 // an ImageLabel, read from its file
 #define BOARD_PINK 240, 50, 170  // the title, once sold
 #define BOARD_VIOLET 150, 60, 230 // over the head of the player
 #define BOARD_ORANGE 230, 138, 0 // in PlayerGui, over a copied pet
@@ -43,9 +44,9 @@ static gboolean boards_step(gpointer data) {
     case 0: {
         if (!bs_binary_current() || !project_view || !edit->shown || edit->drawing) break;
         cairo_surface_t *picture = full_picture(edit);
-        Spot button = spot_of(picture, BOARD_GREEN);
+        bool seen = spot_of(picture, BOARD_GREEN).count > 30 && spot_of(picture, BOARD_YELLOW).count > 30;
         cairo_surface_destroy(picture);
-        if (button.count < 30) break;
+        if (!seen) break;
         if (!test_capture("boards-edit.png")) break;
         g_print("boards: edited place\n");
         test_click(13);
@@ -53,7 +54,7 @@ static gboolean boards_step(gpointer data) {
         break;
     }
     case 1: {
-        if (!play->shown || spot_of(live.frame, BOARD_GREEN).count < 30) break;
+        if (!play->shown || spot_of(live.frame, BOARD_GREEN).count < 30 || spot_of(live.frame, BOARD_YELLOW).count < 30) break;
         if (spot_of(live.frame, BOARD_VIOLET).count < 30 || spot_of(live.frame, BOARD_ORANGE).count < 30) break;
         if (!since) since = now;
         if (now - since < 500000) break;

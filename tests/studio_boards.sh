@@ -39,6 +39,7 @@ local function label(class, text, pos, size, back, parent, props)
 end
 label("TextLabel", "Egg shop", UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0.3, 0), Color3.fromRGB(40, 60, 120), sign, {})
 local buy = label("TextButton", "Buy 50", UDim2.new(0.2, 0, 0.5, 0), UDim2.new(0.6, 0, 0.3, 0), Color3.fromRGB(40, 180, 90), sign, { Active = true })
+new("ImageLabel", { Name = "Coin", Image = "rbxassetid://601", Position = UDim2.new(0.02, 0, 0.5, 0), Size = UDim2.new(0.15, 0, 0.3, 0), BackgroundTransparency = 1, ImageTransparency = 0, ImageColor3 = Color3.fromRGB(255, 255, 255), Visible = true }, sign)
 new("UICorner", { CornerRadius = UDim.new(0, 30) }, buy)
 local pet = part("Pet", CFrame.new(8, 2, 4), Vector3.new(4, 4, 4), Color3.fromRGB(240, 190, 40))
 local tag = new("BillboardGui", { Name = "Tag", Enabled = true, Size = UDim2.new(6, 0, 2, 0), StudsOffset = Vector3.new(0, 4, 0), LightInfluence = 0, Brightness = 1, AlwaysOnTop = false, MaxDistance = 0, Active = true }, pet)
@@ -90,7 +91,9 @@ fs.writeFile(process.args[1], roblox.serializePlace(game))
 LUAU
 "$lune" run "$tmp/seed.luau" "$tmp/boards.rbxl"
 "$build/studio" import "$tmp/boards.rbxl" "$tmp/Boards" >/dev/null
-mkdir -p "$tmp/home" "$tmp/shots"
+mkdir -p "$tmp/home" "$tmp/shots" "$tmp/assets"
+# A picture of four yellow points.
+echo iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP49VoDiBggFAA8wgg1Z+j9SwAAAABJRU5ErkJggg== | base64 -d >"$tmp/assets/601"
 bad=
 env -u ROBLOX_API_KEY HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" \
   GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=boards \
