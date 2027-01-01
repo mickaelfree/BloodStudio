@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! `--count`: how many instructions each function of the game runs. The
+//! compiler puts a `Tally` at the start of each block of instructions, only
+//! when somebody counts: without `--count`, the loop has nothing to do. A number
+//! of instructions does not depend on the computer, nor on the time it takes.
+namespace vm
+
+/// Instructions that always run together. `first`: the function starts there.
+@derive(Copy)
+priv struct Block { proto: u32, count: u32, first: bool }
+
+/// A function of the program: its name alone, its line, the function around it.
+priv struct Known { label: str, line: u32, around: u32 }
+
+/// A script of the game. `head` is its line 0 in the whole program.
+priv struct Script { path: str, head: u64 }
+
+/// One call that is not finished, in one coroutine. `own` was run by the
+/// function itself since the last look, `game` and `engine` by what it called:
+/// scripts of the game, and the simulator. `again`: the same function is lower.
+@derive(Copy)
+priv struct Level { proto: u32, depth: u32, again: bool, own: u64, game: u64, engine: u64 }
+
+/// What a function, a script or the game cost. `whole` is for the image that
+/// runs: with what it called. `worst` leaves the start out.
+priv struct Cost { calls: u64, own: u64, game: u64, engine: u64, start: u64, whole: u64, touched: bool, worst: u64, worst_at: i64, each: Vec<u32> }
+
+priv struct Meter {
+    on: bool
+    blocks: Vec<Block>, hits: Vec<u64>, known: Vec<Known>, open: Vec<u32>, labels: Vec<str>
+    scripts: Vec<Script>, script_of: Vec<u32>
+    // The calls open in each coroutine, and the coroutines that ran in this image.
+    levels: Vec<Vec<Level>>, ran: Vec<u32>, running: Vec<bool>
+    funs: Vec<Cost>, funs_ran: Vec<u32>, per_script: Vec<Cost>, total: Cost
+    // -1: nothing was simulated yet.
+    image: i64
+}
+
+priv fn no_cost() -> Cost { Cost { calls: 0, own: 0, game: 0, engine: 0, start: 0, whole: 0, touched: false, worst: 0, worst_at: -1, each: [] } }
+
+priv fn new_meter() -> Meter {
+    Meter { on: false, blocks: [], hits: [], known: [], open: [], labels: [], scripts: [], script_of: [], levels: [], ran: [], running: [], funs: [], funs_ran: [], per_script: [], total: no_cost(), image: -1 }
+}
+
+// ---- While the program is compiled ----
+
+/// The name of each function, at its node: the variable, the field or the call
+/// that receives it.
+priv fn label_functions(mut m: Meter, t: convert.Tree) {
+    m.labels = Vec.filled<str>(t.nodes.len(), "")
+    for node in t.nodes {
+        match node.kind {
+            .LocalFn => label(mut m, t, node.kids[0], node.text),
+            .Fn => label(mut m, t, node.kids[1], dotted(t, node.kids[0])),
+            .Named => label(mut m, t, node.kids[0], node.text),
+            .Local | .Assign => {
+                let names = t.nodes[node.kids[0]].kids
+                let values = t.nodes[node.kids[1]].kids
+                for i in 0..std.num.min(names.len(), values.len()) { label(mut m, t, values[i], dotted(t, names[i])) }
+            },
+            .Call | .Method => {
+                let to = if node.kind == .Method { "${dotted(t, node.kids[0])}:${node.text}" } else { dotted(t, node.kids[0]) }
+                for i in 1..node.kids.len() { label(mut m, t, node.kids[i], "$to(…)") }
+            },
+            _ => ()
+        }
+    }
+}
+
+priv fn label(mut m: Meter, t: convert.Tree, id: u64, name: str) { if t.nodes[id].kind == .Func { m.labels[id] = name.clone() } }
+
+/// `a.b.c`, as short as it stays clear.
+priv fn dotted(t: convert.Tree, id: u64) -> str {
+    let node = t.nodes[id]
+    match node.kind {
+        .Name => node.text.clone(),
+        .Field => "${dotted(t, node.kids[0])}.${node.text}",
+        .Index => "${dotted(t, node.kids[0])}[…]",
+        .Method => "${dotted(t, node.kids[0])}:${node.text}()",
+        .Call => "${dotted(t, node.kids[0])}()",
+        .Paren | .Cast => dotted(t, node.kids[0]),
+        _ => "…"
+    }
+}
+
+/// A function starts to be compiled; `open` holds those around it.
+priv fn meet_function(mut m: Meter, id: u64, line: u64) {
+    let around = if m.open.len() == 0 { NONE } else { m.open[m.open.len() - 1] }
+    m.open.push(m.known.len().to_u32())
+    m.known.push(Known { label: m.labels[id].clone(), line: line.to_u32(), around })
+}
+
+/// Is the jump of this instruction in `d`?
+priv fn jumps(op: Op) -> bool {
+    op is .Jump | .If | .IfNot | .IfEq | .IfNotEq | .IfLt | .IfNotLt | .IfLe | .IfNotLe | .Aux | .ForNum | .NextNum | .ForIn | .NextTest
+}
+
+/// The same instructions, with a `Tally` where a block starts: after a jump or a
+/// call, and where a jump goes.
+priv fn with_tallies(mut m: Meter, proto: u32, mut code: Vec<Ins>, mut lines: Vec<u32>) {
+    let n = code.len()
+    let starts = Vec.filled<bool>(n + 1, false)
+    starts[0] = true
+    for i in 0..n {
+        let op = code[i].op
+        if jumps(op) { starts[i + 1] = true; starts[jump(i + 1, code[i].d)] = true }
+        if op == .Call || op == .Library || op == .Return { starts[i + 1] = true }
+        if op == .Bool && code[i].c > 0 { starts[i + 1] = true; starts[i + 1 + code[i].c.to_u64()] = true }
+    }
+    let to: Vec<u64> = []
+    let more: u64 = 0
+    for i in 0..n + 1 { to.push(i + more); if starts[i] && i < n { more += 1 } }
+    let out: Vec<Ins> = []
+    let places: Vec<u32> = []
+    for i in 0..n {
+        if starts[i] {
+            let end = i + 1
+            while !starts[end] && end < n { end += 1 }
+            let count: u32 = 0
+            for j in i..end { if code[j].op != .Aux && code[j].op != .Clock { count += 1 } }
+            out.push(Ins { op: .Tally, a: 0, b: 0, c: 0, d: m.blocks.len().to_i32() })
+            places.push(lines[i])
+            m.blocks.push(Block { proto, count, first: i == 0 })
+            m.hits.push(0)
+        }
+        let one_ = code[i]
+        if jumps(one_.op) { one_.d = (to[jump(i + 1, one_.d)].to_i64() - out.len().to_i64() - 1).to_i32() }
+        if one_.op == .Bool && one_.c > 0 { one_.c = (to[i + 1 + one_.c.to_u64()] - out.len() - 1).to_u8() }
+        out.push(one_)
+        places.push(lines[i])
+    }
+    code = move out
+    lines = move places
+}
+
+/// The program is compiled: to which script does each function belong?
+priv fn ready(mut m: Meter) {
+    for _ in m.scripts { m.per_script.push(no_cost()) }
+    for i in 0..m.known.len() {
+        m.funs.push(no_cost())
+        let at = script_of_line(m.scripts, m.known[i].line.to_u64())
+        m.script_of.push(at)
+    }
+}
+
+/// The script that holds this line, or NONE: the simulator.
+priv fn script_of_line(scripts: Vec<Script>, line: u64) -> u32 {
+    let low: u64 = 0
+    let high = scripts.len()
+    while low < high { let middle = (low + high) / 2; if scripts[middle].head <= line { low = middle + 1 } else { high = middle } }
+    if low == 0 || scripts[low - 1].path.is_empty() { NONE } else { (low - 1).to_u32() }
+}
+
+/// The line of a script that the simulator gives to a function: no name of its own.
+priv fn is_script_itself(m: Meter, at: u64) -> bool {
+    let s = m.script_of[at]
+    s != NONE && m.known[at].line.to_u64() == m.scripts[s.to_u64()].head
+}
+
+/// Is this where the simulator moves its clock? `__run` of `studio/sim` writes
+/// `clock = …` in three ways. The time then gives the image.
+priv fn moves_clock(m: Meter, t: convert.Tree, id: u64) -> bool {
+    let node = t.nodes[id]
+    if script_of_line(m.scripts, node.line) != NONE { return false }
+    let names = t.nodes[node.kids[0]].kids
+    let values = t.nodes[node.kids[1]].kids
+    if names.len() != 1 || values.len() != 1 || t.nodes[names[0]].kind != .Name || t.nodes[names[0]].text != "clock" { return false }
+    let v = t.nodes[values[0]]
+    if v.kind == .Name { return v.text == "frame" || v.text == "nextBeat" }
+    v.kind == .Call && v.kids.len() == 3 && dotted(t, v.kids[0]) == "math.max" && t.nodes[v.kids[1]].text == "clock" && t.nodes[v.kids[2]].text == "due"
+}
+
+// ---- While it runs ----
+
+/// A block starts in the frame `depth` of the coroutine `co`.
+@inline(never)
+@overflow(wrap)
+priv fn tally(mut m: Meter, co: u32, depth: u64, id: u64) {
+    let b = m.blocks[id]
+    m.hits[id] += 1
+    let c = co.to_u64()
+    while m.levels.len() <= c { m.levels.push([]); m.running.push(false) }
+    if !m.running[c] { m.running[c] = true; m.ran.push(co) }
+    let n = m.levels[c].len()
+    // What ended since the last block.
+    while n > 0 && (m.levels[c][n - 1].depth.to_u64() > depth || b.first && m.levels[c][n - 1].depth.to_u64() == depth) { close_level(mut m, c, n - 1, true); n -= 1 }
+    if b.first || n == 0 {
+        let again = for i in 0..n { if m.levels[c][i].proto == b.proto { break true } } else { false }
+        m.levels[c].push(Level { proto: b.proto, depth: depth.to_u32(), again, own: 0, game: 0, engine: 0 })
+        m.funs[b.proto.to_u64()].calls += 1
+        n += 1
+    }
+    m.levels[c][n - 1].own += b.count.to_u64()
+}
+
+/// Give what the level `at` ran to its function and to the call below.
+@overflow(wrap)
+priv fn close_level(mut m: Meter, c: u64, at: u64, gone: bool) {
+    let l = m.levels[c][at]
+    let f = l.proto.to_u64()
+    let (game, engine) = if m.script_of[f] == NONE { (l.game, l.engine + l.own) } else { (l.game + l.own, l.engine) }
+    if l.own + l.game + l.engine > 0 {
+        if !m.funs[f].touched { m.funs[f].touched = true; m.funs_ran.push(l.proto) }
+        m.funs[f].own += l.own
+        if !l.again { m.funs[f].game += game; m.funs[f].engine += engine; m.funs[f].whole += game }
+        if m.script_of[f] != NONE { m.total.own += l.own; m.total.whole += l.own; let s = m.script_of[f].to_u64(); m.per_script[s].own += l.own; m.per_script[s].whole += l.own; m.per_script[s].touched = true }
+        else { m.total.engine += l.own }
+        if at > 0 { m.levels[c][at - 1].game += game; m.levels[c][at - 1].engine += engine }
+    }
+    if gone { m.levels[c].truncate(at) } else { m.levels[c][at].own = 0; m.levels[c][at].game = 0; m.levels[c][at].engine = 0 }
+}
+
+priv fn close_cost(mut c: Cost, image: i64) {
+    if image <= 0 { c.start += c.whole }
+    else if c.whole > 0 {
+        c.each.push(std.num.min(c.whole, 4294967295).to_u32())
+        if c.whole > c.worst { c.worst = c.whole; c.worst_at = image }
+    }
+    c.whole = 0
+    c.touched = false
+}
+
+/// The simulator moved its clock: thirty images each second.
+@inline(never)
+priv fn clock_moved(mut m: Meter, time: V) { if time is .Num(x) { change_image(mut m, std.f64.floor(x * 30.0 + 0.000001).to_i64()) } }
+
+/// The image `next` starts: what ran belongs to the one before.
+priv fn change_image(mut m: Meter, next: i64) {
+    if !m.on || next == m.image { return }
+    for co in std.mem.take(mut m.ran) {
+        let c = co.to_u64()
+        m.running[c] = false
+        let at = m.levels[c].len()
+        while at > 0 { at -= 1; close_level(mut m, c, at, false) }
+    }
+    let image = m.image
+    for f in std.mem.take(mut m.funs_ran) { close_cost(mut m.funs[f.to_u64()], image) }
+    for i in 0..m.per_script.len() { if m.per_script[i].touched { close_cost(mut m.per_script[i], image) } }
+    close_cost(mut m.total, image)
+    m.image = next
+}
