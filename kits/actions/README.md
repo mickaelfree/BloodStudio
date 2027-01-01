@@ -89,4 +89,4 @@ Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.
 - Une chose posée par `propage` n'est pas dans la carte de départ : une zone fermée par `zones` la protège si l'original est sous `Workspace/ZONE`.
 - La carte d'exemple est à l'écart du sol d'un jeu neuf : on n'y va pas à pied.
 
-Épreuves : `kits/tests/actions`, treize parties.
+Épreuves : `kits/tests/actions`, quatorze parties.
