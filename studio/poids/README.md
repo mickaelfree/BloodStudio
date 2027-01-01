@@ -49,7 +49,7 @@ Roblox dit que ces choses coûtent, et donne rarement un nombre. Lu le 1er janvi
 | `ecran.cree`, `ecran.touche` | 300 et 3 000 par seconde | compté ; un élément changé dix fois dans une image compte une fois |
 | `objet.cree` | 300 par seconde | compté |
 | `corps` | 150 blocs libres éveillés | compté ; des blocs soudés en font un |
-| `vivant`, `table` | 300 de plus par minute | compté ; `table` ne voit que `table.insert` |
+| `vivant`, `table` | 300 objets et 1 200 cases de plus par minute | compté ; `table` ne voit que `table.insert`, et laisse une table qui a raccourci une fois |
 | `message.descend` | 50 par seconde vers un joueur | compté |
 | `octets.descend`, `octets.monte` | 20 000 par seconde | estimé : la règle du simulateur, Roblox ne donne pas la sienne |
 | `replique` | 3 000 changements par seconde | compté |
@@ -65,5 +65,5 @@ Triangles : un bloc en a 12, un coin 8 ; une boule (224) et un cylindre (96) son
 - Les kilo-octets réels d'un message, le temps du réseau, la mémoire du moteur : Roblox ne les donne pas.
 - Une table remplie par `t[k] = v` ou `t[#t + 1] = v`.
 - `SetAttribute` : un attribut changé par le serveur part aussi chez les joueurs, et n'est pas dans `replique`.
-- La ligne est celle du Luau produit ; `--tout` et `--json` donnent ses mots, pour la trouver dans le `.blood`.
+- La machine donne la ligne du Luau. Celle du `.blood` est retrouvée par ses mots ; quand plusieurs lignes disent la même chose, les mots sont donnés à la place du numéro.
 - Une partie qui ne passe pas par un endroit n'en dit rien.
