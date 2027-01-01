@@ -128,6 +128,26 @@ Plus, puis Dessiner les écrans. Au milieu, un écran du jeu sur un appareil ; d
 | Annuler, rétablir, doubler, supprimer | boutons | Ctrl Z, Ctrl Y, Ctrl D, Suppr |
 Une fenêtre fermée au début du jeu se montre quand on la choisit. Annuler porte ici sur l'écran ouvert seulement. Ce qu'un autre change dans cet écran est entouré en vert ; s'il touche l'élément que l'on tire, son travail reste. Écrans, puis un chemin d'image : un premier écran deviné. Un lien de manette ne se trace qu'à la souris ; en ligne de commande : `next`.
 
+### Effets et sons
+
+Plus, puis Effets et sons : une attaque du kit `attaques` se joue en boucle là où l'on regarde, dans la carte du jeu. Ce qui se change, et les commandes que la page appelle : `studio/vfx/README.md`.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Arrêter, reprendre | bouton | Espace |
+| Une image avant, après ; dix avec Maj | −1, +1 ; tirer la ligne de temps | Gauche, Droite ; Début, Fin |
+| Ralentir : 1/2, 1/4, 1/10 | bouton Vitesse | V |
+| Vu par un témoin, qui attaque, qui est touché, ta caméra | bouton Vu ; tirer la scène : ta caméra | O |
+| Changer une valeur | l'écrire, ou − et + | Ctrl K et son nom ; Tab, Haut et Bas |
+| Changer une courbe | tirer un point ; toucher la ligne : un point de plus | l'écrire : `0:1 0.3:6 1:0` |
+| La durée d'un moment, l'heure et la durée d'une couche | tirer son bord, ou la barre | le nombre, dans Temps ou dans la couche |
+| À côté : la version simple, ce que voit la victime, un essai B | À côté | Ctrl K ; B passe de A à B |
+| Un son depuis un mot, ce qui couvre quoi | Sons | Ctrl K |
+
+Un changement s'écrit aussitôt, en une annulation ; un nombre tiré n'est écrit qu'au lâcher. L'essai B n'est pas dans le jeu avant Garder B. Ce qu'un autre programme change dans l'effet se voit en une demi-seconde. Écouter écrit un fichier, et le joue si `pw-play`, `paplay` ou `aplay` est là. Parcours : `exemples/effets-*.gestes`.
+
+Mesuré sur SlimeArena, 751 objets, 4 cœurs, sans carte graphique : moins de 50 ms par geste (les tests le refusent sinon), 0,4 s avant que l'effet changé se rejoue, 0,8 s de plus pour son coût, 24 ms par image seul et 27 ms à deux vues (médianes ; 64 et 114 ms pour les 5 % les plus lentes, quand des pièces naissent).
+
 ### Ouvrir, créer, recevoir
 
 Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
@@ -396,6 +416,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `ties.blood` | cordes, attaches, pivots |
 | `voice.blood` | caméra, champs et sons du jeu joué |
 | `versus.blood` | deux versions côte à côte |
+| `effects.blood`, `effects_look.blood` | effets et sons : la prise rejouée, la ligne de temps, les courbes |
 | `kept.blood` | ce qu'Annuler garde après la fermeture |
 | `screens.blood`, `screens_look.blood` | dessiner les écrans du jeu, et leur page |
 | `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |
