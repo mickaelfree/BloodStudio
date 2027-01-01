@@ -26,7 +26,7 @@ Une seule session joue ce rôle. À chaque passage :
 
 Les tâches qui attendent la fusion comptent dans le plafond : si la fusion ralentit, les lancements ralentissent aussi. Le chef s'arrête quand `launch` est vide et qu'aucune tâche n'est active.
 
-**Plafond : 7 pour les chantiers Roblox et conversion, accordé par le propriétaire.** Il se change avec l'accord du propriétaire, car toutes les sessions partagent le même forfait. Ne jamais le dépasser. Ce dossier ne lance rien tout seul.
+**Plafond : 14, accordé par le propriétaire le 1er janvier 2027** (les « sept » de `docs/MISSION.md` datent d’avant). Il se change avec l'accord du propriétaire, car toutes les sessions partagent le même forfait. Ne jamais le dépasser. Ce dossier ne lance rien tout seul.
 
 Une fusion poussée sur la branche de base arrive seule dans les fenêtres Blood Studio qui suivent cette branche.
 
