@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One visitor at a time: a clear connection, or one with TLS.
+namespace witness
+
+@derive(Copy)
+pub struct Gone {}
+
+pub struct Line { fd: std.os.Fd, conn: Option<tls.Conn>, rx: std.bytes.Bytes }
+
+priv fn send(mut l: Line, bytes: [u8]) needs { std.sys.Net, tls.Tls } fails { Gone } {
+    let .Some(c) = l.conn else { std.sys.Net.send(l.fd, bytes) ?? fail Gone {}; return }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + 16384, bytes.len())
+        let out = Vec.new<u8>()
+        tls.Tls.seal_pair(c, bytes[at..end], [], mut out) ?? fail Gone {}
+        std.sys.Net.send(l.fd, out) ?? fail Gone {}
+        at = end
+    }
+}
+
+/// More clear bytes, or false when the visitor has ended.
+priv fn hear(mut l: Line, mut plain: std.bytes.Bytes) -> bool needs { std.sys.Net, tls.Tls } {
+    while true {
+        let .Some(c) = l.conn else { return (std.sys.Net.recv_upto(l.fd, mut plain, 65536) ?? 0) > 0 }
+        let from = std.mem.replace<std.bytes.Bytes>(mut l.rx, std.bytes.Bytes.new()).into_vec()
+        let clear = std.mem.replace<std.bytes.Bytes>(mut plain, std.bytes.Bytes.new()).into_vec()
+        let out = Vec.new<u8>()
+        let got: Result<tls.Opened, tls.Error> = try tls.Tls.open_record(c, mut from, mut clear, mut out)
+        l.rx = std.bytes.Bytes.from_vec(move from)
+        plain = std.bytes.Bytes.from_vec(move clear)
+        match got {
+            .Ok(.Data) => return true,
+            .Ok(.Handled) => (),
+            .Ok(.NeedMore) => if (std.sys.Net.recv_upto(l.fd, mut l.rx, 65536) ?? 0) == 0 { return false },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn protect(mut l: Line, server: tls.Server) needs { std.sys.Net, std.sys.Random, tls.Tls } fails { Gone } {
+    let seed = std.sys.Random.bytes(32) ?? fail Gone {}
+    let opened = tls.Tls.accept(server, tls.array32(seed)) ?? fail Gone {}
+    let old = std.mem.replace<Option<tls.Conn>>(mut l.conn, .Some(move opened))
+    if move old is .Some(c) { tls.Tls.close(move c) }
+    while true {
+        let .Some(c) = l.conn else { fail Gone {} }
+        let from = std.mem.replace<std.bytes.Bytes>(mut l.rx, std.bytes.Bytes.new()).into_vec()
+        let out = Vec.new<u8>()
+        let now: Result<tls.Step, tls.Error> = try tls.Tls.step(c, mut from, mut out)
+        l.rx = std.bytes.Bytes.from_vec(move from)
+        std.sys.Net.send(l.fd, out) ?? fail Gone {}
+        match now {
+            .Ok(.NeedMore) => if (std.sys.Net.recv_upto(l.fd, mut l.rx, 65536) ?? 0) == 0 { fail Gone {} },
+            .Ok(_) => return,
+            .Err(_) => fail Gone {},
+        }
+    }
+}
+
+/// `rude` leaves without the goodbye that TLS wants.
+priv fn leave(move l: Line, rude: bool) needs { std.sys.Net, tls.Tls } {
+    let Line { fd, conn, .. } = move l
+    if move conn is .Some(c) {
+        let out = Vec.new<u8>()
+        if rude { tls.Tls.close(move c) } else if tls.Tls.close_notify(move c, mut out) { std.sys.Net.send(fd, out) ?? () }
+    }
+    // Hear the visitor out: closing on unread bytes would destroy the answer.
+    std.sys.Net.shutdown_write(fd) ?? ()
+    let rest = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut rest, 65536) ?? 0) > 0 { rest.clear() }
+    std.sys.Net.close_quiet(move fd)
+}
+
+// --- certificates, new at each start ---
+
+pub struct Papers { ca: Vec<u8>, key: [u8; 32] }
+
+priv fn random32() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } { tls.array32(std.sys.Random.bytes(32)?) }
+
+priv fn serial() -> [u8; 16] needs { std.sys.Random } fails { std.os.Errno } {
+    let out: [u8; 16] = [0; 16]
+    let from = std.sys.Random.bytes(16)?
+    for i in 0..16 { out[i] = from[i] }
+    out[0] = (out[0] & 0x3f) | 0x40
+    out
+}
+
+priv fn days(now: std.time.Timestamp, from: i64, to: i64) -> tls.CertValidity {
+    let day: i64 = 86_400_000_000_000
+    tls.CertValidity { not_before: std.time.Timestamp { ns: now.ns + from * day }, not_after: std.time.Timestamp { ns: now.ns + to * day } }
+}
+
+priv fn authority(now: std.time.Timestamp) -> Papers needs { std.sys.Random } fails { std.os.Errno, tls.CertWriteError } {
+    let key = random32()?
+    let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "Blood Studio witness", key, serial: serial()?, validity: days(now, -30, 30) })?
+    Papers { ca, key }
+}
+
+/// A server that shows a certificate for `host`, signed by `by`.
+priv fn server(by: Papers, host: str, when: tls.CertValidity) -> tls.Server needs { std.sys.Random, tls.Tls } fails { std.os.Errno, tls.CertWriteError, tls.ServerConfigError, tls.Error } {
+    let key = random32()?
+    let leaf = tls.cert_leaf_p256(host, when, by.ca, by.key, key, serial()?)?
+    // Only names of the DNS are asked for by the visitor, never an address.
+    let names: Vec<str> = if host.ends_with(".invalid") { [host.clone()] } else { [] }
+    let identity = tls.ServerIdentity.from_pem(tls.cert_pem(leaf), tls.p256_pkcs8_pem(key)?, names)?
+    tls.Tls.open_server(tls.ServerConfig { identities: [move identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+}

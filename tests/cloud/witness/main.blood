@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A complete fake Roblox Open Cloud for tests, on 127.0.0.1 only, in Blood.
+//   witness PLACE.rbxl [PORT] [PLACE_ID]
+// The first line printed is its HTTP address, the second its HTTPS address, the
+// third the file of the authority that signs its certificates. README.md has
+// the files it keeps and the /_test/ controls.
+namespace witness
+
+@derive(std.Json)
+pub struct Fault {
+    method: Option<str> = Option.None, path: Option<str> = Option.None, times: Option<u64> = Option.None, skip: Option<u64> = Option.None,
+    status: Option<u64> = Option.None, headers: Option<std.json.Value> = Option.None, body: Option<str> = Option.None,
+    wait: Option<f64> = Option.None, cut: Option<bool> = Option.None, apply: Option<bool> = Option.None,
+    /// The whole answer, sign by sign.
+    raw: Option<str> = Option.None,
+    /// Answer once the head is there, before the body.
+    early: Option<bool> = Option.None,
+    /// Leave without the goodbye of TLS.
+    rude: Option<bool> = Option.None,
+}
+
+@derive(std.Json)
+pub struct Settings { polls: Option<u64> = Option.None, operationError: Option<str> = Option.None, certificate: Option<str> = Option.None, tunnel: Option<bool> = Option.None }
+
+@derive(std.Json)
+pub struct Seen { host: str, key: bool, method: str, path: str, size: u64, tls: bool }
+
+pub struct Desk { shop: Shop, seen: Vec<Seen>, faults: Vec<Fault>, certificate: str, tunnel: bool }
+
+priv fn Desk.fault(mut d: Desk, a: Asked) -> Option<Fault> {
+    for i in 0..d.faults.len() {
+        let f = d.faults[i].clone()
+        if (f.method ?? a.method) != a.method || !a.path.starts_with(f.path ?? "/") { continue }
+        if (f.skip ?? 0) > 0 { d.faults[i].skip = .Some((f.skip ?? 0) - 1); continue }
+        let left = (f.times ?? 1) - 1
+        if left == 0 { let _ = d.faults.remove(i) ?? return .None } else { d.faults[i].times = .Some(left) }
+        return .Some(f)
+    }
+    .None
+}
+
+priv fn Desk.control(mut d: Desk, a: Asked) -> Answer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ok = json(200, "{\"ok\":true}")
+    if a.path == "/_test/log" {
+        let out = json(200, std.json.encode(d.seen))
+        if a.method == "DELETE" { d.seen = [] }
+        return out
+    }
+    if a.path == "/_test/state" { return json(200, std.json.encode(d.shop.state)) }
+    if a.path == "/_test/reset" {
+        d.seen = []; d.faults = []; d.certificate = ""; d.tunnel = false
+        d.shop.polls = 1; d.shop.operationError = ""
+        return ok
+    }
+    if a.path == "/_test/config" {
+        let s = std.json.decode_bytes<Settings>(a.body) ?? return refuse(400, "INVALID_ARGUMENT", "Unknown setting.")
+        if s.polls is .Some(n) { d.shop.polls = n }
+        if s.operationError is .Some(text) { d.shop.operationError = text.clone() }
+        if s.certificate is .Some(text) { d.certificate = text.clone() }
+        if s.tunnel is .Some(yes) { d.tunnel = yes }
+        return ok
+    }
+    if a.path == "/_test/fault" {
+        d.faults.push(std.json.decode_bytes<Fault>(a.body) ?? return refuse(400, "INVALID_ARGUMENT", "Unknown fault."))
+        return ok
+    }
+    if a.path == "/_test/edit" {
+        // Someone else saves from Roblox Studio.
+        let wanted = param(a.query, "place")
+        let i = d.shop.at(if wanted.is_empty() { d.shop.main } else { wanted }) ?? return refuse(404, "NOT_FOUND", "Place not found.")
+        let version = d.shop.add(i, a.body, param(a.query, "published") != "false")?
+        return json(200, "{\"version\":${version.number}}")
+    }
+    refuse(404, "NOT_FOUND", "Unknown control.")
+}
+
+priv fn bytes_of(a: Answer, kept: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 ${a.status} Answer\r\n${a.fields}content-length: ${a.body.len()}\r\nconnection: close\r\n\r\n")
+    out.push_bytes(a.body.view_of()[0..kept])
+    out
+}
+
+/// The head of the next request, and the start of its body in `plain`.
+priv fn head_of(mut l: Line, mut plain: std.bytes.Bytes) -> str needs { std.sys.Net, tls.Tls } fails { Gone } {
+    while true {
+        let end = std.bytes.find(plain, 0, plain.len(), "\r\n\r\n")
+        if end < plain.len() {
+            let head = std.text.from_utf8_lossy(plain.view_of()[0..end])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(plain.view_of()[end + 4..plain.len()])
+            plain = rest
+            return head
+        }
+        if plain.len() > 100_000 || !hear(mut l, mut plain) { fail Gone {} }
+    }
+    fail Gone {}
+}
+
+/// One visit. True when it must end rudely.
+priv fn Desk.visit(mut d: Desk, mut l: Line, origin: str, certs: Certs) -> bool needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Fs, tls.Tls } fails { Gone, std.sys.IoError } {
+    let plain = std.bytes.Bytes.new()
+    let secure = l.conn.is_some()
+    while true {
+        let head = head_of(mut l, mut plain)?
+        let first = head.split("\r\n")[0].split(" ")
+        if first.len() != 3 { fail Gone {} }
+        let mark = first[1].find("?") catch { std.NotFound => first[1].len() }
+        let a = Asked { method: first[0].clone(), path: first[1][0..mark].clone(), query: if mark < first[1].len() { first[1][mark + 1..first[1].len()].clone() } else { "" }, head, body: std.bytes.Bytes.new() }
+        let size = std.num.parse_u64(field(a.head, "content-length")) ?? 0
+        let control = a.path.starts_with("/_test/")
+        let fault: Option<Fault> = if control || a.method == "CONNECT" { .None } else { d.fault(a) }
+        let early = if fault is .Some(f) { f.early ?? false } else { false }
+        if !early {
+            if std.text.lower(field(a.head, "expect")) == "100-continue" { send(mut l, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n"))? }
+            while plain.len() < size { if !hear(mut l, mut plain) { fail Gone {} } }
+            a.body = std.mem.replace<std.bytes.Bytes>(mut plain, std.bytes.Bytes.new())
+        }
+        if control { send(mut l, bytes_all(d.control(a)?))?; return false }
+        d.seen.push(Seen { host: field(a.head, "host"), key: !field(a.head, "x-api-key").is_empty(), method: a.method.clone(), path: a.path.clone(), size, tls: secure || l.conn.is_some() })
+        if a.method == "CONNECT" {
+            // Used as an HTTPS proxy: nothing ever leaves this machine.
+            if !d.tunnel { send(mut l, bytes_all(Answer { status: 403, fields: "", body: [] }))?; return false }
+            send(mut l, std.bytes.of_str("HTTP/1.1 200 Ready\r\n\r\n"))?
+            protect_as(mut l, certs, d.certificate)?
+            continue
+        }
+        let .Some(f) = fault else { send(mut l, bytes_all(d.shop.route(a, origin)?))?; return false }
+        if f.wait is .Some(s) { std.sys.Clock.sleep(std.time.millis((s * 1000.0).to_i64())) }
+        let cut = f.cut ?? false
+        let real = if cut || (f.apply ?? false) { d.shop.route(a, origin)? } else { Answer { status: 200, fields: "", body: [] } }
+        if f.raw is .Some(text) { send(mut l, std.bytes.of_str(text))?; return f.rude ?? false }
+        if cut { send(mut l, bytes_of(real, real.body.len() / 2))?; return f.rude ?? false }
+        if f.status is .Some(n) { real.status = n }
+        if f.headers is .Some(.Object { keys, values }) {
+            real.fields = ""
+            for i in 0..keys.len() { real.fields.push("${keys[i]}: ${values[i].as_str() ?? ""}\r\n") }
+        }
+        if f.body is .Some(text) { real.body = std.bytes.of_str(text) }
+        send(mut l, bytes_all(real))?
+        return f.rude ?? false
+    }
+    false
+}
+
+priv fn bytes_all(a: Answer) -> std.bytes.Bytes { bytes_of(a, a.body.len()) }
+
+/// What a server can show: a good certificate, and four that must be refused.
+pub struct Certs { good: tls.Server, expired: tls.Server, future: tls.Server, other: tls.Server, stranger: tls.Server, named: tls.Server }
+
+priv fn protect_as(mut l: Line, c: Certs, name: str) needs { std.sys.Net, std.sys.Random, tls.Tls } fails { Gone } {
+    if name == "expired" { protect(mut l, c.expired)? }
+    else if name == "future" { protect(mut l, c.future)? }
+    else if name == "other" { protect(mut l, c.other)? }
+    else if name == "stranger" { protect(mut l, c.stranger)? }
+    else if name == "named" { protect(mut l, c.named)? }
+    else { protect(mut l, c.good)? }
+}
+
+priv fn forget(move c: Certs) needs { tls.Tls } {
+    let Certs { good, expired, future, other, stranger, named } = move c
+    tls.Tls.close_server(move good)
+    tls.Tls.close_server(move expired)
+    tls.Tls.close_server(move future)
+    tls.Tls.close_server(move other)
+    tls.Tls.close_server(move stranger)
+    tls.Tls.close_server(move named)
+}
+
+priv fn listening(port: u16) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    let real = std.sys.Net.local_port(fd) catch { e => { std.sys.Net.close_quiet(move fd); fail e } }
+    (fd, real)
+}
+
+/// Visitors, one after the other, until nobody comes for `idle` seconds (0: for ever).
+priv fn serve(mut d: Desk, certs: Certs, clear: std.os.Fd, clear_url: str, safe: std.os.Fd, safe_url: str, idle: u64) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Fs, tls.Tls } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, clear.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poll, safe.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events = Vec.new<std.sys.PollEvent>()
+    while true {
+        let n = std.sys.Poll.wait(mut poll, mut events, if idle == 0 { .None } else { .Some(idle * 1_000_000_000) })?
+        if n == 0 && idle > 0 && !poll.was_interrupted() { return }
+        for e in events {
+            let secure = e.token.raw == 1
+            let fd = try { if secure { std.sys.Net.accept(safe)? } else { std.sys.Net.accept(clear)? } } catch { std.sys.IoError { .. } => continue }
+            let l = Line { fd, conn: .None, rx: std.bytes.Bytes.new() }
+            let rude = try {
+                if secure { protect_as(mut l, certs, d.certificate)? }
+                d.visit(mut l, if secure { safe_url } else { clear_url }, certs)?
+            } catch { Gone {} => true, std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("witness: $path: $kind"); true } }
+            leave(move l, rude)
+        }
+    }
+}
+
+priv fn open_all(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Fs, tls.Tls } fails { std.sys.IoError, std.os.Errno, tls.CertWriteError, tls.ServerConfigError, tls.Error } {
+    let port = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+    let shop = open_shop(args[0], if args.len() > 2 { args[2] } else { "123456" }, std.sys.Env.var("FAKE_ROBLOX_KEY") ?? "fake-key")?
+    let now = std.sys.Clock.wall()
+    let us = authority(now)?
+    let them = authority(now)?
+    let valid = days(now, -1, 10)
+    let certs = Certs {
+        good: server(us, "127.0.0.1", valid)?, expired: server(us, "127.0.0.1", days(now, -20, -10))?, future: server(us, "127.0.0.1", days(now, 10, 20))?,
+        other: server(us, "127.0.0.2", valid)?, stranger: server(them, "127.0.0.1", valid)?, named: server(us, "maison.invalid", valid)?,
+    }
+    defer forget(move certs)
+    let ca = "${args[0]}.versions/authority.pem"
+    std.sys.Fs.write(ca, tls.cert_pem(us.ca))?
+    let (clear, clear_port) = listening(port.to_u16())?
+    defer std.sys.Net.close_quiet(move clear)
+    let (safe, safe_port) = listening(0)?
+    defer std.sys.Net.close_quiet(move safe)
+    let clear_url = "http://127.0.0.1:$clear_port"
+    let safe_url = "https://127.0.0.1:$safe_port"
+    std.sys.Stdio.write_out("$clear_url\n$safe_url\n$ca\n")?
+    let desk = Desk { shop, seen: [], faults: [], certificate: "", tunnel: false }
+    serve(mut desk, certs, clear, clear_url, safe, safe_url, std.num.parse_u64(std.sys.Env.var("WITNESS_IDLE") ?? "0") ?? 0)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.Unaudited } {
+        let args = std.os.args()
+        if args.is_empty() { std.sys.Stdio.eprintln("usage: witness PLACE.rbxl [PORT] [PLACE_ID]"); return 2 }
+        try { open_all(args)?; 0u8 } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("witness: $path: $kind"); 1 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("witness: error $code"); 1 },
+            _ => { std.sys.Stdio.eprintln("witness: the certificates could not be made"); 1 },
+        }
+    }
+}
