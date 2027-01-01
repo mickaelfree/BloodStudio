@@ -4,6 +4,22 @@
 
 **Résultat : `make check` est rouge, donc `make test` aussi.** Un essai est faux à chaque fois (défaut 1), deux dépassent 30 s quand toute la suite tourne (défaut 4), un est instable (défaut 5). Tout le reste passe.
 
+## Rejoué sur la base suivante
+
+Après la fusion de `3f8b8d9`, studio reconstruit, chaque défaut a été relancé. Les suites entières ne l'ont pas été : le tableau ci-dessous vaut pour `851c22e`.
+
+| Défaut | Sur `3f8b8d9` |
+| --- | --- |
+| 1, 3, 6, 7 | toujours là ; 3 touche aussi les nouveaux kits `clients`, `nuit` et `tours` |
+| 2 | corrigé pour `studio theme` (0 fichier changé après l'arrêt, 6 sur 6) ; **reste** pour `studio plan usine` |
+| 4 | pire : `plan.a page of ideas…` prend 38 s et `plan.a factory that is killed goes on…` 31 s, avec deux autres essais à côté |
+| 5 | revenu, même message |
+| 8 | le refus de `--online` est toujours là ; le reste n'a pas été rejoué |
+| 9 | pas rejoué |
+| 10 | corrigé dans `lang` et `stats` ; `plan` pas rejoué |
+
+Les numéros de ligne plus bas sont ceux de `851c22e`.
+
 Les cibles de `make` ont été jouées morceau par morceau, pas d'un seul appel. Les durées sont des ordres de grandeur : deux morceaux tournaient souvent ensemble, et la suite VM partageait la machine avec d'autres essais.
 
 ## Le tableau
@@ -64,8 +80,8 @@ Donc 17 essais sur 24 sont ignorés par `make test` sans raison sur cette machin
 
 **4. Deux essais trop près de la limite de 30 s.** `plan.a page of ideas gives tasks and good games` (22,5 s au calme) et `balance.simulateur: the same sums with charges…` (12 s au calme) dépassent dans la suite native lancée presque seule.
 
-**5. `desk.what others publish on Git comes by itself…` instable.** Raté une fois, puis 8 fois bon, dont 4 sur une machine chargée : je n'ai pas su le refaire à volonté.
-- Le message du raté montre que le pont est bien arrivé (701 objets) avec la mauvaise phrase.
+**5. `desk.what others publish on Git comes by itself…` instable.** Raté deux fois, à chaque fois au milieu d'une suite ; bon 9 fois lancé seul ou presque, dont 4 sur une machine chargée : je n'ai pas su le refaire à volonté.
+- Le message des deux ratés montre que le pont est bien arrivé (701 objets) avec la mauvaise phrase.
 - Cause probable, lue dans le code : deux chemins voient le même changement. Si `Desk.watch` (`studio/desk/desk.blood:226`) relit le jeu avant la réponse de Git, `Desk.heard_git` (`studio/desk/workshop.blood:182`) ne trouve plus rien de neuf et ne dit pas « Le travail des autres est arrivé ».
 
 **6. `studio swarm` accepte une tâche active qui n'existe pas.** `studio swarm . 100 gardee` (faute de frappe) répond `ok`, et `garde` est de nouveau dans `launch` : deux agents sur la même tâche.
