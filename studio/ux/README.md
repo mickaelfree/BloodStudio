@@ -13,7 +13,7 @@ build/bloodstudio-ux DOSSIER --touches [--json] [--kit NOM,NOM]   les touches et
 bash tests/studio_ux.sh [DOSSIER]                             les épreuves ; images dans DOSSIER
 ```
 
-Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"ok":false` dans le JSON : au moins un défaut grave.
+Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts ; 1 : un état ou un appareil n'a pas pu être contrôlé, le reste est rendu. `"ok":false` dans le JSON : au moins un défaut grave.
 
 | Fichier | Rôle |
 | --- | --- |
@@ -24,6 +24,7 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 | `places.blood` | les boutons de deux écrans au même endroit, et une place libre |
 | `measure.blood` `checks.blood` | texte, contraste, règles |
 | `source.blood` `fix.blood` | où un élément est écrit, et les corrections |
+| `broken.blood` | un état qui s'est arrêté, une taille qui n'est pas un nombre |
 | `seen.blood` | les écrans qui existent, ceux jamais vus et ce qui les ouvre |
 | `draw.blood` `report.blood` | images, texte, JSON, page |
 | `touches_tests.blood` | tous les kits ensemble, chaque correction essayée, aucune alerte sur les jeux de `tests/game` |
@@ -91,11 +92,15 @@ Sur la télé, chaque écran est parcouru depuis son bouton choisi, ou le plus e
 | État | Ce que la partie fait |
 | --- | --- |
 | chargé | rien de plus |
-| `vide` | scores à 0, et à 0 aussi les attributs d'au moins 20 |
+| `vide` | scores à 0, et à 0 aussi les attributs d'au moins 20 qui ne sont pas une limite (`SacPlaces`, `MaxVie`, `Vitesse`…) |
 | `plein` | les mêmes à 987 654 321 987 |
 | `erreur` | `DataStoreService` échoue à chaque appel |
 | `coupe` | après l'arrivée, plus aucun message ne passe entre le joueur et le serveur |
 | `double` | chaque texte d'au moins deux lettres est écrit deux fois |
+
+Un état qui s'arrête n'emporte pas les autres : il est nommé en haut du rapport (`pas_controles` en JSON) avec l'élément dessiné, le fichier et la ligne du jeu, et la commande qui le refait. Jamais un numéro de ligne du simulateur.
+
+`état.nombre` : une taille ou une place qui n'est pas un nombre (0 / 0). Roblox cache l'élément sans le dire ; le rapport donne la ligne qui divise.
 
 Deux règles leur sont propres : `état.coupé`, une demande sans réponse que rien n'explique dix secondes après, et `état.erreur`, une sauvegarde en panne que nul écran ne dit. `état.vide`, une liste vide sans un mot, vaut partout. « Doublé » est une épreuve dure : une traduction allonge rarement de plus de la moitié.
 
