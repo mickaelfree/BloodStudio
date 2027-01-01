@@ -62,6 +62,7 @@ render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-de
 | `gl.blood` | Les appels de dessin, et qui y répond : la carte ou le processeur. |
 | `soft.blood` | Le processeur : images, triangles, profondeur, mélange des couleurs, bandes partagées entre les cœurs. |
 | `soft_shade.blood`, `soft_cover.blood` | Les calculs de `shader.blood` et `after.blood`, en Blood. Un changement dans l'un va dans l'autre. |
+| `font.blood` | Les lettres : contours TrueType, surface couverte, distances. `studio/paint` et `studio/film` s'en servent. |
 | `maps.blood` | Pour chaque point, quel objet et à quelle distance. |
 | `card.blood` | La carte, sans C : les fonctions d'OpenGL 3.3 appelées par leur adresse. |
 | `gl.c` | Le même travail pour une fenêtre (`studio/view`, `render.Gl`), qui a déjà son contexte OpenGL, aussi en OpenGL ES 3.0. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |

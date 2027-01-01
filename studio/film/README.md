@@ -69,7 +69,7 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 
 Blood seul, sans pango, cairo ni OpenGL : le programme ne lie que la bibliothèque C. Le processeur dessine, sur tous les cœurs. `BLOODSTUDIO_ENGINE=gpu` demande la carte graphique ; les prises d'un moteur ne servent pas à l'autre.
 
-`screen.blood` lit le paquet de `studio/panels`, celui que la fenêtre dessine avec `paint.h`, et prend les contours et le remplissage de `studio/paint`. Un changement dans l'un va dans l'autre. Les différences voulues avec l'ancien dessin :
+`screen.blood` lit le paquet de `studio/panels`, celui que la fenêtre dessine avec `paint.h`, et prend ses contours dans `studio/render/font.blood`, comme `studio/paint`. Un changement dans `paint.h` va dans `screen.blood`, et inversement. Les différences voulues avec l'ancien dessin :
 
 - les lettres sont posées à leur vraie place ; pango arrondissait chaque largeur au point entier de l'écran du joueur, d'où une ligne parfois coupée un mot plus tôt ou plus tard ;
 - un mot coupé parce qu'il est trop long ne reçoit pas de tiret, comme dans Roblox ;
@@ -81,12 +81,12 @@ Mesuré sur quatre cœurs, 1er janvier 2027, l'ancien avec la carte simulée par
 
 | | avant | maintenant | `gpu` |
 | --- | --- | --- | --- |
-| CoinRush, 1920 x 1080 | 165 ms | 218 ms | GPU1 ms |
-| CoinRush, `--rapide` | 27 ms | 37 ms | GPU2 ms |
-| RoyaumeMine avec sa boutique, 1920 x 1080 | 254 ms | 358 ms | GPU3 ms |
-| la même, `--rapide` | 39 ms | 62 ms | GPU4 ms |
+| CoinRush, 1920 x 1080 | 165 ms | 218 ms | 166 ms |
+| CoinRush, `--rapide` | 27 ms | 37 ms | 26 ms |
+| RoyaumeMine avec sa boutique, 1920 x 1080 | 254 ms | 358 ms | 255 ms |
+| la même, `--rapide` | 39 ms | 62 ms | 38 ms |
 
-Mesa calcule huit points à la fois, `studio/render` un seul. Une vraie carte n'a pas été essayée.
+Le film entier de 15 s en `--rapide` : 23 s avant, 29 s maintenant. Mesa calcule huit points à la fois, `studio/render` un seul. Une vraie carte n'a pas été essayée.
 
 ## La vidéo
 
