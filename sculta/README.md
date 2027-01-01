@@ -56,6 +56,8 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `def f(a, b=1) = ...`, `[f(i) for i in range(5) if i != 2]`, `x if a > b else y`, `rand(low, high, i)` | rules and repeats |
 | `paint(size=1024, seed=1, strokes=1, edges=1, dark=1, shade=1, grain=1, scale=1)` | how strong the brush is |
 
+`inst(_Rock, at=[...], rot=, scale=, name="rock", group="Hut")` puts one shape in many places. `make` writes that shape once, with its pictures, and `NAME.json` lists each copy in `pieces` with its `turn` (where its X, Y and Z go) and its `scale`: in Roblox they have one mesh number and one set of pictures. 50 stones weigh 27 KB in a GLB instead of 1.2 MB. Each copy is a MeshPart with its own collision boxes, so a hundred small bolts cost more than one shape: `merge(inst(...))` makes one of them. `group=` names the piece that holds them; without it they stand alone.
+
 Faces by name are those of Sculta 0.6.0: `top` is every face that looks up, `max_z` only the highest one.
 
 Names that start with `_` stay hidden. A mistake is given with its line. Lengths are studs, X to the right, Z up, the front towards -Y.

@@ -19,7 +19,7 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 | `bevel` and its 20 ways to choose sides | yes | done; too wide, it is made narrower and said. Missing: a third bevel on a rim that two others took away | `bevel_tests` |
 | `mat` with light, glass, two sides; `vcolor`; `box_uv unwrap` | yes | done | `paint_tests` |
 | `tangents`, `decal_anchor`, `intent`, `camera light sun` | no: Roblox makes its tangents, its decals and its lights | read, and left aside | `words` |
-| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Missing: copies share no shape, 50 stones weigh 1.2 MB in a GLB and 27 KB there, and `make` joins them in one object. A path `house/roof` becomes one name, `house_roof`: a game has one level of objects. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
+| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Copies share one shape: 50 stones weigh 27 304 bytes in a GLB, 27 324 there. A path `house/roof` becomes one name, `house_roof`: a game has one level of objects. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
 | Questions: `clearance section volume grounded connected swing_clear slide_clear features` | yes: a door that turns, a wheel that touches | done | `original_tests` |
 | `lint`, thin walls, pieces that float or go through each other | yes | done | `lint`, `--critique` |
 | `render` from any side, in wires, cut in half, with a ruler; `draw` | yes | done | `preview_tests`, the picture above |
