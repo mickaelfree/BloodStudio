@@ -777,7 +777,7 @@ echo "ok   the kit pets in our screen, and a second visit"
 # wears nothing it does not own.
 all() {
 local g="$tmp/All"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
-for file in "$root"/kits/*/kit.txt; do "$studio" add "$g" "$(basename "$(dirname "$file")")" >/dev/null; done
+for file in "$root"/kits/*/kit.txt; do word="$(basename "$(dirname "$file")")"; [[ "$word" == sac ]] || "$studio" add "$g" "$word" >/dev/null; done
 rm -f "$g"/play/*
 for word in boutique invocation inventaire barre recompense reglages; do "$styles" "$g" grimoire "$word" >/dev/null || stop "$word is not added beside the others"; done
 sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
@@ -880,13 +880,17 @@ wait 3
 expect-text Ana Compagnons.Revelation.Scene.Suite Touche pour continuer
 PLAY
 "$studio" play "$g" >"$tmp/every.out" || stop "every screen with every kit" "$tmp/every.out"
-# These kits do what our screens do: a game takes one or the other.
-for word in echange quetes; do
+# These kits do what our screens do, or show a screen of the same name (Sac): a game takes one or the other.
+for word in echange quetes sac; do
   "$studio" add "$g" $word >"$tmp/every.out" 2>&1 && stop "the kit $word beside our screen" "$tmp/every.out"
   grep -q 'Nothing was changed' "$tmp/every.out" || stop "the kit $word is refused without a word" "$tmp/every.out"
 done
+grep -q 'studio theme changes its style' "$tmp/every.out" || stop "the kit sac is refused without the other way" "$tmp/every.out"
+"$studio" new "$tmp/Bag" >/dev/null; "$studio" add "$tmp/Bag" sac >/dev/null
+"$styles" "$tmp/Bag" pirate inventaire >"$tmp/every.out" 2>&1 && stop "our bag beside the kit sac" "$tmp/every.out"
+grep -q 'screen of the kit sac.*studio theme' "$tmp/every.out" || stop "our bag is refused without the other way" "$tmp/every.out"
 for file in "$root"/kits/*/kit.txt; do
-  word="$(basename "$(dirname "$file")")"; case "$word" in echange | quetes) continue;; esac
+  word="$(basename "$(dirname "$file")")"; case "$word" in echange | quetes | sac) continue;; esac
   "$studio" add "$g" "$word" >"$tmp/every.out" 2>&1 || stop "the kit $word beside every screen" "$tmp/every.out"
 done; rm -f "$g"/play/*
 # Two visits with all of it.
