@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The numbers of a square become points: Rec. ITU-T H.265, clause 8.6.
+namespace hevc
+
+priv const WAVE: [i32; 33] = [64, 90, 90, 90, 89, 88, 87, 85, 83, 82, 80, 78, 75, 73, 70, 67, 64, 61, 57, 54, 50, 46, 43, 38, 36, 31, 25, 22, 18, 13, 9, 4, 0]
+priv const SINES: [[i32; 4]; 4] = [[29, 55, 74, 84], [74, 74, 0, -74], [84, -29, -74, 55], [55, -84, 74, -29]]
+
+priv fn wave(k: u64, x: u64) -> i32 {
+    if k == 0 { return 64 }
+    let a = k * (2 * x + 1) % 128
+    if a > 64 { a = 128 - a }
+    if a > 32 { -WAVE[64 - a] } else { WAVE[a] }
+}
+
+// Two lines of the transform at once: line 2j in the low half of each number, and the next in the high one.
+@overflow(wrap)
+priv fn two(a: i32, b: i32) -> i32 { (a & 0xffff) | (b << 16) }
+
+priv fn waves(log: u64) -> [i32; 512] {
+    let t: [i32; 512] = [0; 512]
+    let n = 1u64 << log.to_u32()
+    for j in 0..n / 2 { for x in 0..n { t[j * 32 + x] = two(wave(2 * j * (32 / n), x), wave((2 * j + 1) * (32 / n), x)) } }
+    t
+}
+priv fn sines() -> [i32; 512] { let t: [i32; 512] = [0; 512]; for j in 0u64..2 { for x in 0u64..4 { t[j * 32 + x] = two(SINES[2 * j][x], SINES[2 * j + 1][x]) } }; t }
+
+priv const TABLES: [[i32; 512]; 5] = [waves(2), waves(3), waves(4), waves(5), sines()]
+priv const LEVEL: [i32; 6] = [40, 45, 51, 57, 64, 72]
+
+/// Places for the numbers on their way.
+pub struct Desk { pairs: Vec<i32>, half: Vec<i16> }
+pub fn Desk.new() -> Desk { Desk { pairs: Vec.filled<i32>(16 * 32, 0), half: Vec.filled<i16>(32 * 32 + 16, 0) } }
+
+/// The scales of a picture, spread: for each size and kind, 32 a side.
+pub fn Scales.spread(s: Scales) -> Vec<u8> {
+    let out = Vec.filled<u8>(24 * 1024, 16)
+    for size in 0u64..4 { for kind in 0u64..6 {
+        // The largest have one kind for light, and one more when it comes from the past.
+        let list = s.lists[size * 6 + (if size == 3 { kind / 3 * 3 } else { kind })]
+        let (log, n) = (if size == 0 { 2u64 } else { 3 }, 4u64 << size.to_u32())
+        let side = 1u64 << log.to_u32()
+        let i: u64 = 0
+        for sum in 0..side * 2 - 1 { for x in 0..=sum {
+            let y = sum - x
+            if x >= side || y >= side { continue }
+            let k = n / side
+            for dy in 0..k { for dx in 0..k { out[(size * 6 + kind) * 1024 + (y * k + dy) * 32 + x * k + dx] = list[i] } }
+            i += 1
+        } }
+        if size > 1 { out[(size * 6 + kind) * 1024] = s.first[size * 6 + (if size == 3 { kind / 3 * 3 } else { kind })] }
+    } }
+    out
+}
+
+@inline(always)
+priv fn held(v: i32) -> u8 { (if v < 0 { 0i32 } else if v > 255 { 255i32 } else { v }).to_u8() }
+@inline(always)
+priv fn held16(v: i32) -> i32 { if v < -32768 { -32768i32 } else if v > 32767 { 32767i32 } else { v } }
+
+@inline(always)
+priv fn as16(v: simd<i32, 8>) -> simd<i16, 16> { std.simd.i16x16.from_u8_bits(std.simd.i32x8.to_u8_bits(v)) }
+
+/// Adds what the numbers of a square say to the points of `out`, at `at`, whose rows are `step` long.
+@overflow(wrap)
+pub fn Desk.add(mut d: Desk, j: Job, numbers: [u32], scales: [u8], mut out: [u8], at: u64, step: u64) {
+    if j.count == 0 { return }
+    let (log, n) = (j.log.to_u64(), 1u64 << j.log.to_u32())
+    let all = numbers[j.from.to_u64()..j.from.to_u64() + j.count.to_u64()]
+    if j.kind == RAW_KIND {
+        for y in 0..n { for x in 0..n { out[at + y * step + x] = all[y * n + x].to_u8() } }
+        return
+    }
+    if j.kind == EXACT_KIND {
+        for v in all { let (x, y) = (((v >> 16) & 31).to_u64(), (v >> 21).to_u64()); let to = at + y * step + x; out[to] = held(out[to].to_i32() + v.to_u16().to_i16().to_i32()) }
+        return
+    }
+    let level = LEVEL[(j.qp % 6).to_u64()] << (j.qp / 6).to_i32()
+    let (shift, half) = (log.to_i32() + 3, 1i32 << (log.to_i32() + 2))
+    let kind = (log - 2) * 6 + (if j.way == MOVED { 3 } else { 0 }) + j.plane.to_u64()
+    let flat = scales.is_empty()
+    if j.kind == SKIP {
+        for v in all {
+            let (x, y) = (((v >> 16) & 31).to_u64(), (v >> 21).to_u64())
+            let m = if flat { 16 } else { scales[kind * 1024 + y * 32 + x].to_i32() }
+            let c = real(v.to_u16().to_i16(), level * m, half, shift)
+            let to = at + y * step + x
+            out[to] = held(out[to].to_i32() + ((c * 128 + 2048) >> 12))
+        }
+        return
+    }
+    if j.tall == 1 && j.wide == 1 && j.kind == PLAIN {
+        // Only the first one: the same for all points.
+        let c = real(all[0].to_u16().to_i16(), level * (if flat { 16 } else { scales[kind * 1024].to_i32() }), half, shift)
+        lift(mut out, at, step, n, ((held16((64 * c + 64) >> 7) * 64 + 2048) >> 12).to_i16())
+        return
+    }
+    let (tall, wide) = ((j.tall.to_u64() + 1) / 2, j.wide.to_u64())
+    for v in all {
+        let (x, y) = (((v >> 16) & 31).to_u64(), (v >> 21).to_u64())
+        let m = if flat { 16 } else { scales[kind * 1024 + y * 32 + x].to_i32() }
+        let c = real(v.to_u16().to_i16(), level * m, half, shift)
+        d.pairs[((y >> 1) * 32 + x) & 511] |= if y & 1 == 0 { c & 0xffff } else { c << 16 }
+    }
+    let t = TABLES[if j.kind == SINE { 4 } else { log - 2 }]
+    // Down, for the columns that have something; then across.
+    let round = std.simd.i32x8.splat(64)
+    for y in 0..n {
+        let x: u64 = 0
+        while x < wide {
+            let sum = round
+            for k in 0..tall { sum = sum + std.simd.i16x16.madd(as16(std.simd.i32x8.load_slice(d.pairs, k * 32 + x)), as16(std.simd.i32x8.splat(t[(k * 32 + y) & 511]))) }
+            let a = std.simd.i32x8.to_array(std.simd.i32x8.clamp(sum >> std.simd.i32x8.splat(7), -32768, 32767))
+            let to = d.half.slice_mut(y * 32 + x, y * 32 + x + 8)
+            for i in 0u64..8 { to[i] = a[i].to_i16() }
+            x += 8
+        }
+    }
+    for k in 0..tall { let row = d.pairs.slice_mut(k * 32, k * 32 + 32); for i in 0u64..32 { row[i] = 0 } }
+    let round = std.simd.i32x8.splat(2048)
+    let pairs = (wide + 1) / 2
+    // What is past the last column was not written.
+    if wide & 1 == 1 && wide & 7 != 0 { for y in 0..n { d.half[y * 32 + wide] = 0 } }
+    for y in 0..n {
+        let x: u64 = 0
+        while x < n {
+            let sum = round
+            for k in 0..pairs {
+                let c = two(d.half[(y * 32 + 2 * k) & 1023].to_i32(), d.half[(y * 32 + 2 * k + 1) & 1023].to_i32())
+                sum = sum + std.simd.i16x16.madd(as16(std.simd.i32x8.splat(c)), as16(std.simd.i32x8.load_slice(t, k * 32 + x)))
+            }
+            let a = std.simd.i32x8.to_array(sum >> std.simd.i32x8.splat(12))
+            let w = std.num.min(n - x, 8)
+            let to = at + y * step + x
+            if w == 8 { let b: [u8; 8] = [0; 8]; for i in 0u64..8 { b[i] = held(out[to + i].to_i32() + a[i]) }; std.bytes.store_u64_le_slice(mut out, to, std.bytes.load_u64_le(b, 0)) }
+            else { for i in 0..w { out[to + i] = held(out[to + i].to_i32() + a[i]) } }
+            x += 8
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn real(v: i16, scale: i32, half: i32, shift: i32) -> i32 {
+    // The product may not fit in 32 bits when a film is strange.
+    let p = (v.to_i64() * scale.to_i64() + half.to_i64()) >> shift.to_i64()
+    (if p < -32768 { -32768i64 } else if p > 32767 { 32767i64 } else { p }).to_i32()
+}
+
+@overflow(wrap)
+priv fn lift(mut out: [u8], at: u64, step: u64, n: u64, v: i16) {
+    if v == 0 { return }
+    if n >= 16 {
+        let up = std.simd.u8x16.splat(std.num.clamp(v, 0, 255).to_u8())
+        let down = std.simd.u8x16.splat(std.num.clamp(-v, 0, 255).to_u8())
+        for y in 0..n { let x: u64 = 0; while x < n {
+            let to = at + y * step + x
+            std.simd.u8x16.store_slice(std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(std.simd.u8x16.load_slice(out, to), up), down), mut out, to)
+            x += 16
+        } }
+        return
+    }
+    for y in 0..n { for x in 0..n { let to = at + y * step + x; out[to] = held(out[to].to_i32() + v.to_i32()) } }
+}

@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is said before the pictures: the description of the film, the settings
+// of its pictures, and the head of each slice. Rec. ITU-T H.265, clause 7.3.
+namespace hevc
+
+pub fn sorry(why: str) -> Sorry { Sorry { why: why.clone() } }
+priv fn torn() -> Sorry { sorry("la description de la vidéo est abîmée") }
+
+/// The most points a picture may have: 8192 x 4320, the largest the norm allows.
+pub const MOST_POINTS: u64 = 8192 * 4320
+
+/// Which past pictures are kept: how far each is, and if this picture looks at it.
+pub struct Near { before: Vec<(i32, bool)>, next: Vec<(i32, bool)> }
+
+/// The scales of a film or of its pictures: for each size and kind, 64 numbers
+/// in the order they are written (16 for the smallest), and the first one.
+pub struct Scales { lists: Vec<[u8; 64]>, first: [u8; 24] }
+
+/// The description of the film.
+pub struct Sequence {
+    w: u64, h: u64, hidden: [u64; 4], ctb: u64, min: u64, tb_min: u64, tb_max: u64, deep_inter: u64, deep_intra: u64,
+    poc_bits: u64, held: u64, late: u64, amp: bool, sao: bool, past_moves: bool, strong: bool,
+    raw: bool, raw_bits: [u64; 2], raw_min: u64, raw_max: u64, raw_calm: bool,
+    nears: Vec<Near>, far: bool, fars: Vec<(u32, bool)>, scales: Option<Scales>,
+    matrix: u8, full: bool,
+}
+
+/// The settings of a picture.
+pub struct Settings {
+    sequence: u64, parted: bool, hides: bool, extra: u64, signs: bool, first_table: bool, refs: [u64; 2], qp: i32, closed: bool, flat: bool,
+    steps: bool, step_depth: u64, tint: [i32; 2], slice_tint: bool, weighted: bool, weighted2: bool, exact: bool,
+    tiles: bool, waves: bool, cols: Vec<u64>, rows: Vec<u64>, even: bool, n_cols: u64, n_rows: u64, across_tiles: bool, across: bool,
+    smooth_said: bool, smooth_off: bool, beta: i32, tc: i32, scales: Option<Scales>, moves: bool, merge: u64, extended: bool,
+}
+
+/// How much a past picture counts: light, Cb, Cr.
+@derive(Copy)
+pub struct Weight { scale: [i32; 3], more: [i32; 3] }
+
+/// The head of a slice. A dependent slice takes that of the one before.
+pub struct Head {
+    first: bool, dependent: bool, at: u64, settings: u64, kind: u8, shown: bool, drop: bool,
+    poc_low: u32, near: Near, fars: Vec<(i32, bool, bool)>, past_moves: bool, sao: [bool; 2],
+    refs: [u64; 2], order: [Vec<u64>; 2], zero1: bool, table: bool, from0: bool, other: u64, merges: u64,
+    shift: [i32; 2], weights: [Vec<Weight>; 2], weighted: bool,
+    qp: i32, tint: [i32; 2], smooth_off: bool, beta: i32, tc: i32, across: bool,
+    // Filled when the past pictures are known: where each one is, its moment, and if it is kept for long.
+    who: [Vec<u64>; 2], poc: [[i32; 16]; 2], long: [[bool; 16]; 2], backward: bool,
+}
+
+pub const B: u8 = 0
+pub const P: u8 = 1
+pub const I: u8 = 2
+
+// ---- The description of the film ----
+
+// What the film asks of a reader: 88 bits, then those of its lighter versions.
+priv fn profile(mut b: Bits, layers: u64) -> u32 {
+    b.skip(3)
+    let kind = b.take(5)
+    let like = b.take(32)
+    b.skip(48)
+    b.skip(8)
+    let has = Vec.new<(bool, bool)>()
+    for _ in 0..layers { has.push((b.flag(), b.flag())) }
+    if layers > 0 { b.skip((8 - layers) * 2) }
+    for (a, l) in has { if a { b.skip(88) }; if l { b.skip(8) } }
+    // A profile that is not said may be read from those it goes with.
+    if kind == 0 { for i in 1u32..5 { if (like >> (31 - i)) & 1 == 1 { return i } } }
+    kind
+}
+
+priv fn near_set(mut b: Bits, at: u64, count: u64, known: Vec<Near>) -> Near fails { Sorry } {
+    let out = Near { before: [], next: [] }
+    if at > 0 && b.flag() {
+        let back = if at == count { b.ue().to_u64() + 1 } else { 1 }
+        if back > at { fail torn() }
+        let minus = b.flag()
+        let size = b.ue()
+        if size > 32767 { fail torn() }
+        let d = if minus { -(size.to_i32() + 1) } else { size.to_i32() + 1 }
+        let from = known[at - back]
+        let (n0, n1) = (from.before.len(), from.next.len())
+        let (used, keep) = (Vec.new<bool>(), Vec.new<bool>())
+        for _ in 0..n0 + n1 + 1 { let u = b.flag(); used.push(u); keep.push(if u { true } else { b.flag() }) }
+        for k in 0..n1 { let j = n1 - 1 - k; let v = from.next[j].0 + d; if v < 0 && keep[n0 + j] { out.before.push((v, used[n0 + j])) } }
+        if d < 0 && keep[n0 + n1] { out.before.push((d, used[n0 + n1])) }
+        for j in 0..n0 { let v = from.before[j].0 + d; if v < 0 && keep[j] { out.before.push((v, used[j])) } }
+        for k in 0..n0 { let j = n0 - 1 - k; let v = from.before[j].0 + d; if v > 0 && keep[j] { out.next.push((v, used[j])) } }
+        if d > 0 && keep[n0 + n1] { out.next.push((d, used[n0 + n1])) }
+        for j in 0..n1 { let v = from.next[j].0 + d; if v > 0 && keep[n0 + j] { out.next.push((v, used[n0 + j])) } }
+    } else {
+        let (n0, n1) = (b.ue().to_u64(), b.ue().to_u64())
+        if n0 > 16 || n1 > 16 { fail torn() }
+        let v: i32 = 0
+        for _ in 0..n0 { v -= std.num.min(b.ue(), 32767).to_i32() + 1; out.before.push((v, b.flag())) }
+        v = 0
+        for _ in 0..n1 { v += std.num.min(b.ue(), 32767).to_i32() + 1; out.next.push((v, b.flag())) }
+    }
+    if out.before.len() + out.next.len() > 16 { fail torn() }
+    out
+}
+
+priv const INTRA8: [u8; 64] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18, 17, 18, 18, 17, 18, 21, 19, 20, 21, 20, 19, 21, 24, 22, 22, 24,
+    24, 22, 22, 24, 25, 25, 27, 30, 27, 25, 25, 29, 31, 35, 35, 31, 29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88, 115]
+priv const INTER8: [u8; 64] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24,
+    24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 28, 28, 28, 28, 28, 28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71, 91]
+
+priv fn usual(size: u64, kind: u64) -> [u8; 64] { if size == 0 { [16; 64] } else if kind < 3 { INTRA8 } else { INTER8 } }
+
+pub fn Scales.usual() -> Scales {
+    let s = Scales { lists: [], first: [16; 24] }
+    for size in 0u64..4 { for kind in 0u64..6 { s.lists.push(usual(size, kind)) } }
+    s
+}
+
+priv fn Scales.read(mut b: Bits) -> Scales fails { Sorry } {
+    let s = Scales.usual()
+    for size in 0u64..4 {
+        let step: u64 = if size == 3 { 3 } else { 1 }
+        let kind: u64 = 0
+        while kind < 6 {
+            let at = size * 6 + kind
+            if !b.flag() {
+                let back = b.ue().to_u64() * step
+                if back > kind { fail torn() }
+                if back == 0 { s.lists[at] = usual(size, kind); s.first[at] = 16 } else { let old = s.lists[at - back]; s.lists[at] = old; s.first[at] = s.first[at - back] }
+            } else {
+                let next: i32 = 8
+                if size > 1 { next = b.se() + 8; if next < 1 || next > 255 { fail torn() }; s.first[at] = next.to_u8() }
+                for i in 0u64..(if size == 0 { 16 } else { 64 }) {
+                    let d = b.se()
+                    if d < -128 || d > 127 { fail torn() }
+                    next = (next + d + 256) % 256
+                    s.lists[at][i] = next.to_u8()
+                }
+            }
+            kind += step
+        }
+    }
+    s
+}
+
+// What a distant server would want to know: read to reach what follows.
+priv fn rhythm(mut b: Bits, common: bool, layers: u64) fails { Sorry } {
+    let (nal, vcl, pieces) = (false, false, false)
+    if common {
+        nal = b.flag(); vcl = b.flag()
+        if nal || vcl {
+            pieces = b.flag()
+            if pieces { b.skip(19) }
+            b.skip(8)
+            if pieces { b.skip(4) }
+            b.skip(15)
+        }
+    }
+    for _ in 0..layers + 1 {
+        let (low, count) = (false, 1u64)
+        let steady = b.flag()
+        if !steady { steady = b.flag() }
+        if steady { let _ = b.ue() } else { low = b.flag() }
+        if !low { count = b.ue().to_u64() + 1 }
+        if count > 32 { fail torn() }
+        for on in [nal, vcl] { if on { for _ in 0..count { let _ = b.ue(); let _ = b.ue(); if pieces { let _ = b.ue(); let _ = b.ue() }; b.skip(1) } } }
+    }
+}
+
+priv fn side(v: u32) -> u64 { std.num.min(v, 65535).to_u64() }
+
+/// Reads a unit of kind 33. Returns its number too.
+pub fn Sequence.read(unit: [u8]) -> (u64, Sequence) fails { Sorry } {
+    let b = Bits.unit(unit)
+    b.skip(4)
+    let layers = b.take(3).to_u64()
+    b.skip(1)
+    if layers > 6 { fail torn() }
+    let kind = profile(mut b, layers)
+    let id = b.ue().to_u64()
+    if id > 15 { fail torn() }
+    let colours = b.ue()
+    if colours != 1 {
+        fail sorry("cette vidéo HEVC est en ${if colours == 0 { "noir et blanc (4:0:0)" } else if colours == 2 { "4:2:2" } else { "4:4:4" }} : seul 4:2:0 est lu. Réglage à changer dans l'enregistreur : « 4:2:0 », « Main »")
+    }
+    let (w, h) = (side(b.ue()), side(b.ue()))
+    let hidden = [0u64; 4]
+    if b.flag() { for i in 0u64..4 { hidden[i] = side(b.ue()) * 2 } }
+    let (deep, deep2) = (b.ue() + 8, b.ue() + 8)
+    if deep != 8 || deep2 != 8 {
+        if deep > 16 || deep2 > 16 { fail torn() }
+        fail sorry("cette vidéo HEVC a $deep bits par couleur (profil « Main 10 » ou HDR) : seuls 8 bits sont lus. Sur un téléphone, couper « Vidéo HDR » dans les réglages de l'appareil photo, puis refaire ou réexporter")
+    }
+    let poc_bits = b.ue().to_u64() + 4
+    if poc_bits > 16 { fail torn() }
+    let each = b.flag()
+    let (held, late): (u64, u64) = (1, 0)
+    for _ in (if each { 0 } else { layers })..layers + 1 { held = b.ue().to_u64() + 1; late = b.ue().to_u64(); let _ = b.ue() }
+    let min = b.ue().to_u64() + 3
+    let ctb = b.ue().to_u64() + min
+    let tb_min = b.ue().to_u64() + 2
+    let tb_max = b.ue().to_u64() + tb_min
+    let (deep_inter, deep_intra) = (b.ue().to_u64(), b.ue().to_u64())
+    if held > 16 || late > 16 || ctb < 4 || ctb > 6 || min > ctb || tb_min >= min || tb_max > 5 || tb_max > ctb || deep_inter > ctb - tb_min || deep_intra > ctb - tb_min { fail torn() }
+    if w == 0 || h == 0 || w % (1u64 << min.to_u32()) != 0 || h % (1u64 << min.to_u32()) != 0 { fail torn() }
+    if w * h > MOST_POINTS || w > 16384 || h > 16384 { fail sorry("la vidéo fait ${w}x${h} points : plus que les 8192x4320 qui sont lus") }
+    if hidden[0] + hidden[1] >= w || hidden[2] + hidden[3] >= h { fail torn() }
+    let scales: Option<Scales> = .None
+    if b.flag() { scales = .Some(if b.flag() { Scales.read(mut b)? } else { Scales.usual() }) }
+    let (amp, sao, raw) = (b.flag(), b.flag(), b.flag())
+    let (raw_bits, raw_min, raw_max, raw_calm) = ([8u64, 8], 9u64, 9u64, false)
+    if raw {
+        raw_bits = [b.take(4).to_u64() + 1, b.take(4).to_u64() + 1]
+        raw_min = b.ue().to_u64() + 3; raw_max = b.ue().to_u64() + raw_min
+        raw_calm = b.flag()
+        if raw_bits[0] > 8 || raw_bits[1] > 8 || raw_max > 5 || raw_max > ctb || raw_min < min { fail torn() }
+    }
+    let count = b.ue().to_u64()
+    if count > 64 { fail torn() }
+    let nears = Vec.new<Near>()
+    for i in 0..count { let n = near_set(mut b, i, count, nears)?; nears.push(move n) }
+    let far = b.flag()
+    let fars = Vec.new<(u32, bool)>()
+    if far {
+        let n = b.ue()
+        if n > 32 { fail torn() }
+        for _ in 0..n { fars.push((b.take(poc_bits), b.flag())) }
+    }
+    let (past_moves, strong) = (b.flag(), b.flag())
+    let (matrix, full) = (2u8, false)
+    if b.flag() {
+        if b.flag() && b.take(8) == 255 { b.skip(32) }
+        if b.flag() { b.skip(1) }
+        if b.flag() { b.skip(3); full = b.flag(); if b.flag() { b.skip(16); matrix = b.take(8).to_u8() } }
+        if b.flag() { let _ = b.ue(); let _ = b.ue() }
+        b.skip(3)
+        if b.flag() { for _ in 0u64..4 { let _ = b.ue() } }
+        if b.flag() { b.skip(64); if b.flag() { let _ = b.ue() }; if b.flag() { rhythm(mut b, true, layers)? } }
+        if b.flag() { b.skip(3); for _ in 0u64..5 { let _ = b.ue() } }
+    }
+    let more = if b.flag() { b.take(8) } else { 0 }
+    if b.over() { fail torn() }
+    // The tools of the later editions change how a slice is read.
+    if more & 0x80 != 0 && b.take(9) != 0 { fail sorry("cette vidéo HEVC se sert des extensions du format (profil $kind) : seul le profil « Main » est lu") }
+    if more & 0x10 != 0 { fail sorry("cette vidéo HEVC se sert des outils d'écran (profil « SCC ») : seul le profil « Main » est lu") }
+    (id, Sequence {
+        w, h, hidden, ctb, min, tb_min, tb_max, deep_inter, deep_intra, poc_bits, held, late, amp, sao, past_moves, strong,
+        raw, raw_bits, raw_min, raw_max, raw_calm, nears: move nears, far, fars: move fars, scales: move scales, matrix, full,
+    })
+}
+
+/// Reads a unit of kind 34.
+pub fn Settings.read(unit: [u8]) -> (u64, Settings) fails { Sorry } {
+    let b = Bits.unit(unit)
+    let (id, sequence) = (b.ue().to_u64(), b.ue().to_u64())
+    if id > 63 || sequence > 15 { fail torn() }
+    let (parted, hides, extra, signs, first_table) = (b.flag(), b.flag(), b.take(3).to_u64(), b.flag(), b.flag())
+    let refs = [b.ue().to_u64() + 1, b.ue().to_u64() + 1]
+    let qp = b.se()
+    let (closed, flat, steps) = (b.flag(), b.flag(), b.flag())
+    let step_depth = if steps { b.ue().to_u64() } else { 0 }
+    let tint = [b.se(), b.se()]
+    let (slice_tint, weighted, weighted2, exact, tiles, waves) = (b.flag(), b.flag(), b.flag(), b.flag(), b.flag(), b.flag())
+    if refs[0] > 15 || refs[1] > 15 || qp < -26 || qp > 25 || step_depth > 3 || tint[0] < -12 || tint[0] > 12 || tint[1] < -12 || tint[1] > 12 { fail torn() }
+    let (cols, rows, even, across_tiles) = (Vec.new<u64>(), Vec.new<u64>(), true, true)
+    let (n_cols, n_rows): (u64, u64) = (1, 1)
+    if tiles {
+        n_cols = b.ue().to_u64() + 1; n_rows = b.ue().to_u64() + 1
+        if n_cols > 20 || n_rows > 22 { fail torn() }
+        even = b.flag()
+        if !even {
+            for _ in 1..n_cols { cols.push(side(b.ue()) + 1) }
+            for _ in 1..n_rows { rows.push(side(b.ue()) + 1) }
+        }
+        across_tiles = b.flag()
+    }
+    let across = b.flag()
+    let (smooth_said, smooth_off, beta, tc) = (false, false, 0i32, 0i32)
+    if b.flag() {
+        smooth_said = b.flag(); smooth_off = b.flag()
+        if !smooth_off { beta = b.se(); tc = b.se() }
+    }
+    if beta < -6 || beta > 6 || tc < -6 || tc > 6 { fail torn() }
+    let scales: Option<Scales> = .None
+    if b.flag() { scales = .Some(Scales.read(mut b)?) }
+    let moves = b.flag()
+    let merge = b.ue().to_u64() + 2
+    let extended = b.flag()
+    let more = if b.flag() { b.take(8) } else { 0 }
+    if merge > 6 || b.over() { fail torn() }
+    if more & 0x90 != 0 { fail sorry("cette vidéo HEVC se sert des extensions du format : seul le profil « Main » est lu") }
+    (id, Settings {
+        sequence, parted, hides, extra, signs, first_table, refs, qp: 26 + qp, closed, flat, steps, step_depth, tint, slice_tint, weighted, weighted2, exact,
+        tiles, waves, cols: move cols, rows: move rows, even, n_cols, n_rows, across_tiles, across, smooth_said, smooth_off, beta, tc, scales: move scales, moves, merge, extended,
+    })
+}
+
+// ---- The head of a slice ----
+
+// How many bits it takes to say one of `n` things.
+pub fn bits_for(n: u64) -> u64 { if n <= 1 { 0 } else { 64 - (n - 1).leading_zeros() } }
+
+/// Is this kind of unit a picture that needs no other?
+pub fn alone(kind: u8) -> bool { kind >= 16 && kind <= 23 }
+
+priv fn ruined() -> Sorry { sorry("l'en-tête d'une image est abîmé") }
+
+/// The settings a slice asks for, before the rest of its head is read.
+pub fn Head.asks(unit: [u8], kind: u8) -> (bool, u64) {
+    let b = Bits.unit(unit[0..std.num.min(unit.len(), 16)])
+    let first = b.flag()
+    if alone(kind) { b.skip(1) }
+    (first, b.ue().to_u64())
+}
+
+/// Reads the head of a slice. `b` is then at the first byte of its blocks.
+pub fn Head.read(mut b: Bits, kind: u8, s: Sequence, p: Settings) -> Head fails { Sorry } {
+    let h = Head {
+        first: b.flag(), dependent: false, at: 0, settings: 0, kind: I, shown: true, drop: false, poc_low: 0, near: Near { before: [], next: [] }, fars: [], past_moves: false, sao: [false; 2],
+        refs: [0; 2], order: [Vec.new<u64>(), Vec.new<u64>()], zero1: false, table: false, from0: true, other: 0, merges: 1, shift: [0; 2], weights: [Vec.new<Weight>(), Vec.new<Weight>()], weighted: false,
+        qp: p.qp, tint: [0; 2], smooth_off: p.smooth_off, beta: p.beta * 2, tc: p.tc * 2, across: p.across,
+        who: [Vec.new<u64>(), Vec.new<u64>()], poc: [[0; 16]; 2], long: [[false; 16]; 2], backward: false,
+    }
+    if alone(kind) { h.drop = b.flag() }
+    h.settings = b.ue().to_u64()
+    let side = 1u64 << s.ctb.to_u32()
+    let blocks = ((s.w + side - 1) >> s.ctb.to_u32()) * ((s.h + side - 1) >> s.ctb.to_u32())
+    if !h.first {
+        if p.parted { h.dependent = b.flag() }
+        h.at = b.take(bits_for(blocks)).to_u64()
+        if h.at == 0 || h.at >= blocks { fail ruined() }
+    }
+    if !h.dependent { h.own(mut b, kind, s, p)? }
+    if p.tiles || p.waves {
+        // Where each part begins is not needed: one ends where the next begins.
+        let n = b.ue().to_u64()
+        if n > blocks { fail ruined() }
+        if n > 0 { let wide = b.ue().to_u64() + 1; if wide > 32 { fail ruined() }; b.skip(n * wide) }
+    }
+    if p.extended { let n = b.ue().to_u64(); if n > 256 { fail ruined() }; b.skip(n * 8) }
+    b.close()
+    if b.over() { fail ruined() }
+    h
+}
+
+priv fn Head.own(mut h: Head, mut b: Bits, kind: u8, s: Sequence, p: Settings) fails { Sorry } {
+    b.skip(p.extra)
+    let k = b.ue()
+    if k > 2 || (k != 2 && kind is 19 | 20) { fail ruined() }
+    h.kind = k.to_u8()
+    if p.hides { h.shown = b.flag() }
+    if !(kind is 19 | 20) {
+        h.poc_low = b.take(s.poc_bits)
+        let n = s.nears.len()
+        if !b.flag() { h.near = near_set(mut b, n, n, s.nears)? }
+        else {
+            let i = if n > 1 { b.take(bits_for(n)).to_u64() } else { 0 }
+            if i >= n { fail ruined() }
+            h.near = s.nears[i].clone()
+        }
+        if s.far {
+            let known = if s.fars.is_empty() { 0 } else { b.ue().to_u64() }
+            let all = known + b.ue().to_u64()
+            if all > 33 || known > 32 { fail ruined() }
+            let msb: i32 = 0
+            for i in 0..all {
+                let (low, used) = if i < known { let j = b.take(bits_for(s.fars.len())).to_u64(); if j >= s.fars.len() { fail ruined() }; s.fars[j] } else { (b.take(s.poc_bits), b.flag()) }
+                let whole = b.flag()
+                if i == 0 || i == known { msb = 0 }
+                if whole { let d = b.ue(); if d > 32767 { fail ruined() }; msb += d.to_i32() }
+                // With all its bits, it is told by how far it is from this picture.
+                h.fars.push((if whole { low.to_i32() - h.poc_low.to_i32() - msb * (1i32 << s.poc_bits.to_i32()) } else { low.to_i32() }, used, whole))
+            }
+        }
+        if s.past_moves { h.past_moves = b.flag() }
+    }
+    if s.sao { h.sao = [b.flag(), b.flag()] }
+    if h.kind != I {
+        h.refs = [p.refs[0], if h.kind == B { p.refs[1] } else { 0 }]
+        if b.flag() { h.refs[0] = b.ue().to_u64() + 1; if h.kind == B { h.refs[1] = b.ue().to_u64() + 1 } }
+        if h.refs[0] > 16 || h.refs[1] > 16 { fail ruined() }
+        let total = h.looked()
+        if total == 0 { fail ruined() }
+        if p.moves && total > 1 {
+            for l in 0u64..(if h.kind == B { 2 } else { 1 }) { if b.flag() { for _ in 0..h.refs[l] {
+                let v = b.take(bits_for(total)).to_u64()
+                if v >= total { fail ruined() }
+                h.order[l].push(v)
+            } } }
+        }
+        if h.kind == B { h.zero1 = b.flag() }
+        if p.first_table { h.table = b.flag() }
+        if h.past_moves {
+            if h.kind == B { h.from0 = b.flag() }
+            let n = h.refs[if h.from0 { 0 } else { 1 }]
+            if n > 1 { h.other = b.ue().to_u64(); if h.other >= n { fail ruined() } }
+        }
+        if (p.weighted && h.kind == P) || (p.weighted2 && h.kind == B) { h.weigh(mut b)? }
+        let fewer = b.ue()
+        if fewer > 4 { fail ruined() }
+        h.merges = 5 - fewer.to_u64()
+    }
+    h.qp += b.se()
+    if h.qp < 0 || h.qp > 51 { fail ruined() }
+    if p.slice_tint { h.tint = [b.se(), b.se()]; for t in h.tint { if t < -12 || t > 12 { fail ruined() } } }
+    if p.smooth_said && b.flag() {
+        h.smooth_off = b.flag()
+        if !h.smooth_off {
+            let (beta, tc) = (b.se(), b.se())
+            if beta < -6 || beta > 6 || tc < -6 || tc > 6 { fail ruined() }
+            h.beta = beta * 2; h.tc = tc * 2
+        }
+    }
+    if p.across && (h.sao[0] || h.sao[1] || !h.smooth_off) { h.across = b.flag() }
+}
+
+/// How many past pictures this one may look at.
+pub fn Head.looked(h: Head) -> u64 {
+    let n: u64 = 0
+    for (_, used) in h.near.before { if used { n += 1 } }
+    for (_, used) in h.near.next { if used { n += 1 } }
+    for (_, used, _) in h.fars { if used { n += 1 } }
+    n
+}
+
+priv fn Head.weigh(mut h: Head, mut b: Bits) fails { Sorry } {
+    let light = b.ue()
+    let tint = light.to_i64() + b.se().to_i64()
+    if light > 7 || tint < 0 || tint > 7 { fail ruined() }
+    h.weighted = true
+    h.shift = [light.to_i32(), tint.to_i32()]
+    for l in 0u64..(if h.kind == B { 2 } else { 1 }) {
+        let (lights, tints) = (Vec.new<bool>(), Vec.new<bool>())
+        for _ in 0..h.refs[l] { lights.push(b.flag()) }
+        for _ in 0..h.refs[l] { tints.push(b.flag()) }
+        for i in 0..h.refs[l] {
+            let w = Weight { scale: [1i32 << h.shift[0], 1i32 << h.shift[1], 1i32 << h.shift[1]], more: [0; 3] }
+            if lights[i] {
+                let (d, o) = (b.se(), b.se())
+                if d < -128 || d > 127 || o < -128 || o > 127 { fail ruined() }
+                w.scale[0] += d; w.more[0] = o
+            }
+            if tints[i] { for c in 1u64..3 {
+                let (d, o) = (b.se(), b.se())
+                if d < -128 || d > 127 || o < -512 || o > 511 { fail ruined() }
+                w.scale[c] += d
+                w.more[c] = std.num.clamp(128 + o - ((128 * w.scale[c]) >> h.shift[1]), -128, 127)
+            } }
+            h.weights[l].push(w)
+        }
+    }
+}
