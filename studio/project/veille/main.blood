@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio veille JEU: after each save, the useful answer first. What is broken, then the
+// plays that the change touches, then the rest. One line for each event, for a person or,
+// with --json, for a program. The work itself is done by
+// `studio play JEU --suivi`; a new save stops what the one before had started.
+namespace veille
+
+priv const HELP: str = "studio veille JEU [--json] [--une-fois]\n  à chaque enregistrement : ce qui est cassé, puis les parties touchées, puis le reste\n  --json       une ligne de JSON par événement\n  --une-fois   un seul tour, puis s'arrêter : sortie 0 si tout est juste, 2 sinon\n"
+
+/// How long between two looks at the files, and the calm that ends a save of several files.
+priv const LOOK_NS: u64 = 40_000_000
+priv const CALM_NS: u64 = 12_000_000
+
+/// What one file was when it was last looked at. Only to know that someone wrote: what an
+/// answer depends on is the text itself, which the commands read.
+@derive(Copy, Eq)
+pub struct Trace { len: u64, modified: i64, changed: i64, inode: u64 }
+
+/// Every file of the game, but what is made from it.
+pub fn traces(root: str) -> Map<str, Trace> needs { std.sys.Fs } {
+    let out = Map.new<str, Trace>()
+    look(root, "", mut out)
+    out
+}
+
+priv fn look(root: str, inside: str, mut out: Map<str, Trace>) needs { std.sys.Fs } {
+    // A folder that disappears while it is read is simply no longer there.
+    let all = std.sys.Fs.list(if inside.is_empty() { root } else { "$root/$inside" }) catch { std.sys.IoError { .. } => return }
+    for e in all {
+        if e.name.starts_with(".") || (inside.is_empty() && e.name == "build") { continue }
+        let path = if inside.is_empty() { e.name.clone() } else { "$inside/${e.name}" }
+        if e.kind is .Dir { look(root, path, mut out); continue }
+        let s = std.sys.Fs.stat("$root/$path") catch { std.sys.IoError { .. } => continue }
+        out.insert(path, Trace { len: s.len, modified: s.modified.ns, changed: s.changed.ns, inode: s.inode })
+    }
+}
+
+/// The files written, made or removed between two looks, in order.
+pub fn differences(before: Map<str, Trace>, after: Map<str, Trace>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for (path, t) in after.entries() { if before.lookup(path) != .Some(t) { out.push(path.clone()) } }
+    for path in before.keys_view() { if !after.contains(path) { out.push(path.clone()) } }
+    out.sort()
+    out
+}
+
+/// One thing that is known. `ms`: since the save was seen.
+@derive(std.Json)
+pub struct Event { pub ms: u64, pub event: str, pub path: str = "", pub line: u64 = 0, pub text: str = "", pub plays: u64 = 0, pub kept: u64 = 0, pub played: u64 = 0, pub broken: u64 = 0 }
+
+/// The words of one event for a person.
+pub fn shown(e: Event) -> str {
+    let time = if e.ms < 10000 { "${e.ms} ms" } else { "${e.ms / 1000} s" }
+    let head = "${std.text.repeat(" ", 8 - std.num.min(time.len(), 8))}$time  "
+    let place = if e.line > 0 { "${e.path}:${e.line}" } else { e.path.clone() }
+    match e.event {
+        "change" => "\n${e.text}",
+        "broken" => "$head✗ $place  ${e.text}",
+        "builds" => "$head✓ le jeu se construit",
+        "trap" => "$head! $place  ${e.text}",
+        "right" => "$head✓ ${e.path}",
+        "wrong" => "$head✗ ${e.path}  ${e.text}",
+        "end" => if e.broken == 0 { "$head✓ tout est juste : ${e.plays} parties, ${e.played} rejouées, ${e.kept} inchangées" }
+            else { "$head✗ ${e.broken} à corriger : ${e.plays} parties, ${e.played} rejouées, ${e.kept} inchangées" },
+        _ => "$head${e.text}",
+    }
+}
+
+/// `line 12: reason`, `Ligne 12, reason`, `ligne 12 : reason`: the line, and the reason.
+pub fn line_and_reason(text: str) -> (u64, str) {
+    let low = std.text.ascii_lower_str(text)
+    for word in ["ligne ", "line "] {
+        if !low.starts_with(word) { continue }
+        let end = word.len()
+        while end < low.len() && low.byte(end) >= 48 && low.byte(end) <= 57 { end += 1 }
+        let line = std.num.parse_u64(low[word.len()..end]) ?? continue
+        let from = end
+        while from < text.len() && (text.byte(from) == ' ' || text.byte(from) == ':' || text.byte(from) == ',') { from += 1 }
+        return (line, text[from..text.len()].clone())
+    }
+    (0, text.clone())
+}
+
+priv fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+priv fn many(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    let .Some(x) = v.get_view(key) else { return out }
+    loop { let .Some(one) = x.at_view(out.len()) else { return out }; out.push(one.to_owned()) }
+}
+
+priv fn one_line(text: str) -> str { text.replace("\n", " ") }
+
+/// What `studio check` said, as events.
+pub fn checked(said: str, ms: u64) -> Vec<Event> {
+    let v = std.json.Value.parse(said.trim()) catch { _ => return [Event { ms, event: "broken", text: if said.trim().is_empty() { "studio check s'est arrêté sans réponse" } else { one_line(said.trim()) } }] }
+    let out = Vec.new<Event>()
+    if yes(v, "ok") { out.push(Event { ms, event: "builds" }) }
+    for (key, event) in [("issues", "broken"), ("traps", "trap")] {
+        for x in many(v, key) { let (line, text) = line_and_reason(one_line(word(x, "message"))); out.push(Event { ms, event: event.clone(), path: word(x, "path"), line, text }) }
+    }
+    if !yes(v, "ok") && many(v, "issues").is_empty() { out.push(Event { ms, event: "broken", text: one_line(word(v, "error")) }) }
+    out
+}
+
+/// The line of the first answer, which says what `studio check` says. Nothing for another line.
+pub fn check_in(said: str) -> Option<str> {
+    let v = std.json.Value.parse(said) catch { _ => return .None }
+    if word(v, "event") != "checked" { return .None }
+    let .Some(c) = v.get_view("check") else { return .None }
+    .Some(std.json.encode(c.to_owned()))
+}
+
+/// One line of `studio play --suivi`, as events. `quiet`: a kept play that is right says nothing.
+pub fn played(said: str, ms: u64) -> Option<Event> {
+    let v = std.json.Value.parse(said) catch { _ => return .Some(Event { ms, event: "broken", text: one_line(said) }) }
+    let event = word(v, "event")
+    if event == "broken" { let (line, text) = line_and_reason(one_line(word(v, "message"))); return .Some(Event { ms, event, path: word(v, "path"), line, text }) }
+    if event != "play" {
+        let why = word(v, "error")
+        return if why.is_empty() { .None } else { .Some(Event { ms, event: "broken", text: one_line(why) }) }
+    }
+    let .Some(p) = v.get_view("play") else { return .None }
+    let kept: u64 = if word(v, "why") == "kept" { 1 } else { 0 }
+    let base = Event { ms, event: "right", path: word(p, "name"), kept, played: 1 - kept }
+    if yes(p, "ok") { return .Some(base) }
+    // The reason first: an error of a script, or the first thing that is not as written.
+    let why = Vec.new<str>()
+    for x in many(p, "log") { let t = x.as_str() ?? ""; if t.contains("@error") { why.push(t.replace("@error ", "")) } }
+    for x in many(p, "failed") { why.push(x.as_str() ?? "") }
+    let more = if why.len() > 1 { " (et ${why.len() - 1} autres)" } else { "" }
+    .Some(Event { event: "wrong", text: "${if why.is_empty() { "la partie échoue" } else { one_line(why[0]) }}$more", ..base })
+}
+
+priv struct Told { json: bool }
+
+priv fn Told.say(t: Told, e: Event) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if t.json { "${std.json.encode(e)}\n" } else { "${shown(e)}\n" })?
+}
+
+priv fn beside(name: str) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return name.clone() }
+    "${std.path.parent(me) catch { std.NotFound => "." }}/$name"
+}
+
+priv fn begin(words: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(words)
+    std.sys.timeout(mut cmd, 900_000_000_000)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+/// What a program wrote, kept until a line is whole.
+priv struct Pipe { bytes: std.bytes.Bytes, open: bool }
+
+/// Wait a little for more. The whole lines that came, and all the rest at the end.
+priv fn Pipe.lines(mut p: Pipe, mut child: std.sys.IoChild, wait: u64) -> Vec<str> needs { std.sys.Process } {
+    if p.open { p.open = (child.read_stdout_within(mut p.bytes, wait) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { 1u64 } else { 0u64 } }) > 0 }
+    let text = std.text.from_utf8_lossy(p.bytes.view_of())
+    let last: Option<u64> = try text.rfind("\n")
+    let cut = if p.open { if last is .Some(n) { n + 1 } else { 0u64 } } else { text.len() }
+    if cut == 0 { return [] }
+    let rest = std.bytes.Bytes.new()
+    rest.push_str(text[cut..text.len()])
+    p.bytes = move rest
+    let out = Vec.new<str>()
+    for line in text[0..cut].clone().split("\n") { if !line.is_empty() { out.push(line.clone()) } }
+    out
+}
+
+/// How a round ends: right, wrong, or cut short by another save.
+@derive(Copy, Eq)
+priv enum End { Right, Wrong, Again }
+
+priv fn since(begin: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - begin) / 1000000 }
+
+// What one round has counted and not yet said.
+priv struct Count { sum: Event, waiting: Vec<Event>, builds: bool }
+
+fn Count.check(mut c: Count, t: Told, answer: str, ms: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for e in checked(answer, ms) { if e.event == "broken" { c.sum.broken += 1 } else if e.event == "builds" { c.builds = true }; t.say(e)? }
+}
+
+priv fn round(t: Told, root: str, files: Vec<str>, seen: Map<str, Trace>, start: u64) -> End needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let studio = beside("studio")
+    let c = Count { sum: Event { ms: 0, event: "end" }, waiting: [], builds: false }
+    // The plays of a game born here begin with the answer of `studio check`. A game that came
+    // from Roblox is built in another way: it is checked first.
+    if std.sys.Fs.exists("$root/base")? {
+        let cmd = std.sys.argv_command([studio.clone(), "check", root.clone()])
+        cmd.stdout = .Capture
+        std.sys.timeout(mut cmd, 300_000_000_000)
+        c.check(t, "${std.sys.Process.run_status(cmd)?.stdout}", since(start))?
+        if !c.builds { c.sum.ms = since(start); t.say(c.sum)?; return .Wrong }
+    }
+    let words: Vec<str> = [studio, "play", root.clone(), "--suivi"]
+    for f in files { words.push(f.clone()) }
+    let play = begin(words)?
+    let result = try watch(t, root, seen, start, mut c, mut play)
+    std.sys.IoChild.abort(move play)
+    result?
+}
+
+priv fn watch(t: Told, root: str, seen: Map<str, Trace>, start: u64, mut c: Count, mut play: std.sys.IoChild) -> End needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let told = Pipe { bytes: std.bytes.Bytes.new(), open: true }
+    let looked = std.sys.Clock.now()
+    while told.open {
+        for line in told.lines(mut play, 15_000_000) {
+            if check_in(line) is .Some(answer) { c.check(t, answer, since(start))?; continue }
+            let .Some(e) = played(line, since(start)) else { continue }
+            c.sum.kept += e.kept
+            c.sum.played += e.played
+            c.sum.plays += e.kept + e.played
+            if e.event != "right" { c.sum.broken += 1 }
+            // A kept play that is right says nothing: there are many.
+            if e.event != "right" || e.played > 0 { t.say(e)? }
+        }
+        if std.sys.Clock.now() - looked > LOOK_NS {
+            if !differences(seen, traces(root)).is_empty() { return .Again }
+            looked = std.sys.Clock.now()
+        }
+    }
+    c.sum.ms = since(start)
+    // Nothing said at all: the program stopped.
+    if c.sum.plays == 0 && c.sum.broken == 0 && !c.builds { c.sum.broken = 1; t.say(Event { ms: c.sum.ms, event: "broken", text: "studio play s'est arrêté sans réponse" })? }
+    t.say(c.sum)?
+    if c.sum.broken == 0 { .Right } else { .Wrong }
+}
+
+// The program that started this one. Another number: it has left, and nobody reads.
+priv fn parent() -> str needs { std.sys.Fs } {
+    for line in (std.sys.Fs.read_text("/proc/self/status") ?? "").lines() { if line.starts_with("PPid:") { return line.clone() } }
+    ""
+}
+
+priv fn listed(files: Vec<str>) -> str {
+    let few = [files[i].clone() for i in 0..std.num.min(files.len(), 3)]
+    "${std.text.join(few, ", ")}${if files.len() > 3 { " et ${files.len() - 3} autres" } else { "" }}"
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let (root, once, t) = ("", false, Told { json: false })
+    for a in args {
+        if a == "veille" || a == "watch" { continue }
+        if a == "--json" { t.json = true } else if a == "--une-fois" || a == "--once" { once = true }
+        else if a.starts_with("-") || !root.is_empty() { std.sys.Stdio.write_out(HELP)?; return if a == "--help" { 0 } else { 2 } }
+        else { root = a.clone() }
+    }
+    if root.is_empty() { std.sys.Stdio.write_out(HELP)?; return 2 }
+    while root.len() > 1 && root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    if !std.sys.Fs.exists("$root/studio.game")? { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode("$root/studio.game n'existe pas : donne le dossier d'un jeu")}}\n")?; return 2 }
+    let started_by = parent()
+    let (seen, files, start) = (traces(root), Vec.new<str>(), std.sys.Clock.now())
+    t.say(Event { ms: 0, event: "change", text: if once { root.clone() } else { "Veille sur $root. Ctrl C pour arrêter." } })?
+    loop {
+        let end = round(t, root, files, seen, start)?
+        if once && end != .Again { return if end == .Right { 0 } else { 2 } }
+        loop {
+            let now = traces(root)
+            let new = differences(seen, now)
+            if new.is_empty() { if parent() != started_by { return 0 }; std.time.sleep(std.time.nanos(LOOK_NS)); continue }
+            start = std.sys.Clock.now()
+            // A tool that writes ten files makes one save.
+            loop {
+                std.time.sleep(std.time.nanos(CALM_NS))
+                let later = traces(root)
+                if differences(now, later).is_empty() { break }
+                now = later
+            }
+            // What a round that was cut short had not finished counts too.
+            if end != .Again { files.clear() }
+            for path in differences(seen, now) { if !files.contains(path) { files.push(path.clone()) } }
+            seen = now
+            break
+        }
+        t.say(Event { ms: 0, event: "change", text: listed(files) })?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        // Whoever reads has left: nothing more to say.
+        run(std.os.args()) catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 } }
+    }
+}
