@@ -38,7 +38,7 @@ pub fn Coder.new(shape: Shape, format: Format) -> Coder {
 }
 
 /// How many pictures a reader may have to go back to start anywhere.
-priv fn Coder.stride(c: Coder) -> u64 { std.num.max(4 * c.format.rate / c.format.unit, 1) }
+priv fn Coder.stride(c: Coder) -> u64 { if c.format.stride > 0 { c.format.stride } else { std.num.max(4 * c.format.rate / c.format.unit, 1) } }
 
 /// The bands of one more picture.
 priv fn Coder.more_jobs(mut c: Coder) {
@@ -165,7 +165,7 @@ priv fn Coder.write(mut c: Coder, shots: [Shot], last: bool) needs { std.tasks.T
     for i in 0..shots.len() {
         let look = c.look(shots[i])
         let names = Names { of: [[0, 1, 2, 3], [9, 9, 9, 9]], both: look.both }
-        for b in 0..bands { c.jobs[i * bands + b].shot = i; c.jobs[i * bands + b].look = look; c.jobs[i * bands + b].names = names }
+        for b in 0..bands { c.jobs[i * bands + b].shot = i; c.jobs[i * bands + b].look = look; c.jobs[i * bands + b].names = names; c.jobs[i * bands + b].fast = c.format.fast }
     }
     let n = shots.len() * bands
     let past = c.past.view_of()
@@ -234,36 +234,39 @@ pub fn Coder.next_shown(mut c: Coder) -> Option<Vec<u8>> {
     .None
 }
 
-/// The sound beside the pictures: as many frames of AAC as the film needs.
-pub struct Ear { mix: Mix, coder: Aac, frames: u64 }
+/// The sound beside the pictures: as many frames of AAC as the film needs, each made once.
+pub struct Ear { mix: Mix, coder: Aac, frames: Vec<Vec<u8>> }
 
 pub fn Ear.new(move mix: Mix) -> Ear {
     let coder = Aac.new(mix.rate)
     let first = mix.take(FRAME)
     coder.push(first, true)
-    Ear { mix, coder, frames: 0 }
+    Ear { mix, coder, frames: [] }
 }
 
-pub fn Ear.next(mut e: Ear) -> Vec<u8> {
-    let pcm = e.mix.take(FRAME)
-    e.frames += 1
-    e.coder.push(pcm, false)
-}
+/// Makes the sound up to the frame `k`.
+pub fn Ear.until(mut e: Ear, k: u64) { while e.frames.len() < k { let pcm = e.mix.take(FRAME); e.frames.push(e.coder.push(pcm, false)) } }
 
 /// What a finished film is.
 @derive(Copy)
-pub struct Made { pictures: u64, keys: u64, sounds: u64, video: u64, sound: u64, peak: f32, cut: u64 }
+pub struct Made { pictures: u64, keys: u64, sounds: u64, video: u64, sound: u64, peak: f32, cut: u64, times: u64 }
 
 pub fn told(move e: std.sys.IoError, what: str) -> Sorry {
     let std.sys.IoError { kind, .. } = e
     Sorry { why: "$what : $kind" }
 }
 
-/// Reads every picture of the input. `rate` is in kilobits a second, 0 for none. `media` is a file of its own, taken away at the end.
-pub fn make(shape: Shape, format: Format, rate: u64, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
-    let (media, part) = ("$out.media", "$out.part")
-    let got = try recorded(shape, format, rate, move mix, media, part, seen)
+/// What is asked of the whole film: kilobits a second at most for the pictures, and
+/// bytes at most for the file; 0 for no limit.
+@derive(Copy)
+pub struct Limits { rate: u64 = 0, bytes: u64 = 0 }
+
+/// Reads every picture of the input. What is written beside `out` is taken away at the end.
+pub fn make(shape: Shape, format: Format, limits: Limits, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let (media, part, spool) = ("$out.media", "$out.part", "$out.images")
+    let got = try recorded(shape, format, limits, move mix, media, part, spool, seen)
     dropped(media)
+    if limits.bytes > 0 { dropped(spool) }
     if got.is_err() { dropped(part) }
     let m = got?
     std.sys.Fs.rename(part, out) catch { e => fail told(move e, out) }
@@ -273,68 +276,131 @@ pub fn make(shape: Shape, format: Format, rate: u64, move mix: Mix, out: str, se
 // Removes a file of ours that is no longer useful. One that stays is only in the way.
 priv fn dropped(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
 
-priv fn recorded(shape: Shape, format: Format, weight: u64, move mix: Mix, media: str, part: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
-    let file = std.sys.Fs.open(media, .ReadWriteCreateTrunc) catch { e => fail told(move e, media) }
-    defer std.sys.Fs.close_quiet(move file)
-    let proof: Option<std.os.Fd> = if seen.is_empty() { .None } else { .Some(std.sys.Fs.open(seen, .Truncate) catch { e => fail told(move e, seen) }) }
-    defer shut(move proof)
+// The pictures of a film, the first time from the input, kept aside when they may be needed again.
+priv struct Feed { shape: Shape, input: std.bytes.Bytes, again: bool, at: u64, whole: u64 }
+
+// Puts one picture at the head of `input`. False when there are no more.
+priv fn Feed.next(mut f: Feed, spool: Option<std.os.Fd>, count: u64) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Sorry } {
+    let size = f.shape.size()
+    if f.again {
+        if f.at >= f.whole { return false }
+        let .Some(fd) = spool else { return false }
+        f.input.clear()
+        while f.input.len() < size { if (std.sys.Fs.read_at(fd, f.at + f.input.len(), size - f.input.len(), mut f.input) catch { e => fail told(move e, "images gardées") }) == 0 { fail Sorry { why: "le disque a perdu des images" } } }
+        f.at += size
+        return true
+    }
+    while f.input.len() < size {
+        if (std.sys.Stdio.read_in(mut f.input) catch { e => fail told(move e, "lecture des images") }) > 0 { continue }
+        if f.input.len() == 0 { return false }
+        fail Sorry { why: "l'entrée s'arrête au milieu de l'image ${count + 1} : ${f.input.len()} octets sur $size" }
+    }
+    if spool is .Some(fd) { std.sys.Fs.write_all(fd, f.input.view_range(0, size)) catch { e => fail told(move e, "images gardées (disque plein ?)") }; f.whole += size }
+    true
+}
+
+// What one writing of the film gave.
+priv struct Written { pictures: Track, sounds: Track, video: u64, sound: u64, sizes: Vec<u32> }
+
+priv fn recorded(shape: Shape, format: Format, limits: Limits, move mix: Mix, media: str, part: str, spool: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let kept: Option<std.os.Fd> = if limits.bytes == 0 { .None } else { .Some(std.sys.Fs.open(spool, .ReadWriteCreateTrunc) catch { e => fail told(move e, spool) }) }
+    defer shut(move kept)
     let heard = !mix.voices.is_empty()
     let rate = mix.rate
     let ear = Ear.new(move mix)
-    let coder = Coder.new(shape, format)
-    coder.watched = !seen.is_empty()
-    coder.pace.share = weight.to_f64() * 125.0 * format.unit.to_f64() / format.rate.to_f64()
-    let (pictures, sounds) = (Track.new(), Track.new())
-    let (video, sound): (u64, u64) = (0, 0)
-    let input = std.bytes.Bytes.new()
-    let size = shape.size()
+    let fast = format.rate.to_f64() / format.unit.to_f64()
+    let feed = Feed { shape, input: std.bytes.Bytes.new(), again: false, at: 0, whole: 0 }
+    let pace = Pace.new(fast)
+    pace.share = limits.rate.to_f64() * 125.0 / fast
+    let (made, times): (Option<Written>, u64) = (.None, 1)
+    let (last, half): ((f64, f64), f64) = ((0.0, 0.0), 6.5)
+    while true {
+        let coder = Coder.new(shape, format)
+        coder.pace = move pace
+        let w = fill(mut coder, mut feed, kept, media, mut ear, heard, seen)?
+        if w.sizes.is_empty() { fail Sorry { why: "aucune image sur l'entrée" } }
+        // The head of the file takes a few bytes for each picture and each frame of sound.
+        let head = 2000 + w.pictures.len() * 13 + w.sounds.len() * 5
+        let weight = w.video + w.sound + head
+        if limits.bytes == 0 || weight <= limits.bytes { made = .Some(move w); break }
+        if limits.bytes < w.sound + head + w.sizes.len() * 40 { fail Sorry { why: "${limits.bytes} octets ne suffisent pas : le son seul en prend ${w.sound + head}" } }
+        if times >= 5 { fail Sorry { why: "ce film ne tient pas dans ${limits.bytes} octets, même au plus léger : le raccourcir, ou le faire plus petit" } }
+        // Once more, now that the weight of each picture is known.
+        let part = (limits.bytes - w.sound - head).to_f64() * (1.0 - 0.015 * times.to_f64()) / w.video.to_f64()
+        let (lift, video) = (coder.pace.lift, w.video.to_f64())
+        // How many steps halve the weight of this film.
+        if times > 1 && video < last.1 && lift > last.0 { half = ((lift - last.0) / doubled(last.1 / video)).max(4.0).min(18.0) }
+        last = (lift, video)
+        pace = Pace.again(w.sizes.clone(), part, fast, lift + half * doubled(1.0 / part))
+        feed.again = true
+        feed.at = 0
+        times += 1
+    }
+    let .Some(w) = move made else { fail Sorry { why: "aucune image sur l'entrée" } }
+    let Written { pictures, sounds, video, sound, .. } = move w
+    let film = Film { format, pictures, sound: sounds, rate, config: ear.coder.config() }
+    let file = std.sys.Fs.open(media, .Read) catch { e => fail told(move e, media) }
+    defer std.sys.Fs.close_quiet(move file)
+    joined(film.start(video + sound), file, video + sound, part)?
+    Made { pictures: film.pictures.len(), keys: film.pictures.keys.len(), sounds: film.sound.len(), video, sound, peak: ear.mix.peak, cut: ear.mix.cut, times }
+}
+
+// Writes the whole film once in the file `media`, from its beginning.
+priv fn fill(mut coder: Coder, mut feed: Feed, kept: Option<std.os.Fd>, media: str, mut ear: Ear, heard: bool, seen: str) -> Written needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+    let file = std.sys.Fs.open(media, .Truncate) catch { e => fail told(move e, media) }
+    defer std.sys.Fs.close_quiet(move file)
+    let proof: Option<std.os.Fd> = if seen.is_empty() { .None } else { .Some(std.sys.Fs.open(seen, .Truncate) catch { e => fail told(move e, seen) }) }
+    defer shut(move proof)
+    let format = coder.format
+    let w = Written { pictures: Track.new(), sounds: Track.new(), video: 0, sound: 0, sizes: [] }
+    coder.watched = proof.is_some()
+    let size = feed.shape.size()
     // Half a second of pictures, then the sound that goes with it.
     let group = std.num.max(format.rate / format.unit / 2, 1)
-    let (from, held): (u64, u64) = (0, 0)
+    let (at, held): (u64, u64) = (0, 0)
     let open = true
     while open {
-        while open && input.len() < size { open = (std.sys.Stdio.read_in(mut input) catch { e => fail told(move e, "lecture des images") }) > 0 }
-        if input.len() >= size {
-            coder.add(input.view_range(0, size))
-            input.consume(size)
-            open = true
-        } else {
-            if input.len() > 0 { fail Sorry { why: "l'entrée s'arrête au milieu de l'image ${coder.count + 1} : ${input.len()} octets sur $size" } }
-            coder.end()
-        }
+        open = feed.next(kept, coder.count)?
+        if open { coder.add(feed.input.view_range(0, size)); feed.input.consume(size) } else { coder.end() }
         if proof is .Some(f) { while coder.next_shown() is .Some(v) { std.sys.Fs.write_all(f, v) catch { e => fail told(move e, seen) } } }
         let ready = std.mem.take(mut coder.out)
+        let from = at - w.pending(held)
         for i in 0..ready.len() {
             let s = ready[i]
             // Shown one picture late, so that each one is there in time.
-            pictures.late.push((s.shown + 1 - pictures.sizes.len()).to_u32())
-            pictures.sizes.push(s.data.len().to_u32())
-            if s.key { pictures.keys.push(pictures.sizes.len().to_u32()) }
+            w.pictures.late.push((s.shown + 1 - w.pictures.sizes.len()).to_u32())
+            w.pictures.sizes.push(s.data.len().to_u32())
+            while w.sizes.len() <= s.shown { w.sizes.push(0) }
+            w.sizes[s.shown] = s.data.len().to_u32()
+            if s.key { w.pictures.keys.push(w.pictures.sizes.len().to_u32()) }
             std.sys.Fs.write_all(file, s.data) catch { e => fail told(move e, media) }
-            video += s.data.len()
+            w.video += s.data.len()
+            at += s.data.len()
             held += 1
             if held < group && (open || i + 1 < ready.len()) { continue }
-            pictures.chunk(from, held)
+            w.pictures.chunk(from, held)
             held = 0
-            from = video + sound
             if heard {
                 // One frame more than the film: the last one finishes the one before.
-                let need = (pictures.len() * format.unit * rate.to_u64() + format.rate * FRAME - 1) / (format.rate * FRAME) + 1
-                let block = Vec.new<u8>()
-                let had = ear.frames
-                while ear.frames < need { let f = ear.next(); sounds.sizes.push(f.len().to_u32()); block.push_bytes(f) }
-                sounds.chunk(from, ear.frames - had)
-                std.sys.Fs.write_all(file, block) catch { e => fail told(move e, media) }
-                sound += block.len()
-                from += block.len()
+                let need = (w.pictures.len() * format.unit * ear.mix.rate.to_u64() + format.rate * FRAME - 1) / (format.rate * FRAME) + 1
+                ear.until(need)
+                let (had, start) = (w.sounds.len(), at)
+                for k in had..need {
+                    std.sys.Fs.write_all(file, ear.frames[k]) catch { e => fail told(move e, media) }
+                    w.sounds.sizes.push(ear.frames[k].len().to_u32())
+                    w.sound += ear.frames[k].len()
+                    at += ear.frames[k].len()
+                }
+                if need > had { w.sounds.chunk(start, need - had) }
             }
+            from = at
         }
     }
-    if coder.count == 0 { fail Sorry { why: "aucune image sur l'entrée" } }
-    let film = Film { format, pictures, sound: sounds, rate, config: ear.coder.config() }
-    joined(film.start(video + sound), file, video + sound, part)?
-    Made { pictures: coder.count, keys: film.pictures.keys.len(), sounds: ear.frames, video, sound, peak: ear.mix.peak, cut: ear.mix.cut }
+    w
 }
+
+// Bytes of the last pictures, not yet in a run.
+priv fn Written.pending(w: Written, held: u64) -> u64 { let (sum, n) = (0u64, w.pictures.sizes.len()); for k in n - held..n { sum += w.pictures.sizes[k].to_u64() }; sum }
 
 priv fn shut(move f: Option<std.os.Fd>) needs { std.sys.Fs } { if move f is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
 
