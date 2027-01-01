@@ -46,3 +46,27 @@ Ce qui a très bien marché : `studio game` refait le jeu sans toucher à un fic
 
 ## Chaque point perdu, et sa raison
 
+Note : 88 sur 100, barème 2. Boucle 20/20, début 12/12, écrans 13/13, beauté 12/12, vitesse 5/5, oublis 7/7. Le jeu sorti d'une fiche semblable, sans rien changer, avait 83.
+
+| Perdu | Raison |
+| --- | --- |
+| 4 retour, 4 rythme | les prix proposés viennent d'une montée de moins d'une minute (point 10). Les miens visent le premier achat vers quatre minutes et l'œuf après le premier minuit. À régler sur de vrais joueurs. |
+| 4 sons | aucun son n'a de numéro : rien n'est envoyé à Roblox. `tic`, `tac` et `carillon` sont déjà appelés au bon moment ; leurs fichiers restent à faire (point 12). |
+
+## Regardé
+
+- `vues/douze-vues.jpg` : douze moments (`films/Vues.film`). `vues/ecrans.jpg` : chaque écran sur un petit téléphone.
+- Bande-annonce : 21 s, 1920 x 1080, `films/Bande.film`, regardée à raison de 25 images sur toute la durée.
+- **Ces images et ce film sont faits avec la correction du point 1**, sur une copie du studio. Avec le studio d'aujourd'hui, les roues y sont ovales.
+- L'icône et la miniature de `studio make` restent laides (point 2).
+
+## Pas prouvé
+
+- Rien n'a été joué dans Roblox. À essayer d'abord : un joueur debout est-il bien porté par un rouage, un piston, un tapis ? Le simulateur ne pousse pas les personnages ; le jeu compte sur la vitesse des pièces ancrées, déplacées chez chaque joueur.
+- Être poussé par un balancier, la barre ou un coucou : même raison.
+- Le robot a fini la montée, et le joueur du film a sauté de pièce en pièce jusqu'à la grande roue. Aucun humain n'a grimpé : la difficulté n'est pas connue.
+- Personne n'a écouté le jeu. Aucune mesure sur un vrai téléphone ; `note` signale une image à 278 932 instructions dans `Mecanisme`.
+
+## Coût
+
+53 minutes environ, dont huit pour le film et près de vingt pour les passages du robot. Environ 75 appels d'outils. Tokens : non connus.
