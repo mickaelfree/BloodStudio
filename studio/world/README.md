@@ -62,6 +62,7 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 ## Pour un autre outil
 
 - Les commentaires en tête de `maps/NOM.scene` : `# lieu NOM X Y Z rayon R biome B`, `# chemin A B STUDS`, `# vue X Y Z lieux N` (un point de vue, et combien de lieux on en voit).
+- `# lumiere TimeOfDay=14:00:00 Brightness=2.6 Ambient=7041146 …` : la lumière et la brume du monde, pour le programme qui fabrique la place. Les couleurs sont des nombres entiers, rouge × 65536 + vert × 256 + bleu.
 - La réponse JSON donne aussi `lieux`, `trajets`, `vues`, `blocs`, les densités et `ok`.
 - Les blocs portent le nom de leur sol : `Herbe`, `Terre`, `Sable`, `Fond`, `Roche`, `Chemin`, `Place`, `Toit`, `Pont`, `Poteau`, `Eau`, `Dunes`, `Nuages`, `Voute`, `Pilier`, `Barriere`, `Mur`, `Vitre`, `Toiture`, `Ilot`, `Lueur`, `Arcade`, `Dalle`, `Corniche`, `Carreau`, `Banniere`, `Galerie`, `Marche`, `Muret`. Un thème peut les repeindre par leur nom, sans toucher aux formes.
 - `teinte foret 6FC052 84D062 7A5236` : sol, taches et terre d'un biome ; `teinte chemin CFA36C`, aussi `plage` et `mer`. Ce sont `ground patch deep` et `path` d'un `Spot` de `studio/theme`. Le terrain lisse garde ses propres couleurs.
@@ -76,6 +77,7 @@ Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 - **Sol accessible** : avec les limites de `studio robot` (saut de 6,4 studs), toute la terre est atteinte. On peut aussi repartir de partout.
 - **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exception voulue : les `Ilot`, posés loin pour être vus.
 - **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
+- **Faces confondues** (`faces_confondues`) : deux blocs qui montrent une face dans le même plan clignotent. Le studio en écarte une de quelques centièmes ; une épreuve relit les fichiers écrits et n'en trouve aucune. Les modèles du jeu ne sont pas retouchés : ce qui reste vient d'eux.
 - **Poids** : nombre de blocs, le plus grand nombre dans un carré de 64 studs, décors pour 1 000 studs carrés.
 
 ### Ce qu'un corps franchit
@@ -125,5 +127,6 @@ Limites : le terrain lisse reste un fichier à part (`--terrain`), le jeu reçoi
 | `build.blood` | rues et maisons, ventre des îles, piliers, galeries et voûte |
 | `monuments.blood` | les grands repères |
 | `look.blood` `air.blood` | les mesures pour l'œil et les caméras ; lumière, ciel et brume |
+| `faces.blood` | les faces dans le même plan : les compter, les écarter |
 | `terrain.blood` | `SmoothGrid` et les deux fichiers `.rbxl` |
 | `make.blood` `script.blood` `main.blood` | les fichiers du jeu et la commande |
