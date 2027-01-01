@@ -124,7 +124,7 @@ Seuils, écrits avant la première mesure et gardés ensuite ; c'est la musique 
 | le thème | 4 fois au moins par boucle, 2 fois par victoire |
 | un changement | sur un temps fort, moins de 6 dB de creux, aucun saut nouveau |
 
-- L'harmonie et le rythme sont mesurés dans le son, la mélodie dans les notes. Une ambiance transposée et ralentie est refusée. La première mesure a refusé des copies dans cinq boucles et sept paires au rythme trop proche ; elles ont été réécrites.
+- L'harmonie et le rythme sont mesurés dans le son, la mélodie dans les notes. Une ambiance transposée et ralentie est refusée. La première mesure a refusé des copies dans six boucles et sept paires au rythme trop proche ; elles ont été réécrites.
 - La mesure de la couture a changé une fois : comparée au plus grand saut de toute la boucle, elle ne voyait pas un clic caché par les tambours.
 - **Rien de copié** veut dire ceci seulement : aucune suite de sept notes n'a les intervalles d'un des 18 airs du domaine public de `score.blood`. Le thème `3 3 3 1` est refusé dans une ambiance en majeur : c'est la Cinquième de Beethoven.
 - **Personne n'a écouté.** Ces mesures ne disent pas qu'une musique est belle, ni qu'elle ne lasse pas.
