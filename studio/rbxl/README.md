@@ -39,9 +39,14 @@ let out = place.save()?
 | `Font` | `graisse style famille`, puis le fichier de police s'il est connu |
 | `Content` | adresse, vide si absent ; `?` pour un objet |
 | `Bytecode` | texte, modifiable seulement par `set_bytes` |
-| `SharedString` `UniqueId` `SecurityCapabilities` `opaque` | `?`, non modifiables |
+| `UniqueId` | 32 chiffres hexadécimaux, comme en XML |
+| `SecurityCapabilities` | nombre sans signe |
+| `SharedString` `AssetContentMap` | `?` ; `bytes` et `set_data` donnent et changent le contenu |
+| `opaque` | `?`, non modifiable |
 
 `Ray`, `Faces`, `Axes`, `Vector3int16`, les séquences, `PhysicalProperties`, `OptionalCFrame`, `Font` et `Content` ont ici un texte, alors que `docs/ROBLOX.md` les range avec `?`.
+
+`set_data` écrit les octets d'un `string`, d'un `SharedString` ou d'un `AssetContentMap` (le relief d'un `Terrain`). `meta` et `set_meta` lisent et changent le bloc `META`, par exemple `ExplicitAutoJoints`.
 
 ## Noms des propriétés
 

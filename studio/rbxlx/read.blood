@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Read the XML our exporters write into plain items. Anything else is an
-// error with its line: nothing is ever dropped in silence.
+// Read Roblox XML, ours or the one of Roblox Studio, into plain items. A wrong
+// value is an error with its line. A property of an unknown type is kept with
+// its place in the text: nothing is ever dropped in silence.
 namespace rbxlx
 
 priv struct Prop {
     name: str
+    // Element of the XML, such as token.
+    element: str
+    // Type in a binary file. Empty: nobody knows this element.
     kind: str
     // Text form of docs/ROBLOX.md. For a Ref: the referent, empty for none.
+    // For a shared string: its key.
     text: str
+    // Value of a BinaryString or an AssetContentMap.
+    data: Vec<u8>
     line: u64
+    // The whole element in the text.
+    start: u64
+    end: u64
 }
 
 priv struct Item {
@@ -18,11 +28,25 @@ priv struct Item {
     parent: i64
     props: Vec<Prop>
     line: u64
+    // Places in the text: the item, the end of its first tag, its last tag.
+    start: u64
+    head: u64
+    tail: u64
+    end: u64
+    // <Properties>, its last tag and what follows. All zero without one.
+    open: u64
+    close: u64
+    after: u64
 }
 
 priv struct Items {
     list: Vec<Item>
     referents: Map<str, u64>
+    meta: Vec<(str, str)>
+    shared: Map<str, Vec<u8>>
+    // Last tag of <SharedStrings>, 0 without one, then last tag of the file.
+    strings: u64
+    tail: u64
 }
 
 // The whole text sits in one buffer, so token offsets are offsets in the text.
@@ -95,59 +119,70 @@ priv fn Reader.attributes(mut r: Reader, t: xml.Token, allowed: [str]) -> Vec<st
     out
 }
 
-// Text and direct children of an element whose start tag was just read.
+// Text and children of an element whose start tag was just read. A child inside
+// another one is named `min.X`; only what holds no child is in the list.
 priv fn Reader.body(mut r: Reader, start: xml.Token, mut children: Vec<Child>) -> str fails { rbxl.Bad } {
-    let text = std.bytes.Bytes.new()
     if start.kind is .EmptyTag { return "" }
     let line = r.line_at(start.start)
-    let inside = ""
-    let group = ""
-    let open = false
+    let own = r.tag_name(start)
+    let text = std.bytes.Bytes.new()
+    // Open children, outermost first, and whether the last one has its own.
+    let path = Vec.new<str>()
     let inner = std.bytes.Bytes.new()
+    let parent = false
     while true {
         let t = r.next()?
         match t.kind {
-            .Text => if open { xml.decode_into(t.content(r.scanner.buffer()), mut inner) }
-                else { xml.decode_into(t.content(r.scanner.buffer()), mut text) },
-            .Cdata => if open { inner.push_bytes(t.content(r.scanner.buffer())) }
-                else { text.push_bytes(t.content(r.scanner.buffer())) },
-            .EmptyTag => {
+            .Text => if path.is_empty() { xml.decode_into(t.content(r.scanner.buffer()), mut text) }
+                else { xml.decode_into(t.content(r.scanner.buffer()), mut inner) },
+            .Cdata => if path.is_empty() { text.push_bytes(t.content(r.scanner.buffer())) }
+                else { inner.push_bytes(t.content(r.scanner.buffer())) },
+            .StartTag | .EmptyTag => {
                 let _ = r.attributes(t, [])?
-                if open { fail bad(line, "<$inside> has unexpected content") }
-                children.push(Child { name: r.tag_name(t), text: "" })
-            },
-            .StartTag => {
-                let _ = r.attributes(t, [])?
-                // Only a rectangle has a second level: <min><X>1</X><Y>2</Y></min>.
-                if open && group.is_empty() && r.tag_name(start) == "Rect2D" && std.text.from_utf8_lossy(inner.view_of()).trim().is_empty() {
-                    group = "$inside."
-                    open = false
+                let name = r.tag_name(t)
+                if !path.is_empty() && !std.text.from_utf8_lossy(inner).trim().is_empty() || path.len() > 4 {
+                    fail bad(line, "<${path[path.len() - 1]}> has unexpected content")
                 }
-                if open { fail bad(line, "<$inside> has unexpected content") }
-                inside = r.tag_name(t)
                 inner.clear()
-                open = true
+                path.push(name)
+                if t.kind is .EmptyTag {
+                    children.push(Child { name: std.text.join(path, "."), text: "" })
+                    let _ = path.pop() ?? ""
+                    parent = true
+                } else { parent = false }
             },
             // The scanner does not pair tags: do it here.
             .EndTag => {
                 let name = r.tag_name(t)
-                if open {
-                    if name != inside { fail bad(line, "<$inside> is closed by </$name>") }
-                    children.push(Child { name: "$group$name", text: utf8(inner, line)? })
-                    open = false
-                } else if !group.is_empty() {
-                    if "$name." != group { fail bad(line, "<$group> is closed by </$name>") }
-                    group = ""
-                } else {
-                    let own = r.tag_name(start)
-                    if name != own { fail bad(line, "<$own> is closed by </$name>") }
-                    return utf8(text, line)?
-                }
+                let want = if path.is_empty() { own } else { path[path.len() - 1].clone() }
+                if name != want { fail bad(line, "<$want> is closed by </$name>") }
+                if path.is_empty() { return utf8(text, line)? }
+                if !parent { children.push(Child { name: std.text.join(path, "."), text: utf8(inner, line)? }) }
+                else if !std.text.from_utf8_lossy(inner).trim().is_empty() { fail bad(line, "<$want> has unexpected content") }
+                inner.clear()
+                let _ = path.pop() ?? ""
+                parent = true
             },
             _ => fail bad(line, "unexpected XML declaration"),
         }
     }
     ""
+}
+
+// Pass over an element nobody knows, whatever it holds.
+priv fn Reader.skip(mut r: Reader, start: xml.Token) fails { rbxl.Bad } {
+    if start.kind is .EmptyTag { return }
+    let line = r.line_at(start.start)
+    let path: Vec<str> = [r.tag_name(start)]
+    while !path.is_empty() {
+        let t = r.next()?
+        if t.kind is .StartTag { path.push(r.tag_name(t)) }
+        else if t.kind is .EndTag {
+            let want = path.pop() ?? ""
+            let name = r.tag_name(t)
+            if name != want { fail bad(line, "<$want> is closed by </$name>") }
+        }
+    }
 }
 
 priv fn utf8(b: std.bytes.Bytes, line: u64) -> str fails { rbxl.Bad } {
@@ -185,6 +220,22 @@ priv fn i32_text(text: str) -> Option<str> {
     .Some("$n")
 }
 
+priv fn f64_text(text: str) -> Option<str> {
+    let word = text.trim()
+    if word == "INF" { return .Some("inf") }
+    if word == "-INF" { return .Some("-inf") }
+    if word == "NAN" { return .Some("nan") }
+    let n = std.num.parse_f64(word) ?? return .None
+    if !n.is_finite() { return .None }
+    .Some(word.clone())
+}
+
+priv fn whole_text(text: str, low: i64, high: i64) -> Option<str> {
+    let n = std.num.parse_i64(text.trim()) ?? return .None
+    if n < low || n > high { return .None }
+    .Some("$n")
+}
+
 priv fn u32_of(text: str) -> Option<u32> { .Some(std.num.parse_u32(text) ?? return .None) }
 
 // `<X>1</X><Y>2</Y>`: exactly these children, in this order. o: whole numbers.
@@ -215,6 +266,75 @@ priv fn sequence(text: str, children: [Child], width: u64, least: u64) -> Option
 }
 
 priv const CFRAME: [str; 12] = ["X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22"]
+priv const RAY: [str; 6] = ["origin.X", "origin.Y", "origin.Z", "direction.X", "direction.Y", "direction.Z"]
+priv const PHYSICS: [str; 6] = ["Density", "Friction", "Elasticity", "FrictionWeight", "ElasticityWeight", "AcousticAbsorption"]
+// The value of these elements is in Prop.data.
+priv fn is_packed(element: str) -> bool { element == "BinaryString" || element == "AssetContentMap" }
+
+// A word of a font: a space would end it.
+priv fn font_word(text: str) -> str { quoted(text).replace(" ", "\\x20") }
+
+priv fn child_of(children: [Child], name: str) -> Option<str> {
+    for c in children { if c.name == name { return .Some(c.text.clone()) } }
+    .None
+}
+
+// Empty for an empty element, which older versions of Roblox Studio wrote: the
+// object then keeps the usual font.
+priv fn font(text: str, children: [Child]) -> Option<str> {
+    if !text.trim().is_empty() { return .None }
+    if children.is_empty() { return .Some("") }
+    let known: u64 = 2
+    for c in children { if c.name == "Family.url" || c.name == "Family.null" || c.name == "CachedFaceId.url" || c.name == "CachedFaceId.null" { known += 1 } }
+    let weight = whole_text(child_of(children, "Weight") ?? "", 0, 65535) ?? return .None
+    let style = match child_of(children, "Style") ?? "" { "Normal" => "0", "Italic" => "1", _ => return .None }
+    if known != children.len() || known > 4 { return .None }
+    let family = child_of(children, "Family.url") ?? child_of(children, "Family.null") ?? return .None
+    let cached = child_of(children, "CachedFaceId.url") ?? ""
+    let out = "$weight $style ${font_word(family)}"
+    if !cached.is_empty() { out.push(" ${font_word(cached)}") }
+    .Some(out)
+}
+
+priv fn physics(text: str, children: [Child]) -> Option<str> {
+    if children.is_empty() || children[0].name != "CustomPhysics" { return .None }
+    let custom = children[0].text.trim()
+    if custom == "false" && children.len() == 1 && text.trim().is_empty() { return .Some("default") }
+    if custom != "true" || children.len() < 6 || children.len() > 7 { return .None }
+    joined(text, children[1..], PHYSICS[..children.len() - 1])
+}
+
+priv fn packed(element: str, text: str) -> Option<Vec<u8>> {
+    if element == "AssetContentMap" { return assets(text) }
+    let clean = Vec.with_capacity<u8>(text.len())
+    for c in std.bytes.of_str(text) { if c > 32 { clean.push(c) } }
+    let out: Option<Vec<u8>> = try std.enc.base64_decode_vec(clean, .Standard)
+    out
+}
+
+// [{"key":"L3;0,0,0;N4","data":"base64"}] as a binary file stores it. XML has no
+// room for the number of an uploaded asset: it stays empty.
+priv fn assets(text: str) -> Option<Vec<u8>> {
+    let list = std.json.Value.parse(text) ?? return .None
+    if !list.is_array() { return .None }
+    let out = Vec.new<u8>()
+    out.push(2)
+    out.push_u32_le(list.len().to_u32())
+    out.push_u32_le(0)
+    for i in 0..list.len() {
+        let .Some(entry) = list.at_view(i) else { return .None }
+        if !entry.is_object() || entry.len() != 2 { return .None }
+        let .Some(key) = entry.get_view("key") else { return .None }
+        let .Some(data) = entry.get_view("data") else { return .None }
+        let name = key.as_str() ?? return .None
+        let bytes = packed("", data.as_str() ?? return .None) ?? return .None
+        out.push_u32_le(name.len().to_u32())
+        out.push_bytes(std.bytes.of_str(name))
+        out.push_u32_le(bytes.len().to_u32())
+        out.push_bytes(bytes)
+    }
+    .Some(out)
+}
 
 // Binary type and text form. The inner None: the text is not a valid value.
 priv fn convert(element: str, text: str, children: [Child]) -> Option<(str, Option<str>)> {
@@ -224,9 +344,12 @@ priv fn convert(element: str, text: str, children: [Child]) -> Option<(str, Opti
     }
     if element == "Content" {
         // Files store an asset address as a plain string.
+        // Newer properties have their own type, and say <uri>. An empty address
+        // says neither: `settle` looks at the property.
         let valid = text.trim().is_empty() && children.len() == 1
+        if valid && children[0].name == "uri" { return .Some(("Content", Option.Some(quoted(children[0].text)))) }
         if valid && children[0].name == "url" { return .Some(("string", Option.Some(quoted(children[0].text)))) }
-        if valid && children[0].name == "null" && children[0].text.is_empty() { return .Some(("string", Option.Some(""))) }
+        if valid && children[0].name == "null" && children[0].text.trim().is_empty() { return .Some(("null", Option.Some(""))) }
         return .Some(("string", Option<str>.None))
     }
     if element == "bool" {
@@ -255,8 +378,50 @@ priv fn convert(element: str, text: str, children: [Child]) -> Option<(str, Opti
         let none = text == "null" || text == "nil"
         return .Some(("Ref", if alone && !text.is_empty() { Option.Some(if none { "" } else { text.clone() }) } else { .None }))
     }
+    if element == "int64" { return .Some(("int64", if alone { whole_text(text, std.i64.MIN, std.i64.MAX) } else { .None })) }
+    if element == "double" { return .Some(("float64", if alone { f64_text(text) } else { .None })) }
+    if element == "SecurityCapabilities" {
+        let read: Option<u64> = try std.num.parse_u64(text.trim())
+        return .Some(("SecurityCapabilities", if alone && read is .Some(n) { Option.Some("$n") } else { .None }))
+    }
+    if element == "UniqueId" {
+        let id = text.trim()
+        let hex = std.enc.hex_decode_vec(id) ?? return .Some(("UniqueId", Option<str>.None))
+        return .Some(("UniqueId", if alone && hex.len() == 16 { Option.Some(id.clone()) } else { .None }))
+    }
+    // A mesh in an asset: the same table of shared strings, the same binary type.
+    if element == "SharedString" || element == "NetAssetRef" {
+        return .Some(("SharedString", if alone && !text.trim().is_empty() { Option.Some(text.trim().clone()) } else { .None }))
+    }
+    if element == "NumberRange" {
+        let pair = sequence(text, children, 2, 1)
+        return .Some(("NumberRange", if std.text.split_whitespace(text).len() == 2 { pair } else { .None }))
+    }
+    if element == "Faces" || element == "Axes" {
+        let (word, most) = if element == "Faces" { ("faces", 63i64) } else { ("axes", 7i64) }
+        let valid = text.trim().is_empty() && children.len() == 1 && children[0].name == word
+        return .Some((element.clone(), if valid { whole_text(children[0].text, 0, most) } else { .None }))
+    }
+    if element == "Vector3int16" {
+        let out = Vec.new<str>()
+        for i in 0..children.len() {
+            if i < 3 && children[i].name == ["X", "Y", "Z"][i] && whole_text(children[i].text, -32768, 32767) is .Some(n) { out.push(n) }
+        }
+        let valid = text.trim().is_empty() && out.len() == 3 && children.len() == 3
+        return .Some(("Vector3int16", if valid { Option.Some(std.text.join(out, " ")) } else { .None }))
+    }
+    if element == "PhysicalProperties" { return .Some(("PhysicalProperties", physics(text, children))) }
+    if element == "Ray" { return .Some(("Ray", joined(text, children, RAY))) }
+    if element == "OptionalCoordinateFrame" {
+        if alone && text.trim().is_empty() { return .Some(("OptionalCFrame", Option.Some("nil"))) }
+        let names = ["CFrame.$n" for n in CFRAME]
+        return .Some(("OptionalCFrame", joined(text, children, names)))
+    }
+    if element == "Font" { return .Some(("Font", font(text, children))) }
     .None
 }
+
+priv fn known(element: str) -> bool { is_packed(element) || convert(element, "", []).is_some() }
 
 priv fn Reader.properties(mut r: Reader, mut item: Item) fails { rbxl.Bad } {
     let seen = Set.new<str>()
@@ -266,21 +431,75 @@ priv fn Reader.properties(mut r: Reader, mut item: Item) fails { rbxl.Bad } {
         let element = r.tag_name(t)
         if t.kind is .EndTag {
             if element != "Properties" { fail bad(line, "expected </Properties>, found </$element>") }
+            item.close = t.start
+            item.after = t.end
             return
         }
-        let name = r.attributes(t, ["name"])?[0].clone()
+        let p = Prop { name: "", element: element.clone(), kind: "", text: "", data: [], line, start: t.start, end: 0 }
+        if known(element) {
+            p.name = r.attributes(t, ["name"])?[0].clone()
+            let children = Vec.new<Child>()
+            let text = r.body(t, mut children)?
+            if is_packed(element) {
+                let data = if children.is_empty() { packed(element, text) } else { Option<Vec<u8>>.None }
+                let .Some(clean) = data else { fail bad(line, "${p.name} is not a valid $element") }
+                p.kind = if element == "BinaryString" { "string" } else { element.clone() }
+                p.data = clean
+            } else {
+                let .Some(value) = convert(element, text, children) else { fail bad(line, "${p.name} is not a valid $element") }
+                let .Some(clean) = value.1 else { fail bad(line, "${p.name} is not a valid $element") }
+                p.kind = value.0.clone()
+                p.text = clean.clone()
+            }
+            if p.name == "Name" {
+                if p.kind != "string" || is_packed(element) { fail bad(line, "Name must be a string") }
+                item.name = text
+            }
+        } else {
+            let .Some(a) = t.attr_qualified(r.scanner.buffer(), "name") else { fail bad(line, "<$element> has no name") }
+            p.name = a.value(r.scanner.buffer())
+            r.skip(t)?
+        }
+        p.end = r.scanner.offset()
+        if p.name.is_empty() || !seen.insert(p.name.clone()) { fail bad(line, "property ${p.name} appears twice or has no name") }
+        item.props.push(p)
+    }
+}
+
+// Pairs of <SharedString md5="key">base64</SharedString>.
+priv fn Reader.shared(mut r: Reader, mut out: Items) fails { rbxl.Bad } {
+    while true {
+        let t = r.tag()?
+        let line = r.line_at(t.start)
+        let element = r.tag_name(t)
+        if t.kind is .EndTag {
+            if element != "SharedStrings" { fail bad(line, "expected </SharedStrings>, found </$element>") }
+            out.strings = t.start
+            return
+        }
+        if element != "SharedString" { fail bad(line, "unknown element <$element>") }
+        let key = r.attributes(t, ["md5"])?[0].trim().clone()
         let children = Vec.new<Child>()
         let text = r.body(t, mut children)?
-        let .Some(value) = convert(element, text, children) else {
-            fail bad(line, "unknown property type <$element> for $name")
-        }
-        let .Some(clean) = value.1 else { fail bad(line, "$name is not a valid $element") }
-        if name.is_empty() || !seen.insert(name.clone()) { fail bad(line, "property $name appears twice or has no name") }
-        if name == "Name" {
-            if value.0 != "string" { fail bad(line, "Name must be a string") }
-            item.name = text
-        } else {
-            item.props.push(Prop { name, kind: value.0.clone(), text: clean.clone(), line })
+        let data = if children.is_empty() { packed("", text) } else { Option<Vec<u8>>.None }
+        let .Some(clean) = data else { fail bad(line, "shared string $key is not valid") }
+        if key.is_empty() || out.shared.contains(key) { fail bad(line, "shared string $key appears twice or has no key") }
+        out.shared.insert(key, clean)
+    }
+}
+
+// An empty address belongs to the type that the property has elsewhere. The
+// color of a brick is a plain number in XML, not in a binary file.
+priv fn settle(mut list: Vec<Item>) {
+    let newer = Set.new<str>()
+    for item in list { for p in item.props { if p.kind == "Content" { let _ = newer.insert("${item.class_name}.${p.name}") } } }
+    for item in mut list {
+        let class = item.class_name.clone()
+        for p in mut item.props {
+            if p.kind == "null" {
+                p.kind = if newer.contains("$class.${p.name}") || p.name.ends_with("Content") || rbxl.usual_kind(class, p.name) == "Content" { "Content" } else { "string" }
+            }
+            if p.kind == "int32" && !p.text.starts_with("-") && rbxl.usual_kind(class, p.name) == "BrickColor" { p.kind = "BrickColor" }
         }
     }
 }
@@ -292,7 +511,7 @@ priv fn read(text: str) -> Items fails { rbxl.Bad } {
     let r = Reader { scanner: xml.Scanner.with_options(options), counted: 0, line: 1 }
     r.scanner.push(text)
     r.scanner.finish()
-    let out = Items { list: Vec.new<Item>(), referents: Map.new<str, u64>() }
+    let out = Items { list: [], referents: Map.new<str, u64>(), meta: [], shared: Map.new<str, Vec<u8>>(), strings: 0, tail: 0 }
     let root = r.tag()?
     if !(root.kind is .StartTag) || r.tag_name(root) != "roblox" { fail bad(r.line, "this is not Roblox XML") }
     // Roblox Studio adds the address of its schema.
@@ -311,10 +530,13 @@ priv fn read(text: str) -> Items fails { rbxl.Bad } {
         if t.kind is .EndTag {
             if depth == 0 {
                 if element != "roblox" { fail bad(line, "expected </roblox>, found </$element>") }
+                out.tail = t.start
                 break
             }
             if element != "Item" { fail bad(line, "expected </Item>, found </$element>") }
-            let _ = stack.pop() ?? 0
+            let at = stack.pop() ?? 0
+            out.list[at].tail = t.start
+            out.list[at].end = t.end
         } else if element == "Item" {
             let a = r.attributes(t, ["class", "referent"])?
             if a[0].is_empty() { fail bad(line, "an Item has no class") }
@@ -322,21 +544,34 @@ priv fn read(text: str) -> Items fails { rbxl.Bad } {
             let index = out.list.len()
             out.referents.insert(a[1].clone(), index)
             let parent = if depth == 0 { -1i64 } else { stack[depth - 1].to_i64() }
-            out.list.push(Item { class_name: a[0].clone(), name: a[0].clone(), parent, props: Vec.new<Prop>(), line })
+            out.list.push(Item { class_name: a[0].clone(), name: a[0].clone(), parent, props: [], line, start: t.start, head: t.end, tail: t.end, end: t.end, open: 0, close: 0, after: 0 })
             if t.kind is .StartTag { stack.push(index) }
         } else if element == "Properties" && depth > 0 {
             let _ = r.attributes(t, [])?
             if !described.insert(stack[depth - 1]) { fail bad(line, "an Item has two <Properties>") }
-            if t.kind is .StartTag {
-                let at = stack[depth - 1]
-                r.properties(mut out.list[at])?
-            }
+            let at = stack[depth - 1]
+            out.list[at].open = t.start
+            out.list[at].close = t.end
+            out.list[at].after = t.end
+            if t.kind is .StartTag { r.properties(mut out.list[at])? }
         } else if element == "External" && depth == 0 {
             // Fixed header lines, without content for the game.
             let _ = r.attributes(t, [])?
             let children = Vec.new<Child>()
             let value = r.body(t, mut children)?
             if value != "null" && value != "nil" || !children.is_empty() { fail bad(line, "unknown External $value") }
+        } else if element == "Meta" && depth == 0 {
+            let name = r.attributes(t, ["name"])?[0].clone()
+            let children = Vec.new<Child>()
+            let value = r.body(t, mut children)?
+            let twice = false
+            for pair in out.meta { if pair.0 == name { twice = true } }
+            if name.is_empty() || twice || !children.is_empty() { fail bad(line, "Meta $name appears twice or is not valid") }
+            out.meta.push((name, value))
+        } else if element == "SharedStrings" && depth == 0 {
+            if out.strings > 0 { fail bad(line, "two <SharedStrings>") }
+            let _ = r.attributes(t, [])?
+            if t.kind is .StartTag { r.shared(mut out)? } else { out.strings = t.start }
         } else {
             fail bad(line, "unknown element <$element>")
         }
@@ -349,10 +584,14 @@ priv fn read(text: str) -> Items fails { rbxl.Bad } {
         for c in token.content(r.scanner.buffer()) { if c > 32 { blank = false } }
         if !blank && !(token.kind is .Comment) { fail bad(r.line, "unexpected content after </roblox>") }
     }
+    settle(mut out.list)
     for item in out.list {
         for p in item.props {
             if p.kind == "Ref" && !p.text.is_empty() && !out.referents.contains(p.text) {
                 fail bad(p.line, "${p.name} points to ${p.text}, which does not exist")
+            }
+            if p.kind == "SharedString" && !out.shared.contains(p.text) {
+                fail bad(p.line, "${p.name} names the shared string ${p.text}, which does not exist")
             }
         }
     }

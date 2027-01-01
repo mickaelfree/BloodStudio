@@ -8,9 +8,9 @@ Cible de chaque statut : Linux sans écran, hors de Roblox. Un statut vient de t
 | Forge | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
 | Rojo | Partielle | Partielle | Vérifiée | Partielle | Bloquée par prérequis |
 | RBXL | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
-| RBXLX | Partielle | Vérifiée | Vérifiée | Vérifiée | Non testée |
-| RBXM | Vérifiée | Partielle | Échec reproduit | Vérifiée | Non testée |
-| RBXMX | Partielle | Partielle | Échec reproduit | Vérifiée | Non testée |
+| RBXLX | Vérifiée | Vérifiée | Vérifiée | Partielle | Non testée |
+| RBXM | Vérifiée | Vérifiée | Échec reproduit | Vérifiée | Non testée |
+| RBXMX | Vérifiée | Vérifiée | Échec reproduit | Partielle | Non testée |
 
 Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’autres échouent ; les deux sont nommés plus bas. **Bloquée par prérequis** : tout est prêt jusqu’à l’envoi, rien n’a été essayé chez Roblox.
 
@@ -75,14 +75,17 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 ### RBXLX
 
-- **Lire** : Partielle. Les fichiers de nos outils et de Rojo, pas ceux de Roblox Studio.
+- **Lire** : Vérifiée. Nos fichiers, ceux de Rojo et ceux de Roblox Studio : 61 lus sur 61, dont 60 deviennent un RBXL ; le dernier a un type inventé, que seul son XML garde.
+  - passe : `compat.60 of the 61 public XML files become binary, and the last one says why not`
+  - passe : `compat.the XML files of Roblox Studio say the same as their binary twins`
+  - passe : `compat.the Meta lines of Roblox Studio are read and reach the binary file`
+  - passe : `compat.every property type of Roblox Studio is read in XML, and comes back`
   - passe : `compat.a built game says X = 6 then X = 9 in its two files on the disk`
   - passe : `compat.the XML and the binary place of Rojo say the same thing`
   - passe : `rbxlx.nothing unknown is dropped`
+  - passe : `rbxlx.a cut or damaged file never crashes, and what is read is written again`
   - passe : `compat.a stretched picture says the same in XML and in binary`
   - passe : `compat.infinite numbers are read in XML, and a misspelled one is not`
-  - écart « meta » : Les lignes `<Meta>` de Roblox Studio sont refusées
-  - écart « types » : Seize types de propriété de Roblox Studio sont refusés en XML
 - **Changer** : Vérifiée. Après `studio import`, comme un RBXL ; le document de l’éditeur (blocs et un script) change sur place.
   - passe : `compat.a place and a model in XML are received as their binary twins`
   - passe : `compat.an rbxl place keeps its bytes, changes by one value and plays`
@@ -90,10 +93,15 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `import_scene.class, gaps, orientation and Main survive a mixed Workspace round trip`
 - **Jouer** : Vérifiée. Après `studio import`, il joue comme son jumeau RBXL.
   - passe : `compat.a place and a model in XML are received as their binary twins`
-- **Réécrire** : Vérifiée. Mêmes octets pour le document de l’éditeur ; un fichier reçu est rendu en RBXL, même contenu.
+- **Réécrire** : Partielle. `rbxlx` et `project` rendent les mêmes octets en XML, et ne changent que les lignes demandées ; `studio build` rend encore un fichier reçu en RBXL, même contenu mais autre forme.
+  - passe : `compat.the 61 public XML files of Roblox Studio keep their bytes and change by one value`
+  - passe : `compat.59 of the 60 public binary files are written in XML and read again`
+  - passe : `compat.an unknown type stays in its XML file while the rest changes, and a binary file says it has no room`
+  - passe : `project.an XML file is a project too, and only what changed moves in its text`
   - passe : `compat.a place and a model in XML are received as their binary twins`
   - passe : `compat.the document of the editor keeps its bytes and changes by one value`
   - passe : `import_scene.extra properties, instance types, nested instances and rotations are rejected`
+  - écart « xml-rendu » : `studio build` rend en RBXL un fichier reçu en XML
 - **Valider chez Roblox** : Non testée. `studio push` n’envoie que du RBXL.
 
 ### RBXM
@@ -101,10 +109,11 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 - **Lire** : Vérifiée. Même lecteur que le RBXL.
   - passe : `compat.the 60 public binary files of Roblox Studio keep their bytes`
   - passe : `compat.one screen gives the same objects in rbxm, rbxmx and rbxlx`
-- **Changer** : Partielle. Tout ce qui est dans le modèle, pas son premier objet.
+- **Changer** : Vérifiée. Tout le modèle, son premier objet compris.
+  - passe : `compat.the first object of a model is renamed and removed, a service is not`
+  - passe : `project.the first object of a model changes like any other, a service does not`
   - passe : `compat.an rbxm model keeps its bytes and changes by one value`
   - passe : `compat.a value the file did not have says the usual value for its class`
-  - écart « racine » : Le premier objet d’un modèle est pris pour un service
 - **Jouer** : Échec reproduit. Le modèle n’est pas posé dans le monde.
   - écart « modele-joue » : Un modèle seul n’est pas joué
 - **Réécrire** : Vérifiée. Mêmes octets, inconnu gardé ; le fichier rendu s’appelle `.rbxl`.
@@ -115,58 +124,47 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 ### RBXMX
 
-- **Lire** : Partielle. Ceux de nos écrans, pas ceux de Roblox Studio.
+- **Lire** : Vérifiée. Ceux de nos écrans et ceux de Roblox Studio, comme un RBXLX.
+  - passe : `compat.60 of the 61 public XML files become binary, and the last one says why not`
+  - passe : `compat.the XML files of Roblox Studio say the same as their binary twins`
+  - passe : `compat.every property type of Roblox Studio is read in XML, and comes back`
   - passe : `compat.one screen gives the same objects in rbxm, rbxmx and rbxlx`
-  - écart « meta » : Les lignes `<Meta>` de Roblox Studio sont refusées
-  - écart « types » : Seize types de propriété de Roblox Studio sont refusés en XML
-- **Changer** : Partielle. Après `studio import`, comme un RBXM.
+- **Changer** : Vérifiée. Après `studio import`, comme un RBXM.
+  - passe : `compat.the first object of a model is renamed and removed, a service is not`
   - passe : `compat.a place and a model in XML are received as their binary twins`
   - passe : `compat.an rbxm model keeps its bytes and changes by one value`
-  - écart « racine » : Le premier objet d’un modèle est pris pour un service
 - **Jouer** : Échec reproduit. Le modèle n’est pas posé dans le monde.
   - écart « modele-joue » : Un modèle seul n’est pas joué
-- **Réécrire** : Vérifiée. Un fichier reçu est rendu en RBXL, même contenu ; nos écrans savent écrire un RBXMX.
+- **Réécrire** : Partielle. Comme un RBXLX ; nos écrans savent aussi écrire un RBXMX.
+  - passe : `compat.the 61 public XML files of Roblox Studio keep their bytes and change by one value`
   - passe : `compat.a place and a model in XML are received as their binary twins`
+  - écart « xml-rendu » : `studio build` rend en RBXL un fichier reçu en XML
 - **Valider chez Roblox** : Non testée. Aucun envoi de modèle n’existe.
 
 ## Écarts reproduits
 
 Chaque écart a un test qui passe tant que la faute est là. Une fois la faute corrigée, ce test échoue : le retourner en test de conformité.
 
-### meta · Les lignes `<Meta>` de Roblox Studio sont refusées
+### xml-rendu · `studio build` rend en RBXL un fichier reçu en XML
 
-- État : reproduit, test `compat.gap: the Meta lines of Roblox Studio are refused`
-- Plus petit fichier : studio/compat/cases/meta.rbxlx
-- Vu : `line 2: unknown element <Meta>`. 55 des 61 fichiers XML publics s’arrêtent là, les 6 autres sur « types » : `compat.gap: none of the 61 public XML files of Roblox Studio is read`.
-- Correction proposée, pas encore essayée : lire `<Meta name=…>` à la racine et le garder dans le bloc `META` du RBXL. Sans cette place, l’ignorer perdrait `ExplicitAutoJoints` : le refus actuel est plus sûr.
-
-### types · Seize types de propriété de Roblox Studio sont refusés en XML
-
-- État : reproduit, test `compat.gap: sixteen property types of Roblox Studio are refused in XML`
-- Plus petit fichier : `UNREAD` dans studio/compat/xml_tests.blood, une ligne par type
-- Vu : `unknown property type <BinaryString>`, et de même pour `SharedString`, `NetAssetRef`, `AssetContentMap`, `UniqueId`, `SecurityCapabilities`, `double`, `int64`, `NumberRange`, `Faces`, `Axes`, `Vector3int16`, `PhysicalProperties`, `Ray`, `OptionalCoordinateFrame` et `Font`.
-- Correction proposée, pas encore essayée : dans `convert` de `studio/rbxlx/read.blood`, commencer par les types que `rbxl` sait déjà écrire (`int64`, `float64`, `NumberRange`, `Faces`, `Axes`, `Vector3int16`, `PhysicalProperties`, `Ray`, `OptionalCFrame`, `Font`), puis `BinaryString` en base64. `SharedString`, `UniqueId` et `SecurityCapabilities` demandent d’abord une écriture dans `rbxl`.
-
-### racine · Le premier objet d’un modèle est pris pour un service
-
-- État : reproduit, test `compat.gap: the top object of a model is taken for a service`
-- Plus petit fichier : `a_model` dans studio/compat/binary_tests.blood
-- Vu : `a service keeps its name`, `a service cannot be removed`
-- Correction proposée, pas encore essayée : dans `studio/project/apply.blood`, refuser selon la classe (un vrai service) et non parce que l’objet n’a pas de parent.
+- État : reproduit, test `compat.gap: the command gives an XML file back in binary only`
+- Plus petit fichier : `xml_rendered` dans studio/compat/xml_tests.blood
+- Vu : aucun `.rbxlx` ni `.rbxmx` dans `build/`, et `studio import` refuse un fichier dont un type est inconnu : `which a binary file cannot hold`
+- Correction proposée : essayée sur une copie, à brancher : dans `import_file` de `studio/forge/roblox.blood`, garder le XML reçu à côté de son jumeau binaire ; dans `build_existing`, lui appliquer `project.build` et écrire le résultat.
 
 ### modele-joue · Un modèle seul n’est pas joué
 
 - État : reproduit, test `compat.gap: a model alone is not played`
 - Plus petit fichier : `a_model` dans studio/compat/binary_tests.blood
 - Vu : `parts` vaut 0 et son script ne parle pas
-- Correction proposée, pas encore essayée : dans `existing_session` de `studio/forge/media.blood`, si aucun premier objet n’est un service, les poser dans `Workspace` pour la partie seulement.
+- Correction proposée : essayée sur une copie, à brancher : appeler `project.stage` dans `existing_session` de `studio/forge/media.blood`. Le modèle entre dans une place vide, pour la partie seulement.
 
 ### rojo-sources · Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
 
 - État : reproduit, test `compat.gap: no command of studio reads the sources of a Rojo project`
 - Plus petit fichier : `rojo_project` dans studio/compat/rojo_tests.blood
-- Vu : `studio import` du `default.project.json` répond `not a binary Roblox file`
-- Correction proposée, pas encore essayée : aucune pour l’instant : `rojo build` puis `studio import` suffit. Dire cette suite de commandes dans le message de refus.
+- Vu : `studio import` du `default.project.json` refuse, et dit quoi faire : `rojo build`, puis `studio import`
+- Correction proposée : aucune pour l’instant : `rojo build` puis `studio import` suffit.
 
 ## Anciens bancs
 
