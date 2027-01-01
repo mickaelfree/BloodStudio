@@ -1,0 +1,782 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The three files that rules need in a game, the same for every game: what a rule
+// can do (server), its words on the screen (client), and that screen.
+namespace regles
+
+priv const ENGINE: str = r#"//! luau
+// What the rules of regles/*.regles can do. Written by `studio regles`, the same in
+// every game: do not change it here. A script can use it too:
+//
+//   let Regles = require(game.GetService("ServerScriptService").Regles)
+//   Regles.touch("Lava", { player, it => Regles.hurt(player, 20) })
+//
+// Only the server decides. A player who left is not an error: what concerns this
+// player does nothing, the rest of the rule goes on.
+namespace regles
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let TweenService = game.GetService("TweenService")
+    let Regles = Table {}
+    let random = Random.new()
+
+    // A kit of this game, or nil.
+    fn kit(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { require(found) } else { () }
+    }
+    let Monnaie = kit("Monnaie")
+    let Sauvegarde = kit("Sauvegarde")
+    if Sauvegarde { (Sauvegarde.add)("Regles", Table { Once: Table {} }) }
+
+    let remote = Instance.new("RemoteEvent")
+    remote.Name = "ReglesDire"
+    remote.Parent = ReplicatedStorage
+
+    // Objects ------------------------------------------------------------------
+
+    fn object(item) {
+        if item.IsA("BasePart") {
+            // The block of a model with the same name: the model counts once.
+            let above = item.Parent && item.Parent.IsA("Model") && item.Parent != workspace && item.Parent.Name == item.Name
+            return !above
+        }
+        return item.IsA("Model") && !item.FindFirstChildOfClass("Humanoid")
+    }
+
+    // Name → the objects of the map with this name, read once and then followed.
+    let named = Table {}
+    let followers = Table {}
+    // Everything that was there at the start, by name, for the rules that are written now.
+    let first = Table {}
+    for (_, item) in workspace.GetDescendants() {
+        if !first[item.Name] { first[item.Name] = Table {} }
+        table.insert(first[item.Name], item)
+    }
+    task.defer({ => first = () })
+
+    fn find(name) {
+        if !named[name] {
+            named[name] = Table {}
+            for (_, item) in if first { first[name] || Table {} } else { workspace.GetDescendants() } {
+                if item.Name == name && item.Parent && object(item) { table.insert(named[name], item) }
+            }
+        }
+        return named[name]
+    }
+
+    // Now, and for each one that comes later.
+    fn each(name, f) {
+        for (_, item) in find(name) { f(item) }
+        if !followers[name] { followers[name] = Table {} }
+        table.insert(followers[name], f)
+    }
+
+    // Object → what `open`, `hide` and `move` must remember.
+    let states = Table {}
+
+    workspace.DescendantAdded.Connect({ item =>
+        let list = named[item.Name]
+        if !list || table.find(list, item) || !object(item) { return }
+        table.insert(list, item)
+        for (_, f) in followers[item.Name] || Table {} { f(item) }
+    })
+    workspace.DescendantRemoving.Connect({ item =>
+        states[item] = ()
+        let list = named[item.Name]
+        let at = list && table.find(list, item)
+        if at { table.remove(list, at) }
+    })
+
+    fn parts(item) {
+        if item.IsA("BasePart") { return [item] }
+        let out = Table {}
+        for (_, part) in item.GetDescendants() { if part.IsA("BasePart") { table.insert(out, part) } }
+        return out
+    }
+
+    // An object, or every object with this name.
+    fn targets(target) {
+        return if typeof(target) == "Instance" { [target] } else { table.clone(find(target)) }
+    }
+
+    // Places -------------------------------------------------------------------
+
+    fn box(list) {
+        let (low, high) = (Vector3.new(math.huge, math.huge, math.huge), Vector3.new(-math.huge, -math.huge, -math.huge))
+        for (_, part) in list {
+            let reach = part.Size.Magnitude / 2
+            let half = Vector3.new(math.min(reach, math.max(part.Size.X, part.Size.Z)), part.Size.Y / 2, math.min(reach, math.max(part.Size.X, part.Size.Z)))
+            if part.Orientation.Magnitude < 0.01 { half = part.Size / 2 }
+            low = low.Min(part.Position - half)
+            high = high.Max(part.Position + half)
+        }
+        return Table { frame: CFrame.new((low + high) / 2), half: (high - low) / 2 }
+    }
+
+    // A folder does not move: its box is measured once.
+    let folders = Table {}
+
+    // The boxes of a place: its blocks, its ground, else what the map with this name holds.
+    fn area(name) {
+        let out = Table {}
+        for (_, wanted) in [name, "Sol_${name}", "${name}_Ground"] {
+            for (_, item) in find(wanted) {
+                if item.IsA("BasePart") {
+                    table.insert(out, Table { frame: item.CFrame, half: item.Size / 2 })
+                } else {
+                    let list = parts(item)
+                    if list[1] { table.insert(out, box(list)) }
+                }
+            }
+            if out[1] { return out }
+        }
+        if folders[name] == () {
+            let folder = workspace.FindFirstChild(name)
+            let list = if folder && folder.IsA("Folder") { parts(folder) } else { Table {} }
+            folders[name] = if list[1] { [box(list)] } else { Table {} }
+        }
+        return folders[name]
+    }
+
+    fn within(one, position) {
+        let p = one.frame.PointToObjectSpace(position)
+        // A flat ground counts for who walks or jumps on it; a tall block is the place itself.
+        let above = if one.half.Y <= 2 { 20 } else { 4 }
+        return math.abs(p.X) <= one.half.X && math.abs(p.Z) <= one.half.Z && p.Y >= -one.half.Y - 4 && p.Y <= one.half.Y + above
+    }
+
+    // Where one stands on this place.
+    fn top(name) {
+        let arrival = find("Arrive_${name}")[1]
+        let one = if arrival && arrival.IsA("BasePart") { Table { frame: arrival.CFrame, half: arrival.Size / 2 } } else { area(name)[1] }
+        return one && one.frame.Position + Vector3.new(0, one.half.Y, 0)
+    }
+
+    // Somewhere on it, on the ground that is there.
+    fn anywhere(name) {
+        let all = area(name)
+        let one = all[1] && all[random.NextInteger(1, luau.len(all))]
+        if !one { return () }
+        let x = random.NextNumber(-0.9, 0.9) * one.half.X
+        let z = random.NextNumber(-0.9, 0.9) * one.half.Z
+        let high = one.frame.PointToWorldSpace(Vector3.new(x, one.half.Y, z))
+        let found = workspace.Raycast(high + Vector3.new(0, 1, 0), Vector3.new(0, -one.half.Y * 2 - 2, 0))
+        return if found { found.Position } else { high }
+    }
+
+    // Players ------------------------------------------------------------------
+
+    fn humanoid(player) {
+        let character = player && player.Parent && player.Character
+        let found = character && character.FindFirstChildOfClass("Humanoid")
+        return if found && found.Health > 0 { found } else { () }
+    }
+
+    fn root(player) {
+        return humanoid(player) && player.Character.FindFirstChild("HumanoidRootPart")
+    }
+
+    // Each body of each player, now and later. `again`: not the first one.
+    fn bodies(f) {
+        fn start(player) {
+            let count = 0
+            fn body(character) {
+                count += 1
+                let again = count > 1
+                let found = character.WaitForChild("Humanoid", 10)
+                if found && character.Parent { f(player, character, found, again) }
+            }
+            player.CharacterAdded.Connect(body)
+            if player.Character { task.spawn(body, player.Character) }
+        }
+        Players.PlayerAdded.Connect(start)
+        for (_, player) in Players.GetPlayers() { task.spawn(start, player) }
+    }
+
+    // Who is here, or in this place.
+    fn Regles.players(name) {
+        if !name { return Players.GetPlayers() }
+        let out = Table {}
+        for (_, player) in Players.GetPlayers() { if Regles.inside(player, name) { table.insert(out, player) } }
+        return out
+    }
+
+    fn Regles.inside(player, name) {
+        let here = root(player)
+        if !here { return false }
+        for (_, one) in area(name) { if within(one, here.Position) { return true } }
+        return false
+    }
+
+    fn Regles.life(player) {
+        let found = humanoid(player)
+        return if found { math.floor(found.Health) } else { 0 }
+    }
+
+    // When ---------------------------------------------------------------------
+
+    fn usable(item) {
+        return item.Parent && !(states[item] && states[item].hidden)
+    }
+
+    // Who touches, and really stands there: a modified client can claim a touch from anywhere.
+    fn toucher(part, hit) {
+        let body = hit.Parent
+        if !body { return () }
+        let player = Players.GetPlayerFromCharacter(body) || body.Parent && Players.GetPlayerFromCharacter(body.Parent)
+        if !player || !humanoid(player) { return () }
+        let p = part.CFrame.PointToObjectSpace(hit.Position)
+        let half = part.Size / 2
+        let far = Vector3.new(math.max(math.abs(p.X) - half.X, 0), math.max(math.abs(p.Y) - half.Y, 0), math.max(math.abs(p.Z) - half.Z, 0))
+        return if far.Magnitude <= 12 { player } else { () }
+    }
+
+    // The rules with the same start share one connection: all of them hear it, in the
+    // order they are written, even when the first one takes the object away.
+    let heard = Table {}
+    fn hear(kind, name, f, connect) {
+        let key = "${kind} ${name}"
+        if heard[key] { table.insert(heard[key], f); return }
+        let list = [f]
+        heard[key] = list
+        each(name, { item =>
+            connect(item, { player =>
+                if !usable(item) || !humanoid(player) { return }
+                for (_, one) in list { task.spawn(one, player, item) }
+            })
+        })
+    }
+
+    // At most once a second for one player and one object.
+    fn Regles.touch(name, f) {
+        hear("touch", name, f, { item, tell =>
+            let last = Table {}
+            for (_, part) in parts(item) {
+                part.Touched.Connect({ hit =>
+                    let player = toucher(part, hit)
+                    if !player || os.clock() - (last[player.UserId] || -1) < 0.9 { return }
+                    last[player.UserId] = os.clock()
+                    tell(player)
+                })
+            }
+        })
+    }
+
+    fn Regles.click(name, f) {
+        hear("click", name, f, { item, tell =>
+            let detector = item.FindFirstChildOfClass("ClickDetector")
+            if !detector {
+                detector = Instance.new("ClickDetector")
+                detector.Parent = item
+            }
+            detector.MouseClick.Connect(tell)
+        })
+    }
+
+    fn Regles.key(name, key, f) {
+        hear("key ${key}", name, f, { item, tell =>
+            let place = parts(item)[1]
+            if !place { return }
+            let prompt = Instance.new("ProximityPrompt")
+            prompt.Name = "Touche_${key}"
+            prompt.KeyboardKeyCode = Enum.KeyCode[key]
+            prompt.ActionText = ""
+            prompt.RequiresLineOfSight = false
+            prompt.Parent = place
+            prompt.Triggered.Connect(tell)
+        })
+    }
+
+    // Zones are looked at four times a second, all of them in one loop.
+    let zones = Table {}
+    let zone_of = Table {}
+    fn zone(name) {
+        if !zone_of[name] {
+            zone_of[name] = Table { name: name, inside: Table {}, enter: Table {}, leave: Table {}, crowds: Table {}, count: 0 }
+            table.insert(zones, zone_of[name])
+        }
+        return zone_of[name]
+    }
+    let looks = 0
+    fn look() {
+        let here = Table {}
+        for (_, player) in Players.GetPlayers() {
+            let found = root(player)
+            table.insert(here, Table { player: player, at: found && found.Position })
+        }
+        looks += 1
+        for (i, one) in zones {
+            // Measured again every two seconds, not all at the same moment.
+            if !one.boxes || (looks + i) % 8 == 0 { one.boxes = area(one.name) }
+            let boxes = one.boxes
+            let (before, count) = (one.inside, 0)
+            one.inside = Table {}
+            for (_, who) in here {
+                let now = false
+                if who.at { for (_, b) in boxes { if within(b, who.at) { now = true; break } } }
+                if now {
+                    one.inside[who.player] = true
+                    count += 1
+                    if !before[who.player] { for (_, f) in one.enter { task.spawn(f, who.player) } }
+                } else if before[who.player] {
+                    for (_, f) in one.leave { task.spawn(f, who.player) }
+                }
+            }
+            for (_, crowd) in one.crowds { if count >= crowd.count && one.count < crowd.count { task.spawn(crowd.f) } }
+            one.count = count
+        }
+    }
+    task.spawn({ => while true { task.wait(0.25); if zones[1] { look() } } })
+
+    fn Regles.enter(name, f) { table.insert(zone(name).enter, f) }
+    fn Regles.leave(name, f) { table.insert(zone(name).leave, f) }
+    fn Regles.crowd(name, count, f) { table.insert(zone(name).crowds, Table { count: count, f: f }) }
+
+    // Once the player has a body, and the saved data is there.
+    fn Regles.join(f) {
+        fn start(player) {
+            if !player.Character { player.CharacterAdded.Wait() }
+            if !Sauvegarde { for _ in 1..=20 { if player.FindFirstChild("leaderstats") { break }; task.wait(0.1) } }
+            if player.Parent { f(player) }
+        }
+        if Sauvegarde { (Sauvegarde.on_ready)(start); return }
+        Players.PlayerAdded.Connect(start)
+        for (_, player) in Players.GetPlayers() { task.spawn(start, player) }
+    }
+    fn Regles.quit(f) { Players.PlayerRemoving.Connect(f) }
+    fn Regles.die(f) { bodies({ player, character, found => found.Died.Connect({ => f(player) }) }) }
+    fn Regles.respawn(f) { bodies({ player, character, found, again => if again { f(player) } }) }
+
+    fn life(f) {
+        bodies({ player, character, found =>
+            let before = found.Health
+            found.HealthChanged.Connect({ now =>
+                let old = before
+                before = now
+                f(player, old, now)
+            })
+        })
+    }
+    fn Regles.life_falls(count, f) { life({ player, old, now => if old >= count && now < count && now > 0 { f(player) } }) }
+    fn Regles.life_reaches(count, f) { life({ player, old, now => if old < count && now >= count { f(player) } }) }
+
+    fn Regles.every(seconds, f) { task.spawn({ => while true { task.wait(seconds); task.spawn(f) } }) }
+    fn Regles.after(seconds, f) { task.delay(seconds, f) }
+    fn Regles.start(f) { task.defer(f) }
+
+    // Money --------------------------------------------------------------------
+
+    // Where the amount is written for everyone: an attribute of the kit monnaie, or a score.
+    fn attribute(money) {
+        if !Monnaie || !(Monnaie.known)(money) { return () }
+        return if require(ReplicatedStorage.MonnaieSettings).Name == money { "Money" } else { "Money_${money}" }
+    }
+    fn line(player, money) {
+        let board = player && player.Parent && player.FindFirstChild("leaderstats")
+        return board && board.FindFirstChild(money)
+    }
+
+    fn Regles.amount(player, money) {
+        let name = attribute(money)
+        if name { return player && player.GetAttribute(name) || 0 }
+        let found = line(player, money)
+        return if found { found.Value } else { 0 }
+    }
+
+    // Exactly this, without the bonuses. False: nothing was given.
+    fn Regles.give(player, count, money) {
+        if attribute(money) { return player.Parent != () && (Monnaie.give)(player, count, money) }
+        let found = line(player, money)
+        if found { found.Value += count }
+        return found != ()
+    }
+
+    // A price: all of it or nothing.
+    fn Regles.pay(player, count, money) {
+        if attribute(money) { return player.Parent != () && (Monnaie.take)(player, count, money) }
+        let found = line(player, money)
+        if !found || found.Value < count { return false }
+        found.Value -= count
+        return true
+    }
+
+    // A loss: what is left when there is less.
+    fn Regles.lose(player, count, money) { return Regles.pay(player, math.min(count, Regles.amount(player, money)), money) }
+
+    fn money(name, f) {
+        let place = attribute(name)
+        fn start(player) {
+            // The first amount is the one that was saved: nobody has just reached it.
+            let before = ()
+            fn now(value) {
+                let old = before
+                before = value
+                if old != () && value != () { f(player, old, value) }
+            }
+            if place {
+                before = player.GetAttribute(place)
+                player.GetAttributeChangedSignal(place).Connect({ => now(player.GetAttribute(place)) })
+                return
+            }
+            let board = player.WaitForChild("leaderstats", 60)
+            let found = board && board.WaitForChild(name, 60)
+            if !found { return }
+            before = found.Value
+            found.Changed.Connect(now)
+        }
+        Players.PlayerAdded.Connect(start)
+        for (_, player) in Players.GetPlayers() { task.spawn(start, player) }
+    }
+    fn Regles.reaches(name, count, f) { money(name, { player, old, now => if old < count && now >= count { f(player) } }) }
+    fn Regles.falls(name, count, f) { money(name, { player, old, now => if old >= count && now < count { f(player) } }) }
+
+    // Once ---------------------------------------------------------------------
+
+    let done = Table {}
+    Players.PlayerRemoving.Connect({ player => done[player] = () })
+
+    // True the first time for this player. Kept from one visit to the next by the kit sauvegarde.
+    fn Regles.once(player, key) {
+        let mine = done[player]
+        if Sauvegarde {
+            let saved = (Sauvegarde.get)(player, "Regles")
+            // Not loaded yet: it waits for the next time.
+            if !saved { return false }
+            mine = saved.Once
+        } else if !mine {
+            if !player.Parent { return false }
+            mine = Table {}
+            done[player] = mine
+        }
+        if mine[key] { return false }
+        mine[key] = true
+        return true
+    }
+
+    let over = Table {}
+    fn Regles.only(key) {
+        if over[key] { return false }
+        over[key] = true
+        return true
+    }
+
+    // The same rule does not start again before its end.
+    fn Regles.alone(f) {
+        let busy = false
+        return { player, it =>
+            if busy { return }
+            busy = true
+            // Apart: a mistake in the middle does not close the rule for ever.
+            let (good, why) = pcall(f, player, it)
+            busy = false
+            if !good { warn(why) }
+        }
+    }
+
+    fn Regles.chance(count) { return random.NextNumber() * count < 1 }
+
+    // Do: a player ---------------------------------------------------------------
+
+    // To this player, or to everyone without a player.
+    fn tell(player, kind, text, more) {
+        if player == () { remote.FireAllClients(kind, text, more) } else if player.Parent { remote.FireClient(player, kind, text, more) }
+    }
+    fn Regles.say(player, text) { tell(player, "say", text) }
+    // `id`: the number of the sound in Roblox. 0: not sent there yet, so silent.
+    fn Regles.sound(player, name, id) { if id > 0 { tell(player, "sound", name, id) } }
+    fn Regles.screen(player, name) {
+        if !player.Parent { return }
+        player.SetAttribute("OpenPanel", "")
+        player.SetAttribute("OpenPanel", name)
+    }
+
+    fn Regles.hurt(player, count) {
+        let found = humanoid(player)
+        if found { found.TakeDamage(count) }
+    }
+    fn Regles.heal(player, count) {
+        let found = humanoid(player)
+        if found { found.Health = math.min(found.Health + count, found.MaxHealth) }
+    }
+    fn Regles.kill(player) {
+        let found = humanoid(player)
+        if found { found.Health = 0 }
+    }
+
+    // For some seconds, then what it was; or until the player dies.
+    fn change(player, name, value, seconds) {
+        let found = humanoid(player)
+        if !found { return }
+        let (base, turn) = ("${name}_Regles", "${name}_Tour")
+        if !seconds {
+            if found.GetAttribute(base) == () { found[name] = value } else { found.SetAttribute(base, value) }
+            return
+        }
+        if found.GetAttribute(base) == () { found.SetAttribute(base, found[name]) }
+        let mine = (found.GetAttribute(turn) || 0) + 1
+        found.SetAttribute(turn, mine)
+        found[name] = value
+        task.delay(seconds, { =>
+            if found.GetAttribute(turn) != mine { return }
+            found[name] = found.GetAttribute(base)
+            found.SetAttribute(base, ())
+        })
+    }
+    fn Regles.speed(player, value, seconds) { change(player, "WalkSpeed", value, seconds) }
+    fn Regles.jump(player, value, seconds) {
+        let found = humanoid(player)
+        if found { found.UseJumpPower = true }
+        change(player, "JumpPower", value, seconds)
+    }
+
+    fn Regles.teleport(player, name) {
+        let place = top(name)
+        if place && humanoid(player) { player.Character.PivotTo(CFrame.new(place + Vector3.new(0, 3, 0))) }
+    }
+
+    // Player → where this player comes back.
+    let starts = Table {}
+    Players.PlayerRemoving.Connect({ player => starts[player] = () })
+    fn Regles.start_at(player, name) { if player.Parent { starts[player] = name } }
+    Regles.respawn({ player =>
+        if !starts[player] { return }
+        // Roblox places the new body first.
+        task.wait()
+        Regles.teleport(player, starts[player])
+    })
+
+    // Do: an object --------------------------------------------------------------
+
+    fn state(item) {
+        if !states[item] { states[item] = Table { open: false, hidden: false, turn: 0, was: () } }
+        return states[item]
+    }
+
+    // What the object looked like, and how it looks now.
+    fn dress(item) {
+        let s = state(item)
+        if !s.was {
+            s.was = Table {}
+            for (_, part) in parts(item) { s.was[part] = Table { fade: part.Transparency, solid: part.CanCollide, touch: part.CanTouch } }
+            for (_, one) in item.GetDescendants() {
+                if one.IsA("Decal") { s.was[one] = Table { fade: one.Transparency } }
+                else if one.IsA("ParticleEmitter") || one.IsA("Light") || one.IsA("LayerCollector") || one.IsA("ProximityPrompt") { s.was[one] = Table { on: one.Enabled } }
+            }
+        }
+        for (one, was) in s.was {
+            if was.on != () { one.Enabled = was.on && !s.hidden; continue }
+            one.Transparency = if s.hidden { 1 } else if s.open { math.max(was.fade, 0.7) } else { was.fade }
+            if was.solid == () { continue }
+            one.CanCollide = if s.hidden || s.open { false } else { s.closed || was.solid }
+            one.CanTouch = was.touch && !s.hidden
+        }
+    }
+
+    // One walks through it. With seconds, it closes again after the last opening.
+    fn Regles.open(target, seconds) {
+        for (_, item) in targets(target) {
+            let s = state(item)
+            s.open = true
+            s.turn += 1
+            let mine = s.turn
+            dress(item)
+            if seconds { task.delay(seconds, { => if states[item] == s && s.turn == mine { s.open = false; dress(item) } }) }
+        }
+    }
+    fn Regles.close(target) {
+        for (_, item) in targets(target) {
+            let s = state(item)
+            s.open = false
+            // Even an object that was not solid in the map.
+            s.closed = true
+            s.turn += 1
+            dress(item)
+        }
+    }
+    fn Regles.is_open(name) {
+        let item = find(name)[1]
+        return item != () && states[item] != () && states[item].open
+    }
+    fn Regles.hide(target) { for (_, item) in targets(target) { state(item).hidden = true; dress(item) } }
+    fn Regles.show(target) { for (_, item) in targets(target) { state(item).hidden = false; dress(item) } }
+    fn Regles.remove(target) { for (_, item) in targets(target) { item.Destroy() } }
+
+    let put = Instance.new("Folder")
+    put.Name = "Poses"
+    put.Parent = workspace
+    // Copies of one name that stay on the map, at the most.
+    let MOST = 20
+
+    // A copy kept aside, so that the one of the map can be taken.
+    fn Regles.model(name) {
+        let models = ReplicatedStorage.FindFirstChild("Models")
+        let found = find(name)[1] || models && models.FindFirstChild(name)
+        return found && found.Clone()
+    }
+
+    fn place(model, at, falls) {
+        let copy = model.Clone()
+        let list = parts(copy)
+        let size = if copy.IsA("BasePart") { copy.Size } else { copy.GetExtentsSize() }
+        copy.PivotTo(CFrame.new(at + Vector3.new(0, size.Y / 2 + if falls { 40 } else { 0 }, 0)) * copy.GetPivot().Rotation)
+        if falls {
+            for (i, part) in list {
+                if i > 1 {
+                    let weld = Instance.new("WeldConstraint")
+                    weld.Part0 = list[1]
+                    weld.Part1 = part
+                    weld.Parent = part
+                }
+                part.Anchored = false
+                part.CanCollide = true
+            }
+        }
+        copy.Parent = put
+        return copy
+    }
+
+    // Place → the last copy put exactly there.
+    let spots = Table {}
+
+    // One at this place, unless the last one is still there.
+    fn Regles.put(model, name) {
+        let at = top(name)
+        if !model || !at { return }
+        let key = "${model.Name} ${name}"
+        if spots[key] && spots[key].Parent { return }
+        spots[key] = place(model, at, false)
+    }
+    // Some, anywhere on this place. `falls`: from the sky.
+    fn Regles.scatter(model, name, count, falls) {
+        if !model { return }
+        let here = 0
+        for (_, one) in put.GetChildren() { if one.Name == model.Name { here += 1 } }
+        for _ in 1..=math.min(count, MOST - here) {
+            let at = anywhere(name)
+            if at { place(model, at, falls) }
+        }
+    }
+
+    // The next action comes once it has arrived.
+    fn Regles.move(target, way, seconds) {
+        for (_, item) in targets(target) {
+            for (_, part) in parts(item) {
+                TweenService.Create(part, TweenInfo.new(seconds, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), Table { CFrame: part.CFrame + way }).Play()
+            }
+        }
+        task.wait(seconds)
+    }
+    fn Regles.go(target, name, seconds) {
+        let at = top(name)
+        let item = targets(target)[1]
+        if !at || !item { return }
+        let size = if item.IsA("BasePart") { item.Size } else { item.GetExtentsSize() }
+        Regles.move(item, at + Vector3.new(0, size.Y / 2, 0) - item.GetPivot().Position, seconds)
+    }
+
+    return Regles
+}
+"#
+
+priv const SCREEN: str = r#"//! luau
+// The words, the sounds and the screens that the rules ask for. Written by
+// `studio regles`, the same in every game: its look is in ui/Regles.ui.
+namespace regles_screen
+
+pub fn main() {
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let SoundService = game.GetService("SoundService")
+    let player = game.GetService("Players").LocalPlayer
+    let gui = player.WaitForChild("PlayerGui").WaitForChild("Regles")
+    let toast = gui.WaitForChild("Toast")
+    let SECONDS = 3
+
+    // With the kit monnaie, one message at a time whatever kit it comes from.
+    let shared = script.Parent.FindFirstChild("Annonces")
+    let Annonces = if shared { require(shared) } else { () }
+
+    // Texts that wait or are shown: the same one is not said twice in a row.
+    let (waiting, known, running) = (Table {}, Table {}, false)
+    fn show(text) {
+        toast.Label.Text = text
+        toast.Visible = true
+    }
+    fn hide(text) {
+        known[text] = ()
+        toast.Visible = false
+    }
+    fn run() {
+        if running { return }
+        running = true
+        while waiting[1] {
+            let text = table.remove(waiting, 1)
+            show(text)
+            task.wait(SECONDS)
+            hide(text)
+        }
+        running = false
+    }
+    fn say(text) {
+        if known[text] { return }
+        known[text] = true
+        if Annonces {
+            (Annonces.say)(Table { From: gui.Name, Seconds: SECONDS, Show: { => show(text) }, Hide: { => hide(text) } })
+        } else {
+            table.insert(waiting, text)
+            task.spawn(run)
+        }
+    }
+
+    let sounds = Table {}
+    fn play(name, id) {
+        if !sounds[name] {
+            let sound = Instance.new("Sound")
+            sound.Name = "Regle_${name}"
+            sound.SoundId = "rbxassetid://${id}"
+            sound.Parent = SoundService
+            sounds[name] = sound
+        }
+        sounds[name].Play()
+    }
+
+    ReplicatedStorage.WaitForChild("ReglesDire").OnClientEvent.Connect({ kind, text, more =>
+        if kind == "say" { say(text) } else if kind == "sound" { play(text, more) }
+    })
+
+    // A screen of a kit opens by itself. One without a Panel is only hidden or shown.
+    player.GetAttributeChangedSignal("OpenPanel").Connect({ =>
+        let wanted = player.PlayerGui.FindFirstChild(player.GetAttribute("OpenPanel") || "")
+        if wanted && wanted.IsA("ScreenGui") && !wanted.FindFirstChild("Panel") { wanted.Enabled = true }
+    })
+}
+"#
+
+priv const LOOK: str = r#"// What the rules say. Written once by `studio regles`: change it freely, but keep
+// the names Regles, Toast and Label.
+ui ReglesScreen {
+  theme roblox
+  device phone-wide
+
+  ScreenGui Regles {
+    ResetOnSpawn false
+    DisplayOrder 20
+    Frame Toast {
+      AnchorPoint 0.5 0  Position 0.5 0 0 108  Size 0.5 0 0 52  Visible false  Fill #241B3A  Corner 16
+      UISizeConstraint { MaxSize 460 52 }
+      UIStroke Bord { ApplyStrokeMode Border  Color #FFFFFF  Thickness 2 }
+      TextLabel Label { Position 0 14 0 4  Size 1 -28 1 -8  Clear  Write FredokaOne 20 ""  Ink #FFFFFF  Fit 12 20  TextWrapped true }
+    }
+  }
+}
+"#
+
+/// The files of a game that has rules: path, text, and whether it may be changed by hand.
+pub fn engine_files() -> Vec<(str, str, bool)> {
+    [
+        ("code/server/Regles.blood", ENGINE.clone(), false),
+        ("code/client/ReglesScreen.blood", SCREEN.clone(), false),
+        ("ui/Regles.ui", LOOK.clone(), true),
+    ]
+}
