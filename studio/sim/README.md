@@ -143,7 +143,7 @@ Une pièce du Workspace sans `Anchored` tombe à `Workspace.Gravity`, se pose, g
 - **Perdre.** Sous `FallenPartsDestroyHeight`, la pièce est retirée, et son `Model` s'il est vide.
 - Masse, frottement et rebond viennent du [tableau des matières](https://create.roblox.com/docs/parts/materials#default-physical-properties) ou de `CustomPhysicalProperties`. Comme dans Roblox, `GetPropertyChangedSignal("CFrame")` ne dit rien d'une chute.
 
-**Un jeu écrit à la main sans `Anchored`** voit maintenant ses pièces tomber, comme dans Roblox. C'était le cas de deux jeux d'essai, `tests/sim/games/Obby` et `Tycoon` : leurs cartes sont maintenant ancrées. Aucun jeu de `games/`, `kits/tests`, `tests/game` ou `tests/robot` n'a changé de résultat.
+**Un jeu écrit à la main sans `Anchored`** voit maintenant ses pièces tomber, comme dans Roblox. C'était le cas de quatre jeux d'essai. `tests/sim/games/Obby` et `Tycoon`, et `tests/sim/worlds/Storm` : leurs pièces sont maintenant ancrées. `tests/sim/worlds/Body` : il n'a plus de gravité, car son ballon doit être libre pour avoir un propriétaire. Aucun jeu de `games/`, `kits/tests`, `tests/game`, `tests/robot` ou des deux dossiers `tests/pieges` n'a changé de résultat ; une seule pièce y tombe, `Gate` dans `kits/tests/langues`, sans effet sur ses parties.
 
 Témoin : [bbox3d](https://github.com/Joseluk/bbox3d) 0.2.4 (`16ed1bce`, MIT), tout en Blood, sur les 22 scènes de `tests/sim/chute/scenes.txt`, avec les écarts écrits avant la mesure. 19 scènes sont dans l'écart permis. Les trois autres :
 
@@ -153,13 +153,13 @@ Témoin : [bbox3d](https://github.com/Joseluk/bbox3d) 0.2.4 (`16ed1bce`, MIT), t
 | `rebond`, la même rebondit | 0,3 stud, 2° | 0,36, 6° | la même chose |
 | `projectile`, 300 studs par seconde contre un mur | 0,5 stud | 1,02 | les deux s'arrêtent au mur, puis roulent autrement |
 
-Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 6 % de temps en plus, sur vingt jeux et kits. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
+Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 6 % de temps en plus, sur les 39 jeux et kits essayés. Pour compenser, une partie ne charge plus l'interface de la fenêtre (`sim.finish`). `kits/tests/langues`, dont la porte tombe, prend 11 % de plus : 4 millisecondes par partie. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
 
 | Pièces en piles de dix, deux secondes | Simulateur | bbox3d seul |
 | --- | --- | --- |
 | 100 | 0,2 s | 0,006 s |
 | 300 | 0,6 s | 0,019 s |
-| 1000 | 2,5 s | 0,052 s |
+| 1000 | 2,0 s | 0,052 s |
 
 **Pourquoi pas bbox3d à côté d'une partie ouverte.** Par image, en millisecondes, mesuré avec `--live` :
 
