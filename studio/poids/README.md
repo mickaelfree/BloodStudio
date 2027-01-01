@@ -60,6 +60,10 @@ Roblox dit que ces choses coûtent, et donne rarement un nombre. Lu le 1er janvi
 
 Triangles : un bloc en a 12, un coin 8 ; une boule (224) et un cylindre (96) sont estimés ; une forme de Roblox n'est pas comptée et c'est dit. Images : 4 octets par point, donc au plus.
 
+## Preuves
+
+Treize petits jeux, chacun lourd d'une façon, et leur jumeau corrigé (`heavy_tests.blood`) : la vraie cause est première treize fois, le jumeau n'a aucune cause, et `--avant` dit le gain.
+
 ## Ce qui n'est pas vu
 
 - Les kilo-octets réels d'un message, le temps du réseau, la mémoire du moteur : Roblox ne les donne pas.
