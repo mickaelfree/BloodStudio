@@ -11,37 +11,53 @@ build/bloodstudio-audio loudness --in build/jump.wav
 build/bloodstudio-audio export --in build/jump.wav --out build/jump.ogg --format ogg
 ```
 
-SFX presets: `hit`, `jump`, `coin`, `explosion`, `laser`, `click`, `footsteps`. Music presets: `loop`, `adventure`, `battle`. Editing covers trim, fade, peak normalize, layering, pitch (semitones) and speed.
+SFX presets: `hit`, `jump`, `coin`, `explosion`, `laser`, `click`, `footsteps`. Music presets: `loop`, `adventure`, `battle`. Editing covers trim, fade, peak normalize, layering, pitch (semitones) and speed. Playing faster first removes what the file could not hold: a pure 15 kHz at speed 2 used to come back as a false note at 18 kHz, as strong as the first one; it is now more than 60 dB under (`edit_tests.blood`).
 
 The seven presets are layered sounds since this version: same names, new recipes.
 
 ## De vrais sons de jeu, en couches
 
 ```sh
-build/bloodstudio-audio list                        # les 69 sons, avec ce qu'ils doivent évoquer
+build/bloodstudio-audio list                        # les 92 sons, avec ce qu'ils doivent évoquer
 build/bloodstudio-audio sons MonJeu orbe vague      # page MonJeu/build/sons.html pour écouter et choisir
 build/bloodstudio-audio judge                       # mesures de chaque son et paires trop proches
-build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.png
+build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.png   # l'onde et le spectre
+build/bloodstudio-audio variants --name ennemis_coup --image six.png     # six variantes côte à côte
+build/bloodstudio-audio ab --name orbe_charge --set light=1.5 --out ab.wav --image ab.png   # A, puis B : un seul réglage changé
+build/bloodstudio-audio like --in exemple.mp3 --out proche.wav --image proche.png           # imiter un son donné
+build/bloodstudio-audio space --name orbe_eclat --far 120 --wall --side -0.5 --out loin.wav --image loin.png
+build/bloodstudio-audio follow --levels '0:0 8:1 16:2 24:0' --seconds 32 --out partie.wav   # la musique suit l'action
+build/bloodstudio-audio levels MonJeu/build/sons [--write]               # chaque fichier à son niveau
 ```
+
+- **`ab`** : réglages `pitch`, `mass`, `light`, `grit`, `long`, multipliés par 0,25 à 4. Même graine, même niveau, même échelle sur l'image. `--in A --with B` compare deux fichiers.
+- **`like`** : un son donné sert d'exemple. L'outil rend la recette du catalogue et les réglages les plus proches, à recopier après `sound`. Rien de l'exemple n'est copié. Il ne sait faire que ce que ses recettes savent faire : regarder l'image, et la distance donnée.
+- **`space`** : plus faible et plus sourd avec la distance (mêmes 14 et 180 studs que le kit), étouffé par un mur, une oreille avant l'autre sur un côté. C'est un essai hors du jeu : Roblox place les sons à sa façon, et les deux n'ont pas été comparés.
+- **`follow`** : 0 calme, 1 action, 2 danger. Les trois couches `musique_*` ont la même longueur et les mêmes accords ; prendre la même prise pour les trois. Le kit `sons` ne fait pas encore ce mélange dans le jeu.
+- **`levels`** : un son inconnu du catalogue vise -16 LUFS. `--write` ne change que les WAV, sans dépasser -1 dB de crête.
 
 1. **Écouter.** La page marche seule, sans réseau. Trois prises par son : équilibrée, plus lourde, plus vive.
 2. **Choisir.** Le bouton enregistre `sons.txt`, à mettre dans le dossier du jeu. Une ligne par son : `orbe_charge 2` ou `orbe_charge aucune`.
-3. **Relancer la commande.** Elle écrit les prises gardées dans `build/sons/`, trois variantes de chacune.
+3. **Relancer la commande.** Elle écrit les prises gardées dans `build/sons/`, trois variantes de chacune. `ennemis_coup 1 6` en demande six : utile pour un coup entendu toute la journée.
 4. **Envoyer sur Roblox**, par une personne, puis mettre les numéros dans `code/shared/SonsSettings.blood` du kit `sons`.
 
 | Fichier | Contenu |
 | --- | --- |
 | `synth.blood` | les couches : air, masse grave, notes, grains, corps frappés, choc, écho, niveau |
-| `attacks.blood`, `everyday.blood`, `combat.blood` | les recettes |
+| `attacks.blood`, `everyday.blood`, `combat.blood`, `around.blood` | les recettes ; `around` : ambiances, moments d'une partie, objets, musique |
+| `space.blood`, `compare.blood` | près, loin, mur ; A et B, niveaux d'un dossier |
+| `like.blood` | la recette la plus proche d'un son donné |
 | `catalog.blood` | la liste : mots, durée, niveau |
 | `measure.blood`, `judge.blood` | mesures, image du spectre, défauts |
 | `page.blood` | la page et le choix |
 
-`judge` refuse : une crête au-dessus de -0.5 dB, un niveau faux, une fin coupée, une couture de boucle, un coup en retard, plus de 6 dB perdus sur un petit haut-parleur, deux sons presque aussi proches que deux variantes d'un même son. **Ces mesures ne disent pas qu'un son est beau : il faut l'écouter.**
+`judge` refuse ce qui sort des seuils plus bas, et aussi : un coup en retard, plus de 6 dB perdus sur un petit haut-parleur, deux sons presque aussi proches que deux variantes d'un même son. **Ces mesures ne disent pas qu'un son est beau : il faut l'écouter.**
 
 ## Ce qu'un son livré doit tenir
 
-Seuils écrits le 1er janvier 2027, avant la première mesure des sons ajoutés ce jour-là. `judge` les applique.
+Seuils écrits le 1er janvier 2027, avant la première mesure des sons ajoutés ce jour-là. `judge` applique ceux d'un son seul, `around_tests.blood` les autres.
+
+La première mesure a rendu 291 défauts : surtout des variantes presque identiques, dans les anciens sons aussi. Un seul seuil a changé ensuite, et il est marqué : ambiance et musique n'ont plus à différer entre variantes. Une boucle de plus de 3,5 s est comparée entière, car elle n'a pas de début.
 
 | Mesure | Seuil |
 | --- | --- |
