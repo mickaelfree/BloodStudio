@@ -91,7 +91,9 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio change JEU --at REVISION --write move ID 3 0 0` | déplace un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
 | `build/studio change JEU --at REVISION --write set ID Transparency 0.5` | change un réglage d'un objet : taille (Size), couleur (Color), matière… | avec write, change les sources et note le contraire |
 | `build/studio change JEU --at REVISION --write delete ID` | supprime un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
-| `build/studio undo JEU` | annule le dernier changement, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
+| `build/studio undo JEU` | annule la dernière commande, quelle qu'elle soit, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
+| `build/studio point JEU depart` | donne un nom à ce moment du jeu, pour y revenir : point JEU retour NOM | écrit .studio |
+| `build/studio suivi JEU` | avant qu'un outil d'ailleurs écrive dans le jeu ; après, suivi JEU QUOI : undo le rend | écrit .studio |
 | `build/studio redo JEU` | refait le changement annulé. D'abord : `un undo` | refait le changement |
 | `build/studio theme JEU pirate` | change tout le style d'un mot : mine, foret, bonbon, espace, pirate, arene, grimoire | change les fichiers que personne n'a changés à la main ; les autres sont dans kept |
 | `build/studio theme JEU` | liste les styles, les couleurs et les lumières | rien |
