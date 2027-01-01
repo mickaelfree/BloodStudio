@@ -25,7 +25,9 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `figures N` | Les pièces à partir de N disparaissent. |
 | `started` | Le premier état du jeu est complet : ce qu'il n'a pas nommé disparaît. |
 | `again` | Relire les fichiers qui manquaient. |
-| `draw NUMÉRO CASE W H X Y Z LACET TANGAGE CHAMP SECONDES` | Dessiner dans la case 0 ou 1. Angles en degrés. |
+| `draw NUMÉRO CASE W H X Y Z LACET TANGAGE CHAMP SECONDES [POINTS]` | Dessiner dans la case 0 ou 1. Angles en degrés. POINTS : points de l'image pour un point de la fenêtre. |
+| `board unboard bsize bgui bgone …` | Les `BillboardGui` et `SurfaceGui` d'une partie, comme le jeu les dit. |
+| `press N X Y` | Quel bouton d'un de ces écrans est là ? X et Y vont de 0 à 1 dans la dernière image. |
 
 ## Réponses
 
@@ -34,7 +36,18 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `wants N` | N fichiers à lire. |
 | `read FAITS TOTAL ABSENTS` | Où en est la lecture. Demander alors une nouvelle image. |
 | `drawn NUMÉRO CASE W H MICROSECONDES` | L'image est dans sa case. |
+| `canvas ID L H` | Pour le jeu : cet écran est vu à cette taille, `0 0` quand on ne le voit plus. |
+| `pressed N ELEMENT DISTANCE DESSUS` | ELEMENT vaut 0 sans bouton. DESSUS vaut 1 s'il passe devant tout. |
+| `fresh` | Des écrans attendent encore : redemander la même image. |
 | `fail RAISON` | Fin du programme. |
 
-Essais : `tests/studio_view.sh [DOSSIER]`, qui garde les captures dans DOSSIER.
+## BillboardGui et SurfaceGui
+
+`boards.blood` dessine leur contenu, calculé par `studio/sim/existing_gui.blood`
+pour la taille vue par la caméra. Un écran hors de la vue ne coûte rien. Un
+écran n'est dessiné que s'il change, 24 au plus par image, dont 6 qui
+deviennent seulement plus nets. Dans la vue d'édition, aucun jeu ne tourne :
+ce programme ouvre `bloodstudio-luau` avec les écrans seuls, sans aucun script.
+
+Essais : `tests/studio_boards.sh [DOSSIER]` pour ces écrans, `tests/studio_view.sh [DOSSIER]`, qui garde les captures dans DOSSIER.
 Sans OpenGL sur la machine, il écrit `SKIP` : ce n'est pas un essai réussi.

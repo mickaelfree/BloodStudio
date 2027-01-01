@@ -20,6 +20,7 @@ local function pull()
 		rawPrint(line)
 		local c = split(line, "\t")
 		local id = tonumber(c[2])
+		if string.sub(c[1], 1, 1) == "b" or c[1] == "unboard" then continue end
 		if c[1] == "gone" then
 			ok(sent[id] ~= nil and #c == 2, "gone without a face: " .. line)
 			sent[id] = nil
@@ -505,6 +506,146 @@ function cases.pictures()
 	pull()
 	local file = players:FindFirstChild("Ana").PlayerGui.File.Logo
 	ok(lineOf(file) and lineOf(file)[47] == "4242" and lineOf(file)[48] == "4", "a newer file")
+end
+
+-- BillboardGui and SurfaceGui, held by a part of the world.
+function cases.boards()
+	local pg = players:FindFirstChild("Ana").PlayerGui
+	local world = workspaceItem
+	-- What the window knows: place, size, elements.
+	local places, sizes, faces = {}, {}, {}
+	local function look()
+		local lines = pull()
+		for _, line in lines do
+			local c = split(line, "\t")
+			local id = tonumber(c[2])
+			if c[1] == "board" then ok(#c == (c[4] == "-1" and 26 or 12), "cells of a board: " .. #c) places[id] = c
+			elseif c[1] == "unboard" then ok(places[id] ~= nil, "unboard twice") places[id], sizes[id], faces[id] = nil, nil, nil
+			elseif c[1] == "bsize" then sizes[id] = c[3] .. " " .. c[4]
+			elseif c[1] == "bgui" then
+				ok(places[id] and sizes[id], "an element without a board")
+				table.remove(c, 2)
+				ok(#c == (c[8] == "image" and 60 or 46), "cells of an element of a board: " .. #c)
+				faces[id] = faces[id] or {}
+				faces[id][tonumber(c[2])] = c
+			elseif c[1] == "bgone" then
+				ok(faces[id][tonumber(c[3])] ~= nil, "bgone twice")
+				faces[id][tonumber(c[3])] = nil
+			end
+		end
+		return lines
+	end
+	local function idOf(item) return 1000000000 + item[1].born * 4 end
+	local function faceIn(board, item) return faces[idOf(board)] and faces[idOf(board)][idOf(item)] end
+	local function count(board) local n = 0 for _ in faces[idOf(board)] or {} do n += 1 end return n end
+
+	local post = new("Part", { Name = "Post", Size = Vector3.new(4, 2, 6), Anchored = true, Transparency = 1, CanCollide = false }, world)
+	local sign = new("SurfaceGui", { Name = "Sign", CanvasSize = Vector2.new(400, 200), Face = Enum.NormalId.Front, MaxDistance = 90 }, post)
+	local words = new("TextLabel", { Name = "Words", Size = UDim2.new(1, 0, 0.5, 0), Text = "Eggs" }, sign)
+	local button = new("TextButton", { Name = "Buy", Size = UDim2.new(0.5, 0, 0.5, 0), Position = UDim2.new(0, 0, 0.5, 0), Text = "Buy" }, sign)
+	look()
+	local c = places[idOf(sign)]
+	ok(c and table.concat(c, " ", 4) == "5 0 0 1 90 1 400 200 0" and tonumber(c[3]) == number(post), "place of a SurfaceGui: " .. table.concat(c or {}, " "))
+	ok(post[1].holding, "an invisible part is told")
+	ok(count(sign) == 0, "nobody looks: no content")
+	__gui_canvas(idOf(sign), 400, 200)
+	look()
+	ok(sizes[idOf(sign)] == "400 200" and count(sign) == 2, "content of a SurfaceGui")
+	c = faceIn(sign, button)
+	ok(c and table.concat(c, " ", 21, 24) == "0 100 200 100" and c[19] == "1", "a button at its place")
+	ok(#look() == 0, "nothing changed")
+	words.Text = "Rare eggs"
+	ok(#look() == 1 and faceIn(sign, words)[20] == "Rare eggs", "one line for one text")
+	words.Visible = false
+	look()
+	ok(count(sign) == 1, "a hidden element leaves")
+	words.Visible = true
+	__gui_canvas(idOf(sign), 400, 200)
+	ok(#look() == 1 and count(sign) == 2, "and comes back")
+	-- A click, from the player who watches.
+	local clicks = 0
+	button.MouseButton1Click:Connect(function() clicks += 1 end)
+	ok(__gui_click("Ana", idOf(button)), "a click on a button of the world")
+	ok(clicks == 1, "the script hears it")
+	-- Not looked at any more.
+	__gui_canvas(idOf(sign), 0, 0)
+	words.Text = "Nobody reads"
+	ok(#look() == 0, "a board that nobody sees costs nothing")
+	ok(not __gui_click("Ana", idOf(button)), "and hears nothing")
+	faces[idOf(sign)] = nil
+	__gui_canvas(idOf(sign), 200, 100)
+	look()
+	ok(count(sign) == 2 and faceIn(sign, words)[20] == "Nobody reads" and table.concat(faceIn(sign, button), " ", 21, 24) == "0 50 100 50", "seen again, at another size")
+	-- A new program of the window knows nothing: the same size is said again.
+	__gui_canvas(idOf(sign), 0, 0)
+	look()
+	faces[idOf(sign)], sizes[idOf(sign)] = nil, nil
+	__gui_canvas(idOf(sign), 200, 100)
+	look()
+	ok(sizes[idOf(sign)] == "200 100" and count(sign) == 2, "told again at the same size")
+	-- What hides a board.
+	local function hides(what, item, key, value)
+		local old = item[key]
+		item[key] = value
+		look()
+		ok(places[idOf(sign)] == nil and count(sign) == 0, "hidden by " .. what)
+		item[key] = old
+		look()
+		ok(places[idOf(sign)] ~= nil and count(sign) == 0, "shown again after " .. what)
+	end
+	hides("Enabled", sign, "Enabled", false)
+	hides("ReplicatedStorage", post, "Parent", game:GetService("ReplicatedStorage"))
+	hides("no part", sign, "Parent", world)
+	-- A copy has its own board, on the copied part.
+	local twin = post:Clone()
+	twin.Parent = world
+	look()
+	local other = twin.Sign
+	ok(places[idOf(other)] and tonumber(places[idOf(other)][3]) == number(twin), "a copied board")
+	__gui_canvas(idOf(other), 400, 200)
+	other.Words.Text = "Copy"
+	look()
+	ok(faceIn(other, other.Words)[20] == "Copy" and count(sign) == 0, "with its own content")
+	-- In PlayerGui, with an Adornee that is a copy.
+	local tag = new("BillboardGui", { Name = "Tag", Size = UDim2.new(4, 10, 1, 0), StudsOffset = Vector3.new(0, 3, 0), AlwaysOnTop = true, SizeOffset = Vector2.new(0, 0.5), Active = false }, pg)
+	local name = new("TextLabel", { Name = "Pet", Size = UDim2.new(1, 0, 1, 0), TextScaled = true, Text = "Cat" }, tag)
+	look()
+	ok(places[idOf(tag)] == nil, "a board without a part")
+	tag.Adornee = twin
+	look()
+	c = places[idOf(tag)]
+	ok(c and table.concat(c, " ", 4) == "-1 1 0 1 0 0 4 10 1 0 0 0 0 0 3 0 0 0 0 0 0.5 0 -1" and tonumber(c[3]) == number(twin), "place of a BillboardGui: " .. table.concat(c or {}, " "))
+	__gui_canvas(idOf(tag), 120, 30)
+	look()
+	local small = tonumber(faceIn(tag, name)[17])
+	__gui_canvas(idOf(tag), 240, 60)
+	look()
+	ok(small > 20 and tonumber(faceIn(tag, name)[17]) > small * 1.8 and sizes[idOf(tag)] == "240 60", "the text follows the size")
+	-- On an attachment, then on a model.
+	local spot = new("Attachment", { Name = "Spot", CFrame = CFrame.new(1, 2, 3) }, twin)
+	tag.Adornee = spot
+	look()
+	ok(table.concat(places[idOf(tag)], " ", 14, 16) == "1 2 3", "above an attachment")
+	spot.CFrame = CFrame.new(4, 5, 6)
+	look()
+	ok(table.concat(places[idOf(tag)], " ", 14, 16) == "4 5 6", "that moves")
+	local pet = new("Model", { Name = "Pet" }, world)
+	twin.Parent = pet
+	tag.Adornee = pet
+	look()
+	ok(places[idOf(tag)] and tonumber(places[idOf(tag)][3]) == number(twin), "above a model")
+	tag.PlayerToHideFrom = players:FindFirstChild("Ana")
+	look()
+	ok(places[idOf(tag)] == nil, "PlayerToHideFrom")
+	tag.PlayerToHideFrom = nil
+	look()
+	pet:Destroy()
+	look()
+	ok(places[idOf(tag)] == nil and places[idOf(other)] == nil and places[idOf(sign)] ~= nil, "a part destroyed")
+	tag:Destroy()
+	post:Destroy()
+	look()
+	ok(next(places) == nil, "no board left")
 end
 
 function cases.clicks()
