@@ -7,17 +7,23 @@ Le propriétaire a donné 36 vidéos par leurs seuls titres. 20 ont été retrou
 | | Manque | Ce que l'essai a montré | État |
 | --- | --- | --- | --- |
 | 1 | **Une mesure dans le vrai Roblox** | rien n'y a été comparé : marche, chute, coût sur un téléphone et image viennent de notre simulateur | `vrai-roblox`, attend une clé et l'accord du propriétaire |
-| 2 | Un boss qui prévient et change de phase | un coup de 10 toutes les 2 s à 100, 76, 52, 28 et 4 % de vie ; signal et blessure au même instant | `boss`, à lancer |
-| 3 | La première image | aucun service `Lighting` dans la place livrée | `lumiere`, en cours |
-| 4 | Assez de contenu | RoyaumeMine : tout acheté en 3 min 42 ; seule réponse du studio, monter les prix | `contenu`, en cours ; l'arbre et le sac sont faits |
-| 5 | Deux sortes de jeux | donjon : la porte ne s'ouvre pas quand la salle est vide ; vue de côté : rend un obby en 3D | `vue-cote` en cours, `donjon` après `boss` |
-| 6 | Deux défauts d'image | TurboRun : 168 endroits qui clignoteront ; une maison mise en blocs perd sa porte sans un mot | `scintille`, en cours |
-| 7 | Le son de ce qu'on touche | 15 pas annoncés, 0 son choisi selon le sol | `pas-matiere`, à lancer |
+| 2 | **Savoir si c'est amusant** | cinq jeux sont dans `games/`, et personne n'y a joué : rythme, difficulté, sons et envie de revenir sont des calculs | aucun outil ne le dira : des joueurs |
+| 3 | Un boss qui prévient et change de phase | un coup de 10 toutes les 2 s à 100, 76, 52, 28 et 4 % de vie ; signal et blessure au même instant | `boss`, en cours |
+| 4 | Assez de contenu, avec de vrais chiffres | RoyaumeMine : tout acheté en 3 à 7 minutes. Le studio dit maintenant quoi ajouter (`balance --contenu` : 8 h 03 avec douze ajouts), mais d'après son modèle, pas d'après des jeux qui marchent | `fiches-neuves` et `balance-jeux` en cours ; les chiffres, à chercher |
+| 5 | Un donjon à plusieurs | la porte ne s'ouvre pas quand la salle est vide | `donjon`, en cours |
+| 6 | Le beau, sans œil humain | le studio compte ce qui clignote, ce qui est illisible, ce qui est vide ; pas ce qui est laid | à chercher : des défauts qu'un programme peut compter |
+| 7 | Un robot qui trouve plus | deux défauts plantés sur trois manqués dans un jeu neuf ; n'a jamais fini `games/GlisseAurore` | `robot-vite`, en cours ; les méthodes, à chercher |
 
 ## Comblé depuis
 
 | Manque | Avant | Maintenant |
 | --- | --- | --- |
+| La première image | aucun service `Lighting` dans la place livrée | la lumière du jeu est dans la place, avant tout script (`studio theme JEU --lumiere nuit`) |
+| Le contenu qui manque | seule réponse du studio : monter les prix | `studio balance JEU --contenu soiree` dit les zones, outils et niveaux à ajouter |
+| La vue de côté | rendait un obby en 3D | `studio niveau` : des niveaux dessinés en lettres, chaque saut prouvé |
+| Deux défauts d'image | TurboRun : 168 endroits qui clignotent ; une porte perdue sans un mot | zéro dans les onze fiches ; les ouvertures bouchées sont dites |
+| Des armes | une par une | 240 armes différentes en 48 s, ou une depuis un dessin (`studio armes`) |
+| Ce qu'un jeu promet | un prix changé par erreur n'était pas vu | des promesses écrites, tenues à chaque instant et essayées par le robot |
 | Un combat qui a du poids | poings, pieds et épée : 0 dégât, recul 0 ; un mur de 40 studs jamais contourné | pied 20, épée 60, recul, garde, parade ; le mur contourné en 5,1 s ; vingt ennemis arrivent (`ennemis`, `mouvements`) |
 | Des miniatures | une carte vide, sans joueur | une icône et quatre moments des parties, refusés s'ils sont illisibles en petit (`studio vitrine`) |
 | Ce qui fait venir et revenir | ni codes, ni amis, ni classement entre serveurs | `codes`, `classement` ; le rendez-vous commun attend `boss` |
