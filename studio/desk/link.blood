@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The programs behind a play: `studio play` writes the whole game as one
+// program, then the Luau machine keeps it open. The window never waits for
+// them; without a window, the same steps are waited for one by one.
+namespace desk
+
+linear struct Link {
+    maker: Option<std.sys.IoChild>, player: Option<std.sys.IoChild>,
+    // What is sent to Roblox, by `studio push`.
+    errand: Option<std.sys.IoChild>,
+    folder: str, rest: std.bytes.Bytes, lines: Vec<str>, ended: bool, said: str,
+}
+
+fn Link.new() -> Link { Link { maker: .None, player: .None, errand: .None, folder: "", rest: std.bytes.Bytes.new(), lines: [], ended: false, said: "" } }
+
+priv fn stop(move child: Option<std.sys.IoChild>) needs { std.sys.Process } { if move child is .Some(c) { std.sys.IoChild.abort(move c) } }
+
+fn Link.stop(mut k: Link) needs { std.sys.Process, std.sys.Fs } {
+    stop(std.mem.replace(mut k.maker, .None))
+    stop(std.mem.replace(mut k.player, .None))
+    // A folder that `make` made for this play alone.
+    if !k.folder.is_empty() { let _gone = try std.sys.Fs.remove_tree(k.folder) }
+    k.folder = ""
+    k.rest = std.bytes.Bytes.new()
+    k.lines = []
+    k.ended = false
+    k.said = ""
+}
+
+fn Link.close(move k: Link) needs { std.sys.Process, std.sys.Fs } {
+    k.stop()
+    let Link { maker, player, errand, .. } = move k
+    stop(move maker)
+    stop(move player)
+    // Something may have reached Roblox already: it is not stopped halfway.
+    if move errand is .Some(c) { let _ended = try std.sys.IoChild.close(move c) }
+}
+
+/// Whether programs run for a play.
+fn Link.busy(k: Link) -> bool { k.maker.is_some() || k.player.is_some() }
+
+/// Do what the play asks of these programs, and give it what they said. `wait`:
+/// until they have nothing more to say. True when something changed.
+fn Link.serve(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let any = k.run(mut d, wait)
+    while true {
+        let more = match d.live.phase {
+            .Off => { if k.busy() || !k.folder.is_empty() { k.stop() }; false },
+            .Asked => { k.make(mut d); true },
+            .Making => k.made(mut d, wait),
+            .Starting | .On => k.hear(mut d, wait),
+        }
+        if more { any = true }
+        if !more || !wait { return any }
+        if d.live.phase == .On && !d.live.waiting && d.live.send.is_empty() { return any }
+    }
+    any
+}
+
+// One errand at a time, and its answer when it is there.
+priv fn Link.run(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !d.bench.errand.is_empty() {
+        let words: Vec<str> = ["${d.g.build}/studio"]
+        for w in d.bench.errand { words.push(w.clone()) }
+        d.bench.errand = []
+        let cmd = std.sys.argv_command(words)
+        std.sys.timeout(mut cmd, 300_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { kind, .. } => { d.sent(Said { code: 255, body: .Null, text: "$kind" }); return true } }
+        stop(std.mem.replace(mut k.errand, .Some(move child)))
+    }
+    let .Some(child) = std.mem.replace(mut k.errand, .None) else { return false }
+    if !wait {
+        let over = try child.try_wait()
+        if over is .Ok(.None) { stop(std.mem.replace(mut k.errand, .Some(move child))); return false }
+    }
+    let said = match try std.sys.IoChild.close(move child) {
+        .Ok(out) => Said { code: match out.status { .Code { code } => code.to_u64(), _ => 255 }, body: std.json.Value.parse("${out.stdout}".trim()) ?? std.json.Value.Null, text: if "${out.stdout}".is_empty() { "${out.stderr}" } else { "${out.stdout}" } },
+        .Err(_) => Said { code: 255, body: .Null, text: "la réponse ne se lit pas : vérifie la place sur Roblox" },
+    }
+    d.sent(said)
+    true
+}
+
+priv fn Link.make(mut k: Link, mut d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    k.stop()
+    let temp = std.r#test.TempDir.with_prefix("studio-desk-play") catch { std.sys.IoError { kind, .. } => { d.end_play("La partie ne peut pas s'écrire : $kind", true); return } }
+    k.folder = temp.keep()
+    let cmd = std.sys.argv_command(["env", "STUDIO_PLAY_PROGRAM=${k.folder}/play.luau", "STUDIO_PLAY_PLACE=${k.folder}/place.rbxl", "STUDIO_PLAY_PARTS=", "${d.g.build}/studio", "play", d.g.root.clone()])
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { kind, .. } => { d.end_play("${d.g.build}/studio ne démarre pas : $kind", true); return } }
+    stop(std.mem.replace(mut k.maker, .Some(move child)))
+    d.live.phase = .Making
+}
+
+// The program of the game is written: start it.
+priv fn Link.made(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(child) = std.mem.replace(mut k.maker, .None) else { return false }
+    if !wait {
+        let over = try child.try_wait()
+        if over is .Ok(.None) { stop(std.mem.replace(mut k.maker, .Some(move child))); return false }
+    }
+    let out = std.sys.IoChild.close(move child) catch { std.sys.IoError { kind, .. } => { d.end_play("Le jeu ne se lance pas : $kind", true); return true } }
+    let program = std.sys.Fs.read("${k.folder}/play.luau") catch { std.sys.IoError { .. } => {
+        let said = word_of(std.json.Value.parse("${out.stdout}".trim()) ?? std.json.Value.Null, "error")
+        d.end_play("Le jeu ne se lance pas. ${if said.is_empty() { first_line("${out.stderr}${out.stdout}") } else { said }}", true)
+        // « code/server/A.blood: Ligne 5, … »
+        let at = said.find(": ") ?? return true
+        if line_in(said) > 0 && is_script(said[0..at].clone()) { d.blame(said[0..at].clone(), line_in(said), said[at + 2..said.len()].clone()) }
+        return true
+    } }
+    let ready = try {
+        let place = rbxl.open(std.sys.Fs.read("${k.folder}/place.rbxl")?)?
+        let (shapes, pictures) = render.wanted(place)
+        d.live.enter(mut place, shelf_for(shapes, pictures), shelf_for(shapes, pictures))?
+        ""
+    } catch { std.sys.IoError { kind, .. } => "$kind", rbxl.Bad { reason } => reason }
+    if !ready.is_empty() { d.end_play("Le jeu ne se montre pas : $ready", true); return true }
+    // Ours, in Blood; the official one only where ours is not built.
+    let machine = "${d.g.build}/bloodstudio-vm"
+    if !(std.sys.Fs.exists(machine) catch { std.sys.IoError { .. } => false }) { machine = "${d.g.build}/bloodstudio-luau" }
+    let cmd = std.sys.argv_command([machine, "--live", "--game"])
+    std.sys.timeout(mut cmd, 86_400_000_000_000)
+    let player = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => { d.end_play("La machine du jeu manque : make game-tools", true); return true } }
+    // A machine that is gone says so when its answer is read.
+    let _sent = try { player.write_all(std.bytes.of_str("program ${program.len()}\n"))?; player.write_all(program)? }
+    stop(std.mem.replace(mut k.player, .Some(move player)))
+    d.live.phase = .Starting
+    let r = d.scene_box()
+    d.live.fit(r.w, r.h)
+    d.live.orders.push("join\t$ME\t0\t10\t0\n")
+    d.live.elapsed = 0.05
+    d.live.ask()
+    true
+}
+
+fn first_line(text: str) -> str {
+    for line in text.lines() { if !line.trim().is_empty() { return line.trim() } }
+    ""
+}
+
+// Write what waits, then read one answer when it is there.
+priv fn Link.hear(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let .Some(child) = std.mem.replace(mut k.player, .None) else { return false }
+    let changed = false
+    if !d.live.send.is_empty() {
+        let text = std.mem.replace(mut d.live.send, "")
+        let _sent = try child.write_all(std.bytes.of_str(text))
+        changed = true
+    }
+    let over = false
+    while d.live.waiting && !over {
+        if k.rest.len() == 0 || !k.cut() {
+            if k.ended { break }
+            let got = if wait { child.read_stdout_some(mut k.rest) ?? 0 } else { child.read_stdout_within(mut k.rest, 0) catch { std.sys.IoError { kind, .. } => { if kind == .TimedOut || kind == .WouldBlock { break }; 0 } } }
+            if got == 0 { over = true }
+            continue
+        }
+        break
+    }
+    if k.ended {
+        let lines = std.mem.replace(mut k.lines, [])
+        k.ended = false
+        d.live.take(lines)
+        d.hear_console()
+        changed = true
+    }
+    stop(std.mem.replace(mut k.player, .Some(move child)))
+    if over {
+        let said = k.said.clone()
+        // Its line is looked for while the Luau of the scripts is still there.
+        d.blame_play(said)
+        d.end_play(if said.is_empty() { "La partie s'est arrêtée sans rien dire." } else { "La partie s'arrête. ${d.note}" }, true)
+        changed = true
+    }
+    changed
+}
+
+// Take whole lines out of what was read. True when the answer is complete, or the play over.
+priv fn Link.cut(mut k: Link) -> bool {
+    let from: u64 = 0
+    let all = k.rest.view_of()
+    let at: u64 = 0
+    while at < all.len() {
+        if all[at] != 10 { at += 1; continue }
+        let line = std.text.from_utf8_lossy(all[from..at])
+        at += 1
+        from = at
+        if line == "." { k.ended = true; break }
+        if line.starts_with("fail\t") { k.said = plain_text(line[5..line.len()].clone()); continue }
+        k.lines.push(line)
+    }
+    k.rest.consume(from)
+    k.ended && k.said.is_empty()
+}
