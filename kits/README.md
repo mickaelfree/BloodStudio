@@ -37,6 +37,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `tir` | un jeu de tir dans une arène : cinq armes, première ou troisième personne, chacun pour soi, deux équipes ou une zone à tenir, adversaires quand on est seul ; blocs `Tir_Depart`, `Tir_Zone`, `Tir_Repere`, `Tir_Entree` |
 | `arbre` | un arbre d'améliorations pour une longue progression : branches, liens, niveaux, choix qui se ferment l'un l'autre ; trois arbres prêts (`recolte`, `combat`, `course`) ; `Arbre.add(nom, fonction)` pour un effet à soi |
 | `cinematique` | des scènes pour un seul joueur : le boss des vagues arrive, la première visite commence (blocs `Vue_1`, `Vue_2`) ; caméra toujours rendue, joueur protégé, les autres jouent ; `zones` s'en sert |
+| `camera` | des vues décrites au lieu d'être programmées : épaule, première personne, de haut, de côté, rail, fixe, groupe ; un bloc `Vue_NOM` ou une zone les donne, la plus prioritaire gagne ; passages doux, murs évités, une seule secousse, toujours rendue au joueur |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur, à un ou plusieurs étages : boutons, machines qui rapportent et qu'un script peut arrêter, tapis, caisses à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
@@ -118,6 +119,7 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `armes` | -22.5..-4.5, 15.5..18.5 |
 | `boss` | -24..-19, 20..114 ; -66..6, 114..166 |
 | `butin` | -27.5..-23.5, 14.5..17.5 |
+| `camera` | 150..206, -30..40 |
 | `classement` | -20.5..-8.5, -19.5..-12.5 |
 | `clients` | 26..32, 20..54 ; 27..71, 54..96 |
 | `collection` | -30..-28, 16..18 ; 28..30, 16..18 ; 28..30, -18..-16 |
