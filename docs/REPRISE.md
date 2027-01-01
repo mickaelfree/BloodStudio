@@ -48,7 +48,7 @@ Défauts connus :
 - L'archive à copier se fait par `studio pack make` ([INSTALLER.md](INSTALLER.md)) ; `tools/package_linux.py` reste pour la fenêtre.
 - Un jeu reçu en XML est rendu en XML. Avec des ajouts Blood (`code/`, `maps/`…), il n'est rendu qu'en RBXL. Ce qui est encore refusé : [COMPATIBILITE.md](COMPATIBILITE.md).
 - Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Corrigés, chacun avec son essai ; ce qui reste est écrit dans les « Limites » de chaque README.
-- Le robot, mesuré le 1er janvier sur les 35 jeux de `tests/pieges`, qu'il n'a jamais vus : 6 défauts trouvés sur 15, et 5 jeux sains sur 20 accusés à tort (53 sur 53 sur ses propres jeux). `robot-curieux` s'en occupe ; `examen-deux` écrit l'examen suivant. Qui corrige ne lit pas les réponses.
+- Le robot, mesuré le 1er janvier sur des jeux qu'il n'a jamais vus : premier examen (`tests/pieges`), 6 défauts sur 15 et 5 jeux sains sur 20 accusés à tort ; second (`tests/pieges-deux`), 3 sur 20 et 7 sur 30. Sur ses propres jeux, 53 sur 53 : ce nombre-là ne dit rien. `robot-curieux` s'en occupe. Qui corrige ne lit pas les réponses.
 - Essai des petits modèles, 1er janvier : sept jeux à 90 ou 91 sur 100, moins de 10 000 tokens chacun, aucun code. Une idée imprévue garde pourtant la mine et ses rochers sous d'autres noms, et la note ne le voit pas (`swarm/essais/README.md`, tâche `idee-comprise`).
 - `studio proof h0` fait des liens durs des programmes de `build/` : ne pas lancer `node --test` en même temps, l'atelier photo refuse un fichier à plusieurs liens.
 - La fusion automatique attend le déblocage de la facturation GitHub.
