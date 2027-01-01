@@ -16,6 +16,8 @@ Pour regarder : `--jour`, `--doux` (sans éclair ni secousse), `--simple` (ce qu
 
 ## Les douze attaques
 
+![Une image de chaque attaque, dans l'ordre du tableau](../studio/vfx/planches/toutes.png)
+
 | Nom | Idée | Touche |
 | --- | --- | --- |
 | `orbe` | deux énergies s'enroulent au-dessus de la tête et deviennent une boule à coque noire | R |
@@ -98,18 +100,18 @@ Au plus, au même instant, pour une attaque seule. À droite, la même quand plu
 
 | Attaque | Grains | Pièces | Rubans | Lumières | Simple : grains | pièces | rubans |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `orbe` | 136 | 73 | 2 | 1 | 92 | 47 | 2 |
-| `vague` | 99 | 73 | 16 | 1 | 55 | 38 | 14 |
-| `lame` | 74 | 49 | 26 | 1 | 46 | 29 | 18 |
-| `explosion` | 125 | 60 | 1 | 1 | 81 | 36 | 1 |
-| `fleche` | 101 | 61 | 15 | 1 | 62 | 30 | 14 |
-| `souffle` | 58 | 37 | 11 | 1 | 31 | 17 | 7 |
-| `foudre` | 56 | 63 | 58 | 1 | 38 | 36 | 36 |
-| `glace` | 90 | 126 | 0 | 1 | 67 | 73 | 0 |
-| `ombre` | 84 | 34 | 56 | 1 | 58 | 25 | 32 |
-| `terre` | 140 | 43 | 2 | 1 | 109 | 33 | 2 |
-| `vent` | 90 | 53 | 40 | 0 | 52 | 37 | 20 |
-| `lames` | 117 | 64 | 57 | 1 | 67 | 39 | 45 |
+| `orbe` | 121 | 73 | 2 | 1 | 71 | 47 | 2 |
+| `vague` | 92 | 69 | 13 | 1 | 45 | 36 | 13 |
+| `lame` | 69 | 49 | 26 | 1 | 37 | 29 | 18 |
+| `explosion` | 111 | 60 | 0 | 1 | 62 | 36 | 0 |
+| `fleche` | 92 | 56 | 14 | 1 | 50 | 29 | 14 |
+| `souffle` | 54 | 36 | 11 | 1 | 24 | 16 | 7 |
+| `foudre` | 49 | 63 | 58 | 1 | 29 | 36 | 36 |
+| `glace` | 77 | 126 | 0 | 1 | 51 | 73 | 0 |
+| `ombre` | 76 | 34 | 56 | 1 | 47 | 25 | 32 |
+| `terre` | 117 | 43 | 2 | 1 | 81 | 33 | 2 |
+| `vent` | 81 | 53 | 40 | 0 | 44 | 36 | 20 |
+| `lames` | 102 | 64 | 57 | 1 | 51 | 39 | 45 |
 
 `studio vfx` redonne ces nombres à chaque planche. `tests/studio_attaques.sh` refuse plus de 150 grains.
 
