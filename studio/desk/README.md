@@ -115,6 +115,35 @@ Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, ave
 
 Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regarde et s'ouvre ici.
 
+### Gestes des personnages
+
+Plus, puis Modèles, images, films, puis Gestes des personnages (ou Ctrl K, « gestes »). À gauche les gestes de `anims/` et les créatures de `creatures/`, au milieu le corps et son temps, à droite la pose. Chaque changement est un ordre de `studio anim geste` (`studio/anim/README.md`) : un terminal et une IA font exactement la même chose, et ce qu'ils écrivent se voit ici en une demi-seconde.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Tirer une main, un pied, la tête, les hanches, un coude, un genou, la pointe de l'arme | tirer son rond ; Ctrl : cinq fois moins | Tab ou Maj Tab jusqu'à elle, puis flèches, Page ; Maj : 0,5 stud |
+| Le temps | tirer sur la ligne | Gauche, Droite ; Maj : 0,1 s ; Début, Fin |
+| Aller à une pose, la déplacer | toucher son signe, le tirer | Haut, Bas ; sa place s'écrit |
+| Une pose ici ; l'enlever | boutons | N ou Entrée ; Suppr |
+| Copier, coller une pose ; gauche devient droite | boutons | Ctrl C, Ctrl V ; M |
+| Passe, frappe ou tient | bouton | F |
+| Nommer un instant, son son, son effet | boutons, cases | Tab, Entrée ; K : contact |
+| Jouer, au ralenti | boutons | Espace, L |
+| R6 ou R15, ombres des poses voisines, ennemi, dans le jeu | boutons | R, O, E, J |
+| Puis un autre geste, et leur fondu | bouton Puis… | Tab, Entrée |
+| Vue | tirer, molette, boutons | 1, 2, 3 ; Ctrl et flèches ; + et − |
+| Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+
+- Le corps s'arrête à ses limites, et c'est dit. Tirer un pied posé déplace tout son appui. Une pose naît à l'instant où l'on tire.
+- Les remarques de `studio anim coach` arrivent à côté du travail, chacune à son instant : un point sur la ligne, un mot sur l'image quand on y passe.
+- La courbe sur la ligne est la vitesse de la partie choisie : un coup est un pic.
+- **Dans le jeu** : la carte, l'arme tenue, un ennemi là où le premier coup arrive. En pause, la pose dessinée ; en jouant, ce que les scripts du jeu ont vraiment fait d'une copie, et l'écart avec le dessin quand il y en a un.
+- **Mettre les gestes dans le jeu** ajoute le kit `mouvements`, les gestes et `GestesMoments`, qui lance les sons et les effets nommés. Annuler, dans la scène, retire le tout.
+- **Depuis un dessin ou un film** : une image, ou un dossier d'images, un corps entier par image sur un fond uni. Ce qui est deviné (profondeur, côté, longueurs) est écrit à droite.
+- Une créature a des vagues, et pas de poses : tirer un os change la vague qui le mène à cet instant.
+
+Annuler, ici, ne reprend que ce geste ; cent changements sont gardés dans `.studio/gestes/`, sur cet ordinateur.
+
 ### Compte et avatar
 
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
@@ -216,7 +245,7 @@ La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une c
 
 ## Sans écran
 
-Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`.
+Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`. La page Gestes a les siens, sur un jeu neuf aussi : `gestes-souris`, `gestes-clavier`, `gestes-suite`, `gestes-creature`.
 
 `--gestes` suit un fichier, une ligne par geste, et rend une ligne de JSON (révision, objet choisi, annulations possibles). `--image` dessine la fenêtre. `--note FICHIER` écrit, dans ce même format, ce qu'une personne fait dans la vraie fenêtre. `--main` fait suivre le fichier par une souris et un clavier d'essai (XTEST) dans la vraie fenêtre ; `--image` relit alors l'écran.
 
@@ -267,7 +296,11 @@ La lumière autour se refait quand le joueur s'arrête depuis une demi-seconde :
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
+Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms par image en tirant une main (18 au pire), commande et dessin compris ; 7 ms pour écrire à la fin. La remarque du contrôleur vient 0,2 s après, le jeu joué 0,4 s. `blood test desk -k "a pull is seen" --release --show-output` refait la mesure.
+
 ## Limites
+
+- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. Le fondu gardé dans un geste n'est pas encore lu par le kit `mouvements`. L'ennemi est une figure, pas un personnage du jeu.
 
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples ; les sons sont nommés, pas entendus, et un son mis en marche par `Playing = true` ne l'est pas ; une caméra penchée sur le côté est montrée droite ; un champ de texte s'écrit par la fin, et pas sur un écran du décor. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
@@ -319,6 +352,7 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `workshop.blood` | modèles, images, films, Git et assistants |
 | `change.blood` | ne refaire que ce qu'un changement touche |
 | `group.blood` | plusieurs objets à la fois |
+| `moves.blood`, `moves_hand.blood`, `moves_look.blood` | la page Gestes : ce que dit la commande, la main, le dessin |
 | `ties.blood` | cordes, attaches, pivots |
 | `voice.blood` | caméra, champs et sons du jeu joué |
 | `versus.blood` | deux versions côte à côte |

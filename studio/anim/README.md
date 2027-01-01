@@ -12,6 +12,10 @@ Le but, les contrôles et les commandes : [`docs/ANIMATIONS.md`](../../docs/ANIM
 | `coach.blood`, `sketch.blood` | le contrôleur et ses dessins |
 | `skeleton.blood` | les points d'un squelette complet |
 | `module.blood` | les mouvements pour le kit |
+| `edit.blood` | un changement du texte : tirer, copier, retourner, nommer… |
+| `chain.blood` | un mouvement puis un autre, mêlés comme le kit le fait |
+| `trace.blood` | un corps trouvé dans une image |
+| `moments.blood` | le script qui lance les sons et les effets des repères |
 | `cli/` | la commande et les images |
 
 ## Ce que les mains tiennent, où les pieds montent
@@ -51,6 +55,31 @@ fois 3                combien de fois
 `anim DOSSIER --neuf FICHE` écrit le mouvement, le contrôle et le dessine. Seule la ligne `geste` est obligatoire. Le fichier se change ensuite à la main : la fiche ne l'écrase plus.
 
 `anim kits/mouvements --avec games/NOM --code games/NOM/code/shared/MouvementsPoses.blood` : les mouvements du jeu avec ceux du kit ; à nom égal, celui du jeu gagne.
+
+## Changer un mouvement
+
+```
+studio anim geste games/NOM/anims/epee.anim                          ce que dit le geste, en JSON
+studio anim geste FICHIER --do 'tirer main_d 0.25 0.9 1.4 3.2'       la main droite là, depuis le sol sous le départ : à droite, devant, en haut
+studio anim geste FICHIER --do 'copier 0 0.8' --do 'retourner 0.8' --write
+studio anim geste FICHIER --undo                                     et --redo
+studio anim geste FICHIER --changes                                  tout ce qu'on peut demander
+studio anim geste FICHIER --neuf 'geste saluer; main gauche' --write ou --neuf debout, ou --comme AUTRE.anim
+studio anim geste FICHIER --suite AUTRE.anim --fondu 0.2             les deux à la suite : main qui saute, pied qui glisse, meilleur fondu
+```
+
+Sans `--write`, rien n'est écrit. `--at RÉVISION` refuse si quelqu'un d'autre a écrit depuis ; `--drag NOM` réunit plusieurs changements en une annulation. Les lignes qu'on ne touche pas, remarques comprises, restent telles quelles. Un corps tiré trop loin s'arrête à ses limites ; `notes` dit laquelle. `--coach` ajoute les remarques, `--film` le corps à chaque image, `--a T` un seul instant. C'est la commande de la page Gestes de `studio desk`.
+
+Dans le fichier : `repere contact 0.25 lame son=Coup effet=Eclat` nomme un `Sound` et un `ParticleEmitter` (ou une `Attachment` qui en porte) du jeu ; `fondu 0.2` dit en combien de temps on entre dans ce geste.
+
+```
+studio anim installe games/NOM                 le kit, les gestes du jeu, et GestesMoments qui lance sons et effets
+studio anim joue games/NOM epee --suite pied   ce que les scripts du jeu en font, sur une copie, et l'écart avec le dessin
+studio anim calque games/NOM/anims/salut.anim DESSIN.png… --vu face --pas 0.25 --write
+studio anim bete games/NOM/creatures/galet.creature --geste marche --do 'tirer pince_d 0.2 1.6 2 1.7' --write
+```
+
+`joue` ajoute ce que le simulateur n'a pas : des articulations, et l'avancée que la physique de Roblox donne. `calque` cherche la tête, les mains et les pieds d'un corps droit sur un fond uni ; à partir de cinq images, ce qui ne bouge pas est le fond, ou `--fond VIDE.png`. Il dessine ce qu'il a trouvé dans `build/anims/NOM-calque.png`, et `guessed` dit ce qu'il a deviné. Épreuve : sur nos corps dessinés en bâtons, bras à 22 degrés près, jambes à 12.
 
 ## Le contrôleur
 
