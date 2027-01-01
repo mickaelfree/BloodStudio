@@ -3,11 +3,13 @@
 ```sh
 studio envoi JEU                               # ce qui partirait : neuf, changé, déjà là, refusé, payant. Sans clé ni réseau
 studio envoi JEU --neuf                        # écrit studio.envoi, à remplir
-studio envoi JEU --write --cible essai         # envoie, et range les numéros dans studio.numeros
+studio envoi JEU --write --cible essai --yes RÉVISION   # envoie ce qui a été montré, range les numéros dans studio.numeros
 studio envoi JEU --choisir vrai                # la cible dont studio build met les numéros
 studio envoi JEU --numero "passe Double Cash" 123 --cible essai    # un numéro déjà connu
 studio envoi JEU --copie DOSSIER               # le jeu avec ses numéros, pour l'essayer
 ```
+
+La première commande donne la dernière, toute prête. Sans `--yes`, ou si un fichier, un prix ou un mot a changé depuis, rien ne part. Après une coupure, la même commande reprend.
 
 `--json` pour une machine. Sorties : 0 tout est là ; 1 arrêté ou pas sûr, relancer la même commande ; 2 quelque chose à corriger.
 
@@ -27,7 +29,11 @@ Trouvé tout seul dans ses réglages, quand la place est vide :
 | `ProduitsSettings.Products` et `Passes` | une ligne de `studio.envoi`, pour le prix |
 | toute ligne finie par `// envoi: badge Premier pas` (ou `image Coin`, `passe …`) | une ligne de `studio.envoi` |
 
-Un numéro écrit à la main dans les réglages reste.
+| `images/NOM.png`, `.jpg` ; `sounds/NOM.wav`, `.ogg`, `.mp3` | eux-mêmes : places `image/NOM`, `son/NOM` |
+| `textures/NOM-couleur.png`, `-normale`, `-rugosite`, `-metal` | eux-mêmes : `matiere/NOM-couleur`… |
+| `build/maillage/*.png`, `*.glb` | eux-mêmes : `forme/NOM`, `modeles/NOM` ; un `.mesh` ne s'envoie pas (`usage-assets.md:123`) |
+
+Un numéro écrit à la main dans les réglages reste. Une image qui ne sert qu'à une passe, un produit, un badge ou la page ne part pas en plus.
 
 ## studio.envoi, écrit par l'auteur
 
