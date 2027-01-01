@@ -16,6 +16,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `touch NOM ID` / `leave NOM ID` | Contact avec un bloc. |
 | `click NOM ID` | Clic sur un élément d'interface. |
 | `wheel NOM ID CRANS` | Molette sur une liste. |
+| `canvas ID L H` | Cet écran du décor est vu à cette taille ; `0 0` : on ne le voit plus. |
 | `key NOM TOUCHE down/up` | Clavier. |
 | `step SECONDES` | Avance le temps, puis répond. |
 
@@ -30,6 +31,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
 | `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
 | `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0 ou 1. |
+| `board` `unboard` `limb` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 
