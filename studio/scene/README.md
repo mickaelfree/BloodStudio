@@ -37,6 +37,7 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `shape WORD` | `block`, `ball`, `cylinder` (lies along X), `wedge` (low in front, full behind) or `corner`. |
 | `arc RADIUS DEGREES BLOCKS [RISE [BANK]]` | Go on from the front edge of the selection in a curve: left above 0, right below. See below. |
 | `ahead LENGTH [RISE]` | Go on straight from the same edge. |
+| `lampe chaude`, `tourne Y 12`, `feu petit`, `enseigne dos "Forge"`… | Light, motion, fire, a sign for the selected part, in French or English. All the words: [`studio/vivant`](../vivant/README.md). |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
