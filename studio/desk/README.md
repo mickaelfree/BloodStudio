@@ -99,6 +99,25 @@ Bouton Plus, ou Ctrl K.
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
+### Dessiner les écrans
+
+Plus, puis Dessiner les écrans. Au milieu, un écran du jeu sur un appareil ; dessous, le même sur les six de `studio ux`. Ce qui sort, se couvre, se lit mal ou est trop petit est entouré pendant que la main tire. Tout passe par `bloodstudio-ecrans` (`studio/ui/README.md`), comme une IA ou un terminal ; seuls les mots du geste changent dans le fichier `.ui`.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Choisir ; encore : ce qui est dedans, puis autour | toucher ; Ctrl : plusieurs | L, puis Haut et Bas ; Échap : autour |
+| Déplacer | tirer ; les bords et les milieux aimantent, Ctrl : sans ; Maj : tout droit | flèches ; Maj : 10 points |
+| Agrandir | huit poignées ; Maj : garder la forme | Ctrl et flèches |
+| Ranger dans une boîte, changer l'ordre | tirer sa ligne sur une autre ; dans une liste, tirer l'élément | Avant, Après, Sortir |
+| Ajouter | Ajouter, puis tirer sa place | A, Tab, Entrée, Entrée |
+| Texte, couleurs du jeu, coins, trait, dégradé, alignement | à droite | Tab, Entrée |
+| Faire arriver une fenêtre, répondre au doigt, choisir ce que fait un bouton | à droite ; Voir l'arrivée | O : l'arrivée |
+| La manette : voir l'ordre, le changer | Manette, puis tirer d'un bouton à un autre | M |
+| Changer d'appareil, voir les défauts | toucher le petit | 1 à 6 ; E |
+| Annuler, rétablir, doubler, supprimer | boutons | Ctrl Z, Ctrl Y, Ctrl D, Suppr |
+
+Une fenêtre fermée au début du jeu se montre quand on la choisit. Annuler porte ici sur l'écran ouvert seulement. Ce qu'un autre change dans cet écran est entouré en vert ; s'il touche l'élément que l'on tire, son travail reste. Écrans, puis un chemin d'image : un premier écran deviné. Un lien de manette ne se trace qu'à la souris ; en ligne de commande : `next`.
+
 ### Ouvrir, créer, recevoir
 
 Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
@@ -216,7 +235,7 @@ La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une c
 
 ## Sans écran
 
-Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`.
+Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`. Et trois écrans, sur un jeu neuf de `tests/game/RoyaumeMine.fiche` : `ecrans-neuf` (une fenêtre, ses boutons), `ecrans-vivant` (arrivée, actions, manette), `ecrans-devine` (d'après l'image `/tmp/bs-ecran.png`, à fournir).
 
 `--gestes` suit un fichier, une ligne par geste, et rend une ligne de JSON (révision, objet choisi, annulations possibles). `--image` dessine la fenêtre. `--note FICHIER` écrit, dans ce même format, ce qu'une personne fait dans la vraie fenêtre. `--main` fait suivre le fichier par une souris et un clavier d'essai (XTEST) dans la vraie fenêtre ; `--image` relit alors l'écran.
 
@@ -267,8 +286,11 @@ La lumière autour se refait quand le joueur s'arrête depuis une demi-seconde :
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
+Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenêtre réelle de 1280 x 800 : 23 ms par mouvement, les six appareils jugés et dessinés compris. Le moteur des écrans en prend 16.
+
 ## Limites
 
+- Dessiner les écrans : l'arrivée d'une fenêtre se regarde image par image ; dans une partie d'un jeu écrit ici, elle saute à sa fin. Pas de loupe : sur PC et Télé, un petit élément se règle par ses nombres. Les images d'un `ImageLabel` ne sont pas dessinées. Un jeu reçu de Roblox n'a pas d'écrans à dessiner ici.
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples ; les sons sont nommés, pas entendus, et un son mis en marche par `Playing = true` ne l'est pas ; une caméra penchée sur le côté est montrée droite ; un champ de texte s'écrit par la fin, et pas sur un écran du décor. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
 
@@ -323,4 +345,5 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `voice.blood` | caméra, champs et sons du jeu joué |
 | `versus.blood` | deux versions côte à côte |
 | `kept.blood` | ce qu'Annuler garde après la fermeture |
+| `screens.blood`, `screens_look.blood` | dessiner les écrans du jeu, et leur page |
 | `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |
