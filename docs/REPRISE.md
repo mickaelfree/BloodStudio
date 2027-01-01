@@ -22,7 +22,7 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
 
-La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout en Blood, sans écran, piloté par une IA. Chaque lot est découpé en tâches dans `swarm/tasks/` ; `build/studio swarm . 14 TACHES,ACTIVES` dit ce qui peut partir. `swarm/done/` contient ce qui est fusionné.
+La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout en Blood, sans écran, piloté par une IA. Chaque lot est découpé en tâches dans `swarm/tasks/` ; `build/studio swarm . 100 TACHES,ACTIVES` dit ce qui peut partir. `swarm/done/` contient ce qui est fusionné.
 
 Dépendances qui ne sont pas encore en Blood pour faire un jeu, et la tâche qui s'en occupe :
 
@@ -58,4 +58,4 @@ Défauts connus :
 - Ne rien publier ni envoyer sur Roblox sans un oui clair du propriétaire ; d'abord un jeu de test vide.
 - Ne pas écrire dans `main` ni ouvrir de pull request sans son accord.
 - Ce dépôt est public : aucun jeu reçu de Roblox, aucune clé, aucune donnée personnelle.
-- 14 agents au plus, ceux qui attendent la fusion compris.
+- Autant d'agents que de tâches qui peuvent avancer en parallèle (`swarm/README.md`).
