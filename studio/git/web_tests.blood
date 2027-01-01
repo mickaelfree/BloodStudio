@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A server of Git on 127.0.0.1, in this test: HTTP in Blood, and the real
+// `git upload-pack` and `git receive-pack` behind it. Nothing leaves this machine.
+namespace git
+
+/// What the server does wrong, once: `on` is the end of the address concerned.
+pub struct Trick { on: str, how: str }
+
+pub struct Web { s: Stage, port: u16, token: str, trick: Trick, log: Vec<str> }
+
+priv struct Tools { git: str, https: str }
+
+/// The program and that of https/, built from these sources. The line that
+/// carries a token is added to https/ if it is not there yet: see README.md.
+priv fn tools() -> Tools needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { proof.Stop } {
+    let build = std.sys.Fs.resolve(proof.build_dir()) catch { std.sys.IoError { .. } => fail proof.Stop { why: "pas de dossier build/ : lancer make game-tools" } }
+    let root = std.path.parent(build) ?? "/"
+    let dir = "$build/git-proof"
+    std.sys.Fs.make_dir_all("$dir/https") catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "$dir: $kind" } }
+    let lock = std.sys.Fs.lock_path("$dir/lock") catch { std.sys.IoError { path, kind } => fail proof.Stop { why: "$path: $kind" } }
+    let done: Result<(), proof.Stop> = try {
+        for name in ["answer.blood", "ask.blood", "main.blood", "pipe.blood", "package.blood", "package.lock"] {
+            let text = proof.read("$root/studio/cloud/https/$name")?
+            if name == "ask.blood" && !text.contains("\"auth\"") {
+                let more = text
+                for (old, new) in AUTH { proof.must(proof.times(more, old) == 1, "ask.blood a changé : $old")?; more = more.replace(old, new) }
+                text = more
+            }
+            proof.write("$dir/https/$name", text)?
+        }
+        for (at, entry, out) in [("$dir/https", "https.main", "$dir/bloodstudio-https"), ("$root/studio", "git.main", "$dir/bloodstudio-git")] {
+            let ran = proof.start(proof.Order { words: ["blood", "build", "--release", entry.clone(), "--opt", "2", "-o", out.clone()], dir: at.clone(), env: [], seconds: 100 })
+            proof.must(ran.ok(), "$entry : ${ran.out}${ran.err}")?
+        }
+        .Ok(())
+    } catch { proof.Stop { why } => .Err(proof.Stop { why }) }
+    std.sys.Fs.Lock.release(move lock)
+    if done is .Err(proof.Stop { why }) { fail proof.Stop { why: why.clone() } }
+    Tools { git: "$dir/bloodstudio-git", https: "$dir/bloodstudio-https" }
+}
+
+/// The exact change that studio/cloud/https/ask.blood needs.
+priv const AUTH: [(str, str); 4] = [
+    ("    key: str,\n", "    key: str,\n    /// The whole value of `Authorization`, as `Basic …`.\n    auth: str,\n"),
+    ("key: \"\", content", "key: \"\", auth: \"\", content"),
+    ("        else if name == \"content\" { out.content = value }\n", "        else if name == \"auth\" { out.auth = value }\n        else if name == \"content\" { out.content = value }\n"),
+    ("    if a.gzip { out.push_str", "    if !a.auth.is_empty() { out.push_str(\"Authorization: $${a.auth}\\r\\n\") }\n    if a.gzip { out.push_str"),
+]
+
+/// Read one request and answer it.
+priv fn Web.serve(mut w: Web, fd: std.os.Fd) needs { std.sys.Net, std.sys.Process, std.sys.Fs } fails { proof.Stop, std.sys.IoError } {
+    let raw = std.bytes.Bytes.new()
+    let end: u64 = 0
+    while true {
+        if std.sys.Net.recv_upto(fd, mut raw, 65536)? == 0 { return }
+        end = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
+        if end < raw.len() { break }
+    }
+    let head = std.text.from_utf8_lossy(raw.view_of()[0..end])
+    let size: u64 = 0
+    let auth = ""
+    for line in head.split("\r\n") {
+        let low = std.text.lower(line)
+        if low.starts_with("content-length: ") { size = std.num.parse_u64(line[16..line.len()]) ?? 0 }
+        if low.starts_with("authorization: ") { auth = line[15..line.len()].clone() }
+    }
+    while raw.len() < end + 4 + size { if std.sys.Net.recv_upto(fd, mut raw, 65536)? == 0 { return } }
+    let body = raw.view_of()[end + 4..end + 4 + size].to_vec()
+    let path = head.split(" ")[1].clone()
+    w.log.push("$path $auth")
+    let tricked = !w.trick.how.is_empty() && path.ends_with(w.trick.on)
+    let how = if tricked { w.trick.how.clone() } else { "" }
+    if tricked { w.trick.how = "" }
+    let repo = "${w.s.dir}/${path.split("/")[1]}"
+    let (status, out) = ("200 OK", std.bytes.Bytes.new())
+    if !w.token.is_empty() && auth != "Basic ${std.enc.base64_str(std.bytes.of_str("x-access-token:${w.token}"), std.enc.Base64.Standard)}" { status = "401 Unauthorized" }
+    else if how == "500" { status = "500 Oops" }
+    else if how == "302" { status = "302 Found\r\nLocation: http://127.0.0.1:9/ailleurs" }
+    else if how == "bruit" { out.push_str("<html>bonjour</html>") }
+    else if path.contains("/info/refs?service=") {
+        let service = path.split("service=")[1].clone()
+        packet(mut out, "# service=$service\n")
+        out.push_str("0000")
+        out.push_bytes(w.run(service, ["--advertise-refs"], repo, [])?)
+    } else {
+        let words = path.split("/")
+        out.push_bytes(w.run(words[words.len() - 1], [], repo, body)?)
+    }
+    let answer = std.bytes.Bytes.new()
+    answer.push_str("HTTP/1.1 $status\r\nContent-Length: ${out.len()}\r\nConnection: close\r\n\r\n")
+    // A lost answer: the work is done, and nobody hears of it.
+    if how == "perdue" { return }
+    answer.push_bytes(if how == "coupée" { out.view_of()[0..out.len() / 2] } else { out.view_of() })
+    std.sys.Net.send(fd, answer)?
+}
+
+fn Web.run(w: Web, service: str, more: Vec<str>, repo: str, body: [u8]) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { proof.Stop } {
+    proof.must(service is "git-upload-pack" | "git-receive-pack", "service $service")?
+    let words: Vec<str> = ["env"]
+    for e in w.s.env { words.push(e.clone()) }
+    for one in ["git", service[4..service.len()].clone(), "--stateless-rpc"] { words.push(one.clone()) }
+    for m in more { words.push(m.clone()) }
+    words.push(repo.clone())
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let _ = try { child.write_all(body)?; child.close_stdin(); while child.read_stdout_some(mut out)? > 0 {}; true } catch { std.sys.IoError { .. } => false }
+        let _ = std.sys.IoChild.close_exit(move child)?
+    } catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "$service : $kind" } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Run the program while the server answers. `tool` is a path, or `curl`.
+priv fn Web.say(mut w: Web, listener: std.os.Fd, t: Tools, tool: str, token: str, words: Vec<str>) -> str needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { proof.Stop } {
+    let all: Vec<str> = ["env", "-u", "GIT_CONFIG_COUNT", "-u", "HTTPS_PROXY", "-u", "https_proxy", "STUDIO_HTTPS=$tool", "STUDIO_GIT_HOST=127.0.0.1:${w.port}", "STUDIO_GIT_TOKEN=$token"]
+    for e in w.s.env { all.push(e.clone()) }
+    all.push(t.git.clone())
+    for one in words { all.push(one.replace("DIR", w.s.dir)) }
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(all), std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+        let trouble = ""
+        for _ in 0..30_000 {
+            let gone = try { child.try_wait()? is .Some(_) } catch { std.sys.IoError { .. } => true }
+            if gone { break }
+            let got: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => .None }
+            let .Some(fd) = move got else { std.time.sleep(std.time.millis(1)); continue }
+            let _ = try std.sys.Net.set_nonblocking(fd, false)
+            w.serve(fd) catch { proof.Stop { why } => trouble = why.clone(), std.sys.IoError { .. } => () }
+            std.sys.Net.close_quiet(move fd)
+        }
+        let out = std.sys.IoChild.close(move child)?
+        proof.must(trouble.is_empty(), trouble)?
+        "${out.stdout}${out.stderr}"
+    } catch { std.sys.IoError { path, kind } => fail proof.Stop { why: "$path : $kind" }, proof.Stop { why } => fail proof.Stop { why } }
+}
+
+priv fn web_life(tool: str) needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { proof.Stop } {
+    let t = tools()?
+    let road = if tool == "blood" { t.https.clone() } else { "curl" }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{}) catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "listen : $kind" } }
+    defer std.sys.Net.close_quiet(move listener)
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "port : $kind" } }
+    let share: Vec<str> = ["share", "DIR/game", "--date", DATE.clone(), "--message", "x", "maps"]
+    let update: Vec<str> = ["update", "DIR/game", "--date", DATE.clone()]
+    let secret = "jeton-tres-secret"
+    for secured in [false, true] {
+        let s = new_stage()?
+        s.game()?
+        s.agent()?
+        let _ = s.must("far.git", "config http.receivepack true")?
+        let _ = s.must("game", "remote set-url origin http://127.0.0.1:$port/far.git")?
+        let w = Web { s, port, token: if secured { secret.clone() } else { "" }, trick: Trick { on: "", how: "" }, log: [] }
+        let token = w.token.clone()
+        // Receive, with differences on top of what is already here.
+        for n in 0..3 { w.s.put("agent/src/Main.server.luau", w.s.text("agent/src/Main.server.luau").replace("ligne 30$n du jeu", "ligne $n venue de loin"))?; w.s.put("agent/loin/$n.txt", "loin $n\n")?; w.s.sent("loin-$n")? }
+        let got = w.say(listener, t, road, token, update)?
+        proof.must(field_of(got, "state")? == "updated", got)?
+        proof.must(w.s.must("game", "rev-parse HEAD")? == w.s.must("agent", "rev-parse HEAD")?, "pas la même version")?
+        proof.must(field_of(w.say(listener, t, road, token, update)?, "state")? == "same", "deux fois")?
+        // Send, after what came meanwhile.
+        w.s.put("agent/maps/Carte 0.map", "loin\n")?; w.s.sent("encore")?
+        w.s.put("game/maps/Carte 1.map", "à moi\n")?
+        let sent = w.say(listener, t, road, token, share)?
+        proof.must(field_of(sent, "message")? == "Enregistré et publié sur Git.", sent)?
+        proof.must(w.s.must("far.git", "rev-parse main")? == w.s.must("game", "rev-parse HEAD")?, "pas envoyé")?
+        proof.must(!"${w.s.whole("game")?}$sent$got".contains(secret), "le jeton est dans une réponse")?
+        let asked = proof.run(["grep", "-rlE", "$secret|${std.enc.base64_str(std.bytes.of_str("x-access-token:$secret"), std.enc.Base64.Standard)}", w.s.dir.clone()], 20)
+        proof.must(asked.out.is_empty(), "le jeton est sur le disque : ${asked.out}")?
+        for g in ["game", "far.git"] { w.s.sound(g, "en ligne")? }
+        // Trouble on the way: nothing is lost, nothing is said done that is not.
+        for (on, how, want) in [("git-upload-pack", "500", "offline"), ("git-upload-pack", "302", "offline"), ("git-upload-pack", "bruit", "offline"), ("/git-upload-pack", "coupée", "offline"), ("/git-upload-pack", "perdue", "offline"), ("git-receive-pack", "500", "unsent"), ("git-receive-pack", "302", "unsent"), ("git-receive-pack", "bruit", "unsent"), ("/git-receive-pack", "perdue", "sent"), ("/git-receive-pack", "coupée", "sent"), ("/git-receive-pack", "500", "unsent")] {
+            w.s.put("agent/loin/$how${on.len()}.txt", "loin")?
+            let _ = w.s.must("agent", "pull -q --rebase")?
+            w.s.sent("a")?
+            w.s.put("game/maps/Carte 2.map", "$on $how\n")?
+            w.trick = Trick { on: on.clone(), how: how.clone() }
+            let said = w.say(listener, t, road, token, share)?
+            proof.must(field_of(said, "state")? == want, "$tool, $on $how : attendu $want, reçu $said")?
+            proof.must(w.trick.how.is_empty(), "$on $how n’a pas été joué")?
+            let there_now = w.s.must("far.git", "rev-parse main")? == w.s.must("game", "rev-parse HEAD")?
+            proof.must(there_now == (want == "sent"), "$tool, $on $how : dit $want, en ligne $there_now")?
+            for g in ["game", "far.git"] { w.s.sound(g, "$on $how")? }
+            let again = w.say(listener, t, road, token, share)?
+            proof.must(field_of(again, "state")? == "sent" && w.s.must("far.git", "rev-parse main")? == w.s.must("game", "rev-parse HEAD")?, "$tool, $on $how, reprise : $again")?
+            w.s.agree_now("game", "$on $how")?
+        }
+        if !secured { continue }
+        // Without the token, or for another server, nothing is given.
+        w.log.clear()
+        let bare = w.say(listener, t, road, "", update)?
+        proof.must(field_of(bare, "state")? == "offline" && field_of(bare, "why")?.contains("STUDIO_GIT_TOKEN"), bare)?
+        let _ = w.s.must("game", "remote set-url origin http://127.0.0.1:$port/far.git/")?
+        let port_kept = w.port
+        w.port = 1
+        let other = w.say(listener, t, road, token, update)?
+        w.port = port_kept
+        proof.must(field_of(other, "state")? == "offline" && !w.log.is_empty(), other)?
+        for line in w.log { proof.must(line.ends_with(" "), "un jeton est parti : $line")? }
+        for url in ["https://moi:mot@127.0.0.1:$port/far.git", "git@127.0.0.1:far.git", "ssh://127.0.0.1/far.git", "http://example.invalid/far.git", "ext::sh -c x"] {
+            let _ = w.s.git("game", ["remote", "set-url", "origin", url.clone()])
+            let said = w.say(listener, t, road, token, update)?
+            proof.must(field_of(said, "state")? == "offline" && !said.contains("moi:mot"), "$url : $said")?
+        }
+    }
+}
+
+/// The program is another process here: read its work with the one of this test.
+pub fn Stage.agree_now(s: Stage, place: str, when: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { proof.Stop } { provide { Go } { s.agree(place, when)? } }
+
+priv fn web_told(tool: str) -> bool needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    if !has_git() { return true }
+    if tool == "curl" && !proof.run(["curl", "--version"], 10).ok() { std.sys.Stdio.eprintln("curl manque : cette voie n’est PAS jouée"); return true }
+    let done: Result<(), proof.Stop> = try { web_life(tool)?; .Ok(()) } catch { proof.Stop { why } => .Err(proof.Stop { why }) }
+    shown(done)
+}
+
+@timeout(ms: 300000)
+test "a server of Git, through the HTTPS program in Blood" { provide { std.sys.Host } { assert web_told("blood") } }
+@timeout(ms: 300000)
+test "a server of Git, through curl" { provide { std.sys.Host } { assert web_told("curl") } }
+
+test "the token is never an argument, and goes to one server only" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("STUDIO_GIT_TOKEN", "secret")])?) } {
+        let r = Repo { top: "/x", dir: "/x/.git", common: "/x/.git", config: Config { rows: [], elsewhere: false }, store: Store { dirs: [], packs: [], fresh: Map.new<Id, Thing>(), order: [], shallow: Set.new<Id>() }, owner: (0, 0) }
+        for (url, want) in [("https://github.com/a/b", true), ("https://github.com.evil.invalid/a", false), ("https://evil.invalid/github.com/", false), ("https://api.github.com/a", false)] {
+            for tool in ["", "/x/https"] {
+                let road = Road { tool: tool.clone(), ..road_to(r, url)? }
+                let (words, input) = asked(road, "/x", "", [])
+                let code = std.enc.base64_str(std.bytes.of_str("x-access-token:secret"), std.enc.Base64.Standard)
+                assert !std.text.join(words, " ").contains(code) && input.to_str()?.contains(code) == want
+            }
+        }
+    }
+}
