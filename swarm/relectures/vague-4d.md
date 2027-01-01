@@ -193,4 +193,4 @@ Le même parcours, même machine, mêmes gestes, l'un après l'autre : d'abord l
 | Un script neuf depuis la fenêtre | impossible | toujours impossible : tâche `fenetre-ajouter` |
 | Installer | 9 min 30 s | non refait |
 
-Ce qui reste à regarder : le cadre prend aussi ce qui se voit à travers une barrière transparente ; avec les prix de `balance`, un débutant achète sa première hache après 1 min 28 au lieu de 39 s, et ouvre la deuxième zone après 53 min au lieu de 5. C'est l'avis de `balance`, pas celui d'un vrai joueur. La note d'un combat neuf reste 75, à cause de murs que le robot croit fermés.
+Ce qui reste à regarder : le cadre prend aussi ce qui se voit à travers une barrière transparente ; avec les prix de `balance`, un débutant achète sa première hache après 1 min 28 au lieu de 39 s, et ouvre la deuxième zone après 53 min au lieu de 5. C'est l'avis de `balance`, pas celui d'un vrai joueur. La note d'un combat neuf reste vers 75, à cause de murs que le robot croit fermés.
