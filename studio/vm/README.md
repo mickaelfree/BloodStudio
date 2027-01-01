@@ -28,7 +28,11 @@ Dans `run`, chaque `break` range d'abord `pc` : sinon la même instruction recom
 
 Dans `run`, trois choses tiennent la vitesse. Un appel, un retour et une métaméthode changent de fonction sans sortir de la boucle. Une instruction ne lit que ses propres champs. Une case de table fait 32 octets et une table 64, pour tenir dans les lignes du cache. Les moments où la mémoire est ramassée ne doivent pas bouger : les numéros des objets, donc `table: 0x…`, en dépendent. C'est pourquoi `weight` compte toujours 40 octets par case.
 
-Essayé et laissé : réunir deux instructions en une, sortir tous les cas rares dans une fonction, `--lto`, `--opt 3`. Rien de mesurable, ou plus lent.
+Une fonction de la bibliothèque gardée dans une variable (`local rawType = type`) passe par le même chemin court que `type` écrit tel quel : c'est ce qui a le plus compté pour les jeux.
+
+Essayé et laissé : réunir `x * y + z` en une instruction, sortir tous les cas rares dans une fonction, copier les nombres en deux parties, suivre la chaîne d'une table hors de la boucle, `--opt 3`. Rien de mesurable, ou plus lent.
+
+Réglages du compilateur, mesurés et non branchés : `--lto thin` gagne 1,7 %, un profil (`--pgo`) 4,3 %. Le profil demande `libclang-rt-18-dev` et `llvm-profdata`.
 
 ## Combien coûte un script
 
@@ -79,16 +83,33 @@ Un appel long de la bibliothèque (`table.concat` d'une grande table, motif qui 
 - La limite de 640 Mio porte sur ce que le programme garde. Le processus peut en prendre le double, et le triple un instant quand une très grande table grandit ; l'officielle s'arrête à 640.
 - `math.random` sans graine donne toujours la même suite.
 
+## Les 58 fichiers de conformité de Luau
+
+`conformance_tests` joue `tests/conformance` de `luau-lang/luau` 0.745 (MIT), la version de l'officielle retenue ici, sur les deux machines. Ils ne sont pas dans ce dépôt : il les cherche dans `BLOODSTUDIO_CONFORMANCE` ou `~/.blood-studio/luau-conformance`, sinon il écrit `SKIPPED`.
+
+Au 1er janvier 2027, les 58 disent la même chose sur les deux machines. 51 sont joués : 3 871 instructions de premier niveau, 142 097 `assert`. Ces fichiers ont trouvé quatre fautes, corrigées ici : `a == a` n'appelait pas `__eq`, `"\u{D800}"` était refusé, `\z` en fin de ligne perdait les octets qui suivent, et la ligne d'une erreur après `end)()` était celle du début. `method_tests` les garde.
+
+Voulu différent de Luau seul, et pareil dans l'officielle de ce dépôt :
+
+- 7 fichiers ne se lisent pas : `classes`, `iflocal`, `whilelocal`, `integers`, `integers_regspill`, `native_integer_spills`, `jit_inliner`. Ils emploient `class`, `if local`, `while local` ou `5i`, encore à l'essai chez Luau et absents de Roblox.
+- 495 instructions sont retirées parce qu'elles s'arrêtent sur ce que les deux machines n'ont pas : `loadstring`, `getfenv`, `setfenv`, `os`, `debug`, `collectgarbage` et les fonctions du programme d'essai de Luau (`makelud`, `resumeerror`, `breakpoint`…). Un jeu d'ici n'en a pas besoin : `studio/sim` donne les siennes. Ce qui dépend d'une variable ainsi perdue échoue pareil sur les deux : 339 `assert`.
+- Les boucles de `gc` qui attendent un vrai `collectgarbage` sont retirées d'avance : elles ne finiraient pas.
+
 ## Preuve
 
 `cd studio && blood test vm` compare les deux machines sur des programmes tirés au hasard avec graine, sur les jeux de `tests/sim`, sur chaque kit, sur les tricheurs de `kits/tests`, sur les jeux de `games/` et de `tests/game`, et sur `ux`, `robot`, `ui --film` et `vfx`, images comprises. Plus de graines : `blood test vm -k random --release --engine native --seeds 0:100`. Sans la machine officielle, ces tests écrivent `SKIPPED` : ce n'est pas une réussite. `syntax_tests` n'en a pas besoin.
 
-Les deux temps s'affichent avec `--show-output`. Au 1er janvier 2027, commande entière, quatre cœurs occupés ; la dernière ligne, seule sur la machine, deux fois de suite. « Avant » : la même ligne avant le travail sur la vitesse.
+Les deux temps s'affichent avec `--show-output`. Au 1er janvier 2027, la plus longue partie de chacun de 24 jeux (18 de `kits/tests`, 6 de `tests/game`), un seul cœur, le meilleur de trois essais, temps de processeur :
 
-| Joué | Officielle | Ici |
-| --- | --- | --- |
-| 33 kits | 4,3 s | 4,3 s |
-| 32 parties de `kits/tests` | 24,7 s | 27,1 s |
-| 8 jeux entiers | 4,4 s | 4,8 s |
-| `ux`, `robot`, `ui --film`, `vfx` d'un jeu | 6,1 s | 6,9 s |
-| `robot` sur le plus gros jeu (ArenaQuest) | 19,3 s | 21,4 s (avant : 28,7 s) |
+| | Officielle | Ici | Écart |
+| --- | --- | --- | --- |
+| Avant | 6,8 s | 7,8 s | 14 % |
+| Maintenant | 6,6 s | 6,9 s | 4,7 % |
+| Avec `--lto thin` | 6,6 s | 6,8 s | 2,9 % |
+| Avec un profil | 6,6 s | 6,6 s | 0,2 % |
+
+Elle n'est donc pas encore aussi rapide que l'officielle telle qu'elle est construite. Lire un programme prend ici un peu moins de temps.
+
+## `Raycast`
+
+`ray_tests` compare `workspace:Raycast` (`studio/sim/existing_classes.blood`) à un calcul qui regarde toutes les pièces, au bit près, pour le serveur et pour un joueur, pendant que le monde change.
