@@ -280,6 +280,14 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
 | `build/studio mcp --help` | liste les outils que le studio donne à une IA | avec open, allonge la liste des outils de cette session |
 | `build/studio cost JEU` | compte les tokens et les appels d'une session | rien |
+| `build/studio ensemble who JEU` | dit qui travaille dans le jeu, où, sur quoi, et les endroits réservés | rien |
+| `build/studio ensemble take JEU maps/ --by ana --task "la carte"` | réserve un fichier ou un dossier : les autres n'y écrivent plus | note la réservation, aucun fichier du jeu |
+| `build/studio ensemble give JEU --by ana` | rend les endroits réservés | rend la réservation, aucun fichier du jeu |
+| `build/studio ensemble news JEU --by ana --read studio.fiche` | dit ce que les autres ont changé depuis la dernière fois | retient ce qui a été dit, aucun fichier du jeu |
+| `build/studio ensemble parts JEU "rends la boutique moins chère et montre le cadeau du jour"` | coupe un travail dit en une phrase en parts qui ne se touchent pas | rien |
+| `build/studio ensemble copy JEU games/Copie --by ana` | fait ta copie du jeu, à réunir ensuite avec les autres | crée un dossier ; le jeu d'avant ne change pas |
+| `build/studio ensemble join JEU games/Copie --by ana` | montre comment réunir des copies, et chaque désaccord ; --write le fait. D'abord : `build/studio ensemble copy JEU games/Copie --by ana` | rien sans --write ; avec, les fichiers du jeu |
+| `build/studio git` | garde des versions d'un jeu sans installer Git | rien |
 | `build/studio swarm . 100` | dit quelles tâches du studio peuvent partir en même temps | rien |
 | `build/studio compat .` | dit ce que le studio lit, change et réécrit de chaque fichier Roblox | rien sans --write |
 | `build/studio pack make studio.tar.gz` | met tout le studio dans une archive, pour un Linux où rien n'est installé | écrit l'archive donnée |
@@ -291,7 +299,6 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 
 | Outil | Ce qu'il fait |
 | --- | --- |
-| `copy` | Copie un jeu dans un dossier nouveau, pour essayer ou pour qu'un autre agent y travaille. Sans build/ ni le numéro de la place en ligne. |
 | `files` | Les fichiers d'un jeu, 200 par page. |
 | `read` | Lit un fichier texte d'un jeu, avec sa révision. Avant edit. |
 | `create` | Crée un fichier qui n'existe pas, depuis text ou from_path. |
