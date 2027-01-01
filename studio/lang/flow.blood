@@ -46,7 +46,7 @@ priv const REST: u64 = 5
 }
 
 priv struct Func { at: At, returns: Vec<u64> }
-priv struct Use { func_name: str, decl: i64, f: u64, args: Vec<u64> }
+priv struct Use { func_name: str, decl: i64, f: u64, args: Vec<u64>, object: u64 }
 
 priv struct Flow {
     scripts: view [Script]
@@ -56,6 +56,8 @@ priv struct Flow {
     of_decl: Map<u64, u64>          // variable → function
     rests: Map<u64, u64>            // function → the first variable behind its `...`
     methods: Map<str, Vec<u64>>     // `fn Shop.words` → words
+    holder_of: Map<u64, At>         // one of these functions → `Shop`
+    gives: Vec<i64>                 // of each module, the variable that it returns, or -1
     of_node: Map<str, u64>          // "file node" → function
     fields: Map<str, Vec<At>>
     loose: Vec<(At, Vec<u64>)>      // `acts[what](a, b)`, `f(a, b)`: what is called, the arguments
@@ -228,7 +230,7 @@ priv fn Flow.assign(mut w: Flow, f: u64, target: u64, move source: Source) {
         if has(SINKS, key) { w.seeds.push(at); let names = w.wire_names(At { f, n: holder }); if !names.is_empty() { w.shown_by.insert("$f ${at.n}", names) } }
         if !has(OBJECT_KEYS, key) { add_to(mut w.fields, key, at) }
         // `Shop.words = function…`
-        if w.node(at).kind == .Func && w.of_node.lookup("$f ${at.n}") is .Some(id) { w.method(key, id) }
+        if w.node(at).kind == .Func && w.of_node.lookup("$f ${at.n}") is .Some(id) { w.method(key, id, At { f, n: holder }) }
         if key == "OnServerInvoke" || key == "OnInvoke" { w.answers.push((At { f, n: holder }, at)) }
         if w.node(At { f, n: holder }).kind == .Name && w.decl[f][holder] >= 0 {
             let d = w.decl[f][holder].to_u64()
@@ -251,7 +253,8 @@ priv fn Flow.assign(mut w: Flow, f: u64, target: u64, move source: Source) {
     }
 }
 
-priv fn Flow.method(mut w: Flow, key: str, id: u64) {
+priv fn Flow.method(mut w: Flow, key: str, id: u64, holder: At) {
+    w.holder_of.insert(id, holder)
     let list = w.methods.lookup(key) ?? []
     list.push(id)
     w.methods.insert(key.clone(), list)
@@ -305,7 +308,7 @@ priv fn Flow.read(mut w: Flow, f: u64, n: u64) {
             let id = w.func(f, kids[1])
             let target = w.node(At { f, n: kids[0] })
             let name = target.text.clone()
-            if target.kind == .Field { w.method(name, id) }
+            if target.kind == .Field { let holder = At { f, n: target.kids[0] }; w.method(name, id, holder) }
             else if w.decl[f][kids[0]] >= 0 { w.of_decl.insert(w.decl[f][kids[0]].to_u64(), id) }
             w.body(f, id, .None)
         },
@@ -469,11 +472,11 @@ priv fn Flow.read_call(mut w: Flow, at: At) {
     // `task.spawn(say, words)` calls `say` as `say(words)` does.
     if first < args.len() && w.node(At { f, n: args[first] }).kind == .Name && w.decl[f][args[first]] >= 0 {
         let to = w.decl[f][args[first]]
-        w.uses.push(Use { func_name: "", decl: to, f, args: args[first + 1..args.len()].to_vec() })
+        w.uses.push(Use { func_name: "", decl: to, f, args: args[first + 1..args.len()].to_vec(), object })
     }
     if first < args.len() { w.loose.push((At { f, n: args[first] }, args[first + 1..args.len()].to_vec())) }
     let decl = if name.is_empty() && !holder.is_empty() { w.decl[f][object] } else { -1 }
-    if (!name.is_empty() && !w.is_global(f, object)) || decl >= 0 { w.uses.push(Use { func_name: name, decl, f, args }) }
+    if (!name.is_empty() && !w.is_global(f, object)) || decl >= 0 { w.uses.push(Use { func_name: name, decl, f, args, object }) }
 }
 
 // ---- Following a text back ----
@@ -522,10 +525,82 @@ priv fn Flow.is_global(w: Flow, f: u64, object: u64) -> bool {
     node.kind == .Name && w.decl[f][object] < 0 && has(GLOBALS, node.text)
 }
 
+// The one value that a variable ever has beside nil, as `let Shop = require(…)`.
+priv fn Flow.only_value(w: Flow, at: At) -> Option<At> {
+    let d = if w.node(at).kind == .Name { w.decl[at.f][at.n] } else { -1 }
+    if d < 0 { return .None }
+    let out: Option<At> = .None
+    for s in w.sources[d.to_u64()] {
+        let .Value { at: from } = s else { return .None }
+        if w.node(from).kind == .Nil { continue }
+        if out is .Some(_) { return .None }
+        out = .Some(from)
+    }
+    out
+}
+
+// Whether this variable is `Instance.new("Team")`.
+priv fn Flow.is_team(w: Flow, d: u64) -> bool {
+    for s in w.sources[d] {
+        let .Value { at } = s else { continue }
+        if w.node(at).kind != .Call { continue }
+        let (name, object, args) = w.callee(at)
+        if name == "new" && w.name_at(At { f: at.f, n: object }) == "Instance" && !args.is_empty() && w.node(At { f: at.f, n: args[0] }).text == "Team" { return true }
+    }
+    false
+}
+
+// The modules that an object is for sure: `Shop` after `let Shop = require(found)` or
+// `if found { require(found) } else { () }`, where `found` waits for the child "Shop".
+priv fn Flow.modules_at(w: Flow, at: At) -> Vec<u64> {
+    let node = w.node(at)
+    if node.kind == .Name { return if w.only_value(at) is .Some(from) && w.node(from).kind != .Name { w.modules_at(from) } else { [] } }
+    if node.kind == .Paren || node.kind == .Cast { return w.modules_at(At { f: at.f, n: node.kids[0] }) }
+    if node.kind == .IfExpr && w.node(At { f: at.f, n: node.kids[2] }).kind == .Nil { return w.modules_at(At { f: at.f, n: node.kids[1] }) }
+    if node.kind != .Call { return [] }
+    let (own, object, args) = w.callee(at)
+    if !own.is_empty() || args.is_empty() || w.name_at(At { f: at.f, n: object }) != "require" { return [] }
+    let asked = At { f: at.f, n: args[0] }
+    if w.node(asked).kind != .Name { return w.required(at) }
+    let .Some(from) = w.only_value(asked) else { return [] }
+    let names = w.wire_names(from)
+    if names.len() == 1 { w.modules.lookup(names[0]) ?? [] } else { [] }
+}
+
+// The functions that `object.name` may be. When `object` is a module that has this
+// function, those of the other modules are not it: `Rules.price` is not `Numbers.price`.
+// A function put in a table that nobody can name (a parameter) still may be.
+priv fn Flow.methods_of(w: Flow, name: str, object: At) -> Vec<u64> {
+    let all = w.methods.lookup(name) ?? []
+    if all.len() < 2 { return all }
+    let files = w.modules_at(object)
+    let (out, sure) = (Vec.new<u64>(), false)
+    for id in all {
+        let holder = w.holder_of.lookup(id) ?? { return all }
+        let d = if w.node(holder).kind == .Name { w.decl[holder.f][holder.n] } else { -1 }
+        if files.contains(holder.f) {
+            if d >= 0 && d == w.gives[holder.f] { sure = true }
+            out.push(id)
+            continue
+        }
+        // Another module, or the table of another script.
+        if d >= 0 && d == w.gives[holder.f] { continue }
+        if w.only_value(holder) is .Some(from) {
+            if w.node(from).kind == .Table { continue }
+            let homes = w.modules_at(holder)
+            let mine = homes.is_empty()
+            for one in homes { if files.contains(one) { mine = true } }
+            if !mine { continue }
+        }
+        out.push(id)
+    }
+    if sure { out } else { all }
+}
+
 priv fn Flow.called(w: Flow, at: At) -> Vec<u64> {
     let (name, object, _) = w.callee(at)
     if w.is_global(at.f, object) { return [] }
-    if !name.is_empty() { return [id for id in w.methods.lookup(name) ?? [] if w.near[at.f].contains(w.funcs[id].at.f)] }
+    if !name.is_empty() { return [id for id in w.methods_of(name, At { f: at.f, n: object }) if w.near[at.f].contains(w.funcs[id].at.f)] }
     let d = if w.node(At { f: at.f, n: object }).kind == .Name { w.decl[at.f][object] } else { -1 }
     if d >= 0 && w.of_decl.lookup(d.to_u64()) is .Some(id) { return [id] }
     []
@@ -1273,6 +1348,17 @@ priv fn neighbours(scripts: [Script], modules: Map<str, Vec<u64>>) -> (Vec<Set<u
     (out, needs_of, wired)
 }
 
+// The variable that a module returns, or -1.
+priv fn Flow.given_back(w: Flow, f: u64) -> i64 {
+    let tree = w.scripts[f].tree
+    for n in tree.nodes[tree.root].kids {
+        if tree.nodes[n].kind != .Return { continue }
+        let values = tree.nodes[tree.nodes[n].kids[0]].kids
+        if values.len() == 1 && tree.nodes[values[0]].kind == .Name { return w.decl[f][values[0]] }
+    }
+    -1
+}
+
 /// A script ready to be followed.
 pub fn script(path: str, move tree: convert.Tree) -> Script {
     let up = Vec.filled<u64>(tree.nodes.len(), 0)
@@ -1283,7 +1369,7 @@ pub fn script(path: str, move tree: convert.Tree) -> Script {
 /// Every text of these scripts that a player reads, script after script.
 pub fn shown(scripts: [Script]) -> Shown {
     let w = Flow {
-        scripts, sources: [], decl: [], funcs: [], of_decl: Map.new(), rests: Map.new(), methods: Map.new(), of_node: Map.new(), fields: Map.new(), loose: [], from_loose: Map.new(), attrs: [], called_so: []
+        scripts, sources: [], decl: [], funcs: [], of_decl: Map.new(), rests: Map.new(), methods: Map.new(), holder_of: Map.new(), gives: [], of_node: Map.new(), fields: Map.new(), loose: [], from_loose: Map.new(), attrs: [], called_so: []
         uses: [], calls_of: Map.new(), sends: [], answers: [], modules: Map.new(), near: [], needs_of: [], wired: [], titles: Map.new(), stored: Map.new(), boards: [], grown: Set.new(), added: Set.new(), codes: Set.new(), named: Set.new(), known_as: Set.new(), tables: Set.new(), compared: Set.new(), marks: Map.new(), choices: [], shown_by: Map.new(), on: [], signs: Map.new(), homes: Map.new(), seeds: [], names: [], inside: [], seen: Set.new(), trail: [], frames: [], out: Shown { texts: [], joints: [], glued: [], doubts: [] }
     }
     for f in 0..scripts.len() {
@@ -1293,6 +1379,8 @@ pub fn shown(scripts: [Script]) -> Shown {
     for f in 0..scripts.len() {
         w.names = []
         w.read(f, scripts[f].tree.root)
+        let d = w.given_back(f)
+        w.gives.push(d)
     }
     w.spread_codes()
     let (near, needs_of, wired) = neighbours(scripts, w.modules)
@@ -1300,7 +1388,7 @@ pub fn shown(scripts: [Script]) -> Shown {
     w.wired = wired
     w.needs_of = needs_of
     for i in 0..w.uses.len() {
-        let funcs = if w.uses[i].decl >= 0 { if w.of_decl.lookup(w.uses[i].decl.to_u64()) is .Some(id) { [id].to_vec() } else { [] } } else { w.methods.lookup(w.uses[i].func_name) ?? [] }
+        let funcs = if w.uses[i].decl >= 0 { if w.of_decl.lookup(w.uses[i].decl.to_u64()) is .Some(id) { [id].to_vec() } else { [] } } else { w.methods_of(w.uses[i].func_name, At { f: w.uses[i].f, n: w.uses[i].object }) }
         for id in funcs {
             if w.uses[i].decl < 0 && !w.near[w.uses[i].f].contains(w.funcs[id].at.f) { continue }
             let list = w.calls_of.lookup(id) ?? []
@@ -1322,6 +1410,10 @@ pub fn shown(scripts: [Script]) -> Shown {
         let (line, parent) = (w.boards[2 * i], w.boards[2 * i + 1])
         if w.wire_names(parent).contains("leaderstats") && w.signs.lookup(w.decl[line.f][line.n].to_u64()) is .Some(name) { w.seeds.push(name) }
     }
+    // The same list shows the name of each team, and scripts read it back from the team.
+    let signed = w.signs.keys_view().to_vec()
+    signed.sort()
+    for d in signed { if w.is_team(d) && w.signs.lookup(d) is .Some(name) { w.seeds.push(name) } }
     for at in w.seeds.clone() { w.on = w.shown_by.lookup("${at.f} ${at.n}") ?? []; w.show(at, true) }
     let Flow { out, .. } = move w
     out.joints.sort()
