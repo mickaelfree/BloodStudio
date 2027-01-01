@@ -9,6 +9,7 @@ priv const FICHE: str = "studio.fiche"
 priv const MADE: str = "studio.made"
 priv const STYLE: str = "studio.theme"
 priv const KITS: str = "studio.kits"
+priv const VARIANT: str = "studio.variant"
 priv const LIMIT: u64 = 8_388_608
 
 priv fn quote(t: str) -> str { "\"${t.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
@@ -122,15 +123,90 @@ priv fn save_marks(path: str, head: str, made: Map<str, str>) needs { std.sys.Fs
     std.sys.Fs.write_atomic(path, "$head${std.text.join(rows, "\n")}${if rows.is_empty() { "" } else { "\n" }}")?
 }
 
-// The plays of the game say if it still works.
-priv fn played(root: str) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
-    let cmd = std.sys.argv_command([beside("studio"), "play", root.clone()])
+// What a game says of itself: the plays that fail, and the serious faults of its
+// screens. A game that does not build has one failure, without a name.
+priv struct Health { failed: Vec<str>, said: str, grave: u64, screens: str, seen: bool }
+
+priv fn asked(words: Vec<str>) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
+    let all: Vec<str> = [beside("studio")]
+    for w in words { all.push(w.clone()) }
+    let cmd = std.sys.argv_command(all)
     cmd.stdout = .Capture
     cmd.stderr = .Capture
     std.sys.timeout(mut cmd, 120_000_000_000)
-    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return (false, "studio play: $kind") }
-    let good = out.status is .Code { code } && code == 0
-    (good, if good { "" } else { "${out.stdout}" })
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return (false, "studio ${words[0]}: $kind") }
+    (out.status is .Code { code } && code == 0, "${out.stdout}")
+}
+
+priv fn member(v: std.json.Value, name: str) -> std.json.Value { v.get(name) catch { std.NotFound => .Null } }
+
+priv fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    loop (i: u64 = 0) { if v.at_view(i) is .Some(x) { out.push(x.to_owned()); continue(i + 1) } else { break } }
+    out
+}
+
+priv fn read_json(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => .Null } }
+
+priv fn health(good: bool, plays: str, screens: str) -> Health {
+    let out = Health { failed: [], said: if good { "" } else { plays.clone() }, grave: 0, screens: "", seen: false }
+    if !good {
+        for p in items(member(read_json(plays), "plays")) { if !(member(p, "ok").as_bool() ?? false) { out.failed.push(member(p, "name").as_str() ?? "") } }
+        if out.failed.is_empty() { out.failed.push("") }
+    }
+    let seen = read_json(screens)
+    out.seen = !(member(seen, "grave") is .Null)
+    out.grave = member(seen, "grave").as_u64() ?? 0
+    let told = Vec.new<str>()
+    for d in items(member(seen, "defauts")) { if (member(d, "niveau").as_str() ?? "") == "grave" && told.len() < 3 { told.push("${member(d, "ecran").as_str() ?? ""} ${member(d, "regle").as_str() ?? ""} ${member(d, "mesure").as_str() ?? ""}") } }
+    out.screens = std.text.join(told, " ; ")
+    out
+}
+
+// The plays and the screens, at the same time.
+priv fn judged(dir: str) -> Health needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    let all: Vec<Vec<str>> = [["play", dir.clone()], ["ux", dir.clone(), "--json"]]
+    let r = std.tasks.for_n_bounded(2, 2) { i => asked(all[i]) }
+    health(r[0].0, r[0].1, r[1].1)
+}
+
+// The plays that the style breaks: those that failed before are not its fault.
+priv fn broken(before: Health, after: Health) -> Vec<str> {
+    if before.failed.contains("") { return [] }
+    [n.clone() for n in after.failed if !before.failed.contains(n)]
+}
+
+// A game without what it builds, file by file.
+priv fn copied(from: str, to: str, inside: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    std.sys.Fs.make_dir_all("$to/$inside")?
+    for e in std.sys.Fs.list("$from/$inside")? {
+        if inside.is_empty() && (e.name == "build" || e.name == ".git") { continue }
+        match e.kind {
+            .Dir => copied(from, to, "$inside${e.name}/")?,
+            .File => std.sys.Fs.write_atomic("$to/$inside${e.name}", std.sys.Fs.read("$from/$inside${e.name}")?)?,
+            _ => fail Refused { reason: "$from/$inside${e.name} est un lien : le style s'essaie sur une copie, qui ne prend que de vrais fichiers" },
+        }
+    }
+}
+
+// What the trial changed goes into the game. Stopped half way, the game takes back
+// what it had.
+priv fn kept_from(trial: str, root: str, wrote: Vec<str>, removed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old = Vec.new<(str, Option<Vec<u8>>)>()
+    for list in [wrote.clone(), removed.clone()] { for path in list { old.push((path.clone(), if exists("$root/$path") { .Some(std.sys.Fs.read("$root/$path")?) } else { .None })) } }
+    let done = try {
+        for path in wrote {
+            std.sys.Fs.make_dir_all(std.path.parent("$root/$path") catch { std.NotFound => root.clone() })?
+            std.sys.Fs.write_atomic("$root/$path", std.sys.Fs.read("$trial/$path")?)?
+        }
+        for path in removed { std.sys.Fs.remove("$root/$path")? }
+    }
+    if done is .Err(e) {
+        for (path, data) in old {
+            if data is .Some(was) { std.sys.Fs.write_atomic("$root/$path", was) catch { std.sys.IoError { .. } => {} } } else if exists("$root/$path") { std.sys.Fs.remove("$root/$path") catch { std.sys.IoError { .. } => {} } }
+        }
+        fail e
+    }
 }
 
 priv fn style_list() -> str {
@@ -141,11 +217,12 @@ priv fn present(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoEr
     [l.trim().clone() for l in text_at("$root/$KITS")?.lines() if !l.trim().is_empty() && !l.trim().starts_with("#")]
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Refused } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Refused } {
     let whole = args[0] == "theme"
     if !whole && args[0] != "map" || args.len() < 2 || args.len() > (if whole { 3 } else { 2 }) { fail Refused { reason: "studio theme GAME WORD, or studio map GAME. Words: ${std.text.join(theme.style_names(), ", ")}" } }
     let root = args[1].clone()
     if !exists("$root/studio.game") { fail Refused { reason: "$root is not a game: studio.game is missing" } }
+    if exists("$root/$VARIANT") { fail Refused { reason: "$root est une variante : son style est la ligne « theme » de $root/$VARIANT. La changer${if whole && args.len() == 3 { " en « theme ${game.spell_fold(args[2])} »" } else { "" }}, puis : build/studio variant PREMIER_JEU $root" } }
     let fiche = text_at("$root/$FICHE")?
     let last = theme.wish(text_at("$root/$STYLE")?)
     if whole && args.len() == 2 {
@@ -159,12 +236,50 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
         fail Refused { reason: "unknown theme ${args[2]}.${if near.is_empty() { "" } else { " Did you mean $near?" }} Themes: ${std.text.join(theme.style_names(), ", ")}" }
     }
     let w = theme.Wish { word: s.name.clone(), all: whole || last.all }
+    if fiche.is_empty() && !whole { fail Refused { reason: "$root has no $FICHE: studio map draws the zones of a fiche. studio game shows one" } }
+    if !fiche.is_empty() {
+        if !reading.faults.is_empty() { fail Refused { reason: "$root/$FICHE line ${reading.faults[0].line}: ${reading.faults[0].message}" } }
+        if (marks(text_at("$root/$MADE")?).lookup(FICHE) ?? "") != hash(fiche) { fail Refused { reason: "$root/$FICHE was changed after the last studio game. First: studio game $root" } }
+    }
+    // The style is tried on a copy: a game is never left broken by a word.
+    let temp = std.r#test.TempDir.with_prefix("studio-theme")?
+    let (code, why) = try { (tried(root, "${temp.path()}/${game_name(root)}", fiche, s, w)?, "") } catch {
+        Refused { reason } => (2u8, reason),
+        std.Malformed { .. } => (2u8, "expected UTF-8 text"),
+        std.sys.IoError { kind, path } => (1u8, "file or program error: $path $kind"),
+    }
+    temp.close()?
+    if !why.is_empty() { fail Refused { reason: why } }
+    code
+}
+
+priv fn game_name(root: str) -> str { let parts = std.path.normalize(root).split("/"); let last = parts[parts.len() - 1].clone(); if last.is_empty() || last == "." || last == ".." { "Jeu" } else { last } }
+
+priv fn tried(root: str, trial: str, fiche: str, s: theme.Style, w: theme.Wish) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Refused } {
+    copied(root, trial, "")?
+    let (out, seen) = put_style(trial, fiche, s, w)?
+    let reached = seen.is_empty() || seen.starts_with("{\"ok\":true")
+    let after = judged(trial)
+    // What was already wrong is not the fault of the style.
+    let before = if after.failed.is_empty() && after.grave == 0 { after.clone() } else { judged(root) }
+    let lost = broken(before, after)
+    let good = after.failed.is_empty()
+    let told = if after.said.starts_with("{") { after.said.trim().clone() } else { quote(after.said) }
+    let why = if !lost.is_empty() { "${if lost[0].is_empty() { "le jeu ne se joue plus" } else { "ces parties ne passent plus : ${std.text.join(lost, ", ")}" }}" } else if !reached { "la carte a un trou ou un objet qu'on n'atteint pas" } else if after.grave > before.grave { "un écran ne se lit plus : ${after.screens}" } else { "" }
+    if why.is_empty() { kept_from(trial, root, out.wrote, out.removed)? }
+    let wrote = Vec.new<str>()
+    if why.is_empty() { for path in out.wrote { if path != MADE && path != STYLE { wrote.push(path.clone()) } } }
+    let refusal = if why.is_empty() { "" } else { ",\"error\":${quote("le style ${s.name} n'est pas écrit, le jeu reste comme il était : $why")}" }
+    std.sys.Stdio.write_out("{\"ok\":${why.is_empty()},\"theme\":${quote(s.name)},\"about\":${quote(s.about)}$refusal,\"written\":${wrote.len()},\"kept\":${listed(out.kept)},\"removed\":${listed(if why.is_empty() { out.removed } else { [] })},\"plays\":$good,\"screens\":${if after.seen { "${after.grave}" } else { "\"not checked: studio ux did not answer\"" }}${if before.failed.is_empty() || good { "" } else { ",\"already\":\"these plays failed before the style\"" }}${if good { "" } else { ",\"why\":$told" }}${if seen.is_empty() { "" } else { ",\"map\":$seen" }}}\n")?
+    if why.is_empty() { 0 } else { 2 }
+}
+
+/// Write the style in `root`. Gives the files, `studio.made` and `studio.theme`
+/// included when they change, and what a walk in the map says.
+priv fn put_style(root: str, fiche: str, s: theme.Style, w: theme.Wish) -> (Written, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Refused } {
     let head = "${if w.all { "theme" } else { "map" }} ${w.word}\n"
     let kits = present(root)?
-
-    let (before, _why) = played(root)
     if fiche.is_empty() {
-        if !whole { fail Refused { reason: "$root has no $FICHE: studio map draws the zones of a fiche. studio game shows one" } }
         // A game without a fiche keeps its own map, pictures and sounds.
         let made = marks(text_at("$root/$STYLE")?)
         let plain = kit_files(kits)?
@@ -172,12 +287,11 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
         for p in plain { if exists("$root/${p.path}") && (p.path.starts_with("ui/") || p.path.starts_with("code/client/") || p.path.ends_with("SonsSettings.blood")) { files.push(game.File { path: p.path.clone(), text: theme.dress(p.path, p.text, s) }) } }
         let out = put(root, files, plain, mut made)?
         save_marks("$root/$STYLE", head, made)?
-        return answer(root, s, before, out, "")?
+        out.wrote.push(STYLE.clone())
+        return (out, "")
     }
 
-    if !reading.faults.is_empty() { fail Refused { reason: "$root/$FICHE line ${reading.faults[0].line}: ${reading.faults[0].message}" } }
     let made = marks(text_at("$root/$MADE")?)
-    if (made.lookup(FICHE) ?? "") != hash(fiche) { fail Refused { reason: "$root/$FICHE was changed after the last studio game. First: studio game $root" } }
     let plain = kit_files(kits)?
     let files = theme.make(fiche, w, plain) catch { game.Bad { reason } => fail Refused { reason } }
     // `studio game` owns the files of its kits. Those of a kit added by hand are
@@ -209,31 +323,26 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
     save_marks("$root/$STYLE", head, apart)?
     for path in more.wrote { out.wrote.push(path.clone()) }
     for path in more.kept { out.kept.push(path.clone()) }
+    out.wrote.push(MADE.clone())
+    out.wrote.push(STYLE.clone())
 
-    // The map as it is on the disk, changes of the owner included.
+    // The map as it is on the disk, changes of the owner included. A map whose blocks
+    // are those of `studio game` is not walked: nothing moved in it.
+    if !theme.redrawn(game.read(fiche).fiche) { return (out, "") }
     let real = Vec.new<game.File>()
     for folder in ["maps", "models"] { walk_files(root, folder, mut real)? }
-    answer(root, s, before, out, theme.walk(theme.based(fiche, s.base), real).json())?
-}
-
-// `before` says if the plays passed before: a part added by hand may have a play
-// that waits for its own map, and the style did not break it.
-priv fn answer(root: str, s: theme.Style, before: bool, out: Written, seen: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    let (good, why) = played(root)
-    let reached = seen.is_empty() || seen.starts_with("{\"ok\":true")
-    std.sys.Stdio.write_out("{\"ok\":${(good || !before) && reached},\"theme\":${quote(s.name)},\"about\":${quote(s.about)},\"written\":${out.wrote.len()},\"kept\":${listed(out.kept)},\"removed\":${listed(out.removed)},\"plays\":$good${if before || good { "" } else { ",\"already\":\"these plays failed before the style\"" }}${if good { "" } else { ",\"why\":${if why.starts_with("{") { why.trim().clone() } else { quote(why) }}" }}${if seen.is_empty() { "" } else { ",\"map\":$seen" }}}\n")?
-    if (good || !before) && reached { 0 } else { 2 }
+    (out, theme.walk(theme.based(fiche, s.base), real).json())
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let code: u8 = 2
     let args = std.os.args()
     if args.is_empty() { args = ["help"] }
-    let message = try { code = run(args)?; "" } catch {
+    let message = provide { std.tasks.PoolTasks } { try { code = run(args)?; "" } catch {
         Refused { reason } => reason,
         std.Malformed { .. } => "expected UTF-8 text",
-        std.sys.IoError { kind, .. } => { code = 1; "file or program error: $kind" },
-    }
+        std.sys.IoError { kind, path } => { code = 1; "file or program error: $path $kind" },
+    } }
     if !message.is_empty() { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(message)}}\n") catch { std.sys.IoError { .. } => return 1 } }
     code
 }
