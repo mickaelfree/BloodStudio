@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the repository really holds, read again at each call. Nothing is listed
+// here by hand: a kit, a model or a sound added tomorrow is found as it is.
+namespace find
+
+/// How a thing enters a game.
+pub enum Way {
+    // `studio add GAME KIT`
+    Kit { name: str },
+    // `studio ui GAME STYLE SCREEN`
+    Screen { style: str, word: str, name: str },
+    // A file of its own, written once.
+    File { path: str, text: str },
+    // A sound of the catalogue, played by this kit.
+    Sound { name: str, kit: str },
+}
+
+pub struct Item {
+    pub kind: str,
+    pub name: str,
+    pub about: str,
+    /// Words of the name, of the family, of the sentence and of the details.
+    pub words: Vec<str>,
+    pub family: Vec<str>,
+    pub sentence: Vec<str>,
+    pub details: Vec<str>,
+    /// The request that gives this thing and nothing else.
+    pub ask: str = "",
+    pub way: Way,
+    /// Where it comes from: a file or a folder.
+    pub source: str,
+    /// What the source itself says, or that nobody has written it.
+    pub license: str = "à vérifier",
+    /// What to do after it has been added. GAME is the folder of the game.
+    pub then: str = "",
+}
+
+pub struct Kit { pub name: str, pub about: str, pub path: str, details: str, settings: str, settings_path: str }
+
+pub struct Catalog {
+    pub items: Vec<Item>,
+    pub kits: Vec<Kit>,
+    /// What could not be read, said to the one who asks.
+    pub missing: Vec<str>,
+}
+
+/// The repository around this program, and the folder of the other programs.
+pub struct Home { pub root: str, pub tools: str }
+
+pub fn home() -> Home needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let tools = std.path.parent(me) catch { std.NotFound => "." }
+    // An archive has the folders beside the programs, the sources above them.
+    Home { root: if there("$tools/kits") { tools.clone() } else { "$tools/.." }, tools: tools.clone() }
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let out = [e.name.clone() for e in found if !e.name.starts_with(".")]
+    out.sort()
+    out
+}
+
+/// The text of a file, or nothing when it cannot be read.
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(path, 1_048_576) catch { std.sys.IoError { .. } => return .None }
+    .Some((data.to_str() catch { std.Malformed { .. } => return .None }).clone())
+}
+
+priv fn stem(path: str) -> str {
+    let cells = path.split("/")
+    let last = cells[cells.len() - 1]
+    last[0..(last.find(".") ?? last.len())].clone()
+}
+
+priv fn capital(word: str) -> str { game.spell_id(word) }
+
+priv fn item(kind: str, name: str, about: str, family: str, details: str, source: str, way: Way) -> Item {
+    Item { kind: kind.clone(), name: name.clone(), about: about.clone(), words: tokens(name), family: tokens(family), sentence: tokens(about), details: tokens(details), source: source.clone(), way: way.clone() }
+}
+
+// The names of a block `WORD: Table {` of a settings file, one per line.
+priv fn block(text: str, word: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let inside = false
+    for line in text.lines() {
+        let t = line.trim()
+        if !inside { inside = t == "$word: Table {"; continue }
+        if t.starts_with("}") { break }
+        if t.starts_with("//") { continue }
+        let at = t.find(":") ?? continue
+        out.push(t[0..at].trim().clone())
+    }
+    out
+}
+
+priv fn read_kits(h: Home) -> Vec<Kit> needs { std.sys.Fs } {
+    let out = Vec.new<Kit>()
+    for name in names("${h.root}/kits") {
+        let path = "${h.root}/kits/$name"
+        let .Some(text) = text_of("$path/kit.txt") else { continue }
+        let k = Kit { name: name.clone(), about: "", path: path.clone(), details: "", settings: "", settings_path: "" }
+        for line in text.lines() {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") { continue }
+            if k.about.is_empty() { k.about = t.clone() } else if t.starts_with("set ") {
+                // Without the example in Blood that may follow.
+                k.details.push("${t[4..(t.find("Table {") ?? t.len())]}\n")
+            }
+        }
+        for file in names("$path/code/shared") {
+            if !file.ends_with("Settings.blood") { continue }
+            k.settings = text_of("$path/code/shared/$file") ?? ""
+            k.settings_path = "code/shared/$file"
+        }
+        out.push(k)
+    }
+    out
+}
+
+// Sentences of the tables of a page: `| `name` | sentence |`.
+priv fn page_rows(text: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for line in text.lines() {
+        let cells = line.split("|")
+        if cells.len() != 4 { continue }
+        let name = cells[1].trim()
+        if name.len() < 3 || !name.starts_with("`") || !name.ends_with("`") { continue }
+        out.insert(name[1..name.len() - 1].clone(), cells[2].trim().clone())
+    }
+    out
+}
+
+// The comment that opens a script, in one line, without its license.
+priv fn opening(text: str) -> str {
+    let out = Vec.new<str>()
+    for line in text.lines() {
+        if line.starts_with("namespace") { break }
+        if line.starts_with("// ") && !line.contains("SPDX") { out.push(line[3..line.len()].trim().clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn read_attacks(h: Home, k: Kit, mut out: Vec<Item>) needs { std.sys.Fs } {
+    let said = page_rows(text_of("${h.root}/docs/ATTAQUES.md") ?? "")
+    let way = Way.Kit { name: k.name.clone() }
+    let users = Map.new<str, str>()
+    let pictures = block(k.settings, "Images")
+    for file in names("${k.path}/code/shared") {
+        // `AttaqueLame.blood` opens with `Kit attaques: lame. What it looks like.`
+        let .Some(text) = text_of("${k.path}/code/shared/$file") else { continue }
+        let head = opening(text)
+        let start = "Kit ${k.name}: "
+        if !head.starts_with(start) { continue }
+        let dot = head.find(".") ?? continue
+        let name = head[start.len()..dot].trim().clone()
+        if name.is_empty() || name.contains(" ") || stem(file) != "Attaque${capital(name)}" { continue }
+        let rest = head[dot + 1..head.len()].trim().clone()
+        let look = rest.replace(" Each function is a moment.", "")
+        let about = said.lookup(name) ?? look.clone()
+        let one = item("attaque", name, about, k.name, look, "kits/${k.name}/code/shared/$file", way)
+        one.then = "studio vfx GAME $name la dessine ; touche, dégâts et durées : ${k.settings_path}"
+        out.push(one)
+        for p in pictures { if text.contains("\"$p\"") { users.insert(p.clone(), "${users.lookup(p) ?? ""}${if users.contains(p) { ", " } else { "" }}$name") } }
+    }
+    for p in pictures {
+        let about = if users.lookup(p) is .Some(by) { "Image d'effet des attaques : $by." } else { "Image d'effet du kit ${k.name}." }
+        let one = item("effet", p, about, k.name, "", "kits/${k.name}/${k.settings_path}", way)
+        one.then = "studio vfx GAME images écrit son image ; son numéro Roblox va dans ${k.settings_path}"
+        out.push(one)
+    }
+}
+
+priv fn read_moves(k: Kit, mut out: Vec<Item>) needs { std.sys.Fs } {
+    for file in names("${k.path}/anims") {
+        if !file.ends_with(".anim") { continue }
+        let .Some(text) = text_of("${k.path}/anims/$file") else { continue }
+        let about = ""
+        for line in text.lines() { if line.starts_with("dit ") { about = line[4..line.len()].trim().clone(); break } }
+        let one = item("animation", stem(file), about, k.name, "", "kits/${k.name}/anims/$file", Way.Kit { name: k.name.clone() })
+        one.then = "touches et réglages : ${k.settings_path}"
+        out.push(one)
+    }
+}
+
+priv fn read_screens(mut c: Catalog) needs { std.sys.Fs } {
+    let base = styles.home()
+    if !there(base) { c.missing.push("les écrans : styles-jeu manque"); return }
+    let all = styles.styles(base) catch {
+        styles.Refused { reason } => { c.missing.push("les écrans : $reason"); return },
+        std.sys.IoError { kind, .. } => { c.missing.push("les écrans : $kind"); return },
+        std.Malformed { .. } => { c.missing.push("les écrans : texte illisible"); return },
+    }
+    for s in all {
+        for x in s.screens {
+            let one = item("écran", x.word, "${x.about} ; style ${s.name}", "${s.name} ${x.name}", s.about, "styles-jeu/${s.name}", Way.Screen { style: s.name.clone(), word: x.word.clone(), name: x.name.clone() })
+            one.ask = "ecran ${s.name} ${x.word}"
+            one.then = "réglages : code/shared/${x.name}Reglages.blood ; mode d'emploi : styles-jeu/README.md"
+            c.items.push(one)
+        }
+    }
+}
+
+// The sentence of a model: its first remark that is not a number for the tool.
+priv fn model_about(text: str, from: str) -> str {
+    let parts = Vec.new<str>()
+    for line in text.lines() {
+        if line.starts_with("#") {
+            let t = line[1..line.len()].trim()
+            let words = std.text.split_whitespace(t)
+            if words.len() < 3 || t.contains("SPDX") { continue }
+            if parts.is_empty() { return t.clone() }
+            continue
+        }
+        if line.starts_with(" ") || line.starts_with("def ") { continue }
+        let at = line.find(" = ") ?? continue
+        if parts.len() < 6 { parts.push(line[0..at].clone()) }
+    }
+    if parts.is_empty() { "Modèle de $from." } else { "Modèle de $from : ${std.text.join(parts, ", ")}." }
+}
+
+priv fn read_models(h: Home, folder: str, from: str, mut out: Vec<Item>) needs { std.sys.Fs } {
+    for file in names("${h.root}/$folder") {
+        if !file.ends_with(".sculta") && !file.ends_with(".scene") { continue }
+        let .Some(text) = text_of("${h.root}/$folder/$file") else { continue }
+        out.push(model(stem(file), model_about(text, from), from, "$folder/$file", "models/$file", text))
+    }
+}
+
+priv fn model(name: str, about: str, from: str, source: str, path: str, text: str) -> Item {
+    let one = item("modèle", name, about, from, "", source, Way.File { path: path.clone(), text: text.clone() })
+    one.then = "le poser : une ligne « $name X Y Z » dans un fichier maps/NOM.place"
+    one
+}
+
+// The shapes of `studio game`. Its own map maker draws them: one short fiche
+// for each theme, with every shape once and enough zones to see all its decor.
+priv fn read_shapes(mut c: Catalog) {
+    let shapes = game.shape_names()
+    let done = Vec.new<str>()
+    for theme in game.read_themes() {
+        let text = "nom Formes\ntheme $theme\nmonnaie Or\n"
+        let zones = std.num.max(4u64, (shapes.len() + 5) / 6)
+        for z in 0u64..zones {
+            text.push("zone Zone$z${if z == 0 { "" } else { " prix 10" }}\n")
+            for i in 0u64..6 {
+                // Without a shape left, a zone still needs one object.
+                let at = z * 6 + i
+                if at < shapes.len() { text.push("objet ${capital(shapes[at])} gain 1 nombre 1 modele ${shapes[at]}\n") }
+                else if i == 0 { text.push("objet Vide${["A", "B", "C", "D", "E", "F", "G", "H"][z % 8]} gain 1 nombre 20\n") }
+            }
+        }
+        let read = game.read(text)
+        if !read.faults.is_empty() { c.missing.push("les formes du thème $theme : ${read.faults[0].message}"); continue }
+        for f in game.world(read.fiche) {
+            if !f.path.starts_with("models/") || stem(f.path).starts_with("Vide") || done.contains(f.path) { continue }
+            done.push(f.path.clone())
+            let blocks: u64 = 0
+            for line in f.text.lines() { if line.starts_with("add ") { blocks += 1 } }
+            let name = stem(f.path)
+            let decor = name.starts_with("Decor_")
+            let about = if decor { "Décor du thème $theme, en $blocks blocs." } else { "Forme de la fiche de jeu, en $blocks blocs." }
+            let one = model(name, about, if decor { "fiche $theme" } else { "fiche" }, "studio/game/shapes.blood", f.path, f.text)
+            if decor { one.words = tokens(name[6..name.len()]) }
+            c.items.push(one)
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Presets { sfx: Vec<str> = [], music: Vec<str> = [] }
+
+priv fn read_sounds(h: Home, mut c: Catalog) needs { std.sys.Process } {
+    let tool = "${h.tools}/bloodstudio-audio"
+    let list = ran([tool.clone(), "list"])
+    let presets = ran([tool.clone(), "presets"])
+    if !list.ok || !presets.ok { c.missing.push("les sons : bloodstudio-audio ne répond pas, lancer make game-tools"); return }
+    let player = ""
+    for k in c.kits { if k.settings.contains("Files: Table {") { player = k.name.clone() } }
+    for line in list.out.lines() {
+        let cells = line.split("\t")
+        if cells.len() != 3 { continue }
+        // The kit that has a place for this sound, or the one that plays sounds.
+        let kit = player.clone()
+        let place = ""
+        for k in c.kits { if k.settings.contains("${cells[0]}: [") { kit = k.name.clone() }; if k.name == kit { place = k.settings_path.clone() } }
+        if kit.is_empty() { c.missing.push("les sons : aucun kit ne les joue"); return }
+        let about = if cells[1] == "boucle" { "${cells[2]} ; en boucle" } else { cells[2].clone() }
+        let one = item("son", cells[0], about, "", "", "studio/audio/catalog.blood", Way.Sound { name: cells[0].clone(), kit })
+        one.then = "silencieux dans Roblox tant que ses fichiers build/sons/${cells[0]}_1 à 3.wav n'ont pas leur numéro à « ${cells[0]} » de $place"
+        c.items.push(one)
+    }
+    let made: Presets = std.json.decode(presets.out.trim()) catch { std.json.Bad { .. } => { c.missing.push("les musiques : réponse illisible de bloodstudio-audio"); return } }
+    for (all, kind, word, rest) in [(made.music, "musique", "music", "bars 8"), (made.sfx, "son", "preset", "seed 1")] {
+        for name in all {
+            let id = capital(name)
+            let about = if kind == "musique" { "Musique calculée, ${if name == "loop" { "simple boucle" } else { "air « $name »" }}." } else { "Petit son simple « $name », calculé." }
+            let one = item(kind, name, about, "", "", "studio/audio/${if kind == "musique" { "music" } else { "sfx" }}.blood", Way.File { path: "sounds/$id.sound", text: "$word $name\n$rest\n" })
+            one.then = "studio make GAME écrit build/media/$id.wav ; l'entendre dans Roblox demande de l'envoyer soi-même"
+            c.items.push(one)
+        }
+    }
+}
+
+/// The license that a file names. Nothing is supposed for a file that is silent.
+pub fn license_in(text: str) -> str {
+    for line in text.lines() {
+        let at = line.find("SPDX-License-Identifier:") ?? continue
+        let words = std.text.split_whitespace(line[at + 24..line.len()])
+        if !words.is_empty() { return std.text.join(words, " ") }
+    }
+    "à vérifier"
+}
+
+pub fn read_all(h: Home) -> Catalog needs { std.sys.Fs, std.sys.Process } {
+    let c = Catalog { items: [], kits: read_kits(h), missing: [] }
+    if c.kits.is_empty() { c.missing.push("les kits : le dossier kits manque") }
+    for k in c.kits {
+        let one = item("kit", k.name, k.about, "", k.details, "kits/${k.name}", Way.Kit { name: k.name.clone() })
+        one.then = if k.settings_path.is_empty() { "" } else { "réglages : ${k.settings_path}" }
+        c.items.push(one)
+    }
+    read_screens(mut c)
+    read_models(h, "examples/models", "exemple", mut c.items)
+    read_models(h, "examples", "exemple", mut c.items)
+    for k in c.kits { read_models(h, "kits/${k.name}/models", "kit ${k.name}", mut c.items) }
+    read_shapes(mut c)
+    for folder in ["games", "swarm/essais"] { for g in names("${h.root}/$folder") { read_models(h, "$folder/$g/models", g, mut c.items) } }
+    for k in c.kits { read_attacks(h, k, mut c.items); read_moves(k, mut c.items) }
+    read_sounds(h, mut c)
+    name_all(mut c.items)
+    let known = Map.new<str, str>()
+    for i in 0u64..c.items.len() {
+        let source = c.items[i].source.clone()
+        if !known.contains(source) {
+            let path = "${h.root}/$source${if source.starts_with("kits/") && source.split("/").len() == 2 { "/kit.txt" } else if source.starts_with("styles-jeu/") { "/style.txt" } else { "" }}"
+            known.insert(source.clone(), license_in(text_of(path) ?? ""))
+        }
+        c.items[i].license = known.lookup(source) ?? "à vérifier"
+    }
+    c
+}
+
+// One request for each thing: its kind and name, then where it comes from.
+priv fn name_all(mut items: Vec<Item>) {
+    let count = Map.new<str, u64>()
+    for one in items {
+        let ask = "${game.spell_fold(one.kind)} ${game.spell_fold(one.name)}"
+        count.insert(ask.clone(), (count.lookup(ask) ?? 0) + 1)
+    }
+    for i in 0u64..items.len() {
+        if !items[i].ask.is_empty() { continue }
+        let ask = "${game.spell_fold(items[i].kind)} ${game.spell_fold(items[i].name)}"
+        let family = items[i].family
+        items[i].ask = if (count.lookup(ask) ?? 0) > 1 && !family.is_empty() { "$ask ${family[family.len() - 1]}" } else { ask }
+    }
+}
+
+/// The command that brings this thing into the game `root`.
+pub fn command(one: Item, root: str) -> str {
+    let dir = shell(root)
+    match one.way {
+        .Kit { name } => "studio add $dir $name",
+        .Screen { style, word, .. } => "studio ui $dir $style $word",
+        _ => "studio find ${one.ask} --add $dir",
+    }
+}
+
+// A folder with a space stays one word.
+priv fn shell(word: str) -> str {
+    for b in std.bytes.of_str(word) {
+        let usual = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45 || b == 46 || b == 47 || b == 126
+        if !usual { return "'${word.replace("'", "'\\''")}'" }
+    }
+    word.clone()
+}
