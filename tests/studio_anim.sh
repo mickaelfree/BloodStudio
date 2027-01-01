@@ -38,6 +38,13 @@ for name in poings-r15.png poings-r6.png poings.png poings-r15.rbxm poings-r6.rb
 printf 'dit un pied qui glisse\nduree 1\npose 0\n pied_d 0.5 0\n pied_g -0.5 0\npose 0.5\n pied_d 0.5 1\npose 1\n' > "$build/1/anims/mauvais.anim"
 code=0; said="$("$build/anim" "$build/1" mauvais --check)" || code=$?
 [[ $code -eq 2 && "$said" == *"glisse: pied droit"* ]] || fail "a sliding foot is accepted: $said"
+# What a play saw is drawn too, and the same twice. Nothing to draw is said.
+line='# suite essai 0.10 '
+for letter in A B C; do line+="${letter}gWgWgWgWgWgW"; done
+printf '{"log":["%s"]}\n' "$line" > "$build/vu.json"
+for turn in 1 2; do "$build/anim" "$build/$turn" --suite "$build/vu.json" >/dev/null || fail "no suite"; done
+cmp "$build/1/build/anims/suite-essai.png" "$build/2/build/anims/suite-essai.png" || fail "two suites differ"
+! "$build/anim" "$build/1" --suite "$build/1/anims/mauvais.anim" >/dev/null 2>&1 || fail "an empty suite is accepted"
 for bad in "nothing" "../poings" "poings --unknown"; do
     # shellcheck disable=SC2086
     ! "$build/anim" "$build/1" $bad >/dev/null 2>&1 || fail "accepted: $bad"
