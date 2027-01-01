@@ -128,7 +128,8 @@ screen() { # STYLE WORD NAME
   # Closing in the middle of anything gives back the game as it was.
   local cut="$d/film-$3-coupures" p
   if test -d "$cut"; then
-    for p in apres-ouverture apres-gains calme-ferme; do cmp "$cut/avant.png" "$cut/$p.png" || stop "$one: something stays after $p"; done
+    test -f "$cut/calme-ferme.png" || stop "$one: no sudden closing"
+    for p in "$cut"/apres-*.png "$cut/calme-ferme.png"; do cmp "$cut/avant.png" "$p" || stop "$one: something stays after $(basename "$p")"; done
     cmp "$cut/ouvert.png" "$cut/rouvert.png" || stop "$one: it does not open the same again"
   fi
   # Another way to ask gives the same picture.
@@ -141,18 +142,9 @@ if ! command -v lune >/dev/null; then echo "lune is missing: run make tools" >&2
 "$styles" "$tmp" >"$tmp/all"
 list=(); while read -r style word name; do list+=("$style $word $name"); done < <(for f in "$here"/*/style.txt; do s="$(basename "$(dirname "$f")")"; awk -v s="$s" '$1 == "screen" { print s, $2, $3 }' "$f"; done)
 for row in "${list[@]}"; do read -r style word name <<<"$row"; grep -q "\"name\":\"$word\"" "$tmp/all" || stop "the list forgets $word"; done
-bad=0; jobs=()
-for row in "${list[@]}"; do
-  read -r style word name <<<"$row"
-  screen "$style" "$word" "$name" & jobs+=($!)
-  # Each screen starts up to four programs.
-  if [[ ${#jobs[@]} -ge 2 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi
-done
-for job in "${jobs[@]}"; do wait "$job" || bad=1; done
-test "$bad" -eq 0
-
 # Beside the kits, the money and the heroes are kept; and a name is never taken.
-g="$tmp/Kits"; "$studio" new "$g" >/dev/null; rm "$g"/play/*
+beside() {
+local g="$tmp/Kits"; "$studio" new "$g" >/dev/null; rm "$g"/play/*
 "$studio" add "$g" monnaie >/dev/null; rm -f "$g"/play/*
 "$styles" "$g" arene invocation >/dev/null
 sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
@@ -178,12 +170,14 @@ click Ana Invocation.Scene.Un
 wait 2
 expect-text Ana Invocation.Scene.Gemmes.Nombre 50
 PLAY
-"$studio" play "$g" >"$tmp/out" || stop "beside the kits" "$tmp/out"
+"$studio" play "$g" >"$tmp/beside.out" || stop "beside the kits" "$tmp/beside.out"
 echo "ok   beside the kits"
+}
 
 # A client that lies: nothing is taken and nothing is given. Then 600 honest
 # draws keep the two promises of the screen.
-g="$tmp/Cheat"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+liar() {
+local g="$tmp/Cheat"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
 "$styles" "$g" arene invocation >/dev/null
 sed -i 's/Depart: 5000,/Depart: 1000000,/' "$g/code/shared/InvocationReglages.blood"
 cat >"$g/code/client/Liar.blood" <<'BLOOD'
@@ -233,9 +227,168 @@ expect-log lies accepted 0 money 1000000
 expect-log at once 1 money 999900
 expect-log lots without an epic 0, guarantee kept true, more rare than epic true, more epic than legendary true
 PLAY
-"$studio" play "$g" >"$tmp/out" || stop "a client that lies" "$tmp/out"
+"$studio" play "$g" >"$tmp/liar.out" || stop "a client that lies" "$tmp/liar.out"
 echo "ok   a client that lies, and 600 draws"
+}
 
+# The same for the shop, with the kits: what is bought once is bought once, and
+# it is still there when the player comes back. Two screens live in one game.
+shop() {
+local g="$tmp/Shop"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+"$studio" add "$g" monnaie >/dev/null; rm -f "$g"/play/*
+"$styles" "$g" bonbon boutique >/dev/null; "$styles" "$g" bonbon invocation >/dev/null
+sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
+cat >"$g/code/client/Liar.blood" <<'BLOOD'
+//! luau
+namespace liar
+
+pub fn main() {
+    let player = game.GetService("Players").LocalPlayer
+    let ask = game.GetService("ReplicatedStorage").WaitForChild("MagasinAcheter")
+    task.wait(2)
+    let bad = 0
+    for (_, wanted) in ["", "Rien", 1, true, Table {}, Table { Id: "Bottes", Prix: 0 }, "bottes"] {
+        if ask.InvokeServer(wanted) == "Bien" { bad += 1 }
+        task.wait(0.4)
+    }
+    if ask.InvokeServer() == "Bien" { bad += 1 }
+    task.wait(0.4)
+    let won = 0
+    for _ in 1..=20 { task.spawn({ => if ask.InvokeServer("Bottes") == "Bien" { won += 1 } }) }
+    task.wait(1)
+    print("shop lies ${bad} at once ${won} again ${ask.InvokeServer("Bottes")} count ${player.GetAttribute("Objet_Bottes")}")
+}
+BLOOD
+cat >"$g/play/Liar.play" <<'PLAY'
+join Ana
+wait 10
+expect-log shop lies 0 at once 1 again Deja count 1
+expect-stat Ana Cash 800
+leave Ana
+wait 5
+join Ana
+wait 4
+click Ana Magasin.Ouvrir
+wait 1
+expect-text Ana Magasin.Scene.Choix.Possede Rare · À toi
+expect-text Ana Magasin.Scene.Gemmes.Nombre 800
+wait 6
+expect-log shop lies 0 at once 0 again Deja count 1
+click Ana Magasin.Scene.Fermer
+wait 1
+click Ana Invocation.Ouvrir
+click Ana Invocation.Scene.Un
+wait 2
+expect-stat Ana Cash 700
+PLAY
+"$studio" play "$g" >"$tmp/shop.out" || stop "the shop and a client that lies" "$tmp/shop.out"
+echo "ok   the shop beside the kits, and a client that lies"
+}
+
+# The six screens of one style with all the kits, in one game. The bag shows what
+# the shop sold, a gift waits for the end of a window, and a client that lies
+# wears nothing it does not own.
+all() {
+local g="$tmp/All"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+for file in "$root"/kits/*/kit.txt; do "$studio" add "$g" "$(basename "$(dirname "$file")")" >/dev/null; done
+rm -f "$g"/play/*
+while read -r _ word _; do "$styles" "$g" grimoire "$word" >/dev/null || stop "$word is not added beside the others"; done < <(grep '^screen ' "$here/grimoire/style.txt")
+sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
+cat >"$g/code/client/Liar.blood" <<'BLOOD'
+//! luau
+namespace liar
+
+pub fn main() {
+    let player = game.GetService("Players").LocalPlayer
+    let Storage = game.GetService("ReplicatedStorage")
+    let wear = Storage.WaitForChild("SacPorter")
+    let keep = Storage.WaitForChild("OptionsGarder")
+    task.wait(3)
+    // Not tried here: an attribute written by a client. Roblox keeps it away from
+    // the server; this simulator shares it.
+    let bad = 0
+    for (_, pair) in [["Objets", "Aimant"], ["Objets", "Potion_depart"], ["Heros", "Sol"], ["Money", "1"], ["Objets", 1], [Table {}, "Bottes"]] {
+        if wear.InvokeServer(pair[1], pair[2]) { bad += 1 }
+        task.wait(0.3)
+    }
+    if wear.InvokeServer() { bad += 1 }
+    for (_, value) in [11, -1, 0.5, "5", true, 0 / 0] { keep.FireServer("Musique", value) }
+    keep.FireServer("Money", 10)
+    keep.FireServer("Calme", 1)
+    task.wait(0.5)
+    print("bag lies ${bad} worn '${player.GetAttribute("Porte_Objets")}' volume ${player.GetAttribute("VolumeMusique")} calm ${player.GetAttribute("MoinsAnimations")} money ${player.GetAttribute("Money")}")
+}
+BLOOD
+cat >"$g/play/All.play" <<'PLAY'
+join Ana
+wait 7
+expect-text Ana Recompense.Scene.Titre.Texte BIENVENUE !
+click Ana Recompense.Scene.Fermer
+expect-stat Ana Cash 1150
+wait 3
+expect-log bag lies 0 worn '' volume 6 calm false money 1150
+click Ana Magasin.Ouvrir
+click Ana Magasin.Scene.Choix.Acheter
+wait 1
+click Ana Magasin.Scene.Fermer
+wait 1
+click Ana Sac.Ouvrir
+click Ana Sac.Scene.Liste.Lignes.Bottes
+click Ana Sac.Scene.Choix.Porter
+wait 1
+expect-text Ana Sac.Scene.Choix.Possede Rare · Équipé
+click Ana Sac.Scene.Fermer
+click Ana Options.Ouvrir
+click Ana Options.Scene.MusiqueMoins
+wait 1
+click Ana Options.Scene.Fermer
+leave Ana
+wait 5
+join Ana
+wait 12
+expect-stat Ana Cash 900
+click Ana Sac.Ouvrir
+click Ana Sac.Scene.Liste.Lignes.Bottes
+expect-text Ana Sac.Scene.Choix.Possede Rare · Équipé
+click Ana Sac.Scene.Fermer
+click Ana Options.Ouvrir
+expect-text Ana Options.Scene.MusiqueNombre 50 %
+PLAY
+"$studio" play "$g" >"$tmp/all.out" || stop "the six screens with all the kits" "$tmp/all.out"
+printf 'size 844 390\nset Energie 60\nset Experience 30\nstep 3\nclick Recompense.Scene.Fermer\nstep 1\nshot jeu\nsize 390 844\nstep 1\nshot jeu-debout\n' >"$tmp/Home.film"
+"$styles" "$g" --film "$tmp/Home.film" "$tmp/home" >"$tmp/all.out" || stop "the game with the six screens" "$tmp/all.out"
+grep -q '"problems":\[\]' "$tmp/all.out" || stop "the game with the six screens" "$tmp/all.out"
+if test -n "$shots"; then mkdir -p "$shots/grimoire/tout"; cp "$tmp"/home/*.png "$shots/grimoire/tout/"; fi
+echo "ok   the six screens with all the kits, and a client that lies"
+}
+
+# The page of stretchable pictures of each style: same bytes twice, its places as
+# the script has them, and a screen dressed with it that still answers the same.
+pages() {
+  local s d="$tmp/Pages" n
+  for s in arene bonbon grimoire pirate; do
+    "$styles" --page $s "$tmp/$s.png" >"$tmp/$s.rows"; "$styles" --page $s "$tmp/$s.2.png" >/dev/null
+    cmp "$tmp/$s.png" "$tmp/$s.2.png" || stop "two pages of $s differ"
+    grep '^            Table { Numero' "$here/code/EcranImages.blood" | cmp - "$tmp/$s.rows" || stop "EcranImages.blood does not have the places of the page"
+    if test -n "$shots"; then mkdir -p "$shots/$s"; cp "$tmp/$s.png" "$shots/$s/page.png"; fi
+  done
+  "$studio" new "$d" >/dev/null; rm "$d"/play/*; "$styles" "$d" grimoire boutique >/dev/null; cp "$here/play/Magasin.play" "$d/play/"
+  grep -q 'Page: "",' "$d/code/shared/EcranImages.blood" || stop "the number of the page must be empty"
+  sed -i 's|Page: "",|Page: "essai://grimoire",|' "$d/code/shared/EcranImages.blood"
+  "$studio" play "$d" >"$tmp/pages.out" || stop "a screen with its page" "$tmp/pages.out"
+  "$styles" "$d" --film "$here/essais/Magasin-tailles.film" "$tmp/paged" >"$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
+  grep -q '"problems":\[\]' "$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
+  echo "ok   the pages of four styles, and a screen dressed with one"
+}
+bad=0; jobs=()
+# At most four at a time; the long ones first.
+turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
+turn liar; turn all; turn shop; turn beside; turn pages
+for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
+for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+test "$bad" -eq 0
+
+g="$tmp/Cheat"
 refused 'unknown style lune' "$g" lune invocation
 refused 'has no screen cave' "$g" arene cave
 refused 'is not a game' "$tmp" arene invocation
