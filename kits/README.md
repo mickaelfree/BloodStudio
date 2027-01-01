@@ -21,6 +21,8 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
 | `clients` | des personnes entrent, font la queue et demandent ; on prend, on transforme, on assemble, on sert ; restaurant, hôpital, garage, magasin ou salon ; blocs `Poste_ID`, `Comptoir`, `File_Clients`, `Entree_Clients` |
 | `maison` | une maison par joueur : meubles à acheter, poser sur une grille, tourner, déplacer, ranger, vendre ; gardés ; un ami visite, et n'aide que si on l'y autorise ; un bloc `Maison_N` par terrain, `Entree_N` où l'on arrive |
+| `heros` | douze tenues à choisir, gardées et vérifiées par le serveur ; visages qui changent et clignent ; marchands par un bloc `Heros_NOM` ; six créatures pour `pets` et `ennemis` ; `studio perso` en fait d'autres |
+| `tir` | un jeu de tir dans une arène : cinq armes, première ou troisième personne, chacun pour soi, deux équipes ou une zone à tenir, adversaires quand on est seul ; blocs `Tir_Depart`, `Tir_Zone`, `Tir_Repere`, `Tir_Entree` |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
