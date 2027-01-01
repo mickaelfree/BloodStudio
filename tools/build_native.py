@@ -15,8 +15,8 @@ BUILD = ROOT / "build"
 MODULES = ("gtk4 >= 4.10", "gtksourceview-5", "libcurl >= 7.85", "jansson >= 2.10", "libsoup-3.0 >= 3.2")
 
 
-def flags(option, prefix):
-    raw = subprocess.check_output(["pkg-config", option, *MODULES], text=True)
+def flags(option, prefix, modules=MODULES):
+    raw = subprocess.check_output(["pkg-config", option, *modules], text=True)
     words = shlex.split(raw)
     if not words or not all(word.startswith(prefix) for word in words):
         raise SystemExit(f"Unexpected pkg-config {option} output")
@@ -73,6 +73,8 @@ def prepare(workspace):
     generated = template.replace("@INCLUDES@", flags("--cflags-only-I", "-I"))
     generated = generated.replace("@LIBS@", flags("--libs-only-l", "-l"))
     (workspace / "native/package.blood").write_text(generated)
+    view = workspace / "view/package.blood"
+    view.write_text(view.read_text().replace("c_flags: []", "c_flags: " + flags("--cflags-only-I", "-I", ("pangocairo",))))
 
 
 def main():

@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What BillboardGui and SurfaceGui show. The simulator lays their elements out,
+// for the size that the camera sees; this file asks for that size, draws the
+// elements when they change, and says which button is under a click. Where a
+// board is, its light and what hides it are the work of studio/render.
+//
+// In a play, the window carries the lines (docs/PLAY.md). In the editor no game
+// runs: a small one is started here, with the boards and none of the scripts.
+namespace view
+
+extern service Pen {
+    fn paint(packet: [u8], mut pixels: [u8], w: i32, h: i32, kx: f32, ky: f32) -> i32 = "bs_view_paint"
+}
+
+extern service Small {
+    fn start(tool: [u8]) -> i32 = "bs_view_small_start"
+    fn stop() = "bs_view_small_stop"
+    fn write(text: [u8]) -> i32 = "bs_view_small_write"
+    fn read(mut out: [u8], ms: i32) -> i64 = "bs_view_small_read"
+}
+
+// A board that left the picture is forgotten by the game after so many pictures.
+priv const PATIENCE: i32 = 60
+// Time to draw boards in one picture. The others keep their last look.
+priv const PAINT_NS: u64 = 8000000
+// The game answers in less, unless it is lost.
+priv const ANSWER_MS: i32 = 3000
+priv const MOST_PIXELS: f32 = 4096.0
+
+@derive(Copy)
+priv struct Two { x: f32 = 0.0, y: f32 = 0.0 }
+
+priv fn Two.near(a: Two, b: Two) -> bool { (a.x - b.x).abs() < 0.51 && (a.y - b.y).abs() < 0.51 }
+
+@derive(Copy)
+priv struct Board {
+    // In the world, then for the game. 0: the game did not name it yet.
+    id: i32, game: u64,
+    active: bool = true,
+    // Points of its Size, without the scale of the picture.
+    points: Two = Two {},
+    // Asked to the game, and the size of the elements it sent, in its points.
+    asked: Two = Two {}, size: Two = Two {},
+    // In the last picture.
+    last: Two = Two {}, still: i32 = 0, unseen: i32 = 0,
+}
+
+pub struct Boards {
+    list: Vec<Board>,
+    // One for each board, at the same place.
+    sheets: Vec<panels.Sheet>,
+    at: Map<u64, u64>,
+    album: panels.Album,
+    // Places in World.screens that can serve again.
+    free: Vec<u64>,
+    // Points of the picture for one point of the window.
+    scale: f32 = 1.0,
+    // The small game of the editor answers.
+    small: bool = false,
+    // Pictures drawn, for the tests.
+    drawn: u64 = 0,
+}
+
+pub fn Boards.new() -> Boards { Boards { list: [], sheets: [], at: Map.new<u64, u64>(), album: panels.Album.new(), free: [] } }
+
+priv fn Boards.add(mut b: Boards, board: Board) -> u64 {
+    b.list.push(board)
+    b.sheets.push(panels.Sheet.new())
+    if board.game != 0 { b.at.insert(board.game, b.list.len() - 1) }
+    b.list.len() - 1
+}
+
+priv fn clear_picture() -> mesh.Picture { mesh.Picture { width: 1, height: 1, pixels: [0, 0, 0, 0] } }
+
+priv fn Boards.remove(mut b: Boards, mut w: render.World, i: u64) {
+    let gone = b.list[i]
+    if w.screen_at(gone.id) is .Some(k) {
+        w.screens[k].picture = clear_picture()
+        w.screens[k].version += 1
+        w.screens[k].host = -1
+        w.screens[k].id = -1
+        b.free.push(k)
+    }
+    let _ = b.at.remove(gone.game)
+    let last = b.list.len() - 1
+    if i != last {
+        b.list[i] = b.list[last]
+        if b.list[i].game != 0 { b.at.insert(b.list[i].game, i) }
+        let moved = b.sheets.pop() ?? panels.Sheet.new()
+        b.sheets[i] = move moved
+    } else { b.sheets.truncate(last) }
+    b.list.truncate(last)
+}
+
+// board ID HOST FACE TOP LIGHT BRIGHT FAR ACTIVE, then see existing_gui.blood.
+priv fn Boards.place(mut b: Boards, mut w: render.World, host: i32, c: Vec<str>) {
+    if c.len() < 12 { return }
+    let game = std.num.parse_u64(c[1]) ?? return
+    let id = std.num.parse_i32(c[1]) ?? return
+    let face = std.num.parse_i32(c[3]) ?? return
+    if face < render.ABOVE || face > 5 || (face == render.ABOVE && c.len() < 26) { return }
+    let i = b.at.lookup(game) ?? b.add(Board { id, game })
+    let s = render.Screen.new(id, host, face)
+    s.top = c[4] == "1"
+    s.influence = number(c, 5).clamp(0.0, 1.0)
+    s.brightness = number(c, 6).max(0.0)
+    s.far = number(c, 7).max(0.0)
+    b.list[i].active = c[8] == "1"
+    if face == render.ABOVE {
+        b.list[i].points = Two { x: number(c, 10), y: number(c, 12) }
+        s.size = [number(c, 9), number(c, 10) * b.scale, number(c, 11), number(c, 12) * b.scale]
+        s.near = vector(c, 13)
+        s.off = vector(c, 16)
+        s.reach = vector(c, 19)
+        s.shift = (number(c, 22), number(c, 23))
+        s.low = number(c, 24)
+        s.high = number(c, 25)
+    } else {
+        s.canvas = (number(c, 9), number(c, 10))
+        s.dots = number(c, 11)
+    }
+    if w.screen_at(id).is_none() && !b.free.is_empty() {
+        // The place of one that left: its picture is clear.
+        let k = b.free[b.free.len() - 1]
+        b.free.truncate(b.free.len() - 1)
+        w.screens[k].id = id
+    }
+    w.screen(move s)
+}
+
+/// A line of the game about boards. False when it is about something else.
+pub fn Boards.change(mut b: Boards, mut w: render.World, host: i32, words: Vec<str>) -> bool {
+    if !(words[0] is "board" | "unboard" | "bsize" | "bgui" | "bgone") { return false }
+    if words.len() < 2 { return true }
+    if words[0] == "board" { b.place(mut w, host, words); return true }
+    let i = b.at.lookup(std.num.parse_u64(words[1]) ?? return true) ?? return true
+    match words[0] {
+        "unboard" => b.remove(mut w, i),
+        "bsize" => { b.list[i].size = Two { x: number(words, 2), y: number(words, 3) } },
+        "bgone" => { if words.len() > 2 { b.sheets[i].drop(std.num.parse_u64(words[2]) ?? 0) } },
+        _ => {
+            let cells: Vec<str> = [words[0].clone()]
+            for k in 2..words.len() { cells.push(words[k].clone()) }
+            b.sheets[i].put(mut b.album, cells)
+        },
+    }
+    true
+}
+
+// Points on the side of a picture per stud, and how close the board comes.
+priv fn sharpness(h: render.Held, lens: render.Lens, high: f32) -> f32 {
+    // The closest point of the board, from the eye.
+    let u = (0.0 - h.corner.dot(h.across) / h.across.dot(h.across).max(0.000001)).clamp(0.0, 1.0)
+    let v = (0.0 - h.corner.dot(h.down) / h.down.dot(h.down).max(0.000001)).clamp(0.0, 1.0)
+    let near = h.corner.plus(h.across.scaled(u)).plus(h.down.scaled(v)).length().max(0.1)
+    let dots = high / (2.0 * lens.half() * near)
+    (h.across.length() * dots / h.wide.max(1.0)).max(h.down.length() * dots / h.high.max(1.0))
+}
+
+/// What to ask to the game before the next picture, one order per line.
+pub fn Boards.look(mut b: Boards, mut w: render.World, lens: render.Lens, wide: i32, high: i32, scale: f32) -> str {
+    let out = ""
+    let changed = scale != b.scale
+    b.scale = scale
+    for i in 0u64..b.list.len() {
+        let at = b.list[i]
+        let .Some(k) = w.screen_at(at.id) else { continue }
+        let above = w.screens[k].face == render.ABOVE
+        if changed && above { w.screens[k].size[1] = at.points.x * scale; w.screens[k].size[3] = at.points.y * scale }
+        if at.game == 0 { continue }
+        let seen = w.canvas(at.id, lens, wide, high) ?? (0.0, 0.0)
+        let k1 = if above { scale } else { 1.0f32 }
+        let now = Two { x: seen.0 / k1, y: seen.1 / k1 }
+        if now.x < 1.0 || now.y < 1.0 {
+            b.list[i].unseen += 1
+            if at.asked.x != 0.0 && b.list[i].unseen > PATIENCE {
+                b.list[i].asked = Two {}
+                b.list[i].size = Two {}
+                b.sheets[i] = panels.Sheet.new()
+                out.push("canvas\t${at.game}\t0\t0\n")
+            }
+            continue
+        }
+        b.list[i].unseen = 0
+        b.list[i].still = if now.near(at.last) { at.still + 1 } else { 0 }
+        b.list[i].last = now
+        // A board that comes closer is stretched a little, and drawn again only
+        // when it shows, or when the camera stops.
+        let (x, y) = (now.x / at.asked.x.max(0.001), now.y / at.asked.y.max(0.001))
+        let far_off = x > 1.15 || x < 0.87 || y > 1.15 || y < 0.87
+        if at.asked.x == 0.0 || far_off || (b.list[i].still >= 2 && !now.near(at.asked)) {
+            b.list[i].asked = now
+            out.push("canvas\t${at.game}\t${now.x}\t${now.y}\n")
+        }
+    }
+    out
+}
+
+/// Draws the boards that changed. True when some wait for the next picture.
+pub fn Boards.paint(mut b: Boards, mut w: render.World, lens: render.Lens, wide: i32, high: i32, folder: str) -> bool needs { Pen, std.sys.Fs, std.sys.Clock } {
+    let waits = b.album.load(mut b.sheets, folder)
+    let end = std.sys.Clock.now() + PAINT_NS
+    for i in 0u64..b.list.len() {
+        let at = b.list[i]
+        if at.size.x < 1.0 || at.size.y < 1.0 || at.unseen > 0 { continue }
+        let .Some(k) = w.screen_at(at.id) else { continue }
+        let had = (w.screens[k].picture.width.to_i32(), w.screens[k].picture.height.to_i32())
+        // A board on a wall is as sharp as it is seen, never more than its size.
+        let fine = b.scale
+        if w.screens[k].face != render.ABOVE {
+            let held = w.held(w.screens[k], lens, wide.to_f32(), high.to_f32()) ?? continue
+            let need = sharpness(held, lens, high.to_f32()) * 1.2
+            fine = 1.0
+            while fine > 0.0625 && need <= fine * 0.5 { fine *= 0.5 }
+            // No change for a small step back.
+            let before = had.0.to_f32() / at.size.x
+            if before > fine && before <= fine * 2.01 { fine = before }
+        }
+        fine = fine.min(MOST_PIXELS / at.size.x).min(MOST_PIXELS / at.size.y)
+        let px = ((at.size.x * fine).round().max(1.0).to_i32(), (at.size.y * fine).round().max(1.0).to_i32())
+        if px != had { b.sheets[i].renew() }
+        if !b.sheets[i].dirty() { continue }
+        if std.sys.Clock.now() > end { return true }
+        let picture = if px == had { std.mem.replace(mut w.screens[k].picture, clear_picture()) } else {
+            mesh.Picture { width: px.0.to_u32(), height: px.1.to_u32(), pixels: Vec.filled<u8>(px.0.to_u64() * px.1.to_u64() * 4, 0) }
+        }
+        let packet = b.sheets[i].picture(mut b.album, at.size.x.ceil().to_i32(), at.size.y.ceil().to_i32(), -1.0, -1.0)
+        let _ = Pen.paint(packet.view_of(), mut picture.pixels, px.0, px.1, px.0.to_f32() / at.size.x, px.1.to_f32() / at.size.y)
+        let _ = w.paint(at.id, move picture, true)
+        b.drawn += 1
+    }
+    waits
+}
+
+/// The button under a point of the picture, how far it is, and 1 when it is
+/// over everything. `x` and `y` go from 0 to 1. Nothing is 0.
+pub fn Boards.pressed(mut b: Boards, w: render.World, lens: render.Lens, wide: i32, high: i32, x: f32, y: f32) -> (u64, f32, bool) {
+    let half = lens.half()
+    let side = half * wide.to_f32() / high.to_f32().max(1.0)
+    let ray = lens.forward().plus(lens.right().scaled((x * 2.0 - 1.0) * side)).plus(lens.up().scaled((1.0 - y * 2.0) * half))
+    ray = ray.scaled(1.0 / ray.length())
+    let best = (0u64, 0.0f32, false)
+    for i in 0u64..b.list.len() {
+        let at = b.list[i]
+        if !at.active || at.size.x < 1.0 || at.unseen > 0 { continue }
+        let .Some(k) = w.screen_at(at.id) else { continue }
+        let .Some(h) = w.held(w.screens[k], lens, wide.to_f32(), high.to_f32()) else { continue }
+        let n = h.across.cross(h.down)
+        let slope = ray.dot(n)
+        if slope.abs() < 0.0000001 { continue }
+        let far = h.corner.dot(n) / slope
+        if far <= 0.0 { continue }
+        let p = ray.scaled(far).minus(h.corner)
+        let u = p.dot(h.across) / h.across.dot(h.across)
+        let v = p.dot(h.down) / h.down.dot(h.down)
+        if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 { continue }
+        let top = w.screens[k].top
+        if best.0 != 0 && ((best.2 && !top) || (best.2 == top && best.1 <= far)) { continue }
+        let found = b.sheets[i].hit(u * at.size.x, v * at.size.y)
+        if found != 0 { best = (found, far, top) }
+    }
+    best
+}
+
+// --- The editor ---
+
+// The boards of the place, each on a part of its own whose number says which.
+priv fn small_game(place: rbxl.Place, screens: Vec<i32>) -> str {
+    let top = screens.len().to_i32() + 1
+    let next = top + 1
+    let items: Vec<sim.Item> = [sim.Item { id: top, parent: -1, class_name: "Workspace", name: "Workspace", source: "", props: [] }]
+    for i in 0u64..screens.len() {
+        let host = i.to_i32() + 1
+        items.push(sim.Item { id: host, parent: top, class_name: "Part", name: "Part", source: "", props: [] })
+        let waiting: Vec<(i32, i32)> = [(screens[i], host)]
+        while !waiting.is_empty() {
+            let (id, parent) = waiting[waiting.len() - 1]
+            waiting.truncate(waiting.len() - 1)
+            let class = place.class_name(id)
+            if class is "Script" | "LocalScript" | "ModuleScript" || is_part(class) { continue }
+            let props = Vec.new<(str, str, str)>()
+            for name in place.properties(id) {
+                if name is "Source" | "Name" | "Adornee" | "PlayerToHideFrom" { continue }
+                let kind = place.kind(id, name) ?? continue
+                let text = place.get(id, name) ?? continue
+                if text != "?" && kind != "opaque" { props.push((name.clone(), kind, text)) }
+            }
+            let me = next
+            next += 1
+            items.push(sim.Item { id: me, parent, class_name: class, name: place.name(id), source: "", props })
+            let below = place.children(id)
+            for k in 0u64..below.len() { waiting.push((below[below.len() - 1 - k], me)) }
+        }
+    }
+    sim.live(sim.existing(items), "", [])
+}
+
+/// The boards that the file already put in the world. Without Luau, or when it
+/// fails, they stay empty.
+pub fn Boards.of_place(place: rbxl.Place, mut w: render.World, tool: str) -> Boards needs { Small } {
+    let b = Boards.new()
+    for s in w.screens {
+        let _ = b.add(Board { id: s.id, game: 0, points: Two { x: s.size[1], y: s.size[3] } })
+    }
+    if b.list.is_empty() { return b }
+    let program = small_game(place, [s.id for s in w.screens])
+    if Small.start(std.bytes.of_str(tool)) == 0 { return b }
+    b.small = true
+    b.ask(mut w, "program ${program.len()}\n$program")
+    b
+}
+
+/// Sends orders to the small game and reads its answer.
+pub fn Boards.ask(mut b: Boards, mut w: render.World, orders: str) needs { Small } {
+    if !b.small { return }
+    b.small = Small.write(std.bytes.of_str("${orders}step\t0\n")) != 0
+    let said = Vec.new<u8>()
+    let room = std.bytes.Bytes.zeroed(65536)
+    while b.small && !(said == b".\n" || std.bytes.ends_with(said, b"\n.\n")) {
+        let n = Small.read(mut room.slice_mut(0, 65536), ANSWER_MS)
+        if n <= 0 { b.small = false }
+        for c in room.view_of()[0..(if n > 0 { n.to_u64() } else { 0 })] { said.push(c) }
+    }
+    if !b.small { Small.stop(); return }
+    for line in std.text.from_utf8_lossy(said).lines() {
+        let words = line.split("\t")
+        if words[0] == "board" && words.len() > 2 {
+            // Its part says which one it is. Its place is already known.
+            let i = (std.num.parse_u64(words[2]) ?? continue) - 1
+            let game = std.num.parse_u64(words[1]) ?? continue
+            if i < b.list.len() { b.list[i].game = game; b.at.insert(game, i) }
+        } else if words[0] != "unboard" { let _ = b.change(mut w, 0, words) }
+    }
+}
