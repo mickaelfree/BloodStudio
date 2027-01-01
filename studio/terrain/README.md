@@ -61,6 +61,7 @@ plante Sapin 10 pente 0 30 haut 6 110 eau 8 999
 - **Depuis** un mot (onze formes), une image de hauteurs (`hauteurs sol.png 0`), un dessin en couleurs (`dessin carte.png`), ou des formes tracées à la main (`forme dessin`, puis `contour`, `crete`, `colline`, `lac`, `riviere`).
 - **Ce qui use** : `erosion eau 60`, `erosion vent 50 ouest`, et les éboulis qui suivent la pluie. Une image n'est pas usée, sauf si la fiche le demande.
 - **Les chemins se montent** : la route évite les pentes, fait des lacets s'il le faut, passe les rivières à gué et la mer sur une digue. Sans aucun lieu, un chemin va au sommet.
+- **Un lieu est posé sur le sol écrit**, après les gestes. Sont refusés, avec la raison : un lieu sans sol ou sous plus de 3 studs d'eau, un départ qu'un geste enferme, un sol qui descend sous -34 studs. Sur une place déjà faite, `notes` (ou `arrivees`) dit le `SpawnLocation` qu'un geste enterre, noie ou laisse en l'air ; il n'est pas déplacé, sauf celui que le studio a posé, `Depart`, quand la fiche est réécrite : il monte ou descend avec le sol.
 - **Rien n'est écrit si un lieu n'est pas atteint.** La preuve relit les cubes du fichier, pas la fiche : à pied, sans sauter, jamais plus de 45 degrés.
 - La fiche la plus fausse dit toutes ses erreurs d'un coup, avec leur ligne et une ligne juste. Même fiche, mêmes octets.
 
