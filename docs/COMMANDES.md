@@ -289,6 +289,10 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
 | `build/studio chemins JEU` | calcule par où passer dans la carte, montre ce qu'on n'atteint jamais et où l'on tombe sans retour, et l'écrit pour le jeu | écrit code/server/CheminsCarte.blood et une image |
 | `build/studio chemins JEU places coffre` | propose les meilleures places d'un coffre, d'un ennemi ou d'un guet : loin, caché, en hauteur | rien |
+| `build/studio terrain ile` | essaie un vrai terrain Roblox, avec son eau et ses matières, et le mesure pour un téléphone | rien |
+| `build/studio terrain ile ILE.rbxl` | écrit ce terrain dans une place Roblox ; une place déjà là garde tout le reste |  |
+| `build/studio terrain geste PLACE 'creuser 10 20 30 12'` | creuse, gonfle, lisse ou peint un coin du terrain d'une place, et rien d'autre |  |
+| `build/studio terrain jouer PLACE - 'depart 0 300' 'attend marche'` | marche, nage ou creuse dans ce terrain, sans Roblox | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
 | `build/studio share JEU` | montre ce qui partirait sur Git pour les autres ; --yes et la révision montrée l'envoie | une version dans Git, et en ligne |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
