@@ -1,0 +1,663 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 6 of the runtime for existing games: what a free body does between two images.
+// Only numbers here: boxes and balls, where they meet, how they push each other. The
+// next part, existing_physics.blood, ties them to the parts of the game.
+namespace sim
+
+// The order of a step and the soft contacts are those that Erin Catto describes for
+// Box2D 3 and Box3D ("Solver2D", https://box2d.org/posts/2024/02/solver2d/). bbox3d, the
+// Blood version of Box3D, is the witness: tests/sim/chute.
+priv const EXISTING_SOLIDS: str = r##"
+;(function()
+local solids = {}
+realm.solids = solids
+local abs, max, min, huge = math.abs, math.max, math.min, math.huge
+-- Lengths in studs; Roblox counts 0.28 meter for one. NEAR: from how far two shapes get
+-- contact points, before they touch. PUSH: how fast two that overlap come apart.
+-- How many times the points of one contact are solved before the next contact: with one,
+-- the first corner takes too much, and a box dropped flat leaves sideways.
+local ROUNDS = 2
+local NEAR, PUSH, BOUNCE, SAME = 0.07, 40, 3.5, 0.04
+-- "0.33 studs/s" and "0.42 studs/s": https://create.roblox.com/docs/physics/sleep-system
+local SLOW, SLOW_TURN, REST = 0.33, 0.42, 0.5
+
+-- What never moves, for the solver.
+local still = { im = 0, x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, wx = 0, wy = 0, wz = 0, px = 0, py = 0, pz = 0, tx = 0, ty = 0, tz = 0,
+	i1 = 0, i2 = 0, i3 = 0, i4 = 0, i5 = 0, i6 = 0 }
+solids.still = still
+
+-- Nine numbers by rows from the quaternion of a body, then its inertia in the world.
+function solids.turned(b)
+	local x, y, z, w = b.qx, b.qy, b.qz, b.qw
+	local a1, a2, a3 = 1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)
+	local a4, a5, a6 = 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)
+	local a7, a8, a9 = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+	b.a1, b.a2, b.a3, b.a4, b.a5, b.a6, b.a7, b.a8, b.a9 = a1, a2, a3, a4, a5, a6, a7, a8, a9
+	-- R * L * transposed R, where L is the inverse inertia along the axes of the body.
+	local l1, l2, l3, l4, l5, l6 = b.l1, b.l2, b.l3, b.l4, b.l5, b.l6
+	local p1, p2, p3 = a1 * l1 + a2 * l2 + a3 * l3, a1 * l2 + a2 * l4 + a3 * l5, a1 * l3 + a2 * l5 + a3 * l6
+	local p4, p5, p6 = a4 * l1 + a5 * l2 + a6 * l3, a4 * l2 + a5 * l4 + a6 * l5, a4 * l3 + a5 * l5 + a6 * l6
+	local p7, p8, p9 = a7 * l1 + a8 * l2 + a9 * l3, a7 * l2 + a8 * l4 + a9 * l5, a7 * l3 + a8 * l5 + a9 * l6
+	b.i1, b.i2, b.i3 = p1 * a1 + p2 * a2 + p3 * a3, p1 * a4 + p2 * a5 + p3 * a6, p1 * a7 + p2 * a8 + p3 * a9
+	b.i4, b.i5, b.i6 = p4 * a4 + p5 * a5 + p6 * a6, p4 * a7 + p5 * a8 + p6 * a9, p7 * a7 + p8 * a8 + p9 * a9
+end
+-- The quaternion of nine numbers by rows.
+function solids.quaternion(b, a1, a2, a3, a4, a5, a6, a7, a8, a9)
+	local x, y, z, w
+	local trace = a1 + a5 + a9
+	if trace > 0 then
+		local s = sqrt(trace + 1) * 2
+		x, y, z, w = (a8 - a6) / s, (a3 - a7) / s, (a4 - a2) / s, s / 4
+	elseif a1 > a5 and a1 > a9 then
+		local s = sqrt(1 + a1 - a5 - a9) * 2
+		x, y, z, w = s / 4, (a2 + a4) / s, (a3 + a7) / s, (a8 - a6) / s
+	elseif a5 > a9 then
+		local s = sqrt(1 + a5 - a1 - a9) * 2
+		x, y, z, w = (a2 + a4) / s, s / 4, (a6 + a8) / s, (a3 - a7) / s
+	else
+		local s = sqrt(1 + a9 - a1 - a5) * 2
+		x, y, z, w = (a3 + a7) / s, (a6 + a8) / s, s / 4, (a4 - a2) / s
+	end
+	local m = sqrt(x * x + y * y + z * z + w * w)
+	b.qx, b.qy, b.qz, b.qw = x / m, y / m, z / m, w / m
+end
+-- The box of a shape along the axes of the world.
+function solids.bounds(s)
+	local ex, ey, ez = s.hx, s.hy, s.hz
+	if not s.ball then
+		ex, ey, ez = abs(s.a1) * s.hx + abs(s.a2) * s.hy + abs(s.a3) * s.hz, abs(s.a4) * s.hx + abs(s.a5) * s.hy + abs(s.a6) * s.hz,
+			abs(s.a7) * s.hx + abs(s.a8) * s.hy + abs(s.a9) * s.hz
+	end
+	s.x0, s.y0, s.z0, s.x1, s.y1, s.z1 = s.x - ex, s.y - ey, s.z - ez, s.x + ex, s.y + ey, s.z + ez
+end
+-- A shape follows its body.
+function solids.follow(s)
+	local b = s.body
+	local a1, a2, a3, a4, a5, a6, a7, a8, a9 = b.a1, b.a2, b.a3, b.a4, b.a5, b.a6, b.a7, b.a8, b.a9
+	if s.alone then
+		s.x, s.y, s.z = b.x, b.y, b.z
+		s.a1, s.a2, s.a3, s.a4, s.a5, s.a6, s.a7, s.a8, s.a9 = a1, a2, a3, a4, a5, a6, a7, a8, a9
+	else
+		local x, y, z = s.ox, s.oy, s.oz
+		s.x, s.y, s.z = b.x + a1 * x + a2 * y + a3 * z, b.y + a4 * x + a5 * y + a6 * z, b.z + a7 * x + a8 * y + a9 * z
+		local o1, o2, o3, o4, o5, o6, o7, o8, o9 = s.o1, s.o2, s.o3, s.o4, s.o5, s.o6, s.o7, s.o8, s.o9
+		s.a1, s.a2, s.a3 = a1 * o1 + a2 * o4 + a3 * o7, a1 * o2 + a2 * o5 + a3 * o8, a1 * o3 + a2 * o6 + a3 * o9
+		s.a4, s.a5, s.a6 = a4 * o1 + a5 * o4 + a6 * o7, a4 * o2 + a5 * o5 + a6 * o8, a4 * o3 + a5 * o6 + a6 * o9
+		s.a7, s.a8, s.a9 = a7 * o1 + a8 * o4 + a9 * o7, a7 * o2 + a8 * o5 + a9 * o8, a7 * o3 + a8 * o6 + a9 * o9
+	end
+	solids.bounds(s)
+end
+
+-- The last meeting: its normal, from the first shape to the second, and its points,
+-- in the middle of the gap or of the overlap.
+local nx, ny, nz = 0, 0, 0
+local PX, PY, PZ, GAP = {}, {}, {}, {}
+-- A face while it is cut: along the two sides of the other face, then away from it.
+local U, V, W = {}, {}, {}
+local U2, V2, W2 = {}, {}, {}
+
+-- Keep what is under `limit` along u (way 1 or -1) or v (way 2 or -2).
+local function cut(n, way, limit)
+	local u, v, w, out = U, V, W, 0
+	local u2, v2, w2 = U2, V2, W2
+	if n == 0 then return 0 end
+	local line = (way == 1 or way == -1) and u or v
+	local sign = way > 0 and 1 or -1
+	local last = n
+	local dl = sign * line[n] - limit
+	for k = 1, n do
+		local d = sign * line[k] - limit
+		if (d <= 0) ~= (dl <= 0) then
+			local t = dl / (dl - d)
+			out += 1
+			u2[out], v2[out], w2[out] = u[last] + (u[k] - u[last]) * t, v[last] + (v[k] - v[last]) * t, w[last] + (w[k] - w[last]) * t
+		end
+		if d <= 0 then
+			out += 1
+			u2[out], v2[out], w2[out] = u[k], v[k], w[k]
+		end
+		last, dl = k, d
+	end
+	U, V, W, U2, V2, W2 = u2, v2, w2, u, v, w
+	return out
+end
+-- The face `axis` of `a`, on the side `sign`, against the face of `b` that looks at it.
+local function faces(a, b, axis, sign, turnedOver)
+	local n1, n2, n3, u1, u2, u3, v1, v2, v3, hn, hu, hv
+	if axis == 1 then
+		n1, n2, n3, u1, u2, u3, v1, v2, v3, hn, hu, hv = a.a1, a.a4, a.a7, a.a2, a.a5, a.a8, a.a3, a.a6, a.a9, a.hx, a.hy, a.hz
+	elseif axis == 2 then
+		n1, n2, n3, u1, u2, u3, v1, v2, v3, hn, hu, hv = a.a2, a.a5, a.a8, a.a3, a.a6, a.a9, a.a1, a.a4, a.a7, a.hy, a.hz, a.hx
+	else
+		n1, n2, n3, u1, u2, u3, v1, v2, v3, hn, hu, hv = a.a3, a.a6, a.a9, a.a1, a.a4, a.a7, a.a2, a.a5, a.a8, a.hz, a.hx, a.hy
+	end
+	n1, n2, n3 = n1 * sign, n2 * sign, n3 * sign
+	local d1, d2, d3 = n1 * b.a1 + n2 * b.a4 + n3 * b.a7, n1 * b.a2 + n2 * b.a5 + n3 * b.a8, n1 * b.a3 + n2 * b.a6 + n3 * b.a9
+	local e1, e2, e3, k1, k2, k3, l1, l2, l3
+	local way
+	if abs(d1) >= abs(d2) and abs(d1) >= abs(d3) then
+		way = d1 > 0 and -b.hx or b.hx
+		e1, e2, e3 = b.a1 * way, b.a4 * way, b.a7 * way
+		k1, k2, k3, l1, l2, l3 = b.a2 * b.hy, b.a5 * b.hy, b.a8 * b.hy, b.a3 * b.hz, b.a6 * b.hz, b.a9 * b.hz
+	elseif abs(d2) >= abs(d3) then
+		way = d2 > 0 and -b.hy or b.hy
+		e1, e2, e3 = b.a2 * way, b.a5 * way, b.a8 * way
+		k1, k2, k3, l1, l2, l3 = b.a3 * b.hz, b.a6 * b.hz, b.a9 * b.hz, b.a1 * b.hx, b.a4 * b.hx, b.a7 * b.hx
+	else
+		way = d3 > 0 and -b.hz or b.hz
+		e1, e2, e3 = b.a3 * way, b.a6 * way, b.a9 * way
+		k1, k2, k3, l1, l2, l3 = b.a1 * b.hx, b.a4 * b.hx, b.a7 * b.hx, b.a2 * b.hy, b.a5 * b.hy, b.a8 * b.hy
+	end
+	e1, e2, e3 = e1 + b.x - a.x, e2 + b.y - a.y, e3 + b.z - a.z
+	local cu, cv, cw = e1 * u1 + e2 * u2 + e3 * u3, e1 * v1 + e2 * v2 + e3 * v3, e1 * n1 + e2 * n2 + e3 * n3
+	local ku, kv, kw = k1 * u1 + k2 * u2 + k3 * u3, k1 * v1 + k2 * v2 + k3 * v3, k1 * n1 + k2 * n2 + k3 * n3
+	local lu, lv, lw = l1 * u1 + l2 * u2 + l3 * u3, l1 * v1 + l2 * v2 + l3 * v3, l1 * n1 + l2 * n2 + l3 * n3
+	U[1], V[1], W[1] = cu + ku + lu, cv + kv + lv, cw + kw + lw
+	U[2], V[2], W[2] = cu - ku + lu, cv - kv + lv, cw - kw + lw
+	U[3], V[3], W[3] = cu - ku - lu, cv - kv - lv, cw - kw - lw
+	U[4], V[4], W[4] = cu + ku - lu, cv + kv - lv, cw + kw - lw
+	local n = cut(4, 1, hu)
+	n = cut(n, -1, hu)
+	n = cut(n, 2, hv)
+	n = cut(n, -2, hv)
+	local count = 0
+	for k = 1, n do
+		if W[k] - hn <= NEAR then
+			count += 1
+			U[count], V[count], W[count] = U[k], V[k], W[k]
+		end
+	end
+	-- Four points hold a face as well as eight: the two farthest apart, and the
+	-- farthest on each side of the line between them.
+	if count > 4 then
+		local first, best = 1, -huge
+		for k = 1, count do local d = U[k] * 0.8 + V[k] * 0.6 if d > best + 1e-6 then first, best = k, d end end
+		local second
+		best = -1
+		for k = 1, count do
+			local du, dv = U[k] - U[first], V[k] - V[first]
+			if du * du + dv * dv > best + 1e-6 then second, best = k, du * du + dv * dv end
+		end
+		local du, dv = U[second] - U[first], V[second] - V[first]
+		local third, fourth, up, down = nil, nil, 1e-6, -1e-6
+		for k = 1, count do
+			local area = du * (V[k] - V[first]) - dv * (U[k] - U[first])
+			if area > up then third, up = k, area end
+			if area < down then fourth, down = k, area end
+		end
+		local out = 0
+		for k = 1, count do
+			if k == first or k == second or k == third or k == fourth then
+				out += 1
+				U[out], V[out], W[out] = U[k], V[k], W[k]
+			end
+		end
+		count = out
+	end
+	for k = 1, count do
+		local gap = W[k] - hn
+		local u, v, w = U[k], V[k], hn + gap / 2
+		PX[k], PY[k], PZ[k] = a.x + u1 * u + v1 * v + n1 * w, a.y + u2 * u + v2 * v + n2 * w, a.z + u3 * u + v3 * v + n3 * w
+		GAP[k] = gap
+	end
+	if turnedOver then nx, ny, nz = -n1, -n2, -n3 else nx, ny, nz = n1, n2, n3 end
+	return count
+end
+
+-- Two boxes: the number of points, and how far apart they are along the best of the
+-- fifteen axes that can part them. Below zero, they overlap.
+local function boxes(a, b, points)
+	local a1, a2, a3, a4, a5, a6, a7, a8, a9 = a.a1, a.a2, a.a3, a.a4, a.a5, a.a6, a.a7, a.a8, a.a9
+	local b1, b2, b3, b4, b5, b6, b7, b8, b9 = b.a1, b.a2, b.a3, b.a4, b.a5, b.a6, b.a7, b.a8, b.a9
+	local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+	local ax, ay, az, bx, by, bz = a.hx, a.hy, a.hz, b.hx, b.hy, b.hz
+	local t1, t2, t3 = dx * a1 + dy * a4 + dz * a7, dx * a2 + dy * a5 + dz * a8, dx * a3 + dy * a6 + dz * a9
+	-- cIJ: side I of `a` along side J of `b`.
+	local c11, c12, c13 = a1 * b1 + a4 * b4 + a7 * b7, a1 * b2 + a4 * b5 + a7 * b8, a1 * b3 + a4 * b6 + a7 * b9
+	local q11, q12, q13 = abs(c11), abs(c12), abs(c13)
+	local s1 = abs(t1) - ax - bx * q11 - by * q12 - bz * q13
+	if s1 > NEAR then return 0, s1 end
+	local c21, c22, c23 = a2 * b1 + a5 * b4 + a8 * b7, a2 * b2 + a5 * b5 + a8 * b8, a2 * b3 + a5 * b6 + a8 * b9
+	local q21, q22, q23 = abs(c21), abs(c22), abs(c23)
+	local s2 = abs(t2) - ay - bx * q21 - by * q22 - bz * q23
+	if s2 > NEAR then return 0, s2 end
+	local c31, c32, c33 = a3 * b1 + a6 * b4 + a9 * b7, a3 * b2 + a6 * b5 + a9 * b8, a3 * b3 + a6 * b6 + a9 * b9
+	local q31, q32, q33 = abs(c31), abs(c32), abs(c33)
+	local s3 = abs(t3) - az - bx * q31 - by * q32 - bz * q33
+	if s3 > NEAR then return 0, s3 end
+	local e1, e2, e3 = dx * b1 + dy * b4 + dz * b7, dx * b2 + dy * b5 + dz * b8, dx * b3 + dy * b6 + dz * b9
+	local s4 = abs(e1) - bx - ax * q11 - ay * q21 - az * q31
+	local s5 = abs(e2) - by - ax * q12 - ay * q22 - az * q32
+	local s6 = abs(e3) - bz - ax * q13 - ay * q23 - az * q33
+	local best = max(s1, s2, s3, s4, s5, s6)
+	if best > NEAR then return 0, best end
+
+	-- Edges against edges, each written out as in "OBBTree" (Gottschalk, 1996).
+	local edge, ei, ej, el = -huge, 0, 0, 0
+	local function try(c, s, i, j)
+		local l = 1 - c * c
+		if l < 1e-4 then return end
+		l = sqrt(l)
+		s /= l
+		if s > edge then edge, ei, ej, el = s, i, j, l end
+	end
+	try(c11, abs(t3 * c21 - t2 * c31) - ay * q31 - az * q21 - by * q13 - bz * q12, 1, 1)
+	try(c12, abs(t3 * c22 - t2 * c32) - ay * q32 - az * q22 - bx * q13 - bz * q11, 1, 2)
+	try(c13, abs(t3 * c23 - t2 * c33) - ay * q33 - az * q23 - bx * q12 - by * q11, 1, 3)
+	try(c21, abs(t1 * c31 - t3 * c11) - ax * q31 - az * q11 - by * q23 - bz * q22, 2, 1)
+	try(c22, abs(t1 * c32 - t3 * c12) - ax * q32 - az * q12 - bx * q23 - bz * q21, 2, 2)
+	try(c23, abs(t1 * c33 - t3 * c13) - ax * q33 - az * q13 - bx * q22 - by * q21, 2, 3)
+	try(c31, abs(t2 * c11 - t1 * c21) - ax * q21 - ay * q11 - by * q33 - bz * q32, 3, 1)
+	try(c32, abs(t2 * c12 - t1 * c22) - ax * q22 - ay * q12 - bx * q33 - bz * q31, 3, 2)
+	try(c33, abs(t2 * c13 - t1 * c23) - ax * q23 - ay * q13 - bx * q32 - by * q31, 3, 3)
+	local apart = max(best, edge)
+	if not points or apart > NEAR then return 0, apart end
+
+	-- An edge only when it is clearly better. Two faces that are as good: the one that
+	-- looks up the most, so a crate slides over the joints of a floor of many blocks.
+	if edge > best + 0.02 then
+		local ux, uy, uz = a1, a4, a7
+		if ei == 2 then ux, uy, uz = a2, a5, a8 elseif ei == 3 then ux, uy, uz = a3, a6, a9 end
+		local wx, wy, wz = b1, b4, b7
+		if ej == 2 then wx, wy, wz = b2, b5, b8 elseif ej == 3 then wx, wy, wz = b3, b6, b9 end
+		local n1, n2, n3 = (uy * wz - uz * wy) / el, (uz * wx - ux * wz) / el, (ux * wy - uy * wx) / el
+		if n1 * dx + n2 * dy + n3 * dz < 0 then n1, n2, n3 = -n1, -n2, -n3 end
+		-- The middle of each edge, then the nearest points of the two lines.
+		local function side(h, c1, c2, c3) return (n1 * c1 + n2 * c2 + n3 * c3 > 0) and h or -h end
+		local p1, p2, p3 = ei == 1 and 0 or side(ax, a1, a4, a7), ei == 2 and 0 or side(ay, a2, a5, a8), ei == 3 and 0 or side(az, a3, a6, a9)
+		local r1, r2, r3 = ej == 1 and 0 or -side(bx, b1, b4, b7), ej == 2 and 0 or -side(by, b2, b5, b8), ej == 3 and 0 or -side(bz, b3, b6, b9)
+		local px, py, pz = a.x + a1 * p1 + a2 * p2 + a3 * p3, a.y + a4 * p1 + a5 * p2 + a6 * p3, a.z + a7 * p1 + a8 * p2 + a9 * p3
+		local rx, ry, rz = b.x + b1 * r1 + b2 * r2 + b3 * r3, b.y + b4 * r1 + b5 * r2 + b6 * r3, b.z + b7 * r1 + b8 * r2 + b9 * r3
+		local gx, gy, gz = rx - px, ry - py, rz - pz
+		local c = ux * wx + uy * wy + uz * wz
+		local gu, gw = gx * ux + gy * uy + gz * uz, gx * wx + gy * wy + gz * wz
+		local t = (gu - c * gw) / (1 - c * c)
+		local o = (c * gu - gw) / (1 - c * c)
+		px, py, pz, rx, ry, rz = px + ux * t, py + uy * t, pz + uz * t, rx + wx * o, ry + wy * o, rz + wz * o
+		PX[1], PY[1], PZ[1] = (px + rx) / 2, (py + ry) / 2, (pz + rz) / 2
+		GAP[1] = edge
+		nx, ny, nz = n1, n2, n3
+		return 1, apart
+	end
+	local axis, up = 0, -1
+	local floorOf = best > 0 and best - 0.08 or best - 0.03
+	if s1 >= floorOf and abs(a4) > up + 1e-3 then axis, up = 1, abs(a4) end
+	if s2 >= floorOf and abs(a5) > up + 1e-3 then axis, up = 2, abs(a5) end
+	if s3 >= floorOf and abs(a6) > up + 1e-3 then axis, up = 3, abs(a6) end
+	if s4 >= floorOf and abs(b4) > up + 1e-3 then axis, up = 4, abs(b4) end
+	if s5 >= floorOf and abs(b5) > up + 1e-3 then axis, up = 5, abs(b5) end
+	if s6 >= floorOf and abs(b6) > up + 1e-3 then axis, up = 6, abs(b6) end
+	if axis <= 3 then return faces(a, b, axis, (axis == 1 and t1 or axis == 2 and t2 or t3) < 0 and -1 or 1, false), apart end
+	return faces(b, a, axis - 3, (axis == 4 and e1 or axis == 5 and e2 or e3) > 0 and -1 or 1, true), apart
+end
+-- A ball `a` and a box `b`. `over`: the box came first.
+local function ballBox(a, b, over)
+	local dx, dy, dz, r = a.x - b.x, a.y - b.y, a.z - b.z, a.hx
+	local x, y, z = dx * b.a1 + dy * b.a4 + dz * b.a7, dx * b.a2 + dy * b.a5 + dz * b.a8, dx * b.a3 + dy * b.a6 + dz * b.a9
+	local cx, cy, cz = clamp(x, -b.hx, b.hx), clamp(y, -b.hy, b.hy), clamp(z, -b.hz, b.hz)
+	local ex, ey, ez = x - cx, y - cy, z - cz
+	local far = sqrt(ex * ex + ey * ey + ez * ez)
+	if far - r > NEAR then return 0, far - r end
+	if far > 1e-6 then ex, ey, ez = ex / far, ey / far, ez / far
+	else
+		-- The middle of the ball is in the box: out by the nearest face.
+		local gx, gy, gz = b.hx - abs(x), b.hy - abs(y), b.hz - abs(z)
+		if gy <= gx and gy <= gz then ex, ey, ez, far = 0, y < 0 and -1 or 1, 0, -gy
+		elseif gx <= gz then ex, ey, ez, far = x < 0 and -1 or 1, 0, 0, -gx
+		else ex, ey, ez, far = 0, 0, z < 0 and -1 or 1, -gz end
+		cx, cy, cz = x - ex * far, y - ey * far, z - ez * far
+	end
+	local gap = far - r
+	local n1, n2, n3 = b.a1 * ex + b.a2 * ey + b.a3 * ez, b.a4 * ex + b.a5 * ey + b.a6 * ez, b.a7 * ex + b.a8 * ey + b.a9 * ez
+	PX[1], PY[1], PZ[1] = b.x + b.a1 * cx + b.a2 * cy + b.a3 * cz + n1 * gap / 2, b.y + b.a4 * cx + b.a5 * cy + b.a6 * cz + n2 * gap / 2,
+		b.z + b.a7 * cx + b.a8 * cy + b.a9 * cz + n3 * gap / 2
+	GAP[1] = gap
+	if over then nx, ny, nz = n1, n2, n3 else nx, ny, nz = -n1, -n2, -n3 end
+	return 1, gap
+end
+local function meet(a, b, points)
+	if a.ball and b.ball then
+		local dx, dy, dz = b.x - a.x, b.y - a.y, b.z - a.z
+		local far = sqrt(dx * dx + dy * dy + dz * dz)
+		local gap = far - a.hx - b.hx
+		if gap > NEAR then return 0, gap end
+		if far < 1e-6 then nx, ny, nz = 0, 1, 0 else nx, ny, nz = dx / far, dy / far, dz / far end
+		local r = a.hx + gap / 2
+		PX[1], PY[1], PZ[1], GAP[1] = a.x + nx * r, a.y + ny * r, a.z + nz * r, gap
+		return 1, gap
+	end
+	if a.ball then return ballBox(a, b, false) end
+	if b.ball then return ballBox(b, a, true) end
+	return boxes(a, b, points)
+end
+-- How far apart two shapes are, below zero when they overlap.
+function solids.apart(a, b) return (select(2, meet(a, b, false))) end
+
+-- The moment, from 0 to 1, when `a` going along (dx, dy, dz) reaches `b`. nil: never, or
+-- they overlap already. A ball goes as the box around it.
+function solids.sweep(a, b, dx, dy, dz, less)
+	local b1, b2, b3, b4, b5, b6, b7, b8, b9 = b.a1, b.a2, b.a3, b.a4, b.a5, b.a6, b.a7, b.a8, b.a9
+	if b.ball then b1, b2, b3, b4, b5, b6, b7, b8, b9 = a.a1, a.a2, a.a3, a.a4, a.a5, a.a6, a.a7, a.a8, a.a9 end
+	local a1, a2, a3, a4, a5, a6, a7, a8, a9 = a.a1, a.a2, a.a3, a.a4, a.a5, a.a6, a.a7, a.a8, a.a9
+	if a.ball then a1, a2, a3, a4, a5, a6, a7, a8, a9 = b1, b2, b3, b4, b5, b6, b7, b8, b9 end
+	local gx, gy, gz = b.x - a.x, b.y - a.y, b.z - a.z
+	local ax, ay, az, bx, by, bz = max(a.hx - less, 0), max(a.hy - less, 0), max(a.hz - less, 0), b.hx, b.hy, b.hz
+	local enter, leave = -huge, huge
+	local function along(x, y, z)
+		local m = x * x + y * y + z * z
+		if m < 1e-4 then return true end
+		local r = ax * abs(x * a1 + y * a4 + z * a7) + ay * abs(x * a2 + y * a5 + z * a8) + az * abs(x * a3 + y * a6 + z * a9)
+			+ bx * abs(x * b1 + y * b4 + z * b7) + by * abs(x * b2 + y * b5 + z * b8) + bz * abs(x * b3 + y * b6 + z * b9)
+		local s, v = gx * x + gy * y + gz * z, dx * x + dy * y + dz * z
+		if abs(v) < 1e-9 then return abs(s) < r end
+		local t0, t1 = (s - r) / v, (s + r) / v
+		if t0 > t1 then t0, t1 = t1, t0 end
+		enter, leave = max(enter, t0), min(leave, t1)
+		return enter < leave and enter <= 1 and leave > 0
+	end
+	if not (along(a1, a4, a7) and along(a2, a5, a8) and along(a3, a6, a9) and along(b1, b4, b7) and along(b2, b5, b8) and along(b3, b6, b9)) then return nil end
+	for i = 1, 3 do
+		local x, y, z = a1, a4, a7
+		if i == 2 then x, y, z = a2, a5, a8 elseif i == 3 then x, y, z = a3, a6, a9 end
+		if not (along(y * b7 - z * b4, z * b1 - x * b7, x * b4 - y * b1) and along(y * b8 - z * b5, z * b2 - x * b8, x * b5 - y * b2)
+			and along(y * b9 - z * b6, z * b3 - x * b9, x * b6 - y * b3)) then return nil end
+	end
+	return enter >= 0 and enter or nil
+end
+
+-- The points of two shapes, ready for the solver. What held them at the last image is
+-- kept where the same corner or edge still touches. Gives false without any point.
+function solids.touch(c)
+	local a, b = c.a, c.b
+	local n, gap = meet(a, b, true)
+	c.gap = gap
+	if n == 0 then
+		c.n = 0
+		return false
+	end
+	local A, B = c.A, c.B
+	local im = A.im + B.im
+	local ax, ay, az, bx, by, bz = A.x, A.y, A.z, B.x, B.y, B.z
+	local a1, a2, a3, a4, a5, a6 = A.i1, A.i2, A.i3, A.i4, A.i5, A.i6
+	local b1, b2, b3, b4, b5, b6 = B.i1, B.i2, B.i3, B.i4, B.i5, B.i6
+	local list, old = c.spare, c.points
+	local many = c.n
+	local mx, my, mz = 0, 0, 0
+	for k = 1, n do
+		local p = list[k]
+		local px, py, pz, s = PX[k], PY[k], PZ[k], GAP[k]
+		mx, my, mz = mx + px, my + py, mz + pz
+		local rx, ry, rz = px - ax, py - ay, pz - az
+		local qx, qy, qz = px - bx, py - by, pz - bz
+		-- The nearest point of the last image, a fifth of a stud away at most. The corners
+		-- themselves are no help: two equal boxes in a pile change them at every image.
+		local push, best, from = 0, SAME, nil
+		for j = 1, many do
+			local o = old[j]
+			if not o.taken then
+				local x, y, z = o.rx - rx, o.ry - ry, o.rz - rz
+				local d = x * x + y * y + z * z
+				if d < best then best, from = d, o end
+			end
+		end
+		if from then push, from.taken = from.push, true end
+		local ux, uy, uz = ry * nz - rz * ny, rz * nx - rx * nz, rx * ny - ry * nx
+		local wx, wy, wz = qy * nz - qz * ny, qz * nx - qx * nz, qx * ny - qy * nx
+		-- How an impulse along the normal turns each body.
+		local gx, gy, gz = a1 * ux + a2 * uy + a3 * uz, a2 * ux + a4 * uy + a5 * uz, a3 * ux + a5 * uy + a6 * uz
+		local hx, hy, hz = b1 * wx + b2 * wy + b3 * wz, b2 * wx + b4 * wy + b5 * wz, b3 * wx + b5 * wy + b6 * wz
+		p.ux, p.uy, p.uz, p.wx, p.wy, p.wz, p.gx, p.gy, p.gz, p.hx, p.hy, p.hz = ux, uy, uz, wx, wy, wz, gx, gy, gz, hx, hy, hz
+		p.mass = 1 / (im + gx * ux + gy * uy + gz * uz + hx * wx + hy * wy + hz * wz)
+		p.push, p.gap, p.s, p.most, p.px, p.py, p.pz, p.rx, p.ry, p.rz, p.taken = push, s, s, 0, px, py, pz, rx, ry, rz, false
+		p.speed = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny + (B.vz - A.vz) * nz + wx * B.wx + wy * B.wy + wz * B.wz - ux * A.wx - uy * A.wy - uz * A.wz
+	end
+	c.points, c.spare, c.n = list, old, n
+	c.rounds = ROUNDS
+	mx, my, mz = mx / n, my / n, mz / n
+	c.nx, c.ny, c.nz = nx, ny, nz
+	-- Friction is one push at the middle of the points, and one turn around the normal.
+	local ox, oy, oz
+	if abs(nx) < 0.6 then
+		local m = sqrt(ny * ny + nz * nz)
+		ox, oy, oz = 0, nz / m, -ny / m
+	else
+		local m = sqrt(nx * nx + nz * nz)
+		ox, oy, oz = -nz / m, 0, nx / m
+	end
+	local lx, ly, lz = ny * oz - nz * oy, nz * ox - nx * oz, nx * oy - ny * ox
+	c.ox, c.oy, c.oz, c.lx, c.ly, c.lz = ox, oy, oz, lx, ly, lz
+	local rx, ry, rz, qx, qy, qz = mx - ax, my - ay, mz - az, mx - bx, my - by, mz - bz
+	c.rx, c.ry, c.rz, c.qx, c.qy, c.qz = rx, ry, rz, qx, qy, qz
+	local u1, u2, u3, v1, v2, v3 = ry * oz - rz * oy, rz * ox - rx * oz, rx * oy - ry * ox, ry * lz - rz * ly, rz * lx - rx * lz, rx * ly - ry * lx
+	local w1, w2, w3, x1, x2, x3 = qy * oz - qz * oy, qz * ox - qx * oz, qx * oy - qy * ox, qy * lz - qz * ly, qz * lx - qx * lz, qx * ly - qy * lx
+	local g1, g2, g3 = a1 * u1 + a2 * u2 + a3 * u3, a2 * u1 + a4 * u2 + a5 * u3, a3 * u1 + a5 * u2 + a6 * u3
+	local h1, h2, h3 = b1 * w1 + b2 * w2 + b3 * w3, b2 * w1 + b4 * w2 + b5 * w3, b3 * w1 + b5 * w2 + b6 * w3
+	local k11 = im + g1 * u1 + g2 * u2 + g3 * u3 + h1 * w1 + h2 * w2 + h3 * w3
+	local k12 = g1 * v1 + g2 * v2 + g3 * v3 + h1 * x1 + h2 * x2 + h3 * x3
+	g1, g2, g3 = a1 * v1 + a2 * v2 + a3 * v3, a2 * v1 + a4 * v2 + a5 * v3, a3 * v1 + a5 * v2 + a6 * v3
+	h1, h2, h3 = b1 * x1 + b2 * x2 + b3 * x3, b2 * x1 + b4 * x2 + b5 * x3, b3 * x1 + b5 * x2 + b6 * x3
+	local k22 = im + g1 * v1 + g2 * v2 + g3 * v3 + h1 * x1 + h2 * x2 + h3 * x3
+	local d = k11 * k22 - k12 * k12
+	d = d > 0 and 1 / d or 0
+	c.k11, c.k12, c.k22 = k22 * d, -k12 * d, k11 * d
+	a1, a2, a3, a4, a5, a6 = a1 + b1, a2 + b2, a3 + b3, a4 + b4, a5 + b5, a6 + b6
+	local t = nx * (a1 * nx + a2 * ny + a3 * nz) + ny * (a2 * nx + a4 * ny + a5 * nz) + nz * (a3 * nx + a5 * ny + a6 * nz)
+	c.twistMass = t > 0 and 1 / t or 0
+	for k = 1, n do
+		local p = list[k]
+		local x, y, z = p.px - mx, p.py - my, p.pz - mz
+		p.arm = sqrt(x * x + y * y + z * z)
+	end
+	-- Friction of the last image, along the new directions. A belt: a fixed shape with a speed.
+	local fx, fy, fz = c.fx, c.fy, c.fz
+	c.f1, c.f2 = fx * ox + fy * oy + fz * oz, fx * lx + fy * ly + fz * lz
+	local s1, s2, s3 = 0, 0, 0
+	if a.belt then
+		local p, q, r = mx - a.x, my - a.y, mz - a.z
+		s1, s2, s3 = -(a.bx + a.by2 * r - a.bz2 * q), -(a.by + a.bz2 * p - a.bx2 * r), -(a.bz + a.bx2 * q - a.by2 * p)
+	end
+	if b.belt then
+		local p, q, r = mx - b.x, my - b.y, mz - b.z
+		s1, s2, s3 = s1 + b.bx + b.by2 * r - b.bz2 * q, s2 + b.by + b.bz2 * p - b.bx2 * r, s3 + b.bz + b.bx2 * q - b.by2 * p
+	end
+	c.b1, c.b2 = s1 * ox + s2 * oy + s3 * oz, s1 * lx + s2 * ly + s3 * lz
+	return true
+end
+
+-- Add what one contact holds to the speeds of its two bodies.
+local function apply(c, push)
+	local A, B, n1, n2, n3 = c.A, c.B, c.nx, c.ny, c.nz
+	local f1, f2, twist = c.f1, c.f2, c.twist
+	local fx, fy, fz = f1 * c.ox + f2 * c.lx, f1 * c.oy + f2 * c.ly, f1 * c.oz + f2 * c.lz
+	local sum, wax, way, waz, wbx, wby, wbz = 0, A.wx, A.wy, A.wz, B.wx, B.wy, B.wz
+	for k = 1, c.n do
+		local p = c.points[k]
+		local j = p.push
+		sum += j
+		wax, way, waz, wbx, wby, wbz = wax - p.gx * j, way - p.gy * j, waz - p.gz * j, wbx + p.hx * j, wby + p.hy * j, wbz + p.hz * j
+	end
+	local x, y, z = fx + n1 * sum, fy + n2 * sum, fz + n3 * sum
+	if A.im > 0 then
+		local tx, ty, tz = c.ry * fz - c.rz * fy + n1 * twist, c.rz * fx - c.rx * fz + n2 * twist, c.rx * fy - c.ry * fx + n3 * twist
+		A.vx, A.vy, A.vz = A.vx - x * A.im, A.vy - y * A.im, A.vz - z * A.im
+		A.wx, A.wy, A.wz = wax - A.i1 * tx - A.i2 * ty - A.i3 * tz, way - A.i2 * tx - A.i4 * ty - A.i5 * tz, waz - A.i3 * tx - A.i5 * ty - A.i6 * tz
+	end
+	if B.im > 0 then
+		local tx, ty, tz = c.qy * fz - c.qz * fy + n1 * twist, c.qz * fx - c.qx * fz + n2 * twist, c.qx * fy - c.qy * fx + n3 * twist
+		B.vx, B.vy, B.vz = B.vx + x * B.im, B.vy + y * B.im, B.vz + z * B.im
+		B.wx, B.wy, B.wz = wbx + B.i1 * tx + B.i2 * ty + B.i3 * tz, wby + B.i2 * tx + B.i4 * ty + B.i5 * tz, wbz + B.i3 * tx + B.i5 * ty + B.i6 * tz
+	end
+end
+-- One turn of the solver for one contact. `soft`: also push apart what overlaps.
+-- Without it, take back the speed that this push gave, then rub.
+local function hold(c, soft, back, rate, massive, kept)
+	local A, B, n1, n2, n3 = c.A, c.B, c.nx, c.ny, c.nz
+	local ia, ib = A.im, B.im
+	local vx, vy, vz = B.vx - A.vx, B.vy - A.vy, B.vz - A.vz
+	local wax, way, waz, wbx, wby, wbz = A.wx, A.wy, A.wz, B.wx, B.wy, B.wz
+	local vn = n1 * vx + n2 * vy + n3 * vz
+	local sum, total, twists = 0, 0, 0
+	for _ = 1, c.rounds do
+		for k = 1, c.n do
+			local p = c.points[k]
+			local ux, uy, uz, wx, wy, wz = p.ux, p.uy, p.uz, p.wx, p.wy, p.wz
+			local speed = vn + wx * wbx + wy * wby + wz * wbz - ux * wax - uy * way - uz * waz
+			local s, old, new = p.s, p.push, nil
+			if s > 0 then new = old - p.mass * (speed + s * back)
+			elseif soft then new = old - p.mass * (massive * speed + max(rate * s, -PUSH)) - kept * old
+			else new = old - p.mass * speed end
+			if new < 0 then new = 0 end
+			local j = new - old
+			p.push = new
+			if new > p.most then p.most = new end
+			sum += j
+			vn += (ia + ib) * j
+			wax, way, waz, wbx, wby, wbz = wax - p.gx * j, way - p.gy * j, waz - p.gz * j, wbx + p.hx * j, wby + p.hy * j, wbz + p.hz * j
+		end
+	end
+	for k = 1, c.n do
+		local p = c.points[k]
+		total += p.push
+		twists += p.arm * p.push
+	end
+	local x, y, z = n1 * sum, n2 * sum, n3 * sum
+	if not soft then
+		-- Turning on the spot, then sliding.
+		local most = c.friction * twists
+		local old = c.twist
+		local new = clamp(old - c.twistMass * (n1 * (wbx - wax) + n2 * (wby - way) + n3 * (wbz - waz)), -most, most)
+		c.twist = new
+		local j = new - old
+		local tx, ty, tz = n1 * j, n2 * j, n3 * j
+		wax, way, waz = wax - A.i1 * tx - A.i2 * ty - A.i3 * tz, way - A.i2 * tx - A.i4 * ty - A.i5 * tz, waz - A.i3 * tx - A.i5 * ty - A.i6 * tz
+		wbx, wby, wbz = wbx + B.i1 * tx + B.i2 * ty + B.i3 * tz, wby + B.i2 * tx + B.i4 * ty + B.i5 * tz, wbz + B.i3 * tx + B.i5 * ty + B.i6 * tz
+		local rx, ry, rz, qx, qy, qz = c.rx, c.ry, c.rz, c.qx, c.qy, c.qz
+		local sx = vx + wby * qz - wbz * qy - way * rz + waz * ry
+		local sy = vy + wbz * qx - wbx * qz - waz * rx + wax * rz
+		local sz = vz + wbx * qy - wby * qx - wax * ry + way * rx
+		local s1, s2 = sx * c.ox + sy * c.oy + sz * c.oz + c.b1, sx * c.lx + sy * c.ly + sz * c.lz + c.b2
+		local f1, f2 = c.f1 - c.k11 * s1 - c.k12 * s2, c.f2 - c.k12 * s1 - c.k22 * s2
+		most = c.friction * total
+		local long = sqrt(f1 * f1 + f2 * f2)
+		if long > most then f1, f2 = f1 * most / long, f2 * most / long end
+		local d1, d2 = f1 - c.f1, f2 - c.f2
+		c.f1, c.f2 = f1, f2
+		local fx, fy, fz = d1 * c.ox + d2 * c.lx, d1 * c.oy + d2 * c.ly, d1 * c.oz + d2 * c.lz
+		x, y, z = x + fx, y + fy, z + fz
+		tx, ty, tz = ry * fz - rz * fy, rz * fx - rx * fz, rx * fy - ry * fx
+		wax, way, waz = wax - A.i1 * tx - A.i2 * ty - A.i3 * tz, way - A.i2 * tx - A.i4 * ty - A.i5 * tz, waz - A.i3 * tx - A.i5 * ty - A.i6 * tz
+		tx, ty, tz = qy * fz - qz * fy, qz * fx - qx * fz, qx * fy - qy * fx
+		wbx, wby, wbz = wbx + B.i1 * tx + B.i2 * ty + B.i3 * tz, wby + B.i2 * tx + B.i4 * ty + B.i5 * tz, wbz + B.i3 * tx + B.i5 * ty + B.i6 * tz
+	end
+	if ia > 0 then A.vx, A.vy, A.vz, A.wx, A.wy, A.wz = A.vx - x * ia, A.vy - y * ia, A.vz - z * ia, wax, way, waz end
+	if ib > 0 then B.vx, B.vy, B.vz, B.wx, B.wy, B.wz = B.vx + x * ib, B.vy + y * ib, B.vz + z * ib, wbx, wby, wbz end
+end
+-- How a soft contact gives way: a spring of `hertz`, damped by `damping`, for h seconds.
+local function softness(hertz, damping, h)
+	local omega = 2 * math.pi * hertz
+	local a1 = 2 * damping + h * omega
+	local a2 = h * omega * a1
+	local a3 = 1 / (1 + a2)
+	return omega / a1 * a2 * a3, a2 * a3, a3
+end
+
+-- Move these bodies for `turns` times h seconds, with these contacts.
+function solids.solve(bodies, contacts, h, turns, gravity)
+	local back = 1 / h
+	local hertz = min(30, back / 8)
+	local r1, m1, k1 = softness(hertz, 10, h)
+	local r2, m2, k2 = softness(hertz * 2, 5, h)
+	-- What nothing holds: all its turns at once, the same sum.
+	for _, c in contacts do c.A.held, c.B.held = true, true end
+	local busy, long = {}, h * turns
+	for _, b in bodies do
+		b.tx, b.ty, b.tz = b.wx * long, b.wy * long, b.wz * long
+		b.px, b.py, b.pz = b.vx * long, b.vy * long - gravity * h * h * turns * (turns + 1) / 2, b.vz * long
+		if b.held then
+			b.held, b.px, b.py, b.pz, b.tx, b.ty, b.tz = nil, 0, 0, 0, 0, 0, 0
+			table.insert(busy, b)
+		else b.vy -= gravity * long end
+	end
+	if #busy == 0 then return end
+	bodies = busy
+	for turn = 1, turns do
+		for _, b in bodies do b.vy -= gravity * h end
+		for _, c in contacts do apply(c) end
+		for _, c in contacts do
+			-- Against what never moves: stiffer, so that nothing sinks in the ground.
+			if c.A.im == 0 or c.B.im == 0 then hold(c, true, back, r2, m2, k2) else hold(c, true, back, r1, m1, k1) end
+		end
+		for _, b in bodies do
+			b.px, b.py, b.pz = b.px + b.vx * h, b.py + b.vy * h, b.pz + b.vz * h
+			b.tx, b.ty, b.tz = b.tx + b.wx * h, b.ty + b.wy * h, b.tz + b.wz * h
+		end
+		for _, c in contacts do
+			local A, B, n1, n2, n3 = c.A, c.B, c.nx, c.ny, c.nz
+			local far = (B.px - A.px) * n1 + (B.py - A.py) * n2 + (B.pz - A.pz) * n3
+			for k = 1, c.n do
+				local p = c.points[k]
+				p.s = p.gap + far + p.wx * B.tx + p.wy * B.ty + p.wz * B.tz - p.ux * A.tx - p.uy * A.ty - p.uz * A.tz
+			end
+			hold(c, false, back)
+		end
+	end
+	-- What bounces leaves with a part of the speed with which it came. Several turns,
+	-- or the first corner of a box would take the whole blow and make it spin.
+	local springy = {}
+	for _, c in contacts do
+		if c.bounce > 0 then for k = 1, c.n do if c.points[k].speed < -BOUNCE and c.points[k].most > 0 then table.insert(springy, c) break end end end
+	end
+	for _ = 1, 10 do
+		for _, c in springy do
+			local A, B, n1, n2, n3 = c.A, c.B, c.nx, c.ny, c.nz
+			for k = 1, c.n do
+				local p = c.points[k]
+				if p.speed > -BOUNCE or p.most == 0 then continue end
+				local speed = (B.vx - A.vx) * n1 + (B.vy - A.vy) * n2 + (B.vz - A.vz) * n3 + p.wx * B.wx + p.wy * B.wy + p.wz * B.wz - p.ux * A.wx - p.uy * A.wy - p.uz * A.wz
+				local new = max(p.push - p.mass * (speed + c.bounce * p.speed) * 0.5, 0)
+				local j = new - p.push
+				p.push = new
+				if A.im > 0 then
+					local i = j * A.im
+					A.vx, A.vy, A.vz, A.wx, A.wy, A.wz = A.vx - n1 * i, A.vy - n2 * i, A.vz - n3 * i, A.wx - p.gx * j, A.wy - p.gy * j, A.wz - p.gz * j
+				end
+				if B.im > 0 then
+					local i = j * B.im
+					B.vx, B.vy, B.vz, B.wx, B.wy, B.wz = B.vx + n1 * i, B.vy + n2 * i, B.vz + n3 * i, B.wx + p.hx * j, B.wy + p.hy * j, B.wz + p.hz * j
+				end
+			end
+		end
+	end
+	for _, c in contacts do
+		c.fx, c.fy, c.fz = c.f1 * c.ox + c.f2 * c.lx, c.f1 * c.oy + c.f2 * c.ly, c.f1 * c.oz + c.f2 * c.lz
+	end
+end
+-- Put a body at the end of its move, or at a part `t` of it.
+function solids.advance(b, t)
+	b.x, b.y, b.z = b.x + b.px * t, b.y + b.py * t, b.z + b.pz * t
+	local tx, ty, tz = b.tx * t, b.ty * t, b.tz * t
+	local angle = sqrt(tx * tx + ty * ty + tz * tz)
+	if angle > 1e-9 then
+		local s, w = math.sin(angle / 2) / angle, math.cos(angle / 2)
+		local x, y, z = tx * s, ty * s, tz * s
+		local qx, qy, qz, qw = b.qx, b.qy, b.qz, b.qw
+		qx, qy, qz, qw = w * qx + x * qw + y * qz - z * qy, w * qy + y * qw + z * qx - x * qz, w * qz + z * qw + x * qy - y * qx, w * qw - x * qx - y * qy - z * qz
+		local m = sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+		b.qx, b.qy, b.qz, b.qw = qx / m, qy / m, qz / m, qw / m
+		solids.turned(b)
+	end
+end
+-- Two shapes that may meet, before any point.
+function solids.contact(a, b, A, B)
+	local function point() return { push = 0, taken = false, rx = 0, ry = 0, rz = 0 } end
+	return { a = a, b = b, A = A, B = B, n = 0, points = { point(), point(), point(), point() }, spare = { point(), point(), point(), point() },
+		fx = 0, fy = 0, fz = 0, f1 = 0, f2 = 0, twist = 0, friction = 0, bounce = 0, gap = huge, on = false, image = 0 }
+end
+-- Is this body slow enough to sleep one day? `dt` seconds more.
+function solids.tire(b, dt)
+	local w2 = b.wx * b.wx + b.wy * b.wy + b.wz * b.wz
+	if b.vx * b.vx + b.vy * b.vy + b.vz * b.vz < SLOW * SLOW and w2 * b.reach * b.reach < SLOW_TURN * SLOW_TURN then b.slow += dt else b.slow = 0 end
+	return b.slow >= REST - 1e-6
+end
+end)()
+"##
