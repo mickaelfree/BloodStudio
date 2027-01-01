@@ -1,0 +1,294 @@
+//! luau
+// Kit quetes: what each player has to do, and the rewards. The client only sends
+// the Id of a quest whose reward it wants; what was done is counted here.
+//
+//   let Quetes = require(game.GetService("ServerScriptService").Quetes)
+//   Quetes.progress(player, "dance", 1)            one more for the quests of Kind "dance"
+//   Quetes.progress(player, "dance", 1, "Salsa")   and for those with What: "Salsa"
+//   Quetes.value(player, "First_money")            how far, or nil for an unknown quest
+//   Quetes.on_take({ player, quest => … })         after each reward
+namespace quetes
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.QuetesSettings)
+    let Money = require(ReplicatedStorage.MonnaieSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Quetes = Table {}
+    // Id → its quest, and the quests of each list, in order.
+    let quests = Table {}
+    let lists = Table { Now: Table {}, Days: Table {}, Ever: Table {} }
+    let listeners = Table {}
+    // Kind → how many the player already has, for what can be bought only once.
+    let owned = Table {}
+    // Players whose screen must be told something.
+    let late = Table {}
+
+    // Progress and Taken hold the Ids of the three lists. Day: the day of the quests
+    // of the day. Visit: the last day that was counted.
+    Sauvegarde.add("Quetes", Table { Progress: Table {}, Taken: Table {}, Day: 0, Visit: 0 })
+
+    // Another kit of this game, or nil.
+    fn other(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { found } else { () }
+    }
+    let asks = Table {
+        harvest: other("Recolte"), defeat: other("Ennemis"), zone: other("Zones"), rebirth: other("Rebirth"),
+        buy: other("Boutique") || other("Ameliorations"),
+        earn: true, visit: true,
+    }
+    let own_kinds = ["harvest", "defeat", "zone", "rebirth", "buy"]
+
+    // What is wrong with this quest, or nil.
+    fn mistake(quest, list) {
+        if typeof(quest) != "table" || typeof(quest.Id) != "string" || !string.match(quest.Id, "^[%w_]+$") || luau.len(quest.Id) > 40 { return "each quest needs an Id, with letters, digits and _ only" }
+        if quests[quest.Id] { return "two quests have the Id ${quest.Id}" }
+        if typeof(quest.Kind) != "string" { return "${quest.Id} needs a Kind" }
+        if !Demandes.whole(quest.Count, 1, 1000000000000) { return "the Count of ${quest.Id} must be a whole number above 0" }
+        if !Demandes.whole(quest.Reward, 0, 1000000000000) { return "the Reward of ${quest.Id} must be a whole number" }
+        if !Monnaie.known(quest.Money) { return "${quest.Id} gives ${quest.Money}, which is not in MonnaieSettings" }
+        if quest.Kind == "earn" && !Monnaie.known(quest.What) { return "${quest.Id} counts ${quest.What}, which is not in MonnaieSettings" }
+        // A zone opens once: the next day, nobody could do it.
+        if list == "Days" && quest.Kind == "zone" { return "${quest.Id} cannot be a quest of the day: a zone opens only once" }
+        return ()
+    }
+
+    for (_, list) in ["Now", "Days", "Ever"] {
+        for (_, quest) in if typeof(Settings[list]) == "table" { Settings[list] } else { Table {} } {
+            let why = mistake(quest, list)
+            if why {
+                warn("QuetesSettings: ${why}")
+            } else if asks[quest.Kind] || !table.find(own_kinds, quest.Kind) {
+                let mine = table.clone(quest)
+                mine.list = list
+                if mine.Kind == "earn" { mine.What = mine.What || Money.Name }
+                quests[mine.Id] = mine
+                table.insert(lists[list], mine)
+            }
+        }
+    }
+
+    fn at_once(name) {
+        let count = Demandes.whole(Settings[name], 1, 100)
+        if !count { warn("QuetesSettings: ${name} must be a whole number from 1 to 100; 3 is used") }
+        return count || 3
+    }
+    let now_count = at_once("NowAtOnce")
+    let day_count = math.min(at_once("DaysAtOnce"), luau.len(lists.Days))
+
+    fn clock() {
+        return os.time() - Settings.HourOffset * 3600
+    }
+
+    fn today() {
+        return luau.idiv(clock(), 86400)
+    }
+
+    // The quests this player can do now, in order.
+    fn active(saved) {
+        let out = Table {}
+        for (_, quest) in lists.Now {
+            if luau.len(out) < now_count && !saved.Taken[quest.Id] { table.insert(out, quest) }
+        }
+        for i in 1..=day_count {
+            table.insert(out, lists.Days[(saved.Day * day_count + i - 1) % luau.len(lists.Days) + 1])
+        }
+        for (_, quest) in lists.Ever { table.insert(out, quest) }
+        return out
+    }
+
+    // How far the player is. A shoe or a zone that is already there counts too.
+    fn measure(player, saved, quest) {
+        let value = saved.Progress[quest.Id] || 0
+        if quest.list != "Days" && owned[quest.Kind] { value = math.max(value, owned[quest.Kind](player, quest.What)) }
+        value = math.min(value, quest.Count)
+        if value > 0 { saved.Progress[quest.Id] = value }
+        return value
+    }
+
+    let changed = Instance.new("RemoteEvent")
+    changed.Name = "QuetesList"
+    changed.Parent = ReplicatedStorage
+
+    fn tell(player) {
+        late[player] = ()
+        let saved = Sauvegarde.get(player, "Quetes")
+        if !saved { return }
+        let out = Table {}
+        for (_, quest) in active(saved) {
+            table.insert(out, Table {
+                Id: quest.Id, Name: tostring(quest.Name || quest.Id), List: quest.list, Count: quest.Count, Reward: quest.Reward, Money: quest.Money,
+                Value: measure(player, saved, quest), Taken: saved.Taken[quest.Id] == true,
+            })
+        }
+        changed.FireClient(player, out)
+    }
+
+    // Once per step, however much happened in it.
+    fn show(player) {
+        if late[player] { return }
+        late[player] = true
+        task.defer(tell, player)
+    }
+
+    fn give(player, saved, quest) {
+        saved.Taken[quest.Id] = true
+        Monnaie.give(player, quest.Reward, quest.Money)
+        for (_, f) in listeners { task.spawn(f, player, quest) }
+    }
+
+    fn Quetes.progress(player, kind, amount, what) {
+        let saved = Sauvegarde.get(player, "Quetes")
+        let more = Demandes.whole(amount, 1, 1000000000000)
+        if !saved || !more { return false }
+        for (_, quest) in active(saved) {
+            if quest.Kind == kind && (quest.What == () || quest.What == what) && !saved.Taken[quest.Id] {
+                // Without `measure`, which already counts what was just bought.
+                saved.Progress[quest.Id] = math.min((saved.Progress[quest.Id] || 0) + more, quest.Count)
+            }
+        }
+        show(player)
+        return true
+    }
+
+    fn Quetes.value(player, id) {
+        let saved = Sauvegarde.get(player, "Quetes")
+        let quest = quests[id]
+        return if saved && quest { measure(player, saved, quest) } else { () }
+    }
+
+    fn Quetes.on_take(f) {
+        table.insert(listeners, f)
+    }
+
+    // A new day: what was done is paid, then the quests of the day start again. A
+    // clock that goes back changes nothing.
+    fn wake(player) {
+        let saved = Sauvegarde.get(player, "Quetes")
+        if !saved { return }
+        let day = today()
+        if day > saved.Day {
+            for (_, quest) in active(saved) {
+                if quest.list == "Days" && !saved.Taken[quest.Id] && measure(player, saved, quest) >= quest.Count { give(player, saved, quest) }
+            }
+            for (_, quest) in lists.Days {
+                saved.Progress[quest.Id] = ()
+                saved.Taken[quest.Id] = ()
+            }
+            saved.Day = day
+        }
+        if day > saved.Visit {
+            saved.Visit = day
+            Quetes.progress(player, "visit", 1)
+        }
+        show(player)
+    }
+
+    fn take(player, wanted) {
+        if !Demandes.allow(player, "Quetes", 5) { return "failed" }
+        let id = Demandes.word(wanted, 40)
+        let quest = id && quests[id]
+        let saved = Sauvegarde.get(player, "Quetes")
+        if !saved || !quest || saved.Taken[id] || !table.find(active(saved), quest) { return "failed" }
+        if measure(player, saved, quest) < quest.Count { return "early" }
+        // Nothing waits between the two: both happen, or neither.
+        give(player, saved, quest)
+        show(player)
+        return "done"
+    }
+
+    // What the other kits say.
+    if asks.harvest {
+        let Recolte = require(asks.harvest)
+        Recolte.on_break({ player, kind => Quetes.progress(player, "harvest", 1, kind) })
+    }
+    if asks.defeat {
+        let Ennemis = require(asks.defeat)
+        Ennemis.on_kill({ player, kind => Quetes.progress(player, "defeat", 1, kind) })
+    }
+    if asks.rebirth {
+        let Rebirth = require(asks.rebirth)
+        Rebirth.on_rebirth({ player => Quetes.progress(player, "rebirth", 1) })
+        owned.rebirth = { player => return Rebirth.count(player) }
+    }
+    if asks.zone {
+        let Zones = require(asks.zone)
+        let places = require(ReplicatedStorage.ZonesSettings)
+        Zones.on_open({ player, zone => Quetes.progress(player, "zone", 1, zone.Id) })
+        owned.zone = { player, what =>
+            if what { return if Zones.owns(player, what) { 1 } else { 0 } }
+            let count = 0
+            for (_, zone) in places.Zones {
+                if typeof(zone) == "table" && zone.Price != 0 && Zones.owns(player, zone.Id) { count += 1 }
+            }
+            return count
+        }
+    }
+    // Shops of this game: which Ids they sell, and how many of one the player has.
+    let shops = Table {}
+    let boutique = other("Boutique")
+    if boutique {
+        let Boutique = require(boutique)
+        Boutique.on_get({ player, item => Quetes.progress(player, "buy", 1, item.Id) })
+        table.insert(shops, Table { items: require(ReplicatedStorage.BoutiqueSettings).Items, count: { player, id => return Boutique.count(player, id) } })
+    }
+    let levels = other("Ameliorations")
+    if levels {
+        let Ameliorations = require(levels)
+        Ameliorations.on_buy({ player, item => Quetes.progress(player, "buy", 1, item.Id) })
+        table.insert(shops, Table { items: require(ReplicatedStorage.AmeliorationsSettings).Items, count: { player, id => return Ameliorations.level(player, id) } })
+    }
+    if luau.len(shops) > 0 {
+        owned.buy = { player, what =>
+            let count = 0
+            for (_, shop) in shops {
+                for (_, item) in shop.items {
+                    if typeof(item) == "table" && typeof(item.Id) == "string" && (!what || what == item.Id) { count += (shop.count)(player, item.Id) }
+                }
+            }
+            return count
+        }
+    }
+
+    // The amounts are attributes of the player: what goes up was won.
+    fn follow(player, name) {
+        let attribute = if name == Money.Name { "Money" } else { "Money_${name}" }
+        let before = Monnaie.amount(player, name) || 0
+        player.GetAttributeChangedSignal(attribute).Connect({ =>
+            let now = player.GetAttribute(attribute) || 0
+            let more = now - before
+            before = now
+            if more > 0 { Quetes.progress(player, "earn", more, name) }
+        })
+    }
+
+    let remote = Instance.new("RemoteFunction")
+    remote.Name = "QuetesTake"
+    remote.OnServerInvoke = take
+    remote.Parent = ReplicatedStorage
+
+    Sauvegarde.on_ready({ player =>
+        let names = Table {}
+        for (_, quest) in quests {
+            if quest.Kind == "earn" && !names[quest.What] {
+                names[quest.What] = true
+                follow(player, quest.What)
+            }
+        }
+        wake(player)
+    })
+    Players.PlayerRemoving.Connect({ player => late[player] = () })
+    task.spawn({ =>
+        while true {
+            // One second after the day changes.
+            task.wait(86401 - clock() % 86400)
+            for (_, player) in Players.GetPlayers() { wake(player) }
+        }
+    })
+    return Quetes
+}

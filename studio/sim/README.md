@@ -42,6 +42,7 @@ Pour un jeu existant seulement :
 ```
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
+open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
 buy Mia 501                           achète un produit ou un pass, sans payer
 reset Mia                             meurt et réapparaît
