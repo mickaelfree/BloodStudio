@@ -18,6 +18,7 @@ together=(robot judge find balance theme stats film ops mcp paint pixel replay r
 apart=(vm desk clip audio vfx pack proof)
 # A new tool: one word on a line of its own, here. One whose rights the one file cannot take goes in `apart`.
 together+=(
+  abime
   arret
   chemins
   code

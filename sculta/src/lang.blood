@@ -39,6 +39,8 @@ pub struct Machine {
     line: u64 = 0
     steps: u64 = 0
     depth: u64 = 0
+    // How many steps wait for the one that is being worked out.
+    waiting: u64 = 0
     rough: bool = false
     // Smallest distance between a circle and its sides, 0 for the count given.
     chord: f64 = 0.0
@@ -101,6 +103,8 @@ priv fn marked(move x: Value, key: u64) -> Value {
 priv struct Saved { values: Map<str,Value>, parts: Vec<Mesh>, last: str, unit: str }
 
 priv const MOST_STEPS: u64 = 400000
+// Steps that wait for each other: the stack of the program has an end.
+priv const MOST_WAITING: u64 = 120
 
 pub fn no(why: str) -> Wrong { Wrong { why: why.clone() } }
 
@@ -200,10 +204,15 @@ pub fn Machine.add(mut m: Machine, kind: Kind, text: str, move kids: Vec<u64>) -
 
 priv fn Machine.spanned(mut m: Machine, id: u64, from: u64) -> u64 { m.nodes[id].from = from; m.nodes[id].to = m.at; id }
 
+// One more value inside another.
+priv fn Machine.deeper(mut m: Machine) fails { Wrong } {
+    m.depth += 1
+    if m.depth > 60 { fail no("too many brackets or signs inside each other") }
+}
+
 // A chain: value | operation | operation. A line may start with the bar.
 pub fn Machine.chain(mut m: Machine) -> u64 fails { Wrong } {
-    m.depth += 1
-    if m.depth > 60 { fail no("too many brackets inside each other") }
+    m.deeper()?
     let left = m.piped()?
     if m.take("if") {
         let ask = m.either()?
@@ -241,7 +250,7 @@ pub fn Machine.both(mut m: Machine) -> u64 fails { Wrong } {
     a
 }
 pub fn Machine.compare(mut m: Machine) -> u64 fails { Wrong } {
-    if m.take("not") { let a = m.compare()?; return m.add(.Not, "", [a]) }
+    if m.take("not") { m.deeper()?; let a = m.compare()?; m.depth -= 1; return m.add(.Not, "", [a]) }
     let a = m.sum()?
     // 0 <= x < 5 asks both.
     let out = a
@@ -292,8 +301,8 @@ pub fn Machine.product(mut m: Machine) -> u64 fails { Wrong } {
     a
 }
 pub fn Machine.signed(mut m: Machine) -> u64 fails { Wrong } {
-    if m.take("-") { let a = m.signed()?; return m.add(.Minus, "", [a]) }
-    if m.take("+") { return m.signed()? }
+    if m.take("-") { m.deeper()?; let a = m.signed()?; m.depth -= 1; return m.add(.Minus, "", [a]) }
+    if m.take("+") { m.deeper()?; let a = m.signed()?; m.depth -= 1; return a }
     let a = m.atom()?
     while m.take("[") {
         // xs[i], or xs[from:to:step] with any of them left out.
@@ -312,7 +321,7 @@ pub fn Machine.signed(mut m: Machine) -> u64 fails { Wrong } {
         for p in parts { kids.push(if p == std.u64.MAX { none } else { p }) }
         a = m.add(.At, "slice", move kids)
     }
-    if m.take("**") { let b = m.signed()?; a = m.add(.Two, "**", [a, b]) }
+    if m.take("**") { m.deeper()?; let b = m.signed()?; m.depth -= 1; a = m.add(.Two, "**", [a, b]) }
     a
 }
 priv fn Machine.rule(mut m: Machine, move names: Vec<str>) -> u64 fails { Wrong } {
@@ -529,7 +538,40 @@ pub fn Machine.find(m: Machine, name: str) -> Option<Value> {
     m.values.get_cloned(name)
 }
 
+/// The value of a node. `1 + 1 + 1…` and `a | b | c…` lean on their left side:
+/// it is made first, then each sign in turn, without one waiting for another.
 pub fn Machine.run(mut m: Machine, id: u64) -> Value fails { Wrong } {
+    if m.waiting >= MOST_WAITING { fail no("too many steps inside each other: give a name to some of them") }
+    m.waiting += 1
+    let out = try m.run_along(id)
+    m.waiting -= 1
+    out?
+}
+
+priv fn Machine.run_along(mut m: Machine, id: u64) -> Value fails { Wrong } {
+    let (signs, first) = (Vec.new<u64>(), id)
+    while m.nodes[first].kind is .Two | .Pipe {
+        m.steps += 1
+        signs.push(first)
+        first = m.nodes[first].kids[0]
+    }
+    let a = m.worked_out(first)?
+    signs.reverse()
+    for at in signs {
+        let right = m.nodes[at].kids[1]
+        if m.nodes[at].kind == .Pipe { a = m.call(right, .Some(move a))?; continue }
+        let sign = m.nodes[at].text.clone()
+        if sign == "or" { if !truth(a) { a = m.run(right)? }; continue }
+        if sign == "and" { if truth(a) { a = m.run(right)? }; continue }
+        let b = m.run(right)?
+        // [1, 2] + [3, 4] follow each other; points add up.
+        if sign == "+" && m.nodes[m.nodes[at].kids[0]].text == "[" && m.nodes[right].text == "[" { if a is .List(x) { if b is .List(y) { let out = x.clone(); for i in y { out.push(i.clone()) }; a = .List(move out); continue } } }
+        a = two_values(sign, a, b)?
+    }
+    a
+}
+
+priv fn Machine.worked_out(mut m: Machine, id: u64) -> Value fails { Wrong } {
     m.steps += 1
     if m.steps > MOST_STEPS { fail no("this model takes too many steps") }
     let kind = m.nodes[id].kind
@@ -575,16 +617,6 @@ pub fn Machine.run(mut m: Machine, id: u64) -> Value fails { Wrong } {
             }
             .List(move out)
         }
-        .Two => {
-            let sign = m.nodes[id].text.clone()
-            let a = m.run(kids[0])?
-            if sign == "or" { return if truth(a) { a } else { m.run(kids[1])? } }
-            if sign == "and" { return if truth(a) { m.run(kids[1])? } else { a } }
-            let b = m.run(kids[1])?
-            // [1, 2] + [3, 4] follow each other; points add up.
-            if sign == "+" && m.nodes[kids[0]].text == "[" && m.nodes[kids[1]].text == "[" { if a is .List(x) { if b is .List(y) { let out = x.clone(); for i in y { out.push(i.clone()) }; return .List(move out) } } }
-            two_values(sign, a, b)?
-        }
         .Not => .Flag(!truth(m.run(kids[0])?)),
         .Minus => {
             let a = m.run(kids[0])?
@@ -626,10 +658,7 @@ pub fn Machine.run(mut m: Machine, id: u64) -> Value fails { Wrong } {
                 items[at.to_u64()].clone()
             } else { fail no("only a list has places") }
         }
-        .Pipe => {
-            let first = m.run(kids[0])?
-            m.call(kids[1], .Some(move first))?
-        }
+        .Two | .Pipe => m.run(id)?,
         .Call => m.call(id, .None)?,
     }
 }
