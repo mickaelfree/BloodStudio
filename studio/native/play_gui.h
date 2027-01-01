@@ -8,17 +8,19 @@
 
 static cairo_surface_t *gui_layer;
 static float gui_hover[GUI_NUMBERS];
-static bool gui_hovered;
+static bool gui_hovered, gui_far; // gui_far: a button of a screen of the world
 static double gui_x = -1, gui_y = -1;
 static GtkWidget *gui_view;
 
+// In points of the view.
+void bs_gui_point(double x, double y) { gui_x = x; gui_y = y; }
 static void gui_motion(GtkEventControllerMotion *c, double x, double y, gpointer data) {
     (void)c; (void)data;
-    gui_x = x; gui_y = y;
+    bs_gui_point(x, y);
 }
 static void gui_leave(GtkEventControllerMotion *c, gpointer data) {
     (void)c; (void)data;
-    gui_x = gui_y = -1;
+    bs_gui_point(-1, -1);
 }
 void bs_gui_listen(GtkWidget *view) {
     gui_view = view;
@@ -46,6 +48,11 @@ char *bs_gui_assets(void) {
     return g_build_filename(g_get_home_dir(), ".cache", "blood-studio", "assets", NULL);
 }
 
+static void gui_cursor(bool near, bool far) {
+    if (gui_view && (near || far) != (gui_hovered || gui_far)) gtk_widget_set_cursor_from_name(gui_view, near || far ? "pointer" : NULL);
+    gui_hovered = near; gui_far = far;
+}
+
 // The format is in PlayGui.picture. No bytes: nothing changed.
 void bs_gui_draw(const uint8_t *data, size_t size) {
     GuiBytes b = {data, size, false};
@@ -57,26 +64,16 @@ void bs_gui_draw(const uint8_t *data, size_t size) {
     bool over = gui_whole(&b) == 1;
     if (over) gui_numbers(&b, gui_hover, GUI_NUMBERS);
     over = over && !b.bad;
-    if (gui_view && over != gui_hovered) gtk_widget_set_cursor_from_name(gui_view, over ? "pointer" : NULL);
-    gui_hovered = over;
+    gui_cursor(over, gui_far);
 }
+// Its mark is in the picture of that screen.
+void bs_gui_far(int over) { gui_cursor(gui_hovered, over != 0); }
 // Puts the layer, then the mark of the pointer, over the 3D picture.
 void bs_gui_over(cairo_t *cr) {
     if (!gui_layer) return;
     cairo_save(cr);
     cairo_set_source_surface(cr, gui_layer, 0, 0);
     cairo_paint(cr);
-    if (gui_hovered) {
-        const float *n = gui_hover;
-        cairo_rectangle(cr, n[GUI_CLIP_X], n[GUI_CLIP_Y], n[GUI_CLIP_W], n[GUI_CLIP_H]);
-        cairo_clip(cr);
-        gui_path(cr, n[GUI_X], n[GUI_Y], n[GUI_W], n[GUI_H], n[GUI_RADIUS]);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
-        cairo_fill(cr);
-        gui_path(cr, n[GUI_X] + 1, n[GUI_Y] + 1, n[GUI_W] - 2, n[GUI_H] - 2, n[GUI_RADIUS] - 1);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
-        cairo_set_line_width(cr, 2);
-        cairo_stroke(cr);
-    }
+    if (gui_hovered) gui_mark(cr, gui_hover);
     cairo_restore(cr);
 }

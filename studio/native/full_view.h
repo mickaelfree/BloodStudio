@@ -240,7 +240,7 @@ static void full_line(GObject *source, GAsyncResult *result, gpointer data) {
         // More to show from the same eye. A play draws without end.
         const char *latest = v->next ? v->next : v->last;
         if (v != &full[FULL_PLAY] && latest) { g_autofree char *order = g_strdup(latest); full_draw(v, order); }
-    } else if (n >= 4 && (!strcmp(words[0], "canvas") || !strcmp(words[0], "pressed"))) {
+    } else if (n >= 4 && (!strcmp(words[0], "canvas") || !strcmp(words[0], "pressed") || !strcmp(words[0], "pointed"))) {
         if (!full_lines) full_lines = g_string_new(NULL);
         if (v == &full[FULL_PLAY] && full_lines->len < 1 << 20) g_string_append_printf(full_lines, "%s\n", line);
     } else if (n >= 2 && !strcmp(words[0], "wants")) {

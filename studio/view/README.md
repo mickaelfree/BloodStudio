@@ -28,6 +28,8 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `draw NUMÉRO CASE W H X Y Z LACET TANGAGE CHAMP SECONDES [POINTS]` | Dessiner dans la case 0 ou 1. Angles en degrés. POINTS : points de l'image pour un point de la fenêtre. |
 | `board unboard bsize bgui bgone …` | Les `BillboardGui` et `SurfaceGui` d'une partie, comme le jeu les dit. |
 | `press N X Y` | Quel bouton d'un de ces écrans est là ? X et Y vont de 0 à 1 dans la dernière image. |
+| `point X Y` | Quel bouton et quelle liste d'un de ces écrans sont sous le pointeur ? |
+| `mark ELEMENT` | Montrer le bouton qu'un clic atteindrait ; 0 : aucun. |
 
 ## Réponses
 
@@ -38,6 +40,7 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `drawn NUMÉRO CASE W H MICROSECONDES` | L'image est dans sa case. |
 | `canvas ID L H` | Pour le jeu : cet écran est vu à cette taille, `0 0` quand on ne le voit plus. |
 | `pressed N ELEMENT DISTANCE DESSUS` | ELEMENT vaut 0 sans bouton. DESSUS vaut 1 s'il passe devant tout. |
+| `pointed BOUTON DISTANCE DESSUS LISTE DISTANCE DESSUS` | 0 sans bouton ou sans liste. |
 | `fresh` | Des écrans attendent encore : redemander la même image. |
 | `fail RAISON` | Fin du programme. |
 
