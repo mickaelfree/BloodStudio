@@ -61,7 +61,7 @@ Names that start with `_` stay hidden. A mistake is given with its line. Lengths
 
 A vehicle looks towards +Y, which is the front (-Z) of Roblox. [examples/Char.sculta](examples/Char.sculta) is a tank: hull, turret, gun that lifts and recoils, fourteen wheels from two shapes. [studio/model](../studio/model/README.md) makes a place of Roblox from it, and the kit `vehicule` moves it in a game.
 
-Cuts are exact, faces that touch included. When one fails the shape is made of small cubes, and the tool says so. A shape that goes through itself has no exact cut: `noise` checks this and uses less.
+Cuts are exact, faces that touch included. When two surfaces lie almost on each other, the second one moves by up to 0.04 % of the size, and it is said. When nothing works the shape is made again on a grid, and the tool says so (`small_cubes` in the answers): none of the 879 texts of Sculta nor of our 136 models needs it. A shape that goes through itself has no exact cut: `noise` checks this and uses less.
 
 The painting puts each face in its own place of the picture, then gives each matter its colour, a gradient, hollows found with rays, light worn edges, and brush strokes. It only depends on the text.
 
