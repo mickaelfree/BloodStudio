@@ -12,6 +12,7 @@ pub struct Kit {
 }
 
 // Kits already in a game, one name per line. Their files then belong to the game.
+// A line `# HASH KIT PATH [SETTING]` is what a kit gave: other readers see a comment.
 priv const KIT_LIST: str = "studio.kits"
 
 priv const KIT_FOLDERS: [str; 5] = ["code", "ui", "play", "maps", "models"]
@@ -209,6 +210,7 @@ priv fn add_kit(root: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     // Another `studio add` may be writing the list and the files: one at a time.
     let gate = hold("$root/studio.game")?
     defer std.sys.Fs.close_quiet(move gate)
+    finish_renewal(root)?
     let present = kit_present(root)?
     if name.is_empty() {
         std.sys.Stdio.write_out(kit_list(all, present))?
@@ -242,13 +244,558 @@ priv fn add_kit(root: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
         added.push(k.name.clone())
     }
     let files = [f.path.clone() for f in fresh]
+    let late = ""
     if !added.is_empty() {
         for k in added { present.push(k.clone()) }
-        fresh.push(Source { path: KIT_LIST.clone(), text: "${std.text.join(present, "\n")}\n" })
+        let list = text_file("$root/$KIT_LIST")?
+        let given = [g.clone() for g in kit_given(list) if !added.contains(g.kit)]
+        for k in added { for f in kit_files(home, k)? { add_given(mut given, k, f) } }
+        fresh.push(Source { path: KIT_LIST.clone(), text: kit_list_text(list, present, given) })
+    } else {
+        // Nothing to copy is not the same as nothing new.
+        let p = renewal(root, "", [], []) catch { BadTask { reason } => { late = ",\"warning\":${quote(reason)}"; Renewal {} }, _ => ? }
+        let next = Vec.new<str>()
+        if !p.late.is_empty() || !p.unknown.is_empty() { next.push("studio add $root --update") }
+        if !p.fiche_late.is_empty() { next.push("studio game $root") }
+        if !next.is_empty() { late = ",\"late\":${quoted_list(words_of(p.late, p.fiche_late))},\"unknown\":${quoted_list(p.unknown)},\"next\":${quoted_list(next)}" }
     }
     kit_write(root, fresh)?
     let settings = Vec.new<str>()
     for path in files { if path.ends_with("Settings.blood") { settings.push(path.clone()) } }
-    std.sys.Stdio.write_out("{\"ok\":true,\"kit\":${quote(name)},\"added\":${quoted_list(added)},\"files\":${quoted_list(files)},\"settings\":${quoted_list(settings)}}\n")?
+    std.sys.Stdio.write_out("{\"ok\":true,\"kit\":${quote(name)},\"added\":${quoted_list(added)},\"files\":${quoted_list(files)},\"settings\":${quoted_list(settings)}$late}\n")?
     0
+}
+
+// ---- A kit corrected after the game took it: studio add DIR --update
+
+/// What a kit gave: the hash of a file, or of one setting of a file.
+pub struct Given { pub kit: str, pub path: str, pub key: str = "", pub sum: str }
+
+// The files that `studio theme` dressed, with their hash.
+priv const STYLED: str = "studio.theme"
+
+// The list may be edited by hand: only the folders of a kit.
+priv fn kit_path(path: str) -> bool {
+    if !inside_game(path) { return false }
+    for folder in KIT_FOLDERS { if path.starts_with("$folder/") { return true } }
+    false
+}
+
+priv fn given_line(line: str) -> Option<Given> {
+    let w = std.text.split_whitespace(line)
+    if w.len() < 4 || w.len() > 5 || w[0] != "#" || w[1].len() != 64 || !kit_path(w[3]) { return .None }
+    .Some(Given { sum: w[1].clone(), kit: w[2].clone(), path: w[3].clone(), key: if w.len() == 5 { w[4].clone() } else { "" } })
+}
+
+/// A list made before these lines has none: where its files come from is unknown.
+pub fn kit_given(text: str) -> Vec<Given> {
+    let out = Vec.new<Given>()
+    for line in text.lines() { if given_line(line) is .Some(g) { out.push(g.clone()) } }
+    out
+}
+
+/// The list again, with the notes that its owner wrote in it.
+pub fn kit_list_text(old: str, names: Vec<str>, given: Vec<Given>) -> str {
+    let out = [n.clone() for n in names]
+    for line in old.lines() { if line.trim().starts_with("#") && given_line(line) is .None { out.push(line.trim().clone()) } }
+    for g in given { out.push("# ${g.sum} ${g.kit} ${g.path}${if g.key.is_empty() { "" } else { " ${g.key}" }}") }
+    "${std.text.join(out, "\n")}\n"
+}
+
+priv fn text_or(t: Option<str>) -> str { match t { .Some(x) => x.clone(), .None => "" } }
+
+// Git on Windows ends the lines in another way: no change of the owner.
+priv fn unix(text: str) -> str { text.replace("\r\n", "\n") }
+
+priv fn is_settings(path: str) -> bool { path.ends_with("Settings.blood") }
+
+priv fn add_given(mut given: Vec<Given>, kit: str, f: Source) {
+    let text = unix(f.text)
+    given.push(Given { kit: kit.clone(), path: f.path.clone(), sum: text_hash(text) })
+    if !is_settings(f.path) { return }
+    for s in settings_of(text).all { given.push(Given { kit: kit.clone(), path: f.path.clone(), key: s.name.clone(), sum: text_hash(text[s.value..s.stop]) }) }
+}
+
+priv fn sum_of(given: Vec<Given>, path: str, key: str) -> str {
+    for g in given { if g.path == path && g.key == key { return g.sum.clone() } }
+    ""
+}
+
+/// One line `Name: value,` of the table of settings. `from` is before its
+/// comments, `end` after its comma and the comment beside it.
+pub struct Setting { pub name: str, pub from: u64, pub value: u64, pub stop: u64, pub end: u64, pub comma: bool }
+/// `read` is false for a file that is not one plain table.
+pub struct Settings { pub all: Vec<Setting>, pub read: bool = false, pub close: u64 = 0 }
+
+priv fn name_byte(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 }
+priv fn blank_byte(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+priv fn line_end(text: str, at: u64) -> u64 { text.find_from("\n", at) ?? text.len() }
+priv fn comment_at(text: str, at: u64) -> bool { at + 1 < text.len() && text.byte(at) == 47 && text.byte(at + 1) == 47 }
+
+// After the spaces and the comments.
+priv fn skip_blank(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        if blank_byte(text.byte(at)) { at += 1 } else if comment_at(text, at) { at = line_end(text, at) } else { break }
+    }
+    at
+}
+
+// The next line, when nothing but a comment is left on this one.
+priv fn past_line(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text.byte(at) == 32 || text.byte(at) == 9) { at += 1 }
+    if at < text.len() && text.byte(at) != 10 && !comment_at(text, at) { return from }
+    std.num.min(line_end(text, at) + 1, text.len())
+}
+
+/// The settings of a file `return Table { Name: value, }`, in their order.
+pub fn settings_of(text: str) -> Settings {
+    let out = Settings { all: [] }
+    let head = "return Table {"
+    let open = text.find(head) ?? return out
+    let at = past_line(text, open + head.len())
+    while true {
+        let from = at
+        at = skip_blank(text, at)
+        if at >= text.len() { return out }
+        if text.byte(at) == 125 { out.close = from; out.read = true; return out }
+        let word = at
+        while at < text.len() && name_byte(text.byte(at)) { at += 1 }
+        let name = text[word..at].clone()
+        at = skip_blank(text, at)
+        if name.is_empty() || at >= text.len() || text.byte(at) != 58 { return out }
+        let value = skip_blank(text, at + 1)
+        let (deep, stop): (u64, u64) = (0, value)
+        at = value
+        while at < text.len() {
+            let b = text.byte(at)
+            if comment_at(text, at) { at = line_end(text, at); continue }
+            if b == 34 {
+                at += 1
+                while at < text.len() && text.byte(at) != 34 { at += if text.byte(at) == 92 { 2 } else { 1 } }
+                at += 1
+                stop = at
+                continue
+            }
+            if deep == 0 && (b == 44 || b == 125) { break }
+            if b == 123 || b == 91 || b == 40 { deep += 1 }
+            if b == 125 || b == 93 || b == 41 { if deep == 0 { return out }; deep -= 1 }
+            at += 1
+            if !blank_byte(b) { stop = at }
+        }
+        if at >= text.len() || stop == value { return out }
+        let comma = text.byte(at) == 44
+        at = past_line(text, if comma { at + 1 } else { stop })
+        out.all.push(Setting { name, from, value, stop, end: at, comma })
+    }
+    out
+}
+
+priv fn setting_in(all: Settings, name: str) -> Option<Setting> {
+    for s in all.all { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// `added`: settings the game did not have. `taken`: new values where the owner
+/// had changed nothing. `look`: the kit has another value too, the owner's is kept.
+pub struct Merged { pub text: str, pub read: bool, pub added: Vec<str>, pub taken: Vec<str>, pub look: Vec<str> }
+
+/// The settings of the game with what is new in the kit. `given` is what the kit gave before.
+pub fn merge_settings(mine: str, fresh: str, path: str, given: Vec<Given>) -> Merged {
+    let out = Merged { text: mine.clone(), read: false, added: [], taken: [], look: [] }
+    let new = settings_of(fresh)
+    if !new.read || !settings_of(mine).read { return out }
+    let above = ""
+    for s in new.all {
+        let have = settings_of(out.text)
+        let value = fresh[s.value..s.stop].clone()
+        let sum = sum_of(given, path, s.name)
+        if setting_in(have, s.name) is .Some(h) {
+            above = s.name.clone()
+            let old = out.text[h.value..h.stop].clone()
+            if old == value || sum == text_hash(value) { continue }
+            if text_hash(old) != sum { out.look.push(s.name.clone()); continue }
+            out.text = "${out.text[0..h.value]}$value${out.text[h.stop..out.text.len()]}"
+            out.taken.push(s.name.clone())
+            continue
+        }
+        // Given before and no longer there: its owner deleted it.
+        if !sum.is_empty() { continue }
+        let block = "${fresh[s.from..s.stop]},${fresh[(if s.comma { s.stop + 1 } else { s.stop })..s.end]}"
+        if !block.ends_with("\n") { block.push("\n") }
+        let at = if have.all.is_empty() { have.close } else { have.all[0].from }
+        if setting_in(have, above) is .Some(h) {
+            at = h.end
+            // The last setting may have no comma.
+            if !h.comma { out.text = "${out.text[0..h.stop]},${out.text[h.stop..out.text.len()]}"; at += 1 }
+        }
+        if at > 0 && out.text.byte(at - 1) != 10 { block = "\n$block" }
+        out.text = "${out.text[0..at]}$block${out.text[at..out.text.len()]}"
+        out.added.push(s.name.clone())
+        above = s.name.clone()
+    }
+    // Every setting is still read, or the owner decides.
+    let after = settings_of(out.text)
+    out.read = after.read
+    for name in out.added { if setting_in(after, name) is .None { out.read = false } }
+    out
+}
+
+/// What happens to one file. `Write` also removes a file that the kit no longer has.
+pub enum Turn { Same, Mine, Write, Ask }
+
+/// `now` is the file of the game, `sum` what the kit gave before, `fresh` what it
+/// gives today. `known` is false for a kit whose list says nothing.
+pub fn turn(now: Option<str>, sum: str, fresh: Option<str>, known: bool) -> Turn {
+    let .Some(text) = now else {
+        if fresh is .None { return .Same }
+        return if !sum.is_empty() { .Mine } else if known { .Write } else { .Ask }
+    }
+    let own = text_hash(text)
+    let .Some(new) = fresh else { return if own == sum { .Write } else { .Ask } }
+    if text == new { .Same } else if own == sum { .Write } else if text_hash(new) == sum { .Mine } else { .Ask }
+}
+
+/// Lines that differ. The numbers begin at 1.
+pub struct Hunk { pub at: u64, pub mine: Vec<str>, pub kit_at: u64, pub kit: Vec<str> }
+
+pub fn hunks(a: Vec<str>, b: Vec<str>) -> Vec<Hunk> {
+    let (top, n, m): (u64, u64, u64) = (0, a.len(), b.len())
+    while top < n && top < m && a[top] == b[top] { top += 1 }
+    while n > top && m > top && a[n - 1] == b[m - 1] { n -= 1; m -= 1 }
+    let out = Vec.new<Hunk>()
+    if n == top && m == top { return out }
+    let (rows, wide) = (n - top, m - top + 1)
+    // Two long files with nothing in common: one piece.
+    if rows * wide > 4_000_000 { return [Hunk { at: top + 1, mine: a[top..n].to_vec(), kit_at: top + 1, kit: b[top..m].to_vec() }] }
+    // How many lines both still share from here.
+    let same = Vec.filled<u32>((rows + 1) * wide, 0)
+    for r in 0..rows {
+        let i = rows - 1 - r
+        for c in 0..wide - 1 {
+            let j = wide - 2 - c
+            same[i * wide + j] = if a[top + i] == b[top + j] { same[(i + 1) * wide + j + 1] + 1 } else { std.num.max(same[(i + 1) * wide + j], same[i * wide + j + 1]) }
+        }
+    }
+    let (i, j): (u64, u64) = (0, 0)
+    let open = false
+    while i < rows || j < wide - 1 {
+        if i < rows && j < wide - 1 && a[top + i] == b[top + j] { i += 1; j += 1; open = false; continue }
+        if !open { out.push(Hunk { at: top + i + 1, mine: [], kit_at: top + j + 1, kit: [] }); open = true }
+        let last = out.len() - 1
+        if i < rows && (j == wide - 1 || same[(i + 1) * wide + j] >= same[i * wide + j + 1]) { out[last].mine.push(a[top + i].clone()); i += 1 }
+        else { out[last].kit.push(b[top + j].clone()); j += 1 }
+    }
+    out
+}
+
+/// A file that the kit and the owner both changed, or whose origin is unknown.
+pub struct Clash { pub path: str, pub kit: str, pub why: str, pub yours: str, pub theirs: str, pub lines: Vec<Hunk> }
+
+/// A file to write, or to remove when `text` is none. `was` is the text it replaces.
+pub struct Renewed { pub path: str, pub was: Option<str>, pub text: Option<str> }
+
+pub struct Renewal {
+    pub files: Vec<Renewed> = [], pub list: str = "", pub listed: bool = false,
+    pub late: Vec<str> = [], pub unknown: Vec<str> = [], pub kept: Vec<str> = [], pub clashes: Vec<Clash> = [],
+    // JSON, one for each file of settings.
+    pub settings: Vec<str> = [],
+    // Kits of this game that the studio does not have.
+    pub absent: Vec<str> = [],
+    // Kits that the fiche brought: `studio game` makes their files. `fiche_late`: it has something to write.
+    pub fiche: Vec<str> = [], pub fiche_late: Vec<str> = [],
+}
+
+// The kits whose files a run of `studio game` would change now. A fiche changed since
+// the last run is another matter: that run is due anyway.
+priv fn late_in_fiche(root: str, home: str, names: Vec<str>, old: Vec<Mark>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let out = Vec.new<str>()
+    let text = text_in("$root/$FICHE")? ?? return out
+    if mark_of(old, FICHE) != text_hash(text) { return out }
+    let plain = Vec.new<game.File>()
+    let owner = Map.new<str, str>()
+    for k in names { for f in kit_files(home, k)? { owner.insert(f.path.clone(), k.clone()); plain.push(game.File { path: f.path.clone(), text: f.text.clone() }) } }
+    let word = theme.wish(text_in("$root/studio.theme")? ?? "")
+    for f in theme.make(text, word, plain) catch { game.Bad { reason } => fail BadTask { reason } } {
+        let k = owner.get(f.path) catch { std.NotFound => continue }
+        if out.contains(k) { continue }
+        if fate(text_in("$root/${f.path}")?, mark_of(old, f.path), f.text, "") is .Write { out.push(k.clone()) }
+    }
+    out
+}
+
+/// What the kits of a game have that it does not. `only` is one kit and those it
+/// needs, or empty. `take` and `keep` are files that the owner decided.
+priv fn renewal(root: str, only: str, take: Vec<str>, keep: Vec<str>) -> Renewal needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let out = Renewal {}
+    let i = game_info(root)?
+    let home = kit_home()?
+    let all = kit_all(home)?
+    let old_list = text_file("$root/$KIT_LIST")?
+    let present = kit_present(root)?
+    if !only.is_empty() && !present.contains(only) { fail BadTask { reason: "$root does not have the kit $only. To add it: studio add $root $only" } }
+    let made = marks(text_in("$root/$MADE")? ?? "")
+    let order = Vec.new<Kit>()
+    for name in present {
+        let here = false
+        for k in all { if k.name == name { here = true } }
+        if !here { out.absent.push(name.clone()); continue }
+        let own = true
+        if !made.is_empty() { for f in kit_files(home, name)? { if !mark_of(made, f.path).is_empty() { own = false } } }
+        if !own { out.fiche.push(name.clone()) }
+    }
+    if out.fiche.contains(only) { fail BadTask { reason: "the kit $only of $root comes from its fiche. To update it: studio game $root" } }
+    for name in present {
+        if (!only.is_empty() && name != only) || out.absent.contains(name) || out.fiche.contains(name) { continue }
+        for k in kit_order(all, name)? {
+            let seen = out.fiche.contains(k.name)
+            for o in order { if o.name == k.name { seen = true } }
+            if !seen { order.push(k.clone()) }
+        }
+    }
+    if only.is_empty() && !out.fiche.is_empty() { out.fiche_late = late_in_fiche(root, home, out.fiche, made)? }
+
+    let have = kit_game_files(root)?
+    let given = kit_given(old_list)
+    let touched = [k.name.clone() for k in order]
+    let next = [g.clone() for g in given if !touched.contains(g.kit)]
+    let names = present.clone()
+    // What `studio theme` dressed is not a change of the owner. Its list is there.
+    let style_text = text_in("$root/$STYLED")? ?? ""
+    let dressed = marks(style_text)
+    let style = theme.style_of(theme.wish(style_text).word)
+    let restyled = style_text.clone()
+    let (asked, gone) = (Vec.new<str>(), Vec.new<str>())
+    let fresh = Vec.new<(Kit, Vec<Source>, Vec<str>)>()
+    for k in order {
+        let here = present.contains(k.name)
+        let known = !here
+        for g in given { if g.kit == k.name { known = true } }
+        let files = kit_files(home, k.name)?
+        let paths = [f.path.clone() for f in files]
+        for g in given { if g.kit == k.name && g.key.is_empty() && !paths.contains(g.path) { paths.push(g.path.clone()) } }
+        let new = Vec.new<Source>()
+        let (late, unknown) = (!here, false)
+        for n in 0..paths.len() {
+            let path = paths[n].clone()
+            asked.push(path.clone())
+            let now: Option<str> = .None
+            for h in have { if h.path == path { now = .Some(unix(h.text)) } }
+            let want: Option<str> = if n < files.len() { .Some(unix(files[n].text)) } else { .None }
+            let sum = sum_of(given, path, "")
+            let what = turn(now, sum, want, known)
+            let worn = mark_of(dressed, path)
+            if now is .Some(t) && style is .Some(st) && !sum.is_empty() && worn == text_hash(t) {
+                let old = false
+                if n < files.len() { old = sum != text_hash(unix(files[n].text)) }
+                if what is .Mine { what = .Same }
+                if what is .Ask { what = .Write }
+                if old {
+                    let new_look = theme.dress(path, unix(files[n].text), st)
+                    what = if new_look == t { .Same } else { .Write }
+                    want = .Some(new_look.clone())
+                    if !keep.contains(path) { restyled = restyled.replace("$worn $path", "${text_hash(new_look)} $path") }
+                }
+            }
+            if take.contains(path) { what = if now == want { .Same } else { .Write } }
+            if keep.contains(path) { what = .Mine }
+            if n < files.len() { add_given(mut next, k.name, files[n]) }
+            match what {
+                .Same => {},
+                .Mine => { out.kept.push(path.clone()) },
+                .Write => {
+                    late = true
+                    out.files.push(Renewed { path: path.clone(), was: now.clone(), text: want.clone() })
+                    if now is .None { new.push(files[n].clone()) }
+                    if want is .None { gone.push(path.clone()) }
+                },
+                .Ask => {
+                    if is_settings(path) && now is .Some(mine) && want is .Some(theirs) {
+                        let m = merge_settings(mine, theirs, path, given)
+                        if m.read {
+                            out.kept.push(path.clone())
+                            if m.text != mine { out.files.push(Renewed { path: path.clone(), was: now.clone(), text: .Some(m.text.clone()) }) }
+                            if m.text != mine || !m.look.is_empty() {
+                                late = true
+                                out.settings.push("{\"path\":${quote(path)},\"added\":${quoted_list(m.added)},\"taken\":${quoted_list(m.taken)},\"look\":${quoted_list(m.look)}}")
+                            }
+                            continue
+                        }
+                    }
+                    let why = if sum.is_empty() { "unknown" } else if want is .None { "removed" } else { "both" }
+                    if sum.is_empty() { unknown = true } else { late = true }
+                    let (yours, theirs) = (text_or(now), text_or(want))
+                    out.clashes.push(Clash { path: path.clone(), kit: k.name.clone(), why, yours: if now is .None { "" } else { "$root/$path" }, theirs: if want is .None { "" } else { "$home/${k.name}/$path" }, lines: hunks(yours.lines(), theirs.lines()) })
+                },
+            }
+        }
+        if late { out.late.push(k.name.clone()) }
+        if unknown { out.unknown.push(k.name.clone()) }
+        if !here { names.push(k.name.clone()) }
+        if !new.is_empty() { fresh.push((if here { Kit { alone: [], ..k.clone() } } else { k.clone() }, new, paths)) }
+    }
+    if restyled != style_text { out.files.push(Renewed { path: STYLED.clone(), was: .Some(style_text.clone()), text: .Some(restyled.clone()) }) }
+    for path in take { if !asked.contains(path) { fail BadTask { reason: "--take $path: no kit looked at here has this file" } } }
+    for path in keep { if !asked.contains(path) { fail BadTask { reason: "--keep $path: no kit looked at here has this file" } } }
+    if !fresh.is_empty() {
+        let taken = kit_objects(root, i)?
+        for (k, new, paths) in fresh {
+            let others = [h.clone() for h in have if !paths.contains(h.path) && !gone.contains(h.path)]
+            let held = kit_conflict(k, new, others, taken)
+            if !held.is_empty() { fail BadTask { reason: held } }
+        }
+    }
+    out.list = kit_list_text(old_list, names, next)
+    out.listed = out.list != unix(old_list)
+    out
+}
+
+// ---- All of it or nothing
+
+// One file holds every new text: once it is there, the update is decided. What was
+// stopped after that is finished by the next command on this game.
+pub const KIT_NEXT: str = "studio.kits.next"
+
+@derive(std.Json) pub struct NextFile { pub path: str, pub was: str, pub gone: bool, pub text: str }
+@derive(std.Json) pub struct Next { pub files: Vec<NextFile>, pub list: str }
+
+// A folder that is a link leads out of the game.
+priv fn no_link(root: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    if !kit_path(path) && path != STYLED { fail BadTask { reason: "$KIT_NEXT: $path is not a file of a kit" } }
+    let at = root.clone()
+    for part in path.split("/") {
+        at.push("/$part")
+        if !std.sys.Fs.exists(at)? { return }
+        if std.sys.Fs.lstat(at)?.kind is .Symlink { fail BadTask { reason: "$at: links are not allowed" } }
+    }
+}
+
+// Write what `next` says. `made` receives each file already changed, and the new folders.
+priv fn put_next(root: str, next: Next, mut made: Vec<str>, mut folders: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    for f in next.files { no_link(root, f.path)? }
+    let lost = Vec.new<str>()
+    for f in next.files {
+        let now = text_in("$root/${f.path}")?
+        let sum = match now { .Some(t) => text_hash(t), .None => "" }
+        if sum == (if f.gone { "" } else { text_hash(f.text) }) { continue }
+        // Changed by its owner since: theirs, and its origin is no longer known.
+        if sum != f.was { lost.push(f.path.clone()); continue }
+        if f.gone { std.sys.Fs.remove("$root/${f.path}")?; made.push(f.path.clone()); continue }
+        let above = root.clone()
+        let parts = f.path.split("/")
+        for part in parts[0..parts.len() - 1] {
+            above.push("/$part")
+            if !std.sys.Fs.exists(above)? { std.sys.Fs.create_dir(above)?; folders.push(above.clone()) }
+        }
+        std.sys.Fs.write_atomic("$root/${f.path}", f.text)?
+        made.push(f.path.clone())
+    }
+    let list = ""
+    for line in next.list.lines() {
+        if given_line(line) is .Some(g) { if lost.contains(g.path) { continue } }
+        list.push("$line\n")
+    }
+    std.sys.Fs.write_atomic("$root/$KIT_LIST", list)?
+}
+
+// The game is held by the caller.
+priv fn finish_renewal(root: str) needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    let path = "$root/$KIT_NEXT"
+    // Killed while it was deciding: nothing had changed.
+    sweep_made(root, [KIT_NEXT.clone()])?
+    if !std.sys.Fs.exists(path)? { return }
+    let data = std.sys.Fs.read_regular_bounded(path, 67_108_864)?
+    let text = data.to_str() catch { std.Malformed { .. } => fail BadTask { reason: "$path is damaged. Delete it, then: studio add $root --update" } }
+    let next = std.json.decode<Next>(text) catch { _ => fail BadTask { reason: "$path is damaged. Delete it, then: studio add $root --update" } }
+    put_next(root, next, mut Vec.new<str>(), mut Vec.new<str>()) catch {
+        std.sys.IoError { path: at, kind } => fail BadTask { reason: "an update of the kits was stopped and cannot be finished: $at: $kind. Correct this, then run again" },
+        BadTask { reason } => fail BadTask { reason },
+    }
+    let paths = [f.path.clone() for f in next.files]
+    sweep_made(root, paths)?
+    sweep_made(root, [KIT_LIST.clone()])?
+    std.sys.Fs.remove(path)?
+}
+
+priv fn finish_held(root: str) needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    let gate = hold("$root/studio.game")?
+    defer std.sys.Fs.close_quiet(move gate)
+    finish_renewal(root)?
+}
+
+priv fn write_renewal(root: str, p: Renewal) needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    if p.files.is_empty() && !p.listed { return }
+    let next = Next { files: [], list: p.list.clone() }
+    for f in p.files {
+        next.files.push(NextFile { path: f.path.clone(), was: match f.was { .Some(t) => text_hash(t), .None => "" }, gone: f.text is .None, text: text_or(f.text) })
+    }
+    std.sys.Fs.write_atomic("$root/$KIT_NEXT", "${std.json.encode(next)}\n")?
+    let (made, folders) = (Vec.new<str>(), Vec.new<str>())
+    let why = try { put_next(root, next, mut made, mut folders)?; "" } catch {
+        std.sys.IoError { path, kind } => "$path: $kind",
+        BadTask { reason } => reason,
+    }
+    if !why.is_empty() {
+        // As it was. What cannot be put back is finished by the next command.
+        for f in p.files {
+            if !made.contains(f.path) { continue }
+            if f.was is .Some(t) { std.sys.Fs.write_atomic("$root/${f.path}", t)? } else { std.sys.Fs.remove("$root/${f.path}")? }
+        }
+        for n in 0..folders.len() {
+            let dir = folders[folders.len() - 1 - n]
+            if (std.sys.Fs.list(dir) ?? []).is_empty() { std.sys.Fs.remove_tree(dir) ?? () }
+        }
+        std.sys.Fs.remove("$root/$KIT_NEXT")?
+        fail BadTask { reason: "$why. Nothing was changed." }
+    }
+    std.sys.Fs.remove("$root/$KIT_NEXT")?
+}
+
+priv fn clash_json(c: Clash) -> str {
+    let lines = ["{\"yours_at\":${h.at},\"yours\":${quoted_list(h.mine)},\"kit_at\":${h.kit_at},\"kit\":${quoted_list(h.kit)}}" for h in c.lines]
+    "{\"path\":${quote(c.path)},\"kit\":${quote(c.kit)},\"why\":${quote(c.why)},\"yours\":${quote(c.yours)},\"theirs\":${quote(c.theirs)},\"lines\":[${std.text.join(lines, ",")}]}"
+}
+
+// studio add DIR --update [KIT] [--take FILE] [--keep FILE] [--write]
+priv fn update_kits(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let (words, take, keep) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    let write = false
+    let n: u64 = 1
+    while n < args.len() {
+        let w = args[n].clone()
+        if w == "--write" { write = true }
+        else if w == "--take" || w == "--keep" {
+            n += 1
+            if n == args.len() { fail BadTask { reason: "$w needs the path of a file of the game, such as code/server/Monnaie.blood" } }
+            if w == "--take" { take.push(args[n].clone()) } else { keep.push(args[n].clone()) }
+        }
+        else if w.starts_with("--") { if w != "--update" { fail BadTask { reason: "unknown option $w. studio add DIR --update [KIT] [--take FILE] [--keep FILE] [--write]" } } }
+        else { words.push(w) }
+        n += 1
+    }
+    if words.is_empty() || words.len() > 2 { fail BadTask { reason: "studio add DIR --update [KIT] [--take FILE] [--keep FILE] [--write]" } }
+    for path in take { if keep.contains(path) { fail BadTask { reason: "$path: --take or --keep, not both" } } }
+    let root = words[0].clone()
+    let _ = game_info(root)?
+    let gate = hold("$root/studio.game")?
+    defer std.sys.Fs.close_quiet(move gate)
+    finish_renewal(root)?
+    let p = renewal(root, if words.len() == 2 { words[1] } else { "" }, take, keep)?
+    let blocked = !p.clashes.is_empty()
+    if write && !blocked { write_renewal(root, p)? }
+
+    let (new, replaced, removed) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    for f in p.files { if f.path == STYLED { continue }; if f.text is .None { removed.push(f.path.clone()) } else if f.was is .None { new.push(f.path.clone()) } else { replaced.push(f.path.clone()) } }
+    let shown = if root.contains(" ") { "'$root'" } else { root.clone() }
+    let next = Vec.new<str>()
+    if blocked { next.push("for each of the conflicts, --keep FILE (yours, corrected by hand if needed) or --take FILE (the kit's)") }
+    else if write { if !p.files.is_empty() { next.push("studio play $shown") } }
+    else if !p.files.is_empty() || p.listed { next.push("the same command with --write") }
+    if !p.fiche_late.is_empty() { next.push("studio game $shown") }
+    let ok = !(write && blocked)
+    let error = if ok { "" } else { "\"error\":${quote("${p.clashes.len()} files were changed by you and by the kit, or are of unknown origin. Nothing was changed.")}," }
+    let clashes = [clash_json(c) for c in p.clashes]
+    std.sys.Stdio.write_out("{\"ok\":$ok,$error\"written\":${write && !blocked},\"late\":${quoted_list(p.late)},\"unknown\":${quoted_list(p.unknown)},\"new\":${quoted_list(new)},\"replaced\":${quoted_list(replaced)},\"removed\":${quoted_list(removed)},\"settings\":[${std.text.join(p.settings, ",")}],\"kept\":${quoted_list(p.kept)},\"conflicts\":[${std.text.join(clashes, ",")}],\"absent\":${quoted_list(p.absent)},\"fiche\":{\"kits\":${quoted_list(p.fiche)},\"late\":${quoted_list(p.fiche_late)}},\"next\":${quoted_list(next)}}\n")?
+    if ok { 0 } else { 2 }
 }
