@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A whole game from a text of about forty lines. The package `game` reads the
+// fiche and makes the files; this file writes them, builds and plays.
+namespace forge
+
+// The fiche kept in the game, and the files made from it with their hash.
+priv const FICHE: str = "studio.fiche"
+priv const MADE: str = "studio.made"
+
+pub struct Mark { pub path: str, pub hash: str }
+
+// The list of made files may have been edited by hand: nothing outside the game.
+priv fn inside_game(path: str) -> bool {
+    if path.is_empty() || path.contains("\\") { return false }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." || part == ".git" { return false } }
+    true
+}
+
+/// What to do with a file already there. `made` is the hash of what was written
+/// last time, empty when this command never wrote it.
+pub enum Fate { Write, Same, Keep }
+
+/// `now` is the text on the disk, if any. `plain` is the same file as a kit brings it.
+pub fn fate(now: Option<str>, made: str, fresh: str, plain: str) -> Fate {
+    // A file that its owner deleted stays deleted.
+    let .Some(text) = now else { return if made.is_empty() { .Write } else { .Keep } }
+    if text == fresh { return .Same }
+    if text_hash(text) == made || (made.is_empty() && !plain.is_empty() && text == plain) { .Write } else { .Keep }
+}
+
+priv fn marks(text: str) -> Vec<Mark> {
+    let out = Vec.new<Mark>()
+    for line in text.lines() {
+        let gap = line.find(" ") ?? continue
+        if gap == 64 { out.push(Mark { hash: line[0..64].clone(), path: line[65..line.len()].clone() }) }
+    }
+    out
+}
+
+priv fn mark_of(all: Vec<Mark>, path: str) -> str {
+    for m in all { if m.path == path { return m.hash.clone() } }
+    ""
+}
+
+priv fn fault_rows(faults: Vec<game.Fault>) -> str {
+    let rows = ["{\"line\":${f.line},\"message\":${quote(f.message)},\"expected\":${quote(f.expected)},\"example\":${quote(f.example)}}" for f in faults]
+    std.text.join(rows, ",")
+}
+
+// The kits of the fiche, those they need first, each once.
+priv fn kits_for(all: Vec<Kit>, names: Vec<str>) -> Vec<str> fails { BadTask } {
+    let out = Vec.new<str>()
+    for name in names { for k in kit_order(all, name)? { if !out.contains(k.name) { out.push(k.name.clone()) } } }
+    out
+}
+
+/// `from` is the fiche, `root` the folder of the game.
+priv fn make_from(from: str, root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+    if !std.sys.Fs.exists(from)? { fail BadTask { reason: "$from does not exist. Write the fiche first: studio game alone shows one" } }
+    let text = std.sys.Fs.read_regular_bounded(from, 65536)?.to_str()?.clone()
+    let read = game.read(text)
+    if !read.faults.is_empty() {
+        std.sys.Stdio.write_out("{\"ok\":false,\"fiche\":${quote(from)},\"faults\":[${fault_rows(read.faults)}]}\n")?
+        return 2
+    }
+    let again = std.sys.Fs.exists("$root/$MADE")?
+    if !again && std.sys.Fs.exists(root)? && !sorted_entries(root)?.is_empty() {
+        fail BadTask { reason: "$root already holds something that studio game did not make. Give a new folder" }
+    }
+    let old = marks(text_file("$root/$MADE")?)
+    if again && from != "$root/$FICHE" {
+        let kept = text_file("$root/$FICHE")?
+        if !kept.is_empty() && kept != text && text_hash(kept) != mark_of(old, FICHE) {
+            fail BadTask { reason: "$root/$FICHE was changed after the last run. To use it: studio game $root. To use $from, delete $root/$FICHE first" }
+        }
+    }
+    let home = kit_home()?
+    let all = kit_all(home)?
+    let names = kits_for(all, game.kits(read.fiche))?
+    let plain = Vec.new<game.File>()
+    for name in names { for f in kit_files(home, name)? { plain.push(game.File { path: f.path.clone(), text: f.text.clone() }) } }
+    let files = game.make(read.fiche, plain) catch { game.Bad { reason } => fail BadTask { reason } }
+
+    // A kit added by hand stays in the list.
+    let present = kit_present(root)?
+    for name in present { if !names.contains(name) && mark_of(old, "kit/$name").is_empty() { names.push(name.clone()) } }
+    let kept = Vec.new<str>()
+    let removed = Vec.new<str>()
+    let wrote: u64 = 0
+    let list = Vec.new<str>()
+    for f in files {
+        let path = "$root/${f.path}"
+        let now: Option<str> = if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_regular_bounded(path, FILE_LIMIT)?.to_str()?.clone()) } else { .None }
+        let before = ""
+        for p in plain { if p.path == f.path { before = p.text.clone() } }
+        let made = mark_of(old, f.path)
+        match fate(now, made, f.text, before) {
+            .Write => {
+                make_parent(path)?
+                std.sys.Fs.write_atomic(path, f.text)?
+                wrote += 1
+                made = text_hash(f.text)
+            },
+            .Same => { made = text_hash(f.text) },
+            .Keep => { kept.push(f.path.clone()) },
+        }
+        // The hash of a kept file stays the one of its last writing, so that it
+        // is still seen as changed the next time.
+        if !made.is_empty() { list.push("$made ${f.path}") }
+    }
+    for m in old {
+        if m.path == FICHE || m.path.starts_with("kit/") { continue }
+        let wanted = false
+        for f in files { if f.path == m.path { wanted = true } }
+        let path = "$root/${m.path}"
+        if wanted || !inside_game(m.path) || !std.sys.Fs.exists(path)? { continue }
+        if text_hash(std.sys.Fs.read_regular_bounded(path, FILE_LIMIT)?.to_str()?) == m.hash {
+            std.sys.Fs.remove(path)?
+            removed.push(m.path.clone())
+        } else { kept.push(m.path.clone()) }
+    }
+    std.sys.Fs.write_atomic("$root/$KIT_LIST", "${std.text.join(names, "\n")}\n")?
+    std.sys.Fs.write_atomic("$root/$FICHE", text)?
+    list.push("${text_hash(text)} $FICHE")
+    for name in kits_for(all, game.kits(read.fiche))? { list.push("${text_hash(name)} kit/$name") }
+    std.sys.Fs.write_atomic("$root/$MADE", "${std.text.join(list, "\n")}\n")?
+
+    let sources = sources(root)?
+    let built = compose(sources)
+    let name = game_name(root)?
+    if !built.issues.is_empty() { std.sys.Stdio.write_out(report(built, name, ""))?; return 2 }
+    write_place(root, name, built)?
+    let ok = true
+    let plays = Vec.new<str>()
+    for p in play_all(sources, session(sources)?)? {
+        if p.ok() { plays.push("{\"name\":${quote(p.name)},\"ok\":true}") } else { ok = false; plays.push(p.json()) }
+    }
+    let changed = if again { ",\"written\":$wrote,\"kept\":${quoted_list(kept)},\"removed\":${quoted_list(removed)}" } else { "" }
+    let shown = if root.contains(" ") { "'$root'" } else { root.clone() }
+    let words = quoted_list(["edit ${std.path.join(root, FICHE)} then studio game $shown", "studio ux $shown", "studio make $shown"])
+    std.sys.Stdio.write_out("{\"ok\":$ok,\"game\":${quote(name)},\"files\":${files.len()}$changed,\"kits\":${quoted_list(names)},\"output\":\"build/$name.rbxlx\",\"plays\":[${std.text.join(plays, ",")}],\"next\":$words}\n")?
+    if ok { 0 } else { 2 }
+}
+
+priv fn game_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+    if args.len() == 1 { std.sys.Stdio.write_out(game.guide())?; return 0 }
+    if args.len() == 3 { return make_from(args[1], args[2])? }
+    if std.sys.Fs.exists("${args[1]}/$FICHE")? { return make_from("${args[1]}/$FICHE", args[1])? }
+    fail BadTask { reason: "give the fiche and the folder of the game: studio game FICHE DIR. studio game alone shows a fiche" }
+}
+
+test "a file is replaced only when nobody changed it" {
+    let old = text_hash("old")
+    assert fate(.None, "", "new", "") is .Write
+    assert fate(.None, old, "new", "") is .Keep
+    assert fate(.Some("new"), "", "new", "") is .Same
+    assert fate(.Some("old"), old, "new", "") is .Write
+    assert fate(.Some("mine"), old, "new", "") is .Keep
+    // A kit added by hand before the fiche asked for it.
+    assert fate(.Some("kit"), "", "new", "kit") is .Write
+    assert fate(.Some("mine"), "", "new", "kit") is .Keep
+}
+
+test "the list of made files reads back" {
+    let all = marks("${text_hash("a")} code/a b.blood\nwrong line\n")
+    assert all.len() == 1
+    assert mark_of(all, "code/a b.blood") == text_hash("a")
+    assert mark_of(all, "code/c.blood") == ""
+}

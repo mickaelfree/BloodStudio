@@ -56,10 +56,12 @@ tried() { # new|old CASE
 
 kits=(); for file in "$root"/kits/*/kit.txt; do kits+=("$(basename "$(dirname "$file")")"); done
 jobs=()
+# One play at a time for each core: a play has three seconds on the clock.
+room() { while (($(jobs -rp | wc -l) >= $(nproc))); do sleep 0.05; done; }
 for kind in new old; do
-  for kit in "${kits[@]}"; do added $kind "$kit" "$kit" & jobs+=($!); done
-  added $kind all "${kits[@]}" & jobs+=($!)
-  for list in "$cases"/*/kits; do tried $kind "$(basename "$(dirname "$list")")" & jobs+=($!); done
+  for kit in "${kits[@]}"; do room; added $kind "$kit" "$kit" & jobs+=($!); done
+  room; added $kind all "${kits[@]}" & jobs+=($!)
+  for list in "$cases"/*/kits; do room; tried $kind "$(basename "$(dirname "$list")")" & jobs+=($!); done
 done
 bad=0
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
