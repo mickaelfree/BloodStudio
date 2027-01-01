@@ -3,7 +3,7 @@
 ScultaBlood (`build/sculta-blood`) evaluates models, runs voxel CSG, imports OBJ/GLB, writes UVs, and checks Roblox triangle budgets. The optional Blender path below is independent.
 
 ```sh
-python3 tools/build_sculta.py
+make sculta
 sculta-blood eval --scene --json --out model.glb,model.obj < model.sculta
 sculta-blood import model.obj --json --out round.glb
 sculta-blood check model.obj --json --kind meshpart

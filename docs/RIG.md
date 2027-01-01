@@ -3,7 +3,7 @@
 ScultaBlood can bind a mesh to a skeleton, paint skin weights, author clips, keep that skeleton through three LODs, and export animated glTF 2.0.
 
 ```sh
-python3 tools/build_sculta.py
+make sculta
 build/sculta-blood rig biped --json --lods --out biped.glb --preview walk.png --clip walk
 build/sculta-blood rig quadruped --json --out quadruped.glb
 build/sculta-blood rig walker --json --out walker.glb

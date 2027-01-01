@@ -25,9 +25,13 @@ studio context MonJeu Shop
 studio context MonJeu --who Coins      qui lit et qui écrit cette valeur, cet événement ou cet objet
 studio context MonJeu --map            le jeu en une page : zones, scripts principaux, liens
 studio context MonJeu --zones 6        6 groupes de scripts qui se touchent le moins, un par agent
+studio context MonJeu --note "essai: une phrase" FICHIER:REGLAGE @AUTRE_NOTE   garder le pourquoi (règle, décision, essai, style)
+studio context MonJeu --notes          les notes du jeu
 ```
 
 Texte court, le plus utile d'abord, jamais plus de 8000 caractères sans `--all` : pour chaque script, son chemin, son rôle, ses fonctions avec leur ligne, ce qu'il demande (`require`), les RemoteEvent et valeurs partagés, qui l'utilise. Les liens viennent de l'arbre de `studio/convert`, pas d'une recherche de texte. Ce qui n'est pas sûr (`require` calculé) est dit. Les copies identiques comptent une fois.
+
+Les réponses donnent d'abord les notes qui les expliquent. `À RELIRE` : la cible a changé ; `--relue NOTE` si la note tient toujours, sinon effacer son fichier de `notes/`. Ni clé ni donnée personnelle.
 
 ## `studio add DOSSIER [KIT]`
 

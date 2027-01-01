@@ -6,6 +6,7 @@
 studio ux DOSSIER                 joue la partie, ouvre chaque menu, note chaque écran et dit quoi corriger
 studio ux DOSSIER --images DIR    les mêmes écrans en images, défauts entourés, sur 6 appareils
 studio ux DOSSIER --fix ECRAN     propose la correction dans le fichier de l'écran, montrée avant d'être écrite
+studio ux DOSSIER --etats         la même partie, vide, pleine, sauvegarde en panne, serveur muet, textes doublés
 ```
 
 La partie est jouée par le simulateur (`docs/PLAY.md`), donc les écrans créés par des scripts comptent aussi.

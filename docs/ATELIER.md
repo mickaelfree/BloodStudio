@@ -67,5 +67,5 @@ python3 tools/measure_native.py --display-wrapper build/test-display --runs 3 --
 python3 tools/measure_native.py --display-wrapper build/test-display --runs 3 --fusion
 BLOODSHOT_TRACE=cpu python3 tools/measure_native.py --display-wrapper build/test-display --runs 3 --fusion --render
 node tools/agent_bench.mjs --engine ./build/bloodstudio --rustudio "$(command -v rustudio)" --workers 1,2,4,8,16 --cycles 320 --output build/repeat-mcp.json
-python3 tools/bench.py --rust-release --pairs 20 --warmups 3 --pin 3 --output build/repeat-micro.json
+cd tools/mesure && taskset -c 3 blood run --release -- --rust-release --pairs 20 --warmups 3 --output ../../build/repeat-micro.json
 ```

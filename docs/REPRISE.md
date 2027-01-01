@@ -20,7 +20,7 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 ## Où on en est
 
-Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 4 styles de 11 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. Depuis le 1er janvier : cinq genres, thèmes, cartes en relief, langues, réglages de confort, pixel art et matières, films, équilibre sur trente jours, faux joueur qui triche et joue à deux, serveur MCP, état et historique d’un jeu. En vrai : seule la réception d'un jeu Roblox a été essayée.
+Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 8 styles de 11 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. Depuis le 1er janvier : cinq genres, thèmes, cartes en relief, langues, réglages de confort, pixel art et matières, films, équilibre sur trente jours, faux joueur qui triche et joue à deux, serveur MCP, état et historique d’un jeu. En vrai : seule la réception d'un jeu Roblox a été essayée.
 
 La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout en Blood, sans écran, piloté par une IA. Chaque lot est découpé en tâches dans `swarm/tasks/` ; `build/studio swarm . 100 TACHES,ACTIVES` dit ce qui peut partir. `swarm/done/` contient ce qui est fusionné.
 

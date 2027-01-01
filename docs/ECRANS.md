@@ -8,7 +8,7 @@ studio ui DOSSIER STYLE ECRAN          ajoute ui/ECRAN.ui et son script, dans ce
 studio ui DOSSIER --film ECRAN         images de l'ouverture, du survol, de l'appui et de la fermeture
 ```
 
-Styles : `arene` (anime, néon, coins coupés, losanges), `grimoire` (fantastique, parchemin, dorures, mana), `pirate` (papier déchiré, cordes, cire), `bonbon` (simulateur, gros contours, couleurs vives).
+Styles : `arene` (anime, néon, coins coupés, losanges), `grimoire` (fantastique, parchemin, dorures, mana), `pirate` (papier déchiré, cordes, cire), `bonbon` (simulateur, gros contours, couleurs vives), `slime` (gelée qui coule), `chantier` (tôle, bandes jaunes), `bd` (encre et trames), `temple` (pierre en gradins).
 
 Écrans : accueil, invocation de personnages, boutique, inventaire, pets, quêtes, échange entre deux joueurs, barre du jeu (vie, énergie, niveau), récompense, fin de partie, réglages.
 

@@ -4,7 +4,7 @@ This standalone Blood 0.0.29 executable implements a subset of [Sculta v0.4.7](h
 
 On 30 December 2026 we adapted the BloodStudio × Sculta prototype. We removed its Rust fallback, host FFI and separate MCP backend. This edition adds an independent isometric software preview in Blood, bounded file reads, and exclusive creation of exported files. There is no runtime dependency on Sculta or Rust.
 
-Build from the repository root with `python3 tools/build_sculta.py`. This runs Blood checking, linting, and native unit tests before replacing the local release executable. In a fresh output directory, pass the same model on stdin to both commands.
+Build from the repository root with `make sculta`. This runs Blood checking, linting, and native unit tests before replacing the local release executable. In a fresh output directory, pass the same model on stdin to both commands.
 
 ```sh
 cat > deck.sculta <<'MODEL'
