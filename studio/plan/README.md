@@ -30,11 +30,13 @@ La mission demande : 80 sur 100 pour moins de 20 000 tokens. `plan banc` refait 
 
 | Idée | Tokens | Commandes et lectures | Note | Secondes |
 | --- | --- | --- | --- | --- |
-| simulateur | 25 905 → AP1 | 13 → 6 | 90 → 89 | 51 → 30 |
-| combat | 26 239 → AP2 | 13 → 6 | 84 → 83 | 94 → 50 |
-| tycoon | 28 428 → AP3 | 13 → 8 | 87 → 87 | 50 → 22 |
-| obby | 28 157 → AP4 | 13 → 6 | 83 → 83 | 51 → 23 |
-| course | 28 010 → AP5 | 13 → 6 | 87 → 89 | 76 → 35 |
+| simulateur | 25 905 → 6 846 | 13 → 6 | 90 → 89 | 51 → 29 |
+| combat | 26 239 → 6 963 | 13 → 6 | 84 → 83 | 94 → 51 |
+| tycoon | 28 428 → 7 027 | 13 → 8 | 87 → 87 | 50 → 30 |
+| obby | 28 157 → 6 942 | 13 → 6 | 83 → 83 | 51 → 32 |
+| course | 28 010 → 6 670 | 13 → 6 | 87 → 89 | 76 → 47 |
+
+« Combat » n'est pas encore bon : le robot accuse un rocher du bord de la carte d'être une porte fermée, ce que `task/balance-stable` corrige.
 
 Ces deux journaux ont été joués par un agent qui connaissait le dépôt, pas par une session neuve d'un petit modèle : voir `essai/README.md`. Plus des deux tiers de ce qui reste est `CLAUDE.md`.
 

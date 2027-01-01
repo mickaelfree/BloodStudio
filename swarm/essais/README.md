@@ -33,3 +33,7 @@ Refaire la même demande à chaque grande version et ajouter une ligne ici.
 - Les abeilles sont devenues une mine où les noms seuls ont changé : mêmes rochers, mêmes galeries, pas de nuit ni d'ours, et 91 sur 100. La bataille navale n'a pas de bateau ; le plan, lui, le dit (`navigation`, `tourelles` manquent). Une note de 90 ne dit donc pas que le jeu est celui qu'on a demandé : tâche `idee-comprise`.
 - Le point perdu en commun vient des kits, pas des jeux : un libellé trop petit sur une télé. Tâche `menu-lisible`.
 - `plan verifie --temoin` compte maintenant la taille de la conversation à la fin, moins le début du témoin : le cache ne change plus le résultat.
+
+## Le chemin court, compté par un programme
+
+1er janvier, `build/studio plan banc` : les cinq mêmes demandes, `CLAUDE.md` compris, un agent qui lit d'abord `studio aide`. De 25 900 à 28 400 tokens avant, de 6 700 à 7 000 après `studio plan jeu` et l'aide courte ; notes de 83 à 89. Estimé à 1 token pour 2 octets, sans la pensée du modèle : ce n'est pas un essai de petit modèle en session neuve, qui reste à faire sur ce chemin.
