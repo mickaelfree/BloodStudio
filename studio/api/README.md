@@ -29,7 +29,7 @@ Le type vient de `Instance.new`, `GetService`, `FindFirstChildOfClass`, `:IsA`, 
 ## Mesures
 
 - Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 274 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
-- Fautes vues quand on retire une lettre, sur les 27 kits : énumérations 99 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
+- Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 99 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
 
 ## Limites
 
