@@ -171,9 +171,10 @@ live "$tmp/fresh.luau" "$tmp/orders" >"$tmp/a"
 has "$tmp/a" '^part\t\d+\t5\t0\t7\t20\t1\t10\t10\t20\t30\t90\t0\t1\t0\t0$'
 has "$tmp/a" '^at\tJoueur\t5\t3.5\t7$'
 
-# A loop that never ends stops the play and names the script.
+# A loop whose turns are long stops the play and names the script. One with short
+# turns is stopped alone: studio/sim/faithful_tests.blood.
 cp -r "$tmp/Small" "$tmp/Loop"
-printf 'print("start")\ntask.wait(0.1)\nwhile true do end\n' >"$tmp/Loop/src/ServerScriptService/Loop.server.luau"
+printf 'print("start")\ntask.wait(0.1)\nwhile true do string.rep("x", 1000000) end\n' >"$tmp/Loop/src/ServerScriptService/Loop.server.luau"
 program "$tmp/Loop" "$tmp/loop.luau"
 printf 'join\tJoueur\t0\t5\t0\nstep\t0.05\nstep\t1\nstep\t1\n' >"$tmp/orders"
 live "$tmp/loop.luau" "$tmp/orders" >"$tmp/a" || ended=$?

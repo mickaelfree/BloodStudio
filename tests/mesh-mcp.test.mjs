@@ -70,7 +70,7 @@ function cliRun(root, args, input) {
   });
 }
 
-const meshLive = { skip: !fs.existsSync(binary) && !process.env.SCULTA_BLOOD && 'Build sculta-blood with python3 tools/build_sculta.py' };
+const meshLive = { skip: !fs.existsSync(binary) && !process.env.SCULTA_BLOOD && 'Build sculta-blood with make sculta' };
 
 test('portable MCP sessions omit mesh tools', t => {
   const root = project(t);

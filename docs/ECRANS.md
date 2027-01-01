@@ -1,5 +1,7 @@
 # Écrans de jeu qui ont du style, en Blood
 
+[Sommaire](../README.md#toutes-les-pages)
+
 But : des menus dignes d'un grand jeu Roblox, en une commande, sans dessin à la main ni service payant. Les styles sont originaux : aucun logo, personnage, image ou nom pris ailleurs.
 
 ```
@@ -8,7 +10,9 @@ studio ui DOSSIER STYLE ECRAN          ajoute ui/ECRAN.ui et son script, dans ce
 studio ui DOSSIER --film ECRAN         images de l'ouverture, du survol, de l'appui et de la fermeture
 ```
 
-Styles : `arene` (anime, néon, coins coupés, losanges), `grimoire` (fantastique, parchemin, dorures, mana), `pirate` (papier déchiré, cordes, cire), `bonbon` (simulateur, gros contours, couleurs vives).
+Styles : `arene` (anime, néon, coins coupés, losanges), `grimoire` (fantastique, parchemin, dorures, mana), `pirate` (papier déchiré, cordes, cire), `bonbon` (simulateur, gros contours, couleurs vives), `slime` (gelée qui coule), `chantier` (tôle, bandes jaunes), `bd` (encre et trames), `temple` (pierre en gradins).
+
+Un style se demande avec son petit nom (`boutique`) et s'écrit avec le sien (`ui/Magasin.ui`) : la réponse donne ce nom dans `screen`. Est-il facile à utiliser ? [UX](UX.md) le mesure.
 
 Écrans : accueil, invocation de personnages, boutique, inventaire, pets, quêtes, échange entre deux joueurs, barre du jeu (vie, énergie, niveau), récompense, fin de partie, réglages.
 

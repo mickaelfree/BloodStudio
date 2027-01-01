@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From the files of a project to a tree of objects, with the rules of Rojo 7.7.
+namespace rojo
+
+// `own` when a project gives it, by its name in Roblox Studio. A model gives the name of its file.
+priv struct Prop { name: str, val: Val, file: str, own: bool }
+
+priv struct Node {
+    name: str,
+    class: str,
+    props: Vec<Prop>,
+    kids: Vec<Node>,
+    // `$id`, the name that `Rojo_Target_` attributes give.
+    id: str,
+    // File that made this object.
+    file: str,
+    // Number of an object of a model, for the links inside this model. 0 for the others.
+    key: u64,
+}
+
+priv fn node(name: str, class: str, file: str) -> Node { Node { name: name.clone(), class: class.clone(), props: [], kids: [], id: "", file: file.clone(), key: 0 } }
+
+priv fn Node.give(mut n: Node, name: str, move v: Val, file: str) { n.props.push(Prop { name: name.clone(), val: v, file: file.clone(), own: true }) }
+
+priv fn Node.keep(mut n: Node, name: str, move v: Val, file: str) { n.props.push(Prop { name: name.clone(), val: v, file: file.clone(), own: false }) }
+
+// A rule counts from the folder of the project that wrote it.
+priv struct Ignore { base: str, glob: Glob, not: bool }
+priv struct Rule { base: str, glob: Glob, except: Option<Glob>, tool: str, suffix: str }
+
+/// What a project says to everything below it.
+priv struct Setting { ignores: Vec<Ignore>, rules: Vec<Rule>, legacy: bool, inside: Vec<str> }
+
+pub struct Reader {
+    priv root: str,
+    priv table: Roblox,
+    priv files: u64,
+    priv next_key: u64,
+    // What was left out, and why: nothing disappears in silence.
+    priv notes: Vec<str>,
+}
+
+priv fn inside(base: str, path: str) -> Option<str> {
+    if base.is_empty() { return .Some(path.clone()) }
+    if path.starts_with("$base/") { .Some(path[base.len() + 1..].clone()) } else { .None }
+}
+
+priv fn Setting.ignored(s: Setting, path: str) -> bool {
+    // The last rule that speaks of this path decides.
+    let out = false
+    for rule in s.ignores { if inside(rule.base, path) is .Some(rest) { if rule.glob.matches(rest) { out = !rule.not } } }
+    out
+}
+
+/// The end of a file name, and what reads it. The first that fits wins.
+priv const ENDS: [(str, str); 20] = [
+    (".server.lua", "serverScript"), (".server.luau", "serverScript"), (".client.lua", "clientScript"), (".client.luau", "clientScript"),
+    (".plugin.lua", "pluginScript"), (".plugin.luau", "pluginScript"), (".lua", "moduleScript"), (".luau", "moduleScript"),
+    (".project.json", "project"), (".project.jsonc", "project"), (".model.json", "jsonModel"), (".model.jsonc", "jsonModel"),
+    (".meta.json", "ignore"), (".meta.jsonc", "ignore"), (".json", "json"), (".jsonc", "json"),
+    (".csv", "csv"), (".txt", "text"), (".rbxmx", "rbxmx"), (".rbxm", "rbxm"),
+]
+
+priv const INITS: [(str, str); 9] = [
+    ("init.luau", "moduleScript"), ("init.lua", "moduleScript"), ("init.server.luau", "serverScript"), ("init.server.lua", "serverScript"),
+    ("init.client.luau", "clientScript"), ("init.client.lua", "clientScript"), ("init.plugin.lua", "pluginScript"), ("init.plugin.luau", "pluginScript"), ("init.csv", "csv"),
+]
+
+priv const DEFAULTS: [str; 2] = ["default.project.json", "default.project.jsonc"]
+
+priv fn stem(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 || (parts.len() == 2 && parts[0].is_empty()) { return name.clone() }
+    name[..name.len() - parts[parts.len() - 1].len() - 1].clone()
+}
+
+pub fn Reader.note(mut r: Reader, file: str, why: str) { r.notes.push("$file : $why") }
+
+priv fn Reader.bytes(mut r: Reader, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    r.files += 1
+    bytes_at(r.root, path)?
+}
+
+priv fn Reader.source(mut r: Reader, path: str, windows: bool) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let data = r.bytes(path)?
+    let text = std.text.from_utf8_slice(data) catch { std.Malformed { at } => fail Refused { file: path.clone(), line: line_of(data, at), why: "ce fichier n'est pas en UTF-8" } }
+    if windows { std.bytes.of_str(text.replace("\r\n", "\n")) } else { data }
+}
+
+/// The object made by a path, or nothing when Rojo makes none.
+priv fn Reader.path(mut r: Reader, s: Setting, path: str, kind: std.sys.FileKind) -> Option<Node> needs { std.sys.Fs } fails { Refused } {
+    let name = if path.is_empty() { folder_name(r.root) } else { leaf(path) }
+    if kind is .Dir { return .Some(r.folder(s, path, name)?) }
+    // The folder already is this file.
+    for init in INITS { if init.0 == name { return .None } }
+    for rule in s.rules {
+        let .Some(rest) = inside(rule.base, path) else { continue }
+        if !rule.glob.matches(rest) { continue }
+        if rule.except is .Some(no) { if no.matches(rest) { continue } }
+        let short = if rule.suffix.is_empty() { stem(name) } else if name.ends_with(rule.suffix) { name[..name.len() - rule.suffix.len()].clone() } else { name.clone() }
+        return r.file(s, path, short, rule.tool)?
+    }
+    for end in ENDS { if name.ends_with(end.0) && name.len() > end.0.len() { return r.file(s, path, name[..name.len() - end.0.len()].clone(), end.1)? } }
+    for end in [".toml", ".yml", ".yaml"] { if name.ends_with(end) { fail refuse(path, "les fichiers $end ne sont pas lus : écrivez-le en .json") } }
+    if !name.starts_with(".") { r.note(path, "ce type de fichier ne fait pas d'objet") }
+    .None
+}
+
+priv fn Reader.file(mut r: Reader, s: Setting, path: str, name: str, tool: str) -> Option<Node> needs { std.sys.Fs } fails { Refused } {
+    if tool == "ignore" { return .None }
+    if tool == "project" { return .Some(r.project(s, path, name)?) }
+    if tool == "jsonModel" { return r.json_model(path, name)? }
+    if tool == "rbxm" || tool == "rbxmx" { return .Some(r.model(path, name)?) }
+    let n = r.single(s, path, name, tool)?
+    for end in ["json", "jsonc"] { r.meta(under(above(path), "$name.meta.$end"), mut n, false)? }
+    .Some(n)
+}
+
+/// An object made by one file, before its .meta.json.
+priv fn Reader.single(mut r: Reader, s: Setting, path: str, name: str, tool: str) -> Node needs { std.sys.Fs } fails { Refused } {
+    if tool == "text" {
+        let n = node(name, "StringValue", path)
+        n.give("Value", raw("string", r.source(path, false)?), path)
+        return n
+    }
+    if tool == "json" {
+        let n = node(name, "ModuleScript", path)
+        n.give("Source", raw("string", std.bytes.of_str("return ${luau(read_json(path, r.bytes(path)?)?, 0)}")), path)
+        return n
+    }
+    if tool == "csv" {
+        let n = node(name, "LocalizationTable", path)
+        n.give("Contents", raw("string", std.bytes.of_str(translation(path, r.bytes(path)?)?)), path)
+        return n
+    }
+    let (class, run) = match tool.clone() {
+        "moduleScript" => ("ModuleScript", ""),
+        "serverScript" => ("Script", if s.legacy { "0" } else { "1" }),
+        "clientScript" => if s.legacy { ("LocalScript", "") } else { ("Script", "2") },
+        "pluginScript" => ("Script", "3"),
+        "legacyServerScript" => ("Script", "0"),
+        "legacyClientScript" => ("LocalScript", ""),
+        "runContextServerScript" => ("Script", "1"),
+        "runContextClientScript" => ("Script", "2"),
+        _ => fail refuse(path, "« $tool » n'est pas une façon de lire un fichier"),
+    }
+    let n = node(name, class, path)
+    n.give("Source", raw("string", r.source(path, true)?), path)
+    if !run.is_empty() { n.give("RunContext", val("Enum", run), path) }
+    n
+}
+
+priv fn Reader.folder(mut r: Reader, s: Setting, path: str, name: str) -> Node needs { std.sys.Fs } fails { Refused } {
+    for first in DEFAULTS { if kind_at(r.root, under(path, first))?.is_some() { return r.project(s, under(path, first), name)? } }
+    let out = node(name, "Folder", path)
+    for (file, tool) in INITS {
+        if kind_at(r.root, under(path, file))?.is_none() { continue }
+        out = r.single(s, under(path, file), name, tool)?
+        break
+    }
+    for e in entries(r.root, path)? {
+        let at = under(path, e.name)
+        if s.ignored(at) { continue }
+        check_kind(at, e.kind)?
+        if r.path(s, at, e.kind)? is .Some(kid) { out.kids.push(kid) }
+    }
+    // The .meta.json of an init file alone is read too, as Rojo does.
+    if out.class != "Folder" { for end in ["json", "jsonc"] { r.meta(under(path, "$name.meta.$end"), mut out, false)? } }
+    for end in ["json", "jsonc"] { r.meta(under(path, "init.meta.$end"), mut out, true)? }
+    out
+}
+
+priv fn Reader.meta(mut r: Reader, path: str, mut n: Node, folder: bool) needs { std.sys.Fs } fails { Refused } {
+    if kind_at(r.root, path)?.is_none() { return }
+    let v = read_json(path, r.bytes(path)?)?
+    try {
+        // The class first: it decides what the properties are.
+        for (key, x) in members(v, "ce fichier")? {
+            match key.clone() {
+                "className" => {
+                    if !folder { fail wrong("« className » ne va que dans init.meta.json") }
+                    if n.class != "Folder" { fail wrong("« className » ne va que dans un dossier sans fichier init") }
+                    n.class = text(x, key)?
+                },
+                "id" => n.id = text(x, key)?,
+                "ignoreUnknownInstances" => { let _ = truth(x, key)? },
+                "properties" | "attributes" | "$$schema" => {},
+                _ => fail wrong("« $key » n'est pas connu dans un .meta.json"),
+            }
+        }
+        r.fill(mut n, v, "properties", "attributes", path)?
+    } catch { Wrong { why } => fail refuse(path, why) }
+}
+
+// Properties, then attributes, of a project, a model or a .meta.json.
+priv fn Reader.fill(r: Reader, mut n: Node, v: std.json.Value, props: str, attrs: str, file: str) fails { Wrong } {
+    if v.get_view(props) is .Some(list) {
+        for (name, x) in members(list, props)? { n.give(r.table.modern(n.class, name), read_value(r.table, n.class, name, x)?, file) }
+    }
+    if v.get_view(attrs) is .Some(list) { if list.len() > 0 || !list.is_object() { n.give("Attributes", raw("string", attributes(list, false)?), file) } }
+}
+
+priv fn Reader.json_model(mut r: Reader, path: str, name: str) -> Option<Node> needs { std.sys.Fs } fails { Refused } {
+    let data = r.source(path, false)?
+    if std.text.from_utf8_lossy(data).trim().is_empty() { return .None }
+    let v = read_json(path, data)?
+    let n = try { r.json_object(v, path)? } catch { Wrong { why } => fail refuse(path, why) }
+    if n.name != name && !n.name.is_empty() { r.note(path, "le nom « ${n.name} » est remplacé par celui du fichier") }
+    n.name = name.clone()
+    .Some(n)
+}
+
+priv fn Reader.json_object(r: Reader, v: std.json.Value, file: str) -> Node fails { Wrong } {
+    let n = node("", "", file)
+    // Older models start these names with a capital.
+    let props = "properties"
+    let kids: Option<Vec<std.json.Value>> = .None
+    for (key, x) in members(v, "un objet de modèle")? {
+        match key.clone() {
+            "name" | "Name" => n.name = text(x, key)?,
+            "className" | "ClassName" => n.class = text(x, key)?,
+            "id" => n.id = text(x, key)?,
+            "children" | "Children" => kids = .Some(items(x, key)?),
+            "properties" | "Properties" => props = key.clone(),
+            "attributes" | "$$schema" => {},
+            _ => fail wrong("« $key » n'est pas connu dans un objet de modèle"),
+        }
+    }
+    if n.class.is_empty() { fail wrong("un objet de modèle n'a pas de « className »") }
+    r.fill(mut n, v, props, "attributes", file)?
+    if kids is .Some(list) {
+        for x in list {
+            let kid = r.json_object(x, file)?
+            if kid.name.is_empty() { kid.name = kid.class.clone() }
+            n.kids.push(kid)
+        }
+    }
+    n
+}
+
+/// A .rbxm or a .rbxmx: one object with everything below it.
+priv fn Reader.model(mut r: Reader, path: str, name: str) -> Node needs { std.sys.Fs } fails { Refused } {
+    let data = r.bytes(path)?
+    let place = project.place_of(data) catch { rbxl.Bad { reason } => fail refuse(path, reason) }
+    for lost in project.only_in_xml(data) catch { rbxl.Bad { reason } => fail refuse(path, reason) } { r.note(path, "$lost : une place binaire ne peut pas la garder") }
+    let roots = place.children(-1)
+    if roots.len() != 1 { fail refuse(path, "un modèle doit avoir un seul objet à sa racine, celui-ci en a ${roots.len()}") }
+    let keys = Map.new<i32, u64>()
+    for id in place.all() { r.next_key += 1; keys.insert(id, r.next_key) }
+    let out = copy(place, roots[0], path, keys)?
+    out.name = name.clone()
+    out
+}
+
+priv fn copy(place: rbxl.Place, id: i32, file: str, keys: Map<i32, u64>) -> Node fails { Refused } {
+    let n = node(place.name(id), place.class_name(id), file)
+    n.key = keys.lookup(id) ?? 0
+    for name in place.properties(id) {
+        let data = place.bytes(id, name)
+        if name == "Name" {
+            if data is .Some(b) { if std.bytes.of_str(n.name) != b { fail refuse(file, "le nom de ${place.path(id)} n'est pas en UTF-8") } }
+            continue
+        }
+        let kind = place.kind(id, name) ?? "opaque"
+        let text = place.get(id, name) ?? "?"
+        if data is .Some(b) { n.keep(name, raw(kind, b), file); continue }
+        if kind == "opaque" || text == "?" { fail refuse(file, "${place.path(id)}.$name est d'un type que ce programme ne sait pas copier") }
+        if kind == "Ref" { text = if place.find(text) is .Some(to) { "${keys.lookup(to) ?? 0}" } else { "0" } }
+        n.keep(name, val(kind, text), file)
+    }
+    for kid in place.children(id) { n.kids.push(copy(place, kid, file, keys)?) }
+    n
+}
+
+// The name of the project folder, `.` included.
+priv fn folder_name(path: str) -> str needs { std.sys.Fs } {
+    let name = leaf(if path is "." | "" { std.sys.Fs.read_link("/proc/self/cwd") ?? "" } else { path })
+    if name.is_empty() || name == "." || name == ".." { "Projet" } else { name }
+}
+
+priv const SAID: [str; 13] = [
+    "$$schema", "name", "tree", "servePort", "servePlaceIds", "blockedPlaceIds", "placeId", "gameId", "serveAddress", "serveAllowedHosts",
+    "emitLegacyScripts", "globIgnorePaths", "syncbackRules",
+]
+
+/// A project file. `name` is the one it has when it does not give its own.
+pub fn Reader.project(mut r: Reader, s: Setting, path: str, name: str) -> Node needs { std.sys.Fs } fails { Refused } {
+    if s.inside.contains(path) { fail refuse(path, "ce projet se contient lui-même") }
+    if s.inside.len() >= 32 { fail refuse(path, "plus de 32 projets l'un dans l'autre") }
+    let v = read_json(path, r.bytes(path)?)?
+    let base = above(path)
+    try {
+        let next = Setting { ignores: s.ignores.clone(), rules: [], legacy: true, inside: s.inside.clone() }
+        next.inside.push(path.clone())
+        let title = ""
+        for (key, x) in members(v, "ce fichier")? {
+            match key.clone() {
+                "name" => title = text(x, key)?,
+                "emitLegacyScripts" => next.legacy = truth(x, key)?,
+                "globIgnorePaths" => for one in items(x, key)? {
+                    let pattern = text(one, key)?
+                    let not = pattern.starts_with("!")
+                    if not || pattern.starts_with("\\!") { pattern = pattern[1..].clone() }
+                    next.ignores.push(Ignore { base: base.clone(), glob: read_glob(pattern)?, not })
+                },
+                "syncRules" => for one in items(x, key)? { next.rules.push(read_rule(one, base)?) },
+                _ => {
+                    let known = false
+                    for w in SAID { if w == key { known = true } }
+                    if !known { fail wrong("« $key » n'est pas connu dans un projet") }
+                },
+            }
+        }
+        if title.is_empty() {
+            let own = leaf(path)
+            title = if own == DEFAULTS[0] || own == DEFAULTS[1] { if base.is_empty() { folder_name(r.root) } else { leaf(base) } } else { name.clone() }
+        }
+        let tree = v.get("tree") catch { std.NotFound => fail wrong("« tree » manque") }
+        r.branch(next, path, title, tree, "")? ?? fail wrong("ce projet ne fait aucun objet")
+    } catch { Wrong { why } => fail refuse(path, why), Refused { file, line, why } => fail Refused { file, line, why } }
+}
+
+priv fn read_rule(v: std.json.Value, base: str) -> Rule fails { Wrong } {
+    let out = Rule { base: base.clone(), glob: Glob { forms: [] }, except: .None, tool: "", suffix: "" }
+    for (key, x) in members(v, "une règle de syncRules")? {
+        match key.clone() {
+            "pattern" => out.glob = read_glob(text(x, key)?)?,
+            "exclude" => out.except = .Some(read_glob(text(x, key)?)?),
+            "use" => out.tool = text(x, key)?,
+            "suffix" => out.suffix = text(x, key)?,
+            _ => fail wrong("« $key » n'est pas connu dans syncRules"),
+        }
+    }
+    if out.glob.forms.is_empty() || out.tool.is_empty() { fail wrong("une règle de syncRules demande « pattern » et « use »") }
+    out
+}
+
+// The class that the name alone gives, below this class.
+priv fn Reader.guess(r: Reader, name: str, parent: str) -> str {
+    let sure = (parent == "DataModel" && r.table.service(name)) || (parent == "StarterPlayer" && name is "StarterPlayerScripts" | "StarterCharacterScripts") || (parent == "Workspace" && name == "Terrain")
+    if sure { name.clone() } else { "" }
+}
+
+/// One object of `tree`, with everything below it.
+priv fn Reader.branch(mut r: Reader, s: Setting, file: str, name: str, v: std.json.Value, parent: str) -> Option<Node> needs { std.sys.Fs } fails { Refused, Wrong } {
+    let list = members(v, "« $name »")?
+    let (given, id, may_miss) = ("", "", false)
+    let place: Option<str> = .None
+    for (key, x) in list {
+        match key.clone() {
+            "$$className" => given = text(x, "$$className de « $name »")?,
+            "$$id" => id = text(x, "$$id de « $name »")?,
+            "$$ignoreUnknownInstances" => { let _ = truth(x, "$$ignoreUnknownInstances de « $name »")? },
+            "$$path" => {
+                let at = x.as_str() ?? ""
+                if x.get_view("optional") is .Some(one) { at = text(one, "$$path de « $name »")?; may_miss = true }
+                if at.is_empty() { fail wrong("$$path de « $name » doit être un chemin, ou {\"optional\": chemin}") }
+                place = .Some(at)
+            },
+            "$$properties" | "$$attributes" => {},
+            _ => if key.starts_with("$$") { fail wrong("« $key » n'est pas connu dans « $name »") },
+        }
+    }
+    let n = node(name, "", file)
+    let found = ""
+    if place is .Some(at) {
+        let to = resolve(above(file), at) ?? fail wrong("$$path de « $name » sort du projet : $at")
+        let kind = walk_to(r.root, to)?
+        let made: Option<Node> = if kind is .Some(k) { r.path(s, to, k)? } else { .None }
+        if made is .Some(one) {
+            found = one.class.clone()
+            n = one
+            n.name = name.clone()
+        } else if !may_miss { fail wrong(if kind.is_none() { "« $name » demande $at, qui n'existe pas" } else { "« $name » demande $at, qui ne fait pas d'objet" }) }
+    }
+    let guess = r.guess(name, parent)
+    if !given.is_empty() && !found.is_empty() && found != "Folder" { fail wrong("« $name » a la classe $given dans le projet et $found dans ses fichiers : gardez $$path seul") }
+    n.class = if !given.is_empty() { given } else if !found.is_empty() && (found != "Folder" || guess.is_empty()) { found } else { guess }
+    if n.class.is_empty() {
+        if may_miss { return .None }
+        fail wrong("« $name » n'a ni $$className ni $$path, et n'est pas un service connu")
+    }
+    if !id.is_empty() { n.id = id }
+    for (key, x) in list {
+        if key.starts_with("$$") { continue }
+        if r.branch(s, file, key, x, n.class)? is .Some(kid) { n.kids.push(kid) }
+    }
+    try { r.fill(mut n, v, "$$properties", "$$attributes", file)? } catch { Wrong { why } => fail wrong("« $name » : $why") }
+    .Some(n)
+}

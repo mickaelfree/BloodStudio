@@ -10,6 +10,9 @@ studio film JEU --partie Win              # à quelle seconde chaque action arri
 ```
 
 - Chaque prise joue une partie de `play/` avec les vrais scripts. Le joueur marche, saute et frappe à la vitesse du jeu ; `studio/render` dessine. Rien n'est montré que le jeu ne fait pas. Le personnage seul est à nous : Roblox met celui du joueur.
+- **Il tient son outil** dès que la partie le prend (`use Ana Epee`), et **les mouvements du jeu le font bouger** : tout ce qui écrit dans `Motor6D.Transform`, comme le kit `mouvements`. Sans eux, il a notre marche.
+- **Tous les joueurs bougent à la fois** : chacun va vers sa prochaine action. Seul le contact garde l'ordre de la partie.
+- **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike…, et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
 - Le même plan donne le même fichier, octet pour octet, sur une même machine.
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
@@ -26,6 +29,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `musique aventure` | `aventure combat boucle aucune` |
 | `rythme 120` | temps par minute. À 120, couper toutes les 0,5 s tombe sur la musique. |
 | `images 30` | `24 30 60` par seconde |
+| `poids 8` | le film ne passe pas 8 Mo ; la qualité baisse où il le faut |
 | `graine 1` | change la main qui tient la caméra et les variantes des sons |
 
 | Prise | |
@@ -34,7 +38,9 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `partie Win` | `play/Win.play` |
 | `debut 2.5` | où commencer dans la partie : voir `--partie` |
 | `vitesse 0.5` | ralenti, ou accéléré jusqu'à 4 |
-| `camera suit` | `suit cote face orbite survol haut basse portrait`, ou `fixe X Y Z` |
+| `camera action` | trois plans en un : il arrive, gros plan au coup, puis le lieu. Les coupes tombent sur le coup. |
+| `camera suit` | un seul plan : `suit cote face orbite survol haut basse portrait gros large`, ou `fixe X Y Z` |
+| `ralenti oui` | une demi-seconde au tiers de la vitesse, juste avant le premier coup, sinon le premier objet pris, sinon le premier saut |
 | `angle 30`, `distance 1.5` | sans `angle`, le programme choisit le côté d'où l'on voit le mieux |
 | `vise Coin2`, `suivre Leo` | regarder un objet, ou un autre joueur |
 | `texte RAMASSE TOUT`, `place bas` | `bas milieu haut`. Peu de mots, en capitales. |
@@ -43,6 +49,8 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `geste danse` | quand le joueur ne fait rien : `saute salue danse` |
 | `logo oui`, `appel JOUE` | le titre et le bouton de la fin |
 | `son pieces_tas 1.2` | un son de `bloodstudio-audio list`, à 1,2 s. Les pas, coups et pièces viennent seuls. |
+
+La caméra n'entre jamais dans un bloc, prend le côté d'où le joueur et ce qu'il frappe se voient, monte si tout est bouché, et coupe si aucun côté ne suffit. Le modèle (`--modele`) cherche dans toutes les parties les moments où il se passe le plus de choses, et met le plus fort dans les trois premières secondes.
 
 ## Avec Bloodshot
 
@@ -58,11 +66,13 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 | --- | --- |
 | `plan.blood`, `models.blood` | lire un plan ; en écrire un |
 | `story.blood`, `boxes.blood` | la partie jouée, la marche, les obstacles |
+| `joints.blood` | les articulations données au jeu, et les outils tenus |
 | `camera.blood`, `body.blood`, `world.blood`, `shoot.blood` | cadrer, habiller, dessiner une prise |
 | `letters.blood`, `edit.blood`, `score.blood` | textes, montage, son |
 | `screen.blood`, `emoji.blood`, `lettres/` | l'écran du joueur : cadres, images, textes en Inter, emoji |
 | `encode.blood` | écrire et relire les vidéos par `bloodstudio-clip` : le seul fichier qui le connaît |
 | `shot.blood`, `bloodshot/` | le montage par Bloodshot |
+| `actors_tests.blood` | épée tenue et agitée par le jeu, deux joueurs à la fois, un obby de dix étapes sans une chute |
 | `film_tests.blood`, `screen_tests.blood` | le vrai programme, d'un plan à un film relu ; l'écran du joueur, paquets abîmés compris |
 
 ## Le dessin
@@ -111,8 +121,13 @@ Le même plan de 15 s (`exemples/CoinRush.film`, 450 images), par l'ancien chemi
 
 ## Limites
 
-- Le personnage ne porte pas d'outil et les animations du jeu ne le bougent pas.
-- Deux joueurs ne bougent pas en même temps : une partie est une suite d'actions.
+- Un `StarterCharacter` n'est pas dessiné avec ses pièces : ses articulations bougent notre personnage. Chapeaux et accessoires ne sont pas montrés.
+- Les animations envoyées sur Roblox (`AnimationId`) ne se lisent pas ici : il garde alors notre marche.
+- Un mur étroit d'ennemis peut encore passer devant lui : la caméra est choisie pour toute la prise.
+- Les sons que le jeu joue lui-même ne sont pas dans le film, seulement les pas, sauts, coups et objets pris.
+- Un véhicule ne porte pas son conducteur.
+- Ce qui tue sans contact ni nom parlant (une zone lue par un script) n'est pas vu d'avance, seulement signalé.
+- `poids` est tenu par `bloodstudio-clip` : Bloodshot n'est alors pas utilisé.
 - Les images 3D plus riches de Bloodshot, annoncées comme telles, ne sont pas faites.
 - Bloodshot montre 30 lettres à la fois au plus ; au-delà, le montage est fait ici.
 - Bloodshot n'a pas été essayé avec les prises de `bloodstudio-clip`.

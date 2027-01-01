@@ -22,16 +22,26 @@ build/studio pixel JEU IconePiece                       dessiner une icône
 | Thèmes pirate, bonbon, espace, grimoire, mine | CanonBronze, Barque, AncreRouillee, Tonnelet, DonutGeant, CornetGlace, Soucoupe, Satellite, PileLivres, Chaudron, Chandelier, RocheOr, CristauxGrotte |
 | Icônes, 18 pixels | IconeAnimal, IconeBouclier, IconeCadeau, IconeCle, IconeCoeur, IconeCoffre, IconeEclair, IconeEpee, IconeEtoile, IconeGemme, IconePiece, IconePotion |
 
+## Quarante objets plus travaillés
+
+Araignee, BatonMage, Bouclier, CadeauRuban, CasqueChevalier, ChampiFache, Chat, Chien, CleOr, CoeurVie, CoffreRoyal, CoupeVictoire, Dragonnet, DrapeauEtape, FourPain, Gelee, GemmeBleue, Gobelin, GolemPierre, Hache, Kart, LameTournante, Lapin, Licorne, Marteau, OeufMystere, Pelle, PieceOr, Pingouin, Pioche, PotionVie, PotionVitesse, Presse, RobotGarde, RocheOr, SacADos, SacOr, Squelette, Tremplin, UsineCheminees.
+
+Chacun a ses proportions écrites avant d'être modelé : `# mesures` (largeur, profondeur, hauteur), `# face` et `# cote`, le contour voulu en points, en studs (`demi` : une moitié, l'autre est son reflet). Trois matières au plus : `Corps`, `Piece`, et un seul `Accent`, qui brille en peinture ; un jeu en blocs n'en montre que la couleur.
+
+Le contour obtenu a été comparé au contour voulu avec `sculta-blood make … --against DESSIN --from front` puis `right`. L'outil dit « bon » à partir de 0,85. Sous ce seuil au 1er janvier 2027 : Squelette (face 0,82, côté 0,81), LameTournante (face 0,84), Kart (face 0,849), Licorne (côté 0,847). Le dessin du contour n'a pas de trou : l'air entre deux jambes compte comme un écart.
+
+Les 78 autres modèles sont plus simples, avec plus de couleurs et des arêtes fines.
+
 ## Poids
 
-Dans un jeu, tant que rien n'est envoyé à Roblox, un modèle est fait de blocs : 90 au plus, 46 en moyenne. En maillage peint : moins de 2 500 triangles avant allègement. `blood test find` le vérifie pour tous, avec la couleur de chaque bloc et la fermeture de chaque pièce.
+Dans un jeu, tant que rien n'est envoyé à Roblox, un modèle est fait de blocs : 90 au plus, 45 en moyenne. En maillage peint : moins de 2 500 triangles avant allègement. `blood test find` le vérifie pour tous, avec la couleur de chaque bloc et la fermeture de chaque pièce.
 
 ## En ajouter un
 
 1. `modeles/NOM.sculta`. Première ligne : `# SPDX-License-Identifier: GPL-3.0-only`. Deuxième : ce que c'est, puis ` ; ` et à quoi il sert ; c'est ce que `studio find` lit.
 2. Une pièce par ligne : deux yeux réunis dans une liste sont taillés ensemble sur une grille plus grosse, et coûtent plus de blocs.
 3. `# detail N`, de 6 à 14 : la finesse des pièces rondes. Prendre la plus haute qui reste sous 90 blocs.
-4. Une couleur avec `color(r,g,b)`. `mat(...)` donne une matière au maillage peint, mais ses blocs sont gris dans un jeu au 1er janvier 2027.
+4. Écrire d'abord `# mesures`, `# face` et `# cote`, comme dans `Hache.sculta`. Grands volumes, arêtes larges, puis deux ou trois détails utiles.
 5. Le sol est à Z = 0, l'avant regarde -Y. Le regarder, peint et dans un jeu, avant de le garder.
 
 Un nom déjà pris ailleurs dans le catalogue change la demande exacte de l'autre : en choisir un neuf.
@@ -39,6 +49,6 @@ Un nom déjà pris ailleurs dans le catalogue change la demande exacte de l'autr
 ## Limites
 
 - Style volontairement simple, en formes franches. Pas de squelette : un animal ou un ennemi ne bouge pas ses pattes.
-- Lampes, flammes et gemmes ont une couleur, pas de lumière.
+- Dans un jeu en blocs, lampes, flammes et accents ont une couleur, pas de lumière.
 - Jamais vus dans Roblox : seulement dans les images et le simulateur du studio.
 - GPL-3.0-only convient au dépôt ; pour un jeu vendu, demander au propriétaire du projet.

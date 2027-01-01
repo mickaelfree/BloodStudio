@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The scripts of a game as trees, and the way of a value through them: what a
+// client sends, which checks it meets, and where it ends.
+namespace pret
+
+pub const NONE: u64 = std.u64.MAX
+
+@derive(Copy, Eq) pub enum Side { Server, Client, Shared }
+
+pub struct Code { pub file: str, pub side: Side, pub tree: convert.Tree, pub up: Vec<u64> }
+
+/// A function: its script, and its `Func` node.
+@derive(Copy, Eq) pub struct Spot { pub code: u64, pub node: u64 }
+
+pub struct Scripts {
+    pub all: Vec<Code>,
+    /// Every function that has a name, by this name.
+    pub named: Map<str, Vec<Spot>>,
+    /// Scripts that do not read: path and reason.
+    pub unread: Vec<File>,
+}
+
+pub fn side_of(path: str) -> Side {
+    if path.starts_with("code/server/") || path.starts_with("src/ServerScriptService") || path.starts_with("src/ServerStorage") || path.ends_with(".server.luau") || path.ends_with(".server.lua") || path.ends_with(".server.blood") { return .Server }
+    if path.starts_with("code/client/") || path.starts_with("src/StarterPlayer") || path.starts_with("src/StarterGui") || path.starts_with("src/ReplicatedFirst") || path.contains(".client.") { return .Client }
+    .Shared
+}
+
+pub fn is_script(path: str) -> bool { (path.starts_with("code/") || path.starts_with("src/")) && (path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua")) }
+
+pub fn read_scripts(files: Vec<File>) -> Scripts {
+    let s = Scripts { all: [], named: Map.new<str, Vec<Spot>>(), unread: [] }
+    for f in files {
+        if !is_script(f.path) { continue }
+        let tree = api.tree_of(f.path, f.text) catch {
+            convert.Refused { line, reason } => { s.unread.push(File { path: f.path.clone(), text: "ligne $line : $reason" }); continue },
+            transpile.Invalid { reason } => { s.unread.push(File { path: f.path.clone(), text: reason }); continue },
+        }
+        let up = Vec.filled<u64>(tree.nodes.len(), NONE)
+        for i in 0..tree.nodes.len() { for k in tree.nodes[i].kids { up[k] = i } }
+        s.all.push(Code { file: f.path.clone(), side: side_of(f.path), tree: move tree, up })
+    }
+    for c in 0..s.all.len() { s.name_functions(c) }
+    s
+}
+
+priv fn Scripts.add_name(mut s: Scripts, name: str, at: Spot) {
+    let known = s.named.lookup(name) ?? []
+    known.push(at)
+    s.named.insert(name.clone(), known)
+}
+
+priv fn Scripts.name_functions(mut s: Scripts, c: u64) {
+    for i in 0..s.all[c].tree.nodes.len() {
+        let n = s.all[c].tree.nodes[i].clone()
+        if n.kind == .LocalFn { s.add_name(n.text, Spot { code: c, node: n.kids[0] }) }
+        else if n.kind == .Fn { s.add_name(s.all[c].tree.nodes[n.kids[0]].text, Spot { code: c, node: n.kids[1] }) }
+        else if n.kind == .Named { if s.all[c].tree.nodes[n.kids[0]].kind == .Func { s.add_name(n.text, Spot { code: c, node: n.kids[0] }) } }
+        else if n.kind is .Local | .Assign {
+            let (names, values) = (s.all[c].tree.nodes[n.kids[0]].kids.clone(), s.all[c].tree.nodes[n.kids[1]].kids.clone())
+            for k in 0..std.num.min(names.len(), values.len()) { if s.all[c].tree.nodes[values[k]].kind == .Func { s.add_name(s.all[c].tree.nodes[names[k]].text, Spot { code: c, node: values[k] }) } }
+        }
+    }
+}
+
+pub fn Code.kind(c: Code, id: u64) -> convert.Kind { c.tree.nodes[id].kind }
+pub fn Code.text(c: Code, id: u64) -> str { c.tree.nodes[id].text.clone() }
+pub fn Code.kids(c: Code, id: u64) -> Vec<u64> { c.tree.nodes[id].kids.clone() }
+
+/// The line of the file. A line that only the translator knows is the nearest one above.
+pub fn Code.line(c: Code, id: u64) -> u64 {
+    let at = id
+    while at != NONE { if c.tree.nodes[at].line > 0 { return c.tree.nodes[at].line }; at = c.up[at] }
+    1
+}
+
+/// A call, however it is written: `a.b(c)`, `a:b(c)` or `b(c)`.
+pub struct Called { pub name: str, pub on: u64, pub args: Vec<u64> }
+
+pub fn Code.called(c: Code, id: u64) -> Option<Called> {
+    let n = c.tree.nodes[id].clone()
+    if n.kind == .Method { return .Some(Called { name: n.text.clone(), on: n.kids[0], args: n.kids[1..n.kids.len()].to_vec() }) }
+    if n.kind != .Call { return .None }
+    let f = c.bare(n.kids[0])
+    let args = n.kids[1..n.kids.len()].to_vec()
+    match c.kind(f) {
+        .Name => .Some(Called { name: c.text(f), on: NONE, args }),
+        .Field => .Some(Called { name: c.text(f), on: c.kids(f)[0], args }),
+        _ => .Some(Called { name: "", on: f, args }),
+    }
+}
+
+/// Without parentheses nor casts.
+pub fn Code.bare(c: Code, id: u64) -> u64 {
+    let at = id
+    while c.kind(at) is .Paren | .Cast { at = c.kids(at)[0] }
+    at
+}
+
+/// The last word of a name or of a field, for `game.ReplicatedStorage.Sell`.
+pub fn Code.tail(c: Code, id: u64) -> str {
+    if id == NONE { return "" }
+    let at = c.bare(id)
+    if c.kind(at) is .Name | .Field | .Method { c.text(at) } else { "" }
+}
+
+/// Every node under `id`, itself included.
+pub fn Code.under(c: Code, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = [id]
+    let i: u64 = 0
+    while i < out.len() { for k in c.tree.nodes[out[i]].kids { out.push(k) }; i += 1 }
+    out
+}
+
+pub fn Code.params(c: Code, f: u64) -> Vec<str> { [c.text(p) for p in c.kids(c.kids(f)[0]) if c.kind(p) == .Name] }
+
+/// The function that this value is: written here, or known by its name.
+pub fn Scripts.function(s: Scripts, c: u64, id: u64) -> Option<Spot> {
+    let at = s.all[c].bare(id)
+    if s.all[c].kind(at) == .Func { return .Some(Spot { code: c, node: at }) }
+    if !(s.all[c].kind(at) is .Name | .Field) { return .None }
+    s.find(c, s.all[c].text(at))
+}
+
+/// The function of this name: in the same script first, then the only one elsewhere.
+pub fn Scripts.find(s: Scripts, c: u64, name: str) -> Option<Spot> {
+    let all = s.named.lookup(name) ?? return .None
+    for a in all { if a.code == c { return .Some(a) } }
+    let others = [a for a in all if s.all[a.code].side != .Client]
+    if others.len() == 1 { .Some(others[0]) } else { .None }
+}
+
+/// Every function that runs when this one does, itself first.
+pub fn Scripts.reach(s: Scripts, from: Spot) -> Vec<Spot> {
+    let out: Vec<Spot> = [from]
+    let i: u64 = 0
+    while i < out.len() && out.len() < 200 {
+        let at = out[i]
+        let c = s.all.get_view(at.code) ?? break
+        for id in c.under(at.node) {
+            let call = c.called(id) ?? continue
+            let to = s.find(at.code, call.name)
+            if to is .Some(x) { if !out.contains(x) { out.push(x) } }
+            // `pcall(f, …)` and `task.spawn(f, …)` run f.
+            for a in call.args { if c.kind(a) is .Name | .Field { if s.find(at.code, c.text(a)) is .Some(x) { if !out.contains(x) { out.push(x) } } } }
+        }
+        i += 1
+    }
+    out
+}
+
+/// What happens to one parameter.
+@derive(Copy)
+pub struct Fate {
+    /// Is its type read? Is it compared, or looked for in a table?
+    pub typed: bool, pub bounded: bool,
+    /// Lines, 0 for none: where it is used as it came, where it makes money, where
+    /// it is shown to others.
+    pub used: u64, pub money: u64, pub shown: u64,
+}
+
+priv const TYPE_CHECKS: [str; 6] = ["typeof", "type", "tonumber", "IsA", "IsDescendantOf", "len"]
+priv const SAME_VALUE: [str; 6] = ["tonumber", "floor", "ceil", "round", "abs", "tostring"]
+priv const LIMITS: [str; 5] = ["clamp", "find", "match", "HasTag", "FindFirstChild"]
+priv const GIVES: [str; 11] = ["give", "add", "award", "reward", "grant", "donner", "ajouter", "gagner", "AddCoins", "addCoins", "AddMoney"]
+
+priv fn join(mut f: Fate, g: Fate, line: u64) {
+    f.typed = f.typed || g.typed
+    f.bounded = f.bounded || g.bounded
+    if f.used == 0 && g.used != 0 { f.used = line }
+    if f.money == 0 && g.money != 0 { f.money = line }
+    if f.shown == 0 && g.shown != 0 { f.shown = line }
+}
+
+/// Follow the parameter `n` of a function, and of those it is given to.
+pub fn Scripts.fate(s: Scripts, at: Spot, n: u64, mut seen: Vec<Spot>) -> Fate {
+    let f = Fate { typed: false, bounded: false, used: 0, money: 0, shown: 0 }
+    let c = s.all.get_view(at.code) ?? return f
+    let params = c.params(at.node)
+    if n >= params.len() || seen.contains(at) || seen.len() > 12 { return f }
+    seen.push(at)
+    // `let count = amount` is the same value under another name.
+    let names: Vec<str> = [params[n].clone()]
+    let all = c.under(c.kids(at.node)[1])
+    for id in all {
+        if c.kind(id) != .Local { continue }
+        let (left, right) = (c.kids(c.kids(id)[0]), c.kids(c.kids(id)[1]))
+        for k in 0..std.num.min(left.len(), right.len()) { if c.kind(right[k]) == .Name && names.contains(c.text(right[k])) { names.push(c.text(left[k])) } }
+    }
+    for id in all { if c.kind(id) == .Name && names.contains(c.text(id)) && c.kind(c.up[id]) != .Names { s.step(at, id, mut f, mut seen) } }
+    f
+}
+
+// One place where the value is read: what its neighbours do with it.
+priv fn Scripts.step(s: Scripts, at: Spot, id: u64, mut f: Fate, mut seen: Vec<Spot>) {
+    let c = s.all.get_view(at.code) ?? return
+    let (here, line, summed) = (id, c.line(id), false)
+    while true {
+        let up = c.up[here]
+        if up == NONE { return }
+        match c.kind(up) {
+            .Paren | .Cast | .Exprs | .Interp | .Item | .Named | .IfExpr => { here = up },
+            .Unary => match c.text(up) {
+                "not" => { return },
+                // A length says nothing of what is written.
+                "#" => { f.typed = true; return },
+                _ => { here = up },
+            },
+            .Binary => match c.text(up) {
+                "<" | ">" | "<=" | ">=" => { f.bounded = true; return },
+                "==" | "~=" => {
+                    let k = c.kids(up)
+                    let other = if k[0] == here { k[1] } else { k[0] }
+                    // Equal to nothing says only that something came.
+                    if !(c.kind(c.bare(other)) is .Nil | .True | .False) { f.bounded = true }
+                    return
+                },
+                "+" | "-" | "*" => { summed = true; here = up },
+                _ => { here = up },
+            },
+            .Index => {
+                if c.kids(up)[0] == here { if f.used == 0 { f.used = line }; here = up; continue }
+                // A key that the client chose: read, it is looked for; written, it is stored.
+                let over = c.up[up]
+                let target = c.kind(over) == .Compound && c.kids(over)[0] == up || c.kind(over) == .Exprs && c.kind(c.up[over]) == .Assign && c.kids(c.up[over])[0] == over
+                if target { if f.used == 0 { f.used = line } } else { f.bounded = true }
+                return
+            },
+            .Field => { if f.used == 0 { f.used = line }; here = up },
+            .Compound => {
+                if c.kids(up)[1] == here { if f.used == 0 { f.used = line }; if c.text(up) is "+" | "-" | "*" && c.kind(c.kids(up)[0]) is .Field | .Index && f.money == 0 { f.money = line } }
+                return
+            },
+            .Assign => {
+                if c.kids(up)[1] != here { return }
+                if f.used == 0 { f.used = line }
+                for t in c.kids(c.kids(up)[0]) {
+                    if (c.tail(t) == "Value" || summed && c.kind(t) is .Field | .Index) && f.money == 0 { f.money = line }
+                    if c.tail(t) is "Text" | "Name" | "DisplayName" && f.shown == 0 { f.shown = line }
+                }
+                return
+            },
+            .Call | .Method => {
+                // `tonumber(x)` and `math.floor(x)` give back what the client sent.
+                if c.called(up) is .Some(k) { if among(SAME_VALUE, k.name) && k.args.contains(here) { if k.name == "tonumber" { f.typed = true }; here = up; continue } }
+                if c.called(up) is .Some(k) { if k.name == "SetAttribute" && summed && f.money == 0 { f.money = line } }
+                s.given(at, up, here, line, mut f, mut seen)
+                return
+            },
+            .If | .While | .Repeat => { return },
+            // `let id = tonumber(x)` was read at the call; `return x` gives it back.
+            .Local | .Return => { if f.used == 0 { f.used = line }; return },
+            _ => { if f.used == 0 { f.used = line }; return },
+        }
+    }
+}
+
+// The value is given to a function, or a method of it is called.
+priv fn Scripts.given(s: Scripts, at: Spot, call: u64, here: u64, line: u64, mut f: Fate, mut seen: Vec<Spot>) {
+    let c = s.all.get_view(at.code) ?? return
+    let k = c.called(call) ?? return
+    let place: u64 = NONE
+    for i in 0..k.args.len() { if k.args[i] == here { place = i } }
+    if place == NONE {
+        // `value.IsA("Tool")` reads what it is; any other method trusts it.
+        if among(TYPE_CHECKS, k.name) { f.typed = true } else if f.used == 0 { f.used = line }
+        return
+    }
+    if among(TYPE_CHECKS, k.name) { f.typed = true; return }
+    if among(LIMITS, k.name) || k.name is "min" | "max" && k.args.len() > 1 { f.bounded = true; return }
+    if k.name is "FireAllClients" | "FireClient" | "SetAttribute" && f.shown == 0 { f.shown = line }
+    if among(GIVES, k.name) && f.money == 0 && k.args.len() > 1 { f.money = line }
+    if k.name is "pcall" | "xpcall" | "spawn" | "defer" | "delay" && place > 0 {
+        let first: u64 = if k.name == "delay" { 1 } else { 0 }
+        if s.function(at.code, k.args[first]) is .Some(to) { join(mut f, s.fate(to, place - first - 1, mut seen), line) }
+        return
+    }
+    if s.find(at.code, k.name) is .Some(to) {
+        // A function of a table called with `:` has one more parameter, which its tree leaves out.
+        join(mut f, s.fate(to, place, mut seen), line)
+        return
+    }
+    if k.name is "warn" | "print" | "tostring" { return }
+    if f.used == 0 { f.used = line }
+}
+
+/// What a client can call on the server: the function, the line, and whether it answers.
+pub struct Door { pub at: Spot, pub line: u64, pub name: str }
+
+pub fn Scripts.doors(s: Scripts) -> Vec<Door> {
+    let out = Vec.new<Door>()
+    for c in 0..s.all.len() {
+        let code = s.all.get_view(c) ?? continue
+        if code.side == .Client { continue }
+        for id in 0..code.tree.nodes.len() {
+            if code.called(id) is .Some(k) {
+                if k.name is "Connect" | "Once" && k.on != NONE && code.tail(k.on) == "OnServerEvent" && !k.args.is_empty() {
+                    let event = code.kids(code.bare(k.on))
+                    if s.function(c, k.args[0]) is .Some(at) { out.push(Door { at, line: code.line(id), name: if event.is_empty() { "" } else { code.tail(event[0]) } }) }
+                }
+            }
+            if code.kind(id) == .Assign {
+                let (left, right) = (code.kids(code.kids(id)[0]), code.kids(code.kids(id)[1]))
+                if !left.is_empty() && !right.is_empty() && code.tail(left[0]) == "OnServerInvoke" {
+                    if s.function(c, right[0]) is .Some(at) { out.push(Door { at, line: code.line(id), name: code.tail(code.kids(code.bare(left[0]))[0]) }) }
+                }
+            }
+        }
+    }
+    out
+}
