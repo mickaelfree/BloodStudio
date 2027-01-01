@@ -3,44 +3,67 @@
 // edge, towards -Z of the block, with its width, height, colour and material.
 namespace scene
 
-// The middle of the top of the last edge, and the true way ahead there. The
-// last block of an arc points half a step short of it.
-@derive(Copy)
-priv struct Pen { id: u64, x: f64, y: f64, z: f64, heading: f64, position: Vec3, angle: Vec3, size: Vec3 }
+/// Where a block of a track really ends: the middle of the top of its front
+/// edge, and the way ahead there. The block itself points half a step short.
+/// It is forgotten as soon as the block moves, turns or changes size.
+pub struct Pen {
+    priv x: f64, priv y: f64, priv z: f64, priv heading: f64,
+    // This block is a hair lower than its nominal place.
+    priv low: bool,
+    priv position: Vec3, priv angle: Vec3, priv size: Vec3,
+}
 
-priv fn Scene.edge(s: Scene, p: Part) -> Pen {
+// Two blocks overlap inside a turn. At the same height they would flicker, so
+// every second one is lower by this: seen by the picture, not by a foot.
+priv const HAIR: f64 = 0.02
+
+// The edge to go on from, and the width, height and length of the next block.
+priv fn Part.edge(p: Part) -> (Pen, Vec3) fails { Error } {
     let angle = p.orientation()
     let size = p.local_size()
-    if s.pen is .Some(pen) && pen.id == p.id && pen.position == p.position && pen.angle == angle && pen.size == size { return pen }
+    if p.pen is .Some(pen) && pen.position == p.position && pen.angle == angle && pen.size == size { return (pen.clone(), size) }
     let m = matrix(angle)
-    let (up, ahead) = (size.y.to_f64() * 0.5, size.z.to_f64() * 0.5)
-    Pen {
-        id: p.id, heading: angle.y.to_f64(), position: p.position, angle, size,
-        x: p.position.x.to_f64() + m[1] * up - m[2] * ahead,
-        y: p.position.y.to_f64() + m[4] * up - m[5] * ahead,
-        z: p.position.z.to_f64() + m[7] * up - m[8] * ahead,
+    // Straight up or down, nothing is ahead.
+    if angle.x.abs() > 80.0 { fail .Arc }
+    // The side that looks at the sky: the top, the bottom, or a flank.
+    let flank = m[3].abs() > m[4].abs()
+    let (axis, other, high) = if flank { (0u64, size.y, size.x) } else { (1u64, size.x, size.y) }
+    let up = high.to_f64() * (if m[3 + axis] < 0.0 { -0.5 } else { 0.5 })
+    // The slope of a wedge comes down to its bottom in front.
+    if (p.shape is .Wedge | .Corner) && !flank { up = high.to_f64() * -0.5 }
+    let ahead = size.z.to_f64() * 0.5
+    let pen = Pen {
+        heading: angle.y.to_f64(), low: false, position: p.position, angle, size,
+        x: p.position.x.to_f64() + m[axis] * up - m[2] * ahead,
+        y: p.position.y.to_f64() + m[3 + axis] * up - m[5] * ahead,
+        z: p.position.z.to_f64() + m[6 + axis] * up - m[8] * ahead,
     }
+    (pen, vec(other, high, size.z))
 }
 
 // The block whose top goes from `a` to `b`, longer by `more` at both ends.
-priv fn tile(first: Part, size: Vec3, a: [f64; 3], b: [f64; 3], heading: f64, roll: f64, more: f64) -> Part {
+// `way` is the heading where it ends.
+priv fn tile(first: Part, size: Vec3, a: [f64; 3], b: [f64; 3], heading: f64, way: f64, roll: f64, more: f64, low: bool) -> Part {
     let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
     let flat = (dx * dx + dz * dz).sqrt()
     let long = (flat * flat + dy * dy).sqrt()
     let out = first.clone()
     out.kind = .Block
+    // A track of wedges would be a saw.
+    if out.shape is .Wedge | .Corner { out.shape = .Block }
     out.yaw = 0
     out.angle = vec(0.0, 0.0, 0.0)
     out.size = vec(size.x, size.y, rounded(long * (1.0 + 2.0 * more / flat), 10000.0))
     out.set_angle(vec(rounded(dy.atan2(flat) * 180.0 / std.f64.PI, 1000.0), rounded(degrees(heading), 1000.0), rounded(roll, 1000.0)))
     let m = matrix(out.orientation())
-    let down = size.y.to_f64() * 0.5
+    let down = size.y.to_f64() * 0.5 + (if low { HAIR } else { 0.0 })
     out.position = vec(rounded((a[0] + b[0]) * 0.5 - m[1] * down, 10000.0), rounded((a[1] + b[1]) * 0.5 - m[4] * down, 10000.0), rounded((a[2] + b[2]) * 0.5 - m[7] * down, 10000.0))
+    out.pen = .Some(Pen { x: b[0], y: b[1], z: b[2], heading: degrees(way), low, position: out.position, angle: out.orientation(), size: out.local_size() })
     out
 }
 
-// Add these blocks as one edit, and remember where they end.
-priv fn Scene.track(mut s: Scene, move tiles: Vec<Part>, end: [f64; 3], heading: f64) fails { Error } {
+// Add these blocks as one edit.
+priv fn Scene.track(mut s: Scene, move tiles: Vec<Part>) fails { Error } {
     let start = s.slots.len()
     if start + tiles.len() > 8192 { fail .Size }
     for i in 0..tiles.len() {
@@ -48,49 +71,54 @@ priv fn Scene.track(mut s: Scene, move tiles: Vec<Part>, end: [f64; 3], heading:
         tiles[i].id = start + i + 1
     }
     for t in tiles { s.slots.push(.Some(t.clone())) }
-    let last = tiles[tiles.len() - 1].clone()
-    s.past.push(Edit { index: start, old_focus: s.focus, new_focus: last.id, before: .None, after: .None, batch: move tiles })
+    let last = tiles[tiles.len() - 1].id
+    s.past.push(Edit { index: start, old_focus: s.focus, new_focus: last, before: .None, after: .None, batch: move tiles })
     s.future.clear()
-    s.focus = last.id
-    s.pen = .Some(Pen { id: last.id, x: end[0], y: end[1], z: end[2], heading, position: last.position, angle: last.orientation(), size: last.local_size() })
+    s.focus = last
 }
 
 /// Turn by `turn` degrees on a circle of `radius`, measured at the middle of the
 /// track, in `blocks` blocks: to the left above zero, to the right below. It
-/// climbs by `rise` in all, and leans into the turn by `bank` degrees.
+/// climbs by `rise` in all. It leans into the turn by `bank` degrees in its
+/// middle third, and comes to it and back from flat in the two others.
 pub fn Scene.arc(mut s: Scene, radius: f32, turn: f32, blocks: u64, rise: f32, bank: f32) fails { Error } {
     let .Some(first) = s.part(s.selected()) else { fail .NoSelection }
     if blocks == 0 || blocks > 8192 || !(radius > 0.0 && radius <= 1.0e5) || turn == 0.0 || !(turn.abs() <= 36000.0) { fail .Arc }
     if !(rise.abs() <= 1.0e5) || !(bank.abs() < 90.0) { fail .Arc }
-    let size = first.local_size()
-    let step = turn.to_f64() / blocks.to_f64()
+    let (pen, size) = first.edge()?
+    let n = blocks.to_f64()
+    let step = turn.to_f64() / n
     let r = radius.to_f64()
     // Half the width further in than the centre, a block would cross itself.
     if step.abs() > 90.0 || radius < size.x * 0.5 { fail .Arc }
-    let pen = s.edge(first)
     let side: f64 = if turn > 0.0 { 1.0 } else { -1.0 }
     let half = (step.abs() * 0.5) * std.f64.PI / 180.0
-    // Long enough for the outer corners of two blocks to meet.
+    // Long enough for the outer corners of two flat blocks to meet.
     let more = size.x.to_f64() * 0.5 * half.tan()
     let (cx, cz) = (pen.x - side * r * cosine(degrees(pen.heading)), pen.z + side * r * sine(degrees(pen.heading)))
     let tiles = Vec.with_capacity<Part>(blocks)
     let before = [pen.x, pen.y, pen.z]
+    let low = pen.low
     for i in 0u64..blocks {
-        let way = pen.heading + step * (i + 1).to_f64()
-        let next = [cx + side * r * cosine(degrees(way)), pen.y + rise.to_f64() * (i + 1).to_f64() / blocks.to_f64(), cz - side * r * sine(degrees(way))]
-        tiles.push(tile(first, size, before, next, way - step * 0.5, side * bank.to_f64(), more))
+        let k = (i + 1).to_f64()
+        let way = pen.heading + step * k
+        let next = [cx + side * r * cosine(degrees(way)), pen.y + rise.to_f64() * k / n, cz - side * r * sine(degrees(way))]
+        // How far this block is from the nearest end, in thirds of the arc.
+        let lean = ((k - 0.5).min(n - k + 0.5) * 3.0 / n).min(1.0)
+        low = !low
+        tiles.push(tile(first, size, before, next, way - step * 0.5, way, side * bank.to_f64() * lean, more, low))
         before = next
     }
-    s.track(move tiles, before, degrees(pen.heading + turn.to_f64()))?
+    s.track(move tiles)?
 }
 
 /// Go straight on for `length`, climbing by `rise`.
 pub fn Scene.ahead(mut s: Scene, length: f32, rise: f32) fails { Error } {
     let .Some(first) = s.part(s.selected()) else { fail .NoSelection }
     if !(length > 0.0 && length <= 1.0e5) || !(rise.abs() <= 1.0e5) { fail .Arc }
-    let pen = s.edge(first)
+    let (pen, size) = first.edge()?
     let long = length.to_f64()
-    let (from, h) = ([pen.x, pen.y, pen.z], degrees(pen.heading))
+    let h = degrees(pen.heading)
     let to = [pen.x - sine(h) * long, pen.y + rise.to_f64(), pen.z - cosine(h) * long]
-    s.track([tile(first, first.local_size(), from, to, pen.heading, 0.0, 0.0)], to, pen.heading)?
+    s.track([tile(first, size, [pen.x, pen.y, pen.z], to, pen.heading, pen.heading, 0.0, 0.0, !pen.low)])?
 }
