@@ -35,21 +35,45 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
 | `monnaie` | 1 à 3 | `depart` : 0 à 1000000000, sinon 0. Un seul mot |
 | `zone` | 1 à 8 | `prix`, sauf pour la première, qui est gratuite |
-| `objet` | 1 à 6 par zone | `gain` obligatoire ; `coups` 1 à 1000, sinon 3 ; `nombre` 1 à 20 ; `retour` 1 à 3600 secondes, sinon 8 ; `modele` ; `couleur` |
-| `article` | 0 à 20 | `prix`, et au moins un effet : `force` 2 à 100, `vitesse` 17 à 100, `saut` 51 à 200 |
+| `objet` | 1 à 6 par zone | `gain` obligatoire ; `coups` 1 à 1000, sinon 3 ; `nombre` 1 à 20 ; `retour` 1 à 3600 secondes, sinon 8 ; `modele` ; `couleur` ; `partage`, seul : ceux qui l'ont frappé se partagent le gain, chacun selon ses coups |
+| `rare` | 0 ou 1 sous un objet | `chance` 1 à 100 % et `gain` obligatoires ; `coups` 1 à 1000, sinon 10 ; `gagnant` `partage` (sans ce mot), `un` (celui qui a le plus frappé) ou `tous` ; `parjour` : gains par joueur et par jour ; `premier`, seul : le premier de la carte est rare dès le départ ; `couleur` |
+| `article` | 0 à 20 | `prix`, et au moins un effet : `force` 2 à 100, `vitesse` 17 à 100, `saut` 51 à 200 ; pour un simulateur aussi les façons de frapper ci-dessous |
 | `oeuf` | 0 à 6 | `prix` |
-| `pet` | 1 à 8 par œuf | `chance` 1 à 1000000, `bonus` 0 à 1000 %, `couleur` au choix |
+| `pet` | 1 à 8 par œuf | `chance` 1 à 1000000, `bonus` 0 à 1000 %, `couleur` au choix ; pour un simulateur, `recolte` 1 à 1000 : il frappe seul avec cette force, `toutes` les 1 à 60 secondes, sinon 2, à `portee` 5 à 200 studs du joueur, sinon 24 |
 | `cadeau` | 0 ou 1 | 1 à 14 nombres, un par jour |
 | `avec` | 0 ou 1 | d'autres kits : `ameliorations attaques collection echange equipes evenements menu mouvements musique quetes rebirth` |
 
-`zone` sert au simulateur et au combat, `objet` au simulateur, `force` à ces deux genres. Un mot d'un autre genre est refusé, avec le genre où il va.
+`zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres. Un mot d'un autre genre est refusé, avec le genre où il va.
+
+### Les façons de frapper
+
+Pour un `article` d'un simulateur. Le joueur garde la meilleure de chaque façon parmi tous ses outils.
+
+| Mot | Effet |
+| --- | --- |
+| `autour` 5 à 60 | le coup compte aussi pour ce qui est à tant de studs autour de l'objet visé |
+| `ligne` 5 à 100 | et pour ce qui est derrière, jusqu'à tant de studs |
+| `charge` 2 à 1000 | après un repos, un coup compte pour tant de coups |
+| `repos` 2 à 60 | les secondes sans frapper que `charge` demande, sinon 2 |
+| `aimant` 8 à 200 | ramasse de si loin ce qui tombe : il faut au moins une ligne `butin` |
+
+```
+objet Rocher gain 5 coups 4 partage
+  butin Pépite gain 3 chance 50
+objet Cuivre gain 7 coups 9
+  rare Filon d'or chance 2 gain 100 coups 12 gagnant un parjour 5 premier couleur dore
+article Marteau prix 150 force 2 autour 9
+article Masse prix 300 force 2 charge 8 repos 3 aimant 20
+oeuf Œuf prix 100
+  pet Taupe chance 60 bonus 10 recolte 2 toutes 1 portee 30
+```
 
 ### Les mots de chaque genre
 
 | Genre | Mot | Combien | Réglages |
 | --- | --- | --- | --- |
 | combat | `ennemi` | 1 à 6 par zone ; 20 debout par zone, 50 par jeu | `vie` et `gain` obligatoires ; `degats` 0 à 100, sinon 5 ; `nombre` 1 à 12, sinon 4 ; `vitesse` sinon 11 ; `retour` sinon 8 ; `taille` en %, 30 à 300 ; `couleur` |
-| combat | `butin` | 0 à 4 sous un ennemi ou un boss | `gain` ; `chance` 1 à 100 %, sinon 50 ; `couleur` |
+| combat, simulateur | `butin` | 0 à 4 sous un ennemi, un boss ou un objet | `gain` ; `chance` 1 à 100 %, sinon 50 ; `couleur` |
 | combat | `coffre` | 0 à 2 par zone | `gain` ; `nombre` 1 à 4 |
 | combat | `arene` | 0 ou 1, au bout de la zone au-dessus | `ennemis` de la première vague, sinon 3 ; `plus` à chaque vague, sinon 1 ; `pause` sinon 6 secondes |
 | combat | `boss` | 0 ou 1, sous l'arène | comme un ennemi, et `tous` : une vague sur 2 à 50, sinon 5 |
@@ -127,7 +151,12 @@ Les autres genres ont leur carte : un combat garde les zones et ajoute l'arène 
 
 Chaque genre reçoit les siennes. Les montants sont comptés ici, pas lus dans le jeu. Une partie donne un coup par seconde : un ennemi trop fort pour Ana n'y est donc pas battu, et un butin au hasard n'y est pas compté. Le tycoon se joue aussi sans argent donné : la première machine paie la deuxième.
 
+Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer dans la première zone : `Partage` (deux joueurs, chacun sa part), `Charge` (un coup fort, puis un coup simple), `Butin` (ce qui tombe à coup sûr est ramassé), `Recolteur` (un animal casse un objet que son joueur n'a touché qu'une fois). Un montant que le hasard, un outil large ou un animal a pu changer n'est plus compté.
+
 ## Limites
+
+- Aucune partie faite par le studio ne montre `autour`, `ligne` et `aimant` : il faudrait connaître les distances de la carte. `veins_tests.blood` les joue sur un jeu réel.
+- `studio balance` compte la `force` d'un outil, pas encore les façons de frapper, les objets rares, le butin d'un objet ni les animaux qui récoltent.
 
 - Le robot ne suit pas un ordre : il touche les portes et les points au hasard des distances. Il ne finit donc ni une course ni un obby, et il marche dans la lave. Les parties `Course` et `Parcours` le font.
 - Le robot ne voit pas un ennemi dans sa partie honnête : le kit cache le bloc cliquable et dessine le corps chez le joueur. Il ne les frappe que dans sa seconde partie, avec de l'argent donné. Les parties `Ennemis` et `Arene` les battent sans rien donner d'autre que l'arme.
@@ -151,3 +180,5 @@ Chaque genre reçoit les siennes. Les montants sont comptés ici, pas lus dans l
 | `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
 | `extras.blood` | quêtes, améliorations, renaissance… d'après la fiche |
 | `games_tests.blood` | un jeu par genre, avec les vrais programmes |
+| `again_tests.blood` | une fiche qui change, un passage coupé, un nom retiré : rien ne se perd |
+| `veins_tests.blood` | les façons de frapper, les objets rares, le partage et les animaux qui récoltent |
