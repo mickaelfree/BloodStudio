@@ -17,8 +17,10 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
 | `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
 | `clients` | des personnes entrent, font la queue et demandent ; on prend, on transforme, on assemble, on sert ; restaurant, hôpital, garage, magasin ou salon ; blocs `Poste_ID`, `Comptoir`, `File_Clients`, `Entree_Clients` |
+| `maison` | une maison par joueur : meubles à acheter, poser sur une grille, tourner, déplacer, ranger, vendre ; gardés ; un ami visite, et n'aide que si on l'y autorise ; un bloc `Maison_N` par terrain, `Entree_N` où l'on arrive |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
@@ -86,3 +88,4 @@ pub fn main() {
 
 Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`, ou à défaut un enfant caché du ScreenGui nommé `MenuIcon`. Tant qu'un écran a sa tuile, il porte l'attribut `InMenu`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.
 - `nuit` : avec `ennemis`, un attaquant part au plus à 12 secondes de marche de la base, même si `NuitEntree` est plus loin ; laissé 5 secondes sans coup, il reprend sa vie. Qui n'est plus là au matin n'a ni bilan ni récompense.
+- `maison` : ne plus changer `Grid` ni les `Id` une fois le jeu en ligne. Pas d'étage. `Travel: false` retire les boutons qui déplacent le joueur.

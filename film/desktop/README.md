@@ -29,7 +29,7 @@ frames, 24 seconds. Each dialog is shown at a larger scale with side padding. Th
 
 ## Blood Photo
 
-Use the [source build](../../docs/PHOTO.md) with Node.js, Python 3 and FFmpeg including drawtext and libx264. Run the synthetic desktop check with `--keep build` and the [Fusion test with MP4 enabled](../../docs/FUSION.md). Use only those two disposable output folders. From the repository root run
+Use the [source build](../../docs/PHOTO.md) with Node.js, Python 3 and FFmpeg including drawtext and libx264. Run the synthetic desktop check with `--keep build` and the [Fusion test](../../docs/DESKTOP.md). Use only those two disposable output folders. From the repository root run
 
 ```sh
 python3 film/desktop/photo.py "$desktop_case" "$fusion_case" build/BloodPhoto.mp4

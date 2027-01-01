@@ -15,7 +15,7 @@ NOTICES = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt')
 DESKTOP_SOURCES = {
     'BloodPhoto.desktop', 'tests/test_photo.py', 'docs/PHOTO.md',
     'studio/photo/resize.blood', 'studio/photo/effects.blood', 'studio/photo/tests.blood',
-    'studio/native/photo.h', 'tools/build_photo.py', 'studio/photo/png_io.c',
+    'studio/native/photo.h', 'studio/photo/png_io.c',
     'studio/photo/package.blood.in', 'studio/photo/main.blood', 'tests/photo.test.mjs',
     'studio/native/constraint_links.blood', 'tests/test_binary_links.py',
     'tests/test_binary_endpoints.py', 'tests/test_native_luau.py', 'tests/studio/validate_r15.server.luau',
@@ -31,7 +31,7 @@ DESKTOP_SOURCES = {
     'studio/native/objects_tests.blood', 'studio/scene/objects_tests.blood',
     'studio/import_scene/objects_tests.blood', 'tests/test_roblox_objects.py',
     'bridge/generate.py', 'bridge/voxel.py', 'sculta/LICENSE', 'sculta/src/main.blood',
-    'sculta/package.blood', 'tools/build_sculta.py', 'studio/scene/sculta.blood',
+    'sculta/package.blood', 'studio/scene/sculta.blood',
     'studio/native/sculta.c', 'studio/native/sculta_import.blood', 'studio/native/gameplay.blood',
     'studio/native/languages/blood-gameplay.lang', 'studio/native/gameplay.h', 'studio/native/fusion_test.h', 'studio/transpile/translate.blood',
     'studio/native/shot.blood', 'studio/native/render_shot.h', 'film/shot/renderer-source.sh',

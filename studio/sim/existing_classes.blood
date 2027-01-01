@@ -356,63 +356,224 @@ class("Model", {
 })
 
 do
+-- A function of its own: this one is near the limit of 200 locals.
+local raycast = (function()
 local ballShape = enumValue("PartType", 0)
 local hitMeta = kind("RaycastResult", {})
+-- The parts of the map, by squares of 16 studs seen from above, so that a ray only
+-- looks at those on its way. `cells[x * 2^21 + z]` and `wide` are lists of entries:
+--   { item = , rank = its order of creation, seen = the last ray, cells = its lists,
+--     lowX = , highX = , lowY = … = the box of the part, a little larger }
+-- The box holds the part for every side: a player can have moved it alone. The
+-- place itself is always read from the part, never from here.
+local CELL, LOOSE, ROW = 16, 2, 2097152
+local floor, abs, huge = math.floor, math.abs, math.huge
+local cells, wide, rays = nil, nil, 0
+local lowX, highX, lowZ, highZ = 0, 0, 0, 0 -- the squares in use
+local stale, waiting = {}, 0 -- parts that changed since the last ray
+-- Half of the box of a part on each axis. nil when its matrix is not a rotation.
+local function halves(m, s)
+	local sx, sy, sz = s.X / 2, s.Y / 2, s.Z / 2
+	local a, b, c, d, e, f, g, h, i = m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12]
+	if a == 1 and e == 1 and i == 1 and b == 0 and c == 0 and d == 0 and f == 0 and g == 0 and h == 0 then return sx, sy, sz end
+	if abs(a * a + b * b + c * c - 1) < 1e-4 and abs(d * d + e * e + f * f - 1) < 1e-4 and abs(g * g + h * h + i * i - 1) < 1e-4
+		and abs(a * d + b * e + c * f) < 1e-4 and abs(a * g + b * h + c * i) < 1e-4 and abs(d * g + e * h + f * i) < 1e-4 then
+		return abs(a) * sx + abs(b) * sy + abs(c) * sz, abs(d) * sx + abs(e) * sy + abs(f) * sz, abs(g) * sx + abs(h) * sy + abs(i) * sz
+	end
+	return nil
+end
+local function leave(entry)
+	for _, list in entry.cells or {} do
+		local n = #list
+		list[table.find(list, entry)] = list[n]
+		list[n] = nil
+	end
+	entry.cells = nil
+end
+local function enter(item, rank)
+	local views = rawget(item, 2)
+	local entry = rawget(item, 6)
+	local x0, x1, y0, y1, z0, z1, there, strange = huge, -huge, huge, -huge, huge, -huge, false, false
+	for _, data in views or { rawget(item, 1) } do
+		-- One that is not in the world waits for the `mark` of its arrival.
+		if not data.inWorld then continue end
+		there = true
+		if data.raw then decode(item, data) end
+		local m = read(item, data, "CFrame")
+		local hx, hy, hz = halves(m, read(item, data, "Size"))
+		if not hx then strange = true continue end
+		local x, y, z = m[1], m[2], m[3]
+		-- A place that is not a number stays strange.
+		if not (abs(x) + hx < 60000 and abs(y) + hy < 60000 and abs(z) + hz < 60000) then strange = true continue end
+		x0, x1, y0, y1, z0, z1 = math.min(x0, x - hx), math.max(x1, x + hx), math.min(y0, y - hy), math.max(y1, y + hy), math.min(z0, z - hz), math.max(z1, z + hz)
+	end
+	if not entry then
+		entry = { item = item, rank = rank or 1e9 + (views and views[0] or rawget(item, 1)).id, seen = 0, cells = nil, lowX = 0, highX = 0, lowY = 0, highY = 0, lowZ = 0, highZ = 0 }
+		rawset(item, 6, entry)
+	end
+	if there and not strange and entry.cells and entry.lowX > -huge and entry.lowX <= x0 and entry.highX >= x1 and entry.lowY <= y0 and entry.highY >= y1 and entry.lowZ <= z0 and entry.highZ >= z1 then return end
+	leave(entry)
+	if not there then return end
+	if strange then x0, x1, y0, y1, z0, z1 = -huge, huge, -huge, huge, -huge, huge end
+	x0, x1, y0, y1, z0, z1 = x0 - LOOSE, x1 + LOOSE, y0 - LOOSE, y1 + LOOSE, z0 - LOOSE, z1 + LOOSE
+	entry.lowX, entry.highX, entry.lowY, entry.highY, entry.lowZ, entry.highZ = x0, x1, y0, y1, z0, z1
+	local ax, bx, az, bz = floor(x0 / CELL), floor(x1 / CELL), floor(z0 / CELL), floor(z1 / CELL)
+	if strange or (bx - ax + 1) * (bz - az + 1) > 80 then
+		-- Too large for the squares: every ray looks at it.
+		entry.cells = { wide }
+		table.insert(wide, entry)
+		return
+	end
+	lowX, highX, lowZ, highZ = math.min(lowX, ax), math.max(highX, bx), math.min(lowZ, az), math.max(highZ, bz)
+	local mine = {}
+	for x = ax, bx do
+		for z = az, bz do
+			local key = x * ROW + z
+			local list = cells[key]
+			if not list then
+				list = {}
+				cells[key] = list
+			end
+			table.insert(list, entry)
+			table.insert(mine, list)
+		end
+	end
+	entry.cells = mine
+end
+-- Every change of a part says it with `mark`. Nothing is paid before the first ray,
+-- nor by a game that stops to send some.
+local plainMark = mark
+local function markToo(item, data)
+	if not stale[item] and data.part then
+		stale[item] = true
+		waiting += 1
+		if waiting > 20000 then mark, cells, stale, waiting = plainMark, nil, {}, 0 end
+	end
+	plainMark(item, data)
+end
+local function upToDate()
+	if not cells then
+		cells, wide, mark = {}, {}, markToo
+		for i, item in parts do
+			rawset(item, 6, nil)
+			enter(item, i)
+		end
+	elseif waiting > 0 then
+		for item in stale do enter(item) end
+		stale, waiting = {}, 0
+	end
+end
 -- Boxes and balls. A mesh, a wedge or a cylinder counts as its box.
-local function raycast(from, way, accept, padding)
+return function(from, way, accept, padding)
 	local length = way.Magnitude
 	if length == 0 then return nil end
+	upToDate()
+	rays += 1
 	local dir = way / length
-	local best, bestAt, bestNormal = nil, length, nil
+	local best, bestAt, bestRank, bestPlace, bestAxis, bestSign = nil, length, 0, nil, 0, 0
 	local fx, fy, fz, dx, dy, dz = from.X, from.Y, from.Z, dir.X, dir.Y, dir.Z
-	for _, item in parts do
-		local data = item[1]
-		if not data.inWorld or (data.home and data.home ~= side) then continue end
-		if data.raw then decode(item, data) end
-		-- `read`, written out: every part of the map comes here.
-		local props, common = data.props, data.common
-		local m, s = props.CFrame or common and common.CFrame or origin, props.Size or common and common.Size or read(item, data, "Size")
-		local ox, oy, oz = fx - m[1], fy - m[2], fz - m[3]
-		local along = -(ox * dx + oy * dy + oz * dz)
-		local sx, sy, sz = s.X, s.Y, s.Z
-		local r2 = (sx * sx + sy * sy + sz * sz) / 4
-		if ox * ox + oy * oy + oz * oz - along * along > r2 then continue end
-		local apart, r = ox * ox + oy * oy + oz * oz - along * along, sqrt(r2)
-		if along < -r or along - r > bestAt or read(item, data, "CanQuery") == false then continue end
-		local hit, normal
-		if read(item, data, "Shape") == ballShape then
-			local r = math.min(s.X, s.Y, s.Z) / 2
-			local d2 = r * r - apart
-			if d2 >= 0 and along - sqrt(d2) >= 0 then
-				hit = along - sqrt(d2)
-				normal = (from + dir * hit - vec(m[1], m[2], m[3])).Unit
-			end
-		else
-			local o, d = unturn(m, vec(ox, oy, oz)), unturn(m, dir)
-			local near, far, axis = -math.huge, math.huge, nil
-			for _, name in { "X", "Y", "Z" } do
-				local h = s[name] / 2
-				if math.abs(d[name]) < 1e-9 then
-					if math.abs(o[name]) > h then near = math.huge end
+	local ray = rays
+	-- The box that holds the whole ray.
+	local tx, ty, tz = fx + dx * length, fy + dy * length, fz + dz * length
+	local rayLowX, rayHighX, rayLowY, rayHighY, rayLowZ, rayHighZ = math.min(fx, tx), math.max(fx, tx), math.min(fy, ty), math.max(fy, ty), math.min(fz, tz), math.max(fz, tz)
+	local list = wide
+	-- The square of the ray, and how far it enters the next one on each axis.
+	local cx, cz = floor(fx / CELL), floor(fz / CELL)
+	local upX, upZ = dx > 0 and 1 or -1, dz > 0 and 1 or -1
+	local endX, endZ = dx > 0 and highX or lowX, dz > 0 and highZ or lowZ
+	local toX = dx ~= 0 and ((dx > 0 and cx + 1 or cx) * CELL - fx) / dx or huge
+	local toZ = dz ~= 0 and ((dz > 0 and cz + 1 or cz) * CELL - fz) / dz or huge
+	local overX, overZ = CELL / abs(dx), CELL / abs(dz)
+	local walking = true
+	if length > 32 * (#parts + 100) then
+		-- More squares than parts.
+		walking, list = false, {}
+		for _, item in parts do table.insert(list, rawget(item, 6)) end
+	end
+	local first = true
+	while true do
+		for _, entry in list or {} do
+			if entry.lowX > rayHighX or entry.highX < rayLowX or entry.lowZ > rayHighZ or entry.highZ < rayLowZ or entry.lowY > rayHighY or entry.highY < rayLowY or entry.seen == ray then continue end
+			entry.seen = ray
+			local item = entry.item
+			local data = item[1]
+			if not data.inWorld or (data.home and data.home ~= side) then continue end
+			if data.raw then decode(item, data) end
+			-- `read`, written out: every part near the ray comes here.
+			local props, common = data.props, data.common
+			local m, s = props.CFrame or common and common.CFrame or origin, props.Size or common and common.Size or read(item, data, "Size")
+			local ox, oy, oz = fx - m[1], fy - m[2], fz - m[3]
+			local along = -(ox * dx + oy * dy + oz * dz)
+			local sx, sy, sz = s.X, s.Y, s.Z
+			local r2 = (sx * sx + sy * sy + sz * sz) / 4
+			local apart = ox * ox + oy * oy + oz * oz - along * along
+			if apart > r2 then continue end
+			local r = sqrt(r2)
+			if along < -r or along - r > bestAt or read(item, data, "CanQuery") == false then continue end
+			local hit, axis, sign = nil, 0, 0
+			if read(item, data, "Shape") == ballShape then
+				local r = math.min(sx, sy, sz) / 2
+				local d2 = r * r - apart
+				if d2 >= 0 and along - sqrt(d2) >= 0 then hit = along - sqrt(d2) end
+			else
+				-- Where the ray enters and leaves the two faces of each axis: X, Y, then Z.
+				local near, far = -huge, huge
+				local m4, m5, m6, m7, m8, m9, m10, m11, m12 = m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12]
+				local h, o, d = sx / 2, m4 * ox + m7 * oy + m10 * oz, m4 * dx + m7 * dy + m10 * dz
+				if abs(d) < 1e-9 then
+					if abs(o) > h then continue end
 				else
-					local a, b = (-h - o[name]) / d[name], (h - o[name]) / d[name]
+					local a, b = (-h - o) / d, (h - o) / d
 					if a > b then a, b = b, a end
-					if a > near then near, axis = a, name end
-					far = math.min(far, b)
+					if a > near then near, axis, sign = a, 1, d end
+					if b < far then far = b end
 				end
+				h, o, d = sy / 2, m5 * ox + m8 * oy + m11 * oz, m5 * dx + m8 * dy + m11 * dz
+				if abs(d) < 1e-9 then
+					if abs(o) > h then continue end
+				else
+					local a, b = (-h - o) / d, (h - o) / d
+					if a > b then a, b = b, a end
+					if a > near then near, axis, sign = a, 2, d end
+					if b < far then far = b end
+				end
+				h, o, d = sz / 2, m6 * ox + m9 * oy + m12 * oz, m6 * dx + m9 * dy + m12 * dz
+				if abs(d) < 1e-9 then
+					if abs(o) > h then continue end
+				else
+					local a, b = (-h - o) / d, (h - o) / d
+					if a > b then a, b = b, a end
+					if a > near then near, axis, sign = a, 3, d end
+					if b < far then far = b end
+				end
+				-- A ray that starts inside a part does not hit it.
+				if near <= far and near >= 0 then hit = near end
 			end
-			-- A ray that starts inside a part does not hit it.
-			if near <= far and near >= 0 then
-				hit = near
-				local sign = d[axis] > 0 and -1 or 1
-				normal = turn(m, vec(axis == "X" and sign or 0, axis == "Y" and sign or 0, axis == "Z" and sign or 0))
+			-- At the same distance, the last one made.
+			if hit and (hit < bestAt or hit == bestAt and entry.rank > bestRank) and accept(item) then
+				best, bestAt, bestRank, bestPlace, bestAxis, bestSign = item, hit, entry.rank, m, axis, sign > 0 and -1 or 1
 			end
 		end
-		if hit and hit <= bestAt and accept(item) then best, bestAt, bestNormal = item, hit, normal end
+		if not walking then break end
+		if first then first = false
+		elseif toX < toZ then
+			if not (toX <= bestAt) or (endX - cx) * upX <= 0 then break end
+			cx += upX
+			toX += overX
+		else
+			if not (toZ <= bestAt) or (endZ - cz) * upZ <= 0 or toZ == huge then break end
+			cz += upZ
+			toZ += overZ
+		end
+		list = cells[cx * ROW + cz]
 	end
 	if not best then return nil end
-	return freeze(setmetatable({ Instance = best, Position = from + dir * bestAt, Normal = bestNormal, Material = best.Material, Distance = bestAt }, hitMeta))
+	local normal
+	if bestAxis == 0 then normal = (from + dir * bestAt - vec(bestPlace[1], bestPlace[2], bestPlace[3])).Unit
+	else normal = turn(bestPlace, vec(bestAxis == 1 and bestSign or 0, bestAxis == 2 and bestSign or 0, bestAxis == 3 and bestSign or 0)) end
+	return freeze(setmetatable({ Instance = best, Position = from + dir * bestAt, Normal = normal, Material = best.Material, Distance = bestAt }, hitMeta))
 end
+end)()
 local function filterOf(params)
 	return function(item)
 		if not params then return true end

@@ -10,6 +10,7 @@ export PATH="$root/build/tools:$HOME/.blood-studio/bin:$PATH"
 studio="$root/build/studio"
 styles="$root/build/styles"
 here="$root/styles-jeu"
+every="$(cd "$here" && ls -d */style.txt | cut -d/ -f1)"
 test -x "$studio" -a -x "$root/build/bloodstudio-luau" || { echo "build/studio is missing: run make game-tools" >&2; exit 1; }
 bash "$root/studio/styles/build.sh" >/dev/null
 tmp="$(mktemp -d)"
@@ -898,11 +899,11 @@ if test -n "$shots"; then mkdir -p "$shots/pirate/tout"; cp "$tmp"/every/*.png "
 echo "ok   every screen with every kit"
 }
 
-# A table full of things, objects, heroes and pets, in the four styles.
+# A table full of things, objects, heroes and pets, in each style.
 full() {
   local s word g
   printf 'zoom 1\nsize 844 390\nset OpenPanel Echange\nstep 1\nshot pleine\nsize 640 360\nstep 0.5\nshot pleine-petit\nsize 390 844\nstep 0.5\nshot pleine-debout\nsize 1920 1080\nstep 0.5\nshot pleine-grand\n' >"$tmp/Full.film"
-  for s in arene bonbon grimoire pirate; do
+  for s in $every; do
     g="$tmp/Full$s"; "$studio" new "$g" >/dev/null; rm "$g"/play/*
     for word in boutique invocation pets echange; do "$styles" "$g" $s $word >/dev/null || stop "full: $word is not added"; done
     cp "$here/essais/code/Echange.blood" "$g/code/server/EssaiEchange.blood"
@@ -910,14 +911,14 @@ full() {
     grep -q '"problems":\[\]' "$tmp/full.out" || stop "a full table in $s" "$tmp/full.out"
     if test -n "$shots"; then mkdir -p "$shots/$s/echange"; cp "$tmp/full-$s"/*.png "$shots/$s/echange/"; fi
   done
-  echo "ok   a full table in four styles"
+  echo "ok   a full table in each style"
 }
 
 # The page of stretchable pictures of each style: same bytes twice, its places as
 # the script has them, and a screen dressed with it that still answers the same.
 pages() {
   local s d="$tmp/Pages" n
-  for s in arene bonbon grimoire pirate; do
+  for s in $every; do
     "$styles" --page $s "$tmp/$s.png" >"$tmp/$s.rows"; "$styles" --page $s "$tmp/$s.2.png" >/dev/null
     cmp "$tmp/$s.png" "$tmp/$s.2.png" || stop "two pages of $s differ"
     grep '^            Table { Numero' "$here/code/EcranImages.blood" | cmp - "$tmp/$s.rows" || stop "EcranImages.blood does not have the places of the page"
@@ -929,7 +930,7 @@ pages() {
   "$studio" play "$d" >"$tmp/pages.out" || stop "a screen with its page" "$tmp/pages.out"
   "$styles" "$d" --film "$here/essais/Magasin-tailles.film" "$tmp/paged" >"$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
   grep -q '"problems":\[\]' "$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
-  echo "ok   the pages of four styles, and a screen dressed with one"
+  echo "ok   the page of each style, and a screen dressed with one"
 }
 # The check of the screens, one game for each style and screen: no fault above
 # "light" on ours. The title of a new game is not ours.
@@ -951,11 +952,24 @@ faults() {
   checked "$s" Seul $all
   echo "ok   no grave or medium fault in $s"
 }
+# The states of a game: nothing owned, everything, a broken save, a silent server.
+# No fault above "light" there. Texts written twice are only counted: a button of
+# 50 points has no room for them on the smallest phone.
+states() {
+  local d="$tmp/States" out="$tmp/states" w
+  "$studio" new "$d" >/dev/null; rm -rf "$d"/ui/* "$d"/code/client "$d"/code/server/Main.blood "$d"/play/*
+  for w in accueil invocation boutique inventaire pets quetes recompense; do "$styles" "$d" slime $w >/dev/null || stop "states: $w is not added"; done
+  "$root/build/bloodstudio-ux" "$d" --etats --json >"$out.json" 2>"$out.err" || stop "states" "$out.err"
+  jq -r '.etats[] | select(.etat != "double") | .etat as $e | .defauts[] | select(.niveau == "grave" or .niveau == "moyen") | "\($e) \(.code) \(.elements | join(" ")) \(.mesure)"' "$out.json" >"$out.bad"
+  test ! -s "$out.bad" || stop "a state of the game has a fault" "$out.bad"
+  test "$(jq '.etats | length' "$out.json")" = 5 || stop "a state is missing"
+  echo "ok   seven screens in six states on six devices; texts written twice: $(jq '[.etats[] | select(.etat == "double") | .defauts[] | select(.niveau == "grave" or .niveau == "moyen")] | length' "$out.json") places too small"
+}
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
 turn liar; turn all; turn shop; turn beside; turn pages
-turn trade; turn liars; turn visits; turn every; turn full
+turn states; turn trade; turn liars; turn visits; turn every; turn full
 for row in "$here"/*/style.txt; do turn faults "$(basename "$(dirname "$row")")"; done
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done

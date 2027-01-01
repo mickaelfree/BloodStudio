@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The kernels of modules/ in Blood and in Rust, one after the other (was
+// tools/bench.py). Nothing is timed before both give the same numbers.
+//   cd tools/mesure && blood run --release -- --check-only
+//   cd tools/mesure && blood run --release -- [--pairs 20] [--warmups 3] [--rust-release] [--output FICHIER]
+namespace mesure
+
+/// Why a measure stopped.
+pub struct Stop { pub why: str }
+
+priv fn must(good: bool, why: str) fails { Stop } { if !good { fail Stop { why: why.clone() } } }
+
+priv fn start(words: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Process } fails { Stop } {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    if !dir.is_empty() { std.sys.in_dir(mut cmd, dir) }
+    std.sys.timeout(mut cmd, 300_000_000_000)
+    std.sys.Process.run_status(cmd) catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+}
+
+priv fn bad(o: std.sys.Output) -> str { let all = "${o.status}: ${o.stderr}${o.stdout}"; if all.len() > 2000 { "${all[0..all.floor_char_boundary(2000)]}…" } else { all } }
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$path: $kind" }, std.Malformed { .. } => fail Stop { why: "$path is not text" } }
+}
+
+/// The folder modules/ of the repository, from here or from the top.
+pub fn modules() -> str needs { std.sys.Fs } fails { Stop } {
+    try {
+        for dir in ["../../modules", "modules"] { if std.sys.Fs.exists(dir)? { return std.sys.Fs.resolve(dir)? } }
+    } catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+    fail Stop { why: "modules/ is not here: start from tools/mesure" }
+}
+
+pub const KERNELS: [str; 2] = ["fixed_sim", "grass_pack"]
+
+@derive(std.Json)
+pub struct Samples { pub rust: Vec<f64>, pub blood: Vec<f64> }
+@derive(std.Json, Copy)
+pub struct Middle { pub median_ms: f64, pub mad_ms: f64, pub p95_ms: f64 }
+@derive(std.Json, Copy)
+pub struct Summary { pub paired_rust_over_blood: f64, pub median_change_pct: f64, pub rust: Middle, pub blood: Middle }
+@derive(std.Json)
+pub struct Case { pub name: str, pub output: str, pub summary: Summary, pub samples_ms: Samples }
+@derive(std.Json)
+pub struct Report { pub scope: str, pub rustc: str, pub blood: str, pub rust_flags: Vec<str>, pub pairs: u64, pub warmup_pairs: u64, pub cases: Vec<Case> }
+
+/// Milliseconds of one run in `dir` that ends well and says `want`.
+pub fn timed(words: Vec<str>, dir: str, want: str) -> f64 needs { std.sys.Process, std.sys.Clock } fails { Stop } {
+    let clock = std.time.Timer.start()
+    let o = start(words, dir)?
+    let ms = clock.elapsed_ns().to_f64() / 1e6
+    must(o.status == (.Code { code: 0 }) && o.stdout == want, "${std.text.join(words, " ")} gives another answer: ${bad(o)}")?
+    ms
+}
+
+/// Who runs, in order, and whether the run counts: pairs whose order turns each time,
+/// the first `warmups` thrown away.
+pub fn turns(pairs: u64, warmups: u64) -> Vec<(str, bool)> {
+    let out = Vec.new<(str, bool)>()
+    for i in 0..warmups + pairs { for side in 0u64..2 { out.push((if (i + side) % 2 == 0 { "rust" } else { "blood" }, i >= warmups)) } }
+    out
+}
+
+priv fn sorted(all: Vec<f64>) -> Vec<f64> {
+    let s = all.clone()
+    s.sort_by({ (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    s
+}
+
+priv fn median(all: Vec<f64>) -> f64 { let s = sorted(all); let m = s.len() / 2; if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 } }
+
+priv fn middle(all: Vec<f64>) -> Middle {
+    let m = median(all)
+    Middle { median_ms: m, mad_ms: median([(x - m).abs() for x in all]), p95_ms: sorted(all)[(all.len() * 95 + 99) / 100 - 1] }
+}
+
+pub fn summary(s: Samples) -> Summary fails { Stop } {
+    must(!s.rust.is_empty() && s.rust.len() == s.blood.len(), "times must come in pairs")?
+    for i in 0..s.rust.len() { must(s.rust[i] > 0.0 && s.blood[i] > 0.0, "times must come in pairs above zero")? }
+    let (rust, blood) = (middle(s.rust), middle(s.blood))
+    Summary { paired_rust_over_blood: median([s.rust[i] / s.blood[i] for i in 0..s.rust.len()]), median_change_pct: 100.0 * (blood.median_ms / rust.median_ms - 1.0), rust, blood }
+}
+
+priv fn work(words: Vec<str>, dir: str) needs { std.sys.Process } fails { Stop } {
+    let o = start(words, dir)?
+    must(o.status == (.Code { code: 0 }), "${std.text.join(words, " ")} in $dir: ${bad(o)}")?
+}
+
+priv fn agrees(program: str, folder: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let _ = timed([program.clone()], folder, read("$folder/expected.txt")?)?
+    let _ = timed([program.clone(), "bench"], folder, read("$folder/bench.txt")?)?
+}
+
+/// Read, test and build one kernel in Blood, then compare it with the answers of Rust
+/// that we keep: expected.txt and bench.txt. Rust itself is not needed.
+pub fn kernel(name: str, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let folder = "${modules()?}/$name"
+    let made = "$dir/$name-blood"
+    for line in ["check", "test", "test --engine native --release", "build $name.main --release --opt 3 -o $made"] { work("blood $line".split(" "), "$folder/blood")? }
+    agrees(made, folder)?
+    made
+}
+
+/// The same kernel in Rust: its own tests, then the same answers.
+pub fn rusted(name: str, flags: Vec<str>, dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let folder = "${modules()?}/$name"
+    for (extra, out) in [("--test", "$dir/$name-tests"), ("", "$dir/$name-rust")] {
+        let words: Vec<str> = ["rustc"]
+        for f in flags { words.push(f.clone()) }
+        if !extra.is_empty() { words.push(extra.clone()) }
+        for w in ["main.rs", "-o", out.clone()] { words.push(w.clone()) }
+        work(words, "$folder/rust")?
+    }
+    work(["$dir/$name-tests"], folder)?
+    agrees("$dir/$name-rust", folder)?
+    "$dir/$name-rust"
+}
+
+priv fn number(text: str) -> u64 fails { Stop } {
+    std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail Stop { why: "$text is not a number" } }
+}
+
+// The name of a tool, or nothing when this machine has none.
+priv fn version(program: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stop } {
+    if std.sys.which(program, .BinaryOnly) is .None { return "" }
+    start([program.clone(), "--version"], "")?.stdout.split("\n")[0].clone()
+}
+
+priv fn measured(args: Vec<str>, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Stop } {
+    let (pairs, warmups, output, only) = (20u64, 3u64, "${modules()?}/../build/bench.json", false)
+    let flags: Vec<str> = ["--edition", "2021", "-C", "opt-level=3", "-C", "target-cpu=native", "-C", "overflow-checks=yes"]
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--check-only" { only = true; at += 1; continue }
+        // Ordinary Rust does not check its sums; Blood always does.
+        if args[at] == "--rust-release" { flags.truncate(6); at += 1; continue }
+        must(at + 1 < args.len(), "a value is missing after ${args[at]}, or this word is unknown")?
+        let value = args[at + 1].clone()
+        match args[at] {
+            "--pairs" => pairs = number(value)?,
+            "--warmups" => warmups = number(value)?,
+            "--output" => output = value,
+            _ => fail Stop { why: "unknown word ${args[at]}" },
+        }
+        at += 2
+    }
+    must(pairs >= 6 && pairs % 2 == 0 && warmups >= 1, "six pairs at least, an even number, and one to warm up")?
+    let rustc = version("rustc")?
+    must(only || !rustc.is_empty(), "rustc is needed to time Rust; --check-only does without")?
+    let report = Report { scope: "process wall time, includes startup and checksum", rustc: rustc.clone(), blood: version("blood")?, rust_flags: flags.clone(), pairs, warmup_pairs: warmups, cases: [] }
+    for name in KERNELS {
+        let blood = kernel(name, dir)?
+        if rustc.is_empty() { std.sys.Stdio.eprintln("$name : Blood donne les nombres gardés. IGNORÉ : rustc absent, Rust n'est pas rejoué"); continue }
+        let rust = rusted(name, flags, dir)?
+        std.sys.Stdio.eprintln("$name : Blood et Rust donnent les nombres gardés")
+        if only { continue }
+        let folder = "${modules()?}/$name"
+        let want = read("$folder/bench.txt")?
+        let samples = Samples { rust: [], blood: [] }
+        for (lang, counts) in turns(pairs, warmups) {
+            let ms = timed([if lang == "rust" { rust.clone() } else { blood.clone() }, "bench"], folder, want)?
+            if !counts { continue }
+            if lang == "rust" { samples.rust.push(ms) } else { samples.blood.push(ms) }
+        }
+        let s = summary(samples)?
+        std.sys.Stdio.eprintln("$name : ${std.json.encode(s)}")
+        report.cases.push(Case { name: name.clone(), output: want.trim().clone(), summary: s, samples_ms: samples })
+    }
+    if only { return }
+    std.sys.write_text(output, "${std.json.encode(report)}\n") catch { std.sys.IoError { kind, .. } => fail Stop { why: "$output: $kind" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let why = try {
+            let t = std.r#test.TempDir.with_prefix("mesure-")?
+            let end = try { measured(std.os.args(), t.path())?; "" } catch { Stop { why } => why }
+            t.close()?
+            end
+        } catch { std.sys.IoError { path, kind } => "$path: $kind" }
+        if why.is_empty() { return 0 }
+        std.sys.Stdio.eprintln(why)
+        2
+    }
+}
