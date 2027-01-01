@@ -23,11 +23,11 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 
 ## Les épreuves
 
-Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de cinq minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. `--strict` la compte comme ratée, et refuse aussi un programme de `build/` plus vieux que ses sources.
+Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de cinq minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. `--strict` la compte comme ratée.
 
 Ajouter une épreuve : une fonction qui s'arrête avec `must`, une ligne dans `PROOFS`, `parts_of` et `do_part` (`proofs.blood`), et au moins une faute dans `faults.blood`. Un test refuse une épreuve sans faute.
 
-Les tests de `blood test proof` lancent les parties courtes avec les sources du moment. `studio proof` prévient quand un programme de `build/` est plus vieux que ses sources, et dit lequel refaire.
+Les tests de `blood test proof` lancent les parties courtes avec les sources du moment. `studio proof` prévient quand un programme de `build/` est plus vieux que ses sources, et dit lequel refaire. Ce n'est qu'un avis, même avec `--strict` : le compilateur ne réécrit pas un programme que le changement ne touche pas.
 
 Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appelle.
 
