@@ -17,10 +17,12 @@ let Conduite = require(game.GetService("ServerScriptService").VehiculeConduite)
 Conduite.give(model, player)      // le sien : personne d'autre ne le conduit
 Conduite.ride(player, model)      // le fait monter
 Conduite.leave(player)            // freine, puis le fait sortir à côté
+Conduite.put(model, place)        // le pose ailleurs, à l'arrêt, avec son conducteur
 ```
 
 - **Le serveur décide.** Un joueur n'envoie que deux nombres de -1 à 1. La vitesse, les murs, les chutes et la place sont calculés par le serveur. Qui conduit voit son véhicule partir tout de suite, par la même loi (`VehiculeRoute`), puis se rapproche sans à-coup de ce que dit le serveur. Les autres le voient un dixième de seconde plus tard.
 - **Sortir** : le véhicule freine, puis pose le joueur à côté, là où rien ne gêne. La vitesse de marche et le saut ne sont jamais touchés : rien à rendre, même si un autre kit les change pendant le trajet.
+- **Avec `zones`** : une barrière ouverte laisse passer le véhicule de qui l'a ouverte, et arrête celui des autres ; le bouton « Aller » emmène le véhicule et son conducteur.
 - **Retourné** : remis droit après `Upside` secondes. **Tombé** : il revient avec son conducteur au dernier bon sol ; deux fois en six secondes, à sa place de départ.
 - **Garé, il ne coûte rien** : les boucles ne tournent que si un véhicule bouge ou a un conducteur.
 - **Avec `mouvements`** : un modèle qui a aussi les `Attachment` `Poignee` et `Marche` est monté et quitté avec le mouvement. Sans elles, on s'assoit d'un coup.
