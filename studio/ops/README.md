@@ -17,6 +17,37 @@ build/studio change games/Mine --at rb927c7c4fa9c --write move oufjr2qy2 3 0 0
 build/studio undo games/Mine
 ```
 
+## Beaucoup d'objets, une commande
+
+```sh
+build/studio change games/Mine --nom Souche move 3 0 0                    # montre combien, et lesquels
+build/studio change games/Mine --nom 'Souche*' --zone Clairiere --write rotate 90
+build/studio change games/Mine --matiere Wood --write set Color marron
+build/studio change games/Mine --pareils Planche_1 --write repeat 3 0 2 0
+build/studio change games/Mine --write set Sol_Clairiere Color rouge      # un nom seul de sa sorte suffit
+build/studio undo games/Mine                                              # tout le groupe d'un coup
+```
+
+| Option | Choisit |
+| --- | --- |
+| `--nom NOM` | ce nom entier ; `*` est n'importe quel texte : `'Souche*'`. Dans une pièce, `Pente` trouve aussi `Toit/Pente` |
+| `--pareils ID` | même classe et même nom que cet objet, sans le numéro de la fin : `Souche_12` et `Souche3`. Un nom va aussi |
+| `--matiere Wood` | cette matière de Roblox |
+| `--zone`, `--class`, `--name`, `--tag`, `--setting`, `--uses`, `--near`, `--where`, `--depth` | comme dans `query` |
+
+- Elles s'ajoutent, et sont les mêmes dans `query`, `change` et les outils MCP. Dans `--where` : `nom:`, `pareils:`, `matiere:`. `--name` prend un morceau de nom, `--nom` le nom entier.
+- L'opération s'écrit alors **sans ID** : `move DX DY DZ`, `rotate DEGRÉS`, `set RÉGLAGE VALEUR`, `rename NOM`, `copy`, `repeat FOIS DX DY DZ`, `remove`, `into PARENT`.
+- `chosen` dit combien, sous quels noms, dans quels fichiers ; `changes` montre les vingt premiers. Au-delà, `select` n'en donne que vingt, et `select_total` les compte.
+- Un seul évènement, un seul `undo`. Le journal garde ce qui a été demandé : `move 3 0 0 --nom Souche`.
+- Avec `--at R`, le choix est celui de la révision R : un arbre ajouté depuis par un autre ne bouge pas.
+- Un ID peut être un nom si un seul objet le porte, ou `'Souche*'`. S'ils sont plusieurs : `WHICH`, avec dans `which` chacun et sa place, et dans `next` la commande qui les prend tous.
+- `rotate` tourne chaque objet sur lui-même, autour de la verticale ; un modèle reçu de Roblox tourne en entier, sur son pivot ou son milieu.
+- Une couleur est `#RRGGBB`, ou un mot : `rouge`, `bleu`, `red`… les mêmes que dans une fiche.
+
+### La révision prise toute seule
+
+Sans `--at`, `--write` passe si **personne d'autre n'a écrit** depuis la dernière lecture de ce `--by` : un `query`, un `state`, un aperçu, ou sa dernière écriture. Sinon `REVISION_NEEDED`, qui dit qui a écrit et quoi relire ; rien n'est écrit. Un fichier changé à la main compte comme quelqu'un d'autre. Un refus ne compte pas comme une lecture. Chaque agent doit donc donner son nom, par `--by` ou `STUDIO_BY` : sans nom, tous sont la même personne. Les lectures sont dans `.studio/reads/`.
+
 ## Changer un grand jeu
 
 Une chose change dans tous les fichiers à la fois. Sans `--write`, tout est montré : chaque ligne avant et après, et les lignes dont l'outil n'est pas sûr. Un seul `undo` rend les mêmes octets.
@@ -98,11 +129,11 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `UNDONE`, `REDONE`, `NOTHING_TO_UNDO`, `NOTHING_TO_REDO` | `undo`, `redo` |
 | `ALREADY_DONE` | cette clé a déjà agi : rien n'est refait, `event` dit quoi |
 | `CONFLICT` | la même chose a changé depuis la révision donnée, ou le journal ne connaît pas cette révision ; rien n'est écrit, `error` dit quoi, `since` ce qui s'est passé |
-| `REVISION_NEEDED` | `--write` demande `--at` |
+| `REVISION_NEEDED` | quelqu'un d'autre a écrit depuis la dernière lecture de ce nom : relire, ou donner `--at` |
 | `KEY_REUSED` | cette clé a servi à une autre demande |
 | `BREAKS_GAME` | après ce changement, ou cette annulation, `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
-| `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses ; il est déjà pris ; ces deux fonctions ne sont pas la même |
+| `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses (pour `change`, `which` les donne) ; il est déjà pris ; ces deux fonctions ne sont pas la même |
 | `TOO_BIG` | un fichier dépasse ce qui est lu : 1 Mio, 8 pour un script de `src/`, 32 pour `studio.kits`, 256 pour la place ; `error` dit sa taille |
 | `NOT_LAST` | `undo` : un éditeur, une main ou Git a écrit après cette commande ; rien n'est rendu |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
@@ -184,11 +215,13 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | Opération | Effet |
 | --- | --- |
 | `move ID DX DY DZ` | déplace |
+| `rotate ID DEGRÉS` | tourne autour de la verticale ; sur un écran, change `Rotation` |
+| `repeat ID FOIS DX DY DZ` | ajoute autant de copies, chacune un pas plus loin ; 1000 au plus par objet |
 | `put ID X Y Z` | pose à cet endroit |
 | `rename ID NOM` | change le nom, garde l'id |
 | `set ID PROPRIÉTÉ VALEUR` | change un réglage, parmi ceux que `query --id` montre |
 | `copy ID [DX DY DZ]` | copie, avec un nouvel id |
-| `delete ID` | supprime |
+| `remove ID`, `delete ID` | supprime |
 | `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
 | `add FICHIER Model NOM X Y Z [QUARTS, ou RX RY RZ]` | pose un modèle dans un `.place` |
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
@@ -271,4 +304,6 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `together_tests.blood` : dix programmes font cent changements lus à la même révision, sans un refus, et le jeu est octet pour octet celui de cent changements l'un après l'autre ; les dix annulent les leurs en même temps, et le départ revient. Deux sur une même propriété : un gagne, l'autre est refusé. Et trois personnes au hasard, sur de vieilles révisions, sur un jeu écrit ici et un jeu reçu.
 - `fiche_tests.blood` : sept noms changés dans des jeux faits par une fiche ; la fiche change ensuite, et le jeu suit, sans retouche inventée. `undo` puis `redo` rendent les mêmes octets, `studio.made` compris.
 - `whole_tests.blood` : vingt changements sur un jeu en Blood, quinze sur le même reçu de Roblox en Luau, et vingt l'un sur l'autre sur un jeu de tous les kits. Les parties d'avant passent après ; chaque annulation rend les mêmes octets. Une fiche renommée quatre fois refait le même jeu, et un joueur d'avant garde son argent et sa pioche. Cinq personnes écrivent dans le même script depuis la même révision.
+- `choose_tests.blood` : neuf gestes de groupe, chacun un seul `undo` aux mêmes octets ; les noms ; la révision prise seule ; quatre programmes en même temps, sur la même couleur (un passe, trois sont prévenus) puis chacun sur son objet (rien de perdu) ; les mêmes choix dans un jeu reçu.
+- `choose.blood` : un groupe écrit d'un coup est le même texte qu'un objet après l'autre.
 - `merge.blood` : deux textes venus du même se réunissent ou se refusent.
