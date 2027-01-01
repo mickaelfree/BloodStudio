@@ -35,7 +35,10 @@ La clé ne va jamais dans un argument, un journal, un message, une réponse, une
 La clé **gardée** ne sert jamais :
 
 - quand `STUDIO_ROBLOX_URL` est là, même vide : un faux serveur n'a pas à recevoir la vraie clé ;
-- quand `STUDIO_SANS_CLE` a une valeur. `studio plan usine`, le serveur MCP et `studio proof` la donnent à tout ce qu'ils lancent ; les deux premiers lui retirent aussi `ROBLOX_API_KEY`. Sous cette variable, garder et oublier sont refusés aussi.
+- quand `STUDIO_SANS_CLE` a une valeur : `studio plan usine`, le serveur MCP et `studio proof` la donnent à tout ce qu'ils lancent ; les deux premiers lui retirent aussi `ROBLOX_API_KEY` ;
+- dans un essai : `blood test` marque chaque essai et ce qu'il lance (`BLOOD_TEST_DONE`, `BLOOD_DEV_TEST_HOST`), même sans passer par `make test`. Un essai de ce paquet le revérifie, au cas où Blood changerait ces noms.
+
+Dans ces deux derniers cas, garder et oublier sont refusés aussi.
 
 ## Ce que la clé peut faire
 
