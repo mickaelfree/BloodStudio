@@ -27,7 +27,7 @@ Un fichier est reconnu à ses octets, jamais à son nom. `studio media aide` don
 | lire MP4 et MOV, en morceaux, tournés, avec liste de coupe | oui | fait ; de plusieurs coupes, la première seule | épreuves |
 | lire AAC « LC », de 8 à 96 kHz, mono à 5.1 | oui | fait, et `.aac` seul | 138 dB d'écart avec ffmpeg sur dix cadences et en 5.1 |
 | lire HE-AAC | peu | lu sans ses aigus, et `dit` le signale | pas essayé |
-| lire HEVC (iPhone récents) | oui | **manque** : la phrase dit quel réglage changer sur le téléphone | |
+| lire HEVC (téléphones et enregistreurs récents) | oui | fait : profil Main, 8 bits, par le paquet [`hevc`](../clip/hevc/README.md) ; 10 bits et HDR refusés, la phrase dit quel réglage changer | un film pour chaque outil du format, MD5 de x265 |
 | lire WebM : VP9 et Opus | un peu | **manque** : deux décodeurs entiers, une tâche à eux | |
 | lire AV1, ProRes, MPEG-2, AVI, MKV… | non | refusé avec une phrase | |
 | lire PNG, JPEG progressif, WebP, GIF animé, BMP, TGA, TIFF | oui | fait, par le paquet `image` de Blood ; WebP animé : première image seule | épreuves |
@@ -56,7 +56,7 @@ Rien n'a été envoyé à Roblox : ces limites sont celles de sa documentation.
 
 ## Fichiers abîmés
 
-Une épreuve abîme dix mille fois onze fichiers justes : tous sont lus ou refusés. 1 800 flux d'openh264 abîmés à part : pareil. Au plus 16 millions de points par image de film, 64 millions pour une image seule, 2 Go par fichier. Le fichier entier est en mémoire.
+Une épreuve abîme dix mille fois douze fichiers justes : tous sont lus ou refusés. 1 800 flux d'openh264 abîmés à part : pareil. Au plus 16 millions de points par image de film, 64 millions pour une image seule, 2 Go par fichier. Le fichier entier est en mémoire.
 
 ## Mesures
 
@@ -64,12 +64,22 @@ Une épreuve abîme dix mille fois onze fichiers justes : tous sont lus ou refus
 
 | | nous | ffmpeg 6.1 |
 | --- | --- | --- |
-| lire 54 images en 1920x1080 (3 Mo) | 1,7 s, 51 Mo | 1,0 s avec un fil, 93 Mo |
-| lire 300 images en 1280x720 | 3,0 s, 25 Mo | 1,4 s avec un fil, 70 Mo |
 | 3 s de film en GIF de 480 points | 1,8 s, 2,4 Mo écrits | 0,3 s, 1,4 Mo écrits |
 | 300 images de 720p en MP4 de 360p, qualité 20 | 11,9 s, 38 Mo | 2,1 s, 155 Mo |
 
-La dernière ligne attend surtout l'encodeur de `studio/clip` : lire et préparer prend moins de 5 s.
+La dernière ligne attend surtout l'encodeur de `studio/clip`. Ces deux lignes datent d'avant la lecture à plusieurs cœurs.
+
+Lire un écran en 1080p (H.264, 600 images, 20 s), avant et après, même machine de 4 cœurs virtuels, le meilleur de deux ou trois essais. La machine est partagée : d'un moment à l'autre, le même programme a pris de 4,1 à 6,5 s.
+
+| | avant | maintenant | ffmpeg 6.1, 4 fils |
+| --- | --- | --- | --- |
+| les images telles quelles | 148 images/s, 53 Mo | 349 images/s, 263 Mo | 670, 145 Mo |
+| en couleurs, comme `plans` et `fais` les demandent | 41 images/s, 61 Mo | 174 images/s, 274 Mo | |
+| une image à un instant donné | 0,56 s | 0,22 s | |
+
+Une minute d'écran à 30 images par seconde est donc lue en 5 s, et rendue en couleurs en 10 s. Quatre images sont lues pendant que les quatre d'avant sont dessinées : d'où la mémoire, qui ne dépend pas de la durée.
+
+Ce changement du lecteur H.264 a été comparé à l'ancien : 17 réglages de x264 et 1 371 films de base inventés (groupes de blocs, tranches mélangées, blocs bruts) donnent les mêmes octets. Les 51 flux d'openh264 n'ont pas été relancés depuis.
 
 ## Dans le code
 
@@ -77,10 +87,11 @@ La dernière ligne attend surtout l'encodeur de `studio/clip` : lire et prépare
 | --- | --- |
 | `inputs.blood` | ce qu'est un fichier, ses images, son son |
 | `boxes.blood`, `watch.blood` | la boîte MP4, et les images d'un film à tout moment |
-| `avc_*.blood` | H.264 : en-têtes, nombres, blocs, mouvement, bords, ordre des images |
+| `avc_film`, `avc_head`, `avc_block`, `avc_pen` | H.264, lire : ordre des images, en-têtes, blocs, nombres |
+| `avc_draw`, `avc_moved`, `avc_inside`, `avc_smooth` | H.264, dessiner ce qui a été lu, pendant que la suite se lit |
 | `aac_in.blood`, `turn.blood`, `aac_tables.blood` | AAC |
 | `gif_out.blood` | écrire un GIF |
 | `edit.blood`, `main.blood`, `tell.blood` | la commande, et les limites de Roblox |
-| `epreuves/` | onze petits fichiers faits par nous avec ffmpeg et ImageMagick |
+| `epreuves/` | douze petits fichiers faits par nous avec ffmpeg et ImageMagick |
 
 `media brut images|son FICHIER` rend les images en yuv420p et le son en nombres de 32 bits, pour comparer.
