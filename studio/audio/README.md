@@ -11,14 +11,14 @@ build/bloodstudio-audio loudness --in build/jump.wav
 build/bloodstudio-audio export --in build/jump.wav --out build/jump.ogg --format ogg
 ```
 
-SFX presets: `hit`, `jump`, `coin`, `explosion`, `laser`, `click`, `footsteps`. Music presets: `loop`, `adventure`, `battle`. Editing covers trim, fade, peak normalize, layering, pitch (semitones) and speed. Playing faster first removes what the file could not hold: a pure 15 kHz at speed 2 used to come back as a false note at 18 kHz, as strong as the first one; it is now more than 60 dB under (`edit_tests.blood`).
+SFX presets: `hit`, `jump`, `coin`, `explosion`, `laser`, `click`, `footsteps`, and every name of `bloodstudio-audio list`, such as `horloge_tic` (seeds 1 to 18 are its variants and takes). Music presets: `loop`, `adventure`, `battle`, and the twelve moods below. Editing covers trim, fade, peak normalize, layering, pitch (semitones) and speed. Playing faster first removes what the file could not hold: a pure 15 kHz at speed 2 used to come back as a false note at 18 kHz, as strong as the first one; it is now more than 60 dB under (`edit_tests.blood`).
 
 The seven presets are layered sounds since this version: same names, new recipes.
 
 ## De vrais sons de jeu, en couches
 
 ```sh
-build/bloodstudio-audio list                        # les 98 sons, avec ce qu'ils doivent évoquer
+build/bloodstudio-audio list                        # les 102 sons, avec ce qu'ils doivent évoquer
 build/bloodstudio-audio sons MonJeu orbe vague      # page MonJeu/build/sons.html pour écouter et choisir
 build/bloodstudio-audio judge                       # mesures de chaque son et paires trop proches
 build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.png   # l'onde et le spectre
@@ -89,6 +89,46 @@ La première mesure a rendu 291 défauts : surtout des variantes presque identiq
 | à droite | l'oreille droite 3 dB plus forte, la gauche en retard de 0,3 à 0,7 ms |
 | ambiance et musique | au moins 4 dB sous le son le plus faible du jeu |
 | musique qui suit l'action | chaque cran ajoute 2 dB au moins, sans saut |
+
+## Une musique qui suit le jeu
+
+```sh
+build/studio sons musique                                    # les douze ambiances
+build/studio sons musique MonJeu mine neige --theme "1 3 5 4"   # les fichiers, une page pour écouter, et les réglages du kit
+build/studio sons musique --juge                             # tout mesurer, une minute
+build/bloodstudio-audio music --preset mine --state combat --out a.wav --image a.png
+build/bloodstudio-audio moves --mood mine --steps '0:calme 10:combat 30:victoire' --seconds 50 --out suite.wav --image suite.png
+```
+
+1. **Une ambiance, cinq états** : `calme`, `tendu`, `combat`, `boss`, `victoire`. Les quatre premiers sont des boucles de même longueur, avec les mêmes accords et le même air : l'un remplace l'autre à n'importe quelle mesure. La victoire se joue une fois et finit en majeur.
+2. **Le thème** : quatre notes de la gamme, de 1 à 8, dans toutes les musiques du jeu. `--theme` les garde dans `MonJeu/musique.txt`. Sans lui, elles viennent du nom du dossier.
+3. **Écouter** `MonJeu/build/sons/musique/musique.html`. Une personne envoie les fichiers sur Roblox et met les numéros dans `reglages.txt`, à copier dans `MusiqueSettings`. `Bar` (secondes d'une mesure) est ce qui permet au kit `musique` de changer sur le temps fort.
+
+| Fichier | Contenu |
+| --- | --- |
+| `moods.blood` | les douze ambiances : gamme, accords, rythmes, instruments ; le thème |
+| `score.blood` | écrit les notes, compte le thème, refuse un air connu |
+| `band.blood` | les instruments, la salle, l'équilibre, le niveau |
+| `suite.blood` | d'un état à l'autre, mesures, fichiers d'un jeu |
+
+Seuils, écrits avant la première mesure et gardés ensuite ; c'est la musique qui a changé :
+
+| Mesure | Seuil |
+| --- | --- |
+| niveau moyen | calme -21, tendu -20, combat -17, boss -15,5, victoire -16 LUFS, à 1 dB près |
+| crête réelle | au plus -1 dB |
+| couture d'une boucle | pas plus grande que les sauts des 5 ms autour |
+| longueur d'une boucle | 60 s au moins |
+| deux groupes de quatre mesures d'une boucle | 1 dB d'écart au moins, moment par moment : aucun n'est la copie d'un autre |
+| deux ambiances | 0,12 au moins d'écart en harmonie, en rythme et en mélodie, sur une échelle de 0 à 1 |
+| le thème | 4 fois au moins par boucle, 2 fois par victoire |
+| un changement | sur un temps fort, moins de 6 dB de creux, aucun saut nouveau |
+
+- L'harmonie et le rythme sont mesurés dans le son, la mélodie dans les notes. Une ambiance transposée et ralentie est refusée. La première mesure a refusé des copies dans six boucles et sept paires au rythme trop proche ; elles ont été réécrites.
+- La mesure de la couture a changé une fois : comparée au plus grand saut de toute la boucle, elle ne voyait pas un clic caché par les tambours.
+- **Rien de copié** veut dire ceci seulement : aucune suite de sept notes n'a les intervalles d'un des 18 airs du domaine public de `score.blood`. Le thème `3 3 3 1` est refusé dans une ambiance en majeur : c'est la Cinquième de Beethoven.
+- **Personne n'a écouté.** Ces mesures ne disent pas qu'une musique est belle, ni qu'elle ne lasse pas.
+- Un fichier OGG d'une minute pèse 1,0 à 1,4 Mo.
 
 ## OGG and MP3
 
