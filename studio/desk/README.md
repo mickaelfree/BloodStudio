@@ -1,13 +1,13 @@
 # desk : la fenêtre du studio, en Blood
 
 ```sh
-bash tools/build-tools.sh desk ops
+bash tools/build-tools.sh desk ops vm plugin
 build/studio desk games/Mine                    # la fenêtre
 build/studio desk games/Mine --texte 150 --clair
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
 
-La scène, la liste des objets, les réglages de l'objet choisi, l'historique, et le jeu joué soi-même. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
+La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
 
 L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Ancienne et nouvelle fenêtre » a des « non ».
 
@@ -24,8 +24,9 @@ L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Anci
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
 | Copier, supprimer | boutons | Ctrl D, Suppr |
 | Jouer soi-même | bouton Jouer | J ou F5 |
+| Faire défiler une liste ou les réglages | tirer, ou molette | Tab y va seul |
 | Scripts du jeu | bouton Plus | S |
-| Essais de `play/`, fond clair ou sombre | bouton Plus | E ; dans le menu : Haut, Bas, Entrée |
+| Outils ajoutés, envoi, essais de `play/`, fond clair ou sombre | bouton Plus | dans le menu : Haut, Bas, Entrée ; E : les essais |
 | Textes plus grands | | Ctrl + et Ctrl − |
 | Abandonner | | Échap, même au milieu d'un geste |
 
@@ -66,6 +67,20 @@ La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vé
 
 Si quelqu'un a changé le même script entre-temps, rien n'est écrit : on prend son texte ou on garde le sien, et l'autre reste à un Annuler. La fenêtre ne se ferme pas sans le dire sur un script qui n'est pas enregistré.
 
+### Les outils ajoutés
+
+Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), avec ce qu'ils ont le droit de faire. Ce qui est demandé a déjà une valeur : la zone où l'on regarde, un modèle du jeu. Un même bouton fait le tour :
+
+1. **Voir ce qu'il ferait** : l'outil travaille sur une copie du jeu, et la scène montre cette copie, ce qui change entouré. Rien n'est écrit.
+2. **Écrire dans le jeu** : exactement ce qui était montré, en un seul changement.
+3. **Annuler tout**. Si quelqu'un a changé le jeu depuis, rien n'est annulé, et c'est dit.
+
+### L'envoi
+
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé vient de `ROBLOX_API_KEY` ; elle n'est ni montrée, ni écrite. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+
+Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
+
 ## Ancienne et nouvelle fenêtre
 
 Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y sont grisées ne comptent pas). Preuve : le test de `desk` qui le fait.
@@ -88,9 +103,12 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Ouvrir et changer un script, chercher, aller à la ligne d'une erreur | oui | `a script is opened, written, saved…` |
 | Chercher dans tous les scripts, plier le code | non | |
 | Convertir un script ou tout le jeu, Blood ↔ Luau | non : `studio convert` | |
-| Recevoir un jeu de Roblox, l'envoyer | non : `studio pull`, `studio push` | |
+| Envoyer le jeu, brouillon ou publié, numéro retapé | oui, sur un faux Roblox | `nothing is sent before…` |
+| Écrire la clé dans la fenêtre | non : `ROBLOX_API_KEY` | |
+| Recevoir un jeu de Roblox | non : `studio pull` | |
 | Ouvrir, créer, enregistrer sous, par un dialogue de fichiers | non : `studio desk JEU`, `studio game` ; tout geste est déjà enregistré | |
 | Compte Roblox, avatar et vêtements | non | |
+| Outils ajoutés (l'ancienne ne les avait pas) | oui | `a tool shows, writes what it showed…` |
 | Agents | non : `studio mcp`, `studio swarm` | |
 | Sculta, Blood Photo, Bloodshot, film | non : `studio model`, `photo`, `film` | |
 
@@ -134,16 +152,20 @@ En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtu
 
 | Jeu | Médiane | 95 % | Pire |
 | --- | --- | --- | --- |
-| RoyaumeMine, 774 blocs | 26 ms | 29 ms | 34 ms |
+| RoyaumeMine, 774 blocs | 25 ms | 30 ms | 36 ms |
+| SkyJump, 773 objets | 24 ms | 26 ms | 29 ms |
+| CoinRush | 20 ms | 25 ms | 65 ms, la première image |
+| RoyaumeMine, à côté d'un script | 21 ms | 21 ms | 24 ms |
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
 ## Limites
 
+- Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : un seul joueur, un corps simple (ni avatar, ni vêtements), pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
 - Un texte du jeu peut rester en retard d'un changement : quand un autre écran change au même instant, `studio/sim/existing_gui.blood` ne redit pas la ligne.
 
-- Linux avec X11, ou Wayland par XWayland. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
+- Linux avec X11, ou Wayland par XWayland. Le langage de Wayland n'est pas écrit : sur un Wayland sans XWayland, la fenêtre le dit et s'arrête. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
 - Pas de macOS ni de Windows.
 - Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
 - Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
@@ -169,3 +191,4 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `walk.blood` | le corps : marcher, sauter, se heurter |
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
 | `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
+| `bench.blood` | les outils ajoutés, et l'envoi |
