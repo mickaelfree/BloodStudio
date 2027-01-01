@@ -33,6 +33,7 @@ apart+=(
   lignes
   maillage
   media
+  messages
   poids
   prefab
   regles

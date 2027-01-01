@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The messages of a game written by hand: who sends each, who receives it, and what the
+// server uses without having looked at it. Only what is sure is said: a value that goes
+// where this reader cannot follow is a doubt, never a fault.
+namespace messages
+
+pub struct Place { pub file: str, pub line: u64 }
+
+/// A value that a player sends. `why` is empty when it is looked at, or when nobody knows.
+pub struct Value { pub name: str, pub why: str, pub at: Place, pub doubt: bool }
+
+pub struct Wire {
+    pub name: str, pub class: str
+    pub sent: Vec<Place>, pub heard: Vec<Place>
+    /// From the player to the server, from the server to the player.
+    pub up: bool, pub down: bool
+    pub values: Vec<Value>, pub paced: bool, pub known: bool
+}
+
+pub struct Script { path: str, leaf: str, t: convert.Tree, up: Vec<u64>, names: Map<str, Vec<u64>>, fns: Map<str, u64>, needs_: Map<str, str> }
+
+priv const NONE: u64 = 18446744073709551615
+
+fn Script.node(s: Script, n: u64) -> convert.Node { s.t.nodes[n].clone() }
+fn Script.kind(s: Script, n: u64) -> convert.Kind { s.t.nodes[n].kind }
+fn Script.kid(s: Script, n: u64, i: u64) -> u64 { let k = s.t.nodes[n].kids.clone(); if i < k.len() { k[i] } else { NONE } }
+fn Script.text(s: Script, n: u64) -> str { if n == NONE { "" } else { s.t.nodes[n].text.clone() } }
+fn Script.at(s: Script, n: u64) -> Place { Place { file: s.path.clone(), line: s.t.nodes[n].line } }
+// Without the brackets and the types around it.
+fn Script.bare(s: Script, n: u64) -> u64 { let k = n; while k != NONE && s.kind(k) is .Paren | .Cast { k = s.kid(k, 0) }; k }
+
+// The arguments of a call, whatever it is called with.
+fn Script.args(s: Script, n: u64) -> Vec<u64> {
+    let list = s.kid(n, 1)
+    if list == NONE { return [] }
+    if s.kind(list) == .Exprs { s.node(list).kids } else { let k = s.node(n).kids; k[1..k.len()].to_vec() }
+}
+
+fn Script.open(path: str, t: convert.Tree) -> Script {
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let s = Script { path: path.clone(), leaf: file.split(".")[0].clone(), up: Vec.filled<u64>(t.nodes.len(), NONE), t: t.clone(), names: Map.new<str, Vec<u64>>(), fns: Map.new<str, u64>(), needs_: Map.new<str, str>() }
+    for i in 0..t.nodes.len() {
+        for k in t.nodes[i].kids { s.up[k] = i }
+        if t.nodes[i].kind == .Name { let all = s.names.lookup(t.nodes[i].text) ?? []; all.push(i); s.names.insert(t.nodes[i].text.clone(), all) }
+    }
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i].clone()
+        if n.kind == .LocalFn { s.fns.insert(n.text.clone(), n.kids[0]) }
+        if n.kind == .Fn { s.named(n.kids[0], n.kids[1]) }
+        if n.kind is .Local | .Assign && n.kids.len() > 1 {
+            let (to, from) = (t.nodes[n.kids[0]].kids.clone(), t.nodes[n.kids[1]].kids.clone())
+            for j in 0..std.num.min(to.len(), from.len()) {
+                let v = s.bare(from[j])
+                if s.kind(v) == .Func { s.named(to[j], v) }
+                if s.kind(v) == .Call && s.text(s.kid(v, 0)) == "require" && s.kind(to[j]) == .Name { let a = s.args(v); if !a.is_empty() { s.needs_.insert(s.text(to[j]), s.last_word(a[0])) } }
+            }
+        }
+    }
+    s
+}
+// `Tir.shoot` is kept as `.shoot` of its file.
+fn Script.named(mut s: Script, to: u64, func: u64) { let n = s.node(to); if n.kind == .Name { s.fns.insert(n.text.clone(), func) } else if n.kind == .Field { s.fns.insert(".${n.text}", func) } }
+
+// The last name of a path: `script.Parent.Rules`, `x:WaitForChild("Rules")`.
+fn Script.last_word(s: Script, n: u64) -> str {
+    let k = s.bare(n)
+    if k == NONE { return "" }
+    match s.kind(k) {
+        .Field | .Name => s.text(k),
+        .Index => { let i = s.kid(k, 1); if s.kind(i) == .Str { s.text(i) } else { "" } },
+        .Method => { let a = s.args(k); if s.text(k) is "WaitForChild" | "FindFirstChild" && !a.is_empty() && s.kind(a[0]) == .Str { s.text(a[0]) } else { "" } },
+        .Binary => s.last_word(s.kid(k, 1)),
+        _ => "",
+    }
+}
+
+// Which remote is this ---------------------------------------------------------------
+
+priv fn is_remote(class: str) -> bool { class is "RemoteEvent" | "UnreliableRemoteEvent" | "RemoteFunction" }
+
+// What a variable holds: its name and its class, when the script says them.
+fn Script.wire_in(s: Script, value: u64, called: str) -> Option<(str, str)> {
+    let v = s.bare(value)
+    if v == NONE { return .None }
+    if s.kind(v) is .Call | .Method {
+        let (class, name) = ("", "")
+        for a in s.args(v) { if s.kind(a) == .Str { let w = s.text(a); if is_remote(w) { class = w } else if name.is_empty() { name = w } } }
+        // `remote("Buy")`, a function of this file that makes them.
+        if class.is_empty() && !name.is_empty() && s.kind(v) == .Call { if s.fns.lookup(s.text(s.bare(s.kid(v, 0)))) is .Some(func) { for i in 0..s.t.nodes.len() { if s.kind(i) == .Str && is_remote(s.text(i)) && s.inside(i, func, "") { class = s.text(i) } } } }
+        if class.is_empty() { let w = s.last_word(v); return if w.is_empty() { .None } else { .Some((w, "")) } }
+        // `Instance.new("RemoteEvent")`, then `.Name = "Buy"` below.
+        if name.is_empty() {
+            for i in s.names.lookup(called) ?? [] {
+                let f = s.up[i]
+                if f == NONE || s.kind(f) != .Field || s.text(f) != "Name" || s.kid(f, 0) != i { continue }
+                let list = s.up[f]
+                let a = if list == NONE { NONE } else { s.up[list] }
+                if a == NONE || s.kind(a) != .Assign || s.kid(a, 0) != list { continue }
+                for j in 0..s.node(list).kids.len() { if s.kid(list, j) == f { let given = s.bare(s.kid(s.kid(a, 1), j)); if given != NONE && s.kind(given) == .Str { name = s.text(given) } } }
+            }
+        }
+        return .Some((if name.is_empty() { called.clone() } else { name }, class))
+    }
+    let w = if s.kind(v) == .Name { "" } else { s.last_word(v) }
+    if w.is_empty() { .None } else { .Some((w, "")) }
+}
+
+fn Script.wire_of(s: Script, n: u64) -> (str, str) {
+    let k = s.bare(n)
+    if k != NONE && s.kind(k) != .Name { let w = s.last_word(k); return (if w.is_empty() { "? (${s.path}:${s.t.nodes[k].line})" } else { w }, "") }
+    let called = s.text(k)
+    // The nearest line above that gives it a value.
+    let (best, far) = (("", ""), 0u64)
+    for i in s.names.lookup(called) ?? [] {
+        let list = s.up[i]
+        let a = if list == NONE { NONE } else { s.up[list] }
+        if a == NONE || !(s.kind(a) is .Local | .Assign) || s.kid(a, 0) != list { continue }
+        for j in 0..s.node(list).kids.len() {
+            if s.kid(list, j) != i { continue }
+            let value = s.kid(s.kid(a, 1), j)
+            let line = s.t.nodes[a].line
+            if value == NONE || (line > s.t.nodes[k].line && !best.0.is_empty()) || (line < far) { continue }
+            if s.wire_in(value, called) is .Some(w) { best = w; if line <= s.t.nodes[k].line { far = line } }
+        }
+    }
+    if best.0.is_empty() { (called, "") } else { best }
+}
+
+// What happens to a value --------------------------------------------------------------
+
+/// `checked`: somebody looked at what it is. `number`, `bounded`: a number, with a limit.
+/// `hole`: a limit that NaN goes through. `uses`: where it counts, `lost`: where it goes.
+pub struct Fate_ { pub checked: bool, pub number: bool, pub bounded: bool, pub hole: bool, pub solid: bool, pub uses: Vec<(Place, str)>, pub lost: u64 }
+priv fn nothing() -> Fate_ { Fate_ { checked: false, number: false, bounded: false, hole: false, solid: false, uses: [], lost: 0 } }
+fn Fate_.join(mut a: Fate_, b: Fate_) {
+    a.checked = a.checked || b.checked; a.number = a.number || b.number; a.bounded = a.bounded || b.bounded
+    a.hole = a.hole || b.hole; a.solid = a.solid || b.solid; a.lost += b.lost
+    for u in b.uses { a.uses.push(u.clone()) }
+}
+
+pub struct Game_ { scripts: Vec<Script> }
+
+// The function that is called, in this file or in the module that the name requires:
+// its file, itself.
+fn Game_.func(g: Game_, f: u64, callee: u64) -> Option<(u64, u64)> {
+    let s: view Script = g.scripts[f]
+    let k = s.bare(callee)
+    if k == NONE { return .None }
+    if s.kind(k) == .Func { return .Some((f, k)) }
+    if s.kind(k) == .Name { return match s.fns.lookup(s.text(k)) { .Some(n) => .Some((f, n)), .None => .None } }
+    if s.kind(k) is .Field | .Method { return g.member(f, s.kid(k, 0), s.text(k)) }
+    .None
+}
+fn Game_.member(g: Game_, f: u64, object: u64, name: str) -> Option<(u64, u64)> {
+    let s: view Script = g.scripts[f]
+    let o = s.bare(object)
+    if s.kind(o) != .Name { return .None }
+    if s.needs_.lookup(s.text(o)) is .Some(module) {
+        for i in 0..g.scripts.len() { if g.scripts[i].leaf == module { if g.scripts[i].fns.lookup(".$name") is .Some(n) { return .Some((i, n)) } } }
+        return .None
+    }
+    if s.fns.lookup(".$name") is .Some(n) { .Some((f, n)) } else { .None }
+}
+fn Script.params(s: Script, func: u64) -> Vec<str> { [s.text(k) for k in s.node(s.kid(func, 0)).kids if s.kind(k) == .Name] }
+
+fn Script.inside(s: Script, n: u64, top: u64, name: str) -> bool {
+    let k = n
+    while k != NONE && k != top {
+        let u = s.up[k]
+        // A function inside that has its own value of this name.
+        if u != NONE && u != top && s.kind(u) == .Func && s.params(u).contains(name) { return false }
+        k = u
+    }
+    k == top
+}
+
+// Is this condition true for NaN? None: nobody knows.
+fn Script.for_nan(s: Script, n: u64, name: str) -> Option<bool> {
+    let k = s.bare(n)
+    match s.kind(k) {
+        .Unary => if s.text(k) == "not" { match s.for_nan(s.kid(k, 0), name) { .Some(x) => .Some(!x), .None => .None } } else { .None },
+        .Binary => {
+            let op = s.text(k)
+            let (a, b) = (s.bare(s.kid(k, 0)), s.bare(s.kid(k, 1)))
+            if op is "and" | "or" {
+                let (x, y) = (s.for_nan(a, name), s.for_nan(b, name))
+                let strong = op == "or"
+                return if x == .Some(strong) || y == .Some(strong) { .Some(strong) } else if x is .None || y is .None { .None } else { .Some(!strong) }
+            }
+            let type_of = s.kind(a) == .Call && s.text(s.kid(a, 0)) is "typeof" | "type" && s.kind(b) == .Str && s.args(a).any({ x => s.text(s.bare(x)) == name })
+            if type_of { return .Some((s.text(b) == "number") == (op == "==")) }
+            if !s.holds(a, name) && !s.holds(b, name) { return .None }
+            if op is "<" | ">" | "<=" | ">=" | "==" { .Some(false) } else if op == "~=" { .Some(true) } else { .None }
+        },
+        _ => .None,
+    }
+}
+// A number made from it: `n`, `n % 1`, `math.abs(n)`.
+fn Script.holds(s: Script, n: u64, name: str) -> bool {
+    let k = s.bare(n)
+    if k == NONE { return false }
+    match s.kind(k) {
+        .Name => s.text(k) == name,
+        .Binary => !(s.text(k) is "and" | "or" | ".." | "==") && (s.holds(s.kid(k, 0), name) || s.holds(s.kid(k, 1), name)),
+        .Unary => s.text(k) == "-" && s.holds(s.kid(k, 0), name),
+        .Call => { let c = s.kid(k, 0); s.kind(c) == .Field && s.text(s.kid(c, 0)) == "math" && s.args(k).any({ a => s.holds(a, name) }) },
+        _ => false,
+    }
+}
+
+// A limit in an `if`: what it does when NaN comes.
+fn Script.limit(s: Script, n: u64, name: str, mut out: Fate_) {
+    out.bounded = true
+    let k = n
+    while s.up[k] != NONE && s.kind(s.up[k]) is .Binary | .Unary | .Paren | .Cast { k = s.up[k] }
+    let u = s.up[k]
+    if u == NONE || s.kind(u) != .If || s.kid(u, 0) != k { out.solid = true; return }
+    let body = s.node(s.kid(u, 1)).kids
+    let leaves = body.len() > 0 && s.kind(body[body.len() - 1]) is .Return | .Continue | .Break && s.kid(u, 2) == NONE
+    match s.for_nan(k, name) { .Some(false) => if leaves { out.hole = true } else { out.solid = true }, _ => { out.solid = true } }
+}
+
+/// What the function `func` of the file `f` does with its parameter `name`.
+fn Game_.fate(g: Game_, f: u64, func: u64, name: str, deep: u64) -> Fate_ {
+    let out = nothing()
+    if deep > 6 { out.lost += 1; return out }
+    let s: view Script = g.scripts[f]
+    for n in s.names.lookup(name) ?? [] { if s.inside(n, func, name) { g.use_of(f, func, n, name, deep, mut out) } }
+    out
+}
+
+fn Game_.use_of(g: Game_, f: u64, func: u64, start: u64, name: str, deep: u64, mut out: Fate_) {
+    let s: view Script = g.scripts[f]
+    let k = start
+    loop {
+        let u = s.up[k]
+        if u == NONE || k == func { return }
+        let here = s.at(start)
+        match s.kind(u) {
+            .Paren | .Cast => { k = u; continue },
+            .Names | .Params | .Interp | .Return => return,
+            .Unary => { if s.text(u) != "not" { out.uses.push((here, "compté")) }; return },
+            .Binary => {
+                let op = s.text(u)
+                let other = s.bare(if s.kid(u, 0) == k { s.kid(u, 1) } else { s.kid(u, 0) })
+                if op == "and" { if s.kid(u, 0) == k { return }; k = u; continue }
+                if op == "or" { k = u; continue }
+                if op is "==" | "~=" {
+                    if s.kind(other) == .Nil { return }
+                    if s.text(other) == name && s.kind(other) == .Name { out.solid = true; return }
+                    out.checked = true; out.bounded = true
+                    return
+                }
+                if op is "<" | ">" | "<=" | ">=" { out.uses.push((here, "comparé")); s.limit(u, name, mut out); return }
+                // `n % 1 ~= 0` refuses NaN.
+                if op == "%" && s.up[u] != NONE && s.kind(s.up[u]) == .Binary && s.text(s.up[u]) == "~=" { out.solid = true; return }
+                out.uses.push((here, "compté"))
+                return
+            },
+            .Index => {
+                if s.kid(u, 0) == k { out.uses.push((here, "lu comme un objet")); return }
+                if s.is_target(u) { out.uses.push((here, "gardé comme clé")) } else { out.checked = true; out.bounded = true }
+                return
+            },
+            .Field => { out.uses.push((here, "lu comme un objet")); return },
+            .Method if s.kid(u, 0) == k => { out.uses.push((here, "lu comme un objet")); return },
+            .If | .While | .Repeat => return,
+            .IfExpr => { if s.kid(u, 0) == k { return }; k = u; continue },
+            .Item | .Named | .Keyed => { g.in_table(f, func, s.up[u], move here, deep, mut out); return },
+            .Compound => { out.uses.push((here, "compté")); return },
+            .Call | .Method => { g.given(f, func, u, k, name, deep, mut out); return },
+            .Exprs => {
+                let w = s.up[u]
+                if w == NONE { return }
+                if s.kind(w) is .Call | .Method { g.given(f, func, w, k, name, deep, mut out); return }
+                if s.kind(w) == .ForIn { out.uses.push((here, "parcouru")); return }
+                if s.kind(w) is .Local | .Assign {
+                    // The left side is a list of targets.
+                    if s.kid(w, 0) == u { return }
+                    let (to, kids) = (s.node(s.kid(w, 0)).kids, s.node(u).kids)
+                    for j in 0..std.num.min(kids.len(), to.len()) {
+                        if kids[j] != k { continue }
+                        if s.kind(to[j]) != .Name { out.uses.push((here, "gardé")); return }
+                        let alias = s.text(to[j])
+                        if alias != name { out.join(g.fate(f, func, alias, deep + 1)) }
+                    }
+                }
+                return
+            },
+            _ => return,
+        }
+    }
+}
+// Put in a table that is written here: kept when the table goes in a field, looked at when
+// it is a list that a loop reads at once, out of sight otherwise.
+fn Game_.in_table(g: Game_, f: u64, func: u64, table: u64, move here: Place, deep: u64, mut out: Fate_) {
+    let s: view Script = g.scripts[f]
+    let list = s.up[table]
+    let w = if list == NONE || s.kind(list) != .Exprs { NONE } else { s.up[list] }
+    if w != NONE && s.kind(w) == .ForIn {
+        let names = s.node(s.kid(w, 0)).kids
+        out.join(g.fate(f, func, s.text(names[names.len() - 1]), deep + 1))
+    } else if w != NONE && s.kind(w) == .Assign && s.kind(s.kid(s.kid(w, 0), 0)) != .Name { out.uses.push((here, "gardé")) } else { out.lost += 1 }
+}
+fn Script.is_target(s: Script, n: u64) -> bool {
+    let u = s.up[n]
+    if u == NONE { return false }
+    if s.kind(u) == .Compound { return s.kid(u, 0) == n }
+    s.kind(u) == .Exprs && s.up[u] != NONE && s.kind(s.up[u]) == .Assign && s.kid(s.up[u], 0) == u
+}
+
+// The value is given to a call.
+fn Game_.given(g: Game_, f: u64, func: u64, call: u64, arg: u64, name: str, deep: u64, mut out: Fate_) {
+    let s: view Script = g.scripts[f]
+    let (args, here) = (s.args(call), s.at(arg))
+    let place: u64 = 0
+    for i in 0..args.len() { if args[i] == arg { place = i } }
+    let callee = if s.kind(call) == .Call { s.bare(s.kid(call, 0)) } else { call }
+    let word = s.text(callee)
+    let home = if s.kind(callee) is .Field | .Method { s.text(s.bare(s.kid(callee, 0))) } else { "" }
+    if s.kind(callee) == .Name {
+        if word is "typeof" | "type" {
+            out.checked = true
+            let u = s.up[call]
+            if u != NONE && s.kind(u) == .Binary { if s.text(s.bare(s.kid(u, 0))) == "number" || s.text(s.bare(s.kid(u, 1))) == "number" { out.number = true } }
+            return
+        }
+        if word is "print" | "warn" | "tostring" | "assert" | "rawequal" { return }
+        if word == "tonumber" { out.checked = true; out.number = true; g.result(f, func, call, name, deep, mut out); return }
+        if word == "pcall" && place > 0 { return g.passed(f, args[0], place - 1, deep, mut out) }
+    }
+    if home == "math" {
+        if word == "clamp" && place == 0 { out.bounded = true }
+        // NaN stays NaN; the rest is worth what is done with it.
+        out.uses.push((here, "compté"))
+        g.result(f, func, call, name, deep, mut out)
+        return
+    }
+    if home == "table" && word == "find" { out.checked = true; out.bounded = true; return }
+    if home == "table" && word == "insert" { out.uses.push((here, "gardé")); return }
+    if home == "task" && word is "spawn" | "defer" && place > 0 { return g.passed(f, args[0], place - 1, deep, mut out) }
+    if home == "task" && word == "delay" && place > 1 { return g.passed(f, args[1], place - 2, deep, mut out) }
+    if home is "string" | "utf8" | "buffer" { out.uses.push((here, "lu comme un texte")); return }
+    if word is "FireClient" { return }
+    if word is "FireAllClients" { out.uses.push((here, "renvoyé à tous")); return }
+    if word is "SetAttribute" && place == 1 { out.uses.push((here, "gardé")); return }
+    g.passed(f, callee, place, deep, mut out)
+}
+// What becomes of `math.floor(n)` or `tonumber(n)`.
+fn Game_.result(g: Game_, f: u64, func: u64, call: u64, name: str, deep: u64, mut out: Fate_) { if deep < 6 { g.use_of(f, func, call, name, deep + 1, mut out) } else { out.lost += 1 } }
+
+fn Game_.passed(g: Game_, f: u64, callee: u64, place: u64, deep: u64, mut out: Fate_) {
+    let .Some((file, func)) = g.func(f, callee) else { out.lost += 1; return }
+    let all = g.scripts[file].params(func)
+    // `self`, when it is written.
+    let shift: u64 = if !all.is_empty() && all[0] == "self" { 1 } else { 0 }
+    if place + shift >= all.len() { return }
+    out.join(g.fate(file, func, all[place + shift], deep + 1))
+}
+
+// Does this function ask how often it is called? Its own calls are looked at too.
+fn Game_.paced(g: Game_, f: u64, func: u64, deep: u64) -> bool {
+    let s: view Script = g.scripts[f]
+    let stack: Vec<u64> = [func]
+    while !stack.is_empty() {
+        let n = stack.pop() ?? break
+        if s.kind(n) is .Call | .Method {
+            let callee = if s.kind(n) == .Call { s.bare(s.kid(n, 0)) } else { n }
+            let word = std.text.ascii_lower_str(s.text(callee))
+            for w in ["allow", "limit", "throttle", "cooldown", "debounce", "toofast", "too_fast"] { if word.contains(w) { return true } }
+            if word is "clock" | "tick" | "time" | "getservertimenow" { return true }
+            if deep > 0 { if g.func(f, callee) is .Some((file, inner)) { if !(file == f && inner == func) && g.paced(file, inner, deep - 1) { return true } } }
+        }
+        for k in s.node(n).kids { stack.push(k) }
+    }
+    false
+}
+
+/// What is to say of a value that a player sends.
+priv fn judged_(name: str, f: Fate_, at: Place) -> Value {
+    let real = [u.clone() for u in f.uses if u.1 != "comparé"]
+    let first = if !real.is_empty() { real[0].clone() } else if !f.uses.is_empty() { f.uses[0].clone() } else { return Value { name: name.clone(), why: "", at: at.clone(), doubt: f.lost > 0 && !f.checked } }
+    if !f.checked {
+        if f.lost > 0 { return Value { name: name.clone(), why: "", at: first.0.clone(), doubt: true } }
+        return Value { name: name.clone(), why: "${first.1} sans regarder ce que c'est", at: first.0.clone(), doubt: false }
+    }
+    if f.number && !f.bounded && !real.is_empty() {
+        return if f.lost > 0 { Value { name: name.clone(), why: "", at: first.0.clone(), doubt: true } } else { Value { name: name.clone(), why: "nombre ${first.1} sans borne", at: first.0.clone(), doubt: false } }
+    }
+    if f.number && f.hole && !f.solid && !real.is_empty() { return Value { name: name.clone(), why: "borné, mais NaN passe (0/0 n'est ni plus petit ni plus grand)", at: first.0.clone(), doubt: false } }
+    Value { name: name.clone(), why: "", at: at.clone(), doubt: false }
+}
+
+/// The scripts that may have to do with a message: a screen that never speaks to the
+/// server is not read. `unread`: those that nobody can read.
+pub fn opened(files: Vec<(str, str)>, mut unread: Vec<str>) -> Game_ {
+    let g = Game_ { scripts: [] }
+    for (path, text) in files {
+        if !(path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua")) || path.contains("/tests/") || text.contains(MARK) { continue }
+        if path.contains("/client/") && !["Remote", "FireServer", "InvokeServer", "OnClient", "Messages"].any({ w => text.contains(w) }) { continue }
+        let t = api.tree_of(path, text) catch { _ => { unread.push(path.clone()); continue } }
+        g.scripts.push(Script.open(path, t))
+    }
+    g
+}
+
+/// Where a script says `Messages.NAME(…)` or `Messages.on_NAME(…)`.
+pub fn Game_.says(g: Game_, name: str) -> Vec<Place> {
+    let out = Vec.new<Place>()
+    for f in 0..g.scripts.len() {
+        let s: view Script = g.scripts[f]
+        for i in s.names.lookup("Messages") ?? [] {
+            let u = s.up[i]
+            if u != NONE && s.kind(u) is .Field | .Method && s.kid(u, 0) == i && s.text(u) == name { out.push(s.at(u)) }
+        }
+    }
+    out
+}
+
+/// What a call of `Messages.NAME` cannot be: a value missing or too many, a text where the
+/// line says a number, a word that is not in the list, a number out of its bounds.
+pub fn Game_.misused(g: Game_, m: Message) -> Vec<(Place, str)> {
+    let out = Vec.new<(Place, str)>()
+    for f in 0..g.scripts.len() {
+        let s: view Script = g.scripts[f]
+        for i in s.names.lookup("Messages") ?? [] {
+            let u = s.up[i]
+            if u == NONE || !(s.kind(u) is .Field | .Method) || s.kid(u, 0) != i { continue }
+            let call = if s.kind(u) == .Method { u } else if s.up[u] != NONE && s.kind(s.up[u]) == .Call && s.kid(s.up[u], 0) == u { s.up[u] } else { continue }
+            let args = s.args(call)
+            if s.text(u) == "on_${m.name}" {
+                // A function that wants more than what comes.
+                if args.is_empty() || s.kind(args[0]) != .Func { continue }
+                let (wants, comes) = (s.params(args[0]), m.fields.len() + if m.up { 1u64 } else { 0u64 })
+                if wants.len() > comes { out.push((s.at(u), "on_${m.name} reçoit $comes valeur${if comes > 1 { "s" } else { "" }}${if m.up { ", le joueur d'abord" } else { "" }}, pas ${wants.len()} : ${wants[comes]} sera toujours vide")) }
+                continue
+            }
+            let all = s.text(u) == "${m.name}_tous" && !m.up
+            if s.text(u) != m.name && !all { continue }
+            // The player goes first when the server sends to one of them.
+            let skip: u64 = if m.up || all { 0 } else { 1 }
+            let open = !args.is_empty() && s.kind(args[args.len() - 1]) is .Call | .Method | .Varargs
+            let least: u64 = 0
+            for k in 0..m.fields.len() { if !m.fields[k].may_miss { least = k + 1 } }
+            let form = "${s.text(u)}(${if skip == 1 { after("player", values(m)) } else { values(m) }})"
+            if !open && args.len() < least + skip { out.push((s.at(u), "il manque une valeur : Messages.$form")); continue }
+            if args.len() > m.fields.len() + skip { out.push((s.at(u), "une valeur de trop : Messages.$form")); continue }
+            for k in 0..m.fields.len() {
+                if k + skip >= args.len() { break }
+                let why = s.unlike(s.bare(args[k + skip]), m.fields[k])
+                if !why.is_empty() { out.push((s.at(u), "${m.fields[k].name} : ${m.fields[k].asks()}, et c'est $why")) }
+            }
+        }
+    }
+    out
+}
+
+// What is written here, when it cannot be this value. Empty in doubt.
+fn Script.unlike(s: Script, n: u64, f: Field) -> str {
+    let (kind, text) = (s.kind(n), s.text(n))
+    let less = kind == .Unary && text == "-" && s.kind(s.bare(s.kid(n, 0))) == .Number
+    let is_number = f.kind is .Whole | .Number
+    let said = if kind == .Str { "« $text »" } else if kind is .True | .False { if kind == .True { "true" } else { "false" } } else if kind == .Number { text.clone() } else if less { "-${s.text(s.bare(s.kid(n, 0)))}" } else if kind == .Table { "une table" } else if kind == .Nil { "rien" } else { return "" }
+    if kind == .Nil { return if f.may_miss { "" } else { said } }
+    if f.list { return if kind == .Table { "" } else { said } }
+    if kind == .Table { return said }
+    if kind is .True | .False { return if f.kind == .YesNo { "" } else { said } }
+    if kind == .Str {
+        if f.kind == .OneOf { return if f.words.is_empty() || f.words.contains(text) { "" } else { said } }
+        if f.kind != .Text { return said }
+        return if text.len().to_f64() > f.high || text.len().to_f64() < f.low { "un texte de ${text.len()}" } else { "" }
+    }
+    if !is_number { return said }
+    let v: Option<f64> = try std.num.parse_f64(if less { said.clone() } else { text.clone() })
+    if v is .Some(x) { if x < f.low || x > f.high || (f.kind == .Whole && x != x.floor()) { return said } }
+    ""
+}
+
+/// Every message that these scripts make themselves, by name.
+pub fn Game_.wires(g: Game_) -> Vec<Wire> {
+    let out = Vec.new<Wire>()
+    for f in 0..g.scripts.len() {
+        let s: view Script = g.scripts[f]
+        for n in 0..s.t.nodes.len() {
+            let node = s.t.nodes[n].clone()
+            if node.kind == .Method && node.text is "FireServer" | "InvokeServer" | "FireClient" | "FireAllClients" | "InvokeClient" {
+                let (name, class) = s.wire_of(node.kids[0])
+                let w = find_(mut out, name)
+                if !class.is_empty() { out[w].class = class.clone() }
+                if node.text.starts_with("Invoke") && out[w].class.is_empty() { out[w].class = "RemoteFunction" }
+                out[w].sent.push(s.at(n))
+                if node.text.ends_with("Server") { out[w].up = true } else { out[w].down = true }
+                continue
+            }
+            if node.kind != .Field || !(node.text is "OnServerEvent" | "OnServerInvoke" | "OnClientEvent" | "OnClientInvoke") { continue }
+            let handler = NONE
+            let u = s.up[n]
+            if u != NONE && s.kind(u) == .Method && s.text(u) is "Connect" | "Once" { let a = s.args(u); if !a.is_empty() { handler = a[0] } }
+            else if u != NONE && s.kind(u) == .Exprs && s.up[u] != NONE && s.kind(s.up[u]) == .Assign && s.kid(s.up[u], 0) == u { for j in 0..s.node(u).kids.len() { if s.kid(u, j) == n { handler = s.kid(s.kid(s.up[u], 1), j) } } }
+            else { continue }
+            let (name, class) = s.wire_of(node.kids[0])
+            let w = find_(mut out, name)
+            if !class.is_empty() { out[w].class = class.clone() }
+            if node.text.ends_with("Invoke") && out[w].class.is_empty() { out[w].class = "RemoteFunction" }
+            out[w].heard.push(s.at(n))
+            if node.text.starts_with("OnClient") { out[w].down = true; continue }
+            out[w].up = true
+            let .Some((file, func)) = g.func(f, handler) else { out[w].known = false; continue }
+            let all = g.scripts[file].params(func)
+            if !g.paced(file, func, 3) { out[w].paced = false }
+            for i in 1..std.num.max(all.len(), 1) { out[w].values.push(judged_(all[i], g.fate(file, func, all[i], 0), g.scripts[file].at(func))) }
+        }
+    }
+    out.sort_by({ (a: Wire, b: Wire) -> std.Ordering => a.name.cmp(b.name) })
+    out
+}
+priv fn find_(mut all: Vec<Wire>, name: str) -> u64 {
+    for i in 0..all.len() { if all[i].name == name { return i } }
+    all.push(Wire { name: name.clone(), class: "", sent: [], heard: [], up: false, down: false, values: [], paced: true, known: true })
+    all.len() - 1
+}
