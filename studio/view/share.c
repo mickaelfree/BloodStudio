@@ -2,9 +2,14 @@
 // The pipe of orders and the memory shared with the window. File 3 holds two
 // pictures: the window reads one while the next is made in the other.
 // Blood links the C files of the program only, not those of its packages.
+#define _GNU_SOURCE
 #include "../render/gl.c"
+#include "../panels/paint.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -53,4 +58,72 @@ int32_t bs_view_take(int32_t from, int32_t turned, int32_t w, int32_t h, int32_t
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, shared + half * (size_t)slot);
     return glGetError() == GL_NO_ERROR;
+}
+
+// Draws what changed of one BillboardGui or SurfaceGui on its picture.
+int32_t bs_view_paint(const uint8_t *packet, size_t size, uint8_t *pixels, size_t room, int32_t w, int32_t h, float kx, float ky) {
+    if (size < 8 || w < 1 || h < 1 || room < (size_t)w * (size_t)h * 4 || !(kx > 0) || !(ky > 0)) return 0;
+    cairo_surface_t *to = cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    bool good = cairo_surface_status(to) == CAIRO_STATUS_SUCCESS;
+    if (good) {
+        GuiBytes b = { packet + 8, size - 8, false };
+        gui_areas(&b, to, kx, ky);
+        cairo_surface_flush(to);
+        good = !b.bad;
+    }
+    cairo_surface_destroy(to);
+    return good;
+}
+
+// The small game of the editor: orders go to one pipe, answers come from the
+// other. It ends by itself when this program does.
+static int small_in = -1, small_out = -1;
+
+int32_t bs_view_small_start(const uint8_t *tool, size_t n) {
+    char path[4096];
+    int in[2], out[2];
+    pid_t child;
+    if (small_in >= 0 || n >= sizeof path) return 0;
+    memcpy(path, tool, n);
+    path[n] = 0;
+    if (pipe2(in, O_CLOEXEC)) return 0;
+    if (pipe2(out, O_CLOEXEC)) { close(in[0]); close(in[1]); return 0; }
+    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, in[0], 0);
+    posix_spawn_file_actions_adddup2(&files, out[1], 1);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addclose(&files, 3);
+    posix_spawn_file_actions_addclose(&files, 4);
+    char *args[] = { path, "--live", "--game", NULL }, *env[] = { "LANG=C", NULL };
+    bool good = !posix_spawn(&child, path, &files, NULL, args, env);
+    posix_spawn_file_actions_destroy(&files);
+    close(in[0]); close(out[1]);
+    if (!good) { close(in[1]); close(out[0]); return 0; }
+    signal(SIGPIPE, SIG_IGN);
+    small_in = in[1]; small_out = out[0];
+    return 1;
+}
+void bs_view_small_stop(void) {
+    if (small_in < 0) return;
+    close(small_in); close(small_out);
+    small_in = small_out = -1;
+}
+int32_t bs_view_small_write(const uint8_t *text, size_t n) {
+    while (n) {
+        ssize_t sent = write(small_in, text, n);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return 0;
+        text += sent; n -= (size_t)sent;
+    }
+    return 1;
+}
+// Bytes read, or 0 after `ms` without any or at the end.
+int64_t bs_view_small_read(uint8_t *out, size_t n, int32_t ms) {
+    struct pollfd in = { .fd = small_out, .events = POLLIN };
+    int ready;
+    do ready = poll(&in, 1, ms); while (ready < 0 && errno == EINTR);
+    if (ready <= 0) return 0;
+    ssize_t got = read(small_out, out, n);
+    return got > 0 ? got : 0;
 }

@@ -363,6 +363,7 @@ static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 37) { full_open(&full[FULL_SCENE], text, n); return; }
     if (field == 34) { full_open(&full[FULL_EDIT], text, n); return; }
     if (field == 35) { full_again(); return; }
+    if (field == 38) { full_heard(); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);
@@ -403,6 +404,7 @@ static char *live_get(int32_t field) {
         return g_strdup_printf("%d %d", w, h);
     }
     if (field == 31) return bs_gui_assets();
+    if (field == 38) return full_said();
     char x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_dtostr(x, sizeof x, (double)current.x);
     g_ascii_dtostr(y, sizeof y, (double)current.y);
