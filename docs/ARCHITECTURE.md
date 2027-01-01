@@ -31,6 +31,7 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 
 | Commande | Effet |
 | --- | --- |
+| `studio game FICHE DOSSIER` | Fait un jeu entier depuis un texte de 40 lignes : [`studio/game/README.md`](../studio/game/README.md). |
 | `studio new DOSSIER` | Crée un petit jeu qui fonctionne déjà. |
 | `studio check DOSSIER` | Vérifie tout et liste les erreurs par fichier. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxlx`, à ouvrir dans Roblox Studio. |
