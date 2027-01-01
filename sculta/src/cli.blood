@@ -12,6 +12,8 @@ priv struct Options {
     preview: bool = false
     size: u64 = 768
     no_fs: bool = false
+    // The only folder a text may read, for a program that did not write it.
+    files: str = ""
 }
 
 priv fn options(args: Vec<str>) -> Options fails { Unsupported } {
@@ -34,12 +36,13 @@ priv fn options(args: Vec<str>) -> Options fails { Unsupported } {
             "--no-fs" => { opts.no_fs = true }
             "--json" => { opts.json = true }
             "--scene" => { opts.scene = true }
-            "-u" | "--unit" | "-d" | "--dialect" | "--size" | "--view" | "--pivot" | "-o" | "--out" => {
+            "-u" | "--unit" | "-d" | "--dialect" | "--size" | "--view" | "--pivot" | "--files" | "-o" | "--out" => {
                 if i >= args.len() { fail Unsupported {} }
                 let val = args[i]
                 if val.starts_with("-") { fail Unsupported {} }
                 i += 1
                 match flag {
+                    "--files" => { if val.is_empty() { fail Unsupported {} }; opts.files = val.clone() }
                     "--view" => {
                         if !opts.preview || val != "iso" { fail Unsupported {} }
                     }
@@ -96,7 +99,7 @@ priv fn export_mesh(parts: Vec<Mesh>, unit: str, opts: Options, path: str) -> Ve
 
 priv fn evaluate(src: str, opts: Options) -> Evaluated needs { std.sys.Clock, std.sys.Fs } fails { Unsupported, Wrong } {
     let start = std.sys.Clock.now()
-    let model = if opts.compact { compact(src,opts.unit)? } else if opts.no_fs { parse_model(src,opts.unit)? } else { parse_model_fs(src,opts.unit)? }
+    let model = if opts.compact { compact(src,opts.unit)? } else if opts.no_fs { parse_model(src,opts.unit)? } else if opts.files != "" { parse_model_in(src,opts.unit,opts.files)? } else { parse_model_fs(src,opts.unit,opts.file)? }
     let stats = Vec.new<Stats>()
     for part in model.parts { stats.push(measure(part)?) }
     let ms = (std.sys.Clock.now()-start).to_f64()/1000000.0
@@ -171,43 +174,77 @@ priv fn mesh_has(args: Vec<str>, name: str) -> bool {
     false
 }
 
-priv fn load_mesh_arg(path: str) -> Mesh needs { std.sys.Fs } fails { Unsupported } {
-    import_mesh_file(path)?
+// One object of a file, for a program.
+priv fn part_json(m: Mesh, r: MeshReport, papers: Papers) -> str {
+    let p = glb_yup(m.pivot ?? V {})
+    let matters = Vec.new<str>()
+    let pictures = Vec.new<str>()
+    for l in m.own_looks() {
+        matters.push(std.json.encode(l.name))
+        if papers.papers.get_view(l.paper) is .Some(x) { for by in [x.color.sheet.clone(), x.matter.sheet.clone(), x.glow.sheet.clone()] { if papers.sheets.get_view(by) is .Some(s) { let name = std.json.encode(s.name); if !pictures.contains(name) { pictures.push(name) } } } }
+    }
+    "{\"name\":${std.json.encode(m.name)},\"id\":${std.json.encode(m.group)},\"parent\":${std.json.encode(m.on)},\"pivot\":${place(p)},\"size\":${place(v(r.size.x, r.size.z, r.size.y))},\"verts\":${r.verts},\"tris\":${r.tris},\"watertight\":${r.watertight},\"materials\":[${std.text.join(matters, ",")}],\"images\":[${std.text.join(pictures, ",")}]}"
 }
 
 pub fn run_mesh_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let json = mesh_has(args, "--json")
     if args.len() < 2 { return cli_error(json, "Expected a mesh path") }
-    let path = args[1]
+    let text = mesh_work(args, json) catch { Wrong { why } => return cli_error(json, why), Unsupported {} => return cli_error(json, "${args[1]}: this mesh is empty or broken") }
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn mesh_work(args: Vec<str>, json: bool) -> str needs { std.sys.Stdio, std.sys.Fs } fails { Wrong, Unsupported } {
     let kind = mesh_flag(args, "--kind") ?? "meshpart"
-    let mesh = load_mesh_arg(path) catch { Unsupported {} => return cli_error(json, "Unreadable or unsupported mesh file") }
+    let got = receive(args[1])?
+    for n in got.notes { if !json { std.sys.Stdio.eprintln("NOTE: $n") } }
     if args[0] == "check" {
-        let report = roblox_check(mesh, kind) catch { Unsupported {} => return cli_error(json, "Mesh check failed") }
-        let text = if json { "${report_json(mesh, report, kind)}\n" } else {
-            "tris=${report.tris} watertight=${report.watertight} issues=${report.issues.len()}\n"
+        // Each object becomes a MeshPart of its own.
+        if got.parts.len() == 1 {
+            let report = roblox_check(got.parts[0], kind)?
+            return if json { "${report_json(got.parts[0], report, kind)}\n" } else { "tris=${report.tris} watertight=${report.watertight} issues=${report.issues.len()}\n" }
         }
-        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
-        return 0
+        let (ok, all, said) = (true, Vec.new<str>(), "")
+        for m in got.parts {
+            let report = roblox_check(m, kind)?
+            if !report.issues.is_empty() { ok = false }
+            all.push(report_json(m, report, kind))
+            said.push("${m.name}: tris=${report.tris} watertight=${report.watertight} issues=${report.issues.len()}\n")
+        }
+        return if json { "{\"ok\":$ok,\"objects\":[${std.text.join(all, ",")}]}\n" } else { said }
     }
-    let prepared = if args[0] == "prepare" {
-        prepare_roblox(mesh, kind) catch { Unsupported {} => return cli_error(json, "Prepare failed") }
-    } else { mesh }
-    let report = inspect_mesh(prepared) catch { Unsupported {} => return cli_error(json, "Imported mesh is empty") }
+    let losses = Vec.new<str>()
+    if args[0] == "prepare" {
+        for m in mut got.parts {
+            let before = tris_of(m)
+            let (made, loss) = prepared(m, kind) catch { Wrong { why } => fail no("${m.name}: $why") }
+            losses.push("{\"name\":${std.json.encode(m.name)},\"before\":$before,\"after\":${tris_of(made)},\"gap\":${loss.gap},\"volume\":${loss.volume},\"closed\":${loss.closed}}")
+            if !json { std.sys.Stdio.eprintln("${m.name}: $before triangles, ${tris_of(made)} now, ${loss.words()}") }
+            m = move made
+        }
+    }
+    let many = got.parts.len() > 1
     if mesh_flag(args, "--out") is .Some(out) {
         for dest in out.split(",") {
             let p = dest.trim()
-            let data = if p.ends_with(".obj") { obj([prepared.clone()], false) }
-                else if p.ends_with(".glb") { glb_scene([prepared.clone()], "m", "origin", false) catch { Unsupported {} => return cli_error(json, "GLB export failed") } }
-                else if p.ends_with(".stl") { stl([prepared.clone()]) }
-                else { return cli_error(json, "Export requires .obj, .glb or .stl") }
-            write_new(p, data) catch { std.sys.IoError { .. } => return cli_error(json, "Export requires a new writable file: $p") }
+            let data = if p.ends_with(".obj") { obj(got.parts, many) }
+                else if p.ends_with(".glb") { write_glb(got.parts, got.papers)? }
+                else if p.ends_with(".stl") { stl(got.parts) }
+                else { fail no("Export requires .obj, .glb or .stl") }
+            write_new(p, data) catch { std.sys.IoError { .. } => fail no("Export requires a new writable file: $p") }
         }
     }
-    let text = if json {
-        "{\"ok\":true,\"name\":${std.json.encode(prepared.name)},\"verts\":${report.verts},\"faces\":${report.faces},\"tris\":${report.tris},\"watertight\":${report.watertight}}\n"
-    } else {
-        "OK import ${prepared.name} V=${report.verts} F=${report.faces} tris=${report.tris}\n"
+    let (verts, faces, tris, closed, list) = (0u64, 0u64, 0u64, true, Vec.new<str>())
+    for m in got.parts {
+        let r = inspect_mesh(m)?
+        verts += r.verts
+        faces += r.faces
+        tris += r.tris
+        closed = closed && r.watertight
+        list.push(part_json(m, r, got.papers))
     }
-    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
-    0
+    let name = if many { args[1].clone() } else { got.parts[0].name.clone() }
+    if !json { return "OK import $name objects=${got.parts.len()} V=$verts F=$faces tris=$tris\n" }
+    let lost = if losses.is_empty() { "" } else { "\"prepared\":[${std.text.join(losses, ",")}]," }
+    "{\"ok\":true,\"name\":${std.json.encode(name)},\"verts\":$verts,\"faces\":$faces,\"tris\":$tris,\"watertight\":$closed,$lost\"objects\":[${std.text.join(list, ",")}],\"materials\":${got.papers.papers.len()},\"images\":${got.papers.sheets.len()},\"notes\":[${std.text.join([std.json.encode(n) for n in got.notes], ",")}]}\n"
 }
