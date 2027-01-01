@@ -4,6 +4,19 @@
 #define FX_PINK 255, 0, 255    // a highlight on a model of the file
 #define FX_CYAN 0, 255, 255    // the same one, moved and repainted
 static int fx_count(int r, int g, int b) { return spot_of(live.frame, r, g, b).count; }
+// Points clearly more red than green, and green than blue.
+static int fx_orange(int red) {
+    if (!live.frame) return 0;
+    int w = cairo_image_surface_get_width(live.frame), h = cairo_image_surface_get_height(live.frame), n = 0;
+    size_t stride = (size_t)cairo_image_surface_get_stride(live.frame);
+    const uint8_t *p = cairo_image_surface_get_data(live.frame);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w * 9 / 20; ++x) {
+            const uint8_t *c = p + (size_t)y * stride + (size_t)x * 4;
+            n += c[2] > red && c[2] > c[1] + 20 && c[1] > c[0] + 5;
+        }
+    return n;
+}
 static void fx_press(unsigned key) { require_test(live_pressed(key, 0), "a key of the game"); }
 static gboolean effects_step(gpointer data) {
     (void)data;
@@ -75,9 +88,17 @@ static gboolean effects_step(gpointer data) {
     case 8:
         if (fx_count(FX_CYAN)) break;
         g_print("effects: Destroy\n");
+        fx_press(GDK_KEY_l);
+        test_step = 20;
+        break;
+    case 20: { // the chest grows and turns orange
+        if (fx_orange(40) < 2000) break;
+        if (!test_capture("effects-tween.png")) break;
+        g_print("effects: TweenService changes the colour, the size and the transparency\n");
         require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
         test_step = 99;
         break;
+    }
     case 99:
         if (live_on || mode) break;
         g_print("Effects OK\n"); fflush(stdout);

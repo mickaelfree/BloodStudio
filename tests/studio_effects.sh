@@ -90,13 +90,15 @@ function acts.M()
 end
 function acts.L()
 	tweens:Create(chest.Box, TweenInfo.new(0.5), { Color = Color3.fromRGB(255, 120, 0), Size = Vector3.new(6, 8, 4), Transparency = 0.1 }):Play()
-	chest.Box.Material = Enum.Material.Neon
+end
+function acts.K() chest.Box.Material, chest.Box.Transparency = Enum.Material.Neon, 0 end
+function acts.J()
 	lighting.ClockTime += 14
 	lighting.Air.Density = 0
 	lighting.Air.Name = "Mist"
 end
-function acts.K() lighting.Mist:Destroy() end
-function acts.J()
+function acts.H() lighting.Mist:Destroy() end
+function acts.G()
 	local body = game.Players:GetPlayers()[1].Character
 	local fire = Instance.new("Fire")
 	fire.Parent = body.Head
@@ -112,7 +114,7 @@ mkdir -p "$tmp/Effects/src/StarterPlayer/StarterPlayerScripts"
 cat >"$tmp/Effects/src/StarterPlayer/StarterPlayerScripts/Keys.client.luau" <<'LUAU'
 local remote = game:GetService("ReplicatedStorage"):WaitForChild("Act")
 game:GetService("UserInputService").InputBegan:Connect(function(input)
-	if string.find("ZXCVBNMLKJ", input.KeyCode.Name, 1, true) then remote:FireServer(input.KeyCode.Name) end
+	if string.find("ZXCVBNMLKJHG", input.KeyCode.Name, 1, true) then remote:FireServer(input.KeyCode.Name) end
 end)
 LUAU
 
@@ -121,7 +123,7 @@ STUDIO_PLAY_PROGRAM="$tmp/play.luau" "$build/studio" play "$tmp/Effects"
 live() { { printf 'program %s\n' "$(stat -c %s "$tmp/play.luau")"; cat "$tmp/play.luau" "$1"; } | "$build/bloodstudio-luau" --live --game; }
 {
   printf 'screen\t1280\t720\njoin\tJoueur\t0\t5\t0\nstep\t0.05\nstep\t0.05\n'
-  for key in Z X C V B N M L K J; do printf 'key\tJoueur\t%s\tdown\nkey\tJoueur\t%s\tup\nstep\t0.05\nstep\t0.05\n' $key $key; done
+  for key in Z X C V B N M L K J H G; do printf 'key\tJoueur\t%s\tdown\nkey\tJoueur\t%s\tup\nstep\t0.3\nstep\t0.3\n' $key $key; done
   for _ in $(seq 20); do printf 'step\t0.2\n'; done
 } >"$tmp/orders"
 live "$tmp/orders" >"$tmp/a"
