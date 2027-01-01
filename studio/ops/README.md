@@ -5,8 +5,8 @@ Une seule implémentation pour la ligne de commande, le serveur MCP et l'éditeu
 ## Appeler
 
 - Ligne de commande : `build/studio state|query|change|undo|redo DOSSIER …`
-- Programme Blood : `ops.run(["change", "games/Mine", "move", "oufjr2qy2", "3", "0", "0"])` rend `Answer { code, text }`. Mêmes mots, même réponse. Besoins : `Fs`, `Stdio` (seulement pour `--from -`), `Clock` (attente du verrou).
-- Ou directement `ops.state(ask)`, `query`, `change`, `undo`, `redo` avec un `ops.Ask`.
+- Un autre programme (MCP, éditeur) lance `build/bloodstudio-ops` avec les mêmes mots. Ne pas mettre `ops` dans ses `deps` : Blood 0.0.29 refuse alors de construire `ops.main`, car un paquet qui a son propre programme ne peut pas être la dépendance d'un autre. `test_deps` est permis.
+- Dans un test : `ops.run(["state", "games/Mine"])` rend `Answer { code, text }`, la même réponse.
 
 ## La boucle
 
@@ -35,8 +35,8 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `KEY_REUSED` | cette clé a servi à une autre demande |
 | `BREAKS_GAME` | après ce changement `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
+| `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 | `BUSY` | une autre commande écrit depuis plus de dix secondes |
-| `BROKEN_FILE`, `NOT_A_GAME`, `LINK`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 
 ## Identités
 
@@ -120,7 +120,7 @@ Octets, mesurés sur la ligne de commande :
 
 ## Limites
 
-- `state` ne fabrique pas les formes `.sculta` : `studio check` le fait.
+- `state` demande ses problèmes à `studio check`, lancé à côté. S'il manque, `CHECK_MISSING` le dit.
 - Un changement fait par l'éditeur ou à la main n'est pas dans le journal. Il est vu (`CHANGED_OUTSIDE`) et jamais écrasé, mais `undo` ne sait pas le reprendre.
 - Écrire plusieurs fichiers n'est d'un seul coup que pour les programmes qui passent par ici : un autre, qui lit au même moment sans le verrou, peut voir un fichier déjà changé et l'autre pas encore.
 - Les éléments dans un `repeat` ou une `piece` changent partout où ils servent.
@@ -132,5 +132,5 @@ Octets, mesurés sur la ligne de commande :
 
 - `first_tests.blood` : un minerai de RoyaumeMine bouge de 3 studs, revient, repart ; la place construite, relue par `rbxlx`, n'a que ce changement ; les parties passent encore.
 - `size_tests.blood` : même chose sur un jeu reçu de 50 001 objets ; après `undo`, la place est celle de départ, octet pour octet.
-- `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre.
+- `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre, et le même avis que `studio check` sur ce qui casse un jeu.
 - `screen_tests.blood` : chaque élément de chaque écran des kits change seul.
