@@ -125,7 +125,7 @@ Comment : un objet a une seule table de données tant que personne ne s'écarte.
 
 Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
 
-Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : une image où personne ne bouge coûte la même chose. Chaque `touch` et chaque `go` cherche un sol : 1 à 5 % de plus dans la plupart des parties, 15 % dans les plus courtes, et 53 % dans celle qui passe son temps à tomber (`zones/Visit`). En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 12 % de moins sur les 14 ensemble. Le programme a 40 000 lettres de plus.
+Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : 0,2 à 0,5 % de plus quand personne ne tombe et que la partie ne touche rien de nouveau (`zones/Pad`, `sauvegarde`, `pets`) ; un joueur arrive sur un sol déjà connu, et rien n'est cherché. Une chute coûte le déplacement de ses seize pièces à chaque image : 48 % de plus dans la partie qui tombe sans cesse (`zones/Visit`). Chaque objet touché pour la première fois est regardé une fois, pour dire s'il est hors d'atteinte. En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 13 % de moins sur les 14 ensemble.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
