@@ -68,6 +68,18 @@ Une ligne `pays` suffit : les niveaux vont alors sur une carte où l'on choisit,
 
 Réglages du saut, du bord pardonné, de l'appui en avance, de la caméra et des vies : `code/shared/CoteSettings.blood`. Changer `Body` sort de ce qui est prouvé.
 
+## Tes règles
+
+Pour un pouvoir, un objet, un ennemi, un décor ou un effet de plus, ne pas modifier `CoteMonde`, `CoteVue` ou `CoteEcran` : ils ne recevraient plus les corrections.
+
+| Ce qu'on ajoute | Où |
+| --- | --- |
+| une lettre | `lettre M fantome` dans `jeu.niveau`, avant les pays ; un décor n'a besoin de rien d'autre |
+| son dessin | `dessin fantome` dans `pixels/Extra.pixel` : une forme d'attente y est mise |
+| un pouvoir, un objet, un ennemi, un effet | `code/shared/CoteExtra.blood`, écrit une fois et gardé : `debut`, `avant`, `apres` pour les règles, `montre` et `effet` pour l'écran. Un exemple de chaque, en lignes `//+` à découvrir |
+
+L'écran et le serveur appellent les mêmes fonctions à chaque pas : nombres entiers, pas de hasard. La preuve du studio ne connaît pas ces règles ; ce sont les parties de `play/`, jouées avec elles, qui disent si un niveau ne se finit plus.
+
 ## Fichiers
 
 | Fichier | Rôle |
@@ -83,6 +95,7 @@ Réglages du saut, du bord pardonné, de l'appui en avance, de la caméra et des
 | `lettres/corps.blood` `corps_texte.blood` | les règles, et leur texte pour le jeu |
 | `lettres/cherche.blood` `juge.blood` `graine.blood` | faux joueur, juge, niveaux tirés d'un nombre |
 | `lettres/monde_serveur.blood` `monde_ecran.blood` `monde_carte.blood` | les scripts et les écrans du jeu |
+| `lettres/monde_extra.blood` | les lettres et les règles du propriétaire |
 | `lettres/monde_dessins.blood` `monde_ecrire.blood` | `pixels/Monde.pixel` ; tous les fichiers du jeu |
 
 `lettres` est un paquet à part, car `studio variant` s'en sert : un programme ne peut pas être dans les `deps` d'un autre.
