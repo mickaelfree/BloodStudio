@@ -51,7 +51,7 @@ Remonter rejoue la partie : même partie, mêmes nombres. `--qui` voit les objet
 
 | | |
 | --- | --- |
-| Une partie sans arrêt, avant et après, quatre parties, le meilleur de neuf essais, temps de processeur | de −0,7 à +1,7 % en tout selon l'essai : le bruit ; sorties identiques, octet pour octet |
+| Une partie sans arrêt, avant et après, quatre parties, le meilleur de neuf essais, temps de processeur | 1,538 s, puis 1,535 s ; sorties identiques, octet pour octet |
 | `--stop`, réponse entière, jeu compris | 0,4 s |
 | `--qui`, `--objet`, `--journal` | 0,7 à 0,8 s |
 | Un pas, dans la fenêtre | 0,5 ms |
