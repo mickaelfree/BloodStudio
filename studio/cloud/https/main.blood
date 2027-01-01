@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// bloodstudio-https: one HTTPS request in Blood, in the place of curl.
+// The request, with its key, comes on standard input. The answer goes to
+// standard output as `curl --include` writes it. The exit status is that of
+// curl. Nothing else is ever written: no message could show the key.
+namespace https
+
+priv fn setting(small: str, big: str) -> str needs { std.sys.Env } {
+    let found = std.sys.Env.var(small) ?? ""
+    if found.is_empty() { std.sys.Env.var(big) ?? "" } else { found }
+}
+
+/// The certificates of this machine, or those of SSL_CERT_FILE.
+priv fn roots() -> tls.TrustStore needs { std.sys.Env, std.sys.Fs, std.sys.TlsRoots } fails { Stop } {
+    let file = std.sys.Env.var("SSL_CERT_FILE") ?? ""
+    let store = if file.is_empty() { tls.TrustStore.system() ?? fail NO_ROOTS } else {
+        let pem = std.sys.Fs.read(file) ?? fail NO_ROOTS
+        tls.TrustStore.from_pem(pem) ?? fail NO_ROOTS
+    }
+    if store.len() == 0 { fail NO_ROOTS }
+    store
+}
+
+/// The connection to the server itself, through the proxy when there is one.
+priv fn reach(u: Url, until: u64) -> Pipe needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, tls.Tls } fails { Stop } {
+    // This machine is never behind a proxy.
+    if u.host == "127.0.0.1" || spared(setting("no_proxy", "NO_PROXY"), u.host) { return dial(u.host, u.port, until)? }
+    let by = setting("https_proxy", "HTTPS_PROXY")
+    if by.is_empty() { by = setting("all_proxy", "ALL_PROXY") }
+    if by.is_empty() { return dial(u.host, u.port, until)? }
+    let proxy = proxy_of(by)?
+    let p = dial(proxy.host, proxy.port, until) catch { stop => fail if stop == NO_HOST { NO_PROXY } else { stop } }
+    let opened: Result<(), Stop> = try tunnel(mut p, u, proxy)
+    if opened is .Err(stop) { hang_up(move p); fail if stop == TOO_LATE { stop } else { NO_CONNECTION } }
+    p
+}
+
+priv fn tunnel(mut p: Pipe, u: Url, proxy: Proxy) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let plain = std.bytes.Bytes.new()
+    let _ = say(mut p, tunnel_of(u, proxy), mut plain)?
+    let head = next_head(mut p, mut plain)?
+    // The server speaks second: bytes that are already here come from the proxy.
+    if head.status < 200 || head.status > 299 || !plain.is_empty() { fail NO_CONNECTION }
+}
+
+priv fn exchange(mut p: Pipe, a: Ask, mut out: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let plain = std.bytes.Bytes.new()
+    let all = head_of(a)
+    all.push_bytes(a.body)
+    let whole = say(mut p, all, mut plain)?
+    let head = next_head(mut p, mut plain) catch { stop => fail if whole || stop == TOO_LATE { stop } else { NOT_SENT } }
+    while head.status < 200 { head = next_head(mut p, mut plain)? }
+    // Like curl: a body announced too big is refused before anything is said.
+    if head.frame is .Length { n } && n > a.limit { fail TOO_BIG }
+    out.push_bytes(head.text)
+    body_into(mut p, head.frame, mut plain, a.limit, mut out)?
+    // A success for a request that has not left entirely is no success.
+    if !whole && head.status < 300 { fail NOT_SENT }
+}
+
+priv fn ask_all(a: Ask, mut out: std.bytes.Bytes) needs { std.sys.Env, std.sys.Fs, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, tls.Tls } fails { Stop } {
+    let now = std.sys.Clock.now()
+    let end = now + seconds(a.most)
+    let p = reach(a.url, std.num.min(end, now + seconds(a.connect)))?
+    let done: Result<(), Stop> = try {
+        if a.url.secure { secure(mut p, a.url.host, roots()?)? }
+        p.until = end
+        .Ok(exchange(mut p, a, mut out)?)
+    } catch { stop => .Err(stop) }
+    hang_up(move p)
+    if done is .Err(stop) { fail stop }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.Unaudited } {
+        let raw = std.sys.Stdio.read_all_bytes(400_000_000) ?? return BAD_ASK.exit
+        let out = std.bytes.Bytes.new()
+        let exit = try { ask_all(ask_of(move raw)?, mut out)?; 0u8 } catch { stop => stop.exit }
+        std.sys.Stdio.write_out(out) ?? return 23
+        exit
+    }
+}

@@ -28,3 +28,18 @@ curl -d '{"path":"/assets","status":429,"headers":{"retry-after":"1"}}' $STUDIO_
 ```
 
 `bash tests/cloud/run.sh` joue tous les cas avec le vrai `curl`.
+
+## Le même serveur en Blood
+
+`witness/` est ce serveur, en Blood, avec HTTPS. Il accepte les mêmes arguments, routes et commandes, et l'ancienne suite `run.sh` passe contre lui.
+
+```sh
+cd tests/cloud/witness && blood build --release witness.main --opt 2 -o ../../../build/cloud-proof/witness
+build/cloud-proof/witness PLACE.rbxl [PORT] [PLACE_ID]
+```
+
+Il affiche trois lignes : l'adresse HTTP, l'adresse HTTPS, et le fichier de l'autorité à mettre dans `SSL_CERT_FILE`. Les certificats et leurs clés sont refaits à chaque départ ; aucune clé n'est écrite. `WITNESS_IDLE=60` l'arrête après 60 secondes sans visite.
+
+En plus dans `/_test/config` : `certificate` (`expired`, `future`, `other`, `stranger`, `named` pour `maison.invalid`) et `tunnel` (répondre comme un proxy, sans rien laisser sortir). En plus dans une panne : `raw` (la réponse, signe par signe), `early` (répondre avant le corps), `chat` (changer de clés TLS pendant un envoi), `rude` (partir sans l'au revoir de TLS).
+
+`witness/tattle.blood` prend la place de `curl` ou de `git` dans `PATH` et note qu'on l'a appelé : c'est ainsi que `blood test cloud` montre que les commandes locales n'appellent personne.

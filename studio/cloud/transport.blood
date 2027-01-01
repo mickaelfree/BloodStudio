@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The curl command does HTTPS, proxies and certificates. Its options, with
-// the key, go through a pipe: they never appear in arguments or on the disk.
+// Another program does HTTPS, proxies and certificates: curl, or the one of
+// https/, written in Blood. `way` is the only place that knows which. The
+// request, with the key, goes through a pipe: it never appears in arguments or
+// on the disk.
 namespace cloud
 
 priv const ROBLOX: str = "https://apis.roblox.com"
@@ -11,8 +13,9 @@ priv const MAX_JSON: u64 = 4_194_304
 // into the shell, so the options are not the arguments of any program.
 priv const WITH_BODY: str = "exec 4<&0\nc=\nwhile IFS= read -r l && [ -n \"$$l\" ]; do c=\"$$c$$l\n\"; done\nprintf %s \"$$c\" | curl -q -K /dev/fd/3 3<&0 0<&4\n"
 
-// `local` is the address of the test server, empty for the real Roblox.
-priv struct Site { base: str, local: str, key: str }
+// `local` is the address of the test server, empty for the real Roblox. `tool`
+// is the program of https/, empty for curl.
+priv struct Site { base: str, local: str, key: str, tool: str }
 
 priv struct Call { method: str, url: str, key: bool, content: str, body: Vec<u8>, file: bool }
 
@@ -33,10 +36,18 @@ priv fn connect() -> Site needs { std.sys.Env } fails { Failure } {
         fail local("Aucune clé Roblox. Créez une clé Open Cloud sur create.roblox.com, puis placez-la dans la variable ROBLOX_API_KEY.")
     }
     if !valid_key(key) { fail local("La variable ROBLOX_API_KEY ne contient pas une clé valide.") }
-    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else { return Site { base: ROBLOX.clone(), local: "", key } }
+    let tool = (std.sys.Env.var("STUDIO_HTTPS") ?? "").clone()
+    if tool == "curl" { tool = "" }
+    if !tool.is_empty() && !whole_path(tool) { fail local("STUDIO_HTTPS doit valoir curl ou le chemin complet de bloodstudio-https.") }
+    let .Some(server) = std.sys.Env.var("STUDIO_ROBLOX_URL") else { return Site { base: ROBLOX.clone(), local: "", key, tool } }
     // Never fall back to the real Roblox when a test address is wrong.
-    if !loopback(server) { fail local("STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT.") }
-    Site { base: server.clone(), local: server, key }
+    if !loopback(server) { fail local("STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT ou https://127.0.0.1:PORT.") }
+    Site { base: server.clone(), local: server, key, tool }
+}
+
+// A name alone would be looked for in PATH: this program receives the key.
+priv fn whole_path(path: str) -> bool {
+    path.starts_with("/") || (path.len() > 3 && path[1..2] == ":" && (path[2..3] == "\\" || path[2..3] == "/"))
 }
 
 // One quoted option of a curl configuration.
@@ -47,12 +58,12 @@ priv fn option(mut out: str, name: str, value: str) {
 priv fn options(site: Site, call: Call) -> str {
     let out = "silent\ninclude\nsuppress-connect-headers\ngloboff\n"
     // Redirects are never followed, so the key stays with its host.
-    option(mut out, "proto", if site.local.is_empty() { "=https" } else { "=http" })
+    option(mut out, "proto", if site.base.starts_with("https:") { "=https" } else { "=http" })
     if !site.local.is_empty() { option(mut out, "noproxy", "127.0.0.1") }
-    option(mut out, "connect-timeout", "15")
+    option(mut out, "connect-timeout", "$CONNECT")
     option(mut out, "speed-limit", "1")
     option(mut out, "speed-time", "90")
-    option(mut out, "max-time", if call.file || call.body.len() > 1_000_000 { "900" } else { "90" })
+    option(mut out, "max-time", "${time_limit(call)}")
     option(mut out, "max-filesize", "${size_limit(call)}")
     option(mut out, "user-agent", "BloodStudio")
     option(mut out, "request", call.method)
@@ -66,25 +77,48 @@ priv fn options(site: Site, call: Call) -> str {
     out
 }
 
+// The same request for the program of https/. See https/ask.blood.
+priv fn ask(site: Site, call: Call) -> str {
+    let out = "method ${call.method}\nurl ${call.url}\nlimit ${size_limit(call)}\nconnect $CONNECT\nmost ${time_limit(call)}\n"
+    if call.key { out.push("key ${site.key}\n") }
+    if call.file { out.push("gzip yes\n") }
+    if !call.body.is_empty() { out.push("content ${call.content}\n") }
+    out.push("\n")
+    out
+}
+
+// How a request travels: a program, and what it reads before the body.
+priv struct Way { words: Vec<str>, config: str, missing: u8 }
+
+priv fn way(site: Site, call: Call) -> Way {
+    if !site.tool.is_empty() { return Way { words: [site.tool.clone()], config: ask(site, call), missing: 126 } }
+    let config = options(site, call)
+    if call.body.is_empty() { return Way { words: ["curl", "-q", "-K", "-"], config, missing: 127 } }
+    config.push("\n")
+    Way { words: ["sh", "-c", WITH_BODY.clone()], config, missing: 127 }
+}
+
+priv const CONNECT: u64 = 15
+
+priv fn time_limit(c: Call) -> u64 { if c.file || c.body.len() > 1_000_000 { 900 } else { 90 } }
+
 priv fn size_limit(c: Call) -> u64 { if c.file { MAX_FILE } else { MAX_JSON } }
 
 // One request, once.
 priv fn exchange(site: Site, call: Call) -> Reply needs { std.sys.Process } { finish(start(site, call), size_limit(call)) }
 
-// A request on its way. `child` is empty when curl could not start.
+// A request on its way. `child` is empty when the program could not start.
 priv struct Sent { child: Option<std.sys.IoChild>, whole: bool, exit: u8 }
 
 priv fn start(site: Site, call: Call) -> Sent needs { std.sys.Process } {
-    let words: Vec<str> = if call.body.is_empty() { ["curl", "-q", "-K", "-"] } else { ["sh", "-c", WITH_BODY.clone()] }
-    let config = options(site, call)
-    if !call.body.is_empty() { config.push("\n") }
+    let Way { words, config, missing } = way(site, call)
     try {
         let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
         // Roblox may refuse before it has read everything: its answer still counts.
         let whole = try { child.write_all(std.bytes.of_str(config))?; child.write_all(call.body)?; child.close_stdin(); true } catch { std.sys.IoError { .. } => false }
         Sent { child: .Some(move child), whole, exit: 0 }
     } catch {
-        std.sys.IoError { kind: .NotFound, .. } => Sent { child: .None, whole: false, exit: 127 },
+        std.sys.IoError { kind: .NotFound, .. } => Sent { child: .None, whole: false, exit: missing },
         std.sys.IoError { .. } => Sent { child: .None, whole: false, exit: 1 },
     }
 }

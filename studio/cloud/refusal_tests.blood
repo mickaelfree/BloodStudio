@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What must never happen: a request to a server that cannot prove its name, an
+// answer cut in silence, a wait without end, a call from a local command.
+namespace cloud
+
+/// The program of https/ alone. Its exit status, then what it wrote.
+priv fn direct(p: Programs, settings: Vec<str>, url: str, more: str) -> (u64, str) needs { std.sys.Process } fails { proof.Stop } {
+    let words: Vec<str> = ["env", "-i"]
+    for w in settings { words.push(w.clone()) }
+    words.push(p.https.clone())
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+        let said: Result<(), std.sys.IoError> = try child.write_all(std.bytes.of_str("method GET\nurl $url\nkey $KEY\nlimit 1000\nconnect 5\n$more\n\n"))
+        child.close_stdin()
+        let out = std.bytes.Bytes.new()
+        while said is .Ok(_) && (child.read_stdout_some(mut out) ?? 0) > 0 {}
+        let status = std.sys.IoChild.close_exit(move child)?
+        let code: u64 = match status { .Code { code } => code.to_u64(), _ => 255 }
+        (code, std.text.from_utf8_lossy(out))
+    } catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "bloodstudio-https: $kind" } }
+}
+
+priv fn expect(name: str, got: (u64, str), code: u64, end: str) fails { proof.Stop } {
+    let (found, text) = got
+    proof.must(found == code && text.ends_with(end) && (!end.is_empty() || text.is_empty()), "$name: expected $code and [$end], got $found and [$text]")?
+}
+
+/// A bad certificate stops everything before the key leaves.
+priv fn certificates(p: Programs, s: Stage) needs { std.sys.Process, std.sys.Net } fails { proof.Stop } {
+    for blood in [true, false] {
+        if !blood && !has_curl() { continue }
+        let r = Road { blood, secure: true }
+        for bad in ["expired", "future", "other", "stranger", "named"] {
+            let _ = s.tell("POST", "/_test/reset", "")?
+            let _ = s.tell("POST", "/_test/config", "{\"certificate\":\"$bad\"}")?
+            for words in [["latest", PLACE, "", ""], ["upload", PLACE, "@one.rbxl", "live"]] {
+                let said = call(p, s, r, false, [w.clone() for w in words if !w.is_empty()])
+                // Nothing was sent, so nothing is in doubt.
+                proof.must(like(said, "fail 0 false La connexion sécurisée à Roblox a échoué*"), "${r.title()}, $bad: $said")?
+            }
+            proof.must(s.tell("GET", "/_test/log", "")? == "[]", "${r.title()}, $bad: a request left")?
+        }
+        let _ = s.tell("POST", "/_test/reset", "")?
+        proof.must(like(call(p, s, r, false, ["latest", PLACE.clone()]), "ok *"), "${r.title()}: the good certificate is refused")?
+    }
+    // The certificates of this machine do not know the witness.
+    let path = "/assets/v1/assets/123456/versions?maxPageSize=1"
+    let _ = s.tell("POST", "/_test/reset", "")?
+    expect("system certificates", direct(p, [], "${s.safe}$path", "most 9")?, 60, "")?
+    expect("no such file", direct(p, ["SSL_CERT_FILE=/nothing/here"], "${s.safe}$path", "most 9")?, 77, "")?
+    expect("no certificate inside", direct(p, ["SSL_CERT_FILE=${s.dir}/three.rbxlx"], "${s.safe}$path", "most 9")?, 77, "")?
+    // A server without TLS behind an https address
+    expect("no TLS there", direct(p, ["SSL_CERT_FILE=${s.authority}"], "https:${s.clear[5..s.clear.len()]}$path", "most 9")?, 35, "")?
+    proof.must(s.tell("GET", "/_test/log", "")? == "[]", "a request left without a proof of who listens")?
+}
+
+priv fn limits(p: Programs, s: Stage) needs { std.sys.Process, std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let here: Vec<str> = ["SSL_CERT_FILE=${s.authority}"]
+    for base in [s.clear.clone(), s.safe.clone()] {
+        let url = "$base/assets/v1/assets/1"
+        let hurt = [
+            ("{\"raw\":\"HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n2\\r\\nab\\r\\n0\\r\\nA: b\\r\\n\\r\\n\"}", 0u64, "\r\n\r\nab"),
+            ("{\"raw\":\"HTTP/1.1 200 OK\\r\\ncontent-le\"}", 56, ""),
+            ("{\"raw\":\"HTTP/1.1 200 OK\\r\\ncontent-length: 2\\r\\ncontent-length: 3\\r\\n\\r\\nabc\"}", 8, ""),
+            ("{\"raw\":\"HTTP/1.1 200 OK\\r\\ntransfer-encoding: gzip\\r\\n\\r\\nabc\"}", 8, ""),
+            ("{\"raw\":\"SSH-2.0-x\\r\\n\\r\\n\"}", 8, ""),
+            ("{\"raw\":\"HTTP/1.1 204 No\\r\\ncontent-length: 9\\r\\n\\r\\n\"}", 0, "\r\n\r\n"),
+            ("{\"raw\":\"HTTP/1.1 200 OK\\r\\n\\r\\nab\",\"rude\":true}", if base == s.safe { 56u64 } else { 0u64 }, "\r\n\r\nab"),
+        ]
+        for (fault, code, end) in hurt {
+            let _ = s.tell("POST", "/_test/reset", "")?
+            let _ = s.tell("POST", "/_test/fault", fault)?
+            expect("$base $fault", direct(p, here, url, "most 9")?, code, end)?
+        }
+        let _ = s.tell("POST", "/_test/fault", "{\"wait\":3}")?
+        let start = std.sys.Clock.now()
+        expect("$base, late", direct(p, here, url, "most 1")?, 28, "")?
+        let took = (std.sys.Clock.now() - start) / 1_000_000
+        proof.must(took >= 900 && took < 2500, "a limit of one second took $took ms")?
+    }
+    expect("nobody listens", direct(p, here, "http://127.0.0.1:1/", "most 9")?, 7, "")?
+    for url in ["http://maison.invalid/", "http://127.0.0.1.evil.invalid:80/", "https://a@maison.invalid/", "https://maison.invalid", "ftp://127.0.0.1:1/", "https://[::1]/", "https://maison.invalid/\" x"] {
+        expect(url, direct(p, here, url, "most 9")?, 3, "")?
+    }
+}
+
+/// A proxy carries the connection and sees neither the key nor the address asked for.
+priv fn proxies(p: Programs, s: Stage) needs { std.sys.Process, std.sys.Net } fails { proof.Stop } {
+    let here: Vec<str> = ["SSL_CERT_FILE=${s.authority}", "HTTPS_PROXY=http://me:word@${s.clear[7..s.clear.len()]}"]
+    let url = "https://maison.invalid/assets/v1/assets/123456/versions?maxPageSize=1"
+    let door = "{\"host\":\"maison.invalid:443\",\"key\":false,\"method\":\"CONNECT\",\"path\":\"maison.invalid:443\",\"size\":0,\"tls\":false}"
+    let _ = s.tell("POST", "/_test/reset", "")?
+    expect("closed proxy", direct(p, here, url, "most 9")?, 7, "")?
+    proof.must(s.tell("GET", "/_test/log", "")? == "[$door]", "closed proxy: ${s.tell("GET", "/_test/log", "")?}")?
+    let _ = s.tell("POST", "/_test/reset", "")?
+    let _ = s.tell("POST", "/_test/config", "{\"tunnel\":true}")?
+    // The proxy itself answers: its name is not the one that was asked for.
+    expect("lying proxy", direct(p, here, url, "most 9")?, 60, "")?
+    proof.must(s.tell("GET", "/_test/log", "")? == "[$door]", "lying proxy: ${s.tell("GET", "/_test/log", "")?}")?
+    let _ = s.tell("POST", "/_test/reset", "")?
+    let _ = s.tell("POST", "/_test/config", "{\"tunnel\":true,\"certificate\":\"named\"}")?
+    expect("open proxy", direct(p, here, url, "most 9")?, 0, "}")?
+    let inside = "{\"host\":\"maison.invalid\",\"key\":true,\"method\":\"GET\",\"path\":\"/assets/v1/assets/123456/versions\",\"size\":0,\"tls\":true}"
+    proof.must(s.tell("GET", "/_test/log", "")? == "[$door,$inside]", "open proxy: ${s.tell("GET", "/_test/log", "")?}")?
+    for strange in ["socks5://127.0.0.1:1", "https://127.0.0.1:1", "http://a@b@c", "http://127.0.0.1:0"] {
+        expect(strange, direct(p, ["HTTPS_PROXY=$strange"], url, "most 9")?, 5, "")?
+    }
+}
+
+priv fn refusals(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock } fails { proof.Stop } {
+    let p = programs()?
+    let s = raise(p, "$dir/refusals")?
+    let done: Result<(), proof.Stop> = try { certificates(p, s)?; limits(p, s)?; proxies(p, s)?; .Ok(()) } catch { proof.Stop { why } => .Err(proof.Stop { why }) }
+    s.strike()
+    if done is .Err(proof.Stop { why }) { fail proof.Stop { why: why.clone() } }
+}
+
+test "no proof of the name, no request; no whole answer, no success" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("studio-refusals")?
+        let why = try { refusals(temp.path())?; "" } catch { proof.Stop { why } => why }
+        temp.close()?
+        assert why == ""
+    }
+}
+
+/// A life without the network. A program that tells on them takes the place of
+/// curl, git, ssh, wget and bloodstudio-https, and every address leads to it.
+priv fn alone(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net } fails { proof.Stop } {
+    let p = programs()?
+    let build = std.path.parent(p.dir) ?? ""
+    let root = std.path.parent(build) ?? ""
+    // The compiler itself refuses a socket to a package without this word.
+    proof.must(!proof.read("$root/studio/forge/package.blood")?.contains(".Net"), "studio may open a connection by itself")?
+    let bin = "$dir/bin"
+    let tale = "$dir/tale"
+    try {
+        std.sys.Fs.make_dir_all(bin)?
+        for name in ["curl", "git", "ssh", "wget"] { std.sys.Fs.symlink("${p.dir}/tattle", "$bin/$name")? }
+    } catch { std.sys.IoError { path, kind } => fail proof.Stop { why: "$path: $kind" } }
+    let s = raise(p, "$dir/alone")?
+    let done: Result<(), proof.Stop> = try {
+        let game = "$dir/Mine"
+        let words: Vec<str> = ["env", "TATTLE=$tale", "PATH=$bin:${std.sys.Env.var("PATH") ?? ""}", "ROBLOX_API_KEY=$KEY", "STUDIO_ROBLOX_URL=${s.clear}", "HTTPS_PROXY=${s.clear}", "https_proxy=${s.clear}", "$build/studio"]
+        for line in ["new @", "check @", "build @", "play @", "note @", "context @ --map", "game"] {
+            let all = words.clone()
+            for w in line.split(" ") { all.push(w.replace("@", game)) }
+            let ran = proof.run(all, 60)
+            proof.must(ran.ok(), "studio $line: ${ran.out}${ran.err}")?
+        }
+        let told = std.sys.Fs.read_text(tale) ?? ""
+        proof.must(told.is_empty(), "a local command called: $told")?
+        proof.must(s.tell("GET", "/_test/log", "")? == "[]", "a local command reached the server")?
+        // The trap works: a command that needs the network falls into it, by both roads.
+        proof.write("$game/studio.game", "${proof.read("$game/studio.game")?}place 123456\n")?
+        for tool in ["curl", "${p.dir}/tattle"] {
+            std.sys.write_text(tale, "") catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "$tale: $kind" } }
+            let all: Vec<str> = ["env", "STUDIO_HTTPS=$tool"]
+            for w in words { all.push(w.clone()) }
+            all.push("versions")
+            all.push(game.clone())
+            let ran = proof.run(all, 60)
+            let told = proof.read(tale)?
+            proof.must(!ran.ok() && told.contains(if tool == "curl" { "curl -q -K -" } else { "tattle" }), "studio versions did not call $tool (if build/studio is older than studio/cloud, run make game-tools): ${ran.out}${ran.err}$told")?
+            proof.must(!told.contains("cle"), "the key is an argument: $told")?
+        }
+        .Ok(())
+    } catch { proof.Stop { why } => .Err(proof.Stop { why }) }
+    s.strike()
+    if done is .Err(proof.Stop { why }) { fail proof.Stop { why: why.clone() } }
+}
+
+test "a local command calls nobody" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("studio-alone")?
+        let why = try { alone(temp.path())?; "" } catch { proof.Stop { why } => why }
+        temp.close()?
+        assert why == ""
+    }
+}

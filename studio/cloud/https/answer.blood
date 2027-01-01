@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the server answers: HTTP/1.1, whole or cut, never more than asked for.
+namespace https
+
+priv const MAX_HEAD: u64 = 65536
+priv const MAX_LINE: u64 = 4096
+
+/// How the end of a body is known.
+@derive(Eq, Show, Copy)
+priv enum Frame { Length { n: u64 }, Chunks, Close }
+
+priv struct Head { text: Vec<u8>, status: u64, frame: Frame }
+
+/// The number on a line of a chunked body.
+priv fn size_of(line: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    let signs: u64 = 0
+    for b in line {
+        let d: u8 = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else if (b == 59 || b == 32 || b == 9) && signs > 0 { break } else { return .None }
+        signs += 1
+        if signs > 12 { return .None }
+        n = n * 16 + d.to_u64()
+    }
+    if signs == 0 { .None } else { .Some(n) }
+}
+
+/// `text` is the status line and the fields, with the empty line.
+priv fn head_read(text: [u8]) -> Head fails { Stop } {
+    let words = std.text.from_utf8_lossy(text)
+    let lines = words.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() < 2 || (first[0] != "HTTP/1.1" && first[0] != "HTTP/1.0") || first[1].len() != 3 { fail STRANGE }
+    let status = std.num.parse_u64(first[1]) ?? fail STRANGE
+    let frame = Frame.Close
+    for line in lines[1..lines.len()] {
+        if line.is_empty() { continue }
+        let colon = line.find(":") catch { std.NotFound => fail STRANGE }
+        let name = std.text.lower(line[0..colon])
+        let value = line[colon + 1..line.len()].trim().clone()
+        if name == "transfer-encoding" {
+            if std.text.lower(value) != "chunked" { fail STRANGE }
+            frame = .Chunks
+        } else if name == "content-length" && frame != .Chunks {
+            for b in std.bytes.of_str(value) { if b < 48 || b > 57 { fail STRANGE } }
+            let n = std.num.parse_u64(value) ?? fail STRANGE
+            // Two lengths that disagree: nobody knows where the body ends.
+            if frame is .Length { n: before } && before != n { fail STRANGE }
+            frame = .Length { n }
+        }
+    }
+    if status < 200 || status == 204 || status == 304 { frame = .Length { n: 0 } }
+    Head { text: text.to_vec(), status, frame }
+}
+
+/// Read until the empty line. `plain` keeps what follows.
+priv fn next_head(mut p: Pipe, mut plain: std.bytes.Bytes) -> Head needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    while true {
+        let end = std.bytes.find(plain, 0, plain.len(), "\r\n\r\n")
+        if end < plain.len() {
+            let head = head_read(plain.view_of()[0..end + 4])?
+            drop_front(mut plain, end + 4)
+            return head
+        }
+        if plain.len() > MAX_HEAD { fail STRANGE }
+        let more = pull(mut p, mut plain) catch { stop => fail if stop == CUT && plain.is_empty() { NO_ANSWER } else { stop } }
+        if !more { fail if plain.is_empty() { NO_ANSWER } else { CUT } }
+    }
+    fail NO_ANSWER
+}
+
+priv fn drop_front(mut b: std.bytes.Bytes, n: u64) {
+    let rest = std.bytes.Bytes.with_capacity(b.len() - n)
+    rest.push_bytes(b.view_of()[n..b.len()])
+    b = rest
+}
+
+/// Add the body to `out`. What arrived before a trouble stays there.
+priv fn body_into(mut p: Pipe, frame: Frame, mut plain: std.bytes.Bytes, limit: u64, mut out: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let start = out.len()
+    match frame {
+        .Length { n } => {
+            if n > limit { fail TOO_BIG }
+            while true {
+                let take = std.num.min(n - (out.len() - start), plain.len())
+                out.push_bytes(plain.view_of()[0..take])
+                if out.len() - start == n { return }
+                plain.clear()
+                more(mut p, mut plain)?
+            }
+        },
+        .Close => while true {
+            out.push_bytes(plain.view_of())
+            plain.clear()
+            if out.len() - start > limit { fail TOO_BIG }
+            if !pull(mut p, mut plain)? { return }
+        },
+        .Chunks => {
+            let at: u64 = 0
+            while true {
+                let left = size_of(line(mut p, mut plain, mut at)?) ?? fail STRANGE
+                if left == 0 { break }
+                if out.len() - start + left > limit { fail TOO_BIG }
+                while true {
+                    let take = std.num.min(left, plain.len() - at)
+                    out.push_bytes(plain.view_of()[at..at + take])
+                    at += take
+                    left -= take
+                    if left == 0 { break }
+                    plain.clear()
+                    at = 0
+                    more(mut p, mut plain)?
+                }
+                if !line(mut p, mut plain, mut at)?.is_empty() { fail STRANGE }
+            }
+            // Fields after the body are allowed, and mean nothing here.
+            for _ in 0..100 { if line(mut p, mut plain, mut at)?.is_empty() { return } }
+            fail STRANGE
+        },
+    }
+}
+
+priv fn more(mut p: Pipe, mut plain: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let got = pull(mut p, mut plain) catch { stop => fail if stop == CUT { CUT_BODY } else { stop } }
+    if !got { fail CUT_BODY }
+}
+
+/// The line that starts at `at`, without its end. `at` goes past it.
+priv fn line(mut p: Pipe, mut plain: std.bytes.Bytes, mut at: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    while true {
+        let end = std.bytes.find(plain, at, plain.len(), "\r\n")
+        if end < plain.len() {
+            let out = plain.view_of()[at..end].to_vec()
+            at = end + 2
+            return out
+        }
+        if plain.len() - at > MAX_LINE { fail STRANGE }
+        more(mut p, mut plain)?
+    }
+    fail CUT_BODY
+}

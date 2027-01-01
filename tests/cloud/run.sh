@@ -14,6 +14,8 @@ build="$root/build/cloud-test"
 mkdir -p "$build"
 rm -rf "${build:?}/cloud" "${build:?}/probe"
 cp -r "$root/studio/cloud" "$root/tests/cloud/probe" "$build/"
+rm -rf "$build/cloud/https" "$build/cloud/"*_tests.blood
+sed -i '/test_/d' "$build/cloud/package.blood"
 printf 'Workspace {\n    members: ["probe", "cloud"]\n    toolchain: "0.0.29"\n}\n' > "$build/workspace.blood"
 (cd "$build" && blood build --release probe.main --opt 2 -o probe-bin >&2)
 
