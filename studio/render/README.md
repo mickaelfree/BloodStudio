@@ -25,6 +25,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `frame.blood` | Ce que la caméra voit, trié et regroupé par forme et par images. |
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
+| `day.blood` | Le ciel et les effets d'image, objet par objet. |
 | `changes.blood` | Effets et lumières qu'un script crée, change ou appelle pendant Play. |
 | `terrain.blood`, `terrain_table.blood` | Le terrain : cubes de `SmoothGrid`, surface, eau, couleurs des matières. |
 | `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
@@ -115,6 +116,9 @@ gone ID
 - Les valeurs s'écrivent comme `rbxl` les donne : `Size=0 1 0 1 0 0`, `Color=0 1 0 0 0 1 0 0 1 0`, `EmissionDirection=5`, `Texture=rbxassetid://12`.
 - En plus : `At=` la place d'un `Attachment` sur la pièce (`CFrame`) ; `Anchored=true` si la pièce est ancrée ; `From=ID` si la pièce est un clone, pour remplacer la copie de cet effet ; `Part0= At0= Part1= At1=` les deux bouts d'un `Beam` ou d'un `Trail`.
 - `emit`, `clear` et `offset` sont `Emit`, `Clear` et `SetTextureOffset`. Ils agissent à l'image suivante, dans l'ordre. `forward` est `FastForward`, que Roblox réserve aux plugins.
+- Avec -1 comme `PIECE`, `CLASSE` est aussi `Lighting`, `Sky`, `Atmosphere`, `BloomEffect`, `ColorCorrectionEffect`, `BlurEffect`, `SunRaysEffect` ou `DepthOfFieldEffect`. La première ligne `Lighting` remplace tout le ciel du fichier ; les autres suivent une par une. `gone` enlève l'objet.
+- `look PIECE MATIERE REFLET` change la matière (son numéro dans Roblox) et `Reflectance`. Une pièce qui montre sa propre image la garde.
+- `world.duplicate_form(de, id)` copie une pièce sans ses lampes ni ses effets ; `copy` les copie.
 - Après `fx`, appeler `stage.changed`. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
 - Une ligne `fx` coûte moins de 0,1 ms. Un effet à plus de 1 024 studs de la caméra est arrêté.
 
