@@ -1,0 +1,603 @@
+//! luau
+// Kit classement: the best players of all the servers, of the day, of the week and
+// of always. Nothing comes from a client.
+//
+//   let Classement = require(game.GetService("ServerScriptService").Classement)
+//   Classement.score(player, "Kills", 1)       a score for a board without From; false: refused
+//   Classement.place(player, "Cash", "Day")    1, 2… or nil; -300: beyond the 300 first
+//   Classement.usage()                         requests of the last minute, and what Roblox allows
+//   Classement.forget(user_id, 30)             takes a player out, lists of the last 30 days too
+//
+// Each list is an OrderedDataStore: StoreName_ID_Ever, StoreName_ID_Week_2870,
+// StoreName_ID_Day_20090. Days and weeks change at midnight UTC, weeks on Monday.
+// A player is written once per WriteSeconds at most, whatever the number of boards,
+// and is still written after leaving. Only a server that stops writes all at once.
+// A score is only replaced by a better one, so a late server takes nothing back.
+namespace classement
+
+pub fn module() {
+    let DataStoreService = game.GetService("DataStoreService")
+    let HttpService = game.GetService("HttpService")
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ClassementSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Classement = Table {}
+    let periods = ["Day", "Week", "Ever"]
+    // Above this, a number of Roblox is no longer exact.
+    let largest = 9007199254740991
+    // The part of what Roblox allows that this kit takes: the game may have other lists.
+    let share = 0.8
+    // Id → what a board is.
+    let boards = Table {}
+    // "Cash_Day" → its rows, and when they were read.
+    let lists = Table {}
+    // UserId → scores that count, and those that still have to be written.
+    let people = Table {}
+    let names = Table {}
+    let asked = Table {}
+    let told = Table {}
+    let used = Table { OrderedWrite: Table {}, OrderedList: Table {} }
+    let (reading, closing) = (false, false)
+
+    Sauvegarde.add("Classement", Table {})
+
+    fn once(key, words) {
+        if told[key] { return }
+        told[key] = true
+        warn("Classement: ${words}")
+    }
+
+    fn setting(name, low, high, usual) {
+        if Demandes.whole(Settings[name], low, high) { return Settings[name] }
+        warn("ClassementSettings: ${name} must be a whole number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let top = setting("Top", 3, 50, 10)
+    let deep = setting("Deep", 100, 1000, 300)
+    let refresh = setting("RefreshSeconds", 60, 3600, 60)
+    let gap = setting("WriteSeconds", 60, 3600, 60)
+    let store_name = Settings.StoreName
+    if typeof(store_name) != "string" || !string.match(store_name, "^[%w_]+$") || luau.len(store_name) > 15 {
+        warn("ClassementSettings: StoreName needs 1 to 15 letters, digits or _; Top1 is used")
+        store_name = "Top1"
+    }
+
+    // A test may give its own clock.
+    fn clock() {
+        return if Settings.Clock { Settings.Clock() } else { os.time() }
+    }
+
+    // The number of this day or of this week. 1 January 1970 was a Thursday.
+    fn number_of(period) {
+        let day = math.floor(clock() / 86400)
+        return if period == "Day" { day } else if period == "Week" { math.floor((day + 3) / 7) } else { 0 }
+    }
+
+    fn end_of(list) {
+        return if list.period == "Day" { (list.number + 1) * 86400 } else if list.period == "Week" { ((list.number + 1) * 7 - 3) * 86400 } else { 0 }
+    }
+
+    // ---- The boards
+
+    let keeps = Table { money: "sum", waves: "most", course: "least", obby: "sum" }
+    let kits = Table { waves: "Vagues", course: "Course", obby: "Obby" }
+
+    // What is wrong with this board, or nil.
+    fn mistake(one) {
+        if typeof(one) != "table" || typeof(one.Id) != "string" || !string.match(one.Id, "^[%w_]+$") || luau.len(one.Id) > 20 { return "each board needs an Id, with 1 to 20 letters, digits or _" }
+        if boards[one.Id] { return "two boards have the Id ${one.Id}" }
+        if one.From != () && !keeps[one.From] { return "the From of ${one.Id} must be money, waves, course or obby" }
+        let keep = keeps[one.From || ""] || one.Keep
+        if keep != "sum" && keep != "most" && keep != "least" { return "the Keep of ${one.Id} must be sum, most or least" }
+        if one.From == "money" && !Monnaie.known(one.Money) { return "${one.Id} counts ${one.Money}, which is not in MonnaieSettings" }
+        if one.From == "course" && typeof(one.Track) != "string" { return "${one.Id} needs the Track it counts" }
+        for (_, name) in ["Least", "Most"] {
+            if one[name] != () && !(typeof(one[name]) == "number" && one[name] > 0 && one[name] <= largest) { return "the ${name} of ${one.Id} must be a number above 0" }
+        }
+        return ()
+    }
+
+    for (_, one) in if typeof(Settings.Boards) == "table" { Settings.Boards } else { Table {} } {
+        let why = mistake(one)
+        if why {
+            warn("ClassementSettings: ${why}")
+            continue
+        }
+        // A time is kept in hundredths of a second: the lists take whole numbers only.
+        let unit = if one.Time || one.From == "course" { 100 } else { 1 }
+        boards[one.Id] = Table {
+            id: one.Id, about: one, keep: keeps[one.From || ""] || one.Keep, unit: unit,
+            least: math.max(math.ceil((one.Least || 0) * unit), 1),
+            most: math.min(math.floor((one.Most || largest) * unit), largest),
+        }
+        for (_, period) in periods {
+            lists["${one.Id}_${period}"] = Table {
+                key: "${one.Id}_${period}", board: boards[one.Id], period: period, number: number_of(period),
+                rows: Table {}, whole: false, at: 0, read: -math.huge, unread: false, unsent: false, dirty: true,
+            }
+        }
+    }
+    if next(boards) == () { warn("ClassementSettings: Boards has no board") }
+
+    fn good(board, value) {
+        return Demandes.whole(value, board.least, board.most) != ()
+    }
+
+    fn better(board, a, b) {
+        return if board.keep == "least" { a < b } else { a > b }
+    }
+
+    // What the screens read: one attribute for each list.
+    let state = Instance.new("Folder")
+    state.Name = "ClassementState"
+    state.Parent = ReplicatedStorage
+
+    // ---- What Roblox allows
+
+    // Requests to ordered lists in one minute, for one server.
+    fn allowed(kind) {
+        let count = luau.len(Players.GetPlayers())
+        return if kind == "OrderedWrite" { 30 + 5 * count } else { 5 + 2 * count }
+    }
+
+    fn recent(kind) {
+        let (now, list) = (os.clock(), used[kind])
+        while list[1] && now - list[1] >= 60 { table.remove(list, 1) }
+        return luau.len(list)
+    }
+
+    // Other scripts ask too: Roblox says what is left for all.
+    fn left(kind) {
+        let (ok, count) = pcall({ => return DataStoreService.GetRequestBudgetForRequestType(Enum.DataStoreRequestType[kind]) })
+        return if ok { count } else { 1 }
+    }
+
+    fn may(kind) {
+        return recent(kind) < math.floor(allowed(kind) * share) && left(kind) >= 1
+    }
+
+    fn spent(kind) {
+        table.insert(used[kind], os.clock())
+    }
+
+    fn Classement.usage() {
+        return Table {
+            Writes: recent("OrderedWrite"), WritesAllowed: allowed("OrderedWrite"),
+            Lists: recent("OrderedList"), ListsAllowed: allowed("OrderedList"),
+        }
+    }
+
+    fn store(board, period, number) {
+        let name = "${store_name}_${board.id}_${period}"
+        return DataStoreService.GetOrderedDataStore(if period == "Ever" { name } else { "${name}_${number}" })
+    }
+
+    // ---- The scores of who is here
+
+    // What is saved of this player for this board. A day or a week that is over goes.
+    fn entry_of(player, board) {
+        let saved = Sauvegarde.get(player, "Classement")
+        if !saved { return () }
+        let entry = saved[board.id]
+        if typeof(entry) != "table" {
+            entry = Table {}
+            saved[board.id] = entry
+        }
+        if typeof(entry.Sent) != "table" { entry.Sent = Table {} }
+        for (_, period) in periods {
+            let number = number_of(period)
+            if period != "Ever" && entry["${period}Of"] != number {
+                entry["${period}Of"] = number
+                entry[period] = ()
+                entry.Sent[period] = ()
+            }
+            if !good(board, entry[period]) { entry[period] = () }
+        }
+        return entry
+    }
+
+    fn person_of(player) {
+        let person = people[player.UserId]
+        if !person {
+            person = Table { user: player.UserId, scores: Table {}, wants: Table {}, last: -math.huge, busy: false }
+            people[player.UserId] = person
+        }
+        person.player = player
+        names[player.UserId] = player.Name
+        return person
+    }
+
+    // It counts at once on this server; the others see it once it is written.
+    fn count(person, list, value, send) {
+        person.scores[list.key] = value
+        list.dirty = true
+        if !send { return }
+        let before = person.wants[list.key]
+        person.wants[list.key] = Table { value: value, number: list.number, since: if before { before.since } else { os.clock() } }
+    }
+
+    fn roll() {
+        for (key, list) in lists {
+            let number = number_of(list.period)
+            if number == list.number { continue }
+            list.number = number
+            list.rows = Table {}
+            list.whole = false
+            list.at = 0
+            list.read = -math.huge
+            list.unread = false
+            list.unsent = false
+            list.dirty = true
+            for (user, person) in people {
+                person.scores[key] = ()
+                person.wants[key] = ()
+                if !person.player && !person.busy && next(person.wants) == () { people[user] = () }
+            }
+        }
+    }
+
+    fn put(player, board, value) {
+        let amount = value
+        if board.unit != 1 && typeof(value) == "number" { amount = math.floor(value * board.unit + 0.5) }
+        // Players who are not saved start from zero: their scores would be wrong.
+        if !Sauvegarde.kept(player) { return false }
+        roll()
+        let entry = entry_of(player, board)
+        if !entry { return false }
+        // A piece of a sum may be under the smallest score.
+        let fits = if board.keep == "sum" { Demandes.whole(amount, 1, board.most) != () } else { good(board, amount) }
+        if fits && board.keep == "sum" { fits = (entry.Ever || 0) + amount <= board.most }
+        if !fits {
+            once("bad ${board.id}", "${board.id} refused an impossible score of ${player.Name}: ${tostring(value)}")
+            return false
+        }
+        let person = person_of(player)
+        for (_, period) in periods {
+            let old = entry[period]
+            let new = if board.keep == "sum" { (old || 0) + amount } else if old == () || better(board, amount, old) { amount } else { old }
+            if new != old {
+                entry[period] = new
+                if good(board, new) { count(person, lists["${board.id}_${period}"], new, true) }
+            }
+        }
+        return true
+    }
+
+    fn Classement.score(player, id, value) {
+        let board = boards[id]
+        if !board || board.about.From {
+            once("score ${tostring(id)}", "${tostring(id)} is not a board without From")
+            return false
+        }
+        return put(player, board, value)
+    }
+
+    // ---- Writing
+
+    fn write(person, key) {
+        let (list, want) = (lists[key], person.wants[key])
+        let board = list.board
+        person.busy = true
+        person.last = os.clock()
+        spent("OrderedWrite")
+        let (ok, why) = pcall({ =>
+            return store(board, list.period, want.number).UpdateAsync(tostring(person.user), { old =>
+                // Another server already wrote something as good: nil changes nothing.
+                if good(board, old) && !better(board, want.value, old) { return () }
+                return want.value
+            })
+        })
+        person.busy = false
+        if ok {
+            told["write"] = ()
+            // A better score may have come meanwhile.
+            if person.wants[key] == want { person.wants[key] = () }
+            let entry = person.player && entry_of(person.player, board)
+            if entry && want.number == list.number { entry.Sent[list.period] = want.value }
+        } else {
+            once("write", "a score was not written, it will be tried again: ${tostring(why)}")
+        }
+        if want.number == list.number && list.unsent == ok {
+            list.unsent = !ok
+            list.dirty = true
+        }
+        if !person.player && next(person.wants) == () && people[person.user] == person {
+            people[person.user] = ()
+            list.dirty = true
+        }
+        return ok
+    }
+
+    // The one that waits for the longest time; the day first.
+    fn oldest(person) {
+        let found = ()
+        for (_, board) in boards {
+            for (_, period) in periods {
+                let key = "${board.id}_${period}"
+                let want = person.wants[key]
+                if want && (!found || want.since < person.wants[found].since) { found = key }
+            }
+        }
+        return found
+    }
+
+    fn send() {
+        let now = os.clock()
+        for (_, person) in people {
+            if person.busy || now - person.last < gap { continue }
+            let key = oldest(person)
+            if !key { continue }
+            if !may("OrderedWrite") {
+                once("full", "some scores wait: Roblox allows ${allowed("OrderedWrite")} writes a minute to this server")
+                return
+            }
+            task.spawn(write, person, key)
+        }
+    }
+
+    // ---- Reading
+
+    // Someone here is further than what was read.
+    fn further(list, rows) {
+        let last = rows[luau.len(rows)]
+        for (_, person) in people {
+            let mine = person.player && person.scores[list.key]
+            if mine && last && better(list.board, last[2], mine) { return true }
+        }
+        return false
+    }
+
+    fn fetch(list) {
+        let (board, number) = (list.board, list.number)
+        let rows = Table {}
+        let whole = false
+        spent("OrderedList")
+        // The limits keep out what another script may have written there.
+        let pages = store(board, list.period, number).GetSortedAsync(board.keep == "least", 100, board.least, board.most)
+        while true {
+            for (_, one) in pages.GetCurrentPage() {
+                let user = tonumber(one.key)
+                if user && user % 1 == 0 && good(board, one.value) { table.insert(rows, [user, one.value]) }
+            }
+            whole = pages.IsFinished
+            if whole || luau.len(rows) >= deep || !further(list, rows) || !may("OrderedList") { break }
+            spent("OrderedList")
+            pages.AdvanceToNextPageAsync()
+        }
+        // Midnight passed meanwhile.
+        if list.number != number { return }
+        list.rows = rows
+        list.whole = whole
+        list.at = clock()
+    }
+
+    fn read(list) {
+        reading = true
+        let number = list.number
+        list.read = os.clock()
+        let (ok, why) = pcall(fetch, list)
+        reading = false
+        if ok { told["read"] = () } else { once("read", "a list was not read, the last one stays: ${tostring(why)}") }
+        if list.number != number { return }
+        list.unread = !ok
+        list.dirty = true
+        // Nothing was lost: it asks again a little sooner.
+        if !ok { list.read = os.clock() - refresh + 20 }
+    }
+
+    fn look() {
+        if reading { return }
+        let (now, late) = (os.clock(), ())
+        for (_, list) in lists {
+            if now - list.read >= refresh && (!late || list.read < late.read) { late = list }
+        }
+        if late && may("OrderedList") { task.spawn(read, late) }
+    }
+
+    // ---- Showing
+
+    // The name, or nil while Roblox looks for it.
+    fn name_of(user) {
+        if names[user] { return names[user] }
+        if asked[user] && os.clock() - asked[user] < 120 { return if told["name ${user}"] { "Player ${user}" } else { () } }
+        asked[user] = os.clock()
+        task.spawn({ =>
+            let (ok, name) = pcall({ => return Players.GetNameFromUserIdAsync(user) })
+            if ok && typeof(name) == "string" { names[user] = name } else { told["name ${user}"] = true }
+            for (_, list) in lists { list.dirty = true }
+        })
+        return names[user]
+    }
+
+    fn set(object, name, value) {
+        if object.GetAttribute(name) != value { object.SetAttribute(name, value) }
+    }
+
+    fn publish(list) {
+        list.dirty = false
+        let (board, key) = (list.board, list.key)
+        let rows = Table {}
+        // What this server knows is newer than what was read, when it is better.
+        let seen = Table {}
+        for (_, row) in list.rows {
+            let (user, value) = (row[1], row[2])
+            let mine = people[user] && people[user].scores[key]
+            if mine && better(board, mine, value) { value = mine }
+            seen[user] = true
+            table.insert(rows, [user, value])
+        }
+        for (user, person) in people {
+            if person.scores[key] && !seen[user] { table.insert(rows, [user, person.scores[key]]) }
+        }
+        // The same score is the same place; the older account is written first.
+        table.sort(rows, { a, b => return if a[2] != b[2] { better(board, a[2], b[2]) } else { a[1] < b[1] } })
+        // Below the last one that was read, other players may be missing.
+        let last = if list.whole { () } else { list.rows[luau.len(list.rows)] }
+        let places = Table {}
+        let shown = Table {}
+        let place = 0
+        for (i, row) in rows {
+            if i == 1 || rows[i - 1][2] != row[2] { place = i }
+            let sure = !last || !better(board, last[2], row[2])
+            places[row[1]] = if sure { place } else { -luau.len(list.rows) }
+            // A list that was never read says nothing: nobody is the first by chance.
+            if list.at == 0 { places[row[1]] = () } else if i <= top && sure { table.insert(shown, [row[1], name_of(row[1]) || "...", row[2], place]) }
+        }
+        set(state, key, HttpService.JSONEncode(shown))
+        set(state, "${key}_At", list.at)
+        set(state, "${key}_End", end_of(list))
+        set(state, "${key}_Down", list.unread || list.unsent)
+        for (user, person) in people {
+            if person.player {
+                set(person.player, "Top_${key}", person.scores[key])
+                set(person.player, "Place_${key}", places[user])
+            }
+        }
+    }
+
+    fn Classement.place(player, id, period) {
+        return player.GetAttribute("Place_${id}_${period || "Ever"}")
+    }
+
+    // ---- Who comes, who leaves, and the end
+
+    // The best of a board that another kit already keeps.
+    fn known(board, player) {
+        let source = kits[board.about.From || ""]
+        let other = source && script.Parent.FindFirstChild(source)
+        if !other { return () }
+        let kit = require(other)
+        if source == "Course" { return kit.best(player, board.about.Track) }
+        if source == "Vagues" { return kit.best(player) }
+        return ()
+    }
+
+    fn arrive(player) {
+        if !Sauvegarde.kept(player) { return }
+        roll()
+        let person = person_of(player)
+        for (_, board) in boards {
+            let entry = entry_of(player, board)
+            if !entry { return }
+            if entry.Ever == () {
+                let best = known(board, player)
+                if typeof(best) == "number" {
+                    best = math.floor(best * board.unit + 0.5)
+                    if good(board, best) { entry.Ever = best }
+                }
+            }
+            for (_, period) in periods {
+                let value = entry[period]
+                if good(board, value) { count(person, lists["${board.id}_${period}"], value, entry.Sent[period] != value) }
+            }
+        }
+    }
+
+    // What was not written yet stays, and goes one score at a time.
+    fn leave(player) {
+        let person = people[player.UserId]
+        if !person || person.player != player { return }
+        person.player = ()
+        for (_, list) in lists { list.dirty = true }
+        for (key, _) in person.scores { if !person.wants[key] { person.scores[key] = () } }
+        if next(person.wants) == () && !person.busy { people[player.UserId] = () }
+    }
+
+    // Takes a player out of the lists: Roblox asks for it when someone wants it.
+    fn Classement.forget(user, days) {
+        let player = Players.GetPlayerByUserId(user)
+        let saved = player && Sauvegarde.get(player, "Classement")
+        if saved { table.clear(saved) }
+        people[user] = ()
+        let done = true
+        for (_, list) in lists {
+            let size = if list.period == "Day" { 1 } else { 7 }
+            let back = if list.period == "Ever" { 0 } else { math.ceil((days || 0) / size) }
+            for n in 0..=back {
+                let (ok, why) = pcall({ => return store(list.board, list.period, list.number - n).RemoveAsync(tostring(user)) })
+                if !ok {
+                    done = false
+                    warn("Classement: ${user} is still in ${list.key}: ${tostring(why)}")
+                }
+            }
+            for i in 1..=luau.len(list.rows) {
+                if list.rows[i][1] == user {
+                    table.remove(list.rows, i)
+                    break
+                }
+            }
+            if player {
+                set(player, "Top_${list.key}", ())
+                set(player, "Place_${list.key}", ())
+            }
+            list.dirty = true
+        }
+        return done
+    }
+
+    // The server stops: everything at once, within the 30 seconds Roblox gives.
+    fn Classement.close() {
+        closing = true
+        let begin = os.clock()
+        while os.clock() - begin < 25 {
+            let some = false
+            for (_, person) in people {
+                let key = oldest(person)
+                if !key && !person.busy { continue }
+                some = true
+                // After a failure, not at once again.
+                if key && !person.busy && (!lists[key].unsent || os.clock() - person.last >= 3) && left("OrderedWrite") >= 1 { task.spawn(write, person, key) }
+            }
+            if !some { return }
+            task.wait(0.1)
+        }
+        warn("Classement: the server stopped before all the scores were written")
+    }
+
+    fn listen(board) {
+        let source = board.about.From
+        if !source { return }
+        if source == "money" {
+            let name = board.about.Money
+            Monnaie.on_gain({ player, more, money =>
+                if name == money || (name == () && money == require(ReplicatedStorage.MonnaieSettings).Name) { put(player, board, more) }
+            })
+            return
+        }
+        let other = script.Parent.FindFirstChild(kits[source])
+        if !other {
+            warn("ClassementSettings: ${board.id} needs the kit ${string.lower(kits[source])}")
+            return
+        }
+        let kit = require(other)
+        if source == "waves" { kit.on_wave({ player, wave => put(player, board, wave) }) }
+        if source == "obby" { kit.on_end({ player => put(player, board, 1) }) }
+        if source == "course" { kit.on_end({ player, track, seconds => if track == board.about.Track { put(player, board, seconds) } }) }
+    }
+    for (_, board) in boards { listen(board) }
+
+    Sauvegarde.on_ready(arrive)
+    Players.PlayerRemoving.Connect(leave)
+    game.BindToClose(Classement.close)
+
+    // With one player in the server, the longest wait.
+    let count_of = 0
+    for (_, _) in lists { count_of += 1 }
+    let turn = math.ceil(count_of / math.floor(7 * share) * 60)
+    if turn > refresh { warn("Classement: ${count_of} lists are many: a server with one player reads each one every ${turn} seconds, for Roblox allows 7 a minute") }
+
+    task.spawn({ =>
+        while !closing {
+            roll()
+            send()
+            look()
+            for (_, list) in lists { if list.dirty { publish(list) } }
+            task.wait(1)
+        }
+    })
+    return Classement
+}
