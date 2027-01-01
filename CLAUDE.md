@@ -24,8 +24,8 @@ make game-tools
 - Pour une matière (sol, mur, tissu…) : `build/studio texture --list`, puis `build/studio texture NOM DOSSIER`. Pour du pixel art : `build/studio pixel recettes`.
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
 - Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
-- Voir et changer un jeu à la main : `build/studio desk games/NOM`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
-- Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun.
+- Voir, changer et jouer un jeu à la main, avec ses scripts : `build/studio desk games/NOM`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
+- Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun. Chacun écrit avec `--by NOM` : deux changements qui ne touchent pas la même chose passent à la même révision, et `undo --by NOM` ne rend que le sien.
 - Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026, voir `studio/mcp/README.md`.
 
 ## Vérifier
