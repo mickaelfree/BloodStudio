@@ -159,7 +159,7 @@ pub fn screen_files(home: str, style: str, screen: Screen) -> Vec<File> needs { 
     out
 }
 
-priv fn quote(t: str) -> str { "\"${t.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+priv fn quote(t: str) -> str { std.json.encode(t) }
 
 pub fn list_text(all: Vec<Style>) -> str {
     let rows = Vec.new<str>()
@@ -199,9 +199,62 @@ priv fn stem(path: str) -> str {
     last[0..(last.find(".") ?? last.len())].clone()
 }
 
+// The line `namespace …` of a script: whose file it is.
+priv fn space_of(source: str) -> str {
+    for line in source.lines() { if line.starts_with("namespace ") { return line.trim().clone() } }
+    ""
+}
+
+@derive(std.Json)
+struct Issue { path: str = "", message: str = "" }
+@derive(std.Json)
+struct Said { error: str = "", issues: Vec<Issue> = [] }
+
+// Why `studio check` refuses the game; nothing when it accepts it. Only the whole
+// game knows its names: those of an existing place are in no file of ours.
+priv fn fault(root: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let program = "${std.path.parent(me) catch { std.NotFound => "." }}/studio"
+    if !exists(program) { return "" }
+    let cmd = std.sys.argv_command([program, "check", root.clone()])
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return "studio check: $kind" }
+    if out.status == (.Code { code: 0 }) { return "" }
+    let said = std.json.decode<Said>("${out.stdout}") catch { std.json.Bad { .. } => Said {} }
+    if !said.issues.is_empty() { "${said.issues[0].path}: ${said.issues[0].message}" } else if !said.error.is_empty() { said.error.clone() } else { "studio check refuses it" }
+}
+
+priv fn put(root: str, files: Vec<File>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        std.sys.Fs.make_dir_all("$root/${std.path.parent(f.path) catch { std.NotFound => "." }}")?
+        std.sys.Fs.write_atomic("$root/${f.path}", f.text)?
+    }
+}
+
+priv fn take_back(root: str, files: Vec<File>, folders: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files { std.sys.Fs.remove("$root/${f.path}")? }
+    for d in folders { if exists("$root/$d") { std.sys.Fs.remove("$root/$d")? } }
+}
+
 /// Adds the screen. What the game already has is never changed.
-pub fn add(root: str, style: str, word: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Refused } {
+pub fn add(root: str, style: str, word: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Refused } {
     if !exists("$root/studio.game") { fail Refused { reason: "$root is not a game: studio.game is missing" } }
+    // One screen at a time: each call reads the list, then writes it. In build/,
+    // the lock is no part of the game; a command that dies gives it back.
+    std.sys.Fs.make_dir_all("$root/build")?
+    let lock = std.sys.Fs.lock_path("$root/build/$LIST")?
+    let told = try { placed(root, style, word)? } catch {
+        std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
+        std.Malformed { at } => { lock.release(); fail std.Malformed { at } },
+        Refused { reason } => { lock.release(); fail Refused { reason } },
+    }
+    lock.release()
+    std.sys.Stdio.write_out(told)?
+}
+
+priv fn placed(root: str, style: str, word: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Refused } {
     let base = home()
     let screen = find_screen(styles(base)?, style, word)?
     let files = screen_files(base, style, screen)?
@@ -218,8 +271,11 @@ pub fn add(root: str, style: str, word: str) needs { std.sys.Fs, std.sys.Stdio }
     let fresh = Vec.new<File>()
     for f in files {
         if exists("$root/${f.path}") {
-            // The movement is shared by the screens; the rest, by its own list.
-            if !before.is_empty() || text("$root/${f.path}")? == f.text { continue }
+            let mine = text("$root/${f.path}")?
+            // What the screens share belongs to the game since the first one: the
+            // number of the page of pictures, for example, is written there.
+            let shared = !lines.is_empty() && stem(f.path).starts_with("Ecran") && space_of(mine) == space_of(f.text)
+            if !before.is_empty() || shared || mine == f.text { continue }
             fail Refused { reason: "${f.path} already exists. Rename it, then ask again. Nothing was changed." }
         }
         // What the owner deleted after an earlier call stays deleted.
@@ -227,9 +283,14 @@ pub fn add(root: str, style: str, word: str) needs { std.sys.Fs, std.sys.Stdio }
         for h in have { if stem(h) == stem(f.path) { fail Refused { reason: "$h already uses the name ${stem(f.path)}. Rename it, then ask again. Nothing was changed." } } }
         fresh.push(f.clone())
     }
-    for f in fresh {
-        std.sys.Fs.make_dir_all("$root/${std.path.parent(f.path) catch { std.NotFound => "." }}")?
-        std.sys.Fs.write_atomic("$root/${f.path}", f.text)?
+    let missing = [d.clone() for d in ["code/shared", "code/server", "code/client", "code", "ui"] if !exists("$root/$d")]
+    put(root, fresh)?
+    let why = if fresh.is_empty() { "" } else { fault(root) }
+    if !why.is_empty() {
+        take_back(root, fresh, missing)?
+        // A game that was already refused is not the fault of this screen.
+        if fault(root).is_empty() { fail Refused { reason: "the game does not work with the screen ${screen.name}: $why. Nothing was changed." } }
+        put(root, fresh)?
     }
     if before != style {
         let rows = [l.clone() for l in lines if !l.starts_with("${screen.name} ")]
@@ -237,5 +298,5 @@ pub fn add(root: str, style: str, word: str) needs { std.sys.Fs, std.sys.Stdio }
         rows.sort()
         std.sys.Fs.write_atomic("$root/$LIST", "${std.text.join(rows, "\n")}\n")?
     }
-    std.sys.Stdio.write_out("{\"ok\":true,\"screen\":${quote(screen.name)},\"style\":${quote(style)},\"files\":[${std.text.join([quote(f.path) for f in fresh], ",")}]}\n")?
+    "{\"ok\":true,\"screen\":${quote(screen.name)},\"style\":${quote(style)},\"about\":${quote(screen.about)},\"files\":[${std.text.join([quote(f.path) for f in fresh], ",")}]}\n"
 }
