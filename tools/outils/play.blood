@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// outils banc-play PLACE: how long Rustudio takes to play a place, alone then two
+// and four at a time (was tools/play_bench.py). Rustudio runs the scripts of the
+// place: only for a place that you trust. The report holds no game output.
+namespace outils
+
+@derive(std.Json)
+priv struct Sample { wall_ms: f64, warnings: std.json.Value, frames: std.json.Value, peak_mib: f64, cpu_s: f64 }
+@derive(std.Json)
+priv struct Row { workers: u64, samples: Vec<Sample>, waves_ms: Vec<f64>, p50_ms: f64, p95_ms: f64, peak_mib: f64, throughput_per_s: f64 }
+
+priv fn free_mib() -> f64 needs { std.sys.Fs } fails { Broken } {
+    for l in text_of("/proc/meminfo")?.lines() { if l.starts_with("MemAvailable:") { return (std.num.parse_u64(std.text.split_whitespace(l)[1]) ?? 0).to_f64() / 1024.0 } }
+    fail Broken { why: "/proc/meminfo ne dit pas la mémoire libre" }
+}
+
+priv fn number(v: std.json.Value, name: str) -> f64 { (v.get(name) ?? .Null).as_f64() ?? 0.0 }
+
+priv fn one(runner: str, place: str, home: str) -> Sample needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    folder(home)?
+    let target = "$home/result.json"
+    let words: Vec<str> = [runner.clone(), place.clone()]
+    for w in "--no-render --play-only --no-plugins --no-addons --fixed-dt 1/60 --from-play --seconds 3 --fail-on-error --result".split(" ") { words.push(w.clone()) }
+    words.push(target.clone())
+    let env: Vec<str> = ["HOME=$home", "XDG_DATA_HOME=$home/data", "XDG_CONFIG_HOME=$home/config", "XDG_CACHE_HOME=$home/cache", "PATH=/bin:/usr/bin", "LANG=C.UTF-8"]
+    let clock = std.time.Timer.start()
+    let r = start(Order { words, dir: home.clone(), env, seconds: 60 })?
+    let wall_ms = clock.elapsed_ns().to_f64() / 1e6
+    if r.code != 0 { fail Broken { why: "Play failed with exit code ${r.code}. No sample recorded." } }
+    let v = parsed(target)?
+    let (frames, process) = (v.get("frames") ?? .Null, v.get("process") ?? .Null)
+    let errors = one_line(v.get("errors") ?? .Null, true)
+    if (v.get("state") ?? .Null).as_str() != .Some("play") || !is_one(errors, "0 [] {} false null") || (v.get("ended") ?? .Null).as_str() != .Some("seconds") || number(frames, "count") != 180.0 {
+        fail Broken { why: "Unexpected frame count, errors or incomplete Play session" }
+    }
+    Sample { wall_ms, warnings: v.get("warnings") ?? .Null, frames, peak_mib: number(process, "peak_rss_mb"), cpu_s: number(process, "cpu_s") }
+}
+
+priv fn most(all: Vec<f64>) -> f64 { let m = all[0]; for x in all { if x > m { m = x } }; m }
+
+pub fn middle(all: Vec<f64>) -> f64 {
+    let s = all.clone()
+    s.sort_by({ (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let m = s.len() / 2
+    if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 }
+}
+
+priv fn measured(root: str, w: Words, work: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    let place = std.sys.Fs.resolve(w.alone[0]) catch { std.sys.IoError { kind, .. } => fail Broken { why: "${w.alone[0]} : $kind" } }
+    let wide: u64 = match w.get("max-workers") ?? "1" { "1" => 1, "2" => 2, "4" => 4, _ => fail Broken { why: "--max-workers : 1, 2 ou 4" } }
+    let found = std.sys.which(w.get("rustudio") ?? "rustudio", .BinaryOnly) ?? fail Broken { why: "Rustudio not found" }
+    let runner = std.sys.Fs.resolve(found) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$found : $kind" } }
+    if free_mib()? < 4096.0 { fail Broken { why: "Insufficient memory for the warm-up" } }
+    let peak = one(runner, place, "$work/chauffe")?.peak_mib
+    let rows = Vec.new<Row>()
+    let told = ""
+    for workers in [1u64, 2, 4] {
+        if workers > wide { break }
+        let row = Row { workers, samples: [], waves_ms: [], p50_ms: 0.0, p95_ms: 0.0, peak_mib: 0.0, throughput_per_s: 0.0 }
+        for wave in 0..8 / workers {
+            let each = if peak * 1.6 > 512.0 { peak * 1.6 } else { 512.0 }
+            if free_mib()? < 4096.0 + workers.to_f64() * each { fail Broken { why: "Memory guard stopped Play" } }
+            let clock = std.time.Timer.start()
+            let batch = std.tasks.for_n_bounded(workers, workers) { i => try one(runner, place, "$work/$workers-$wave-$i") }
+            row.waves_ms.push(clock.elapsed_ns().to_f64() / 1e6)
+            for b in move batch { match move b { .Ok(s) => { if s.peak_mib > peak { peak = s.peak_mib }; row.samples.push(move s) }, .Err(e) => fail e } }
+            std.sys.Clock.sleep(std.time.millis(150))
+        }
+        let total = 0.0
+        for x in row.waves_ms { total += x }
+        row.p50_ms = middle([s.wall_ms for s in row.samples])
+        row.p95_ms = most([s.wall_ms for s in row.samples])
+        row.peak_mib = most([s.peak_mib for s in row.samples])
+        row.throughput_per_s = row.samples.len().to_f64() * 1000.0 / total
+        told.push("{'workers': $workers, 'waves_ms': [${std.text.join([py_float(x) for x in row.waves_ms], ", ")}], 'p50_ms': ${py_float(row.p50_ms)}, 'p95_ms': ${py_float(row.p95_ms)}, 'peak_mib': ${py_float(row.peak_mib)}, 'throughput_per_s': ${py_float(row.throughput_per_s)}}\n")
+        rows.push(row)
+        let out = ""
+        dumps(std.json.Value.parse(std.json.encode(rows)) ?? .Null, Style { plain: true, indent: true }, 0, mut out)
+        // After each step: a stop keeps what was measured.
+        put(w.get("output") ?? "$root/build/play.json", std.bytes.of_str("$out\n"), false)?
+    }
+    told
+}
+
+pub fn play_bench(root: str, w: Words) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Broken } { apart({ work => try measured(root, w, work) })? }
