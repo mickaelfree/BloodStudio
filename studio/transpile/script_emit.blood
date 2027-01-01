@@ -6,8 +6,15 @@ priv struct Emit {
     parse: Parse
     out: str
     indent: u64
-    locals: Vec<str>
-    types: Map<str, str>
+    // The names in scope, innermost last, and what each one holds.
+    names: Vec<str>
+    kinds: Vec<str>
+    // What the next closure receives, when its caller is known.
+    takes: Vec<str>
+    consts: Map<str, str>
+    // The helpers that this script needs, in order.
+    needs: Vec<str>
+    line: u64
     structs: Map<str, u64>
     enums: Map<str, u64>
     modules: Map<str, str>
@@ -20,16 +27,9 @@ priv fn luau_keyword(name: str) -> bool {
     "and break do else elseif end false for function if in local nil not or repeat return then true until while continue type export typeof".split(" ").contains(name)
 }
 
-priv fn roblox_method(name: str) -> bool {
-    "GetService FindFirstChild WaitForChild FindFirstChildOfClass FindFirstChildWhichIsA GetChildren GetDescendants Destroy Clone IsA Connect Disconnect Wait FireServer FireClient FireAllClients InvokeServer InvokeClient GetPlayers GetPlayerFromCharacter Create Play Cancel GetPropertyChangedSignal PivotTo GetPivot MoveTo LoadCharacter Kick".split(" ").contains(name)
-}
-
-priv fn roblox_list_method(name: str) -> bool {
-    name == "GetChildren" || name == "GetDescendants" || name == "GetPlayers"
-}
-
-priv fn builtin_name(name: str) -> bool {
-    "game workspace print warn error task Vector3 CFrame Color3 Instance Enum TweenInfo RaycastParams Random utf8 string table math bit32 os debug coroutine buffer".split(" ").contains(name)
+// The words that Luau keeps for itself everywhere.
+priv fn reserved_word(name: str) -> bool {
+    listed(" and break do else elseif end false for function if in local nil not or repeat return then true until while ", name)
 }
 
 priv fn luau_type(ty: str) -> str {
@@ -46,6 +46,12 @@ priv fn luau_type(ty: str) -> str {
         let inner = ty[7..ty.len() - 1].clone()
         let mapped = luau_type(inner)
         return "$mapped?"
+    }
+    if is_func(ty) {
+        let all = signature(ty)
+        let takes = Vec.new<str>()
+        for i in 0u64..all.len() - 1 { takes.push(luau_type(all[i])) }
+        return "((${std.text.join(takes, ", ")}) -> ${luau_type(all[all.len() - 1])})"
     }
     match ty {
         "Instance" => "Instance",
@@ -72,13 +78,14 @@ priv fn luau_type(ty: str) -> str {
     }
 }
 
-priv fn Emit.pad(e: Emit) -> str {
+fn Emit.pad(e: Emit) -> str {
     let s = ""
     for _ in 0u64..e.indent { s.push("    ") }
     s
 }
 
-priv fn Emit.line(mut e: Emit, text: str) {
+fn Emit.line(mut e: Emit, text: str) {
+    e.out.push(mark(e.line))
     e.out.push(e.pad())
     e.out.push(text)
     e.out.push("\n")
@@ -86,24 +93,24 @@ priv fn Emit.line(mut e: Emit, text: str) {
 
 priv fn node(e: Emit, id: u64) -> Node { e.parse.nodes[id].clone() }
 
-priv fn Emit.fresh(mut e: Emit) -> str {
+fn Emit.fresh(mut e: Emit) -> str {
     e.tmp += 1
     "__t${e.tmp}"
 }
 
 priv fn strip_suffix(text: str) -> str {
-    let i = 0u64
-    while i < text.len() && (digit_byte(text.byte(i)) || text.byte(i) == 46) { i += 1 }
-    text[0..i].clone()
+    if text.starts_with("0x") { return text.clone() }
+    for end in "i32 i64 u16 u32 u64 f32 f64 u8".split(" ") { if text.ends_with(end) { return text[0..text.len() - end.len()].clone() } }
+    text.clone()
 }
 
-priv fn decode_blood_string(raw: str) -> str fails { Invalid } {
+priv fn decode_blood_string(raw: str, line: u64) -> str fails { Invalid } {
     let bytes = std.bytes.Bytes.new()
     let i = 0u64
     while i < raw.len() {
         let c = raw.byte(i)
         if c == 92 {
-            if i + 1 >= raw.len() { fail Invalid { reason: "échappement incomplet." } }
+            if i + 1 >= raw.len() { fail Invalid { reason: "Ligne $line, échappement incomplet." } }
             let n = raw.byte(i + 1)
             match n {
                 110 => bytes.push_byte(10),
@@ -113,7 +120,7 @@ priv fn decode_blood_string(raw: str) -> str fails { Invalid } {
                 34 => bytes.push_byte(34),
                 36 => bytes.push_byte(36),
                 48 => bytes.push_byte(0),
-                _ => fail Invalid { reason: "échappement non pris en charge." }
+                _ => fail Invalid { reason: "Ligne $line, échappement non pris en charge." }
             }
             i += 2
             continue
@@ -121,7 +128,7 @@ priv fn decode_blood_string(raw: str) -> str fails { Invalid } {
         bytes.push_byte(c)
         i += 1
     }
-    bytes.to_str() catch { _ => fail Invalid { reason: "chaîne UTF-8 invalide." } }
+    bytes.to_str() catch { _ => fail Invalid { reason: "Ligne $line, chaîne UTF-8 invalide." } }
 }
 
 /// The whole letter that starts at this byte: « é » is two bytes.
@@ -148,14 +155,11 @@ priv fn luau_quote(text: str) -> str {
     out
 }
 
-priv fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invalid } {
+fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invalid } {
     // Expand $ident, ${path} and $$ while decoding escapes.
     let parts = Vec.new<str>()
     let cur = ""
     let i = 0u64
-    let decoded = decode_blood_string(raw)?
-    // Re-scan the original raw so interpolation markers stay visible.
-    let _ = decoded
     while i < raw.len() {
         let c = raw.byte(i)
         if c == 92 {
@@ -184,13 +188,9 @@ priv fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invali
             let path = ""
             if i < raw.len() && raw.byte(i) == 123 {
                 i += 1
-                while i < raw.len() && raw.byte(i) != 125 {
-                    let letter = letter_at(raw, i)
-                    path.push(letter)
-                    i += letter.len()
-                }
-                if i >= raw.len() { fail Invalid { reason: "Ligne $line, interpolation non terminée." } }
-                i += 1
+                let end = inner_end(raw, i, line)?
+                path = raw[i..end - 1].clone()
+                i = end
             } else {
                 if i >= raw.len() || !letter_byte(raw.byte(i)) { fail Invalid { reason: "Ligne $line, interpolation invalide." } }
                 while i < raw.len() && ident_byte(raw.byte(i)) {
@@ -199,7 +199,7 @@ priv fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invali
                 }
             }
             if path.is_empty() { fail Invalid { reason: "Ligne $line, interpolation vide." } }
-            parts.push("tostring($path)")
+            parts.push("tostring(${e.emit_inner(path, line)?})")
             continue
         }
         let letter = letter_at(raw, i)
@@ -211,7 +211,31 @@ priv fn Emit.emit_string(mut e: Emit, raw: str, line: u64) -> str fails { Invali
     std.text.join(parts, " .. ")
 }
 
-priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+/// The code between `${` and `}` is Blood like any other.
+fn Emit.emit_inner(mut e: Emit, text: str, line: u64) -> str fails { Invalid } {
+    let toks = lex_script(text) catch { Invalid { .. } => fail Invalid { reason: "Ligne $line, interpolation « $text » non prise en charge." } }
+    for i in 0..toks.len() { toks[i].line = line }
+    let (before, at) = (std.mem.replace(mut e.parse.toks, move toks), e.parse.at)
+    e.parse.at = 0
+    let id = e.parse.parse_expr(1)?
+    if e.parse.kind() != .Eof { fail e.parse.problem("interpolation « $text » non prise en charge.") }
+    e.parse.toks = move before
+    e.parse.at = at
+    let made = e.expr(id)?
+    // `tostring(` already holds the parentheses of an operation.
+    if e.parse.nodes[id].kind == .Binary && made.starts_with("(") { made[1..made.len() - 1].clone() } else { made }
+}
+
+/// An object before `.`, `:` or `[`. Luau wants a text or a table in parentheses there.
+fn Emit.owner(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let made = e.expr(id)?
+    let kind = e.parse.nodes[id].kind
+    if kind == .Str || kind == .StructLit || kind == .EnumLit || kind == .Closure || kind == .Int || kind == .Float { "($made)" } else { made }
+}
+
+fn Emit.need(mut e: Emit, helper: str) { if !e.needs.contains(helper) { e.needs.push(helper.clone()) } }
+
+fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
     let n = node(e, id)
     match n.kind {
         .Int => strip_suffix(n.text),
@@ -222,7 +246,9 @@ priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
 
         .Str => e.emit_string(n.text, n.line)?,
         .Name => {
-            if n.text == "roblox" { return "roblox" }
+            if e.name_type(n.text).is_none() {
+                fail Invalid { reason: "Ligne ${n.line}, « ${n.text} » n'est déclaré nulle part." }
+            }
             n.text.clone()
         },
         .Unary => {
@@ -235,6 +261,14 @@ priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
         .Binary => {
             let l = e.expr(n.kids[0])?
             let r = e.expr(n.kids[1])?
+            if n.text == "==" || n.text == "!=" {
+                // Two tables are never equal in Luau: compare the names of the variants.
+                let sign = if n.text == "==" { "==" } else { "~=" }
+                let tag = e.unit_tag(n.kids[1])
+                let other = if tag.is_empty() { tag = e.unit_tag(n.kids[0]); e.owner(n.kids[1])? } else { e.owner(n.kids[0])? }
+                if !tag.is_empty() { return "($other.tag $sign \"$tag\")" }
+            }
+            if n.text == "/" && (is_float(bare(e.type_of(n.kids[0]))) || is_float(bare(e.type_of(n.kids[1])))) { return "($l / $r)" }
             match n.text {
                 "+" => "($l + $r)",
                 "-" => "($l - $r)",
@@ -254,11 +288,19 @@ priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
             }
         },
         .Field => {
-            let recv = e.expr(n.kids[0])?
+            let of = e.names_type(n.kids[0])
+            if e.enums.contains(of) { return "{ tag = \"${e.variant(of, n.text, n.line)?}\" }" }
+            if !of.is_empty() { fail Invalid { reason: "Ligne ${n.line}, « $of.${n.text} » n'est pas une valeur." } }
+            let recv = e.owner(n.kids[0])?
+            if reserved_word(n.text) { return "$recv[\"${n.text}\"]" }
+            let ty = bare(e.type_of(n.kids[0]))
+            if e.structs.contains(ty) && e.field_type(ty, n.text).is_none() {
+                fail Invalid { reason: "Ligne ${n.line}, « $ty » n'a pas de champ « ${n.text} »." }
+            }
             "$recv.${n.text}"
         },
         .Index => {
-            let recv = e.expr(n.kids[0])?
+            let recv = e.owner(n.kids[0])?
             let ix = e.expr(n.kids[1])?
             "$recv[$ix]"
         },
@@ -270,10 +312,26 @@ priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
         },
         .StructLit => {
             let fields = Vec.new<str>()
+            let given = Vec.new<str>()
             for kid in n.kids {
                 let f = node(e, kid)
-                let value = e.expr(f.kids[0])?
+                let wants = if e.structs.contains(n.text) {
+                    e.field_type(n.text, f.text) ?? fail Invalid { reason: "Ligne ${f.line}, « ${n.text} » n'a pas de champ « ${f.text} »." }
+                } else { "" }
+                let value = e.argument(f.kids[0], wants)?
                 fields.push("${f.text} = $value")
+                given.push(f.text.clone())
+            }
+            if e.structs.lookup(n.text) is .Some(at) {
+                for kid in e.parse.nodes[at].kids.clone() {
+                    let f = node(e, kid)
+                    if given.contains(f.text) { continue }
+                    if f.kids.is_empty() {
+                        if f.extra.starts_with("Option<") { continue }
+                        fail Invalid { reason: "Ligne ${n.line}, il manque le champ « ${f.text} » de « ${n.text} »." }
+                    }
+                    fields.push("${f.text} = ${e.argument(f.kids[0], f.extra)?}")
+                }
             }
             let joined = std.text.join(fields, ", ")
             "{ $joined }"
@@ -308,109 +366,126 @@ priv fn Emit.expr(mut e: Emit, id: u64) -> str fails { Invalid } {
         .If => e.emit_if_expr(id)?,
         .Match => e.emit_match_expr(id)?,
         .Try => e.emit_try_expr(id)?,
-        .Block => fail Invalid { reason: "Ligne ${n.line}, un bloc n'est pas une expression ici." },
+        .Block => e.emit_now(id)?,
         _ => fail Invalid { reason: "Ligne ${n.line}, expression non prise en charge." }
     }
 }
 
-priv fn Emit.emit_call(mut e: Emit, n: Node) -> str fails { Invalid } {
-    let callee_id = n.kids[0]
-    let callee = node(e, callee_id)
-    let args = Vec.new<str>()
-    for i in 1u64..n.kids.len() { args.push(e.expr(n.kids[i])?) }
-    let joined = std.text.join(args, ", ")
-    if callee.kind == .Field {
-        let recv = e.expr(callee.kids[0])?
-        let method = callee.text.clone()
-        if method == "push" {
-            return "__bs.push($recv, $joined)"
-        }
-        if method == "len" && args.is_empty() { return "__bs.len($recv)" }
-        if method == "contains" { return "__bs.contains($recv, $joined)" }
-        if method == "starts_with" { return "__bs.starts_with($recv, $joined)" }
-        if method == "clone" && args.is_empty() { return "__bs.clone($recv)" }
-        if roblox_method(method) {
-            let call = "$recv:$method($joined)"
-            if roblox_list_method(method) { return "__bs.from_list($call)" }
-            return call
-        }
-        return "$recv.$method($joined)"
-    }
-    if callee.kind == .Name {
-        let name = callee.text.clone()
-        if name == "print" || name == "warn" || builtin_name(name) || e.fns.contains(name) || e.modules.contains(name) {
-            return "$name($joined)"
-        }
-        // Vector3.new etc. already handled as Field calls.
-        return "$name($joined)"
-    }
-    let rendered = e.expr(callee_id)?
-    "$rendered($joined)"
-}
-
-priv fn Emit.emit_closure(mut e: Emit, n: Node) -> str fails { Invalid } {
+fn Emit.emit_closure(mut e: Emit, n: Node) -> str fails { Invalid } {
     let params = Vec.new<str>()
     let body_id = n.kids[n.kids.len() - 1]
+    let takes = std.mem.take(mut e.takes)
+    let scope = e.names.len()
     for i in 0u64..n.kids.len() - 1 {
         let p = node(e, n.kids[i])
+        // The last word is for all the parameters that follow.
+        let given = if !p.extra.is_empty() { p.extra.clone() } else if takes.is_empty() { "" } else { takes[if i < takes.len() { i } else { takes.len() - 1 }].clone() }
+        e.declare(p.text, if given == "@object" { given } else { e.seen(given) }, p.line)?
         let ty = if p.extra.is_empty() { "any" } else { luau_type(p.extra) }
         params.push("${p.text}: $ty")
     }
     let sig = std.text.join(params, ", ")
-    let body = node(e, body_id)
-    if body.kind != .Block {
-        let value = e.expr(body_id)?
-        return "function($sig) return $value end"
-    }
-    // Nested function with statements.
-    let saved = e.out.clone()
-    let saved_indent = e.indent
-    e.out.clear()
-    e.indent = 1
-    e.emit_block_mode(body_id, true)?
-    let inner = e.out.clone()
-    e.out = saved
-    e.indent = saved_indent
-    "function($sig)\n${inner}${e.pad()}end"
+    let inner = e.nested(body_id)?
+    e.leave(scope)
+    "function($sig)\n$inner${mark(e.line)}${e.pad()}end"
 }
 
-priv fn Emit.emit_if_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
+/// The statements of a function that is written inside an expression.
+fn Emit.nested(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let (saved, indent, line) = (std.mem.take(mut e.out), e.indent, e.line)
+    e.indent = 1
+    let body = node(e, id)
+    if body.kind == .Block { e.emit_block_mode(id, true)? }
+    else if body.kind == .Match { e.emit_match_mode(id, true)? }
+    else if body.kind == .Try { e.emit_try_mode(id, true)? }
+    else { e.emit_if_return(id)? }
+    e.indent = indent
+    e.line = line
+    std.mem.replace(mut e.out, move saved)
+}
+
+/// A block, a `match` or a `try` in the middle of an expression runs at once.
+fn Emit.emit_now(mut e: Emit, id: u64) -> str fails { Invalid } {
+    let line = e.parse.nodes[id].line
+    if e.parse.escapes(id, false) {
+        fail Invalid { reason: "Ligne $line, return, break et continue ne peuvent pas sortir d'une valeur : range-la d'abord avec let." }
+    }
+    let inner = e.nested(id)?
+    "(function()\n$inner${mark(e.line)}${e.pad()}end)()"
+}
+
+/// Does this code leave what surrounds it? A closure keeps its `return`.
+priv fn Parse.escapes(p: Parse, id: u64, in_loop: bool) -> bool {
+    let n = p.nodes[id].clone()
+    if n.kind == .Return { return true }
+    if n.kind == .Break || n.kind == .Continue { return !in_loop }
+    if n.kind == .Closure { return false }
+    let turns = n.kind == .While || n.kind == .Loop || n.kind == .ForIn || n.kind == .ForRange
+    for kid in n.kids { if p.escapes(kid, in_loop || turns) { return true } }
+    false
+}
+
+fn Emit.emit_if_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
     let n = node(e, id)
+    if n.kids.len() < 3 { fail Invalid { reason: "Ligne ${n.line}, if expression sans else." } }
+    if !e.parse.short_if(id) { return e.emit_now(id)? }
     let cond = e.expr(n.kids[0])?
     let then_v = e.block_value(n.kids[1])?
-    if n.kids.len() < 3 { fail Invalid { reason: "Ligne ${n.line}, if expression sans else." } }
     let else_n = node(e, n.kids[2])
     let else_v = if else_n.kind == .If { e.emit_if_expr(n.kids[2])? } else { e.block_value(n.kids[2])? }
     "(if $cond then $then_v else $else_v)"
 }
 
-priv fn Emit.block_value(mut e: Emit, id: u64) -> str fails { Invalid } {
+/// Is each branch one value, with nothing to do before?
+priv fn Parse.short_if(p: Parse, id: u64) -> bool {
+    let n = p.nodes[id].clone()
+    if n.kind == .If { return n.kids.len() == 3 && p.short_if(n.kids[1]) && p.short_if(n.kids[2]) }
+    if n.kind != .Block { return true }
+    if n.kids.is_empty() { return true }
+    if n.kids.len() > 1 { return false }
+    let last = p.nodes[n.kids[0]].clone()
+    if last.kind == .Expr { return !last.kids.is_empty() && !p.only_acts(last.kids[0]) }
+    last.kind == .If && p.short_if(n.kids[0])
+}
+
+/// A text that grows is an assignment in Luau, never a value.
+priv fn Parse.only_acts(p: Parse, id: u64) -> bool {
+    let n = p.nodes[id].clone()
+    n.kind == .Call && p.nodes[n.kids[0]].kind == .Field && p.nodes[n.kids[0]].text == "push"
+}
+
+fn Emit.block_value(mut e: Emit, id: u64) -> str fails { Invalid } {
     let n = node(e, id)
     if n.kind != .Block { return e.expr(id)? }
     if n.kids.is_empty() { return "nil" }
-    let last = n.kids[n.kids.len() - 1]
-    let stmt = node(e, last)
+    let stmt = node(e, n.kids[0])
     if stmt.kind == .Expr { return e.expr(stmt.kids[0])? }
-    if stmt.kind == .If { return e.emit_if_expr(last)? }
-    if stmt.kind == .Match { return e.emit_match_expr(last)? }
-    fail Invalid { reason: "Ligne ${n.line}, le bloc doit se terminer par une expression." }
+    e.emit_if_expr(n.kids[0])?
 }
 
-priv fn Emit.emit_match_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
-    // Match as expression is lowered to a temporary via statements; as a last resort
-    // we only support unit-like immediate returns inside emit_stmt.
-    fail Invalid { reason: "Ligne ${e.parse.nodes[id].line}, match comme expression autonome : utilisez un bloc." }
+fn Emit.emit_match_expr(mut e: Emit, id: u64) -> str fails { Invalid } { e.emit_now(id)? }
+
+fn Emit.emit_try_expr(mut e: Emit, id: u64) -> str fails { Invalid } { e.emit_now(id)? }
+
+/// An `if` at the end of a function gives its value.
+fn Emit.emit_if_return(mut e: Emit, id: u64) fails { Invalid } {
+    if e.parse.short_if(id) {
+        let v = e.emit_if_expr(id)?
+        e.line("return $v")
+    } else { e.emit_if_mode(id, true)? }
 }
 
-priv fn Emit.emit_try_expr(mut e: Emit, id: u64) -> str fails { Invalid } {
-    fail Invalid { reason: "Ligne ${e.parse.nodes[id].line}, try/catch s'utilise comme instruction." }
-}
-
-priv fn Emit.emit_block_body(mut e: Emit, id: u64) fails { Invalid } {
+fn Emit.emit_block_body(mut e: Emit, id: u64) fails { Invalid } {
     e.emit_block_mode(id, false)?
 }
 
-priv fn Emit.emit_block_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+fn Emit.emit_block_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+    let scope = e.names.len()
+    e.emit_block_lines(id, as_return)?
+    e.leave(scope)
+}
+
+fn Emit.emit_block_lines(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
     let n = node(e, id)
     if n.kids.is_empty() {
         if as_return { e.line("return") }
@@ -420,18 +495,15 @@ priv fn Emit.emit_block_mode(mut e: Emit, id: u64, as_return: bool) fails { Inva
     for i in 0u64..n.kids.len() {
         if as_return && i == last_i {
             let stmt = node(e, n.kids[i])
-            if stmt.kind == .Expr {
+            e.line = stmt.line
+            if stmt.kind == .Expr && !stmt.kids.is_empty() && !e.parse.only_acts(stmt.kids[0]) {
                 let v = e.expr(stmt.kids[0])?
                 e.line("return $v")
                 continue
             }
             if stmt.kind == .If {
-                if stmt.kids.len() >= 3 {
-                    let v = e.emit_if_expr(n.kids[i])?
-                    e.line("return $v")
-                } else {
-                    e.emit_if_stmt(n.kids[i])?
-                }
+                if stmt.kids.len() >= 3 { e.emit_if_return(n.kids[i])? }
+                else { e.emit_if_stmt(n.kids[i])? }
                 continue
             }
             if stmt.kind == .Match {
@@ -447,21 +519,33 @@ priv fn Emit.emit_block_mode(mut e: Emit, id: u64, as_return: bool) fails { Inva
     }
 }
 
-priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
+fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
     let n = node(e, id)
+    e.line = n.line
     match n.kind {
         .Let => {
-            let rhs = e.expr(n.kids[0])?
+            let rhs = e.argument(n.kids[0], n.extra)?
             if luau_keyword(n.text) { fail Invalid { reason: "Ligne ${n.line}, nom réservé en Luau." } }
             let ann = if n.extra.is_empty() { "" } else { ": ${luau_type(n.extra)}" }
             e.line("local ${n.text}$ann = $rhs")
-            e.locals.push(n.text.clone())
-            if !n.extra.is_empty() { e.types.insert(n.text.clone(), n.extra.clone()) }
+            let holds = if n.extra.is_empty() { e.type_of(n.kids[0]) } else { e.seen(n.extra) }
+            e.declare(n.text, holds, n.line)?
         },
         .Assign => {
+            let kind = e.parse.nodes[n.kids[0]].kind
+            if kind != .Name && kind != .Field && kind != .Index { fail Invalid { reason: "Ligne ${n.line}, ceci ne peut pas recevoir de valeur." } }
+            let holds = e.type_of(n.kids[0])
+            let gets = e.type_of(n.kids[1])
+            if kind == .Name && e.plain_table(holds) && gets == "@object" || holds == "@object" && kind == .Name && e.plain_table(gets) {
+                fail Invalid { reason: "Ligne ${n.line}, « ${e.parse.nodes[n.kids[0]].text} » change de type." }
+            }
             let lhs = e.expr(n.kids[0])?
-            let rhs = e.expr(n.kids[1])?
-            e.line("$lhs = $rhs")
+            let rhs = e.argument(n.kids[1], if holds == "@object" { "(@object) -> " } else { holds })?
+            if n.text.is_empty() { e.line("$lhs = $rhs") }
+            else if n.text == "%" || (n.text == "/" && !is_float(holds) && !is_float(gets)) {
+                if e.parse.calls(n.kids[0]) { fail Invalid { reason: "Ligne ${n.line}, « ${n.text}= » appellerait deux fois la partie gauche." } }
+                e.line("$lhs = __bs.${if n.text == "%" { "imod" } else { "idiv" }}($lhs, $rhs)")
+            } else { e.line("$lhs ${n.text}= $rhs") }
         },
         .Return => {
             if n.kids.is_empty() { e.line("return") }
@@ -473,8 +557,7 @@ priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
         .Break => {
             if n.kids.is_empty() { e.line("break") }
             else {
-                let v = e.expr(n.kids[0])?
-                e.line("do return $v end")
+                fail Invalid { reason: "Ligne ${n.line}, break ne rend pas de valeur : range-la d'abord dans une variable." }
             }
         },
         .Continue => e.line("continue"),
@@ -483,8 +566,7 @@ priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
             e.line("error($v, 2)")
         },
         .Expr => {
-            let v = e.expr(n.kids[0])?
-            if !v.is_empty() { e.line(v) }
+            if !n.kids.is_empty() { e.emit_effect(n.kids[0])? }
         },
         .If => e.emit_if_stmt(id)?,
         .While => {
@@ -508,12 +590,17 @@ priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
             let limit = if n.extra == "inclusive" { end } else { "($end) - 1" }
             e.line("for ${n.text} = $start, $limit do")
             e.indent += 1
+            let scope = e.names.len()
+            e.declare(n.text, "i64", n.line)?
             e.emit_block_body(n.kids[2])?
+            e.leave(scope)
             e.indent -= 1
             e.line("end")
         },
         .ForIn => {
+            let all = bare(e.type_of(n.kids[0]))
             let iter = e.expr(n.kids[0])?
+            if !is_list(all) { e.need("each"); iter = "__bs.each($iter)" }
             let tmp = e.fresh()
             // Call the source once. It may change while the loop runs.
             let list = e.fresh()
@@ -521,7 +608,10 @@ priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
             e.line("for $tmp = 0, __bs.len($list) - 1 do")
             e.indent += 1
             e.line("local ${n.text} = ${list}[$tmp]")
+            let scope = e.names.len()
+            e.declare(n.text, if is_list(all) { inside(all) } else { "" }, n.line)?
             e.emit_block_body(n.kids[1])?
+            e.leave(scope)
             e.indent -= 1
             e.line("end")
         },
@@ -538,48 +628,65 @@ priv fn Emit.emit_stmt(mut e: Emit, id: u64) fails { Invalid } {
     }
 }
 
-priv fn Emit.emit_if_stmt(mut e: Emit, id: u64) fails { Invalid } {
+fn Emit.emit_if_stmt(mut e: Emit, id: u64) fails { Invalid } { e.emit_if_mode(id, false)? }
+
+fn Emit.emit_if_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
     let n = node(e, id)
-    let cond = e.expr(n.kids[0])?
-    e.line("if $cond then")
-    e.indent += 1
-    e.emit_block_body(n.kids[1])?
-    e.indent -= 1
-    if n.kids.len() >= 3 {
-        let else_n = node(e, n.kids[2])
-        if else_n.kind == .If {
-            e.emit_elseif(n.kids[2])?
-        } else {
-            e.line("else")
-            e.indent += 1
-            e.emit_block_body(n.kids[2])?
-            e.indent -= 1
-            e.line("end")
-        }
-    } else {
-        e.line("end")
+    let word = "if"
+    loop {
+        e.line = n.line
+        let cond = e.expr(n.kids[0])?
+        e.line("$word $cond then")
+        e.indent += 1
+        e.emit_block_mode(n.kids[1], as_return)?
+        e.indent -= 1
+        if n.kids.len() < 3 { break }
+        let other = n.kids[2]
+        n = node(e, other)
+        if n.kind == .If { word = "elseif"; continue }
+        e.line("else")
+        e.indent += 1
+        e.emit_block_mode(other, as_return)?
+        e.indent -= 1
+        break
     }
+    e.line("end")
 }
 
-priv fn Emit.emit_elseif(mut e: Emit, id: u64) fails { Invalid } {
+/// Code that runs for what it does. Luau only takes a call there.
+fn Emit.emit_effect(mut e: Emit, id: u64) fails { Invalid } {
     let n = node(e, id)
-    let cond = e.expr(n.kids[0])?
-    e.line("elseif $cond then")
-    e.indent += 1
-    e.emit_block_body(n.kids[1])?
-    e.indent -= 1
-    if n.kids.len() >= 3 {
-        let else_n = node(e, n.kids[2])
-        if else_n.kind == .If { e.emit_elseif(n.kids[2])? }
-        else {
-            e.line("else")
-            e.indent += 1
-            e.emit_block_body(n.kids[2])?
-            e.indent -= 1
-            e.line("end")
+    if n.kind == .Unit { return }
+    if n.kind == .Unary && n.text == "?" { return e.emit_effect(n.kids[0])? }
+    if n.kind == .Match { return e.emit_match_mode(id, false)? }
+    if n.kind == .Try { return e.emit_try_mode(id, false)? }
+    if n.kind == .If { return e.emit_if_stmt(id)? }
+    if e.parse.only_acts(id) {
+        let field = node(e, n.kids[0])
+        if bare(e.type_of(field.kids[0])) == "str" {
+            let kind = e.parse.nodes[field.kids[0]].kind
+            if n.kids.len() != 2 || e.parse.calls(field.kids[0]) || (kind != .Name && kind != .Field && kind != .Index) {
+                fail Invalid { reason: "Ligne ${n.line}, push allonge une variable de texte." }
+            }
+            e.line("${e.expr(field.kids[0])?} ..= ${e.expr(n.kids[1])?}")
+            return
         }
-    } else { e.line("end") }
+    }
+    let v = e.expr(id)?
+    if n.kind != .Call || !v.ends_with(")") || v.ends_with(" == 0)") { e.line("local _ = $v") }
+    // Luau would read `a` then `(b)()` on two lines as one call.
+    else if v.starts_with("(") { e.line(";$v") }
+    else { e.line(v) }
 }
+
+priv fn Parse.calls(p: Parse, id: u64) -> bool {
+    if p.nodes[id].kind == .Call { return true }
+    for kid in p.nodes[id].kids { if p.calls(kid) { return true } }
+    false
+}
+
+/// A value that Luau keeps in a table without methods.
+fn Emit.plain_table(e: Emit, ty: str) -> bool { e.structs.contains(ty) || e.enums.contains(ty) || is_list(ty) }
 
 priv fn pattern_cond(e: Emit, scrut: str, pat_id: u64) -> str fails { Invalid } {
     let p = node(e, pat_id)
@@ -589,7 +696,7 @@ priv fn pattern_cond(e: Emit, scrut: str, pat_id: u64) -> str fails { Invalid } 
         .False => "$scrut == false",
         .Int => "$scrut == ${strip_suffix(p.text)}",
         .Str => {
-            let q = luau_quote(decode_blood_string(p.text)?)
+            let q = luau_quote(decode_blood_string(p.text, p.line)?)
             "$scrut == $q"
         },
         .EnumLit => {
@@ -599,78 +706,122 @@ priv fn pattern_cond(e: Emit, scrut: str, pat_id: u64) -> str fails { Invalid } 
             } else { tag }
             "type($scrut) == \"table\" and $scrut.tag == \"$clean\""
         },
+        .Choice => {
+            let any = Vec.new<str>()
+            for kid in p.kids {
+                let one = e.parse.nodes[kid].kind
+                if one == .Name || !e.parse.nodes[kid].kids.is_empty() { fail Invalid { reason: "Ligne ${p.line}, un choix avec « | » ne range aucune valeur." } }
+                any.push("(${pattern_cond(e, scrut, kid)?})")
+            }
+            "(${std.text.join(any, " or ")})"
+        },
         _ => fail Invalid { reason: "Ligne ${p.line}, motif non pris en charge." }
     }
 }
 
-priv fn Emit.bind_pattern(mut e: Emit, scrut: str, pat_id: u64) fails { Invalid } {
+/// The names of the variants of an enum, `""` when it is unknown or ambiguous.
+fn Emit.variant(e: Emit, of: str, name: str, line: u64) -> str fails { Invalid } {
+    let id = e.enums.lookup(of) ?? 0
+    for kid in e.parse.nodes[id].kids { if e.parse.nodes[kid].text == name { return name.clone() } }
+    fail Invalid { reason: "Ligne $line, « $of » n'a pas de cas « $name »." }
+}
+
+/// The name of a variant without values, `.Lobby` or `Phase.Lobby`.
+fn Emit.unit_tag(e: Emit, id: u64) -> str {
+    let n = e.parse.nodes[id].clone()
+    if n.kind == .EnumLit && n.extra == "unit" { return n.text[1..n.text.len()].clone() }
+    if n.kind == .Field && e.enums.contains(e.names_type(n.kids[0])) { n.text.clone() } else { "" }
+}
+
+/// What the variant of a pattern holds in one place, when the enum is known.
+fn Emit.held(e: Emit, of: str, pattern: str, at: u64, field: str) -> str {
+    let parts = pattern.split(".")
+    let .Some(id) = e.enums.lookup(if parts.len() == 2 && !parts[0].is_empty() { parts[0] } else { of }) else { return "" }
+    for kid in e.parse.nodes[id].kids {
+        let v = e.parse.nodes[kid].clone()
+        if v.text != parts[parts.len() - 1] { continue }
+        for i in 0..v.kids.len() {
+            let f = e.parse.nodes[v.kids[i]].clone()
+            if if field.is_empty() { i == at } else { f.text == field } { return e.seen(f.extra) }
+        }
+    }
+    ""
+}
+
+priv fn Parse.binds(p: Parse, id: u64) -> bool {
+    if p.nodes[id].kind == .Name { return p.nodes[id].text != "_" }
+    for kid in p.nodes[id].kids { if p.binds(kid) { return true } }
+    false
+}
+
+fn Emit.bind_pattern(mut e: Emit, scrut: str, pat_id: u64, ty: str) fails { Invalid } {
     let p = node(e, pat_id)
     if p.kind == .Name && p.text != "_" {
         e.line("local ${p.text} = $scrut")
-        e.locals.push(p.text.clone())
+        e.declare(p.text, ty, p.line)?
         return
     }
     if p.kind == .EnumLit {
         if p.extra == "tuple" {
             if p.kids.len() == 1 {
-                e.bind_pattern("$scrut._0", p.kids[0])?
+                e.bind_pattern("$scrut._0", p.kids[0], e.held(ty, p.text, 0, ""))?
             } else {
                 for i in 0u64..p.kids.len() {
-                    e.bind_pattern("$scrut.values[${i + 1}]", p.kids[i])?
+                    e.bind_pattern("$scrut.values[${i + 1}]", p.kids[i], e.held(ty, p.text, i, ""))?
                 }
             }
         } else if p.extra == "struct" {
             for kid in p.kids {
                 let f = node(e, kid)
-                e.bind_pattern("$scrut.${f.text}", f.kids[0])?
+                e.bind_pattern("$scrut.${f.text}", f.kids[0], e.held(ty, p.text, 0, f.text))?
             }
         }
     }
 }
 
-priv fn Emit.emit_match_stmt(mut e: Emit, id: u64) fails { Invalid } {
-    e.emit_match_mode(id, false)?
-}
-
-priv fn Emit.emit_match_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+fn Emit.emit_match_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
     let n = node(e, id)
+    let holds = bare(e.type_of(n.kids[0]))
     let scrut_e = e.expr(n.kids[0])?
     let tmp = e.fresh()
     e.line("local $tmp = $scrut_e")
     let first = true
     for i in 1u64..n.kids.len() {
         let arm = node(e, n.kids[i])
+        e.line = arm.line
         let cond = pattern_cond(e, tmp, arm.kids[0])?
         let guard_n = node(e, arm.kids[1])
+        if guard_n.kind != .Unit && e.parse.binds(arm.kids[0]) {
+            fail Invalid { reason: "Ligne ${arm.line}, une condition après un motif qui range une valeur n'est pas prise en charge : mets un if dans la branche." }
+        }
+        let scope = e.names.len()
         let guard = if guard_n.kind == .Unit { "" } else { " and (${e.expr(arm.kids[1])?})" }
         if first { e.line("if $cond$guard then"); first = false }
         else { e.line("elseif $cond$guard then") }
         e.indent += 1
-        e.bind_pattern(tmp, arm.kids[0])?
+        e.bind_pattern(tmp, arm.kids[0], holds)?
         let body = node(e, arm.kids[2])
         if body.kind == .Block { e.emit_block_mode(arm.kids[2], as_return)? }
-        else {
-            let v = e.expr(arm.kids[2])?
-            if as_return { e.line("return $v") } else { e.line(v) }
-        }
+        else if as_return && !e.parse.only_acts(arm.kids[2]) { e.line("return ${e.expr(arm.kids[2])?}") }
+        else { e.emit_effect(arm.kids[2])? }
+        e.leave(scope)
         e.indent -= 1
     }
     if n.kids.len() > 1 {
         e.line("else")
         e.indent += 1
-        if as_return { e.line("error(\"unmatched Blood match\", 2)") }
-        else { e.line("error(\"unmatched Blood match\", 2)") }
+        e.line("error(\"unmatched Blood match\", 2)")
         e.indent -= 1
         e.line("end")
     }
 }
 
-priv fn Emit.emit_try_stmt(mut e: Emit, id: u64) fails { Invalid } {
-    e.emit_try_mode(id, false)?
-}
-
-priv fn Emit.emit_try_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
+fn Emit.emit_try_mode(mut e: Emit, id: u64, as_return: bool) fails { Invalid } {
     let n = node(e, id)
+    e.line = n.line
+    if !as_return && e.parse.escapes(n.kids[0], false) {
+        fail Invalid { reason: "Ligne ${n.line}, return, break et continue ne peuvent pas sortir d'un try : range le résultat, puis sors après." }
+    }
     let ok = e.fresh()
     let err = e.fresh()
     let result = e.fresh()
@@ -690,19 +841,23 @@ priv fn Emit.emit_try_mode(mut e: Emit, id: u64, as_return: bool) fails { Invali
     let first = true
     for i in 1u64..n.kids.len() {
         let arm = node(e, n.kids[i])
+        e.line = arm.line
+        if node(e, arm.kids[1]).kind != .Unit { fail Invalid { reason: "Ligne ${arm.line}, un catch avec une condition n'est pas pris en charge." } }
+        let scope = e.names.len()
         let pat = node(e, arm.kids[0])
         let cond = if pat.kind == .Name { "true" }
             else { pattern_cond(e, err, arm.kids[0])? }
         if first { e.line("if $cond then"); first = false }
         else { e.line("elseif $cond then") }
         e.indent += 1
-        e.bind_pattern(err, arm.kids[0])?
+        e.bind_pattern(err, arm.kids[0], "")?
         let body_arm = node(e, arm.kids[2])
-        if body_arm.kind == .Block { e.emit_block_mode(arm.kids[2], false)? }
+        if body_arm.kind == .Block { e.emit_block_mode(arm.kids[2], as_return)? }
         else {
             let v = e.expr(arm.kids[2])?
             e.line("$result = $v")
         }
+        e.leave(scope)
         e.indent -= 1
     }
     if n.kids.len() > 1 { e.line("else"); e.indent += 1; e.line("error($err, 2)"); e.indent -= 1; e.line("end") }
@@ -831,15 +986,19 @@ priv fn uses_roblox(source_hint: Parse) -> bool {
 }
 
 priv fn emit_parsed(parse: Parse) -> str fails { Invalid } {
-    if parse.nodes.is_empty() { fail Invalid { reason: "module vide." } }
+    if parse.nodes.is_empty() { fail Invalid { reason: "Ligne 1, module vide." } }
     let root = parse.nodes[parse.nodes.len() - 1].clone()
-    if root.kind != .Module { fail Invalid { reason: "module attendu." } }
+    if root.kind != .Module { fail Invalid { reason: "Ligne 1, module attendu." } }
     let e = Emit {
         parse: parse.clone(),
         out: "",
         indent: 0,
-        locals: [],
-        types: Map.new<str, str>(),
+        names: [],
+        kinds: [],
+        takes: [],
+        consts: Map.new<str, str>(),
+        needs: [],
+        line: 0,
         structs: Map.new<str, u64>(),
         enums: Map.new<str, u64>(),
         modules: Map.new<str, str>(),
@@ -853,25 +1012,36 @@ priv fn emit_parsed(parse: Parse) -> str fails { Invalid } {
         let n = node(e, kid)
         match n.kind {
             .Fn => {
-                e.fns.insert(n.text.clone(), n.extra.clone())
+                if e.fns.contains(n.text) || e.modules.contains(n.text) { fail Invalid { reason: "Ligne ${n.line}, « ${n.text} » est déjà déclaré." } }
+                let takes = Vec.new<str>()
+                for i in 0u64..n.kids.len() - 1 { takes.push(e.parse.nodes[n.kids[i]].extra.clone()) }
+                e.fns.insert(n.text.clone(), "(${std.text.join(takes, ", ")}) -> ${n.extra.split("|")[1]}")
                 if n.text == "main" { has_main = true }
             },
             .Struct => e.structs.insert(n.text.clone(), kid),
             .Enum => e.enums.insert(n.text.clone(), kid),
+            .Const => e.consts.insert(n.text.clone(), n.extra.clone()),
             .Extern => e.modules.insert(n.text.clone(), n.extra.clone()),
             _ => fail Invalid { reason: "Ligne ${n.line}, déclaration inattendue." }
         }
     }
     e.module_mode = !has_main
-    e.out.push(prelude())
+    for kid in root.kids {
+        let n = node(e, kid)
+        if n.kind != .Fn || !n.text.contains(".") { continue }
+        let of = n.text.split(".")[0].clone()
+        if !e.structs.contains(of) && !e.enums.contains(of) { fail Invalid { reason: "Ligne ${n.line}, « $of » n'est pas un type de ce fichier." } }
+        if e.fns.contains(flat(n.text)) || e.field_type(of, n.text.split(".")[1]).is_some() { fail Invalid { reason: "Ligne ${n.line}, « ${n.text} » est déjà déclaré." } }
+    }
+    let head = prelude()
     if uses_roblox(e.parse) {
         // Stock luau-analyze has no Roblox definition loader. Engine scripts
         // keep the typed Blood annotations and check in nonstrict mode.
-        e.out = e.out.replace("--!strict\n", "--!nonstrict\n")
-        e.out.push(roblox_prelude())
+        head = "${head.replace("--!strict\n", "--!nonstrict\n")}${roblox_prelude()}"
     }
     for kid in root.kids {
         let n = node(e, kid)
+        e.line = n.line
         if n.kind == .Extern {
             let path = require_path(n.text, n.extra)
             e.line("local ${n.text} = $path")
@@ -880,6 +1050,7 @@ priv fn emit_parsed(parse: Parse) -> str fails { Invalid } {
     // Type aliases for structs and enums.
     for kid in root.kids {
         let n = node(e, kid)
+        e.line = n.line
         if n.kind == .Struct {
             let fields = Vec.new<str>()
             for f_id in n.kids {
@@ -916,38 +1087,82 @@ priv fn emit_parsed(parse: Parse) -> str fails { Invalid } {
             e.line("export type ${n.text} = $union")
         }
     }
+    let early = e.parse.early(root)
+    for name in early { e.line("local ${flat(name)}") }
+    for kid in root.kids {
+        let n = node(e, kid)
+        if n.kind != .Const { continue }
+        e.line = n.line
+        if reserved_word(n.text) { fail Invalid { reason: "Ligne ${n.line}, « ${n.text} » est un mot de Luau : choisis un autre nom." } }
+        let value = e.argument(n.kids[0], n.extra)?
+        e.line("local ${n.text}: ${luau_type(n.extra)} = $value")
+    }
     for kid in root.kids {
         let n = node(e, kid)
         if n.kind != .Fn { continue }
+        e.line = n.line
         let typed = Vec.new<str>()
         for i in 0u64..n.kids.len() - 1 {
             let p = node(e, n.kids[i])
             typed.push("${p.text}: ${luau_type(p.extra)}")
+            e.declare(p.text, e.seen(p.extra), p.line)?
         }
         let vis_ret = n.extra.split("|")
         let ret = if vis_ret.len() >= 2 { vis_ret[1].clone() } else { "()" }
         let sig = std.text.join(typed, ", ")
         let ret_ann = if ret == "()" { "" } else { ": ${luau_type(ret)}" }
-        e.line("local function ${n.text}($sig)$ret_ann")
+        if reserved_word(n.text) { fail Invalid { reason: "Ligne ${n.line}, « ${n.text} » est un mot de Luau : choisis un autre nom." } }
+        let word = if early.contains(n.text) { "function" } else { "local function" }
+        e.line("$word ${flat(n.text)}($sig)$ret_ann")
         e.indent = 1
         e.emit_block_mode(n.kids[n.kids.len() - 1], ret != "()")?
         e.indent = 0
+        e.leave(0)
         e.line("end")
     }
     if e.module_mode {
         e.line("local M = {}")
         for kid in root.kids {
             let n = node(e, kid)
-            if n.kind == .Fn { e.line("M.${n.text} = ${n.text}") }
+            e.line = n.line
+            if n.kind == .Fn { e.line("M.${flat(n.text)} = ${flat(n.text)}") }
+            if n.kind == .Const { e.line("M.${n.text} = ${n.text}") }
         }
         e.line("return M")
     } else if has_main {
         e.line("main()")
     }
-    e.out
+    for name in e.needs { head.push(helper(name)) }
+    "$head${e.out}"
 }
 
-pub fn translate_script(source: str) -> str fails { Invalid } {
-    let parsed = parse_script(source)?
-    emit_parsed(parsed)?
+/// `Round.start` is the function `Round_start` of the Luau.
+priv fn flat(name: str) -> str { name.replace(".", "_") }
+
+/// The functions that the code above them uses. Luau must know their names first.
+priv fn Parse.early(p: Parse, root: Node) -> Vec<str> {
+    let out = Vec.new<str>()
+    let later = Vec.new<str>()
+    for kid in root.kids { if p.nodes[kid].kind == .Fn { later.push(p.nodes[kid].text.clone()) } }
+    for constant in [true, false] {
+        let after = if constant { 0u64 } else { 1u64 }
+        for kid in root.kids {
+            let n = p.nodes[kid].clone()
+            if n.kind != (if constant { Nk.Const } else { Nk.Fn }) { continue }
+            for i in after..later.len() { if !out.contains(later[i]) && p.uses(kid, later[i]) { out.push(later[i].clone()) } }
+            if !constant { after += 1 }
+        }
+    }
+    out
+}
+
+priv fn Parse.uses(p: Parse, id: u64, name: str) -> bool {
+    let n = p.nodes[id].clone()
+    let parts = name.split(".")
+    let last = parts[parts.len() - 1].clone()
+    if n.kind == .Name && n.text == name { return true }
+    if n.kind == .Field && parts.len() == 2 && n.text == last { return true }
+    if n.kind == .Str && n.text.contains("$") && n.text.contains(last) { return true }
+    for kid in n.kids { if p.uses(kid, name) { return true } }
+    false
 }
