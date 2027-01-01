@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What comes next, seen in small before it is written: where the scene changes,
+// which pictures stand between two others, and which blocks many others will
+// look at. Those are made better: all the others gain from it.
+namespace clip
+
+/// How many pictures between two that others look at.
+pub const BETWEEN: u64 = 3
+const ROOM: u64 = 24
+
+/// Where the blocks of a small picture come from in another, in halves of its
+/// points, and how hard the rest is.
+pub struct Link { mv: Vec<Move>, cost: Vec<u16>, sum: u64 }
+/// The same between two others. `uses` is 1 for the one before, 2 after, 3 both, 0 for none.
+pub struct Pair { cost: Vec<u16>, uses: Vec<u8>, sum: u64 }
+
+/// A picture in small: half as wide and half as high, so that a block is a square of 8.
+pub struct Sight {
+    index: u64, w: u64, h: u64, wide: u64, p: Vec<u8>,
+    /// What each block costs from this picture alone.
+    alone: Vec<u16>, sum: u64,
+    /// How much harder each block may be divided, for what the eye sees, in steps.
+    hide: Vec<f32>,
+    /// From the pictures 1 to 4 before, and 1 to 3 after.
+    back: Vec<Link>, ahead: Vec<Link>,
+    /// Between the one `a` before and the one `b` after, at (a - 1) * 3 + b - 1.
+    pairs: Vec<Pair>,
+}
+
+fn Link.none() -> Link { Link { mv: [], cost: [], sum: 0 } }
+fn Pair.none() -> Pair { Pair { cost: [], uses: [], sum: 0 } }
+
+@inline(always) @overflow(wrap)
+fn small16(a: [u8], b: [u8], x: u64) -> simd<u8, 16> {
+    let (p, q) = (std.simd.u8x32.load_slice(a, x), std.simd.u8x32.load_slice(b, x))
+    let m = (p | q) - (((p ^ q) >> std.simd.u8x32.splat(1)) & std.simd.u8x32.splat(127))
+    let v = std.simd.i16x16.from_u8_bits(m)
+    let odd = std.simd.i16x16.from_u8_bits(std.simd.u8x32.swizzle(m, std.simd.u8x32.from_array([1,128,3,128,5,128,7,128,9,128,11,128,13,128,15,128,1,128,3,128,5,128,7,128,9,128,11,128,13,128,15,128])))
+    narrow(((v & all16(255)) + odd + all16(1)) >> all16(1))
+}
+
+/// Looks at a picture for the first time.
+@overflow(wrap)
+pub fn Sight.of(s: Picture, index: u64) -> Sight {
+    let (w, h) = (s.w / 2, s.h / 2)
+    let wide = w + 2 * ROOM
+    let p = Vec.filled<u8>(wide * (h + 2 * ROOM), 0)
+    for y in 0..h {
+        let (a, b, to) = (s.light[2 * y * s.w..(2 * y + 1) * s.w], s.light[(2 * y + 1) * s.w..(2 * y + 2) * s.w], (y + ROOM) * wide + ROOM)
+        let x: u64 = 0
+        while x + 16 <= w { std.simd.u8x16.store_slice(small16(a, b, 2 * x), mut p, to + x); x += 16 }
+        while x < w { p[to + x] = ((a[2 * x].to_u32() + a[2 * x + 1].to_u32() + b[2 * x].to_u32() + b[2 * x + 1].to_u32() + 2) >> 2).to_u8(); x += 1 }
+        let (l, r) = (p[to], p[to + w - 1])
+        for k in 0..ROOM { p[to - ROOM + k] = l; p[to + w + k] = r }
+    }
+    for y in 0..ROOM { std.Vec.copy_within(mut p, y * wide, ROOM * wide, wide); std.Vec.copy_within(mut p, (ROOM + h + y) * wide, (ROOM + h - 1) * wide, wide) }
+    let (cols, rows) = (w / 8, h / 8)
+    let out = Sight { index, w: cols, h: rows, wide, p: move p, alone: Vec.filled<u16>(cols * rows, 0), sum: 0, hide: Vec.filled<f32>(cols * rows, 0.0), back: [], ahead: [], pairs: [] }
+    for _ in 0u64..4 { out.back.push(Link.none()) }
+    for _ in 0u64..3 { out.ahead.push(Link.none()) }
+    for _ in 0u64..9 { out.pairs.push(Pair.none()) }
+    for y in 0..rows { for x in 0..cols {
+        let c = out.own(x, y)
+        out.alone[y * cols + x] = c
+        out.sum += c.to_u64()
+        out.hide[y * cols + x] = rough_log(busy(s, x, y))
+    } }
+    out
+}
+
+// How much a block varies, light and colours, in all its points.
+@overflow(wrap)
+fn busy(s: Picture, x: u64, y: u64) -> u32 {
+    let (at, w) = (y * 16 * s.w + x * 16, s.w)
+    let (sum, squares) = (all16(0), std.simd.i32x8.splat(0))
+    for r in 0u64..16 { let v = load16(s.light, at + r * w); sum = sum + v; squares = squares + std.simd.i16x16.madd(v, v) }
+    let t = std.simd.i32x8.reduce_add(std.simd.i16x16.madd(sum, all16(1))).to_i64()
+    let all = std.simd.i32x8.reduce_add(squares).to_i64() - ((t * t) >> 8)
+    let (to, tint, more) = (y * 8 * w + x * 16, all16(0), std.simd.i32x8.splat(0))
+    for r in 0u64..8 { let v = load16(s.tint, to + r * w); tint = tint + v; more = more + std.simd.i16x16.madd(v, v) }
+    let c = std.simd.i16x16.to_array(tint)
+    let (blue, red) = (0i64, 0i64)
+    for k in 0u64..8 { blue += c[k * 2].to_i64(); red += c[k * 2 + 1].to_i64() }
+    (all + std.simd.i32x8.reduce_add(more).to_i64() - ((blue * blue + red * red) >> 6)).to_u32()
+}
+
+// log2, near enough.
+@overflow(wrap)
+fn rough_log(v: u32) -> f32 {
+    let n = if v < 1 { 1u32 } else { v }
+    let k = 31 - n.leading_zeros()
+    k.to_f32() + (n.to_f32() / (1u32 << k).to_f32() - 1.0) * 0.98
+}
+
+@inline(always) @overflow(wrap)
+fn Sight.place(s: Sight, x: u64, y: u64) -> u64 { (y * 8 + ROOM) * s.wide + x * 8 + ROOM }
+
+// A square of 8 of each of two pictures: how hard the difference is.
+@inline(always) @overflow(wrap)
+fn hard_rows(a: [u64; 8], b: [u64; 8]) -> i32 {
+    let d: [simd<i16, 16>; 4] = [all16(0); 4]
+    for r in 0u64..4 {
+        d[r] = std.simd.i16x16.widen_u8(std.simd.u64x2.to_u8_bits(std.simd.u64x2.from_array([a[r], a[r + 4]]))) - std.simd.i16x16.widen_u8(std.simd.u64x2.to_u8_bits(std.simd.u64x2.from_array([b[r], b[r + 4]])))
+    }
+    total(hard4(d[0], d[1], d[2], d[3])) / 2
+}
+
+@inline(always) @overflow(wrap)
+fn Sight.rows(s: Sight, at: u64) -> [u64; 8] {
+    let out: [u64; 8] = [0; 8]
+    for r in 0u64..8 { out[r] = std.bytes.load_u64_le(s.p, at + r * s.wide) }
+    out
+}
+
+// The same, half a point away in `x` or `y` when they are odd.
+@inline(always) @overflow(wrap)
+fn Sight.rows_at(s: Sight, at: u64, x: i32, y: i32) -> [u64; 8] {
+    let i = (at.to_i64() + (x >> 1).to_i64() + (y >> 1).to_i64() * s.wide.to_i64()).to_u64()
+    let a = s.rows(i)
+    if (x | y) & 1 == 0 { return a }
+    let j = i + (x & 1).to_u64() + (y & 1).to_u64() * s.wide
+    mean_rows(a, s.rows(j))
+}
+
+@inline(always) @overflow(wrap)
+fn mean_rows(a: [u64; 8], b: [u64; 8]) -> [u64; 8] {
+    let out: [u64; 8] = [0; 8]
+    for r in 0u64..8 { out[r] = (a[r] | b[r]) - (((a[r] ^ b[r]) >> 1) & 0x7f7f7f7f7f7f7f7f) }
+    out
+}
+
+// The cost of a block from its own picture: flat, from above, from the left, or both.
+@overflow(wrap)
+fn Sight.own(s: Sight, x: u64, y: u64) -> u16 {
+    let at = s.place(x, y)
+    let a = s.rows(at)
+    let top = std.bytes.load_u64_le(s.p, at - s.wide)
+    let side: [u64; 8] = [0; 8]
+    let sum: u64 = 8
+    for r in 0u64..8 { let v = s.p[at + r * s.wide - 1].to_u64(); side[r] = v * 0x0101010101010101; sum += v + ((top >> (r * 8)) & 255) }
+    let least = hard_rows(a, [(sum >> 4) * 0x0101010101010101; 8])
+    least = std.num.min(least, hard_rows(a, [top; 8]))
+    least = std.num.min(least, hard_rows(a, side))
+    least = std.num.min(least, hard_rows(a, mean_rows([top; 8], side)))
+    std.num.min(least + 10, 16000).to_u16()
+}
+
+// How far a block is from a place of another picture, whole points.
+@inline(always) @overflow(wrap)
+fn Sight.apart(s: Sight, a: [u64; 8], at: u64, x: i32, y: i32) -> i32 {
+    let i = (at.to_i64() + x.to_i64() + y.to_i64() * s.wide.to_i64()).to_u64()
+    let sum = all16(0)
+    for k in 0u64..4 { sum = sum + gap(std.simd.u64x2.to_u8_bits(std.simd.u64x2.from_array([a[k * 2], a[k * 2 + 1]])), two(s.p, i + k * 2 * s.wide, i + (k * 2 + 1) * s.wide)) }
+    total(sum)
+}
+
+/// Some rows of a link: the blocks of `s` from the picture `o`.
+@overflow(wrap)
+fn linked(s: Sight, o: Sight, from: u64, to: u64, hint: [Move]) -> Link {
+    let w = s.w
+    let out = Link { mv: Vec.with_capacity<Move>(w * (to - from)), cost: Vec.with_capacity<u16>(w * (to - from)), sum: 0 }
+    for y in from..to { for x in 0..w {
+        let at = s.place(x, y)
+        let a = s.rows(at)
+        let (left, right, up, down) = (-(x * 8).to_i32() - 16, ((w - 1 - x) * 8).to_i32() + 15, -(y * 8).to_i32() - 16, ((s.h - 1 - y) * 8).to_i32() + 15)
+        let (bx, by) = (0i32, 0i32)
+        let least = o.apart(a, at, 0, 0)
+        if least > 48 {
+            let n = out.mv.len()
+            let tries: [Move; 4] = [STILL; 4]
+            if x > 0 { tries[0] = out.mv[n - 1] }
+            if y > from { tries[1] = out.mv[n - w]; if x + 1 < w { tries[2] = out.mv[n - w + 1] } }
+            if !hint.is_empty() { tries[3] = hint[y * w + x] }
+            for m in tries {
+                let (mx, my) = (std.num.clamp((m.x >> 1).to_i32(), left, right), std.num.clamp((m.y >> 1).to_i32(), up, down))
+                if (mx == 0 && my == 0) || (mx == bx && my == by) { continue }
+                let c = o.apart(a, at, mx, my)
+                if c < least { least = c; bx = mx; by = my }
+            }
+            let step = if least > 400 { 2i32 } else { 1 }
+            let turns: u64 = 0
+            while turns < 12 {
+                let (cx, cy) = (bx, by)
+                for (kx, ky) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let (mx, my) = (cx + kx * step, cy + ky * step)
+                    if mx < left || mx > right || my < up || my > down { continue }
+                    let c = o.apart(a, at, mx, my)
+                    if c < least { least = c; bx = mx; by = my }
+                }
+                turns += 1
+                if bx == cx && by == cy { if step == 1 { break }; step = 1 }
+            }
+        }
+        let (hx, hy) = (bx * 2, by * 2)
+        let best = hard_rows(a, o.rows_at(at, hx, hy))
+        if best > 40 {
+            let (cx, cy) = (hx, hy)
+            for (kx, ky) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let c = hard_rows(a, o.rows_at(at, cx + kx, cy + ky))
+                if c < best { best = c; hx = cx + kx; hy = cy + ky }
+            }
+        }
+        let cost = std.num.min(best + 4 + (if hx | hy != 0 { 4 } else { 0 }), 16000).to_u16()
+        out.mv.push(Move { x: hx.to_i16(), y: hy.to_i16() })
+        out.cost.push(cost)
+        out.sum += std.num.min(cost, s.alone[y * w + x]).to_u64()
+    } }
+    out
+}
+
+// Some rows of a picture between two others.
+@overflow(wrap)
+fn paired(s: Sight, a: Sight, b: Sight, la: Link, lb: Link, from: u64, to: u64) -> Pair {
+    let w = s.w
+    let out = Pair { cost: Vec.with_capacity<u16>(w * (to - from)), uses: Vec.with_capacity<u8>(w * (to - from)), sum: 0 }
+    for i in from * w..to * w {
+        let (ca, cb) = (la.cost[i], lb.cost[i])
+        let (cost, uses) = if ca <= cb { (ca, 1u8) } else { (cb, 2u8) }
+        if cost > 20 {
+            let at = s.place(i % w, i / w)
+            let (ma, mb) = (la.mv[i], lb.mv[i])
+            let c = (hard_rows(s.rows(at), mean_rows(a.rows_at(at, ma.x.to_i32(), ma.y.to_i32()), b.rows_at(at, mb.x.to_i32(), mb.y.to_i32()))) + 10).to_u16()
+            if c < cost { cost = c; uses = 3 }
+        }
+        if s.alone[i] < cost { cost = s.alone[i]; uses = 0 }
+        out.cost.push(cost)
+        out.uses.push(uses)
+        out.sum += cost.to_u64()
+    }
+    out
+}
+
+/// What was seen, from the last picture written on. The first one is at `sights[0]`.
+pub struct Scout { sights: Vec<Sight> }
+
+fn Scout.at(s: Scout, index: u64) -> u64 { index - s.sights[0].index }
+
+/// Takes one more picture, and looks for it in those before, and for those before in it.
+pub fn Scout.add(mut s: Scout, pic: Picture, index: u64) needs { std.tasks.Tasks } {
+    s.sights.push(Sight.of(pic, index))
+    let n = s.sights.len() - 1
+    if n == 0 { return }
+    let (rows, back) = (s.sights[n].h, std.num.min(n, 4))
+    let part = std.num.max((rows + 3) / 4, 1)
+    // Which, in which, and how far.
+    let asked = Vec.new<(u64, u64, u64)>()
+    for d in 1..back + 1 { asked.push((n, n - d, d)) }
+    for d in 1..std.num.min(back, BETWEEN) + 1 { asked.push((n - d, n, d)) }
+    let sights = s.sights.view_of()
+    let tasks = Vec.new<(u64, u64)>()
+    for k in 0..asked.len() { let y: u64 = 0; while y < rows { tasks.push((k, y)); y += part } }
+    let made = std.tasks.par_map_dynamic(tasks, 1) { t => linked(sights[asked[t.0].0], sights[asked[t.0].1], t.1, std.num.min(t.1 + part, rows), []) }
+    for i in 0..tasks.len() {
+        let (i0, i1, d) = asked[tasks[i].0]
+        let m = std.mem.replace(mut made[i], Link.none())
+        if i1 < i0 { s.sights[i0].back[d - 1].join(m) } else { s.sights[i0].ahead[d - 1].join(m) }
+    }
+    // Those between two that are not further than four from each other.
+    let wanted = Vec.new<(u64, u64)>()
+    for span in 2..back + 1 { for a in 1..span { let y: u64 = 0; while y < rows { wanted.push((span * 8 + a, y)); y += part } } }
+    let seen = s.sights.view_of()
+    let pairs = std.tasks.par_map_dynamic(wanted, 1) { t =>
+        let (a, b) = (t.0 % 8, t.0 / 8 - t.0 % 8)
+        let i = n - b
+        paired(seen[i], seen[i - a], seen[n], seen[i].back[a - 1], seen[i].ahead[b - 1], t.1, std.num.min(t.1 + part, rows))
+    }
+    for i in 0..wanted.len() {
+        let (a, b) = (wanted[i].0 % 8, wanted[i].0 / 8 - wanted[i].0 % 8)
+        let m = std.mem.replace(mut pairs[i], Pair.none())
+        s.sights[n - b].pairs[(a - 1) * 3 + b - 1].join(m)
+    }
+}
+
+fn Link.join(mut l: Link, m: Link) { l.mv.append_copy(m.mv); l.cost.append_copy(m.cost); l.sum += m.sum }
+fn Pair.join(mut l: Pair, m: Pair) { l.cost.append_copy(m.cost); l.uses.append_copy(m.uses); l.sum += m.sum }
+
+/// Is the picture at `k` the first of another scene? Not when it is only a
+/// flash, and the one after looks like the one before.
+fn Scout.cut(s: Scout, k: u64, t: f32) -> bool {
+    let c = s.sights[k]
+    if c.back[0].cost.is_empty() || t > 90.0 { return true }
+    if c.back[0].sum.to_f32() < c.sum.to_f32() * t { return false }
+    for d in 1u64..3 { if k + d < s.sights.len() && s.sights[k + d].back[d].sum * 2 < s.sights[k + d].sum { return false } }
+    true
+}
+
+/// What the next pictures are, from the one after the last written: for each
+/// group, its last one, and whether that one is made alone. `from` is the place
+/// of the last one that others look at, or none at the very beginning.
+pub fn Scout.plan(s: Scout, from: u64, first: bool, age: u64, stride: u64, kn: [f32; 8]) -> Vec<(u64, bool)> {
+    let out = Vec.new<(u64, bool)>()
+    let (at, old, n) = (from, age, s.sights.len())
+    if first { out.push((from, true)); old = 0 }
+    while at + 1 < n {
+        // Until the next picture made alone, the cheapest way to cut what is left.
+        let end = at + 1
+        while end < n && old + (end - at) < stride && (old.to_f32() + (end - at).to_f32() < kn[6] || !s.cut(end, kn[7])) { end += 1 }
+        // `end` stands alone, or is past the last one.
+        let m = end - at
+        let (best, prev) = (Vec.filled<u64>(m, std.u64.MAX / 2), Vec.filled<u64>(m, 0))
+        best[0] = 0
+        for k in 1..m {
+            for d in 1..std.num.min(k, BETWEEN + 1) + 1 {
+                let c = best[k - d] + s.sights[at + k].back[d - 1].sum
+                // Those between are divided more, and nobody looks at them.
+                for b in 1..d { c += (s.sights[at + k - b].pairs[(d - b - 1) * 3 + b - 1].sum.to_f32() * kn[5]).to_u64() }
+                if c < best[k] { best[k] = c; prev[k] = d }
+            }
+        }
+        let (list, k) = (Vec.new<u64>(), m - 1)
+        while k > 0 { list.push(k); k -= prev[k] }
+        for i in 0..list.len() { out.push((at + list[list.len() - 1 - i], false)) }
+        if end < n { out.push((end, true)); old = 0 } else { old += m }
+        at = end
+    }
+    out
+}
+
+/// How much better each block of each picture of the plan is made, for those that will
+/// look at it, in steps of strength. Only for the first picture of the plan: `out`.
+@overflow(wrap)
+pub fn Scout.tree(s: Scout, plan: [(u64, bool)], from: u64) -> Vec<f32> {
+    let (w, h) = (s.sights[0].w, s.sights[0].h)
+    let n = w * h
+    let zero = Vec.filled<f32>(n, 0.0)
+    // What later pictures took from the one being looked at, and from the one before.
+    let (here, before) = (zero.clone(), zero.clone())
+    for i in 0..plan.len() {
+        let k = plan.len() - 1 - i
+        let (at, alone) = plan[k]
+        if k == 0 { break }
+        let last = plan[k - 1].0
+        for j in 0..n { before[j] = 0.0 }
+        if !alone {
+            let d = at - last
+            for b in 1..d {
+                let q = s.sights[at - b]
+                let la = s.sights[at - b].back[d - b - 1]
+                let lb = s.sights[at - b].ahead[b - 1]
+                let pair = s.sights[at - b].pairs[(d - b - 1) * 3 + b - 1]
+                for j in 0..n {
+                    let (own, cost, uses) = (q.alone[j].to_f32(), pair.cost[j].to_f32(), pair.uses[j])
+                    if uses == 0 || cost >= own { continue }
+                    let v = own - cost
+                    let half = if uses == 3 { v * 0.5 } else { v }
+                    if uses & 1 == 1 { given(mut before, w, h, j, la.mv[j], half) }
+                    if uses & 2 == 2 { given(mut here, w, h, j, lb.mv[j], half) }
+                }
+            }
+            let q = s.sights[at]
+            let l = q.back[d - 1]
+            for j in 0..n {
+                let (own, cost) = (q.alone[j].to_f32(), l.cost[j].to_f32())
+                if cost >= own { continue }
+                given(mut before, w, h, j, l.mv[j], (own + here[j]) * (1.0 - cost / own))
+            }
+        }
+        std.mem.swap(mut here, mut before)
+    }
+    let _ = from
+    let q = s.sights[plan[0].0]
+    for j in 0..n { let own = q.alone[j].to_f32(); here[j] = log2_of((own + here[j]) / own) }
+    here
+}
+
+fn log2_of(v: f32) -> f32 { (v.to_f64().ln() * 1.4426950408889634).to_f32() }
+
+// Gives `v` to the blocks that a movement covers, each its share.
+@overflow(wrap)
+fn given(mut out: [f32], w: u64, h: u64, j: u64, m: Move, v: f32) {
+    if m == STILL { out[j] = out[j] + v; return }
+    let (x, y) = ((j % w * 16).to_i32() + m.x.to_i32(), (j / w * 16).to_i32() + m.y.to_i32())
+    let (bx, by, fx, fy) = (x >> 4, y >> 4, x & 15, y & 15)
+    let (wi, hi) = (w.to_i32(), h.to_i32())
+    for (dx, dy, k) in [(0i32, 0i32, (16 - fx) * (16 - fy)), (1, 0, fx * (16 - fy)), (0, 1, (16 - fx) * fy), (1, 1, fx * fy)] {
+        let (cx, cy) = (bx + dx, by + dy)
+        if k > 0 && cx >= 0 && cy >= 0 && cx < wi && cy < hi { let i = (cy * wi + cx).to_u64(); out[i] = out[i] + v * k.to_f32() * 0.00390625 }
+    }
+}
+
+/// Forgets what nobody will look at again: all before `index`.
+pub fn Scout.forget(mut s: Scout, index: u64) { while !s.sights.is_empty() && s.sights[0].index < index { let _ = s.sights.try_remove(0) } }
+
+/// What the picture `k`, between `a` and `b`, costs.
+pub fn Scout.between_cost(s: Scout, a: u64, b: u64, k: u64) -> f64 { s.sights[k].pairs[(k - a - 1) * 3 + b - k - 1].sum.to_f64() }

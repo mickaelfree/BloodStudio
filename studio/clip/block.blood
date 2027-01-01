@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One block of 16: which of all the ways to write it costs least, for what it loses.
+namespace clip
+
+/// A band of a picture, and the room to make it.
+pub struct Job {
+    /// Which picture, and the first row of blocks.
+    shot: u64, top: u64, look: Look, names: Names,
+    g: Grid, s: Sheet, pen: Pen, tally: Tally, bits: Bits, unit: Vec<u8>,
+    /// The block asked for.
+    a: [u8; 256], c: [u8; 128],
+    canvas: Canvas,
+    /// Guesses, and what they become.
+    guess: [u8; 256], guess2: [u8; 128], room: [u8; 256], room2: [u8; 128], other: [u8; 256], other2: [u8; 128], straight: [u8; 256], straight2: [u8; 128],
+    best: Draft, trial: Draft,
+    /// Blocks made only from this picture, and bits by kind of use.
+    fresh: u64,
+    fast: bool,
+}
+
+pub fn Job.new(w: u64, h: u64, top: u64) -> Job {
+    Job {
+        shot: 0, top, look: Look { first: true, qp: 26 }, names: Names { of: [[0; 4]; 2], both: false },
+        g: Grid.new(w, h), s: Sheet { w: w * 16, light: Vec.filled<u8>(w * h * 256, 0), tint: Vec.filled<u8>(w * h * 128, 0) },
+        pen: Pen.new(), tally: Tally.new(), bits: Bits.new(), unit: Vec.new<u8>(),
+        a: [0; 256], c: [0; 128], canvas: Canvas.new(),
+        guess: [0; 256], guess2: [0; 128], room: [0; 256], room2: [0; 128], other: [0; 256], other2: [0; 128], straight: [0; 256], straight2: [0; 128],
+        best: Draft.new(), trial: Draft.new(), fresh: 0, fast: false,
+    }
+}
+
+// What a choice costs: what it loses, and its bits.
+@overflow(wrap)
+fn worth_of(wrong: i32, bits256: u32, qp: u64) -> i64 { wrong.to_i64() + ((bits256.to_i64() * DEAR[qp].to_i64()) >> 14) }
+
+// Says the block to nobody, to know its bits.
+@overflow(wrap)
+fn Job.price(mut j: Job, x: u64, y: u64, s: Said, trial: bool) -> u32 {
+    j.tally.state = j.pen.state
+    j.tally.sum = 0
+    if !j.look.first { skip(j.g, mut j.tally, x, y, j.look.both, false) }
+    say(mut j.g, mut j.tally, x, y, j.look, s, if trial { j.trial.n } else { j.best.n })
+    j.tally.sum
+}
+
+/// Writes the band.
+pub fn Job.make(mut j: Job, src: Picture, past: [Past], qps: [u8]) {
+    j.bits.start(j.look, j.top * j.g.w)
+    j.pen.begin(j.bits.out, if j.look.first { 0 } else { 1 }, j.look.qp)
+    j.g.strength = j.look.qp.to_u8()
+    j.g.stepped = false
+    j.fresh = 0
+    let w = src.w
+    for y in 0..j.g.h { for x in 0..j.g.w {
+        let (at, to) = ((j.top + y) * 16 * w + x * 16, (j.top + y) * 8 * w + x * 16)
+        for r in 0u64..16 { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(src.light, at + r * w), mut j.a, r * 16) }
+        for r in 0u64..8 { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(src.tint, to + r * w), mut j.c, r * 16) }
+        let qp = qps[(j.top + y) * j.g.w + x].to_u64()
+        if j.look.first { j.inner(x, y, qp, std.i64.MAX) } else if j.look.both { j.between(past, x, y, qp) } else { j.onward(past, x, y, qp) }
+        j.pen.stop(y + 1 == j.g.h && x + 1 == j.g.w)
+    } }
+    j.unit = unit(if j.look.first { 0x65 } else if j.look.kept { 0x41 } else { 0x01 }, j.pen.data)
+}
+
+// The block is decided: it is written, and its points are put in their place.
+@overflow(wrap)
+fn Job.keep(mut j: Job, x: u64, y: u64, s: Said) {
+    let both = j.look.both
+    if !j.look.first { skip(j.g, mut j.pen, x, y, both, s.kind == SKIPPED) }
+    if s.kind != SKIPPED { say(mut j.g, mut j.pen, x, y, j.look, s, j.best.n) }
+    j.g.note(x, y, s, j.best.n)
+    if s.kind >= FINE { j.fresh += 1 }
+    let w = j.s.w
+    let (at, to) = (y * 16 * w + x * 16, y * 8 * w + x * 16)
+    for r in 0u64..16 { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(j.best.light, r * 16), mut j.s.light, at + r * w) }
+    for r in 0u64..8 { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(j.best.tint, r * 16), mut j.s.tint, to + r * w) }
+}
+
+// ---- From this picture alone ----
+
+// The best of the four guesses of the whole block, left in `other`.
+@overflow(wrap)
+fn Job.flat(mut j: Job, heavy: i32) -> (i32, u64) {
+    let (least, pick) = (std.i32.MAX, 2u64)
+    for way in 0u64..4 {
+        if !j.canvas.whole(way, mut j.room) { continue }
+        let c = hard16(j.a, j.room) + heavy
+        if c < least { least = c; pick = way; j.other = j.room }
+    }
+    (least, pick)
+}
+
+// The colours' best guess, in `guess2`, and its way.
+@overflow(wrap)
+fn Job.own_tint(mut j: Job, x: u64, y: u64, heavy: i32) -> u64 {
+    let rim = Rim2.take(j.s.tint, j.s.w, x, y)
+    let (least, pick) = (std.i32.MAX, 0u64)
+    for way in 0u64..4 {
+        if !rim.guess(way, mut j.room2) { continue }
+        let c = hard_tint(j.c, j.room2) + ((heavy * (if way == 0 { 2i32 } else if way == 1 { 6 } else { 10 })) >> 3)
+        if c < least { least = c; pick = way; j.guess2 = j.room2 }
+    }
+    pick
+}
+
+// Guesses each square of 4 from the finished ones, and finishes it at once, in
+// the trial. Says its cost in difference, or stops over `limit`.
+@overflow(wrap)
+fn Job.fine(mut j: Job, x: u64, y: u64, qp: u64, heavy: i32, limit: i32, mut s: Said) -> i32 {
+    let cost = heavy * 6
+    let base = j.g.at(x, y)
+    j.trial.pattern = 0
+    j.trial.wrong = 0
+    for k in 0u64..16 {
+        let (cx, cy) = (COL[k].to_u64(), ROW[k].to_u64())
+        let place = base + cy * j.g.wide + cx
+        let hope = j.g.expected(place).to_u64()
+        let (rim, left, top) = j.canvas.rim(k)
+        let i = cy * 64 + cx * 4
+        let asked = four(j.a, i, 16)
+        let (least, pick, guess) = (std.i32.MAX, 2u64, std.simd.u8x16.splat(0))
+        for way in 0u64..9 {
+            if !allowed(way, left, top) { continue }
+            let g = rim.guess(way)
+            let c = hard_four(asked, g) + (if way == hope { heavy >> 2 } else { heavy })
+            if c < least { least = c; pick = way; guess = g }
+        }
+        cost += least
+        if cost >= limit { return cost }
+        s.ways[k] = pick.to_u8()
+        j.g.way[place] = pick.to_u8()
+        let t = kept4(forth4(asked, guess), qp, true, false, mut j.trial.n, k)
+        let done = guess
+        if j.trial.n.some[k] != 0 { j.trial.pattern = j.trial.pattern | (1u64 << (k >> 2)); done = back4(t, guess) }
+        let p = std.simd.u32x4.to_array(std.simd.u32x4.from_u8_bits(done))
+        let d = std.simd.i16x16.widen_u8(asked) - std.simd.i16x16.widen_u8(done)
+        j.trial.wrong += std.simd.i32x8.reduce_add(std.simd.i16x16.madd(d, d))
+        for r in 0u64..4 {
+            std.bytes.store_u32_le_slice(mut j.canvas.p, HOME + (cy * 4 + r) * 32 + cx * 4, p[r])
+            std.bytes.store_u32_le_slice(mut j.trial.light, i + r * 16, p[r])
+        }
+    }
+    cost
+}
+
+// The same by squares of 8.
+@overflow(wrap)
+fn Job.large(mut j: Job, x: u64, y: u64, qp: u64, heavy: i32, limit: i32, mut s: Said) -> i32 {
+    let cost = heavy * 2
+    let base = j.g.at(x, y)
+    let whole = Draft.new()
+    for q in 0u64..4 {
+        let (cx, cy) = ((q & 1) * 2, (q >> 1) * 2)
+        let place = base + cy * j.g.wide + cx
+        let hope = j.g.expected(place).to_u64()
+        let (rim, mean, left, top) = j.canvas.rim8(q)
+        let i = cy * 64 + cx * 4
+        let (least, pick) = (std.i32.MAX, 2u64)
+        for way in 0u64..9 {
+            if !allowed(way, left, top) { continue }
+            guess8(rim, mean, way, mut j.room, i)
+            let c = hard8(j.a, j.room, i) + (if way == hope { heavy >> 2 } else { heavy })
+            if c < least { least = c; pick = way }
+        }
+        cost += least
+        if cost >= limit { return cost }
+        for k in q * 4..q * 4 + 4 { s.ways[k] = pick.to_u8() }
+        fill4(mut j.g.way, place, j.g.wide, 2, 2, pick.to_u8())
+        // Everywhere else the guess is exact: only this square is made.
+        j.room = j.a
+        guess8(rim, mean, pick, mut j.room, i)
+        j.trial.lights(j.a, j.room, qp, true, true)
+        whole.pattern = whole.pattern | (j.trial.pattern & (1u64 << q))
+        whole.n.some[q * 4] = j.trial.n.some[q * 4]
+        for k in q * 64..q * 64 + 64 { whole.n.v[k] = j.trial.n.v[k] }
+        for r in 0u64..8 {
+            let v = std.bytes.load_u64_le(j.trial.light, i + r * 16)
+            std.bytes.store_u64_le_slice(mut whole.light, i + r * 16, v)
+            std.bytes.store_u64_le_slice(mut j.canvas.p, HOME + (cy * 4 + r) * 32 + cx * 4, v)
+        }
+    }
+    j.trial.n = whole.n
+    for q in 0u64..4 { for k in 1u64..4 { j.trial.n.some[q * 4 + k] = 0 } }
+    j.trial.pattern = whole.pattern
+    j.trial.light = whole.light
+    j.trial.wrong = square16(j.a, j.trial.light, 16)
+    cost
+}
+
+// Puts the trial in the place of the best, when it costs less.
+fn Job.better(mut j: Job, cost: i64, mut least: i64) -> bool { if cost < least { least = cost; std.mem.swap(mut j.best, mut j.trial); true } else { false } }
+
+// A block from this picture alone: whole, in squares of 8 or of 4. It is kept
+// when it costs less than `limit`. Says whether it was.
+@overflow(wrap)
+fn Job.inner(mut j: Job, x: u64, y: u64, qp: u64, limit: i64) -> bool {
+    let heavy = HEAVY[qp]
+    j.canvas.take(j.s.light, j.s.w, x, y, j.g.w)
+    let tint = j.own_tint(x, y, heavy)
+    let (flat, way) = j.flat(heavy)
+    let (least, won) = (limit, Said { kind: FLAT })
+    j.trial.tints(j.c, j.guess2, tint_qp(qp), true)
+    let (tints, level, wrong2, numbers2) = (j.trial.tint, j.trial.level, j.trial.wrong2, j.trial.n)
+    let base = Said { kind: FLAT, tint, level, qp: qp.to_u8() }
+    for kind in [FLAT, BIG, FINE] {
+        let s = Said { kind, ..base }
+        if kind == FLAT { s.way = way; j.trial.whole(j.a, j.other, qp) }
+        else if kind == BIG { s.big = true; if j.large(x, y, qp, heavy, flat + flat / 4, mut s) >= flat + flat / 4 { continue } }
+        else if j.fine(x, y, qp, heavy, flat + flat / 8, mut s) >= flat + flat / 8 { continue }
+        s.pattern = j.trial.pattern
+        j.trial.tint = tints; j.trial.level = level; j.trial.wrong2 = wrong2
+        for k in 16u64..24 { j.trial.n.some[k] = numbers2.some[k] }
+        j.trial.n.some[25] = numbers2.some[25]; j.trial.n.some[26] = numbers2.some[26]
+        for k in TINTS..DC { j.trial.n.v[k] = numbers2.v[k] }
+        for k in DC2..DC2 + 8 { j.trial.n.v[k] = numbers2.v[k] }
+        let c = worth_of(j.trial.wrong + wrong2, j.price(x, y, s, true), qp)
+        if j.better(c, mut least) { won = s }
+    }
+    if least == limit { return false }
+    j.keep(x, y, won)
+    true
+}
+
+// ---- From pictures before ----
+
+// Draws a piece of the guess from the picture `who` of the list `l`, colours too.
+@overflow(wrap)
+fn draw(p: Past, x: u64, y: u64, q: Piece, m: Move, mut light: [u8; 256], mut tint: [u8; 128]) {
+    let (px, py) = ((x * 64 + q.x * 32).to_i32() + m.x.to_i32(), (y * 64 + q.y * 32).to_i32() + m.y.to_i32())
+    p.block(px, py, q.w * 8, q.h * 8, mut light, q.y * 128 + q.x * 8)
+    p.tint_block(px, py, q.w * 8, q.h * 4, mut tint, q.y * 64 + q.x * 8)
+}
+
+// The guess of a block that moves, in `guess` and `guess2`.
+@overflow(wrap)
+fn Job.drawn(mut j: Job, past: [Past], x: u64, y: u64, s: Said) {
+    for i in 0..PIECES[s.cut] {
+        let q = CUTS[s.cut][i]
+        let (k, k2) = (q.y * 128 + q.x * 8, q.y * 64 + q.x * 8)
+        if s.uses[i] == 0 {
+            for r in 0u64..8 { std.bytes.store_u64_le_slice(mut j.guess, k + r * 16, std.bytes.load_u64_le(j.straight, k + r * 16)) }
+            for r in 0u64..4 { std.bytes.store_u64_le_slice(mut j.guess2, k2 + r * 16, std.bytes.load_u64_le(j.straight2, k2 + r * 16)) }
+            continue
+        }
+        let l: u64 = if s.uses[i] & 1 == 1 { 0 } else { 1 }
+        draw(past[j.look.lists[l][s.who[l][i].to_u64()].to_u64()], x, j.top + y, q, s.mv[l][i], mut j.guess, mut j.guess2)
+        if s.uses[i] == 3 {
+            draw(past[j.look.lists[1][s.who[1][i].to_u64()].to_u64()], x, j.top + y, q, s.mv[1][i], mut j.other, mut j.other2)
+            let share = j.look.share[s.who[0][i].to_u64()]
+            mix(mut j.guess, j.other, k, q.w * 8, q.h * 8, share)
+            mix(mut j.guess2, j.other2, k2, q.w * 8, q.h * 4, share)
+        }
+    }
+}
+
+// Bits to say which picture, in quarters.
+fn who_bits(who: u64, count: u64) -> i32 { if count == 1 { 0 } else if who == 0 { 2 } else { 4 + 4 * who.to_i32() } }
+
+@overflow(wrap)
+fn Job.quest(j: Job, past: [Past], l: u64, who: u64, x: u64, y: u64, q: Piece, heavy: i32) -> Quest {
+    Quest {
+        i: q.y * 128 + q.x * 8, w: q.w * 8, h: q.h * 8, px: (x * 64 + q.x * 32).to_i32(), py: ((j.top + y) * 64 + q.y * 32).to_i32(),
+        reach: Reach.of(past[0].w, past[0].h, x, j.top + y), heavy, hope: j.g.hope(l, x, y, q, who.to_i8()),
+    }
+}
+
+// The whole block, from each picture of a list. `all` keeps what each gave.
+@overflow(wrap)
+fn Job.whole_moves(mut j: Job, past: [Past], l: u64, x: u64, y: u64, heavy: i32, mut all: [Found; 4]) -> u64 {
+    let (k, wide) = (j.g.at(x, y), j.g.wide)
+    let best: u64 = 0
+    for who in 0..j.look.count[l] {
+        let p = past[j.look.lists[l][who].to_u64()]
+        let q = j.quest(past, l, who, x, y, CUTS[0][0], heavy)
+        let starts: [Move; 7] = [q.hope, STILL, STILL, STILL, STILL, STILL, STILL]
+        let n: u64 = 2
+        for at in [k - 1, k - wide, k - wide + 4] { if j.g.who[l][at] >= 0 { starts[n] = j.g.mv[l][at]; n += 1 } }
+        // What moved by this much since the last picture moved more since the one before.
+        if who > 0 && l == 0 { let m = all[0].at; let (a, b) = (j.far(past, 0), j.far(past, who)); starts[n] = Move { x: (m.x.to_i32() * b / a).to_i16(), y: (m.y.to_i32() * b / a).to_i16() }; n += 1 }
+        let f = q.walk(j.a, p, starts, n, if j.fast { 4 } else { 12 })
+        if who > 0 && f.cost > all[best].cost * 2 { all[who] = Found { at: f.at, cost: std.i32.MAX / 4 }; continue }
+        let g = q.polish(j.a, p, f.at, mut j.room, 2, 2)
+        all[who] = Found { at: g.at, cost: g.cost + ((who_bits(who, j.look.count[l]) * heavy) >> 4) }
+        if all[who].cost < all[best].cost { best = who }
+        if all[best].cost < 24 * heavy { for w in who + 1..4 { all[w] = Found { at: STILL, cost: std.i32.MAX / 4 } }; break }
+    }
+    best
+}
+
+// How many pictures away, doubled.
+@overflow(wrap)
+fn Job.far(j: Job, past: [Past], who: u64) -> i32 { std.num.max((j.look.place.to_i32() - past[j.look.lists[0][who].to_u64()].place.to_i32()).abs(), 1) }
+
+// Tries the block that moves as `s` says, with both transforms. The guess is
+// drawn, and the colours are made once.
+@overflow(wrap)
+fn Job.try_moves(mut j: Job, x: u64, y: u64, qp: u64, asked: Said, mut least: i64, mut won: Said) {
+    let s = asked
+    j.trial.tints(j.c, j.guess2, tint_qp(qp), false)
+    s.level = j.trial.level
+    s.qp = qp.to_u8()
+    let big = hard_big(j.a, j.guess) < hard16(j.a, j.guess)
+    let (tint, level, wrong2, n) = (j.trial.tint, j.trial.level, j.trial.wrong2, j.trial.n)
+    for round in 0u64..2 {
+        s.big = (round == 0) == big
+        if round == 1 {
+            // The other transform, when the first had something to add.
+            if s.pattern == 0 || j.fast { break }
+            j.trial.tint = tint; j.trial.level = level; j.trial.wrong2 = wrong2
+            j.trial.n = n
+        }
+        j.trial.lights(j.a, j.guess, qp, s.big, false)
+        s.pattern = j.trial.pattern
+        if s.pattern == 0 { s.big = false }
+        let c = worth_of(j.trial.wrong + wrong2, j.price(x, y, s, true), qp)
+        if j.better(c, mut least) { won = s }
+    }
+}
+
+/// A block of a picture that looks back.
+@overflow(wrap)
+fn Job.onward(mut j: Job, past: [Past], x: u64, y: u64, qp: u64) {
+    let heavy = HEAVY[qp]
+    let all16 = CUTS[0][0]
+    let quiet = j.g.quiet(x, y)
+    let reach = Reach.of(past[0].w, past[0].h, x, j.top + y)
+    let (least, won) = (std.i64.MAX, Said { kind: MOVED, qp: qp.to_u8() })
+    let nothing = Said { kind: SKIPPED }
+    if reach.has(quiet.x.to_i32(), quiet.y.to_i32()) {
+        draw(past[j.look.lists[0][0].to_u64()], x, j.top + y, all16, quiet, mut j.guess, mut j.guess2)
+        if j.nothing_to_add(qp) { j.g.set(0, x, y, all16, 0, quiet); j.keep(x, y, nothing); return }
+        // What it costs not to write it.
+        j.best.light = j.guess; j.best.tint = j.guess2
+        least = worth_of(square16(j.a, j.guess, 16) + square16(j.c, j.guess2, 8), 128, qp)
+        won = nothing
+    }
+    let all: [Found; 4] = [Found { at: STILL, cost: std.i32.MAX / 4 }; 4]
+    let who = j.whole_moves(past, 0, x, y, heavy, mut all)
+    let s = Said { kind: MOVED }
+    s.who[0] = [who.to_i8(); 4]
+    s.mv[0] = [all[who].at; 4]
+    let cost = all[who].cost
+    if cost > 40 * heavy { s = j.cut_up(past, x, y, heavy, all, s, mut cost) }
+    j.drawn(past, x, y, s)
+    j.try_moves(x, y, qp, s, mut least, mut won)
+    // A new thing is better made from this picture.
+    if cost > 6 * heavy && j.own_look(x, y, heavy) < cost + cost / 4 { if j.inner(x, y, qp, least) { return } }
+    if won.kind == SKIPPED { j.g.set(0, x, y, all16, 0, quiet) }
+    j.keep(x, y, won)
+}
+
+// A first look at what the block would cost from this picture alone.
+@overflow(wrap)
+fn Job.own_look(mut j: Job, x: u64, y: u64, heavy: i32) -> i32 {
+    j.canvas.take(j.s.light, j.s.w, x, y, j.g.w)
+    let (c, _) = j.flat(heavy)
+    // Small squares usually do better.
+    c - c / 4
+}
+
+// Is the guess so close that there is nothing to add? Then it is the best.
+@overflow(wrap)
+fn Job.nothing_to_add(mut j: Job, qp: u64) -> bool {
+    // No number can come out of differences this small; and it cannot be when they are big.
+    let wrong = square16(j.a, j.guess, 16)
+    let step = DEAR[qp]
+    if wrong > step / 8 { return false }
+    j.best.tints(j.c, j.guess2, tint_qp(qp), false)
+    if j.best.level != 0 { return false }
+    j.best.lights(j.a, j.guess, qp, false, false)
+    j.best.pattern == 0
+}
+
+// Four squares, then two halves, whose movements start from those of the squares.
+@overflow(wrap)
+fn Job.cut_up(mut j: Job, past: [Past], x: u64, y: u64, heavy: i32, all: [Found; 4], whole: Said, mut cost: i32) -> Said {
+    let out = whole
+    let four = whole
+    for cut in [3u64, 1, 2] {
+        let s = whole
+        s.cut = cut
+        let sum = ((if cut == 3 { 20i32 } else { 8 }) * heavy) >> 4
+        for i in 0..PIECES[cut] {
+            let piece = CUTS[cut][i]
+            let near = Found { at: STILL, cost: std.i32.MAX }
+            let (a, b) = if cut == 1 { (i * 2, i * 2 + 1) } else if cut == 2 { (i, i + 2) } else { (0u64, 0u64) }
+            for who in 0..j.look.count[0] {
+                if cut == 3 { if all[who].cost >= std.i32.MAX / 4 { continue } } else if four.who[0][a] != who.to_i8() && four.who[0][b] != who.to_i8() { continue }
+                let q = j.quest(past, 0, who, x, y, piece, heavy)
+                let p = past[j.look.lists[0][who].to_u64()]
+                let more = (who_bits(who, j.look.count[0]) * heavy) >> 4
+                let f = if cut == 3 {
+                    let w = q.walk(j.a, p, [all[who].at, q.hope], 2, 2)
+                    if w.cost > near.cost { continue }
+                    q.polish(j.a, p, w.at, mut j.room, 1, 1)
+                } else if four.who[0][a] != who.to_i8() { q.polish(j.a, p, four.mv[0][b], mut j.room, 1, 1) }
+                else {
+                    let f = q.polish(j.a, p, four.mv[0][a], mut j.room, 1, 1)
+                    if four.who[0][b] == who.to_i8() && four.mv[0][b] != four.mv[0][a] { let g = q.polish(j.a, p, four.mv[0][b], mut j.room, 1, 1); if g.cost < f.cost { g } else { f } } else { f }
+                }
+                if f.cost + more < near.cost { near = Found { at: f.at, cost: f.cost + more }; s.who[0][i] = who.to_i8(); s.mv[0][i] = f.at }
+            }
+            sum += near.cost
+            j.g.set(0, x, y, piece, s.who[0][i], s.mv[0][i])
+            if sum >= cost && cut != 3 { break }
+        }
+        if cut == 3 { four = s }
+        if sum < cost { cost = sum; out = s }
+    }
+    out
+}
+
+// ---- Between two pictures ----
+
+// Where the block goes when it says nothing: as its neighbours, unless the
+// picture after did not move there. Fills the grid, and draws it in `straight`.
+@overflow(wrap)
+fn Job.as_neighbours(mut j: Job, past: [Past], x: u64, y: u64) -> (Said, bool) {
+    let k = j.g.at(x, y)
+    let s = Said { kind: STRAIGHT, cut: 3, uses: [0; 4] }
+    let (who, mv): ([i8; 2], [Move; 2]) = ([-1; 2], [STILL; 2])
+    for l in 0u64..2 {
+        let (a, b, c) = (k - 1, k - j.g.wide, j.g.third(l, k, CUTS[0][0]))
+        let w: i8 = 127
+        for i in [a, b, c] { let v = j.g.who[l][i]; if v >= 0 && v < w { w = v } }
+        if w < 127 { who[l] = w; mv[l] = j.g.between(l, a, b, c, w) }
+    }
+    if who[0] < 0 && who[1] < 0 { who = [0, 0] }
+    let uses: u8 = (if who[0] >= 0 { 1 } else { 0 }) + (if who[1] >= 0 { 2 } else { 0 })
+    let calm = past[j.look.lists[1][0].to_u64()].calm.view_of()
+    let at = (j.top + y) * 2 * j.g.w * 2 + x * 2
+    let moving = (who[0] == 0 && mv[0] != STILL) || (who[1] == 0 && mv[1] != STILL)
+    let many = false
+    for q in 0u64..4 {
+        let still = moving && calm[at + (q >> 1) * j.g.w * 2 + (q & 1)] != 0
+        if still { many = true }
+        s.uses[q] = uses
+        for l in 0u64..2 { s.who[l][q] = who[l]; s.mv[l][q] = if who[l] < 0 || (still && who[l] == 0) { STILL } else { mv[l] } }
+    }
+    let reach = Reach.of(past[0].w, past[0].h, x, j.top + y)
+    for l in 0u64..2 { if who[l] >= 0 && !reach.has(mv[l].x.to_i32(), mv[l].y.to_i32()) { return (s, false) } }
+    if !many { s.cut = 0 }
+    let as_moved = Said { kind: MOVED, ..s }
+    j.drawn(past, x, y, as_moved)
+    j.straight = j.guess; j.straight2 = j.guess2
+    (s, true)
+}
+
+fn Job.set_all(mut j: Job, x: u64, y: u64, s: Said, only: u64) {
+    for i in 0..PIECES[s.cut] { if (only >> i) & 1 == 1 { for l in 0u64..2 { j.g.set(l, x, y, CUTS[s.cut][i], if (s.uses[i] >> l.to_u8()) & 1 == 1 { s.who[l][i] } else { INSIDE }, s.mv[l][i]) } } }
+}
+
+/// A block between two pictures.
+@overflow(wrap)
+fn Job.between(mut j: Job, past: [Past], x: u64, y: u64, qp: u64) {
+    let heavy = HEAVY[qp]
+    let (given, good) = j.as_neighbours(past, x, y)
+    let (least, won) = (std.i64.MAX, Said { kind: MOVED, qp: qp.to_u8() })
+    let nothing = Said { kind: SKIPPED }
+    let plain = std.i32.MAX / 4
+    if good {
+        if j.nothing_to_add(qp) { j.set_all(x, y, given, 15); j.keep(x, y, nothing); return }
+        j.best.light = j.guess; j.best.tint = j.guess2
+        least = worth_of(square16(j.a, j.guess, 16) + square16(j.c, j.guess2, 8), 128, qp)
+        won = nothing
+        plain = hard16(j.a, j.straight) + (heavy >> 2)
+    }
+    let (s, cost) = j.two_sides(past, x, y, heavy, given, good, plain)
+    if good && plain <= cost + cost / 8 {
+        j.set_all(x, y, given, 15)
+        j.guess = j.straight; j.guess2 = j.straight2
+        j.try_moves(x, y, qp, Said { kind: STRAIGHT }, mut least, mut won)
+    }
+    if cost < plain + plain / 8 {
+        // Squares that go as their neighbours do are put first.
+        if s.cut == 3 { for i in 0u64..4 { if s.uses[i] == 0 { for l in 0u64..2 { let k = if given.cut == 0 { 0 } else { i }; j.g.set(l, x, y, CUTS[3][i], if given.who[l][k] >= 0 { given.who[l][k] } else { INSIDE }, given.mv[l][k]) } } } }
+        j.drawn(past, x, y, s)
+        j.try_moves(x, y, qp, s, mut least, mut won)
+    }
+    let close = std.num.min(cost, plain)
+    if close > 12 * heavy && j.own_look(x, y, heavy) < close { if j.inner(x, y, qp, least) { return } }
+    if won.kind != MOVED { j.set_all(x, y, given, 15) }
+    else if won.cut == 3 { for i in 0u64..4 { if won.uses[i] == 0 { for l in 0u64..2 { let k = if given.cut == 0 { 0 } else { i }; j.g.set(l, x, y, CUTS[3][i], if given.who[l][k] >= 0 { given.who[l][k] } else { INSIDE }, given.mv[l][k]) } } } }
+    j.keep(x, y, won)
+}
+
+// How hard the mix of two guesses is, for a piece. The first is in `room`, the second in `other`.
+@overflow(wrap)
+fn Job.mixed_cost(mut j: Job, past: [Past], x: u64, y: u64, q: Piece, who: [i8; 2], mv: [Move; 2]) -> i32 {
+    let (px, py, i) = ((x * 64 + q.x * 32).to_i32(), ((j.top + y) * 64 + q.y * 32).to_i32(), q.y * 128 + q.x * 8)
+    past[j.look.lists[0][who[0].to_u64()].to_u64()].block(px + mv[0].x.to_i32(), py + mv[0].y.to_i32(), q.w * 8, q.h * 8, mut j.room, i)
+    past[j.look.lists[1][who[1].to_u64()].to_u64()].block(px + mv[1].x.to_i32(), py + mv[1].y.to_i32(), q.w * 8, q.h * 8, mut j.other, i)
+    mix(mut j.room, j.other, i, q.w * 8, q.h * 8, j.look.share[who[0].to_u64()])
+    hard_piece(j.a, j.room, i, q.w * 8, q.h * 8)
+}
+
+// The best way to say where the block comes from, and its cost.
+@overflow(wrap)
+fn Job.two_sides(mut j: Job, past: [Past], x: u64, y: u64, heavy: i32, given: Said, good: bool, plain: i32) -> (Said, i32) {
+    let none = Found { at: STILL, cost: std.i32.MAX / 4 }
+    let all: [[Found; 4]; 2] = [[none; 4]; 2]
+    let who: [u64; 2] = [0; 2]
+    for l in 0u64..2 { who[l] = j.whole_moves(past, l, x, y, heavy, mut all[l]) }
+    let (f0, f1) = (all[0][who[0]], all[1][who[1]])
+    let s = Said { kind: MOVED }
+    s.who = [[who[0].to_i8(); 4], [who[1].to_i8(); 4]]
+    s.mv = [[f0.at; 4], [f1.at; 4]]
+    // One side takes three bits, both take six.
+    let (one, two) = ((12 * heavy) >> 4, (22 * heavy) >> 4)
+    let cost = std.num.min(f0.cost, f1.cost) + one
+    s.uses = if f0.cost <= f1.cost { [1; 4] } else { [2; 4] }
+    let spoken: [i32; 2] = [0; 2]
+    for l in 0u64..2 { let h = j.g.hope(l, x, y, CUTS[0][0], who[l].to_i8()); spoken[l] = ((bits_of(all[l][who[l]].at.x.to_i32(), all[l][who[l]].at.y.to_i32(), h) + who_bits(who[l], j.look.count[l])) * heavy) >> 4 }
+    let c = j.mixed_cost(past, x, y, CUTS[0][0], [s.who[0][0], s.who[1][0]], [f0.at, f1.at]) + spoken[0] + spoken[1] + two
+    if c < cost { cost = c; s.uses = [3; 4] }
+    if std.num.min(cost, plain) < 40 * heavy { return (s, cost) }
+    // Four squares: each as its neighbours go, from one side, or from both.
+    let four = s
+    four.cut = 3
+    let sum = (24 * heavy) >> 4
+    for i in 0u64..4 {
+        let q = CUTS[3][i]
+        let at = q.y * 128 + q.x * 8
+        let near = std.i32.MAX
+        if good { near = hard8(j.a, j.straight, at) + (heavy >> 2); four.uses[i] = 0 }
+        let got: [Found; 2] = [none; 2]
+        for l in 0u64..2 {
+            let p = past[j.look.lists[l][who[l]].to_u64()]
+            let quest = j.quest(past, l, who[l], x, y, q, heavy)
+            let w = quest.walk(j.a, p, [all[l][who[l]].at, quest.hope], 2, 1)
+            got[l] = quest.polish(j.a, p, w.at, mut j.room, 1, 1)
+            four.mv[l][i] = got[l].at
+            let c = got[l].cost + ((12 * heavy + who_bits(who[l], j.look.count[l]) * heavy) >> 4)
+            if c < near { near = c; four.uses[i] = 1u8 << l.to_u8() }
+        }
+        let told = (bits_of(got[0].at.x.to_i32(), got[0].at.y.to_i32(), j.g.hope(0, x, y, q, who[0].to_i8())) + bits_of(got[1].at.x.to_i32(), got[1].at.y.to_i32(), j.g.hope(1, x, y, q, who[1].to_i8())) + 20) * heavy
+        let c = j.mixed_cost(past, x, y, q, [s.who[0][0], s.who[1][0]], [got[0].at, got[1].at]) + (told >> 4)
+        if c < near { near = c; four.uses[i] = 3 }
+        sum += near
+        for l in 0u64..2 {
+            let k = if given.cut == 0 { 0 } else { i }
+            if four.uses[i] == 0 { j.g.set(l, x, y, q, if given.who[l][k] >= 0 { given.who[l][k] } else { INSIDE }, given.mv[l][k]) }
+            else if (four.uses[i] >> l.to_u8()) & 1 == 1 { j.g.set(l, x, y, q, four.who[l][i], four.mv[l][i]) } else { j.g.set(l, x, y, q, INSIDE, STILL) }
+        }
+    }
+    let out = s
+    if sum < cost { cost = sum; out = four }
+    // Two halves, from the movements of the squares.
+    for cut in [1u64, 2] {
+        let h = s
+        h.cut = cut
+        let sum = (24 * heavy) >> 4
+        for i in 0u64..2 {
+            let q = CUTS[cut][i]
+            let (a, b) = if cut == 1 { (i * 2, i * 2 + 1) } else { (i, i + 2) }
+            let near = std.i32.MAX
+            let got: [Found; 2] = [none; 2]
+            let told: i32 = 0
+            for l in 0u64..2 {
+                let p = past[j.look.lists[l][who[l]].to_u64()]
+                let quest = j.quest(past, l, who[l], x, y, q, heavy)
+                let f = quest.polish(j.a, p, four.mv[l][a], mut j.room, 0, 1)
+                if four.mv[l][b] != four.mv[l][a] { let g = quest.polish(j.a, p, four.mv[l][b], mut j.room, 0, 1); if g.cost < f.cost { f = g } }
+                got[l] = f
+                h.mv[l][i] = f.at
+                let w = who_bits(who[l], j.look.count[l])
+                told += ((bits_of(f.at.x.to_i32(), f.at.y.to_i32(), quest.hope) + w) * heavy) >> 4
+                if f.cost + ((w * heavy) >> 4) < near { near = f.cost + ((w * heavy) >> 4); h.uses[i] = 1u8 << l.to_u8() }
+            }
+            let c = j.mixed_cost(past, x, y, q, [s.who[0][0], s.who[1][0]], [got[0].at, got[1].at]) + told + (heavy >> 2)
+            if c < near { near = c; h.uses[i] = 3 }
+            sum += near
+            for l in 0u64..2 { if (h.uses[i] >> l.to_u8()) & 1 == 1 { j.g.set(l, x, y, q, h.who[l][i], h.mv[l][i]) } else { j.g.set(l, x, y, q, INSIDE, STILL) } }
+            if sum >= cost { break }
+        }
+        if sum < cost { cost = sum; out = h }
+    }
+    (out, cost)
+}
