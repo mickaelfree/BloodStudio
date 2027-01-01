@@ -54,6 +54,12 @@ build/studio make games/MonJeu
 
 Ouvre `games/MonJeu/build/RoyaumeMine.html` dans ton navigateur. Pour jouer dans Roblox Studio, ouvre `games/MonJeu/build/RoyaumeMine.rbxlx`.
 
+**Ensuite, demande au studio.** Dis ce que tu veux faire, avec tes mots : il donne trois commandes à copier. `build/studio` tout seul dit quoi faire maintenant.
+
+```sh
+build/studio aide "faire pleuvoir la nuit"
+```
+
 La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEMARRAGE.md)**.
 
 ## Toutes les pages
@@ -61,6 +67,8 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 | Je veux… | Page |
 | --- | --- |
 | faire un jeu depuis mon idée | [DEMARRAGE](docs/DEMARRAGE.md) |
+| essayer le studio en dix minutes | [DIX-MINUTES](docs/DIX-MINUTES.md) |
+| trouver une commande | `build/studio aide "ce que je veux"`, ou [COMMANDES](docs/COMMANDES.md) |
 | connaître chaque mot d'une fiche | [La fiche](studio/game/README.md) |
 | utiliser la fenêtre, souris et clavier | [La fenêtre](studio/desk/README.md) |
 | changer un jeu Roblox qui existe déjà | [ROBLOX](docs/ROBLOX.md), [CONVERSION](docs/CONVERSION.md) de ses scripts |
