@@ -1,8 +1,318 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// studio film : bande-annonce. Place réservée : la tâche est dans swarm/tasks.
+// studio film: the trailer of a game, from films/NAME.film. Contract: docs/FILMS.md.
 namespace film
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+priv const HELP: str = "usage : studio film DOSSIER PLAN [--vertical] [--still SECONDE] [--rapide] [--refaire] [--sans-bloodshot]\n        studio film DOSSIER --modele simulateur|combat|course [NOM]   écrit films/NOM.film\n        studio film DOSSIER --partie NOM                              quand chaque action arrive\n"
+
+priv struct Asked {
+    root: str = "", plan: str = "", tall: bool = false, still: Option<f32> = .None, quick: bool = false, again: bool = false, alone: bool = false,
+    model: str = "", play: str = "",
+}
+
+priv fn asked(args: [str]) -> Asked fails { Sorry } {
+    let a = Asked {}
+    // `studio` gives its own word too: film JEU PLAN.
+    let i: u64 = if args.len() > 0 && args[0] == "film" { 1 } else { 0 }
+    while i < args.len() {
+        let w = args[i].clone()
+        i += 1
+        match w {
+            "--vertical" => { a.tall = true },
+            "--rapide" => { a.quick = true },
+            "--refaire" => { a.again = true },
+            "--sans-bloodshot" => { a.alone = true },
+            "--still" | "--modele" | "--partie" => {
+                if i >= args.len() { fail Sorry { why: "$w attend une valeur" } }
+                let v = args[i].clone()
+                i += 1
+                if w == "--still" {
+                    let n = std.num.parse_f32(v) catch { _ => fail Sorry { why: "--still attend une seconde du film, pas « $v »" } }
+                    if !(n >= 0.0 && n <= LONGEST) { fail Sorry { why: "--still va de 0 à $LONGEST" } }
+                    a.still = .Some(n)
+                } else if w == "--modele" { a.model = v } else { a.play = v }
+            },
+            _ => {
+                if w.starts_with("-") { fail Sorry { why: "« $w » n'est pas connu\n$HELP" } }
+                if a.root.is_empty() { a.root = w } else if a.plan.is_empty() { a.plan = w } else { fail Sorry { why: HELP.clone() } }
+            },
+        }
+    }
+    if a.root.is_empty() { fail Sorry { why: HELP.clone() } }
+    if !a.plan.is_empty() && !plain(a.plan) { fail Sorry { why: "« ${a.plan} » : le nom d'un plan a des lettres sans accent, des chiffres, - et _" } }
+    a
+}
+
+// The other programs are beside this one.
+priv fn here() -> str needs { std.sys.Fs } {
+    std.path.parent(std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return "." }) catch { std.NotFound => "." }
+}
+
+priv fn hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    let v = Vec.new<u8>()
+    for b in digest { v.push(b) }
+    std.text.to_hex(v)
+}
+
+priv fn files_in(dir: str, end: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for e in all { if e.name.ends_with(end) { out.push(e.name[0..e.name.len() - end.len()].clone()) } }
+    out.sort()
+    out
+}
+
+// What decides the pictures of a take: two takes with the same answer are the
+// same film, and the one already there is used.
+priv fn take_key(base: str, t: Take, play: str, z: Size, fps: u64, count: u64, seed: u64, quick: bool) -> str {
+    let side = if t.side is .Some(s) { "$s" } else { "-" }
+    hex(std.bytes.of_str("$base|$play|${t.from}|${t.speed}|${t.camera}|${t.eye[0]} ${t.eye[1]} ${t.eye[2]}|$side|${t.distance}|${t.aim}|${t.who}|${t.text.is_empty()}|${t.place}|${t.screen}|${t.gesture}|${t.logo}|${z.w}x${z.h}|$fps|$count|${seed % 97}|$quick"))[0..24].clone()
+}
+
+priv struct Shot1 { name: str, file: str, noises: Vec<Noise>, ms: u64, drawn: u64, reused: bool, why: str }
+
+priv fn read_noises(text: str) -> Vec<Noise> {
+    let out = Vec.new<Noise>()
+    for line in text.lines() {
+        let w = line.split(" ")
+        if w.len() == 5 { out.push(Noise { at: std.num.parse_f32(w[0]) ?? -1.0, kind: w[1].clone(), place: render.v3(num(w, 2), num(w, 3), num(w, 4)) }) }
+    }
+    out
+}
+
+priv fn take_of(g: Stageset, base: str, t: Take, p: Plan, z: Size, count: u64, dir: str, a: Asked) -> Shot1
+    needs { render.Gl, Brush, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let begin = std.sys.Clock.now()
+    let out = Shot1 { name: t.name.clone(), file: "", noises: [], ms: 0, drawn: 0, reused: false, why: "" }
+    try {
+        let play = std.sys.Fs.read_text("${g.root}/play/${t.play}.play") catch { _ => fail Sorry { why: "play/${t.play}.play n'existe pas" } }
+        let key = take_key(base, t, play, z, p.fps, count, p.seed, a.quick)
+        let (film, note) = ("$dir/$key.mp4", "$dir/$key.txt")
+        out.file = film.clone()
+        if !a.again && std.sys.Fs.exists(film)? && std.sys.Fs.exists(note)? {
+            out.noises = read_noises(std.sys.Fs.read_text(note)?)
+            out.reused = true
+        } else {
+            let part = "$dir/.$key.part"
+            let (reel, _) = shoot(g, t, z, p.fps, count, part, .None, a.quick, p.seed) catch { e => { let _ = try std.sys.Fs.remove(part); fail e } }
+            let lines = ""
+            for n in reel.noises { lines.push("${n.at} ${n.kind} ${n.place.x} ${n.place.y} ${n.place.z}\n") }
+            std.sys.Fs.write(note, std.bytes.of_str(lines))?
+            std.sys.Fs.rename(part, film)?
+            out.noises = reel.noises
+            out.drawn = reel.drawn
+        }
+    } catch {
+        Sorry { why } => { out.why = why },
+        std.sys.IoError { kind, .. } => { out.why = "un fichier de la prise ne s'écrit pas ($kind)" },
+        std.Malformed { .. } => { out.why = "les notes de la prise sont abîmées : --refaire" },
+    }
+    out.ms = (std.sys.Clock.now() - begin) / 1000000
+    out
+}
+
+/// Every word of the film, where and when.
+pub fn words_of_plan(p: Plan, clips: [Clip], z: Size, home: str) -> (Atlas, Vec<Letter>) needs { std.sys.Fs } fails { Sorry } {
+    let atlas = Atlas.new()
+    let out = Vec.new<Letter>()
+    let (w, h) = (z.w.to_f32(), z.h.to_f32())
+    let wide = w > h
+    for i in 0u64..p.takes.len() {
+        let t = p.takes[i].clone()
+        let from = clips[i].first.to_f32() / p.fps.to_f32()
+        let until = from + clips[i].frames.to_f32() / p.fps.to_f32()
+        if t.logo {
+            atlas.write(Words { text: p.title.clone(), y: h * (if wide { 0.27 } else { 0.24 }), high: h * (if wide { 0.25 } else { 0.125 }), wide: w * 0.86, most: if wide { 1 } else { 3 }, from: from + 0.1, until: until + 9.0 }, p, z, home, mut out)?
+            if !t.text.is_empty() { atlas.write(Words { text: t.text.clone(), y: h * (if wide { 0.45 } else { 0.38 }), high: h * (if wide { 0.075 } else { 0.042 }), wide: w * 0.8, most: 1, from: from + 0.45, until: until + 9.0 }, p, z, home, mut out)? }
+            if !t.call.is_empty() { atlas.button(t.call, p, z, h * (if wide { 0.87 } else { 0.78 }), h * (if wide { 0.05 } else { 0.028 }), from + 0.7, until + 9.0, home, mut out)? }
+        } else if !t.text.is_empty() {
+            let y = match t.place { "haut" => if wide { 0.17f32 } else { 0.2 }, "milieu" => 0.5, _ => if wide { 0.84 } else { 0.73 } }
+            atlas.write(Words { text: t.text.clone(), y: h * y, high: h * (if wide { 0.13 } else { 0.078 }), wide: w * (if wide { 0.84 } else { 0.86 }), most: if wide { 1 } else { 3 }, from: from + 0.12, until }, p, z, home, mut out)?
+        }
+    }
+    (move atlas, move out)
+}
+
+priv fn clips_of(p: Plan, files: [str], tail: u64) -> Vec<Clip> {
+    let out = Vec.new<Clip>()
+    let first: u64 = 0
+    for i in 0u64..p.takes.len() {
+        let t = p.takes[i].clone()
+        out.push(Clip { file: if i < files.len() { files[i].clone() } else { "" }, first, frames: p.frames(t), tail, effect: if i == 0 && t.effect is "glisse" | "volet" { "coupe" } else { t.effect.clone() }, text: !t.text.is_empty(), place: t.place.clone(), logo: t.logo })
+        first += p.frames(t)
+    }
+    out
+}
+
+priv fn upright(px: [u8], z: Size) -> Vec<u8> {
+    let (w, h) = (z.w.to_u64(), z.h.to_u64())
+    let out = Vec.with_capacity<u8>(w * h * 3)
+    for y in 0..h { let row = (h - 1 - y) * w * 4; for x in 0..w { for c in 0u64..3 { out.push(px[row + x * 4 + c]) } } }
+    out
+}
+
+// The film at one moment, without making the takes.
+priv fn still(a: Asked, p: Plan, g: Stageset, z: Size, at: f32, count_tail: u64, path: str) needs { render.Gl, Brush, std.sys.Fs, std.sys.Process } fails { Sorry, std.sys.IoError } {
+    let clips = clips_of(p, [], count_tail)
+    let paints = paints(p.style)
+    let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, clips, letters: [], paints }
+    let i = std.num.min((at * p.fps.to_f32()).to_i32().to_u64(), m.frames() - 1)
+    let c: u64 = 0
+    while c + 1 < m.clips.len() && i >= m.clips[c + 1].first { c += 1 }
+    let f = i - m.clips[c].first
+    let (_, now) = shoot(g, p.takes[c], z, p.fps, m.clips[c].frames + count_tail, "", .Some(f), a.quick, p.seed)?
+    let old: Vec<u8> = []
+    if c > 0 && f.to_f32() / p.fps.to_f32() < PASSAGE {
+        let (_, was) = shoot(g, p.takes[c - 1], z, p.fps, m.clips[c - 1].frames + count_tail, "", .Some(m.clips[c - 1].frames + f), a.quick, p.seed)?
+        old = upright(was, z)
+    }
+    let (atlas, letters) = words_of_plan(p, m.clips, z, ui.font_home())?
+    m.letters = move letters
+    let out = Vec.filled<u8>(z.w.to_u64() * z.h.to_u64() * 3, 0)
+    Desk.new(z).finish(m, atlas, i, old, upright(now, z), mut out)
+    let rgba = Vec.with_capacity<u8>(out.len() / 3 * 4)
+    for k in 0..out.len() / 3 { for c in 0u64..3 { rgba.push(out[k * 3 + c]) }; rgba.push(255) }
+    std.sys.Fs.write_atomic(path, ui.encode_png(z.w.to_u32(), z.h.to_u32(), rgba))?
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+priv fn make(a: Asked, temp: str) -> u8 needs { render.Gl, Brush, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Sorry, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let source = "${a.root}/films/${a.plan}.film"
+    let text = std.sys.Fs.read_text(source) catch { _ => {
+        let all = files_in("${a.root}/films", ".film")
+        fail Sorry { why: if all.is_empty() { "$source n'existe pas. En écrire un : studio film ${a.root} --modele simulateur" } else { "$source n'existe pas. Plans de ce jeu : ${std.text.join(all, ", ")}" } }
+    } }
+    let p = read_plan(a.plan, text) catch { Sorry { why } => fail Sorry { why: "$source, $why" } }
+    let tools = here()
+    let g = stageset(a.root, tools, temp)?
+    let z = match (a.tall, a.quick) { (false, false) => Size { w: 1920, h: 1080 }, (false, true) => Size { w: 960, h: 540 }, (true, false) => Size { w: 1080, h: 1920 }, (true, true) => Size { w: 540, h: 960 } }
+    if render.Gl.open(0) == 0 { fail Sorry { why: "pas d'OpenGL ici : installer libgl1-mesa-dri" } }
+    let dir = "${a.root}/build/films"
+    std.sys.Fs.make_dir_all("$dir/.prises")?
+    let tail = (PASSAGE * p.fps.to_f32()).ceil().to_i32().to_u64() + 1
+    let suffix = "${if a.tall { "-vertical" } else { "" }}${if a.quick { "-rapide" } else { "" }}"
+    if a.still is .Some(at) {
+        let name = "${a.plan}$suffix-${at}s.png"
+        still(a, p, g, z, at, tail, "$dir/$name")?
+        std.sys.Stdio.write_out("{\"ok\":true,\"image\":${quote("build/films/$name")},\"seconde\":$at,\"taille\":\"${z.w}x${z.h}\",\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
+        return 0
+    }
+    let base = "${hex(std.sys.Fs.read("/proc/self/exe")?)}|${hex(g.place)}|${hex(std.bytes.of_str(g.program))}"
+    let shots = Vec.new<Shot1>()
+    for t in p.takes { shots.push(take_of(g, base, t, p, z, p.frames(t) + tail, "$dir/.prises", a)) }
+    render.Gl.close()
+    let rows = Vec.new<str>()
+    let bad = Vec.new<str>()
+    for i in 0u64..shots.len() {
+        let s = shots[i].ms
+        let more = if shots[i].drawn > 0 { ",\"ms_par_image\":${(s.to_f32() / shots[i].drawn.to_f32() * 10.0).round() / 10.0}" } else { "" }
+        let why = if shots[i].why.is_empty() { "" } else { ",\"erreur\":${quote(shots[i].why)}" }
+        rows.push("{\"prise\":\"${shots[i].name}\",\"images\":${shots[i].drawn},\"ms\":$s$more,\"reprise\":${shots[i].reused}$why}")
+        if !shots[i].why.is_empty() { bad.push("prise ${shots[i].name} (ligne ${p.takes[i].line}) : ${shots[i].why}") }
+    }
+    if !bad.is_empty() {
+        // The good ones stay: only the broken ones are made again.
+        std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(std.text.join(bad, " · "))},\"prises\":[${std.text.join(rows, ",")}]}\n")?
+        return 2
+    }
+    let files = [s.file.clone() for s in shots]
+    let clips = clips_of(p, files, tail)
+    let (atlas, letters) = words_of_plan(p, clips, z, ui.font_home())?
+    let sounds = Vec.new<Heard>()
+    for i in 0u64..shots.len() {
+        let first = clips[i].first.to_f32() / p.fps.to_f32()
+        heard(shots[i].noises, p.seed, first, p.takes[i].seconds, mut sounds)
+        for c in p.takes[i].sounds { sounds.push(Heard { at: first + c.at, name: c.name.clone(), gain: -5.0, take: 1 }) }
+    }
+    let before = std.sys.Clock.now()
+    score(p, clips, sounds, tools, temp, "$temp/film.wav")?
+    let sound_ms = (std.sys.Clock.now() - before) / 1000000
+    before = std.sys.Clock.now()
+    let m = Montage { size: Size { w: z.w, h: z.h }, fps: p.fps, clips, letters, paints: paints(p.style) }
+    let name = "${a.plan}$suffix.mp4"
+    let part = "$dir/.${name}.part.mp4"
+    let note = ""
+    let by = "studio"
+    let shot = if a.alone || a.quick { "" } else { bloodshot_program(tools) }
+    if !shot.is_empty() {
+        try { with_bloodshot(shot, m, atlas, "$temp/film.wav", temp, part)?; by = "bloodshot" } catch { Sorry { why } => { note = ",\"bloodshot\":${quote(why)}" }, std.sys.IoError { .. } => { note = ",\"bloodshot\":\"un fichier ne s'écrit pas\"" } }
+    }
+    if by == "studio" { assemble(m, atlas, "$temp/film.wav", part)? }
+    std.sys.Fs.rename(part, "$dir/$name")?
+    let data = std.sys.Fs.read("$dir/$name")?
+    std.sys.Stdio.write_out("{\"ok\":true,\"film\":${quote("build/films/$name")},\"secondes\":${m.frames().to_f32() / p.fps.to_f32()},\"taille\":\"${z.w}x${z.h}\",\"images_par_seconde\":${p.fps},\"octets\":${data.len()},\"sha256\":\"${hex(data)}\",\"montage\":\"$by\"$note,\"prises\":[${std.text.join(rows, ",")}],\"son_ms\":$sound_ms,\"montage_ms\":${(std.sys.Clock.now() - before) / 1000000},\"ms\":${(std.sys.Clock.now() - start) / 1000000}}\n")?
+    0
+}
+
+// When each action of a play happens, once the players walk.
+priv fn timeline(a: Asked, temp: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Sorry, std.sys.IoError } {
+    if !plain(a.play) { fail Sorry { why: "--partie attend le nom d'un fichier de play/, sans .play" } }
+    let tools = here()
+    let g = stageset(a.root, tools, temp)?
+    let text = play_text(g, a.play)?
+    let s = Story.start("$tools/bloodstudio-luau", g.program, text, 1280, 720)?
+    let told = try told_times(mut s)
+    s.close()
+    let (rows, long) = told?
+    std.sys.Stdio.write_out("{\"ok\":true,\"partie\":\"${a.play}\",\"secondes\":$long,\"actions\":[${std.text.join(rows, ",")}]}\n")?
+    0
+}
+
+priv fn told_times(mut s: Story) -> (Vec<str>, f32) needs { std.sys.Process } fails { Sorry } {
+    let rows = Vec.new<str>()
+    let next: u64 = 0
+    while !s.over && s.clock < 900.0 {
+        let _ = s.advance(1.0 / 30.0)?
+        while next < s.next {
+            let w = s.steps[next]
+            if !w.action.starts_with("expect-") { rows.push("{\"a\":${(s.clock * 10.0).round() / 10.0},\"action\":${quote("${w.action} ${std.text.join(w.args, " ")}")}}") }
+            next += 1
+        }
+    }
+    (move rows, (s.clock * 10.0).round() / 10.0)
+}
+
+priv fn work(temp: str) -> u8 needs { render.Gl, Brush, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Sorry, std.sys.IoError } {
+    let a = asked(std.os.args())?
+    if !std.sys.Fs.exists("${a.root}/studio.game")? { fail Sorry { why: "${a.root} n'est pas un jeu : studio.game manque" } }
+    if !a.model.is_empty() { return write_model(a.root, a.model, a.plan, temp)? }
+    if !a.play.is_empty() { return timeline(a, temp)? }
+    if a.plan.is_empty() {
+        let all = files_in("${a.root}/films", ".film")
+        std.sys.Stdio.write_out("{\"ok\":true,\"plans\":[${std.text.join([quote(n) for n in all], ",")}],\"parties\":[${std.text.join([quote(n) for n in files_in("${a.root}/play", ".play")], ",")}]}\n")?
+        return 0
+    }
+    make(a, temp)?
+}
+
+// The work, then the folder it used is removed whatever happened.
+priv fn kept(temp: str, mut why: str) -> u8 needs { render.Gl, Brush, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    work(temp) catch {
+        Sorry { why: said } => { why = said; 2 },
+        std.sys.IoError { kind, .. } => { why = "un fichier ne se lit ou ne s'écrit pas ($kind)"; 1 },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, render.Gl, Brush } {
+        let why = ""
+        let code = try {
+            let temp = std.r#test.TempDir.with_prefix("studio-film")?
+            let done = kept(temp.path(), mut why)
+            temp.close()?
+            done
+        } catch { std.sys.IoError { kind, .. } => { why = "pas de place pour travailler ($kind)"; 1 } }
+        if !why.is_empty() { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${quote(why)}}\n") catch { std.sys.IoError { .. } => return 1 } }
+        code
+    }
+}
+
+test "the words of the command are read, and a mistake is explained" {
+    let a = asked(["games/X", "Bande", "--vertical", "--still", "3.5"])?
+    assert a.root == "games/X" && a.plan == "Bande" && a.tall && (a.still ?? 0.0) == 3.5
+    assert asked(["film", "games/X"])?.root == "games/X"
+    for bad in [["x", "--still"], ["x", "--lune"], ["x", "../y"]] { assert (try asked(bad)).is_err() }
+    assert (try asked([])).is_err()
 }

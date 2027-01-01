@@ -30,6 +30,10 @@ python3 tools/check_naval.py "$case_dir/naval.rbxlx" --rustudio "$(command -v ru
 
 The check pins the entire synthetic document digest before replay. Both the BloodStudio GTK trace and a fresh Rustudio 0.11.3 process saw the script print 175 after reopening. Rustudio also counted 36 Parts, with zero errors and warnings. Its headless test uses LogService to read the output. The original source and translated functions were also compared independently on 30,258 integer results for the two initial examples and 27,872 for the naval module. These are correctness checks.
 
+## Trailers of a game
+
+`studio film` makes a whole trailer from a plan: takes of the real game, titles, passages and sound. See [studio/film](../studio/film/README.md). It uses Bloodshot `1109fe7` of 31 December 2026 when `bash studio/film/bloodshot/construire.sh --paquets` has built it, and makes its own montage otherwise. The section below is the older orbit of the editor window, still on Bloodshot `5c37f59`.
+
 ## Optional MP4 engine
 
 Use a separate temporary directory. The pinned [Bloodshot build instructions](https://github.com/anomalyco/bloodshot/blob/5c37f59902df73a928a545329934458895f4ed81/docs/setup.md#linux-headless) describe the native dependencies. The Linux proof used Bloodshot's Blood 0.0.23 compiler, Clang 22, wgpu-native 29.0.1.1, FFmpeg and Mesa software Vulkan. Set `SHOT_REPO` to a trusted local Bloodshot checkout containing this commit and `WGPU_HOME` to the extracted wgpu-native directory. Keep the 0.0.26 environment for the first command only. The copy below leaves both source repositories unchanged.
