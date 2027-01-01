@@ -49,7 +49,9 @@ sed -i 's/64 1 40/80 1 80/' "$tmp/agent/maps/Arena.scene"
 git -C "$tmp/agent" commit -qam "Wider arena"
 git -C "$tmp/agent" push -q
 sed -i 's/64 1 40/50 1 50/' "$tmp/mine/maps/Arena.scene"
-"$build/studio" share "$tmp/mine" | grep -q "pas publié"
+# Nothing was sent: the answer says so, and its code too.
+code=0; "$build/studio" share "$tmp/mine" >"$tmp/shared" || code=$?
+[[ "$code" == 2 ]] && grep -q "pas publié" "$tmp/shared" || { cat "$tmp/shared" >&2; exit 1; }
 grep -q '50 1 50' "$tmp/mine/maps/Arena.scene"
 test ! -d "$tmp/mine/.git/rebase-merge"
 git -C "$tmp/agent" fetch -q
