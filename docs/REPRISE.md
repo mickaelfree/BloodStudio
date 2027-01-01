@@ -8,7 +8,7 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 ## Démarrer
 
-1. Ouvrir ce dépôt sur la branche `claude/blood-studio-integration`. `main` est bien plus ancien.
+1. Ouvrir ce dépôt. `main` contient tout depuis le 1er janvier 2027 ; le travail continue sur `claude/blood-studio-integration`, puis passe dans `main` avec l’accord du propriétaire.
 2. `bash tools/cloud-setup.sh`, puis les commandes de [CLAUDE.md](../CLAUDE.md).
 3. `bash tools/integrate.sh` vérifie tout en quatre minutes environ et n'envoie que si tout passe. Avec des noms de tâches, il fusionne d'abord leurs branches.
 
