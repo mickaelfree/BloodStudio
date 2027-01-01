@@ -77,9 +77,11 @@ fn Judge.above(j: Judge, f: u64, n: u64) -> (u64, u64) {
     (k, up)
 }
 
-// Does this condition speak of one of these variables?
+// Does this condition choose by one of these variables? `amount > coins` chooses nothing:
+// what follows is for the same kind of values.
 fn Judge.speaks_of(j: Judge, f: u64, n: u64, vars: Vec<u64>) -> bool {
     let node = j.s.files[f].tree.nodes[n]
+    if node.kind == .Binary && (node.text is "<" | ">" | "<=" | ">=") { return false }
     if node.kind == .Name { let d = j.s.files[f].scope.decl[n]; return d >= 0 && vars.contains(d.to_u64()) }
     for k in node.kids { if j.speaks_of(f, k, vars) { return true } }
     false
@@ -193,10 +195,14 @@ fn Judge.passed(mut j: Judge, f: u64, call: lsp.Node, k: u64, mut out: Need, dee
         // It goes to somebody who is not known: he may take a nil.
         return (.Nothing, "")
     }
+    // Under an other name, the mistake may be this very call, and not what it is given.
+    let named = j.s.at(t.file, j.s.at(t.file, t.id).kids[0]).kids
+    if i - 1 >= named.len() { return (.Nothing, "") }
+    let same = j.s.at(t.file, named[i - 1]).text == j.s.at(f, j.s.files[f].tree.inner(k)).text
     let under = j.need(t.file, t.id, i - 1, deep + 1)
     if under.asked { out.asked = true }
     if under.sorted { out.sorted = true }
-    (under.use, under.word.clone())
+    if same { (under.use, under.word.clone()) } else { (.Nothing, "") }
 }
 
 // ---- Who is called ----
@@ -257,6 +263,11 @@ fn Judge.tables(mut j: Judge, f: u64, whole: u64, deep: u64) -> Vec<lsp.Type> {
             match v.srcs[0] {
                 .Value { n: from } => j.tables(f, from, deep + 1)
                 .Each { list, place } => if place == 1 && j.s.at(f, list).kids.len() == 1 { j.held(f, j.looped(f, j.s.at(f, list).kids[0]), deep + 1) } else { [] }
+                .Param { func, place } => {
+                    let out = Vec.new<lsp.Type>()
+                    for given in j.givers(f, func, place) { let under = j.tables(f, given, deep + 1); if under.is_empty() { return [] }; for one in under { out.push(one) } }
+                    out
+                }
                 _ => []
             }
         }
@@ -285,6 +296,24 @@ fn Judge.tables(mut j: Judge, f: u64, whole: u64, deep: u64) -> Vec<lsp.Type> {
         }
         _ => []
     }
+}
+
+// What every call of this function puts there. Empty when it may be called from elsewhere.
+fn Judge.givers(j: Judge, f: u64, func: u64, place: u64) -> Vec<u64> {
+    let up = j.s.files[f].tree.nodes[func].up
+    if up == lsp.NONE { return [] }
+    let d = j.s.files[f].scope.decl[up]
+    if j.s.files[f].tree.nodes[up].kind != .LocalFn || d < 0 { return [] }
+    let calls = j.s.files[f].scope.calls.lookup(func) ?? []
+    if j.s.files[f].scope.vars[d.to_u64()].changed { return [] }
+    for n in j.uses[f].lookup(d.to_u64()) ?? [] { if n != up && !calls.contains(j.s.files[f].tree.nodes[n].up) { return [] } }
+    let out = Vec.new<u64>()
+    for c in calls {
+        let kids = j.s.files[f].tree.nodes[c].kids.clone()
+        if place + 1 >= kids.len() || kids.len() > 1 && j.s.files[f].tree.nodes[kids[0]].kind != .Name { return [] }
+        out.push(kids[place + 1])
+    }
+    out
 }
 
 // `pairs(list)` is list.
@@ -345,6 +374,9 @@ fn Judge.certain(mut j: Judge, f: u64, whole: u64, deep: u64) -> lsp.Type {
                 }
             }
             if !first { return out }
+            // A property of an object that is known for certain.
+            let of = j.certain(f, node.kids[0], deep + 1)
+            if of.is is .Object | .Value { let t = j.s.inside(of, node.text); return if !t.sure || t.opt || t.is == .Nil { lsp.ANY } else { t } }
             j.proved(f, n)
         }
         _ => j.proved(f, n)
@@ -375,27 +407,29 @@ fn Judge.heard(mut j: Judge, f: u64, func: u64, place: u64) -> lsp.Type {
 
 fn Judge.text(j: Judge, f: u64, n: u64) -> str { let one = j.s.files[f].tree.nodes[n]; j.s.files[f].src[one.from..one.to].clone() }
 
+fn holds_digit(text: str) -> bool { for i in 0..text.len() { if text.byte(i) >= 48 && text.byte(i) <= 57 { return true } }; false }
+
 fn spoken(t: lsp.Type, class: str) -> str {
     match t.is { .Num => "un nombre", .Str => "un texte", .Bool => "un booléen", .Fn | .Api => "une fonction", .Tab => "une table", _ => if class.is_empty() { "un objet" } else { "un $class" } }
 }
 
-// Why this value cannot be there, or "".
-fn Judge.clash(j: Judge, t: lsp.Type, need: Need, param: str) -> str {
+// Why this value cannot be there, or "". `letters`: a text that is written there, which holds no number.
+fn Judge.clash(j: Judge, t: lsp.Type, letters: str, need: Need, param: str) -> str {
     if need.sorted { return "" }
     let plain = t.is is .Num | .Bool | .Fn
     let text_has = if t.is == .Str { let r = j.s.table.roots.lookup("string") ?? api.NO_MEMBER; r != api.NO_MEMBER && j.s.table.things[r].members.contains(need.word) } else { false }
     match need.use {
         .Field => if plain || t.is == .Str && !text_has { return "la fonction lit $param.${need.word}" }
         .Method => if plain || t.is == .Str && !text_has { return "la fonction appelle $param.${need.word}()" }
-        .Sum => if (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction calcule avec $param" }
-        .Order => if (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction compare $param avec ${need.word}" }
+        .Sum => if !letters.is_empty() || (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction calcule avec $param" }
+        .Order => if !letters.is_empty() || (t.is is .Bool | .Fn | .Object) || j.closed(t) { return "la fonction compare $param avec ${need.word}" }
         .Call => if (t.is is .Num | .Str | .Bool | .Object) || j.closed(t) { return "la fonction appelle $param()" }
         .List => if (t.is is .Num | .Str | .Bool | .Object) { return "la fonction parcourt $param" }
         .Place | .Nothing => {}
     }
     let note: str = "${need.note.trim()}"
     let wrong = match note {
-        "number" => t.is is .Bool | .Fn | .Object | .Tab | .Value
+        "number" => !letters.is_empty() || t.is is .Bool | .Fn | .Object | .Tab | .Value
         "string" => t.is is .Bool | .Fn | .Object | .Tab | .Value
         "boolean" => t.is is .Num | .Str | .Fn | .Object | .Tab | .Value
         _ => j.s.table.classes.contains(note) && (t.is is .Num | .Str | .Bool | .Fn | .Tab | .Value)
@@ -429,7 +463,10 @@ fn Judge.call(mut j: Judge, f: u64, n: u64, mut out: Vec<Found>) {
         let value = j.certain(f, args[i], 0)
         if value.is == .Any { continue }
         let need = j.need(t.file, t.id, i, 0)
-        let why = j.clash(value, need, params[i])
+        let word = j.s.at(f, j.s.files[f].tree.inner(args[i]))
+        // Luau reads "12" as a number when it has to.
+        let letters = if word.kind == .Str && !word.text.is_empty() && !holds_digit(word.text) { word.text.clone() } else { "" }
+        let why = j.clash(value, letters, need, params[i])
         if why.is_empty() { continue }
         // Two values that changed places: the other one has the name of this parameter.
         let right = given.clone()
@@ -499,7 +536,7 @@ fn Judge.field(mut j: Judge, f: u64, n: u64, mut out: Vec<Found>) {
     }
     if names.is_empty() { return }
     let (near, holder, strict) = (api.nearest(node.text, names), j.text(f, node.kids[0]), j.strict(f, n))
-    if !api.slip(node.text, near) { near = "" }
+    if node.text.len() < 4 || !api.one_off(node.text, near) && !api.slip(node.text, near) { near = "" }
     // A field that not every table has may be read without a question: nil is taken there.
     if near.is_empty() && !strict { return }
     let shown = names[0..std.num.min(names.len(), 8)].to_vec()
