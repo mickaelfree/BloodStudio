@@ -13,6 +13,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `pets` | œufs, animaux qui suivent, gains en plus |
 | `quotidien` | un cadeau par jour |
 | `produits` | achats en Robux et passes |
+| `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `sons` | attaques, armes, pas, interface, pets, pièces ; muet tant que les numéros sont vides |
 
 Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés, et un kit déjà ajouté n'est plus jamais copié. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.

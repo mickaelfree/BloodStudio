@@ -4,7 +4,7 @@
 # Studio. With --tools, only builds the program. Nothing here can reach Roblox.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 
 build="$root/build/anim-test"
 # Copies, never links: this folder is emptied each time.
@@ -12,7 +12,7 @@ build="$root/build/anim-test"
 rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
 for name in rbxl mesh render anim vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "anim", "anim/cli", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "anim", "anim/cli", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release anim_cli.main --opt 2 -o ../anim >&2)
 [[ "${1:-}" != --tools ]] || exit 0
