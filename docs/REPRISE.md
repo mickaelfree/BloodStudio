@@ -50,6 +50,8 @@ Défauts connus :
 - Les fichiers XML écrits par Roblox Studio ne se lisent pas encore (lignes `<Meta>` et seize types) ; les binaires, si : [COMPATIBILITE.md](COMPATIBILITE.md).
 - `studio ux` peut montrer plusieurs fois le même écran, et son parcours s'arrête à un nombre maximal de boutons.
 - Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Chacun a une tâche dans `swarm/tasks/`.
+- Le robot, mesuré le 1er janvier sur les 35 jeux de `tests/pieges` : 5 défauts trouvés sur 15, et 5 alertes inventées sur 20 jeux sains. La tâche `robot-juste` s'en occupe ; qui corrige ne lit pas les réponses.
+- `studio proof h0` fait des liens durs des programmes de `build/` : ne pas lancer `node --test` en même temps, l'atelier photo refuse un fichier à plusieurs liens.
 - La fusion automatique attend le déblocage de la facturation GitHub.
 
 ## Limites à respecter
