@@ -1,6 +1,6 @@
 # Banc des convertisseurs
 
-`build/studio proof bench` (`STUDIO_BENCH_COUNT=NOMBRE` ; ou l'ancien `bash tests/convert/run.sh [NOMBRE]`) éprouve `studio/convert` sur le contrat `docs/CONVERSION.md`. Tout est inventé : aucun script d'un vrai jeu n'entre ici.
+`build/studio proof bench` (`STUDIO_BENCH_COUNT=NOMBRE` pour plus de programmes) éprouve `studio/convert` sur le contrat `docs/CONVERSION.md`. Tout est inventé : aucun script d'un vrai jeu n'entre ici.
 
 - `corpus/` : des exemples dans le style de vrais jeux. Un module est chargé par `require` d'un autre exemple.
 - `extraits.txt` : un petit programme par ligne, une forme de la grammaire à la fois.
