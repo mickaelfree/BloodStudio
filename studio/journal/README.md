@@ -76,6 +76,7 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 
 ## Limites
 
+- Un programme de `build/` lancé sans `studio` n'a pas de tour : ce qu'il écrit paraît comme « un autre programme ». Ceux qui écrivent des sources et n'ont pas de mot dans `studio` : `bloodstudio-maillage`, `bloodstudio-contenus`. `rig suivre`, `veille` et `watch` suivent un fichier pendant des heures et ne tiennent pas le tour.
 - Hors du journal : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), ce que la fenêtre `desk` écrit elle-même sans `change`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
 - Le tour est tenu pendant toute la commande. `fix` fait exception : il essaie sur une copie et ne le prend que pour écrire.
 - Après une commande large sur le même fichier, `undo --by` d'un `change` plus ancien se juge par lignes, plus par objets.
@@ -96,6 +97,7 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 - Un vrai `theme` arrêté à vingt moments, du premier au trente-huitième fichier, avec une main avant, pendant et après, et sur un de ses fichiers : chaque octet de la main reste, le reste du jeu est celui d'avant.
 - Une main qui écrit quarante-deux fichiers pendant un `theme` ; quatre agents et une main pendant un `theme`, chacun annulé et refait seul, puis tous.
 - Vingt commandes, retenues avant leur première écriture pendant qu'une main écrit un fichier : ce fichier, et lui seul, est à la main.
+- Le balayage, `sweep_tests.blood` : onze autres commandes, une par une ; ce que le disque dit qu'elles ont changé est un événement à leur nom, sinon l'épreuve nomme celle qui échappe au journal. Sans épreuve : `ux --fix --write`, `reprise parties --write`, `rig revenir --write`.
 - Ce que les notes ajoutent à un `theme` : moins d'un vingtième, écrit dans `build/journal-stylo.txt`.
 - Un `change` demandé pendant un `theme` ; un fichier changé à la main ; un journal trop plein. Un jeu avec tous les kits, changé vingt fois et rendu : `ops/whole_tests.blood`.
 - Le coût ajouté à une commande : le milieu de onze mesures sous 50 ms, écrit dans `build/journal-cout.txt`.
