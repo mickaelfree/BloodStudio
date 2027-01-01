@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Letters. Reads the outlines of a TrueType file, and says how wide and how
+// high a text is. Without a file, every letter has an average width and the
+// preview draws a small bar for it.
+namespace ui
+
+pub struct Face {
+    name: str
+    data: Vec<u8>
+    units: f32
+    up: f32
+    down: f32
+    glyf: u64
+    loca: u64
+    long: bool
+    hmtx: u64
+    wide: u64
+    cmap: u64
+}
+
+pub struct Fonts { faces: Vec<Face> }
+
+pub fn Fonts.none() -> Fonts { Fonts { faces: [] } }
+
+priv fn be16(b: [u8], at: u64) -> u64 { if at + 2 > b.len() { 0 } else { std.bytes.load_u16_be(b, at).to_u64() } }
+priv fn be16s(b: [u8], at: u64) -> f32 {
+    let v = be16(b, at)
+    if v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
+}
+priv fn be32(b: [u8], at: u64) -> u64 { if at + 4 > b.len() { 0 } else { std.bytes.load_u32_be(b, at).to_u64() } }
+
+priv fn table_at(b: [u8], tag: str) -> u64 {
+    for i in 0..be16(b, 4) {
+        let row = 12 + i * 16
+        if row + 16 <= b.len() && std.bytes.cmp(b[row..row + 4], std.bytes.of_str(tag)) is .Equal { return be32(b, row + 8) }
+    }
+    0
+}
+
+/// A TrueType file, under the name of a Roblox font.
+pub fn face_from(name: str, move data: Vec<u8>) -> Option<Face> {
+    let b: [u8] = data
+    let (head, hhea, maxp, cmap) = (table_at(b, "head"), table_at(b, "hhea"), table_at(b, "maxp"), table_at(b, "cmap"))
+    let (glyf, loca, hmtx) = (table_at(b, "glyf"), table_at(b, "loca"), table_at(b, "hmtx"))
+    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || glyf == 0 || loca == 0 || hmtx == 0 { return .None }
+    let found: u64 = 0
+    for i in 0..be16(b, cmap + 2) {
+        let sub = cmap + be32(b, cmap + 4 + i * 8 + 4)
+        if be16(b, sub) == 4 { found = sub }
+    }
+    let units = be16(b, head + 18).to_f32()
+    if found == 0 || units <= 0.0 { return .None }
+    let (up, down) = (be16s(b, hhea + 4) / units, -be16s(b, hhea + 6) / units)
+    let long = be16(b, head + 50) == 1
+    let wide = be16(b, hhea + 34)
+    .Some(Face { name: name.clone(), data: move data, units, up, down, glyf, loca, long, hmtx, wide, cmap: found })
+}
+
+fn Face.glyph(f: Face, letter: u32) -> u64 {
+    let b: [u8] = f.data
+    let code = letter.to_u64()
+    if code > 65535 { return 0 }
+    let segments = be16(b, f.cmap + 6) / 2
+    let ends = f.cmap + 14
+    for i in 0..segments {
+        if code > be16(b, ends + i * 2) { continue }
+        let start = be16(b, ends + segments * 2 + 2 + i * 2)
+        if code < start { return 0 }
+        let delta = be16(b, ends + segments * 4 + 2 + i * 2)
+        let slot = ends + segments * 6 + 2 + i * 2
+        let range = be16(b, slot)
+        if range == 0 { return (code + delta) % 65536 }
+        let g = be16(b, slot + range + (code - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+// Width of a letter, in em.
+fn Face.advance(f: Face, letter: u32) -> f32 {
+    let g = f.glyph(letter)
+    let row = if g < f.wide { g } else { f.wide - 1 }
+    be16(f.data, f.hmtx + row * 4).to_f32() / f.units
+}
+
+/// Straight pieces of outline, in pixels of the picture.
+pub struct Edges2 { pub rows: Vec<(f32, f32, f32, f32)> }
+
+// From the units of the font to the picture.
+@derive(Copy)
+struct Pen { a: f32, b: f32, c: f32, d: f32, x: f32, y: f32 }
+
+fn Pen.at(p: Pen, x: f32, y: f32) -> (f32, f32) { (p.a * x + p.c * y + p.x, p.b * x + p.d * y + p.y) }
+
+priv fn curve(mut out: Edges2, from: (f32, f32), by: (f32, f32), to: (f32, f32)) {
+    let bend = (from.0 - by.0 * 2.0 + to.0).abs() + (from.1 - by.1 * 2.0 + to.1).abs()
+    let steps = (bend.sqrt() * 1.5).ceil().max(1.0).min(24.0).to_u64()
+    let last = from
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let s = 1.0 - t
+        let now = (s * s * from.0 + 2.0 * s * t * by.0 + t * t * to.0, s * s * from.1 + 2.0 * s * t * by.1 + t * t * to.1)
+        out.rows.push((last.0, last.1, now.0, now.1))
+        last = now
+    }
+}
+
+priv fn middle(a: (f32, f32), b: (f32, f32)) -> (f32, f32) { ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5) }
+
+fn Face.outline(f: Face, g: u64, pen: Pen, depth: u64, mut out: Edges2) {
+    let b: [u8] = f.data
+    let (from, to) = if f.long { (be32(b, f.loca + g * 4), be32(b, f.loca + g * 4 + 4)) } else { (be16(b, f.loca + g * 2) * 2, be16(b, f.loca + g * 2 + 2) * 2) }
+    if to <= from || f.glyf + to > b.len() || depth > 4 { return }
+    let at = f.glyf + from
+    let contours = be16s(b, at)
+    if contours < 0.0 {
+        // Made of other glyphs: an accent over a letter.
+        let p = at + 10
+        while true {
+            let flags = be16(b, p)
+            let child = be16(b, p + 2)
+            p += 4
+            let (dx, dy) = if (flags & 1) != 0 { (be16s(b, p), be16s(b, p + 2)) } else {
+                let (x, y) = (b[p].to_f32(), b[p + 1].to_f32())
+                (if x >= 128.0 { x - 256.0 } else { x }, if y >= 128.0 { y - 256.0 } else { y })
+            }
+            p += if (flags & 1) != 0 { 4 } else { 2 }
+            let (a, bb, c, d) = (1.0f32, 0.0f32, 0.0f32, 1.0f32)
+            if (flags & 8) != 0 { a = be16s(b, p) / 16384.0; d = a; p += 2 }
+            else if (flags & 64) != 0 { a = be16s(b, p) / 16384.0; d = be16s(b, p + 2) / 16384.0; p += 4 }
+            else if (flags & 128) != 0 {
+                a = be16s(b, p) / 16384.0; bb = be16s(b, p + 2) / 16384.0
+                c = be16s(b, p + 4) / 16384.0; d = be16s(b, p + 6) / 16384.0
+                p += 8
+            }
+            let o = pen.at(dx, dy)
+            let next = Pen {
+                a: pen.a * a + pen.c * bb, b: pen.b * a + pen.d * bb,
+                c: pen.a * c + pen.c * d, d: pen.b * c + pen.d * d, x: o.0, y: o.1,
+            }
+            f.outline(child, next, depth + 1, mut out)
+            if (flags & 32) == 0 { return }
+        }
+        return
+    }
+    let n = contours.to_u64()
+    if n == 0 { return }
+    let ends = at + 10
+    let count = be16(b, ends + (n - 1) * 2) + 1
+    let p = ends + n * 2
+    p += 2 + be16(b, p)
+    let flags = Vec.with_capacity<u8>(count)
+    while flags.len() < count && p < b.len() {
+        let flag = b[p]
+        p += 1
+        flags.push(flag)
+        if (flag & 8) != 0 {
+            for _i in 0..b[p] { flags.push(flag) }
+            p += 1
+        }
+    }
+    let xs = Vec.with_capacity<f32>(count)
+    let ys = Vec.with_capacity<f32>(count)
+    for axis in 0u64..2 {
+        let (small, same): (u8, u8) = if axis == 0 { (2, 16) } else { (4, 32) }
+        let v: f32 = 0.0
+        for i in 0..count {
+            let flag = flags[i]
+            if (flag & small) != 0 {
+                let step = if p < b.len() { b[p].to_f32() } else { 0.0 }
+                v += if (flag & same) != 0 { step } else { -step }
+                p += 1
+            } else if (flag & same) == 0 { v += be16s(b, p); p += 2 }
+            if axis == 0 { xs.push(v) } else { ys.push(v) }
+        }
+    }
+    let first: u64 = 0
+    for c in 0..n {
+        let last = be16(b, ends + c * 2)
+        if last < first + 1 || last >= count { first = last + 1; continue }
+        let size = last - first + 1
+        // Start on the curve, in the middle of two control points when needed.
+        let on = (flags[first] & 1) != 0
+        let start = if on { pen.at(xs[first], ys[first]) }
+            else if (flags[last] & 1) != 0 { pen.at(xs[last], ys[last]) }
+            else { middle(pen.at(xs[first], ys[first]), pen.at(xs[last], ys[last])) }
+        let here = start
+        let hold: Option<(f32, f32)> = .None
+        for i in (if on { 1u64 } else { 0u64 })..size {
+            let k = first + i
+            let q = pen.at(xs[k], ys[k])
+            if (flags[k] & 1) != 0 {
+                if hold is .Some(h) { curve(mut out, here, h, q) } else { out.rows.push((here.0, here.1, q.0, q.1)) }
+                here = q
+                hold = .None
+            } else {
+                if hold is .Some(h) {
+                    let m = middle(h, q)
+                    curve(mut out, here, h, m)
+                    here = m
+                }
+                hold = .Some(q)
+            }
+        }
+        if hold is .Some(h) { curve(mut out, here, h, start) } else { out.rows.push((here.0, here.1, start.0, start.1)) }
+        first = last + 1
+    }
+}
+
+/// File of the folder `fonts` for a Roblox font.
+pub fn font_file(font: str) -> str {
+    match font {
+        "SourceSans" | "SourceSansLight" | "SourceSansItalic" | "Legacy" | "Arial" | "Arimo" => "sans-regular.ttf",
+        "SourceSansBold" | "SourceSansSemibold" | "ArialBold" | "ArimoBold" => "sans-bold.ttf",
+        "GothamBold" | "BuilderSansBold" => "montserrat-bold.ttf",
+        "GothamBlack" | "BuilderSansExtraBold" => "montserrat-black.ttf",
+        "Sarpanch" => "sarpanch.ttf",
+        "FredokaOne" => "fredoka-bold.ttf",
+        "LuckiestGuy" => "luckiest-guy.ttf",
+        "Bangers" => "bangers.ttf",
+        "Fondamento" => "plume.ttf",
+        "GrenzeGotisch" => "grenze-gotisch.ttf",
+        "Merriweather" => "livre.ttf",
+        "PermanentMarker" => "permanent-marker.ttf",
+        _ => "montserrat-medium.ttf",
+    }
+}
+
+/// The fonts that this document uses, read from `folder`.
+pub fn load_fonts(doc: Document, folder: str) -> Fonts needs { std.sys.Fs } {
+    let out = Fonts.none()
+    for n in doc.nodes {
+        if !has_text(n.class_name) { continue }
+        let file = font_file(n.font)
+        if out.find(n.font).is_some() { continue }
+        let data = std.sys.Fs.read("$folder/$file") catch { std.sys.IoError { .. } => continue }
+        if face_from(file, move data) is .Some(face) { out.faces.push(face.clone()) }
+    }
+    out
+}
+
+pub fn Fonts.find(f: Fonts, font: str) -> Option<u64> {
+    let file = font_file(font)
+    for i in 0..f.faces.len() { if f.faces[i].name == file { return .Some(i) } }
+    .None
+}
+
+// One letter of a text, with what rich text says about it.
+@derive(Copy)
+priv struct Letter { code: u32, tint: Option<Color>, big: f32, wide: f32 }
+
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let at = tag.find("$name=") catch { _ => return .None }
+    let from = at + name.len() + 1
+    if from >= tag.len() { return .None }
+    let mark = tag[from..from + 1].clone()
+    let to = tag.find_from(mark, from + 1) catch { _ => return .None }
+    .Some(tag[from + 1..to].clone())
+}
+
+priv fn tint_of(text: str) -> Option<Color> {
+    if text.starts_with("#") && text.len() == 7 {
+        let v: u32 = 0
+        for i in 1u64..7 { v = v * 16 + (hex_nibble(text.byte(i), 0) catch { _ => return .None }).to_u32() }
+        return .Some(rgb((v >> 16).to_u8(), ((v >> 8) & 255).to_u8(), (v & 255).to_u8()))
+    }
+    if !text.starts_with("rgb(") || !text.ends_with(")") { return .None }
+    let inside = text[4..text.len() - 1].clone()
+    let parts = inside.split(",")
+    if parts.len() != 3 { return .None }
+    let c = [0u8, 0, 0]
+    for i in 0u64..3 { c[i] = std.num.parse_u8(parts[i].trim()) catch { _ => return .None } }
+    .Some(rgb(c[0], c[1], c[2]))
+}
+
+// The letters that are seen. Tags change the colour and the size.
+priv fn letters_of(f: Fonts, n: Node) -> Vec<Letter> {
+    let face = f.find(n.font)
+    let out = Vec.new<Letter>()
+    let tints = Vec.new<Option<Color>>()
+    let bigs = Vec.new<f32>()
+    let t = n.text.clone()
+    let i: u64 = 0
+    while i < t.len() {
+        if n.rich_text && t.byte(i) == 60 {
+            let end = t.find_from(">", i) catch { _ => t.len() }
+            if end < t.len() {
+                let tag = t[i + 1..end].clone()
+                i = end + 1
+                if tag.starts_with("br") { out.push(Letter { code: 10, tint: .None, big: 1.0, wide: 0.0 }) }
+                else if tag.starts_with("font") {
+                    tints.push(if attribute(tag, "color") is .Some(c) { tint_of(c) } else if tints.is_empty() { .None } else { tints[tints.len() - 1] })
+                    let size = if attribute(tag, "size") is .Some(s) { (std.num.parse_f32(s) catch { _ => n.text_size }) / n.text_size } else if bigs.is_empty() { 1.0 } else { bigs[bigs.len() - 1] }
+                    bigs.push(size)
+                } else if tag.starts_with("/font") && !tints.is_empty() {
+                    let _ = tints.pop() catch { _ => .None }
+                    let _ = bigs.pop() catch { _ => 1.0 }
+                }
+                continue
+            }
+        }
+        let code: u32 = 0
+        if n.rich_text && t.byte(i) == 38 {
+            for row in [("&lt;", 60u32), ("&gt;", 62), ("&amp;", 38), ("&quot;", 34), ("&apos;", 39)] {
+                if t[i..t.len()].starts_with(row.0) { code = row.1; i += row.0.len(); break }
+            }
+        }
+        if code == 0 {
+            let d = std.text.decode_char(t, i)
+            code = { let wide: u32 = d.c; wide }
+            i += d.len
+        }
+        let wide = if code < 32 { 0.0 } else if face is .Some(k) { f.faces[k].advance(code) / (f.faces[k].up + f.faces[k].down) } else { 0.5 }
+        let big = if bigs.is_empty() { 1.0f32 } else { bigs[bigs.len() - 1] }
+        out.push(Letter { code, tint: if tints.is_empty() { .None } else { tints[tints.len() - 1] }, big, wide: wide * big })
+    }
+    out
+}
+
+// First and last letter of a line, and its width for one pixel of text size.
+@derive(Copy)
+priv struct Row { from: u64, to: u64, wide: f32 }
+
+// Lines of `room` at most, for one pixel of text size. `broken`: a word was cut.
+priv fn rows_of(letters: [Letter], room: f32, mut broken: bool) -> Vec<Row> {
+    let out = Vec.new<Row>()
+    let from: u64 = 0
+    let wide: f32 = 0.0
+    // After the last space of this line.
+    let cut: u64 = 0
+    let cut_wide: f32 = 0.0
+    let i: u64 = 0
+    while i < letters.len() {
+        let l = letters[i]
+        if l.code == 10 {
+            out.push(Row { from, to: i, wide })
+            i += 1
+            from = i; cut = i; wide = 0.0; cut_wide = 0.0
+            continue
+        }
+        if wide + l.wide > room + 0.001 && i > from && l.code != 32 {
+            if cut > from {
+                let end = cut
+                while end > from && letters[end - 1].code == 32 { end -= 1 }
+                let used: f32 = 0.0
+                for k in from..end { used += letters[k].wide }
+                out.push(Row { from, to: end, wide: used })
+                from = cut
+                wide = wide - cut_wide
+            } else {
+                broken = true
+                out.push(Row { from, to: i, wide })
+                from = i
+                wide = 0.0
+            }
+            cut = from; cut_wide = 0.0
+            continue
+        }
+        wide += l.wide
+        i += 1
+        if l.code == 32 { cut = i; cut_wide = wide }
+    }
+    out.push(Row { from, to: letters.len(), wide })
+    out
+}
+
+// Width and height at this size, in a box this wide.
+priv fn text_size_of(letters: [Letter], size: f32, room: f32, mut broken: bool) -> (f32, f32) {
+    let most: f32 = 0.0
+    let rows = rows_of(letters, room / size.max(0.01), mut broken)
+    for r in rows { most = most.max(r.wide * size) }
+    (most, rows.len().to_f32() * size)
+}
+
+// The biggest whole size that fits, as Roblox does. A word is not cut for it.
+priv fn fitted_size(letters: [Letter], w: f32, h: f32, low: f32, high: f32) -> f32 {
+    let (a, b) = (1i32, h.min(high).max(1.0).floor().to_i32())
+    while a < b {
+        let m = (a + b + 1) / 2
+        let broken = false
+        let size = text_size_of(letters, m.to_f32(), w, mut broken)
+        if size.0 <= w + 0.01 && size.1 <= h * 1.01 && !broken { a = m } else { b = m - 1 }
+    }
+    a.to_f32().max(low)
+}
+
+test "a line is cut at a space, then inside a word that is too long" {
+    let l = Vec.new<Letter>()
+    for c in "un deux".chars() { l.push(Letter { code: c, tint: .None, big: 1.0, wide: 0.5 }) }
+    let broken = false
+    let rows = rows_of(l, 2.5, mut broken)
+    assert rows.len() == 2 && rows[0].to == 2 && rows[1].from == 3 && !broken
+    assert rows[0].wide == 1.0 && rows[1].wide == 2.0
+    let tight = rows_of(l, 1.0, mut broken)
+    assert tight.len() == 3 && broken
+}
