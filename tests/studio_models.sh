@@ -28,7 +28,7 @@ wait "$shaped" || fail "sculta does not build"
 # The vehicle, in a place and in the simulator: a proof of its own for each.
 proofs=()
 for word in tank matters simulator; do
-    (cd "$root/studio/model" && BLOODSTUDIO_BUILD="$build/bin" blood test model -k "$word" >"$build/out/$word.log" 2>&1) & proofs+=($!)
+    (cd "$root/studio/model" && BLOODSTUDIO_BUILD="$build/bin" blood test model_view -k "$word" >"$build/out/$word.log" 2>&1) & proofs+=($!)
 done
 
 out="$build/out"
