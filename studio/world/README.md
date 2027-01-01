@@ -105,6 +105,8 @@ Ces trois mots écrivent des blocs à tout angle (`angle RX RY 0` dans le `.scen
 | `code/client/Ambiance.blood` | lumière, ciel et brume du monde, et celles d'un lieu quand on y entre (`ambiance Mine grotte`) |
 | `monde.world`, `monde.made` | la fiche, et l'empreinte de ce qui a été écrit |
 
+Une carte refusée dit pourquoi : `error` donne la première chose à changer et où, `corriger` les donne toutes avec leur place.
+
 Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nommé dans `gardes`. La petite carte de `studio new` (`Arena`, `Forest`) laisse la place tant que personne n'y a touché : `carte_de_depart_retiree` la nomme. Un bloc de changé, un fichier de plus dans `maps/`, et le jeu a sa carte : rien n'est écrit, et `studio world recevoir JEU` la peint telle quelle. Une carte qui échoue à sa preuve n'est pas écrite. Même fiche, mêmes octets.
 
 ## Pour un autre outil
@@ -122,7 +124,7 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 
 Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 
-- **Trajets** : du départ à chaque lieu, à pied, sans sauter (un stud au plus par pas), pour un corps entier de deux studs : le même sol que `studio robot`, comparé endroit par endroit par `walk_tests.blood`.
+- **Trajets** : du départ à chaque lieu, à pied, sans sauter (une marche de 1,2 stud au plus), pour un corps entier de deux studs : le même sol que `studio robot`, comparé endroit par endroit par `walk_tests.blood`.
 - **Sol accessible** : avec les limites de `studio robot` (saut de 6,4 studs), toute la terre est atteinte. On peut aussi repartir de partout.
 - **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exceptions voulues : les `Ilot`, posés loin pour être vus, et les `Saut` d'un parcours.
 - **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
@@ -140,7 +142,7 @@ La preuve à pied ne saute pas : elle dit que les chemins vont partout, pas qu'u
 | `joueur saut 14 course 30` | `joueur_au_mieux` : les meilleures bottes et la meilleure vitesse du jeu |
 | `vehicule 55` | `vehicule` : monte 1,2 stud, ne saute pas, s'envole d'une falaise |
 
-`corps` donne jusqu'où chacun monte et saute. `barriere Mine` entoure le lieu d'un mur et ferme ses chemins par des blocs `Wall_Mine`, le nom que le kit `zones` ouvre, un seul bloc par chemin ; **c'est au jeu de les ouvrir** (les détruire, ou `CanCollide = false`), sinon le robot dit que le lieu n'est jamais atteint. Le studio choisit la hauteur, creuse une cuvette autour pour qu'on ne saute pas d'une falaise, puis essaie chaque corps, porte fermée. `barrieres` dit qui entre, et `plus_petit_saut_qui_passe`. Avec `barriere Mine 8`, la hauteur est celle demandée : si des bottes la passent, la réponse est `"ok":false`.
+`corps` donne jusqu'où chacun monte et saute. `barriere Mine` entoure le lieu d'un mur et ferme ses chemins par des blocs `Porte_Mine`, le nom que le kit `zones` ouvre (une carte déjà écrite avec `Wall_Mine` garde ce nom), un seul bloc par chemin ; **c'est au jeu de les ouvrir** (les détruire, ou `CanCollide = false`), sinon le robot dit que le lieu n'est jamais atteint. Le studio choisit la hauteur, creuse une cuvette autour pour qu'on ne saute pas d'une falaise, puis essaie chaque corps, porte fermée. `barrieres` dit qui entre, et `plus_petit_saut_qui_passe`. Avec `barriere Mine 8`, la hauteur est celle demandée : si des bottes la passent, la réponse est `"ok":false`.
 
 ### Ce qui se mesure pour l'œil
 
