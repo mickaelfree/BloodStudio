@@ -274,7 +274,8 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - Près d'un ennemi qui blesse sans arrêt, un coup venu de trop loin n'est pas jugé. Là où l'argent tombe tout seul pendant la marche, « avec N - 1, rien » n'est pas essayé, et la promesse est dite tenue si N partent.
 - La vue ignore les coins, les maillages et les pièces à moitié transparentes : elle peut laisser passer un objet caché, pas en inventer un. Au-delà de 3000 pièces, elle ne dit rien.
 - `objectif-cache` ne juge que les jeux où l'on gagne par des objets présents dès l'arrivée.
-- `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.
+- `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat ; si une porte de ce nom s'est ouverte, un autre mur du même nom n'est accusé que s'il garde quelque chose à lui seul : une haie de bord se tait.
+- `retour-double` ne compte pas un texte qui dit la vie du corps : qui revient est entier. La copie jamais posée d'une pièce qui est sur la carte n'est qu'« à regarder ».
 - À deux, deux coéquipiers payés ensemble ne sont pas un défaut, et un tir entre coéquipiers n'est pas signalé. Un échange n'est mené au bout que s'il se fait par des boutons. Un coup donné par le contact d'une arme n'est essayé que contre les ennemis, pas entre joueurs.
 - L'état d'un client qui remonte au serveur n'est pas cherché : le simulateur partage encore les objets entre les deux (`clients-isoles`).
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
