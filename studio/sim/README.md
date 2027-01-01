@@ -66,10 +66,12 @@ images 144                            première ligne seulement : les écrans fo
 close                                 le serveur s'arrête : les fonctions de BindToClose sont appelées
 datastore fail 3                      les 3 prochains appels au DataStore échouent (0 : plus aucun)
 datastore slow 2                      chaque appel au DataStore prend 2 secondes (0 : tout de suite)
+config prix 50                        une valeur changée en ligne (ConfigService) ; `-` la retire ; nombre, true, texte ou JSON
+config off                            Roblox ne répond plus aux configs ; `config on` : il répond de nouveau
 policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
 ```
 
-`datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+`datastore`, `config` et `policy` ne prennent pas de temps. `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
 
 Pour un jeu existant seulement :
 

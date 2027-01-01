@@ -26,6 +26,7 @@ apart+=(
   demande
   dialogue
   ecrans
+  enligne
   envoi
   essai
   graphe
