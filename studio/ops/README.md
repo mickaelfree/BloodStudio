@@ -1,0 +1,88 @@
+# ops : lire un jeu et le changer sans risque
+
+Une seule implémentation pour la ligne de commande, le serveur MCP et l'éditeur. Un jeu reste du texte : ces opérations changent les fichiers du jeu, rien d'autre, et jamais un jeu en ligne.
+
+## Appeler
+
+- Ligne de commande : `build/studio state|query|change|undo|redo DOSSIER …`
+- Programme Blood : `ops.run(["change", "games/Mine", "move", "oufjr2qy2", "3", "0", "0"])` rend `Answer { code, text }`. Mêmes mots, même réponse. Besoins : `Fs`, `Stdio` (seulement pour `--from -`), `Clock` (attente du verrou).
+- Ou directement `ops.state(ask)`, `query`, `change`, `undo`, `redo` avec un `ops.Ask`.
+
+## La boucle
+
+```sh
+build/studio query games/Mine --name Rocher --limit 2   # id et revision
+build/studio change games/Mine move oufjr2qy2 3 0 0     # montre, n'écrit rien
+build/studio change games/Mine --at rb927c7c4fa9c --write move oufjr2qy2 3 0 0
+build/studio undo games/Mine
+```
+
+## Réponse
+
+Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_files`), `project`, `revision`, `finding`, `evidence` (chemins dans le jeu), `next` (la commande utile suivante, ou vide). Un refus a aussi `error`, une phrase. Codes : 0 fait, 1 fichier inaccessible, 2 refusé.
+
+`revision` résume le contenu de tous les fichiers du jeu : mêmes fichiers, même révision, sur toute machine. Un changement fait par un autre programme la change aussi.
+
+| `finding` | Sens |
+| --- | --- |
+| `OK`, `PROBLEMS` | `state` : le jeu se construit, ou pas |
+| `FOUND`, `NOTHING_FOUND` | `query` |
+| `PREVIEW`, `CHANGED`, `NO_CHANGE` | `change` : montré, écrit, déjà ainsi |
+| `UNDONE`, `REDONE`, `NOTHING_TO_UNDO`, `NOTHING_TO_REDO` | `undo`, `redo` |
+| `ALREADY_DONE` | cette clé a déjà agi : rien n'est refait, `event` dit quoi |
+| `CONFLICT` | le jeu a changé depuis la révision donnée ; rien n'est écrit, `since` dit ce qui s'est passé |
+| `REVISION_NEEDED` | `--write` demande `--at` |
+| `KEY_REUSED` | cette clé a servi à une autre demande |
+| `BREAKS_GAME` | après ce changement `studio build` refuserait le jeu |
+| `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
+| `BUSY` | une autre commande écrit depuis plus de dix secondes |
+| `BROKEN_FILE`, `NOT_A_GAME`, `LINK`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
+
+## Identités
+
+Un `id` comme `oufjr2qy2` désigne un objet, pas une ligne. Il vient de ce que l'objet était quand il a été vu la première fois, puis `studio.ids` le garde à travers déplacements et nouveaux noms. Une copie reçoit un nouvel id. `studio.ids` se versionne avec le jeu ; il ne change pas la place.
+
+Si un fichier est changé à la main ou par l'éditeur, un objet garde son id quand il n'y a pas de doute : il n'a pas changé, ou lui seul de son nom a bougé, ou lui seul a changé de nom à la même place. Sinon il reçoit un nouvel id : un id ne désigne jamais un autre objet.
+
+## Opérations
+
+### `state DOSSIER [--since CURSEUR] [--limit N]`
+
+Ne change rien. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `since` contient les événements d'après ce curseur, `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
+
+### `query DOSSIER [filtres] [--limit N] [--after PLUS] [--full]`
+
+Ne change rien. Les filtres s'ajoutent : `--id`, `--zone` (fichier, son nom court, ou dossier de la place), `--class`, `--name` (partie du nom, sans la casse), `--setting NOM` ou `NOM=VALEUR`, `--uses RESSOURCE`, `--near X Y Z RAYON`. 20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` ; il ne vaut que pour sa révision. `--full` ajoute toutes les propriétés ; `--id` aussi.
+
+### `change DOSSIER [--at RÉVISION] [--write] [--key CLÉ] [--drag GESTE] OPÉRATION`
+
+Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout est écrit ou rien. `changes` donne pour chaque objet `before` et `after` (20 au plus, `total` les compte).
+
+| Opération | Effet |
+| --- | --- |
+| `move ID DX DY DZ` | déplace |
+| `put ID X Y Z` | pose à cet endroit |
+| `rename ID NOM` | change le nom, garde l'id |
+| `set ID PROPRIÉTÉ VALEUR` | change un réglage, parmi ceux que `query --id` montre |
+| `copy ID [DX DY DZ]` | copie, avec un nouvel id |
+| `delete ID` | supprime |
+| `add FICHIER CLASSE NOM X Y Z L H P` | ajoute `Part`, `SpawnLocation` ou `Seat` dans une carte `.scene` |
+| `add FICHIER Model NOM X Y Z [QUARTS]` | pose un modèle dans un `.place` |
+
+Plusieurs opérations en une fois : `--do "move ID 3 0 0" --do "delete ID"`, ou `--from FICHIER` (`-` pour l'entrée), une par ligne. Une valeur avec des espaces se met entre guillemets dans une ligne.
+
+- `--key` : à donner par un programme qui peut perdre la réponse. La même demande avec la même clé n'agit qu'une fois.
+- `--drag` : les changements qui se suivent avec le même geste s'annulent en une fois.
+- Un conflit ne perd rien : relire, puis redemander à la nouvelle révision.
+
+Annuler : `undo`.
+
+### `undo DOSSIER [--at RÉVISION] [--key CLÉ]` et `redo`
+
+Écrit tout de suite. Rend les octets d'avant le dernier changement, ou d'après. Marche après fermeture. Refuse avec `CONFLICT` si un autre programme a changé le même fichier depuis. 1000 changements au plus.
+
+## Fichiers
+
+- `studio.ids`, à versionner : les identités.
+- `.studio/`, local, ignoré par Git : le journal. Le supprimer perd l'historique, pas le jeu.
+- Une commande tuée pendant l'écriture est annulée ou finie par la suivante.
