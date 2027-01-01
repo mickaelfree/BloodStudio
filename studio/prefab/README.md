@@ -46,7 +46,8 @@ Une carte s'écrit comme une pièce. Le décalage dit ce qui est dans quoi. `stu
 
 `ANGLE` : des quarts de tour (1 à 3), ou trois angles en degrés. Sous un objet, décalé : `couleur`, `matiere`, `transparence`, `forme`, `angle`, `taille`, `fixe`, `solide`, `echelle`, `si`, `@attribut`, ou le nom Roblox de la propriété.
 
-- `$porte` lit un réglage. `$large/2+1`, `-$large`, `$a*$b` se calculent, de gauche à droite, sans espace. `$$` au début d'un mot écrit `$`.
+- `$porte` lit un réglage. `$large/2+1` calcule ; avec des espaces, `$(large / 2 + 1)`. Mêmes signes, même ordre et mêmes fonctions que dans un `.sculta` (`**`, `//`, `%`, `min`, `max`, `sqrt`…). Le `$` distingue un réglage d'un texte ou d'une couleur. `$$` au début d'un mot écrit `$`.
+- Chaque mot existe en anglais, pour le même résultat : `setting block spawn seat object group model extends with tag was change remove if`, `color material transparency shape size anchored solid scale`, `red`, `yes`, `no`. Un outil écrit dans la langue du fichier.
 - `si $lampe` garde l'objet quand c'est oui ; `si $style riche` quand c'est égal.
 - Les réglages d'une pose deviennent des attributs de son Model : `porte:GetAttribute("gain")`.
 - Sous une pose, ou après `herite` : `change Toit/Pente couleur bleu`, `enleve Sol`, `bloc Toit/Drapeau 0 4 0 1 1 1`. Le chemin traverse les pièces. La pose gagne sur la variante, qui gagne sur la pièce.
@@ -138,6 +139,6 @@ Lu : `scene/resources/packed_scene.cpp` de Godot (MIT), révision `b729a56c`. Le
 
 ## Correctifs
 
-`correctifs/` garde les lignes à mettre dans `forge`, `ops`, `desk`, `workspace.blood` et `tools/build-tools.sh`, tenus par d'autres. Depuis la racine : `git apply studio/prefab/correctifs/*.patch`. À enlever une fois appliqués.
+`correctifs/` garde les lignes à mettre dans `forge`, `ops` et `desk`, tenus par d'autres. Depuis la racine : `git apply studio/prefab/correctifs/*.patch`. À enlever une fois appliqués.
 
 GPL-3.0-only.
