@@ -952,11 +952,24 @@ faults() {
   checked "$s" Seul $all
   echo "ok   no grave or medium fault in $s"
 }
+# The states of a game: nothing owned, everything, a broken save, a silent server.
+# No fault above "light" there. Texts written twice are only counted: a button of
+# 50 points has no room for them on the smallest phone.
+states() {
+  local d="$tmp/States" out="$tmp/states" w
+  "$studio" new "$d" >/dev/null; rm -rf "$d"/ui/* "$d"/code/client "$d"/code/server/Main.blood "$d"/play/*
+  for w in accueil invocation boutique inventaire pets quetes recompense; do "$styles" "$d" slime $w >/dev/null || stop "states: $w is not added"; done
+  "$root/build/bloodstudio-ux" "$d" --etats --json >"$out.json" 2>"$out.err" || stop "states" "$out.err"
+  jq -r '.etats[] | select(.etat != "double") | .etat as $e | .defauts[] | select(.niveau == "grave" or .niveau == "moyen") | "\($e) \(.code) \(.elements | join(" ")) \(.mesure)"' "$out.json" >"$out.bad"
+  test ! -s "$out.bad" || stop "a state of the game has a fault" "$out.bad"
+  test "$(jq '.etats | length' "$out.json")" = 5 || stop "a state is missing"
+  echo "ok   seven screens in six states on six devices; texts written twice: $(jq '[.etats[] | select(.etat == "double") | .defauts[] | select(.niveau == "grave" or .niveau == "moyen")] | length' "$out.json") places too small"
+}
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
 turn liar; turn all; turn shop; turn beside; turn pages
-turn trade; turn liars; turn visits; turn every; turn full
+turn states; turn trade; turn liars; turn visits; turn every; turn full
 for row in "$here"/*/style.txt; do turn faults "$(basename "$(dirname "$row")")"; done
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
