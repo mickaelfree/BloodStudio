@@ -6,7 +6,7 @@ studio stats games/NOM PLACE_ID --days 7 --until 2027-01-31
 studio stats games/NOM --offline        # remet les derniers chiffres, sans Roblox
 ```
 
-Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
+Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`, où les chiffres publics et privés sont séparés. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
 
 | Chiffres | Requête | Clé |
 | --- | --- | --- |
@@ -17,14 +17,17 @@ Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `bu
 
 - Chaque période est comparée à la même durée juste avant. Pour juger une version sortie le jour J, `--days N --until` J+N-1 compare avant et après.
 - Un retour à 1, 7 ou 30 jours s'arrête 1, 7 ou 30 jours plus tôt : les derniers joueurs n'ont pas encore pu revenir.
+- `read` et `private_read` : heure de lecture (UTC) des chiffres publics et privés. `read` dans un chiffre : il vient d'une lecture plus ancienne. `origin` vaut `roblox`, ou `essai` avec un faux serveur, et la page le dit.
+- Un vrai zéro est écrit 0. Une série sans aucun jour va dans `empty`. `latest` : dernier jour reçu, quand Roblox n'a pas fini les derniers.
+- `--offline` refuse les chiffres d'une autre place. Si la place change de jeu pendant la lecture, rien n'est gardé.
 - `days` compte les jours reçus. Roblox peut omettre un jour sans activité. Les prévisions (`Projected`) sont ignorées.
 - `look` : plus mauvais d'un cinquième ou plus que la période d'avant. Rien n'est lancé.
 - `ok: false`, statut 2 : un chiffre demandé manque, `missing` dit pourquoi. Les autres sont gardés ; si rien n'est lu, les fichiers ne changent pas.
-- Un chiffre privé qui n'a pas pu être relu (pas de clé, clé refusée, limite atteinte) garde sa dernière valeur et ses dates ; `note` le dit. Un autre jeu, ou « pas de données » répondu par Roblox, ne garde rien.
+- Un chiffre, public ou privé, qui n'a pas pu être relu (pas de clé, clé refusée, limite atteinte) garde sa dernière valeur et ses dates ; `note` le dit. Un autre jeu, ou « pas de données » répondu par Roblox, ne garde rien.
 - La clé n'est jamais montrée : ni entière, ni un morceau de huit signes ou plus, en petites lettres ou en majuscules.
 - Une limite (429) ou une panne courte (503) est attendue quatre fois au plus, 60 s au plus chacune, cinq minutes en tout.
 
-Test : `bash tests/studio_stats.sh`, avec le faux Roblox de `fake_roblox.luau`. `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` le vise.
+Test : `bash tests/studio_stats.sh` construit le programme et lance `blood test stats` : le vrai programme et le vrai curl devant deux faux Roblox en Blood (`fake_tests.blood`, `server_tests.blood`). `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` vise un faux serveur ; une autre adresse est refusée.
 
 **Jamais essayé avec le vrai Roblox.** À confirmer avec la clé du propriétaire : les noms des champs reçus, l'échelle des taux (0,2 ou 20 pour 20 %), l'unité de `DailyRevenue` (Robux, sans doute).
 
