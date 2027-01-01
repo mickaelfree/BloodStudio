@@ -74,7 +74,7 @@ Dans le fichier : `repere contact 0.25 lame son=Coup effet=Eclat` nomme un `Soun
 
 ```
 studio anim installe games/NOM                 le kit, les gestes du jeu, et GestesMoments qui lance sons et effets
-studio anim joue games/NOM epee --suite pied   ce que les scripts du jeu en font, sur une copie, et l'écart avec le dessin
+studio anim joue games/NOM epee --suite pied   ce que les scripts du jeu en font, sur une copie, et l'écart avec le dessin ; `--film` donne aussi le corps
 studio anim calque games/NOM/anims/salut.anim DESSIN.png… --vu face --pas 0.25 --write
 studio anim bete games/NOM/creatures/galet.creature --geste marche --do 'tirer pince_d 0.2 1.6 2 1.7' --write
 ```
