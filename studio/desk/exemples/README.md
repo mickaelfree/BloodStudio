@@ -28,4 +28,6 @@ bloodstudio-desk games/MaRuche --gestes …/changer-un-prix.gestes --image prix.
 - `# demande MOT question` pose une question : la réponse devient le nom de la première ligne qui commence par MOT. La première question est toujours le nom du jeu ;
 - l'image a le même nom, en `.png`, de 480 sur 300 : `bloodstudio-render_cli JEU.rbxl --camera X,Y,Z,ANGLE,PENTE --size 480x300 -o …`.
 
+Les prix d'un départ sont ceux de `studio balance --write`. `first_depart_tests.blood` fait chaque jeu et refuse une note sous 90 ou une étape « à faire » dans `studio pret` (sauf les fichiers à envoyer et la publication, qui sont à l'auteur).
+
 Un texte dont `studio game` ne connaît pas encore le genre reste caché. Un genre connu sans texte ici se montre quand même, avec le plus court jeu que donnent les exemples de la commande.

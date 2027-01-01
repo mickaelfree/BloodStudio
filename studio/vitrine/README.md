@@ -12,13 +12,19 @@ Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le c
 
 ![À gauche les quatre miniatures, à droite l'icône et l'ancienne miniature ; en bas, la taille d'un téléphone](avant-apres.png)
 
+## Ce qu'on fait vraiment
+
+Le genre du jeu (la ligne `genre` de la fiche, sinon ses kits) décide des promesses permises et de leur ordre : jamais « NE TOMBE PAS » pour un bûcheron (`tool.blood`, `promises_of`). Les mots disent le geste : COUPE DU BOIS, CASSE LA ROCHE, RÉCOLTE TOUT, BATS-LES TOUS. Il tient son outil : celui que le jeu lui donne, sinon celui que nomme la boutique ou la fiche (hache, pioche, épée, marteau, bâton), sinon celui qui va avec ce qu'il frappe. Cet outil est à nous, comme le personnage.
+
+Chaque promesse a sa tenue, et une bouche ronde quand il manque de tomber. Sa peau, ses habits et son outil sont remis sous une lumière blanche : le vert d'une forêt ne le teint plus.
+
 ## Quatre promesses différentes
 
 | Promesse | L'instant | Les mots |
 | --- | --- | --- |
 | `boss` | un coup sur une grande chose nommée boss, roi, géant… | BATS LE BOSS |
 | `danger` | un saut à moins de neuf studs de ce qui tue | PRESQUE RATÉ ! |
-| `coup` | un coup sur ce que la partie clique | FRAPPE FORT sur ce qui marche ou se casse (rocher, caisse…), À TOI ! sur le reste, comme une fleur |
+| `coup` | un coup sur ce que la partie clique | le geste ci-dessus ; FRAPPE FORT sur une caisse, À TOI ! sur ce que rien ne nomme |
 | `foule` | deux ennemis ou plus autour de lui : ce que la partie clique et qui se déplace, et les autres du même nom | SURVIS ! |
 | `vide` | le haut d'un saut, au-dessus d'un trou si possible | NE TOMBE PAS, SAUTE ! |
 | `construire` | ce qu'un bouton du sol vient de faire apparaître | CONSTRUIS TOUT |
@@ -28,6 +34,8 @@ Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le c
 | `vitesse` | il court à plus de 20 studs par seconde | PLUS VITE ! |
 | `amis` | deux joueurs côte à côte | JOUEZ ENSEMBLE |
 | `lieu` | il court là où il y a le plus à voir | VIENS EXPLORER |
+
+`studio make` prend l'icône et la première miniature d'ici pour `Icon.png` et `Thumbnail.png`, sauf si l'auteur a changé `images/*.photo`.
 
 Un jeu qui n'a pas quatre promesses à tenir reçoit moins d'images : `"ok":false`, sortie 2, et `manque` dit quoi ajouter à `play/`. Les mots sont en anglais quand la fiche n'a pas `langue francais`.
 
@@ -45,7 +53,10 @@ Cinq caméras sont essayées en petit à chaque instant, avec le joueur et sans 
 - ses couleurs sont trop près de celles du fond, ou il est trop sombre ;
 - le fond est trop chargé ;
 - les mots couvrent plus de 12 % de lui ;
-- sur l'icône, ses yeux et sa bouche ne se voient pas tous.
+- sa tête est coupée par le bord, couverte par une feuille, par son propre outil ou par les mots (`tete`) ;
+- sa peau a pris la couleur du décor (`peau`, mesurée sur ses bras, loin des points qui ont servi à la corriger) ;
+- elle ressemble à une image déjà gardée ;
+- sur l'icône, ses yeux et sa bouche ne se voient pas tous, ou quelqu'un passe devant sa poitrine.
 
 La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `telephone` donne les mesures.
 
@@ -55,6 +66,7 @@ La carte derrière lui est adoucie, lui et ce qu'il touche restent nets. `teleph
 | --- | --- |
 | `moments.blood` | les instants de chaque partie, et leur promesse |
 | `frame.blood` | les caméras possibles, et la place laissée aux mots |
+| `tool.blood` | les promesses de chaque genre, les mots du geste, l'outil en main |
 | `draw.blood` | rejouer, essayer, garder la meilleure |
 | `picture.blood`, `look.blood` | adoucir le fond ; mesurer et refuser |
 | `sheet.blood`, `main.blood` | la planche ; la commande |

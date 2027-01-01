@@ -18,6 +18,7 @@ studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d
 - **Tous les joueurs bougent à la fois** : chacun va vers sa prochaine action. Seul le contact garde l'ordre de la partie. Un `wait` retient chacun sur place.
 - **Les ordres de `studio play` passent tous** : `go`, `use` ou `click` avec le nom d'un ProximityPrompt. Ce que le jeu refuse arrête le film, et la réponse nomme l'action.
 - **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike… (mot entier : `Lavande` est une fleur), et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
+- **Pour un téléphone.** Les panneaux et les chiffres de la carte sont 1,6 fois plus grands que dans le jeu. Aucun n'est coupé par le bord : il rentre dans l'image, ou ne se montre pas. Un modèle dit le nom du jeu dès la première prise, et la dernière image le garde en pleine lumière : pas de fin noire.
 - Le même plan donne le même fichier, octet pour octet, sur une même machine.
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
