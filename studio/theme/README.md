@@ -57,7 +57,18 @@ Un décor n'est jamais plus large que celui qu'il remplace. Les ennemis trop pro
 
 ## Styles et jeux
 
-Essayé le 1er janvier 2027 : les sept mots et la palette `abysse` sur 21 jeux, chacun construit, joué et regardé par `studio ux`. TABLE
+Essayé le 1er janvier 2027 : les sept mots et la palette `abysse` sur 21 jeux, chacun construit, joué et regardé par `studio ux`.
+
+| Jeux | Sept styles | `abysse` |
+| --- | --- | --- |
+| les douze fiches de `tests/game` | tous | oui |
+| CoinRush, HorlogeFolle ; les kits `donjon`, `boss`, `tours` | tous | oui |
+| ForgeDesAbysses | tous | oui |
+| GlisseAurore | tous, mais l'auteur a repeint presque tous ses écrans et sa carte : seuls deux sons changent en `mine` | oui |
+| RucheDesVents | refusés : sa fiche a changé depuis le dernier `studio game`. Après `studio game` sur une copie, `mine` et `foret` passent ; ce `studio game` casse lui-même des parties du jeu | refusée : « Open first: Lavender Isle », une couleur de son auteur, n'a plus que 1,8 de contraste |
+| DernierPhare | refusés : même raison | oui |
+
+Aucun style n'ajoute de défaut grave ou moyen à un écran de ces jeux de `tests/game`, ni au kit `tours`.
 
 ## Ce qui est garanti
 
