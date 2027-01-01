@@ -6,6 +6,7 @@ Des armes 3D originales, une par une ou par centaines, depuis une fiche ou depui
 bloodstudio-armes                                 l'aide et deux fiches d'exemple
 bloodstudio-armes mots                            tous les mots de chaque famille
 bloodstudio-armes FICHE.armes DOSSIER             une arme, plusieurs, ou des centaines
+bloodstudio-armes FICHE.armes --jeu games/NOM      chaque arme entière dans models/ du jeu, à poser par un .place
 bloodstudio-armes DESSIN.png DOSSIER              une arme depuis une image à fond uni ou transparent
 bloodstudio-armes DOSSIER_D_IMAGES DOSSIER        une arme par image
 ```
