@@ -49,6 +49,21 @@ Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour
 
 Le pas vaut 0,5 stud et 90° au départ ; en tirant avec Ctrl, un cinquième de pas, ou 1°. Avec Maj, les flèches font dix pas. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
 
+### Pixel art
+
+Plus, Pixel art : les dessins de `pixels/`, à la main. Chaque geste est une ligne du fichier `.pixel`, écrite par `studio pixel peint` ; une IA écrit les mêmes, et son dessin se voit ici en une demi-seconde.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Crayon, trait, cadre, ovale, remplir, gomme, pipette | tirer dans le dessin | B L R O G E I ; flèches, puis Entrée au début et à la fin ; Espace tient le crayon |
+| Plein ou vide, épaisseur, symétrie | boutons | F, T, X |
+| Image d'avant ou d'après, mouvement suivant, jouer, pelure | molette, boutons du bas | , et . ; M ; J ; P |
+| Pour cette image seule | bouton Image seule | S |
+| Nouveau calque | bouton | N |
+| Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+
+Un calque tenu par un os se dessine debout. Faire la planche écrit l'image et ce que le kit `pixel` joue.
+
 ### En jeu
 
 Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fenêtre déplace le joueur et montre les écrans du jeu. Rien n'est écrit dans le jeu, et Arrêter rend la scène telle qu'elle était.
