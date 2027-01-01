@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The versions of this machine, made again after those online. A file changed
+// on both sides is put together line by line; when it cannot be, nothing moves
+// and the answer says where.
+namespace git
+
+/// Why two versions of one path cannot be put together. `what`:
+/// `lines`   both changed lines `from` to `to`, counted here; none are left here when `to` < `from`
+/// `gone_online`, `gone_here`   one side removed it, the other changed it
+/// `binary`  both changed it, and it is not text
+/// `kind`    a file, a link, a program or a folder: each side made it something else
+/// `here` and `online` are these lines, cut when they are long.
+@derive(std.Json)
+pub struct Trouble { path: str, what: str, from: u64, to: u64, here: str, online: str }
+
+/// Longer, the lines of an answer are cut.
+priv const SHOWN: u64 = 2000
+
+priv fn cut_text(raw: [u8]) -> str {
+    if raw.len() <= SHOWN { return std.text.from_utf8_lossy(raw) }
+    let end = SHOWN
+    while end > 0 && raw[end] & 0xC0 == 0x80 { end -= 1 }
+    "${std.text.from_utf8_lossy(raw[0..end])}…"
+}
+
+priv fn trouble(path: str, what: str) -> Trouble { Trouble { path: path.clone(), what: what.clone(), from: 0, to: 0, here: "", online: "" } }
+
+/// The files of the version being made, and the paths whose lines online win.
+priv struct Pile { now: Map<str, Leaf>, prefer: Vec<str>, ways: Rules, bad: Vec<Trouble> }
+
+priv fn new_pile(r: Repo, onto: Id, prefer: Vec<str>) -> Pile needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let p = Pile { now: Map.new<str, Leaf>(), prefer: prefer.clone(), ways: open_eyes(r)?.ways, bad: [] }
+    for l in lines_of(r.store, r.commit(onto)?.tree)? { p.now.insert(l.path.clone(), l.leaf) }
+    p
+}
+
+/// How Git puts this path together: `true` for lines, `false` when it may not.
+/// The rules are those of the version being made.
+fn Pile.by_lines(p: Pile, r: Repo, path: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    if r.config.on("merge.renormalize", false) { fail stop("not_covered", "Git doit refaire les fins de ligne en mélangeant (merge.renormalize) : ce n’est pas couvert.") }
+    let w = Rules { all: [], strong: p.ways.strong.clone() }
+    for one in p.ways.all { w.all.push(one.clone()) }
+    let base = ""
+    for part in path.split("/") {
+        if p.now.lookup("$base.gitattributes") is .Some(l) && l.mode != LINK { w.attribute_lines(base, std.text.from_utf8_lossy(r.store.get(l.id)?.body))? }
+        base = "$base$part/"
+    }
+    let word = w.attribute(path, "merge") ?? r.config.get("merge.default")
+    if word is "unset" | "binary" { return false }
+    if word == "union" || !r.config.get("merge.$word.driver").is_empty() { fail stop("not_covered", "$path se mélange avec « $word » : ce n’est pas couvert.") }
+    true
+}
+
+/// Lay the changes of one version on the pile. False when everything they
+/// bring is already there.
+fn Pile.lay(mut p: Pile, mut r: Repo, all: Vec<Change>) -> bool needs { std.sys.Fs } fails { Stop } {
+    let moved = false
+    // What leaves first: a file makes room for a folder, and a folder for a file.
+    for leaving in [true, false] {
+        for one in all {
+            if one.new.is_none() != leaving { continue }
+            let here = p.now.lookup(one.path)
+            if here == one.new { continue }
+            let next = if here == one.old { one.new } else { p.both(mut r, one, here)? }
+            if next == here || (next is .Some(_) && p.prefer.contains(one.path) && p.in_the_way(one.path)) { continue }
+            moved = true
+            if next is .Some(leaf) { p.now.insert(one.path.clone(), leaf) } else { let _ = p.now.remove(one.path) }
+        }
+    }
+    moved
+}
+
+/// Whether a folder stands where this file goes, or a file where its folder goes.
+fn Pile.in_the_way(p: Pile, path: str) -> bool {
+    let above = std.path.parent(path) ?? ""
+    while !(above is "" | "." | "/") { if p.now.contains(above) { return true }; above = std.path.parent(above) ?? "" }
+    for other in p.now.keys_view() { if other.starts_with("$path/") { return true } }
+    false
+}
+
+/// One path that both sides changed: `here` is what the pile holds. What cannot
+/// be put together stays as it is online, and is told in `bad`.
+fn Pile.both(mut p: Pile, mut r: Repo, one: Change, here: Option<Leaf>) -> Option<Leaf> needs { std.sys.Fs } fails { Stop } {
+    let prefer = p.prefer.contains(one.path)
+    let wrong = ""
+    match (here, one.new) {
+        (.None, _) => wrong = "gone_online",
+        (_, .None) => wrong = "gone_here",
+        (.Some(a), .Some(b)) => {
+            if (a.mode == LINK) != (b.mode == LINK) || (a.mode == LINK && a.id != b.id) { wrong = "kind" } else {
+                let old: Option<Leaf> = if one.old is .Some(o) && (o.mode == LINK) == (a.mode == LINK) { one.old } else { .None }
+                let mode = if a.mode == b.mode || (old is .Some(o) && o.mode == a.mode) { b.mode } else { a.mode }
+                // A program for one, not for the other, and nothing before to tell who changed it.
+                if a.mode != b.mode && old is .None { wrong = "kind" } else {
+                    let id = if a.id == b.id || (old is .Some(o) && o.id == a.id) { b.id } else if old is .Some(o) && o.id == b.id { a.id } else { ZERO }
+                    if id != ZERO { return .Some(Leaf { mode, id }) }
+                    let (base, online, mine) = (if old is .Some(o) { r.store.get(o.id)?.body } else { [] }, r.store.get(a.id)?.body, r.store.get(b.id)?.body)
+                    if !p.by_lines(r, one.path)? || not_text(base) || not_text(online) || not_text(mine) { wrong = "binary" } else {
+                        let b = blend(base, online, mine, .Histogram, prefer)
+                        if prefer || b.clashes.is_empty() { return .Some(Leaf { mode, id: r.store.add(.Blob, b.text)? }) }
+                        let (x, y) = (cut_lines(online), cut_lines(mine))
+                        for c in b.clashes {
+                            p.bad.push(Trouble { path: one.path.clone(), what: "lines", from: c.at2 + 1, to: c.at2 + c.n2, here: cut_text(mine.view_of()[y[c.at2]..y[c.at2 + c.n2]]), online: cut_text(online.view_of()[x[c.at1]..x[c.at1 + c.n1]]) })
+                        }
+                        return here
+                    }
+                }
+            }
+        },
+    }
+    if !prefer { p.bad.push(trouble(one.path, wrong)) }
+    here
+}
+
+/// The versions of this machine, oldest first, made again after `onto`. Where
+/// both changed the same lines of a path of `prefer`, those online stay.
+/// `bad` says what stopped it.
+priv fn replay(mut r: Repo, mine: Vec<Id>, onto: Id, by: Signer, prefer: Vec<str>, mut bad: Vec<Trouble>) -> Id needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let tip = onto
+    let p = new_pile(r, onto, prefer)?
+    for id in mine {
+        let c = r.commit(id)?
+        for line in c.more { if line.starts_with("mergetag ") { fail stop("not_covered", "Une version locale porte une étiquette de fusion.") } }
+        let all = changes(r.store, .Some(r.commit(c.parents[0])?.tree), .Some(c.tree))?
+        let moved = p.lay(mut r, all)?
+        if !p.bad.is_empty() { bad = p.bad.clone(); fail stop("conflict", p.bad[0].path) }
+        if !moved && !all.is_empty() { continue }
+        let lines = Vec.new<Line>()
+        for path in p.now.keys_view() { if p.now.lookup(path) is .Some(leaf) { lines.push(Line { path: path.clone(), leaf }) } }
+        lines.sort_by { (a: Line, b: Line) -> std.Ordering => a.path.cmp(b.path) }
+        let tree = make_tree(mut r.store, lines) catch {
+            Stop { code, why } => {
+                for one in all { if code == "conflict" && one.new is .Some(_) && p.in_the_way(one.path) { bad.push(trouble(one.path, "kind")) } }
+                fail stop(code, if bad.is_empty() { why } else { bad[0].path.clone() })
+            },
+        }
+        // A signature no longer holds for a version made again.
+        let more = Vec.new<str>()
+        let signed = false
+        for line in c.more {
+            if !line.starts_with(" ") { signed = line.starts_with("gpgsig") }
+            if !signed { more.push(line.clone()) }
+        }
+        let next = Commit { tree, parents: [tip], author: c.author.clone(), committer: by.line(), more, message: c.message.clone() }
+        tip = r.store.add(.Commit, commit_bytes(next))?
+    }
+    tip
+}
+
+/// The same troubles, counted in the files as they are now: several versions
+/// can wait here. Empty when only one in the middle is in the way.
+priv fn troubles_now(mut r: Repo, mine: Vec<Id>, onto: Id, prefer: Vec<str>) -> Vec<Trouble> needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    if mine.len() < 2 { return [] }
+    let (first, last) = (r.commit(mine[0])?, r.commit(mine[mine.len() - 1])?)
+    let p = new_pile(r, onto, prefer)?
+    let _ = p.lay(mut r, changes(r.store, .Some(r.commit(first.parents[0])?.tree), .Some(last.tree))?)?
+    p.bad
+}

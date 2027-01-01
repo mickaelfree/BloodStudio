@@ -35,15 +35,26 @@ priv fn mark_inside(mut vm: Vm, v: V) {
                     if !keys || !vals { vm.weak.push(id) }
                 }
             }
-            if vals { for i in 0..vm.tabs[t].arr.len() { let x = vm.tabs[t].arr[i]; if !(x is .Nil) && !(x is .Num(_)) { mark(mut vm, x) } } }
-            for i in 0..vm.tabs[t].node.len() {
-                let n = vm.tabs[t].node[i]
+            // The table lends its two parts while they are read.
+            let arr = std.mem.take(mut vm.tabs[t].arr)
+            let node = std.mem.take(mut vm.tabs[t].node)
+            if vals { for i in 0..arr.len() { if !(arr[i] is .Nil | .Num(_)) { mark(mut vm, arr[i]) } } }
+            if keys && vals {
+                for i in 0..node.len() {
+                    let kind = kind_at(node[i])
+                    if kind == K_STR { let k = node[i].name.to_u64(); if vm.str_mark[k] == 1 { vm.str_mark[k] = 2 } }
+                    else if kind > K_STR && !(node[i].val is .Nil) { mark(mut vm, key_of(node[i])) }
+                    if !(node[i].val is .Nil | .Num(_) | .Bool(_)) { mark(mut vm, node[i].val) }
+                }
+            } else { for n in node {
                 // The place of an absent string is found by its letters: keep them.
-                if n.val is .Nil { if n.key is .Str { .. } { mark(mut vm, n.key) }; continue }
-                if keys || n.key is .Str { .. } { mark(mut vm, n.key) }
+                if n.val is .Nil { if kind_at(n) == K_STR { mark(mut vm, key_of(n)) }; continue }
+                if keys || kind_at(n) == K_STR { mark(mut vm, key_of(n)) }
                 if vals || n.val is .Str { .. } { mark(mut vm, n.val) }
-            }
-            if !vals { for i in 0..vm.tabs[t].arr.len() { let x = vm.tabs[t].arr[i]; if x is .Str { .. } { mark(mut vm, x) } } }
+            } }
+            if !vals { for x in arr { if x is .Str { .. } { mark(mut vm, x) } } }
+            vm.tabs[t].arr = move arr
+            vm.tabs[t].node = move node
         },
         .Fun(id) => for i in 0..vm.funs[id.to_u64()].ups.len() { let x = vm.funs[id.to_u64()].ups[i]; mark(mut vm, x) },
         .Cell(id) => { let x = vm.cells[id.to_u64()]; mark(mut vm, x) },
@@ -60,6 +71,13 @@ priv fn mark_inside(mut vm: Vm, v: V) {
         },
         _ => ()
     }
+}
+
+/// Something that is known only once both parts of a table were read.
+@inline
+priv fn first_bits(t: Tab) -> i32 {
+    let a: i32 = if t.node.len() > 0 { t.node[0].link } else { 0 }
+    if t.arr.len() > 0 { if t.arr[0] is .Nil { a ^ 1 } else { a } } else { a }
 }
 
 /// Is `v` an object that nothing else holds?
@@ -95,13 +113,22 @@ priv fn collect(mut vm: Vm, p: Prog, live: u64) {
     for i in 0..vm.frames.len() { let f = vm.frames[i].cl; if f != NONE { mark(mut vm, V.Fun(f)) } }
     // The coroutines that wait for this one keep their stack.
     mark(mut vm, V.Co(vm.cur))
-    while vm.gray.try_pop() is .Some(v) { mark_inside(mut vm, v) }
+    // Several at a time: the processor fetches what they hold together.
+    let batch = [V.Nil; 16]
+    while vm.gray.len() > 0 {
+        let size = vm.gray.len()
+        let n = std.num.min(size, 16)
+        for i in 0..n { batch[i] = vm.gray[size - n + i] }
+        vm.gray.truncate(size - n)
+        for i in 0..n { if batch[i] is .Tab(id) { vm.seen = vm.seen ^ first_bits(vm.tabs[id.to_u64()]) } }
+        for i in 0..n { mark_inside(mut vm, batch[i]) }
+    }
     for i in 0..vm.weak.len() {
         let t = vm.weak[i].to_u64()
         for j in 0..vm.tabs[t].arr.len() { if lost(vm, vm.tabs[t].arr[j]) { vm.tabs[t].arr[j] = V.Nil } }
         for j in 0..vm.tabs[t].node.len() {
             let n = vm.tabs[t].node[j]
-            if lost(vm, n.key) || lost(vm, n.val) { vm.tabs[t].node[j].val = V.Nil }
+            if lost(vm, key_of(n)) || lost(vm, n.val) { vm.tabs[t].node[j].val = V.Nil }
         }
     }
     sweep(mut vm)
@@ -109,12 +136,27 @@ priv fn collect(mut vm: Vm, p: Prog, live: u64) {
     vm.gc_at = std.num.max(vm.bytes * 2, vm.bytes + vm.limits.least)
 }
 
+/// The two parts of a dead table wait for the next table of the same size.
+@inline
+priv fn give_back(mut vm: Vm, t: u64) {
+    let n = vm.tabs[t].arr.len()
+    if n > 0 {
+        let arr = std.mem.take(mut vm.tabs[t].arr)
+        if n <= SMALL_PART { if vm.spare_arrs[n].len() < MOST_SPARE / n { vm.spare_arrs[n].push(move arr) } }
+    }
+    let m = vm.tabs[t].node.len()
+    if m > 0 {
+        let node = std.mem.take(mut vm.tabs[t].node)
+        if m <= SMALL_PART { if vm.spare_nodes[m].len() < MOST_SPARE / m { vm.spare_nodes[m].push(move node) } }
+    }
+}
+
 priv fn sweep(mut vm: Vm) {
     let bytes: u64 = vm.st.len() * 16
     for i in 0..vm.tabs.len() {
         let m = vm.tab_mark[i]
         if m == 2 { vm.tab_mark[i] = 1; bytes += 64 + weight(vm.tabs[i]) }
-        else if m == 1 { vm.tab_mark[i] = 0; vm.tabs[i].arr = []; vm.tabs[i].node = []; vm.tab_free.push(i.to_u32()) }
+        else if m == 1 { vm.tab_mark[i] = 0; give_back(mut vm, i); vm.tab_free.push(i.to_u32()) }
     }
     for i in 0..vm.funs.len() {
         let m = vm.fun_mark[i]

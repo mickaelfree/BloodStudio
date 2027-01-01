@@ -43,6 +43,25 @@ priv fn free_place_of_stack(vm: Vm, p: Prog) -> u64 {
     if f.kind <= GUARDED { f.base.to_u64() + p.protos[vm.funs[f.cl.to_u64()].proto.to_u64()].size.to_u64() } else { f.base.to_u64() }
 }
 
+/// Enter the metamethod `f` with `n` of these values, when the loop can run it
+/// itself: `settle_meta` ends it. False for what only `call_meta` can call.
+@inline
+priv fn enter_meta(mut vm: Vm, p: Prog, f: V, a: V, b: V, c: V, n: u64) -> bool fails { Raised } {
+    let .Fun(id) = f else { return false }
+    let proto = vm.funs[id.to_u64()].proto
+    if proto == NATIVE { return false }
+    let at = free_place_of_stack(vm, p)
+    room(mut vm, at + 4)
+    vm.st[at] = f
+    vm.st[at + 1] = a
+    vm.st[at + 2] = b
+    vm.st[at + 3] = c
+    vm.calls += 1
+    if vm.calls >= MAX_LIBRARY { too_nested(mut vm, p)? }
+    enter(mut vm, p, id, p.protos[proto.to_u64()], at, n, 1, META)?
+    true
+}
+
 /// Call a metamethod with `n` of these values. Its result is in `ret`.
 priv fn call_meta(mut vm: Vm, p: Prog, f: V, a: V, b: V, c: V, n: u64) needs { Libm, std.sys.Clock } fails { Raised } {
     let at = free_place_of_stack(vm, p)
@@ -56,29 +75,35 @@ priv fn call_meta(mut vm: Vm, p: Prog, f: V, a: V, b: V, c: V, n: u64) needs { L
 }
 
 priv fn read_field(mut vm: Vm, p: Prog, object: V, key: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_field(mut vm, p, object, key)?
+    if !(f is .Nil) { call_meta(mut vm, p, f, o, key, V.Nil, 2)? }
+}
+
+/// Nil when the value is in `ret`, else the function to call and its object.
+priv fn seek_field(mut vm: Vm, p: Prog, object: V, key: V) -> (V, V) fails { Raised } {
     let o = object
     for _ in 0..100 {
         let f = V.Nil
         if o is .Tab(id) {
             let v = get(vm.tabs[id.to_u64()], key)
-            if !(v is .Nil) { vm.ret = v; return }
+            if !(v is .Nil) { vm.ret = v; return (V.Nil, V.Nil) }
             let meta = vm.tabs[id.to_u64()].meta
             f = fast_meta(mut vm, meta, M_INDEX, vm.names.index)
-            if f is .Nil { vm.ret = V.Nil; return }
+            if f is .Nil { vm.ret = V.Nil; return (V.Nil, V.Nil) }
         } else {
             if o is .Vec3 { x, y, z } {
                 if key is .Str { id, .. } {
                     let name = bytes_of(vm, id)
                     if name.len() == 1 {
                         let c = name[0] | 32
-                        if c >= 120 && c <= 122 { vm.ret = V.Num(if c == 120 { x.to_f64() } else if c == 121 { y.to_f64() } else { z.to_f64() }); return }
+                        if c >= 120 && c <= 122 { vm.ret = V.Num(if c == 120 { x.to_f64() } else if c == 121 { y.to_f64() } else { z.to_f64() }); return (V.Nil, V.Nil) }
                     }
                 }
             }
             f = meta_field(vm, o, vm.names.index)
             if f is .Nil { fail wrong_index(mut vm, p, o, key) }
         }
-        if f is .Fun(_) { call_meta(mut vm, p, f, o, key, V.Nil, 2)?; return }
+        if f is .Fun(_) { return (f, o) }
         o = f
     }
     fail wrong(mut vm, p, "'__index' chain too long; possible loop")
@@ -95,6 +120,12 @@ priv fn bad_key(mut vm: Vm, p: Prog, key: V, library: bool) -> Option<Raised> {
 }
 
 priv fn write_field(mut vm: Vm, p: Prog, object: V, key: V, v: V) needs { Libm, std.sys.Clock } fails { Raised } {
+    let (f, o) = seek_place(mut vm, p, object, key, v)?
+    if !(f is .Nil) { call_meta(mut vm, p, f, o, key, v, 3)? }
+}
+
+/// Write `v`, or give the function to call and its object.
+priv fn seek_place(mut vm: Vm, p: Prog, object: V, key: V, v: V) -> (V, V) fails { Raised } {
     let o = object
     for _ in 0..100 {
         let f = V.Nil
@@ -106,16 +137,16 @@ priv fn write_field(mut vm: Vm, p: Prog, object: V, key: V, v: V) needs { Libm, 
             if !here { f = fast_meta(mut vm, meta, M_NEWINDEX, vm.names.newindex) }
             if f is .Nil {
                 if vm.tabs[t].ro { fail wrong(mut vm, p, "attempt to modify a readonly table") }
-                if slot != NOWHERE { vm.tabs[t].tm = 0; put_slot(mut vm.tabs[t], slot, v); return }
+                if slot != NOWHERE { vm.tabs[t].tm = 0; put_slot(mut vm.tabs[t], slot, v); return (V.Nil, V.Nil) }
                 if bad_key(mut vm, p, key, false) is .Some(e) { fail e }
                 put(mut vm, id, key, v)
-                return
+                return (V.Nil, V.Nil)
             }
         } else {
             f = meta_field(vm, o, vm.names.newindex)
             if f is .Nil { fail wrong_index(mut vm, p, o, key) }
         }
-        if f is .Fun(_) { call_meta(mut vm, p, f, o, key, v, 3)?; return }
+        if f is .Fun(_) { return (f, o) }
         o = f
     }
     fail wrong(mut vm, p, "'__newindex' chain too long; possible loop")
@@ -175,28 +206,31 @@ priv fn compute_vector(op: u8, a: V, b: V) -> Option<V> {
     .None
 }
 
-priv fn arith(mut vm: Vm, p: Prog, op: u8, a: V, b: V) needs { Libm, std.sys.Clock } fails { Raised } {
-    if compute_vector(op, a, b) is .Some(v) { vm.ret = v; return }
+priv const ARITH: [str; 8] = ["add", "sub", "mul", "div", "idiv", "mod", "pow", "unm"]
+
+/// Nil when the result is in `ret`, else the metamethod to call.
+@inline
+priv fn arith(mut vm: Vm, p: Prog, op: u8, a: V, b: V) -> V needs { Libm } fails { Raised } {
+    if !(a is .Tab(_)) { if compute_vector(op, a, b) is .Some(v) { vm.ret = v; return V.Nil } }
     if op >= MUL && op <= IDIV {
         // A number stands for three equal ones, as a float.
         if a is .Vec3 { .. } {
-            if as_number(vm, b) is .Some(n) { let f = n.to_f32(); if compute_vector(op, a, V.Vec3 { x: f, y: f, z: f }) is .Some(v) { vm.ret = v; return } }
+            if as_number(vm, b) is .Some(n) { let f = n.to_f32(); if compute_vector(op, a, V.Vec3 { x: f, y: f, z: f }) is .Some(v) { vm.ret = v; return V.Nil } }
         } else if b is .Vec3 { .. } {
-            if as_number(vm, a) is .Some(n) { let f = n.to_f32(); if compute_vector(op, V.Vec3 { x: f, y: f, z: f }, b) is .Some(v) { vm.ret = v; return } }
+            if as_number(vm, a) is .Some(n) { let f = n.to_f32(); if compute_vector(op, V.Vec3 { x: f, y: f, z: f }, b) is .Some(v) { vm.ret = v; return V.Nil } }
         }
     }
     if as_number(vm, a) is .Some(x) {
-        if as_number(vm, b) is .Some(y) { vm.ret = V.Num(compute(op, x, y)); return }
+        if as_number(vm, b) is .Some(y) { vm.ret = V.Num(compute(op, x, y)); return V.Nil }
     }
-    let n = vm.names
-    let (name, word) = match op {
-        0 => (n.add, "add"), 1 => (n.sub, "sub"), 2 => (n.mul, "mul"), 3 => (n.div, "div"),
-        4 => (n.idiv, "idiv"), 5 => (n.rem, "mod"), 6 => (n.pow, "pow"), _ => (n.unm, "unm")
+    let name = match op {
+        0 => vm.names.add, 1 => vm.names.sub, 2 => vm.names.mul, 3 => vm.names.div,
+        4 => vm.names.idiv, 5 => vm.names.rem, 6 => vm.names.pow, _ => vm.names.unm
     }
     let f = meta_field(vm, a, name)
     if f is .Nil { f = meta_field(vm, b, name) }
-    if f is .Nil { fail wrong_arith(mut vm, p, a, b, word) }
-    call_meta(mut vm, p, f, a, b, V.Nil, 2)?
+    if f is .Nil { fail wrong_arith(mut vm, p, a, b, ARITH[op.to_u64()]) }
+    f
 }
 
 priv fn size_of(mut vm: Vm, p: Prog, v: V) needs { Libm, std.sys.Clock } fails { Raised } {
