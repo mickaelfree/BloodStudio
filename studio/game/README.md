@@ -116,13 +116,14 @@ oeuf Œuf prix 100
 | obby | `etape` | 1 à 20 | `gain` ; `epreuve` `sauts`, `lave`, `poutres`, `marches` ou `disparait`, sinon chacune à son tour ; `longueur` 3 à 12, sinon 5 |
 | obby | `arrivee` | 0 ou 1 | `gain` |
 | course | `circuit` | 1 à 6 | `prix`, sauf le premier ; `gain` du bronze, x2 pour l'argent, x3 pour l'or ; `tours` 1 à 10 ; `longueur` d'un tour, 250 à 1000 studs, sinon 300 ; `haies` sinon 4 ; `turbos` sinon 2 ; `couleur` |
+| course, [en véhicule](#des-circuits-en-véhicule) | `vehicule` | 0 à 8 | `prix`, sauf le premier ; `vitesse` `acceleration` `tenue` ; `modele` `kart` `buggy` `bolide` ; `couleur` |
 | tir | `partie` | 1 à 3, une par sorte | `gain` du vainqueur, le tiers pour qui a fini (rien sous 3) ; `sorte` `solo` `equipes` `zone` ; `but` en points, sinon 15, 30, 90 ; `duree` 60 à 1800 s, sinon 300, 360, 360 |
 | tir | `arme` | 0 à 5, une par sorte | `sorte` `precise` `rapide` `proche` `explosive` `rebond` ; `degats` d'un tir, 1 à 200 ; `chargeur` ; sans aucune ligne, les cinq armes du kit |
 | tir | `adversaire` | 0 ou 1 | `gain` d'une élimination ; `nombre` de combattants en tout, joueurs compris, 2 à 12, sinon 4 ; `niveau` `facile` `normal` `difficile` |
 
 - Un coup sans arme enlève 10 de vie, et le kit en accepte 4 par seconde. Le premier ennemi doit tomber avant un joueur sans arme : sinon la fiche est refusée.
 - La première machine ne coûte pas plus que l'argent de départ.
-- On court à pied : il n'y a pas de véhicule, et `longueur` reste donc à 1000 au plus. Le kit `vehicule` existe ; il manque un véhicule par joueur sur la grille, des temps de médaille et un `studio balance` qui comptent sa vitesse. Les temps des médailles viennent de la longueur, des tours et des turbos.
+- Sans véhicule, on court à pied, et `longueur` reste à 1000 au plus. Les temps des médailles viennent de la longueur, des tours et des turbos.
 
 - Un `objet` va dans la `zone` au-dessus, un `pet` dans l'`oeuf` au-dessus.
 - `prix`, `gain` et `cadeau` : un nombre entier de 1 à 1000000000. Le nom d'une monnaie peut suivre le prix ou le gain. Sans nom, c'est la première monnaie.
@@ -130,6 +131,34 @@ oeuf Œuf prix 100
 - `chance` compare les animaux d'un œuf : 60 sort six fois plus souvent que 10.
 - Un animal peut être dans deux œufs, avec le même bonus et la même couleur.
 - Un prix doit être dans une monnaie que les joueurs peuvent gagner : `depart` ne suffit pas, car après deux achats il ne reste rien. Le `cadeau` donne la première monnaie. Pour une zone, il faut gagner la monnaie dans une zone d'avant.
+
+## Des circuits en véhicule
+
+Deux mots au bout d'une ligne, et tout le jeu se conduit : `circuit Grand tour gain 20 vehicule kart`. Sans eux, une `course` garde ses octets. Exemples : `tests/game/KartDesDunes.fiche`, `tests/game/CupcakeCup.fiche`.
+
+```
+genre course
+circuit Boucle des dunes gain 30 vehicule kart longueur 1500 tours 2 pente 12 sauts 1 turbos 3
+circuit Grand désert prix 10000 gain 160 longueur 4200 pente 24 sauts 3 turbos 6
+vehicule Kart rouge couleur rouge
+vehicule Flèche prix 10000 vitesse 74 acceleration 38 tenue 135 modele bolide
+article Moteur turbo prix 300 vitesse 8
+article Pneus tendres prix 3000 tenue 25 acceleration 6
+```
+
+| Ligne | Réglages |
+| --- | --- |
+| `circuit` | `vehicule` `kart` `buggy` ou `bolide` : il suffit sur une ligne ; `longueur` d'un tour 800 à 6000 studs, sinon 1600 ; `pente`, la hauteur de la colline, 0 à 40, sinon 12 ; `sauts` 0 à 4, sinon 1 ; `turbos` 0 à 8, sinon 3 ; `prix` `gain` `tours` `couleur` comme à pied. Pas de `haies` |
+| `vehicule` | `vitesse` en studs par seconde, 30 à 140 ; `acceleration` 10 à 90 ; `tenue` en degrés par seconde, 60 à 240 ; sans eux, ceux du `modele`. Le premier est donné, les autres ont un `prix`. Sans cette ligne, un seul véhicule |
+| `article` | ce qu'il ajoute à tous les véhicules : `vitesse` 1 à 60, `acceleration` 1 à 60, `tenue` 1 à 90 ; de deux articles, le meilleur compte |
+
+- **La route se plie au véhicule.** Les virages sont calculés pour que le premier véhicule les prenne à fond avec la moitié de sa tenue ; 34 studs de large, des bords qui ramènent, des portes tout du long. Un circuit trop court pour ses sauts et ses turbos est refusé, avec la longueur qu'il faut.
+- **Les médailles** sont le temps de la loi du kit `vehicule` sur la vraie longueur de la route. L'argent va au premier véhicule bien conduit ; l'or attend un achat, le moins cher qui suffit : un article ou un autre véhicule. Changer un prix, une vitesse ou une longueur les recalcule.
+- Dans le jeu, le kit `garage` : un véhicule par joueur, freins serrés sur la grille, l'écran Garage, les pièces de la route, le retour à la dernière porte. Le serveur ne compte une porte qu'à qui la passe en conduisant.
+- Parties données : `Course` et un `Circuit_ID` par circuit, tenus au clavier d'un bout à l'autre ; `Triche` (posé sur une porte, tour coupé, véhicule pris sans payer) ; `Garage` (acheter, quitter, retrouver) ; `Histoire`.
+- `studio balance` compte les temps, les gains et les prix des véhicules ; `--write` les écrit. Le robot et la visite de `studio note` conduisent aussi.
+- **Pas encore** : un garage de `machine` et `batiment` dans un jeu où l'on conduit (la fiche le refuse), un circuit à pied à côté d'un circuit en véhicule.
+- **Pas prouvé** : tout est joué dans le simulateur, avec la loi du kit, jamais dans Roblox. Le test à faire une fois dans Roblox Studio est dans [kits/garage](../../kits/garage/README.md).
 
 ## Un donjon, un boss, des étages, une tour
 
@@ -341,6 +370,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `shoot.blood` `shoot_words.blood` `shoot_world.blood` | le genre `tir` : ses lignes, ses mots et ses armes, son arène |
 | `large.blood` | donjon, boss debout, événements, mesures : lignes, réglages, places et parties |
 | `tower.blood` | `forme tour` : chaque étape est un côté du carré |
+| `drive.blood` | les circuits en véhicule : la route, les temps, réglages, blocs et parties |
 | `garnish.blood` | `objets` : les choses du catalogue, là où rien ne gêne |
 | `trips.blood` | `lieu` : lignes, réglages, sol vide et partie à plusieurs serveurs |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
