@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From a drop to something to try: a guess, a play that tries to show it, a copy
+// of the game with one setting changed, a figure to follow and a figure that must
+// not get worse. Pure functions. A guess is never told as a cause.
+namespace stats
+
+@derive(std.Json)
+pub struct Proposal {
+    id: str,
+    source: str,
+    seen: str,
+    guess: str,
+    // One change, in the words of the fiche. Empty when no setting is known.
+    change: str,
+    @std.Json(omit_empty) play: str,
+    follow: str,
+    guard: str,
+    command: str,
+    // What the play cannot show.
+    limit: str,
+    small: bool = false,
+}
+
+/// What to do with a copy of the game. `fiche` is its new fiche, `tutorial` the
+/// settings of a guide to add. `effort` is the number of hits that the play gives.
+pub struct Plan { change: str, play: str, fiche: str, tutorial: str = "", effort: u64 = 0, limit: str = "Une partie simulée montre un obstacle. Elle ne dit pas pourquoi de vraies personnes sont parties." }
+
+/// Step or metric, guess, figure to follow, figure that must not get worse.
+priv const CAUSES: [(str, str, str, str); 16] = [
+    ("objet", "Le joueur qui arrive ne sait pas quoi faire.", "Part des arrivés qui ont leur premier objet", "Minutes par visite"),
+    ("vente", "Le premier gain demande trop de coups.", "Part de ceux qui ont un objet et qui touchent leur premier gain", "Part de ceux qui achètent ensuite"),
+    ("achat", "La première chose à acheter est trop chère pour un début, ou personne ne voit la boutique.", "Part de ceux qui ont gagné et qui achètent", "Reviennent le lendemain"),
+    ("zone", "La seconde zone est trop loin : trop de gestes pour la payer.", "Part des acheteurs qui ouvrent la seconde zone", "Minutes par visite"),
+    ("retour", "Rien de clair n'attend le joueur le lendemain.", "Reviennent le lendemain", "Minutes par visite"),
+    ("AverageSessionLengthMinutes", "Le prochain but est trop loin : les visites raccourcissent.", "Minutes par visite", "Reviennent le lendemain"),
+    ("ForwardD1Retention", "Rien de clair n'attend le joueur le lendemain.", "Reviennent le lendemain", "Minutes par visite"),
+    ("ForwardD7Retention", "Il ne reste plus de but après quelques jours.", "Reviennent après 7 jours", "Minutes par visite"),
+    ("ForwardD30Retention", "Il ne reste plus de but après quelques semaines.", "Reviennent après 30 jours", "Minutes par visite"),
+    ("ClientFpsP10", "Trop d'objets debout pour un appareil lent.", "Images par seconde, appareils lents", "Part de ceux qui touchent leur premier gain"),
+    ("ClientMemoryUsageP90", "Trop d'objets chargés en même temps.", "Mémoire, appareils chargés", "Part de ceux qui touchent leur premier gain"),
+    ("ClientCrashRate15m", "Trop d'objets chargés en même temps.", "Plantages", "Part de ceux qui touchent leur premier gain"),
+    ("DailyActiveUsers", "Moins de gens arrivent : la cause peut être hors du jeu (image, titre, mise en avant, vacances).", "Nouveaux joueurs", "Reviennent le lendemain"),
+    ("DailyRevenue", "Les mêmes offres ont déjà été vues, ou moins de gens passent.", "Joueurs qui achètent", "Reviennent le lendemain"),
+    ("AverageRevenuePerUser", "Les offres en Robux ne répondent à aucun besoin du moment.", "Joueurs qui achètent", "Reviennent le lendemain"),
+    ("PayingUsersCVR", "L'offre en Robux n'est pas vue au bon moment.", "Joueurs qui achètent", "Reviennent le lendemain"),
+]
+
+// Which change answers to which figure.
+priv fn lever(id: str) -> str {
+    if id == "AverageSessionLengthMinutes" { return "zone" }
+    if id.starts_with("ForwardD") { return "retour" }
+    if id == "ClientFpsP10" || id == "ClientMemoryUsageP90" || id == "ClientCrashRate15m" { return "objets" }
+    id.clone()
+}
+
+/// Change one number of the fiche: `nth` line that starts with `kind`, number after `setting`.
+priv fn fiche_edit(text: str, kind: str, nth: u64, setting: str, value: u64) -> Option<(str, str, str)> {
+    let out = Vec.new<str>()
+    let seen: u64 = 0
+    let done: Option<(str, str)> = .None
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if done.is_some() || words.is_empty() || line.trim().starts_with("#") || game.spell_fold(words[0]) != kind { out.push(line.clone()); continue }
+        seen += 1
+        if seen != nth { out.push(line.clone()); continue }
+        let lead = line[0..line.len() - line.trim_start().len()].clone()
+        let hit = false
+        for i in 1u64..words.len() {
+            // The last one: a name may hold the same word.
+            let at = words.len() - i
+            if at > 0 && at + 1 < words.len() && game.spell_fold(words[at]) == setting && game.spell_number(words[at + 1]).is_some() { words[at + 1] = "$value"; hit = true; break }
+        }
+        if !hit { words.push(setting.clone()); words.push("$value") }
+        let fresh = "$lead${std.text.join(words, " ")}"
+        done = .Some((line.trim().clone(), fresh.trim().clone()))
+        out.push(fresh)
+    }
+    let .Some((old, fresh)) = done else { return .None }
+    .Some(("${std.text.join(out, "\n")}\n", old, fresh))
+}
+
+priv fn half(n: u64) -> u64 { std.num.max((n + 1) / 2, 1) }
+
+priv fn is_main(f: game.Fiche, p: game.Price) -> bool { p.money.is_empty() || p.money == f.moneys[0].id }
+
+/// How many of these objects pay `price`, from what a new player has.
+priv fn needed(f: game.Fiche, t: game.Thing, price: u64) -> u64 {
+    let have = f.moneys[0].start
+    if price <= have || t.gain.amount == 0 { 0 } else { (price - have + t.gain.amount - 1) / t.gain.amount }
+}
+
+/// The object of the first zone that pays this price with the fewest hits.
+priv fn best_thing(f: game.Fiche, price: u64) -> Option<game.Thing> {
+    let best: Option<game.Thing> = .None
+    for t in f.zones[0].things {
+        if !is_main(f, t.gain) || t.gain.amount == 0 { continue }
+        let better = if best is .Some(b) { needed(f, t, price) * t.hits < needed(f, b, price) * b.hits } else { true }
+        if better { best = .Some(t.clone()) }
+    }
+    best
+}
+
+// A new player arrives, then makes `number` of these objects fall, one after the other.
+priv fn harvest_play(about: str, t: game.Thing, number: u64) -> str {
+    let out = "# $about\njoin Ana\nwait 4\n"
+    for i in 0..number {
+        let which = i % t.count
+        if which == 0 && i > 0 && t.hits * t.count < t.seconds + 2 { out.push("wait ${t.seconds + 2 - t.hits * t.count}\n") }
+        out.push("touch Ana ${t.id}${which + 1}\n")
+        let left = t.hits - 1
+        while left > 0 { let now = std.num.min(left, 200); out.push("repeat $now click Ana ${t.id}${which + 1}\n"); left -= now }
+    }
+    out
+}
+
+// More than this is not the start of a game any more, and the play would last hours.
+priv const MOST_HITS: u64 = 3000
+
+// "Jour %d : +%d" with its two numbers.
+priv fn gift_words(say: str, day: u64, gift: u64) -> str {
+    let parts = say.split("%d")
+    if parts.len() == 3 { "${parts[0]}$day${parts[1]}$gift${parts[2]}" } else { say.clone() }
+}
+
+priv fn no_lever(why: str) -> Stop { Stop { reason: why.clone() } }
+
+priv fn guide_plan(f: game.Fiche, text: str, shop: bool) -> Plan {
+    let t = f.zones[0].things[0]
+    let money = f.moneys[0].id
+    let words = if shop { if f.french { "Ouvre la boutique" } else { "Open the shop" } } else if f.french { "Frappe : ${t.name}" } else { "Hit: ${t.name}" }
+    let step = if shop { "Table { Text: ${game.literal(words)}, Target: \"Boutique\", Done: \"open\" }" } else { "Table { Text: ${game.literal(words)}, Target: ${game.literal(t.id)}, Done: ${game.literal("more $money")} }" }
+    Plan {
+        change: "ajouter un guide : « $words », avec une flèche",
+        play: "# A new player is told what to do first.\njoin Ana\nwait 4\nexpect-text Ana Tutoriel.Banner.Label $words\n",
+        fiche: text.clone(), tutorial: "[$step]",
+    }
+}
+
+/// A play that the game of today fails and that the changed copy passes.
+priv fn plan_for(what: str, text: str) -> Plan fails { Stop } {
+    let read = game.read(text)
+    if !read.faults.is_empty() { fail no_lever("studio.fiche a des erreurs, d'abord ligne ${read.faults[0].line} : ${read.faults[0].message}") }
+    let f = read.fiche
+    if f.zones.is_empty() || f.moneys.is_empty() || f.zones[0].things.is_empty() { fail no_lever("la fiche n'a ni zone ni objet") }
+    let gone = no_lever("la fiche ne se laisse pas changer toute seule")
+    if what == "objet" { return guide_plan(f, text, false) }
+    if what == "vente" {
+        let t = f.zones[0].things[0]
+        if t.hits < 2 || !is_main(f, t.gain) { return guide_plan(f, text, false) }
+        let hits = half(t.hits)
+        let (fiche, old, fresh) = fiche_edit(text, "objet", 1, "coups", hits) ?? fail gone
+        let quick = game.Thing { hits, ..t.clone() }
+        return Plan { change: "$old → $fresh", play: "${harvest_play("The first gain after $hits hits, where the game of today asks for ${t.hits}.", quick, 1)}expect-stat Ana ${f.moneys[0].id} ${f.moneys[0].start + t.gain.amount}\n", fiche, effort: hits }
+    }
+    if what == "achat" {
+        // The cheapest thing of all the shops.
+        let (kind, nth, id, price): (str, u64, str, u64) = ("", 0, "", 0)
+        for i in 0..f.articles.len() { let a = f.articles[i]; if is_main(f, a.price) && (kind.is_empty() || a.price.amount < price) { kind = "article"; nth = i + 1; id = a.id.clone(); price = a.price.amount } }
+        for i in 0..f.eggs.len() { let e = f.eggs[i]; if is_main(f, e.price) && (kind.is_empty() || e.price.amount < price) { kind = "oeuf"; nth = i + 1; id = e.id.clone(); price = e.price.amount } }
+        if kind.is_empty() { fail no_lever("la fiche n'a rien à acheter avec la première monnaie : ajoutez une ligne article") }
+        if price <= f.moneys[0].start || price < 2 { return guide_plan(f, text, true) }
+        let t = best_thing(f, price) ?? fail no_lever("aucun objet de la première zone ne donne cette monnaie")
+        let cheap = half(price)
+        let (fiche, old, fresh) = fiche_edit(text, kind, nth, "prix", cheap) ?? fail gone
+        let number = needed(f, t, cheap)
+        // The effort that is enough after the change must not be enough before.
+        if number >= needed(f, t, price) { fail no_lever("ce prix est déjà celui d'un seul objet : regardez plutôt si la boutique se voit") }
+        if number * t.hits > MOST_HITS { fail no_lever("il faut plus de $MOST_HITS coups pour ce prix, même divisé par deux") }
+        let play = harvest_play("The first thing bought after ${number * t.hits} hits, where the game of today asks for ${needed(f, t, price) * t.hits}.", t, number)
+        if kind == "article" { play.push("click Ana Boutique.Open\nclick Ana Boutique.Panel.Rows.$id.Buy\nexpect-text Ana Boutique.Panel.Rows.$id.Buy ${game.word(f, "Boutique", "Owned")}\n") }
+        else { play.push("click Ana Pets.Open\nclick Ana Pets.Panel.Rows.$id.Buy\nexpect-text Ana Pets.Panel.Rows.Pet1.Out ${game.word(f, "Pets", "Rest")}\n") }
+        return Plan { change: "$old → $fresh", play, fiche, effort: number * t.hits }
+    }
+    if what == "zone" {
+        if f.zones.len() < 2 { fail no_lever("la fiche n'a qu'une zone : ajoutez une ligne zone") }
+        let z = f.zones[1]
+        if !is_main(f, z.price) { fail no_lever("la seconde zone se paie avec une autre monnaie : changez son prix à la main") }
+        let t = best_thing(f, z.price.amount) ?? fail no_lever("aucun objet de la première zone ne donne cette monnaie")
+        let cheap = half(z.price.amount)
+        let (fiche, old, fresh) = fiche_edit(text, "zone", 2, "prix", cheap) ?? fail gone
+        let number = needed(f, t, cheap)
+        if number >= needed(f, t, z.price.amount) { fail no_lever("la seconde zone ne coûte déjà qu'un objet : regardez plutôt si son bouton se voit") }
+        if number * t.hits > MOST_HITS { fail no_lever("il faut plus de $MOST_HITS coups pour ce prix, même divisé par deux") }
+        let play = harvest_play("The second zone opened after ${number * t.hits} hits, where the game of today asks for ${needed(f, t, z.price.amount) * t.hits}.", t, number)
+        play.push("click Ana Zones.Open\nclick Ana Zones.Panel.Rows.${z.id}.Buy\nexpect-text Ana Zones.Panel.Rows.${z.id}.Buy ${game.word(f, "Zones", "Go")}\n")
+        return Plan { change: "$old → $fresh", play, fiche, effort: number * t.hits }
+    }
+    if what == "retour" {
+        let limit = "La partie montre ce qui attend le joueur. Elle ne peut pas montrer l'envie de revenir : seuls de vrais joueurs le diront."
+        let say = game.word(f, "Quotidien", "Ready")
+        if f.gifts.is_empty() {
+            let base = std.num.max(f.zones[0].things[0].gain.amount, 1)
+            let line = "cadeau ${base * 5} ${base * 10} ${base * 20}"
+            return Plan { change: "ajouter : $line", play: "# A gift waits for the player each day.\njoin Ana\nwait 4\nexpect-text Ana Quotidien.Take ${gift_words(say, 1, base * 5)}\n", fiche: "${text.trim_end()}\n$line\n", limit }
+        }
+        // The gift of the second day, twice as big.
+        let second = if f.gifts.len() > 1 { f.gifts[1] } else { f.gifts[0] }
+        let all = [n for n in f.gifts]
+        if all.len() > 1 { all[1] = second * 2 } else { all.push(second * 2) }
+        let line = "cadeau ${std.text.join(["$n" for n in all], " ")}"
+        let out = Vec.new<str>()
+        let old = ""
+        for whole in text.lines() {
+            let words = std.text.split_whitespace(whole)
+            if old.is_empty() && !words.is_empty() && game.spell_fold(words[0]) == "cadeau" { old = whole.trim().clone(); out.push(line.clone()) } else { out.push(whole.clone()) }
+        }
+        if old.is_empty() { fail gone }
+        return Plan {
+            change: "$old → $line",
+            play: "# The gift of the second day is worth coming back for.\njoin Ana\nwait 4\nclick Ana Quotidien.Take\nleave Ana\nrepeat 142 wait 600\njoin Ana\nwait 4\nexpect-text Ana Quotidien.Take ${gift_words(say, 2, second * 2)}\n",
+            fiche: "${std.text.join(out, "\n")}\n", limit,
+        }
+    }
+    if what == "objets" {
+        let most: u64 = 0
+        let last = ""
+        let fiche = text.clone()
+        let nth: u64 = 0
+        for z in f.zones { for t in z.things {
+            nth += 1
+            if t.count > most { most = t.count; last = "${t.id}${t.count}" }
+            if t.count > 1 { let (fresh, _o, _n) = fiche_edit(fiche, "objet", nth, "nombre", half(t.count)) ?? fail gone; fiche = fresh }
+        } }
+        if most < 2 { fail no_lever("chaque objet est déjà seul") }
+        return Plan { change: "nombre divisé par deux pour chaque objet", play: "# Half as many objects stand at the same time.\njoin Ana\nwait 4\nexpect-missing $last\n", fiche, limit: "La partie compte les objets. Elle ne mesure ni images par seconde ni mémoire : il faut un vrai appareil." }
+    }
+    fail no_lever("aucun réglage de la fiche ne répond à ce chiffre : à décider avec une personne")
+}
+
+priv fn short(path: str) -> str { if path.contains(" ") { "'$path'" } else { path.clone() } }
+
+priv fn propose(g: GameData, id: str, source: str, seen: str, small: bool) -> Proposal {
+    let (guess, follow, guard) = ("Cette étape est propre au jeu : regardez ce qui la bloque.", "Part des joueurs qui passent cette étape", "Reviennent le lendemain")
+    for (known, g1, f1, g2) in CAUSES { if known == id { guess = g1.clone(); follow = f1.clone(); guard = g2.clone() } }
+    let p = Proposal { id: id.clone(), source: source.clone(), seen: seen.clone(), guess, change: "", play: "", follow, guard, command: "studio robot ${short(g.root)}", limit: "", small }
+    if g.fiche.is_empty() { p.limit = "Pas de studio.fiche : aucun réglage connu. Le faux joueur cherche ce qui bloque ; la copie et le changement se font à la main."; return p }
+    try {
+        let plan = plan_for(lever(id), g.fiche)?
+        p.change = plan.change; p.play = plan.play; p.limit = plan.limit
+        p.command = "studio stats --try ${short(g.root)} $id"
+    } catch { Stop { reason } => p.limit = reason }
+    p
+}
+
+/// Every drop worth a fifth or more, the biggest first. Real players come before
+/// the team, and the team before simulations: the same drop is told once.
+priv fn proposals(g: GameData, sources: Vec<Part>) -> Vec<Proposal> {
+    let out = Vec.new<Proposal>()
+    for p in sources {
+        let lost = Vec.new<(f64, str, str, bool)>()
+        for f in p.funnels { for s in f.passages {
+            let .Some(percent) = s.lost_percent else { continue }
+            // Most people never come back to a game: only a very low return is told, and last.
+            let back = s.step == "retour"
+            if percent < (if back { 90.0 } else { 20.0 }) || s.step == "entree" { continue }
+            lost.push((if back { 0.0 } else { percent }, s.step.clone(), "${s.from} → ${s.to} : ${shown(percent)} % ${if back { "ne reviennent pas" } else { "s'arrêtent là" }} (${s.start ?? 0} → ${s.end ?? 0})", s.small))
+        } }
+        lost.sort_by { a, b => (b.0).cmp(a.0) }
+        for (_x, step, seen, small) in lost { if !told(out, step) { out.push(propose(g, step, p.source, seen, small)) } }
+        for n in p.numbers { if n.look && !told(out, n.id) { out.push(propose(g, n.id, p.source, "${n.label} : ${shown(n.before ?? 0.0)} → ${shown(n.value)}", n.unsure)) } }
+    }
+    out
+}
+
+priv fn told(all: Vec<Proposal>, id: str) -> bool {
+    for p in all { if p.id == id { return true } }
+    false
+}

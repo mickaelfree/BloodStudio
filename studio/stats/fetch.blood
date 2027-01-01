@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Read one game on Roblox into its memory. Questions only, one at a time. A day
+// already read today is not asked again, and nothing is kept when the place
+// changed universe on the way.
+namespace stats
+
+// Roblox allows 30 questions a minute for a key.
+priv const QUESTIONS: u64 = 30
+
+priv struct Reader { site: Site, yesterday: i64, now: str, asked: Vec<u64> = [] }
+
+/// How long to wait so that no minute holds more than `QUESTIONS`.
+priv fn pause_for(asked: Vec<u64>, now: u64) -> u64 {
+    if asked.len() < QUESTIONS { return 0 }
+    let free = asked[asked.len() - QUESTIONS] + 60 * SECOND
+    if free > now { free - now } else { 0 }
+}
+
+fn Reader.pace(mut r: Reader) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let wait = if r.site.local { 0 } else { pause_for(r.asked, now) }
+    if wait > 0 { std.sys.Clock.sleep(std.time.nanos(wait)) }
+    r.asked.push(now + wait)
+}
+
+// The filter of a question: a device, a version of this place, a funnel.
+priv fn filters(device: str, place: str, version: str, funnel: str) -> str {
+    let all = Vec.new<str>()
+    for (name, value) in [("Platform", device.clone()), ("Place", if version.is_empty() { "" } else { place.clone() }), ("PlaceVersion", version.clone()), ("FunnelName", funnel.clone())] {
+        if !value.is_empty() { all.push("{\"dimension\":\"$name\",\"values\":[${quote(value)}],\"operation\":\"In\"}") }
+    }
+    if all.is_empty() { "" } else { ",\"filter\":[${std.text.join(all, ",")}]" }
+}
+
+priv fn asking(metric: str, by: str, grain: str, first: i64, last: i64, filter: str) -> str {
+    "{\"metric\":\"$metric\",\"granularity\":\"$grain\"${if by.is_empty() { "" } else { ",\"breakdown\":[\"$by\"]" }}$filter,\"startTime\":\"${day_text(first)}T00:00:00Z\",\"endTime\":\"${day_text(last + 1)}T00:00:00Z\"}"
+}
+
+/// The days of one line of points. Forecasts are left out.
+priv fn days_from(s: Series, first: i64, last: i64) -> Vec<KeptDay> fails { Failure } {
+    let out = Vec.new<KeptDay>()
+    let seen = Set.new<i64>()
+    for point in s.dataPoints ?? [] {
+        let day = day_of(point.time) ?? fail strange()
+        let .Some(value) = point.value else { continue }
+        let status = (point.status ?? "").clone()
+        if !finite(value) || day < first || day > last { fail strange() }
+        if status == "Projected" { continue }
+        if !seen.insert(day) { fail strange() }
+        out.push(KeptDay { day: day_text(day), value, unsure: status == "NotStatisticallySignificant" })
+    }
+    out.sort_by { a, b => (a.day).cmp(b.day) }
+    out
+}
+
+priv fn share_of(s: Series, name: str) -> Option<Share> {
+    for b in s.breakdowns ?? [] { if (b.dimension ?? "") == name { return .Some(b.clone()) } }
+    .None
+}
+
+/// Each step with its players, in the order of its number.
+priv fn steps_from(v: Values) -> Vec<(u64, str, u64)> fails { Failure } {
+    let out = Vec.new<(u64, str, u64)>()
+    for s in v.values ?? [] {
+        let b = share_of(s, "FunnelStep") ?? fail strange()
+        let id = (b.value ?? "").clone()
+        let number = std.num.parse_u64(id) ?? fail strange()
+        for (n, _l, _p) in out { if n == number { fail strange() } }
+        let all = s.dataPoints ?? []
+        if all.len() > 1 { fail strange() }
+        let players = 0.0
+        if all.len() == 1 { players = all[0].value ?? 0.0 }
+        if !finite(players) || players < 0.0 { fail strange() }
+        let name = (b.displayValue ?? "").trim().clone()
+        out.push((number, if name.is_empty() { id } else { name }, std.f64.round(players).to_u64()))
+    }
+    out.sort_by { a, b => (a.0).cmp(b.0) }
+    out
+}
+
+@derive(std.Json)
+priv struct NameList { values: Option<Vec<Share>> = Option.None }
+
+@derive(std.Json)
+priv struct NameLists { values: Option<Vec<NameList>> = Option.None }
+
+@derive(std.Json)
+priv struct NameAnswer { response: Option<NameLists> = Option.None }
+
+fn Reader.line(mut r: Reader, universe: str, body: str) -> Option<Series> needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    r.pace()
+    let all = values_of(r.site, universe, body)?.values ?? []
+    if all.len() > 1 { fail strange() }
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+fn Reader.metric(mut r: Reader, mut k: Kept, m: Metric, device: str, version: str, start: i64) needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    let last = r.yesterday - m.lag
+    let first = if m.recent { std.num.max(start, r.yesterday - 26) } else { std.num.min(start, last) }
+    if k.days_for(m.id, device, version) is .Some(old) {
+        // Read today already, and over these days: the quota is for something else.
+        if day_part(old.read_at) == day_part(r.now) && (day_of(old.from) ?? 0) <= first && (day_of(old.to) ?? 0) >= last { return }
+    }
+    let filter = filters(device, k.place, version, "")
+    let days = Vec.new<KeptDay>()
+    if m.id == NEW_PLAYERS {
+        r.pace()
+        let found = values_of(r.site, k.universe, asking("DailyActiveUsers", "IsNewUser", "OneDay", first, last, filter))?
+        for s in found.values ?? [] {
+            let word = std.text.lower((share_of(s, "IsNewUser") ?? fail strange()).value ?? "")
+            if word == "true" || word == "new" || word == "1" || word == "yes" { days = days_from(s, first, last)? }
+        }
+    } else if r.line(k.universe, asking(m.id, "", "OneDay", first, last, filter))? is .Some(s) { days = days_from(s, first, last)? }
+    k.put_days(KeptDays { metric: m.id.clone(), device: device.clone(), version: version.clone(), from: day_text(first), to: day_text(last), read_at: r.now.clone(), days })
+}
+
+fn Reader.funnels(mut r: Reader, mut k: Kept, device: str, periods: Vec<(i64, i64)>) needs { std.sys.Process, std.sys.Clock } fails { Failure } {
+    // A step that nobody reached is absent from the answer: ninety days give the whole list.
+    let (first, last) = (r.yesterday - 89, r.yesterday)
+    r.pace()
+    let body = "{\"metric\":\"FunnelUserTotalCount\",\"dimensions\":[\"FunnelName\"],\"startTime\":\"${day_text(first)}T00:00:00Z\",\"endTime\":\"${day_text(last + 1)}T00:00:00Z\"}"
+    let found = std.json.decode_bytes<NameAnswer>(answer_of(r.site, k.universe, "dimension-values", body)?) catch { std.json.Bad { .. } => fail strange(), _ => ? }
+    let names = Vec.new<str>()
+    if found.response is .Some(lists) { for l in lists.values ?? [] { for n in l.values ?? [] { let name = (n.value ?? "").clone(); if !name.is_empty() && name.len() <= 200 { names.push(name) } } } }
+    if names.is_empty() { fail Failure { reason: "Roblox ne connaît aucun parcours pour ce jeu. Le jeu publié doit envoyer ses étapes (kit mesures) ; compter un jour de délai.", status: 200 } }
+    for name in names[0..std.num.min(names.len(), 10)] {
+        r.pace()
+        let whole = steps_from(values_of(r.site, k.universe, asking("FunnelUserTotalCount", "FunnelStep", "None", first, last, filters(device, k.place, "", name)))?)?
+        for (a, b) in periods {
+            r.pace()
+            let some = steps_from(values_of(r.site, k.universe, asking("FunnelUserTotalCount", "FunnelStep", "None", a, b, filters(device, k.place, "", name)))?)?
+            let steps = Vec.new<KeptStep>()
+            for (n, label, _p) in whole {
+                let players: u64 = 0
+                for (m, _l, p) in some { if m == n { players = p } }
+                steps.push(KeptStep { name: label.clone(), players })
+            }
+            k.put_funnel(KeptFunnel { name: name.clone(), device: device.clone(), from: day_text(a), to: day_text(b), read_at: r.now.clone(), steps })
+        }
+    }
+}
+
+// The next games would hear the same answer: a wrong key, no time or no right to ask.
+priv fn ends_all(f: Failure) -> bool { f.stop && (f.status == 0 || f.status == 401 || f.status == 429) }
+
+/// Read a game. Answers why every reading must stop, or nothing.
+fn Reader.game(mut r: Reader, mut g: GameData, v: View, pair: Option<((i64, i64), (i64, i64))>, versions: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, Stop } {
+    let universe = universe_of(r.site, g.place) catch { f => { g.trouble = f.reason.clone(); return if ends_all(f) { f.reason.clone() } else { "" } } }
+    let k = if g.kept.universe == universe { g.kept.clone() } else { load_universe(g.root, g.place, universe)? }
+    let halt = ""
+    try {
+        let a = game_of(r.site, universe)?
+        let b = votes_of(r.site, universe)?
+        for (id, label, value) in [("visits", "Visites", a.visits), ("playing", "Joueurs en ce moment", a.playing), ("favorites", "Favoris", a.favoritedCount), ("up_votes", "Votes pour", b.upVotes), ("down_votes", "Votes contre", b.downVotes)] {
+            if value is .Some(n) { k.put_now(KeptNow { id: id.clone(), label: label.clone(), value: n, read_at: r.now.clone() }) }
+        }
+        k.settle("public", "", "")
+    } catch { f => k.trouble(KeptTrouble { id: "public", device: "", version: "", reason: f.reason.clone(), at: r.now.clone() }) }
+
+    if r.site.key.is_empty() { g.trouble = "Chiffres publics seulement : pas de clé dans ROBLOX_API_KEY." } else {
+        // Four weeks cost the same as one: another period needs no new question.
+        let start = std.num.min(r.yesterday - 27, if v.fixed { v.first } else { 2 * v.first - v.last - 1 })
+        let periods: Vec<(i64, i64)> = []
+        let days = funnel_days(v)
+        if days.1 >= days.0 { periods.push(days) }
+        if pair is .Some((a, b)) { start = std.num.min(start, std.num.min(a.0, b.0)); for p in [a, b] { if !periods.contains(p) { periods.push(p) } } }
+        let list = Vec.new<(Metric, str)>()
+        for m in metrics() {
+            list.push((m.clone(), ""))
+            // Only the performance knows the version of the place.
+            if m.recent { for id in versions { if digits(id) { list.push((m.clone(), id.clone())) } } }
+        }
+        list.push((Metric { id: NEW_PLAYERS, label: "Nouveaux joueurs", total: true }, ""))
+        let over = ""
+        for (m, version) in list {
+            if over.is_empty() {
+                try { r.metric(mut k, m, v.device, version, start)?; k.settle(m.id, v.device, version) } catch { f => {
+                    k.trouble(KeptTrouble { id: m.id.clone(), device: v.device.clone(), version: version.clone(), reason: f.reason.clone(), at: r.now.clone() })
+                    if f.stop { over = f.reason.clone(); if ends_all(f) { halt = f.reason.clone() } }
+                } }
+            } else { k.trouble(KeptTrouble { id: m.id.clone(), device: v.device.clone(), version: version.clone(), reason: over.clone(), at: r.now.clone() }) }
+        }
+        if over.is_empty() {
+            try { r.funnels(mut k, v.device, periods)?; k.settle("funnels", v.device, "") } catch { f => {
+                k.trouble(KeptTrouble { id: "funnels", device: v.device.clone(), version: "", reason: f.reason.clone(), at: r.now.clone() })
+                if ends_all(f) { halt = f.reason.clone() }
+            } }
+        } else { k.trouble(KeptTrouble { id: "funnels", device: v.device.clone(), version: "", reason: over, at: r.now.clone() }) }
+    }
+
+    // Had the place moved on the way, these figures would be those of two games.
+    let last = Site { end: std.num.max(r.site.end, std.sys.Clock.now() + 20 * SECOND), ..r.site.clone() }
+    let now = universe_of(last, g.place) catch { f => { g.trouble = "Rien n'est gardé : impossible de vérifier que la place est toujours dans le même jeu. ${f.reason}"; return halt } }
+    if now != universe {
+        g.trouble = "Rien n'est gardé : la place est passée du jeu $universe au jeu $now pendant la lecture. Relancez avec --read."
+        return halt
+    }
+    save_kept(g.root, k)?
+    g.kept = k.clone()
+    halt
+}

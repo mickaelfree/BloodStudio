@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Try one proposal on this machine: a copy of the game as it is, a copy with one
+// change, and the same play in both. The game itself is not touched and nothing
+// is sent.
+namespace stats
+
+priv struct Played { name: str, ok: bool }
+
+priv fn run_studio(words: Vec<str>) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.argv_command([studio_program()])
+    for w in words { cmd.args.push(w.clone()) }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 120 * SECOND)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return (false, "$kind") }
+    (match out.status { .Code { code } => code == 0, _ => false }, out.stdout.clone())
+}
+
+// `studio` is beside this program.
+priv fn studio_program() -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return "studio" }
+    let dir = std.path.parent(me) catch { std.NotFound => return "studio" }
+    "$dir/studio"
+}
+
+// The plays of an answer of `studio play` or `studio game`.
+priv fn played(text: str) -> Vec<Played> {
+    let found = std.json.Value.parse(text) ?? return []
+    let out = Vec.new<Played>()
+    for p in list_at(found, "plays") { out.push(Played { name: text_at(p, "name"), ok: true_at(p, "ok") }) }
+    out
+}
+
+priv fn copy_game(from: str, to: str, top: bool) needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if top && e.name == "build" || e.name.starts_with(".") && e.name != ".gitignore" { continue }
+        match e.kind {
+            .Dir => copy_game("$from/${e.name}", "$to/${e.name}", false)?,
+            .File => { let _ = std.sys.Fs.copy_file("$from/${e.name}", "$to/${e.name}")? },
+            _ => fail Stop { reason: "$from/${e.name} : les liens ne sont pas copiés" },
+        }
+    }
+}
+
+priv const TRIAL: str = "Essai"
+
+@derive(std.Json)
+priv struct Trial {
+    ok: bool,
+    id: str,
+    change: str,
+    guess: str,
+    // The play fails in the game of today: the obstacle is there.
+    reproduced: bool,
+    // The play passes in the copy: the change removes it.
+    removed: bool,
+    // Plays of the game that the change breaks.
+    broken: Vec<str>,
+    hits: u64,
+    folder: str,
+    follow: str,
+    guard: str,
+    limit: str,
+    sent: bool = false,
+    next: str,
+}
+
+priv fn try_one(root: str, id: str) -> Trial needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, Stop } {
+    let (name, _place) = game_file(root)?
+    if !std.sys.Fs.exists("$root/studio.fiche")? { fail Stop { reason: "$name n'a pas de studio.fiche : aucun réglage connu. Essayez studio robot $root" } }
+    let plan = plan_for(lever(id), std.sys.Fs.read_regular_bounded("$root/studio.fiche", 65536)?.to_str()?)?
+    for b in std.bytes.of_str(id) { if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { fail Stop { reason: "essai inconnu : $id" } } }
+    let base = "$root/build/essais/$id"
+    if std.sys.Fs.exists(base)? { std.sys.Fs.remove_tree(base)? }
+    let (today, copy) = ("$base/avant", "$base/apres")
+    copy_game(root, today, true)?
+    copy_game(root, copy, true)?
+    std.sys.Fs.write_atomic("$copy/studio.fiche", plan.fiche)?
+    if !plan.tutorial.is_empty() {
+        let (ok, said) = run_studio(["add", copy.clone(), "tutoriel"])
+        if !ok { fail Stop { reason: "studio add tutoriel : ${said.trim()}" } }
+        let file = "$copy/code/shared/TutorielSettings.blood"
+        let text = std.sys.Fs.read_regular_bounded(file, 65536)?.to_str()?
+        std.sys.Fs.write_atomic(file, game.with_setting(file, text, "Steps", plan.tutorial) catch { game.Bad { reason } => fail Stop { reason } })?
+        // The play of the kit follows the steps that were there before.
+        if std.sys.Fs.exists("$copy/play/Tutoriel.play")? { std.sys.Fs.remove("$copy/play/Tutoriel.play")? }
+    }
+    let before = played(run_studio(["play", today.clone()]).1)
+    let (made, said) = run_studio(["game", copy.clone()])
+    if !made && played(said).is_empty() { fail Stop { reason: "la copie ne se construit pas : ${clean("", said)}" } }
+    for dir in [today.clone(), copy.clone()] { std.sys.Fs.make_dir_all("$dir/play")?; std.sys.Fs.write_atomic("$dir/play/$TRIAL.play", plan.play)? }
+    let after = played(run_studio(["play", copy.clone()]).1)
+    let first = played(run_studio(["play", today.clone()]).1)
+    let (reproduced, removed, seen) = (false, false, 0u64)
+    for p in first { if p.name == TRIAL { reproduced = !p.ok; seen += 1 } }
+    for p in after { if p.name == TRIAL { removed = p.ok; seen += 1 } }
+    if seen != 2 { fail Stop { reason: "la partie d'essai n'a pas été jouée : studio play $copy" } }
+    let broken = Vec.new<str>()
+    for p in after { if !p.ok && p.name != TRIAL { for q in before { if q.name == p.name && q.ok { broken.push(p.name.clone()) } } } }
+    let ok = reproduced && removed && broken.is_empty()
+    let (guess, follow, guard) = ("", "", "")
+    for (known, a, b, c) in CAUSES { if known == id { guess = a.clone(); follow = b.clone(); guard = c.clone() } }
+    Trial {
+        ok, id: id.clone(), change: plan.change, guess, reproduced, removed, broken, hits: plan.effort, folder: base.clone(), follow, guard, limit: plan.limit,
+        next: if ok { "Si le changement vous plaît : ${if plan.tutorial.is_empty() { "l'écrire dans $root/studio.fiche, puis studio game $root" } else { "studio add $root tutoriel, puis ses Steps comme dans $copy" }}. Comparer ensuite les deux versions avec --compare." } else if !reproduced { "L'obstacle n'est pas là : cherchez une autre cause avant de changer ce réglage." } else { "Ce changement ne suffit pas, ou casse une partie : ne le gardez pas." },
+    }
+}
