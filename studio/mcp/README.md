@@ -2,6 +2,29 @@
 
 `build/studio mcp` est un serveur [MCP](https://modelcontextprotocol.io) sur l'entrée et la sortie standard, écrit en Blood. Il n'a besoin ni de Node, ni du réseau, ni d'un écran. Il lance les programmes du studio : mêmes mots et même réponse que la ligne de commande.
 
+## Demander en mots
+
+```sh
+build/studio aide "mon boss est trop dur"    # trois commandes à copier, et ce que chacune change
+build/studio aide "make it rain at night"    # en anglais aussi, et avec des fautes
+build/studio aide theme                      # tout ce que fait une commande
+build/studio aide                            # la liste ; --en en anglais, --json pour un programme
+build/studio                                 # l'état du dossier, et quoi faire maintenant
+```
+
+Une IA fait la même demande par `capabilities` avec `words` : la réponse nomme l'outil et son groupe. Dans la fenêtre : Ctrl K, puis « Demander au studio ».
+
+Une seule liste, `commands.blood` : chaque ligne nomme son outil dans `registry.blood`, d'où vient ce qu'elle change. L'aide, la recherche et [docs/COMMANDES.md](../../docs/COMMANDES.md) en sortent. `commands_tests.blood` échoue si `studio/forge` connaît une commande que la liste n'a pas, ou l'inverse, et lance chaque exemple dans un dossier à lui. Ce qu'il ne fait pas :
+
+- une dizaine de lignes sont celles que `register_tests.blood` lance déjà (`make`, `ways`, `vitrine`…) : une fois suffit ;
+- `push`, `pull`, `versions`, `rollback` et `stats` sont lancés sans clé ni réseau, et doivent s'arrêter avec une phrase ;
+- `desk` est lancé avec `--image` ; `ways` et `plan usine` avec une petite fiche ; les deux films durent une seconde et demie ;
+- `compat` prend des minutes : il est seulement vu commencer.
+
+Mesuré sur `demandes/cent.txt`, écrit et envoyé avant le premier mot de la liste : la bonne commande est première 89 fois sur 100 au premier essai, 97 après avoir corrigé les mots, et toujours parmi les trois. Dix autres pour `studio kit` et `studio reprise`, écrites avant leurs mots (`nouvelles.txt`) : 10. Sur `demandes/controle.txt`, quarante autres mesurées une seule fois à la fin : 38 et 40. Les deux listes et les mots ont le même auteur : de vraies demandes donneront moins. Ajouter une liste neuve vaut mieux que régler celles-ci.
+
+Un mot que rien ne connaît (« licorne ») propose de le chercher dans le catalogue et dans le jeu.
+
 ## Brancher
 
 Construire une fois : `make game-tools`. Puis, depuis le dossier qui contient les jeux, ou avec `--root` :
@@ -47,7 +70,7 @@ Octets de la réponse à `tools/list`, tous les programmes construits (`blood` a
 | Session | Outils | Octets |
 | --- | --- | --- |
 | sans rien, avant cette mesure | 24 | 12695 |
-| sans rien : `base` seul | 16 | 7454 |
+| sans rien : `base` seul | 16 | 7272 |
 | `--groups tout` | 113 | 61 Ko |
 | `--groups projet` | 24 | 11 Ko |
 | `--groups juger` | 22 | 11 Ko |
@@ -79,7 +102,7 @@ Le même échange, du premier appel au jeu noté puis corrigé, en caractères l
 | `read`, `edit`, `board` | 1 063 | 1 013 |
 | **en tout** | **35 994** | **17 712** |
 
-Avec le protocole de 2026 : 17 944. L'échange est dans [`echange.txt`](echange.txt) ; `road_tests.blood` le refait avec les deux protocoles et refuse plus de 19 500 : la marge est pour les mots de la note, qui ne sont pas écrits ici.
+Avec le protocole de 2026 : 17 944. Depuis, la fiche d'exemple a grandi avec les kits : 19 268 et 19 500. L'échange est dans [`echange.txt`](echange.txt) ; `road_tests.blood` le refait avec les deux protocoles et refuse plus de 19 500 : la marge est pour les mots de la note, qui ne sont pas écrits ici.
 
 - Une partie réussie dit son nom, sa durée et combien elle a vérifié ; une partie ratée dit tout. `detail: true` rend la réponse entière de `play`, `game`, `note`, `fix`, `balance`, `kits`, `screens` et `vitrine`.
 - Sur le fil, une réponse est encore écrite deux fois : `content` et `structuredContent`. Ce que le modèle en lit dépend du client.

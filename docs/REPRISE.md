@@ -4,7 +4,7 @@
 
 ## Ce que veut le propriétaire
 
-Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir faire de bons jeux Roblox sans coder. Tout en Blood. Les écrans et leur confort (UI/UX) comptent le plus. Le plan et son ordre : [CAHIER-DES-CHARGES.md](CAHIER-DES-CHARGES.md).
+Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir faire de bons jeux Roblox sans coder. Tout en Blood. Les écrans et leur confort (UI/UX) comptent le plus. Ce qui manque le plus : [MANQUES.md](MANQUES.md).
 
 ## Démarrer
 
@@ -32,7 +32,7 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
 | Node (`agents/`) | ancien serveur ; 35 de ses 40 outils sont prouvés en Blood (`studio/mcp/README.md`) | à retirer après `rojo-blood` |
-| GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait la scène, les réglages, l'historique, jouer soi-même, les scripts, les outils ajoutés et l'envoi ; restent deux joueurs, ajouter un bloc, convertir, recevoir un jeu, compte et avatar (`studio/desk/README.md`) |
+| GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait tout ce que celle-ci faisait : [le tableau geste par geste](../studio/desk/README.md#ancienne-et-nouvelle-fenêtre) |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 
 `build/studio proof audit` refait ce relevé en lançant chaque commande. Tant que cette table n'est pas vide, le statut est « migration partielle ».
