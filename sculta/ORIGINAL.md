@@ -19,11 +19,11 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 | `bevel` and its 20 ways to choose sides | yes | done; too wide, it is made narrower and said. Missing: a third bevel on a rim that two others took away | `bevel_tests` |
 | `mat` with light, glass, two sides; `vcolor`; `box_uv unwrap` | yes | done | `paint_tests` |
 | `tangents`, `decal_anchor`, `intent`, `camera light sun` | no: Roblox makes its tangents, its decals and its lights | read, and left aside | `words` |
-| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. A path `house/roof` becomes one name, `house_roof`: a game has one level of objects. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
+| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Missing: copies share no shape, 50 stones weigh 1.2 MB in a GLB and 27 KB there, and `make` joins them in one object. A path `house/roof` becomes one name, `house_roof`: a game has one level of objects. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
 | Questions: `clearance section volume grounded connected swing_clear slide_clear features` | yes: a door that turns, a wheel that touches | done | `original_tests` |
 | `lint`, thin walls, pieces that float or go through each other | yes | done | `lint`, `--critique` |
 | `render` from any side, in wires, cut in half, with a ruler; `draw` | yes | done | `preview_tests`, the picture above |
-| `inspect`, `convert`: read STL PLY OFF VOX DAE 3MF FBX glTF OBJ GLB, flat SVG and DXF | yes: to bring a model in | done; FBX in bytes and in words. Left out of FBX and DAE: skeletons, movements, pictures | `formats_tests` |
+| `inspect`, `convert`: read STL PLY OFF VOX DAE 3MF FBX glTF OBJ GLB, flat SVG and DXF | yes: to bring a model in | done. GLB glTF FBX DAE OBJ STL PLY by `studio/fbx`; OFF VOX 3MF SVG DXF here. Skeletons and movements: `studio rig` | `formats_tests`, `received_tests`, `studio/fbx` |
 | A session that keeps the scene, `undo` | yes: the window | done, `serve` | `serve_tests` |
 | `spec`, help by word | yes: for who writes the text | done, `words`; each example is run by a test | `extra_tests` |
 | `text3d` with a TTF font | a little | missing: one drawn alphabet, no font file to ship | |
@@ -52,9 +52,9 @@ The same machine, one run from nothing, `eval --scene`. The original is its WebA
 | Model | Before | Now | Original |
 |---|---|---|---|
 | small: the tank, 26 parts | 22 ms, 14 MB | 15 ms, 14 MB | its words stop it |
-| medium: a plate, 100 holes, two bevels, 15 000 triangles | 3.4 s, 14 MB | **190 ms**, 15 MB; in `serve`, 60 ms when the last bevel changes, 184 ms when all the holes do | 308 ms |
-| large: 361 holes, 36 000 triangles | over 90 s | 0.9 s, 36 MB | 0.64 s |
+| medium: a plate, 100 holes, two bevels, 15 000 triangles | 3.4 s, 14 MB | **176 ms**, 15 MB; in `serve`, 60 ms when the last bevel changes, 184 ms when all the holes do | 308 ms |
+| large: 361 holes, 36 000 triangles | over 90 s | 0.7 s, 37 MB | 0.64 s |
 | large: softened four times, 42 000 faces | word not known | 252 ms, 63 MB | 4.8 s |
 | a body of nine shapes that melt together | word not known | 1.0 s, 14 MB | 3.3 s |
 | the tank in `serve`, one number changed | 22 ms | 3 to 4 ms | |
-| the program | 2.8 MB | 3.9 MB | 197 000 lines |
+| the program, with the one reader of the studio | 2.8 MB | 4.7 MB | 197 000 lines |
