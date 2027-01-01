@@ -922,7 +922,9 @@ static gboolean code_center(GtkWidget *w,GdkFrameClock *clock,gpointer data) {
         gtk_text_buffer_get_end_iter(gtk_text_view_get_buffer(view),&end);
         gtk_text_view_get_iter_location(view,&at,&line);
         gtk_text_view_get_iter_location(view,&end,&last);
-        bool ready=gtk_adjustment_get_upper(scroll)>=last.y+last.height;
+        // A line that GTK has not measured yet counts for nothing.
+        int lines=gtk_text_iter_get_line(&end);
+        bool ready=line.height>0 && last.y>=lines*line.height*0.9 && gtk_adjustment_get_upper(scroll)>=last.y+last.height;
         double top=line.y+line.height/2.0-page/2;
         top=CLAMP(top,0,MAX(0,gtk_adjustment_get_upper(scroll)-page));
         if(ready && fabs(gtk_adjustment_get_value(scroll)-top)<2) turns=MIN(turns,3);
@@ -940,7 +942,7 @@ void bs_code_line(int32_t line) {
     gtk_window_present(win);
     gtk_widget_grab_focus(code_view);
     if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(code_view),"center"))<1) gtk_widget_add_tick_callback(code_view,code_center,NULL,NULL);
-    g_object_set_data(G_OBJECT(code_view),"center",GINT_TO_POINTER(120));
+    g_object_set_data(G_OBJECT(code_view),"center",GINT_TO_POINTER(600));
 }
 
 void bs_code_error(int32_t line,const uint8_t *text,size_t n) {

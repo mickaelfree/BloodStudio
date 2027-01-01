@@ -262,6 +262,8 @@ static gboolean play_step(gpointer data) {
         gtk_text_view_get_visible_rect(GTK_TEXT_VIEW(code_view), &seen);
         gtk_text_buffer_get_iter_at_mark(code_text, &spot, gtk_text_buffer_get_insert(code_text));
         gtk_text_view_get_iter_location(GTK_TEXT_VIEW(code_view), &spot, &at);
+        if (abs(at.y + at.height / 2 - seen.y - seen.height / 2) >= seen.height / 8)
+            g_print("line at %d + %d, seen %d + %d\n", at.y, at.height, seen.y, seen.height);
         require_test(abs(at.y + at.height / 2 - seen.y - seen.height / 2) < seen.height / 8, "the error is in the middle");
         gtk_drop_down_set_selected(GTK_DROP_DOWN(log_level), 0);
         if (!test_capture("play-script.png")) break;
