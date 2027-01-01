@@ -1,5 +1,7 @@
 # Ce qui reste à intégrer
 
+> **Page ancienne**, gardée pour ses mesures et ses sources. Presque tout ce qu'elle demande est fait : quêtes, rebirth, styles, genres, `plan usine`, chiffres des jeux. Ce qui manque aujourd'hui est dans [MANQUES](MANQUES.md), et le travail dans `swarm/tasks/`.
+
 Le produit est le studio. Une petite IA, rapide et peu chère, doit faire de bons jeux : **elle choisit, le studio fabrique et vérifie.**
 
 ## La mesure

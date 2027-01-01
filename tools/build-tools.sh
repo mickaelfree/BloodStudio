@@ -1,17 +1,60 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Build the commands that have their own program, two at a time.
+# Build the commands that have their own program.
 # Usage: bash tools/build-tools.sh [NAME…]
+# Without a name: all. Those that share their code become one file, build/leger/ensemble, that
+# answers by the name it is called by: see tools/leger/README.md.
+# With names: each one alone, two at a time. Quicker after a change in one of them.
 set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
-mkdir -p ../build
-all=$#
-[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git pret fautes rojo perso effets vitrine niveau armes objets kit veille
-# The tools of the repository itself: a package apart, that `studio pack` does not take.
-if [[ $all -eq 0 && -d ../tools/outils ]]; then set -- "$@" outils; fi
-# `theme`, `lang`, `api`, `film` and `armes` are also parts of other commands: their programs are packages of their own.
+mkdir -p ../build/leger
+together=(robot judge find balance theme stats film ops mcp paint pixel replay render_cli variant compat texture world lang plugin ways plan api git pret fautes rojo perso effets vitrine niveau armes objets kit
+  ux anim model styles bloodstudio)
 # `vm` has a profile (studio/vm/profile_tests.blood). A compiler that cannot read it builds without: the same answers, 5 % slower.
-printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; case $pkg in theme|lang|api|film|armes) pkg=${pkg}_cli ;; esac
-make() { blood build --release $pkg.main --opt 2 "$@" -o ../build/bloodstudio-{}; }
+# `audio` and `vfx` work for seconds on end: alone, they can ask the compiler for more.
+# `clip` loses 30 % of its speed with the others, and `desk` 3 to 5 %: a film and a window are waited for.
+# `pack` and `proof` copy themselves elsewhere under other names: they stay small, and alone.
+apart=(vm desk clip audio vfx pack proof)
+# Not tried yet in the one file. A new tool: one word on a line of its own, here.
+apart+=(
+  arret
+  code
+  compte
+  comportement
+  contenus
+  demande
+  dialogue
+  ecrans
+  envoi
+  essai
+  graphe
+  lignes
+  maillage
+  media
+  poids
+  prefab
+  regles
+  retouches
+  rig
+  sauve
+  tables
+  tuiles
+  veille
+)
+# The tools of the repository itself: a package apart, that `studio pack` does not take.
+if [[ -d ../tools/outils ]]; then apart+=(outils); fi
+# A package that other commands also use has its program in a folder `cli`, named NAME_cli.
+alone() {
+  printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; out=bloodstudio-{}; opt=2
+if [ -d {}/cli ]; then pkg={}_cli; fi
+case {} in code) pkg=lsp_cli ;; model) pkg=model_view ;; audio) pkg=studio_audio; opt=3 ;; ux|vfx) opt=3 ;; bloodstudio) out=bloodstudio; opt=3 ;; styles) exec bash styles/build.sh ;; esac
+make() { blood build --release $pkg.main --opt $opt "$@" -o ../build/$out; }
 if [ $pkg = outils ]; then cd ../tools/outils && blood build --release outils.main --opt 2 -o ../../build/bloodstudio-outils; elif [ $pkg = vm ]; then make --pgo use=vm/vm.profdata || { echo "bloodstudio-vm: built without its profile" >&2; make; }; else make; fi'
+}
+if [[ $# -gt 0 ]]; then alone "$@"; exit; fi
+(cd ../tools/leger && blood build --release leger.main --opt 2 -o ../../build/leger/leger)
+if ../build/leger/leger construire . ../build "${together[@]}"; then alone "${apart[@]}"; else
+  echo "build-tools: the programs are built one by one: same commands, twice the weight" >&2
+  alone "${together[@]}" "${apart[@]}"
+fi

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The smaller questions of an editor: colours, kinds of names, who calls what.
+namespace lsp
+
+/// The kinds of `semanticTokens`, in the order that the server announces.
+const KINDS: [str; 7] = ["variable", "parameter", "function", "property", "method", "class", "namespace"]
+
+// Every name of a script, as the protocol packs them: line, column, length, kind, all from the one before.
+fn Session.tokens(mut s: Session, f: u64, r: Rows, bytes: bool) -> str {
+    s.ready(f)
+    let (src, all) = (s.files[f].src.clone(), Vec.new<(u64, u64, u64)>())
+    for n in 0..s.files[f].tree.nodes.len() {
+        let node = s.at(f, n)
+        if node.end <= node.at { continue }
+        let kind: u64 = match node.kind {
+            .LocalFn => 2
+            .Name => {
+                let d = s.files[f].scope.decl[n]
+                if d >= 0 { let v = s.files[f].scope.vars[d.to_u64()].clone(); if v.srcs[0] is .Made { .. } { 2 } else if v.srcs[0] is .Param { .. } { 1 } else { 0 } } else if s.table.roots.contains(node.text) { if s.table.things[s.table.roots.lookup(node.text) ?? 0].family == .Library { 6 } else { 5 } } else if s.table.globals.contains(node.text) { 2 } else { 0 }
+            }
+            .Field => if node.up != NONE && s.at(f, node.up).kind == .Call && s.at(f, node.up).kids[0] == n { 2 } else { 3 }
+            .Named => 3
+            .Method => 4
+            _ => continue
+        }
+        all.push((node.at, node.end, kind))
+    }
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    let (out, line, col, last) = (Vec.new<str>(), 0u64, 0u64, NONE)
+    for (a, b, kind) in all {
+        if a == last { continue }
+        last = a
+        let y = r.line(a)
+        let x = if bytes { a - r.starts[y] } else { units(src, r.starts[y], a) }
+        out.push("${y - line},${if y == line { x - col } else { x }},${b - a},$kind,0")
+        line = y
+        col = x
+    }
+    "{\"data\":[${std.text.join(out, ",")}]}"
+}
+
+fn units(src: str, a: u64, b: u64) -> u64 { let n = 0u64; for i in a..b { let c = src.byte(i); if c < 128 || c >= 192 { n += if c >= 240 { 2 } else { 1 } } }; n }
+
+/// `Color3.fromRGB(255, 0, 0)` written with numbers: where, and its three parts from 0 to 255.
+pub fn Session.colours(mut s: Session, f: u64) -> Vec<(u64, u64, [u64; 3])> {
+    s.ready(f)
+    let out = Vec.new<(u64, u64, [u64; 3])>()
+    for n in 0..s.files[f].tree.nodes.len() {
+        let node = s.files[f].tree.nodes[n].clone()
+        if node.kind != .Call || node.kids.len() < 2 { continue }
+        let head = s.at(f, node.kids[0])
+        if head.kind != .Field || s.at(f, head.kids[0]).text != "Color3" { continue }
+        if head.text == "fromHex" {
+            let word = s.word(f, node.kids[1]).replace("#", "")
+            if word.len() == 6 { let p: [u64; 3] = [0, 0, 0]; let good = true; for i in 0..3u64 { let (a, b) = (hex_of(word.byte(i * 2)), hex_of(word.byte(i * 2 + 1))); if a > 15 || b > 15 { good = false } else { p[i] = a * 16 + b } }; if good { out.push((node.from, node.to, p)) } }
+            continue
+        }
+        if node.kids.len() != 4 || !(head.text is "fromRGB" | "new") { continue }
+        let (p, good): ([u64; 3], bool) = ([0, 0, 0], true)
+        for i in 0..3u64 {
+            let one = s.at(f, node.kids[i + 1])
+            let x = if one.kind == .Number { std.num.parse_f64(one.text) ?? -1.0 } else { -1.0 }
+            if head.text == "new" { x = x * 255.0 }
+            if x < 0.0 || x > 255.0 { good = false } else { p[i] = x.round().to_u64() }
+        }
+        if good { out.push((node.from, node.to, p)) }
+    }
+    out
+}
+
+/// The function that holds this place: its Func node, or NONE at the first level.
+fn Session.func_at(s: Session, f: u64, place: u64) -> u64 {
+    let n = s.files[f].tree.node_at(place)
+    while n != NONE { if s.files[f].tree.nodes[n].kind == .Func && s.func_word(f, n).1 > 0 { return n }; n = s.files[f].tree.nodes[n].up }
+    NONE
+}
+
+// The name of a function and its place: (from, to), or (0, 0) for one without a name.
+fn Session.func_word(s: Session, f: u64, func: u64) -> (u64, u64) {
+    let up = s.files[f].tree.nodes[func].up
+    if up == NONE { return (0, 0) }
+    let one = s.files[f].tree.nodes[up]
+    match one.kind { .LocalFn | .Named => (one.at, one.end), .Fn => s.name_of(f, one.kids[0]), _ => (0, 0) }
+}
+
+/// Who calls the function named there: the calling functions, and the places in each.
+pub fn Session.callers(mut s: Session, f: u64, place: u64) -> Vec<(u64, u64, Vec<Spot>)> {
+    let out = Vec.new<(u64, u64, Vec<Spot>)>()
+    for one in s.uses(f, place).spots {
+        let g = s.by_path.lookup(one.path) ?? NONE
+        if g == NONE { continue }
+        let n = s.files[g].tree.name_at(one.from)
+        if n == NONE { continue }
+        let node = s.at(g, n)
+        let called = node.kind == .Method || node.up != NONE && s.at(g, node.up).kind == .Call && s.at(g, node.up).kids[0] == n
+        if !called { continue }
+        let func = s.func_at(g, one.from)
+        let there = false
+        for i in 0..out.len() { if out[i].0 == g && out[i].1 == func { out[i].2.push(one.clone()); there = true } }
+        if !there { out.push((g, func, [one.clone()])) }
+    }
+    out
+}
+
+/// What the function named there calls, of the game: where each is made, and the places of the calls.
+pub fn Session.called_by(mut s: Session, here: u64, place: u64) -> Vec<(u64, u64, Vec<Spot>)> {
+    let out = Vec.new<(u64, u64, Vec<Spot>)>()
+    let f: u64 = here + 0
+    let func = s.func_at(f, place)
+    let made = s.definition(f, place)
+    // On a name, the function is the one that it names.
+    if !made.is_empty() && made[0].to > 0 { f = s.by_path.lookup(made[0].path) ?? f; for n in 0..s.files[f].tree.nodes.len() { if s.files[f].tree.nodes[n].kind == .Func && s.func_word(f, n).0 == made[0].from { func = n } } }
+    if func == NONE { return out }
+    let whole = s.at(f, func)
+    for n in 0..s.files[f].tree.nodes.len() {
+        let node = s.at(f, n)
+        if !(node.kind is .Call | .Method) || node.from < whole.from || node.to > whole.to { continue }
+        let t = if node.kind == .Call { s.type_of(f, node.kids[0]) } else { let of = s.type_of(f, node.kids[0]); s.inside(of, node.text) }
+        if t.is != .Fn || s.func_word(t.file, t.id).1 == 0 { continue }
+        let head = if node.kind == .Call { let (a, b) = s.name_of(f, node.kids[0]); s.spot(f, a, b) } else { s.spot(f, node.at, node.end) }
+        let there = false
+        for i in 0..out.len() { if out[i].0 == t.file && out[i].1 == t.id { out[i].2.push(head.clone()); there = true } }
+        if !there { out.push((t.file, t.id, [head])) }
+    }
+    out
+}
+
+/// Where the table that this value is was made.
+pub fn Session.type_place(mut s: Session, f: u64, place: u64) -> Vec<Spot> {
+    s.ready(f)
+    s.asking = f
+    let n = s.files[f].tree.name_at(place)
+    if n == NONE { return [] }
+    let d = s.files[f].scope.decl[n]
+    let t = if d >= 0 { s.variable(f, d.to_u64()) } else { s.type_of(f, n) }
+    if t.is == .Tab || t.is == .Fn { s.ready(t.file); let node = s.at(t.file, t.id); return [s.spot(t.file, node.from, node.to)] }
+    if t.is == .Object && t.inst > 0 { let one = s.world.all[t.inst - 1]; if !one.path.is_empty() { return [Spot { path: one.path.clone(), line: one.line, from: 0, to: 0 }] } }
+    []
+}

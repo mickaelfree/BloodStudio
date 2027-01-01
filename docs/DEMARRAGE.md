@@ -16,7 +16,7 @@ export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
 make game-tools
 ```
 
-**Regarde :** `build/studio --help` donne une liste de commandes.
+**Regarde :** `build/studio` dit quoi faire. Pressé ? [Dix minutes](DIX-MINUTES.md) suffisent pour un premier jeu.
 
 **Ce qui peut rater :**
 - `blood: command not found` : la ligne `export` est à refaire dans chaque nouveau terminal.
@@ -175,6 +175,8 @@ Ensuite, envoie un **brouillon** dans un jeu de test **vide** : l'envoi remplace
 3. Crée une [clé Open Cloud](https://create.roblox.com/docs/cloud/guides/usage-place-publishing) pour ce jeu seulement, avec le droit `universe-places:write`.
 4. Envoie :
 
+Dans la fenêtre, tout cela est sur une page : **Compte Roblox**, depuis l'accueil ou « Plus ». Elle copie l'adresse où faire la clé avec les bonnes cases cochées, la garde, l'essaie et lie le jeu. Au terminal, `build/studio compte cle` la demande sans l'afficher, une fois pour toutes ; ou, pour ce terminal seulement :
+
 ```sh en ligne
 export ROBLOX_API_KEY=…
 build/studio push games/MaMine
@@ -191,6 +193,7 @@ build/studio push games/MaMine
 
 | Pour | Commande |
 | --- | --- |
+| n'importe quoi, dit avec tes mots | `build/studio aide "ce que je veux faire"` |
 | voir trois directions pour la même idée | `build/studio ways games/MaMine.fiche games/Trois` |
 | une carte avec du relief | `build/studio world`, puis [le guide des mondes](../studio/world/README.md) |
 | d'autres morceaux : quêtes, échanges, équipes | `build/studio add games/MaMine`, puis [les kits](../kits/README.md) |

@@ -82,7 +82,10 @@ network Mia repeat 1                  son prochain message arrive deux fois
 key Mia E                             touche de Enum.KeyCode, ou MouseButton1
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
+console Mia vague 10                  une ligne du kit console, pour arriver d'un coup au moment à essayer
 buy Mia 501                           achète un produit ou un pass, sans payer
+buy Mia 501 lost                      Roblox perd la première réponse qui l'accorde, et redemande avec le même numéro
+buy Mia 501 again                     le dernier reçu de ce produit revient, avec son numéro, même déjà accordé
 reset Mia                             meurt et réapparaît
 touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
 go Mia 12 3 -40                       se place à cet endroit, sans rien toucher
@@ -92,6 +95,8 @@ friends Mia Leo                       Mia et Leo sont amis sur Roblox, à écrir
 invited Leo Mia                       Leo vient par l'invitation de Mia (`ReferredByPlayerId`), à écrire avant son `join`
 language Mia fr-fr                    la langue de ce joueur, à écrire avant `join`
 ```
+
+Un achat non accordé est redemandé avec le même numéro au prochain achat du joueur ou à son retour, jamais après un délai.
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 

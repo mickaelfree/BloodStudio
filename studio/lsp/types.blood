@@ -1,0 +1,887 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What each value is, found without being told, and only when somebody asks: each answer is
+// kept until a file it may come from changes. `sure` says that it is proved: an error is
+// never said of the others, which only help to complete.
+namespace lsp
+
+@derive(Copy, Eq) pub enum Is {
+    Any
+    Nil, Bool, Num, Str
+    Fn          // a function of the game: its file, its Func node
+    Api         // a function of Roblox: its member
+    Tab         // a table of the game: its file, its Table node
+    Many        // one table among several: a shape
+    List        // a list: a shape
+    Rec         // a table that only a type describes: a shape
+    Object      // an instance: its class
+    Value       // a CFrame, a Color3…: its type
+    Root        // a library, or the word before `.new`
+    Enums, Enum, Item
+    Signal
+}
+
+@derive(Copy, Eq) pub struct Type {
+    pub is: Is
+    pub id: u64 = 0
+    pub file: u64 = 0
+    /// The object of the game that it is, plus one.
+    pub inst: u64 = 0
+    /// It may also be nil.
+    pub opt: bool = false
+    pub sure: bool = true
+    /// This class, and none below it.
+    pub exact: bool = false
+}
+
+pub const ANY: Type = Type { is: .Any, sure: false }
+pub const NIL: Type = Type { is: .Nil, opt: true }
+
+pub fn Type.plain(t: Type) -> Type { Type { opt: false, ..t } }
+pub fn Type.unsure(t: Type) -> Type { Type { sure: false, ..t } }
+
+/// Of a list: what it holds. Of a described table: its fields.
+pub struct Shape { pub of: Type, pub names: Vec<str>, pub types: Vec<Type> }
+
+@derive(Copy, Eq) enum Step { New, Busy, Done { t: Type } }
+
+pub struct File {
+    /// Inside the game: `code/server/Main.blood`.
+    pub path: str
+    pub src: str
+    pub tree: Tree
+    pub scope: Scope
+    /// The text was read: `tree` and `scope` are those of `src`.
+    pub ready: bool
+    /// Its object in the game, plus one.
+    pub inst: u64
+    /// One that the older Blood reader takes, and not this one.
+    pub other: bool
+    types: Vec<Step>
+    vars: Vec<Step>
+    backs: Map<u64, Step>
+    /// The files whose content was looked at to answer.
+    looked: Set<u64>
+}
+
+/// An object that a script makes and names.
+pub struct Maker { pub name: str, pub class: u64, pub file: u64, pub node: u64, pub up: u64 }
+
+pub struct Session {
+    pub table: api.Table
+    pub files: Vec<File>
+    pub by_path: Map<str, u64>
+    /// The other files: maps, screens, models.
+    pub assets: Vec<(str, str)>
+    pub world: World
+    /// The name of a module → its file, or NONE when two have it.
+    pub modules: Map<str, u64>
+    shapes: Vec<Shape>
+    shape_at: Map<str, u64>
+    makers: Option<Vec<Maker>>
+    /// Fields written on something that is not known, and how: asked once for the whole game.
+    stray: Option<Set<str>>
+    /// The file being asked about.
+    asking: u64
+}
+
+/// One field of a table: who writes it, and with what.
+pub struct Member { pub name: str, pub file: u64, pub node: u64, pub src: Src, pub known: Type }
+
+// ---- Access ----
+
+pub fn Session.ready(mut s: Session, f: u64) {
+    if s.files[f].ready { return }
+    let tree = if s.files[f].other { Tree { nodes: [Node { kind: .Block, text: "", note: "", from: 0, to: s.files[f].src.len(), at: 0, end: 0, kids: [], up: NONE }], root: 0, notes: [], odd: [], blood: true } } else { parse(s.files[f].path, s.files[f].src) }
+    let scope = bind(tree)
+    s.files[f].types = Vec.filled<Step>(tree.nodes.len(), .New)
+    s.files[f].vars = Vec.filled<Step>(scope.vars.len(), .New)
+    s.files[f].backs = Map.new<u64, Step>()
+    s.files[f].tree = move tree
+    s.files[f].scope = move scope
+    s.files[f].ready = true
+}
+
+/// The node `n` of the file `f`, as an own copy.
+pub fn Session.at(s: Session, f: u64, n: u64) -> Node { s.files[f].tree.nodes[n].clone() }
+fn Session.key(s: Session, f: u64, n: u64) -> str { s.files[f].tree.key(n) }
+fn Session.word(s: Session, f: u64, n: u64) -> str { let one = s.files[f].tree.nodes[n]; if one.kind == .Str { one.text.clone() } else { "" } }
+
+// ---- Shapes ----
+
+
+fn Session.shape(mut s: Session, key: str, move one: Shape) -> u64 {
+    if !key.is_empty() { if s.shape_at.lookup(key) is .Some(i) { return i } }
+    s.shapes.push(one)
+    let i = s.shapes.len() - 1
+    if !key.is_empty() { s.shape_at.insert(key.clone(), i) }
+    i
+}
+
+pub fn Session.list_of(mut s: Session, t: Type) -> Type {
+    let id = s.shape("L ${mark(t)}", Shape { of: t, names: [], types: [] })
+    Type { is: .List, id, sure: t.sure }
+}
+
+fn mark(t: Type) -> str {
+    let n: u64 = match t.is { .Any => 0, .Nil => 1, .Bool => 2, .Num => 3, .Str => 4, .Fn => 5, .Api => 6, .Tab => 7, .Many => 8, .List => 9, .Rec => 10, .Object => 11, .Value => 12, .Root => 13, .Enums => 14, .Enum => 15, .Item => 16, .Signal => 17 }
+    "$n ${t.id} ${t.file} ${t.inst} ${t.exact}"
+}
+
+/// The type of a value that is one or the other.
+pub fn Session.either(mut s: Session, a: Type, b: Type) -> Type {
+    if a.is == .Nil { return Type { opt: true, ..b } }
+    if b.is == .Nil { return Type { opt: true, ..a } }
+    let (opt, sure) = (a.opt || b.opt, a.sure && b.sure)
+    if a.is == .Any { return Type { opt, sure: false, ..b } }
+    if b.is == .Any || a.is == b.is && a.id == b.id && a.file == b.file && a.inst == b.inst { return Type { opt, sure, exact: a.exact && b.exact, ..a } }
+    if (a.is is .Tab | .Many) && (b.is is .Tab | .Many) { return s.many([a, b], opt, sure) }
+    if a.is != b.is { return ANY }
+    if a.is == .Object {
+        let up = s.table.common(a.id, b.id)
+        if up < 0 { return ANY }
+        return Type { is: .Object, id: up.to_u64(), opt, sure, exact: a.exact && b.exact && a.id == b.id }
+    }
+    if a.is == .List { let (x, y) = (s.shapes[a.id].of, s.shapes[b.id].of); let one = s.either(x, y); let t = s.list_of(one); return Type { opt, sure: sure && one.sure, ..t } }
+    if a.is == .Signal { return Type { is: .Signal, id: api.NO_MEMBER, opt, sure } }
+    if a.is == .Enum || a.is == .Item { return ANY }
+    ANY
+}
+
+// Several tables of the same kind: what one holds, the others may.
+fn Session.many(mut s: Session, given: Vec<Type>, opt: bool, sure: bool) -> Type {
+    let all = Vec.new<Type>()
+    for g in given {
+        for one in if g.is == .Many { s.shapes[g.id].types.clone() } else { one_type(g) } {
+            let there = false
+            for x in all { if x.id == one.id && x.file == one.file { there = true } }
+            if !there && all.len() < 60 { all.push(one) }
+        }
+    }
+    if all.len() == 1 { return Type { opt, sure, ..all[0] } }
+    let key = "M"
+    for one in all { key.push(" ${one.file}.${one.id}") }
+    let id = s.shape(key, Shape { of: ANY, names: [], types: all })
+    Type { is: .Many, id, opt, sure }
+}
+fn one_type(t: Type) -> Vec<Type> { [t] }
+
+/// The tables that `t` may be, when it is one among several.
+pub fn Session.parts(s: Session, t: Type) -> Vec<Type> { if t.is == .Many { s.shapes[t.id].types.clone() } else { [t] } }
+
+// ---- From Roblox ----
+
+fn Session.from_api(mut s: Session, t: api.Type) -> Type {
+    match t.is_a {
+        .Object => Type { is: .Object, id: t.id, exact: t.exact }
+        .Value => Type { is: .Value, id: t.id }
+        .Root => Type { is: .Root, id: t.id }
+        .Enumeration => Type { is: .Enum, id: t.id }, .Item => Type { is: .Item, id: t.id }
+        .Signal => Type { is: .Signal, id: t.id }
+        .Objects => s.list_of(Type { is: .Object, id: t.id }), .Values => s.list_of(Type { is: .Value, id: t.id })
+        .Number => Type { is: .Num }, .Text => Type { is: .Str }, .Truth => Type { is: .Bool }
+        _ => ANY
+    }
+}
+
+/// A type written in the table of Roblox, at this place of a list of them.
+pub fn Session.given_by(mut s: Session, list: str, place: u64) -> Type {
+    let t = s.table.type_at(list, place)
+    let out = s.from_api(t)
+    let all = api.cut(list)
+    if place < all.len() { if all[place].ends_with("?") { out.opt = true } }
+    out
+}
+
+pub fn Session.class(s: Session, name: str, exact: bool) -> Type {
+    if s.table.classes.lookup(name) is .Some(id) { Type { is: .Object, id, exact } } else { ANY }
+}
+fn Session.any_object(s: Session) -> Type { Type { is: .Object, id: s.table.root_class } }
+fn Session.inst_type(s: Session, id: u64) -> Type {
+    let class = s.world.all[id].class
+    Type { is: .Object, id: class, inst: id + 1, exact: class != s.table.root_class }
+}
+pub fn Session.class_name(s: Session, t: Type) -> str { if t.is is .Object | .Value | .Root { s.table.things[t.id].name.clone() } else { "" } }
+
+// ---- A type that the script writes ----
+
+/// `Player?`, `{Pet}`, `{ Name: string, Price: number }`. What is not understood is Any.
+pub fn Session.written(mut s: Session, f: u64, text: str, deep: u64) -> Type {
+    let t: str = "${text.trim()}"
+    if t.is_empty() || deep > 8 { return ANY }
+    let parts = split_type(t, 124)
+    if parts.len() > 1 {
+        let out = NIL
+        for p in parts { let one = s.written(f, p, deep + 1); out = s.either(out, one) }
+        // `nil` has to be written to count.
+        return Type { opt: [1u64 for p in parts if p == "nil" || p.ends_with("?")].len() > 0, sure: false, ..out }
+    }
+    if t == "nil" { return NIL }
+    if t.ends_with("?") { let one = s.written(f, t[0..t.len() - 1].clone(), deep + 1); return Type { opt: true, ..one } }
+    if t.starts_with("(") && t.ends_with(")") && !t.contains("->") { return s.written(f, t[1..t.len() - 1].clone(), deep + 1) }
+    if t.starts_with("{") && t.ends_with("}") {
+        let inner: str = "${t[1..t.len() - 1].trim()}"
+        let fields = split_type(inner, 44)
+        let (names, types) = (Vec.new<str>(), Vec.new<Type>())
+        for one in fields {
+            let cut = colon_of(one)
+            if cut == 0 { if fields.len() == 1 { let of = s.written(f, inner, deep + 1); let out = s.list_of(of); return out.unsure() }; continue }
+            let name: str = "${one[0..cut].trim()}"
+            let kind = s.written(f, one[cut + 1..one.len()].clone(), deep + 1)
+            if name.starts_with("[") {
+                if fields.len() > 1 { continue }
+                // `{ [Player]: number }`: a list whose place is not a number.
+                let out = s.list_of(kind)
+                return out.unsure()
+            }
+            names.push(name)
+            types.push(kind)
+        }
+        let id = s.shape("", Shape { of: ANY, names, types })
+        return Type { is: .Rec, id, sure: false }
+    }
+    if s.files[f].scope.types.lookup(t) is .Some(own) { return s.written(f, own, deep + 1) }
+    if t.contains("->") { return ANY }
+    let known = s.table.type_named(t)
+    let out = s.from_api(known)
+    out.unsure()
+}
+
+// Cut at a sign that no bracket holds.
+fn split_type(t: str, sign: u8) -> Vec<str> {
+    let (out, depth, from) = (Vec.new<str>(), 0i64, 0u64)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c is 40 | 60 | 123 | 91 { depth += 1 }
+        if c is 41 | 125 | 93 || c == 62 && i > 0 && t.byte(i - 1) != 45 { depth -= 1 }
+        if c == sign && depth == 0 { let one: str = "${t[from..i].trim()}"; if !one.is_empty() { out.push(one) }; from = i + 1 }
+    }
+    let last: str = "${t[from..t.len()].trim()}"
+    if !last.is_empty() { out.push(last) }
+    out
+}
+fn colon_of(t: str) -> u64 {
+    let depth = 0i64
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c is 40 | 60 | 123 | 91 { depth += 1 }
+        if c is 41 | 125 | 93 { depth -= 1 }
+        if c == 58 && depth == 0 { return i }
+    }
+    0
+}
+
+// ---- Values ----
+
+pub fn Session.type_of(mut s: Session, f: u64, n: u64) -> Type {
+    s.ready(f)
+    if f != s.asking { let a = s.asking; if a < s.files.len() { s.files[a].looked.insert(f) } }
+    match s.files[f].types[n] { .Done { t } => return t, .Busy => return ANY, .New => {} }
+    s.files[f].types[n] = .Busy
+    // What is asked of another file makes this one depend on it.
+    let before = s.asking
+    s.asking = f
+    let t = s.value(f, n)
+    s.asking = before
+    s.files[f].types[n] = .Done { t }
+    t
+}
+
+fn Session.value(mut s: Session, f: u64, n: u64) -> Type {
+    let node = s.at(f, n)
+    match node.kind {
+        .Nil => NIL
+        .True | .False => Type { is: .Bool }
+        .Number => Type { is: .Num }, .Str | .Interp => Type { is: .Str }
+        .Func => Type { is: .Fn, id: n, file: f }
+        .Table => Type { is: .Tab, id: n, file: f }
+        .Name => s.name(f, n)
+        .Paren => s.type_of(f, node.kids[0])
+        .Cast => { let t = s.written(f, node.note, 0); if t.is == .Any { s.type_of(f, node.kids[0]) } else { t } }
+        .Field => { let of = s.type_of(f, node.kids[0]); s.inside(of, node.text) }
+        .Index => {
+            let (of, key) = (s.type_of(f, node.kids[0]), s.key(f, n))
+            if key.is_empty() { let one = s.element(of); Type { opt: true, ..one } } else { s.inside(of, key) }
+        }
+        .Call => s.call(f, n, 0), .Method => s.method(f, n, 0)
+        .Unary => {
+            if node.text == "not" { return Type { is: .Bool } }
+            if node.text == "#" { return Type { is: .Num } }
+            let t = s.type_of(f, node.kids[0])
+            if t.is is .Num | .Value { t } else { ANY }
+        }
+        .IfExpr => { let (a, b) = (s.type_of(f, node.kids[1]), s.type_of(f, node.kids[2])); s.either(a, b) }
+        .Binary => s.binary(f, node)
+        _ => ANY
+    }
+}
+
+fn Session.binary(mut s: Session, f: u64, node: Node) -> Type {
+    if node.text is "==" | "~=" | "<" | ">" | "<=" | ">=" { return Type { is: .Bool } }
+    let (a, b) = (s.type_of(f, node.kids[0]), s.type_of(f, node.kids[1]))
+    match node.text {
+        "or" => { let one = s.either(a.plain(), b); return Type { opt: b.opt || b.is == .Nil, ..one } }
+        // `a and b` is b, or what made a false.
+        "and" => return Type { opt: true, sure: false, ..b },
+        ".." => return Type { is: .Str },
+        _ => {}
+    }
+    if a.is == .Num && b.is == .Num { return Type { sure: a.sure && b.sure, ..a.plain() } }
+    if node.text is "%" | "^" | "//" { return if a.is == .Num { a.unsure() } else { ANY } }
+    let (left, right) = (if a.is == .Value { s.class_name(a) } else { "" }, if b.is == .Value { s.class_name(b) } else { "" })
+    let vector = left is "Vector3" | "Vector2"
+    if node.text is "+" | "-" { return if vector || (left is "UDim2" | "UDim") || left == "CFrame" && right == "Vector3" { a.plain() } else if a.is == .Num || b.is == .Num { Type { is: .Num, sure: false } } else { ANY } }
+    if vector { return a.plain() }
+    if left == "CFrame" && node.text == "*" && (right is "CFrame" | "Vector3") { return b.plain() }
+    if a.is == .Num && (right is "Vector3" | "Vector2") { return b.plain() }
+    if a.is == .Num || b.is == .Num { Type { is: .Num, sure: false } } else { ANY }
+}
+
+// ---- Names ----
+
+fn Session.name(mut s: Session, f: u64, n: u64) -> Type {
+    let d = s.files[f].scope.decl[n]
+    let place = s.files[f].tree.nodes[n].from
+    if d >= 0 { let t = s.variable(f, d.to_u64()); return s.narrowed(f, d.to_u64(), place, t) }
+    let name = s.files[f].tree.nodes[n].text.clone()
+    if s.files[f].scope.globals.lookup(name) is .Some(at) {
+        let up = s.files[f].tree.nodes[at].up
+        if up != NONE { let above = s.at(f, up); if above.kind == .Fn { return Type { is: .Fn, id: above.kids[1], file: f } } }
+        return ANY
+    }
+    s.global(f, name)
+}
+
+/// What a name is that no script declares.
+pub fn Session.global(s: Session, f: u64, name: str) -> Type {
+    match name {
+        "game" => return s.inst_type(0),
+        "workspace" => return s.inst_type(s.world.child(0, "Workspace")),
+        "script" => return if s.files[f].inst > 0 { s.inst_type(s.files[f].inst - 1) } else { s.class("LuaSourceContainer", false) },
+        "Enum" => return Type { is: .Enums },
+        _ => {}
+    }
+    if s.table.roots.lookup(name) is .Some(id) { return Type { is: .Root, id } }
+    if s.table.globals.lookup(name) is .Some(id) { return Type { is: .Api, id } }
+    ANY
+}
+
+// What people call a thing says what it is, until something better is known.
+fn Session.guess(s: Session, name: str) -> Type {
+    let class = match name {
+        "player" | "plr" | "joueur" | "owner" | "who" => "Player", "character" | "char" | "perso" => "Model"
+        "humanoid" | "hum" => "Humanoid", "part" | "hit" | "bloc" | "block" | "root" => "BasePart", "model" => "Model"
+        "gui" | "screen" => "ScreenGui", "button" | "bouton" => "TextButton", "label" => "TextLabel", "frame" => "Frame"
+        "camera" => "Camera", "tool" => "Tool", "sound" => "Sound", "input" => "InputObject", "tween" => "Tween"
+        _ => ""
+    }
+    if class.is_empty() { ANY } else { let t = s.class(class, false); t.unsure() }
+}
+
+/// The type of a variable, whatever the place.
+pub fn Session.variable(mut s: Session, f: u64, d: u64) -> Type {
+    match s.files[f].vars[d] { .Done { t } => return t, .Busy => return ANY, .New => {} }
+    s.files[f].vars[d] = .Busy
+    let (node, name) = (s.files[f].scope.vars[d].node, s.files[f].scope.vars[d].name.clone())
+    let note = if node == NONE { "" } else if s.files[f].tree.nodes[node].kind == .Name { s.files[f].tree.nodes[node].note.clone() } else { "" }
+    let t = if note.is_empty() { ANY } else { s.written(f, note, 0) }
+    if t.is == .Any {
+        let first = true
+        for src in s.files[f].scope.vars[d].srcs.clone() {
+            let one = s.from(f, src)
+            t = if first { one } else { s.either(t, one) }
+            first = false
+        }
+        // Nothing but nil: it is written somewhere that is not seen here.
+        if t.is == .Any { t = s.guess(name) }
+    }
+    s.files[f].vars[d] = .Done { t }
+    t
+}
+
+pub fn Session.from(mut s: Session, f: u64, src: Src) -> Type {
+    match src {
+        .Nothing => NIL
+        .Unknown => ANY
+        .Value { n } => s.type_of(f, n)
+        .Nth { call, place } => if s.files[f].tree.nodes[call].kind == .Call { s.call(f, call, place) } else { s.method(f, call, place) }
+        .Each { list, place } => s.each(f, list, place)
+        .Param { func, place } => s.param(f, func, place)
+        .Me { target } => { let t = s.type_of(f, target); t.unsure() }
+        .Count => Type { is: .Num }
+        .Made { func } => Type { is: .Fn, id: func, file: f }
+    }
+}
+
+fn Session.param(mut s: Session, f: u64, func: u64, place: u64) -> Type {
+    let (t, first) = (ANY, true)
+    for listen in s.files[f].scope.told.lookup(func) ?? [] {
+        let event = s.type_of(f, s.files[f].tree.nodes[listen].kids[0])
+        let one = if event.is == .Signal && event.id != api.NO_MEMBER { let takes = s.table.members[event.id].takes.clone(); s.given_by(takes, place) } else { ANY }
+        t = if first { one } else { s.either(t, one) }
+        first = false
+    }
+    for call in s.files[f].scope.calls.lookup(func) ?? [] {
+        let args = s.files[f].tree.nodes[call].kids.clone()
+        let one = if place + 1 < args.len() { s.type_of(f, args[place + 1]) } else { ANY }
+        t = if first { one } else { s.either(t, one) }
+        first = false
+    }
+    // `Kit.give(player, 5)`, in any script of the game.
+    let name = s.func_name(f, func)
+    let seen = 0u64
+    if !name.is_empty() {
+        for g in 0..s.files.len() {
+            if seen > 60 || !s.files[g].ready && !s.files[g].src.contains(name) { continue }
+            s.ready(g)
+            for call in s.files[g].scope.said.lookup(name) ?? [] {
+                let node = s.at(g, call)
+                let of = if node.kind == .Method { let on = s.type_of(g, node.kids[0]); if on.is is .Tab | .Many { s.inside(on, name) } else { ANY } } else { s.type_of(g, node.kids[0]) }
+                if of.is != .Fn || of.id != func || of.file != f { continue }
+                seen += 1
+                let one = if place + 1 < node.kids.len() { s.type_of(g, node.kids[place + 1]) } else { NIL }
+                t = if first { one } else { s.either(t, one) }
+                first = false
+            }
+        }
+    }
+    // Somebody else may call it too.
+    t.unsure()
+}
+
+// The name that other scripts give to a function: of its field.
+fn Session.func_name(s: Session, f: u64, func: u64) -> str {
+    let up = s.files[f].tree.nodes[func].up
+    if up == NONE { return "" }
+    let one = s.files[f].tree.nodes[up]
+    match one.kind {
+        .Fn => s.files[f].tree.key(one.kids[0])
+        .Named => one.text.clone()
+        .Exprs => if one.up == NONE { "" } else { let set = s.files[f].tree.nodes[one.up]; if set.kind == .Assign && set.kids[1] == up { let targets = s.files[f].tree.nodes[set.kids[0]].kids.view_of(); if targets.len() == 1 { s.files[f].tree.key(targets[0]) } else { "" } } else { "" } }
+        _ => ""
+    }
+}
+
+// What a loop gives.
+fn Session.each(mut s: Session, f: u64, list: u64, place: u64) -> Type {
+    let all = s.files[f].tree.nodes[list].kids.clone()
+    if all.is_empty() { return ANY }
+    let n = if all.len() > 1 { all[1] } else { s.files[f].tree.inner(all[0]) }
+    let node = s.at(f, n)
+    if all.len() == 1 && node.kind == .Call && node.kids.len() == 2 {
+        let head = s.at(f, node.kids[0])
+        if head.kind == .Name && (head.text is "ipairs" | "pairs") { n = node.kids[1] }
+    }
+    let t = s.type_of(f, n)
+    if place == 0 {
+        if t.is == .List { return Type { is: .Num, sure: false } }
+        if t.is == .Tab { let one = s.at(t.file, t.id); if !one.kids.is_empty() { return Type { is: if s.at(t.file, one.kids[0]).kind == .Named { .Str } else { .Num }, sure: false } } }
+        return ANY
+    }
+    let out = s.element(t)
+    out.unsure()
+}
+
+/// What a table holds, whatever the place.
+pub fn Session.element(mut s: Session, of: Type) -> Type {
+    match of.is {
+        .List => s.shapes[of.id].of
+        .Tab => {
+            s.ready(of.file)
+            let (t, first, n) = (ANY, true, 0u64)
+            let all = Vec.new<Src>()
+            for k in s.files[of.file].tree.nodes[of.id].kids { let one = s.files[of.file].tree.nodes[k]; all.push(.Value { n: one.kids[one.kids.len() - 1] }) }
+            for src in s.files[of.file].scope.puts.lookup(of.id) ?? [] { if src != .Nothing { all.push(src) } }
+            for src in all {
+                n += 1
+                if n > 60 { break }
+                let one = s.from(of.file, src)
+                if one.is == .Nil { continue }
+                t = if first { one } else { s.either(t, one) }
+                first = false
+            }
+            t.unsure()
+        }
+        .Many => {
+            let (t, first) = (ANY, true)
+            for one in s.shapes[of.id].types.clone() { let held = s.element(one); t = if first { held } else { s.either(t, held) }; first = false }
+            t.unsure()
+        }
+        _ => ANY
+    }
+}
+
+// ---- What a test says ----
+
+fn Session.narrowed(mut s: Session, f: u64, d: u64, place: u64, t: Type) -> Type {
+    let out = t
+    for i in 0..s.files[f].scope.regions.len() {
+        let r = s.files[f].scope.regions[i]
+        if r.from <= place && place <= r.to { out = s.learn(f, d, r.cond, r.truth, out) }
+    }
+    out
+}
+
+fn Session.learn(mut s: Session, f: u64, d: u64, cond: u64, truth: bool, t: Type) -> Type {
+    let node = s.at(f, cond)
+    match node.kind {
+        .Paren => s.learn(f, d, node.kids[0], truth, t)
+        .Unary => if node.text == "not" { s.learn(f, d, node.kids[0], !truth, t) } else { t }
+        .Method => if truth && node.text == "IsA" && node.kids.len() == 2 && s.is_var(f, node.kids[0], d) { let k = s.class(s.word(f, node.kids[1]), false); s.both(t, k) } else { t }
+        .Binary => {
+            if node.text == "and" && truth || node.text == "or" && !truth { let one = s.learn(f, d, node.kids[0], truth, t); return s.learn(f, d, node.kids[1], truth, one) }
+            if !(node.text == "==" && truth || node.text == "~=" && !truth) { return t }
+            let (left, word) = (s.at(f, node.kids[0]), s.word(f, node.kids[1]))
+            if word.is_empty() { return t }
+            if left.kind == .Field && left.text == "ClassName" && s.is_var(f, left.kids[0], d) { let k = s.class(word, true); return s.both(t, k) }
+            if left.kind != .Call || left.kids.len() != 2 || !s.is_var(f, left.kids[1], d) { return t }
+            let head = s.at(f, left.kids[0])
+            if head.kind != .Name || !(head.text is "typeof" | "type") { return t }
+            match word {
+                "string" => Type { is: .Str }, "number" => Type { is: .Num }, "boolean" => Type { is: .Bool }, "nil" => NIL
+                "Instance" => if t.is == .Object { t } else { s.any_object() }
+                "table" => if t.is is .Tab | .Many | .List | .Rec { t } else { ANY }, "function" => if t.is == .Fn { t } else { ANY }
+                _ => if s.table.roots.lookup(word) is .Some(id) { Type { is: .Value, id } } else { ANY }
+            }
+        }
+        _ => t
+    }
+}
+fn Session.is_var(s: Session, f: u64, n: u64, d: u64) -> bool { s.files[f].tree.nodes[n].kind == .Name && s.files[f].scope.decl[n] == d.to_i64() }
+fn Session.both(s: Session, t: Type, k: Type) -> Type {
+    if k.is == .Any { return t }
+    if t.is != .Object { return k }
+    if s.table.below(t.id, k.id) { t.plain() } else if t.inst > 0 { Type { id: k.id, ..t } } else { k }
+}
+
+// ---- Fields ----
+
+/// Every field of a table of the game, the written ones and those of its metatable.
+pub fn Session.fields(mut s: Session, t: Type, deep: u64) -> Vec<Member> {
+    let out = Vec.new<Member>()
+    if deep > 4 { return out }
+    if t.is == .Rec { for i in 0..s.shapes[t.id].names.len() { out.push(Member { name: s.shapes[t.id].names[i].clone(), file: NONE, node: NONE, src: .Nothing, known: s.shapes[t.id].types[i] }) }; return out }
+    if t.is == .Many { for one in s.shapes[t.id].types.clone() { for m in s.fields(one, deep + 1) { out.push(m.clone()) } }; return out }
+    if t.is != .Tab { return out }
+    let f = t.file
+    s.ready(f)
+    for k in s.files[f].tree.nodes[t.id].kids.clone() {
+        let one = s.at(f, k)
+        if one.kind == .Named { out.push(Member { name: one.text.clone(), file: f, node: k, src: if s.files[f].tree.nodes[one.kids[0]].kind == .Func { .Made { func: one.kids[0] } } else { .Value { n: one.kids[0] } }, known: ANY }) }
+    }
+    for w in s.files[f].scope.fields.lookup(t.id) ?? [] { let one = s.files[f].scope.writes[w].clone(); out.push(Member { name: one.field, file: f, node: one.node, src: one.src, known: ANY }) }
+    // `setmetatable(t, Class)`, where Class.__index is Class or another table.
+    if s.files[f].scope.metas.lookup(t.id) is .Some(m) {
+        let meta = s.type_of(f, m)
+        if meta.is == .Tab && !(meta.id == t.id && meta.file == f) {
+            let index = ANY
+            for one in s.fields(meta, deep + 1) { if one.name == "__index" { index = s.from(one.file, one.src) } }
+            if index.is == .Tab { for one in s.fields(index, deep + 2) { out.push(one.clone()) } }
+        }
+    }
+    // And what its own objects hold, for the `self` of its methods.
+    if deep == 0 {
+        let sons = Vec.new<(u64, u64)>()
+        s.files[f].scope.metas.for_each({ k, m => sons.push((k, m)) })
+        for (son, m) in sons { if son != t.id { let meta = s.type_of(f, m); if meta.is == .Tab && meta.id == t.id && meta.file == f { for one in s.own(f, son) { out.push(one.clone()) } } } }
+    }
+    out
+}
+
+// What is written in a table itself.
+fn Session.own(s: Session, f: u64, n: u64) -> Vec<Member> {
+    let out = Vec.new<Member>()
+    for k in s.files[f].tree.nodes[n].kids { let one = s.files[f].tree.nodes[k]; if one.kind == .Named { out.push(Member { name: one.text.clone(), file: f, node: k, src: .Value { n: one.kids[0] }, known: ANY }) } }
+    for w in s.files[f].scope.fields.lookup(n) ?? [] { let one = s.files[f].scope.writes[w].clone(); out.push(Member { name: one.field, file: f, node: one.node, src: one.src, known: ANY }) }
+    out
+}
+
+/// What `of.name` is.
+pub fn Session.inside(mut s: Session, of: Type, name: str) -> Type {
+    match of.is {
+        .Object => {
+            if s.table.member(of.id, name) is .Some(m) {
+                let (role, gives) = (s.table.members[m].role, s.table.members[m].gives.clone())
+                if role == .Event { return Type { is: .Signal, id: m, sure: of.sure } }
+                if role != .Property { return Type { is: .Api, id: m, sure: of.sure } }
+                if name == "Parent" && of.inst > 0 { let up = s.world.all[of.inst - 1].up; return if up == NONE { NIL } else { s.inst_type(up) } }
+                let t = s.given_by(gives, 0)
+                return Type { sure: t.sure && of.sure, ..t }
+            }
+            s.child(of, name)
+        }
+        .Value | .Root => if s.table.things[of.id].members.lookup(name) is .Some(m) {
+            if s.table.members[m].role == .Property { let gives = s.table.members[m].gives.clone(); s.given_by(gives, 0) } else { Type { is: .Api, id: m } }
+        } else { ANY }
+        .Str => if s.table.roots.lookup("string") is .Some(r) { if s.table.things[r].members.lookup(name) is .Some(m) { Type { is: .Api, id: m } } else { ANY } } else { ANY }
+        .Enums => if s.table.enum_of.lookup(name) is .Some(e) { Type { is: .Enum, id: e } } else { ANY }
+        .Enum => if s.table.item(of.id, name).is_some() { Type { is: .Item, id: of.id } } else { ANY }
+        .Item => match name { "Name" => Type { is: .Str }, "Value" => Type { is: .Num }, _ => ANY }
+        .Tab | .Many | .Rec => {
+            let (t, first) = (ANY, true)
+            for m in s.fields(of, 0) {
+                if m.name != name { continue }
+                let one = if m.known.is != .Any { m.known } else if m.src == .Nothing { NIL } else { s.from(m.file, m.src) }
+                t = if first { one } else { s.either(t, one) }
+                first = false
+            }
+            if t.is == .Any { t = s.guess(name) }
+            // Another script may write it too.
+            if t.is == .Fn { t } else { t.unsure() }
+        }
+        _ => ANY
+    }
+}
+
+/// The child `name` of an object.
+pub fn Session.child(mut s: Session, of: Type, name: str) -> Type {
+    if of.is == .Object {
+        if of.inst > 0 { let id = s.world.child(s.world.inside(of.inst - 1), name); if id != NONE { return s.inst_type(id) } }
+        let class = s.class_name(of)
+        if class == "DataModel" { if s.table.classes.lookup(name) is .Some(c) { if s.table.things[c].service { return Type { is: .Object, id: c, exact: true } } } }
+        // What a player has is a copy of what the starting folders hold.
+        let home = match name { "PlayerGui" => "StarterGui", "Backpack" => "StarterPack", "PlayerScripts" => "StarterPlayer/StarterPlayerScripts", _ => "" }
+        if class == "Player" && !home.is_empty() {
+            let at = 0u64
+            for part in home.split("/") { at = s.world.child(at, part) }
+            let t = s.class(name, true)
+            return Type { inst: at + 1, ..t }
+        }
+    }
+    for m in s.makers_now() { if m.name == name { return Type { is: .Object, id: m.class, sure: false } } }
+    if name is "Humanoid" | "Animator" { let t = s.class(name, true); return t.unsure() }
+    if name is "HumanoidRootPart" | "Head" | "Torso" | "UpperTorso" { let t = s.class("BasePart", false); return t.unsure() }
+    if name == "leaderstats" { let t = s.class("Folder", true); return t.unsure() }
+    let t = s.any_object()
+    t.unsure()
+}
+
+/// The objects that scripts make and name, in the whole game.
+pub fn Session.makers_now(mut s: Session) -> Vec<Maker> {
+    if s.makers is .Some(all) { return all.clone() }
+    let out = Vec.new<Maker>()
+    for f in 0..s.files.len() {
+        if !s.files[f].src.contains("Instance.new") { continue }
+        s.ready(f)
+        for n in s.files[f].scope.names.clone() {
+            let node = s.at(f, n)
+            let (targets, values) = (s.at(f, node.kids[0]).kids, s.at(f, node.kids[1]).kids)
+            for i in 0..targets.len() {
+                if i >= values.len() || s.key(f, targets[i]) != "Name" { continue }
+                let on = s.at(f, targets[i]).kids[0]
+                let class = s.made_class(f, on)
+                if class != NONE { out.push(Maker { name: s.word(f, values[i]), class, file: f, node: n, up: s.parent_given(f, on) }) }
+            }
+        }
+    }
+    s.makers = .Some(out.clone())
+    out
+}
+
+// The class of `local x = Instance.new("Part")`, by its letters only.
+fn Session.made_class(s: Session, f: u64, n: u64) -> u64 {
+    if s.files[f].tree.nodes[n].kind != .Name { return NONE }
+    let d = s.files[f].scope.decl[n]
+    if d < 0 { return NONE }
+    let .Value { n: v } = s.files[f].scope.vars[d.to_u64()].srcs[0] else { return NONE }
+    let call = s.files[f].tree.nodes[v]
+    if call.kind != .Call || call.kids.len() < 2 { return NONE }
+    let head = s.files[f].tree.nodes[call.kids[0]]
+    if head.kind != .Field || head.text != "new" || s.files[f].tree.nodes[head.kids[0]].text != "Instance" { return NONE }
+    s.table.classes.lookup(s.word(f, call.kids[1])) ?? NONE
+}
+// Where it is put: the value given to its Parent, or NONE.
+fn Session.parent_given(s: Session, f: u64, n: u64) -> u64 {
+    let d = s.files[f].scope.decl[n]
+    for w in s.files[f].scope.writes {
+        if w.field != "Parent" { continue }
+        let on = s.files[f].tree.nodes[w.node].kids[0]
+        if s.files[f].tree.nodes[on].kind == .Name && s.files[f].scope.decl[on] == d { if w.src is .Value { n: v } { return v } }
+    }
+    NONE
+}
+
+// ---- Calls ----
+
+/// The file that `require(n)` gives, or NONE.
+pub fn Session.required(mut s: Session, f: u64, n: u64) -> u64 {
+    let t = s.type_of(f, n)
+    if t.is == .Object && t.inst > 0 { let file = s.world.all[t.inst - 1].script; if file != NONE { return file } }
+    // By its name, when one module only has it.
+    let node = s.at(f, s.files[f].tree.inner(n))
+    let name = match node.kind {
+        .Field | .Index => s.key(f, s.files[f].tree.inner(n))
+        .Method => if node.kids.len() > 1 { s.word(f, node.kids[1]) } else { "" }
+        .Name => {
+            let d = s.files[f].scope.decl[s.files[f].tree.inner(n)]
+            if d >= 0 { if s.files[f].scope.vars[d.to_u64()].srcs[0] is .Value { n: v } { if s.files[f].tree.nodes[v].kind != .Name { return s.required(f, v) } } }
+            ""
+        }
+        _ => ""
+    }
+    s.modules.lookup(name) ?? NONE
+}
+
+/// What a module gives: the value of its last line.
+pub fn Session.module(mut s: Session, f: u64) -> Type {
+    s.ready(f)
+    let kids = s.files[f].tree.nodes[s.files[f].tree.root].kids.clone()
+    if kids.is_empty() { return ANY }
+    let last = s.at(f, kids[kids.len() - 1])
+    if last.kind != .Return { return ANY }
+    let values = s.at(f, last.kids[0]).kids
+    if values.is_empty() { ANY } else { s.type_of(f, values[0]) }
+}
+
+/// What a function of the game gives back at this place.
+pub fn Session.gives(mut s: Session, f: u64, func: u64, place: u64) -> Type {
+    s.ready(f)
+    let node = s.at(f, func)
+    if !node.note.is_empty() && place == 0 { let t = s.written(f, node.note, 0); if t.is != .Any { return t } }
+    if s.files[f].backs.lookup(func) is .Some(step) { match step { .Done { t } => if place == 0 { return t }, .Busy => return ANY, .New => {} } }
+    let held = s.files[f].backs.lookup(func)
+    s.files[f].backs.insert(func, .Busy)
+    let all = s.files[f].scope.returns.lookup(func) ?? []
+    let t = NIL
+    for back in all {
+        let values = s.at(f, s.at(f, back).kids[0]).kids
+        let one = if place < values.len() { s.type_of(f, values[place]) } else if !values.is_empty() && (s.at(f, values[values.len() - 1]).kind is .Call | .Method) { ANY } else { NIL }
+        t = s.either(t, one)
+    }
+    // `either` starts from nil, which only counts when a return says it, or when the end is reached.
+    let bare = false
+    for back in all { let values = s.at(f, s.at(f, back).kids[0]).kids; if place >= values.len() { bare = true } else if s.at(f, values[place]).kind == .Nil { bare = true } }
+    let body = s.at(f, node.kids[1])
+    let ends = if body.kids.is_empty() { false } else { s.at(f, body.kids[body.kids.len() - 1]).kind == .Return }
+    if t.is != .Nil { t.opt = bare || !ends }
+    if place == 0 { s.files[f].backs.insert(func, .Done { t }) } else if held is .Some(h) { s.files[f].backs.insert(func, h) } else { let _ = s.files[f].backs.remove(func) }
+    t
+}
+
+/// What the call `n` gives.
+pub fn Session.call(mut s: Session, f: u64, n: u64, place: u64) -> Type {
+    let node = s.at(f, n)
+    let (kids, head) = (node.kids.clone(), s.at(f, node.kids[0]))
+    if head.kind == .Name && s.files[f].scope.decl[kids[0]] < 0 && !s.files[f].scope.globals.contains(head.text) {
+        match head.text {
+            "require" => if kids.len() > 1 { let file = s.required(f, kids[1]); return if file == NONE || place > 0 { ANY } else { let t = s.module(file); s.looked_at(f, file); t } }
+            "setmetatable" => if kids.len() > 1 { return if place == 0 { s.type_of(f, kids[1]) } else { ANY } }
+            "pcall" | "xpcall" => {
+                if place == 0 { return Type { is: .Bool } }
+                if kids.len() < 2 { return ANY }
+                let t = s.type_of(f, kids[1])
+                if t.is != .Fn { return ANY }
+                let out = s.gives(t.file, t.id, place - 1)
+                return Type { opt: true, sure: false, ..out }
+            }
+            _ => {}
+        }
+    }
+    if head.kind == .Field && place == 0 {
+        let root = s.at(f, head.kids[0])
+        if root.kind == .Name && s.files[f].scope.decl[head.kids[0]] < 0 {
+            if root.text == "Instance" && (head.text is "new" | "fromExisting") && kids.len() > 1 {
+                let word = s.word(f, kids[1])
+                return if head.text == "fromExisting" { s.type_of(f, kids[1]) } else if word.is_empty() { s.any_object() } else { s.class(word, true) }
+            }
+            if root.text == "table" && head.text == "clone" && kids.len() > 1 { let t = s.type_of(f, kids[1]); return t.unsure() }
+            if root.text == "table" && head.text == "remove" && kids.len() > 1 { let t = s.type_of(f, kids[1]); let one = s.element(t); return Type { opt: true, sure: false, ..one } }
+        }
+    }
+    let t = s.type_of(f, kids[0])
+    if t.is == .Fn { if t.file != f { s.looked_at(f, t.file) }; let out = s.gives(t.file, t.id, place); return Type { sure: out.sure && t.sure, ..out } }
+    if t.is == .Api { return s.api_gives(t, if head.kind == .Field { s.type_of(f, head.kids[0]) } else { ANY }, place) }
+    ANY
+}
+fn Session.looked_at(mut s: Session, f: u64, other: u64) { let _ = s.files[f].looked.insert(other) }
+
+fn Session.api_gives(mut s: Session, t: Type, of: Type, place: u64) -> Type {
+    let (role, gives) = (s.table.members[t.id].role, s.table.members[t.id].gives.clone())
+    // The functions of a type that say nothing make one of this type.
+    if gives.is_empty() && role == .Function && place == 0 && of.is == .Root { if s.table.things[of.id].family == .Type { return Type { is: .Value, id: of.id } } }
+    s.given_by(gives, place)
+}
+
+pub fn Session.method(mut s: Session, f: u64, n: u64, place: u64) -> Type {
+    let node = s.at(f, n)
+    let (kids, name) = (node.kids.clone(), node.text.clone())
+    let of = s.type_of(f, kids[0])
+    let word = if kids.len() > 1 { s.word(f, kids[1]) } else { "" }
+    if place == 0 && (of.is is .Object | .Any) {
+        match name {
+            "GetService" | "FindService" => if !word.is_empty() { let t = s.class(word, true); let at = s.world.child(0, word); return if at == NONE { t } else { Type { inst: at + 1, ..t } } }
+            "FindFirstChildOfClass" | "FindFirstAncestorOfClass" => { let t = s.class(word, true); return Type { opt: true, ..t } }
+            "FindFirstChildWhichIsA" | "FindFirstAncestorWhichIsA" => { let t = s.class(word, false); return Type { opt: true, ..t } }
+            "WaitForChild" => { let t = if word.is_empty() { s.any_object() } else { s.child(of, word) }; return Type { opt: kids.len() > 2, ..t } }
+            "FindFirstChild" => { let t = if word.is_empty() { s.any_object() } else { s.child(if kids.len() > 2 { ANY } else { of }, word) }; return Type { opt: true, ..t } }
+            "FindFirstAncestor" => { let t = s.any_object(); return Type { opt: true, ..t } }
+            "Clone" => if of.is == .Object { return of.plain() }
+            "GetChildren" | "GetDescendants" => return s.children_type(of),
+            _ => {}
+        }
+    }
+    match of.is {
+        .Object | .Value | .Str => {
+            let t = s.inside(of, name)
+            if t.is == .Api { s.api_gives(t, of, place) } else { ANY }
+        }
+        .Signal => if name == "Wait" && of.id != api.NO_MEMBER { let takes = s.table.members[of.id].takes.clone(); s.given_by(takes, place) } else if place == 0 && (name is "Connect" | "Once" | "ConnectParallel") { s.given_by("RBXScriptConnection", 0) } else { ANY }
+        .Tab | .Many | .Rec => { let t = s.inside(of, name); if t.is == .Fn { if t.file != f { s.looked_at(f, t.file) }; s.gives(t.file, t.id, place) } else { ANY } }
+        _ => ANY
+    }
+}
+
+// Children that are all of one kind in the game are said so.
+fn Session.children_type(mut s: Session, of: Type) -> Type {
+    let t = NIL
+    if of.inst > 0 { for k in s.world.all[s.world.inside(of.inst - 1)].kids.clone() { let one = s.inst_type(k); t = s.either(t, Type { inst: 0, exact: false, ..one }) } }
+    if t.is != .Object { t = s.any_object() }
+    s.list_of(Type { sure: false, opt: false, ..t })
+}
+
+// ---- Words for a person ----
+
+pub fn Session.show(mut s: Session, t: Type, deep: u64) -> str {
+    let text: str = match t.is {
+        .Any => return "?", .Nil => return "nil"
+        .Bool => "boolean", .Num => "number", .Str => "string"
+        .Fn => { let one = s.signature(t.file, t.id, ""); if deep > 1 { "function" } else { one } }
+        .Api => { let m = s.table.members[t.id]; "(${m.takes})${if m.gives.is_empty() { "" } else { " -> ${m.gives}" }}" }
+        .Tab | .Many | .Rec => {
+            if deep > 0 { return "table" }
+            let names = Vec.new<str>()
+            for m in s.fields(t, 0) { if !names.contains(m.name) { names.push(m.name.clone()) } }
+            let all = names.len()
+            names.truncate(8)
+            if all == 0 { "table" } else { "{ ${std.text.join(names, ", ")}${if all > 8 { ", …" } else { "" }} }" }
+        }
+        .List => { let one = s.show(s.shapes[t.id].of, deep + 1); "{$one}" }
+        .Object | .Value => s.table.things[t.id].name.clone()
+        .Root => "${s.table.things[t.id].name}"
+        .Enums => "Enum", .Enum | .Item => "Enum.${s.table.enums[t.id].name}"
+        .Signal => if t.id == api.NO_MEMBER { "RBXScriptSignal" } else { "event(${s.table.members[t.id].takes})" }
+    }
+    if t.opt { "$text?" } else { text }
+}
+
+/// `give(player: Player, amount) -> boolean`
+pub fn Session.signature(mut s: Session, f: u64, func: u64, name: str) -> str {
+    s.ready(f)
+    let node = s.at(f, func)
+    let parts = s.params(f, func)
+    let back = s.gives(f, func, 0)
+    let said = if back.is == .Any || back.is == .Nil { "" } else { " -> ${s.show(back, 2)}" }
+    let _ = node
+    "$name(${std.text.join(parts, ", ")})$said"
+}
+/// Each parameter, with what is known of it.
+pub fn Session.params(mut s: Session, f: u64, func: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in s.at(f, s.at(f, func).kids[0]).kids {
+        let one = s.at(f, p)
+        if one.kind == .Varargs { out.push("..."); continue }
+        let d = s.files[f].scope.decl[p]
+        let t = if d >= 0 { s.variable(f, d.to_u64()) } else { ANY }
+        out.push(if t.is == .Any { one.text.clone() } else { "${one.text}: ${s.show(t, 2)}" })
+    }
+    out
+}

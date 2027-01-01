@@ -33,7 +33,7 @@ build/studio proof sim --strict >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; st
 export L
 each() { xargs -P2 -I{} sh -c 'timeout 400 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
 build/studio proof kits game --strict >"$L/proof.log" 2>&1 || { tail -12 "$L/proof.log"; stop "kits and games"; }
-for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve studio/cloud/https references agents tools/outils; do
+for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve studio/cloud/https references agents tools/outils tools/leger; do
   (cd "$d" && blood check && blood lint && blood test --timeout 90) >"$L/apart.log" 2>&1 || { tail -12 "$L/apart.log"; stop "$d"; }
 done
 (cd docs/epreuve && blood check && blood lint && blood test --timeout 300) >"$L/pages.log" 2>&1 || { tail -12 "$L/pages.log"; stop pages; }

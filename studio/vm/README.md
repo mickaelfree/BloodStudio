@@ -23,6 +23,7 @@ build/bloodstudio-vm --costs AVANT APRES [COMBIEN]    # ce qui a changé, la plu
 | `value`, `table`, `number`, `gc` | valeurs, tables (même ordre de parcours), nombres écrits et lus, mémoire |
 | `lib*` | bibliothèques ; `libm` : les maths du système |
 | `meter`, `costs` | `--count` : compter ; `--costs` : lire et comparer |
+| `halt` | `--halts` : s'arrêter dans un script, regarder, changer une valeur |
 
 Dans `run`, chaque `break` range d'abord `pc` : sinon la même instruction recommence sans fin.
 
@@ -73,6 +74,22 @@ Le fichier est du texte, des champs entre des tabulations : le nombre d'images, 
 Mesuré le 1er janvier 2027 sur un cœur de serveur : l'officielle fait 187 millions de ces instructions par seconde sur 24 parties de `kits/tests` (de 159 à 242), 167 sur CoinRush et ArenaQuest. Supposé, jamais mesuré : un téléphone va cinq fois moins vite, et les scripts ont 3 ms par image de Roblox, donc 6 ms pour une image d'ici. Cela fait 200 000 instructions. À refaire le jour où un vrai téléphone est mesuré.
 
 À ce compte, ArenaQuest joué par le robot fait 1 200 instructions dans l'image du milieu et 58 000 au pire ; la plus lourde des 268 parties de `kits/tests`, 348 000 une seule fois : un à-coup, pas un jeu lourd.
+
+## S'arrêter
+
+`studio arret` ([`arret/README.md`](arret/README.md)) est la commande. Dessous, `--live --game --halts` comprend en plus des lignes `halt<TAB>ORDRE…`, entre deux pas ou pendant un arrêt ; chacune rend des lignes, puis un point.
+
+| Ordre | Réponse |
+| --- | --- |
+| `spot LIGNE PASSAGES CONDITION` | `spot N LIGNE` : la première instruction à partir de là, dans le même script |
+| `drop N`, `clear`, `errors 0\|1`, `first` | rien ; `first` : à la prochaine instruction |
+| `go`, `over`, `in`, `out`, `end` | la suite du pas, ou un nouvel arrêt |
+| `vars`, `look N`, `open REF DEPUIS`, `eval EXPR`, `set NOM EXPR`, `waits`, `where` | pendant un arrêt |
+| `lines`, `hits`, `spots`, `scripts`, `memory`, `costs`, `watch NOM`, `wrote`, `call MOT VALEUR` | toujours ; `costs` avec `--count` |
+
+Un arrêt, au milieu de la réponse d'un pas : `halt POURQUOI LIGNE N MOTS`, puis `frame N LIGNE NOM` pour chaque appel, et `from LIGNE` pour les fils qui l'ont lancé. Les lignes sont celles du programme entier ; une condition est en Luau. Les fonctions appelées pendant un arrêt ne s'arrêtent pas et ne comptent pas.
+
+Avec `--count`, rien n'est posé dans le programme : on compte le jeu tel qu'il est, sans pouvoir l'arrêter.
 
 ## Ce qu'elle lit
 

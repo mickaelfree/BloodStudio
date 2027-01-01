@@ -9,6 +9,7 @@ studio vfx MonJeu NOM --film NOM.mp4     toute l'attaque en vidéo, avec ses son
 studio vfx MonJeu toutes                 chaque attaque à son meilleur moment, sur une planche
 studio vfx MonJeu fiche                  un exemple de fiche à copier
 studio vfx MonJeu fiche FICHE --write    une attaque nouvelle, sans code
+studio vfx MonJeu regler NOM             ses nombres, ses courbes, ses couches : studio/vfx/README.md
 studio vfx MonJeu images                 les vingt images à envoyer sur Roblox
 ```
 

@@ -1,6 +1,6 @@
 # L'ancienne fenêtre
 
-La fenêtre du studio est maintenant `build/studio desk` : [son mode d'emploi](../studio/desk/README.md). Elle fait tout ce que faisait celle-ci, sauf comparer deux copies côte à côte ; pour cela, `studio ways diff` ou [AGENTS](AGENTS.md).
+La fenêtre du studio est maintenant `build/studio desk` : [son mode d'emploi](../studio/desk/README.md). Elle fait tout ce que faisait celle-ci, comparer deux jeux compris (Plus, puis Comparer).
 
 [Sommaire](../README.md#toutes-les-pages)
 

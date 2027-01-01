@@ -48,7 +48,7 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 | --- | --- | --- |
 | `test` | `blood` et `clang` | le compilateur n'est pas dans l'archive |
 | `sync`, `share`, pour un jeu dans Git | rien : `bloodstudio-git` prend la place de `git` quand il manque ; `ssh` et les mots de passe gardés par git non couverts | fait |
-| `pull`, `push`, `versions`, `rollback`, `stats` | `curl`, et `sh` pour envoyer | `STUDIO_HTTPS=…/build/bloodstudio-https`, client en Blood jeune et non audité : au propriétaire de choisir. `stats` ne le connaît pas encore. |
+| `pull`, `push`, `versions`, `rollback`, `stats` | `curl`, et `sh` pour envoyer | `STUDIO_HTTPS=…/build/bloodstudio-https`, client en Blood jeune et non audité : au propriétaire de choisir. |
 | `plugin add`, `plugin run` | `blood` | l'outil ajouté se construit sur place |
 | `compat`, `proof` | les sources du dépôt | restent dans le dépôt |
 

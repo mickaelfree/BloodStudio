@@ -24,13 +24,6 @@ fetch:
 
 studio: fetch
 	mkdir -p "$(BUILD)"
-	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
-	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
-	cd studio && blood build --release ux.main --opt 3 -o "$(BUILD)/bloodstudio-ux"
-	bash studio/styles/build.sh
-	cd studio && blood build --release vfx.main --opt 3 -o "$(BUILD)/bloodstudio-vfx"
-	cd studio && blood build --release anim_cli.main --opt 2 -o "$(BUILD)/bloodstudio-anim"
-	cd studio && blood build --release model_view.main --opt 2 -o "$(BUILD)/bloodstudio-model"
 	bash tools/build-tools.sh
 	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
@@ -46,7 +39,7 @@ tools:
 
 # Parts that share nothing, side by side: two `blood test` in one workspace wait for
 # each other, so studio/ is one part. A real program is slower beside others: 90 s.
-CHECK_PARTS := studio art studio/cloud/https tests/cloud/witness references agents kits/tests/mesures/passage sculta tools/mesure tools/outils
+CHECK_PARTS := studio art studio/cloud/https tests/cloud/witness references agents kits/tests/mesures/passage sculta tools/mesure tools/outils tools/leger
 CHECK_ALONE := $(addprefix check-in/,$(CHECK_PARTS))
 .PHONY: $(CHECK_ALONE)
 check: fetch

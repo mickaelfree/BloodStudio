@@ -29,9 +29,13 @@ build/bloodstudio-audio like --in exemple.mp3                            # les t
 build/bloodstudio-audio stages --name armes_pistolet --image etapes.png  # attaque, corps, queue, puis le tout
 build/bloodstudio-audio space --name orbe_eclat --far 120 --wall --side -0.5 --out loin.wav --image loin.png
 build/bloodstudio-audio follow --levels '0:0 8:1 16:2 24:0' --seconds 32 --out partie.wav   # la musique suit l'action
+build/studio sons mot une pièce brillante --out piece.wav                                    # un son depuis des mots
+build/bloodstudio-audio mix --cue name=orbe_eclat,at=1 --cue name=musique_calme,long=4,loop=1,db=-12 --out mix.wav   # qui couvre quoi
 build/bloodstudio-audio levels MonJeu/build/sons [--write]               # chaque fichier à son niveau
 ```
 
+- **`sons mot`** : `studio sons mot une grosse explosion grave --out boum.wav` trouve les recettes qui ressemblent à ces mots ; les adjectifs (grave, court, lourd, doux…) deviennent des réglages.
+- **`mix`** : des sons à leur heure, en un fichier, et lequel en cache un autre pour plus de la moitié de ce qu'il est (4 dB dessous dans la même bande). `studio vfx JEU ecouter NOM` s'en sert pour une attaque entière et la musique. Calculé, pas écouté.
 - **`ab`** : réglages `pitch`, `mass`, `light`, `grit`, `long`, multipliés par 0,25 à 4. Même graine, même niveau, même échelle sur l'image. `--in A --with B` compare deux fichiers.
 - **`sons imite`** : mesure l'exemple (forme, bandes, hauteur, rythme), règle notre recette la plus proche et dit l'écart avant et après. Il ne fabrique pas de recette : au-dessus de 2 dB, il dit que c'est encore loin. Essayé sur des sons d'une recette cachée, dans tout le catalogue : une cloche, 37 % de moins (reste 9,1 dB) ; un boum, 44 % (3,9 dB) ; un bip carré, 17 % seulement (8,8 dB), sous le seuil de 20 %.
 - **`stages`** : `armes_pistolet`, `grand_explosion` et `grand_magie` sont faits de trois étapes séparées ; `--out DOSSIER` écrit chacune.

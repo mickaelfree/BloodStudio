@@ -4,7 +4,7 @@
 bash tools/build-tools.sh desk ops vm plugin find git
 build/studio desk games/Mine                    # la fenêtre
 build/studio desk games/Mine --texte 150 --clair
-build/studio desk                               # sans jeu : le premier de games/, et la page Ouvrir
+build/studio desk                               # sans jeu : l'accueil, pour faire son premier jeu ou en rouvrir un
 build/studio desk Ville.rbxl                    # une place reçue : elle devient le jeu Ville/, à côté
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
@@ -70,6 +70,29 @@ Une caméra dirigée par un script (`CameraType`, `CFrame`, `FieldOfView`, `Came
 
 Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
 
+### Régler en jouant
+
+F8, ou le bouton Réglages : chaque nombre, couleur et oui ou non des fichiers `*Settings`, avec ce que le fichier en dit. Le jeu change tout de suite ; aucun fichier ne change avant Garder.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Trouver | | écrire des mots dans le panneau |
+| Changer | curseur, `+`, `−`, écrire la valeur | Gauche, Droite ; Maj : dix pas ; un chiffre, puis Entrée |
+| Changer sans quitter le jeu | | Ctrl Haut, Ctrl Bas ; Ctrl Gauche, Ctrl Droite : un autre réglage épinglé ou essayé |
+| Sentir la différence | Voir avant | F9 |
+| Garder : seulement ces valeurs, un seul Annuler | Garder | Ctrl S |
+| Oublier | Remettre | Ctrl Z |
+| Épingler | Épingler | Ctrl P |
+| Rejouer d'ici, avec les fichiers d'à présent | D'ici | Ctrl R |
+| Poser un point, y revenir | Poser un point ici, Du point | Ctrl T, Ctrl G |
+
+- « Vu après un redémarrage » : aucun script n'a relu la valeur ; il l'a peut-être recopiée au départ. Ctrl R la montre sans perdre sa place.
+- Enregistrer un script pendant une partie reprend au même endroit : place, caméra, heure, scores, vie, et tout ce que le jeu sauvegarde. Le décor et les ennemis repartent du début ; ce qui manque est nommé. Arrêter, puis Jouer : du début.
+- Ce qui est essayé et pas gardé revient à la partie suivante. Fermer la fenêtre l'oublie.
+- Un jeu reçu de Roblox : seulement ses fichiers `*Settings`. Dans un script qui parcourt un réglage avec `pairs`, « relu » n'est pas dit.
+
+Sans fenêtre, les mêmes ordres : `build/bloodstudio-desk --essai JEU "set code/shared/XSettings.blood:CLÉ 12" "give Joueur Or 500" "go Joueur 0 5 20" "wait 1"`.
+
 À deux, chaque joueur a son corps, sa caméra, son écran et ses boutons, avec les mêmes commandes : elles vont à celui dont l'image est entourée. Côte à côte dans une fenêtre large ; bouton Une vue, ou fenêtre étroite : l'un après l'autre. Le moteur ne dit que l'écran du premier joueur : au lancement, `duo.blood` ajoute un ordre, `view NOM`, au programme du jeu. Si `studio/sim` change ces lignes, un test le dit, et F7 répond « Ce moteur ne montre qu'un joueur ».
 
 ### Ajouter
@@ -99,9 +122,58 @@ Bouton Plus, ou Ctrl K.
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
+### Peindre le monde
+
+Plus, puis Peindre le monde, ou Ctrl K, « monde » : le monde de `studio world`, vu de haut ou en volume (V). Sans monde, la page en commence un, ou prend la carte du jeu, même reçue de Roblox, sans changer un de ses blocs.
+
+| Partie | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Tracer (1) | tirer un lieu ; son bord : l'agrandir ; Un lieu : toucher ; Chemin, Piste en arc, Parcours : tirer d'un lieu à un autre ; Rivière : d'un bord à l'autre. Un lieu choisi : nom, modèle, mur, enlever | flèches (Maj : 16 studs), Entrée commence et finit, Suppr |
+| Peindre (2) | monter, creuser, lisser, aplatir, peindre le sol, garnir, vider : tirer | les mêmes ; R et F : rayon et force, Maj : moins |
+| Lumière (3) | ambiance du monde ou du lieu choisi, heure, brume, vent | Tab, Entrée |
+| Preuve (4) | ce qui est à corriger, entouré et numéroté ; où l'on va à pied, en sautant, jamais ; une promenade de trente secondes dans le vrai jeu | Tab, Entrée |
+
+Chaque geste est un `studio world peindre` (`studio/world/README.md`). Il se voit tout de suite ; la preuve et l'écriture suivent derrière, sans attendre. Une carte qui ne tient pas sa preuve se voit, entourée, mais n'est pas écrite : corriger, ou Annuler. Mesuré sans écran sur l'île des exemples, 2 478 blocs, 4 cœurs : 6 ms par image pendant le geste, 40 ms du geste fini à l'image du monde refait, 90 ms de plus pour la preuve et l'écriture. Gestes écrits : `exemples/monde-*.gestes`, sur un jeu qui a l'île des exemples.
+
+Limites : pendant la page, un modèle courbe se voit en blocs, et le vent ne se voit pas dans la scène, seulement en jeu ; en la quittant, la scène est celle de la place construite.
+### Dessiner les écrans
+Plus, puis Dessiner les écrans. Au milieu, un écran du jeu sur un appareil ; dessous, le même sur les six de `studio ux`. Ce qui sort, se couvre, se lit mal ou est trop petit est entouré pendant que la main tire. Tout passe par `bloodstudio-ecrans` (`studio/ui/README.md`), comme une IA ou un terminal ; seuls les mots du geste changent dans le fichier `.ui`.
+| Geste | Souris ou doigt | Clavier |
+| Choisir ; encore : ce qui est dedans, puis autour | toucher ; Ctrl : plusieurs | L, puis Haut et Bas ; Échap : autour |
+| Déplacer | tirer ; les bords et les milieux aimantent, Ctrl : sans ; Maj : tout droit | flèches ; Maj : 10 points |
+| Agrandir | huit poignées ; Maj : garder la forme | Ctrl et flèches |
+| Ranger dans une boîte, changer l'ordre | tirer sa ligne sur une autre ; dans une liste, tirer l'élément | Avant, Après, Sortir |
+| Ajouter | Ajouter, puis tirer sa place | A, Tab, Entrée, Entrée |
+| Texte, couleurs du jeu, coins, trait, dégradé, alignement | à droite | Tab, Entrée |
+| Faire arriver une fenêtre, répondre au doigt, choisir ce que fait un bouton | à droite ; Voir l'arrivée | O : l'arrivée |
+| La manette : voir l'ordre, le changer | Manette, puis tirer d'un bouton à un autre | M |
+| Changer d'appareil, voir les défauts | toucher le petit | 1 à 6 ; E |
+| Annuler, rétablir, doubler, supprimer | boutons | Ctrl Z, Ctrl Y, Ctrl D, Suppr |
+Une fenêtre fermée au début du jeu se montre quand on la choisit. Annuler porte ici sur l'écran ouvert seulement. Ce qu'un autre change dans cet écran est entouré en vert ; s'il touche l'élément que l'on tire, son travail reste. Écrans, puis un chemin d'image : un premier écran deviné. Un lien de manette ne se trace qu'à la souris ; en ligne de commande : `next`.
+
+### Effets et sons
+
+Plus, puis Effets et sons : une attaque du kit `attaques` se joue en boucle là où l'on regarde, dans la carte du jeu. Ce qui se change, et les commandes que la page appelle : `studio/vfx/README.md`.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Arrêter, reprendre | bouton | Espace |
+| Une image avant, après ; dix avec Maj | −1, +1 ; tirer la ligne de temps | Gauche, Droite ; Début, Fin |
+| Ralentir : 1/2, 1/4, 1/10 | bouton Vitesse | V |
+| Vu par un témoin, qui attaque, qui est touché, ta caméra | bouton Vu ; tirer la scène : ta caméra | O |
+| Changer une valeur | l'écrire, ou − et + | Ctrl K et son nom ; Tab, Haut et Bas |
+| Changer une courbe | tirer un point ; toucher la ligne : un point de plus | l'écrire : `0:1 0.3:6 1:0` |
+| La durée d'un moment, l'heure et la durée d'une couche | tirer son bord, ou la barre | le nombre, dans Temps ou dans la couche |
+| À côté : la version simple, ce que voit la victime, un essai B | À côté | Ctrl K ; B passe de A à B |
+| Un son depuis un mot, ce qui couvre quoi | Sons | Ctrl K |
+
+Un changement s'écrit aussitôt, en une annulation ; un nombre tiré n'est écrit qu'au lâcher. L'essai B n'est pas dans le jeu avant Garder B. Ce qu'un autre programme change dans l'effet se voit en une demi-seconde. Écouter écrit un fichier, et le joue si `pw-play`, `paplay` ou `aplay` est là. Parcours : `exemples/effets-*.gestes`.
+
+Mesuré sur SlimeArena, 751 objets, 4 cœurs, sans carte graphique : moins de 50 ms par geste (les tests le refusent sinon), 0,4 s avant que l'effet changé se rejoue, 0,8 s de plus pour son coût, 24 ms par image seul et 27 ms à deux vues (médianes ; 64 et 114 ms pour les 5 % les plus lentes, quand des pièces naissent).
+
 ### Ouvrir, créer, recevoir
 
-Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
+Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé est celle de la page Compte Roblox ; une autre écrite ici sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
 
 ### À plusieurs, et avec une IA
 
@@ -114,6 +186,44 @@ Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, ave
 ### Modèles, images, films
 
 Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regarde et s'ouvre ici.
+
+Pour faire un modèle à la main : Plus, Sculpter un modèle (ou Ctrl K). Les gestes : `studio/model/README.md`.
+### Gestes des personnages
+
+Plus, puis Modèles, images, films, puis Gestes des personnages (ou Ctrl K, « gestes »). À gauche les gestes de `anims/` et les créatures de `creatures/`, au milieu le corps et son temps, à droite la pose. Chaque changement est un ordre de `studio anim geste` (`studio/anim/README.md`) : un terminal et une IA font exactement la même chose, et ce qu'ils écrivent se voit ici en une demi-seconde.
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Tirer une main, un pied, la tête, les hanches, un coude, un genou, la pointe de l'arme | tirer son rond ; Ctrl : cinq fois moins | Tab ou Maj Tab jusqu'à elle, puis flèches, Page ; Maj : 0,5 stud |
+| Le temps | tirer sur la ligne | Gauche, Droite ; Maj : 0,1 s ; Début, Fin |
+| Aller à une pose, la déplacer | toucher son signe, le tirer | Haut, Bas ; sa place s'écrit |
+| Une pose ici ; l'enlever | boutons | N ou Entrée ; Suppr |
+| Copier, coller une pose ; gauche devient droite | boutons | Ctrl C, Ctrl V ; M |
+| Passe, frappe ou tient | bouton | F |
+| Nommer un instant, son son, son effet | boutons, cases | Tab, Entrée ; K : contact |
+| Jouer, au ralenti | boutons | Espace, L |
+| R6 ou R15, ombres des poses voisines, ennemi, dans le jeu | boutons | R, O, E, J |
+| Puis un autre geste, et leur fondu | bouton Puis… | Tab, Entrée |
+| Vue | tirer, molette, boutons | 1, 2, 3 ; Ctrl et flèches ; + et − |
+| Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+- Le corps s'arrête à ses limites, et c'est dit. Tirer un pied posé déplace tout son appui. Une pose naît à l'instant où l'on tire.
+- Les remarques de `studio anim coach` arrivent à côté du travail, chacune à son instant : un point sur la ligne, un mot sur l'image quand on y passe.
+- La courbe sur la ligne est la vitesse de la partie choisie : un coup est un pic.
+- **Graphe** : avec le kit `animateur`, les états du corps à la place du corps ; une touche sur sa vie, en bas, choisit le moment. Un second appui montre le graphe suivant du jeu, puis le corps.
+- **Dans le jeu** : la carte, l'arme tenue, un ennemi là où le premier coup arrive. En pause, la pose dessinée ; en jouant, ce que les scripts du jeu ont vraiment fait d'une copie, et l'écart avec le dessin quand il y en a un.
+- **Mettre les gestes dans le jeu** ajoute le kit `mouvements`, les gestes et `GestesMoments`, qui lance les sons et les effets nommés. Annuler, dans la scène, retire le tout.
+- **Depuis un dessin ou un film** : une image, ou un dossier d'images, un corps entier par image sur un fond uni. Ce qui est deviné (profondeur, côté, longueurs) est écrit à droite.
+- Une créature a des vagues, et pas de poses : tirer un os change la vague qui le mène à cet instant.
+Annuler, ici, ne reprend que ce geste ; cent changements sont gardés dans `.studio/gestes/`, sur cet ordinateur.
+
+### Compte Roblox
+
+Un bouton de l'accueil, et de Plus. Une page, trois parties :
+
+- **Ta clé** : collée une fois (Ctrl V), jamais réaffichée, même en partie. « Garder sur cet ordinateur » l'écrit par [`studio/compte`](../compte/README.md), qui dit où et comment elle est protégée ; « Seulement cette fois » la garde dans la fenêtre jusqu'à sa fermeture. « Essayer la clé » ne fait que lire, et dit pour chaque travail s'il est prêt, ou quelle case cocher chez Roblox. « Oublier la clé » efface le fichier tout de suite.
+- **Tes expériences** : ton nom Roblox, ou `groupe 123`, donne la liste publique, sans la clé. Toucher une expérience, ou écrire le numéro d'une place, lie le jeu ouvert : deux lignes de `studio.game`, qu'un seul Annuler enlève.
+- **Le jeu** : Envoyer (la page ci-dessous, avec son numéro écrit deux fois), Recevoir, Versions en ligne, Chiffres (`studio stats`, avec ce qui est à regarder).
+
+Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`, `stats`. Jamais essayé sur le vrai Roblox.
 
 ### Compte et avatar
 
@@ -132,12 +242,35 @@ La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vé
 | Décaler des lignes | | Tab, Maj Tab |
 | Chercher | bouton | Ctrl F, puis Entrée |
 | Chercher dans tous les scripts | bouton Plus | Ctrl Maj F |
+| Écrire le mot proposé sous le curseur ; un module arrive avec sa ligne `require` | toucher le mot | Haut, Bas, Entrée ou Tab ; Échap ferme ; Ctrl Espace redemande |
+| Ce qu'est un mot : type, commentaire, piège connu | bouton Plus | F1 |
+| Aller où il est fait ; voir ses emplois dans tout le jeu | bouton Plus | F12, Maj F12 |
+| Le renommer dans tous les scripts ; refusé s'il y a un doute | bouton Plus | F2, le nom, Entrée |
 | Plier, tout plier | toucher un numéro ; bouton Plus | Ctrl E, Ctrl Maj E |
 | Blood ↔ Luau, un script ou tout le jeu reçu | bouton Plus | |
 | Écrire, ou jouer à côté | toucher le texte, ou le jeu | |
 | Aller aux boutons, revenir à la scène | | Échap puis Tab ; Échap deux fois |
 
 Si quelqu'un a changé le même script entre-temps, rien n'est écrit : on prend son texte ou on garde le sien, et l'autre reste à un Annuler. La fenêtre ne se ferme pas sans le dire sur un script qui n'est pas enregistré.
+
+### S'arrêter et comprendre
+
+F9 sur une ligne d'un script pose un arrêt ; Plus, puis Arrêts et causes, ouvre la page : les parties de `play/`, les arrêts, le script, et un panneau. Un jeu joué à la main s'arrête aux mêmes arrêts : la page s'ouvre seule, tout attend, puis la partie reprend où elle en était. Sans arrêt, rien n'est entre la fenêtre et la machine. Les arrêts sont dans `.studio/arrets.txt` : ceux qu'une IA pose avec `studio arret JEU --poser` arrivent en une demi-seconde, même dans une partie qui court.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Poser, enlever un arrêt | toucher le numéro de la ligne, ou Arrêt ici | F9 ; Suppr sur sa ligne dans la liste |
+| Jusqu'au prochain arrêt, un pas, entrer, sortir | boutons | C P E S, ou F8 F10 F11 Maj F11 |
+| S'arrêter à chaque erreur | bouton Erreurs | Tab, Entrée |
+| Valeurs, Appels, Fils, Jeu, Journal, Réponse | les six boutons | 1 à 6 |
+| Ouvrir une table, un objet ; suivre un appel, une ligne | toucher | Haut, Bas, Droite, Gauche, Entrée |
+| Changer une valeur | toucher sa ligne, puis écrire | V, la valeur, Entrée |
+| Demander : `mine.Cash`, `qui Cash=90`, `message Acheter`, `objet Porte`, `ligne Main:12`, `journal Ana`, `arrêt Main:12 si x < 0` | la case du bas | Q |
+| Annuler, rétablir un arrêt ou une valeur | bouton Annuler | Ctrl Z, Ctrl Y |
+| Lire le script | molette | Page, Maj et Haut ou Bas |
+| Ouvrir le script pour l'écrire | bouton | O |
+
+Exemples : `exemples/arret-valeur.gestes`, `arret-cause`, `arret-main`, `arret-telephone`. La page appelle `studio arret` ([`studio/vm/arret`](../vm/arret/README.md)) : mêmes mots, mêmes réponses.
 
 ### Les outils ajoutés
 
@@ -149,7 +282,7 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 
 ### L'envoi
 
-Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé vient de `ROBLOX_API_KEY`, ou s'écrit pour une fois ; elle n'est ni montrée, ni écrite sur le disque. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
 
 Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
 
@@ -179,6 +312,7 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Écrire la clé dans la fenêtre | oui | `a game is received…` |
 | Recevoir un jeu de Roblox | oui, sur un faux Roblox | idem |
 | Ouvrir, créer, enregistrer sous | oui, dans la fenêtre | `a place of Roblox is opened…` |
+| Garder la clé, l'essayer, lier une expérience, versions, chiffres | oui, sur un faux Roblox (l'ancienne ne les avait pas) | `the whole road of the account…`, `the key is kept…` |
 | Compte Roblox, avatar et vêtements | oui, sur un faux Roblox | `a person signs in…` |
 | Recevoir et publier par Git | oui | `what others publish on Git…` |
 | Outils ajoutés (l'ancienne ne les avait pas) | oui | `a tool shows, writes what it showed…` |
@@ -209,14 +343,15 @@ La liste exacte est dans `swarm/tasks/ancienne-fenetre.task`, essayée sur une c
 
 ## Règles tenues
 
-- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; une carte vide quand un jeu n'en a pas ; le script du personnage ; les fichiers d'un ajout que l'on annule, et `.studio/desk.json` qui les garde. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait la place dans `build/` quand la main s'arrête (0,7 s), ou à la fermeture.
+- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; la clé, dans le dossier de la personne et jamais dans le jeu, quand elle le demande ; une carte vide quand un jeu n'en a pas ; le script du personnage ; les fichiers d'un ajout que l'on annule, et `.studio/desk.json` qui les garde. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait la place dans `build/` quand la main s'arrête (0,7 s), ou à la fermeture.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
 
 ## Sans écran
 
-Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`.
+Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`. La page Gestes a les siens, sur un jeu neuf aussi : `gestes-souris`, `gestes-clavier`, `gestes-suite`, `gestes-creature`.
+Exemple : [`exemples/village.gestes`](exemples/village.gestes), un petit village sur un jeu neuf de `studio new`. Et trois écrans, sur un jeu neuf de `tests/game/RoyaumeMine.fiche` : `ecrans-neuf` (une fenêtre, ses boutons), `ecrans-vivant` (arrivée, actions, manette), `ecrans-devine` (d'après l'image `/tmp/bs-ecran.png`, à fournir).
 
 `--gestes` suit un fichier, une ligne par geste, et rend une ligne de JSON (révision, objet choisi, annulations possibles). `--image` dessine la fenêtre. `--note FICHIER` écrit, dans ce même format, ce qu'une personne fait dans la vraie fenêtre. `--main` fait suivre le fichier par une souris et un clavier d'essai (XTEST) dans la vraie fenêtre ; `--image` relit alors l'écran.
 
@@ -267,8 +402,14 @@ La lumière autour se refait quand le joueur s'arrête depuis une demi-seconde :
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
+Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms par image en tirant une main (18 au pire), commande et dessin compris ; 7 ms pour écrire à la fin. La remarque du contrôleur vient 0,2 s après, le jeu joué 0,4 s. `blood test desk -k "a pull is seen" --release --show-output` refait la mesure.
+
 ## Limites
 
+- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. L'ennemi est une figure, pas un personnage du jeu.
+
+Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenêtre réelle de 1280 x 800 : 23 ms par mouvement, les six appareils jugés et dessinés compris. Le moteur des écrans en prend 16.
+- Dessiner les écrans : l'arrivée d'une fenêtre se regarde image par image ; dans une partie d'un jeu écrit ici, elle saute à sa fin. Pas de loupe : sur PC et Télé, un petit élément se règle par ses nombres. Les images d'un `ImageLabel` ne sont pas dessinées. Un jeu reçu de Roblox n'a pas d'écrans à dessiner ici.
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples ; les sons sont nommés, pas entendus, et un son mis en marche par `Playing = true` ne l'est pas ; une caméra penchée sur le côté est montrée droite ; un champ de texte s'écrit par la fin, et pas sur un écran du décor. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
 
@@ -306,9 +447,16 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
 | `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
 | `bench.blood` | les outils ajoutés, et l'envoi |
+| `compte.blood`, `compte_look.blood` | la page Compte Roblox |
 | `free.blood` | angles, pas, et le sol sous la souris |
 | `sow.blood` | en ligne, en semis |
 | `seek.blood` | les commandes par leur nom |
+| `land.blood`, `land_look.blood` | le monde peint à la main |
+| `first.blood`, `first_look.blood` | l'accueil, un nouveau jeu, « Mon jeu », et leur dessin |
+| `first_form.blood` | la fiche en questions, les réglages des kits |
+| `first_style.blood` | un style essayé sur une copie |
+| `first_hall.blood` | la bibliothèque en images |
+| `first_todo.blood` | quoi faire maintenant |
 | `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
 | `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
@@ -319,8 +467,15 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `workshop.blood` | modèles, images, films, Git et assistants |
 | `change.blood` | ne refaire que ce qu'un changement touche |
 | `group.blood` | plusieurs objets à la fois |
+| `moves.blood`, `moves_hand.blood`, `moves_look.blood` | la page Gestes : ce que dit la commande, la main, le dessin |
 | `ties.blood` | cordes, attaches, pivots |
 | `voice.blood` | caméra, champs et sons du jeu joué |
 | `versus.blood` | deux versions côte à côte |
+| `effects.blood`, `effects_look.blood` | effets et sons : la prise rejouée, la ligne de temps, les courbes |
 | `kept.blood` | ce qu'Annuler garde après la fermeture |
+| `screens.blood`, `screens_look.blood` | dessiner les écrans du jeu, et leur page |
+| `tune.blood`, `tune_look.blood` | régler en jouant, et son dessin |
+| `tune_read.blood` | les réglages lus dans leurs fichiers, avec leurs remarques |
+| `tune_past.blood` | reprendre une partie où elle était |
+| `tune_live.blood` | les mêmes ordres depuis un terminal |
 | `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |
