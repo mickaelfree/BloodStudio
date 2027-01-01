@@ -18,7 +18,7 @@ Blood 0.0.29 ne laisse pas un programme appeler le `main` d'un autre. `construir
 
 Un nouvel outil : ajouter son nom à la liste `together` de `tools/build-tools.sh`. Son `main` doit commencer par `needs { … }` ou par `provide { … }` ; sinon `construire` le dit, et les programmes se font un par un, comme avant.
 
-Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` et `vfx`, qui calculent des secondes entières et demandent plus au compilateur ; `pack` et `proof`, qui se recopient ailleurs.
+Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` et `vfx`, qui calculent des secondes entières et demandent plus au compilateur ; `clip`, qui perdait 30 % de sa vitesse avec les autres, et `desk`, 3 à 5 % ; `pack` et `proof`, qui se recopient ailleurs.
 
 ## Rien n'a changé
 
