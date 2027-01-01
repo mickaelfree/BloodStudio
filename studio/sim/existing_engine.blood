@@ -14,6 +14,8 @@ local clients = {} -- the players, in order of arrival
 -- What the parts need less often about the copies. `desk`: between two steps of
 -- the window, see realm.orders.
 local realm = { desk = false }
+-- Images of one second, for the server and for the players. `paced` writes another number.
+realm.rate = 60
 -- Who does not hear the event of this moment: all but one player, or some.
 local only, muted = nil, nil
 local function hears(who, zone)
@@ -136,11 +138,20 @@ do
 	end
 end
 
--- Jobs wait in a binary heap, by time then by age.
-local function before(a, b) return a.when < b.when or (a.when == b.when and a.order < b.order) end
-local function at(when, ctx, thread, ...)
+-- Jobs wait in a binary heap, by time, by place in the image, then by age. The places
+-- of an image, in the order of https://create.roblox.com/docs/scripting/events/deferred#resumption-points :
+-- 0 what arrives, 1 PreRender, 2 wait and delay, 3 from PreAnimation to PostSimulation,
+-- 4 task.wait and task.delay, 5 Heartbeat.
+local at, wake, nextJob
+do
+local function before(a, b)
+	if a.when ~= b.when then return a.when < b.when end
+	if a.phase ~= b.phase then return a.phase < b.phase end
+	return a.order < b.order
+end
+local function plan(when, phase, ctx, thread, ...)
 	order += 1
-	local job = { when = when, order = order, ctx = ctx, side = (here or not realm.desk) and side or nil, thread = thread, args = select("#", ...) > 0 and table.pack(...) or nil }
+	local job = { when = when, phase = phase, order = order, ctx = ctx, side = (here or not realm.desk) and side or nil, thread = thread, args = select("#", ...) > 0 and table.pack(...) or nil }
 	local i = #heap + 1
 	while i > 1 and before(job, heap[i // 2]) do
 		heap[i] = heap[i // 2]
@@ -148,7 +159,14 @@ local function at(when, ctx, thread, ...)
 	end
 	heap[i] = job
 end
-local function nextJob()
+function at(when, ctx, thread, ...) plan(when, 0, ctx, thread, ...) end
+-- A script that waits only wakes on an image: the first one when its time is over,
+-- and never the one that runs.
+function wake(seconds, phase, ctx, thread, ...)
+	local rate = realm.rate
+	plan(math.max(math.ceil((clock + seconds) * rate - 1e-6), floor(clock * rate + 1e-6) + 1) / rate, phase, ctx, thread, ...)
+end
+function nextJob()
 	local top, last = heap[1], table.remove(heap)
 	local n = #heap
 	if n > 0 then
@@ -164,36 +182,37 @@ local function nextJob()
 	end
 	return top
 end
+end
 local function later(seconds, fn, ...) at(clock + seconds, nil, create(launch), fn, ...) end
 
 -- A server and a player run 60 images per second:
 -- https://create.roblox.com/docs/performance-optimization/identify#server-compute
--- A loop that waits for the next image starts at 60 turns per second. A loop
--- that never ends then slows down, so a long play stays within its time limit.
+-- A loop that waits for the next image makes one turn for each. A loop that never
+-- ends slows down after ten seconds, so a long play stays within its time limit.
 local busy = 0
 local function pace(turns)
-	if live then return 1 / 60 end
+	local rate = realm.rate
+	if live then return 1 / rate end
 	busy += 1
-	if busy > 60000 then return 2 end
-	if turns > 1600 or busy > 30000 then return 0.5 end
-	return turns > 600 and 0.1 or 1 / 60
+	if busy > rate * 1000 then return 2 end
+	if turns > rate * 10 + 1000 or busy > rate * 500 then return 0.5 end
+	return turns > rate * 10 and 0.1 or 1 / rate
 end
 local turns = setmetatable({}, { __mode = "k" })
 realm.turns = turns
-local function pause(seconds)
+local function pause(seconds, phase)
 	local thread, from = running(), clock
 	seconds = rawType(seconds) == "number" and seconds or 0
-	if seconds < 0.5 and live then
-		seconds = math.max(seconds, 1 / 60)
-	elseif seconds < 0.5 then
+	if seconds < 0.5 and not live then
 		turns[thread] = (turns[thread] or 0) + 1
 		seconds = math.max(seconds, pace(turns[thread]))
 	end
-	at(clock + seconds, here, thread)
+	wake(seconds, phase or 4, here, thread)
 	yield()
 	return clock - from
 end
 
+realm.phases = { PreRender = 1, RenderStepped = 1, PreAnimation = 3, Stepped = 3, PreSimulation = 3, PostSimulation = 3, Heartbeat = 5 }
 local linkMeta = { __metatable = "RBXScriptConnection" }
 function realm.unlink(link)
 	if not link.Connected then return end
@@ -227,7 +246,7 @@ function S.Once(self, fn)
 end
 function S.Wait(self)
 	if self.frame then
-		local dt = pause()
+		local dt = pause(0, realm.phases[self.frame])
 		if self.frame == "Stepped" then return clock, dt end
 		return dt
 	end
@@ -335,10 +354,9 @@ task = freeze({
 	end,
 	delay = function(seconds, fn, ...)
 		needFunction(fn, "task.delay")
-		local when = clock + math.max(seconds or 0, 1 / 60)
-		if threadOf(fn) then at(when, here, fn, ...) return fn end
+		if threadOf(fn) then wake(seconds or 0, 4, here, fn, ...) return fn end
 		local thread = create(launch)
-		at(when, here, thread, fn, ...)
+		wake(seconds or 0, 4, here, thread, fn, ...)
 		return thread
 	end,
 	cancel = function(thread)
@@ -348,9 +366,12 @@ task = freeze({
 	synchronize = function() end, desynchronize = function() end,
 })
 -- The older wait never comes back before a thirtieth of a second.
-wait = function(seconds) return pause(math.max(rawType(seconds) == "number" and seconds or 0, 1 / 30)), clock end
+wait = function(seconds) return pause(math.max(rawType(seconds) == "number" and seconds or 0, 1 / 30), 2), clock end
 spawn = function(fn) return task.defer(fn) end
-delay = function(seconds, fn) return task.delay(seconds, fn) end
+delay = function(seconds, fn)
+	needFunction(fn, "delay")
+	wake(seconds or 0, 2, here, create(launch), fn)
+end
 Wait, Spawn, Delay = wait, spawn, delay
 elapsedTime, time = function() return clock end, function() return clock end
 local BEGIN = 1700000000 -- 14 November 2023, the date of every play
@@ -400,7 +421,20 @@ os = freeze({
 })
 debug = freeze({
 	traceback = function(a, b) return rawType(a) == "string" and a or rawType(b) == "string" and b or where() or "" end,
-	info = function() error("debug.info is not in the simulator") end,
+	-- Only for a level of the stack: where its script is. The machine keeps no more.
+	info = function(level, options)
+		if rawType(level) ~= "number" then error("debug.info of a " .. typeof(level) .. " is not in the simulator, only of a level of the stack") end
+		if rawType(options) ~= "string" or find(options, "[^sl]") then error("debug.info only gives \"s\" and \"l\" in the simulator") end
+		local _, text = rawPcall(rawError, "", level + 2)
+		local line = tonumber(match(text, "^Main:(%d+):"))
+		local found = line and place(line)
+		if not found then return end
+		local path, own = match(found, "^(.*):(%d+)$")
+		path = string.gsub(string.gsub(path, "%[%d+%]", ""), "/", ".")
+		local out = {}
+		for i = 1, #options do out[i] = string.sub(options, i, i) == "s" and path or tonumber(own) end
+		return table.unpack(out)
+	end,
 	profilebegin = function() end, profileend = function() end, setmemorycategory = function() end, resetmemorycategory = function() end,
 })
 local function missing(name)
@@ -415,8 +449,6 @@ setfenv = missing("setfenv")
 settings = missing("settings")
 UserSettings = missing("UserSettings")
 PluginManager = missing("PluginManager")
-Axes = missing("Axes")
-Faces = missing("Faces")
 SharedTable = missing("SharedTable")
 Content = missing("Content")
 Region3int16 = missing("Region3int16")
