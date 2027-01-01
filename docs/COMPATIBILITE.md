@@ -6,7 +6,7 @@ Cible de chaque statut : Linux sans écran, hors de Roblox. Un statut vient de t
 | Format | Lire | Changer | Jouer | Réécrire | Valider chez Roblox |
 | --- | --- | --- | --- | --- | --- |
 | Forge | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
-| Rojo | Partielle | Partielle | Vérifiée | Partielle | Bloquée par prérequis |
+| Rojo | Vérifiée | Partielle | Vérifiée | Partielle | Bloquée par prérequis |
 | RBXL | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Bloquée par prérequis |
 | RBXLX | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Non testée |
 | RBXM | Vérifiée | Vérifiée | Vérifiée | Vérifiée | Non testée |
@@ -36,18 +36,18 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 ### Rojo
 
-- **Lire** : Partielle. Par le RBXL que Rojo construit, pas par ses sources.
+- **Lire** : Vérifiée. Par ses sources, sans Rojo, ou par le RBXL que Rojo construit.
+  - passe : `compat.studio import reads the sources of a Rojo project without Rojo`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
   - passe : `compat.the XML and the binary place of Rojo say the same thing`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
 - **Changer** : Partielle. Un script changé dans les sources ne change que lui dans le jeu construit ; `studio` ne change pas ces sources.
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
+  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
 - **Jouer** : Vérifiée. Après `studio import` du RBXL.
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
 - **Réécrire** : Partielle. Le RBXL garde ses octets ; rien ne revient dans les sources Rojo.
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
+  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
 - **Valider chez Roblox** : Bloquée par prérequis. Même chemin que le RBXL.
   - manque : la clé et l’accord du propriétaire manquent (tâche `vrai-roblox`) ; prochaine commande : `build/studio push JEU`, un brouillon
   - passe : `compat.without a key a game is ready and nothing leaves for Roblox`
@@ -144,12 +144,12 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 Chaque écart a un test qui passe tant que la faute est là. Une fois la faute corrigée, ce test échoue : le retourner en test de conformité.
 
-### rojo-sources · Les sources d’un projet Rojo ne sont ni lues ni récrites par `studio`
+### rojo-sources · Les sources d’un projet Rojo ne sont pas récrites par `studio`
 
-- État : reproduit, test `compat.gap: no command of studio reads the sources of a Rojo project`
+- État : reproduit, test `compat.gap: no command of studio writes back the sources of a Rojo project`
 - Plus petit fichier : `rojo_project` dans studio/compat/rojo_tests.blood
-- Vu : `studio import` du `default.project.json` refuse, et dit quoi faire : `rojo build`, puis `studio import`
-- Correction proposée : aucune pour l’instant : `rojo build` puis `studio import` suffit.
+- Vu : `studio import` du projet en fait un jeu ; un script changé dans ce jeu ne revient pas dans le projet
+- Correction proposée : aucune pour l’instant : continuer dans le jeu importé, ou changer les sources puis importer de nouveau.
 
 ## Anciens bancs
 
