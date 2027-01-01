@@ -41,7 +41,19 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 
 Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
 
-Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux : [attaques](https://youtu.be/3wlUvGJna6E), [sons](https://youtu.be/bQbF7-7r-ns), [écrans](https://youtu.be/H3BVzXLjwPw), [animations](https://youtu.be/ELTRgqyuwe4), [3D](https://youtu.be/Q7XLUqsApeQ). Quatre autres, pas encore regardées, `www.youtube.com` étant fermé : [1](https://youtu.be/uFrN-IBMdaI), [2](https://youtu.be/XfoDWyIJSjY), [3](https://youtu.be/Uf1xrMPnOZ0), [4](https://youtu.be/DEuUyQ3rCmY).
+Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. YouTube refuse la lecture aux machines : seuls les titres, les vignettes et trois images de chacune ont été vus, et rien n'en est gardé ici.
+
+| Sujet | Ce que les images montrent | Tâche |
+| --- | --- | --- |
+| [attaques](https://youtu.be/3wlUvGJna6E) | décor éteint et une seule couleur vive, éclats de pierre à facettes, orbe à coque noire déchirée, gros plan avant le coup | `attaques-mieux` |
+| [sons](https://youtu.be/bQbF7-7r-ns) | armes, explosion, magie, étape par étape ; un son donné sert d'exemple à imiter | `sons-riches` |
+| [invocation](https://youtu.be/H3BVzXLjwPw) | un croquis au crayon devient un écran fini ; cartes, puis révélation en plein écran | `ecrans-beaux` |
+| [boutique](https://youtu.be/uFrN-IBMdaI) | la forme du cadre raconte le jeu, une famille d'icônes par jeu | `ecrans-beaux` |
+| [animations](https://youtu.be/ELTRgqyuwe4) | un squelette complet d'abord, puis le corps à blocs | `corps-vivant` |
+| [cartes](https://youtu.be/XfoDWyIJSjY) | trois plans, une planche d'éléments, l'assemblage ; un repère géant ; une seule palette | `monde-vivant` |
+| [modèles](https://youtu.be/Q7XLUqsApeQ) | formes trapues, larges biseaux, un seul accent ; mesurer le dessin avant de modeler | `catalogue-libre` |
+| [personnages](https://youtu.be/DEuUyQ3rCmY) | vêtements modelés un par un, cheveux en grosses mèches, armure | `heros` |
+| [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
 
