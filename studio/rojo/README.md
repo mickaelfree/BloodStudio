@@ -39,7 +39,8 @@ Un mot inconnu, une propriété ou une valeur inconnue, un type qui n'est pas ce
 
 ## Différences avec Rojo, voulues
 
-- Une propriété qu'aucun fichier Roblox ne garde (`Position`, `Enabled` d'un script) est laissée de côté par les deux ; ici, une note le dit.
+- **Une place se garde.** Un fichier Roblox n'a que `CFrame` ; `rojo init` écrit `Position`, que `rojo build` perd sans un mot : son sol remonte de 10 studs. Ici, `Position`, `Orientation`, et `Rotation` quand un seul angle n'est pas nul, deviennent ce `CFrame`, dans un projet comme dans un `.model.json`. Si `CFrame` est écrit aussi, c'est lui qui compte, et une note le dit. Toutes les façons sont dans `spot_tests.blood`.
+- Une autre propriété qu'aucun fichier Roblox ne garde (`Enabled` d'un script) est laissée de côté par les deux ; ici, une note le dit.
 - Un modèle sort avec son objet racine, même en `.rbxl`. Rojo n'écrit alors que ses enfants.
 - Un objet qui ne dit rien d'une propriété reçoit la valeur habituelle de Roblox ; Rojo écrit parfois zéro.
 - `Health` d'un `Humanoid` est écrit ; Rojo l'oublie.
