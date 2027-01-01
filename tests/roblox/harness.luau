@@ -155,11 +155,22 @@ end
 
 ---------------------------------------------------------------- runner
 
+function harness.share(): (number, number)
+	local share, shares = string.match(process.env.SHARE or "1/1", "^(%d+)/(%d+)$")
+	assert(share, "SHARE is not like 2/4")
+	return tonumber(share) :: number, tonumber(shares) :: number
+end
+
 local scenarios: { { name: string, play: () -> () } } = {}
 function harness.scenario(name: string, play: () -> ()) table.insert(scenarios, { name = name, play = play }) end
 
 function harness.run(expected: number)
 	assert(#scenarios == expected, `{#scenarios} scenarios written, {expected} expected`)
+	-- SHARE=2/4 plays the second quarter of them, one in four.
+	local share, shares = harness.share()
+	local mine = {}
+	for i, one in scenarios do if i % shares == share % shares then table.insert(mine, one) end end
+	scenarios = mine
 	local next_, done, failed = 1, 0, {}
 	for _ = 1, 4 do
 		task.spawn(function()
@@ -180,6 +191,8 @@ function harness.run(expected: number)
 	end
 	while done < #scenarios do task.wait(0.02) end
 	for _, child in children do pcall(function() child:kill() end) end
+	-- Leaving at once would forget to stop them.
+	task.wait(0.3)
 	for _, text in failed do print("\nFAIL " .. text) end
 	print(`{#scenarios - #failed} of {#scenarios} scenarios passed`)
 	process.exit(if #failed == 0 then 0 else 1)

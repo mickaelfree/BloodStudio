@@ -164,11 +164,15 @@ while #mutants < COUNT do
 	local data, what = damages[(#mutants // #sources) % #damages + 1](source[2])
 	table.insert(mutants, { data, source[1] .. ": " .. what })
 end
+-- SHARE=2/4 tries the second quarter of them, one in four.
+local share, shares = h.share()
+local mine = {}
+for number = 1, COUNT do if number % shares == share % shares then table.insert(mine, number) end end
 local next_, done = 1, 0
 for _ = 1, 4 do
 	task.spawn(function()
-		while next_ <= COUNT do
-			local number = next_
+		while next_ <= #mine do
+			local number = mine[next_]
 			next_ += 1
 			local data, what = mutants[number][1], mutants[number][2]
 			local ok, message = pcall(play, number, data, what)
@@ -177,8 +181,8 @@ for _ = 1, 4 do
 		end
 	end)
 end
-while done < COUNT do task.wait(0.02) end
-print(`{COUNT} damaged files: {refused} refused, {kept} kept exactly, {#problems} problems`)
+while done < #mine do task.wait(0.02) end
+print(`{#mine} damaged files: {refused} refused, {kept} kept exactly, {#problems} problems`)
 table.sort(tolerated)
 for _, text in tolerated do print("  kept, like Lune does, though not strict: " .. text) end
 table.sort(problems)
