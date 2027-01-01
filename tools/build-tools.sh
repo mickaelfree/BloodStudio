@@ -39,6 +39,7 @@ apart+=(
   rig
   sauve
   tables
+  terrain
   tuiles
   veille
 )
