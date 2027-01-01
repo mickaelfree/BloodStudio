@@ -154,6 +154,7 @@ gone ID
 - En plus : `At=` la place d'un `Attachment` sur la pièce (`CFrame`) ; `Anchored=true` si la pièce est ancrée ; `From=ID` si la pièce est un clone, pour remplacer la copie de cet effet ; `Part0= At0= Part1= At1=` les deux bouts d'un `Beam` ou d'un `Trail`.
 - `emit`, `clear` et `offset` sont `Emit`, `Clear` et `SetTextureOffset`. Ils agissent à l'image suivante, dans l'ordre. `forward` est `FastForward`, que Roblox réserve aux plugins.
 - Avec -1 comme `PIECE`, `CLASSE` est aussi `Lighting`, `Sky`, `Atmosphere`, `BloomEffect`, `ColorCorrectionEffect`, `BlurEffect`, `SunRaysEffect` ou `DepthOfFieldEffect`. La première ligne `Lighting` remplace tout le ciel du fichier ; les autres suivent une par une. `gone` enlève l'objet.
+- `form PIECE N` : la forme d'une pièce (numéro de `PartType`), avant ou après sa ligne `part`. Une boule et un cylindre restent ronds quelles que soient les trois tailles. Une pièce dont la forme vient d'un fichier, d'un `SpecialMesh` ou d'une union la garde. `world.reform(id, n)` fait la même chose.
 - `look PIECE MATIERE REFLET` change la matière (son numéro dans Roblox) et `Reflectance`. Une pièce qui montre sa propre image la garde.
 - `world.duplicate_form(de, id)` copie une pièce sans ses lampes ni ses effets ; `copy` les copie.
 - Après `fx` ou `look`, appeler `stage.changed`. `stage.load` n'est utile que si des fichiers arrivent. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
