@@ -42,7 +42,7 @@ Il dit l'écart mesuré entre la silhouette du modèle et celle de l'image, et l
 
 - `--longueur 5.5` en studs ; `--retourne` si la pointe est du mauvais côté.
 - `--plein` : ce qui a la couleur du fond, à l'intérieur, n'est pas un trou.
-- Une photo, un fond à motifs ou deux armes sur l'image sont refusés ou mal lus. Le dos est le miroir de la face : l'image ne le montre pas.
+- Une photo ou un fond à motifs sont refusés ou mal lus ; deux armes sur la même image sont signalées, pas séparées. Le dos est le miroir de la face : l'image ne le montre pas.
 
 ## Ce qui sort
 
