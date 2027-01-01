@@ -29,6 +29,24 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 
 **Le mois.** `studio balance` joue trente jours d'un jeu qui a sa fiche.
 
+## Le barème 3
+
+Le barème 2, plus trois choses. Deux jeux cassés y avaient plus de 80 (`docs/epreuve`).
+
+- **La visite marche.** Elle part du vrai départ et ne va qu'où l'on arrive en marchant et en sautant (`reach.blood`). Le calcul est indulgent : sauts de huit studs, bonds de seize. Ce qu'il n'atteint pas, personne ne l'atteint ainsi. Rien d'atteint, même après 40 secondes : `début.fermé`, les 12 points du début. Une échelle (`TrussPart`) ne se voit pas dans les blocs : alors « pas mesuré ». Sur une carte trop grande pour tout remplir, rien n'est dit.
+- **L'argent rendu deux fois.** Le visiteur part et revient deux ou trois fois. Un score qui monte à chaque retour, plus que le temps seul ne l'explique : `retour.double`, 10 points. Un cadeau ne vient qu'une fois, et ne coûte rien.
+- **Rien n'est donné sans avoir regardé.** Écrans pas contrôlés, menus pas ouverts, carte ou scripts pas mesurés : « pas mesuré », et plus seulement « à regarder ». Ces points ne sont jamais dans le total. La première ligne dit, à côté de lui, ce qui n'a pas été essayé ; en JSON, `pasEssaye`.
+
+| Jeu | Barème 2 | Barème 3 | |
+| --- | --- | --- | --- |
+| Mini, départ muré | 74 | 50 | départ fermé |
+| Verger, départ muré | 80 | 56 | départ fermé |
+| Mini, argent doublé au retour | 86 | 76 | crédit double |
+| Mini et Verger, sains | 86 | 86 | |
+| CandyFactory | 80 | 82 | mesuré depuis le vrai départ, le premier gain vient à temps |
+
+Les onze autres jeux de `tests/game`, LaLanterneVolee et PepinsPerdus gardent leur note. Le barème 2 garde son visiteur, qui traverse les murs : ses notes ne changent pas.
+
 ## Le barème 2
 
 | Sujet | Points | Ce qui en coûte |
@@ -43,7 +61,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | vitesse | 5 | plus de 5 000, 10 000 ou 20 000 blocs, scripts trop lourds |
 | oublis | 7 | icône, miniature, partie d'une image qui n'existe pas, texte d'essai, kit retiré de `studio.kits`, réglages, deux langues, fautes que Roblox ne dit pas |
 
-- **Deux barèmes ne se comparent pas.** Chaque réponse dit le sien : `"bareme":2`. L'ancienne note est à côté, `"anciens":[{"bareme":1,"note":92}]`, et `--bareme 1` (ou `STUDIO_BAREME=1`) la donne en entier, avec ses points, ses commandes et ses corrections. Un prix, une limite ou une règle qui change : monter `SCALE` dans `model.blood` et garder l'ancien.
+- **Deux barèmes ne se comparent pas.** Chaque réponse dit le sien : `"bareme":3`. Les anciennes notes sont à côté, `"anciens":[{"bareme":2,"note":87},{"bareme":1,"note":92}]`, et `--bareme 1` (ou `STUDIO_BAREME=1`) la donne en entier, avec ses points, ses commandes et ses corrections. Un prix, une limite ou une règle qui change : monter `SCALE` dans `model.blood` et garder l'ancien.
 - **Perdu n'est pas « pas mesuré ».** `perdus` compte les défauts ; `nonMesures` les points que personne n'a pu regarder : robot absent, jeu sans fiche, visite sans gain. Ils ne sont pas donnés, et ne sont pas une faute. Un jeu sans fiche ne dépasse donc pas 89.
 - **Chaque perte** dit `ou` (le fichier), `preuve` (ce qui a été vu), `gain` (ce que l'action seule rend), `commande`, et `verifier` (revoir ce fait seul).
 - **`next`** va d'abord à ce qui arrête le jeu, puis à ce qui sert le plus de joueurs : points × le sujet (début 6, boucle 5, rythme et retour 4, UX, beauté et vitesse 3, le reste 2). Une icône ne passe plus devant un début sans but.
@@ -166,7 +184,7 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 
 ## Limites
 
-- La visite va en ligne droite, sans saut ni détour : le robot, lui, cherche un chemin. Elle essaie peu. Si elle ne gagne rien alors que le robot a trouvé quoi faire, les points sont « pas mesurés », pas perdus.
+- La visite sait où l'on peut aller, mais s'y rend d'un trait : un trou que seul un saut parfait passe lui paraît facile. Elle essaie peu. Si elle ne gagne rien alors que le robot a trouvé quoi faire, les points sont « pas mesurés », pas perdus.
 - Un script qui saurait reconnaître la visite par autre chose que le nom (les instants, le chemin) pourrait encore la tromper. Seuls les mots et le nombre de blocs à cinq secondes sont comparés entre deux joueurs.
 - Une piste écrite bloc par bloc, ou faite par un script, n'est pas reconnue : ses morceaux de moins de 200 studs carrés restent des objets.
 - Un monde : le clavier ne joue que les premiers niveaux ; les autres sont finis par les mêmes touches, données au serveur.
@@ -183,6 +201,7 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 | `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
 | `levels.blood` | les étages, la mer, ce qui tient debout, ce que les scripts ont bâti |
 | `alone.blood` | un outil et son gardien, les programmes qui manquent |
+| `reach.blood` | jusqu'où l'on va à pied |
 | `shapes.blood` | les blocs penchés, tournés ou ronds, les pistes |
 | `worlds.blood` | les niveaux vus de côté : preuve, rythme, écrans |
 | `words_only.blood` | un réglage changé : un mot, ou un prix |
