@@ -70,6 +70,29 @@ Une caméra dirigée par un script (`CameraType`, `CFrame`, `FieldOfView`, `Came
 
 Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
 
+### Régler en jouant
+
+F8, ou le bouton Réglages : chaque nombre, couleur et oui ou non des fichiers `*Settings`, avec ce que le fichier en dit. Le jeu change tout de suite ; aucun fichier ne change avant Garder.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Trouver | | écrire des mots dans le panneau |
+| Changer | curseur, `+`, `−`, écrire la valeur | Gauche, Droite ; Maj : dix pas ; un chiffre, puis Entrée |
+| Changer sans quitter le jeu | | Ctrl Haut, Ctrl Bas ; Ctrl Gauche, Ctrl Droite : un autre réglage épinglé ou essayé |
+| Sentir la différence | Voir avant | F9 |
+| Garder : seulement ces valeurs, un seul Annuler | Garder | Ctrl S |
+| Oublier | Remettre | Ctrl Z |
+| Épingler | Épingler | Ctrl P |
+| Rejouer d'ici, avec les fichiers d'à présent | D'ici | Ctrl R |
+| Poser un point, y revenir | Poser un point ici, Du point | Ctrl T, Ctrl G |
+
+- « Vu après un redémarrage » : aucun script n'a relu la valeur ; il l'a peut-être recopiée au départ. Ctrl R la montre sans perdre sa place.
+- Enregistrer un script pendant une partie reprend au même endroit : place, caméra, heure, scores, vie, et tout ce que le jeu sauvegarde. Le décor et les ennemis repartent du début ; ce qui manque est nommé. Arrêter, puis Jouer : du début.
+- Ce qui est essayé et pas gardé revient à la partie suivante. Fermer la fenêtre l'oublie.
+- Un jeu reçu de Roblox : seulement ses fichiers `*Settings`. Dans un script qui parcourt un réglage avec `pairs`, « relu » n'est pas dit.
+
+Sans fenêtre, les mêmes ordres : `build/bloodstudio-desk --essai JEU "set code/shared/XSettings.blood:CLÉ 12" "give Joueur Or 500" "go Joueur 0 5 20" "wait 1"`.
+
 À deux, chaque joueur a son corps, sa caméra, son écran et ses boutons, avec les mêmes commandes : elles vont à celui dont l'image est entourée. Côte à côte dans une fenêtre large ; bouton Une vue, ou fenêtre étroite : l'un après l'autre. Le moteur ne dit que l'écran du premier joueur : au lancement, `duo.blood` ajoute un ordre, `view NOM`, au programme du jeu. Si `studio/sim` change ces lignes, un test le dit, et F7 répond « Ce moteur ne montre qu'un joueur ».
 
 ### Ajouter
@@ -346,4 +369,8 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `versus.blood` | deux versions côte à côte |
 | `kept.blood` | ce qu'Annuler garde après la fermeture |
 | `screens.blood`, `screens_look.blood` | dessiner les écrans du jeu, et leur page |
+| `tune.blood`, `tune_look.blood` | régler en jouant, et son dessin |
+| `tune_read.blood` | les réglages lus dans leurs fichiers, avec leurs remarques |
+| `tune_past.blood` | reprendre une partie où elle était |
+| `tune_live.blood` | les mêmes ordres depuis un terminal |
 | `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |
