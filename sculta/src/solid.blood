@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Closed shapes made of flat facets. A facet has an outer loop and holes, and
+// neighbours share the same points. Booleans and bevels work on this form.
+namespace scultab
+
+pub struct Wrong { why: str }
+
+pub struct Facet {
+    // The outer loop turns left around `n`, holes turn right.
+    loops: Vec<Vec<u64>> = []
+    n: V
+    d: f64
+    look: u64 = 0
+}
+
+pub struct Solid {
+    points: Vec<V> = []
+    facets: Vec<Facet> = []
+    looks: Vec<Look> = []
+}
+
+priv const WORD: u64 = 4294967296
+
+priv fn side_key(a: u64, b: u64) -> u64 { a * WORD + b }
+priv fn pair_key(a: u64, b: u64) -> u64 { if a < b { a * WORD + b } else { b * WORD + a } }
+
+// Points closer than `eps` are one point. Cells are much larger than `eps`.
+pub struct Pool {
+    points: Vec<V> = []
+    first: Map<u64,u64> = Map.new<u64,u64>()
+    next: Vec<u64> = []
+    eps: f64
+    cell: f64
+    low: V
+}
+
+pub fn Pool.new(low: V, high: V, eps: f64) -> Pool {
+    let size = high.sub(low).norm()
+    Pool { eps, cell: (size / 200.0).max(eps * 16.0), low: low.sub(v(size, size, size)) }
+}
+
+pub fn Pool.slot(p: Pool, x: f64) -> u64 { (x / p.cell).clamp(0.0, 2000000.0).to_u64() }
+
+pub fn Pool.add(mut p: Pool, at: V) -> u64 {
+    let q = at.sub(p.low)
+    let best = std.u64.MAX
+    let near = p.eps * p.eps
+    for x in p.slot(q.x - p.eps)..=p.slot(q.x + p.eps) {
+        for y in p.slot(q.y - p.eps)..=p.slot(q.y + p.eps) {
+            for z in p.slot(q.z - p.eps)..=p.slot(q.z + p.eps) {
+                let i = p.first.lookup((x * 2097152 + y) * 2097152 + z) ?? std.u64.MAX
+                while i != std.u64.MAX {
+                    let gap = p.points[i].sub(at)
+                    if gap.dot(gap) <= near { near = gap.dot(gap); best = i }
+                    i = p.next[i]
+                }
+            }
+        }
+    }
+    if best != std.u64.MAX { return best }
+    let id = p.points.len()
+    let key = (p.slot(q.x) * 2097152 + p.slot(q.y)) * 2097152 + p.slot(q.z)
+    p.next.push(p.first.lookup(key) ?? std.u64.MAX)
+    p.first.insert(key, id)
+    p.points.push(at)
+    id
+}
+
+pub fn box_of(points: [V]) -> (V, V) {
+    if points.len() == 0 { return (V {}, V {}) }
+    let lo = points[0]
+    let hi = lo
+    for p in points {
+        lo = v(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = v(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+    }
+    (lo, hi)
+}
+
+// The facet seen from its front, with one axis dropped. Left stays left.
+priv fn flat(p: V, n: V) -> V {
+    let a = n.x.abs()
+    let b = n.y.abs()
+    let c = n.z.abs()
+    if c >= a && c >= b { if n.z > 0.0 { v(p.x, p.y, 0.0) } else { v(p.y, p.x, 0.0) } }
+    else if a >= b { if n.x > 0.0 { v(p.y, p.z, 0.0) } else { v(p.z, p.y, 0.0) } }
+    else if n.y > 0.0 { v(p.z, p.x, 0.0) } else { v(p.x, p.z, 0.0) }
+}
+
+priv fn newell(points: [V], ring: [u64]) -> V {
+    let sum = V {}
+    let o = points[ring[0]]
+    for j in 2u64..ring.len() { sum = sum.add(points[ring[j - 1]].sub(o).cross(points[ring[j]].sub(o))) }
+    sum
+}
+
+priv fn ring_area(points: [V], ring: [u64], n: V) -> f64 {
+    let o = flat(points[ring[0]], n)
+    let sum = 0.0
+    for j in 2u64..ring.len() { sum += orient2(o, flat(points[ring[j - 1]], n), flat(points[ring[j]], n)) }
+    sum * 0.5
+}
+
+priv fn off_line(p: V, a: V, b: V) -> f64 {
+    let ab = b.sub(a)
+    let long = ab.dot(ab)
+    if long <= 0.0 { return p.sub(a).norm() }
+    let t = (p.sub(a).dot(ab) / long).clamp(0.0, 1.0)
+    p.sub(a.add(ab.mul(t))).norm()
+}
+
+// 0 outside, 1 inside, 2 on the border.
+priv fn where_in(points: [V], loops: [Vec<u64>], n: V, p: V, eps: f64) -> u64 {
+    let q = flat(p, n)
+    let inside = false
+    for ring in loops {
+        let a = flat(points[ring[ring.len() - 1]], n)
+        for id in ring {
+            let b = flat(points[id], n)
+            if q.x >= a.x.min(b.x) - eps && q.x <= a.x.max(b.x) + eps && q.y >= a.y.min(b.y) - eps && q.y <= a.y.max(b.y) + eps {
+                if off_line(q, a, b) <= eps { return 2 }
+            }
+            if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+            a = b
+        }
+    }
+    if inside { 1 } else { 0 }
+}
+
+// Follow directed sides into loops, keeping what is on the left tight.
+priv fn trace(points: [V], sides: [(u64,u64)], n: V) -> Vec<Vec<u64>> {
+    let first = Map.new<u64,u64>()
+    let next = Vec.with_capacity<u64>(sides.len())
+    let turn = Vec.with_capacity<f64>(sides.len())
+    for i in 0u64..sides.len() {
+        let (a, b) = sides[i]
+        next.push(first.lookup(a) ?? std.u64.MAX)
+        first.insert(a, i)
+        let d = flat(points[b], n).sub(flat(points[a], n))
+        turn.push(d.y.atan2(d.x))
+    }
+    let used = Vec.filled<bool>(sides.len(), false)
+    let rings = Vec.new<Vec<u64>>()
+    for start in 0u64..sides.len() {
+        if used[start] { continue }
+        let ring = Vec.new<u64>()
+        let at = start
+        while true {
+            used[at] = true
+            let (a, b) = sides[at]
+            ring.push(a)
+            let d = flat(points[a], n).sub(flat(points[b], n))
+            let back = d.y.atan2(d.x)
+            let best = std.u64.MAX
+            let least = std.f64.MAX
+            let k = first.lookup(b) ?? std.u64.MAX
+            while k != std.u64.MAX {
+                if !used[k] || k == start {
+                    let angle = back - turn[k]
+                    while angle <= 1.0e-12 { angle += 2.0 * std.f64.PI }
+                    let (_, far) = sides[k]
+                    if far == a { angle = 7.0 }
+                    if angle < least { least = angle; best = k }
+                }
+                k = next[k]
+            }
+            if best == std.u64.MAX || best == start { break }
+            at = best
+        }
+        if ring.len() >= 3 { rings.push(move ring) }
+    }
+    rings
+}
+
+// Give each hole to the smallest loop around it. `open` forgets holes that
+// have none: the outside of a drawing.
+priv fn nest(points: [V], rings: Vec<Vec<u64>>, n: V, open: bool, eps: f64) -> Vec<Vec<Vec<u64>>> {
+    let out = Vec.new<Vec<Vec<u64>>>()
+    let areas = Vec.new<f64>()
+    for r in rings {
+        let area = ring_area(points, r, n)
+        if area > 0.0 { out.push([r.clone()]); areas.push(area) }
+    }
+    for r in rings {
+        let area = ring_area(points, r, n)
+        if area > 0.0 { continue }
+        let best = std.u64.MAX
+        for k in 0u64..areas.len() {
+            if best != std.u64.MAX && areas[k] >= areas[best] || areas[k] <= -area * 0.999999999 { continue }
+            // A loop may touch the one around it at a few points.
+            let place = 2u64
+            for id in r {
+                place = where_in(points, out[k].view_of()[0..1], n, points[id], eps)
+                if place != 2 { break }
+            }
+            if place == 1 { best = k }
+        }
+        if best != std.u64.MAX { out[best].push(r.clone()) }
+        else if !open { out.push([r.clone()]) }
+    }
+    out
+}
+
+pub fn Solid.sides(s: Solid) -> (Map<u64,u64>, Set<u64>) {
+    let who = Map.new<u64,u64>()
+    let many = Set.new<u64>()
+    for i in 0u64..s.facets.len() {
+        for ring in s.facets[i].loops {
+            for j in 0u64..ring.len() {
+                let key = side_key(ring[j], ring[(j + 1) % ring.len()])
+                if who.contains(key) { let _ = many.insert(pair_key(ring[j], ring[(j + 1) % ring.len()])) }
+                who.insert(key, i)
+            }
+        }
+    }
+    (move who, move many)
+}
+
+/// Every side has as many facets on its left as on its right.
+pub fn Solid.closed(s: Solid) -> bool {
+    let count = Map.new<u64,i64>()
+    for f in s.facets {
+        for ring in f.loops {
+            for j in 0u64..ring.len() {
+                let a = ring[j]
+                let b = ring[(j + 1) % ring.len()]
+                if a == b { return false }
+                let key = pair_key(a, b)
+                count.insert(key, (count.lookup(key) ?? 0) + (if a < b { 1i64 } else { -1i64 }))
+            }
+        }
+    }
+    for n in count.values_view() { if n != 0 { return false } }
+    !s.facets.is_empty()
+}
+
+pub fn Solid.volume(s: Solid) -> f64 {
+    let (lo, hi) = box_of(s.points)
+    let o = lo.add(hi).mul(0.5)
+    let six = 0.0
+    for f in s.facets {
+        for ring in f.loops {
+            let a = s.points[ring[0]].sub(o)
+            for j in 2u64..ring.len() { six += a.dot(s.points[ring[j - 1]].sub(o).cross(s.points[ring[j]].sub(o))) }
+        }
+    }
+    six / 6.0
+}
+
+/// Smallest distance that still counts, for a shape of this size.
+pub fn least_of(lo: V, hi: V) -> f64 { hi.sub(lo).norm().max(1.0e-6) * 2.0e-7 }
+
+// Neighbours in the same plane with the same look become one facet.
+pub fn Solid.join_flat(mut s: Solid, eps: f64) {
+    let (who, many) = s.sides()
+    let zone = Vec.filled<u64>(s.facets.len(), std.u64.MAX)
+    let done = Vec.new<Facet>()
+    for seed in 0u64..s.facets.len() {
+        if zone[seed] != std.u64.MAX { continue }
+        zone[seed] = seed
+        let queue: Vec<u64> = [seed]
+        let n = s.facets[seed].n
+        let d = s.facets[seed].d
+        let look = s.facets[seed].look
+        let at = 0u64
+        while at < queue.len() {
+            let i = queue[at]
+            at += 1
+            for ring in s.facets[i].loops {
+                for j in 0u64..ring.len() {
+                    let a = ring[j]
+                    let b = ring[(j + 1) % ring.len()]
+                    if many.contains(pair_key(a, b)) { continue }
+                    let k = who.lookup(side_key(b, a)) ?? continue
+                    if zone[k] != std.u64.MAX || s.facets[k].look != look || s.facets[k].n.dot(n) < 0.9999 { continue }
+                    let same = true
+                    for r in s.facets[k].loops { for id in r { if (s.points[id].dot(n) - d).abs() > eps { same = false } } }
+                    if same { zone[k] = seed; queue.push(k) }
+                }
+            }
+        }
+        if queue.len() == 1 { done.push(s.facets[seed].clone()); continue }
+        let border = Vec.new<(u64,u64)>()
+        for i in queue {
+            for ring in s.facets[i].loops {
+                for j in 0u64..ring.len() {
+                    let a = ring[j]
+                    let b = ring[(j + 1) % ring.len()]
+                    let k = who.lookup(side_key(b, a)) ?? std.u64.MAX
+                    if k == std.u64.MAX || many.contains(pair_key(a, b)) || zone[k] != seed { border.push((a, b)) }
+                }
+            }
+        }
+        for loops in move nest(s.points, trace(s.points, border, n), n, false, eps) { done.push(Facet { loops: move loops, n, d, look }) }
+    }
+    s.facets = move done
+}
+
+// A point in the middle of a straight side, for all its facets, is not needed.
+pub fn Solid.straighten(mut s: Solid, eps: f64) {
+    for _ in 0u64..12 {
+        let one = Vec.filled<u64>(s.points.len(), std.u64.MAX)
+        let two = Vec.filled<u64>(s.points.len(), std.u64.MAX)
+        let keep = Vec.filled<bool>(s.points.len(), false)
+        for f in s.facets {
+            for ring in f.loops {
+                let n = ring.len()
+                for j in 0u64..n {
+                    let id = ring[j]
+                    if n <= 3 { keep[id] = true }
+                    for other in [ring[(j + n - 1) % n], ring[(j + 1) % n]] {
+                        if one[id] == std.u64.MAX || one[id] == other { one[id] = other }
+                        else if two[id] == std.u64.MAX || two[id] == other { two[id] = other }
+                        else { keep[id] = true }
+                    }
+                }
+            }
+        }
+        let gone = Vec.filled<bool>(s.points.len(), false)
+        let some = false
+        for id in 0u64..s.points.len() {
+            if keep[id] || two[id] == std.u64.MAX || gone[one[id]] || gone[two[id]] { continue }
+            let a = s.points[one[id]]
+            let b = s.points[two[id]]
+            if s.points[id].sub(a).dot(s.points[id].sub(b)) >= 0.0 || off_line(s.points[id], a, b) > eps { continue }
+            gone[id] = true
+            some = true
+        }
+        if !some { return }
+        for f in mut s.facets { for ring in mut f.loops {
+            let left = Vec.with_capacity<u64>(ring.len())
+            for id in ring { if !gone[id] { left.push(id) } }
+            // Two removals may leave too little: the next check then says so.
+            if left.len() >= 3 { ring = move left }
+        } }
+    }
+}
+
+pub fn Solid.tidy(mut s: Solid, eps: f64) {
+    s.join_flat(eps)
+    s.straighten(eps)
+}
+
+/// Facets of a mesh. Faces that are not flat are cut in triangles.
+pub fn solid_of(m: Mesh) -> Solid fails { Wrong } {
+    if m.points.is_empty() || m.faces.is_empty() { fail Wrong { why: "empty shape" } }
+    let (lo, hi) = box_of(m.points)
+    if !(hi.sub(lo).norm() > 0.0) || hi.sub(lo).norm() > 1.0e9 { fail Wrong { why: "a shape needs a size" } }
+    let eps = least_of(lo, hi)
+    let pool = Pool.new(lo, hi, eps)
+    let ids = Vec.with_capacity<u64>(m.points.len())
+    for p in m.points { ids.push(pool.add(p)) }
+    let s = Solid { looks: m.own_looks() }
+    let corners = Vec.new<u64>()
+    for fi in 0u64..m.faces.len() {
+        let look = if m.look_of.len() == m.faces.len() { m.look_of[fi] } else { 0 }
+        let ring = clean_ring(m.faces[fi], ids)
+        if ring.len() < 3 { continue }
+        let sum = newell(pool.points, ring)
+        let n = sum.unit()
+        let d = mean_along(pool.points, ring, n)
+        let bent = sum.norm() < eps * eps
+        for id in ring { if (pool.points[id].dot(n) - d).abs() > eps { bent = true } }
+        if !bent { s.facets.push(Facet { loops: [move ring], n, d, look }); continue }
+        face_triangles(mut corners, m, m.faces[fi])
+        for t in 0u64..corners.len() / 3 {
+            let tri = clean_ring(corners.view_of()[3 * t..3 * t + 3], ids)
+            if tri.len() < 3 { continue }
+            let tn = newell(pool.points, tri).unit()
+            s.facets.push(Facet { n: tn, d: pool.points[tri[0]].dot(tn), loops: [move tri], look })
+        }
+    }
+    s.points = move pool.points
+    s.tidy(eps)
+    if !s.closed() { fail Wrong { why: "the surface is not closed" } }
+    s
+}
+
+priv fn mean_along(points: [V], ring: [u64], n: V) -> f64 {
+    let sum = 0.0
+    for id in ring { sum += points[id].dot(n) }
+    sum / ring.len().to_f64()
+}
+
+priv fn clean_ring(face: [u64], ids: [u64]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(face.len())
+    for i in face { if out.is_empty() || out[out.len() - 1] != ids[i] { out.push(ids[i]) } }
+    while out.len() > 1 && out[0] == out[out.len() - 1] { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Back to faces. Facets with holes are cut in triangles. Where more than two
+/// facets meet on a side, each pair gets its own points.
+pub fn mesh_of(s: Solid, like: Mesh) -> Mesh {
+    let out = Mesh { name: like.name.clone(), smooth: like.smooth, loose: true, group: like.group.clone(), pivot: like.pivot,
+        looks: s.looks.clone(), color: if s.looks[0].known { Option.Some(s.looks[0].color) } else { .None }, alpha: s.looks[0].alpha, material: s.looks[0].name.clone() }
+    let (who, many) = s.sides()
+    let split = if many.len() == 0 { Map.new<Spot,u64>() } else { s.pairs(many) }
+    // Corners of facets, grouped by the sides they share.
+    let corner = Map.new<u64,u64>()
+    let count = 0u64
+    for i in 0u64..s.facets.len() { for ring in s.facets[i].loops { for id in ring {
+        let key = side_key(i, id)
+        if !corner.contains(key) { corner.insert(key, count); count += 1 }
+    } } }
+    let up = Vec.with_capacity<u64>(count)
+    for i in 0u64..count { up.push(i) }
+    for i in 0u64..s.facets.len() { for ring in s.facets[i].loops { for j in 0u64..ring.len() {
+        let a = ring[j]
+        let b = ring[(j + 1) % ring.len()]
+        let k = if many.contains(pair_key(a, b)) { split.lookup(Spot { facet: i, a, b }) ?? i } else { who.lookup(side_key(b, a)) ?? i }
+        for id in [a, b] {
+            let x = root(mut up, corner.lookup(side_key(i, id)) ?? 0)
+            let y = root(mut up, corner.lookup(side_key(k, id)) ?? corner.lookup(side_key(i, id)) ?? 0)
+            if x < y { up[y] = x } else { up[x] = y }
+        }
+    } } }
+    let made = Map.new<u64,u64>()
+    for i in 0u64..s.facets.len() {
+        let f = s.facets[i]
+        let give = Map.new<u64,u64>()
+        for ring in f.loops { for id in ring {
+            let r = root(mut up, corner.lookup(side_key(i, id)) ?? 0)
+            let at = made.lookup(r) ?? std.u64.MAX
+            if at == std.u64.MAX { at = out.points.len(); made.insert(r, at); out.points.push(s.points[id]) }
+            give.insert(id, at)
+        } }
+        if f.loops.len() == 1 && f.loops[0].len() <= 64 && simple_face(s.points, f) {
+            let face = Vec.with_capacity<u64>(f.loops[0].len())
+            for id in f.loops[0] { face.push(give.lookup(id) ?? 0) }
+            out.face(move face, "facet")
+            out.look_of.push(f.look)
+            continue
+        }
+        let tris = triangles_of(s.points, f.loops, f.n)
+        for t in 0u64..tris.len() / 3 {
+            out.face([give.lookup(tris[3 * t]) ?? 0, give.lookup(tris[3 * t + 1]) ?? 0, give.lookup(tris[3 * t + 2]) ?? 0], "facet")
+            out.look_of.push(f.look)
+        }
+    }
+    out
+}
+
+// Convex, and no three points in line: any triangles will do.
+priv fn simple_face(points: [V], f: Facet) -> bool {
+    let ring = f.loops[0]
+    let n = ring.len()
+    for j in 0u64..n {
+        let a = points[ring[j]]
+        let b = points[ring[(j + 1) % n]]
+        let c = points[ring[(j + 2) % n]]
+        if b.sub(a).unit().cross(c.sub(b).unit()).dot(f.n) < 1.0e-5 { return false }
+    }
+    true
+}
+
+priv fn root(mut up: Vec<u64>, move i: u64) -> u64 {
+    while up[i] != i { up[i] = up[up[i]]; i = up[i] }
+    i
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Spot { facet: u64, a: u64, b: u64 }
+
+// Around a crowded side, each facet goes with the next one through matter.
+pub fn Solid.pairs(s: Solid, many: Set<u64>) -> Map<Spot,u64> {
+    let out = Map.new<Spot,u64>()
+    for key in many.items_view() {
+        let a = key / WORD
+        let b = key % WORD
+        let axis = s.points[b].sub(s.points[a]).unit()
+        let seed = if axis.x.abs() < 0.9 { v(1.0, 0.0, 0.0) } else { v(0.0, 1.0, 0.0) }
+        let x = axis.cross(seed).unit()
+        let y = axis.cross(x)
+        // Facet, whether it runs from a to b, and the angle of its surface.
+        let fans = Vec.new<(u64,bool,f64)>()
+        for i in 0u64..s.facets.len() { for ring in s.facets[i].loops { for j in 0u64..ring.len() {
+            let p = ring[j]
+            let q = ring[(j + 1) % ring.len()]
+            if pair_key(p, q) != key { continue }
+            let along = if p == a { axis } else { axis.mul(-1.0) }
+            let into = s.facets[i].n.cross(along)
+            fans.push((i, p == a, into.dot(y).atan2(into.dot(x))))
+        } } }
+        for (i, ahead, angle) in fans {
+            if !ahead { continue }
+            // Matter is behind the facet: turn that way to the first other one.
+            let best = std.u64.MAX
+            let least = std.f64.MAX
+            for (k, other, far) in fans {
+                if other { continue }
+                let gap = angle - far
+                while gap <= 1.0e-9 { gap += 2.0 * std.f64.PI }
+                if gap < least { least = gap; best = k }
+            }
+            if best == std.u64.MAX { continue }
+            out.insert(Spot { facet: i, a, b }, best)
+            out.insert(Spot { facet: best, a: b, b: a }, i)
+        }
+    }
+    out
+}
