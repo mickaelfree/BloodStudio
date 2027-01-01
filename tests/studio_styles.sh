@@ -10,6 +10,7 @@ export PATH="$root/build/tools:$HOME/.blood-studio/bin:$PATH"
 studio="$root/build/studio"
 styles="$root/build/styles"
 here="$root/styles-jeu"
+every="$(cd "$here" && ls -d */style.txt | cut -d/ -f1)"
 test -x "$studio" -a -x "$root/build/bloodstudio-luau" || { echo "build/studio is missing: run make game-tools" >&2; exit 1; }
 bash "$root/studio/styles/build.sh" >/dev/null
 tmp="$(mktemp -d)"
@@ -898,11 +899,11 @@ if test -n "$shots"; then mkdir -p "$shots/pirate/tout"; cp "$tmp"/every/*.png "
 echo "ok   every screen with every kit"
 }
 
-# A table full of things, objects, heroes and pets, in the four styles.
+# A table full of things, objects, heroes and pets, in each style.
 full() {
   local s word g
   printf 'zoom 1\nsize 844 390\nset OpenPanel Echange\nstep 1\nshot pleine\nsize 640 360\nstep 0.5\nshot pleine-petit\nsize 390 844\nstep 0.5\nshot pleine-debout\nsize 1920 1080\nstep 0.5\nshot pleine-grand\n' >"$tmp/Full.film"
-  for s in arene bonbon grimoire pirate; do
+  for s in $every; do
     g="$tmp/Full$s"; "$studio" new "$g" >/dev/null; rm "$g"/play/*
     for word in boutique invocation pets echange; do "$styles" "$g" $s $word >/dev/null || stop "full: $word is not added"; done
     cp "$here/essais/code/Echange.blood" "$g/code/server/EssaiEchange.blood"
@@ -910,14 +911,14 @@ full() {
     grep -q '"problems":\[\]' "$tmp/full.out" || stop "a full table in $s" "$tmp/full.out"
     if test -n "$shots"; then mkdir -p "$shots/$s/echange"; cp "$tmp/full-$s"/*.png "$shots/$s/echange/"; fi
   done
-  echo "ok   a full table in four styles"
+  echo "ok   a full table in each style"
 }
 
 # The page of stretchable pictures of each style: same bytes twice, its places as
 # the script has them, and a screen dressed with it that still answers the same.
 pages() {
   local s d="$tmp/Pages" n
-  for s in arene bonbon grimoire pirate; do
+  for s in $every; do
     "$styles" --page $s "$tmp/$s.png" >"$tmp/$s.rows"; "$styles" --page $s "$tmp/$s.2.png" >/dev/null
     cmp "$tmp/$s.png" "$tmp/$s.2.png" || stop "two pages of $s differ"
     grep '^            Table { Numero' "$here/code/EcranImages.blood" | cmp - "$tmp/$s.rows" || stop "EcranImages.blood does not have the places of the page"
@@ -929,7 +930,7 @@ pages() {
   "$studio" play "$d" >"$tmp/pages.out" || stop "a screen with its page" "$tmp/pages.out"
   "$styles" "$d" --film "$here/essais/Magasin-tailles.film" "$tmp/paged" >"$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
   grep -q '"problems":\[\]' "$tmp/pages.out" || stop "a film with its page" "$tmp/pages.out"
-  echo "ok   the pages of four styles, and a screen dressed with one"
+  echo "ok   the page of each style, and a screen dressed with one"
 }
 # The check of the screens, one game for each style and screen: no fault above
 # "light" on ours. The title of a new game is not ours.
