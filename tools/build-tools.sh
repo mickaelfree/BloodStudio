@@ -36,6 +36,7 @@ apart+=(
   retouches
   rig
   sauve
+  tables
   tuiles
   veille
 )
