@@ -20,7 +20,7 @@ build/studio point games/Mine retour "avant pirate"
 - Annuler puis refaire rend les mêmes octets, pour tous les fichiers du dossier sauf `build/`, les noms qui commencent par un point, les liens, et `studio.ids` (les identités, tenues par `studio/ops`).
 - Ce qu'un éditeur, une main ou Git a écrit n'est jamais écrasé : `undo` et `point retour` refusent (`CONFLICT`), donnent la première ligne des deux versions et l'endroit où l'autre est gardée. Ce travail devient lui-même un événement, « un autre programme ». Pour un repère, `--under` passe outre, et `undo` rend alors ce qui était là.
 - Deux commandes qui ont changé le même texte à des lignes différentes s'annulent l'une sans l'autre. Aux mêmes lignes, c'est refusé, avec qui et quand.
-- Une commande tuée au milieu est remise en arrière par la première commande qui suit, `check` compris, et c'est dit. Ce qu'elle avait écrit reste dans le journal : `redo` le donne.
+- Une commande tuée au milieu n'efface rien : la première commande qui suit, `check` compris, dit quels fichiers ont changé depuis son début, et les laisse. Si on veut le jeu d'avant, `studio undo` ; `redo` redonne ce qui était là.
 - Une seule commande écrit à la fois dans un jeu. Une autre attend son tour, 45 secondes pour `change`, une minute pour les larges, puis `BUSY` avec qui travaille et à quoi.
 - 64 Mio par jeu (`STUDIO_JOURNAL_OCTETS` pour changer). Au-delà, les plus vieux événements sont oubliés et `state` le dit ; le jeu d'aujourd'hui et les repères restent toujours. Un fichier de plus de 64 Mio n'est pas gardé.
 
