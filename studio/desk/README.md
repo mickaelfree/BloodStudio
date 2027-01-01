@@ -181,6 +181,8 @@ Un jeu dans Git reçoit seul ce que les autres publient (`BLOODSTUDIO_SYNC_MS`, 
 
 ### Comparer deux versions
 
+Plus, puis Lenteurs au téléphone (ou Ctrl K, « lenteurs ») : les parties se jouent et se comptent (`studio poids`), puis les causes les plus lourdes sont dites avec leur endroit et leur remède. « Voir la ligne » ouvre le script de la première. Rien n'est mesuré sur un vrai téléphone. Parcours : `exemples/lenteurs.gestes`.
+
 Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, avec la même caméra. Ce qui diffère est entouré des deux côtés et nommé (déplacé, couleur, seulement ici…) ; toucher un nom y mène. La page dit aussi les fichiers différents et la mesure de `studio ways diff`. Les gestes continuent à gauche, et la liste suit. Rien n'est écrit dans l'autre ; s'il change, comparer de nouveau.
 
 ### Modèles, images, films
