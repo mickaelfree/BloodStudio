@@ -37,7 +37,7 @@ Le script tourne et fait autre chose. Idée de selene (MPL-2.0), sans son code. 
 | `muette.couleur` | `Color3.new` avec un nombre écrit plus grand que 1 | 3 | trois entiers de 0 à 255, aucun 1, un au moins passe 10 : `fromRGB` |
 | `muette.taille` | `UDim2.new` à deux nombres | 3 | `(1, 1)` : `fromScale` ; `(200, 50)` : `fromOffset` ; pas `(1, 50)` |
 | `muette.boucle` | `for i = #t, 1 do`, `for i in 10..=1` | 3 | Luau et Blood exact : le pas `-1` |
-| `muette.table` | `t == {}` : toujours faux | 3 | jamais : `next(t)` s'arrête si `t` est vide de valeur |
+| `muette.table` | `t == {}` : toujours faux | 3 | jamais : `next(t)` s'arrête si `t` vaut `nil` |
 | `muette.attente` | `wait`, `spawn`, `delay` | 1 | `wait(n)` et `delay(n, fonction sans paramètre)`, n écrit, au moins 1/30 s |
 | `muette.nom` | nom déconseillé de `references/api.txt` | 1 | seule la casse change : `findFirstChild` → `FindFirstChild` |
 
