@@ -41,7 +41,10 @@ pub fn Store.sheet(s: Store, o: Order, mut strip: Strip, y0: i32, y1: i32, top: 
             for y in y0..y1 { for x in x0..x1 {
                 let at = ((y - top).to_u64() * s.w + x.to_u64()) * s.per
                 let mask: u32 = 0
-                for k in 0..s.per { if !tests || (if nearer { far >= strip.deep[at + k] } else { far <= strip.deep[at + k] }) { mask |= 1u32 << k.to_u32() } }
+                if tests && s.per == 4 {
+                    let old = std.simd.f32x4.load_slice(strip.deep, at)
+                    mask = std.simd.boolx4.bitmask(if nearer { std.simd.f32x4.splat(far) >= old } else { std.simd.f32x4.splat(far) <= old })
+                } else { for k in 0..s.per { if !tests || (if nearer { far >= strip.deep[at + k] } else { far <= strip.deep[at + k] }) { mask |= 1u32 << k.to_u32() } } }
                 if mask == 0 { continue }
                 let (c, seen) = s.wide(o, x, y)
                 if seen { s.put(mut strip, at, mask, c, o.state) }
@@ -53,26 +56,35 @@ pub fn Store.sheet(s: Store, o: Order, mut strip: Strip, y0: i32, y1: i32, top: 
 pub fn Store.copied(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
     let .Some(p) = s.pic(o.tex[0]) else { return }
     let from = p.levels[0]
-    for y in y0.to_u64()..std.num.min(y1.to_u64(), from.h) { for x in x0.to_u64()..std.num.min(x1.to_u64(), from.w) {
-        let at = ((y - top.to_u64()) * s.w + x) * s.per
+    let (first, last) = (x0.to_u64(), std.num.min(x1.to_u64(), from.w))
+    for y in y0.to_u64()..std.num.min(y1.to_u64(), from.h) {
+        let row = (y & ((1u64 << from.shift) - 1)) * from.w
+        let to = (y - top.to_u64()) * s.w
         if o.what == DO_COPY_DEPTH {
-            let d = from.num_at(x, y)
-            for k in 0..s.per { strip.deep[at + k] = d }
+            let deep: [f32] = from.num[y >> from.shift]
+            for x in first..last {
+                let d = deep[(row + x) * from.per]
+                for k in 0..s.per { strip.deep[(to + x) * s.per + k] = d }
+            }
             continue
         }
-        let first = from.ink_at(x, y, 0)
-        if from.per > 1 {
-            let (band, i) = (y >> BAND, ((y & ((1u64 << BAND) - 1)) * from.w + x) * from.per)
-            let same = true
-            for k in 1..from.per { if from.ink[band][i + k] != first { same = false } }
-            if !same {
-                let sum = v4(0.0, 0.0, 0.0, 0.0)
-                for k in 0..from.per { sum = sum.plus(opened(p.kind, from.ink[band][i + k])) }
-                first = packed(p.kind, sum.scaled(1.0 / from.per.to_f32()))
+        let ink: [u32] = from.ink[y >> from.shift]
+        for x in first..last {
+            let i = (row + x) * from.per
+            let one = ink[i]
+            // Most points have one colour in all their samples.
+            if from.per == 4 {
+                let all = std.simd.u32x4.load_slice(ink, i)
+                if !std.simd.boolx4.all(all == std.simd.u32x4.splat(one)) {
+                    let sum = std.simd.f32x4.splat(0.0)
+                    for k in 0u64..4 { sum = sum + s.ink4_plain(p.kind, ink[i + k]) }
+                    let c = std.simd.f32x4.to_array(sum * std.simd.f32x4.splat(0.25))
+                    one = packed(p.kind, v4(c[0], c[1], c[2], c[3]))
+                }
             }
+            for k in 0..s.per { strip.ink[(to + x) * s.per + k] = one }
         }
-        for k in 0..s.per { strip.ink[at + k] = first }
-    } }
+    }
 }
 
 // ------------------------------------------------------- blur of the shadows
@@ -85,41 +97,76 @@ priv fn moments(d: f32) -> V4 {
     v4(a, a * a, b, b * b)
 }
 
+// Eight numbers at a time, in the order of one at a time: the same bytes.
 pub fn Store.across(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
     let .Some(p) = s.pic(o.tex[0]) else { return }
     let from = p.levels[0]
     let side = o.pass[0].to_i32()
-    let reach: i32 = 0
-    while reach < 8 && o.pass[(5 + reach).to_u64()] > 0.0 { reach += 1 }
-    let (left, right) = (std.num.max(x0 - reach, 0), std.num.min(x1 + reach, side))
+    let reach: u64 = 0
+    while reach < 8 && o.pass[5 + reach] > 0.0 { reach += 1 }
+    let weights: [f32] = o.pass[4..5 + reach]
     let empty = moments(1.0)
-    let row = Vec.filled<V4>((right - left).to_u64(), empty)
+    // What the sum gives where nothing throws a shadow.
+    let calm = empty.scaled(weights[0])
+    for i in 1..reach + 1 { calm = calm.plus(empty.plus(empty).scaled(weights[i])) }
+    let (first, wide) = (x0.to_u64(), (x1 - x0).to_u64())
+    let end = std.num.min(x1 + reach.to_i32(), side).to_u64()
+    // The row, and `reach` points more at each end.
+    let row = Vec.filled<f32>((wide + reach * 2) * 4, 0.0)
     for y in y0..y1 {
         let line = ((y & ((1i32 << BAND.to_i32()) - 1)).to_u64()) * from.w
-        let bare = true
-        {
-            let deep: [f32] = from.num[y.to_u64() >> BAND]
-            for x in left..right {
-                let d = deep[line + x.to_u64()]
-                if d != 1.0 { bare = false }
-            }
-            if !bare { for x in left..right { let d = deep[line + x.to_u64()]; row[(x - left).to_u64()] = if d == 1.0 { empty } else { moments(d) } } }
+        let deep: [f32] = from.num[y.to_u64() >> BAND]
+        // The part of the row where something is.
+        let low = if first >= reach { first - reach } else { 0 }
+        let high = end
+        while low < high && deep[line + low] == 1.0 { low += 1 }
+        while high > low && deep[line + high - 1] == 1.0 { high -= 1 }
+        let start = (y - top).to_u64() * s.w + first
+        let rest = if low == high { empty } else { calm }
+        // Points whose sum reads it.
+        let (a, b) = if low == high { (0u64, 0u64) } else { (if low > first + reach { low - reach - first } else { 0 }, std.num.min(high + reach - first, wide)) }
+        for x in 0..a { lay(mut strip.num, start + x, rest) }
+        for x in b..wide { lay(mut strip.num, start + x, rest) }
+        if a >= b { continue }
+        for k in a..b + reach * 2 {
+            // Before the first point and after the last, they stand again.
+            let x = std.num.min(if first + k >= reach { first + k - reach } else { 0 }, end - 1)
+            let d = deep[line + x]
+            lay(mut row, k, if d == 1.0 { empty } else { moments(d) })
         }
-        for x in x0..x1 {
-            let sum = empty
-            if !bare {
-                let last = row.len().to_i32() - 1
-                let at = x - left
-                sum = row[at.to_u64()].scaled(o.pass[4])
-                for i in 1..reach + 1 { sum = sum.plus(row[std.num.min(at + i, last).to_u64()].plus(row[std.num.max(at - i, 0).to_u64()]).scaled(o.pass[(4 + i).to_u64()])) }
-            }
-            let k = ((y - top).to_u64() * s.w + x.to_u64()) * 4
-            strip.num[k] = sum.x
-            strip.num[k + 1] = sum.y
-            strip.num[k + 2] = sum.z
-            strip.num[k + 3] = sum.w
+        let x = a
+        let out = strip.num.slice_mut(start * 4, (start + wide) * 4)
+        while x + 2 <= b {
+            let at = (x + reach) * 4
+            let sum = std.simd.f32x8.load_slice(row, at) * std.simd.f32x8.splat(weights[0])
+            for i in 1..reach + 1 { sum = sum + (std.simd.f32x8.load_slice(row, at + i * 4) + std.simd.f32x8.load_slice(row, at - i * 4)) * std.simd.f32x8.splat(weights[i]) }
+            std.simd.f32x8.store_slice(sum, mut out, x * 4)
+            x += 2
+        }
+        if x < b {
+            let at = x + reach
+            let sum = four(row, at * 4).scaled(weights[0])
+            for i in 1..reach + 1 { sum = sum.plus(four(row, (at + i) * 4).plus(four(row, (at - i) * 4)).scaled(weights[i])) }
+            lay(mut strip.num, start + x, sum)
         }
     }
+}
+
+@inline(always)
+priv fn lay(mut out: Vec<f32>, at: u64, c: V4) {
+    out[at * 4] = c.x
+    out[at * 4 + 1] = c.y
+    out[at * 4 + 2] = c.z
+    out[at * 4 + 3] = c.w
+}
+
+/// How many points are the same as the first, and as the last.
+priv fn calm_ends(line: [f32], at: u64, wide: u64) -> (u64, u64) {
+    let (a, b) = (std.simd.f32x4.load_slice(line, at), std.simd.f32x4.load_slice(line, at + (wide - 1) * 4))
+    let (left, right) = (1u64, 1u64)
+    while left < wide && std.simd.boolx4.all(std.simd.f32x4.load_slice(line, at + left * 4) == a) { left += 1 }
+    while right < wide && std.simd.boolx4.all(std.simd.f32x4.load_slice(line, at + (wide - 1 - right) * 4) == b) { right += 1 }
+    (left, right)
 }
 
 pub fn Store.down(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) {
@@ -127,28 +174,61 @@ pub fn Store.down(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i3
     let from = p.levels[0]
     let (ox, oy) = (o.pass[2].to_i32(), o.pass[3].to_i32())
     let high = o.pass[0] - 0.5
-    // Rows read and their weights: the same for the whole row.
+    let (skip, wide) = ((x0 - ox).to_u64(), (x1 - x0).to_u64())
+    // Rows already looked at.
+    let ends = Vec.new<(u64, u64, u64)>()
+    let reads = Vec.new<(u64, u64, f32)>()
     for y in y0..y1 {
+        // Rows read and their weights: the same for the whole row.
         let middle = (y - oy).to_f32() + 0.5
-        let reads = Vec.new<(u64, f32)>()
-        reads.push(((y - oy).to_u64(), o.pass[16]))
+        reads.clear()
+        reads.push(((y - oy).to_u64(), 0, o.pass[16]))
         for i in 1u64..5 {
             let w = o.pass[16 + i]
             if w <= 0.0 { break }
             for at in [(middle + o.pass[23 + i]).max(0.5).min(high), (middle - o.pass[23 + i]).max(0.5).min(high)] {
                 let a = at - 0.5
                 let t = a - a.floor()
-                reads.push((a.floor().to_u64(), w * (1.0 - t)))
-                if t > 0.0 { reads.push((std.num.min(a.floor().to_u64() + 1, from.h - 1), w * t)) }
+                reads.push((a.floor().to_u64(), 0, w * (1.0 - t)))
+                if t > 0.0 { reads.push((std.num.min(a.floor().to_u64() + 1, from.h - 1), 0, w * t)) }
             }
         }
-        let start = ((y - top).to_u64() * s.w + x0.to_u64()) * 4
-        let count = (x1 - x0).to_u64() * 4
-        for k in start..start + count { strip.num[k] = 0.0 }
-        for (row, w) in reads {
+        // From `a` to `b` the sum changes; before and after it is one number.
+        let (left, right) = (wide, wide)
+        for i in 0u64..reads.len() {
+            let (row, _, w) = reads[i]
             let line: [f32] = from.num[row >> BAND]
-            let at = ((row & ((1u64 << BAND) - 1)) * from.w + (x0 - ox).to_u64()) * 4
-            for k in 0..count { strip.num[start + k] += line[at + k] * w }
+            let at = ((row & ((1u64 << BAND) - 1)) * from.w + skip) * 4
+            reads[i] = (row, at, w)
+            let known = false
+            for (r, a, b) in ends { if r == row { known = true; left = std.num.min(left, a); right = std.num.min(right, b); break } }
+            if !known {
+                let (a, b) = calm_ends(line, at, wide)
+                ends.push((row, a, b))
+                left = std.num.min(left, a)
+                right = std.num.min(right, b)
+            }
+        }
+        let start = (y - top).to_u64() * s.w + x0.to_u64()
+        let (a, b) = (left, std.num.max(left, wide - right))
+        for (begin, stop) in [(0u64, a), (b, wide)] {
+            if begin >= stop { continue }
+            let sum = v4(0.0, 0.0, 0.0, 0.0)
+            for (row, at, w) in reads { sum = sum.plus(four(from.num[row >> BAND], at + begin * 4).scaled(w)) }
+            for x in begin..stop { lay(mut strip.num, start + x, sum) }
+        }
+        let x = a
+        let out = strip.num.slice_mut(start * 4, (start + wide) * 4)
+        while x + 2 <= b {
+            let sum = std.simd.f32x8.splat(0.0)
+            for (row, at, w) in reads { sum = sum + std.simd.f32x8.load_slice(from.num[row >> BAND], at + x * 4) * std.simd.f32x8.splat(w) }
+            std.simd.f32x8.store_slice(sum, mut out, x * 4)
+            x += 2
+        }
+        if x < b {
+            let sum = v4(0.0, 0.0, 0.0, 0.0)
+            for (row, at, w) in reads { sum = sum.plus(four(from.num[row >> BAND], at + x * 4).scaled(w)) }
+            lay(mut strip.num, start + x, sum)
         }
     }
 }
@@ -168,6 +248,27 @@ priv fn Store.opened_rows(s: Store, p: Plate, kind: i32, from: u64, to: u64) -> 
         } else {
             let n: [u32] = p.ink[row]
             for x in start..start + p.w { out.push(s.lit_ink(kind, n[x * p.per])) }
+        }
+    }
+    out
+}
+
+/// The same as plain numbers, four for each point.
+priv fn Store.opened_numbers(s: Store, p: Plate, kind: i32, from: u64, to: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>((to - from) * p.w * 4, 0.0)
+    let at: u64 = 0
+    for y in from..to {
+        let (row, start) = (y >> p.shift, (y & ((1u64 << p.shift) - 1)) * p.w)
+        if kind == 2 {
+            let n: [f32] = p.num[row]
+            for k in 0..p.w { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(n, (start + k) * 4), mut out, at + k * 4) }
+            at += p.w * 4
+            continue
+        }
+        let n: [u32] = p.ink[row]
+        for x in start..start + p.w {
+            std.simd.f32x4.store_slice(s.ink4(kind, n[x * p.per]), mut out, at)
+            at += 4
         }
     }
     out
@@ -213,25 +314,30 @@ pub fn Store.ringed(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: 
         high = std.num.max(high, std.num.max(r.0, r.1) + 1)
         rows.push(r)
     } }
-    let open = s.opened_rows(p, pic.kind, low, high)
+    let open = s.opened_numbers(p, pic.kind, low, high)
     let light = glow && q[3] >= 0.0
-    let sums = Vec.filled<V3>(wide, grey(0.0))
+    let sums = Vec.filled<f32>(wide * 4, 0.0)
+    let four4 = std.simd.f32x4.splat(4.0)
     for y in y0..y1 {
-        for i in 0..wide { sums[i] = grey(0.0) }
+        for i in 0..wide * 4 { sums[i] = 0.0 }
         for k in 0..count {
             let (ya, yb, ty) = rows[(y - y0).to_u64() * count + k]
-            let (a, b) = ((ya - low) * p.w, (yb - low) * p.w)
-            let (above, below): ([V4], [V4]) = (open[a..a + p.w], open[b..b + p.w])
+            let (a, b) = ((ya - low) * p.w * 4, (yb - low) * p.w * 4)
+            let (above, below): ([f32], [f32]) = (open[a..a + p.w * 4], open[b..b + p.w * 4])
             let at: [(u64, u64, f32)] = places[k * wide..(k + 1) * wide]
-            let share = shares[k]
+            let share = std.simd.f32x4.splat(shares[k])
+            let down4 = std.simd.f32x4.splat(ty)
             for i in 0..wide {
                 let (xa, xb, tx) = at[i]
-                let c = above[xa].toward(above[xb], tx).toward(below[xa].toward(below[xb], tx), ty).rgb()
-                sums[i] = sums[i].plus(if glow { if light { lit4(c) } else { c } } else { c.scaled(share) })
+                let t = std.simd.f32x4.splat(tx)
+                let c = blend4(blend4(std.simd.f32x4.load_slice(above, xa * 4), std.simd.f32x4.load_slice(above, xb * 4), t), blend4(std.simd.f32x4.load_slice(below, xa * 4), std.simd.f32x4.load_slice(below, xb * 4), t), down4)
+                let add = if glow { if light { c * c * four4 } else { c } } else { c * share }
+                let old = std.simd.f32x4.load_slice(sums, i * 4)
+                std.simd.f32x4.store_slice(old + add, mut sums, i * 4)
             }
         }
         for i in 0..wide {
-            let sum = sums[i]
+            let sum = three_of(sums, i * 4)
             if glow {
                 sum = sum.scaled(1.0 / 9.0)
                 if light {
@@ -277,6 +383,31 @@ priv fn Store.read_row(s: Store, o: Order, r: Along, x0: i32, x1: i32, y: i32, m
     for (xa, xb, tx) in r.places { out.push(above[xa].toward(above[xb], tx).toward(below[xa].toward(below[xb], tx), t).rgb()) }
 }
 
+// Ten bits of eight points as light, as `lit4` of `opened`.
+@inline(always)
+priv fn ten8(n: simd<u32, 8>, at: u32) -> simd<f32, 8> {
+    let v = std.simd.u32x8.to_f32((n >> std.simd.u32x8.splat(at)) & std.simd.u32x8.splat(1023)) / std.simd.f32x8.splat(1023.0)
+    v * v * std.simd.f32x8.splat(4.0)
+}
+@inline(always)
+priv fn apart(row: [V3], i: u64) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let c = row[i..i + 8]
+    (std.simd.f32x8.from_array([c[0].x, c[1].x, c[2].x, c[3].x, c[4].x, c[5].x, c[6].x, c[7].x]),
+        std.simd.f32x8.from_array([c[0].y, c[1].y, c[2].y, c[3].y, c[4].y, c[5].y, c[6].y, c[7].y]),
+        std.simd.f32x8.from_array([c[0].z, c[1].z, c[2].z, c[3].z, c[4].z, c[5].z, c[6].z, c[7].z]))
+}
+@inline(always)
+priv fn tone8(x: simd<f32, 8>, old: bool) -> simd<f32, 8> {
+    if old { return x * (x * std.simd.f32x8.splat(0.88) + std.simd.f32x8.splat(0.16)) / (x * (x * std.simd.f32x8.splat(0.88) + std.simd.f32x8.splat(1.34)) + std.simd.f32x8.splat(0.028)) * std.simd.f32x8.splat(2.18) }
+    x * (x * std.simd.f32x8.splat(0.3) + std.simd.f32x8.splat(0.4)) / (x * (x * std.simd.f32x8.splat(0.3) + std.simd.f32x8.splat(0.38)) + std.simd.f32x8.splat(0.12))
+}
+@inline(always)
+priv fn byte8(x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>, row: V3, more: f32) -> simd<u32, 8> {
+    let c = x * std.simd.f32x8.splat(row.x) + y * std.simd.f32x8.splat(row.y) + z * std.simd.f32x8.splat(row.z) + std.simd.f32x8.splat(more)
+    let share = std.simd.f32x8.min(std.simd.f32x8.max(c, std.simd.f32x8.splat(0.0)), std.simd.f32x8.splat(1.0))
+    std.simd.f32x8.to_u32(share * std.simd.f32x8.splat(255.0) + std.simd.f32x8.splat(0.5))
+}
+
 /// The last colours, when the picture drawn has the size of the one shown.
 pub fn Store.finished(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0: i32, y1: i32, top: i32) -> bool {
     let q: [f32] = o.pass
@@ -289,12 +420,46 @@ pub fn Store.finished(s: Store, o: Order, mut strip: Strip, x0: i32, x1: i32, y0
     let (row_a, row_b, row_c) = (Vec.new<V3>(), Vec.new<V3>(), Vec.new<V3>())
     let (red, green, blue) = (three_of(q, 4), three_of(q, 8), three_of(q, 12))
     let old = q[0] > 0.5
+    let (first, wide) = (x0.to_u64(), (x1 - x0).to_u64())
+    // Eight points at a time when both pictures hold plain colours.
+    let quick = pic.kind == 7 && p.per == 1 && s.kind == 0 && s.per == 1 && o.state & (MIX | ADD | TIMES) == 0
     for y in y0..y1 {
-        let here = s.opened_rows(p, pic.kind, y.to_u64(), y.to_u64() + 1)
+        let here = if quick { [] } else { s.opened_rows(p, pic.kind, y.to_u64(), y.to_u64() + 1) }
         if halo { s.read_row(o, a, x0, x1, y, mut row_a) }
         if rays { s.read_row(o, b, x0, x1, y, mut row_b) }
         if soft { s.read_row(o, c, x0, x1, y, mut row_c) }
-        for i in 0..(x1 - x0).to_u64() {
+        let done: u64 = 0
+        if quick {
+            let ink: [u32] = p.ink[y.to_u64() >> p.shift]
+            let from = (y.to_u64() & ((1u64 << p.shift) - 1)) * p.w + first
+            let to = (y - top).to_u64() * s.w + first
+            while done + 8 <= wide {
+                let n = std.simd.u32x8.load_slice(ink, from + done)
+                let (ex, ey, ez) = (ten8(n, 0), ten8(n, 10), ten8(n, 20))
+                if halo {
+                    let (ax, ay, az) = apart(row_a, done)
+                    ex = ex + ax; ey = ey + ay; ez = ez + az
+                }
+                if rays {
+                    let (ax, ay, az) = apart(row_b, done)
+                    ex = ex + ax; ey = ey + ay; ez = ez + az
+                }
+                if soft {
+                    let (ax, ay, az) = apart(row_c, done)
+                    let (k, four) = (std.simd.f32x8.splat(q[3]), std.simd.f32x8.splat(4.0))
+                    ex = ex + (ax * ax * four - ex) * k
+                    ey = ey + (ay * ay * four - ey) * k
+                    ez = ez + (az * az * four - ez) * k
+                }
+                let (tx, ty, tz) = (tone8(ex, old), tone8(ey, old), tone8(ez, old))
+                let out = byte8(tx, ty, tz, red, q[7]) | (byte8(tx, ty, tz, green, q[11]) << std.simd.u32x8.splat(8)) | (byte8(tx, ty, tz, blue, q[15]) << std.simd.u32x8.splat(16)) | std.simd.u32x8.splat(0xff00_0000)
+                std.simd.u32x8.store_slice(out, mut strip.ink, to + done)
+                done += 8
+            }
+            // The last ones, one by one.
+            if done < wide { here = s.opened_rows(p, pic.kind, y.to_u64(), y.to_u64() + 1) }
+        }
+        for i in done..wide {
             let e = lit4(here[x0.to_u64() + i].rgb())
             if halo { e = e.plus(row_a[i]) }
             if rays { e = e.plus(row_b[i]) }
@@ -549,18 +714,33 @@ pub fn Store.creases(s: Store, o: Order, x: i32, y: i32, u: f32, v: f32) -> V4 {
     let reach = (4.0 / origin.dot(origin).max(1.0e-8)).max(21.0) * 0.125
     // The four ways are at right angles.
     let (sin, cos) = std.f32.sin_cos((jitter - 0.25) * 1.57079632679)
-    let ways: [[f32; 2]; 4] = [[cos, -sin], [-sin, -cos], [-cos, sin], [sin, cos]]
+    // All four at once; what they give is added one by one, as on a card.
+    let (way_x, way_y) = (std.simd.f32x4.from_array([cos, -sin, -cos, sin]) * std.simd.f32x4.splat(tx), std.simd.f32x4.from_array([-sin, -cos, sin, cos]) * std.simd.f32x4.splat(ty))
     let (left_edge, right_edge, low_edge, high_edge) = (tx * 0.5, 1.0 - tx * 0.5, ty * 0.5, 1.0 - ty * 0.5)
+    let (uu, vv, half, wide4, high4) = (std.simd.f32x4.splat(u), std.simd.f32x4.splat(v), std.simd.f32x4.splat(0.5), std.simd.f32x4.splat(w), std.simd.f32x4.splat(h))
+    let (last_x, last_y) = (plate.w - 1, plate.h - 1)
     let dark: f32 = 0.0
     for i in 0i32..7 {
-        let r = ((jitter - 0.25 + i.to_f32()) * reach).max(std.num.min(i + 1, 2).to_f32())
-        for way in ways {
-            let to = point_at(plate, w, h, (u + way[0] * tx * r).max(left_edge).min(right_edge), (v + way[1] * ty * r).max(low_edge).min(high_edge), hw, hh).minus(origin)
-            let far = to.dot(to)
-            if far >= 16.0 { continue }
-            let c = n.dot(to) / far.max(1.0e-8).sqrt()
-            if c > 0.18 { dark += (1.0 - far * 0.0625) * c.min(1.0) }
+        let r = std.simd.f32x4.splat(((jitter - 0.25 + i.to_f32()) * reach).max(std.num.min(i + 1, 2).to_f32()))
+        let pu = std.simd.f32x4.min(std.simd.f32x4.max(uu + way_x * r, std.simd.f32x4.splat(left_edge)), std.simd.f32x4.splat(right_edge))
+        let pv = std.simd.f32x4.min(std.simd.f32x4.max(vv + way_y * r, std.simd.f32x4.splat(low_edge)), std.simd.f32x4.splat(high_edge))
+        // Never below 0, so cutting is the same as `floor`.
+        let (px, py) = (std.simd.u32x4.to_array(std.simd.f32x4.to_u32(pu * wide4)), std.simd.u32x4.to_array(std.simd.f32x4.to_u32(pv * high4)))
+        let deep: [f32; 4] = [0.0; 4]
+        for k in 0u64..4 {
+            let (x, y) = (std.num.min(px[k].to_u64(), last_x), std.num.min(py[k].to_u64(), last_y))
+            deep[k] = plate.num[y >> plate.shift][((y & ((1u64 << plate.shift) - 1)) * plate.w + x) * 4]
         }
+        let z = std.simd.f32x4.from_array(deep) / std.simd.f32x4.splat(0.002)
+        let (ax, ay, az) = ((pu - half) * z / std.simd.f32x4.splat(hw) - std.simd.f32x4.splat(origin.x), (pv - half) * z / std.simd.f32x4.splat(hh) - std.simd.f32x4.splat(origin.y), std.simd.f32x4.neg(z) - std.simd.f32x4.splat(origin.z))
+        let far = ax * ax + ay * ay + az * az
+        let near = std.simd.boolx4.bitmask(far < std.simd.f32x4.splat(16.0))
+        if near == 0 { continue }
+        let c = (std.simd.f32x4.splat(n.x) * ax + std.simd.f32x4.splat(n.y) * ay + std.simd.f32x4.splat(n.z) * az) / std.simd.f32x4.sqrt(std.simd.f32x4.max(far, std.simd.f32x4.splat(1.0e-8)))
+        let some = near & std.simd.boolx4.bitmask(c > std.simd.f32x4.splat(0.18))
+        if some == 0 { continue }
+        let add = std.simd.f32x4.to_array((std.simd.f32x4.splat(1.0) - far * std.simd.f32x4.splat(0.0625)) * std.simd.f32x4.min(c, std.simd.f32x4.splat(1.0)))
+        for k in 0u32..4 { if some >> k & 1 == 1 { dark += add[k.to_u64()] } }
     }
     v4(1.0 - (dark * 0.04357143119).min(1.0), d, 0.0, 1.0)
 }
@@ -630,7 +810,8 @@ pub fn Store.sky(s: Store, o: Order, x: f32, y: f32) -> V4 {
     let ray = e.ahead.plus(e.right.scaled(x)).plus(e.up.scaled(y))
     let d = ray.unit()
     let c = s.sky_color(o, d, 0.0, e.sky_level(d))
-    if e.stars > 0.5 {
+    // By day, or under the horizon, there is none.
+    if e.stars > 0.5 && d.y > 0.0 && e.fog.w < 0.999 {
         let (across, above) = (ray.plus(e.right.scaled(2.0 / o.at[2].to_f32())).unit().minus(d).length(), ray.plus(e.up.scaled(2.0 / o.at[3].to_f32())).unit().minus(d).length())
         c = c.plus(e.stars_at(d, across.max(above)))
     }

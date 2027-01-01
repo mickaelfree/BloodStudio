@@ -86,7 +86,20 @@ pub struct Facet { x: [f32; 3], y: [f32; 3], z: [f32; 3], w: [f32; 3], row: u32,
 pub struct Share { order: u64, from: u64, to: u64, start: u64, end: u64, facets: Vec<Facet>, heads: Vec<u32>, items: Vec<u32> }
 
 /// One band of the place drawn into, held by one worker.
-pub struct Strip { band: u64, ink: Vec<u32>, num: Vec<f32>, deep: Vec<f32> }
+pub struct Strip { band: u64, ink: Vec<u32>, num: Vec<f32>, deep: Vec<f32>,
+    // For solid surfaces, the triangle each sample shows, its place in `laid`
+    // plus one: colours are only worked out once nothing can hide them.
+    who: Vec<u32>, laid: Vec<Laid>, faces: Vec<Face> }
+
+/// The edges of a triangle on the picture. Each is a x + b y + c, more than 0
+/// inside. Two triangles that share an edge have the same numbers with the
+/// other sign: no gap, no overlap.
+@derive(Copy)
+pub struct Edges { a: [f64; 3], b: [f64; 3], c: [f64; 3], sa: f64, sb: f64, side: f64 }
+
+/// A triangle whose colours wait, and its place in `Strip.faces` plus one.
+@derive(Copy)
+pub struct Laid { order: u64, share: u64, facet: u32, edges: Edges, face: u32 }
 
 /// What workers read.
 pub struct Store {
@@ -495,7 +508,7 @@ pub fn Soft.flush(mut s: Soft) needs { Crew } {
             strips.push(Strip { band: b,
                 ink: if b < taken[0].0.len() { std.mem.replace(mut taken[0].0[b], []) } else { [] },
                 num: if b < taken[0].1.len() { std.mem.replace(mut taken[0].1[b], []) } else { [] },
-                deep: if b < taken[1].1.len() { std.mem.replace(mut taken[1].1[b], []) } else { [] } })
+                deep: if b < taken[1].1.len() { std.mem.replace(mut taken[1].1[b], []) } else { [] }, who: [], laid: [], faces: [] })
         }
         Crew.paint(s.store, mut strips)
         for strip in mut strips {
@@ -661,18 +674,87 @@ pub fn Store.strip(s: Store, mut strip: Strip) {
         let share = s.shares.get_view(i) ?? continue
         let o = s.orders[share.order]
         if o.y0 >= y1 || o.y1 <= y0 { continue }
+        let waits = s.can_wait(o)
+        if !waits { s.settle(mut strip) }
         if o.what >= DO_SKY {
             s.sheet(o, mut strip, std.num.max(o.y0, y0), std.num.min(o.y1, y1), y0)
             continue
         }
         if share.heads.is_empty() { continue }
-        for k in share.heads[strip.band]..share.heads[strip.band + 1] { s.facet(o, share.facets[share.items[k.to_u64()].to_u64()], mut strip, y0, y1) }
+        if waits && strip.who.is_empty() && share.heads[strip.band] < share.heads[strip.band + 1] { strip.who = Vec.filled<u32>(strip.ink.len(), 0) }
+        for k in share.heads[strip.band]..share.heads[strip.band + 1] {
+            let n = share.items[k.to_u64()]
+            s.facet(o, share.facets[n.to_u64()], mut strip, y0, y1, waits, i, n)
+        }
     }
+    s.settle(mut strip)
 }
 
-pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end: i32) {
-    // Each edge as a x + b y + c, more than 0 inside. Two triangles that share
-    // an edge have the same numbers with the other sign: no gap, no overlap.
+/// Solid surfaces hide each other: the last one in front gives the colour.
+priv fn Store.can_wait(s: Store, o: Order) -> bool {
+    o.what is DO_PART | DO_PART_QUICK | DO_SOIL | DO_SOIL_QUICK && s.deep && !(s.kind is 2 | 5 | -1)
+        && o.state & (TEST | WRITE | COLOR) == TEST | WRITE | COLOR && o.state & (MIX | ADD | TIMES | PULL) == 0
+}
+
+/// A point of this object may be empty: a hole in its picture, or one face only.
+priv fn Store.has_holes(s: Store, o: Order, row: u32) -> bool {
+    if o.what is DO_SOIL | DO_SOIL_QUICK { return false }
+    let f: [f32] = s.heaps[o.list].floats
+    let r = row.to_u64() * o.rows
+    f[r + 15] < 0.999 || f[r + 19] > 0.5 || (f[r + 16] + 0.5).to_i32() >> 3 & 7 == 4
+}
+
+/// Work out the colours that wait.
+priv fn Store.settle(s: Store, mut strip: Strip) {
+    if strip.laid.is_empty() { return }
+    let top = strip.band << BAND
+    let at: u64 = 0
+    while at < strip.who.len() {
+        let all: u32 = (1u32 << s.per.to_u32()) - 1
+        let left = all
+        if s.per == 1 { if strip.who[at] == 0 { at += 1; continue } } else {
+            let four = std.simd.u32x4.load_slice(strip.who, at)
+            let none = std.simd.u32x4.splat(0)
+            if std.simd.boolx4.all(four == none) { at += 4; continue }
+        }
+        for k in 0..s.per {
+            let n = strip.who[at + k]
+            if n == 0 || left >> k.to_u32() & 1 == 0 { continue }
+            let mask: u32 = 0
+            for j in k..s.per { if strip.who[at + j] == n { mask |= 1u32 << j.to_u32() } }
+            left &= all ^ mask
+            let l = strip.laid[(n - 1).to_u64()]
+            let o = s.orders[l.order]
+            if l.face == 0 {
+                let share = s.shares.get_view(l.share) ?? continue
+                strip.faces.push(s.face(o, share.facets[l.facet.to_u64()]))
+                l.face = strip.faces.len().to_u32()
+                strip.laid[(n - 1).to_u64()].face = l.face
+            }
+            let point = at / s.per
+            let spot = l.edges.spot((point % s.w).to_i32(), (top + point / s.w).to_i32())
+            let (color, _) = s.shade(o, strip.faces[(l.face - 1).to_u64()], spot)
+            s.put(mut strip, at, mask, color, o.state)
+        }
+        for k in 0..s.per { strip.who[at + k] = 0 }
+        at += s.per
+    }
+    strip.laid.clear()
+    strip.faces.clear()
+}
+
+/// How near each corner the middle of a point is.
+@inline(always)
+pub fn Edges.spot(t: Edges, x: i32, y: i32) -> Spot {
+    let (xc, yc) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let (e0, e1, e2) = (t.a[0] * xc + (t.b[0] * yc + t.c[0]), t.a[1] * xc + (t.b[1] * yc + t.c[1]), t.a[2] * xc + (t.b[2] * yc + t.c[2]))
+    let k = 1.0 / (e0 + e1 + e2)
+    Spot { b: v3((e0 * k).to_f32(), (e1 * k).to_f32(), (e2 * k).to_f32()), px: x, py: y,
+        dx: v3(((t.a[0] - e0 * k * t.sa) * k).to_f32(), ((t.a[1] - e1 * k * t.sa) * k).to_f32(), ((t.a[2] - e2 * k * t.sa) * k).to_f32()),
+        dy: v3(((t.b[0] - e0 * k * t.sb) * k).to_f32(), ((t.b[1] - e1 * k * t.sb) * k).to_f32(), ((t.b[2] - e2 * k * t.sb) * k).to_f32()) }
+}
+
+pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end: i32, waits: bool, from_share: u64, number: u32) {
     let (a, b, c): ([f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [0.0; 3], [0.0; 3])
     for i in 0u64..3 {
         let (j, k) = ((i + 1) % 3, (i + 2) % 3)
@@ -706,9 +788,15 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
     let many = s.per == 4
     let slack: [f64; 3] = [0.0; 3]
     if many { for i in 0u64..3 { slack[i] = (a[i].abs() + b[i].abs()) * 0.3750001 } }
+    // From the middle of a point to its samples, along each edge and in depth.
+    let (sx, sy) = (std.simd.f64x4.from_array(SPOT_X), std.simd.f64x4.from_array(SPOT_Y))
+    let (o0, o1, o2, oz) = (along4(a[0], b[0], sx, sy), along4(a[1], b[1], sx, sy), along4(a[2], b[2], sx, sy), along4(za, zb, sx, sy))
     let owns: [bool; 3] = [false; 3]
     for i in 0u64..3 { owns[i] = a[i] > 0.0 || a[i] == 0.0 && b[i] > 0.0 }
     let held: Option<Face> = .None
+    let edges = Edges { a, b, c, sa, sb, side }
+    let wait = waits && !s.has_holes(o, t.row)
+    let mine: u32 = 0
     let y = std.num.max(t.y0, top)
     let last = std.num.min(t.y1, end - 1)
     while y <= last {
@@ -730,18 +818,17 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
             let mask: u32 = 0
             let deep: [f32; 4] = [0.0; 4]
             if many {
-                let whole = e0 > slack[0] && e1 > slack[1] && e2 > slack[2]
-                for k in 0u64..4 {
-                    let (ox, oy) = (SPOT_X[k], SPOT_Y[k])
-                    if !whole {
-                        let (f0, f1, f2) = (e0 + (a[0] * ox + b[0] * oy), e1 + (a[1] * ox + b[1] * oy), e2 + (a[2] * ox + b[2] * oy))
-                        if !((f0 > 0.0 || f0 == 0.0 && owns[0]) && (f1 > 0.0 || f1 == 0.0 && owns[1]) && (f2 > 0.0 || f2 == 0.0 && owns[2])) { continue }
+                mask = 15
+                if !(e0 > slack[0] && e1 > slack[1] && e2 > slack[2]) { mask = past(e0, o0, owns[0]) & past(e1, o1, owns[1]) & past(e2, o2, owns[2]) }
+                if mask != 0 {
+                    let d4 = std.simd.f64x4.to_array(std.simd.f64x4.splat(z) + oz)
+                    let d = std.simd.f32x4.from_array([d4[0].to_f32(), d4[1].to_f32(), d4[2].to_f32(), d4[3].to_f32()])
+                    if flatten { d = std.simd.f32x4.min(std.simd.f32x4.max(d, std.simd.f32x4.splat(0.0)), std.simd.f32x4.splat(1.0)) } else { mask &= std.simd.boolx4.bitmask(d <= std.simd.f32x4.splat(1.0)) }
+                    if tests {
+                        let (here, old) = (d + std.simd.f32x4.splat(pull), std.simd.f32x4.load_slice(strip.deep, at))
+                        mask &= std.simd.boolx4.bitmask(if nearer { here >= old } else { here <= old })
                     }
-                    let d = (z + (za * ox + zb * oy)).to_f32()
-                    if flatten { d = d.max(0.0).min(1.0) } else if d > 1.0 { continue }
-                    deep[k] = d
-                    if tests { let old = strip.deep[at + k]; if (if nearer { d + pull < old } else { d + pull > old }) { continue } }
-                    mask |= 1u32 << k.to_u32()
+                    deep = std.simd.f32x4.to_array(d)
                 }
             } else if (e0 > 0.0 || e0 == 0.0 && owns[0]) && (e1 > 0.0 || e1 == 0.0 && owns[1]) && (e2 > 0.0 || e2 == 0.0 && owns[2]) {
                 let d = z.to_f32()
@@ -750,18 +837,22 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
                 if d <= 1.0 && !(tests && (if nearer { d + pull < strip.deep[at] } else { d + pull > strip.deep[at] })) { mask = 1 }
             }
             if mask == 0 { x += 1; continue }
+            if wait {
+                if mine == 0 {
+                    strip.laid.push(Laid { order: s.shares[from_share].order, share: from_share, facet: number, edges, face: 0 })
+                    mine = strip.laid.len().to_u32()
+                }
+                for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.who[at + k] = mine; strip.deep[at + k] = deep[k] } }
+                x += 1
+                continue
+            }
             if shades {
                 if held is .None { held = .Some(s.face(o, t)) }
                 if held is .Some(face) {
-                    let sum = e0 + e1 + e2
-                    let k = 1.0 / sum
-                    let p = v3((e0 * k).to_f32(), (e1 * k).to_f32(), (e2 * k).to_f32())
-                    let spot = Spot { b: p, px: x, py: y,
-                        dx: v3(((a[0] - e0 * k * sa) * k).to_f32(), ((a[1] - e1 * k * sa) * k).to_f32(), ((a[2] - e2 * k * sa) * k).to_f32()),
-                        dy: v3(((b[0] - e0 * k * sb) * k).to_f32(), ((b[1] - e1 * k * sb) * k).to_f32(), ((b[2] - e2 * k * sb) * k).to_f32()) }
-                    let (color, seen) = s.shade(o, face, spot)
+                    let (color, seen) = s.shade(o, face, edges.spot(x, y))
                     if !seen { x += 1; continue }
                     if o.what == DO_WHO { strip.ink[at] = t.row + 1 } else if paints { s.put(mut strip, at, mask, color, o.state) }
+                    if waits { for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.who[at + k] = 0 } } }
                 }
             }
             if write { for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.deep[at + k] = deep[k] } } }
@@ -769,6 +860,15 @@ pub fn Store.facet(s: Store, o: Order, t: Facet, mut strip: Strip, top: i32, end
         }
         y += 1
     }
+}
+
+@inline(always)
+priv fn along4(a: f64, b: f64, x: simd<f64, 4>, y: simd<f64, 4>) -> simd<f64, 4> { std.simd.f64x4.splat(a) * x + std.simd.f64x4.splat(b) * y }
+/// Which samples are on the inner side of an edge.
+@inline(always)
+priv fn past(e: f64, more: simd<f64, 4>, owns: bool) -> u32 {
+    let f = std.simd.f64x4.splat(e) + more
+    std.simd.boolx4.bitmask(if owns { f >= std.simd.f64x4.splat(0.0) } else { f > std.simd.f64x4.splat(0.0) })
 }
 
 // ----------------------------------------------------------------- colours
@@ -797,6 +897,7 @@ priv fn blended(c: V4, old: V4, state: i32) -> V4 {
 }
 
 /// Put a colour in the samples of `mask`.
+@inline
 pub fn Store.put(s: Store, mut strip: Strip, at: u64, mask: u32, color: V4, state: i32) {
     let mixed = state & (MIX | ADD | TIMES) != 0
     if s.kind == 2 {
@@ -814,6 +915,7 @@ pub fn Store.put(s: Store, mut strip: Strip, at: u64, mask: u32, color: V4, stat
     if s.kind == 5 { strip.num[at] = color.x; return }
     if !mixed {
         let n = packed(s.kind, color)
+        if s.per == 1 { strip.ink[at] = n; return }
         for k in 0..s.per { if mask >> k.to_u32() & 1 == 1 { strip.ink[at + k] = n } }
         return
     }
@@ -876,7 +978,9 @@ pub fn Store.soft_point(s: Store, p: Plate, kind: i32, u: f32, v: f32, repeat: b
         let (a, b, c, d) = (p.ink_at(xa, ya, 0), p.ink_at(xb, ya, 0), p.ink_at(xa, yb, 0), p.ink_at(xb, yb, 0))
         // Large parts of a picture have one colour.
         if a == b && a == c && a == d { return s.lit_ink(kind, a) }
-        return s.lit_ink(kind, a).toward(s.lit_ink(kind, b), tx).toward(s.lit_ink(kind, c).toward(s.lit_ink(kind, d), tx), ty)
+        let (wx, wy) = (std.simd.f32x4.splat(tx), std.simd.f32x4.splat(ty))
+        let out = std.simd.f32x4.to_array(blend4(blend4(s.ink4(kind, a), s.ink4(kind, b), wx), blend4(s.ink4(kind, c), s.ink4(kind, d), wx), wy))
+        return v4(out[0], out[1], out[2], out[3])
     }
     if kind != 2 { return v4(mix(mix(p.num_at(xa, ya), p.num_at(xb, ya), tx), mix(p.num_at(xa, yb), p.num_at(xb, yb), tx), ty), 0.0, 0.0, 1.0) }
     p.four_at(xa, ya).toward(p.four_at(xb, ya), tx).toward(p.four_at(xa, yb).toward(p.four_at(xb, yb), tx), ty)
@@ -887,6 +991,20 @@ pub fn Store.lit_ink(s: Store, kind: i32, n: u32) -> V4 {
     if kind != 1 { return opened(kind, n) }
     v4(s.light[(n & 255).to_u64()], s.light[(n >> 8 & 255).to_u64()], s.light[(n >> 16 & 255).to_u64()], (n >> 24).to_f32() / 255.0)
 }
+
+@inline(always)
+pub fn Store.ink4(s: Store, kind: i32, n: u32) -> simd<f32, 4> {
+    if kind != 1 && kind != 7 { return bytes4(n) }
+    if kind == 7 {
+        let parts = (std.simd.u32x4.splat(n) >> std.simd.u32x4.from_array([0, 10, 20, 30])) & std.simd.u32x4.from_array([1023, 1023, 1023, 3])
+        return std.simd.u32x4.to_f32(parts) / std.simd.f32x4.from_array([1023.0, 1023.0, 1023.0, 3.0])
+    }
+    std.simd.f32x4.from_array([s.light[(n & 255).to_u64()], s.light[(n >> 8 & 255).to_u64()], s.light[(n >> 16 & 255).to_u64()], (n >> 24).to_f32() / 255.0])
+}
+
+/// The same for a place drawn: bytes stay plain numbers.
+@inline(always)
+pub fn Store.ink4_plain(s: Store, kind: i32, n: u32) -> simd<f32, 4> { if kind == 7 { s.ink4(7, n) } else { bytes4(n) } }
 
 priv const NOTHING: V4 = V4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
 
@@ -1007,7 +1125,17 @@ pub fn Store.volume(s: Store, id: i32, at: V3) -> V4 {
     let first = all[0]
     if all[1] == first && all[2] == first && all[3] == first && all[4] == first && all[5] == first && all[6] == first && all[7] == first { return opened(0, first) }
     let (tx, ty, tz) = (x - fx, y - fy, z - fz)
-    let low = opened(0, all[0]).toward(opened(0, all[1]), tx).toward(opened(0, all[2]).toward(opened(0, all[3]), tx), ty)
-    let high = opened(0, all[4]).toward(opened(0, all[5]), tx).toward(opened(0, all[6]).toward(opened(0, all[7]), tx), ty)
-    low.toward(high, tz)
+    let (wx, wy, wz) = (std.simd.f32x4.splat(tx), std.simd.f32x4.splat(ty), std.simd.f32x4.splat(tz))
+    let low = blend4(blend4(bytes4(all[0]), bytes4(all[1]), wx), blend4(bytes4(all[2]), bytes4(all[3]), wx), wy)
+    let high = blend4(blend4(bytes4(all[4]), bytes4(all[5]), wx), blend4(bytes4(all[6]), bytes4(all[7]), wx), wy)
+    let out = std.simd.f32x4.to_array(blend4(low, high, wz))
+    v4(out[0], out[1], out[2], out[3])
 }
+
+/// The four bytes of a point, each from 0 to 1.
+@inline(always)
+priv fn bytes4(n: u32) -> simd<f32, 4> {
+    std.simd.u32x4.to_f32((std.simd.u32x4.splat(n) >> std.simd.u32x4.from_array([0, 8, 16, 24])) & std.simd.u32x4.splat(255)) / std.simd.f32x4.splat(255.0)
+}
+@inline(always)
+priv fn blend4(a: simd<f32, 4>, b: simd<f32, 4>, t: simd<f32, 4>) -> simd<f32, 4> { a + (b - a) * t }
