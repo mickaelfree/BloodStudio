@@ -60,7 +60,7 @@ terrain archipel
 - **Zones** (simulateur, combat, gestes) : le plancher, l'allée et les bords sont du `Terrain`. Des falaises ferment chaque côté, le relief de la forme choisie continue derrière, et les barrières restent des blocs.
 - **Obby** : le parcours passe 20 studs au-dessus de la mer, entre deux terres. Le départ et l'arrivée sont des rives, chaque étape tient sur un rocher, et l'eau ramène à la dernière étape.
 - **Le changer** : `terrain/Sol.terrain` est une fiche de `studio terrain` comme une autre. Ce qui y est ajouté à la main reste quand la fiche du jeu change. Un nombre qui déplace le sol sous le jeu ne déplace pas les objets : `studio check` dit alors ce qui flotte, et `studio terrain poser` le pose.
-- **Pas encore** : tycoon, course, tir, et un parcours avec un jardin à côté.
+- **Pas encore** : tycoon, course, tir, et un parcours avec un jardin à côté. `studio variant prendre JEU carte` refuse une telle carte : il ne sait marcher que sur des blocs.
 
 ### Le sac et la nuit
 
