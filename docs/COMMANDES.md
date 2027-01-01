@@ -11,7 +11,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
-| `build/studio game` | montre les mots d'une fiche de jeu et les sept genres ; studio game combat : ceux de ce genre et une fiche entière ; studio game aide objet : tout sur un mot | rien |
+| `build/studio game` | montre les mots d'une fiche de jeu et les huit genres ; studio game combat : ceux de ce genre et une fiche entière ; studio game aide objet : tout sur un mot | rien |
 | `build/studio game tests/game/RoyaumeMine.fiche JEU` | fait un jeu entier depuis une fiche : carte, écrans, scripts, et le joue | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio game JEU` | refait le jeu après un changement de sa fiche studio.fiche. D'abord : `changer JEU/studio.fiche` | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio play JEU` | joue les parties d'essai sans Roblox et dit ce qui rate | rien |
