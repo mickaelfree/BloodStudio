@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The index: what the next version will hold, and what the disk looked like.
+namespace git
+
+/// What tells that a file has not moved, without reading it.
+@derive(Copy, Eq)
+pub struct Stamp { ctime: u64, mtime: u64, dev: u32, ino: u32, uid: u32, gid: u32, size: u32 }
+
+priv const NO_STAMP: Stamp = Stamp { ctime: 0, mtime: 0, dev: 0, ino: 0, uid: 0, gid: 0, size: 0 }
+
+/// `trusted` is set by `git update-index --assume-unchanged`.
+pub struct Row { path: str, leaf: Leaf, stamp: Stamp, trusted: bool }
+
+/// `at` is when the index was written, in seconds. `seal` is its own sum, empty without an index.
+pub struct Index { rows: Vec<Row>, at: u64, seal: Vec<u8> }
+
+priv fn read_index(r: Repo) -> Index needs { std.sys.Fs } fails { Stop } {
+    let path = "${r.dir}/index"
+    let x = Index { rows: [], at: 0, seal: [] }
+    let s = look(path)? ?? return x
+    let raw = bytes_of(path)?
+    x.at = (std.num.max(s.modified.ns, 0) / 1_000_000_000).to_u64()
+    if raw.len() < 32 || be32(raw, 0) != 0x44495243 { fail broken("l’index est illisible") }
+    let version = be32(raw, 4)
+    if version != 2 { fail uncovered("a un index de version $version") }
+    let body = raw.len() - 20
+    let sum = id_at(raw, body)
+    if sum != ZERO && sha(raw.view_of()[0..body]) != sum { fail broken("l’index est coupé ou changé") }
+    x.seal = raw.view_of()[body..raw.len()].to_vec()
+    let at: u64 = 12
+    let before = ""
+    for _ in 0..be32(raw, 8) {
+        if at + 62 > body { fail broken("l’index est coupé") }
+        let flags = be16(raw, at + 60)
+        if flags & 0x4000 != 0 { fail uncovered("a des marques spéciales dans son index") }
+        if flags & 0x3000 != 0 { fail stop("busy", "Une fusion n’est pas terminée dans ce dépôt.") }
+        let end = std.bytes.find_byte(raw, at + 62, body, 0)
+        if end >= body { fail broken("l’index est coupé") }
+        let name = std.text.from_utf8_slice(raw.view_of()[at + 62..end]) catch { std.Malformed { .. } => fail uncovered("a un nom de fichier qui n’est pas en UTF-8") }
+        let mode = be32(raw, at + 24)
+        if mode == MODULE { fail uncovered("a des sous-modules") }
+        if !(mode is FILE | PROGRAM | LINK) || (!before.is_empty() && name <= before) { fail broken("l’index est illisible") }
+        for part in name.split("/") { if !safe_part(part) { fail stop("refused", "L’index contient un nom dangereux.") } }
+        let stamp = Stamp { ctime: be64(raw, at), mtime: be64(raw, at + 8), dev: be32(raw, at + 16), ino: be32(raw, at + 20), uid: be32(raw, at + 28), gid: be32(raw, at + 32), size: be32(raw, at + 36) }
+        before = name.clone()
+        x.rows.push(Row { path: name, leaf: Leaf { mode, id: id_at(raw, at + 40) }, stamp, trusted: flags & 0x8000 != 0 })
+        at += (end - at + 8) / 8 * 8
+    }
+    while at + 8 <= body {
+        // A capital letter says that a program may ignore what follows.
+        if raw[at] < 65 || raw[at] > 90 { fail uncovered("a un index partagé ou partiel") }
+        at += 8 + be32(raw, at + 4).to_u64()
+    }
+    if at != body { fail broken("l’index est coupé") }
+    x
+}
+
+priv fn index_bytes(x: Index) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("DIRC")
+    out.push_u32_be(2)
+    out.push_u32_be(x.rows.len().to_u32())
+    for r in x.rows {
+        let start = out.len()
+        out.push_u64_be(r.stamp.ctime)
+        out.push_u64_be(r.stamp.mtime)
+        for n in [r.stamp.dev, r.stamp.ino, r.leaf.mode, r.stamp.uid, r.stamp.gid, r.stamp.size] { out.push_u32_be(n) }
+        r.leaf.id.put(mut out)
+        out.push_u16_be((std.num.min(r.path.len(), 0xfff) | (if r.trusted { 0x8000u64 } else { 0 })).to_u16())
+        out.push_str(r.path)
+        for _ in 0..8 - (out.len() - start) % 8 { out.push_byte(0) }
+    }
+    let sum = sha(out)
+    sum.put(mut out)
+    out
+}
+
+/// Replace the index, in one go. Its lock is held by the caller, and it must
+/// still be the one that was read.
+priv fn write_index(r: Repo, mut eyes: Eyes, mut x: Index) needs { std.sys.Fs, Step } fails { Stop } {
+    if read_index(r)?.seal != x.seal { fail stop("busy", "L’index a changé pendant le travail. Recommencez.") }
+    // A file changed in the very second of its stamp looks unchanged once the
+    // index is younger. Like Git: say a size of zero, so that it is read again.
+    for i in 0..x.rows.len() {
+        if x.rows[i].stamp.mtime >> 32 < x.at || x.rows[i].stamp == NO_STAMP { continue }
+        if !(look("${r.top}/${x.rows[i].path}")? is .Some(s)) || !same_file(stamp_of(r, s), x.rows[i].stamp) { continue }
+        if !(see(r, mut eyes, x.rows[i].path, .Some(x.rows[i].leaf))? is .Leaf { leaf, .. } && leaf == x.rows[i].leaf) { x.rows[i].stamp.size = 0 }
+    }
+    let raw = index_bytes(x)
+    write_own("${r.dir}/bloodstudio.index", raw, 0)?
+    rename("${r.dir}/bloodstudio.index", "${r.dir}/index")?
+    sync_dir(r.dir)?
+    x.seal = raw.view_of()[raw.len() - 20..raw.len()].to_vec()
+}
+
+/// The owner is that of this program: if it is another, Git reads the file once more, no harm.
+priv fn stamp_of(r: Repo, s: std.sys.Stat) -> Stamp {
+    Stamp { ctime: two(s.changed), mtime: two(s.modified), dev: s.dev.to_u32(), ino: s.inode.to_u32(), uid: r.owner.0, gid: r.owner.1, size: s.len.to_u32() }
+}
+
+priv fn same_file(a: Stamp, b: Stamp) -> bool { a == Stamp { uid: a.uid, gid: a.gid, ..b } }
+
+/// Seconds, then what is left of the second.
+priv fn two(t: std.time.Timestamp) -> u64 {
+    let ns = std.num.max(t.ns, 0).to_u64()
+    ((ns / 1_000_000_000) << 32) | (ns % 1_000_000_000)
+}
+
+pub fn Index.find(x: Index, path: str) -> Option<u64> {
+    let (lo, hi) = (0u64, x.rows.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if x.rows[mid].path == path { return .Some(mid) }
+        if x.rows[mid].path < path { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+pub fn Index.leaf(x: Index, path: str) -> Option<Leaf> { if x.find(path) is .Some(i) { .Some(x.rows[i].leaf) } else { .None } }
+
+/// Replace, add and remove rows in one pass. `.None` removes.
+fn Index.merge(mut x: Index, changed: Map<str, Option<Row>>) {
+    let out = [r.clone() for r in x.rows if !changed.contains(r.path)]
+    for path in changed.keys_view() { if changed.get_view(path) is .Some(one) && one is .Some(row) { out.push(row.clone()) } }
+    out.sort_by { (a: Row, b: Row) -> std.Ordering => a.path.cmp(b.path) }
+    x.rows = out
+}
