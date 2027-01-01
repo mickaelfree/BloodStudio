@@ -25,6 +25,7 @@ studio: fetch
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
 	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
 	cd studio && blood build --release ux.main --opt 3 -o "$(BUILD)/bloodstudio-ux"
+	bash studio/styles/build.sh
 	cd studio && blood build --release vfx.main --opt 3 -o "$(BUILD)/bloodstudio-vfx"
 	cd studio && blood build --release anim_cli.main --opt 2 -o "$(BUILD)/bloodstudio-anim"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
@@ -49,6 +50,7 @@ test: game-tools art check
 	bash tests/studio_context.sh
 	bash tests/studio_sons.sh
 	bash tests/studio_ux.sh
+	bash tests/studio_styles.sh
 	bash tests/studio_attaques.sh
 	bash tests/studio_anim.sh
 	bash tests/studio_assets.sh
