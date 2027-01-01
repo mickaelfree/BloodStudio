@@ -106,7 +106,7 @@ Mettre hors de `Peau` ce qui ne doit pas s'étirer : gouttes, bandes, mousse.
 
 ## Essais
 
-`bash tests/studio_styles.sh [DOSSIER]` : environ sept minutes sur quatre cœurs pour les huit styles. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
+`bash tests/studio_styles.sh [DOSSIER]` : environ cinq minutes sur quatre cœurs pour les huit styles. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
 
 Une histoire (`.film`) est une suite d'ordres, expliqués en tête de `studio/styles/film.blood`.
 
