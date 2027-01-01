@@ -55,3 +55,7 @@ ce programme ouvre `bloodstudio-luau` avec les écrans seuls, sans aucun script.
 
 Essais : `tests/studio_boards.sh [DOSSIER]` pour ces écrans, `tests/studio_view.sh [DOSSIER]`, qui garde les captures dans DOSSIER.
 Sans OpenGL sur la machine, il écrit `SKIP` : ce n'est pas un essai réussi.
+
+## Sans carte graphique
+
+Le dessin passe en rapide : pas de rayons du soleil, de profondeur de champ, de halo ni d'ombres portées. `BLOODSTUDIO_VIEW_WHOLE=1` garde l'image entière, plus lente ; `tests/studio_effects.sh` s'en sert.

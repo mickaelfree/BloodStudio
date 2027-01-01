@@ -201,7 +201,7 @@ class PivotTests(unittest.TestCase):
         self.assertEqual(place, [model[i] for i in (1, 3, 5, 9)])
 
     @unittest.skipUnless(os.environ.get("RUSTUDIO") and shutil.which("blood"),
-                         "requires RUSTUDIO and Blood 0.0.26")
+                         "requires RUSTUDIO and Blood 0.0.29")
     def test_rustudio_pivots(self):
         data = pivot_place()
         compare_rustudio_frames(self, data, model_reference(expected(data, None)), INSPECT_PIVOTS)
@@ -245,7 +245,7 @@ class PivotTests(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 expected(pivot_fixture(fault=fault), None)
 
-    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.26")
+    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.29")
     def test_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

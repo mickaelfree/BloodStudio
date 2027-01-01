@@ -4,7 +4,7 @@
 # programs. Nothing here can reach Roblox.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 
 # The makers of places live in tests/, outside studio/, so they need a workspace.
 build="$root/build/render-test"
@@ -14,7 +14,7 @@ rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
 for name in rbxl mesh render vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
 cp -r "$root/tests/render/scenes" "$build/src/scenes"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release render_cli.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
 [[ "${1:-}" != --tools ]] || exit 0

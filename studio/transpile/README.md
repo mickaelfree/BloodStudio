@@ -12,7 +12,7 @@ build/bloodstudio --transpile examples/naval.blood
 
 ## Game scripts (`--transpile-script`)
 
-`transpile.translate_script(source)` accepts a larger Blood 0.0.26 subset for Roblox game code, up to 256 KiB:
+`transpile.translate_script(source)` accepts a larger Blood 0.0.29 subset for Roblox game code, up to 256 KiB:
 
 - functions, `let`, assignment, `if` / `else`, `while`, `for` ranges, `for` over lists, `loop`, `break`, `continue`, `return`
 - `struct` and `enum` values mapped to Luau tables

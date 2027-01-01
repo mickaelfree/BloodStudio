@@ -268,6 +268,26 @@ local input = game:GetService("UserInputService")
 input.InputBegan:Connect(function(key)
 	if key.KeyCode == Enum.KeyCode.X then print("mouse", input:GetMouseLocation()) boom:FireServer() end
 end)
+-- What the camera sees: each key makes an effect, changes it, then removes it.
+local lighting = game:GetService("Lighting")
+local function lens(key, class, values)
+	local made
+	input.InputBegan:Connect(function(pressed)
+		if pressed.KeyCode ~= key then return end
+		if made then made:Destroy() made = nil return end
+		made = Instance.new(class)
+		made.Enabled, made.Parent = false, lighting
+		task.wait(0.1)
+		for name, value in values do made[name] = value end
+		made.Enabled = true
+	end)
+end
+lens(Enum.KeyCode.B, "BlurEffect", { Size = 30 })
+lens(Enum.KeyCode.N, "DepthOfFieldEffect", { FocusDistance = 5, InFocusRadius = 5, FarIntensity = 1, NearIntensity = 0 })
+lens(Enum.KeyCode.M, "SunRaysEffect", { Intensity = 1, Spread = 1 })
+input.InputBegan:Connect(function(key)
+	if key.KeyCode == Enum.KeyCode.C then lighting.ClockTime, lighting.GeographicLatitude = 12, -54 end
+end)
 LUAU
 
 [[ -x "$build/BloodStudio" ]] || { echo "Run make native first" >&2; exit 2; }
@@ -279,6 +299,7 @@ STUDIO_PLAY_PROGRAM="$tmp/play.luau" "$build/studio" play "$tmp/Spell"
   printf 'mouse\tJoueur\t60\t80\nstep\t0.05\nmouse\tJoueur\t600\t300\nstep\t0.05\nmouse\tJoueur\nstep\t0.05\n'
   printf 'key\tJoueur\tX\tdown\nstep\t0.05\n'
   for _ in $(seq 30); do printf 'step\t0.1\n'; done
+  for key in B N M; do printf 'key\tJoueur\t%s\tdown\nstep\t0.1\nstep\t0.1\n' $key; done
 } >"$tmp/orders"
 live "$tmp/orders" >"$tmp/a"
 live "$tmp/orders" >"$tmp/b"
@@ -290,8 +311,10 @@ has 'mouse 600, 300$'
 has 'hit Altar HumanoidRootPart$'
 has 'dummy died$'
 has 'boom over$'
-has '^fx\t\d+\tPointLight\t\d+\tAnchored=true'
-[[ "$(grep -cP '^emit\t' "$tmp/a")" == 2 ]] || { echo "two bursts for an explosion" >&2; exit 1; }
+has '^fx\t\d+\tExplosion\t-1\t.*BlastRadius=6\t.*Position=0 9 -2\tTimeScale=1\tVisible=true$'
+has '^fx\t\d+\tBlurEffect\t-1\tEnabled=true\tSize=30$'
+has '^fx\t\d+\tDepthOfFieldEffect\t-1\tEnabled=true\tFarIntensity=1\tFocusDistance=5\tInFocusRadius=5\tNearIntensity=0$'
+has '^fx\t\d+\tSunRaysEffect\t-1\tEnabled=true\tIntensity=1\tSpread=1$'
 echo "Pointer and explosion lines passed"
 
 mkdir -p "$tmp/home"
@@ -307,5 +330,6 @@ window() { # KIND GAME
   grep "^effects" "$tmp/log"
 }
 window effects "$tmp/Effects"
-window spell "$tmp/Spell"
+# The sun rays and the focus need the whole drawing, even without a card.
+BLOODSTUDIO_VIEW_WHOLE=1 window spell "$tmp/Spell"
 echo "Effects test passed"
