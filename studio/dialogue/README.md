@@ -100,7 +100,7 @@ Après `<<stop>>`, les noms retenus restent : ils sont au joueur, pas à la conv
 
 ## Avant, après
 
-Pour les cent répliques de l'exemple, 219 lignes sont écrites ; l'outil en fait 431 de script. Sans le kit, il fallait en plus le serveur, l'écran et sa manette : 860 lignes.
+Pour les cent répliques de l'exemple, 219 lignes sont écrites ; l'outil en fait 431 de script. Sans le kit, il fallait en plus le serveur, l'écran et sa manette : environ 860 lignes.
 
 ## D'où viennent les idées
 
