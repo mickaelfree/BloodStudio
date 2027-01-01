@@ -17,6 +17,9 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
+| `clients` | des personnes entrent, font la queue et demandent ; on prend, on transforme, on assemble, on sert ; restaurant, hôpital, garage, magasin ou salon ; blocs `Poste_ID`, `Comptoir`, `File_Clients`, `Entree_Clients` |
+| `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
 | `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
@@ -41,7 +44,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc ; net sur tous les écrans, sans sauter d'image |
 | `vehicule` | conduire au clavier, au doigt ou à la manette, le serveur décide ; la tourelle vise, le canon recule, les roues roulent ; pour un modèle de `studio model --place` ou fait de blocs |
 
-Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés et la somme de chaque fichier donné : ne pas changer ses lignes `#`. Pour recevoir les corrections faites depuis : `studio add MonJeu --update`, puis `--write`. Ce que l'auteur a changé reste ; un fichier changé des deux côtés est montré, et `--keep FICHIER` ou `--take FICHIER` décide. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
+Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés et la somme de chaque fichier donné : ne pas changer ses lignes `#`. Pour recevoir les corrections faites depuis : `studio add MonJeu --update`, puis `--write`. Ce que l'auteur a changé reste ; un fichier changé des deux côtés à des lignes différentes garde les deux ; aux mêmes lignes, elles sont montrées, et `--keep FICHIER` ou `--take FICHIER` décide. Les lignes `#=` de `studio.kits` sont les textes d'origine : ne pas les toucher. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
 
 Un script du jeu parle à un kit par son module du serveur ; ses fonctions sont en tête du fichier :
 
@@ -82,3 +85,4 @@ pub fn main() {
 `kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `build/studio proof kits`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
 
 Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`, ou à défaut un enfant caché du ScreenGui nommé `MenuIcon`. Tant qu'un écran a sa tuile, il porte l'attribut `InMenu`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.
+- `nuit` : avec `ennemis`, un attaquant part au plus à 12 secondes de marche de la base, même si `NuitEntree` est plus loin ; laissé 5 secondes sans coup, il reprend sa vie. Qui n'est plus là au matin n'a ni bilan ni récompense.
