@@ -12,11 +12,11 @@ done
 # The test program needs a workspace of its own, outside studio/.
 build="$root/build/cloud-test"
 mkdir -p "$build"
-rm -rf "${build:?}/cloud" "${build:?}/probe"
-cp -r "$root/studio/cloud" "$root/tests/cloud/probe" "$build/"
-rm -rf "$build/cloud/https" "$build/cloud/"*_tests.blood
-sed -i '/test_/d' "$build/cloud/package.blood"
-printf 'Workspace {\n    members: ["probe", "cloud"]\n    toolchain: "0.0.29"\n}\n' > "$build/workspace.blood"
+rm -rf "${build:?}/cloud" "${build:?}/probe" "${build:?}/compte"
+cp -r "$root/studio/cloud" "$root/studio/compte" "$root/tests/cloud/probe" "$build/"
+rm -rf "$build/cloud/https" "$build/cloud/"*_tests.blood "$build/compte/cli" "$build/compte/"*_tests.blood
+sed -i '/test_/d' "$build/cloud/package.blood" "$build/compte/package.blood"
+printf 'Workspace {\n    members: ["probe", "cloud", "compte"]\n    toolchain: "0.0.29"\n}\n' > "$build/workspace.blood"
 (cd "$build" && blood build --release probe.main --opt 2 -o probe-bin >&2)
 
 work="$(mktemp -d)"
@@ -77,7 +77,7 @@ same() { cmp "$2" "$3" >&2 && passed=$((passed + 1)) || { echo "FAIL $1: files d
 P=123456
 
 # Before any request
-check "no key" "fail 0 false Aucune clé Roblox.*ROBLOX_API_KEY." "$(run env -u ROBLOX_API_KEY "$build/probe-bin" latest $P)"
+check "no key" "fail 0 false Aucune clé Roblox.*ROBLOX_API_KEY marche aussi." "$(run env -u ROBLOX_API_KEY "$build/probe-bin" latest $P)"
 check "bad key" "fail 0 false La variable ROBLOX_API_KEY*" "$(run env ROBLOX_API_KEY='a b' "$build/probe-bin" latest $P)"
 check "bad test address" "fail 0 false STUDIO_ROBLOX_URL*" "$(run env STUDIO_ROBLOX_URL=http://example.com "$build/probe-bin" latest $P)"
 check "empty test address" "fail 0 false STUDIO_ROBLOX_URL*" "$(run env STUDIO_ROBLOX_URL= "$build/probe-bin" latest $P)"

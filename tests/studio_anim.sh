@@ -11,8 +11,9 @@ build="$root/build/anim-test"
 [[ ! -L "$build" ]] || { echo "$build must not be a link" >&2; exit 1; }
 rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
-for name in rbxl mesh render anim vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "anim", "anim/cli", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
+for name in rbxl mesh render anim tied vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
+rm -f "$build/src/tied/"*_tests.blood && sed -i '/test_/d' "$build/src/tied/package.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "anim", "anim/cli", "tied", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release anim_cli.main --opt 2 -o ../anim >&2)
 [[ "${1:-}" != --tools ]] || exit 0
