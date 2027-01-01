@@ -121,6 +121,8 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `code-repete` `cadeau-repete` | grave | un code ou un cadeau « une seule fois », repris tout de suite ou au retour |
 | `etape-reculee` `etape-oubliee` | grave | une vieille étape efface les suivantes ; une étape « gardée » renvoie au départ |
 | `objet-fantome` `vente-sans-fin` `arrivee-repayee` `toujours-le-meme` | grave | payé sans rien refaire : un objet déjà pris, une vente de rien, une arrivée sans course, le même endroit quand il en faut trois |
+| `stock-negatif` `limite-depassee` `record-perdu` | grave, moyen | une recette prend ce qu'on n'a pas ; le sac déborde ; un record remplacé par un plus mauvais |
+| `elimine-qui-joue` | grave | éliminé, et l'on gagne encore |
 | `bonus-cumule` `absence-fausse` `attente-sans-fin` | grave | « un seul à la fois » qui s'ajoute ; une absence payée trop ; « reviens dans 20 s » pour toujours |
 | `sauvegarde-ecrasee` `place-jamais-rendue` | grave | partir pendant le chargement efface tout ; ceux qui sont partis gardent leur place |
 | `recompense-volee` `objet-vole` | grave | seul l'écran vérifie : un client menteur a la prime à 0 / 5, ou l'objet jamais payé |
