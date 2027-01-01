@@ -26,15 +26,15 @@ Chacun dit la ligne, ce que fait le jeu, et ce qu'il faut écrire. `api check` r
 
 | Piège | Dit quand |
 | --- | --- |
-| `for side in [-1, 1]` | un seul nom devant une liste écrite là, ou devant une liste dont la valeur est lue (`p.Name`) ; pas si le nom est `i`, `index`, `rang`…, ni si le rang lit la liste |
-| `if p.GetAttribute("Owned_X")` | le jeu écrit 0 dans cet attribut, et n'y écrit que 0 et 1, ou son nom commence par `Owned`, `Has`, `Is`… ; aussi un nombre qui n'est jamais vide : `if humanoid.Health`, `if #list` |
-| `#` sur une table à trous | une valeur vide au milieu, une case vidée par `list[3] = nil`, ou une table rangée par nom |
+| `for side in [-1, 1]` | un seul nom devant une liste écrite là ; devant une liste gardée dans une variable, seulement si la valeur est lue (`p.Name`) ou cherchée par son nom. Pas si le rang est montré ou lit la liste, ni pour une table rangée par joueur ou par nom |
+| `if p.GetAttribute("Owned_X")` | le jeu n'écrit que 0 et 1 dans cet attribut, ou son nom commence par `Owned`, `Has`, `Is`… ; aussi un nombre qui n'est jamais vide : `if humanoid.Health`, `if #list`. Pas quand le test demande seulement si l'attribut est là : il reçoit son premier 0 juste après, ou sa valeur est lue ensuite |
+| `#` sur une table à trous | une valeur vide au milieu, une case vidée par `list[2] = nil` et comptée après, ou une table rangée par nom. Pas pour la dernière case, ni une case remplie de nouveau |
 | `part.Material == "Wood"` | une énumération ou un `BrickColor` comparé à un texte, à un nombre, ou à une autre énumération |
 | une boucle sans fin | `while true` sans sortie ni rien qui attende ; une boucle vide dont la condition ne peut pas changer |
-| `WaitForChild("Nom")` sans durée | le jeu est entier (`studio.game`, sans fichier de Roblox), et ce nom n'est nulle part : script, carte, écran, fichier |
-| une connexion jamais coupée | une écoute d'un service, ajoutée dans un événement qui revient (`PlayerAdded`, `Touched`…), dont la réponse est perdue |
+| `WaitForChild("Nom")` sans durée | le jeu est entier (`studio.game`, sans modèle illisible ni modèle reçu pendant la partie), et aucun mot du jeu ne ressemble à ce nom. Pas sous un personnage |
+| une connexion jamais coupée | une écoute d'un service, ajoutée dans un événement qui revient (`PlayerAdded`, `Touched`…), dont la réponse est perdue. Pas derrière un drapeau levé une seule fois, ni une comparaison ; un drapeau rabaissé ne protège pas |
 
-Un cas qui ressemble et qui est juste n'est pas dit : la liste est dans `traps_tests.blood`.
+Dans le doute, rien n'est dit : une fausse alerte coûte plus cher qu'un piège manqué. Un cas qui ressemble et qui est juste n'est pas dit : la liste est dans `traps_tests.blood`.
 
 ## Ce qu'un objet neuf contient
 
@@ -63,7 +63,7 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 
 - Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 269 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
 - Trente fautes de débutant, écrites avant le code mais par l'auteur de l'outil, qui l'avait déjà lu (`fautes_tests.blood`) : une était vue, les trente le sont ; aucune fausse alerte sur les trente lignes justes. Vingt autres, écrites après et essayées sans rien changer : dix-huit vues. Une de plus depuis.
-- Fausses alertes avec les pièges : aucune sur `games/`, `kits/`, les onze jeux des fiches et 231 dossiers du dépôt ; seuls sont dits la fuite voulue de `tests/robot/jeux/visites` et une page de syntaxe. Témoin extérieur, hors du dépôt : 23 projets Luau publiés, 3732 scripts, 77 189 noms : 13 boucles sans fin dites, toutes voulues par un outil qui bloque les tricheurs.
+- Fausses alertes avec les pièges : aucune sur `games/`, `kits/`, les onze jeux des fiches et 231 dossiers du dépôt ; seule est dite la fuite voulue de `tests/robot/jeux/visites`. Une relecture en avait trouvé cinq formes ; 31 programmes justes écrits ensuite, dont 30 étaient pris pour des fautes, ne le sont plus, et 18 autres, écrits après la correction, n'ont rien donné. Témoin extérieur, hors du dépôt : 23 projets Luau publiés, 3732 scripts, 77 189 noms : 13 boucles sans fin dites, toutes voulues par un outil qui bloque les tricheurs.
 - `studio check` : de 0 à 3 % plus long (médiane de 25 essais sur trois jeux).
 - Fausses alertes avec les valeurs : aucune sur 1266 scripts du dépôt et 36 812 noms, ni sur les sept jeux faits par fiche, ni sur 957 scripts de 64 paquets Luau publiés.
 - Sur les kits : 71 % des valeurs remplacées par une table sont vues, et 76 % des appels vidés de leurs valeurs.
