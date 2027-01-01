@@ -1,6 +1,6 @@
 # Garder une longue réponse
 
-`studio robot`, `ux`, `balance`, `note` et `play --count` répondent toujours la même chose au même jeu. Leur réponse est gardée dans `build/garde/` du jeu, et redonnée tant que rien de ce qui la fait n'a changé. Retirer ce dossier ne change que le temps.
+`studio robot`, `ux`, `poids`, `balance`, `note` et `play --count` répondent toujours la même chose au même jeu. Leur réponse est gardée dans `build/garde/` du jeu, et redonnée tant que rien de ce qui la fait n'a changé. Retirer ce dossier ne change que le temps.
 
 Ce qui compte, par son empreinte :
 
@@ -9,6 +9,7 @@ Ce qui compte, par son empreinte :
 | `robot` | le jeu en un seul programme, toutes les parties et promesses de `play/`, les mots demandés, le robot, la machine Luau |
 | `ux` | ce programme, tous les scripts, la liste des kits, les appareils et les états demandés, `ux`, la machine Luau |
 | `play --count` | le programme de chaque partie, `bloodstudio-vm` |
+| `poids` | le programme de chaque partie et de son compteur, `bloodstudio-vm` |
 | `balance` | tous les fichiers du jeu et des kits, les mots demandés, `balance`, `studio`, la machine Luau |
 | la visite de `note` | ce programme, le nom du visiteur, `note`, la machine Luau |
 
