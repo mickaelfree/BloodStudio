@@ -68,7 +68,7 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 | | mot faux nommé ; même contour et autre contour ; trois essais du véhicule | `models/mistakes told`, `drawings`, `vehicle …` |
 | `studio_assets` | nombres de Rustudio ; vitesse ; clé, pannes, cache, mandataire, unions, jeu inchangé | `assets/numbers`, `speed`, `brought` |
 | `studio_find` | la liste contre les fichiers, licences, une demande par chose | `find/list`, `asks 1-4` |
-| | mots, rien d'inventé, chaque entrée dans un jeu, refus, dépôt de demain, images | `find/words`, `nothing invented`, `mixed`, `kits`, `models`, `refusals`, `tomorrow`, `pictures` |
+| | mots, rien d'inventé, chaque entrée dans un jeu, refus, dépôt de demain, images | `find/words`, `nothing invented`, `mixed`, `kits 1-4`, `models 1-4`, `refusals`, `tomorrow`, `pictures` |
 | `studio_stats` | `blood test stats`, puis un jeu sans place | `stats/tests`, `no place yet` |
 
 Plus sévère qu'avant : une étape que le juge dit « pas encore écrite » est ignorée, donc ratée avec `--strict` ; `studio find` compte aussi ce qu'il compare. `studio_models` refaisait ses deux programmes, l'épreuve prend ceux de `build/` : `studio proof build model_view scultab` d'abord après un changement.
