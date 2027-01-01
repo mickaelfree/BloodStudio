@@ -22,6 +22,9 @@ fail() { echo "studio_anim: $1" >&2; exit 1; }
 
 # Every movement of the kit is good.
 "$build/anim" "$root/kits/mouvements" --all || fail "a movement breaks a rule"
+# The kit plays what anims/ says today.
+"$build/anim" "$root/kits/mouvements" --code "$build/Poses.blood" >/dev/null
+cmp "$build/Poses.blood" "$root/kits/mouvements/code/shared/MouvementsPoses.blood" || fail "MouvementsPoses.blood is old: anim kits/mouvements --code kits/mouvements/code/shared/MouvementsPoses.blood"
 
 # Two drawings are the same, byte for byte, and the two bodies differ.
 for turn in 1 2; do
