@@ -68,6 +68,57 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 - **Un outil à la fois**, dans l'ordre demandé. Pendant ce temps, `ping`, la liste et l'annulation répondent tout de suite. Avec un `progressToken`, une nouvelle par seconde. Deux sessions ne changent pas le même jeu en même temps : chaque dossier nommé par un outil qui écrit est tenu, celui qui reçoit comme celui qui donne.
 - **Un arrêt** du serveur (SIGTERM, SIGINT, SIGHUP) arrête aussi ses programmes. Quand l'entrée se ferme, ce qui était demandé finit d'abord.
 
+## L'ancien serveur Node, outil par outil
+
+Les 40 outils de `agents/`, demandés aux deux serveurs par `parity_tests.blood` : même travail, puis comparaison du fichier écrit, octet pour octet, ou de chaque texte et nombre de la réponse. Un outil que Node aurait en plus ferait échouer le test.
+
+| Node | Ici | État | Détail |
+| --- | --- | --- | --- |
+| `list_workspaces` | `games` | prouvé | Donne tous les jeux du dossier, copies comprises ; `client: une session gardée…` pour un seul |
+| `fork_project` | `copy` | prouvé | Le dossier de la copie se choisit ; `client: une copie est un autre jeu` |
+| `list_scripts` | `files` | prouvé | Tous les fichiers, et non les seuls scripts ; `node_tests.blood` |
+| `read_script` | `read` | prouvé | Même texte, et sa révision |
+| `edit_script` | `edit` | prouvé | Même fichier, octet pour octet ; la révision est demandée |
+| `build_place` | `build` | partiel | Un jeu du studio (`studio.game`) : oui, `client: fiche, jeu, partie…`. **Un projet Rojo (`*.project.json` seul) : non**, `build` le refuse ; Node appelle Rojo |
+| `playtest_place` | `play` | partiel | Une partie de `play/` est jouée et vérifiée ; un projet Rojo seul ne se joue pas ici. Node lance Lune et un contrôle écrit pour JumpLab |
+| `transpile_blood` | `transpile_blood` | prouvé | Mêmes valeurs dans la réponse |
+| `render_photo` | `render_photo` | prouvé | Même PNG, octet pour octet, et l'image est toujours montrée |
+| `ui_devices` | `ui_devices` | prouvé | Mêmes valeurs dans la réponse |
+| `ui_check` | `ui_check` | prouvé | Mêmes valeurs dans la réponse |
+| `ui_preview` | `ui_export` | prouvé | Même SVG avec `ui_export` et `format: "svg"` ; `ui_preview` d'ici montre un PNG |
+| `ui_export` | `ui_export` | prouvé | Même fichier, octet pour octet |
+| `sculta_eval` | `sculta_eval` | prouvé | Mêmes mesures ; l'image est un autre outil, `sculta_draw` |
+| `sculta_import` | `sculta_import` | prouvé | Mêmes valeurs dans la réponse |
+| `sculta_check` | `sculta_check` | prouvé | Mêmes valeurs dans la réponse |
+| `sculta_rig` | `sculta_rig` | prouvé | Même fichier, octet pour octet |
+| `sculta_weights` | `sculta_weights` | prouvé | Mêmes valeurs dans la réponse |
+| `sculta_animate` | `sculta_animate` | prouvé | Même fichier, octet pour octet |
+| `blender_status` | — | pas ici | Demande Blender |
+| `blender_mesh` | — | pas ici | Demande Blender. Pour alléger une forme écrite en Sculta : `model` en fait trois niveaux |
+| `audio_presets` | `audio_presets` | prouvé | Mêmes valeurs dans la réponse |
+| `audio_loudness` | `audio_loudness` | prouvé | Mêmes valeurs dans la réponse |
+| `audio_sfx` | `audio_sfx` | prouvé | Même fichier, octet pour octet |
+| `audio_music` | `audio_music` | prouvé | Même fichier, octet pour octet |
+| `audio_edit` | `audio_edit` | prouvé | Même fichier, octet pour octet |
+| `audio_layer` | `audio_layer` | prouvé | Même fichier, octet pour octet |
+| `audio_export` | `audio_export` | prouvé | Même fichier, octet pour octet |
+| `audio_ai` | — | pas ici | Service payant avec une clé : `build/bloodstudio-audio ai` |
+| `craft_export` | `craft_export` | prouvé | Même fichier, octet pour octet |
+| `thumbs_brief` | `thumbs_brief` | prouvé | Mêmes valeurs dans la réponse |
+| `thumbs_generate` | `thumbs_generate` | prouvé | La demande seulement (`--dry-run`) ; l'envoi payant reste `build/bloodstudio-art thumbs generate --live` |
+| `thumbs_compare` | `thumbs_compare` | prouvé | Mêmes valeurs dans la réponse |
+| `thumbs_critique` | `thumbs_critique` | prouvé | Mêmes valeurs dans la réponse |
+| `vfx_gen` | `vfx_gen` | prouvé | Même fichier, octet pour octet |
+| `vfx_check` | `vfx_check` | prouvé | Mêmes valeurs dans la réponse |
+| `vfx_presets` | `vfx_presets` | prouvé | Mêmes valeurs dans la réponse |
+| `vfx_chain` | `vfx_chain` | prouvé | Même fichier, octet pour octet |
+| `interior_gen` | `interior_gen` | prouvé | Même fichier, octet pour octet |
+| `interior_check` | `interior_check` | prouvé | Mêmes valeurs dans la réponse |
+
+**Avant de retirer Node** : les projets Rojo seuls (`examples/JumpLab`) n'ont pas de chemin en Blood pour `build` et `play`. Le reste de `agents/` n'est pas un outil MCP et n'est pas comparé ici : la page web (`ui.mjs`), la commande `compare`, et le choix `--workspace`, qui est `--only` ici.
+
+Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `document`, `sheet` et `plan`, `text` au lieu de `source`, `out` au lieu de `output`, toujours dans `build/`. Demander un ancien nom répond avec le nouveau.
+
 ## Limites
 
 - Un serveur tué par SIGKILL ne peut pas arrêter le programme en cours : il finit seul.
