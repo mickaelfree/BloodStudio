@@ -12,6 +12,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus |
 | `quotidien` | un cadeau par jour |
+| `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix et bouton pour y aller |
 | `produits` | achats en Robux et passes |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
