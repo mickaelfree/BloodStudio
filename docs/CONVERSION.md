@@ -1,5 +1,7 @@
 # Luau ↔ Blood, dans les deux sens
 
+[Sommaire](../README.md#toutes-les-pages)
+
 But : tous les scripts d'un jeu existant s'écrivent en Blood, sans changer ce que fait le jeu. Contrat commun des agents.
 
 ```
@@ -107,7 +109,7 @@ Le lecteur **refuse** ce que l'arbre ne sait pas dire (attributs `@native`, `con
 
 | Commande | Effet |
 | --- | --- |
-| `studio convert DOSSIER` | Convertit les scripts de `src/` : `Nom.server.luau` → `Nom.server.blood`. Un script refusé reste en Luau et la raison est donnée. |
+| `studio convert DOSSIER` | Pour un jeu reçu de Roblox, qui a un dossier `src/` ; un jeu fait ici est déjà en Blood. Convertit les scripts de `src/` : `Nom.server.luau` → `Nom.server.blood`. Un script refusé reste en Luau et la raison est donnée. |
 | `studio convert DOSSIER --to luau` | Sens inverse. |
 | `studio convert FICHIER` | Écrit la conversion d'un seul fichier sur la sortie standard. |
 

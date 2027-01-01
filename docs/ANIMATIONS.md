@@ -1,16 +1,20 @@
 # Animer un personnage Roblox, en Blood
 
+[Sommaire](../README.md#toutes-les-pages)
+
 But : écrire un mouvement en quelques lignes, le voir tout de suite sur un corps R6 et R15, le jouer dans le jeu. Ni Blender, ni capture vidéo, ni service payant. Les mouvements sont originaux.
 
 ```
 studio anim DOSSIER                   la liste
 studio anim DOSSIER NOM               contrôle le mouvement et dessine 12 moments, de face et de trois quarts
-studio anim DOSSIER NOM --film        une vidéo courte
+studio anim DOSSIER NOM --film        une image animée, build/anims/NOM.png
 studio anim DOSSIER NOM --rbxm        un KeyframeSequence R6 et un R15 à ouvrir dans Roblox Studio
 studio anim DOSSIER --neuf FICHE      un mouvement depuis « geste saluer » ; voir studio/anim/README.md
 studio anim coach DOSSIER/anims/NOM.anim   relit chaque pose : défaut, instant, mesure, quoi changer
 studio anim DOSSIER --planche              une pose par mouvement, en noir
 ```
+
+DOSSIER a un dossier `anims/`. Un jeu neuf n'en a pas : regarder d'abord ceux du studio, `build/studio anim kits/mouvements`, et en copier un. Ajouter le kit `mouvements` à un jeu lui donne ces mouvements, pas leurs fichiers.
 
 Tenir un outil, une poignée, une marche : les mots sont dans `studio/anim/README.md`. `studio anim DOSSIER --suite FICHIER` dessine ce qu'une partie a vraiment montré.
 

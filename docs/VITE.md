@@ -1,5 +1,7 @@
 # Faire avancer un agent beaucoup plus vite
 
+[Sommaire](../README.md#toutes-les-pages)
+
 Mesure sur une vraie session : 63 % du temps d'un agent sert à réfléchir et écrire, 37 % aux outils. Accélérer les outils seuls plafonne à 1,6×. Le gain vient de ce que l'agent **n'a pas à lire** et **n'a pas à écrire**.
 
 ## `studio game FICHE DOSSIER`
@@ -38,6 +40,7 @@ Les réponses donnent d'abord les notes qui les expliquent. `À RELIRE` : la cib
 Copie un morceau de jeu complet, écrit en Blood exact, dans un jeu neuf ou existant. Sans KIT : la liste. Chaque kit de `kits/NOM/` :
 
 ```
+anims/ images/     mouvements et images, pour quelques kits
 kit.txt            une phrase, les kits nécessaires, les réglages importants
 code/              serveur, client, module ; en Blood exact (`//! luau`)
 ui/                écrans
