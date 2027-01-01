@@ -6,7 +6,7 @@ Sans rien savoir coder. Chaque étape a une commande, une chose à regarder et c
 
 ## 1. Préparer la machine
 
-Une seule fois, environ dix minutes. Il faut Ubuntu 24.04 ou un Linux proche.
+Une seule fois, environ dix minutes : 10 min 41 s mesurées pour `make game-tools` dans un dossier neuf, sans aucun cache, sur quatre cœurs (1er janvier 2027). `studio` est prêt après une minute, et fait puis joue un jeu après 1 min 40 s. Il faut Ubuntu 24.04 ou un Linux proche.
 
 ```sh une fois
 git clone https://github.com/mickaelfree/BloodStudio.git
@@ -20,7 +20,9 @@ make game-tools
 
 **Ce qui peut rater :**
 - `blood: command not found` : la ligne `export` est à refaire dans chaque nouveau terminal.
-- `no space left on device` : il faut environ 3 Go libres.
+- `no space left on device` : il faut environ 3 Go libres, dont 1,9 Go pour le cache de Blood (`~/.cache/blood`).
+
+**Où va ce temps :** 1 min 40 s pour `studio` et ce qui joue un jeu, 3 min pour les trente-huit programmes réunis en un seul, 5 min pour les autres, construits un par un. Ce qui le réduirait, par ordre de gain : réunir aussi ceux-là dans le même fichier (`together` dans `tools/build-tools.sh`), garder le cache de Blood d'une machine à l'autre (4 min au lieu de 10 min 41 s, mesuré), ou télécharger une archive déjà construite (`studio pack`).
 
 ## 2. Écrire l'idée
 
