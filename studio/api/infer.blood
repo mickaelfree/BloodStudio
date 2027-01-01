@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The type of each value of a script, when it is sure.
+namespace api
+
+/// An instance of a screen file: its class, its name, the one above plus one.
+pub struct Shown { pub class: u64, pub name: str, pub up: u64 }
+
+/// What the scripts of a game share.
+pub struct Game {
+    /// Every word that may be the name of an object: texts of the scripts, screens, maps.
+    pub names: Set<str>
+    /// Names that a script gives to an object: what is known of them by habit is no longer sure.
+    pub given: Set<str>
+    pub screens: Vec<Shown>
+}
+
+@derive(Copy, Eq) pub enum Step { New, Busy, Done { t: Type } }
+
+pub struct Reader {
+    table: view Table
+    game: view Game
+    tree: view convert.Tree
+    b: view Bound
+    kept: Vec<Step>             // of each variable
+    given_back: Vec<Step>       // of each function
+    /// What the tests around say: variable, type. The last one counts.
+    facts: Vec<(u64, Type)>
+    guarded: u64
+    faults: Vec<Fault>
+    sure: u64                   // names that were looked up
+}
+
+priv fn reader(table: Table, game: Game, tree: convert.Tree, b: Bound) -> Reader {
+    Reader { table, game, tree, b, kept: Vec.filled<Step>(b.vars.len(), .New), given_back: Vec.filled<Step>(b.funcs.len(), .New), facts: [], guarded: 0, faults: [], sure: 0 }
+}
+
+pub fn Reader.class(r: Reader, name: str, exact: bool) -> Type {
+    if r.table.classes.lookup(name) is .Some(c) { object(c, exact) } else { ANY }
+}
+pub fn Reader.any_object(r: Reader) -> Type { object(r.table.root_class, false) }
+pub fn Reader.named(r: Reader, t: Type, name: str) -> bool { t.is_a == .Object && r.table.things[t.id].name == name }
+
+// The text of a node when it is one, or "".
+pub fn Reader.text(r: Reader, n: u64) -> str { if r.tree.nodes[n].kind == .Str { r.tree.nodes[n].text.clone() } else { "" } }
+
+pub fn Reader.annotated(r: Reader, written: str) -> Type {
+    if written.is_empty() { return ANY }
+    for w in r.b.types.items_view() { if written.replace("?", "").replace("{", "").replace("}", "").trim() == w { return ANY } }
+    let t = r.table.type_named(written)
+    // `Material` alone is a type of the game, not the enumeration.
+    if t.is_a == .Item && !written.contains("Enum.") { ANY } else { Type { claimed: true, ..t } }
+}
+
+// ---- Variables and functions ----
+
+// The type of a variable, whatever the place: the tests around do not count.
+pub fn Reader.variable(mut r: Reader, d: u64) -> Type {
+    match r.kept[d] { .Done { t } => return t, .Busy => return ANY, .New => {} }
+    r.kept[d] = .Busy
+    let facts = std.mem.take(mut r.facts)
+    let t = NOTHING
+    for s in r.b.vars[d].sources.clone() {
+        t = r.table.either(t, r.from(s))
+        if t.is_a == .Any { break }
+    }
+    if t.is_a == .Any { t = r.annotated(r.b.vars[d].written) }
+    r.facts = move facts
+    r.kept[d] = .Done { t }
+    t
+}
+
+pub fn Reader.from(mut r: Reader, s: Source) -> Type {
+    match s {
+        .Value { n } => r.type_of(n),
+        .Nth { call, place } => r.result(call, place),
+        .Each { list, place } => r.each(list, place),
+        .Param { func, place } => r.param(func, place),
+        .Unknown => ANY,
+    }
+}
+
+pub fn Reader.each(mut r: Reader, list: u64, place: u64) -> Type {
+    let all = r.tree.nodes[list].kids.clone()
+    if all.len() != 1 || place != 1 { return ANY }
+    let n = all[0]
+    let node = r.tree.nodes[n].clone()
+    if node.kind == .Call && node.kids.len() == 2 {
+        let head = r.tree.nodes[node.kids[0]].clone()
+        if head.kind == .Name && r.b.decl[node.kids[0]] < 0 && (head.text == "ipairs" || head.text == "pairs") { n = node.kids[1] }
+    }
+    let t = r.type_of(n)
+    r.element(t)
+}
+
+pub fn Reader.element(r: Reader, t: Type) -> Type {
+    if t.is_a == .Objects { Type { is_a: .Object, id: t.id, claimed: t.claimed } } else if t.is_a == .Values { Type { is_a: .Value, id: t.id, claimed: t.claimed } } else { ANY }
+}
+
+pub fn Reader.param(mut r: Reader, func: u64, place: u64) -> Type {
+    let f = r.b.funcs[func].clone()
+    if f.loose || (f.calls.is_empty() && f.told.is_empty() && f.answers.is_empty()) { return ANY }
+    let t = NOTHING
+    for call in f.calls {
+        let args = r.tree.nodes[call].kids.clone()
+        let one = NOTHING
+        if place + 1 < args.len() { one = r.type_of(args[place + 1]) } else if args.len() > 1 && r.tree.nodes[args[args.len() - 1]].kind is .Call | .Method | .Varargs { one = ANY }
+        t = r.table.either(t, one)
+        if t.is_a == .Any { return ANY }
+    }
+    for listen in f.told {
+        let event = r.type_of(r.tree.nodes[listen].kids[0])
+        if event.is_a != .Signal || event.id == NO_MEMBER { return ANY }
+        t = r.table.either(t, r.table.type_at(r.table.members[event.id].takes, place))
+        if t.is_a == .Any { return ANY }
+    }
+    for field in f.answers {
+        let node = r.tree.nodes[field].clone()
+        let owner = r.type_of(node.kids[0])
+        if owner.is_a != .Object { return ANY }
+        let m = r.table.member(owner.id, node.text) ?? NO_MEMBER
+        if m == NO_MEMBER || r.table.members[m].role != .Callback { return ANY }
+        t = r.table.either(t, r.table.type_at(r.table.members[m].takes, place))
+        if t.is_a == .Any { return ANY }
+    }
+    t
+}
+
+// What a function of this script gives back at this place.
+pub fn Reader.gives(mut r: Reader, func: u64, place: u64) -> Type {
+    if place == 0 { match r.given_back[func] { .Done { t } => return t, .Busy => return ANY, .New => {} } }
+    if place > 0 && r.given_back[func] is .Busy { return ANY }
+    let before = r.given_back[func]
+    r.given_back[func] = .Busy
+    let facts = std.mem.take(mut r.facts)
+    let t = NOTHING
+    for back in r.b.funcs[func].returns.clone() {
+        // `return a, b`, or a list of them.
+        let all = r.tree.nodes[back].kids.clone()
+        if all.len() == 1 && r.tree.nodes[all[0]].kind == .Exprs { all = r.tree.nodes[all[0]].kids.clone() }
+        let one = NOTHING
+        if place < all.len() { one = r.type_of(all[place]) } else if !all.is_empty() && r.tree.nodes[all[all.len() - 1]].kind is .Call | .Method | .Varargs { one = ANY }
+        t = r.table.either(t, one)
+        if t.is_a == .Any { break }
+    }
+    if t.is_a == .Any && place == 0 { t = r.annotated(r.tree.nodes[r.b.funcs[func].n].text) }
+    r.facts = move facts
+    r.given_back[func] = if place == 0 { .Done { t } } else { before }
+    t
+}
+
+// ---- Values ----
+
+pub fn Reader.type_of(mut r: Reader, n: u64) -> Type {
+    let node = r.tree.nodes[n].clone()
+    match node.kind {
+        .Nil | .False => NOTHING,
+        .Name => r.name(n),
+        .Field => { let t = r.type_of(node.kids[0]); r.inside(t, node.text) },
+        .Index => {
+            let t = r.type_of(node.kids[0])
+            let key = r.text(node.kids[1])
+            if !key.is_empty() { r.inside(t, key) } else { r.element(t) }
+        },
+        .Call | .Method => r.result(n, 0),
+        .Paren => r.type_of(node.kids[0]),
+        .Cast => r.annotated(node.text),
+        .Binary => r.binary(n),
+        .Unary => { if node.text != "-" { return ANY }; let t = r.type_of(node.kids[0]); if t.is_a == .Value { t } else { ANY } },
+        .IfExpr => {
+            let held = r.facts.len()
+            r.learn(node.kids[0], true)
+            let a = r.type_of(node.kids[1])
+            r.facts.truncate(held)
+            r.learn(node.kids[0], false)
+            let b = r.type_of(node.kids[2])
+            r.facts.truncate(held)
+            r.table.either(a, b)
+        },
+        _ => ANY,
+    }
+}
+
+pub fn Reader.name(mut r: Reader, n: u64) -> Type {
+    let d = r.b.decl[n]
+    if d >= 0 {
+        let i = r.facts.len()
+        while i > 0 { i -= 1; if r.facts[i].0 == d.to_u64() { return r.facts[i].1 } }
+        return r.variable(d.to_u64())
+    }
+    let name = r.tree.nodes[n].text.clone()
+    if r.b.globals.contains(name) { return ANY }
+    if name == "game" { return r.class("DataModel", true) }
+    if name == "workspace" { return r.class("Workspace", true) }
+    if name == "script" { return r.class("LuaSourceContainer", false) }
+    if name == "Enum" { return Type { is_a: .Enums } }
+    if r.table.roots.lookup(name) is .Some(id) { return Type { is_a: .Root, id } }
+    ANY
+}
+
+pub fn Reader.value_name(r: Reader, t: Type) -> str { if t.is_a == .Value { r.table.things[t.id].name.clone() } else { "" } }
+
+pub fn Reader.binary(mut r: Reader, n: u64) -> Type {
+    let node = r.tree.nodes[n].clone()
+    if node.text == "and" || node.text == "or" {
+        let a = if node.text == "or" { r.type_of(node.kids[0]) } else { NOTHING }
+        let held = r.facts.len()
+        r.learn(node.kids[0], node.text == "and")
+        let b = r.type_of(node.kids[1])
+        r.facts.truncate(held)
+        return r.table.either(a, b)
+    }
+    if node.text != "+" && node.text != "-" && node.text != "*" && node.text != "/" { return ANY }
+    let (a, b) = (r.type_of(node.kids[0]), r.type_of(node.kids[1]))
+    let (left, right) = (r.value_name(a), r.value_name(b))
+    let vector = left == "Vector3" || left == "Vector2"
+    if node.text == "+" || node.text == "-" { return if vector || left == "UDim2" || left == "UDim" || (left == "CFrame" && right == "Vector3") { a } else { ANY } }
+    if vector { return a }
+    if left == "CFrame" && node.text == "*" && (right == "CFrame" || right == "Vector3") { return b }
+    if r.tree.nodes[node.kids[0]].kind == .Number && (right == "Vector3" || right == "Vector2") && node.text == "*" { return b }
+    ANY
+}
+
+/// The child `name` of an object.
+pub fn Reader.child(r: Reader, of: Type, name: str) -> Type {
+    let any = r.any_object()
+    if r.game.given.contains(name) { return any }
+    if of.is_a == .Object {
+        let class = r.table.things[of.id].name.clone()
+        if class == "DataModel" {
+            if r.table.classes.lookup(name) is .Some(c) { if r.table.things[c].service { return object(c, true) } }
+            return any
+        }
+        if of.screen > 0 || class == "PlayerGui" || class == "StarterGui" {
+            let t = NOTHING
+            for i in 0..r.game.screens.len() {
+                let s = r.game.screens[i]
+                if s.up == of.screen && s.name == name { t = r.table.either(t, Type { is_a: .Object, id: s.class, exact: true, screen: i + 1 }) }
+            }
+            return if t.is_a == .Object { t } else { any }
+        }
+        if class == "Player" && (name == "PlayerGui" || name == "Backpack" || name == "PlayerScripts") { return r.class(name, true) }
+        if class == "StarterPlayer" && (name == "StarterPlayerScripts" || name == "StarterCharacterScripts") { return r.class(name, true) }
+    }
+    // Roblox itself asks for these names.
+    if name == "Humanoid" || name == "Animator" { return r.class(name, true) }
+    if name == "HumanoidRootPart" { return r.class("BasePart", false) }
+    any
+}
+
+// `of.name`, read.
+pub fn Reader.inside(r: Reader, of: Type, name: str) -> Type {
+    match of.is_a {
+        .Object => {
+            if r.table.member(of.id, name) is .Some(m) {
+                let member = r.table.members[m]
+                if member.role == .Event { return Type { is_a: .Signal, id: m } }
+                if member.role != .Property { return ANY }
+                if of.screen > 0 && name == "Parent" {
+                    let up = r.game.screens[of.screen - 1].up
+                    return if up == 0 { r.any_object() } else { Type { is_a: .Object, id: r.game.screens[up - 1].class, exact: true, screen: up } }
+                }
+                return r.table.type_named(member.gives)
+            }
+            if !of.exact && r.table.lower(of.id, name) { return ANY }
+            r.child(of, name)
+        },
+        .Value | .Root => {
+            if r.table.things[of.id].members.lookup(name) is .Some(m) { if r.table.members[m].role == .Property { return r.table.type_named(r.table.members[m].gives) } }
+            ANY
+        },
+        .Enums => if r.table.enum_of.lookup(name) is .Some(e) { Type { is_a: .Enumeration, id: e } } else { ANY },
+        .Enumeration => if r.table.item(of.id, name).is_some() { Type { is_a: .Item, id: of.id } } else { ANY },
+        _ => ANY,
+    }
+}
+
+priv const SERVICES: [str; 4] = ["GetService", "FindService", "getService", "service"]
+priv const BY_CLASS: [str; 2] = ["FindFirstChildOfClass", "FindFirstAncestorOfClass"]
+priv const BY_KIND: [str; 2] = ["FindFirstChildWhichIsA", "FindFirstAncestorWhichIsA"]
+priv const BY_NAME: [str; 5] = ["FindFirstChild", "WaitForChild", "findFirstChild", "FindFirstAncestor", "FindFirstDescendant"]
+
+// What the call `n` gives at this place.
+pub fn Reader.result(mut r: Reader, n: u64, place: u64) -> Type {
+    let node = r.tree.nodes[n].clone()
+    let kids = node.kids.clone()
+    if node.kind == .Method { return r.method(n, place) }
+    if node.kind != .Call { return ANY }
+    let head = r.tree.nodes[kids[0]].clone()
+    if head.kind == .Name {
+        let d = r.b.decl[kids[0]]
+        if d >= 0 { let f = r.b.vars[d.to_u64()].func; return if f >= 0 && !r.b.vars[d.to_u64()].changed { r.gives(f.to_u64(), place) } else { ANY } }
+        return ANY
+    }
+    if head.kind != .Field { return ANY }
+    let of = r.type_of(head.kids[0])
+    if of.is_a != .Root { return ANY }
+    let thing = r.table.things[of.id]
+    if thing.name == "Instance" {
+        if place > 0 { return ANY }
+        if head.text == "fromExisting" && kids.len() > 1 { let t = r.type_of(kids[1]); return if t.is_a == .Object { Type { screen: 0, ..t } } else { ANY } }
+        if head.text != "new" || kids.len() < 2 { return ANY }
+        let name = r.text(kids[1])
+        return if name.is_empty() { r.any_object() } else { r.class(name, true) }
+    }
+    if thing.members.lookup(head.text) is .Some(m) {
+        let member = r.table.members[m]
+        if member.role == .Function && !member.gives.is_empty() { return r.table.type_at(member.gives, place) }
+        // The functions of a type that say nothing make one of this type.
+        if member.role == .Function && place == 0 && thing.family == .Type && thing.name != "SharedTable" && thing.name != "BrickColor" { return Type { is_a: .Value, id: of.id } }
+    }
+    ANY
+}
+
+pub fn Reader.method(mut r: Reader, n: u64, place: u64) -> Type {
+    let node = r.tree.nodes[n].clone()
+    let kids = node.kids.clone()
+    let name = node.text.clone()
+    let of = r.type_of(kids[0])
+    if of.is_a is .Object | .Any {
+        if place == 0 && kids.len() > 1 {
+            let word = r.text(kids[1])
+            if among(BY_CLASS, name) { return r.class(word, true) }
+            if among(BY_KIND, name) { return r.class(word, false) }
+            if among(BY_NAME, name) { return if word.is_empty() || name == "FindFirstAncestor" { r.any_object() } else { r.child(if kids.len() == 2 || name == "WaitForChild" { of } else { ANY }, word) } }
+            if of.is_a == .Object && among(SERVICES, name) { return r.class(word, true) }
+        }
+        if of.is_a == .Any { return ANY }
+        if place == 0 && (name == "Clone" || name == "clone") { return of }
+    }
+    match of.is_a {
+        .Object => if r.table.member(of.id, name) is .Some(m) { if r.table.members[m].role == .Method { return r.table.type_at(r.table.members[m].gives, place) } },
+        .Value => if r.table.things[of.id].members.lookup(name) is .Some(m) { if r.table.members[m].role == .Method { return r.table.type_at(r.table.members[m].gives, place) } },
+        .Signal => {
+            if name == "Wait" && of.id != NO_MEMBER { return r.table.type_at(r.table.members[of.id].takes, place) }
+            if among(LISTENS, name) && place == 0 { return r.table.type_named("RBXScriptConnection") }
+        },
+        _ => {},
+    }
+    ANY
+}
+
+// ---- What a test says ----
+
+// Only for a variable that never changes: the test is then true wherever it is asked.
+pub fn Reader.fixed(r: Reader, n: u64) -> i64 {
+    if r.tree.nodes[n].kind != .Name { return -1 }
+    let d = r.b.decl[n]
+    if d < 0 { return -1 }
+    if r.b.vars[d.to_u64()].changed { -1 } else { d }
+}
+
+pub fn Reader.fact(mut r: Reader, n: u64, t: Type) {
+    let d = r.fixed(n)
+    if d < 0 || t.is_a == .Any { return }
+    let now = r.type_of(n)
+    r.facts.push((d.to_u64(), r.table.narrowed(now, t)))
+}
+
+/// Keep what is known once the condition `n` is true, or false.
+pub fn Reader.learn(mut r: Reader, n: u64, truth: bool) {
+    let node = r.tree.nodes[n].clone()
+    match node.kind {
+        .Paren => r.learn(node.kids[0], truth),
+        .Unary => if node.text == "not" { r.learn(node.kids[0], !truth) },
+        .Method => if truth && node.text == "IsA" && node.kids.len() == 2 { r.fact(node.kids[0], r.class(r.text(node.kids[1]), false)) },
+        .Binary => {
+            if (node.text == "and" && truth) || (node.text == "or" && !truth) { r.learn(node.kids[0], truth); r.learn(node.kids[1], truth); return }
+            if !((node.text == "==" && truth) || (node.text == "~=" && !truth)) { return }
+            let left = r.tree.nodes[node.kids[0]].clone()
+            let word = r.text(node.kids[1])
+            if word.is_empty() { return }
+            if left.kind == .Field && left.text == "ClassName" { r.fact(left.kids[0], r.class(word, true)) }
+            if left.kind == .Call && left.kids.len() == 2 {
+                let head = r.tree.nodes[left.kids[0]].clone()
+                if head.kind != .Name || head.text != "typeof" || r.b.decl[left.kids[0]] >= 0 { return }
+                if word == "Instance" { r.fact(left.kids[1], r.any_object()); return }
+                let t = if r.table.roots.contains(word) { r.table.type_named(word) } else { ANY }
+                // A table, a number: nothing is known any more.
+                let d = r.fixed(left.kids[1])
+                if d >= 0 { r.facts.push((d.to_u64(), t)) }
+            }
+        },
+        _ => {},
+    }
+}
