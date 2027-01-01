@@ -65,4 +65,4 @@ L'origine du modèle est la prise de la main droite. +Y va vers la pointe, +X es
 
 ## Dans le code
 
-`lire` lit la fiche, `familles` `lames` `gardes` `elements` font la forme, `coque` les volumes, `peau` les ombres, `dessin` les images, `ombre` la ressemblance, `serie` la série. Pour une image : `silhouette` puis `zones`, `maille` et `image3d`. Ajouter une lame : une ligne dans `lames_de` et sa forme dans `lames.blood`.
+`lire` lit la fiche, `familles` `lames` `gardes` `elements` font la forme, `coque` les volumes, `peau` les ombres, `dessin` les images, `ombre` la ressemblance, `serie` la série. Pour une image : `silhouette` puis `zones`, `maille` et `image3d`. Ajouter une lame : une ligne dans `lames_de` et sa forme dans `lames.blood`. Le programme est dans `cli/` : `studio perso` se sert aussi du paquet.

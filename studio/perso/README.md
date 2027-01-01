@@ -105,6 +105,8 @@ Une ligne par mot. Onze familles : pattes oiseau poisson dragon slime insecte go
 
 Dans `PetsSettings` : `Creature: "fox"` pour un pet ; `Creatures: Table { Element: "feu" }` à la place de `Pets` pour un œuf entier, chances et gains selon le rang. Trois pareilles deviennent la grande forme.
 
+Le kit `ennemis` les dessine par `Creature: "slime_ombre_2"` dans une ligne de `Kinds`, une fois `exemples/ennemis.patch` appliqué à `EnnemisScreen.blood`. Sans lui, passer par `heros/creatures/`.
+
 Un dessin : fond uni, une seule bête entière. Il est gonflé comme une peluche, avec ses couleurs ; le dos est celui de la face, sans les yeux. Deux pattes vues séparées bougent ; le reste va d'un bloc et ses yeux ne se ferment pas.
 
 Limites : `studio anim` ne connaît que le corps humain ; les bêtes prennent ses calculs et les vagues des fiches `.creature`, dans `gestes.blood`. Le `.glb` et `creatures.rbxm` n'ont jamais été ouverts dans Roblox. Les silhouettes sont comparées entre elles, pas à celles d'autres jeux.
