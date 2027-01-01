@@ -217,3 +217,12 @@ Code 2, `"ok":false`, ni `error`, ni `errors`, `notes` vide, `sol_accessible` 10
 - Le robot au-delà de « jamais atteint ». Il ne lit pas le terrain et le dit : rien n'y a été comparé.
 - Les suites d'épreuves des quatre dossiers n'ont pas été relancées.
 - Rien n'a été ouvert dans Roblox.
+
+## Corrigé depuis, sur cette branche
+
+- **I1, côté robot** : une échelle s'arrête sous une dalle sans trou, et se reprend depuis le dessus (`ground_tests.blood`). Côté `chemins` : pas fait ici.
+- **I6** : sur un palier, `Phare` couvrait le milieu de son lieu ; il est reculé contre le rocher.
+- **I7** : toute carte refusée par `world` a `error` et `corriger`. Les deux fiches citées plaçaient deux lieux qui se touchent.
+- **I8** : `world` écrit `Porte_` ; une carte qui a déjà `Wall_` garde ce nom. Les kits `zones` et `console` lisent les deux. Un jeu fait par une fiche garde `Wall_`.
+- **M1 à M3, côté robot et `world`** : les nombres du corps sont une fois dans `studio/scene/walker.blood`.
+- **M3 était mal jugé** : le robot a raison avec 6,4 studs. Une place qui ne dit rien saute avec `JumpPower` 50, soit 6,37 studs ; 7,2 ne compte que si le jeu choisit `JumpHeight`. C'est `chemins` qui compte trop, avec 7.

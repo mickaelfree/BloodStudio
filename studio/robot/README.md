@@ -282,6 +282,7 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
 - Si le simulateur s'arrête sans donner de raison (la mémoire), le robot dit `jeu-arrete` sans savoir laquelle.
 - Les scripts d'un grand jeu tournent à 5 ou 10 tours par seconde : ce qui n'arrive qu'à 60 n'est pas vu. Au-delà de 2,2 mégaoctets de programme, un seul tour avec la fortune, et au plus trois demandes par RemoteEvent chez le tricheur.
+- Les nombres du corps (marche 1,2 stud, saut 6,4, largeur 2, hauteur 4,5) sont dans `studio/scene/walker.blood`, lus aussi par `studio world`. Une échelle s'arrête sous une dalle qui n'a pas de trou.
 - Le chemin est généreux : saut de 12 studs, coins arrondis. Entre deux murs, il passe si le trou fait deux studs ou plus, où que soit le trou et même en biais. De un à deux studs, il dit que le passage est trop étroit de face : un joueur peut s'y glisser de côté. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).
