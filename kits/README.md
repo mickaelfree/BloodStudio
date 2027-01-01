@@ -43,6 +43,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `tycoon` | un terrain par joueur, à un ou plusieurs étages : boutons, machines qui rapportent et qu'un script peut arrêter, tapis, caisses à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
 | `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
 | `course` | grille `Grille_ID`, portes `Porte_ID_N`, tours, médailles, `Turbo_`, et le meilleur temps de chaque joueur |
+| `garage` | un véhicule par joueur sur les circuits du kit `course` : sa place sur la grille, freins serrés jusqu'au départ, retour à la dernière porte hors de la route ; en acheter d'autres, choisir, améliorer par la boutique ; le serveur ne compte une porte qu'à qui la passe en conduisant |
 | `echange` | deux joueurs échangent pets et monnaie ; chacun confirme deux fois, rien n'est perdu ni doublé |
 | `equipes` | équipes équilibrées, couleurs, points et manches, changement contrôlé |
 | `tutoriel` | quelques étapes au premier passage, avec une flèche, jamais revues ensuite |
@@ -128,6 +129,7 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `donjon` | -30..-25, 20..94 ; -32..-30, 86..94 ; -56..-32, 86..112 |
 | `ennemis` | 32..72, 12..52 |
 | `evenements` | -13..13, 5..7 ; -1..1, -11..-9 |
+| `garage` | 80..140, 40..53 ; 80..140, -53..-40 ; 140..159, -53..53 |
 | `lieux` | 18..30, 8..14 ; 400..460, -30..70 |
 | `maison` | -39..-32, 14..20 ; -39..-31, 20..60 ; -123..-32, 44..84 |
 | `manches` | 32..54, -12..-6 ; 46..54, -62..-12 ; 48..92, -102..-62 ; -48..168, -260..-160 |
