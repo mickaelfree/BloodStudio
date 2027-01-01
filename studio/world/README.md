@@ -105,6 +105,8 @@ Ces trois mots écrivent des blocs à tout angle (`angle RX RY 0` dans le `.scen
 | `code/client/Ambiance.blood` | lumière, ciel et brume du monde, et celles d'un lieu quand on y entre (`ambiance Mine grotte`) |
 | `monde.world`, `monde.made` | la fiche, et l'empreinte de ce qui a été écrit |
 
+Une carte refusée dit pourquoi : `error` donne la première chose à changer et où, `corriger` les donne toutes avec leur place.
+
 Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nommé dans `gardes`. Une carte qui échoue à sa preuve n'est pas écrite. Même fiche, mêmes octets.
 
 ## Pour un autre outil
@@ -122,7 +124,7 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 
 Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 
-- **Trajets** : du départ à chaque lieu, à pied, sans sauter (un stud au plus par pas), pour un corps entier de deux studs : le même sol que `studio robot`, comparé endroit par endroit par `walk_tests.blood`.
+- **Trajets** : du départ à chaque lieu, à pied, sans sauter (une marche de 1,2 stud au plus), pour un corps entier de deux studs : le même sol que `studio robot`, comparé endroit par endroit par `walk_tests.blood`.
 - **Sol accessible** : avec les limites de `studio robot` (saut de 6,4 studs), toute la terre est atteinte. On peut aussi repartir de partout.
 - **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exceptions voulues : les `Ilot`, posés loin pour être vus, et les `Saut` d'un parcours.
 - **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
