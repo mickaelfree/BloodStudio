@@ -30,7 +30,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
 | `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
-| `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0 ou 1. |
+| `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0, 1, ou 2 pour une liste que la molette fait défiler. |
 | `mark ID DESSUS R V B PART R V B PART PIECE…` / `unmark ID` | `Highlight` : voir `studio/render/README.md`. Une PIECE `@NOM` est tout le personnage de ce joueur, dessiné par la fenêtre. |
 | `effect ID CLASSE PIECE REPERE PIECE2 REPERE2 [NOM TYPE TEXTE]…` / `uneffect ID` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. |
 | `burst ID N` / `clean ID` | `Emit(N)` et `Clear()`. |
