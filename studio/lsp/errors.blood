@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is wrong before the game is played. An error is said only when it is proved: the
+// counts on every kit and every game are in README.md.
+namespace lsp
+
+/// `level`: 1 stops the script, 2 is a slip that is very likely, 4 is only said in grey.
+pub struct Wrong { pub from: u64, pub to: u64, pub level: u64, pub code: str, pub why: str, pub near: str }
+
+// Names that a script has without asking, and that the table does not list.
+priv const BORN: str = " game workspace script Enum _G shared _VERSION plugin self Game Workspace "
+
+pub fn Session.errors(mut s: Session, f: u64) -> Vec<Wrong> {
+    s.ready(f)
+    s.asking = f
+    if s.files[f].other { return [] }
+    let bad = s.broken(f)
+    if bad is .Some(one) { return [one.clone()] }
+    let out = Vec.new<Wrong>()
+    for n in 0..s.files[f].tree.nodes.len() {
+        let node = s.at(f, n)
+        match node.kind {
+            .Name => s.unknown_name(f, n, node, mut out)
+            .Field | .Method => s.unknown_field(f, n, node, mut out)
+            .Binary | .Compound => s.wrong_sum(f, node, mut out)
+            .Call => s.wrong_call(f, node, mut out)
+            _ => {}
+        }
+    }
+    s.roblox(f, mut out)
+    s.unused(f, mut out)
+    out.sort_by({ a, b => a.from.cmp(b.from) })
+    out
+}
+
+fn wrong(from: u64, to: u64, code: str, why: str, near: str) -> Wrong { Wrong { from, to, level: 1, code: code.clone(), why: why.clone(), near: near.clone() } }
+
+/// Does the file read? `convert` is the judge; this reader only says where.
+pub fn Session.broken(mut s: Session, f: u64) -> Option<Wrong> {
+    s.ready(f)
+    let (src, blood) = (s.files[f].src.clone(), s.files[f].tree.blood)
+    let (line, reason) = try { let _ = if blood { convert.read_blood(src)? } else { convert.read_luau_to_run(src)? }; return .None } catch { convert.Refused { line, reason } => (line, reason) }
+    let n = std.num.max(line, 1)
+    let (at, k) = (0u64, 1u64)
+    while k < n && at < src.len() { at = std.num.min(line_end(src, at) + 1, src.len()); k += 1 }
+    // What is missing at the end of a line is only noticed at the next word.
+    for one in s.files[f].tree.odd {
+        let after = line_end(src, one.from)
+        if line_number(src, one.from) == n || after < at && src[after..at].trim().is_empty() { return .Some(wrong(one.from, one.to, "syntaxe", reason, "")) }
+    }
+    let end = line_end(src, at)
+    while at < end && src.byte(at) <= 32 { at += 1 }
+    .Some(wrong(at, end, "syntaxe", reason, ""))
+}
+
+fn Session.unknown_name(mut s: Session, f: u64, n: u64, node: Node, mut out: Vec<Wrong>) {
+    if node.text.is_empty() || s.files[f].scope.decl[n] >= 0 || s.files[f].scope.globals.contains(node.text) { return }
+    if s.table.globals.contains(node.text) || s.table.roots.contains(node.text) || BORN.contains(" ${node.text} ") { return }
+    // A script that changes its own names may have any; a `.spec` takes those of its test runner.
+    if s.files[f].src.contains("fenv") || s.files[f].path.contains(".spec.") { return }
+    let all = Vec.new<str>()
+    for d in s.seen_at(f, node.at) { all.push(s.files[f].scope.vars[d].name.clone()) }
+    for g in s.table.globals.keys_view() { all.push(g.clone()) }
+    for g in s.table.roots.keys_view() { all.push(g.clone()) }
+    for g in ["game", "workspace", "script"] { all.push(g.clone()) }
+    let near = api.nearest(node.text, all)
+    let module = s.modules.contains(node.text)
+    // Written above its declaration, a name is a global that nobody fills.
+    let after = NONE
+    for v in s.files[f].scope.vars { if v.name == node.text && v.from > node.at && (after == NONE || v.from < after) { after = v.from } }
+    if after != NONE { near = "" }
+    let more = if after != NONE { " avant la ligne ${line_number(s.files[f].src, after)} : ici il vaut toujours nil" } else if module { " ; le module ${node.text} existe : il manque son require" } else if near.is_empty() { "" } else { " : $near ?" }
+    out.push(wrong(node.at, node.end, "nom inconnu", "« ${node.text} » n'est déclaré nulle part$more", if module { "" } else { near }))
+}
+
+// Field names that are written on something not known here, in the whole game.
+fn Session.strays(mut s: Session) -> bool {
+    if s.stray.is_some() { return true }
+    let out = Set.new<str>()
+    for f in 0..s.files.len() {
+        s.ready(f)
+        for w in s.files[f].scope.writes { if w.owner == NONE { out.insert(w.field.clone()) } }
+    }
+    s.stray = .Some(out)
+    // `Kit[name] = …` from another file: this table may have any name.
+    for f in 0..s.files.len() {
+        for n in s.files[f].scope.blind.clone() {
+            let t = s.type_of(f, n)
+            if t.is == .Tab { s.files[t.file].scope.open.insert(t.id) }
+        }
+    }
+    true
+}
+fn Session.is_stray(s: Session, name: str) -> bool { if s.stray is .Some(all) { all.contains(name) } else { true } }
+
+// Every name of this table is known.
+fn Session.closed(s: Session, t: Type) -> bool { t.is == .Tab && t.sure && !s.files[t.file].scope.open.contains(t.id) && !s.files[t.file].scope.metas.contains(t.id) }
+
+fn Session.unknown_field(mut s: Session, f: u64, n: u64, node: Node, mut out: Vec<Wrong>) {
+    let of = s.type_of(f, node.kids[0])
+    if !of.sure || node.text.is_empty() { return }
+    let name = node.text.clone()
+    let up = if node.up == NONE { convert.Kind.Block } else { s.at(f, node.up).kind }
+    let called = node.kind == .Method || up == .Call && s.at(f, node.up).kids[0] == n
+    let owner = s.class_name(of)
+    match of.is {
+        .Enums => if !s.table.enum_of.contains(name) && !s.table.unlisted.contains(name) { let near = api.nearest(name, [e.name.clone() for e in s.table.enums]); out.push(wrong(node.at, node.end, "énumération", "Enum.$name n'existe pas${asked(near)}", near)) }
+        .Enum => {
+            let whole = s.table.enums[of.id].name.clone()
+            if s.table.item(of.id, name).is_some() || s.table.renamed.contains("$whole.$name") || (name is "GetEnumItems" | "FromName" | "FromValue") { return }
+            let near = api.nearest(name, [i.name.clone() for i in s.table.enums[of.id].items])
+            out.push(wrong(node.at, node.end, "énumération", "Enum.$whole.$name n'existe pas${asked(near)}", near))
+        }
+        .Root | .Value => {
+            if s.table.things[of.id].members.contains(name) || s.table.is_forgotten(of.id, true, name) || s.table.classes.contains(owner) { return }
+            let near = api.nearest(name, s.table.names(of.id, .None))
+            out.push(wrong(node.at, node.end, "nom inconnu", "$owner n'a pas « $name »${asked(near)}", near))
+        }
+        .Signal => if node.kind == .Method && !(name is "Connect" | "Once" | "Wait" | "ConnectParallel" | "connect" | "wait") { out.push(wrong(node.at, node.end, "nom inconnu", "un événement n'a pas « $name » : Connect, Once ou Wait", "Connect")) }
+        .Object => {
+            // A name that is read may be a child: only what is called, or written, is sure.
+            let written = s.is_target(f, n)
+            if !called && !written || s.table.member(of.id, name).is_some() || !of.exact && s.table.lower(of.id, name) || s.table.is_forgotten(of.id, of.exact, name) { return }
+            let near = api.nearest(name, s.table.names(of.id, .None))
+            out.push(wrong(node.at, node.end, "nom inconnu", "$owner n'a pas « $name »${asked(near)}", near))
+        }
+        .Tab => {
+            if s.is_target(f, n) || !s.closed(of) { return }
+            let _ = s.strays()
+            if s.is_stray(name) || !s.closed(of) { return }
+            let names = Vec.new<str>()
+            for m in s.fields(of, 0) { if m.name == name { return }; names.push(m.name.clone()) }
+            let near = api.nearest(name, names)
+            let holder = s.files[f].src[s.at(f, node.kids[0]).from..s.at(f, node.kids[0]).to].clone()
+            // A field that is only read may be missing on purpose: `Settings.Title or "…"`.
+            if called { if !s.asked_first(f, name) { out.push(wrong(node.at, node.end, "nom inconnu", "$holder n'a pas de fonction « $name »${asked(near)}", near)) } } else if api.slip(name, near) && !s.asked_first(f, name) { out.push(Wrong { level: 2, ..wrong(node.at, node.end, "nom inconnu", "$holder n'a pas « $name »${asked(near)}", near) }) }
+        }
+        _ => {}
+    }
+}
+fn asked(near: str) -> str { if near.is_empty() { "" } else { " : $near ?" } }
+
+fn Session.is_target(s: Session, f: u64, n: u64) -> bool {
+    let up = s.files[f].tree.nodes[n].up
+    if up == NONE { return false }
+    let one = s.files[f].tree.nodes[up]
+    if one.kind is .Fn | .Compound { return one.kids[0] == n }
+    if one.kind != .Exprs || one.up == NONE { return false }
+    let set = s.files[f].tree.nodes[one.up]
+    set.kind == .Assign && set.kids[0] == up
+}
+
+// Does this script ask somewhere if this field is there?
+fn Session.asked_first(s: Session, f: u64, name: str) -> bool {
+    for one in s.files[f].tree.nodes {
+        if !(one.kind is .Field | .Index) || one.up == NONE { continue }
+        let up = s.files[f].tree.nodes[one.up]
+        let here = if one.kind == .Field { one.text == name } else { let k = s.files[f].tree.nodes[one.kids[1]]; k.kind == .Str && k.text == name }
+        if here && (up.kind is .If | .IfExpr | .Unary | .Binary | .While | .Local) { return true }
+        if here && up.kind == .Exprs { return true }
+    }
+    false
+}
+
+// A value that an other script may have changed is not sure.
+fn Session.proved(mut s: Session, f: u64, n: u64) -> Type {
+    let t = s.type_of(f, n)
+    if !t.sure || t.opt && t.is != .Nil { return ANY }
+    let k = s.files[f].tree.inner(n)
+    let node = s.at(f, k)
+    // `if handler == nil then return end`: the script knows that it may be empty.
+    if t.is == .Nil && node.kind == .Name && s.tested(f, k) { return ANY }
+    if node.kind is .Call | .Method {
+        let head = if node.kind == .Method { node.clone() } else { s.at(f, node.kids[0]) }
+        if head.kind is .Method | .Field { let _ = s.strays(); let of = s.type_of(f, head.kids[0]); if (of.is is .Tab | .Many | .Rec) && s.is_stray(head.text) { return ANY } }
+        // What gives nothing may still be a function that somebody else fills.
+        if t.is == .Nil { return ANY }
+    }
+    t
+}
+
+fn Session.tested(s: Session, f: u64, n: u64) -> bool {
+    let d = s.files[f].scope.decl[n]
+    for i in 0..s.files[f].tree.nodes.len() {
+        let one = s.files[f].tree.nodes[i]
+        if one.kind != .Name || s.files[f].scope.decl[i] != d || one.up == NONE { continue }
+        let up = s.files[f].tree.nodes[one.up]
+        if (up.kind is .If | .IfExpr | .While | .Repeat) && up.kids.contains(i) || up.kind == .Unary && up.text == "not" || up.kind == .Binary && (up.text is "==" | "~=" | "and" | "or") { return true }
+    }
+    false
+}
+
+fn Session.spoken(mut s: Session, t: Type) -> str {
+    match t.is { .Nil => "nil", .Bool => "un booléen", .Num => "un nombre", .Str => "un texte", .Fn | .Api => "une fonction", .Tab => "une table", .Object => "un ${s.class_name(t)}", _ => s.show(t, 2) }
+}
+
+fn Session.wrong_sum(mut s: Session, f: u64, node: Node, mut out: Vec<Wrong>) {
+    let sign = node.text.clone()
+    if sign is "and" | "or" | "==" | "~=" { return }
+    let (a, b) = (s.proved(f, node.kids[0]), s.proved(f, node.kids[1]))
+    let (x, y) = (s.at(f, node.kids[0]), s.at(f, node.kids[1]))
+    if sign is "<" | ">" | "<=" | ">=" {
+        // Two values of the same kind: numbers, or texts.
+        if (a.is == .Num && b.is == .Str) || (a.is == .Str && b.is == .Num) { let (p, q) = (s.spoken(a), s.spoken(b)); out.push(wrong(node.from, node.to, "mauvais type", "$p ne se compare pas à $q avec $sign : tonumber(…) d'abord", "")) }
+        return
+    }
+    for (t, one) in [(a, x), (b, y)] {
+        let never = match t.is {
+            .Nil | .Bool | .Fn | .Api | .Object => true
+            .Tab => s.closed(t)
+            _ => false
+        }
+        if !never { continue }
+        let what = s.spoken(t)
+        out.push(wrong(one.from, one.to, "mauvais type", if sign == ".." { "$what ne se colle pas à un texte : tostring(…) d'abord" } else { "$what ne se calcule pas avec $sign" }, ""))
+    }
+}
+
+fn Session.wrong_call(mut s: Session, f: u64, node: Node, mut out: Vec<Wrong>) {
+    let head = s.at(f, node.kids[0])
+    if head.kind == .Name && head.text.is_empty() { return }
+    let t = s.proved(f, node.kids[0])
+    let never = match t.is { .Num | .Str | .Bool | .Nil | .Object => true, .Tab => s.closed(t), _ => false }
+    // A field that is not there is already said.
+    if !never || (head.kind is .Field | .Index) && t.is == .Nil { return }
+    let what = s.spoken(t)
+    out.push(wrong(head.from, head.to, "mauvais type", "$what ne s'appelle pas", ""))
+}
+
+// What `studio api check` knows besides: wrong values, wrong side, traps. Only its line is known.
+fn Session.roblox(s: Session, f: u64, mut out: Vec<Wrong>) {
+    let src = s.files[f].src.clone()
+    let all = api.alone(s.table, s.files[f].path, src)
+    if all.is_empty() { return }
+    let lines = Set.new<u64>()
+    for w in out { lines.insert(line_number(src, w.from)) }
+    for t in all {
+        if lines.contains(t.line) { continue }
+        let (at, n) = (0u64, 1u64)
+        while n < t.line && at < src.len() { at = std.num.min(line_end(src, at) + 1, src.len()); n += 1 }
+        let end = line_end(src, at)
+        while at < end && src.byte(at) <= 32 { at += 1 }
+        out.push(Wrong { level: if t.soft { 2 } else { 1 }, ..wrong(at, end, t.kind, t.text, "") })
+    }
+}
+
+// Nobody reads it. Said in grey: it changes nothing.
+fn Session.unused(s: Session, f: u64, mut out: Vec<Wrong>) {
+    for v in s.files[f].scope.vars {
+        if v.given || v.reads > 0 || v.node == NONE || v.name.starts_with("_") || v.name.is_empty() { continue }
+        let node = s.files[f].tree.nodes[v.node]
+        out.push(Wrong { level: 4, ..wrong(node.at, node.end, "jamais lu", "« ${v.name} » n'est jamais lu", "") })
+    }
+}
