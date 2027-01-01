@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 # Draws invented places with studio/render. With --tools, only builds the
-# programs. Nothing here can reach Roblox.
+# programs. Everything is checked twice: with the best engine there is, then with
+# the processor alone (--processor). Nothing here can reach Roblox.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
@@ -9,15 +10,17 @@ export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="$
 # The makers of places live in tests/, outside studio/, so they need a workspace.
 build="$root/build/render-test"
 # Copies, never links: this folder is emptied each time.
+if [[ "${1:-}" == --processor ]]; then export BLOODSTUDIO_ENGINE=cpu; else
 [[ ! -L "$build" ]] || { echo "$build must not be a link" >&2; exit 1; }
 rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
-for name in rbxl mesh render vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
+for name in rbxl mesh render proof vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
 cp -r "$root/tests/render/scenes" "$build/src/scenes"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "proof", "scenes", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release render_cli.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
 [[ "${1:-}" != --tools ]] || exit 0
+fi
 
 out="$build/out"
 mkdir -p "$out"
@@ -79,6 +82,14 @@ while read -r name camera objects missing limit more; do
     (( ${#jobs[@]} % 2 )) || wait "${jobs[-2]}" "${jobs[-1]}" || fail "a picture is wrong"
 done <<< "$subjects"
 for job in "${jobs[@]}"; do wait "$job" || fail "a picture is wrong"; done
+
+# The same places by the processor and by the card: engines_tests.blood.
+if [[ "${1:-}" != --processor ]]; then
+while read -r name camera objects missing limit more; do
+    echo "$name $limit $out/$name.rbxl --camera $camera --size 480x270 --screens $out/screens-of/$name $more" | tr -s ' ' | sed 's/ $//'
+done <<< "$subjects" > "$out/engines"
+(cd "$build/src" && RENDER_TEST_BUILD="$build" blood test scenes --timeout 170 >&2) || fail "the two engines differ"
+fi
 
 # The comparison sees a change: another place is far.
 gap="$("$build/scenes-bin" compare "$out/forms.png" "$root/tests/render/rustudio/sky.png")"
@@ -229,6 +240,9 @@ done
 cp "$out"/assets/9* "$out/big/assets/" && "$build/scenes-bin" "$out/big" big 1000 10 16 3.00
 said="$(BLOODSTUDIO_ASSETS="$out/big/assets" "$build/render-bin" "$out/big/big.rbxl" --camera 0,60,150,0,-25 --size 480x270 --speed 3 -o "$out/big.png")"
 echo "big: $said"
-[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ missing=0 ]] || fail "$said"
+[[ "$said" =~ ^objects=1001\ drawn=([0-9]+)\ triangles=([0-9]+)\ calls=([0-9]+)\ engine=(cpu|gpu)\ missing=0 ]] || fail "$said"
 (( BASH_REMATCH[1] > 500 && BASH_REMATCH[3] < 200 )) || fail "forms are not grouped: $said"
+[[ "$said" == *"engine=${BLOODSTUDIO_ENGINE:-}"* ]] || fail "another engine drew: $said"
+[[ "${1:-}" != --processor ]] || { echo "studio_render: ok with the processor"; exit 0; }
+bash "$0" --processor
 echo "studio_render: ok"

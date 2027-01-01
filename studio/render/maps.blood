@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// For each point of a picture, which object is seen there and how far. Always
+// made by the processor, with or without a graphics card: a robot or a
+// comparison asks here instead of guessing from colours.
+namespace render
+
+/// Points by rows, the first row at the top. `ids` has -1 where only the sky is
+/// seen, and `studs` then has -1.0; else the distance along the view.
+pub struct Maps { w: u64, h: u64, ids: Vec<i32>, studs: Vec<f32> }
+
+/// The object at a point and its distance, or nothing in the sky or outside.
+pub fn Maps.at(m: Maps, x: u64, y: u64) -> Option<(i32, f32)> {
+    if x >= m.w || y >= m.h { return .None }
+    let i = y * m.w + x
+    if m.ids[i] < 0 { .None } else { .Some((m.ids[i], m.studs[i])) }
+}
+
+/// Every object seen, with how many points it has, the largest first.
+pub fn Maps.seen(m: Maps) -> Vec<(i32, u64)> {
+    let all = Map.new<i32, u64>()
+    for id in m.ids { if id >= 0 { all.insert(id, (all.lookup(id) ?? 0) + 1) } }
+    let out = [(id, all.lookup(id) ?? 0) for id in all.keys_view()]
+    out.sort_by({ a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else if a.0 < b.0 { .Less } else { .Greater } })
+    out
+}
+
+/// The box of an object on the picture: left, top, right, bottom, the last two
+/// not in it. Nothing when it is hidden.
+pub fn Maps.box(m: Maps, id: i32) -> Option<[u64; 4]> {
+    let b: [u64; 4] = [m.w, m.h, 0, 0]
+    for y in 0..m.h { for x in 0..m.w {
+        if m.ids[y * m.w + x] != id { continue }
+        b = [std.num.min(b[0], x), std.num.min(b[1], y), std.num.max(b[2], x + 1), std.num.max(b[3], y + 1)]
+    } }
+    if b[2] == 0 { .None } else { .Some(b) }
+}
+
+/// What the camera sees, object by object. A decal counts as what it lies on;
+/// glass and water count, particles and screens do not. The holes of a cut-out
+/// picture show what is behind.
+pub fn maps_of(world: World, lens: Lens, w: i32, h: i32) -> Maps needs { Crew } {
+    let s = Soft.new()
+    let sets = Sets.new()
+    for t in world.things { let n = sets.number(t); sets.of.push(n) }
+    let view = view_of(lens, w, h)
+    let order = Vec.new<(u32, u32, bool, u32, u64)>()
+    for i in 0u64..world.things.len() {
+        let t = world.things.get_view(i) ?? continue
+        if !t.shown || t.mode == DECAL || t.alpha <= 0.004 { continue }
+        let at = t.at.minus(lens.eye)
+        let pixels = view.pixels_of(at, t.size.length() * 0.5)
+        if pixels < 0.4 { continue }
+        let levels = world.shapes[t.shape].levels.len()
+        let level = if t.kind is GROUND | WATER { ground_level(levels, view.pixels * 2.0 / (at.length() - t.size.x * 0.5).max(1.0), false) } else { level_for(levels.to_u32(), pixels, false) }
+        order.push((t.shape, level, t.both_sides || t.alpha < 0.999, if t.mode == CUTOUT { t.picture } else { 0 }, i))
+    }
+    let rows = Vec.new<f32>()
+    for o in order { push_row(mut rows, world.things[o.4], world.things[o.4].at.minus(lens.eye)) }
+    let list = s.floats(0, 0, rows)
+    let none = grey(0.0)
+    let still = Cascade { center: lens.eye, radius: 1.0, reach: 1.0, blur: 0.0, tile: 1, x: 0, y: 0, right: view.right, up: view.up, travel: view.ahead }
+    let room = Room { nearer: true, cube_top: 0.0, sky: false, sky_light: [none, none, none, none, none, none], grid: none, grid_offset: 0.0, grid_size: grey(1.0), lit: false, quick: true }
+    let _ = s.floats(2, 0, frame_values(world, lens, w, h, room, [still, still, still, still]))
+    let color = s.texture(0, 0, 0, w, h, 1, [], 0)
+    let depth = s.texture(0, 0, 3, w, h, 1, [], 0)
+    s.into(s.target(color, depth), 0, 0, w, h)
+    s.tools.push(Tool { what: DO_WHO, pass: [] })
+    s.tool = s.tools.len().to_i32()
+    s.clear(3, 0.0, 0.0, 0.0, 0.0, 0.0)
+    let forms = Map.new<u32, i32>()
+    let pictures = Map.new<u32, i32>()
+    for k in 0u64..order.len() {
+        let (shape, level, both, picture, _) = order[k]
+        if forms.lookup(shape) is .None {
+            let (v, i) = (s.floats(0, 0, world.shapes[shape].vertices), s.indices(0, world.shapes[shape].indices))
+            forms.insert(shape, s.shape(v, i))
+        }
+        if picture != 0 && pictures.lookup(picture) is .None {
+            let p = world.pictures.get_view((picture - 1).to_u64()) ?? continue
+            pictures.insert(picture, s.texture(0, 0, 0, p.width.to_i32(), p.height.to_i32(), 1, p.pixels, REPEAT | SMOOTH | COPIES))
+        }
+        s.tex[0] = pictures.lookup(picture) ?? 0
+        s.state = TEST | WRITE | COLOR | NEARER | ZERO_ONE | if both { 0 } else { NO_BACKS }
+        let (start, count) = world.shapes[shape].levels[level]
+        s.draw(forms.lookup(shape) ?? 0, list, ROW.to_i32(), k.to_i32(), 1, start.to_i32(), count.to_i32())
+    }
+    s.flush()
+    let out = Maps { w: w.to_u64(), h: h.to_u64(), ids: [], studs: [] }
+    let (.Some(ink), .Some(deep)) = (s.store.pic(color), s.store.pic(depth)) else { return out }
+    for row in 0..out.h {
+        let y = out.h - 1 - row
+        for x in 0..out.w {
+            let n = ink.levels[0].ink_at(x, y, 0)
+            if n == 0 { out.ids.push(-1); out.studs.push(-1.0) } else {
+                out.ids.push(world.things[order[n - 1].4].id)
+                out.studs.push(s.store.scene.near / deep.levels[0].num_at(x, y))
+            }
+        }
+    }
+    out
+}
+
+/// The maps as pictures, to look at: a colour for each object, then light for
+/// near and dark for far.
+pub fn Maps.pictures(m: Maps) -> (Vec<u8>, Vec<u8>) {
+    let (who, far) = (Vec.with_capacity<u8>(m.w * m.h * 4), Vec.with_capacity<u8>(m.w * m.h * 4))
+    for row in 0..m.h { for x in 0..m.w {
+        let i = (m.h - 1 - row) * m.w + x
+        let mixed = (m.ids[i] + 1).to_u32().wrapping_mul(0x9e37_79b1)
+        if m.ids[i] < 0 { who.push_bytes([0u8, 0, 0, 255]) } else { who.push_bytes([(mixed >> 24 | 64).to_u8(), (mixed >> 16 & 255 | 32).to_u8(), (mixed >> 8 & 255 | 32).to_u8(), 255]) }
+        let g = if m.studs[i] < 0.0 { 0u8 } else { (255.0 / (1.0 + m.studs[i] * 0.02)).to_u8() }
+        far.push_bytes([g, g, g, 255])
+    } }
+    (png_of(m.w.to_u32(), m.h.to_u32(), who), png_of(m.w.to_u32(), m.h.to_u32(), far))
+}
+
+priv fn three_boxes() -> World {
+    let w = World.new()
+    w.put(5, v3(0.0, 0.0, -10.0), Turn.none(), v3(4.0, 4.0, 2.0), v3(1.0, 0.0, 0.0), 0.0)
+    w.put(6, v3(1.0, 0.0, -20.0), Turn.none(), v3(10.0, 2.0, 2.0), v3(0.0, 1.0, 0.0), 0.0)
+    w.put(7, v3(0.0, 0.0, -60.0), Turn.none(), v3(2.0, 2.0, 2.0), v3(0.0, 0.0, 1.0), 0.0)
+    w
+}
+
+test "a point says which object is there and how far" {
+    provide { OneWorker } {
+        let m = maps_of(three_boxes(), Lens.new(v3(0.0, 0.0, 0.0), 0.0, 0.0), 200, 100)
+        let (id, far) = m.at(100, 50) ?? (0, 0.0)
+        assert id == 5 && (far - 9.0).abs() < 0.001
+        // To the right of the first box, the second one, and sky above.
+        let (next, there) = m.at(120, 50) ?? (0, 0.0)
+        assert next == 6 && (there - 19.0).abs() < 0.001
+        assert m.at(100, 2) is .None && m.at(200, 50) is .None
+        // The third is wholly hidden.
+        assert m.seen().len() == 2 && m.seen()[0].0 == 5 && m.box(7) is .None
+        // 4 studs at 9 studs, with 70 degrees over 100 points.
+        let b = m.box(5) ?? [0u64, 0, 0, 0]
+        assert b[2] - b[0] == 32 && b[3] - b[1] == 32 && b[0] == 84
+    }
+}
+
+test "maps are the same with one worker or several" {
+    let w = three_boxes()
+    let lens = Lens.new(v3(3.0, 4.0, 1.0), 12.0, -9.0)
+    let one = provide { OneWorker } { maps_of(w, lens, 333, 77) }
+    let many = provide { std.tasks.PoolTasks, ManyWorkers } { maps_of(w, lens, 333, 77) }
+    assert one.ids == many.ids && one.studs == many.studs
+    assert one.seen().len() > 1
+}
+
+test "an object that goes behind the camera or ends at its feet is still cut right" {
+    let w = World.new()
+    w.put(1, v3(0.0, -5.0, 0.0), Turn.none(), v3(500.0, 2.0, 500.0), v3(1.0, 1.0, 1.0), 0.0)
+    provide { OneWorker } {
+        let m = maps_of(w, Lens.new(v3(0.0, 0.0, 0.0), 30.0, 0.0), 64, 64)
+        // Ground from just under the horizon to the last row, without a hole.
+        for y in 34u64..64 { for x in 0u64..64 { assert m.at(x, y) is .Some(_) } }
+        for x in 0u64..64 { assert m.at(x, 31) is .None }
+        assert ((m.at(32, 63) ?? (0, 0.0)).1 - 4.0 / (0.700207538 * 63.0 / 64.0)).abs() < 0.2
+    }
+}
