@@ -194,6 +194,6 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 - Un ennemi n'est frappé que de près, face à lui : un arc ou un sort qui vise avec la souris n'est pas essayé. Une étape qui ne compte pas, au milieu d'un parcours, n'est pas dite. Un parcours sans numéro ni nom d'étape n'est pas reconnu.
 - Une plateforme qui bouge n'est pas attendue pendant un saut, seulement une dalle qui disparaît sur place, et qui clignotait déjà à l'arrivée.
 - Si le simulateur s'arrête sans donner de raison (mémoire, ou cinq minutes de calcul), le robot dit `jeu-arrete` sans savoir laquelle.
-- Le chemin est généreux : saut de 12 studs, coins arrondis. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
+- Le chemin est généreux : saut de 12 studs, coins arrondis. Entre deux murs, il passe si le trou fait plus d'un stud, où que soit le trou ; un vrai personnage, large de deux, peut devoir se mettre de côté. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).
