@@ -6,13 +6,13 @@
 
 ## Rejoué sur la base suivante
 
-Après la fusion de `3f8b8d9`, studio reconstruit, chaque défaut a été relancé. Les suites entières ne l'ont pas été : le tableau ci-dessous vaut pour `851c22e`.
+Après la fusion de `3f8b8d9`, studio reconstruit, les défauts ont été relancés, sauf ce que la table dit « pas rejoué ». Les suites entières ne l'ont pas été : le tableau ci-dessous vaut pour `851c22e`.
 
 | Défaut | Sur `3f8b8d9` |
 | --- | --- |
 | 1, 3, 6, 7 | toujours là ; 3 touche aussi les nouveaux kits `clients`, `nuit` et `tours` |
 | 2 | corrigé pour `studio theme` (0 fichier changé après l'arrêt, 6 sur 6) ; **reste** pour `studio plan usine` |
-| 4 | pire : `plan.a page of ideas…` prend 38 s et `plan.a factory that is killed goes on…` 31 s, avec deux autres essais à côté |
+| 4 | pire : `plan.a page of ideas…` prend 38 s et `plan.a factory that is killed goes on…` 31 s, quatre essais lancés ensemble |
 | 5 | revenu, même message |
 | 8 | le refus de `--online` est toujours là ; le reste n'a pas été rejoué |
 | 9 | pas rejoué |
