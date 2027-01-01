@@ -49,6 +49,7 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `row COUNT DX DY DZ` | Copy the selection in a line, COUNT in all. |
 | `ring COUNT X Z [DEGREES]` | Copy the selection around the point X Z, each copy turned with the ring. |
 | `hollow THICK [DOOR TALL [front back left right open]]` | Make a room of the selected block: floor, walls, roof, doors. `open`: no roof. |
+| `lampe chaude`, `tourne Y 12`, `feu petit`, `enseigne dos "Forge"`… | Light, motion, fire, a sign for the selected part, in French or English. All the words: [`studio/vivant`](../vivant/README.md). |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
