@@ -25,7 +25,7 @@ Un fichier est reconnu à ses octets, jamais à son nom. `studio media aide` don
 | lire H.264 baseline, main, high, 4:2:0, 8 bits | oui : téléphones, captures, web | fait : CAVLC, CABAC, images B, blocs de 8, poids, listes, groupes de blocs | 43 des 51 flux d'openh264, dont la suite JVT, ont l'empreinte attendue ; 7 autres égalent ffmpeg au bit près ; le dernier est du SVC sans image de base. 18 réglages de x264 égaux au bit près |
 | lire H.264 entrelacé, 4:2:2, 4:4:4, 10 bits | non : télévision et montage | refusé avec une phrase | |
 | lire MP4 et MOV, en morceaux, tournés, avec liste de coupe | oui | fait ; de plusieurs coupes, la première seule | épreuves |
-| lire AAC « LC », de 8 à 96 kHz, mono à 7.1 | oui | fait, et `.aac` seul | 138 dB d'écart avec ffmpeg sur dix cadences et en 5.1 |
+| lire AAC « LC », de 8 à 96 kHz, mono à 5.1 | oui | fait, et `.aac` seul | 138 dB d'écart avec ffmpeg sur dix cadences et en 5.1 |
 | lire HE-AAC | peu | lu sans ses aigus, et `dit` le signale | pas essayé |
 | lire HEVC (iPhone récents) | oui | **manque** : la phrase dit quel réglage changer sur le téléphone | |
 | lire WebM : VP9 et Opus | un peu | **manque** : deux décodeurs entiers, une tâche à eux | |
