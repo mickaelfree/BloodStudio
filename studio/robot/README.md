@@ -1,8 +1,10 @@
 # Le robot : un faux joueur essaie tout le jeu
 
 ```
-studio robot JEU            le rapport, en français
-studio robot JEU --json     le même, pour `studio note`
+studio robot JEU                        le rapport, en français
+studio robot JEU --json                 le même, pour `studio note`
+studio robot JEU --preuves DOSSIER      pour chaque défaut : une partie, son histoire, une image
+studio robot JEU --partie FICHIER       rejoue une de ces parties : le défaut est-il encore là ?
 bash tests/studio_robot.sh [DOSSIER]    les épreuves ; rapports dans DOSSIER
 ```
 
@@ -10,24 +12,53 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 
 ## Ce qu'il fait
 
-1. Il arrive et attend une minute : ce qui bouge ou se gagne tout seul n'est l'effet de rien.
+1. Il arrive, regarde la carte, et attend une minute : ce qui bouge ou se gagne tout seul n'est l'effet de rien.
 2. Il marche vers chaque objet, le touche, le clique ou l'utilise, ouvre chaque menu, appuie sur chaque bouton, essaie les outils et vingt touches.
 3. Il gagne de quoi payer le prix suivant, attend cinq minutes, puis quitte et revient.
-4. Il reçoit dix millions et essaie tout ce qui se vend, Robux compris (simulés), puis quitte et revient encore, et meurt une fois.
-5. Un autre joueur arrive avec un client modifié : clics à 4000 studs, quarante demandes au même instant, quinze mauvaises valeurs à chaque place de chaque RemoteEvent et RemoteFunction. Si le serveur s'arrête, la partie est rejouée jusque-là et le robot passe au suivant.
+4. Il reçoit dix millions et essaie tout ce qui se vend, Robux compris (simulés), puis quitte et revient encore, rouvre les menus sur un téléphone de 667 x 375, et meurt une fois.
+5. Un autre joueur arrive avec un client modifié : clics à 4000 studs, quarante demandes au même instant, seize mauvaises valeurs à chaque place de chaque RemoteEvent et RemoteFunction. Si le serveur s'arrête, la partie est rejouée jusque-là et le robot passe au suivant.
+6. Deux joueurs recommencent ensemble : l'un agit pendant que l'autre attend, ils prennent le même objet au même instant, se frappent, échangent, puis l'un part et un inconnu arrive.
 
-`secondes` compte le temps **du jeu**, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Repères : 0,1 s pour CoinRush, 3 s avec tous les kits, 15 s pour la plus grande fiche.
+`secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Repères : 0,2 s pour CoinRush, 6 s avec tous les kits.
+
+## La preuve d'un défaut
+
+`--preuves DOSSIER` écrit, pour chaque défaut, dans l'ordre du rapport :
+
+| Fichier | Contenu |
+| --- | --- |
+| `01-CODE.play` | la plus courte suite d'actions trouvée qui le refait |
+| `01-CODE.trace.txt` | la même partie, seconde par seconde, et ce que chaque action a changé |
+| `01-CODE.svg` | l'écran, ou la carte vue de haut, avec l'élément entouré ; en vert, où un joueur peut aller |
+
+Le robot tient un journal dans les mots d'une partie. Il en retire des actions, puis raccourcit les attentes, tant que **le même signe** reste : même somme, même erreur, même objet. La ligne `#signe` du fichier le décrit. Enfin la partie est essayée par le vrai `studio play`, sur une copie du jeu. `refait_par` dit qui l'a refaite : `studio play`, `robot`, ou personne, avec la raison.
+
+- Une partie **constate** ce que le robot a vu : elle passe tant que le jeu le fait, ou s'arrête sur la même erreur. Pour savoir si un défaut est corrigé, utiliser `--partie` : lui regarde aussi ce qu'une partie ne sait pas dire (rien n'a été reçu, aucun chemin n'existe).
+- Quatre mots manquent à `studio play` : ils sont écrits après `#robot`, et seul le robot leur obéit.
+
+| Ligne | Effet |
+| --- | --- |
+| `#robot go NOM X Y Z` | le personnage est mis là |
+| `#robot send NOM REMOTE VALEUR…` | ce client appelle le serveur sans passer par l'écran |
+| `#robot also ACTION` | au même instant que l'action d'avant |
+| `#robot screen NOM L H` | la fenêtre a cette taille |
+
+`trois-mots.patch` ajoute les trois premiers à `studio/sim`. Une fois appliqué, rien n'est à changer ici : le robot essaie d'abord ces lignes sans `#robot`, et garde cette forme si `studio play` la comprend.
+
+## Ce qui compte comme accessible
+
+Le robot marche à 16 studs par seconde, saute, tombe, prend une plateforme qui bouge, et passe une porte une fois ouverte. Il ne se téléporte jamais de lui-même. Un objet cliqué doit être à portée. Il ne voit ni les noms, ni les intentions.
+
+Un objet transparent n'est cherché qu'après le reste : un vrai joueur ne le voit pas.
 
 ## Deux résultats séparés
 
-`joueur` et `etat` ont chacun leur `ok` et leurs défauts ; `par` le dit pour chaque défaut.
+Chaque défaut dit qui l'a trouvé, dans `par`, et le JSON garde les deux verdicts :
 
-- **`joueur`** : ce que prouve un joueur qui marche, saute, appuie sur les boutons visibles et lit l'écran et les scores. Il ne vise que des objets visibles.
-- **`etat`** : ce qui demande de lire les attributs ou la console, de recevoir une somme, ou de mentir au serveur.
+- `joueur` : en agissant avec ce qu'un joueur voit et peut faire.
+- `etat` : en lisant l'état du jeu, avec un cadeau du robot, avec un mensonge de client, ou à deux.
 
-Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. Limite : le joueur connaît la place des objets visibles par le simulateur, pas par une image. Un objet caché derrière un mur mais accessible n'est donc pas signalé.
-
-`partie-impossible` compare avec `play/` : une partie touche un objet directement et passe, même si personne ne peut y aller. Preuve : les jumeaux `minerai` et `minerai-loin`.
+Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `partie-impossible` compare avec `play/` : une partie touche un objet directement et passe, même si personne ne peut y aller. Preuve : les jumeaux `minerai` et `minerai-loin`.
 
 ## Les défauts
 
@@ -38,14 +69,28 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. Li
 | `achat-vide` | grave | payé, et rien de reçu ; en monnaie, payé deux fois pour être sûr |
 | `achat-gratuit` | grave | un prix que l'on obtient sans l'avoir |
 | `achat-perdu` | grave | acheté, et perdu au retour |
+| `barriere-fermee` | grave | un passage acheté, et son mur qui bloque encore |
+| `cadeau-repete` | grave | ce qui s'annonce « du jour » est donné trois fois dans la même visite |
 | `progres-perdu` | grave, à regarder | un score plus bas au retour ; grave s'il sert à payer ou si rien n'est gardé |
-| `bloque` | grave | plus rien à gagner alors qu'il reste à acheter, ou rien à faire |
+| `bloque` `ressource-absente` | grave | plus rien à gagner alors qu'il reste à acheter, ou rien à faire ; la carte n'a jamais eu d'objet |
+| `carte-vide` | grave, à regarder | aucun sol, ou seulement le bloc d'arrivée |
 | `zone-jamais-atteinte` | grave, à regarder | un sol où l'on ne peut pas aller ; grave s'il porte un objet |
 | `partie-impossible` | grave | une partie de `play/` utilise un objet que le joueur ne peut pas atteindre |
 | `objet-jamais-atteint` | moyen | ni en marchant, ni en sautant, ni en tombant |
+| `objectif-invisible` | moyen, à regarder | ce qui rapporte est transparent sans rien à sa place, ou enfermé ; moyen si tout l'est |
+| `objectif-cache` | moyen | de l'arrivée et 24 studs autour, un mur cache tout ce qui rapporte, et aucune flèche ne le montre |
+| `bouton-masque` `texte-masque` | moyen | toujours sous un autre élément |
+| `bouton-hors-ecran` `texte-hors-ecran` | moyen | toujours hors de l'écran, ou du téléphone |
+| `modele-jamais-pose` | moyen | un script crée une pièce et oublie `Parent` |
+| `son-silencieux` | moyen | joué sans numéro, à un volume qui reste à 0, ou hors du jeu |
 | `argent-negatif` `argent-faux` | grave | une somme sous zéro, ou qui n'est plus un nombre |
 | `argent-triche` `prix-client` | grave | le client choisit la somme reçue, ou le prix payé |
-| `clic-loin` `rafale` | grave | payé sans regarder la distance, ou la cadence |
+| `nombre-fractionnaire` | grave | une moitié de ce qui se compte un par un |
+| `clic-loin` `rafale` | grave | payé sans regarder la distance, ou la cadence ; aussi sur plusieurs objets à casser |
+| `paie-un-autre` `vole-un-autre` | grave, moyen | ce que l'un fait paie ou ruine l'autre ; moyen s'il est payé lui aussi |
+| `recompense-doublee` | grave | un objet qui disparaît une fois et paie deux joueurs |
+| `frappe-loin` | grave | un coup qui blesse à 500 studs |
+| `sauvegarde-partagee` | grave | un inconnu arrive avec le score d'un autre |
 | `expulse` `sans-corps` `mort-sans-retour` | grave | le joueur honnête ne peut pas jouer |
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
 | `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute |
@@ -63,17 +108,24 @@ Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre.
 | `live.blood` | la partie ouverte (`docs/PLAY.md`), et la même partie rejouée |
 | `run.blood` | un tour de jeu, et ce qu'il a changé |
 | `ground.blood` `walk.blood` `reach.blood` | la carte, les chemins, ce qui n'est jamais atteint |
-| `play.blood` `cheat.blood` | le joueur honnête, puis le tricheur |
+| `see.blood` | l'écran et la carte, comme un joueur les voit |
+| `play.blood` `promise.blood` | le joueur honnête, et ce que le jeu promet |
+| `cheat.blood` `pair.blood` | le tricheur, puis deux joueurs |
+| `acts.blood` `again.blood` `prove.blood` `picture.blood` | le journal, la réduction, la preuve, l'image |
 | `report.blood` | texte et JSON |
 
-Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis le compte dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire.
+Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis le compte dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire. Dans `prove_tests.blood`, `CURES` corrige un jeu et vérifie que la preuve se tait.
 
 ## Limites
 
 - Seulement ce que le simulateur sait jouer (`studio/sim/README.md`). Un jeu sans défaut ici reste à essayer dans Roblox Studio.
-- Un seul joueur à la fois : ni combat, ni échange entre joueurs.
+- La réduction retire tant qu'elle peut, en 160 essais (50 pour un très grand jeu, une minute environ) : la suite gardée est courte, pas toujours la plus courte possible.
+- La vue ignore les coins, les maillages et les pièces à moitié transparentes : elle peut laisser passer un objet caché, pas en inventer un. Au-delà de 3000 pièces, elle ne dit rien.
+- `objectif-cache` ne juge que les jeux où l'on gagne par des objets présents dès l'arrivée.
+- `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.
+- À deux, deux coéquipiers payés ensemble ne sont pas un défaut, et un tir entre coéquipiers n'est pas signalé. Un échange n'est mené au bout que s'il se fait par des boutons. Un coup donné par le contact d'une arme n'est pas simulé.
+- L'état d'un client qui remonte au serveur n'est pas cherché : le simulateur partage encore les objets entre les deux (`clients-isoles`).
+- Un script qui garde l'ancien écran après une mort (`ResetOnSpawn`) rend les boutons muets : le robot ne le dit pas encore.
 - Le chemin est généreux : saut de 12 studs, coins arrondis. Un terrain (`Terrain`) n'est pas lu : rien n'est alors dit des lieux. Un maillage, une charnière ou un moteur physique : le verdict devient « à regarder ».
 - Un objet touché à distance n'est pas un défaut ici, car un simple `Touched` ne peut pas le savoir sans regarder la place du joueur. Le contrôler soi-même dans un jeu à classement.
-- `rafale` demande un gain à chaque demande. Un objet qui casse en trois coups au même instant n'est pas vu.
-- Le robot ne sait pas ce qui devait être rare : un cadeau « du jour » redonné à chaque appui passe pour un bouton qui paie.
 - Une somme gardée hors de `leaderstats` n'est vue que dans un attribut ou une valeur du joueur, avec un nom de monnaie (`Cash`, `Coins`, `Or`…).
