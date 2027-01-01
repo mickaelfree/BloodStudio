@@ -115,14 +115,17 @@ fn view_of(t: Take, s: State, who: str, camera: str) -> Lens fails { Sorry } {
     Lens { x: 0.0, y: 70.0, z: 90.0, yaw: 0.0, pitch: -35.0 }
 }
 
-fn draw_one(g: Game, t: Take, when: f64, who: str, camera: str, out: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Sorry, std.sys.IoError } {
+// Says whether the screen of the player is on it.
+fn draw_one(g: Game, t: Take, when: f64, who: str, camera: str, out: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Sorry, std.sys.IoError } {
     let s = Scene.new(g.place)?
     s.until(t, when)
+    let mine = s.eyes_of(who)
     let temp = std.r#test.TempDir.with_prefix("studio-replay")?
     let d = Studio { tool: "${here()}/bloodstudio-render_cli", dir: temp.path(), w: 1280, h: 720, quick: false, fonts: letters_of() }
     let made = try { keep_file("${temp.path()}/place.rbxl", s.place)?; let shot = d.ready(mut s, "${temp.path()}/place.rbxl", view_of(t, s.state, who, camera)?, "une")?; d.shoot(shot)? }
     temp.close()?
     std.sys.Fs.write_atomic(out, made?.png())?
+    mine
 }
 
 // Every file of a game, without what is made from it.
@@ -149,69 +152,98 @@ fn other_game(a: Ask2) -> (Game, str) needs { std.sys.Fs, std.sys.Process, std.s
         }
     }
     temp.close()?
-    (made?, "${c.key} ${old} → ${c.value}")
+    (made?, "${c.key} = ${c.value} (avant : $old)")
 }
 
-priv const FPS: u64 = 10
+// A play does one thing each second: five pictures for it are enough.
+priv const FPS: u64 = 5
+// Pictures that are drawn together before they are sent.
+priv const LOT: u64 = 24
 
-// The two plays side by side, seen by the camera of the first one.
-fn lab_film(g: Game, h: Game, a: Take, b: Take, ask: Ask2, names: (str, str), out: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Sorry, std.sys.IoError } {
+// The two plays side by side, seen by the camera of the first one. Gives the
+// number of instants, and of pictures that had to be drawn.
+fn lab_film(g: Game, h: Game, a: Take, b: Take, ask: Ask2, names: (str, str), out: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Sorry, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("studio-replay")?
     let d = Studio { tool: "${here()}/bloodstudio-render_cli", dir: temp.path(), w: 640, h: 360, quick: true, fonts: letters_of() }
-    let made: Result<bool, Sorry> = try {
+    let made: Result<(u64, u64), Sorry> = try {
         let (s, u) = (Scene.new(g.place)?, Scene.new(h.place)?)
         let files = ["${temp.path()}/a.rbxl", "${temp.path()}/b.rbxl"]
         keep_file(files[0], s.place)?
         keep_file(files[1], u.place)?
-        let total = std.num.min((std.num.max(a.seconds, b.seconds) * FPS.to_f64()).round().to_u64(), 600)
+        let black = Sheet { w: 640, h: 360, rgb: Vec.filled<u8>(640 * 360 * 3, 0) }
+        let band = pair(d.fonts, black, black, "A · ${names.0}", "B · ${names.1}")?
+        let cmd = std.sys.argv_command(["${here()}/bloodstudio-clip", "--size", "1288x408", "--fps", "$FPS", "--out", out.clone()])
+        std.sys.timeout(mut cmd, 600_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => fail Sorry { why: "le film demande bloodstudio-clip : bash tools/build-tools.sh clip" } }
+        let sent: Result<(u64, u64), Sorry> = try { reel(d, mut child, mut s, mut u, files[0], files[1], a, b, ask, mut band)? }
+        child.close_stdin()
+        let end = try std.sys.IoChild.close(move child)
+        let counts = sent?
+        if end.is_err() { fail Sorry { why: "bloodstudio-clip n'a pas fini le film" } }
+        counts
+    }
+    temp.close()?
+    made?
+}
+
+// The lines that change the picture: not those of an invisible part made by a script.
+fn seen_moves(moves: str) -> str {
+    let out = ""
+    for line in moves.split("\n") {
+        if line.starts_with("part\t1") || line.starts_with("part\t2") { let f = line.split("\t"); if f.len() > 12 && f[1].len() > 9 && f[12] == "1" { continue } }
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+fn reel(d: Studio, mut child: std.sys.IoChild, mut s: Scene, mut u: Scene, one: str, two: str, a: Take, b: Take, ask: Ask2, mut band: Sheet) -> (u64, u64) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Sorry } {
+    let total = std.num.min((std.num.max(a.seconds, b.seconds) * FPS.to_f64()).round().to_u64(), 120 * FPS)
+    let lens = view_of(a, s.state, ask.who, ask.camera)?
+    let yaw: Option<f64> = .None
+    // What each half of the film shows now.
+    let last = ["", ""]
+    let (f, drawn) = (0u64, 0u64)
+    while f < total {
         let shots = Vec.new<Shot>()
-        // Which two pictures make each instant: one that did not change is drawn once.
-        let known = Map.new<str, u64>()
-        let order = Vec.new<(u64, u64)>()
-        let lens = view_of(a, s.state, ask.who, ask.camera)?
-        let yaw: Option<f64> = .None
-        for f in 0..total {
-            let at = (f + 1).to_f64() / FPS.to_f64()
+        // For each instant, the new picture of each half, if it changes.
+        let order = Vec.new<[Option<u64>; 2]>()
+        while f < total && order.len() < LOT {
+            f += 1
+            let at = f.to_f64() / FPS.to_f64()
             s.until(a, at)
             u.until(b, at)
-            let names_now = a.players_names(s.state)
-            let who = if ask.who.is_empty() { if names_now.is_empty() { "" } else { names_now[0].clone() } } else { ask.who.clone() }
+            let here = a.players_names(s.state)
+            let who = if !ask.who.is_empty() { ask.who.clone() } else if here.is_empty() { "" } else { here[0].clone() }
             if ask.camera.is_empty() { if a.stand(s.state, who) is .Some(p) {
                 // The side is chosen once, so that the camera only follows.
                 if yaw is .None { yaw = .Some(camera_on(s.state, p, 24.0).yaw) }
                 let (x, y, z) = eye_of(p, yaw ?? 0.0, 24.0)
                 lens = Lens { x, y, z, yaw: yaw ?? 0.0, pitch: -18.0 }
             } }
-            let pair = [0u64, 0u64]
+            let now: [Option<u64>; 2] = [.None, .None]
             for k in 0u64..2 {
-                let shot = if k == 0 { d.ready(mut s, files[0], lens, "${f}a")? } else { d.ready(mut u, files[1], lens, "${f}b")? }
-                let mark = short_hash("$k ${shot.lens.text()} ${std.hash.crc32(shot.layer)}\n${shot.moves}")
-                if known.lookup(mark) is .Some(n) { pair[k] = n } else { known.insert(mark, shots.len()); pair[k] = shots.len(); shots.push(move shot) }
+                let shot = if k == 0 { d.ready(mut s, one, lens, "${f}a")? } else { d.ready(mut u, two, lens, "${f}b")? }
+                let mark = short_hash("${shot.lens.text()} ${std.hash.crc32(shot.layer)}\n${seen_moves(shot.moves)}")
+                if mark == last[k] { continue }
+                last[k] = mark
+                now[k] = .Some(shots.len())
+                shots.push(move shot)
             }
-            order.push((pair[0], pair[1]))
+            order.push(now)
         }
-        let drawn = std.tasks.par_map(shots, { x => try { d.shoot(x)? } })
+        drawn += shots.len()
         let sheets = Vec.new<Sheet>()
-        for one in move drawn { match move one { .Ok(x) => sheets.push(move x), .Err(e) => fail e } }
-        let band = pair(d.fonts, sheets[0], sheets[0], "A · ${names.0}", "B · ${names.1}")?
-        let cmd = std.sys.argv_command(["${here()}/bloodstudio-clip", "--size", "1288x408", "--fps", "$FPS", "--out", out.clone()])
-        std.sys.timeout(mut cmd, 600_000_000_000)
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => fail Sorry { why: "le film demande bloodstudio-clip : bash tools/build-tools.sh clip" } }
-        let sent: Result<bool, Sorry> = try {
-            for (x, y) in order {
-                for r in 0u64..360 { for c in 0u64..1920 { band.rgb[((r + 48) * 1288) * 3 + c] = sheets[x].rgb[r * 1920 + c]; band.rgb[((r + 48) * 1288 + 648) * 3 + c] = sheets[y].rgb[r * 1920 + c] } }
-                child.write_all(band.rgb) catch { std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-clip s'est arrêté" } }
+        for x in std.tasks.par_map(shots, { x => try { d.shoot(x)? } }) { match x { .Ok(y) => sheets.push(y.clone()), .Err(e) => fail Sorry { why: e.why.clone() } } }
+        for now in order {
+            for k in 0u64..2 {
+                let .Some(n) = now[k] else { continue }
+                for r in 0u64..360 { for c in 0u64..1920 { band.rgb[((r + 48) * 1288 + k * 648) * 3 + c] = sheets[n].rgb[r * 1920 + c] } }
             }
-            true
+            child.write_all(band.rgb) catch { std.sys.IoError { .. } => fail Sorry { why: "bloodstudio-clip s'est arrêté" } }
         }
-        child.close_stdin()
-        let end = try std.sys.IoChild.close(move child)
-        sent?
-        if end.is_err() { fail Sorry { why: "bloodstudio-clip n'a pas fini le film" } }
-        true
     }
-    temp.close()?
-    let _ = made?
+    (total, drawn)
 }
 fn keep_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Sorry } { std.sys.Fs.write(path, data) catch { std.sys.IoError { kind, .. } => fail Sorry { why: "$path : $kind" } } }
 
@@ -244,7 +276,7 @@ fn lab(a: Ask2, g: Game, one: Take, text: str, dir: str) -> str needs { std.sys.
         std.sys.Fs.write_atomic("$dir/ab/ab.png", made?.png())?
         out.push("Image, même caméra, à ${clock(when)} s : $dir/ab/ab.png\n")
     }
-    if a.film { lab_film(g, h, one, two, a, names, "$dir/ab/ab.mp4")?; out.push("Film : $dir/ab/ab.mp4\n") }
+    if a.film { let (n, drawn) = lab_film(g, h, one, two, a, names, "$dir/ab/ab.mp4")?; out.push("Film : $dir/ab/ab.mp4 ($n instants, $drawn images dessinées)\n") }
     std.sys.Fs.write_atomic("$dir/ab/ab.html", lab_page(one, two, all, names, a.film))?
     out.push("Page : $dir/ab/ab.html\n")
     if !a.json { return out }
@@ -315,10 +347,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
     if a.at >= 0.0 && a.object.is_empty() {
         if a.at > t.seconds { fail Sorry { why: "cette partie dure ${clock(t.seconds)} s" } }
         if !a.who.is_empty() && !t.players_names(t.at(a.at)).contains(a.who) { fail Sorry { why: "« ${a.who} » n'est pas là à ${clock(a.at)} s. Joueurs : ${some(t.players_names(t.at(a.at)), 20)}" } }
-        let image = ""
+        let (image, mine) = ("", true)
         // A file alone has no place to draw.
-        if a.image && !file { image = "$dir/a-${clock(a.at)}.png"; draw_one(g, t, a.at, a.who, a.camera, image)? }
-        out = if a.json { t.at_json(a.at, a.who, image) } else { "${t.say_at(a.at, a.who)}${if image.is_empty() { "" } else { "Image : $image\n" }}" }
+        if a.image && !file { image = "$dir/a-${clock(a.at)}.png"; mine = draw_one(g, t, a.at, a.who, a.camera, image)? }
+        out = if a.json { t.at_json(a.at, a.who, image) } else { "${t.say_at(a.at, a.who)}${if image.is_empty() { "" } else { "Image : $image${if mine { "" } else { " (sans son écran : la fenêtre ne donne que celui du premier joueur)" }}\n" }}" }
     }
     else if !a.object.is_empty() {
         let (names, rows) = t.story(a.object)?
