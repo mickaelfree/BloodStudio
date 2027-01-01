@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The library of Luau: arguments and their errors, the basic functions and the
+//! coroutines. `s` is the place of the function: argument 1 is at `s + 1`. A
+//! function writes its results from `s` and gives how many.
+namespace vm
+
+priv const BASE: [str; 29] = ["assert", "error", "gcinfo", "getmetatable", "next", "newproxy", "print", "rawequal", "rawget", "rawset", "rawlen", "select", "setmetatable", "tonumber", "tostring", "type", "typeof", "ipairs", "pairs", "pcall", "xpcall", "", "warn", "__bs_update", "__bs_line", "", "", "", ""]
+priv const F_NEXT: u32 = 4
+priv const F_SELECT: u32 = 11
+priv const F_IPAIRS: u32 = 17
+priv const F_PAIRS: u32 = 18
+priv const F_PCALL: u32 = 19
+priv const F_XPCALL: u32 = 20
+priv const F_INEXT: u32 = 21
+priv const F_WARN: u32 = 22
+priv const F_UPDATE: u32 = 23
+priv const F_LINE: u32 = 24
+priv const F_GMATCH: u32 = 25
+priv const F_CODES: u32 = 26
+priv const F_WRAPPED: u32 = 27
+priv const F_VECTOR: u32 = 28
+
+priv const COROUTINE: [str; 8] = ["create", "running", "status", "wrap", "yield", "isyieldable", "close", "resume"]
+priv const F_COROUTINE: u32 = 40
+priv const F_YIELD: u32 = 44
+
+priv const F_TABLE: u32 = 60
+priv const F_STRING: u32 = 90
+priv const F_MATH: u32 = 120
+priv const F_UTF8: u32 = 170
+priv const F_BIT: u32 = 180
+priv const F_BUFFER: u32 = 200
+priv const F_VEC: u32 = 240
+
+/// Run the library function `fid`.
+priv fn native(mut vm: Vm, p: Prog, fid: u32, s: u64, n: u64) -> u64 needs { Libm, std.sys.Clock } fails { Raised } {
+    if fid < F_COROUTINE { base_call(mut vm, p, fid, s, n)? }
+    else if fid < F_TABLE { coroutine_call(mut vm, p, fid - F_COROUTINE, s, n)? }
+    else if fid < F_STRING { table_call(mut vm, p, fid - F_TABLE, s, n)? }
+    else if fid < F_MATH { string_call(mut vm, p, fid - F_STRING, s, n)? }
+    else if fid < F_UTF8 { math_call(mut vm, p, fid - F_MATH, s, n)? }
+    else if fid < F_BIT { utf8_call(mut vm, p, fid - F_UTF8, s, n)? }
+    else if fid < F_BUFFER { bit_call(mut vm, p, fid - F_BIT, s, n)? }
+    else if fid < F_VEC { buffer_call(mut vm, p, fid - F_BUFFER, s, n)? }
+    else { vector_call(mut vm, p, fid - F_VEC, s, n)? }
+}
+
+/// What has a number argument and a number result, done in the loop itself. NaN
+/// sends to the library, which gives it again.
+@inline
+priv fn quick(fid: i32, x: f64) -> f64 {
+    match fid {
+        120 => x.abs(), 125 => std.f64.ceil(x), 130 => std.f64.floor(x), 145 => x.sqrt(), _ => std.f64.NAN
+    }
+}
+
+// ---- Arguments ----
+
+@inline
+priv fn arg(vm: Vm, s: u64, n: u64, i: u64) -> V { if i <= n { vm.st[s + i] } else { V.Nil } }
+
+priv fn in_name(name: str) -> str { if name.is_empty() { "" } else { " to '$name'" } }
+
+@cold
+priv fn bad_arg(mut vm: Vm, p: Prog, name: str, i: u64, why: str) -> Raised {
+    wrong(mut vm, p, "invalid argument #$i${in_name(name)} ($why)")
+}
+
+@cold
+priv fn bad_value(mut vm: Vm, p: Prog, name: str, i: u64, want: str, got: V) -> Raised {
+    wrong(mut vm, p, "invalid argument #$i${in_name(name)} ($want expected, got ${type_name(got)})")
+}
+
+@cold
+priv fn bad_type(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64, want: str) -> Raised {
+    if i <= n { bad_value(mut vm, p, name, i, want, vm.st[s + i]) }
+    else { wrong(mut vm, p, "missing argument #$i${in_name(name)} ($want expected)") }
+}
+
+@inline
+priv fn need_number(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) -> f64 fails { Raised } {
+    let v = arg(vm, s, n, i)
+    if v is .Num(x) { return x }
+    let .Some(x) = as_number(vm, v) else { fail bad_type(mut vm, p, name, s, n, i, "number") }
+    x
+}
+
+priv fn need_int(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) -> i32 fails { Raised } { to_int(need_number(mut vm, p, name, s, n, i)?) }
+priv fn need_unsigned(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) -> u32 fails { Raised } { to_unsigned(need_number(mut vm, p, name, s, n, i)?) }
+priv fn maybe_int(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64, other: i32) -> i32 fails { Raised } {
+    if arg(vm, s, n, i) is .Nil { other } else { need_int(mut vm, p, name, s, n, i)? }
+}
+
+/// The number of a string. A number becomes one, in its place.
+priv fn need_text(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) -> u32 fails { Raised } {
+    match arg(vm, s, n, i) {
+        .Str { id, .. } => id,
+        .Num(x) => {
+            let v = intern_vec(mut vm, number_text(x))
+            vm.st[s + i] = v
+            if v is .Str { id, .. } { id } else { 0 }
+        },
+        _ => fail bad_type(mut vm, p, name, s, n, i, "string")
+    }
+}
+
+priv fn need_table(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) -> u32 fails { Raised } {
+    if arg(vm, s, n, i) is .Tab(id) { id } else { fail bad_type(mut vm, p, name, s, n, i, "table") }
+}
+
+priv fn need_any(mut vm: Vm, p: Prog, n: u64, i: u64) fails { Raised } {
+    if i > n { fail wrong(mut vm, p, "missing argument #$i") }
+}
+
+priv fn need_function(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, i: u64) fails { Raised } {
+    if !(arg(vm, s, n, i) is .Fun(_)) { fail bad_type(mut vm, p, name, s, n, i, "function") }
+}
+
+/// A library function that calls back is a step of its own in the calls. What
+/// is free after it starts at `top`.
+priv fn open_step(mut vm: Vm, top: u64) {
+    vm.frames.push(Frame { pc: 0, base: top.to_u32(), func: 0, cl: NONE, nvar: 0, nres: 0, kind: LIBRARY, calls: vm.calls })
+    room(mut vm, top + 8)
+}
+priv fn close_step(mut vm: Vm) { vm.frames.truncate(vm.frames.len() - 1) }
+
+// ---- The basic functions ----
+
+priv fn base_call(mut vm: Vm, p: Prog, fid: u32, s: u64, n: u64) -> u64 needs { Libm, std.sys.Clock } fails { Raised } {
+    let name = BASE[fid.to_u64()]
+    let first = arg(vm, s, n, 1)
+    match fid {
+        0 => {
+            need_any(mut vm, p, n, 1)?
+            if is_false(first) {
+                if arg(vm, s, n, 2) is .Nil { fail wrong(mut vm, p, "assertion failed!") }
+                let id = need_text(mut vm, p, name, s, n, 2)?
+                let why = bytes_of(vm, id).to_vec()
+                fail wrong(mut vm, p, why)
+            }
+            for i in 0..n { vm.st[s + i] = vm.st[s + i + 1] }
+            return n
+        },
+        1 => {
+            let level = maybe_int(mut vm, p, name, s, n, 2, 1)?
+            if first is .Str { .. } | .Num(_) {
+                if level > 0 {
+                    let out = place(vm, p, level.to_u64())
+                    if first is .Str { id, .. } { out.push_bytes(bytes_of(vm, id)) }
+                    if first is .Num(x) { push_number(mut out, x) }
+                    vm.err = intern_vec(mut vm, move out)
+                    fail Raised {}
+                }
+            }
+            vm.err = first
+            fail Raised {}
+        },
+        2 => vm.st[s] = V.Num((vm.bytes / 1024).to_f64()),
+        3 => {
+            need_any(mut vm, p, n, 1)?
+            let m = meta_of(vm, first)
+            if m == NONE { vm.st[s] = V.Nil }
+            else { let shown = get_str(vm.tabs[m.to_u64()], vm.names.metatable); vm.st[s] = if shown is .Nil { V.Tab(m) } else { shown } }
+        },
+        4 => {
+            let t = need_table(mut vm, p, name, s, n, 1)?.to_u64()
+            let .Some(from) = place_after(vm.tabs[t], arg(vm, s, n, 2)) else { fail bare(mut vm, "invalid key to 'next'") }
+            let at = walk(vm.tabs[t], from)
+            if at == NOWHERE { vm.st[s] = V.Nil; return 1 }
+            vm.st[s] = walk_key(vm.tabs[t], at)
+            vm.st[s + 1] = walk_val(vm.tabs[t], at)
+            return 2
+        },
+        5 => {
+            if !(first is .Nil | .Bool(_)) { fail bad_value(mut vm, p, name, 1, "nil or boolean", first) }
+            let meta: u32 = NONE
+            if first is .Bool(b) { if b { meta = new_table(mut vm, 0, 0) } }
+            vm.st[s] = new_proxy(mut vm, meta)
+        },
+        6 | 22 => {
+            if vm.truncated { return 0 }
+            if fid == F_WARN { append(mut vm, "warn: ", 640) }
+            open_step(mut vm, s + n + 1)
+            let i: u64 = 1
+            while i <= n && !vm.truncated {
+                if i > 1 { append(mut vm, "\t", 640) }
+                let v = vm.st[s + i]
+                let t = shown_here(mut vm, p, v)?
+                if t is .Str { id, .. } { let b = bytes_of(vm, id).to_vec(); append(mut vm, b, 640) }
+                i += 1
+            }
+            close_step(mut vm)
+            append(mut vm, "\n", 640)
+            return 0
+        },
+        7 => {
+            need_any(mut vm, p, n, 1)?
+            need_any(mut vm, p, n, 2)?
+            vm.st[s] = V.Bool(same(first, vm.st[s + 2]))
+        },
+        8 => {
+            let t = need_table(mut vm, p, name, s, n, 1)?
+            need_any(mut vm, p, n, 2)?
+            vm.st[s] = get(vm.tabs[t.to_u64()], vm.st[s + 2])
+        },
+        9 => {
+            let t = need_table(mut vm, p, name, s, n, 1)?
+            need_any(mut vm, p, n, 2)?
+            need_any(mut vm, p, n, 3)?
+            let key = vm.st[s + 2]
+            let v = vm.st[s + 3]
+            raw_write(mut vm, p, t, key, v)?
+            vm.st[s] = first
+        },
+        10 => vm.st[s] = match first {
+            .Tab(t) => V.Num(length(mut vm.tabs[t.to_u64()]).to_f64()),
+            .Str { id, .. } => V.Num(bytes_of(vm, id).len().to_f64()),
+            _ => fail bad_arg(mut vm, p, name, 1, "table or string expected")
+        },
+        11 => {
+            if first is .Str { id, .. } { let b = bytes_of(vm, id); if b.len() > 0 && b[0] == 35 { vm.st[s] = V.Num((n - 1).to_f64()); return 1 } }
+            let i = need_int(mut vm, p, name, s, n, 1)?.to_i64()
+            if i < 0 { i += n.to_i64() } else if i > n.to_i64() { i = n.to_i64() }
+            if i < 1 { fail bad_arg(mut vm, p, name, 1, "index out of range") }
+            let from = i.to_u64()
+            for j in 0..n - from { vm.st[s + j] = vm.st[s + 1 + from + j] }
+            return n - from
+        },
+        12 => {
+            let m = arg(vm, s, n, 2)
+            let t = need_table(mut vm, p, name, s, n, 1)?
+            if n < 2 || !(m is .Nil | .Tab(_)) { fail bad_type(mut vm, p, name, s, n, 2, "nil or table") }
+            if !(meta_field(vm, first, vm.names.metatable) is .Nil) { fail wrong(mut vm, p, "cannot change a protected metatable") }
+            if vm.tabs[t.to_u64()].ro { fail bare(mut vm, "attempt to modify a readonly table") }
+            vm.tabs[t.to_u64()].meta = if m is .Tab(id) { id } else { NONE }
+            vm.st[s] = first
+        },
+        13 => {
+            let radix = maybe_int(mut vm, p, name, s, n, 2, 10)?
+            if radix == 10 {
+                if as_number(vm, first) is .Some(x) { vm.st[s] = V.Num(x); return 1 }
+                need_any(mut vm, p, n, 1)?
+                vm.st[s] = V.Nil
+            } else {
+                let id = need_text(mut vm, p, name, s, n, 1)?
+                if radix < 2 || radix > 36 { fail bad_arg(mut vm, p, name, 2, "base out of range") }
+                vm.st[s] = if in_base(bytes_of(vm, id), radix.to_u64()) is .Some(x) { V.Num(x) } else { V.Nil }
+            }
+        },
+        14 => {
+            need_any(mut vm, p, n, 1)?
+            open_step(mut vm, s + n + 1)
+            let t = shown_here(mut vm, p, first)?
+            close_step(mut vm)
+            vm.st[s] = t
+        },
+        15 | 16 => { need_any(mut vm, p, n, 1)?; vm.st[s] = text(mut vm, type_name(first)) },
+        17 | 18 => {
+            let _ = need_table(mut vm, p, name, s, n, 1)?
+            vm.st[s] = vm.iterators[(fid - F_IPAIRS).to_u64()]
+            vm.st[s + 1] = first
+            vm.st[s + 2] = if fid == F_IPAIRS { V.Num(0.0) } else { V.Nil }
+            return 3
+        },
+        21 => {
+            let i = need_int(mut vm, p, name, s, n, 2)?
+            let t = need_table(mut vm, p, name, s, n, 1)?
+            i = (i.to_i64() + 1).to_i32()
+            let v = get_int(vm.tabs[t.to_u64()], i)
+            if v is .Nil { return 0 }
+            vm.st[s] = V.Num(i.to_f64())
+            vm.st[s + 1] = v
+            return 2
+        },
+        23 => {
+            if n != 10 { fail wrong(mut vm, p, "expected 10 fields per Part") }
+            if vm.updates.len() / 10 >= vm.limits.updates { fail wrong(mut vm, p, "too many updates (maximum ${vm.limits.updates})") }
+            let line: Vec<f64> = []
+            for i in 1..11u64 {
+                let .Num(x) = vm.st[s + i] else { fail wrong(mut vm, p, "expected numeric Part fields") }
+                if !std.f64.is_finite(x) { fail wrong(mut vm, p, "expected finite Part fields") }
+                line.push(x)
+            }
+            for x in line { vm.updates.push(x) }
+            return 0
+        },
+        24 => {
+            let id = need_text(mut vm, p, name, s, n, 1)?
+            if vm.answer.len() + bytes_of(vm, id).len() > 134217728 { fail wrong(mut vm, p, "too many changes in one step") }
+            vm.answer.push_bytes(vm.strs[id.to_u64()].bytes)
+            vm.answer.push(10)
+            return 0
+        },
+        25 => return gmatch_next(mut vm, p, s)?,
+        26 => return codes_next(mut vm, p, s, n)?,
+        27 => {
+            let .Fun(f) = vm.st[s] else { return 0 }
+            let .Co(id) = vm.funs[f.to_u64()].ups[0] else { return 0 }
+            let good = resume_checked(mut vm, p, id, s + 1, n)?
+            if !good {
+                if vm.err is .Str { .. } | .Num(_) {
+                    let out = place(vm, p, 1)
+                    if vm.err is .Str { id: m, .. } { out.push_bytes(bytes_of(vm, m)) }
+                    if vm.err is .Num(x) { push_number(mut out, x) }
+                    vm.err = intern_vec(mut vm, move out)
+                }
+                fail Raised {}
+            }
+            return hand_over(mut vm, s)
+        },
+        28 => {
+            let .Vec3 { .. } = first else { fail bad_type(mut vm, p, name, s, n, 1, "vector") }
+            let id = need_text(mut vm, p, name, s, n, 2)?
+            let out: Vec<u8> = []
+            push_text(mut out, "attempt to index vector with '")
+            out.push_bytes(short(bytes_of(vm, id)))
+            out.push(39)
+            fail wrong(mut vm, p, out)
+        },
+        _ => return 0
+    }
+    1
+}
+
+/// `show` from a function that made a step: its errors are said at the caller.
+priv fn shown_here(mut vm: Vm, p: Prog, v: V) -> V needs { Libm, std.sys.Clock } fails { Raised } {
+    let f = meta_field(vm, v, vm.names.tostring)
+    if f is .Nil { return show(mut vm, p, v)? }
+    call_meta(mut vm, p, f, v, V.Nil, V.Nil, 1)?
+    if vm.ret is .Num(n) { return intern_vec(mut vm, number_text(n)) }
+    if !(vm.ret is .Str { .. }) { close_step(mut vm); fail wrong(mut vm, p, "'__tostring' must return a string") }
+    vm.ret
+}
+
+/// `strtoull` in a base, with spaces around.
+@overflow(wrap)
+priv fn in_base(whole: [u8], radix: u64) -> Option<f64> {
+    let end: u64 = 0
+    while end < whole.len() && whole[end] != 0 { end += 1 }
+    let b = whole[0..end]
+    let i: u64 = 0
+    while is_space(peek(b, i)) { i += 1 }
+    let negative = peek(b, i) == 45
+    if negative || peek(b, i) == 43 { i += 1 }
+    if radix == 16 && peek(b, i) == 48 && peek(b, i + 1) | 32 == 120 && digit_of(peek(b, i + 2)) < 16 { i += 2 }
+    let start = i
+    let x: u64 = 0
+    let full = false
+    while digit_of(peek(b, i)) < radix {
+        let d = digit_of(b[i])
+        if x > (std.u64.MAX - d) / radix { full = true }
+        x = x * radix + d
+        i += 1
+    }
+    if i == start { return .None }
+    while is_space(peek(b, i)) { i += 1 }
+    if i != b.len() { return .None }
+    if full { return .Some(18446744073709551615.0) }
+    .Some((if negative { 0 - x } else { x }).to_f64())
+}
+
+// ---- Coroutines ----
+
+priv fn status_of(vm: Vm, id: u32) -> str {
+    match vm.cos[id.to_u64()].state {
+        0 => if vm.cos[id.to_u64()].live == 0 { "dead" } else { "suspended" },
+        1 => "suspended", 2 => "running", 3 => "normal", _ => "dead"
+    }
+}
+
+/// False with `err` when the coroutine cannot start or ends with an error.
+priv fn resume_checked(mut vm: Vm, p: Prog, id: u32, from: u64, n: u64) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let status = status_of(vm, id)
+    if status != "suspended" { vm.err = text(mut vm, "cannot resume $status coroutine"); return false }
+    if vm.calls >= MAX_LIBRARY { vm.err = text(mut vm, "C stack overflow"); return false }
+    let good = resume(mut vm, p, id, from, n)
+    if vm.fatal { fail Raised {} }
+    good
+}
+
+/// The values of a coroutine, as results at `s`.
+priv fn hand_over(mut vm: Vm, s: u64) -> u64 {
+    let n = vm.moved.len()
+    room(mut vm, s + n)
+    for i in 0..n { vm.st[s + i] = vm.moved[i] }
+    vm.moved.clear()
+    n
+}
+
+priv fn coroutine_call(mut vm: Vm, p: Prog, fid: u32, s: u64, n: u64) -> u64 needs { Libm, std.sys.Clock } fails { Raised } {
+    let name = COROUTINE[fid.to_u64()]
+    match fid {
+        0 | 3 => {
+            need_function(mut vm, p, name, s, n, 1)?
+            let f = vm.st[s + 1]
+            let id = new_co(mut vm)
+            vm.cos[id.to_u64()].st.push(f)
+            vm.cos[id.to_u64()].live = 1
+            vm.st[s] = V.Co(id)
+            if fid == 3 { vm.st[s] = V.Fun(add_fun(mut vm, Fun { proto: NATIVE, fid: F_WRAPPED, ups: [V.Co(id)] })) }
+            return 1
+        },
+        1 => { vm.st[s] = V.Co(vm.cur); if vm.cur == 0 { vm.st[s + 1] = V.Nil; return 2 }; return 1 },
+        5 => { vm.st[s] = V.Bool(vm.calls <= vm.base_calls); return 1 },
+        _ => ()
+    }
+    let .Co(id) = arg(vm, s, n, 1) else { fail bad_type(mut vm, p, name, s, n, 1, "thread") }
+    if fid == 2 { vm.st[s] = text(mut vm, status_of(vm, id)); return 1 }
+    if fid == 7 {
+        if resume_checked(mut vm, p, id, s + 2, n - 1)? { vm.st[s] = V.Bool(true); return hand_over(mut vm, s + 1) + 1 }
+        vm.st[s] = V.Bool(false)
+        vm.st[s + 1] = vm.err
+        return 2
+    }
+    // close
+    let state = vm.cos[id.to_u64()].state
+    let status = status_of(vm, id)
+    if status == "running" || status == "normal" { fail wrong(mut vm, p, "cannot close $status coroutine") }
+    let why = if state == CO_ERROR && vm.cos[id.to_u64()].live > 0 { vm.cos[id.to_u64()].st[0] } else { V.Nil }
+    vm.cos[id.to_u64()].st = []
+    vm.cos[id.to_u64()].frames = []
+    vm.cos[id.to_u64()].live = 0
+    vm.cos[id.to_u64()].state = CO_NEW
+    vm.st[s] = V.Bool(state != CO_ERROR)
+    if state != CO_ERROR { return 1 }
+    vm.st[s + 1] = why
+    2
+}
+
+// ---- The messages ----
+
+/// One letter of UTF-8 at `i`: its length, or 0 when it is broken.
+priv fn scalar(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c < 128 { return 1 }
+    if c < 194 || c > 244 { return 0 }
+    let n: u64 = if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+    if i + n > b.len() { return 0 }
+    for j in 1..n { if b[i + j] & 192 != 128 { return 0 } }
+    let d = b[i + 1]
+    if c == 224 && d < 160 || c == 237 && d >= 160 || c == 240 && d < 144 || c == 244 && d >= 144 { return 0 }
+    n
+}
+
+/// Add to the messages. What is not clean text becomes `?`. `spare` is the room
+/// kept for the errors.
+priv fn append(mut vm: Vm, b: [u8], spare: u64) {
+    let limit = vm.limits.log - spare
+    let i: u64 = 0
+    while i < b.len() {
+        let n = scalar(b, i)
+        let c = b[i]
+        let unsafe_ = n == 0 || c < 32 && c != 10 && c != 9 || c == 127 || c == 194 && b[i + 1] & 224 == 128
+            || c == 226 && n == 3 && b[i + 1] == 128 && b[i + 2] & 248 == 168 || c == 226 && n == 3 && b[i + 1] == 129 && b[i + 2] & 252 == 164
+        let size = if unsafe_ { 1 } else { n }
+        if vm.log.len() + size > limit { vm.truncated = true; return }
+        if unsafe_ { vm.log.push(63) } else { for j in 0..n { vm.log.push(b[i + j]) } }
+        i += if n == 0 { 1 } else { n }
+    }
+}
