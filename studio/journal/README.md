@@ -20,7 +20,7 @@ build/studio point games/Mine retour "avant pirate"
 - Annuler puis refaire rend les mêmes octets, pour tous les fichiers du dossier sauf `build/`, les noms qui commencent par un point, les liens, et `studio.ids` (les identités, tenues par `studio/ops`).
 - Ce qu'un éditeur, une main ou Git a écrit n'est jamais écrasé : `undo` et `point retour` refusent (`CONFLICT`), donnent la première ligne des deux versions et l'endroit où l'autre est gardée. Ce travail devient lui-même un événement, « un autre programme ». Pour un repère, `--under` passe outre, et `undo` rend alors ce qui était là.
 - Deux commandes qui ont changé le même texte à des lignes différentes s'annulent l'une sans l'autre. Aux mêmes lignes, c'est refusé, avec qui et quand.
-- Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`).
+- Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Il s'annule seul par `studio undo JEU --by main`, et `redo --by main` le refait ; un `undo` sans nom ne le prend jamais. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`).
 - Une commande tuée au milieu se remet toute seule : la première commande qui suit, `check` compris, rend les fichiers que la commande avait écrits et que personne n'a touchés depuis, et le dit. Le reste ne bouge pas, et il est nommé.
 - Un programme resté en vie après la mort de sa commande ne peut plus écrire dans le jeu : son tour est fini, son écriture est refusée.
 - Une seule commande écrit à la fois dans un jeu. Une autre attend son tour, 45 secondes pour `change`, une minute pour les larges, puis `BUSY` avec qui travaille et à quoi.
@@ -83,7 +83,6 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 - Une main qui écrit dans le même fichier entre la lecture de l'ancien contenu et son remplacement, quelques microsecondes, n'est pas vue.
 - Tous les programmes de `build/` viennent de la même version : un `studio` neuf avec un ancien `bloodstudio-theme` compterait le travail de celui-ci comme celui d'une main. `make game-tools` les refait tous.
 - Un programme étranger (`git`, `ffmpeg`…) qui écrirait dans les sources du jeu pendant une commande serait compté comme une main. Aucune des vingt commandes éprouvées n'en a.
-- L'événement « un autre programme » ne s'annule pas par `undo` : il reste. Pour le retirer, `point retour … --under`.
 - Après une coupure de courant, un contenu peut manquer. Il est vérifié par son empreinte : `undo` refuse, il ne rend pas un faux fichier.
 
 ## Preuves
