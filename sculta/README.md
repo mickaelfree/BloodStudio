@@ -58,6 +58,8 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 
 `inst(_Rock, at=[...], rot=, scale=, name="rock", group="Hut")` puts one shape in many places. `make` writes that shape once, with its pictures, and `NAME.json` lists each copy in `pieces` with its `turn` (where its X, Y and Z go) and its `scale`: in Roblox they have one mesh number and one set of pictures. 50 stones weigh 27 KB in a GLB instead of 1.2 MB. Each copy is a MeshPart with its own collision boxes, so a hundred small bolts cost more than one shape: `merge(inst(...))` makes one of them. `group=` names the piece that holds them; without it they stand alone.
 
+`group("tank/turret")` is a group in another one: its object is called `tank_turret`, and it is held by `tank`, or by the nearest group above that has a shape (`"kind":"fixed"`). A `hinge("tank/turret", on="tank", …)` makes it turn instead. `NAME.json` keeps the whole `path`, and `eval --scene` writes the groups one in the other. `pivot="base"` and `"center"` count all that the group holds.
+
 Faces by name are those of Sculta 0.6.0: `top` is every face that looks up, `max_z` only the highest one.
 
 Names that start with `_` stay hidden. A mistake is given with its line. Lengths are studs, X to the right, Z up, the front towards -Y.

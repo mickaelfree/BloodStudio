@@ -2,7 +2,7 @@
 
 Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: version 0.6.0, 197 000 lines of Rust, [MIT](https://github.com/wrong-nebula/sculta/blob/36d0cfe89252ebdfd3bd8918f3783af2e897d275/LICENSE). The part we had came from 0.4.7. Nothing of it runs here: the numbers of `original/cases.txt` come from its own WebAssembly, run once beside ours.
 
-**The proof.** Its tests, guides, benches and examples hold 1861 texts. 879 make a shape when read alone by its own program. Before this work we gave the same shape for 310 of them. Now: **846 of 879**, each box within 0.2 % of its diagonal, volume and surface within 1 %. The 33 others are in the same file with the reason, and the test counts them. `blood test` replays all 879 each time (`src/original_tests.blood`). In 21 texts with groups and pivots, the GLB of both puts the parts at the same places and turns them around the same ones, but for four: names of groups with a path, and places of `scatter`, told in the table.
+**The proof.** Its tests, guides, benches and examples hold 1861 texts. 879 make a shape when read alone by its own program. Before this work we gave the same shape for 310 of them. Now: **846 of 879**, each box within 0.2 % of its diagonal, volume and surface within 1 %. The 33 others are in the same file with the reason, and the test counts them. `blood test` replays all 879 each time (`src/original_tests.blood`). In 21 texts with groups and pivots, the GLB of both puts the parts at the same places and turns them around the same ones, but for the places of `scatter`, told in the table, and boxes that the original makes from one box.
 
 ![The original above, ours below](original/side.png)
 
@@ -19,7 +19,7 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 | `bevel` and its 20 ways to choose sides | yes | done; too wide, it is made narrower and said. Missing: a third bevel on a rim that two others took away | `bevel_tests` |
 | `mat` with light, glass, two sides; `vcolor`; `box_uv unwrap` | yes | done | `paint_tests` |
 | `tangents`, `decal_anchor`, `intent`, `camera light sun` | no: Roblox makes its tangents, its decals and its lights | read, and left aside | `words` |
-| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Copies share one shape: 50 stones weigh 27 304 bytes in a GLB, 27 324 there. A path `house/roof` becomes one name, `house_roof`: a game has one level of objects. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
+| `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Copies share one shape: 50 stones weigh 27 304 bytes in a GLB, 27 324 there. Groups go one in the other, with the same tree and pivots in the GLB; the object of `house/roof` is called `house_roof` and held by `house`. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
 | Questions: `clearance section volume grounded connected swing_clear slide_clear features` | yes: a door that turns, a wheel that touches | done | `original_tests` |
 | `lint`, thin walls, pieces that float or go through each other | yes | done | `lint`, `--critique` |
 | `render` from any side, in wires, cut in half, with a ruler; `draw` | yes | done | `preview_tests`, the picture above |
