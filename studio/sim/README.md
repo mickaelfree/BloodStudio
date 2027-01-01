@@ -46,7 +46,7 @@ Un score qui passe de 10 à -50 pendant deux dixièmes de seconde échappe à `e
 - Un changement défait avant que le script n'attende n'est vu de personne, ni d'ici ni d'un joueur.
 - Une règle dont le nom n'existe chez personne échoue : elle n'a rien prouvé.
 
-`play/promesses.txt` dit ce que le jeu tient dans **toutes** ses parties. Une partie contrôle `always` et `limit` ; `studio robot` essaie chaque ligne (`studio/robot/README.md`).
+`play/promesses.txt` dit ce que le jeu tient dans **toutes** ses parties ; un kit écrit les siennes dans `play/KIT.promesses`. Une partie contrôle `always` et `limit` ; `studio robot` essaie chaque ligne (`studio/robot/README.md`).
 
 ```
 always stat * Coins >= 0
