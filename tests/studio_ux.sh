@@ -25,9 +25,13 @@ for game in bad clean; do
 done
 "$build/studio" new "$tmp/kits" >/dev/null
 for kit in pets produits quotidien boutique; do "$build/studio" add "$tmp/kits" "$kit" >/dev/null; done
+# The kits as they are, then the same games with older screens full of faults:
+# a better kit must not take the proofs away.
+cp -r "$tmp/kits" "$tmp/fresh"
+cp "$here/menus/ui/"*.ui "$tmp/kits/ui/"
 mkdir "$tmp/out"
 jobs=()
-for game in bad clean kits; do ux "$tmp/$game" "$tmp/out/$game" & jobs+=($!); done
+for game in bad clean kits fresh; do ux "$tmp/$game" "$tmp/out/$game" & jobs+=($!); done
 ux "$root/games/CoinRush" "$tmp/out/CoinRush" & jobs+=($!)
 ux "$tmp/bad" "$tmp/again" & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
@@ -47,6 +51,7 @@ jq -e '.defauts == [] and .erreurs == [] and .complet' "$tmp/out/clean/rapport.j
 jq -e '[.ecrans[] | select(.sorties != [])] | length == 1' "$tmp/out/clean/rapport.json" >/dev/null || stop "the menu of the clean game was not opened"
 # Every menu of the kits is opened and closed.
 jq -e '.complet and ([.ecrans[1:][] | select(.sorties != [])] | length) >= 4' "$tmp/out/kits/rapport.json" >/dev/null || stop "menus of the kits"
+jq -e '.complet and ([.ecrans[1:][] | select(.sorties != [])] | length) >= 4 and ([.defauts[] | select(.niveau == "grave")] == [])' "$tmp/out/fresh/rapport.json" >/dev/null || { cat "$tmp/out/fresh.txt" >&2; stop "a kit has a serious fault"; }
 # Same game, same bytes.
 diff -r "$tmp/out/bad" "$tmp/again" >/dev/null || stop "two reports differ"
 
