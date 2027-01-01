@@ -151,7 +151,7 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - Écrire plusieurs fichiers n'est d'un seul coup que pour les programmes qui passent par ici : un autre, qui lit au même moment sans le verrou, peut voir un fichier déjà changé et l'autre pas encore.
 - Les éléments dans un `repeat` ou une `piece` changent partout où ils servent.
 - `--by` est un nom donné, pas une preuve d'identité.
-- Dans un jeu reçu de Roblox, annuler une suppression sous le travail des autres peut être refusé quand des objets de même nom ont aussi été copiés ou supprimés : les lignes de `changes/` désignent un objet par son chemin. Rien n'est écrit ni perdu. Sur 300 parties au hasard faites pour se gêner, 4 finissent ainsi, aucune avec un faux résultat.
+- Dans un jeu reçu de Roblox, annuler une suppression sous le travail des autres peut être refusé quand des objets de même nom ont aussi été copiés ou supprimés : les lignes de `changes/` désignent un objet par son chemin. Rien n'est écrit ni perdu. Sur 600 parties au hasard faites pour se gêner, 4 finissent ainsi, aucune avec un faux résultat.
 - Un journal d'avant `--by` se lit encore. On ne remonte pas au milieu d'un de ses gestes : `CONFLICT`, comme avant.
 - Le journal garde tous ses événements ; rien ne les efface.
 
