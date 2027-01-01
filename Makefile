@@ -112,6 +112,19 @@ game-tools: studio sculta photo art
 	cd agents && blood build --release copies.main --opt 2 -o "$(BUILD)/bloodstudio-copies"
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
+# The archive of docs/INSTALLER.md, for the processor of this machine. Only what goes in it:
+# clang, lld, curl and the Blood compiler are enough, without GTK, ffmpeg, Rojo or Luau in C++.
+.PHONY: archive
+archive:
+	cd studio && blood pkg fetch
+	cd studio/cloud/https && blood pkg fetch
+	mkdir -p "$(BUILD)"
+	bash tools/build-tools.sh
+	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
+	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
+	cd studio/cloud/https && blood build --release https.main --opt 2 -o "$(BUILD)/bloodstudio-https"
+	"$(BUILD)/bloodstudio-pack" make
+
 smoke: game-tools tools
 	"$(BUILD)/studio" proof recipe smoke kits context convert roblox assets bench graft sim places --strict
 	bash tests/studio_render.sh

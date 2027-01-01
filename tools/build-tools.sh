@@ -47,6 +47,8 @@ together+=(
 )
 # They read the Roblox key: each keeps a file of its own, as bloodstudio-https does.
 apart+=(compte enligne envoi)
+# It says what is missing: it must start when the one file does not.
+apart+=(doctor)
 # The tools of the repository itself: a package apart, that `studio pack` does not take.
 if [[ -d ../tools/outils ]]; then apart+=(outils); fi
 # A package that other commands also use has its program in a folder `cli`, named NAME_cli.
