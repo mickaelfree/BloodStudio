@@ -15,6 +15,9 @@ Les deux premières perdent le travail de la personne : elles passent avant le r
 | important | `studio/prefab` | `piece nomme` casse un script sans le dire |
 | important | `studio/regles` | un `$mot` dans un message devient du code |
 | important | `studio/regles` | `quitte le jeu : donner 5 Or` ne donne jamais rien |
+| important | `studio/ops` | après `renomme`, le jeu n'obéit plus à sa fiche |
+| important | `studio/balance` | `--write` refuse toute fiche qui a des sacs |
+| important | `studio/robot` | deux fausses alertes « grave » sur des jeux justes |
 | mineur | `studio/api` | fausse alerte sur un objet qui vient d'une pièce |
 | mineur | `studio/envoi` | un morceau de la clé peut s'afficher |
 | mineur | `studio/desk` | la clé collée dans la mauvaise case se voit en clair (lu) |
@@ -150,6 +153,43 @@ Même phrase, sans réserve, pour un script `while true { n += 1 }` : `studio pl
 
 **Piste.** `compte.masked(s.key, text)`.
 
+## Deuxième tranche : `studio/ops`, `studio/balance`, `studio/robot`, kit `sauvegarde`
+
+Même commit, mêmes réserves. Chaque faute est reproduite.
+
+### Après `renomme`, le jeu n'obéit plus à sa fiche
+
+`studio/ops/rename.blood` et la réunion de `studio/forge/game.blood`. **Important.**
+
+**Ce qui arrive.** `renomme` change le jeu et la fiche, mais pas `studio.made`, qui dit ce que le studio avait écrit. Au `studio game` suivant, chaque nouveau nom passe pour un changement fait à la main. La réponse reste `"ok":true` ; seul le champ `kept` nomme les fichiers laissés de côté.
+
+**Vérifié**, sur `RoyaumeMine.fiche`.
+- **Un article, un animal ou une monnaie.** `renomme M3 "Bottes rapides" "Bottes vives" --write`, puis prix 80 → 81 dans la fiche, puis `studio game M3` : `"written":0,"kept":["code/shared/BoutiqueSettings.blood",…]`. Le jeu garde 80. Refaire n'aide pas, et changer ensuite un autre prix (`Ressorts` 300 → 301) ne passe plus non plus. Même résultat avec l'animal `Golem` et la monnaie `Or`. Sans `renomme`, 81 arrive. Avec un `studio game` lancé entre le nouveau nom et le changement de la fiche, les deux prix arrivent.
+- **Une zone.** `renomme M "Grotte bleue" Caverne --write`, `studio game M` deux fois, puis `nombre 8` → `nombre 3` pour Fer : il en reste 8, contre 3 sans `renomme`. Ici le `game` intermédiaire ne suffit pas. `studio retouches` montre 65 retouches que personne n'a faites (`change Bloc_GrotteBleue_13 1 nom Bloc_Caverne_13…`). `rend tout` répond `"ok":true` et n'y change rien : `maps/Caverne.place` reste gardée entière.
+
+**Piste.** Faire suivre `studio.made` et `studio.retouches` par `renomme`, dans le même événement. Lancer `studio game` à la fin ne suffirait pas pour une zone.
+
+### `balance --write` refuse toute fiche qui a des sacs
+
+`studio/balance/price.blood:241`, `rewrite`. **Important.**
+
+**Vérifié.** `CampDesMines.fiche`, un exemple du dépôt : `studio balance … --write` répond « ces prix ne se relisent pas dans …/studio.fiche : rien n'est écrit », sortie 2. Sans ses lignes `sac`, plus d'erreur. Enlever les ennemis, la nuit, les marchands, les œufs ou la « Hache double » n'y change rien.
+
+**Cause probable** (lue). `rewrite` cherche la énième ligne qui commence par le mot. Le premier sac, `sac 20`, n'a pas de prix : il est compté parmi les lignes, sans doute pas parmi les choses à vendre.
+
+### Le robot accuse à tort deux jeux justes, au niveau « grave »
+
+`studio/robot/pair.blood:284` et `studio/robot/promise.blood:93`. **Important** : un agent irait réparer ce qui marche.
+
+- **`frappe-loin`, sur `ArenaQuest.fiche`.** « Ami perd de la vie quand Joueur frappe à 500 studs ». Dans ce jeu, seul `Ennemis.blood` enlève de la vie. Une partie le montre : Ana, seule dans la Clairière, perd toute sa vie ; à côté de Bob, qui appuie sur E, F, Q et R loin des ennemis, elle reste à 100. Le robot compte donc les coups des ennemis. **Piste** : mesurer la même attente sans frapper, et ne garder que la différence.
+- **`barriere-fermee`, sur `SautDesFruits.fiche` après `balance --write`.** Trois « grave » : « `Bloc_Verger_29` reste fermé : il bloque encore le chemin ». La porte `Wall_Verger` s'ouvre bien après l'achat (`CanCollide` passe de `true` à `false`, partie jouée). `Bloc_Verger_29` est une haie de bord, longue de 62 studs. Sur le jeu neuf, les mêmes alertes sont « à regarder ».
+
+### Ce qui a tenu
+
+- **Kit `sauvegarde`.** 40 parties au hasard avec le faux magasin de données, en panne, lent, ou qui écrit sans répondre, et une joueuse qui part et revient : 121 arrivées, aucune visite perdue, aucun verrou resté. Un seul serveur ; deux serveurs à la fois n'ont pas été essayés.
+- **`renomme` puis `undo`.** Six noms (monnaie, objet, deux zones, animal, article) : le jeu se construit, ses parties passent, et `undo` rend les mêmes octets.
+- **Les fiches d'exemple.** 14 sur 15 : faites, équilibrées, refaites, toutes leurs parties passent, et un deuxième `balance --write` n'écrit plus rien. `NeonTeams` n'a pas fini dans le temps donné : non jugée.
+
 ## Ce qui a tenu
 
 - **La clé.** Chemin lu en entier : `studio/compte`, `studio/cloud`, `link.blood`, `compte.blood`. Elle passe par un tuyau ou par l'environnement du seul programme demandé, jamais dans ses mots ; elle ne suit ni redirection ni adresse de téléchargement ; les frappes dans sa case ne sont pas notées ; `plan usine` et le serveur MCP ne la donnent pas.
@@ -160,10 +200,10 @@ Même phrase, sans réserve, pour un script `while true { n += 1 }` : `studio pl
 
 ## Ce qui n'a pas été relu
 
-- Toute la liste d'origine de la tâche : `studio/sim`, le film, la vitrine et `studio make`, le genre `tir` et les lignes neuves de la fiche, `studio/balance` (lancé une fois, sans rien chercher), `studio/perso`, `studio/armes`, les kits `pets`, `ennemis` et `boss`, `tools/outils`, le robot.
+- Toute la liste d'origine de la tâche : `studio/sim`, le film, la vitrine et `studio make`, les lignes neuves de la fiche, `studio/perso`, `studio/armes`, les kits `pets`, `ennemis` et `boss`, `tools/outils`. `studio/balance`, le genre `tir` et le robot n'ont été que lancés sur les fiches d'exemple.
 - Les fautes de `vague-2.md` n'ont pas été rejouées.
-- Le kit `sauvegarde` a été lu, pas attaqué : deux serveurs, un magasin en panne et un joueur qui revient vite n'ont pas été essayés. Un nombre NaN dans une sauvegarde reste une question ouverte : rien ici ne dit ce que Roblox en fait.
+- Le kit `sauvegarde` à deux serveurs. Un nombre NaN dans une sauvegarde reste une question ouverte : rien ici ne dit ce que Roblox en fait.
 - `kits/comportement` et `studio/graphe` : lus en partie, lancés une fois ; rien trouvé, ce qui ne prouve rien.
-- Dans `studio/desk` : seulement le compte, la fiche, le style et l'annulation. Dans `studio/ops` : `renomme`, `deplace`, `sortir`, `fusionne` et `ecris` n'ont pas été essayés.
+- Dans `studio/desk` : seulement le compte, la fiche, le style et l'annulation. Dans `studio/ops` : `deplace` (un seul essai, refusé), `sortir`, `fusionne` et `ecris` n'ont pas été essayés.
 - La page du compte n'a pas été ouverte dans une vraie fenêtre.
 - Les suites du dépôt n'ont pas été lancées : rien d'autre que ce fichier n'a changé.
