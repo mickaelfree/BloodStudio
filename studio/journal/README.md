@@ -34,7 +34,15 @@ let turn = journal.begin(root, journal.Who { by, asked: "peindre rouge", why })?
 let _ = journal.end(move turn)?
 ```
 
-Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
+Un outil qui n'est pas en Blood, un script, un éditeur d'images :
+
+```sh
+build/studio suivi games/Mine                      # avant
+…                                                  # il écrit dans games/Mine
+build/studio suivi games/Mine "peint dans Krita"   # après : un seul événement, undo le rend
+```
+
+Dépendance, en Blood : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
 
 ## Fichiers
 
@@ -50,7 +58,7 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 
 ## Limites
 
-- Hors du journal : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), ce que la fenêtre `desk` écrit elle-même sans `change`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
+- Hors du journal, sauf entre deux `suivi` : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), les scripts écrits dans la fenêtre `desk`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
 - Le tour est tenu pendant toute la commande. `fix` fait exception : il essaie sur une copie et ne le prend que pour écrire.
 - Après une commande large sur le même fichier, `undo --by` d'un `change` plus ancien se juge par lignes, plus par objets.
 - Si `studio` seul est tué (`kill -9` sur lui et pas sur son groupe), le programme qu'il a lancé continue un moment sans le verrou.
@@ -63,6 +71,7 @@ Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par u
 - Dix-neuf commandes, chacune faite, annulée, refaite deux fois : mêmes octets.
 - Cent commandes tirées au sort, cent annulations : le jeu du départ ; cent reprises : le jeu de la fin.
 - Dix agents à la fois, puis tout annulé et tout refait.
+- Deux fenêtres reçoivent deux numéros (`.studio/number`) : leurs gestes ne se confondent plus (`ops/safe_tests.blood`).
 - Une commande morte après chacun de ses fichiers, du premier à l'avant-dernier, puis une autre commande ; et un vrai `theme` tué au milieu.
 - Un `change` demandé pendant un `theme` ; un fichier changé à la main ; un journal trop plein. Un jeu avec tous les kits, changé vingt fois et rendu : `ops/whole_tests.blood`.
 - Le coût ajouté à une commande : le milieu de onze mesures sous 50 ms, écrit dans `build/journal-cout.txt`.
