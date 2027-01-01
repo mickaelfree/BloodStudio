@@ -105,6 +105,18 @@ Sur une pente, l'objet se penche comme le sol, à l'endroit exact de la souris ;
 
 Ctrl K, puis des mots, sans accents ni ordre : « nuit », « semis », « poser tree », « aller à rocher », « sapin » (puis le catalogue). Avec un nombre : `pas 2`, `pas taille 4`, `pas angle 15`, `écart 6`, `tourner 30` (autour de Y), `pencher 10` (X), `rouler 10` (Z). Haut, Bas, Entrée ; Échap ferme.
 
+Pour tout un groupe, avec les mots de `studio query` (`choisir.blood`) :
+
+| Écrire | Ce qui se passe |
+| --- | --- |
+| `choisir Souche*`, `toutes les Souche`, `choisir zone Bois matière Wood`, `choisir couleur rouge` | tous ceux-là sont choisis ; la ligne du bas dit combien et sous quels noms. Rien n'est écrit |
+| `poser au sol` | chacun descend, ou remonte, sur ce qui est dessous |
+| `aligner x`, `aligner z début`, `aligner y fin` | même milieu, ou même bord |
+| `répartir`, `répartir x` | le même écart ; les deux bouts restent |
+| `remplacer par Sapin` | un autre modèle, une autre pièce ou un autre bloc prend la place |
+
+Chaque ligne dit sur combien d'objets elle agit avant Entrée ; une seule annulation. Ce sont les opérations `ground`, `align`, `spread` et `replace` de `studio change`.
+
 ### Les angles
 
 Un jeu reçu garde tout angle. Dans un jeu écrit ici, cela dépend des outils du studio : la fenêtre leur demande à l'ouverture, sans rien écrire. S'ils ne gardent que des quarts de tour, un autre angle est refusé et c'est dit ; la pose reste droite et les flèches pour tourner ne se montrent pas. Le correctif qui les fait garder est `studio/scene/a-brancher.patch`, de la tâche `carte-libre`.
