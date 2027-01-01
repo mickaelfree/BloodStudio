@@ -71,12 +71,13 @@ Essais dans le jeu du kit, avec `Stage.blood` de `kits/tests/tir`, un sol vide e
 - **Attendu.** Au moins que celui qui l'a blessée compte l'élimination, comme pour une chute (`fighter.Last`, 6 secondes). Les 4 secondes d'attente sont écrites dans le README, pas ce point.
 - **Piste.** `TirParties.blood`, `Parties.leave` et `forget` ne lisent pas `fighter.Last`.
 
-### 7. On reste en l'air sans fin à côté de n'importe quel mur
+### 7. On reste en l'air sans fin à côté d'un mur
 
-- **Entrée.** Zed à Z -1, à un demi-stud du mur ; son corps monte de 6, puis de 4.
-- **Sortie.** Trois secondes après, toujours à 10 studs du sol.
+- **Entrée.** Mur de 40 studs de haut, Zed à un demi-stud ; son corps monte de 10 studs. Partie `kits/tests/tir/play/Inside.play`.
+- **Sortie.** Trois secondes après, toujours là-haut (`hang: high true`).
 - **Attendu.** D'après le README, ramené au sol après une seconde et demie.
 - **Piste.** `Tir.blood`, `held` : tout mur à 1,5 stud vaut une échelle.
+- **Corrigé dans ce texte.** Mon premier essai avait un mur de 12 studs : Zed y était juste au-dessus du bord, qui le portait à bon droit. Il ne prouvait rien ; refait avec un mur haut, sur l'ancien code.
 
 ## Réponse fausse
 
