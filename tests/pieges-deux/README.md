@@ -21,3 +21,12 @@ Règles de l'examen :
 - On n'écrit dans un jeu, ni dans un message de commit, aucun mot qui trahit son défaut. Les réponses restent dans `attendus.txt`.
 - Qui corrige un contrôleur ne lit ni `attendus.txt` ni `preuves/` : il reçoit trois nombres, trouvés, manqués, inventés.
 - Chaque jeu se joue sur une copie : `jeux/` ne contient que des sources.
+
+Vingt paires et dix jeux étranges : cinquante jeux. Dix des défauts viennent de questions posées sur le forum des développeurs de Roblox ; le code est neuf. Les cinq genres de `studio game` y sont, ainsi qu'un jeu reçu d'une place Roblox dont les scripts Luau ont été convertis, un jeu à véhicule et un jeu à deux obligatoires.
+
+Limites :
+
+- Le forum n'est pas ouvert depuis la machine qui a écrit l'examen : les questions ont été lues par les résultats d'une recherche, pas sur leur page.
+- Certaines preuves ajoutent un petit script à la copie (`preuves/NOM/code`), car une partie ne voit ni n'entend, et ne lit pas la sauvegarde. Il mesure, il ne change rien.
+- `Marcheur` ignore les vraies formes et la vraie physique : chaque case fait un stud, et un mur d'un stud d'épaisseur peut lui échapper. Il ne sert ici qu'à une preuve, où l'obstacle est plus large.
+- Rien n'a été essayé dans Roblox. La colonne « robot » de `attendus.txt` est l'avis de l'auteur, pas une mesure.
