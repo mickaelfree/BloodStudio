@@ -65,7 +65,7 @@ Un fichier par carte, écran ou script : deux agents peuvent travailler sur le m
 | `studio note DOSSIER`, `next`, `fix --write`, `cost` | Une note sur 100, la prochaine action, les corrections sûres, et le temps de chaque script. |
 | `studio make DOSSIER` | Fait tout : jeu, parties, images, sons, vidéos, `build/metrics.json` et la page `build/NOM.html`. |
 | `studio sync DOSSIER` | Récupère la dernière version Git et rafraîchit la vue de l'éditeur. |
-| `studio share DOSSIER` | Enregistre les cartes dans Git et les envoie en ligne. `ok` faux et sortie 2 si rien n'est publié : le message dit comment continuer. |
+| `studio share DOSSIER` | Enregistre les cartes dans Git et les envoie en ligne. |
 | `studio swarm DOSSIER [PLAFOND [ACTIVES]]` | Choisit les prochaines tâches sans conflit de fichiers. |
 
 Sortie JSON. Code 0 : réussi, 1 : fichier ou programme inaccessible, 2 : sources à corriger. `studio build` se passe de Rojo, Node et Python.

@@ -33,7 +33,7 @@ make game-tools
 - Où en est un jeu, et quoi faire maintenant : `build/studio pret games/NOM`. Avant de publier : `build/studio pret risque games/NOM`.
 - Un projet Rojo devient un jeu, sans Rojo : `build/studio import DOSSIER_ROJO games/NOM`.
 - Une bande-annonce : `build/studio film games/NOM --modele combat` (ou `simulateur`, `course`) écrit le plan avec les moments les plus vifs, puis `build/studio film games/NOM Bande --rapide` ; `--vertical` pour le téléphone.
-- Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026 ; la liste commence courte, l'outil `groups` ouvre le reste (`--groups juger,images` ou `--groups tout` dès le départ), voir `studio/mcp/README.md`. Une partie en une image, douze moments : `build/studio mcp planche games/NOM PARTIE`.
+- Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026 ; `--groups juger,images` ne charge que ces outils, voir `studio/mcp/README.md`. Une partie en une image, douze moments : `build/studio mcp planche games/NOM PARTIE`.
 
 ## Vérifier
 

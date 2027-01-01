@@ -14,7 +14,7 @@ BloodStudio/studio game                                  # montre une fiche
 BloodStudio/studio pack try BloodStudio/examples/fiches/RoyaumeMine.fiche ./MonJeu
 ```
 
-`studio` s'appelle de partout, aussi par un lien. Le dossier se copie tel quel et ne s'écrit jamais lui-même. Le jeu est dans `MonJeu/`, ce qui est rendu dans `MonJeu/build/`.
+`studio` s'appelle de partout, aussi par un lien. Le dossier se copie tel quel et ne s'écrit jamais lui-même. Écrire `./MonJeu` : `pack try` refuse aujourd'hui `MonJeu` tout court (`Invalid argument`). Le jeu est dans `MonJeu/`, ce qui est rendu dans `MonJeu/build/`.
 
 Sans `tar` : `bloodstudio-pack open ARCHIVE DOSSIER` ouvre l'archive. Il vérifie tout avant d'écrire, et dit dans `cannot_start` les programmes que cette machine ne sait pas démarrer, avec la raison.
 

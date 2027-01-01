@@ -22,7 +22,7 @@ La réponse est le texte à mettre dans les réglages du client. Elle contient d
 | --- | --- |
 | une IA qui ne change rien | ajouter `--read-only` |
 | une IA sur un seul jeu | ajouter `--only games/MonJeu` |
-| plus d'outils dès le départ | ajouter `--groups juger,images`, ou `--groups tout` ; sans rien, l'outil `groups` les ouvre |
+| moins de texte à lire | ajouter `--groups juger,images` |
 | plusieurs IA sur un jeu | `build/studio context games/MonJeu --zones 3`, une zone chacune |
 
 Sans MCP, une IA qui a un terminal utilise les mêmes commandes : [VITE](VITE.md).
