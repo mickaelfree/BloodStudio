@@ -407,6 +407,11 @@ scenario("add Blood code, maps and screens: " .. place, function()
 	for _, node in order do
 		local path = wantedPaths[node]
 		local found = find[path]
+		-- An existing game keeps its own light.
+		if string.match(path, "^Lighting/") and not old[path] then
+			assert(not found, path .. ": the light of a new game went into an existing one")
+			continue
+		end
 		assert(found and found.class == node.class, path .. ": missing in the game")
 		if old[path] then continue end
 		added += 1

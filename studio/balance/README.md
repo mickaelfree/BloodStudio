@@ -9,6 +9,7 @@ build/studio balance games/NOM --contenu    # quoi ajouter pour une soirée, une
 build/studio balance games/NOM --contenu semaine --write   # écrit ces lignes et leurs prix
 build/studio balance games/NOM --compare    # la même visite, jouée dans le vrai jeu
 build/studio balance games/NOM --json
+build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu : plus court
 ```
 
 - **Cinq genres** : simulateur, tycoon, obby, course, combat, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
@@ -18,7 +19,9 @@ build/studio balance games/NOM --json
 - **Même fiche, même réponse.** Les œufs ont une graine fixe. Quatre autres tirages donnent la fin du contenu au plus tôt et au plus tard.
 - **`--minutes N`** : avec `--compare`, N minutes au lieu de 10, 180 au plus, jamais plus qu'une visite.
 - **`--write`** change seulement les nombres après `prix`, et seulement si tous les temps arrivent dans la cible. Sinon : rien n'est écrit, statut 2. Le refaire ne change plus rien. Une variante refuse : ses prix sont ceux du premier jeu.
-- **`reglagesChanges`** : des réglages du jeu ne sont plus ceux de la fiche. Seule la fiche est simulée, sauf les rythmes, portées et durées des kits, lus dans le jeu.
+- **Le vrai jeu d'abord.** Prix, gains, ennemis, circuits, étapes, quêtes, pièces, et toutes les cartes de `maps/` sont lus dans le jeu ; la fiche ne sert qu'à ce qui manque. `reglagesLus` dit ce qui a été changé à la main et lu ; `reglagesChanges`, ce qui change le mois et que personne ne lit. Une phrase, une couleur ou le tutoriel ne comptent pas. Des prix écrits à la main dans le jeu : `--write` refuse et nomme le fichier.
+- **`duree`** : `trop court` (tout est acheté en moins de deux heures de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
+- **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait. À 55 secondes il s'arrête, et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON. Seul `--minutes` au-delà de 10 donne plus de temps.
 
 ## Constats
 
@@ -34,6 +37,24 @@ build/studio balance games/NOM --json
 | `dominante` | presque tout l'argent vient d'un seul objet |
 | `écart` | bien jouer fait finir au moins deux fois plus vite |
 | `robux` | un produit en Robux achète tout, ou remplace plus d'une visite |
+
+## Ce que le mois ne sait pas jouer
+
+Des nuits, une marée, une horloge : un script du jeu qui donne de l'argent ou change les coups est nommé (`scriptsInconnus`). Le mois joue le reste, et les gains sont alors **vus** :
+
+- Quatre parties de `play/`, les plus longues qui ne se donnent pas d'argent, et celles qui chronomètrent un circuit, sont rejouées sur une copie, avec un regard sur la bourse après chaque geste. Cadeaux, quêtes et sommes offertes sont ôtés. `vu` donne les gains par minute.
+- Sans `studio.fiche`, tout vient de là, et de la marche du robot s'il finit en 20 secondes.
+- Un obby qui tourne ou dont un script fait les marches est mis à plat, de point de retour en point de retour. Ses marches sont celles que touche une partie, sinon des sauts faisables : le rapport compte les deux.
+- Une course a le temps qu'une partie vérifie (`@Best_CIRCUIT`), et les pièces qu'elle a ramassées. Un article la raccourcit selon la table du jeu (`Usual`, puis `Id` et `Speed`).
+
+| Jeu | Avant | Maintenant |
+| --- | --- | --- |
+| `DernierPhare` | aucune réponse en 100 s | 7 s : 412 ombres battues par le régulier, contenu fini en 23 min ; 25,8 Braises par minute vues dans `Veille` |
+| `HorlogeFolle` | carte de la fiche, 20 pièces | 2 s : sa tour, 24 pièces, 39 marches lues et 4 supposées |
+| `GlisseAurore` | circuits de la fiche, sans traînes | 8 s : 47, 97 et 89 s vues, 30 lueurs sur 36 au premier, trois traînes ; fini en 3 jours et non 2 |
+| `ForgeDesAbysses` | 13 réglages dits perdus | 3 s : 1 seul pas lu ; `Eau.blood` nommé |
+| `CoinRush` | refusé | 1 s : 4,4 pièces par minute, par le robot |
+| les onze fiches de `tests/game` | | les mêmes achats aux mêmes instants |
 
 ## Quoi ajouter
 
@@ -72,7 +93,7 @@ Profils, mains des joueurs et temps voulus sont dans `targets.blood`, chacun ave
 
 | Jeux comparés, trois joueurs, dix minutes | Argent | Temps |
 | --- | --- | --- |
-| les sept fiches de `tests/game`, avant et après `--write` | égal | 0,5 % au plus |
+| les onze fiches de `tests/game`, et sept après `--write` | égal | 0,5 % au plus |
 | les cinq de `tests/balance`, après `--write` | égal | 0,4 % au plus |
 | fiches tirées au hasard : 61 simulateurs riches, 6 de chaque autre genre | égal | 0,1 % au plus |
 | `ameliorations` : mine, filon, obby, combat | égal | 0,4 % au plus |
@@ -83,9 +104,15 @@ Profils, mains des joueurs et temps voulus sont dans `targets.blood`, chacun ave
 
 `tests/balance` a un jeu par genre avec un défaut mis exprès. Le défaut est vu, puis les prix proposés l'enlèvent. Dans `CourseFin`, le contenu dure plus de dix fois plus longtemps, mais finit toujours avant le mois : des prix seuls n'y suffisent pas.
 
-Une comparaison dure de 0,4 à 11 secondes : le simulateur joue 60 images par seconde, et c'est lui qui prend le temps.
+Une comparaison dure de 2 à 28 secondes : le simulateur joue 60 images par seconde, et c'est lui qui prend le temps.
+
+La partie jouée est une copie où la bourse s'écrit avec tous ses chiffres, et où la scène du boss (kit `cinematique`, 4 secondes, une fois) est coupée : le mois ne la compte pas.
 
 Ce que cela ne prouve pas :
+
+- **Un jeu qui a ses propres règles s'en écarte.** `DernierPhare` : mêmes sommes pendant 27 à 37 secondes, puis ses scripts affaiblissent les coups dans le noir, et le mois gagne trop. `ForgeDesAbysses` : l'eau arrête les machines, et la caisse ne se remplit pas comme prévu. La comparaison dit alors où elle s'est arrêtée, statut 2.
+- Un parcours mis à plat et une course chronométrée ne se comparent pas : le joueur de la comparaison ne sait ni grimper ni conduire. Statut 2, avec la raison.
+- Une partie est faite de gestes écrits d'avance : ses gains par minute sont vrais, son joueur ne l'est pas.
 
 - Seule la première visite est comparée, dix minutes sans `--minutes`. Les jours suivants suivent les mêmes règles, mais ne sont pas rejoués.
 - Les animaux sortis, les objets rares et le butin du vrai jeu sont donnés au calcul : les chances elles-mêmes ne sont pas comparées. Deux butins de même couleur se distinguent par l'argent gagné.
@@ -116,4 +143,7 @@ Ce que cela ne prouve pas :
 | `price.blood` | les prix trouvés en jouant, et leur écriture |
 | `findings.blood` | ce qui ne va pas |
 | `play.blood` | la même visite dans le vrai jeu |
+| `actual.blood` | les réglages et les cartes du jeu, à la place de ceux de la fiche |
+| `seen.blood` | les parties et le robot, avec un regard sur la bourse |
+| `copies.blood`, `guard.blood` | la copie qu'on joue ; moins d'une minute, et jamais muet |
 | `report.blood`, `main.blood` | le rapport et la commande |
