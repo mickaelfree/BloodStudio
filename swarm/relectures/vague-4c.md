@@ -4,6 +4,26 @@ Relu le 1er janvier 2027 : `formes-envoyees` avec `reglages-en-ligne`, `sans-pro
 
 « Serveur méchant » : un faux Roblox qui répond ce qu'il veut. Le vrai Roblox ne répète pas la clé, que l'on sache : les fautes 3 et 4 demandent qu'il le fasse.
 
+## Corrigé ensuite, sur la même branche
+
+Une épreuve par faute ; sauf mention, elle échoue sur l'ancien programme.
+
+| Faute | Où c'est corrigé |
+| --- | --- |
+| 1 | pas ici : le chef s'en charge |
+| 2 | `studio/forge/roblox.blood`, `stay_inside` : aucun lien sur le chemin d'un fichier du jeu, à la lecture comme à l'écriture |
+| 3, 4, 6 | `compte.shown` (`studio/compte/said.blood`), seul chemin de ce que dit Roblox vers un écran ou un fichier, pour `cloud`, `stats`, `envoi` et `enligne` |
+| 5 | `studio/lien` : sans la clé, 16 Kio lus au plus, aucun corps attendu, 256 inconnus dont le plus ancien cède sa place ; ils ne prennent jamais celle du plugin |
+| 7 | `moment` (`cloud`) et `day_of` (`enligne`) |
+| 8 | `studio` se relance sans la variable quand son mot n'en a pas besoin ; `curl` ne la reçoit plus. `bloodstudio-maillage`, lancé par `envoi`, la reçoit encore |
+| 9 | **pas corrigé** |
+| 10 | `universe_in` (`studio/cloud/account.blood`) |
+| 11 | `operation` (`studio/envoi/journal.blood`) ; l'épreuve est écrite sur la fonction, pas rejouée sur l'ancien code |
+| 12 | la clé de `lien` est gardée par `compte` ; la copie de `retour` : correctif donné au chef, sa branche n'étant pas fusionnée ici |
+| 13 | `enligne` dit qu'il attend après 4 s, et ne réessaie plus après 90 s |
+
+La suite décrit l'état d'avant.
+
 ## Fautes
 
 ### 1. Grave : envoyée au chef
