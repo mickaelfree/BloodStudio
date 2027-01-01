@@ -68,7 +68,7 @@ build/bloodstudio --ui-rojo studio/ui/examples/hud.ui build/hud-rojo
 
 ### Draw a screen of a game
 
-`studio/ui/atelier`, built by `bash tools/build-tools.sh ecrans`. Until `studio/ui/atelier/a-brancher.patch` is applied, the package is not in the workspace, no MCP tool draws a screen, and a game whose screens have `NextSelection…` is not built. The window (`studio desk`, Dessiner les écrans), a terminal and an AI ask the same program; each answer is one line of JSON.
+`studio/ui/atelier`, built by `bash tools/build-tools.sh ecrans`. Until `studio/ui/atelier/a-brancher.patch` is applied, `studio ecrans` is not known, no MCP tool draws a screen, and a game whose screens have `NextSelection…` is not built. The window (`studio desk`, Dessiner les écrans), a terminal and an AI ask the same program; each answer is one line of JSON.
 
 ```sh
 build/bloodstudio-ecrans liste games/Mine
