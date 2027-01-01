@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// OGG and MP3: files made here, read back, cut and damaged. ffmpeg is a witness:
+// its test says that it proved nothing when it is not there.
+namespace studio_audio
+
+// Two notes, a sudden sound twice a second, and sides that differ.
+priv fn scene_sound(rate: u32, frames: u64) -> audio.Buffer {
+    let out = Vec.with_capacity<f32>(frames * 2)
+    let half = rate.to_u64() / 2
+    for i in 0..frames {
+        let t = i.to_f64() / rate.to_f64()
+        let note = 0.2 * std.f64.sin(2.0 * std.f64.PI * 440.0 * t) + 0.1 * std.f64.sin(2.0 * std.f64.PI * 1250.0 * t)
+        let k = ((i + half / 2) % half).to_f64() / rate.to_f64()
+        let hit = 0.4 * std.f64.exp(-k * 60.0) * std.f64.sin(2.0 * std.f64.PI * 700.0 * k)
+        out.push((note + hit).to_f32())
+        out.push((note * 0.4 + hit * 0.8).to_f32())
+    }
+    audio.Buffer { sample_rate: rate, samples: out }
+}
+
+priv fn closeness(a: [f32], b: [f32]) -> f64 {
+    let (sum, error) = (0.0f64, 1.0e-12f64)
+    for i in 0u64..std.num.min(a.len(), b.len()) { let (x, y) = (a[i].to_f64(), b[i].to_f64()); sum += x * x; error += (x - y) * (x - y) }
+    10.0 * std.f64.ln(sum / error) / std.f64.ln(10.0)
+}
+
+priv fn written(s: audio.Buffer, mp3: bool) -> Vec<u8> fails { Error } { if mp3 { encode_mp3(s, 0.0)? } else { encode_ogg(s, 0.0)? } }
+priv fn heard_again(d: [u8]) -> audio.Buffer fails { Error } { if looks_like_mp3(d) { decode_mp3(d)? } else { decode_ogg(d)? } }
+
+test "a sound written as OGG or MP3 comes back whole, in its place, and the bytes are the same twice" {
+    for mp3 in [false, true] {
+        for rate in [48000u32, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000] {
+            let s = scene_sound(rate, rate.to_u64() * 6 / 5 + 7)
+            let d = written(s, mp3)?
+            assert std.bytes.cmp(d, written(s, mp3)?) is .Equal
+            let back = heard_again(d)?
+            assert back.sample_rate == rate && back.samples.len() == s.samples.len()
+            // One instant of delay alone would bring this under 20.
+            assert closeness(s.samples, back.samples) > 20.0
+            assert d.len() * 4 < s.samples.len() * 2
+        }
+    }
+}
+
+test "the smallest sounds, silence and equal sides" {
+    for mp3 in [false, true] {
+        for n in [1u64, 2, 37, 575, 1152, 1153] { assert heard_again(written(scene_sound(44100, n), mp3)?)?.frames() == n }
+        let quiet = heard_again(written(audio.Buffer { sample_rate: 48000, samples: Vec.filled<f32>(20000, 0.0) }, mp3)?)?
+        assert quiet.frames() == 10000
+        for v in quiet.samples { assert v == 0.0 }
+        let s = scene_sound(48000, 20000)
+        let two = written(s, mp3)?.len()
+        for i in 0u64..20000 { s.samples[i * 2 + 1] = s.samples[i * 2] }
+        let d = written(s, mp3)?
+        assert d.len() * 4 < two * 3 && heard_again(d)?.samples.len() == 40000
+        assert (try written(audio.Buffer { sample_rate: 48000, samples: [] }, mp3)).is_err()
+    }
+    // A rate that MP3 does not have.
+    let other = decode_mp3(encode_mp3(scene_sound(96000, 96000), 0.0)?)?
+    assert other.sample_rate == 48000 && other.frames() == 48000
+}
+
+test "loud noise fits in the heaviest frames" {
+    let dice = Dice.new(5)
+    let s = audio.Buffer { sample_rate: 48000, samples: Vec.new<f32>() }
+    for _ in 0u64..60000 { s.samples.push((if dice.unit() > 0.5 { 1.0 } else { -1.0 })) }
+    for mp3 in [false, true] { assert closeness(s.samples, heard_again(written(s, mp3)?)?.samples) > 3.0 }
+}
+
+test "a file that stops too soon is refused, wherever it stops" {
+    let s = scene_sound(44100, 30000)
+    for mp3 in [false, true] {
+        let d = written(s, mp3)?
+        for i in 0u64..200 {
+            let n = d.len() * i / 200
+            assert (try heard_again(d.view_of()[0..n])).is_err()
+        }
+        // What follows a file, as the titles at its end, is not a fault.
+        if mp3 { d.push_bytes(std.bytes.of_str("TAGun titre")); assert decode_mp3(d)?.frames() == 30000 }
+    }
+}
+
+test "a changed byte never passes in an OGG, nor in the head of an MP3 frame, and nothing stops the program" {
+    let s = scene_sound(22050, 9000)
+    let ogg = encode_ogg(s, 0.0)?
+    for i in 0u64..ogg.len() {
+        if i % 5 > 0 && i > 80 { continue }
+        ogg[i] = ogg[i] ^ 0x24
+        assert (try decode_ogg(ogg)).is_err()
+        ogg[i] = ogg[i] ^ 0x24
+    }
+    let mp3 = encode_mp3(s, 0.0)?
+    // The first frame holds no sound; the second begins after it.
+    let .Some(tag) = mp3_head(mp3, 0) else { assert false; return }
+    let .Some(one) = mp3_head(mp3, tag.size) else { assert false; return }
+    for i in 0u64..4 + 2 + one.side() {
+        // Two bits of the third byte, and the last two, change nothing in the sound.
+        if i == 2 || i == 3 { continue }
+        mp3[tag.size + i] = mp3[tag.size + i] ^ 0x24
+        assert (try decode_mp3(mp3)).is_err()
+        mp3[tag.size + i] = mp3[tag.size + i] ^ 0x24
+    }
+}
+
+// The packets of an OGG with one byte changed, in pages whose sums are right: what
+// a faulty writer, or a person with bad intentions, could give.
+priv fn forged(d: [u8], place: u64, by: u8) -> Vec<u8> {
+    let out = d.to_vec()
+    out[place] = out[place] ^ by
+    let at: u64 = 0
+    while at + 27 <= out.len() && std.bytes.cmp(out.view_of()[at..at + 4], "OggS") is .Equal {
+        let size = 27 + out[at + 26].to_u64()
+        let body: u64 = 0
+        for i in 27..size { if at + i < out.len() { body += out[at + i].to_u64() } }
+        if at + size + body > out.len() { break }
+        let sum = page_sum(out.view_of()[at..at + size + body])
+        for k in 0u64..4 { out[at + 22 + k] = ((sum >> (8 * k.to_u32())) & 255).to_u8() }
+        at += size + body
+    }
+    out
+}
+
+test "files made wrong on purpose are refused or read, and never stop the program" {
+    let dice = Dice.new(11)
+    let s = scene_sound(8000, 2500)
+    let (ogg, mp3) = (encode_ogg(s, 0.0)?, encode_mp3(s, 0.0)?)
+    let (kept, no): (u64, u64) = (0, 0)
+    for k in 0u64..1500 {
+        let by = (1u64 << (dice.next() % 8)).to_u8()
+        let d = forged(ogg, if k < 600 { k % ogg.len() } else { dice.next() % ogg.len() }, by)
+        if (try decode_ogg(d)).is_err() { no += 1 } else { kept += 1 }
+        let m = mp3.clone()
+        for _ in 0..k % 3 + 1 { let p = dice.next() % m.len(); m[p] = m[p] ^ by }
+        if (try decode_mp3(m)).is_err() { no += 1 } else { kept += 1 }
+    }
+    assert kept > 100 && no > 100
+    for text in ["", "OggS", "ID3", "ID3\x04\x00\x00\x7f\x7f\x7f\x7f", "RIFF"] { assert (try heard_again(std.bytes.of_str(text))).is_err() }
+}
+
+priv fn samples_of(d: [u8]) -> Vec<f32> { let out = Vec.new<f32>(); for i in 0u64..d.len() / 4 { out.push(std.f32.from_bits(std.bytes.load_u32_le(d, i * 4))) }; out }
+
+// ffmpeg reads our files as we do, and we read its files as it does.
+priv fn witnessed(tool: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { proof.Stop, std.sys.IoError, Error } {
+    let s = scene_sound(44100, 44100)
+    let _ = save_wav("$at/a.wav", s)?
+    let ways: Vec<(str, Vec<str>)> = [
+        ("q.ogg", ["-c:a", "libvorbis", "-q:a", "5"]), ("mono.ogg", ["-ac", "1", "-ar", "16000", "-c:a", "libvorbis", "-q:a", "1"]), ("best.ogg", ["-c:a", "libvorbis", "-q:a", "10"]),
+        ("v.mp3", ["-c:a", "libmp3lame", "-q:a", "3"]), ("cbr.mp3", ["-c:a", "libmp3lame", "-b:a", "128k"]), ("low.mp3", ["-ar", "22050", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "48k"]), ("bare.mp3", ["-c:a", "libmp3lame", "-b:a", "96k", "-write_xing", "0", "-id3v2_version", "0"]),
+        ("eight.mp3", ["-ar", "8000", "-c:a", "libmp3lame", "-b:a", "24k"]),
+    ]
+    for (name, how) in ways {
+        let words: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error", "-i", "$at/a.wav"]
+        for w in how { words.push(w.clone()) }
+        words.push("$at/$name")
+        let r = proof.run(words, 30)
+        proof.must(r.ok(), "$name : ${r.err}")?
+    }
+    // The program itself, with no other one to call.
+    for name in ["ours.ogg", "ours.mp3"] {
+        let r = proof.start(proof.Order { words: [tool.clone(), "export", "--in", "$at/a.wav", "--out", "$at/$name", "--format", if name.ends_with("mp3") { "mp3" } else { "ogg" }], dir: "", env: ["PATH=/nulle-part"], seconds: 30 })
+        proof.must(r.ok(), "$name : ${r.err}")?
+    }
+    for name in ["q.ogg", "mono.ogg", "best.ogg", "v.mp3", "cbr.mp3", "low.mp3", "bare.mp3", "eight.mp3", "ours.ogg", "ours.mp3"] {
+        let mine = load_sound("$at/$name")?
+        let r = proof.run(["ffmpeg", "-nostdin", "-v", if name == "bare.mp3" { "error" } else { "warning" }, "-err_detect", "crccheck", "-i", "$at/$name", "-f", "f32le", "-y", "$at/read"], 30)
+        proof.must(r.ok() && r.err.trim().is_empty(), "$name lu par ffmpeg : ${r.err}")?
+        let theirs = samples_of(std.sys.Fs.read("$at/read")?)
+        // ffmpeg gives one value an instant for a mono file.
+        if theirs.len() * 2 == mine.samples.len() { let both = Vec.new<f32>(); for v in theirs { both.push(v); both.push(v) }; theirs = both }
+        let near = closeness(theirs, mine.samples)
+        // ffmpeg forgets the last instants of a short OGG, its own ones too: ours must all be there.
+        let missing = mine.samples.len().to_i64() - theirs.len().to_i64()
+        proof.must(missing == 0 || (name.ends_with("ogg") && missing > 0 && missing < 2048), "$name : ${theirs.len()} valeurs et ${mine.samples.len()}")?
+        proof.must(name == "bare.mp3" || mine.frames() == 44100 * mine.sample_rate.to_u64() / 44100, "$name : ${mine.frames()} instants")?
+        proof.must(near > 75.0, "$name : écart à $near dB")?
+    }
+}
+
+priv fn tried_files() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let tool = "${proof.build_dir()}/bloodstudio-audio"
+    if !proof.there(tool) { return "$tool manque : make studio" }
+    let full = std.sys.Fs.resolve(tool)?
+    let temp = std.r#test.TempDir.with_prefix("sons")?
+    let why = try { witnessed(full, temp.path())?; "" } catch { proof.Stop { why } => why, Error { reason } => reason, std.sys.IoError { path, kind } => "$path : $kind" }
+    temp.close()?
+    why
+}
+
+test "witness: ffmpeg and this package hear the same files the same way" {
+    provide { std.sys.Host } {
+        if proof.run(["ffmpeg", "-version"], 20).code != 0 { std.sys.Stdio.eprintln("IGNORÉ : ffmpeg n'est pas là, rien n'est prouvé ici"); return }
+        assert tried_files()? == ""
+    }
+}
