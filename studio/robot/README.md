@@ -192,15 +192,19 @@ Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre, e
 
 Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors qu'un compte est affiché à 3 / 10 attend son heure : rien n'en est dit. Une action que le robot n'a pas pu faire est dite sous `simulateur`, et l'erreur d'un script du jeu reste une erreur, même quand elle arrête l'action.
 
-## Partir et revenir
+## Le parcours honnête
 
-Une visite à part (`home.blood`) achète un peu de tout, puis part et revient. Sont comparés : l'argent, les outils (et combien de chaque), les niveaux et autres valeurs du joueur, et les nombres de l'écran pour ce que le jeu ne montre que là (« Animaux : 4 »).
+Une visite à part (`home.blood`) fait ce que fait un joueur : gagner, vendre, acheter, partir, revenir. Sont comparés : l'argent, les outils (et combien de chaque), les niveaux et autres valeurs du joueur, et ce que l'écran seul montre (« Animaux : 4 », la ligne « Chouette +30% » d'un panneau).
 
 - **Trois retours sans rien gagner**, cinq secondes d'absence chacun. Trois, car un jeu peut payer deux fois et ne le montrer qu'au retour suivant.
-- **Un retour après avoir gagné** : ce gain doit y être une seule fois.
-- **Un retour immédiat**, 0,2 seconde après le départ : la partie d'avant se ferme peut-être encore. Ce qui manque alors, et manque toujours plus tard, est `progres-perdu`.
-- **Ce qui s'explique n'est pas dit.** Une absence d'une minute doit payer au moins trois fois celle de cinq secondes, et la suivante, courte, redevenir petite : c'est un gain hors ligne. Un cadeau du jour ne vient qu'une fois. Ce qui monte tout seul pendant la visite, ou parce qu'on réapparaît au départ, est retiré. Les visites, les jours et les temps ne sont pas comptés.
-- **Pas vu** : ce que ni le joueur ni l'écran ne montrent ; un gain en trop qui n'arrive qu'une fois ; une sauvegarde lente de Roblox (le retour immédiat est joué avec une sauvegarde rapide, sinon presque tous les petits jeux seraient accusés) ; un cadeau du jour faux quand le jour change vraiment, car l'horloge n'est pas avancée d'un jour.
+- **Deux retours après un don** : ce gain doit y être une seule fois.
+- **Deux retours immédiats**, 0,2 seconde après le départ : la partie d'avant se ferme peut-être encore. Ce qui manque alors, et manque toujours plus tard, est `progres-perdu`.
+- **Ce qui est gagné sans l'aide du robot**, puis perdu deux fois de suite : `progres-perdu`. Ce qui est acheté, et n'est plus là après un et deux retours : `achat-perdu`.
+- **Un sac** est rempli, puis vendu à ce qui se dit marchand. Trois sacs pleins que personne n'achète, et rien d'autre à gagner sur la carte : `bloque`. Ce que ces ventes paient sort de `trop_cher`.
+- **Ce qui s'explique n'est pas dit.** Une absence d'une minute doit payer au moins trois fois celle de cinq secondes, et la suivante, courte, redevenir petite : c'est un gain hors ligne. Un cadeau du jour ne vient qu'une fois. Ce qui monte tout seul pendant la visite, ou parce qu'on réapparaît au départ, est retiré. Les visites, les jours, les temps et les numéros ne sont pas comptés.
+- **Pas vu** : ce que ni le joueur ni l'écran ne montrent ; un gain en trop qui n'arrive qu'une fois ; une sauvegarde lente de Roblox (le retour immédiat est joué avec une sauvegarde rapide, sinon presque tous les petits jeux seraient accusés) ; un cadeau du jour faux quand le jour change vraiment, car l'horloge n'est pas avancée d'un jour ; un marchand dont ni le nom ni le panneau ne dit qu'il achète.
+
+Un prix est aussi une faute de frappe possible : plus de cent mille fois le plus cher des autres, et plus de 500 000 heures au meilleur gain vu, c'est `bloque`, même si les améliorations multiplient les gains.
 
 ## Ce qui s'accumule, et la panne
 
@@ -227,7 +231,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `acts.blood` `again.blood` `prove.blood` `picture.blood` | le journal, la réduction, la preuve, l'image |
 | `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
-| `home.blood` | partir et revenir : rien de perdu, rien en double |
+| `home.blood` | le parcours honnête : vendre, partir, revenir ; rien de perdu, rien en double |
 | `friends.blood` | les deux amis |
 | `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
 | `report.blood` | texte et JSON |
