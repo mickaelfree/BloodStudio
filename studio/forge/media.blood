@@ -1175,7 +1175,8 @@ priv fn programs_sum(tools: [str], mut known: Map<str, str>) -> str needs { std.
 priv fn worded(root: str) -> str needs { std.sys.Fs } {
     let out = ""
     for file in ["studio.fiche", "studio.game"] {
-        let text = std.sys.Fs.read_text("$root/$file") catch { _ => continue }
+        let text = std.sys.Fs.read_text("$root/$file") ?? ""
+        if text.is_empty() { continue }
         out.push("$file\n")
         for line in text.lines() { if line.starts_with("theme ") || line.starts_with("genre ") || line.starts_with("langue ") { out.push("$line\n") } }
     }
@@ -1232,8 +1233,7 @@ priv fn kept_file(root: str, work: str) -> str { "$root/$KEPT_MEDIA/${work.repla
 
 /// What this work gave, when it still holds and when each of its files is as it was left.
 priv fn still_there(root: str, w: Work) -> Option<Vec<Made>> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(kept_file(root, w.name)) catch { _ => return .None }
-    let k = std.json.decode<KeptWork>(text) catch { _ => return .None }
+    let k = std.json.decode<KeptWork>(std.sys.Fs.read_text(kept_file(root, w.name)) ?? "") ?? return .None
     if k.work != w.name || k.key != (if k.wide { w.wide } else { w.narrow }) { return .None }
     let out = Vec.new<Made>()
     for f in k.files {
@@ -1244,13 +1244,15 @@ priv fn still_there(root: str, w: Work) -> Option<Vec<Made>> needs { std.sys.Fs 
     .Some(out)
 }
 
-// The files of a recipe that is no longer there, and nothing that `make` did not write.
+// The files of a recipe that is no longer there, what a `make` that was stopped had begun,
+// and nothing that `make` did not write.
 priv fn sweep_media(root: str, works: [Work]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/build/media")? { if e.name.starts_with(".") && e.kind is .File { std.sys.Fs.remove("$root/build/media/${e.name}")? } }
     let all = std.sys.Fs.list("$root/$KEPT_MEDIA") catch { std.sys.IoError { .. } => return }
     let (here, owned) = ([w.name.clone() for w in works], Set.new<str>())
     let gone = Vec.new<KeptWork>()
     for e in all {
-        let k = std.json.decode<KeptWork>(std.sys.Fs.read_text("$root/$KEPT_MEDIA/${e.name}") catch { _ => continue }) catch { _ => continue }
+        let k = std.json.decode<KeptWork>(std.sys.Fs.read_text("$root/$KEPT_MEDIA/${e.name}") ?? "") ?? continue
         if here.contains(k.work) { for f in k.files { let _ = owned.insert(f.name.clone()) } } else { gone.push(k) }
     }
     for k in gone {
@@ -1278,11 +1280,26 @@ priv fn make_one(b: Bench, w: Work) -> Done needs { std.sys.Fs, std.sys.Process 
     done
 }
 
-/// The media of a game, and the milliseconds of each work that was done now. What has no link is made together: the
-/// films, the pictures, the sounds. Each of the first two draws on several cores.
-priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> (Vec<Made>, Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+/// The media of a game; the works that were done now, and the milliseconds of each.
+priv struct Media { made: Vec<Made> = [], redone: Vec<str> = [], spent: Vec<str> = [] }
+
+priv fn held_of(root: str, works: [Work], whole: bool) -> Vec<Option<Vec<Made>>> needs { std.sys.Fs } { [if whole { .None } else { still_there(root, w) } for w in works] }
+priv fn todo_of(works: [Work], held: [Option<Vec<Made>>]) -> Vec<str> { [works[k].name.clone() for k in 0u64..works.len() if held[k] is .None] }
+
+/// Two `make` of one game: the second waits, then finds what the first has made. The system
+/// opens the gate when a `make` is killed.
+priv fn media_alone(b: Bench, works: [Work], whole: bool) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
     std.sys.Fs.make_dir_all("${b.root}/build/media")?
     std.sys.Fs.make_dir_all("${b.root}/$KEPT_MEDIA")?
+    let gate = hold("${b.root}/$KEPT_MEDIA")?
+    let out = make_media(b, works, held_of(b.root, works, whole)) catch { e => { std.sys.Fs.close_quiet(move gate); fail e } }
+    std.sys.Fs.close_quiet(move gate)
+    out
+}
+
+/// Makes what is not held. What has no link is made together: the
+/// films, the pictures, the sounds. Each of the first two draws on several cores.
+priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
     sweep_media(b.root, works)?
     let (films, pictures, sounds) = (Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>())
     for i in 0u64..works.len() {
@@ -1318,7 +1335,7 @@ priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> (Vec<M
         let list = if held[i] is .Some(h) { h.clone() } else { fresh.lookup(i) ?? [] }
         for m in list { out.push(m.clone()) }
     }
-    (out, spent)
+    Media { made: out, redone: todo_of(works, held), spent }
 }
 
 /// How many cores for the films, and for the pictures beside them.
@@ -1511,9 +1528,8 @@ priv fn make_game(root: str, words: Vec<str> = []) -> u8 needs { std.sys.Fs, std
     let s = if i.existing { existing_session(whole.data)? } else { session(all)? }
     s.root = root.clone()
     let works = if i.existing { works_of(root, name, all, s, whole.data) } else { works_of(root, name, all, s, built.place) }
-    let held: Vec<Option<Vec<Made>>> = [if words.contains("--tout") { .None } else { still_there(root, w) } for w in works]
-    let todo = Vec.new<str>()
-    for k in 0u64..works.len() { if held[k] is .None { todo.push(works[k].name.clone()) } }
+    let held = held_of(root, works, words.contains("--tout"))
+    let todo = todo_of(works, held)
     if words.contains("--liste") { std.sys.Stdio.write_out("{\"ok\":true,\"todo\":${quoted_list(todo)}}\n")?; return 0 }
     let played = play_all(root, all, s)?
     let ok = true
@@ -1532,8 +1548,8 @@ priv fn make_game(root: str, words: Vec<str> = []) -> u8 needs { std.sys.Fs, std
         std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, there))?
         if words.contains("--suivi") { std.sys.Stdio.write_out("{\"event\":\"played\",$head,\"todo\":${quoted_list(todo)}}\n")? }
     }
-    let none: (Vec<Made>, Vec<str>) = ([], [])
-    let (made, spent) = if ok { make_media(Bench { root: root.clone(), all: all.clone(), s: s.clone(), around: [] }, works, held)? } else { none }
+    let now = if ok { media_alone(Bench { root: root.clone(), all: all.clone(), s: s.clone(), around: [] }, works, words.contains("--tout"))? } else { Media {} }
+    let made = now.made
     let files = Vec.new<str>()
     for m in made { files.push("{\"path\":${quote(m.path)},\"kind\":\"${m.kind}\",\"bytes\":${m.bytes},\"sha256\":\"${m.sha256}\"}") }
     let metrics = metrics_json(all, built, s, played, made, ms)
@@ -1541,6 +1557,6 @@ priv fn make_game(root: str, words: Vec<str> = []) -> u8 needs { std.sys.Fs, std
     std.sys.Fs.write_atomic("$root/build/$name.html", page(name, built, s, played, made))?
     // The figures read on Roblox by `studio stats` stay after a new build.
     if std.sys.Fs.exists("$root/build/stats.json")? { let _ = feed("", [beside("bloodstudio-stats"), "stats", root.clone(), "--offline"], [], 20) }
-    std.sys.Stdio.write_out("{$head,\"redone\":${quoted_list(todo)},\"spent\":[${std.text.join(spent, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
+    std.sys.Stdio.write_out("{$head,\"redone\":${quoted_list(now.redone)},\"spent\":[${std.text.join(now.spent, ",")}],\"media\":[${std.text.join(files, ",")}],\"metrics\":$metrics}\n")?
     if ok { 0 } else { 2 }
 }
