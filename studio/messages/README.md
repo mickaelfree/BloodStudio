@@ -122,6 +122,8 @@ Ce qu'un tricheur peut envoyer, kit par kit : lu dans le code un par un, puis pa
 | `console` | seulement les responsables, 20 par seconde | rien |
 | les autres | rien ne vient du joueur, ou par le tchat de Roblox | rien |
 
+Un script du jeu qui écoutait lui-même `VehiculeHands`, `VehiculeMove`, `CreuserDig`, `CreuserUp`, `CreuserHit`, `CreuserGain` ou `CreuserSay` passe par `Messages` : ces objets n'existent plus dans un kit mis à jour.
+
 « Rien » veut dire rien trouvé, pas rien à trouver.
 
 Décrire un message d'un kit ne vaut que s'il part souvent et pèse. Mesuré sur les parties des épreuves :
