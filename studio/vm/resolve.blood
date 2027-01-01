@@ -8,7 +8,7 @@ priv struct Stop { line: u64, why: str }
 
 /// A variable. `init` is the node of its first value, or NOWHERE.
 @derive(Copy)
-priv struct Var { depth: u32, loops: u32, written: bool, held: bool, init: u64, reg: u32, constant: bool, value: V, name: V }
+priv struct Var { depth: u32, loops: u32, written: bool, held: bool, init: u64, reg: u32, constant: bool, value: V, name: V, fixed: bool }
 
 priv const NO_VAR: u32 = 4294967295
 priv const NO_REG: u32 = 4294967295
@@ -27,14 +27,19 @@ priv struct Resolver {
     hash: Vec<u32>, array: Vec<u32>
     // What the sizes need: the table of a variable, the fields seen, the bound of a loop variable.
     table: Vec<u64>, bound: Vec<u32>, seen: Set<u64>
+    // The functions around this `type function`, which cannot see their
+    // variables, and the first rule that the program breaks.
+    outside: u32, broken: Option<Stop>
 }
 
 priv fn resolve(mut vm: Vm, t: convert.Tree) -> Resolver {
     let n = t.nodes.len()
-    let r = Resolver { vars: [], of: Vec.filled<u32>(n, NO_VAR), latest: [], open: [], depth: 0, loops: 0, assigned: [], hash: Vec.filled<u32>(n, 0), array: Vec.filled<u32>(n, 0), table: [], bound: [], seen: Set.new<u64>() }
+    let r = Resolver { vars: [], of: Vec.filled<u32>(n, NO_VAR), latest: [], open: [], depth: 0, loops: 0, assigned: [], hash: Vec.filled<u32>(n, 0), array: Vec.filled<u32>(n, 0), table: [], bound: [], seen: Set.new<u64>(), outside: 0, broken: .None }
     block(mut r, mut vm, t, t.root)
     r
 }
+
+priv fn breaks(mut r: Resolver, line: u64, why: str) { if r.broken.is_none() { r.broken = .Some(Stop { line, why: why.clone() }) } }
 
 priv fn string_id(v: V) -> u64 { if v is .Str { id, .. } { id.to_u64() } else { 0 } }
 
@@ -62,7 +67,7 @@ priv fn declare(mut r: Resolver, mut vm: Vm, name: str, init: u64) -> u32 {
     let id = r.vars.len().to_u32()
     r.open.push((at.to_u32(), r.latest[at]))
     r.latest[at] = id
-    r.vars.push(Var { depth: r.depth, loops: r.loops, written: false, held: false, init, reg: NO_REG, constant: false, value: V.Nil, name: sym })
+    r.vars.push(Var { depth: r.depth, loops: r.loops, written: false, held: false, init, reg: NO_REG, constant: false, value: V.Nil, name: sym, fixed: false })
     r.table.push(NOWHERE)
     r.bound.push(0)
     id
@@ -96,13 +101,14 @@ priv fn statement(mut r: Resolver, mut vm: Vm, t: convert.Tree, id: u64) {
             for i in 0..names.kids.len() {
                 let n = names.kids[i]
                 r.of[n] = declare(mut r, mut vm, t.nodes[n].text, if i < values.kids.len() { values.kids[i] } else { NOWHERE })
+                if node.note == "const" { r.vars[r.of[n].to_u64()].fixed = true }
             }
             if names.kids.len() == 1 && values.kids.len() == 1 {
                 let table = table_hint(t, values.kids[0])
                 if table != NOWHERE { if t.nodes[table].kids.len() == 0 { r.table[r.of[names.kids[0]].to_u64()] = table } }
             }
         },
-        .LocalFn => { let v = declare(mut r, mut vm, node.text, node.kids[0]); r.of[id] = v; expression(mut r, mut vm, t, node.kids[0]) },
+        .LocalFn => { let v = declare(mut r, mut vm, node.text, node.kids[0]); r.vars[v.to_u64()].fixed = node.note == "const"; r.of[id] = v; expression(mut r, mut vm, t, node.kids[0]) },
         .Fn => {
             grow(mut r, t, node.kids[0])
             write_to(mut r, mut vm, t, node.kids[0])
@@ -155,6 +161,12 @@ priv fn statement(mut r: Resolver, mut vm: Vm, t: convert.Tree, id: u64) {
         },
         .Return => all(mut r, mut vm, t, node.kids[0]),
         .CallStmt => expression(mut r, mut vm, t, node.kids[0]),
+        // A `type function` never runs: only its rules are looked at.
+        .TypeDecl => if node.note == "function" {
+            let outside = std.mem.replace(mut r.outside, r.depth + 1)
+            expression(mut r, mut vm, t, node.kids[0])
+            r.outside = outside
+        },
         _ => ()
     }
 }
@@ -163,7 +175,11 @@ priv fn write_to(mut r: Resolver, mut vm: Vm, t: convert.Tree, id: u64) {
     expression(mut r, mut vm, t, id)
     if t.nodes[id].kind != .Name { return }
     let v = r.of[id]
-    if v != NO_VAR { r.vars[v.to_u64()].written = true; return }
+    if v != NO_VAR {
+        if r.vars[v.to_u64()].fixed { breaks(mut r, t.nodes[id].line, "Assigned expression must be a variable or a field") }
+        r.vars[v.to_u64()].written = true
+        return
+    }
     let sym = string_id(intern(mut vm, t.nodes[id].text))
     while r.assigned.len() <= sym { r.assigned.push(false) }
     r.assigned[sym] = true
@@ -189,7 +205,11 @@ priv fn expression(mut r: Resolver, mut vm: Vm, t: convert.Tree, id: u64) {
             let sym = string_id(intern(mut vm, node.text))
             let v = if sym < r.latest.len() { r.latest[sym] } else { NO_VAR }
             r.of[id] = v
-            if v != NO_VAR { if r.vars[v.to_u64()].depth < r.depth { r.vars[v.to_u64()].held = true } }
+            if v != NO_VAR {
+                let depth = r.vars[v.to_u64()].depth
+                if depth < r.depth { r.vars[v.to_u64()].held = true }
+                if depth < r.outside { breaks(mut r, node.line, "Type function cannot reference outer local '${node.text}'") }
+            }
         },
         .Func => function(mut r, mut vm, t, id, false),
         _ => all(mut r, mut vm, t, id)

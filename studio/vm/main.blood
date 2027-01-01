@@ -17,7 +17,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
         let most: u64 = if whole { 24 * MIB } else { 2 * MIB }
         let read = std.sys.Stdio.read_all_bytes(most + 1) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
         let source: Vec<u8> = read.into_vec()
-        if source.len() > most || !is_source(source) { say("Luau: expected UTF-8 source up to ${most / MIB} MiB\n"); return 1 }
+        if source.len() > most { say("Luau: expected UTF-8 source up to ${most / MIB} MiB\n"); return 1 }
         let ran = execute(source, if whole { WHOLE } else { SMALL }, mode == "--check")
         say_bytes(ran.log)
         if ran.code == 0 { std.sys.Stdio.write_out(updates_text(ran.updates)) catch { std.sys.IoError { .. } => return 1 } }
@@ -27,17 +27,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
 
 priv fn say_bytes(b: [u8]) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(b) catch { std.sys.IoError { .. } => return } }
 priv fn say(s: str) needs { std.sys.Stdio } { say_bytes(s) }
-
-priv fn is_source(b: [u8]) -> bool {
-    let i: u64 = 0
-    while i < b.len() {
-        if b[i] == 0 { return false }
-        let n = scalar(b, i)
-        if n == 0 { return false }
-        i += n
-    }
-    true
-}
 
 /// Ten numbers on a line, as `printf("%.9g")` writes them.
 priv fn updates_text(values: Vec<f64>) -> Vec<u8> {
@@ -81,8 +70,9 @@ priv fn execute(source: [u8], limits: Limits, only_read: bool) -> Outcome needs 
 
 /// Source to instructions.
 priv fn translate(mut vm: Vm, source: [u8]) -> Prog needs { Libm } fails { Stop } {
-    let words = try { std.text.from_utf8_slice(readable(source))? } catch { std.Malformed { .. } => fail Stop { line: 1, why: "expected UTF-8 source" } }
-    let tree = try { convert.read_luau(words)? } catch { convert.Refused { line, reason } => fail Stop { line: if reason.ends_with("but the script ends") { last_line(source) } else { line }, why: official_words(reason, line, source) } }
+    for i in 0..source.len() { if source[i] == 0 { fail Stop { line: last_line(source[0..i]), why: "a zero byte in the source" } } }
+    let words = try { std.text.from_utf8_slice(readable(lettered(source)))? } catch { std.Malformed { .. } => fail Stop { line: 1, why: "expected UTF-8 source" } }
+    let tree = try { convert.read_luau_to_run(words)? } catch { convert.Refused { line, reason } => fail Stop { line: if reason.ends_with("but the script ends") { last_line(source) } else { line }, why: official_words(reason, line, source) } }
     place_methods(mut tree, source)
     compile(mut vm, tree)?
 }
@@ -90,10 +80,28 @@ priv fn translate(mut vm: Vm, source: [u8]) -> Prog needs { Libm } fails { Stop 
 /// The line where the source ends, for an error at its end.
 priv fn last_line(b: [u8]) -> u64 { let n: u64 = 1; for c in b { if c == 10 { n += 1 } }; n }
 
-/// The reader of the tree only accepts text. A byte written `\200` or `\xff`
+/// The reader of the tree only accepts text. A byte that is not UTF-8, in a
+/// comment or a string, becomes one letter from U+10FF00, and so does each byte
+/// of such a letter when the program has one.
+priv fn lettered(b: [u8]) -> Vec<u8> {
+    let i: u64 = 0
+    while i < b.len() && (b[i] < 128 || scalar(b, i) > 0 && !marked(b, i)) { i += std.num.max(scalar(b, i), 1) }
+    let out = b[0..i].to_vec()
+    while i < b.len() {
+        let n = scalar(b, i)
+        if n > 0 && !marked(b, i) { out.push_bytes(b[i..i + n]); i += n; continue }
+        for _ in 0..std.num.max(n, 1) { push_marked(mut out, b[i]); i += 1 }
+    }
+    out
+}
+
+/// The letter that stands for `byte`; `letters` turns it back.
+priv fn push_marked(mut out: Vec<u8>, byte: u8) { out.push(244); out.push(143); out.push(188 | (byte >> 6)); out.push(128 | (byte & 63)) }
+
+/// The same for bytes written with an escape. A byte written `\200` or `\xff`
 /// becomes one letter from U+10FF00, that `letters` turns back into the byte.
 priv fn readable(b: [u8]) -> Vec<u8> {
-    let found = for i in 1..b.len() { if b[i - 1] == 92 && (b[i] >= 49 && b[i] <= 50 || b[i] == 120) { break true } } else { false }
+    let found = for i in 1..b.len() { if b[i - 1] == 92 && (b[i] >= 49 && b[i] <= 50 || b[i] == 120 || b[i] == 117) { break true } } else { false }
     if !found { return b.to_vec() }
     let out: Vec<u8> = []
     // The braces open inside interpolated strings: true for a value.
@@ -119,8 +127,10 @@ priv fn readable(b: [u8]) -> Vec<u8> {
         while i < b.len() && b[i] != 10 {
             let d = b[i]
             if d == 92 {
+                let (low, long) = private_letter(b, i)
+                if long > 0 { for byte in [244u8, 143u8, 188 | (low >> 6), 128 | (low & 63)] { push_marked(mut out, byte) }; i += long; continue }
                 let (byte, size) = escaped(b, i)
-                if byte >= 128 { out.push(244); out.push(143); out.push(188 | (byte >> 6)); out.push(128 | (byte & 63)); i += size; continue }
+                if byte >= 128 { push_marked(mut out, byte); i += size; continue }
                 out.push(d)
                 if i + 1 < b.len() { out.push(b[i + 1]) }
                 i += 2
@@ -133,6 +143,16 @@ priv fn readable(b: [u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The last byte of `\u{10FFxx}`, the letters that `push_marked` uses, and the
+/// length of its writing, or 0.
+priv fn private_letter(b: [u8], i: u64) -> (u8, u64) {
+    if peek(b, i + 1) != 117 || peek(b, i + 2) != 123 { return (0, 0) }
+    let x: u64 = 0
+    let at = i + 3
+    while digit_of(peek(b, at)) < 16 && at < i + 19 { x = x * 16 + digit_of(b[at]); at += 1 }
+    if peek(b, at) == 125 && x >= 1113856 && x <= 1114111 { ((x - 1113856).to_u8(), at + 1 - i) } else { (0, 0) }
 }
 
 /// The byte of `\200` or `\xff` at `i` and the length of its writing.
