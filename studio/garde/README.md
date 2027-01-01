@@ -55,6 +55,8 @@ Celle que Git ou GitHub donne. Pour une branche neuve, une version effacée en l
 
 ## Limites
 
+- Temps, 4 cœurs : un petit jeu, 0,1 à 0,3 s par envoi ici, et 6 s sur la machine nue, de l'archive à la page. Un grand jeu (`DernierPhare`), 0,6 s ici quand ses parties n'ont pas changé, environ 25 s quand elles sont toutes à rejouer, et huit minutes avec les deux notes sur une machine chargée.
+- Tué au milieu, `envoi` sans `--garde` laisse un dossier `.studio-garde…` dans le dossier provisoire du système.
 - Jamais joué par GitHub lui-même : le fichier est joué ligne par ligne ici, `checkout` refait avec `git`.
 - Une copie étrangère peut changer le fichier de vérification dans sa propre demande : relire `.github/` avant de fusionner. GitHub ne lui donne ni secret ni droit d'écrire.
 - Ce que lit [`git`](../git/README.md) en Blood : un dépôt partiel, `reftable` ou avec des sous-modules est refusé. Avec LFS, les fichiers gardés ailleurs ne sont que leur adresse, et le jeu ne se construit pas.
