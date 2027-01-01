@@ -57,7 +57,7 @@ Le fond est meilleur que dans Roblox Studio : la ligne, la cause et souvent le m
 
 ### Les mots dans Ctrl K
 
-27 mots essayés. 16 ne donnent que « Chercher … dans le catalogue » : ajouter une arme, boss, pet, animal, deux joueurs, telephone, performance, importer rojo, ouvrir un jeu, rame, agent, monstre, price, weapon, deplacer arbres, sauvegarder. « lag » se trompe (mot pris au milieu de « réglages »). Un script du jeu ne se trouve pas non plus par son nom. `studio mcp aide` répond pourtant bien à treize des mêmes questions sur vingt : la fenêtre ne l'appelle pas.
+27 mots essayés. 16 ne donnent que « Chercher … dans le catalogue » : ajouter une arme, boss, pet, animal, deux joueurs, telephone, performance, importer rojo, ouvrir un jeu, rame, agent, monstre, price, weapon, deplacer arbres, sauvegarder. « lag » se trompe (mot pris au milieu de « réglages »). Un script du jeu ne se trouve pas non plus par son nom. `studio mcp aide` répond pourtant bien à seize questions sur vingt du même genre : la fenêtre ne l'appelle pas.
 
 ### Ce que font les bons outils
 
