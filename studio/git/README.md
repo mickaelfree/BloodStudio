@@ -18,7 +18,7 @@ Quand deux personnes changent le même fichier, `share` réunit les lignes. S’
 build/bloodstudio-git share JEU --message 'Un pont' --online maps/Carte.scene maps src    # aux lignes en conflit de ce fichier, celles en ligne gagnent
 ```
 
-`update` et `share` rendent `state` et `message`, la phrase que montrent `studio sync` et `studio share` ; `why` et `path` disent ce qui gêne.
+`update` et `share` rendent `state` et `message`, la phrase que montrent `studio sync` et `studio share` ; `why` et `path` disent ce qui gêne. `ok` est faux, et la sortie vaut 2, quand ce qui était demandé n'est pas fait : `share` n'a rien publié (`apart`, `offline`, `unsent`), ou `update` est gêné par un changement d'ici (`apart`, `blocked`). `message` dit alors comment continuer. Un jeu hors de Git, une branche sans adresse, ou `update` sans réseau restent `ok` : le jeu d'ici sert tel quel.
 
 | `state` | Sens |
 | --- | --- |
