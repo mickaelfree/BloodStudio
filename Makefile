@@ -114,7 +114,7 @@ smoke-editor: game-tools native
 
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
-game-tools: studio sculta photo
+game-tools: studio sculta photo art
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools

@@ -1,0 +1,530 @@
+//! luau
+// Kit nuit: the clock of the day, the attack of the night and the life of the base.
+// A client asks for two things only, near the base: repair, strengthen. The place,
+// the price and the rhythm are decided here.
+//
+//   let Nuit = require(game.GetService("ServerScriptService").Nuit)
+//   Nuit.is_night()                 and Nuit.number(): the night that comes, or this one
+//   Nuit.base()                     its life, its whole life
+//   Nuit.hurt(25)                   damage to the base, from something else
+//   Nuit.repair(player)             "repaired", or why not: "loading" "dead" "far"
+//                                   "closed" "fast" "fallen" "whole" "poor"
+//   Nuit.strengthen(player)         "stronger", or why not: the same, and "full"
+//   Nuit.on_night({ number => … })  the night falls
+//   Nuit.on_morning({ number, won => … })
+//   Nuit.on_report({ player, report => … })   Number Won Beaten Mended Earned Best
+namespace nuit
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.NuitSettings)
+    let Heures = require(ReplicatedStorage.NuitHeures)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+    let setting = Heures.setting
+
+    let Nuit = Table {}
+    let (nights, mornings, reports) = (Table {}, Table {}, Table {})
+    Sauvegarde.add("Nuit", Table { Best: 0, Held: 0, Stones: 0 })
+
+    fn other(folder, name) {
+        let module = folder.FindFirstChild(name)
+        return if module && module.IsA("ModuleScript") { require(module) } else { () }
+    }
+    let Ennemis = other(script.Parent, "Ennemis")
+    let Zones = other(script.Parent, "Zones")
+    let Camp = Ennemis || require(script.Parent.NuitOmbres)
+
+    // A line of the settings that holds several numbers.
+    fn part(name, limits) {
+        let given = if typeof(Settings[name]) == "table" { Settings[name] } else { Table {} }
+        let out = Table {}
+        for (_, line) in limits {
+            let (key, low, high, usual) = (line[1], line[2], line[3], line[4])
+            let value = given[key]
+            if typeof(value) == "number" && value >= low && value <= high { out[key] = value } else {
+                warn("NuitSettings: the ${key} of ${name} must be a number from ${low} to ${high}; ${usual} is used")
+                out[key] = usual
+            }
+        }
+        return out
+    }
+    let far = setting("From", 5, 2000, 60)
+    let per_night = math.floor(setting("Waves", 1, 50, 3))
+    let first = setting("First", 1, 200, 3)
+    let more = setting("More", 0, 200, 1)
+    let most = setting("Most", 1, 200, 24)
+    let per_player = setting("PerPlayer", 0, 10, 0.5)
+    let harder = setting("Harder", 0, 100, 0.1)
+    let plain = setting("Life", 1, 1000000000, 400)
+    let given_back = setting("Morning", 0.01, 1, 0.5)
+    let reach = setting("Reach", 1, 1000, 14)
+    let reward = math.floor(setting("Reward", 0, 1000000000, 20))
+    let reward_nights = setting("RewardNights", 1, 1000000, 10)
+    let mend = part("Repair", [["Points", 1, 1000000000, 50], ["Price", 0, 1000000000, 5]])
+    let stones = part("Stones", [["Life", 1, 1000000000, 50], ["Price", 0, 1000000000, 50], ["Growth", 1, 100, 1.5], ["Most", 0, 1000, 10]])
+
+    // Who comes, from which night, and the boss.
+    let (kinds, boss, boss_every) = (Table {}, (), 5)
+    if Ennemis {
+        let (list, source) = (Settings.Kinds, "NuitSettings")
+        let waves = other(ReplicatedStorage, "VaguesSettings")
+        if waves && Settings.Follow == true {
+            (list, source) = (waves.Kinds, "VaguesSettings")
+            if waves.Boss && waves.Boss != "" && (Ennemis.known)(waves.Boss) { boss = waves.Boss }
+            if typeof(waves.BossEvery) == "number" && waves.BossEvery >= 1 { boss_every = waves.BossEvery }
+        }
+        for (_, one) in if typeof(list) == "table" { list } else { Table {} } {
+            if typeof(one) == "table" && typeof(one.From) == "number" && (Ennemis.known)(one.Kind) { table.insert(kinds, one) } else if source == "NuitSettings" {
+                warn("NuitSettings: a line of Kinds needs the name of an enemy of EnnemisSettings and a From, such as Table { Kind: \"Slime\", From: 1 }")
+            }
+        }
+        if luau.len(kinds) == 0 { warn("${source}: Kinds has no enemy, nobody attacks at night") }
+    } else {
+        table.insert(kinds, Table { Kind: "shadow", From: 1 })
+    }
+
+    fn about_kind(kind) {
+        return if Ennemis { require(ReplicatedStorage.EnnemisSettings).Kinds[kind] } else { Camp.about }
+    }
+
+    // What the screens show. Start: when this day began, on the clock of the server.
+    let state = Instance.new("Configuration")
+    state.Name = "NuitEtat"
+    let start = workspace.GetServerTimeNow()
+    let (number, night, fallen) = (1, false, false)
+    let (life, whole) = (plain, plain)
+    state.SetAttribute("Start", start)
+    state.SetAttribute("Wave", 0)
+    state.SetAttribute("Waves", per_night)
+    state.SetAttribute("Left", 0)
+    // To one player: what came of a request, or the report of the morning.
+    let told = Instance.new("RemoteEvent")
+    told.Name = "NuitDit"
+    let report_event = Instance.new("RemoteEvent")
+    report_event.Name = "NuitBilan"
+
+    let base = ()
+    let prompts = Table {}
+    // Attacker → its kind, its next blow, the last one that Ennemis gave.
+    let foes = Table {}
+    let wave = 0
+    // Number of a player → Beaten, Mended: who left and comes back keeps it.
+    let helpers = Table {}
+    // Number of a player → how many times they strengthened the base, for those here
+    // since this morning.
+    let given = Table {}
+
+    fn show() {
+        state.SetAttribute("Night", night)
+        state.SetAttribute("Number", number)
+        state.SetAttribute("Fallen", fallen)
+        state.SetAttribute("Life", math.ceil(life))
+        state.SetAttribute("Whole", math.ceil(whole))
+        state.SetAttribute("Base", base != ())
+        if prompts.repair { prompts.repair.Enabled = !fallen && life < whole }
+        if prompts.stones { prompts.stones.Enabled = !fallen }
+    }
+
+    fn helper(player) {
+        let id = player.UserId
+        if !helpers[id] { helpers[id] = Table { Beaten: 0, Mended: 0 } }
+        return helpers[id]
+    }
+
+    // Studs between a place and the sides of the base.
+    fn gap(place) {
+        let near = base.CFrame.PointToObjectSpace(place)
+        let half = base.Size / 2
+        return Vector3.new(math.max(math.abs(near.X) - half.X, 0), math.max(math.abs(near.Y) - half.Y, 0), math.max(math.abs(near.Z) - half.Z, 0)).Magnitude
+    }
+
+    // The stones that were bought, around the top of the base.
+    let pile = Instance.new("Folder")
+    pile.Name = "NuitPierres"
+    pile.Parent = workspace
+    fn build() {
+        let total = 0
+        for (_, count) in given { total += count }
+        let wanted = if base { math.min(total, 12) } else { 0 }
+        let here = pile.GetChildren()
+        if luau.len(here) == wanted { return }
+        for (_, stone) in here { stone.Destroy() }
+        for i in 1..=wanted {
+            // One side after the other, three places on each.
+            let (side, place) = ((i - 1) % 4, [0, -1, 1][math.floor((i - 1) / 4) + 1])
+            let turned = CFrame.Angles(0, side * math.pi / 2, 0)
+            let (wide, deep) = (if side % 2 == 0 { base.Size.X } else { base.Size.Z }, if side % 2 == 0 { base.Size.Z } else { base.Size.X })
+            let stone = Instance.new("Part")
+            stone.Name = "Pierre"
+            stone.Anchored = true
+            stone.CanCollide = false
+            stone.CanQuery = false
+            stone.CanTouch = false
+            stone.Size = Vector3.new(wide * 0.2, 1.4, 1.2)
+            stone.Color = base.Color.Lerp(Color3.new(1, 1, 1), 0.25)
+            stone.Material = base.Material
+            stone.CFrame = base.CFrame * turned * CFrame.new(place * wide * 0.36, base.Size.Y / 2 + 0.7, deep / 2 - 0.6)
+            stone.Parent = pile
+        }
+    }
+
+    // The whole life again, with the stones of everyone. The share stays the same, so
+    // leaving and coming back heals nothing.
+    fn measure() {
+        let total = 0
+        for (_, count) in given { total += count }
+        let now = plain + total * stones.Life
+        life = life / whole * now
+        whole = now
+        build()
+        show()
+    }
+
+    fn adopt(block) {
+        base = block
+        prompts = Table {}
+        let size = base.Size.Magnitude / 2
+        fn prompt(name, words, key, pad, hold, up, f) {
+            let item = Instance.new("ProximityPrompt")
+            item.Name = name
+            item.ActionText = words
+            item.ObjectText = tostring(Settings.BaseName)
+            item.KeyboardKeyCode = key
+            item.GamepadKeyCode = pad
+            item.HoldDuration = hold
+            item.MaxActivationDistance = reach + size - 1
+            item.RequiresLineOfSight = false
+            item.UIOffset = Vector2.new(0, up)
+            item.Triggered.Connect({ player =>
+                let answer = f(player)
+                if answer != "fast" { told.FireClient(player, answer) }
+            })
+            item.Parent = base
+            item.AddTag(name)
+            return item
+        }
+        prompts.repair = prompt("NuitReparer", string.format(tostring(Settings.RepairWords), tostring(mend.Price)), Enum.KeyCode.E, Enum.KeyCode.ButtonX, 0, 0, Nuit.repair)
+        // The price is the one of each player: the screen writes it.
+        prompts.stones = prompt("NuitRenforcer", string.format(tostring(Settings.StonesWords), tostring(stones.Price)), Enum.KeyCode.G, Enum.KeyCode.ButtonY, 0.4, 78, Nuit.strengthen)
+        build()
+        show()
+    }
+
+    // Why this player cannot do anything to the base now, or nil.
+    fn refused(player) {
+        if !Sauvegarde.get(player, "Nuit") || !Sauvegarde.get(player, "Money") { return "loading" }
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        if !root || !human || human.Health <= 0 { return "dead" }
+        if !base || !(gap(root.Position) <= reach) { return "far" }
+        if Zones && !(Zones.allows)(player, base) { return "closed" }
+        if !Demandes.allow(player, "Nuit", 5) { return "fast" }
+        if fallen { return "fallen" }
+        return ()
+    }
+
+    fn Nuit.repair(player) {
+        let why = refused(player)
+        if why { return why }
+        if life >= whole { return "whole" }
+        if mend.Price > 0 && !Monnaie.take(player, math.floor(mend.Price)) { return "poor" }
+        let before = life
+        life = math.min(life + mend.Points, whole)
+        let mine = helper(player)
+        mine.Mended += life - before
+        show()
+        return "repaired"
+    }
+
+    fn price_of(count) {
+        return math.min(math.floor(stones.Price * luau.pow(stones.Growth, count)), 1000000000000)
+    }
+
+    fn tell(player) {
+        let saved = Sauvegarde.get(player, "Nuit")
+        if !saved { return }
+        player.SetAttribute("NuitBest", saved.Best)
+        player.SetAttribute("NuitStones", saved.Stones)
+        player.SetAttribute("NuitPrice", if saved.Stones < stones.Most { price_of(saved.Stones) } else { () })
+    }
+
+    fn Nuit.strengthen(player) {
+        let why = refused(player)
+        if why { return why }
+        let saved = Sauvegarde.get(player, "Nuit")
+        if saved.Stones >= stones.Most { return "full" }
+        let price = price_of(saved.Stones)
+        if price > 0 && !Monnaie.take(player, price) { return "poor" }
+        saved.Stones += 1
+        given[player.UserId] = saved.Stones
+        // New stones are whole.
+        let total = 0
+        for (_, count) in given { total += count }
+        whole = plain + total * stones.Life
+        life = math.min(life + stones.Life, whole)
+        tell(player)
+        build()
+        show()
+        return "stronger"
+    }
+
+    fn clean() {
+        let all = foes
+        foes = Table {}
+        for (model, _) in all { (Camp.remove)(model) }
+        state.SetAttribute("Left", 0)
+    }
+
+    fn Nuit.hurt(damage) {
+        if !base || fallen || typeof(damage) != "number" || !(damage > 0) { return }
+        life = math.max(life - damage, 0)
+        if life <= 0 && night {
+            fallen = true
+            clean()
+        } else if life <= 0 {
+            // By day it never falls.
+            life = 1
+        }
+        show()
+    }
+
+    let solid = RaycastParams.new()
+    solid.FilterType = Enum.RaycastFilterType.Exclude
+    solid.RespectCanCollide = true
+    solid.IgnoreWater = true
+
+    // The ground there, or nil. `above`: from how high to look, over the foot of the base.
+    fn ground(place, above) {
+        let foot = base.Position.Y - base.Size.Y / 2
+        let found = workspace.Raycast(Vector3.new(place.X, foot + above, place.Z), Vector3.new(0, -above - 60, 0), solid)
+        return found && found.Position
+    }
+
+    // Where the attackers come from, which the map can change at any time.
+    fn gates() {
+        let list = Table {}
+        for (_, block) in workspace.GetDescendants() {
+            if block.Name == "NuitEntree" && block.IsA("BasePart") { table.insert(list, block.Position - Vector3.new(0, block.Size.Y / 2, 0)) }
+        }
+        return list
+    }
+
+    let turn = 0
+    fn send(kind, doors, strong) {
+        let about = about_kind(kind)
+        turn += 1
+        // The kit ennemis puts at its place what walked for 15 seconds: never from further.
+        let reachable = math.min(far, math.max(about.Speed * 12, 5))
+        let (wide, center) = (if Ennemis { 3 * about.Size } else { 2.6 }, base.Position)
+        let (begin, way) = ((), ())
+        for i in 0..8 {
+            if luau.len(doors) > 0 {
+                let door = doors[(turn + i - 1) % luau.len(doors) + 1]
+                let side = Vector3.new(door.X - center.X, 0, door.Z - center.Z)
+                way = if side.Magnitude > 1 { side.Unit } else { Vector3.new(0, 0, 1) }
+                // Not all on one point.
+                let spread = Vector3.new(-way.Z, 0, way.X) * ((turn % 3 - 1) * wide)
+                let long = math.min(side.Magnitude, math.max(about.Speed * 12, 5))
+                begin = if long < side.Magnitude { ground(center + way * long + spread, 40) } else { ground(door + spread, door.Y - center.Y + base.Size.Y / 2 + 6) }
+            } else {
+                let angle = turn * 2.4 + i * 0.8
+                way = Vector3.new(math.cos(angle), 0, math.sin(angle))
+                // Closer when the map stops before.
+                for (_, share) in [1, 0.7, 0.45] {
+                    begin = ground(center + way * (base.Size.Magnitude / 2 + reachable * share), 40)
+                    if begin { break }
+                }
+            }
+            if begin { break }
+        }
+        if !begin { return }
+
+        // Its place: against the side of the base, on the way it comes from.
+        let inside = base.CFrame.VectorToObjectSpace(way)
+        let half = base.Size / 2
+        let edge = math.min(half.X / math.max(math.abs(inside.X), 0.001), half.Z / math.max(math.abs(inside.Z), 0.001))
+        let aside = Vector3.new(-way.Z, 0, way.X) * ((turn % 5 - 2) * math.min(wide, half.Magnitude / 3))
+        let home = center + way * (edge + wide * 0.75 + 0.5) + aside
+        home = ground(home, base.Size.Y + 4) || Vector3.new(home.X, center.Y - half.Y, home.Z)
+        let model = (Camp.spawn)(kind, home, Table { Life: strong, Damage: strong, In: base })
+        if !model { return }
+        let root = model.PrimaryPart
+        // It goes back to its place, as an enemy does: that is the attack.
+        root.CFrame = CFrame.lookAt(begin + Vector3.new(0, root.Size.Y / 2, 0), Vector3.new(center.X, begin.Y + root.Size.Y / 2, center.Z))
+        foes[model] = Table { root: root, about: about, damage: about.Damage * strong, next: 0, blows: 0 }
+    }
+
+    fn attack() {
+        wave += 1
+        state.SetAttribute("Wave", wave)
+        let list = [pile, if Ennemis { workspace.EnnemisVivants } else { workspace.NuitOmbres }]
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(list, player.Character) } }
+        solid.FilterDescendantsInstances = list
+        let count = math.min(math.floor((first + more * (number - 1)) * (1 + per_player * (luau.len(Players.GetPlayers()) - 1))), most)
+        let ready = Table {}
+        for (_, one) in kinds { if one.From <= number { table.insert(ready, one.Kind) } }
+        if luau.len(ready) == 0 { table.insert(ready, kinds[1].Kind) }
+        let strong = 1 + harder * (number - 1)
+        let doors = gates()
+        for i in 1..=count { send(ready[(i - 1) % luau.len(ready) + 1], doors, strong) }
+        // With the last wave.
+        if boss && wave == per_night && number % boss_every == 0 { send(boss, doors, strong) }
+    }
+
+    fn strike(now) {
+        let left = 0
+        for (model, foe) in table.clone(foes) {
+            // The base may have fallen with the blow before.
+            if !foes[model] || !foe.root.Parent { continue }
+            left += 1
+            // It is after a player: only one blow at a time.
+            let blows = model.GetAttribute("Blow") || 0
+            if blows != foe.blows {
+                foe.blows = blows
+                foe.next = now + foe.about.Every
+            }
+            let wide = foe.root.Size.X / 2
+            if gap(foe.root.Position) - wide * 1.42 > math.max(foe.about.Range, 2) { continue }
+            // Time to see it come.
+            if foe.next == 0 { foe.next = now + 0.6 }
+            if now < foe.next { continue }
+            foe.next = now + foe.about.Every
+            foe.blows = blows + 1
+            model.SetAttribute("Blow", foe.blows)
+            Nuit.hurt(foe.damage)
+        }
+        state.SetAttribute("Left", if fallen { 0 } else { left })
+    }
+
+    fn dusk() {
+        night = true
+        wave = 0
+        helpers = Table {}
+        state.SetAttribute("Wave", 0)
+        show()
+        for (_, f) in nights { task.spawn(f, number) }
+    }
+
+    fn dawn() {
+        let won = base != () && !fallen
+        let was = number
+        clean()
+        night = false
+        fallen = false
+        if won { number += 1 }
+        // Who left during the night takes their stones away now.
+        for (id, _) in table.clone(given) { if !Players.GetPlayerByUserId(id) { given[id] = () } }
+        life = math.max(life, whole * given_back)
+        measure()
+        for (_, f) in mornings { task.spawn(f, was, won) }
+        if !base { return }
+        for (_, player) in Players.GetPlayers() {
+            let saved = Sauvegarde.get(player, "Nuit")
+            if !saved { continue }
+            let mine = helpers[player.UserId]
+            let earned = 0
+            if won && mine {
+                saved.Held += 1
+                saved.Best = math.max(saved.Best, was)
+                let before = Monnaie.amount(player) || 0
+                if reward > 0 { Monnaie.earn(player, reward * math.min(was, reward_nights)) }
+                // A pet may have added something, or the purse is full.
+                earned = (Monnaie.amount(player) || 0) - before
+            }
+            tell(player)
+            let report = Table {
+                Number: was, Won: won, Beaten: if mine { mine.Beaten } else { 0 }, Mended: if mine { math.floor(mine.Mended) } else { 0 },
+                Earned: earned, Best: saved.Best,
+            }
+            report_event.FireClient(player, report)
+            for (_, f) in reports { task.spawn(f, player, report) }
+        }
+        helpers = Table {}
+    }
+
+    fn Nuit.is_night() {
+        return night
+    }
+
+    fn Nuit.number() {
+        return number
+    }
+
+    fn Nuit.base() {
+        return (life, whole)
+    }
+
+    fn Nuit.on_night(f) {
+        table.insert(nights, f)
+    }
+
+    fn Nuit.on_morning(f) {
+        table.insert(mornings, f)
+    }
+
+    fn Nuit.on_report(f) {
+        table.insert(reports, f)
+    }
+
+    (Camp.on_kill)({ player, kind, model =>
+        if !foes[model] { return }
+        let mine = helper(player)
+        mine.Beaten += 1
+    })
+    (Camp.on_gone)({ model => foes[model] = () })
+
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Nuit")
+        if !saved { return }
+        tell(player)
+        if given[player.UserId] != saved.Stones {
+            given[player.UserId] = saved.Stones
+            measure()
+        }
+    })
+
+    show()
+    state.Parent = ReplicatedStorage
+    told.Parent = ReplicatedStorage
+    report_event.Parent = ReplicatedStorage
+
+    task.spawn({ =>
+        let (said, began) = (false, os.clock())
+        while true {
+            // The block can come later, or move to another map.
+            if !base || !base.IsDescendantOf(workspace) {
+                let found = workspace.FindFirstChild(tostring(Settings.Place), true)
+                if found && found.IsA("BasePart") { adopt(found) } else if base {
+                    base = ()
+                    clean()
+                    build()
+                    show()
+                }
+            }
+            if !base && !said && os.clock() - began > 10 {
+                said = true
+                warn("Nuit: no block of the map is named ${Settings.Place} yet: nobody attacks")
+            }
+            let passed = workspace.GetServerTimeNow() - start
+            // A server that slept starts again with a new day.
+            while passed >= Heures.whole {
+                if night { dawn() }
+                start += Heures.whole
+                passed -= Heures.whole
+                state.SetAttribute("Start", start)
+            }
+            if passed >= Heures.day {
+                if !night { dusk() }
+                // The last wave leaves time to beat it.
+                let each = Heures.night / (per_night + 0.5)
+                if base && !fallen && luau.len(kinds) > 0 && wave < per_night && passed - Heures.day >= each * wave { attack() }
+            }
+            if base && night { strike(os.clock()) }
+            task.wait(0.25)
+        }
+    })
+    return Nuit
+}

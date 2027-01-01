@@ -46,6 +46,8 @@ while IFS=$'\t' read -r name _; do has son "$name" studio/audio; done < <("$buil
 for f in kits/attaques/code/shared/Attaque[A-Z]*.blood; do n="$(basename "$f" .blood)"; n="${n#Attaque}"; has attaque "${n,}" "$f"; done
 for f in studio/texture/matieres/*.texture; do has matière "$(basename "$f" .texture)" "$f"; done
 for f in studio/world/exemples/*.world; do has carte "$(basename "$f" .world)" "$f"; done
+for f in assets/originaux/modeles/*.sculta; do has modèle "$(basename "$f" .sculta)" "$f"; done
+for f in assets/originaux/pixels/*.pixel; do has pixel "$(basename "$f" .pixel)" "$f"; done
 for f in kits/*/pixels/*.pixel; do has pixel "$(basename "$f" .pixel)" "$f"; done
 for n in $("$studio" pixel recettes | sed -n 's/.*"nom":"\([^"]*\)","dit".*/\1/p'); do has pixel "$n" studio/pixel; done
 for n in $(sed -n 's/^ *name: "\([a-z]*\)", about:.*/\1/p' studio/theme/styles.blood); do has thème "$n" studio/theme; done
