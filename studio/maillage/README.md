@@ -68,4 +68,4 @@ Ce qui reste nombreux dans l'arbre et la maison : leurs boîtes de collision, po
 
 ## Dans le code
 
-`entier.blood` lit un modèle, garde ses formes une fois et le pèse ; `poser.blood` en fait un texte à trous, puis le pose ; aucun droit sur la machine. `cli/` cherche les fichiers, appelle `sculta-blood make` et `bloodstudio-model place`, et répond. `correctifs/` : ce que `studio/forge`, `studio/ops` et `studio/render` doivent recevoir. `jeu_tests.blood` lance les vrais programmes.
+`entier.blood` lit un modèle, garde ses formes une fois et le pèse ; `poser.blood` en fait un texte à trous, puis le pose ; aucun droit sur la machine. `cli/` cherche les fichiers, appelle `sculta-blood make` et `bloodstudio-model place`, et répond. `jeu_tests.blood` lance les vrais programmes.
