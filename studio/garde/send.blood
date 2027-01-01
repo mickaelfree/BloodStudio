@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One push: the version that arrives is built, played and marked, and set beside the one before.
+namespace garde
+
+/// `quick`: what answers in seconds, for a hook. `keep`: a folder where the work stays from
+/// one push to the next, with the kept answers of the plays.
+pub struct Ask { game: str, before: str, after: str, quick: bool, keep: str }
+
+priv struct Side { dir: str, question: Question }
+
+/// Ask several things at the same time, and give each answer to its side.
+priv fn all_of(sides: Vec<Side>, old: str, mut a: Facts, mut b: Facts) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let env = around()
+    let said = std.tasks.par_map(sides, { s => answer(s.question, s.dir, env) })
+    for i in 0..said.len() { if sides[i].dir == old { add(mut a, said[i]) } else { add(mut b, said[i]) } }
+}
+
+pub fn judged(k: Ask) -> Told needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let p = place_of(k.game)?
+    let .Some(id) = named(p, if k.after.is_empty() { "HEAD" } else { k.after }) else { fail Stop { why: "La version ${k.after} n’est pas dans ce dépôt." } }
+    let new = version(p, id)?
+    let t = Told { ok: true, jeu: p.name.clone(), titre: "", avant: "", apres: short(id), parties: [] }
+    if new.files.is_empty() { t.titre = "${p.name} n’est pas dans cette version : rien à vérifier"; return t }
+    // Zeros: a branch that was not online. A version that someone erased is not here either.
+    let from = named(p, k.before)
+    if from is .None { from = base_of(p, id)? }
+    let old = if from is .Some(x) { version(p, x)? } else { Version { id: git.ZERO, files: Map.new<str, git.Leaf>() } }
+    if from is .Some(x) { t.avant = short(x) }
+    if k.keep.is_empty() {
+        let temp = std.r#test.TempDir.with_prefix("studio-garde") catch { e => fail of_disk(e) }
+        let done: Result<Told, Stop> = try { .Ok(worked(k, p, old, new, temp.path(), t)?) } catch { Stop { why } => .Err(Stop { why }) }
+        temp.close_quiet()
+        return done?
+    }
+    // One place for each game of the repository, and one push at a time in it.
+    let room = room_of(k.keep, p)
+    std.sys.Fs.make_dir_all(room) catch { e => fail of_disk(e) }
+    let lock = std.sys.Fs.lock_path_within("$room/lock", std.time.seconds(60)) catch { std.sys.IoError { .. } => fail Stop { why: "Un autre envoi de ce jeu est en cours de vérification." } }
+    defer lock.release()
+    worked(k, p, old, new, room, t)?
+}
+
+priv fn short(id: git.Id) -> str { id.hex()[0..7].clone() }
+
+priv fn worked(k: Ask, p: Place, old: Version, new: Version, room: str, told: Told) -> Told needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { Stop } {
+    let t = told.clone()
+    let (was, now) = ("$room/avant/${p.name}", "$room/apres/${p.name}")
+    let (a, b) = (Facts.none(), Facts.none())
+    let changed = !same(old, new)
+    let compare = changed && !old.files.is_empty()
+    for l in links(new) { b.wrong.push("$l est un lien : un jeu n’a que de vrais fichiers") }
+    if b.wrong.is_empty() {
+        lay(p, new, now)?
+        add(mut b, answer(.Check, now, around()))
+    }
+    if b.wrong.is_empty() {
+        let first: Vec<Side> = [Side { dir: now.clone(), question: .Play }]
+        if compare && links(old).is_empty() {
+            lay(p, old, was)?
+            first.push(Side { dir: now.clone(), question: .Query })
+            first.push(Side { dir: was.clone(), question: .Query })
+        } else if compare { a.unknown.push(HELD.clone()) }
+        all_of(first, was, mut a, mut b)
+        if !k.quick {
+            for q in [Question.Cost, Question.Note] {
+                let both: Vec<Side> = [Side { dir: now.clone(), question: q }]
+                if first.len() > 1 { both.push(Side { dir: was.clone(), question: q }) }
+                all_of(both, was, mut a, mut b)
+            }
+        }
+    }
+    write_up(mut t, k.quick, compare, old, new, a, b)
+    t.say("Et ensuite", [if t.ok { "Rien n’est publié. Une personne peut le faire : studio push ${if p.inside.is_empty() { "." } else { p.inside }}" } else { "Rien n’est publié. Revoir la faute : studio play ${if p.inside.is_empty() { "." } else { p.inside }}" }])
+    t
+}
+
+/// The page itself, from what was found.
+pub fn write_up(mut t: Told, quick: bool, compare: bool, old: Version, new: Version, a: Facts, b: Facts) {
+    let bad = b.wrong.clone()
+    for x in b.plays { if !x.why.is_empty() { bad.push("Partie ${x.name} : ${x.why}") } }
+    let right = [x.name.clone() for x in b.plays if x.why.is_empty()]
+    t.ok = bad.is_empty()
+    t.titre = if !t.ok { "${t.jeu} : ${bad.len()} à corriger" } else if b.plays.is_empty() { "${t.jeu} se construit, mais aucune partie ne le joue" } else { "${t.jeu} : tout est juste" }
+    t.say("À corriger", bad)
+    if same(old, new) { t.say("Pour un joueur", ["rien ne change"]) } else if !compare { t.say("Pour un joueur", ["premier envoi de ce jeu : rien à comparer"]) } else {
+        // Without an answer on both sides, everything would look new or gone.
+        if b.wrong.is_empty() && !a.unknown.contains(HELD) && !b.unknown.contains(HELD) {
+            let (prices, others) = settings_changed(a.settings, b.settings)
+            t.say("Prix et articles", prices)
+            t.say("Autres réglages", others)
+            t.say("Objets des cartes", objects_changed(a.objects, b.objects))
+        }
+        t.say("Fichiers du jeu", files_changed(old, new))
+    }
+    let plays = if compare { plays_changed(old, new) } else { Vec.new<str>() }
+    if !b.plays.is_empty() { plays.push("${right.len()} justes sur ${b.plays.len()}") }
+    t.say("Parties", plays)
+    if b.note is .Some(n) { t.say("Note", [if a.note is .Some(w) && w != n { "$w → $n sur 100" } else if a.note is .Some(_) { "$n sur 100, comme avant" } else { "$n sur 100" }]) }
+    t.say("Coût", costs_changed(a.cost, b.cost))
+    let not = Vec.new<str>()
+    for x in b.unknown { not.push("$x : pas de réponse") }
+    for x in a.unknown { if !b.unknown.contains(x) { not.push("$x d’avant : pas de réponse") } }
+    if quick && t.ok { not.push("la note et le coût : studio garde JEU envoi, sans --vite") }
+    if !b.wrong.is_empty() { not.push("les parties, les prix, la note et le coût : le jeu ne se construit pas") }
+    t.say("Pas mesuré", not)
+}

@@ -28,6 +28,7 @@ together+=(
   dialogue
   ecrans
   essai
+  garde
   graphe
   lien
   lignes
