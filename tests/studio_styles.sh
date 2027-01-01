@@ -439,6 +439,106 @@ click Ana Compagnons.Ouvrir
 wait 1
 expect-text Ana Compagnons.Scene.Places Dehors 0 / 3 · Sac 1 / 50
 PLAY
+cat >"$g/play/Outage.play" <<'PLAY'
+# The store fails while the two entries are written: nothing was traded.
+join Ana
+join Bob
+wait 4
+say Ana /gift
+click Ana Echange.Ouvrir
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+click Ana Echange.Scene.Sac.Lignes.Case1
+click Ana Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case3
+wait 4
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+datastore fail 10
+click Bob Echange.Scene.Valider
+click Ana Echange.Scene.Valider
+wait 1
+# Both have given, neither has received; nothing stops it now.
+click Ana Echange.Scene.Fermer
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 1650 0 0 0 , Bob 1850 0 1 0
+wait 40
+say Ana /sum
+wait 1
+expect-log sum 2: Ana 1750 1 0 0 , Bob 1850 0 2 1
+PLAY
+cat >"$g/play/Slow.play" <<'PLAY'
+# Slow writes, and both leave before the word that decides: all or nothing.
+join Ana
+join Bob
+wait 4
+say Ana /gift
+click Ana Echange.Ouvrir
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+click Ana Echange.Scene.Sac.Lignes.Case1
+click Ana Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case3
+wait 4
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+datastore slow 2
+click Bob Echange.Scene.Valider
+click Ana Echange.Scene.Valider
+leave Ana
+leave Bob
+wait 20
+datastore slow 0
+join Ana
+join Bob
+wait 12
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 1650 0 1 1 , Bob 1950 1 1 0
+PLAY
+cat >"$g/play/Doubt.play" <<'PLAY'
+# Written, but the word that decides cannot be: it is asked again until it is known.
+join Ana
+join Bob
+wait 4
+say Ana /gift
+click Ana Echange.Ouvrir
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+click Ana Echange.Scene.Sac.Lignes.Case1
+click Ana Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case3
+wait 4
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+datastore slow 1
+click Bob Echange.Scene.Valider
+click Ana Echange.Scene.Valider
+wait 0.3
+datastore fail 6
+wait 2
+leave Ana
+wait 60
+datastore slow 0
+join Ana
+wait 12
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 1650 0 1 1 , Bob 1950 1 1 0
+PLAY
 "$studio" play "$g" >"$tmp/trade.out" || stop "a trade" "$tmp/trade.out"
 echo "ok   trades: who leaves, who spends, who comes back"
 }
@@ -779,7 +879,13 @@ wait 3
 expect-text Ana Compagnons.Revelation.Scene.Suite Touche pour continuer
 PLAY
 "$studio" play "$g" >"$tmp/every.out" || stop "every screen with every kit" "$tmp/every.out"
-for file in "$root"/kits/*/kit.txt; do "$studio" add "$g" "$(basename "$(dirname "$file")")" >/dev/null; done; rm -f "$g"/play/*
+# The kit echange does what our screen does: a game takes one or the other.
+"$studio" add "$g" echange >"$tmp/every.out" 2>&1 && stop "the kit echange beside our screen" "$tmp/every.out"
+grep -q 'Nothing was changed' "$tmp/every.out" || stop "the kit echange is refused without a word" "$tmp/every.out"
+for file in "$root"/kits/*/kit.txt; do
+  word="$(basename "$(dirname "$file")")"; test "$word" != echange || continue
+  "$studio" add "$g" "$word" >"$tmp/every.out" 2>&1 || stop "the kit $word beside every screen" "$tmp/every.out"
+done; rm -f "$g"/play/*
 printf 'size 844 390\nset Energie 60\nset Experience 30\nstep 3\nshot arrivee\nclick Accueil.Scene.Jouer\nstep 1\nclick Recompense.Scene.Fermer\nstep 1\nshot jeu\nsize 390 844\nstep 1\nshot jeu-debout\nsize 1920 1080\nstep 1\nshot jeu-grand\nset OpenPanel Magasin\nstep 1\nfire FinMontrer\nstep 1\nclick Magasin.Scene.Fermer\nstep 2\nshot fin\n' >"$tmp/Every.film"
 "$styles" "$g" --film "$tmp/Every.film" "$tmp/every" >"$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"
 grep -q '"problems":\[\]' "$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"

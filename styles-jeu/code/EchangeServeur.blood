@@ -12,9 +12,12 @@
 // The BindableEvent EchangeFait of ServerStorage fires once for each of the two
 // players, with what they gave and received: [Table { Cle: "Objet:Bottes", Nombre: 1 }].
 //
-// Limit: each player has their own entry in the DataStore, and Roblox cannot write
-// two of them as one. Both are written just after the trade. If the whole server
-// stops in these seconds, one of the two may come back to the time before it.
+// With the kit sauvegarde, each player has their own entry, and Roblox cannot write
+// two of them as one. So what each one gives first waits under Echange.Ouvert, in
+// their own entry, with what they will receive. Both are written. Then one single
+// entry of the store says "fait", for the two. Whoever left, or lost the server,
+// reads it at the next visit: "fait" gives what was to receive, anything else
+// gives back. The kit echange works the same way; a game has one or the other.
 namespace echange_serveur
 
 pub fn main() {
@@ -25,6 +28,7 @@ pub fn main() {
 
     let remote = Instance.new("RemoteFunction")
     remote.Name = "EchangeDemander"
+    Donnees.ajoute("Echange", Table {})
     let state = Instance.new("RemoteEvent")
     state.Name = "EchangeEtat"
     state.Parent = ReplicatedStorage
@@ -67,11 +71,17 @@ pub fn main() {
     fn counted(player, part, field, name) {
         let saved = Donnees.lit(player, part)
         let count = (saved && saved[field] && saved[field][name]) || 0
-        let seen = player.GetAttribute("${if part == "Magasin" { "Objet" } else { "Heros" }}_${name}") || 0
-        return math.max(0, math.min(count, seen))
+        let seen = player.GetAttribute("${if part == "Magasin" { "Objet" } else { "Heros" }}_${name}")
+        return if seen == () { count } else { math.max(0, math.min(count, seen)) }
+    }
+    // What a past trade holds may have left the settings since.
+    fn about_of(key) {
+        if goods[key] { return goods[key] }
+        let (kind, name) = string.match(key, "^(%w+):(.+)$")
+        return Table { Sorte: kind, Nom: name }
     }
     fn have(player, key) {
-        let about = goods[key]
+        let about = about_of(key)
         if about.Sorte == "Argent" { return Donnees.argent(player) }
         if about.Sorte == "Objet" { return counted(player, "Magasin", "Objets", about.Nom) }
         if about.Sorte == "Heros" { return counted(player, "Invocation", "Heros", about.Nom) }
@@ -97,7 +107,7 @@ pub fn main() {
 
     // Takes (a number below zero) or gives. Checked before: it cannot fail.
     fn shift(player, key, count) {
-        let about = goods[key]
+        let about = about_of(key)
         if about.Sorte == "Argent" {
             if count < 0 { return Donnees.prend(player, -count) }
             return Donnees.donne(player, count, true)
@@ -109,6 +119,8 @@ pub fn main() {
         }
         let saved = Donnees.lit(player, "Pets")
         if count > 0 {
+            saved.List = saved.List || Table {}
+            saved.Next = saved.Next || 1
             for _ in 1..=count {
                 table.insert(saved.List, Table { Id: saved.Next, Kind: about.Nom, Out: false, Echange: true })
                 saved.Next += 1
@@ -160,7 +172,10 @@ pub fn main() {
     let need_policy = paid()
     let allowed = Table {}
     // Closed until Roblox answers, and for who keeps nothing at the end.
-    fn may(player) { return player.Parent == Players && Donnees.garde(player) && (!need_policy || allowed[player] == true) }
+    fn may(player) {
+        let mine = Donnees.lit(player, "Echange")
+        return player.Parent == Players && mine != () && !mine.Ouvert && Donnees.garde(player) && (!need_policy || allowed[player] == true)
+    }
 
     // ---- Invitations ------------------------------------------------------------------------
     // Player who is asked → who asks, until when.
@@ -308,6 +323,84 @@ pub fn main() {
         return ()
     }
 
+    fn give(player, lines) {
+        for (_, line) in lines { shift(player, line.Cle, line.Nombre) }
+        show_pets(player)
+    }
+
+    fn done(trade) {
+        stop(trade, Table { Tous: "Fait" })
+        for (_, player) in [trade.Un, trade.Deux] {
+            finished.Fire(player, copy_offer(trade.Offres[player]), copy_offer(trade.Offres[other_of(trade, player)]))
+        }
+    }
+
+    // The entry that decides: the first word written stays. Nil: the store does not
+    // answer, and nobody knows yet.
+    fn store() {
+        let Keep = module_of("SauvegardeSettings")
+        return Keep.Store || game.GetService("DataStoreService").GetDataStore("${Keep.StoreName}_Echanges")
+    }
+    fn decide(id, wish) {
+        for i in 1..=4 {
+            let (ok, said) = pcall({ => return store().UpdateAsync("Echange_${id}", { old => return old || wish }) })
+            if ok && said { return said }
+            if i < 4 { task.wait(i * 2) }
+        }
+        return ()
+    }
+    // What waited for this player goes to them. Nothing waits here: it leaves one
+    // place of their entry for another one of the same entry.
+    fn hand(player, id, how) {
+        let mine = Donnees.lit(player, "Echange")
+        if !mine || !mine.Ouvert || mine.Ouvert.Id != id { return false }
+        let lines = if how == "fait" { mine.Ouvert.Recoit } else { mine.Ouvert.Donne }
+        mine.Ouvert = ()
+        give(player, lines)
+        return true
+    }
+    fn settle(trade, id) {
+        let (one, two) = (trade.Un, trade.Deux)
+        let (kept, answers) = (Table {}, 0)
+        for (_, player) in [one, two] {
+            task.spawn({ =>
+                kept[player] = Donnees.ecrit(player)
+                answers += 1
+            })
+        }
+        while answers < 2 { task.wait(0.05) }
+        // One of the two is not written: nobody ever says "fait".
+        let how = "retour"
+        if kept[one] && kept[two] {
+            how = decide(id, "fait")
+            while !how {
+                // Written, or not: a guess would double or lose.
+                task.wait(10)
+                if !one.Parent && !two.Parent { return }
+                how = decide(id, "fait")
+            }
+        }
+        let handed = 0
+        for (_, player) in [one, two] { if hand(player, id, how) { handed += 1 } }
+        if how == "fait" { done(trade) } else { stop(trade, Table { Tous: "Annule" }) }
+        // In both entries without the trade: the word has no more use.
+        if how == "fait" && handed == 2 && Donnees.ecrit(one) && Donnees.ecrit(two) { pcall({ => store().RemoveAsync("Echange_${id}") }) }
+    }
+    // A trade that a stopped server, or a visit too short, left open.
+    fn finish(player) {
+        while player.Parent == Players {
+            let mine = Donnees.lit(player, "Echange")
+            if !mine || !mine.Ouvert || trades[player] { return }
+            let id = mine.Ouvert.Id
+            let how = decide(id, "retour")
+            if how {
+                hand(player, id, how)
+                return
+            }
+            task.wait(10)
+        }
+    }
+
     // From the last check to the last move, this function never waits: no other
     // script runs, nobody leaves, nothing is spent in between.
     fn commit(trade) {
@@ -339,16 +432,19 @@ pub fn main() {
                 table.insert(taken, Table { Qui: player, Cle: line.Cle, Nombre: line.Nombre })
             }
         }
+        if !Donnees.sauvegarde {
+            for (_, player) in [trade.Un, trade.Deux] { give(player, trade.Offres[other_of(trade, player)]) }
+            done(trade)
+            return "Bien"
+        }
+        trade.Scelle = true
+        let id = game.GetService("HttpService").GenerateGUID(false)
         for (_, player) in [trade.Un, trade.Deux] {
-            for (_, line) in trade.Offres[other_of(trade, player)] { shift(player, line.Cle, line.Nombre) }
-        }
-        let (one, two) = (trade.Un, trade.Deux)
-        stop(trade, Table { Tous: "Fait" })
-        for (_, player) in [one, two] {
-            Donnees.ecrit(player)
+            Donnees.lit(player, "Echange").Ouvert = Table { Id: id, Donne: copy_offer(trade.Offres[player]), Recoit: copy_offer(trade.Offres[other_of(trade, player)]) }
             show_pets(player)
-            finished.Fire(player, copy_offer(trade.Offres[player]), copy_offer(trade.Offres[other_of(trade, player)]))
         }
+        tell(trade)
+        task.spawn(settle, trade, id)
         return "Bien"
     }
 
@@ -389,10 +485,11 @@ pub fn main() {
         if what == "Annuler" {
             let waiting = guest_of(player)
             if waiting { drop(waiting) }
-            if trade { stop(trade, Table { Tous: "Annule" }) }
+            if trade && !trade.Scelle { stop(trade, Table { Tous: "Annule" }) }
             return "Bien"
         }
-        if !trade { return "Rate" }
+        // Once it is being written, nothing changes it any more.
+        if !trade || trade.Scelle { return "Rate" }
         if what == "Offrir" { return offer(player, trade, first, second) }
         if what == "Valider" { return confirm(player, trade, first, second) }
         return "Rate"
@@ -401,6 +498,7 @@ pub fn main() {
     if !Donnees.sauvegarde { warn("Echange: without the kits sauvegarde and monnaie, nothing is kept when a player leaves") }
     Donnees.pret({ player =>
         Donnees.depart(player, Settings.Depart)
+        task.spawn(finish, player)
         while need_policy && player.Parent == Players {
             let (ok, policy) = pcall({ => return game.GetService("PolicyService").GetPolicyInfoForPlayerAsync(player) })
             if ok {
@@ -413,7 +511,8 @@ pub fn main() {
     // Nothing was taken yet: who leaves keeps all, and so does the other one.
     Players.PlayerRemoving.Connect({ player =>
         let trade = trades[player]
-        if trade {
+        trades[player] = ()
+        if trade && !trade.Scelle {
             let reasons = Table { Tous: "Annule" }
             reasons[other_of(trade, player)] = "Parti"
             stop(trade, reasons)

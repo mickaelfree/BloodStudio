@@ -55,9 +55,10 @@ On échange la monnaie, les objets de `Magasin`, les héros d'`Invocation` et le
 1. L'un propose, l'autre dit oui. Un non bloque la demande 30 secondes.
 2. Tout changement annule les confirmations des deux et ferme le bouton 3 secondes.
 3. PRÊT, puis CONFIRMER, chacun. La confirmation porte le numéro de l'offre vue : une offre plus récente la refuse.
-4. Le serveur revérifie tout, puis déplace tout sans attendre : tout, ou rien. Avant, rien n'a quitté personne ; partir ne perd rien.
+4. Le serveur revérifie tout, puis prend tout d'un coup. Avant ce moment, rien n'a quitté personne.
+5. Avec `sauvegarde`, ce qui est pris attend dans la sauvegarde de chacun, puis une seule écriture décide pour les deux. Si un joueur part, ou si le serveur ou la sauvegarde tombe, la visite suivante lit cette décision : chacun reçoit, ou chacun reprend.
 
-Chaque joueur a sa propre sauvegarde, et Roblox n'en écrit pas deux d'un coup. Les deux sont écrites juste après l'échange. Si tout le serveur s'arrête dans ces secondes, l'un des deux peut revenir à avant.
+Le kit `echange` répond au même besoin, pour la monnaie et les pets, avec un blocage de joueur. Un jeu prend l'un ou l'autre : ajouter le second est refusé, sans rien changer.
 
 ## Images étirables
 
@@ -88,7 +89,6 @@ Un écran que seul un script du jeu ouvre a un petit script d'essai dans `essais
 ## Limites
 
 - `studio play` a une mémoire limitée : les onze écrans avec tous les kits ne tiennent pas dans une partie. Les onze avec `monnaie` tiennent. `studio ux` et `--film` n'ont pas cette limite.
-
 - Essayé dans le simulateur de Blood Studio, pas encore dans Roblox.
 - Le simulateur partage les attributs écrits par un client avec le serveur ; Roblox ne le fait pas.
 - Les polices sont des versions proches et libres de celles de Roblox : une coupure de ligne peut changer un peu.
