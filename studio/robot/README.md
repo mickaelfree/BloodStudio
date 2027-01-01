@@ -25,7 +25,10 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 9. Le curieux, qui connaît le jeu par la première visite, change **une seule chose à la fois**, avec un nouveau joueur à chaque essai : payer avec exactement le prix, avec un de moins, deux fois, jusqu'au sac plein ; mourir ; écrire un code deux fois ; repasser sur une vieille étape ; partir trois secondes.
 10. Deux amis jouent tout le jeu : ce que l'un paie, l'autre le reçoit-il ? Le classement suit-il ? Un échange changé après l'accord ? Et quand l'un part au milieu d'une manche ?
 
-Les quatre dernières visites jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
+11. Le même joueur va et vient : arriver, mourir une fois, partir. Après chaque départ, le robot compte les objets que les scripts ont faits et les fonctions encore branchées. Puis la sauvegarde tombe en panne : au retour du joueur, jusqu'après son départ, et au milieu de sa visite.
+12. Si quelque chose grandissait pendant la première visite, un joueur reste là sans rien faire, de 12 à 30 minutes de jeu.
+
+Les visites 7 à 12 jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
 
 `secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Une attente est coupée en pas d'une seconde : le simulateur arrête un jeu qui calcule plus de trois secondes dans un pas. Repères sur quatre cœurs : 0,2 s pour CoinRush, 6 s avec tous les kits, 4 à 8 s pour une course ou un obby complet, 19 s pour une grande arène pleine d'ennemis.
 
@@ -126,11 +129,12 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `mauvais-objet` | grave | le bouton de la poule donne le mouton |
 | `ecran-d-un-autre` `etat-pas-recu` | grave | un écran montre l'argent d'un autre ; qui arrive en cours de route ne voit pas où l'on en est |
 | `bonus-cumule` `absence-fausse` `attente-sans-fin` | grave | « un seul à la fois » qui s'ajoute ; une absence payée trop ; « reviens dans 20 s » pour toujours |
-| `sauvegarde-ecrasee` `place-jamais-rendue` | grave | partir pendant le chargement efface tout ; ceux qui sont partis gardent leur place |
+| `sauvegarde-ecrasee` `place-jamais-rendue` | grave | partir pendant le chargement, ou revenir pendant une panne, courte ou longue, efface tout ; ceux qui sont partis gardent leur place |
 | `recompense-volee` `objet-vole` | grave | seul l'écran vérifie : un client menteur a la prime à 0 / 5, ou l'objet jamais payé |
 | `donne-a-un-autre` `un-seul-servi` `cadeau-perdu` | grave | l'un paie et l'autre est servi ; le deuxième n'a plus droit à rien ; un envoi perdu quand l'ami part |
 | `classement-faux` `compte-fantome` | grave | 9 devant 12 ; un joueur parti compté encore debout |
 | `echange-trompeur` `abri-perce` | grave | l'offre change après l'accord ; on est blessé là où c'est promis impossible |
+| `accumulation` | grave, moyen | des objets, ou des fonctions branchées, qui s'ajoutent sans fin, avec le temps ou à chaque visite ; grave à partir de 60 par minute |
 | `affichage-faux` `texte-casse` `compteur-negatif` | moyen | l'écran ne suit plus le nombre, montre `nil`, ou descend sous zéro |
 | `bouton-sans-effet` `objet-sans-effet` | moyen, à regarder | rien ne change, ou aucun script n'écoute |
 | `valeur-cassee` | moyen | un script du serveur s'arrête quand un client ment |
@@ -140,6 +144,16 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre, et `trop_cher` ce qu'il n'a acheté qu'avec l'argent offert : pas un défaut, mais ce qu'un joueur n'aura pas dans sa première visite.
 
 Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors qu'un compte est affiché à 3 / 10 attend son heure : rien n'en est dit. Une action que le robot n'a pas pu faire est dite sous `simulateur`, et l'erreur d'un script du jeu reste une erreur, même quand elle arrête l'action.
+
+## Ce qui s'accumule, et la panne
+
+Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deux idées viennent de Godot, qui compte les objets vivants et orphelins (`doc/classes/Performance.xml`, MIT), et du collecteur d'OpenTelemetry, qui réessaie au lieu de perdre (Apache-2.0).
+
+- **Une croissance, pas un grand nombre.** Il faut qu'un genre d'objet (même script, même ligne, même classe, même nom sans son numéro) augmente à chaque compte, aussi vite à la fin qu'au début. Une carte qui se remplit puis s'arrête, des feuilles qui s'en vont, des manches qui refont la carte, une réserve de balles, le livre des trente derniers visiteurs : rien n'est dit.
+- **Chaque genre a son temps** : 12 minutes et 300 objets de plus, ou 30 minutes. Ce qui vient avec l'horloge n'est pas mis sur le compte des visites.
+- **La panne finit toujours avant le jugement.** Le score d'avant doit revenir une fois la sauvegarde rétablie, avec une minute pour le lire.
+- **Pas vu** : ce qui ne grandit que si l'on agit (une balle par tir) ; une table de script qui garde les joueurs partis ; un objet jamais posé, gardé dans une table (`modele-jamais-pose` dit l'oubli, pas le nombre) ; un plafond qu'on n'atteint pas en 30 minutes ou en 40 visites est pris pour une fuite.
+- **Pas dit, exprès** : un jeu qui n'écrit qu'une fois, au départ, perd la visite si cette écriture rate. C'est le cas de presque tous les petits jeux sains de `tests/robot/jeux` ; rien de ce qui était gardé n'est perdu. Le kit `sauvegarde`, lui, réessaie.
 
 ## Fichiers
 
@@ -157,6 +171,7 @@ Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors
 | `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
 | `friends.blood` | les deux amis |
+| `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
 | `report.blood` | texte et JSON |
 
 Un nouveau défaut à trouver : un petit jeu dans `tests/robot/jeux/NOM`, et sa ligne dans `tests/robot/attendus.txt`, puis la taille de l'épreuve dans `games_tests.blood`, qui mesure les défauts trouvés, manqués et les fausses alertes. Un jeu sans ligne est sain : le robot ne doit rien en dire. Une promesse : une faute d'une ligne dans `tests/robot/promesses/fautes.txt`, sur un des jeux sains de `promesses/jeux` ; `promises_tests.blood` demande que la faute soit trouvée et que le jeu sain reste silencieux. Dans `prove_tests.blood`, `CURES` corrige un jeu et vérifie que la preuve se tait.

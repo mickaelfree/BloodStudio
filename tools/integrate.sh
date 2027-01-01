@@ -21,14 +21,14 @@ for b in "$@"; do git merge -q --no-ff "origin/task/$b" -m "Merge task/$b"; done
 (cd references && blood build --release references.main --opt 2 -o ../build/references) >"$L/references.log" 2>&1 || { tail "$L/references.log"; stop references; }
 (cd sculta && blood build --release scultab.main --opt 3 -o ../build/sculta-blood) >"$L/sculta.log" 2>&1 || { tail "$L/sculta.log"; stop sculta; }
 (cd studio && blood test --timeout 90) >"$L/blood.log" 2>&1 & a=$!
-bash tests/studio_roblox.sh >"$L/roblox.log" 2>&1 & b=$!
+build/studio proof roblox --strict >"$L/roblox.log" 2>&1 & b=$!
 build/studio proof recipe smoke context --strict >"$L/smoke.log" 2>&1 & c=$!
-bash tests/roblox/run.sh build/studio >"$L/games.log" 2>&1 & d=$!
+build/studio proof places --strict >"$L/games.log" 2>&1 & d=$!
 bad=""
 wait $a || bad+=" blood"; wait $b || bad+=" roblox"; wait $c || bad+=" smoke"; wait $d || bad+=" games"
 for n in $bad; do echo "FAILED $n"; tail -8 "$L/$n.log"; done
 [[ -z "$bad" ]] || stop "$bad"
-bash tests/sim/run.sh >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; stop sim; }
+build/studio proof sim --strict >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; stop sim; }
 export L
 each() { xargs -P2 -I{} sh -c 'timeout 400 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
 build/studio proof kits game --strict >"$L/proof.log" 2>&1 || { tail -12 "$L/proof.log"; stop "kits and games"; }
@@ -36,7 +36,8 @@ for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epr
   (cd "$d" && blood check && blood lint && blood test --timeout 90) >"$L/apart.log" 2>&1 || { tail -12 "$L/apart.log"; stop "$d"; }
 done
 (cd docs/epreuve && blood check && blood lint && blood test --timeout 300) >"$L/pages.log" 2>&1 || { tail -12 "$L/pages.log"; stop pages; }
-printf '%s\n' studio_styles studio_find studio_ux studio_judge studio_robot studio_sons studio_stats studio_anim studio_models studio_attaques | each || stop tests
+build/studio proof judge find stats models --strict >"$L/proof2.log" 2>&1 || { tail -12 "$L/proof2.log"; stop "find, stats, models"; }
+printf '%s\n' studio_styles studio_ux studio_robot studio_sons studio_anim studio_attaques | each || stop tests
 # The window, two tests at a time.
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
 { make luau && python3 tools/build_native.py; } >"$L/window.log" 2>&1 || { tail -5 "$L/window.log"; stop window; }
