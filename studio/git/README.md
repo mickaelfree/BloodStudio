@@ -30,6 +30,43 @@ build/bloodstudio-git share JEU --message 'Un pont' --online maps/Carte.scene ma
 | `unsent` | gardé ici, pas envoyé |
 | `not_git`, `not_covered`, `busy`, `broken`, `bad_ask`, `disk`, `refused` | arrêté avant de commencer |
 
+## À plusieurs dans un jeu
+
+Aucun de ces mots ne demande que le jeu soit dans Git.
+
+```sh
+build/bloodstudio-git parts JEU 'Rends la boutique moins chère, agrandis le volcan' --copies ../travail
+build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef            # juge et montre
+build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef --write    # réunit
+```
+
+| Mot | Effet |
+| --- | --- |
+| `who JEU` | qui est là : sa tâche, depuis quand, ce qu’il tient, son dernier changement et où |
+| `take JEU ENDROIT… --by NOM [--task TEXTE] [--minutes 30]` | réserve des fichiers ou des dossiers (`maps/`), tous ou aucun. Pris par un autre : `held`, avec qui, pourquoi, et quand ce sera libre |
+| `give JEU [ENDROIT…] --by NOM` | rend, tout sans endroit |
+| `news JEU --by NOM [--read CHEMIN]… [--wait S]` | ce que les autres ont changé, depuis la dernière fois, dans ce que NOM lit ; `--read` s’ajoute et se retient. `--wait` attend qu’il y ait quelque chose à dire |
+| `parts JEU 'PHRASE' [--most N] [--copies DOSSIER]` | coupe la phrase en parts sans aucun fichier commun, chacune avec ses fichiers et les parties qui la prouvent |
+| `copy JEU DOSSIER --by NOM [--task TEXTE] [--only CHEMIN]…` | sa copie ; le jeu de ce moment reste dans sa `.studio/base/` |
+| `join JEU COPIE… --by NOM [--write] [--side N:here]… [--anyway]` | réunit des copies, ou des branches d’ici par leur nom |
+
+- Une réservation finit d’elle-même après `--minutes` sans travail de NOM : un agent tué n’arrête personne. Revenir après ne la rend pas.
+- `studio change` respecte les réservations quand son correctif est posé (`tests/ensemble/correctifs/ops.patch`). Un éditeur de texte ne les voit pas.
+- `parts` cherche les mots dans les noms des fichiers, puis dans ceux des objets. Deux morceaux de phrase qui touchent un même fichier sont une seule part. Un mot inconnu du jeu donne une part sans fichier et `unsure`.
+
+`join`, dans l’ordre :
+
+1. Chaque copie est jugée seule : `studio check`, puis ses parties. Celle qui casse ce qui marchait attend (`joined: false`, `breaks`), les autres continuent. `outside` dit ce qu’elle a changé hors de sa part.
+2. Les fichiers sont réunis à trois. Lignes différentes : réunies, même quand elles se touchent (`near` les nomme, à relire). Même ligne d’une carte, d’une fiche, d’un écran ou de réglages : mot par mot, donc la place d’un mur de l’un et sa taille de l’autre. Deux ajouts au même endroit : les deux, s’ils n’ont pas le même nom. Une ligne de script changée par les deux est un désaccord.
+3. Si la fiche a changé d’un côté, les deux fiches sont réunies et `studio game` refait ce qu’elle écrit : les fichiers venus d’elle ne se disputent pas.
+4. L’ensemble est jugé dans un dossier à part. Ce qui ne casse qu’ensemble est dit, et rien n’est écrit sans `--anyway`.
+5. Un désaccord montre les deux intentions (`before`, `here`, `there`, `who_here`, `who_there`) et ce que chaque choix casse (`breaks_here`, `breaks_there`, pour les six premiers). Rien n’est écrit tant qu’il en reste un sans `--side N:here` ou `--side N:there`.
+6. Tout s’écrit en un seul changement de `studio change` : `studio undo JEU --by NOM` rend tout. Sans le correctif d’`ops`, les fichiers sont écrits un par un, sans annulation ; `event` vaut alors 0.
+
+Après `--write`, la copie repart de ce qu’elle a donné : elle peut continuer et rejoindre encore. `join COPIE JEU` fait venir le jeu dans la copie. Plusieurs réunions en même temps passent à leur tour ; leurs copies sont jugées pendant qu’elles attendent.
+
+Limites : un fichier renommé est un fichier effacé et un autre arrivé. Un désaccord sur un fichier qui n’est pas du texte, ou effacé d’un côté, se règle en entier. Un objet ajouté puis déplacé dans une copie peut recevoir un autre id dans le jeu. Le jugement vaut ce que valent les parties du jeu.
+
 ## Réunir les lignes
 
 - À trois, comme `git rebase` : la version d'avant, celle d'ici, celle en ligne. Lignes différentes : réunies, mêmes octets et mêmes numéros de version que `git`. Mêmes lignes, ou lignes qui se touchent : conflit.
@@ -88,6 +125,7 @@ Sous-modules, LFS et autres filtres, dépôt partiel, index de version 3 ou 4, i
 | `studio_tests` | `studio sync` et `studio share` d'aujourd'hui, comparés sur douze situations et deux sortes de jeux |
 | `cut_tests`, `power_tests` | arrêt avant chaque changement du disque, et coupure de courant |
 | `race_tests` | le joueur sauve un fichier à chaque moment du travail |
+| `several_tests`, `fuse.blood` | qui est là, réserver, prévenir ; des copies, des branches et deux fiches réunies, jugées et annulées ; les désaccords ; une phrase coupée en parts |
 | `web_tests` | un serveur de `git` sur `127.0.0.1`, avec ses pannes, par `curl` et par Blood |
 | `hostile_tests` | paquets abîmés, versions faites pour écrire hors du jeu |
 
