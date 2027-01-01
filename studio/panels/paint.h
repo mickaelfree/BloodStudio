@@ -277,6 +277,19 @@ static void gui_item(uint32_t kind, const float *n, const char *text, int bytes,
     cairo_restore(gui_pen);
 }
 
+// The mark of the element that a click would reach.
+static void gui_mark(cairo_t *cr, const float *n) {
+    cairo_rectangle(cr, n[GUI_CLIP_X], n[GUI_CLIP_Y], n[GUI_CLIP_W], n[GUI_CLIP_H]);
+    cairo_clip(cr);
+    gui_path(cr, n[GUI_X], n[GUI_Y], n[GUI_W], n[GUI_H], n[GUI_RADIUS]);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
+    cairo_fill(cr);
+    gui_path(cr, n[GUI_X] + 1, n[GUI_Y] + 1, n[GUI_W] - 2, n[GUI_H] - 2, n[GUI_RADIUS] - 1);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+    cairo_set_line_width(cr, 2);
+    cairo_stroke(cr);
+}
+
 // After WIDTH and HEIGHT: the new pictures, then each area.
 static void gui_areas(GuiBytes *b, cairo_surface_t *layer, double kx, double ky) {
     gui_kx = kx; gui_ky = ky;
