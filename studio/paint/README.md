@@ -1,18 +1,23 @@
 # Miniatures et icônes en Blood
 
-`build/bloodstudio-paint` remplace `bloodstudio-photo` sans pango, cairo ni libpng. Il prend les mêmes onze mots, lit un PNG et en rend un autre, ou dit une phrase claire et s'arrête avec un code différent de 0.
+`build/bloodstudio-paint` prend les onze mots de l'ancien Blood Photo, lit un PNG et en rend un autre, ou dit une phrase claire et s'arrête avec un code différent de 0. `build/bloodstudio-photo` est le même programme sous l'ancien nom, pour l'ancienne fenêtre et `agents/`. Aucune bibliothèque : la libc seulement.
 
 ```sh
 bash tools/build-tools.sh paint
 build/bloodstudio-paint thumbnail 100 50 50 4 12 18 20 25 20 "Forêt à Noël" < scene.png > miniature.png
 build/bloodstudio-paint icon 100 50 50 0 0 0 0 0 0 "MINE" --font luckiest-guy < scene.png > icone.png
 build/bloodstudio-paint layers affiche.layers > affiche.png
+build/bloodstudio-paint cut 12 < heros.png > heros-seul.png
+build/bloodstudio-paint lots affiche.layers table.txt sorties/
 ```
 
-- Sans titre, chaque pixel est celui de l'ancien outil.
+- Sans titre, chaque pixel est celui de l'ancien outil, sauf pour un PNG de 16 bits : l'ancien le prenait pour de la lumière linéaire et le rendait trop clair.
+- PNG lus : 1 à 16 bits, gris, couleurs, palette, transparence, entrelacés.
 - Le titre utilise les polices de `studio/ui/fonts` : même image sur toutes les machines. Il passe sur deux ou trois lignes quand les lettres y gagnent au moins 20 %.
-- Un signe qu'aucune police ne dessine (emoji, chinois), un titre illisible car trop long, une image abîmée : une phrase, jamais une image.
+- Un emoji qu'aucune police ne dessine devient une étoile, et la ligne d'erreur dit lequel. Une lettre sans police (chinois), un titre illisible car trop long, une image abîmée : une phrase, jamais une image.
 - Les polices sont cherchées dans `ui-fonts/` à côté du programme, puis dans `studio/ui/fonts`.
+
+Comparer avec l'ancien programme en C (il faut pango et libpng) : `build/studio proof build photo-c`, puis `blood test paint` dans `studio/`.
 
 ## Calques
 
@@ -35,13 +40,67 @@ layer text
 
 | Mot | Calque | Valeur |
 | --- | --- | --- |
+| `size` | l'image | largeur et hauteur, ou `thumbnail` (1920 x 1080), ou `icon` (512 x 512) |
 | `box` | tous | gauche, haut, largeur, hauteur ; sinon toute l'image |
-| `mode` | tous | normal, multiply, screen, overlay, add, darken, lighten |
+| `mode` | tous sauf adjust | normal, multiply, screen, overlay, add, darken, lighten, soft-light, hard-light, dodge, burn |
 | `opacity` | tous | 0 à 100 |
-| `blur`, `corner` | tous | pixels |
+| `corner` | tous | pixels |
 | `mask` | tous | un PNG : blanc montre, noir cache |
 | `fade` | tous | côté où le calque disparaît : up, down, left, right |
-| `color`, `angle` | color, text | une couleur ou un dégradé `#RRGGBB` ou `#RRGGBBAA` ; 0 descend, 90 va à droite |
+| `blur` | tous sauf adjust | pixels |
+| `rotate`, `flip` | tous sauf adjust | degrés vers la droite ; `yes` pour un miroir |
+| `outline`, `shadow`, `drop`, `soft` | tous sauf adjust | contour, ombre, sa descente, sa douceur : en % des lettres pour un texte, du petit côté de la boîte sinon |
+| `edge`, `dark` | tous sauf adjust | couleur du contour, couleur de l'ombre |
+| `glow` | tous sauf adjust | une lumière autour de la forme : couleur, puis taille en % |
+| `color` | color, text, rays | une couleur ou un dégradé `#RRGGBB` ou `#RRGGBBAA` ; pour rays, le rayon et l'entre-deux |
+| `angle` | color, rays | 0 descend, 90 va à droite |
+| `count`, `center` | rays | nombre de rayons, leur centre en % de la boîte |
 | `file`, `fit` | image | cover, contain ou stretch |
-| `text`, `font`, `lines`, `edge` | text | le texte, sa police, ses lignes au plus, la couleur du contour |
-| `outline`, `shadow`, `drop`, `soft` | text | contour, ombre, sa descente, sa douceur, en % de la taille des lettres |
+| `crop` | image | la partie du fichier à prendre : gauche, haut, largeur, hauteur |
+| `cut` | image | enlève le fond qui touche le bord, force de 1 à 100 (commencer à 10) ; `cut 10 holes` vide aussi les trous |
+| `brightness`, `contrast`, `saturation`, `hue` | image, adjust | -100 à 100 ; hue en degrés, -180 à 180 |
+| `curve` | image, adjust | des points entrée sortie de 0 à 255 : `curve 0 0 70 46 190 214 255 255` ; `curve red …` pour une seule couleur |
+| `text`, `font`, `lines` | text | le texte, sa police, ses lignes au plus |
+
+`layer adjust` change tout ce qui est dessous, dans sa boîte. Le détourage suit la couleur : un fond uni ou un ciel part bien ; un verre transparent ou un sujet de la couleur du fond part avec.
+
+## Une vignette
+
+```
+size thumbnail
+layer image
+  file scene.png
+  blur 6
+layer rays
+  color #FFE45CCC #FF8A1E22
+  count 22
+  center 66 55
+  mode soft-light
+layer adjust
+  curve 0 0 70 46 190 214 255 255
+  saturation 15
+layer image
+  file heros.png
+  cut 12
+  box 1010 130 640 900
+  outline 2
+  glow #FFF3A0 5
+  drop 2
+  soft 4
+  rotate -6
+layer text
+  text {titre}
+  font luckiest-guy
+  box 50 120 1000 540
+  lines 2
+  outline 8
+  rotate -4
+```
+
+`lots` fait une image par ligne d'une table. La première case nomme le fichier ; `{titre}` prend la case de sa colonne. Une ligne ratée est dite et n'arrête pas les autres ; le code est alors 1.
+
+```
+nom    | titre
+plonge | PLONGE au FOND!
+mine   | CREUSE plus BAS!
+```

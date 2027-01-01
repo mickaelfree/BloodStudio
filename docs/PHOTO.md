@@ -22,7 +22,7 @@ build/studio make games/CoinRush
 
 Les images sont dans `games/CoinRush/build/media/` : 1920 x 1080 pour une miniature, 512 x 512 pour une icône. Peu de mots dans le titre : il se lit en tout petit.
 
-Pour retoucher un PNG, ou empiler des calques, sans jeu : [studio/paint](../studio/paint/README.md).
+Sans jeu, retoucher un PNG, empiler des calques, détourer un héros, lui mettre un contour et une ombre, régler des courbes, ou faire dix vignettes depuis une table : [studio/paint](../studio/paint/README.md).
 
 ## Planches d'effets, intérieurs, calques
 
@@ -67,3 +67,5 @@ node agents/bloodstudio.mjs config --workspace scout --photo-preview
 | `--title` | une ligne, 80 octets | vide |
 
 `--photo-preview` permet à l'IA de **voir** les images, donc de les envoyer à son fournisseur. Sans lui, elle ne reçoit que du texte. Un fichier existant n'est jamais remplacé. PNG seulement, 16 Mio au plus.
+
+Son moteur, `build/bloodstudio-photo`, est en Blood et sans bibliothèque : c'est `studio/paint` sous l'ancien nom. Un emoji du titre y devient une étoile.
