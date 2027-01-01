@@ -20,7 +20,7 @@ build/studio point games/Mine retour "avant pirate"
 - Annuler puis refaire rend les mêmes octets, pour tous les fichiers du dossier sauf `build/`, les noms qui commencent par un point, les liens, et `studio.ids` (les identités, tenues par `studio/ops`).
 - Ce qu'un éditeur, une main ou Git a écrit n'est jamais écrasé : `undo` et `point retour` refusent (`CONFLICT`), donnent la première ligne des deux versions et l'endroit où l'autre est gardée. Ce travail devient lui-même un événement, « un autre programme ». Pour un repère, `--under` passe outre, et `undo` rend alors ce qui était là.
 - Deux commandes qui ont changé le même texte à des lignes différentes s'annulent l'une sans l'autre. Aux mêmes lignes, c'est refusé, avec qui et quand.
-- Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Il s'annule seul par `studio undo JEU --by main`, et `redo --by main` le refait ; un `undo` sans nom ne le prend jamais. Si quelqu'un signe déjà `main`, ce nom reste le sien, et la main s'appelle `une-main`. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`).
+- Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Il s'annule seul par `studio undo JEU --by main`, et `redo --by main` le refait ; un `undo` sans nom ne le prend jamais. Si quelqu'un signe déjà `main`, ce nom reste le sien, et la main s'appelle `une-main`. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`) ; `undo --reste` rend les autres fichiers, laisse ceux-là et les nomme (`left`).
 - Une commande tuée au milieu se remet toute seule : la première commande qui suit, `check` compris, rend les fichiers que la commande avait écrits et que personne n'a touchés depuis, et le dit. Le reste ne bouge pas, et il est nommé. Ce que personne n'a noté ne revient que si on le demande : `studio undo JEU --arret` ; sans ce mot, `undo` montre la liste et ne rend rien, et `redo` redonne ce qui était là.
 - Un programme resté en vie après la mort de sa commande ne peut plus écrire dans le jeu : son tour est fini, son écriture est refusée.
 - Une seule commande écrit à la fois dans un jeu. Une autre attend son tour, 45 secondes pour `change`, une minute pour les larges, puis `BUSY` avec qui travaille et à quoi.
@@ -38,15 +38,17 @@ let _ = journal.end(move turn)?
 
 Pour que le journal sache lesquels de ces fichiers sont à lui, la partie qui écrit se met sous le stylo : `provide { noted.Pen(turn.pen()) } { … }`. Un programme lancé par `studio` fait de même dans son `main` : `provide { noted.Pen(noted.mine()) } { … }`, et ajoute son nom à `WITH_A_PEN` (`noted/noted.blood`) une fois que « each command notes every file… » le prouve. Il continue d'écrire avec `std.sys.Fs`, sans rien changer.
 
-Sans le stylo, rien n'est pire qu'avant : tout ce qui a changé pendant la commande est compté comme le sien, et après un arrêt rien ne revient seul ; `studio undo` rend tout. C'est le cas de `compat`.
+Sans le stylo, personne ne sait qui a écrit : l'événement nomme ces fichiers (`unseen`), `undo` les montre et refuse (`NOT_SEEN`), et `undo --arret` rend tout. C'est le cas de `model … edit` (le programme `sculta-blood`).
 
 Un outil qui n'est pas en Blood, un script, un éditeur d'images :
 
 ```sh
 build/studio suivi games/Mine                      # avant
 …                                                  # il écrit dans games/Mine
-build/studio suivi games/Mine "peint dans Krita"   # après : un seul événement, undo le rend
+build/studio suivi games/Mine "peint dans Krita" --fichier images   # après : un seul événement, undo le rend
 ```
+
+Un tel outil ne note rien. `--fichier`, autant de fois qu'il faut, dit quels fichiers ou dossiers sont à lui ; ce qui a changé d'autre est alors à la main. Sans lui, la réponse nomme chaque fichier que personne n'a vu écrire, et `undo` refuse (`NOT_SEEN`) en les nommant, jusqu'à `undo --arret`.
 
 Dépendance, en Blood : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
 
