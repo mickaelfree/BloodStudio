@@ -17,6 +17,8 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
+| `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
 | `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
@@ -82,3 +84,4 @@ pub fn main() {
 `kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `build/studio proof kits`. Après un texte changé dans un kit : `build/studio lang kits` ; `missing` doit rester à 0, sinon remplir `kits/langues/textes.csv`.
 
 Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`, ou à défaut un enfant caché du ScreenGui nommé `MenuIcon`. Tant qu'un écran a sa tuile, il porte l'attribut `InMenu`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.
+- `nuit` : avec `ennemis`, un attaquant part au plus à 12 secondes de marche de la base, même si `NuitEntree` est plus loin ; laissé 5 secondes sans coup, il reprend sa vie. Qui n'est plus là au matin n'a ni bilan ni récompense.
