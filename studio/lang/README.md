@@ -66,6 +66,10 @@ Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient 
 
 Ce qui est déjà trop long dans la langue du jeu n'est pas redit. La largeur des écrans suit `Size`, les marges et les grilles ; une taille changée par un script selon l'écran reste celle de 1280 x 720 : `--ux` la voit.
 
+## Le travail dans une image
+
+Un texte en plusieurs morceaux se lit de beaucoup de façons. Le kit en fait une part par image (`PerFrame`), et un texte en attente reste comme le jeu l'a écrit. Le pire moment du jeu RucheDesVents passe de 764 538 à 238 096 instructions ; sans le kit, il en fait 195 964. Pour mesurer : `studio play JEU --count`.
+
 ## La fiche dans une autre langue
 
 `langue en` dans une fiche écrite en français : la même fiche, ligne pour ligne, avec ses noms en anglais. Les noms viennent de `kits/langues/noms.csv` ; `Pioche en fer` y est lu comme `Pioche`, `fer` et l'ordre des mots : `Iron Pickaxe`. Un nom inconnu reste tel quel et sort dans `unknown` : ajouter sa ligne dans `noms.csv`. De l'anglais vers le français, seulement les noms écrits en entier dans la table : l'accord (bleu, bleue) ne se devine pas. Changer la langue d'un jeu en ligne change les noms que les sauvegardes gardent.
