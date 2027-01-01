@@ -1,0 +1,551 @@
+//! luau
+// Kit recolte: objects of the map that players hit to earn money. The client only
+// clicks or walks; the server counts the hits, breaks the object and pays.
+//
+//   let Recolte = require(game.GetService("ServerScriptService").Recolte)
+//   Recolte.strike(player, object)     one hit: "hit", "broken", or why it is refused:
+//                                      "loading" "dead" "gone" "far" "fast" "closed"
+//   Recolte.add_power({ player => return 2 })              multiplies the strength
+//   Recolte.add_rule({ player, object => return true })    a hit needs every rule
+//   Recolte.on_break({ player, kind, object, rare => … })  for each player who earned;
+//                                                          rare: true if they won a rare one
+//   Recolte.help(player, object, 1)    a hit of this strength by something that works for
+//                                      the player, such as a pet: same answers, without
+//                                      "far" and "fast", which its script must watch
+//   Recolte.near(player, place, 20)    the objects standing there that this player may
+//                                      hit, the nearest first
+//   Recolte.ways(player)               what the tools of the player do: see Tools
+//   Recolte.set_bag({ player, kind, name, gain, money, rare => … })    asked before each
+//                                      gain is paid: words to show if it was put in a bag,
+//                                      false if there was no room, nil to pay as usual.
+//                                      The kit sac uses it.
+//
+// The objects take the names Rock1, Rock2… in the order of the map.
+namespace recolte
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.RecolteSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Recolte = Table {}
+    let (powers, rules, listeners) = (Table {}, Table {}, Table {})
+    // See Recolte.set_bag. Without it, a gain goes to the purse.
+    let bag = ()
+    // The settings that are right: kind → its line, item of the shop → strength.
+    let (kinds, tools) = (Table {}, Table {})
+    // Object → its kind, hits left, who hit it, last contact of each player.
+    let objects = Table {}
+    let counts = Table {}
+    // Kind → its line Rare, for the right ones.
+    let rares = Table {}
+    let random = Random.new()
+    // Player → when they last hit, for the charged hit.
+    let last = Table {}
+    // Objects that one hit reaches at most, the one aimed at included.
+    let most_at_once = 12
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("RecolteSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let reach = setting("Reach", 1, 1000, 14)
+    let pace = setting("PerSecond", 1, 100, 4)
+
+    // A list of the settings. One that is wrong is empty.
+    fn lines(name) {
+        if typeof(Settings[name]) == "table" { return Settings[name] }
+        warn("RecolteSettings: ${name} must be a Table { … }")
+        return Table {}
+    }
+
+    // What is wrong with this line of Objects, or nil.
+    fn mistake(kind, about) {
+        if typeof(kind) != "string" || typeof(about) != "table" { return "Objects needs lines such as Rock: Table { Gain: 5, Hits: 3, Seconds: 8 }" }
+        if !Demandes.whole(about.Gain, 1, 1000000000000) { return "the Gain of ${kind} must be a whole number above 0" }
+        if !Demandes.whole(about.Hits, 1, 1000000000000) { return "the Hits of ${kind} must be a whole number above 0" }
+        if !within(about.Seconds, 0, 86400) { return "the Seconds of ${kind} must be a number from 0 to 86400" }
+        if !Monnaie.known(about.Money) { return "${kind} gives ${about.Money}, which is not in MonnaieSettings" }
+        return ()
+    }
+
+    // What is wrong with the line Rare of this kind, or nil.
+    fn rare_mistake(kind, rare) {
+        if typeof(rare) != "table" { return "the Rare of ${kind} must be a Table { … }" }
+        if !within(rare.Chance, 0, 100) { return "the Chance of the rare ${kind} must be a number from 0 to 100, in percent" }
+        if rare.Winner != () && !table.find(["share", "one", "all"], rare.Winner) { return "the Winner of the rare ${kind} must be \"share\", \"one\" or \"all\"" }
+        if rare.PerDay != () && !Demandes.whole(rare.PerDay, 1, 1000000) { return "the PerDay of the rare ${kind} must be a whole number above 0" }
+        if rare.Color != () && typeof(rare.Color) != "Color3" { return "the Color of the rare ${kind} must be a Color3" }
+        return mistake("the rare ${kind}", Table { Gain: rare.Gain, Hits: rare.Hits, Seconds: 0, Money: rare.Money })
+    }
+
+    for (kind, about) in lines("Objects") {
+        let why = mistake(kind, about)
+        if why { warn("RecolteSettings: ${why}") } else { kinds[kind] = about }
+        if why || about.Rare == () { continue }
+        let wrong = rare_mistake(kind, about.Rare)
+        if wrong { warn("RecolteSettings: ${wrong}") } else { rares[kind] = about.Rare }
+    }
+    // What each player won today, kind by kind. A game without rare ones saves nothing.
+    if next(rares) != () { Sauvegarde.add("Recolte", Table { Day: 0, Won: Table {} }) }
+
+    let shop = script.Parent.FindFirstChild("Boutique")
+    // The lowest and the highest value of each way to hit.
+    let limits = Table {
+        Around: [1, 60], Line: [1, 100], Charge: [1, 1000000], Seconds: [0.5, 60], Magnet: [1, 200],
+    }
+
+    // A tool is a strength alone, or a Table with Power and ways to hit. What is wrong
+    // with a way, or nil.
+    fn wrong_way(tool) {
+        for (way, value) in tool {
+            if way == "Power" { continue }
+            let limit = limits[way]
+            if !limit { return "has ${way}, which is not a way to hit" }
+            if !within(value, limit[1], limit[2]) { return "needs ${way} from ${limit[1]} to ${limit[2]}" }
+        }
+        return ()
+    }
+
+    for (id, line) in lines("Tools") {
+        let tool = if typeof(line) == "table" { line } else { Table { Power: line } }
+        let why = wrong_way(tool)
+        if !shop {
+            warn("RecolteSettings: ${id} in Tools needs the kit boutique")
+        } else if !within(if tool.Power == () { 1 } else { tool.Power }, 1, 1000000000000) {
+            warn("RecolteSettings: the strength of ${id} must be a number from 1")
+        } else if why {
+            warn("RecolteSettings: ${id} ${why}")
+        } else {
+            let Boutique = require(shop)
+            if Boutique.known(id) { tools[id] = tool } else { warn("RecolteSettings: ${id} in Tools is not in BoutiqueSettings") }
+        }
+    }
+
+    // Broken objects wait here, whole.
+    let away = Instance.new("Folder")
+    away.Name = "RecolteLoin"
+    away.Parent = ReplicatedStorage
+    // To the players around: object, its top, hits left; for who hit it, its words too.
+    // Then how the tool hit, for the object that was aimed at.
+    let hit_event = Instance.new("RemoteEvent")
+    hit_event.Name = "RecolteHit"
+    hit_event.Parent = ReplicatedStorage
+    // To everyone: "come", name, chance in percent; "won", names of the winners, name.
+    let news_event = Instance.new("RemoteEvent")
+    news_event.Name = "RecolteNews"
+    news_event.Parent = ReplicatedStorage
+    // To who earned: where it was, "+5", and true for a rare one.
+    let gain_event = Instance.new("RemoteEvent")
+    gain_event.Name = "RecolteGain"
+    gain_event.Parent = ReplicatedStorage
+
+    fn box(object) {
+        if object.IsA("Model") { return object.GetBoundingBox() }
+        return (object.CFrame, object.Size)
+    }
+
+    // A rare object shines, and its sign gives its name and its chance.
+    fn adorn(object, rare, name) {
+        let color = rare.Color || Color3.fromRGB(255, 200, 40)
+        let (at, size) = box(object)
+        let glow = Instance.new("Highlight")
+        glow.Name = "RareGlow"
+        glow.FillColor = color
+        glow.FillTransparency = 0.35
+        glow.OutlineColor = Color3.new(1, 1, 1)
+        glow.DepthMode = Enum.HighlightDepthMode.Occluded
+        glow.Adornee = object
+        let board = Instance.new("BillboardGui")
+        board.Name = "RareSign"
+        board.Adornee = object
+        board.Size = UDim2.fromOffset(200, 32)
+        board.StudsOffsetWorldSpace = Vector3.new(0, size.Y / 2 + 5, 0)
+        board.MaxDistance = 60
+        board.AlwaysOnTop = true
+        board.Active = false
+        let label = Instance.new("TextLabel")
+        label.Name = "Words"
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.fromScale(1, 1)
+        label.Font = Enum.Font.FredokaOne
+        label.TextSize = 24
+        label.TextColor3 = color
+        label.Text = "${name} ${rare.Chance}%"
+        label.Parent = board
+        let edge = Instance.new("UIStroke")
+        edge.Color = Color3.fromRGB(74, 43, 28)
+        edge.Thickness = 3
+        edge.Parent = label
+        glow.Parent = object
+        board.Parent = object
+        let light = Instance.new("Sparkles")
+        light.SparkleColor = color
+        light.Parent = if object.IsA("Model") { object.PrimaryPart || object.FindFirstChildWhichIsA("BasePart", true) } else { object }
+        return [glow, board, light]
+    }
+
+    // Whole again. `rare`: it comes as a rare one this time.
+    fn renew(object, state, rare) {
+        state.up = true
+        state.rare = rare
+        state.line = if rare { rares[state.kind] } else { state.about }
+        state.name = state.line.Name || state.about.Name || state.kind
+        state.left = state.line.Hits
+        // Who hit it, in order, and how many hits each one took away.
+        state.hitters = Table {}
+        state.shares = Table {}
+        state.contacts = Table {}
+        state.since = os.clock()
+        for (_, item) in state.dress || Table {} { item.Destroy() }
+        state.dress = ()
+        object.SetAttribute("Rare", if rare { state.name } else { () })
+        if rare { state.dress = adorn(object, state.line, state.name) }
+    }
+
+    // The middle of a living character, or nil.
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return player.Character.FindFirstChild("HumanoidRootPart")
+    }
+
+    // The best of each way among the tools of the player: buying one never takes
+    // another away.
+    fn Recolte.ways(player) {
+        let best = Table { Power: 1 }
+        if next(tools) == () { return best }
+        let Boutique = require(shop)
+        for (id, tool) in tools {
+            if !(Boutique.count(player, id) > 0) { continue }
+            for (_, way) in ["Power", "Around", "Line", "Magnet"] {
+                if tool[way] { best[way] = math.max(best[way] || 0, tool[way]) }
+            }
+            let rest = tool.Seconds || 1.5
+            if tool.Charge && (tool.Charge > (best.Charge || 0) || (tool.Charge == best.Charge && rest < best.Seconds)) {
+                best.Charge = tool.Charge
+                best.Seconds = rest
+            }
+        }
+        return best
+    }
+
+    fn strength(player, ways) {
+        let most = ways.Power
+        for (_, f) in powers {
+            let more = f(player)
+            if typeof(more) == "number" && more > 0 { most *= more }
+        }
+        return most
+    }
+
+    fn tell(player, object, top, left, words, way, power) {
+        for (_, other) in Players.GetPlayers() {
+            if other == player || other.DistanceFromCharacter(top) < 150 {
+                hit_event.FireClient(other, object, top, left, if other == player { words } else { () }, way, power)
+            }
+        }
+    }
+
+    // `gained` and not `gain`: a pet may have added something, or the purse is full.
+    fn pay(player, object, state, top, gain, money, rare) {
+        if bag {
+            let kept = bag(player, state.kind, if rare { state.name } else { state.about.Name || state.kind }, gain, money, rare)
+            if kept == false { return }
+            if kept {
+                gain_event.FireClient(player, top, kept, rare)
+                for (_, f) in listeners { task.spawn(f, player, state.kind, object, rare) }
+                return
+            }
+        }
+        let before = Monnaie.amount(player, money)
+        if !Monnaie.earn(player, gain, money) { return }
+        let gained = Monnaie.amount(player, money) - before
+        if gained > 0 { gain_event.FireClient(player, top, if money { "+${gained} ${money}" } else { "+${gained}" }, rare) }
+        for (_, f) in listeners { task.spawn(f, player, state.kind, object, rare) }
+    }
+
+    // Each one's part of `gain`, by what they hit. The parts always make `gain`: what
+    // does not divide goes one by one, to the largest remainder first.
+    fn split(gain, list) {
+        let total = 0
+        for (_, one) in list { total += one.hits }
+        let left = gain
+        for (place, one) in list {
+            let exact = gain * (one.hits / total)
+            one.part = math.min(math.floor(exact), left)
+            one.over = exact - one.part
+            one.place = place
+            left -= one.part
+        }
+        let order = table.clone(list)
+        table.sort(order, { a, b => return if a.over != b.over { a.over > b.over } else { a.place < b.place } })
+        for (_, one) in order {
+            if left < 1 { break }
+            one.part += 1
+            left -= 1
+        }
+    }
+
+    // Did this player win fewer than PerDay of these today? Days are in UTC.
+    fn may_win(player, state) {
+        let saved = Sauvegarde.get(player, "Recolte")
+        let today = luau.idiv(os.time(), 86400)
+        if saved.Day != today {
+            saved.Day = today
+            saved.Won = Table {}
+        }
+        return (saved.Won[state.kind] || 0) < (state.line.PerDay || math.huge)
+    }
+
+    fn reward(object, state, top) {
+        let here = Table {}
+        // Numbers and not players: who left and came back earns too. Who is not here
+        // earns nothing, and a shared gain is then shared by the others.
+        for (_, id) in state.hitters {
+            let player = Players.GetPlayerByUserId(id)
+            if player && Sauvegarde.get(player, "Money") { table.insert(here, Table { player: player, hits: state.shares[id] }) }
+        }
+        let (winners, others) = (here, Table {})
+        if state.rare {
+            winners = Table {}
+            for (_, one) in here { table.insert(if may_win(one.player, state) { winners } else { others }, one) }
+            if state.line.Winner == "one" && winners[1] {
+                // The one who hit the most; the first one if two are equal.
+                let best = winners[1]
+                for (_, one) in winners { if one.hits > best.hits { best = one } }
+                for (_, one) in winners { if one != best { table.insert(others, one) } }
+                winners = [best]
+            }
+        }
+        let shared = if state.rare { (state.line.Winner || "share") == "share" } else { state.about.Share == true }
+        if shared && winners[1] { split(state.line.Gain, winners) }
+        let names = Table {}
+        for (_, one) in winners {
+            if state.rare {
+                let won = Sauvegarde.get(one.player, "Recolte").Won
+                won[state.kind] = (won[state.kind] || 0) + 1
+                table.insert(names, one.player.DisplayName)
+            }
+            pay(one.player, object, state, top, if shared { one.part } else { state.line.Gain }, state.line.Money, state.rare)
+        }
+        // For them it was an ordinary one.
+        for (_, one) in others { pay(one.player, object, state, top, state.about.Gain, state.about.Money, false) }
+        if names[1] { news_event.FireAllClients("won", table.concat(names, ", "), state.name) }
+    }
+
+    fn fall(object, state, top) {
+        let home = object.Parent
+        state.up = false
+        object.Parent = away
+        reward(object, state, top)
+        task.delay(state.about.Seconds, { =>
+            // A script may have destroyed it meanwhile.
+            if !objects[object] { return }
+            let rare = rares[state.kind]
+            renew(object, state, rare != () && random.NextNumber() * 100 < rare.Chance)
+            object.Parent = home
+            if state.rare { news_event.FireAllClients("come", state.name, rare.Chance) }
+        })
+    }
+
+    // From this place to the nearest side of the object.
+    fn distance(place, object) {
+        let (at, size) = box(object)
+        let near = at.PointToObjectSpace(place)
+        return Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0)).Magnitude
+    }
+
+    fn standing(object) {
+        let state = objects[object]
+        return state && state.up && object.IsDescendantOf(workspace)
+    }
+
+    fn open_to(player, object) {
+        for (_, rule) in rules { if !rule(player, object) { return false } }
+        return true
+    }
+
+    // The standing objects that `f` gives a distance, the nearest first. Same distance:
+    // by name, so that the same game always does the same.
+    fn sorted(player, f) {
+        let found = Table {}
+        for (object, state) in objects {
+            if !standing(object) { continue }
+            let far = f(object, state)
+            if far && open_to(player, object) { table.insert(found, Table { object: object, far: far }) }
+        }
+        table.sort(found, { a, b => return if a.far != b.far { a.far < b.far } else { a.object.Name < b.object.Name } })
+        let out = Table {}
+        for (_, one) in found { table.insert(out, one.object) }
+        return out
+    }
+
+    // The exact distance costs more: first throw away what is surely too far.
+    fn within_reach(object, state, place, range) {
+        if (object.GetPivot().Position - place).Magnitude > range + state.wide { return () }
+        let far = distance(place, object)
+        return if far <= range { far } else { () }
+    }
+
+    fn Recolte.near(player, place, range) {
+        return sorted(player, { object, state => return within_reach(object, state, place, range) })
+    }
+
+    // What the tool also reaches: around the object aimed at, and behind it.
+    fn others(player, object, root, ways) {
+        if !ways.Around && !ways.Line { return Table {} }
+        let (at, _) = box(object)
+        let middle = at.Position
+        let flat = Vector3.new(middle.X - root.Position.X, 0, middle.Z - root.Position.Z)
+        let way = if flat.Magnitude > 0.01 { flat.Unit } else { Vector3.new(0, 0, -1) }
+        let list = sorted(player, { other, state =>
+            if other == object { return () }
+            let near = ways.Around && within_reach(other, state, middle, ways.Around)
+            if near { return near }
+            if !ways.Line { return () }
+            let along = math.clamp((other.GetPivot().Position - middle).Dot(way), 0, ways.Line)
+            return if within_reach(other, state, middle + way * along, 1.5) { along } else { () }
+        })
+        while luau.len(list) >= most_at_once { table.remove(list) }
+        return list
+    }
+
+    // One hit that counts. `aimed`: it is the one the player looks at.
+    fn hit(player, object, power, aimed, way) {
+        let state = objects[object]
+        let (at, size) = box(object)
+        // What is beyond the last hit counts for nobody.
+        let taken = math.min(power, state.left)
+        state.left -= power
+        if !table.find(state.hitters, player.UserId) { table.insert(state.hitters, player.UserId) }
+        state.shares[player.UserId] = (state.shares[player.UserId] || 0) + taken
+        let top = at.Position + Vector3.new(0, size.Y / 2, 0)
+        if state.left > 0 {
+            tell(player, object, top, state.left, if aimed { "${state.name} ${math.ceil(state.left)}/${state.line.Hits}" } else { () }, way, power)
+            return "hit"
+        }
+        tell(player, object, top, 0, if aimed { "" } else { () }, way, power)
+        fall(object, state, top)
+        return "broken"
+    }
+
+    fn Recolte.strike(player, object) {
+        let state = objects[object]
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        let root = alive(player)
+        if !root { return "dead" }
+        if !state || !standing(object) { return "gone" }
+        if !(distance(root.Position, object) <= reach) { return "far" }
+        if !Demandes.allow(player, "Recolte", pace) { return "fast" }
+        if !open_to(player, object) { return "closed" }
+        let ways = Recolte.ways(player)
+        let power = strength(player, ways)
+        let more = others(player, object, root, ways)
+        // A rule or a power of the game may have waited.
+        if !state.up { return "gone" }
+
+        let now = os.clock()
+        let full = ways.Charge != () && now - (last[player] || -math.huge) >= ways.Seconds
+        last[player] = now
+        if full { power *= ways.Charge }
+        let way = ()
+        if ways.Around || ways.Line || ways.Charge {
+            way = Table { around: ways.Around, line: ways.Line, full: full, rest: ways.Charge && ways.Seconds, from: root.Position, by: player.UserId }
+        }
+        state.contacts[player.UserId] = now
+        let answer = hit(player, object, power, true, way)
+        for (_, other) in more { if standing(other) { hit(player, other, power, false) } }
+        return answer
+    }
+
+    fn Recolte.help(player, object, power) {
+        if !Sauvegarde.get(player, "Money") { return "loading" }
+        if !alive(player) { return "dead" }
+        if !standing(object) { return "gone" }
+        if !within(power, 1, 1000000000000) { return "closed" }
+        if !open_to(player, object) { return "closed" }
+        if !standing(object) { return "gone" }
+        return hit(player, object, power, false)
+    }
+
+    fn Recolte.add_power(f) {
+        table.insert(powers, f)
+    }
+
+    fn Recolte.add_rule(f) {
+        table.insert(rules, f)
+    }
+
+    fn Recolte.on_break(f) {
+        table.insert(listeners, f)
+    }
+
+    fn Recolte.set_bag(f) {
+        bag = f
+    }
+
+    // Walking into it is one hit, however many limbs touch and however long. An
+    // object that comes back around a player who waits there gives none.
+    fn contact(object, state, limb) {
+        let player = limb.Parent && Players.GetPlayerFromCharacter(limb.Parent)
+        if !player { return }
+        let now = os.clock()
+        let before = state.contacts[player.UserId] || state.since
+        state.contacts[player.UserId] = now
+        if now - before > 0.5 { Recolte.strike(player, object) }
+    }
+
+    fn find(object) {
+        let kind = object.Name
+        if !kinds[kind] || objects[object] || !object.IsDescendantOf(workspace) { return }
+        if !object.IsA("Model") && !object.IsA("BasePart") { return }
+        // Not a piece of another object, nor a player who has this name.
+        let up = object
+        while up != workspace {
+            if objects[up] || Players.GetPlayerFromCharacter(up) { return }
+            up = up.Parent
+        }
+        let number = (counts[kind] || 0) + 1
+        while kinds["${kind}${number}"] { number += 1 }
+        counts[kind] = number
+        object.Name = "${kind}${number}"
+
+        let (_, size) = box(object)
+        let state = Table { kind: kind, about: kinds[kind], wide: size.Magnitude }
+        let rare = rares[kind]
+        renew(object, state, rare != () && rare.First == true && number == 1)
+        objects[object] = state
+        object.Destroying.Connect({ => objects[object] = () })
+        object.AddTag("Recolte")
+
+        let click = object.FindFirstChildOfClass("ClickDetector") || Instance.new("ClickDetector")
+        click.MaxActivationDistance = reach + size.Magnitude / 2
+        click.MouseClick.Connect({ player => Recolte.strike(player, object) })
+        click.Parent = object
+        if !Settings.Contact { return }
+        let parts = object.GetDescendants()
+        table.insert(parts, object)
+        for (_, part) in parts {
+            if part.IsA("BasePart") { part.Touched.Connect({ limb => contact(object, state, limb) }) }
+        }
+    }
+
+    Players.PlayerRemoving.Connect({ player => last[player] = () })
+    // A script may give the name just after the parent.
+    workspace.DescendantAdded.Connect({ object => task.defer(find, object) })
+    for (_, object) in workspace.GetDescendants() { find(object) }
+    task.delay(10, { =>
+        for (kind, _) in kinds { if !counts[kind] { warn("Recolte: no model and no block of the map is named ${kind} yet") } }
+    })
+    return Recolte
+}
