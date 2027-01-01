@@ -29,6 +29,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio mcp planche JEU Histoire` | montre une partie en une image : douze moments | écrit build/mcp |
 | `build/studio aide "faire pleuvoir la nuit"` | donne les trois commandes à copier pour ce que tu veux faire | rien |
 | `build/studio ecris JEU studio.fiche nouveau.txt --at REVISION` | remplace un fichier par un autre texte, réuni avec ce que les autres ont écrit depuis | change le fichier |
+| `build/studio play JEU --refaire` | écrit dans les parties les valeurs que le jeu donne maintenant, puis les rejoue ; seulement quand le jeu a raison | écrit les lignes expect- des parties ; studio undo les rend |
 | `build/studio play JEU --rates` | rejoue seulement les parties qui ont échoué la dernière fois | rien |
 | `build/studio play --mots` | liste les mots qu'une partie d'essai peut employer | rien |
 
