@@ -1,0 +1,624 @@
+//! luau
+// Kit mouvements: what the hands hold, where the tool looks and what the feet
+// stand on. MouvementsCorps gives the pose of the moment; here the arms and the
+// legs are put exactly where the game wants them.
+//
+// A tool for two hands is a Tool whose Handle looks ahead (its -Z), with these
+// Attachments, in the Handle or in a part welded to it:
+//   Main_G     where the left hand holds it. With it, the kit carries the tool.
+//   Bouche     what must look at the target, by its own -Z; the Handle without it
+//   Chargeur, Levier    where the left hand goes when it reloads
+// A vehicle is a Model with these Attachments:
+//   Place      the floor under the driver, looking ahead. The only one it needs.
+//   Poignee, Marche, Plancher, Volant_D, Volant_G
+// One that is missing is taken where the movement was drawn.
+namespace mouvements_prises
+
+pub fn module() {
+    let Poses = require(script.Parent.MouvementsPoses)
+    let Membres = require(script.Parent.MouvementsMembres)
+    let Prises = Table {}
+    let hands = ["main_d", "main_g"]
+    let feet = ["pied_d", "pied_g"]
+
+    fn smooth(x) {
+        let k = math.clamp(x, 0, 1)
+        return k * k * (3 - 2 * k)
+    }
+
+    fn ease(now, goal, step) {
+        return now + math.clamp(goal - now, -step, step)
+    }
+
+    // From the floor to the middle of HumanoidRootPart.
+    fn Prises.stand(body) {
+        return if body.Kind == "R6" { 3 } else { body.Human.HipHeight + body.Root.Size.Y / 2 }
+    }
+
+    // Where the first joint of a body is held.
+    fn Prises.base(body) {
+        let joint = body.Joints[1]
+        return if joint.IsA("Motor6D") { joint.C0 } else if joint.Attachment0 { joint.Attachment0.CFrame } else { CFrame.identity }
+    }
+
+    // The tool ----------------------------------------------------------------
+
+    fn attached(model, name) {
+        let item = model && model.FindFirstChild(name, true)
+        return if item && item.IsA("Attachment") { item } else { () }
+    }
+
+    // The tool for two hands this body holds, and its places from the Handle.
+    fn Prises.tool(body) {
+        let item = body.Character.FindFirstChildOfClass("Tool")
+        if !item { body.Tool = (); return () }
+        if body.Tool && body.Tool.Item == item { return if body.Tool.Two { body.Tool } else { () } }
+        let handle = item.FindFirstChild("Handle")
+        // Its parts may come a little after it.
+        if !handle { return () }
+        let tool = Table { Item: item, Handle: handle, Two: attached(item, "Main_G") != (), Points: Table {} }
+        for (_, name) in ["Main_G", "Chargeur", "Levier"] {
+            let place = attached(item, name)
+            if place { tool.Points[name] = handle.CFrame.PointToObjectSpace(place.WorldPosition) }
+        }
+        let mouth = attached(item, "Bouche")
+        tool.Mouth = if mouth { handle.CFrame.ToObjectSpace(mouth.WorldCFrame) } else { CFrame.new(0, 0, -handle.Size.Z / 2) }
+        // A tool that is still coming is looked at again.
+        if tool.Two { body.Tool = tool }
+        return if tool.Two { tool } else { () }
+    }
+
+    // From the right hand to the Handle, as the weld of Roblox puts it.
+    fn hold(body, rig, tool) {
+        let hand = body.Character.FindFirstChild("RightHand") || body.Character.FindFirstChild("Right Arm")
+        let weld = hand && hand.FindFirstChild("RightGrip")
+        if weld { return weld.C0 * weld.C1.Inverse() }
+        return CFrame.new(rig.Touch.main_d) * CFrame.Angles(-math.pi / 2, 0, 0) * tool.Item.Grip.Inverse()
+    }
+
+    fn handle_of(body, rig, parts, tool) {
+        return parts[Membres.last(rig, "main_d")] * hold(body, rig, tool)
+    }
+
+    // What the tool must move for the left hand to hold it there.
+    fn pulled(body, rig, parts, tool, name) {
+        if !tool.Points[name] { return Vector3.zero }
+        return -Membres.missing(rig, parts, "main_g", handle_of(body, rig, parts, tool) * tool.Points[name])
+    }
+
+    // Aiming ------------------------------------------------------------------
+
+    fn axes(line) {
+        let up = if math.abs(line.Y) > 0.99 { Vector3.new(0, 0, 1) } else { Vector3.new(0, 1, 0) }
+        return CFrame.lookAt(Vector3.zero, line, up)
+    }
+
+    // Left and up from the body to a point, in degrees.
+    fn Prises.angles(body, point) {
+        let way = body.Root.CFrame.PointToObjectSpace(point) - Vector3.new(0, 1.2, 0)
+        return (math.deg(math.atan2(-way.X, -way.Z)), math.deg(math.atan2(way.Y, math.max(math.sqrt(way.X * way.X + way.Z * way.Z), 0.5))))
+    }
+
+    // The tool goes to a new target as fast as arms do, whatever the pointer does,
+    // and around him, never through him. What others aim at comes a few times a
+    // second: the same for them.
+    fn follow(body, old, new, dt) {
+        let eyes = body.Root.Position
+        let (was, goal) = (old - eyes, new - eyes)
+        if was.Magnitude < 0.5 || goal.Magnitude < 0.5 { return new }
+        let angle = math.acos(math.clamp(was.Unit.Dot(goal.Unit), -1, 1))
+        if angle < 0.0005 { return new }
+        let step = math.min(angle * (1 - math.exp(-dt * (if body.Mine { 30 } else { 18 }))), math.rad(420) * dt)
+        let axis = was.Cross(goal)
+        axis = if axis.Magnitude > 0.0001 { axis.Unit } else { Vector3.new(0, 1, 0) }
+        return eyes + CFrame.fromAxisAngle(axis, step) * was.Unit * goal.Magnitude
+    }
+
+    // The chest goes a part of the way, the arms the rest, and the tool looks
+    // exactly at the point: its mouth, not only its handle.
+    fn look(body, rig, turns, parts, tool, point, share, still) {
+        let (left, up) = Prises.angles(body, point)
+        // Further than his chest turns, he waits until his feet have turned him.
+        let over = left - math.clamp(left, -75, 75)
+        left -= over
+        let hips = if still { math.clamp(left * 0.4, -30, 30) * share } else { 0 }
+        if hips != 0 { parts = Membres.turn(rig, turns, parts, 1, CFrame.Angles(0, math.rad(hips), 0)) }
+        let yaw = left * share - hips
+        let rest_yaw = 0
+        if rig.Kind != "R6" {
+            // A waist has an end: the arms go the rest of the way.
+            let held = (parts[1].Rotation.Inverse() * parts[2].Rotation).ZVector
+            let now = math.deg(math.atan2(held.X, held.Z))
+            let least = math.clamp(now + yaw, math.min(now, -50), math.max(now, 50)) - now
+            rest_yaw = yaw - least
+            yaw = least
+        }
+        let pitch = math.clamp(up * 0.6, -28, 25) * share
+        let chest = if rig.Kind == "R6" { 1 } else { 2 }
+        // About the line he looks along, and not about his own shoulders.
+        let facing = CFrame.Angles(0, math.rad(left * share), 0)
+        let bow = facing * CFrame.Angles(math.rad(pitch), 0, 0) * facing.Inverse()
+        if rig.Kind == "R6" {
+            // One block for hips and chest: it leans less, or its legs would come off.
+            bow = facing * CFrame.Angles(math.rad(pitch * 0.35), 0, 0) * facing.Inverse()
+        }
+        parts = Membres.turn(rig, turns, parts, chest, bow * CFrame.Angles(0, math.rad(yaw), 0))
+        // The head follows the eyes the rest of the way.
+        let neck = if rig.Kind == "R6" { 2 } else { 3 }
+        let rest = math.clamp(up * share - pitch * (if rig.Kind == "R6" { 0.35 } else { 1 }), -30, 30)
+        parts = Membres.turn(rig, turns, parts, neck, facing * CFrame.Angles(math.rad(rest), 0, 0) * facing.Inverse())
+
+        // The arms and the tool turn about the right shoulder, for what is left.
+        let arm = Membres.Limbs.main_d[rig.Kind]
+        let shoulder = (parts[rig.Above[arm]] * rig.C0[arm]).Position
+        let grip = Membres.touch(rig, parts, "main_d")
+        let raise = facing * CFrame.Angles(math.rad(rest), 0, 0) * facing.Inverse() * CFrame.Angles(0, math.rad(rest_yaw), 0)
+        let at = shoulder + raise * (grip - shoulder)
+        let target = CFrame.Angles(0, -math.rad(over), 0) * body.Root.CFrame.PointToObjectSpace(point)
+        let held = hold(body, rig, tool)
+        let palm = held.Inverse() * rig.Touch.main_d
+        let mouth = tool.Mouth.Position - palm
+        let own = axes(tool.Mouth.LookVector)
+        let turn = CFrame.identity
+        // Until the left hand can hold it too, the tool comes toward it.
+        // Each time from the same pose: the share of the way is taken once.
+        let last = Membres.last(rig, "main_d")
+        let (was_turns, was_parts) = (Table {}, Table {})
+        for i in arm..=last { was_turns[i] = turns[i]; was_parts[i] = parts[i] }
+        for _ in 1..=4 {
+            for i in arm..=last { turns[i] = was_turns[i]; parts[i] = was_parts[i] }
+            let way = target - at
+            // Nobody aims at his own hands.
+            if way.Magnitude < 4 { way = way.Unit * 4 }
+            let line = way
+            for _ in 1..=5 {
+                turn = axes(line.Unit) * own.Inverse()
+                line = way - turn * mouth
+            }
+            Membres.reach(rig, turns, parts, "main_d", at, turn * held.Rotation.Inverse(), share)
+            let pull = pulled(body, rig, parts, tool, "Main_G")
+            if pull.Magnitude < 0.002 { break }
+            at += pull
+        }
+        return parts
+    }
+
+    // The hands ---------------------------------------------------------------
+
+    // How much a hand of a movement is on a point, at this time.
+    fn grip_share(grip, time) {
+        if time >= grip.From && time <= grip.To { return 1 }
+        let far = if time < grip.From { grip.From - time } else { time - grip.To }
+        return if grip.Ease > 0 { 1 - smooth(far / grip.Ease) } else { 0 }
+    }
+
+    // The place of a point, from HumanoidRootPart.
+    fn spot(body, rig, parts, clip, name, tool) {
+        if tool && tool.Points[name] { return handle_of(body, rig, parts, tool) * tool.Points[name] }
+        let board = body.Board || body.Seat
+        let real = board && board.Points[name]
+        if real && real.Parent { return body.Root.CFrame.PointToObjectSpace(real.WorldPosition) }
+        let drawn = clip.Points[name]
+        if !drawn { return () }
+        let place = Vector3.new(drawn[1], drawn[2], drawn[3])
+        if clip.Armed {
+            // Drawn from the grip of the tool, which looks where the hand points.
+            return parts[Membres.last(rig, "main_d")] * CFrame.new(rig.Touch.main_d) * CFrame.Angles(-math.pi / 2, 0, 0) * place
+        }
+        if body.Board { return body.Root.CFrame.PointToObjectSpace(body.Board.Frame * place) }
+        return place - Vector3.new(0, Prises.stand(body), 0)
+    }
+
+    // Each hand comes to what the movement holds, and leaves it, little by
+    // little, even when one movement takes the place of another.
+    fn clutch(body, rig, turns, parts, clip, time, tool, dt) {
+        for (_, name) in hands {
+            let wanted = Table {}
+            if clip {
+                for (_, grip) in clip.Grips {
+                    if grip.Limb == name { wanted[grip.Point] = math.max(wanted[grip.Point] || 0, grip_share(grip, time)) }
+                }
+            }
+            let held = body.Held[name]
+            if !held {
+                held = Table {}
+                body.Held[name] = held
+            }
+            for (point, share) in wanted { if share > 0 && !held[point] { held[point] = Table { Share: 0, Clip: clip } } }
+            for (point, grasp) in table.clone(held) {
+                if wanted[point] { grasp.Clip = clip }
+                grasp.Share = ease(grasp.Share, wanted[point] || 0, dt / 0.16)
+                let at = grasp.Share > 0 && spot(body, rig, parts, grasp.Clip, point, if grasp.Clip.Armed { tool } else { () })
+                if !at { held[point] = (); continue }
+                if tool && grasp.Clip.Armed && name == "main_g" && tool.Points[point] {
+                    for _ in 1..=3 {
+                        let pull = pulled(body, rig, parts, tool, point) * smooth(grasp.Share)
+                        if pull.Magnitude < 0.002 { break }
+                        let hand = parts[Membres.last(rig, "main_d")]
+                        Membres.reach(rig, turns, parts, "main_d", hand * rig.Touch.main_d + pull, hand.Rotation, 1)
+                    }
+                    at = spot(body, rig, parts, grasp.Clip, point, tool)
+                }
+                let miss = Membres.reach(rig, turns, parts, name, at, (), smooth(grasp.Share))
+                if grasp.Share >= 1 { body.Miss[name] = miss }
+            }
+            if !next(held) { body.Held[name] = () }
+        }
+    }
+
+    // The feet ----------------------------------------------------------------
+
+    fn sole(rig, parts, name) {
+        let part = parts[Membres.last(rig, name)]
+        return part.Rotation + part * rig.Touch[name]
+    }
+
+    // The toes and the heel of a sole.
+    fn edges_of(rig, foot) { return [foot * Vector3.new(0, 0, -rig.Toes), foot * Vector3.new(0, 0, rig.Toes)] }
+
+    fn flat(way) {
+        return Vector3.new(way.X, 0, way.Z)
+    }
+
+    fn turned(a, b) {
+        let (x, y) = (flat(a.LookVector), flat(b.LookVector))
+        if x.Magnitude < 0.01 || y.Magnitude < 0.01 { return 0 }
+        return math.deg(math.acos(math.clamp(x.Unit.Dot(y.Unit), -1, 1)))
+    }
+
+    // The body goes toward what its arms and its legs cannot reach. `Share` of a
+    // goal: how much it pulls. One that came at once would throw the body there.
+    fn come(rig, turns, parts, goals, share, most) {
+        let gone = Vector3.zero
+        for _ in 1..=8 {
+            let still = true
+            for (_, goal) in goals {
+                let way = Membres.missing(rig, parts, goal.Name, goal.At, goal.Turn) * share * (goal.Share || 1)
+                if way.Magnitude < 0.001 { continue }
+                still = false
+                let next = gone + way
+                if next.Magnitude > most { next = next.Unit * most }
+                parts = Membres.shift(rig, turns, next - gone)
+                gone = next
+            }
+            if still { break }
+        }
+        return parts
+    }
+
+    // Too far for a flat foot: the heel comes up first, about the toes, as far as
+    // it must and no more. Only then the body comes.
+    fn rise(rig, parts, goal) {
+        if rig.Kind == "R6" { return () }
+        let first = Membres.Limbs[goal.Name].R15
+        let hip = (parts[rig.Above[first]] * rig.C0[first]).Position
+        let toes = goal.Turn + goal.At
+        let ahead = Vector3.new(0, 0, -rig.Toes)
+        fn lifted(angle) { return toes * CFrame.new(ahead) * CFrame.Angles(-math.rad(angle), 0, 0) * CFrame.new(-ahead) }
+        fn short(foot) { return Membres.missing(rig, parts, goal.Name, foot.Position, foot.Rotation).Dot(foot.Position - hip) > 0.002 }
+        if !short(toes) { return () }
+        // Together with what the drawing lifts, no more than an ankle does.
+        let (low, high) = (0, math.clamp(60 + math.deg(math.asin(math.clamp(toes.LookVector.Y, -1, 1))), 0, 55))
+        for _ in 1..=8 {
+            let middle = (low + high) / 2
+            if short(lifted(middle)) { low = middle } else { high = middle }
+        }
+        let foot = lifted(high)
+        goal.At = foot.Position
+        goal.Turn = foot.Rotation
+    }
+
+    // The lowest corner of the block that is a leg of R6.
+    fn lowest(frame) {
+        return frame.Position.Y - (math.abs(frame.XVector.Y) + math.abs(frame.ZVector.Y)) / 2
+    }
+
+    // Puts a foot there. `goal` is its sole. The leg of R6 is one block: it leans
+    // as it must, and its lowest corner is at the height of the foot.
+    fn land(rig, turns, parts, name, goal, share) {
+        if rig.Kind != "R6" { return Membres.reach(rig, turns, parts, name, goal.Position, goal.Rotation, share) }
+        let at = goal.Position
+        let want = lowest(goal)
+        for _ in 1..=3 {
+            let miss = Membres.reach(rig, turns, parts, name, at, (), share)
+            let off = (want - lowest(sole(rig, parts, name))) * share
+            if math.abs(off) < 0.004 { return miss }
+            at += Vector3.new(0, off, 0)
+        }
+        return Membres.reach(rig, turns, parts, name, at, (), share)
+    }
+
+    // Feet that stay where they are on the ground while the body turns above,
+    // and go one after the other when they are too far from it.
+    fn plant(body, rig, turns, parts, active, dt) {
+        // They hold from where they are, at once; let go, they come back softly.
+        if active { body.Planted = 1 }
+        body.Planted = ease(body.Planted || 0, if active { 1 } else { 0 }, dt / 0.12)
+        if body.Planted <= 0 { body.Feet = (); return parts }
+        let root = body.Root.CFrame
+        if !body.Feet { body.Feet = Table { Quiet: 0 } }
+        let held = body.Feet
+        held.Quiet += dt
+        for (index, name) in feet {
+            let wish = root * sole(rig, parts, name)
+            let foot = held[name]
+            if !foot {
+                // From where a step left it.
+                let left = body.Steps && body.Steps[name].Off
+                foot = Table { At: if left { wish + root.VectorToWorldSpace(left) } else { wish } }
+                held[name] = foot
+            }
+            let other = held[feet[3 - index]]
+            let (gap, angle) = ((flat(wish.Position - foot.At.Position)).Magnitude, turned(wish, foot.At))
+            if gap > 2.5 { foot.At = wish; foot.Step = () }
+            let limit = if held.Quiet > 0.5 { 0.3 } else { 1 }
+            if !foot.Step && !(other && other.Step) && (gap > 0.4 * limit || angle > 30 * limit) {
+                foot.Step = 0
+                foot.From = foot.At
+                held.Quiet = 0
+            }
+            if foot.Step {
+                foot.Step += dt / 0.24
+                // Up before it goes, and there before it is down.
+                let k = smooth((foot.Step - 0.12) / 0.76)
+                // Where it lands is chosen before it is near the ground: no brushing.
+                if foot.Step < 0.6 || !foot.Goal { foot.Goal = wish }
+                foot.At = foot.From.Lerp(foot.Goal, k) + Vector3.new(0, math.sin(math.min(foot.Step, 1) * math.pi) * 0.28, 0)
+                if foot.Step >= 1 { foot.At = foot.Goal; foot.Step = (); foot.Goal = () }
+            } else {
+                // Its height and its heel are those of the movement.
+                foot.At = foot.At.Rotation + Vector3.new(foot.At.Position.X, wish.Position.Y, foot.At.Position.Z)
+            }
+            // Never under the floor he stands on.
+            let edges = edges_of(rig, foot.At)
+            let under = root.Position.Y - Prises.stand(body) - math.min(edges[1].Y, edges[2].Y)
+            if under > 0 { foot.At += Vector3.new(0, under, 0) }
+        }
+        let goals = Table {}
+        for (_, name) in feet {
+            let goal = root.ToObjectSpace(held[name].At)
+            table.insert(goals, Table { Name: name, At: goal.Position, Turn: goal.Rotation })
+        }
+        parts = come(rig, turns, parts, goals, body.Planted, 0.5)
+        for (_, name) in feet {
+            let goal = root.ToObjectSpace(held[name].At)
+            body.Miss[name] = land(rig, turns, parts, name, goal, body.Planted)
+            // Knees far ahead of it: the heel comes up, as on a body.
+            let over = Membres.cocked(rig, parts, name) - 43
+            if over > 0 {
+                let toes = CFrame.new(0, 0, -rig.Toes)
+                land(rig, turns, parts, name, goal * toes * CFrame.Angles(-math.rad(over), 0, 0) * toes.Inverse(), body.Planted)
+            }
+        }
+        return parts
+    }
+
+    // Two walks mixed make a foot that carries him slip a little, or go under the
+    // floor. What its heel or its toes slip is taken back, and the body goes up.
+    fn step(body, rig, turns, parts, active, dt) {
+        let held = body.Steps
+        if !held || !active {
+            body.Steps = if active { Table { pied_d: Table { Off: Vector3.zero }, pied_g: Table { Off: Vector3.zero } } } else { () }
+            if !active { return parts }
+            held = body.Steps
+        }
+        let floor = -Prises.stand(body)
+        let moved = body.Root.CFrame.VectorToObjectSpace(flat(body.Root.AssemblyLinearVelocity)) * dt
+        // The lowest edge of each sole.
+        let low = Table {}
+        for (_, name) in feet {
+            let foot = sole(rig, parts, name)
+            let edges = edges_of(rig, foot)
+            low[name] = Table { Edges: edges, High: math.min(edges[1].Y, edges[2].Y) - floor, On: if edges[1].Y <= edges[2].Y { 1 } else { 2 }, Foot: foot }
+        }
+        let under = math.min(low.pied_d.High, low.pied_g.High)
+        held.Up = ease(held.Up || 0, math.max(0, -under), dt * 4)
+        if held.Up > 0.002 { parts = Membres.shift(rig, turns, Vector3.new(0, held.Up, 0)) }
+        for (index, name) in feet {
+            let (now, state) = (low[name], held[name])
+            let other = low[feet[3 - index]]
+            let carries = now.High < (if state.Edges { 0.13 } else { 0.07 }) && now.High <= other.High + (if state.Edges { 0.04 } else { 0 })
+            if carries && state.Edges {
+                // Where the ground took the edge that touched it.
+                state.Off = flat(state.Edges[now.On] - moved - now.Edges[now.On])
+                if state.Off.Magnitude > 0.7 { state.Off = state.Off.Unit * 0.7 }
+            } else { state.Off *= math.exp(-dt * 9) }
+            // One that does not carry him leaves the ground at once.
+            let lift = math.max(0, (if carries { 0 } else { 0.07 }) - now.High)
+            if carries || lift > 0 || state.Off.Magnitude > 0.004 {
+                land(rig, turns, parts, name, now.Foot + state.Off + Vector3.new(0, lift, 0), 1)
+            }
+            state.Edges = if carries { edges_of(rig, sole(rig, parts, name)) } else { () }
+        }
+        return parts
+    }
+
+    // Getting into a vehicle --------------------------------------------------
+
+    // The places of a vehicle, by their names.
+    fn Prises.points(place) {
+        let model = place.FindFirstAncestorOfClass("Model")
+        let out = Table {}
+        for (name, _) in Poses.Clips.monter.Points {
+            let item = attached(model, name)
+            if item { out[name] = item }
+        }
+        return out
+    }
+
+    // The ground where the movement was drawn, for a vehicle whose Place is there.
+    fn Prises.ground(place) {
+        let at = Poses.Clips.monter.Points.Place
+        return place * (CFrame.new(at[1], at[2], at[3]) * CFrame.Angles(0, math.pi / 2, 0)).Inverse()
+    }
+
+    // HumanoidRootPart at a moment of a movement that the game leads.
+    fn led(moment, stand) {
+        return CFrame.new(moment.Right, moment.Rise + stand, -moment.Ahead) * CFrame.Angles(0, moment.Turn, 0)
+    }
+
+    // Where he stands before he gets in, and after he gets out.
+    fn Prises.start(place, stand) {
+        return Prises.ground(place) * CFrame.new(0, stand, 0)
+    }
+
+    // What stands still in the world keeps the place it has; what is on the
+    // vehicle has the place of its Attachment. Between the two a foot goes from
+    // one to the other.
+    fn error_at(body, board, name, time, last) {
+        let (before, after) = ((), ())
+        for (_, step) in Poses.Clips.monter.Holds {
+            if step.Limb != name { continue }
+            if step.From <= time { before = step }
+            if step.From > time && !after { after = step }
+        }
+        fn gap(step) {
+            if !step || step.To >= last { return Vector3.zero }
+            if step.Point == "" { return board.Gap }
+            let real = board.Points[step.Point]
+            let drawn = Poses.Clips.monter.Points[step.Point]
+            return if real { real.WorldPosition - board.Frame * Vector3.new(drawn[1], drawn[2], drawn[3]) } else { Vector3.zero }
+        }
+        if !before || time <= before.To || !after { return gap(before) }
+        return gap(before).Lerp(gap(after), smooth((time - before.To) / (after.From - before.To)))
+    }
+
+    // Leads the body along the vehicle. `moment` is the pose of this time.
+    fn Prises.lead(body, moment, time) {
+        let board = body.Board
+        if !board.Place.Parent { return () }
+        let stand = Prises.stand(body)
+        board.Frame = Prises.ground(board.Place.WorldCFrame)
+        // The ground is not always as high as in the drawing.
+        board.Gap = board.Start.Position - (board.Frame * CFrame.new(0, stand, 0)).Position
+        let share = 1 - smooth(time / 0.62)
+        body.Root.CFrame = board.Frame * led(moment, stand) + board.Gap * share
+        body.Root.AssemblyLinearVelocity = Vector3.zero
+        // Where the body of the drawing would be: its feet say where his go.
+        board.Led = board.Frame * led(moment, 3)
+    }
+
+    fn climb(body, rig, turns, parts, act) {
+        let board = body.Board
+        let root = body.Root.CFrame
+        let last = act.Clip.Length
+        // Where the movement has the feet: from the pose itself,
+        // on the body of the drawing, whatever his own proportions.
+        let small = if rig.Kind == "R6" { rig } else { Membres.drawn }
+        let drawn = Membres.parts(small, body.Drawn)
+        let goals = Table {}
+        for (_, name) in feet {
+            let foot = board.Led * sole(small, drawn, name) + error_at(body, board, name, act.Time, last)
+            // A foot in the air follows the body; one that holds moves it, and its
+            // toes stay where they came down.
+            let holds = 0
+            for (i, step) in act.Clip.Holds {
+                if step.Limb != name { continue }
+                let share = grip_share(Table { From: step.From, To: step.To, Ease: 0.14 }, act.Time)
+                holds = math.max(holds, share)
+                let place = board.Place.WorldCFrame
+                let toes = foot * Vector3.new(0, 0, -small.Toes)
+                if share >= 1 && !board.Toes[i] && rig.Kind != "R6" { board.Toes[i] = place.PointToObjectSpace(toes) }
+                if share > 0 && board.Toes[i] { foot += (place * board.Toes[i] - toes) * share }
+            }
+            if rig.Kind != "R6" {
+                // His own foot, its toes there. The heel of the drawing is that of its
+                // own legs: longer ones stay flat.
+                let toes = foot * Vector3.new(0, 0, -small.Toes)
+                let turn = foot.Rotation
+                if math.abs(Prises.stand(body) / 3 - 1) > 0.02 {
+                    turn = turn.Lerp(CFrame.fromMatrix(Vector3.zero, flat(foot.XVector).Unit, Vector3.new(0, 1, 0)), holds)
+                }
+                foot = turn + (toes - turn * Vector3.new(0, 0, -rig.Toes))
+            }
+            table.insert(goals, Table { Name: name, At: root.PointToObjectSpace(foot.Position), Turn: root.ToObjectSpace(foot).Rotation, Share: holds })
+        }
+        for (_, goal) in goals { rise(rig, parts, goal) }
+        let all = table.clone(goals)
+        for (_, grip) in act.Clip.Grips {
+            let pulls = grip_share(grip, act.Time)
+            if pulls > 0 {
+                let at = spot(body, rig, parts, act.Clip, grip.Point, ())
+                if at { table.insert(all, Table { Name: grip.Limb, At: at, Share: pulls }) }
+            }
+        }
+        if rig.Kind == "R6" {
+            // A leg that cannot bend pushes the body up, rather than go through it.
+            let high = 0
+            for (_, goal) in goals {
+                let first = Membres.Limbs[goal.Name].R6
+                let hip = (parts[1] * rig.C0[first]).Position
+                high = math.max(high, 1.5 - (hip - goal.At).Magnitude)
+            }
+            parts = Membres.shift(rig, turns, Vector3.new(0, math.min(high * 0.8, 0.45), 0))
+        }
+        parts = come(rig, turns, parts, all, 1, 0.7)
+        for (_, goal) in goals {
+            if rig.Kind != "R6" { goal.At -= Membres.missing(rig, parts, goal.Name, goal.At, goal.Turn) * (1 - goal.Share) }
+            body.Miss[goal.Name] = land(rig, turns, parts, goal.Name, goal.Turn + goal.At, 1)
+            // The toes of a foot in the air hang, rather than pull at the ankle.
+            let over = Membres.cocked(rig, parts, goal.Name) - 42
+            if over > 0 && goal.Share < 1 { land(rig, turns, parts, goal.Name, goal.Turn * CFrame.Angles(-math.rad(over * (1 - goal.Share)), 0, 0) + goal.At, 1) }
+        }
+        return parts
+    }
+
+    // Between two poses each joint goes its own way, and the tool would swing. The
+    // right hand goes around its shoulder from one place to the other instead, and
+    // turns with it.
+    fn between(body, rig, turns, parts) {
+        let mix = body.Mix
+        if !mix { return () }
+        let first = Membres.Limbs.main_d[rig.Kind]
+        fn shoulder(all) { return (all[rig.Above[first]] * rig.C0[first]).Position }
+        fn palm(pose) {
+            let all = Membres.parts(rig, pose)
+            return (Membres.touch(rig, all, "main_d") - shoulder(all), all[Membres.last(rig, "main_d")].Rotation)
+        }
+        let (a, x) = palm(mix.Before)
+        let (b, y) = palm(mix.Goal)
+        let way = CFrame.lookAt(Vector3.zero, a, Vector3.new(0.3, 1, 0.2)).Lerp(CFrame.lookAt(Vector3.zero, b, Vector3.new(0.3, 1, 0.2)), mix.Share).LookVector
+        Membres.reach(rig, turns, parts, "main_d", shoulder(parts) + way * (a.Magnitude + (b.Magnitude - a.Magnitude) * mix.Share), x.Lerp(y, mix.Share), 1)
+    }
+
+    // All of it ---------------------------------------------------------------
+
+    // `turns` are the joints that the pose wants; gives those that are shown.
+    fn Prises.apply(body, turns, dt, act, clip, time, still) {
+        let tool = body.Armed
+        let aims = tool && body.Point && !act
+        body.Sight = ease(body.Sight || 0, if aims { 1 } else { 0 }, dt / 0.22)
+        if aims { body.Mark = follow(body, body.Mark || body.Point, body.Point, dt) }
+        let busy = body.Board || clip || body.Sight > 0 || body.Held.main_d || body.Held.main_g || (body.Planted || 0) > 0 || body.Plants || (body.Mixed && !body.Away) || body.Halt
+        if !busy { body.Mark = (); body.Steps = (); return turns }
+        // The skeleton changes when he is dressed or grows, never between two pictures.
+        let now = os.clock()
+        if !body.Rig || body.Rig.Of != body.Joints || now - body.Rig.Time > 0.5 {
+            body.Rig = Membres.read(body)
+            body.Rig.Of = body.Joints
+            body.Rig.Time = now
+        }
+        let rig = body.Rig
+        if !body.Elbows { body.Elbows = Table { main_d: Table { Now: 0 }, main_g: Table { Now: 0 } } }
+        rig.Elbows = body.Elbows
+        rig.Armed = tool != ()
+        for (_, elbow) in rig.Elbows { elbow.Now = ease(elbow.Now, 0, dt * 240) }
+        let out = table.clone(turns)
+        let parts = Membres.parts(rig, out)
+        body.Miss = Table {}
+        if tool { between(body, rig, out, parts) }
+        if body.Board && act { parts = climb(body, rig, out, parts, act) }
+        if tool && body.Sight > 0 && body.Mark {
+            parts = look(body, rig, out, parts, tool, body.Mark, smooth(body.Sight), still)
+        }
+        // Just stopped, his feet come under him one after the other.
+        let halts = still && body.Halt && !act && !body.Seat
+        if body.Halt { body.Halt = if body.Halt > dt && still { body.Halt - dt } else { () } }
+        if !body.Board { parts = plant(body, rig, out, parts, still && !body.Seat && (body.Plants || tool || halts), dt) }
+        parts = step(body, rig, out, parts, body.Mixed && !body.Away && !(still && (act || tool || clip || halts)), dt)
+        clutch(body, rig, out, parts, clip, time, tool, dt)
+        return out
+    }
+
+    return Prises
+}

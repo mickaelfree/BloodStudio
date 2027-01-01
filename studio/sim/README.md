@@ -30,6 +30,35 @@ expect-seen Mia Coin1                 présent pour Mia
 expect-unseen Leo Coin1               absent pour Leo
 ```
 
+### Une règle à chaque instant : `always`
+
+```
+always stat Mia Coins >= 0            à partir d'ici et jusqu'à la fin, après tout ce que fait le jeu
+always stat * Bag <= Room             `*` : chaque joueur ; la limite peut être un autre nom
+always stat Mia HP <= 100             la vie ; signes : < <= > >= =
+always sum Coins same                 la somme de tous les joueurs : un échange ne crée ni ne détruit rien
+```
+
+Un score qui passe de 10 à -50 pendant deux dixièmes de seconde échappe à `expect-stat`, qui regarde une fois. L'échec donne la première faute : `always stat Mia Coins >= 0: Mia has -50 at 4.00 s, after click Mia Hud.Buy`.
+
+- Le nom est cherché dans `leaderstats`, puis dans les attributs du joueur, puis dans une valeur posée sous lui.
+- `sum` compte à partir de sa ligne : l'écrire une fois les sommes chargées. Arriver, partir et `give` ne comptent pas comme une faute.
+- Un changement défait avant que le script n'attende n'est vu de personne, ni d'ici ni d'un joueur.
+- Une règle dont le nom n'existe chez personne échoue : elle n'a rien prouvé.
+
+`play/promesses.txt` dit ce que le jeu tient dans **toutes** ses parties ; un kit écrit les siennes dans `play/KIT.promesses`. Une partie contrôle `always` et `limit` ; `studio robot` essaie chaque ligne (`studio/robot/README.md`).
+
+```
+always stat * Coins >= 0
+limit Bag 10                          la même chose que always stat * Bag <= 10
+price Epee 25 Coins                   le premier achat prend exactement cela
+gives Rocher 2 Coins                  la première récolte
+lasts Bouclier 30                     en secondes, une fois pris
+kept Coins                            gardé quand on part et revient ; lost Score : perdu
+death kept Coins                      gardé après une mort ; death lost Score : perdu
+shared Vague                          le même nombre pour tous ; own Coins : à chacun le sien
+```
+
 Pour les cas difficiles :
 
 ```
