@@ -63,6 +63,8 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. Y
 | [effets spéciaux](https://youtu.be/8SPHFJUQk1s) | rayon à cœur mince et filaments, explosion en couches (sol fendu, tige, champignon de suie), tornade de rubans | `attaques-mieux`, `effets-importes` |
 | [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
+La liste de 36 vidéos reçue le 1er janvier est jugée à part : ce qui manque, classé et rejoué, dans [MANQUES.md](MANQUES.md) ; la recherche suivante dans [PROMPT-RECHERCHE.md](PROMPT-RECHERCHE.md).
+
 Défauts connus :
 
 - L'archive à copier se fait par `studio pack make` ([INSTALLER.md](INSTALLER.md)) ; `tools/package_linux.py` reste pour la fenêtre.
