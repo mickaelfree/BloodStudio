@@ -2,6 +2,18 @@
 
 Mesure sur une vraie session : 63 % du temps d'un agent sert à réfléchir et écrire, 37 % aux outils. Accélérer les outils seuls plafonne à 1,6×. Le gain vient de ce que l'agent **n'a pas à lire** et **n'a pas à écrire**.
 
+## `studio game FICHE DOSSIER`
+
+Un jeu entier depuis un texte de 40 lignes, sans écrire de code. `studio game` seul montre la fiche à remplir.
+
+```
+studio game MineRush.fiche games/MineRush
+```
+
+La fiche choisit monnaies, zones, objets, boutique, pets et cadeaux. Le studio assemble les kits, remplit leurs réglages, dessine la carte et les modèles, écrit les parties de test avec les sommes attendues, construit et joue tout. Une fiche fausse donne la ligne, le mot attendu et un exemple.
+
+Pour changer le jeu : modifier `games/MineRush/studio.fiche`, puis `studio game games/MineRush`. Un fichier changé ou supprimé à la main n'est plus jamais touché ; la réponse le cite dans `kept`. `studio.made` retient ce que la commande a écrit.
+
 ## `studio context DOSSIER MOT…`
 
 Répond, sur un jeu neuf ou existant, avec le peu de choses utiles à une tâche : un nom de script, un chemin, un objet du jeu, ou des mots (`boutique prix`).
