@@ -1,5 +1,7 @@
 # Ajouter un outil au studio
 
+[Sommaire](../README.md#toutes-les-pages)
+
 Un outil ajouté est un dossier de texte, rangé dans le jeu : `games/NOM/outils/OUTIL/`. Il contient `studio.outil`, qui dit ce qu'il est et ce qu'il a le droit de faire, et son programme en Blood. Le studio ne change pas.
 
 ## S'en servir
@@ -8,7 +10,7 @@ Un outil ajouté est un dossier de texte, rangé dans le jeu : `games/NOM/outils
 build/studio plugin add games/Mine vegetation            # montre l'outil et ses droits
 build/studio plugin add games/Mine vegetation --write    # l'ajoute (ou un dossier à la place du nom)
 build/studio plugin list games/Mine                      # outils, droits, paramètres
-build/studio plugin run games/Mine vegetation 'zone=0 -40 100 80' modeles=Rocher,Buisson densite=1.5 graine=7
+build/studio plugin run games/Mine vegetation 'zone=0 -40 100 80' modeles=Rocher densite=1.5 graine=7
 ```
 
 `run` montre ce qui changerait et n'écrit rien. Sa réponse donne dans `next` la commande qui l'écrit, avec `--at RÉVISION --write`. `build/studio undo games/Mine` annule tout en une fois. `--plan` ajoute la liste entière des changements.

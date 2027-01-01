@@ -1,5 +1,7 @@
 # Faire avancer un agent beaucoup plus vite
 
+[Sommaire](../README.md#toutes-les-pages)
+
 Mesure sur une vraie session : 63 % du temps d'un agent sert à réfléchir et écrire, 37 % aux outils. Accélérer les outils seuls plafonne à 1,6×. Le gain vient de ce que l'agent **n'a pas à lire** et **n'a pas à écrire**.
 
 ## `studio game FICHE DOSSIER`
@@ -25,15 +27,20 @@ studio context MonJeu Shop
 studio context MonJeu --who Coins      qui lit et qui écrit cette valeur, cet événement ou cet objet
 studio context MonJeu --map            le jeu en une page : zones, scripts principaux, liens
 studio context MonJeu --zones 6        6 groupes de scripts qui se touchent le moins, un par agent
+studio context MonJeu --note "essai: une phrase" FICHIER:REGLAGE @AUTRE_NOTE   garder le pourquoi (règle, décision, essai, style)
+studio context MonJeu --notes          les notes du jeu
 ```
 
 Texte court, le plus utile d'abord, jamais plus de 8000 caractères sans `--all` : pour chaque script, son chemin, son rôle, ses fonctions avec leur ligne, ce qu'il demande (`require`), les RemoteEvent et valeurs partagés, qui l'utilise. Les liens viennent de l'arbre de `studio/convert`, pas d'une recherche de texte. Ce qui n'est pas sûr (`require` calculé) est dit. Les copies identiques comptent une fois.
+
+Les réponses donnent d'abord les notes qui les expliquent. `À RELIRE` : la cible a changé ; `--relue NOTE` si la note tient toujours, sinon effacer son fichier de `notes/`. Ni clé ni donnée personnelle.
 
 ## `studio add DOSSIER [KIT]`
 
 Copie un morceau de jeu complet, écrit en Blood exact, dans un jeu neuf ou existant. Sans KIT : la liste. Chaque kit de `kits/NOM/` :
 
 ```
+anims/ images/     mouvements et images, pour quelques kits
 kit.txt            une phrase, les kits nécessaires, les réglages importants
 code/              serveur, client, module ; en Blood exact (`//! luau`)
 ui/                écrans

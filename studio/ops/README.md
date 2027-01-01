@@ -65,7 +65,7 @@ Ce qui est un objet :
 
 | Dans | Objets | `set` accepte |
 | --- | --- | --- |
-| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) |
+| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts), `Transparency` (0 à 1), `Material` (nom Roblox) |
 | `maps/*.place` | chaque modèle posé | `Position`, `Turn`, `Model` |
 | `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
 | `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |

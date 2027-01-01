@@ -181,7 +181,7 @@ export async function probe() {
 
 async function sculta(args, { cwd, input } = {}) {
   const bin = locateSculta();
-  check(bin, 'ScultaBlood is not built. Run python3 tools/build_sculta.py.');
+  check(bin, 'ScultaBlood is not built. Run make sculta.');
   const result = await run(bin, args, { cwd, input, timeout: 20000 });
   if (result.timedOut) throw new MeshError('ScultaBlood timed out.');
   const parsed = parseJson(result.stdout);

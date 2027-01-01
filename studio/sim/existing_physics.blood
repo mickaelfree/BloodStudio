@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 7 of the runtime for existing games: the free parts. Which parts form one body,
+// which ones never move, who touches whom, and what sleeps.
+namespace sim
+
+// A part that is anchored, or in a game without any free part, has no node and costs
+// nothing: `rawget(item, 4)` is nil. https://create.roblox.com/docs/physics/assemblies
+priv const EXISTING_PHYSICS: str = r##"
+;(function()
+local solids = realm.solids
+local still, apart, sweep = solids.still, solids.apart, solids.sweep
+local max, min, abs, huge = math.max, math.min, math.abs, math.huge
+-- node = { item, ties = its joints, body, shape, frame = where the body last put it }
+local stale, awake = {}, {}
+local lastBody, lastShape, image = 0, 0, 0
+-- key of two shapes -> their contact; the contacts of this image; those of a body that wakes
+local pairsOf, held_, back_ = {}, {}, {}
+-- The work that one play may ask: about ten seconds. A window has no such limit.
+local LIMIT = 2000000
+local work, tired = 0, false
+
+local function nodeOf(item)
+	local node = rawget(item, 4)
+	if not node then
+		node = { item = item, ties = {} }
+		rawset(item, 4, node)
+	end
+	return node
+end
+local function queue(node)
+	if node.stale then return end
+	node.stale = true
+	table.insert(stale, node)
+	realm.frame = nil
+end
+function realm.stir(node, rebuild)
+	if realm.solving then return end
+	if rebuild then
+		node.rebuild = true
+		if node.shape then node.shape.worn = true end
+	elseif not node.shape and not node.body then return end -- only joints: nothing falls here
+	queue(node)
+end
+-- What the server knows of an object, or the player who made it.
+local function known(item)
+	local data = core(item)
+	if data.raw then decode(item, data) end
+	return data
+end
+
+-- The materials: density, elasticity, its weight, friction, its weight. From
+-- https://create.roblox.com/docs/parts/materials#default-physical-properties
+local matter = {}
+for name, d, e, ew, f, fw in string.gmatch([[Asphalt 2.36 0.2 1 0.8 0.3;Basalt 2.691 0.15 1 0.7 0.3;Brick 1.922 0.15 1 0.8 0.3;Cardboard 0.7 0.05 2 0.5 1;Carpet 1.1 0.25 2 0.4 1;CeramicTiles 2.4 0.2 1 0.51 1;
+ClayRoofTiles 2 0.2 1 0.51 1;Cobblestone 2.691 0.17 1 0.5 1;Concrete 2.403 0.2 1 0.7 0.3;CorrodedMetal 7.85 0.2 1 0.7 1;CrackedLava 2.691 0.15 1 0.65 1;DiamondPlate 7.85 0.25 1 0.35 1;Fabric 0.7 0.05 1 0.35 1;
+Foil 2.7 0.25 1 0.4 1;ForceField 2.403 0.2 1 0.25 1;Glacier 0.919 0.15 1 0.05 2;Glass 2.403 0.2 1 0.25 1;Granite 2.691 0.2 1 0.4 1;Grass 0.9 0.1 1.5 0.4 1;Ground 0.9 0.1 1 0.45 1;Ice 0.919 0.15 1 0.02 3;
+LeafyGrass 0.9 0.1 2 0.4 2;Leather 0.86 0.25 1 0.35 1;Limestone 2.691 0.15 1 0.5 1;Marble 2.563 0.17 1 0.2 1;Metal 7.85 0.25 1 0.4 1;Mud 0.9 0.07 4 0.3 3;Neon 0.7 0.2 1 0.3 1;Pavement 2.691 0.17 1 0.5 0.3;
+Pebble 2.403 0.17 1.5 0.4 1;Plaster 0.75 0.2 1 0.6 0.3;Plastic 0.7 0.5 1 0.3 1;Rock 2.691 0.17 1 0.5 1;RoofShingles 2.36 0.2 1 0.8 0.3;Rubber 1.3 0.95 2 1.5 3;Salt 2.165 0.05 1 0.5 1;Sand 1.602 0.05 2.5 0.5 5;
+Sandstone 2.691 0.15 1 0.5 5;SmoothPlastic 0.7 0.5 1 0.2 1;Slate 2.691 0.2 1 0.4 1;Snow 0.9 0.03 4 0.3 3;Wood 0.35 0.2 1 0.48 1;WoodPlanks 0.35 0.2 1 0.48 1]], "(%a+) (%S+) (%S+) (%S+) (%S+) ([%d.]+)") do
+	matter[name] = { Density = tonumber(d), Elasticity = tonumber(e), ElasticityWeight = tonumber(ew), Friction = tonumber(f), FrictionWeight = tonumber(fw) }
+end
+local function matterOf(item, data)
+	local own = data.props.CustomPhysicalProperties
+	if own then return own end
+	return matter[read(item, data, "Material").Name] or matter.Plastic
+end
+local function isBall(data) return (data.props.Shape or data.common and data.common.Shape) == Enum.PartType.Ball end
+function realm.massOf(item, data)
+	local s = realm.sizeOf(item, data)
+	local volume = s.X * s.Y * s.Z
+	local shape = data.props.Shape or data.common and data.common.Shape
+	if shape == Enum.PartType.Ball then volume *= math.pi / 6
+	elseif shape == Enum.PartType.Cylinder then volume *= math.pi / 4
+	elseif shape == Enum.PartType.Wedge or data.class == "WedgePart" then volume /= 2
+	elseif shape == Enum.PartType.CornerWedge or data.class == "CornerWedgePart" then volume /= 3 end
+	return volume * matterOf(item, data).Density
+end
+
+-- A character, or anything in a model with a Humanoid: its player or its script moves
+-- it, not this part. https://create.roblox.com/docs/reference/engine/classes/Humanoid
+local function living(item)
+	local data = core(item)
+	if data.body then return true end
+	local up = data.parent
+	while up and up ~= workspaceItem do
+		if base.FindFirstChildOfClass(up, "Humanoid") then return true end
+		up = core(up).parent
+	end
+	return false
+end
+-- The two parts of a joint that holds now, for the side that made it.
+local function endsOf(joint)
+	local data = known(joint)
+	if not data.inWorld or data.locked or read(joint, data, "Enabled") == false then return nil end
+	local function part(key)
+		local v = data.props[key]
+		if data.info.is.Constraint and v then v = known(v).parent end
+		return v and core(v).part and core(v).inWorld and v or nil
+	end
+	local a, b = part(data.info.is.Constraint and "Attachment0" or "Part0"), part(data.info.is.Constraint and "Attachment1" or "Part1")
+	return a, b, data
+end
+-- All the parts that hold together with this one. Two anchored parts do not:
+-- "you cannot have an active weld between two anchored assemblies".
+-- `version` changes with the joints: until then, the same answer.
+local version = 0
+local function gather(item, without)
+	local home = core(item).home
+	local first = rawget(item, 4)
+	if not without and first and first.list and first.version == version then return first.list end
+	local out, seen = { item }, { [item] = true }
+	local i = 1
+	while i <= #out do
+		local one = out[i]
+		local data = core(one)
+		local function add(other)
+			if other and not seen[other] and (core(other).home == nil or core(other).home == home) then
+				seen[other] = true
+				table.insert(out, other)
+			end
+		end
+		-- The limbs of a character have no joint here: they hold together anyway.
+		if data.body and data.parent == data.body then
+			for _, limb in base.GetDescendants(data.body) do if core(limb).body == data.body then add(limb) end end
+		end
+		local node = rawget(one, 4)
+		for _, joint in node and node.ties or {} do
+			if joint == without or (core(joint).home ~= nil and core(joint).home ~= home) then continue end
+			local a, b, about = endsOf(joint)
+			if not a or not b or not about.info.joint then continue end
+			local other = a == one and b or a
+			if read(one, known(one), "Anchored") and read(other, known(other), "Anchored") then continue end
+			add(other)
+		end
+		i += 1
+	end
+	if first and not without then first.list, first.version = out, version end
+	return out
+end
+local function fixedOf(list)
+	for _, item in list do if read(item, known(item), "Anchored") or living(item) then return true end end
+	return false
+end
+
+-- Where the shapes are: a grid, made when the first part falls. What covers many
+-- cells, such as the ground, is looked at each time.
+local CELL, grid, broad = 12, nil, {}
+local function cellOf(v) return clamp(floor(v / CELL), -16000, 16000) + 16384 end
+local function unplace(s)
+	if s.inBroad then
+		table.remove(broad, table.find(broad, s))
+		s.inBroad = false
+	end
+	for _, list in s.cells do
+		local i = table.find(list, s)
+		list[i] = list[#list]
+		list[#list] = nil
+	end
+	if #s.cells > 0 then s.cells = {} end
+	s.cx0 = -1
+end
+local function place(s)
+	local x0, y0, z0, x1, y1, z1 = cellOf(s.x0), cellOf(s.y0), cellOf(s.z0), cellOf(s.x1), cellOf(s.y1), cellOf(s.z1)
+	if s.cx0 == x0 and s.cy0 == y0 and s.cz0 == z0 and s.cx1 == x1 and s.cy1 == y1 and s.cz1 == z1 then return end
+	unplace(s)
+	s.cx0, s.cy0, s.cz0, s.cx1, s.cy1, s.cz1 = x0, y0, z0, x1, y1, z1
+	if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 64 then
+		s.inBroad = true
+		return table.insert(broad, s)
+	end
+	for x = x0, x1 do for y = y0, y1 do for z = z0, z1 do
+		local key = (x * 32768 + y) * 32768 + z
+		local list = grid[key]
+		if not list then
+			list = {}
+			grid[key] = list
+		end
+		table.insert(list, s)
+		table.insert(s.cells, list)
+	end end end
+end
+-- Every shape whose box meets this one, each one once.
+local looks, found = 0, {}
+local function see(list, n, x0, y0, z0, x1, y1, z1)
+	local look = looks
+	for _, s in list do
+		if s.look ~= look then
+			s.look = look
+			if s.x0 <= x1 and s.x1 >= x0 and s.y0 <= y1 and s.y1 >= y0 and s.z0 <= z1 and s.z1 >= z0 then
+				n += 1
+				found[n] = s
+			end
+		end
+	end
+	return n
+end
+local function near(x0, y0, z0, x1, y1, z1)
+	looks += 1
+	local n = see(broad, 0, x0, y0, z0, x1, y1, z1)
+	local cx0, cy0, cz0, cx1, cy1, cz1 = cellOf(x0), cellOf(y0), cellOf(z0), cellOf(x1), cellOf(y1), cellOf(z1)
+	if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) * (cz1 - cz0 + 1) > 4096 then
+		-- A move that crosses the whole map: all of it, in the order of the parts.
+		for _, item in parts do
+			local node = rawget(item, 4)
+			if node and node.shape then n = see({ node.shape }, n, x0, y0, z0, x1, y1, z1) end
+		end
+		return n
+	end
+	for x = cx0, cx1 do for y = cy0, cy1 do for z = cz0, cz1 do
+		local list = grid[(x * 32768 + y) * 32768 + z]
+		if list then n = see(list, n, x0, y0, z0, x1, y1, z1) end
+	end end end
+	return n
+end
+
+local function rouse(body)
+	if body.awake then body.slow = 0 return end
+	for _, one in body.island or { body } do
+		if one.gone or one.awake then continue end
+		one.awake, one.slow, one.island = true, 0, nil
+		table.insert(awake, one)
+		for _, c in one.parked or {} do table.insert(back_, c) end
+		one.parked = nil
+	end
+	realm.frame = nil
+end
+-- Something changed here: what sleeps against it wakes.
+local function rouseNear(s)
+	local waking = nil
+	for i = 1, near(s.x0 - 0.1, s.y0 - 0.1, s.z0 - 0.1, s.x1 + 0.1, s.y1 + 0.1, s.z1 + 0.1) do
+		local body = found[i].body
+		if body and body ~= s.body then
+			waking = waking or {}
+			table.insert(waking, body)
+		end
+	end
+	for _, body in waking or {} do rouse(body) end
+end
+
+-- Read a part into its shape. True when something that matters to the others changed.
+local function shape(node, data)
+	local item, s = node.item, node.shape
+	local m, size = read(item, data, "CFrame"), realm.sizeOf(item, data)
+	local solid = read(item, data, "CanCollide")
+	if not s then
+		lastShape += 1
+		-- All its fields at once: a table that grows is slow to fill.
+		s = { id = lastShape, node = node, item = item, home = data.home, cells = {}, look = 0, inBroad = false, frame = m, size = size, solid = solid, worn = false, ball = false, belt = false,
+			hx = 0, hy = 0, hz = 0, x = 0, y = 0, z = 0, a1 = 1, a2 = 0, a3 = 0, a4 = 0, a5 = 1, a6 = 0, a7 = 0, a8 = 0, a9 = 1, x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0,
+			cx0 = -1, cy0 = 0, cz0 = 0, cx1 = 0, cy1 = 0, cz1 = 0, body = nil, matter = nil, group = nil, alone = nil }
+		node.shape = s
+	elseif s.frame == m and s.size == size and s.solid == solid and not s.worn then return false end
+	s.frame, s.size, s.solid, s.worn = m, size, solid, false
+	s.ball = isBall(data)
+	s.hx, s.hy, s.hz = size.X / 2, size.Y / 2, size.Z / 2
+	s.x, s.y, s.z, s.a1, s.a2, s.a3, s.a4, s.a5, s.a6, s.a7, s.a8, s.a9 = m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12]
+	-- Read when it touches something: most parts never do.
+	s.matter, s.group = nil, nil
+	solids.bounds(s)
+	return true
+end
+-- "An anchored part may still have a nonzero AssemblyLinearVelocity": a belt.
+local function belt(s, data)
+	local v, w = data.props.AssemblyLinearVelocity or zero, data.props.AssemblyAngularVelocity or zero
+	if v == zero and w == zero then s.belt = false return end
+	s.belt = not s.body and (v ~= zero or w ~= zero)
+	s.bx, s.by, s.bz, s.bx2, s.by2, s.bz2 = v.X, v.Y, v.Z, w.X, w.Y, w.Z
+end
+local function forget(node)
+	local s = node.shape
+	if not s then return end
+	node.shape, s.gone = nil, true
+	rouseNear(s)
+	unplace(s)
+end
+-- The parts of a body are on their own again, with the speed that they had.
+local function dissolve(body)
+	if body.gone then return end
+	rouse(body)
+	body.gone = true
+	local i = table.find(awake, body)
+	if i then table.remove(awake, i) end
+	local v, w = vec(body.vx, body.vy, body.vz), vec(body.wx, body.wy, body.wz)
+	for _, node in body.nodes do
+		node.body, node.rebuild = nil, true
+		local props = known(node.item).props
+		props.AssemblyLinearVelocity, props.AssemblyAngularVelocity = v, w
+		forget(node)
+		queue(node)
+	end
+end
+local function remove(node)
+	if node.body then
+		dissolve(node.body)
+		local props = known(node.item).props
+		props.AssemblyLinearVelocity, props.AssemblyAngularVelocity = nil, nil
+	end
+	forget(node)
+	node.rebuild = false
+	if #node.ties == 0 then rawset(node.item, 4, nil) end
+end
+
+-- A mover that the simulator does not play: the part stays where it is, as before.
+local told = {}
+local function pushed(list)
+	for _, item in list do
+		local node = rawget(item, 4)
+		local all = table.clone(node and node.ties or {})
+		for _, below in core(item).children do if core(below).info.is.BodyMover then table.insert(all, below) end end
+		for _, one in all do
+			local data = core(one)
+			if data.info.joint or data.class == "NoCollisionConstraint" then continue end
+			if data.info.is.Constraint and not endsOf(one) then continue end
+			if not told[data.class] then
+				told[data.class] = true
+				log("warn: " .. data.class .. " is not in the simulator: " .. nameOf(item) .. " stays where it is")
+			end
+			return true
+		end
+	end
+	return false
+end
+-- "Anchored, then not Massless, then RootPriority, then the largest face".
+local function rootOf(list)
+	local best, score = nil, nil
+	for _, item in list do
+		local data = known(item)
+		local s = realm.sizeOf(item, data)
+		local face = max(s.X * s.Y, s.Y * s.Z, s.X * s.Z) * (data.info.is.Seat and 8 or data.info.is.VehicleSeat and 8 or data.name == "HumanoidRootPart" and 4 or data.name == "Torso" and 2 or 1)
+		local mine = { (read(item, data, "Anchored") or living(item)) and 1 or 0, read(item, data, "Massless") and 0 or 1, read(item, data, "RootPriority"), face }
+		local better = score == nil
+		for k = 1, 4 do if score and mine[k] ~= score[k] then better = mine[k] > score[k] break end end
+		if better then best, score = item, mine end
+	end
+	return best
+end
+
+local function body(list)
+	local root = rootOf(list)
+	lastBody += 1
+	local b = { id = lastBody, nodes = {}, home = core(root).home, root = root, awake = true, slow = 0, vx = 0, vy = 0, vz = 0, wx = 0, wy = 0, wz = 0,
+		px = 0, py = 0, pz = 0, tx = 0, ty = 0, tz = 0 }
+	local mass, x, y, z = 0, 0, 0, 0
+	local each = {}
+	for i, item in list do
+		local data = known(item)
+		local node = nodeOf(item)
+		if node.shape then forget(node) end
+		shape(node, data)
+		local m = (item == root or not read(item, data, "Massless")) and realm.massOf(item, data) or 0
+		each[i] = m
+		mass += m
+		x, y, z = x + node.shape.x * m, y + node.shape.y * m, z + node.shape.z * m
+		-- The speed that a script gave before the first image, or that the part had.
+		for key, way in { AssemblyLinearVelocity = 1, AssemblyAngularVelocity = 2 } do
+			local v = data.props[key]
+			if v and v ~= zero then
+				if way == 1 then b.vx, b.vy, b.vz = v.X, v.Y, v.Z else b.wx, b.wy, b.wz = v.X, v.Y, v.Z end
+			end
+			data.props[key] = nil
+			spread(item, data, key)
+		end
+		b.nodes[i] = node
+	end
+	b.mass, b.im, b.x, b.y, b.z = mass, 1 / mass, x / mass, y / mass, z / mass
+	local r = rawget(root, 4).shape
+	local r1, r2, r3, r4, r5, r6, r7, r8, r9 = r.a1, r.a2, r.a3, r.a4, r.a5, r.a6, r.a7, r.a8, r.a9
+	solids.quaternion(b, r1, r2, r3, r4, r5, r6, r7, r8, r9)
+	local i1, i2, i3, i4, i5, i6 = 0, 0, 0, 0, 0, 0
+	b.reach, b.thin = 0, huge
+	for i, node in b.nodes do
+		local s, m = node.shape, each[i]
+		s.body, s.alone = b, #list == 1
+		local dx, dy, dz = s.x - b.x, s.y - b.y, s.z - b.z
+		local ox, oy, oz = r1 * dx + r4 * dy + r7 * dz, r2 * dx + r5 * dy + r8 * dz, r3 * dx + r6 * dy + r9 * dz
+		local o1, o2, o3 = r1 * s.a1 + r4 * s.a4 + r7 * s.a7, r1 * s.a2 + r4 * s.a5 + r7 * s.a8, r1 * s.a3 + r4 * s.a6 + r7 * s.a9
+		local o4, o5, o6 = r2 * s.a1 + r5 * s.a4 + r8 * s.a7, r2 * s.a2 + r5 * s.a5 + r8 * s.a8, r2 * s.a3 + r5 * s.a6 + r8 * s.a9
+		local o7, o8, o9 = r3 * s.a1 + r6 * s.a4 + r9 * s.a7, r3 * s.a2 + r6 * s.a5 + r9 * s.a8, r3 * s.a3 + r6 * s.a6 + r9 * s.a9
+		s.ox, s.oy, s.oz, s.o1, s.o2, s.o3, s.o4, s.o5, s.o6, s.o7, s.o8, s.o9 = ox, oy, oz, o1, o2, o3, o4, o5, o6, o7, o8, o9
+		-- The inertia of this part around its own axes, turned, then carried to the middle.
+		local x2, y2, z2 = s.hx * s.hx, s.hy * s.hy, s.hz * s.hz
+		local u, v, w
+		if s.ball then u = m * x2 * 0.4 v, w = u, u else u, v, w = m * (y2 + z2) / 3, m * (x2 + z2) / 3, m * (x2 + y2) / 3 end
+		i1 += o1 * o1 * u + o2 * o2 * v + o3 * o3 * w + m * (oy * oy + oz * oz)
+		i2 += o1 * o4 * u + o2 * o5 * v + o3 * o6 * w - m * ox * oy
+		i3 += o1 * o7 * u + o2 * o8 * v + o3 * o9 * w - m * ox * oz
+		i4 += o4 * o4 * u + o5 * o5 * v + o6 * o6 * w + m * (ox * ox + oz * oz)
+		i5 += o4 * o7 * u + o5 * o8 * v + o6 * o9 * w - m * oy * oz
+		i6 += o7 * o7 * u + o8 * o8 * v + o9 * o9 * w + m * (ox * ox + oy * oy)
+		b.reach = max(b.reach, sqrt(ox * ox + oy * oy + oz * oz) + sqrt(x2 + y2 + z2))
+		b.thin = min(b.thin, s.hx, s.hy, s.hz)
+		place(s)
+	end
+	local c1, c2, c3 = i4 * i6 - i5 * i5, i3 * i5 - i2 * i6, i2 * i5 - i3 * i4
+	local d = 1 / (i1 * c1 + i2 * c2 + i3 * c3)
+	b.l1, b.l2, b.l3, b.l4, b.l5, b.l6 = c1 * d, c2 * d, c3 * d, (i1 * i6 - i3 * i3) * d, (i2 * i3 - i1 * i5) * d, (i1 * i4 - i2 * i2) * d
+	solids.turned(b)
+	for i, node in b.nodes do node.body, node.frame = b, read(node.item, known(node.item), "CFrame") end
+	table.insert(awake, b)
+end
+-- A shape for every part of the world: from the first fall on.
+local function begin()
+	grid = {}
+	for _, item in parts do
+		local data = core(item)
+		if not data.inWorld or data.locked then continue end
+		local node = rawget(item, 4)
+		if node and (node.body or node.rebuild) then continue end
+		node = nodeOf(item)
+		shape(node, known(item))
+		belt(node.shape, data)
+		place(node.shape)
+	end
+end
+-- Form again the body of this part and of all that holds with it.
+local function rebuild(node)
+	node.rebuild = false
+	local list = gather(node.item)
+	for _, item in list do
+		local one = rawget(item, 4)
+		if one and one.body then dissolve(one.body) end
+	end
+	for _, item in list do
+		local one = rawget(item, 4)
+		if one then one.rebuild = false end
+	end
+	local data = known(node.item)
+	if not fixedOf(list) and not pushed(list) then
+		if not grid then begin() end
+		return body(list)
+	end
+	for _, item in list do
+		local one, its = rawget(item, 4), known(item)
+		-- It no longer falls: the speed of its fall goes, that of a belt stays.
+		if not read(item, its, "Anchored") then its.props.AssemblyLinearVelocity, its.props.AssemblyAngularVelocity = nil, nil end
+		if grid then
+			one = nodeOf(item)
+			if shape(one, its) then place(one.shape) end
+			belt(one.shape, its)
+			rouseNear(one.shape)
+		elseif one and #one.ties == 0 then rawset(item, 4, nil) end
+	end
+end
+-- Take in what the scripts changed since the last image.
+local function sync()
+	if #stale == 0 then return end
+	local i = 1
+	while i <= #stale do
+		local node = stale[i]
+		i += 1
+		node.stale = false
+		local item = node.item
+		if rawget(item, 4) ~= node then continue end
+		local data = known(item)
+		if data.locked or not data.inWorld then remove(node)
+		elseif node.rebuild then rebuild(node)
+		elseif node.body then
+			local s, b = node.shape, node.body
+			if s.size ~= realm.sizeOf(item, data) then
+				dissolve(b)
+				continue
+			end
+			s.solid = read(item, data, "CanCollide")
+			local m = read(item, data, "CFrame")
+			if m ~= node.frame then
+				-- Put somewhere else by a script: the whole body, by its first part that says so.
+				local a1, a2, a3, a4, a5, a6, a7, a8, a9 = m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12]
+				local o1, o2, o3, o4, o5, o6, o7, o8, o9 = s.o1, s.o2, s.o3, s.o4, s.o5, s.o6, s.o7, s.o8, s.o9
+				local r1, r2, r3 = a1 * o1 + a2 * o2 + a3 * o3, a1 * o4 + a2 * o5 + a3 * o6, a1 * o7 + a2 * o8 + a3 * o9
+				local r4, r5, r6 = a4 * o1 + a5 * o2 + a6 * o3, a4 * o4 + a5 * o5 + a6 * o6, a4 * o7 + a5 * o8 + a6 * o9
+				local r7, r8, r9 = a7 * o1 + a8 * o2 + a9 * o3, a7 * o4 + a8 * o5 + a9 * o6, a7 * o7 + a8 * o8 + a9 * o9
+				solids.quaternion(b, r1, r2, r3, r4, r5, r6, r7, r8, r9)
+				b.x, b.y, b.z = m[1] - r1 * s.ox - r2 * s.oy - r3 * s.oz, m[2] - r4 * s.ox - r5 * s.oy - r6 * s.oz, m[3] - r7 * s.ox - r8 * s.oy - r9 * s.oz
+				solids.turned(b)
+				for _, one in b.nodes do
+					one.frame = read(one.item, known(one.item), "CFrame")
+					rouseNear(one.shape)
+					solids.follow(one.shape)
+					place(one.shape)
+				end
+			end
+			rouse(b)
+		elseif node.shape then
+			local s = node.shape
+			local before = { x0 = s.x0, y0 = s.y0, z0 = s.z0, x1 = s.x1, y1 = s.y1, z1 = s.z1 }
+			if shape(node, data) then
+				rouseNear(before)
+				place(s)
+				rouseNear(s)
+			end
+			belt(s, data)
+		elseif grid then
+			shape(node, data)
+			belt(node.shape, data)
+			place(node.shape)
+		end
+	end
+	stale = {}
+end
+
+-- Joints. "An assembly is one or more parts welded by a WeldConstraint or connected
+-- through movable joints, like Motor6Ds".
+local function snap(joint, about, a, b)
+	if about.class == "WeldConstraint" or a == b then return end
+	if read(a, known(a), "Anchored") and read(b, known(b), "Anchored") then return end
+	-- The side of Part1 goes to its place, or that of Part0 if the first one cannot move.
+	local list = gather(b, joint)
+	local fixedB = fixedOf(list)
+	if fixedB then
+		list = gather(a, joint)
+		if fixedOf(list) then return end
+	end
+	if table.find(list, fixedB and b or a) then return end
+	local turnOf = about.info.is.Motor6D and read(joint, about, "Transform") or origin
+	local way = read(joint, about, "C0") * turnOf * read(joint, about, "C1"):Inverse()
+	local from, to = a, b
+	if fixedB then from, to, way = b, a, way:Inverse() end
+	local now = read(to, known(to), "CFrame")
+	local goal = read(from, known(from), "CFrame") * way
+	if goal:FuzzyEq(now, 1e-4) then return end
+	realm.shiftList(list, goal * now:Inverse())
+end
+-- part -> the joints that wait for it: a model enters the world one object at a time.
+local waiting = setmetatable({}, { __mode = "k" })
+function realm.rejoin(joint)
+	local data = core(joint)
+	if side and not data.home then return end
+	version += 1
+	for _, item in data.holds or {} do
+		local node = rawget(item, 4)
+		local i = node and table.find(node.ties, joint)
+		if i then
+			table.remove(node.ties, i)
+			node.rebuild = true
+			queue(node)
+		end
+	end
+	data.holds = nil
+	local a, b, about = endsOf(joint)
+	if data.inWorld and data.info.joint and (not a or not b) then
+		for _, key in { "Part0", "Part1" } do
+			local one = data.props[key]
+			if not one or core(one).inWorld or core(one).locked then continue end
+			waiting[one] = waiting[one] or {}
+			if not table.find(waiting[one], joint) then table.insert(waiting[one], joint) end
+		end
+	end
+	if not a and not b then return end
+	if (not a or not b) and about.info.joint then return end
+	-- Two objects of two computers: the joint of a player only holds what is theirs.
+	data.holds = { a, b }
+	for _, item in { a or false, b or false } do
+		if not item then continue end
+		local node = nodeOf(item)
+		if not table.find(node.ties, joint) then table.insert(node.ties, joint) end
+		node.rebuild = true
+		queue(node)
+	end
+	if about.info.joint then snap(joint, about, a, b) end
+end
+-- The part enters the world or leaves it, or its Anchored changed.
+function realm.loosen(item, data)
+	local node = rawget(item, 4)
+	if node then version += 1 end
+	if not data.inWorld then
+		if node then
+			for _, joint in table.clone(node.ties) do realm.rejoin(joint) end
+			node = rawget(item, 4)
+			if node then remove(node) end
+		end
+		return
+	end
+	if data.raw then decode(item, data) end
+	local late = waiting[item]
+	if late then
+		waiting[item] = nil
+		for _, joint in late do realm.rejoin(joint) end
+		node = rawget(item, 4)
+	end
+	local anchored = read(item, data, "Anchored")
+	if anchored and not grid and not node then return end
+	node = nodeOf(item)
+	if anchored and node.body then
+		dissolve(node.body)
+		data.props.AssemblyLinearVelocity, data.props.AssemblyAngularVelocity = nil, nil
+	end
+	node.rebuild = true
+	queue(node)
+end
+-- A BodyMover came into a part, or left it.
+function realm.moverIn(item, data)
+	local host = data.inWorld and upOf(data) or data.host
+	data.host = data.inWorld and host or nil
+	if host and core(host).part and core(host).inWorld then realm.loosen(host, core(host)) end
+end
+-- A Humanoid came or left: the parts of its model are its own, or free.
+function realm.inhabit(model)
+	if not model then return end
+	for _, item in base.GetDescendants(model) do if core(item).part and core(item).inWorld then realm.loosen(item, core(item)) end end
+end
+-- A part that a script puts somewhere takes with it all that holds with it.
+-- `alone`: by its Position, which a WeldConstraint does not follow.
+-- https://create.roblox.com/docs/reference/engine/classes/WeldConstraint
+local none = {}
+local function followers(item)
+	local node = rawget(item, 4)
+	if not node or #node.ties == 0 then return none end
+	if node.pulls and node.pulled == version then return node.pulls end
+	-- What an anchored part holds does not pull it: a driver put back in the seat
+	-- leaves the car where it is.
+	local list, out = gather(item), none
+	local free = not read(item, known(item), "Anchored")
+	for _, other in list do
+		if other == item then continue end
+		if free and read(other, known(other), "Anchored") then out = none break end
+		if out == none then out = {} end
+		table.insert(out, other)
+	end
+	node.pulls, node.pulled = out, version
+	return out
+end
+-- The same for one part alone. nil: nothing follows it.
+function realm.pulls(item, alone)
+	local list = followers(item)
+	if alone and #list > 0 then
+		local node = rawget(item, 4)
+		for _, joint in node.ties do if core(joint).info.joint and core(joint).class ~= "WeldConstraint" then return list end end
+		node.rebuild = true
+		queue(node)
+		return nil
+	end
+	return #list > 0 and list or nil
+end
+function realm.tow(moved, delta)
+	local seen, rest = nil, nil
+	for _, item in moved do
+		local list = followers(item)
+		if #list == 0 then continue end
+		if not seen then
+			seen, rest = {}, {}
+			for _, one in moved do seen[one] = true end
+		end
+		for _, other in list do
+			if not seen[other] then
+				seen[other] = true
+				table.insert(rest, other)
+			end
+		end
+	end
+	if rest then realm.shiftList(rest, delta) end
+end
+-- At the start of a play: the parts of the files that are free, and their joints.
+function realm.settle()
+	local id
+	for i, about in realm.schema do if about[1] == "Anchored" then id = i .. "\t" end end
+	for _, item in parts do
+		local data = item[1]
+		if not data.inWorld then continue end
+		-- Most parts are anchored: seen without reading the rest of them.
+		if data.raw and data.common and data.common.Anchored and not find(data.raw, id, 1, true) then continue end
+		if not read(item, known(item), "Anchored") then realm.loosen(item, data) end
+	end
+	for _, joint in realm.ties do if core(joint).inWorld then realm.rejoin(joint) end end
+	realm.ties = {}
+end
+
+-- The body of a part, made now if it must be. nil: it does not move.
+function realm.bodyOf(item)
+	local node = rawget(item, 4)
+	if not node then return nil end
+	if node.stale and node.rebuild then sync() end
+	node = rawget(item, 4)
+	return node and node.body or nil
+end
+-- Without making it now: what a script reads of a part that is not formed yet.
+function realm.bodyNow(item) local node = rawget(item, 4) return node and not node.rebuild and node.body or nil end
+-- A player only pushes what they own, and the server the rest:
+-- https://create.roblox.com/docs/reference/engine/classes/BasePart#ApplyImpulse
+function realm.mayPush(item) return not side or core(item).home ~= nil or core(item).netOwner == side end
+function realm.rouse(b) rouse(b) end
+function realm.assembly(item) return table.clone(gather(item)) end
+function realm.rootPart(item)
+	local list = gather(item)
+	return #list == 1 and item or rootOf(list)
+end
+function realm.awake() return #awake end
+-- Another Gravity: what sleeps feels it.
+function realm.rouseAll()
+	for _, item in parts do
+		local node = rawget(item, 4)
+		if node and node.body then rouse(node.body) end
+	end
+end
+function realm.jointsOf(item)
+	local out, node = {}, rawget(item, 4)
+	for _, joint in node and node.ties or {} do if core(joint).info.joint then table.insert(out, joint) end end
+	return out
+end
+-- A property changed: does it matter here?
+local matters = { Material = true, CustomPhysicalProperties = true, Massless = true, RootPriority = true, CollisionGroup = true, Shape = true }
+local joins = { Part0 = true, Part1 = true, Attachment0 = true, Attachment1 = true, Enabled = true, C0 = 2, C1 = 2, Transform = 2 }
+function realm.altered(item, data, key)
+	if side and not data.home then return end
+	if data.part then
+		if key == "Anchored" then if data.inWorld then realm.loosen(item, data) end return end
+		local node = rawget(item, 4)
+		if node and matters[key] then realm.stir(node, true) end
+	elseif joins[key] and data.inWorld then
+		-- Only its place changed: the same parts hold together.
+		if joins[key] == 2 and data.holds then
+			local a, b, about = endsOf(item)
+			if a and b and about.info.joint then snap(item, about, a, b) end
+			return
+		end
+		realm.rejoin(item)
+	end
+end
+
+-- Do these two shapes stop each other? nil: they do not even meet.
+local function groupOf(s)
+	s.group = s.group or read(s.item, known(s.item), "CollisionGroup")
+	return s.group
+end
+realm.parted = {} -- group -> group -> true when they pass through each other
+local function against(a, b)
+	if a.body and a.body == b.body then return nil end
+	if b.home and b.home ~= a.home then
+		-- Something of one player, asleep on what the server moves.
+		if b.body and not b.body.awake then rouse(b.body) end
+		return nil
+	end
+	if next(realm.parted) then
+		local parted = realm.parted[groupOf(a)]
+		if parted and parted[groupOf(b)] then return false end
+	end
+	local ties = a.node.ties
+	if #ties > 0 or #b.node.ties > 0 then
+		for _, joint in ties do
+			if core(joint).class == "NoCollisionConstraint" then
+				local p, q = endsOf(joint)
+				if p == b.item or q == b.item then return nil end
+			end
+		end
+	end
+	return a.solid and b.solid
+end
+-- What begins or ends to touch, told when the image is over.
+local news = {}
+local function tell(c, on)
+	c.on = on
+	table.insert(news, { c.a.item, c.b.item, on, c.a.home or c.b.home })
+end
+-- The contact of two shapes. The first one is always the older.
+local function contactOf(a, b)
+	if a.id > b.id then a, b = b, a end
+	local key = a.id * 67108864 + b.id
+	local c = pairsOf[key]
+	if not c then
+		-- What a player alone has never pushes what the server moves.
+		local home = a.home or b.home
+		c = solids.contact(a, b, a.body and a.home == home and a.body or still, b.body and b.home == home and b.body or still)
+		c.key, c.solid = key, false
+		for _, s in { a, b } do s.matter = s.matter or matterOf(s.item, known(s.item)) end
+		local p, q = a.matter, b.matter
+		c.friction = (p.Friction * p.FrictionWeight + q.Friction * q.FrictionWeight) / max(p.FrictionWeight + q.FrictionWeight, 1e-6)
+		c.bounce = (p.Elasticity * p.ElasticityWeight + q.Elasticity * q.ElasticityWeight) / max(p.ElasticityWeight + q.ElasticityWeight, 1e-6)
+		pairsOf[key] = c
+	end
+	return c
+end
+-- Everything that the awake bodies meet. Gives the contacts that hold something.
+local function meetings()
+	local before, held = held_, {}
+	held_ = {}
+	local i = 1
+	while i <= #awake do
+		local b = awake[i]
+		i += 1
+		for _, node in b.nodes do
+			local s = node.shape
+			local many = near(s.x0 - 0.07, s.y0 - 0.07, s.z0 - 0.07, s.x1 + 0.07, s.y1 + 0.07, s.z1 + 0.07)
+			local list = many > 0 and table.move(found, 1, many, 1, table.create(many)) or {}
+			for _, other in list do
+				local solid = against(s, other)
+				if solid == nil then continue end
+				local c = contactOf(s, other)
+				if c.image == image then continue end
+				c.image, c.solid = image, solid
+				work += 1
+				local touching
+				if solid then
+					if solids.touch(c) then
+						table.insert(held, c)
+						work += c.n
+					end
+					touching = c.n > 0 and c.gap <= 0.01
+					-- Near enough for the solver to push it: it must be awake, touched or not.
+					if c.n > 0 and other.body and not other.body.awake and c.A ~= still and c.B ~= still then rouse(other.body) end
+				else
+					c.n, c.gap = 0, apart(s, other)
+					touching = c.gap <= 0
+				end
+				table.insert(held_, c)
+				if touching and not c.on then tell(c, true) elseif c.on and not touching and (not solid or c.gap > 0.05) then tell(c, false) end
+			end
+		end
+	end
+	-- Those of the last image that nobody met again.
+	table.move(back_, 1, #back_, #before + 1, before)
+	back_ = {}
+	for _, c in before do
+		if c.image == image then continue end
+		if c.on and not c.a.gone and not c.b.gone then tell(c, false) end
+		pairsOf[c.key] = nil
+	end
+	return held
+end
+-- A body that goes far in one image stops at the first thing in its way, and what it
+-- crosses on the way is touched too.
+local function travel(b, t)
+	local dx, dy, dz = b.px * t, b.py * t, b.pz * t
+	local far = sqrt(dx * dx + dy * dy + dz * dz)
+	if far <= b.thin * 0.5 then return solids.advance(b, t) end
+	local stop, crossed = 1, nil
+	for _, node in b.nodes do
+		local s = node.shape
+		local many = near(s.x0 + min(dx, 0), s.y0 + min(dy, 0), s.z0 + min(dz, 0), s.x1 + max(dx, 0), s.y1 + max(dy, 0), s.z1 + max(dz, 0))
+		for i = 1, many do
+			local other = found[i]
+			if other.body == b or (other.home and other.home ~= s.home) then continue end
+			local solid = against(s, other)
+			if solid == nil then continue end
+			local c = pairsOf[min(s.id, other.id) * 67108864 + max(s.id, other.id)]
+			if solid and c and c.n > 0 then continue end
+			work += 1
+			local at = sweep(s, other, dx, dy, dz, solid and min(0.02, b.thin * 0.2) or 0)
+			if not at then continue end
+			if solid then stop = min(stop, at)
+			else
+				crossed = crossed or {}
+				table.insert(crossed, { at, s, other })
+			end
+		end
+	end
+	if not crossed then return solids.advance(b, t * stop) end
+	table.sort(crossed, function(p, q) if p[1] ~= q[1] then return p[1] < q[1] end return p[3].id < q[3].id end)
+	for _, one in crossed do
+		if one[1] > stop then break end
+		local c = contactOf(one[2], one[3])
+		if c.on then continue end
+		if c.image ~= image then table.insert(held_, c) end
+		c.image = image
+		tell(c, true)
+	end
+	solids.advance(b, t * stop)
+end
+-- Those that hold together fall asleep together.
+local function rest(dt)
+	local ready = false
+	for _, b in awake do if solids.tire(b, dt) then ready = true end end
+	if not ready then return end
+	for _, b in awake do b.up = b end
+	local function top(b) while b.up ~= b do b.up = b.up.up b = b.up end return b end
+	for _, c in held_ do
+		if c.solid and c.n > 0 and c.A ~= still and c.B ~= still then
+			local a, b = top(c.A), top(c.B)
+			if a ~= b then b.up = a end
+		end
+	end
+	for _, b in awake do b.least = huge end
+	for _, b in awake do local a = top(b) a.least = min(a.least, b.slow) end
+	local out = {}
+	for _, b in awake do
+		local a = top(b)
+		if a.least < 0.5 - 1e-6 then table.insert(out, b) continue end
+		a.group = a.group or {}
+		table.insert(a.group, b)
+		b.island, b.awake, b.parked = a.group, false, {}
+		b.vx, b.vy, b.vz, b.wx, b.wy, b.wz = 0, 0, 0, 0, 0, 0
+	end
+	for _, b in awake do b.up, b.group = nil, nil end
+	awake = out
+	local kept = {}
+	for _, c in held_ do
+		local a, b = c.a.body, c.b.body
+		if (a and a.awake) or (b and b.awake) then table.insert(kept, c)
+		elseif a or b then table.insert((a or b).parked, c) end
+	end
+	held_ = kept
+end
+-- The parts go where their body is. No Changed for it: "events do not fire for
+-- physics-related changes", https://create.roblox.com/docs/reference/engine/classes/Object#Changed
+local lost = {}
+local function put(b, floorAt)
+	for _, node in b.nodes do
+		local s, item = node.shape, node.item
+		local data = core(item)
+		local frame = cf(s.x, s.y, s.z, s.a1, s.a2, s.a3, s.a4, s.a5, s.a6, s.a7, s.a8, s.a9)
+		data.props.CFrame, node.frame, s.frame = frame, frame, frame
+		spread(item, data, "CFrame")
+		mark(item, data)
+		if s.y < floorAt or s.y ~= s.y then table.insert(lost, item) end
+	end
+end
+local function announce()
+	if #news == 0 then return end
+	local list = news
+	news = {}
+	for _, one in list do
+		local a, b, on, home = one[1], one[2], one[3], one[4]
+		local function both()
+			if not core(a).inWorld or not core(b).inWorld or not a.CanTouch or not b.CanTouch then return end
+			-- A part against somebody: as when they walk into it.
+			for _, way in { { a, b }, { b, a } } do
+				local limb, item = way[1], way[2]
+				local up = on and core(limb).parent
+				local human = up and up ~= workspaceItem and base.FindFirstChildOfClass(up, "Humanoid")
+				if human then
+					if human.Health > 0 then realm.meet(human, limb, item) end
+					return
+				end
+			end
+			emit(a, on and "Touched" or "TouchEnded", b)
+			emit(b, on and "Touched" or "TouchEnded", a)
+		end
+		if home and core(home).locked then continue end
+		as(home, both)
+	end
+end
+-- "If a part removed due to this behavior is the last part in a Model, that model will
+-- also be removed": https://create.roblox.com/docs/reference/engine/classes/Workspace#FallenPartsDestroyHeight
+local function drop()
+	if #lost == 0 then return end
+	local list = lost
+	lost = {}
+	for _, item in list do
+		local data = core(item)
+		if data.locked or not data.inWorld then continue end
+		as(data.home, function()
+			local up = upOf(item[1])
+			setParent(item, nil)
+			while up and up ~= workspaceItem and up[1].class == "Model" and #partsOf(up) == 0 do
+				local above = upOf(up[1])
+				setParent(up, nil)
+				up = above
+			end
+		end)
+	end
+end
+
+-- Is there an image to compute?
+function realm.restless() return #stale > 0 or (#awake > 0 and not tired) end
+function realm.step()
+	sync()
+	if #awake == 0 or tired then return end
+	local rate = realm.grids[1].rate
+	local dt = 1 / rate
+	-- Two hundred and forty small steps in a second, as Roblox. The contacts are
+	-- looked for sixty times in a second at least.
+	local looked = max(1, math.ceil(60 / rate - 1e-6))
+	local small = max(1, math.ceil(240 / rate / looked - 1e-6))
+	local gravity, floorAt = workspaceItem.Gravity, workspaceItem.FallenPartsDestroyHeight
+	realm.solving = true
+	local moved, turn = {}, image
+	for _ = 1, looked do
+		image += 1
+		local held = meetings()
+		solids.solve(awake, held, dt / looked / small, small, gravity)
+		for _, b in awake do
+			-- A speed that is not a number, or that has no end: the part is lost, not the play.
+			local speed = b.vx + b.vy + b.vz + b.wx + b.wy + b.wz
+			if not (speed > -1e7 and speed < 1e7) then
+				b.vx, b.vy, b.vz, b.wx, b.wy, b.wz = 0, 0, 0, 0, 0, 0
+				b.px, b.py, b.pz, b.tx, b.ty, b.tz = 0, 0, 0, 0, 0, 0
+				for _, node in b.nodes do table.insert(lost, node.item) end
+			end
+			if b.turn ~= turn then table.insert(moved, b) end
+			b.turn = turn
+			travel(b, 1)
+			for _, node in b.nodes do
+				solids.follow(node.shape)
+				place(node.shape)
+			end
+		end
+		work += #awake
+		rest(dt / looked)
+	end
+	for _, b in moved do put(b, floorAt) end
+	realm.solving = false
+	announce()
+	drop()
+	if work > LIMIT and not live then
+		tired = true
+		log("warn: too many parts move for too long: the simulator stops them at " .. string.format("%.1f", clock) .. " s")
+	end
+end
+end)()
+"##

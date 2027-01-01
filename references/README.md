@@ -26,8 +26,8 @@ Les mots de `docs/MISSION.md`, section 7. Tout a été vu sur processeur et dans
 
 | | 55 dépôts | 20 fichiers de Rustudio |
 | --- | --- | --- |
-| Vérifiée | 19 | 0 |
-| Partielle | 20 | 16 |
+| Vérifiée | 21 | 0 |
+| Partielle | 18 | 16 |
 | Échec reproduit | 6 | 4 |
 | Bloquée par prérequis | 2 | 0 |
 | Non testée | 8 | 0 |
@@ -42,7 +42,7 @@ Un essai disait « fermé » dès qu'**une** de ses lignes manquait. E5 en a deu
 - `ouvert en partie, 1 sur 2` quand il en reste ;
 - `pas joué`, et un code d'erreur, quand une phrase manque. Sans `build/studio`, l'outil le dit au lieu de se taire.
 
-Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E11 et E19 fermés ; E5 ouvert en partie ; E8 et E12 à E18 ouverts.
+Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E8, E11, E16 et E19 fermés ; E5 ouvert en partie ; E12 à E15, E17 et E18 ouverts.
 
 ## Les idées neuves
 
@@ -54,11 +54,9 @@ Trouvées en relisant les dépôts « rien à prendre », « pas commencé » et
 | **Ce qui s'accumule.** | Godot | E12 : dix pièces de plus par seconde, jamais retirées ; aucun défaut, vitesse 10/10. | `robot-dehors` |
 | **Une panne de sauvegarde.** | OpenTelemetry Collector | E13 : une lecture ratée efface tout ; « 0 grave ». | `robot-dehors` |
 | **La largeur d'un corps.** | Recast | E15 : un trou d'un stud, passé ou refusé selon sa place. | `robot-largeur` |
-| **Tous les noms d'un objet.** | Rerun | E16 : la partie touche `Rocher1`, `replay` ne le connaît pas. | `partie-nommee` |
 | **Une image de hauteurs.** | Basalt | E17 : « n'est pas compris ». | `relief-image` |
-| **La note de chaque version.** | Grafana | Lu : `studio.versions` demande une note que le tableau ne montre pas. | `version-notee` |
 
-`fautes-plantees`, `partie-nommee` et `version-notee` ne dépendent de rien. Les autres attendent la tâche écrite dans `needs`.
+`fautes-plantees` ne dépend de rien. Les autres attendent la tâche écrite dans `needs`.
 
 Sans tâche, pour qui tient déjà les fichiers : nos outils MCP n'ont pas `idempotentHint`, qui dit à un client ce qu'il peut refaire après une coupure (Dracula) ; `calque image`, pour partir de la photo du propriétaire, est refusé par `studio texture` (Material Maker).
 
@@ -77,7 +75,7 @@ Relues contre le registre : `kit-tir`, `jeu-pret`, `armurerie`, `effets-importes
 | | Idée | Aujourd'hui |
 | --- | --- | --- |
 | 1 | Un jeu déjà fait reçoit la correction d'un kit | fait : `studio add --update` ; mélanger les lignes d'un même fichier : `kits-fusion` |
-| 2 | Une pièce libre tombe | **ouvert**, E8 : `chute`. bbox3d, tout en Blood, construit en 4,7 s ; 1000 pièces pendant deux secondes en 0,14 s |
+| 2 | Une pièce libre tombe | **fermé** : une pièce libre tombe, se pose, est poussée et touche ; 19 scènes sur 22 dans l'écart de bbox3d, les trois autres expliquées dans `studio/sim/README.md` |
 | 3 | Deux mouvements sur la même propriété | fermé, E9 |
 | 4 | Un nom faux passe partout | fermé, E1. Une mauvaise valeur : `api-types` |
 | 5 | Des fautes que Roblox ne dit pas | fermé : `studio note`, `studio fix` |

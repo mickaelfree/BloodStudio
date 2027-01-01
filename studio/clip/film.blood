@@ -3,7 +3,31 @@
 namespace clip
 
 /// Pictures in, samples of H.264 out.
-pub struct Coder { shape: Shape, format: Format, now: Picture, done: Picture, past: Vec<Past>, bands: Vec<Band>, count: u64, keys: u32, fresh: u64 }
+pub struct Coder { shape: Shape, format: Format, now: Picture, done: Picture, past: Vec<Past>, bands: Vec<Band>, count: u64, keys: u32, fresh: u64, budget: Budget = Budget {} }
+
+/// What the pictures may take, when a weight is asked: bytes for each one.
+@derive(Copy)
+pub struct Budget { share: f64 = 0.0, debt: f64 = 0.0, late: f64 = 0.0, worn: f64 = 0.0 }
+
+// How much stronger this picture is divided. A second of debt is worth twelve
+// steps; what stays too heavy wears the quality slowly, and gives it back.
+priv fn Budget.lift(b: Budget, fast: f64) -> u64 {
+    if b.share <= 0.0 { return 0 }
+    std.num.clamp((b.debt / (b.share * fast) * 12.0 + b.worn).ceil().to_i32(), 0, 26).to_u64()
+}
+
+// A picture that stands alone is paid by those that follow it.
+priv fn Budget.pay(mut b: Budget, size: u64, first: bool, stride: u64, fast: f64) {
+    if b.share <= 0.0 { return }
+    let s = size.to_f64()
+    if first { b.late = (b.late + (s - b.share).max(0.0)); s = s.min(b.share) }
+    // A little under what is asked: the last pictures have nobody to pay for them.
+    let share = b.share * 0.96
+    let part = b.late / (stride.to_f64() * 0.5)
+    b.late -= part
+    b.debt = (b.debt + s + part - share).max(b.share * fast * -1.5)
+    b.worn = (b.worn + b.debt / (b.share * fast) * 0.06).max(0.0).min(26.0)
+}
 
 pub fn Coder.new(shape: Shape, format: Format) -> Coder {
     let (cols, rows) = (format.cols(), format.rows())
@@ -46,14 +70,17 @@ pub fn Coder.add(mut c: Coder, rgb: [u8], mut out: Vec<u8>) -> bool needs { std.
     let place = c.count % c.stride()
     let first = place == 0
     c.remember(first)
-    let qp = if first { std.num.max(c.format.qp, 13) - 3 } else { c.format.qp }
-    let look = Look { first, qp, number: (place % 256).to_u32(), again: c.keys % 2, base: c.format.qp }
+    let fast = c.format.rate.to_f64() / c.format.unit.to_f64()
+    let plain = std.num.min(c.format.qp + c.budget.lift(fast), 46)
+    let qp = if first { std.num.max(plain, 13) - 3 } else { plain }
+    let look = Look { first, qp, number: (place % 256).to_u32(), again: c.keys % 2, base: c.format.qp, past: c.past.len() }
     let bands = std.mem.take(mut c.bands)
     std.tasks.par_for_chunks_mut(mut bands, 1) { _, mut b => b[0].make(c.now, c.past, look) }
     c.bands = bands
     out.clear()
     c.fresh = 0
     for b in c.bands { out.push_u32_be(b.unit.len().to_u32()); out.push_bytes(b.unit); c.fresh += b.fresh }
+    c.budget.pay(out.len(), first, c.stride(), fast)
     c.gather()
     if first { c.keys += 1 }
     c.count += 1
@@ -94,10 +121,10 @@ pub fn told(move e: std.sys.IoError, what: str) -> Sorry {
     Sorry { why: "$what : $kind" }
 }
 
-/// Reads every picture of the input. `media` is a file of its own, taken away at the end.
-pub fn make(shape: Shape, format: Format, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+/// Reads every picture of the input. `rate` is in kilobits a second, 0 for none. `media` is a file of its own, taken away at the end.
+pub fn make(shape: Shape, format: Format, rate: u64, move mix: Mix, out: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
     let (media, part) = ("$out.media", "$out.part")
-    let got = try recorded(shape, format, move mix, media, part, seen)
+    let got = try recorded(shape, format, rate, move mix, media, part, seen)
     dropped(media)
     if got.is_err() { dropped(part) }
     let m = got?
@@ -108,7 +135,7 @@ pub fn make(shape: Shape, format: Format, move mix: Mix, out: str, seen: str) ->
 // Removes a file of ours that is no longer useful. One that stays is only in the way.
 priv fn dropped(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false } }
 
-priv fn recorded(shape: Shape, format: Format, move mix: Mix, media: str, part: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
+priv fn recorded(shape: Shape, format: Format, weight: u64, move mix: Mix, media: str, part: str, seen: str) -> Made needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { Sorry } {
     let file = std.sys.Fs.open(media, .ReadWriteCreateTrunc) catch { e => fail told(move e, media) }
     defer std.sys.Fs.close_quiet(move file)
     let proof: Option<std.os.Fd> = if seen.is_empty() { .None } else { .Some(std.sys.Fs.open(seen, .Truncate) catch { e => fail told(move e, seen) }) }
@@ -117,6 +144,7 @@ priv fn recorded(shape: Shape, format: Format, move mix: Mix, media: str, part: 
     let rate = mix.rate
     let ear = Ear.new(move mix)
     let coder = Coder.new(shape, format)
+    coder.budget.share = weight.to_f64() * 125.0 * format.unit.to_f64() / format.rate.to_f64()
     let (pictures, sounds) = (Track.new(), Track.new())
     let (video, sound): (u64, u64) = (0, 0)
     let sample = Vec.new<u8>()

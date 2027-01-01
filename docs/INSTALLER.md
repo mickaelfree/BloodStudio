@@ -1,6 +1,8 @@
 # Installer Blood Studio : un dossier à copier
 
-Une archive, sans rien installer d'autre. Elle fait un jeu depuis une fiche, le joue, le note et rend ses images, ses sons et sa vidéo sur un Linux où il n'y a ni écran, ni réseau, ni shell.
+[Sommaire](../README.md#toutes-les-pages)
+
+Une archive d'une cinquantaine de Mo, sans rien installer d'autre. Elle fait un jeu depuis une fiche, le joue, le note et rend ses images, ses sons et sa vidéo sur un Linux où il n'y a ni écran, ni réseau, ni shell.
 
 Il faut un Linux x86-64 avec la bibliothèque C du système (glibc) 2.38 ou plus récente : Ubuntu 24.04, Debian 13, Fedora 39, Arch. Rien n'est publié : l'archive se fabrique depuis le dépôt.
 
@@ -9,10 +11,10 @@ Il faut un Linux x86-64 avec la bibliothèque C du système (glibc) 2.38 ou plus
 ```sh
 tar xzf BloodStudio-linux-x86_64.tar.gz
 BloodStudio/studio game                                  # montre une fiche
-BloodStudio/studio pack try BloodStudio/examples/fiches/RoyaumeMine.fiche MonJeu
+BloodStudio/studio pack try BloodStudio/examples/fiches/RoyaumeMine.fiche ./MonJeu
 ```
 
-`studio` s'appelle de partout, aussi par un lien. Le dossier se copie tel quel et ne s'écrit jamais lui-même. Le jeu est dans `MonJeu/`, ce qui est rendu dans `MonJeu/build/`.
+`studio` s'appelle de partout, aussi par un lien. Le dossier se copie tel quel et ne s'écrit jamais lui-même. Écrire `./MonJeu` : `pack try` refuse aujourd'hui `MonJeu` tout court (`Invalid argument`). Le jeu est dans `MonJeu/`, ce qui est rendu dans `MonJeu/build/`.
 
 Sans `tar` : `bloodstudio-pack open ARCHIVE DOSSIER` ouvre l'archive. Il vérifie tout avant d'écrire, et dit dans `cannot_start` les programmes que cette machine ne sait pas démarrer, avec la raison.
 
@@ -47,9 +49,8 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 | `test` | `blood` et `clang` | le compilateur n'est pas dans l'archive |
 | `sync`, `share`, pour un jeu dans Git | rien : `bloodstudio-git` prend la place de `git` quand il manque ; `ssh` et les mots de passe gardés par git non couverts | fait |
 | `pull`, `push`, `versions`, `rollback`, `stats` | `curl`, et `sh` pour envoyer | `STUDIO_HTTPS=…/build/bloodstudio-https`, client en Blood jeune et non audité : au propriétaire de choisir. `stats` ne le connaît pas encore. |
+| `plugin add`, `plugin run` | `blood` | l'outil ajouté se construit sur place |
 | `compat`, `proof` | les sources du dépôt | restent dans le dépôt |
-
-`replay`, `desk`, `variant`, `plugin` et `ways` sont des places réservées.
 
 Ce que la preuve ne voit pas :
 
