@@ -90,7 +90,8 @@ ifdef RUSTUDIO
 endif
 
 pipeline: tools studio art
-	$(PYTHON) tools/run_pipeline.py
+	bash tools/build-tools.sh outils
+	"$(BUILD)/bloodstudio-outils" jumplab
 
 bench:
 	cd tools/mesure && blood run --release -- --rust-release --output "$(BUILD)/release.json" $(BENCH_ARGS)
@@ -143,14 +144,16 @@ test-fusion: desktop luau
 	    "$(BUILD)/test-display" "$(BUILD)/BloodStudio" --fusion-test "$(BUILD)"
 
 dashboard:
-	$(PYTHON) tools/dashboard.py --output build/Comparatif.html
+	bash tools/build-tools.sh outils
+	"$(BUILD)/bloodstudio-outils" comparatif
 
 .PHONY: native luau test-desktop
 native:
 	$(PYTHON) tools/build_native.py
 
 luau:
-	$(PYTHON) tools/build_luau.py "$(LUAU_SRC)"
+	bash tools/build-tools.sh outils
+	"$(BUILD)/bloodstudio-outils" luau "$(LUAU_SRC)"
 
 test-desktop: desktop luau
 	$(PYTHON) tools/check_desktop.py $(if $(RUSTUDIO),--rustudio "$(RUSTUDIO)") $(if $(DISPLAY_WRAPPER),--display-wrapper "$(DISPLAY_WRAPPER)")

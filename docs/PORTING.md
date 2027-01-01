@@ -33,4 +33,4 @@ Jusqu'au 1er janvier 2027, cette page était le journal du portage de décembre 
 git show 3f8b8d9:docs/PORTING.md
 ```
 
-Pour comparer une copie de Rustudio à l'inventaire : `python3 tools/verify_upstream.py /chemin/rustudio`.
+Pour comparer une copie de Rustudio à l'inventaire : `build/bloodstudio-outils amont /chemin/rustudio`.
