@@ -6,12 +6,17 @@ studio film JEU Bande --still 4.5         # une image, à 4,5 s : 1,5 s d'attent
 studio film JEU Bande --rapide            # tout le film en petit : environ 25 s d'attente
 studio film JEU Bande                     # build/films/Bande.mp4, 1920 x 1080
 studio film JEU Bande --vertical          # build/films/Bande-vertical.mp4, 1080 x 1920
-studio film JEU --partie Win              # à quelle seconde chaque action arrive, pour choisir « debut »
+studio film JEU --partie Win              # à quelle seconde chaque action arrive, où, et ce que valent les contrôles
+studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d'une recette de studio make, 15 s
 ```
 
 - Chaque prise joue une partie de `play/` avec les vrais scripts. Le joueur marche, saute et frappe à la vitesse du jeu ; `studio/render` dessine. Rien n'est montré que le jeu ne fait pas. Le personnage seul est à nous : Roblox met celui du joueur.
 - **Il tient son outil** dès que la partie le prend (`use Ana Epee`), et **les mouvements du jeu le font bouger** : tout ce qui écrit dans `Motor6D.Transform`, comme le kit `mouvements`. Sans eux, il a notre marche.
-- **Tous les joueurs bougent à la fois** : chacun va vers sa prochaine action. Seul le contact garde l'ordre de la partie.
+- **Il porte ce que le jeu lui met** : un morceau soudé à un membre (kit `heros`, chapeau) suit ce membre, et les membres prennent les couleurs du jeu. Sa tête, sa chemise et son sac à nous s'en vont.
+
+  ![La même partie de DernierPhare, avant et après](tenue-avant-apres.png)
+- **Tous les joueurs bougent à la fois** : chacun va vers sa prochaine action. Seul le contact garde l'ordre de la partie. Un `wait` retient chacun sur place.
+- **Les ordres de `studio play` passent tous** : `go`, `use` ou `click` avec le nom d'un ProximityPrompt. Ce que le jeu refuse arrête le film, et la réponse nomme l'action.
 - **Il évite ce qui tue** : les blocs nommés lave, piège, kill, spike…, et ceux qui lui ôtent de la vie, essayés une fois avant le film. Il saute les trous et la lave étroite, et attend une dalle qui revient. S'il est quand même renvoyé ou tué, la réponse le dit (`"accidents"`).
 - Le même plan donne le même fichier, octet pour octet, sur une même machine.
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
@@ -42,7 +47,7 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `camera suit` | un seul plan : `suit cote face orbite survol haut basse portrait gros large`, ou `fixe X Y Z` |
 | `ralenti oui` | une demi-seconde au tiers de la vitesse, juste avant le premier coup, sinon le premier objet pris, sinon le premier saut |
 | `angle 30`, `distance 1.5` | sans `angle`, le programme choisit le côté d'où l'on voit le mieux |
-| `vise Coin2`, `suivre Leo` | regarder un objet, ou un autre joueur |
+| `vise Coin2`, `suivre Leo` | regarder un objet, même créé par un script, ou un autre joueur |
 | `texte RAMASSE TOUT`, `place bas` | `bas milieu haut`. Peu de mots, en capitales. |
 | `interface oui` | montre l'écran du joueur : boutique, score |
 | `effet glisse` | l'arrivée de la prise : `coupe eclair zoom glisse fondu volet` |
@@ -96,6 +101,14 @@ Mesuré sur quatre cœurs, 1er janvier 2027, l'ancien avec la carte simulée par
 | RoyaumeMine avec sa boutique, 1920 x 1080 | 254 ms | 358 ms | 255 ms |
 | la même, `--rapide` | 39 ms | 62 ms | 38 ms |
 
+Une prise demande deux fois la partie depuis le début : pour choisir la caméra, puis pour dessiner. Ces jeux avancent ensemble, et les prises au pas du jeu partagent le premier. Le temps qui reste est celui des scripts du jeu. Mesuré sur quatre cœurs :
+
+| | avant | maintenant |
+| --- | --- | --- |
+| DernierPhare, `Bande --rapide --still 9`, à 74 s de la partie | 17,0 s | 11,0 s |
+| ForgeDesAbysses, `Bande --rapide --still 15.5`, à 130 s | 29,3 s | 19,9 s |
+| ForgeDesAbysses, `Bande --rapide` entière | 143 s | 125 s |
+
 Le film entier de 15 s en `--rapide` : 23 s avant, 29 s maintenant. Mesa calcule huit points à la fois, `studio/render` un seul. Une vraie carte n'a pas été essayée.
 
 ## La vidéo
@@ -121,7 +134,10 @@ Le même plan de 15 s (`exemples/CoinRush.film`, 450 images), par l'ancien chemi
 
 ## Limites
 
-- Un `StarterCharacter` n'est pas dessiné avec ses pièces : ses articulations bougent notre personnage. Chapeaux et accessoires ne sont pas montrés.
+- Un `StarterCharacter` n'est pas dessiné avec ses pièces : ses articulations bougent notre personnage.
+- `studio play` pose le joueur sur ce qu'il touche ; ici il marche. Une marche trop haute est touchée d'en bas et le jeu peut la refuser : `"accidents"` le dit, et `go` le met en haut.
+- Le film agit plus vite que `studio play`, qui compte une seconde par action : un contrôle qui tient à une seconde près, comme une vague de nuit, peut différer.
+- La découpe d'un parent (`ClipsDescendants`) coupe un élément avant qu'il soit tourné. Roblox ne la fait pas du tout.
 - Les animations envoyées sur Roblox (`AnimationId`) ne se lisent pas ici : il garde alors notre marche.
 - Un mur étroit d'ennemis peut encore passer devant lui : la caméra est choisie pour toute la prise.
 - Les sons que le jeu joue lui-même ne sont pas dans le film, seulement les pas, sauts, coups et objets pris.
