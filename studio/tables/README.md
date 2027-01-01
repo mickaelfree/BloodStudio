@@ -56,7 +56,7 @@ Le 1er janvier 2027, 4 cœurs. `studio tables JEU measure N` les refait : N faut
 
 | Mesure | Avant | Après |
 | --- | --- | --- |
-| 1 329 fautes plantées une par une dans 14 fiches et un jeu de tous les kits | 0 | 1 314, toutes sûres |
+| 1 329 fautes plantées une par une dans 14 fiches et un jeu de tous les kits | 0 sur un échantillon de 60 | 1 312, toutes sûres |
 | Fausses alarmes sur les 14 jeux sains, et sur les 52 kits ensemble | | 0 |
 | Dans `games/` : 5 réglages que personne ne lit, tous vrais, « à voir » | | 5 |
 | Un jeu d'une fiche / un jeu de tous les kits | | 0,04 s / 0,4 s |
