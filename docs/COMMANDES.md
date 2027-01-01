@@ -299,6 +299,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
 | `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
+| `build/studio mcp --installe JEU` | branche une IA sur ce jeu : montre les réglages de Claude Code et OpenCode ; --write les écrit, hors de Git | rien sans --write |
 | `build/studio mcp --help` | liste les outils que le studio donne à une IA | avec open, allonge la liste des outils de cette session |
 | `build/studio cost JEU` | compte les tokens et les appels d'une session | rien |
 | `build/studio ensemble who JEU` | dit qui travaille dans le jeu, où, sur quoi, et les endroits réservés | rien |
