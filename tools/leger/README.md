@@ -30,3 +30,9 @@ Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` 
 - Un disque sans liens durs garde des copies : `cp -r build` aussi. Tout marche, le poids revient.
 - Le départ gardé est un rapport avec le départ de `leger` : il supporte une autre machine, pas une machine très occupée.
 - Le temps de construction n'est pas gardé : il dépend trop de la machine.
+
+## Windows et macOS
+
+Essayé avec un petit programme, depuis Linux, le 1er janvier 2027. Blood 0.0.29 compile pour Windows, macOS et Linux ARM (`--target`), mais l'assemblage final s'arrête : il lui faut `kernel32.lib` de Windows, l'assembleur et les bibliothèques d'Apple, ou `Scrt1.o` de Linux ARM. Il faut donc une machine de ce système, ou ces fichiers.
+
+Il resterait ensuite à changer, dans les outils : `/proc/self/exe` pour se retrouver, lu par la plupart ; la fenêtre, qui parle à X11 ; `execve` et le monde vide de `studio/pack`. Rien de cela n'est commencé ici.
