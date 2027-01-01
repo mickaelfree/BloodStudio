@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The fourth habit: Rojo with Wally, projects inside projects, tests beside the code.
+namespace compat
+
+priv const WALLY_PROJECT: str = r#"{
+  "name": "rallye",
+  "globIgnorePaths": ["**/*.spec.luau"],
+  "servePort": 34900,
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "$ignoreUnknownInstances": true,
+      "Packages": { "$path": "Packages" },
+      "Common": { "$path": "src/common" }
+    },
+    "ServerScriptService": { "Server": { "$path": "src/server" }, "ServerPackages": { "$path": { "optional": "ServerPackages" } } },
+    "StarterPlayer": { "StarterPlayerScripts": { "Client": { "$path": "src/client" } } },
+    "Workspace": { "$properties": { "StreamingEnabled": true }, "Track": { "$path": "assets/track" } },
+    "SoundService": { "$properties": { "RespectFilteringEnabled": true } }
+  }
+}
+"#
+
+priv const WALLY_TRACK: str = r#"{
+  "name": "Track",
+  "tree": {
+    "$className": "Model",
+    "Ground": { "$className": "Part", "$properties": { "Anchored": true, "Size": [240, 1, 240], "Color": [0.35, 0.6, 0.3], "CFrame": { "CFrame": { "position": [0, -1, 0], "orientation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] } } } },
+    "Spawn": { "$className": "SpawnLocation", "$properties": { "Anchored": true, "Size": [12, 1, 12], "CFrame": { "CFrame": { "position": [0, 0, 0], "orientation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] } } } },
+    "Checkpoints": { "$path": "checkpoints" }
+  }
+}
+"#
+
+priv const WALLY_TOML: str = r#"[package]
+name = "studio/rallye"
+version = "0.3.1"
+registry = "https://github.com/UpliftGames/wally-index"
+realm = "shared"
+
+[dependencies]
+Maid = "atelier/maid@2.1.0"
+Net = "atelier/net@0.4.0"
+"#
+
+priv const WALLY_MAID: str = r#"--!strict
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+	return setmetatable({ _tasks = {} :: { any } }, Maid)
+end
+
+function Maid.Add(self: any, item: any)
+	table.insert(self._tasks, item)
+	return item
+end
+
+function Maid.Clean(self: any)
+	for i = #self._tasks, 1, -1 do
+		local item = self._tasks[i]
+		if typeof(item) == "RBXScriptConnection" then item:Disconnect()
+		elseif typeof(item) == "Instance" then item:Destroy()
+		elseif type(item) == "function" then item()
+		end
+		self._tasks[i] = nil
+	end
+end
+
+return Maid
+"#
+
+priv const WALLY_NET: str = r#"--!strict
+local RunService = game:GetService("RunService")
+local Maid = require(script.Parent.Maid)
+
+local Net = { _maid = Maid.new() }
+
+local function remote(kind: string, name: string): any
+	if RunService:IsServer() then
+		local found = script:FindFirstChild(name)
+		if found then return found end
+		local made = Instance.new(kind :: any)
+		made.Name = name
+		made.Parent = script
+		return made
+	end
+	return script:WaitForChild(name, 10)
+end
+
+function Net.event(name: string): RemoteEvent return remote("RemoteEvent", name) end
+function Net.call(name: string): RemoteFunction return remote("RemoteFunction", name) end
+
+return Net
+"#
+
+priv const WALLY_LAPS: str = r#"--!strict
+local Laps = {}
+
+export type Race = { nextGate: number, lap: number, started: number, best: number? }
+
+function Laps.start(now: number): Race
+	return { nextGate = 1, lap = 1, started = now, best = nil }
+end
+
+-- Returns the new race and the time of the lap when one ends.
+function Laps.pass(race: Race, gate: number, gates: number, now: number): (Race, number?)
+	if gate ~= race.nextGate then return race, nil end
+	if gate < gates then
+		return { nextGate = gate + 1, lap = race.lap, started = race.started, best = race.best }, nil
+	end
+	local time = now - race.started
+	local best = if race.best then math.min(race.best, time) else time
+	return { nextGate = 1, lap = race.lap + 1, started = now, best = best }, time
+end
+
+return Laps
+"#
+
+priv const WALLY_SPEC: str = r#"return function()
+	local Laps = require(script.Parent.Laps)
+	describe("Laps", function()
+		it("counts a lap only when every gate was passed", function()
+			local race = Laps.start(0)
+			race = Laps.pass(race, 2, 2, 1)
+			expect(race.lap).to.equal(1)
+		end)
+	end)
+end
+"#
+
+priv const WALLY_SERVER: str = r#"local CollectionService = game:GetService("CollectionService")
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Packages.Net)
+local Maid = require(ReplicatedStorage.Packages.Maid)
+local Laps = require(ReplicatedStorage.Common.Laps)
+local Settings = require(ReplicatedStorage.Common.settings)
+local Board = require(script.Board)
+
+local finished = Net.event("Finished")
+local boost = Net.event("Boost")
+local wins = DataStoreService:GetOrderedDataStore("Wins")
+
+local races = {}
+local maids = {}
+
+local function gates()
+	local list = CollectionService:GetTagged("Checkpoint")
+	table.sort(list, function(a, b) return a:GetAttribute("Order") < b:GetAttribute("Order") end)
+	return list
+end
+
+local function setup(player)
+	local maid = Maid.new()
+	maids[player] = maid
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	local laps = Instance.new("IntValue")
+	laps.Name = "Laps"
+	laps.Parent = stats
+	local best = Instance.new("NumberValue")
+	best.Name = "Best"
+	best.Parent = stats
+	stats.Parent = player
+	races[player] = Laps.start(os.clock())
+	maid:Add(player.CharacterAdded:Connect(function(character)
+		character:WaitForChild("Humanoid").WalkSpeed = Settings.speed
+		races[player] = Laps.start(os.clock())
+	end))
+end
+
+Players.PlayerAdded:Connect(setup)
+for _, player in Players:GetPlayers() do setup(player) end
+
+Players.PlayerRemoving:Connect(function(player)
+	maids[player]:Clean()
+	maids[player], races[player] = nil, nil
+end)
+
+for order, gate in gates() do
+	gate.Touched:Connect(function(hit)
+		local player = Players:GetPlayerFromCharacter(hit.Parent)
+		local race = player and races[player]
+		if not race then return end
+		local after, time = Laps.pass(race, order, #gates(), os.clock())
+		races[player] = after
+		if time then
+			player.leaderstats.Laps.Value += 1
+			player.leaderstats.Best.Value = after.best
+			finished:FireClient(player, time)
+			Board.add(player.Name, time)
+			print(("%s lap %d in %.1f s"):format(player.Name, after.lap - 1, time))
+			wins:IncrementAsync(tostring(player.UserId), 1)
+		end
+	end)
+end
+
+boost.OnServerEvent:Connect(function(player, power)
+	player.Character.Humanoid.WalkSpeed = Settings.speed + power
+end)
+"#
+
+priv const WALLY_BOARD: str = r#"local Board = {}
+local best = {}
+
+function Board.add(name, time)
+	if not best[name] or time < best[name] then best[name] = time end
+end
+
+function Board.top()
+	local list = {}
+	for name, time in best do table.insert(list, { name = name, time = time }) end
+	table.sort(list, function(a, b) return a.time < b.time end)
+	return list
+end
+
+return Board
+"#
+
+priv const WALLY_CLIENT: str = r#"local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+
+local Net = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("Net"))
+local player = Players.LocalPlayer
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "Race"
+gui.ResetOnSpawn = false
+local label = Instance.new("TextLabel")
+label.Name = "Time"
+label.AnchorPoint = Vector2.new(0.5, 0)
+label.Position = UDim2.new(0.5, 0, 0, 20)
+label.Size = UDim2.fromOffset(260, 50)
+label.TextScaled = true
+label.Text = "Go!"
+label.Parent = gui
+gui.Parent = player.PlayerGui
+
+Net.event("Finished").OnClientEvent:Connect(function(time)
+	label.Text = string.format("Lap: %.2f s", time)
+end)
+
+UserInputService.InputBegan:Connect(function(input, typing)
+	if not typing and input.KeyCode == Enum.KeyCode.LeftShift then
+		Net.event("Boost"):FireServer(8)
+	end
+end)
+"#
+
+priv fn gate(order: u64, x: i64, z: i64) -> str {
+    "{\n  \"className\": \"Part\",\n  \"properties\": {\n    \"Anchored\": true,\n    \"CanCollide\": false,\n    \"Transparency\": 0.5,\n    \"Size\": [14, 10, 2],\n    \"Tags\": [\"Checkpoint\"],\n    \"CFrame\": { \"CFrame\": { \"position\": [$x, 5, $z], \"orientation\": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] } }\n  },\n  \"attributes\": { \"Order\": $order }\n}\n"
+}
+
+priv fn packages() -> Trial {
+    Trial { name: "Rallye", style: "Rojo avec Wally et des projets dans le projet", files: [
+        ("default.project.json", WALLY_PROJECT), ("wally.toml", WALLY_TOML), ("wally.lock", "# This file is automatically @generated by Wally.\nregistry = \"test\"\n"), ("selene.toml", "std = \"roblox+testez\"\n"), ("README.md", "# Rallye\n\nrojo serve\n"),
+        ("Packages/Maid.lua", "return require(script.Parent._Index[\"atelier_maid@2.1.0\"][\"maid\"])\n"), ("Packages/Net.lua", "return require(script.Parent._Index[\"atelier_net@0.4.0\"][\"net\"])\n"),
+        ("Packages/_Index/atelier_maid@2.1.0/maid/default.project.json", "{\n  \"name\": \"maid\",\n  \"tree\": { \"$$path\": \"src\" }\n}\n"), ("Packages/_Index/atelier_maid@2.1.0/maid/src/init.lua", WALLY_MAID), ("Packages/_Index/atelier_maid@2.1.0/maid/wally.toml", "[package]\nname = \"atelier/maid\"\nversion = \"2.1.0\"\n"),
+        ("Packages/_Index/atelier_net@0.4.0/net/default.project.json", "{\n  \"name\": \"net\",\n  \"tree\": { \"$$path\": \"lib\" }\n}\n"), ("Packages/_Index/atelier_net@0.4.0/net/lib/init.lua", WALLY_NET), ("Packages/_Index/atelier_net@0.4.0/Maid.lua", "return require(script.Parent.Parent[\"atelier_maid@2.1.0\"][\"maid\"])\n"),
+        ("assets/track/default.project.json", WALLY_TRACK), ("assets/track/checkpoints/A.model.json", gate(1, 40, 0)), ("assets/track/checkpoints/B.model.json", gate(2, 40, 60)), ("assets/track/checkpoints/C.model.json", gate(3, 0, 40)),
+        ("src/common/Laps.luau", WALLY_LAPS), ("src/common/Laps.spec.luau", WALLY_SPEC), ("src/common/settings.json", "{ \"speed\": 24, \"laps\": 3 }\n"),
+        ("src/server/init.server.luau", WALLY_SERVER), ("src/server/Board.luau", WALLY_BOARD), ("src/client/init.client.luau", WALLY_CLIENT), ("src/client/init.meta.json", "{ \"properties\": { \"Disabled\": false } }\n"),
+    ] }
+}

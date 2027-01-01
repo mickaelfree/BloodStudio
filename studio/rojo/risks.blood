@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The risks of a game received from someone else, the worst first, each with its line.
+// A rule speaks only of what the program surely does; what it guesses says so.
+namespace rojo
+
+pub struct Risk { weight: u64, file: str, line: u64, what: str, todo: str }
+
+/// What a handler does with a value that a modified client chooses.
+priv struct Use { line: u64, name: str, how: str }
+
+priv fn touches(t: convert.Tree, n: u64, name: str) -> bool {
+    let at = n
+    while is(t, at, .Paren) || is(t, at, .Cast) { at = kid(t, at, 0) }
+    named(t, at, name)
+}
+
+// `type(x)`, `tonumber(x)`, `math.clamp(x, …)`, `assert(x …)`: the value is looked at.
+priv fn checked(t: convert.Tree, body: u64, name: str) -> bool {
+    any(t, body, { (t: convert.Tree, k: u64) -> bool =>
+        let x = t.nodes[k]
+        if x.kind != .Call { return false }
+        let f = t.nodes[x.kids[0]]
+        let good = (f.kind == .Name && f.text is "type" | "typeof" | "tonumber" | "assert") || (f.kind == .Field && f.text is "clamp" | "typeof")
+        if !good { return false }
+        for i in 1..x.kids.len() { if any(t, x.kids[i], { (t: convert.Tree, j: u64) -> bool => named(t, j, name) }) { return true } }
+        false
+    })
+}
+
+// `n < 1`, `n <= max`, `math.clamp(n, …)`: its size is looked at too, not only its type.
+priv fn bounded(t: convert.Tree, body: u64, name: str) -> bool {
+    any(t, body, { (t: convert.Tree, k: u64) -> bool =>
+        let x = t.nodes[k]
+        if x.kind == .Call { return is(t, x.kids[0], .Field) && t.nodes[x.kids[0]].text == "clamp" && touches(t, kid(t, k, 1), name) }
+        x.kind == .Binary && x.text is "<" | ">" | "<=" | ">=" && (touches(t, x.kids[0], name) || touches(t, x.kids[1], name))
+    })
+}
+
+priv fn sums(t: convert.Tree, n: u64, names: Vec<str>, mut out: Vec<Use>) {
+    let x = t.nodes[n]
+    for name in names {
+        if x.kind == .Binary && " + - * / // % ^ ".contains(" ${x.text} ") && (touches(t, kid(t, n, 0), name) || touches(t, kid(t, n, 1), name)) { out.push(Use { line: x.line, name: name.clone(), how: "sum" }) }
+        if x.kind == .Compound && x.text != ".." && touches(t, kid(t, n, 1), name) { out.push(Use { line: x.line, name: name.clone(), how: "sum" }) }
+        // list[index].name: stops the handler when there is nothing at this index.
+        if x.kind == .Field && is(t, kid(t, n, 0), .Index) && touches(t, kid(t, kid(t, n, 0), 1), name) { out.push(Use { line: x.line, name: name.clone(), how: "index" }) }
+    }
+    for k in x.kids { sums(t, k, names, mut out) }
+}
+
+priv fn decides(t: convert.Tree, n: u64) -> bool { any(t, n, { (t: convert.Tree, k: u64) -> bool => t.nodes[k].kind == .If || t.nodes[k].kind == .IfExpr || (t.nodes[k].kind == .Binary && t.nodes[k].text is "and" | "or") || (t.nodes[k].kind == .Call && named(t, t.nodes[k].kids[0], "assert")) }) }
+
+priv fn gives(t: convert.Tree, n: u64) -> u64 {
+    let x = t.nodes[n]
+    if x.kind == .Compound && x.text == "+" && !is(t, kid(t, n, 0), .Name) { return x.line }
+    for k in x.kids { let line = gives(t, k); if line > 0 { return line } }
+    0
+}
+
+priv struct Judge { known: Known, facts: Facts, out: Vec<Risk> }
+
+priv fn Judge.say(mut j: Judge, weight: u64, code: u64, line: u64, what: str, todo: str) {
+    let file = j.known.codes[code].file.clone()
+    for r in j.out { if r.file == file && r.line == line && r.what == what { return } }
+    j.out.push(Risk { weight, file, line, what: what.clone(), todo: todo.clone() })
+}
+
+/// The first place of a kind, and how many others there are.
+priv fn Judge.first(j: Judge, kind: str) -> Option<(Seen, u64)> {
+    let all = [s.clone() for s in j.facts.seen if s.kind == kind]
+    if all.is_empty() { .None } else { .Some((all[0].clone(), all.len())) }
+}
+
+priv fn others(n: u64) -> str { if n < 2 { "" } else if n == 2 { " ; 1 autre endroit" } else { " ; ${n - 1} autres endroits" } }
+
+priv fn short_path(on: str, shown: str) -> str {
+    if on.starts_with("+") { return "${on[1..]} (fait par un script)" }
+    if on.starts_with("~") { return "« ${on[1..]} »" }
+    if !on.starts_with("@") { return if on.starts_with("#") { "chaque objet marqué « ${on[1..]} »" } else { shown.clone() } }
+    on[1..].clone()
+}
+
+priv fn Judge.remotes(mut j: Judge) {
+    let hooks = j.facts.hooks.clone()
+    for h in hooks {
+        if !(h.event is "OnServerEvent" | "OnServerInvoke" | "Client") || h.body == NOWHERE { continue }
+        let .Some(t) = j.known.codes[h.home].tree else { continue }
+        let (all, body) = (params(t, h.body), kid(t, h.body, 1))
+        let what = short_path(h.on, h.shown)
+        let uses = Vec.new<Use>()
+        // The first parameter is the player, which Roblox gives by itself.
+        let sent = [all[i].clone() for i in 1..all.len() if !checked(t, body, all[i])]
+        sums(t, body, sent, mut uses)
+        let told = Set.new<str>()
+        for u in uses {
+            if !told.insert("${u.how} ${u.name}") { continue }
+            if u.how == "sum" { j.say(100, h.home, u.line, "« ${u.name} » est choisi par le client ($what) et entre dans un calcul sans contrôle : un client modifié envoie -1000000, l'infini ou un texte", "au début : if type(${u.name}) ~= \"number\" or ${u.name} ~= ${u.name} or ${u.name} < 1 or ${u.name} > 100 then return end") }
+            else { j.say(55, h.home, u.line, "« ${u.name} » est choisi par le client ($what) et sert d'indice : s'il n'y a rien à cette place, la fonction s'arrête sur une erreur", "regarder si la valeur existe avant de lire son champ") }
+        }
+        // The right type, and any size: -1000000 is a number.
+        let (typed, sized) = ([all[i].clone() for i in 1..all.len() if checked(t, body, all[i]) && !bounded(t, body, all[i])], Vec.new<Use>())
+        sums(t, body, typed, mut sized)
+        for u in sized { if u.how == "sum" && told.insert("size ${u.name}") { j.say(90, h.home, u.line, "« ${u.name} » est choisi par le client ($what) : son type est contrôlé, pas sa taille ; un client modifié envoie -1000000 ou un million", "refuser aussi ce qui est trop petit ou trop grand : if ${u.name} < 1 or ${u.name} > 100 then return end") } }
+        let line = gives(t, body)
+        if line > 0 && !decides(t, body) { j.say(95, h.home, line, "$what donne sans aucune condition : un client modifié le demande mille fois par seconde", "garder sur le serveur l'heure de la dernière demande, et refuser avant la fin du délai") }
+    }
+}
+
+// `local ok = pcall(…GetAsync…)`, then the script goes on with an empty save.
+priv fn Judge.lost_saves(mut j: Judge) {
+    let writes = false
+    for s in j.facts.saves { if s.verb is "SetAsync" | "UpdateAsync" { writes = true } }
+    let bare = Vec.new<(u64, u64, str)>()
+    for s in j.facts.saves {
+        if j.known.codes[s.code].class == "LocalScript" { bare.push((s.code, s.line, "client")) } else if !s.safe { bare.push((s.code, s.line, s.verb.clone())) }
+    }
+    let told = Set.new<str>()
+    for (code, line, verb) in bare {
+        if !told.insert(verb.clone()) { continue }
+        if verb == "client" { j.say(70, code, line, "la sauvegarde est appelée par le joueur : Roblox la refuse toujours à cet endroit", "l'appeler dans un Script du serveur"); continue }
+        let effect = if verb.starts_with("Get") { "le joueur n'a alors ni score ni sac" } else { "ce que le joueur a gagné est alors perdu" }
+        j.say(if verb.starts_with("Get") { 88 } else { 85 }, code, line, "$verb sans pcall : quand la sauvegarde de Roblox ne répond pas, le script s'arrête là, et $effect", "l'entourer de pcall, et recommencer deux ou trois fois")
+    }
+    if !writes { return }
+    for i in 0..j.known.codes.len() {
+        let .Some(t) = j.known.codes[i].tree else { continue }
+        for n in 0..t.nodes.len() {
+            let x = t.nodes[n]
+            if x.kind != .Local || x.kids.len() < 2 || t.nodes[x.kids[0]].kids.is_empty() || t.nodes[x.kids[1]].kids.is_empty() { continue }
+            let call = t.nodes[x.kids[1]].kids[0]
+            if !is(t, call, .Call) || !named(t, kid(t, call, 0), "pcall") || !any(t, call, { (t: convert.Tree, k: u64) -> bool => (t.nodes[k].kind == .Method || t.nodes[k].kind == .Field) && t.nodes[k].text == "GetAsync" }) { continue }
+            let ok = t.nodes[t.nodes[x.kids[0]].kids[0]].text.clone()
+            // Somewhere the failure must stop or try again: `if not ok then return end`, `until ok`.
+            let stops = any(t, t.root, { (t: convert.Tree, k: u64) -> bool =>
+                let y = t.nodes[k]
+                if y.kind == .Repeat || y.kind == .While { return any(t, k, { (t: convert.Tree, m: u64) -> bool => named(t, m, ok) }) && any(t, k, { (t: convert.Tree, m: u64) -> bool => t.nodes[m].kind == .Method && t.nodes[m].text == "GetAsync" }) }
+                if y.kind != .If || !any(t, y.kids[0], { (t: convert.Tree, m: u64) -> bool => named(t, m, ok) }) { return false }
+                any(t, k, { (t: convert.Tree, m: u64) -> bool => t.nodes[m].kind == .Return || (t.nodes[m].kind == .Method && t.nodes[m].text is "Kick" | "kick") || (t.nodes[m].kind == .Call && named(t, t.nodes[m].kids[0], "error")) })
+            })
+            if !stops { j.say(92, i, x.line, "si la lecture de la sauvegarde échoue, la partie continue à zéro, puis ce zéro est sauvé par-dessus le vrai score", "après un échec : recommencer, puis player:Kick(…), et ne jamais sauver ce joueur") }
+        }
+    }
+}
+
+priv fn Judge.simple(mut j: Judge) {
+    for (kind, weight, what, todo) in RULES {
+        let .Some(found) = j.first(kind) else { continue }
+        let names = Vec.new<str>()
+        for s in j.facts.seen { if s.kind == kind && !s.text.is_empty() && !names.contains(s.text) { names.push(s.text.clone()) } }
+        let few = [names[i].clone() for i in 0..std.num.min(names.len(), 5)]
+        j.say(weight, found.0.code, found.0.line, "${what.replace("%", std.text.join(few, ", "))}${others(found.1)}", todo)
+    }
+}
+
+// A `%` becomes the names that were found.
+priv const RULES: [(str, u64, str, str); 9] = [
+    ("freeze", 98, "cette boucle ne laisse jamais la main : le serveur ou l'écran se fige", "mettre task.wait() dans la boucle"),
+    ("hidden", 90, "% : du code que personne ne peut lire ici ; c'est aussi l'outil des portes cachées", "trouver ce que ce code fait, ou l'enlever"),
+    ("foreign", 90, "un module pris chez Roblox par son numéro (%) : son auteur peut le changer sans vous le dire", "copier ce module dans le jeu et l'appeler par son nom"),
+    ("blind", 60, "UpdateAsync ne lit pas l'ancienne valeur : deux serveurs en même temps, et le dernier efface l'autre", "function(old) … end, et comparer old avant de rendre la nouvelle valeur"),
+    ("old", 30, "de vieux mots que Roblox garde sans les corriger (%)", "remplacer un mot à la fois, et rejouer après chacun"),
+    ("parent", 22, "Instance.new avec un parent : l'objet apparaît avant ses réglages, c'est plus lent et parfois visible", "donner Parent en dernier"),
+    ("shared", 35, "_G sert à partager (%) : un script qui part avant les autres y trouve nil", "un ModuleScript et require"),
+    ("global", 32, "des noms sans « local » (%) : deux fonctions du même script peuvent se les prendre", "écrire local devant le premier"),
+    ("score", 0, "", ""),
+]
+
+priv fn Judge.whole(mut j: Judge) {
+    let (writes, closes, arrives, everyone) = (Vec.new<(u64, u64)>(), j.first("close").is_some(), Vec.new<(u64, u64)>(), Set.new<u64>())
+    for s in j.facts.saves { if s.verb is "SetAsync" | "UpdateAsync" { writes.push((s.code, s.line)) } }
+    if !writes.is_empty() && !closes { j.say(75, writes[0].0, writes[0].1, "le jeu sauve, mais pas quand le serveur s'arrête (aucun BindToClose) : une mise à jour efface la dernière partie de chacun", "game:BindToClose(function() … sauver chaque joueur … end)") }
+    if j.facts.saves.is_empty() {
+        for h in j.facts.hooks {
+            if !(h.event is "PlayerAdded" | "ChildAdded") || h.on != "@Players" || j.known.codes[h.code].class == "LocalScript" { continue }
+            j.say(65, h.code, h.line, "aucun script ne sauve rien : ${if j.facts.scores.is_empty() { "ce que le joueur gagne" } else { std.text.join(j.facts.scores, ", ") }} repart de zéro à chaque visite", "studio add JEU sauvegarde, ou un DataStore lu à l'arrivée et écrit au départ")
+            break
+        }
+    }
+    for s in j.facts.seen { if s.kind == "everyone" { everyone.insert(s.code) } }
+    for h in j.facts.hooks { if h.event is "PlayerAdded" | "ChildAdded" && h.on == "@Players" && !everyone.contains(h.code) { arrives.push((h.code, h.line)) } }
+    if !arrives.is_empty() { j.say(40, arrives[0].0, arrives[0].1, "un joueur déjà là quand ce script arrive à cette ligne n'est jamais accueilli", "après Connect : for _, p in Players:GetPlayers() do task.spawn(accueil, p) end") }
+    let asks = [(s.code, s.line) for s in j.facts.sent if s.verb == "InvokeClient"]
+    if !asks.is_empty() { j.say(72, asks[0].0, asks[0].1, "le serveur attend la réponse d'un joueur (InvokeClient) : s'il part ou ne répond pas, ce script attend pour toujours", "envoyer un RemoteEvent, et attendre un autre RemoteEvent en retour") }
+    if j.first("product") is .Some(p) {
+        let paid = false
+        for h in j.facts.hooks { if h.event == "ProcessReceipt" { paid = true } }
+        if !paid { j.say(97, p.0.code, p.0.line, "un produit est vendu en Robux et aucun script ne répond à ProcessReceipt : le joueur paie et ne reçoit rien", "MarketplaceService.ProcessReceipt = function(recu) … end, sur le serveur") }
+    }
+    for h in j.facts.hooks { if h.event == "PromptGamePassPurchaseFinished" && j.first("owns").is_none() { j.say(80, h.code, h.line, "un pass acheté n'est regardé qu'au moment de l'achat : au retour, le joueur ne l'a plus", "à l'arrivée : MarketplaceService:UserOwnsGamePassAsync(player.UserId, PASS)"); break } }
+    for s in j.facts.seen { if s.kind == "score" && j.known.codes[s.code].class == "LocalScript" { j.say(58, s.code, s.line, "ce script du joueur change son score : le serveur et les autres ne le voient pas", "le faire sur le serveur"); break } }
+}
+
+priv fn line_with(text: str, word: str) -> u64 {
+    let n: u64 = 0
+    for line in text.lines() { n += 1; if line.contains(word) { return n } }
+    0
+}
+
+// `last[player] = …` in a table of the whole script, never set back to nil.
+priv fn Judge.leaks(mut j: Judge) {
+    for i in 0..j.known.codes.len() {
+        if j.known.codes[i].class == "LocalScript" { continue }
+        let .Some(t) = j.known.codes[i].tree else { continue }
+        let (tables, cleaned, kept) = (Set.new<str>(), Set.new<str>(), Vec.new<(str, u64)>())
+        for k in t.nodes[t.root].kids { if t.nodes[k].kind == .Local { for v in 0..t.nodes[t.nodes[k].kids[0]].kids.len() { if t.nodes[k].kids.len() > 1 && is(t, kid(t, t.nodes[k].kids[1], v), .Table) { tables.insert(t.nodes[t.nodes[t.nodes[k].kids[0]].kids[v]].text.clone()) } } } }
+        for n in 0..t.nodes.len() {
+            if t.nodes[n].kind != .Assign { continue }
+            let (left, right) = (t.nodes[n].kids[0], t.nodes[n].kids[1])
+            for v in 0..t.nodes[left].kids.len() {
+                let target = t.nodes[left].kids[v]
+                if !is(t, target, .Index) || !is(t, kid(t, target, 0), .Name) { continue }
+                let (table, key, value) = (t.nodes[t.nodes[target].kids[0]].text.clone(), spell(t, t.nodes[target].kids[1]), kid(t, right, v))
+                if is(t, value, .Nil) { cleaned.insert(table) } else if key is "player" | "plr" | "Player" | "player.UserId" | "plr.UserId" { kept.push((table, t.nodes[n].line)) }
+            }
+        }
+        for (table, line) in kept { if tables.contains(table) && !cleaned.contains(table) && cleaned.insert(table.clone()) { j.say(42, i, line, "« $table » garde une place pour chaque joueur et ne la rend jamais : la mémoire du serveur monte toute la journée", "dans PlayerRemoving : $table[player] = nil") } }
+    }
+}
+
+// A function that runs sixty times a second and walks the tree, and the scripts too long to follow.
+priv fn Judge.heavy(mut j: Judge) {
+    let found = Vec.new<(u64, u64)>()
+    for h in j.facts.hooks {
+        if !(h.event is "Heartbeat" | "RenderStepped" | "Stepped" | "PreRender" | "PreSimulation") || h.body == NOWHERE { continue }
+        let .Some(t) = j.known.codes[h.home].tree else { continue }
+        if any(t, h.body, { (t: convert.Tree, k: u64) -> bool => t.nodes[k].kind == .Method && t.nodes[k].text is "GetChildren" | "GetDescendants" | "GetTagged" | "FindFirstChild" }) { found.push((h.home, h.line)) }
+    }
+    if !found.is_empty() { j.say(45, found[0].0, found[0].1, "l'arbre du jeu est relu soixante fois par seconde : c'est ce qui ralentit d'abord les téléphones", "lire la liste une fois, puis suivre ChildAdded et ChildRemoved") }
+    let whole: u64 = 0
+    for c in j.known.codes { whole += c.text.lines().len() }
+    for i in 0..j.known.codes.len() {
+        let c = j.known.codes[i]
+        if !c.why.is_empty() { j.say(50, i, c.line, "ce script ne se lit pas : ${c.why}", "le corriger d'abord : aucun contrôle ne le voit") }
+        let lines = c.text.lines().len()
+        if lines >= 150 && lines * 2 > whole && j.known.codes.len() > 1 { j.say(28, i, 1, "$lines lignes sur $whole dans un seul script : chaque changement peut casser le reste", "sortir une partie à la fois dans un ModuleScript, en rejouant les parties") }
+    }
+}
+
+pub fn risks_of(known: Known, facts: Facts) -> Vec<Risk> {
+    let j = Judge { known: known.clone(), facts: facts.clone(), out: [] }
+    j.remotes()
+    j.lost_saves()
+    j.simple()
+    j.whole()
+    j.heavy()
+    j.leaks()
+    j.out.retain(|r| r.weight > 0)
+    j.out.sort_by { (a: Risk, b: Risk) -> Ordering => if a.weight != b.weight { b.weight.cmp(a.weight) } else if a.file != b.file { std.bytes.cmp(a.file, b.file) } else { a.line.cmp(b.line) } }
+    j.out
+}

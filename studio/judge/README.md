@@ -62,7 +62,30 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 - **Plusieurs étages.** Un objet est là s'il tient sur un étage où quelqu'un peut aller : un endroit de cet étage voit le ciel, ou un escalier de 12 studs au plus y monte. Un étage entièrement sous un autre ne compte pas, ni ce qui est dedans.
 - **Une mer n'est pas un sol**, et son fond non plus : une grande nappe qui ne porte personne, plus large que tous les sols. Un bassin n'est pas une mer.
 - **Un monde fait par un script** est compté dans la place, pas dans `maps/` : au moins 60 blocs debout, à assez d'endroits. Empilés, enterrés, ou feuilles d'un arbre de la carte, ils ne comptent pas.
+- **Une piste est un sol.** Ce que `arc` et `ahead` dessinent porte le joueur, même en petits morceaux : ce n'est jamais un objet, et une piste sans rien dessus est nue. Sa surface compte comme celle d'un sol. Une piste qui descend emmène les joueurs : ce qui est près d'elle compte, la lave plus bas non.
+- **Une pente a sa hauteur à chaque endroit**, un coin aussi ; un disque s'arrête à son bord. La place donne les angles, `maps/` dit ce qui est rond ou une piste.
 - **Un texte n'est pas un prix.** Un réglage dont seuls les mots à lire ont changé laisse les trente jours mesurés. Un nombre, un `Id` ou le nom de la monnaie, non.
+
+### Un jeu vu de côté
+
+Un niveau de `studio niveau` n'a ni sol à remplir, ni objet à récolter.
+
+| Ce qui coûte | Points |
+| --- | --- |
+| `niveau.refusé` `niveau.fini` `niveau.clavier` : un niveau que l'on ne finit pas, dans ses lettres, sur le serveur de ce jeu, ou au clavier | boucle 10 |
+| `beauté.carte` `beauté.vide` `beauté.répétée` : des écrans sans dessin, au lieu d'un sol sans objet | les mêmes qu'ailleurs |
+| `rythme.courbe` : niveaux avec un pic, un endroit mort, trop courts ou trop longs | 1 à 3 |
+| `retour.court` : tout se finit en moins d'une minute, sans une chute | 4 |
+| `retour.secret` : aucune pièce ni secret à venir chercher plus tard | 2 |
+
+- **La preuve.** La note refait le jeu depuis `jeu.niveau` dans un dossier à part, puis donne au vrai jeu les touches du faux joueur : le serveur doit finir chaque niveau. La visite, elle, appuie sur « Jouer » et tient le clavier : deux ou trois niveaux en une minute, l'argent gagné, le retour. Puis elle choisit chaque niveau sur la carte et regarde ce qui est dessiné.
+- **Pas mesuré** : combien de temps de vraies personnes restent, les prix de la boutique, les pouces sur un vrai téléphone. `niveau.changé` : un fichier du monde n'est plus celui des lettres, donc rien n'est prouvé, même si les parties passent.
+- **Pas une faute** : « rien à récolter », si la visite a gagné cette monnaie en jouant ; les boutons des niveaux sur la carte.
+- Les niveaux bout à bout (sans ligne `pays`) gardent le robot, leur visite et leurs trente jours. Seule leur beauté se juge par l'écran.
+
+### Un jeu de tir
+
+La visite vise mal. Si elle n'élimine personne, ou tard, les points du premier gain sont « pas mesurés ». Une arène où rien ne répond à un tir les perd.
 
 ### Avant et après
 
@@ -89,6 +112,8 @@ Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une foi
 | DernierPhare | 60, 11 pas mesurés | 82, 11 pas mesurés | la mer comptait pour un sol, 300 s coupaient le robot ; `Cabane`, encore refusée ce jour-là, est vue depuis : 3 points |
 | HorlogeFolle | 83, 11 pas mesurés | 86, tout mesuré | un réglage vide, absent d'un ancien kit, cachait les trente jours |
 | GlisseAurore | 61, 11 pas mesurés | 61, 26 pas mesurés | le robot ne finit pas : ce n'est plus une faute. La version c964b533 passe de « 4 objets » à 4 894 blocs debout |
+
+Un anneau de 24 blocs sans rien dessus : 80, sans un mot sur la carte ; maintenant 76, sol nu. LaLanterneVolee : 48, dont 23 pas mesurés ; maintenant 78, dont 6 pas mesurés. PepinsPerdus : 70 ; maintenant 78, dont 7 pas mesurés.
 
 Les onze jeux de `tests/game` et les quatre de `tests/judge` gardent leur note.
 
@@ -141,6 +166,8 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 
 - La visite va en ligne droite, sans saut ni détour : le robot, lui, cherche un chemin. Elle essaie peu. Si elle ne gagne rien alors que le robot a trouvé quoi faire, les points sont « pas mesurés », pas perdus.
 - Un script qui saurait reconnaître la visite par autre chose que le nom (les instants, le chemin) pourrait encore la tromper. Seuls les mots et le nombre de blocs à cinq secondes sont comparés entre deux joueurs.
+- Une piste écrite bloc par bloc, ou faite par un script, n'est pas reconnue : ses morceaux de moins de 200 studs carrés restent des objets.
+- Un monde : le clavier ne joue que les premiers niveaux ; les autres sont finis par les mêmes touches, données au serveur.
 - Le mois est celui de la fiche : un jeu écrit à la main n'a pas ces 11 points.
 - Un score qui revient à zéro peut être voulu, pour une partie courte. Il coûte quand même : rien n'est gardé.
 - L'aspect d'un bloc est sa taille et sa couleur. Deux modèles faits des mêmes blocs se ressemblent pour la note, et la lumière ne compte pas.
@@ -153,6 +180,8 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 | `gather.blood` | copier, construire, jouer, lire |
 | `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
 | `levels.blood` | les étages, la mer, ce qui tient debout, ce que les scripts ont bâti |
+| `shapes.blood` | les blocs penchés, tournés ou ronds, les pistes |
+| `worlds.blood` | les niveaux vus de côté : preuve, rythme, écrans |
 | `words_only.blood` | un réglage changé : un mot, ou un prix |
 | `player.blood` | barème 2 : début, rythme, retour, décor, sons |
 | `rules.blood` | ce qui coûte des points dans les deux barèmes |

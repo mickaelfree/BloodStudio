@@ -4,7 +4,7 @@
 bash tools/build-tools.sh replay render_cli clip      # render_cli pour les images, clip pour les films
 
 studio replay JEU PARTIE                              # enregistre play/PARTIE.play et fait la page
-studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image
+studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image : joue jusque-là, sans rien garder
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
 studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
@@ -23,6 +23,10 @@ studio replay FICHIER.replay --at 12.5                # sans le jeu : même apr�
 | `--no-image`, `--to DOSSIER` | sans image ; où écrire |
 
 Codes : 0, ou 2 si la partie rate quelque chose ou si la demande est refusée (`{"ok":false,"error":"…"}`).
+
+**`--at` ne note pas toute la partie.** Il joue jusqu'à l'instant demandé et lit tout à ce moment : même réponse que par l'enregistrement, qui sert s'il existe et si le jeu n'a pas changé. Sur `Ile` de DernierPhare, 113 s et 2 600 pièces, quatre cœurs : `--at 4` passe de 29 s et 118 Mo à 2 s et 0,9 Mo ; `--at 55` prend 5 s. Le temps partait dans la note de chaque changement et de sa cause, trois quarts du total.
+
+L'image montre ce que le jeu met aux joueurs, et les éléments d'écran tournés par `Rotation`.
 
 Le jeu n'est jamais modifié : tout va dans `JEU/build/replay/PARTIE/`, et `--change` travaille sur une copie.
 

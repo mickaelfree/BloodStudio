@@ -24,7 +24,7 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 
 ## Les épreuves
 
-Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de cinq minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. `--strict` la compte comme ratée.
+Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de cinq minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. Le banc écrit alors « NON PROUVÉ », et rend 2 si rien d'autre n'a réussi. `--strict` la compte comme ratée.
 
 Ajouter une épreuve : une fonction qui s'arrête avec `must`, une ligne dans `PROOFS`, `parts_of` et `do_part` (`proofs.blood`), et au moins une faute dans `faults.blood`. Un test refuse une épreuve sans faute.
 
@@ -59,7 +59,7 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 | --- | --- | --- |
 | `studio_roblox` | la même vie par curl et par Blood avec TLS, 20 étapes | `roblox/life by curl`, `life by Blood` |
 | | `check`, `lint`, `test` du client HTTPS ; `check`, `lint` du témoin | `roblox/https`, `roblox/witness` |
-| `tests/roblox` | épreuve des outils ; 76 scénarios ; 500 fichiers abîmés | `places/tools`, `scenarios 1-4`, `damaged 1-4` |
+| `tests/roblox` | les 60 fichiers binaires et 61 fichiers XML de Roblox Studio, par les tests de `studio/compat` ; épreuve des outils ; 76 scénarios ; 500 fichiers abîmés | `places/public files`, `tools`, `scenarios 1-4`, `damaged 1-4` |
 | `rbxlx/verify` | mêmes octets deux fois, même arbre, greffe `full` et `sparse`, greffe refaite, pour `All` et chaque jeu | `graft/same`, `full`, `sparse` × jeu |
 | `tests/sim` | chaque partie deux fois, erreurs attendues, verdict | `sim/game NOM` |
 | | arrêt du serveur ; `give` et `repeat` dans les deux moteurs ; 40 000 objets, 600 et 1 300 scripts | `sim/ends`, `given`, `limits` |
