@@ -10,13 +10,14 @@ build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sa
 
 La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
 
-L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Ancienne et nouvelle fenêtre » a des « non ».
+Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/native` peut partir, avec ce que dit « Ce qui peut partir ».
 
 ## Gestes
 
 | Geste | Souris ou doigt | Clavier |
 | --- | --- | --- |
 | Choisir | toucher l'objet, ou sa ligne | Tab jusqu'à la liste, puis Haut et Bas |
+| En choisir plusieurs | Ctrl et toucher, dans la scène ou la liste ; Maj dans la liste : jusqu'ici ; bouton En choisir plusieurs, pour le doigt | Maj et Haut ou Bas dans la liste ; Ctrl A : toute la carte |
 | Déplacer (D) | tirer l'objet choisi ou une flèche X, Y, Z ; Maj : en hauteur | flèches, Page ; Maj : 5 studs |
 | Tourner (T) | tirer l'objet à droite ou à gauche ; boutons Gauche, Droite | Gauche, Droite |
 | Agrandir (G) | tirer une flèche : ce côté seul bouge | flèches, Page |
@@ -27,6 +28,9 @@ L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Anci
 | Doubler à côté, supprimer | boutons | Ctrl D, Suppr |
 | Ajouter | bouton Ajouter, puis toucher la scène ; Maj : plusieurs | A ; flèches, T tourner, Entrée poser, Échap laisser |
 | Chercher dans la liste | la case au-dessus | |
+| Changer de carte ou de dossier | réglage Dans : écrire le nom | Tab, Entrée |
+| Aller à ce qu'un objet nomme (bouts d'une corde, bloc principal, ce qui le tient) | bouton sous ses réglages, jeu reçu | Tab, Entrée |
+| Comparer deux versions | bouton Plus | |
 | Jouer à deux | bouton Plus | F7 |
 | Plein écran, grille, cacher un côté | bouton Plus | F11, Q |
 | Jouer soi-même | bouton Jouer | J ou F5 |
@@ -35,6 +39,8 @@ L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Anci
 | Outils ajoutés, envoi, essais de `play/`, fond clair ou sombre | bouton Plus | dans le menu : Haut, Bas, Entrée ; E : les essais |
 | Textes plus grands | | Ctrl + et Ctrl − |
 | Abandonner | | Échap, même au milieu d'un geste |
+
+Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour de leur milieu, doubler, copier, couper, coller, supprimer, et les réglages qu'ils ont tous. Agrandir en change un à la fois. Annuler une suppression choisit de nouveau ce qui revient.
 
 Un pas vaut 0,5 stud ; en tirant avec Ctrl, 0,1. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
 
@@ -55,13 +61,15 @@ Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fe
 | Un deuxième joueur, puis changer de joueur | bouton À deux, ou toucher l'autre image | F7 |
 | Arrêter | bouton | Échap ou F5 |
 
+Une caméra dirigée par un script (`CameraType`, `CFrame`, `FieldOfView`, `CameraSubject`) est suivie, sans à-coups entre deux réponses du jeu ; les scripts lisent celle de la fenêtre. Toucher un champ de texte permet d'y écrire : Entrée le valide, Échap le laisse, Ctrl V colle. Chaque son qui part est nommé en haut à gauche, puis dans la Console ; il ne s'entend pas.
+
 Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
 
 À deux, chaque joueur a son corps, sa caméra, son écran et ses boutons, avec les mêmes commandes : elles vont à celui dont l'image est entourée. Côte à côte dans une fenêtre large ; bouton Une vue, ou fenêtre étroite : l'un après l'autre. Le moteur ne dit que l'écran du premier joueur : au lancement, `duo.blood` ajoute un ordre, `view NOM`, au programme du jeu. Si `studio/sim` change ces lignes, un test le dit, et F7 répond « Ce moteur ne montre qu'un joueur ».
 
 ### Ajouter
 
-Un bloc, un départ, un siège, un modèle du jeu : il suit la main, puis se pose, en un seul changement. Les mots cherchés passent par `studio find` ; un modèle trouvé arrive dans la main, un morceau de jeu (`studio add`) arrive avec ses fichiers. Annuler enlève aussi ces fichiers tant que personne ne les a changés ; cela vaut jusqu'à la fermeture de la fenêtre.
+Un bloc, un départ, un siège, un modèle du jeu : il suit la main, puis se pose, en un seul changement. Les mots cherchés passent par `studio find` ; un modèle trouvé arrive dans la main, un morceau de jeu (`studio add`) arrive avec ses fichiers. Annuler enlève aussi ces fichiers tant que personne ne les a changés, même après avoir fermé la fenêtre ; une conversion de scripts aussi. Ils sont gardés dans `.studio/desk.json`, sur cet ordinateur seulement : quarante au plus, 64 Mio en tout, les plus anciens oubliés.
 
 ### Ouvrir, créer, recevoir
 
@@ -70,6 +78,10 @@ Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu 
 ### À plusieurs, et avec une IA
 
 Un jeu dans Git reçoit seul ce que les autres publient (`BLOODSTUDIO_SYNC_MS`, 20 secondes sinon). Publier est un geste ; Publier tout seul se demande. La même page copie la connexion MCP et six missions à coller dans un assistant.
+
+### Comparer deux versions
+
+Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, avec la même caméra. Ce qui diffère est entouré des deux côtés et nommé (déplacé, couleur, seulement ici…) ; toucher un nom y mène. La page dit aussi les fichiers différents et la mesure de `studio ways diff`. Les gestes continuent à gauche, et la liste suit. Rien n'est écrit dans l'autre ; s'il change, comparer de nouveau.
 
 ### Modèles, images, films
 
@@ -143,7 +155,8 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Recevoir et publier par Git | oui | `what others publish on Git…` |
 | Outils ajoutés (l'ancienne ne les avait pas) | oui | `a tool shows, writes what it showed…` |
 | Agents : connexion et missions à copier | oui | `a model and a film…` |
-| Agents : comparer deux copies côte à côte | non : `studio ways diff` | |
+| Agents : comparer deux copies côte à côte | oui | `two versions are looked at side by side…` |
+| Attaches, cordes et pivot d'un modèle montrés ; aller au bout, au bloc principal, au parent | oui | `a rope shows its two ends…` |
 | Sculta, Blood Photo, film | oui : texte, dessin, pose ; leurs fenêtres restent à part | `a model and a film…` |
 
 Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
@@ -152,14 +165,24 @@ Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
 | --- | --- |
 | `studio_editor.sh` | `what others publish on Git…` |
 | `studio_roblox_editor.sh` | `a received game is changed block by block…`, `scripts go from Luau to Blood…`, `nothing is sent before…` |
-| `studio_play.sh` | `seventeen thousand blocks…`, `a person plays the real game…`, `a script that fails…` ; le protocole seul est à `vm` et `sim` |
-| `studio_play_gui.sh` | `the screens of a game…` ; les images de chaque `ScaleType` n'y sont pas |
+| `studio_play.sh` | `seventeen thousand blocks…`, `a person plays the real game…`, `a script that fails…`, `a script leads the camera…` ; le protocole seul est à `vm` et `sim` |
+| `studio_play_gui.sh` | `the screens of a game…`, `the pictures of a screen are right in every ScaleType…` |
 | `studio_boards.sh` | `a sign on a wall…` |
 | `studio_view.sh` | `forms and pictures…` ; il n'y a plus de programme d'image à remplacer par des boîtes |
+| `studio_effects.sh` | `what scripts mark, throw, light and cover…` ; les lignes de `docs/PLAY.md` sont à `render` et `sim` |
+
+## Ce qui peut partir
+
+Une fois `studio/native` retiré, rien de ce qui reste ne le cherche, sauf ceci :
+
+- `studio/native/luau.cpp` **reste**, tant que la machine Luau en C++ sert de témoin : `tools/build_luau.py` et `studio/proof/make.blood` le lisent. Le mettre ailleurs demande de changer ces deux chemins.
+- `tests/sim/gui/window/` et `film/shot/renderer-source.sh`, `film/desktop/record.py` copient des fichiers de `studio/native` : ils partent avec lui.
+
+Essayé sur une copie, voir « Preuves ».
 
 ## Règles tenues
 
-- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; une carte vide quand un jeu n'en a pas ; le script du personnage ; et les fichiers d'un ajout que l'on annule. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
+- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; une carte vide quand un jeu n'en a pas ; le script du personnage ; les fichiers d'un ajout que l'on annule, et `.studio/desk.json` qui les garde. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait la place dans `build/` quand la main s'arrête (0,7 s), ou à la fermeture.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
@@ -189,7 +212,16 @@ Ici, `x11.blood` parle à l'écran par sa socket et `studio/render` dessine avec
 
 ## Mesures
 
-RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique : 20 ms par image pendant un geste, 118 ms pour l'image fine quand la main s'arrête, 8 ms pour trouver l'objet touché, 56 ms pour tout relire après un changement.
+RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique : 20 ms par image pendant un geste, 118 ms pour l'image fine quand la main s'arrête, 8 ms pour trouver l'objet touché, 56 ms pour tout relire.
+
+Un changement ne refait que ce qu'il touche : ses fichiers sont relus, ses blocs bougent dans la scène déjà là. Un autre modèle, une matière ou un objet sans pareil dans la scène la refont en entier. Par changement, commande `ops` comprise, sans écran :
+
+| Jeu | Avant | Maintenant |
+| --- | --- | --- |
+| RoyaumeMine, 700 objets | 146 ms | 23 ms |
+| 20 000 blocs, un modèle déplacé | 1 426 ms | 135 ms |
+
+Après chaque geste, les essais comparent la fenêtre à une lecture neuve du jeu : objets, ordre, historique, place et couleur de chaque bloc.
 
 En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtuel, en marchant, sautant et tournant la vue (de l'image demandée à l'image envoyée à l'écran) :
 
@@ -209,7 +241,7 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 ## Limites
 
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
-- En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples, pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
+- En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples ; les sons sont nommés, pas entendus, et un son mis en marche par `Playing = true` ne l'est pas ; une caméra penchée sur le côté est montrée droite ; un champ de texte s'écrit par la fin, et pas sur un écran du décor. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
 
 - Linux avec X11, ou Wayland par XWayland. Le langage de Wayland n'est pas écrit : sur un Wayland sans XWayland, la fenêtre le dit et s'arrête. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
 - Compte, avatar, réception et envoi : jamais essayés sur le vrai Roblox. L'ouverture du navigateur (`xdg-open`) non plus, ni le plein écran avec un gestionnaire de fenêtres.
@@ -219,7 +251,9 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 - Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
 - Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
 - La ligne de Blood d'une erreur en marche est retrouvée par les mots de la ligne de Luau. Sans ressemblance suffisante, la ligne de Luau est dite, et rien n'est marqué.
-- Un modèle posé garde sa taille. Dans un jeu reçu de Roblox, un modèle entier ne se tourne pas ; un bloc, oui.
+- Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
+- Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
+- Dans un jeu écrit ici, un bloc n'a ni matière ni transparence : le format `.scene` ne les dit pas. `a-brancher/matiere.patch` les ajoute au format et à `ops` ; la fenêtre les montre alors sans autre changement.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
 - L'historique est une liste à lire : on revient en arrière pas à pas.
 
@@ -248,4 +282,10 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `duo.blood` | le deuxième joueur |
 | `account.blood`, `wardrobe.blood` | qui est là, et ce qu'il porte |
 | `workshop.blood` | modèles, images, films, Git et assistants |
+| `change.blood` | ne refaire que ce qu'un changement touche |
+| `group.blood` | plusieurs objets à la fois |
+| `ties.blood` | cordes, attaches, pivots |
+| `voice.blood` | caméra, champs et sons du jeu joué |
+| `versus.blood` | deux versions côte à côte |
+| `kept.blood` | ce qu'Annuler garde après la fermeture |
 | `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |
