@@ -72,7 +72,7 @@ Roblox lists (`GetTagged`, `GetWaypoints`...) become Blood lists, which start at
 
 ## Accepted, but not as Blood means it
 
-- `/` between two values of Roblox still cuts the decimals, as before: `h.Health / h.MaxHealth` is 0. Write `let now: f64 = h.Health` to keep them. A `Vector3` cannot be divided.
+- `/` between two values of Roblox still cuts the decimals, as before: `h.Health / h.MaxHealth` is 0. A decimal on one side keeps them: `let now: f64 = h.Health`, or `/ 2.0`, which also divides a `Vector3`.
 - A Blood list given to Roblox (`params.FilterDescendantsInstances = [a]`, `FireClient(p, list)`) is sent as it is kept, from zero.
 - `T?` is `nil` or the value; `.Some(x)` and `.None` are ordinary variants.
 
