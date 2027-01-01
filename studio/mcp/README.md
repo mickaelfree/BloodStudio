@@ -21,7 +21,7 @@ Une seule liste, `commands.blood` : chaque ligne nomme son outil dans `registry.
 - `desk` est lancé avec `--image` ; `ways` et `plan usine` avec une petite fiche ; les deux films durent une seconde et demie ;
 - `compat` prend des minutes : il est seulement vu commencer.
 
-Mesuré sur `demandes/cent.txt`, écrit et envoyé avant le premier mot de la liste : la bonne commande est première 89 fois sur 100 au premier essai, 97 après avoir corrigé les mots, et toujours parmi les trois. Dix autres pour `studio kit` et `studio reprise`, écrites avant leurs mots (`nouvelles.txt`) : 10. Sur `demandes/controle.txt`, quarante autres mesurées une seule fois à la fin : 38 et 40. Les deux listes et les mots ont le même auteur : de vraies demandes donneront moins. Ajouter une liste neuve vaut mieux que régler celles-ci.
+Mesuré sur `demandes/cent.txt`, écrit et envoyé avant le premier mot de la liste : la bonne commande est première 89 fois sur 100 au premier essai, 97 après avoir corrigé les mots, et toujours parmi les trois. Dix autres pour `studio kit` et `studio reprise`, écrites avant leurs mots (`nouvelles.txt`) : 10. Sur `demandes/controle.txt`, quarante autres, regardées une fois les mots finis et jamais réglées : 38 et 40. Les deux listes et les mots ont le même auteur : de vraies demandes donneront moins. Ajouter une liste neuve vaut mieux que régler celles-ci.
 
 Un mot que rien ne connaît (« licorne ») propose de le chercher dans le catalogue et dans le jeu.
 
