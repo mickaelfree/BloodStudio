@@ -70,7 +70,7 @@ Actions.count(player, "Eteindre")   Actions.left("Feu")   Actions.again("Feu")
 Actions.give(player, "Tuyau")       Actions.holds(player, "Tuyau")   Actions.drop(player)
 ```
 
-Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.again Feu`. Les attributs du joueur `Fait_Eteindre` et `Fait_Habitant` comptent cette visite ; ils ne sont pas gardés.
+Une quête de `quetes` : `Kind: "gesture", What: "Eteindre"`, ou `What: "Habitant"` pour ce qu'on apporte. Dans `regles` : `quand Actions.on_deliver : …` et `toutes les 2 min : Actions.again Feu`. Les attributs du joueur `Fait_Eteindre` et `Fait_Habitant` comptent cette visite ; ils ne sont pas gardés.
 
 ## Coût
 
