@@ -11,6 +11,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
 | `console` | essayer vite, sans jouer jusque-là : `argent 5000`, `aller Volcan`, `boss Roi`, `vague 10`, `zone toutes` ; F2, les deux sticks ou trois doigts tenus ; un panneau change les réglages des kits pendant le jeu et les écrit pour `studio change` ; seulement pour les responsables de `code/server/ConsoleResponsables.blood` et dans Roblox Studio, les autres ne reçoivent rien ; `Console.add` ou un module `NOMOrdres` en ajoute ; dans une partie : `console Ana vague 10` |
+| `enligne` | changer un prix ou un nombre en ligne sans republier, et comparer deux valeurs entre deux moitiés des joueurs : une liste courte dans `EnligneSettings`, des bornes, et la valeur du fichier quand Roblox se tait ou dit n'importe quoi ; une hausse se lit dix secondes avant de se payer ; `studio enligne MonJeu` les montre et les change |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
 | `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |
@@ -105,6 +106,7 @@ pub fn main() {
 - `echange` ne marche que si la sauvegarde des deux joueurs est chargée : dans Roblox Studio, autoriser l'accès aux DataStore. Il échange la première monnaie seulement. Il écrit directement dans la partie `Pets` de la sauvegarde : si `Pets.List` change de forme, changer aussi `Echange.blood`.
 - `tutoriel` ne se montre pas à un joueur dont la sauvegarde n'est pas chargée.
 - `maps/Evenements.scene` est un exemple, à remplacer.
+- `enligne` : suit en cours de partie ce qu'un kit lit au moment de servir (les prix). Ce qu'un kit a copié au départ ne change qu'au prochain serveur. Un écran se réécrit s'il utilise `Nombres.on_language`, avec le `monnaie` d'aujourd'hui. Deux prix à la fois : seulement dans `boutique` ; ailleurs, un script lit `Enligne.value(joueur, "prix_bottes")`. Le kit ne se sert pas des essais de Roblox (Experiments) : il partage lui-même les joueurs.
 - `mesures` n'envoie rien depuis Roblox Studio : il écrit dans la sortie ce qui partirait. Retirer de `Steps` les étapes que le jeu n'a pas avant la première publication, puis ne plus changer l'ordre. Un joueur venu avant l'ajout du kit n'est pas compté comme nouveau.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
 
