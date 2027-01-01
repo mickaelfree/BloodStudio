@@ -60,9 +60,33 @@ Le script prend [Bloodshot](https://github.com/anomalyco/bloodshot) à la révis
 | `story.blood`, `boxes.blood` | la partie jouée, la marche, les obstacles |
 | `camera.blood`, `body.blood`, `world.blood`, `shoot.blood` | cadrer, habiller, dessiner une prise |
 | `letters.blood`, `edit.blood`, `score.blood` | textes, montage, son |
+| `screen.blood`, `emoji.blood`, `lettres/` | l'écran du joueur : cadres, images, textes en Inter, emoji |
 | `encode.blood` | écrire et relire les vidéos par `bloodstudio-clip` : le seul fichier qui le connaît |
 | `shot.blood`, `bloodshot/` | le montage par Bloodshot |
-| `film_tests.blood` | le vrai programme, d'un plan à un film relu |
+| `film_tests.blood`, `screen_tests.blood` | le vrai programme, d'un plan à un film relu ; l'écran du joueur, paquets abîmés compris |
+
+## Le dessin
+
+Blood seul, sans pango, cairo ni OpenGL : le programme ne lie que la bibliothèque C. Le processeur dessine, sur tous les cœurs. `BLOODSTUDIO_ENGINE=gpu` demande la carte graphique ; les prises d'un moteur ne servent pas à l'autre.
+
+`screen.blood` lit le paquet de `studio/panels`, celui que la fenêtre dessine avec `paint.h`, et prend les contours et le remplissage de `studio/paint`. Un changement dans l'un va dans l'autre. Les différences voulues avec l'ancien dessin :
+
+- les lettres sont posées à leur vraie place ; pango arrondissait chaque largeur au point entier de l'écran du joueur, d'où une ligne parfois coupée un mot plus tôt ou plus tard ;
+- un mot coupé parce qu'il est trop long ne reçoit pas de tiret, comme dans Roblox ;
+- Inter est livrée avec le programme : l'image ne dépend plus des polices de la machine, sauf pour les emoji.
+
+Les emoji viennent de Noto Color Emoji quand la machine l'a, comme avant. Un signe que rien ne dessine (emoji sans cette police, chinois, arabe) devient une case vide, et la réponse le nomme : `"signes_sans_dessin":"U+1F525"`. Un emoji fait de plusieurs (famille, drapeau) est montré en morceaux, et sans sa couleur de peau.
+
+Mesuré sur quatre cœurs, 1er janvier 2027, l'ancien avec la carte simulée par Mesa (llvmpipe), par image d'une prise :
+
+| | avant | maintenant | `gpu` |
+| --- | --- | --- | --- |
+| CoinRush, 1920 x 1080 | 165 ms | 218 ms | GPU1 ms |
+| CoinRush, `--rapide` | 27 ms | 37 ms | GPU2 ms |
+| RoyaumeMine avec sa boutique, 1920 x 1080 | 254 ms | 358 ms | GPU3 ms |
+| la même, `--rapide` | 39 ms | 62 ms | GPU4 ms |
+
+Mesa calcule huit points à la fois, `studio/render` un seul. Une vraie carte n'a pas été essayée.
 
 ## La vidéo
 
