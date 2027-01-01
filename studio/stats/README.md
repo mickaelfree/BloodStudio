@@ -67,6 +67,8 @@ chiffre AverageSessionLengthMinutes 8.5
 
 `games/NOM/studio.versions`, la plus ancienne d'abord : `12 2027-01-10 ce qui change`. Le numéro est celui de Roblox.
 
+Le jour et la note suivent le numéro partout où il est écrit : choix et titre d'une vue, comparaison, ligne d'origine d'un chiffre ou d'un parcours. Dans la page : `version 13 (10/01/2027 : ce qui change)`, la note coupée à 60 signes et entière au survol, `sans note` si personne ne l'a écrite. Dans `tableau.json` : `release`, avec `day` et `note` entière, vide si personne ne l'a écrite ; absent si la version n'est pas dans `studio.versions`.
+
 ### Où les joueurs s'arrêtent
 
 Les étapes sont celles du kit `mesures` : `arrive object gain purchase zone`, et `return` à part (événement `Step_return`), comptée depuis l'entrée. Les noms français et anglais sont reconnus ; une autre étape garde son nom. Pour 100, 80, 40 et 30 joueurs, le passage au premier gain perd 50 %. Zéro au départ : `pas mesurable`. Étape absente : `pas reçu`. Plus de joueurs qu'avant : `incohérent`.
