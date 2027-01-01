@@ -20,16 +20,17 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 ## Où on en est
 
-Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
+Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
 
 À faire, dans l'ordre. Chaque nom est une tâche détaillée dans `swarm/tasks/` :
 
-1. `studio-game` : une fiche donne un jeu entier.
-2. `studio-juge` : le studio joue, note et corrige.
-3. `studio-beaute` : thème, carte, catalogue.
-4. `studio-genres` : cinq genres, prix équilibrés.
-5. `vrai-roblox`, puis `metriques-roblox`.
-6. `films-bloodshot`, puis `studio-usine`.
+1. `studio-game` : fait, dans `studio game` ; reste l'essai avec un petit modèle, à noter dans `swarm/essais/README.md`.
+2. En même temps, chacune sur sa branche `task/ID` : `studio-robot` et `studio-note` (le studio joue, note et corrige), `studio-ecrans` et `studio-find` (écrans, catalogue), `kits-progres` et `kits-social`, `films-bloodshot`, `metriques-roblox`.
+3. Après `studio-game` : `studio-theme` (thèmes et cartes), `studio-balance` (prix équilibrés).
+4. Après les kits : `studio-genres` (cinq genres), puis `studio-usine`.
+5. `vrai-roblox` : avec le propriétaire, sa clé et son oui. Jamais par un agent du swarm.
+
+`build/studio swarm . 7 TACHES,ACTIVES` dit ce qui peut partir.
 
 Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
 

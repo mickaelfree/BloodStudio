@@ -100,11 +100,42 @@ changed() {
   echo "ok   a game made again keeps what its owner changed"
 }
 
+# The plays count the money themselves: a wrong number in the game is seen.
+seen() {
+  local dir="$tmp/seen" out="$tmp/seen.json" what file change
+  "$studio" game "$fiches/RoyaumeMine.fiche" "$dir" >"$out" || stop "seen: studio game" "$out"
+  while IFS='|' read -r what file change; do
+    cp "$dir/code/$file" "$tmp/kept"
+    sed -i "$change" "$dir/code/$file"
+    ! cmp -s "$tmp/kept" "$dir/code/$file" || stop "$what: the change did nothing"
+    if "$studio" play "$dir" >"$out"; then stop "$what: no play saw it"; fi
+    cp "$tmp/kept" "$dir/code/$file"
+  done <<'CHANGES'
+a wrong gain|shared/RecolteSettings.blood|s/Gain: 5,/Gain: 6,/
+a wrong price|shared/BoutiqueSettings.blood|s/Price: 150/Price: 140/
+a tool without effect|shared/RecolteSettings.blood|s/PiocheEnFer: 2, PiocheDOr: 4//
+a zone open for nothing|shared/ZonesSettings.blood|s/Price: 500/Price: 0/
+CHANGES
+  "$studio" play "$dir" >"$out" || stop "seen: the game is not back" "$out"
+  echo "ok   the plays see a wrong gain, a wrong price, a useless tool and a free zone"
+}
+
+# Very hard objects that come back after an hour.
+slow() {
+  local out="$tmp/slow.json"
+  printf 'nom Slow\nmonnaie Or\nzone Pre\nobjet Roc gain 5 coups 1000 retour 3600\nobjet Pic gain 5 coups 1000 retour 3600\narticle Pelle prix 5 force 2\n' >"$tmp/Slow.fiche"
+  "$studio" game "$tmp/Slow.fiche" "$tmp/slow game" >"$out" || stop "slow objects" "$out"
+  grep -q "studio ux '$tmp/slow game'" "$out" || stop "a folder with a space needs quotes" "$out"
+  echo "ok   slow objects, and a folder with a space"
+}
+
 jobs=()
 for name in RoyaumeMine SweetSpace; do made "$name" "$fiches/$name.fiche" & jobs+=($!); done
 made Largest "$tmp/Largest.fiche" & jobs+=($!)
 answers & jobs+=($!)
 changed & jobs+=($!)
+seen & jobs+=($!)
+slow & jobs+=($!)
 bad=0
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 [[ $bad -eq 0 ]] || exit 1

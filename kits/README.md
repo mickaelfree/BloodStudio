@@ -15,6 +15,9 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix et bouton pour y aller |
 | `produits` | achats en Robux et passes |
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent |
+| `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
+| `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
 | `sons` | attaques, armes, pas, interface, pets, pièces, récolte ; muet tant que les numéros sont vides |
@@ -40,6 +43,8 @@ pub fn main() {
 - `sauvegarde` écrit dans ses propres entrées. Elle ne lit pas l'ancienne sauvegarde d'un jeu existant.
 - `produits` prend `ProcessReceipt`, qui n'existe qu'une fois par jeu : `studio add` refuse si un script l'utilise déjà.
 - Les œufs payés en Robux sont fermés aux joueurs pour qui Roblox les interdit. Le simulateur ne sait pas jouer ce refus.
+- La partie `Vagues.play` compte sur les deux places de Slime de la carte d'exemple : ajuster les numéros si on en ajoute.
+- Changer de serveur remet à zéro l'attente d'un coffre du kit `butin`.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
 
 ## Ajouter un kit
