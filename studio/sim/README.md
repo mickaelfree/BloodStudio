@@ -272,8 +272,9 @@ Jeu existant, et jeu neuf qui a une fiche dans `terrain/` : `existing_ground.blo
 
 - **Un seul sol, plusieurs vues.** Le serveur a les cubes ; un joueur qui en change un garde sa copie des morceaux changés, et ce que le serveur écrit y arrive quand même.
 - **Un morceau de 32 × 32 × 32 cubes n'est ouvert que si un pied ou un rayon y va.** La place passe telle quelle dans le programme, ligne `__land`.
-- **Nager.** Dans l'eau profonde, le milieu du corps reste à la surface ; `Swimming`, `FloorMaterial` vaut `Water`. Supposé : il y remonte d'un coup s'il y est posé plus bas.
+- **Nager.** Dans l'eau profonde, le milieu du corps reste à la surface ; `Swimming`, `FloorMaterial` vaut `Water`. `MoveTo` vers un point à plus de 3 studs sous la surface plonge. Supposé : laissé sous l'eau, il remonte seul, à la vitesse de qui nage.
 - **Remplir sous quelqu'un** le soulève ; creuser le fait tomber.
+- **Copier.** `CopyRegion` garde un morceau, `PasteRegion` le remet là ou ailleurs ; toute la carte (`MaxExtents`) se remet en comparant les blocs, sans récrire ceux qui n'ont pas changé. Supposé : le `Max` de la région est compris.
 - **Pour qui dessine**, la ligne `soil` de [`docs/PLAY.md`](../../docs/PLAY.md) dit les cubes changés, et eux seuls.
 
 Coût, en instructions du simulateur (`studio play --count`), sur un sol plat de 512 studs :

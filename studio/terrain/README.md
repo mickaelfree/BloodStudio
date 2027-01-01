@@ -28,17 +28,21 @@ build/studio terrain peindre games/NOM 'creuser 10 20 30 12'  # un geste, gardé
 - **Un jeu reçu de Roblox** garde son sol octet pour octet, même dans un format que personne ne lit ici. `studio terrain peindre` le change sans toucher à `base/Place.rbxl`.
 - **Un sol d'ailleurs** dans un jeu neuf : `studio terrain sortir PLACE.rbxl games/NOM/terrain/Sol.cubes`, puis une fiche de deux lignes, `terrain Sol` et `cubes Sol.cubes`.
 
+- **Un jeu entier depuis une fiche** : la ligne `terrain ile` dans `studio.fiche`, puis `studio game`. Voir `studio/game/README.md`.
+- **Un départ fermé** par des murs ou par la mer est refusé, sauf si la fiche dit `clos oui`.
+
 | Ce que Roblox fait | Ici | La preuve | Ce qui manque |
 | --- | --- | --- | --- |
 | Un personnage marche, grimpe, glisse, tombe et se pose | oui | `sim/ground_tests` : colline, falaise, `MaxSlopeAngle`, trou creusé sous les pieds | un mur commence à 2,75 studs de haut pour un de côté : choisi ici |
-| Il nage | oui, à 11,12 studs par seconde, état `Swimming` | `sim/ground_tests` | il ne plonge pas et ne se noie pas ; une berge à pic ne se monte pas sans sauter |
+| Il nage, et plonge vers ce qui est sous l'eau | oui, à 11,12 studs par seconde, état `Swimming` ; `MoveTo` vers un point à plus de 3 studs sous la surface plonge, et le corps laissé là remonte | `sim/ground_tests`, `desk/walk` | remonter seul, et à cette vitesse, est choisi ici : pas vérifié dans Roblox. Comme dans Roblox, personne ne se noie sans un script ; une berge à pic ne se monte pas sans sauter |
 | Une pièce libre se pose, glisse, roule ; le bois flotte, la pierre coule | oui | `sim/ground_tests` : pile, balle à 900 studs par seconde, large dalle | le sol est pris comme des plaques, une ou quatre par pièce ; pas de plafond de grotte pour une pièce |
 | `Raycast`, `Touched`, `FloorMaterial` | oui ; `IgnoreWater` aussi | `sim/ground_tests` | `Spherecast` et `Blockcast` sont un simple rayon ; `GetPartsInPart` ne rend pas le `Terrain` |
-| `FillBlock` `FillBall` `FillCylinder` `FillWedge` `FillRegion` `ReplaceMaterial` `Clear` `ReadVoxels` `WriteVoxels` `ReadVoxelChannels` `WriteVoxelChannels` `CountCells` `WorldToCell…` | oui | `sim/ground_tests` ; formes comparées à Blood dans `cli/run_tests` | `CopyRegion`, `PasteRegion` ; `SetMaterialColor` se relit mais ne se voit pas |
+| `FillBlock` `FillBall` `FillCylinder` `FillWedge` `FillRegion` `ReplaceMaterial` `Clear` `ReadVoxels` `WriteVoxels` `ReadVoxelChannels` `WriteVoxelChannels` `CopyRegion` `PasteRegion` `CountCells` `WorldToCell…` | oui | `sim/ground_tests` ; formes comparées à Blood dans `cli/run_tests` | le `Max` de `CopyRegion` est pris comme compris dans la région : pas vérifié dans Roblox. `WaterColor` changé par un script ne se voit pas |
 | Ce qu'un joueur creuse seul reste chez lui, ce que le serveur creuse arrive chez tous | oui | `sim/ground_tests`, deux joueurs | |
 | Le sol qui change se voit | oui : `replay`, `film`, `vitrine`, fenêtre | `render`, `jeu/branch_tests` : image avant et après ; images regardées | un nouveau morceau reste en mémoire jusqu'à la fin de la partie |
+| `SetMaterialColor` se voit, `GetMaterialColor` lit les couleurs de la place | oui | `sim/ground_tests`, `render` | |
 | L'éditeur : peindre, creuser, lisser, annuler | oui, dans la fenêtre | `desk/soil_tests` : trois gestes, trois annulations, à l'octet | pas de rond sous la souris |
-| `studio robot` connaît les chemins sur le sol | jusqu'à 512 studs de côté | `jeu/branch_tests` : une pièce au sol est prise, celle du pilier est dite hors d'atteinte | au-delà, il le dit inconnu et ne signale rien d'inaccessible |
+| `studio robot` connaît les chemins sur le sol | oui, autour de ce que le jeu y a posé, sur un sol de n'importe quelle taille | `jeu/branch_tests` : deux sols, 256 et 1536 studs ; une pièce au sol est prise, celle du pilier est dite hors d'atteinte | un jeu étalé sur plus de 630 studs : le robot y marche mais le dit « pas sûr », comme sur des blocs ; au-delà de 4000, rien n'est dit des passages |
 
 Tant que `studio` ne connaît pas ce mot, écrire `build/bloodstudio-terrain` à la place de `build/studio terrain`.
 
