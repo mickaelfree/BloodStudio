@@ -1,6 +1,6 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces cinq genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`. Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces six genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
 ```
 nom MineRush
@@ -30,7 +30,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | Mot | Combien | Réglages |
 | --- | --- | --- |
 | `nom` | 1, obligatoire | le nom du jeu |
-| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course` |
+| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
 | `monnaie` | 1 à 3 | `depart` : 0 à 1000000000, sinon 0. Un seul mot |
@@ -83,6 +83,9 @@ oeuf Œuf prix 100
 | obby | `etape` | 1 à 20 | `gain` ; `epreuve` `sauts`, `lave`, `poutres`, `marches` ou `disparait`, sinon chacune à son tour ; `longueur` 3 à 12, sinon 5 |
 | obby | `arrivee` | 0 ou 1 | `gain` |
 | course | `circuit` | 1 à 6 | `prix`, sauf le premier ; `gain` du bronze, x2 pour l'argent, x3 pour l'or ; `tours` 1 à 10 ; `longueur` d'un tour, 250 à 1000 studs, sinon 300 ; `haies` sinon 4 ; `turbos` sinon 2 ; `couleur` |
+| tir | `partie` | 1 à 3, une par sorte | `gain` du vainqueur, le tiers pour qui a fini ; `sorte` `solo` `equipes` `zone` ; `but` en points, sinon 15, 30, 90 ; `duree` 60 à 1800 s, sinon 300, 360, 360 |
+| tir | `arme` | 0 à 5, une par sorte | `sorte` `precise` `rapide` `proche` `explosive` `rebond` ; `degats` d'un tir, 1 à 200 ; `chargeur` ; sans aucune ligne, les cinq armes du kit |
+| tir | `adversaire` | 0 ou 1 | `gain` d'une élimination ; `nombre` de combattants en tout, joueurs compris, 2 à 12, sinon 4 ; `niveau` `facile` `normal` `difficile` |
 
 - Un coup sans arme enlève 10 de vie, et le kit en accepte 4 par seconde. Le premier ennemi doit tomber avant un joueur sans arme : sinon la fiche est refusée.
 - La première machine ne coûte pas plus que l'argent de départ.
@@ -94,6 +97,17 @@ oeuf Œuf prix 100
 - `chance` compare les animaux d'un œuf : 60 sort six fois plus souvent que 10.
 - Un animal peut être dans deux œufs, avec le même bonus et la même couleur.
 - Un prix doit être dans une monnaie que les joueurs peuvent gagner : `depart` ne suffit pas, car après deux achats il ne reste rien. Le `cadeau` donne la première monnaie. Pour une zone, il faut gagner la monnaie dans une zone d'avant.
+
+## Un jeu de tir
+
+`genre tir` sort le kit `tir` : tout le jeu est l'arène (`Auto: true`), on y est dès l'arrivée, et les parties se suivent. Exemples : `tests/game/DuelDesDocks.fiche` (chacun pour soi) et `NeonTeams.fiche` (deux équipes, puis une zone).
+
+- **L'arène** est une grille de sept sortes de couverts, la même vue des deux bouts : murs, caisses, piliers, balcon à marches. 3 x 5 couverts, 5 x 5 à partir de sept combattants. Un autre `nom` donne une autre arène. `shoot_tests.blood` la parcourt à pied, dans les quatre thèmes : départs, zone et balcons atteints, et un chemin droit entre tous les repères des adversaires.
+- **Ce qui paie** : une élimination, la fin d'une partie, et quelques pièces au sol. Le reste (quêtes, premiers pas) suit, dans `code/server/PremierPas.blood`.
+- **Un article ne donne que `saut`.** Le serveur du kit tient la même vitesse pour tous, et les dégâts viennent des armes.
+- **Refusés avec `avec`**, chacun avec sa raison : `arbre`, `attaques`, `cinematique`, `classement`, `equipes`, `mouvements`.
+- **La souris est prise par la visée** : P la rend pour ouvrir la boutique et les autres écrans.
+- `genre_names()` ne donne pas `tir` : `studio plan` et `studio ways` ne savent pas encore l'écrire. `genre_every()` les donne tous.
 
 ## Deux genres dans un jeu
 
@@ -215,6 +229,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `world.blood` | la carte du simulateur et du combat |
 | `genres.blood` | les genres, leurs mots et leurs lignes |
 | `combat.blood` `tycoon.blood` `obby.blood` `course.blood` | réglages, carte et parties d'un genre |
+| `shoot.blood` `shoot_words.blood` `shoot_world.blood` | le genre `tir` : ses lignes, ses mots et ses armes, son arène |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
 | `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
 | `extras.blood` | quêtes, améliorations, renaissance… d'après la fiche |
