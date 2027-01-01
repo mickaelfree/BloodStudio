@@ -1,4 +1,4 @@
-# Installer Blood Studio : un dossier à copier
+# Installer Blood Studio
 
 [Sommaire](../README.md#toutes-les-pages)
 
