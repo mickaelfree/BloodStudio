@@ -33,6 +33,7 @@ apart+=(
   poids
   prefab
   regles
+  retouches
   rig
   sauve
   tuiles
