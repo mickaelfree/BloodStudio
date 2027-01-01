@@ -23,6 +23,10 @@ extern service Small {
 priv const PATIENCE: i32 = 60
 // Time to draw boards in one picture. The others keep their last look.
 priv const PAINT_NS: u64 = 8000000
+// Each one is also sent to the graphics card, which takes as long as a drawing.
+priv const MOST_PAINTED: u64 = 24
+// Those that only become sharper, because the camera moved, wait for the others.
+priv const MOST_SHARPER: u64 = 6
 // The game answers in less, unless it is lost.
 priv const ANSWER_MS: i32 = 3000
 priv const MOST_PIXELS: f32 = 4096.0
@@ -57,6 +61,7 @@ pub struct Boards {
     scale: f32 = 1.0,
     // The small game of the editor answers.
     small: bool = false,
+    turn: u64 = 0,
     // Pictures drawn, for the tests.
     drawn: u64 = 0,
 }
@@ -157,6 +162,24 @@ priv fn sharpness(h: render.Held, lens: render.Lens, high: f32) -> f32 {
     (h.across.length() * dots / h.wide.max(1.0)).max(h.down.length() * dots / h.high.max(1.0))
 }
 
+// Some of it may be in the picture: its corners are not all on the same side.
+priv fn in_view(h: render.Held, lens: render.Lens, wide: f32, high: f32) -> bool {
+    let tall = lens.half() * 1.1
+    let side = tall * wide / high.max(1.0)
+    let (ahead, right, up) = (lens.forward(), lens.right(), lens.up())
+    let out = [0i32, 0, 0, 0, 0]
+    for p in [h.corner, h.corner.plus(h.across), h.corner.plus(h.down), h.corner.plus(h.across).plus(h.down)] {
+        let (d, x, y) = (p.dot(ahead), p.dot(right), p.dot(up))
+        if d <= 0.0 { out[0] += 1 }
+        if x > side * d { out[1] += 1 }
+        if x < side * -d { out[2] += 1 }
+        if y > tall * d { out[3] += 1 }
+        if y < tall * -d { out[4] += 1 }
+    }
+    for n in out { if n == 4 { return false } }
+    true
+}
+
 /// What to ask to the game before the next picture, one order per line.
 pub fn Boards.look(mut b: Boards, mut w: render.World, lens: render.Lens, wide: i32, high: i32, scale: f32) -> str {
     let out = ""
@@ -168,7 +191,10 @@ pub fn Boards.look(mut b: Boards, mut w: render.World, lens: render.Lens, wide: 
         let above = w.screens[k].face == render.ABOVE
         if changed && above { w.screens[k].size[1] = at.points.x * scale; w.screens[k].size[3] = at.points.y * scale }
         if at.game == 0 { continue }
-        let seen = w.canvas(at.id, lens, wide, high) ?? (0.0, 0.0)
+        let seen = match w.held(w.screens[k], lens, wide.to_f32(), high.to_f32()) {
+            .Some(h) => if in_view(h, lens, wide.to_f32(), high.to_f32()) { (h.wide, h.high) } else { (0.0f32, 0.0f32) },
+            .None => (0.0f32, 0.0f32),
+        }
         let k1 = if above { scale } else { 1.0f32 }
         let now = Two { x: seen.0 / k1, y: seen.1 / k1 }
         if now.x < 1.0 || now.y < 1.0 {
@@ -187,7 +213,7 @@ pub fn Boards.look(mut b: Boards, mut w: render.World, lens: render.Lens, wide: 
         // A board that comes closer is stretched a little, and drawn again only
         // when it shows, or when the camera stops.
         let (x, y) = (now.x / at.asked.x.max(0.001), now.y / at.asked.y.max(0.001))
-        let far_off = x > 1.15 || x < 0.87 || y > 1.15 || y < 0.87
+        let far_off = x > 1.25 || x < 0.8 || y > 1.25 || y < 0.8
         if at.asked.x == 0.0 || far_off || (b.list[i].still >= 2 && !now.near(at.asked)) {
             b.list[i].asked = now
             out.push("canvas\t${at.game}\t${now.x}\t${now.y}\n")
@@ -200,7 +226,13 @@ pub fn Boards.look(mut b: Boards, mut w: render.World, lens: render.Lens, wide: 
 pub fn Boards.paint(mut b: Boards, mut w: render.World, lens: render.Lens, wide: i32, high: i32, folder: str) -> bool needs { Pen, std.sys.Fs, std.sys.Clock } {
     let waits = b.album.load(mut b.sheets, folder)
     let end = std.sys.Clock.now() + PAINT_NS
-    for i in 0u64..b.list.len() {
+    let most = b.drawn + MOST_PAINTED
+    let sharper = 0u64
+    let first = b.turn
+    for n in 0u64..b.list.len() {
+        // Where the last picture stopped, so that each one has its turn.
+        let i = (first + n) % b.list.len()
+        b.turn = i
         let at = b.list[i]
         if at.size.x < 1.0 || at.size.y < 1.0 || at.unseen > 0 { continue }
         let .Some(k) = w.screen_at(at.id) else { continue }
@@ -218,9 +250,13 @@ pub fn Boards.paint(mut b: Boards, mut w: render.World, lens: render.Lens, wide:
         }
         fine = fine.min(MOST_PIXELS / at.size.x).min(MOST_PIXELS / at.size.y)
         let px = ((at.size.x * fine).round().max(1.0).to_i32(), (at.size.y * fine).round().max(1.0).to_i32())
+        if px != had && had.0 > 1 {
+            sharper += 1
+            if sharper > MOST_SHARPER { waits = true; continue }
+        }
         if px != had { b.sheets[i].renew() }
         if !b.sheets[i].dirty() { continue }
-        if std.sys.Clock.now() > end { return true }
+        if std.sys.Clock.now() > end || b.drawn == most { return true }
         let picture = if px == had { std.mem.replace(mut w.screens[k].picture, clear_picture()) } else {
             mesh.Picture { width: px.0.to_u32(), height: px.1.to_u32(), pixels: Vec.filled<u8>(px.0.to_u64() * px.1.to_u64() * 4, 0) }
         }
@@ -330,5 +366,99 @@ pub fn Boards.ask(mut b: Boards, mut w: render.World, orders: str) needs { Small
             let game = std.num.parse_u64(words[1]) ?? continue
             if i < b.list.len() { b.list[i].game = game; b.at.insert(game, i) }
         } else if words[0] != "unboard" { let _ = b.change(mut w, 0, words) }
+    }
+}
+
+priv fn test_board(id: u64, rest: str) -> Vec<str> { "board\t$id\t7\t$rest".split("\t") }
+
+priv fn test_text(board: u64, element: u64, w: i32, text: str, click: i32) -> Vec<str> {
+    "bgui\t$board\t$element\t64\t0\t0\t$w\t200\tbutton\t200\t30\t20\t0\t255\t255\t255\t0\t16\t0\t$click\t$text".split("\t")
+}
+
+test "a board is asked at the size seen, drawn when it changes, and clicked" {
+    let w = render.World.new()
+    w.put(7, render.v3(0.0, 0.0, 0.0), render.Turn.none(), render.v3(4.0, 2.0, 6.0), render.v3(1.0, 1.0, 1.0), 0.0)
+    let b = Boards.new()
+    let lens = render.Lens.new(render.v3(0.0, 0.0, 13.0), 0.0, 0.0)
+    provide { std.sys.Host, Pen } {
+        // On the back of the part, ten studs ahead: two studs on each side.
+        assert b.change(mut w, 7, test_board(1000000004, "2\t0\t0\t1\t0\t1\t400\t200\t0"))
+        assert b.look(mut w, lens, 400, 400, 1.0) == "canvas\t1000000004\t400.0\t200.0\n"
+        assert b.look(mut w, lens, 400, 400, 1.0).is_empty()
+        assert !b.paint(mut w, lens, 400, 400, "/none") && b.drawn == 0
+        assert b.change(mut w, 0, "bsize\t1000000004\t400\t200".split("\t")) && b.change(mut w, 0, test_text(1000000004, 1000000008, 200, "Buy", 1))
+        let _ = b.paint(mut w, lens, 400, 400, "/none")
+        assert b.drawn == 1
+        // 4 studs at 10 studs are 114 points: half of the 400 is enough.
+        let p = w.screens[0].picture.clone()
+        assert p.width == 200 && p.height == 100
+        // Red at the left, nothing at the right.
+        assert p.pixels[(50 * 200 + 2) * 4 + 2] > 150 && p.pixels[(5 * 200 + 150) * 4 + 3] == 0
+        // The same again: nothing is drawn. A new text: once.
+        let _ = b.paint(mut w, lens, 400, 400, "/none")
+        assert b.drawn == 1
+        let _ = b.change(mut w, 0, test_text(1000000004, 1000000008, 200, "Sold", 1))
+        let _ = b.paint(mut w, lens, 400, 400, "/none")
+        assert b.drawn == 2
+        let (id, far, top) = b.pressed(w, lens, 400, 400, 0.45, 0.47)
+        assert id == 1000000008 && (far - 10.0).abs() < 0.1 && !top
+        assert b.pressed(w, lens, 400, 400, 0.6, 0.47).0 == 0 && b.pressed(w, lens, 400, 400, 0.05, 0.05).0 == 0
+        // A badge in front, over everything, hides the button from the click.
+        let _ = b.change(mut w, 7, test_board(1000000020, "-1\t1\t0\t1\t0\t1\t0\t100\t0\t50\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-1"))
+        assert b.look(mut w, lens, 400, 400, 0.5) == "canvas\t1000000020\t100.0\t50.0\n"
+        let _ = b.change(mut w, 0, "bsize\t1000000020\t100\t50".split("\t"))
+        let _ = b.change(mut w, 0, test_text(1000000020, 1000000024, 100, "Top", 1))
+        let _ = b.paint(mut w, lens, 400, 400, "/none")
+        // Half the points of the window, the same size on it.
+        assert w.screens[1].picture.width == 50 && w.screens[1].picture.height == 25
+        let over = b.pressed(w, lens, 400, 400, 0.49, 0.5)
+        assert over.0 == 1000000024 && over.2
+        // It leaves, and another takes its place with nothing of it.
+        let _ = b.change(mut w, 0, ["unboard", "1000000020"])
+        assert b.list.len() == 1 && b.pressed(w, lens, 400, 400, 0.49, 0.5).0 == 1000000008
+        let _ = b.change(mut w, 7, test_board(1000000040, "-1\t1\t0\t1\t0\t1\t0\t100\t0\t50\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-1"))
+        assert w.screens.len() == 2 && w.screens[1].picture.width == 1 && w.screens[1].id == 1000000040
+        let _ = b.look(mut w, lens, 400, 400, 0.5)
+        // At the edge of the picture, then behind the camera for a while: the
+        // game may forget it.
+        assert b.look(mut w, render.Lens.new(render.v3(0.0, 0.0, 13.0), 40.0, 0.0), 400, 400, 0.5).is_empty()
+        assert b.list[0].unseen == 0
+        let back = render.Lens.new(render.v3(0.0, 0.0, 13.0), 180.0, 0.0)
+        let said = ""
+        for _ in 0..PATIENCE + 2 { said.push(b.look(mut w, back, 400, 400, 0.5)) }
+        assert said == "canvas\t1000000004\t0\t0\ncanvas\t1000000040\t0\t0\n"
+    }
+}
+
+test "two hundred boards: each picture does a part of the work, then nothing" {
+    let w = render.World.new()
+    w.put(7, render.v3(0.0, 0.0, 0.0), render.Turn.none(), render.v3(4.0, 2.0, 6.0), render.v3(1.0, 1.0, 1.0), 0.0)
+    let b = Boards.new()
+    let lens = render.Lens.new(render.v3(0.0, 0.0, 30.0), 0.0, 0.0)
+    provide { std.sys.Host, Pen } {
+        for k in 0u64..200 {
+            let id = 1000000000 + k * 8
+            let _ = b.change(mut w, 7, test_board(id, "-1\t0\t0\t1\t0\t1\t4\t0\t2\t0\t0\t${k % 9}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-1"))
+        }
+        let asks = b.look(mut w, lens, 800, 600, 1.0).lines()
+        assert asks.len() == 200
+        let size = asks[0].split("\t")
+        for k in 0u64..200 {
+            let id = 1000000000 + k * 8
+            let _ = b.change(mut w, 0, ["bsize", "$id", size[2].clone(), size[3].clone()])
+            let _ = b.change(mut w, 0, test_text(id, id + 4, 40, "Pet $k", 0))
+        }
+        let turns = 0u64
+        while b.paint(mut w, lens, 800, 600, "/none") {
+            turns += 1
+            assert b.drawn <= (turns + 1) * MOST_PAINTED && turns < 400
+        }
+        assert b.drawn == 200 && turns >= 200 / MOST_PAINTED
+        for _ in 0..5 { assert b.look(mut w, lens, 800, 600, 1.0).is_empty() && !b.paint(mut w, lens, 800, 600, "/none") }
+        assert b.drawn == 200
+        // One text changes: one board is drawn.
+        let _ = b.change(mut w, 0, test_text(1000000800, 1000000804, 40, "Level 2", 0))
+        let _ = b.paint(mut w, lens, 800, 600, "/none")
+        assert b.drawn == 201
     }
 }
