@@ -1,4 +1,4 @@
-# envoi : images, sons, passes et produits sur Roblox, une seule fois
+# envoi : images, sons, modèles, passes et produits sur Roblox, une seule fois
 
 ```sh
 studio envoi JEU                               # ce qui partirait : neuf, changé, déjà là, refusé, payant. Sans clé ni réseau
@@ -10,6 +10,8 @@ studio envoi JEU --copie DOSSIER               # le jeu avec ses numéros, pour 
 ```
 
 La première commande donne la dernière, toute prête. Sans `--yes`, ou si un fichier, un prix ou un mot a changé depuis, rien ne part. Après une coupure, la même commande reprend.
+
+L'accord nomme les fichiers qui partent. Rien ne part à travers un lien : un jeu reçu de quelqu'un pourrait y cacher le chemin d'un fichier à toi. Un `.gltf` ou un `.tga` est lu, son nom ne suffit pas.
 
 `--json` pour une machine. Sorties : 0 tout est là ; 1 arrêté ou pas sûr, relancer la même commande ; 2 quelque chose à corriger.
 
@@ -31,9 +33,25 @@ Trouvé tout seul dans ses réglages, quand la place est vide :
 
 | `images/NOM.png`, `.jpg` ; `sounds/NOM.wav`, `.ogg`, `.mp3` | eux-mêmes : places `image/NOM`, `son/NOM` |
 | `textures/NOM-couleur.png`, `-relief`, `-normale`, `-rugosite`, `-metal` | eux-mêmes : `matiere/NOM-couleur`… |
-| `build/maillage/*.png`, `*.glb` | eux-mêmes : `forme/NOM`, `modeles/NOM` ; un `.mesh` ne s'envoie pas (`usage-assets.md:123`) |
+| les modèles entiers de `models/` | une forme par pièce, `forme/MODÈLE/PIÈCE`, et ses images : voir plus bas |
 
 Un numéro écrit à la main dans les réglages reste. Une image qui ne sert qu'à une passe, un produit, un badge ou la page ne part pas en plus.
+
+## Les modèles entiers
+
+`studio envoi` demande lui-même à [`studio maillage`](../maillage/README.md) les formes et les images du jeu. Roblox n'accepte pas une forme seule (`usage-assets.md:123`) ; il fait un `Model` avec des `MeshPart` d'un `.glb` (`:150`). Donc, pour chaque modèle :
+
+1. les formes sans numéro partent dans un seul GLB, chacune une fois. Une pièce changée : un GLB d'une forme. Le GLB que `sculta` écrit n'est pas envoyé : il ferait repartir toutes les autres ;
+2. ce GLB n'a ni image ni couleur de matière : les images partent seules, telles quelles, donc leur numéro est sûr et deux modèles du même thème les partagent ;
+3. l'opération finie, le modèle reçu est relu (`asset-delivery-api`), puis la forme de chacune de ses pièces ;
+4. chaque forme reçue est reconnue par sa taille, ses triangles, et comment sa peau et son image y sont posées ; entre deux pareilles, par sa place. Le nom et l'ordre ne servent pas. Tous les numéros sont rangés, ou aucun : `fichier u333 Mesh SHA256 NUMÉRO ok` ;
+5. `studio build` met alors les vrais numéros, et les formes quittent la place.
+
+Deux pièces que rien ne distinguerait, pareilles et à la même place, partent dans deux modèles. Si Roblox rend autre chose que ce qui est parti (une pièce en moins, tournée, décalée, ou deux qui se confondent), la réponse le dit, rien n'est rangé et rien ne repart ; `--numero forme/MODÈLE/PIÈCE NUMÉRO` donne le numéro à la main.
+
+Ce qui est parti est noté dans `build/envoi/formes` jusqu'à sa relecture : après une coupure, ou si le modèle n'est pas encore lisible, la même commande reprend, même quand une pièce a changé entre-temps.
+
+Refusé d'avance : plus de 20 000 triangles dans une pièce (`art/modeling/specifications.md:29`), une forme avec des os.
 
 ## studio.envoi, écrit par l'auteur
 
@@ -63,7 +81,7 @@ Roblox ne donne aucun moyen de redemander la même création de fichier. Donc :
 3. avant d'envoyer, la liste des fichiers du créateur est lue : une marque déjà là donne son numéro. Passes, produits et badges sont retrouvés par leur nom exact ;
 4. une réponse perdue et rien dans la liste : « pas sûr ». L'envoi ne repart qu'après dix minutes, si la liste ne le montre toujours pas.
 
-**Limites.** Si la liste de Roblox a plus de dix minutes de retard, un fichier dont la réponse s'est perdue partirait deux fois. Deux machines qui envoient le même fichier au même instant aussi. `--sans-liste` se passe de la liste : ce qu'une autre machine a envoyé sans partager `studio.numeros` repart.
+**Limites.** Si la liste de Roblox a plus de dix minutes de retard, un fichier dont la réponse s'est perdue partirait deux fois. Deux machines qui envoient le même fichier au même instant aussi. Si `build/` est perdu après l'envoi d'un modèle, avant sa relecture, et qu'une de ses pièces change, ses autres formes repartent. `--sans-liste` se passe de la liste : ce qu'une autre machine a envoyé sans partager `studio.numeros` repart.
 
 ## Argent
 
@@ -77,6 +95,7 @@ Trouvée par [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle gar
 | --- | --- |
 | `asset:read`, `asset:write` | fichiers, icône, miniatures |
 | `marketplace.item:read` | la liste des fichiers déjà là |
+| `legacy-asset:manage` | relire un modèle envoyé et ses formes ; sans elle le modèle part, et ses numéros attendent |
 | `game-pass:read`, `game-pass:write` | passes |
 | `developer-product:read`, `developer-product:write` | produits |
 | `badge:read`, `legacy-universe.badge:manage-and-spend-robux`, `legacy-universe.badge:write` | badges |
@@ -91,6 +110,7 @@ Trouvée par [`compte`](../compte/README.md) : `ROBLOX_API_KEY`, sinon celle gar
 | créer, attendre la fin | `cloud/guides/usage-assets.md:215-364` |
 | icône, miniatures | `cloud/guides/experience-icons-and-thumbnails.md:79-151` |
 | fichiers, opérations | `reference/cloud/openapi.json:7560`, `:8882` |
+| relire un fichier | `reference/cloud/openapi.json:7016` |
 | liste des fichiers | `reference/cloud/openapi.json:70198` |
 | passes, produits | `reference/cloud/game-passes-http-service/v1.json`, `reference/cloud/developer-products-api/v1.json` |
 | badges | `reference/cloud/openapi.json:33917`, `:92411`, `:93410` |
@@ -106,6 +126,20 @@ Tout est prouvé contre le faux Roblox de `faux/`, écrit d'après ces pages. Au
 - `expectedPrice: 0` est bien lu comme « gratuit seulement » ;
 - une place qu'on vient de créer peut vendre, et `paymentSourceType` vaut 1 pour une personne, 2 pour un groupe ;
 - un `.rbxm` fait par `studio anim` est accepté (la documentation prévient que non, peut-être).
+
+Pour les modèles, la documentation dit seulement « un `Model` avec un ou plusieurs `MeshPart` ». Le faux Roblox suppose le reste (`faux/modele.blood`). Un seul essai le tranche : un modèle de trois pièces différentes dans un jeu vide, `studio envoi`, puis lire la réponse.
+
+| Supposé | Si c'est faux | Ce que l'essai montre |
+| --- | --- | --- |
+| une forme du GLB donne un `MeshPart`, avec `MeshId` | refus : « 3 formes envoyées, 1 rendues » | le nombre de pièces |
+| la forme n'est ni tournée, ni coupée autrement, ni allégée | refus : « aucune pièce rendue n'est… » avec les tailles et triangles reçus | les deux listes côte à côte |
+| une autre unité change tout le modèle d'un même facteur | accepté : la taille du `MeshPart` du jeu commande | taille de la pièce dans Studio |
+| le milieu de la forme reste au milieu de sa boîte | refus : « décalée » | la réponse |
+| l'image se pose pareil sans matière dans le GLB | refus, ou pièce mal peinte | ouvrir la place dans Studio |
+| la clé relit un modèle juste envoyé, même en examen, en moins de 15 s | « ne se relit pas encore » : relancer | la réponse, et le temps |
+| le fichier de forme reçu est d'une version de 1.00 à 7.00 | reconnu à la taille et à la place seules | `bloodstudio-maillage`, ou la sonde de `studio/mesh` |
+| une forme faite avec un modèle sert dans tout jeu du même créateur | pièce invisible en jeu | jouer la place envoyée en brouillon |
+| la couleur des sommets revient | pièce blanche là où elle était teinte ; rien ne le vérifie | ouvrir la place dans Studio |
 
 ## Face à Asphalt et Mantle
 

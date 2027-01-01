@@ -21,9 +21,10 @@ studio.numeros vient de studio envoi : ne pas l'écrire, le versionner.
 | Où | Écrire |
 | --- | --- |
 | écran `.ui` | `Image epee`, aussi `HoverImage` et `PressedImage` |
-| carte `.scene`, sous une pièce | `affiche quai` ou `affiche quai back` (`front back left right top bottom`, ou `face dos gauche droite dessus dessous`) |
+| carte `.scene`, sous une pièce | `affiche quai` ou `affiche quai dos` (`face dos gauche droite dessus dessous`) ; c'est un mot de [`vivant`](../vivant/README.md), comme `son` |
 | carte, le sol ou un mur | `material planches`, ou `material Wood planches` pour choisir la matière de Roblox en dessous |
-| carte, sur une porte | `son porte` : le script l'appelle par `workspace.Carte.Porte.porte.Play()` |
+| carte, un son qui tourne | `son vagues 30` : en boucle, entendu jusqu'à 30 studs |
+| carte, sur une porte | `son porte unefois` : le script l'appelle par `workspace.Carte.Porte.Son.Play()` |
 | script | `"rbxassetid://epee"` ; `"rbxassetid://son/porte"` quand une image a le même nom |
 | script, sans rien régler | chaque son est aussi dans `SoundService`, à son nom |
 | réglages des kits `sons` (`Files`) et `musique` (`Tracks`, `Places`, `Night`) | `"porte"` seul ; pareil pour les images de `attaques`, `pixel` et `armes` |
@@ -55,7 +56,7 @@ Les lecteurs et les limites sont ceux de [`studio media`](../media/README.md), a
 ## Limites
 
 - Essayé avec un vrai PulseAudio 16 et une sortie fictive, jamais avec PipeWire ni avec de vraies enceintes.
-- Le volume ne baisse pas avec la distance. Un son mis en marche par `Playing = true` ne s'entend pas.
+- Le volume ne baisse pas avec la distance. Un son mis en marche par un script avec `Playing = true` ne s'entend pas ; celui d'une carte (`son vagues 30`) s'entend dans la fenêtre, pas dans le film.
 - Un pas de matière fait 8 studs, comme les recettes de `studio texture` ; une autre taille ne se règle pas encore.
 - Une pièce peinte teinte sa matière, comme dans Roblox ; sans `paint`, la matière garde ses couleurs.
 - `studio theme` ou une fiche refaite peut réécrire une carte : les noms y sont alors à remettre, comme tout ce que l'auteur y avait changé.
@@ -70,4 +71,3 @@ Les lecteurs et les limites sont ceux de [`studio media`](../media/README.md), a
 | `files.blood` | lire et juger les fichiers, une fois tant que leurs octets ne changent pas (`build/contenus.faits`) |
 | `speaker.blood` | mêler les sons, les écrire ou les faire entendre |
 | `main.blood` | la commande, et la table que `studio` lit |
-| `correctifs/` | ce qui change dans les dossiers tenus par d'autres, un fichier par dossier, `forge` après celui de `studio/envoi` |

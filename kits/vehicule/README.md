@@ -28,6 +28,29 @@ Conduite.put(model, place)        // le pose ailleurs, à l'arrêt, avec son con
 - **Avec `mouvements`** : un modèle qui a aussi les `Attachment` `Poignee` et `Marche` est monté et quitté avec le mouvement. Sans elles, on s'assoit d'un coup.
 - Un char : attribut `Spot` à `true`, il tourne sur place. Le jeu garde la tourelle (`Vehicule.goal`, `Vehicule.step`) : la conduite n'écrit que la coque, les roues et le volant.
 
+## Ce qu'un jeu ajoute, sans changer ce kit
+
+Dans un script du jeu (`code/server/`), après `let Conduite = …` comme plus haut. La règle commune est dans [kits/README.md](../README.md#brancher-un-kit-sans-le-modifier).
+
+| Pour… | Écrire |
+| --- | --- |
+| un permis, un ticket, une équipe | `Conduite.add_rule({ player, model => return if player.GetAttribute("Licence") { true } else { "You need a licence" } })`. Demandé à l'entrée, puis deux fois par seconde : qui n'a plus le droit freine et sort |
+| un son de moteur, un phare, un compteur | `Conduite.on_enter({ player, model => … })` ; l'attribut `Pace` du modèle est sa vitesse, lisible aussi chez les joueurs |
+| payer à la distance, une quête « roule 1000 » | `Conduite.on_exit({ player, model, studs => … })` |
+| des dégâts contre un mur | `Conduite.on_crash({ player, model, speed => if speed > 30 { … } })` |
+| une pénalité de chute | `Conduite.on_rescue({ player, model => … })` |
+| un turbo, une pente glissante | `Conduite.boost(model, 1.8, 2)` : 1,8 fois plus vite, deux secondes |
+| un moteur amélioré | `model.SetAttribute("Speed", 80)`, tout de suite, même en route ; de même `Power`, `Brake`, `Turn`… |
+| une panne d'essence | `model.SetAttribute("Speed", 0)` et `Back` à 0 : il roule sur son élan, puis s'arrête |
+| un autre mot pour monter | l'attribut `Enter` du modèle, avant qu'il entre dans la carte |
+| d'autres pédales au doigt | `Screen: false`, puis `VehiculeTouches.press("Ahead", "my button", 1)` dans un script du joueur |
+
+**Avec `course`, ou un autre kit** : deux attributs du joueur, et rien d'autre. `Boost`, écrit par qui accélère (un bloc `Turbo_` de `course`), multiplie la vitesse du véhicule qu'il conduit, et disparaît à la fin. `DriveSpeed`, écrit ici, est la vitesse que son véhicule peut atteindre ; les portes de `course` s'en servent pour savoir qui triche. Sans véhicule, il n'existe pas.
+
+`Conduite.allow = …` marche encore, mais n'a qu'une place : le deuxième script effacerait le premier.
+
+Ce qui manque : des passagers. Un seul joueur par véhicule.
+
 ## Ce que le simulateur ne sait pas dire
 
 - **Ce n'est pas la physique de Roblox.** La coque est ancrée et déplacée par le kit : pas de poids, pas de suspension, pas de tonneau. Elle ne pousse ni caisse, ni joueur, ni autre véhicule : elle s'arrête contre ce qui a une collision, et passe à travers les personnages.
