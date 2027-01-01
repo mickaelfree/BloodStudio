@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// COLLADA 1.4 and 1.5 (.dae), written from the norm of the Khronos group:
+// places, triangles, skins, forms, movements, matters.
+namespace fbx
+
+priv struct Tag { name: str, attrs: Map<str, str>, text: str, kids: Vec<u64> }
+priv struct Dae { all: Vec<Tag>, ids: Map<str, u64>, odd: bool }
+
+priv fn read_tags(d: [u8]) -> Dae fails { Wrong } {
+    let s = xml.Scanner.with_options(xml.Options { max_token_bytes: MOST_BYTES })
+    s.push(d)
+    s.finish()
+    let out = Dae { all: [Tag { name: "", attrs: Map.new<str, str>(), text: "", kids: [] }], ids: Map.new<str, u64>(), odd: false }
+    let open: Vec<u64> = [0]
+    while true {
+        let step = s.next() catch { _ => fail no("it is not a DAE that can be read") }
+        let xml.Step.Token { token } = step else { break }
+        let up = open[open.len() - 1]
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let id = out.all.len()
+                let t = Tag { name: std.text.from_utf8_lossy(token.local(s.buffer())), attrs: Map.new<str, str>(), text: "", kids: [] }
+                let list = token.attrs(s.buffer())
+                while list.next(s.buffer()) is .Some(a) { t.attrs.insert(std.text.from_utf8_lossy(a.local(s.buffer())), a.value(s.buffer())) }
+                if t.attrs.lookup("id") is .Some(name) { out.ids.insert(name, id) }
+                out.all.push(move t)
+                out.all[up].kids.push(id)
+                if token.kind == .StartTag { open.push(id); if open.len() > 1000 { fail no("it is too deep") } }
+            }
+            .EndTag => { if open.len() < 2 { fail no("it closes what it did not open") }; let _ = open.pop() ?? 0 }
+            .Text => { if out.all[up].text == "" { out.all[up].text = xml.decode(token.content(s.buffer())) } else { out.all[up].text.push(xml.decode(token.content(s.buffer()))) } }
+            _ => {}
+        }
+    }
+    if open.len() != 1 { fail no("it is cut") }
+    for k in out.below(0, "authoring_tool") { if out.text(k).contains("Blender") { out.odd = true } }
+    out
+}
+
+fn Dae.kid(d: Dae, of: u64, name: str) -> Option<u64> { for k in d.all[of].kids { if d.all[k].name == name { return .Some(k) } }; .None }
+fn Dae.kids(d: Dae, of: u64, name: str) -> Vec<u64> { [k for k in d.all[of].kids if d.all[k].name == name] }
+fn Dae.attr(d: Dae, of: u64, name: str) -> str { d.all[of].attrs.lookup(name) ?? "" }
+fn Dae.text(d: Dae, of: u64) -> str { d.all[of].text.trim() }
+// Everything below with this name, however deep.
+fn Dae.below(d: Dae, of: u64, name: str) -> Vec<u64> {
+    let (out, todo) = (Vec.new<u64>(), d.all[of].kids.clone())
+    todo.reverse()
+    while !todo.is_empty() {
+        let k = todo.pop() ?? break
+        if d.all[k].name == name { out.push(k) }
+        for i in 0u64..d.all[k].kids.len() { todo.push(d.all[k].kids[d.all[k].kids.len() - 1 - i]) }
+    }
+    out
+}
+// What an address `#name` points to.
+fn Dae.aim(d: Dae, url: str) -> Option<u64> { if url.starts_with("#") { d.ids.lookup(url[1..url.len()].clone()) } else { .None } }
+
+priv fn numbers_of(text: str) -> Vec<f64> fails { Wrong } {
+    let out = Vec.new<f64>()
+    for w in std.text.split_whitespace(text) { let x = std.num.parse_f64(w) catch { _ => fail no("it holds « $w » where a number must be") }; if !x.is_finite() { fail no("it holds a number without end") }; out.push(x) }
+    out
+}
+
+// The numbers of a source and how many go together.
+fn Dae.source(d: Dae, id: u64) -> (Vec<f64>, u64) fails { Wrong } {
+    let list = if d.kid(id, "float_array") is .Some(a) { numbers_of(d.all[a].text)? } else { Vec.new<f64>() }
+    let step = 1u64
+    for a in d.below(id, "accessor") { step = std.num.parse_u64(d.attr(a, "stride")) catch { _ => 1 } }
+    if step == 0 { fail no("a list of numbers has no step") }
+    (list, step)
+}
+fn Dae.names(d: Dae, id: u64) -> Vec<str> { for n in ["Name_array", "IDREF_array"] { if d.kid(id, n) is .Some(a) { return std.text.split_whitespace(d.all[a].text) } }; [] }
+// The source that plays a part.
+fn Dae.part(d: Dae, of: u64, role: str) -> Option<u64> { for i in d.kids(of, "input") { if d.attr(i, "semantic") == role { return d.aim(d.attr(i, "source")) } }; .None }
+
+// --- Shapes ----------------------------------------------------------------
+
+@derive(Copy)
+priv struct Feed { role: u64, at: u64, list: u64 }
+
+// `matter` tells the name of a matter in a shape to its place.
+fn Dae.shape(d: Dae, geo: u64, matter: Map<str, u32>, mut out: Scene) -> Shape fails { Wrong } {
+    let name = d.attr(geo, "name")
+    if name == "" { name = d.attr(geo, "id") }
+    let s = Shape { name }
+    let .Some(m) = d.kid(geo, "mesh") else { out.say("${s.name} is not made of triangles: it is left out"); return s }
+    let (lists, steps) = (Vec.new<Vec<f64>>(), Vec.new<u64>())
+    let seen = Map.new<Same, u32>()
+    let lost = false
+    for k in d.all[m].kids {
+        let kind = d.all[k].name.clone()
+        if kind is "lines" | "linestrips" { lost = true; continue }
+        if !(kind is "triangles" | "polylist" | "polygons" | "trifans" | "tristrips") { continue }
+        // 0 point, 1 normal, 2 place in a picture, 3 the second one, 4 colour.
+        let (feeds, wide, places) = (Vec.new<Feed>(), 1u64, 0u64)
+        for i in d.kids(k, "input") {
+            let at = std.num.parse_u64(d.attr(i, "offset")) catch { _ => 0 }
+            if at > 64 { fail no("${s.name} has too many lists") }
+            wide = std.num.max(wide, at + 1)
+            let .Some(src) = d.aim(d.attr(i, "source")) else { continue }
+            let role = match d.attr(i, "semantic") { "VERTEX" => 0u64, "NORMAL" => 1, "TEXCOORD" => { places += 1; if places == 1 { 2u64 } else if places == 2 { 3 } else { 9 } }, "COLOR" => 4, _ => 9 }
+            if role == 9 { continue }
+            let found = Vec.new<(u64, u64)>()
+            if role == 0 {
+                if d.part(src, "POSITION") is .Some(x) { found.push((0, x)) }
+                if d.part(src, "NORMAL") is .Some(x) { found.push((1, x)) }
+            } else { found.push((role, src)) }
+            for (r, x) in found { let (v, step) = d.source(x)?; feeds.push(Feed { role: r, at, list: lists.len() }); lists.push(move v); steps.push(step) }
+        }
+        let paper = matter.lookup(d.attr(k, "material")) ?? BARE
+        let groups = Vec.new<Vec<u64>>()
+        let counts = if d.kid(k, "vcount") is .Some(v) { [x.to_u64() for x in numbers_of(d.all[v].text)?] } else { Vec.new<u64>() }
+        for p in d.kids(k, "p") {
+            let all = [x.to_u64() for x in numbers_of(d.all[p].text)?]
+            let n = all.len() / wide
+            if kind == "polygons" { groups.push(move all) }
+            else if kind == "trifans" || kind == "tristrips" { for i in 2u64..n { let t = if kind == "trifans" { [0u64, i - 1, i] } else if i % 2 == 0 { [i - 2, i - 1, i] } else { [i - 1, i - 2, i] }; let g = Vec.new<u64>(); for c in t { for j in 0u64..wide { g.push(all[c * wide + j]) } }; groups.push(move g) } }
+            else {
+                let at = 0u64
+                let g = 0u64
+                while at < n {
+                    let size = if kind == "triangles" { 3 } else if g < counts.len() { counts[g] } else { break }
+                    if size > n - at { fail no("${s.name}: a face is cut") }
+                    groups.push(all.view_of()[at * wide..(at + size) * wide].to_vec())
+                    at += size
+                    g += 1
+                }
+            }
+        }
+        for g in groups {
+            let (ring, points) = (Vec.new<u32>(), Vec.new<anim.V>())
+            for c in 0u64..g.len() / wide {
+                let (p, n, uv, uv2, color, first) = (anim.vec(0.0, 0.0, 0.0), [0.0f64, 0.0, 0.0], [0.0f64, 0.0], [0.0f64, 0.0], [1.0f64, 1.0, 1.0, 1.0], 0u64)
+                for f in feeds {
+                    let (i, step) = (g[c * wide + f.at], steps[f.list])
+                    let v = lists[f.list].view_of()
+                    if i >= v.len() / step { fail no("${s.name}: a face names what is not there") }
+                    let a = i * step
+                    match f.role {
+                        0 => { if step < 3 { fail no("${s.name}: its points are not in space") }; p = anim.vec(v[a], v[a + 1], v[a + 2]); first = i }
+                        1 => { for j in 0u64..std.num.min(step, 3) { n[j] = v[a + j] } }
+                        2 => { for j in 0u64..std.num.min(step, 2) { uv[j] = v[a + j] } }
+                        3 => { for j in 0u64..std.num.min(step, 2) { uv2[j] = v[a + j] } }
+                        _ => { for j in 0u64..std.num.min(step, 4) { color[j] = v[a + j] } }
+                    }
+                }
+                points.push(p)
+                let key = Same { a: first, b: two(n[0], n[1]), c: two(n[2], color[0]), d: two(uv[0], uv[1]), e: two(uv2[0], uv2[1]), f: two(color[1], color[2]) }
+                if seen.lookup(key) is .Some(id) { ring.push(id); continue }
+                let id = s.count().to_u32()
+                seen.insert(key, id)
+                ring.push(id)
+                s.first.push(first.to_u32())
+                put3(mut s.points, p)
+                for x in n { s.normals.push(x.to_f32()) }
+                s.uvs.push(uv[0].to_f32()); s.uvs.push((1.0 - uv[1]).to_f32())
+                if places > 1 || !s.uvs2.is_empty() { while s.uvs2.len() < id.to_u64() * 2 { s.uvs2.push(0.0) }; s.uvs2.push(uv2[0].to_f32()); s.uvs2.push((1.0 - uv2[1]).to_f32()) }
+                for x in color { s.colors.push(x.to_f32()) }
+            }
+            for t in triangles_of(points) { for i in t { s.faces.push(ring[i]) }; s.papers.push(paper) }
+        }
+        while !s.uvs2.is_empty() && s.uvs2.len() < s.count() * 2 { s.uvs2.push(0.0) }
+        if s.count() > MOST_POINTS { fail no("${s.name} has more than $MOST_POINTS corners") }
+    }
+    if lost { out.say("${s.name}: its lines are not a surface, they are left out") }
+    let same = true
+    for x in s.colors { if x != 1.0 { same = false; break } }
+    if same { s.colors = [] }
+    if s.mend_normals() { out.say("${s.name} has no normals: they are computed, smooth") }
+    s
+}
+
+// --- Matters ---------------------------------------------------------------
+
+pub fn dae_wants(bytes: [u8]) -> Vec<str> fails { Wrong } {
+    let d = read_tags(bytes)?
+    let out = Vec.new<str>()
+    for i in d.below(0, "image") { let f = d.image_file(i); if f != "" && !out.contains(f) { out.push(f) } }
+    out
+}
+fn Dae.image_file(d: Dae, i: u64) -> str {
+    for k in d.below(i, "init_from") { let t = d.text(k); if t != "" { return last_name(plain_uri(t)) }; for r in d.kids(k, "ref") { return last_name(plain_uri(d.text(r))) } }
+    ""
+}
+
+// The picture behind a name: sampler, surface, image.
+fn Dae.picture(d: Dae, effect: u64, name: str) -> Option<u64> {
+    let at = name.clone()
+    for _ in 0u64..3 {
+        if d.ids.lookup(at) is .Some(i) { if d.all[i].name == "image" { return .Some(i) } }
+        let found = false
+        for p in d.below(effect, "newparam") {
+            if d.attr(p, "sid") != at { continue }
+            for word in ["source", "init_from"] { for k in d.below(p, word) { if !found && d.text(k) != "" { at = d.text(k); found = true } } }
+            for k in d.below(p, "instance_image") { if d.aim(d.attr(k, "url")) is .Some(i) { return .Some(i) } }
+        }
+        if !found { return .None }
+    }
+    if d.ids.lookup(at) is .Some(i) { if d.all[i].name == "image" { return .Some(i) } }
+    .None
+}
+
+fn Dae.paper(d: Dae, id: u64, mut out: Scene, files: Map<str, Vec<u8>>) -> Paper fails { Wrong } {
+    let p = Paper { name: if d.attr(id, "name") != "" { d.attr(id, "name") } else { d.attr(id, "id") }, tint: [0.8, 0.8, 0.8, 1.0], rough: 0.6 }
+    let .Some(i) = d.kid(id, "instance_effect") else { return p }
+    let .Some(e) = d.aim(d.attr(i, "url")) else { return p }
+    for kind in ["phong", "lambert", "blinn", "constant"] { for k in d.below(e, kind) {
+        for (word, glow) in [("diffuse", false), ("emission", true)] { if d.kid(k, word) is .Some(x) {
+            if d.kid(x, "color") is .Some(c) { let v = numbers_of(d.all[c].text)?; if v.len() >= 3 { if glow { p.shine = [v[0], v[1], v[2]] } else { p.tint = [v[0], v[1], v[2], if v.len() > 3 { v[3] } else { 1.0 }] } } }
+            if d.kid(x, "texture") is .Some(t) { if d.picture(e, d.attr(t, "texture")) is .Some(image) {
+                let sheet = out.sheet_of(d.image_file(image), files)
+                if sheet != NOBODY { if glow { p.glow.sheet = sheet; p.shine = [1.0, 1.0, 1.0] } else { p.color.sheet = sheet; p.tint = [1.0, 1.0, 1.0, 1.0] } }
+            } }
+        } }
+        if d.kid(k, "transparency") is .Some(x) { if d.kid(x, "float") is .Some(f) { let v = numbers_of(d.all[f].text)?; if v.len() == 1 { if v[0] > 0.0 && v[0] < 1.0 { p.tint[3] = v[0]; p.mode = "BLEND" } } } }
+    } }
+    p
+}
+
+// --- Places ----------------------------------------------------------------
+
+// Rows of a matrix, as the norm writes them.
+priv fn rows(v: [f64], at: u64) -> M { M { x: anim.vec(v[at], v[at + 4], v[at + 8]), y: anim.vec(v[at + 1], v[at + 5], v[at + 9]), z: anim.vec(v[at + 2], v[at + 6], v[at + 10]), at: anim.vec(v[at + 3], v[at + 7], v[at + 11]) } }
+
+// What one step of a place does.
+@derive(Copy, Eq)
+priv enum Move { Whole, Shift, Spin, Stretch }
+priv struct Gait { what: Move, sid: str, v: Vec<f64> }
+
+fn Dae.steps_of(d: Dae, node: u64) -> Vec<Gait> fails { Wrong } {
+    let out = Vec.new<Gait>()
+    for k in d.all[node].kids {
+        let (what, n) = match d.all[k].name { "matrix" => (Move.Whole, 16u64), "translate" => (Move.Shift, 3u64), "rotate" => (Move.Spin, 4u64), "scale" => (Move.Stretch, 3u64), _ => continue }
+        let v = numbers_of(d.all[k].text)?
+        if v.len() != n { fail no("${d.attr(node, "name")} has a place that is cut") }
+        out.push(Gait { what, sid: d.attr(k, "sid"), v: move v })
+    }
+    // Blender 4 writes its size first and its place last, which the norm reads
+    // the other way round. Nobody else does: put them where they are meant.
+    let n = out.len()
+    if d.odd && n > 2 { if out[0].what == .Stretch && out[n - 1].what == .Shift {
+        let inner = [out[i].clone() for i in 1u64..n - 1]
+        let all = Vec.new<Gait>()
+        all.push(out[n - 1].clone())
+        for g in inner { all.push(g.clone()) }
+        all.push(out[0].clone())
+        return all
+    } }
+    out
+}
+priv fn place_by(steps: [Gait]) -> M {
+    let m = same_place()
+    for s in steps {
+        let one = stand()
+        match s.what {
+            .Whole => { m = m.after(rows(s.v, 0)); continue }
+            .Shift => { one.at = anim.vec(s.v[0], s.v[1], s.v[2]) }
+            .Spin => { if s.v[0] * s.v[0] + s.v[1] * s.v[1] + s.v[2] * s.v[2] > 0.0 { one.turn = anim.about(anim.vec(s.v[0], s.v[1], s.v[2]), s.v[3]) } }
+            .Stretch => { one.size = anim.vec(s.v[0], s.v[1], s.v[2]) }
+        }
+        m = m.after(one.matrix())
+    }
+    m
+}
+
+pub fn read_dae(bytes: [u8], files: Map<str, Vec<u8>>) -> Scene fails { Wrong } {
+    if bytes.len() > MOST_BYTES { fail no("it is larger than ${MOST_BYTES / 1048576} MiB") }
+    let d = read_tags(bytes)?
+    let .Some(root) = d.kid(0, "COLLADA") else { fail no("it is not a DAE") }
+    let out = Scene { kind: "DAE" }
+    let (unit, up) = (1.0f64, "Y_UP")
+    if d.kid(root, "asset") is .Some(a) {
+        if d.kid(a, "unit") is .Some(u) { unit = std.num.parse_f64(d.attr(u, "meter")) catch { _ => 1.0 }; if !(unit > 0.0 && unit.is_finite()) { unit = 1.0 } }
+        if d.kid(a, "up_axis") is .Some(u) { up = d.text(u) } else { out.say("the file does not say which way is up: Y is supposed") }
+    }
+    let paper_of = Map.new<u64, u64>()
+    for l in d.kids(root, "library_materials") { for m in d.kids(l, "material") { let p = d.paper(m, mut out, files)?; paper_of.insert(m, out.papers.len()); out.papers.push(move p) } }
+    // The objects, holders first.
+    let .Some(top) = d.scene_of(root) else { fail no("it has no scene") }
+    let (todo, tag_of, steps) = (Vec.new<(u64, u64)>(), Vec.new<u64>(), Vec.new<Vec<Gait>>())
+    for k in d.kids(top, "node") { todo.push((k, NOBODY)) }
+    todo.reverse()
+    while !todo.is_empty() {
+        let (k, holder) = todo.pop() ?? break
+        if out.nodes.len() > 100000 { fail no("it has too many objects") }
+        let i = out.nodes.len()
+        let own = d.steps_of(k)?
+        let m = place_by(own)
+        let name = d.attr(k, "name")
+        if name == "" { name = d.attr(k, "id") }
+        if name == "" { name = "Object$i" }
+        let rest = m.stand()
+        if rest.matrix().apart(m) > 1.0e-4 * (1.0 + m.x.length() + m.y.length() + m.z.length()) { out.say("$name leans: a place, a turn and a size cannot say it whole") }
+        out.nodes.push(Node { name, holder, rest, bone: d.attr(k, "type") == "JOINT" })
+        tag_of.push(k)
+        steps.push(move own)
+        let held = d.kids(k, "node")
+        for r in d.kids(k, "instance_node") { if d.aim(d.attr(r, "url")) is .Some(x) { held.push(x) } }
+        for j in 0u64..held.len() { todo.push((held[held.len() - 1 - j], i)) }
+    }
+    for i in 0u64..tag_of.len() {
+        let all = d.kids(tag_of[i], "instance_geometry")
+        for c in d.kids(tag_of[i], "instance_controller") { all.push(c) }
+        for nth in 0u64..all.len() { d.dress(all[nth], i, nth, tag_of, paper_of, mut out)? }
+    }
+    d.movements(root, tag_of, steps, mut out)?
+    let all = move out
+    let world = if up == "Z_UP" { risen() } else if up == "X_UP" { M { x: anim.vec(0.0, 1.0, 0.0), y: anim.vec(-1.0, 0.0, 0.0), z: anim.vec(0.0, 0.0, 1.0), at: anim.vec(0.0, 0.0, 0.0) } } else { same_place() }
+    let sized = M { x: anim.vec(unit, 0.0, 0.0), y: anim.vec(0.0, unit, 0.0), z: anim.vec(0.0, 0.0, unit), at: anim.vec(0.0, 0.0, 0.0) }
+    all.turn_world(sized.after(world))
+    all.ordered()?
+    all.mark_bones()
+    all.sound()?
+    all
+}
+
+fn Dae.scene_of(d: Dae, root: u64) -> Option<u64> {
+    for s in d.kids(root, "scene") { for i in d.kids(s, "instance_visual_scene") { if d.aim(d.attr(i, "url")) is .Some(x) { return .Some(x) } } }
+    for l in d.kids(root, "library_visual_scenes") { for v in d.kids(l, "visual_scene") { return .Some(v) } }
+    .None
+}
+
+// The shape, the skin and the forms of an object. A second shape gets an object
+// of its own below it.
+fn Dae.dress(d: Dae, use: u64, node: u64, nth: u64, tag_of: [u64], paper_of: Map<u64, u64>, mut out: Scene) fails { Wrong } {
+    let to = node
+    if nth > 0 { to = out.nodes.len(); let one = Node { name: "${out.nodes[node].name}_${nth + 1}", holder: node, rest: stand() }; out.nodes.push(move one) }
+    let matter = Map.new<str, u32>()
+    for m in d.below(use, "instance_material") { if d.aim(d.attr(m, "target")) is .Some(x) { if paper_of.lookup(x) is .Some(p) { matter.insert(d.attr(m, "symbol"), p.to_u32()) } } }
+    let .Some(at) = d.aim(d.attr(use, "url")) else { out.say("${out.nodes[node].name} uses a shape from another file: it is left out"); return }
+    let (skin, morph) = (Option<u64>.None, Option<u64>.None)
+    for _ in 0u64..4 {
+        if d.all[at].name != "controller" { break }
+        let inner = d.kid(at, "skin")
+        if inner is .Some(x) { skin = .Some(x) } else { inner = d.kid(at, "morph"); if inner is .Some(x) { morph = .Some(x) } }
+        let .Some(x) = inner else { return }
+        at = d.aim(d.attr(x, "source")) ?? return
+    }
+    let s = d.shape(at, matter, mut out)?
+    if s.faces.is_empty() { return }
+    if morph is .Some(x) { if d.kid(x, "targets") is .Some(t) {
+        let names = if d.part(t, "MORPH_TARGET") is .Some(n) { d.names(n) } else { [] }
+        let shares = if d.part(t, "MORPH_WEIGHT") is .Some(n) { d.source(n)?.0 } else { [] }
+        for i in 0u64..names.len() {
+            let g = d.ids.lookup(names[i]) ?? continue
+            let other = d.shape(g, Map.new<str, u32>(), mut out)?
+            // The same corners, cut the same way, or nothing can be said of them.
+            let place = Map.new<u32, u64>()
+            for k in 0u64..other.first.len() { place.insert(other.first[k], k) }
+            let form = Target { name: other.name.clone(), points: [], normals: [] }
+            for k in 0u64..s.count() { put3(mut form.points, if place.lookup(s.first[k]) is .Some(o) { other.point(o).minus(s.point(k)) } else { anim.vec(0.0, 0.0, 0.0) }) }
+            s.targets.push(move form)
+            out.nodes[to].forms.push(if i < shares.len() { shares[i] } else { 0.0 })
+        }
+        if d.attr(x, "method") == "RELATIVE" { out.say("${s.name}: forms said as differences are read as whole shapes") }
+    } }
+    if skin is .Some(k) { d.hang_on(k, use, to, tag_of, mut s, mut out)? }
+    out.nodes[to].shape = out.shapes.len()
+    out.shapes.push(move s)
+}
+
+fn Dae.hang_on(d: Dae, k: u64, use: u64, node: u64, tag_of: [u64], mut s: Shape, mut out: Scene) fails { Wrong } {
+    let (.Some(j), .Some(v)) = (d.kid(k, "joints"), d.kid(k, "vertex_weights")) else { return }
+    let names = if d.part(j, "JOINT") is .Some(x) { d.names(x) } else { [] }
+    let binds = if d.part(j, "INV_BIND_MATRIX") is .Some(x) { d.source(x)?.0 } else { [] }
+    let shares = if d.part(v, "WEIGHT") is .Some(x) { d.source(x)?.0 } else { [] }
+    if binds.len() < names.len() * 16 { fail no("the skeleton of ${s.name} is cut") }
+    // The shape was moved before its bones took it.
+    let before = same_place()
+    if d.kid(k, "bind_shape_matrix") is .Some(b) { let m = numbers_of(d.all[b].text)?; if m.len() == 16 { before = rows(m, 0) } }
+    let tops = [d.aim(d.text(x)) ?? 0 for x in d.kids(use, "skeleton")]
+    let skin = Skin { name: s.name.clone(), bones: [], binds: [] }
+    for i in 0u64..names.len() {
+        let found = NOBODY
+        // By its short name below the skeleton first, then by its full one.
+        for top in tops { if d.attr(top, "sid") == names[i] { found = top }; for x in d.below(top, "node") { if found == NOBODY && d.attr(x, "sid") == names[i] { found = x } } }
+        if found == NOBODY { for t in tag_of { if d.attr(t, "sid") == names[i] || d.attr(t, "id") == names[i] || d.attr(t, "name") == names[i] { found = t; break } } }
+        let bone = NOBODY
+        for n in 0u64..tag_of.len() { if tag_of[n] == found { bone = n; break } }
+        if bone == NOBODY { fail no("${s.name} hangs on the bone ${names[i]}, which is not there") }
+        skin.bones.push(bone)
+        skin.binds.push(rows(binds, i * 16).after(before))
+    }
+    let (at_joint, at_share, wide) = (0u64, 1u64, 1u64)
+    for i in d.kids(v, "input") { let o = std.num.parse_u64(d.attr(i, "offset")) catch { _ => 0 }; wide = std.num.max(wide, o + 1); if d.attr(i, "semantic") == "JOINT" { at_joint = o } else if d.attr(i, "semantic") == "WEIGHT" { at_share = o } }
+    let counts = if d.kid(v, "vcount") is .Some(x) { numbers_of(d.all[x].text)? } else { [] }
+    let list = if d.kid(v, "v") is .Some(x) { numbers_of(d.all[x].text)? } else { [] }
+    let (held, at) = (Vec.new<Vec<(u32, f64)>>(), 0u64)
+    for c in counts {
+        let one = Vec.new<(u32, f64)>()
+        for _ in 0u64..c.to_u64() {
+            if at + wide > list.len() { fail no("the weights of ${s.name} are cut") }
+            let (b, w) = (list[at + at_joint], list[at + at_share].to_u64())
+            at += wide
+            if b < 0.0 { continue }
+            if b.to_u64() >= names.len() || w >= shares.len() { fail no("the weights of ${s.name} name what is not there") }
+            if shares[w] > 0.0 { one.push((b.to_u32(), shares[w])) }
+        }
+        held.push(move one)
+    }
+    hold_points(mut s, held)
+    out.nodes[node].skin = out.skins.len()
+    out.skins.push(move skin)
+}
+
+// --- Movements -------------------------------------------------------------
+
+fn Dae.movements(d: Dae, root: u64, tag_of: [u64], steps: Vec<Vec<Gait>>, mut out: Scene) fails { Wrong } {
+    // Every channel by the object it moves: which step, which of its numbers.
+    let m = Motion { name: "Movement", length: 0.0, tracks: [] }
+    let found = [Vec.new<(u64, u64, u64)>() for _ in tag_of]
+    let samplers = Vec.new<(Vec<f64>, Vec<f64>, u64, bool)>()
+    for l in d.kids(root, "library_animations") {
+        for a in d.kids(l, "animation") { if d.attr(a, "name") != "" && m.name == "Movement" { m.name = d.attr(a, "name") } }
+        for c in d.below(l, "channel") {
+            let (to, .Some(s)) = (d.attr(c, "target"), d.aim(d.attr(c, "source"))) else { continue }
+            let cut = to.find("/") ?? continue
+            let (who, path) = (to[0..cut].clone(), to[cut + 1..to.len()].clone())
+            let .Some(tag) = d.ids.lookup(who) else { continue }
+            let node = NOBODY
+            for n in 0u64..tag_of.len() { if tag_of[n] == tag { node = n; break } }
+            if node == NOBODY { continue }
+            // `rotateX.ANGLE`, `transform`, `location.X`, `matrix(3)(0)`.
+            let dot = path.find(".") ?? path.len()
+            let edge = std.num.min(dot, path.find("(") ?? path.len())
+            let (sid, part) = (path[0..edge].clone(), path[(if edge == dot && edge < path.len() { edge + 1 } else { edge })..path.len()].clone())
+            let step = NOBODY
+            for k in 0u64..steps[node].len() { if steps[node][k].sid == sid { step = k; break } }
+            if step == NOBODY { out.say("a movement changes $path of ${out.nodes[node].name}, which is not its place: that part is left out"); continue }
+            let which = match part { "" => NOBODY, "X" | "(0)" => 0, "Y" | "(1)" => 1, "Z" | "(2)" => 2, "ANGLE" | "(3)" => 3, _ => { let n = std.text.split_whitespace(part.replace("(", " ").replace(")", " ")); if n.len() == 2 { (std.num.parse_u64(n[1]) catch { _ => 0 }) * 4 + (std.num.parse_u64(n[0]) catch { _ => 0 }) } else { continue } } }
+            let (.Some(i), .Some(o)) = (d.part(s, "INPUT"), d.part(s, "OUTPUT")) else { continue }
+            let (times, values) = (d.source(i)?.0, d.source(o)?)
+            let holds = false
+            if d.part(s, "INTERPOLATION") is .Some(x) { for w in d.names(x) { if w == "STEP" { holds = true } else if w != "LINEAR" { out.say("curves of a movement are read as straight lines between their keys") } } }
+            let wide = if which == NOBODY { steps[node][step].v.len() } else { 1 }
+            if times.is_empty() || values.1 != wide || values.0.len() != times.len() * wide || which != NOBODY && which >= steps[node][step].v.len() { continue }
+            for k in 1u64..times.len() { if times[k] <= times[k - 1] { fail no("a movement goes back in time") } }
+            m.length = m.length.max(times[times.len() - 1])
+            found[node].push((step, which, samplers.len()))
+            samplers.push((move times, values.0.clone(), wide, holds))
+        }
+    }
+    for i in 0u64..tag_of.len() {
+        if found[i].is_empty() { continue }
+        let keys = Vec.new<f64>()
+        for f in found[i] { for t in samplers[f.2].0 { keys.push(t.max(0.0)) } }
+        // Turns said by angles go more than half a turn: read them often.
+        let spins = false
+        for f in found[i] { if steps[i][f.0].what == .Spin { spins = true } }
+        let times = clock(move keys, 0.0, m.length, 30.0, spins, false)
+        let (a, b, c, last) = (Vec.new<f64>(), Vec.new<f64>(), Vec.new<f64>(), out.nodes[i].rest.turn)
+        for t in times {
+            let now = steps[i].clone()
+            for f in found[i] {
+                let s = samplers[f.2].clone()
+                let one = Track { node: i, what: .At, way: if s.3 { .Step } else { .Straight }, wide: s.2, times: s.0.clone(), values: s.1.clone() }
+                let v = if now[f.0].what == .Whole && f.1 == NOBODY { matrix_between(s.0, s.1, t, s.3) } else { one.at(t) }
+                if f.1 == NOBODY { now[f.0].v = move v } else { now[f.0].v[f.1] = v[0] }
+            }
+            let p = place_by(now).stand()
+            let q = p.turn
+            if q.w * last.w + q.x * last.x + q.y * last.y + q.z * last.z < 0.0 { q = anim.Q { w: -q.w, x: -q.x, y: -q.y, z: -q.z } }
+            last = q
+            for n in [p.at.x, p.at.y, p.at.z] { a.push(n) }
+            for n in [q.x, q.y, q.z, q.w] { b.push(n) }
+            for n in [p.size.x, p.size.y, p.size.z] { c.push(n) }
+        }
+        m.tracks.push(Track { node: i, what: .At, way: .Straight, wide: 3, times: times.clone(), values: move a })
+        m.tracks.push(Track { node: i, what: .Turn, way: .Straight, wide: 4, times: times.clone(), values: move b })
+        m.tracks.push(Track { node: i, what: .Size, way: .Straight, wide: 3, times: move times, values: move c })
+    }
+    if !m.tracks.is_empty() { out.motions.push(move m) }
+}
+
+// Between two matrices: the place and the size go straight, the turn turns.
+priv fn matrix_between(times: [f64], values: [f64], t: f64, holds: bool) -> Vec<f64> {
+    let n = times.len()
+    let low = 0u64
+    while low + 1 < n && times[low + 1] <= t { low += 1 }
+    if low + 1 >= n || holds || t <= times[0] { return values[low * 16..low * 16 + 16].to_vec() }
+    let k = (t - times[low]) / (times[low + 1] - times[low])
+    let (a, b) = (rows(values, low * 16).stand(), rows(values, low * 16 + 16).stand())
+    let m = Stand { at: a.at.mix(b.at, k), turn: a.turn.mix(b.turn, k), size: a.size.mix(b.size, k) }.matrix()
+    [m.x.x, m.y.x, m.z.x, m.at.x, m.x.y, m.y.y, m.z.y, m.at.y, m.x.z, m.y.z, m.z.z, m.at.z, 0.0, 0.0, 0.0, 1.0]
+}
