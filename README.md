@@ -75,6 +75,7 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 | savoir ce qui marche, et ce qui a été mesuré | [COMPATIBILITE](docs/COMPATIBILITE.md), [PERFORMANCE](docs/PERFORMANCE.md) |
 | savoir ce qui vient d'ailleurs | [PORTING](docs/PORTING.md), [UPSTREAM](docs/UPSTREAM.md), [NOTICE](NOTICE.md) |
 | la fenêtre d'avant, et son téléchargement | [DESKTOP](docs/DESKTOP.md) |
+| savoir ce qui manque, et le faire chercher | [MANQUES](docs/MANQUES.md), [PROMPT-RECHERCHE](docs/PROMPT-RECHERCHE.md) |
 | continuer le projet | [REPRISE](docs/REPRISE.md), [CAHIER-DES-CHARGES](docs/CAHIER-DES-CHARGES.md), [le swarm](swarm/README.md) |
 
 ## À savoir

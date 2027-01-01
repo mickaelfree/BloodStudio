@@ -42,7 +42,7 @@ Un essai disait « fermé » dès qu'**une** de ses lignes manquait. E5 en a deu
 - `ouvert en partie, 1 sur 2` quand il en reste ;
 - `pas joué`, et un code d'erreur, quand une phrase manque. Sans `build/studio`, l'outil le dit au lieu de se taire.
 
-Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E8, E11, E16 et E19 fermés ; E5 ouvert en partie ; E12 à E15, E17 et E18 ouverts.
+Rejoués ainsi : E1, E2, E3, E4, E7, E9, E10, E8, E11, E16, E17 et E19 fermés ; E5 ouvert en partie ; E12 à E15 et E18 ouverts.
 
 ## Les idées neuves
 
