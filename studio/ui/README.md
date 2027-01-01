@@ -19,9 +19,11 @@ ui JumpHud {
 }
 ```
 
-`Size` and `Position` take Roblox `UDim2` values: `scaleX offsetX scaleY offsetY`. Roots must be `ScreenGui`, `SurfaceGui` or `BillboardGui`. Supported children are `Frame`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `ScrollingFrame`, `CanvasGroup`, `UIListLayout`, `UIGridLayout`, `UIPadding`, `UICorner`, `UIStroke`, `UIGradient`, `UIScale`, `UIFlexItem`, `UITextSizeConstraint`, `UISizeConstraint` and `UIAspectRatioConstraint`.
+`Size` and `Position` take Roblox `UDim2` values: `scaleX offsetX scaleY offsetY`. Roots must be `ScreenGui`, `SurfaceGui` or `BillboardGui`. Supported children are `Frame`, `TextLabel`, `TextButton`, `ImageLabel`, `ImageButton`, `ScrollingFrame`, `CanvasGroup`, `TextBox`, `UIListLayout`, `UIGridLayout`, `UIPadding`, `UICorner`, `UIStroke`, `UIGradient`, `UIScale`, `UIFlexItem`, `UITextSizeConstraint`, `UISizeConstraint` and `UIAspectRatioConstraint`.
 
 `Rotation`, `ZIndex`, `RichText`, `TextScaled`, `ScaleType Slice` with `SliceCenter left top right bottom`, and gradients of several colours and transparencies are kept the same in the preview, RBXLX and RBXM.
+
+Written only when a screen says them, and not drawn by the preview: `SelectionGroup`, `SelectionBehaviorUp`/`Down`/`Left`/`Right` (`Escape`, `Stop`), `Interactable`, `SizeConstraint`, `TextStroke…`, `LineHeight`, `MaxVisibleGraphemes`, `PlaceholderText`, `ClearTextOnFocus`, `HoverImage`, `PressedImage`, `CanvasPosition`, `ScrollingEnabled`, `ElasticBehavior`, `ScreenInsets`, the sizes and lights of `SurfaceGui` and `BillboardGui`, `StartCorner`, and the rest of the list in `extras.blood`. What points to another object (`NextSelectionUp`, `Adornee`) is not written here.
 
 ### Short ways
 
