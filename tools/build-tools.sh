@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build
 all=$#
-[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git pret fautes lignes arret rojo perso effets vitrine niveau armes objets kit code
+[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay render_cli desk variant compat texture world lang plugin pack ways plan api git pret fautes lignes essai arret rojo perso effets vitrine niveau armes objets kit code
 # The tools of the repository itself: a package apart, that `studio pack` does not take.
 if [[ $all -eq 0 && -d ../tools/outils ]]; then set -- "$@" outils; fi
 # `theme`, `lang`, `api`, `film`, `armes` and `lignes` are also parts of other commands: their programs are packages of their own.

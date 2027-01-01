@@ -15,4 +15,6 @@ b.places(text); b.spot(place, message)     // les scripts nommés ; un seul endr
 
 Un point d'arrêt fait le chemin inverse : chercher dans `t.lines` la première ligne du Luau dont la valeur est celle du Blood, ou la suivante.
 
+Un jeu reçu garde le Luau de son auteur : `lignes.with_base(files, base/Place.rbxl)` le lit, pour chaque script que personne n'a changé depuis.
+
 Le Luau produit est relu et ses nœuds marchent avec ceux du Blood : rien n'est ajouté au jeu, et la table ne se fait que si une erreur est montrée. L'épreuve la fait pour tous les scripts des kits et des jeux.
