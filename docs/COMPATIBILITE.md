@@ -122,6 +122,7 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 - **Lire** : Partielle. Ceux de nos écrans, pas ceux de Roblox Studio.
   - passe : `compat.one screen gives the same objects in rbxm, rbxmx and rbxlx`
   - écart « entete » : La première ligne de tout fichier XML de Roblox Studio est refusée
+  - écart « meta » : Les lignes `<Meta>` de Roblox Studio sont refusées
   - écart « types » : Dix-sept types de propriété de Roblox Studio sont refusés en XML
   - écart « infini » : Les nombres infinis sont refusés en XML
   - écart « rect » : Le lecteur XML refuse `Rect2D`
@@ -143,7 +144,7 @@ Rien n’est corrigé ici. Les corrections essayées sont dans `studio/compat/co
 - État : reproduit, test `compat.gap: a game with a stretched picture passes check, not build nor play`
 - Plus petit fichier : studio/compat/cases/rect2d.ui
 - Vu : `<min> has unexpected content`. Après ce refus, `build/NOM.rbxlx` est neuf et `build/NOM.rbxl` est l’ancien.
-- Correction proposée, essayée sur une copie : celle de « rect » ; et dans `write_place` de `studio/forge/main.blood`, appeler `rbxlx.parse(…)?.save()` avant d’écrire le premier fichier. `check` doit faire la même lecture.
+- Correction proposée, essayée sur une copie : celle de « rect » ; et dans `write_place` de `studio/forge/main.blood`, appeler `rbxlx.parse(…)?.save()` avant d’écrire le premier fichier. À ajouter, pas essayé : `check` doit faire la même lecture.
 
 ### rect · Le lecteur XML refuse `Rect2D`
 
