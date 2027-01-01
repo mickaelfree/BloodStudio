@@ -217,6 +217,8 @@ Chaque règle a son petit jeu dans `body_tests.blood`.
 - **Un personnage tenu par une pièce ancrée** est [ancré avec elle](https://create.roblox.com/docs/physics/assemblies#anchoring-behavior), et [le serveur possède ce qui est ancré](https://create.roblox.com/docs/physics/network-ownership) : son joueur ne le déplace plus que chez lui. Poser le conducteur ailleurs emmène le véhicule.
 - **Un sol qui porte.** Une pièce ancrée qui a une vitesse (`AssemblyLinearVelocity`, `AssemblyAngularVelocity`) [emmène qui la touche](https://create.roblox.com/docs/reference/engine/classes/BasePart#Velocity) ; une pièce libre aussi. Un sol qui monte ou descend emmène qui est dessus, un mur qui avance le pousse, un autre mur l'arrête.
 - **Pas confirmé**, aucune page ne le dit : un sol ancré qu'un script ou un `Tween` déplace sans lui donner de vitesse glisse sous les pieds ; qui est sur un sol qui tourne ne tourne pas lui-même ; un contact par `CFrame` n'envoie pas `Touched` au personnage.
+- **Un bloc de carte tourné**, ou d'une autre forme : les quatre dernières valeurs de sa ligne `__part` (RY, RX, RZ en degrés, numéro de `PartType`). Le script lit `CFrame`, `Orientation` et `Shape` ; les rayons touchent la vraie forme : bloc, boule, cylindre, coin, coin d'angle.
+- **Marcher sur une pente.** `Humanoid:MoveTo` suit le sol image par image quand quelque chose de solide et de non plat est sur le chemin : rampe, piste penchée, coin. Au-delà de [`MaxSlopeAngle`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#MaxSlopeAngle) (89 par défaut, 0 à 89), le personnage est arrêté, ou glisse s'il y est déjà. Un mur qui penche plus l'arrête. Sans rien de penché sur le chemin, `MoveTo` arrive à son heure tout droit, comme avant. Pas confirmé : `WalkSpeed` est comptée le long de la pente et vaut aussi pour la glissade ; une marche de 1,2 stud est montée. Changer `MaxSlopeAngle` sous un personnage arrêté ne le fait glisser qu'à son prochain pas.
 - Dans la fenêtre, c'est elle qui déplace le personnage de son joueur : le simulateur le laisse dès son premier `at`.
 
 ### Événements différés
@@ -266,9 +268,9 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 
 ## Limites
 
-- Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe.
+- Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe. Ses `CFrame` n'ont pas de rotation : un bloc de carte tourné y reste droit, le script lit `Orientation` et `Shape`, et un avertissement le dit.
 - Un personnage ne tombe pas : si son sol s'en va, il reste en l'air. Une vitesse donnée à son corps (`AssemblyLinearVelocity`) ne le lance pas. Seul celui d'un joueur est porté ou poussé, pas un autre modèle qui a un `Humanoid`. Arrêté par un mur, il ne glisse pas le long. S'asseoir sur un `Seat` ne crée pas `SeatWeld`. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
-- Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
+- Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; pour une pièce qui tombe, une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
 - `BodyVelocity`, `LinearVelocity`, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
 - Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
 - Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
@@ -286,8 +288,8 @@ Pour un jeu existant :
 - `BindToRenderStep` ignore sa priorité : les fonctions tournent dans l'ordre où elles ont été reliées.
 - Un jeu dans l'ancien Blood a la même cadence et le dernier `Tween` l'emporte aussi, mais un `Tween` y saute à sa fin et les tâches passent avant toute l'image.
 - Un jeu dans l'ancien Blood : une boucle sans `task.wait` arrête toute la partie, sans nommer le script.
-- Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
-- Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
+- Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue, sauf sur une pente (« Les corps »).
+- Un rayon voit un maillage comme sa boîte.
 - Stop, dans la fenêtre, arrête tout de suite : `BindToClose` n'est pas appelé. Le réseau (`HttpService:GetAsync`) donne une erreur.
 - `RunService:IsStudio()` répond vrai.
 - Dans `studio play`, `UIListLayout` ne place pas les éléments et l'écran fait 1280 × 720. Une partie ouverte les place, à la taille de la vue.
