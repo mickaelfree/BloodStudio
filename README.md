@@ -60,7 +60,9 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 
 | Je veux… | Page |
 | --- | --- |
+| un premier jeu, tout de suite | [DIX-MINUTES](docs/DIX-MINUTES.md) |
 | faire un jeu depuis mon idée | [DEMARRAGE](docs/DEMARRAGE.md) |
+| trouver la commande qu'il me faut | [COMMANDES](docs/COMMANDES.md), ou `build/studio aide "ce que je veux faire"` |
 | connaître chaque mot d'une fiche | [La fiche](studio/game/README.md) |
 | utiliser la fenêtre, souris et clavier | [La fenêtre](studio/desk/README.md) |
 | changer un jeu Roblox qui existe déjà | [ROBLOX](docs/ROBLOX.md), [CONVERSION](docs/CONVERSION.md) de ses scripts |
