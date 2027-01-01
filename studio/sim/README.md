@@ -69,11 +69,16 @@ datastore slow 2                      chaque appel au DataStore prend 2 secondes
 policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
 ```
 
-`datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+`date`, `datastore` et `policy` ne prennent pas de temps. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
 
-Pour un jeu existant seulement :
+Pour un jeu existant seulement (tout jeu fait par `studio new` ou `studio game` en est un) :
 
 ```
+date 2027-10-31 20:00                 la date, en UTC ; sur les premières lignes, celle où le jeu démarre (sans elle : 14 novembre 2023)
+date +8h                              la date saute, sans jouer chaque image ; `s`, `m`, `h` ou `d`. Ce qui attend attend encore autant
+save Ana v1                           avant `join` : ce qu'Ana a gardé, l'exemple `saves/v1.json` de `studio sauve`
+save Ana {"Money":{"Amount":7}}       la même chose, écrite ici
+expect-save Ana Money.Amount 50       ce que le kit `sauvegarde` a écrit pour elle : après son départ, ou une sauvegarde automatique
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
 network Mia slow 0.5                  ses messages, dans les deux sens, et ce que les scripts du serveur changent mettent une demi-seconde (60 au plus)
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
