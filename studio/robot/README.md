@@ -97,7 +97,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `nombre-fractionnaire` | grave | une moitié de ce qui se compte un par un |
 | `clic-loin` `rafale` | grave | payé sans regarder la distance, ou la cadence ; aussi sur plusieurs objets à casser |
 | `paie-un-autre` `vole-un-autre` | grave, moyen | ce que l'un fait paie ou ruine l'autre ; moyen s'il est payé lui aussi |
-| `recompense-doublee` | grave | un objet qui disparaît une fois et paie deux joueurs |
+| `recompense-doublee` | grave | un objet qui disparaît une fois et paie deux joueurs qui le touchent, ou deux fois le même joueur qui le frappe ; deux joueurs payés pour l'avoir frappé ensemble, c'est permis |
 | `frappe-loin` | grave | un coup qui blesse à 500 studs |
 | `sauvegarde-partagee` | grave | un inconnu arrive avec le score d'un autre |
 | `expulse` `sans-corps` `mort-sans-retour` | grave | le joueur honnête ne peut pas jouer |
