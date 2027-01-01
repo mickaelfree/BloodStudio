@@ -11,7 +11,7 @@ Ce que le studio sait lire, changer, jouer et réécrire, format par format. La 
 Dépôt public `rojo-rbx/rbx-test-files`, révision `ed5377b14aa6e178ed5da8cae152d7db9bf37960` : 60 fichiers binaires et 61 fichiers XML. 59 dossiers ont les deux, écrits par Roblox Studio : un témoin indépendant pour chaque type.
 
 ```sh
-bash tests/roblox/run.sh build/studio   # télécharge, compare à l'empreinte connue, puis essaie
+build/studio proof places   # télécharge, compare à l'empreinte connue, puis essaie
 ```
 
 Les fichiers vont dans `build/`, que Git ignore. Ce sont des données : lues, jamais exécutées, jamais versionnées. Seuls des comptes entrent dans le dépôt.

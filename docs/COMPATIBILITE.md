@@ -157,9 +157,9 @@ Des témoins dans d’autres langages, lancés par la même commande. La matrice
 
 | Commande | Ce qu’elle regarde | Résultat |
 | --- | --- | --- |
-| `bash tests/roblox/run.sh build/studio` | neuf jeux générés, 60 fichiers de Roblox Studio, 500 fichiers abîmés, lecteur indépendant | passe |
-| `bash studio/rbxlx/verify.sh build/studio` | RBXLX comparé au RBXL par Lune, pour tous les jeux de `games/` | passe |
-| `bash tests/studio_roblox.sh` | recevoir, changer, envoyer et conflits, contre un faux Roblox local | passe |
+| `build/studio proof places` | neuf jeux générés, 60 fichiers de Roblox Studio, 500 fichiers abîmés, lecteur indépendant | passe |
+| `build/studio proof graft` | RBXLX comparé au RBXL par Lune, pour tous les jeux de `games/` | passe |
+| `build/studio proof roblox` | recevoir, changer, envoyer et conflits, contre un faux Roblox local | passe |
 | `build/studio proof convert --strict` | scripts en Blood et retour, mêmes octets | passe |
 | `node --test tests/workspace.test.mjs tests/portable.test.mjs` | copies de travail Rojo des agents (MCP) | passe |
 
@@ -174,6 +174,6 @@ Des témoins dans d’autres langages, lancés par la même commande. La matrice
 
 ```sh
 make game-tools
-bash tests/roblox/run.sh build/studio   # apporte aussi les fichiers publics
+build/studio proof places   # apporte aussi les fichiers publics
 build/studio compat . --write
 ```
