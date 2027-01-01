@@ -22,6 +22,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio fix JEU` | montre ce qui se corrige tout seul | rien |
 | `build/studio fix JEU --write` | corrige tout seul ce qui est sûr, rejoue, et défait ce qui nuit | avec write, change les sources ; défait ce qui nuit |
 | `build/studio desk JEU` | ouvre la fenêtre : voir, changer et jouer le jeu à la main, seul ou à deux (F7) | ce que tu changes dans la fenêtre |
+| `build/studio lien JEU` | envoie chaque changement enregistré dans Roblox Studio ouvert, par le plugin Rojo ; avec --retour, ce qui bouge là-bas revient | rien ; avec retour, les cartes et les écrans |
 | `build/studio context JEU boutique prix` | montre les seuls endroits à lire pour un changement : script, ligne, réglage | rien |
 | `build/studio context JEU --map` | montre tout le jeu sur une page | rien |
 | `build/studio context JEU --who Coins` | dit qui se sert d'un nom : une valeur, un objet, un événement | rien |
@@ -298,11 +299,15 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `try` | Essaie des ordres dans le jeu qui tourne, sans rien écrire : une valeur de réglage, un saut, un prix. Une ligne par ordre : set FICHIER:CLÉ VALEUR, give Joueur Or 500, go Joueur X Y Z, say Joueur MOTS, wait SECONDES, key TOUCHE. Ensuite change pour garder la bonne valeur. |
 | `games` | Les jeux de ce dossier, copies comprises. |
 | `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
+| `script_page` | Écrire un script de jeu : la langue, cinq exemples qui marchent, les pièges ; une page. À lire avant le premier script. |
+| `model_edit` | Change un modèle par gestes : move PIECE X Y Z, pull PIECE top 0.5, round PIECE sharp 0.1, paint PIECE mat=wood, knob NOM VALEUR… Sans do : les pièces, leurs valeurs, le coût. Sans write : montre seulement. |
 | `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
 | `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
 | `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |
 | `sculta_rig` | Squelette, poids et mouvements d'une créature. kind, ou path : un .rig du jeu. out : un .glb ; preview : un .png, montré. |
 | `sculta_weights` | Les poids de la peau d'une créature. override : « SOMMET OS POIDS » pour essayer. |
+| `gesture` | Change un geste anims/NOM.anim : do, un changement par ligne, comme `tirer main_d 0.25 0.9 1.4 3.2` (partie, instant, à droite, devant, en haut), `copier 0 0.8`, `retourner 0.8`, `repere contact 0.3 main_d son=Coup`. Le corps s'arrête à ses limites, notes le dit. Sans write : montre seulement. detail : ce qui ne va pas, à son instant. |
+| `gesture_played` | Joue un geste avec les scripts du jeu, sur une copie : ses moments, les erreurs, et l'écart entre le jeu et le dessin (far, limb, at). |
 | `sculta_animate` | Met une créature dans un moment de clip. out : un .glb ; preview : un .png, montré. |
 | `sound` | Écrit un son prêt dans out. name : comme sound_list le donne. |
 | `audio_presets` | Les bruits et les musiques calculés que audio_sfx et audio_music savent faire. |
@@ -321,10 +326,18 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `thumbs_generate` | Prépare la demande d'une miniature à un service payant, et la montre. N'appelle jamais le service. |
 | `thumbs_compare` | Deux miniatures : laquelle attire, et est-ce sûr ? |
 | `thumbs_critique` | Joint une critique à une analyse, deux fichiers JSON du jeu. |
+| `effects` | Les effets d'un jeu qui a le kit attaques : leur forme, leur élément, leurs couches. |
+| `effect` | Règle un effet : tous ses nombres, courbes et couches, avec ce que chacun accepte. set : MOT=VALEUR ou COUCHE.MOT=VALEUR, et ajoute=NOM:image\|lumiere\|secousse\|arret\|son, enleve=NOM. Un nom neuf commence par forme=orbe. second : règle un essai à côté, hors du jeu. Sans write : montre seulement. |
+| `effect_cost` | Joue un effet une fois : ses moments, et ce qu'il coûte, seul et en version simple, pour un téléphone. |
+| `effect_compare` | Montre six moments d'un effet, à côté de son second essai. |
+| `effect_keep` | Le second essai d'un effet prend sa place dans le jeu. Sans write : montre seulement. |
+| `effect_sound` | Mélange les sons d'un effet à leur heure, et la musique avec music, dans un fichier ; dit lequel en couvre un autre. |
 | `vfx_gen` | Une planche d'effet de seize images, montrée. |
 | `vfx_check` | Une planche d'effet de 1024 points est-elle bonne ? |
 | `vfx_presets` | Les effets à réglages que vfx_chain sait faire. |
 | `vfx_chain` | Un effet entier dans le dossier out : planche, aperçu montré, réglages de l'émetteur Roblox. |
 | `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
 | `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
+| `roblox_account` | Le jeu est-il lié à une expérience, y a-t-il une clé sur cet ordinateur, et quel compte. Ne lit pas la clé, ne demande rien à Roblox. |
+| `roblox_games` | Les expériences publiques d'un compte Roblox, avec leurs numéros. Demande à Roblox sans la clé : seul ce nom sort d'ici. |
 | `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
