@@ -44,6 +44,16 @@ for f in $(grep -oh 'Decor_[A-Za-z]*" =>' studio/game/shapes.blood | cut -d'"' -
 for f in styles-jeu/*/style.txt; do s="${f%/style.txt}"; while read -r _ word _; do grep -q "\"command\":\"studio ui JEU ${s##*/} $word\"" "$tmp/list" || stop "the list forgets the screen $word of $s"; done < <(grep '^screen ' "$f"); done
 while IFS=$'\t' read -r name _; do has son "$name" studio/audio; done < <("$build/bloodstudio-audio" list)
 for f in kits/attaques/code/shared/Attaque[A-Z]*.blood; do n="$(basename "$f" .blood)"; n="${n#Attaque}"; has attaque "${n,}" "$f"; done
+for f in studio/texture/matieres/*.texture; do has matière "$(basename "$f" .texture)" "$f"; done
+for f in studio/world/exemples/*.world; do has carte "$(basename "$f" .world)" "$f"; done
+for f in kits/*/pixels/*.pixel; do has pixel "$(basename "$f" .pixel)" "$f"; done
+for n in $("$studio" pixel recettes | sed -n 's/.*"nom":"\([^"]*\)","dit".*/\1/p'); do has pixel "$n" studio/pixel; done
+for n in $(sed -n 's/^ *name: "\([a-z]*\)", about:.*/\1/p' studio/theme/styles.blood); do has thème "$n" studio/theme; done
+# What has no license is said, and `--libre` gives exactly the others.
+"$studio" find --list --libre >"$tmp/free" || stop "--libre" "$tmp/free"
+cmp -s <(grep '^{"name"' "$tmp/list" | grep -v '"license":"à vérifier"' | sed 's/,$//') <(grep '^{"name"' "$tmp/free" | sed 's/,$//') || stop "--libre gives something else" "$tmp/free"
+grep -q '"sans_licence"' "$tmp/list" && ! grep -q '"sans_licence"' "$tmp/free" || stop "the missing licenses are not said"
+"$studio" find épée --libre | grep -q '"license":"à vérifier"' && stop "--libre gives a thing without a license"
 
 # 2. The request of each thing gives this thing alone.
 sed -n 's/.*"ask":"\([^"]*\)"}.*/\1/p' "$tmp/list" >"$tmp/asks"
