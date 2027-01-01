@@ -183,7 +183,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio vitrine JEU` | fait l'icône et quatre miniatures, prises dans les parties | écrit build/vitrine |
 
-## recevoir et convertir un jeu, ce qui attend un accord
+## compte et expériences, recevoir et convertir un jeu, ce qui attend un accord
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
@@ -209,6 +209,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio context JEU --zones 3` | partage le jeu en groupes qui se touchent peu, un par personne ou par agent | rien |
 | `build/studio sync JEU` | reçoit la dernière version depuis Git | les fichiers du jeu, et build/ |
 | `build/studio share JEU` | envoie tes changements sur Git, pour les autres | une version dans Git, et en ligne |
+| `build/studio garde JEU` | dit si chaque envoi Git de ce jeu est vérifié tout seul, et comment le demander | rien ; avec --write, un crochet de Git ou un fichier pour GitHub Actions |
 | `build/studio plan idee.txt plans` | coupe une page d'idées en fiches et en tâches, sans rien lancer | écrit le dossier donné |
 | `build/studio plan usine usine tests/game/RoyaumeMine.fiche tests/game/SkyJump.fiche` | fabrique beaucoup de jeux d'un coup, et reprend après une coupure | écrit le dossier donné ; prend toute la machine |
 | `build/studio mcp --config claude` | donne le texte à mettre dans une IA pour qu'elle pilote le studio | rien |
@@ -231,13 +232,20 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `edit` | Remplace un texte trouvé une seule fois, si le fichier est encore à la révision lue. |
 | `create` | Crée un fichier qui n'existe pas, depuis text ou from_path. |
 | `remove` | Retire un fichier, si sa révision n'a pas changé. Une copie reste dans build/mcp. |
+| `try` | Essaie des ordres dans le jeu qui tourne, sans rien écrire : une valeur de réglage, un saut, un prix. Une ligne par ordre : set FICHIER:CLÉ VALEUR, give Joueur Or 500, go Joueur X Y Z, say Joueur MOTS, wait SECONDES, key TOUCHE. Ensuite change pour garder la bonne valeur. |
+| `stop` | S'arrête dans un script pendant une partie, et remonte aux causes. stop : FICHIER:LIGNE si COND après N ; then : les ordres qui suivent (pas; vars; Cash = 5; continuer). Ou wrote Cash=90 : qui l'a écrit ; message NOM ; object NOM : pourquoi il ne change pas ; line FICHIER:LIGNE : pourquoi elle ne passe jamais. Un seul à la fois. |
+| `world_paint` | Change le monde d'un jeu un geste à la fois, comme la fenêtre : deplacer Phare 40 -60, lieu Camp 10 20, chemin Depart Camp par 10 60, pinceau monter 12 6 X Z, pinceau garnir Sapin 12 6 X Z, heure 18, oter lieu Camp, annuler, refaire. Un geste par ligne, tout ou rien. plan.corriger dit ce qui ne va pas et quoi faire. |
 | `games` | Les jeux de ce dossier, copies comprises. |
 | `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
+| `script_page` | Écrire un script de jeu : la langue, cinq exemples qui marchent, les pièges ; une page. À lire avant le premier script. |
+| `model_edit` | Change un modèle par gestes : move PIECE X Y Z, pull PIECE top 0.5, round PIECE sharp 0.1, paint PIECE mat=wood, knob NOM VALEUR… Sans do : les pièces, leurs valeurs, le coût. Sans write : montre seulement. |
 | `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
 | `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
 | `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |
 | `sculta_rig` | Squelette, poids et mouvements d'une créature. kind, ou path : un .rig du jeu. out : un .glb ; preview : un .png, montré. |
 | `sculta_weights` | Les poids de la peau d'une créature. override : « SOMMET OS POIDS » pour essayer. |
+| `gesture` | Change un geste anims/NOM.anim : do, un changement par ligne, comme `tirer main_d 0.25 0.9 1.4 3.2` (partie, instant, à droite, devant, en haut), `copier 0 0.8`, `retourner 0.8`, `repere contact 0.3 main_d son=Coup`. Le corps s'arrête à ses limites, notes le dit. Sans write : montre seulement. detail : ce qui ne va pas, à son instant. |
+| `gesture_played` | Joue un geste avec les scripts du jeu, sur une copie : ses moments, les erreurs, et l'écart entre le jeu et le dessin (far, limb, at). |
 | `sculta_animate` | Met une créature dans un moment de clip. out : un .glb ; preview : un .png, montré. |
 | `sound` | Écrit un son prêt dans out. name : comme sound_list le donne. |
 | `audio_presets` | Les bruits et les musiques calculés que audio_sfx et audio_music savent faire. |
@@ -247,16 +255,28 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `ui_check` | Vérifie le texte d'un écran : text, ou path dans le jeu. |
 | `ui_preview` | Montre un écran écrit en texte sur un appareil : text, ou path dans le jeu. |
 | `ui_export` | Écrit un écran dans out, pour Roblox Studio ou en image : text, ou path dans le jeu. |
+| `screen_see` | Où est chaque élément d'un écran du jeu, ses chemins, et ce qui ne va pas sur les six appareils. do : essaie des gestes sans rien écrire. |
+| `screen_change` | Dessine un écran du jeu, une ligne par geste, tout ou rien : place CHEMIN X Y L H, nudge CHEMIN DX DY, set CHEMIN CLÉ VALEUR, unset, rename, copy, delete, order CHEMIN N, into CHEMIN PARENT, add PARENT CLASSE NOM X Y L H, align left\|center\|right\|top\|middle\|bottom\|spreadx\|spready CHEMIN…, next CHEMIN Up\|Down\|Left\|Right CHEMIN, theme NOM. Seuls les mots du geste changent. |
+| `screen_undo` | Annule le dernier geste de screen_change, ou de la fenêtre, dans cet écran. |
+| `screen_actions` | Ce qu'un bouton peut faire dans ce jeu, à écrire après Does. |
 | `render_photo` | Recadre et retouche un PNG du jeu en miniature 1920×1080 ou en icône 512×512, montrée. zoom de 100 à 300 ; x et y de 0 à 100 ; brightness, contrast et saturation de -100 à 100 ; vignette, rays et glow de 0 à 100. |
 | `craft_export` | Assemble les calques d'un document craft du jeu en un PNG, montré. |
 | `thumbs_brief` | Des textes de miniature ou d'icône à donner à un dessinateur. N'appelle rien. |
 | `thumbs_generate` | Prépare la demande d'une miniature à un service payant, et la montre. N'appelle jamais le service. |
 | `thumbs_compare` | Deux miniatures : laquelle attire, et est-ce sûr ? |
 | `thumbs_critique` | Joint une critique à une analyse, deux fichiers JSON du jeu. |
+| `effects` | Les effets d'un jeu qui a le kit attaques : leur forme, leur élément, leurs couches. |
+| `effect` | Règle un effet : tous ses nombres, courbes et couches, avec ce que chacun accepte. set : MOT=VALEUR ou COUCHE.MOT=VALEUR, et ajoute=NOM:image\|lumiere\|secousse\|arret\|son, enleve=NOM. Un nom neuf commence par forme=orbe. second : règle un essai à côté, hors du jeu. Sans write : montre seulement. |
+| `effect_cost` | Joue un effet une fois : ses moments, et ce qu'il coûte, seul et en version simple, pour un téléphone. |
+| `effect_compare` | Montre six moments d'un effet, à côté de son second essai. |
+| `effect_keep` | Le second essai d'un effet prend sa place dans le jeu. Sans write : montre seulement. |
+| `effect_sound` | Mélange les sons d'un effet à leur heure, et la musique avec music, dans un fichier ; dit lequel en couvre un autre. |
 | `vfx_gen` | Une planche d'effet de seize images, montrée. |
 | `vfx_check` | Une planche d'effet de 1024 points est-elle bonne ? |
 | `vfx_presets` | Les effets à réglages que vfx_chain sait faire. |
 | `vfx_chain` | Un effet entier dans le dossier out : planche, aperçu montré, réglages de l'émetteur Roblox. |
 | `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
 | `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
+| `roblox_account` | Le jeu est-il lié à une expérience, y a-t-il une clé sur cet ordinateur, et quel compte. Ne lit pas la clé, ne demande rien à Roblox. |
+| `roblox_games` | Les expériences publiques d'un compte Roblox, avec leurs numéros. Demande à Roblox sans la clé : seul ce nom sort d'ici. |
 | `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
