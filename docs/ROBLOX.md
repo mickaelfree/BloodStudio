@@ -67,10 +67,12 @@ Après `add`, une colonne déjà présente prend la valeur par défaut du type, 
 | `studio convert DOSSIER [--to luau]` | Réécrit les scripts de `src/` en Blood, ou de nouveau en Luau. |
 | `studio convert FICHIER` | Écrit la conversion d'un seul script sur la sortie standard. |
 | `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |
-| `studio push DOSSIER` | Envoie un brouillon. |
-| `studio push DOSSIER --live PLACE_ID` | Publie pour les joueurs. Le numéro répété sert de confirmation. |
+| `studio push DOSSIER` | Montre le brouillon qui partirait ; `--yes RÉVISION` l'envoie. |
+| `studio push DOSSIER --live PLACE_ID` | Montre ce que les joueurs recevraient et perdraient, et la commande exacte. N'envoie rien. |
+| `studio push DOSSIER --live PLACE_ID --yes RÉVISION` | Publie ce qui a été montré. Refusé si le jeu ou la version a changé depuis. |
+| `studio share DOSSIER` | Montre ce qui irait sur Git ; `--yes RÉVISION` l'envoie. |
 | `studio versions DOSSIER` | Donne la dernière version en ligne, et les vingt dernières avec leur date. |
-| `studio rollback DOSSIER VERSION PLACE_ID` | Remet une ancienne version. |
+| `studio rollback DOSSIER VERSION PLACE_ID` | Montre ce qui reviendrait et ce que les joueurs perdraient ; `--yes RÉVISION` remet cette version. |
 | `studio compte …` | La clé, ce qu'elle peut faire, les expériences, le lien avec un jeu : [`studio/compte`](../studio/compte/README.md). |
 
 Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Détail :
@@ -80,6 +82,8 @@ Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. 
 - `convert` : `{"ok":true,"converted":180,"kept":[{"path","line","reason"}]}` ; `converted` compte les scripts changés par cet appel, `kept` ceux qui restent tels quels. Deux versions différentes d'un script : `ok:false` et `conflicts`, rien n'est écrit.
 - `versions` : `{"ok":true,"place":"ID","online":N,"local":N,"versions":[{"version":N,"made":"DATE","live":true}]}` ; `live` : vue des joueurs.
 - `pull`, `push` et `rollback` : `{"ok":true,"version":N}`. Conflit de `pull` : `{"ok":false,"error":"…","conflicts":["chemin"]}`.
+
+- Sans accord, `push`, `push --live`, `rollback` et `share` : `{"ok":false,"status":"approval_required","would","lost","changes","revision","command"}`, sortie 2, rien n'est parti. `lost` vaut `null` si le jeu en ligne n'a pas pu être lu. La révision dit aussi ce qui est permis : l'accord d'un brouillon ne publie pas.
 
 Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 

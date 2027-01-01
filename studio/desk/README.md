@@ -49,6 +49,21 @@ Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour
 
 Le pas vaut 0,5 stud et 90° au départ ; en tirant avec Ctrl, un cinquième de pas, ou 1°. Avec Maj, les flèches font dix pas. Un geste est une seule annulation ; les touches qui se suivent à moins de 0,7 seconde aussi.
 
+### Pixel art
+
+Plus, Pixel art : les dessins de `pixels/`, à la main. Chaque geste est une ligne du fichier `.pixel`, écrite par `studio pixel peint` ; une IA écrit les mêmes, et son dessin se voit ici en une demi-seconde.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Crayon, trait, cadre, ovale, remplir, gomme, pipette | tirer dans le dessin | B L R O G E I ; flèches, puis Entrée au début et à la fin ; Espace tient le crayon |
+| Plein ou vide, épaisseur, symétrie | boutons | F, T, X |
+| Image d'avant ou d'après, mouvement suivant, jouer, pelure | molette, boutons du bas | , et . ; M ; J ; P |
+| Pour cette image seule | bouton Image seule | S |
+| Nouveau calque | bouton | N |
+| Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
+
+Un calque tenu par un os se dessine debout. Faire la planche écrit l'image et ce que le kit `pixel` joue.
+
 ### En jeu
 
 Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fenêtre déplace le joueur et montre les écrans du jeu. Rien n'est écrit dans le jeu, et Arrêter rend la scène telle qu'elle était.
@@ -119,6 +134,7 @@ Bouton Plus, ou Ctrl K.
 | Armes | famille, élément, rang : la voir, en voir une autre, puis Dans le jeu : elle rejoint `armes/Jeu.armes`, avec celles du kit `armes` | `bloodstudio-armes` |
 | Vitrine | l'icône et les quatre miniatures, regardées ici | `studio vitrine` |
 | Niveau de côté | la scène vue de côté ; un carreau se choisit, puis se peint dans la scène. Le jeu est refait au bout du trait ; un passage que personne ne peut prendre est refusé et rien n'est écrit | `studio niveau` |
+| Carte au carreau | une carte inventée (donjon, ville, nature), puis peinte d'en haut : terrains, gomme, portes, étages. Un trait après lequel on ne passe plus partout est refusé | `studio tuiles` |
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
@@ -186,6 +202,8 @@ Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu 
 Un jeu dans Git reçoit seul ce que les autres publient (`BLOODSTUDIO_SYNC_MS`, 20 secondes sinon). Publier est un geste ; Publier tout seul se demande. La même page copie la connexion MCP et six missions à coller dans un assistant.
 
 ### Comparer deux versions
+
+Plus, puis Lenteurs au téléphone (ou Ctrl K, « lenteurs ») : les parties se jouent et se comptent (`studio poids`), puis les causes les plus lourdes sont dites avec leur endroit et leur remède. « Voir la ligne » ouvre le script de la première. Rien n'est mesuré sur un vrai téléphone. Parcours : `exemples/lenteurs.gestes`.
 
 Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, avec la même caméra. Ce qui diffère est entouré des deux côtés et nommé (déplacé, couleur, seulement ici…) ; toucher un nom y mène. La page dit aussi les fichiers différents et la mesure de `studio ways diff`. Les gestes continuent à gauche, et la liste suit. Rien n'est écrit dans l'autre ; s'il change, comparer de nouveau.
 
@@ -288,7 +306,7 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 
 ### L'envoi
 
-Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé est celle de la page Compte Roblox, ou une autre écrite pour une fois ; elle n'est pas montrée. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande. Le premier appui demande à Roblox ce qui serait perdu en ligne et n'envoie rien ; le second envoie exactement ce qui a été montré. Publier sur Git fait de même. « Publier tout seul » est éteint au départ, ne va que vers Git, et se lit en bas tant qu'il est allumé.
 
 Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
 
@@ -447,6 +465,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `look.blood` | où est chaque bouton, et le dessin |
 | `game.blood`, `ask.blood` | le jeu lu par `ops`, `build` et `play` |
 | `letters.blood`, `sheet.blood` | lettres et formes |
+| `tiles.blood` | la carte au carreau |
 | `gesture.blood` | les gestes écrits en lignes |
 | `play.blood`, `link.blood` | la partie jouée, et les programmes derrière elle |
 | `walk.blood` | le corps : marcher, sauter, se heurter |

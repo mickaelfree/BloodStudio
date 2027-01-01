@@ -3,6 +3,7 @@
 ```sh
 build/studio theme games/MonJeu            # la liste des mots, et celui du jeu
 build/studio theme games/MonJeu pirate     # tout le jeu change : carte, lumière, écrans, effets, sons, images
+build/studio theme games/MonJeu pirate --vite   # écrit les mêmes fichiers sans jouer, pour hésiter entre des mots
 build/studio map games/MonJeu              # la carte seule, dans le style du jeu ou le thème de sa fiche
 ```
 

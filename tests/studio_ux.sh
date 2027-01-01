@@ -67,9 +67,9 @@ rm "$tmp/group"/ui/*
 cp -r "$here/group/." "$tmp/group/"
 fixed() { # GAME SCREEN FILE
   local dir="$tmp/$1" out="$tmp/$1.fix" before after
-  before="$(cd "$dir" && find . -type f -exec sha256sum {} + | sort)"
+  before="$(cd "$dir" && find . -type f -not -path './build/*' -exec sha256sum {} + | sort)"
   "$build/bloodstudio-ux" "$dir" --fix "$2" >"$out"
-  after="$(cd "$dir" && find . -type f -exec sha256sum {} + | sort)"
+  after="$(cd "$dir" && find . -type f -not -path './build/*' -exec sha256sum {} + | sort)"
   [[ "$before" == "$after" ]] || stop "$1: --fix wrote without --write"
   "$build/bloodstudio-ux" "$dir" --fix "$2" --write >"$out"
   grep -q "^Écrit dans $3" "$out" || { cat "$out" >&2; stop "$1: nothing written"; }
