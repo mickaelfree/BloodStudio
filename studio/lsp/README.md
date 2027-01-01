@@ -23,6 +23,8 @@ vim.lsp.enable("blood")
 
 VS Code : n'importe quelle extension cliente LSP générique, avec la commande `build/studio code serve`. Il n'y a pas d'extension à nous.
 
+`a-brancher.patch` ajoute le verbe `studio code`, l'aide dans la fenêtre et les pièges de `studio api check` ; sans lui, le programme est `build/bloodstudio-code`. Les mesures sont faites avec lui.
+
 ## Ce qu'il sait
 
 - **Les objets qui existent** : `workspace.` montre la carte, `PlayerGui.` les écrans, `script.Parent.` les kits, `WaitForChild("` les enfants, `GetAttribute("` les attributs du jeu. Il lit `maps/`, `models/`, `ui/`, `code/`, `src/`, `tree.txt`, et ce que les scripts créent eux-mêmes.
