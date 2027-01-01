@@ -96,7 +96,10 @@ Chaque place construite contient un `Lighting` avec toutes ses valeurs, un `Sky`
 4. la ligne `theme` de la fiche ;
 5. `jour`, un bel après-midi clair.
 
-Les deux premiers ensemble sont refusés : le script effacerait le choix de l'auteur. Un jeu importé garde son propre `Lighting`.
+Les deux premiers ensemble sont refusés : le script effacerait le choix de l'auteur. Un jeu reçu (`studio import`) garde son propre `Lighting` :
+
+- `--lumiere` le refuse avant d'écrire, et donne la commande `studio change` qui le règle.
+- Un style n'y touche pas ; la réponse le dit dans `light`. `build/studio theme JEU pirate --avec-lumiere` prend aussi la lumière, les matières et les effets du style, et le dit. Les styles suivants les suivent alors, tant que `code/shared/AmbianceSettings.blood` est là.
 
 ```sh
 build/studio theme games/MonJeu --lumiere nuit    # écrit maps/Lumiere.light ; les valeurs ajoutées dessous restent
