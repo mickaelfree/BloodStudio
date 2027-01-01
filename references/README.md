@@ -62,6 +62,8 @@ Trouvées en relisant les dépôts « rien à prendre », « pas commencé » et
 
 Sans tâche, pour qui tient déjà les fichiers : nos outils MCP n'ont pas `idempotentHint`, qui dit à un client ce qu'il peut refaire après une coupure (Dracula) ; `calque image`, pour partir de la photo du propriétaire, est refusé par `studio texture` (Material Maker).
 
+Relues contre le registre : `kit-tir`, `jeu-pret`, `armurerie`, `effets-importes`, `heros` et `memoire-jeu` viennent des vidéos du propriétaire. Seules `armurerie` et `heros` touchent une ligne d'ici, celle de Platelet (partir d'une image modèle), et en partie.
+
 ## Ce qui a bougé depuis
 
 47 des 55 dépôts sont encore à la révision écrite. Les huit autres ont été relus par leurs titres de commits, et par le journal de version pour Blood ; **aucun ne change une décision**.
