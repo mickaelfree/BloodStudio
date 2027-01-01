@@ -24,11 +24,11 @@ Le jeu, puis ce que le studio a empêché, rendu long ou laid. Chaque défaut a 
 
 ### Les nuits, mesurées
 
-Un faux joueur seul, qui tourne autour du phare et frappe trois fois toutes les cinq secondes : nuits 1 et 2 tenues avec les trois rôles, nuit 3 avec le harponneur, et le charpentier au deuxième essai. Sans rien faire, la nuit 1 tient à 240/400 au matin au plus.
+Un faux joueur seul, qui tourne autour du phare et frappe trois fois toutes les cinq secondes : nuits 1 et 2 tenues avec les trois rôles, nuit 3 avec le harponneur, et le charpentier au deuxième essai. Sans rien faire, la nuit 1 se joue à peu : tenue une fois, perdue une autre.
 
 ## Ce que le studio a empêché
 
-1. **`studio film` et le kit `heros`.** L'acteur garde son corps rouge et jaune, la tenue est dessinée à côté ou par-dessus. `studio film games/DernierPhare Bande --still 1` avec un joueur à l'image. La bande-annonce montre donc l'île, les gardiens et les ombres, pas de joueur de près.
+1. **`studio film` et le kit `heros`.** L'acteur garde son corps rouge et jaune, la tenue est dessinée à côté ou par-dessus. `studio film games/DernierPhare Bande --still 1` avec un joueur à l'image ; `studio replay` le montre aussi dès que le joueur marche. Cause probable, écrite dans `kits/heros/README.md` : le simulateur ne fait pas suivre un morceau soudé. La bande-annonce montre donc l'île, les gardiens et les ombres, pas de joueur de près.
 2. **`studio film` s'arrête sur des ordres que `studio play` accepte.** `go Ana 0 5 -5` : « Z is not a member of Vector3 ». `use Ana NuitReparer` (un ProximityPrompt par son nom) : « has no part to touch ». Contournement : `use` avec le nom du bloc.
 3. **La fiche refuse `nuit`** : « attend le kit nuit, qui n'est pas encore dans le studio ». Le kit est là : `studio add JEU nuit`. `studio game FICHE JEU` avec la ligne `nuit La ruche vie 200 jour 180 duree 90`.
 4. **Le réglage `Ennemis` de `HerosSettings` n'est lu par personne.** Il promet de dessiner un ennemi avec une créature. `grep -rn "Settings.Ennemis" kits` ne trouve rien. Le dessin a été écrit ici.
@@ -46,7 +46,7 @@ Un faux joueur seul, qui tourne autour du phare et frappe trois fois toutes les 
 4. **Sur la fiche seule, tout est acheté en moins de deux minutes** : les quêtes donnent plus que le combat (228 braises gagnées, 750 dépensées). `studio balance FICHE`.
 5. **Une partie sans `expect` est `"ok":false` sans un mot** : `failed` et `errors` sont vides. Une partie de `join` et `wait` suffit.
 6. **`studio ux` et `studio note` demandent `SelectionGroup`, le langage `.ui` le refuse** : « unknown property SelectionGroup ». Il a fallu un script.
-7. **Le robot dit « payé 5 Braises, rien de reçu » pour une réparation du kit `nuit`.** La vie du phare est dans `NuitEtat`, qu'il ne lit sans doute pas ; pas vérifié dans son code.
+7. **Le robot dit « payé 5 Braises, rien de reçu » pour une réparation du kit `nuit`.** La vie revient pourtant (`play/Reparer.play`). Le jeu compte maintenant les points réparés sur le joueur, et une quête les paie.
 
 ## Ce qui est long
 
@@ -57,11 +57,14 @@ Un faux joueur seul, qui tourne autour du phare et frappe trois fois toutes les 
 | `studio balance` après une hausse des prix | plus de 3 min, arrêté | rien ne borne la recherche, aucune ligne avant la fin |
 | `studio mcp planche`, douze images | 1 min 40 | |
 | `studio replay --at 4` sur une partie de 130 s | 57 s, 134 Mo | il enregistre toute la partie, et une page de 97 Mo |
+| `studio make`, sans compter le reste | 2 min 03 | |
+| `studio film Bande --rapide`, 15 s de film | 2 min 28 | deux autres essais tournaient |
 | `studio film --still` sur une partie longue à deux | 62 s | la partie est rejouée pour chaque image ; 5 s sur une partie courte |
 
 ## Ce qui est laid
 
-- **Tous les kits sont roses et ronds.** Les mots de `studio theme` ne donnent pas un style à soi : 43 couleurs, 2 polices et des coins ont été changés à la main dans 10 fichiers `.ui` et 9 scripts, où des couleurs sont écrites en dur. Il manque une palette du jeu, dans un fichier.
+- **`studio make` rate la miniature et l'icône d'une île de `studio world`.** La vue cadre la mer de 1488 studs : le phare fait vingt points de haut, sous un ciel bleu vif qui n'est pas celui du jeu. `distance` refuse moins de 0.2. La vraie miniature vient de `studio film games/DernierPhare Vignette --still 2`.
+- **Tous les kits sont roses et ronds.** Les mots de `studio theme` ne donnent pas un style à soi : une quarantaine de couleurs, 2 polices et des coins ont été changés par un script de remplacement dans 11 fichiers `.ui` et une dizaine de scripts, où des couleurs sont écrites en dur. Il manque une palette du jeu, dans un fichier.
 - **`replay` et `film` dessinent toutes les polices en Inter** : `GrenzeGotisch` et `Merriweather` ne se voient pas, alors que les fichiers sont dans `studio/ui/fonts`.
 - **`Rotation` est ignorée dans ces images** : la flèche du tutoriel y devient trois doigts.
 - **Un Neon orange devient jaune** au rendu ; il faut le choisir plus rouge.
