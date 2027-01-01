@@ -15,4 +15,6 @@ Roblox a ses propres polices. Pour montrer un écran avec les bonnes lettres, l'
 | `luckiest-guy` | LuckiestGuy | Astigmatic, 2010 | Apache 2.0 |
 | `permanent-marker` | PermanentMarker | Font Diner, 2010 | Apache 2.0 |
 
+`fredoka-bold` et `permanent-marker` n'ont pas de lettres polonaises, même chez leurs auteurs. Les quatorze lettres Ą Ć Ę Ń Ś Ź Ż et leurs minuscules sont composées ici, le 1er janvier 2027, avec leurs propres dessins : la lettre, puis l'accent aigu, le point ou la virgule retournée. 1164 octets de plus. Chaque police écrit les textes des kits dans les six langues traduites ; `blood test paint` le vérifie.
+
 Textes des licences : `OFL.txt` et `Apache-2.0.txt`. Une police sans fichier ici est montrée avec `montserrat-medium`.
