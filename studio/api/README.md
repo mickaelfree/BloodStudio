@@ -12,7 +12,7 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 
 | Dans la réponse | Sens |
 | --- | --- |
-| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté ; `autre sens` : Roblox ne s'arrête pas, mais fait autre chose. `lines`, que `studio check` lit avant de construire, ne donne pas celles-là ; `piège` : Luau l'accepte sans rien dire, et cela ne fait jamais ce qui était voulu |
+| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté ; `autre sens` : Roblox ne s'arrête pas, mais fait autre chose. `lines`, que `studio check` lit avant de construire, ne donne pas celles-là ; `piège` : Luau l'accepte sans rien dire, et cela ne fait jamais ce qui était voulu ; `lines` les donne avec un quatrième mot, `piège`, et le code 0 : la construction ne s'arrête pas |
 | `wants`, `got`, `good` | pour une valeur, un nombre de valeurs ou un côté : ce qui est attendu, ce qui est donné, une ligne juste dans la langue du fichier |
 | `unplayed` | juste chez Roblox, et `studio play` ne le joue pas : dit une fois pour tout le jeu, au premier endroit, sans rien arrêter |
 | `old` | marche, mais déconseillé ; `near` dit quoi écrire quand on le sait |
@@ -22,7 +22,7 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 
 ## Les pièges
 
-Chacun dit la ligne, ce que fait le jeu, et ce qu'il faut écrire. `studio check` s'arrête dessus.
+Chacun dit la ligne, ce que fait le jeu, et ce qu'il faut écrire. `api check` rend alors le code 2 ; une construction ne s'arrête pas, car le jeu tourne.
 
 | Piège | Dit quand |
 | --- | --- |
