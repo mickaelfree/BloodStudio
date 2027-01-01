@@ -125,7 +125,24 @@ Une comparaison dure de 2 à 28 secondes : le simulateur joue 60 images par seco
 
 La partie jouée est une copie où la bourse s'écrit avec tous ses chiffres, et où la scène du boss (kit `cinematique`, 4 secondes, une fois) est coupée : le mois ne la compte pas.
 
-Dans un `tir`, le vrai jeu dit qui touche qui, et le calcul refait les sommes : les sommes prouvent les gains, pas le rythme. Le rythme est donné à côté : 3,00 éliminations par minute jouées contre 2,83 calculées, 4,00 contre 3,67, et 0,67 contre 2,00 pour le débutant, en quatre minutes. Ce dernier écart n'est pas expliqué.
+Dans un `tir`, le vrai jeu dit qui touche qui, et le calcul refait les sommes : les sommes prouvent les gains, pas le rythme. Le rythme vient de onze arènes jouées deux fois quatre minutes par chacun des trois joueurs (`DuelDesDocks` : trois fois). Éliminations par minute, jouées puis calculées :
+
+| Arène | Débutant | Régulier | Optimisateur |
+| --- | --- | --- | --- |
+| `DuelDesDocks` | 2,54 / 2,57 | 4,14 / 3,84 | 6,03 / 5,32 |
+| chacun pour soi, 2 combattants | 2,38 / 1,96 | 3,00 / 2,85 | 3,88 / 3,83 |
+| 3 combattants | 2,88 / 2,57 | 3,50 / 3,84 | 5,25 / 5,32 |
+| 5 combattants | 4,50 / 3,05 | 4,88 / 4,65 | 6,25 / 6,59 |
+| 3, adversaires faciles | 3,88 / 2,91 | 5,50 / 4,24 | 5,50 / 5,71 |
+| 3, adversaires difficiles | 2,12 / 2,00 | 2,75 / 3,11 | 5,38 / 4,53 |
+| équipes de deux, normales | 2,00 / 2,57 | 3,62 / 3,84 | 4,00 / 5,32 |
+| équipes de deux, faciles | 3,25 / 3,06 | 3,38 / 4,43 | 6,38 / 5,90 |
+| zone, normale | 2,12 / 2,57 | 3,50 / 3,84 | 5,12 / 5,32 |
+| zone, facile | 1,88 / 3,06 | 4,62 / 4,43 | 7,62 / 5,90 |
+| arme précise, 3 combattants | 1,88 / 1,31 | 3,00 / 2,83 | 3,62 / 4,77 |
+| arme proche, 3 combattants | 2,12 / 2,04 | 3,38 / 3,36 | 2,88 / 5,34 |
+
+Une seule partie de quatre minutes s'en écarte d'un tiers. Les plus grands écarts restent l'arme proche dans de bonnes mains, et le débutant face à des adversaires faciles. Dans une zone, les mains de la comparaison chassent sans chercher la zone : un vrai joueur la tiendrait mieux.
 
 Ce que cela ne prouve pas :
 
