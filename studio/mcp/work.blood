@@ -22,6 +22,8 @@ pub struct Server {
     pub aside: Vec<(str, str)> = [],
     /// How long each call took the last time, in seconds.
     pub past: Vec<(str, u64)> = [],
+    /// What this client read: where it is, the name it knows, and the hash of then.
+    pub seen: Vec<(str, str, str)> = [],
 }
 
 priv const OUT_MAX: u64 = 67_108_864
@@ -328,6 +330,31 @@ fn lock_path(dir: str) -> str needs { std.sys.Env } {
     "${std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"}/bloodstudio-mcp-${revision(dir)}.lock"
 }
 
+fn hash_at(full: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(full, 1_048_576) catch { std.sys.IoError { .. } => return "" }
+    hash_of(data.view_of())
+}
+
+/// The client read this file: it is told when somebody else changes it. The last 40.
+fn remember(mut s: Server, dir: str, path: str, project: str) needs { std.sys.Fs } {
+    let full = "$dir/$path"
+    s.seen = [x.clone() for x in s.seen if x.0 != full]
+    if s.seen.len() >= 40 { s.seen = s.seen[1..s.seen.len()].to_vec() }
+    s.seen.push((full.clone(), if project.is_empty() { path.clone() } else { "$project/$path" }, hash_at(full)))
+}
+
+/// The files that are not what this client read any more. Each change is told once.
+fn moved(mut s: Server) -> Vec<str> needs { std.sys.Fs } {
+    let (out, next) = (Vec.new<str>(), Vec.new<(str, str, str)>())
+    for (full, name, hash) in s.seen {
+        let now = hash_at(full)
+        if now != hash { out.push(name.clone()) }
+        next.push((full.clone(), name.clone(), now))
+    }
+    s.seen = next
+    out
+}
+
 /// Start the program and make its answer. Nothing when nobody waits for it any more.
 fn told(mut s: Server, call: Call, dir: str, project: str, sheet: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused } {
     let into = marked(call.cap, ">", call.args, project)
@@ -446,9 +473,13 @@ fn act(mut s: Server, call: Call, dir: str, project: str, inbox: std.sync.Channe
             "{\"ok\":true,\"path\":${quote(said(a, "path"))},\"image\":${seen.about}}"
         },
         "files" => files(dir, said(a, "folder"), said(a, "after"))?,
-        "read" => read(dir, said(a, "path"), count(a, "from", 1), count(a, "lines", 400))?,
+        "read" => {
+            let page = read(dir, said(a, "path"), count(a, "from", 1), count(a, "lines", 400))?
+            remember(mut s, dir, said(a, "path"), named)
+            page
+        },
         "copy" => copy(s.setting.root, dir, (project.clone(), said(a, "to")))?,
-        "edit" => edit(dir, named, a)?,
+        "edit" => edit(dir, named, a, journal(s, dir))?,
         "create" => create(dir, named, a)?,
         "remove" => remove(dir, named, a)?,
         "push" | "pull" | "rollback" => leave(dir, project, name, a)?,
@@ -492,28 +523,72 @@ fn work(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.s
     if c.name == "armes" && said(call.args, "sheet").is_empty() && said(call.args, "path").is_empty() { fail Refused { why: "armes demande sheet, comme armes_sheet en montre une, ou path, un dessin du jeu" } }
     if c.name == "craft_export" { layers_inside(s.setting.root, dir, said(call.args, "path"))? }
     if c.right is .Read | .Leave { return act(mut s, call, dir, project, inbox, signals)? }
-    held(mut s, call, dir, project, folders, inbox, signals)?
+    let all = holds(s, call, folders)
+    held(mut s, call, dir, project, all, inbox, signals)?
 }
 
-/// Hold these folders, one in each turn, then act: no other session changes them meanwhile.
-fn held(mut s: Server, call: Call, dir: str, project: str, folders: Vec<(str, str)>, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
-    if folders.is_empty() { return act(mut s, call, dir, project, inbox, signals)? }
-    let lock = std.sys.Fs.open(lock_path(folders[0].0), .Append)?
-    let free = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
-    if !free { std.sys.Fs.close_quiet(move lock); fail Refused { why: "${folders[0].1} est en train d'être changé par une autre session. Recommencer ensuite" } }
+/// The program that writes one change at a time in this game, when it has one.
+fn journal(s: Server, dir: str) -> str needs { std.sys.Fs } {
+    let (ops, game) = ("${s.here}/bloodstudio-ops", "$dir/studio.game")
+    for path in [ops.clone(), game] { if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) { return "" } }
+    ops
+}
+
+/// How long a tool waits for its turn before it is refused.
+const TURN: u64 = 20
+
+/// How a tool holds a folder. Those that write one change through `ops` go side by
+/// side: it gives them their turn. What makes build/ stops only what makes build/ and
+/// what writes the whole game again: a change of one line never waits for it.
+fn holds(s: Server, call: Call, folders: Vec<(str, str)>) -> Vec<Hold> needs { std.sys.Fs, std.sys.Env } {
+    let out = Vec.new<Hold>()
+    for (dir, name) in folders {
+        let path = lock_path(dir)
+        if call.cap.right is .Build { out.push(Hold { path: "$path-build", name: name.clone(), how: .ExclusiveNonBlocking }); continue }
+        let one = call.cap.name is "change" | "undo" | "redo" | "hold" | "release" | "news" || (call.cap.name == "edit" && !journal(s, dir).is_empty())
+        out.push(Hold { path: path.clone(), name: name.clone(), how: if one { .SharedNonBlocking } else { .ExclusiveNonBlocking } })
+        if !one { out.push(Hold { path: "$path-build", name: name.clone(), how: .ExclusiveNonBlocking }) }
+    }
+    out
+}
+
+struct Hold { path: str, name: str, how: std.os.FlockMode }
+
+/// Take these holds, one after the other, then act: no tool that writes many files meets another.
+fn held(mut s: Server, call: Call, dir: str, project: str, all: Vec<Hold>, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
+    if all.is_empty() { return act(mut s, call, dir, project, inbox, signals)? }
+    let lock = std.sys.Fs.open(all[0].path, .Append)?
+    let began = std.sys.Clock.now()
+    let free = false
+    while true {
+        free = try { std.sys.Fs.lock(lock, all[0].how)?; true } catch { std.sys.IoError { .. } => false }
+        if free || s.stop || s.cancelled || std.sys.Clock.now() - began > TURN * SECOND { break }
+        // The client is still heard while this one waits.
+        listen(mut s, inbox)
+        if heard_signal(signals) { s.stop = true }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    if s.stop || s.cancelled { std.sys.Fs.close_quiet(move lock); return .None }
+    if !free { std.sys.Fs.close_quiet(move lock); fail Refused { why: "${all[0].name} est en train d'être changé par une autre session depuis plus de $TURN s. Recommencer ensuite" } }
     defer std.sys.Fs.close_quiet(move lock)
-    held(mut s, call, dir, project, folders[1..folders.len()].to_vec(), inbox, signals)?
+    held(mut s, call, dir, project, all[1..all.len()].to_vec(), inbox, signals)?
 }
 
 pub fn serve(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     s.running = call.id.clone()
     s.cancelled = false
     s.picture = ""
+    // What others changed is looked at before this call changes anything itself.
+    let others = moved(mut s)
     let answer: Option<(str, bool)> = try { work(mut s, call, inbox, signals)? } catch {
         Refused { why } => .Some(refusal(why)),
         std.sys.IoError { kind, .. } => .Some(refusal("fichier ou programme : $kind")),
     }
     s.running = ""
     settle(mut s, match answer { .Some(t) => !t.1, .None => false })
-    if answer is .Some(t) { say(mut s, success(call.id, result_in(call.era, tool_result(t.0, t.1, s.picture)))) }
+    if call.cap.right is .Write { let _ = moved(mut s) }
+    if answer is .Some(t) {
+        let body = if others.is_empty() || !t.0.ends_with("}") || t.0.len() < 3 { t.0.clone() } else { "${t.0[0..t.0.len() - 1]},\"changed_since_read\":[${std.text.join([quote(n) for n in others], ",")}]}" }
+        say(mut s, success(call.id, result_in(call.era, tool_result(body, t.1, s.picture))))
+    }
 }
