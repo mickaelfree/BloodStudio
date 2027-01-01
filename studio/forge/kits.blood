@@ -448,11 +448,13 @@ pub fn fit_play(play: str, kit: Vec<Source>, own: Vec<Source>, from: Purse, to: 
     if purse == from { out } else { fit_money(out.text, kit, from, purse) }
 }
 
-// The files of these kits and of those they need, read once.
-priv fn kit_shelf(home: str, all: Vec<Kit>, names: Vec<str>) -> Map<str, Vec<Source>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
-    let out = Map.new<str, Vec<Source>>()
-    for name in names { for k in kit_order(all, name)? { if out.get_view(k.name) is .None { out.insert(k.name.clone(), kit_files(home, k.name)?) } } }
-    out
+// The files of these kits and of those they need, read once, in the language of the game.
+priv fn kit_shelf(root: str, home: str, all: Vec<Kit>, names: Vec<str>) -> (Map<str, Vec<Source>>, Map<str, Vec<Spoken>>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let (out, words) = (Map.new<str, Vec<Source>>(), Map.new<str, Vec<Spoken>>())
+    let language = game_language(root)?
+    let sheet = if language == "en" || names.is_empty() { lang.Sheet { languages: [], rows: [] } } else { kit_words(home)? }
+    for name in names { for k in kit_order(all, name)? { if out.get_view(k.name) is .None { let (files, said) = spoken_kit(k.name, kit_files(home, k.name)?, sheet, language); out.insert(k.name.clone(), files); words.insert(k.name.clone(), said) } } }
+    (out, words)
 }
 
 priv fn on_shelf(shelf: Map<str, Vec<Source>>, name: str) -> Vec<Source> { shelf.lookup(name) ?? [] }
@@ -465,13 +467,20 @@ priv fn host_of(home: str, have: Vec<Source>, taken: Vec<str>, present: Vec<str>
     Host { have: have.clone(), taken: taken.clone(), from: from.clone(), to: if present.contains("monnaie") { purse_in(have) } else { from.clone() } }
 }
 
-priv fn Host.fit(h: Host, shelf: Map<str, Vec<Source>>, all: Vec<Kit>, name: str, play: str) -> Fitted fails { BadTask } {
+priv fn Host.fit(h: Host, shelf: Map<str, Vec<Source>>, words: Map<str, Vec<Spoken>>, all: Vec<Kit>, name: str, play: str) -> Fitted fails { BadTask } {
     let .Some(from) = h.from else { return Fitted { text: play.clone() } }
     let own = on_shelf(shelf, name)
     let whole = Vec.new<Source>()
     for k in kit_order(all, name)? { for f in on_shelf(shelf, k.name) { whole.push(f.clone()) } }
     let paths = [f.path.clone() for f in own]
-    fit_play(unix(play), whole, own, from, h.to, [f.clone() for f in h.have if !paths.contains(f.path)], h.taken)
+    let said = words.lookup(name) ?? []
+    for k in kit_order(all, name)? { if k.name != name { for s in words.lookup(k.name) ?? [] { said.push(Spoken { from: s.from.clone(), to: s.to.clone() }) } } }
+    // `500 Cash` is the name of a product, in English too.
+    if !said.is_empty() { whole.push(Source { path: "said", text: std.text.join(["\"${s.from}\"" for s in said], "\n") }) }
+    let out = fit_play(unix(play), whole, own, from, h.to, [f.clone() for f in h.have if !paths.contains(f.path)], h.taken)
+    // What the kit wrote in English, this game says in its language.
+    if !said.is_empty() && !out.text.is_empty() { out.text = spoken_play(out.text, said) }
+    out
 }
 
 priv fn is_play(path: str) -> bool { path.starts_with("play/") }
@@ -517,13 +526,20 @@ priv fn kit_game_files(root: str) -> Vec<Source> needs { std.sys.Fs } fails { st
 
 priv fn kit_objects(root: str, i: Info) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
     if !i.existing { return [] }
+    let now = kit_place(root)?
+    [now.path(id) for id in now.all()]
+}
+
+priv fn kit_land(root: str) -> Land needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } { land_in(kit_place(root)?) }
+
+// The game of Roblox Studio with what the project puts in it.
+priv fn kit_place(root: str) -> rbxl.Place needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
     try {
         // What Blood added at the last upload is not an obstacle to itself.
         let place = rbxl.open(split_from(root, read_base(root)?)?.rest)?
         let made = project.build(place.save()?, project_files(root)?)?
         if !made.issues.is_empty() { fail BadTask { reason: "${made.issues[0].path}: ${made.issues[0].message}" } }
-        let now = rbxl.open(made.data)?
-        [now.path(id) for id in now.all()]
+        rbxl.open(made.data)?
     } catch { rbxl.Bad { reason } => fail BadTask { reason }, _ => ? }
 }
 
@@ -602,21 +618,43 @@ priv fn add_kit(root: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     let have = kit_game_files(root)?
     let taken = Vec.new<str>()
     let read = false
+    let land: Option<Land> = .None
+    let (fiche, style_text) = (text_in("$root/$FICHE")? ?? "", text_in("$root/$STYLED")? ?? "")
+    let styled = Vec.new<(str, str)>()
     let fresh = Vec.new<Source>()
     let added = Vec.new<str>()
     // Plays written for this game, and those that prove nothing in it.
     let (fitted, left) = (Vec.new<str>(), Vec.new<(str, str)>())
     let wanted = [k.name.clone() for k in kit_order(all, name)? if !present.contains(k.name)]
-    let shelf = kit_shelf(home, all, wanted)?
+    let (given_shelf, words) = kit_shelf(root, home, all, wanted)?
+    let (shelf, lost) = (Map.new<str, Vec<Source>>(), Vec.new<str>())
     for k in kit_order(all, name)? {
         // The files of a kit belong to the game: a changed or deleted one stays so.
         if present.contains(k.name) { continue }
         if !read { taken = kit_objects(root, i)?; read = true }
         let host = host_of(home, have, taken, present)?
         let files = Vec.new<Source>()
-        for f in on_shelf(shelf, k.name) {
+        // Where this game has room for the map of the kit, those of the kits before it counted.
+        let set = Settled { files: on_shelf(given_shelf, k.name) }
+        for f in set.files {
+            if !is_sample(f.path) { continue }
+            if land is .None { land = .Some(if i.existing { kit_land(root)? } else { land_of(have) }) }
+            let l = land ?? Land {}
+            set = settle(k.name, set.files, l)
+            l.join(set.files)
+            land = .Some(l)
+            break
+        }
+        for b in set.lost { lost.push("$b of ${k.name}") }
+        shelf.insert(k.name.clone(), set.files.clone())
+        // Its windows are those of the game, and `studio theme` knows them as its own work.
+        for n in 0..set.files.len() {
+            let worn = theme.like_the_game(set.files[n].path, set.files[n].text, fiche, style_text)
+            if worn != set.files[n].text { styled.push((set.files[n].path.clone(), text_hash(worn))); set.files[n].text = worn }
+        }
+        for f in set.files {
             if !is_play(f.path) { files.push(f.clone()); continue }
-            let play = host.fit(shelf, all, k.name, f.text)?
+            let play = host.fit(shelf, words, all, k.name, f.text)?
             if !play.why.is_empty() { left.push((f.path.clone(), play.why.clone())); continue }
             if play.text != unix(f.text) { fitted.push(f.path.clone()); files.push(Source { path: f.path.clone(), text: play.text.clone() }) } else { files.push(f.clone()) }
         }
@@ -645,7 +683,12 @@ priv fn add_kit(root: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         let list = text_file("$root/$KIT_LIST")?
         let given = [g.clone() for g in kit_given(list) if !added.contains(g.kit)]
         let bases = Vec.new<str>()
-        for k in added { for f in on_shelf(shelf, k) { add_given(mut given, k, f); bases.push(unix(f.text)) } }
+        for k in added { for f in on_shelf(given_shelf, k) { add_given(mut given, k, f); bases.push(unix(f.text)) } }
+        if !styled.is_empty() {
+            let lines = [l.clone() for l in style_text.lines()]
+            for (path, sum) in styled { lines.retain(|l| !(l.len() > 65 && l[65..l.len()] == path)); lines.push("$sum $path") }
+            fresh.push(Source { path: STYLED.clone(), text: "${std.text.join(lines, "\n")}\n" })
+        }
         fresh.push(Source { path: KIT_LIST.clone(), text: kit_list_text(list, present, given, bases) })
     } else {
         // Nothing to copy is not the same as nothing new.
@@ -660,6 +703,7 @@ priv fn add_kit(root: str, name: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     for path in files { if path.ends_with("Settings.blood") { settings.push(path.clone()) } }
     let plays = if fitted.is_empty() { "" } else { ",\"fitted\":${quoted_list(fitted)}" }
     if !left.is_empty() { plays.push(",\"left\":${left_json(left)}") }
+    if !lost.is_empty() { plays.push(",\"no_room\":${quoted_list(lost)}") }
     if !added.is_empty() { plays.push(kit_keys(root, added)) }
     std.sys.Stdio.write_out("{\"ok\":true,\"kit\":${quote(name)},\"added\":${quoted_list(added)},\"files\":${quoted_list(files)},\"settings\":${quoted_list(settings)}$late$plays}\n")?
     0
@@ -1071,7 +1115,10 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
 
     let given = kit_given(old_list)
     let packed = bases_in(old_list)
-    let shelf = kit_shelf(home, all, [k.name.clone() for k in order])?
+    let (given_shelf, words) = kit_shelf(root, home, all, [k.name.clone() for k in order])?
+    // The maps as the kits give them, where this game has them.
+    let shelf = Map.new<str, Vec<Source>>()
+    for (k, own) in given_shelf.entries() { shelf.insert(k.clone(), placed_like(own, own, have)) }
     let touched = [k.name.clone() for k in order]
     let next = [g.clone() for g in given if !touched.contains(g.kit)]
     let names = present.clone()
@@ -1079,7 +1126,7 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
     // What `studio theme` dressed is not a change of the owner. Its list is there.
     let style_text = text_in("$root/$STYLED")? ?? ""
     let dressed = marks(style_text)
-    let style = theme.style_of(theme.wish(style_text).word)
+    let style = theme.worn_style(text_in("$root/$FICHE")? ?? "", style_text)
     let restyled = style_text.clone()
     let (asked, gone) = (Vec.new<str>(), Vec.new<str>())
     let fresh = Vec.new<(Kit, Vec<Source>, Vec<str>)>()
@@ -1089,6 +1136,7 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
         let known = !here
         for g in given { if g.kit == k.name { known = true } }
         let files = on_shelf(shelf, k.name)
+        let plain = on_shelf(given_shelf, k.name)
         let paths = [f.path.clone() for f in files]
         for g in given { if g.kit == k.name && g.key.is_empty() && !paths.contains(g.path) { paths.push(g.path.clone()) } }
         let new = Vec.new<Source>()
@@ -1102,20 +1150,26 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
             let sum = sum_of(given, path, "")
             // A play was given as this game needs it, and is compared as it was given.
             let first: Option<str> = if is_play(path) { base_in(packed, sum) } else { .None }
+            // So is a map that was moved: it stays where it was put.
+            if is_sample(path) && now is .Some(mine) && base_in(packed, sum) is .Some(base) {
+                first = .Some(placed_as(base, mine))
+                sum = text_hash(text_or(first))
+            }
             let raw = false
             let again: Option<Fitted> = .None
             if is_play(path) {
-                if first is .Some(text) {
+                if first is .Some(given_text) {
                     raw = now == first
-                    let play = host.fit(shelf, all, k.name, text)?
+                    let text = placed_like([Source { path: path.clone(), text: given_text.clone() }], plain, have)[0].text
+                    let play = host.fit(shelf, words, all, k.name, text)?
                     // Most often the kit still gives the same text.
                     if want == .Some(text.clone()) { again = .Some(play.clone()) }
                     if play.why.is_empty() { first = .Some(play.text.clone()); sum = text_hash(play.text) }
                 }
                 if want is .Some(text) {
-                    let play = match again { .Some(same) => same.clone(), .None => host.fit(shelf, all, k.name, text)? }
+                    let play = match again { .Some(same) => same.clone(), .None => host.fit(shelf, words, all, k.name, text)? }
                     // It proves nothing here: what the game has stays.
-                    if !play.why.is_empty() { if !take.contains(path) { if now is .Some(_) { out.kept.push(path.clone()) }; add_given(mut next, k.name, files[n]); bases.push(unix(files[n].text)); continue } }
+                    if !play.why.is_empty() { if !take.contains(path) { if now is .Some(_) { out.kept.push(path.clone()) }; add_given(mut next, k.name, plain[n]); bases.push(unix(plain[n].text)); continue } }
                     else { want = .Some(play.text.clone()) }
                 }
             }
@@ -1137,7 +1191,7 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
             }
             if take.contains(path) { what = if now == want { .Same } else { .Write } }
             if keep.contains(path) { what = .Mine }
-            if n < files.len() { add_given(mut next, k.name, files[n]); bases.push(unix(files[n].text)) }
+            if n < files.len() { add_given(mut next, k.name, plain[n]); bases.push(unix(plain[n].text)) }
             match what {
                 .Same => {},
                 .Mine => { out.kept.push(path.clone()) },
@@ -1160,7 +1214,7 @@ priv fn renewal_with(root: str, only: str, take: Vec<str>, keep: Vec<str>, have:
                             continue
                         }
                     }
-                    let (base, lines) = (if is_play(path) { first.clone() } else { base_in(packed, sum) }, Vec.new<Hunk>())
+                    let (base, lines) = (if first is .Some(_) { first.clone() } else if is_play(path) { Option<str>.None } else { base_in(packed, sum) }, Vec.new<Hunk>())
                     let based = false
                     if base is .Some(from) && now is .Some(mine) && want is .Some(theirs) {
                         based = true

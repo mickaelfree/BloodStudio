@@ -110,7 +110,11 @@ pub fn main() {
 
 ## La place de chaque carte d'exemple
 
-Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'exemple a ses rectangles à elle, « X de..à, Z de..à », chemin compris : aucun n'en touche un autre, et tous les kits tiennent ensemble dans un jeu. Un nouveau kit écrit d'abord sa ligne ici, sur une place libre ; `build/studio proof "kits/samples apart"` refuse un bloc hors de sa place et deux places qui se croisent.
+`studio add` ne recopie plus ces places telles quelles : il lit la carte du jeu (`studio/forge/settle.blood`) et y trouve de la place. Ce qui se pose sur le sol va près du départ, sur un endroit plat et libre où l'on arrive à pied, jamais dans l'allée devant le départ. Un kit qui apporte son propre sol se pose contre le bord de la carte, avec un chemin, et des marches quand il y a une haie (`Passage_KIT_1`…). La première ligne de la carte du kit, `# placed by studio add:`, dit de combien chaque bloc a bougé : `studio add --update` s'en sert, ne pas l'enlever. `no_room` dans la réponse nomme ce qui n'a trouvé aucune place.
+
+Un kit ajouté parle la langue du jeu (`langues/textes.csv`) et porte les couleurs de son style.
+
+Ce qui suit est donc la place d'un kit dans un jeu neuf et vide. Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'exemple a ses rectangles à elle, « X de..à, Z de..à », chemin compris : aucun n'en touche un autre, et tous les kits tiennent ensemble dans un jeu. Un nouveau kit écrit d'abord sa ligne ici, sur une place libre ; `build/studio proof "kits/samples apart"` refuse un bloc hors de sa place et deux places qui se croisent.
 
 | Kit | Sa place |
 | --- | --- |
