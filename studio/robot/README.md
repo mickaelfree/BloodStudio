@@ -152,7 +152,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 - **Une croissance, pas un grand nombre.** Il faut qu'un genre d'objet (même script, même ligne, même classe, même nom sans son numéro) augmente à chaque compte, aussi vite à la fin qu'au début. Une carte qui se remplit puis s'arrête, des feuilles qui s'en vont, des manches qui refont la carte, une réserve de balles, le livre des trente derniers visiteurs : rien n'est dit.
 - **Chaque genre a son temps** : 12 minutes et 300 objets de plus, ou 30 minutes. Ce qui vient avec l'horloge n'est pas mis sur le compte des visites.
 - **La panne finit toujours avant le jugement.** Le score d'avant doit revenir une fois la sauvegarde rétablie, avec une minute pour le lire.
-- **Pas vu** : ce qui ne grandit que si l'on agit (une balle par tir) ; une table de script qui garde les joueurs partis ; un objet jamais posé, gardé dans une table (`modele-jamais-pose` dit l'oubli, pas le nombre) ; un plafond plus haut que 30 minutes ou 40 visites est pris pour une fuite.
+- **Pas vu** : ce qui ne grandit que si l'on agit (une balle par tir) ; une table de script qui garde les joueurs partis ; un objet jamais posé, gardé dans une table (`modele-jamais-pose` dit l'oubli, pas le nombre) ; un plafond qu'on n'atteint pas en 30 minutes ou en 40 visites est pris pour une fuite.
 - **Pas dit, exprès** : un jeu qui n'écrit qu'une fois, au départ, perd la visite si cette écriture rate. C'est le cas de presque tous les petits jeux sains de `tests/robot/jeux` ; rien de ce qui était gardé n'est perdu. Le kit `sauvegarde`, lui, réessaie.
 
 ## Fichiers
