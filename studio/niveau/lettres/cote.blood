@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The piece `cote`: a game seen from the side. Three scripts and a screen, written as a
+// kit, that any map with blocks on the plane z = 0 can take. `studio variant` takes them
+// too, for the line `vue cote`.
+namespace lettres
+
+priv const SETTINGS: str = r##"
+//! luau
+// Settings of the kit cote. Change values here, not in the other files.
+namespace cote_settings
+
+pub fn module() {
+    return Table {
+        // Made by the studio, from the levels: where each one is, in studs along the way.
+        // Floor: height of its first ground. Low: the lowest thing to see.
+        Levels: [],
+        // Seconds that the camera takes to join the player; studs that it shows ahead.
+        Smooth: 0.18,
+        Ahead: 5,
+        // Studs seen from the bottom to the top, and at least from side to side.
+        High: 30,
+        Wide: 34,
+        // How far under the middle of the screen the player stands: 0.18 of its height. The
+        // words of the other kits are at the top.
+        Under: 0.18,
+        // Degrees: a small angle keeps the pixels straight.
+        Angle: 30,
+        // Enemies: studs a second, seconds before one comes back, and what it gives.
+        FoeSpeed: 5,
+        FoeSeconds: 8,
+        FoeGain: 1,
+        // Studs of one pixel of the drawings.
+        Pixel: 0.375,
+    }
+}
+"##
+
+priv const SHARED: str = r##"
+//! luau
+// Kit cote: where an enemy is now. The server and each player count it from the same
+// clock: nothing is sent, and nothing shakes.
+namespace cote_shared
+
+pub fn module() {
+    let Settings = require(script.Parent.CoteSettings)
+    let Cote = Table {}
+
+    // The block Ennemi_N covers all its walk. Its place along it, and 1 or -1.
+    fn Cote.foe(block, now) {
+        let long = math.max(block.Size.X - 3, 0.1)
+        let at = (now * Settings.FoeSpeed + block.Position.X) % (long * 2)
+        let left = block.Position.X - long / 2
+        if at < long { return (left + at, 1) }
+        return (left + long * 2 - at, -1)
+    }
+
+    // Is it away, after someone jumped on it?
+    fn Cote.away(block, now) {
+        return (block.GetAttribute("Until") || 0) > now
+    }
+
+    // The level of this place.
+    fn Cote.level(x) {
+        let found = 1
+        for (number, one) in Settings.Levels { if x >= one.From { found = number } }
+        return found
+    }
+    return Cote
+}
+"##
+
+priv const SERVER: str = r##"
+//! luau
+// Kit cote: the server keeps every player on the plane z = 0, and decides who meets an
+// enemy, who jumps on it, and who takes a door. Blocks of the map, by their names:
+//   Dessin_   only to be seen        Bord_     a wall that is not seen
+//   Ennemi_   where an enemy walks   Porte_1a, Porte_1b   two doors, one leads to the other
+//   attribute CoteHurt of a player: times sent back by an enemy; CoteStomp: enemies beaten
+namespace cote_main
+
+pub fn main() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let Settings = require(ReplicatedStorage.CoteSettings)
+    let Cote = require(ReplicatedStorage.Cote)
+    let Obby = require(script.Parent.Obby)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let foes = Table {}
+    // Block → the block of the other door.
+    let doors = Table {}
+    let alone = Table {}
+    // Player → the pair of doors just taken, until they step out of it.
+    let taken = Table {}
+    let safe = Table {}
+
+    fn ghost(block, seen) {
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+        block.CastShadow = false
+        if !seen { block.Transparency = 1 }
+    }
+
+    fn find(block) {
+        if !block.IsA("BasePart") { return }
+        let (kind, id) = string.match(block.Name, "^(%a+)_([%w_]+)$")
+        if kind == "Dessin" { ghost(block, true) }
+        // A coin is taken on the way: it never stops a jump.
+        else if block.Name == "Piece" { block.CanCollide = false }
+        else if kind == "Bord" { block.Transparency = 1 }
+        else if kind == "Piege" {
+            block.Transparency = 1
+            // The feet go in the spikes; the bottom of a hole stops a fall.
+            if string.sub(id, 1, 3) != "Mer" { block.CanCollide = false }
+        }
+        else if kind == "Ennemi" {
+            ghost(block, false)
+            table.insert(foes, block)
+        } else if kind == "Porte" {
+            ghost(block, false)
+            let pair = string.sub(id, 1, -2)
+            if alone[pair] {
+                doors[block] = alone[pair]
+                doors[alone[pair]] = block
+            } else { alone[pair] = block }
+        }
+    }
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return (root, human)
+    }
+
+    fn count(player, name) {
+        player.SetAttribute(name, (player.GetAttribute(name) || 0) + 1)
+    }
+
+    // A body never leaves the plane: a shove, or a changed client.
+    fn hold(root) {
+        let at = root.Position
+        if math.abs(at.Z) <= 0.6 { return }
+        root.CFrame = CFrame.new(at.X, at.Y, 0) * root.CFrame.Rotation
+        let speed = root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity = Vector3.new(speed.X, speed.Y, 0)
+    }
+
+    fn meet(player, root, human, now) {
+        let at = root.Position
+        let feet = at.Y - root.Size.Y / 2 - human.HipHeight
+        for (_, block) in foes {
+            if math.abs(at.X - block.Position.X) > block.Size.X / 2 + 3 || Cote.away(block, now) { continue }
+            let low = block.Position.Y - block.Size.Y / 2
+            if feet > low + 2.8 || feet < low - 4 { continue }
+            let x = Cote.foe(block, now)
+            if math.abs(at.X - x) > 2.3 { continue }
+            if root.AssemblyLinearVelocity.Y < -4 && feet > low + 0.6 {
+                block.SetAttribute("Until", now + Settings.FoeSeconds)
+                count(player, "CoteStomp")
+                if Settings.FoeGain > 0 { Monnaie.earn(player, Settings.FoeGain) }
+                safe[player] = now + 0.4
+            } else if now > (safe[player] || 0) {
+                safe[player] = now + 1
+                count(player, "CoteHurt")
+                Obby.back(player)
+            }
+            return
+        }
+    }
+
+    fn cross(player, root) {
+        let inside = ()
+        for (block, other) in doors {
+            let way = root.Position - block.Position
+            if math.abs(way.X) < 1.2 && math.abs(way.Y) < 3 { inside = block }
+        }
+        if !inside {
+            taken[player] = ()
+            return
+        }
+        if taken[player] { return }
+        taken[player] = true
+        let goal = doors[inside]
+        root.AssemblyLinearVelocity = Vector3.zero
+        player.Character.PivotTo(CFrame.new(goal.Position.X, goal.Position.Y - goal.Size.Y / 2 + 3, 0) * root.CFrame.Rotation)
+        count(player, "CoteDoor")
+    }
+
+    RunService.Heartbeat.Connect({ =>
+        let now = workspace.GetServerTimeNow()
+        for (_, player) in Players.GetPlayers() {
+            let (root, human) = alive(player)
+            if root {
+                hold(root)
+                meet(player, root, human, now)
+                cross(player, root)
+            }
+        }
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        taken[player] = ()
+        safe[player] = ()
+    })
+}
+"##
+
+priv const SCREEN: str = r##"
+//! luau
+// Kit cote: what one player sees and does. The camera looks from the side, along -z, so
+// right on the screen is always +x. The body of Roblox stays the one that walks and
+// jumps; a drawing of pixels takes its place for the eye. Everything drawn here is on
+// this computer only.
+//
+//   keys A D Q or the arrows, the stick of a gamepad, or three buttons under the thumbs
+//   space, W, Z, up, or the button: jump
+namespace cote_screen
+
+pub fn main() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let UserInputService = game.GetService("UserInputService")
+    let GuiService = game.GetService("GuiService")
+    let Settings = require(ReplicatedStorage.WaitForChild("CoteSettings"))
+    let Cote = require(ReplicatedStorage.WaitForChild("Cote"))
+    let Dessins = require(ReplicatedStorage.WaitForChild("CoteDessins"))
+    let player = Players.LocalPlayer
+    let screen = player.WaitForChild("PlayerGui").WaitForChild("Cote")
+
+    let folder = Instance.new("Folder")
+    folder.Name = "CoteDessins"
+    folder.Parent = workspace
+
+    fn sound(name) {
+        let found = script.Parent.FindFirstChild("Sons")
+        if found { (require(found)).play(name) }
+    }
+
+    // ---- Drawings --------------------------------------------------------------
+    fn block(parent) {
+        let part = Instance.new("Part")
+        part.Name = "Pixel"
+        part.Material = Enum.Material.SmoothPlastic
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.CastShadow = false
+        part.Parent = parent
+        return part
+    }
+
+    // "x y w h rrggbb/…" → rows of numbers. y is counted from the bottom of the drawing.
+    let read = Table {}
+    fn rows(text) {
+        if read[text] { return read[text] }
+        let out = Table {}
+        for (_, line) in string.split(text, "/") {
+            let b = string.split(line, " ")
+            table.insert(out, Table { x: tonumber(b[1]), y: tonumber(b[2]), w: tonumber(b[3]), h: tonumber(b[4]), color: Color3.fromHex(b[5]) })
+        }
+        read[text] = out
+        return out
+    }
+
+    // A drawing with several pictures: its blocks change their size and colour, none is
+    // created while the game runs. Its foot is the middle of its lowest line.
+    fn figure(about, scale, deep) {
+        let most = 0
+        for (_, text) in about.Frames { most = math.max(most, luau.len(rows(text))) }
+        let one = Table { about: about, scale: scale, deep: deep, parts: Table {}, offsets: Table {}, places: Table {}, shown: 0, away: true }
+        for _ in 1..=most { table.insert(one.parts, block(folder)) }
+        return one
+    }
+    fn clear(one, much) {
+        for (_, part) in one.parts { part.Transparency = much }
+    }
+    fn pose(one, number, foot) {
+        if one.shown != number {
+            one.shown = number
+            let list = rows(one.about.Frames[number])
+            for (i, part) in one.parts {
+                let b = list[i]
+                if b {
+                    part.Size = Vector3.new(b.w * one.scale, b.h * one.scale, one.deep)
+                    part.Color = b.color
+                    one.offsets[i] = CFrame.new((b.x + b.w / 2 - one.about.Wide / 2) * one.scale, (b.y + b.h / 2) * one.scale, 0)
+                } else {
+                    // A spare block hides inside the first one.
+                    part.Size = Vector3.new(0.05, 0.05, 0.05)
+                    one.offsets[i] = one.offsets[1]
+                }
+            }
+        }
+        if one.away { clear(one, 0) }
+        one.away = false
+        for (i, offset) in one.offsets { one.places[i] = foot * offset }
+        workspace.BulkMoveTo(one.parts, one.places, Enum.BulkMoveMode.FireCFrameChanged)
+    }
+    fn put_away(one) {
+        if one.away { return }
+        one.away = true
+        clear(one, 1)
+    }
+    fn drop(one) {
+        for (_, part) in one.parts { part.Destroy() }
+    }
+
+    // ---- Heroes ----------------------------------------------------------------
+    fn root_of(who) {
+        let body = who.Character
+        let human = body && body.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return (body.FindFirstChild("HumanoidRootPart"), human)
+    }
+    fn hide(body) {
+        fn one(item) {
+            if item.IsA("BasePart") || item.IsA("Decal") { item.Transparency = 1 }
+        }
+        for (_, item) in body.GetDescendants() { one(item) }
+        body.DescendantAdded.Connect(one)
+    }
+
+    // Player → its drawing, the way it looks, and how far it has walked.
+    let heroes = Table {}
+    fn forget(who) {
+        if heroes[who] { drop(heroes[who].figure) }
+        heroes[who] = ()
+    }
+    fn hero(who, root, human, dt) {
+        let mine = heroes[who]
+        if !mine || mine.body != who.Character {
+            forget(who)
+            hide(who.Character)
+            mine = Table { body: who.Character, figure: figure(Dessins.Heros, Settings.Pixel, 1), way: 1, walked: 0, last: root.Position, still: 1, flat: 0 }
+            heroes[who] = mine
+        }
+        let at = root.Position
+        let gone = at - mine.last
+        mine.last = at
+        if math.abs(gone.X) > 0.01 && math.abs(gone.X) < 10 {
+            mine.way = if gone.X > 0 { 1 } else { -1 }
+            mine.walked += math.abs(gone.X)
+            mine.still = 0
+        } else { mine.still += dt }
+        let up = gone.Y / math.max(dt, 0.001)
+        mine.flat = if math.abs(up) < 2 { mine.flat + dt } else { 0 }
+        let number = if math.abs(up) > 6 && math.abs(gone.Y) < 10 { 6 } else if mine.still < 0.08 { 2 + math.floor(mine.walked / 1.7) % 4 } else { 1 }
+        let foot = CFrame.new(at.X, at.Y - root.Size.Y / 2 - human.HipHeight, if who == player { 0.1 } else { -0.2 })
+        pose(mine.figure, number, if mine.way > 0 { foot } else { foot * CFrame.Angles(0, math.pi, 0) })
+    }
+
+    // ---- Enemies and coins -------------------------------------------------------
+    let foes = Table {}
+    fn beasts(now, middle) {
+        for (foe, mine) in foes {
+            if !foe.Parent {
+                drop(mine)
+                foes[foe] = ()
+                continue
+            }
+            if math.abs(foe.Position.X - middle) > 70 || Cote.away(foe, now) {
+                put_away(mine)
+                continue
+            }
+            let (x, way) = Cote.foe(foe, now)
+            let foot = CFrame.new(x, foe.Position.Y - foe.Size.Y / 2, 0.3)
+            pose(mine, 1 + math.floor(now * 6) % 2, if way > 0 { foot } else { foot * CFrame.Angles(0, math.pi, 0) })
+        }
+    }
+    fn dress(part) {
+        if !part.IsA("BasePart") { return }
+        let kind = string.match(part.Name, "^(%a+)_")
+        if kind == "Ennemi" {
+            foes[part] = figure(Dessins[Settings.Levels[Cote.level(part.Position.X)].Decor].ennemi, Settings.Pixel, 1)
+        } else if part.Name == "Piece" {
+            let about = Dessins[Settings.Levels[Cote.level(part.Position.X)].Decor].piece
+            let mine = figure(about, Settings.Pixel, 0.7)
+            pose(mine, 1, CFrame.new(part.Position - Vector3.new(0, about.High * Settings.Pixel / 2, 0)))
+            // The kit monnaie hides a coin that was taken.
+            part.GetPropertyChangedSignal("Transparency").Connect({ =>
+                clear(mine, part.Transparency)
+            })
+        }
+    }
+    for (_, part) in workspace.GetDescendants() { dress(part) }
+    workspace.DescendantAdded.Connect({ part => task.defer(dress, part) })
+
+    // ---- What is far ---------------------------------------------------------------
+    // The copies of a drawing side by side; one moves only when the eye has left it.
+    fn layer(about, scale, z, y) {
+        return Table { about: about, scale: scale, z: z, y: y, wide: about.Wide * scale, copies: Table {} }
+    }
+    fn lay(one, number, place) {
+        let copy = one.copies[number]
+        if !copy {
+            copy = Table { parts: Table {}, at: () }
+            for (_, b) in rows(one.about.Frames[1]) {
+                let part = block(folder)
+                part.Size = Vector3.new(b.w * one.scale, b.h * one.scale, 0.5)
+                part.Color = b.color
+                table.insert(copy.parts, part)
+            }
+            one.copies[number] = copy
+        }
+        if copy.at == place { return }
+        copy.at = place
+        for (i, b) in rows(one.about.Frames[1]) { copy.parts[i].CFrame = CFrame.new(place * one.wide + (b.x + b.w / 2) * one.scale, one.y + (b.y + b.h / 2) * one.scale, one.z) }
+    }
+    fn stretch(one, middle, seen) {
+        let count = math.ceil(seen / one.wide) + 1
+        let first = math.floor((middle - seen / 2) / one.wide)
+        for place in first..=first + count - 1 { lay(one, place % count + 1, place) }
+        for number in luau.range(count + 1, luau.len(one.copies)) {
+            if one.copies[number] { for (_, part) in one.copies[number].parts { part.Destroy() } }
+            one.copies[number] = ()
+        }
+        if one.count != count {
+            one.count = count
+            for (_, copy) in one.copies { copy.at = () }
+        }
+    }
+
+    let shown = 0
+    let layers = Table {}
+    let (sky, sun) = ((), ())
+    fn place_of(number) {
+        if shown == number { return }
+        shown = number
+        player.SetAttribute("CoteLevel", number)
+        for (_, one) in layers { for (_, copy) in one.copies { for (_, part) in copy.parts { part.Destroy() } } }
+        if sky { drop(sky) }
+        if sun { drop(sun) }
+        let level = Settings.Levels[number]
+        let here = Dessins[level.Decor]
+        layers = [layer(here.loin, 1, -70, level.Floor - 22), layer(here.milieu, 0.75, -28, level.Floor - 9)]
+        sky = figure(here.ciel, 1, 0.5)
+        sun = if here.astre { figure(here.astre, 1, 0.5) } else { () }
+    }
+
+    // ---- The camera ------------------------------------------------------------------
+    // A spring without rebound: the same path whatever the number of pictures a second.
+    fn spring(one, goal, seconds, dt) {
+        let pull = 2 / seconds
+        let x = pull * dt
+        let fade = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+        let far = one.at - goal
+        let step = (one.speed + pull * far) * dt
+        one.speed = (one.speed - pull * step) * fade
+        one.at = goal + (far + step) * fade
+    }
+    let (along, above, ahead) = (Table { at: 0, speed: 0 }, Table { at: 0, speed: 0 }, Table { at: 0, speed: 0 })
+    let ready = false
+    let ground = 0
+
+    fn film(root, dt) {
+        let camera = workspace.CurrentCamera
+        if !camera { return }
+        if camera.CameraType != Enum.CameraType.Scriptable { camera.CameraType = Enum.CameraType.Scriptable }
+        if camera.FieldOfView != Settings.Angle { camera.FieldOfView = Settings.Angle }
+        let window_ = camera.ViewportSize
+        let shape = if window_.Y > 0 { window_.X / window_.Y } else { 1.78 }
+        let high = math.max(Settings.High, Settings.Wide / shape)
+        let slope = math.tan(math.rad(Settings.Angle / 2))
+        let far = high / 2 / slope
+        let at = root.Position
+        place_of(Cote.level(at.X))
+        let level = Settings.Levels[shown]
+        // A jump does not lift the picture: only a new ground does, or a long way.
+        // At its top a jump stops too, but for an instant.
+        let mine = heroes[player]
+        if mine && mine.flat > 0.09 || at.Y < ground - 4 || at.Y > ground + 8 { ground = at.Y }
+        let goal = math.max(ground + high * Settings.Under, level.Low + high / 2 - 5)
+        if !ready || math.abs(at.X - along.at) > high * 1.5 || math.abs(at.Y - above.at) > high * 1.5 {
+            // A door, a fall, a new place: a cut, no travel.
+            ready = true
+            ground = at.Y
+            along = Table { at: at.X, speed: 0 }
+            above = Table { at: math.max(at.Y + high * Settings.Under, level.Low + high / 2 - 5), speed: 0 }
+            ahead = Table { at: 0, speed: 0 }
+        } else {
+            spring(ahead, if mine && mine.still < 0.3 { mine.way * Settings.Ahead } else { 0 }, 0.5, dt)
+            spring(along, at.X, Settings.Smooth, dt)
+            spring(above, goal, Settings.Smooth * 1.6, dt)
+        }
+        let eye = Vector3.new(along.at + ahead.at, above.at, far)
+        camera.CFrame = CFrame.new(eye)
+        camera.Focus = CFrame.new(eye.X, eye.Y, 0)
+        for (_, one) in layers { stretch(one, eye.X, (far - one.z) * 2 * slope * math.max(shape, 1.2) + 4) }
+        // The sky goes with the eye.
+        let back = -120
+        let tall = (far - back) * 2 * slope * 1.05
+        let scale = tall / sky.about.High
+        if sky.scale != scale || sky.shape != shape {
+            sky.scale = scale
+            sky.shape = shape
+            sky.shown = 0
+            pose(sky, 1, CFrame.new(eye))
+            for (i, part) in sky.parts {
+                part.Size = Vector3.new(tall * math.max(shape, 1.2) * 1.05, part.Size.Y, 0.5)
+                sky.offsets[i] = CFrame.new(0, sky.offsets[i].Y, 0)
+            }
+        }
+        pose(sky, 1, CFrame.new(eye.X, eye.Y - tall / 2, back))
+        if sun { pose(sun, 1, CFrame.new(eye.X + tall * math.min(shape, 1.6) * 0.3, eye.Y + tall * 0.2, back + 2)) }
+    }
+
+    // ---- Hands -------------------------------------------------------------------------
+    let held = Table {}
+    let names = Table { A: "left", Q: "left", Left: "left", DPadLeft: "left", D: "right", Right: "right", DPadRight: "right", Space: "jump", W: "jump", Z: "jump", Up: "jump", ButtonA: "jump" }
+    UserInputService.InputBegan.Connect({ input, taken =>
+        let name = names[input.KeyCode.Name]
+        if name && !taken { held[input.KeyCode] = name }
+    })
+    UserInputService.InputEnded.Connect({ input => held[input.KeyCode] = () })
+    UserInputService.WindowFocusReleased.Connect({ => held = Table {} })
+
+    let pads = Table { left: screen.WaitForChild("Left"), right: screen.WaitForChild("Right"), jump: screen.WaitForChild("Jump") }
+    let fingers = Table {}
+    fn touches(input) {
+        return input.UserInputType == Enum.UserInputType.Touch || input.UserInputType == Enum.UserInputType.MouseButton1
+    }
+    // Each finger has its own object from the first touch to the last; a mouse has one button.
+    fn finger(input) {
+        return if input.UserInputType == Enum.UserInputType.Touch { input } else { "mouse" }
+    }
+    for (name, pad) in pads {
+        pad.InputBegan.Connect({ input => if touches(input) { fingers[finger(input)] = name } })
+        pad.InputEnded.Connect({ input => if touches(input) { fingers[finger(input)] = () } })
+    }
+    UserInputService.InputEnded.Connect({ input => if touches(input) { fingers[finger(input)] = () } })
+    // A thumb that slides from one arrow to the other, without being lifted.
+    UserInputService.InputChanged.Connect({ input =>
+        if !fingers[input] || fingers[input] == "jump" { return }
+        fingers[input] = if input.Position.X < (pads.left.AbsolutePosition.X + pads.right.AbsolutePosition.X + pads.right.AbsoluteSize.X) / 2 { "left" } else { "right" }
+    })
+
+    fn hands() {
+        let (way, jump) = (0, false)
+        for (_, all) in [held, fingers] {
+            for (_, name) in all {
+                if name == "left" { way -= 1 } else if name == "right" { way += 1 } else { jump = true }
+            }
+        }
+        for (_, input) in UserInputService.GetGamepadState(Enum.UserInputType.Gamepad1) {
+            if input.KeyCode == Enum.KeyCode.Thumbstick1 && math.abs(input.Position.X) > 0.25 { way += input.Position.X }
+        }
+        return (math.clamp(way, -1, 1), jump)
+    }
+
+    let shown_pads = ()
+    fn show_pads() {
+        // The stick and the jump of Roblox would be under ours.
+        let touch = UserInputService.TouchEnabled && (player.GetAttribute("OpenPanel") || "") == ""
+        if touch == shown_pads { return }
+        shown_pads = touch
+        if UserInputService.TouchEnabled { GuiService.TouchControlsEnabled = false }
+        for (_, pad) in pads { pad.Visible = touch }
+        if !touch { fingers = Table {} }
+    }
+
+    // After the scripts of Roblox have read the same keys: this is the last word.
+    RunService.BindToRenderStep("CoteHands", Enum.RenderPriority.Input.Value + 1, { =>
+        show_pads()
+        let (root, human) = root_of(player)
+        if !root { return }
+        let (way, jump) = hands()
+        player.Move(Vector3.new(way, 0, 0), false)
+        if jump { human.Jump = true }
+        if player.GetAttribute("CoteWay") != way { player.SetAttribute("CoteWay", way) }
+    })
+
+    RunService.BindToRenderStep("CoteView", Enum.RenderPriority.Camera.Value + 1, { dt =>
+        for (_, who) in Players.GetPlayers() {
+            let (root, human) = root_of(who)
+            if root { hero(who, root, human, dt) } else { forget(who) }
+        }
+        let root = root_of(player)
+        if root { film(root, dt) }
+        beasts(workspace.GetServerTimeNow(), along.at)
+    })
+
+    player.GetAttributeChangedSignal("CoteStomp").Connect({ =>
+        let root = root_of(player)
+        if root { root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 42, 0) }
+        sound("interface_gain")
+    })
+    player.GetAttributeChangedSignal("CoteHurt").Connect({ => sound("interface_retour") })
+    player.GetAttributeChangedSignal("CoteDoor").Connect({ => sound("interface_ouverture") })
+    Players.PlayerRemoving.Connect(forget)
+}
+"##
+
+/// Flat light: a pixel has the very colour of its palette.
+pub const LUMIERE: str = r##"
+//! luau
+// Flat light for a game drawn with pixels: no shadow, no fog, no sun. Each colour is the
+// one of its palette.
+namespace ambiance
+
+pub fn main() {
+    let Lighting = game.GetService("Lighting")
+    Lighting.GlobalShadows = false
+    Lighting.Ambient = Color3.new(1, 1, 1)
+    Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+    Lighting.Brightness = 0
+    Lighting.EnvironmentDiffuseScale = 0
+    Lighting.EnvironmentSpecularScale = 0
+    Lighting.ExposureCompensation = 0
+    Lighting.ClockTime = 12
+    Lighting.FogEnd = 100000
+    for (_, item) in Lighting.GetChildren() {
+        if item.IsA("Atmosphere") { item.Density = 0 }
+        if item.IsA("PostEffect") { item.Enabled = false }
+    }
+}
+"##
+
+priv const PADS: str = r##"
+// Left, right and jump, under the thumbs. Only where the screen is touched.
+ui CoteHud {
+  theme roblox
+  device phone-wide
+
+  piece Pouce TextButton (ton #2FA4F2 fonce #1B5F9C) {
+    Visible false
+    Fill $ton  Corner 18  AutoButtonColor true  BackgroundTransparency 0.2
+    Write FredokaOne 40 ""  Ink #FFFFFF
+    UIStroke Bord { ApplyStrokeMode Border  Color #FFFFFF  Thickness 3 }
+    UIStroke Lettre { Color $fonce  Thickness 2 }
+  }
+
+  ScreenGui Cote {
+    ResetOnSpawn false
+    DisplayOrder 2
+
+    Pouce Left { AnchorPoint 0 1  Position 0 20 1 -18  Size 0 84 0 78  Text "<" }
+    Pouce Right { AnchorPoint 0 1  Position 0 116 1 -18  Size 0 84 0 78  Text ">" }
+    Pouce Jump (ton #F2495E fonce #7A1626) { AnchorPoint 1 1  Position 1 -20 1 -18  Size 0 96 0 88  Text "^" }
+  }
+}
+"##
+
+/// The piece, without the levels nor the drawings of a game.
+pub fn piece() -> Vec<game.File> {
+    [
+        game.File { path: "code/shared/CoteSettings.blood", text: SETTINGS.trim_start().clone() },
+        game.File { path: "code/shared/Cote.blood", text: SHARED.trim_start().clone() },
+        game.File { path: "code/server/CoteMain.blood", text: SERVER.trim_start().clone() },
+        game.File { path: "code/client/CoteScreen.blood", text: SCREEN.trim_start().clone() },
+        game.File { path: "code/client/Ambiance.blood", text: LUMIERE.trim_start().clone() },
+        game.File { path: "ui/Cote.ui", text: PADS.trim_start().clone() },
+    ]
+}

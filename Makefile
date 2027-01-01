@@ -50,6 +50,7 @@ check: fetch
 	cd studio/cloud/https && blood check && blood lint && blood test
 	cd tests/cloud/witness && blood check && blood lint
 	cd references && blood check && blood lint && blood test
+	cd agents && blood check && blood lint && blood test
 	cd kits/tests/mesures/passage && blood check && blood lint && blood test
 	cd sculta && blood check && blood lint && blood test --engine native --release
 	cd tools/mesure && blood check && blood lint && blood test && blood run --release -- --check-only
@@ -108,6 +109,7 @@ smoke-editor: game-tools native
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
 game-tools: studio sculta photo art
+	cd agents && blood build --release copies.main --opt 2 -o "$(BUILD)/bloodstudio-copies"
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools

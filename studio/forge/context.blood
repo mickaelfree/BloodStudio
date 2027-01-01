@@ -19,7 +19,9 @@ priv enum CtxVerb { Write, Fire, Listen, Call, Read, Give, Make, Use, Take, Text
 priv struct CtxRef { script: u64, path: str, detail: str, verb: CtxVerb, line: u64, inside: u64 }
 priv struct CtxFn { name: str, params: str, line: u64, end: u64 }
 /// `path` is what `require` received; `to` is the script when it is certain.
-priv struct CtxNeed { path: str, line: u64, to: Option<u64> }
+/// `plain`: written as `Folder.Name`, or waited for, on a line that always runs: without the
+/// module the script stops.
+priv struct CtxNeed { path: str, line: u64, to: Option<u64>, plain: bool = false }
 priv struct CtxTable { label: str, keys: Vec<str>, values: Vec<str> }
 
 priv struct CtxScript {
@@ -169,6 +171,8 @@ priv struct CtxWalk {
     inside: u64
     depth: u64
     last: u64
+    // See ctx_always.
+    always: Set<u64>
 }
 
 // A library is not a thing of the game.
@@ -369,6 +373,33 @@ priv fn ctx_text_at(t: convert.Tree, args: [u64], i: u64) -> Option<str> {
     if t.nodes[n].kind == .Str { .Some(t.nodes[n].text.clone()) } else { .None }
 }
 
+/// The first argument of each call that runs whenever the script does: outside of every
+/// condition, loop and function, but the one that holds a whole script of exact Blood.
+/// False once the script may have stopped before the end.
+priv fn ctx_always(t: convert.Tree, n: u64, deep: u64, mut out: Set<u64>) -> bool {
+    let node = t.nodes[n]
+    match node.kind {
+        .If | .IfExpr | .While | .Repeat | .ForNum | .ForIn => return !ctx_returns(t, n),
+        .Func => return true,
+        .Fn | .LocalFn => { if deep > 0 || (node.text != "main" && node.text != "module") { return true } },
+        .Binary => { if node.text == "and" || node.text == "or" { return ctx_always(t, node.kids[0], deep, mut out) } },
+        .Return => { for k in node.kids { let _ = ctx_always(t, k, deep, mut out) }; return false },
+        .Call => { if node.kids.len() > 1 { let _ = out.insert(node.kids[1]) } },
+        _ => {},
+    }
+    let inside = if node.kind == .Fn || node.kind == .LocalFn { deep + 1 } else { deep }
+    for k in node.kids { if !ctx_always(t, k, inside, mut out) { return false } }
+    true
+}
+
+priv fn ctx_returns(t: convert.Tree, n: u64) -> bool {
+    let node = t.nodes[n]
+    if node.kind == .Return { return true }
+    // What an inner function returns does not stop this script.
+    for k in node.kids { if t.nodes[k].kind != .Func && t.nodes[k].kind != .Fn && t.nodes[k].kind != .LocalFn && ctx_returns(t, k) { return true } }
+    false
+}
+
 priv fn CtxWalk.require(mut w: CtxWalk, t: convert.Tree, args: [u64], line: u64) -> str {
     if args.is_empty() { return "" }
     let path = if ctx_text_at(t, args, 0) is .Some(text) {
@@ -386,7 +417,9 @@ priv fn CtxWalk.require(mut w: CtxWalk, t: convert.Tree, args: [u64], line: u64)
     let shown = if path.is_empty() || path == "?item" { "?${ctx_label(t, args[0])}" } else { path }
     if t.nodes[ctx_bare(t, args[0])].kind == .Number { shown = "?${t.nodes[ctx_bare(t, args[0])].text}" }
     let to = w.places.lookup(shown)
-    w.needs.push(CtxNeed { path: shown, line, to })
+    let arg = ctx_bare(t, args[0])
+    let plain = w.always.contains(args[0]) && (t.nodes[arg].kind == .Field || (t.nodes[arg].kind == .Method && t.nodes[arg].text == "WaitForChild"))
+    w.needs.push(CtxNeed { path: shown, line, to, plain })
     if to is .Some(id) { "#$id" } else { "?module" }
 }
 
@@ -835,7 +868,7 @@ priv fn ctx_is_script(file: str) -> bool {
 /// Read every script and join what they share. Pure: same files, same answer.
 priv fn ctx_game(name: str, files: Vec<Source>) -> CtxGame {
     let g = CtxGame { name: name.clone(), scripts: [], refs: [], tables: [], objects: Map.new<str, str>(), others: [], short: [] }
-    let w = CtxWalk { script: 0, place: "", refs: [], tables: [], places: Map.new<str, u64>(), fns: [], needs: [], gives: "", names: [], values: [], inside: 0, depth: 0, last: 0 }
+    let w = CtxWalk { script: 0, place: "", refs: [], tables: [], places: Map.new<str, u64>(), fns: [], needs: [], gives: "", names: [], values: [], inside: 0, depth: 0, last: 0, always: Set.new<u64>() }
     let groups = Map.new<str, u64>()
     for f in files {
         if f.path == "tree.txt" {
@@ -873,6 +906,8 @@ priv fn ctx_game(name: str, files: Vec<Source>) -> CtxGame {
             for f in mut g.scripts[id].fns { f.end = f.line }
             continue
         }
+        w.always = Set.new<u64>()
+        let _ = ctx_always(tree, tree.root, 0, mut w.always)
         w.script = id
         w.place = g.scripts[id].place.clone()
         w.leave(0)
@@ -1965,6 +2000,33 @@ priv fn CtxGame.close_names(g: CtxGame, word: str) -> str {
         if ctx_low(leaf).contains(low) && !out.contains(leaf) { out.push(leaf) }
     }
     if out.is_empty() { "" } else { " Noms proches : ${std.text.join(out, ", ")}" }
+}
+
+/// Modules that a script requires by their exact place, and that the game does not have: the
+/// script stops there. One fault for each script and module, at its first line.
+priv fn absent_modules(files: Vec<Source>) -> Vec<Issue> {
+    let g = ctx_game("", files)
+    let out = Vec.new<Issue>()
+    for s in g.scripts {
+        let told = Vec.new<str>()
+        for need in s.needs {
+            // With `~`, another module of the same name was found elsewhere.
+            if !need.plain || (need.to.is_some() && !need.path.starts_with("~")) { continue }
+            let path = if need.path.starts_with("~") { need.path[1..need.path.len()].clone() } else { need.path.clone() }
+            let (above, name) = (ctx_above(path), ctx_leaf(path))
+            // Elsewhere, a script of the game may have made the folder and the module.
+            if above != "/ServerScriptService" && above != "/ReplicatedStorage" && above != "/ServerStorage" && above != "/StarterPlayer/StarterPlayerScripts" { continue }
+            if name == "*" || g.objects.contains(path) || told.contains(path) { continue }
+            // The script looks first whether it is there.
+            if s.text.contains("FindFirstChild(\"$name\")") { continue }
+            told.push(path.clone())
+            let folder = match above { "/ServerScriptService" => "code/server/", "/ReplicatedStorage" => "code/shared/", "/StarterPlayer/StarterPlayerScripts" => "code/client/", _ => "" }
+            let missing = if s.file.starts_with("code/") && !folder.is_empty() { "$folder$name.blood" } else { path[1..path.len()].clone() }
+            let near = nearest_name(name, [ctx_leaf(o.place) for o in g.scripts if ctx_above(o.place) == above && o.file != s.file])
+            out.push(Issue { path: s.file.clone(), message: "line ${need.line}: $missing does not exist, and this script stops there.${if near.is_empty() { "" } else { " Did you mean $near?" }}" })
+        }
+    }
+    out
 }
 
 priv fn ctx_read(root: str) -> Vec<Source> needs { std.sys.Fs } fails { BadTask, std.sys.IoError } {

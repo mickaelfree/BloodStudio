@@ -19,6 +19,7 @@ for b in "$@"; do git merge -q --no-ff "origin/task/$b" -m "Merge task/$b"; done
   blood build --release anim_cli.main --opt 2 -o ../build/bloodstudio-anim && bash ../tools/build-tools.sh) >"$L/build.log" 2>&1 || { tail -12 "$L/build.log"; stop build; }
 (cd studio/cloud/https && blood pkg fetch && blood build --release https.main --opt 2 -o ../../../build/bloodstudio-https) >"$L/https.log" 2>&1 || { tail "$L/https.log"; stop https; }
 (cd references && blood build --release references.main --opt 2 -o ../build/references) >"$L/references.log" 2>&1 || { tail "$L/references.log"; stop references; }
+(cd agents && blood build --release copies.main --opt 2 -o ../build/bloodstudio-copies) >"$L/copies.log" 2>&1 || { tail "$L/copies.log"; stop copies; }
 (cd sculta && blood build --release scultab.main --opt 3 -o ../build/sculta-blood) >"$L/sculta.log" 2>&1 || { tail "$L/sculta.log"; stop sculta; }
 (cd studio && blood test --timeout 90) >"$L/blood.log" 2>&1 & a=$!
 build/studio proof roblox --strict >"$L/roblox.log" 2>&1 & b=$!
@@ -32,7 +33,7 @@ build/studio proof sim --strict >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; st
 export L
 each() { xargs -P2 -I{} sh -c 'timeout 400 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
 build/studio proof kits game --strict >"$L/proof.log" 2>&1 || { tail -12 "$L/proof.log"; stop "kits and games"; }
-for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve studio/cloud/https references; do
+for d in kits/tests/mesures/passage kits/tests/ressenti/epreuve tests/pieges/epreuve tests/pieges-deux/epreuve studio/cloud/https references agents; do
   (cd "$d" && blood check && blood lint && blood test --timeout 90) >"$L/apart.log" 2>&1 || { tail -12 "$L/apart.log"; stop "$d"; }
 done
 (cd docs/epreuve && blood check && blood lint && blood test --timeout 300) >"$L/pages.log" 2>&1 || { tail -12 "$L/pages.log"; stop pages; }
