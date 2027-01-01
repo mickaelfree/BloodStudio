@@ -12,9 +12,16 @@ build/studio balance games/NOM --json
 build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu : plus court
 ```
 
-- **Cinq genres** : simulateur, tycoon, obby, course, combat, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
+- **Six genres** : simulateur, tycoon, obby, course, combat, tir, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
 - **Deux genres dans un jeu** : chaque moitié a ses lieux et ses règles, tout partage la bourse. Le joueur va là où l'argent vient le plus vite ; les machines tournent pendant ce temps. Le rapport dit combien de temps il passe dans chaque moitié.
 - **`ameliorations` et `rebirth`** sont joués dans tous les genres. Un niveau est pris quand il coûte moins d'une minute de gains. Une renaissance vient quand tout est acheté une fois.
+- **`arbre`** : un nœud s'ouvre quand ceux d'avant le permettent et qu'il coûte moins de quelques minutes de gains. Le rapport dit combien s'ouvrent, et le dernier.
+- **`sac`** : le sac se remplit, le joueur marche au marchand, vend, agrandit son sac. Le rapport dit combien de ventes, et quelle part du temps passe à marcher.
+- **`nuit`** : chaque nuit est défendue, seul. Le rapport dit ce qu'elle rapporte par minute, et combien d'assaillants viennent seul et à deux.
+- **`tir`** : un joueur et des adversaires dans la vraie arène, avec couverts, visée et rechargement.
+- **Un mur** : le premier moment où rien de nouveau, ni achat, ni nœud, ni renaissance, ne vient pendant plus de trois visites. Avec `rebirth`, le rapport rejoue aussi le mois de qui renaît dès qu'il peut, et compare au jour 10 et au jour 30.
+- **Une fois** : les `codes`, les amis et les tenues ne sont pas joués dans le mois. Le rapport dit ce que chaque code vaut en temps de jeu, et ce que coûtent toutes les tenues. Le mot d'un code n'est jamais écrit.
+- **Les cartes** avec arcs, pentes, boules, murs penchés, formes et virages sont celles du jeu, posées par le même paquet `scene` que la place.
 - **Rien n'est une moyenne.** Chaque marche, coup, retour d'objet, course, chute, vague, butin, œuf et achat est joué, avec la vraie carte et les réglages des kits. Trente jours : moins d'une seconde d'ordinaire, 3,5 au plus lent (deux genres avec combat).
 - **Même fiche, même réponse.** Les œufs ont une graine fixe. Quatre autres tirages donnent la fin du contenu au plus tôt et au plus tard.
 - **`--minutes N`** : avec `--compare`, N minutes au lieu de 10, 180 au plus, jamais plus qu'une visite.
@@ -36,12 +43,14 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 | `inutile` | un article battu par un autre, pas plus cher |
 | `zone` | une zone qui ne rapporte pas plus que celles d'avant |
 | `dominante` | presque tout l'argent vient d'un seul objet |
+| `mur` | plus de trois visites de suite sans achat, nœud ni renaissance, avec le jour où il commence |
+| `code` | un code cadeau achète la moitié du jeu ou plus |
 | `écart` | bien jouer fait finir au moins deux fois plus vite |
 | `robux` | un produit en Robux achète tout, ou remplace plus d'une visite |
 
 ## Ce que le mois ne sait pas jouer
 
-Des nuits, une marée, une horloge : un script du jeu qui donne de l'argent ou change les coups est nommé (`scriptsInconnus`). Le mois joue le reste, et les gains sont alors **vus** :
+Une marée, une horloge : un script du jeu qui donne de l'argent ou change les coups est nommé (`scriptsInconnus`). Le mois joue le reste, et les gains sont alors **vus** :
 
 - Quatre parties de `play/`, les plus longues qui ne se donnent pas d'argent, et celles qui chronomètrent un circuit, sont rejouées sur une copie, avec un regard sur la bourse après chaque geste. Cadeaux, quêtes et sommes offertes sont ôtés. `vu` donne les gains par minute.
 - Sans `studio.fiche`, tout vient de là, et de la marche du robot s'il finit en 20 secondes.
@@ -101,6 +110,12 @@ Profils, mains des joueurs et temps voulus sont dans `targets.blood`, chacun ave
 | `rebirth` : mine et tycoon, jusqu'à sept fois en dix minutes | égal | 0,4 % au plus |
 | deux genres : tycoon et combat, course et tycoon, obby et mine, tycoon et mine | égal | 0,0 % |
 | huit fiches après `--contenu --write` | égal | 0,5 % au plus |
+| `tir` : `DuelDesDocks`, `NeonTeams`, quatre minutes | égal | voir plus bas |
+| `sac` : seul, et avec animaux, butin et deux monnaies | égal | |
+| `arbre` : simulateur, avec `ameliorations` et `rebirth`, combat | égal | |
+| `nuit` : seule, et avec arène et boss | égal | |
+| carte en arcs et portes tournées ; murs penchés, pentes et boules | égal | |
+| `RucheDesVents`, sac et vent, cinq minutes | égal | |
 | six variantes : bateau, vaisseau, canon, laser ; simulateur et combat | égal | 0,0 % |
 
 `tests/balance` a un jeu par genre avec un défaut mis exprès. Le défaut est vu, puis les prix proposés l'enlèvent. Dans `CourseFin`, le contenu dure plus de dix fois plus longtemps, mais finit toujours avant le mois : des prix seuls n'y suffisent pas.
@@ -109,9 +124,14 @@ Une comparaison dure de 2 à 28 secondes : le simulateur joue 60 images par seco
 
 La partie jouée est une copie où la bourse s'écrit avec tous ses chiffres, et où la scène du boss (kit `cinematique`, 4 secondes, une fois) est coupée : le mois ne la compte pas.
 
+Dans un `tir`, le vrai jeu dit qui touche qui, et le calcul refait les sommes : les sommes prouvent les gains, pas le rythme. Le rythme est donné à côté : 3,00 éliminations par minute jouées contre 2,83 calculées, 4,00 contre 3,67, et 0,67 contre 2,00 pour le débutant, en quatre minutes. Ce dernier écart n'est pas expliqué.
+
 Ce que cela ne prouve pas :
 
-- **Un jeu qui a ses propres règles s'en écarte.** `DernierPhare` : mêmes sommes pendant 27 à 37 secondes, puis ses scripts affaiblissent les coups dans le noir, et le mois gagne trop. `ForgeDesAbysses` : l'eau arrête les machines, et la caisse ne se remplit pas comme prévu. La comparaison dit alors où elle s'est arrêtée, statut 2.
+- **Un jeu qui a ses propres règles s'en écarte.** `DernierPhare` : mêmes sommes pendant 14 à 25 secondes, puis `Phare.blood` remplace les coups du kit, les affaiblit dans le noir et brûle de l'huile : l'écart reste. `ForgeDesAbysses` : l'eau arrête les machines, et la caisse ne se remplit pas comme prévu. La comparaison dit alors où elle s'est arrêtée, statut 2.
+- Une nuit à deux est comptée par le réglage du kit (assaillants en plus), pas jouée à deux.
+- Codes, amis et tenues viennent des réglages : ils ne passent pas par `--compare`. Le don d'un code est joué par `play/Codes.play` du jeu.
+- Les étages d'un tycoon n'ont pas encore de mot dans la fiche : rien n'est joué pour eux.
 - Un parcours mis à plat et une course chronométrée ne se comparent pas : le joueur de la comparaison ne sait ni grimper ni conduire. Statut 2, avec la raison.
 - Une partie est faite de gestes écrits d'avance : ses gains par minute sont vrais, son joueur ne l'est pas.
 
@@ -135,11 +155,16 @@ Ce que cela ne prouve pas :
 | `tycoon.blood` `parkour.blood` `race.blood` | tycoon, obby, course |
 | `fight.blood` `arena.blood` | ennemis, vagues, butin ; les murs et le sol de la carte |
 | `route.blood` | comment les ennemis contournent les murs : `EnnemisChemins` du kit `ennemis`, recopié ligne à ligne ; un changement là-bas se reporte ici |
+| `shoot.blood` | genre `tir` : visée, couverts, adversaires, parties |
+| `bag.blood` | sac, marchand, et le vent de `RucheDesVents` |
+| `night.blood` | nuits : assauts, coeur à tenir, aube |
+| `maps.blood` | les cartes avec angles, formes et arcs, mises en blocs simples |
+| `once.blood` | codes, amis et tenues |
 | `gun.blood` | les variantes : arme et engin |
-| `quests.blood` `levels.blood` | quêtes, collection, heures à gain doublé ; améliorations |
+| `quests.blood` `levels.blood` | quêtes, collection, heures à gain doublé ; améliorations, arbre |
 | `halves.blood` | deux genres : où aller, et ce qui continue sans le joueur |
 | `leap.blood` | la marge d'un saut, l'ordre des étapes, les tours entiers |
-| `rebirth.blood` `robux.blood` | renaissances ; produits et passes |
+| `rebirth.blood` `robux.blood` | renaissances, mur ; produits et passes |
 | `content.blood` `names.blood` | les lignes à ajouter, et leurs noms |
 | `build.blood` | de la fiche et des kits aux nombres |
 | `price.blood` | les prix trouvés en jouant, et leur écriture |
