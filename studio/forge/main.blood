@@ -33,7 +33,7 @@ priv const HELP: str = "studio | build Roblox games from Blood\n  studio game FI
   studio compat DIR [--write]     what the studio reads, changes, plays and writes of each Roblox file
   studio proof [NAME]             run the real programs and say what was seen (build, h0, audit, faults, case)
   studio mcp [--root DIR]         let any AI drive the studio over MCP (studio mcp --help)
-  studio sync DIR                 fetch the latest Git version and refresh the editor view\n  studio share DIR                commit the maps changed in the editor and push them\n  studio swarm DIR [CAP [IDS]]    choose the next tasks for parallel agents\n                                  CAP: most agents at once (default 3)\n                                  IDS: active tasks, separated by commas\npull, push, versions, rollback, assets and stats read the key from ROBLOX_API_KEY.\nEvery command prints JSON. Exit status: 0 success, 1 file error, 2 invalid sources.\n"
+  studio sync DIR                 fetch the latest Git version and refresh the editor view\n  studio share DIR                commit the maps changed in the editor and push them\n  studio swarm DIR [CAP [IDS]]    choose the next tasks for parallel agents\n                                  CAP: most agents at once (default 3)\n                                  IDS: active tasks, separated by commas\npull, push, versions, rollback, assets and stats read the key from ROBLOX_API_KEY.\nEvery refusal is JSON on the output. When they succeed, model, anim, ux, note and next print text (ux, note and next take --json). Exit status: 0 success, 1 file error, 2 invalid sources.\n"
 
 priv const FILE_LIMIT: u64 = 1_048_576
 
@@ -47,10 +47,12 @@ priv fn quoted_list(items: Vec<str>) -> str {
 
 priv fn failure(reason: str) -> str { "{\"ok\":false,\"error\":${quote(reason)}}\n" }
 
-priv fn sorted_entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let found = std.sys.Fs.list(dir)?
-    let names = Vec.new<str>()
-    for e in found { names.push(e.name.clone()) }
+priv fn sorted_entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { std.sys.IoError, BadTask } {
+    let listed = std.sys.Fs.list_lossless(dir)?
+    // No path leads to such a name: the file would be forgotten in silence.
+    if !listed.invalid.is_empty() { fail BadTask { reason: "$dir/${std.text.from_utf8_lossy(listed.invalid[0])}: this name is not UTF-8. Rename it." } }
+    let found = listed.entries
+    let names = [e.name.clone() for e in found]
     names.sort()
     let out = Vec.new<std.sys.DirEntry>()
     for name in names { for e in found { if e.name == name { out.push(e.clone()) } } }
@@ -66,8 +68,14 @@ priv fn collect(root: str, folder: str, mut out: Vec<Source>) needs { std.sys.Fs
         match e.kind {
             .Dir => collect(root, path, mut out)?,
             .File => {
-                let data = std.sys.Fs.read_regular_bounded("$root/$path", FILE_LIMIT)?
-                out.push(Source { path, text: data.to_str()? })
+                // A file of another kind is refused by its name, whatever it holds.
+                if kind_of(path) is .Unknown { out.push(Source { path, text: "" }); continue }
+                let data = std.sys.Fs.read_regular_bounded("$root/$path", FILE_LIMIT) catch {
+                    std.sys.IoError { kind: .Invalid, .. } => fail BadTask { reason: "$path: more than 1 MiB" },
+                    std.sys.IoError { kind, .. } => fail BadTask { reason: "$path: $kind" },
+                }
+                let text = data.to_str() catch { std.Malformed { .. } => fail BadTask { reason: "$path: not UTF-8 text" } }
+                out.push(Source { path, text: text.clone() })
             },
             _ => fail BadTask { reason: "$path: links are not allowed" },
         }
@@ -119,20 +127,40 @@ priv fn new_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { st
     if std.sys.Fs.exists(root)? { fail BadTask { reason: "$root already exists" } }
     let name = stem(root)
     if !valid_name(name) { fail BadTask { reason: "use letters, digits and _ in the game name" } }
-    for folder in ["code/shared", "code/server", "code/client", "maps", "models", "ui", "play", "images", "sounds", "videos", "tests"] {
-        std.sys.Fs.make_dir_all("$root/$folder")?
-    }
-    std.sys.Fs.write_atomic("$root/studio.game", "name $name\n")?
-    std.sys.Fs.write_atomic("$root/.gitignore", "/build/\n")?
-    for (path, text) in template(name) { std.sys.Fs.write_atomic("$root/$path", text)? }
+    // Whole or not at all: a killed command leaves only this folder, and the next one begins again.
+    let part = "$root.studio-new"
+    std.sys.Fs.remove_tree(part)?
+    try {
+        for folder in ["code/shared", "code/server", "code/client", "maps", "models", "ui", "play", "images", "sounds", "videos", "tests"] {
+            std.sys.Fs.make_dir_all("$part/$folder")?
+        }
+        std.sys.Fs.write_atomic("$part/.gitignore", "/build/\n.*.blood-tmp-*\n")?
+        for (path, text) in template(name) { std.sys.Fs.write_atomic("$part/$path", text)? }
+        std.sys.Fs.write_atomic("$part/studio.game", "name $name\n")?
+        std.sys.Fs.rename(part, root)?
+    } catch { std.sys.IoError { path, kind } => {
+        std.sys.Fs.remove_tree(part) ?? ()
+        fail BadTask { reason: "$path: $kind. The game was not created." }
+    } }
     std.sys.Stdio.write_out("{\"ok\":true,\"game\":${quote(name)}}\n")?
     0
+}
+
+// One command at a time on this file or folder. The system frees it when the command dies.
+priv fn hold(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let gate = std.sys.Fs.open(path, .Read)?
+    std.sys.Fs.lock(gate, .Exclusive) catch { e => { std.sys.Fs.close_quiet(move gate); fail e } }
+    gate
 }
 
 priv fn native_tests(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
     let _ = game_name(root)?
     let all = sources(root)?
     let dir = "$root/build/native"
+    // Two tests of a game share this folder: the second waits for the first.
+    std.sys.Fs.make_dir_all("$root/build")?
+    let gate = hold("$root/build")?
+    defer std.sys.Fs.close_quiet(move gate)
     if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
     let count: u64 = 0
     let packages = Map.new<str, str>()
@@ -232,6 +260,22 @@ priv fn words_of(head: Vec<str>, tail: Vec<str>) -> Vec<str> {
     out
 }
 
+priv const ESRCH: i32 = 3
+
+// Remove what a killed command was writing: `.NAME.blood-tmp-PID-N`, when that program is gone.
+priv fn sweep(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, BadTask } {
+    if !std.sys.Fs.exists(dir)? || !(std.sys.Fs.lstat(dir)?.kind is .Dir) { return }
+    for e in sorted_entries(dir)? {
+        if e.kind is .Dir { sweep("$dir/${e.name}")?; continue }
+        let parts = e.name.split(".blood-tmp-")
+        if !(e.kind is .File) || !e.name.starts_with(".") || parts.len() != 2 { continue }
+        let pid = std.num.parse_u64(parts[1].split("-")[0]) ?? 0
+        if pid == 0 { continue }
+        let gone = try { std.sys.Process.kill(pid, 0)?; false } catch { std.os.Errno { code } => code == ESRCH }
+        if gone { std.sys.Fs.remove("$dir/${e.name}")? }
+    }
+}
+
 priv fn share(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
     // A broken game must not reach the other machines.
     let i = game_info(root)?
@@ -244,6 +288,7 @@ priv fn share(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proces
     }
     let changed = Vec.new<str>()
     for folder in folders {
+        sweep("$root/$folder")?
         // Git refuses a path that holds nothing, now and before.
         let known = !git(root, ["ls-files", "--", folder.clone()]).text.is_empty()
         if !known && !std.sys.Fs.exists("$root/$folder")? { continue }
@@ -258,9 +303,16 @@ priv fn share(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proces
     if !git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).ok {
         return sync(root, "Enregistré. Cette branche n’a pas encore d’adresse en ligne.")?
     }
-    if !git(root, ["pull", "--rebase", "--autostash", "--quiet"]).ok {
+    if !git(root, ["fetch", "--quiet"]).ok { return sync(root, "Enregistré ici, pas publié : Git est injoignable.")? }
+    // Git puts the unfinished work back after the update, and writes its marks in a file changed on both sides.
+    let mine = git(root, ["diff", "--name-only", "--no-renames", "HEAD"]).text.lines()
+    for path in git(root, ["diff", "--name-only", "--no-renames", "HEAD...@{upstream}"]).text.lines() {
+        if mine.contains(path) { return sync(root, "Enregistré ici, pas publié : $path a changé en ligne et ici. Versionnez-le d’abord.")? }
+    }
+    // What was just compared, and nothing newer.
+    if !git(root, ["rebase", "--autostash", "--quiet", "--fork-point", "@{upstream}"]).ok {
         let _ = git(root, ["rebase", "--abort"])
-        return sync(root, "Enregistré ici, pas publié : la même carte a changé en ligne ou Git est injoignable.")?
+        return sync(root, "Enregistré ici, pas publié : la même carte a changé en ligne.")?
     }
     // HEAD goes to the branch this one follows, whatever its local name.
     let remote = git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).text
@@ -329,7 +381,12 @@ priv fn hand_over(tool: str, words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.
     cmd.stderr = .Capture
     std.sys.timeout(mut cmd, 600_000_000_000)
     let out = std.sys.Process.run_status(cmd)?
-    std.sys.Stdio.write_out(out.stdout)?
+    let good = out.status == (.Code { code: 0 })
+    if out.stdout.is_empty() && !good {
+        // Every failure is JSON on the output, whatever the tool does.
+        let why = "${out.stderr}".trim()
+        std.sys.Stdio.write_out(failure(if why.is_empty() { "$tool stopped: ${out.status}" } else { why }))?
+    } else { std.sys.Stdio.write_out(out.stdout)? }
     if !out.stderr.is_empty() { std.sys.Stdio.write_err_bytes(out.stderr)? }
     match out.status { .Code { code } => code, _ => 1 }
 }
@@ -391,10 +448,16 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sy
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let code: u8 = 0
-    let message = try { code = dispatch(std.os.args())?; "" } catch {
+    let message = try {
+        for word in std.os.args_bytes() {
+            std.bytes.validate_utf8(word) catch { std.Malformed { .. } => fail BadTask { reason: "${std.text.from_utf8_lossy(word)}: this name is not UTF-8. Rename it." } }
+        }
+        code = dispatch(std.os.args())?
+        ""
+    } catch {
         BadTask { reason } => { code = 2; reason },
         std.Malformed { .. } => { code = 2; "expected UTF-8 text" },
-        std.sys.IoError { kind, .. } => { code = 1; "file or program error: $kind" },
+        std.sys.IoError { path, kind } => { code = 1; if path.is_empty() { "file or program error: $kind" } else { "$path: $kind" } },
     }
     if !message.is_empty() {
         std.sys.Stdio.write_out(failure(message)) catch { std.sys.IoError { .. } => { code = 1 } }
