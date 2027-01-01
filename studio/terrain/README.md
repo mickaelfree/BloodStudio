@@ -23,6 +23,8 @@ build/studio terrain peindre games/NOM 'creuser 10 20 30 12'  # un geste, gardé
 
 - `terrain/NOM.terrain` : une fiche, comme plus bas. `studio build` met le sol dans la place, `studio play` y marche. Sans carte ni départ, le `Depart` de la fiche suffit.
 - **Plusieurs fiches font un seul sol.** `decalage 1024 0 0` pose l'une à côté de l'autre. Une fiche qui change est refaite seule : les autres sont gardées dans `build/garde/terrain`. Supprimer ce dossier ne change que le temps.
+- **Où l'on arrive** : la première fiche qui écrit `depart` le dit ; sans elle, la première forme choisit. Les pieds sont posés sur le sol fini, après tous les gestes. Plus de sol à cet endroit : `studio check` le refuse ; sous l'eau : il prévient.
+- **Deux fiches qui se touchent** : `studio terrain jeu` donne dans `notes` la plus haute marche du raccord, où elle est, et la part du bord qu'on ne passe pas à pied.
 - **Les gestes d'une main** vont dans `terrain/Retouches.terrain`, dont la ligne `cubes dessous` veut dire « par-dessus toutes les autres fiches ». Creuser ne refait donc aucune île. Dans la fenêtre : Plus, puis « Creuser et peindre le sol » (`studio/desk/README.md`).
 - **Un objet sous terre ou qui flotte** est dit par `studio check`, dans `traps`, avec combien le monter ou le descendre. Ce qui se touche compte pour un seul objet ; à plus de 60 studs du sol, c'est voulu ; ce qui est invisible n'est pas regardé.
 - **Un jeu reçu de Roblox** garde son sol octet pour octet, même dans un format que personne ne lit ici. `studio terrain peindre` le change sans toucher à `base/Place.rbxl`.
