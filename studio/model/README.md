@@ -27,6 +27,27 @@ In the place, each piece is a `MeshPart` with:
 - `Choc1`…, invisible boxes or one cylinder, which alone touch and carry the weight of the piece. Limit: one density for a piece, from 0.01 to 100;
 - `Peinture`, a `SurfaceAppearance`. Its numbers are empty until the owner sends the files.
 
+A piece that another one holds without a joint, as in a file from elsewhere, has a `Weld` in place of the `Motor6D` and its limits.
+
+## The shape stays in the place
+
+Until Roblox gives the files a number, the folder `Formes` of the model keeps them: one `BinaryStringValue` for each shape, picture and the list, and a `StringValue` `Forme` in each piece that names its own. Once a number is written in `NAME.json`, its file is no longer kept.
+
+```sh
+studio-model open GAME.rbxl Workspace/Char -o build/back     the files again, the same bytes
+```
+
+`BinaryStringValue` is in the list of classes of Roblox; what Roblox Studio does with it was not tried. Take `Formes` away before a game goes online: it only makes it heavier.
+
+## A second reader
+
+```sh
+studio-model glb FILE.glb               objects, parents, pivots, matters, pictures, and where it breaks the norm
+studio-model glb FILE.glb OTHER.glb     what changed between the two, or "the same"
+```
+
+`gltf.blood` was written from the glTF 2.0 norm alone and shares nothing with `sculta`, which writes our files: each one checks the other. It compares every corner with its normal and its place in the picture; the order of the faces does not count. It does not read sparse accessors, signed numbers or packed shapes, and does not stand for the validator of Khronos.
+
 The kit `vehicule` (`studio add GAME vehicule`) moves the pieces in a game: aim, recoil, wheels that roll. The simulator has no physics, so the parts stay anchored and the script applies the law of the joints itself: `Part1 = Part0 * C0 * C1^-1`. Without anchors it only writes `C0`.
 
 ## What Roblox loses
@@ -47,5 +68,7 @@ This comes from the list of properties of Roblox, not from a trial in Roblox. A 
 ## Proofs
 
 `bash tests/studio_models.sh` builds and draws all the models, then runs the tests of this folder on the tank: another wheel leaves the other pieces, every pivot and the outline as they were once the place is read again; one body in three matters keeps its shape; in the simulator the turret aims, the gun recoils, the wheels turn, and at each step every piece is on its joint.
+
+`blood test model_view -k elsewhere -k norm` (`gltf_tests.blood`): a car of five objects and three matters that no program of ours wrote, with a mirrored wheel and one placed by a matrix. Read and written by `sculta`, the second reader finds it the same; put in a place, imported as a game, built and opened again, its files and its drawing are the same bytes; with one wheel changed, the other pieces and every pivot stay.
 
 `studio model DIR NAME --place` also writes the `.rbxm`.
