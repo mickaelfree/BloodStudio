@@ -1003,6 +1003,7 @@ extern void bs_list_test_choose(int row);
 static void require_test(bool ok,const char *check);
 static bool capture_window(GtkWindow *w,const char *file);
 static bool said(const char *text);
+static bool in_output(const char *text); // the same, and the panel keeps its lines
 static void say_step(const char *text);
 static bool project_key(guint key,GdkModifierType state);
 static int test_step;
@@ -1077,7 +1078,8 @@ static gboolean scripts_step(gpointer data) {
         test_step=2;
         break;
     case 2:
-        if(!said("Attendez la fin de la conversion.")) break;
+        // The conversion may already be told too: keep that line for the next step.
+        if(!in_output("Attendez la fin de la conversion.")) break;
         test_step=3;
         break;
     case 3:
