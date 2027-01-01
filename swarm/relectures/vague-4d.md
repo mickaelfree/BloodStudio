@@ -71,3 +71,58 @@ Lu dans les résultats de recherche de leur documentation publique : les pages e
 | Jouer à plusieurs | [Roblox Studio](https://create.roblox.com/docs/studio/testing-modes) : serveur et jusqu'à huit joueurs. [Godot](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/overview_of_debugging_tools.html) : plusieurs copies du jeu | deux joueurs, en une touche, dans la même fenêtre |
 | Commencer | [Rojo](https://rojo.space/docs/v7/getting-started/new-game/) : `rojo init` donne un projet et un premier script | un jeu entier, mais pas de premier script |
 | Couleur, sélection de tous les pareils | nuancier partout : de mémoire, non vérifié | `#RRGGBB` seulement |
+
+## 3. Les images
+
+Trois jeux jetables, faits par la fenêtre depuis ses départs : `L` (simulateur, forêt, avec les kits `armes` et `ennemis`), un combat (bonbon), un obby (forêt). Regardé : la carte, la partie, les écrans sur petit téléphone et PC, `studio vitrine`, l'icône, la miniature et le film de `studio make`, une image toutes les deux secondes.
+
+**Carte et partie.** Belle et lisible dès la première seconde. À l'ouverture, la moitié basse de la scène ne montre qu'un mur vert et le vide : la caméra regarde trop bas. Dans la partie, le panneau « Vieux moulin 600 » touche l'étiquette « But : Vieux moulin » : deux fois la même chose, l'une sur l'autre. « Frappe ! » passe derrière l'étiquette quand le prix est long. Les socles du kit `armes` flottent dans le vide, derrière la haie.
+
+**Écrans.** Nets, sans texte coupé sur petit téléphone et PC ; `studio ux` n'a rien trouvé de grave sur les quatre autres. Ce qui est faux : dans un jeu français, `armes` ajouté arrive en anglais (« Weapons », « No weapon yet », « New: Lame du Solstice! »). Une forêt a les mêmes fenêtres rose bonbon qu'un jeu de bonbons. « Animaux » a la lettre A pour image. Sur PC, une fenêtre fait un dixième de l'écran, avec de tout petits textes. Sur petit téléphone, la fenêtre couvre la fin du compteur d'or, juste quand on achète. Les fenêtres Armes, Animaux et Menu sont aux deux tiers vides.
+
+**Miniatures (`vitrine`).** Le meilleur : « Frappe fort », « Presque raté ! ». Le faux : « Ne tombe pas », pour un simulateur de bûcheron, parce que le joueur est allé voir les socles posés dans le vide. Le laid : la peau est verdâtre dès que le décor est vert ; les ennemis sont des blocs verts sans visage ; « Viens explorer » montre surtout un poteau ; les mêmes vêtements et le même sourire partout, sans outil ni arme en main.
+
+**Icône.** `vitrine` : un feuillage coupe le haut de la tête (forêt), un bloc vert cache la poitrine (combat) ; rien ne dit ce qu'on fait dans le jeu. `make` : le même salut sur fond de haie.
+
+**Miniature de `make`.** Le titre couvre les jambes du joueur et la lanterne ; derrière lui, une haie vide et un banc. On ne sait pas ce qu'est le jeu. `vitrine` fait bien mieux : `make` devrait prendre la sienne.
+
+**Films (`make`, 15 s, une image toutes les deux secondes).** Bien montés, et le coup se lit. Les panneaux « Grotte 300 » et « Souche 1/3 » sont coupés par le bord de l'image ; « +5 », « -10 » et la vie de l'ennemi sont trop petits pour un téléphone ; aucun mot ne dit le jeu avant la douzième seconde ; la dernière seconde est noire ; à 14 s, le titre est déjà presque éteint. Le « Slime » est un bonhomme vert. Les sons n'ont pas été écoutés : pas de haut-parleur ici.
+
+## 4. Les trente points
+
+Rang : minutes perdues à chaque fois × nombre de fois par jour de travail. Les deux nombres sont des estimations d'une seule relecture, pas des mesures. **C** : tient dans un message, une aide ou un raccourci.
+
+| N° | Min × fois | Entrée exacte | Aujourd'hui | Ce qui devrait sortir | Dossier |
+| --- | --- | --- | --- | --- | --- |
+| 1 C | 3 × 10 | `build/studio aide "ajouter un boss"`, `build/studio` | `unknown command` ; 115 lignes en anglais | trois commandes à copier ; quoi faire maintenant | `studio/forge` |
+| 2 | 10 × 3 | fenêtre : Armes, Dans le jeu, puis Ctrl Z | « Le jeu a changé entre-temps », à chaque fois ; les actions d'avant sont bloquées aussi | l'arme s'en va. `code/shared/ArmesCatalogue.blood` est écrit hors du journal | `studio/journal`, `studio/armes`, `studio/desk` |
+| 3 | 10 × 3 | fenêtre : créer un script | rien | « Nouveau script » : un nom, serveur ou joueur, un modèle qui marche | `studio/desk` |
+| 4 C | 2 × 12 | une case à 600 : `Ctrl A`, `900`, Entrée | 600900 écrit dans la fiche | 900 | `studio/desk` |
+| 5 C | 1 × 20 | Ctrl K, « ajouter une arme », « pet », « boss », « telephone », « rame », « price » | « Chercher … dans le catalogue » seul ; « lag » propose « Cacher les réglages » | la page qui le fait | `studio/desk` |
+| 6 C | 2 × 10 | une faute de script en jeu, bouton Console | `Erreur · code/server/DonneOr.blood:4 (ligne du Luau produit):…` : coupé avant le message, mauvaise ligne | `DonneOr, ligne 7 : attempt to call a nil value` en entier | `studio/desk` |
+| 7 C | 2 × 8 | `build/studio check`, `robot`, `change` sans dossier ; `studio play --help` ; `studio gmae` | `unknown command` ; `--help/studio.game: No such file or directory` | ses lignes d'aide ; « peut-être game » | `studio/forge` |
+| 8 | 1 × 15 | `build/studio play JEU` avec une partie ratée | 5 à 6 Ko de JSON sur une ligne, la faute au milieu, répétée à chaque partie | une ligne par partie, chaque faute une fois ; JSON avec `--json` | `studio/forge` |
+| 9 | 2 × 6 | `Monnaie.giv(…)`, puis Jouer dans la fenêtre | `attempt to call a nil value` | la phrase du terminal : « giv n'existe pas… peut-être give » | `studio/desk`, `studio/sim` |
+| 10 C | 1 × 10 | Ctrl K, « DonneOr » (un script du jeu) | « Rien pour « DonneOr ». Peut-être : danger, donjon, monter. » | « Ouvrir DonneOr » | `studio/desk` |
+| 11 | 5 × 2 | `add JEU armes`, ou l'arme de la fenêtre | quatre socles dans le vide, hors de la carte | des socles près du départ | `kits/armes` |
+| 12 C | 5 × 2 | un `.luau` dans `code/server` ; un `.blood` sans entête | `unknown file type for this folder` ; `« namespace » attendu.` | comment l'écrire en Blood, avec les trois lignes du modèle | `studio/forge` |
+| 13 C | 1 × 8 | couleur : `rouge` | « Cette valeur n'est pas acceptée. a color is written #RRGGBB, not rouge » | la case devient rouge | `studio/desk` |
+| 14 | 2 × 4 | déplacer dix objets au terminal | dix commandes ; `write: move ID DX DY DZ` | `move ID,ID… 3 0 0`, ou `--name Souche` | `studio/ops` |
+| 15 | 1 × 8 | `studio change JEU set Sol_Clairiere Color …` | « is not the id of an object », puis `REVISION_NEEDED` : trois commandes pour une couleur | un nom unique suffit ; la révision est prise seule si elle manque et que personne d'autre n'écrit | `studio/ops` |
+| 16 | 1 × 8 | Maj et tirer un cadre sur des arbres | 105 objets : sol, ciel et murs compris | ce qui est entier dans le cadre ; « les pareils » d'un bouton | `studio/desk` |
+| 17 | 3 × 2 | Mon jeu, « ennemi » dans un simulateur | la liste, sans ennemi ni moyen d'en mettre | « Ajouter » : zone, objet, ennemi, boss, article, œuf | `studio/desk` |
+| 18 C | 1 × 6 | case Objets, « arbre » | liste vide, aucun mot | « Aucun objet ne s'appelle arbre », et les noms proches | `studio/desk` |
+| 19 | 5 × 1 | un jeu neuf, sans rien toucher, « Quoi faire » | 89 : « tout est acheté après 5 min », « 102 sons sur 102 sans fichier » | un départ aux prix déjà réglés | `studio/desk/exemples/depart` |
+| 20 | 5 × 1 | un script juste qui donne 100 d'or | deux parties ratées, `stat Or = 0 (found 100)` | « ce script change l'or : la partie est peut-être à refaire », et la commande | `studio/forge`, `studio/play` |
+| 21 | 5 × 1 | `studio add JEU armes` dans un jeu français | « Weapons », « No weapon yet », « New: » | la langue du jeu | `kits/armes`, `studio/forge` |
+| 22 | 2,5 × 2 | `build/studio make JEU` | 2 min 34 s sans une ligne (un autre programme tournait par moments) ; le README dit une à deux minutes | une étape par ligne | `studio/forge` |
+| 23 | 1 × 4 | `vitrine` d'un simulateur | « Ne tombe pas » ; `make` garde une miniature vide, titre sur les jambes | une promesse du genre ; `make` prend l'image de `vitrine` | `studio/vitrine`, `studio/forge` |
+| 24 C | 4 × 1 | `studio play` sur un projet Rojo reçu | `play: add a .play file` | `studio reprise parties JEU --write` | `studio/forge` |
+| 25 C | 4 × 1 | `studio desk DOSSIER_ROJO` | « n'est pas un jeu : il n'a pas de fichier studio.game » | `studio import DOSSIER_ROJO games/NOM` | `studio/desk` |
+| 26 | 1 × 4 | boucle sans attente, `studio play` | juste, mais 14,8 s : la même boucle jouée dans sept parties | arrêt à la première | `studio/forge` |
+| 27 | 4 × 1 | `leaderstat` pour `leaderstats`, `studio check` | « ok » | la ligne, comme `play` | `studio/api`, `studio/lignes` |
+| 28 | 3 × 1 | `studio import` du projet de `rojo init` | la place du sol est perdue : il monte de 10 studs | `Position` lue comme une place | `studio/rojo` |
+| 29 | 10 × 0,2 | `git clone`, puis `make game-tools` | l'ancienne branche ; 2 min 43 s de silence ; `studio` presque en dernier | la bonne branche ; « 3 sur 45 » ; `studio` d'abord | propriétaire ; `tools`, `Makefile` |
+| 30 | 2 × 1 | `studio pret risque JEU` | « demander à l'auteur » la licence des kits du studio | le studio écrit la licence de ses propres kits, ou le propriétaire la choisit | `kits`, `studio/pret` |
+
+Deux défauts plus petits : l'historique de la fenêtre écrit « Changé ·  ×4 » sans nom ; `--gestes` refuse les lettres accentuées (`key é`), donc ce parcours n'a pas pu essayer « écran » ni « téléphone » avec leur accent.
