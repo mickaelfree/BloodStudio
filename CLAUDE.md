@@ -30,7 +30,7 @@ make game-tools
 
 ## Règles
 
-- Le nouveau code est en Blood 0.0.29. Exceptions : le Luau généré et la fine couche C des fenêtres et du réseau. Ne pas ajouter de Python ni de JavaScript aux outils.
+- Le nouveau code est en Blood 0.0.29. Tests compris : une épreuve qui lance les vrais programmes est un test Blood avec le paquet `proof`. Seule exception : le Luau généré. L'ancien code C, Python, JavaScript et shell reste en place tant que son remplaçant n'est pas prouvé (`docs/MISSION.md`, `docs/REPRISE.md`).
 - Ne modifier que les `paths` de sa tâche. S'il faut plus, le dire au chef.
 - Même source, même résultat, octet pour octet. Pas de date ni de hasard dans une sortie.
 - Un jeu est du texte dans `games/NOM`. Ne pas versionner `build/`.
