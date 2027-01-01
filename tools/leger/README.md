@@ -22,7 +22,7 @@ Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` 
 
 ## Rien n'a changé
 
-`leger pareil BUILD BUILD [MOT]` lance les mêmes commandes avec deux constructions, dans un dossier de même nom, et compare réponse, message, code de sortie et chaque fichier. Seuls les temps que les programmes disent d'eux-mêmes sont oubliés.
+`leger pareil BUILD BUILD [MOT|2/3]` lance les mêmes commandes avec deux constructions, dans un dossier de même nom, et compare réponse, message, code de sortie et chaque fichier. Seuls les temps que les programmes disent d'eux-mêmes sont oubliés.
 
 ## Limites
 
