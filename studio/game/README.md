@@ -69,14 +69,16 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 - 40 objets debout par zone et 200 par jeu au plus. Sans `nombre`, un objet en a 8, ou moins s'il manque de place.
 - `chance` compare les animaux d'un œuf : 60 sort six fois plus souvent que 10.
 - Un animal peut être dans deux œufs, avec le même bonus et la même couleur.
-- Un prix doit être dans une monnaie que les joueurs peuvent gagner. Pour une zone, il faut la gagner dans une zone d'avant.
+- Un prix doit être dans une monnaie que les joueurs peuvent gagner : `depart` ne suffit pas, car après deux achats il ne reste rien. Le `cadeau` donne la première monnaie. Pour une zone, il faut gagner la monnaie dans une zone d'avant.
 
 ## Noms
 
 - 1 à 24 caractères, sans `"`, `$`, `<`, `>`, `\`, `` ` ``, `{` ni `}`.
 - Le nom court sert dans le jeu : sans accents ni signes, une majuscule à chaque mot. `Pioche en fer` donne `PiocheEnFer`. Il commence par une lettre.
 - Deux lignes du même mot n'ont jamais le même nom court, même si seules les majuscules changent. Deux objets ne peuvent pas changer seulement par un nombre à la fin : le jeu numérote déjà les siens, `Rocher1`, `Rocher2`…
-- Noms réservés. Zones : Carte, Terrain, Camera, Depart, Recolte, Zones. Objets : Terrain, Depart, Camera, Head, Torso, Handle.
+- Noms réservés. Zones : Carte, Terrain, Camera, Depart, Recolte, Zones. Objets : Terrain, Depart, Camera, Head, Torso, Handle. Œufs : Egg, Pet, Pet1, Pet2… Articles : Row.
+- **Un jeu en ligne garde ses noms** (monnaies, zones, articles, animaux, machines) et l'ordre de ses monnaies. Les sauvegardes des joueurs les contiennent : un nom qui change cache ce qu'ils possédaient, et le remettre le rend. La première monnaie est sauvée par sa place : elle peut changer de nom, pas de place. `studio game` donne la liste dans `lost`, une seule fois, au moment du changement.
+- Le nom du jeu est libre : `Mine Rush` donne le fichier `MineRush`, et le titre des images garde le texte écrit.
 - Un nom peut contenir le mot d'un réglage : `article Potion de force prix 150 force 2`.
 
 ## Modèles et couleurs
@@ -93,6 +95,22 @@ Sans ces réglages, le studio choisit d'après le nom (Rubis est un cristal roug
 
 - Recopier l'exemple à la place de la ligne. S'il manque une ligne (ligne 0, zone sans objet, œuf vide, objet sans zone), l'exemple est la ligne à ajouter.
 - Un exemple qui commence par `#` veut dire : cette ligne est en trop.
+
+## Refaire un jeu
+
+`studio game DOSSIER` après un changement de `studio.fiche`. Tout est lu et décidé avant la première écriture. La réponse dit :
+
+| Mot | Sens |
+| --- | --- |
+| `written`, `removed` | fichiers écrits, fichiers dont la fiche ne veut plus |
+| `kept` | fichiers que tu as changés ou effacés : jamais touchés |
+| `alone` | fichiers que tu as changés et dont la fiche ne veut plus : gardés, et `reason` dit quoi en faire |
+| `lost`, `warning` | ce que les joueurs d'un jeu en ligne ne verraient plus |
+| `reason` | si une partie échoue alors que des fichiers ont été gardés : lesquels, et comment prendre les nouveaux |
+
+- Un passage interrompu se finit au passage suivant, même si la fiche a changé entre les deux : `studio.made` garde ce qui allait être écrit (lignes `next/`).
+- `studio game AUTRE.fiche DOSSIER` refuse de couvrir une fiche changée dans le jeu, ou celle d'un autre jeu.
+- Des fins de ligne Windows ne comptent pas comme un changement.
 
 ## La carte
 
