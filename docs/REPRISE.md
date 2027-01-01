@@ -57,6 +57,7 @@ Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. Y
 | [arène aquarelle](https://youtu.be/uwIY2SN4zoI) | cour à arcades, matières peintes, sable rosé et bleu-vert, explosion dessinée, jeu de tir | `monde-vivant`, `matieres-riches`, `kit-tir` |
 | [famille de modèles](https://youtu.be/BexQk5nifms) | une scène dessinée fixe la palette, chaque modèle en sort ; le visage est une image qui cligne | `heros` |
 | [armes en série](https://youtu.be/FA_d0M3-Onw) | des images de face deviennent des centaines d'armes 3D rangées par familles | `armurerie` |
+| [poses triées](https://youtu.be/k4PxHIhvAz8) | gauche et droite en deux couleurs, la moitié des poses barrées (copies, mauvais bras), pas de coude sur six blocs : l'épaule se décale | `corps-vivant` |
 | [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
