@@ -102,7 +102,10 @@ local function resume(ctx, thread, ...)
 	local before, was, near, mute = here, side, only, muted
 	here, only, muted = ctx, nil, nil
 	if ctx then side = ctx.who end
+	local deep = realm.deep
+	realm.deep = 0
 	local ok, reason = resumeRaw(thread, ...)
+	realm.deep = deep
 	here, side, only, muted = before, was, near, mute
 	if not ok then report(ctx, explain(reason)) end
 end
@@ -110,6 +113,27 @@ local function run(ctx, fn, ...)
 	local thread = create(launch)
 	resume(ctx, thread, fn, ...)
 	return thread
+end
+
+-- The function of an image seldom waits: one thread then serves for all of them.
+-- It is `free` again when the function ends; one that waits keeps its thread.
+do
+	local free = nil
+	local function serve(fn, ...)
+		launch(fn, ...)
+		free = running()
+	end
+	function realm.draw(ctx, fn, ...)
+		local thread = free
+		free = nil
+		if not thread or status(thread) ~= "suspended" then
+			thread = create(function(...)
+				serve(...)
+				while true do serve(yield()) end
+			end)
+		else realm.turns[thread] = nil end
+		resume(ctx, thread, fn, ...)
+	end
 end
 
 -- Jobs wait in a binary heap, by time then by age.
@@ -142,22 +166,25 @@ local function nextJob()
 end
 local function later(seconds, fn, ...) at(clock + seconds, nil, create(launch), fn, ...) end
 
--- A loop that waits for the next frame starts at 30 turns per second. A loop
+-- A server and a player run 60 images per second:
+-- https://create.roblox.com/docs/performance-optimization/identify#server-compute
+-- A loop that waits for the next image starts at 60 turns per second. A loop
 -- that never ends then slows down, so a long play stays within its time limit.
 local busy = 0
 local function pace(turns)
-	if live then return 1 / 30 end
+	if live then return 1 / 60 end
 	busy += 1
 	if busy > 60000 then return 2 end
 	if turns > 1600 or busy > 30000 then return 0.5 end
-	return turns > 600 and 0.1 or 1 / 30
+	return turns > 600 and 0.1 or 1 / 60
 end
 local turns = setmetatable({}, { __mode = "k" })
+realm.turns = turns
 local function pause(seconds)
 	local thread, from = running(), clock
 	seconds = rawType(seconds) == "number" and seconds or 0
 	if seconds < 0.5 and live then
-		seconds = math.max(seconds, 1 / 30)
+		seconds = math.max(seconds, 1 / 60)
 	elseif seconds < 0.5 then
 		turns[thread] = (turns[thread] or 0) + 1
 		seconds = math.max(seconds, pace(turns[thread]))
@@ -168,11 +195,16 @@ local function pause(seconds)
 end
 
 local linkMeta = { __metatable = "RBXScriptConnection" }
-linkMeta.__index = { Disconnect = function(link)
+function realm.unlink(link)
 	if not link.Connected then return end
 	link.Connected = false
 	local i = table.find(link.list, link)
 	if i then table.remove(link.list, i) end
+end
+-- `cut`: what was waiting for this link is dropped too. Destroy only unlinks.
+linkMeta.__index = { Disconnect = function(link)
+	link.cut = true
+	realm.unlink(link)
 end }
 linkMeta.__index.disconnect = linkMeta.__index.Disconnect
 local S = {}
@@ -184,6 +216,7 @@ function S.Connect(self, fn)
 	if rawType(fn) ~= "function" then error("Connect needs a function, got " .. typeof(fn)) end
 	local link = setmetatable({ Connected = true, fn = fn, ctx = here, list = self.list, turns = 0, last = clock, next = 0 }, linkMeta)
 	table.insert(self.list, link)
+	if self.frame then realm.frame = nil end
 	if self.queue then self.flush(self) end
 	return link
 end
@@ -203,16 +236,32 @@ function S.Wait(self)
 	return yield()
 end
 S.connect, S.wait, S.ConnectParallel = S.Connect, S.Wait, S.Connect
+-- Workspace.SignalBehavior = Deferred: a function connected to an event runs after
+-- the script that caused it, in order, and an event that causes itself stops
+-- after ten times. https://create.roblox.com/docs/scripting/events/deferred
+realm.deferred, realm.deep = false, 0
+local shout, deliver
+do
+local function handle(link, deep, ...)
+	if link.cut then return end
+	realm.deep = deep
+	link.fn(...)
+end
+local function tell(link, ...)
+	if not realm.deferred then return run(link.ctx, link.fn, ...) end
+	if realm.deep >= 10 then return report(here, (where() or "?") .. ": this event causes itself again: Roblox stops after 10 times") end
+	at(clock, link.ctx, create(launch), handle, link, realm.deep + 1, ...)
+end
 -- Tell the scripts that see what happened: the server and every player, or only
 -- the player whose computer acts. `zone` is the player who alone receives the
 -- object, or "server".
-local function shout(self, zone, ...)
+function shout(self, zone, ...)
 	if not self then return end
 	local waiting = self.waiting
 	if #self.list > 0 then
 		for _, link in table.clone(self.list) do
 			if link.Connected and hears(link.ctx and link.ctx.who, zone) then
-				if link.ctx and link.ctx.dead then link:Disconnect() else run(link.ctx, link.fn, ...) end
+				if link.ctx and link.ctx.dead then realm.unlink(link) else tell(link, ...) end
 			end
 		end
 	end
@@ -220,18 +269,16 @@ local function shout(self, zone, ...)
 		local due, rest = {}, {}
 		for _, w in waiting do table.insert(hears(w[2] and w[2].who, zone) and due or rest, w) end
 		self.waiting = rest
-		for _, w in due do resume(w[2], w[1], ...) end
+		for _, w in due do if realm.deferred then at(clock, w[2], w[1], ...) else resume(w[2], w[1], ...) end end
 	end
 end
-local function fire(self, ...) shout(self, nil, ...) end
-
 -- Reach the scripts of one side only: a player, or the server when `who` is nil.
-local function deliver(self, who, ...)
+function deliver(self, who, ...)
 	local found = false
 	for _, link in table.clone(self.list) do
 		if link.Connected and link.ctx and link.ctx.who == who and not link.ctx.dead then
 			found = true
-			run(link.ctx, link.fn, ...)
+			tell(link, ...)
 		end
 	end
 	local waiting = self.waiting
@@ -245,6 +292,8 @@ local function deliver(self, who, ...)
 	end
 	return found
 end
+end
+local function fire(self, ...) shout(self, nil, ...) end
 -- A remote call that nobody listens to yet is kept until a script connects.
 local function flush(self)
 	local queue = self.queue
@@ -261,7 +310,9 @@ end
 local function post(self, who, ...)
 	if deliver(self, who, ...) then return end
 	self.flush, self.queue = flush, self.queue or {}
-	if #self.queue < 256 then table.insert(self.queue, { who = who, args = table.pack(...) }) end
+	if #self.queue < 256 then return table.insert(self.queue, { who = who, args = table.pack(...) }) end
+	if not self.full then log("@error Remote event invocation queue exhausted: nothing is connected to this event, the next messages are lost") end
+	self.full = true
 end
 
 local function threadOf(fn) return rawType(fn) == "thread" and fn or nil end
@@ -284,7 +335,7 @@ task = freeze({
 	end,
 	delay = function(seconds, fn, ...)
 		needFunction(fn, "task.delay")
-		local when = clock + math.max(seconds or 0, 1 / 30)
+		local when = clock + math.max(seconds or 0, 1 / 60)
 		if threadOf(fn) then at(when, here, fn, ...) return fn end
 		local thread = create(launch)
 		at(when, here, thread, fn, ...)
@@ -296,7 +347,8 @@ task = freeze({
 	end,
 	synchronize = function() end, desynchronize = function() end,
 })
-wait = function(seconds) return pause(seconds), clock end
+-- The older wait never comes back before a thirtieth of a second.
+wait = function(seconds) return pause(math.max(rawType(seconds) == "number" and seconds or 0, 1 / 30)), clock end
 spawn = function(fn) return task.defer(fn) end
 delay = function(seconds, fn) return task.delay(seconds, fn) end
 Wait, Spawn, Delay = wait, spawn, delay
