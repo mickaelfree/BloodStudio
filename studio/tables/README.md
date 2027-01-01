@@ -68,3 +68,7 @@ Le 1er janvier 2027, 4 cœurs. `studio tables JEU measure N` les refait : N faut
 - `CodesListe` est contrôlé, et n'a pas de tableau : `studio change` n'écrit que les fichiers `*Settings`.
 - Ajouter le premier objet d'une liste vide se fait dans le fichier.
 - Une quête juste mais trop longue pour le jeu n'est pas vue.
+
+## Une fiche qui prend ses articles dans un tableau
+
+`articles objets.csv` dans la fiche, le fichier à côté d'elle : colonnes `nom`, `prix`, puis au choix `monnaie`, `force`, `vitesse`, `saut`, `autour`, `ligne`, `charge`, `repos`, `aimant` ; 200 articles au plus. Un tableau de `studio tables` se lit aussi. Le jeu garde une copie du tableau et ses lignes dans sa fiche, entre `# articles objets.csv` et `# fin objets.csv` : changer `games/NOM/objets.csv`, puis `build/studio game games/NOM`.
