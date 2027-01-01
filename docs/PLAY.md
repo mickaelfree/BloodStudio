@@ -70,3 +70,15 @@ ID est un entier stable pendant la partie. Ceux de l'interface commencent à 100
 - **play-moteur** : le processus, les ordres, `part gone at log fail`, la boucle de l'éditeur, le lancement sur un jeu neuf **et** un jeu existant (`base/`).
 - **play-interface** : les lignes `gui` (calcul des positions dans le simulateur, fonction `__gui()` d'un nouveau fichier `studio/sim/existing_gui.blood`), leur dessin par-dessus la vue 3D et les clics.
 - **editeur-blood** : écrire et convertir les scripts en Blood depuis la fenêtre.
+
+## Plusieurs serveurs
+
+`sim.several` fait d'un programme `--live` celui d'une partie à plusieurs serveurs. Mêmes ordres, même `step` ; en plus :
+
+| Ligne | Sens |
+| --- | --- |
+| `server N` | les lignes qui suivent viennent du serveur N |
+| `born T LIEU TRAVAIL RESERVE` | ce serveur naît |
+| `where T NOM N` | ce joueur est dans le serveur N ; 0 : entre deux |
+
+Un ordre va à tous les serveurs, et à ceux qui naîtront ; `at N ORDRE…` à un seul. Seul `studio replay` s'en sert, pas la fenêtre.

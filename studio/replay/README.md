@@ -20,6 +20,7 @@ studio replay FICHIER.replay --at 12.5                # sans le jeu : même apr�
 | --- | --- |
 | `--json` | pour un programme ; `at` en secondes, `cause`, `evidence` |
 | `--all` | toutes les lignes, et les détails (places, couleurs) |
+| `--server N` | une partie à plusieurs serveurs : celui-là, et non celui où est le joueur |
 | `--camera X,Y,Z,ANGLE,HAUTEUR` | sinon l'œil du joueur quand un script le mène, et derrière lui, du côté dégagé, quand il le tourne lui-même |
 | `--seed N` | fait commencer les tirages du jeu plus loin : une autre partie, toujours la même pour ce N. 0 : celle de `studio play` |
 | `--no-image`, `--to DOSSIER` | sans image ; où écrire |
@@ -82,6 +83,7 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 | `watch.blood` | la sonde, greffée à la partie ouverte (`docs/PLAY.md`) : elle note, n'écrit rien dans le jeu |
 | `live.blood`, `take.blood` | jouer et enregistrer ; le fichier `.replay` ; retrouver un instant |
 | `state.blood`, `look.blood` | l'état du serveur et de chaque joueur ; ce qu'on en dit, les histoires |
+| `places.blood` | plusieurs serveurs : où est chacun |
 | `sense.blood` | la caméra, les sons, le chemin |
 | `names.blood` | les noms de chaque objet, et leurs heures |
 | `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
@@ -96,6 +98,18 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 - L'image est faite par `bloodstudio-render_cli`, le film par `bloodstudio-clip`. Le personnage est une figure simple : Roblox met celui du joueur.
 
 Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 000 blocs dont 200 repeints chaque seconde, 55 s : 3,5 s et 14 Mo. Film de 36 s : 7 s.
+
+## Plusieurs serveurs
+
+Une partie qui commence par `servers` (`studio/sim/README.md`) est jouée pour de vrai : chaque serveur est un enregistrement entier, dans le même fichier, avec les mêmes instants et les mêmes contrôles que `studio play`.
+
+- La réponse dit chaque serveur, son lieu, quand il naît, et chaque voyage.
+- `--at` et `--planche` suivent le joueur de `--who`, sinon le premier arrivé, d'un serveur à l'autre ; `--server N` en choisit un. Entre deux serveurs, `--at … --who` le dit.
+- `--who` et `--object` racontent tous les serveurs, `[serveur 2]` devant chaque ligne.
+- `--change` et `--with` comparent serveur par serveur, puis montrent celui qui change le plus.
+- La page du serveur 2 est `PARTIE-2.html`.
+
+Huit joueurs, trois serveurs, 66 s de jeu : 2,3 s. `studio film` refuse ces parties, en le disant.
 
 ## Limites
 
