@@ -41,7 +41,8 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `form ID N` | Forme d'un bloc créé par un script, ou changée par lui : numéro de `PartType` (0 boule, 1 bloc, 2 cylindre, 3 coin, 4 angle). Un bloc n'est pas dit. |
 | `gone ID` | Bloc ou élément d'interface disparu ou caché. |
 | `at NOM X Y Z` | Un script a déplacé le personnage. |
-| `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort ou ancré. |
+| `walk NOM VITESSE SAUT LIBRE` | Comment la fenêtre peut déplacer ce personnage. LIBRE vaut 0 s'il est mort, ancré ou assis. |
+| `throw NOM VX VY VZ` | Un script lance ce personnage, ou il sort d'un siège : la fenêtre lui donne cette vitesse, en studs par seconde. Elle n'est dite que pour un personnage qu'elle conduit (`at`). |
 | `gui ID ORDRE X Y L H GENRE FOND_R FOND_G FOND_B FOND_T TEXTE_R TEXTE_G TEXTE_B TEXTE_T TAILLE ARRONDI CLIC TEXTE` | Élément visible du premier joueur, en pixels, déjà découpé et trié ; GENRE vaut `frame text button image field` ; CLIC vaut 0, 1, ou 2 pour une liste que la molette fait défiler. |
 | `mark ID DESSUS R V B PART R V B PART PIECE…` / `unmark ID` | `Highlight` : voir `studio/render/README.md`. Une PIECE `@NOM` est tout le personnage de ce joueur, dessiné par la fenêtre. |
 | `fx ID CLASSE PIECE NOM=VALEUR…` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. `gone ID` l'enlève. |

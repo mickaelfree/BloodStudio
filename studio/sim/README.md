@@ -101,7 +101,7 @@ Un achat non accordé est redemandé avec le même numéro au prochain achat du 
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
-`touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 35 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
+`touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 31 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
 
@@ -125,7 +125,7 @@ Comment : un objet a une seule table de données tant que personne ne s'écarte.
 
 Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
 
-Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et leurs 160 parties environ : une image où personne ne bouge coûte la même chose. Chaque `touch` et chaque `go` cherche un sol : 1 à 5 % de plus dans la plupart des parties, 15 % dans les plus courtes, et 53 % dans celle qui passe son temps à tomber (`zones/Visit`). En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur la plus longue, `DernierPhare/Veille`.
+Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : 0,2 à 0,5 % de plus quand personne ne tombe et que la partie ne touche rien de nouveau (`zones/Pad`, `sauvegarde`, `pets`) ; un joueur arrive sur un sol déjà connu, et rien n'est cherché. Une chute coûte le déplacement de ses seize pièces à chaque image : 48 % de plus dans la partie qui tombe sans cesse (`zones/Visit`). Chaque objet touché pour la première fois est regardé une fois, pour dire s'il est hors d'atteinte. En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 13 % de moins sur les 14 ensemble.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
@@ -282,7 +282,11 @@ Les pages citées dans cette partie sont celles où la règle est écrite ; le s
 
 **Supposé**, à notre connaissance aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
 
-**Pas encore** : dans la fenêtre, le personnage que le joueur conduit n'est ni lancé ni assis, car c'est elle qui le déplace. Un siège posé sur une pièce libre la fige tant qu'on est assis. `VehicleSeat` ne roule pas. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+**Dans la fenêtre**, c'est elle qui fait marcher, sauter et tomber le personnage de son joueur (`at`). Le simulateur en déduit sa vitesse, `FloorMaterial` et les états du `Humanoid`, et lui dit quand un script le lance (`throw`) ou l'assoit (`walk … 0`). Espace fait sortir du siège.
+
+**Un siège sur une pièce libre** tombe et roule avec elle et avec qui est assis : ils font [un seul corps](https://create.roblox.com/docs/physics/assemblies), dont le poids compte.
+
+**Pas encore** : `VehicleSeat` ne roule pas tout seul. Un personnage debout sur une pièce libre l'empêche de monter. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
 
 ### Événements différés
 
