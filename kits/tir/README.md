@@ -41,7 +41,7 @@ Dans l'arène, ces touches ne font rien d'autre, même si un autre kit s'en sert
 
 Un joueur dit seulement : je tire, d'ici, par là, et j'ai vu cet instant. Le serveur refuse un tir trop rapide, sans balle, avec une autre arme que la sienne, ou dont l'œil est à plus de `Loose` studs (4) de sa tête ou derrière un mur. Il tire lui-même la dispersion : un client changé ne la connaît pas.
 
-Il remet à sa place un corps qui va trop vite, qui court en visant, qui traverse un mur ou qui reste en l'air plus d'une seconde et demie (4 s dans une chute). Un mur ne porte personne ; une échelle, si : un `TrussPart`, ou des barreaux de 2 studs de haut au plus. Sortir puis rentrer aussitôt ne soigne pas : il faut attendre 4 secondes. Qui part dans les 6 secondes après un coup est éliminé par celui qui l'a donné.
+Il remet à sa place un corps qui va trop vite, qui court en visant, qui traverse un mur ou qui reste en l'air plus d'une seconde et demie (4 s dans une chute). Un mur ne porte personne ; une échelle, si : un `TrussPart`, ou des barreaux de 2 studs de haut au plus. Sortir puis rentrer aussitôt ne soigne pas : il faut attendre 4 secondes. Qui part dans les `LeaveSeconds` (6) secondes après un coup est éliminé par celui qui l'a donné ; 0 pour ne jamais le compter.
 
 **Équipes inégales.** Quand des joueurs partent, des adversaires du jeu comblent le côté vide. Avec `Fill: 0`, un joueur change de côté à son prochain retour.
 
