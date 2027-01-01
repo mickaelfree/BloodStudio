@@ -69,7 +69,7 @@ pub fn run(ask: tool.Ask) -> tool.Plan {
 }
 ```
 
-`ask` donne `text`, `number`, `count`, `flag`, `list`, `area`, `model`, et `things`, `models`, `maps`. `plan` a `place`, `block`, `again`, `move_by`, `put`, `rename`, `set`, `delete`, `note` ; `tool.Plan.no("raison")` refuse. `tool.Dice` donne un hasard toujours pareil pour la même graine. Tout est dans `API_TEXT`, `studio/plugin/sealed.blood`. Exemple complet : `studio/plugin/exemples/vegetation`.
+`ask` donne `text`, `number`, `count`, `flag`, `list`, `area`, `model`, et `things`, `models`, `maps`. Un objet penché ou qui n'est pas un bloc a `slanted()` vrai : `w h d` n'est alors que la boîte autour, et `top_at(x, z)` donne sa hauteur à cet endroit. `plan` a `place`, `block`, `again`, `move_by`, `put`, `rename`, `set`, `delete`, `note` ; `tool.Plan.no("raison")` refuse. `tool.Dice` donne un hasard toujours pareil pour la même graine. Tout est dans `API_TEXT`, `studio/plugin/sealed.blood`. Exemple complet : `studio/plugin/exemples/vegetation`.
 
 Règles : `studio.outil`, des `.blood` et des `.md`, sans sous-dossier ; 64 fichiers et 512 Kio au plus ; le nom est en petites lettres, c'est aussi le `namespace` ; 2000 changements au plus. L'outil est lancé deux fois et doit répondre pareil : ce qui est montré est ce qui sera écrit.
 
