@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The game as the plugin sees it: each object with a name of 32 digits that it keeps as long
+// as the link lasts, and its properties already written for the wire. Two trees are compared
+// byte by byte; only what differs is sent.
+namespace lien
+
+pub struct Node {
+    pub class: str,
+    pub name: str,
+    // Its number in the place. -1 for the game itself.
+    priv id: i32,
+    priv parent: u64,
+    priv kids: Vec<u64>,
+    // Its name on the wire.
+    pub wire: str = "",
+    // Its name in `studio state`. Empty when it has none there.
+    pub known: str = "",
+    // Names and values, one after the other, in the order of the names.
+    priv props: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv count: u64 = 0,
+}
+
+/// A property of a class: its name in the file, on the wire, and its type.
+priv struct Column { stored: str, wire: str, kind: str, address: bool }
+
+pub struct Tree {
+    pub nodes: Vec<Node>,
+    priv by_wire: Map<str, u64>,
+    priv place: rbxl.Place,
+    priv columns: Map<str, Vec<Column>>,
+    // `Terrain.SmoothGrid`: what has a value and does not travel.
+    pub left: Vec<str>,
+}
+
+pub const NOBODY: str = "00000000000000000000000000000000"
+
+/// The id of `studio state`, letter by letter in hexadecimal, then zeros: the other side can
+/// read it back. What has no id there begins by 8 or more, which no letter does.
+pub fn wire_of(known: str) -> str {
+    let out = std.enc.hex_str(known)
+    while out.len() < 32 { out.push("0") }
+    out
+}
+
+/// The id of `studio state` behind a name of the wire.
+pub fn known_of(wire: str) -> str {
+    let data = std.enc.hex_decode_vec(wire) catch { _ => return "" }
+    let out = ""
+    for x in data { if x == 0 { break }; if x >= 128 { return "" }; out.push_byte(x) }
+    out
+}
+
+priv fn made_up(seed: str) -> str {
+    let d = std.crypto.sha256(std.bytes.of_str(seed))
+    d[0] = d[0] | 128
+    std.enc.hex_str(d[0..16])
+}
+
+// What is big and stays in the file is worth a word; a number of Roblox is not.
+priv fn worth_saying(class: str, stored: str) -> bool { class == "Terrain" && (stored == "SmoothGrid" || stored == "VoxelGridAssetContentMap") || stored == "MeshData2" || stored == "ChildData2" }
+
+priv fn columns_of(place: rbxl.Place, id: i32, class: str, names: Names) -> Vec<Column> {
+    let out = Vec.new<Column>()
+    for stored in place.properties(id) {
+        let .Some(wire) = names.wire(class, stored) else { continue }
+        let kind = place.kind(id, stored) ?? continue
+        out.push(Column { stored: stored.clone(), wire, kind: kind.clone(), address: kind == "string" && rbxl.is_address(class, stored) })
+    }
+    out.sort_by { (a: Column, b: Column) -> Ordering => std.text.cmp(a.wire, b.wire) }
+    out
+}
+
+/// One value on the wire. `wires`: the name of each object of the place.
+priv fn put_one(mut b: std.bytes.Bytes, place: rbxl.Place, id: i32, c: Column, wires: Map<i32, str>) -> bool {
+    if c.wire == "Attributes" { return put_attributes(mut b, place.bytes(id, c.stored) ?? []) }
+    if c.wire == "Tags" { put_tags(mut b, place.bytes(id, c.stored) ?? []); return true }
+    if c.kind == "string" || c.kind == "Bytecode" {
+        let data = place.bytes(id, c.stored) ?? return false
+        if c.address { put_address(mut b, data) } else { put_data(mut b, data) }
+        return true
+    }
+    let text = place.get(id, c.stored) ?? return false
+    if c.kind == "Ref" {
+        let to: Option<i32> = if text == "nil" { .None } else { place.find(text) }
+        put_ref(mut b, match to { .Some(n) => wires.lookup(n) ?? NOBODY, .None => NOBODY })
+        return true
+    }
+    put_value(mut b, c.kind, text)
+}
+
+/// The tree of a place. `old`: the one before, whose objects keep their name; `known`: the
+/// ids of `studio state`, by number in the place.
+pub fn tree_of(place: rbxl.Place, name: str, names: Names, known: Map<i32, str>, old: Option<Tree>) -> Tree {
+    let out = Tree { nodes: [Node { class: "DataModel", name: name.clone(), id: -1, parent: 0, kids: [], wire: made_up("the game") }], by_wire: Map.new<str, u64>(), place: place.clone(), columns: Map.new<str, Vec<Column>>(), left: [] }
+    let wires = Map.new<i32, str>()
+    out.by_wire.insert(out.nodes[0].wire.clone(), 0)
+    // The same object in the tree before, or -1.
+    let twins: Vec<i64> = [if old.is_some() { 0 } else { -1 }]
+    let at: u64 = 0
+    while at < out.nodes.len() {
+        let kids = place.children(out.nodes[at].id)
+        let first = out.nodes.len()
+        for id in kids {
+            out.nodes[at].kids.push(out.nodes.len())
+            out.nodes.push(Node { class: place.class_name(id), name: place.name(id), id, parent: at, kids: [], known: known.lookup(id) ?? "" })
+            twins.push(-1)
+        }
+        if old is .Some(o) { if twins[at] >= 0 { pair(out.nodes, first, o, o.nodes[twins[at].to_u64()].kids, mut twins) } }
+        let seen = Map.new<str, u64>()
+        for i in first..out.nodes.len() {
+            let wire = ""
+            if twins[i] >= 0 { if old is .Some(o) { wire = o.nodes[twins[i].to_u64()].wire.clone() } }
+            else {
+                let n = out.nodes[i]
+                let key = "${n.class}\n${n.name}"
+                let nth = seen.lookup(key) ?? 0
+                seen.insert(key.clone(), nth + 1)
+                wire = if n.known.is_empty() { made_up("${out.nodes[at].wire}\n$key\n$nth") } else { wire_of(n.known) }
+                let turn: u64 = 0
+                // Never the name of an object that the other side still has.
+                while out.by_wire.contains(wire) || (if old is .Some(o) { o.by_wire.contains(wire) } else { false }) { turn += 1; wire = made_up("$wire\n$turn") }
+            }
+            out.by_wire.insert(wire.clone(), i)
+            wires.insert(out.nodes[i].id, wire.clone())
+            out.nodes[i].wire = wire
+        }
+        at += 1
+    }
+    for i in 1..out.nodes.len() {
+        let (class, id) = (out.nodes[i].class.clone(), out.nodes[i].id)
+        if !out.columns.contains(class) {
+            out.columns.insert(class.clone(), columns_of(place, id, class, names))
+            for stored in place.properties(id) { if worth_saying(class, stored) && !place.is_usual(id, stored) { out.left.push("$class.$stored") } }
+        }
+        let b = std.bytes.Bytes.new()
+        let count: u64 = 0
+        if out.columns.get_view(class) is .Some(all) {
+            for c in all {
+                let kept = b.len()
+                put_text(mut b, c.wire)
+                if put_one(mut b, place, id, c, wires) { count += 1 } else { b.truncate(kept) }
+            }
+        }
+        out.nodes[i].props = b
+        out.nodes[i].count = count
+    }
+    out
+}
+
+// Which object of before is which one of now, among the children of one object: the id of
+// `studio state` first, then the same name and class in the same order.
+priv fn pair(nodes: Vec<Node>, first: u64, old: Tree, kids: Vec<u64>, mut twins: Vec<i64>) {
+    let by_id = Map.new<str, u64>()
+    for k in kids { if !old.nodes[k].known.is_empty() { by_id.insert(old.nodes[k].known.clone(), k) } }
+    let taken = Set.new<u64>()
+    for i in first..nodes.len() {
+        if nodes[i].known.is_empty() { continue }
+        let .Some(k) = by_id.lookup(nodes[i].known) else { continue }
+        if old.nodes[k].class == nodes[i].class && taken.insert(k) { twins[i] = k.to_i64() }
+    }
+    let waiting = Map.new<str, Vec<u64>>()
+    for n in 0..kids.len() {
+        // From the last to the first: the first one is then the first taken.
+        let k = kids[kids.len() - 1 - n]
+        if !taken.contains(k) { waiting.push_entry("${old.nodes[k].class}\n${old.nodes[k].name}", k) }
+    }
+    for i in first..nodes.len() {
+        if twins[i] >= 0 { continue }
+        let .Some(at) = waiting.index_of_opt("${nodes[i].class}\n${nodes[i].name}") else { continue }
+        twins[i] = (waiting.pop_at(at) catch { std.NotFound => continue }).to_i64()
+    }
+}
+
+pub fn Tree.at(t: Tree, wire: str) -> Option<u64> { t.by_wire.lookup(wire) }
+
+pub fn Tree.root(t: Tree) -> str { t.nodes[0].wire.clone() }
+
+/// Where an object is, for a person: `Workspace/Arena/Rock`.
+pub fn Tree.path(t: Tree, n: u64) -> str { if n == 0 { "game" } else { t.place.path(t.nodes[n].id) } }
+
+/// An object and all that it holds, from the top.
+fn Tree.below(t: Tree, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = [n]
+    let at: u64 = 0
+    while at < out.len() { for k in t.nodes[out[at]].kids { out.push(k) }; at += 1 }
+    out
+}
+
+/// What the person puts by hand beside the things of the game stays: directly in a service.
+/// Inside what the game makes, an object it does not know is a leftover, as for Rojo.
+priv fn put_meta(mut b: std.bytes.Bytes, yes: bool) { put_map(mut b, 1); put_text(mut b, "ignoreUnknownInstances"); put_bool(mut b, yes) }
+
+fn Tree.put_node(t: Tree, mut b: std.bytes.Bytes, n: u64, names: Names) {
+    let o = t.nodes[n]
+    put_map(mut b, 7)
+    put_text(mut b, "Id"); put_text(mut b, o.wire)
+    put_text(mut b, "Parent"); put_text(mut b, if n == 0 { NOBODY } else { t.nodes[o.parent].wire })
+    put_text(mut b, "Name"); put_text(mut b, o.name)
+    put_text(mut b, "ClassName"); put_text(mut b, o.class)
+    put_text(mut b, "Properties"); put_map(mut b, o.count); b.push_bytes(o.props.view_of())
+    put_text(mut b, "Children"); put_list(mut b, o.kids.len()); for k in o.kids { put_text(mut b, t.nodes[k].wire) }
+    put_text(mut b, "Metadata"); put_meta(mut b, n == 0 || names.always_there(o.class))
+}
+
+fn Tree.put_nodes(t: Tree, mut b: std.bytes.Bytes, all: Vec<u64>, names: Names) {
+    put_map(mut b, all.len())
+    for n in all { put_text(mut b, t.nodes[n].wire); t.put_node(mut b, n, names) }
+}
+
+/// Where each property of a node is: its name, and the bytes of its value.
+fn Node.entries(o: Node) -> Vec<(str, u64, u64)> {
+    let d = o.props.view_of()
+    let out = Vec.new<(str, u64, u64)>()
+    let at: u64 = 0
+    for _i in 0..o.count {
+        let value = after(d, at)
+        let name = (unpack(d[at..value]) catch { BadPack { .. } => .Nil }).text() ?? ""
+        at = after(d, value)
+        out.push((name, value, at))
+    }
+    out
+}
+
+/// What Roblox gives when nothing is said, as it must be told to someone who had another value.
+priv fn usual_value(old: Tree, n: u64, wire: str) -> Option<std.bytes.Bytes> {
+    let o = old.nodes[n]
+    for c in old.columns.lookup(o.class) ?? [] {
+        if c.wire != wire { continue }
+        let p = rbxl.empty()
+        return try {
+            let (a, other) = (p.add(o.class, "a", -1)?, p.add(o.class, "b", -1)?)
+            p.set_exact(a, c.stored, c.kind, if c.kind == "Ref" { "nil" } else { old.place.get(o.id, c.stored) ?? "" })?
+            let b = std.bytes.Bytes.new()
+            if put_one(mut b, p, other, c, Map.new<i32, str>()) { .Some(move b) } else { .None }
+        } catch { rbxl.Bad { .. } => .None }
+    }
+    .None
+}
+
+/// What changed from one tree to the next, already written as the message of the plugin.
+pub struct Change { pub removed: u64, pub added: u64, pub updated: u64, pub said: Vec<str>, pub message: std.bytes.Bytes }
+
+pub fn Change.nothing(c: Change) -> bool { c.removed + c.added + c.updated == 0 }
+
+/// One object that changed: the message `updated` of the plugin.
+priv fn put_update(mut b: std.bytes.Bytes, wire: str, name: Option<str>, count: u64, props: [u8]) {
+    put_map(mut b, 5)
+    put_text(mut b, "id"); put_text(mut b, wire)
+    put_text(mut b, "changedName"); match name { .Some(x) => put_text(mut b, x), .None => put_nil(mut b) }
+    put_text(mut b, "changedClassName"); put_nil(mut b)
+    put_text(mut b, "changedProperties"); put_map(mut b, count); b.push_bytes(props)
+    put_text(mut b, "changedMetadata"); put_nil(mut b)
+}
+
+pub fn changes(old: Tree, now: Tree, names: Names) -> Change {
+    let removed = Vec.new<str>()
+    let (added, updates) = (Vec.new<u64>(), std.bytes.Bytes.new())
+    let out = Change { removed: 0, added: 0, updated: 0, said: [], message: std.bytes.Bytes.new() }
+    for i in 1..old.nodes.len() {
+        let o = old.nodes[i]
+        // Only the top one: the others go with it. A service stays.
+        if now.by_wire.contains(o.wire) || !now.by_wire.contains(old.nodes[o.parent].wire) || names.always_there(o.class) { continue }
+        removed.push(o.wire.clone())
+        out.said.push("- ${old.path(i)}")
+    }
+    for i in 0..now.nodes.len() {
+        let o = now.nodes[i]
+        let .Some(was) = old.by_wire.lookup(o.wire) else {
+            added.push(i)
+            if old.by_wire.contains(now.nodes[o.parent].wire) { out.said.push("+ ${now.path(i)}") }
+            continue
+        }
+        let p = old.nodes[was]
+        let same = std.bytes.eq(o.props.view_of(), p.props.view_of())
+        if same && o.name == p.name { continue }
+        let (b, count, what) = (std.bytes.Bytes.new(), 0u64, Vec.new<str>())
+        if !same {
+            let (d, e) = (o.props.view_of(), p.props.view_of())
+            let before = Map.new<str, (u64, u64)>()
+            for (name, a, z) in p.entries() { before.insert(name.clone(), (a, z)) }
+            for (name, a, z) in o.entries() {
+                if before.remove(name) is .Some((x, y)) { if std.bytes.eq(e[x..y], d[a..z]) { continue } }
+                put_text(mut b, name); b.push_bytes(d[a..z])
+                count += 1
+                what.push(name.clone())
+            }
+            for name in before.keys() {
+                let .Some(v) = usual_value(old, was, name) else { continue }
+                let (x, y) = before.lookup(name) ?? continue
+                if std.bytes.eq(e[x..y], v.view_of()) { continue }
+                put_text(mut b, name); b.push_bytes(v.view_of())
+                count += 1
+                what.push(name.clone())
+            }
+        }
+        if count == 0 && o.name == p.name { continue }
+        if o.name != p.name { what.push("Name") }
+        put_update(mut updates, o.wire, if o.name == p.name { .None } else { .Some(o.name.clone()) }, count, b.view_of())
+        out.updated += 1
+        out.said.push("~ ${now.path(i)} ${std.text.join(what, " ")}")
+    }
+    out.removed = removed.len()
+    out.added = added.len()
+    let m = std.bytes.Bytes.new()
+    put_map(mut m, 3)
+    put_text(mut m, "removed"); put_list(mut m, removed.len()); for w in removed { put_text(mut m, w) }
+    put_text(mut m, "added"); now.put_nodes(mut m, added, names)
+    put_text(mut m, "updated"); put_list(mut m, out.updated); m.push_bytes(updates.view_of())
+    out.message = move m
+    out
+}
+
+/// Every object that points to one of these, as the plugin asks after it replaced them.
+fn Tree.put_pointing(t: Tree, mut b: std.bytes.Bytes, ids: Set<str>) {
+    let (rows, many) = (std.bytes.Bytes.new(), 0u64)
+    for o in t.nodes {
+        let all = t.columns.get_view(o.class) ?? continue
+        let some = false
+        for c in all { if c.kind == "Ref" { some = true } }
+        if !some { continue }
+        let (one, count) = (std.bytes.Bytes.new(), 0u64)
+        let d = o.props.view_of()
+        for (name, a, z) in o.entries() {
+            let .Some((kind, to)) = (unpack(d[a..z]) catch { BadPack { .. } => .Nil }).only() else { continue }
+            if kind != "Ref" || !ids.contains(to.text() ?? "") { continue }
+            put_text(mut one, name); one.push_bytes(d[a..z])
+            count += 1
+        }
+        if count > 0 { put_update(mut rows, o.wire, .None, count, one.view_of()); many += 1 }
+    }
+    put_map(mut b, 3)
+    put_text(mut b, "removed"); put_list(mut b, 0)
+    put_text(mut b, "added"); put_map(mut b, 0)
+    put_text(mut b, "updated"); put_list(mut b, many); b.push_bytes(rows.view_of())
+}
+
+/// Objects as a small Roblox file, for what a plugin cannot set by itself (the shape of a
+/// MeshPart): a folder of ObjectValue, one for each, that carries its name of the wire.
+fn Tree.model(t: Tree, ids: Vec<str>) -> Vec<u8> fails { rbxl.Bad } {
+    let p = rbxl.empty()
+    let top = p.add("Folder", "Folder", -1)?
+    for wire in ids {
+        let .Some(n) = t.by_wire.lookup(wire) else { fail rbxl.Bad { reason: "$wire n'est pas dans ce jeu" } }
+        let o = t.nodes[n]
+        let holder = p.add("ObjectValue", wire, top)?
+        // Roblox refuses these alone.
+        let under = match o.class.clone() { "Attachment" | "Bone" => "Part", "Animator" => "Humanoid", "WrapLayer" | "WrapTarget" | "WrapDeformer" => "MeshPart", _ => "" }
+        let home = if under.is_empty() { holder } else { p.add(under, under, holder)? }
+        let it = p.add(o.class, o.name, home)?
+        for stored in t.place.properties(o.id) {
+            let kind = t.place.kind(o.id, stored) ?? continue
+            if kind == "Ref" || kind == "opaque" || kind == "UniqueId" || stored == "Name" { continue }
+            if kind == "string" || kind == "SharedString" || kind == "AssetContentMap" { p.set_data(it, stored, kind, t.place.bytes(o.id, stored) ?? [])? }
+            else { p.set_exact(it, stored, kind, t.place.get(o.id, stored) ?? continue)? }
+        }
+        p.set(holder, "Value", "Ref", p.path(it))?
+    }
+    p.save()?
+}
+
+test "the name of an object on the wire gives back its id" {
+    assert wire_of("oufjr2qy2") == "6f75666a723271793200000000000000"
+    assert known_of(wire_of("oufjr2qy2")) == "oufjr2qy2" && known_of(made_up("x")).is_empty() && known_of(NOBODY).is_empty() && made_up("x").len() == 32
+}

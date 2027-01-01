@@ -29,6 +29,7 @@ apart+=(
   envoi
   essai
   graphe
+  lien
   lignes
   maillage
   media
