@@ -1,6 +1,6 @@
 # ScultaBlood for BloodStudio
 
-This standalone Blood 0.0.29 executable does what [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/36d0cfe89252ebdfd3bd8918f3783af2e897d275) does for a Roblox game, and a little more. Sculta is MIT, by wrong-nebula and the Sculta contributors; its texts and their numbers are in [original](original/LICENSE). [ORIGINAL.md](ORIGINAL.md) is the full table: each thing it does, whether a game needs it, what we have, and the proof. The code of this directory is [GPL-3.0-or-later](LICENSE); BloodStudio itself uses GPL-3.0-only.
+This standalone Blood 0.0.29 executable does what [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/36d0cfe89252ebdfd3bd8918f3783af2e897d275) does for a Roblox game, and a little more. Sculta is MIT, by wrong-nebula and the Sculta contributors; its texts and their numbers are in [original](original/LICENSE). [ORIGINAL.md](ORIGINAL.md) is the full table: each thing it does, whether a game needs it, what we have, and the proof. The code of this directory is [GPL-3.0-or-later](LICENSE); BloodStudio itself uses GPL-3.0-only, and so does the program, which holds `studio/fbx`.
 
 Nothing of Sculta or Rust is installed or called. File reads are bounded, and exported files must be new.
 
@@ -55,6 +55,16 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `clearance swing_clear slide_clear grounded connected section_area volume size_x`, with `assert` | questions: the text stops with its line when one is not true |
 | `def f(a, b=1) = ...`, `[f(i) for i in range(5) if i != 2]`, `x if a > b else y`, `rand(low, high, i)` | rules and repeats |
 | `paint(size=1024, seed=1, strokes=1, edges=1, dark=1, shade=1, grain=1, scale=1)` | how strong the brush is |
+
+`text3d("Épée", 1, 0.2, font="title.ttf")` writes with a TrueType font laid beside the text: accents, small letters, holes. The size is that of the font, a little more than a capital; the middle of the word is at 0 on the three axes, when the letters drawn here stand on 0. `segs=` is the count of points for a curve, 4 if not said. No font comes with the program: use one whose licence lets you put its shapes in a game. `.otf` fonts are refused.
+
+`decal("plate", size=(2, 1), at=(0, -4, 2), normal=front, up=z, picture="plate.png")` sticks a picture on a shape without painting it: a number, a sign, a screen that a game changes. Without `at=` it goes in the middle of that side; one number for `size` is the width, and the picture gives the height. It follows the shape when it moves, and is on each wheel or copy. `NAME.json` lists them in `decals`, each with the piece it is on, its `at look up size` and its `picture`, and `make` copies the picture beside it. `studio/model` makes a Decal of it on a thin part welded to the piece. Without `picture=` the place is kept for the game, and `render` shows it pink. It is flat: on a round surface use `mat(picture=)`. Put it after `bend`, `twist` or `noise`.
+
+`heightfield("hill.png", size=400, height=60, cells=64)` makes a ground from a grey picture: black 0, white `height`, `size` for its long side, the top of the picture at the back. `cells` is the count on the long side; each point is the mean of what it covers. A PNG of 16 bits is read to its last bit. `.csv`, `.json` and `.asc` give the heights themselves. Above 64 cells cut it: `tile=(column, row, n)` gives one of n × n pieces, columns from the left and rows from the front, with the same points and the same light on their borders. Its collision boxes are a few flat steps: good for a mountain far away, not to walk on. A ground to walk on is made by `build/studio world`.
+
+`inst(_Rock, at=[...], rot=, scale=, name="rock", group="Hut")` puts one shape in many places. `make` writes that shape once, with its pictures, and `NAME.json` lists each copy in `pieces` with its `turn` (where its X, Y and Z go) and its `scale`: in Roblox they have one mesh number and one set of pictures. 50 stones weigh 27 KB in a GLB instead of 1.2 MB. Each copy is a MeshPart with its own collision boxes, so a hundred small bolts cost more than one shape: `merge(inst(...))` makes one of them. `group=` names the piece that holds them; without it they stand alone.
+
+`group("tank/turret")` is a group in another one: its object is called `tank_turret`, and it is held by `tank`, or by the nearest group above that has a shape (`"kind":"fixed"`). A `hinge("tank/turret", on="tank", …)` makes it turn instead. `NAME.json` keeps the whole `path`, and `eval --scene` writes the groups one in the other. `pivot="base"` and `"center"` count all that the group holds.
 
 Faces by name are those of Sculta 0.6.0: `top` is every face that looks up, `max_z` only the highest one.
 
@@ -132,7 +142,7 @@ sculta-blood compare sword.sculta drawing.png --from front                 the o
 
 ## A file from elsewhere
 
-`load("crate.fbx")` takes GLB, glTF, OBJ, STL, PLY, OFF, VOX, 3MF, Collada and FBX. `extrude2d(drawing("logo.svg", width=2), h=0.1)` takes the filled shapes of an SVG or the closed lines of a DXF. Broken files are refused with a reason.
+`load("crate.fbx")` takes GLB, glTF, FBX, Collada, OBJ, STL and PLY through [studio/fbx](../studio/fbx/README.md), the one reader of the studio, packed shapes (Draco, meshopt) included; OFF, VOX and 3MF are read here. `extrude2d(drawing("logo.svg", width=2), h=0.1)` takes the filled shapes of an SVG or the closed lines of a DXF. Broken files are refused with a reason. Without normals in the file, sharp sides stay sharp.
 
 `import("car.glb")` on a line of its own takes the whole GLB: each object becomes a group with its name, its pivot and the object that holds it. `make` paints them with the numbers and the pictures of the file: no brush, no worn edges. `mat(...)` paints one of them our way.
 
@@ -146,8 +156,8 @@ New = cyl(0.7, 0.5, 24, axis="x") | mat("rubber") | move(1.7, 1.9, 0.7) | group(
 - An object that another one holds in the file stays fixed on it (`"kind":"fixed"`), unless a `hinge` or a `slide` says more.
 - Names keep only letters, numbers, `-` and `_`. Every change is said.
 - Corners at the same place are one point, as the surface is: a closed shape is seen closed. Normals of the file are kept until its surface changes.
-- Left out, and said: skeletons, movements, morph targets, cameras, objects without shape, normal and occlusion pictures, corner colours, extensions. Light does not go through a matter in `make`. A turn of an object is put in its points: its axes are those of the world.
-- Refused, with the reason: packed shapes (Draco, meshopt), sparse accessors, pictures outside of the file, more than 64 MiB or a million points. An OBJ has no pivots: its objects become one, and this is said.
+- Left out, and said: skeletons, movements, morph targets (`studio rig` keeps them), cameras, objects without shape, normal and occlusion pictures. The colours of the corners are kept. Light does not go through a matter in `make`. A turn of an object is put in its points: its axes are those of the world.
+- Refused, with the reason: an extension that is needed and not read, more than 64 MiB or a million points. A picture beside the file is found; one that is not there is said.
 
 ## Mesh files
 

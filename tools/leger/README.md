@@ -16,9 +16,14 @@ Les chiffres sont dans [`CHIFFRES.md`](CHIFFRES.md).
 
 Blood 0.0.29 ne laisse pas un programme appeler le `main` d'un autre. `construire` copie donc `studio/` dans `build/leger/studio` et y change une seule chose : `pub fn main` devient une fonction. Les sources du dépôt ne bougent pas, et chaque outil se construit encore seul : `bash tools/build-tools.sh robot`, plus court après un changement. Le nom redevient alors un fichier à part, jusqu'à la construction suivante sans nom.
 
-Un nouvel outil : ajouter son nom à la liste `together` de `tools/build-tools.sh`. Son `main` doit commencer par `needs { … }` ou par `provide { … }` ; sinon `construire` le dit, et les programmes se font un par un, comme avant.
+Un nouvel outil : une ligne de plus dans `together+=(` de `tools/build-tools.sh`. Son `main` doit commencer par `needs { … }` ou par `provide { … }` ; sinon `construire` le dit, et les programmes se font un par un, comme avant.
 
-Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` et `vfx`, qui calculent des secondes entières et demandent plus au compilateur ; `clip`, qui perdait 30 % de sa vitesse avec les autres, et `desk`, 3 à 5 % ; `pack` et `proof`, qui se recopient ailleurs.
+Restent à part :
+
+- `studio`, la porte : tout le monde l'attend, et il demande plus au compilateur ;
+- `compte`, `envoi` et `https` : ils lisent la clé Roblox ou l'envoient. Chacun garde son fichier, court à relire. `stats` et `studio` lisent aussi la clé, par `compte.key()` : `stats` est dans le fichier commun depuis le début ;
+- `vm`, qui a son profil ; `audio` et `vfx`, qui calculent des secondes entières et demandent plus au compilateur ; `clip`, qui perdait 30 % de sa vitesse avec les autres, et `desk`, 3 à 5 % ;
+- `pack` et `proof`, qui se recopient ailleurs.
 
 ## Rien n'a changé
 
@@ -37,3 +42,7 @@ Restent à part : `studio`, prêt en premier ; `vm`, qui a son profil ; `audio` 
 Essayé avec un petit programme, depuis Linux, le 1er janvier 2027. Blood 0.0.29 compile pour Windows, macOS et Linux ARM (`--target`), mais l'assemblage final s'arrête : il lui faut `kernel32.lib` de Windows, l'assembleur et les bibliothèques d'Apple, ou `Scrt1.o` de Linux ARM. Il faut donc une machine de ce système, ou ces fichiers.
 
 Il resterait ensuite à changer, dans les outils : `/proc/self/exe` pour se retrouver, lu par la plupart ; la fenêtre, qui parle à X11 ; `execve` et le monde vide de `studio/pack`. Rien de cela n'est commencé ici.
+
+## Ce qui vient encore du système
+
+[`DEHORS.md`](DEHORS.md) : chaque endroit qui lance `env`, `sh`, `cp` ou un autre, et ce qui le remplace.

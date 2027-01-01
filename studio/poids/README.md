@@ -26,7 +26,7 @@ Seuls le serveur et un joueur sont comptés. Une valeur est **tenue trois second
 
 Deux mesures d'une même famille dans un même script font une seule cause ; l'autre est sous « et aussi » (`--tout`).
 
-Quand plus de 400 blocs libres bougent à la fois, la chute est arrêtée pour que la partie finisse : la cause est dite en premier, « la partie s'arrête ici ». Sans cela, `studio play` répond « Luau: time limit exceeded ».
+Quand plus de 400 blocs libres bougent à la fois, ou plus de 150 pendant longtemps, la chute est arrêtée pour que la partie finisse : la cause est dite en premier, « la partie s'arrête ici ». Sans cela, `studio play` répond « Luau: time limit exceeded ».
 
 ## Les limites
 
@@ -41,7 +41,7 @@ Roblox dit que ces choses coûtent, et donne rarement un nombre. Lu le 1er janvi
 | `triangles` | 1 000 000 | la même |
 | `place` | 100 Mo | `projects/place-files` |
 
-**Suppositions**, au-dessus de ce que font tous les jeux et les kits du dépôt. Compté le 1er janvier 2027 : les 6 jeux de `games/`, un jeu neuf pour chacun des 52 kits et pour les 14 fiches de `tests/game`, 363 parties, aucune alarme.
+**Suppositions**, au-dessus de ce que font tous les jeux et les kits du dépôt. Compté le 1er janvier 2027 : les 6 jeux de `games/`, un jeu neuf pour chacune des 15 fiches de `tests/game`, et chaque dossier de `kits/tests` avec ses kits et ses propres parties. 87 jeux, 1 342 parties. Aucune alarme sur les jeux et les fiches ; quatre sur des épreuves qui exagèrent exprès, et elles disent vrai : deux tricheurs qui envoient 100 000 caractères à la fois (`echange`, `pets`), vingt animaux donnés un par un à quatre joueurs (`petsfoule`, redessinés en entier à chaque don), et un robot qui relit sans arrêt les zones du boss (`boss`). Sur une machine chargée, deux parties de `animateur` dépassent le temps et sont dites non comptées ; seules, elles passent.
 
 | Mot | Limite | Compté, calculé ou estimé |
 | --- | --- | --- |
