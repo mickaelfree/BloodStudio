@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The page where a play stops: the line, the values, the calls, what waits, the
+// game, the journal, and the questions that go back to a cause. It asks
+// `studio arret` for everything (studio/vm/arret), in the same words as the
+// command; the marks are in the game, in `.studio/arrets.txt`, for an AI too.
+namespace desk
+
+const F9: u32 = 0xffc6
+const F8: u32 = 0xffc5
+priv const F10: u32 = 0xffc7
+
+/// A line of the panel. PLACE: where it leads, FILE:LINE. WAY: the words that name
+/// this value, empty when nothing can be written there.
+pub struct HaltRow { depth: i32, label: str, more: str, place: str, way: str, type_: str, ref: u64, open: bool, title: bool, act: str }
+
+@derive(Copy, Eq)
+pub enum HaltPhase { Off, Asked, On }
+
+@derive(Copy, Eq)
+pub enum HaltTab { Values, Calls, Threads, World, Journal, Answer }
+
+const HALT_TABS: [(HaltTab, str, str); 6] = [(HaltTab.Values, "Valeurs", ""), (HaltTab.Calls, "Appels", ""), (HaltTab.Threads, "Fils", "fils"), (HaltTab.World, "Jeu", "état"), (HaltTab.Journal, "Journal", "journal"), (HaltTab.Answer, "Réponse", "")]
+
+/// What can be undone here: a mark put or taken away, a value.
+pub struct HaltDone { kind: str, text: str, old: str = "", new: str = "" }
+
+pub struct Halt {
+    open: bool, phase: HaltPhase,
+    // The play of play/ that runs here, or the game played by hand.
+    play: str, plays: Vec<str>, plays_from: u64, by_hand: bool,
+    // Orders to send, one at a time, and the one that waits for its answer.
+    queue: Vec<str>, asked: str,
+    stopped: bool, ended: bool, why: str, time: str,
+    // The script that is shown, the line where the play is, and the first row seen.
+    file: str, text: Vec<str>, line: u64, here: str, top: i32,
+    marks: Vec<str>,
+    tab: HaltTab, rows: Vec<HaltRow>, scroll: i32, at: u64, values: Vec<HaltRow>, calls: Vec<HaltRow>,
+    opened: Set<str>,
+    done: Vec<HaltDone>, undone: Vec<HaltDone>,
+}
+
+pub fn Halt.new() -> Halt {
+    Halt { open: false, phase: .Off, play: "", plays: [], plays_from: 0, by_hand: false, queue: [], asked: "", stopped: false, ended: false, why: "", time: "", file: "", text: [], line: 0, here: "", top: 0, marks: [], tab: .Values, rows: [], scroll: 0, at: 0, values: [], calls: [], opened: Set.new<str>(), done: [], undone: [] }
+}
+
+priv fn halt_row(depth: i32, label: str, more: str) -> HaltRow { HaltRow { depth, label: label.clone(), more: more.clone(), place: "", way: "", type_: "", ref: 0, open: false, title: false, act: "" } }
+priv fn halt_title(label: str) -> HaltRow { let r = halt_row(0, label, ""); r.title = true; r }
+
+// ------------------------------------------------------------------ the marks
+
+priv fn halt_file(root: str) -> str { "$root/.studio/arrets.txt" }
+
+fn Desk.halt_read_marks(d: Desk) -> Vec<str> needs { std.sys.Fs } { [l.clone() for l in (std.sys.Fs.read_text(halt_file(d.g.root)) ?? "").split("\n") if !l.trim().is_empty()] }
+
+/// « code/server/Main.blood:12 si … »: its file and its line.
+fn halt_place(mark: str) -> (str, u64) {
+    let word = mark.split(" ")[0].clone()
+    let at = word.len()
+    while at > 0 && word.byte(at - 1) != ':' { at -= 1 }
+    if at == 0 { return (word, 0) }
+    (word[0..at - 1].clone(), std.num.parse_u64(word[at..word.len()]) ?? 0)
+}
+
+/// Is there a mark on this line?
+fn Halt.has(h: Halt, file: str, line: u64) -> bool { let word = "$file:$line"; for m in h.marks { if m.starts_with(word) && (m.len() == word.len() || m.byte(word.len()) == 32) { return true } }; false }
+
+priv fn Desk.halt_command(mut d: Desk, flag: str, text: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let said = call("${d.g.build}/bloodstudio-arret", ["arret", d.g.root.clone(), flag.clone(), text.clone()])
+    d.halt.marks = d.halt_read_marks()
+    if said.code != 0 { d.warn(if said.word("error").is_empty() { "L'arrêt n'est pas posé : ${first_line(said.text)}" } else { said.word("error") }); return false }
+    // The play that runs takes them at once.
+    if d.halt.phase == .On { d.halt.queue.push("relire") }
+    true
+}
+
+/// Put a mark here, or take it away.
+fn Desk.halt_toggle(mut d: Desk, file: str, line: u64) needs { std.sys.Process, std.sys.Fs } {
+    for m in d.halt.marks.clone() { if halt_place(m) == (file.clone(), line) { d.halt_remove(m); return } }
+    let before = d.halt.marks.clone()
+    if !d.halt_command("--poser", "$file:$line") { return }
+    for m in d.halt.marks { if !before.contains(m) {
+        let text = m.clone()
+        d.halt.done.push(HaltDone { kind: "poser", text: text.clone() })
+        d.halt.undone = []
+        d.say("Arrêt posé : $text. F9 encore pour l'enlever${if d.live.on() && !d.halt.by_hand { " ; il comptera à la prochaine partie" } else { "" }}.")
+        return
+    } }
+}
+
+fn Desk.halt_remove(mut d: Desk, mark: str) needs { std.sys.Process, std.sys.Fs } {
+    if !d.halt_command("--enlever", mark) { return }
+    d.halt.done.push(HaltDone { kind: "enlever", text: mark.clone() })
+    d.halt.undone = []
+    d.say("Arrêt enlevé : $mark. Ctrl Z le remet.")
+}
+
+priv fn Desk.halt_undo(mut d: Desk, back: bool) needs { std.sys.Process, std.sys.Fs } {
+    let list = if back { d.halt.done.clone() } else { d.halt.undone.clone() }
+    if list.is_empty() { d.say(if back { "Rien à annuler ici." } else { "Rien à rétablir ici." }); return }
+    let one = list[list.len() - 1].clone()
+    list.truncate(list.len() - 1)
+    if back { d.halt.done = list } else { d.halt.undone = list }
+    if one.kind == "valeur" {
+        if !d.halt.stopped { d.warn("La partie a continué : cette valeur ne revient pas seule."); return }
+        let value = if back { one.old.clone() } else { one.new.clone() }
+        d.halt.queue.push("${one.text} = $value")
+        d.say("${one.text} vaut de nouveau $value.")
+    } else {
+        let put = (one.kind == "poser") != back
+        if !d.halt_command(if put { "--poser" } else { "--enlever" }, one.text) { return }
+        d.say("${if put { "Arrêt remis" } else { "Arrêt enlevé" }} : ${one.text}.")
+    }
+    let turned = HaltDone { kind: one.kind.clone(), text: one.text.clone(), old: one.old.clone(), new: one.new.clone() }
+    if back { d.halt.undone.push(move turned) } else { d.halt.done.push(move turned) }
+}
+
+/// Somebody else changed the marks: an AI, or another window. True when they did.
+fn Desk.halt_watch(mut d: Desk) -> bool needs { std.sys.Fs } {
+    let now = d.halt_read_marks()
+    if now == d.halt.marks { return false }
+    d.halt.marks = now
+    if d.halt.phase == .On { d.halt.queue.push("relire") }
+    if d.halt.open { d.say("Les arrêts ont changé, ailleurs que dans cette fenêtre.") }
+    true
+}
+
+// ------------------------------------------------------------------ opening, playing
+
+priv fn Desk.halt_read_plays(mut d: Desk) needs { std.sys.Fs } {
+    d.halt.plays = []
+    for e in std.sys.Fs.list("${d.g.root}/play") ?? Vec.new<std.sys.DirEntry>() { if e.name.ends_with(".play") { d.halt.plays.push(e.name[0..e.name.len() - 5].clone()) } }
+    d.halt.plays.sort()
+}
+
+fn Desk.halt_open(mut d: Desk) needs { std.sys.Fs } {
+    d.menu = false
+    d.halt.open = true
+    d.halt.marks = d.halt_read_marks()
+    d.halt_read_plays()
+    if d.halt.play.is_empty() && !d.halt.plays.is_empty() { d.halt.play = d.halt.plays[0].clone() }
+    if d.halt.file.is_empty() {
+        if d.code.page is .Some(p) { let (path, line) = (p.path.clone(), p.at.y + 1); d.halt_show(path, line) }
+        else if !d.halt.marks.is_empty() { let (path, line) = halt_place(d.halt.marks[0]); d.halt_show(path, line) }
+    }
+    d.focus = "halt:rows"
+    d.ring = false
+    if !d.halt.stopped { d.say(if d.halt.plays.is_empty() { "Ce jeu n'a pas de partie dans play/ : Jouer s'arrête aussi aux arrêts." } else { "C : jouer jusqu'au premier arrêt. F9 : poser un arrêt sur la ligne." }) }
+}
+
+/// The page shows this line of this script.
+fn Desk.halt_show(mut d: Desk, file: str, line: u64) needs { std.sys.Fs } {
+    if file.is_empty() { return }
+    if file != d.halt.file {
+        let text = std.sys.Fs.read_text("${d.g.root}/$file") ?? return
+        d.halt.file = file.clone()
+        d.halt.text = text.split("\n")
+    }
+    d.halt.line = std.num.clamp(line, 1, d.halt.text.len())
+    let rows = d.halt_code_rows()
+    let y = d.halt.line.to_i32() - 1
+    if y < d.halt.top + 2 || y > d.halt.top + rows - 4 { d.halt.top = y - rows / 2 }
+    d.halt.top = std.num.max(std.num.min(d.halt.top, d.halt.text.len().to_i32() - rows + 2), 0)
+}
+
+priv fn Desk.halt_start(mut d: Desk) {
+    if d.halt.play.is_empty() { d.warn("Choisis une partie à gauche, ou Scène puis Jouer : tes arrêts y comptent aussi."); return }
+    d.halt.phase = .Asked
+    d.halt.by_hand = false
+    d.halt.stopped = false
+    d.halt.ended = false
+    d.halt.here = ""
+    d.halt.asked = ""
+    d.halt.values = []
+    d.halt.calls = []
+    d.halt.rows = []
+    d.halt.queue = ["continuer"]
+    d.say("${d.halt.play} se joue…")
+}
+
+/// An order of the play: it starts when none runs.
+priv fn Desk.halt_go(mut d: Desk, word: str) {
+    if d.halt.phase == .Off || d.halt.ended { d.halt_start(); if d.halt.phase == .Asked && word != "continuer" { d.halt.queue = [word.clone()] }; return }
+    if !d.halt.asked.is_empty() { return }
+    d.halt.queue.push(word.clone())
+}
+
+/// Leave the page. A game played by hand goes on.
+fn Desk.halt_close(mut d: Desk) {
+    d.halt.open = false
+    d.edit = .None
+    if d.halt.by_hand && d.halt.stopped { d.halt.queue.push("continuer") }
+    d.focus = if d.code.open { "text" } else { "scene" }
+}
+
+/// The game played by hand ended.
+fn Desk.halt_lost(mut d: Desk) {
+    if !d.halt.by_hand { return }
+    d.halt.by_hand = false
+    d.halt.phase = .Off
+    d.halt.stopped = false
+    d.halt.queue = []
+    d.halt.asked = ""
+    d.halt.here = ""
+}
+
+// ------------------------------------------------------------------ what it answers
+
+priv fn halt_word(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    if x.as_str() is .Some(t) { return t.clone() }
+    if x.as_bool() is .Some(b) { return if b { "oui" } else { "non" } }
+    if x.as_f64() is .Some(n) { return number(n) }
+    ""
+}
+priv fn halt_yes(v: std.json.Value, name: str) -> bool { if v.get_view(name) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+// The names of an object, in its order.
+priv fn halt_names(v: std.json.Value) -> Vec<str> { if v is .Object { keys, .. } { [keys[i].clone() for i in 0..keys.len()] } else { [] } }
+
+// Each thing of a list.
+priv fn halt_list(v: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out = Vec.new<std.json.Value>()
+    if v.get_view(name) is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+priv fn halt_simple(name: str) -> bool {
+    if name.is_empty() || name.byte(0) >= 48 && name.byte(0) <= 57 { return false }
+    for c in name.chars() { if !(c == 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122) { return false } }
+    true
+}
+
+// The words that name what is inside of WAY.
+priv fn halt_way(way: str, name: str, kind: str) -> str {
+    if way.is_empty() { return "" }
+    if name.starts_with("@") { return "$way.GetAttribute(\"${name[1..name.len()]}\")" }
+    if name.starts_with("/") { return "$way.FindFirstChild(\"${name[1..name.len()]}\")" }
+    if kind == "nombre" { return "$way[$name]" }
+    if !kind.is_empty() { return "" }
+    if halt_simple(name) { "$way.$name" } else { "$way[\"$name\"]" }
+}
+
+priv fn halt_value_row(v: std.json.Value, depth: i32, way: str) -> HaltRow {
+    let (name, kind) = (halt_word(v, "name"), halt_word(v, "kind"))
+    let label = if depth > 0 && kind == "nombre" { "[$name]" } else if name.starts_with("/") { name[1..name.len()].clone() } else { name.clone() }
+    let r = halt_row(depth, label, halt_word(v, "value"))
+    r.type_ = halt_word(v, "type")
+    r.ref = count_in(v, "open")
+    r.way = if depth == 0 { name } else { halt_way(way, name, kind) }
+    if r.type_ == "vide" { r.more = "vide" }
+    if r.type_ == "texte" { r.more = "« ${r.more} »" }
+    if kind == "fixe" { r.type_ = "fixe" }
+    r
+}
+
+priv fn Desk.halt_take_values(mut d: Desk, v: std.json.Value) {
+    d.halt.values = [halt_value_row(one, 0, "") for one in halt_list(v, "vars")]
+    // What was open stays open, at the next line too.
+    for r in d.halt.values { if r.ref > 0 && d.halt.opened.contains(r.way) { d.halt.queue.push("ouvrir ${r.ref}") } }
+    if d.halt.tab == .Values { d.halt.rows = d.halt.values.clone() }
+}
+
+priv fn Desk.halt_take_inside(mut d: Desk, v: std.json.Value, ref: u64) {
+    for i in 0..d.halt.values.len() {
+        let r = d.halt.values[i].clone()
+        if r.ref != ref || r.open { continue }
+        let new = d.halt.values[0..i + 1].to_vec()
+        new[i].open = true
+        let all = halt_list(v, "inside")
+        for one in all { new.push(halt_value_row(one, r.depth + 1, r.way)) }
+        if all.is_empty() { new.push(halt_row(r.depth + 1, "rien dedans", "")) }
+        if halt_yes(v, "more") { new.push(halt_row(r.depth + 1, "…", "la suite : ouvrir $ref 200")) }
+        for k in i + 1..i + 1 + all.len() { if new[k].ref > 0 && d.halt.opened.contains(new[k].way) { d.halt.queue.push("ouvrir ${new[k].ref}") } }
+        for k in i + 1..d.halt.values.len() { new.push(d.halt.values[k].clone()) }
+        d.halt.values = new
+        if d.halt.tab == .Values { d.halt.rows = d.halt.values.clone() }
+        return
+    }
+}
+
+priv fn Desk.halt_ask_values(mut d: Desk) { d.halt.queue.push("vars") }
+
+/// The play is stopped, or over.
+priv fn Desk.halt_take_stop(mut d: Desk, v: std.json.Value) needs { std.sys.Fs } {
+    d.halt.time = halt_word(v, "time")
+    if !halt_yes(v, "halted") {
+        d.halt.stopped = false
+        d.halt.here = ""
+        d.halt.values = []
+        d.halt.calls = []
+        d.halt.rows = []
+        if d.halt.by_hand { return }
+        d.halt.ended = halt_yes(v, "ended")
+        let (bad, errors) = (halt_list(v, "failed"), halt_list(v, "errors"))
+        let out: Vec<HaltRow> = [halt_title("${d.halt.play} est jouée jusqu'au bout")]
+        out.push(halt_row(0, "contrôles réussis", "${count_in(v, "checks")}"))
+        for one in bad { out.push(halt_row(0, "raté : ${one.as_str() ?? ""}", "")) }
+        for one in errors { let r = halt_row(0, one.as_str() ?? "", ""); r.place = halt_first_place(r.label); out.push(r) }
+        d.halt.tab = .Answer
+        d.halt.rows = out
+        d.halt.at = 0
+        d.halt.scroll = 0
+        let none = if d.halt.marks.is_empty() { " Aucun arrêt n'est posé : F9 sur une ligne." } else { " Aucun arrêt n'est passé." }
+        if bad.is_empty() && errors.is_empty() { d.say("Fin de ${d.halt.play}, à ${d.halt.time} s.${if d.halt.why.is_empty() { none } else { "" }}") } else { d.warn("Fin de ${d.halt.play} : ${bad.len()} raté${if bad.len() > 1 { "s" } else { "" }}, ${errors.len()} erreur${if errors.len() > 1 { "s" } else { "" }}.") }
+        return
+    }
+    let first = !d.halt.stopped
+    d.halt.stopped = true
+    d.halt.why = halt_word(v, "why")
+    d.halt.here = halt_word(v, "at")
+    d.halt.calls = []
+    for c in halt_list(v, "calls") {
+        let r = halt_row(0, if halt_word(c, "in").is_empty() { if count_in(c, "n") == 0 { "lancé par" } else { "le script" } } else { halt_word(c, "in") }, halt_short(halt_word(c, "at")))
+        r.place = halt_word(c, "at")
+        if count_in(c, "n") > 0 { r.act = "dans ${count_in(c, "n")}" }
+        d.halt.calls.push(r)
+    }
+    d.halt_take_values(v)
+    let (file, line) = halt_place(d.halt.here)
+    d.halt_show(file, line)
+    if first && d.halt.tab == .Answer { d.halt.tab = .Values }
+    let tab = d.halt.tab
+    d.halt_tab(tab, false)
+    d.halt.at = std.num.min(d.halt.at, if d.halt.rows.is_empty() { 0 } else { d.halt.rows.len() - 1 })
+    let error = halt_word(v, "error")
+    if !error.is_empty() { d.warn("Erreur à ${d.halt.time} s : $error") } else { d.say("${if d.halt.why == "pas" { "Un pas" } else { "Arrêt" }} à ${d.halt.time} s, ${d.halt.here}") }
+}
+
+// « code/server/Main.blood:12: … »
+priv fn halt_first_place(text: str) -> str {
+    for w in text.replace(",", " ").split(" ") {
+        let word = w.clone()
+        while word.ends_with(":") { word = word[0..word.len() - 1].clone() }
+        let (file, line) = halt_place(word)
+        if line > 0 && is_script(file) { return word }
+    }
+    ""
+}
+
+// Any answer, as lines: what it says, then each place that it names.
+priv fn halt_tell(v: std.json.Value, depth: i32, wide: u64, mut out: Vec<HaltRow>) {
+    if halt_word(v, "say").len() > 0 {
+        // What it says, whole, on as many lines as it takes.
+        for line in in_lines(halt_word(v, "say"), wide) { let r = halt_row(std.num.max(depth - 1, 0), line, ""); r.title = depth == 0; r.place = halt_word(v, "at"); out.push(r) }
+        if depth > 0 && !halt_word(v, "code").is_empty() { let r = halt_row(depth, halt_word(v, "code"), halt_short(halt_word(v, "at"))); r.place = halt_word(v, "at"); out.push(r) }
+    }
+    else if !halt_word(v, "at").is_empty() || !halt_word(v, "what").is_empty() || !halt_word(v, "event").is_empty() {
+        let code = halt_word(v, "code")
+        let words = Vec.new<str>()
+        for name in ["what", "event", "value", "words"] { let w = halt_word(v, name); if !w.is_empty() { words.push(w) } }
+        let time = halt_word(v, "time")
+        let r = halt_row(depth, if words.is_empty() { code.clone() } else { std.text.join(words, " ") }, "${if time.is_empty() { "" } else { "$time s  " }}${if halt_word(v, "at").is_empty() { "" } else { halt_short(halt_word(v, "at")) }}")
+        r.place = halt_word(v, "at")
+        out.push(r)
+    }
+    if v.get_view("values") is .Some(all) { for name in halt_names(all) { out.push(halt_row(depth + 1, name, halt_word(all, name))) } }
+    if v.get_view("answer") is .Some(one) { halt_tell(one.to_owned(), depth + 1, wide, mut out) }
+    for (name, title) in [("senders", "Ce qui l'envoie"), ("lines", ""), ("around", ""), ("from", ""), ("messages", "Partis"), ("listeners", "Ce qui l'écoute"), ("changes", "Changements"), ("history", "Toute l'histoire"), ("marks", "Arrêts")] {
+        let all = halt_list(v, name)
+        if all.is_empty() { continue }
+        if depth == 0 && !title.is_empty() { out.push(halt_title(title)) }
+        for one in all {
+            if name == "from" {
+                let action = halt_word(one, "action")
+                out.push(halt_row(depth + 1, "${halt_word(one, "side")}${if action.is_empty() { "" } else { " · $action" }}", "${halt_word(one, "time")} s"))
+                for l in halt_list(one, "lines") { halt_tell(l, depth + 2, wide, mut out) }
+            } else { halt_tell(one, depth + 1, wide, mut out) }
+        }
+    }
+}
+
+/// One line of the answer of `studio arret`, for the order that waited.
+fn Desk.halt_heard(mut d: Desk, line: str) needs { std.sys.Fs } {
+    let v = std.json.Value.parse(line) ?? std.json.Value.Null
+    let order = std.mem.replace(mut d.halt.asked, "")
+    let word = order.split(" ")[0].clone()
+    if !halt_yes(v, "ok") {
+        if word == "ouvrir" { return }
+        d.warn(if halt_word(v, "error").is_empty() { "studio arret ne répond pas : bash tools/build-tools.sh vm arret" } else { halt_word(v, "error") })
+        // A value that could not be written is not something to undo.
+        if order.contains(" = ") && !d.halt.done.is_empty() { if d.halt.done[d.halt.done.len() - 1].kind == "valeur" { d.halt.done.truncate(d.halt.done.len() - 1) } }
+        return
+    }
+    if v.get_view("halted").is_some() { d.halt_take_stop(v); return }
+    match word {
+        "vars" | "dans" => d.halt_take_values(v),
+        "ouvrir" => d.halt_take_inside(v, std.num.parse_u64(order.split(" ")[1]) ?? 0),
+        "relire" => {},
+        "fils" if d.halt.tab == .Threads => {
+            d.halt.rows = []
+            for t in halt_list(v, "threads") { let r = halt_row(0, if halt_word(t, "code").is_empty() { halt_word(t, "script") } else { halt_word(t, "code") }, "${halt_word(t, "waits")}  ${halt_short(halt_word(t, "at"))}"); r.place = halt_word(t, "at"); d.halt.rows.push(r) }
+            if d.halt.rows.is_empty() { d.halt.rows.push(halt_row(0, "Aucun script n'attend.", "")) }
+        },
+        "état" if d.halt.tab == .World => {
+            d.halt.rows = [halt_row(0, "objets solides", "${count_in(v, "parts")}")]
+            for p in halt_list(v, "players") {
+                let t = halt_title(halt_word(p, "name"))
+                d.halt.rows.push(t)
+                d.halt.rows.push(halt_row(0, "vie", halt_word(p, "life")))
+                d.halt.rows.push(halt_row(0, "place", halt_word(p, "place")))
+                if p.get_view("has") is .Some(all) { for name in halt_names(all) { d.halt.rows.push(halt_row(0, name, halt_word(all, name))) } }
+            }
+        },
+        "journal" if d.halt.tab == .Journal => {
+            d.halt.rows = []
+            for t in halt_list(v, "log") { let r = halt_row(0, halt_word(t, "text"), "${halt_word(t, "time")} s  ${halt_word(t, "side")}"); r.place = halt_first_place(r.label); r.type_ = halt_word(t, "level"); d.halt.rows.push(r) }
+            if d.halt.rows.is_empty() { d.halt.rows.push(halt_row(0, "Rien encore.", "")) }
+            // The newest is at the end.
+            d.halt.at = d.halt.rows.len() - 1
+            d.halt_follow_row()
+        },
+        _ => {
+            if order.contains(" = ") && v.get_view("value").is_some() { d.halt_ask_values(); return }
+            let out = Vec.new<HaltRow>()
+            if v.get_view("value").is_some() { out.push(halt_title(order)); let r = halt_value_row(v, 0, ""); r.label = halt_word(v, "type"); r.ref = 0; out.push(r) }
+            else if word == "messages" {
+                out.push(halt_title("${count_in(v, "total")} messages"))
+                for e in halt_list(v, "events") { let path = halt_word(e, "event").split("."); out.push(halt_row(0, "${path[path.len() - 1]}, ${halt_word(e, "way")}", "${halt_word(e, "count")} fois  ${halt_word(e, "bytes")} octets")) }
+            }
+            else if word is "mémoire" | "memoire" { out.push(halt_title("Mémoire")); for (k, name) in [("bytes", "octets"), ("tables", "tables"), ("functions", "fonctions"), ("threads", "fils"), ("texts", "textes")] { out.push(halt_row(0, name, halt_word(v, k))) } }
+            else if word is "journal" { out.push(halt_title(order)); for t in halt_list(v, "log") { let r = halt_row(0, halt_word(t, "text"), "${halt_word(t, "time")} s  ${halt_word(t, "side")}"); r.place = halt_first_place(r.label); out.push(r) } }
+            else { halt_tell(v, 0, (d.halt_list_box().w / d.p(10)).to_u64(), mut out) }
+            if out.is_empty() { out.push(halt_row(0, "C'est fait.", "")) }
+            d.halt.tab = .Answer
+            d.halt.rows = out
+            d.halt.at = 0
+            d.halt.scroll = 0
+            d.say(if halt_word(v, "say").is_empty() { d.halt.rows[0].label.clone() } else { halt_word(v, "say") })
+        },
+    }
+}
+
+/// The game played by hand stopped: the page opens over it.
+fn Desk.halt_by_hand(mut d: Desk, line: str) needs { std.sys.Fs } {
+    d.live.waiting = false
+    if !d.halt.asked.is_empty() { d.halt_heard(line); return }
+    d.live.paused = true
+    d.live.lift_all()
+    d.halt.phase = .On
+    d.halt.by_hand = true
+    d.halt.ended = false
+    d.halt.open = true
+    d.halt.marks = d.halt_read_marks()
+    d.halt_read_plays()
+    d.focus = "halt:rows"
+    d.halt_heard(line)
+}
+/// Its step is over: the game goes on.
+fn Desk.halt_over(mut d: Desk) {
+    if !d.halt.by_hand || !d.halt.stopped { return }
+    d.halt.stopped = false
+    d.halt.asked = ""
+    d.halt.here = ""
+    d.halt.open = false
+    d.live.paused = false
+    d.say("La partie reprend.")
+}
+
+// ------------------------------------------------------------------ the hand and the keys
+
+fn Desk.halt_tab(mut d: Desk, tab: HaltTab, fresh: bool) {
+    d.halt.tab = tab
+    if fresh { d.halt.at = 0; d.halt.scroll = 0 }
+    match tab {
+        .Values => d.halt.rows = d.halt.values.clone(),
+        .Calls => d.halt.rows = d.halt.calls.clone(),
+        .Answer => if fresh { d.halt.rows = [] },
+        _ => {
+            if fresh { d.halt.rows = [] }
+            for (t, _, order) in HALT_TABS { if t == tab && d.halt.phase == .On { d.halt.queue.push(order.clone()) } }
+        },
+    }
+}
+
+/// What a button or a row of the page does. True when it was one of them.
+fn Desk.act_halt(mut d: Desk, key: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !key.starts_with("halt") { return false }
+    d.edit = .None
+    // In a narrow window the buttons that had no room are over the lists: they show the play again.
+    if d.narrow() && key != "haltlist" { d.listed = false }
+    if key == "halts" { d.halt_open() }
+    else if key == "haltback" { d.halt_close() }
+    else if key == "haltlist" { d.listed = !d.listed }
+    else if key == "haltgo" { d.halt_go("continuer") } else if key == "haltover" { d.halt_go("pas") } else if key == "haltin" { d.halt_go("entrer") } else if key == "haltout" { d.halt_go("sortir") }
+    else if key == "haltundo" { d.halt_undo(true) } else if key == "haltredo" { d.halt_undo(false) }
+    else if key == "haltput" { let (file, line) = (d.halt.file.clone(), d.halt.line); if file.is_empty() { d.warn("Choisis d'abord un script : Scripts, puis F9 sur une ligne.") } else { d.halt_toggle(file, line) } }
+    else if key == "halterr" {
+        let on = d.halt.marks.contains("erreurs")
+        if d.halt_command(if on { "--enlever" } else { "--poser" }, "erreurs") { d.halt.done.push(HaltDone { kind: if on { "enlever" } else { "poser" }, text: "erreurs" }); d.say(if on { "Une erreur n'arrête plus la partie." } else { "La partie s'arrête à chaque erreur, avant que rien ne ferme." }) }
+    }
+    else if key == "haltcode" { if !d.halt.file.is_empty() { let (file, line) = (d.halt.file.clone(), d.halt.line); d.halt_close(); d.open_code(); d.open_script(file, line) } }
+    else if key == "halt:ask" { d.focus = key.clone(); d.edit = .Some(""); d.say("Une valeur : mine.Cash · une question : qui Cash=90, message Acheter, objet Porte, ligne Main:12 · journal Ana") }
+    else if key.starts_with("halttab:") { let n = std.num.parse_u64(key[8..key.len()]) ?? 0; if n < 6 { d.halt_tab(HALT_TABS[n].0, true) }; d.focus = "halt:rows" }
+    else if key == "haltmore" { d.halt.plays_from = if d.halt.plays_from + d.halt_plays_room() >= d.halt.plays.len() { 0 } else { d.halt.plays_from + d.halt_plays_room() }; d.listed = d.narrow() }
+    else if key.starts_with("haltplay:") {
+        if d.live.on() { d.warn("Le jeu se joue à la main : Le jeu, puis Arrêter, avant de choisir une partie."); return true }
+        d.halt.play = key[9..key.len()].clone()
+        d.listed = false
+        d.halt_start()
+    }
+    else if key.starts_with("haltmark:") { let n = std.num.parse_u64(key[9..key.len()]) ?? 0; if n < d.halt.marks.len() { let (file, line) = halt_place(d.halt.marks[n]); d.halt_show(file, line); d.say(d.halt.marks[n]) } }
+    else if key.starts_with("haltrow:") { d.halt.at = std.num.parse_u64(key[8..key.len()]) ?? 0; d.focus = "halt:rows"; d.halt_enter() }
+    true
+}
+
+// Open, close, go there, or write: what the chosen row is for.
+priv fn Desk.halt_enter(mut d: Desk) needs { std.sys.Fs } {
+    if d.halt.at >= d.halt.rows.len() { return }
+    let r = d.halt.rows[d.halt.at].clone()
+    if !r.act.is_empty() { d.halt.queue.push(r.act) }
+    if !r.place.is_empty() { let (file, line) = halt_place(r.place); d.halt_show(file, line); return }
+    if r.ref > 0 { if r.open { d.halt_fold() } else { let _ = d.halt.opened.insert(r.way.clone()); d.halt.queue.push("ouvrir ${r.ref}") }; return }
+    d.halt_write_row()
+}
+
+priv fn Desk.halt_fold(mut d: Desk) {
+    if d.halt.tab != .Values || d.halt.at >= d.halt.values.len() { return }
+    let i = d.halt.at
+    let _ = d.halt.opened.remove(d.halt.values[i].way)
+    let deep = d.halt.values[i].depth
+    let end = i + 1
+    while end < d.halt.values.len() && d.halt.values[end].depth > deep { end += 1 }
+    let new = d.halt.values[0..i + 1].to_vec()
+    new[i].open = false
+    for k in end..d.halt.values.len() { new.push(d.halt.values[k].clone()) }
+    d.halt.values = new
+    d.halt.rows = d.halt.values.clone()
+}
+
+priv fn Desk.halt_write_row(mut d: Desk) {
+    let r = d.halt.rows[d.halt.at].clone()
+    if d.halt.tab != .Values || r.way.is_empty() || !d.halt.stopped { return }
+    if r.type_ == "fixe" { d.warn("${r.label} ne change jamais dans ce script : change sa ligne."); return }
+    if r.way.ends_with("\")") { d.say("Un attribut ou un objet se change par une ligne du jeu."); return }
+    d.focus = "halt:value"
+    d.edit = .Some(if r.type_ == "texte" { halt_bare(r.more) } else if r.type_ == "vide" { "" } else if r.ref > 0 { "" } else { r.more.clone() })
+    d.say("Écris la valeur de ${r.way}, puis Entrée. Échap : ne rien changer.")
+}
+priv fn halt_bare(text: str) -> str { text.replace("« ", "").replace(" »", "") }
+
+// A text without its quotes stays a text.
+priv fn halt_written(text: str, was: str) -> str { if was == "texte" && !text.starts_with("\"") { std.json.encode(text) } else if text.is_empty() { "()" } else { text.clone() } }
+
+priv fn Desk.halt_confirm(mut d: Desk, text: str) {
+    let value = d.focus == "halt:value"
+    d.edit = .None
+    d.focus = "halt:rows"
+    if !value {
+        if text.trim().is_empty() { return }
+        if d.halt.phase != .On { d.warn("La partie n'est pas lancée : C la joue."); return }
+        d.halt.queue.push("${text.trim()}")
+        return
+    }
+    let r = d.halt.rows[d.halt.at].clone()
+    let (new, old) = (halt_written(text, r.type_), if r.type_ == "texte" { std.json.encode(halt_bare(r.more)) } else if r.type_ == "vide" { "()" } else { r.more.clone() })
+    if r.ref == 0 { d.halt.done.push(HaltDone { kind: "valeur", text: r.way.clone(), old, new: new.clone() }); d.halt.undone = [] }
+    d.halt.queue.push("${r.way} = $new")
+    d.say("${r.way} = $new. Ctrl Z : comme avant.")
+}
+
+fn Desk.halt_follow_row(mut d: Desk) {
+    let (y, room) = (d.halt.at.to_i32() * d.p(HALT_ROW), d.halt_list_box().h)
+    if y < d.halt.scroll { d.halt.scroll = y }
+    if y + d.p(HALT_ROW) > d.halt.scroll + room { d.halt.scroll = y + d.p(HALT_ROW) - room }
+    d.halt_clamp()
+}
+fn Desk.halt_clamp(mut d: Desk) {
+    d.halt.scroll = std.num.max(std.num.min(d.halt.scroll, d.halt.rows.len().to_i32() * d.p(HALT_ROW) - d.halt_list_box().h), 0)
+    d.halt.top = std.num.max(std.num.min(d.halt.top, d.halt.text.len().to_i32() - d.halt_code_rows() + 2), 0)
+}
+
+fn Desk.key_in_halt(mut d: Desk, sign: u32, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    if sign >= 0xffe1 && sign <= 0xffee { return }
+    let (control, word) = ((held & CONTROL) != 0, letter(sign))
+    if d.edit is .Some(old) {
+        let text = old.clone()
+        if sign == ESCAPE { d.edit = .None; d.focus = "halt:rows"; d.say("Rien n'a changé.") }
+        else if sign == ENTER { d.halt_confirm(text) }
+        else if sign == BACKSPACE { d.edit = .Some(if control { "" } else { without_last(text) }) }
+        else if control && word == "v" { d.paste_asked = true }
+        else if !control && text.len() < 300 { if sign_text(sign) is .Some(c) { d.edit = .Some("$text$c") } }
+        return
+    }
+    if control {
+        if word == "z" { d.halt_undo((held & SHIFT) == 0) } else if word == "y" { d.halt_undo(false) }
+        else if sign is 43 | 61 { d.zoom = (d.zoom + 0.25).min(1.5); d.halt_clamp() } else if sign is 45 | 54 { d.zoom = (d.zoom - 0.25).max(1.0); d.halt_clamp() }
+        return
+    }
+    if sign == TAB || sign == BACK_TAB { d.halt_walk(if sign == BACK_TAB || (held & SHIFT) != 0 { -1 } else { 1 }); return }
+    let panel = d.focus == "halt:rows"
+    if sign == ESCAPE { if panel || !d.ring { d.halt_close() } else { d.focus = "halt:rows"; d.ring = false }; return }
+    if sign is F8 | F5 { let _ = d.act_halt("haltgo"); return }
+    if sign == F10 { let _ = d.act_halt("haltover"); return }
+    if sign == F11 { let _ = d.act_halt(if (held & SHIFT) != 0 { "haltout" } else { "haltin" }); return }
+    if sign == F9 { let _ = d.act_halt("haltput"); return }
+    if sign == DELETE { if d.focus.starts_with("haltmark:") { let n = std.num.parse_u64(d.focus[9..d.focus.len()]) ?? 0; if n < d.halt.marks.len() { let m = d.halt.marks[n].clone(); d.halt_remove(m); d.focus = "halt:rows" } }; return }
+    if sign is PAGE_UP | PAGE_DOWN { let by = d.halt_code_rows() - 3; d.halt.top += if sign == PAGE_UP { -by } else { by }; d.halt_clamp(); return }
+    if sign is UP | DOWN && !panel { d.halt_walk(if sign == DOWN { 1 } else { -1 }); return }
+    if sign is UP | DOWN {
+        if (held & SHIFT) != 0 { let to = if sign == UP { std.num.max(d.halt.line, 2) - 1 } else { d.halt.line + 1 }; let file = d.halt.file.clone(); d.halt_show(file, to); return }
+        if d.halt.rows.is_empty() { return }
+        d.halt.at = if sign == UP { if d.halt.at == 0 { 0 } else { d.halt.at - 1 } } else { std.num.min(d.halt.at + 1, d.halt.rows.len() - 1) }
+        d.ring = true
+        d.halt_follow_row()
+        // Where the row leads is shown while one goes through them.
+        if d.halt.tab != .Values { let place = d.halt.rows[d.halt.at].place.clone(); if !place.is_empty() { let (file, line) = halt_place(place); d.halt_show(file, line) } }
+        return
+    }
+    if sign is LEFT | RIGHT && panel && d.halt.at < d.halt.rows.len() {
+        let r = d.halt.rows[d.halt.at].clone()
+        if sign == RIGHT && r.ref > 0 && !r.open { d.halt_enter() } else if sign == LEFT && r.open { d.halt_fold() }
+        else if sign == LEFT { let i = d.halt.at; while i > 0 { i -= 1; if d.halt.rows[i].depth < r.depth { d.halt.at = i; break } }; d.halt_follow_row() }
+        return
+    }
+    if sign is ENTER | 32 { if panel { d.halt_enter() } else { let key = d.focus.clone(); let _ = d.act_halt(key) }; return }
+    if sign >= 49 && sign <= 54 { let _ = d.act_halt("halttab:${sign - 49}"); return }
+    match word {
+        "c" => { let _ = d.act_halt("haltgo") }, "p" => { let _ = d.act_halt("haltover") }, "e" => { let _ = d.act_halt("haltin") }, "s" => { let _ = d.act_halt("haltout") },
+        "v" => if panel && d.halt.at < d.halt.rows.len() { d.halt_write_row() },
+        "q" => { let _ = d.act_halt("halt:ask") },
+        "o" => { let _ = d.act_halt("haltcode") },
+        _ => {},
+    }
+}
+
+priv fn Desk.halt_walk(mut d: Desk, by: i64) {
+    d.ring = true
+    let stops: Vec<str> = []
+    for s in d.halt_spots() { if s.form == .Row && s.key.starts_with("haltrow:") { if !stops.contains("halt:rows") { stops.push("halt:rows") } } else { stops.push(s.key.clone()) } }
+    if stops.is_empty() { return }
+    let at: i64 = if by > 0 { -1 } else { stops.len().to_i64() }
+    for n in 0..stops.len() { if stops[n] == d.focus { at = n.to_i64() } }
+    d.focus = stops[((at + by + stops.len().to_i64()) % stops.len().to_i64()).to_u64()].clone()
+}
+
+fn Desk.halt_down(mut d: Desk, x: i32, y: i32, button: u8) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    d.ring = false
+    if button is 4 | 5 {
+        let by = if button == 4 { -3i32 } else { 3i32 }
+        if d.halt_code_box().holds(x, y) { d.halt.top += by } else { d.halt.scroll += by * d.p(22) }
+        d.halt_clamp()
+        return
+    }
+    if button != 1 { return }
+    if d.edit is .Some(text) { let text = text.clone(); if d.focus == "halt:value" { d.halt_confirm(text) } else { d.edit = .None } }
+    d.x0 = x; d.y0 = y; d.went = false
+    if d.spot_at(x, y) is .Some(s) { d.hold = .Press; d.pressed = s.key.clone(); return }
+    // A number of the code: its mark.
+    let b = d.halt_code_box()
+    if b.holds(x, y) && !d.halt.file.is_empty() {
+        let line = (d.halt.top + (y - b.y - d.p(4)) / d.p(24) + 1).to_u64()
+        if line < 1 || line > d.halt.text.len() { return }
+        d.halt.line = line
+        if x < b.x + d.p(64) { let file = d.halt.file.clone(); d.halt_toggle(file, line) }
+    }
+}
+
+fn Desk.halt_up(mut d: Desk, x: i32, y: i32) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let key = if d.hold == .Press { d.pressed.clone() } else { "" }
+    d.hold = .Nothing
+    if key.is_empty() { return }
+    if d.spot_at(x, y) is .Some(s) { if s.key == key { if !key.starts_with("haltrow:") { d.focus = key.clone() }; let _ = d.act_halt(key) } }
+}
+
+// ------------------------------------------------------------------ the program behind it
+
+priv fn Desk.halt_take_order(mut d: Desk) -> str { let one = d.halt.queue[0].clone(); d.halt.queue = d.halt.queue[1..d.halt.queue.len()].to_vec(); one }
+
+/// Start the play that is asked, send one order, take one answer. True when something changed.
+fn Link.halt_serve(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if d.halt.by_hand {
+        // Its orders go through the game itself.
+        if d.halt.asked.is_empty() && !d.halt.queue.is_empty() && !d.live.waiting {
+            d.halt.asked = d.halt_take_order()
+            d.live.send.push("halt\t${d.halt.asked.replace("\\", "\\\\").replace("\t", "\\t")}\n")
+            d.live.waiting = true
+        }
+        return false
+    }
+    if d.halt.phase == .Off { return false }
+    if d.halt.phase == .Asked {
+        stop(std.mem.replace(mut k.halted, .None))
+        k.halt_rest = std.bytes.Bytes.new()
+        let cmd = std.sys.argv_command(["${d.g.build}/bloodstudio-arret", "arret", d.g.root.clone(), d.halt.play.clone(), "--suite"])
+        std.sys.timeout(mut cmd, 86_400_000_000_000)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => { d.halt.phase = .Off; d.warn("bloodstudio-arret manque : bash tools/build-tools.sh vm arret"); return true } }
+        stop(std.mem.replace(mut k.halted, .Some(move child)))
+        d.halt.phase = .On
+    }
+    let .Some(child) = std.mem.replace(mut k.halted, .None) else { d.halt.phase = .Off; return false }
+    let (changed, over) = (false, false)
+    loop {
+        if d.halt.asked.is_empty() {
+            if d.halt.queue.is_empty() { break }
+            d.halt.asked = d.halt_take_order()
+            let _sent = try child.write_all(std.bytes.of_str("${d.halt.asked}\n"))
+        }
+        let end: Option<u64> = .None
+        for i in 0..k.halt_rest.len() { if k.halt_rest.view_of()[i] == 10 { end = .Some(i); break } }
+        if end is .Some(at) {
+            let line = std.text.from_utf8_lossy(k.halt_rest.view_of()[0..at])
+            k.halt_rest.consume(at + 1)
+            d.halt_heard(line)
+            changed = true
+            continue
+        }
+        let got = if wait { child.read_stdout_some(mut k.halt_rest) ?? 0 } else { child.read_stdout_within(mut k.halt_rest, 0) catch { std.sys.IoError { kind, .. } => { if kind == .TimedOut || kind == .WouldBlock { break }; 0 } } }
+        if got == 0 { over = true; break }
+    }
+    if over { stop(.Some(move child)); d.halt.phase = .Off; d.halt.asked = ""; d.halt.queue = []; d.halt.stopped = false; d.halt.here = ""; return true }
+    stop(std.mem.replace(mut k.halted, .Some(move child)))
+    changed
+}
