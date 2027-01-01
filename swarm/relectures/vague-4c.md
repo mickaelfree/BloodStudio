@@ -19,7 +19,7 @@ Une épreuve par faute ; sauf mention, elle échoue sur l'ancien programme.
 | 9 | `studio/forge/doubt.blood` : ce qui part est noté avant, et rien ne repart avant d'avoir relu les versions en ligne |
 | 10 | `universe_in` (`studio/cloud/account.blood`) |
 | 11 | `operation` (`studio/envoi/journal.blood`) ; l'épreuve est écrite sur la fonction, pas rejouée sur l'ancien code |
-| 12 | la clé de `lien` est gardée par `compte` ; la copie de `retour` : correctif donné au chef, sa branche n'étant pas fusionnée ici |
+| 12 | la clé de `lien` est gardée par `compte` ; la copie de `retour` est dans un dossier neuf, fermé aux autres comptes |
 | 13 | `enligne` dit qu'il attend après 4 s, et ne réessaie plus après 90 s |
 
 La suite décrit l'état d'avant.
