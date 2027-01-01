@@ -300,7 +300,7 @@ Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms p
 
 ## Limites
 
-- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. Le fondu gardé dans un geste n'est pas encore lu par le kit `mouvements`. L'ennemi est une figure, pas un personnage du jeu.
+- Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. L'ennemi est une figure, pas un personnage du jeu.
 
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
 - En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples ; les sons sont nommés, pas entendus, et un son mis en marche par `Playing = true` ne l'est pas ; une caméra penchée sur le côté est montrée droite ; un champ de texte s'écrit par la fin, et pas sur un écran du décor. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
