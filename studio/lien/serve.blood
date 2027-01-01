@@ -14,6 +14,10 @@ priv const REST_NS: u64 = 100_000_000
 priv const CALM_NS: u64 = 12_000_000
 priv const REQUEST_NS: u64 = 10_000_000_000
 priv const MOST_OPEN: u64 = 32
+// Those who have not shown the key: each weighs HEAD at most, and the oldest gives its place.
+// They never take one of the plugin's.
+priv const MOST_UNKNOWN: u64 = 256
+priv const UNKNOWN_NS: u64 = 3_000_000_000
 // Above this many objects, the whole game takes longer to make than its scripts alone.
 priv const LARGE: u64 = 5000
 // What is kept for who comes back, and what waits for who does not read.
@@ -61,7 +65,7 @@ priv fn Link.may_tell(mut l: Link) -> bool needs { std.sys.Clock } {
     true
 }
 
-linear struct Guest { fd: std.os.Fd, token: u64, heard: std.bytes.Bytes, out: std.bytes.Bytes, sent: u64, socket: bool, cursor: u64, ends: bool, gone: bool, born: u64, writes: bool }
+linear struct Guest { fd: std.os.Fd, token: u64, heard: std.bytes.Bytes, out: std.bytes.Bytes, sent: u64, socket: bool, cursor: u64, ends: bool, gone: bool, born: u64, writes: bool, known: bool }
 
 priv fn msg(all: [(str, str)]) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
@@ -228,10 +232,54 @@ priv fn Guest.frames(mut g: Guest) {
 
 priv fn open_count(all: Vec<Guest>) -> u64 { let n: u64 = 0; for i in 0..all.len() { if all[i].socket && !all[i].ends && !all[i].gone { n += 1 } }; n }
 
-priv fn Link.listen(mut l: Link, mut g: Guest, sockets: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+/// Who has not shown the key yet. Its head is read and nothing more: a body that it
+/// announces is neither waited for nor kept.
+priv fn Link.knock(mut l: Link, mut g: Guest, known: u64) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+    while !g.ends && g.heard.len() < HEAD {
+        let n = std.sys.Net.recv_upto(g.fd, mut g.heard, HEAD - g.heard.len()) catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { g.gone = true }; break } }
+        if n == 0 { g.gone = true; break }
+    }
+    if g.gone || g.ends { return }
+    match hear_head(g.heard.view_of()) {
+        .More => return,
+        .Bad { status } => { g.out = reply(status, "text/plain", []) },
+        .Ready { asked } => match door(asked, l.port, l.key) {
+            .Open { .. } => {
+                if known < MOST_OPEN { g.known = true; return }
+                g.out = reply(503, "text/plain", [])
+            },
+            .Shut => { g.out = nobody() },
+            .NoKey => {
+                if l.may_tell() { l.say(Event { event: "key", text: "Quelqu'un a frappé sans la clé. L'adresse à donner au plugin Rojo : 127.0.0.1:${l.port}/${l.key}" }) }
+                g.out = nobody()
+            },
+        },
+    }
+    g.ends = true
+    g.heard = std.bytes.Bytes.new()
+    g.flush()
+}
+
+priv fn known_count(all: Vec<Guest>) -> u64 { let n: u64 = 0; for i in 0..all.len() { if all[i].known { n += 1 } }; n }
+
+/// Room for one more who has not shown the key: the oldest of them leaves.
+priv fn make_room(mut poll: std.sys.Poller, mut guests: Vec<Guest>) needs { std.sys.Net, std.sys.Poll } {
+    if guests.len() - known_count(guests) < MOST_UNKNOWN { return }
+    let (oldest, token) = (guests.len(), std.u64.MAX)
+    for i in 0..guests.len() { if !guests[i].known && guests[i].token < token { oldest = i; token = guests[i].token } }
+    let g = guests.swap_remove(oldest) catch { std.NotFound => return }
+    std.sys.Poll.deregister_fd(mut poll, g.fd.borrow()) catch { std.sys.IoError { .. } => {} }
+    g.leave()
+}
+
+priv fn Link.listen(mut l: Link, mut g: Guest, sockets: u64, known: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if !g.known { l.knock(mut g, known) }
+    if !g.known || g.gone { return }
     loop {
         let n = std.sys.Net.recv_upto(g.fd, mut g.heard, 262144) catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { g.gone = true }; break } }
         if n == 0 { g.gone = true; break }
+        // What comes after the last word is not kept.
+        if g.ends { g.heard.clear() }
     }
     if g.gone || g.ends { return }
     if g.socket { g.frames(); g.flush(); return }
@@ -241,11 +289,7 @@ priv fn Link.listen(mut l: Link, mut g: Guest, sockets: u64) needs { std.sys.Net
         .Ready { asked } => {
             g.ends = true
             match door(asked, l.port, l.key) {
-                .Shut => { g.out = nobody() },
-                .NoKey => {
-                    if l.may_tell() { l.say(Event { event: "key", text: "Quelqu'un a frappé sans la clé. L'adresse à donner au plugin Rojo : 127.0.0.1:${l.port}/${l.key}" }) }
-                    g.out = nobody()
-                },
+                .Shut | .NoKey => { g.out = nobody() },
                 .Open { route } => {
                     if !asked.upgrade.is_empty() && asked.method == "GET" && route.starts_with("/api/socket/") { g.ends = false; l.join(mut g, asked, route) }
                     else { g.out = l.answer(asked, route, sockets) }
@@ -355,17 +399,17 @@ pub fn serve(mut l: Link, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll
             if e.token.raw == 0 {
                 loop {
                     let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => break }
-                    if guests.len() >= MOST_OPEN { std.sys.Net.close_quiet(move fd); continue }
+                    make_room(mut poll, mut guests)
                     std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: next }, wanted(false)) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); continue } }
-                    guests.push_linear(Guest { fd, token: next, heard: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0, socket: false, cursor: 0, ends: false, gone: false, born: now, writes: false })
+                    guests.push_linear(Guest { fd, token: next, heard: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0, socket: false, cursor: 0, ends: false, gone: false, born: now, writes: false, known: false })
                     next += 1
                 }
                 continue
             }
-            let sockets = open_count(guests)
+            let (sockets, known) = (open_count(guests), known_count(guests))
             for i in 0..guests.len() {
                 if guests[i].token != e.token.raw { continue }
-                if e.readable || e.hangup || e.error { l.listen(mut guests[i], sockets) }
+                if e.readable || e.hangup || e.error { l.listen(mut guests[i], sockets, known) }
                 guests[i].flush()
             }
         }
@@ -393,7 +437,7 @@ pub fn serve(mut l: Link, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll
             if now - asked > 1_000_000_000 {
                 asked = now
                 if parent() != started_by { return }
-                for i in 0..guests.len() { if !guests[i].socket && guests[i].out.is_empty() && now - guests[i].born > REQUEST_NS { guests[i].gone = true } }
+                for i in 0..guests.len() { if !guests[i].socket && guests[i].out.is_empty() && now - guests[i].born > (if guests[i].known { REQUEST_NS } else { UNKNOWN_NS }) { guests[i].gone = true } }
             }
         }
         let i: u64 = 0
