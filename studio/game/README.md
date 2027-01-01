@@ -111,7 +111,7 @@ oeuf Œuf prix 100
 | obby | `etape` | 1 à 20 | `gain` ; `epreuve` `sauts`, `lave`, `poutres`, `marches` ou `disparait`, sinon chacune à son tour ; `longueur` 3 à 12, sinon 5 |
 | obby | `arrivee` | 0 ou 1 | `gain` |
 | course | `circuit` | 1 à 6 | `prix`, sauf le premier ; `gain` du bronze, x2 pour l'argent, x3 pour l'or ; `tours` 1 à 10 ; `longueur` d'un tour, 250 à 1000 studs, sinon 300 ; `haies` sinon 4 ; `turbos` sinon 2 ; `couleur` |
-| tir | `partie` | 1 à 3, une par sorte | `gain` du vainqueur, le tiers pour qui a fini ; `sorte` `solo` `equipes` `zone` ; `but` en points, sinon 15, 30, 90 ; `duree` 60 à 1800 s, sinon 300, 360, 360 |
+| tir | `partie` | 1 à 3, une par sorte | `gain` du vainqueur, le tiers pour qui a fini (rien sous 3) ; `sorte` `solo` `equipes` `zone` ; `but` en points, sinon 15, 30, 90 ; `duree` 60 à 1800 s, sinon 300, 360, 360 |
 | tir | `arme` | 0 à 5, une par sorte | `sorte` `precise` `rapide` `proche` `explosive` `rebond` ; `degats` d'un tir, 1 à 200 ; `chargeur` ; sans aucune ligne, les cinq armes du kit |
 | tir | `adversaire` | 0 ou 1 | `gain` d'une élimination ; `nombre` de combattants en tout, joueurs compris, 2 à 12, sinon 4 ; `niveau` `facile` `normal` `difficile` |
 
@@ -132,6 +132,8 @@ oeuf Œuf prix 100
 
 - **L'arène** est une grille de sept sortes de couverts, la même vue des deux bouts : murs, caisses, piliers, balcon à marches. 3 x 5 couverts, 5 x 5 à partir de sept combattants. Un autre `nom` donne une autre arène. `shoot_tests.blood` la parcourt à pied, dans les quatre thèmes : départs, zone et balcons atteints, et un chemin droit entre tous les repères des adversaires.
 - **Ce qui paie** : une élimination, la fin d'une partie, et quelques pièces au sol. Le reste (quêtes, premiers pas) suit, dans `code/server/PremierPas.blood`.
+- **Les écrans** des kits `tir` et `menu` sont rangés pour un téléphone de 667 x 375 (`shoot_screen`) : deux fenêtres côte à côte, et le bouton du menu loin des armes. À enlever le jour où les kits le font eux-mêmes.
+- **Le robot** finit une manche et touche ce qu'elle donne (`shoot_tests.blood` y cache une erreur, qu'il trouve). Il ne sait pas viser : il n'élimine personne. Compter une à cinq minutes, selon le nombre de combattants.
 - **Un article ne donne que `saut`.** Le serveur du kit tient la même vitesse pour tous, et les dégâts viennent des armes.
 - **Refusés avec `avec`**, chacun avec sa raison : `arbre`, `attaques`, `cinematique`, `classement`, `equipes`, `mouvements`.
 - **La souris est prise par la visée** : P la rend pour ouvrir la boutique et les autres écrans.
