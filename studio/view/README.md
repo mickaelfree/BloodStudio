@@ -29,7 +29,7 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `board unboard bsize bgui bgone …` | Les `BillboardGui` et `SurfaceGui` d'une partie, comme le jeu les dit. |
 | `press N X Y` | Quel bouton d'un de ces écrans est là ? X et Y vont de 0 à 1 dans la dernière image. |
 | `point X Y` | Quel bouton et quelle liste d'un de ces écrans sont sous le pointeur ? |
-| `mark ELEMENT` | Montrer le bouton qu'un clic atteindrait ; 0 : aucun. |
+| `pointer ELEMENT` | Montrer le bouton qu'un clic atteindrait ; 0 : aucun. |
 
 ## Réponses
 
