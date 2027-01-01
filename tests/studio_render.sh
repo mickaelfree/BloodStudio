@@ -28,7 +28,8 @@ mkdir -p "$out/screens-of" && rm -rf "$out/screens-of/screens" && cp -r "$out/sc
 fail() { echo "studio_render: $1" >&2; exit 1; }
 
 # Name, camera, objects, forms and pictures missing, then the largest mean
-# difference with Rustudio 0.11.5, in hundredths of a level out of 255. The
+# difference with Rustudio 0.11.5, in hundredths of a level out of 255, and
+# options: with --ranked each grain is the one of Rustudio. The
 # reference pictures were made once from the same invented places.
 subjects="forms 0,18,34,0,-22 11 0 60
 textures 0,20,34,0,-26 34 0 95
@@ -45,15 +46,17 @@ screens 0,12,26,0,-16 8 0 80
 far 0,14,40,0,-8 31 0 60
 terrain 0,60,110,0,-30 14 0 160
 marks 3,13,26,6,-16 12 0 80
-effects 0,18,34,0,-22 4 0 110"
+effects 0,18,34,0,-22 4 0 110
+particles 0,16,26,0,-32 16 0 70 --ranked --time 3.001
+played 0,9,24,0,-15 4 0 60 --ranked --time 0 --steps 0.016666667 --moves $out/played"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
 
 one() {
-    local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 said gap
-    draw "$name" "$camera" "$name" || return 1
-    draw "$name" "$camera" "$name-again" || return 1
-    draw "$name" "$camera" "$name-late" --late || return 1
+    local name=$1 camera=$2 objects=$3 missing=$4 limit=$5 more=$6 said gap
+    draw "$name" "$camera" "$name" "$more" || return 1
+    draw "$name" "$camera" "$name-again" "$more" || return 1
+    draw "$name" "$camera" "$name-late" "$more --late" || return 1
     cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
@@ -65,8 +68,8 @@ one() {
 }
 
 jobs=()
-while read -r name camera objects missing limit; do
-    one "$name" "$camera" "$objects" "$missing" "$limit" & jobs+=($!)
+while read -r name camera objects missing limit more; do
+    one "$name" "$camera" "$objects" "$missing" "$limit" "$more" & jobs+=($!)
     (( ${#jobs[@]} % 2 )) || wait "${jobs[-2]}" "${jobs[-1]}" || fail "a picture is wrong"
 done <<< "$subjects"
 for job in "${jobs[@]}"; do wait "$job" || fail "a picture is wrong"; done

@@ -33,16 +33,23 @@ pub struct Look { influence: f32, brightness: f32, emission: f32, alpha: f32 }
 
 /// Where an effect hangs: a part, and its place on it.
 @derive(Copy)
-pub struct Hook { host: i32, own_at: V3, own_turn: Turn, at: V3, turn: Turn, size: V3, shown: bool }
+pub struct Hook { host: i32, own_at: V3, own_turn: Turn, at: V3, turn: Turn, size: V3,
+    // An anchored part gives no speed to its grains, even moved by a script.
+    held: bool, shown: bool }
 
-pub fn Hook.move_to(mut h: Hook, at: V3, turn: Turn) {
+pub fn Hook.move_to(mut h: Hook, at: V3, turn: Turn, size: V3) {
+    // 0: hangs from an attachment.
+    if h.size.length() > 0.0 { h.size = size }
     h.at = at.plus(turn.of(h.own_at))
     h.turn = turn.after(h.own_turn)
     h.shown = true
 }
 
 pub struct Emitter {
-    id: i32, hook: Hook, on: bool, rate: f32,
+    // The object it is, or -1 for an unnamed copy of `from`; the number of its
+    // cloud, its own; whether it is the second of two.
+    id: i32, key: i32, from: i32, second: bool,
+    hook: Hook, on: bool, rate: f32,
     life: (f32, f32), speed: (f32, f32), spread_x: f32, spread_y: f32,
     // Face it leaves from; shape: 0 box, 1 ball, 2 cylinder, 3 disc.
     face: u32, shape: u32, surface: bool, inward: u32, share: f32,
@@ -57,15 +64,37 @@ pub struct Emitter {
 }
 
 pub struct Ribbon {
-    id: i32, start: Hook, end: Hook, on: bool, trail: bool,
+    id: i32, key: i32, from: i32, start: Hook, end: Hook, on: bool, trail: bool,
     bend: (f32, f32), segments: u32, width: (f32, f32), facing: bool,
     color: Curve, hidden: Curve, picture: u32, wants: str, length: f32, mode: u32, speed: f32, forward: f32, look: Look,
     // Trails only.
     life: f32, shortest: f32, longest: f32, scale: Curve,
 }
 
-pub struct Effects { emitters: Vec<Emitter>, ribbons: Vec<Ribbon>, wind: V3 }
-pub fn Effects.new() -> Effects { Effects { emitters: [], ribbons: [], wind: v3(0.0, 0.0, 0.0) } }
+/// What a script asks of an effect: EMIT `n` grains, CLEAR it, run it FORWARD
+/// by `n` frames, or start its picture again at `offset`.
+@derive(Copy)
+pub struct Call { id: i32, what: u32, n: u32, offset: f32 }
+pub const EMIT: u32 = 0
+pub const CLEAR: u32 = 1
+pub const FORWARD: u32 = 2
+pub const OFFSET: u32 = 3
+
+/// `said` counts all the calls ever made; the last ones are kept for `Motion`.
+pub struct Effects { emitters: Vec<Emitter>, ribbons: Vec<Ribbon>, wind: V3, calls: Vec<Call>, said: u64 }
+pub fn Effects.new() -> Effects { Effects { emitters: [], ribbons: [], wind: v3(0.0, 0.0, 0.0), calls: [], said: 0 } }
+
+// Calls kept while nothing is drawn.
+priv const MOST_CALLS: u64 = 4096
+pub fn Effects.call(mut fx: Effects, c: Call) {
+    if fx.calls.len() >= 2 * MOST_CALLS {
+        let left = Vec.new<Call>()
+        for i in MOST_CALLS..fx.calls.len() { left.push(fx.calls[i]) }
+        fx.calls = move left
+    }
+    fx.calls.push(c)
+    fx.said += 1
+}
 
 // ------------------------------------------------------------------ movement
 
@@ -78,7 +107,7 @@ priv struct Grain {
 /// xorshift64*, one per emitter.
 @derive(Copy)
 priv struct Chance { state: u64 }
-priv fn Chance.of(id: i32) -> Chance { Chance { state: std.u64.wrapping_mul(id.to_i64().to_u64() + 1, 0x9e37_79b9_7f4a_7c15u64) | 1 } }
+pub fn Chance.of(id: i32) -> Chance { Chance { state: std.u64.wrapping_mul(id.to_i64().to_u64() + 1, 0x9e37_79b9_7f4a_7c15u64) | 1 } }
 /// The chance Rustudio gives to the effect number `n` of a place, to compare
 /// both pictures grain by grain: SipHash 1-3 of `n`, and of `layer` when the
 /// effect has two.
@@ -113,15 +142,13 @@ priv fn sip(mut v: [u64; 4]) {
 /// Give each effect the chance Rustudio gives it with `--fixed-dt`.
 pub fn Effects.ranked(mut fx: Effects) {
     let ids = Vec.new<i32>()
-    for e in fx.emitters { if e.id >= 0 { ids.push(e.id) } }
+    for e in fx.emitters { if !e.second { ids.push(e.id) } }
     for r in fx.ribbons { ids.push(r.id) }
     ids.sort()
     for i in 0u64..fx.emitters.len() {
-        let id = fx.emitters[i].id
-        let first = if id >= 0 { id } else { -2 - id }
         let n: u64 = 0
-        while n < ids.len() && ids[n] != first { n += 1 }
-        fx.emitters[i].chance = Chance.ranked(n, if id >= 0 { .None } else { .Some(1) })
+        while n < ids.len() && ids[n] != fx.emitters[i].id { n += 1 }
+        fx.emitters[i].chance = Chance.ranked(n, if fx.emitters[i].second { .Some(1) } else { .None })
     }
 }
 
@@ -137,15 +164,22 @@ priv fn Chance.unit(mut c: Chance) -> f32 { (c.next() >> 40).to_f32() / 16777216
 priv fn Chance.both(mut c: Chance) -> f32 { c.unit() * 2.0 - 1.0 }
 priv fn Chance.between(mut c: Chance, r: (f32, f32)) -> f32 { r.0 + (r.1 - r.0) * c.unit() }
 
-priv struct Cloud { id: i32, grains: Vec<Grain>, carry: f32, chance: Chance, was: Option<V3> }
+priv struct Cloud { id: i32, grains: Vec<Grain>, carry: f32, chance: Chance, locked: bool, was: Option<(V3, Turn)> }
 @derive(Copy)
 priv struct Mark { a: V3, b: V3, born: f32, along: f32 }
 priv struct Path { id: i32, marks: Vec<Mark> }
+// Since when a picture runs along a beam, and from where.
+@derive(Copy)
+priv struct Slide { at: f32, offset: f32 }
 
 /// What moves between two pictures.
-pub struct Motion { clouds: Vec<Cloud>, paths: Vec<Path>, time: f32 }
-pub fn Motion.new() -> Motion { Motion { clouds: [], paths: [], time: 0.0 } }
+pub struct Motion { clouds: Vec<Cloud>, paths: Vec<Path>, slides: Map<i32, Slide>, time: f32,
+    // How many calls were done, and where the last picture was seen from.
+    heard: u64, eye: Option<V3> }
+pub fn Motion.new() -> Motion { Motion { clouds: [], paths: [], slides: Map.new<i32, Slide>(), time: 0.0, heard: 0, eye: .None } }
 
+// Studs from the eye to the last effect that lives.
+priv const FARTHEST: f32 = 1024.0
 priv const MOST_GRAINS: u64 = 50000
 // Seconds a trail looks older than it is: its colour, then its transparency.
 priv const COLOR_LEAD: f32 = 0.12
@@ -236,18 +270,61 @@ priv fn scattered(way: V3, wide: f32, high: f32, mut c: Chance) -> V3 {
 
 pub fn Turn.back_from(t: Turn, p: V3) -> V3 { v3(t.right.dot(p), t.up.dot(p), t.back.dot(p)) }
 
-priv fn Cloud.step(mut c: Cloud, e: Emitter, seconds: f32, wind: V3) {
+/// Grains on their host follow it, free ones do not: change where they are
+/// counted from, at the last place of the host.
+priv fn Cloud.lock(mut c: Cloud, locked: bool) {
+    if c.locked == locked { return }
+    c.locked = locked
+    let .Some((at, turn)) = c.was else { return }
+    let back = Turn { right: v3(turn.right.x, turn.up.x, turn.back.x), up: v3(turn.right.y, turn.up.y, turn.back.y), back: v3(turn.right.z, turn.up.z, turn.back.z) }
+    for i in 0u64..c.grains.len() {
+        let g = c.grains[i]
+        g.at = if locked { turn.back_from(g.at.minus(at)) } else { at.plus(turn.of(g.at)) }
+        g.speed = if locked { turn.back_from(g.speed) } else { turn.of(g.speed) }
+        g.axes = if locked { back.after(g.axes) } else { turn.after(g.axes) }
+        c.grains[i] = g
+    }
+}
+
+/// `calls`: what scripts asked of this emitter since the last step.
+priv fn Cloud.step(mut c: Cloud, e: Emitter, seconds: f32, wind: V3, calls: Vec<Call>) {
     let h = e.hook
-    let host_speed = if c.was is .Some(p) { if seconds > 0.0 { h.at.minus(p).scaled(1.0 / seconds) } else { grey(0.0) } } else { grey(0.0) }
-    c.was = .Some(h.at)
-    let dt = seconds * e.pace
+    c.lock(e.locked)
+    let speed = grey(0.0)
+    if !h.held && seconds > 0.0 { if c.was is .Some((p, _)) { speed = h.at.minus(p).scaled(1.0 / seconds) } }
+    c.was = .Some((h.at, h.turn))
+    let asked: u64 = 0
+    let left = MOST_FORWARD
+    for k in calls {
+        match k.what {
+            EMIT => { if !e.second { asked += k.n.to_u64() } }
+            CLEAR => {
+                c.grains = []
+                asked = 0
+            }
+            FORWARD => {
+                c.spawn(e, asked, grey(0.0))
+                asked = 0
+                let n = std.num.min(k.n, left)
+                left -= n
+                for _ in 0u32..n { c.live(e, 0.01667, wind, 0, grey(0.0)) }
+            }
+            _ => {}
+        }
+    }
+    c.live(e, seconds * e.pace, wind, asked, speed)
+}
+
+priv const MOST_FORWARD: u32 = 10000
+
+priv fn Cloud.live(mut c: Cloud, e: Emitter, dt: f32, wind: V3, asked: u64, host_speed: V3) {
+    let h = e.hook
     let born: f32 = 0.0
     if e.on && e.rate > 0.0 {
         c.carry += e.rate.min(500.0) * dt
         born = c.carry.floor()
         c.carry -= born
     }
-    // A locked grain feels the push in the axes of its host.
     let push = if e.locked { e.push.plus(e.own_push) } else { e.push.plus(h.turn.of(e.own_push)) }
     let air = if !e.windy { grey(0.0) } else if e.locked { h.turn.back_from(wind) } else { wind }
     let keep = (-e.drag * dt).exp2()
@@ -263,7 +340,12 @@ priv fn Cloud.step(mut c: Cloud, e: Emitter, seconds: f32, wind: V3) {
         kept += 1
     }
     c.grains.truncate(kept)
-    for _ in 0u64..born.to_u64() {
+    c.spawn(e, born.to_u64() + asked, host_speed)
+}
+
+priv fn Cloud.spawn(mut c: Cloud, e: Emitter, n: u64, host_speed: V3) {
+    let h = e.hook
+    for _ in 0u64..n {
         if c.grains.len() >= MOST_GRAINS { break }
         let (at, way) = birth(e, mut c.chance)
         let speed = c.chance.between(e.speed)
@@ -310,28 +392,53 @@ pub fn Motion.step(mut m: Motion, effects: Effects, seconds: f32) {
     m.time += dt
     let clouds = Map.new<i32, u64>()
     for i in 0u64..m.clouds.len() { clouds.insert(m.clouds[i].id, i) }
+    // The calls made since the last step.
+    let calls = Map.new<i32, Vec<Call>>()
+    let before = effects.said - effects.calls.len()
+    for i in std.num.max(m.heard, before) - before..effects.calls.len() {
+        let c = effects.calls[i]
+        let same = calls.remove(c.id) ?? Vec.new<Call>()
+        same.push(c)
+        calls.insert(c.id, move same)
+    }
+    m.heard = effects.said
+    let none = Vec.new<Call>()
     let alive: u64 = 0
     for e in effects.emitters {
         if !e.hook.shown { continue }
         alive += 1
-        let i = clouds.lookup(e.id) ?? m.clouds.len()
-        if i == m.clouds.len() { m.clouds.push(Cloud { id: e.id, grains: [], carry: 0.0, chance: Chance { state: e.chance }, was: .None }) }
-        m.clouds[i].step(e, dt, effects.wind)
+        let i = clouds.lookup(e.key) ?? m.clouds.len()
+        if i == m.clouds.len() { m.clouds.push(Cloud { id: e.key, grains: [], carry: 0.0, chance: Chance { state: e.chance }, locked: e.locked, was: .None }) }
+        if m.eye is .Some(eye) {
+            // Too far to be seen: nothing lives there.
+            if e.hook.at.minus(eye).length() - e.hook.size.length() * 0.5 > FARTHEST {
+                m.clouds[i].grains = []
+                m.clouds[i].was = .None
+                continue
+            }
+        }
+        if e.id >= 0 && calls.contains(e.id) { m.clouds[i].step(e, dt, effects.wind, calls.get_view(e.id) ?? none) } else { m.clouds[i].step(e, dt, effects.wind, none) }
     }
     let trails: u64 = 0
     let paths = Map.new<i32, u64>()
     for i in 0u64..m.paths.len() { paths.insert(m.paths[i].id, i) }
     for r in effects.ribbons {
+        if r.id >= 0 && calls.contains(r.id) {
+            for c in calls.get_view(r.id) ?? none {
+                if c.what == OFFSET { m.slides.insert(r.key, Slide { at: m.time, offset: c.offset }) }
+                if c.what == CLEAR { if paths.lookup(r.key) is .Some(i) { m.paths[i].marks = [] } }
+            }
+        }
         if !r.trail || !r.start.shown || !r.end.shown { continue }
         trails += 1
-        let i = paths.lookup(r.id) ?? m.paths.len()
-        if i == m.paths.len() { m.paths.push(Path { id: r.id, marks: [] }) }
+        let i = paths.lookup(r.key) ?? m.paths.len()
+        if i == m.paths.len() { m.paths.push(Path { id: r.key, marks: [] }) }
         m.paths[i].step(r, m.time)
     }
     // Forget what is gone.
     if m.clouds.len() > alive {
         let here = Set.new<i32>()
-        for e in effects.emitters { if e.hook.shown { let _ = here.insert(e.id) } }
+        for e in effects.emitters { if e.hook.shown { let _ = here.insert(e.key) } }
         let kept: u64 = 0
         for i in 0u64..m.clouds.len() {
             if !here.contains(m.clouds[i].id) { continue }
@@ -342,7 +449,7 @@ pub fn Motion.step(mut m: Motion, effects: Effects, seconds: f32) {
     }
     if m.paths.len() > trails {
         let here = Set.new<i32>()
-        for r in effects.ribbons { if r.trail && r.start.shown && r.end.shown { let _ = here.insert(r.id) } }
+        for r in effects.ribbons { if r.trail && r.start.shown && r.end.shown { let _ = here.insert(r.key) } }
         let kept: u64 = 0
         for i in 0u64..m.paths.len() {
             if !here.contains(m.paths[i].id) { continue }
@@ -363,7 +470,7 @@ priv const QUAD_ROW: u64 = 10
 
 /// Squares drawn by one call, all from one effect.
 @derive(Copy)
-pub struct Puff { far: f32, picture: u32, repeat: bool, first: u32, count: u32 }
+pub struct Puff { far: f32, picture: u32, repeat: bool, first: u32, count: u32, id: i32 }
 pub struct Puffs { rows: Vec<f32>, list: Vec<Puff> }
 
 priv fn puffs_of(effects: Effects, m: Motion, lens: Lens, w: i32, h: i32) -> Puffs {
@@ -372,23 +479,23 @@ priv fn puffs_of(effects: Effects, m: Motion, lens: Lens, w: i32, h: i32) -> Puf
     let clouds = Map.new<i32, u64>()
     for i in 0u64..m.clouds.len() { clouds.insert(m.clouds[i].id, i) }
     for e in effects.emitters {
-        if !e.hook.shown || e.hook.at.minus(lens.eye).length() > 1024.0 { continue }
-        if clouds.lookup(e.id) is .Some(i) { grains(mut out, e, m.clouds[i], view, lens.eye) }
+        if !e.hook.shown || e.hook.at.minus(lens.eye).length() - e.hook.size.length() * 0.5 > FARTHEST { continue }
+        if clouds.lookup(e.key) is .Some(i) { grains(mut out, e, m.clouds[i], view, lens.eye) }
     }
     let paths = Map.new<i32, u64>()
     for i in 0u64..m.paths.len() { paths.insert(m.paths[i].id, i) }
     for r in effects.ribbons {
         if !r.start.shown || !r.end.shown { continue }
-        if r.trail { if paths.lookup(r.id) is .Some(i) { trail(mut out, r, m.paths[i], m.time, view, lens.eye) } }
-        else if r.on { beam(mut out, r, m.time, lens.eye) }
+        if r.trail { if paths.lookup(r.key) is .Some(i) { trail(mut out, r, m.paths[i], m.time, view, lens.eye) } }
+        else if r.on { beam(mut out, r, m.slide(r), view.ahead, lens.eye) }
     }
-    out.list.sort_by({ a, b => if a.far > b.far { .Less } else if a.far < b.far { .Greater } else if a.first < b.first { .Less } else { .Greater } })
+    out.list.sort_by({ a, b => if a.far > b.far { .Less } else if a.far < b.far { .Greater } else if a.id < b.id { .Less } else if a.id > b.id { .Greater } else if a.first < b.first { .Less } else { .Greater } })
     out
 }
 
-priv fn done(mut out: Puffs, first: u64, far: f32, picture: u32, repeat: bool) {
+priv fn done(mut out: Puffs, first: u64, far: f32, picture: u32, repeat: bool, id: i32) {
     let count = out.rows.len() / (QUAD_ROW * 4) - first
-    if count > 0 { out.list.push(Puff { far: far - 0.1, picture, repeat, first: first.to_u32(), count: count.to_u32() }) }
+    if count > 0 { out.list.push(Puff { far: far - 0.1, picture, repeat, first: first.to_u32(), count: count.to_u32(), id }) }
 }
 
 priv fn grains(mut out: Puffs, e: Emitter, c: Cloud, v: View, eye: V3) {
@@ -434,7 +541,7 @@ priv fn grains(mut out: Puffs, e: Emitter, c: Cloud, v: View, eye: V3) {
         put3(mut out.rows, light, 1.0 - e.look.emission)
         put3(mut out.rows, light, if e.picture == 0 { 1.0 } else { 0.0 })
     }
-    done(mut out, first, e.hook.at.minus(eye).length() - e.forward, e.picture, false)
+    done(mut out, first, e.hook.at.minus(eye).dot(v.ahead) - e.forward, e.picture, false, e.id)
 }
 
 /// The smaller copies of a picture with see-through points: each is half the
@@ -560,13 +667,19 @@ priv fn ribbon(mut out: Puffs, r: Ribbon, rungs: [Rung], fade_back: f32, far: f3
         put3(mut out.rows, a.at, 1.0 - r.look.emission)
         put3(mut out.rows, b.at, 0.0)
     }
-    done(mut out, first, far, r.picture, true)
+    done(mut out, first, far, r.picture, true, r.id)
 }
 
-priv fn beam(mut out: Puffs, r: Ribbon, now: f32, eye: V3) {
+/// How far the picture of a beam has run.
+pub fn Motion.slide(m: Motion, r: Ribbon) -> f32 {
+    let shift = if m.slides.lookup(r.key) is .Some(s) { (m.time - s.at) * r.speed - s.offset } else { m.time * r.speed }
+    shift - (shift / 1024.0).trunc() * 1024.0
+}
+
+priv fn beam(mut out: Puffs, r: Ribbon, shift: f32, ahead: V3, eye: V3) {
     let p0 = r.start.at.minus(eye)
     let p3 = r.end.at.minus(eye)
-    if p0.length() > 1024.0 && p3.length() > 1024.0 { return }
+    if p0.length() > FARTHEST && p3.length() > FARTHEST { return }
     let p1 = p0.plus(r.start.turn.right.scaled(r.bend.0))
     let p2 = p3.minus(r.end.turn.right.scaled(r.bend.1))
     let points = Vec.new<(V3, V3, f32, f32)>()
@@ -580,8 +693,6 @@ priv fn beam(mut out: Puffs, r: Ribbon, now: f32, eye: V3) {
         let near = if t < 0.5 { p2.minus(p0) } else { p3.minus(p1) }
         points.push((at, unit_or(way, unit_or(near, unit_or(p3.minus(p0), r.start.turn.right))), t, long))
     }
-    let shift = now * r.speed
-    shift -= (shift / 1024.0).floor() * 1024.0
     let rungs = Vec.new<Rung>()
     for (at, way, raw, along) in points {
         let t = if long > 0.000001 { along / long } else { raw }
@@ -593,7 +704,7 @@ priv fn beam(mut out: Puffs, r: Ribbon, now: f32, eye: V3) {
         let u = if r.mode is 1 | 2 { along / r.length.max(0.001) } else { t * r.length }
         rungs.push(Rung { at: if r.forward != 0.0 { at.minus(unit_or(at, grey(0.0)).scaled(r.forward)) } else { at }, side: side.scaled(half), t, u: u - shift })
     }
-    ribbon(mut out, r, rungs, 0.0, p0.plus(p3).scaled(0.5).length() - r.forward)
+    ribbon(mut out, r, rungs, 0.0, p0.plus(p3).scaled(0.5).dot(ahead) - r.forward)
 }
 
 priv fn trail(mut out: Puffs, r: Ribbon, p: Path, now: f32, v: View, eye: V3) {
@@ -621,17 +732,17 @@ priv fn trail(mut out: Puffs, r: Ribbon, p: Path, now: f32, v: View, eye: V3) {
         let u = match r.mode { 1 => (head.along - m.along) / r.length.max(0.001), 2 => m.along / r.length.max(0.001), _ => t * r.length }
         rungs.push(Rung { at, side, t, u })
     }
-    ribbon(mut out, r, rungs, (COLOR_LEAD - FADE_LEAD) / r.life, rungs[rungs.len() - 1].at.length())
+    ribbon(mut out, r, rungs, (COLOR_LEAD - FADE_LEAD) / r.life, rungs[rungs.len() - 1].at.dot(v.ahead))
 }
 
 // ------ tests
 
-priv fn hook_at(at: V3) -> Hook { Hook { host: 1, own_at: grey(0.0), own_turn: Turn.none(), at, turn: Turn.none(), size: grey(2.0), shown: true } }
+priv fn hook_at(at: V3) -> Hook { Hook { host: 1, own_at: grey(0.0), own_turn: Turn.none(), at, turn: Turn.none(), size: grey(2.0), held: false, shown: true } }
 priv fn plain_look() -> Look { Look { influence: 0.0, brightness: 1.0, emission: 0.0, alpha: 1.0 } }
 
 pub fn Emitter.new(id: i32, hook: Hook) -> Emitter {
     Emitter {
-        id, hook, on: true, rate: 20.0, life: (5.0, 5.0), speed: (5.0, 5.0), spread_x: 0.0, spread_y: 0.0,
+        id, key: id, from: -1, second: false, hook, on: true, rate: 20.0, life: (5.0, 5.0), speed: (5.0, 5.0), spread_x: 0.0, spread_y: 0.0,
         face: 1, shape: 0, surface: false, inward: 0, share: 1.0,
         push: grey(0.0), own_push: grey(0.0), drag: 0.0, follow: 0.0, locked: false, windy: false, pace: 1.0,
         size: Curve.flat(grey(1.0)), growth: 0.0, hidden: Curve.flat(grey(0.0)), color: Curve.flat(grey(1.0)), squash: Curve.flat(grey(0.0)),
@@ -691,14 +802,14 @@ test "an emitter keeps rate times life grains and repeats itself" {
 test "a moving trail leaves marks that fade and stops when still" {
     let fx = Effects.new()
     fx.ribbons.push(Ribbon {
-        id: 3, start: hook_at(v3(0.0, 1.0, 0.0)), end: hook_at(v3(0.0, -1.0, 0.0)), on: true, trail: true, bend: (0.0, 0.0), segments: 1, width: (1.0, 1.0),
+        id: 3, key: 3, from: -1, start: hook_at(v3(0.0, 1.0, 0.0)), end: hook_at(v3(0.0, -1.0, 0.0)), on: true, trail: true, bend: (0.0, 0.0), segments: 1, width: (1.0, 1.0),
         facing: false, color: Curve.flat(grey(1.0)), hidden: Curve.flat(grey(0.0)), picture: 0, wants: "", length: 1.0, mode: 0, speed: 0.0, forward: 0.0, look: plain_look(),
         life: 0.5, shortest: 0.1, longest: 0.0, scale: Curve.flat(grey(1.0)),
     })
     let m = Motion.new()
     for i in 0..60 {
-        fx.ribbons[0].start.move_to(v3(i.to_f32() * 0.2, 1.0, 0.0), Turn.none())
-        fx.ribbons[0].end.move_to(v3(i.to_f32() * 0.2, -1.0, 0.0), Turn.none())
+        fx.ribbons[0].start.move_to(v3(i.to_f32() * 0.2, 1.0, 0.0), Turn.none(), grey(1.0))
+        fx.ribbons[0].end.move_to(v3(i.to_f32() * 0.2, -1.0, 0.0), Turn.none(), grey(1.0))
         m.step(fx, 1.0 / 60.0)
     }
     // 0.38 seconds at 60 marks a second.
@@ -715,7 +826,7 @@ test "a moving trail leaves marks that fade and stops when still" {
 test "a beam follows its curve" {
     let fx = Effects.new()
     fx.ribbons.push(Ribbon {
-        id: 3, start: hook_at(v3(-10.0, 0.0, 0.0)), end: hook_at(v3(10.0, 0.0, 0.0)), on: true, trail: false, bend: (0.0, 0.0), segments: 4, width: (2.0, 2.0),
+        id: 3, key: 3, from: -1, start: hook_at(v3(-10.0, 0.0, 0.0)), end: hook_at(v3(10.0, 0.0, 0.0)), on: true, trail: false, bend: (0.0, 0.0), segments: 4, width: (2.0, 2.0),
         facing: false, color: Curve.flat(grey(1.0)), hidden: Curve.flat(grey(0.0)), picture: 0, wants: "", length: 5.0, mode: 1, speed: 0.0, forward: 0.0, look: plain_look(),
         life: 1.0, shortest: 0.1, longest: 0.0, scale: Curve.flat(grey(1.0)),
     })

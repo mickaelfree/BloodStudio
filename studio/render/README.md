@@ -25,6 +25,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 | `frame.blood` | Ce que la caméra voit, trié et regroupé par forme et par images. |
 | `light.blood`, `voxels.blood`, `sky.blood` | Soleil, ombres, lumière des lampes en cubes, ciel. |
 | `effects.blood` | Particules, faisceaux, traînées. |
+| `changes.blood` | Effets et lumières qu'un script crée, change ou appelle pendant Play. |
 | `terrain.blood`, `terrain_table.blood` | Le terrain : cubes de `SmoothGrid`, surface, eau, couleurs des matières. |
 | `marks.blood` | `Highlight` : couleur et contour par-dessus l'image. |
 | `union.blood` | La forme d'une union, lue dans le jeu (`CSGMDL` 2 à 6, `SolidMesh`). |
@@ -96,9 +97,32 @@ unmark ID
 - `PART` : 1 moins la transparence. `PIECE` : les numéros de toutes les pièces du modèle.
 - `world.mark(Halo.new(id, parts))` fait la même chose, par exemple pour montrer la sélection dans un éditeur.
 
+### Effets et lumières pendant Play
+
+Les effets du jeu ouvert vivent avec `stage.advance`. Ce qu'un script crée ou change arrive par `world.follow`, avec des tabulations :
+
+```
+fx ID CLASSE PIECE NOM=VALEUR NOM=VALEUR...
+emit ID N
+clear ID
+forward ID IMAGES
+offset ID X
+gone ID
+```
+
+- `CLASSE` : `ParticleEmitter`, `Fire`, `Smoke`, `Sparkles`, `Beam`, `Trail`, `PointLight`, `SpotLight` ou `SurfaceLight`.
+- `fx` dit l'état complet : une propriété absente a sa valeur habituelle. La même ligne avec d'autres valeurs change l'effet, et les grains déjà partis restent.
+- Les valeurs s'écrivent comme `rbxl` les donne : `Size=0 1 0 1 0 0`, `Color=0 1 0 0 0 1 0 0 1 0`, `EmissionDirection=5`, `Texture=rbxassetid://12`.
+- En plus : `At=` la place d'un `Attachment` sur la pièce (`CFrame`) ; `Anchored=true` si la pièce est ancrée ; `From=ID` si la pièce est un clone, pour remplacer la copie de cet effet ; `Part0= At0= Part1= At1=` les deux bouts d'un `Beam` ou d'un `Trail`.
+- `emit`, `clear` et `offset` sont `Emit`, `Clear` et `SetTextureOffset`. Ils agissent à l'image suivante, dans l'ordre. `forward` est `FastForward`, que Roblox réserve aux plugins.
+- Après `fx`, appeler `stage.changed`. Une image pas encore lue est ajoutée à `world.missing` et vient avec `world.supply`.
+- Une ligne `fx` coûte moins de 0,1 ms. Un effet à plus de 1 024 studs de la caméra est arrêté.
+
+Dans le programme d'essai, `--steps S` fait passer S secondes à chaque ligne vide de `--moves`, et `--ranked` donne à chaque effet les tirages de Rustudio lancé avec `--fixed-dt 1/60`.
+
 ## Écart avec Rustudio 0.11.5
 
-Seize jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
+Dix-huit jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart moyen est sur 255. Les deux colonnes suivantes donnent la part des points qui diffèrent de plus de 8 et de plus de 32.
 
 | Sujet | Écart moyen | > 8 | > 32 | Ce qui reste différent |
 | --- | --- | --- | --- | --- |
@@ -110,6 +134,8 @@ Seize jeux inventés, même caméra, 960 x 540, sans carte graphique. L'écart m
 | Ciel | 1,07 | 4,83 % | 0,04 % | Reflet du ciel plus fort sur le sol vu de biais. |
 | Ombres | 0,35 | 0,46 % | 0,12 % | Bord des ombres. |
 | Brouillard | 0,24 | 0,10 % | 0,01 % | Rien de visible. |
+| Particules | 0,48 | 0,53 % | 0,01 % | Rien de visible : quinze réglages, comparés grain par grain. |
+| Effets joués par un script | 0,42 | 0,25 % | 0,00 % | Rien de visible : traînées, faisceau, `Emit`, lumière créée. |
 | Atmosphère | 0,24 | 0,13 % | 0,02 % | Rien de visible. |
 | Couleurs et halo | 0,32 | 0,39 % | 0,06 % | Rien de visible. |
 | Eau et reflets | 1,47 | 8,15 % | 0,08 % | Reflet du ciel plus fort, vu de biais. |
