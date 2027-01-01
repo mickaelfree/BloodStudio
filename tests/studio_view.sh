@@ -71,11 +71,13 @@ LUAU
 "$build/studio" import "$tmp/shapes.rbxl" "$tmp/Shapes" >/dev/null
 
 mkdir -p "$tmp/home" "$tmp/shots"
+game="$tmp/Shapes"
+editor="$build/BloodStudio"
 window() { # LAST WORDS, then variables
   local words="$1" bad=; shift
   env -u ROBLOX_API_KEY HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" TMPDIR="$tmp/home" \
     GSK_RENDERER=cairo GTK_A11Y=none GTK_THEME=Adwaita:dark GSETTINGS_BACKEND=memory "$@" \
-    timeout 60 "$build/test-display" "$build/BloodStudio" --game-test "$tmp/shots" "$tmp/Shapes/studio.game" >"$tmp/log" 2>&1 || bad=1
+    timeout 60 "$build/test-display" "$editor" --game-test "$tmp/shots" "$game/studio.game" >"$tmp/log" 2>&1 || bad=1
   [[ -z "$out" ]] || { mkdir -p "$out"; cp "$tmp/shots"/*.png "$out/" || true; }
   [[ -z "$bad" ]] && grep -q "$words" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
   grep "^full" "$tmp/log" || true
@@ -103,4 +105,19 @@ window "Download OK" PATH="$net/bin:$PATH" HTTPS_PROXY=http://127.0.0.1:9 https_
   STUDIO_ROBLOX_URL="$url" ROBLOX_API_KEY=invented BLOODSTUDIO_ASSETS="$tmp/fresh" BLOODSTUDIO_TEST_FULL=download
 cmp "$tmp/fresh/501" "$tmp/assets/501"
 cmp "$tmp/fresh/502" "$tmp/assets/502"
+
+# The blocks of a new game, which has no place of its own.
+"$build/studio" new "$tmp/New" >/dev/null
+game="$tmp/New"
+window "Scene OK" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=scene
+
+# Without the program, then with one that stops at once: boxes.
+mkdir "$tmp/bin"
+cp "$build/BloodStudio" "$build/studio" "$build/bloodstudio-luau" "$tmp/bin/"
+game="$tmp/Shapes"
+editor="$tmp/bin/BloodStudio"
+window "Boxes OK" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=boxes
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/bloodstudio-view"
+chmod +x "$tmp/bin/bloodstudio-view"
+window "Boxes OK" BLOODSTUDIO_ASSETS="$tmp/assets" BLOODSTUDIO_TEST_FULL=boxes
 echo "Full picture test passed"

@@ -353,16 +353,17 @@ static void live_picture(const uint8_t *pixels, size_t n) {
     gtk_widget_queue_draw(live.view);
 }
 
-// Fields 20 to 35 of bs_set and bs_get. live.blood gives them names.
+// Fields 20 to 37 of bs_set and bs_get. live.blood gives them names.
 extern void bs_binary_picture_size(int *w, int *h);
 static void live_set(int32_t field, const uint8_t *text, size_t n) {
     if (field == 26) { live_picture(text, n); return; }
     if (field == 27) { bs_gui_draw(text, n); return; }
     if (field == 30) { bs_binary_picture(text, n); return; }
-    if (field == 32 || field == 33) { full_set(&full[field - 32], text, n); return; }
+    if (field == 32 || field == 33 || field == 36) { full_set(full_of(field), text, n); return; }
+    if (field == 37) { full_open(&full[FULL_SCENE], text, n); return; }
     if (field == 34) { full_open(&full[FULL_EDIT], text, n); return; }
     if (field == 35) { full_again(); return; }
-    if (field == 36) { full_heard(); return; }
+    if (field == 38) { full_heard(); return; }
     if (field == 24) {
         if (!live_on) return;
         g_string_append_len(live.waiting, (const char *)text, (gssize)n);
@@ -395,7 +396,7 @@ static char *live_get(int32_t field) {
         live.h = live.view ? gtk_widget_get_height(live.view) : 0;
         return g_strdup_printf("%d %d", live.w, live.h);
     }
-    if (field == 32 || field == 33) return full_state(&full[field - 32]);
+    if (field == 32 || field == 33 || field == 36) return full_state(full_of(field));
     if (field == 28) return bs_gui_pointer();
     if (field == 30) {
         int w, h;
@@ -403,7 +404,7 @@ static char *live_get(int32_t field) {
         return g_strdup_printf("%d %d", w, h);
     }
     if (field == 31) return bs_gui_assets();
-    if (field == 36) return full_said();
+    if (field == 38) return full_said();
     char x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
     g_ascii_dtostr(x, sizeof x, (double)current.x);
     g_ascii_dtostr(y, sizeof y, (double)current.y);
