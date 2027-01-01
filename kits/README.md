@@ -80,6 +80,42 @@ pub fn main() {
 }
 ```
 
+## Brancher un kit sans le modifier
+
+Un fichier de kit changé à la main ne reçoit plus ses corrections. Ce que le jeu veut en plus s'écrit dans un script à lui, dans `code/server/`, qui demande au module du kit. Les mêmes mots partout, quatre formes :
+
+| Forme | La question | Ce que donne la fonction du jeu |
+| --- | --- | --- |
+| `Kit.on_MOT(f)` | c'est arrivé | rien : sa réponse n'est pas lue. Lancée à part, elle peut attendre et se tromper sans gêner le kit ni les autres |
+| `Kit.add_rule(f)` | a-t-il le droit ? | `true` : oui ; `false` : non ; un texte : non, et le joueur le lit. Un seul refus suffit |
+| `Kit.add_gain(f)`, `add_power`, `add_bonus` | combien ? | un nombre qui multiplie ; tous se multiplient |
+| `Kit.before_MOT(f)` | ça va commencer | rien : elle change la table reçue, pour cette fois seulement. Le kit contrôle ensuite chaque valeur |
+
+```blood
+//! luau
+namespace crypte
+
+pub fn main() {
+    let Server = game.GetService("ServerScriptService")
+    let Donjon = require(Server.Donjon)
+    Donjon.add_rule({ player, level => return if level != "Hard" || Donjon.wins(player, "Easy") > 0 { true } else { "Beat Easy first" } })
+    Donjon.before_start({ plan => if plan.Level == "Hard" { plan.Boss = "Crabe" } })
+    Donjon.on_chest({ player, room, gained => print("${player.Name} opens the chest of room ${room}") })
+}
+```
+
+Pour qui écrit un kit :
+
+- **Ordre des valeurs** : le joueur d'abord s'il y en a un, puis de quoi il s'agit (le modèle, son `Id`), puis les nombres. Un appel par joueur, jamais une liste. Une valeur de plus se met à la fin : les scripts déjà écrits marchent encore.
+- **Qui refuse** : `add_rule` seulement, et toujours sur le serveur. Il est demandé avant de prendre de l'argent ou une place, puis encore au moment où cela se fait. `on_` arrive trop tard pour refuser.
+- **Une règle qui se trompe refuse**, avec un avertissement : une porte payante ne s'ouvre pas par erreur. Un `before_` ou un `add_gain` qui se trompe ne change rien. Aucun des trois ne doit attendre.
+- **Pas de fonction à remplacer** (`Kit.allow = …`) : le deuxième script effacerait le premier.
+- **Dire ce qui est à qui** : un objet que le kit crée porte un nom à lui, compté chez lui (`Donjon1_Garde2`) ; une partie de `play/` ne vise que ces noms-là. Compter sur `Slime3` casse dans un jeu qui a déjà ses slimes.
+- **Un autre écran** : `Screen: false` dans les réglages retire celui du kit ; ce qu'il montrait reste lisible dans les attributs du joueur ou du modèle, nommés dans sa page.
+- Chaque fonction a sa ligne dans l'entête du module, et une épreuve dans `kits/tests` qui s'en sert comme un jeu.
+
+Faits ainsi : `donjon`, `boss`, `vehicule`. Dans les kits plus anciens, `add_rule` d'`ennemis` ne connaît que `true` et `false`, sans texte : répondre toujours l'un des deux.
+
 ## Limites
 
 - `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin`, `pets`, `recolte`, `heros`, `evenements` et `rebirth` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
