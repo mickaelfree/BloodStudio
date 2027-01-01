@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Any command that writes in a game notes what it did, in two lines:
+//
+//     let turn = journal.begin(root, journal.Who { by, asked: "theme pirate", why })?
+//     … the command writes what it wants, as it wants …
+//     let _ = journal.end(move turn)?
+//
+// The journal looks at the files before and after. One command at a time has the
+// turn of a game. A command that dies halfway is taken back by the next one.
+namespace journal
+
+/// Who works, what was asked (`theme pirate`), and what for.
+pub struct Who { pub by: str = "", pub asked: str = "", pub why: str = "" }
+
+/// A program started by a command that has the turn works under it. Its value is the folder of the game.
+pub const UNDER: str = "STUDIO_TOUR"
+
+@derive(std.Json)
+struct Open { root: str, by: str, asked: str, why: str }
+
+pub linear struct Turn {
+    root: str,
+    who: Who,
+    lock: Option<std.sys.Fs.Lock>,
+    // Nothing to note: another command, which started this one, does it.
+    under: bool,
+    /// What a command that died had left, and that was put right first.
+    pub repaired: Vec<Told>,
+}
+
+fn full(root: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(root) catch { std.sys.IoError { .. } => root.clone() } }
+
+/// Was this program started by the command that has the turn of this game?
+pub fn is_under(root: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let said = std.sys.Env.var(UNDER) ?? return false
+    !said.is_empty() && said == full(root)
+}
+
+/// The environment of a program that works for the turn of this game.
+pub fn env_under(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out = ["$k=$v" for (k, v) in std.sys.Env.vars() if k != UNDER]
+    out.push("$UNDER=${full(root)}")
+    out
+}
+
+priv fn busy(root: str) -> Refused needs { std.sys.Fs } {
+    let said: Option<Open> = try { std.json.decode<Open>(optional_text("${home(root)}/open.json", 65_536)?)? }
+    let what = if said is .Some(o) { ": ${if o.by.is_empty() { "somebody" } else { o.by }} is doing « ${o.asked} »" } else { "" }
+    refuse("BUSY", "another command is writing this game$what. Ask again")
+}
+
+/// The turn of this game, for as long as the lock lives: a program that dies gives it back.
+pub fn take_turn(root: str, seconds: i64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    wait_for(root, "tour", seconds)?
+}
+
+// The wait of the library doubles its sleep up to 64 ms: with ten writers, the last
+// one slept while nobody wrote. Found by tests/ensemble.
+priv fn wait_for(root: str, name: str, seconds: i64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let began = std.time.Timer.start()
+    while began.elapsed_ms() <= seconds.to_u64() * 1000 {
+        if move std.sys.Fs.try_lock_path("${home(root)}/$name")? is .Some(lock) { return move lock }
+        std.sys.Clock.sleep(std.time.nanos(700_000))
+    }
+    fail busy(root)
+}
+
+// The files of the journal itself, for the time of a few writes.
+priv fn hold(root: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    wait_for(root, "state", 10)?
+}
+
+fn whole_event(head: Head, kind: str, who: Who, old: Vec<Mark>, new: Vec<Mark>) -> Event {
+    let files = [Piece { path: path.clone(), before: before.clone(), after: after.clone(), at: 0, old: "", new: "", ids_before: [], ids_after: [] } for (path, before, after) in differing(old, new)]
+    Event {
+        schema: 2, n: head.n + 1, kind: kind.clone(), key: "", request: "", drag: "", of: 0, before: revision(old), after: revision(new),
+        total: files.len(), what: [], files, live_before: [], live_after: [], touched: [], by: who.by.clone(),
+        asked: if who.asked.is_empty() { [] } else { [who.asked.clone()] }, why: who.why.clone(), whole: true,
+    }
+}
+
+fn Head.took(mut head: Head, e: Event, files: Vec<Mark>, size: u64) {
+    head.n = e.n
+    head.files = files.clone()
+    head.revision = e.after.clone()
+    head.bytes += size
+}
+
+/// What the journal does not know yet becomes an event of its own: an editor, Git,
+/// a hand. After it, every file of the game is kept. Needs both locks.
+pub fn absorb(root: str, mut head: Head) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let now = scan(root)?
+    head.bytes += now.added
+    let changed = head.files != now.files || !head.whole
+    if !changed { return }
+    // An older journal only knew the files of the revision.
+    let old = head.files.clone()
+    if !head.whole { let known = [m.path.clone() for m in old]; for m in now.files { if !counts(m.path) && !known.contains(m.path) { old.push(m.clone()) } }; sorted(mut old) }
+    let first = head.n == 0 && head.files.is_empty()
+    let other = changes(old, now.files)
+    head.whole = true
+    if !first && !other.is_empty() {
+        let same = [m.clone() for m in old if m.path != NAMES]
+        for m in now.files { if m.path == NAMES { same.push(m.clone()) } }
+        sorted(mut same)
+        let e = whole_event(head, "outside", Who {}, same, now.files)
+        let size = write_event(root, e)?
+        head.took(e, now.files, size)
+    } else { head.files = now.files.clone(); head.revision = revision(now.files) }
+    save(root, mut head)?
+}
+
+// What is left of a file that was being written: it never took its name.
+priv fn sweep(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .Dir { if !e.name.starts_with(".") && e.name != "build" { sweep("$dir/${e.name}")? }; continue }
+        if e.kind is .File && e.name.starts_with(".") && e.name.contains(".blood-tmp-") { std.sys.Fs.remove("$dir/${e.name}")? }
+    }
+}
+
+/// Take back what a command that died left. Nothing is lost: what it had written is
+/// an event, and redo gives it. Needs both locks.
+pub fn heal_open(root: str) -> Vec<Told> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let path = "${home(root)}/open.json"
+    if !std.sys.Fs.exists(path)? { return [] }
+    let o = std.json.decode<Open>(optional_text(path, 65_536)?) catch { _ => Open { root: full(root), by: "", asked: "?", why: "" } }
+    // The copy of a game where a command was at work: nothing died here.
+    if o.root != full(root) { std.sys.Fs.remove(path)?; return [] }
+    sweep(root)?
+    let head = read_head(root)?
+    let now = scan(root)?
+    let who = Who { by: o.by.clone(), asked: o.asked.clone(), why: o.why.clone() }
+    let back = changes(head.files, now.files)
+    if back.is_empty() { std.sys.Fs.remove(path)?; return [] }
+    for (file, before, _) in back { if !before.is_empty() && !std.sys.Fs.exists("${home(root)}/blobs/$before")? { fail forgotten(file) } }
+    for (file, before, _) in back { give_back(root, file, before)? }
+    let then = head.files.clone()
+    let half = whole_event(head, "stopped", who, then, now.files)
+    let size = now.added + write_event(root, half)?
+    head.took(half, now.files, size)
+    let undone = whole_event(head, "undo", Who { asked: "", by: who.by.clone() }, now.files, then)
+    undone.of = half.n
+    size = write_event(root, undone)?
+    head.took(undone, then, size)
+    head.future.push(half.n)
+    save(root, mut head)?
+    std.sys.Fs.remove(path)?
+    [told("note", "TAKEN_BACK", "", "« ${o.asked} »${if o.by.is_empty() { "" } else { " of ${o.by}" }} was stopped after ${back.len()} file${if back.len() > 1 { "s" } else { "" }}: the game is again as it was before it, and redo gives what it had written")]
+}
+
+/// Before any command reads the game: what a stopped one left is put right.
+pub fn heal(root: str) -> Vec<Told> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let open = std.sys.Fs.exists("${home(root)}/open.json")? && !is_under(root)
+    if !open && !is_pending(root)? { return [] }
+    // Somebody has the turn: they are alive, and at work.
+    let tour: Option<std.sys.Fs.Lock> = if open { std.sys.Fs.try_lock_path("${home(root)}/tour")? } else { .None }
+    let free = tour is .Some(_)
+    defer let_go(move tour)
+    if !free && !is_pending(root)? { return [] }
+    let lock = hold(root)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let out = recover(root)?
+    if free { for t in heal_open(root)? { out.push(t.clone()) } }
+    out
+}
+
+/// Before the command writes. Waits for its turn, one minute at most.
+pub fn begin(root: str, who: Who) -> Turn needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let me = Who { by: who.by.clone(), asked: who.asked.clone(), why: who.why.clone() }
+    let under = is_under(root)
+    // A new game has no before. Its journal starts with what comes next.
+    if under || !std.sys.Fs.exists("$root/studio.game")? { return Turn { root: root.clone(), who: me, lock: .None, under, repaired: [] } }
+    open_folder(root)?
+    let tour = take_turn(root, 60)?
+    let repaired = try {
+        let lock = hold(root)?
+        defer std.sys.Fs.Lock.release(move lock)
+        let done = recover(root)?
+        for x in heal_open(root)? { done.push(x.clone()) }
+        let head = read_head(root)?
+        absorb(root, mut head)?
+        std.sys.Fs.write_atomic("${home(root)}/open.json", std.bytes.of_str(std.json.encode(Open { root: full(root), by: who.by.clone(), asked: who.asked.clone(), why: who.why.clone() })))?
+        done
+    } catch {
+        std.sys.IoError { kind, path } => { std.sys.Fs.Lock.release(move tour); fail std.sys.IoError { kind, path } },
+        Refused { finding, why } => { std.sys.Fs.Lock.release(move tour); fail refuse(finding, why) },
+    }
+    Turn { root: root.clone(), who: me, lock: .Some(move tour), under: false, repaired }
+}
+
+/// After the command wrote: one event, or none when no file changed.
+pub fn end(move t: Turn) -> Option<Event> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let Turn { root, who, lock: tour, under, repaired: _ } = move t
+    let noted = tour.is_some() && !under
+    defer let_go(move tour)
+    if !noted || !std.sys.Fs.exists("$root/.studio")? { return .None }
+    let lock = hold(root)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let head = read_head(root)?
+    let now = scan(root)?
+    head.bytes += now.added
+    let other = changes(head.files, now.files)
+    let out: Option<Event> = .None
+    if !other.is_empty() {
+        let e = whole_event(head, "command", who, head.files, now.files)
+        // What this name had taken back is gone. What the others had is theirs.
+        let left = Vec.new<u64>()
+        for n in head.future { if read_event(root, n)?.by != who.by { left.push(n) } }
+        head.future = left
+        let size = write_event(root, e)?
+        head.took(e, now.files, size)
+        head.past.push(e.n)
+        save(root, mut head)?
+        out = .Some(e)
+    }
+    if std.sys.Fs.exists("${home(root)}/open.json")? { std.sys.Fs.remove("${home(root)}/open.json")? }
+    out
+}
+
+/// The command was stopped: nothing of it stays.
+pub fn abandon(move t: Turn) -> Vec<Told> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let Turn { root, who: _, lock: tour, under: _, repaired: _ } = move t
+    let mine = tour.is_some()
+    defer let_go(move tour)
+    if !mine { return [] }
+    let lock = hold(root)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let out = recover(root)?
+    for x in heal_open(root)? { out.push(x.clone()) }
+    out
+}
+
+priv fn let_go(move lock: Option<std.sys.Fs.Lock>) needs { std.sys.Fs } {
+    if move lock is .Some(l) { std.sys.Fs.Lock.release(move l) }
+}

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Names given to a moment of the game, the lines one reads, and what is forgotten.
+namespace journal
+
+/// A moment of the game with a name.
+@derive(std.Json)
+pub struct Point { pub name: str, pub n: u64, pub revision: str, pub files: Vec<Mark> }
+
+pub fn points(root: str) -> Vec<Point> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let text = optional_text("${home(root)}/points.json", 268_435_456)?
+    if text.is_empty() { return [] }
+    std.json.decode<Vec<Point>>(text) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/points.json cannot be read. The game is whole: delete this file to start again, without the names") }
+}
+
+/// Name this moment. Gives the event where this name was before, when it had one.
+pub fn set_point(root: str, head: Head, name: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let all = Vec.new<Point>()
+    let old: Option<u64> = .None
+    for p in points(root)? { if p.name == name { old = .Some(p.n) } else { all.push(p.clone()) } }
+    all.push(Point { name: name.clone(), n: head.n, revision: head.revision.clone(), files: head.files.clone() })
+    store("${home(root)}/points.json", std.json.encode(all))?
+    old
+}
+
+pub fn drop_point(root: str, name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let all = points(root)?
+    let left = [p.clone() for p in all if p.name != name]
+    if left.len() == all.len() { return false }
+    store("${home(root)}/points.json", std.json.encode(left))?
+    true
+}
+
+/// What each file becomes to go from now to that moment. Files that another program
+/// changed since are refused, except when `over`.
+pub fn goals_to(root: str, head: Head, p: Point, over: bool) -> Vec<Goal> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let change = changes(head.files, p.files)
+    if !over {
+        let by_hand = Set.new<str>()
+        let k = head.n
+        while k > p.n && k >= head.first { let e = read_event(root, k)?; if e.kind == "outside" { for f in e.files { let _ = by_hand.insert(f.path.clone()) } }; k -= 1 }
+        for (path, _, to) in change {
+            if !by_hand.contains(path) { continue }
+            let now = ""
+            for m in head.files { if m.path == path { now = m.hash.clone() } }
+            fail refuse("CONFLICT", "$path was changed by another program since « ${p.name} »${versions(text_of(kept(root, to)?), text_of(kept(root, now)?), to)}. Nothing was written. To go back all the same, and undo can bring it here again: --under")
+        }
+    }
+    let out = Vec.new<Goal>()
+    for (path, _, to) in change {
+        let data: Option<Vec<u8>> = if to.is_empty() { .None } else { kept(root, to)? }
+        if data.is_none() && !to.is_empty() { fail forgotten(path) }
+        out.push(Goal { path: path.clone(), data })
+    }
+    out
+}
+
+fn many(n: u64, one: str) -> str { "$n $one${if n > 1 { "s" } else { "" }}" }
+
+/// One short line, for a person and for a program: `7 · mia · theme pirate · 37 fichiers`.
+pub fn Event.line(e: Event) -> str {
+    let who = if e.kind == "outside" { "un autre programme" } else if e.by.is_empty() { "sans nom" } else { e.by.clone() }
+    let what = if e.asked.is_empty() { "" } else { "${short(e.asked[0].replace("\n", " "))}${if e.asked.len() > 1 { " (+${e.asked.len() - 1})" } else { "" }}" }
+    if e.kind == "undo" { what = "annule ${e.of}" }
+    if e.kind == "redo" { what = "refait ${e.of}" }
+    if e.kind == "stopped" { what = "$what, arrêté au milieu" }
+    if what.is_empty() { what = if e.kind == "outside" { "à la main ou par Git" } else { e.kind.clone() } }
+    let size = if e.whole { if e.files.len() == 1 { e.files[0].path.clone() } else { many(e.files.len(), "fichier") } } else { many(e.total, "objet") }
+    "${e.n} · $who · $what · $size${if e.why.is_empty() { "" } else { " · « ${short(e.why)} »" }}"
+}
+
+/// How much the folder of a game may hold, in bytes.
+fn bound() -> u64 needs { std.sys.Env } {
+    let said = std.sys.Env.var("STUDIO_JOURNAL_OCTETS") ?? return 67_108_864
+    std.num.parse_u64(said) ?? 67_108_864
+}
+
+// Forget the oldest events until three quarters of the room are enough. The game of
+// now and the named moments are never forgotten. Gives the files to remove.
+fn forget(root: str, mut head: Head) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let most = bound()
+    if head.bytes <= most { return [] }
+    let dir = home(root)
+    let sizes = Map.new<str, u64>()
+    for b in std.sys.Fs.list("$dir/blobs")? { if b.kind is .File { sizes.insert(b.name.clone(), std.sys.Fs.lstat("$dir/blobs/${b.name}")?.len) } }
+    let (here, used) = (Set.new<str>(), 0u64)
+    for m in head.files { if here.insert(m.hash.clone()) { used += sizes.lookup(m.hash) ?? 0 } }
+    for p in points(root)? { for m in p.files { if here.insert(m.hash.clone()) { used += sizes.lookup(m.hash) ?? 0 } } }
+    let n = head.n
+    while n >= head.first && n > 0 {
+        let e = read_event(root, n)?
+        let more = std.sys.Fs.lstat("$dir/events/$n.json")?.len
+        let fresh = Vec.new<str>()
+        for f in e.files { for h in [f.before.clone(), f.after.clone()] { if !here.contains(h) && !fresh.contains(h) { more += sizes.lookup(h) ?? 0; fresh.push(h.clone()) } } }
+        // The last event always stays: what was just done can be taken back.
+        if n < head.n && used + more > most / 4 * 3 { break }
+        used += more
+        for h in fresh { let _ = here.insert(h.clone()) }
+        n -= 1
+    }
+    let out = Vec.new<str>()
+    for k in head.first..n + 1 { if std.sys.Fs.exists("$dir/events/$k.json")? { out.push("events/$k.json") } }
+    for name in sizes.keys_view() { if !here.contains(name) { out.push("blobs/$name") } }
+    head.first = n + 1
+    head.past = [k for k in head.past if k > n]
+    head.future = [k for k in head.future if k > n]
+    head.bytes = used
+    out
+}
+
+/// What is no longer there, in one sentence. Empty when nothing was forgotten.
+pub fn Head.forgotten(head: Head) -> str {
+    if head.first <= 1 { "" } else { "les événements 1 à ${head.first - 1} sont oubliés : le journal garde ${bound_words()} par jeu" }
+}
+priv fn bound_words() -> str { "64 Mio" }

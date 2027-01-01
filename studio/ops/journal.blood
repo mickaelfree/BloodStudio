@@ -1,81 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// What was done to a game, and how to take it back, in `.studio/`:
-//   state.json      the last event, and what undo and redo would take
-//   events/N.json   one event: who asked, what changed, the bytes before and after
-//   keys/HASH       the event that answered a key
-//   pending.json    only during a write
-// Writing state.json is the moment when a change exists. Stopped before, the
-// next command puts the files back; stopped after, it finishes the rest.
+// How the changes of objects go in the journal of the game, studio/journal: the
+// pieces of text that changed, with the names of the objects on both sides.
 namespace ops
 
-@derive(std.Json)
-struct Head { n: u64, revision: str, past: Vec<u64>, future: Vec<u64>, files: Vec<Mark> }
-
-/// The part of a file that changed. An empty hash is a file that does not exist.
-@derive(std.Json)
-struct Piece { path: str, before: str, after: str, at: u64, old: str, new: str, ids_before: Vec<str>, ids_after: Vec<str> }
-
-@derive(std.Json)
-struct Event {
-    schema: u64,
-    n: u64,
-    // change, undo or redo
-    kind: str,
-    key: str,
-    request: str,
-    drag: str,
-    // For undo and redo: the event taken back or done again.
-    of: u64,
-    before: str,
-    after: str,
-    total: u64,
-    what: Vec<str>,
-    files: Vec<Piece>,
-    // For a game received from Roblox: the lines of its names that left and
-    // came, and the objects to look at again.
-    live_before: Vec<str>,
-    live_after: Vec<str>,
-    touched: Vec<str>,
-    // Journals of schema 1 do not have what follows.
-    by: str = "",
-    // In a gesture, the event that this one replaces. The files above then go
-    // from the start of the gesture, not from that event.
-    joins: u64 = 0,
-    // Files that another program changed between the event before and this one.
-    outside: Vec<str> = [],
-    // What is chosen once it is taken back, and once it is done.
-    chosen_before: Vec<str> = [],
-    chosen_after: Vec<str> = [],
-}
-
-priv const DEPTH: u64 = 1000
 const SHOWN: u64 = 20
 
-priv fn home(root: str) -> str { "$root/.studio" }
-
-fn empty_head() -> Head { Head { n: 0, revision: "", past: [], future: [], files: [] } }
-
-fn read_head(root: str) -> Head needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    let text = optional_text("${home(root)}/state.json", 67_108_864)?
-    if text.is_empty() { return empty_head() }
-    std.json.decode<Head>(text) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/state.json cannot be read. The game is whole: delete .studio to start a new journal, without undo") }
+fn read_head(root: str) -> journal.Head needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    try { journal.read_head(root)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
 }
 
-fn read_event(root: str, n: u64) -> Event needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    let text = optional_text("${home(root)}/events/$n.json", 268_435_456)?
-    std.json.decode<Event>(text) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/events/$n.json is missing or cannot be read. The game itself is whole") }
+fn read_event(root: str, n: u64) -> journal.Event needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    try { journal.read_event(root, n)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
 }
 
-fn is_pending(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists("${home(root)}/pending.json")? }
-
-priv fn store(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Ordered)?
+fn answered(root: str, head: journal.Head, key: str) -> Option<journal.Event> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    try { journal.answered(root, head, key)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
 }
 
-fn text_hash_of(there: bool, text: str) -> str { if there { hash_of(std.bytes.of_str(text)) } else { "" } }
+priv fn faults_of(all: Vec<journal.Told>) -> Vec<Fault> { [fault(t.level, t.finding, t.path, t.message) for t in all] }
+
+/// Before any command reads the game: what a stopped one left is put right.
+fn heal(root: str) -> Vec<Fault> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    try { faults_of(journal.heal(root)?) } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+}
+
+/// With the turn of the game: put right what a stopped command left, then learn what
+/// other programs did, so that the journal knows every file.
+fn caught_up(root: str) -> Vec<Fault> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    try {
+        let out = journal.recover(root)?
+        if !journal.is_under(root) { for t in journal.heal_open(root)? { out.push(t.clone()) } }
+        let head = journal.read_head(root)?
+        journal.absorb(root, mut head)?
+        faults_of(out)
+    } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+}
+
+/// Write everything: the game, its names and the journal, or nothing.
+fn commit(game: Game, after: Vec<Page>, move head: journal.Head, e: journal.Event, files: Vec<journal.Piece>, names: str) -> journal.Head needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let writes = [journal.Write { path: p.path.clone(), text: if p.there { .Some(p.text.clone()) } else { .None } } for p in after]
+    try { journal.commit(game.root, move head, e, files, writes, names)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+}
 
 /// What is different between two texts, from the first changed letter to the last.
-fn piece_of(path: str, old: Page, new: Page) -> Piece {
+fn piece_of(path: str, old: Page, new: Page) -> journal.Piece {
     let a = old.text.clone()
     let b = new.text.clone()
     let most = std.num.min(a.len(), b.len())
@@ -88,116 +56,16 @@ fn piece_of(path: str, old: Page, new: Page) -> Piece {
     let was = [t.id.clone() for t in old.things]
     let now = [t.id.clone() for t in new.things]
     let same = was == now
-    Piece {
-        path: path.clone(), before: text_hash_of(old.there, a), after: text_hash_of(new.there, b), at,
+    journal.Piece {
+        path: path.clone(), before: journal.text_hash_of(old.there, a), after: journal.text_hash_of(new.there, b), at,
         old: a[at..a.len() - tail].clone(), new: b[at..b.len() - tail].clone(),
         ids_before: if same { [] } else { was }, ids_after: if same { [] } else { now },
     }
 }
 
-/// The text on the other side of a piece. `back` goes from after to before.
-fn through(p: Piece, text: str, back: bool) -> str fails { Refused } {
-    let (from, to) = if back { (p.new.clone(), p.old.clone()) } else { (p.old.clone(), p.new.clone()) }
-    let end = p.at + from.len()
-    if end > text.len() || !text.is_char_boundary(p.at) || !text.is_char_boundary(end) || text[p.at..end] != from {
-        fail refuse("CONFLICT", "${p.path} is not what the journal expects")
-    }
-    "${text[0..p.at]}$to${text[end..text.len()]}"
-}
-
-/// Finish or take back what a stopped command left. Needs the lock.
-fn recover(root: str) -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    let out = Vec.new<Fault>()
-    if !is_pending(root)? { return out }
-    let dir = home(root)
-    let e = std.json.decode<Event>(optional_text("$dir/pending.json", 268_435_456)?) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/pending.json cannot be read. Look at the game, then delete this file") }
-    if e.n <= read_head(root)?.n {
-        // Only the list of names may be late, and it was already beside it.
-        if std.sys.Fs.exists("$dir/names.next")? { std.sys.Fs.rename("$dir/names.next", "$root/$NAMES")? }
-        std.sys.Fs.remove("$dir/pending.json")?
-        return out
-    }
-    for p in e.files {
-        let path = "$root/${p.path}"
-        let there = std.sys.Fs.exists(path)?
-        let text = optional_text(path, 1_048_576)?
-        let now = text_hash_of(there, text)
-        if now == p.before { continue }
-        if now != p.after {
-            out.push(fault("warning", "INTERRUPTED", p.path, "a change was stopped while it was written, and this file was changed since: look at it"))
-            continue
-        }
-        if p.before.is_empty() { std.sys.Fs.remove(path)? } else { store(path, through(p, text, true)?)? }
-    }
-    if std.sys.Fs.exists("$dir/names.next")? { std.sys.Fs.remove("$dir/names.next")? }
-    std.sys.Fs.remove("$dir/pending.json")?
-    out
-}
-
-priv fn key_path(root: str, key: str) -> str { "${home(root)}/keys/${hash_of(std.bytes.of_str(key))[0..32]}" }
-
-/// The event that already answered this key.
-fn answered(root: str, head: Head, key: str) -> Option<Event> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    if key.is_empty() { return .None }
-    let said = optional_text(key_path(root, key), 32)?.trim()
-    if said.is_empty() { return .None }
-    let n = std.num.parse_u64(said) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/keys: the file of this key cannot be read") }
-    // A change that was stopped leaves its key behind: it does not count.
-    if n == 0 || n > head.n { return .None }
-    let e = read_event(root, n)?
-    if e.key == key { .Some(e) } else { .None }
-}
-
-/// Prepare the folder of the journal. Git never sees it.
-fn open_journal(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = home(root)
-    for name in ["events", "keys"] { std.sys.Fs.make_dir_all("$dir/$name")? }
-    if !std.sys.Fs.exists("$dir/.gitignore")? { std.sys.Fs.write_atomic("$dir/.gitignore", std.bytes.of_str("*\n"))? }
-}
-
-/// Write everything: the game, its names and the journal, or nothing.
-fn commit(game: Game, after: Vec<Page>, move head: Head, e: Event, files: Vec<Piece>, names: str) -> Head needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
-    let dir = home(game.root)
-    // A program that does not know the lock may have written since the reading.
-    for p in files {
-        let path = "${game.root}/${p.path}"
-        if text_hash_of(std.sys.Fs.exists(path)?, optional_text(path, 1_048_576)?) != p.before { fail refuse("CONFLICT", "${p.path} was just changed by another program. Nothing was written: read it again") }
-    }
-    // What a stopped write must take back is what this write does to the disk.
-    let now = e.clone()
-    now.files = files.clone()
-    store("$dir/pending.json", std.json.encode(now))?
-    let marks = game.marks.clone()
-    for p in files {
-        let path = "${game.root}/${p.path}"
-        let left = Vec.new<Mark>()
-        for m in marks { if m.path != p.path { left.push(m.clone()) } }
-        marks = left
-        if p.after.is_empty() { std.sys.Fs.remove(path)?; continue }
-        for page in after {
-            if page.path != p.path { continue }
-            if p.before.is_empty() { std.sys.Fs.make_dir_all("${game.root}/${p.path.split("/")[0]}")? }
-            store(path, page.text)?
-        }
-        marks.push(Mark { path: p.path.clone(), hash: p.after.clone() })
-    }
-    marks_sorted(mut marks)
-    store("$dir/events/${e.n}.json", std.json.encode(e))?
-    if !e.key.is_empty() { store(key_path(game.root, e.key), "${e.n}\n")? }
-    store("$dir/names.next", names)?
-    head.n = e.n
-    head.revision = revision_of(marks)
-    head.files = marks
-    while head.past.len() > DEPTH { head.past = head.past[1..head.past.len()].to_vec() }
-    store("$dir/state.json", std.json.encode(head))?
-    std.sys.Fs.rename("$dir/names.next", "${game.root}/$NAMES")?
-    std.sys.Fs.remove("$dir/pending.json")?
-    head
-}
-
 test "a piece goes there and back, letters with accents whole" {
     for (a, b) in [("été 1", "étè 1"), ("", "abc"), ("aaaa", "aa"), ("x\ny\nz", "x\nz"), ("same", "same"), ("é", "è")] {
         let p = piece_of("a", Page { path: "a", text: a.clone(), there: true, things: [] }, Page { path: "a", text: b.clone(), there: true, things: [] })
-        assert through(p, a, false)? == b && through(p, b, true)? == a
+        assert journal.through(p, a, false)? == b && journal.through(p, b, true)? == a
     }
 }

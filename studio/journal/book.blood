@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What was done to a game, and how to take it back, in `.studio/`:
+//   state.json      the last event, what undo and redo would take, every file
+//   blobs/HASH      a content of a file, before or after an event
+//   open.json       only while a command works on many files: see turn.blood
+//   events/N.json   one event: who asked, what changed, the bytes before and after
+//   keys/HASH       the event that answered a key
+//   pending.json    only during a write
+// Writing state.json is the moment when a change exists. Stopped before, the
+// next command puts the files back; stopped after, it finishes the rest.
+namespace journal
+
+@derive(std.Json)
+pub struct Head {
+    pub n: u64,
+    pub revision: str,
+    pub past: Vec<u64>,
+    pub future: Vec<u64>,
+    pub files: Vec<Mark>,
+    // False in an older journal: `files` then has only those of the revision,
+    // and what they held is not kept.
+    pub whole: bool = false,
+    // The oldest event that is still there, and the bytes of the folder.
+    pub first: u64 = 1,
+    pub bytes: u64 = 0,
+}
+
+/// The part of a file that changed. An empty hash is a file that does not exist.
+@derive(std.Json)
+pub struct Piece { pub path: str, pub before: str, pub after: str, pub at: u64, pub old: str, pub new: str, pub ids_before: Vec<str>, pub ids_after: Vec<str> }
+
+@derive(std.Json)
+pub struct Event {
+    pub schema: u64,
+    pub n: u64,
+    // change, undo, redo; `command` is any other command that wrote, `outside` a
+    // program that does not know this journal,
+    // `stopped` a command that died halfway.
+    pub kind: str,
+    pub key: str,
+    pub request: str,
+    pub drag: str,
+    // For undo and redo: the event taken back or done again.
+    pub of: u64,
+    pub before: str,
+    pub after: str,
+    pub total: u64,
+    pub what: Vec<str>,
+    pub files: Vec<Piece>,
+    // For a game received from Roblox: the lines of its names that left and
+    // came, and the objects to look at again.
+    pub live_before: Vec<str>,
+    pub live_after: Vec<str>,
+    pub touched: Vec<str>,
+    // Journals of schema 1 do not have what follows.
+    pub by: str = "",
+    // In a gesture, the event that this one replaces. The files above then go
+    // from the start of the gesture, not from that event.
+    pub joins: u64 = 0,
+    // Files that another program changed between the event before and this one.
+    pub outside: Vec<str> = [],
+    // What is chosen once it is taken back, and once it is done.
+    pub chosen_before: Vec<str> = [],
+    pub chosen_after: Vec<str> = [],
+    // The operations, as they were written, and what they were for.
+    pub asked: Vec<str> = [],
+    pub why: str = "",
+    // The pieces only name their contents, in blobs/: no lines, no objects.
+    pub whole: bool = false,
+}
+
+priv const DEPTH: u64 = 1000
+
+pub fn empty_head() -> Head { Head { n: 0, revision: "", past: [], future: [], files: [] } }
+
+pub fn read_head(root: str) -> Head needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let text = optional_text("${home(root)}/state.json", 67_108_864)?
+    if text.is_empty() { return empty_head() }
+    std.json.decode<Head>(text) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/state.json cannot be read. The game is whole: delete .studio to start a new journal, without undo") }
+}
+
+pub fn read_event(root: str, n: u64) -> Event needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let text = optional_text("${home(root)}/events/$n.json", 268_435_456)?
+    std.json.decode<Event>(text) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/events/$n.json is missing or cannot be read. The game itself is whole") }
+}
+
+pub fn is_pending(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists("${home(root)}/pending.json")? }
+
+pub fn text_hash_of(there: bool, text: str) -> str { if there { hash_of(std.bytes.of_str(text)) } else { "" } }
+
+/// The text on the other side of a piece. `back` goes from after to before.
+pub fn through(p: Piece, text: str, back: bool) -> str fails { Refused } {
+    let (from, to) = if back { (p.new.clone(), p.old.clone()) } else { (p.old.clone(), p.new.clone()) }
+    let end = p.at + from.len()
+    if end > text.len() || !text.is_char_boundary(p.at) || !text.is_char_boundary(end) || text[p.at..end] != from {
+        fail refuse("CONFLICT", "${p.path} is not what the journal expects")
+    }
+    "${text[0..p.at]}$to${text[end..text.len()]}"
+}
+
+/// Something that was put right, or that is to be looked at.
+pub struct Told { pub level: str, pub finding: str, pub path: str, pub message: str }
+
+fn told(level: str, finding: str, path: str, message: str) -> Told { Told { level: level.clone(), finding: finding.clone(), path: path.clone(), message: message.clone() } }
+
+/// Finish or take back what a stopped command left. Needs the lock.
+pub fn recover(root: str) -> Vec<Told> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let out = Vec.new<Told>()
+    if !is_pending(root)? { return out }
+    let dir = home(root)
+    let e = std.json.decode<Event>(optional_text("$dir/pending.json", 268_435_456)?) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/pending.json cannot be read. Look at the game, then delete this file") }
+    if e.n <= read_head(root)?.n {
+        // Only the list of names may be late, and it was already beside it.
+        if std.sys.Fs.exists("$dir/names.next")? { std.sys.Fs.rename("$dir/names.next", "$root/$NAMES")? }
+        std.sys.Fs.remove("$dir/pending.json")?
+        out.push(told("note", "FINISHED", "", "the last change (event ${e.n}) was stopped just after it was written: it is whole, and undo takes it back"))
+        return out
+    }
+    for p in e.files {
+        let path = "$root/${p.path}"
+        drop_halves("$root/${above(p.path)}", leaf_of(p.path))?
+        let there = std.sys.Fs.exists(path)?
+        let text = optional_text(path, 33_554_432)?
+        let now = text_hash_of(there, text)
+        if now == p.before { continue }
+        if now != p.after {
+            out.push(told("warning", "INTERRUPTED", p.path, "a change was stopped while it was written, and this file was changed since: look at it"))
+            continue
+        }
+        if p.before.is_empty() { std.sys.Fs.remove(path)? } else { store(path, through(p, text, true)?)? }
+    }
+    if std.sys.Fs.exists("$dir/names.next")? { std.sys.Fs.remove("$dir/names.next")? }
+    std.sys.Fs.remove("$dir/pending.json")?
+    if out.is_empty() { out.push(told("note", "TAKEN_BACK", "", "a ${e.kind} was stopped while it was written: the game is again as it was before it")) }
+    out
+}
+
+// What is left of a file that was being written: it never took its name.
+priv fn drop_halves(folder: str, leaf: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? { return }
+    for f in std.sys.Fs.list(folder)? { if (f.kind is .File) && f.name.starts_with(".$leaf.blood-tmp-") { std.sys.Fs.remove("$folder/${f.name}")? } }
+}
+
+priv fn key_path(root: str, key: str) -> str { "${home(root)}/keys/${hash_of(std.bytes.of_str(key))[0..32]}" }
+
+/// The event that already answered this key.
+pub fn answered(root: str, head: Head, key: str) -> Option<Event> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if key.is_empty() { return .None }
+    let said = optional_text(key_path(root, key), 32)?.trim()
+    if said.is_empty() { return .None }
+    let n = std.num.parse_u64(said) catch { _ => fail refuse("JOURNAL_DAMAGED", ".studio/keys: the file of this key cannot be read") }
+    // A change that was stopped leaves its key behind: it does not count.
+    if n == 0 || n > head.n { return .None }
+    let e = read_event(root, n)?
+    if e.key == key { .Some(e) } else { .None }
+}
+
+/// One file as a change leaves it. None: the file goes.
+pub struct Write { pub path: str, pub text: Option<str> }
+
+/// Write everything: the game, its names and the journal, or nothing. `files` is
+/// what the disk goes through, `e.files` what the event takes back.
+pub fn commit(root: str, move head: Head, e: Event, files: Vec<Piece>, writes: Vec<Write>, names: str) -> Head needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let dir = home(root)
+    // A program that does not know the lock may have written since the reading.
+    for p in files {
+        let path = "$root/${p.path}"
+        if text_hash_of(std.sys.Fs.exists(path)?, optional_text(path, 33_554_432)?) != p.before { fail refuse("CONFLICT", "${p.path} was just changed by another program. Nothing was written: read it again") }
+    }
+    // What a stopped write must take back is what this write does to the disk.
+    let now = e.clone()
+    now.files = files.clone()
+    store("$dir/pending.json", std.json.encode(now))?
+    let marks = Map.new<str, str>()
+    for m in head.files { marks.insert(m.path.clone(), m.hash.clone()) }
+    for p in files {
+        let path = "$root/${p.path}"
+        let _ = marks.remove(p.path)
+        if p.after.is_empty() { std.sys.Fs.remove(path)?; continue }
+        for w in writes {
+            if w.path != p.path { continue }
+            let .Some(text) = w.text else { continue }
+            if p.before.is_empty() { std.sys.Fs.make_dir_all("$root/${above(p.path)}")? }
+            store(path, text)?
+            head.bytes += put(root, p.after, std.bytes.of_str(text))?
+        }
+        marks.insert(p.path.clone(), p.after.clone())
+    }
+    let known = hash_of(std.bytes.of_str(names))
+    head.bytes += put(root, known, std.bytes.of_str(names))?
+    marks.insert(NAMES.clone(), known)
+    head.bytes += write_event(root, e)?
+    if !e.key.is_empty() { store(key_path(root, e.key), "${e.n}\n")? }
+    store("$dir/names.next", names)?
+    head.n = e.n
+    head.files = [Mark { path: path.clone(), hash: hash.clone() } for (path, hash) in marks.entries()]
+    sorted(mut head.files)
+    head.revision = revision(head.files)
+    save(root, mut head)?
+    std.sys.Fs.rename("$dir/names.next", "$root/$NAMES")?
+    std.sys.Fs.remove("$dir/pending.json")?
+    head
+}
+
+fn write_event(root: str, e: Event) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(e)
+    store("${home(root)}/events/${e.n}.json", text)?
+    text.len()
+}
+
+/// The moment when what was done exists. Forgets the oldest events when the folder is full.
+fn save(root: str, mut head: Head) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    while head.past.len() > DEPTH { head.past = head.past[1..head.past.len()].to_vec() }
+    let gone = forget(root, mut head)?
+    store("${home(root)}/state.json", std.json.encode(head))?
+    // Only now: a command stopped before this line still has them all.
+    for path in gone { std.sys.Fs.remove("${home(root)}/$path")? }
+}
