@@ -102,7 +102,7 @@ Le robot lit les textes de l'écran, des panneaux et des boutons de la carte (`w
 | Promesse | Ce que fait le robot |
 | --- | --- |
 | `always stat …`, `limit` | regardée à chaque instant par le simulateur, chez le joueur honnête et le tricheur ; une limite dépassée par un cadeau du robot ne compte pas |
-| `price NOM N` | un nouveau joueur paie : exactement N partent ; avec N - 1, rien ; avec N juste, il l'a. Ce qu'un nouveau ne peut pas acheter tout de suite est jugé sur l'achat de la première visite |
+| `price NOM N` | un nouveau joueur paie : exactement N partent ; avec N - 1, rien ; avec N juste, il l'a. Si de l'argent tombe tout seul, l'achat est refait à un autre instant, six fois au plus ; toujours caché, la promesse n'est « pas essayée ». Ce qu'un nouveau ne peut pas acheter tout de suite est jugé sur l'achat de la première visite |
 | `gives NOM N` | la première récolte d'un nouveau joueur, en douze gestes au plus |
 | `lasts NOM N` | de l'achat au retour d'une valeur ou d'un texte à ce qu'il était, à 2,5 s ou un dixième près |
 | `kept` `lost`, avec ou sans `death` | obtenir, partir et revenir (ou mourir), comparer ; pour un article sans valeur visible, les mots de son bouton |
@@ -120,6 +120,14 @@ Mesuré sur trois jeux faits par une fiche : sur 27 nombres de leurs réglages d
 Le robot marche à 16 studs par seconde, saute, tombe, prend une plateforme qui bouge, et passe une porte une fois ouverte. Il ne se téléporte jamais de lui-même. Un objet cliqué doit être à portée. Il ne voit pas les intentions, et ne lit les noms que pour l'ordre d'un parcours.
 
 Un objet transparent n'est cherché qu'après le reste : un vrai joueur ne le voit pas.
+
+**Les formes sont lues comme elles sont** : bloc tourné, rampe, coin, cylindre debout, couché ou penché, boule, virage. Le dessus d'une pièce vient de `scene.top_of`, le même calcul que dans tout le studio.
+
+**Une mer ne brouille plus la carte.** Un sol de plus de 420 studs (mer, désert, plaine) n'est lu que jusqu'à 40 studs autour de ce qu'il porte et des objets à prendre. Un objet qui apparaît plus loin fait relire la carte. Avant, `studio world` en `cour` et en `canyon` donnait des cases de 3,5 et 3,8 studs : ni les murs ni les passages n'y étaient vus.
+
+**Une carte trop large le dit** : au-delà de 630 studs de côté, les cases dépassent un stud et demi, rien n'est alors sûr, et la réponse donne la taille et la limite : « la carte fait 965 studs de côté, et le robot n'est sûr de ses passages que jusqu'à 630 ».
+
+`maps_tests.blood` compare le robot au corps du simulateur (`Humanoid:MoveTo`) sur vingt cartes : quatre de formes, les onze de `studio world`, cinq de `studio tuiles`. Quatre-vingts marches chacune : le corps suit-il le chemin du robot, et s'arrête-t-il toujours à un endroit que le robot connaît ? Zéro écart sur les cartes de formes ; cinq au plus sont permis sur les autres, où l'on en voit quatre au pire. Un saut n'est pas comparé : le simulateur ne saute pas.
 
 ## Deux résultats séparés
 
@@ -161,7 +169,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `clic-loin` `rafale` | grave | payé sans regarder la distance, ou la cadence ; aussi sur plusieurs objets à casser |
 | `paie-un-autre` `vole-un-autre` | grave, moyen | ce que l'un fait paie ou ruine l'autre ; moyen s'il est payé lui aussi |
 | `recompense-doublee` | grave | un objet qui disparaît une fois et paie deux joueurs qui le touchent, ou deux fois le même joueur qui le frappe ; deux joueurs payés pour l'avoir frappé ensemble, c'est permis |
-| `frappe-loin` | grave | un coup qui blesse à 500 studs |
+| `frappe-loin` | grave | un coup qui blesse à 500 studs, entre deux fois quatre secondes où personne ne frappe et où personne n'est blessé |
 | `sauvegarde-partagee` | grave | un inconnu arrive avec le score d'un autre |
 | `expulse` `sans-corps` `mort-sans-retour` | grave | le joueur honnête ne peut pas jouer |
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
@@ -225,7 +233,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `probe.blood` | la sonde Luau : obéit, et dit ce que le jeu change |
 | `live.blood` | la partie ouverte (`docs/PLAY.md`), et la même partie rejouée |
 | `run.blood` | un tour de jeu, et ce qu'il a changé |
-| `ground.blood` `walk.blood` `reach.blood` | la carte, les chemins, ce qui n'est jamais atteint |
+| `ground.blood` `walk.blood` `reach.blood` | la carte, les chemins, ce qui n'est jamais atteint ; `maps_tests.blood` les compare à une vraie marche |
 | `see.blood` | l'écran et la carte, comme un joueur les voit |
 | `play.blood` `promise.blood` | le joueur honnête, et ce que le jeu promet |
 | `route.blood` `fight.blood` | les parcours, puis les combats |
@@ -265,6 +273,7 @@ Hors de portée d'un robot sans yeux, avec l'exemple rencontré :
 
 - Seulement ce que le simulateur sait jouer (`studio/sim/README.md`). Un jeu sans défaut ici reste à essayer dans Roblox Studio.
 - La réduction retire tant qu'elle peut, en 160 essais (50 pour un très grand jeu, une minute environ) : la suite gardée est courte, pas toujours la plus courte possible.
+- Près d'un ennemi qui blesse sans arrêt, un coup venu de trop loin n'est pas jugé. Là où l'argent tombe tout seul pendant la marche, « avec N - 1, rien » n'est pas essayé, et la promesse est dite tenue si N partent.
 - La vue ignore les coins, les maillages et les pièces à moitié transparentes : elle peut laisser passer un objet caché, pas en inventer un. Au-delà de 3000 pièces, elle ne dit rien.
 - `objectif-cache` ne juge que les jeux où l'on gagne par des objets présents dès l'arrivée.
 - `cadeau-repete` se fie aux mots lus (« jour », « daily », « demain »…), `barriere-fermee` à un nom commun entre le mur et l'achat.

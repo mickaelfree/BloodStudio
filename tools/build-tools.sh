@@ -19,6 +19,7 @@ apart=(vm desk clip audio vfx pack proof)
 # A new tool: one word on a line of its own, here. One whose rights the one file cannot take goes in `apart`.
 together+=(
   arret
+  chemins
   code
   comportement
   contenus
@@ -27,21 +28,25 @@ together+=(
   ecrans
   essai
   graphe
+  lien
   lignes
   maillage
   media
+  messages
   poids
   prefab
   regles
   retouches
+  retour
   rig
   sauve
   tables
+  terrain
   tuiles
   veille
 )
 # They read the Roblox key: each keeps a file of its own, as bloodstudio-https does.
-apart+=(compte envoi)
+apart+=(compte enligne envoi)
 # The tools of the repository itself: a package apart, that `studio pack` does not take.
 if [[ -d ../tools/outils ]]; then apart+=(outils); fi
 # A package that other commands also use has its program in a folder `cli`, named NAME_cli.

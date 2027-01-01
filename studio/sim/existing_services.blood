@@ -64,10 +64,21 @@ class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAni
 		table.insert(steps.list, i, link)
 		return link
 	end, IsResimulating = function() return false end,
-	BindToRenderStep = function(self, name, _, fn)
+	-- The lowest priority is called first, then the oldest: https://create.roblox.com/docs/reference/engine/classes/RunService#BindToRenderStep
+	-- Only among the bound functions of this player: what is connected to RenderStepped keeps its place.
+	BindToRenderStep = function(self, name, priority, fn)
 		self:UnbindFromRenderStep(name)
 		here.steps = here.steps or {}
-		here.steps[name] = self.RenderStepped:Connect(fn)
+		local link = self.RenderStepped:Connect(fn)
+		here.steps[name], link.priority = link, tonumber(priority) or 2000
+		local list = link.list
+		for i, other in list do
+			if other.priority and other.ctx and other.ctx.who == here.who and other.priority > link.priority then
+				table.remove(list)
+				table.insert(list, i, link)
+				break
+			end
+		end
 	end,
 	UnbindFromRenderStep = function(_, name)
 		local link = here.steps and here.steps[name]
@@ -383,20 +394,30 @@ local function stored(v, path)
 	if form == "boolean" or form == "nil" then written += 5 return v end
 	if form ~= "table" then error("a data store cannot keep a " .. form .. " (" .. path .. ")") end
 	local out, count = {}, 0
+	-- "Numeric keys are translated into strings if the length of the table is 0":
+	-- https://create.roblox.com/docs/cloud-services/data-stores/versioning-listing-and-caching#serialization
+	local bare = #v == 0
 	for key, item in v do
 		if rawType(key) ~= "string" and rawType(key) ~= "number" then error("a data store cannot keep a table with a " .. typeof(key) .. " key (" .. path .. ")") end
 		count += 1
 		written += rawType(key) == "string" and #key + 4 or 1
-		out[key] = stored(item, path .. "." .. key)
+		out[bare and rawTostring(key) or key] = stored(item, path .. "." .. key)
 	end
 	if #v > 0 and #v ~= count then error("a data store cannot keep a table that mixes a list and names (" .. path .. ")") end
 	return out
 end
-local stores = {}
-realm.stores = stores -- for `past` in existing_live.blood
+realm.down = __cluster and __cluster.down or {}
+-- The same for the memory stores and the trips: a copy, and its length as JSON.
+function realm.stored(v, path)
+	written = 0
+	local out = stored(v, path)
+	return out, written
+end
+local stores = __cluster and __cluster.stores or {}
+realm.stores = stores -- for `past` in existing_live.blood, and `save` in existing_play.blood
 -- Each call goes through here: the play can make the next ones slow or failing.
 local function reach()
-	local data = service("DataStoreService")[1]
+	local data = realm.down
 	if data.slow and data.slow > 0 then pause(data.slow) end
 	if data.fail and data.fail > 0 then
 		data.fail -= 1
@@ -647,7 +668,7 @@ class("HttpService", { props = { HttpEnabled = false }, methods = {
 		return parseJson(v)
 	end,
 	GenerateGUID = function(_, wrap)
-		serial += 1
+		if __cluster then __cluster.serial += 1 serial = __cluster.serial else serial += 1 end
 		local id = string.format("00000000-0000-4000-8000-%012X", serial)
 		return wrap == false and id or "{" .. id .. "}"
 	end,
@@ -798,10 +819,6 @@ class("Chat", { props = { LoadDefaultChat = true, BubbleChatEnabled = false }, e
 class("TextChatService", { props = { ChatVersion = Enum.ChatVersion.TextChatService, CreateDefaultTextChannels = true, CreateDefaultCommands = true }, events = "MessageReceived SendingMessage" })
 class("TextChatCommand", { props = { PrimaryAlias = "", SecondaryAlias = "", Enabled = true, DeliverMessage = false, AutocompleteVisible = true }, events = "Triggered" })
 class("TextChannel", { events = "MessageReceived ShouldDeliverCallback", methods = { DisplaySystemMessage = function(_, value) log("chat " .. rawTostring(value)) end, SendAsync = function(_, value) log("chat " .. rawTostring(value)) end } })
-class("TeleportService", { events = "TeleportInitFailed LocalPlayerArrivedFromTeleport", methods = {
-	Teleport = function(_, id, who) log("teleport " .. (who and who.Name or here and here.who and here.who.Name or "") .. " " .. id) end,
-	TeleportAsync = function(_, id, list) for _, who in list do log("teleport " .. who.Name .. " " .. id) end end,
-	TeleportToPlaceInstance = function(_, id, _, who) log("teleport " .. who.Name .. " " .. id) end, GetLocalPlayerTeleportData = function() return nil end, SetTeleportGui = noop, GetArrivingTeleportGui = function() return nil end } })
 class("GroupService", { methods = { GetGroupsAsync = function() return {} end } })
 class("PolicyService", { methods = { GetPolicyInfoForPlayerAsync = function(self, who)
 	needPlayer(who, "GetPolicyInfoForPlayerAsync")
@@ -828,9 +845,79 @@ class("LocalizationService", { props = { RobloxLocaleId = "en-us", SystemLocaleI
 official.makes.HapticEffect = true
 class("HapticEffect", { props = { Type = Enum.HapticEffectType.UINotification, Looped = false, Position = zero, Radius = 3 }, events = "Ended", methods = { Play = noop, Stop = noop, SetWaveformKeys = noop } })
 local topics = {}
+function realm.message(name, v, sent) if topics[name] then later(0, fire, topics[name], { Data = stored(v, "message"), Sent = sent }) end end
 class("MessagingService", { methods = {
 	SubscribeAsync = function(_, name, fn) topics[name] = topics[name] or signal() return topics[name]:Connect(fn) end,
-	PublishAsync = function(_, name, v) if topics[name] then later(0, fire, topics[name], { Data = stored(v, "message"), Sent = BEGIN + clock }) end end } })
+	PublishAsync = function(_, name, v)
+		if __cluster then __cluster.publish(name, stored(v, "message"), BEGIN + realm.shift + clock) else realm.message(name, v, BEGIN + realm.shift + clock) end
+	end } })
+-- The values that the owner changes online: `config` of a play writes them. A snapshot
+-- stays as it is until Refresh. Without an answer, the last values known, or an error.
+-- https://create.roblox.com/docs/production/configs
+;(function() -- its own function: this block is at the 200 locals of Luau
+local configs = { now = {}, known = nil, trial = {}, off = false, shots = setmetatable({}, { __mode = "k" }), order = 0 }
+local function configOf() local out = table.clone(configs.known or {}) for key, v in configs.trial do out[key] = v end return out end
+local function configTell()
+	if not configs.off and configs.known then configs.known = table.clone(configs.now) end
+	local all = {}
+	for shot in configs.shots do table.insert(all, shot) end
+	table.sort(all, function(a, b) return configs.shots[a] < configs.shots[b] end)
+	for _, shot in all do
+		local fresh, old, other = configOf(), shot[1].config, false
+		for key, v in fresh do if encode(v, 0) ~= encode(old[key], 0) then other = true end end
+		for key in old do if fresh[key] == nil then other = true end end
+		shot[1].props.Outdated = other
+		if other then later(0, emit, shot, "UpdateAvailable") end
+	end
+end
+function realm.config(key, v, how)
+	if how == "off" then configs.off = true return end
+	if how == "on" then configs.off = false else configs.now[key] = v end
+	configTell()
+end
+local function configShot(name)
+	realm.ofServer(name)
+	-- It waits on Roblox too: what the play wrote at the start is there.
+	task.wait(0.1)
+	if not configs.known then
+		if configs.off then error(name .. ": the configuration failed to load") end
+		configs.known = table.clone(configs.now)
+	end
+	local shot = make("ConfigSnapshot")
+	configs.order += 1
+	configs.shots[shot] = configs.order
+	shot[1].config, shot[1].changes = configOf(), {}
+	return shot
+end
+local function configKey(key, name) if rawType(key) ~= "string" then error(name .. " needs the name of a config, got " .. typeof(key)) end end
+class("ConfigService", { methods = {
+	GetConfigAsync = function() return configShot("GetConfigAsync") end,
+	GetConfigForPlayerAsync = function(_, who) needPlayer(who, "GetConfigForPlayerAsync") return configShot("GetConfigForPlayerAsync") end,
+	SetTestingValue = function(_, key, v) realm.ofServer("SetTestingValue") configKey(key, "SetTestingValue") configs.trial[key] = v configTell() end,
+	ClearTestingValue = function(_, key) realm.ofServer("ClearTestingValue") configKey(key, "ClearTestingValue") configs.trial[key] = nil configTell() end,
+} })
+class("ConfigSnapshot", { props = { Outdated = false, Error = Enum.ConfigSnapshotErrorState.None }, events = "UpdateAvailable", methods = {
+	GetValue = function(shot, key)
+		configKey(key, "GetValue")
+		local v = shot[1].config[key]
+		return rawType(v) == "table" and table.clone(v) or v
+	end,
+	GetValueChangedSignal = function(shot, key)
+		configKey(key, "GetValueChangedSignal")
+		shot[1].changes[key] = shot[1].changes[key] or signal()
+		return shot[1].changes[key]
+	end,
+	Refresh = function(shot)
+		local old = shot[1].config
+		shot[1].config = configOf()
+		shot[1].props.Outdated = false
+		for key, event in shot[1].changes do
+			local v = shot[1].config[key]
+			if encode(v, 0) ~= encode(old[key], 0) then later(0, fire, event, v) end
+		end
+	end,
+} })
+end)()
 class("ProximityPromptService", { props = { Enabled = true, MaxPromptsVisible = 16 }, events = "PromptTriggered PromptTriggerEnded PromptShown PromptHidden PromptButtonHoldBegan PromptButtonHoldEnded" })
 class("LogService", { events = "MessageOut", methods = { GetLogHistory = function() return {} end } })
 class("ScriptContext", { events = "Error" })
@@ -841,7 +928,7 @@ local dateMeta = kind("DateTime", {
 	ToUniversalTime = function(d) local c = calendar(d.UnixTimestamp) return { Year = c.year, Month = c.month, Day = c.day, Hour = c.hour, Minute = c.min, Second = c.sec, Millisecond = 0 } end,
 })
 local function dateOf(t) return freeze(setmetatable({ UnixTimestamp = floor(t), UnixTimestampMillis = floor(t * 1000) }, dateMeta)) end
-DateTime = freeze({ now = function() return dateOf(BEGIN + clock) end, fromUnixTimestamp = dateOf, fromUnixTimestampMillis = function(t) return dateOf(t / 1000) end,
+DateTime = freeze({ now = function() return dateOf(BEGIN + realm.shift + clock) end, fromUnixTimestamp = dateOf, fromUnixTimestampMillis = function(t) return dateOf(t / 1000) end,
 	fromUniversalTime = function(y, m, d, h, min, s) return dateOf(epoch({ year = y or 1970, month = m or 1, day = d or 1, hour = h or 0, min = min, sec = s })) end })
 -- Once the tree of the game is read: the services and objects it does not hold.
 function __furnish()
