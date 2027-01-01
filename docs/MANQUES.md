@@ -4,15 +4,19 @@ Le propriétaire a donné 36 vidéos par leurs seuls titres. 20 ont été retrou
 
 ## Ce qui manque le plus maintenant
 
+Revu le soir du 1er janvier 2027, après avoir relancé les 412 lignes de [ETAT-MISSION.md](ETAT-MISSION.md). Les quinze manques du studio, avec leur commande, y sont ; ici, ce qui pèse pour le but : faire un jeu Roblox beaucoup plus vite.
+
 | | Manque | Ce que l'essai a montré | État |
 | --- | --- | --- | --- |
 | 1 | **Une mesure dans le vrai Roblox** | rien n'y a été comparé : marche, chute, coût sur un téléphone et image viennent de notre simulateur | `vrai-roblox`, attend une clé et l'accord du propriétaire |
-| 2 | **Savoir si c'est amusant** | cinq jeux sont dans `games/`, et personne n'y a joué : rythme, difficulté, sons et envie de revenir sont des calculs | aucun outil ne le dira : des joueurs |
-| 3 | Assez de contenu, avec de vrais chiffres | le studio dit quoi ajouter et lit maintenant le vrai jeu, réglages, cartes et parties ; l'exemple tient 2 h 22 au lieu de 3 minutes. Mais ses attentes viennent de son modèle, pas de jeux qui marchent | les chiffres, à chercher |
-| 4 | Ce qu'un jeu coûte à fabriquer | la mission demande cinq jeux à moins de 20 000 tokens et 80/100, faits par des sessions neuves : jamais mesuré depuis les fiches neuves | `mesure-mission` |
-| 5 | Le beau, sans œil humain | le studio compte ce qui clignote, ce qui est illisible, ce qui est vide ; pas ce qui est laid | à chercher : des défauts qu'un programme peut compter |
-| 6 | Un robot qui trouve plus | deux défauts plantés sur trois manqués dans un jeu neuf | `robot-vite`, en cours ; les méthodes, à chercher |
-| 7 | Boss, donjon et étages depuis une fiche | les kits existent et sont prouvés ; il faut encore les ajouter et les régler à la main | `fiches-grandes`, après `genre-tir` |
+| 2 | **Savoir si c'est amusant** | des jeux sont dans `games/`, et personne n'y a joué : rythme, difficulté, sons et envie de revenir sont des calculs | aucun outil ne le dira : des joueurs |
+| 3 | **L'idée qui perd ce qui la rend différente** | « en deux ventes, une pioche qui change la façon de jouer, un filon rare » donne une mine juste, à 89 sur 100, sans marchand, sans filon rare, sans pioche spéciale. La fiche sait dire les trois | libre, premier des quinze |
+| 4 | Ce qu'un jeu coûte à fabriquer | la mission demande cinq jeux à moins de 20 000 tokens et 80/100, faits par des sessions neuves | `mesure-mission`, en cours |
+| 5 | Des réponses qui changent quand la machine est occupée | un défaut grave devient « à regarder », une note prend 15 secondes ou 6 minutes | `balance-stable` pour `balance` ; libre pour le robot |
+| 6 | Assez de contenu, avec de vrais chiffres | le studio dit quoi ajouter ; ses attentes viennent de son modèle, pas de jeux qui marchent | les chiffres, à chercher |
+| 7 | Un robot qui joue comme un joueur | il voit maintenant une vente morte, une monnaie que rien ne donne, un argent doublé ou effacé. Mais dans un jeu à sac il n'achète rien sans argent offert, et ne voit pas un objet caché ou enterré | libre |
+| 8 | Le beau, sans œil humain | le studio compte ce qui clignote, ce qui est illisible, ce qui est vide ; pas ce qui est laid | à chercher : des défauts qu'un programme peut compter |
+| 9 | Boss, donjon et étages depuis une fiche | les kits existent et sont prouvés ; il faut encore les ajouter et les régler à la main | écrit sur `fiches-grandes`, à réunir |
 
 ## Comblé depuis
 
@@ -37,6 +41,12 @@ Le propriétaire a donné 36 vidéos par leurs seuls titres. 20 ont été retrou
 | Des miniatures | une carte vide, sans joueur | une icône et quatre moments des parties, refusés s'ils sont illisibles en petit (`studio vitrine`) |
 | Ce qui fait venir et revenir | ni codes, ni amis, ni classement entre serveurs | `codes`, `classement` |
 | Une mine qu'on creuse | rien ne se creusait | 100 × 100 × 200 blocs, 2 249 pièces après mille blocs (`creuser`) |
+| Un joueur enfermé, un argent doublé ou effacé au retour | 80 à 86 sur 100, et validé | 56 à 70, ou refusé par `plan verifie` : « départ fermé », « Or est donné une seconde fois à chaque retour » |
+| Un jeu à sac bien noté | la visite ne vendait jamais : 12 points « pas essayés » | elle revient chez le marchand : 75 devient 87, et la sauvegarde est essayée |
+| Arrêter une commande | dix programmes continuaient derrière | TERM, INT et KILL : 0 trois secondes après |
+| Un style coupé en plein travail | un jeu cassé, et la reprise disait « ok » | le jeu est intact, ou `studio undo JEU --arret` le rend, même empreinte |
+| Un reçu Robux payé deux fois | jamais vu, et jamais redemandé | redemandé au retour, et « recu-repaye » est un grave |
+| Une variante qui renomme tout | un filon rare gardait son ancien nom | il prend le nom donné |
 | Garder un jeu en ligne | un article renommé était perdu | `avant ANCIEN NOM` dans la fiche, annonces, mise à l'écart, changement de version (`direct`) |
 | Des scènes dans le jeu | une ligne de texte | caméra, acteurs, texte, passer (`cinematique`) |
 | Les attaques | six | douze, et une nouvelle depuis une fiche courte (`studio vfx JEU fiche`) |
@@ -47,6 +57,6 @@ Démentis : « la première minute n'est pas regardée » (`note-exigeante` le f
 
 ## Déjà là, ou en cours
 
-Relier une IA (116 outils, deux fois moins de texte lu qu'avant), mémoire d'un jeu, interfaces sur six appareils, huit styles, matières, fabrication de sons, animations d'un corps, cartes prouvées à pied, sauvegarde avec verrou, combat vérifié par le serveur pour les attaques et les ennemis, mesures et comparaison de versions, tir et armes (`kit-tir`, `armurerie`), jeu de minage simple.
+Relier une IA (139 outils, deux fois moins de texte lu qu'avant), mémoire d'un jeu, interfaces sur six appareils, huit styles, matières, fabrication de sons, animations d'un corps, cartes prouvées à pied, sauvegarde avec verrou, combat vérifié par le serveur pour les attaques et les ennemis, mesures et comparaison de versions, tir et armes (`kit-tir`, `armurerie`), jeu de minage simple.
 
 La recherche suivante est demandée par `docs/PROMPT-RECHERCHE.md`.

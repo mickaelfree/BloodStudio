@@ -33,7 +33,7 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 | Aujourd'hui | Sert à | Suite |
 | --- | --- | --- |
 | VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans l'ancienne fenêtre ; `studio desk` la prend toujours en premier |
-| curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
+| curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=$PWD/build/bloodstudio-https` (chemin complet) prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
 | Node (`agents/`) | ancien serveur ; 35 de ses 40 outils sont prouvés en Blood (`studio/mcp/README.md`) | à retirer après `rojo-blood` |
 | GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait tout ce que celle-ci faisait : [le tableau geste par geste](../studio/desk/README.md#ancienne-et-nouvelle-fenêtre) |
