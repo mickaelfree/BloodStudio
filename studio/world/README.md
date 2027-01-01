@@ -46,7 +46,7 @@ build/studio world sol.world games/JEU            # la même carte, depuis l'ima
 
 Chaque mot est expliqué par `studio world` seul. Toutes les erreurs sont dites d'un coup, avec leur ligne et une ligne juste. Exemples : `exemples/`.
 
-## Onze formes
+## Douze formes
 
 | `forme` | Ce qui la fait reconnaître | Exemple |
 | --- | --- | --- |
@@ -58,10 +58,19 @@ Chaque mot est expliqué par `studio world` seul. Toutes les erreurs sont dites 
 | `grotte` | trois étages sous une voûte, des galeries l'une sur l'autre, cristaux | `grotte` |
 | `banquise` | plaques de glace, chenaux, icebergs | `banquise` |
 | `cour` | arène : cours et arcades par carrés de 48 studs, escaliers, terrasses reliées par des galeries de bois ; sable rosé, bleu-vert là où aller, bois brun | `cour` |
+| `tour` | une route en spirale autour d'une tour de pierre ; les lieux montent dans l'ordre de la fiche, le dernier est au sommet | `tour` |
 
 `exemples/lune.world` montre une palette tenue (`teinte`, `decor`, `ambiance monde reve`) autour d'un seul repère géant.
 
 Vingt et un grands repères se posent par leur nom (`modele Temple`) ; le lieu s'agrandit s'il le faut. Au bord des chemins, une lanterne, un cairn, un fanion, un réverbère ou une borne, selon la forme.
+
+## Ce qui tourne
+
+Ces trois mots écrivent des blocs à tout angle (`angle RX RY 0` dans le `.scene`) ; sans eux, une carte garde ses octets.
+
+- **`courbes`** : routes et ponts suivent une ligne lissée, les rives de la rivière sont droites le long de l'eau, et `barriere` est un rempart rond. Le chemin est d'abord cherché sur la grille, puis lissé ; le sol descend dessous pour qu'aucun carré ne perce. Refusé pour `ville` et `cour`, dont les rues sont droites. Exemple : `piste`.
+- **`forme tour`** (240 studs au moins) : `depart` dit le côté de l'entrée, `relief` la hauteur (24 à 90 studs), la taille le nombre de tours. Un grand repère ne tient qu'au sommet. Ni rivière, ni barrière.
+- **`parcours Depart Sommet`** : des blocs `Saut` d'un lieu à l'autre, jamais en ligne droite, autour de la tour quand il y en a une. De 3 à 60 blocs, onze studs de milieu à milieu, quatre de haut au plus, un plus large tous les cinq. Il est prouvé deux fois : ses blocs seuls mènent d'un lieu à l'autre en sautant et pas à pied ; et sur la carte entière, on se tient sur chacun. `parcours` donne le nombre de sauts, le plus long et le plus haut. Pas vers un lieu à `barriere`, pas sous une voûte.
 
 ## Ce qui est écrit dans le jeu
 
@@ -85,16 +94,17 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 - `teinte foret 6FC052 84D062 7A5236` : sol, taches et terre d'un biome ; `teinte chemin CFA36C`, aussi `plage` et `mer`. Ce sont `ground patch deep` et `path` d'un `Spot` de `studio/theme`. Le terrain lisse garde ses propres couleurs.
 - `decor MODELE BIOME DENSITE` pose n'importe quel modèle de `models/` avec les mêmes règles ; sa taille est lue dans son `.scene`. Un `.sculta` est posé aussi, mais sa taille est supposée (3 studs de pied) et il n'entre pas dans la preuve.
 - Le rond d'un lieu (son rayon) est plat et sans décor : il est à celui qui le remplit.
+- `modele NOM` avec un modèle du jeu : son Y 0 est posé sur le sol du lieu, et le lieu s'agrandit jusqu'à tenir ses pieds et laisser son milieu libre. Un grand repère repeint garde sa place et compte toujours dans `reperes`.
 
 ## La preuve
 
 Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 
-- **Trajets** : du départ à chaque lieu, à pied, sans sauter (un stud au plus par pas).
+- **Trajets** : du départ à chaque lieu, à pied, sans sauter (un stud au plus par pas), pour un corps entier de deux studs : le même sol que `studio robot`, comparé endroit par endroit par `walk_tests.blood`.
 - **Sol accessible** : avec les limites de `studio robot` (saut de 6,4 studs), toute la terre est atteinte. On peut aussi repartir de partout.
-- **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exception voulue : les `Ilot`, posés loin pour être vus.
+- **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exceptions voulues : les `Ilot`, posés loin pour être vus, et les `Saut` d'un parcours.
 - **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
-- **Faces confondues** (`faces_confondues`) : deux blocs qui montrent une face dans le même plan clignotent. Le studio en écarte une de quelques centièmes ; une épreuve relit les fichiers écrits et n'en trouve aucune. Les modèles du jeu ne sont pas retouchés : ce qui reste vient d'eux.
+- **Faces confondues** (`faces_confondues`) : deux blocs qui montrent une face dans le même plan clignotent. Le studio en écarte une de quelques centièmes ; une épreuve relit les fichiers écrits et n'en trouve aucune. Les blocs tournés sont comptés aussi, comme le robot les voit. Les modèles du jeu ne sont pas retouchés : ce qui reste vient d'eux.
 - **Endroit** : si une terre n'est pas atteinte, `pas_atteint` donne sa place.
 - **Poids** : nombre de blocs, le plus grand nombre dans un carré de 64 studs, décors pour 1 000 studs carrés.
 
@@ -139,7 +149,10 @@ Limites : le terrain lisse reste un fichier à part (`--terrain`), le jeu reçoi
 | `blocks.blood` | de la grille aux blocs |
 | `decor.blood` | modèles, points de vue, place des décors |
 | `check.blood` | la preuve |
-| `walk.blood` | où un corps peut aller : les règles de `studio/robot/ground.blood`, comparées point par point par une épreuve |
+| `body.blood` | où un corps de deux studs peut aller, sur des blocs à tout angle : les règles de `studio/robot/ground.blood`, qu'une épreuve veut égales |
+| `walk.blood` | la même chose pour un corps très mince : ce qu'il ne passe pas, personne ne le passe ; sert aux barrières |
+| `turn.blood` `curves.blood` | un bloc à tout angle ; routes, ponts, rives et remparts qui tournent |
+| `tower.blood` `leaps.blood` | la tour et sa spirale ; les parcours à sauter |
 | `reach.blood` `bars.blood` | ce qu'un saut, une course et un véhicule franchissent ; les murs et leurs portes |
 | `court.blood` | la cour à arcades et ses mesures de combat |
 | `sketch.blood` | les trois plans et la planche des éléments |
