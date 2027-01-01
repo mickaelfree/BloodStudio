@@ -1,19 +1,20 @@
-# Skeletons and animation
+# Des corps avec des os, en fichier GLB
 
-ScultaBlood can bind a mesh to a skeleton, paint skin weights, author clips, keep that skeleton through three LODs, and export animated glTF 2.0.
+Pour un corps de joueur Roblox, prends plutôt [ANIMATIONS](ANIMATIONS.md). Ici : un corps à quatre pattes, une machine à jambes, ou un corps à emporter dans un autre logiciel.
+
+[Sommaire](../README.md#toutes-les-pages)
 
 ```sh
-python3 tools/build_sculta.py
-build/sculta-blood rig biped --json --lods --out biped.glb --preview walk.png --clip walk
-build/sculta-blood rig quadruped --json --out quadruped.glb
-build/sculta-blood rig walker --json --out walker.glb
+build/sculta-blood rig biped --json --lods --out build/biped.glb --preview build/walk.png --clip walk
+build/sculta-blood rig quadruped --json --out build/quadruped.glb
+build/sculta-blood rig walker --json --out build/walker.glb
 build/sculta-blood weights biped --json --override "0 head 1"
-build/sculta-blood animate walker --clip grab --time 0.5 --preview grab.png
+build/sculta-blood animate walker --clip grab --time 0.5 --preview build/grab.png
 ```
 
-Built-in templates are `biped`, `quadruped` and `walker` (a large four-leg walker). Each template ships a simple original block figure, a named bone hierarchy, bind pose, automatic inverse-distance weights with four influences, and procedural clips: `walk`, `run`, `jump`, `fall`, `grab` (climb onto a vehicle) and `down` (knocked down). Attachment points cover weapons, effects and mount sockets.
+Trois corps : `biped`, `quadruped` et `walker`, une grande machine à quatre jambes. Chacun a ses os, ses poids et six mouvements : `walk`, `run`, `jump`, `fall`, `grab` (monter sur un véhicule) et `down` (à terre). `--lods` écrit trois niveaux de détail sur le même squelette.
 
-A `.rig` document can declare the same data:
+Le même corps en texte, dans un fichier `.rig` :
 
 ```
 kind biped
@@ -25,10 +26,6 @@ clip walk
 clip grab
 ```
 
-`override VERTEX BONE WEIGHT` replaces the automatic influences of one vertex. `--lods` writes three meshes that share the skeleton. The GLB contains `skins`, joint nodes, inverse-bind matrices, `JOINTS_0` / `WEIGHTS_0`, animation samplers and clips. Validate with the Khronos validator:
+`override POINT OS POIDS` remplace le calcul pour un point de la surface.
 
-```sh
-node tools/validate_gltf.mjs biped.glb
-```
-
-The same operations are available from the Agents CLI and MCP tools `sculta_rig`, `sculta_weights` and `sculta_animate`. Nothing is uploaded.
+`node tools/validate_gltf.mjs build/biped.glb` demande un avis au validateur officiel. S'il n'est pas installé, la réponse est `"skipped":true` : rien n'a été vérifié.
