@@ -32,7 +32,25 @@ Une fonction de la bibliothèque gardée dans une variable (`local rawType = typ
 
 Essayé et laissé : réunir `x * y + z` en une instruction, sortir tous les cas rares dans une fonction, copier les nombres en deux parties, suivre la chaîne d'une table hors de la boucle, `--opt 3`. Rien de mesurable, ou plus lent.
 
-Réglages du compilateur, mesurés et non branchés : `--lto thin` gagne 1,7 %, un profil (`--pgo`) 4,3 %. Le profil demande `libclang-rt-18-dev` et `llvm-profdata`.
+## Le profil
+
+`bash tools/build-tools.sh vm` construit avec `vm.profdata`, gardé dans le dépôt : les chemins que prennent toutes les parties des onze jeux de `tests/game`. La même source donne le même programme, dans n'importe quel dossier. Cela coûte 2 s de plus, sans rien installer. Un compilateur qui ne lit pas le profil (il est fait pour Clang 18) construit sans, et le dit.
+
+Une fonction changée depuis est construite sans lui, donc plus lente. `blood test vm -k profile` échoue quand c'est la boucle de `run`. Le refaire prend une demi-minute, avec `make game-tools` fait et le paquet `libclang-rt-18-dev` :
+
+```sh
+cd studio && BLOODSTUDIO_PROFILE=write blood test vm -k profile --show-output
+```
+
+Refait, le fichier change un peu : la machine regarde l'horloge pendant qu'elle compte. Essayé et laissé : `--lto thin`, avec ou sans profil, et `--opt 3` avec profil, pas plus rapides ; apprendre aussi sur les kits, rien de sûr.
+
+## La machine du studio
+
+`STUDIO_LUAU=officielle` rend l'ancienne aux commandes du studio, une fois `studio/vm/bascule` passé. Ce petit programme ne récrit que le choix de la machine, dans dix fichiers, quoi qu'on ait changé autour. Si un seul n'a plus la forme attendue, il n'écrit rien. À supprimer une fois la bascule faite :
+
+```sh
+cd studio/vm/bascule && blood run bascule.main -- ../../.. --write
+```
 
 ## Combien coûte un script
 
@@ -45,6 +63,7 @@ Le fichier est du texte, des champs entre des tabulations : le nombre d'images, 
 - **propre** : ce que la fonction fait elle-même. **appelées** : les fonctions du jeu qu'elle appelle. **simulateur** : le moteur de Roblox écrit en Luau ici ; dans Roblox c'est du C++, ce nombre ne dit donc rien du vrai jeu.
 - Une image dure un trentième de seconde de la partie. Son coût est propre + appelées. Le démarrage (avant la première image, et elle) est à part. L'image du milieu est prise parmi celles où la fonction travaille.
 - Une fonction lancée par `task.spawn` ou un signal est comptée seule, pas chez celle qui la lance.
+- Le compteur de tours que `studio/sim` met dans chaque boucle d'un script, pour arrêter celle qui n'a pas de fin, n'est pas compté au jeu : Roblox n'en a pas.
 - Un appel de la bibliothèque (`table.sort`, `string.rep`) compte pour une instruction, même s'il est long.
 - Une partie que l'horloge arrête, ou un jeu en mémoire qui échoue, n'a pas de compte : le fichier est vide.
 - Les noms viennent du Luau : `M.run`, `dehors > dedans`, `x:Connect(…)`. Une comparaison suit le script et le nom, pas la ligne. Comparer deux comptes de la même version de la machine : changer `COUNT_HEAD` quand le compilateur change.
@@ -97,18 +116,20 @@ Voulu différent de Luau seul, et pareil dans l'officielle de ce dépôt :
 
 ## Preuve
 
-`cd studio && blood test vm` compare les deux machines sur des programmes tirés au hasard avec graine, sur les jeux de `tests/sim`, sur chaque kit, sur les tricheurs de `kits/tests`, sur les jeux de `games/` et de `tests/game`, et sur `ux`, `robot`, `ui --film` et `vfx`, images comprises. Plus de graines : `blood test vm -k random --release --engine native --seeds 0:100`. Sans la machine officielle, ces tests écrivent `SKIPPED` : ce n'est pas une réussite. `syntax_tests` n'en a pas besoin.
+`cd studio && blood test vm` compare les deux machines sur des programmes tirés au hasard avec graine, sur les jeux de `tests/sim`, sur chaque kit, sur les tricheurs de `kits/tests`, sur les jeux de `games/` et de `tests/game`, et sur `ux`, `robot`, `ui --film`, `vfx`, `note`, `balance --compare`, `film` et `replay`, images et films compris. Plus de graines : `blood test vm -k random --release --engine native --seeds 0:100`. Sans la machine officielle, ces tests écrivent `SKIPPED` : ce n'est pas une réussite. `syntax_tests` n'en a pas besoin.
 
-Les deux temps s'affichent avec `--show-output`. Au 1er janvier 2027, la plus longue partie de chacun de 24 jeux (18 de `kits/tests`, 6 de `tests/game`), un seul cœur, le meilleur de trois essais, temps de processeur :
+Chaque côté est une copie du studio qui n'a qu'une machine, sous les deux noms : la comparaison tient quelle que soit celle que le studio prend d'abord, et l'épreuve vérifie qui répond. Seul `--count`, que l'officielle n'a pas, vient d'ici des deux côtés. Faute remise exprès, une multiplication fausse d'un millionième : les témoins tombent, `vfx` compris, que les anciens laissaient passer une fois la bascule faite. `note`, `robot` et `ux` disent peu de chose d'une partie : il leur faut une faute de 5 %.
 
-| | Officielle | Ici | Écart |
+Les deux temps s'affichent avec `--show-output`. Au 1er janvier 2027, la plus longue partie de 18 jeux de `kits/tests`, que le profil n'a pas vus, un seul cœur, temps de processeur, le meilleur de cinq essais (de deux pour les quatre plus longues) :
+
+| | 14 parties | 4 longues | En tout |
 | --- | --- | --- | --- |
-| Avant | 6,8 s | 7,8 s | 14 % |
-| Maintenant | 6,5 s | 6,8 s | 5 % |
-| Avec `--lto thin` | 6,6 s | 6,8 s | 2,9 % |
-| Avec un profil | 6,6 s | 6,6 s | 0,2 % |
+| Officielle | 3,26 s | 7,25 s | |
+| Sans profil | 3,51 s | 7,78 s | 7,4 % de plus |
+| Avec `--lto thin` | 3,48 s | pas mesuré | 6,6 % de plus sur les 14 |
+| Avec le profil, comme construite | 3,30 s | 7,20 s | autant |
 
-Sur ce seul travail, elle n'est donc pas encore aussi rapide que l'officielle. Sur les commandes entières, l'écart disparaît dans le bruit : `studio robot` sur ArenaQuest prend 21 à 22 s avec l'une comme avec l'autre, les kits 5,2 s avec l'officielle et 4,9 s ici. Lire un programme prend ici un peu moins de temps.
+Quand d'autres programmes occupent les cœurs, l'écart mesuré avec le profil va de 1 à 6,5 %, et de 7 à 11 % sans lui. Sur les commandes entières, il se perd dans le bruit.
 
 Deux cents coroutines peuvent attendre l'une dans l'autre : dans la version de mise au point, `run` prend 28 Kio de pile à chaque fois, sur 8 Mio. L'agrandir arrête `blood test vm`.
 
