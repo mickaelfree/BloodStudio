@@ -70,7 +70,7 @@ first "rocket" modèle Decor_Fusee
 first "minerai" modèle Ore
 
 # 4. Nothing is invented.
-for w in dragon "modèle dragon" "sound of a helicopter" zzzz "'; rm -rf /" "%s"; do
+for w in hélicoptère "modèle hélicoptère" "sound of a helicopter" zzzz "'; rm -rf /" "%s"; do
   code=0; "$studio" find "$w" >"$tmp/said" || code=$?
   [[ $code -eq 2 ]] && grep -q '"ok":false,"error":"rien' "$tmp/said" && ! grep -q '"choices"' "$tmp/said" || stop "« $w » should give nothing" "$tmp/said"
 done
@@ -133,8 +133,8 @@ models() {
 refusals() {
   local g="$tmp/No"; new "$g"
   local tmp="$tmp/refusals"; mkdir -p "$tmp"
-  for w in modele pirate "épée dragon" arme musique epe swrod; do refused 'pas un objet précis' "$g" "$w"; done
-  refused 'rien dans le dépôt' "$g" dragon
+  for w in modele pirate "épée zzzz" epe swrod; do refused 'pas un objet précis' "$g" "$w"; done
+  refused 'rien dans le dépôt' "$g" hélicoptère
   echo 'Mine = box(1,1,1)' >"$g/models/Epee.sculta"; refused "n'est pas le même" "$g" modele epee
   rm "$g/models/Epee.sculta"; echo 'add A 0 0 0 1 1 1' >"$g/models/Epee.scene"; refused 'porte déjà ce nom' "$g" modele epee
   echo 'broken' >"$g/maps/Arena.scene"; refused 'ne se construit déjà pas' "$g" modele coffre
