@@ -2,6 +2,7 @@
 
 ```sh
 build/studio plan idee.txt build/plan            # des fiches et des tâches ; rien n'est lancé
+build/studio plan mots idee.txt build/plan/fiches/NOM.fiche   # les mots de l'idée qu'une fiche garde, sans faire le jeu
 build/studio plan usine build/usine build/plan   # fait, joue et juge tous les jeux de ces fiches
 build/studio plan verifie games/NOM --plan build/plan   # est-ce fini, et est-ce le jeu demandé ?
 ```
@@ -50,6 +51,8 @@ Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jam
 - Pas fini : moins de la moitié des mots gardés ; ou une fiche recopiée alors qu'il manque des mots que personne d'autre ne fera.
 - Sans tâche à lire, les deux sont `null` et `mieux` le dit.
 
+Il manque encore des mots après une tentative : `mieux` les cite et le jeu passe. L'agent dit alors pourquoi ils n'ont pas de place.
+
 Un mot gardé veut dire que son nom est dans le jeu, pas que le jeu est drôle ni qu'on y fait le geste.
 
 ## L'usine
@@ -94,6 +97,18 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 - Une idée en anglais est lue par mots seulement : le rôle des choses n'est suivi qu'en français.
 - Les jeux d'un palier portent d'autres noms mais viennent des mêmes fiches.
 - L'essai avec de petits modèles est prêt, pas fait : [essai/README.md](essai/README.md).
+
+## Vingt idées que personne n'avait prévues
+
+`essai/vingt.txt` : vingt idées écrites par un agent qui n'a ouvert aucun fichier du dépôt. Les deux plans sont jugés par la même commande, `plan mots`.
+
+| | Mots gardés | Mots perdus et dits | Idées sous la moitié | Noms de jeu différents |
+| --- | --- | --- | --- | --- |
+| avant (`c3eab85`) | 22 sur 157, 14 % | 5 phrases, pour 135 mots | 19 | 8 |
+| à l'aveugle (`4aa3dca`), avant d'avoir lu une idée | 99 sur 157, 63 % | 58 sur 58 | 3 | 20 |
+| après les avoir lues | 90 sur 150, 60 % | 60 sur 60 | 4 | 20 |
+
+La ligne à l'aveugle est la seule mesure indépendante. La dernière est plus basse : neuf mots étaient « gardés » par des noms absurdes (`objet Vite`, `zone Limité`). Les vingt jeux ont de 90 à 92 sur 100, comme les cinq demandes figées. Une autre mesure demande vingt autres idées.
 
 ## Fichiers
 
