@@ -16,7 +16,7 @@ Ce que la réponse dit : la part du sol atteinte depuis l'arrivée, ce qui n'est
 
 Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a faits (`Wall_NOM`). Une porte ouverte quand le jeu commence reste une porte.
 
-`chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1 stud tout seul quand la carte est trop grande et que rien n'est écrit), `carreau` (côté du plus grand polygone).
+`chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1, puis 2 tout seul quand la carte est trop grande et que rien n'est écrit), `carreau` (côté du plus grand polygone).
 
 ## Comment
 
@@ -34,9 +34,9 @@ Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a fa
 | `ForgeDesAbysses` | 1 799 | 150 Ko | 2,9 s |
 | `GlisseAurore` (2 000 studs) | 2 916 | 450 Ko | 7 s |
 | `studio world`, île de 400 studs, 6 132 blocs | 2 158 | 925 Ko | 5,5 s, 136 Mo |
-| la même en vallée | 2 231 | 953 Ko | 6,3 s, 136 Mo |
-| plaine de 480 studs, cellules de 1 stud | 2 361 | 980 Ko | 16 s, 170 Mo |
-| grotte de 400 studs, cellules de 1 stud | 2 854 | 1 156 Ko | 15 s, 183 Mo |
+| la même en vallée | 2 231 | 953 Ko | 5,8 s, 139 Mo |
+| plaine de 480 studs | 2 764 | 1 418 Ko | 6,6 s, 169 Mo |
+| grotte de 400 studs, cellules de 1 stud | 2 854 | 1 156 Ko | 11 s, 189 Mo |
 
 ## Recast et Detour, ligne par ligne
 
@@ -62,7 +62,7 @@ Lus à `b4acaf06` (zlib) ; `field.blood` et `mesh.blood` en sont adaptés, leurs
 
 ## Limites
 
-- Plus de 8 400 polygones, ou plus de 1,5 million de signes, même avec des cellules de 1 stud : refusé, avec quoi écrire dans `chemins.txt`.
+- Plus de 8 400 polygones, ou plus de 1,5 million de signes, même avec des cellules de 2 studs : refusé, avec quoi écrire dans `chemins.txt`.
 - Un jeu reçu (`src/`) est lu sans être lancé.
 - Une grande carte a de plus grands polygones, et quelques détours : avec des carreaux de 32 studs, 2 % de trop en moyenne sur les vingt cartes, et une fois sur 380 un trajet de 13 studs en fait 50. `carreau 16` dans `chemins.txt` les raccourcit.
 - Un passage est sûr à partir de 3 studs. De 2 à 2,9, il est le plus souvent refusé, selon sa place sur la grille.
