@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The versions of a game that `join` puts together: a folder read in memory, a
+// copy made for one person with the game as it was, or a branch of Git.
+namespace git
+
+/// Where a copy comes from. In `.studio/copy.json` of the copy; the game of that
+/// moment is beside it, in `.studio/base/`.
+@derive(std.Json)
+pub struct Origin { from: str, by: str = "", task: str = "", paths: Vec<str> = [] }
+
+/// One of those who worked: the game that they started from and the one they made.
+pub struct Source { name: str, by: str, task: str, paths: Vec<str>, dir: str, base: Map<str, Vec<u8>>, now: Map<str, Vec<u8>> }
+
+// What tools make, what is only for this machine, and the names of the objects:
+// `studio change` finds them again.
+priv fn kept_out(name: str, top: bool) -> bool { (name.starts_with(".") && name != ".gitignore") || (top && name is "build" | "studio.ids") }
+
+priv fn read_into(dir: str, inside: str, mut out: Map<str, Vec<u8>>) needs { std.sys.Fs } fails { Stop } {
+    for e in entries(if inside.is_empty() { dir } else { "$dir/$inside" })? {
+        if kept_out(e.name, inside.is_empty()) { continue }
+        let path = if inside.is_empty() { e.name.clone() } else { "$inside/${e.name}" }
+        match e.kind {
+            .Dir => read_into(dir, path, mut out)?,
+            .File => out.insert(path.clone(), bytes_of("$dir/$path")?),
+            _ => fail stop("not_covered", "$dir/$path est un lien : les liens sont refusés."),
+        }
+    }
+}
+
+fn read_game(dir: str) -> Map<str, Vec<u8>> needs { std.sys.Fs } fails { Stop } {
+    let out = Map.new<str, Vec<u8>>()
+    read_into(dir, "", mut out)?
+    out
+}
+
+fn write_game(dir: str, files: Map<str, Vec<u8>>) needs { std.sys.Fs } fails { Stop } {
+    for path in files.keys_view() {
+        let to = "$dir/$path"
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(to) ?? dir)?
+            std.sys.Fs.write(to, files.lookup(path) ?? [])?
+        } catch { e => fail disk(e) }
+    }
+}
+
+fn sorted_keys(f: Map<str, Vec<u8>>) -> Vec<str> { let out = [k.clone() for k in f.keys_view()]; out.sort(); out }
+
+fn origin_of(dir: str) -> Option<Origin> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/.studio/copy.json") catch { _ => return .None }
+    let o = try std.json.decode<Origin>(text)
+    match o { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+priv fn whole(dir: str) -> str needs { std.sys.Fs } fails { Stop } { std.sys.Fs.resolve(dir) catch { e => fail disk(e) } }
+
+/// The game as `by` starts from it. The new one is there in one step, or not at all.
+pub fn copy_game(at: str, to: str, o: Origin) -> str needs { std.sys.Fs, std.sys.Clock } fails { Stop } {
+    jeu_sur(at)?
+    nom_sur(o.by)?
+    if there(to)? { fail stop("bad_ask", "$to existe déjà.") }
+    let here = whole(at)?
+    let above = std.path.parent(to) ?? ""
+    if above.is_empty() { above = "." }
+    std.sys.Fs.make_dir_all(above) catch { e => fail disk(e) }
+    if "${whole(above)?}/".starts_with("$here/") { fail stop("bad_ask", "$to est dans le jeu : choisir un dossier à côté.") }
+    let making = "$to.making"
+    if there(making)? { std.sys.Fs.remove_tree(making) catch { e => fail disk(e) } }
+    // Nobody writes while it is read, so that the copy is one moment of the game.
+    let lock = a_son_tour(at)?
+    let read = try { (read_game(at)?, text_or("$at/studio.ids", "")?) }
+    lock.release()
+    let (files, ids) = match move read { .Ok(v) => v, .Err(e) => fail e }
+    write_game(making, files)?
+    write_game("$making/.studio/base", files)?
+    try {
+        if !ids.is_empty() { std.sys.Fs.write("$making/studio.ids", std.bytes.of_str(ids))? }
+        std.sys.Fs.write("$making/.studio/.gitignore", std.bytes.of_str("*\n"))?
+        std.sys.Fs.write("$making/.studio/copy.json", std.bytes.of_str(std.json.encode(Origin { from: here, ..o.clone() })))?
+        std.sys.Fs.rename(making, to)?
+    } catch { e => fail disk(e) }
+    "{\"ok\":true,\"copy\":${q(to)},\"by\":${q(o.by)},\"files\":${files.len()},\"next\":${q("bloodstudio-git join $at $to --by ${o.by}")}}"
+}
+
+/// The files of a game in one version of Git. `inside` is its folder, from the top.
+priv fn game_of(r: Repo, id: Id, inside: str) -> Map<str, Vec<u8>> needs { std.sys.Fs } fails { Stop } {
+    let out = Map.new<str, Vec<u8>>()
+    let head = if inside.is_empty() { "" } else { "$inside/" }
+    for l in lines_of(r.store, r.commit(id)?.tree)? {
+        if !l.path.starts_with(head) { continue }
+        let path = l.path[head.len()..l.path.len()].clone()
+        let parts = path.split("/")
+        let skip = false
+        for i in 0..parts.len() { if kept_out(parts[i], i == 0) { skip = true } }
+        if skip { continue }
+        if l.leaf.mode == LINK { fail stop("not_covered", "${l.path} est un lien : les liens sont refusés.") }
+        out.insert(path, r.store.get(l.leaf.id)?.body.clone())
+    }
+    out
+}
+
+/// The last version that both have.
+priv fn common(r: Repo, a: Id, b: Id) -> Option<Id> needs { std.sys.Fs } fails { Stop } {
+    let mine = r.before([a])?
+    let (next, seen) = (Vec.new<Id>(), Set.new<Id>())
+    next.push(b)
+    let i: u64 = 0
+    while i < next.len() {
+        let id = next[i]
+        i += 1
+        if !seen.insert(id) { continue }
+        if mine.contains(id) { return .Some(id) }
+        for p in r.commit(id)?.parents { next.push(p) }
+    }
+    .None
+}
+
+/// A copy by its folder, or a branch by its name.
+fn source_of(at: str, name: str) -> Source needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    if is_dir(name)? {
+        jeu_sur(name)?
+        let (here, far) = (whole(at)?, whole(name)?)
+        let (theirs, ours) = (origin_of(name), origin_of(at))
+        // The copy comes back to its game, or the game comes into the copy.
+        let base = if theirs is .Some(o) && o.from == here { "$name/.studio/base" } else if ours is .Some(o) && o.from == far { "$at/.studio/base" } else {
+            fail stop("bad_ask", "$name n’est pas une copie de $at faite par « bloodstudio-git copy » : rien ne dit d’où il part.")
+        }
+        let o = if theirs is .Some(x) && x.from == here { x } else { Origin { from: "" } }
+        return Source { name: name.clone(), by: if o.by.is_empty() { leaf_of(name) } else { o.by.clone() }, task: o.task.clone(), paths: o.paths.clone(), dir: name.clone(), base: read_game(base)?, now: read_game(name)? }
+    }
+    let lost = "$name n’est ni une copie du jeu ni une branche d’ici."
+    let r = find_repo(at) catch { s => fail stop(if s.code == "not_git" { "bad_ask" } else { s.code }, if s.code == "not_git" { lost } else { s.why }) }
+    let inside = from_top(r, at)?
+    let tip = r.named("refs/heads/$name")? ?? r.named("refs/remotes/$name")? ?? fail stop("bad_ask", lost)
+    let head = r.head()? ?? fail stop("bad_ask", "Cette branche n’a pas encore de version.")
+    let base = common(r, head, tip)? ?? fail stop("not_covered", "$name n’a aucune version en commun avec celle d’ici.")
+    Source { name: name.clone(), by: leaf_of(name), task: "", paths: [], dir: "", base: game_of(r, base, inside)?, now: game_of(r, tip, inside)? }
+}
+
+priv fn leaf_of(path: str) -> str { let p = path.split("/"); let i = p.len(); while i > 1 && p[i - 1].is_empty() { i -= 1 }; p[i - 1].clone() }
+
+/// The copy goes on from what it just gave.
+fn now_base(dir: str, files: Map<str, Vec<u8>>) needs { std.sys.Fs } fails { Stop } {
+    let (base, next, old) = ("$dir/.studio/base", "$dir/.studio/base.next", "$dir/.studio/base.old")
+    try {
+        for p in [next.clone(), old.clone()] { if std.sys.Fs.exists(p)? { std.sys.Fs.remove_tree(p)? } }
+    } catch { e => fail disk(e) }
+    write_game(next, files)?
+    try { std.sys.Fs.rename(base, old)?; std.sys.Fs.rename(next, base)?; std.sys.Fs.remove_tree(old)? } catch { e => fail disk(e) }
+}
