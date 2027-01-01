@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the scripts of a game say about each other: which words lead to which
+// object, module or value of a module. Luau and exact Blood are read alike.
+//
+// A path starts with a service, `ReplicatedStorage/Coins`, or with `#` when it
+// is a value that a module gives: `#ReplicatedStorage/Coins.give`. What cannot
+// be followed has no path: it is never guessed.
+namespace ops
+
+/// One step of an expression that leads somewhere. `word` holds the name.
+/// `from..to`: the words of the expression up to here. `plain`: a name after a
+/// dot, not a text. `bare`: the first word of the expression, a local name.
+@derive(Copy)
+struct Hop { word: u64, from: u64, to: u64, plain: bool, bare: bool }
+
+/// `found`: a function of the script looks for it, by its name only.
+struct Ref { path: str, step: Hop, waits: bool, needed: bool, found: bool = false }
+
+struct Script {
+    path: str,
+    // Where the script is in the game.
+    place: str,
+    // module, server or client
+    kind: str,
+    luau: bool,
+    text: str,
+    words: Vec<convert.Word>,
+    refs: Vec<Ref>,
+    // A local name that always means the same thing, and its path.
+    known: Map<str, str>,
+    // How many times each name is declared.
+    born: Map<str, u64>,
+    // A function that looks for a name somewhere, and where: `other("Boutique")`.
+    finders: Map<str, str>,
+    // Why the script cannot be followed.
+    why: str,
+}
+
+fn is_script(path: str) -> bool {
+    (path.starts_with("code/") && path.ends_with(".blood")) || (path.starts_with("src/") && (path.ends_with(".luau") || path.ends_with(".lua") || path.ends_with(".blood")))
+}
+
+priv fn plain_name(text: str) -> str {
+    if !text.contains("%") { return text.clone() }
+    let out = Vec.new<u8>()
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 37 && i + 2 < b.len() {
+            let n = std.num.parse_u64_radix(text[i + 1..i + 3], 16) catch { _ => 256 }
+            if n < 256 { out.push(n.to_u8()); i += 3; continue }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The place in the game of the script of this file, and what it is.
+fn script_place(path: str, text: str) -> (str, str) {
+    let (rest, kind) = (path.clone(), "module")
+    for end in [".blood", ".luau", ".lua"] { if rest.ends_with(end) { rest = rest[0..rest.len() - end.len()].clone(); break } }
+    if rest.starts_with("code/") {
+        let w = rest.split("/")
+        let leaf = w[w.len() - 1].clone()
+        let side = if w.len() > 2 { w[1].clone() } else { "" }
+        // The main of a script gives nothing back.
+        if side != "shared" && !text.contains("pub fn module()") { kind = side.clone() }
+        let home = match side { "server" => "ServerScriptService", "client" => "StarterPlayer/StarterPlayerScripts", _ => "ReplicatedStorage" }
+        return ("$home/$leaf", kind)
+    }
+    rest = rest[4..rest.len()].clone()
+    for side in ["server", "client"] { if rest.ends_with(".$side") { rest = rest[0..rest.len() - side.len() - 1].clone(); kind = side.clone() } }
+    (std.text.join([plain_name(p) for p in rest.split("/")], "/"), kind)
+}
+
+fn leaf_of(path: str) -> str { let p = path.split("/"); p[p.len() - 1].clone() }
+fn above(path: str) -> str { let p = path.split("/"); std.text.join(p[0..p.len() - 1].to_vec(), "/") }
+
+fn says_sign(w: [convert.Word], i: u64, v: str) -> bool { i < w.len() && w[i].kind == .Sign && w[i].value == v }
+fn says_key(w: [convert.Word], i: u64, v: str) -> bool { i < w.len() && w[i].kind == .Key && w[i].value == v }
+fn is_name(w: [convert.Word], i: u64) -> bool { i < w.len() && w[i].kind == .Name }
+
+// The words of a script without its comments: what the reading goes by.
+priv fn without_comments(all: Vec<convert.Word>) -> Vec<convert.Word> {
+    let at = Vec.filled<u64>(all.len() + 1, 0)
+    let n: u64 = 0
+    for i in 0..all.len() { at[i] = n; if all[i].kind != .Comment { n += 1 } }
+    let out = Vec.with_capacity<convert.Word>(n)
+    for w in all { if w.kind != .Comment { let x = w.clone(); if x.kind == .Sign && x.pair > 0 { x.pair = at[x.pair] }; out.push(x) } }
+    out
+}
+
+priv fn bump(mut m: Map<str, u64>, name: str) { m.insert(name.clone(), (m.lookup(name) ?? 0) + 1) }
+
+// The names between `from` and `to` that follow the opening or a comma.
+priv fn listed_names(w: [convert.Word], from: u64, to: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let (i, fresh) = (from, true)
+    while i < to {
+        if w[i].kind == .Name && fresh { out.push(i) }
+        fresh = says_sign(w, i, ",")
+        if w[i].kind == .Sign && w[i].pair > i { i = w[i].pair + 1 } else { i += 1 }
+    }
+    out
+}
+
+priv fn more(mut out: Vec<u64>, all: Vec<u64>) { for i in all { out.push(i) } }
+
+/// The words that declare a local name.
+fn declared(w: [convert.Word], luau: bool) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..w.len() {
+        if w[i].kind == .Sign && w[i].value == "=>" {
+            // `{ a, b => … }`: back to what opens it.
+            let k = i
+            while k > 0 { k -= 1; if w[k].kind != .Sign { continue }; if w[k].pair > i && w[k].value.ends_with("{") { break }; if w[k].pair > 0 && w[k].pair < k { k = w[k].pair } }
+            more(mut out, listed_names(w, k + 1, i))
+            continue
+        }
+        if w[i].kind != .Key { continue }
+        let v = w[i].value.clone()
+        if !luau && (v == "let" || v == "for") {
+            if is_name(w, i + 1) { out.push(i + 1) } else if says_sign(w, i + 1, "(") { more(mut out, listed_names(w, i + 2, w[i + 1].pair)) }
+        }
+        if (!luau && v == "fn") || (luau && v == "function") {
+            let k = i + 1
+            let dotted = false
+            if is_name(w, k) { k += 1; while (says_sign(w, k, ".") || says_sign(w, k, ":")) && k + 1 < w.len() { dotted = true; k += 2 } }
+            if k > i + 1 && !dotted { out.push(i + 1) }
+            while k < w.len() && !says_sign(w, k, "(") { k += 1 }
+            if k < w.len() { more(mut out, listed_names(w, k + 1, w[k].pair)) }
+        }
+        if luau && (v == "for" || (v == "local" && !says_key(w, i + 1, "function"))) {
+            let k = i + 1
+            while is_name(w, k) {
+                out.push(k)
+                k += 1
+                // `<const>` and `: Type`, which a comma or `=` ends.
+                if says_sign(w, k, "<") { k += 3 }
+                if says_sign(w, k, ":") { k += 1; while k < w.len() && !says_sign(w, k, ",") && !says_sign(w, k, "=") && !says_key(w, k, "in") && w[k].line == w[i].line { k = if w[k].kind == .Sign && w[k].pair > k { w[k].pair + 1 } else { k + 1 } } }
+                if !says_sign(w, k, ",") { break }
+                k += 1
+            }
+        }
+    }
+    out
+}
+
+// Does word i end an expression: nothing goes on after it?
+priv fn ends_here(w: [convert.Word], i: u64) -> bool {
+    if i + 1 >= w.len() { return true }
+    let n = w[i + 1].clone()
+    if n.kind == .Key { return !["and", "or", "if", "then", "else"].to_vec().contains(n.value) }
+    if n.kind == .Name { return n.line > w[i].line }
+    if n.kind != .Sign { return false }
+    n.value == "}" || n.value == ";" || ((n.value == "(" || n.value == "[") && n.line > w[i].line)
+}
+
+fn Script.local(s: Script, i: u64) -> bool {
+    // A name that stands for a value, not a field nor a key of a table.
+    if s.words[i].kind != .Name { return false }
+    if i > 0 && s.words[i - 1].kind == .Sign && (s.words[i - 1].value == "." || (s.luau && s.words[i - 1].value == ":" )) { return false }
+    !(if s.luau { s.key_in_luau(i) } else { says_sign(s.words, i + 1, ":") && i > 0 && (says_sign(s.words, i - 1, "{") || says_sign(s.words, i - 1, ",")) && !s.in_params(i) })
+}
+
+// `{ a = 1, b = 2 }` in Luau: inside braces, and a comma or the brace before.
+priv fn Script.key_in_luau(s: Script, i: u64) -> bool {
+    let w = s.words
+    if i == 0 || !says_sign(w, i + 1, "=") { return false }
+    let p = w[i - 1].clone()
+    if p.kind != .Sign || (p.value != "{" && p.value != "," && p.value != ";") { return false }
+    s.opener(i) is .Some(k) && w[k].value == "{"
+}
+
+priv fn Script.in_params(s: Script, i: u64) -> bool { s.opener(i) is .Some(k) && s.words[k].value == "(" }
+
+/// The bracket that holds word i.
+fn Script.opener(s: Script, i: u64) -> Option<u64> {
+    let k = i
+    while k > 0 {
+        k -= 1
+        if s.words[k].kind != .Sign || s.words[k].pair == 0 && k != 0 { if !(s.words[k].kind == .Sign && s.words[k].value is "(" | "[" | "{") { continue } }
+        let v = s.words[k].value.clone()
+        if v == ")" || v == "]" || v == "}" { k = s.words[k].pair; continue }
+        if v == "(" || v == "[" || v.ends_with("{") { return .Some(k) }
+    }
+    .None
+}
+
+priv const SERVICE_ROOTS: str = " Workspace ReplicatedStorage ServerScriptService ServerStorage StarterGui StarterPlayer StarterPack Players Lighting SoundService ReplicatedFirst Teams "
+
+// Follow one expression from word i. Every step of it becomes a Ref.
+priv fn Script.follow(s: Script, i: u64, mut out: Vec<Ref>) -> (str, u64) {
+    let w = s.words
+    let name = w[i].value.clone()
+    let path = ""
+    let waits = false
+    let bare = Hop { word: i, from: i, to: i, plain: true, bare: true }
+    if name == "game" { path = "@game" } else if name == "workspace" { path = "Workspace" } else if name == "script" { path = s.place.clone() }
+    else if (s.born.lookup(name) ?? 0) <= 1 { path = s.known.lookup(name) ?? "" }
+    if name != "game" && !path.is_empty() { out.push(Ref { path: path.clone(), step: bare, waits, needed: false }) }
+    let k = i
+    while k + 1 < w.len() {
+        let sign = if w[k + 1].kind == .Sign { w[k + 1].value.clone() } else { "" }
+        let (next, word, last, plain) = ("", 0u64, 0u64, true)
+        if (sign == "." || (sign == ":" && s.luau)) && k + 2 < w.len() && (w[k + 2].kind == .Name || w[k + 2].kind == .Key) {
+            word = k + 2
+            last = k + 2
+            next = w[word].value.clone()
+            let call = says_sign(w, k + 3, "(")
+            if call && ["GetService", "WaitForChild", "FindFirstChild", "FindService"].to_vec().contains(next) {
+                waits = waits || next == "WaitForChild"
+                plain = false
+                last = w[k + 3].pair
+                if w[k + 4].kind != .Text || !(says_sign(w, k + 5, ")") || says_sign(w, k + 5, ",")) { path = ""; k = last; continue }
+                word = k + 4
+                next = w[word].value.clone()
+            } else if call {
+                if path.starts_with("#") { out.push(Ref { path: "$path.$next", step: Hop { word, from: i, to: word, plain: true, bare: false }, waits, needed: false }) }
+                return ("", k)
+            }
+        } else if sign == "[" && w[k + 1].line == w[k].line {
+            last = w[k + 1].pair
+            if k + 2 >= w.len() || w[k + 2].kind != .Text || last != k + 3 { path = ""; k = last; continue }
+            word = k + 2
+            next = w[word].value.clone()
+            plain = false
+        } else { break }
+        if next == "PlayerGui" { path = "StarterGui" }
+        else if next == "leaderstats" { path = "@leaderstats" }
+        else if path == "@game" { path = if SERVICE_ROOTS.contains(" $next ") { next.clone() } else { "" } }
+        else if path.is_empty() {}
+        else if path.starts_with("#") { path = "$path.$next" }
+        else if next == "Parent" && plain { path = above(path) }
+        else if path == "Players" && next == "LocalPlayer" { path = "" }
+        else { path = "$path/$next" }
+        if !path.is_empty() && path != "@game" { out.push(Ref { path: path.clone(), step: Hop { word, from: i, to: last, plain, bare: false }, waits, needed: false }) }
+        k = last
+    }
+    (path, k)
+}
+
+// The value of `NAME = …`, when it can be followed.
+priv fn Script.value(s: Script, i: u64) -> str {
+    let w = s.words
+    let none = Vec.new<Ref>()
+    if is_name(w, i) && w[i].value == "require" && says_sign(w, i + 1, "(") {
+        let close = w[i + 1].pair
+        if !is_name(w, i + 2) || !ends_here(w, close) { return "" }
+        let (path, end) = s.follow(i + 2, mut none)
+        return if path.is_empty() || end + 1 != close { "" } else { "#$path" }
+    }
+    if !is_name(w, i) { return "" }
+    if s.finders.lookup(w[i].value) is .Some(base) { return if says_sign(w, i + 1, "(") && w[i + 2].kind == .Text && says_sign(w, i + 3, ")") && ends_here(w, i + 3) { "$base/${w[i + 2].value}" } else { "" } }
+    let (path, end) = s.follow(i, mut none)
+    if path.is_empty() || path == "@game" || !ends_here(w, end) { "" } else { path }
+}
+
+// What the module gives back: the last `return` that no function holds.
+priv fn Script.given(s: Script) -> Option<u64> {
+    let (i, out) = (s.words.len(), Option<u64>.None)
+    while i > 0 && out.is_none() { i -= 1; if says_key(s.words, i, "return") { out = .Some(i) } }
+    out
+}
+
+// The keys of a table written in the script: `#Place.Items.Rock.Gain`.
+priv fn Script.table_keys(s: Script, open: u64, path: str, mut out: Vec<Ref>) {
+    let w = s.words
+    let i = open + 1
+    while i < w[open].pair {
+        let fresh = i == open + 1 || says_sign(w, i - 1, ",") || says_sign(w, i - 1, ";")
+        let sign = if s.luau { "=" } else { ":" }
+        if fresh && (w[i].kind == .Name || w[i].kind == .Key) && says_sign(w, i + 1, sign) {
+            let here = "$path.${w[i].value}"
+            out.push(Ref { path: here.clone(), step: Hop { word: i, from: i, to: i, plain: true, bare: false }, waits: false, needed: false })
+            s.inner_table(i + 2, here, mut out)
+        } else if fresh && s.luau && says_sign(w, i, "[") && w[i].pair == i + 2 && w[i + 1].kind == .Text {
+            let here = "$path.${w[i + 1].value}"
+            out.push(Ref { path: here.clone(), step: Hop { word: i + 1, from: i + 1, to: i + 1, plain: false, bare: false }, waits: false, needed: false })
+            s.inner_table(i + 4, here, mut out)
+        }
+        i = if w[i].kind == .Sign && w[i].pair > i { w[i].pair + 1 } else { i + 1 }
+    }
+}
+
+priv fn Script.inner_table(s: Script, i: u64, path: str, mut out: Vec<Ref>) {
+    let w = s.words
+    if says_key(w, i, "Table") && says_sign(w, i + 1, "{") { s.table_keys(i + 1, path, mut out); return }
+    // `Table.of([("a key", value)])`
+    if says_key(w, i, "Table") && says_sign(w, i + 1, ".") && says_sign(w, i + 3, "(") && says_sign(w, i + 4, "[") {
+        let k = i + 5
+        while k < w[i + 4].pair {
+            if says_sign(w, k, "(") {
+                if w[k + 1].kind == .Text && says_sign(w, k + 2, ",") {
+                    let here = "$path.${w[k + 1].value}"
+                    out.push(Ref { path: here.clone(), step: Hop { word: k + 1, from: k + 1, to: k + 1, plain: false, bare: false }, waits: false, needed: false })
+                    s.inner_table(k + 3, here, mut out)
+                }
+                k = w[k].pair
+            }
+            k += 1
+        }
+        return
+    }
+    if s.luau && says_sign(w, i, "{") { s.table_keys(i, path, mut out) }
+}
+
+fn read_script(path: str, text: str) -> Script {
+    let (place, kind) = script_place(path, text)
+    let luau = !path.ends_with(".blood")
+    let s = Script { path: path.clone(), place: place.clone(), kind, luau, text: text.clone(), words: [], refs: [], known: Map.new<str, str>(), born: Map.new<str, u64>(), finders: Map.new<str, str>(), why: "" }
+    if !luau && !convert.is_exact(text) { s.why = "this script is not in exact Blood: its names are not followed"; return s }
+    let all = convert.words(text, luau) catch { convert.Refused { line, reason } => { s.why = "line $line: $reason"; return s } }
+    s.words = without_comments(all)
+    let firsts = declared(s.words, luau)
+    for i in firsts { bump(mut s.born, s.words[i].value) }
+    if s.kind == "module" && s.given() is .Some(r) {
+        if is_name(s.words, r + 1) { s.known.insert(s.words[r + 1].value.clone(), "#$place") }
+    }
+    s.names(firsts)
+    s.searches()
+    if s.finders.len() > 0 { s.names(firsts) }
+    let refs = Vec.new<Ref>()
+    let i: u64 = 0
+    while i < s.words.len() {
+        if s.local(i) {
+            let _ = s.follow(i, mut refs)
+            if s.finders.lookup(s.words[i].value) is .Some(base) { if says_sign(s.words, i + 1, "(") && s.words[i + 2].kind == .Text {
+                refs.push(Ref { path: "${if base.starts_with("#") { base[1..base.len()].clone() } else { base.clone() }}/${s.words[i + 2].value}", step: Hop { word: i + 2, from: i, to: i + 3, plain: false, bare: false }, waits: false, needed: false, found: true })
+            } }
+            if s.words[i].value == "require" && says_sign(s.words, i + 1, "(") {
+                let inner = Vec.new<Ref>()
+                let (to, end) = if is_name(s.words, i + 2) { s.follow(i + 2, mut inner) } else { ("", i + 2) }
+                // What follows `require(…)` is a value of the module.
+                if !to.is_empty() && end + 1 == s.words[i + 1].pair && !inner.is_empty() {
+                    let last = inner[inner.len() - 1].clone()
+                    last.needed = true
+                    refs.push(last)
+                    let close = s.words[i + 1].pair
+                    if says_sign(s.words, close + 1, ".") && close + 2 < s.words.len() { refs.push(Ref { path: "#$to.${s.words[close + 2].value}", step: Hop { word: close + 2, from: i, to: close + 2, plain: true, bare: false }, waits: false, needed: false }) }
+                }
+            }
+        }
+        i += 1
+    }
+    if s.kind == "module" && s.given() is .Some(r) { s.inner_table(r + 1, "#$place", mut refs) }
+    s.refs = refs
+    s
+}
+
+// A name may be made from another one that comes before it.
+priv fn Script.names(mut s: Script, firsts: Vec<u64>) {
+    for i in firsts {
+        let name = s.words[i].value.clone()
+        if (s.born.lookup(name) ?? 0) != 1 || s.known.contains(name) { continue }
+        let before = if i > 0 { s.words[i - 1].clone() } else { continue }
+        if before.kind != .Key || (before.value != "let" && before.value != "local") { continue }
+        let k = i + 1
+        while k < s.words.len() && !says_sign(s.words, k, "=") && s.words[k].line == s.words[i].line { k += 1 }
+        if !says_sign(s.words, k, "=") || k > i + 1 && says_sign(s.words, i + 1, ",") { continue }
+        let value = s.value(k + 1)
+        if !value.is_empty() && !s.assigned(name, i) { s.known.insert(name, value) }
+    }
+}
+
+// The functions of one name that only look for an object called like it.
+priv fn Script.searches(mut s: Script) {
+    let w = s.words.clone()
+    for i in 0..w.len() {
+        if w[i].kind != .Key || (w[i].value != "fn" && w[i].value != "function") || !is_name(w, i + 1) || !says_sign(w, i + 2, "(") || w[i + 2].pair != i + 4 { continue }
+        let (name, param) = (w[i + 1].value.clone(), w[i + 3].value.clone())
+        if (s.born.lookup(name) ?? 0) != 1 { continue }
+        let (base, gives) = ("", "")
+        for k in i + 5..std.num.min(w.len(), i + 60) {
+            if w[k].kind == .Key && (w[k].value == "fn" || w[k].value == "function") { break }
+            if w[k].value == "require" { gives = "#" }
+            if !s.local(k) || !base.is_empty() { continue }
+            let inner = Vec.new<Ref>()
+            let _ = s.follow(k, mut inner)
+            for r in inner {
+                let at = r.step.to + 2
+                if at + 2 < w.len() && (w[at].value == "FindFirstChild" || w[at].value == "WaitForChild") && says_sign(w, at + 1, "(") && w[at + 2].value == param { base = r.path.clone() }
+            }
+        }
+        if !base.is_empty() && !base.starts_with("#") { s.finders.insert(name, "$gives$base") }
+    }
+}
+
+// Is this local name given another value after its declaration?
+priv fn Script.assigned(s: Script, name: str, first: u64) -> bool {
+    for i in first + 1..s.words.len() { if s.words[i].value == name && s.local(i) && s.words[i].kind == .Name && says_sign(s.words, i + 1, "=") { return true } }
+    false
+}
+
+/// All the scripts of a game.
+fn scripts_of(pages: Vec<Page>) -> Vec<Script> { [read_script(p.path, p.text) for p in pages if p.there && is_script(p.path)] }
+
+fn Script.line(s: Script, word: u64) -> u64 { s.words[word].line }
+
+/// The same path, or something inside it.
+fn under(path: str, top: str) -> bool { path == top || path.starts_with("$top/") || path.starts_with("$top.") }
+
+test "a script says which objects and which values of modules it uses" {
+    let bank = read_script("code/server/Bank.blood", "//! luau\nnamespace bank\n\npub fn module() {\n    let Settings = require(game.GetService(\"ReplicatedStorage\").BankSettings)\n    let Bank = Table {}\n    fn Bank.give(player, n) {\n        player.PlayerGui.Hud.Amount.Text = Settings.Start\n        return Bank.keep(n)\n    }\n    return Bank\n}\n")
+    let paths = [r.path.clone() for r in bank.refs]
+    for p in ["ReplicatedStorage/BankSettings", "#ReplicatedStorage/BankSettings.Start", "StarterGui/Hud/Amount", "#ServerScriptService/Bank.give", "#ServerScriptService/Bank.keep"] { assert paths.contains(p) }
+    let luau = read_script("src/ServerScriptService/Main.server.luau", "local RS = game:GetService(\"ReplicatedStorage\")\nlocal Bank = require(RS:WaitForChild(\"Shared\"):WaitForChild(\"Bank\"))\nlocal t = { Bank = 1 }\nBank.give(script.Parent.Door)\nfor _, Bank2 in t do local RS = 1 end\n")
+    let seen = [r.path.clone() for r in luau.refs]
+    // RS is declared twice: it is not followed.
+    assert !seen.contains("ReplicatedStorage/Shared/Bank") && seen.contains("ServerScriptService/Door") && luau.kind == "server"
+    let sure = read_script("src/ServerScriptService/Main.server.luau", "local RS = game:GetService(\"ReplicatedStorage\")\nlocal Bank = require(RS:WaitForChild(\"Shared\").Bank)\nBank.give(1)\nrequire(script.Parent.Other).run()\n")
+    let got = [r.path.clone() for r in sure.refs]
+    for p in ["ReplicatedStorage/Shared/Bank", "#ReplicatedStorage/Shared/Bank.give", "ServerScriptService/Other", "#ServerScriptService/Other.run"] { assert got.contains(p) }
+    let set = read_script("code/shared/BankSettings.blood", "//! luau\nnamespace b\npub fn module() {\n    return Table {\n        Start: 5,\n        Items: Table { Rock: Table { Gain: 2 } },\n        List: Table.of([(\"Iron bar\", 3)]),\n    }\n}\n")
+    let keys = [r.path.clone() for r in set.refs]
+    for p in ["Start", "Items.Rock.Gain", "List.Iron bar"] { assert keys.contains("#ReplicatedStorage/BankSettings.$p") }
+}
