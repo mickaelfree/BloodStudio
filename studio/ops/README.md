@@ -235,7 +235,7 @@ Annuler : `undo`.
 - `.studio/seen/` : ce que disaient les écrans à la dernière lecture, cru seulement pour les mêmes octets et le même programme. Se supprime sans rien perdre.
 - `.studio/`, local, ignoré par Git : le journal de toutes les commandes, `studio/journal/README.md`. Le supprimer perd l'historique, pas le jeu.
 - Une commande de `change`, `undo` ou `redo` tuée pendant l'écriture est annulée ou finie par la suivante, quelle qu'elle soit, même `state` ou `query` : elle avait noté chaque texte avant d'écrire. La réponse a alors `repaired` : `TAKEN_BACK` (le jeu est comme avant) ou `FINISHED` (le changement est entier). Un `undo` qui suit une telle coupure rend l'état d'avant elle, et rien de plus.
-- Une autre commande (`game`, `theme`, `add`…) arrêtée au milieu, par Ctrl-C ou une panne, n'efface jamais rien : personne ne sait dire quels fichiers viennent d'elle et lesquels ont été écrits à la main ensuite. La commande suivante le dit (`STOPPED`), avec les fichiers changés depuis son début, les derniers écrits d'abord, et tout reste. `studio undo` les rend tous comme avant, si on le demande ; un `undo` tapé juste après l'arrêt montre d'abord cette liste.
+- Une autre commande (`game`, `theme`, `add`…) arrêtée au milieu, par Ctrl-C ou une panne, n'efface jamais rien : personne ne sait dire quels fichiers viennent d'elle et lesquels ont été écrits à la main ensuite. La commande suivante le dit (`STOPPED`), avec les fichiers changés depuis son début, les derniers écrits d'abord, et tout reste. `studio undo` montre cette liste et ne rend rien ; `studio undo JEU --arret` les rend tous comme avant. Dans la fenêtre : Annuler montre la liste, Annuler encore une fois les rend.
 
 ## Taille des réponses
 
