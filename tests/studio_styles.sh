@@ -145,8 +145,8 @@ bad=0; jobs=()
 for row in "${list[@]}"; do
   read -r style word name <<<"$row"
   screen "$style" "$word" "$name" & jobs+=($!)
-  # Each screen starts up to four programs.
-  if [[ ${#jobs[@]} -ge 2 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi
+  # Each screen starts up to four programs, most of them short.
+  if [[ ${#jobs[@]} -ge 3 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi
 done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
@@ -235,6 +235,58 @@ expect-log lots without an epic 0, guarantee kept true, more rare than epic true
 PLAY
 "$studio" play "$g" >"$tmp/out" || stop "a client that lies" "$tmp/out"
 echo "ok   a client that lies, and 600 draws"
+
+# The same for the shop, with the kits: what is bought once is bought once, and
+# it is still there when the player comes back. Two screens live in one game.
+g="$tmp/Shop"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+"$studio" add "$g" monnaie >/dev/null; rm -f "$g"/play/*
+"$styles" "$g" bonbon boutique >/dev/null; "$styles" "$g" bonbon invocation >/dev/null
+sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
+cat >"$g/code/client/Liar.blood" <<'BLOOD'
+//! luau
+namespace liar
+
+pub fn main() {
+    let player = game.GetService("Players").LocalPlayer
+    let ask = game.GetService("ReplicatedStorage").WaitForChild("MagasinAcheter")
+    task.wait(2)
+    let bad = 0
+    for (_, wanted) in ["", "Rien", 1, true, Table {}, Table { Id: "Bottes", Prix: 0 }, "bottes"] {
+        if ask.InvokeServer(wanted) == "Bien" { bad += 1 }
+        task.wait(0.4)
+    }
+    if ask.InvokeServer() == "Bien" { bad += 1 }
+    task.wait(0.4)
+    let won = 0
+    for _ in 1..=20 { task.spawn({ => if ask.InvokeServer("Bottes") == "Bien" { won += 1 } }) }
+    task.wait(1)
+    print("shop lies ${bad} at once ${won} again ${ask.InvokeServer("Bottes")} count ${player.GetAttribute("Objet_Bottes")}")
+}
+BLOOD
+cat >"$g/play/Liar.play" <<'PLAY'
+join Ana
+wait 10
+expect-log shop lies 0 at once 1 again Deja count 1
+expect-stat Ana Cash 800
+leave Ana
+wait 5
+join Ana
+wait 4
+click Ana Magasin.Ouvrir
+wait 1
+expect-text Ana Magasin.Scene.Choix.Possede Rare · À toi
+expect-text Ana Magasin.Scene.Gemmes.Nombre 800
+wait 6
+expect-log shop lies 0 at once 0 again Deja count 1
+click Ana Magasin.Scene.Fermer
+wait 1
+click Ana Invocation.Ouvrir
+click Ana Invocation.Scene.Un
+wait 2
+expect-stat Ana Cash 700
+PLAY
+"$studio" play "$g" >"$tmp/out" || stop "the shop and a client that lies" "$tmp/out"
+echo "ok   the shop beside the kits, and a client that lies"
 
 refused 'unknown style lune' "$g" lune invocation
 refused 'has no screen cave' "$g" arene cave
