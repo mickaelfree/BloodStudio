@@ -85,7 +85,7 @@ multipass transfer studio:MonJeu/build/RoyaumeMine.rbxlx .
 
 Ouvre ce dernier fichier dans Roblox Studio. Cette machine n'a pas d'écran : tout marche sauf `studio desk`, la fenêtre. Pour l'avoir, il faut un Ubuntu 24.04 arm64 avec son bureau, dans [UTM](https://mac.getutm.app), puis le parcours Linux avec l'archive `aarch64`.
 
-Aucune de ces lignes `multipass` n'a été essayée sur un Mac. L'archive `aarch64`, elle, a été faite et essayée par émulation (`qemu-aarch64`) dans un Ubuntu 24.04 arm64 vide : elle s'ouvre, fait et joue un jeu, et la place Roblox est la même, octet pour octet, que sur x86-64.
+Aucune de ces lignes `multipass` n'a été essayée sur un Mac. L'archive `aarch64`, elle, a été faite et essayée par émulation (`qemu-aarch64`) dans un Ubuntu 24.04 arm64 vide : elle s'ouvre, fait et joue un jeu, et la place Roblox est la même, octet pour octet, que sur x86-64. Une icône, une miniature et trois sons aussi. `studio make` entier n'y a pas fini : l'émulation est une quinzaine de fois plus lente, et la musique y a dépassé la minute permise. La vidéo et `studio pack prove` ne sont donc pas prouvés sur arm64.
 
 `studio lien` dans cette machine n'est joignable que par un tunnel vers son `127.0.0.1` (`ssh -L 34872:127.0.0.1:34872 ubuntu@ADRESSE`) ; non essayé.
 
@@ -145,7 +145,7 @@ make archive
 build/studio pack prove build/dist/BloodStudio-linux-x86_64.tar.gz
 ```
 
-`make archive` ne fait que ce qui entre dans l'archive : ni GTK, ni ffmpeg, ni Rojo, ni la machine Luau en C++. L'archive est pour le processeur de la machine qui la fait.
+`make archive` ne fait que ce qui entre dans l'archive : ni GTK, ni ffmpeg, ni Rojo, ni la machine Luau en C++. Sur un Ubuntu 24.04 neuf : 99 Mo de paquets, puis 8 min 36 s sur quatre cœurs déjà occupés. L'archive est pour le processeur de la machine qui la fait.
 
 Sur GitHub, à la main seulement : onglet Actions, « Archive », « Run workflow ». La recette ([`archive.yml`](../.github/workflows/archive.yml)) fait et prouve les deux archives, x86-64 et arm64, et les garde avec son essai. Elle ne publie rien. GitHub ne montre ce bouton qu'une fois la recette dans la branche principale. Elle n'a pas encore tourné.
 
@@ -156,7 +156,7 @@ Blood 0.0.29, essayé depuis Linux x86-64 le 1er janvier 2027 (`blood build --ta
 | Cible | Un petit programme | Les programmes du studio |
 | --- | --- | --- |
 | Linux x86-64 | fait, lancé | l'archive, prouvée |
-| Linux arm64 | fait, lancé par `qemu-aarch64` | l'archive, lancée par `qemu-aarch64` |
+| Linux arm64 | fait, lancé par `qemu-aarch64` | l'archive, lancée par `qemu-aarch64` : un jeu fait et joué, pas la vidéo |
 | Linux x86-64, musl | fait, lancé ; un seul fichier sans glibc | pas essayé |
 | Linux arm64, musl | compilé ; il manque ici la musl d'arm64 pour l'assembler | pas essayé |
 | macOS arm64 | compilé ; l'assemblage demande l'outil et les bibliothèques d'Apple | `studio`, `desk`, `vm`, `lien`, `pack` : compilés, pas assemblés |
