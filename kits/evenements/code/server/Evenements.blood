@@ -1,17 +1,19 @@
 //! luau
 // Kit evenements: starts and stops the events with the clock of the server. A
-// client asks for nothing here; it can only touch what an event brings.
+// client can only touch what an event brings, and ask to go to the boss of one.
 //
 //   let Evenements = require(game.GetService("ServerScriptService").Evenements)
 //   Evenements.active("Rush")                true while it is under way
 //   Evenements.on_start({ event => … })      and on_end
-//   Evenements.on_take({ player, event => … })     a player found its object
+//   Evenements.on_take({ player, event => … })     a player found its object,
+//                                            or was paid for its boss
 namespace evenements
 
 pub fn module() {
     let Players = game.GetService("Players")
     let ReplicatedStorage = game.GetService("ReplicatedStorage")
     let Heures = require(ReplicatedStorage.EvenementsHeures)
+    let Settings = require(ReplicatedStorage.EvenementsSettings)
     let Sauvegarde = require(script.Parent.Sauvegarde)
     let Monnaie = require(script.Parent.Monnaie)
     let Demandes = require(script.Parent.Demandes)
@@ -38,6 +40,9 @@ pub fn module() {
     let Boutique = other("Boutique")
     let Pets = other("Pets")
     let Zones = other("Zones")
+    let Boss = other("Boss")
+    // Id of the event → its boss that is there, and what each player deserves.
+    let fights = Table {}
     let Kinds = if ReplicatedStorage.FindFirstChild("PetsSettings") { require(ReplicatedStorage.PetsSettings) } else { () }
 
     // The words for what its object gives, or nil. A wrong gift is not given.
@@ -83,8 +88,11 @@ pub fn module() {
         table.insert(takes, f)
     }
 
-    fn give(player, event) {
-        if event.Money != () { return Monnaie.give(player, event.Money) }
+    // The bosses: on their block, which is only a mark.
+    for (_, event) in Heures.list { if event.Enemy { gifts[event.Id] = gift(event) } }
+
+    fn give(player, event, share) {
+        if event.Money != () { return Monnaie.give(player, math.floor(event.Money * share + 0.5)) }
         if event.Item != () { return (Boutique.give)(player, event.Item) }
         return (Pets.give)(player, event.Pet)
     }
@@ -92,18 +100,19 @@ pub fn module() {
     let told = Instance.new("RemoteEvent")
     told.Name = "EvenementsTaken"
 
-    fn take(player, event) {
+    // share: for a boss, the part of the money. Otherwise 1.
+    fn take(player, event, share) {
         let saved = Sauvegarde.get(player, "Events")
         let start = running[event.Id]
         // Once for each event, even after leaving and coming back.
         if !saved || !start || saved.Taken[event.Id] == start { return }
-        if !give(player, event) {
+        if !give(player, event, share) {
             if Demandes.allow(player, "Evenements", 1) { told.FireClient(player, event.Id, false) }
             return
         }
         saved.Taken[event.Id] = start
         player.SetAttribute("Event_${event.Id}", start)
-        told.FireClient(player, event.Id, true)
+        told.FireClient(player, event.Id, true, if event.Money != () { "+${math.floor(event.Money * share + 0.5)}" } else { gifts[event.Id] })
         for (_, f) in takes { task.spawn(f, player, event) }
     }
 
@@ -116,11 +125,19 @@ pub fn module() {
             if (hit.Position - part.Position).Magnitude - part.Size.Magnitude / 2 > 12 { return }
             // Nothing in a zone that is closed for this player.
             if Zones && !(Zones.allows)(player, part) { return }
-            take(player, event)
+            take(player, event, 1)
         })
     }
 
     fn look(object) {
+        for (_, one) in Heures.list {
+            if one.Enemy && one.Place == object.Name && object.IsA("BasePart") {
+                object.Transparency = 1
+                object.CanCollide = false
+                object.CanQuery = false
+                object.CanTouch = false
+            }
+        }
         let event = names[object.Name]
         if !event || homes[object] || !object.IsDescendantOf(workspace) { return }
         if !object.IsA("BasePart") && !object.IsA("Model") { return }
@@ -143,15 +160,107 @@ pub fn module() {
         }
     }
 
+    // The block where the boss of this event comes, or nil.
+    fn arena(event) {
+        let block = workspace.FindFirstChild(event.Place, true)
+        return if block && block.IsA("BasePart") { block } else { () }
+    }
+
+    fn call(event) {
+        let block = arena(event)
+        if !block {
+            warn("Evenements: ${event.Place}, the Place of ${event.Id}, is not a block of the map")
+            return
+        }
+        let feet = block.Position - Vector3.new(0, block.Size.Y / 2, 0)
+        let model = (Boss.spawn)(event.Enemy, feet, Table { Gain: 0, Stays: true, In: block, Name: event.Name })
+        if !model { return }
+        fights[event.Id] = Table { model: model }
+        told.SetAttribute("Fight_${event.Id}", "up")
+    }
+
+    // Beaten: everyone who did something is paid. Who left and comes back during the
+    // event is paid then, and who had no room for his pet may make some.
+    fn reward(event, parts) {
+        let (fight, start) = (fights[event.Id], running[event.Id])
+        told.SetAttribute("Fight_${event.Id}", "beaten")
+        if !gifts[event.Id] { return }
+        while running[event.Id] == start && fights[event.Id] == fight {
+            for (id, _) in parts {
+                let (player, share) = (Players.GetPlayerByUserId(id), (Boss.fair)(parts, id))
+                if player && share > 0 { take(player, event, share) }
+            }
+            task.wait(10)
+        }
+    }
+    if Boss {
+        (Boss.on_fall)({ model, _, parts =>
+            for (_, event) in Heures.list { if fights[event.Id] && fights[event.Id].model == model { reward(event, parts) } }
+        })
+    }
+
+    // The ground near this block where a player can arrive, or nil.
+    fn landing(block, number) {
+        let params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.RespectCanCollide = true
+        let hidden = Table {}
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(hidden, player.Character) } }
+        params.FilterDescendantsInstances = hidden
+        for (_, far) in [26, 20, 14] {
+            for i in 0..8 {
+                let angle = (number + i) * 2.4
+                let over = block.Position + Vector3.new(math.cos(angle) * far, 6, math.sin(angle) * far)
+                let ground = workspace.Raycast(over, Vector3.new(0, -14, 0), params)
+                if ground && ground.Normal.Y > 0.8 { return ground.Position + Vector3.new(0, 3.2, 0) }
+            }
+        }
+        return ()
+    }
+
+    // "Go!": from a minute before until the boss falls, never out of a fight.
+    let go = Instance.new("RemoteEvent")
+    go.Name = "EvenementsAller"
+    go.OnServerEvent.Connect({ player, id =>
+        if typeof(id) != "string" || !Demandes.allow(player, "EvenementsAller", 1) { return }
+        let event = ()
+        for (_, one) in Heures.list { if one.Id == id && one.Enemy { event = one } }
+        if !event { return }
+        let (now, start) = (os.time(), (Heures.next(event, os.time())))
+        if now < start - (if typeof(Settings.Soon) == "number" { Settings.Soon } else { 60 }) { return }
+        if now >= start && told.GetAttribute("Fight_${id}") != "up" { return }
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        let block = arena(event)
+        if !block || !human || !root || human.Health <= 0 || root.Anchored || human.SeatPart { return }
+        if (root.Position - block.Position).Magnitude < 50 { return }
+        if Zones && !(Zones.allows)(player, block) { return }
+        let spot = landing(block, player.UserId % 100)
+        if !spot { return }
+        player.Character.PivotTo(CFrame.lookAt(spot, Vector3.new(block.Position.X, spot.Y, block.Position.Z)))
+    })
+    go.Parent = ReplicatedStorage
+
     fn begin(event, start) {
         running[event.Id] = start
         place(event, true)
+        if event.Enemy { call(event) }
         for (_, f) in starts { task.spawn(f, event) }
     }
 
     fn finish(event) {
         running[event.Id] = ()
         place(event, false)
+        let fight = fights[event.Id]
+        fights[event.Id] = ()
+        if fight {
+            if told.GetAttribute("Fight_${event.Id}") == "up" {
+                told.FireAllClients(event.Id, "fled")
+                let Ennemis = require(script.Parent.Ennemis)
+                Ennemis.remove(fight.model)
+            }
+            told.SetAttribute("Fight_${event.Id}", ())
+        }
         for (_, f) in ends { task.spawn(f, event) }
     }
 

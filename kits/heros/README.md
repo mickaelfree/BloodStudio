@@ -19,5 +19,6 @@ Pour changer ou ajouter une tenue : `tenues/`, `creatures/` et [`studio perso`](
 
 - Jamais essayé dans Roblox Studio. Le simulateur ne fait pas suivre un morceau soudé : il prouve ce qui tient chaque morceau et où, pas l'image d'un joueur habillé qui court.
 - Un avatar à la forme inhabituelle : les morceaux suivent la taille de chaque membre, pas ses courbes.
+- Une marche et une respiration sont coupées en 128 poses, calculées une fois pour tous les corps du même nom et de la même taille. L'écart avec la pose exacte est d'au plus 0,04 stud (`Kept.play`). Un coup, un départ ou un arrêt est calculé exactement.
 - L'aperçu de l'écran n'a pas de vrai visage : Roblox n'y dessine pas les `SurfaceGui`.
 - Cet habillage est vu par les joueurs qui ont le kit, pas par un script du serveur : `player.Character` y garde son avatar.

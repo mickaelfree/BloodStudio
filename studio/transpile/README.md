@@ -54,6 +54,10 @@ Roblox lists (`GetTagged`, `GetWaypoints`...) become Blood lists, which start at
 
 `translate_lines(source)` gives the Luau and, for each of its lines, the line of Blood (0 for the helpers at the top). `blood_error(program, chunk, scripts, error)` rewrites `Main:637: ...` as `code/server/Main.blood:5: ...`. Every refusal starts with `Ligne N, ` of the Blood.
 
+## A refusal in simple words
+
+`script_help.blood` rewrites a refusal: the habits of Luau and of other languages, a name one letter away, a bracket or a block left open on an earlier line. `Écrire : …` gives the whole line, and only after the translator itself read it. Without that proof the answer gives a form (`Forme : …`), never a line. It costs nothing to a script that is right.
+
 ## Still refused, always with the line
 
 | The smallest program | Write instead |
@@ -76,4 +80,4 @@ Roblox lists (`GetTagged`, `GetWaypoints`...) become Blood lists, which start at
 - A Blood list given to Roblox (`params.FilterDescendantsInstances = [a]`, `FireClient(p, list)`) is sent as it is kept, from zero.
 - `T?` is `nil` or the value; `.Some(x)` and `.None` are ordinary variants.
 
-The full API of Roblox is not checked: a wrong name of property or method is seen only when the game runs.
+The names of Roblox are not checked here: `studio api check` does it, and `studio check` calls it.
