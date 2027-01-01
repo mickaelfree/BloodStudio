@@ -22,6 +22,11 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `equipes` | équipes équilibrées, couleurs, points et manches, changement contrôlé |
 | `tutoriel` | quelques étapes au premier passage, avec une flèche, jamais revues ensuite |
 | `evenements` | gains doublés ou objet rare à heures fixes (UTC), avec compte à rebours et calendrier |
+| `menu` | un bouton Menu et une grille de tous les écrans ; un écran y entre tout seul |
+| `ameliorations` | des niveaux à acheter, toujours plus chers : gains, force, vitesse, saut |
+| `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
+| `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
+| `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
@@ -58,3 +63,5 @@ pub fn main() {
 ## Ajouter un kit
 
 `kits/NOM/kit.txt` : une phrase, puis `needs KIT`, `alone MOT` (un nom que le jeu ne peut utiliser qu'une fois) et `set RÉGLAGE explication`. Ses fichiers vont dans `code/`, `ui/` et `play/`. Ses épreuves vont dans `kits/tests/NOM`, puis `bash tests/studio_kits.sh`.
+
+Un écran n'a pas de bouton permanent : son script donne à son ScreenGui les attributs `MenuName` (texte) et, au choix, `MenuOrder` (nombre) et `MenuBadge` (`true` ou un nombre : une marque rouge). Il s'ouvre quand l'attribut `OpenPanel` du joueur prend son nom, se ferme quand il en prend un autre, et y écrit "" quand le joueur le ferme. Sans le kit `menu`, il garde son bouton `Open` ; le menu le cache et reprend son dessin `Open.Icon`. Une partie ouvre donc l'écran par `open Ana NOM`, pas par ce bouton.
