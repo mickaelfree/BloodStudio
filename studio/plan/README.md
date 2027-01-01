@@ -92,7 +92,7 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 ## Ce qui n'est pas prouvé
 
 - Rien n'a été essayé dans Roblox.
-- Trois joueurs sur trente jours : seulement pour le simulateur. `studio balance` ne sait pas jouer les quatre autres genres ; l'index écrit « non mesuré ».
+- Trois joueurs sur trente jours : les cinq genres, par `studio balance`. `rebirth` n'est pas joué, `ameliorations` ni en simulateur ni en obby.
 - Le plan suit la grammaire, il ne comprend pas. Les noms sont ceux de l'idée, les gestes restent ceux du genre : « brosser une licorne » y est un coup donné. Le verbe est alors dit perdu.
 - Une idée en anglais est lue par mots seulement : le rôle des choses n'est suivi qu'en français.
 - Les jeux d'un palier portent d'autres noms mais viennent des mêmes fiches.
