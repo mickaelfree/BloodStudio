@@ -56,7 +56,7 @@ Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient 
 
 `kits/langues/textes.csv` a les 667 textes des kits en anglais, français, espagnol (Amérique latine), portugais (Brésil), allemand, indonésien et polonais, avec leurs pluriels. Un jeu les reçoit en lançant `studio lang JEU`. Ses propres noms restent à traduire : le rapport les donne dans `own`.
 
-`--width` joue les parties et relève la boîte de chaque texte, puis y écrit chaque traduction avec les largeurs de lettres de `studio ux`, sur ses six écrans. `studio lang kits --width` le fait pour tous les kits, en 13 secondes.
+`--width` joue les parties et relève la boîte de chaque texte, puis y écrit chaque traduction avec les largeurs de lettres de `studio ux` (les mêmes nombres, un essai le vérifie), sur ses six écrans. `studio lang kits --width` le fait pour tous les kits, en 13 secondes.
 
 | Réponse | Sens |
 | --- | --- |
@@ -96,7 +96,7 @@ Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`l
 | `module.blood` | les langues écrites pour le kit |
 | `names.blood` | les noms des fiches d'une langue à l'autre |
 | `try.blood` `fit.blood` | la copie jouée ou allongée ; les écrans dans chaque langue |
-| `cli/boxes.blood` `cli/width.blood` | les boîtes vues dans les parties ; les traductions mesurées dedans |
+| `cli/boxes.blood` `cli/width.blood` `cli/letters.blood` | les boîtes vues dans les parties ; les traductions mesurées dedans |
 | `main.blood` | la commande et son rapport |
 
 ## Limites
