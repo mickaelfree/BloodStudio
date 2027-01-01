@@ -51,6 +51,14 @@ La bande-annonce de `games/CoinRush` : 324 images en 1280×720, 13,5 s, sur 4 c�
 | x264 « veryfast » crf 20, l'ancien réglage de `studio make` | 1,60 Mo | 49,3 dB |
 | x264, profil de base, trois images de référence | 2,97 Mo | 52,7 dB |
 
+Ces nombres datent d'avant CABAC. Depuis, mêmes images au bit près et moins d'octets ; mesuré sur la bande-annonce de SkyJump, 450 images neuves en 960×540 :
+
+| | taille de l'image et du son | PSNR de la lumière |
+| --- | --- | --- |
+| avant, qualité 24 | 4,19 Mo | 45,85 dB |
+| maintenant, qualité 24 | 3,59 Mo | 45,85 dB |
+| x264 « veryfast » crf 18, sans son | 3,37 Mo | 45,95 dB |
+
 Temps : 6,5 s avec quatre fils, 14,5 s avec un seul. Mémoire : 36 Mo, quelle que soit la durée, plus les sons. Relire : 400 images par seconde.
 
 Son : environ 120 kb/s pour de la musique en stéréo.
@@ -76,7 +84,8 @@ H.264 « main » : intra 16×16 et 4×4, mouvement au quart de point sur trois i
 
 ## Limites
 
-- Plus lourd que x264 « high » à qualité égale : pas de CABAC, pas d'images B, pas d'analyse en avance.
-- Le même réglage partout dans l'image, et pas de débit visé : la taille dépend du jeu.
+- Encore 8 % plus lourd que x264 « veryfast » à qualité égale : pas d'images B, pas de blocs de 8×8 points, pas d'analyse en avance.
+- Le même réglage partout dans une image. `--rate` décide en une passe : un film très court peut dépasser de quelques centièmes.
+- Les prises gardées par une version d'avant CABAC ne se relisent plus ; `studio film` les refait seul.
 - Le son a été mesuré, pas écouté par une personne.
 - Essayé avec ffmpeg 6.1 et Chromium 159. Pas avec Safari, QuickTime ni l'envoi vers un site.
