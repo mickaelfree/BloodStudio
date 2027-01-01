@@ -125,7 +125,7 @@ Comment : un objet a une seule table de données tant que personne ne s'écarte.
 
 Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
 
-Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : une image où personne ne bouge coûte la même chose. Chaque `touch` et chaque `go` cherche un sol : 1 à 5 % de plus dans la plupart des parties, 15 % dans les plus courtes, et 53 % dans celle qui passe son temps à tomber (`zones/Visit`). En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 12 % de moins sur les 14 ensemble. Le programme a 40 000 lettres de plus.
+Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : 0,2 à 0,5 % de plus quand personne ne tombe et que la partie ne touche rien de nouveau (`zones/Pad`, `sauvegarde`, `pets`) ; un joueur arrive sur un sol déjà connu, et rien n'est cherché. Une chute coûte le déplacement de ses seize pièces à chaque image : 48 % de plus dans la partie qui tombe sans cesse (`zones/Visit`). Chaque objet touché pour la première fois est regardé une fois, pour dire s'il est hors d'atteinte. En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 13 % de moins sur les 14 ensemble.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
@@ -233,6 +233,29 @@ Chaque règle a son petit jeu dans `body_tests.blood`.
 - **Marcher sur une pente.** `Humanoid:MoveTo` suit le sol image par image quand quelque chose de solide et de non plat est sur le chemin : rampe, piste penchée, coin. Au-delà de [`MaxSlopeAngle`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#MaxSlopeAngle) (89 par défaut, 0 à 89), le personnage est arrêté, ou glisse s'il y est déjà. Un mur qui penche plus l'arrête. Sans rien de penché sur le chemin, `MoveTo` arrive à son heure tout droit, comme avant. Pas confirmé : `WalkSpeed` est comptée le long de la pente et vaut aussi pour la glissade ; une marche de 1,2 stud est montée. Changer `MaxSlopeAngle` sous un personnage arrêté ne le fait glisser qu'à son prochain pas.
 - Dans la fenêtre, c'est elle qui déplace le personnage de son joueur : le simulateur le laisse dès son premier `at`.
 
+### Le sol lisse
+
+Jeu existant, et jeu neuf qui a une fiche dans `terrain/` : `existing_ground.blood`, une épreuve par règle dans `ground_tests.blood`. Ce qui marche et ce qui manque : le tableau de [`studio/terrain`](../terrain/README.md#dans-un-jeu).
+
+- **Un seul sol, plusieurs vues.** Le serveur a les cubes ; un joueur qui en change un garde sa copie des morceaux changés, et ce que le serveur écrit y arrive quand même.
+- **Un morceau de 32 × 32 × 32 cubes n'est ouvert que si un pied ou un rayon y va.** La place passe telle quelle dans le programme, ligne `__land`.
+- **Nager.** Dans l'eau profonde, le milieu du corps reste à la surface ; `Swimming`, `FloorMaterial` vaut `Water`. Supposé : il y remonte d'un coup s'il y est posé plus bas.
+- **Remplir sous quelqu'un** le soulève ; creuser le fait tomber.
+- **Pour qui dessine**, la ligne `soil` de [`docs/PLAY.md`](../../docs/PLAY.md) dit les cubes changés, et eux seuls.
+
+Coût, en instructions du simulateur (`studio play --count`), sur un sol plat de 512 studs :
+
+| | Sur un bloc | Sur le sol lisse |
+| --- | --- | --- |
+| Lire le jeu et attendre 12 s, un joueur debout | 10 500 | 116 000 |
+| Marcher 100 studs (`MoveTo`, 380 images) | 10 600 | 9 600 000, soit 25 000 par image |
+| Un `Raycast` vers le bas | moins de 100 | 2 700 |
+| Un `Raycast` à plat de 100 studs au ras du sol | | 43 000 |
+| `FillBall` de rayon 10 | | 45 000 |
+| `ReadVoxels` de 16 × 16 × 16 | | 680 000 |
+
+Un jeu sans sol ne paie qu'une question par rayon.
+
 ### Les pieds
 
 Jeu existant seulement : `existing_bodies.blood`, une épreuve par règle dans `feet_tests.blood`. Un corps debout ne coûte rien : il n'est regardé que s'il a bougé, ou si la pièce sous ses pieds a changé.
@@ -259,7 +282,11 @@ Les pages citées dans cette partie sont celles où la règle est écrite ; le s
 
 **Supposé**, à notre connaissance aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
 
-**Pas encore** : dans la fenêtre, le personnage que le joueur conduit n'est ni lancé ni assis, car c'est elle qui le déplace. Un siège posé sur une pièce libre la fige tant qu'on est assis. `VehicleSeat` ne roule pas. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+**Dans la fenêtre**, c'est elle qui fait marcher, sauter et tomber le personnage de son joueur (`at`). Le simulateur en déduit sa vitesse, `FloorMaterial` et les états du `Humanoid`, et lui dit quand un script le lance (`throw`) ou l'assoit (`walk … 0`). Espace fait sortir du siège.
+
+**Un siège sur une pièce libre** tombe et roule avec elle et avec qui est assis : ils font [un seul corps](https://create.roblox.com/docs/physics/assemblies), dont le poids compte.
+
+**Pas encore** : `VehicleSeat` ne roule pas tout seul. Un personnage debout sur une pièce libre l'empêche de monter. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
 
 ### Événements différés
 

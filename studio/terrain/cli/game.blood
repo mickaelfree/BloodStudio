@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio terrain on a whole game, a folder with terrain/*.terrain or a received place.
+namespace terrain_cli
+
+priv fn is_game(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$path/studio.game") ?? false }
+
+// The ground of a game or of a place.
+priv fn ground_at(path: str) -> terrain_jeu.Soil needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    if !is_game(path) {
+        let (_h, g) = opened(path)?
+        return terrain_jeu.Soil { grid: move g, start: .None, sheets: 0, made: [], notes: [], wrongs: [] }
+    }
+    let base = terrain_jeu.received(path) catch { terrain.Bad { why } => fail Refused { why } }
+    if terrain_jeu.sheets(path).is_empty() {
+        let .Some(g) = move base else { fail Refused { why: "$path n'a pas de sol : écrire terrain/NOM.terrain, ou studio terrain peindre $path 'boite Grass 0 -10 0 400 20 400'" } }
+        return terrain_jeu.Soil { grid: move g, start: .None, sheets: 0, made: [], notes: [], wrongs: [] }
+    }
+    let s = terrain_jeu.of_game(path, move base) ?? fail Refused { why: "$path n'a pas de sol" }
+    if !s.wrongs.is_empty() { let w = s.wrongs[0]; fail Refused { why: "${w.file}, ligne ${w.line} : ${w.message}${if w.example.is_empty() { "" } else { ". Par exemple : ${w.example}" }}" } }
+    s
+}
+
+priv fn heights(path: str, words: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let v = Vec.new<f64>()
+    for w in words { v.push(std.num.parse_f64(w) catch { std.Malformed { .. } => fail Refused { why: "« $w » n'est pas un nombre : studio terrain hauteur JEU X Z" } }) }
+    let g = ground_at(path)?.grid
+    let (e, out, sky) = (terrain.Eye.new(), Vec.new<str>(), g.sky())
+    for i in 0..v.len() / 2 {
+        let (x, z) = (v[i * 2], v[i * 2 + 1])
+        let .Some(h) = e.height(g, x, z, sky) else { out.push("{\"x\":${short(x)},\"z\":${short(z)},\"y\":null}"); continue }
+        let water = if e.water(g, terrain.p3(x, h + 0.3, z)) is .Some(top) { ",\"eau\":${short(top)}" } else { "" }
+        out.push("{\"x\":${short(x)},\"z\":${short(z)},\"y\":${short(h)},\"sol\":${q(terrain.MATTERS[e.stuff(g, x, h, z).to_u64()])}$water}")
+    }
+    (0, "{\"ok\":true,\"hauteurs\":${list(out)}}\n")
+}
+
+priv fn tell_game(path: str) -> (u8, str) needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let s = ground_at(path)?
+    let (w, _skin) = s.grid.weigh(0)
+    (0, "{\"ok\":true,\"jeu\":${q(path)},\"fiches\":${s.sheets},\"refaits\":${list([q(m) for m in s.made])}${if s.start is .Some(p) { ",\"depart\":[${short(p.x)},${short(p.y)},${short(p.z)}]" } else { "" }},\"notes\":${list([q(n) for n in s.notes])},${weights(w)}}\n")
+}
+
+priv fn touch_game(path: str, strokes: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    // Refused before anything is written.
+    let was = if terrain_jeu.sheets(path).is_empty() && !there("$path/base/Place.rbxl") { terrain.Grid.new() } else { ground_at(path)?.grid }
+    let now = was.clone()
+    for s in strokes { let _ = now.stroke(s) catch { terrain.Bad { why } => fail Refused { why: "« $s » : $why" } } }
+    terrain_jeu.touch(path, strokes) catch { terrain.Bad { why } => fail Refused { why } }
+    (0, "{\"ok\":true,\"fiche\":${q("$path/${terrain_jeu.FOLDER}/${terrain_jeu.TOUCHES}")},\"gestes\":${strokes.len()},\"blocs_changes\":${now.unlike(was).len()}}\n")
+}
+
+// --------------------------------------------------------- objects put on the ground
+
+@derive(std.Json) priv struct Off { path: str, line: u64, name: str, x: f64, y: f64, z: f64, by: f64 }
+@derive(std.Json) priv struct Checked { ok: bool = false, error: str = "", ground: Vec<Off> = [] }
+
+/// What `studio check` found under the ground or floating goes up or down, in the text of the maps.
+priv fn put_down(path: str, names: Vec<str>, write: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if !is_game(path) { fail Refused { why: "$path n'est pas un jeu : studio terrain poser JEU" } }
+    let tool = "${beside(std.sys.Fs.read_link("/proc/self/exe") ?? "")}/studio"
+    if !there(tool) { fail Refused { why: "studio manque à côté de ce programme : make studio" } }
+    let cmd = std.sys.argv_command([tool, "check", path.clone()])
+    cmd.stdout = .Capture
+    let ran = std.sys.Process.run_status(cmd)?
+    let said: Checked = std.json.decode("${ran.stdout}".trim()) catch { std.json.Bad { .. } => fail Refused { why: "studio check n'a pas répondu" } }
+    if !said.ok { fail Refused { why: if said.error.is_empty() { "le jeu a des fautes : studio check $path" } else { said.error } } }
+    let (moved, lost, files) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    for o in said.ground { if !files.contains(o.path) { files.push(o.path.clone()) } }
+    for file in files {
+        let text = text_of("$path/$file")?
+        let lines = [l.clone() for l in text.split("\n")]
+        let done = Set.new<u64>()
+        for o in said.ground {
+            if o.path != file || !names.is_empty() && !names.contains(o.name) { continue }
+            let .Some(n) = line_for(lines, o, done) else { if o.line == 0 { lost.push("${o.name} (${short(o.x)} ${short(o.y)} ${short(o.z)})") }; continue }
+            let _ = done.insert(n)
+            let w = std.text.split_whitespace(lines[n])
+            let k = if file.ends_with(".place") { 2u64 } else { 3u64 }
+            let y = (std.num.parse_f64(w[k]) ?? 0.0) + o.by
+            moved.push("{\"fichier\":${q(file)},\"ligne\":${n + 1},\"nom\":${q(if k == 2 { w[0] } else { w[1] })},\"de\":${w[k]},\"a\":${short(y)}}")
+            w[k] = short(y)
+            lines[n] = std.text.join(w, " ")
+        }
+        if write && !done.is_empty() { keep_bytes("$path/$file", std.bytes.of_str(std.text.join(lines, "\n")))? }
+    }
+    (0, "{\"ok\":true,\"ecrit\":${write && !moved.is_empty()},\"poses\":${list(moved)},\"a_la_main\":${list([q(l) for l in lost])}}\n")
+}
+
+priv fn near(word: str, v: f64) -> bool { ((std.num.parse_f64(word) ?? 1000000000.0) - v).abs() < 0.01 }
+priv fn line_for(lines: Vec<str>, o: Off, done: Set<u64>) -> Option<u64> {
+    if o.line > 0 { return if o.line > lines.len() || done.contains(o.line - 1) { .None } else { .Some(o.line - 1) } }
+    for n in 0..lines.len() {
+        let w = std.text.split_whitespace(lines[n])
+        if w.len() >= 8 && w[0] is "add" | "spawn" && w[1] == o.name && near(w[2], o.x) && near(w[3], o.y) && near(w[4], o.z) && !done.contains(n) { return .Some(n) }
+    }
+    .None
+}
