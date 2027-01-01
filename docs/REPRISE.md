@@ -22,7 +22,18 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
 
-À faire, dans l'ordre : `studio-game`, puis le juge (`robot`, `note`, `next`, `fix`), la beauté, l'équilibre. Tâches prêtes dans `swarm/tasks/` : `studio-game`, `films-bloodshot`, `metriques-roblox`.
+À faire, dans l'ordre. Chaque nom est une tâche détaillée dans `swarm/tasks/` :
+
+1. `studio-game` : une fiche donne un jeu entier.
+2. `studio-juge` : le studio joue, note et corrige.
+3. `studio-beaute` : thème, carte, catalogue.
+4. `studio-genres` : cinq genres, prix équilibrés.
+5. `vrai-roblox`, puis `metriques-roblox`.
+6. `films-bloodshot`, puis `studio-usine`.
+
+Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
+
+Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux : [attaques](https://youtu.be/3wlUvGJna6E), [sons](https://youtu.be/bQbF7-7r-ns), [écrans](https://youtu.be/H3BVzXLjwPw), [animations](https://youtu.be/ELTRgqyuwe4), [3D](https://youtu.be/Q7XLUqsApeQ).
 
 Défauts connus :
 

@@ -19,7 +19,7 @@ Le refaire à chaque version avec cinq demandes. Objectif : moins de 20 000 toke
 
 Vu pendant l'essai, à corriger d'abord : `studio model` ne dit pas que le fichier source manque ; une partie ne sait pas répéter une action ni donner de la monnaie ; les écrans des kits ne passent pas `studio ux` ; un jeu muet ou un modèle inutilisé n'est pas signalé.
 
-Le détail par domaine suit ; l'ordre ci-dessus commande.
+Chaque étape a sa tâche dans `swarm/tasks/`. Le détail par domaine suit ; l'ordre ci-dessus commande.
 
 ## Écrans
 
