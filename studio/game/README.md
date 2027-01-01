@@ -157,6 +157,33 @@ zone Île aux fleurs
 
 Pour en ouvrir une quand son kit est là : ôter sa ligne de `SOON` (`genres.blood`), ajouter le mot à `read_kinds`, à `read_settings` et à `words` ou `also` de ses genres, lire sa ligne dans `Reader.row`, puis remplir `settings` et `kits`.
 
+## Ce qu'un jeu neuf prend
+
+Rien n'est ajouté sans être écrit : une fiche garde ses kits. L'exemple de `studio game` est un jeu qui tient une soirée, et toute fiche neuve en part. Une épreuve le mesure avec `studio balance --contenu soiree`.
+
+| L'exemple | Du nouveau pendant | Note | Place |
+| --- | --- | --- | --- |
+| avant, 2 zones | 2 min 56 | 86 | 672 Ko |
+| 3 zones, sans `avec` | 54 min | 89 | 812 Ko |
+| le même, `avec quetes ameliorations` | 2 h 22 | 88 | 992 Ko |
+
+Un kit à la fois, sur cinq fiches de `tests/game` sans leur ligne `avec`. Aucun n'améliore tout :
+
+| Kit | RoyaumeMine | SlimeArena | CandyFactory | SkyJump | TurboRun | Place en plus |
+| --- | --- | --- | --- | --- | --- | --- |
+| aucun | 86 | 84 | 80 | 83 | 82 | |
+| `quetes` | 86 | 85 | 80 | 83 | 81 | 125 Ko |
+| `ameliorations` | 87 | 84 | 79 | 83 | 82 | 105 Ko |
+| `rebirth` | 86 | 83 | 74 | 82 | 82 | 135 Ko |
+| `cinematique` | 80 | 78 | | | | 0 à 40 Ko |
+| `classement` | 85 | | | | | 160 Ko |
+| `codes` | 86 | | | | | 150 Ko |
+| `arbre` | 77 | | | | | 165 Ko |
+
+- `cinematique` perd ses points au début : le visiteur de la note attend la fin de la scène.
+- `arbre` et `classement` perdent les leurs à cause de leurs écrans : textes de 18 points, onglet « Aujourd'hui » déjà choisi que le robot croit sans effet.
+- Ces notes ne voient ni l'envie de revenir, ni l'arbre dans le calcul : elles disent ce qui coûte, pas ce qui plaît. Les cases vides n'ont pas été mesurées.
+
 ## Noms
 
 - 1 à 24 caractères, sans `"`, `$`, `<`, `>`, `\`, `` ` ``, `{` ni `}`.
