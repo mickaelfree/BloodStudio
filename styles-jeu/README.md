@@ -48,6 +48,9 @@ Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur d�
 - `sauvegarde` et `monnaie` : `EcranDonnees` les trouve seul ; tout est gardé.
 - `pets` : l'écran `pets` montre les œufs et les pets du kit (`PetsSettings`) et cache le panneau du kit. Sa partie `play/Pets.play` clique l'ancien panneau : l'enlever. Sans ce kit, l'écran a ses propres pets, mais ils ne marchent pas derrière le joueur.
 
+- `menu` : les écrans entrent seuls dans sa grille et leurs boutons disparaissent du jeu.
+- `quetes` et `echange` : un jeu prend le kit ou notre écran. Ajouter le second est refusé, sans rien changer.
+
 ## L'échange
 
 On échange la monnaie, les objets de `Magasin`, les héros d'`Invocation` et les pets. Les objets propres au `Sac` n'y sont pas : ils sont redonnés à chaque visite.
@@ -58,7 +61,7 @@ On échange la monnaie, les objets de `Magasin`, les héros d'`Invocation` et le
 4. Le serveur revérifie tout, puis prend tout d'un coup. Avant ce moment, rien n'a quitté personne.
 5. Avec `sauvegarde`, ce qui est pris attend dans la sauvegarde de chacun, puis une seule écriture décide pour les deux. Si un joueur part, ou si le serveur ou la sauvegarde tombe, la visite suivante lit cette décision : chacun reçoit, ou chacun reprend.
 
-Le kit `echange` répond au même besoin, pour la monnaie et les pets, avec un blocage de joueur. Un jeu prend l'un ou l'autre : ajouter le second est refusé, sans rien changer.
+Le kit `echange` répond au même besoin, pour la monnaie et les pets, avec un blocage de joueur.
 
 ## Images étirables
 

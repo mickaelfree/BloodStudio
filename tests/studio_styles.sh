@@ -805,6 +805,7 @@ pub fn main() {
     print("bag lies ${bad} worn '${player.GetAttribute("Porte_Objets")}' volume ${player.GetAttribute("VolumeMusique")} calm ${player.GetAttribute("MoinsAnimations")} money ${player.GetAttribute("Money")}")
 }
 BLOOD
+# The kit menu took their buttons: they open as its grid does.
 cat >"$g/play/All.play" <<'PLAY'
 join Ana
 wait 7
@@ -813,18 +814,18 @@ click Ana Recompense.Scene.Fermer
 expect-stat Ana Cash 1150
 wait 3
 expect-log bag lies 0 worn '' volume 6 calm false money 1150
-click Ana Magasin.Ouvrir
+open Ana Magasin
 click Ana Magasin.Scene.Choix.Acheter
 wait 1
 click Ana Magasin.Scene.Fermer
 wait 1
-click Ana Sac.Ouvrir
+open Ana Sac
 click Ana Sac.Scene.Liste.Lignes.Bottes
 click Ana Sac.Scene.Choix.Porter
 wait 1
 expect-text Ana Sac.Scene.Choix.Possede Rare · Équipé
 click Ana Sac.Scene.Fermer
-click Ana Options.Ouvrir
+open Ana Options
 click Ana Options.Scene.MusiqueMoins
 wait 1
 click Ana Options.Scene.Fermer
@@ -833,11 +834,11 @@ wait 5
 join Ana
 wait 12
 expect-stat Ana Cash 900
-click Ana Sac.Ouvrir
+open Ana Sac
 click Ana Sac.Scene.Liste.Lignes.Bottes
 expect-text Ana Sac.Scene.Choix.Possede Rare · Équipé
 click Ana Sac.Scene.Fermer
-click Ana Options.Ouvrir
+open Ana Options
 expect-text Ana Options.Scene.MusiqueNombre 50 %
 PLAY
 "$studio" play "$g" >"$tmp/all.out" || stop "the six screens with all the kits" "$tmp/all.out"
@@ -879,11 +880,13 @@ wait 3
 expect-text Ana Compagnons.Revelation.Scene.Suite Touche pour continuer
 PLAY
 "$studio" play "$g" >"$tmp/every.out" || stop "every screen with every kit" "$tmp/every.out"
-# The kit echange does what our screen does: a game takes one or the other.
-"$studio" add "$g" echange >"$tmp/every.out" 2>&1 && stop "the kit echange beside our screen" "$tmp/every.out"
-grep -q 'Nothing was changed' "$tmp/every.out" || stop "the kit echange is refused without a word" "$tmp/every.out"
+# These kits do what our screens do: a game takes one or the other.
+for word in echange quetes; do
+  "$studio" add "$g" $word >"$tmp/every.out" 2>&1 && stop "the kit $word beside our screen" "$tmp/every.out"
+  grep -q 'Nothing was changed' "$tmp/every.out" || stop "the kit $word is refused without a word" "$tmp/every.out"
+done
 for file in "$root"/kits/*/kit.txt; do
-  word="$(basename "$(dirname "$file")")"; test "$word" != echange || continue
+  word="$(basename "$(dirname "$file")")"; case "$word" in echange | quetes) continue;; esac
   "$studio" add "$g" "$word" >"$tmp/every.out" 2>&1 || stop "the kit $word beside every screen" "$tmp/every.out"
 done; rm -f "$g"/play/*
 printf 'size 844 390\nset Energie 60\nset Experience 30\nstep 3\nshot arrivee\nclick Accueil.Scene.Jouer\nstep 1\nclick Recompense.Scene.Fermer\nstep 1\nshot jeu\nsize 390 844\nstep 1\nshot jeu-debout\nsize 1920 1080\nstep 1\nshot jeu-grand\nset OpenPanel Magasin\nstep 1\nfire FinMontrer\nstep 1\nclick Magasin.Scene.Fermer\nstep 2\nshot fin\n' >"$tmp/Every.film"
