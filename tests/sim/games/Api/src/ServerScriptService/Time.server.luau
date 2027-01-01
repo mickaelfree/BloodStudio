@@ -36,7 +36,8 @@ link = game:GetService("RunService").Heartbeat:Connect(function(step)
 	if beats == 15 then link:Disconnect() end
 end)
 task.wait(1)
-assert(beats == 15 and math.abs(total - 0.5) < 0.1 and not link.Connected)
+-- Sixty a second: https://create.roblox.com/docs/performance-optimization/identify#server-compute
+assert(beats == 15 and math.abs(total - 0.25) < 0.05 and not link.Connected)
 local routine = coroutine.wrap(function() task.wait(0.1) print("wrapped") end)
 routine()
 script.Name = "Clock"

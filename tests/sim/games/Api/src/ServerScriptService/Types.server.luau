@@ -35,7 +35,7 @@ local fade = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequen
 assert(#fade.Keypoints == 2 and fade.Keypoints[2].Envelope == 0.1 and ColorSequence.new(red).Keypoints[1].Value == red)
 assert(NumberRange.new(2).Max == 2 and Rect.new(0, 0, 4, 2).Width == 4 and Vector2.new(3, 4).Magnitude == 5)
 assert(Enum.Material.Neon.Value == 288 and Enum.Material.Neon.Name == "Neon" and tostring(Enum.Material.Neon) == "Enum.Material.Neon")
-assert(Enum.Material.Neon ~= Enum.Material.Plastic and #Enum.PartType:GetEnumItems() == 5 and Enum.UserInputType.Gamepad1.Value == 12)
+assert(Enum.Material.Neon ~= Enum.Material.Plastic and #Enum.PartType:GetEnumItems() == 6 and Enum.UserInputType.Gamepad1.Value == 12)
 
 local dice = Random.new(42)
 local first = { dice:NextInteger(1, 6), dice:NextInteger(1, 6), dice:NextNumber() }
