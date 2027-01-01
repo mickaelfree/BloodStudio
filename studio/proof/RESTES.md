@@ -10,7 +10,8 @@ Relevé le 1er janvier 2027 avec `build/studio proof audit`, puis en cherchant q
 | `studio/scene/verify.py` | `Makefile` (`test`) | `studio/temoins/commands_tests.blood` | même faute vue des deux côtés. Perdu : l'option `--rustudio` |
 | `studio/xml_stats/verify.py` | `Makefile` (`test`) | le même | même faute vue des deux côtés |
 | `studio/inspect/check_cli.py` | `Makefile` (`test`), `tests/test_binary_roundtrip.py` | le même, pour la partie sans `rbx-test-files` | mêmes fautes vues. Il faut d'abord changer `test_binary_roundtrip.py`, qui importe ce fichier |
-| `studio/styles/build.sh` | `tools/build-tools.sh`, `tools/integrate.sh`, `tests/studio_styles.sh` | `studio proof build styles` | `build.sh` ne marche plus : il ne copie pas le paquet `tied`, et s'arrête avec une erreur. `studio proof build styles` fait le programme |
+| `studio/inspect/check_typed.py` | `Makefile` (`test`), `tests/test_binary_roundtrip.py` | `studio/inspect/typed_tests.blood` et les autres essais du paquet | les deux fichiers d'essai sont les mêmes à l'octet près (empreintes écrites) ; cinq fautes remises dans le lecteur : quatre vues par l'ancien, cinq par le nouveau. Perdu : `--rustudio`. `test_binary_roundtrip.py` l'importe : le changer d'abord |
+| `studio/styles/build.sh` | `tools/build-tools.sh`, `tools/integrate.sh`, `tests/studio_styles.sh` | `studio proof build styles` | depuis le 1er janvier 2027 il ne fait plus qu'appeler ce remplaçant : changer les trois appels, puis le retirer |
 
 ## Sert encore
 
@@ -22,7 +23,6 @@ Relevé le 1er janvier 2027 avec `build/studio proof audit`, puis en cherchant q
 | `studio/import_scene/verify_document.py` | `tools/check_desktop.py`, `tests/test_roblox_objects.py` | aucun | il compare avec Rustudio, absent ici : un portage ne se prouverait pas |
 | `studio/import_scene/verify_color.py` | `Makefile` (`RUSTUDIO=`) | aucun | pareil |
 | `studio/inspect/check_classes.py`, `check_hierarchy.py` | `Makefile` (`FIXTURES=`) | les essais Blood du paquet couvrent des fichiers faits à la main | les fichiers de `rbx-test-files`, absents ici |
-| `studio/inspect/check_typed.py` | `Makefile` (`test`) | aucun | un autre lecteur binaire, de 321 lignes, à refaire sans copier le nôtre |
 | `studio/rbxl/defaults.luau` | personne ; lancé à la main pour suivre un Roblox plus neuf | aucun | la base de réflexion vient de Lune ; il faudrait la lire dans la liste publique de l'API |
 | `studio/rbxlx/verify.luau` | `studio/proof/grafted.blood` | volontaire | un lecteur que nous n'avons pas écrit : à garder |
 | `studio/transpile/roblox.d.luau` | essais de `transpile`, avec `luau-analyze` | volontaire | des déclarations, pas un programme |
