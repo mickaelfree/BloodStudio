@@ -18,3 +18,5 @@ Un point d'arrêt fait le chemin inverse : chercher dans `t.lines` la première 
 Un jeu reçu garde le Luau de son auteur : `lignes.with_base(files, base/Place.rbxl)` le lit, pour chaque script que personne n'a changé depuis.
 
 Le Luau produit est relu et ses nœuds marchent avec ceux du Blood : rien n'est ajouté au jeu, et la table ne se fait que si une erreur est montrée. L'épreuve la fait pour tous les scripts des kits et des jeux.
+
+`correctifs/` : ce que ce paquet change dans `studio/sim` (qui appelait, `studio play --mots`), `studio/forge` (les lignes de l'auteur partout, `--rates`, une partie trop longue, `studio test`) et `studio/desk` (la ligne d'une erreur). À effacer une fois appliqués.
