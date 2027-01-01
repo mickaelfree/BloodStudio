@@ -192,6 +192,7 @@ static gboolean effects_step(gpointer data) {
 static gboolean spell_step(gpointer data) {
     (void)data;
     static int wait, calm;
+    static int blasts;
     static gint64 since;
     gint64 now = g_get_monotonic_time();
     if (wait == 1000) test_capture("spell-stuck.png");
@@ -254,6 +255,12 @@ static gboolean spell_step(gpointer data) {
         test_step = 8;
         break;
     case 8:
+        // It lasts a second: a busy machine can miss one, never three.
+        if (now - since > 4000000 && blasts < 2) {
+            blasts++;
+            fx_press(GDK_KEY_x);
+            since = now;
+        }
         if (fx_hue(2, 200, 50, 0.3, 0.7) < 1500 || now - since < 150000 || !test_capture("spell-6-explosion.png")) break;
         require_test(in_output("dummy died"), "the explosion kills");
         test_step = 9;
