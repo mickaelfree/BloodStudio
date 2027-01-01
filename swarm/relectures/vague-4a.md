@@ -9,10 +9,38 @@ Les dix fautes, un commit par faute, chacun avec une épreuve qui échoue sur l'
 Il reste :
 
 - La faute 1 est corrigée aussi chez douze vendeurs (`boutique pets zones ameliorations arbre heros maison sac tycoon clients rebirth nuit`) : chacun demande `Monnaie.may_sell` avant de prendre. Parties dans `kits/tests/ventes`.
-- `echange` et `dialogue` ne posent pas cette question ; pas essayés. `echange` regarde si la sauvegarde est gardée, pas si la part échangée l'est.
+- `echange` et `dialogue` posent la question aussi (`Held.play` dans leurs épreuves).
 - Faute 9 : au-delà de 1800 combattants x secondes, `Partie.play` ne joue qu'une trentaine de secondes. Elle ne montre donc plus que la fin de la manche paie ; `shoot_tests.blood` le montre sur une petite arène.
 - Faute 7 : à un demi-stud d'un bloc de 2 studs de haut au plus, on tient encore en l'air, car il ressemble à un barreau.
 - Les hypothèses sur Roblox ne sont toujours pas vérifiées.
+
+## Les kits qui vendent, donnent ou échangent, au même crible
+
+`kits/tests/crible` met dix-neuf kits dans un jeu. Ana commence avec un million. Ce qui lui reste, plus le prix de ce qu'elle possède, moins les cadeaux reçus, doit toujours faire un million : dans le jeu et dans ce qui est sauvegardé. Pour savoir si le crible voit une faute, une attente d'une demi-seconde a été mise entre le paiement et l'objet, dans `zones` et `heros` : `Double` et `Leave` échouent alors, `Servers` non.
+
+| Kit | Départ au milieu | Deux serveurs | Sauvegarde en panne | Double envoi | Valeurs de tricheur | Part retenue |
+| --- | --- | --- | --- | --- | --- | --- |
+| `boutique` `pets` `zones` `ameliorations` `arbre` `heros` `sac` `clients` | tient | tient | tient | tient | tient | corrigé |
+| `maison` | tient | à moitié (1) | tient | tient | tient | corrigé |
+| `nuit` | tient (2) | à moitié (1) | tient | tient (2) | tient | corrigé |
+| `tycoon` | tient | pas essayé | tient (3) | tient (2) | tient | corrigé |
+| `rebirth` | tient | pas essayé | tient | tient | tient | corrigé |
+| `quotidien` `codes` `quetes` `collection` | tient | tient | tient | tient | tient | corrigé (4) |
+| `produits` | tient (5) | tient | tient (5) | tient (5) | tient | corrigé |
+| `echange` | tient (5) | tient (5) | tient (5) | tient (5) | tient | corrigé |
+| `dialogue` | tient | tient | tient | tient (5) | tient (5) | corrigé |
+| `evenements` | tient | tient | tient | tient | tient (5) | corrigé, sans épreuve |
+| `obby` | tient | tient | tient | tient | tient (5) | corrigé, sans épreuve |
+
+1. L'achat d'avant la prise est bien perdu en entier. Le second passage, d'un serveur à l'autre en pleine écriture, ne rachète pas chez ce kit.
+2. L'objet s'achète en touchant ou en tenant une touche : l'un après l'autre, pas au même instant.
+3. La machine gratuite seulement ; la payante n'y est pas achetée.
+4. Nouvelle faute trouvée ici : un cadeau dont la marque n'est pas gardée se reprenait à chaque visite (50, 100, 40 et 50 de trop par visite).
+5. Par les épreuves que le kit avait déjà.
+
+À savoir : cinq demandes au même instant à `ameliorations`, `clients` ou `pets` font cinq achats, chacun payé à son prix. Rien n'est perdu, mais un double appui achète deux niveaux. `arbre`, `sac` et `rebirth` l'évitent, car l'écran dit le niveau qu'il montrait.
+
+Pas passés au crible : les gains répétés (`recolte`, `ennemis`, `boss`, `butin`, `course`, `tours`, `donjon`, `manches`, `creuser`, `actions`, `lieux`), et les remerciements entre amis de `codes` avec une part retenue (corrigés, sans épreuve).
 
 ## Perd du travail ou un joueur
 
