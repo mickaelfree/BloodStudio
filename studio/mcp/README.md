@@ -28,39 +28,69 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 
 ## Le chemin d'un jeu
 
-1. `game_sheet` montre une fiche. `game` en fait le jeu, construit et joué.
+1. `game_sheet` montre une fiche, avec `genre` les mots de ce genre seuls. `game` en fait le jeu, construit et joué.
 2. `play`, `note`, `next` disent ce qui va et quoi faire ensuite.
-3. `board` montre une partie en douze moments, `see` une image.
+3. `board` montre une partie en douze moments, `see` une image, `vitrine` l'icône et les miniatures, `light` une ambiance de lumière.
 4. `notes` dit pourquoi le jeu est ainsi, `context` où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr. `write_note` garde le pourquoi d'un choix : règle, décision, essai ou style, lié à un script, un réglage ou un objet.
 5. `replay` revoit une partie : un instant, l'histoire d'un joueur ou d'un objet, ce qu'une valeur changée fait.
-6. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix.
-7. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
+6. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix ; `niveau` fait un jeu de plateforme vu de côté.
+7. `plan_check` dit ce qui manque. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
 
 ## Les groupes : ne charger que son travail
 
-La liste des outils est lue par l'IA à chaque session. Sans rien, elle est courte : `base` seul, qui est toujours là. L'outil `groups` montre les autres groupes ; avec `open` (`"monde"`, `"sons images"` ou `"tout"`), il les ajoute à la session et le client reçoit `notifications/tools/list_changed`. Un client qui ne relit pas sa liste prend `--groups` au départ. Ouvrir un groupe n'ouvre pas ce que `--only` ou `--read-only` ferment. Sans session (2026), l'ouverture vaut pour tout le serveur, et le client relit la liste après ses 60 secondes. Mesuré sur les octets de la réponse à `tools/list`, tous les programmes construits (`blood` absent du PATH : trois outils de moins) :
+La liste des outils est lue par l'IA à chaque session. Sans rien, elle est courte : `base` seul, qui est toujours là. L'outil `groups` montre les autres groupes ; avec `open` (`"monde"`, `"sons images"`, le nom d'un outil comme `"vitrine"`, ou `"tout"`), il les ajoute à la session et le client reçoit `notifications/tools/list_changed`. Un client qui ne relit pas sa liste prend `--groups` au départ. Ouvrir un groupe n'ouvre pas ce que `--only` ou `--read-only` ferment. Sans session (2026), l'ouverture vaut pour tout le serveur, et le client relit la liste après ses 60 secondes.
+
+Le groupe `projet` (`new`, `copy`, `remove`, `check`, `build`, `make`, `notes`, `write_note`) n'est pas dans la liste du départ, mais ses outils répondent sans être ouverts : ils étaient dans `base`, et un client qui les connaît ne voit pas de différence.
+
+Octets de la réponse à `tools/list`, tous les programmes construits (`blood` absent du PATH : trois outils de moins) :
 
 | Session | Outils | Octets |
 | --- | --- | --- |
-| avant les groupes, tout | 49 | 26548 |
-| sans rien : `base` seul | 24 | 12695 |
-| `--groups tout` | 104 | 63274 |
-| `--groups juger` | 29 | 16036 |
-| `--groups monde` | 35 | 20824 |
-| `--groups morceaux` | 28 | 14507 |
-| `--groups variantes` | 31 | 16797 |
-| `--groups ecrans` | 33 | 17446 |
-| `--groups images` | 32 | 17419 |
-| `--groups formes` | 32 | 18205 |
-| `--groups sons` | 34 | 19335 |
-| `--groups atelier` | 36 | 21409 |
-| `--groups roblox` | 30 | 15551 |
+| sans rien, avant cette mesure | 24 | 12695 |
+| sans rien : `base` seul | 16 | 7454 |
+| `--groups tout` | 113 | 61 Ko |
+| `--groups projet` | 24 | 11 Ko |
+| `--groups juger` | 22 | 11 Ko |
+| `--groups monde` | 30 | 16 Ko |
+| `--groups morceaux` | 20 | 9 Ko |
+| `--groups variantes` | 23 | 11 Ko |
+| `--groups ecrans` | 25 | 12 Ko |
+| `--groups images` | 25 | 12 Ko |
+| `--groups formes` | 27 | 14 Ko |
+| `--groups sons` | 26 | 13 Ko |
+| `--groups atelier` | 29 | 16 Ko |
+| `--groups roblox` | 22 | 10 Ko |
 
 Un outil d'un groupe fermé répond en disant comment l'ouvrir. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
 
+## Ce que l'IA lit pour faire un jeu
+
+Le même échange, du premier appel au jeu noté puis corrigé, en caractères lus par l'IA (images à part, chaque réponse comptée une fois) :
+
+| Appel | Avant | Maintenant |
+| --- | --- | --- |
+| ouverture et liste | 13 129 | 7 961 |
+| `game_sheet`, maintenant avec `genre` | 4 220 | 2 574 |
+| `game`, deux fois | 1 051 | 519 |
+| `play`, deux fois | 6 638 | 702 |
+| `note`, deux fois | 6 793 | 3 761 |
+| `next` | 560 | 503 |
+| `fix` | 2 540 | 679 |
+| `read`, `edit`, `board` | 1 063 | 1 013 |
+| **en tout** | **35 994** | **17 712** |
+
+Avec le protocole de 2026 : 17 944. L'échange est dans [`echange.txt`](echange.txt) ; `road_tests.blood` le refait avec les deux protocoles et refuse plus de 19 500 : la marge est pour les mots de la note, qui ne sont pas écrits ici.
+
+- Une partie réussie dit son nom, sa durée et combien elle a vérifié ; une partie ratée dit tout. `detail: true` rend la réponse entière de `play`, `game`, `note`, `fix`, `balance`, `kits`, `screens` et `vitrine`.
+- Sur le fil, une réponse est encore écrite deux fois : `content` et `structuredContent`. Ce que le modèle en lit dépend du client.
+
+## Où en est un outil long
+
+Avec un `progressToken`, une nouvelle par seconde dit qui travaille et ce qui est fini : `note : 4 s ; en cours : la note, un faux joueur essaie tout ; fini : les écrans sur six appareils`. Pour une vidéo, les secondes de film déjà reçues. Au deuxième appel du même outil sur le même jeu, le temps du premier est dit, et donné dans `total`. Cela se lit dans `/proc` : sur un autre système que Linux, il ne reste que les secondes. Dans `robot`, un seul programme fait tout : son étape à lui n'est pas dite.
+
 ## Refaire un appel après une coupure
 
-`tools/list` donne `idempotentHint` : vrai quand le même appel peut repartir si sa réponse s'est perdue. Le deuxième ne fait rien de plus, ou il est refusé. C'est le cas de ce qui lit, de ce qui n'écrit que dans `build/`, et de `edit`, `create`, `remove`, `copy`, `new`, `game`, `map`, `theme`, `world`, `lang`, `variant` : les tests les lancent deux fois et comparent les sources. `change`, `undo` et `redo` ne se refont qu'avec la même `key`, ce que `capabilities` dit dans `again`.
+`tools/list` donne `idempotentHint` : vrai quand le même appel peut repartir si sa réponse s'est perdue. Le deuxième ne fait rien de plus, ou il est refusé. C'est le cas de ce qui lit, de ce qui n'écrit que dans `build/`, et de `edit`, `create`, `remove`, `copy`, `new`, `game`, `map`, `theme`, `world`, `lang`, `variant` : les tests les lancent deux fois et comparent les sources. `readOnlyHint` est éprouvé aussi : chaque exemple qui lit ne change aucun fichier, `build/` compris, sauf une réponse longue dans `build/mcp/` ; ce qui fabrique `build/` ne change aucune source ; ceux qui durent moins de cinq minutes au plus, et `note`, sont appelés deux fois et répondent la même chose. `change`, `undo` et `redo` ne se refont qu'avec la même `key`, ce que `capabilities` dit dans `again`.
 
 ## Voir les images
 
@@ -70,7 +100,9 @@ Une réponse porte l'image elle-même (contenu `image` du protocole), à côté 
 - `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, 1280 points de large, 176 Ko.
 - `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
 
-`image` dit son chemin, sa taille et ses octets, ceux envoyés et ceux du fichier entier (`full`). L'image part en PNG, ou en JPEG quand il pèse moins de la moitié. Quand elle est déjà assez petite, le fichier part tel quel.
+- `armes`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.
+
+`image` dit son chemin, sa taille et ses octets ; `full`, ceux du fichier quand l'image montrée est plus petite. Un outil qui échoue laisse l'ancienne image : elle attend à côté (`NOM.avant`) et revient. L'image part en PNG, ou en JPEG quand il pèse moins de la moitié. Quand elle est déjà assez petite, le fichier part tel quel.
 
 ## Ce qui n'est pas un outil
 
@@ -84,6 +116,9 @@ Un nom inconnu donne les plus proches. Un nom d'avant donne le nouveau. Et une c
 | `build/studio sync games/NOM` | il reçoit de Git par le réseau |
 | `build/studio share games/NOM` | il publie sur Git |
 | `build/studio plan IDEE.txt DOSSIER` | il écrit des tâches pour plusieurs agents, dans un dossier qui n'est pas un jeu, et « plan usine » prend toute la machine |
+| `build/studio pret games/NOM` | il mène une personne jusqu'à la publication ; `plan_check` dit ce qui manque |
+| `build/studio fautes games/NOM 30 --sans-parties` | une minute pour 120 fautes |
+| `build/studio effets comparer FICHE.effet DOSSIER` | une à deux minutes |
 | `build/studio compat .` | il lance les épreuves du studio sur des fichiers Roblox ; rien à lire pour un jeu |
 | `build/studio swarm .` | il sert à faire le studio, pas un jeu |
 | `build/studio pack --help` | il sert à faire le studio, pas un jeu |
@@ -104,6 +139,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 
 - `input` : des noms de `PARAMS`, avec `!` quand il le faut.
 - `input` prend aussi les seules valeurs permises : `format!=wav|ogg|mp3`.
+- `shows` : l'image à montrer quand la réponse ne la nomme pas. `{x:|DOSSIER}` est un chemin du jeu, ou ce dossier du studio.
 - `group` et `picture` : son groupe, et `true` si sa réponse porte l'image qu'elle nomme.
 - `words` : un premier mot `=bloodstudio-audio` lance ce programme au lieu de `studio`. `{x:/--y}` est un chemin dans le jeu, `{x:=z}` vaut z sans rien, `{x:?a=--b,c=--d}` choisit ; `<{x:/}` donne un fichier à lire au programme, `>{x:/}` range sa réponse dans un fichier.
 - `words` : `{x}` est l'argument x. `{x:--y}` donne `--y` et sa valeur s'il est là, `{x:!--y}` donne `--y` s'il n'est pas là. Vide : le serveur le fait lui-même.
@@ -126,7 +162,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 - **Le code d'un jeu n'a aucun droit.** Un test de `tests/` qui demande un fichier ou une fonction C est refusé par le compilateur.
 - **Rien ne sort.** `push`, `pull` et `rollback` rendent un aperçu, `"status":"approval_required"` et la commande. Aucun argument ne donne l'accord. Les programmes lancés ne reçoivent pas `ROBLOX_API_KEY`, ni aucune autre variable que le chemin, le dossier personnel, la langue et le dossier temporaire.
 - **Un changement se défait.** `edit`, `create` et `remove` demandent la révision lue, refusent un conflit sans rien écraser, et rendent dans `undo` l'appel qui revient en arrière. `change` a `undo` et `redo`.
-- **Une réponse est courte.** Un objet JSON sur une ligne, qui dit toujours `ok`. Au-delà de 16 Kio, elle est rangée dans `build/mcp/` et `read` en donne les pages.
+- **Une réponse est courte.** Un objet JSON sur une ligne, qui dit toujours `ok`. Au-delà de 8 Kio, elle est rangée dans `build/mcp/` : la réponse en donne le début, et dans `next` l'appel de `read` qui ouvre la suite. Une session en lecture seule reçoit jusqu'à 16 Kio, puis le début et comment demander moins.
 - **La sortie standard n'a que le protocole.** Le reste va sur la sortie d'erreur.
 - **Un outil à la fois**, dans l'ordre demandé. Pendant ce temps, `ping`, la liste et l'annulation répondent tout de suite. Avec un `progressToken`, une nouvelle par seconde. Deux sessions ne changent pas le même jeu en même temps : chaque dossier nommé par un outil qui écrit est tenu, celui qui reçoit comme celui qui donne.
 - **Un arrêt** du serveur (SIGTERM, SIGINT, SIGHUP) arrête aussi ses programmes. Quand l'entrée se ferme, ce qui était demandé finit d'abord.
@@ -189,6 +225,7 @@ Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `docu
 - Une annulation de `make` laisse un `build/` incomplet : le relancer.
 - Un projet Rojo seul (`*.project.json`, sans `studio.game`) : `import` d'abord, puis `build` et `play`. Ses sources ne sont pas récrites.
 - `board` montre ce que dessine `replay` : les images d'un écran y sont grises, et l'écran est celui du premier joueur.
+- `light` montre un décor témoin, pas la carte du jeu. `vitrine` rend `ok: false` quand les parties ne montrent pas quatre choses : les images faites sont là, et `manque` dit quoi jouer.
 - `ui_preview` montre le fichier seul : un texte mis par un script n'y est pas. Pour juger un écran en jeu : `board`, `replay` avec `at`, ou `ux`.
 - Une forme de `models/` ou un `.obj` peut nommer un autre fichier de forme (`import("…")`) : c'est `sculta-blood` qui l'ouvre, même hors du jeu, dans `model` comme dans `build`.
 - `variant_take`, `take`, et le premier `theme` ou `world` d'un jeu ne se défont pas d'un coup : faire `copy` avant.
@@ -235,7 +272,7 @@ Le protocole utile ici tient dans `protocol.blood`. Pour passer au paquet : reno
 
 ## Preuves
 
-`cd studio && blood test mcp`, après `make game-tools` : un client en Blood (`client_tests.blood`) mène les vrais programmes, sans Node dans leur PATH. Une fiche devient un jeu, il est joué, noté, changé, cassé, réparé, corrigé et construit deux fois à l'identique. Puis l'enfermement, les conflits, l'annulation, l'arrêt et chaque exemple du registre, en quinze parts qui tournent en même temps. Pour chaque outil qui dessine, l'image reçue est ouverte, mesurée, et ne doit pas être d'une seule couleur. Ce que le registre dit de l'annulation de `theme`, `world` et `variant` est refait, fichier par fichier.
+`cd studio && blood test mcp`, après `make game-tools` : un client en Blood (`client_tests.blood`) mène les vrais programmes, sans Node dans leur PATH. Une fiche devient un jeu, il est joué, noté, changé, cassé, réparé, corrigé et construit deux fois à l'identique. Puis l'enfermement, les conflits, l'annulation, l'arrêt et chaque exemple du registre, en seize parts qui tournent en même temps. Pour chaque outil qui dessine, l'image reçue est ouverte, mesurée, et ne doit pas être d'une seule couleur. Ce que le registre dit de l'annulation de `theme`, `world` et `variant` est refait, fichier par fichier.
 
 `node_tests.blood` pose 27 demandes à ce serveur et à celui de Node : ouverture, découverte, erreurs, droits, lecture et changement ont le même sens, et le fichier changé a les mêmes octets. Sans Node sur la machine, le test garde ce côté-ci et écrit que le témoin n'a pas été interrogé.
 
