@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 6c of the runtime for existing games: several servers in one play. Each one is the
+// whole engine once more, in a function of its own, so nothing passes from one to the other
+// but what Roblox lets through: data stores, memory stores, messages, players who travel.
+// `__cluster` is nil in a play of one server: a trip is then a line of the log, and the
+// player stays. https://create.roblox.com/docs/projects/teleport
+namespace sim
+
+priv const EXISTING_PLACES: str = r##"
+;(function()
+local cluster = __cluster
+local function serverOnly(name) if side then error(name .. " can only be called from the server") end end
+
+-- Memory stores: https://create.roblox.com/docs/cloud-services/memory-stores
+local memory = cluster and cluster.memory or { maps = {}, fail = 0, slow = 0, used = 0, minute = 0 }
+-- 1000 requests a minute, and 120 more for each player, for all the servers together.
+local function ask(units)
+	if memory.slow > 0 then pause(memory.slow) end
+	if memory.fail > 0 then memory.fail -= 1 error("the memory store does not answer (asked by the play)") end
+	local minute = floor(clock / 60)
+	if memory.minute ~= minute then memory.minute, memory.used = minute, 0 end
+	memory.used += units or 1
+	if memory.used > 1000 + 120 * (cluster and cluster.people() or #clients) then error("RequestThrottled: the memory stores received too many requests in this minute") end
+end
+local function keyed(key)
+	if rawType(key) ~= "string" or #key == 0 or #key > 128 then error("a memory store key is a text of 1 to 128 characters, got " .. describe(key, 1)) end
+	return key
+end
+local function lasting(seconds)
+	if rawType(seconds) ~= "number" or not (seconds > 0 and seconds <= 3888000) then error("a memory store needs an expiration from 1 to 3888000 seconds, got " .. describe(seconds, 1)) end
+	return clock + seconds
+end
+local function kept(v, key)
+	local out, size = realm.stored(v, key)
+	if size > 32768 then error("a memory store value has 32 KB at most (" .. key .. ": " .. size .. ")") end
+	return out
+end
+local function mapOf(form, name)
+	if side then error("a player cannot reach the memory stores: only a script of the server can") end
+	if rawType(name) ~= "string" or name == "" or #name > 128 then error("a memory store needs a name of 1 to 128 characters") end
+	local id = form .. "/" .. name
+	memory.maps[id] = memory.maps[id] or {}
+	return memory.maps[id]
+end
+local function live1(all, key)
+	local one = all[key]
+	if one and one.till <= clock then all[key] = nil return nil end
+	return one
+end
+local function sorted(v)
+	if v ~= nil and (rawType(v) ~= "number" or v ~= v) and (rawType(v) ~= "string" or #v > 128) then error("a sort key is a number or a text of 128 characters at most, got " .. describe(v, 1)) end
+	return v
+end
+local function rankOf(v) return rawType(v) == "number" and 1 or rawType(v) == "string" and 2 or 3 end
+local function before(a, b)
+	local x, y = rankOf(a.sortKey), rankOf(b.sortKey)
+	if x ~= y then return x < y end
+	if x < 3 and a.sortKey ~= b.sortKey then return a.sortKey < b.sortKey end
+	return (a.key or "") < (b.key or "")
+end
+local function mapObject(form, name)
+	local all, ranked = mapOf(form, name), form == "sorted"
+	local self = {
+		GetAsync = function(_, key)
+			ask()
+			local one = live1(all, keyed(key))
+			if one then return realm.stored(one.v, key), one.sort end
+			return nil
+		end,
+		SetAsync = function(_, key, v, seconds, sort)
+			keyed(key)
+			if v == nil then error("SetAsync needs a value") end
+			local till = lasting(seconds)
+			ask()
+			local had = live1(all, key) ~= nil
+			all[key] = { v = kept(v, key), till = till, sort = ranked and sorted(sort) or nil }
+			return had
+		end,
+		UpdateAsync = function(_, key, fn, seconds)
+			keyed(key)
+			needFunction(fn, "UpdateAsync")
+			lasting(seconds)
+			ask(2)
+			local one = live1(all, key)
+			local v, sort = fn(one and (realm.stored(one.v, key)), one and one.sort)
+			if v == nil then return nil end
+			all[key] = { v = kept(v, key), till = lasting(seconds), sort = ranked and sorted(sort) or nil }
+			return realm.stored(v, key), sort
+		end,
+		RemoveAsync = function(_, key) ask() all[keyed(key)] = nil end,
+	}
+	if ranked then
+		self.GetSizeAsync = function() ask() local n = 0 for key in table.clone(all) do if live1(all, key) then n += 1 end end return n end
+		self.GetRangeAsync = function(_, way, count, low, high)
+			if typeof(way) ~= "EnumItem" or way.EnumType ~= Enum.SortDirection then error("GetRangeAsync needs an Enum.SortDirection first") end
+			if rawType(count) ~= "number" or count < 1 or count > 200 then error("GetRangeAsync gives 1 to 200 items") end
+			local rows = {}
+			for key in table.clone(all) do
+				local one = live1(all, key)
+				local row = one and { key = key, value = one.v, sortKey = one.sort }
+				if row and (not low or before(low, row)) and (not high or before(row, high)) then table.insert(rows, row) end
+			end
+			table.sort(rows, before)
+			local out, n = {}, #rows
+			for i = 1, math.min(count, n) do
+				local row = rows[way == Enum.SortDirection.Ascending and i or n + 1 - i]
+				out[i] = { key = row.key, value = (realm.stored(row.value, row.key)), sortKey = row.sortKey }
+			end
+			ask(math.max(1, #out))
+			return out
+		end
+	end
+	return object(ranked and "MemoryStoreSortedMap" or "MemoryStoreHashMap", self)
+end
+class("MemoryStoreService", { methods = { GetSortedMap = function(_, name) return mapObject("sorted", name) end, GetHashMap = function(_, name) return mapObject("hash", name) end } })
+function actions.memory(how, value)
+	memory[how] = tonumber(value)
+end
+
+-- Trips.
+class("TeleportOptions", { props = { ReservedServerId = "", ServerInstanceId = "", VipServerId = "", ReservedServerAccessCode = "", ShouldReserveServer = false, ForcePublicServer = false }, methods = {
+	SetTeleportData = function(self, v) self[1].trip = (realm.stored(v, "TeleportData")) end,
+	GetTeleportData = function(self) return self[1].trip end,
+} })
+class("TeleportAsyncResult", { props = { PrivateServerId = "", ReservedServerAccessCode = "" } })
+official.makes.TeleportOptions = true
+local function serial() return service("HttpService"):GenerateGUID(false) end
+local codes = cluster and cluster.codes or {} -- the access code of a reserved server -> its id
+local function placeIs(place) if rawType(place) ~= "number" or place < 1 or place % 1 ~= 0 then error("the place " .. describe(place, 1) .. " is not the number of a place") end end
+-- `dest`: reserved (an id), instance (a JobId) or neither. `data` is what the trip carries.
+local function travel(list, place, dest, data, byServer)
+	local people = {}
+	for _, who in list do
+		log("teleport " .. who.Name .. " " .. place)
+		table.insert(people, { name = who.Name, id = who.UserId })
+	end
+	if cluster then cluster.travel(realm.number, people, { place = place, reserved = dest.reserved, instance = dest.instance, data = data, byServer = byServer, from = root.PlaceId, asked = dest.asked }) end
+end
+local function routed(options)
+	local found, dest = 0, {}
+	for key, name in { ReservedServerId = "reserved", ServerInstanceId = "instance", ReservedServerAccessCode = "code", VipServerId = "vip" } do
+		if options[key] ~= "" then found += 1 dest[name] = options[key] end
+	end
+	if options.ShouldReserveServer then found += 1 dest.reserved = serial() end
+	if options.ForcePublicServer then found += 1 end
+	if found > 1 then error("Incompatible Parameters: only one of ReservedServerId, VipServerId, ReservedServerAccessCode, ShouldReserveServer, ServerInstanceId and ForcePublicServer") end
+	if dest.vip then error("VipServerId is not in the simulator") end
+	if dest.code then dest.reserved = codes[dest.code] or error("this ReservedServerAccessCode is not known") end
+	return dest
+end
+local function reserve(_, place)
+	serverOnly("ReserveServerAsync")
+	placeIs(place)
+	pause(0.2)
+	local id = serial()
+	codes["code-" .. id] = id
+	return "code-" .. id, id
+end
+local function toPlace(name, give)
+	return function(_, place, ...)
+		placeIs(place)
+		local who, dest, data = give(...)
+		who = who or here and here.who
+		needPlayer(who, name)
+		if side and who ~= side then error("a player cannot move another player") end
+		if data ~= nil then data = (realm.stored(data, "teleportData")) end
+		-- "GetJoinData only provides teleport data … sent by a Roblox server".
+		travel({ who }, place, dest or {}, data, not side)
+	end
+end
+class("TeleportService", { events = "TeleportInitFailed LocalPlayerArrivedFromTeleport", methods = {
+	TeleportAsync = function(_, place, list, options)
+		serverOnly("TeleportAsync")
+		placeIs(place)
+		if rawType(list) ~= "table" or #list == 0 then error("TeleportAsync: the list of players is empty") end
+		if #list > 50 then error("TeleportAsync moves 50 players at most") end
+		for _, who in list do needPlayer(who, "TeleportAsync") end
+		if options ~= nil and not (isInstance(options) and options[1].class == "TeleportOptions") then error("TeleportAsync needs TeleportOptions, got " .. typeof(options)) end
+		local dest, data = options and routed(options) or {}, options and options[1].trip
+		pause(0.2)
+		if cluster then
+			local stop = cluster.taken("error", nil)
+			if stop then error("TeleportAsync: HTTP 503, the service does not answer (asked by the play)") end
+		end
+		local here1 = {}
+		for _, who in list do if not core(who).locked then table.insert(here1, who) end end
+		dest.asked = options and dest.reserved and "reserved" or nil
+		travel(here1, place, dest, data, true)
+		if not dest.reserved then return nil end
+		local result = make("TeleportAsyncResult")
+		result[1].props.PrivateServerId = dest.reserved
+		return result
+	end,
+	Teleport = toPlace("Teleport", function(who, data) return who, nil, data end),
+	TeleportToPlaceInstance = toPlace("TeleportToPlaceInstance", function(job, who, _, data) return who, { instance = job }, data end),
+	TeleportToPrivateServer = function(_, place, code, list, _, data)
+		serverOnly("TeleportToPrivateServer")
+		placeIs(place)
+		travel(list, place, { reserved = codes[code] or error("this access code is not known") }, data ~= nil and (realm.stored(data, "teleportData")) or nil, true)
+	end,
+	ReserveServer = reserve, ReserveServerAsync = reserve,
+	GetLocalPlayerTeleportData = function() local trip = here and here.who and core(here.who).trip return trip and trip.data end,
+	SetTeleportGui = noop, GetArrivingTeleportGui = function() return nil end } })
+-- What `GetJoinData` adds for who comes from another server.
+function realm.journey(who, out)
+	local trip = core(who).trip
+	if trip and trip.byServer and not side then
+		out.SourceGameId, out.SourcePlaceId, out.TeleportData = 1, trip.from, trip.data
+		if #trip.members > 1 then out.Members = table.clone(trip.members) end
+	end
+	return out
+end
+if not cluster then return end
+
+-- This server, for the conductor of `existing_cluster.blood`.
+realm.number = cluster.number
+logs, errors, seen, checks, realm.trails = cluster.logs, cluster.errors, cluster.seen, cluster.checks, cluster.trails
+local s = { number = cluster.number }
+local about = cluster.about
+s.about = about
+function __serve()
+	clock = cluster.now
+	root[1].props.PlaceId, root[1].props.JobId, root[1].props.PrivateServerId = about.place, about.job, about.reserved or ""
+	wakeAll()
+	return s
+end
+function s.next()
+	if not realm.frame then realm.frame, realm.place = realm.nextImage() end
+	return math.min(heap[1] and heap[1].when or math.huge, realm.frame)
+end
+function s.advance(stop) advance(stop, 1000000) clock = math.max(clock, cluster.now) end
+-- What comes from outside, at the time of all.
+function s.post(fn, ...)
+	clock = math.max(clock, cluster.now)
+	later(0, fn, ...)
+end
+function s.act(step, quiet)
+	clock = math.max(clock, cluster.now)
+	if step[2] ~= "always" and string.sub(step[2], 1, 7) ~= "expect-" and not quiet then always.last = table.concat(step, " ", 2) end
+	local ok, reason = rawPcall(actions[step[2]], table.unpack(step, 3))
+	if not ok then report(nil, step[2] .. " " .. rawTostring(step[3]) .. ": " .. string.gsub(rawTostring(reason), "^Main:%d+: ", "")) end
+end
+function s.room() return #clients < players.MaxPlayers end
+function s.count() return #clients end
+function s.leave(name)
+	local who = players:FindFirstChild(name)
+	if who then core(who).leave() end
+	return who ~= nil
+end
+function s.has(name) return players:FindFirstChild(name) ~= nil end
+function s.join(name, trip)
+	realm.trip = trip
+	actions.join(name)
+	realm.trip = nil
+end
+function s.failed(name, result, words, trip)
+	local who = players:FindFirstChild(name)
+	if not who then return end
+	local options = make("TeleportOptions")
+	if trip.reserved then options.ReservedServerId = trip.reserved elseif trip.instance then options.ServerInstanceId = trip.instance end
+	options[1].trip = trip.data
+	emit(service("TeleportService"), "TeleportInitFailed", who, Enum.TeleportResult[result], words, trip.place, options)
+end
+function s.message(name, v, sent) realm.message(name, v, sent) end
+s.stop, s.stopped = actions.close, function() return closing ~= nil and closed() end
+-- A rule of the whole play: somebody had that score in one of the servers.
+function s.rules()
+	for i, rule in always.rules do
+		local all = cluster.rules[i] or {}
+		cluster.rules[i] = all
+		all.first, all.seen = all.first or rule.first, all.seen or rule.seen
+		if not cluster.last then continue end
+		if all.first then check(false, rule.words .. ": " .. all.first)
+		elseif all.seen then check(true, rule.words)
+		elseif rule.mode == "quiet" then log("warn: " .. rule.words .. " was not tried: nobody had " .. rule.name)
+		else check(false, rule.words .. " (nobody had " .. rule.name .. ")") end
+	end
+end
+function s.failures() return failures end
+function s.tell(more)
+	failures = more
+	side = clients[1]
+	local visible = 0
+	for _, item in parts do if not item[1].body and item[1].inWorld and realm.clear(item, item[1]) < 1 then visible += 1 end end
+	side = nil
+	tell(visible)
+end
+end)()
+"##
