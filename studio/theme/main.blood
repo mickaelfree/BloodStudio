@@ -79,18 +79,17 @@ priv fn put(root: str, files: Vec<game.File>, plain: Vec<game.File>, mut made: M
     for f in files {
         let path = "$root/${f.path}"
         let old = made.lookup(f.path) ?? ""
+        let kept = false
         if exists(path) {
             let now = text_at(path)?
             if now == f.text { made.insert(f.path.clone(), hash(now)); continue }
             let from_kit = false
             for p in plain { if p.path == f.path && p.text == now { from_kit = true } }
-            if hash(now) != old && !(old.is_empty() && from_kit) { out.kept.push(f.path.clone()); continue }
-        } else if !old.is_empty() {
-            // Deleted by its owner: it stays so.
-            out.kept.push(f.path.clone())
-            continue
-        }
-        std.sys.Fs.make_dir_all(std.path.parent(path) catch { std.NotFound => root.clone() })?
+            if hash(now) != old && !(old.is_empty() && from_kit) { kept = true }
+        } else { kept = !old.is_empty() }
+        // Changed or deleted by its owner: it stays so.
+        if kept { out.kept.push(f.path.clone()); continue }
+        std.sys.Fs.make_dir_all(std.path.parent(path) catch { std.NotFound => "$root" })?
         std.sys.Fs.write_atomic(path, f.text)?
         made.insert(f.path.clone(), hash(f.text))
         out.wrote.push(f.path.clone())
@@ -148,21 +147,22 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
     let root = args[1].clone()
     if !exists("$root/studio.game") { fail Refused { reason: "$root is not a game: studio.game is missing" } }
     let fiche = text_at("$root/$FICHE")?
-    let before = wish(text_at("$root/$STYLE")?)
+    let last = wish(text_at("$root/$STYLE")?)
     if whole && args.len() == 2 {
-        std.sys.Stdio.write_out("{\"ok\":true,\"theme\":${quote(before.word)},\"themes\":${style_list()}}\n")?
+        std.sys.Stdio.write_out("{\"ok\":true,\"theme\":${quote(last.word)},\"themes\":${style_list()}}\n")?
         return 0
     }
     let reading = game.read(fiche)
-    let word = if whole { game.spell_fold(args[2]) } else if !before.word.is_empty() { before.word.clone() } else { reading.fiche.theme.clone() }
+    let word = if whole { game.spell_fold(args[2]) } else if !last.word.is_empty() { last.word.clone() } else { reading.fiche.theme.clone() }
     let .Some(s) = style_of(word) else {
         let near = game.spell_near(word, style_names())
         fail Refused { reason: "unknown theme ${args[2]}.${if near.is_empty() { "" } else { " Did you mean $near?" }} Themes: ${std.text.join(style_names(), ", ")}" }
     }
-    let w = Wish { word: s.name.clone(), all: whole || before.all }
+    let w = Wish { word: s.name.clone(), all: whole || last.all }
     let head = "${if w.all { "theme" } else { "map" }} ${w.word}\n"
     let kits = present(root)?
 
+    let (before, _why) = played(root)
     if fiche.is_empty() {
         if !whole { fail Refused { reason: "$root has no $FICHE: studio map draws the zones of a fiche. studio game shows one" } }
         // A game without a fiche keeps its own map, pictures and sounds.
@@ -172,7 +172,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
         for p in plain { if exists("$root/${p.path}") && (p.path.starts_with("ui/") || p.path.starts_with("code/client/") || p.path.ends_with("SonsSettings.blood")) { files.push(game.File { path: p.path.clone(), text: dress(p.path, p.text, s) }) } }
         let out = put(root, files, plain, mut made)?
         save_marks("$root/$STYLE", head, made)?
-        return answer(root, s, out, "")?
+        return answer(root, s, before, out, "")?
     }
 
     if !reading.faults.is_empty() { fail Refused { reason: "$root/$FICHE line ${reading.faults[0].line}: ${reading.faults[0].message}" } }
@@ -180,34 +180,49 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pro
     if (made.lookup(FICHE) ?? "") != hash(fiche) { fail Refused { reason: "$root/$FICHE was changed after the last studio game. First: studio game $root" } }
     let plain = kit_files(kits)?
     let files = make(fiche, w, plain) catch { game.Bad { reason } => fail Refused { reason } }
+    // `studio game` owns the files of its kits. Those of a kit added by hand are
+    // marked in `studio.theme`, and only dressed when they are still there.
     let mine = Vec.new<game.File>()
+    let others = Vec.new<game.File>()
+    let added = Vec.new<game.File>()
+    for name in kits { if !made.contains("kit/$name") { for p in kit_files([name.clone()])? { added.push(p.clone()) } } }
     for f in files {
         if !w.all && !of_map(f.path) { continue }
-        // A file of a kit added by hand: only when it is still there.
         let by_hand = false
-        for name in kits {
-            if made.contains("kit/$name") { continue }
-            for p in kit_files([name.clone()])? { if p.path == f.path { by_hand = true } }
-        }
-        if by_hand && !exists("$root/${f.path}") { continue }
-        mine.push(f.clone())
+        for p in added { if p.path == f.path { by_hand = true } }
+        if !by_hand { mine.push(f.clone()) } else if exists("$root/${f.path}") && !f.path.starts_with("code/shared/") && !f.path.starts_with("code/server/") { others.push(f.clone()) }
     }
+    // A map is one thing: its files name each other. Changed in one place, it all stays.
+    let changed = Vec.new<str>()
+    for path in made.keys_view() {
+        if !path.starts_with("maps/") || !safe(path) { continue }
+        if !exists("$root/$path") || hash(text_at("$root/$path")?) != (made.lookup(path) ?? "") { changed.push(path.clone()) }
+    }
+    changed.sort()
+    if !changed.is_empty() { mine = [f.clone() for f in mine if !f.path.starts_with("maps/") && !f.path.starts_with("models/")] }
     let out = put(root, mine, plain, mut made)?
-    clean(root, files, mut made, mut out)?
+    if changed.is_empty() { clean(root, files, mut made, mut out)? }
+    for path in changed { out.kept.push(path.clone()) }
     save_marks("$root/$MADE", "", made)?
-    std.sys.Fs.write_atomic("$root/$STYLE", head)?
+    let apart = marks(text_at("$root/$STYLE")?)
+    let more = put(root, others, plain, mut apart)?
+    save_marks("$root/$STYLE", head, apart)?
+    for path in more.wrote { out.wrote.push(path.clone()) }
+    for path in more.kept { out.kept.push(path.clone()) }
 
     // The map as it is on the disk, changes of the owner included.
     let real = Vec.new<game.File>()
     for folder in ["maps", "models"] { walk_files(root, folder, mut real)? }
-    answer(root, s, out, walk(based(fiche, s.base), real).json())?
+    answer(root, s, before, out, walk(based(fiche, s.base), real).json())?
 }
 
-priv fn answer(root: str, s: Style, out: Written, seen: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+// `before` says if the plays passed before: a part added by hand may have a play
+// that waits for its own map, and the style did not break it.
+priv fn answer(root: str, s: Style, before: bool, out: Written, seen: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     let (good, why) = played(root)
     let reached = seen.is_empty() || seen.starts_with("{\"ok\":true")
-    std.sys.Stdio.write_out("{\"ok\":${good && reached},\"theme\":${quote(s.name)},\"about\":${quote(s.about)},\"written\":${out.wrote.len()},\"kept\":${listed(out.kept)},\"removed\":${listed(out.removed)},\"plays\":$good${if good { "" } else { ",\"why\":${if why.starts_with("{") { why.trim().clone() } else { quote(why) }}" }}${if seen.is_empty() { "" } else { ",\"map\":$seen" }}}\n")?
-    if good && reached { 0 } else { 2 }
+    std.sys.Stdio.write_out("{\"ok\":${(good || !before) && reached},\"theme\":${quote(s.name)},\"about\":${quote(s.about)},\"written\":${out.wrote.len()},\"kept\":${listed(out.kept)},\"removed\":${listed(out.removed)},\"plays\":$good${if before || good { "" } else { ",\"already\":\"these plays failed before the style\"" }}${if good { "" } else { ",\"why\":${if why.starts_with("{") { why.trim().clone() } else { quote(why) }}" }}${if seen.is_empty() { "" } else { ",\"map\":$seen" }}}\n")?
+    if (good || !before) && reached { 0 } else { 2 }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
