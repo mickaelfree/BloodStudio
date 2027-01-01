@@ -6,6 +6,7 @@ studio find modele epee --add JEU      branche ce choix dans le jeu
 studio find épée --images DIR          écrit DIR/index.html, avec une image par choix
 studio find --list                     tout ce qui existe, avec la source de chaque objet
 studio find épée --libre               seulement ce qui a une licence écrite
+studio find --licences JEU             ce que ce jeu a pris ici, et ce qui n'a pas de licence écrite
 ```
 
 Français ou anglais, accents et petites fautes acceptés. Un mot de genre aide à choisir : `kit`, `écran`, `modèle`, `attaque`, `animation`, `effet`, `musique`, `son`, `matière`, `pixel`, `thème`, `carte`. Un nom de style ou de jeu aussi : `boutique pirate`.
@@ -13,8 +14,9 @@ Français ou anglais, accents et petites fautes acceptés. Un mot de genre aide 
 ## Réponse
 
 - `choices` : nom, genre, une phrase et `command`, la commande exacte.
-- `source` et `license` : le fichier d'origine et la licence qu'il écrit lui-même (`SPDX`), sinon « à vérifier ».
+- `source` et `license` : le fichier d'origine et la licence qu'il écrit lui-même (`SPDX`), sinon « à vérifier ». Un fichier d'un kit qui n'en dit rien prend celle que `kit.txt` écrit pour tout son dossier.
 - `sans_licence` : combien des choix montrés n'ont pas de licence écrite. C'est un constat sur le fichier, pas un avis : demander à l'auteur avant de publier.
+- Entre deux objets du même genre qui répondent aussi bien, à un quart de points près, celui qui a une licence passe d'abord. Un objet appelé par son nom entier reste la réponse.
 - `read` : un mot corrigé, comme `botique → boutique`. `unknown` : un mot qui ne correspond à rien.
 - Rien trouvé : `ok` est faux, `near` donne les mots proches, statut 2.
 - `missing` : une partie du dépôt n'a pas pu être lue.
@@ -39,9 +41,15 @@ Un thème et une carte changent tout un jeu : ils ne sont ajoutés que si la dem
 
 Recommencer ne change rien. `then` dit ce qui reste à faire. Un modèle n'est pas posé dans la carte, et un son reste muet dans Roblox tant que son fichier n'y est pas envoyé.
 
+## Les licences d'un jeu
+
+`--licences JEU` lit `studio.kits`, `studio.ecrans`, `studio.theme` et les fichiers de `models/`, `pixels/`, `sounds/`, `textures/`. `libre` est vrai quand tout ce qui est reconnu a une licence écrite. `sans_licence` nomme le reste ; `a_toi`, les fichiers qui ne viennent pas d'ici et n'en disent rien. Le code ajouté à la main n'est pas lu, et un objet du catalogue changé depuis est compté dans `a_toi`.
+
+Un jeu neuf fait par une fiche emploie des formes et des sons qui ont leur licence, et des kits dont le fichier n'en dit aucune : la commande les nomme.
+
 ## D'où vient la liste
 
-Elle est relue à chaque appel : `kits/`, `styles-jeu/`, les modèles de `examples/`, `games/` et `swarm/essais/`, `bloodstudio-audio list`, les formes de `studio game`, les matières de `studio/texture/matieres`, `bloodstudio-pixel recettes`, les thèmes de `studio/theme` et les cartes de `studio/world/exemples`. Aucun nom d'objet n'est écrit dans ce code. `words.blood` ne connaît que la langue : y ajouter un synonyme s'il manque.
+Elle est relue à chaque appel : `kits/`, `styles-jeu/`, les objets de `assets/originaux/`, les modèles de `examples/`, `games/` et `swarm/essais/`, `bloodstudio-audio list`, les formes de `studio game`, les matières de `studio/texture/matieres`, `bloodstudio-pixel recettes`, les thèmes de `studio/theme` et les cartes de `studio/world/exemples`. Aucun nom d'objet n'est écrit dans ce code. `words.blood` ne connaît que la langue : y ajouter un synonyme s'il manque.
 
 ## Le bon choix dans les trois premiers
 
