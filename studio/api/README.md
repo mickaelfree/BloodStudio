@@ -119,3 +119,9 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 - `unplayed` vient de `references/api-etat.txt` : le refaire quand le simulateur change. Sans ce fichier à côté de `api.txt`, rien n'en est dit. Ce qu'aucun script ne crée (`InputObject`, `Mouse`) n'a pas été demandé au simulateur : `pas su`.
 - Les pièges sont cherchés dans un seul script à la fois : une liste passée à une fonction, ou remplie par un module, n'est pas suivie.
 - Aucune faute de cette liste n'a été comparée au message du vrai Roblox.
+
+## Aussi vite que possible
+
+`studio check` lance un seul programme pour `api` et `tables` : `bloodstudio-api lines JEU --listes`. Chaque script y est lu une fois, tous à la fois, puis les deux examens du jeu entier se font côte à côte.
+
+Ce qui ne dépend que d'un script, et de ce qu'il prend aux autres, est gardé dans `build/garde/api`, sous l'empreinte du programme, de la table de Roblox et du texte. L'effacer ne change que le temps ; `STUDIO_GARDE=0` ne garde rien. L'examen du jeu entier (`studio/lsp`) n'est **pas** gardé : le type d'une valeur y dépend de l'ordre où les scripts sont vus, et une réponse gardée pourrait être fausse.
