@@ -89,7 +89,7 @@ Ne change rien. Les filtres s'ajoutent.
 | --- | --- |
 | `--id ID` | cet objet ; dans un jeu reçu, un chemin va aussi |
 | `--zone ZONE` | un fichier, son nom court, un cadre d'écran (`Bag/Side`), ou un chemin de la place (`Workspace/Map`) |
-| `--depth N` | N niveaux sous la zone, 1 pour ses enfants ; la zone elle-même vient avec eux. Ne compte que depuis `--zone`, pas depuis `zone:` |
+| `--depth N` | N niveaux sous la zone, 1 pour ses enfants ; la zone elle-même vient avec eux |
 | `--class CLASSE` | cette classe. Une classe qu'aucun objet n'a lui-même (`BasePart`, `GuiObject`, `Light`) donne toutes celles d'en dessous. `Part+` : elle et celles d'en dessous. `Part\|Seat` : l'une ou l'autre |
 | `--name MOT` | partie du nom, sans la casse |
 | `--tag ÉTIQUETTE` | jeu reçu : étiquette de CollectionService |
@@ -121,7 +121,7 @@ build/studio query JEU --where 'class:BasePart (Transparency>0 | tag:Lave) !name
 | `NOT_FOUND` | `--id` : aucun objet |
 | `BAD_REQUEST` | la phrase dit quel mot n'est pas compris |
 
-`NOTHING_FOUND` veut donc dire : compris, et aucun objet. Pour un `--name` sans réponse, `near` propose trois noms. `notes` dit quand un réglage existe dans Roblox et que ce jeu ne l'écrit nulle part.
+`NOTHING_FOUND` veut donc dire : compris, et aucun objet. Pour un `--name` sans réponse, `near` propose trois noms. `notes` dit quand un réglage existe et qu'aucun des objets regardés ne l'a.
 
 ### `change DOSSIER [--at RÉVISION] [--strict] [--write] [--by NOM] [--key CLÉ] [--drag GESTE] OPÉRATION`
 
