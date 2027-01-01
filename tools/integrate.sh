@@ -18,7 +18,7 @@ for b in "$@"; do git merge -q --no-ff "origin/task/$b" -m "Merge task/$b"; done
   blood build --release model_view.main --opt 2 -o ../build/bloodstudio-model &&
   blood build --release anim_cli.main --opt 2 -o ../build/bloodstudio-anim && bash ../tools/build-tools.sh) >"$L/build.log" 2>&1 || { tail -12 "$L/build.log"; stop build; }
 (cd sculta && blood build --release scultab.main --opt 3 -o ../build/sculta-blood) >"$L/sculta.log" 2>&1 || { tail "$L/sculta.log"; stop sculta; }
-(cd studio && blood test) >"$L/blood.log" 2>&1 & a=$!
+(cd studio && blood test --timeout 90) >"$L/blood.log" 2>&1 & a=$!
 bash tests/studio_roblox.sh >"$L/roblox.log" 2>&1 & b=$!
 bash tests/studio_smoke.sh build/studio >"$L/smoke.log" 2>&1 & c=$!
 bash tests/roblox/run.sh build/studio >"$L/games.log" 2>&1 & d=$!
@@ -29,7 +29,7 @@ for n in $bad; do echo "FAILED $n"; tail -8 "$L/$n.log"; done
 bash tests/sim/run.sh >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; stop sim; }
 export L
 each() { xargs -P2 -I{} sh -c 'timeout 150 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
-printf '%s\n' studio_kits studio_styles studio_ux studio_sons studio_anim studio_models studio_attaques | each || stop tests
+printf '%s\n' studio_kits studio_game studio_styles studio_ux studio_judge studio_sons studio_anim studio_models studio_attaques | each || stop tests
 # The window, two tests at a time.
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
 { make luau && python3 tools/build_native.py; } >"$L/window.log" 2>&1 || { tail -5 "$L/window.log"; stop window; }

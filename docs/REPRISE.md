@@ -20,16 +20,26 @@ Le produit est **le studio**, pas un jeu : une petite IA peu chère doit pouvoir
 
 ## Où on en est
 
-Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
+Fait et vérifié hors de Roblox : conversion Luau ↔ Blood, un jeu entier depuis une fiche, kits, 4 styles de 6 écrans, `studio ux` et sa correction, attaques, animations, sons, modèles 3D, rendu et bouton Jouer dans la fenêtre. En vrai : seule la réception d'un jeu Roblox a été essayée.
 
-À faire, dans l'ordre. Chaque nom est une tâche détaillée dans `swarm/tasks/` :
+La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout en Blood, sans écran, piloté par une IA. Chaque lot est découpé en tâches dans `swarm/tasks/` ; `build/studio swarm . 7 TACHES,ACTIVES` dit ce qui peut partir. `swarm/done/` contient ce qui est fusionné.
 
-1. `studio-game` : une fiche donne un jeu entier.
-2. `studio-juge` : le studio joue, note et corrige.
-3. `studio-beaute` : thème, carte, catalogue.
-4. `studio-genres` : cinq genres, prix équilibrés.
-5. `vrai-roblox`, puis `metriques-roblox`.
-6. `films-bloodshot`, puis `studio-usine`.
+Dépendances qui ne sont pas encore en Blood pour faire un jeu, et la tâche qui s'en occupe :
+
+| Aujourd'hui | Sert à | Tâche |
+| --- | --- | --- |
+| VM Luau en C++ (`bloodstudio-luau`) | jouer les parties | `vm-blood` |
+| pango, cairo, libpng (`bloodstudio-photo`) | miniatures et icônes | `photo-blood` |
+| ffmpeg | vidéos, sons OGG et MP3 | `video-blood` |
+| libEGL, libepoxy | dessins d'attaques, d'animations et de modèles | `rendu-cpu` |
+| curl, git | recevoir et envoyer un jeu, synchroniser | `reseau-blood` |
+| Node (`agents/`) | serveur MCP | `mcp-blood` |
+| GTK et une couche C (`studio/native`) | la fenêtre | `bureau-blood` |
+| shell et Python (`tests/`, `tools/`) | tests et construction | `pilote-blood` |
+
+Le reste de `studio` ne charge que la libc. Tant que cette table n'est pas vide, le statut est « migration partielle ».
+
+`vrai-roblox` se fait avec le propriétaire, sa clé et son oui. Jamais par un agent du swarm.
 
 Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
 
