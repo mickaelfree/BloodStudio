@@ -140,6 +140,16 @@ gap="$("$build/scenes-bin" compare "$out/lamp-made.png" "$out/light.png")"
 [[ "$gap" != "mean=0."* ]] || fail "a light made by a script shows nothing: $gap"
 echo "lights from scripts: at once"
 
+# A material changed between two pictures gives what it gives from the start.
+printf 'look\t%s\t288\t0\n' "$here" > "$out/look-first"
+{ echo; cat "$out/look-first"; } > "$out/look-then"
+for name in first then; do
+    "$build/render-bin" "$out/light.rbxl" --camera 0,20,32,0,-25 --size 480x270 --moves "$out/look-$name" -o "$out/look-$name.png" >/dev/null
+done
+cmp "$out/look-first.png" "$out/look-then.png" || fail "a material changed by a script, later: another picture"
+! cmp -s "$out/look-first.png" "$out/light.png" || fail "a material changed by a script shows nothing"
+echo "materials from scripts: at once"
+
 # The quick way draws the same objects at the same place, and never by default.
 "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null
 gap="$("$build/scenes-bin" compare "$out/quick.png" "$out/forms.png")"
