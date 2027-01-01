@@ -26,6 +26,19 @@ Direction tenue partout : papier sombre plié, glace, une seule lampe chaude. Au
 - Les pédales du téléphone n'ont pas été vues à l'image.
 - Un personnage soudé à une coque ancrée, la caméra et la fluidité sont à voir dans Roblox Studio.
 
+## Les notes
+
+| Outil | Réponse |
+| --- | --- |
+| `studio check`, `studio play` | tout passe, 14 parties |
+| `studio ux` | 0 grave, 0 moyen, 0 léger |
+| `studio api check` | aucun nom inconnu |
+| `studio note` | 65 sur 100, barème 2 |
+| `studio robot` | **pas fini** |
+| `studio balance` | 1 h 29 de contenu pour un joueur régulier, sans compter les traînes, les lueurs ni les quêtes ; trop court pour un mois |
+
+Les 35 points perdus : 15 pour le robot qui n'a pas fini ; 11 non mesurés, car des réglages ne sont plus ceux de la fiche ; 4 pour les sons sans numéro Roblox ; 3 pour le « sol nu », qui est l'eau ; 2 pour 64 blocs de trop, enlevés depuis.
+
 ## Les défauts du studio, du plus grave au moins grave
 
 1. **Une carte courbe ne peut pas s'écrire.** `.scene` et `.place` ne tournent que par quarts (`turn 0` à `3`, `studio/scene/commands.blood`). La glace est donc dessinée par un script, `code/server/Glace.blood`.
