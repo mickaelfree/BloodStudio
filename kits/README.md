@@ -50,7 +50,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
 | `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
-| `sons` | attaques, armes, pas, interface, pets, pièces, récolte, combat ; muet tant que les numéros sont vides |
+| `sons` | attaques, armes, interface, pets, pièces, combat ; les pas selon le sol avec `mouvements`, les coups selon la matière avec `recolte`, une musique en trois couches qui suit l'action ; muet tant que les numéros sont vides |
 | `ressenti` | des coups qui se sentent : chiffre qui saute, éclats, objet qui s'écrase, caméra, vibration ; rien que pour les yeux |
 | `reglages` | volumes, moins de mouvements, taille des textes, vibrations ; gardés, dans le menu |
 | `langues` | chaque joueur voit le jeu dans sa langue, nombres et pluriels compris ; `studio lang MonJeu` relève les textes et écrit les langues |
