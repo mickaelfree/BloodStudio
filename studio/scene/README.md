@@ -41,7 +41,7 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
 
-`arc` and `ahead` draw a track. Its first block gives the name, width, height, colour, material and shape, so paint it first. RADIUS is at the middle of the track and at least half its width. RISE is the whole climb; BANK leans into the turn. The blocks meet at their outer corners, and the next `arc` or `ahead` starts exactly where the last one ended. One command is one edit. A chicane that climbs, then a ramp twice around the point 0 0:
+`arc` and `ahead` draw a track. Its first block gives the name, width, height, colour, material and shape, so paint it first. RADIUS is at the middle of the track and at least half its width. RISE is the whole climb; BANK leans into the turn. The blocks meet at their outer corners, and the next `arc` or `ahead` starts exactly where the last one ended. One command is one edit. Only the track just drawn knows its exact end: after `select`, `undo` or a file rewritten block by block, the next piece follows the last block, half a step short of the curve. A bank starts and stops at once, so its edges stand out next to a flat piece. A chicane that climbs, then a ramp twice around the point 0 0:
 
 ```
 spawn Start 0 1 0 12 1 30
