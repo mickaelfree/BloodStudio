@@ -51,7 +51,8 @@ check: fetch
 	cd tests/cloud/witness && blood check && blood lint
 	cd references && blood check && blood lint && blood test
 	cd kits/tests/mesures/passage && blood check && blood lint && blood test
-	$(PYTHON) tools/bench.py --check-only
+	cd sculta && blood check && blood lint && blood test --engine native --release
+	cd tools/mesure && blood check && blood lint && blood test && blood run --release -- --check-only
 
 test: game-tools art check
 	"$(BUILD)/studio" proof --all --strict
@@ -93,8 +94,8 @@ pipeline: tools studio art
 	$(PYTHON) tools/run_pipeline.py
 
 bench:
-	$(PYTHON) tools/bench.py --rust-release --output "$(BUILD)/release.json" $(BENCH_ARGS)
-	$(PYTHON) tools/bench.py --output "$(BUILD)/checked.json" $(BENCH_ARGS)
+	cd tools/mesure && blood run --release -- --rust-release --output "$(BUILD)/release.json" $(BENCH_ARGS)
+	cd tools/mesure && blood run --release -- --output "$(BUILD)/checked.json" $(BENCH_ARGS)
 
 example: studio
 	"$(BIN)" --export studio/scene/examples/skybridge.scene > "$(BUILD)/skybridge.rbxlx"
@@ -114,7 +115,7 @@ smoke-editor: game-tools native
 
 # Everything studio make needs. LUAU_SRC is set up by tools/cloud-setup.sh.
 .PHONY: game-tools
-game-tools: studio sculta photo
+game-tools: studio sculta photo art
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools
@@ -136,11 +137,11 @@ proof-faults: game-tools
 desktop: studio dashboard native sculta photo
 	chmod +x BloodStudio.desktop BloodStudio-Tools.desktop BloodPhoto.desktop
 
-photo:
-	$(PYTHON) tools/build_photo.py
+photo: studio
+	"$(BUILD)/bloodstudio-proof" build photo
 
-sculta:
-	$(PYTHON) tools/build_sculta.py
+sculta: studio
+	"$(BUILD)/bloodstudio-proof" build sculta-blood
 
 test-fusion: desktop luau
 	$(CC) -std=c17 -O2 tests/wayland_test.c -o "$(BUILD)/test-display"

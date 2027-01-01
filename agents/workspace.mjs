@@ -1064,7 +1064,7 @@ export class Workspace {
           name === 'blender_status' || name === 'blender_mesh') {
         check(!this.#options.portable && this.#options.engine !== false, 'Mesh tools are unavailable in portable mode.');
         if (name !== 'blender_status' && name !== 'blender_mesh')
-          check(await this.supportsMesh(), 'ScultaBlood is not built. Run python3 tools/build_sculta.py.');
+          check(await this.supportsMesh(), 'ScultaBlood is not built. Run make sculta.');
         const mesh = await import('./mesh.mjs');
         try { return await mesh.runTool(await this.workspaceRoot(args.workspace), name, args); }
         catch (err) {

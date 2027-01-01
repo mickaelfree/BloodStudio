@@ -65,7 +65,7 @@ Ce qui est un objet :
 
 | Dans | Objets | `set` accepte |
 | --- | --- | --- |
-| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts) |
+| `maps/*.scene`, `models/*.scene` | chaque bloc | `Position`, `Size`, `Color` (#RRGGBB), `Turn` (quarts), `Transparency` (0 à 1), `Material` (nom Roblox) |
 | `maps/*.place` | chaque modèle posé | `Position`, `Turn`, `Model` |
 | `ui/*.ui` | chaque élément écrit, et chaque `piece` | toute propriété du fichier ; `Settings` pour ceux d'une `piece` |
 | `code/**/*Settings.blood` | chaque nombre, texte ou oui/non, nommé `Objects.Rocher.Gain` ou `Zones[Volcan].Price` | `Value` |
@@ -81,9 +81,47 @@ Dans un jeu reçu de Roblox, un changement devient des lignes de `changes/studio
 
 Ne change rien. Rend `branch`, `kind` (`forge` ou `roblox`), `files`, `objects`, `zones` et `classes` avec leur nombre, `undo`, `redo`, `problems` classés (`error`, `warning`, `note`) et `problems_total`, `cursor`. Avec `--since`, `since` contient les événements d'après ce curseur, `since_next` le curseur suivant s'il en reste, `outside` les fichiers changés par un autre programme.
 
-### `query DOSSIER [filtres] [--limit N] [--after PLUS] [--full]`
+### `query DOSSIER [filtres] [--sort CLÉ[:desc]] [--limit N] [--after PLUS] [--full]`
 
-Ne change rien. Les filtres s'ajoutent : `--id`, `--zone` (fichier, son nom court, ou dossier de la place), `--class`, `--name` (partie du nom, sans la casse), `--setting NOM` ou `NOM=VALEUR`, `--uses RESSOURCE`, `--near X Y Z RAYON`. `--zone` d'un jeu reçu est un chemin, `Workspace/Map`. 20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` ; il ne vaut que pour sa révision. `--full` ajoute toutes les propriétés ; `--id` aussi.
+Ne change rien. Les filtres s'ajoutent.
+
+| Filtre | Trouve |
+| --- | --- |
+| `--id ID` | cet objet ; dans un jeu reçu, un chemin va aussi |
+| `--zone ZONE` | un fichier, son nom court, un cadre d'écran (`Bag/Side`), ou un chemin de la place (`Workspace/Map`) |
+| `--depth N` | N niveaux sous la zone, 1 pour ses enfants ; la zone elle-même vient avec eux |
+| `--class CLASSE` | cette classe. Une classe qu'aucun objet n'a lui-même (`BasePart`, `GuiObject`, `Light`) donne toutes celles d'en dessous. `Part+` : elle et celles d'en dessous. `Part\|Seat` : l'une ou l'autre |
+| `--name MOT` | partie du nom, sans la casse |
+| `--tag ÉTIQUETTE` | jeu reçu : étiquette de CollectionService |
+| `--setting NOM` | le fichier écrit ce réglage |
+| `--setting NOM=VALEUR` | aussi `!=`, `>`, `>=`, `<`, `<=`, et `~` (contient). `@NOM` : un attribut |
+| `--uses RESSOURCE` | une valeur contient ce texte |
+| `--near X Y Z RAYON` | près de ce point |
+| `--where CONDITIONS` | tout cela ensemble, avec « ou », « sans » et des parenthèses |
+
+```sh
+build/studio query JEU --where 'class:BasePart (Transparency>0 | tag:Lave) !name:Test' --sort Size.Y:desc --limit 5
+```
+
+- Dans `--where` : `class:`, `name:`, `zone:`, `tag:`, `uses:`, `id:`, ou un réglage comparé. Deux conditions côte à côte : les deux. `|`, `or`, `ou` : l'une ou l'autre. `!`, `not`, `sans` : pas celle-ci. Une valeur avec des espaces se met entre guillemets : `Size="4 1 2"`.
+- Une partie d'une valeur : `Size.Y`, `Color.R`, `Position.X.Offset` sur un écran.
+- `Material=Neon` et `Color=#FF0000` marchent, même si la place garde des nombres.
+- Dans un jeu reçu, un réglage que le fichier ne dit pas vaut celui que Roblox donne à cette classe. Un objet qui n'a pas ce réglage ne répond ni à `=` ni à `!=`.
+- `--sort` : `name`, `class`, `path`, `distance` (avec `--near`), un réglage ou `@attribut`. Ce qui n'a pas de valeur vient en dernier.
+
+20 objets par réponse, 1000 au plus. `total` compte tout. Si `more` n'est pas nul, le donner à `--after` avec la même demande ; il ne vaut que pour sa révision. `asked` montre les valeurs dont la demande parle. `--full` ajoute toutes les propriétés, `tags` et `attributes` ; `--id` aussi.
+
+**Une demande fausse n'est jamais « rien trouvé ».** Elle est refusée (code 2), et `near` donne les trois noms les plus proches :
+
+| `finding` | Sens |
+| --- | --- |
+| `UNKNOWN_ZONE`, `UNKNOWN_CLASS`, `UNKNOWN_PROPERTY` | personne ne s'appelle ainsi, ni dans ce jeu, ni dans Roblox |
+| `UNKNOWN_TAG`, `UNKNOWN_ATTRIBUTE` | aucun objet de ce jeu ne l'a |
+| `UNKNOWN_VALUE` | ce réglage ne vaut jamais cela (`Material=Neonn`, `Anchored=yes`) |
+| `NOT_FOUND` | `--id` : aucun objet |
+| `BAD_REQUEST` | la phrase dit quel mot n'est pas compris |
+
+`NOTHING_FOUND` veut donc dire : compris, et aucun objet. Pour un `--name` sans réponse, `near` propose trois noms. `notes` dit quand un réglage existe et qu'aucun des objets regardés ne l'a.
 
 ### `change DOSSIER [--at RÉVISION] [--strict] [--write] [--by NOM] [--key CLÉ] [--drag GESTE] OPÉRATION`
 
@@ -104,7 +142,11 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 
 Sur un écran, `move ID DX DY` compte en pixels. Dans un jeu reçu, déplacer un modèle déplace ses blocs. `notes` dit ce qu'il faut savoir : fichier venu d'une fiche, script qui garde l'ancien nom, valeur qui n'a pas pu être copiée.
 
-Plusieurs opérations en une fois : `--do "move ID 3 0 0" --do "delete ID"`, ou `--from FICHIER` (`-` pour l'entrée), une par ligne. Une valeur avec des espaces se met entre guillemets dans une ligne.
+Plusieurs objets d'un seul geste : `move ID,ID,ID 3 0 0`, de même pour `copy`, `delete`, `set`, `rename`, `into`. Un objet contenu dans un autre de la liste ne bouge pas deux fois. `put` n'en prend qu'un.
+
+`select` donne les objets à choisir ensuite : ceux qui ont changé, les copies après `copy`, rien après `delete`. Après `undo`, ceux que la demande nommait : annuler une suppression rend la sélection.
+
+Plusieurs opérations en une fois, toutes ou aucune, un seul `undo` : `--do "move ID 3 0 0" --do "delete ID"`, ou `--from FICHIER` (`-` pour l'entrée), une par ligne. Une valeur avec des espaces se met entre guillemets dans une ligne.
 
 - `--by` : qui change. Le journal le garde, et `undo --by` s'en sert.
 - `--key` : à donner par un programme qui peut perdre la réponse. La même demande avec la même clé n'agit qu'une fois.
@@ -140,7 +182,7 @@ Octets, mesurés sur la ligne de commande :
 | `query` sans filtre, 20 objets | 2 877 | 2 383 |
 | `query` avec zone et nom | 1 397 | 394 |
 | `query --near` | 717 | 379 |
-| temps d'un `query` | 10 ms | 0,2 s |
+| temps d'un `query` | 10 ms | 0,2 à 0,45 s |
 
 Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du moment, 0,8 s à une plus vieille ; `undo --by` sous le travail des autres, 1,2 s. Une seule commande écrit à la fois : au-delà de dix secondes d'attente, `BUSY`.
 
@@ -153,6 +195,8 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `--by` est un nom donné, pas une preuve d'identité.
 - Dans un jeu reçu de Roblox, annuler une suppression sous le travail des autres peut être refusé quand des objets de même nom ont aussi été copiés ou supprimés : les lignes de `changes/` désignent un objet par son chemin. Rien n'est écrit ni perdu. Sur 600 parties au hasard faites pour se gêner, 4 finissent ainsi, aucune avec un faux résultat.
 - Un journal d'avant `--by` se lit encore. On ne remonte pas au milieu d'un de ses gestes : `CONFLICT`, comme avant.
+- Une police d'un jeu reçu est son adresse : chercher `Font~Gotham`, pas `Font=Gotham`. Un attribut de type séquence n'est pas comparé.
+- Sans `references/api.txt` à côté de `build/`, seules les classes et les propriétés du jeu sont connues ; `UNKNOWN_CLASS` le dit.
 - Le journal garde tous ses événements ; rien ne les efface.
 
 ## Preuves
@@ -161,6 +205,7 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 
 - `first_tests.blood` : un minerai de RoyaumeMine bouge de 3 studs, revient, repart ; la place construite, relue par `rbxlx`, n'a que ce changement ; les parties passent encore.
 - `size_tests.blood` : même chose sur un jeu reçu de 50 001 objets ; après `undo`, la place est celle de départ, octet pour octet.
+- `find_tests.blood` : chaque filtre, chaque demande fausse, sur un jeu reçu et un jeu écrit ici ; plusieurs objets déplacés, copiés, supprimés et rendus avec leur sélection ; une transaction refusée à sa quatrième opération n'écrit rien.
 - `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre, et le même avis que `studio check` sur ce qui casse un jeu.
 - `screen_tests.blood` : chaque élément de chaque écran des kits change seul.
 - `together_tests.blood` : dix programmes font cent changements lus à la même révision, sans un refus, et le jeu est octet pour octet celui de cent changements l'un après l'autre ; les dix annulent les leurs en même temps, et le départ revient. Deux sur une même propriété : un gagne, l'autre est refusé. Et trois personnes au hasard, sur de vieilles révisions, sur un jeu écrit ici et un jeu reçu.

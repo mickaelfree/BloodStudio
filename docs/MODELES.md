@@ -1,26 +1,50 @@
-# Du dessin au modèle 3D peint, en Blood
+# Des modèles 3D peints
 
-But : partir d'une image ou d'une phrase et obtenir un modèle prêt pour Roblox, en minutes, avec le moins de texte possible à écrire. Ni Blender, ni service payant.
+Un modèle est un texte, `models/NOM.sculta`. Le studio en fait la forme, la peinture, les contrôles et quatre vues. Ni Blender, ni service payant.
+
+[Sommaire](../README.md#toutes-les-pages)
 
 ```
-studio model DOSSIER NOM                       construit models/NOM.sculta : forme, peinture, contrôles, 4 vues
-studio model DOSSIER NOM --against image.png   compare la silhouette au dessin et donne les écarts en nombres
+studio model DOSSIER NOM                       construit models/NOM.sculta
+studio model DOSSIER NOM --against image.png   compare la silhouette à un dessin et donne les écarts en nombres
+studio model DOSSIER NOM --place               écrit aussi un .rbxm : pièces, joints, collisions, poids
 ```
 
-## Étapes
+**Regarde :** `build/models/NOM-views.png`, dans le jeu. Pour commencer, prends un modèle tout fait : `studio find modele epee --add DOSSIER`. Les mots d'un fichier `.sculta` : [sculta](../sculta/README.md).
 
-1. **Mesurer le dessin** : vue, proportions, place de chaque grande partie en parts de la longueur totale. Un côté que l'image ne montre pas est dit « supposé ».
-2. **Masses** : la silhouette doit passer avant tout détail (recouvrement 0,85, puis 0,90).
-3. **Détails** : découpes nettes, bords cassés ou arrondis, pièces répétées.
-4. **Dépliage et peinture** : chaque face a sa place dans la texture ; couleur par matière, dégradé, usure claire sur les arêtes, creux sombres, traits de pinceau. Dessinée par du Blood, graine fixe.
-5. **Contrôles Roblox** : 20 000 triangles au plus par MeshPart, surface fermée, pas de face retournée, pivot et taille justes, niveaux de détail, collision simple.
+## Partir d'un dessin
 
-Les découpes sont exactes. La forme approchée par petits cubes ne sert plus que de secours, et l'outil le dit.
+1. **Mesurer** : les proportions, et la place de chaque grande partie. Un côté que l'image ne montre pas est une supposition : le dire.
+2. **Les masses** : la silhouette d'abord. `--against` donne le recouvrement : bon à partir de 0,85, très bon à partir de 0,90.
+3. **Les détails** : découpes, bords arrondis, pièces répétées.
+4. **La peinture** : couleur par matière, usure claire sur les arêtes, creux sombres. Même graine, même dessin.
 
-## Dans un jeu
+## Ce que Roblox accepte
 
-Roblox ne lit un modèle et sa texture que s'ils sont déjà envoyés : leurs numéros restent vides et rien n'est envoyé sans l'accord du propriétaire. L'aperçu de Blood Studio montre les fichiers du disque.
+| Limite | Valeur |
+| --- | --- |
+| triangles d'une pièce (`MeshPart`) | 20 000 |
+| triangles d'un accessoire | 4 000 |
+| plus grand côté | 2 048 studs |
 
-Un véhicule a ses charnières dans le texte (`hinge`, `slide`, `attach`, `weight`) : [`sculta/examples/Char.sculta`](../sculta/examples/Char.sculta). `studio model JEU NOM --place` écrit ses pièces, joints, collisions et poids dans un `.rbxm` ; le kit `vehicule` les fait bouger.
+`studio model` le vérifie, avec la surface fermée, trois niveaux de détail et une collision simple.
+
+Roblox ne lit un modèle et sa texture que s'ils sont déjà envoyés. Leurs numéros restent vides, et rien n'est envoyé sans ton accord.
+
+## Un véhicule
+
+Ses charnières sont dans le texte (`hinge`, `slide`, `attach`, `weight`), comme dans [Char.sculta](../sculta/examples/Char.sculta). Le kit `vehicule` les fait bouger.
 
 Pour qu'un joueur y monte avec le kit `mouvements` : une Attachment `Place` (le plancher sous le conducteur, tournée vers l'avant), au choix `Poignee`, `Marche`, `Plancher`, `Volant_D`, `Volant_G`, et le tag `Monter` sur le modèle.
+
+## Un fichier OBJ ou GLB
+
+`import("voiture.glb")` prend le fichier entier dans un modèle. Sans jeu, le même outil travaille seul :
+
+```sh
+build/sculta-blood eval --scene --json --out build/quai.glb,build/quai.obj < examples/quai.sculta
+build/sculta-blood import build/quai.obj --json --out build/copie.glb
+build/sculta-blood check build/quai.obj --json --kind meshpart
+```
+
+Un corps avec des os : [RIG](RIG.md).

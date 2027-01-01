@@ -4,7 +4,7 @@ This standalone Blood 0.0.29 executable implements a subset of [Sculta v0.4.7](h
 
 On 30 December 2026 we adapted the BloodStudio × Sculta prototype. We removed its Rust fallback, host FFI and separate MCP backend. This edition adds an independent isometric software preview in Blood, bounded file reads, and exclusive creation of exported files. There is no runtime dependency on Sculta or Rust.
 
-Build from the repository root with `python3 tools/build_sculta.py`. This runs Blood checking, linting, and native unit tests before replacing the local release executable. In a fresh output directory, pass the same model on stdin to both commands.
+Build from the repository root with `make sculta`. This runs Blood checking, linting, and native unit tests before replacing the local release executable. In a fresh output directory, pass the same model on stdin to both commands.
 
 ```sh
 cat > deck.sculta <<'MODEL'
@@ -17,7 +17,7 @@ sculta-blood render --strict --no-fs --scene --view iso --size 768 --out preview
 
 Use the executable in `build/` or put it on PATH. The CLI accepts at most 256 KiB of UTF-8. It rejects unsupported syntax before writing output. Output files must be new. For multi-file exports use a private empty staging directory and consume the results only on success. A filesystem error may leave earlier outputs in the staging directory.
 
-The text names solids, one on each line, and sends them through operations with `|`. `import("file.obj")` and `import("file.glb")` work unless `--no-fs` is set.
+The text names solids, one on each line, and sends them through operations with `|`. `import("file.obj")` and `import("file.glb")` work unless `--no-fs` is set; a file is looked for beside the text, then where the program runs. `--files FOLDER`: only files of that folder, for a text from someone else.
 
 ## From one text to a painted model
 
@@ -57,15 +57,34 @@ Cuts are exact, faces that touch included. When one fails the shape is made of s
 
 The painting puts each face in its own place of the picture, then gives each matter its colour, a gradient, hollows found with rays, light worn edges, and brush strokes. It only depends on the text.
 
+## A file from elsewhere
+
+`import("car.glb")` on a line of its own takes the whole GLB: each object becomes a group with its name, its pivot and the object that holds it. `make` paints them with the numbers and the pictures of the file: no brush, no worn edges. `mat(...)` paints one of them our way.
+
+```
+import("car.glb", without="FrontWheel")
+hinge("RearWheel", on="Body", axis="x")
+New = cyl(0.7, 0.5, 24, axis="x") | mat("rubber") | move(1.7, 1.9, 0.7) | group("FrontWheel") | pivot(1.7, 1.9, 0.7)
+```
+
+- `only="A B"` and `without="A B"` choose objects. `at=` and `rot=` place them all; `move rot scale mat color` also keep them apart. Any other word, such as `group("All")`, makes one shape of them, without a cut.
+- An object that another one holds in the file stays fixed on it (`"kind":"fixed"`), unless a `hinge` or a `slide` says more.
+- Names keep only letters, numbers, `-` and `_`. Every change is said.
+- Corners at the same place are one point, as the surface is: a closed shape is seen closed. Normals of the file are kept until its surface changes.
+- Left out, and said: skeletons, movements, morph targets, cameras, objects without shape, normal and occlusion pictures, corner colours, extensions. Light does not go through a matter in `make`. A turn of an object is put in its points: its axes are those of the world.
+- Refused, with the reason: packed shapes (Draco, meshopt), sparse accessors, pictures outside of the file, more than 64 MiB or a million points. An OBJ has no pivots: its objects become one, and this is said.
+
 ## Mesh files
 
-Dedicated commands import or check a mesh file:
+Dedicated commands import or check a mesh file. `import` and `prepare` write a GLB with every object, parent, pivot, matter and picture, and `--json` lists them with what was left out:
 
 ```sh
 sculta-blood import model.obj --json --out model.glb
 sculta-blood check model.obj --json --kind meshpart
 sculta-blood prepare model.obj --json --kind accessory --out ready.obj
 ```
+
+`limit_tris(n)` and `prepare` take away the points that show least, measure what is left against the first shape, and say it: how far the two are at worst, and how much the volume changed. Past **2 % of the longest diagonal** or **10 % of the volume** they refuse, as when the shape would open or tear (`MOST_GAP` and `MOST_VOLUME` in `src/loss.blood`). They never put boxes in place of a shape; `boxify` does, when asked. `decimate(cell)` says its loss and does not refuse. The distance is measured on at most 6000 places of each surface.
 
 Roblox MeshPart checks use a 20,000 triangle cap, 4,000 for accessories, and 2,048 studs per axis. The opaque RGB preview uses flat triangle lighting, an orthographic view and a depth buffer. Its 64–2048 pixel square PNG is specific to BloodStudio. It does not reproduce the upstream renderer's lighting or transparency. GLB keeps materials, UVs and mesh geometry. The separate Roblox adapter approximates curved objects with blocks. Optional Blender cleanup lives in `tools/mesh_pipeline.py` and is skipped when Blender is absent.
 

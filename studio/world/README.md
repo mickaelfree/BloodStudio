@@ -23,7 +23,28 @@ chemin Depart Marche
 chemin Marche Phare
 ```
 
+`--lieu Mine` : ces deux fichiers avec la lumière de ce lieu. `--coupe` : sans la voûte, pour voir une grotte d'en haut.
+
+Avant de choisir, `--plans SORTIE.rbxl` : trois plans très simples de la même fiche, avec trois graines, sur trois plateaux côte à côte. Mettre la graine choisie dans la fiche. `--planche SORTIE.rbxl` : chaque élément de la carte, une fois, sur une table. La réponse donne la caméra des deux. Dans une `cour`, les trois plans se ressemblent : la graine ne change que les décors et la hauteur des pavillons ; déplacer les lieux.
+
 Chaque mot est expliqué par `studio world` seul. Toutes les erreurs sont dites d'un coup, avec leur ligne et une ligne juste. Exemples : `exemples/`.
+
+## Onze formes
+
+| `forme` | Ce qui la fait reconnaître | Exemple |
+| --- | --- | --- |
+| `ile` `archipel` `plaine` `vallee` | collines, mer, rivière | `ile` `archipel` `desert` `vallee` |
+| `volantes` | îles à des hauteurs différentes, ponts, mer de nuages | `volantes` |
+| `canyon` | deux canyons qui se croisent, étages de roche, mesas ; `rive` : au fond | `canyon` |
+| `ville` | rues droites, maisons et tours, jardins, ponts sur la rivière | `ville` |
+| `foret` | arbres géants, brume verte | `foret` |
+| `grotte` | trois étages sous une voûte, des galeries l'une sur l'autre, cristaux | `grotte` |
+| `banquise` | plaques de glace, chenaux, icebergs | `banquise` |
+| `cour` | arène : cours et arcades par carrés de 48 studs, escaliers, terrasses reliées par des galeries de bois ; sable rosé, bleu-vert là où aller, bois brun | `cour` |
+
+`exemples/lune.world` montre une palette tenue (`teinte`, `decor`, `ambiance monde reve`) autour d'un seul repère géant.
+
+Vingt et un grands repères se posent par leur nom (`modele Temple`) ; le lieu s'agrandit s'il le faut. Au bord des chemins, une lanterne, un cairn, un fanion, un réverbère ou une borne, selon la forme.
 
 ## Ce qui est écrit dans le jeu
 
@@ -33,6 +54,7 @@ Chaque mot est expliqué par `studio world` seul. Toutes les erreurs sont dites 
 | `maps/NOMDecor.place` | les décors : un modèle par ligne |
 | `models/*.scene` | nos modèles utilisés ; un modèle du jeu qui a le même nom passe avant |
 | `code/server/Monde.blood` | la mer laisse passer le corps, et chaque sol a sa matière |
+| `code/client/Ambiance.blood` | lumière, ciel et brume du monde, et celles d'un lieu quand on y entre (`ambiance Mine grotte`) |
 | `monde.world`, `monde.made` | la fiche, et l'empreinte de ce qui a été écrit |
 
 Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nommé dans `gardes`. Une carte qui échoue à sa preuve n'est pas écrite. Même fiche, mêmes octets.
@@ -40,8 +62,9 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 ## Pour un autre outil
 
 - Les commentaires en tête de `maps/NOM.scene` : `# lieu NOM X Y Z rayon R biome B`, `# chemin A B STUDS`, `# vue X Y Z lieux N` (un point de vue, et combien de lieux on en voit).
+- `# lumiere TimeOfDay=14:00:00 Brightness=2.6 Ambient=7041146 …` : la lumière et la brume du monde, pour le programme qui fabrique la place. Les couleurs sont des nombres entiers, rouge × 65536 + vert × 256 + bleu.
 - La réponse JSON donne aussi `lieux`, `trajets`, `vues`, `blocs`, les densités et `ok`.
-- Les blocs portent le nom de leur sol : `Herbe`, `Terre`, `Sable`, `Fond`, `Roche`, `Chemin`, `Place`, `Toit`, `Pont`, `Poteau`, `Eau`. Un thème peut les repeindre par leur nom, sans toucher aux formes.
+- Les blocs portent le nom de leur sol : `Herbe`, `Terre`, `Sable`, `Fond`, `Roche`, `Chemin`, `Place`, `Toit`, `Pont`, `Poteau`, `Eau`, `Dunes`, `Nuages`, `Voute`, `Pilier`, `Barriere`, `Mur`, `Vitre`, `Toiture`, `Ilot`, `Lueur`, `Arcade`, `Dalle`, `Corniche`, `Carreau`, `Banniere`, `Galerie`, `Marche`, `Muret`. Un thème peut les repeindre par leur nom, sans toucher aux formes.
 - `teinte foret 6FC052 84D062 7A5236` : sol, taches et terre d'un biome ; `teinte chemin CFA36C`, aussi `plage` et `mer`. Ce sont `ground patch deep` et `path` d'un `Spot` de `studio/theme`. Le terrain lisse garde ses propres couleurs.
 - `decor MODELE BIOME DENSITE` pose n'importe quel modèle de `models/` avec les mêmes règles ; sa taille est lue dans son `.scene`. Un `.sculta` est posé aussi, mais sa taille est supposée (3 studs de pied) et il n'entre pas dans la preuve.
 - Le rond d'un lieu (son rayon) est plat et sans décor : il est à celui qui le remplit.
@@ -52,8 +75,38 @@ Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 
 - **Trajets** : du départ à chaque lieu, à pied, sans sauter (un stud au plus par pas).
 - **Sol accessible** : avec les limites de `studio robot` (saut de 6,4 studs), toute la terre est atteinte. On peut aussi repartir de partout.
-- **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base.
+- **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exception voulue : les `Ilot`, posés loin pour être vus.
+- **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
+- **Faces confondues** (`faces_confondues`) : deux blocs qui montrent une face dans le même plan clignotent. Le studio en écarte une de quelques centièmes ; une épreuve relit les fichiers écrits et n'en trouve aucune. Les modèles du jeu ne sont pas retouchés : ce qui reste vient d'eux.
 - **Poids** : nombre de blocs, le plus grand nombre dans un carré de 64 studs, décors pour 1 000 studs carrés.
+
+### Ce qu'un corps franchit
+
+La preuve à pied ne saute pas : elle dit que les chemins vont partout, pas qu'un mur arrête. `reach.blood` calcule l'autre moitié, avec la chute de Roblox (196,2 studs par seconde carrée) et un cinquième de marge :
+
+| Dans la fiche | Corps essayé |
+| --- | --- |
+| toujours | `a_pied` : saut de 6,4 studs, 16 studs par seconde |
+| `joueur saut 14 course 30` | `joueur_au_mieux` : les meilleures bottes et la meilleure vitesse du jeu |
+| `vehicule 55` | `vehicule` : monte 1,2 stud, ne saute pas, s'envole d'une falaise |
+
+`corps` donne jusqu'où chacun monte et saute. `barriere Mine` entoure le lieu d'un mur et ferme ses chemins par des blocs `Porte_Mine` ; **c'est au jeu de les ouvrir** (les détruire, ou `CanCollide = false`), sinon le robot dit que le lieu n'est jamais atteint. Le studio choisit la hauteur, creuse une cuvette autour pour qu'on ne saute pas d'une falaise, puis essaie chaque corps, porte fermée. `barrieres` dit qui entre, et `plus_petit_saut_qui_passe`. Avec `barriere Mine 8`, la hauteur est celle demandée : si des bottes la passent, la réponse est `"ok":false`.
+
+### Ce qui se mesure pour l'œil
+
+| Champ | Sens |
+| --- | --- |
+| `zones` | par carré de 64 studs : décors prévus (`budget`), posés (`mesure`), et `vide`, `juste` ou `soupe`. `densite 60` change le budget |
+| `copies_cote_a_cote` | pour cent de décors dont le plus proche voisin est la même copie, tournée pareil |
+| `chemin_contraste` | écart de couleur entre les chemins et leurs bords, sur 765. Trop faible, le studio change le chemin, sauf `teinte chemin` |
+| `chemin_sans_repere` | la plus longue marche, en studs, sans balise, pont ni lieu |
+| `reperes`, `repere_vu` | les grands repères, et le pour cent du sol d'où le relief en laisse voir un (arbres et maisons ne sont pas comptés) |
+| `sol_conseille` | `terrain` ou `blocs`, et pourquoi |
+| `regards` | cinq caméras pour `bloodstudio-render_cli --camera` : d'en haut, au départ, et trois que la graine choisit |
+
+Une `cour` a aussi `arene`, mesurée sur ses blocs : `ligne_de_vue` (la plus longue que rien ne coupe, d'yeux à yeux, entre des points pris tous les 12 studs), `abris` (pour cent des points qui ont de quoi cacher un demi-corps à moins de 14 studs), `chemins` (séparés de dix studs, du départ au lieu le plus loin ; au moins ce nombre), `terrasses_a_pied`, et `a_revoir`. La plus petite cour (moins de 272 studs) garde une ligne de 79 % de son côté, et le dit.
+
+Limites : le terrain lisse reste un fichier à part (`--terrain`), le jeu reçoit des blocs. Le vol d'un corps est essayé dans huit directions. Rien de ceci n'a été joué dans Roblox.
 
 `game_tests.blood` fabrique ensuite un vrai jeu avec les programmes de `build/`, le joue, et envoie le robot à chaque lieu.
 
@@ -68,5 +121,12 @@ Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 | `decor.blood` | modèles, points de vue, place des décors |
 | `check.blood` | la preuve |
 | `walk.blood` | où un corps peut aller : les règles de `studio/robot/ground.blood`, comparées point par point par une épreuve |
+| `reach.blood` `bars.blood` | ce qu'un saut, une course et un véhicule franchissent ; les murs et leurs portes |
+| `court.blood` | la cour à arcades et ses mesures de combat |
+| `sketch.blood` | les trois plans et la planche des éléments |
+| `build.blood` | rues et maisons, ventre des îles, piliers, galeries et voûte |
+| `monuments.blood` | les grands repères |
+| `look.blood` `air.blood` | les mesures pour l'œil et les caméras ; lumière, ciel et brume |
+| `faces.blood` | les faces dans le même plan : les compter, les écarter |
 | `terrain.blood` | `SmoothGrid` et les deux fichiers `.rbxl` |
 | `make.blood` `script.blood` `main.blood` | les fichiers du jeu et la commande |

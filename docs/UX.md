@@ -1,11 +1,14 @@
 # Des jeux agréables à utiliser : le contrôle d'UX, en Blood
 
+[Sommaire](../README.md#toutes-les-pages)
+
 `docs/ECRANS.md` rend un écran beau. Ici, on vérifie qu'il est **facile à utiliser**, sur un nouveau jeu comme sur un jeu déjà lancé.
 
 ```
 studio ux DOSSIER                 joue la partie, ouvre chaque menu, note chaque écran et dit quoi corriger
 studio ux DOSSIER --images DIR    les mêmes écrans en images, défauts entourés, sur 6 appareils
-studio ux DOSSIER --fix ECRAN     propose la correction dans le fichier de l'écran, montrée avant d'être écrite
+studio ux DOSSIER --fix ECRAN     montre la correction du fichier ui/ECRAN.ui ; --write l'écrit
+studio ux DOSSIER --etats         la même partie, vide, pleine, sauvegarde en panne, serveur muet, textes doublés
 ```
 
 La partie est jouée par le simulateur (`docs/PLAY.md`), donc les écrans créés par des scripts comptent aussi.

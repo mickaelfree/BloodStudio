@@ -19,10 +19,10 @@ The main table pools the 60 samples per language from the two release series, th
 - The [fixed clock](../modules/fixed_sim/README.md) exercises pauses, hitches and scaled time. The [grass kernel](../modules/grass_pack/ORIGIN.md) checks 1,536 stored components, then cycles through the 128 input records while shifting the base position. Benchmark outputs are checksums. Unit tests check individual values.
 
 ```sh
-# Substitute an allowed logical CPU, or omit --pin.
-python3 tools/bench.py --rust-release --pin 5 --warmups 4 --pairs 30 --output build/release.json
-python3 tools/bench.py --rust-release --pin 5 --warmups 4 --pairs 30 --output build/repeat.json
-python3 tools/bench.py --pin 5 --warmups 4 --pairs 30 --output build/checked.json
+# Substitute an allowed logical CPU, or omit taskset.
+(cd tools/mesure && taskset -c 5 blood run --release -- --rust-release --warmups 4 --pairs 30 --output ../../build/release.json)
+(cd tools/mesure && taskset -c 5 blood run --release -- --rust-release --warmups 4 --pairs 30 --output ../../build/repeat.json)
+(cd tools/mesure && taskset -c 5 blood run --release -- --warmups 4 --pairs 30 --output ../../build/checked.json)
 ```
 
 ## Loading real exports in Rustudio

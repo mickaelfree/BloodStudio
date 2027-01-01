@@ -2,7 +2,7 @@
 
 Ce dossier tient les dessins et les scripts de jeu. L'outil qui les ajoute est dans `studio/styles`.
 
-Onze écrans prêts à jouer, en quatre styles, ajoutés à un jeu en une commande.
+Onze écrans prêts à jouer, en huit styles, ajoutés à un jeu en une commande.
 
 ```sh
 make game-tools                                   # une fois
@@ -25,7 +25,7 @@ build/studio ui games/MonJeu --film boutique      # ses images, avec les vrais s
 | `echange` | `Echange` | échange entre deux joueurs, confirmé deux fois par chacun |
 | `fin` | `FinPartie` | résultat, étoiles, gains, rejouer |
 
-Styles : `arene`, `bonbon`, `grimoire`, `pirate`. Chacun a ses images dans `STYLE/images/` : sept écrans et la page étirable. `bash tests/studio_styles.sh DOSSIER` les refait toutes (`DOSSIER/STYLE/invocation/telephone.png`, `DOSSIER/STYLE/boutique/telephone.png`, `DOSSIER/STYLE/page.png`).
+Styles : `arene`, `bonbon`, `grimoire`, `pirate`, `slime` (gelée qui coule), `chantier` (tôle, bandes jaunes), `bd` (encre et trames), `temple` (pierre en gradins). Chacun a ses images dans `STYLE/images/` : sept écrans et la page étirable. `bash tests/studio_styles.sh DOSSIER` les refait toutes (`DOSSIER/STYLE/invocation/telephone.png`, `DOSSIER/STYLE/boutique/telephone.png`, `DOSSIER/STYLE/page.png`).
 
 Après l'ajout, changer seulement `code/shared/NOMReglages.blood`. Le serveur décide des prix, des tirages et des gains. Avec le kit `sauvegarde`, tout est gardé d'une visite à l'autre, l'argent compris. Sans lui, le jeu prévient que rien n'est gardé. Le kit `monnaie`, ajouté après, reprend le même argent.
 
@@ -90,9 +90,23 @@ Sur un téléphone, les boutons des kits et ceux de ces écrans peuvent se couvr
 
 Le dessin d'une pièce va dans son `Frame Peau`, dont `LayoutOrder` est son numéro dans la page. Une pièce de `communs.ui` redessinée par le style le remplace.
 
+Un style peut aussi donner :
+
+- son propre écran, `STYLE/boutique.ui` par exemple, avec les mêmes noms et d'autres places. `slime`, `chantier` et `bd` ont chacun leur boutique ; les onglets peuvent être l'un sous l'autre ;
+- `Frame Appui` dans `Bouton` : la place, le tour et la taille d'un bouton enfoncé ;
+- `Frame Geste` dans `Decor` : d'où vient une fenêtre (`Position`), son tour, sa taille de départ, sa durée en centièmes (`LayoutOrder`) et son rythme (`ZIndex`, numéro dans `Enum.EasingStyle`, de 2 à 6) ;
+- `Frame Eclat` dans `Decor` : ce qui vole lors d'un gain ;
+- `Marque`, le cadre de ce qui est choisi, `Gemme`, la monnaie, et toute autre pièce de `communs.ui`.
+
+Mettre hors de `Peau` ce qui ne doit pas s'étirer : gouttes, bandes, mousse.
+
+## Les mouvements
+
+`EcranMouvement` les donne à tous les styles : ouverture, `gagne` (la monnaie saute), `manque` (le compteur dit non), `eclate` (un achat), `rare` (une onde, puis des éclats). Moins d'une demi-seconde chacun. Avec `MoinsAnimations`, aucun n'a lieu et l'état final est là tout de suite. À la manette, le choix reste dans la fenêtre ouverte.
+
 ## Essais
 
-`bash tests/studio_styles.sh [DOSSIER]` : environ trois minutes sur quatre cœurs. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
+`bash tests/studio_styles.sh [DOSSIER]` : environ cinq minutes sur quatre cœurs pour les huit styles. Il ajoute chaque écran, relit les fichiers Roblox avec Lune, joue les scripts sur six tailles, avec des mots longs, de grands nombres, des fermetures soudaines, une manette et un client qui triche. `DOSSIER` reçoit toutes les images.
 
 Une histoire (`.film`) est une suite d'ordres, expliqués en tête de `studio/styles/film.blood`.
 
