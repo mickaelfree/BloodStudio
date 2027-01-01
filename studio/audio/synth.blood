@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The layers a sound is made of: air, tones, grains, struck bodies, low shocks
+// and the echo of a place. Nothing is recorded: everything comes from a seed.
+//
+// A curve is a flat list of times (seconds) and values: [0.0, 1.0, 0.3, 0.0].
+// A loop is computed on three turns with layers that all repeat after one turn;
+// only the last turn is kept, so its end meets its start without a crossfade.
+namespace studio_audio
+
+pub const RATE: f64 = 48000.0
+pub const RATE_U32: u32 = 48000
+priv const TAU: f64 = 6.283185307179586
+
+pub struct Mix {
+    pub out: Vec<f64>,
+    /// Samples of one turn of a loop, or 0 for a sound played once.
+    pub turn: u64,
+    pub seed: u64,
+    pub layer: u64 = 0,
+}
+
+pub fn Mix.once(seconds: f64, seed: u64) -> Mix {
+    Mix { out: Vec.filled((seconds * RATE).to_u64() + 1, 0.0), turn: 0, seed }
+}
+
+pub fn Mix.round(seconds: f64, seed: u64) -> Mix {
+    let turn = (seconds * RATE).to_u64()
+    Mix { out: Vec.filled(turn * 3, 0.0), turn, seed }
+}
+
+// --- Chance: the same seed always gives the same sound.
+
+@derive(Copy)
+pub struct Dice { pub state: u64 }
+
+@overflow(wrap)
+pub fn Dice.new(seed: u64) -> Dice {
+    let d = Dice { state: seed * 0x9E3779B97F4A7C15u64 + 0xD1B54A32D192ED03u64 }
+    let _ = d.next()
+    d
+}
+
+@overflow(wrap)
+pub fn Dice.next(mut d: Dice) -> u64 {
+    d.state = d.state + 0x9E3779B97F4A7C15u64
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBu64
+    z ^ (z >> 31)
+}
+
+/// From 0 to 1, 1 not included.
+pub fn Dice.unit(mut d: Dice) -> f64 { (d.next() >> 11).to_f64() / 9007199254740992.0 }
+pub fn Dice.between(mut d: Dice, low: f64, high: f64) -> f64 { low + (high - low) * d.unit() }
+/// Same, evenly spread for the ear: as many choices per octave.
+pub fn Dice.octaves(mut d: Dice, low: f64, high: f64) -> f64 { low * std.f64.pow(high / low, d.unit()) }
+
+// Each layer has its own dice: changing one layer leaves the others as they were.
+@overflow(wrap)
+priv fn Mix.dice(mut m: Mix) -> Dice {
+    m.layer += 1
+    Dice.new(m.seed * 1000003u64 + m.layer * 7919u64)
+}
+
+priv fn Mix.span(m: Mix) -> u64 { if m.turn > 0 { m.turn } else { m.out.len() } }
+
+// --- Curves
+
+@derive(Copy)
+priv enum Bend { Straight, Natural, Octaves }
+
+priv fn bent(a: f64, b: f64, u: f64, bend: Bend) -> f64 {
+    match bend {
+        .Straight => a + (b - a) * u,
+        .Octaves => a * std.f64.pow(b / a, u),
+        // What fades does so like a real body, what grows starts gently.
+        .Natural => if b < a { b + (a - b) * ((-4.5 * u).exp() - 0.011109) / 0.988891 } else { a + (b - a) * u * u.sqrt() },
+    }
+}
+
+priv fn Mix.curve(m: Mix, points: [f64], bend: Bend) -> Vec<f64> {
+    let n = m.out.len()
+    let out = Vec.with_capacity<f64>(n)
+    let count = points.len() / 2
+    let k: u64 = 0
+    for i in 0..n {
+        let t = (if m.turn > 0 { i % m.turn } else { i }).to_f64() / RATE
+        if t == 0.0 { k = 0 }
+        while k < count && points[k * 2] <= t { k += 1 }
+        if k == 0 { out.push(points[1]); continue }
+        if k == count { out.push(points[count * 2 - 1]); continue }
+        let t0 = points[k * 2 - 2]
+        out.push(bent(points[k * 2 - 1], points[k * 2 + 1], (t - t0) / (points[k * 2] - t0), bend))
+    }
+    out
+}
+
+/// A level over time.
+pub fn Mix.level(m: Mix, points: [f64]) -> Vec<f64> { m.curve(points, .Natural) }
+/// A pitch over time, in hertz.
+pub fn Mix.pitch(m: Mix, points: [f64]) -> Vec<f64> { m.curve(points, .Octaves) }
+
+/// A level that wanders around 1, `rate` times per second.
+pub fn Mix.wander(mut m: Mix, rate: f64, depth: f64) -> Vec<f64> {
+    let d = m.dice()
+    let n = m.out.len()
+    let seconds = m.span().to_f64() / RATE
+    let knots = std.num.max((seconds * rate + 0.5).to_u64(), 2u64)
+    let at = [d.between(-1.0, 1.0) for _ in 0..knots + 2]
+    if m.turn > 0 { at[knots] = at[0]; at[knots + 1] = at[1] }
+    let out = Vec.with_capacity<f64>(n)
+    let step = knots.to_f64() / m.span().to_f64()
+    for i in 0..n {
+        let x = (if m.turn > 0 { i % m.turn } else { i }).to_f64() * step
+        let k = x.to_u64()
+        let u = x - k.to_f64()
+        let s = u * u * (3.0 - 2.0 * u)
+        out.push(std.num.max(1.0 + depth * (at[k] + (at[k + 1] - at[k]) * s), 0.0))
+    }
+    out
+}
+
+/// A level that turns from 0 to 1 and back, `rate` times per second.
+pub fn Mix.spin(m: Mix, rate: [f64], start: f64, depth: f64) -> Vec<f64> {
+    let speed = m.pitch(rate)
+    let fit = m.fit(speed, 1.0)
+    let phase = start
+    let out = Vec.with_capacity<f64>(speed.len())
+    for v in speed {
+        out.push(1.0 - depth * (0.5 - 0.5 * (TAU * phase).cos()))
+        phase += v * fit / RATE
+        if phase >= 1.0 { phase -= 1.0 }
+    }
+    out
+}
+
+pub fn times(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> { [a[i] * b[i] for i in 0..a.len()] }
+pub fn scaled(a: Vec<f64>, k: f64) -> Vec<f64> { [x * k for x in a] }
+
+// In a loop, every pitch is moved a little so that it makes whole cycles in one turn.
+priv fn Mix.fit(m: Mix, freq: Vec<f64>, ratio: f64) -> f64 {
+    if m.turn == 0 { return 1.0 }
+    let cycles: f64 = 0.0
+    for i in 0..m.turn { cycles += freq[i] * ratio / RATE }
+    std.num.max((cycles + 0.5).floor(), 1.0) / cycles
+}
+
+// --- Filters
+
+@derive(Eq, Copy)
+pub enum Pass { Low, Band, High }
+
+/// A filter whose frequency moves, without clicks. `q` 0.7 is wide, 8 whistles.
+pub fn filtered(x: Vec<f64>, pass: Pass, freq: Vec<f64>, q: f64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(x.len())
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let k = 1.0 / q
+    for i in 0..x.len() {
+        let g = (3.141592653589793 * std.num.clamp(freq[i], 10.0, 20000.0) / RATE).tan()
+        let high = (x[i] - (g + k) * a - b) / (1.0 + g * (g + k))
+        let band = g * high + a
+        a = g * high + band
+        let low = g * band + b
+        b = g * band + low
+        out.push(match pass { .Low => low, .Band => band * k, .High => high })
+    }
+    out
+}
+
+priv fn Mix.noise(mut m: Mix) -> Vec<f64> {
+    let d = m.dice()
+    let turn = [d.between(-1.0, 1.0) for _ in 0..m.span()]
+    if m.turn == 0 { return turn }
+    [turn[i % m.turn] for i in 0..m.out.len()]
+}
+
+pub fn Mix.add(mut m: Mix, x: Vec<f64>, level: Vec<f64>) {
+    for i in 0..x.len() { m.out[i] += x[i] * level[i] }
+}
+
+// --- Layers. A level of 1 is about as strong in each of them.
+
+/// Moving air: noise around one pitch. The level stays the same whatever the width.
+pub fn Mix.air(mut m: Mix, level: Vec<f64>, freq: [f64], q: f64) {
+    let f = m.pitch(freq)
+    let x = filtered(m.noise(), .Band, f, q)
+    for i in 0..x.len() { m.out[i] += x[i] * level[i] * 0.45 / (std.num.min(f[i] / q * 1.57, 24000.0) / 72000.0).sqrt() }
+}
+
+/// A mass of low noise, rounded so that small speakers still hear it.
+pub fn Mix.rumble(mut m: Mix, level: Vec<f64>, freq: [f64], drive: f64) {
+    let f = m.pitch(freq)
+    let x = filtered(filtered(m.noise(), .Low, f, 0.8), .Low, f, 0.7)
+    for i in 0..x.len() {
+        let y = x[i] * 0.45 / (std.num.min(f[i], 24000.0) / 72000.0).sqrt()
+        m.out[i] += (y * (1.0 + drive)).tanh() / (1.0 + drive * 0.5) * level[i]
+    }
+}
+
+/// A held note. `parts` lists ratio and strength of each partial.
+pub fn Mix.tone(mut m: Mix, level: Vec<f64>, freq: Vec<f64>, parts: [f64]) {
+    let d = m.dice()
+    for p in 0..parts.len() / 2 {
+        let ratio = parts[p * 2]
+        let fit = m.fit(freq, ratio) * ratio
+        let phase = d.unit()
+        for i in 0..freq.len() {
+            let f = freq[i] * fit
+            if f < 17000.0 { m.out[i] += (TAU * phase).sin() * level[i] * parts[p * 2 + 1] * 0.5 }
+            phase += f / RATE
+            if phase >= 1.0 { phase -= phase.floor() }
+        }
+    }
+}
+
+/// Two sines, one bending the other: bells, zaps, growls, voices.
+pub fn Mix.bent_tone(mut m: Mix, level: Vec<f64>, freq: Vec<f64>, ratio: f64, bend: Vec<f64>) {
+    let fit = m.fit(freq, 1.0)
+    let other = m.fit(freq, ratio) * ratio
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for i in 0..freq.len() {
+        m.out[i] += (TAU * a + bend[i] * (TAU * b).sin()).sin() * level[i] * 0.5
+        a += freq[i] * fit / RATE
+        b += freq[i] * other / RATE
+        if a >= 1.0 { a -= a.floor() }
+        if b >= 1.0 { b -= b.floor() }
+    }
+}
+
+/// Strong first, weaker then: the partials of a string or a reed.
+pub fn rich(count: u64, slope: f64) -> Vec<f64> {
+    let out = Vec.new<f64>()
+    for k in 1..count + 1 { out.push(k.to_f64()); out.push(std.f64.pow(k.to_f64(), -slope)) }
+    out
+}
+
+// One fading vibration, started at `at`, once per turn of a loop.
+priv fn Mix.ring(mut m: Mix, at: f64, freq: f64, fall: f64, level: f64, phase: f64, rise: f64) {
+    if freq > 17000.0 { return }
+    let n = m.out.len()
+    let first = (at * RATE).to_u64()
+    let long = (std.num.min(fall * 7.0, 8.0) * RATE).to_u64()
+    let turns = if m.turn > 0 { 3u64 } else { 1u64 }
+    let w = TAU * freq / RATE
+    let c = 2.0 * w.cos()
+    let down = (-1.0 / (fall * RATE)).exp()
+    for t in 0..turns {
+        let from = first + t * m.turn
+        let y1 = (TAU * phase - w).sin()
+        let y2 = (TAU * phase - 2.0 * w).sin()
+        let e = level
+        for i in 0..long {
+            if from + i >= n { break }
+            let y = c * y1 - y2
+            y2 = y1
+            y1 = y
+            // `rise` samples to start: no click of its own.
+            m.out[from + i] += y * e * std.num.min(i.to_f64() / rise, 1.0)
+            e = e * down
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Grain {
+    pub low: f64, pub high: f64,
+    /// Seconds each grain takes to fade.
+    pub short: f64, pub long: f64,
+    /// 0: clean pings (glass, drops). 1: dry clicks (gravel, sparks).
+    pub dry: f64,
+}
+
+/// Many small events: gravel, sparks, glass, drops. `busy` is how often over time.
+/// Few are strong and many are weak, as in nature.
+pub fn Mix.grains(mut m: Mix, count: u64, busy: [f64], g: Grain, level: f64) {
+    let d = m.dice()
+    let when = m.level(busy)
+    let most: f64 = 0.0
+    for x in when { most = std.num.max(most, x) }
+    if most <= 0.0 { return }
+    let made: u64 = 0
+    let tries: u64 = 0
+    while made < count && tries < count * 60 {
+        tries += 1
+        let i = (d.unit() * m.span().to_f64()).to_u64()
+        if d.unit() * most > when[i] { continue }
+        made += 1
+        let at = i.to_f64() / RATE
+        let u = d.unit()
+        let strong = level * (0.12 + 0.88 * u * u * u) * (0.12 + 0.88 * when[i] / most)
+        let f = d.octaves(g.low, g.high)
+        let fall = d.octaves(g.short, g.long)
+        if g.dry < 1.0 {
+            m.ring(at, f, fall, strong * (1.0 - g.dry), d.unit(), 20.0 + 120.0 * (1.0 - g.dry))
+            m.ring(at, f * d.between(1.6, 2.9), fall * 0.5, strong * (1.0 - g.dry) * 0.5, d.unit(), 20.0 + 120.0 * (1.0 - g.dry))
+        }
+        if g.dry > 0.0 { m.tick(at, f, fall * 0.6, strong * g.dry * 1.6, mut d) }
+    }
+}
+
+// A tiny burst of noise around one pitch.
+priv fn Mix.tick(mut m: Mix, at: f64, freq: f64, fall: f64, level: f64, mut d: Dice) {
+    let n = m.out.len()
+    let first = (at * RATE).to_u64()
+    let long = (fall * 7.0 * RATE).to_u64() + 8
+    let g = (3.141592653589793 * std.num.min(freq, 18000.0) / RATE).tan()
+    let k: f64 = 0.8
+    let down = (-1.0 / (fall * RATE)).exp()
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    let e: f64 = 1.0
+    for i in 0..long {
+        let high = (d.between(-1.0, 1.0) * e - (g + k) * a - b) / (1.0 + g * (g + k))
+        let band = g * high + a
+        a = g * high + band
+        let low = g * band + b
+        b = g * band + low
+        e = e * down
+        let y = band * level * 1.4
+        let p = first + i
+        if m.turn == 0 { if p < n { m.out[p] += y } else { return } }
+        else { for t in 0u64..3 { if p + t * m.turn < n { m.out[p + t * m.turn] += y } } }
+    }
+}
+
+/// The first instant of a hit: a dry burst, `fall` seconds long.
+pub fn Mix.snap(mut m: Mix, at: f64, freq: f64, fall: f64, level: f64) {
+    let d = m.dice()
+    m.tick(at, freq, fall, level * 1.6, mut d)
+}
+
+pub const WOOD: [f64; 15] = [1.0, 1.0, 1.0, 2.57, 0.6, 0.55, 4.1, 0.34, 0.35, 5.9, 0.2, 0.22, 8.3, 0.1, 0.15]
+pub const STONE: [f64; 15] = [1.0, 0.8, 1.0, 1.83, 1.0, 0.7, 3.2, 0.7, 0.5, 4.7, 0.5, 0.35, 7.1, 0.35, 0.25]
+pub const STEEL: [f64; 24] = [1.0, 0.7, 1.0, 1.51, 0.8, 0.9, 2.74, 1.0, 0.8, 3.76, 0.7, 0.66, 5.41, 0.6, 0.5, 7.17, 0.45, 0.4, 9.3, 0.3, 0.3, 11.9, 0.2, 0.22]
+pub const GLASS: [f64; 18] = [1.0, 1.0, 1.0, 2.32, 0.7, 0.7, 4.25, 0.5, 0.5, 6.63, 0.4, 0.35, 9.38, 0.25, 0.25, 12.1, 0.15, 0.2]
+pub const STRING: [f64; 21] = [1.0, 1.0, 1.0, 2.0, 0.8, 0.8, 3.0, 0.6, 0.62, 4.01, 0.45, 0.5, 5.02, 0.34, 0.4, 6.04, 0.25, 0.33, 7.07, 0.18, 0.27]
+
+/// A body that is hit and rings. `body` lists ratio, strength and length of each
+/// of its vibrations; `fall` is the time of the longest.
+pub fn Mix.struck(mut m: Mix, at: f64, freq: f64, body: [f64], fall: f64, level: f64) {
+    let d = m.dice()
+    for p in 0..body.len() / 3 {
+        let detune = d.between(0.992, 1.008)
+        m.ring(at, freq * body[p * 3] * detune, fall * body[p * 3 + 2], level * body[p * 3 + 1] * d.between(0.75, 1.0) * 0.6, d.unit(), 24.0)
+    }
+}
+
+/// A shock: a low note that drops from `high` to `low`. `drive` adds the
+/// overtones that a phone can play.
+pub fn Mix.shock(mut m: Mix, at: f64, high: f64, low: f64, slide: f64, fall: f64, level: f64, drive: f64) {
+    let n = m.out.len()
+    let first = (at * RATE).to_u64()
+    let phase: f64 = 0.0
+    let long = (fall * 7.0 * RATE).to_u64()
+    for i in 0..long {
+        let t = i.to_f64() / RATE
+        let y = ((TAU * phase).sin() * (-t / fall).exp() * (1.0 + drive * 2.0)).tanh() / (1.0 + drive * 2.0).tanh()
+        let p = first + i
+        let value = y * level * 0.5 * std.num.min(i.to_f64() / 40.0, 1.0)
+        phase += (low + (high - low) * (-t / slide).exp()) / RATE
+        if m.turn == 0 { if p < n { m.out[p] += value } else { return } }
+        else { for k in 0u64..3 { if p + k * m.turn < n { m.out[p + k * m.turn] += value } } }
+    }
+}
+
+// --- The whole sound
+
+/// Warmth: loud parts are rounded, which adds overtones.
+pub fn Mix.warm(mut m: Mix, drive: f64) {
+    for i in 0..m.out.len() { m.out[i] = (m.out[i] * drive).tanh() / drive.sqrt() }
+}
+
+/// The echo of a place. `seconds` until silence, `bright` from 0 (earth) to 1 (stone).
+pub fn Mix.place(mut m: Mix, wet: f64, seconds: f64, bright: f64) {
+    let sizes: [u64; 8] = [1423, 1777, 2137, 2503, 2903, 3307, 3719, 4133]
+    let lines = [Vec.filled(s, 0.0f64) for s in sizes]
+    let hold: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let keep: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0u64..8 { keep[k] = std.f64.pow(0.001, sizes[k].to_f64() / RATE / seconds) }
+    let soft = 0.75 - 0.6 * bright
+    let heavy: f64 = 0.0
+    for i in 0..m.out.len() {
+        let sum: f64 = 0.0
+        let got: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for k in 0u64..8 {
+            let x = lines[k][i % sizes[k]]
+            hold[k] = x + (hold[k] - x) * soft
+            got[k] = hold[k] * keep[k]
+            sum += got[k]
+        }
+        // The lowest notes stay out of the echo: it would turn to mud.
+        heavy += (m.out[i] - heavy) * 0.02
+        let dry = m.out[i] - heavy
+        let heard: f64 = 0.0
+        for k in 0u64..8 {
+            lines[k][i % sizes[k]] = dry * (if k % 2 == 0 { 0.35 } else { -0.35 }) + got[k] - sum * 0.25
+            heard += if k % 3 == 0 { got[k] } else { -got[k] }
+        }
+        m.out[i] += heard * wet
+    }
+}
+
+/// One distinct echo, darker than the sound, as from a wall.
+pub fn Mix.wall(mut m: Mix, after: f64, level: f64, freq: f64) {
+    let gap = (after * RATE).to_u64()
+    let dark = filtered(m.out, .Low, Vec.filled(m.out.len(), freq), 0.7)
+    for i in gap..m.out.len() { m.out[i] += dark[i - gap] * level }
+}
+
+// --- Loudness
+
+// The ear's own balance, as broadcast meters apply it (ITU-R BS.1770 at 48 kHz).
+pub fn by_ear(x: Vec<f64>) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(x.len())
+    let a1: f64 = 0.0
+    let a2: f64 = 0.0
+    let b1: f64 = 0.0
+    let b2: f64 = 0.0
+    for v in x {
+        let w = v + 1.69065929318241 * a1 - 0.73248077421585 * a2
+        let y = 1.53512485958697 * w - 2.69169618940638 * a1 + 1.19839281085285 * a2
+        a2 = a1
+        a1 = w
+        let u = y + 1.99004745483398 * b1 - 0.99007225036621 * b2
+        out.push(u - 2.0 * b1 + b2)
+        b2 = b1
+        b1 = u
+    }
+    out
+}
+
+pub fn decibels(x: f64) -> f64 { if x <= 0.000001 { -120.0 } else { 20.0 * x.log10() } }
+pub fn strength(db: f64) -> f64 { std.f64.pow(10.0, db / 20.0) }
+
+/// How loud the loudest tenth of a second is, in LUFS for two speakers.
+pub fn loudest(x: Vec<f64>) -> f64 {
+    let y = by_ear(x)
+    let wide = std.num.min((0.1 * RATE).to_u64(), y.len())
+    if wide == 0 { return -120.0 }
+    let sum: f64 = 0.0
+    let most: f64 = 0.0
+    for i in 0..y.len() {
+        sum += y[i] * y[i]
+        if i >= wide { sum -= y[i - wide] * y[i - wide] }
+        most = std.num.max(most, sum)
+    }
+    // Short sounds are divided by the same tenth of a second.
+    -0.691 + 10.0 * (std.num.max(most * 2.0 / (0.1 * RATE), 0.000000000001)).log10()
+}
+
+// The gain that keeps peaks under `top`, known two milliseconds ahead. It looks
+// at a fixed window only, so a loop stays a loop.
+priv fn limited(x: Vec<f64>, top: f64) -> Vec<f64> {
+    let n = x.len()
+    let ahead: u64 = 96
+    let need = [std.num.min(1.0, top / std.num.max(v.abs(), 0.000001)) for v in x]
+    // Smallest gain of the window, then its average.
+    let small = Vec.with_capacity<f64>(n)
+    let queue = Vec.new<u64>()
+    let head: u64 = 0
+    for i in 0..n + ahead {
+        if i < n {
+            while queue.len() > head && need[queue[queue.len() - 1]] >= need[i] { let _ = queue.pop() catch { NotFound => 0 } }
+            queue.push(i)
+        }
+        if i < ahead { continue }
+        while queue[head] + ahead * 2 < i { head += 1 }
+        small.push(need[queue[head]])
+    }
+    let out = Vec.with_capacity<f64>(n)
+    let sum: f64 = 0.0
+    for i in 0..ahead { sum += small[std.num.min(i, n - 1)] }
+    for i in 0..n {
+        // Mean of i-ahead .. i+ahead.
+        sum += small[std.num.min(i + ahead, n - 1)]
+        if i == 0 { sum += small[0] * ahead.to_f64() }
+        else { sum -= if i > ahead { small[i - ahead - 1] } else { small[0] } }
+        out.push(x[i] * std.num.min(sum / (ahead * 2 + 1).to_f64(), 1.0))
+    }
+    out
+}
+
+/// The finished sound: one channel, without a useless low hum, at the wanted
+/// loudness, peaks under -2 dB, and a clean end.
+pub fn Mix.finish(m: Mix, loud: f64) -> Vec<f64> {
+    let n = m.out.len()
+    let x = filtered(m.out, .High, Vec.filled(n, 30.0), 0.7)
+    if m.turn > 0 {
+        let heard = loudest(x[m.turn * 2..n].to_vec())
+        let y = limited(scaled(x, strength(loud - heard)), 0.78)
+        return y[m.turn * 2..n].to_vec()
+    }
+    let y = limited(scaled(x, strength(loud - loudest(x))), 0.78)
+    // Stop where nothing is heard any more, and fade the last instants.
+    let last: u64 = 0
+    for i in 0..n { if y[i].abs() > 0.0012 { last = i } }
+    let keep = std.num.min(last + 480, n)
+    let out = y[0..keep].to_vec()
+    let fade = std.num.min(keep / 6, 2400u64)
+    for i in 0..fade { let u = i.to_f64() / fade.to_f64(); out[keep - 1 - i] = out[keep - 1 - i] * u * u }
+    out
+}
