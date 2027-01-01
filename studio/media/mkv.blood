@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The MKV and WebM box (RFC 9559): the same tracks and samples as an MP4,
+// told another way. What recorders like OBS write.
+namespace media
+
+// An element: its name, where its inside begins, and where it ends.
+@derive(Copy)
+priv struct Part { id: u64, from: u64, to: u64 }
+
+// A number whose length is in its first bits. `keep` leaves those bits in, as names have them.
+// Without an end, the size is the biggest number.
+@overflow(wrap)
+priv fn vint(d: [u8], at: u64, to: u64, keep: bool) -> Option<(u64, u64)> {
+    if at >= to || at >= d.len() || d[at] == 0 { return .None }
+    let n = d[at].leading_zeros().to_u64() + 1
+    if at + n > to || at + n > d.len() { return .None }
+    let (v, ones) = (if keep { d[at].to_u64() } else { d[at].to_u64() & ((1u64 << (8 - n)) - 1) }, true)
+    for k in 1..n { v = (v << 8) | d[at + k].to_u64() }
+    if v != (1u64 << (7 * n)) - 1 { ones = false }
+    .Some((if ones && !keep { std.u64.MAX } else { v }, n))
+}
+
+priv fn part_at(d: [u8], at: u64, to: u64) -> Option<Part> {
+    let .Some((id, n)) = vint(d, at, to, true) else { return .None }
+    let .Some((size, m)) = vint(d, at + n, to, false) else { return .None }
+    let from = at + n + m
+    // A part without an end, or that was cut, goes to the end of the one around it.
+    .Some(Part { id, from, to: if size > to - from { to } else { from + size } })
+}
+
+priv fn parts_in(d: [u8], from: u64, to: u64) -> Vec<Part> {
+    let (out, at) = (Vec.new<Part>(), from)
+    while part_at(d, at, to) is .Some(p) { out.push(p); at = p.to; if out.len() > 10_000_000 { break } }
+    out
+}
+
+@overflow(wrap)
+priv fn whole_in(d: [u8], p: Part) -> u64 { let v: u64 = 0; for i in p.from..std.num.min(p.to, p.from + 8) { v = (v << 8) | d[i].to_u64() }; v }
+
+priv fn real_in(d: [u8], p: Part) -> f64 {
+    let v = whole_in(d, p)
+    if p.to - p.from == 4 { std.f32.from_bits(v.to_u32()).to_f64() } else if p.to - p.from == 8 { std.f64.from_bits(v) } else { 0.0 }
+}
+
+// Names of the parts that count.
+const SEGMENT: u64 = 0x18538067
+const INFO: u64 = 0x1549a966
+const TRACKS: u64 = 0x1654ae6b
+const CLUSTER: u64 = 0x1f43b675
+
+pub fn is_matroska(d: [u8]) -> bool { d.len() > 4 && std.bytes.load_u32_be(d, 0) == 0x1a45dfa3 }
+
+// What a track adds to the usual one: how long each sample lasts, and what was taken from the head of each.
+priv struct Extra { number: u64, span: u64, packed: bool }
+
+/// Reads a whole film that is in memory.
+pub fn matroska(d: [u8]) -> Movie fails { Sorry } {
+    let (m, more, step, long) = (Movie { tracks: [], brand: "matroska" }, Vec.new<Extra>(), 1_000_000u64, 0.0f64)
+    for top in parts_in(d, 0, d.len()) {
+        if top.id == 0x1a45dfa3 { for p in parts_in(d, top.from, top.to) { if p.id == 0x4282 { m.brand = std.text.from_utf8_lossy(d[p.from..p.to]) } } }
+        if top.id != SEGMENT { continue }
+        let at = top.from
+        while part_at(d, at, top.to) is .Some(p) {
+            at = p.to
+            if p.id == INFO { for q in parts_in(d, p.from, p.to) { if q.id == 0x2ad7b1 { step = std.num.clamp(whole_in(d, q), 1, 1_000_000_000) }; if q.id == 0x4489 { long = real_in(d, q) } } }
+            else if p.id == TRACKS { for q in parts_in(d, p.from, p.to) { if q.id == 0xae { let (t, e) = entry_of(d, q)?; m.tracks.push(move t); more.push(move e) } } }
+            else if p.id == CLUSTER { let end = cluster(d, p, mut m.tracks, more)?; if end < p.to { at = end } }
+        }
+    }
+    if m.tracks.is_empty() { fail Sorry { why: "ce film n'a pas de table des matières : il a été coupé, ou il est abîmé" } }
+    for k in 0..m.tracks.len() {
+        let (n, nature) = (m.tracks[k].samples.len().to_i64(), m.tracks[k].nature)
+        // Times are counted in steps, a thousandth of a second most often.
+        let scale = std.num.max(1_000_000_000 / step, 1)
+        let (last, first) = (0i64, std.i64.MAX)
+        for s in m.tracks[k].samples { last = std.num.max(last, s.time); first = std.num.min(first, s.time) }
+        let each = if more[k].span > 0 { ((more[k].span + step / 2) / step).to_i64() } else if n > 1 { (last - first + (n - 1) / 2) / (n - 1) } else { 0 }
+        m.tracks[k].scale = scale
+        m.tracks[k].length = if n == 0 { 0 } else if n == 1 && each == 0 { long.to_i64() } else { last + each }
+        if nature == .Sound && n > 0 {
+            // The sound is put end to end: only its beginning counts.
+            m.tracks[k].from = first
+            m.tracks[k].wait = if first * 1000 / scale.to_i64() > 15 { first * 1000 / scale.to_i64() } else { 0 }
+        }
+    }
+    m
+}
+
+priv fn entry_of(d: [u8], p: Part) -> (Track, Extra) fails { Sorry } {
+    let t = Track { nature: .Other, codec: "", id: 0, scale: 1000, samples: [], w: 0, h: 0, turn: 0, config: [], rate: 8000, channels: 1, bits: 16, from: 0, during: 0, wait: 0, length: 0 }
+    let e = Extra { number: 0, span: 0, packed: false }
+    for q in parts_in(d, p.from, p.to) {
+        match q.id {
+            0xd7 => { e.number = whole_in(d, q); t.id = e.number.to_u32() },
+            0x83 => { t.nature = match whole_in(d, q) { 1 => .Picture, 2 => .Sound, _ => .Other } },
+            0x86 => { t.codec = name_of(std.text.from_utf8_lossy(d[q.from..q.to])) },
+            0x63a2 => { t.config = d[q.from..q.to].to_vec() },
+            0x23e383 => { e.span = whole_in(d, q) },
+            0xe0 => { for v in parts_in(d, q.from, q.to) { if v.id == 0xb0 { t.w = whole_in(d, v) }; if v.id == 0xba { t.h = whole_in(d, v) } } },
+            0xe1 => { for v in parts_in(d, q.from, q.to) {
+                if v.id == 0xb5 { t.rate = std.num.clamp(real_in(d, v), 0.0, 400000.0).to_u64() }
+                if v.id == 0x9f { t.channels = whole_in(d, v) }
+                if v.id == 0x6264 { t.bits = whole_in(d, v) }
+            } },
+            0x6d80 => { e.packed = true },
+            _ => {},
+        }
+    }
+    if e.packed && t.nature != .Other { fail Sorry { why: "ce film MKV est compressé une deuxième fois ou chiffré : le réenregistrer en MP4" } }
+    (move t, move e)
+}
+
+// The names of an MP4 for those of an MKV.
+priv fn name_of(id: str) -> str {
+    match id {
+        "V_MPEG4/ISO/AVC" => "avc1", "V_MPEGH/ISO/HEVC" => "hvc1", "V_VP8" => "vp08", "V_VP9" => "vp09", "V_AV1" => "av01", "V_PRORES" => "apcn",
+        "A_OPUS" => "Opus", "A_PCM/INT/LIT" => "sowt", "A_PCM/INT/BIG" => "twos", "A_PCM/FLOAT/IEEE" => "fl32", "A_AC3" => "ac-3", "A_EAC3" => "ec-3", "A_MPEG/L3" => ".mp3", "A_VORBIS" => "Vorbis", "A_FLAC" => "FLAC",
+        _ => if id.starts_with("A_AAC") { "mp4a" } else { id.clone() },
+    }
+}
+
+// The samples of one cluster. A cluster without an end stops where another part of the film begins.
+priv fn cluster(d: [u8], c: Part, mut tracks: Vec<Track>, more: [Extra]) -> u64 fails { Sorry } {
+    let (base, at) = (0i64, c.from)
+    while part_at(d, at, c.to) is .Some(p) {
+        if p.id is 0x1f43b675 | 0x1c53bb6b | 0x1254c367 | 0x1043a770 | 0x1941a469 | 0x114d9b74 { return at }
+        at = p.to
+        if p.id == 0xe7 { base = (whole_in(d, p) & 0xffffffffffff).to_i64() }
+        else if p.id == 0xa3 { block(d, p, base, true, false, mut tracks, more)? }
+        else if p.id == 0xa0 {
+            let (inside, whole) = (parts_in(d, p.from, p.to), true)
+            // A block that looks at another one is not a place to start from.
+            for q in inside { if q.id == 0xfb { whole = false } }
+            for q in inside { if q.id == 0xa1 { block(d, q, base, false, whole, mut tracks, more)? } }
+        }
+    }
+    c.to
+}
+
+priv fn cut_block() -> Sorry { Sorry { why: "la vidéo est coupée ou abîmée : un morceau n'est pas entier" } }
+
+priv fn block(d: [u8], p: Part, base: i64, simple: bool, whole: bool, mut tracks: Vec<Track>, more: [Extra]) fails { Sorry } {
+    let .Some((number, n)) = vint(d, p.from, p.to, false) else { fail cut_block() }
+    let at = p.from + n
+    if at + 3 > p.to { fail cut_block() }
+    let (late, flags) = (std.bytes.load_u16_be(d, at).to_i16().to_i64(), d[at + 2])
+    at += 3
+    let which: Option<u64> = .None
+    for i in 0..more.len() { if more[i].number == number { which = .Some(i) } }
+    let .Some(k) = which else { return }
+    let sizes = Vec.new<u64>()
+    let lace = (flags >> 1) & 3
+    if lace == 0 { sizes.push(p.to - at) }
+    else {
+        // Several samples in one block: all their sizes but the last.
+        if at >= p.to { fail cut_block() }
+        let count = d[at].to_u64() + 1
+        at += 1
+        if lace == 2 { if (p.to - at) % count != 0 { fail cut_block() }; for _ in 0..count { sizes.push((p.to - at) / count) } }
+        else {
+            let (sum, before) = (0u64, 0i64)
+            for i in 0..count - 1 {
+                let size: u64 = 0
+                if lace == 1 {
+                    while true { if at >= p.to { fail cut_block() }; size += d[at].to_u64(); at += 1; if d[at - 1] != 255 { break } }
+                } else {
+                    let .Some((v, m)) = vint(d, at, p.to, false) else { fail cut_block() }
+                    at += m
+                    // The first as it is, the others by how much they differ.
+                    before = if i == 0 { std.num.min(v, 1u64 << 40).to_i64() } else { before + std.num.min(v, 1u64 << 60).to_i64() - ((1i64 << (7 * m - 1).to_i64()) - 1) }
+                    if before < 0 { fail cut_block() }
+                    size = before.to_u64()
+                }
+                if size > p.to - p.from { fail cut_block() }
+                sizes.push(size)
+                sum += size
+            }
+            if sum > p.to - std.num.min(at, p.to) { fail cut_block() }
+            sizes.push(p.to - at - sum)
+        }
+    }
+    if tracks[k].samples.len() + sizes.len() > MOST_SAMPLES { fail cut_block() }
+    let time = base + late
+    for i in 0..sizes.len() {
+        tracks[k].samples.push(Sample { at, size: sizes[i], time, key: if simple { flags & 0x80 != 0 } else { whole } })
+        at += sizes[i]
+    }
+}
