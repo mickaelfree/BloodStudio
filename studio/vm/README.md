@@ -104,11 +104,13 @@ Les deux temps s'affichent avec `--show-output`. Au 1er janvier 2027, la plus lo
 | | Officielle | Ici | Écart |
 | --- | --- | --- | --- |
 | Avant | 6,8 s | 7,8 s | 14 % |
-| Maintenant | 6,6 s | 6,9 s | 4,7 % |
+| Maintenant | 6,5 s | 6,8 s | 5 % |
 | Avec `--lto thin` | 6,6 s | 6,8 s | 2,9 % |
 | Avec un profil | 6,6 s | 6,6 s | 0,2 % |
 
-Elle n'est donc pas encore aussi rapide que l'officielle telle qu'elle est construite. Lire un programme prend ici un peu moins de temps.
+Sur ce seul travail, elle n'est donc pas encore aussi rapide que l'officielle. Sur les commandes entières, l'écart disparaît dans le bruit : `studio robot` sur ArenaQuest prend 21 à 22 s avec l'une comme avec l'autre, les kits 5,2 s avec l'officielle et 4,9 s ici. Lire un programme prend ici un peu moins de temps.
+
+Deux cents coroutines peuvent attendre l'une dans l'autre : dans la version de mise au point, `run` prend 28 Kio de pile à chaque fois, sur 8 Mio. L'agrandir arrête `blood test vm`.
 
 ## `Raycast`
 
