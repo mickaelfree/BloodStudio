@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// MCP over standard input and output: one JSON-RPC message on each line.
+// Only text here: no file, no program. See README.md for why pkg/mcp is not used.
+namespace mcp
+
+pub const VERSIONS: [str; 2] = ["2025-11-25", "2025-06-18"]
+/// The longest line that is read, the same as the Node server.
+pub const LINE_MAX: u64 = 16_777_216
+/// Calls that wait their turn.
+pub const QUEUE_MAX: u64 = 64
+
+@derive(Copy, Eq) pub enum Phase { New, Starting, Ready }
+
+/// How this server was started.
+pub struct Setting { pub root: str, pub only: str = "", pub read_only: bool = false }
+
+/// One tool to run. `id` and `token` stay as the client wrote them.
+pub struct Call { pub id: str, pub cap: Cap, pub args: std.json.Value, pub token: str }
+
+pub enum Heard {
+    Nothing,
+    Answer { text: str },
+    /// The list of tools depends on the programs that are there.
+    List { id: str },
+    Run { call: Call },
+    Cancel { id: str },
+}
+
+pub fn success(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+
+pub fn failure(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quote(message)}}}"
+}
+
+/// The result of a tool. `body` is one JSON object that says `ok`.
+pub fn tool_result(body: str, bad: bool) -> str {
+    let flag = if bad { ",\"isError\":true" } else { "" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${quote(body)}}],\"structuredContent\":$body$flag}"
+}
+
+pub fn open_to(c: Cap, s: Setting) -> bool {
+    !s.read_only || (c.right is .Read | .Leave)
+}
+
+fn id_of(v: std.json.Value) -> Option<str> {
+    if v.is_str() || v.as_i64() is .Some(_) { .Some(v.encode()) } else { .None }
+}
+
+/// Why these arguments do not fit, or empty.
+pub fn bad_args(c: Cap, args: std.json.Value, only: str) -> str {
+    let .Object { keys, values } = args else { return "arguments doit être un objet" }
+    let inputs = c.inputs()
+    for n in 0..keys.len() {
+        let (key, value) = (keys[n].clone(), values[n].clone())
+        let known = false
+        for i in inputs {
+            if i.param.name != key || (i.param.name == "project" && !only.is_empty()) { continue }
+            known = true
+            let fits = match i.param.kind {
+                .Flag => value.is_bool(),
+                .Count => if value.as_u64() is .Some(n) { n > 0 } else { false },
+                _ => value.is_str(),
+            }
+            if !fits { return "${key} : un ${match i.param.kind { .Flag => "booléen", .Count => "nombre entier à partir de 1", _ => "texte" }} est attendu" }
+        }
+        if !known { return "argument inconnu : ${key}. Acceptés : ${std.text.join([i.param.name.clone() for i in inputs if i.param.name != "project" || only.is_empty()], ", ")}" }
+    }
+    for i in inputs {
+        if i.required && !(i.param.name == "project" && !only.is_empty()) && args.get_view(i.param.name) is .None { return "il manque ${i.param.name}" }
+    }
+    ""
+}
+
+fn hello(asked: str, s: Setting) -> str {
+    let version = VERSIONS[0].clone()
+    for v in VERSIONS { if v == asked { version = v.clone() } }
+    let words = if s.read_only { "Session en lecture seule. " } else { "" }
+    let first = if s.only.is_empty() { "Nouveau jeu : game_sheet montre une fiche, game en fait le jeu dans project." } else { "Un seul jeu : ${s.only}." }
+    let guide = "$words$first Puis play, note et next. Pour changer : context, read, edit, play. Ce qui manque : capabilities. Rien ne part sur Roblox d'ici."
+    "{\"protocolVersion\":${quote(version)},\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"bloodstudio\",\"version\":\"1.0.0\"},\"instructions\":${quote(guide)}}"
+}
+
+/// One line of the client. `phase` follows the opening of the session.
+pub fn hear(line: [u8], mut phase: Phase, s: Setting) -> Heard {
+    let m = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return .Answer { text: failure("null", -32700, "JSON illisible") } }
+    let version = match m.get_view("jsonrpc") { .Some(v) => v.as_str() ?? "", .None => "" }
+    let method = match m.get_view("method") { .Some(v) => v.as_str() ?? "", .None => "" }
+    if version != "2.0" || method.is_empty() { return .Answer { text: failure("null", -32600, "Demande JSON-RPC invalide") } }
+    let none = std.json.object().finish()
+    let params = match m.get_view("params") { .Some(v) => v.to_owned(), .None => none.clone() }
+    let .Some(raw) = m.get_view("id") else {
+        if method == "notifications/initialized" && phase is .Starting { phase = .Ready }
+        if method == "notifications/cancelled" { if params.get_view("requestId") is .Some(v) { if id_of(v) is .Some(id) { return .Cancel { id } } } }
+        return .Nothing
+    }
+    let .Some(id) = id_of(raw) else { return .Answer { text: failure("null", -32600, "id : un nombre entier ou un texte est attendu") } }
+    if !params.is_object() { return .Answer { text: failure(id, -32602, "params doit être un objet") } }
+    if method == "ping" { return .Answer { text: success(id, "{}") } }
+    if method == "initialize" {
+        if !(phase is .New) { return .Answer { text: failure(id, -32600, "La session est déjà ouverte") } }
+        let asked = match params.get_view("protocolVersion") { .Some(v) => v.as_str() ?? "", .None => "" }
+        if asked.is_empty() { return .Answer { text: failure(id, -32602, "Il manque protocolVersion") } }
+        phase = .Starting
+        return .Answer { text: success(id, hello(asked, s)) }
+    }
+    if !(phase is .Ready) { return .Answer { text: failure(id, -32002, "Ouvrir d'abord la session : initialize, puis notifications/initialized") } }
+    if method == "tools/list" {
+        if params.get_view("cursor") is .Some(_) { return .Answer { text: failure(id, -32602, "La liste tient en une page : pas de cursor") } }
+        return .List { id }
+    }
+    if method != "tools/call" { return .Answer { text: failure(id, -32601, "Méthode inconnue : $method") } }
+    let name = match params.get_view("name") { .Some(v) => v.as_str() ?? "", .None => "" }
+    let .Some(cap) = cap_of(name) else { return .Answer { text: failure(id, -32602, "Outil inconnu : $name") } }
+    if !open_to(cap, s) { return .Answer { text: failure(id, -32602, "$name change le jeu, et cette session est en lecture seule") } }
+    let args = match params.get_view("arguments") { .Some(v) => v.to_owned(), .None => none.clone() }
+    let why = bad_args(cap, args, s.only)
+    if !why.is_empty() { return .Answer { text: failure(id, -32602, "$name : $why") } }
+    let token = match params.get_view("_meta") { .Some(meta) => match meta.get_view("progressToken") { .Some(t) => id_of(t) ?? "", .None => "" }, .None => "" }
+    .Run { call: Call { id, cap, args, token } }
+}

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A client of the protocol in Blood, and the whole road of a game driven by it:
+// the real server, the real programs, and no Node where they look for programs.
+namespace mcp
+
+/// One session with a server that is running.
+pub linear struct Client { io: std.sys.IoChild, pending: std.bytes.Bytes, last: u64, pub told: Vec<str> }
+
+/// What a tool answered: its object, the same text, and `isError`.
+pub struct Got { pub v: std.json.Value, pub text: str, pub bad: bool }
+
+/// Every folder of PATH where there is no Node. Fails if one is left.
+pub fn without_node() -> str needs { std.sys.Env, std.sys.Fs } {
+    let out = Vec.new<str>()
+    for dir in (std.sys.Env.var("PATH") ?? "/usr/bin:/bin").split(":") {
+        let there = false
+        for name in ["node", "nodejs", "npx", "bun", "deno"] { if std.sys.Fs.exists("$dir/$name") catch { std.sys.IoError { .. } => false } { there = true } }
+        if !there { out.push(dir.clone()) }
+    }
+    std.text.join(out, ":")
+}
+
+/// The same environment for each test, with no window and a key that must go nowhere.
+pub fn start(words: Vec<str>) -> Client needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { proof.Stop } {
+    let cmd = std.sys.argv_command(words)
+    cmd.env = .Some(["PATH=${without_node()}", "HOME=${std.sys.Env.var("HOME") ?? "/"}", "ROBLOX_API_KEY=une-fausse-cle"])
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "${words[0]} : $kind" } }
+    Client { io: move io, pending: std.bytes.Bytes.new(), last: 0, told: [] }
+}
+
+/// `studio mcp` on a folder, its session open.
+pub fn open(root: str, more: Vec<str>) -> Client needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { proof.Stop } {
+    let words: Vec<str> = ["${proof.build_dir()}/studio", "mcp", "--root", root.clone()]
+    for w in more { words.push(w.clone()) }
+    let c = start(words)?
+    let hello = try { c.shake()? }
+    if hello is .Err(e) { c.leave(); fail e }
+    c
+}
+
+pub fn Client.shake(mut c: Client) -> std.json.Value fails { proof.Stop } {
+    let hello = c.ask("initialize", "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood\",\"version\":\"1\"}}")?
+    c.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?
+    hello
+}
+
+pub fn Client.leave(move c: Client) needs { std.sys.Process } {
+    let Client { io, .. } = move c
+    io.abort()
+}
+
+/// Close the input and give the status: the server must end by itself.
+pub fn Client.close(move c: Client) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    let Client { io, .. } = move c
+    io.close_exit()?
+}
+
+pub fn Client.send(mut c: Client, line: str) fails { proof.Stop } {
+    c.io.write_all("$line\n") catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "l'envoi : $kind" } }
+}
+
+/// The next line, `seconds` at most.
+pub fn Client.line(mut c: Client, seconds: u64) -> str fails { proof.Stop } {
+    while true {
+        let data = c.pending.view_of()
+        for at in 0..data.len() {
+            if data[at] != 10 { continue }
+            let line = std.text.from_utf8_lossy(data[0..at])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(data[at + 1..data.len()])
+            c.pending = move rest
+            return line
+        }
+        let n = c.io.read_stdout_within(mut c.pending, seconds * 1_000_000_000) catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "pas de réponse : $kind" } }
+        if n == 0 { fail proof.Stop { why: "le serveur s'est arrêté" } }
+    }
+    ""
+}
+
+/// The next answer. Each line must be one message of the protocol and nothing else.
+pub fn Client.answer(mut c: Client) -> std.json.Value fails { proof.Stop } {
+    while true {
+        let line = c.line(120)?
+        let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => fail proof.Stop { why: "pas du JSON sur la sortie : $line" } }
+        if v.get_view("jsonrpc") is .None { fail proof.Stop { why: "pas un message : $line" } }
+        if v.get_view("id") is .Some(_) { return v }
+        c.told.push(line)
+    }
+    std.json.Value.Null
+}
+
+pub fn Client.ask(mut c: Client, method: str, params: str) -> std.json.Value fails { proof.Stop } {
+    c.last += 1
+    c.send("{\"jsonrpc\":\"2.0\",\"id\":${c.last},\"method\":\"$method\",\"params\":$params}")?
+    let v = c.answer()?
+    proof.must(number(v, "id") == c.last, "la réponse n'est pas celle de la demande ${c.last} : ${v.encode()}")?
+    v
+}
+
+pub fn got(v: std.json.Value) -> Got fails { proof.Stop } {
+    let .Some(result) = v.get_view("result") else { fail proof.Stop { why: "refusé : ${v.encode()}" } }
+    let .Some(body) = result.get_view("structuredContent") else { fail proof.Stop { why: "pas de structuredContent" } }
+    let text = body.encode()
+    // The text for old clients is the same object.
+    proof.must(result.encode().contains("\"text\":${std.json.encode(text)}"), "le texte n'est pas l'objet")?
+    Got { v: body.to_owned(), text, bad: flag(result, "isError") }
+}
+
+pub fn Client.call(mut c: Client, tool: str, args: str) -> Got fails { proof.Stop } {
+    got(c.ask("tools/call", "{\"name\":\"$tool\",\"arguments\":$args}")?)?
+}
+
+/// A call that must go well.
+pub fn Client.good(mut c: Client, tool: str, args: str) -> Got fails { proof.Stop } {
+    let g = c.call(tool, args)?
+    proof.must(!g.bad && g.v.get_view("ok") is .Some(_) && flag(g.v, "ok"), "$tool : ${g.text}")?
+    g
+}
+
+/// A call that must be refused, and say why.
+pub fn Client.refused(mut c: Client, tool: str, args: str, why: str) fails { proof.Stop } {
+    let g = c.call(tool, args)?
+    proof.must(g.bad && !flag(g.v, "ok") && said(g.v, "error").contains(why), "$tool $args devait dire « $why » : ${g.text}")?
+}
+
+pub fn number(v: std.json.Value, name: str) -> u64 { count(v, name, 0) }
+
+/// The call of `undo`, sent as it was given.
+pub fn Client.undo(mut c: Client, g: Got) -> Got fails { proof.Stop } {
+    let .Some(back) = g.v.get_view("undo") else { fail proof.Stop { why: "pas de undo : ${g.text}" } }
+    let .Some(args) = back.get_view("arguments") else { fail proof.Stop { why: "undo sans arguments" } }
+    c.good(said(back, "tool"), args.encode())?
+}
+
+/// The example at the end of the sheet that the studio shows.
+pub fn example_sheet(mut c: Client) -> str fails { proof.Stop } {
+    let all = said(c.good("game_sheet", "{}")?.v, "text")
+    all.split("EXEMPLE\n")[1].clone()
+}
+
+pub fn new_game(mut c: Client, project: str) fails { proof.Stop } {
+    let sheet = example_sheet(mut c)?
+    let _ = c.good("game", "{\"project\":\"$project\",\"sheet\":${quote(sheet)}}")?
+}
+
+/// An edit at the revision that was just read.
+pub fn Client.change(mut c: Client, project: str, path: str, find: str, replace: str) -> Got fails { proof.Stop } {
+    let seen = said(c.good("read", "{\"project\":\"$project\",\"path\":\"$path\"}")?.v, "revision")
+    c.good("edit", "{\"project\":\"$project\",\"path\":\"$path\",\"revision\":\"$seen\",\"find\":${quote(find)},\"replace\":${quote(replace)}}")?
+}
+
+fn demo(root: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { proof.Stop } {
+    let c = open(root, [])?
+    let end: Result<u64, proof.Stop> = try { demo_with(mut c, root)?; 0 }
+    c.leave()
+    if end is .Err(e) { fail e }
+}
+
+fn demo_with(mut c: Client, root: str) needs { std.sys.Fs } fails { proof.Stop } {
+    let game = "{\"project\":\"games/Mine\"}"
+    // The sheet, then a game that is built and played.
+    let sheet = example_sheet(mut c)?
+    let made = c.good("game", "{\"project\":\"games/Mine\",\"sheet\":${quote(sheet)}}")?
+    proof.must(number(made.v, "files") > 20 && made.text.contains("\"name\":\"Histoire\""), "le jeu est trop petit : ${made.text}")?
+    let first = said(c.good("build", game)?.v, "sha256")
+    proof.must(first.len() == 64 && said(c.good("check", game)?.v, "sha256") == first, "check et build ne voient pas la même place")?
+    let played = c.good("play", game)?
+    proof.must(number(c.good("note", game)?.v, "note") >= 50, "la note est trop basse")?
+
+    // A wrong sheet: each fault has its line.
+    let bad = c.call("game", "{\"project\":\"games/Other\",\"sheet\":\"nom A\\ngenre course\\n\"}")?
+    proof.must(bad.bad && bad.text.contains("\"line\":2") && !bad.text.contains("/tmp"), "la faute de la fiche n'est pas dite : ${bad.text}")?
+
+    // A change of the sheet reaches the game, and comes back to the same bytes.
+    let changed = c.change("games/Mine", "studio.fiche", "depart 50", "depart 75")?
+    let _ = c.good("game", game)?
+    let second = said(c.good("build", game)?.v, "sha256")
+    proof.must(second != first, "la fiche a changé et pas le jeu")?
+    let _ = c.undo(changed)?
+    let _ = c.good("game", game)?
+    proof.must(said(c.good("build", game)?.v, "sha256") == first, "le retour en arrière ne rend pas le même jeu")?
+
+    // A play that asks for what is false fails, and is repaired.
+    let story = said(c.good("read", "{\"project\":\"games/Mine\",\"path\":\"play/Histoire.play\"}")?.v, "text")
+    let line = ""
+    for l in story.lines() { if l.starts_with("expect-stat ") { line = l.clone(); break } }
+    proof.must(!line.is_empty(), "play/Histoire.play ne vérifie aucun compte")?
+    let wrong = c.change("games/Mine", "play/Histoire.play", story, story.replace(line, "${line}9"))?
+    let broken = c.call("play", game)?
+    proof.must(broken.bad && broken.text.contains("(found "), "une partie fausse passe : ${broken.text}")?
+    let _ = c.undo(wrong)?
+    proof.must(c.good("play", game)?.text == played.text, "la partie réparée n'est pas celle d'avant")?
+
+    // The correction shows first and writes when asked.
+    let shown = c.good("fix", game)?
+    proof.must(!flag(shown.v, "ecrit"), "fix a écrit sans qu'on le demande")?
+    let fixed = c.good("fix", "{\"project\":\"games/Mine\",\"write\":true}")?
+    proof.must(number(fixed.v, "apres") >= number(fixed.v, "avant"), "fix a fait baisser la note")?
+
+    // The proof: the place on the disk is the one that was told.
+    let last = c.good("build", game)?
+    let place = std.sys.Fs.read("$root/games/Mine/${said(last.v, "output")}") catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "la place : $kind" } }
+    proof.must(hash_of(place) == said(last.v, "sha256"), "la place n'est pas celle qui est annoncée")?
+    let _ = c.good("play", game)?
+}
+
+/// Empty when a proof went to its end. The folder can be closed before the assert.
+pub fn why_of(end: Result<u64, proof.Stop>) -> str { match end { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "client: fiche, jeu, partie, note, correction, preuve" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("studio-mcp-test")?
+        let why = why_of(try { demo(temp.path())?; 0 })
+        temp.close()?
+        assert why == ""
+    }
+}

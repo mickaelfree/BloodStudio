@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What the server does itself: list, read and change the texts of a game, and show
+// what would leave the machine. A change needs the revision that was read, and
+// gives the call that undoes it.
+namespace mcp
+
+priv const FILE_MAX: u64 = 1_048_576
+/// What a page of text may hold, and an answer before it goes to a file.
+pub const PAGE: u64 = 16_384
+priv const ROWS: u64 = 200
+
+pub fn hash_of(data: [u8]) -> str {
+    let hash = Vec.new<u8>()
+    for b in std.crypto.sha256(data) { hash.push(b) }
+    std.text.to_hex(hash)
+}
+
+/// Short, but long enough to never meet another by chance.
+pub fn revision(data: [u8]) -> str { hash_of(data)[0..16].clone() }
+
+/// The text of an argument, or empty.
+pub fn said(args: std.json.Value, name: str) -> str {
+    match args.get_view(name) { .Some(v) => v.as_str() ?? "", .None => "" }
+}
+
+pub fn count(args: std.json.Value, name: str, other: u64) -> u64 {
+    match args.get_view(name) { .Some(v) => v.as_u64() ?? other, .None => other }
+}
+
+pub fn flag(args: std.json.Value, name: str) -> bool {
+    match args.get_view(name) { .Some(v) => v.as_bool() ?? false, .None => false }
+}
+
+fn io(path: str, kind: std.sys.IoKind) -> Refused {
+    Refused { why: if kind is .NotFound { "$path n'existe pas" } else { "$path : $kind" } }
+}
+
+fn bytes_of(dir: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let full = inside(dir, path)?
+    let seen = std.sys.Fs.stat(full) catch { std.sys.IoError { kind, .. } => fail io(path, kind) }
+    if !(seen.kind is .File) { fail Refused { why: "$path n'est pas un fichier" } }
+    let data = std.sys.Fs.read_regular_bounded(full, FILE_MAX) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path : $kind, 1 Mio au plus" } }
+    data.view_of().to_vec()
+}
+
+fn text_of(dir: str, path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let data = bytes_of(dir, path)?
+    std.text.from_utf8_slice(data) catch { std.Malformed { .. } => fail Refused { why: "$path n'est pas un texte" } }
+}
+
+/// What tools make is not changed by hand.
+fn own(path: str) fails { Refused } {
+    let head = path.split("/")[0].clone()
+    if head == "build" { fail Refused { why: "$path : build/ est fait par les outils, il ne se change pas à la main" } }
+    if head == "base" { fail Refused { why: "$path : base/ est la copie du jeu reçu, il ne se change pas à la main" } }
+}
+
+fn put(dir: str, path: str, data: [u8]) needs { std.sys.Fs } fails { Refused } {
+    let full = inside(dir, path)?
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(full) catch { std.NotFound => dir.clone() })?
+        std.sys.Fs.write_atomic(full, data)?
+    } catch { std.sys.IoError { kind, .. } => fail io(path, kind) }
+}
+
+fn undo(tool: str, project: str, rows: str) -> str {
+    let first = if project.is_empty() { "" } else { "\"project\":${quote(project)}," }
+    "{\"tool\":\"$tool\",\"arguments\":{$first$rows}}"
+}
+
+// ---- files and read ------------------------------------------------------
+
+fn gather(dir: str, name: str, mut out: Vec<(str, u64)>) needs { std.sys.Fs } fails { Refused } {
+    let full = if name.is_empty() { dir.clone() } else { "$dir/$name" }
+    for e in std.sys.Fs.list(full) catch { std.sys.IoError { kind, .. } => fail io(name, kind) } {
+        if e.name.starts_with(".") || (name.is_empty() && e.name == "build") { continue }
+        let path = if name.is_empty() { e.name.clone() } else { "$name/${e.name}" }
+        if e.kind is .Dir { gather(dir, path, mut out)? }
+        if e.kind is .File {
+            let seen = std.sys.Fs.stat("$dir/$path") catch { std.sys.IoError { kind, .. } => fail io(path, kind) }
+            out.push((path, seen.len))
+        }
+    }
+}
+
+pub fn files(dir: str, folder: str, after: str) -> str needs { std.sys.Fs } fails { Refused } {
+    if !folder.is_empty() { let _ = inside(dir, folder)? }
+    let all = Vec.new<(str, u64)>()
+    gather(dir, folder, mut all)?
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    let rows = Vec.new<str>()
+    let (next, last) = ("", "")
+    for (path, size) in all {
+        if !after.is_empty() && path.cmp(after) is .Less | .Equal { continue }
+        if rows.len() == ROWS { next = ",\"next\":${quote(last)}"; break }
+        rows.push("{\"path\":${quote(path)},\"bytes\":$size}")
+        last = path.clone()
+    }
+    "{\"ok\":true,\"count\":${all.len()},\"files\":[${std.text.join(rows, ",")}]$next}"
+}
+
+/// Whole lines, as many as a page holds. A line longer than a page is cut, and said.
+pub fn page(text: str, from: u64, lines: u64) -> (str, u64, bool) {
+    let all = text.split("\n")
+    let (out, at, cut) = ("", from - 1, false)
+    while at < all.len() && at < from - 1 + lines {
+        let line = all[at].clone()
+        if out.len() + line.len() + 1 > PAGE {
+            if at > from - 1 { break }
+            out = line[0..line.floor_char_boundary(PAGE)].clone()
+            at += 1
+            cut = true
+            break
+        }
+        if at > from - 1 { out.push("\n") }
+        out.push(line)
+        at += 1
+    }
+    (out, if at < all.len() { at + 1 } else { 0 }, cut)
+}
+
+pub fn read(dir: str, path: str, from: u64, lines: u64) -> str needs { std.sys.Fs } fails { Refused } {
+    let text = text_of(dir, path)?
+    let total = text.split("\n").len()
+    if from > total { fail Refused { why: "$path a $total lignes" } }
+    let (shown, next, cut) = page(text, from, std.num.min(lines, 400))
+    let more = if next > 0 { ",\"next\":$next" } else { "" }
+    let note = if cut { ",\"cut\":true" } else { "" }
+    "{\"ok\":true,\"path\":${quote(path)},\"revision\":\"${revision(text)}\",\"from\":$from,\"lines\":$total$more$note,\"text\":${quote(shown)}}"
+}
+
+// ---- edit, create, remove ------------------------------------------------
+
+/// Where `part` is, when it is there only once.
+fn only_place(text: str, part: str) -> Option<u64> {
+    let at = text.find(part) ?? return .None
+    let step = at + 1
+    while !text.is_char_boundary(step) { step += 1 }
+    let again = text.find_from(part, step) ?? return .Some(at)
+    let _ = again
+    .None
+}
+
+/// The smallest lines around `from..to` that are in `text` only once.
+fn around(text: str, from: u64, to: u64) -> (u64, u64) {
+    let (a, b) = (from, to)
+    while a == b || only_place(text, text[a..b]) is .None {
+        if a == 0 && b == text.len() { break }
+        if a > 0 { a -= 1; while a > 0 && text.byte(a - 1) != 10 { a -= 1 } }
+        if b < text.len() { b += 1; while b < text.len() && text.byte(b - 1) != 10 { b += 1 } }
+    }
+    while !text.is_char_boundary(a) { a -= 1 }
+    while !text.is_char_boundary(b) { b += 1 }
+    (a, b)
+}
+
+fn same_revision(path: str, data: [u8], asked: str) fails { Refused } {
+    let now = revision(data)
+    if now != asked { fail Refused { why: "conflit : $path est à la révision $now, pas $asked. Rien n'a changé : le relire avec read" } }
+}
+
+pub fn edit(dir: str, project: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { Refused } {
+    let (path, find, replace) = (said(args, "path"), said(args, "find"), said(args, "replace"))
+    own(path)?
+    let text = text_of(dir, path)?
+    same_revision(path, text, said(args, "revision"))?
+    if find.is_empty() { fail Refused { why: "find est vide" } }
+    if find == replace { fail Refused { why: "find et replace sont les mêmes" } }
+    let at = text.find(find) ?? fail Refused { why: "le texte de find n'est pas dans $path" }
+    if only_place(text, find) is .None { fail Refused { why: "le texte de find est plusieurs fois dans $path : en donner plus autour" } }
+    let fresh = "${text[0..at]}$replace${text[at + find.len()..text.len()]}"
+    if fresh.is_empty() { fail Refused { why: "$path serait vide : se servir de remove" } }
+    if fresh.len() > FILE_MAX { fail Refused { why: "$path dépasserait 1 Mio" } }
+    put(dir, path, fresh)?
+    let now = revision(fresh)
+    let (a, b) = around(fresh, at, at + replace.len())
+    // The same lines as they were: what is around did not move.
+    let old = text[a..b + find.len() - replace.len()].clone()
+    let back = undo("edit", project, "\"path\":${quote(path)},\"revision\":\"$now\",\"find\":${quote(fresh[a..b])},\"replace\":${quote(old)}")
+    "{\"ok\":true,\"path\":${quote(path)},\"revision\":\"$now\",\"before\":\"${revision(text)}\",\"undo\":$back}"
+}
+
+pub fn create(dir: str, project: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { Refused } {
+    let (path, from) = (said(args, "path"), said(args, "from_path"))
+    own(path)?
+    if (args.get_view("text") is .Some(_)) == !from.is_empty() { fail Refused { why: "donner text ou from_path, un seul des deux" } }
+    let data = if from.is_empty() { std.bytes.of_str(said(args, "text")) } else { bytes_of(dir, from)? }
+    if data.len() > FILE_MAX { fail Refused { why: "1 Mio au plus" } }
+    let full = inside(dir, path)?
+    if std.sys.Fs.exists(full) catch { std.sys.IoError { kind, .. } => fail io(path, kind) } { fail Refused { why: "$path existe déjà. Le changer avec edit" } }
+    put(dir, path, data)?
+    let now = revision(data)
+    "{\"ok\":true,\"path\":${quote(path)},\"revision\":\"$now\",\"undo\":${undo("remove", project, "\"path\":${quote(path)},\"revision\":\"$now\"")}}"
+}
+
+pub fn remove(dir: str, project: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { Refused } {
+    let path = said(args, "path")
+    own(path)?
+    if path == "studio.game" { fail Refused { why: "sans studio.game, ce dossier n'est plus un jeu" } }
+    let data = bytes_of(dir, path)?
+    let now = revision(data)
+    same_revision(path, data, said(args, "revision"))?
+    let parts = path.split("/")
+    let kept = "build/mcp/$now-${parts[parts.len() - 1]}"
+    put(dir, kept, data)?
+    let full = inside(dir, path)?
+    std.sys.Fs.remove(full) catch { std.sys.IoError { kind, .. } => fail io(path, kind) }
+    "{\"ok\":true,\"path\":${quote(path)},\"kept\":${quote(kept)},\"undo\":${undo("create", project, "\"path\":${quote(path)},\"from_path\":${quote(kept)}")}}"
+}
+
+/// A long answer goes to a file of the game, and `read` gives its pages.
+pub fn keep(dir: str, tool: str, text: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let path = "build/mcp/$tool.json"
+    put(dir, path, text)?
+    path
+}
+
+// ---- what would leave the machine ----------------------------------------
+
+fn setting(text: str, name: str) -> str {
+    for line in text.lines() { if line.trim().starts_with("$name ") { return line.trim()[name.len()..line.trim().len()].trim().clone() } }
+    ""
+}
+
+/// Never acts. Shows what would go, and the command for the owner.
+pub fn leave(dir: str, project: str, action: str, args: std.json.Value) -> str needs { std.sys.Fs } fails { Refused } {
+    let info = text_of(dir, "studio.game")?
+    let (name, place, version) = (setting(info, "name"), setting(info, "place"), setting(info, "version"))
+    let known = place.is_empty() == false
+    let number = if known { place.clone() } else { "NUMÉRO" }
+    let shown = if project.contains(" ") { "'$project'" } else { project.clone() }
+    let (command, would) = match action {
+        "push" => if flag(args, "live") { ("build/studio push $shown --live $number", "publier cette version pour les joueurs") } else { ("build/studio push $shown", "envoyer un brouillon sur Roblox") },
+        "pull" => ("build/studio pull $shown", "recevoir la version en ligne et la fondre avec les changements d'ici"),
+        _ => ("build/studio rollback $shown ${count(args, "version", 0)} $number", "remettre en ligne la version ${count(args, "version", 0)}"),
+    }
+    let out = "{\"ok\":false,\"status\":\"approval_required\",\"message\":\"En attente d'accord : rien n'est sorti de la machine.\",\"action\":\"$action\",\"would\":${quote(would)},\"command\":${quote(command)},\"game\":${quote(name)},\"place\":${quote(place)},\"version\":${quote(version)}"
+    if !known { out.push(",\"missing\":\"une ligne « place NUMÉRO » dans studio.game\"") }
+    if action == "push" {
+        let file = "build/$name.rbxl"
+        let data: Option<Vec<u8>> = try { std.sys.Fs.read(inside(dir, file)?)? }
+        match data {
+            .Some(d) => out.push(",\"file\":${quote(file)},\"bytes\":${d.len()},\"sha256\":\"${hash_of(d)}\""),
+            .None => out.push(",\"file\":\"\",\"note\":\"pas encore construit : lancer build\""),
+        }
+    }
+    "$out}"
+}
+
+test "a text is found only when it is there once" {
+    assert only_place("abcabd", "abd") is .Some(3)
+    assert only_place("aaa", "aa") is .None
+    assert only_place("été été", "é") is .None
+    assert only_place("x", "y") is .None
+}
+
+test "the undo of a change takes enough lines to be sure" {
+    let text = "a\nb\na\n"
+    let (x, y) = around(text, 4, 5)
+    assert only_place(text, text[x..y]) is .Some(_)
+    // A text that was taken away leaves nothing: the lines around tell where.
+    let (p, q) = around("un\ndeux\n", 3, 3)
+    assert q > p && only_place("un\ndeux\n", "un\ndeux\n"[p..q]) is .Some(_)
+}
+
+test "pages follow each other and lose nothing" {
+    let text = ""
+    for i in 0..1000 { text.push("ligne $i é\n") }
+    let (from, seen, turns) = (1u64, "", 0u64)
+    while from > 0 {
+        let (part, next, cut) = page(text, from, 400)
+        assert !cut && part.len() <= PAGE
+        seen.push(part)
+        if next > 0 { seen.push("\n") }
+        from = next
+        turns += 1
+    }
+    assert seen == text && turns == 3
+}
