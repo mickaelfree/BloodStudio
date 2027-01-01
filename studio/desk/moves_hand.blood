@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What a person does in the page Gestes: with the pointer, a finger or the
+// keyboard alone. Each thing ends in `do_move`, one change of the command.
+namespace desk
+
+// ------------------------------------------------------------------ the camera of the page
+
+fn Desk.move_lens(d: Desk) -> render.Lens {
+    let l = render.Lens.new(d.moves.pivot, d.moves.yaw, d.moves.pitch)
+    l.fov = 45.0
+    l.eye = d.move_centre().minus(l.forward().scaled(d.moves.far))
+    l
+}
+// The camera goes with the body when it moves far from its start.
+fn Desk.move_centre(d: Desk) -> render.V3 {
+    let root = if d.moves.now.is_empty() { render.v3(0.0, 0.0, 0.0) } else { d.moves.now[0].at }
+    d.place_of_move().plus(d.moves.pivot).plus(if d.moves.game { render.v3(0.0, 0.0, 0.0) } else { render.v3(0.0, 0.0, root.z * 0.5) }).plus(if d.moves.foe { render.v3(0.0, 0.0, -d.foe_far() * 0.5) } else { render.v3(0.0, 0.0, 0.0) })
+}
+
+/// Where a place of the movement is in the picture, and how far.
+fn Desk.move_project(d: Desk, p: render.V3) -> Option<(f32, f32, f32)> {
+    let (l, r) = (d.move_lens(), d.move_box())
+    let to = p.plus(d.place_of_move()).minus(l.eye)
+    let deep = to.dot(l.forward())
+    if deep < 0.2 { return .None }
+    let k = r.h.to_f32() * 0.5 / (l.half() * deep)
+    .Some((r.x.to_f32() + r.w.to_f32() * 0.5 + to.dot(l.right()) * k, r.y.to_f32() + r.h.to_f32() * 0.5 - to.dot(l.up()) * k, deep))
+}
+
+// The place under the pointer, as far from the eye as `p` is.
+priv fn Desk.move_under(d: Desk, p: render.V3, x: i32, y: i32) -> render.V3 {
+    let (l, r) = (d.move_lens(), d.move_box())
+    let deep = p.plus(d.place_of_move()).minus(l.eye).dot(l.forward())
+    let k = l.half() * 2.0 / r.h.to_f32()
+    let (px, py) = ((x - r.x).to_f32() + 0.5 - r.w.to_f32() * 0.5, r.h.to_f32() * 0.5 - (y - r.y).to_f32() - 0.5)
+    l.eye.plus(l.forward().plus(l.right().scaled(px * k)).plus(l.up().scaled(py * k)).scaled(deep)).minus(d.place_of_move())
+}
+
+/// The part that can be taken at this point, the nearest one.
+fn Desk.grasp_at(d: Desk, x: i32, y: i32) -> Option<str> {
+    if !d.move_box().holds(x, y) || d.moves.playing { return .None }
+    let (best, far): (Option<str>, f32) = (.None, 24.0 * d.zoom)
+    for (part, at) in d.moves.grasps {
+        let .Some((px, py, _)) = d.move_project(at) else { continue }
+        let gap = ((px - x.to_f32()) * (px - x.to_f32()) + (py - y.to_f32()) * (py - y.to_f32())).sqrt()
+        // Hands and feet before elbows and knees, when they are as near.
+        let gap = if part.starts_with("coude") || part.starts_with("genou") { gap * 1.35 } else { gap }
+        if gap < far { far = gap; best = .Some(part.clone()) }
+    }
+    best
+}
+
+fn part_name(part: str) -> str { match part { "main_d" => "main droite", "main_g" => "main gauche", "pied_d" => "pied droit", "pied_g" => "pied gauche", "tete" => "tête", "bassin" => "hanches", "coude_d" => "coude droit", "coude_g" => "coude gauche", "genou_d" => "genou droit", "genou_g" => "genou gauche", "fer" => "pointe de l'arme", _ => part.replace("_d", " droit").replace("_g", " gauche").replace("_", " ") } }
+
+priv fn pull_words(part: str, time: f64, p: render.V3) -> str { "tirer $part ${number(time)} ${number(p.x.to_f64())} ${number(-p.z.to_f64())} ${number(p.y.to_f64())}" }
+
+// While the hand pulls: the command says what the body would do, and writes nothing.
+priv fn Desk.show_pull(mut d: Desk) needs { std.sys.Process } {
+    let said = d.ask_move(["--do", pull_words(d.moves.part, d.moves.time, d.moves.goal), "--a", number(d.moves.time)])
+    if said.code != 0 { d.warn(first_line(said.word("error"))); return }
+    d.hear_pull(said.body)
+    let note = if said.body.get_view("notes") is .Some(all) { if all.at_view(0) is .Some(v) { v.as_str() ?? "" } else { "" } } else { "" }
+    d.say(if note.is_empty() { "${raised(part_name(d.moves.part))}." } else { "${raised(note)}." })
+}
+
+priv fn Desk.grasp(d: Desk, part: str) -> Option<render.V3> { for (p, at) in d.moves.grasps { if p == part { return .Some(at) } }; .None }
+
+// The moment of a change: a pose that is this near is meant.
+priv fn Desk.near_pose(d: Desk) -> Option<f64> { for (t, _) in d.moves.poses { if (t - d.moves.time).abs() < 0.0015 { return .Some(t) } }; .None }
+
+// ------------------------------------------------------------------ the pointer
+
+/// An event of the window. True when the page took it.
+fn Desk.take_move(mut d: Desk, e: Event) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    let took = match e {
+        .Down { x, y, button, held } => { d.down_in_moves(x, y, button, held); true }
+        .Move { x, y, held } => { d.moved_in_moves(x, y, held); true }
+        .Up { x, y, .. } => { d.up_in_moves(x, y); true }
+        .Key { sign, held } => { d.key_in_moves(sign, held); true }
+        .Wait { ms } => { let _ = d.pass_move(ms.to_f64() / 1000.0); let _ = d.meet_move(); true }
+        .Lift { .. } => true,
+        .Pause => { d.moves.count += 1; true }
+        _ => false,
+    }
+    // What changed is read again by the coach, beside.
+    if d.moves.open && d.moves.grip == .None { d.ask_coach() }
+    took
+}
+
+priv fn Desk.down_in_moves(mut d: Desk, x: i32, y: i32, button: u8, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if d.moves.grip != .None { return }
+    d.ring = false
+    let view = d.move_box()
+    if button is 4 | 5 {
+        let by = if button == 4 { -1i32 } else { 1i32 }
+        if d.moves_side().holds(x, y) { d.moves.side += by * d.p(66); d.clamp_moves() } else if d.moves_list().holds(x, y) { d.moves.list += by * d.p(66); d.clamp_moves() }
+        else if view.holds(x, y) { d.moves.far = (d.moves.far * (if by < 0 { 0.88 } else { 1.14 })).max(3.0).min(60.0) }
+        return
+    }
+    if button > 3 { return }
+    if d.edit is .Some(text) { let text = text.clone(); d.edit = .None; d.write_number(d.focus.clone(), text) }
+    d.x0 = x; d.y0 = y; d.x = x; d.y = y; d.went = false
+    d.from = (d.moves.pivot, d.moves.yaw, d.moves.pitch)
+    d.rolled = (d.moves.list, d.moves.side, 0)
+    if button == 1 {
+        if d.move_spot_at(x, y) is .Some(s) { d.moves.grip = .Press; d.moves.pressed = s.key.clone(); return }
+        if d.grasp_at(x, y) is .Some(part) {
+            if d.moves.chain.is_some() { d.leave_mix() }
+            let .Some(at) = d.grasp(part) else { return }
+            d.moves.part = part
+            d.moves.from = at
+            d.moves.goal = at
+            d.moves.grip = .Pull
+            d.moves.side = 0
+            d.focus = "scene"
+            d.say("${raised(part_name(d.moves.part))} : tire-la où tu veux.")
+            return
+        }
+        let line = d.time_box()
+        if line.holds(x, y) { d.down_in_time(x, y); return }
+    }
+    if d.moves_side().holds(x, y) || d.moves_list().holds(x, y) { d.moves.grip = .Roll; return }
+    if !view.holds(x, y) { return }
+    d.focus = "scene"
+    d.moves.grip = if button == 1 { .Orbit } else { .Slide }
+    let _ = held
+}
+
+priv fn Desk.down_in_time(mut d: Desk, x: i32, y: i32) needs { std.sys.Process } {
+    d.moves.playing = false
+    let (ruler, beats, poses) = d.time_rows()
+    let near = d.p(14)
+    d.moves.pressed = ""
+    if y >= beats.y && y < beats.y + beats.h && d.moves.chain.is_none() {
+        for n in 0..d.moves.beats.len() { let b = d.moves.beats[n]; if (d.time_x(b.time) - x).abs() <= near { d.moves.grip = .Beat; d.moves.pressed = "$n"; d.moves.moved_from = b.time; let t = b.time; d.look_at(t); return } }
+    }
+    if y >= poses.y && y < poses.y + poses.h && d.moves.chain.is_none() {
+        for (t, _) in d.moves.poses { if (d.time_x(t) - x).abs() <= near { d.moves.grip = .Pose; d.moves.moved_from = t; let t = t; d.look_at(t); d.say("Pose à ${clock_text(t)} s. Tire-la sur la ligne, ou change le corps."); return } }
+    }
+    let _ = ruler
+    d.moves.grip = .Scrub
+    d.look_at(d.time_under(x))
+}
+
+// A pose is easy to stop on: the hand does not have to be exact.
+priv fn Desk.time_under(d: Desk, x: i32) -> f64 {
+    let t = d.x_time(x)
+    for (at, _) in d.moves.poses { if (d.time_x(at) - x).abs() <= d.p(5) { return at } }
+    (t * 100.0).round() / 100.0
+}
+
+priv fn Desk.moved_in_moves(mut d: Desk, x: i32, y: i32, held: u16) needs { std.sys.Process } {
+    if d.moves.grip == .None { return }
+    if x < 0 && y < 0 { return }
+    if !d.went {
+        if std.num.max((x - d.x0).abs(), (y - d.y0).abs()) < d.p(if d.moves.grip == .Scrub { 1 } else { 4 }) { return }
+        d.went = true
+    }
+    let (dx, dy) = ((x - d.x0).to_f32(), (y - d.y0).to_f32())
+    d.x = x; d.y = y
+    match d.moves.grip {
+        .Pull => {
+            let (a, b) = (d.move_under(d.moves.from, d.x0, d.y0), d.move_under(d.moves.from, x, y))
+            // With Ctrl, a fifth of the way: small corrections.
+            d.moves.goal = d.moves.from.plus(b.minus(a).scaled(if (held & CONTROL) != 0 { 0.2 } else { 1.0 }))
+            d.show_pull()
+        }
+        .Orbit => { d.moves.yaw = d.from.1 - dx * 0.4; d.moves.pitch = (d.from.2 - dy * 0.3).max(-85.0).min(20.0) }
+        .Slide => { let l = d.move_lens(); let k = d.moves.far * l.half() * 2.0 / d.move_box().h.to_f32(); d.moves.pivot = d.from.0.minus(l.right().scaled(dx * k)).plus(l.up().scaled(dy * k)) }
+        .Scrub => d.look_at(d.time_under(x)),
+        .Pose | .Beat => { d.moves.time = (d.x_time(x).max(0.0).min(d.moves.length) * 100.0).round() / 100.0; d.say("${if d.moves.grip == .Pose { "La pose" } else { "Le moment" }} irait de ${clock_text(d.moves.moved_from)} à ${clock_text(d.moves.time)} s.") }
+        .Roll => { if d.moves_list().holds(d.x0, d.y0) { d.moves.list = d.rolled.0 - (y - d.y0) } else { d.moves.side = d.rolled.1 - (y - d.y0) }; d.clamp_moves() }
+        .Press => { if (y - d.y0).abs() > d.p(12) && (d.moves_side().holds(d.x0, d.y0) || d.moves_list().holds(d.x0, d.y0)) { d.moves.grip = .Roll } }
+        .None => {}
+    }
+}
+
+priv fn Desk.up_in_moves(mut d: Desk, x: i32, y: i32) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    let grip = d.moves.grip
+    d.moves.grip = .None
+    match grip {
+        .Press => { let key = d.moves.pressed.clone(); if d.move_spot_at(x, y) is .Some(s) { if s.key == key { d.focus = key.clone(); d.act_move(key); if d.edit.is_none() { d.focus = "scene" } } } }
+        .Pull => if d.went { let _ = d.do_move([pull_words(d.moves.part, d.moves.time, d.moves.goal)], "", "${raised(part_name(d.moves.part))} : c'est écrit.") }
+            else { d.say("${raised(part_name(d.moves.part))} choisie : flèches et Page la déplacent.") },
+        .Pose => if d.went && d.moves.time != d.moves.moved_from { let (from, to) = (d.moves.moved_from, d.moves.time); if !d.do_move(["deplacer ${number(from)} ${number(to)}"], "", "Pose à ${clock_text(to)} s.") { d.look_at(from) } } else if d.went { d.look_at(d.moves.moved_from) },
+        .Beat => {
+            let n = std.num.parse_u64(d.moves.pressed) ?? 9999u64
+            if n >= d.moves.beats.len() { return }
+            let name = d.moves.beats[n].name.clone()
+            let (from, to) = (d.moves.moved_from, d.moves.time)
+            if d.went && from != to { let _ = d.do_move(["glisser-repere $name ${number(from)} ${number(to)}"], "", "$name à ${clock_text(to)} s.") } else { d.say("$name, à ${clock_text(from)} s. Tire-le sur la ligne, ou change-le à droite.") }
+        }
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ the keyboard
+
+priv fn Desk.key_in_moves(mut d: Desk, sign: u32, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    if sign >= 0xffe1 && sign <= 0xffee { return }
+    let control = (held & CONTROL) != 0
+    if d.moves.grip != .None {
+        if sign == ESCAPE { let back = d.moves.grip is .Pose | .Beat; d.moves.grip = .None; let t = if back { d.moves.moved_from } else { d.moves.time }; d.look_at(t); d.say("Geste abandonné : rien n'a changé.") }
+        return
+    }
+    if d.edit is .Some(old) {
+        let text = old.clone()
+        if sign == ESCAPE { d.edit = .None; if !d.ring { d.focus = "scene" }; d.say("Rien n'a changé.") }
+        else if sign == ENTER || sign == TAB || sign == BACK_TAB { d.edit = .None; d.write_number(d.focus.clone(), text); if sign == ENTER && !d.ring { d.focus = "scene" }; if sign != ENTER { d.walk_moves(if sign == TAB { 1 } else { -1 }) } }
+        else if sign == BACKSPACE { d.edit = .Some(if control { "" } else { without_last(text) }) }
+        else if !control && text.len() < 120 { if sign_text(sign) is .Some(c) { d.edit = .Some("$text$c") } }
+        return
+    }
+    if sign == TAB || sign == BACK_TAB { d.walk_moves(if sign == BACK_TAB || (held & SHIFT) != 0 { -1 } else { 1 }); return }
+    let word = letter(sign)
+    if control {
+        match word { "z" => d.act_move(if (held & SHIFT) != 0 { "redo" } else { "undo" }), "y" => d.act_move("redo"), "c" => d.act_move("mv:copy"), "v" => d.act_move("mv:paste"), _ => {
+            if sign is 43 | 61 { d.zoom = (d.zoom + 0.25).min(1.5); d.clamp_moves() } else if sign == 45 || sign == 54 { d.zoom = (d.zoom - 0.25).max(1.0); d.clamp_moves() }
+            else if sign == LEFT { d.moves.yaw += 15.0 } else if sign == RIGHT { d.moves.yaw -= 15.0 }
+            else if sign == UP { d.moves.pitch = (d.moves.pitch + 8.0).min(20.0) } else if sign == DOWN { d.moves.pitch = (d.moves.pitch - 8.0).max(-85.0) }
+        } }
+        return
+    }
+    if sign == ESCAPE {
+        if d.focus != "scene" { d.focus = "scene"; d.ring = false } else if !d.moves.part.is_empty() { d.moves.part = ""; d.moves.side = 0 } else if d.moves.game || !d.moves.next.is_empty() { d.leave_mix(); let _ = d.read_move() } else { d.close_moves() }
+        return
+    }
+    if d.focus != "scene" && (sign == ENTER || sign == 32) { d.act_move(d.focus.clone()); return }
+    if sign == 32 { d.act_move("mv:play"); return }
+    if sign == DELETE { d.act_move("mv:drop"); return }
+    if sign == ENTER { d.act_move("mv:pose"); return }
+    let far = (held & SHIFT) != 0
+    if sign is LEFT | RIGHT | UP | DOWN | PAGE_UP | PAGE_DOWN {
+        if !d.moves.part.is_empty() && !d.moves.playing { d.push_part(sign, far); return }
+        d.moves.playing = false
+        if sign == LEFT || sign == RIGHT { let by = (if far { 0.1 } else { 0.01 }) * (if sign == LEFT { -1.0 } else { 1.0 }); d.look_at(((d.moves.time + by) * 100.0).round() / 100.0) }
+        else { d.next_pose(sign is UP | PAGE_UP) }
+        return
+    }
+    if sign == HOME { d.look_at(0.0); return }
+    if sign == END { d.look_at(d.move_end()); return }
+    if sign == 43 { d.moves.far = (d.moves.far * 0.85).max(3.0); return }
+    if sign == 45 { d.moves.far = (d.moves.far * 1.18).min(60.0); return }
+    match word {
+        "n" => d.act_move("mv:pose"), "m" => d.act_move("mv:mirror"), "f" => d.act_move("mv:curve"), "r" => d.act_move("mv:six"), "o" => d.act_move("mv:ghosts"),
+        "l" => d.act_move("mv:slow"), "e" => d.act_move("mv:foe"), "j" => d.act_move("mv:game"), "c" => d.act_move("mv:view:three"),
+        "1" => d.act_move("mv:view:face"), "2" => d.act_move("mv:view:side"), "3" => d.act_move("mv:view:three"), "k" => d.act_move("mv:beat:contact"), _ => {},
+    }
+}
+
+priv fn Desk.next_pose(mut d: Desk, back: bool) needs { std.sys.Process } {
+    let (best, t) = (-1.0f64, d.moves.time)
+    for (at, _) in d.moves.poses { if back && at < t - 0.0015 { best = at } else if !back && at > t + 0.0015 && best < 0.0 { best = at } }
+    if best >= 0.0 { d.look_at(best) }
+}
+
+// The arrows move the part as it is seen: across, up, and with Page away from the eye.
+priv fn Desk.push_part(mut d: Desk, sign: u32, far: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(at) = d.grasp(d.moves.part) else { return }
+    let l = d.move_lens()
+    let ahead = render.v3(l.forward().x, 0.0, l.forward().z).unit()
+    let way = match sign { LEFT => l.right().scaled(-1.0), RIGHT => l.right(), UP => render.v3(0.0, 1.0, 0.0), DOWN => render.v3(0.0, -1.0, 0.0), PAGE_UP => ahead, _ => ahead.scaled(-1.0) }
+    let goal = at.plus(way.scaled(if far { 0.5 } else { 0.1 }))
+    // The keys of one run are one thing to undo.
+    let _ = d.do_move([pull_words(d.moves.part, d.moves.time, goal)], "${d.session}-${d.moves.count}-${d.moves.part}", "${raised(part_name(d.moves.part))}.")
+}
+
+/// Tab goes through what can be touched, then through the parts of the body.
+priv fn Desk.walk_moves(mut d: Desk, by: i64) {
+    d.ring = true
+    let stops: Vec<str> = []
+    for s in d.move_spots(true) { stops.push(s.key.clone()) }
+    for (part, _) in d.moves.grasps { stops.push("part:$part") }
+    if stops.is_empty() { return }
+    let here = if d.focus == "scene" && !d.moves.part.is_empty() { "part:${d.moves.part}" } else { d.focus.clone() }
+    let at: i64 = if by > 0 { -1 } else { stops.len().to_i64() }
+    for n in 0..stops.len() { if stops[n] == here { at = n.to_i64() } }
+    let key = stops[((at + by + stops.len().to_i64()) % stops.len().to_i64()).to_u64()].clone()
+    if key.starts_with("part:") { d.moves.part = key[5..key.len()].clone(); d.focus = "scene"; d.say("${raised(part_name(d.moves.part))} : flèches et Page la déplacent.") } else { d.focus = key; d.reveal_move() }
+}
+
+// ------------------------------------------------------------------ the buttons
+
+priv fn Desk.leave_mix(mut d: Desk) needs { std.sys.Process, std.sys.Fs } {
+    d.leave_map()
+    if d.moves.next.is_empty() { return }
+    d.moves.next = ""
+    d.moves.chain = .None
+    d.moves.time = d.moves.time.min(d.moves.length)
+    let _ = d.read_move()
+}
+
+fn Desk.beat_here(d: Desk) -> Option<Beat> { for b in d.moves.beats { if (b.time - d.moves.time).abs() < 0.0015 { return .Some(Beat { name: b.name.clone(), time: b.time, part: b.part.clone(), sound: b.sound.clone(), effect: b.effect.clone() }) } }; .None }
+fn Desk.stands(d: Desk, foot: str) -> bool { for (f, a, b) in d.moves.holds { if f == foot && d.moves.time >= a - 0.0015 && d.moves.time <= b + 0.0015 { return true } }; false }
+
+priv fn beat_line(b: Beat) -> str { "repere ${b.name} ${number(b.time)}${if b.part.is_empty() { "" } else { " ${b.part}" }}${if b.sound.is_empty() { "" } else { " son=${b.sound}" }}${if b.effect.is_empty() { "" } else { " effet=${b.effect}" }}" }
+
+const RECIPES: [(str, str); 11] = [("debout", "Debout, une seule pose"), ("saluer", "Saluer"), ("montrer", "Montrer"), ("applaudir", "Applaudir"), ("oui", "Dire oui"), ("non", "Dire non"), ("frapper", "Frapper"), ("ramasser", "Ramasser"), ("pousser", "Pousser"), ("feter", "Fêter"), ("reverence", "Révérence")]
+
+fn Desk.act_move(mut d: Desk, key: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    let t = d.moves.time
+    let now = number(t)
+    if !(key is "undo" | "redo") && !key.starts_with("mv:view") { d.moves.count += 1 }
+    match key {
+        "back" => { d.close_moves(); return }
+        "undo" | "redo" => { let had = if key == "undo" { d.moves.undo } else { d.moves.redo }; if had == 0 { d.warn(if key == "undo" { "Il n'y a rien à annuler dans ce geste." } else { "Il n'y a rien à rétablir." }); return }; d.turn_move(key); return }
+        "theme" => { d.dark = !d.dark; d.moves.fresh = true; return }
+        "mv:play" => {
+            if d.moves.reel.frames.is_empty() { return }
+            d.moves.playing = !d.moves.playing
+            if d.moves.playing && t >= d.move_end() - 0.001 && !d.moves.loops { d.moves.time = 0.0 }
+            if d.moves.playing { d.show_frame_now() } else { d.look_at((d.moves.time * 100.0).round() / 100.0) }
+            return
+        }
+        "mv:slow" => { d.moves.slow = !d.moves.slow; d.say(if d.moves.slow { "Quatre fois plus lent." } else { "À la vitesse du jeu." }); return }
+        "mv:ghosts" => { d.moves.ghosts = !d.moves.ghosts; d.say(if d.moves.ghosts { "L'ombre des poses : bleue avant, orange après." } else { "Ombres cachées." }); return }
+        "mv:six" => { d.moves.six = !d.moves.six; d.moves.playing = false; let _ = d.read_move(); d.read_foe(); d.ask_play(); d.say(if d.moves.six { "Le corps R6 : six blocs, sans coude ni genou. Les changements valent pour les deux." } else { "Le corps R15, quinze pièces." }); return }
+        "mv:foe" => { d.moves.foe = !d.moves.foe; d.read_foe(); if d.moves.foe { d.face_foe() }; d.say(if d.moves.foe { "Un ennemi se tient là où le coup arrive." } else { "L'ennemi est parti." }); return }
+        "mv:game" => { if d.moves.game { d.leave_map() } else { d.enter_map() }; return }
+        "mv:new" => { d.moves.making = !d.moves.making; d.moves.side = 0; d.moves.panel = 2; return }
+        "mv:viewfrom" => { d.moves.view = (d.moves.view + 1) % 4; return }
+        "mv:numbers" => { d.moves.numbers = !d.moves.numbers; return }
+        "mv:install" => {
+            let said = d.with_files("Les gestes", ["anim", "installe", d.g.root.clone()])
+            if said.code != 0 { d.warn("Rien n'est mis dans le jeu. ${first_line(said.word("error"))}"); return }
+            d.look_again()
+            let left = if said.body.get_view("left") is .Some(all) { if all.at_view(0) is .Some(v) { v.as_str() ?? "" } else { "" } } else { "" }
+            if left.is_empty() { d.say("Les gestes sont dans le jeu : Mouvements.play(personnage, \"${d.moves.name}\"). Annuler, dans la scène, les retire.") } else { d.warn("Dans le jeu, sauf $left.") }
+            return
+        }
+        "mv:panel" => { d.moves.panel = (d.moves.panel + 1) % 3; d.clamp_moves(); return }
+        "mv:view:face" => { d.moves.yaw = 180.0; d.moves.pitch = -6.0; return }
+        "mv:view:side" => { d.moves.yaw = 90.0; d.moves.pitch = -4.0; return }
+        "mv:view:three" => { d.moves.yaw = 215.0; d.moves.pitch = -10.0; d.moves.far = 11.0; d.moves.pivot = render.v3(0.0, 2.6, 0.0); return }
+        _ => {}
+    }
+    if key.starts_with("mv:open:") { let name = key[8..key.len()].clone(); d.leave_map(); d.open_move(name); d.moves.panel = 0; return }
+    if key.starts_with("mv:at:") { d.moves.playing = false; d.look_at(std.num.parse_f64(key[6..key.len()]) ?? 0.0); return }
+    if key.starts_with("mv:make:") { d.make_move(["--neuf", if key == "mv:make:debout" { "debout" } else { "geste ${key[8..key.len()]}" }], key[8..key.len()].clone()); return }
+    if key.starts_with("mv:way:") { d.moves.way = key[7..key.len()].clone(); d.moves.time = 0.0; d.moves.part = ""; let _ = d.read_move(); return }
+    if key.starts_with("mv:beast:") {
+        let n = key[9..key.len()].clone()
+        let free = n.clone()
+        let k: u64 = 2
+        while d.moves.names.contains("$free.creature") { free = "$n$k"; k += 1 }
+        let said = call("${d.g.build}/bloodstudio-anim", ["bete", d.move_file("$free.creature"), "--comme", "${d.g.build}/../kits/heros/creatures/$n.creature", "--write"])
+        if said.code != 0 { d.warn(first_line(if said.word("error").is_empty() { said.text } else { said.word("error") })); return }
+        d.list_moves()
+        d.leave_map()
+        d.open_move("$free.creature")
+        d.moves.panel = 0
+        return
+    }
+    if key.starts_with("mv:lend:") { let n = key[8..key.len()].clone(); d.make_move(["--comme", "${d.g.build}/../kits/mouvements/anims/$n.anim"], n); return }
+    if key.starts_with("mv=") { d.edit = .Some(d.number_now(key)); d.focus = key.clone(); d.say("Écris, puis Entrée. Échap : ne rien changer."); return }
+    // All the rest changes the movement: the body must be there, still.
+    if d.moves.name.is_empty() { d.warn("Choisis d'abord un geste."); return }
+    if d.moves.playing { d.moves.playing = false; d.look_at((d.moves.time * 100.0).round() / 100.0); t = d.moves.time; now = number(t) }
+    if !(key is "mv:next" | "mv:keepfade") && !d.moves.next.is_empty() { d.leave_mix(); t = d.moves.time; now = number(t) }
+    if is_beast(d.moves.name) { d.warn("Une créature a des vagues, et pas de poses : tire un os, et son geste change là."); return }
+    let here = d.near_pose()
+    match key {
+        "mv:pose" => if here.is_some() { d.say("Il y a déjà une pose ici : tire une main ou un pied.") } else { let _ = d.do_move(["poser $now"], "", "Une pose à ${clock_text(t)} s, pareille à ce qu'on voyait.") },
+        "mv:copy" => { d.moves.copied = .Some(t); d.say("Pose de ${clock_text(t)} s copiée. Va à un autre moment, puis Coller.") }
+        "mv:paste" => if d.moves.copied is .Some(from) { let from = from; let _ = d.do_move(["copier ${number(from)} $now"], "", "La pose de ${clock_text(from)} s est aussi ici.") } else { d.warn("Copie d'abord une pose.") },
+        "mv:mirror" => { let _ = d.do_move(["retourner $now"], "", "Gauche et droite sont échangées ici.") }
+        "mv:mirrorall" => { let _ = d.do_move(["retourner tout"], "", "Tout le geste a changé de côté.") }
+        "mv:drop" => if here.is_some() { let _ = d.do_move(["enlever $now"], "", "Pose enlevée. Annuler la rend.") } else { d.warn("Pas de pose à cet instant : Haut et Bas vont à la suivante.") },
+        "mv:curve" => if here.is_some() {
+            let come = "passe"
+            for (at, c) in d.moves.poses { if (at - t).abs() < 0.0015 { come = c.clone() } }
+            let next = match come { "passe" => "frappe", "frappe" => "tient", _ => "passe" }
+            let _ = d.do_move(["courbe $now $next"], "", match next { "frappe" => "Ici le corps arrive au plus vite, comme un coup.", "tient" => "Ici le corps se pose et repart doucement.", _ => "Ici le corps passe sans s'arrêter." })
+        } else { d.warn("La courbe se règle sur une pose.") },
+        "mv:beatgone" => if d.beat_here() is .Some(b) { let _ = d.do_move(["sans-repere ${b.name} ${number(b.time)}"], "", "${b.name} est enlevé.") },
+        "mv:loop" => { let _ = d.do_move([if d.moves.loops { "boucle non" } else { "boucle oui" }], "", if d.moves.loops { "Joué une seule fois." } else { "En boucle : la fin rejoint le début." }) }
+        "mv:mend" => { let _ = d.do_move(["reparer"], "", "Les pieds sont réparés.") }
+        "mv:next" => {
+            let all = [n.clone() for n in d.moves.names]
+            let at: u64 = 0
+            for n in 0..all.len() { if all[n] == d.moves.next { at = n + 1 } }
+            d.leave_map()
+            if at >= all.len() { d.leave_mix(); d.say("Ce geste seul."); return }
+            d.moves.next = all[at].clone()
+            d.moves.fade = -1.0
+            d.moves.part = ""
+            d.read_next()
+        }
+        "mv:keepfade" => d.keep_fade(),
+        _ => {
+            if key.starts_with("mv:beat:") { let name = key[8..key.len()].clone(); let _ = d.do_move(["repere $name $now${if d.moves.part is "main_d" | "main_g" | "pied_d" | "pied_g" { " ${d.moves.part}" } else if name == "contact" && d.moves.armed { " lame" } else if name == "contact" { " main_d" } else { "" }}"], "", "$name est nommé ici.") }
+            else if key.starts_with("mv:foot:") {
+                let foot = key[8..key.len()].clone()
+                if d.stands(foot) { let _ = d.do_move(["sans-appui $foot $now"], "", "Ce pied est libre."); return }
+                let end = d.moves.length
+                for (at, _) in d.moves.poses { if at > t + 0.0015 { end = at; break } }
+                if end <= t { d.warn("Le geste finit ici : va un peu avant."); return }
+                let _ = d.do_move(["appui $foot $now ${number(end)}"], "", "Ce pied reste posé jusqu'à ${clock_text(end)} s.")
+            }
+        }
+    }
+}
+
+const SEEN_FROM: [(str, str); 4] = [("face", "Vu de face"), ("dos", "Vu de dos"), ("droite", "De profil, vers la droite"), ("gauche", "De profil, vers la gauche")]
+
+// A movement from drawings, or from the pictures of a film: the command finds the
+// body, and says what it guessed.
+priv fn Desk.trace_move(mut d: Desk, from: str) needs { std.sys.Process, std.sys.Fs } {
+    if from.is_empty() { return }
+    let words = from.split("/")
+    let like = ""
+    for c in std.text.lower(words[words.len() - 1].split(".")[0]).chars() { if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 { like.push_char(c) } }
+    d.make_move(["calque", from.clone(), "--vu", SEEN_FROM[d.moves.view].0.clone()], if like.is_empty() { "dessin" } else { like })
+}
+
+fn Desk.make_move(mut d: Desk, how: Vec<str>, like: str) needs { std.sys.Process, std.sys.Fs } {
+    let name = if d.moves.fresh_name.is_empty() { like.clone() } else { d.moves.fresh_name.clone() }
+    // The first free name: saluer, saluer2, saluer3.
+    let free = name.clone()
+    let n: u64 = 2
+    while d.moves.names.contains(free) { free = "$name$n"; n += 1 }
+    let drawn = how[0] == "calque"
+    let words: Vec<str> = [if drawn { "calque" } else { "geste" }, d.move_file(free), "--write"]
+    for n in (if drawn { 1u64 } else { 0 })..how.len() { words.push(how[n].clone()) }
+    let said = call("${d.g.build}/bloodstudio-anim", words)
+    if said.code != 0 { d.warn(first_line(if said.word("error").is_empty() { said.text } else { said.word("error") })); return }
+    d.moves.fresh_name = ""
+    d.list_moves()
+    d.leave_map()
+    d.open_move(free)
+    d.moves.panel = 0
+    if drawn {
+        if said.body.get_view("guessed") is .Some(all) { for n in 0..all.len() { if all.at_view(n) is .Some(v) { d.moves.guessed.push(v.as_str() ?? "") } } }
+        d.say("$free vient de ${count_in(said.body, "images")} image${if count_in(said.body, "images") > 1 { "s" } else { "" }}. À droite, ce qui est deviné : à toi de le régler.")
+    }
+}
+
+// ------------------------------------------------------------------ numbers that are written
+
+fn Desk.number_now(d: Desk, key: str) -> str {
+    match key {
+        "mv=length" => number(d.moves.length),
+        "mv=time" => number(d.moves.time),
+        "mv=fade" => if d.moves.chain is .Some((_, f, _)) { number(f) } else { "" },
+        "mv=newname" => d.moves.fresh_name.clone(),
+        "mv=trace" => "",
+        "mv=beat" => if d.beat_here() is .Some(b) { b.name.clone() } else { "" },
+        "mv=sound" => if d.beat_here() is .Some(b) { b.sound.clone() } else { "" },
+        "mv=effect" => if d.beat_here() is .Some(b) { b.effect.clone() } else { "" },
+        _ => { for (w, v) in d.moves.words { if "mv=word:$w" == key { return v.clone() } }; "" }
+    }
+}
+
+priv fn Desk.write_number(mut d: Desk, key: str, text: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let v = text.trim().replace(",", ".")
+    if v == d.number_now(key) { return }
+    d.moves.count += 1
+    let now = number(d.moves.time)
+    match key {
+        "mv=length" => { let _ = d.do_move(["duree $v"], "", "Le geste dure ${v.replace(".", ",")} s.") }
+        "mv=time" => d.look_at(std.num.parse_f64(v) ?? d.moves.time),
+        "mv=newname" => { d.moves.fresh_name = std.text.lower(v).replace(" ", "_"); d.say("Il s'appellera ${d.moves.fresh_name}.") }
+        "mv=trace" => d.trace_move(text.trim()),
+        "mv=fade" => { let n = std.num.parse_f64(v) ?? -1.0; if n < 0.0 || n > 1.0 { d.warn("Un fondu va de 0 à 1 seconde."); return }; d.moves.fade = n; d.read_next() }
+        "mv=beat" | "mv=sound" | "mv=effect" => {
+            let b = d.beat_here() ?? Beat { name: "moment", time: d.moves.time, part: "", sound: "", effect: "" }
+            let old = b.name.clone()
+            if key == "mv=beat" { if v.is_empty() { return }; b.name = v.clone() } else if key == "mv=sound" { b.sound = v.clone() } else { b.effect = v.clone() }
+            let todo: Vec<str> = []
+            if key == "mv=beat" && d.beat_here().is_some() { todo.push("sans-repere $old $now") }
+            todo.push(beat_line(b))
+            let _ = d.do_move(todo, "", if key == "mv=sound" { "${b.name} lancera le son ${b.sound}." } else if key == "mv=effect" { "${b.name} lancera l'effet ${b.effect}." } else { "${b.name} est nommé ici." })
+        }
+        _ => if key.starts_with("mv=word:") { let _ = d.do_move(["dire $now ${key[8..key.len()]} $v"], "", "C'est écrit.") },
+    }
+}
