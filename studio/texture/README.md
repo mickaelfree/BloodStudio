@@ -3,7 +3,7 @@
 ```
 studio texture FICHE.texture [DOSSIER]       les quatre images et une planche, dans build/textures par défaut
 studio texture pierre [DOSSIER]              pareil avec une matière du dépôt (matieres/)
-studio texture --atlas NOM DOSSIER FICHE…    de 2 à 16 matières dans les mêmes images, et NOM.json pour leurs places
+studio texture --atlas NOM DOSSIER FICHE…    de 1 à 16 matières dans les mêmes images, et NOM.json pour leurs places
 studio texture --list                        matières, calques, et chaque réglage avec ses limites
 ```
 
