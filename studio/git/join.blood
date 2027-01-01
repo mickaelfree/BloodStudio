@@ -181,6 +181,37 @@ priv fn by_journal(path: str) -> bool {
     false
 }
 
+/// Only the lines that change, with enough around them to be there once: what others
+/// write elsewhere in the file meanwhile stays.
+priv fn edits(name: str, was: str, want: str) -> str {
+    let t = numbered([std.bytes.of_str(was), std.bytes.of_str(want)])
+    let kinds: u64 = 0
+    for one in t { for w in one.words { kinds = std.num.max(kinds, w.to_u64() + 1) } }
+    let (out, now) = ("", lines_of_text(was))
+    let all = hunks(t[0].words, t[1].words, kinds, .Histogram)
+    // From the last to the first, so that the lines before keep their place.
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let h = all[i]
+        let fresh = lines_between(t[1], h.at2, h.at2 + h.n2)
+        let (a, b) = (h.at1, h.at1 + h.n1)
+        let text = std.text.join(now, "")
+        while a == b || text.split(std.text.join(now[a..b].to_vec(), "")).len() != 2 {
+            if a == 0 && b == now.len() { break }
+            if a > 0 { a -= 1 }
+            if b < now.len() { b += 1 }
+        }
+        let (head, tail) = (std.text.join(now[a..h.at1].to_vec(), ""), std.text.join(now[h.at1 + h.n1..b].to_vec(), ""))
+        out.push("edit $name ${quoted_word(std.text.join(now[a..b].to_vec(), ""))} ${quoted_word("$head$fresh$tail")}\n")
+        let next = now[0..h.at1].to_vec()
+        for l in lines_of_text(fresh) { next.push(l.clone()) }
+        for l in now[h.at1 + h.n1..now.len()] { next.push(l.clone()) }
+        now = next
+    }
+    out
+}
+
 /// What the writing came to. `Moved`: somebody changed the same file meanwhile.
 priv enum Wrote { Done { event: u64 }, Moved, Refused3 { why: str } }
 
@@ -198,7 +229,7 @@ priv fn write_all(at: str, was: Map<str, Vec<u8>>, want: Map<str, Vec<u8>>, by: 
         if !fits { rest.push(path.clone()); continue }
         let name = quoted_word(path)
         ops.push(match (a, b) {
-            (.Some(_), .Some(_)) => "edit $name ${quoted_word(text_in(was, path))} ${quoted_word(text_in(want, path))}\n",
+            (.Some(_), .Some(_)) => edits(name, text_in(was, path), text_in(want, path)),
             (.None, _) => "create $name ${quoted_word(text_in(want, path))}\n", (_, .None) => "remove $name\n",
         })
     }
@@ -257,10 +288,21 @@ pub fn join(j: Joining) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     let temp = std.r#test.TempDir.with_prefix("studio-join") catch { e => fail disk(e) }
     let out = try {
         let text = ""
-        for turn in 0u64..3 {
-            text = joined_once(j, "${temp.path()}/$turn")?
-            if !text.is_empty() { break }
+        // Each copy is judged while others join; then one join at a time, or ten of
+        // them would all begin again each time that one ends.
+        let all = [source_of(j.at, name)? for name in j.from]
+        let own = Vec.new<Vec<str>>()
+        for i in 0..all.len() { own.push(own_faults(all[i], "${temp.path()}/own$i")?) }
+        std.sys.Fs.make_dir_all("${j.at}/.studio") catch { e => fail disk(e) }
+        let turn_of_joins = std.sys.Fs.lock_path_within("${j.at}/.studio/join", std.time.seconds(900)) catch { _ => fail stop("busy", "D’autres réunions travaillent depuis quinze minutes.") }
+        let end = try {
+            for turn in 0u64..3 {
+                text = joined_once(j, all, own, "${temp.path()}/$turn")?
+                if !text.is_empty() { break }
+            }
         }
+        turn_of_joins.release()
+        if end is .Err(s) { fail stop(s.code, s.why) }
         if text.is_empty() { fail stop("busy", "Le jeu a changé trois fois pendant la réunion. Rien n’a été écrit : recommencer.") }
         text
     }
@@ -268,28 +310,34 @@ pub fn join(j: Joining) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     match move out { .Ok(t) => t, .Err(e) => fail e }
 }
 
+/// The files that this one changed.
+priv fn Source.changed(s: Source) -> Vec<str> {
+    let out = [p.clone() for p in sorted_keys(s.now) if s.base.lookup(p) != s.now.lookup(p) && p != "studio.made"]
+    for p in sorted_keys(s.base) { if !s.now.contains(p) { out.push(p.clone()) } }
+    out.sort()
+    out
+}
+
+/// What a copy breaks alone. What was already wrong where it started is not its fault.
+priv fn own_faults(s: Source, dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    if s.changed().is_empty() { return [] }
+    let mine = faults_of(s.now, "$dir/now", false)?
+    if mine.is_empty() { mine } else { new_faults(mine, faults_of(s.base, "$dir/base", false)?) }
+}
+
 // Empty when the game changed while this was working: it is done again.
-priv fn joined_once(j: Joining, dir: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop } {
+priv fn joined_once(j: Joining, all: Vec<Source>, own: Vec<Vec<str>>, dir: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop } {
     let lock = a_son_tour(j.at)?
     let read = try { read_game(j.at)? }
     lock.release()
     let here = match move read { .Ok(f) => f, .Err(e) => fail e }
-    let all = [source_of(j.at, name)? for name in j.from]
-    let before = faults_of(here, "$dir/here", false)?
     // Each copy alone: one that breaks the game waits, and the others go on.
     let (rows, good) = (Vec.new<str>(), Vec.new<Source>())
     for i in 0..all.len() {
         let s = all[i]
-        let changed = [p.clone() for p in sorted_keys(s.now) if s.base.lookup(p) != s.now.lookup(p) && p != "studio.made"]
-        for p in sorted_keys(s.base) { if !s.now.contains(p) { changed.push(p.clone()) } }
-        changed.sort()
+        let changed = s.changed()
         let outside = [p.clone() for p in changed if !s.paths.is_empty() && !s.paths.any({ x => touche(x, p) })]
-        let fresh = Vec.new<str>()
-        if !changed.is_empty() {
-            let mine = faults_of(s.now, "$dir/source$i", false)?
-            // What was already wrong where it started is not its fault.
-            if !mine.is_empty() { fresh = new_faults(mine, before); if !fresh.is_empty() { fresh = new_faults(fresh, faults_of(s.base, "$dir/base$i", false)?) } }
-        }
+        let fresh = own[i].clone()
         let keep = fresh.is_empty() || j.anyway
         rows.push("{\"name\":${q(s.name)},\"by\":${q(s.by)}${if s.task.is_empty() { "" } else { ",\"task\":${q(s.task)}" }},\"files\":${mots_json(changed)}${if outside.is_empty() { "" } else { ",\"outside\":${mots_json(outside)}" }},\"breaks\":${mots_json(fresh)},\"joined\":$keep}")
         if keep { good.push(s.clone()) }
@@ -299,6 +347,8 @@ priv fn joined_once(j: Joining, dir: str) -> str needs { std.sys.Fs, std.sys.Env
     let whole_dir = "$dir/all"
     let after = faults_of(pot.files, whole_dir, pot.sheet)?
     if pot.sheet { pot.files = read_game(whole_dir)? }
+    // What is already wrong in the game is asked only when it matters.
+    let before = if after.is_empty() && pot.disputes.is_empty() { after.clone() } else { faults_of(here, "$dir/here", false)? }
     let breaks = new_faults(after, before)
     let open = [d.n for d in pot.disputes if d.taken.is_empty()]
     // What each choice would break, one dispute at a time.
