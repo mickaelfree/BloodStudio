@@ -108,7 +108,7 @@ The Linux download also includes **BloodStudio-Tools.desktop**, the previous Pyt
 
 ## Try the editor from a shell
 
-Use Linux with Clang 16+, LLD, Make, curl and tar. The example below installs the pinned Blood 0.0.26 release into a temporary directory after checking its SHA-256 digest. If that version is already on your PATH, start at `make example`.
+Use Linux with Clang 16+, LLD, Make, curl and tar. The example below installs the pinned Blood 0.0.29 release into a temporary directory after checking its SHA-256 digest. If that version is already on your PATH, start at `make example`.
 
 ```sh
 toolchain="$(bash tools/install-blood.sh)" || exit 1

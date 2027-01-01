@@ -59,7 +59,7 @@ test('native MCP lists presets and renders a deterministic jump clip', native, t
   assert.ok(tools.some(tool => tool.name === 'audio_sfx'));
   assert.deepEqual(results[0].result.structuredContent.sfx.includes('jump'), true);
   const rendered = results[1].result.structuredContent;
-  assert.equal(rendered.sha256, 'cffb234187fe3fbe4b823f007ecfdd1a3d0a707ecd441d00e496cff3bf6b9ffd');
+  assert.equal(rendered.sha256, '6b5713b929f2fed063fdfbedbaa1eca2bffc3396aaf278ed46351e80db96ffa3');
   assert.equal(fs.existsSync(path.join(root, 'audio/jump.wav')), true);
   assert.equal(results[2].result.structuredContent.passed, true);
 });

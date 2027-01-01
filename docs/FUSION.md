@@ -4,7 +4,7 @@ This is a Linux source preview. The [French walkthrough](DEMARRAGE.md) starts at
 
 ## Build in a fresh checkout
 
-Follow [the native prerequisites](DESKTOP.md#build-and-verify). Use Blood 0.0.26, Clang 22, system Python 3 and the Luau sources from the pinned Rustudio tree. Set `LUAU_SRC` to its absolute `vendor/luau0-src` path. From the BloodStudio root run
+Follow [the native prerequisites](DESKTOP.md#build-and-verify). Use Blood 0.0.29, Clang 22, system Python 3 and the Luau sources from the pinned Rustudio tree. Set `LUAU_SRC` to its absolute `vendor/luau0-src` path. From the BloodStudio root run
 
 ```sh
 make test-fusion PYTHON=/usr/bin/python3 LUAU_SRC="$LUAU_SRC"

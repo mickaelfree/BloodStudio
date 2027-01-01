@@ -4,7 +4,7 @@
 # programs. Nothing here can reach Roblox.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 
 # The makers of places live in tests/, outside studio/, so they need a workspace.
 build="$root/build/render-test"
@@ -14,7 +14,7 @@ rm -rf "${build:?}/src"
 mkdir -p "$build/src/vendor"
 for name in rbxl mesh render vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
 cp -r "$root/tests/render/scenes" "$build/src/scenes"
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.26"\n}\n' > "$build/src/workspace.blood"
+printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "render/cli", "scenes", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
 cp "$root/studio/package.lock" "$build/src/package.lock"
 (cd "$build/src" && blood build --release render_cli.main --opt 3 -o ../render-bin >&2 && blood build --release scenes.main --opt 3 -o ../scenes-bin >&2)
 [[ "${1:-}" != --tools ]] || exit 0
@@ -27,10 +27,11 @@ mkdir -p "$out/screens-of" && rm -rf "$out/screens-of/screens" && cp -r "$out/sc
 
 fail() { echo "studio_render: $1" >&2; exit 1; }
 
-# Name, camera, objects, forms and pictures missing, then the largest mean
+# Name, camera, objects (/those in view), forms and pictures missing, then the largest mean
 # difference with Rustudio 0.11.5, in hundredths of a level out of 255, and
 # options: with --ranked each grain is the one of Rustudio. The
-# reference pictures were made once from the same invented places.
+# reference pictures were made once from the same invented places. The one of
+# `blast` used our made-up pictures in place of those of Studio.
 subjects="forms 0,18,34,0,-22 11 0 60
 textures 0,20,34,0,-26 34 0 95
 materials 0,26,34,0,-35 46 0 120
@@ -47,7 +48,12 @@ far 0,14,40,0,-8 31 0 60
 terrain 0,60,110,0,-30 14 0 160
 marks 3,13,26,6,-16 12 0 80
 effects 0,18,34,0,-22 4 0 110
+blast 0,14,44,0,-10 3 0 50 --ranked --time 0.251
 particles 0,16,26,0,-32 16 0 70 --ranked --time 3.001
+blur 0,12,42,0,-12 26 0 50
+rays -34,4,4,262,14 26/21 0 50
+focus 0,12,42,0,-12 26 0 60
+focus-weak 0,12,42,0,-12 26 0 60
 played 0,9,24,0,-15 4 0 60 --ranked --time 0 --steps 0.016666667 --moves $out/played"
 
 draw() { "$build/render-bin" "$out/$1.rbxl" --camera "$2" --size 480x270 --screens "$out/screens-of/$1" ${4:-} -o "$out/$3.png" >"$out/$3.txt" 2>&1 || { cat "$out/$3.txt" >&2; return 1; }; }
@@ -60,7 +66,7 @@ one() {
     cmp "$out/$name.png" "$out/$name-late.png" || { echo "studio_render: $name: files that come late give another picture" >&2; return 1; }
     cmp -s "$out/$name.png" "$out/$name-again.png" || { echo "$name: two pictures of the same place differ" >&2; return 1; }
     said="$(cat "$out/$name.txt")"
-    [[ "$said" == "objects=$objects drawn=$objects "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
+    [[ "$said" == "objects=${objects%/*} drawn=${objects#*/} "*" missing=$missing" ]] || { echo "$name: $said" >&2; return 1; }
     gap="$("$build/scenes-bin" compare "$out/$name.png" "$root/tests/render/rustudio/$name.png")"
     [[ "$gap" =~ ^mean=([0-9]+)\.([0-9][0-9]) ]] || return 1
     echo "$name: $gap"
@@ -106,6 +112,43 @@ land 0,120,0,30,-15 >/dev/null
 gap="$("$build/scenes-bin" compare "$out/land.png" "$root/tests/render/rustudio/land.png")"
 echo "land: $gap"
 [[ "$gap" =~ ^mean=[01]\. ]] || fail "land: too far from Rustudio"
+
+# What a script changes in the sky gives the picture of a file saved that way.
+for name in blur rays focus; do
+    from=blur && [[ "$name" != blur ]] || from=focus
+    camera="$(awk -v n="$name" '$1 == n { print $2 }' <<< "$subjects")"
+    "$build/render-bin" "$out/$from.rbxl" --camera "$camera" --size 480x270 --moves "$out/$name-told" -o "$out/$name-told.png" >/dev/null
+    cmp "$out/$name.png" "$out/$name-told.png" || fail "$name: changed by a script, it gives another picture"
+done
+echo "sky from scripts: same pictures"
+
+# A light made, changed and put out by a script shows at the next picture, as
+# if it had always been so.
+here="$(sed -n 's/^kept=//p' "$out/light-part")"
+lamp() { printf 'fx\t9001\tPointLight\t%s\tBrightness=%s\tRange=%s\tColor=%s\tShadows=true\n' "$here" "$1" "$2" "$3"; }
+{ lamp 2 20 "1 0 0"; echo; lamp 3 30 "0.2 0.4 1"; } > "$out/lamp-moved"
+lamp 3 30 "0.2 0.4 1" > "$out/lamp-made"
+{ lamp 3 30 "0.2 0.4 1"; echo; printf 'gone\t9001\n'; } > "$out/lamp-gone"
+for name in moved made gone; do
+    "$build/render-bin" "$out/light.rbxl" --camera 0,20,32,0,-25 --size 480x270 --moves "$out/lamp-$name" -o "$out/lamp-$name.png" >/dev/null
+done
+gap="$("$build/scenes-bin" compare "$out/lamp-moved.png" "$out/lamp-made.png")"
+[[ "$gap" == "mean=0.0"[0-2]" "*"over32=0.00%" ]] || fail "a light changed by a script: $gap"
+gap="$("$build/scenes-bin" compare "$out/lamp-gone.png" "$out/light.png")"
+[[ "$gap" == "mean=0.0"[0-2]" "*"over32=0.00%" ]] || fail "a light put out by a script: $gap"
+gap="$("$build/scenes-bin" compare "$out/lamp-made.png" "$out/light.png")"
+[[ "$gap" != "mean=0."* ]] || fail "a light made by a script shows nothing: $gap"
+echo "lights from scripts: at once"
+
+# A material changed between two pictures gives what it gives from the start.
+printf 'look\t%s\t288\t0\n' "$here" > "$out/look-first"
+{ echo; cat "$out/look-first"; } > "$out/look-then"
+for name in first then; do
+    "$build/render-bin" "$out/light.rbxl" --camera 0,20,32,0,-25 --size 480x270 --moves "$out/look-$name" -o "$out/look-$name.png" >/dev/null
+done
+cmp "$out/look-first.png" "$out/look-then.png" || fail "a material changed by a script, later: another picture"
+! cmp -s "$out/look-first.png" "$out/light.png" || fail "a material changed by a script shows nothing"
+echo "materials from scripts: at once"
 
 # The quick way draws the same objects at the same place, and never by default.
 "$build/render-bin" "$out/forms.rbxl" --camera 0,18,34,0,-22 --size 480x270 --quick yes -o "$out/quick.png" >/dev/null

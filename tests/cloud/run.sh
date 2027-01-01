@@ -4,7 +4,7 @@
 # curl. Nothing here can reach Roblox: see the curl wrapper below.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 for tool in blood lune curl; do
   command -v "$tool" >/dev/null || { echo "Missing $tool: run bash tools/cloud-setup.sh" >&2; exit 2; }
 done
@@ -14,7 +14,7 @@ build="$root/build/cloud-test"
 mkdir -p "$build"
 rm -rf "${build:?}/cloud" "${build:?}/probe"
 cp -r "$root/studio/cloud" "$root/tests/cloud/probe" "$build/"
-printf 'Workspace {\n    members: ["probe", "cloud"]\n    toolchain: "0.0.26"\n}\n' > "$build/workspace.blood"
+printf 'Workspace {\n    members: ["probe", "cloud"]\n    toolchain: "0.0.29"\n}\n' > "$build/workspace.blood"
 (cd "$build" && blood build --release probe.main --opt 2 -o probe-bin >&2)
 
 work="$(mktemp -d)"

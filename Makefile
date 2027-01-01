@@ -5,9 +5,9 @@ BIN := $(BUILD)/bloodstudio
 ART := $(BUILD)/bloodstudio-art
 LUAU_SRC ?= $(HOME)/.blood-studio/luau0-src
 TOOLS := $(BUILD)/tools
-# studio/workspace.blood pins 0.0.26, but tools/ and modules/ sit outside that
+# studio/workspace.blood pins 0.0.29, but tools/ and modules/ sit outside that
 # workspace. Export the pin so a newer default compiler cannot fail `make test`.
-BLOOD_TOOLCHAIN ?= 0.0.26
+BLOOD_TOOLCHAIN ?= 0.0.29
 export BLOOD_TOOLCHAIN
 export PATH := $(TOOLS):$(PATH)
 
@@ -24,6 +24,12 @@ studio: fetch
 	mkdir -p "$(BUILD)"
 	cd studio && blood build --release bloodstudio.main --opt 3 -o "$(BIN)"
 	cd studio && blood build --release studio_audio.main --opt 3 -o "$(BUILD)/bloodstudio-audio"
+	cd studio && blood build --release ux.main --opt 3 -o "$(BUILD)/bloodstudio-ux"
+	bash studio/styles/build.sh
+	cd studio && blood build --release vfx.main --opt 3 -o "$(BUILD)/bloodstudio-vfx"
+	cd studio && blood build --release anim_cli.main --opt 2 -o "$(BUILD)/bloodstudio-anim"
+	cd studio && blood build --release model_view.main --opt 2 -o "$(BUILD)/bloodstudio-model"
+	cd sculta && blood build --release scultab.main --opt 3 -o "$(BUILD)/sculta-blood"
 	cd studio && blood build --release forge.main --opt 3 -o "$(BUILD)/studio"
 
 art: fetch
@@ -44,6 +50,12 @@ test: game-tools art check
 	bash tests/studio_convert.sh
 	bash tests/studio_kits.sh
 	bash tests/studio_context.sh
+	bash tests/studio_sons.sh
+	bash tests/studio_ux.sh
+	bash tests/studio_styles.sh
+	bash tests/studio_attaques.sh
+	bash tests/studio_anim.sh
+	bash tests/studio_models.sh
 	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
 	bash tests/convert/run.sh

@@ -26,6 +26,7 @@ void bs_gui_draw(const uint8_t *data, size_t size);
 void bs_gui_over(cairo_t *cr);
 void bs_gui_far(int over);
 char *bs_gui_pointer(void);
+cairo_surface_t *bs_gui_layer(void);
 char *bs_gui_assets(void);
 void bs_binary_playing(bool on);
 void bs_binary_picture(const uint8_t *pixels, size_t n); // binary_paint.h

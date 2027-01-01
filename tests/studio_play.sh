@@ -12,7 +12,8 @@ lune="$build/tools/lune"
 [[ -x "$lune" ]] || bash "$root/tools/install-rojo-lune.sh" "$build/tools" >/dev/null
 [[ -x "$build/test-display" ]] || cc -std=c17 -O2 "$root/tests/wayland_test.c" -o "$build/test-display"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# A stopped program may still close its files: try the removal again.
+trap 'for _ in 1 2 3 4 5; do rm -rf "$tmp" 2>/dev/null && break; sleep 0.2; done' EXIT
 
 cat >"$tmp/seed.luau" <<'LUAU'
 local fs, process, roblox = require("@lune/fs"), require("@lune/process"), require("@lune/roblox")

@@ -74,7 +74,7 @@ def build(folder):
         for file in source.glob("*.blood"):
             shutil.copyfile(file, dest / file.name)
     (folder / "workspace.blood").write_text(
-        'Workspace { members: ["probe", "inspect", "vendor/lz4"], toolchain: "0.0.26" }\n')
+        'Workspace { members: ["probe", "inspect", "vendor/lz4"], toolchain: "0.0.29" }\n')
     (folder / "probe").mkdir()
     (folder / "probe/package.blood").write_text(
         'Package { name: "probe", entry: "probe.main", caps: [.Stdio, .Env, .Fs], '

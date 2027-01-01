@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Run with Blood 0.0.26. Only the generated Bloodshot source goes to stdout.
+# Run with Blood 0.0.29. Only the generated Bloodshot source goes to stdout.
 # Compile the result separately with Bloodshot's own pinned compiler.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -13,7 +13,7 @@ cd "$stage"
 cat >workspace.blood <<'EOF'
 Workspace {
     members: ["native", "scene"]
-    toolchain: "0.0.26"
+    toolchain: "0.0.29"
 }
 EOF
 cat >native/package.blood <<'EOF'

@@ -39,4 +39,4 @@ A separate check used Python's little-endian struct reader and the system `liblz
 
 ## Sources
 
-The layout follows the [Rustudio reader](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src/deserializer/state.rs) and [serializer](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src/serializer/state.rs). The decoder uses [Blood's LZ4 package](../vendor/lz4/README.md) and [Blood's Zstandard library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/std/compress/zstd) at v0.0.26.
+The layout follows the [Rustudio reader](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src/deserializer/state.rs) and [serializer](https://github.com/rustudio-org/rustudio/blob/a00f0eb849499ad604bdab700d1cd259e004e2df/vendor/rbx_binary/src/serializer/state.rs). The decoder uses [Blood's LZ4 package](../vendor/lz4/README.md) and [Blood's Zstandard library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/std/compress/zstd) at v0.0.29.

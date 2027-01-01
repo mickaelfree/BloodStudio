@@ -131,7 +131,7 @@ class BinaryLinkTests(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 expected(link_fixture(fault=fault), None)
 
-    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.26")
+    @unittest.skipUnless(shutil.which("blood"), "requires Blood 0.0.29")
     def test_release_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -157,7 +157,7 @@ class BinaryLinkTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), data)
 
     @unittest.skipUnless(os.environ.get("RUSTUDIO") and shutil.which("blood"),
-                         "requires RUSTUDIO and Blood 0.0.26")
+                         "requires RUSTUDIO and Blood 0.0.29")
     def test_rustudio_links(self):
         data = link_place()
         compare_rustudio_frames(self, data, reference_frames(data), INSPECT_LINKS)

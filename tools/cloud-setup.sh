@@ -16,7 +16,7 @@ $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-rec
   libepoxy-dev libegl-dev libgl1-mesa-dri libwayland-dev libwayland-bin wayland-protocols adwaita-icon-theme >/dev/null
 
 mkdir -p "$home"
-if ! "$home/bin/blood" --version 2>/dev/null | grep -q '^blood 0\.0\.26'; then
+if ! "$home/bin/blood" --version 2>/dev/null | grep -q '^blood 0\.0\.29'; then
   toolchain="$(TMPDIR="$home" RUNNER_TEMP= bash "$root/tools/install-blood.sh")"
   ln -sfn "$toolchain" "$home/bin"
 fi

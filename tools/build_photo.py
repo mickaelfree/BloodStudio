@@ -23,7 +23,7 @@ def main():
         src = folder / "photo"
         shutil.copytree(ROOT / "studio/photo", src)
         (folder / "workspace.blood").write_text(
-            'Workspace { members: ["photo"], toolchain: "0.0.26" }\n')
+            'Workspace { members: ["photo"], toolchain: "0.0.29" }\n')
         template = (src / "package.blood.in").read_text()
         includes = flags("--cflags-only-I")
         libs = [s.removeprefix("-l") for s in flags("--libs-only-l")] + ["z"]
