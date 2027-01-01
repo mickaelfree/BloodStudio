@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Blood links the C files of the program, not those of its libraries. Besides
-// them, one call: the screen of the player, drawn on a picture by paint.h.
-#include "../render/gl.c"
+// One call: the screen of the player, drawn on a picture by paint.h.
 #include "../panels/paint.h"
 
 int32_t bs_film_paint(const uint8_t *packet, size_t size, uint8_t *pixels, size_t room, int32_t w, int32_t h, float kx, float ky) {

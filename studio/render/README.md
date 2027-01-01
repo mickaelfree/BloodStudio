@@ -18,12 +18,13 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 
 ## Deux moteurs, les mêmes commandes
 
-Le même dessin sort d'une carte graphique (OpenGL, `gl.c`) ou du processeur (`soft.blood`, en Blood seul). `render.Gl.open(0)` prend la carte si elle répond, sinon le processeur : aucun programme n'a besoin de libEGL ni de libepoxy pour démarrer. Sans leurs fichiers d'en-tête, tout se construit aussi, sans carte.
+Le même dessin sort du processeur (`soft.blood`) ou d'une carte graphique (`card.blood`), en Blood seul dans les deux cas. Le processeur est le chemin normal. La carte est une aide : libEGL est cherché pendant la marche, et seulement quand on la demande. Aucun programme ne la lie, et aucun n'en a besoin pour démarrer.
 
-- `--engine cpu` ou `--engine gpu` force le choix ; `BLOODSTUDIO_ENGINE=cpu` ou `gpu` fait pareil pour `studio vfx` et `studio anim`. La réponse dit toujours qui a dessiné.
+- `BLOODSTUDIO_ENGINE=gpu` demande la carte à `studio vfx`, `anim`, `film`, `texture` et au programme des modèles ; sans carte, une phrase le dit et rien n'est dessiné à sa place. Sans ce mot, le processeur dessine.
+- Le programme `render` sert à comparer les deux : `--engine cpu` ou `gpu` force le choix, et `auto` prend la carte quand elle est là. La réponse dit toujours qui a dessiné.
 - Une carte simulée par Mesa (llvmpipe) compte comme une carte : elle est prise si elle est installée.
 - Le processeur dessine tout ce que dessine la carte : ombres douces, brouillard, ciel, eau, verre, particules, écrans du monde, flou, halo. Même entrée, mêmes octets, avec un cœur ou plusieurs.
-- Un programme donne `provide { std.sys.Host, render.Cores }` pour se servir de tous les cœurs, avec `.Scheduler` dans ses `caps`. `render.Gl` marche sans rien changer, avec un seul cœur. Les fonctions demandent toujours `needs { render.Gl }`.
+- Un programme donne `provide { std.sys.Host, std.Unsafe, render.Asked }` : tous les cœurs, et la carte quand on la demande. Son paquet a `.Scheduler` dans ses `caps`, `allow_ffi: true` sur `render`, et `ffi: Ffi { symbols: ["dlopen", "dlsym", "@indirect"] }`. Avec `render.Cores`, le processeur seul, rien de tout cela. Les fonctions demandent `needs { render.Board }`.
 - `Gl.open(3)` : une carte ou rien, pour une fenêtre qui lit elle-même OpenGL.
 
 **Tolérance entre les deux, écrite avant la mesure** (1er janvier 2027 ; seule la scène « formes » avait été vue) : pour chacune des 23 scènes de `tests/studio_render.sh`, en 480 x 270, écart moyen d'au plus 0,60 sur 255, au plus 1,00 % des points à plus de 8, au plus 0,20 % à plus de 32.
@@ -62,9 +63,10 @@ render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-de
 | `soft.blood` | Le processeur : images, triangles, profondeur, mélange des couleurs, bandes partagées entre les cœurs. |
 | `soft_shade.blood`, `soft_cover.blood` | Les calculs de `shader.blood` et `after.blood`, en Blood. Un changement dans l'un va dans l'autre. |
 | `maps.blood` | Pour chaque point, quel objet et à quelle distance. |
-| `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0, cherché seulement quand un programme demande une carte. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
+| `card.blood` | La carte, sans C : les fonctions d'OpenGL 3.3 appelées par leur adresse. |
+| `gl.c` | Le même travail pour une fenêtre (`studio/view`, `render.Gl`), qui a déjà son contexte OpenGL, aussi en OpenGL ES 3.0. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
 
-Appeler d'abord `Gl.open(0)`, ou avoir le contexte OpenGL d'une fenêtre. Blood ne lie pas le C d'une bibliothèque : le programme ajoute un fichier C avec `#include "../gl.c"`, comme `cli/`.
+Appeler d'abord `Gl.open(render.way_of(mot))`, ou avoir le contexte OpenGL d'une fenêtre. Un changement dans `gl.c` va dans `card.blood`.
 
 ```
 let stage = render.Stage.new()?
