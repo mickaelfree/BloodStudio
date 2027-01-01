@@ -20,6 +20,7 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 
 - **Les sauvegardes** rangent chaque chose sous son nom court d'origine. Dans la variante, la barque s'appelle donc encore `Rocher` dans les fichiers ; les joueurs lisent « Barque échouée ». Une monnaie, elle, change vraiment de nom. La première est rangée à sa place, pas sous son nom. Les autres sont suivies par une ligne `avant` : une sauvegarde du premier jeu s'ouvre dans la variante avec tout son argent. Pas l'inverse : le premier jeu ne sait pas lire le nouveau nom d'une deuxième monnaie.
 - **Deux jeux à part.** Le premier est seulement lu. La variante garde une copie de sa fiche (`studio.premier`) et vit sans lui. Dans Roblox, deux jeux ont deux DataStore : lire l'ancienne sauvegarde dans le nouveau jeu demande qu'ils soient dans la même expérience.
+- **Les kits.** `studio.kits` dit d'où vient chaque fichier : `studio add NOUVEAU --update` montre donc ce qui a été corrigé depuis, sans tout prendre pour un changement du propriétaire.
 - **Refaire** garde les fichiers changés ou effacés (`kept`). `studio game` et `studio theme` refusent une variante : changer `studio.variant`, puis relancer.
 
 ## Mots
@@ -44,7 +45,7 @@ Tout ce que la fiche nomme se change : monnaies, zones, objets, filons (`rare`),
 
 ## La réponse
 
-`same` : scripts et modules identiques aux deux jeux. `not_renamed` : les noms du premier jeu qu'un joueur lit encore, chacun avec ses `fichier:ligne`. Ils viennent des fichiers, puis de la place construite : un nom que seule la place montre y est avec l'objet qui le porte. Vide : plus rien de l'ancien jeu ne se lit. Une ligne dont le nom est resté parce que la demande n'en parle pas y est aussi. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
+`same` : scripts et modules identiques aux deux jeux. `not_renamed` : les noms du premier jeu qu'un joueur lit encore, chacun avec ses `fichier:ligne`. Ils viennent des fichiers, puis de la place construite : un nom que seule la place montre y est avec l'objet qui le porte. Vide : plus rien de l'ancien jeu ne se lit. Une ligne dont le nom est resté parce que la demande n'en parle pas y est aussi. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `map.walked` faux : le marcheur de la carte ne connaît pas ce genre (gestes, tycoon avec des zones) ; la regarder, rien ne la juge. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
 
 ## Prendre une pièce
 
