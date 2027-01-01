@@ -89,6 +89,18 @@ printf 'join Cid\nexpect-log restricted Cid false\n' >"$tmp/Fresh/play/Stop.play
 grep -q 'closed with 1' "$tmp/fresh" || { echo "FAIL a new game: BindToClose was not called at the end"; cat "$tmp/fresh"; exit 1; }
 echo "ok   a new game"
 
+# Repeated actions and given money, in both engines. A wrong name is an error.
+"$studio" new "$tmp/Given" >/dev/null
+printf 'join Ana\ngive Ana Coins 1\nrepeat 2 wait 1\nexpect-stat Ana Coins 1\ntouch Ana Coin0\nrepeat 1 touch Ana Coin1\nexpect-log Ana wins\n' >"$tmp/Given/play/Win.play"
+"$studio" play "$tmp/Given" >"$tmp/given" || { echo "FAIL give in the small engine"; cat "$tmp/given"; exit 1; }
+printf '//! luau\nnamespace other\n\npub fn main() {\n    print("other")\n}\n' >"$tmp/Given/code/server/Other.blood"
+"$studio" play "$tmp/Given" >"$tmp/given" || { echo "FAIL give in the whole engine"; cat "$tmp/given"; exit 1; }
+"$studio" add "$tmp/Given" monnaie >/dev/null
+printf 'datastore slow 5\njoin Ana\ngive Ana Cash 5\nwait 9\ngive Ana Rubies 5\ngive Ana Cash 5\nexpect-stat Ana Cash 55\n' >"$tmp/Given/play/Monnaie.play"
+"$studio" play "$tmp/Given" >"$tmp/given" && { echo "FAIL give before the money is loaded"; cat "$tmp/given"; exit 1; }
+grep -q 'the money of Ana is not loaded yet' "$tmp/given" && grep -q 'Ana has no money and no score named Rubies' "$tmp/given" && grep -q '"stat Cash = 55 (found 55)"' "$tmp/given" || { echo "FAIL the reasons of give"; cat "$tmp/given"; exit 1; }
+echo "ok   repeat and give"
+
 # A big game near the limit still runs in time. Over the limit, the reason is clear.
 "$player" large 40000 10 >"$tmp/big.luau"
 "$luau" --game <"$tmp/big.luau" >"$tmp/big.parts" 2>"$tmp/big"
