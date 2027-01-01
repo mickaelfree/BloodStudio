@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// One request, as read on standard input. Lines `name value`, an empty line,
+// then the body. Pure functions: nothing here opens a connection.
+namespace https
+
+/// Why there is no whole answer. The numbers are those of curl, see README.md.
+@derive(Eq, Show, Copy)
+priv struct Stop { exit: u8 }
+
+priv const BAD_ASK: Stop = Stop { exit: 2 }
+priv const BAD_URL: Stop = Stop { exit: 3 }
+priv const NO_PROXY: Stop = Stop { exit: 5 }
+priv const NO_HOST: Stop = Stop { exit: 6 }
+priv const NO_CONNECTION: Stop = Stop { exit: 7 }
+priv const STRANGE: Stop = Stop { exit: 8 }
+priv const CUT_BODY: Stop = Stop { exit: 18 }
+priv const TOO_LATE: Stop = Stop { exit: 28 }
+priv const NO_TLS: Stop = Stop { exit: 35 }
+priv const NO_ANSWER: Stop = Stop { exit: 52 }
+priv const NOT_SENT: Stop = Stop { exit: 55 }
+priv const CUT: Stop = Stop { exit: 56 }
+priv const BAD_CERTIFICATE: Stop = Stop { exit: 60 }
+priv const TOO_BIG: Stop = Stop { exit: 63 }
+priv const NO_ROOTS: Stop = Stop { exit: 77 }
+
+priv struct Ask {
+    method: str,
+    url: Url,
+    key: str,
+    content: str,
+    gzip: bool,
+    /// Bytes of body accepted, seconds to connect, seconds in all.
+    limit: u64,
+    connect: u64,
+    most: u64,
+    body: Vec<u8>,
+}
+
+@derive(Eq, Show)
+priv struct Url { secure: bool, host: str, port: u16, path: str }
+
+@derive(Eq, Show)
+priv struct Proxy { host: str, port: u16, user: str }
+
+priv fn printable(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 33 || b > 126 { return false } }
+    !text.is_empty()
+}
+
+priv fn host_name(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46) { return false }
+    }
+    !text.is_empty() && text.len() <= 253
+}
+
+priv fn port_of(text: str) -> Option<u16> {
+    for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return .None } }
+    if text.is_empty() || text.len() > 5 { return .None }
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 || n > 65535 { .None } else { .Some(n.to_u16()) }
+}
+
+// "host" or "host:port"
+priv fn place_of(text: str, usual: u16) -> Option<(str, u16)> {
+    let colon = text.find(":") catch { std.NotFound => text.len() }
+    let host = text[0..colon].clone()
+    if !host_name(host) { return .None }
+    if colon == text.len() { return .Some((host, usual)) }
+    .Some((host, port_of(text[colon + 1..text.len()]) ?? return .None))
+}
+
+/// HTTPS anywhere, clear HTTP on this machine only. Anything unusual is refused:
+/// user names, other signs in the host, fragments.
+priv fn url_of(text: str) -> Url fails { Stop } {
+    if !printable(text) || text.contains("#") || text.contains("\"") || text.contains("\\") { fail BAD_URL }
+    let secure = text.starts_with("https://")
+    if !secure && !text.starts_with("http://127.0.0.1:") { fail BAD_URL }
+    let rest = text[if secure { 8 } else { 7 }..text.len()]
+    let slash = rest.find("/") catch { std.NotFound => fail BAD_URL }
+    let (host, port) = place_of(rest[0..slash], if secure { 443 } else { 80 }) ?? fail BAD_URL
+    Url { secure, host, port, path: rest[slash..rest.len()].clone() }
+}
+
+priv fn ask_of(move raw: std.bytes.Bytes) -> Ask fails { Stop } {
+    let end = std.bytes.find(raw, 0, raw.len(), "\n\n")
+    if end == raw.len() || end > 65536 { fail BAD_ASK }
+    let head = std.text.from_utf8_slice(raw.view_of()[0..end]) catch { std.Malformed { .. } => fail BAD_ASK }
+    let out = Ask { method: "", url: Url { secure: true, host: "", port: 0, path: "" }, key: "", content: "", gzip: false, limit: 0, connect: 0, most: 0, body: [] }
+    for line in head.lines() {
+        let space = line.find(" ") catch { std.NotFound => fail BAD_ASK }
+        let name = line[0..space]
+        let value = line[space + 1..line.len()].clone()
+        if name == "method" { out.method = value }
+        else if name == "url" { out.url = url_of(value)? }
+        else if name == "key" { out.key = value }
+        else if name == "content" { out.content = value }
+        else if name == "gzip" { out.gzip = value == "yes" }
+        else if name == "limit" { out.limit = std.num.parse_u64(value) ?? fail BAD_ASK }
+        else if name == "connect" { out.connect = std.num.parse_u64(value) ?? fail BAD_ASK }
+        else if name == "most" { out.most = std.num.parse_u64(value) ?? fail BAD_ASK }
+        else { fail BAD_ASK }
+    }
+    for b in std.bytes.of_str(out.method) { if b < 65 || b > 90 { fail BAD_ASK } }
+    for b in std.bytes.of_str(out.content) { if b < 32 || b > 126 { fail BAD_ASK } }
+    if out.method.is_empty() || out.url.host.is_empty() || (!out.key.is_empty() && !printable(out.key)) { fail BAD_ASK }
+    if out.connect == 0 || out.most == 0 || out.connect > 3600 || out.most > 3600 { fail BAD_ASK }
+    out.body = raw.view_of()[end + 2..raw.len()].to_vec()
+    out
+}
+
+priv fn authority(u: Url) -> str {
+    if u.port == (if u.secure { 443u16 } else { 80u16 }) { u.host.clone() } else { "${u.host}:${u.port}" }
+}
+
+priv fn head_of(a: Ask) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("${a.method} ${a.url.path} HTTP/1.1\r\nHost: ${authority(a.url)}\r\nUser-Agent: BloodStudio\r\nAccept: */*\r\nConnection: close\r\n")
+    if !a.key.is_empty() { out.push_str("x-api-key: ${a.key}\r\n") }
+    if a.gzip { out.push_str("Accept-Encoding: gzip\r\n") }
+    if !a.content.is_empty() { out.push_str("Content-Type: ${a.content}\r\n") }
+    if !a.body.is_empty() || a.method != "GET" { out.push_str("Content-Length: ${a.body.len()}\r\n") }
+    out.push_str("\r\n")
+    out
+}
+
+/// Whether NO_PROXY covers this host: `*`, a name, or the end of a name.
+priv fn spared(list: str, host: str) -> bool {
+    let wanted = std.text.lower(host)
+    for part in list.split(",") {
+        let name = std.text.lower(part.trim())
+        if name == "*" { return true }
+        if name.starts_with(".") { name = name[1..name.len()].clone() }
+        if !name.is_empty() && (wanted == name || wanted.ends_with(".$name")) { return true }
+    }
+    false
+}
+
+priv fn decoded(text: str) -> Option<str> {
+    let raw = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == 37 {
+            if i + 2 >= raw.len() { return .None }
+            let pair = std.text.from_hex(text[i + 1..i + 3]) ?? return .None
+            out.push_bytes(pair)
+            i += 3
+        } else { out.push_byte(raw[i]); i += 1 }
+    }
+    .Some(out.to_str() ?? return .None)
+}
+
+/// `http://[user:password@]host[:port]`. A kind of proxy this program does not
+/// speak is refused: going around it in silence would be worse.
+priv fn proxy_of(text: str) -> Proxy fails { Stop } {
+    let rest = text.trim().clone()
+    if rest.starts_with("http://") { rest = rest[7..rest.len()].clone() } else if rest.contains("://") { fail NO_PROXY }
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let user = ""
+    let parts = rest.split("@")
+    if parts.len() > 2 { fail NO_PROXY }
+    if parts.len() == 2 { user = decoded(parts[0]) ?? fail NO_PROXY; rest = parts[1].clone() }
+    let (host, port) = place_of(rest, 1080) ?? fail NO_PROXY
+    Proxy { host, port, user }
+}
+
+priv fn tunnel_of(u: Url, p: Proxy) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("CONNECT ${u.host}:${u.port} HTTP/1.1\r\nHost: ${u.host}:${u.port}\r\nUser-Agent: BloodStudio\r\n")
+    if !p.user.is_empty() { out.push_str("Proxy-Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(p.user), std.enc.Base64.Standard)}\r\n") }
+    out.push_str("\r\n")
+    out
+}

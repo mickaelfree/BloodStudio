@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A connection, clear or protected by TLS. Every wait has an end.
+namespace https
+
+priv const PIECE: u64 = 16384
+priv const SILENCE: u64 = 90_000_000_000
+
+priv struct Pipe {
+    fd: std.os.Fd,
+    conn: Option<tls.Conn>,
+    poll: std.sys.Poller,
+    /// Received from the network and not opened yet.
+    rx: std.bytes.Bytes,
+    /// Sealed for the network; the part before `gone` has left.
+    tx: std.bytes.Bytes,
+    gone: u64,
+    /// No wait goes past this moment.
+    until: u64,
+}
+
+priv fn seconds(n: u64) -> u64 { n * 1_000_000_000 }
+
+priv fn blocked(e: std.sys.IoError) -> bool { e.kind == std.sys.IoKind.WouldBlock }
+
+priv fn ready(mut poll: std.sys.Poller, until: u64) -> std.sys.PollEvent needs { std.sys.Poll, std.sys.Clock } fails { Stop } {
+    let events = Vec.new<std.sys.PollEvent>()
+    let end = std.num.min(until, std.sys.Clock.now() + SILENCE)
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= end { fail TOO_LATE }
+        let n = std.sys.Poll.wait(mut poll, mut events, .Some(end - now)) catch { std.sys.IoError { .. } => fail CUT }
+        if n > 0 { return events[0] }
+    }
+    fail TOO_LATE
+}
+
+/// Open a connection to one of the addresses of `host`.
+priv fn dial(host: str, port: u16, until: u64) -> Pipe needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, tls.Tls } fails { Stop } {
+    let names = std.sys.Dns.resolve(host) ?? fail NO_HOST
+    let all = std.sys.SocketAddr.from_dns(names, port) ?? fail NO_HOST
+    if all.is_empty() { fail NO_HOST }
+    let why = NO_CONNECTION
+    for i in 0..all.len() {
+        let now = std.sys.Clock.now()
+        if now >= until { fail TOO_LATE }
+        // One silent address must not take the time of the others.
+        let end = now + (until - now) / (all.len() - i)
+        let tried: Result<Pipe, Stop> = try dial_one(all[i], end)
+        match move tried {
+            .Ok(p) => return p,
+            .Err(stop) => why = stop,
+        }
+    }
+    fail why
+}
+
+priv fn dial_one(to: std.sys.SocketAddr, until: u64) -> Pipe needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let start = std.sys.Net.connect_start(to) catch { std.sys.IoError { .. } => fail NO_CONNECTION }
+    let (fd, waiting) = match move start { .Connected { fd } => (fd, false), .InProgress { fd } => (fd, true) }
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); fail NO_CONNECTION } }
+    let p = Pipe { fd, conn: .None, poll, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), gone: 0, until }
+    let joined: Result<(), Stop> = try {
+        std.sys.Poll.register_fd(mut p.poll, p.fd.borrow(), std.sys.Token { raw: 1 }, both()) catch { std.sys.IoError { .. } => fail NO_CONNECTION }
+        if waiting {
+            let _ = ready(mut p.poll, until)?
+            std.sys.Net.connect_finish(p.fd) catch { std.sys.IoError { .. } => fail NO_CONNECTION }
+        }
+        .Ok(())
+    } catch { stop => .Err(stop) }
+    if joined is .Err(stop) { hang_up(move p); fail stop }
+    p
+}
+
+priv fn both() -> std.sys.Interest { std.sys.Interest.of(.Readable).with(.Writable) }
+
+priv fn watch(mut p: Pipe, what: std.sys.Interest) needs { std.sys.Poll } fails { Stop } {
+    std.sys.Poll.modify_fd(mut p.poll, p.fd.borrow(), std.sys.Token { raw: 1 }, what) catch { std.sys.IoError { .. } => fail CUT }
+}
+
+priv fn hang_up(move p: Pipe) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+    let Pipe { fd, conn, poll, .. } = move p
+    if move conn is .Some(c) { tls.Tls.close(move c) }
+    std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// One read from the network. False when the other side has ended.
+priv fn fill(mut p: Pipe) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Stop } {
+    while true {
+        try { return std.sys.Net.recv_upto(p.fd, mut p.rx, 65536)? > 0 } catch { e => if !blocked(e) { fail CUT } }
+        watch(mut p, std.sys.Interest.of(.Readable))?
+        let _ = ready(mut p.poll, p.until)?
+    }
+    false
+}
+
+/// Send what the network takes now. True when nothing is left.
+priv fn push(mut p: Pipe) -> bool needs { std.sys.Net } fails { Stop } {
+    while p.gone < p.tx.len() {
+        let n = std.sys.Net.send_from(p.fd, p.tx, p.gone) catch { e => if blocked(e) { return false } else { fail NOT_SENT } }
+        p.gone += n
+    }
+    p.tx.clear()
+    p.gone = 0
+    true
+}
+
+priv fn drain(mut p: Pipe) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Stop } {
+    while !push(mut p)? {
+        watch(mut p, std.sys.Interest.of(.Writable))?
+        let _ = ready(mut p.poll, p.until)?
+    }
+}
+
+// `tls` takes vectors: lend it the two buffers.
+priv fn step(c: tls.Conn, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Result<tls.Step, tls.Error> needs { tls.Tls } {
+    let from = std.mem.replace<std.bytes.Bytes>(mut rx, std.bytes.Bytes.new()).into_vec()
+    let to = std.mem.replace<std.bytes.Bytes>(mut tx, std.bytes.Bytes.new()).into_vec()
+    let out: Result<tls.Step, tls.Error> = try tls.Tls.step(c, mut from, mut to)
+    rx = std.bytes.Bytes.from_vec(move from)
+    tx = std.bytes.Bytes.from_vec(move to)
+    out
+}
+
+priv fn open_one(c: tls.Conn, mut rx: std.bytes.Bytes, mut plain: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Result<tls.Opened, tls.Error> needs { tls.Tls } {
+    let from = std.mem.replace<std.bytes.Bytes>(mut rx, std.bytes.Bytes.new()).into_vec()
+    let clear = std.mem.replace<std.bytes.Bytes>(mut plain, std.bytes.Bytes.new()).into_vec()
+    let to = std.mem.replace<std.bytes.Bytes>(mut tx, std.bytes.Bytes.new()).into_vec()
+    let out: Result<tls.Opened, tls.Error> = try tls.Tls.open_record(c, mut from, mut clear, mut to)
+    rx = std.bytes.Bytes.from_vec(move from)
+    plain = std.bytes.Bytes.from_vec(move clear)
+    tx = std.bytes.Bytes.from_vec(move to)
+    out
+}
+
+/// The TLS handshake. It ends only when the certificate leads to one of `roots`,
+/// is valid today and names `host`. There is no way to ask for less.
+priv fn secure(mut p: Pipe, host: str, move roots: tls.TrustStore) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Stop } {
+    let server_name = tls.ServerName.parse(host) ?? fail BAD_URL
+    let random = std.sys.Random.bytes(32) ?? fail NO_TLS
+    let client = tls.Client.from_config(tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] })
+    defer client.close()
+    let opened = client.open(tls.array32(random), std.sys.Clock.wall()) ?? fail NO_TLS
+    let before = std.mem.replace<Option<tls.Conn>>(mut p.conn, .Some(move opened))
+    if move before is .Some(old) { tls.Tls.close(move old) }
+    std.crypto.Wipe.wipe_in_place(mut random)
+    while true {
+        let .Some(c) = p.conn else { fail NO_TLS }
+        match step(c, mut p.rx, mut p.tx) {
+            .Err(e) => {
+                // Tell the other side why, if it still listens.
+                let _ = push(mut p) ?? false
+                fail if e is .Cert { .. } { BAD_CERTIFICATE } else { NO_TLS }
+            },
+            .Ok(.NeedMore) => {
+                drain(mut p) catch { stop => fail if stop == TOO_LATE { stop } else { NO_TLS } }
+                let more = fill(mut p) catch { stop => fail if stop == TOO_LATE { stop } else { NO_TLS } }
+                if !more { fail NO_TLS }
+            },
+            .Ok(_) => { drain(mut p) catch { stop => fail if stop == TOO_LATE { stop } else { NO_TLS } }; return },
+        }
+    }
+}
+
+/// More clear bytes at the end of `plain`. False at a proper end. With TLS, a
+/// connection that closes without saying so has been cut.
+priv fn pull(mut p: Pipe, mut plain: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    while true {
+        let .Some(c) = p.conn else {
+            let more = p.rx.len() > 0 || fill(mut p)?
+            plain.push_bytes(p.rx.view_of())
+            p.rx.clear()
+            return more
+        }
+        match open_one(c, mut p.rx, mut plain, mut p.tx) {
+            .Err(_) => fail CUT,
+            .Ok(.Data) => return true,
+            .Ok(.PeerClosed) => return false,
+            .Ok(.Handled) => { let _ = push(mut p)? },
+            .Ok(.NeedMore) => if !fill(mut p)? { fail CUT },
+        }
+    }
+    false
+}
+
+/// Send `data`. False when the server has answered or left before the end:
+/// its answer, if any, is then in `plain`.
+priv fn say(mut p: Pipe, data: [u8], mut plain: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Stop } {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + PIECE, data.len())
+        if p.conn is .Some(c) {
+            let to = std.mem.replace<std.bytes.Bytes>(mut p.tx, std.bytes.Bytes.new()).into_vec()
+            let sealed: Result<(), tls.Error> = try tls.Tls.seal_pair(c, data[at..end], [], mut to)
+            p.tx = std.bytes.Bytes.from_vec(move to)
+            if sealed is .Err(_) { fail NOT_SENT }
+        } else { p.tx.push_bytes(data[at..end]) }
+        at = end
+        while true {
+            // A server that refuses early may close at once: read what it said.
+            let all = push(mut p) catch { Stop { .. } => { listen(mut p, mut plain); return false } }
+            if all { break }
+            watch(mut p, both())?
+            if ready(mut p.poll, p.until)?.readable {
+                if !(pull(mut p, mut plain) ?? false) || plain.len() > 0 { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn listen(mut p: Pipe, mut plain: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    while plain.len() < MAX_HEAD && (pull(mut p, mut plain) ?? false) {}
+}
