@@ -37,6 +37,8 @@ Une personne ou une IA complète les cases vides de `langues/textes.csv`, puis r
 
 `new` nouveau, `changed` même place mais autre texte (l'ancienne traduction part dans `anciens.csv`), `gone` parti, `back` revenu, `broken` trous différents du texte (jamais montré au joueur), `missing` par langue, `own` les textes que le jeu est seul à dire (noms, quêtes) : à traduire par son auteur, `plurals` textes à nombre sans leur forme pour 1, `guessed` traduits mot à mot depuis les noms des fiches (à relire), `glued` morceaux ajoutés un par un, à écrire en une phrase, `left_out` mots qui sont des noms du code, `unread` fichiers illisibles. Français et anglais sont toujours demandés ; une autre langue, dès sa première traduction.
 
+`studio_faults` : une faute dans un tableau du studio (`kits/langues/*.csv`, `kits/NOM/textes.csv`), avec `file` et `line`. Elle n'est pas à la personne : son jeu est fait quand même. De deux lignes pour un texte, la première sert ; une ligne illisible ou un trou perdu est laissé de côté. Dans le tableau du jeu, une ligne en double est refusée avec ses deux numéros : rien n'est écrit par-dessus.
+
 Un texte sans traduction s'affiche en anglais, sinon comme le jeu l'a écrit. Jamais une clé. Une phrase sans traduction reste entière : jamais à moitié dans une autre langue.
 
 ## Une phrase entière par langue
@@ -55,6 +57,8 @@ Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient 
 ![Trois écrans en portugais et en allemand](images/grandes.png)
 
 `kits/langues/textes.csv` a tous les textes des kits en anglais, français, espagnol (Amérique latine), portugais (Brésil), allemand, indonésien et polonais, avec leurs pluriels. Un jeu les reçoit en lançant `studio lang JEU`, même quand `studio game` écrit la phrase autrement en français (`Bravo !` pour `Bien joué !`) : il passe par l’anglais. `kits/langues/noms.csv` a les noms courants des jeux dans les mêmes langues, et tous ceux des fiches de `tests/game` : un essai le vérifie. Les autres noms restent à traduire : le rapport donne dans `own` ce que le jeu est seul à dire.
+
+**Un texte ajouté à un kit** : `studio lang kits --dry` répond `ok:false` et donne dans `paste` sa ligne entière, avec sa place dans le kit. La traduire, la coller dans `kits/langues/textes.csv`, puis `studio lang kits`. `missing`, `broken`, `too_long` disent la ligne (`line`). Tant que `studio_faults` n'est pas vide, `studio lang kits` n'écrit rien. `blood test lang` donne les mêmes lignes, et celles de `noms.csv` : il fait un jeu de chaque genre, le lit dans les six langues, le joue et mesure ses textes.
 
 `--width` joue les parties et relève la boîte de chaque texte, puis y écrit chaque traduction avec les largeurs de lettres de `studio ux` (les mêmes nombres, un essai le vérifie), sur ses six écrans. `studio lang kits --width` le fait pour tous les kits, en 13 secondes.
 
@@ -93,7 +97,7 @@ L'image est dessinée par un navigateur avec ses polices. Les polices de Roblox 
 
 ## Comment un texte est trouvé
 
-Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`, tableau des scores…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Entre deux tables, le lien est le nom de la clé, mais seulement dans les fichiers d'où l'objet peut venir. Un message est suivi par le nom de son remote, un attribut par la forme de son nom (`Level_*`), et une fonction qui rend ce qu'on lui donne est lue depuis chaque appel. Une fonction appelée sur un module (`Regles.next`) est celle de ce module, jamais celle du même nom ailleurs, sauf si un autre script l'y remplace. Un nom de classe, une touche, l’`Id` d’une règle, un mot qui devient un `Id`, une liste de clés d’une table du même script, `boss_{1}` ou un mot comparé par un script n’est pas un texte : il sort dans `left_out`. En cas de doute, il trouve un peu trop plutôt que pas assez : `--why` dit pourquoi.
+Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`label.Text = …`, `ActionText`, `Kick`, tableau des scores…) et remonte aux textes : variables, fonctions, tables, attributs, messages du serveur. Blood et Luau passent par le même arbre (`studio/convert`). Entre deux tables, le lien est le nom de la clé, mais seulement dans les fichiers d'où l'objet peut venir. Un message est suivi par le nom de son remote, un attribut par la forme de son nom (`Level_*`), et une fonction qui rend ce qu'on lui donne est lue depuis chaque appel. Une fonction appelée sur un module (`Regles.next`) est celle de ce module, jamais celle du même nom ailleurs, sauf si un autre script l'y remplace. Un nom de classe, une touche, l’`Id` d’une règle, un mot qui devient un `Id`, une liste de clés d’une table du même script, `boss_{1}`, un mot comparé par un script, une valeur gardée par `typeof(x) == "number"` ou les réponses d'une fonction qui rend des codes (`no_shot`, `dead`) n’est pas un texte : il sort dans `left_out`. Les choses des gestes (`action Brosser sur Cheval`) sont dans une phrase de règles : leurs noms viennent de `studio.fiche`. En cas de doute, il trouve un peu trop plutôt que pas assez : `--why` dit pourquoi.
 
 | Fichier | Rôle |
 | --- | --- |
@@ -101,6 +105,7 @@ Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`l
 | `sheet.blood` `merge.blood` | le tableau, et ce qui a changé |
 | `module.blood` | les langues écrites pour le kit |
 | `names.blood` | les noms des fiches d'une langue à l'autre |
+| `faults_tests.blood` `genres_tests.blood` | les fautes du studio dites sans arrêter un jeu ; un jeu de chaque genre en six langues |
 | `try.blood` `fit.blood` | la copie jouée ou allongée ; les écrans dans chaque langue |
 | `cli/boxes.blood` `cli/width.blood` `cli/letters.blood` | les boîtes vues dans les parties ; les traductions mesurées dedans |
 | `main.blood` | la commande et son rapport |

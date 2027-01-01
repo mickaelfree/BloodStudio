@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Reads a .aseprite file, from the description that its authors publish
+// (docs/ase-file-specs.md). A cut or damaged file is refused, never guessed.
+namespace pixel
+
+pub const DOTS_MOST: u64 = 268435456
+
+priv fn broken(why: str) -> BadPixel { BadPixel { reason: "ce .aseprite ne se lit pas : $why" } }
+
+// `left`: how much may still be opened. A small file must not fill the memory.
+priv struct Cut { data: Vec<u8>, at: u64, end: u64, left: u64 }
+priv fn Cut.need(c: Cut, n: u64) fails { BadPixel } { if n > c.end - c.at { fail broken("il est coupé à l'octet ${c.at}") } }
+priv fn Cut.u8(mut c: Cut) -> u64 fails { BadPixel } { c.need(1)?; c.at += 1; c.data[c.at - 1].to_u64() }
+priv fn Cut.u16(mut c: Cut) -> u64 fails { BadPixel } { c.need(2)?; c.at += 2; c.data[c.at - 2].to_u64() + c.data[c.at - 1].to_u64() * 256 }
+priv fn Cut.i16(mut c: Cut) -> i64 fails { BadPixel } { let n = c.u16()?.to_i64(); if n > 32767 { n - 65536 } else { n } }
+priv fn Cut.u32(mut c: Cut) -> u64 fails { BadPixel } { let n = c.u16()?; n + c.u16()? * 65536 }
+priv fn Cut.i32(mut c: Cut) -> i64 fails { BadPixel } { let n = c.u32()?.to_i64(); if n > 2147483647 { n - 4294967296 } else { n } }
+priv fn Cut.some(mut c: Cut, n: u64) -> Vec<u8> fails { BadPixel } { c.need(n)?; c.at += n; c.data[c.at - n..c.at].to_vec() }
+priv fn Cut.text(mut c: Cut) -> str fails { BadPixel } {
+    let n = c.u16()?
+    let raw = c.some(n)?
+    std.text.from_utf8(raw) catch { std.Malformed { .. } => fail broken("un nom n'est pas du texte") }
+}
+
+priv fn wider(x: u8) -> u8 { (std.num.min(x.to_u32(), 63) * 255 / 63).to_u8() }
+
+// What a user data chunk is about.
+priv enum About { Nothing, Whole, Of_layer { n: u64 }, Of_cel { layer: u64, frame: u64 }, Of_tags { next: u64 }, Of_slice { n: u64 }, Of_set { n: u64, next: u64 } }
+
+priv fn Cut.opened(mut c: Cut, n: u64, want: u64) -> Vec<u8> fails { BadPixel } {
+    if want > DOTS_MOST || want > c.left { fail broken("ses images sont trop grandes") }
+    c.left -= want
+    let data = c.some(n)?
+    let out = std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options { max_out: want + 1 }) catch { _ => fail broken("une image est abîmée") }
+    if out.len() != want { fail broken("une image a ${out.len()} octets et non $want") }
+    out
+}
+
+// The pixels of this depth, as four bytes each, and their numbers when they have one.
+priv fn Art.spread(a: Art, raw: Vec<u8>, depth: u64, ground: bool) -> (Vec<u8>, Vec<u8>) {
+    if depth == 8 { return (a.coloured(raw, ground), raw.clone()) }
+    if depth == 32 { return (raw.clone(), []) }
+    let out = Vec.with_capacity<u8>(raw.len() * 2)
+    for i in 0..raw.len() / 2 { let c = raw[i * 2]; out.push_bytes([c, c, c, raw[i * 2 + 1]]) }
+    (out, [])
+}
+
+pub fn is_ase(data: [u8]) -> bool { data.len() > 6 && data[4] == 0xe0 && data[5] == 0xa5 }
+
+pub fn read_ase(data: [u8]) -> Art fails { BadPixel } {
+    if data.len() < 128 || !is_ase(data) { fail broken("ce n'en est pas un") }
+    let c = Cut { data: data.to_vec(), at: 6, end: data.len(), left: DOTS_MOST * 4 }
+    let frames = c.u16()?
+    let a = Art.new(c.u16()?, c.u16()?)
+    let depth = c.u16()?
+    let flags = c.u32()?
+    let speed = c.u16()?
+    let _ = c.some(8)?
+    a.clear = c.u8()?.to_u8()
+    let _ = c.some(5)?
+    a.shape = (c.u8()?.to_u8(), c.u8()?.to_u8())
+    a.grid = (c.i16()?, c.i16()?, c.u16()?, c.u16()?)
+    if a.w == 0 || a.h == 0 || a.w > 8192 || a.h > 8192 { fail broken("${a.w} sur ${a.h} : de 1 à 8192 pixels de côté") }
+    if depth != 8 && depth != 16 && depth != 32 { fail broken("$depth bits par pixel") }
+    if depth == 16 { a.lose("gris sur 16 bits : lu en couleurs") }
+    a.indexed = depth == 8
+    c.at = 128
+    let new_palette = false
+    let about: About = .Nothing
+    // The numbers of an indexed cel become colours once the palette is whole.
+    for f in 0..frames {
+        let start = c.at
+        let size = c.u32()?
+        if c.u16()? != 0xf1fa { fail broken("l'image ${f + 1} n'est pas à sa place") }
+        let count = c.u16()?
+        let time = c.u16()?
+        let _ = c.some(2)?
+        let more = c.u32()?
+        if more != 0 { count = more }
+        if size < 16 || size > data.len() - start { fail broken("l'image ${f + 1} est coupée") }
+        a.times.push(if time > 0 { time } else if speed > 0 { speed } else { 100 })
+        for n in 0..a.layers.len() { a.layers[n].cels.push(.None) }
+        for _ in 0..count {
+            let from = c.at
+            c.end = start + size
+            let long = c.u32()?
+            let kind = c.u16()?
+            if long < 6 || long > start + size - from { fail broken("un morceau dépasse, à l'octet $from") }
+            c.end = from + long
+            a.chunk(mut c, kind, f, depth, flags, mut about, mut new_palette)?
+            c.at = from + long
+            c.end = data.len()
+        }
+        c.at = start + size
+    }
+    if a.times.is_empty() { fail broken("il n'a aucune image") }
+    for t in a.tags { if t.from > t.to || t.to >= frames { fail broken("l'étiquette ${t.name} sort des images") } }
+    for n in 0..a.layers.len() {
+        if a.layers[n].kind == .Tiles && a.layers[n].set >= a.sets.len() { fail broken("le calque ${a.layers[n].name} n'a pas de carreaux") }
+        if a.indexed { for f in 0..a.layers[n].cels.len() { if a.take_cel(n, f) is .Some(had) { let cel = had.clone(); cel.px = a.coloured(cel.dots, a.layers[n].ground); a.layers[n].cels[f] = .Some(move cel) } } }
+    }
+    if a.indexed { for n in 0..a.sets.len() { a.sets[n].px = a.coloured(a.sets[n].dots, false) } }
+    a
+}
+
+priv fn Art.chunk(mut a: Art, mut c: Cut, kind: u64, f: u64, depth: u64, flags: u64, mut about: About, mut new_palette: bool) fails { BadPixel } {
+    match kind {
+        0x0004 | 0x0011 => {
+            if new_palette { return }
+            let at = 0u64
+            for _ in 0..c.u16()? {
+                at += c.u8()?
+                let n = c.u8()?
+                for _ in 0..(if n == 0 { 256 } else { n }) {
+                    let t = Tone { r: c.u8()?.to_u8(), g: c.u8()?.to_u8(), b: c.u8()?.to_u8(), a: 255 }
+                    // The oldest files count from 0 to 63.
+                    if kind == 0x0011 { t = Tone { r: wider(t.r), g: wider(t.g), b: wider(t.b), a: 255 } }
+                    a.swatch(at, Swatch { name: "", tone: t })?
+                    at += 1
+                }
+            }
+            about = .Whole
+        },
+        0x2019 => {
+            if f > 0 && new_palette { a.lose("une palette qui change avec le temps : la dernière est gardée") }
+            new_palette = true
+            let size = c.u32()?
+            let (first, last) = (c.u32()?, c.u32()?)
+            let _ = c.some(8)?
+            if size > 65536 || last >= size || first > last { fail broken("sa palette") }
+            for n in first..last + 1 {
+                let named = c.u16()? & 1 == 1
+                let t = Tone { r: c.u8()?.to_u8(), g: c.u8()?.to_u8(), b: c.u8()?.to_u8(), a: c.u8()?.to_u8() }
+                a.swatch(n, Swatch { name: if named { c.text()? } else { "" }, tone: t })?
+            }
+            while a.palette.len() > size { let _ = a.palette.pop() catch { std.NotFound { .. } => break } }
+            about = .Whole
+        },
+        0x2004 => {
+            let bits = c.u16()?
+            let what = c.u16()?
+            if what > 2 { fail broken("un calque d'un genre inconnu ($what)") }
+            let l = layer_named("", match what { 1 => .Group, 2 => .Tiles, _ => .Paint }, c.u16()?)
+            let _ = c.some(4)?
+            l.mode = mode_of_ase(c.u16()?)
+            let opacity = c.u8()?.to_u8()
+            let _ = c.some(3)?
+            l.name = c.text()?
+            l.shown = bits & 1 == 1
+            l.locked = bits & 2 == 0
+            l.ground = bits & 8 == 8
+            l.model = bits & 64 == 64
+            if what == 2 { l.set = c.u32()? }
+            l.apart = what == 1 && flags & 2 == 2
+            if flags & 1 == 1 && what != 1 || l.apart { l.opacity = opacity } else if what == 1 { l.mode = .Normal }
+            for _ in 0..f + 1 { l.cels.push(.None) }
+            if l.level > (if a.layers.is_empty() { 0 } else { a.layers[a.layers.len() - 1].level + 1 }) { fail broken("le calque ${l.name} n'a pas de groupe") }
+            a.layers.push(move l)
+            about = .Of_layer { n: a.layers.len() - 1 }
+        },
+        0x2005 => a.cel_in(mut c, f, depth, mut about)?,
+        0x2006 => if about is .Of_cel { layer, frame } { if a.take_cel(layer, frame) is .Some(had) { let cel = had.clone(); cel.extra = c.some(c.end - c.at)?; a.layers[layer].cels[frame] = .Some(move cel) } },
+        0x2007 => if c.u16()? == 2 { a.lose("un profil de couleurs à lui : lu comme sRGB") },
+        0x2008 => if c.u32()? > 0 { a.lose("des liens vers d'autres fichiers") },
+        0x2016 => a.lose("une sélection enregistrée (ancien format)"),
+        0x2018 => {
+            let n = c.u16()?
+            let _ = c.some(8)?
+            about = .Of_tags { next: a.tags.len() }
+            for _ in 0..n {
+                let t = Tag { name: "", from: c.u16()?, to: c.u16()?, way: c.u8()?.to_u8(), repeat: c.u16()?, tone: Tone { r: 0, g: 0, b: 0, a: 255 }, note: Note.none() }
+                if t.way > 3 { t.way = 0 }
+                let _ = c.some(6)?
+                t.tone = Tone { r: c.u8()?.to_u8(), g: c.u8()?.to_u8(), b: c.u8()?.to_u8(), a: 255 }
+                let _ = c.u8()?
+                t.name = c.text()?
+                a.tags.push(move t)
+            }
+        },
+        0x2020 => a.note_in(mut c, mut about)?,
+        0x2022 => {
+            let n = c.u32()?
+            let bits = c.u32()?
+            let _ = c.u32()?
+            let s = Slice { name: c.text()?, nine: bits & 1 == 1, pivot: bits & 2 == 2, keys: [], note: Note.none() }
+            for _ in 0..n {
+                let k = Key { frame: c.u32()?, x: c.i32()?, y: c.i32()?, w: c.u32()?, h: c.u32()?, mx: 0, my: 0, mw: 0, mh: 0, px: 0, py: 0 }
+                if s.nine { k.mx = c.i32()?; k.my = c.i32()?; k.mw = c.u32()?; k.mh = c.u32()? }
+                if s.pivot { k.px = c.i32()?; k.py = c.i32()? }
+                s.keys.push(k)
+            }
+            a.slices.push(move s)
+            about = .Of_slice { n: a.slices.len() - 1 }
+        },
+        0x2023 => {
+            let id = c.u32()?
+            let bits = c.u32()?
+            let s = Tile_set { name: "", count: c.u32()?, w: c.u16()?, h: c.u16()?, px: [], dots: [], base: c.i16()?, flags: bits.to_u32(), note: Note.none(), notes: [] }
+            let _ = c.some(14)?
+            s.name = c.text()?
+            if s.w == 0 || s.h == 0 || s.w > 1024 || s.h > 1024 || s.count > 1048576 { fail broken("les carreaux ${s.name}") }
+            if bits & 1 == 1 { let _ = c.some(8)?; a.lose("des carreaux rangés dans un autre fichier") }
+            let size = s.w * s.h * s.count
+            if size > DOTS_MOST / 4 { fail broken("les carreaux ${s.name} sont trop grands") }
+            if bits & 2 == 2 {
+                let long = c.u32()?
+                let (px, dots) = a.spread(c.opened(long, size * depth / 8)?, depth, false)
+                s.px = move px
+                s.dots = move dots
+            } else { s.px = Vec.filled<u8>(size * 4, 0); if depth == 8 { s.dots = Vec.filled<u8>(size, a.clear) } }
+            if id != a.sets.len() { fail broken("les carreaux $id ne sont pas à leur place") }
+            a.sets.push(move s)
+            about = .Of_set { n: id, next: 0 }
+        },
+        _ => a.lose("un morceau inconnu (${kind})"),
+    }
+}
+
+priv fn Art.take_cel(mut a: Art, layer: u64, frame: u64) -> Option<Cel> { std.mem.replace(mut a.layers[layer].cels[frame], .None) }
+
+priv fn Art.swatch(mut a: Art, n: u64, s: Swatch) fails { BadPixel } {
+    if n > 65535 { fail broken("sa palette") }
+    while a.palette.len() <= n { a.palette.push(Swatch { name: "", tone: Tone { r: 0, g: 0, b: 0, a: 255 } }) }
+    a.palette[n] = Swatch { name: s.name.clone(), tone: s.tone }
+}
+
+priv fn Art.cel_in(mut a: Art, mut c: Cut, f: u64, depth: u64, mut about: About) fails { BadPixel } {
+    let n = c.u16()?
+    if n >= a.layers.len() { fail broken("une image du calque $n, qui n'existe pas") }
+    let cel = Cel { x: c.i16()?, y: c.i16()?, w: 0, h: 0, px: [], dots: [], squares: [], opacity: c.u8()?.to_u8(), z: 0, same: .None, note: Note.none(), extra: [] }
+    let what = c.u16()?
+    cel.z = c.i16()?
+    let _ = c.some(5)?
+    match what {
+        0 | 2 => {
+            cel.w = c.u16()?
+            cel.h = c.u16()?
+            let size = cel.w * cel.h * depth / 8
+            let raw = if what == 0 { c.some(size)? } else { { let n = c.end - c.at; c.opened(n, size)? } }
+            let (px, dots) = a.spread(raw, depth, a.layers[n].ground)
+            cel.px = move px
+            cel.dots = move dots
+        },
+        1 => { let to = c.u16()?; if to >= f { fail broken("une image liée à une suivante") }; cel.same = .Some(to) },
+        3 => {
+            cel.w = c.u16()?
+            cel.h = c.u16()?
+            let bits = c.u16()?
+            let masks = [c.u32()?, c.u32()?, c.u32()?, c.u32()?]
+            let _ = c.some(10)?
+            if bits != 8 && bits != 16 && bits != 32 { fail broken("des carreaux sur $bits bits") }
+            let raw = { let n = c.end - c.at; c.opened(n, cel.w * cel.h * bits / 8)? }
+            for i in 0..cel.w * cel.h {
+                let t = 0u64
+                for k in 0..bits / 8 { t += raw[i * bits / 8 + k].to_u64() << (k * 8).to_u32() }
+                // An empty square of the first versions.
+                if t == 0xffff_ffff { t = 0 }
+                cel.squares.push(Square { tile: (t & masks[0]).to_u32(), across: t & masks[1] != 0, down: t & masks[2] != 0, swap: t & masks[3] != 0 })
+            }
+        },
+        _ => fail broken("une image d'un genre inconnu ($what)"),
+    }
+    a.layers[n].cels[f] = .Some(move cel)
+    about = .Of_cel { layer: n, frame: f }
+}
+
+priv fn Art.note_in(mut a: Art, mut c: Cut, mut about: About) fails { BadPixel } {
+    let bits = c.u32()?
+    let note = Note.none()
+    if bits & 1 == 1 { note.text = c.text()? }
+    if bits & 2 == 2 { note.tone = .Some(Tone { r: c.u8()?.to_u8(), g: c.u8()?.to_u8(), b: c.u8()?.to_u8(), a: c.u8()?.to_u8() }) }
+    if bits & 4 == 4 { let n = c.u32()?; if n < 8 { fail broken("les propriétés d'une note") }; c.at -= 4; note.more = c.some(n)? }
+    match about {
+        .Nothing => {},
+        .Whole => { a.note = move note; about = .Nothing },
+        .Of_layer { n } => { a.layers[n].note = move note },
+        .Of_cel { layer, frame } => if a.take_cel(layer, frame) is .Some(had) { let cel = had.clone(); cel.note = move note; a.layers[layer].cels[frame] = .Some(move cel) },
+        .Of_slice { n } => { a.slices[n].note = move note },
+        .Of_tags { next } => if next < a.tags.len() { if note.tone is .Some(t) { a.tags[next].tone = t }; a.tags[next].note = move note; about = .Of_tags { next: next + 1 } },
+        // First the set itself, then each tile.
+        .Of_set { n, next } => { if next == 0 { a.sets[n].note = move note } else { a.sets[n].notes.push(move note) }; about = .Of_set { n, next: next + 1 } },
+    }
+}
