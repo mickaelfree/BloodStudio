@@ -59,7 +59,7 @@ render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-de
 | `union.blood` | La forme d'une union, lue dans le jeu (`CSGMDL` 2 à 6, `SolidMesh`). |
 | `screens.blood` | Où va l'image d'un `SurfaceGui` ou d'un `BillboardGui`. |
 | `stuff.blood` | Les images des 38 matières de Roblox qui ne sont pas lisses, calculées ici. |
-| `easel.blood`, `emoji.blood` | L'image d'un écran : cadres, textes, images. Lit le paquet de `panels.Sheet.picture`. Copie de `studio/film/screen.blood`, pour tous les programmes. |
+| `easel.blood`, `emoji.blood` | L'image d'un écran : cadres, textes, images. Lit le paquet de `panels.Sheet.picture`. Un changement dans `studio/panels/paint.h` vient ici. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
 | `cli/` | Le programme `render`, dans son propre paquet : `render` seul est une bibliothèque. |
 | `gl.blood` | Les appels de dessin, et qui y répond : la carte ou le processeur. |
