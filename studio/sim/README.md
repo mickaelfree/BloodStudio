@@ -255,7 +255,9 @@ Sur 987 parties écrites avant (jeux, kits et leurs épreuves), 20 changent, et 
 | `ennemis/FouleLoin`, `manches/Last` | un compte ou une ligne d'écran, décalés d'une image |
 | `attaques` (3), `boss` (3), `obby/Tower`, `manches/Cheat` | elles comptaient sur un corps qui flotte : un sol, un mur ou le mot `fly` ont été ajoutés |
 
-**Supposé**, aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
+Les pages citées dans cette partie sont celles où la règle est écrite ; le site de Roblox était fermé à la machine qui a fait ce travail : elles n'ont pas été relues mot à mot, et rien n'a été comparé avec le vrai Roblox.
+
+**Supposé**, à notre connaissance aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
 
 **Pas encore** : dans la fenêtre, le personnage que le joueur conduit n'est ni lancé ni assis, car c'est elle qui le déplace. Un siège posé sur une pièce libre la fige tant qu'on est assis. `VehicleSeat` ne roule pas. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
 
