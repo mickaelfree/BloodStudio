@@ -5,6 +5,8 @@ bash tools/build-tools.sh replay render_cli clip      # render_cli pour les imag
 
 studio replay JEU PARTIE                              # enregistre play/PARTIE.play et fait la page
 studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image : joue jusque-là, sans rien garder
+studio replay JEU PARTIE --at 12.5 --sees Coffre,Mia  # chaque chose : vue, cachée par quoi, ou hors du cadre
+studio replay JEU PARTIE --planche [N]                # la partie en une image, N instants ; avec --change ou --with : avant et après
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
 studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
@@ -62,6 +64,9 @@ La partie garde la caméra de chaque joueur, chaque son et le chemin de chaque c
 - **Comparer** : « Ana · caméra, au plus 0 studs et 39.56° d'écart, à 13.2 s », et le premier son qui n'est pas le même. Chaque moitié de l'image est vue par l'œil de sa version.
 - **Un monde dessiné par un script** (`studio niveau`) se voit, avec sa caméra.
 
+- **`--sees NOM,NOM`** dessine la chose seule, puis compte ses points dans l'image entière : `vue à 40 %, derrière Carte/Mur`, `cachée, derrière Arena/Earth`, `hors du cadre, à gauche`, `mais minuscule : 12 points`. Un nom porté par plusieurs choses les dit toutes, 24 au plus. Ce que les boutons de l'écran recouvrent n'est pas compté.
+- **`--planche`** avec un changement choisit les instants où les deux versions diffèrent, les plus importants d'abord, et écrit au-dessus ce qui a changé.
+
 Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` de DernierPhare 29,1 puis 29,5 s ; moins de 1 ko par partie quand la caméra ne bouge pas. Un enregistrement d'avant se relit, sans ces lignes.
 
 ## La page
@@ -82,6 +87,7 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 | `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
 | `reduce.blood` | la plus courte partie |
 | `picture.blood`, `page.blood` | images et films ; pages |
+| `sight.blood`, `board.blood` | ce qu'on voit d'une chose ; les planches |
 
 - Les actions ont lieu aux mêmes instants que dans `studio play` : mêmes contrôles, mêmes réponses.
 - **Un `.replay` est du texte**, une ligne par fait : `entree` (la partie), `graine`, `reponse` (sauvegarde, règles du pays, passes : ce que le simulateur a répondu), `objet`, `set same gone back bye` (les changements), `photo` toutes les 5 s, `action`, `console`, `controle`, `eye sound loud hush mute` (voir `docs/PLAY.md`), et `vue`, les lignes de la fenêtre. `same` : le joueur voit de nouveau comme le serveur.
@@ -96,7 +102,7 @@ Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 0
 - La caméra de Roblox n'existe pas pour les scripts : `CurrentCamera.CFrame` y reste au centre tant qu'aucun script ne l'a posée. Ce qu'un script accroche à la caméra (l'arme en main du kit `tir`) n'est donc pas à sa place dans l'image.
 - `PlayOnRemove` n'est pas entendu, et la durée d'un son n'est pas connue : deux secondes.
 - Une partie est simulée, avec les limites de `studio/sim/README.md`.
-- L'écran d'une image est celui du premier joueur : la fenêtre ne donne que lui. `--who` d'un autre fait l'image sans écran.
+- L'écran d'une image est celui du premier joueur : la fenêtre ne donne que lui. `--who` d'un autre fait l'image sans écran, et sans ce que ses scripts ont créé pour lui seul.
 - Les images d'un écran ne sont pas dessinées (leur place, en gris), ni les `BillboardGui` et `SurfaceGui`.
 - Des membres d'un personnage, seuls sa place, sa vie et ses outils sont gardés.
 - Un `ObjectValue` qui montre un objet caché à un joueur n'est vu qu'à la photo suivante.
