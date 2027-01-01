@@ -138,7 +138,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio texture --list` | liste les matières prêtes et leurs réglages | rien |
 | `build/studio texture pierre JEU/build/textures` | fait une matière sans couture : pierre, planches, herbe… en quatre images | écrit build/textures |
-| `build/studio texture graphe JEU/textures/mur.graphe --neuf enduit --do 'regler taloche finesse 7'` | montre et change les nœuds d'une matière : ajouter, relier, couper, régler, ranger ; --write l'écrit | rien sans --write |
+| `build/studio texture graphe JEU/textures/mur.graphe --neuf enduit --do "regler taloche finesse 7"` | montre et change les nœuds d'une matière : ajouter, relier, couper, régler, ranger ; --write l'écrit | rien sans --write |
 | `build/studio texture graphe --sortes fissures` | cherche une sorte de nœud par son nom ou par ce qu'elle fait | rien |
 | `build/studio texture --sol JEU/build/sol foret-sousbois` | montre un grand sol dans une matière, et si la répétition se voit | écrit le dossier donné |
 | `build/studio pixel recettes` | liste les dessins en pixels tout prêts | rien |
