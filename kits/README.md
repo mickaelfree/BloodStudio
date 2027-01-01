@@ -8,7 +8,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | Kit | Ce qu'il fait |
 | --- | --- |
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
-| `monnaie` | gagner, dépenser, afficher, classer |
+| `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` |
 | `quotidien` | un cadeau par jour |
@@ -17,10 +17,15 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, frappent et rapportent ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
 | `vagues` | des vagues de plus en plus fortes sur le bloc `Arene`, un boss, et la meilleure vague de chaque joueur |
+| `classement` | les meilleurs de tous les serveurs, du jour, de la semaine et de toujours, pour une monnaie ou un record (`vagues`, `course`, `obby`, ou un script) ; ma place, même loin ; un bloc `Classement_ID` est le panneau, `Marche_ID_1` à `Marche_ID_3` le podium |
 | `manches` | des jeux en manches : salon, vote, départ commun, cinq règles prêtes (survivre, trouver le caché, dernier debout, lave, patate chaude), spectateurs, podium et gains ; un bloc `Salon`, et `Manche_ID` par carte |
 | `tours` | une défense de tours : chemin `Chemin_N` et places `Socle_N` lus sur la carte, tours à améliorer par deux branches et à revendre, vagues annoncées, base à défendre, seul ou à plusieurs |
 | `clients` | des personnes entrent, font la queue et demandent ; on prend, on transforme, on assemble, on sert ; restaurant, hôpital, garage, magasin ou salon ; blocs `Poste_ID`, `Comptoir`, `File_Clients`, `Entree_Clients` |
 | `maison` | une maison par joueur : meubles à acheter, poser sur une grille, tourner, déplacer, ranger, vendre ; gardés ; un ami visite, et n'aide que si on l'y autorise ; un bloc `Maison_N` par terrain, `Entree_N` où l'on arrive |
+| `heros` | douze tenues à choisir, gardées et vérifiées par le serveur ; visages qui changent et clignent ; marchands par un bloc `Heros_NOM` ; six créatures pour `pets` et `ennemis` ; `studio perso` en fait d'autres |
+| `tir` | un jeu de tir dans une arène : cinq armes, première ou troisième personne, chacun pour soi, deux équipes ou une zone à tenir, adversaires quand on est seul ; blocs `Tir_Depart`, `Tir_Zone`, `Tir_Repere`, `Tir_Entree` |
+| `arbre` | un arbre d'améliorations pour une longue progression : branches, liens, niveaux, choix qui se ferment l'un l'autre ; trois arbres prêts (`recolte`, `combat`, `course`) ; `Arbre.add(nom, fonction)` pour un effet à soi |
+| `cinematique` | des scènes pour un seul joueur : le boss des vagues arrive, la première visite commence (blocs `Vue_1`, `Vue_2`) ; caméra toujours rendue, joueur protégé, les autres jouent ; `zones` s'en sert |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
@@ -64,6 +69,7 @@ pub fn main() {
 
 ## Limites
 
+- `classement` : un joueur est écrit une fois par minute au plus, et chaque classement a trois listes : compter trois minutes par classement avant que les autres serveurs voient tout. Un serveur qui s'arrête écrit tout d'un coup. Roblox ne donne que 5 lectures de liste par minute, plus 2 par joueur : peu de classements se lisent plus souvent. Au-delà de `Deep` places, le joueur lit « 300+ ». Jours et semaines changent à minuit UTC. Une monnaie compte ce qui est gagné depuis l'ajout du kit. `Classement.forget(numéro, jours)` retire un joueur qui le demande.
 - `sauvegarde` écrit dans ses propres entrées. Elle ne lit pas l'ancienne sauvegarde d'un jeu existant.
 - `sauvegarde` ne peut pas garder ce qui suit la dernière écriture d'un serveur arrêté net (`AutosaveSeconds` au plus), ni une visite commencée pendant une panne du DataStore : un bandeau le dit au joueur. Après un arrêt net, le joueur attend `LoadSeconds`, puis reprend sa dernière sauvegarde. Un joueur parti pendant une panne est réessayé pendant `LockSeconds`.
 - `monnaie` : `Monnaie.give(player, 10, (), true)` est de l'argent déplacé (échange, remise à zéro), pas gagné. `Monnaie.on_gain({ player, more, name => … })` est appelé après chaque somme vraiment gagnée. Si une autre monnaie devient la première, chacune garde son solde, à condition que le joueur soit venu une fois avec cette version du kit.

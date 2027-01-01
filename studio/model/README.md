@@ -8,7 +8,7 @@ studio-model build/pistol Pistolet --view 28,-20 --size 1600x1066 -o big.png
 studio-model build/chest Coffre --open -70                      turns the other objects around their pivot
 ```
 
-It reads only these files, and needs no Roblox number. `bash tests/studio_models.sh` builds and draws all the models of `examples/models`.
+It reads only these files, and needs no Roblox number. `build/studio proof models` builds and draws all the models of `examples/models`.
 
 ## A vehicle
 
@@ -67,7 +67,7 @@ This comes from the list of properties of Roblox, not from a trial in Roblox. A 
 
 ## Proofs
 
-`bash tests/studio_models.sh` builds and draws all the models, then runs the tests of this folder on the tank: another wheel leaves the other pieces, every pivot and the outline as they were once the place is read again; one body in three matters keeps its shape; in the simulator the turret aims, the gun recoils, the wheels turn, and at each step every piece is on its joint.
+`build/studio proof models` builds and draws all the models, then runs the tests of this folder on the tank: another wheel leaves the other pieces, every pivot and the outline as they were once the place is read again; one body in three matters keeps its shape; in the simulator the turret aims, the gun recoils, the wheels turn, and at each step every piece is on its joint.
 
 `blood test model_view -k elsewhere -k norm` (`gltf_tests.blood`): a car of five objects and three matters that no program of ours wrote, with a mirrored wheel and one placed by a matrix. Read and written by `sculta`, the second reader finds it the same; put in a place, imported as a game, built and opened again, its files and its drawing are the same bytes; with one wheel changed, the other pieces and every pivot stay.
 

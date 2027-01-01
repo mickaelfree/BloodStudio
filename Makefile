@@ -56,27 +56,18 @@ check: fetch
 
 test: game-tools art check
 	"$(BUILD)/studio" proof --all --strict
-	bash tests/studio_roblox.sh
 	cd kits/tests/ressenti/epreuve && blood check && blood lint && blood test --timeout 90
 	cd tests/pieges/epreuve && blood test
 	cd tests/pieges-deux/epreuve && blood test
 	cd docs/epreuve && blood check && blood lint && blood test --timeout 300
 	bash tests/studio_sons.sh
-	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh
 	bash tests/studio_robot.sh
 	bash tests/studio_styles.sh
-	bash tests/studio_find.sh
 	bash tests/studio_attaques.sh
 	bash tests/studio_anim.sh
-	bash tests/studio_models.sh
-	bash tests/studio_assets.sh
 	bash tests/studio_render.sh
 	bash tests/studio_film.sh
-	bash tests/convert/run.sh
-	bash studio/rbxlx/verify.sh
-	bash tests/sim/run.sh
-	bash tests/roblox/run.sh "$(BUILD)/studio"
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) studio/xml_stats/verify.py "$(BIN)"
 	$(PYTHON) studio/inspect/check_cli.py "$(BIN)" $(if $(FIXTURES),"$(FIXTURES)")
@@ -120,14 +111,8 @@ game-tools: studio sculta photo art
 	@test -x "$(BUILD)/bloodstudio-luau" || $(MAKE) luau
 
 smoke: game-tools tools
-	"$(BUILD)/studio" proof recipe smoke kits context convert --strict
-	bash tests/studio_roblox.sh
-	bash tests/studio_assets.sh
+	"$(BUILD)/studio" proof recipe smoke kits context convert roblox assets bench graft sim places --strict
 	bash tests/studio_render.sh
-	bash tests/convert/run.sh
-	bash studio/rbxlx/verify.sh
-	bash tests/sim/run.sh
-	bash tests/roblox/run.sh "$(BUILD)/studio"
 
 # Put each known fault back in a copy of the studio: every one must be seen.
 .PHONY: proof-faults

@@ -1,6 +1,6 @@
 # L'épreuve des jeux existants
 
-`build/studio proof places` (ou l'ancien `bash tests/roblox/run.sh`) prouve qu'un jeu Roblox existant ne perd rien sur le chemin décrit dans `docs/ROBLOX.md`. Moins de deux minutes, sans jamais contacter Roblox. Tout échec, même un scénario impossible à lancer, donne un code différent de 0.
+`build/studio proof places` prouve qu'un jeu Roblox existant ne perd rien sur le chemin décrit dans `docs/ROBLOX.md`. Moins de deux minutes, sans jamais contacter Roblox. Tout échec, même un scénario impossible à lancer, donne un code différent de 0.
 
 | Fichier | Rôle |
 | --- | --- |

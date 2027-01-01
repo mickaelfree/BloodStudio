@@ -68,4 +68,4 @@ Dans une phrase, un mot rare compte plus qu'un mot qui est partout, comme `joueu
 
 `--images DIR` demande un dossier neuf ou une page déjà faite par cette commande. Un thème et une carte sont vus de haut, dessinés par `studio film`. Un kit sans écran montre sa carte, sinon la première chose qu'il apporte ; `langues`, `mesures` et `vehicule` n'ont rien à dessiner, et la page le dit.
 
-Essai : `blood test find` et `bash tests/studio_find.sh [DOSSIER]`, environ 45 secondes. `DOSSIER` reçoit les pages d'images.
+Essai : `blood test find` et `build/studio proof find`.
