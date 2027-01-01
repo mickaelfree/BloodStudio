@@ -30,6 +30,8 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 | `if !datta` | « datta » n'est déclaré nulle part : data ? Une fois par nom, avec les autres lignes |
 | un nom lu avant sa ligne, ou hors de son bloc ; un module sans `require` | la ligne où il est fait, et quoi faire |
 | `Monnaie.takee(…)`, `Rules.wonn(…)` | la fonction la plus proche |
+| `player.leaderstat`, `character.HumanoidRootpart`, `p:WaitForChild("Playergui")` | le nom que Roblox attend à la lettre ; rien n'est dit si le jeu appelle lui-même quelque chose ainsi (`awaited.blood`) |
+| un dossier nommé `Leaderstats`, `GetAttribute("Monney")` quand le jeu n'écrit que `Money` | `piège` : rien ne s'arrête, et rien ne se voit |
 | `recipe.Prise`, où `recipe` sort d'une liste `Recettes` | le champ le plus proche. `piège` si rien ne s'arrête là |
 | `Sauvegarde.get(player)` | la valeur qui manque, quand la fonction ne peut rien faire sans. `piège` quand seuls l'exemple écrit en tête du module et tous les autres appels le disent |
 | `Monnaie.take(recipe.Price, player)` | les valeurs remises dans l'ordre |
