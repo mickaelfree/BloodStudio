@@ -9,7 +9,7 @@ studio dialogue JEU --arbre [Mia]  dessine les dialogues
 studio dialogue X.yarn             un seul fichier, sans jeu ; .dialogue aussi
 ```
 
-Un bloc `Parler_Mia` dans une carte ouvre `dialogues/Mia.dialogue`. Un marchand `Heros_Mia` du kit `heros` aussi.
+Ensuite `studio build`, `check`, `play` et `make` refont tout seuls les dialogues changés ; un défaut grave les arrête, avec sa ligne. Un bloc `Parler_Mia` dans une carte ouvre `dialogues/Mia.dialogue`. Un marchand `Heros_Mia` du kit `heros` aussi.
 
 ```
 Mia (joie) : Bonjour {joueur} !
@@ -128,4 +128,3 @@ Laissés de côté : voix enregistrées, appels de fonctions depuis une répliqu
 | `arbre.blood` `pas.blood` | l'arbre et son dessin ; la suite de pas que le jeu suit |
 | `jouer.blood` `controle.blood` `jeu.blood` `lettres.blood` | tous les chemins, les noms, ce que le jeu a, la largeur des textes |
 | `ecrire.blood` `main.blood` | les scripts du jeu, la commande |
-| `correctifs/` | ce qui va dans des dossiers tenus par d'autres |
