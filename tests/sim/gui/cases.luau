@@ -684,6 +684,43 @@ function cases.clicks()
 	ok(__gui_click("Ana", 1000000000 + field[1].born * 4) and field:IsFocused(), "focus")
 end
 
+function cases.pointer()
+	local s = screen()
+	local said = {}
+	local box = new("Frame", { Name = "box", Size = px(200, 100), Position = px(10, 100), ClipsDescendants = true }, s)
+	local button = new("TextButton", { Name = "button", Size = px(300, 40), Position = px(20, 0) }, box)
+	for _, item in { box, button } do
+		for _, key in { "MouseEnter", "MouseLeave" } do
+			item[key]:Connect(function(x, y) table.insert(said, item.Name .. string.sub(key, 6) .. x .. "," .. y) end)
+		end
+	end
+	local function heard(text, why)
+		ok(table.concat(said, " ") == text, why .. ": " .. table.concat(said, " "))
+		table.clear(said)
+	end
+	pull()
+	__gui_over(20, 120)
+	heard("boxEnter20,62", "beside the button")
+	__gui_over(40, 120)
+	heard("buttonEnter40,62", "the button, still in the box")
+	__gui_over(41, 120)
+	heard("", "nothing new")
+	__gui_over(250, 120)
+	heard("boxLeave250,62 buttonLeave250,62", "what is cut is not there")
+	__gui_over(40, 160)
+	heard("boxEnter40,102", "under the button")
+	button.Position = px(20, 40)
+	pull()
+	__gui_still()
+	heard("buttonEnter40,102", "the button comes under the pointer")
+	button.Visible = false
+	pull()
+	__gui_still()
+	heard("buttonLeave40,102", "and is hidden")
+	__gui_over()
+	heard("boxLeave0,0", "out of the window")
+end
+
 function cases.sizes()
 	local s = screen()
 	local a = new("Frame", { Name = "a", Size = UDim2.new(1, 0, 1, 0) }, s)

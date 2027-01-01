@@ -27,7 +27,7 @@ StarterPack… sont alors lus aussi, et cachés jusqu'à ce qu'un script les cop
 | `again` | Relire les fichiers qui manquaient. |
 | `draw NUMÉRO CASE W H X Y Z LACET TANGAGE CHAMP SECONDES [POINTS]` | Dessiner dans la case 0 ou 1. Angles en degrés. POINTS : points de l'image pour un point de la fenêtre. |
 | `board unboard bsize bgui bgone …` | Les `BillboardGui` et `SurfaceGui` d'une partie, comme le jeu les dit. |
-| `mark effect burst look weather …` | Comme dans `docs/PLAY.md`. Une pièce `fK` est la `figure` K : la fenêtre remplace ainsi `@NOM`. |
+| `mark fx emit clear look …` | Comme dans `docs/PLAY.md`. Une pièce `fK` est la `figure` K : la fenêtre remplace ainsi `@NOM`. |
 | `press N X Y` | Quel bouton d'un de ces écrans est là ? X et Y vont de 0 à 1 dans la dernière image. |
 | `point X Y` | Quel bouton et quelle liste d'un de ces écrans sont sous le pointeur ? |
 | `pointer ELEMENT` | Montrer le bouton qu'un clic atteindrait ; 0 : aucun. |
