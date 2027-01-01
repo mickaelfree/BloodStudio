@@ -83,7 +83,7 @@ Le même plan de 15 s (`exemples/CoinRush.film`, 450 images), par l'ancien chemi
 | 1920 x 1080 : taille | 8,6 Mo | 14,7 Mo |
 | 1920 x 1080 : prises, puis montage | 73 s, 26 s | 97 s, 39 s |
 | `--rapide` : taille, temps en tout | 3,5 Mo, 15 s | 3,6 Mo, 27 s |
-| son, demandé à 1,5 s | | à 1 instant de sa place, sur 48 000 par seconde |
+| son, demandé à 1 s | | à 1 instant de sa place, sur 48 000 par seconde |
 
 ## Limites
 
