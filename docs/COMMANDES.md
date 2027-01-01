@@ -186,6 +186,10 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio texture --sol JEU/build/sol foret-sousbois` | montre un grand sol dans une matière, et si la répétition se voit | écrit le dossier donné |
 | `build/studio pixel recettes` | liste les dessins en pixels tout prêts | rien |
 | `build/studio pixel JEU IconeEpee` | dessine en pixel art la fiche pixels/IconeEpee.pixel. D'abord : `build/studio find pixel IconeEpee --add JEU` | écrit build/pixels ; avec code ou freeze, aussi dans le jeu |
+| `build/studio pixel peint JEU IconeEpee icone "trait 2 2 6 6 or4"` | ajoute un geste à un dessin en pixels ; pixel gestes les liste, annule reprend le dernier. D'abord : `build/studio find pixel IconeEpee --add JEU` | écrit pixels/NOM.pixel et build/pixels |
+| `build/studio pixel photo JEU Phare docs/guide/jeu.png --taille 48 48` | fait un vrai dessin en pixels d'une photo, d'un rendu ou d'un faux pixel art | écrit pixels/NOM.pixel |
+| `build/studio pixel compare docs/epreuve/essais-creation/masque.png docs/epreuve/essais-creation/fond.png` | dit ce qui manque à un dessin à côté de son modèle : silhouette, valeurs, couleurs, vides | rien |
+| `build/studio pixel convertit docs/epreuve/essais-creation/fond.png JEU/pixels/fond.aseprite` | passe un dessin d'Aseprite à Pixelorama ou en image, avec ses calques | écrit le fichier donné |
 | `build/studio vfx JEU lame` | montre une attaque du jeu, moment par moment. D'abord : `build/studio add JEU attaques` | écrit build/vfx |
 | `build/studio vfx JEU fiche tempete.fiche --write` | crée une attaque en quelques mots : feu, foudre, glace…. D'abord : `build/studio add JEU attaques` | avec write, change les réglages des attaques |
 | `build/studio effets etapes studio/effets/fiches/soin.effet JEU/build/soin` | montre un grand effet, construit couche par couche | écrit le dossier donné |
