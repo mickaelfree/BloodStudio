@@ -31,7 +31,7 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 | VM Luau en C++ (`bloodstudio-luau`) | jouer plus vite, et témoin | `bloodstudio-vm`, en Blood, prend sa place partout quand elle n'est pas construite, sauf dans l'ancienne fenêtre ; `studio desk` la prend toujours en premier |
 | curl | recevoir et envoyer un jeu | `STUDIO_HTTPS=build/bloodstudio-https` prend le client en Blood ; ses auteurs le disent jeune et non audité : au propriétaire de choisir |
 | git | `studio sync` et `studio share` | `STUDIO_GIT=blood`, ou git absent, prend `bloodstudio-git` ; au propriétaire de choisir le défaut |
-| Node (`agents/`) | ancien serveur ; `studio mcp` est en Blood | à retirer une fois les outils restants repris |
+| Node (`agents/`) | ancien serveur ; 35 de ses 40 outils sont prouvés en Blood (`studio/mcp/README.md`) | à retirer après `rojo-blood` |
 | GTK, pango, cairo et une couche C (`studio/native`) | l'ancienne fenêtre | `studio desk` fait la scène, les réglages, l'historique, jouer soi-même, les scripts, les outils ajoutés et l'envoi ; restent deux joueurs, ajouter un bloc, convertir, recevoir un jeu, compte et avatar (`studio/desk/README.md`) |
 | shell et Python (`tests/`, `tools/`) | construction et témoins | `studio proof` a repris la recette, les kits et les jeux ; le reste suit |
 
@@ -41,14 +41,34 @@ La mission complète du propriétaire est dans [MISSION.md](MISSION.md) : tout e
 
 Outils venus d'ailleurs : Sculta (3D) est porté pour ce qui sert à un jeu, le reste vise l'industrie. Rustudio est repris en partie. Bloodshot (vidéo) est déjà en Blood : passer à la dernière version et le brancher. Détail : [UPSTREAM.md](UPSTREAM.md).
 
-Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux : [attaques](https://youtu.be/3wlUvGJna6E), [sons](https://youtu.be/bQbF7-7r-ns), [écrans](https://youtu.be/H3BVzXLjwPw), [animations](https://youtu.be/ELTRgqyuwe4), [3D](https://youtu.be/Q7XLUqsApeQ). Quatre autres, pas encore regardées, `www.youtube.com` étant fermé : [1](https://youtu.be/uFrN-IBMdaI), [2](https://youtu.be/XfoDWyIJSjY), [3](https://youtu.be/Uf1xrMPnOZ0), [4](https://youtu.be/DEuUyQ3rCmY).
+Vidéos envoyées par le propriétaire ; il veut le même résultat, ou mieux. YouTube refuse la lecture aux machines : seuls les titres, les vignettes et trois images de chacune ont été vus, et rien n'en est gardé ici.
+
+| Sujet | Ce que les images montrent | Tâche |
+| --- | --- | --- |
+| [attaques](https://youtu.be/3wlUvGJna6E) | décor éteint et une seule couleur vive, éclats de pierre à facettes, orbe à coque noire déchirée, gros plan avant le coup | `attaques-mieux` |
+| [sons](https://youtu.be/bQbF7-7r-ns) | armes, explosion, magie, étape par étape ; un son donné sert d'exemple à imiter | `sons-riches` |
+| [invocation](https://youtu.be/H3BVzXLjwPw) | un croquis au crayon devient un écran fini ; cartes, puis révélation en plein écran | `ecrans-beaux` |
+| [boutique](https://youtu.be/uFrN-IBMdaI) | la forme du cadre raconte le jeu, une famille d'icônes par jeu | `ecrans-beaux` |
+| [animations](https://youtu.be/ELTRgqyuwe4) | un squelette complet d'abord, puis le corps à blocs | `corps-vivant` |
+| [cartes](https://youtu.be/XfoDWyIJSjY) | trois plans, une planche d'éléments, l'assemblage ; un repère géant ; une seule palette | `monde-vivant` |
+| [modèles](https://youtu.be/Q7XLUqsApeQ) | formes trapues, larges biseaux, un seul accent ; mesurer le dessin avant de modeler | `catalogue-libre` |
+| [personnages](https://youtu.be/DEuUyQ3rCmY) | vêtements modelés un par un, cheveux en grosses mèches, armure | `heros` |
+| [un mouvement, tous les corps](https://youtu.be/Q3OczJ2nV-A) | le même geste sur trois corps ; un contrôleur relit chaque pose (pieds dans le sol, geste sans élan) | `corps-vivant` |
+| [arène aquarelle](https://youtu.be/uwIY2SN4zoI) | cour à arcades, matières peintes, sable rosé et bleu-vert, explosion dessinée, jeu de tir | `monde-vivant`, `matieres-riches`, `kit-tir` |
+| [famille de modèles](https://youtu.be/BexQk5nifms) | une scène dessinée fixe la palette, chaque modèle en sort ; le visage est une image qui cligne | `heros` |
+| [armes en série](https://youtu.be/FA_d0M3-Onw) | des images de face deviennent des centaines d'armes 3D rangées par familles | `armurerie` |
+| [poses triées](https://youtu.be/k4PxHIhvAz8) | gauche et droite en deux couleurs, la moitié des poses barrées (copies, mauvais bras), pas de coude sur six blocs : l'épaule se décale | `corps-vivant` |
+| [guide complet](https://youtu.be/1ooI4ouMFbs) | des étapes de l'idée à la publication, règles ouvertes au bon moment, publier sans risque, niveaux graphiques | `jeu-pret`, `docs-justes`, `memoire-jeu` |
+| [effets reportés](https://youtu.be/PCqbjtha_6o) | un effet de grand moteur refait dans Roblox, comparé côte à côte, couche par couche | `effets-importes`, `attaques-mieux` |
+| [effets spéciaux](https://youtu.be/8SPHFJUQk1s) | rayon à cœur mince et filaments, explosion en couches (sol fendu, tige, champignon de suie), tornade de rubans | `attaques-mieux`, `effets-importes` |
+| [notes reliées](https://youtu.be/Uf1xrMPnOZ0) | la mémoire du projet, avec une expérience qui compare | `memoire-jeu` |
 
 Défauts connus :
 
 - L'archive à copier se fait par `studio pack make` ([INSTALLER.md](INSTALLER.md)) ; `tools/package_linux.py` reste pour la fenêtre.
 - Un jeu reçu en XML est rendu en XML. Avec des ajouts Blood (`code/`, `maps/`…), il n'est rendu qu'en RBXL. Ce qui est encore refusé : [COMPATIBILITE.md](COMPATIBILITE.md).
 - Relecture du 1er janvier : soixante défauts confirmés dans les kits, la fiche, le robot et la note, et les outils. Corrigés, chacun avec son essai ; ce qui reste est écrit dans les « Limites » de chaque README.
-- Le robot, mesuré le 1er janvier sur des jeux qu'il n'a jamais vus : premier examen (`tests/pieges`), 6 défauts sur 15 et 5 jeux sains sur 20 accusés à tort ; second (`tests/pieges-deux`), 3 sur 20 et 7 sur 30. Sur ses propres jeux, 53 sur 53 : ce nombre-là ne dit rien. `robot-curieux` s'en occupe. Qui corrige ne lit pas les réponses.
+- Le robot, mesuré le 1er janvier sur des jeux qu'il n'a jamais vus, après `robot-curieux` : les deux examens (`tests/pieges`, `tests/pieges-deux`) donnent 11 défauts trouvés sur 35 (9 avant) et 11 jeux sains sur 50 accusés à tort (12 avant) ; quatre lots écrits par d'autres agents, 9 sur 40 (8 avant) et 15 sur 64 (31 avant). Il connaît ses exemples, pas le métier : un rapport vide ne veut pas dire un jeu sain. Ajouter des règles une par une rapporte peu ; la suite est que le jeu écrive ses promesses (`promesses`). Qui corrige ne lit pas les réponses. Détail : `studio/robot/README.md`.
 - Essai des petits modèles, 1er janvier : sept jeux à 90 ou 91 sur 100, moins de 10 000 tokens chacun, aucun code. Une idée imprévue garde pourtant la mine et ses rochers sous d'autres noms, et la note ne le voit pas (`swarm/essais/README.md`, tâche `idee-comprise`).
 - `studio proof h0` fait des liens durs des programmes de `build/` : ne pas lancer `node --test` en même temps, l'atelier photo refuse un fichier à plusieurs liens.
 - La fusion automatique attend le déblocage de la facturation GitHub.
