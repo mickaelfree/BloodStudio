@@ -65,7 +65,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | `tests/judge/bon` | 100 | 80 | score perdu au retour, 13 aspects ; 11 pas mesurés |
 | MineRush | 32 | 34 | les mêmes défauts, d'autres prix |
 
-Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une fois à corriger les fausses alertes de la visite et des verbes : ce ne sont donc plus des jeux inconnus. Résultat : 33 notes différentes au lieu de 23. Le plus haut a 78. Aucun n'est accusé de reconnaître l'examen. Dix perdent des points de but ; sept disent un décor ou un accueil et rien à faire, trois n'ont aucun texte.
+Les 85 petits jeux des deux examens du robot (`tests/pieges*`) ont servi une fois à corriger les fausses alertes de la visite et des verbes : ce ne sont donc plus des jeux inconnus. Résultat : 31 notes différentes au lieu de 24. Le plus haut a 78. Aucun n'est accusé de reconnaître l'examen. Dix perdent des points de but ; sept disent un décor ou un accueil et rien à faire, trois n'ont aucun texte.
 
 `next` sur RoyaumeMine donne `studio balance … --write && studio game …` : 87 → 91, et le contenu dure plus longtemps. Le barème 1 ne bougeait pas.
 
