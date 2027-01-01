@@ -135,7 +135,7 @@ Onze points, chacun avec une épreuve qui échouait avant.
 | --- | --- | --- |
 | 1 | `studio aide` répond, avec ou sans phrase ; `studio` seul dit quoi faire dans ce dossier | `mcp` : `what studio aide gives…`, `studio alone follows the folder…`, qui n'évitent plus la panne |
 | 4 | Ctrl A prend toute la case : le texte se colore, la touche suivante le remplace | `desk/newcomer_tests.blood` : `Ctrl A in a box…` |
-| 5 | vingt premiers mots mènent à une page ; une phrase aussi ; « lag » ne trouve plus « réglages ». « Ce qui rame sur un téléphone » n'a pas de page : la commande est nommée | `the first words that someone tries…` |
+| 5 | vingt premiers mots mènent à une page ; une phrase aussi ; « lag » ne trouve plus « réglages ». « téléphone », « rame », « lag » ouvrent « Lenteurs au téléphone », la page qu'un autre agent a faite depuis | `the first words that someone tries…` |
 | 6 | `Erreur · DonneOr, ligne 7 : attempt to call a nil value`, plié s'il est long | `the Console says the script…` |
 | 7 | `check --help` donne ses lignes ; `check` seul dit qu'il manque un mot ; `gaem` : « Peut-être : studio game » | `forge` : `each command gives its own lines…` |
 | 10 | « recoltemain » dans Ctrl K ouvre le script | `the first words that someone tries…` |
@@ -160,25 +160,25 @@ Vu en chemin, rouge avant ce travail et laissé rouge :
 | --- | --- | --- |
 | 9 | la fenêtre dit « Monnaie.giv n'existe pas… peut-être Monnaie.give », comme le terminal ; bouton « Écrire Monnaie.give », ou Ctrl . ; Ctrl Z le rend | `desk` : `a name written wrong is said…` |
 | 27 | `check` arrête `leaderstat`, `HumanoidRootpart`, `Playergui`… ; un dossier nommé `Leaderstats` et un attribut mal lu sont des pièges | `api` : `awaited_tests.blood` ; aucune alerte nouvelle sur plus de cent jeux et kits du dépôt, ni sur les jeux de `tests/game`, en Blood et en Luau |
-| 26 | `while true` sans rien qui attende ni qui sorte : arrêté en 0,86 s au lieu de 14,9 ; une erreur commune est dite une fois, dans `shared` | `sim` : `a loop that nothing leaves…` ; `forge` : `a script more…` |
+| 26 | `while true` sans rien qui attende ni qui sorte : arrêté en 0,8 s au lieu de 14,9 ; une erreur commune est dite une fois, dans `shared` | `sim` : `a loop that nothing leaves…` ; `forge` : `a script more…` |
 | 20 | `because` : le script neuf ou changé, les parties qui passent sans lui, ce qu'il y change | `forge` : `a script more…` |
 | 16 | le cadre laisse le sol, les murs et les blocs du décor, et dit combien | `desk` : `a frame takes the things…` |
 | 17 | « Ajouter au jeu » et « Ajouter dans cette zone » ; « ajouter un ennemi » dans Ctrl K | `desk` : `every line that is offered is taken…`, chaque ligne donnée à la vraie commande dans les six genres |
 | 19 | les six départs ont les prix de `balance --write`, avec un premier achat plus tôt pour quatre d'entre eux | `desk` : `a new game of each kind starts with right prices` |
 
-Le même parcours, même machine, mêmes gestes, l'un après l'autre : d'abord les programmes du commit `10082eff`, puis ceux-ci. Un seul passage par ligne ; sous 0,3 s d'écart, ne rien conclure.
+Le même parcours, même machine, mêmes gestes, l'un après l'autre : d'abord les programmes du commit `10082eff`, puis ceux-ci, la base du soir fusionnée. Un seul passage par ligne ; sous 0,3 s d'écart, ne rien conclure.
 
 | Étape | Avant | Après |
 | --- | --- | --- |
-| `studio` seul | 0 s, 115 lignes en anglais | 1,7 s : il lit les jeux du dossier, puis dit quoi faire en dix lignes |
+| `studio` seul | 0 s, 115 lignes en anglais | 0,2 s, quoi faire maintenant, en dix lignes |
 | `studio aide "ajouter un boss"` | commande inconnue | 0,02 s, trois commandes |
 | `studio check`, `play --help` | commande inconnue, fichier introuvable | l'aide de la commande |
 | Prix : Ctrl A, 900 | 600900 | 900 |
 | Ctrl K « ajouter une arme » | le catalogue | la page Armes |
-| Ajouter un ennemi, fenêtre | impossible | 1 phrase, 2,0 s, jeu refait |
-| Ajouter un boss et son arène, fenêtre | impossible | 1 phrase, 2,3 s |
-| Ajouter une zone fermée, fenêtre | 4 gestes, même prix que la première | 1 phrase, 1,6 s, prix qui suit |
-| Ajouter un œuf et ses pets, fenêtre | 4 gestes, seulement s'il y en a déjà un | 1 phrase, 1,5 s |
+| Ajouter un ennemi, fenêtre | impossible | 1 phrase, 2,1 s, jeu refait |
+| Ajouter un boss et son arène, fenêtre | impossible | 1 phrase, 2,1 s |
+| Ajouter une zone fermée, fenêtre | 4 gestes, même prix que la première | 1 phrase, 1,8 s, prix qui suit |
+| Ajouter un œuf et ses pets, fenêtre | 4 gestes, seulement s'il y en a déjà un | 1 phrase, 1,8 s |
 | Couleur « rouge » | refusée, à moitié en anglais | 0,7 s |
 | Cadre sur la clairière | 243 objets | 85 objets, 158 du décor laissés |
 | Chercher « arbre » | liste vide, muette | le dit |
@@ -186,11 +186,15 @@ Le même parcours, même machine, mêmes gestes, l'un après l'autre : d'abord l
 | Écrire un script en Luau | refus sans remède | la commande qui le traduit |
 | `leaderstat`, `check` | « ok » | arrêté, ligne et bon nom, 0,13 s |
 | `Monnaie.giv`, fenêtre | « attempt to call a nil value » | le bon nom, et un bouton qui l'écrit |
-| Boucle sans attente, `play` | 14,9 s, dite sept fois | 0,86 s, dite une fois |
+| Boucle sans attente, `play` | 14,9 s, dite sept fois | 0,8 s, dite une fois |
 | Script juste qui fait rater des parties | 0,5 s, sans explication | 1,0 s, avec le script et ce qu'il change |
 | Jeu neuf, « Quoi faire » | 89, « tout est acheté après 5 min » | 91, « tout est acheté après 1 h 43 » |
 | Créer un jeu, jouer, jouer à deux, annuler trois choses | 1 s environ | pareil |
 | Un script neuf depuis la fenêtre | impossible | toujours impossible : tâche `fenetre-ajouter` |
-| Installer | 9 min 30 s | non refait |
+| Installer, copie neuve, dossier personnel vide | 9 min 30 s | 7 min 38 s : le gain vient de la base, pas d'ici. Encore muet 2 à 3 minutes |
 
 Ce qui reste à regarder : le cadre prend aussi ce qui se voit à travers une barrière transparente ; avec les prix de `balance`, un débutant achète sa première hache après 1 min 28 au lieu de 39 s, et ouvre la deuxième zone après 53 min au lieu de 5. C'est l'avis de `balance`, pas celui d'un vrai joueur. La note d'un combat neuf reste vers 75, à cause de murs que le robot croit fermés.
+
+Épreuves après la fusion de la base : `desk` 191 sur 191, `forge` 124 sur 124, `sim` 98 sur 98 avant la fusion, `api_cli` 11 sur 11, les épreuves touchées d'`api` et de `mcp`. `make check` et `make test` en entier n'ont pas été lancés. Les épreuves de durée de `desk` (50 ms par image) échouent parfois quand la machine fait autre chose ; seules, elles passent.
+
+Trouvé en relançant tout : une boucle qui écrit sans cesse remplissait la limite de la Console, et cachait l'erreur qui l'arrête. Corrigé, avec l'épreuve `a script that fails is said with its line…`.
