@@ -2,6 +2,17 @@
 
 Base : `48bf1d00`. Chaque faute numérotée a été reproduite avec `build/studio` dans un jeu temporaire, jeté ensuite.
 
+## Corrigé ensuite, sur cette branche
+
+Les dix fautes, un commit par faute, chacun avec une épreuve qui échoue sur l'ancien code : `Held` (1), `Lower` (2), `Creep` (3), `Inside` (4), `Thin` (5), `Quit` (6), `Hang` (7) dans `kits/tests`, deux tests de `shoot_tests.blood` (8 et 9), un de `faithful_tests.blood` (10). Ce qui suit décrit le code d'avant ; les numéros de ligne aussi.
+
+Il reste :
+
+- L'œuf du kit `pets` a la faute 1 : quand la partie `Pets` attend un serveur plus récent, il prend l'argent et l'animal disparaît à la visite suivante (30 pris, `Pets` resté comme avant). Les autres kits qui vendent (`zones`, `ameliorations`, `arbre`, `heros`, `maison`, `sac`, `tycoon`…) appellent `Monnaie.take` de la même façon ; pas essayés.
+- Faute 9 : au-delà de 1800 combattants x secondes, `Partie.play` ne joue qu'une trentaine de secondes. Elle ne montre donc plus que la fin de la manche paie ; `shoot_tests.blood` le montre sur une petite arène.
+- Faute 7 : à un demi-stud d'un bloc de 2 studs de haut au plus, on tient encore en l'air, car il ressemble à un barreau.
+- Les hypothèses sur Roblox ne sont toujours pas vérifiées.
+
 ## Perd du travail ou un joueur
 
 ### 1. Un achat en Robux est accordé, puis perdu pour toujours, quand sa partie de sauvegarde attend un serveur plus récent
