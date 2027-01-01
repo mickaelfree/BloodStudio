@@ -41,7 +41,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `pixel` | joue les planches de `studio pixel` : bateaux, tourelles, personnages et mer en pixel art, à l'écran ou sur un bloc |
 | `vehicule` | la tourelle vise, le canon recule, les roues roulent, chaque pièce dans ses limites ; pour un modèle de `studio model --place` |
 
-Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés, et un kit déjà ajouté n'est plus jamais copié. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
+Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés et la somme de chaque fichier donné : ne pas changer ses lignes `#`. Pour recevoir les corrections faites depuis : `studio add MonJeu --update`, puis `--write`. Ce que l'auteur a changé reste ; un fichier changé des deux côtés est montré, et `--keep FICHIER` ou `--take FICHIER` décide. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
 
 Un script du jeu parle à un kit par son module du serveur ; ses fonctions sont en tête du fichier :
 
