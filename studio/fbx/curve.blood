@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The curves of an FBX: a value in time, between keys with their slopes.
+// Adapted from ufbx (ufbxi_read_animation_curve, ufbxi_solve_auto_tangent,
+// ufbx_evaluate_curve), Copyright (c) 2020 Samuli Raivio, MIT. See README.md.
+namespace fbx
+
+@derive(Copy, Eq)
+priv enum Between { Hold, HoldNext, Line, Curve }
+
+// `in_x` and `out_x`: how far the slope reaches, in seconds.
+@derive(Copy)
+priv struct Key { time: f64, value: f64, way: Between, in_x: f64, in_y: f64, out_x: f64, out_y: f64 }
+
+// What a curve does outside of its keys.
+@derive(Copy, Eq)
+priv enum Outside { Stay, Slope, Again, Mirror, Onward }
+
+priv struct Curve { keys: Vec<Key>, before: Outside, after: Outside, before_times: i64, after_times: i64 }
+
+priv const K_STEP: u32 = 2
+priv const K_CURVE: u32 = 8
+priv const K_TCB: u32 = 0x200
+priv const K_USER: u32 = 0x400
+priv const K_NEXT: u32 = 0x100
+priv const K_CLAMP: u32 = 0x1000
+priv const K_FREE_OF_TIME: u32 = 0x2000
+priv const K_CLAMP_MORE: u32 = 0x4000
+priv const K_OUT_WEIGHT: u32 = 0x100_0000
+priv const K_IN_WEIGHT: u32 = 0x200_0000
+priv const THIRD: f64 = 0.333333
+
+fn Tree.outside(t: Tree, k: u64, name: str) -> (Outside, i64) {
+    let .Some(x) = t.kid(k, name) else { return (.Stay, -1) }
+    // A letter, or its number.
+    let word = t.said(x, "Type")
+    let way: Outside = match if word.len() == 1 { word.byte(0).to_i64() } else { t.number(x, "Type", 67) } { 65 => .Onward, 75 => .Slope, 77 => .Mirror, 82 => .Again, _ => .Stay }
+    (way, t.number(x, "Repetition", -1))
+}
+
+fn Tree.curve(t: Tree, k: u64, tick: f64) -> Curve fails { Wrong } {
+    let (times, values, flags, counts) = (t.wholes(k, "KeyTime"), t.reals(k, "KeyValueFloat"), t.wholes(k, "KeyAttrFlags"), t.wholes(k, "KeyAttrRefCount"))
+    // Four numbers for each kind of key. Two of them are whole numbers hidden in
+    // a real one, which a text writes as what they are.
+    let hidden = !t.binary && t.version >= 7200
+    let raw = Vec.new<u32>()
+    if hidden { for x in t.wholes(k, "KeyAttrDataFloat") { raw.push((x & 0xffff_ffff).to_u32()) } } else { for x in t.reals(k, "KeyAttrDataFloat") { raw.push(x.to_f32().to_bits()) } }
+    if times.len() != values.len() || flags.len() != counts.len() || raw.len() != counts.len() * 4 { fail no("a curve of the FBX is cut") }
+    let (before, b) = t.outside(k, "Pre-Extrapolation")
+    let (after, a) = t.outside(k, "Post-Extrapolation")
+    let out = Curve { keys: [], before, after, before_times: b, after_times: a }
+    let n = times.len()
+    let (left_slope, left_weight) = (0.0f64, THIRD)
+    let (group, left) = (0u64, if counts.is_empty() { 0i64 } else { counts[0] })
+    for i in 0u64..n {
+        while left <= 0 { group += 1; if group >= counts.len() { fail no("a curve of the FBX is cut") }; left = counts[group] }
+        let (time, value, flag) = (times[i].to_f64() / tick, values[i], (flags[group] & 0xffff_ffff).to_u32())
+        let past = if i > 0 { times[i - 1].to_f64() / tick } else { time }
+        let next = if i + 1 < n { times[i + 1].to_f64() / tick } else { time }
+        if i > 0 && !(time >= past) { fail no("a curve of the FBX goes back in time") }
+        let (d0, d1, d2) = (std.f32.from_bits(raw[group * 4]).to_f64(), std.f32.from_bits(raw[group * 4 + 1]).to_f64(), std.f32.from_bits(raw[group * 4 + 2]).to_f64())
+        let (right_slope, right_weight, next_slope, next_weight) = (d0, THIRD, d1, THIRD)
+        let pair = raw[group * 4 + 2]
+        if flag & K_OUT_WEIGHT != 0 { right_weight = (pair & 0xffff).to_f64() * 0.0001 }
+        if flag & K_IN_WEIGHT != 0 { next_weight = (pair >> 16).to_f64() * 0.0001 }
+        let way = Between.Line
+        if flag & K_STEP != 0 {
+            way = if flag & K_NEXT != 0 { .HoldNext } else { .Hold }
+            right_weight = THIRD; next_weight = THIRD; right_slope = 0.0; next_slope = 0.0
+        } else if flag & K_CURVE != 0 {
+            way = .Curve
+            let (some_left, some_right) = (time > past, next > time)
+            let to_left = if some_left { (value - values[i - 1]) / (time - past) } else { 0.0 }
+            let to_right = if some_right { (values[i + 1] - value) / (next - time) } else { 0.0 }
+            if flag & K_TCB != 0 {
+                let f = if some_left && some_right { 0.5 } else { 1.0 }
+                left_slope = f * (1.0 - d0) * ((1.0 + d2) * (1.0 - d1) * to_left + (1.0 - d2) * (1.0 + d1) * to_right)
+                right_slope = f * (1.0 - d0) * ((1.0 + d2) * (1.0 + d1) * to_left + (1.0 - d2) * (1.0 - d1) * to_right)
+                next_slope = 0.0
+                next_weight = THIRD
+            } else if flag & K_USER == 0 {
+                // The slope is not in the file: it follows from the keys around,
+                // and what stands in its place leans it to one side.
+                if some_left && some_right {
+                    let c = Around { to_left, to_right, past: time - past, next: next - time, low: values[i - 1] - value, high: values[i + 1] - value, left_weight, right_weight }
+                    if (left_slope + right_slope).abs() <= 0.0001 { right_slope = c.slope(right_slope, flag); left_slope = right_slope }
+                    else { left_slope = c.slope(-left_slope, flag); right_slope = c.slope(right_slope, flag) }
+                } else if some_left { left_slope = edge_slope(to_left, -left_slope, flag, true); right_slope = left_slope }
+                else if some_right { right_slope = edge_slope(to_right, right_slope, flag, false); left_slope = right_slope }
+                else { left_slope = 0.0; right_slope = 0.0 }
+            }
+        } else {
+            right_weight = THIRD; next_weight = THIRD
+            right_slope = if next > time { (values[i + 1] - value) / (next - time) } else { 0.0 }
+            next_slope = right_slope
+        }
+        let (x0, x1) = (left_weight * (time - past), right_weight * (next - time))
+        out.keys.push(Key { time, value, way, in_x: x0, in_y: x0 * left_slope, out_x: x1, out_y: x1 * right_slope })
+        left_slope = next_slope
+        left_weight = next_weight
+        left -= 1
+    }
+    out
+}
+
+// What is on each side of a key whose slope must be found.
+@derive(Copy)
+priv struct Around { to_left: f64, to_right: f64, past: f64, next: f64, low: f64, high: f64, left_weight: f64, right_weight: f64 }
+
+priv fn sign_of(x: f64) -> f64 { if x > 0.0 { 1.0 } else { -1.0 } }
+
+priv fn Around.slope(c: Around, lean: f64, flag: u32) -> f64 {
+    if flag & K_CLAMP != 0 && c.low.abs().min(c.high.abs()) <= 0.001 { return 0.0 }
+    let slope = (c.high - c.low) / (c.past + c.next)
+    if flag & K_FREE_OF_TIME == 0 {
+        let k = c.past / (c.past + c.next)
+        slope = slope * 0.5 + (c.to_left * (1.0 - k) + c.to_right * k) * 0.5
+        let w = lean.abs() / 100.0
+        if w > 0.0001 {
+            let goal = if lean > 0.0 { c.to_right } else { c.to_left }
+            let gap = goal - slope
+            slope = slope * (1.0 - w) + goal * w
+            if w > 5.0 { slope += (w - 5.0) * (w - 5.0) * 40.0 * sign_of(if gap.abs() > 0.00001 { gap } else { lean }) }
+        }
+    }
+    if flag & K_CLAMP_MORE != 0 {
+        let s = if slope >= 0.0 { 1.0 } else { -1.0 }
+        let (a, b) = (c.left_weight * c.past, c.right_weight * c.next)
+        let (most_left, most_right) = (if a > 0.0 { (-s * c.low / a).max(0.0) } else { 0.0 }, if b > 0.0 { (s * c.high / b).max(0.0) } else { 0.0 })
+        slope = s * (s * slope).min(most_left).min(most_right)
+    }
+    slope
+}
+
+priv fn edge_slope(slope: f64, lean: f64, flag: u32, last: bool) -> f64 {
+    if flag & K_CLAMP_MORE != 0 { return 0.0 }
+    let _ = last
+    if flag & K_FREE_OF_TIME == 0 { let w = lean.abs() / 100.0 - 5.0; if w > 0.0 { return slope + w * w * 40.0 * sign_of(lean) } }
+    slope
+}
+
+// The share of a curve whose first number reaches `goal`, between 0 and 1.
+priv fn share_at(x1: f64, x2: f64, goal: f64) -> f64 {
+    let (low, high, t) = (0.0f64, 1.0f64, goal)
+    for _ in 0..60 {
+        let u = 1.0 - t
+        let x = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t - goal
+        if x.abs() < 1.0e-13 { break }
+        if x > 0.0 { high = t } else { low = t }
+        let slope = 3.0 * u * u * x1 + 6.0 * u * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2)
+        let step = if slope.abs() > 1.0e-9 { t - x / slope } else { -1.0 }
+        t = if step > low && step < high { step } else { (low + high) * 0.5 }
+    }
+    t
+}
+
+fn Curve.at(c: Curve, time: f64) -> f64 {
+    let n = c.keys.len()
+    if n == 0 { return 0.0 }
+    if n == 1 { return c.keys[0].value }
+    let (first, last) = (c.keys[0], c.keys[n - 1])
+    if time < first.time || time > last.time { return c.past_ends(time) }
+    let (low, high) = (0u64, n)
+    while high - low > 1 { let m = (low + high) / 2; if c.keys[m].time <= time { low = m } else { high = m } }
+    if low == n - 1 { return last.value }
+    let (a, b) = (c.keys[low], c.keys[low + 1])
+    if a.time == time { return a.value }
+    let span = b.time - a.time
+    let k = (time - a.time) / span
+    match a.way {
+        .Hold => a.value,
+        .HoldNext => b.value,
+        .Line => a.value * (1.0 - k) + b.value * k,
+        .Curve => {
+            let t = share_at(a.out_x / span, 1.0 - b.in_x / span, k)
+            let u = 1.0 - t
+            u * u * u * a.value + 3.0 * (u * u * t * (a.value + a.out_y) + u * t * t * (b.value - b.in_y)) + t * t * t * b.value
+        }
+    }
+}
+
+fn Curve.past_ends(c: Curve, time: f64) -> f64 {
+    let n = c.keys.len()
+    let (first, last) = (c.keys[0], c.keys[n - 1])
+    let early = time < first.time
+    let (way, most) = if early { (c.before, c.before_times) } else { (c.after, c.after_times) }
+    let edge = if early { first } else { last }
+    if way == .Stay { return edge.value }
+    if way == .Slope {
+        // The way it had on its first or last piece.
+        let (x, y) = if early { (first.out_x, first.out_y) } else { (last.in_x, last.in_y) }
+        return if x > 0.0 { edge.value + y / x * (time - edge.time) } else { edge.value }
+    }
+    let span = last.time - first.time
+    if most == 0 || !(span > 0.0) { return edge.value }
+    let far = if early { first.time - time } else { time - last.time }
+    let whole = (far / span).floor()
+    let rest = far - whole * span
+    if most > 0 && whole >= most.to_f64() { whole = (most - 1).to_f64(); rest = span }
+    if way == .Mirror && whole.to_i64() % 2 == 0 { rest = span - rest }
+    if early { rest = span - rest }
+    let value = c.at(first.time + rest.clamp(0.0, span))
+    if way == .Onward { value + (if early { -1.0 } else { 1.0 }) * (whole + 1.0) * (last.value - first.value) } else { value }
+}
