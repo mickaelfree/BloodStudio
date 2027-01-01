@@ -19,6 +19,7 @@ let d = noeuds.edit(g, "relier grain.masque mur.b", t)?   // d.graph.text(), d.n
 | `regler NOM MOT VALEUR`, `regler $REGLAGE VALEUR` | un mot ; `-` l'enlève |
 | `renommer NOM NOUVEAU`, `dupliquer NOM…` | partout où ce nom est lu ; une ligne par copie |
 | `deplacer DX DY NOM…`, `placer NOM X Y` | `# place NOM X Y`, une ligne par boîte |
+| `fixer` | écrit la place de toutes les boîtes, sans en bouger une |
 | `ranger [NOM…]` | enlève ces lignes ; avec des noms, range ces boîtes là où elles sont |
 | `grouper NOM… : TITRE`, `degrouper TITRE` | `# groupe NOM… : TITRE` |
 | `noter X Y : TEXTE`, `note N : TEXTE`, `note N X Y` | `# note X Y : TEXTE` |
