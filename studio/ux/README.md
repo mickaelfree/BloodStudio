@@ -19,7 +19,9 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 | `play.blood` | la partie ouverte et le joueur qui essaie les boutons |
 | `measure.blood` `checks.blood` | texte, contraste, règles |
 | `source.blood` `fix.blood` | où un élément est écrit, et les corrections |
+| `seen.blood` | les écrans qui existent, ceux jamais vus et ce qui les ouvre |
 | `draw.blood` `report.blood` | images, texte, JSON, page |
+| `visit_tests.blood` | le vrai programme sur les petits jeux de `tests/ux` |
 
 ## Tailles que les écrans doivent suivre
 
@@ -31,9 +33,23 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 
 ## Le parcours
 
-- Une ligne de liste est essayée une fois : les autres font la même chose. Aucun bouton n'est pressé deux fois dans un même écran.
-- Après chaque détour, la partie recommence si le menu attendu n'est plus là. Au plus 90 boutons et 5 menus l'un derrière l'autre ; au-delà, le rapport le dit.
-- Un bouton couvert par un menu, ou sous un voile sombre, ne compte pas. Un élément coupé par le bord d'une liste non plus.
+- Un écran est nouveau s'il montre ce que personne n'a encore vu : trois textes ou boutons, une fenêtre, ou une liste dont toutes les lignes ont changé. Revenir, rouvrir ou passer par un autre menu ne compte pas.
+- Chaque bouton est essayé une fois par écran. Une ligne de liste est essayée une fois : les autres font la même chose. Un onglet ou une croix déjà connus dans la fenêtre ne sont pas essayés de nouveau.
+- Le parcours garde les chemins entre écrans et s'en sert pour revenir. Il ne recommence la partie que si aucun chemin ne marche.
+- Une fenêtre ouverte à l'arrivée cache le jeu : « Jeu » est l'écran trouvé derrière elle.
+- Un écran a une sortie si une suite d'appuis connus ramène au jeu. Sinon le bouton qui l'ouvre est essayé, puis cinq secondes d'attente.
+- Après un appui, un texte plus long ou un message fait un écran « … · après BOUTON » seulement s'il a un défaut à lui.
+- À la fin, le rapport dit combien d'écrans et de panneaux existent, combien ont été vus, et pour chaque autre ce que les scripts attendent pour l'ouvrir. Compte : ce qui a un bouton écouté par un script, et les écrans sans panneau caché. Un modèle qui n'est que copié ne compte pas.
+- Garde-fou : 600 appuis par appareil. S'il sert, ou si un écran ne se rouvre pas, le rapport nomme les boutons pas essayés ; `complet` est alors faux, sauf si ce sont des lignes de liste.
+- Un bouton couvert par un menu, ou sous un voile sombre, ne compte pas, sauf s'il prend tout l'écran (« Touche pour continuer »). Un élément coupé par le bord d'une liste non plus.
+
+Dans le JSON : `existent`, `vus`, `jamais_vus` (`ecran`, `ouvert_par`, `appareils`), `pas_essayes` (`ecran`, `boutons`, `pourquoi`).
+
+## Ce qui n'est pas un défaut
+
+- Japonais, chinois, coréen, thaï, lao, birman, khmer : une ligne finit entre deux signes. Un mot de notre alphabet au milieu reste entier.
+- « Sous un autre élément » (`lecture.caché`) : seulement un texte qui n'a jamais été vu libre, dans le jeu ou dans sa propre fenêtre. Un message qui passe sous une fenêtre ouverte n'est pas accusé.
+- Un bouton muet est pressé de nouveau après son voisin : l'onglet déjà ouvert n'a rien à montrer. Seul dans sa liste, il est « à regarder ».
 
 ## Les corrections
 
@@ -47,7 +63,9 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 
 - Valeurs de départ à confirmer sur de vrais appareils : place du saut et du joystick (scripts de Roblox), texte agrandi de 30 %, 20 points sur télé.
 - Un écran à `ScreenInsets` None est placé dans la zone sans encoche. Son défaut est trouvé, sa place sur l'image est approchée.
-- Un menu ouvert par une touche, un bloc ou un personnage n'est pas ouvert.
+- Un menu ouvert par une touche, un bloc, un personnage, un autre joueur ou le serveur n'est pas ouvert : il est nommé. Ce qui l'ouvre est lu dans les scripts, pas essayé.
+- Le bas d'une longue liste n'est pas déroulé : seules les lignes visibles sont contrôlées.
+- Une ligne en thaï est coupée entre deux signes, pas entre deux mots ; la largeur de ses lettres est une moyenne. Le simulateur, lui, ne coupe pas encore ces langues ainsi : un `TextScaled` y est plus petit que dans Roblox.
 - Les images du jeu sont montrées par un cadre ; un texte posé dessus est « à regarder ».
 
 ## Branchement dans `studio`
