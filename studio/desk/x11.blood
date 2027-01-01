@@ -39,6 +39,8 @@ const TAB: u32 = 0xff09
 const BACK_TAB: u32 = 0xfe20
 const BACKSPACE: u32 = 0xff08
 const DELETE: u32 = 0xffff
+const HOME: u32 = 0xff50
+const END: u32 = 0xff57
 const F5: u32 = 0xffc2
 const F6: u32 = 0xffc3
 
@@ -49,6 +51,10 @@ pub struct Screen {
     w: u32, h: u32,
     first_key: u32, per_key: u64, signs: Vec<u32>,
     close_word: u32,
+    // CLIPBOARD, TARGETS, UTF8_STRING, and where another window puts its text.
+    words: [u32; 4],
+    // The text cut here, while this window holds the clipboard; and what came from another.
+    clip: Option<str>, pasted: Option<str>,
     // Bytes read and not yet understood.
     inbox: std.bytes.Bytes,
     seen: u64,
@@ -184,7 +190,7 @@ pub fn open_window(title: str, w: u32, h: u32) -> Screen needs { std.sys.Fs, std
     let fd = std.sys.Unix.connect("/tmp/.X11-unix/X$number") catch { std.sys.IoError { .. } => fail lost("aucun écran ne répond à $display") }
     let file = std.sys.Env.var("XAUTHORITY") ?? "${std.sys.Env.var("HOME") ?? ""}/.Xauthority"
     let cookie = cookie_of(std.sys.Fs.read(file) catch { std.sys.IoError { .. } => Vec.new<u8>() }, number)
-    let s = Screen { fd: move fd, root: 0, visual: 0, depth: 0, window: 0, pen: 0, next: 0, w, h, first_key: 8, per_key: 0, signs: [], close_word: 0, inbox: std.bytes.Bytes.new(), seen: 0, most: 0, xtest: 0, down: Map.new<u32, u32>(), figures: false, kept: [] }
+    let s = Screen { fd: move fd, root: 0, visual: 0, depth: 0, window: 0, pen: 0, next: 0, w, h, first_key: 8, per_key: 0, signs: [], close_word: 0, words: [0, 0, 0, 0], clip: .None, pasted: .None, inbox: std.bytes.Bytes.new(), seen: 0, most: 0, xtest: 0, down: Map.new<u32, u32>(), figures: false, kept: [] }
     s.begin(title, cookie) catch { NoScreen { why } => { s.close(); fail lost(why) } }
     s
 }
@@ -244,6 +250,7 @@ priv fn Screen.begin(mut s: Screen, title: str, cookie: [u8]) needs { std.sys.Fs
     s.property(39, 31, 8, std.bytes.of_str(title))?
     let (utf8, name) = (s.atom("UTF8_STRING")?, s.atom("_NET_WM_NAME")?)
     s.property(name, utf8, 8, std.bytes.of_str(title))?
+    s.words = [s.atom("CLIPBOARD")?, s.atom("TARGETS")?, utf8, s.atom("BLOOD_STUDIO_CLIP")?]
     let protocols = s.atom("WM_PROTOCOLS")?
     s.close_word = s.atom("WM_DELETE_WINDOW")?
     let one = std.bytes.Bytes.new()
@@ -345,6 +352,9 @@ pub fn Screen.events(mut s: Screen) -> Vec<Event> needs { std.sys.Fs } fails { N
                 let (w, h) = (u16_at(e, 20), u16_at(e, 22))
                 if w != s.w || h != s.h { s.w = w; s.h = h; out.push(.Size { w, h }) }
             }
+            29 => { s.clip = .None },
+            30 => s.give_clip(e)?,
+            31 => { s.pasted = .Some(if u32_at(e, 20) == 0 { "" } else { s.read_clip()? }) },
             33 => if u32_at(e, 12) == s.close_word { out.push(.Close) },
             _ => {}
         }
@@ -359,6 +369,60 @@ priv fn Screen.sign(s: Screen, key: u32, held: u16) -> u32 {
     let (plain, high) = (s.signs[at], if s.per_key > 1 { s.signs[at + 1] } else { 0 })
     if s.figures && key >= 10 && key <= 19 { return if key == 19 { 48 } else { key + 39 } }
     if (held & SHIFT) != 0 && high != 0 { high } else { plain }
+}
+
+// ------------------------------------------------------- the clipboard
+
+/// Keep this text for other windows: Ctrl C and Ctrl X.
+pub fn Screen.hold_text(mut s: Screen, text: str) needs { std.sys.Fs } fails { NoScreen } {
+    s.clip = .Some(text.clone())
+    let b = request(22, 0)
+    for v in [s.window, s.words[0], 0u32] { b.push_u32_le(v) }
+    s.ask(mut b)?
+}
+
+/// Ask for the text of the clipboard: it comes in `pasted`, at once when it is ours.
+pub fn Screen.paste(mut s: Screen) needs { std.sys.Fs } fails { NoScreen } {
+    if s.clip is .Some(text) { let own = text.clone(); s.pasted = .Some(own); return }
+    let b = request(24, 0)
+    for v in [s.window, s.words[0], s.words[2], s.words[3], 0u32] { b.push_u32_le(v) }
+    s.ask(mut b)?
+}
+
+// Another window wants our text: it is put on that window, which is then told.
+priv fn Screen.give_clip(mut s: Screen, e: [u8]) needs { std.sys.Fs } fails { NoScreen } {
+    let (to, wanted, place) = (u32_at(e, 12), u32_at(e, 20), if u32_at(e, 24) == 0 { u32_at(e, 20) } else { u32_at(e, 24) })
+    let data = std.bytes.Bytes.new()
+    let (kind, bits): (u32, u8) = if wanted == s.words[1] { data.push_u32_le(s.words[1]); data.push_u32_le(s.words[2]); (4, 32) } else { data.push_str(s.clip.clone() ?? ""); (s.words[2], 8) }
+    let good = s.clip.is_some() && (wanted == s.words[1] || wanted == s.words[2] || wanted == 31) && data.len() + 64 < s.most
+    if good {
+        let b = request(18, 0)
+        for v in [to, place, kind] { b.push_u32_le(v) }
+        b.push_byte(bits)
+        b.push_byte(0)
+        b.push_u16_le(0)
+        b.push_u32_le((data.len() / (bits.to_u64() / 8)).to_u32())
+        b.push_bytes(data.view_of())
+        s.ask(mut b)?
+    }
+    let told = request(25, 0)
+    told.push_u32_le(to)
+    told.push_u32_le(0)
+    told.push_byte(31)
+    told.push_byte(0)
+    told.push_u16_le(0)
+    for v in [u32_at(e, 4), to, u32_at(e, 16), wanted, if good { place } else { 0 }, 0u32] { told.push_u32_le(v) }
+    s.ask(mut told)?
+}
+
+priv fn Screen.read_clip(mut s: Screen) -> str needs { std.sys.Fs } fails { NoScreen } {
+    let b = request(20, 1)
+    for v in [s.window, s.words[3], 0u32, 0, 262144] { b.push_u32_le(v) }
+    s.ask(mut b)?
+    let a = s.answer()?
+    // A text too long for one answer comes in pieces, which are not followed here.
+    if a[1] != 8 || u32_at(a, 12) != 0 { return "" }
+    std.text.from_utf8_lossy(a[32..32 + u32_at(a, 16).to_u64()])
 }
 
 /// Bytes read and not yet understood.

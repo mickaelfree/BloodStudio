@@ -24,6 +24,7 @@ L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Anci
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
 | Copier, supprimer | boutons | Ctrl D, Suppr |
 | Jouer soi-même | bouton Jouer | J ou F5 |
+| Scripts du jeu | bouton Plus | S |
 | Essais de `play/`, fond clair ou sombre | bouton Plus | E ; dans le menu : Haut, Bas, Entrée |
 | Textes plus grands | | Ctrl + et Ctrl − |
 | Abandonner | | Échap, même au milieu d'un geste |
@@ -48,6 +49,23 @@ Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fe
 
 Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
 
+### Les scripts
+
+La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vérifie le jeu : une faute marque sa ligne et dit pourquoi ; sinon le jeu rejoue seul, à droite du texte (bouton Rejoue seul pour ne plus le faire). Une erreur pendant la partie marque aussi sa ligne : celle du Blood, retrouvée depuis le Luau produit.
+
+| Geste | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Enregistrer et rejouer | bouton | Ctrl S |
+| Choisir du texte | tirer ; Maj : jusqu'ici | Maj et flèches, Ctrl A |
+| Annuler, rétablir, dans ce script seulement | boutons | Ctrl Z, Ctrl Y |
+| Couper, copier, coller, avec les autres programmes aussi | | Ctrl X, C, V |
+| Décaler des lignes | | Tab, Maj Tab |
+| Chercher | bouton | Ctrl F, puis Entrée |
+| Écrire, ou jouer à côté | toucher le texte, ou le jeu | |
+| Aller aux boutons, revenir à la scène | | Échap puis Tab ; Échap deux fois |
+
+Si quelqu'un a changé le même script entre-temps, rien n'est écrit : on prend son texte ou on garde le sien, et l'autre reste à un Annuler. La fenêtre ne se ferme pas sans le dire sur un script qui n'est pas enregistré.
+
 ## Ancienne et nouvelle fenêtre
 
 Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y sont grisées ne comptent pas). Preuve : le test de `desk` qui le fait.
@@ -67,7 +85,8 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Ajouter un bloc, un départ, un siège | non | |
 | Couper, copier, coller entre deux endroits | non : Copier pose un double à côté | |
 | Plein écran, cacher un panneau, grille, filtre des listes | non | |
-| Ouvrir et changer un script, chercher, aller à une ligne | non | |
+| Ouvrir et changer un script, chercher, aller à la ligne d'une erreur | oui | `a script is opened, written, saved…` |
+| Chercher dans tous les scripts, plier le code | non | |
 | Convertir un script ou tout le jeu, Blood ↔ Luau | non : `studio convert` | |
 | Recevoir un jeu de Roblox, l'envoyer | non : `studio pull`, `studio push` | |
 | Ouvrir, créer, enregistrer sous, par un dialogue de fichiers | non : `studio desk JEU`, `studio game` ; tout geste est déjà enregistré | |
@@ -77,7 +96,7 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 
 ## Règles tenues
 
-- Rien ici n'écrit un fichier du jeu. Chaque geste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
+- Un script est le seul fichier que cette fenêtre écrit elle-même, en entier et jamais par-dessus celui d'un autre. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
@@ -126,8 +145,9 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 
 - Linux avec X11, ou Wayland par XWayland. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
 - Pas de macOS ni de Windows.
-- Pas de copier-coller de texte, pas d'accents composés par deux touches, pas de lecteur d'écran.
-- Le curseur reste au bout du texte que l'on écrit.
+- Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
+- Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
+- La ligne de Blood d'une erreur en marche est retrouvée par les mots de la ligne de Luau. Sans ressemblance suffisante, la ligne de Luau est dite, et rien n'est marqué.
 - Un modèle posé garde sa taille. Dans un jeu reçu de Roblox, un modèle entier ne se tourne pas ; un bloc, oui.
 - Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
 - L'historique est une liste à lire : on revient en arrière pas à pas.
@@ -148,3 +168,4 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `play.blood`, `link.blood` | la partie jouée, et les programmes derrière elle |
 | `walk.blood` | le corps : marcher, sauter, se heurter |
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
+| `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
