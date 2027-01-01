@@ -8,7 +8,8 @@ Les dix fautes, un commit par faute, chacun avec une épreuve qui échoue sur l'
 
 Il reste :
 
-- L'œuf du kit `pets` a la faute 1 : quand la partie `Pets` attend un serveur plus récent, il prend l'argent et l'animal disparaît à la visite suivante (30 pris, `Pets` resté comme avant). Les autres kits qui vendent (`zones`, `ameliorations`, `arbre`, `heros`, `maison`, `sac`, `tycoon`…) appellent `Monnaie.take` de la même façon ; pas essayés.
+- La faute 1 est corrigée aussi chez douze vendeurs (`boutique pets zones ameliorations arbre heros maison sac tycoon clients rebirth nuit`) : chacun demande `Monnaie.may_sell` avant de prendre. Parties dans `kits/tests/ventes`.
+- `echange` et `dialogue` ne posent pas cette question ; pas essayés. `echange` regarde si la sauvegarde est gardée, pas si la part échangée l'est.
 - Faute 9 : au-delà de 1800 combattants x secondes, `Partie.play` ne joue qu'une trentaine de secondes. Elle ne montre donc plus que la fin de la manche paie ; `shoot_tests.blood` le montre sur une petite arène.
 - Faute 7 : à un demi-stud d'un bloc de 2 studs de haut au plus, on tient encore en l'air, car il ressemble à un barreau.
 - Les hypothèses sur Roblox ne sont toujours pas vérifiées.
