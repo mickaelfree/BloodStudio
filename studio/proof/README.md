@@ -91,6 +91,8 @@ Les bibliothèques viennent du fichier ELF, lu en Blood. Le statut reste « migr
 
 Limite : un programme appelé par son chemin complet, hors de `build/`, n'est pas vu par les témoins. H0 le verrait, car il n'y est plus.
 
+Ce qui reste hors de Blood, qui l'appelle, et ce qui manque pour l'enlever : [RESTES.md](RESTES.md).
+
 ## H0
 
 Le programme demande au système (`unshare`, `mount`) un espace sans réseau, sans `/dev`, sans `/run`, et couvre tous les dossiers de programmes ; seul `env` y reste. Puis il regarde de l'intérieur si c'est vrai avant de faire la recette. Si la machine refuse, la réponse est « partiel » et nomme ce qui n'est pas isolé.
