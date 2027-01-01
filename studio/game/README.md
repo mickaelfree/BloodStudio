@@ -1,6 +1,6 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier. Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces cinq genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`. Un exemple de chacun : `tests/game/*.fiche`. Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
 ```
 nom MineRush
@@ -30,7 +30,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | Mot | Combien | Réglages |
 | --- | --- | --- |
 | `nom` | 1, obligatoire | le nom du jeu |
-| `genre` | 0 ou 1 | `simulateur`, le seul pour le moment |
+| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
 | `monnaie` | 1 à 3 | `depart` : 0 à 1000000000, sinon 0. Un seul mot |
@@ -40,6 +40,29 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `oeuf` | 0 à 6 | `prix` |
 | `pet` | 1 à 8 par œuf | `chance` 1 à 1000000, `bonus` 0 à 1000 %, `couleur` au choix |
 | `cadeau` | 0 ou 1 | 1 à 14 nombres, un par jour |
+| `avec` | 0 ou 1 | d'autres kits : `ameliorations attaques collection echange equipes evenements menu mouvements musique quetes rebirth` |
+
+`zone` sert au simulateur et au combat, `objet` au simulateur, `force` à ces deux genres. Un mot d'un autre genre est refusé, avec le genre où il va.
+
+### Les mots de chaque genre
+
+| Genre | Mot | Combien | Réglages |
+| --- | --- | --- | --- |
+| combat | `ennemi` | 1 à 6 par zone ; 20 debout par zone, 50 par jeu | `vie` et `gain` obligatoires ; `degats` 0 à 100, sinon 5 ; `nombre` 1 à 12, sinon 4 ; `vitesse` sinon 11 ; `retour` sinon 8 ; `taille` en %, 30 à 300 ; `couleur` |
+| combat | `butin` | 0 à 4 sous un ennemi ou un boss | `gain` ; `chance` 1 à 100 %, sinon 50 ; `couleur` |
+| combat | `coffre` | 0 à 2 par zone | `gain` ; `nombre` 1 à 4 |
+| combat | `arene` | 0 ou 1, au bout de la zone au-dessus | `ennemis` de la première vague, sinon 3 ; `plus` à chaque vague, sinon 1 ; `pause` sinon 6 secondes |
+| combat | `boss` | 0 ou 1, sous l'arène | comme un ennemi, et `tous` : une vague sur 2 à 50, sinon 5 |
+| tycoon | `parcelles` | 0 ou 1 | 1 à 6 terrains, sinon 4 ; un par joueur |
+| tycoon | `machine` | 1 à 24 avec les bâtiments, dans l'ordre d'achat | `prix`, 0 permis ; `gain` toutes les `toutes` secondes, sinon 2 ; `couleur` |
+| tycoon | `batiment` | | `prix` ; `bonus` en % de tous les gains, sinon 20 ; `couleur` |
+| obby | `etape` | 1 à 20 | `gain` ; `epreuve` `sauts`, `lave`, `poutres`, `marches` ou `disparait`, sinon chacune à son tour ; `longueur` 3 à 12, sinon 5 |
+| obby | `arrivee` | 0 ou 1 | `gain` |
+| course | `circuit` | 1 à 6 | `prix`, sauf le premier ; `gain` du bronze, x2 pour l'argent, x3 pour l'or ; `tours` 1 à 10 ; `longueur` d'un tour, 250 à 1000 studs, sinon 300 ; `haies` sinon 4 ; `turbos` sinon 2 ; `couleur` |
+
+- Un coup sans arme enlève 10 de vie, et le kit en accepte 4 par seconde. Le premier ennemi doit tomber avant un joueur sans arme : sinon la fiche est refusée.
+- La première machine ne coûte pas plus que l'argent de départ.
+- On court à pied : il n'y a pas de véhicule. Les temps des médailles viennent de la longueur, des tours et des turbos.
 
 - Un `objet` va dans la `zone` au-dessus, un `pet` dans l'`oeuf` au-dessus.
 - `prix`, `gain` et `cadeau` : un nombre entier de 1 à 1000000000. Le nom d'une monnaie peut suivre le prix ou le gain. Sans nom, c'est la première monnaie.
@@ -80,6 +103,20 @@ Sans ces réglages, le studio choisit d'après le nom (Rubis est un cristal roug
 - 1800 blocs au plus : une fiche très remplie a des modèles plus simples et moins de décor.
 - Même fiche, mêmes fichiers. Les places viennent du thème et des noms des zones, jamais du hasard.
 
+Les autres genres ont leur carte : un combat garde les zones et ajoute l'arène ; un tycoon est une rue de terrains, un dossier par terrain ; un obby monte de plateforme en plateforme au-dessus d'une mer qui ramène au dernier point (trou de 6 studs et marche de 4 au plus : un test le prouve) ; une course a une boucle par circuit.
+
+## Les parties
+
+Chaque genre reçoit les siennes. Les montants sont comptés ici, pas lus dans le jeu. Une partie donne un coup par seconde : un ennemi trop fort pour Ana n'y est donc pas battu, et un butin au hasard n'y est pas compté. Le tycoon se joue aussi sans argent donné : la première machine paie la deuxième.
+
+## Limites
+
+- Le robot ne suit pas un ordre : il touche les portes et les points au hasard des distances. Il ne finit donc ni une course ni un obby, et il marche dans la lave. Les parties `Course` et `Parcours` le font.
+- Le robot ne voit pas un ennemi dans sa partie honnête : le kit cache le bloc cliquable et dessine le corps chez le joueur. Il ne les frappe que dans sa seconde partie, avec de l'argent donné. Les parties `Ennemis` et `Arene` les battent sans rien donner d'autre que l'arme.
+- Au-delà de 420 studs de long, le robot regarde la carte par cases plus grandes qu'un stud et croit des passages fermés : le bout d'un long troisième circuit est dit « à regarder ». Le même circuit, seul dans son jeu, est atteint en entier.
+- Le saut et la course sont calculés avec les valeurs de Roblox, pas mesurés dans Roblox.
+- Un tycoon a autant de places que de terrains : régler le nombre de joueurs du serveur sur `parcelles`. Un joueur de trop attend.
+
 ## Fichiers
 
 | Fichier | Rôle |
@@ -90,4 +127,9 @@ Sans ces réglages, le studio choisit d'après le nom (Rubis est un cristal roug
 | `guide.blood` | l'aide affichée par `studio game` |
 | `shapes.blood` | les modèles, boîte par boîte |
 | `themes.blood` | les couleurs et le décor des thèmes |
-| `world.blood` | la carte |
+| `world.blood` | la carte du simulateur et du combat |
+| `genres.blood` | les genres, leurs mots et leurs lignes |
+| `combat.blood` `tycoon.blood` `obby.blood` `course.blood` | réglages, carte et parties d'un genre |
+| `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
+| `extras.blood` | quêtes, améliorations, renaissance… d'après la fiche |
+| `games_tests.blood` | un jeu par genre, avec les vrais programmes |
