@@ -140,6 +140,7 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `barriere-fermee` | grave | un passage acheté, et son mur qui bloque encore |
 | `cadeau-repete` | grave | ce qui s'annonce « du jour » est donné trois fois dans la même visite |
 | `progres-perdu` | grave, à regarder | un score plus bas au retour ; grave s'il sert à payer ou si rien n'est gardé |
+| `retour-double` | grave | ce que le joueur possède augmente parce qu'il est parti et revenu |
 | `bloque` `ressource-absente` | grave | plus rien à gagner alors qu'il reste à acheter ; une monnaie que rien ne donne ; un prix à plus de 5000 heures ; ou rien à faire, même si un score monte seul ; la carte n'a jamais eu d'objet |
 | `carte-vide` | grave, à regarder | aucun sol, ou seulement le bloc d'arrivée |
 | `zone-jamais-atteinte` | grave, à regarder | un sol où l'on ne peut pas aller ; grave s'il porte un objet |
@@ -190,6 +191,16 @@ Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre, e
 
 Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors qu'un compte est affiché à 3 / 10 attend son heure : rien n'en est dit. Une action que le robot n'a pas pu faire est dite sous `simulateur`, et l'erreur d'un script du jeu reste une erreur, même quand elle arrête l'action.
 
+## Partir et revenir
+
+Une visite à part (`home.blood`) achète un peu de tout, puis part et revient. Sont comparés : l'argent, les outils (et combien de chaque), les niveaux et autres valeurs du joueur, et les nombres de l'écran pour ce que le jeu ne montre que là (« Animaux : 4 »).
+
+- **Trois retours sans rien gagner**, cinq secondes d'absence chacun. Trois, car un jeu peut payer deux fois et ne le montrer qu'au retour suivant.
+- **Un retour après avoir gagné** : ce gain doit y être une seule fois.
+- **Un retour immédiat**, 0,2 seconde après le départ : la partie d'avant se ferme peut-être encore. Ce qui manque alors, et manque toujours plus tard, est `progres-perdu`.
+- **Ce qui s'explique n'est pas dit.** Une absence d'une minute doit payer au moins trois fois celle de cinq secondes, et la suivante, courte, redevenir petite : c'est un gain hors ligne. Un cadeau du jour ne vient qu'une fois. Ce qui monte tout seul pendant la visite, ou parce qu'on réapparaît au départ, est retiré. Les visites, les jours et les temps ne sont pas comptés.
+- **Pas vu** : ce que ni le joueur ni l'écran ne montrent ; un gain en trop qui n'arrive qu'une fois ; une sauvegarde lente de Roblox (le retour immédiat est joué avec une sauvegarde rapide, sinon presque tous les petits jeux seraient accusés) ; un cadeau du jour faux quand le jour change vraiment, car l'horloge n'est pas avancée d'un jour.
+
 ## Ce qui s'accumule, et la panne
 
 Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deux idées viennent de Godot, qui compte les objets vivants et orphelins (`doc/classes/Performance.xml`, MIT), et du collecteur d'OpenTelemetry, qui réessaie au lieu de perdre (Apache-2.0).
@@ -215,6 +226,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `acts.blood` `again.blood` `prove.blood` `picture.blood` | le journal, la réduction, la preuve, l'image |
 | `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
+| `home.blood` | partir et revenir : rien de perdu, rien en double |
 | `friends.blood` | les deux amis |
 | `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
 | `report.blood` | texte et JSON |
