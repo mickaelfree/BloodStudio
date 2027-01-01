@@ -81,7 +81,7 @@ def package(notices, dest):
     files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
     files = [p for p in files if p and not p.startswith('downloads/') and p not in MEDIA]
     check_desktop(files)
-    files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio', 'build/bloodstudio-view', 'build/bloodstudio-vfx', 'build/bloodstudio-anim', 'build/studio',
+    files += ['build/bloodstudio', 'build/Comparatif.html', 'build/BloodStudio', 'build/bloodstudio-view', 'build/bloodstudio-vfx', 'build/bloodstudio-ux', 'build/bloodstudio-anim', 'build/studio',
               'build/bloodstudio-luau', 'build/luau-source.zip', 'build/sculta-blood', 'build/bloodstudio-photo']
     for path in files:
         source = ROOT / path

@@ -7,7 +7,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="$root/build"
 here="$root/tests/ux"
-export PATH="$HOME/.blood-studio/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
+export PATH="$HOME/.blood-studio/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 [[ -x "$build/studio" && -x "$build/bloodstudio-luau" ]] || { echo "Run make game-tools first" >&2; exit 2; }
 command -v jq >/dev/null || { echo "jq is missing" >&2; exit 2; }
 bash "$here/build.sh"
