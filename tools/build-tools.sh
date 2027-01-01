@@ -6,5 +6,5 @@ set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build
-[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay desk variant
+[[ $# -gt 0 ]] || set -- robot judge find balance theme stats film proof ops mcp vm clip paint pixel replay desk variant compat texture world lang plugin pack ways
 printf '%s\n' "$@" | xargs -P2 -I{} blood build --release {}.main --opt 2 -o ../build/bloodstudio-{}
