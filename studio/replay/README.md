@@ -102,7 +102,7 @@ Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 0
 - La caméra de Roblox n'existe pas pour les scripts : `CurrentCamera.CFrame` y reste au centre tant qu'aucun script ne l'a posée. Ce qu'un script accroche à la caméra (l'arme en main du kit `tir`) n'est donc pas à sa place dans l'image.
 - `PlayOnRemove` n'est pas entendu, et la durée d'un son n'est pas connue : deux secondes.
 - Une partie est simulée, avec les limites de `studio/sim/README.md`.
-- L'écran d'une image est celui du premier joueur : la fenêtre ne donne que lui. `--who` d'un autre fait l'image sans écran, et sans ce que ses scripts ont créé pour lui seul.
+- `--who` montre l'écran et le monde de ce joueur, en rejouant pour lui. Un fichier `.replay`, le film et la page n'ont que ceux du premier.
 - Les images d'un écran ne sont pas dessinées (leur place, en gris), ni les `BillboardGui` et `SurfaceGui`.
 - Des membres d'un personnage, seuls sa place, sa vie et ses outils sont gardés.
 - Un `ObjectValue` qui montre un objet caché à un joueur n'est vu qu'à la photo suivante.
