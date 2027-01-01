@@ -104,7 +104,49 @@ pub fn main() {
 }
 ```
 
-Pour qui écrit un kit :
+### Son propre message à côté d'un kit
+
+Deux lignes dans `messages.txt`, à la racine du jeu : `studio play`, `build`, `check` et `make` en font les deux modules, avec les contrôles. Les lignes d'un kit sont dans `code/messages/KIT.txt` : elles arrivent avec lui, sont mises à jour avec lui, et ne se changent pas. Un klaxon pour `vehicule` :
+
+```
+klaxonner : joueur vers serveur, 1 par seconde
+klaxon : serveur vers joueur, voiture objet Model, léger
+```
+
+```blood
+//! luau
+// code/server/Klaxon.blood
+namespace klaxon
+
+pub fn main() {
+    let Messages = require(script.Parent.Messages)
+    let Conduite = require(script.Parent.VehiculeConduite)
+    Messages.on_klaxonner({ player =>
+        let voiture = Conduite.vehicle(player)
+        if voiture { Messages.klaxon_tous(voiture) }
+    })
+}
+```
+
+```blood
+//! luau
+// code/client/KlaxonTouche.blood
+namespace klaxon_touche
+
+pub fn main() {
+    let Messages = require(script.Parent.WaitForChild("Messages"))
+    game.GetService("UserInputService").InputBegan.Connect({ input, pris =>
+        if !pris && input.KeyCode == Enum.KeyCode.H { Messages.klaxonner() }
+    })
+    Messages.on_klaxon({ voiture => print("tut tut : ${voiture.Name}") })
+}
+```
+
+Essayé par `kits/tests/klaxon`. Toujours `let Messages = require(…)` sur sa ligne : `require(…).klaxonner()` passe le module comme première valeur. Les autres formes d'une ligne : [studio/messages](../studio/messages/README.md).
+
+Pour qui écrit un kit : décrire un message quand il part souvent et pèse (`vehicule`, `creuser`). Pour un bouton pressé de temps en temps, `Demandes` coûte moins ; les nombres sont dans ce même README.
+
+### Écrire un kit qui se branche
 
 - **Ordre des valeurs** : le joueur d'abord s'il y en a un, puis de quoi il s'agit (le modèle, son `Id`), puis les nombres. Un appel par joueur, jamais une liste. Une valeur de plus se met à la fin : les scripts déjà écrits marchent encore.
 - **Qui refuse** : `add_rule` seulement, et toujours sur le serveur. Il est demandé avant de prendre de l'argent ou une place, puis encore au moment où cela se fait. `on_` arrive trop tard pour refuser.

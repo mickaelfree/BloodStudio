@@ -96,6 +96,44 @@ Vingt messages (`essai/vingt.txt`), chacun envoyé vingt fois, comptés par les 
 
 Un tampon coûte toujours des instructions. Il est pris s'il gagne au moins huit octets et un tiers du message. Un objet ou un joueur voyage à côté du tampon. Un `un de Liste` voyage en texte, pas en numéro : deux listes qui ne seraient pas les mêmes des deux côtés donneraient un autre objet sans rien dire.
 
+## Les kits
+
+Une ligne d'un kit est dans `code/messages/KIT.txt`, celles du jeu dans `messages.txt` : un seul module pour toutes. Un nom écrit des deux côtés est dit, avec les deux fichiers ; `studio add` refuse avant d'écrire si le jeu a déjà un `Messages` à lui.
+
+Ce qu'un tricheur peut envoyer, kit par kit : lu dans le code un par un, puis par l'outil et par `studio robot`.
+
+| Kit | Contrôlé par le serveur | Ce qui restait |
+| --- | --- | --- |
+| `armes`, `attaques` | rythme, type, point sans infini, arme possédée | **trou, corrigé** : l'attaque d'une arme se demandait aussi à `attaques`, chacun avec son attente ; deux attaques dans une seule. L'attente est maintenant à `attaques` (`Attaques.rested`, `rest`), épreuve `armes/Twice` |
+| `vehicule` | qui conduit, nombres bornés | aucun rythme sur les deux messages ; décrit : 60 et 5 par seconde |
+| `course` | « leave » seul, sans effet hors d'une course | aucun rythme, rien à y gagner : laissé |
+| `tir` | rythme, type, tête connue, mur, munitions, cadence, passé borné | viser moins de 0,3 s à chaque tir donne la précision sans ralentir. Non corrigé : le voir demanderait de juger la marche sur un temps plus court que le retard d'un joueur honnête |
+| `creuser` | bloc, distance, mur, outil, rythme du réglage | rien |
+| `echange` | rythme, qui, montant, compagnon à lui, version de l'offre, deux accords | rien |
+| `maison` | rythme, parcelle, droit, distance, place libre, paiement | rien |
+| `pets`, `boutique`, `ameliorations`, `arbre`, `heros`, `zones`, `quetes`, `rebirth`, `collection`, `clients`, `quotidien`, `produits`, `equipes` | rythme, `Id` connu, prix lu ici, état du joueur | rien |
+| `codes` | un essai toutes les 2 s, un à la fois, usages comptés en ligne | rien |
+| `sac`, `tours` | rythme, objet possédé, distance, rangs bornés | rien |
+| `donjon`, `manches` | rythme, présence au salon, choix de 1 à 3 | rien |
+| `dialogue`, `cinematique` | rythme, numéro de la scène et du tour, abri compté | rien |
+| `ennemis`, `boss`, `vagues`, `comportement` | rythme, distance, mur, garde : pas de parade en rafale | rien |
+| `mouvements`, `actions` | dix par seconde, durée tenue mesurée ici | rien |
+| `evenements`, `obby`, `tutoriel`, `musique`, `reglages` | rythme, `Id` ou valeur connue | rien |
+| `console` | seulement les responsables, 20 par seconde | rien |
+| les autres | rien ne vient du joueur, ou par le tchat de Roblox | rien |
+
+« Rien » veut dire rien trouvé, pas rien à trouver.
+
+Décrire un message d'un kit ne vaut que s'il part souvent et pèse. Mesuré sur les parties des épreuves :
+
+| Kit | Lignes du kit | Octets | Instructions |
+| --- | --- | --- | --- |
+| `vehicule`, décrit | -10, et 3 lignes de messages | où il est : 156 → 62, vingt fois par seconde et par véhicule pour chaque joueur ; les mains : 26 → 8 | environ +460 par envoi, sur 9 700 pour la route ; +90 au départ |
+| `creuser`, décrit | -16, et 5 lignes de messages | un coup, à chaque joueur autour : 54 → 18 | environ +310 par coup et par joueur ; +97 au départ |
+| `boutique`, essayé puis laissé | -5, et 1 ligne | 7 → 7 | +20 par achat, +116 au départ |
+
+Le jeu reçoit aussi les deux modules : 250 lignes pour `creuser`, 143 pour `boutique`. Les kits à boutons (`echange`, `maison`, `pets`, `quetes`…) ressemblent à `boutique` : leur contrôle tient en deux appels à `Demandes`, et le reste est la règle du jeu, qu'aucune ligne ne décrit. `tir` garde le sien : un tir porte surtout deux `Vector3`, qu'un tampon n'allège que d'un octet chacun. `creuser` garde aussi son rythme à la main : il vient du réglage `PerSecond`.
+
 ## Preuves
 
 `game_tests.blood`, avec les vrais programmes ; `messages_tests.blood` pour la lecture.
@@ -108,6 +146,7 @@ Un tampon coûte toujours des instructions. Il est pris s'il gagne au moins huit
 | Les kits, un par un ; les six jeux ; les jeux de `tests/pieges` et `tests/pieges-deux` | aucune fausse alarme |
 | Les kits ensemble, leurs contrôles de type retirés | 10 valeurs dites, 4 en doute ; les autres passent encore par une liste |
 | Un jeu sans `messages.txt`, lu et construit | mêmes octets |
+| Un kit écrit à la main devient un kit décrit : mise à jour, réglage gardé, `undo`, ligne du jeu à côté, nom pris, retour en arrière (`forge`, « a kit that describes its messages ») | tenu |
 
 ## Ce qui n'est pas prouvé
 
