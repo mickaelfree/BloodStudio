@@ -27,6 +27,23 @@ chemin Marche Phare
 
 Avant de choisir, `--plans SORTIE.rbxl` : trois plans très simples de la même fiche, avec trois graines, sur trois plateaux côte à côte. Mettre la graine choisie dans la fiche. `--planche SORTIE.rbxl` : chaque élément de la carte, une fois, sur une table. La réponse donne la caméra des deux. Dans une `cour`, les trois plans se ressemblent : la graine ne change que les décors et la hauteur des pavillons ; déplacer les lieux.
 
+## Un relief dessiné ailleurs
+
+```sh
+build/studio world ile.world --hauteurs sol.png   # écrit sol.png, et sol.world à côté
+build/studio world sol.world games/JEU            # la même carte, depuis l'image
+```
+
+`hauteurs sol.png` dans une fiche : le relief vient d'un PNG carré en gris de 8 ou 16 bits, posé à côté d'elle, le nord en haut. Le reste marche comme avant : lieux, chemins, biomes, rivière, budget de blocs. Exemple : `exemples/cratere.world`.
+
+- **L'échelle est dans la fiche** : `taille` le côté, `relief` la hauteur du blanc (90 studs au plus), `bas` celle du noir (`-4` sans ce mot : le fond de la mer). Ce qui arrive sous 1 stud est de la mer ; pour une terre sans mer, `hauteurs sol.png bas 1`.
+- Une colonne du sol fait 4 studs : 64 pixels pour 256 studs. Une image plus grande est moyennée, une plus petite est adoucie, en 16 bits jusqu'au bout ; l'arrondi en marches vient après.
+- `pixels 64` refuse une image d'une autre taille. Sont aussi refusées : une image en couleur, non carrée, entrelacée, coupée ou abîmée.
+- **Notre relief ressort** : la paire écrite par `--hauteurs` est relue tout de suite, et `hauteurs_ecrites` dit `meme_carte` et `colonnes_differentes`. Retoucher l'image sans toucher à sa côte garde les lieux, les plages et la rivière de la fiche (`"cote":"fiche"`). Une autre côte (`"cote":"image"`) : les plages suivent l'image, `riviere` est creusée dedans, `falaises` ne joue plus.
+- **Une image qui coupe la carte en deux est refusée**, avec l'endroit : une falaise de plus de 20 studs qu'aucune pente ne contourne. La mer n'est pas une coupure : un pont la passe. Nos reliefs ne dépassent pas 16 (630 cartes mesurées). S'il y a un passage, même loin, les chemins le prennent.
+- Une image déjà là n'est jamais remplacée. Dans un jeu, elle est copiée à côté de `monde.world`.
+- Formes : `ile archipel plaine vallee foret canyon banquise`. Les autres ont des rues, des étages ou des arcades, qu'une hauteur par colonne ne dit pas.
+
 Chaque mot est expliqué par `studio world` seul. Toutes les erreurs sont dites d'un coup, avec leur ligne et une ligne juste. Exemples : `exemples/`.
 
 ## Onze formes
@@ -78,6 +95,7 @@ Elle se fait sur les blocs écrits, pas sur la grille qui les a faits :
 - **Rien ne flotte** : chaque bloc touche quelque chose qui descend jusqu'à la base. Dans le ciel : tout tient à l'île du départ, par les ponts. Exception voulue : les `Ilot`, posés loin pour être vus.
 - **Barrières** (`barriere Mine`) : voir plus bas. Une seule qui s'ouvre, et la carte n'est pas écrite.
 - **Faces confondues** (`faces_confondues`) : deux blocs qui montrent une face dans le même plan clignotent. Le studio en écarte une de quelques centièmes ; une épreuve relit les fichiers écrits et n'en trouve aucune. Les modèles du jeu ne sont pas retouchés : ce qui reste vient d'eux.
+- **Endroit** : si une terre n'est pas atteinte, `pas_atteint` donne sa place.
 - **Poids** : nombre de blocs, le plus grand nombre dans un carré de 64 studs, décors pour 1 000 studs carrés.
 
 ### Ce qu'un corps franchit
@@ -116,6 +134,7 @@ Limites : le terrain lisse reste un fichier à part (`--terrain`), le jeu reçoi
 | --- | --- |
 | `read.blood` | la fiche, ses erreurs, l'aide |
 | `relief.blood` | hauteurs, côte, rivière, biomes |
+| `heights.blood` | l'image de hauteurs : la lire, l'écrire, ce qui coupe la carte |
 | `roads.blood` | lieux, chemins, ponts, grottes, pentes |
 | `blocks.blood` | de la grille aux blocs |
 | `decor.blood` | modèles, points de vue, place des décors |
