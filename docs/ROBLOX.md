@@ -87,6 +87,8 @@ Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. 
 
 Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 
+Si la réponse d'un `push` se perd, rien ne repart avant d'avoir demandé à Roblox : la même commande compare les versions en ligne à ce qui était parti, et répond « c'est arrivé », « n'était pas arrivé » (elle renvoie alors) ou « pas encore sûr », avec le temps à attendre (dix minutes au plus). Une version en ligne que le studio ne reconnaît pas arrête tout. Trace : `build/push.attente`.
+
 `push` s'arrête si la version en ligne n'est plus celle de `studio.game`, si `build` a une erreur, ou si le jeu contient une classe que Roblox demande de publier depuis Studio (`PartOperation` et ses dérivées, `SurfaceAppearance`, `EditableImage`, `EditableMesh`, `BaseWrap` et ses dérivées). Il liste les changements avant l'envoi.
 
 ## La clé
