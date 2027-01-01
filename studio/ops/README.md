@@ -44,16 +44,18 @@ build/studio undo games/Mine                                              # tout
 - `rotate` tourne chaque objet sur lui-même, autour de la verticale ; un modèle reçu de Roblox tourne en entier, sur son pivot ou son milieu.
 - Une couleur est `#RRGGBB`, ou un mot : `rouge`, `bleu`, `red`… les mêmes que dans une fiche.
 
-Temps, programme entier, le meilleur de sept, sur 4 cœurs sans autre travail :
+Un groupe s'écrit en une passe dans chaque sorte de fichier, puis le vrai lecteur dit ce que vaut le texte : tout autre objet doit être le même, sinon rien n'est gardé. `mass_tests.blood` compare chaque geste avec le même fait objet par objet : même texte, à l'octet près. Temps du programme entier, le meilleur de sept, sur 4 cœurs sans autre travail :
 
-| 10 000 objets | Jeu d'ici | Jeu reçu |
+| | Jeu d'ici | Jeu reçu |
 | --- | --- | --- |
-| `query --nom Souche` | 25 ms | 32 ms |
-| `change`, un objet, montré | 82 ms | 67 ms |
-| `change --write`, un petit groupe | 92 ms | 74 ms |
-| `change`, 5 000 objets, montré | 81 ms | 180 ms |
+| `query --nom Souche`, 10 000 objets | 25 ms | 32 ms |
+| `change`, un objet sur 10 000 | 80 ms | 65 ms |
+| `change`, 5 000 objets sur 10 000 | 73 ms | 107 ms (suppression : 252 ms) |
+| 1 500 blocs d'une carte `.pieces` | 32 ms (avant : 6,3 s) | |
+| 1 500 éléments dans six écrans | 173 ms | |
+| 1 500 blocs d'une carte qui a vingt pistes | 25 ms | |
 
-Ce qui dépasse 100 ms : dans un jeu reçu, chaque objet changé écrit sa ligne dans `changes/`, puis la place entière est refaite et relue, pour prouver qu'elle dit la même chose. Sur une machine occupée (charge 12), une écriture a pris 96 à 112 ms. Dans une carte `.pieces`, un écran ou une piste (`arc`, `ahead`), un groupe se fait encore objet par objet : environ 4 ms chacun pour 1 500 objets, soit 6 s pour tous.
+Ce qui reste dans un jeu reçu : la place est refaite deux fois par `project.build`, à l'ouverture et après le changement, et relue, pour prouver que `studio build` ferait la même chose. C'est 40 % du travail, et c'est la preuve : elle reste.
 
 ### La révision prise toute seule
 

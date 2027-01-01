@@ -76,7 +76,17 @@ fn chosen(g: Game, ask: Ask) -> Chosen needs { std.sys.Fs, std.sys.Env } fails {
     let found = f.found(g, "") catch { Wrong { finding, why, .. } => fail refuse(finding, "$why. Nothing was changed") }
     let out = Chosen { ids: [], names: Map.new<str, u64>(), files: Map.new<str, u64>() }
     for item in found {
-        let t = f.shown(g, item, false)
+        if item.live {
+            let .Some(l) = g.place else { continue }
+            let id = l.all[item.at]
+            let top = id
+            while l.place.parent(top) >= 0 { top = l.place.parent(top) }
+            one_more(mut out.names, l.place.name(id))
+            one_more(mut out.files, l.place.name(top))
+            out.ids.push(l.ids.lookup(id) ?? "")
+            continue
+        }
+        let t = f.things[item.at]
         one_more(mut out.names, t.name)
         one_more(mut out.files, if t.path.is_empty() { t.file } else { t.zone() })
         out.ids.push(t.id.clone())
@@ -160,7 +170,7 @@ priv fn Thing.seat(t: Thing) -> str { "${t.id} at ${t.place()}${if t.prop("Posit
 /// The first word of these operations that several objects have for a name.
 fn shared_name(g: Game, ops: Vec<Op>) -> Option<(u64, str, Vec<Thing>)> {
     let work = Vec.new<LiveWork>()
-    if g.place is .Some(live) { work.push(LiveWork { live: live.clone(), lines: [], touched: [], notes: [] }) }
+    if g.place is .Some(live) { work.push(live_work(live)) }
     for i in 0..ops.len() {
         if ops[i].words.len() < 2 || ops[i].words[0] is "add" | "text" { continue }
         for p in ops[i].words[1].split(",") {
@@ -238,8 +248,9 @@ fn plain_value(name: str, value: str) -> str { if name == "Color" || name.ends_w
 /// by a track.
 fn grouped(mut pages: Vec<Page>, ops: Vec<Op>, mut used: Set<str>) -> Vec<Op> fails { Refused } {
     if ops.len() < 2 || !(ops[0].words[0] is "move" | "put" | "set" | "rename" | "delete" | "rotate" | "copy") { return ops.clone() }
+    for op in ops { if op.words[0] != ops[0].words[0] { return ops.clone() } }
     let at = Map.new<str, (u64, u64)>()
-    for p in 0..pages.len() { if kind_of(pages[p].path) is .Map | .Model | .Place { for t in 0..pages[p].things.len() { at.insert(pages[p].things[t].id.clone(), (p, t)) } } }
+    for p in 0..pages.len() { if kind_of(pages[p].path) is .Map | .Model | .Place | .Pieces | .Screen { for t in 0..pages[p].things.len() { at.insert(pages[p].things[t].id.clone(), (p, t)) } } }
     let rest = Vec.new<Op>()
     let mine = Map.new<u64, Vec<u64>>()
     for i in 0..ops.len() { if at.lookup(ops[i].words[1]) is .Some((p, _)) { mine.push_entry(p, i) } else { rest.push(ops[i].clone()) } }
@@ -247,23 +258,28 @@ fn grouped(mut pages: Vec<Page>, ops: Vec<Op>, mut used: Set<str>) -> Vec<Op> fa
         let .Some(list) = mine.lookup(p) else { continue }
         let todo = Vec.new<(u64, Op)>()
         for i in list { if at.lookup(ops[i].words[1]) is .Some((_, t)) { todo.push((t, ops[i].clone())) } }
-        // A track is followed by others: what depends on it is opened one by one.
-        if !group_page(mut pages[p], todo, mut used)? { for (_, op) in todo { rest.push(op.clone()) } }
+        let kind = kind_of(pages[p].path)
+        let done = if kind is .Pieces { mass_pieces(mut pages[p], todo, mut used)? } else if kind is .Screen { mass_screen(mut pages[p], todo)? } else { group_page(mut pages[p], todo, mut used)? }
+        // What could not be proved in one pass is done object by object, the old way.
+        if !done { for (_, op) in todo { rest.push(op.clone()) } }
     }
     rest
 }
 
-priv fn group_page(mut page: Page, todo: Vec<(u64, Op)>, mut used: Set<str>) -> bool fails { Refused } {
+fn group_page(mut page: Page, todo: Vec<(u64, Op)>, mut used: Set<str>) -> bool fails { Refused } {
     if todo.len() < 2 { return false }
     let place = kind_of(page.path) is .Place
     let parts = Vec.new<scene.Part>()
     if !place {
         let read = read_scene(page.path, page.text)?
-        if read.tracks { return false }
         if !read.plain {
             let text = plain_scene(page.text, read.parts)
             settle(mut page, move text, page.things.len(), 0, .Same, mut used)?
             read = read_scene(page.path, page.text)?
+        }
+        // A track that makes one of them is written block by block; the others stay as drawn.
+        if read.tracks && todo[0].1.words[0] != "copy" {
+            if open_tracks(mut page, read.parts, [x.0 for x in todo], false, mut used)? { read = read_scene(page.path, page.text)? }
         }
         parts = read.parts
     }
@@ -299,12 +315,19 @@ priv fn group_page(mut page: Page, todo: Vec<(u64, Op)>, mut used: Set<str>) -> 
         out.push(lines[i].clone())
         i += 1
     }
-    settle_group(mut page, std.text.join(out, "\n"), hit, gone)?
-    true
+    let text = std.text.join(out, "\n")
+    if settled(mut page, text, hit, gone) { return true }
+    // A track goes on from one of them: it is opened too, and all is asked again.
+    if place || !open_tracks(mut page, parts, [x.0 for x in todo], true, mut used)? { return false }
+    group_page(mut page, todo, mut used)?
+}
+
+priv fn settled(mut page: Page, text: str, hit: Set<u64>, gone: bool) -> bool {
+    try { settle_group(mut page, text.clone(), hit, gone)?; true } catch { Refused { .. } => false }
 }
 
 /// Keep the new text only when every object outside the group is the same.
-priv fn settle_group(mut page: Page, move text: str, hit: Set<u64>, gone: bool) fails { Refused } {
+fn settle_group(mut page: Page, move text: str, hit: Set<u64>, gone: bool) fails { Refused } {
     let things = read_things(page.path, text)?
     let left = [i for i in 0..page.things.len() if !gone || !hit.contains(i)]
     if things.len() != left.len() { fail refuse("NOT_SAFE", "${page.path}: this change would touch other objects") }
