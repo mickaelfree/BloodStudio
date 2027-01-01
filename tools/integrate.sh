@@ -29,7 +29,7 @@ for n in $bad; do echo "FAILED $n"; tail -8 "$L/$n.log"; done
 bash tests/sim/run.sh >"$L/sim.log" 2>&1 || { tail -5 "$L/sim.log"; stop sim; }
 export L
 each() { xargs -P2 -I{} sh -c 'timeout 150 bash tests/{}.sh >"$L/{}.log" 2>&1 || { echo "FAILED {}"; tail -5 "$L/{}.log"; exit 1; }'; }
-printf '%s\n' studio_kits studio_game studio_styles studio_ux studio_judge studio_robot studio_sons studio_anim studio_models studio_attaques | each || stop tests
+printf '%s\n' studio_kits studio_game studio_styles studio_find studio_ux studio_judge studio_robot studio_sons studio_anim studio_models studio_attaques | each || stop tests
 # The window, two tests at a time.
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
 { make luau && python3 tools/build_native.py; } >"$L/window.log" 2>&1 || { tail -5 "$L/window.log"; stop window; }
