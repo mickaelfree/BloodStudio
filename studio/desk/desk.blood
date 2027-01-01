@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The window without its window: what is chosen, where the camera is, and what
+// each gesture does. A gesture ends in one command of `studio change`; while it
+// lasts, only the picture moves.
+namespace desk
+
+@derive(Copy, Eq)
+pub enum Tool { Move, Turn, Size }
+
+// What the pointer is doing since it went down.
+@derive(Copy, Eq)
+enum Hold { Nothing, Press, Orbit, Slide, Carry, Axis { k: u64 } }
+
+pub struct Desk {
+    g: Game,
+    w: i32, h: i32,
+    // Size of texts and buttons: 1.0, 1.25, 1.5.
+    zoom: f32, dark: bool,
+    tool: Tool, chosen: str,
+    // The control that the keyboard talks to, and the text being written in it.
+    focus: str, ring: bool, edit: Option<str>,
+    // In a narrow window: the list is shown, and not the settings.
+    listed: bool,
+    scroll: i32, side: i32, open: Set<str>,
+    pivot: render.V3, yaw: f32, pitch: f32, far: f32,
+    hold: Hold, from: (render.V3, f32, f32), x0: i32, y0: i32, x: i32, y: i32, went: bool, pressed: str,
+    // The parts of the item before the gesture, and what the gesture asks so far.
+    start: Vec<(i32, render.Part)>, anchor: render.V3, shift: [f64; 3],
+    session: str, gestures: u64, streak: str,
+    note: str, bad: bool,
+    // What the last play said, a line each. Shown over the scene.
+    told: Vec<str>,
+    // The world is another one, or some of its objects moved.
+    fresh: bool, stirred: bool,
+    quit: bool,
+}
+
+pub fn Desk.new(root: str, build: str, w: i32, h: i32) -> Desk needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let d = Desk {
+        g: Game.new(root, build), w, h, zoom: 1.0, dark: true, tool: .Move, chosen: "", focus: "scene", ring: false, edit: .None,
+        listed: false, scroll: 0, side: 0, open: Set.new<str>(), pivot: render.v3(0.0, 0.0, 0.0), yaw: 30.0, pitch: -30.0, far: 60.0,
+        hold: .Nothing, from: (render.v3(0.0, 0.0, 0.0), 0.0, 0.0), x0: 0, y0: 0, x: 0, y: 0, went: false, pressed: "", start: [], anchor: render.v3(0.0, 0.0, 0.0), shift: [0.0, 0.0, 0.0],
+        session: "", gestures: 0, streak: "", note: "", bad: false, told: [], fresh: true, stirred: false, quit: false,
+    }
+    d.g.read()
+    // The number of the last event makes the names of these gestures new each time.
+    d.session = "desk-${d.g.cursor}"
+    if d.g.items.len() > 0 { let _ = d.open.insert(d.g.items[0].zone.clone()) }
+    d.home()
+    if d.g.fault.is_empty() { d.say("Choisis un objet dans la scène ou dans la liste.") } else { d.warn(d.g.fault.clone()) }
+    d
+}
+
+fn Desk.say(mut d: Desk, text: str) { d.note = text.clone(); d.bad = false }
+fn Desk.warn(mut d: Desk, text: str) { d.note = text.clone(); d.bad = true }
+
+pub fn Desk.item(d: Desk) -> Option<Item> {
+    let .Some(i) = d.g.by_id.lookup(d.chosen) else { return .None }
+    .Some(d.g.items[i].clone())
+}
+
+// ---------------------------------------------------------------- camera
+
+pub fn Desk.lens(d: Desk) -> render.Lens {
+    let l = render.Lens.new(d.pivot, d.yaw, d.pitch)
+    l.fov = 50.0
+    l.eye = d.pivot.minus(l.forward().scaled(d.far))
+    l
+}
+
+// Look at the start of the game, towards the middle of the map.
+fn Desk.home(mut d: Desk) {
+    let (lo, hi) = (render.v3(1.0e9, 1.0e9, 1.0e9), render.v3(-1.0e9, -1.0e9, -1.0e9))
+    let spawn: Option<render.V3> = .None
+    for i in d.g.items {
+        let .Some((a, b)) = d.g.bounds(i) else { continue }
+        lo = render.v3(lo.x.min(a.x), lo.y.min(a.y), lo.z.min(a.z))
+        hi = render.v3(hi.x.max(b.x), hi.y.max(b.y), hi.z.max(b.z))
+        if i.class_name == "SpawnLocation" && spawn.is_none() { spawn = .Some(a.plus(b).scaled(0.5)) }
+    }
+    if hi.x < lo.x { return }
+    let center = lo.plus(hi).scaled(0.5)
+    d.pivot = center
+    d.far = (hi.minus(lo).length() * 0.9).max(12.0).min(600.0)
+    if spawn is .Some(s) {
+        let to = center.minus(s)
+        if to.x.abs() + to.z.abs() > 4.0 { d.yaw = std.f32.atan2(-to.x, -to.z) * 180.0 / std.f32.PI }
+        d.pivot = s
+        d.far = d.far.min(70.0)
+    }
+}
+
+fn Desk.frame(mut d: Desk) {
+    let .Some(i) = d.item() else { d.home(); return }
+    let .Some((lo, hi)) = d.g.bounds(i) else { return }
+    d.pivot = lo.plus(hi).scaled(0.5)
+    d.far = (hi.minus(lo).length() * 2.2).max(14.0).min(900.0)
+}
+
+/// Where a place of the world is in the scene, in points of the window, and how far.
+fn Desk.project(d: Desk, p: render.V3) -> Option<(f32, f32, f32)> {
+    let (l, r) = (d.lens(), d.scene_box())
+    let to = p.minus(l.eye)
+    let deep = to.dot(l.forward())
+    if deep < 0.2 { return .None }
+    let k = r.h.to_f32() * 0.5 / (l.half() * deep)
+    .Some((r.x.to_f32() + r.w.to_f32() * 0.5 + to.dot(l.right()) * k, r.y.to_f32() + r.h.to_f32() * 0.5 - to.dot(l.up()) * k, deep))
+}
+
+// The direction seen at a point of the window. Its part along the view is 1.
+fn Desk.ray(d: Desk, x: i32, y: i32) -> render.V3 {
+    let (l, r) = (d.lens(), d.scene_box())
+    let k = l.half() * 2.0 / r.h.to_f32()
+    let (px, py) = ((x - r.x).to_f32() + 0.5 - r.w.to_f32() * 0.5, r.h.to_f32() * 0.5 - (y - r.y).to_f32() - 0.5)
+    l.forward().plus(l.right().scaled(px * k)).plus(l.up().scaled(py * k))
+}
+
+/// The item at a point of the scene, and the place touched.
+fn Desk.pick(d: Desk, x: i32, y: i32) -> Option<(u64, render.V3)> needs { render.Cores } {
+    let r = d.scene_box()
+    if !r.holds(x, y) { return .None }
+    let maps = render.maps_of(d.g.world, d.lens(), r.w, r.h)
+    let .Some((id, studs)) = maps.at((x - r.x).to_u64(), (y - r.y).to_u64()) else { return .None }
+    let .Some(i) = d.g.owner.lookup(id) else { return .None }
+    .Some((i, d.lens().eye.plus(d.ray(x, y).scaled(studs))))
+}
+
+// ---------------------------------------------------------------- changes
+
+fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+// Name of the gesture: the same for the keys of one run.
+priv fn Desk.gesture(mut d: Desk, streak: str) -> str {
+    if streak.is_empty() || streak != d.streak { d.gestures += 1 }
+    d.streak = streak.clone()
+    "${d.session}-${d.gestures}"
+}
+
+priv fn Desk.look_again(mut d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    d.g.read()
+    d.fresh = true
+    if !d.g.by_id.contains(d.chosen) { d.chosen = "" }
+    if !d.g.fault.is_empty() { d.warn(d.g.fault.clone()) }
+}
+
+/// Ask `studio change` for these operations, as one gesture.
+fn Desk.commit(mut d: Desk, lines: Vec<str>, streak: str, done: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let name = d.gesture(streak)
+    let before = d.item()
+    for turn in 0u64..2 {
+        let words: Vec<str> = ["change", d.g.root.clone(), "--at", d.g.revision.clone(), "--write", "--drag", name.clone()]
+        for l in lines { words.push("--do"); words.push(l.clone()) }
+        let said = d.g.ops(words)
+        let finding = said.word("finding")
+        if finding == "CHANGED" {
+            // A new object is chosen: it is the one that the person will move next.
+            let born = ""
+            if said.body.get_view("changes") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(r) { if word_of(r, "what") == "added" { born = word_of(r, "id") } } } }
+            if !born.is_empty() { d.chosen = born }
+            d.say(done)
+            d.look_again()
+            return true
+        }
+        if finding == "NO_CHANGE" { d.say("C'est déjà ainsi."); d.look_again(); return true }
+        if finding == "CONFLICT" && turn == 0 {
+            // Somebody else wrote. When this object is still the same, the gesture is still right.
+            d.look_again()
+            if before is .Some(old) { if d.item() is .Some(now) { if old.props == now.props && old.name == now.name { continue } } }
+            d.streak = ""
+            d.warn(refusal("CONFLICT", ""))
+            return false
+        }
+        d.streak = ""
+        d.look_again()
+        d.warn(if said.body.is_null() { "Le changement n'a pas pu être demandé. ${said.text}" } else { refusal(finding, said.word("error")) })
+        return false
+    }
+    false
+}
+
+fn Desk.turn_back(mut d: Desk, word: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    d.streak = ""
+    let said = d.g.ops([word.clone(), d.g.root.clone()])
+    let ok = said.code == 0
+    d.look_again()
+    if ok { d.say(if word == "undo" { "Annulé." } else { "Rétabli." }) } else { d.warn(refusal(said.word("finding"), said.word("error"))) }
+}
+
+/// Look whether another program changed the game. True when it did.
+pub fn Desk.watch(mut d: Desk) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    // Not in the middle of a gesture: it is checked when it ends.
+    if d.hold != .Nothing || d.edit.is_some() { return false }
+    let now = d.g.now()
+    if now.is_empty() || now == d.g.revision { return false }
+    d.streak = ""
+    let old = d.g.cursor
+    d.look_again()
+    if d.g.fault.is_empty() { d.say(if d.g.cursor > old && !d.g.history.is_empty() { "Changé par quelqu'un d'autre · ${d.g.history[0]}" } else { "Les fichiers du jeu ont changé : la scène est à jour." }) }
+    true
+}
+
+fn Desk.play(mut d: Desk) needs { std.sys.Process } {
+    let said = call("${d.g.build}/studio", ["play", d.g.root.clone()])
+    d.told = []
+    let (good, all): (u64, u64) = (0, 0)
+    let rows = Vec.new<str>()
+    if said.body.get_view("plays") is .Some(plays) {
+        for i in 0..plays.len() {
+            let .Some(p) = plays.at_view(i) else { continue }
+            all += 1
+            let ok = if p.get_view("ok") is .Some(v) { v.as_bool() ?? false } else { false }
+            if ok { good += 1 }
+            rows.push("${if ok { "Réussi" } else { "Échoué" }} · ${word_of(p, "name")}")
+            if p.get_view("failed") is .Some(f) { for k in 0..f.len() { if f.at_view(k) is .Some(line) { if line.as_str() is .Some(t) { rows.push("   attendu : $t") } } } }
+        }
+    }
+    if all == 0 { d.warn("Le jeu n'a pas été joué : il n'a pas de partie dans play/, ou il ne se construit pas."); return }
+    d.told.push("$good sur $all parties réussies")
+    for r in rows { d.told.push(r.clone()) }
+    d.focus = "close"
+    if good == all { d.say("Toutes les parties passent.") } else { d.warn("${all - good} partie(s) à corriger.") }
+}
+
+// ---------------------------------------------------------------- an item that moves
+
+// Show the parts of the item moved, turned and grown, without writing anything.
+fn Desk.preview(mut d: Desk, by: render.V3, quarters: i32, grow: render.V3) {
+    let center = d.middle_of_turn()
+    let n = ((quarters % 4) + 4) % 4
+    let (c, s): (f32, f32) = match n { 0 => (1.0, 0.0), 1 => (0.0, 1.0), 2 => (-1.0, 0.0), _ => (0.0, -1.0) }
+    let turn = render.Turn { right: render.v3(c, 0.0, -s), up: render.v3(0.0, 1.0, 0.0), back: render.v3(s, 0.0, c) }
+    for (id, p) in d.start {
+        if !p.shown { continue }
+        let at = if n == 0 { p.at } else { center.plus(turn.of(p.at.minus(center))) }
+        d.g.world.put(id, at.plus(by), if n == 0 { p.turn } else { turn.after(p.turn) }, p.size.plus(grow), p.color, p.clear)
+    }
+    d.stirred = true
+}
+
+fn Desk.middle_of_turn(d: Desk) -> render.V3 {
+    if d.item() is .Some(i) { if three_of(i.prop("Position") ?? "") is .Some(p) { return render.v3(p[0].to_f32(), p[1].to_f32(), p[2].to_f32()) } }
+    d.pivot
+}
+
+fn Desk.remember(mut d: Desk) {
+    d.start = []
+    d.shift = [0.0, 0.0, 0.0]
+    if d.item() is .Some(i) { for id in i.parts { if d.g.world.parts.lookup(id) is .Some(p) { d.start.push((id, p)) } } }
+}
+
+/// The three directions of the handles: those of the block when it is resized.
+fn Desk.axes(d: Desk) -> [render.V3; 3] {
+    if d.tool == .Size { if d.item() is .Some(i) { if i.parts.len() > 0 { if d.g.world.parts.lookup(i.parts[0]) is .Some(p) { return [p.turn.right, p.turn.up, p.turn.back] } } } }
+    [render.v3(1.0, 0.0, 0.0), render.v3(0.0, 1.0, 0.0), render.v3(0.0, 0.0, 1.0)]
+}
+
+// Half a stud at a time, a tenth with Ctrl.
+priv fn snapped(v: f32, held: u16) -> f64 {
+    let step: f64 = if (held & CONTROL) != 0 { 0.1 } else { 0.5 }
+    (v.to_f64() / step).round() * step
+}
+
+// How far along a direction the pointer is, from the anchor.
+priv fn Desk.along(d: Desk, way: render.V3, x: i32, y: i32) -> Option<f32> {
+    let ray = d.ray(x, y).unit()
+    let from = d.lens().eye.minus(d.anchor)
+    let b = way.dot(ray)
+    let den = 1.0 - b * b
+    if den < 0.0004 { return .None }
+    .Some((way.dot(from) - b * ray.dot(from)) / den)
+}
+
+priv fn Desk.drag(mut d: Desk, held: u16) {
+    match d.hold {
+        .Carry => {
+            if d.tool == .Turn {
+                // Sixty points for a quarter: it stays calm.
+                let q = ((d.x - d.x0).to_f32() / (60.0 * d.zoom)).round().to_i32()
+                d.shift = [q.to_f64(), 0.0, 0.0]
+                d.preview(render.v3(0.0, 0.0, 0.0), q, render.v3(0.0, 0.0, 0.0))
+                return
+            }
+            let ray = d.ray(d.x, d.y)
+            let eye = d.lens().eye
+            if (held & SHIFT) != 0 {
+                let up = d.along(render.v3(0.0, 1.0, 0.0), d.x, d.y) ?? return
+                d.shift = [0.0, snapped(up, held), 0.0]
+            } else {
+                // The floor at the height that was touched.
+                if ray.y.abs() < 0.02 { return }
+                let t = (d.anchor.y - eye.y) / ray.y
+                if t < 0.0 || t > 2000.0 { return }
+                let to = eye.plus(ray.scaled(t)).minus(d.anchor)
+                d.shift = [snapped(to.x, held), 0.0, snapped(to.z, held)]
+            }
+            d.preview(v3_of(d.shift), 0, render.v3(0.0, 0.0, 0.0))
+        }
+        .Axis { k } => {
+            let way = d.axes_at_start()[k]
+            let far = (d.along(way, d.x, d.y) ?? return) - (d.along(way, d.x0, d.y0) ?? return)
+            let n = snapped(far, held)
+            if d.tool == .Size {
+                let .Some((_, p)) = d.start.get_cloned(0) else { return }
+                let size = [p.size.x, p.size.y, p.size.z][k].to_f64()
+                if size + n < 0.1 { n = 0.1 - size }
+                d.shift = [0.0, 0.0, 0.0]
+                d.shift[k] = n
+                d.preview(way.scaled(n.to_f32() * 0.5), 0, v3_of(d.shift))
+            } else {
+                d.shift = [0.0, 0.0, 0.0]
+                d.shift[k] = n
+                d.preview(v3_of(d.shift), 0, render.v3(0.0, 0.0, 0.0))
+            }
+        }
+        _ => {}
+    }
+}
+
+// The parts may already have moved: the handles keep the direction they had.
+priv fn Desk.axes_at_start(d: Desk) -> [render.V3; 3] {
+    if d.tool == .Size { if d.start.get_cloned(0) is .Some((_, p)) { return [p.turn.right, p.turn.up, p.turn.back] } }
+    d.axes()
+}
+
+fn v3_of(v: [f64; 3]) -> render.V3 { render.v3(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()) }
+
+// Put back what was shown, for a gesture that is given up.
+priv fn Desk.give_up(mut d: Desk) {
+    d.preview(render.v3(0.0, 0.0, 0.0), 0, render.v3(0.0, 0.0, 0.0))
+    d.start = []
+    d.hold = .Nothing
+}
+
+// The end of a gesture of the pointer: one command.
+priv fn Desk.drop_it(mut d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let s = d.shift
+    let hold = d.hold
+    d.hold = .Nothing
+    if s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0 { d.give_up(); return }
+    if hold is .Axis { k } { if d.tool == .Size { let _ = d.resize(k, s[k], ""); return } }
+    if d.tool == .Turn { let _ = d.turn_by(s[0].to_i64(), ""); return }
+    let _ = d.move_by(s, "")
+}
+
+fn Desk.move_by(mut d: Desk, s: [f64; 3], streak: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(i) = d.item() else { return false }
+    d.commit(["move ${i.id} ${number(s[0])} ${number(s[1])} ${number(s[2])}"], streak, "${i.name} déplacé.")
+}
+
+fn Desk.turn_by(mut d: Desk, quarters: i64, streak: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(i) = d.item() else { return false }
+    if d.g.existing {
+        // A received game keeps the exact turn of each block, and no quarters.
+        let .Some(frame) = turned_frame(i.prop("CFrame") ?? "", quarters) else {
+            d.warn("Dans un jeu reçu de Roblox, seul un bloc se tourne ici, pas un modèle entier.")
+            d.look_again_quietly()
+            return false
+        }
+        return d.commit(["set ${i.id} CFrame ${quoted(frame)}"], streak, "${i.name} tourné.")
+    }
+    let old = std.num.parse_i64(i.prop("Turn") ?? "0") ?? 0i64
+    let next = ((old + quarters) % 4 + 4) % 4
+    d.commit(["set ${i.id} Turn $next"], streak, "${i.name} tourné.")
+}
+
+// Twelve numbers of Roblox, place then rows, turned by quarters around its own middle.
+fn turned_frame(text: str, quarters: i64) -> Option<str> {
+    let w = std.text.split_whitespace(text)
+    if w.len() != 12 { return .None }
+    let out = w.clone()
+    for _ in 0..((quarters % 4) + 4) % 4 {
+        let old = out.clone()
+        for c in 0u64..3 {
+            out[3 + c] = old[9 + c].clone()
+            out[9 + c] = if old[3 + c] == "0" { "0" } else if old[3 + c].starts_with("-") { old[3 + c][1..old[3 + c].len()].clone() } else { "-${old[3 + c]}" }
+        }
+    }
+    .Some(std.text.join(out, " "))
+}
+
+priv fn Desk.look_again_quietly(mut d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let (note, bad) = (d.note.clone(), d.bad)
+    d.look_again()
+    d.note = note
+    d.bad = bad
+}
+
+// One side grows; the other stays where it is.
+fn Desk.resize(mut d: Desk, k: u64, by: f64, streak: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(i) = d.item() else { return false }
+    let way = d.axes_at_start()[k]
+    d.start = []
+    let (.Some(size), .Some(at)) = (three_of(i.prop(i.size_name()) ?? ""), three_of(i.prop("Position") ?? "")) else {
+        d.warn(if i.class_name == "Model" { "Un modèle posé garde la taille de son dessin, dans models/." } else { "Cet objet n'a pas de taille à changer." })
+        return false
+    }
+    size[k] = (size[k] + by).max(0.1)
+    let go: [f64; 3] = [way.x.to_f64(), way.y.to_f64(), way.z.to_f64()]
+    for a in 0u64..3 { at[a] = at[a] + go[a] * by * 0.5 }
+    d.commit(["set ${i.id} ${i.size_name()} ${quoted(spaced(size))}", "put ${i.id} ${spaced(at)}"], streak, "${i.name} agrandi.")
+}
+
+fn spaced(v: [f64; 3]) -> str { "${number(v[0])} ${number(v[1])} ${number(v[2])}" }
+
+// ---------------------------------------------------------------- settings of the item
+
+/// One box of the panel: a whole setting, or one number of three.
+pub struct Field { key: str, prop: str, part: i64, label: str, value: str, step: f64 }
+
+pub fn Desk.fields(d: Desk) -> Vec<Field> {
+    let out = Vec.new<Field>()
+    let .Some(i) = d.item() else { return out }
+    out.push(Field { key: "field:Name", prop: "Name", part: -1, label: "Nom", value: i.name.clone(), step: 0.0 })
+    for (name, value) in i.props {
+        // The place is already there in three numbers.
+        if name == "Type" || name == "CFrame" { continue }
+        if three_of(value) is .Some(_) && (name == "Position" || name is "Size" | "size") {
+            let w = std.text.split_whitespace(value)
+            for k in 0u64..3 { out.push(Field { key: "field:$name.$k", prop: name.clone(), part: k.to_i64(), label: if name == "Position" { "Place" } else { "Taille" }, value: w[k].clone(), step: 0.5 }) }
+            continue
+        }
+        let plain = is_number(value)
+        out.push(Field { key: "field:$name", prop: name.clone(), part: -1, label: match name { "Turn" => "Quarts de tour", "Color" | "Color3uint8" => "Couleur", "Anchored" => "Fixé", "Value" => "Valeur", "Model" => "Modèle", _ => name.clone() }, value: value.clone(), step: if plain { 1.0 } else { 0.0 } })
+    }
+    let turns = false
+    for f in out { if f.prop == "Turn" { turns = true } }
+    if !turns && !d.g.existing && i.zone.starts_with("maps/") { out.push(Field { key: "field:Turn", prop: "Turn", part: -1, label: "Quarts de tour", value: "0", step: 1.0 }) }
+    out
+}
+
+priv fn is_number(text: str) -> bool { let _ = std.num.parse_f64(text) ?? return false; true }
+
+fn Desk.field(d: Desk, key: str) -> Option<Field> {
+    for f in d.fields() { if f.key == key { return .Some(f.clone()) } }
+    .None
+}
+
+fn Desk.write_field(mut d: Desk, f: Field, text: str, streak: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(i) = d.item() else { return false }
+    if text.trim() == f.value { return true }
+    if f.prop == "Name" { return d.commit(["rename ${i.id} ${quoted(text.trim())}"], streak, "Nom changé.") }
+    let value = text.clone()
+    if f.part >= 0 {
+        let w = std.text.split_whitespace(i.prop(f.prop) ?? "")
+        let n = std.num.parse_f64(text.trim().replace(",", ".")) catch { _ => { d.warn("« $text » n'est pas un nombre."); return false } }
+        w[f.part.to_u64()] = number(n)
+        value = std.text.join(w, " ")
+    }
+    d.commit(["set ${i.id} ${f.prop} ${quoted(value)}"], streak, "${f.label} changé.")
+}
+
+fn Desk.step_field(mut d: Desk, key: str, way: f64, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(f) = d.field(key) else { return }
+    if f.step == 0.0 { return }
+    let n = std.num.parse_f64(f.value) ?? return
+    let next = n + way * f.step * (if (held & SHIFT) != 0 { 10.0 } else { 1.0 })
+    if f.prop == "Turn" { next = (next % 4.0 + 4.0) % 4.0 }
+    let _ = d.write_field(f, number(next), "step $key ${d.chosen}")
+}
+
+// ---------------------------------------------------------------- what a person does
+
+/// Do what a button says. The keyboard and the pointer both come here.
+fn Desk.act(mut d: Desk, key: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    d.edit = .None
+    if !key.starts_with("step:") && !key.starts_with("spin:") { d.streak = "" }
+    if key == "move" { d.tool = .Move; d.say("Déplacer : tire l'objet, ou les flèches. Maj : en hauteur.") }
+    else if key == "turn" { d.tool = .Turn; d.say("Tourner : tire à droite ou à gauche, ou les flèches.") }
+    else if key == "size" { d.tool = .Size; d.say("Agrandir : tire une poignée, ou les flèches.") }
+    else if key == "undo" || key == "redo" { d.turn_back(key) }
+    else if key == "play" { d.play() }
+    else if key == "theme" { d.dark = !d.dark }
+    else if key == "close" { d.told = []; d.focus = "scene" }
+    else if key == "list" { d.listed = !d.listed; d.clamp() }
+    else if key == "frame" { d.frame() }
+    else if key == "near" { d.far = (d.far * 0.8).max(3.0) }
+    else if key == "away" { d.far = (d.far * 1.25).min(2000.0) }
+    else if key == "copy" { if d.item() is .Some(i) { let _ = d.commit(["copy ${i.id} 4 0 0"], "", "${i.name} copié.") } }
+    else if key == "delete" { if d.item() is .Some(i) { let _ = d.commit(["delete ${i.id}"], "", "${i.name} supprimé. Annuler le rend.") } }
+    else if key.starts_with("spin:") { let _ = d.turn_by(if key == "spin:left" { 1 } else { -1 }, "spin ${d.chosen}") }
+    else if key.starts_with("fold:") { let z = key[5..key.len()].clone(); if d.open.contains(z) { let _ = d.open.remove(z) } else { let _ = d.open.insert(z) } }
+    else if key.starts_with("item:") { d.choose(key[5..key.len()].clone()) }
+    else if key.starts_with("field:") { if d.field(key) is .Some(f) { d.edit = .Some(f.value.clone()); d.say("Écris la valeur, puis Entrée. Échap : ne rien changer.") } }
+    else if key.starts_with("step:") { let up = key.starts_with("step:+"); let f = key[6..key.len()].clone(); d.step_field(f, if up { 1.0 } else { -1.0 }, 0); d.focus = f }
+}
+
+fn Desk.choose(mut d: Desk, id: str) {
+    d.chosen = id.clone()
+    d.side = 0
+    if d.item() is .Some(i) { d.say("${i.name} · ${i.place}") }
+}
+
+pub fn Desk.take(mut d: Desk, e: Event) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    match e {
+        .Size { w, h } => { d.w = std.num.max(w.to_i32(), 320); d.h = std.num.max(h.to_i32(), 240); d.clamp() }
+        .Pause => d.streak = "",
+        .Close => d.quit = true,
+        .Show => {}
+        .Down { x, y, button, held } => d.down(x, y, button, held),
+        .Move { x, y, held } => d.moved(x, y, held),
+        .Up { x, y, .. } => d.up(x, y),
+        .Key { sign, held } => d.key(sign, held),
+    }
+}
+
+priv fn Desk.down(mut d: Desk, x: i32, y: i32, button: u8, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env, render.Cores } {
+    if d.hold != .Nothing { return }
+    d.ring = false
+    if button is 4 | 5 {
+        let by = if button == 4 { -1i32 } else { 1i32 }
+        if d.tree_box().holds(x, y) { d.scroll += by * d.p(66) } else if d.side_box().holds(x, y) { d.side += by * d.p(66) }
+        else if d.scene_box().holds(x, y) { d.act(if by < 0 { "near" } else { "away" }) }
+        d.clamp()
+        return
+    }
+    if button > 3 { return }
+    // A click elsewhere keeps what was written.
+    if d.edit is .Some(text) {
+        let text = text.clone()
+        let key = d.focus.clone()
+        d.edit = .None
+        if d.field(key) is .Some(f) { let _ = d.write_field(f, text, "") }
+    }
+    d.x0 = x; d.y0 = y; d.x = x; d.y = y; d.went = false; d.pressed = ""
+    d.from = (d.pivot, d.yaw, d.pitch)
+    let spot = d.spot_at(x, y)
+    if spot is .Some(s) {
+        if button != 1 { return }
+        if s.key.starts_with("axis:") {
+            d.streak = ""
+            d.remember()
+            if d.item() is .Some(i) { if d.g.bounds(i) is .Some((lo, hi)) { d.anchor = lo.plus(hi).scaled(0.5) } }
+            d.hold = .Axis { k: if s.key == "axis:0" { 0 } else if s.key == "axis:1" { 1 } else { 2 } }
+            return
+        }
+        d.hold = .Press
+        d.pressed = s.key.clone()
+        d.focus = s.key.clone()
+        return
+    }
+    if !d.told.is_empty() || !d.scene_box().holds(x, y) { return }
+    d.focus = "scene"
+    d.streak = ""
+    if button != 1 { d.hold = if button == 2 || (held & SHIFT) != 0 { .Slide } else { .Orbit }; return }
+    d.hold = .Orbit
+    let .Some((i, at)) = d.pick(x, y) else { return }
+    d.pressed = d.g.items[i].id.clone()
+    if d.pressed == d.chosen && d.tool != .Size { d.anchor = at; d.remember(); d.hold = .Carry }
+}
+
+priv fn Desk.moved(mut d: Desk, x: i32, y: i32, held: u16) {
+    // From where it went down, so that skipped moves change nothing.
+    let (dx, dy) = ((x - d.x0).to_f32(), (y - d.y0).to_f32())
+    // A trembling finger is still a tap.
+    if !d.went {
+        let far = std.num.max((x - d.x0).abs(), (y - d.y0).abs())
+        if far < d.p(6) { return }
+        d.went = true
+    }
+    d.x = x; d.y = y
+    match d.hold {
+        .Orbit => { d.yaw = d.from.1 - dx * 0.3; d.pitch = (d.from.2 - dy * 0.3).max(-88.0).min(60.0) }
+        .Slide => { let l = d.lens(); let k = d.far * l.half() * 2.0 / d.scene_box().h.to_f32(); d.pivot = d.from.0.minus(l.right().scaled(dx * k)).plus(l.up().scaled(dy * k)) }
+        .Carry | .Axis { .. } => d.drag(held),
+        _ => {}
+    }
+}
+
+priv fn Desk.up(mut d: Desk, x: i32, y: i32) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let hold = d.hold
+    match hold {
+        .Nothing => {}
+        .Press => {
+            d.hold = .Nothing
+            let key = d.pressed.clone()
+            if d.spot_at(x, y) is .Some(s) { if s.key == key { d.act(key) } }
+        }
+        .Orbit | .Slide => {
+            d.hold = .Nothing
+            if !d.went && hold == .Orbit { if d.pressed.is_empty() { d.chosen = "" } else { d.choose(d.pressed.clone()); d.reveal() } }
+        }
+        .Carry | .Axis { .. } => if d.went { d.drop_it() } else { d.start = []; d.hold = .Nothing },
+    }
+}
+
+priv fn letter(sign: u32) -> str { if sign > 32 && sign < 127 { let b = Vec.new<u8>(); b.push(sign.to_u8()); std.text.ascii_lower_str(std.text.from_utf8_lossy(b)) } else { "" } }
+
+priv fn Desk.key(mut d: Desk, sign: u32, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if sign >= 0xffe1 && sign <= 0xffee { return }
+    let control = (held & CONTROL) != 0
+    if d.hold != .Nothing {
+        if sign == ESCAPE { if d.hold is .Carry | .Axis { .. } { d.give_up() } else { d.hold = .Nothing }; d.say("Geste abandonné : rien n'a changé.") }
+        return
+    }
+    if d.edit is .Some(old) {
+        let text = old.clone()
+        if sign == ESCAPE { d.edit = .None; d.say("Rien n'a changé.") }
+        else if sign == ENTER || sign == TAB || sign == BACK_TAB {
+            d.edit = .None
+            if d.field(d.focus) is .Some(f) { let _ = d.write_field(f, text, "") }
+            if sign != ENTER { d.walk(if sign == TAB { 1 } else { -1 }) }
+        }
+        else if sign == BACKSPACE { d.edit = .Some(if control { "" } else { without_last(text) }) }
+        else if !control && text.len() < 200 { if sign_text(sign) is .Some(c) { d.edit = .Some("$text$c") } }
+        return
+    }
+    if sign == TAB || sign == BACK_TAB { d.walk(if sign == BACK_TAB || (held & SHIFT) != 0 { -1 } else { 1 }); return }
+    if !d.told.is_empty() { if sign is ESCAPE | ENTER | 32 { d.act("close") }; return }
+    let word = letter(sign)
+    if control {
+        if word == "z" { d.act(if (held & SHIFT) != 0 { "redo" } else { "undo" }) }
+        else if word == "y" { d.act("redo") }
+        else if word == "d" { d.act("copy") }
+        else if sign is 43 | 61 { d.zoom = (d.zoom + 0.25).min(1.5); d.clamp() }
+        else if sign == 45 || sign == 54 { d.zoom = (d.zoom - 0.25).max(1.0); d.clamp() }
+        else if sign == LEFT { d.yaw += 15.0 } else if sign == RIGHT { d.yaw -= 15.0 }
+        else if sign == UP { d.pitch = (d.pitch + 10.0).min(60.0) } else if sign == DOWN { d.pitch = (d.pitch - 10.0).max(-88.0) }
+        return
+    }
+    if sign == F5 { d.act("play"); return }
+    if d.focus.starts_with("field:") {
+        if sign == ENTER { d.act(d.focus.clone()); return }
+        if sign == UP { d.step_field(d.focus.clone(), 1.0, held); return }
+        if sign == DOWN { d.step_field(d.focus.clone(), -1.0, held); return }
+    }
+    if d.focus.starts_with("item:") || d.focus.starts_with("fold:") { if d.tree_key(sign) { return } }
+    if (sign == ENTER || sign == 32) && d.focus != "scene" { d.act(d.focus.clone()); return }
+    if sign == ESCAPE { if d.focus == "scene" { d.chosen = "" } else { d.focus = "scene" }; return }
+    if sign == DELETE { d.act("delete"); return }
+    if sign == 43 || sign == 45 { d.act(if sign == 43 { "near" } else { "away" }); return }
+    match word { "d" => d.act("move"), "t" => d.act("turn"), "g" => d.act("size"), "c" => d.act("frame"), "j" => d.act("play"), _ => d.arrow(sign, held) }
+}
+
+// The direction of the world closest to one of the camera.
+priv fn nearest(v: render.V3) -> [f64; 3] {
+    if v.x.abs() >= v.z.abs() { [if v.x < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0] } else { [0.0, 0.0, if v.z < 0.0 { -1.0 } else { 1.0 }] }
+}
+
+// Arrows move the chosen object as seen on the screen, or the camera when nothing is chosen.
+priv fn Desk.arrow(mut d: Desk, sign: u32, held: u16) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let l = d.lens()
+    let ahead = render.v3(-(d.yaw * std.f32.PI / 180.0).sin(), 0.0, -(d.yaw * std.f32.PI / 180.0).cos())
+    let (way, sense): (render.V3, f64) = match sign {
+        LEFT => (l.right(), -1.0), RIGHT => (l.right(), 1.0), UP => (ahead, 1.0), DOWN => (ahead, -1.0),
+        PAGE_UP => (render.v3(0.0, 1.0, 0.0), 1.0), PAGE_DOWN => (render.v3(0.0, 1.0, 0.0), -1.0), _ => return,
+    }
+    let .Some(i) = d.item() else { d.pivot = d.pivot.plus(way.scaled(sense.to_f32() * d.far * 0.08)); return }
+    let step: f64 = if (held & SHIFT) != 0 { 5.0 } else { 0.5 }
+    let axis = if way.y > 0.5 { [0.0f64, 1.0, 0.0] } else { nearest(way) }
+    match d.tool {
+        .Move => { let _ = d.move_by([axis[0] * sense * step, axis[1] * sense * step, axis[2] * sense * step], "arrow ${i.id}") }
+        .Turn => if sign == LEFT || sign == RIGHT { let _ = d.turn_by(if sign == LEFT { 1 } else { -1 }, "spin ${i.id}") },
+        .Size => {
+            // Right, up and high make it larger, along the side of the block that looks most that way.
+            let all = d.axes()
+            let (k, best): (u64, f32) = (0, -1.0)
+            for a in 0u64..3 { let same = all[a].dot(v3_of(axis)).abs(); if same > best { k = a; best = same } }
+            let _ = d.resize(k, sense * step, "size ${i.id}")
+        }
+    }
+}
+
+fn sign_text(sign: u32) -> Option<str> {
+    // Latin signs are their own code; the others are written from 0x1000000.
+    let code = if sign >= 32 && sign < 127 || sign >= 160 && sign < 256 { sign } else if sign >= 0x1000100 && sign <= 0x110ffff { sign - 0x1000000 } else if sign >= 0xffb0 && sign <= 0xffb9 { sign - 0xffb0 + 48 } else if sign == 0xffae || sign == 0xffac { 46 } else { return .None }
+    let b = Vec.new<u8>()
+    if code < 128 { b.push(code.to_u8()) } else if code < 2048 { b.push((192 | (code >> 6)).to_u8()); b.push((128 | (code & 63)).to_u8()) }
+    else if code < 65536 { b.push((224 | (code >> 12)).to_u8()); b.push((128 | ((code >> 6) & 63)).to_u8()); b.push((128 | (code & 63)).to_u8()) } else { return .None }
+    .Some(std.text.from_utf8_lossy(b))
+}
+
+priv fn without_last(text: str) -> str {
+    let end = text.len()
+    while end > 0 { end -= 1; if text.is_char_boundary(end) { break } }
+    text[0..end].clone()
+}
