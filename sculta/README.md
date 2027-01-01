@@ -24,6 +24,7 @@ The text names solids, one on each line, and sends them through operations with 
 ```sh
 sculta-blood make examples/models/Pistolet.sculta -o build/pistol
 sculta-blood make sword.sculta -o build/sword --against drawing.png --from front
+sculta-blood pieces tank.sculta                 pieces, pivots and joints alone, in JSON, without painting: what a game asks at each build
 ```
 
 `make` writes `NAME.mesh` (Roblox shape file with its levels of detail), `NAME-color.png`, `-rough`, `-metal` and `-glow`, `NAME.glb` with its colours, roughness, metal and glow, each piece under the one that holds it, and `NAME.json`: sizes, pivot, collision boxes (one cylinder for a wheel), pieces and joints, problems. Roblox numbers stay empty in it. It replaces its own earlier files, and ends with 2 when something is wrong. `studio/model` draws the result.
