@@ -55,6 +55,7 @@ Les règles et leurs pages sont dans `rules.blood`, lues le 1er janvier 2027 dan
 Le jeu démarre pour de bon pendant trois secondes, pour compter aussi ce que ses scripts fabriquent. Deux cents vues au plus, prises là où l'on peut se tenir, donnent la plus chargée. Elle est comparée aux nombres que Roblox donne en exemple : 1 000 dessins et 1 000 000 de triangles. Roblox n'écrit aucun nombre pour les lampes, l'ombre et les particules : elles sont comptées, avec son conseil.
 
 - Notre moteur regroupe tous les objets pareils ; Roblox en fait entre ce nombre et celui des objets vus. Sous 1 000 objets vus, c'est bon dans tous les cas. Au-dessus, c'est « à revoir ».
+- Une carte légère ne suffit pas : si une partie fait trop travailler un téléphone (`studio poids`, lu dans la note), l'étape passe « à revoir », avec la ligne du script et le remède. Le plus lourd est un modèle entier (« Epee »), pas un de ses morceaux.
 - L'image du téléphone est une approche : pas d'ombre (Roblox les coupe sous la qualité 4), rien au-delà de 500 studs, formes plus simples, moitié moins de points par côté. Les deux images sont prises au même endroit, celui où l'on voit vraiment le plus d'objets.
 
 ## Limites
