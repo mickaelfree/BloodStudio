@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The official machine is the witness: the same programs, the same bytes. The
+//! Blood one does not need it. Where it is missing, these tests say SKIPPED: a
+//! skipped test is not a passed one.
+namespace vm
+
+/// What a machine answered.
+@derive(Eq)
+priv struct Said { code: u64, out: str, err: str }
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+priv fn official() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let path = "${proof.build_dir()}/bloodstudio-luau"
+    if exists(path) { return .Some(path) }
+    std.sys.Stdio.eprintln("SKIPPED: $path is missing, run make luau")
+    .None
+}
+
+priv fn ask(machine: str, program: str, mode: str, temp: str) -> Said needs { std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let file = "$temp/program.luau"
+    proof.write(file, program)?
+    let ran = proof.run(["sh", "-c", "exec \"$$0\" $mode <\"$$1\"", machine.clone(), file], 60)
+    Said { code: ran.code, out: ran.out, err: ran.err }
+}
+
+priv fn here_(program: str, only_read: bool) -> Said needs { Libm, std.sys.Clock } {
+    let ran = execute(std.bytes.of_str(program), WHOLE, only_read)
+    Said { code: ran.code.to_u64(), out: if ran.code == 0 { std.text.from_utf8_lossy(updates_text(ran.updates)) } else { "" }, err: std.text.from_utf8_lossy(ran.log) }
+}
+
+/// The first line that differs, to read a failure.
+priv fn gap(a: Said, b: Said) -> str {
+    if a == b { return "" }
+    let x = "${a.out}${a.err}".lines()
+    let y = "${b.out}${b.err}".lines()
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return "line $i: official `${x[i]}`, here `${y[i]}`" } }
+    "codes ${a.code} and ${b.code}, lines ${x.len()} and ${y.len()}"
+}
+
+/// Compare on one program. An object written by its address, or an order of
+/// addresses, changes from one run to the next of the official machine: such a
+/// program proves nothing and is not counted.
+priv fn compared(machine: str, program: str, temp: str) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let first = ask(machine, program, "--game", temp)?
+    let why = gap(first, here_(program, false))
+    if why.is_empty() { return "" }
+    for _ in 0..3u64 { if ask(machine, program, "--game", temp)? != first { return "" } }
+    why
+}
+
+/// What one job found, in a folder that is always removed.
+priv fn with_folder(job: u64, seed: u64) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(machine) = official() else { return "" }
+    let temp = std.r#test.TempDir.with_prefix("studio-vm")?
+    let why = try { match job {
+        0 => samples(machine, temp.path(), seed)?, 1 => cases(machine, temp.path())?, 2 => sim_games(machine, temp.path())?, _ => studio_games(temp.path())?
+    } } catch { proof.Stop { why } => why }
+    temp.close()?
+    why
+}
+
+/// Five programs for each seed. One that the official machine does not end in
+/// three seconds is left out.
+priv fn samples(machine: str, temp: str, seed: u64) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let out = ""
+    for i in 1..6u64 {
+        let n = seed * 5 + i
+        let program = sample(n)
+        proof.write("$temp/first.luau", program)?
+        let quick_ = proof.run(["sh", "-c", "exec timeout 3 \"$$0\" --game <\"$$1\" >/dev/null 2>&1", machine.clone(), "$temp/first.luau"], 10)
+        if quick_.code == 124 { continue }
+        let why = compared(machine, program, temp)?
+        if !why.is_empty() { out.push("program $n, $why\n") }
+    }
+    out
+}
+
+priv fn cases(machine: str, temp: str) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let out = ""
+    for c in [ORDER, READS, METAS] { let why = compared(machine, c, temp)?; if !why.is_empty() { out.push("$why\n") } }
+    out
+}
+
+// More of them: blood test vm -k random --release --engine native --seeds 0:400
+test "random programs say the same as the official machine" (seed: u64) { provide { std.sys.Host, Libm } { assert with_folder(0, seed)? == "" } }
+test "the cases say what the official machine says" { provide { std.sys.Host, Libm } { assert with_folder(1, 0)? == "" } }
+test "the games of tests/sim play the same as with the official machine" { provide { std.sys.Host, Libm } { assert with_folder(2, 0)? == "" } }
+test "the kits and the games play the same with the built program" { provide { std.sys.Host, Libm } { assert with_folder(3, 0)? == "" } }
+
+// ---- The games of tests/sim ----
+
+/// A game folder of tests/sim as objects: `path<TAB>class`, then its properties.
+priv fn load_game(dir: str) -> Vec<sim.Item> needs { std.sys.Fs } fails { proof.Stop } {
+    let out: Vec<sim.Item> = []
+    let ids = Map.new<str, i32>()
+    for line in proof.read("$dir/tree.txt")?.lines() {
+        if line.trim().is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("\t") {
+            let words = line[1..line.len()].clone().split(" ")
+            let n = out.len() - 1
+            out[n].props.push((words[0].clone(), words[1].clone(), std.text.join(words[2..words.len()].to_vec(), " ")))
+            continue
+        }
+        let cells = line.split("\t")
+        let path = cells[0].clone()
+        let names = path.split("/")
+        let last_ = names[names.len() - 1].clone()
+        let parent = if names.len() == 1 { -1i32 } else { ids.lookup(path[0..path.len() - last_.len() - 1].clone()) ?? -1 }
+        let class = cells[1].clone()
+        let end = if class == "Script" { ".server.luau" } else if class == "LocalScript" { ".client.luau" } else { ".luau" }
+        let source = if class == "Script" || class == "LocalScript" || class == "ModuleScript" { proof.read("$dir/src/$path$end")? } else { "" }
+        let id = out.len().to_i32()
+        ids.insert(path.clone(), id)
+        out.push(sim.Item { id, parent, class_name: class, name: last_.split("[")[0].clone(), source, props: [] })
+    }
+    out
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let out = [e.name.clone() for e in found]
+    out.sort()
+    out
+}
+
+/// Every play of a game: a script that cannot be read is set aside with what
+/// each machine said, which must be the same.
+priv fn play_game(machine: str, game: str, temp: str) -> Vec<str> needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let out: Vec<str> = []
+    let program = sim.existing(load_game(game)?)
+    for _ in 0..9u64 {
+        let a = ask(machine, program, "--check", temp)?
+        let why = gap(a, here_(program, true))
+        if !why.is_empty() { out.push("$game: $why") }
+        let .Some(fixed) = sim.repair(program, a.err) else { break }
+        program = fixed
+    }
+    let parts = if exists("$game/parts.txt") { proof.read("$game/parts.txt")? } else { "" }
+    for name in names_in("$game/play") {
+        if !name.ends_with(".play") { continue }
+        let story = proof.read("$game/play/$name")?
+        let steps = sim.parse(story) catch { sim.Bad { line, reason } => fail proof.Stop { why: "$name:$line: $reason" } }
+        let stop: f32 = 0.0
+        for s in steps { stop = stop.max(s.at + 0.5) }
+        let why = compared(machine, sim.finish(program, parts, steps, stop), temp)?
+        if !why.is_empty() { out.push("$game, $name: $why") }
+    }
+    out
+}
+
+priv fn sim_games(machine: str, temp: str) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } fails { proof.Stop } {
+    let dir = "${proof.build_dir()}/../tests/sim/games"
+    let games = names_in(dir)
+    proof.must(games.len() >= 9, "only ${games.len()} games in $dir")?
+    let out = ""
+    for game in games { for why in play_game(machine, "$dir/$game", temp)? { out.push("$why\n") } }
+    out
+}
+
+// ---- Kits and games, through the studio ----
+
+/// `studio play` with the official machine, then with a copy of the studio whose
+/// machine is build/bloodstudio-vm: the same answer, where every play passes.
+priv fn studio_games(temp: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { proof.Stop } {
+    let build = proof.build_dir()
+    for name in ["studio", "bloodstudio-vm"] { if !exists("$build/$name") { std.sys.Stdio.eprintln("SKIPPED: $build/$name is missing, run make game-tools"); return "" } }
+    let copy = "$temp/build"
+    proof.must(proof.run(["mkdir", copy.clone()], 10).ok(), "mkdir $copy")?
+    for name in ["studio", "sculta-blood"] { proof.must(proof.run(["cp", "$build/$name", "$copy/$name"], 10).ok(), "cp $name")? }
+    proof.must(proof.run(["cp", "-r", "$build/../kits", "$temp/kits"], 10).ok(), "cp kits")?
+    proof.must(proof.run(["cp", "$build/bloodstudio-vm", "$copy/bloodstudio-luau"], 10).ok(), "cp bloodstudio-vm")?
+    let games: Vec<str> = []
+    for game in names_in("$build/../games") {
+        proof.must(proof.run(["cp", "-r", "$build/../games/$game", "$temp/$game"], 10).ok(), "cp $game")?
+        games.push("$temp/$game")
+    }
+    let kits: Vec<str> = []
+    for kit in names_in("$build/../kits") { if exists("$build/../kits/$kit/kit.txt") { kits.push(kit.clone()) } }
+    proof.must(kits.len() >= 15 && games.len() > 0, "${kits.len()} kits and ${games.len()} games")?
+    for kit in kits {
+        let game = "$temp/Kit$kit"
+        proof.must(proof.studio("new", game).ok(), "studio new $game")?
+        let added = proof.run(["$build/studio", "add", game.clone(), kit.clone()], 60)
+        proof.must(added.ok(), "studio add $kit: ${added.out}")?
+        games.push(game)
+    }
+    let out = ""
+    for game in games {
+        let a = proof.studio("play", game)
+        let b = proof.run(["$copy/studio", "play", game.clone()], 60)
+        if a.code != b.code || a.out != b.out || !a.out.contains("\"ok\":true") { out.push("$game: official ${a.code} ${a.out}\nhere ${b.code} ${b.out}\n") }
+    }
+    out
+}

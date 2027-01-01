@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The patterns of Luau, after lstrlib.cpp.
+namespace vm
+
+priv const OPEN: i64 = -1
+priv const SPOT: i64 = -2
+
+/// One search. `why` is the error of the pattern, if there is one.
+/// `src` is lent by the string `id` during a try, never copied.
+priv struct Match { id: u64, src: Vec<u8>, pat: Vec<u8>, depth: u32, level: u64, from: [u64; 32], size: [i64; 32], why: str, steps: u64, end: i64, late: bool }
+
+priv fn new_match(vm: Vm, src: u32, pat: u32, skip: u64) -> Match {
+    let pattern = bytes_of(vm, pat)
+    Match { id: src.to_u64(), src: [], pat: pattern[skip..pattern.len()].to_vec(), depth: 200, level: 0, from: [0u64; 32], size: [0i64; 32], why: "", steps: 0, end: if vm.limits.seconds == 0 { std.i64.MAX } else { vm.began + vm.limits.seconds.to_i64() * 1000000000 }, late: false }
+}
+
+/// An error in the pattern stops the search.
+@derive(Copy)
+priv struct BadPattern {}
+
+priv fn bad(mut m: Match, why: str) -> BadPattern { m.why = why.clone(); BadPattern {} }
+
+priv fn class_end(mut m: Match, at: u64) -> u64 fails { BadPattern } {
+    let i = at + 1
+    if m.pat[at] == 37 {
+        if i >= m.pat.len() { fail bad(mut m, "malformed pattern (ends with '%')") }
+        return i + 1
+    }
+    if m.pat[at] != 91 { return i }
+    if peek(m.pat, i) == 94 { i += 1 }
+    loop {
+        if i >= m.pat.len() { fail bad(mut m, "malformed pattern (missing ']')") }
+        let c = m.pat[i]
+        i += 1
+        if c == 37 && i < m.pat.len() { i += 1 }
+        if peek(m.pat, i) == 93 { return i + 1 }
+    }
+}
+
+priv fn in_class(c: u8, class: u8) -> bool {
+    let lower = c >= 97 && c <= 122
+    let upper = c >= 65 && c <= 90
+    let digit = c >= 48 && c <= 57
+    let yes = match class | 32 {
+        97 => lower || upper,
+        99 => c < 32 || c == 127,
+        100 => digit,
+        103 => c > 32 && c < 127,
+        108 => lower,
+        112 => c > 32 && c < 127 && !lower && !upper && !digit,
+        115 => is_space(c),
+        117 => upper,
+        119 => lower || upper || digit,
+        120 => digit || c >= 97 && c <= 102 || c >= 65 && c <= 70,
+        122 => c == 0,
+        _ => return class == c
+    }
+    if class >= 97 && class <= 122 { yes } else if class >= 65 && class <= 90 { !yes } else { class == c }
+}
+
+/// `at` is the bracket, `last` the one that closes it.
+priv fn in_set(pat: [u8], c: u8, at: u64, last: u64) -> bool {
+    let i = at
+    let yes = true
+    if peek(pat, i + 1) == 94 { yes = false; i += 1 }
+    loop {
+        i += 1
+        if i >= last { return !yes }
+        if pat[i] == 37 { i += 1; if in_class(c, peek(pat, i)) { return yes } }
+        else if peek(pat, i + 1) == 45 && i + 2 < last { i += 2; if pat[i - 2] <= c && c <= pat[i] { return yes } }
+        else if pat[i] == c { return yes }
+    }
+}
+
+@inline
+priv fn one(m: Match, s: u64, at: u64, end: u64) -> bool {
+    if s >= m.src.len() { return false }
+    let c = m.src[s]
+    match m.pat[at] { 46 => true, 37 => in_class(c, m.pat[at + 1]), 91 => in_set(m.pat, c, at, end - 1), x => x == c }
+}
+
+priv fn match_here(mut m: Match, s0: u64, at0: u64) -> u64 needs { std.sys.Clock } fails { BadPattern } {
+    if m.depth == 0 { fail bad(mut m, "pattern too complex") }
+    m.depth -= 1
+    let r = match_from(mut m, s0, at0)?
+    m.depth += 1
+    r
+}
+
+/// Where the match ends, or NOWHERE.
+priv fn match_from(mut m: Match, s0: u64, at0: u64) -> u64 needs { std.sys.Clock } fails { BadPattern } {
+    let s = s0
+    let at = at0
+    loop {
+        m.steps += 1
+        if m.steps & 1048575 == 0 && std.sys.Clock.now().to_i64() > m.end { m.late = true; fail BadPattern {} }
+        if at == m.pat.len() { return s }
+        let c = m.pat[at]
+        if c == 40 {
+            let spot = peek(m.pat, at + 1) == 41
+            if m.level >= 32 { fail bad(mut m, "too many captures") }
+            m.from[m.level] = s
+            m.size[m.level] = if spot { SPOT } else { OPEN }
+            m.level += 1
+            let r = match_here(mut m, s, if spot { at + 2 } else { at + 1 })?
+            if r == NOWHERE { m.level -= 1 }
+            return r
+        }
+        if c == 41 {
+            let l = m.level
+            loop {
+                if l == 0 { fail bad(mut m, "invalid pattern capture") }
+                l -= 1
+                if m.size[l] == OPEN { break }
+            }
+            m.size[l] = (s - m.from[l]).to_i64()
+            let r = match_here(mut m, s, at + 1)?
+            if r == NOWHERE { m.size[l] = OPEN }
+            return r
+        }
+        if c == 36 && at + 1 == m.pat.len() { return if s == m.src.len() { s } else { NOWHERE } }
+        if c == 37 {
+            let d = peek(m.pat, at + 1)
+            if d == 98 {
+                if at + 3 >= m.pat.len() { fail bad(mut m, "malformed pattern (missing arguments to '%b')") }
+                let open = m.pat[at + 2]
+                let close = m.pat[at + 3]
+                if peek(m.src, s) != open { return NOWHERE }
+                let deep: u64 = 1
+                loop {
+                    s += 1
+                    if s >= m.src.len() { return NOWHERE }
+                    if m.src[s] == close { deep -= 1; if deep == 0 { break } } else if m.src[s] == open { deep += 1 }
+                }
+                s += 1
+                at += 4
+                continue
+            }
+            if d == 102 {
+                at += 2
+                if peek(m.pat, at) != 91 { fail bad(mut m, "missing '[' after '%f' in pattern") }
+                let end = class_end(mut m, at)?
+                let before = if s == 0 { 0u8 } else { m.src[s - 1] }
+                if !in_set(m.pat, before, at, end - 1) && in_set(m.pat, peek(m.src, s), at, end - 1) { at = end; continue }
+                return NOWHERE
+            }
+            if d >= 48 && d <= 57 {
+                let l = d.to_i64() - 49
+                if l < 0 || l >= m.level.to_i64() || m.size[l.to_u64()] == OPEN { fail bad(mut m, "invalid capture index %${l + 1}") }
+                // A place has no length: the official machine never finds it again.
+                if m.size[l.to_u64()] < 0 { return NOWHERE }
+                let size = m.size[l.to_u64()].to_u64()
+                if m.src.len() - s < size { return NOWHERE }
+                let from = m.from[l.to_u64()]
+                for i in 0..size { if m.src[from + i] != m.src[s + i] { return NOWHERE } }
+                s += size
+                at += 2
+                continue
+            }
+        }
+        let end = class_end(mut m, at)?
+        let next = peek(m.pat, end)
+        if next == 45 {
+            loop {
+                let r = match_here(mut m, s, end + 1)?
+                if r != NOWHERE { return r }
+                if !one(m, s, at, end) { return NOWHERE }
+                s += 1
+            }
+        }
+        if !one(m, s, at, end) {
+            if next == 42 || next == 63 { at = end + 1; continue }
+            return NOWHERE
+        }
+        if next == 63 {
+            let r = match_here(mut m, s + 1, end + 1)?
+            if r != NOWHERE { return r }
+            at = end + 1
+            continue
+        }
+        if next == 42 || next == 43 {
+            let i: u64 = 1
+            while one(m, s + i, at, end) { i += 1 }
+            let least: u64 = if next == 43 { 1 } else { 0 }
+            m.steps += i
+            loop {
+                let r = match_here(mut m, s + i, end + 1)?
+                if r != NOWHERE { return r }
+                if i <= least { return NOWHERE }
+                i -= 1
+            }
+        }
+        s += 1
+        at = end
+    }
+}
+
+priv fn capture(mut vm: Vm, p: Prog, m: Match, i: u64, s: u64, e: u64) -> V fails { Raised } {
+    if i >= m.level {
+        if i > 0 { fail wrong(mut vm, p, "invalid capture index") }
+        return part_of(mut vm, m.id, s, e)
+    }
+    if m.size[i] == OPEN { fail wrong(mut vm, p, "unfinished capture") }
+    if m.size[i] == SPOT { return V.Num((m.from[i] + 1).to_f64()) }
+    part_of(mut vm, m.id, m.from[i], m.from[i] + m.size[i].to_u64())
+}
+
+priv fn part_of(mut vm: Vm, id: u64, from: u64, to: u64) -> V {
+    let part = vm.strs[id].bytes.view_of()[from..to].to_vec()
+    intern_vec(mut vm, move part)
+}
+
+/// The captures, or the whole match, from `to` in the stack.
+priv fn captures(mut vm: Vm, p: Prog, m: Match, to: u64, s: u64, e: u64, whole: bool) -> u64 fails { Raised } {
+    let count = if m.level == 0 && whole { 1 } else { m.level }
+    room(mut vm, to + count)
+    for i in 0..count { let v = capture(mut vm, p, m, i, s, e)?; vm.st[to + i] = v }
+    count
+}
+
+/// A try at `s`. Long searches look at the clock.
+priv fn attempt(mut vm: Vm, p: Prog, mut m: Match, s: u64) -> u64 needs { std.sys.Clock } fails { Raised } {
+    m.level = 0
+    m.depth = 200
+    m.src = std.mem.take(mut vm.strs[m.id].bytes)
+    let bad_one = false
+    let r = try { match_here(mut m, s, 0)? } catch { BadPattern => { bad_one = true; NOWHERE } }
+    vm.strs[m.id].bytes = std.mem.take(mut m.src)
+    if bad_one {
+        if m.late { vm.fuel = -1; let _ = tick(mut vm, p); fail Raised {} }
+        let why = m.why.clone()
+        fail wrong(mut vm, p, why)
+    }
+    vm.fuel -= (m.steps / 16).to_i64()
+    m.steps = 0
+    if vm.fuel < 0 { if !tick(mut vm, p) { fail Raised {} } }
+    r
+}
+
+priv fn special(c: u8) -> bool { c == 94 || c == 36 || c == 42 || c == 43 || c == 63 || c == 46 || c == 40 || c == 91 || c == 37 || c == 45 }
+
+priv fn find_text(mut vm: Vm, p: Prog, name: str, s: u64, n: u64, find: bool) -> u64 needs { std.sys.Clock } fails { Raised } {
+    let src = need_text(mut vm, p, name, s, n, 1)?
+    let pat = need_text(mut vm, p, name, s, n, 2)?
+    let size = bytes_of(vm, src).len()
+    let from = std.num.max(place_in(maybe_int(mut vm, p, name, s, n, 3, 1)?, size), 1i64).to_u64()
+    if from > size + 1 { vm.st[s] = V.Nil; return 1 }
+    if find {
+        let plain = !is_false(arg(vm, s, n, 4))
+        if !plain { plain = true; for c in bytes_of(vm, pat) { if special(c) { plain = false; break } } }
+        if plain {
+            let b = bytes_of(vm, src)
+            let want = bytes_of(vm, pat)
+            let i = from - 1
+            while i + want.len() <= b.len() {
+                if want.len() == 0 || b[i] == want[0] && starts_at(b, i, want) {
+                    vm.st[s] = V.Num((i + 1).to_f64())
+                    vm.st[s + 1] = V.Num((i + vm.strs[pat.to_u64()].bytes.len()).to_f64())
+                    return 2
+                }
+                i += 1
+            }
+            vm.st[s] = V.Nil
+            return 1
+        }
+    }
+    let anchor = peek(bytes_of(vm, pat), 0) == 94
+    let m = new_match(vm, src, pat, if anchor { 1 } else { 0 })
+    let i = from - 1
+    loop {
+        let e = attempt(mut vm, p, mut m, i)?
+        if e != NOWHERE {
+            if !find { return captures(mut vm, p, m, s, i, e, true)? }
+            vm.st[s] = V.Num((i + 1).to_f64())
+            vm.st[s + 1] = V.Num(e.to_f64())
+            return captures(mut vm, p, m, s + 2, i, e, false)? + 2
+        }
+        i += 1
+        if i > size || anchor { break }
+    }
+    vm.st[s] = V.Nil
+    1
+}
+
+/// One step of `gmatch`. The function holds the text, the pattern and the place.
+priv fn gmatch_next(mut vm: Vm, p: Prog, s: u64) -> u64 needs { std.sys.Clock } fails { Raised } {
+    let .Fun(f) = vm.st[s] else { return 0 }
+    let fun = f.to_u64()
+    let .Str { id: src, .. } = vm.funs[fun].ups[0] else { return 0 }
+    let .Str { id: pat, .. } = vm.funs[fun].ups[1] else { return 0 }
+    let .Num(at) = vm.funs[fun].ups[2] else { return 0 }
+    let i = at.to_u64()
+    let size = bytes_of(vm, src).len()
+    if i > size { return 0 }
+    let m = new_match(vm, src, pat, 0)
+    while i <= size {
+        let e = attempt(mut vm, p, mut m, i)?
+        if e != NOWHERE {
+            vm.funs[fun].ups[2] = V.Num((if e == i { e + 1 } else { e }).to_f64())
+            return captures(mut vm, p, m, s, i, e, true)?
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn replace_text(mut vm: Vm, p: Prog, s: u64, n: u64) -> u64 needs { Libm, std.sys.Clock } fails { Raised } {
+    let name = "gsub"
+    let src = need_text(mut vm, p, name, s, n, 1)?
+    let pat = need_text(mut vm, p, name, s, n, 2)?
+    let with = arg(vm, s, n, 3)
+    let size = bytes_of(vm, src).len()
+    let most = maybe_int(mut vm, p, name, s, n, 4, (size + 1).to_i32())?.to_i64()
+    if !(with is .Num(_) | .Str { .. } | .Fun(_) | .Tab(_)) { fail bad_type(mut vm, p, name, s, n, 3, "string/function/table") }
+    let repl: Vec<u8> = []
+    if with is .Num(_) | .Str { .. } { let id = need_text(mut vm, p, name, s, n, 3)?; repl = bytes_of(vm, id).to_vec() }
+    let anchor = peek(bytes_of(vm, pat), 0) == 94
+    let m = new_match(vm, src, pat, if anchor { 1 } else { 0 })
+    let out = Vec.with_capacity<u8>(size + 16)
+    let i: u64 = 0
+    let count: i64 = 0
+    let top = s + n + 1
+    while count < most {
+        let e = attempt(mut vm, p, mut m, i)?
+        if e != NOWHERE {
+            count += 1
+            if with is .Fun(_) | .Tab(_) {
+                open_step(mut vm, top)
+                let v = V.Nil
+                if with is .Fun(_) {
+                    vm.st[top] = with
+                    close_step(mut vm)
+                    let got = captures(mut vm, p, m, top + 1, i, e, true)?
+                    open_step(mut vm, top + got + 1)
+                    call(mut vm, p, top, got, 1)?
+                    v = vm.st[top]
+                } else {
+                    close_step(mut vm)
+                    let key = capture(mut vm, p, m, 0, i, e)?
+                    open_step(mut vm, top)
+                    read_field(mut vm, p, with, key)?
+                    v = vm.ret
+                }
+                close_step(mut vm)
+                match v {
+                    .Nil => out.push_bytes(vm.strs[m.id].bytes.view_of()[i..e]),
+                    .Bool(b) => if b { fail wrong(mut vm, p, "invalid replacement value (a boolean)") } else { out.push_bytes(vm.strs[m.id].bytes.view_of()[i..e]) },
+                    .Str { id, .. } => out.push_bytes(bytes_of(vm, id)),
+                    .Num(x) => push_number(mut out, x),
+                    _ => fail wrong(mut vm, p, "invalid replacement value (a ${type_name(v)})")
+                }
+            } else {
+                let j: u64 = 0
+                while j < repl.len() {
+                    if repl[j] != 37 { out.push(repl[j]); j += 1; continue }
+                    j += 1
+                    let d = peek(repl, j)
+                    if !is_digit(d) {
+                        if d != 37 { fail wrong(mut vm, p, "invalid use of '%' in replacement string") }
+                        out.push(37)
+                    } else if d == 48 { out.push_bytes(vm.strs[m.id].bytes.view_of()[i..e]) }
+                    else {
+                        let v = capture(mut vm, p, m, (d - 49).to_u64(), i, e)?
+                        if v is .Str { id, .. } { out.push_bytes(bytes_of(vm, id)) }
+                        if v is .Num(x) { push_number(mut out, x) }
+                    }
+                    j += 1
+                }
+            }
+            if out.len() > 1048576 { afford(mut vm, out.len())? }
+        }
+        if e != NOWHERE && e > i { i = e } else if i < size { out.push(vm.strs[m.id].bytes[i]); i += 1 } else { break }
+        if anchor { break }
+    }
+    out.push_bytes(vm.strs[m.id].bytes.view_of()[i..size])
+    let _ = give(mut vm, s, move out)?
+    vm.st[s + 1] = V.Num(count.to_f64())
+    2
+}

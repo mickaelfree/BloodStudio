@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Calls, returns, protected calls and coroutines. A function sits at `slot` of
+//! the stack, its arguments after it; its results take its place.
+namespace vm
+
+priv const MAX_CALLS: u64 = 19999
+priv const MAX_LIBRARY: u32 = 200
+
+priv const DONE: u8 = 0
+priv const YIELDED: u8 = 1
+priv const FAILED: u8 = 2
+
+/// The stack always has a whole window of registers after `at`.
+@inline
+priv fn room(mut vm: Vm, at: u64) { if vm.st.len() < at + 280 { more_room(mut vm, at) } }
+
+@cold
+priv fn more_room(mut vm: Vm, at: u64) {
+    let want = std.num.max(vm.st.len() * 2, at + 600)
+    vm.st.reserve(want - vm.st.len())
+    while vm.st.len() < want { vm.st.push(V.Nil) }
+}
+
+/// Start a Luau function with `n` arguments.
+priv fn enter(mut vm: Vm, p: Prog, cl: u32, proto: Proto, slot: u64, n: u64, nres: i32, kind: u32) fails { Raised } {
+    if vm.frames.len() >= MAX_CALLS { too_deep(mut vm, p)? }
+    let base = slot + 1
+    let nvar: u64 = 0
+    room(mut vm, base + n + proto.size.to_u64())
+    let params = proto.params.to_u64()
+    if proto.vararg {
+        // The extra arguments stay under the registers.
+        base = slot + 1 + n
+        for i in 0..params { vm.st[base + i] = if i < n { vm.st[slot + 1 + i] } else { V.Nil } }
+        nvar = if n > params { n - params } else { 0 }
+    } else { for i in n..params { vm.st[base + i] = V.Nil } }
+    vm.frames.push(Frame { pc: proto.start, base: base.to_u32(), func: slot.to_u32(), cl, nvar: nvar.to_u32(), nres, kind, calls: 0 })
+}
+
+/// The first call too many is an error. Who handles it may go a little deeper.
+@cold
+priv fn too_deep(mut vm: Vm, p: Prog) fails { Raised } {
+    if vm.frames.len() >= 22499 { fail bare(mut vm, "error in error handling") }
+    if vm.deep { return }
+    vm.deep = true
+    fail wrong(mut vm, p, "stack overflow")
+}
+
+@cold
+priv fn too_nested(mut vm: Vm, p: Prog) fails { Raised } {
+    if vm.calls == MAX_LIBRARY { fail wrong(mut vm, p, "C stack overflow") }
+    if vm.calls >= 225 { fail bare(mut vm, "error in error handling") }
+}
+
+/// Call the value at `slot`. True when the coroutine must stop here. A Luau
+/// function is only entered: the loop runs it.
+priv fn start(mut vm: Vm, p: Prog, slot0: u64, n0: u64, nres0: i32, kind0: u32) -> bool needs { Libm, std.sys.Clock } fails { Raised } {
+    let slot = slot0
+    let n = n0
+    let nres = nres0
+    let kind = kind0
+    loop {
+        let .Fun(id) = vm.st[slot] else {
+            let f = meta_field(vm, vm.st[slot], vm.names.call)
+            if !(f is .Fun(_)) { let v = vm.st[slot]; fail wrong_type(mut vm, p, v, "call") }
+            room(mut vm, slot + n + 2)
+            let i = n + 1
+            while i > 0 { vm.st[slot + i] = vm.st[slot + i - 1]; i -= 1 }
+            vm.st[slot] = f
+            n += 1
+            continue
+        }
+        let proto = vm.funs[id.to_u64()].proto
+        if proto != NATIVE { enter(mut vm, p, id, p.protos[proto.to_u64()], slot, n, nres, kind)?; return false }
+        let fid = vm.funs[id.to_u64()].fid
+        if fid == F_PCALL || fid == F_XPCALL {
+            let guard = fid == F_XPCALL
+            if !guard && n == 0 { fail wrong(mut vm, p, "missing argument #1") }
+            if guard {
+                let h = if n > 1 { vm.st[slot + 2] } else { V.Nil }
+                if !(h is .Fun(_)) { fail bad_type(mut vm, p, "xpcall", slot, n, 2, "function") }
+                vm.st[slot + 2] = vm.st[slot + 1]
+                vm.st[slot + 1] = h
+            }
+            if vm.frames.len() >= MAX_CALLS { too_deep(mut vm, p)? }
+            vm.frames.push(Frame { pc: 0, base: (slot + n + 1).to_u32(), func: slot.to_u32(), cl: NONE, nvar: 0, nres, kind: if guard { XPCALL } else { PCALL }, calls: vm.calls - vm.base_calls })
+            // Where nothing can yield, the official machine uses one more level of C.
+            if vm.calls > vm.base_calls { vm.calls += 1; if vm.calls >= MAX_LIBRARY { too_nested(mut vm, p)? } }
+            let skip: u64 = if guard { 2 } else { 1 }
+            slot += skip
+            n -= skip
+            nres = -1
+            kind = GUARDED
+            continue
+        }
+        if fid == F_YIELD {
+            if vm.calls > vm.base_calls { fail bare(mut vm, "attempt to yield across metamethod/C-call boundary") }
+            let c = vm.cur.to_u64()
+            vm.cos[c].slot = slot.to_u32()
+            vm.cos[c].want = nres
+            vm.top = slot + 1 + n
+            return true
+        }
+        let count = native(mut vm, p, fid, slot, n)?
+        deliver(mut vm, slot, count, nres)
+        return false
+    }
+}
+
+/// The function at `slot` gave `count` results there: give `nres` of them to who
+/// called, and end the protected calls that waited for it.
+priv fn deliver(mut vm: Vm, slot0: u64, count0: u64, nres0: i32) {
+    let slot = slot0
+    let count = count0
+    let nres = nres0
+    loop {
+        if nres < 0 { vm.top = slot + count }
+        else { room(mut vm, slot + nres.to_u64()); for i in count..std.num.max(count, nres.to_u64()) { vm.st[slot + i] = V.Nil } }
+        if vm.frames.len() == 0 { return }
+        let f = vm.frames[vm.frames.len() - 1]
+        if f.kind != PCALL && f.kind != XPCALL { return }
+        vm.frames.truncate(vm.frames.len() - 1)
+        vm.calls = vm.base_calls + f.calls
+        let to = f.func.to_u64()
+        vm.st[to] = V.Bool(true)
+        if f.kind == XPCALL { for i in 0..count { vm.st[to + 1 + i] = vm.st[slot + i] } }
+        slot = to
+        count += 1
+        nres = f.nres
+    }
+}
+
+/// The function of `xpcall` sees the calls of the error still open: it runs as
+/// soon as the error is known, before anything is closed.
+priv fn handle(mut vm: Vm, p: Prog) needs { Libm, std.sys.Clock } {
+    if vm.handled || vm.fatal { return }
+    vm.handled = true
+    let i = vm.frames.len()
+    while i > 0 {
+        i -= 1
+        let f = vm.frames[i]
+        if f.kind == PCALL { return }
+        if f.kind != XPCALL { continue }
+        let at = free_place_of_stack(vm, p)
+        room(mut vm, at + 2)
+        vm.st[at] = vm.st[f.func.to_u64() + 1]
+        vm.st[at + 1] = vm.err
+        let depth = vm.frames.len()
+        let good = try { call(mut vm, p, at, 1, 1)?; true } catch { Raised => false }
+        vm.frames.truncate(depth)
+        vm.err = if good { vm.st[at] } else { text(mut vm, "error in error handling") }
+        vm.handled = true
+        return
+    }
+}
+
+/// An error: go back to the nearest protected call above `entry`. False when
+/// there is none.
+priv fn rescue(mut vm: Vm, p: Prog, entry: u64) -> bool needs { Libm, std.sys.Clock } {
+    handle(mut vm, p)
+    let i = vm.frames.len()
+    while i > entry && !vm.fatal {
+        i -= 1
+        let f = vm.frames[i]
+        if f.kind != PCALL && f.kind != XPCALL { continue }
+        vm.frames.truncate(i)
+        vm.calls = vm.base_calls + f.calls
+        vm.handled = false
+        if i < MAX_CALLS { vm.deep = false }
+        let to = f.func.to_u64()
+        room(mut vm, to + 2)
+        vm.st[to] = V.Bool(false)
+        vm.st[to + 1] = vm.err
+        deliver(mut vm, to, 2, f.nres)
+        return true
+    }
+    vm.frames.truncate(entry)
+    false
+}
+
+/// Call the value at `slot` and wait for its results: for the library.
+priv fn call(mut vm: Vm, p: Prog, slot: u64, n: u64, nres: i32) needs { Libm, std.sys.Clock } fails { Raised } {
+    vm.calls += 1
+    if vm.calls >= MAX_LIBRARY { too_nested(mut vm, p)? }
+    let entry = vm.frames.len()
+    let good = try { let _ = start(mut vm, p, slot, n, nres, ENTRY)?; true } catch { Raised => rescue(mut vm, p, entry) }
+    if !good || vm.frames.len() > entry && run(mut vm, p, entry) == FAILED { fail Raised {} }
+    vm.calls -= 1
+}
+
+/// Give the machine to the coroutine `id`, with the `n` values at `from`.
+/// What it yields or returns, or its error, is in `moved`.
+priv fn resume(mut vm: Vm, p: Prog, id: u32, from: u64, n: u64) -> bool needs { Libm, std.sys.Clock } {
+    let c = id.to_u64()
+    let parent = vm.cur.to_u64()
+    vm.moved.clear()
+    for i in 0..n { let v = vm.st[from + i]; vm.moved.push(v) }
+    let calls = vm.calls
+    let base_calls = vm.base_calls
+    vm.cos[parent].state = CO_NORMAL
+    vm.cos[parent].live = std.num.max(from + n, free_place_of_stack(vm, p))
+    swap_stacks(mut vm, parent)
+    vm.cur = id
+    vm.cos[c].parent = parent.to_u32()
+    swap_stacks(mut vm, c)
+    let fresh = vm.cos[c].state == CO_NEW
+    vm.cos[c].state = CO_RUN
+    vm.calls = calls + 1
+    vm.base_calls = calls + 1
+    let status = DONE
+    let slot: u64 = if fresh { 0 } else { vm.cos[c].slot.to_u64() }
+    room(mut vm, slot + n + 1)
+    if fresh {
+        for i in 0..n { vm.st[1 + i] = vm.moved[i] }
+        status = try { if start(mut vm, p, 0, n, -1, ENTRY)? { YIELDED } else { DONE } } catch { Raised => FAILED }
+    } else {
+        for i in 0..n { vm.st[slot + i] = vm.moved[i] }
+        let want = vm.cos[c].want
+        deliver(mut vm, slot, n, want)
+    }
+    if status != YIELDED && (vm.frames.len() > 0) {
+        if status == FAILED && !rescue(mut vm, p, 0) { status = FAILED }
+        else if vm.frames.len() > 0 { status = run(mut vm, p, 0) }
+        else { status = DONE }
+    }
+    vm.moved.clear()
+    if status == DONE { for i in 0..vm.top { let v = vm.st[i]; vm.moved.push(v) } }
+    else if status == YIELDED {
+        let at = vm.cos[c].slot.to_u64() + 1
+        for i in at..vm.top { let v = vm.st[i]; vm.moved.push(v) }
+        vm.cos[c].live = at
+    } else { let v = vm.err; vm.moved.push(v) }
+    vm.cos[c].state = if status == DONE { CO_DONE } else if status == YIELDED { CO_YIELD } else { CO_ERROR }
+    swap_stacks(mut vm, c)
+    if status != YIELDED { vm.cos[c].st = []; vm.cos[c].frames = []; vm.cos[c].live = 0; if status == FAILED { let v = vm.err; vm.cos[c].st = [v]; vm.cos[c].live = 1 } }
+    vm.cos[c].parent = NONE
+    vm.cur = parent.to_u32()
+    swap_stacks(mut vm, parent)
+    vm.cos[parent].state = CO_RUN
+    vm.calls = calls
+    vm.base_calls = base_calls
+    status != FAILED
+}
+
+/// The running stack and frames go to, or come from, the coroutine `c`.
+priv fn swap_stacks(mut vm: Vm, c: u64) {
+    let st = std.mem.take(mut vm.cos[c].st)
+    let frames = std.mem.take(mut vm.cos[c].frames)
+    vm.cos[c].st = std.mem.replace(mut vm.st, move st)
+    vm.cos[c].frames = std.mem.replace(mut vm.frames, move frames)
+}

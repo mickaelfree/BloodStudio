@@ -1,8 +1,285 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Place réservée : la tâche est dans swarm/tasks/vm-blood.task.
+// bloodstudio-vm: the Luau machine of `studio play`, in Blood. It reads what
+// bloodstudio-luau reads and answers the same bytes: `--game`, `--check` and
+// `--live`, see docs/PLAY.md. studio/native/luau.cpp is the witness.
 namespace vm
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks/vm-blood.task\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+priv const MIB: u64 = 1048576
+priv const SMALL: Limits = Limits { heap: 50331648, least: 4194304, log: 4096, updates: 2048, seconds: 3 }
+priv const WHOLE: Limits = Limits { heap: 671088640, least: 4194304, log: 262144, updates: 65536, seconds: 30 }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0].clone() } else { "" }
+    provide { Libm } {
+        if mode == "--live" { return live() }
+        let whole = mode == "--game" || mode == "--check"
+        let most: u64 = if whole { 24 * MIB } else { 2 * MIB }
+        let read = std.sys.Stdio.read_all_bytes(most + 1) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
+        let source: Vec<u8> = read.into_vec()
+        if source.len() > most || !is_source(source) { say("Luau: expected UTF-8 source up to ${most / MIB} MiB\n"); return 1 }
+        let ran = execute(source, if whole { WHOLE } else { SMALL }, mode == "--check")
+        say_bytes(ran.log)
+        if ran.code == 0 { std.sys.Stdio.write_out(updates_text(ran.updates)) catch { std.sys.IoError { .. } => return 1 } }
+        ran.code
+    }
 }
+
+priv fn say_bytes(b: [u8]) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes(b) catch { std.sys.IoError { .. } => return } }
+priv fn say(s: str) needs { std.sys.Stdio } { say_bytes(s) }
+
+priv fn is_source(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0 { return false }
+        let n = scalar(b, i)
+        if n == 0 { return false }
+        i += n
+    }
+    true
+}
+
+/// Ten numbers on a line, as `printf("%.9g")` writes them.
+priv fn updates_text(values: Vec<f64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let spec = Spec { minus: false, plus: false, space: false, alt: false, zero: false, width: 0, prec: 9 }
+    for i in 0..values.len() {
+        push_double(mut out, spec, values[i], 103)
+        out.push(if i % 10 == 9 { 10u8 } else { 32u8 })
+    }
+    out
+}
+
+/// What a program left: the exit code, the messages and the changes, ten
+/// numbers for each.
+priv struct Outcome { code: u8, log: Vec<u8>, updates: Vec<f64> }
+
+/// Run one program in a machine of its own.
+priv fn execute(source: [u8], limits: Limits, only_read: bool) -> Outcome needs { Libm, std.sys.Clock } {
+    let vm = new_vm(limits)
+    open_game(mut vm)
+    let p = try { translate(mut vm, source)? } catch { Stop { line, why } => {
+        append(mut vm, "\nLuau compile: Main:$line: $why\n", 64)
+        return Outcome { code: 2, log: vm.log.clone(), updates: [] }
+    } }
+    if only_read { return Outcome { code: 0, log: [], updates: [] } }
+    vm.began = std.sys.Clock.now().to_i64()
+    let main_ = add_fun(mut vm, Fun { proto: 0, fid: 0, ups: [] })
+    room(mut vm, 0)
+    vm.st[0] = V.Fun(main_)
+    let good = try { call(mut vm, p, 0, 0, 0)?; true } catch { Raised => false }
+    if vm.spent { return Outcome { code: 124, log: std.bytes.of_str("Luau: time limit exceeded\n"), updates: [] } }
+    if !good {
+        append(mut vm, "\nLuau runtime: ", 64)
+        let why = vm.err
+        if why is .Str { id, .. } { let b = bytes_of(vm, id).to_vec(); append(mut vm, b, 64) } else { append(mut vm, "non-string error", 64) }
+        append(mut vm, "\n", 64)
+    }
+    if vm.truncated { append(mut vm, "\n[output truncated]\n", 32) }
+    Outcome { code: if good { 0 } else { 3 }, log: vm.log.clone(), updates: vm.updates.clone() }
+}
+
+/// Source to instructions.
+priv fn translate(mut vm: Vm, source: [u8]) -> Prog needs { Libm } fails { Stop } {
+    let words = try { std.text.from_utf8_slice(readable(source))? } catch { std.Malformed { .. } => fail Stop { line: 1, why: "expected UTF-8 source" } }
+    let tree = try { convert.read_luau(words)? } catch { convert.Refused { line, reason } => fail Stop { line: if reason.ends_with("but the script ends") { last_line(source) } else { line }, why: official_words(reason, line, source) } }
+    place_methods(mut tree, source)
+    compile(mut vm, tree)?
+}
+
+/// The line where the source ends, for an error at its end.
+priv fn last_line(b: [u8]) -> u64 { let n: u64 = 1; for c in b { if c == 10 { n += 1 } }; n }
+
+/// The reader of the tree only accepts text. A byte written `\200` or `\xff`
+/// becomes one letter from U+10FF00, that `letters` turns back into the byte.
+priv fn readable(b: [u8]) -> Vec<u8> {
+    let found = for i in 1..b.len() { if b[i - 1] == 92 && (b[i] >= 49 && b[i] <= 50 || b[i] == 120) { break true } } else { false }
+    if !found { return b.to_vec() }
+    let out: Vec<u8> = []
+    // The braces open inside interpolated strings: true for a value.
+    let braces: Vec<bool> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let start = i
+        if c == 45 && peek(b, i + 1) == 45 {
+            i += 2
+            let end = long_end(b, i)
+            if end > 0 { i = end } else { while i < b.len() && b[i] != 10 { i += 1 } }
+            out.push_bytes(b[start..i])
+            continue
+        }
+        if c == 91 { let end = long_end(b, i); if end > 0 { out.push_bytes(b[i..end]); i = end; continue } }
+        let inside = false
+        if c == 123 && braces.len() > 0 { braces.push(false) }
+        if c == 125 && braces.len() > 0 { inside = braces.try_pop() ?? false }
+        if c != 34 && c != 39 && c != 96 && !inside { out.push(c); i += 1; continue }
+        out.push(c)
+        i += 1
+        while i < b.len() && b[i] != 10 {
+            let d = b[i]
+            if d == 92 {
+                let (byte, size) = escaped(b, i)
+                if byte >= 128 { out.push(244); out.push(143); out.push(188 | (byte >> 6)); out.push(128 | (byte & 63)); i += size; continue }
+                out.push(d)
+                if i + 1 < b.len() { out.push(b[i + 1]) }
+                i += 2
+                continue
+            }
+            out.push(d)
+            i += 1
+            if d == c || inside && d == 96 { break }
+            if d == 123 && (c == 96 || inside) { braces.push(true); break }
+        }
+    }
+    out
+}
+
+/// The byte of `\200` or `\xff` at `i` and the length of its writing.
+priv fn escaped(b: [u8], i: u64) -> (u8, u64) {
+    if peek(b, i + 1) == 120 {
+        let hi = digit_of(peek(b, i + 2))
+        let lo = digit_of(peek(b, i + 3))
+        return if hi < 16 && lo < 16 { ((hi * 16 + lo).to_u8(), 4) } else { (0, 0) }
+    }
+    let x: u64 = 0
+    let n: u64 = 0
+    while n < 3 && is_digit(peek(b, i + 1 + n)) { x = x * 10 + digit_of(b[i + 1 + n]); n += 1 }
+    if x > 255 { (0, 0) } else { (x.to_u8(), n + 1) }
+}
+
+/// Where the long text that starts at `i` ends, or 0.
+priv fn long_end(b: [u8], i: u64) -> u64 {
+    if peek(b, i) != 91 { return 0 }
+    let level: u64 = 0
+    while peek(b, i + 1 + level) == 61 { level += 1 }
+    if peek(b, i + 1 + level) != 91 { return 0 }
+    let at = i + 2 + level
+    while at < b.len() {
+        if b[at] == 93 {
+            let n: u64 = 0
+            while peek(b, at + 1 + n) == 61 { n += 1 }
+            if n == level && peek(b, at + 1 + n) == 93 { return at + 2 + n }
+            at += n
+        }
+        at += 1
+    }
+    0
+}
+
+// ---- The machine at the start ----
+
+priv fn new_vm(limits: Limits) -> Vm {
+    let n = V.Nil
+    let vm = Vm {
+        st: [], frames: [], cur: 0, top: 0, err: n, ret: n, moved: [], calls: 0, base_calls: 0, fuel: TURN, began: 0, spent: false, fatal: false, late: [], handled: false, deep: false
+        strs: [], str_mark: [], str_free: [], buckets: Vec.filled<u32>(1024, NONE), str_count: 0
+        tabs: [], tab_mark: [], tab_free: [], funs: [], fun_mark: [], fun_free: [], cells: [], cell_mark: [], cell_free: []
+        cos: [], co_mark: [], co_free: [], bufs: [], buf_mark: [], buf_free: [], proxies: [], proxy_mark: [], proxy_free: []
+        shared: [], templates: [], gray: [], weak: [], iterators: [n, n]
+        names: Names { index: n, newindex: n, mode: n, namecall: n, call: n, iter: n, len: n, eq: n, add: n, sub: n, mul: n, div: n, idiv: n, rem: n, pow: n, unm: n, lt: n, le: n, concat: n, type_: n, metatable: n, tostring: n, n, empty: n }
+        genv: NONE, globals: NONE, str_meta: NONE, vec_meta: NONE, bytes: 0, gc_at: limits.least, limits: limits, rng: seeded(0)
+        log: [], truncated: false, updates: [], answer: [], printed: [], playing: false
+    }
+    vm.names = Names {
+        index: text(mut vm, "__index"), newindex: text(mut vm, "__newindex"), mode: text(mut vm, "__mode"), namecall: text(mut vm, "__namecall")
+        call: text(mut vm, "__call"), iter: text(mut vm, "__iter"), len: text(mut vm, "__len"), eq: text(mut vm, "__eq")
+        add: text(mut vm, "__add"), sub: text(mut vm, "__sub"), mul: text(mut vm, "__mul"), div: text(mut vm, "__div"), idiv: text(mut vm, "__idiv")
+        rem: text(mut vm, "__mod"), pow: text(mut vm, "__pow"), unm: text(mut vm, "__unm"), lt: text(mut vm, "__lt"), le: text(mut vm, "__le")
+        concat: text(mut vm, "__concat"), type_: text(mut vm, "__type"), metatable: text(mut vm, "__metatable"), tostring: text(mut vm, "__tostring")
+        n: text(mut vm, "n"), empty: text(mut vm, "")
+    }
+    let main_ = new_co(mut vm)
+    vm.cos[main_.to_u64()].state = CO_RUN
+    vm
+}
+
+priv fn add_library(mut vm: Vm, t: u32, name: str, fid: u32) -> V {
+    let f = V.Fun(add_fun(mut vm, Fun { proto: NATIVE, fid, ups: [] }))
+    let key = text(mut vm, name)
+    put(mut vm, t, key, f)
+    f
+}
+
+/// The same tables, filled in the same order as the official machine: `pairs`
+/// shows it.
+priv fn open_libraries(mut vm: Vm) {
+    let g = new_table(mut vm, 0, 0)
+    vm.globals = g
+    vm.genv = g
+    let key = text(mut vm, "_G")
+    put(mut vm, g, key, V.Tab(g))
+    let hole = V.Bool(false)
+    for name in ["assert", "error", "gcinfo", "getfenv", "getmetatable", "next", "newproxy", "print", "rawequal", "rawget", "rawset", "rawlen", "select", "setfenv", "setmetatable", "tonumber", "tostring", "type", "typeof", "_VERSION", "ipairs", "pairs", "pcall", "xpcall"] {
+        key = text(mut vm, name)
+        put(mut vm, g, key, hole)
+        for i in 0..BASE.len() { if BASE[i] == name { let _ = add_library(mut vm, g, name, i.to_u32()) } }
+    }
+    key = text(mut vm, "_VERSION")
+    let version = text(mut vm, "Luau")
+    put(mut vm, g, key, version)
+    vm.iterators[0] = V.Fun(add_fun(mut vm, Fun { proto: NATIVE, fid: F_INEXT, ups: [] }))
+    vm.iterators[1] = V.Fun(add_fun(mut vm, Fun { proto: NATIVE, fid: F_NEXT, ups: [] }))
+    let _ = open_library(mut vm, "coroutine", COROUTINE, F_COROUTINE, 7)
+    let t = open_library(mut vm, "table", TABLE, F_TABLE, 17)
+    let _ = add_library(mut vm, g, "unpack", F_TABLE + 9)
+    key = text(mut vm, "os")
+    put(mut vm, g, key, hole)
+    let strings = open_library(mut vm, "string", STRING, F_STRING, 17)
+    vm.str_meta = new_table(mut vm, 0, 1)
+    let index = vm.names.index
+    put(mut vm, vm.str_meta, index, V.Tab(strings))
+    let m = open_library(mut vm, "math", MATH, F_MATH, 37)
+    for (name, x) in [("pi", 3.141592653589793f64), ("huge", std.f64.INFINITY), ("nan", std.f64.NAN), ("e", 2.718281828459045), ("phi", 1.618033988749895), ("sqrt2", 1.4142135623730951), ("tau", 6.283185307179586)] { key = text(mut vm, name); put(mut vm, m, key, V.Num(x)) }
+    key = text(mut vm, "debug")
+    put(mut vm, g, key, hole)
+    let u = open_library(mut vm, "utf8", UTF8, F_UTF8, 5)
+    key = text(mut vm, "charpattern")
+    let pattern = intern_vec(mut vm, [91, 0, 45, 127, 194, 45, 244, 93, 91, 128, 45, 191, 93, 42])
+    put(mut vm, u, key, pattern)
+    let _ = open_library(mut vm, "bit32", BIT, F_BIT, 15)
+    let _ = open_library(mut vm, "buffer", BUFFER, F_BUFFER, 26)
+    let v = open_library(mut vm, "vector", VECTOR, F_VEC, 14)
+    key = text(mut vm, "zero")
+    put(mut vm, v, key, V.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    key = text(mut vm, "one")
+    put(mut vm, v, key, V.Vec3 { x: 1.0, y: 1.0, z: 1.0 })
+    vm.vec_meta = new_table(mut vm, 0, 1)
+    let f = V.Fun(add_fun(mut vm, Fun { proto: NATIVE, fid: F_VECTOR, ups: [] }))
+    put(mut vm, vm.vec_meta, index, f)
+    let _ = t
+    for name in ["os", "debug", "getfenv", "setfenv"] { key = text(mut vm, name); put(mut vm, g, key, V.Nil) }
+}
+
+/// A table of functions: `names` from `first`, made for `size` of them.
+priv fn open_library(mut vm: Vm, name: str, names: [str], first: u32, size: u64) -> u32 {
+    let t = new_table(mut vm, 0, size)
+    let key = text(mut vm, name)
+    put(mut vm, vm.globals, key, V.Tab(t))
+    for i in 0..names.len() { let _ = add_library(mut vm, t, names[i], first + i.to_u32()) }
+    t
+}
+
+/// The libraries become read-only, and the program gets globals of its own.
+priv fn close_libraries(mut vm: Vm) {
+    let g = vm.globals.to_u64()
+    for i in 0..vm.tabs[g].node.len() { if vm.tabs[g].node[i].val is .Tab(t) { vm.tabs[t.to_u64()].ro = true } }
+    vm.tabs[vm.str_meta.to_u64()].ro = true
+    vm.tabs[vm.vec_meta.to_u64()].ro = true
+    vm.tabs[g].ro = true
+    vm.genv = new_table(mut vm, 0, 0)
+    let meta = new_table(mut vm, 0, 0)
+    let index = vm.names.index
+    put(mut vm, meta, index, V.Tab(vm.globals))
+    vm.tabs[meta.to_u64()].ro = true
+    vm.tabs[vm.genv.to_u64()].meta = meta
+}
+
+priv fn open_game(mut vm: Vm) {
+    open_libraries(mut vm)
+    let _ = add_library(mut vm, vm.globals, "print", 6)
+    let _ = add_library(mut vm, vm.globals, "warn", F_WARN)
+    close_libraries(mut vm)
+    let _ = add_library(mut vm, vm.genv, "__bs_update", F_UPDATE)
+}
+

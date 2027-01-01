@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Memory: mark what can be reached, give the rest back. It only runs between
+//! two instructions, when every live value is on a stack or in an object.
+namespace vm
+
+priv fn mark(mut vm: Vm, v: V) {
+    match v {
+        .Str { id, .. } => if vm.str_mark[id.to_u64()] == 1 { vm.str_mark[id.to_u64()] = 2 },
+        .Tab(id) => if vm.tab_mark[id.to_u64()] == 1 { vm.tab_mark[id.to_u64()] = 2; vm.gray.push(v) },
+        .Fun(id) => if vm.fun_mark[id.to_u64()] == 1 { vm.fun_mark[id.to_u64()] = 2; vm.gray.push(v) },
+        .Cell(id) => if vm.cell_mark[id.to_u64()] == 1 { vm.cell_mark[id.to_u64()] = 2; vm.gray.push(v) },
+        .Co(id) => if vm.co_mark[id.to_u64()] == 1 { vm.co_mark[id.to_u64()] = 2; vm.gray.push(v) },
+        .Proxy(id) => if vm.proxy_mark[id.to_u64()] == 1 { vm.proxy_mark[id.to_u64()] = 2; vm.gray.push(v) },
+        .Buf(id) => if vm.buf_mark[id.to_u64()] == 1 { vm.buf_mark[id.to_u64()] = 2 },
+        _ => ()
+    }
+}
+
+priv fn mark_stack(mut vm: Vm, st: [V], live: u64) {
+    for i in 0..std.num.min(live, st.len()) { if !(st[i] is .Nil) && !(st[i] is .Num(_)) { mark(mut vm, st[i]) } }
+}
+
+priv fn mark_inside(mut vm: Vm, v: V) {
+    match v {
+        .Tab(id) => {
+            let t = id.to_u64()
+            let meta = vm.tabs[t].meta
+            let keys = true
+            let vals = true
+            if meta != NONE {
+                mark(mut vm, V.Tab(meta))
+                let mode = get_str(vm.tabs[meta.to_u64()], vm.names.mode)
+                if mode is .Str { id: m, .. } {
+                    for c in bytes_of(vm, m) { if c == 107 { keys = false }; if c == 118 { vals = false } }
+                    if !keys || !vals { vm.weak.push(id) }
+                }
+            }
+            if vals { for i in 0..vm.tabs[t].arr.len() { let x = vm.tabs[t].arr[i]; if !(x is .Nil) && !(x is .Num(_)) { mark(mut vm, x) } } }
+            for i in 0..vm.tabs[t].node.len() {
+                let n = vm.tabs[t].node[i]
+                // The place of an absent string is found by its letters: keep them.
+                if n.val is .Nil { if n.key is .Str { .. } { mark(mut vm, n.key) }; continue }
+                if keys || n.key is .Str { .. } { mark(mut vm, n.key) }
+                if vals || n.val is .Str { .. } { mark(mut vm, n.val) }
+            }
+            if !vals { for i in 0..vm.tabs[t].arr.len() { let x = vm.tabs[t].arr[i]; if x is .Str { .. } { mark(mut vm, x) } } }
+        },
+        .Fun(id) => for i in 0..vm.funs[id.to_u64()].ups.len() { let x = vm.funs[id.to_u64()].ups[i]; mark(mut vm, x) },
+        .Cell(id) => { let x = vm.cells[id.to_u64()]; mark(mut vm, x) },
+        .Proxy(id) => { let m = vm.proxies[id.to_u64()]; if m != NONE { mark(mut vm, V.Tab(m)) } },
+        .Co(id) => {
+            let parent = vm.cos[id.to_u64()].parent
+            if parent != NONE { mark(mut vm, V.Co(parent)) }
+            let st = std.mem.take(mut vm.cos[id.to_u64()].st)
+            let live = vm.cos[id.to_u64()].live
+            mark_stack(mut vm, st, live)
+            for i in live..st.len() { st[i] = V.Nil }
+            vm.cos[id.to_u64()].st = move st
+            for i in 0..vm.cos[id.to_u64()].frames.len() { let f = vm.cos[id.to_u64()].frames[i]; if f.cl != NONE { mark(mut vm, V.Fun(f.cl)) } }
+        },
+        _ => ()
+    }
+}
+
+/// Is `v` an object that nothing else holds?
+priv fn lost(vm: Vm, v: V) -> bool {
+    match v {
+        .Tab(id) => vm.tab_mark[id.to_u64()] == 1,
+        .Fun(id) => vm.fun_mark[id.to_u64()] == 1,
+        .Co(id) => vm.co_mark[id.to_u64()] == 1,
+        .Buf(id) => vm.buf_mark[id.to_u64()] == 1,
+        .Proxy(id) => vm.proxy_mark[id.to_u64()] == 1,
+        _ => false
+    }
+}
+
+/// `live`: how much of the running stack is used.
+priv fn collect(mut vm: Vm, p: Prog, live: u64) {
+    vm.weak.clear()
+    for v in p.ks { mark(mut vm, v) }
+    let n = vm.names
+    for v in [n.index, n.newindex, n.mode, n.namecall, n.call, n.iter, n.len, n.eq, n.add, n.sub, n.mul, n.div, n.idiv, n.rem, n.pow, n.unm, n.lt, n.le, n.concat, n.type_, n.metatable, n.tostring, n.n, n.empty] { mark(mut vm, v) }
+    for id in [vm.genv, vm.str_meta, vm.vec_meta] { mark(mut vm, V.Tab(id)) }
+    for i in 0..vm.shared.len() { let f = vm.shared[i]; if f != NONE { mark(mut vm, V.Fun(f)) } }
+    for i in 0..vm.templates.len() { let t = vm.templates[i]; mark(mut vm, V.Tab(t)) }
+    let v = vm.err
+    mark(mut vm, v)
+    v = vm.ret
+    mark(mut vm, v)
+    for i in 0..vm.moved.len() { v = vm.moved[i]; mark(mut vm, v) }
+    let st = std.mem.take(mut vm.st)
+    mark_stack(mut vm, st, live)
+    for i in live..st.len() { st[i] = V.Nil }
+    vm.st = move st
+    for i in 0..vm.frames.len() { let f = vm.frames[i].cl; if f != NONE { mark(mut vm, V.Fun(f)) } }
+    // The coroutines that wait for this one keep their stack.
+    mark(mut vm, V.Co(vm.cur))
+    while vm.gray.try_pop() is .Some(v) { mark_inside(mut vm, v) }
+    for i in 0..vm.weak.len() {
+        let t = vm.weak[i].to_u64()
+        for j in 0..vm.tabs[t].arr.len() { if lost(vm, vm.tabs[t].arr[j]) { vm.tabs[t].arr[j] = V.Nil } }
+        for j in 0..vm.tabs[t].node.len() {
+            let n = vm.tabs[t].node[j]
+            if lost(vm, n.key) || lost(vm, n.val) { vm.tabs[t].node[j].val = V.Nil }
+        }
+    }
+    sweep(mut vm)
+    // Twice what lives, as the official machine does.
+    vm.gc_at = std.num.max(vm.bytes * 2, vm.bytes + vm.limits.least)
+}
+
+priv fn sweep(mut vm: Vm) {
+    let bytes: u64 = 0
+    for i in 0..vm.tabs.len() {
+        let m = vm.tab_mark[i]
+        if m == 2 { vm.tab_mark[i] = 1; bytes += 64 + weight(vm.tabs[i]) }
+        else if m == 1 { vm.tab_mark[i] = 0; vm.tabs[i].arr = []; vm.tabs[i].node = []; vm.tab_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.funs.len() {
+        let m = vm.fun_mark[i]
+        if m == 2 { vm.fun_mark[i] = 1; bytes += 48 + vm.funs[i].ups.len() * 16 }
+        else if m == 1 { vm.fun_mark[i] = 0; vm.funs[i].ups = []; vm.fun_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.cells.len() {
+        let m = vm.cell_mark[i]
+        if m == 2 { vm.cell_mark[i] = 1; bytes += 24 }
+        else if m == 1 { vm.cell_mark[i] = 0; vm.cell_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.cos.len() {
+        let m = vm.co_mark[i]
+        if m == 2 { vm.co_mark[i] = 1; bytes += 1024 + vm.cos[i].st.len() * 16 }
+        else if m == 1 { vm.co_mark[i] = 0; vm.cos[i].st = []; vm.cos[i].frames = []; vm.co_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.bufs.len() {
+        let m = vm.buf_mark[i]
+        if m == 2 { vm.buf_mark[i] = 1; bytes += 32 + vm.bufs[i].len() }
+        else if m == 1 { vm.buf_mark[i] = 0; vm.bufs[i] = []; vm.buf_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.proxies.len() {
+        let m = vm.proxy_mark[i]
+        if m == 2 { vm.proxy_mark[i] = 1; bytes += 32 }
+        else if m == 1 { vm.proxy_mark[i] = 0; vm.proxy_free.push(i.to_u32()) }
+    }
+    for i in 0..vm.buckets.len() { vm.buckets[i] = NONE }
+    let few = (vm.buckets.len() - 1).to_u32()
+    for i in 0..vm.strs.len() {
+        let m = vm.str_mark[i]
+        if m == 2 {
+            vm.str_mark[i] = 1
+            bytes += 48 + vm.strs[i].bytes.len()
+            let at = (vm.strs[i].h & few).to_u64()
+            vm.strs[i].next = vm.buckets[at]
+            vm.buckets[at] = i.to_u32()
+        } else if m == 1 {
+            vm.str_mark[i] = 0
+            vm.strs[i].bytes = []
+            vm.str_count -= 1
+            vm.str_free.push(i.to_u32())
+        }
+    }
+    vm.bytes = bytes
+}
