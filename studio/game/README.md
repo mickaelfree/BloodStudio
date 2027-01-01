@@ -1,6 +1,6 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces six genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces sept genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`gestes`](#les-gestes). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
 ```
 nom MineRush
@@ -30,7 +30,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | Mot | Combien | Réglages |
 | --- | --- | --- |
 | `nom` | 1, obligatoire | le nom du jeu |
-| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir` |
+| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `gestes` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` |
 | `carte` | 0 ou 1, simulateur et combat | une vraie carte de `studio world` au lieu des zones en ligne : `ville ile plaine vallee foret canyon banquise archipel volantes grotte`. Chaque zone va dans le lieu de son nom, fermé par un mur. Pas avec une arène. Voir [retouches](../retouches/README.md#une-seule-carte) |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
@@ -139,6 +139,30 @@ oeuf Œuf prix 100
 - **Refusés avec `avec`**, chacun avec sa raison : `arbre`, `attaques`, `cinematique`, `classement`, `equipes`, `mouvements`.
 - **La souris est prise par la visée** : P la rend pour ouvrir la boutique et les autres écrans.
 - `genre_names()` ne donne pas `tir` : `studio plan` et `studio ways` ne savent pas encore l'écrire. `genre_every()` les donne tous.
+
+## Les gestes
+
+Éteindre, soigner, réparer, nourrir, livrer, pêcher : ce qu'on fait de ses mains, sous une `zone`, avec le kit `actions`. `genre gestes` en fait tout le jeu ; un `simulateur` et un `combat` les prennent aussi. Exemple : `tests/game/PompiersDuVillage.fiche`.
+
+```
+zone Rue des Lilas
+  action Éteindre sur Feu tenir 2 outil Tuyau jet gain 5 nombre 4
+  remplir Tuyau a Pompe places 6
+  propage Feu 30 secondes 12 au plus
+  porter Habitant vers Ambulance gain 30 temps 60 nombre 2
+zone Le jardin prix 200
+  action Arroser sur Graine outil Arrosoir devient Pousse
+  change Pousse en Fleur géante 20 secondes
+  action Cueillir sur Fleur géante gain 15 devient Graine
+```
+
+- Mêmes mots que dans `kits/actions/README.md`, avec des noms de plusieurs mots ; en plus, `nombre` (1 à 20) et `couleur` pour la chose. Les nombres sont entiers.
+- Une chose est sur la carte une fois, même si plusieurs lignes en parlent. L'outil et le lieu sont posés dans la zone de la ligne qui les nomme la première. Ce qui vient plus tard (`devient`, `en`) n'est pas posé.
+- La forme vient du nom (feu, personne, animal, fleur, colis, seau, pompe, véhicule, maison, étang…), sinon de ce qu'on en fait : `HAND_LOOKS` dans `hands.blood`.
+- Un `outil` qui porte le nom d'un `article` s'achète au lieu de se ramasser.
+- 12 lignes de gestes par zone. Parties données : `Gestes`, `Propagation`, et pour le genre `Histoire` et `Zones`, montants exacts. Elles ne jouent pas le bon moment de `moment`, qui est tiré au hasard, ni une `action` sur une chose qui se porte aussi.
+- `studio balance` ne sait pas encore compter ce genre, et `studio note` ne donne donc pas ses 11 points : l'exemple a 79.
+- Pas dans un `tycoon`, un `obby`, une `course` ni un `tir`.
 
 ## Deux genres dans un jeu
 
@@ -291,6 +315,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `shoot.blood` `shoot_words.blood` `shoot_world.blood` | le genre `tir` : ses lignes, ses mots et ses armes, son arène |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
 | `bag.blood` | sac, marchand et nuit : lignes, réglages, blocs et parties |
+| `hands.blood` | les gestes : lignes, formes, réglages, premiers pas et parties |
 | `tree.blood` | l'arbre de talents, à l'échelle du jeu |
 | `fresh.blood` | classement, première visite, codes, tenues : réglages, blocs et parties |
 | `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
