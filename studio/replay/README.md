@@ -99,7 +99,6 @@ Repères, 4 cœurs : RoyaumeMine, 36 s de jeu, 1900 objets : 0,6 s et 1 Mo. 14 0
 
 ## Limites
 
-- La caméra de Roblox n'existe pas pour les scripts : `CurrentCamera.CFrame` y reste au centre tant qu'aucun script ne l'a posée. Ce qu'un script accroche à la caméra (l'arme en main du kit `tir`) n'est donc pas à sa place dans l'image.
 - `PlayOnRemove` n'est pas entendu, et la durée d'un son n'est pas connue : deux secondes.
 - Une partie est simulée, avec les limites de `studio/sim/README.md`.
 - `--who` montre l'écran et le monde de ce joueur, en rejouant pour lui. Un fichier `.replay`, le film et la page n'ont que ceux du premier.
