@@ -12,6 +12,8 @@ build/studio proof judge                       les épreuves ; `blood test judge
 
 Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.
 
+Quand le jeu porte son idée (`idee.txt`, ou les lignes `# Idée : …` de sa fiche), `note` dit d'abord si c'est le jeu demandé (`demande` : `part`, `suite`) et `next` commence par le premier geste qui manque (`demande.absente`). La note sur 100 ne change pas : un bon jeu de combat garde 86, même si l'idée voulait des pompiers. Voir `studio/demande/README.md`.
+
 ## Ce qui est regardé
 
 Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :

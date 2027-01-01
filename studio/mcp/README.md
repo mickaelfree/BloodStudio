@@ -57,7 +57,7 @@ Ou, pour tout un projet, un fichier `.mcp.json` : `build/studio mcp --root . --c
 4. `notes` dit pourquoi le jeu est ainsi, `context` où regarder, `read` lit, `edit` change, `play` vérifie. `fix` corrige ce qui est sûr. `write_note` garde le pourquoi d'un choix : règle, décision, essai ou style, lié à un script, un réglage ou un objet.
 5. `replay` revoit une partie : un instant, l'histoire d'un joueur ou d'un objet, ce qu'une valeur changée fait.
 6. Un autre jeu : `variant` garde la progression, `ways` en fait trois d'une fiche, `take` et `variant_take` prennent une seule pièce. `theme`, `world` et `balance` changent le style, le relief et les prix ; `niveau` fait un jeu de plateforme vu de côté.
-7. `plan_check` dit ce qui manque. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
+7. `idea`, avant tout, donne la fiche d'une idée et ses promesses ; `demande` dit si le jeu les tient, avec la partie et la seconde ; `plan_check` commence par le premier geste qui manque. `build` ou `make` donnent la place. `push` montre ce qui partirait : le propriétaire le fait lui-même.
 
 ## Les groupes : ne charger que son travail
 
