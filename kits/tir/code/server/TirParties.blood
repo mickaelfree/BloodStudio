@@ -1,0 +1,457 @@
+//! luau
+// Kit tir: who is in the arena, the matches one after the other, the returns and the
+// opponents that fill the empty places.
+//
+//   let Parties = require(game.GetService("ServerScriptService").TirParties)
+//   Parties.enter(player)        "ok", or why not: "in" "dead" "place"
+//   Parties.leave(player)        back where he entered
+//   Parties.start("zone")        this match now; without a name, the next one
+//   Parties.on_end({ mode, winners => … })    the players who won, without the bots
+//
+// The map: blocks Tir_Depart (a place to start, its top is the ground), Tir_Zone (the
+// zone to hold), Tir_Repere (a corner the opponents walk by), Tir_Entree (the door).
+namespace tir_parties
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.TirSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Tir = require(script.Parent.Tir)
+    let Robots = require(script.Parent.TirRobots)
+
+    let Parties = Table { mode: () }
+    let ends = Table {}
+    // Blocks of the map, and how many times each start was used.
+    let (starts, zones, marks, used) = (Table {}, Table {}, Table {}, Table {})
+    let (order, run, counter, turn) = (0, 0, 0, 0)
+    let scores = [0, 0]
+    // UserId → what he had when he left this match: he finds it again.
+    let kept = Table {}
+    let left = Table {}
+    let dirty = false
+    let level = if Settings.Levels[Settings.Level] { Settings.Level } else { "normal" }
+    workspace.SetAttribute("TirState", "idle")
+    workspace.SetAttribute("TirLevel", level)
+    Sauvegarde.add("Tir", Table { View: Settings.View, Assist: Settings.Assist })
+
+    fn people() {
+        let list = Table {}
+        for (_, one) in Tir.all { if one.Player { table.insert(list, one) } }
+        return list
+    }
+
+    fn sided() { return Parties.mode != () && Parties.mode.Id != "solo" }
+
+    fn color(fighter) {
+        let who = fighter.Player || fighter.Model
+        if who { who.SetAttribute("TirSide", fighter.Side) }
+    }
+
+    // Places to start ---------------------------------------------------------
+
+    fn feet(block) { return block.Position + Vector3.new(0, block.Size.Y / 2, 0) }
+
+    // Far from the enemies, where none of them looks, and not twice the same.
+    fn start_for(fighter) {
+        let (best, most) = ((), -math.huge)
+        Tir.solid()
+        for (_, block) in starts {
+            let eye = feet(block) + Vector3.new(0, 4.5, 0)
+            let worth = 200
+            for (_, other) in Tir.all {
+                if other == fighter || !other.Up || !other.Root.Parent { continue }
+                let far = (other.Root.Position - eye).Magnitude
+                if far < 5 { worth -= 400 }
+                if !Tir.enemies(fighter, other) { continue }
+                worth = math.min(worth, far - (if Tir.clear(other.Head.Position, eye) { 90 } else { 0 }))
+            }
+            worth -= (used[block] || 0) * 0.5
+            if worth > most { (best, most) = (block, worth) }
+        }
+        used[best] = (used[best] || 0) + 1
+        return best
+    }
+
+    fn middle() {
+        let sum = Vector3.zero
+        for (_, block) in starts { sum += block.Position }
+        return sum / math.max(luau.len(starts), 1)
+    }
+
+    fn settle(fighter) {
+        let character = fighter.Player && fighter.Player.Character
+        if fighter.Player {
+            let human = character && character.FindFirstChildOfClass("Humanoid")
+            let root = character && character.FindFirstChild("HumanoidRootPart")
+            let head = character && character.FindFirstChild("Head")
+            if !human || !root || !head || human.Health <= 0 { return false }
+            if fighter.Human != human {
+                fighter.Walk = human.WalkSpeed
+                human.Died.Connect({ => if fighter.Human == human { Tir.fall(fighter) } })
+            }
+            fighter.Up = false
+            Tir.body(fighter, human, root, head)
+            human.WalkSpeed = Settings.Speed
+        } else { Robots.body(fighter) }
+        fighter.Human.Health = fighter.Human.MaxHealth
+        let block = start_for(fighter)
+        let at = feet(block) + Vector3.new(0, 3, 0)
+        let to = middle()
+        let look = Vector3.new(to.X, at.Y, to.Z)
+        Tir.place(fighter, if (look - at).Magnitude > 1 { CFrame.lookAt(at, look) } else { CFrame.new(at) })
+        fighter.Safe = os.clock() + Settings.Safe
+        if fighter.Shield { fighter.Shield.Destroy() }
+        // Roblox draws it, and it stops the harm of the other scripts too.
+        let shield = Instance.new("ForceField")
+        shield.Parent = fighter.Human.Parent
+        fighter.Shield = shield
+        return true
+    }
+
+    // The matches -------------------------------------------------------------
+
+    fn show() {
+        for i in 1..=2 { workspace.SetAttribute("TirScore${i}", scores[i]) }
+        dirty = true
+    }
+
+    // Two sides of the same size, the opponents of the game move first.
+    fn balance() {
+        if !Parties.mode { return }
+        let want = math.max(Settings.Fill - luau.len(people()), 0)
+        if luau.len(people()) == 0 { want = 0 }
+        fn count(side) {
+            let n = 0
+            for (_, one) in Tir.all { if one.Side == side { n += 1 } }
+            return n
+        }
+        let bots = Table {}
+        for (_, one) in Tir.all { if !one.Player { table.insert(bots, one) } }
+        while luau.len(bots) > want {
+            let out = luau.len(bots)
+            if sided() { for (i, one) in bots { if count(one.Side) > count(3 - one.Side) { out = i } } }
+            let one = table.remove(bots, out)
+            table.remove(Tir.all, table.find(Tir.all, one))
+            Robots.remove(one)
+        }
+        while luau.len(bots) < want {
+            counter += 1
+            let one = Robots.create(counter, Tir.all)
+            (one.Kills, one.Deaths, one.Score) = (0, 0, 0)
+            if sided() { one.Side = if count(1) <= count(2) { 1 } else { 2 } }
+            table.insert(bots, one)
+            table.insert(Tir.all, one)
+            settle(one)
+            color(one)
+        }
+        for (_, one) in bots {
+            if sided() && count(one.Side) > count(3 - one.Side) + 1 {
+                one.Side = 3 - one.Side
+                color(one)
+            }
+        }
+        dirty = true
+    }
+
+    fn finish() {
+        if !Tir.open { return }
+        Tir.open = false
+        Tir.clean()
+        let (name, side, best) = ("", (), ())
+        if sided() {
+            if scores[1] != scores[2] {
+                side = if scores[1] > scores[2] { 1 } else { 2 }
+                name = Settings.Teams[side].Name
+            }
+        } else {
+            let most = 0
+            for (_, one) in Tir.all {
+                if one.Score > most { (best, most) = (one, one.Score) } else if one.Score == most { best = () }
+            }
+            name = if best { best.Name } else { "" }
+        }
+        let winners = Table {}
+        for (_, one) in people() {
+            let won = one == best || (side != () && one.Side == side)
+            one.Player.SetAttribute("TirWon", won)
+            if won { table.insert(winners, one.Player) }
+        }
+        workspace.SetAttribute("TirWinner", name)
+        workspace.SetAttribute("TirState", "rest")
+        for (_, f) in ends { task.spawn(f, Parties.mode.Id, winners) }
+        let mine = run
+        task.delay(Settings.Rest, { => if run == mine { Parties.start() } })
+    }
+
+    fn stop() {
+        run += 1
+        Tir.open = false
+        Tir.clean()
+        balance()
+        Parties.mode = ()
+        workspace.SetAttribute("TirState", "idle")
+    }
+
+    fn check() {
+        let goal = Parties.mode.Goal
+        if sided() {
+            if scores[1] >= goal || scores[2] >= goal { finish() }
+        } else { for (_, one) in Tir.all { if one.Score >= goal { return finish() } } }
+    }
+
+    fn inside(block, place) {
+        let near = block.CFrame.PointToObjectSpace(place)
+        return math.abs(near.X) <= block.Size.X / 2 && math.abs(near.Z) <= block.Size.Z / 2 && near.Y > -2 && near.Y < block.Size.Y / 2 + 12
+    }
+
+    // Who holds the zone: 1, 2, "fight" or "free".
+    fn holder() {
+        let here = [0, 0]
+        for (_, one) in Tir.all {
+            if one.Up && one.Side { for (_, block) in zones { if inside(block, one.Root.Position) { here[one.Side] += 1; break } } }
+        }
+        if here[1] > 0 && here[2] > 0 { return "fight" }
+        return if here[1] > 0 { 1 } else if here[2] > 0 { 2 } else { "free" }
+    }
+
+    fn playable(mode) { return mode.Id != "zone" || luau.len(zones) > 0 }
+
+    fn Parties.start(id) {
+        if luau.len(people()) == 0 { stop(); return false }
+        let mode = ()
+        for i in 1..=luau.len(Settings.Modes) {
+            let at = (order + i - 1) % luau.len(Settings.Modes) + 1
+            let one = Settings.Modes[at]
+            if !mode && playable(one) && (id == () || one.Id == id) { mode = one; turn = at }
+        }
+        if !mode { return false }
+        order = turn
+        run += 1
+        let mine = run
+        Tir.clean()
+        Parties.mode = mode
+        scores = [0, 0]
+        table.clear(kept)
+        table.clear(used)
+        let n = 0
+        for (_, bots) in [false, true] {
+            for (_, one) in Tir.all {
+                if (one.Player == ()) != bots { continue }
+                n += 1
+                one.Side = if sided() { (n - 1) % 2 + 1 } else { () }
+                (one.Kills, one.Deaths, one.Score) = (0, 0, 0)
+                color(one)
+                if one.Player { one.Player.SetAttribute("TirWon", ()) }
+            }
+        }
+        balance()
+        for (_, one) in Tir.all { one.Up = false }
+        for (_, one) in Tir.all { settle(one) }
+        Tir.open = true
+        workspace.SetAttribute("TirWinner", ())
+        workspace.SetAttribute("TirHolder", if mode.Id == "zone" { "free" } else { () })
+        workspace.SetAttribute("TirEnd", workspace.GetServerTimeNow() + mode.Seconds)
+        workspace.SetAttribute("TirMode", mode.Id)
+        workspace.SetAttribute("TirState", "play")
+        show()
+        let over = os.clock() + mode.Seconds
+        task.spawn({ =>
+            while true {
+                task.wait(1)
+                if run != mine || !Tir.open { return }
+                if mode.Id == "zone" {
+                    let who = holder()
+                    workspace.SetAttribute("TirHolder", who)
+                    if typeof(who) == "number" {
+                        scores[who] += 1
+                        show()
+                        check()
+                    }
+                }
+                if os.clock() >= over { finish() }
+            }
+        })
+        return true
+    }
+
+    fn Parties.on_end(f) { table.insert(ends, f) }
+
+    Tir.on_kill({ fighter, by =>
+        fighter.Deaths += 1
+        if by && Tir.enemies(by, fighter) && by.Side != (fighter.Side || 0) {
+            by.Kills += 1
+            by.Score += 1
+            if Parties.mode && Parties.mode.Id == "teams" { scores[by.Side] += 1 }
+        }
+        show()
+        if Parties.mode && Tir.open { check() }
+        if !fighter.Player {
+            Robots.hide(fighter)
+            task.delay(Players.RespawnTime, { => if table.find(Tir.all, fighter) && !fighter.Up { settle(fighter) } })
+        }
+    })
+
+    // Coming and going ---------------------------------------------------------
+
+    fn Parties.enter(player) {
+        if Tir.fighter(player) { return "in" }
+        if luau.len(starts) == 0 { return "place" }
+        let character = player.Character
+        let root = character && character.FindFirstChild("HumanoidRootPart")
+        let human = character && character.FindFirstChildOfClass("Humanoid")
+        if !root || !human || human.Health <= 0 { return "dead" }
+        counter += 1
+        let fighter = Table { Id: counter, Player: player, Name: player.DisplayName, Kills: 0, Deaths: 0, Score: 0, From: root.CFrame, Up: false }
+        if fighter.Name == "" { fighter.Name = player.Name }
+        player.SetAttribute("TirId", fighter.Id)
+        player.SetAttribute("TirWeapon", (Settings.First))
+        table.insert(Tir.all, fighter)
+        if !Parties.mode { Parties.start() } else {
+            let old = kept[player.UserId]
+            if old { (fighter.Kills, fighter.Deaths, fighter.Score) = (old.Kills, old.Deaths, old.Score) }
+            if sided() {
+                let (a, b) = (0, 0)
+                for (_, one) in people() { if one.Side == 1 { a += 1 } else if one.Side == 2 { b += 1 } }
+                // His old side, unless it now has more players than the other.
+                fighter.Side = if old && old.Side && (if old.Side == 1 { a <= b } else { b <= a }) { old.Side } else if a <= b { 1 } else { 2 }
+            }
+            color(fighter)
+            settle(fighter)
+            balance()
+        }
+        player.SetAttribute("TirIn", true)
+        dirty = true
+        return "ok"
+    }
+
+    fn forget(fighter) {
+        let at = table.find(Tir.all, fighter)
+        if !at { return }
+        table.remove(Tir.all, at)
+        fighter.Up = false
+        kept[fighter.Player.UserId] = Table { Kills: fighter.Kills, Deaths: fighter.Deaths, Score: fighter.Score, Side: fighter.Side }
+        Tir.unsafe_(fighter)
+        if luau.len(people()) == 0 { stop() } else { balance() }
+    }
+
+    fn Parties.leave(player) {
+        let fighter = Tir.fighter(player)
+        if !fighter { return false }
+        let (human, root) = (fighter.Human, fighter.Root)
+        forget(fighter)
+        left[player] = os.clock()
+        for (_, name) in ["TirIn", "TirId", "TirSide", "TirWeapon", "TirLook", "TirWon"] { player.SetAttribute(name, ()) }
+        if human && human.Parent && human.Health > 0 {
+            human.WalkSpeed = fighter.Walk
+            human.Health = human.MaxHealth
+            root.CFrame = fighter.From
+        }
+        return true
+    }
+
+    fn arrive(player, character) {
+        // The body of Roblox comes in several pieces.
+        character.WaitForChild("HumanoidRootPart", 10)
+        character.WaitForChild("Head", 10)
+        character.WaitForChild("Humanoid", 10)
+        // After Roblox has put it at its own place.
+        task.wait()
+        if player.Character != character { return }
+        let fighter = Tir.fighter(player)
+        if fighter { if !fighter.Up { settle(fighter) } } else if Settings.Auto { Parties.enter(player) }
+    }
+    fn join(player) {
+        player.CharacterAdded.Connect({ character => arrive(player, character) })
+        if player.Character { task.spawn(arrive, player, player.Character) }
+    }
+    Players.PlayerAdded.Connect(join)
+    for (_, player) in Players.GetPlayers() { join(player) }
+    Players.PlayerRemoving.Connect({ player =>
+        let fighter = Tir.fighter(player)
+        if fighter { forget(fighter) }
+        left[player] = ()
+    })
+
+    // What each one chose is kept.
+    Sauvegarde.on_ready({ player =>
+        let saved = Sauvegarde.get(player, "Tir")
+        if !saved { return }
+        player.SetAttribute("TirView", if saved.View == "third" { "third" } else { "first" })
+        let assist = saved.Assist
+        player.SetAttribute("TirAssist", if typeof(assist) == "number" && assist >= 0 && assist <= 1 { assist } else { Settings.Assist })
+    })
+
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "TirParty"
+    ask.OnServerEvent.Connect({ player, what, value =>
+        if !Demandes.allow(player, "TirParty", 4) { return }
+        let fighter = Tir.fighter(player)
+        if what == "enter" {
+            let answer = Parties.enter(player)
+            if answer != "ok" && answer != "in" { ask.FireClient(player, "no", answer) }
+        } else if what == "leave" && !Settings.Auto { Parties.leave(player) }
+        else if what == "level" {
+            // The opponents are for everyone: only who is alone with them chooses.
+            if fighter && typeof(value) == "string" && Settings.Levels[value] && luau.len(people()) == 1 {
+                level = value
+                workspace.SetAttribute("TirLevel", value)
+            }
+        } else if what == "view" || what == "assist" {
+            let saved = Sauvegarde.get(player, "Tir")
+            if what == "view" && (value == "first" || value == "third") {
+                player.SetAttribute("TirView", value)
+                if saved { saved.View = value }
+            }
+            if what == "assist" && typeof(value) == "number" && value >= 0 && value <= 1 {
+                player.SetAttribute("TirAssist", value)
+                if saved { saved.Assist = value }
+            }
+        }
+    })
+    ask.Parent = ReplicatedStorage
+
+    // The blocks of the map, which can come later --------------------------------
+    fn find(block) {
+        if !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let list = if block.Name == "Tir_Depart" { starts } else if block.Name == "Tir_Zone" { zones } else if block.Name == "Tir_Repere" { marks } else { () }
+        if list && !table.find(list, block) {
+            table.insert(list, block)
+            if list == marks { (block.Transparency, block.CanCollide, block.CanQuery, block.CanTouch) = (1, false, false, false) }
+            block.Destroying.Connect({ => table.remove(list, table.find(list, block)) })
+        }
+        if block.Name == "Tir_Entree" && !block.GetAttribute("TirReady") {
+            block.SetAttribute("TirReady", true)
+            block.Touched.Connect({ other =>
+                let player = Players.GetPlayerFromCharacter(other.Parent)
+                if !player || Tir.fighter(player) || (left[player] && os.clock() - left[player] < 4) { return }
+                Parties.enter(player)
+            })
+        }
+    }
+    workspace.DescendantAdded.Connect({ block => if block.IsA("BasePart") { task.defer(find, block) } })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+
+    Robots.begin(Table {
+        level: { => return Settings.Levels[level] || Settings.Levels.normal },
+        places: { => return [starts, marks, zones] },
+        // Where the match is decided, or nil.
+        goal: { => return if Parties.mode && Parties.mode.Id == "zone" { zones[1] } else { () } },
+        inside: inside,
+    })
+
+    // The list of the fighters, twice a second at most.
+    task.spawn({ =>
+        while true {
+            task.wait(0.5)
+            if !dirty { continue }
+            dirty = false
+            let rows = Table {}
+            for (_, one) in Tir.all { table.insert(rows, Table { Id: one.Id, Name: one.Name, Side: one.Side || 0, Kills: one.Kills, Deaths: one.Deaths, Score: one.Score }) }
+            table.sort(rows, { a, b => return if a.Score == b.Score { a.Id < b.Id } else { a.Score > b.Score } })
+            for (_, one) in people() { Tir.tell(one, "board", rows) }
+        }
+    })
+    return Parties
+}
