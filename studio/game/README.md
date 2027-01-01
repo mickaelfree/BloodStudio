@@ -32,6 +32,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `nom` | 1, obligatoire | le nom du jeu |
 | `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` |
+| `carte` | 0 ou 1, simulateur et combat | une vraie carte de `studio world` au lieu des zones en ligne : `ville ile plaine vallee foret canyon banquise archipel volantes grotte`. Chaque zone va dans le lieu de son nom, fermé par un mur. Pas avec une arène. Voir [retouches](../retouches/README.md#une-seule-carte) |
 | `langue` | 0 ou 1 | `anglais` (sans cette ligne) ou `francais` : les textes des écrans |
 | `monnaie` | 1 à 3 | `depart` : 0 à 1000000000, sinon 0. Un seul mot |
 | `zone` | 1 à 8 | `prix`, sauf pour la première, qui est gratuite |
