@@ -56,7 +56,7 @@ pub fn Format.sequence(f: Format) -> Vec<u8> {
     b.ue(0)
     b.ue(4) // pictures are counted on 8 bits
     b.ue(2) // shown in the order they are written
-    b.ue(1) // one picture to look back at
+    b.ue(KEPT.to_u32()) // pictures to look back at
     b.put(0, 1)
     b.ue((f.cols() - 1).to_u32())
     b.ue((f.rows() - 1).to_u32())
@@ -69,7 +69,7 @@ pub fn Format.sequence(f: Format) -> Vec<u8> {
     b.put(0, 1)
     b.put(1, 1); b.put(f.unit.to_u32(), 32); b.put((f.rate * 2).to_u32(), 32); b.put(1, 1)
     b.put(0, 1); b.put(0, 1); b.put(0, 1)
-    b.put(1, 1); b.put(1, 1); b.ue(0); b.ue(0); b.ue(11); b.ue(11); b.ue(0); b.ue(1) // nothing waits
+    b.put(1, 1); b.put(1, 1); b.ue(0); b.ue(0); b.ue(11); b.ue(11); b.ue(0); b.ue(KEPT.to_u32()) // nothing waits
     b.stop()
     unit(0x67, b.out)
 }
@@ -107,8 +107,8 @@ pub struct Band {
     light: Vec<u8>, colour: Vec<u8>,
     /// Coefficients of each block of 4, then those of Cb and of Cr.
     count: Vec<u8>, tint: Vec<u8>,
-    /// Movement of each block of 4, in quarters of a point, and 1 when it comes
-    /// from the past.
+    /// Movement of each block of 4, in quarters of a point, and the past picture
+    /// it comes from: 1 for the last one, 0 for none.
     dx: Vec<i16>, dy: Vec<i16>, past: Vec<u8>,
     /// The way each block of 4 was guessed from its neighbours.
     way: Vec<u8>,
@@ -138,7 +138,7 @@ priv const DC2: u64 = 272
 priv const TINT: u64 = 288
 
 /// Writes the band `b` of `src`.
-pub fn Band.make(mut b: Band, src: Picture, past: Past, l: Look) {
+pub fn Band.make(mut b: Band, src: Picture, past: [Past], l: Look) {
     b.bits.out.clear()
     b.bits.held = 0
     b.bits.count = 0
@@ -148,7 +148,7 @@ pub fn Band.make(mut b: Band, src: Picture, past: Past, l: Look) {
     b.bits.ue(if l.first { 7u32 } else { 5u32 })
     b.bits.ue(0)
     b.bits.put(l.number, 8)
-    if l.first { b.bits.ue(l.again); b.bits.put(0, 2) } else { b.bits.put(0, 3) }
+    if l.first { b.bits.ue(l.again); b.bits.put(0, 2) } else { b.bits.put(1, 1); b.bits.ue((past.len() - 1).to_u32()); b.bits.put(0, 2) }
     b.bits.se(l.qp.to_i32() - l.base.to_i32())
     b.bits.ue(2); b.bits.se(0); b.bits.se(0) // edges are smoothed inside a band only
     for y in 0..b.h { for x in 0..b.w { b.one(src, past, l, x, y) } }
@@ -192,6 +192,34 @@ priv fn rough16(src: [u8], at: u64, wide: u64, g: [u8], limit: i32) -> i32 {
     }
     sum
 }
+
+// About how many bits a block of coefficients takes.
+@overflow(wrap)
+priv fn long_of(c: [i32], at: u64, n: u64) -> i32 {
+    let (bits, zeros): (i32, i32) = (0, 0)
+    for i in 0..n {
+        let v = size(c[at + i])
+        if v == 0 { zeros += 1; continue }
+        bits += 3 + zeros / 2
+        zeros = 0
+        while v > 1 { bits += 2; v = v >> 1 }
+    }
+    bits + 1
+}
+
+// The sum of squared differences of two squares of `n` points.
+@overflow(wrap)
+priv fn square(a: [u8], at: u64, wide: u64, b: [u8], from: u64, step: u64, n: u64) -> i32 {
+    let sum: i32 = 0
+    for r in 0..n {
+        let (x, y) = (a[at + r * wide..at + r * wide + n], b[from + r * step..from + r * step + n])
+        for i in 0..n { let d = x[i].to_i32() - y[i].to_i32(); sum += d * d }
+    }
+    sum
+}
+
+/// How much one bit is worth, in squared differences.
+pub fn dear(qp: u64) -> i32 { (0.85 * std.f64.pow(2.0, (qp.to_f64() - 12.0) / 3.0) + 0.5).to_i32() }
 
 // The transform of a difference, in rows.
 @overflow(wrap)
@@ -261,6 +289,23 @@ priv fn divide(mut t: [i32; 16], qp: u64, inside: bool, skip: bool, mut coef: [i
 
 priv fn clear(mut c: [i32], at: u64, n: u64) { for i in at..at + n { c[i] = 0 } }
 
+// What a block of coefficients is worth: little when they are few, small and
+// at the start, 9 or more when one is over 1.
+@overflow(wrap)
+priv fn worth(c: [i32], at: u64, n: u64) -> u32 {
+    let (sum, run): (u32, u64) = (0, 16)
+    for i in 0..n {
+        let v = size(c[at + i])
+        if v == 0 { run += 1; continue }
+        if v > 1 { return 9 }
+        // The zeros before this one.
+        let zeros = if run >= 16 { run - 16 } else { run }
+        sum += [3u32, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][std.num.min(zeros, 15)]
+        run = 0
+    }
+    sum
+}
+
 // Makes and keeps the coefficients of both colours from `guess2`, and the
 // finished colours. Returns 0, 1 (the DC only) or 2.
 @overflow(wrap)
@@ -287,9 +332,15 @@ pub fn Band.tints(mut b: Band, src: Picture, x: u64, y: u64, qp: u64, inside: bo
             b.coef[DC2 + c * 4 + i] = d[i]
         }
         let f: [i32; 4] = [d[0] + d[1] + d[2] + d[3], d[0] - d[1] + d[2] - d[3], d[0] + d[1] - d[2] - d[3], d[0] - d[1] - d[2] + d[3]]
+        let sum: u32 = 0
         for i in 0u64..4 {
-            let any = divide(mut blocks[i], qp, inside, true, mut b.coef, TINT + (c * 4 + i) * 16)
-            if any { more = true }
+            let at = TINT + (c * 4 + i) * 16
+            if divide(mut blocks[i], qp, inside, true, mut b.coef, at) { sum += worth(b.coef, at + 1, 15) }
+        }
+        let keep = sum >= (if inside { 1 } else { 7 })
+        if keep { more = true }
+        for i in 0u64..4 {
+            if !keep { clear(mut b.coef, TINT + (c * 4 + i) * 16, 16); blocks[i] = [0; 16] }
             blocks[i][0] = ((f[i] * 16 * UP[k][0]) << e) >> 5
             let (cx, cy) = ((i & 1) * 4, (i >> 1) * 4)
             back(blocks[i], b.guess2, c * 64 + cy * 8 + cx, 8, mut b.colour, to + c * (w / 2) + cy * w + cx, w)
