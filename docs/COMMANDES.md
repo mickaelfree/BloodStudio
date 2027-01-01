@@ -48,6 +48,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio retour JEU place.rbxl` | ramène dans le jeu ce que tu as changé dans Roblox Studio ; --write l'écrit | rien sans --write |
 | `build/studio sauve JEU` | garde un exemple de ce qu'un joueur a sauvé, avant une nouvelle version | écrit saves/ dans le jeu |
 | `build/studio sauve verifie JEU` | dit ce que les joueurs d'hier perdraient avec le jeu d'aujourd'hui. D'abord : `build/studio sauve JEU` | rien |
+| `build/studio sauve retour JEU` | dit ce que l'ancien code ne saurait pas lire, avant de revenir en arrière. D'abord : `build/studio sauve JEU` | rien |
 | `build/studio tables JEU` | met chaque liste du jeu dans un tableur : prix, ennemis, objets | écrit build/tables |
 | `build/studio tables JEU rend JEU/build/tables/BoutiqueSettings.Items.csv` | montre ce que le tableur a changé ; --write l'écrit dans le jeu. D'abord : `build/studio tables JEU` | rien sans --write |
 | `build/studio contenus JEU` | liste tes images, sons et matières : où ils servent, leur poids, leur licence | rien |
