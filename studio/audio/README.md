@@ -172,4 +172,6 @@ Roblox checks expect WAV, OGG or MP3, 22.05/44.1/48 kHz, mono or stereo, at most
 
 Optional AI generation reads `BLOODSTUDIO_AUDIO_API_URL` and `BLOODSTUDIO_AUDIO_API_KEY` from the environment. Do not commit those values. The hook accepts HTTPS endpoints, or HTTP on loopback for local tests.
 
+The request goes through `curl`, or through the client in Blood when `STUDIO_HTTPS` gives its whole path ([`studio/cloud/https`](../cloud/https/README.md)). The key reaches it by its standard input: never in arguments, in its environment or in a file. Redirects are not followed, so that the key stays with its host: give the final address. Tried with a false service and a false key only (`ai_tests.blood`).
+
 The same operations are available to agents through the MCP tools `audio_presets`, `audio_sfx`, `audio_music`, `audio_edit`, `audio_layer`, `audio_loudness`, `audio_export` and `audio_ai` when the native audio binary is present.

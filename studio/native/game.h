@@ -4,7 +4,7 @@ static bool said(const char *text);
 static guint game_timer;
 static bool game_busy;
 // A save that arrives during an update is shared as soon as it ends.
-static char *share_next;
+static char *share_next, *share_verb;
 
 bool bs_studio(const uint8_t *root, size_t rn, const uint8_t *command, size_t cn);
 
@@ -16,17 +16,20 @@ static void project_done(GObject *source, GAsyncResult *result, gpointer data) {
     game_busy = false;
     bs_path(120, text ? text : "");
     if (share_next) {
-        g_autofree char *root = g_steal_pointer(&share_next);
-        bs_studio((const uint8_t *)root, strlen(root), (const uint8_t *)"share", 5);
+        g_autofree char *root = g_steal_pointer(&share_next), *verb = g_steal_pointer(&share_verb);
+        bs_studio((const uint8_t *)root, strlen(root), (const uint8_t *)verb, strlen(verb));
     }
 }
 
+// "share --yes REVISION": the folder goes after the first word.
 bool bs_studio(const uint8_t *root, size_t rn, const uint8_t *command, size_t cn) {
     g_autofree char *dir = copy_text(root, rn);
     g_autofree char *verb = copy_text(command, cn);
     if (game_busy) {
-        if (strcmp(verb, "share")) return false;
+        if (!g_str_has_prefix(verb, "share")) return false;
         g_free(share_next);
+        g_free(share_verb);
+        share_verb = g_steal_pointer(&verb);
         share_next = g_steal_pointer(&dir);
         return true;
     }
@@ -34,9 +37,11 @@ bool bs_studio(const uint8_t *root, size_t rn, const uint8_t *command, size_t cn
     if (!exe) return false;
     g_autofree char *here = g_path_get_dirname(exe);
     g_autofree char *studio = g_build_filename(here, "studio", NULL);
+    g_auto(GStrv) words = g_strsplit(verb, " ", 3);
+    const char *more = words[1];
     g_autoptr(GSubprocess) child = g_subprocess_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
-        studio, verb, dir, NULL);
+        studio, words[0], dir, more, more ? words[2] : NULL, NULL);
     if (!child) return false;
     game_busy = true;
     g_subprocess_communicate_utf8_async(child, NULL, NULL, project_done, NULL);
@@ -98,7 +103,12 @@ static gboolean game_step(gpointer data) {
         test_click(3);
         test_step = 5;
         break;
-    case 5:
+    case 5: // Saved here. Nothing is online before the second press.
+        if (!said("Ctrl+S encore pour envoyer")) break;
+        test_click(3);
+        test_step = 6;
+        break;
+    case 6:
         if (!strstr(gtk_label_get_text(GTK_LABEL(message)), "publié sur Git")) break;
         g_print("Game OK\n"); fflush(stdout);
         post(91, 0, 0, 0);

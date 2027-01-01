@@ -1,6 +1,6 @@
 # git : garder et partager un jeu sans le programme `git`
 
-`build/bloodstudio-git` lit et écrit un vrai dépôt Git, en Blood. Les versions faites ont les mêmes numéros que celles de `git`, et les deux programmes peuvent travailler dans le même dossier.
+`build/studio git`, le programme `build/bloodstudio-git`, lit et écrit un vrai dépôt Git, en Blood. Les versions faites ont les mêmes numéros que celles de `git`, et les deux programmes peuvent travailler dans le même dossier.
 
 ```sh
 bash tools/build-tools.sh git
@@ -32,12 +32,12 @@ build/bloodstudio-git share JEU --message 'Un pont' --online maps/Carte.scene ma
 
 ## À plusieurs dans un jeu
 
-Aucun de ces mots ne demande que le jeu soit dans Git.
+`build/studio ensemble` seul donne la liste. Aucun de ces mots ne demande que le jeu soit dans Git.
 
 ```sh
-build/bloodstudio-git parts JEU 'Rends la boutique moins chère, agrandis le volcan' --copies ../travail
-build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef            # juge et montre
-build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef --write    # réunit
+build/studio ensemble parts JEU 'Rends la boutique moins chère, agrandis le volcan' --copies ../travail
+build/studio ensemble join JEU ../travail/part1 ../travail/part2 --by chef            # juge et montre
+build/studio ensemble join JEU ../travail/part1 ../travail/part2 --by chef --write    # réunit
 ```
 
 | Mot | Effet |
@@ -51,7 +51,7 @@ build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef --wri
 | `join JEU COPIE… --by NOM [--write] [--side N:here]… [--anyway]` | réunit des copies, ou des branches d’ici par leur nom |
 
 - Une réservation finit d’elle-même après `--minutes` sans travail de NOM : un agent tué n’arrête personne. Revenir après ne la rend pas.
-- `studio change` respecte les réservations quand son correctif est posé (`tests/ensemble/correctifs/ops.patch`). Un éditeur de texte ne les voit pas.
+- `studio change` respecte les réservations. Un éditeur de texte ne les voit pas.
 - `parts` cherche les mots dans les noms des fichiers, puis dans ceux des objets. Deux morceaux de phrase qui touchent un même fichier sont une seule part. Un mot inconnu du jeu donne une part sans fichier et `unsure`.
 
 `join`, dans l’ordre :
@@ -61,7 +61,7 @@ build/bloodstudio-git join JEU ../travail/part1 ../travail/part2 --by chef --wri
 3. Si la fiche a changé d’un côté, les deux fiches sont réunies et `studio game` refait ce qu’elle écrit : les fichiers venus d’elle ne se disputent pas.
 4. L’ensemble est jugé dans un dossier à part. Ce qui ne casse qu’ensemble est dit, et rien n’est écrit sans `--anyway`.
 5. Un désaccord montre les deux intentions (`before`, `here`, `there`, `who_here`, `who_there`) et ce que chaque choix casse (`breaks_here`, `breaks_there`, pour les six premiers). Rien n’est écrit tant qu’il en reste un sans `--side N:here` ou `--side N:there`.
-6. Tout s’écrit en un seul changement de `studio change` : `studio undo JEU --by NOM` rend tout. Sans le correctif d’`ops`, les fichiers sont écrits un par un, sans annulation ; `event` vaut alors 0.
+6. Tout s’écrit en un seul changement de `studio change` : `studio undo JEU --by NOM` rend tout. Avec un `ops` plus ancien, les fichiers sont écrits un par un, sans annulation ; `event` vaut alors 0.
 
 Après `--write`, la copie repart de ce qu’elle a donné : elle peut continuer et rejoindre encore. `join COPIE JEU` fait venir le jeu dans la copie. Plusieurs réunions en même temps passent à leur tour ; leurs copies sont jugées pendant qu’elles attendent.
 
