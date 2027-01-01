@@ -37,6 +37,8 @@ priv fn collect(root: str, inside: str, mut out: Vec<str>) needs { std.sys.Fs } 
 
 priv fn is_script(path: str) -> bool { path.ends_with(".blood") || path.ends_with(".luau") || path.ends_with(".lua") }
 
+priv fn one_more(mut all: Map<str, u64>, name: str) { if !name.is_empty() { all.insert(name.clone(), (all.lookup(name) ?? 0) + 1) } }
+
 priv fn add_words(mut all: Set<str>, text: str) { for w in words_of(text) { all.insert(w.clone()) } }
 
 /// One script as a tree whose lines are those of the file.
@@ -60,22 +62,25 @@ priv fn luau_tree(source: str) -> convert.Tree fails { convert.Refused } {
 
 /// Read every file of a game. A single script is a game of one file.
 pub fn load(table: Table, files: Vec<(str, str)>) -> Loaded {
-    let out = Loaded { game: Game { names: Set.new<str>(), given: Set.new<str>(), screens: [] }, scripts: [], screens: 0, skipped: [], broken: [] }
+    let out = Loaded { game: empty_game(), scripts: [], screens: 0, skipped: [], broken: [] }
     for (path, source) in files {
         let leaf = path.split("/")
         add_words(mut out.game.names, leaf[leaf.len() - 1])
+        add_words(mut out.game.outside, leaf[leaf.len() - 1])
+        for end in [".rbxl", ".rbxlx", ".rbxm", ".rbxmx"] { if path.ends_with(end) { out.game.sealed = true } }
         if path.ends_with(".ui") {
             let doc = ui.parse(source) catch { ui.Invalid { line, reason } => { out.broken.push(Skipped { file: path.clone(), line, why: reason }); continue } }
             out.screens += 1
             let base = out.game.screens.len()
             for n in doc.nodes {
                 out.game.names.insert(n.name.clone())
+                out.game.outside.insert(n.name.clone())
                 let class = table.classes.lookup(n.class_name) ?? table.root_class
                 out.game.screens.push(Shown { class, name: n.name.clone(), up: if n.parent < 0 { 0 } else { base + n.parent.to_u64() + 1 } })
             }
             continue
         }
-        if !is_script(path) { add_words(mut out.game.names, source); continue }
+        if !is_script(path) { add_words(mut out.game.names, source); add_words(mut out.game.outside, source); continue }
         let tree = tree_of(path, source) catch {
             convert.Refused { line, reason } => { out.skipped.push(Skipped { file: path.clone(), line, why: reason }); continue },
             transpile.Invalid { reason } => { out.skipped.push(Skipped { file: path.clone(), line: 0, why: reason }); continue },
@@ -83,11 +88,93 @@ pub fn load(table: Table, files: Vec<(str, str)>) -> Loaded {
         add_names(mut out.game, tree)
         out.scripts.push(Script { file: path.clone(), tree: move tree })
     }
+    followed(table, mut out)
     out
+}
+
+// Twice: a module may give what it takes from another one.
+priv fn followed(table: Table, mut out: Loaded) {
+    let homes = Vec.new<u64>()
+    for i in 0..out.scripts.len() {
+        let name = module_name(out.scripts[i].file)
+        if name.is_empty() { continue }
+        let at = if out.game.modules.contains(name) { NO_MEMBER } else { homes.len() }
+        out.game.modules.insert(name, at)
+        homes.push(i)
+    }
+    for _ in 0..2 {
+        let (made, exports, times) = (Map.new<str, Type>(), Vec.new<Export>(), Map.new<str, u64>())
+        for i in 0..out.scripts.len() {
+            let b = bind(out.scripts[i].tree)
+            let r = reader(table, out.game, out.scripts[i].file, out.scripts[i].tree, b)
+            if among_numbers(homes, i) { exports.push(r.export()) }
+            r.names_given(mut made, mut times)
+        }
+        out.game.exports = move exports
+        out.game.made = move made
+    }
+}
+
+priv fn among_numbers(all: Vec<u64>, n: u64) -> bool {
+    for one in all { if one == n { return true } }
+    false
+}
+
+// The name that Roblox gives to the ModuleScript of a file, or "" for a script that runs.
+priv fn module_name(path: str) -> str {
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    for end in [".server.luau", ".client.luau", ".server.lua", ".client.lua", ".server.blood", ".client.blood"] { if leaf.ends_with(end) { return "" } }
+    for end in [".luau", ".lua", ".blood"] { if leaf.ends_with(end) { let name = leaf[0..leaf.len() - end.len()].clone(); return if name == "init" { "" } else { name } } }
+    ""
+}
+
+// Names that Roblox gives by itself, or that say nothing of the object.
+priv const COMMON: [str; 22] = [
+    "Humanoid", "Animator", "HumanoidRootPart", "Head", "Torso", "UpperTorso", "LowerTorso", "Handle", "Animate", "Health", "RootPart", "Neck"
+    "LeftHand", "RightHand", "LeftFoot", "RightFoot", "Waist", "Camera", "Terrain", "Backpack", "PlayerGui", "leaderstats"
+]
+
+/// `part.Name = "Gate"`: the type of what is called so, if nothing else may be.
+pub fn Reader.names_given(mut r: Reader, mut made: Map<str, Type>, mut times: Map<str, u64>) {
+    if r.game.sealed { return }
+    for i in 0..r.tree.nodes.len() {
+        if r.tree.nodes[i].kind != .Assign { continue }
+        let (to, what) = (r.tree.nodes[r.tree.nodes[i].kids[0]].kids.clone(), r.tree.nodes[r.tree.nodes[i].kids[1]].kids.clone())
+        for k in 0..to.len() {
+            if k >= what.len() { break }
+            if r.tree.nodes[to[k]].kind != .Field || r.tree.nodes[to[k]].text != "Name" { continue }
+            let name = r.text(what[k])
+            if name.is_empty() { continue }
+            let t = r.type_of(r.tree.nodes[to[k]].kids[0])
+            // Of this class at least, and with no screen: a copy has the same name.
+            t = if t.is_a == .Object && !t.claimed { Type { exact: false, screen: 0, ..t } } else { ANY }
+            if among(COMMON, name) || r.table.classes.contains(name) || r.game.said.contains(name) || r.game.written.contains(name) { t = ANY }
+            for w in words_of(name) { if r.game.outside.contains(w) { t = ANY } }
+            if times.contains(name) { t = r.table.either(made.lookup(name) ?? ANY, t) }
+            times.insert(name.clone(), 1)
+            if t.is_a == .Object { made.insert(name, t) } else { let _ = made.remove(name) }
+        }
+    }
 }
 
 // The texts of a script, which may name a child, and the names that it gives.
 priv fn add_names(mut g: Game, tree: convert.Tree) {
+    let quiet = Set.new<u64>()      // texts that look for a child, or name an object
+    for node in tree.nodes {
+        if node.kind == .Method && among(BY_NAME, node.text) && node.kids.len() > 1 { quiet.insert(node.kids[1]) }
+        if node.kind == .Fn || node.kind == .Compound { one_more(mut g.written, key_of(tree, node.kids[0])) }
+        if node.kind == .Named { one_more(mut g.said, node.text) }
+        if node.kind == .Assign {
+            let (to, what) = (tree.nodes[node.kids[0]].kids.clone(), tree.nodes[node.kids[1]].kids.clone())
+            for i in 0..to.len() {
+                let key = key_of(tree, to[i])
+                one_more(mut g.written, key)
+                if key == "Name" && i < what.len() { quiet.insert(what[i]) }
+            }
+        }
+    }
+    for i in 0..tree.nodes.len() { if tree.nodes[i].kind == .Str && !quiet.contains(i) { let word = tree.nodes[i].text.clone(); one_more(mut g.said, word) } }
     for node in tree.nodes {
         if node.kind == .Str { add_words(mut g.names, node.text) }
         if node.kind == .Named && node.text == "Name" { if tree.nodes[node.kids[0]].kind == .Str { g.given.insert(tree.nodes[node.kids[0]].text.clone()) } }
