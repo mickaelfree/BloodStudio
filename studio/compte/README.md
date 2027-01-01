@@ -51,6 +51,7 @@ Dans ces deux derniers cas, garder et oublier sont refusés aussi.
 | Recevoir un jeu | `asset:read`, `legacy-asset:manage` |
 | Envoyer images et sons | `asset:read`, `asset:write` |
 | Lire les chiffres | `universe.analytics:read` |
+| Changer un prix en ligne | `universe:read`, `universe:write` |
 
 `form`, dans l'état, est l'adresse de la page de Roblox qui fait une clé avec ces cases déjà cochées. Passes, produits et badges demandent d'autres droits : [`studio/envoi`](../envoi/README.md).
 
