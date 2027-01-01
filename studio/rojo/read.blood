@@ -38,6 +38,10 @@ pub struct Reader {
     priv next_key: u64,
     // What was left out, and why: nothing disappears in silence.
     priv notes: Vec<str>,
+    // A project that somebody brings is taken with what is there: what is missing goes in
+    // `lacks`, said first. Without it, as Rojo, the first missing file stops everything.
+    priv taking: bool,
+    priv lacks: Vec<str>,
     // File of each object, and file of the text of each script: the way back to the project.
     priv homes: Vec<(i32, str)>,
     priv sources: Vec<(i32, str)>,
@@ -56,12 +60,12 @@ priv fn Setting.ignored(s: Setting, path: str) -> bool {
 }
 
 /// The end of a file name, and what reads it. The first that fits wins.
-priv const ENDS: [(str, str); 20] = [
+priv const ENDS: [(str, str); 21] = [
     (".server.lua", "serverScript"), (".server.luau", "serverScript"), (".client.lua", "clientScript"), (".client.luau", "clientScript"),
     (".plugin.lua", "pluginScript"), (".plugin.luau", "pluginScript"), (".lua", "moduleScript"), (".luau", "moduleScript"),
     (".project.json", "project"), (".project.jsonc", "project"), (".model.json", "jsonModel"), (".model.jsonc", "jsonModel"),
     (".meta.json", "ignore"), (".meta.jsonc", "ignore"), (".json", "json"), (".jsonc", "json"),
-    (".csv", "csv"), (".txt", "text"), (".rbxmx", "rbxmx"), (".rbxm", "rbxm"),
+    (".toml", "toml"), (".csv", "csv"), (".txt", "text"), (".rbxmx", "rbxmx"), (".rbxm", "rbxm"),
 ]
 
 priv const INITS: [(str, str); 9] = [
@@ -104,12 +108,31 @@ priv fn Reader.path(mut r: Reader, s: Setting, path: str, kind: std.sys.FileKind
         return r.file(s, path, short, rule.tool)?
     }
     for end in ENDS { if name.ends_with(end.0) && name.len() > end.0.len() { return r.file(s, path, name[..name.len() - end.0.len()].clone(), end.1)? } }
-    for end in [".toml", ".yml", ".yaml"] { if name.ends_with(end) { fail refuse(path, "les fichiers $end ne sont pas lus : écrivez-le en .json") } }
+    for end in [".yml", ".yaml"] {
+        if !name.ends_with(end) { continue }
+        if !r.taking { fail refuse(path, "les fichiers $end ne sont pas lus : écrivez-le en .json") }
+        r.note(path, "les fichiers $end ne sont pas lus : laissé de côté")
+        return .None
+    }
     if !name.starts_with(".") { r.note(path, "ce type de fichier ne fait pas d'objet") }
     .None
 }
 
+// One file of data that cannot be read does not take the whole game with it.
 priv fn Reader.file(mut r: Reader, s: Setting, path: str, name: str, tool: str) -> Option<Node> needs { std.sys.Fs } fails { Refused } {
+    if !r.taking || !(tool is "rbxm" | "rbxmx" | "json" | "toml" | "csv") { return r.one_file(s, path, name, tool)? }
+    try { r.one_file(s, path, name, tool)? } catch {
+        Refused { file, line, why } => {
+            // A .meta.json is not data: it says what the object is.
+            if file != path { fail Refused { file, line, why } }
+            let far = std.bytes.starts_with(r.bytes(path)?, b"version https://git-lfs")
+            r.lacks.push("$file${if line > 0 { ":$line" } else { "" }} : $why${if far { ". Ce fichier est resté chez Git : lancez git lfs pull, puis reprenez" } else { "" }}")
+            .None
+        },
+    }
+}
+
+priv fn Reader.one_file(mut r: Reader, s: Setting, path: str, name: str, tool: str) -> Option<Node> needs { std.sys.Fs } fails { Refused } {
     if tool == "ignore" { return .None }
     if tool == "project" { return .Some(r.project(s, path, name)?) }
     if tool == "jsonModel" { return r.json_model(path, name)? }
@@ -126,9 +149,10 @@ priv fn Reader.single(mut r: Reader, s: Setting, path: str, name: str, tool: str
         n.give("Value", raw("string", r.source(path, false)?), path)
         return n
     }
-    if tool == "json" {
+    if tool == "json" || tool == "toml" {
         let n = node(name, "ModuleScript", path)
-        n.give("Source", raw("string", std.bytes.of_str("return ${luau(read_json(path, r.bytes(path)?)?, 0)}")), path)
+        let data = r.bytes(path)?
+        n.give("Source", raw("string", std.bytes.of_str("return ${luau(if tool == "json" { read_json(path, data)? } else { read_toml(path, data)? }, 0)}")), path)
         return n
     }
     if tool == "csv" {
@@ -164,6 +188,7 @@ priv fn Reader.folder(mut r: Reader, s: Setting, path: str, name: str) -> Node n
     for e in entries(r.root, path)? {
         let at = under(path, e.name)
         if s.ignored(at) { continue }
+        if r.taking && e.kind is .Symlink { r.lacks.push("$at : c'est un lien, et il n'est pas suivi : copiez le fichier ou le dossier à sa place"); continue }
         check_kind(at, e.kind)?
         if r.path(s, at, e.kind)? is .Some(kid) { out.kids.push(kid) }
     }
@@ -344,6 +369,18 @@ priv fn Reader.guess(r: Reader, name: str, parent: str) -> str {
     if sure { name.clone() } else { "" }
 }
 
+// What to do when a path of a project leads nowhere, as far as the project tells.
+priv fn Reader.missing(r: Reader, name: str, to: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let out = "« $name » demande $to, qui n'existe pas"
+    if leaf(to).ends_with("Packages") && kind_at(r.root, "wally.toml")?.is_some() { return "$out. Les paquets ne sont pas dans Git : lancez wally install, puis reprenez" }
+    if kind_at(r.root, ".gitmodules")? is .Some(.File) {
+        for line in std.text.from_utf8_lossy(bytes_at(r.root, ".gitmodules")?).lines() {
+            if halves(line, "=") is .Some(two) { if two.0.trim() == "path" && "$to/".starts_with("${two.1.trim()}/") { return "$out. C'est un autre dépôt Git : lancez git submodule update --init, puis reprenez" } }
+        }
+    }
+    out
+}
+
 /// One object of `tree`, with everything below it.
 priv fn Reader.branch(mut r: Reader, s: Setting, file: str, name: str, v: std.json.Value, parent: str) -> Option<Node> needs { std.sys.Fs } fails { Refused, Wrong } {
     let list = members(v, "« $name »")?
@@ -374,6 +411,16 @@ priv fn Reader.branch(mut r: Reader, s: Setting, file: str, name: str, v: std.js
             found = one.class.clone()
             n = one
             n.name = name.clone()
+        } else if r.taking && !may_miss {
+            // An unreadable file has said so already.
+            if kind.is_none() {
+                r.lacks.push(r.missing(name, to)?)
+                // A folder that is empty does not travel with Git: an empty folder is what was there.
+                let code = false
+                for end in ENDS { if to.ends_with(end.0) { code = true } }
+                if !code { found = "Folder" }
+            }
+            may_miss = true
         } else if !may_miss { fail wrong(if kind.is_none() { "« $name » demande $at, qui n'existe pas" } else { "« $name » demande $at, qui ne fait pas d'objet" }) }
     }
     let guess = r.guess(name, parent)

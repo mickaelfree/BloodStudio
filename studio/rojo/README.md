@@ -10,6 +10,7 @@ build/bloodstudio-rojo examples/JumpLab jeu.rbxl
 `PROJET` est un `.project.json`, ou le dossier qui en contient un. `SORTIE` finit par `.rbxl`, `.rbxm`, `.rbxlx` ou `.rbxmx`. La réponse est une ligne de JSON :
 
 - code 0 : `{"ok":true,"name":…,"output":…,"place":true,"objects":9,"files":4,"notes":[…]}`. `place` est `false` quand la racine n'est pas un `DataModel` : c'est un modèle. `notes` dit tout ce qui a été laissé de côté.
+- `--prendre`, que `studio import` ajoute : un projet tel qu'il sort de Git. Ce qui manque ou ne se lit pas est laissé de côté et dit dans `lacks` (`manque` dans la réponse de `studio import`), avec la commande à lancer quand le projet la donne : `wally install`, `git submodule update --init`, `git lfs pull`. Un dossier absent devient un dossier vide : Git ne garde pas les dossiers vides. Sans ce mot, rien ne change : un fichier absent arrête tout, comme Rojo.
 - code 2 : `{"ok":false,"error":…,"file":…,"line":…}`. Rien n'est écrit. `line` vaut 0 quand tout le fichier est en cause.
 
 ## Ce qui est lu
@@ -24,11 +25,11 @@ build/bloodstudio-rojo examples/JumpLab jeu.rbxl
 | Fichier | Objet |
 | --- | --- |
 | `.server`, `.client`, `.plugin` ou rien, puis `.luau` ou `.lua` | script ; `init.*` prend la place de son dossier |
-| `.json` `.csv` `.txt` | ModuleScript, LocalizationTable, StringValue |
+| `.json` `.toml` `.csv` `.txt` | ModuleScript, ModuleScript, LocalizationTable, StringValue |
 | `.model.json` `.rbxm` `.rbxmx` | le modèle, avec ses liens |
 | `.project.json` | le projet dans le projet, avec ses propres règles |
 | `.meta.json` | propriétés, attributs, `id`, et `className` d'un dossier |
-| `.toml` `.yml` `.yaml` | refusés : à écrire en `.json` |
+| `.yml` `.yaml` | refusés : à écrire en `.json` ; avec `--prendre`, laissés de côté et dits |
 | autre (`.md`…) | aucun objet, une note |
 
 Les liens entre objets s'écrivent comme dans Rojo : `$id` sur la cible, attribut `Rojo_Target_Part0` sur l'autre.

@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A .toml file is a module that returns it, as a .json one. Packages of Wally hold some, such
+// as wally.toml: a project that keeps its packages with it always has them.
+namespace rojo
+
+// A table is written in several places of the file: it stays open until the end.
+priv enum Sort { Leaf, Table, Rows }
+// `value` is written in JSON.
+priv struct Toml { sort: Sort, value: str, names: Vec<str>, inner: Vec<Toml>, closed: bool }
+
+priv struct Lines { b: Vec<u8>, at: u64 }
+
+priv fn table(closed: bool) -> Toml { Toml { sort: .Table, value: "", names: [], inner: [], closed } }
+priv fn rows(move inner: Vec<Toml>) -> Toml { Toml { sort: .Rows, value: "", names: [], inner, closed: false } }
+priv fn leaf_of(move value: str) -> Toml { Toml { sort: .Leaf, value, names: [], inner: [], closed: true } }
+
+priv fn Lines.now(l: Lines) -> u8 { if l.at < l.b.len() { l.b[l.at] } else { 0 } }
+
+priv fn Lines.sees(l: Lines, word: str) -> bool { l.at + word.len() <= l.b.len() && std.bytes.eq(l.b[l.at..l.at + word.len()], std.bytes.of_str(word)) }
+
+// Blanks, and comments and ends of lines too when `down`.
+priv fn Lines.blank(mut l: Lines, down: bool) {
+    while l.at < l.b.len() {
+        let c = l.now()
+        if c == ' ' || c == '\t' || (down && (c == '\n' || c == '\r')) { l.at += 1 }
+        else if down && c == '#' { while l.at < l.b.len() && l.now() != '\n' { l.at += 1 } }
+        else { return }
+    }
+}
+
+priv fn Lines.end(mut l: Lines) fails { Wrong } {
+    l.blank(false)
+    if l.now() == '#' { while l.at < l.b.len() && l.now() != '\n' { l.at += 1 } }
+    if l.now() == '\r' { l.at += 1 }
+    if l.at < l.b.len() && l.now() != '\n' { fail wrong("une fin de ligne attendue") }
+}
+
+priv fn push_letter(mut out: Vec<u8>, n: u64) fails { Wrong } {
+    if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { fail wrong("cette lettre n'existe pas") }
+    if n < 0x80 { out.push(n.to_u8()); return }
+    if n < 0x800 { out.push((0xC0 | (n >> 6)).to_u8()) }
+    else {
+        if n < 0x10000 { out.push((0xE0 | (n >> 12)).to_u8()) } else { out.push((0xF0 | (n >> 18)).to_u8()); out.push((0x80 | ((n >> 12) & 63)).to_u8()) }
+        out.push((0x80 | ((n >> 6) & 63)).to_u8())
+    }
+    out.push((0x80 | (n & 63)).to_u8())
+}
+
+priv fn Lines.text(mut l: Lines) -> str fails { Wrong } {
+    let mark = l.now()
+    let plain = mark == '\''
+    let long = l.sees(if plain { "'''" } else { "\"\"\"" })
+    l.at += if long { 3 } else { 1 }
+    // The line break right after the three marks is not in the text.
+    if long { if l.sees("\r\n") { l.at += 2 } else if l.now() == '\n' { l.at += 1 } }
+    let out = Vec.new<u8>()
+    loop {
+        if l.at >= l.b.len() || (!long && l.now() == '\n') { fail wrong("ce texte n'est pas fermé") }
+        let c = l.now()
+        if c == mark {
+            if !long { l.at += 1; break }
+            if l.sees(if plain { "'''" } else { "\"\"\"" }) {
+                l.at += 3
+                // One or two marks may stand just before the three that close.
+                while l.now() == mark { out.push(mark); l.at += 1 }
+                break
+            }
+        }
+        l.at += 1
+        if plain || c != '\\' { out.push(c); continue }
+        let e = l.now()
+        l.at += 1
+        if e == 'n' { out.push('\n') } else if e == 't' { out.push('\t') } else if e == 'r' { out.push('\r') } else if e == '"' || e == '\\' { out.push(e) }
+        else if e == 'b' { out.push(8) } else if e == 'f' { out.push(12) } else if e == 'e' { out.push(27) }
+        else if e == 'u' || e == 'U' {
+            let size: u64 = if e == 'u' { 4 } else { 8 }
+            if l.at + size > l.b.len() { fail wrong("« \\${if size == 4 { "u" } else { "U" }} » demande $size chiffres") }
+            push_letter(mut out, std.num.parse_u64_radix(std.text.from_utf8_lossy(l.b[l.at..l.at + size]), 16) catch { _ => fail wrong("ce numéro de lettre est mal écrit") })?
+            l.at += size
+        }
+        else if long && (e == '\n' || e == '\r' || e == ' ' || e == '\t') { while l.now() == ' ' || l.now() == '\t' || l.now() == '\n' || l.now() == '\r' { l.at += 1 } }
+        else { fail wrong("« \\ » n'est pas suivi d'une lettre connue") }
+    }
+    out.to_str() catch { _ => fail wrong("ce texte n'est pas en UTF-8") }
+}
+
+priv fn bare(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' }
+
+// `a.b."c d"`
+priv fn Lines.names(mut l: Lines) -> Vec<str> fails { Wrong } {
+    let out = Vec.new<str>()
+    loop {
+        l.blank(false)
+        if l.now() == '"' || l.now() == '\'' { out.push(l.text()?) }
+        else {
+            let from = l.at
+            while bare(l.now()) { l.at += 1 }
+            if l.at == from { fail wrong("un nom attendu") }
+            out.push(std.text.from_utf8_lossy(l.b[from..l.at]))
+        }
+        l.blank(false)
+        if l.now() != '.' { return out }
+        l.at += 1
+    }
+}
+
+priv fn toml_number(word: str) -> Option<str> {
+    let w = word.replace("_", "")
+    for (head, base) in [("0x", 16u8), ("0o", 8), ("0b", 2)] {
+        if w.starts_with(head) { return .Some("${std.num.parse_u64_radix(w[2..].clone(), base) ?? return .None}") }
+    }
+    if w.starts_with("+") { w = w[1..].clone() }
+    let b: [u8] = w
+    for c in b { if !((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '-' || c == '+') { return .None } }
+    let _ = std.num.parse_f64(w) ?? return .None
+    .Some(w)
+}
+
+// 1979-05-27, 07:32:00, or both: Rojo gives the text.
+priv fn is_date(word: str) -> bool {
+    let b: [u8] = word
+    b.len() >= 8 && b[0] >= '0' && b[0] <= '9' && ((b.len() >= 10 && b[4] == '-' && b[7] == '-') || (b[2] == ':' && b[5] == ':'))
+}
+
+priv fn Lines.value(mut l: Lines) -> Toml fails { Wrong } {
+    let c = l.now()
+    if c == '"' || c == '\'' { return leaf_of(json_text(l.text()?)) }
+    if c == '[' {
+        l.at += 1
+        let inner = Vec.new<Toml>()
+        loop {
+            l.blank(true)
+            if l.now() == ']' { l.at += 1; break }
+            inner.push(l.value()?)
+            l.blank(true)
+            if l.now() == ',' { l.at += 1 } else if l.now() != ']' { fail wrong("« , » ou « ] » attendu") }
+        }
+        // Closed: [[name]] adds nothing to it.
+        return leaf_of(json_of(rows(move inner)))
+    }
+    if c == '{' {
+        l.at += 1
+        let out = table(false)
+        loop {
+            l.blank(true)
+            if l.now() == '}' { l.at += 1; break }
+            l.pair(mut out)?
+            l.blank(true)
+            if l.now() == ',' { l.at += 1 } else if l.now() != '}' { fail wrong("« , » ou « } » attendu") }
+        }
+        return leaf_of(json_of(out))
+    }
+    let from = l.at
+    while bare(l.now()) || l.now() == '.' || l.now() == ':' || l.now() == '+' { l.at += 1 }
+    let word = std.text.from_utf8_lossy(l.b[from..l.at])
+    if is_date(word) {
+        // A space may stand between the day and the hour.
+        if word.len() == 10 && l.now() == ' ' && l.at + 3 < l.b.len() && l.b[l.at + 3] == ':' {
+            let hour = l.at + 1
+            l.at = hour
+            while bare(l.now()) || l.now() == '.' || l.now() == ':' || l.now() == '+' { l.at += 1 }
+            word = "${word}T${std.text.from_utf8_lossy(l.b[hour..l.at])}"
+        }
+        return leaf_of(json_text(word))
+    }
+    if word is "true" | "false" { return leaf_of(word) }
+    leaf_of(toml_number(word) ?? fail wrong(if word.is_empty() { "une valeur attendue" } else { "« $word » n'est pas une valeur" }))
+}
+
+// `names = value`, in this table.
+priv fn Lines.pair(mut l: Lines, mut into: Toml) fails { Wrong } {
+    let names = l.names()?
+    if l.now() != '=' { fail wrong("« = » attendu") }
+    l.at += 1
+    l.blank(false)
+    let v = l.value()?
+    set(mut into, names, v)?
+}
+
+// Where this name is in a table, or the count of its names.
+priv fn Toml.place(t: Toml, name: str) -> u64 { for i in 0..t.names.len() { if t.names[i] == name { return i } }; t.names.len() }
+
+// Put a value at the end of these names; the tables on the way are made.
+priv fn set(mut into: Toml, names: [str], move v: Toml) fails { Wrong } {
+    if into.sort is .Rows { let last = into.inner.len() - 1; set(mut into.inner[last], names, move v)?; return }
+    if into.sort is .Leaf { fail wrong("« ${names[0]} » va dans une valeur qui n'est pas une table") }
+    let at = into.place(names[0])
+    if names.len() == 1 {
+        if at < into.names.len() { fail wrong("« ${names[0]} » est écrit deux fois au même endroit") }
+        into.names.push(names[0].clone())
+        into.inner.push(v)
+        return
+    }
+    if at == into.names.len() { into.names.push(names[0].clone()); into.inner.push(table(false)) }
+    set(mut into.inner[at], names[1..], move v)?
+}
+
+// [names], or one more of [[names]].
+priv fn open(mut into: Toml, names: [str], row: bool) fails { Wrong } {
+    if into.sort is .Rows { let last = into.inner.len() - 1; open(mut into.inner[last], names, row)?; return }
+    if into.sort is .Leaf { fail wrong("« ${names[0]} » va dans une valeur qui n'est pas une table") }
+    let at = into.place(names[0])
+    if at == into.names.len() { into.names.push(names[0].clone()); into.inner.push(if row && names.len() == 1 { rows([]) } else { table(false) }) }
+    if names.len() > 1 { open(mut into.inner[at], names[1..], row)?; return }
+    let list = into.inner[at].sort is .Rows
+    if list != row || (!list && into.inner[at].closed) { fail wrong("« ${names[0]} » est écrit deux fois au même endroit") }
+    if row { into.inner[at].inner.push(table(true)) } else { into.inner[at].closed = true }
+}
+
+priv fn json_of(t: Toml) -> str {
+    match t.sort {
+        .Leaf => t.value.clone(),
+        .Rows => "[${std.text.join([json_of(x) for x in t.inner], ",")}]",
+        .Table => "{${std.text.join(["${json_text(t.names[i])}:${json_of(t.inner[i])}" for i in 0..t.names.len()], ",")}}",
+    }
+}
+
+pub fn read_toml(file: str, data: [u8]) -> std.json.Value fails { Refused } {
+    let b = without_mark(data)
+    let _ = std.bytes.validate_utf8(b) catch { std.Malformed { at } => fail Refused { file: file.clone(), line: line_of(b, at), why: "ce fichier n'est pas en UTF-8" } }
+    let l = Lines { b: b.to_vec(), at: 0 }
+    let top = table(true)
+    let here = Vec.new<str>()
+    try {
+        loop {
+            l.blank(true)
+            if l.at >= l.b.len() { break }
+            if l.now() == '[' {
+                let row = l.sees("[[")
+                l.at += if row { 2 } else { 1 }
+                here = l.names()?
+                if !l.sees(if row { "]]" } else { "]" }) { fail wrong("« ] » attendu") }
+                l.at += if row { 2 } else { 1 }
+                open(mut top, here, row)?
+            } else {
+                let names = l.names()?
+                if l.now() != '=' { fail wrong("« = » attendu") }
+                l.at += 1
+                l.blank(false)
+                let v = l.value()?
+                let whole = here.clone()
+                for n in names { whole.push(n.clone()) }
+                set(mut top, whole, v)?
+            }
+            l.end()?
+        }
+    } catch { Wrong { why } => fail Refused { file: file.clone(), line: line_of(b, l.at), why: "ce TOML est mal écrit : $why" } }
+    std.json.Value.parse(json_of(top)) catch { _ => fail refuse(file, "un nombre de ce TOML est mal écrit") }
+}
+
+priv fn toml_said(text: str) -> str { std.json.encode(read_toml("x", std.bytes.of_str(text)) catch { Refused { line, why, .. } => return "$line : $why" }) }
+
+test "a TOML file is read as its page says" {
+    for (text, want) in [
+        ("", "{}"), ("# seul", "{}"),
+        ("[package]\nname = \"a/b\" # le nom\nversion = '1.0'\n\n[dependencies]\nRoact = \"x/y@1\"\n", r#"{"package":{"name":"a/b","version":"1.0"},"dependencies":{"Roact":"x/y@1"}}"#),
+        ("a = [1, 2_000, 0x1F, -3, +4,\n  # deux\n 1.5, 1e3]\r\nb = true\r\n", r#"{"a":[1,2000,31,-3,4,1.5,1e3],"b":true}"#),
+        ("[[p]]\nn = 1\n[p.q]\nr = 2\n[[p]]\nn = 3\n", r#"{"p":[{"n":1,"q":{"r":2}},{"n":3}]}"#),
+        ("a.b.c = 1\na.b.d = {x = 1, \"y z\".w = [ {} ]}\n", r#"{"a":{"b":{"c":1,"d":{"x":1,"y z":{"w":[{}]}}}}}"#),
+        ("a = \"\"\"\nun\n  deux \\\n   trois\"\"\"\"\nb = '''c\\d'''\nc = \"\\u00e9\\t\"\n", r#"{"a":"un\n  deux trois\"","b":"c\\d","c":"é\t"}"#),
+        ("d = 1979-05-27 07:32:00Z\ne = 07:32:00\nf = 1979-05-27", r#"{"d":"1979-05-27T07:32:00Z","e":"07:32:00","f":"1979-05-27"}"#),
+        ("[a.b]\nx = 1\n[a]\ny = 2\n", r#"{"a":{"b":{"x":1},"y":2}}"#),
+    ] { let have = toml_said(text); if have != want { dbg((text.clone(), have)); assert false } }
+    for (text, line) in [("a = 1\na = 2", 2u64), ("a = ", 1), ("a = \"x\nb = 1", 1), ("\n\n[a\n", 3), ("a 1", 1), ("a = 1 b = 2", 1), ("[a]\n[a]", 2), ("a = [1", 1), ("a = nan", 1), ("a = \"\\q\"", 1)] { assert toml_said(text).starts_with("$line : ") }
+}
