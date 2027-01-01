@@ -18,7 +18,8 @@ Read on 1 January 2027 at revision `36d0cfe89252ebdfd3bd8918f3783af2e897d275`: v
 | `deform`: bend twist taper shear curve lattice noise; `map_surface` | yes | done | the same |
 | `bevel` and its 20 ways to choose sides | yes | done; too wide, it is made narrower and said. Missing: a third bevel on a rim that two others took away | `bevel_tests` |
 | `mat` with light, glass, two sides; `vcolor`; `box_uv unwrap` | yes | done | `paint_tests` |
-| `tangents`, `decal_anchor`, `intent`, `camera light sun` | no: Roblox makes its tangents, its decals and its lights | read, and left aside | `words` |
+| `decal_anchor` | yes: a number, a sign, a screen that a game changes | done, also `decal`, with its picture, on copies and wheels too | `src/stickers_tests.blood` |
+| `tangents`, `intent`, `camera light sun` | no: Roblox makes its tangents and its lights | read, and left aside | `words` |
 | `inst`, `scatter`, `pivot`, `group`, `load_scene` | yes | done. Copies share one shape: 50 stones weigh 27 304 bytes in a GLB, 27 324 there. Groups go one in the other, with the same tree and pivots in the GLB; the object of `house/roof` is called `house_roof` and held by `house`. `scatter` follows the same law with other places when the faces are in another order | `glb_tests` |
 | Questions: `clearance section volume grounded connected swing_clear slide_clear features` | yes: a door that turns, a wheel that touches | done | `original_tests` |
 | `lint`, thin walls, pieces that float or go through each other | yes | done | `lint`, `--critique` |
