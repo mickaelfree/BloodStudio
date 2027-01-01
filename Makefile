@@ -83,6 +83,7 @@ smoke-editor: game-tools native
 	bash tests/studio_roblox_editor.sh
 	bash tests/studio_play.sh
 	bash tests/studio_play_gui.sh
+	bash tests/studio_boards.sh
 	bash tests/studio_view.sh
 	bash tests/studio_boards.sh
 	bash tests/studio_effects.sh

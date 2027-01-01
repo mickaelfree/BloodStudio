@@ -16,6 +16,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `touch NOM ID` / `leave NOM ID` | Contact avec un bloc. |
 | `click NOM ID` | Clic sur un élément d'interface. |
 | `wheel NOM ID CRANS` | Molette sur une liste. |
+| `canvas ID L H` | Cet écran du décor est vu à cette taille ; `0 0` : on ne le voit plus. |
 | `key NOM TOUCHE down/up` | Clavier. |
 | `step SECONDES` | Avance le temps, puis répond. |
 
@@ -36,6 +37,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `weather ID CLASSE [NOM TYPE TEXTE]…` / `unweather ID` | `Lighting` et ce qu'il contient, seulement après un premier changement par un script : tout le ciel est alors redit et remplace celui du fichier. |
 | `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
+| `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 
