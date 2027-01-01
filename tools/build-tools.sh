@@ -17,13 +17,14 @@ together=(robot judge find balance theme stats film ops mcp paint pixel replay r
 # `pack` and `proof` copy themselves elsewhere under other names: they stay small, and alone.
 # The last two lines: tools not yet tried in the one file of `studio leger`.
 apart=(vm desk clip audio vfx pack proof
-  regles media prefab ecrans code envoi veille sauve lignes rig comportement dialogue tuiles graphe)
+  regles media prefab ecrans code envoi veille sauve lignes rig comportement dialogue tuiles graphe
+  compte)
 # The tools of the repository itself: a package apart, that `studio pack` does not take.
 if [[ -d ../tools/outils ]]; then apart+=(outils); fi
-# `theme`, `lang`, `api`, `film`, `armes`, `prefab`, `lignes`, `tuiles` and `lsp` are also parts of other commands: their programs are packages of their own.
+# `theme`, `lang`, `api`, `film`, `armes`, `prefab`, `lignes`, `tuiles`, `compte` and `lsp` are also parts of other commands: their programs are packages of their own.
 alone() {
   printf '%s\n' "$@" | xargs -P2 -I{} sh -c 'pkg={}; out=bloodstudio-{}; opt=2
-case $pkg in theme|lang|api|film|armes|anim|prefab|lignes|maillage|tuiles) pkg=${pkg}_cli ;; code) pkg=lsp_cli ;; model) pkg=model_view ;; audio) pkg=studio_audio; opt=3 ;; ux|vfx) opt=3 ;; bloodstudio) out=bloodstudio; opt=3 ;; styles) exec bash styles/build.sh ;; esac
+case $pkg in theme|lang|api|film|armes|anim|prefab|lignes|maillage|tuiles|compte) pkg=${pkg}_cli ;; code) pkg=lsp_cli ;; model) pkg=model_view ;; audio) pkg=studio_audio; opt=3 ;; ux|vfx) opt=3 ;; bloodstudio) out=bloodstudio; opt=3 ;; styles) exec bash styles/build.sh ;; esac
 make() { blood build --release $pkg.main --opt $opt "$@" -o ../build/$out; }
 if [ $pkg = outils ]; then cd ../tools/outils && blood build --release outils.main --opt 2 -o ../../build/bloodstudio-outils; elif [ $pkg = vm ]; then make --pgo use=vm/vm.profdata || { echo "bloodstudio-vm: built without its profile" >&2; make; }; else make; fi'
 }

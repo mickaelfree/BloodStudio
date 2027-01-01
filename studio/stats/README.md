@@ -6,14 +6,14 @@ studio stats games/NOM PLACE_ID --days 7 --until 2027-01-31
 studio stats games/NOM --offline        # remet les derniers chiffres, sans Roblox
 ```
 
-Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`, où les chiffres publics et privés sont séparés. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
+Dans la fenêtre : page Compte Roblox, bouton Chiffres. Lecture seule. Les chiffres vont dans `build/stats.json`, sous `roblox` dans `build/metrics.json`, et dans la partie « Sur Roblox » de `build/NOM.html`, où les chiffres publics et privés sont séparés. `studio make` refait ces deux derniers fichiers : `--offline` les complète ensuite.
 
 | Chiffres | Requête | Clé |
 | --- | --- | --- |
 | Jeu de la place | `GET apis.roblox.com/universes/v1/places/{place}/universe` | aucune |
 | Visites, joueurs, favoris | `GET games.roblox.com/v1/games?universeIds={u}` | aucune |
 | Votes | `GET games.roblox.com/v1/games/votes?universeIds={u}` | aucune |
-| Revenus, retour, durée, performance | `POST apis.roblox.com/analytics-query-api/v1/universes/{u}/metrics`, puis `GET` du chemin reçu | `ROBLOX_API_KEY`, droit `universe.analytics:read` |
+| Revenus, retour, durée, performance | `POST apis.roblox.com/analytics-query-api/v1/universes/{u}/metrics`, puis `GET` du chemin reçu | celle de [`compte`](../compte/README.md), droit `universe.analytics:read` |
 
 - Chaque période est comparée à la même durée juste avant. Pour juger une version sortie le jour J, `--days N --until` J+N-1 compare avant et après.
 - Un retour à 1, 7 ou 30 jours s'arrête 1, 7 ou 30 jours plus tôt : les derniers joueurs n'ont pas encore pu revenir.
