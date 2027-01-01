@@ -18,9 +18,26 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 
 ## Deux moteurs, les mêmes commandes
 
-Le même dessin sort d'une carte graphique (OpenGL, `gl.c`) ou du processeur (`soft.blood`, en Blood seul). `render.Gl.open(0)` prend la carte si elle répond, sinon le processeur : aucun programme n'a besoin de libEGL ni de libepoxy pour démarrer. `--engine cpu` ou `--engine gpu` force le choix, et la réponse dit `engine=`.
+Le même dessin sort d'une carte graphique (OpenGL, `gl.c`) ou du processeur (`soft.blood`, en Blood seul). `render.Gl.open(0)` prend la carte si elle répond, sinon le processeur : aucun programme n'a besoin de libEGL ni de libepoxy pour démarrer. Sans leurs fichiers d'en-tête, tout se construit aussi, sans carte.
+
+- `--engine cpu` ou `--engine gpu` force le choix ; `BLOODSTUDIO_ENGINE=cpu` ou `gpu` fait pareil pour `studio vfx` et `studio anim`. La réponse dit toujours qui a dessiné.
+- Une carte simulée par Mesa (llvmpipe) compte comme une carte : elle est prise si elle est installée.
+- Le processeur dessine tout ce que dessine la carte : ombres douces, brouillard, ciel, eau, verre, particules, écrans du monde, flou, halo. Même entrée, mêmes octets, avec un cœur ou plusieurs.
+- Un programme donne `provide { std.sys.Host, render.Cores }` pour se servir de tous les cœurs, avec `.Scheduler` dans ses `caps`. `render.Gl` marche sans rien changer, avec un seul cœur. Les fonctions demandent toujours `needs { render.Gl }`.
+- `Gl.open(3)` : une carte ou rien, pour une fenêtre qui lit elle-même OpenGL.
 
 **Tolérance entre les deux, écrite avant la mesure** (1er janvier 2027 ; seule la scène « formes » avait été vue) : pour chacune des 23 scènes de `tests/studio_render.sh`, en 480 x 270, écart moyen d'au plus 0,60 sur 255, au plus 1,00 % des points à plus de 8, au plus 0,20 % à plus de 32.
+
+**Mesuré** : le pire écart moyen est 0,36 (profondeur de champ faible), le pire à plus de 8 est 0,95 % (matières), le pire à plus de 32 est 0,01 %. Le témoin est llvmpipe ; aucune vraie carte n'a été essayée. Face à Rustudio, le processeur tient les mêmes limites que la carte. `tests/studio_render.sh` refait tout avec les deux, et `cli/engine_tests.blood` lance les vrais programmes sans OpenGL.
+
+### Quel objet à ce point
+
+`render.maps_of(world, lens, w, h)` donne, pour chaque point, le numéro de l'objet vu et sa distance, toujours par le processeur. `at(x, y)` répond pour un point (depuis le haut à gauche), `box(id)` donne le rectangle d'un objet, `seen()` ce qui est visible, du plus grand au plus petit. Le verre et l'eau comptent ; les particules, les écrans du monde et les décalcomanies non.
+
+```sh
+render JEU.rbxl --camera 0,20,40,0,-20 --who 640,360       at=640,360 id=264 studs=123.88 class=Part name=Bloc_1
+render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-depth.png
+```
 
 ## Dans le code
 
@@ -41,9 +58,13 @@ Le même dessin sort d'une carte graphique (OpenGL, `gl.c`) ou du processeur (`s
 | `screens.blood` | Où va l'image d'un `SurfaceGui` ou d'un `BillboardGui`. |
 | `stage.blood`, `shader.blood` | L'ordre des dessins et les calculs de la carte graphique. |
 | `cli/` | Le programme `render`, dans son propre paquet : `render` seul est une bibliothèque. |
-| `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
+| `gl.blood` | Les appels de dessin, et qui y répond : la carte ou le processeur. |
+| `soft.blood` | Le processeur : images, triangles, profondeur, mélange des couleurs, bandes partagées entre les cœurs. |
+| `soft_shade.blood`, `soft_cover.blood` | Les calculs de `shader.blood` et `after.blood`, en Blood. Un changement dans l'un va dans l'autre. |
+| `maps.blood` | Pour chaque point, quel objet et à quelle distance. |
+| `gl.c` | Passe les tableaux à OpenGL 3.3 ou OpenGL ES 3.0, cherché seulement quand un programme demande une carte. Aucune décision. OpenGL ES et la fenêtre GTK n'ont pas encore été essayés. |
 
-Un contexte OpenGL doit être actif : celui d'une fenêtre, ou `Gl.open(0)`. Blood ne lie pas le C d'une bibliothèque : le programme ajoute un fichier C avec `#include "../gl.c"`, comme `cli/`.
+Appeler d'abord `Gl.open(0)`, ou avoir le contexte OpenGL d'une fenêtre. Blood ne lie pas le C d'une bibliothèque : le programme ajoute un fichier C avec `#include "../gl.c"`, comme `cli/`.
 
 ```
 let stage = render.Stage.new()?
@@ -191,7 +212,20 @@ Un appel sert à toutes les pièces qui ont la même forme et les mêmes images 
 
 Au-delà de 24 points de rayon à l'écran, un objet garde sa forme la plus fine (96 en dessin rapide).
 
+### Par le processeur
+
+RoyaumeMine (774 objets), 1280 x 720, 4 cœurs, même machine. Dix secondes : 300 images, la caméra marche et tourne ; le dessin seul, sans encoder de vidéo. Une image : le programme entier, ouverture et PNG compris.
+
+| | Une image | Mémoire | Dix secondes | Mémoire |
+| --- | --- | --- | --- | --- |
+| processeur, normal | 0,22 s | 135 Mo | 41 s (138 ms par image) | 197 Mo |
+| processeur, rapide (`--quick yes`) | | | 15 s (48 ms par image) | 173 Mo |
+
+llvmpipe, qui fabrique du code machine pour huit points à la fois, met 76 ms et 18 ms par image sur la même promenade, et 292 Mo pour une image. Le processeur est donc deux à trois fois plus lent sur ce jeu ; sur `big` (1 001 objets, 119 692 triangles, 480 x 270) il est un peu plus rapide (40 contre 48 ms).
+
 ## Ce qui manque
+
+- Processeur : les bords des images très inclinées sont lus par le calcul exact, pas par groupes de quatre points comme une carte ; d'où l'essentiel de l'écart sur les matières. Pas d'instructions vectorielles écrites à la main.
 
 - Terrain : les images des matières, l'herbe qui dépasse (`Decoration`), la lave qui brille, les petites rides de l'eau. Le sol modifié pendant Play.
 - Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus. `TrussPart` : une boîte.
