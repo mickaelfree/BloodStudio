@@ -60,7 +60,7 @@ Cette mesure ne voit pas une petite couture dans une image pleine de joints nets
 
 Avec `--garde DOSSIER`, le dessin et les bruits de chaque calque restent sur le disque, et `etapes` dit lesquels ont été refaits. Changer `finesse` d'un calque ne refait que lui. Changer une couleur, un relief, une rugosité, une opacité, `force` ou le seuil d'un masque ne refait aucun dessin : seul l'assemblage recommence. Les images sont les mêmes, octet pour octet, que sans `--garde`.
 
-Mesuré sur `combat-paves` en 1024 : 1,04 s sans garde, 0,76 s quand un calque est refait, 0,68 s quand aucun ne l'est. Le reste est l'assemblage et l'écriture des images. Le dossier pèse 109 Mo pour quatre calques : le mettre dans `build/`, jamais dans le jeu. Un fichier abîmé, ou fait par un autre programme, est refait. Les étapes d'une ancienne fiche sont effacées.
+Mesuré sur `combat-paves` en 1024 : 1,15 s sans garde, 0,86 s quand un calque est refait, 0,78 s quand aucun ne l'est. Le reste est l'assemblage et l'écriture des images. Le dossier pèse 109 Mo pour quatre calques : le mettre dans `build/`, jamais dans le jeu. Un fichier abîmé, ou fait par un autre programme, est refait. Les étapes d'une ancienne fiche sont effacées.
 
 ## Sans répétition visible : la mesure
 
