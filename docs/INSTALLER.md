@@ -2,19 +2,113 @@
 
 [Sommaire](../README.md#toutes-les-pages)
 
-Une archive d'une cinquantaine de Mo, sans rien installer d'autre. Elle fait un jeu depuis une fiche, le joue, le note et rend ses images, ses sons et sa vidéo sur un Linux où il n'y a ni écran, ni réseau, ni shell.
+Une archive de 66 Mo, à ouvrir et à lancer. Elle fait un jeu depuis une fiche, le joue, le note, l'ouvre dans sa fenêtre et rend ses images, ses sons et sa vidéo. Il n'y a rien d'autre à installer.
 
-Il faut un Linux x86-64 avec la bibliothèque C du système (glibc) 2.38 ou plus récente : Ubuntu 24.04, Debian 13, Fedora 39, Arch. Rien n'est publié : l'archive se fabrique depuis le dépôt.
+**L'archive n'est publiée nulle part pour l'instant.** Elle se fabrique depuis le dépôt : [Fabriquer l'archive](#fabriquer-larchive). Chaque parcours commence quand tu as le fichier.
 
-## S'en servir
+| Ton ordinateur | Parcours | Essayé |
+| --- | --- | --- |
+| Ubuntu 24.04, Debian 13, Fedora 39, Arch, ou plus récent, x86-64 | [Linux](#linux) | Ubuntu 24.04 neuf et vide : oui. Les autres : non |
+| Windows 11, ou 10 à jour | [Windows](#windows) | le côté Ubuntu : oui. Sur un vrai Windows : **non** |
+| Mac à puce Apple | [Mac](#mac) | l'archive arm64, par émulation : voir plus bas. Sur un vrai Mac : **non** |
+
+## Linux
 
 ```sh
 tar xzf BloodStudio-linux-x86_64.tar.gz
-BloodStudio/studio game                                  # montre une fiche
-BloodStudio/studio pack try BloodStudio/examples/fiches/RoyaumeMine.fiche ./MonJeu
+BloodStudio/studio doctor
+BloodStudio/studio game BloodStudio/examples/fiches/RoyaumeMine.fiche MonJeu
+BloodStudio/studio desk MonJeu
 ```
 
+Une seconde pour ouvrir l'archive, une seconde pour faire le jeu. Pour Roblox Studio : `MonJeu/build/RoyaumeMine.rbxlx`.
+
+Il faut la bibliothèque C du système (glibc) 2.38 ou plus récente, et un processeur x86-64 d'après 2013 (Intel Haswell, AMD Zen) : c'est ce que demande Blood. Ubuntu 22.04 est trop vieux.
+
 `studio` s'appelle de partout, aussi par un lien. Le dossier se copie tel quel et ne s'écrit jamais lui-même. Le jeu est dans `MonJeu/`, ce qui est rendu dans `MonJeu/build/`.
+
+## Windows
+
+Roblox Studio reste dans Windows ; Blood Studio tourne à côté, dans l'Ubuntu de Windows (WSL2).
+
+**1.** Mets l'archive et [`installer.ps1`](../tools/windows/installer.ps1) dans le même dossier. Lis le script : il ne fait qu'ouvrir Ubuntu et y poser l'archive. Dans ce dossier, clic droit, « Ouvrir dans le Terminal » :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer.ps1 BloodStudio-linux-x86_64.tar.gz
+```
+
+La première fois, il installe Ubuntu 24.04 : Windows demande ton accord, parfois un redémarrage, puis Ubuntu demande un nom et un mot de passe. Relance alors la même ligne. À la main, sans script : `wsl --install -d Ubuntu-24.04`, puis le parcours Linux.
+
+**2.** Ouvre « Ubuntu-24.04 » dans le menu Démarrer :
+
+```sh
+BloodStudio/studio game BloodStudio/examples/fiches/RoyaumeMine.fiche MonJeu
+BloodStudio/studio desk MonJeu
+```
+
+La fenêtre arrive sur le bureau de Windows par WSLg, qui vient avec WSL. Si elle ne s'ouvre pas, dans PowerShell : `wsl --update; wsl --shutdown`, puis rouvre Ubuntu.
+
+**3.** Dans Roblox Studio, « Ouvrir un fichier », et colle ce chemin avec ton nom d'Ubuntu à la place de `TOI` :
+
+```text
+\\wsl.localhost\Ubuntu-24.04\home\TOI\MonJeu\build\RoyaumeMine.rbxlx
+```
+
+Ou depuis Ubuntu, `explorer.exe MonJeu/build` ouvre ce dossier dans Windows. Garde les jeux dans Ubuntu (`~`), pas dans `/mnt/c` : les lectures y sont beaucoup plus lentes.
+
+**4.** Pour que chaque changement arrive dans Roblox Studio ouvert, avec le plugin Rojo ([`studio lien`](../studio/lien/README.md)) :
+
+```sh
+BloodStudio/studio lien MonJeu
+```
+
+Colle l'adresse donnée, `127.0.0.1:34872/CLÉ`, telle quelle. WSL2 passe les ports de son `127.0.0.1` à celui de Windows : rien à ouvrir dans le pare-feu. Ne mets pas l'adresse de la machine Ubuntu (`172.…`) : `lien` n'écoute que sur `127.0.0.1` et refuse toute autre adresse. Si rien ne répond, regarde que `%UserProfile%\.wslconfig` ne contient pas `localhostForwarding=false`.
+
+| Windows | Essayé ? |
+| --- | --- |
+| l'archive, le jeu et la fenêtre dans un Ubuntu 24.04 vide, avec un écran X11 sans mot de passe comme celui de WSLg | oui |
+| `studio lien` dans une machine au réseau séparé, joint par un relais de `127.0.0.1` à `127.0.0.1` | oui : répond avec la clé ; par une autre adresse, refuse |
+| `installer.ps1` avec PowerShell 7 sous Linux et un faux `wsl` | oui |
+| `installer.ps1` dans Windows PowerShell 5.1, le vrai `wsl --install`, WSLg, `\\wsl.localhost`, Roblox Studio et son plugin | **non** |
+
+## Mac
+
+Il faut une petite machine Linux dans le Mac. La plus simple est [Multipass](https://canonical.com/multipass) :
+
+```sh
+multipass launch 24.04 --name studio --cpus 4 --memory 4G --disk 15G
+multipass transfer BloodStudio-linux-aarch64.tar.gz studio:
+multipass exec studio -- tar xzf BloodStudio-linux-aarch64.tar.gz
+multipass exec studio -- BloodStudio/studio game BloodStudio/examples/fiches/RoyaumeMine.fiche MonJeu
+multipass transfer studio:MonJeu/build/RoyaumeMine.rbxlx .
+```
+
+Ouvre ce dernier fichier dans Roblox Studio. Cette machine n'a pas d'écran : tout marche sauf `studio desk`, la fenêtre. Pour l'avoir, il faut un Ubuntu 24.04 arm64 avec son bureau, dans [UTM](https://mac.getutm.app), puis le parcours Linux avec l'archive `aarch64`.
+
+Aucune de ces lignes `multipass` n'a été essayée sur un Mac. MAC_ARCHIVE
+
+## Ce qui manque à ta machine
+
+`studio doctor` le dit, avec ce que cela empêche et la ligne à copier. Sur un Ubuntu vide, le jeu, les images, les sons et la vidéo marchent déjà ; il manque par exemple :
+
+```text
+curl
+  sans lui : ce qui parle à Roblox (studio pull, push, versions, rollback, stats, envoi)
+  à copier :
+    sudo apt-get update && sudo apt-get install -y ca-certificates curl
+```
+
+Code de sortie : 0 si un jeu se fait et se joue ici, 2 si le studio lui-même n'est pas entier. `--json` pour un programme. Hors d'Ubuntu et de Debian, il donne le nom du paquet sous Ubuntu, sans inventer la ligne.
+
+## Mettre à jour
+
+UPDATE
+
+## Fabriquer l'archive
+
+MAKE
+
+## Les commandes de l'archive
 
 Sans `tar` : `bloodstudio-pack open ARCHIVE DOSSIER` ouvre l'archive. Il vérifie tout avant d'écrire, et dit dans `cannot_start` les programmes que cette machine ne sait pas démarrer, avec la raison.
 
