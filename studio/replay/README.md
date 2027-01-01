@@ -20,6 +20,7 @@ studio replay FICHIER.replay --at 12.5                # sans le jeu : même apr�
 | --- | --- |
 | `--json` | pour un programme ; `at` en secondes, `cause`, `evidence` |
 | `--all` | toutes les lignes, et les détails (places, couleurs) |
+| `--images N` | 10 à 60 instants gardés par seconde, et la place à côté : pour la fenêtre (`studio desk`, Revoir une partie), qui va en avant et en arrière |
 | `--server N` | une partie à plusieurs serveurs : celui-là, et non celui où est le joueur |
 | `--camera X,Y,Z,ANGLE,HAUTEUR` | sinon l'œil du joueur quand un script le mène, et derrière lui, du côté dégagé, quand il le tourne lui-même |
 | `--seed N` | fait commencer les tirages du jeu plus loin : une autre partie, toujours la même pour ce N. 0 : celle de `studio play` |
@@ -83,6 +84,7 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 | `watch.blood` | la sonde, greffée à la partie ouverte (`docs/PLAY.md`) : elle note, n'écrit rien dans le jeu |
 | `live.blood`, `take.blood` | jouer et enregistrer ; le fichier `.replay` ; retrouver un instant |
 | `state.blood`, `look.blood` | l'état du serveur et de chaque joueur ; ce qu'on en dit, les histoires |
+| `reel.blood` | aller à un instant, dans les deux sens, en ne disant que ce qui change |
 | `places.blood` | plusieurs serveurs : où est chacun |
 | `sense.blood` | la caméra, les sons, le chemin |
 | `names.blood` | les noms de chaque objet, et leurs heures |
