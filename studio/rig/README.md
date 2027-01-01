@@ -16,7 +16,7 @@ Aller et retour :
 build/studio rig sortir games/NOM/anims/saluer.anim saluer.glb     # aussi .scene, .rbxl, .rbxlx, .rbxm, .rbxmx
 build/studio rig revenir saluer.glb games/NOM/anims/saluer.anim    # dit ce qui a changé
 build/studio rig revenir saluer.glb games/NOM/anims/saluer.anim --write
-build/studio rig suivre saluer.glb revenir games/NOM/anims/saluer.anim --write   # à chaque enregistrement
+build/studio rig suivre saluer.glb revenir games/NOM/anims/saluer.anim    # écrit à chaque enregistrement
 ```
 
 `suivre` refait la commande quand le fichier change. La fenêtre du studio surveille déjà les fichiers du jeu ouvert.
@@ -73,7 +73,9 @@ Un pied posé est tenu à sa place, puis la jambe est pliée pour l'atteindre.
 
 ## Un seul lecteur de GLB
 
-C'est `fbx`, pas celui de Sculta : il lit en plus Draco, meshopt, les données creuses, les squelettes, les mouvements et six autres formats, et n'a aucun droit sur la machine. `correctifs/sculta-un-seul-lecteur.patch` fait passer Sculta par lui : `git apply studio/rig/correctifs/sculta-un-seul-lecteur.patch` depuis la racine. Ses 77 tests passent, et cinq GLB donnent le même modèle avant et après. `studio/model/gltf.blood` reste : il relit nos propres fichiers sans partager une ligne avec ce qui les écrit.
+C'est `fbx`, pas celui de Sculta : il lit en plus Draco, meshopt, les données creuses, les squelettes, les mouvements et six autres formats, et n'a aucun droit sur la machine. `correctifs/sculta-un-seul-lecteur.patch` fait passer Sculta par lui : `git apply studio/rig/correctifs/sculta-un-seul-lecteur.patch` depuis la racine ; il ajoute un `workspace.blood` et un `package.lock` à la racine. Ses 77 tests passent, et cinq GLB donnent le même modèle avant et après. `studio/model/gltf.blood` reste : il relit nos propres fichiers sans partager une ligne avec ce qui les écrit.
+
+`correctifs/brancher-rig.patch` ajoute la commande aux fichiers partagés du studio (`git apply` aussi). Les deux correctifs s'effacent une fois appliqués.
 
 ## Sources
 
