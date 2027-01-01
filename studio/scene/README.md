@@ -41,7 +41,13 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
 
-`arc` and `ahead` draw a track. Its first block gives the name, width, height, colour, material and shape, so paint it first. RADIUS is at the middle of the track and at least half its width. RISE is the whole climb; BANK leans into the turn. The blocks meet at their outer corners, and the next `arc` or `ahead` starts exactly where the last one ended. One command is one edit. Only the track just drawn knows its exact end: after `select`, `undo` or a file rewritten block by block, the next piece follows the last block, half a step short of the curve. A bank starts and stops at once, so its edges stand out next to a flat piece. A chicane that climbs, then a ramp twice around the point 0 0:
+`arc` and `ahead` draw a track. Its first block gives the name, width, height, colour, material and shape, so paint it first. RADIUS is at the middle of the track and at least half its width. RISE is the whole climb. BANK leans into the turn: fully in the middle third of the arc, coming from flat and back to it in the two others, so an arc always begins and ends flat.
+
+Each block of a track remembers where it ends: after `select`, `undo` or `redo`, the next piece starts exactly there. A block that is moved, turned or written out one by one (a saved place, a file changed by `studio change`) has forgotten it, and the next piece follows the block itself, half a step short of the curve. The track goes on from the side that one walks on, and from the low edge of a wedge.
+
+The blocks are flat, so a curve has limits. On level ground their outer corners meet. When it climbs, the edge has a step at each joint of `width x slope x tan(half a step)`; when it leans, of about `width x BANK x 3 / (115 x BLOCKS)`. Twice the blocks, half the step: `arc 20 90 4 10` has 0.64 stud on a track 10 wide, with 16 blocks 0.16. Neighbours overlap inside the turn; every second block is 0.02 stud lower, so that they do not flicker. One command is one edit.
+
+A chicane that climbs, then a ramp twice around the point 0 0:
 
 ```
 spawn Start 0 1 0 12 1 30
