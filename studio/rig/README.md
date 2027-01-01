@@ -69,7 +69,7 @@ Un pied posé est tenu à sa place, puis la jambe est pliée pour l'atteindre.
 - Le contrôle du studio refuse une partie de 24 des 45 mouvements : roulade, chute, épée, nage, saut sans sa ligne `saut`. Le `.anim` est écrit quand même, avec chaque refus ; le `KeyframeSequence` vient du mouvement entier, pas du texte.
 - Un `.anim` écrit ne redevient pas identique quand le mouvement vient d'ailleurs : ses poses approchent le fichier, et l'écart est dit en studs. Un mouvement du studio sorti puis revenu, lui, garde son texte lettre pour lettre ; seules les lignes des parties touchées changent.
 - Un os de Roblox n'a pas de taille : un os étiré garde sa place seule.
-- Rien n'est envoyé à Roblox : `corps` écrit les `.mesh` et les images à côté du modèle, et leurs numéros restent à remplir.
+- Rien n'est envoyé à Roblox : `corps` garde les `.mesh` et l'image de couleur de chaque pièce dans le dossier `Formes` du modèle, comme `studio model`, et les écrit aussi à côté ; leurs numéros restent à remplir. Les images de relief, de rugosité, de métal et de lumière sont écrites à côté, pas dans le modèle.
 
 ## Un seul lecteur de GLB
 
