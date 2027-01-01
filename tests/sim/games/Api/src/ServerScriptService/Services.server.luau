@@ -42,4 +42,26 @@ local bell = Instance.new("BindableEvent")
 task.delay(0.1, function() bell:Fire("ding", 1) end)
 local sound, times = bell.Event:Wait()
 assert(sound == "ding" and times == 1)
+
+-- A player without a team has nil, and a team counts only its players.
+local red = Instance.new("Team")
+red.AutoAssignable = false
+red.Parent = game:GetService("Teams")
+local who = game:GetService("Players"):GetPlayers()[1] or game:GetService("Players").PlayerAdded:Wait()
+assert(who.Team == nil and #red:GetPlayers() == 0)
+who.Team = red
+assert(who.Team == red and #red:GetPlayers() == 1)
+who.Team = nil
+assert(who.Team == nil and #red:GetPlayers() == 0)
+
+-- A body that turns two hundred times stays where it is put, and keeps its shape.
+local body = who.Character or who.CharacterAdded:Wait()
+local root, head = body:WaitForChild("HumanoidRootPart"), body:WaitForChild("Head")
+local far = (head.Position - root.Position).Magnitude
+for i = 1, 200 do
+	local at = Vector3.new(i % 7, 5, -i % 5)
+	root.CFrame = CFrame.lookAt(at, at + Vector3.new(math.sin(i), 0, math.cos(i)))
+end
+assert((root.Position - Vector3.new(200 % 7, 5, -200 % 5)).Magnitude < 0.001, tostring(root.Position))
+assert(math.abs((head.Position - root.Position).Magnitude - far) < 0.01, tostring(head.Position))
 print("services fine")
