@@ -125,11 +125,54 @@ priv struct GlbDocument {
     // Parts of each group: one more node holds them.
     groups: Map<str,str> = Map.new<str,str>()
     group_names: Vec<str> = []
+    // The mesh of each shape that has copies, and what the next node says.
+    copies: Map<u64,u64> = Map.new<u64,u64>()
+    stand: str = ""
+    copying: bool = false
 }
 
 priv fn glb_index(mut bin: std.bytes.Bytes, index: u64, short: bool) {
     if short { bin.push_u16_le(index.to_u16()) } else { bin.push_u32_le(index.to_u32()) }
 }
+
+// A part that is one of several copies.
+priv fn glb_copy(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, s: Put, from: V) fails { Unsupported } {
+    let known = doc.copies.lookup(m.of)
+    let (q, t) = (s.quaternion(), glb_yup(s.at.sub(from).mul(scale)))
+    for x in [t.x, t.y, t.z, s.size.x, s.size.y, s.size.z] { if !x.to_f32().is_finite() { fail Unsupported {} } }
+    let stand = ""
+    if (q[0].abs() + q[1].abs() + q[2].abs()) > 1.0e-9 { stand.push(",\"rotation\":[${q[0].to_f32()},${q[1].to_f32()},${q[2].to_f32()},${q[3].to_f32()}]") }
+    if s.size.x != 1.0 || s.size.y != 1.0 || s.size.z != 1.0 { stand.push(",\"scale\":${glb_vec(v(s.size.x, s.size.z, s.size.y), false)}") }
+    if t.dot(t) > 1.0e-24 { stand.push(",\"translation\":${glb_vec(t, false)}") }
+    if known is .Some(mesh) {
+        if i != 0 { doc.nodes.push(",") }
+        doc.rooted(m, i, true)
+        doc.nodes.push("{\"mesh\":$mesh,\"name\":${std.json.encode(m.name)}$stand}")
+        return
+    }
+    doc.copies.insert(m.of, doc.mesh_count)
+    doc.stand = stand
+    doc.copying = true
+    let one = m.at_home()
+    one.group = m.group.clone()
+    glb_append(mut doc, one, i, scale, "origin", true)?
+    doc.stand = ""
+    doc.copying = false
+}
+
+// A part stands under its group, or alone.
+priv fn GlbDocument.rooted(mut doc: GlbDocument, m: Mesh, i: u64, scene: bool) {
+    if m.path == "" || !scene { if doc.roots != "" { doc.roots.push(",") }; doc.roots.push("$i"); return }
+    doc.hold(m.path, i)
+}
+priv fn GlbDocument.hold(mut doc: GlbDocument, group: str, i: u64) {
+    let kids = doc.groups.remove(group) ?? ""
+    if !doc.group_names.contains(group) { doc.group_names.push(group.clone()) }
+    if kids != "" { kids.push(",") }
+    kids.push("$i")
+    doc.groups.insert(group.clone(), move kids)
+}
+priv fn concat_paths(first: str, rest: Vec<str>) -> Vec<str> { let out = [first.clone()].to_vec(); for r in rest { out.push(r.clone()) }; out }
 
 priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str, scene: bool) fails { Unsupported } {
     // The place written in the text comes before the one of the command.
@@ -159,8 +202,8 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
     if scene {
         let inv = measure(m)?
         let size = "[${inv.size.x},${inv.size.y},${inv.size.z}]"
-        metadata.push("\"extras\":{\"sculta\":{\"components\":${inv.components},\"non_manifold_edges\":${inv.non_manifold_edges},\"pivot\":\"$pivot\",\"size\":$size,\"tris\":${inv.tris},\"watertight\":${inv.watertight}}},")
-        if pivot == "origin" && !own && glb_box(m, inv) {
+        metadata.push("\"extras\":{\"sculta\":{${m.sticker_notes(scale)}\"components\":${inv.components},\"non_manifold_edges\":${inv.non_manifold_edges},\"pivot\":\"$pivot\",\"size\":$size,\"tris\":${inv.tris},\"watertight\":${inv.watertight}}},")
+        if pivot == "origin" && !own && !doc.copying && glb_box(m, inv) {
             if doc.boxes.lookup(mat) is .Some(proto) {
                 let r = v(inv.size.x/proto.extent.x, inv.size.y/proto.extent.y, inv.size.z/proto.extent.z)
                 let offset = inv.lo.sub(v(proto.lo.x*r.x, proto.lo.y*r.y, proto.lo.z*r.z))
@@ -185,13 +228,9 @@ priv fn glb_append(mut doc: GlbDocument, m: Mesh, i: u64, scale: f64, pivot: str
     if translation.dot(translation) > 1.0e-24 {
         shift.push(",\"translation\":${glb_vec(translation, false)}")
     }
-    if i != 0 {
-        doc.nodes.push(",")
-        if (m.group == "" || !scene) && doc.roots != "" { doc.roots.push(",") }
-    }
-    if m.group == "" || !scene { doc.roots.push("$i") }
-    else { let kids = doc.groups.remove(m.group) ?? ""; if kids == "" { doc.group_names.push(m.group.clone()) } else { kids.push(",") }; kids.push("$i"); doc.groups.insert(m.group.clone(), move kids) }
-    doc.nodes.push("{${metadata}\"mesh\":$mesh,\"name\":$name$shift}")
+    if i != 0 { doc.nodes.push(",") }
+    doc.rooted(m, i, scene)
+    doc.nodes.push("{${metadata}\"mesh\":$mesh,\"name\":$name$shift${doc.stand}}")
     if mesh != doc.mesh_count { return }
     doc.mesh_count += 1
     let start = doc.bin.len()
@@ -303,22 +342,45 @@ priv fn glb(parts: Vec<Mesh>, unit: str, pivot: str) -> Vec<u8> fails { Unsuppor
 }
 
 pub fn glb_scene(all: Vec<Mesh>, unit: str, pivot: str, scene: bool) -> Vec<u8> fails { Unsupported } {
-    // A group turns around one place, and its parts with it.
+    // A group turns around one place, and all that it holds with it.
     let parts = all.clone()
     let turns = Map.new<str,V>()
-    if scene && pivot == "origin" { for p in parts { if p.group != "" { if p.pivot is .Some(q) { turns.insert(p.group.clone(), q) } } } }
-    for p in mut parts { if turns.lookup(p.group) is .Some(q) { p.pivot = .Some(q) } }
-    if parts.len() == 0 { fail Unsupported {} }
+    for p in mut parts { if p.path == "" { p.path = p.group.clone() } else if grouped(p.path) != p.group { p.path = p.group.clone() } }
+    if scene && pivot == "origin" { for p in parts { if p.path != "" && p.put is .None { if p.pivot is .Some(q) { turns.insert(p.path.clone(), q) } } } }
+    // Those that say no place take that of the nearest one above.
+    let place_in = Map.new<str,V>()
+    for p in parts { if p.path != "" {
+        let line = holders_of(p.path)
+        for g in concat_paths(p.path, line) { if place_in.contains(g) { continue }
+            let at = V {}
+            for h in concat_paths(g, holders_of(g)) { if turns.lookup(h) is .Some(q) { at = q; break } }
+            place_in.insert(g.clone(), at)
+        }
+    } }
+    for p in mut parts { if p.path != "" && p.put is .None { if place_in.lookup(p.path) is .Some(q) { if q.norm() > 0.0 { p.pivot = .Some(q) } } } }
     let scale = glb_scale(unit)?
     let doc = GlbDocument {}
-    for i in 0..parts.len() {
+    for i in 0u64..parts.len() {
+        // Copies share one shape; a node says where each one stands.
+        if scene { if parts[i].put is .Some(s) { glb_copy(mut doc, parts[i], i, scale, s, place_in.lookup(parts[i].path) ?? V {})?; continue } }
         glb_append(mut doc, parts[i], i, scale, pivot, scene)?
     }
-    for k in 0u64..doc.group_names.len() {
-        if doc.roots != "" { doc.roots.push(",") }
-        doc.roots.push("${parts.len() + k}")
-        let at = if turns.lookup(doc.group_names[k]) is .Some(q) { ",\"translation\":${glb_vec(glb_yup(q.mul(scale)), false)}" } else { "" }
-        doc.nodes.push(",{\"children\":[${doc.groups.get_cloned(doc.group_names[k]) ?? ""}],\"name\":${std.json.encode(doc.group_names[k])}$at}")
+    // One node for each group, in the one that holds it, also when that is empty.
+    let at = 0u64
+    while at < doc.group_names.len() {
+        let g = doc.group_names[at].clone()
+        let id = parts.len() + at
+        at += 1
+        let line = holders_of(g)
+        if line.is_empty() { if doc.roots != "" { doc.roots.push(",") }; doc.roots.push("$id") }
+        else { doc.hold(line[0], id) }
+    }
+    for g in doc.group_names {
+        let line = holders_of(g)
+        let here = (place_in.lookup(g) ?? V {}).sub(if line.is_empty() { V {} } else { place_in.lookup(line[0]) ?? V {} })
+        let stand = if here.norm() > 0.0 { ",\"translation\":${glb_vec(glb_yup(here.mul(scale)), false)}" } else { "" }
+        let words = g.split("/")
+        doc.nodes.push(",{\"children\":[${doc.groups.get_cloned(g) ?? ""}],\"name\":${std.json.encode(words[words.len() - 1])}$stand}")
     }
     let materials = ""
     if doc.material_count > 0 { materials.push(",\"materials\":[${doc.materials}]") }

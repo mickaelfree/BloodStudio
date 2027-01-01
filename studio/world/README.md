@@ -105,7 +105,7 @@ Ces trois mots écrivent des blocs à tout angle (`angle RX RY 0` dans le `.scen
 | `code/client/Ambiance.blood` | lumière, ciel et brume du monde, et celles d'un lieu quand on y entre (`ambiance Mine grotte`) |
 | `monde.world`, `monde.made` | la fiche, et l'empreinte de ce qui a été écrit |
 
-Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nommé dans `gardes`. Une carte qui échoue à sa preuve n'est pas écrite. Même fiche, mêmes octets.
+Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nommé dans `gardes`. La petite carte de `studio new` (`Arena`, `Forest`) laisse la place tant que personne n'y a touché : `carte_de_depart_retiree` la nomme. Un bloc de changé, un fichier de plus dans `maps/`, et le jeu a sa carte : rien n'est écrit, et `studio world recevoir JEU` la peint telle quelle. Une carte qui échoue à sa preuve n'est pas écrite. Même fiche, mêmes octets.
 
 ## Pour un autre outil
 

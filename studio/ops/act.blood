@@ -14,6 +14,8 @@ pub struct Ask {
     pub write: bool = false,
     // undo: also when another program wrote after the change to take back.
     pub under: bool = false,
+    // What a stopped command left may hold the work of a hand: it goes back at this word only.
+    pub stopped: bool = false,
     // The same key acts once, even if the answer was lost.
     pub key: str = "",
     // What the change is for, in a few words: told to who meets it.
@@ -125,14 +127,55 @@ priv fn again(g: Game, op: str, request: str, e: journal.Event) -> Answer {
     out.end(0, [".studio/events/${e.n}.json"], "studio state ${shell(g.root)}")
 }
 
+/// What the journal says now. Empty while a change is being written, and for a game
+/// that never had one. Two equal answers: nothing was written in between, not even by a
+/// command that was stopped and taken back. What is being written is looked at first.
+fn moment(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if journal.is_pending(root)? { return "" }
+    let said = optional_text("$root/.studio/state.json", 67_108_864)?
+    if said.is_empty() { return "" }
+    let back = try { journal.returns(root)? } catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    "$back\n$said"
+}
+
+/// Wait for a turn, ten seconds at most. The wait of the library doubles up to 64 ms:
+/// with ten writers the last one slept while nobody wrote.
+fn turn_for(root: str, kind: std.sys.Fs.Lock.Kind) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let began = std.sys.Clock.now()
+    while true {
+        let got = try std.sys.Fs.lock_path_within("$root/.studio/state", std.time.seconds(0), kind)
+        match move got {
+            .Ok(lock) => return lock,
+            .Err(e) => if e.kind != .TimedOut { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } },
+        }
+        if std.sys.Clock.now() - began > 10_000_000_000 { break }
+        std.sys.Clock.sleep(std.time.nanos(700_000))
+    }
+    fail refuse("BUSY", "another command is writing this game: ask again")
+}
+
 // One writer at a time. A command that dies leaves the lock with it. The turn is
 // shared with every command that writes in the game: see studio/journal.
 fn alone(ask: Ask, op: str) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
     journal.open_folder(ask.root)?
+    let seen = new_seen(ask.root)
+    // A change is worked out while others write. When its turn comes and nobody wrote
+    // since, only the writing is left; otherwise it is worked out again.
+    let (before, ready) = ("", Vec.new<Plan>())
+    if op == "change" {
+        before = moment(ask.root)?
+        if !before.is_empty() {
+            let first = try { planned(ask, [], mut seen)? } catch {
+                // What is wrong in a game that changes while it is read is asked again.
+                Refused { .. } | std.sys.IoError { .. } => Plan.Say { answer: Answer { code: 2, text: "" } },
+            }
+            if first is .Write { .. } { ready.push(move first) }
+        }
+    } else { let _: Option<Game> = try load_with(ask.root, mut seen) }
     // Started by a command that has the turn, this one works inside it.
-    if journal.is_under(ask.root) { return inside(ask, op)? }
+    if journal.is_under(ask.root) { return inside(ask, op, before, ready, mut seen)? }
     let tour = journal.take_turn(ask.root, 45) catch { journal.Refused { finding, why } => fail refuse(finding, why), std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
-    let out = try { inside(ask, op)? } catch {
+    let out = try { inside(ask, op, before, ready, mut seen)? } catch {
         std.sys.IoError { kind, path } => { std.sys.Fs.Lock.release(move tour); fail std.sys.IoError { kind, path } },
         Refused { finding, why } => { std.sys.Fs.Lock.release(move tour); fail refuse(finding, why) },
     }
@@ -140,13 +183,18 @@ fn alone(ask: Ask, op: str) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys
     out
 }
 
-priv fn inside(ask: Ask, op: str) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
-    let lock = std.sys.Fs.lock_path_within("${ask.root}/.studio/state", std.time.seconds(10)) catch {
-        std.sys.IoError { kind, path } => if kind == .TimedOut { fail refuse("BUSY", "another command is writing this game: ask again") } else { fail std.sys.IoError { kind, path } }
-    }
+priv fn inside(ask: Ask, op: str, before: str, ready: Vec<Plan>, mut seen: Seen) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let lock = turn_for(ask.root, .Exclusive)?
     let out = try {
         let left = caught_up(ask.root)?
-        if op == "change" { changed(ask, left)? } else if op == "point" { pointed(ask, left)? } else { turned(ask, op == "undo", left)? }
+        if op == "change" {
+            // What another program wrote is in the journal by now: the moment says it too.
+            let same = !ready.is_empty() && left.is_empty() && moment(ask.root)? == before
+            let plan = if same { ready[0].clone() } else { planned(ask, left, mut seen)? }
+            let out = match plan { .Say { answer } => answer.clone(), .Write { job } => written(ask, job)? }
+            seen.keep()
+            out
+        } else if op == "point" { pointed(ask, left)? } else { turned(ask, op == "undo", left, mut seen)? }
     } catch {
         std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
         Refused { finding, why } => { lock.release(); fail refuse(finding, why) },
@@ -164,11 +212,11 @@ pub fn change(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env
 
 // A preview reads the game while nobody writes it, and leaves nothing behind.
 priv fn shown(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
-    if !std.sys.Fs.exists("${ask.root}/.studio")? { return changed(ask, [])? }
-    let lock = std.sys.Fs.lock_path_within("${ask.root}/.studio/state", std.time.seconds(10), .Shared) catch {
-        std.sys.IoError { .. } => fail refuse("BUSY", "another command is writing this game: ask again")
-    }
-    let out = try { changed(ask, [])? } catch {
+    let seen = new_seen(ask.root)
+    if !std.sys.Fs.exists("${ask.root}/.studio")? { return changed(ask, [], mut seen)? }
+    let _: Option<Game> = try load_with(ask.root, mut seen)
+    let lock = turn_for(ask.root, .Shared)?
+    let out = try { changed(ask, [], mut seen)? } catch {
         std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
         Refused { finding, why } => { lock.release(); fail refuse(finding, why) },
     }
@@ -208,19 +256,71 @@ priv fn says(text: str, word: str) -> bool {
     false
 }
 
-priv fn changed(ask: Ask, left: Vec<Fault>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
-    let g = load(ask.root)?
+/// What a request comes to, before anything is written: words to say, or a change
+/// that is ready and only waits for its turn.
+priv enum Plan { Say { answer: Answer }, Write { job: Job } }
+priv struct Job { g: Game, pages: Vec<Page>, head: journal.Head, e: journal.Event, files: Vec<journal.Piece>, names: str, doubts: Vec<str>, rows: Vec<str>, notes: Vec<str>, events: Vec<journal.Event>, total: u64 }
+
+priv fn changed(ask: Ask, left: Vec<Fault>, mut seen: Seen) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    match planned(ask, left, mut seen)? { .Say { answer } => answer, .Write { job } => written(ask, job)? }
+}
+
+priv fn planned(ask: Ask, left: Vec<Fault>, mut seen: Seen) -> Plan needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+    let g = load_with(ask.root, mut seen)?
+    seen.pages = [p.path.clone() for p in g.pages]
     let head = read_head(ask.root)?
     let request = request_of(ask, "change")
-    if answered(ask.root, head, ask.key)? is .Some(e) { return again(g, "change", request, e) }
-    if ask.write && ask.at.is_empty() { fail refuse("REVISION_NEEDED", "add --at ${g.revision}, the revision you read, so that no other work is lost") }
+    if answered(ask.root, head, ask.key)? is .Some(e) { return .Say { answer: again(g, "change", request, e) } }
+    // The old words of an edit say by themselves where it goes: it needs no revision.
+    let text_only = only_text(ask.ops)
+    if ask.write && ask.at.is_empty() && !text_only { fail refuse("REVISION_NEEDED", "add --at ${g.revision}, the revision you read, so that no other work is lost") }
     if ask.ops.is_empty() { fail refuse("BAD_REQUEST", "nothing to do: $FORMS") }
     if ask.at.is_empty() || ask.at == g.revision { return finish(g, ask, head, worked(g, ask.ops)?, request, left, [])? }
-    if ask.strict { return stale(g, "change", ask, head, "")? }
-    match meet(g, head, ask.at, ask.ops)? {
-        .Fine { next, events } => finish(g, ask, head, next, request, left, events)?,
-        .Refused_for { why } => stale(g, "change", ask, head, why)?,
+    if ask.strict { return .Say { answer: stale(g, "change", ask, head, "")? } }
+    if text_only {
+        let next = worked(g, ask.ops) catch {
+            Refused { finding, why } => if finding == "NOT_FOUND" { return .Say { answer: stale(g, "change", ask, head, "$why${last_hand(g, head, ask.ops[0].words)}")? } } else { fail refuse(finding, why) },
+        }
+        let events = since_events(g.root, head, ask.at)
+        return finish(g, ask, head, next, request, left, events)?
     }
+    match meet(g, head, ask.at, ask.ops, ask.by)? {
+        .Fine { next, events } => finish(g, ask, head, next, request, left, events)?,
+        .Refused_for { why } => .Say { answer: stale(g, "change", ask, head, why)? },
+    }
+}
+
+/// Operations that speak of files and words, not of objects.
+fn of_text(op: Op) -> bool { !op.words.is_empty() && op.words[0] is "edit" | "create" | "remove" }
+
+fn only_text(ops: Vec<Op>) -> bool {
+    for op in ops { if !of_text(op) { return false } }
+    !ops.is_empty()
+}
+
+// Who last wrote in the file of this edit, when its words are not there any more.
+priv fn last_hand(g: Game, head: journal.Head, words: Vec<str>) -> str needs { std.sys.Fs } {
+    let n = head.n
+    while n > 0 && head.n - n < 50 && words.len() > 1 {
+        let .Some(e) = known_event(g.root, n) else { return "" }
+        for f in e.files { if f.path == words[1] { return "; its last change is event $n${if e.by.is_empty() { "" } else { ", by ${e.by}" }}" } }
+        n -= 1
+    }
+    ""
+}
+
+// What came after this revision, the newest first. Empty when the journal does not know it.
+priv fn since_events(root: str, head: journal.Head, at: str) -> Vec<journal.Event> needs { std.sys.Fs } {
+    let out = Vec.new<journal.Event>()
+    let n = head.n
+    while n > 0 {
+        let .Some(e) = known_event(root, n) else { return [] }
+        if e.after == at { return out }
+        out.push(e.clone())
+        if e.before == at { return out }
+        n -= 1
+    }
+    []
 }
 
 /// The game after these operations. Nothing is written.
@@ -265,13 +365,19 @@ fn worked(g: Game, ops: Vec<Op>) -> Next fails { Refused } {
         next.touched = w.touched.clone()
         next.notes = w.notes.clone()
     }
+    // The words of a script, or of changes/, are the place too.
+    if g.place is .Some(live) {
+        let inside_it = false
+        for op in ops { if of_text(op) && op.words.len() > 1 && (op.words[1].starts_with("src/") || op.words[1].starts_with("changes/")) { inside_it = true } }
+        if inside_it { let names = if work.is_empty() { live.names.clone() } else { work[0].names() }; next.live = .Some(open_live(g.base, g.scripts_at(next.pages), next.pages, names, true, g.stamp)?) }
+    }
     next
 }
 
 // `move A,B,C 3 0 0` is three operations, and the objects they name. What moves,
 // goes, or is copied with the one that holds it is not done twice.
 priv fn several(pages: Vec<Page>, work: Vec<LiveWork>, op: Op) -> (Vec<Op>, Vec<str>) fails { Refused } {
-    if op.words.len() < 2 || op.words[0] == "add" || op.words[0] == "text" { return ([op.clone()], []) }
+    if op.words.len() < 2 || op.words[0] == "add" || op.words[0] == "text" || of_text(op) { return ([op.clone()], []) }
     let (verb, word) = (op.words[0].clone(), op.words[1].clone())
     let pieces: Vec<str> = [word.clone()]
     // The path of a received object may hold a comma itself.
@@ -323,7 +429,7 @@ fn alive(ids: Vec<str>, pages: Vec<Page>, live: Option<Live>) -> Vec<str> {
 
 // An object of a file of this studio, or one of the place received from Roblox.
 priv fn perform(mut pages: Vec<Page>, mut work: Vec<LiveWork>, op: Op, mut used: Set<str>) fails { Refused } {
-    if op.words.len() > 1 && !work.is_empty() && op.words[0] != "text" {
+    if op.words.len() > 1 && !work.is_empty() && op.words[0] != "text" && !of_text(op) {
         let word = op.words[1].clone()
         let known = work[0].live.by_id.contains(word)
         if op.words[0] == "add" { known = true; for p in pages { if p.path == word || (p.path.starts_with("maps/") && stem(p.path) == word) { known = false } } }
@@ -333,6 +439,14 @@ priv fn perform(mut pages: Vec<Page>, mut work: Vec<LiveWork>, op: Op, mut used:
     if !op.words.is_empty() && op.words[0] == "into" && !work.is_empty() { fail refuse("NOT_FOUND", if op.words.len() > 1 { "no object is called ${op.words[1]} at this revision" } else { "write: into ID PARENT" }) }
     if !op.words.is_empty() && op.words[0] == "into" { fail refuse("NOT_POSSIBLE", "into is for a game received from Roblox: here an object stays in its file") }
     apply(mut pages, op, mut used)?
+}
+
+// An edit of a text, for the journal and for people: where it was.
+priv fn text_told(g: Game, op: Op) -> str {
+    if op.words[0] != "edit" { return "{\"what\":\"${op.words[0]}d\",\"where\":${q(op.words[1])}}" }
+    let line: u64 = 0
+    for p in g.pages { if p.path == op.words[1] && op.words.len() > 2 { if (try p.text.find(op.words[2])) is .Ok(at) { let before = p.text[0..at].clone(); line = before.split("\n").len() } } }
+    "{\"what\":\"edited\",\"where\":${q("${op.words[1]}:$line")}}"
 }
 
 fn rows_of(g: Game, next: Next) -> Vec<Row> {
@@ -379,11 +493,12 @@ priv fn Out.meanwhile(mut o: Out, ask: Ask, events: Vec<journal.Event>) {
 }
 
 // `events`: what came after the revision of the request, the newest first.
-priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: str, left: Vec<Fault>, events: Vec<journal.Event>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: str, left: Vec<Fault>, events: Vec<journal.Event>) -> Plan needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
     let pages = next.pages.clone()
     let files = touched(g.pages, pages)
     let rows = rows_of(g, next)
-    let told = told_rows(g, pages, rows, next.wide)
+    let told = [text_told(g, op) for op in ask.ops if of_text(op)]
+    for r in told_rows(g, pages, rows, next.wide) { told.push(r.clone()) }
     let where = shell(ask.root)
     // A script or a sound changes without any object.
     let written = ask.ops.len() > 0 && ask.ops[0].words[0] == "text"
@@ -391,7 +506,7 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
         let out = begin(true, "change", g.name, g.revision, "NO_CHANGE")
         if !next.doubts.is_empty() { out.put("uncertain", list_of(next.doubts)) }
         out.meanwhile(ask, events)
-        return out.end(0, [], "studio state $where")
+        return .Say { answer: out.end(0, [], "studio state $where") }
     }
     let broken = broken_by(g, pages)
     let shown = told[0..std.num.min(told.len(), SHOWN)].to_vec()
@@ -400,7 +515,7 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
         out.put("error", q("after this change the game would not build: ${broken[0].path}: ${broken[0].message}"))
         out.put("problems", faults_json(broken, 10))
         out.meanwhile(ask, events)
-        return out.end(2, [], "")
+        return .Say { answer: out.end(2, [], "") }
     }
     let notes = next.notes.clone()
     let fiche = false
@@ -427,7 +542,7 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
         out.put("select", words_json(alive(next.made, pages, next.live)))
         out.meanwhile(ask, events)
         if !notes.is_empty() { out.put("notes", words_json(notes)) }
-        return out.end(0, [f.path.clone() for f in files], write_command(ask, g.revision))
+        return .Say { answer: out.end(0, [f.path.clone() for f in files], write_command(ask, g.revision)) }
     }
     let e = journal.Event { schema: 2, n: head.n + 1, kind: "change", key: ask.key.clone(), request: request.clone(), drag: ask.drag.clone(), of: 0, before: g.revision.clone(), after: "", total: told.len(), what: shown, files, live_before: [], live_after: [], touched: next.touched.clone(), by: ask.by.clone(), joins: 0, outside: outside(g, head), chosen_before: alive(next.picked, g.pages, g.place), chosen_after: alive(next.made, pages, next.live), asked: asked_of(ask.ops), why: ask.why.clone() }
     let names = names_of(g.place)
@@ -439,8 +554,7 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
     // The next step of the same gesture replaces the last one in the history.
     if !ask.drag.is_empty() && !ended && !head.past.is_empty() && head.revision == g.revision {
         let last = read_event(ask.root, head.past[head.past.len() - 1])?
-        // Two windows may give the same name to their gestures: the objects tell them apart.
-        if last.drag == ask.drag && last.by == ask.by && last.after == g.revision && last.chosen_after == e.chosen_before {
+        if last.drag == ask.drag && last.by == ask.by && last.after == g.revision {
             e.joins = last.n
             e.chosen_before = last.chosen_before.clone()
             let start = taken_back(g.pages, last)?
@@ -457,13 +571,27 @@ priv fn finish(g: Game, ask: Ask, move head: journal.Head, next: Next, request: 
     // The pieces of a gesture go from its start; the disk goes from now.
     let marks = revision_after(g, pages)
     e.after = marks
-    let done = commit(g, pages, move head, e, touched(g.pages, pages), kept_names(g, next))?
+    let files_now = touched(g.pages, pages)
+    let shown_now = e.what.clone()
+    let names_now = kept_names(g, next)
+    .Write { job: Job { g: g.clone(), pages, head: move head, e, files: files_now, names: names_now, doubts: next.doubts.clone(), rows: if next.wide { told.clone() } else { shown_now }, notes, events: events.clone(), total: told.len() } }
+}
+
+// Needs the lock.
+priv fn written(ask: Ask, job: Job) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, Refused } {
+    if held_by(ask.root, ask.by, [f.path.clone() for f in job.files]) is .Some((path, h)) {
+        fail refuse("HELD", "$path is held by ${h.by}${if h.task.is_empty() { "" } else { ", for: ${h.task}" }}. Nothing was written: work elsewhere, or ask ${h.by}; the place is free again ${h.minutes} minutes after their last change")
+    }
+    let Job { g, pages, head, e, files, names, doubts, rows, notes, events, total } = job.clone()
+    let where = shell(ask.root)
+    let done = commit(g, pages, move head, e, files, names)?
+    renew(ask.root, ask.by)
     let out = begin(true, "change", g.name, done.revision, "CHANGED")
     out.put("written", "true")
     out.put("event", "${done.n}")
-    out.put("total", "${told.len()}")
-    out.put("changes", list_of(if next.wide { told.clone() } else { e.what.clone() }))
-    if !next.doubts.is_empty() { out.put("uncertain", list_of(next.doubts)) }
+    out.put("total", "$total")
+    out.put("changes", list_of(rows))
+    if !doubts.is_empty() { out.put("uncertain", list_of(doubts)) }
     out.put("files", words_json([f.path.clone() for f in e.files]))
     out.put("select", words_json(e.chosen_after))
     out.meanwhile(ask, events)
@@ -475,6 +603,7 @@ priv fn revision_after(g: Game, pages: Vec<Page>) -> str {
     let marks = Vec.new<journal.Mark>()
     let mine = Set.new<str>()
     for p in pages {
+        if is_whole(p.path) { continue }
         let _ = mine.insert(p.path.clone())
         if p.there { marks.push(journal.Mark { path: p.path.clone(), hash: hash_of(std.bytes.of_str(p.text)) }) }
     }
@@ -529,9 +658,12 @@ priv fn nothing(g: Game, back: bool, by: str, gone: str) -> Answer {
     out.end(2, [], "studio state ${shell(g.root)}")
 }
 
-/// The name of what was done by a hand, by Git or by a program that is not of the studio.
-/// It goes back only when it is asked by this name.
-pub const HAND: str = "main"
+/// The name of what was done by a hand, by Git or by a program that is not of the studio:
+/// it goes back only when it is asked by this name. Somebody who signs « main » keeps it.
+fn hand_name(root: str, head: journal.Head) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for n in head.first..head.n + 1 { let e = read_event(root, n)?; if e.by == "main" && !(e.kind is "undo" | "redo") { return "une-main" } }
+    "main"
+}
 
 // Is this event taken back now?
 priv fn is_undone(root: str, head: journal.Head, n: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
@@ -541,7 +673,7 @@ priv fn is_undone(root: str, head: journal.Head, n: u64) -> bool needs { std.sys
 }
 
 // The last thing that a hand did and that is still there.
-priv fn last_hand(root: str, head: journal.Head) -> Option<(u64, journal.Event)> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn last_outside(root: str, head: journal.Head) -> Option<(u64, journal.Event)> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
     let n = head.n
     while n > 0 && n >= head.first {
         let e = read_event(root, n)?
@@ -552,12 +684,12 @@ priv fn last_hand(root: str, head: journal.Head) -> Option<(u64, journal.Event)>
 }
 
 // The last change of this list, or the last one of this name.
-priv fn last_of(root: str, all: Vec<u64>, by: str) -> Option<(u64, journal.Event)> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+priv fn last_of(root: str, all: Vec<u64>, by: str, hand: str = "main") -> Option<(u64, journal.Event)> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
     let i = all.len()
     while i > 0 {
         i -= 1
         let e = read_event(root, all[i])?
-        if by.is_empty() || e.by == by || (by == HAND && e.kind == "outside") { return .Some((all[i], e)) }
+        if by.is_empty() || e.by == by || (by == hand && e.kind == "outside") { return .Some((all[i], e)) }
     }
     .None
 }
@@ -598,9 +730,23 @@ priv fn not_last(g: Game, old: journal.Event, n: u64, others: Vec<str>) -> Answe
     out.end(2, [".studio/events/$n.json"], "studio undo ${shell(g.root)} --under")
 }
 
-priv fn turned(ask: Ask, back: bool, left: Vec<Fault>) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
+// The files that changed since a command began that never ended: nobody knows which are its own.
+priv fn not_sure(g: Game, old: journal.Event, ask: Ask) -> Answer {
+    let (files, asked) = ([f.path.clone() for f in old.files], std.text.join(old.asked, " ; "))
+    let out = begin(false, "undo", g.name, g.revision, "STOPPED")
+    let shown = files[0..std.num.min(files.len(), 12)].to_vec()
+    out.put("error", q("« $asked » was stopped in the middle, and ${files.len()} file${if files.len() > 1 { "s" } else { "" }} changed since it began, by it or by somebody else: ${std.text.join(shown, ", ")}${if files.len() > shown.len() { " and ${files.len() - shown.len()} more" } else { "" }}. Nothing went back. Save what is yours elsewhere, then take all of them back: studio undo ${shell(ask.root)} --arret"))
+    out.put("asked", q(asked))
+    out.put("total", "${files.len()}")
+    out.put("files", words_json(files))
+    out.end(2, [], "studio undo ${shell(ask.root)} --arret${signed(ask)}")
+}
+
+priv fn turned(ask: Ask, back: bool, left: Vec<Fault>, mut seen: Seen) -> Answer needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Refused } {
     let op = if back { "undo" } else { "redo" }
-    let g = load(ask.root)?
+    let g = load_with(ask.root, mut seen)?
+    seen.pages = [p.path.clone() for p in g.pages]
+    seen.keep()
     let head = read_head(ask.root)?
     let request = request_of(ask, op)
     if answered(ask.root, head, ask.key)? is .Some(e) { return again(g, op, request, e) }
@@ -608,14 +754,15 @@ priv fn turned(ask: Ask, back: bool, left: Vec<Fault>) -> Answer needs { std.sys
         // Without a name, what is taken back would not be what was seen.
         if ask.strict || ask.by.is_empty() || !quiet(g, head, ask.at, ask.by)? { return stale(g, op, ask, head, "")? }
     }
-    let found = last_of(ask.root, if back { head.past } else { head.future }, ask.by)?
-    // Somebody may have this name: the later of the two.
-    if back && ask.by == HAND { if last_hand(ask.root, head)? is .Some((m, h)) { if if found is .Some((k, _)) { k < m } else { true } { found = .Some((m, h)) } } }
+    let hand = if ask.by is "main" | "une-main" { hand_name(ask.root, head)? } else { "main" }
+    let found = last_of(ask.root, if back { head.past } else { head.future }, ask.by, hand)?
+    if back && ask.by == hand { if last_outside(ask.root, head)? is .Some((m, h)) { if if found is .Some((k, _)) { k < m } else { true } { found = .Some((m, h)) } } }
     let .Some((n, old)) = found else { return nothing(g, back, ask.by, head.forgotten()) }
     if back && ask.by.is_empty() && !ask.under {
         let others = written_after(g, head, n)?
         if !others.is_empty() { return not_last(g, old, n, others) }
     }
+    if back && old.kind == "stopped" && !ask.stopped { return not_sure(g, old, ask) }
     if back { head.past = [k for k in head.past if k != n] } else { head.future = [k for k in head.future if k != n] }
     if old.whole || written_whole(g, head, old)? { return turned_whole(g, ask, move head, old, back, request, left)? }
     let next = Next { pages: [], live: .None, touched: old.touched.clone(), notes: [] }

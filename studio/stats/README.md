@@ -83,6 +83,10 @@ Le même nombre de jours entiers après chaque arrivée. Roblox ne sépare les v
 
 Une perte de 20 % à une étape, ou un chiffre plus mauvais d'un cinquième, donne une hypothèse, un changement, un chiffre à suivre et un garde-fou. `--try` copie le jeu deux fois dans `build/essais/`, change une ligne de `studio.fiche` dans une copie et joue la même partie dans les deux : `reproduced` (le jeu d'aujourd'hui échoue), `removed` (la copie réussit), `broken` (parties du jeu cassées par le changement). Le jeu n'est pas touché, rien n'est envoyé. Sans `studio.fiche`, aucun changement n'est proposé.
 
+### Deux valeurs en même temps
+
+`studio stats --essai games/NOM bottes --du 2027-01-10` lit les quatre événements du kit `enligne` (`Test_bottes_A`, `Test_bottes_B`, et `_fait` pour ceux qui ont fait ce qu'on espérait) et dit `B gagne`, `A gagne`, `pareil`, `on ne sait pas`, `partage faussé` ou `pas reçu`, avec la raison. Le calcul et ses épreuves : [`studio/enligne`](../enligne/README.md). `studio enligne games/NOM resultat bottes` retrouve seul le premier jour et la part.
+
 ### Lecture
 
 - Trente questions par minute au plus ; ce qui a été lu aujourd'hui n'est pas redemandé ; le jeu lu il y a le plus longtemps passe d'abord.

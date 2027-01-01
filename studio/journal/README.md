@@ -21,7 +21,7 @@ build/studio point games/Mine retour "avant pirate"
 - Ce qu'un éditeur, une main ou Git a écrit n'est jamais écrasé : `undo` et `point retour` refusent (`CONFLICT`), donnent la première ligne des deux versions et l'endroit où l'autre est gardée. Ce travail devient lui-même un événement, « un autre programme ». Pour un repère, `--under` passe outre, et `undo` rend alors ce qui était là.
 - Deux commandes qui ont changé le même texte à des lignes différentes s'annulent l'une sans l'autre. Aux mêmes lignes, c'est refusé, avec qui et quand.
 - Ce qu'une main ou un autre programme écrit pendant une commande n'est pas à elle : c'est un événement à part, « un autre programme », et `undo` de la commande n'y touche pas. Il s'annule seul par `studio undo JEU --by main`, et `redo --by main` le refait ; un `undo` sans nom ne le prend jamais. Sur le même fichier : ce que la main avait mis avant que la commande écrive par-dessus est gardé, et `undo` le rend ; ce qu'elle met après reste, et `undo` refuse (`CONFLICT`).
-- Une commande tuée au milieu se remet toute seule : la première commande qui suit, `check` compris, rend les fichiers que la commande avait écrits et que personne n'a touchés depuis, et le dit. Le reste ne bouge pas, et il est nommé.
+- Une commande tuée au milieu se remet toute seule : la première commande qui suit, `check` compris, rend les fichiers que la commande avait écrits et que personne n'a touchés depuis, et le dit. Le reste ne bouge pas, et il est nommé. Ce que personne n'a noté ne revient que si on le demande : `studio undo JEU --arret` ; sans ce mot, `undo` montre la liste et ne rend rien, et `redo` redonne ce qui était là.
 - Un programme resté en vie après la mort de sa commande ne peut plus écrire dans le jeu : son tour est fini, son écriture est refusée.
 - Une seule commande écrit à la fois dans un jeu. Une autre attend son tour, 45 secondes pour `change`, une minute pour les larges, puis `BUSY` avec qui travaille et à quoi.
 - 64 Mio par jeu (`STUDIO_JOURNAL_OCTETS` pour changer). Au-delà, les plus vieux événements sont oubliés et `state` le dit ; le jeu d'aujourd'hui et les repères restent toujours. Un fichier de plus de 64 Mio n'est pas gardé.
@@ -40,7 +40,15 @@ Pour que le journal sache lesquels de ces fichiers sont à lui, la partie qui é
 
 Sans le stylo, rien n'est pire qu'avant : tout ce qui a changé pendant la commande est compté comme le sien, et après un arrêt rien ne revient seul ; `studio undo` rend tout. C'est le cas de `compat`.
 
-Dépendance : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
+Un outil qui n'est pas en Blood, un script, un éditeur d'images :
+
+```sh
+build/studio suivi games/Mine                      # avant
+…                                                  # il écrit dans games/Mine
+build/studio suivi games/Mine "peint dans Krita"   # après : un seul événement, undo le rend
+```
+
+Dépendance, en Blood : `Dep { name: "journal", caps: [.Fs, .Clock, .Env] }`. Lancé par une commande qui tient déjà le tour (`STUDIO_TOUR`), `begin` ne fait rien.
 
 ## Qui a écrit : les notes
 
@@ -77,7 +85,7 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 ## Limites
 
 - Un programme de `build/` lancé sans `studio` n'a pas de tour : ce qu'il écrit paraît comme « un autre programme ». Ceux qui écrivent des sources et n'ont pas de mot dans `studio` : `bloodstudio-maillage`, `bloodstudio-contenus`. `rig suivre`, `veille` et `watch` suivent un fichier pendant des heures et ne tiennent pas le tour.
-- Hors du journal : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), ce que la fenêtre `desk` écrit elle-même sans `change`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
+- Hors du journal, sauf entre deux `suivi` : ce qui crée un dossier neuf (`new`, `import`, `game`, `variant`, `niveau` dans un dossier qui n'existe pas), `sync` et `share` (Git), les scripts écrits dans la fenêtre `desk`, et les programmes `build/bloodstudio-*` lancés à la main sans `studio`. Dans un jeu qui a déjà un journal, tout cela paraît comme « un autre programme ».
 - Le tour est tenu pendant toute la commande. `fix` fait exception : il essaie sur une copie et ne le prend que pour écrire.
 - Après une commande large sur le même fichier, `undo --by` d'un `change` plus ancien se juge par lignes, plus par objets.
 - Une main qui écrit dans le même fichier entre la lecture de l'ancien contenu et son remplacement, quelques microsecondes, n'est pas vue.
@@ -92,6 +100,7 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 - Dix-neuf commandes, chacune faite, annulée, refaite deux fois : mêmes octets.
 - Cent commandes tirées au sort, cent annulations : le jeu du départ ; cent reprises : le jeu de la fin.
 - Dix agents à la fois, puis tout annulé et tout refait.
+- Deux fenêtres reçoivent deux numéros (`.studio/number`) : leurs gestes ne se confondent plus (`ops/safe_tests.blood`).
 - Une commande sans stylo morte après chacun de ses fichiers, puis une autre commande ; et un vrai `theme` tué au milieu.
 - Un vrai `theme` arrêté à vingt moments, du premier au trente-huitième fichier, avec une main avant, pendant et après, et sur un de ses fichiers : chaque octet de la main reste, le reste du jeu est celui d'avant.
 - Une main qui écrit quarante-deux fichiers pendant un `theme` ; quatre agents et une main pendant un `theme`, chacun annulé et refait seul, puis tous.
