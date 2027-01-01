@@ -37,15 +37,27 @@ class("RunService", { events = "Heartbeat Stepped RenderStepped PreRender PreAni
 	end,
 } })
 frames = {}
+-- When the next image matters to a script, and its number. The one that falls on
+-- the same instant as a task comes after it: Roblox wakes what waits, then fires Heartbeat.
+realm.image = -1
+function realm.nextImage()
+	local soon = math.huge
+	for _, sig in frames do for _, link in sig.list do if link.next < soon then soon = link.next end end end
+	if soon == math.huge then return soon end
+	realm.due = math.max(realm.image + 1, math.ceil(math.max(soon, clock) * 60 - 1e-6))
+	return realm.due / 60
+end
 function pulse()
+	realm.image, realm.frame = realm.due, nil
 	for _, sig in frames do
-		for _, link in table.clone(sig.list) do
-			if link.ctx and link.ctx.dead then link:Disconnect() end
+		if #sig.list == 0 then continue end
+		for _, link in #sig.list == 1 and { sig.list[1] } or table.clone(sig.list) do
+			if link.ctx and link.ctx.dead then realm.unlink(link) end
 			if link.Connected and clock + 1e-9 >= link.next then
 				link.turns += 1
-				local dt = math.max(clock - link.last, 1 / 30)
-				link.last, link.next = clock, clock + pace(link.turns) - 1 / 60
-				if sig.frame == "Stepped" then run(link.ctx, link.fn, clock, dt) else run(link.ctx, link.fn, dt) end
+				local dt = math.max(clock - link.last, 1 / 60)
+				link.last, link.next = clock, clock + math.min(pace(link.turns), 0.5) - 1 / 120
+				if sig.frame == "Stepped" then realm.draw(link.ctx, link.fn, clock, dt) else realm.draw(link.ctx, link.fn, dt) end
 			end
 		end
 	end
@@ -175,15 +187,25 @@ class("BadgeService", { methods = {
 	GetBadgeInfoAsync = function(_, id) return { Name = "Badge " .. id, Description = "", IconImageId = 0, IsEnabled = true } end,
 } })
 
--- Data stores live in memory for one play. Values are copied, as online.
+-- Data stores live in memory for one play. Values are copied, as online. The
+-- limits are those of https://create.roblox.com/docs/cloud-services/data-stores/error-codes-and-limits
+local written = 0 -- length as JSON of what `stored` read last
 local function stored(v, path)
 	local form = typeof(v)
-	if form == "string" or form == "number" or form == "boolean" or form == "nil" then return v end
+	if form == "string" then
+		if find(v, "[\128-\255]") and not utf8.len(v) then error("a data store keeps UTF-8 text only (" .. path .. ")") end
+		written += #v + 2
+		if find(v, "[%c\"\\]") then written += select(2, string.gsub(v, "[%c\"\\]", "")) end
+		return v
+	end
+	if form == "number" then written += #rawTostring(v) return v end
+	if form == "boolean" or form == "nil" then written += 5 return v end
 	if form ~= "table" then error("a data store cannot keep a " .. form .. " (" .. path .. ")") end
 	local out, count = {}, 0
 	for key, item in v do
 		if rawType(key) ~= "string" and rawType(key) ~= "number" then error("a data store cannot keep a table with a " .. typeof(key) .. " key (" .. path .. ")") end
 		count += 1
+		written += rawType(key) == "string" and #key + 4 or 1
 		out[key] = stored(item, path .. "." .. key)
 	end
 	if #v > 0 and #v ~= count then error("a data store cannot keep a table that mixes a list and names (" .. path .. ")") end
@@ -199,12 +221,66 @@ local function reach()
 		error("502: the data store does not answer (asked by the play)")
 	end
 end
+-- Requests per minute of one server, for each kind: a start, then more per player.
+local budgets = { StandardRead = { 60, 40 }, StandardWrite = { 60, 40 }, StandardRemove = { 60, 40 }, StandardList = { 5, 2 },
+	OrderedRead = { 60, 40 }, OrderedWrite = { 30, 5 }, OrderedRemove = { 30, 5 }, OrderedList = { 5, 2 } }
+local olderKinds = { GetAsync = "StandardRead", SetIncrementAsync = "StandardWrite", UpdateAsync = "StandardWrite", GetSortedAsync = "OrderedList", SetIncrementSortedAsync = "OrderedWrite", ListAsync = "StandardList" }
+-- What is left of a kind now. It comes back little by little, up to one minute of it.
+local function left(name)
+	local b = budgets[name]
+	local most = b[1] + b[2] * #players:GetPlayers()
+	b.left = math.min(most, (b.left or most) + (clock - (b.at or clock)) * most / 60)
+	b.at = clock
+	return b, most
+end
+-- One request. Above the limit it waits its turn; the one after 30 that wait is refused.
+local function spend(name)
+	local b, most = left(name)
+	if b.left <= -30 then error(name .. "GameServerThrottled: " .. name .. " request was throttled by game server limits or the request queue was full.") end
+	b.left -= 1
+	if b.left < 0 then
+		if not b.told then
+			b.told = true
+			log("warn: more than " .. most .. " " .. name .. " requests to the data stores in a minute: the next ones wait")
+		end
+		pause(-b.left * 60 / most)
+	end
+end
+-- Kilobytes of one key in the last minute: 4 MB written, 25 MB read.
+local function through(use, size, most)
+	while use[1] and use[1][1] <= clock - 60 do table.remove(use, 1) end
+	local sum = math.ceil(size / 1024)
+	for _, one in use do sum += one[2] end
+	if sum > most then error("KeyThrottled: The request rate exceeds the allowed maximum for the key.") end
+	table.insert(use, { clock, math.ceil(size / 1024) })
+end
 local function store(kindName, name, scope)
 	if side then error("a player cannot reach the data stores: only a script of the server can") end
 	if rawType(name) ~= "string" or name == "" then error("a data store needs a name") end
 	local id = kindName .. "/" .. name .. "/" .. (scope or "global")
-	local data = stores[id] or {}
-	stores[id] = data
+	if #name > 50 then error("a data store name has 1 to 50 characters") end
+	if scope and #scope > 50 then error("the scope of a data store has 50 characters at most") end
+	stores[id] = stores[id] or { data = {}, size = {}, puts = {}, gets = {} }
+	local data, size, puts, gets = stores[id].data, stores[id].size, stores[id].puts, stores[id].gets
+	local group = kindName == "ordered" and "Ordered" or "Standard"
+	local function took(k)
+		if not size[k] then return end
+		gets[k] = gets[k] or {}
+		through(gets[k], size[k], 25 * 1024)
+	end
+	-- Ready to be kept, or an error.
+	local function ready(k, v)
+		written = 0
+		v = stored(v, k)
+		if written > 4194304 then error("105: Serialized value exceeds 4194304 limit. (" .. k .. ": " .. written .. " characters)") end
+		if kindName == "ordered" and (rawType(v) ~= "number" or v % 1 ~= 0) then error("an OrderedDataStore keeps whole numbers only, got " .. describe(v, 1)) end
+		return v, written
+	end
+	local function keep(k, v, n)
+		puts[k] = puts[k] or {}
+		through(puts[k], n, 4 * 1024)
+		data[k], size[k] = v, n
+	end
 	local function key(v)
 		if rawType(v) ~= "string" and rawType(v) ~= "number" then error("a data store key must be text, got " .. typeof(v)) end
 		if #rawTostring(v) == 0 or #rawTostring(v) > 50 then error("a data store key has 1 to 50 characters") end
@@ -213,39 +289,48 @@ local function store(kindName, name, scope)
 	local about = object("DataStoreKeyInfo", { Version = "1", CreatedTime = BEGIN, UpdatedTime = BEGIN, GetUserIds = function() return {} end, GetMetadata = function() return {} end })
 	local self = {
 		Name = name,
-		GetAsync = function(_, k) k = key(k) reach() local v = data[k] return stored(v, "value"), v ~= nil and about or nil end,
+		GetAsync = function(_, k) k = key(k) spend(group .. "Read") reach() took(k) local v = data[k] return stored(v, "value"), v ~= nil and about or nil end,
 		SetAsync = function(_, k, v)
 			if v == nil then error("SetAsync needs a value") end
 			k = key(k)
-			v = stored(v, k)
+			local n
+			v, n = ready(k, v)
+			spend(group .. "Write")
 			reach()
-			data[k] = v
+			keep(k, v, n)
 			return "1"
 		end,
 		UpdateAsync = function(_, k, fn)
 			k = key(k)
+			spend(group .. "Read")
+			spend(group .. "Write")
 			reach()
+			took(k)
 			local v = fn(stored(data[k], k), data[k] ~= nil and about or nil)
 			if v == nil then return nil end
-			data[k] = stored(v, k)
+			keep(k, ready(k, v))
 			return stored(v, k), about
 		end,
 		IncrementAsync = function(_, k, n)
 			k = key(k)
+			spend(group .. "Write")
 			reach()
-			data[k] = (data[k] or 0) + (n or 1)
+			keep(k, ready(k, (data[k] or 0) + (n or 1)))
 			return data[k], about
 		end,
 		RemoveAsync = function(_, k)
 			k = key(k)
+			spend(group .. "Remove")
 			reach()
 			local old = data[k]
-			data[k] = nil
+			data[k], size[k] = nil, nil
 			return old, about
 		end,
 	}
 	if kindName == "ordered" then
 		self.GetSortedAsync = function(_, up, size, low, high)
+			if rawType(size) ~= "number" or size < 1 or size > 100 then error("GetSortedAsync gives pages of 1 to 100 entries") end
+			spend("OrderedList")
 			reach()
 			local rows = {}
 			for k, v in data do if (not low or v >= low) and (not high or v <= high) then table.insert(rows, { key = k, value = v }) end end
@@ -256,7 +341,7 @@ local function store(kindName, name, scope)
 			local from = 1
 			return object("DataStorePages", {
 				GetCurrentPage = function() return table.move(rows, from, math.min(#rows, from + size - 1), 1, {}) end,
-				AdvanceToNextPageAsync = function(pages) reach() from += size pages.IsFinished = from + size > #rows end,
+				AdvanceToNextPageAsync = function(pages) spend("OrderedList") reach() from += size pages.IsFinished = from + size > #rows end,
 				IsFinished = size >= #rows,
 			})
 		end
@@ -265,7 +350,11 @@ local function store(kindName, name, scope)
 end
 class("DataStoreService", { methods = {
 	GetDataStore = function(_, name, scope) return store("plain", name, scope) end, GetOrderedDataStore = function(_, name, scope) return store("ordered", name, scope) end,
-	GetGlobalDataStore = function() return store("plain", "GlobalDataStore") end, GetRequestBudgetForRequestType = function() return 100 end,
+	GetGlobalDataStore = function() return store("plain", "GlobalDataStore") end, GetRequestBudgetForRequestType = function(_, form)
+		if typeof(form) ~= "EnumItem" then error("GetRequestBudgetForRequestType needs an Enum.DataStoreRequestType, got " .. typeof(form)) end
+		local name = budgets[form.Name] and form.Name or olderKinds[form.Name]
+		return name and math.max(0, floor((left(name)).left)) or 0
+	end,
 } })
 
 local escapes = { ["\""] = "\\\"", ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["\b"] = "\\b", ["\f"] = "\\f" }
@@ -501,7 +590,7 @@ class("StarterPlayer", { props = { CharacterWalkSpeed = 16, CharacterJumpPower =
 class("ContentProvider", { props = { RequestQueueSize = 0, BaseUrl = "" }, methods = { PreloadAsync = function(_, list, fn)
 	if fn then for _, item in list do fn(rawTostring(item), Enum.AssetFetchStatus.Success) end end
 end } })
-class("GuiService", { props = { MenuIsOpen = false, AutoSelectGuiEnabled = true, GuiNavigationEnabled = true }, open = "SelectedObject", events = "MenuOpened MenuClosed", methods = {
+class("GuiService", { props = { MenuIsOpen = false, ReducedMotionEnabled = false, PreferredTransparency = 1, PreferredTextSize = Enum.PreferredTextSize.Medium, AutoSelectGuiEnabled = true, GuiNavigationEnabled = true }, open = "SelectedObject", events = "MenuOpened MenuClosed", methods = {
 	GetGuiInset = function() return vec2(0, 58), vec2() end, IsTenFootInterface = function() return false end, OpenBrowserWindow = noop } })
 class("TextService", { methods = {
 	GetTextSize = function(_, value, size, _, frame) return vec2(math.min(#value * size * 0.5, frame.X), size * math.max(1, math.ceil(#value * size * 0.5 / math.max(frame.X, 1)))) end,
@@ -556,6 +645,7 @@ function __furnish()
 	end
 	if not workspaceItem:FindFirstChildOfClass("Terrain") then make("Terrain", nil, workspaceItem) end
 	workspaceItem.CurrentCamera = workspaceItem:FindFirstChildOfClass("Camera") or make("Camera", "Camera", workspaceItem)
+	realm.deferred = workspaceItem.SignalBehavior == Enum.SignalBehavior.Deferred
 	for _, name in { "PreRender", "RenderStepped", "PreAnimation", "Stepped", "PreSimulation", "Heartbeat", "PostSimulation" } do table.insert(frames, services.RunService[name]) end
 end
 end
