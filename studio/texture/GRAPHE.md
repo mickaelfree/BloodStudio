@@ -67,6 +67,8 @@ studio texture graphe FICHE --temps                                            #
 
 - Sans `--write`, rien n'est écrit : la réponse donne les lignes d'avant et d'après. `--at REVISION` refuse (`CONFLICT`) si le fichier a changé.
 - Seules les lignes concernées changent ; remarques et ordre restent. Ce que le fabricant refuserait n'est pas écrit, sauf dans un fichier déjà fautif, pour pouvoir le corriger.
+- Une photo du jeu : `ajouter photo ../images/ecorce.png`, puis `regler photo fichier ../images/mousse.png` pour en lire une autre.
+- Le graphe se pose sur un objet par son nom : `material Brick mur` dans une carte, ou `studio change JEU set ID Material mur` (`studio/contenus/README.md`).
 - Places, groupes et commentaires sont des remarques à la fin du fichier : `studio/noeuds/README.md`.
 - Tout passe par le journal du jeu : `studio undo` rend les mêmes octets.
 

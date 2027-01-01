@@ -16,7 +16,7 @@ let d = noeuds.edit(g, "relier grain.masque mur.b", t)?   // d.graph.text(), d.n
 | `retirer NOM…` | ses lignes ; qui la lisait lit ce qu'elle lisait |
 | `relier NOM[.SORTIE] NOM.PRISE`, `relier 0.5 NOM.PRISE` | un mot ; une boîte écrite plus bas remonte, avec ce qu'elle lit |
 | `couper NOM.PRISE` | un mot |
-| `regler NOM MOT VALEUR`, `regler $REGLAGE VALEUR` | un mot ; `-` l'enlève |
+| `regler NOM MOT VALEUR`, `regler $REGLAGE VALEUR` | un mot ; `-` l'enlève ; `fichier` change ce que lit une photo, une image ou une matière |
 | `renommer NOM NOUVEAU`, `dupliquer NOM…` | partout où ce nom est lu ; une ligne par copie |
 | `deplacer DX DY NOM…`, `placer NOM X Y` | `# place NOM X Y`, une ligne par boîte |
 | `fixer` | écrit la place de toutes les boîtes, sans en bouger une |
