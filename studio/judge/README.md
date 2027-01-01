@@ -47,7 +47,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 - **Perdu n'est pas « pas mesuré ».** `perdus` compte les défauts ; `nonMesures` les points que personne n'a pu regarder : robot absent, jeu sans fiche, visite sans gain. Ils ne sont pas donnés, et ne sont pas une faute. Un jeu sans fiche ne dépasse donc pas 89.
 - **Chaque perte** dit `ou` (le fichier), `preuve` (ce qui a été vu), `gain` (ce que l'action seule rend), `commande`, et `verifier` (revoir ce fait seul).
 - **`next`** va d'abord à ce qui arrête le jeu, puis à ce qui sert le plus de joueurs : points × le sujet (début 6, boucle 5, rythme et retour 4, UX, beauté et vitesse 3, le reste 2). Une icône ne passe plus devant un début sans but.
-- Un jeu qui ne se construit pas, ou qui s'arrête au démarrage, a 0. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever : s'arrêter ne fait jamais monter la note. Arrêté par le **temps**, il ne coûte rien au jeu : ces points sont « pas mesurés ».
+- Un jeu qui ne se construit pas, ou qui s'arrête au démarrage, a 0. Un outil **arrêté** en route coûte tout ce qu'il aurait pu enlever : s'arrêter ne fait jamais monter la note. Arrêté par le **temps**, ou un robot qui plante : ce n'est pas une faute du jeu, et ces points sont « pas mesurés ».
 - Les prix et les limites sont des valeurs de départ. De vrais joueurs ne les ont pas confirmés, et la note ne dit pas si le jeu est amusant.
 
 ### Le temps
