@@ -42,3 +42,5 @@ The optional external renderer targets [Bloodshot](https://github.com/anomalyco/
 
 - The number tables of the MP3 norm in [mp3_tables.blood](studio/audio/mp3_tables.blood) keep the layout of [minimp3](https://github.com/lieff/minimp3), public domain (CC0). Its code was not copied.
 - [`references/api.txt`](references/api.txt): names, types and rules taken from Roblox/creator-docs, revision 589c6d4227f1c89145ba8735f279362ae51233cc, Creator Documentation by Roblox Corporation and contributors, CC BY 4.0. Sentences removed.
+- [`studio/judge/old_names.blood`](studio/judge/old_names.blood): old names and types made from `references/api.txt`, same source and license (Roblox/creator-docs, CC BY 4.0). Sentences removed.
+- `studio/api/forgotten.blood`: names that this reference forgets, read from version 1.0.966 of the package @rbxts/types, MIT. Names only.

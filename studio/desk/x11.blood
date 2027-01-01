@@ -14,6 +14,10 @@ pub enum Event {
     Move { x: i32, y: i32, held: u16 },
     // The sign of a key as X11 numbers it: a letter is its own code.
     Key { sign: u32, held: u16 },
+    // This key is up again. Only a game being played cares.
+    Lift { sign: u32 },
+    // Time goes by in the game being played.
+    Wait { ms: u32 },
     Size { w: u32, h: u32 },
     // Nothing for a moment.
     Pause,
@@ -35,7 +39,10 @@ const TAB: u32 = 0xff09
 const BACK_TAB: u32 = 0xfe20
 const BACKSPACE: u32 = 0xff08
 const DELETE: u32 = 0xffff
+const HOME: u32 = 0xff50
+const END: u32 = 0xff57
 const F5: u32 = 0xffc2
+const F6: u32 = 0xffc3
 
 pub struct Screen {
     fd: std.os.Fd,
@@ -44,6 +51,10 @@ pub struct Screen {
     w: u32, h: u32,
     first_key: u32, per_key: u64, signs: Vec<u32>,
     close_word: u32,
+    // CLIPBOARD, TARGETS, UTF8_STRING, and where another window puts its text.
+    words: [u32; 4],
+    // The text cut here, while this window holds the clipboard; and what came from another.
+    clip: Option<str>, pasted: Option<str>,
     // Bytes read and not yet understood.
     inbox: std.bytes.Bytes,
     seen: u64,
@@ -51,6 +62,10 @@ pub struct Screen {
     most: u64,
     // Number of the XTEST requests, for a test.
     xtest: u8,
+    // What each key that is down wrote, so that it is lifted under the same sign.
+    down: Map<u32, u32>,
+    // The row of figures gives figures, as a game wants them on any keyboard.
+    figures: bool,
     // Events that came while an answer was awaited.
     kept: Vec<Vec<u8>>,
 }
@@ -170,12 +185,16 @@ priv fn Screen.property(s: Screen, name: u32, kind: u32, bits: u8, data: [u8]) n
 /// Open a window of this size. `display` is the value of DISPLAY.
 pub fn open_window(title: str, w: u32, h: u32) -> Screen needs { std.sys.Fs, std.sys.Unix, std.sys.Env } fails { NoScreen } {
     let display = std.sys.Env.var("DISPLAY") ?? ""
-    if display.is_empty() { fail lost("il n'y a pas d'écran ici (DISPLAY est vide)") }
+    if display.is_empty() {
+        // Wayland alone is another language, which this window does not speak.
+        if !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() { fail lost("cet écran est Wayland seul, et cette fenêtre parle X11 : installe ou allume XWayland (le paquet xwayland), puis recommence") }
+        fail lost("il n'y a pas d'écran ici (DISPLAY est vide)")
+    }
     let .Some(number) = number_of(display) else { fail lost("l'écran $display n'est pas sur cette machine") }
     let fd = std.sys.Unix.connect("/tmp/.X11-unix/X$number") catch { std.sys.IoError { .. } => fail lost("aucun écran ne répond à $display") }
     let file = std.sys.Env.var("XAUTHORITY") ?? "${std.sys.Env.var("HOME") ?? ""}/.Xauthority"
     let cookie = cookie_of(std.sys.Fs.read(file) catch { std.sys.IoError { .. } => Vec.new<u8>() }, number)
-    let s = Screen { fd: move fd, root: 0, visual: 0, depth: 0, window: 0, pen: 0, next: 0, w, h, first_key: 8, per_key: 0, signs: [], close_word: 0, inbox: std.bytes.Bytes.new(), seen: 0, most: 0, xtest: 0, kept: [] }
+    let s = Screen { fd: move fd, root: 0, visual: 0, depth: 0, window: 0, pen: 0, next: 0, w, h, first_key: 8, per_key: 0, signs: [], close_word: 0, words: [0, 0, 0, 0], clip: .None, pasted: .None, inbox: std.bytes.Bytes.new(), seen: 0, most: 0, xtest: 0, down: Map.new<u32, u32>(), figures: false, kept: [] }
     s.begin(title, cookie) catch { NoScreen { why } => { s.close(); fail lost(why) } }
     s
 }
@@ -223,9 +242,10 @@ priv fn Screen.begin(mut s: Screen, title: str, cookie: [u8]) needs { std.sys.Fs
     for v in [0u16, 0, s.w.to_u16(), s.h.to_u16(), 0, 1] { c.push_u16_le(v) }
     c.push_u32_le(s.visual)
     // No background: nothing flashes when the size changes. Keys, buttons,
-    // moves, what is uncovered and the size of the window are told.
+    // moves, what is uncovered, the size of the window and when another window
+    // takes the keyboard are told.
     c.push_u32_le(0x800)
-    c.push_u32_le(0x1 | 0x4 | 0x8 | 0x40 | 0x8000 | 0x20000)
+    c.push_u32_le(0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000)
     s.ask(mut c)?
     let g = request(55, 0)
     for v in [s.pen, s.window, 0u32] { g.push_u32_le(v) }
@@ -234,6 +254,7 @@ priv fn Screen.begin(mut s: Screen, title: str, cookie: [u8]) needs { std.sys.Fs
     s.property(39, 31, 8, std.bytes.of_str(title))?
     let (utf8, name) = (s.atom("UTF8_STRING")?, s.atom("_NET_WM_NAME")?)
     s.property(name, utf8, 8, std.bytes.of_str(title))?
+    s.words = [s.atom("CLIPBOARD")?, s.atom("TARGETS")?, utf8, s.atom("BLOOD_STUDIO_CLIP")?]
     let protocols = s.atom("WM_PROTOCOLS")?
     s.close_word = s.atom("WM_DELETE_WINDOW")?
     let one = std.bytes.Bytes.new()
@@ -254,9 +275,33 @@ priv fn Screen.begin(mut s: Screen, title: str, cookie: [u8]) needs { std.sys.Fs
     s.per_key = map[1].to_u64()
     for i in 0..(map.len() - 32) / 4 { s.signs.push(u32_at(map, 32 + i * 4)) }
 
+    s.steady_keys()?
     let m = request(8, 0)
     m.push_u32_le(s.window)
     s.ask(mut m)?
+}
+
+// A key that stays down says it again and again, and goes up once: without this
+// the screen says up and down each time. Where XKEYBOARD is missing, nothing is asked.
+priv fn Screen.steady_keys(mut s: Screen) needs { std.sys.Fs } fails { NoScreen } {
+    let q = request(98, 0)
+    q.push_u16_le(9)
+    q.push_u16_le(0)
+    q.push_str("XKEYBOARD")
+    s.ask(mut q)?
+    let a = s.answer()?
+    if a[8] == 0 { return }
+    let use_it = request(a[9], 0)
+    use_it.push_u16_le(1)
+    use_it.push_u16_le(0)
+    s.ask(mut use_it)?
+    let _ = s.answer()?
+    let flags = request(a[9], 21)
+    flags.push_u16_le(0x100)
+    flags.push_u16_le(0)
+    for v in [1u32, 1, 0, 0, 0] { flags.push_u32_le(v) }
+    s.ask(mut flags)?
+    let _ = s.answer()?
 }
 
 /// Show a picture, four bytes a point: blue, green, red, nothing.
@@ -293,7 +338,16 @@ pub fn Screen.events(mut s: Screen) -> Vec<Event> needs { std.sys.Fs } fails { N
         let (x, y) = (i16_at(e, 24), i16_at(e, 26))
         match e[0] & 127 {
             0 => fail lost("l'écran refuse une demande : erreur ${e[1]}, demande ${e[10]}"),
-            2 => out.push(.Key { sign: s.sign(e[1].to_u32(), held), held }),
+            2 => { let sign = s.sign(e[1].to_u32(), held); s.down.insert(e[1].to_u32(), sign); out.push(.Key { sign, held }) },
+            3 => if s.down.remove(e[1].to_u32()) is .Some(sign) { out.push(.Lift { sign }) },
+            // The pointer left, or another window takes the keyboard.
+            8 => out.push(.Move { x: -1, y: -1, held }),
+            10 => {
+                let all = Vec.new<u32>()
+                for k in s.down.keys_view() { if s.down.lookup(k) is .Some(sign) { all.push(sign) } }
+                s.down = Map.new<u32, u32>()
+                for sign in all { out.push(.Lift { sign }) }
+            },
             4 => out.push(.Down { x, y, button: e[1], held }),
             5 => out.push(.Up { x, y, button: e[1] }),
             6 => out.push(.Move { x, y, held }),
@@ -302,6 +356,9 @@ pub fn Screen.events(mut s: Screen) -> Vec<Event> needs { std.sys.Fs } fails { N
                 let (w, h) = (u16_at(e, 20), u16_at(e, 22))
                 if w != s.w || h != s.h { s.w = w; s.h = h; out.push(.Size { w, h }) }
             }
+            29 => { s.clip = .None },
+            30 => s.give_clip(e)?,
+            31 => { s.pasted = .Some(if u32_at(e, 20) == 0 { "" } else { s.read_clip()? }) },
             33 => if u32_at(e, 12) == s.close_word { out.push(.Close) },
             _ => {}
         }
@@ -314,7 +371,62 @@ priv fn Screen.sign(s: Screen, key: u32, held: u16) -> u32 {
     let at = (key - s.first_key).to_u64() * s.per_key
     if at + 1 >= s.signs.len() { return 0 }
     let (plain, high) = (s.signs[at], if s.per_key > 1 { s.signs[at + 1] } else { 0 })
+    if s.figures && key >= 10 && key <= 19 { return if key == 19 { 48 } else { key + 39 } }
     if (held & SHIFT) != 0 && high != 0 { high } else { plain }
+}
+
+// ------------------------------------------------------- the clipboard
+
+/// Keep this text for other windows: Ctrl C and Ctrl X.
+pub fn Screen.hold_text(mut s: Screen, text: str) needs { std.sys.Fs } fails { NoScreen } {
+    s.clip = .Some(text.clone())
+    let b = request(22, 0)
+    for v in [s.window, s.words[0], 0u32] { b.push_u32_le(v) }
+    s.ask(mut b)?
+}
+
+/// Ask for the text of the clipboard: it comes in `pasted`, at once when it is ours.
+pub fn Screen.paste(mut s: Screen) needs { std.sys.Fs } fails { NoScreen } {
+    if s.clip is .Some(text) { let own = text.clone(); s.pasted = .Some(own); return }
+    let b = request(24, 0)
+    for v in [s.window, s.words[0], s.words[2], s.words[3], 0u32] { b.push_u32_le(v) }
+    s.ask(mut b)?
+}
+
+// Another window wants our text: it is put on that window, which is then told.
+priv fn Screen.give_clip(mut s: Screen, e: [u8]) needs { std.sys.Fs } fails { NoScreen } {
+    let (to, wanted, place) = (u32_at(e, 12), u32_at(e, 20), if u32_at(e, 24) == 0 { u32_at(e, 20) } else { u32_at(e, 24) })
+    let data = std.bytes.Bytes.new()
+    let (kind, bits): (u32, u8) = if wanted == s.words[1] { data.push_u32_le(s.words[1]); data.push_u32_le(s.words[2]); (4, 32) } else { data.push_str(s.clip.clone() ?? ""); (s.words[2], 8) }
+    let good = s.clip.is_some() && (wanted == s.words[1] || wanted == s.words[2] || wanted == 31) && data.len() + 64 < s.most
+    if good {
+        let b = request(18, 0)
+        for v in [to, place, kind] { b.push_u32_le(v) }
+        b.push_byte(bits)
+        b.push_byte(0)
+        b.push_u16_le(0)
+        b.push_u32_le((data.len() / (bits.to_u64() / 8)).to_u32())
+        b.push_bytes(data.view_of())
+        s.ask(mut b)?
+    }
+    let told = request(25, 0)
+    told.push_u32_le(to)
+    told.push_u32_le(0)
+    told.push_byte(31)
+    told.push_byte(0)
+    told.push_u16_le(0)
+    for v in [u32_at(e, 4), to, u32_at(e, 16), wanted, if good { place } else { 0 }, 0u32] { told.push_u32_le(v) }
+    s.ask(mut told)?
+}
+
+priv fn Screen.read_clip(mut s: Screen) -> str needs { std.sys.Fs } fails { NoScreen } {
+    let b = request(20, 1)
+    for v in [s.window, s.words[3], 0u32, 0, 262144] { b.push_u32_le(v) }
+    s.ask(mut b)?
+    let a = s.answer()?
+    // A text too long for one answer comes in pieces, which are not followed here.
+    if a[1] != 8 || u32_at(a, 12) != 0 { return "" }
+    std.text.from_utf8_lossy(a[32..32 + u32_at(a, 16).to_u64()])
 }
 
 /// Bytes read and not yet understood.
@@ -359,11 +471,11 @@ pub fn Screen.act(mut s: Screen, e: Event) needs { std.sys.Fs } fails { NoScreen
                 let all = if at == 1 { held | SHIFT } else { held }
                 s.hold(all, true)?
                 s.fake(2, key, 0, 0)?
-                s.fake(3, key, 0, 0)?
                 return s.hold(all, false)?
             }
             fail lost("aucune touche n'écrit le signe $sign")
         }
+        .Lift { sign } => { for i in 0..s.signs.len() { if s.signs[i] == sign && i % s.per_key < 2 { s.fake(3, (s.first_key + (i / s.per_key).to_u32()).to_u8(), 0, 0)?; break } } }
         _ => {}
     }
 }
