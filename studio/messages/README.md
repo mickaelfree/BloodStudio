@@ -51,7 +51,7 @@ Après un objet, un point ou un joueur, `à 12` : à 12 pas au plus de son perso
 
 Un refus n'arrive jamais au jeu. Il est compté dans `Messages.Refused.acheter`, dit dans le journal en essai (`Messages.acheter, refusé 1 fois de Mia : nombre : entier 1 à 99, reçu 120`), et donné à `Messages.on_refused({ player, name, why => })`. Le module du joueur ne laisse pas partir non plus une valeur fausse.
 
-L'outil relit les appels : valeur oubliée ou en trop, mot hors de la liste, nombre hors des bornes, message que personne n'écoute. `studio check` dit les mêmes, et les noms faux.
+L’outil relit les appels : valeur oubliée ou en trop, mot hors de la liste, nombre hors des bornes ; `studio check` le dit aussi, avec les noms faux. Il dit enfin le message que personne n’écoute.
 
 ## Un jeu écrit à la main
 
