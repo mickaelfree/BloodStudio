@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A repository: where it is, what it names, and who may write in it.
+namespace git
+
+/// `top` is the folder of the files, empty for a repository without files.
+/// `dir` holds HEAD and the index, `common` the objects and the branches: they
+/// differ only for an extra work folder (`git worktree`).
+pub struct Repo { top: str, dir: str, common: str, config: Config, store: Store, owner: (u32, u32) }
+
+/// Settings that send the real Git elsewhere: following only half of them would write in the wrong place.
+priv const DETOURS: [str; 8] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CONFIG_PARAMETERS"]
+
+priv fn uncovered(what: str) -> Stop { stop("not_covered", "Ce dépôt Git $what : ce n’est pas couvert, rien n’a été changé.") }
+
+/// The repository that holds the folder `at`.
+pub fn find_repo(at: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    for name in DETOURS { if std.sys.Env.var(name) is .Some(_) { fail stop("not_covered", "La variable $name détourne Git : elle n’est pas couverte.") } }
+    let dir = std.sys.Fs.resolve(at) catch { e => fail disk(e) }
+    if !is_dir(dir)? { fail stop("bad_ask", "$at n’est pas un dossier.") }
+    while true {
+        let here = if dir == "/" { "/.git" } else { "$dir/.git" }
+        if look(here)? is .Some(s) {
+            if s.kind is .Dir && there("$here/HEAD")? { return open_repo(dir, here)? }
+            if s.kind is .File {
+                let line = text_or(here, "")?.trim().clone()
+                if !line.starts_with("gitdir: ") { fail broken("$here est illisible") }
+                let to = line[8..line.len()].clone()
+                return open_repo(dir, if to.starts_with("/") { to } else { std.path.normalize("$dir/$to") })?
+            }
+            if s.kind is .Symlink { fail uncovered("est derrière un lien") }
+        }
+        if dir == "/" { break }
+        dir = std.path.parent(dir) ?? "/"
+        if dir.is_empty() { dir = "/" }
+    }
+    fail stop("not_git", "Ce dossier n’est pas dans Git.")
+}
+
+/// A repository on this machine, met by its address.
+priv fn near_repo(path: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    if there("$path/.git/HEAD")? { return open_repo(path, "$path/.git")? }
+    if there("$path/HEAD")? && is_dir("$path/objects")? { return open_repo("", path)? }
+    if !path.ends_with(".git") && there("$path.git/HEAD")? { return open_repo("", "$path.git")? }
+    fail stop("offline", "$path n’est pas un dépôt Git.")
+}
+
+priv fn open_repo(top: str, dir: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let common = dir.clone()
+    let to = text_or("$dir/commondir", "")?.trim().clone()
+    if !to.is_empty() { common = if to.starts_with("/") { to } else { std.path.normalize("$dir/$to") } }
+    let own = Config { rows: [], elsewhere: false }
+    config_file("$common/config", mut own, 0)?
+    let format = own.get("core.repositoryformatversion")
+    if !(format is "" | "0" | "1") { fail uncovered("est d’une version inconnue") }
+    for (key, value) in own.rows {
+        if !key.starts_with("extensions.") { continue }
+        if key == "extensions.objectformat" && std.text.lower(value) == "sha1" { continue }
+        if key == "extensions.refstorage" && std.text.lower(value) == "files" { continue }
+        if key is "extensions.noop" | "extensions.preciousobjects" | "extensions.worktreeconfig" | "extensions.relativeworktrees" { continue }
+        fail uncovered(if key == "extensions.partialclone" { "est partiel" } else { "se sert de $key" })
+    }
+    for (key, value) in own.rows { if key.starts_with("remote.") && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter")) && value != "false" { fail uncovered("est partiel") } }
+    if is_dir("$common/reftable")? { fail uncovered("garde ses branches dans reftable") }
+    let files: Vec<str> = ["$common/config"]
+    if own.on("extensions.worktreeconfig", false) { files.push("$dir/config.worktree") }
+    let store = open_store("$common/objects")?
+    for line in text_or("$common/shallow", "")?.lines() { if id_of(line.trim()) is .Some(id) { let _ = store.shallow.insert(id) } }
+    Repo { top: top.clone(), dir: dir.clone(), common, config: read_config(files)?, store, owner: owner() }
+}
+
+/// The user and the group of this program, as the system tells them; zeros elsewhere than on Linux.
+priv fn owner() -> (u32, u32) needs { std.sys.Fs } {
+    let both = (0u32, 0u32)
+    for line in (std.sys.Fs.read_text("/proc/self/status") ?? "").lines() {
+        let words = line.split("\t")
+        if words.len() < 5 { continue }
+        let n = (std.num.parse_u64(words[4].trim()) ?? 0).to_u32()
+        if words[0] == "Uid:" { both.0 = n }
+        if words[0] == "Gid:" { both.1 = n }
+    }
+    both
+}
+
+/// What stops any change: work that Git has begun, or a shape this program does not know.
+priv fn writable(r: Repo) needs { std.sys.Fs } fails { Stop } {
+    if r.top.is_empty() || r.config.on("core.bare", false) { fail uncovered("n’a pas de dossier de travail") }
+    if !r.config.get("core.worktree").is_empty() { fail uncovered("garde ses fichiers ailleurs") }
+    if r.config.on("core.sparsecheckout", false) { fail uncovered("ne montre qu’une partie de ses fichiers") }
+    if r.config.on("core.ignorecase", false) { fail uncovered("est sur un disque qui confond majuscules et minuscules") }
+    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG"] {
+        if there("${r.dir}/$name")? { fail stop("busy", "Git a commencé autre chose dans ce dépôt ($name). Terminez-le d’abord.") }
+    }
+    if look("${r.top}/.gitmodules")? is .Some(_) { fail uncovered("a des sous-modules") }
+}
+
+// ---- who writes
+
+priv const MARK: str = "bloodstudio-git\n"
+
+/// Alone among the programs of the studio until the file is closed, even if this one is killed.
+priv fn alone(r: Repo) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let fd = std.sys.Fs.open("${r.common}/bloodstudio.lock", .ReadWriteCreateNoFollow) catch { e => fail disk(e) }
+    for _ in 0..600 {
+        let got = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => false,
+            e => { std.sys.Fs.close_quiet(move fd); fail disk(e) },
+        }
+        if got { return fd }
+        std.time.sleep(std.time.millis(50))
+    }
+    std.sys.Fs.close_quiet(move fd)
+    fail stop("busy", "Un autre envoi est en cours dans ce dépôt.")
+}
+
+/// Take `path`.lock, as Git does, so Git waits too. It holds our mark from the
+/// start: while `alone` is held, a lock with this mark was left by a killed program.
+priv fn lock(r: Repo, path: str) needs { std.sys.Fs, Step } fails { Stop } {
+    let mark = "${r.common}/bloodstudio.mark"
+    write_own(mark, std.bytes.of_str(MARK), 0)?
+    if link(mark, "$path.lock")? { return }
+    if text_or("$path.lock", "")? != MARK { fail stop("busy", "Git travaille déjà dans ce dépôt ($path.lock).") }
+}
+
+priv fn unlock(path: str) needs { std.sys.Fs, Step } { let _ = try drop_path("$path.lock") }
+
+/// Remove the locks a killed program left: nobody else has our mark while `alone` is held.
+priv fn sweep_locks(r: Repo) needs { std.sys.Fs, Step } fails { Stop } {
+    let all: Vec<str> = ["${r.dir}/index.lock", "${r.dir}/HEAD.lock"]
+    let dirs: Vec<str> = ["${r.common}/refs"]
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? r.common
+        for e in entries(dir)? { if e.kind is .Dir { dirs.push("$dir/${e.name}") } else if e.name.ends_with(".lock") { all.push("$dir/${e.name}") } }
+    }
+    for path in all { if look(path)? is .Some(s) && s.len == MARK.len() && text_or(path, "")? == MARK { drop_path(path)? } }
+}
+
+// ---- names
+
+/// What HEAD or a branch says: a number, or the name of a branch.
+priv enum Said { None, At { id: Id }, To { name: str } }
+
+priv fn said(path: str) -> Said needs { std.sys.Fs } fails { Stop } {
+    if !(look(path)? is .Some(s)) || s.kind is .Dir { return .None }
+    let text = text_or(path, "")?.trim().clone()
+    if text.starts_with("ref: ") { return .To { name: text[5..text.len()].trim().clone() } }
+    .At { id: id_of(text) ?? fail broken("$path est illisible") }
+}
+
+/// The branch HEAD is on, empty when it is on none.
+pub fn Repo.branch(r: Repo) -> str needs { std.sys.Fs } fails { Stop } {
+    match said("${r.dir}/HEAD")? { .To { name } => name.clone(), .At { .. } => "", .None => fail broken("HEAD manque") }
+}
+
+pub fn Repo.head(r: Repo) -> Option<Id> needs { std.sys.Fs } fails { Stop } {
+    match said("${r.dir}/HEAD")? { .To { name } => r.named(name)?, .At { id } => .Some(id), .None => fail broken("HEAD manque") }
+}
+
+/// The version a full name points to, as `refs/heads/main`.
+pub fn Repo.named(r: Repo, name: str) -> Option<Id> needs { std.sys.Fs } fails { Stop } {
+    if !good_name(name) { fail stop("not_covered", "Nom de branche non couvert : $name") }
+    match said("${r.common}/$name")? {
+        .At { id } => return .Some(id),
+        .To { name: next } => { if next == name { fail broken("$name tourne en rond") }; return r.named(next)? },
+        .None => (),
+    }
+    for (one, id) in packed(r)? { if one == name { return .Some(id) } }
+    .None
+}
+
+priv fn packed(r: Repo) -> Vec<(str, Id)> needs { std.sys.Fs } fails { Stop } {
+    let out = Vec.new<(str, Id)>()
+    for line in text_or("${r.common}/packed-refs", "")?.lines() {
+        if line.is_empty() || line.starts_with("#") || line.starts_with("^") { continue }
+        if line.len() < 42 { fail broken("packed-refs est illisible") }
+        out.push((line[41..line.len()].clone(), id_of(line[0..40]) ?? fail broken("packed-refs est illisible")))
+    }
+    out
+}
+
+/// Every name and its version, sorted.
+pub fn Repo.names(r: Repo) -> Vec<(str, Id)> needs { std.sys.Fs } fails { Stop } {
+    let found = Map.new<str, Id>()
+    for (name, id) in packed(r)? { found.insert(name.clone(), id) }
+    let dirs: Vec<str> = ["refs"]
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? "refs"
+        if !is_dir("${r.common}/$dir")? { continue }
+        for e in entries("${r.common}/$dir")? {
+            let name = "$dir/${e.name}"
+            if e.kind is .Dir { dirs.push(name); continue }
+            if !good_name(name) { continue }
+            if r.named(name)? is .Some(id) { found.insert(name, id) }
+        }
+    }
+    let out = Vec.new<(str, Id)>()
+    for name in found.keys_view() { if found.lookup(name) is .Some(id) { out.push((name.clone(), id)) } }
+    out.sort_by { (a: (str, Id), b: (str, Id)) -> std.Ordering => a.0.cmp(b.0) }
+    out
+}
+
+/// A name that Git accepts and that stays inside `refs/`.
+pub fn good_name(name: str) -> bool {
+    if !name.starts_with("refs/") || name.ends_with("/") || name.ends_with(".") || name.contains("..") || name.contains("@{") || name.contains("//") || name.len() > 1000 { return false }
+    for b in std.bytes.of_str(name) { if b < 33 || b == 127 || b is 126 | 94 | 58 | 63 | 42 | 91 | 92 { return false } }
+    for part in name.split("/") { if part.is_empty() || part.starts_with(".") || part.ends_with(".lock") { return false } }
+    true
+}
+
+/// Who signs, and when, for the journal and for a version.
+pub struct Signer { name: str, mail: str, when: str }
+
+pub fn Signer.line(s: Signer) -> str { "${s.name} <${s.mail}> ${s.when}" }
+
+/// Move a name from `old` to `new`. It moves only if it still says `old`: what
+/// another program has just written there is never covered.
+priv fn move_name(r: Repo, name: str, old: Option<Id>, new: Id, by: Signer, why: str) needs { std.sys.Fs, Step } fails { Stop } {
+    if !good_name(name) { fail stop("not_covered", "Nom de branche non couvert : $name") }
+    let path = "${r.common}/$name"
+    make_dirs(std.path.parent(path) ?? r.common)?
+    lock(r, path)?
+    defer unlock(path)
+    if r.named(name)? != old { fail stop("busy", "$name a changé pendant le travail. Recommencez.") }
+    if old == .Some(new) { return }
+    let line = "${(old ?? ZERO).hex()} ${new.hex()} ${by.line()}\t$why\n"
+    if r.config.get("core.logallrefupdates") == "always" || r.config.on("core.logallrefupdates", !r.top.is_empty()) {
+        append("${r.common}/logs/$name", line)?
+        if !r.top.is_empty() && r.branch()? == name { append("${r.dir}/logs/HEAD", line)? }
+    }
+    put_ref(r, path, new)?
+}
+
+/// Move HEAD forward: the branch it is on, or itself when it is on none.
+priv fn move_head(r: Repo, old: Option<Id>, new: Id, by: Signer, why: str) needs { std.sys.Fs, Step } fails { Stop } {
+    let branch = r.branch()?
+    if !branch.is_empty() { move_name(r, branch, old, new, by, why)?; return }
+    let path = "${r.dir}/HEAD"
+    lock(r, path)?
+    defer unlock(path)
+    if !r.branch()?.is_empty() || r.head()? != old { fail stop("busy", "HEAD a changé pendant le travail. Recommencez.") }
+    append("${r.dir}/logs/HEAD", "${(old ?? ZERO).hex()} ${new.hex()} ${by.line()}\t$why\n")?
+    put_ref(r, path, new)?
+}
+
+/// The name itself, in one go.
+priv fn put_ref(r: Repo, path: str, new: Id) needs { std.sys.Fs, Step } fails { Stop } {
+    let own = "${r.common}/bloodstudio.ref"
+    write_own(own, std.bytes.of_str("${new.hex()}\n"), 0)?
+    rename(own, path)?
+    sync_dir(std.path.parent(path) ?? r.common)?
+}
