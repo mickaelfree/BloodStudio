@@ -45,6 +45,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `sac` | 0 à 6 | les places, juste après le mot, 1 à 100000 ; `prix`, sauf pour le premier ; chacun plus grand que celui d'avant |
 | `marchand` | 0 ou 1 par zone | rien d'autre ; le premier est dans la première zone |
 | `nuit` | 0 ou 1, au bout de la zone au-dessus | `vie` de la base 50 à 1000000, sinon 200 ; `jour` 30 à 3600 secondes, sinon 180 ; `duree` de la nuit 30 à 3600 secondes, sinon 90 |
+| `lieu` | 0 à 6 | un lieu où l'on part en groupe, dans un serveur à part, par le kit `lieux` ; `gain` de qui reste jusqu'au bout ; `joueurs` 1 à 50, sinon 8 ; `mini` pour partir, sinon 1 ; `attente` des autres, sinon 20 secondes ; `duree` 30 à 3600, sinon 180 ; `groupe`, seul : entre amis seulement ; `numero` du lieu sur Roblox, sans lui le même lieu. Un sol vide attend loin à droite de la carte : ce qu'on y met à la main tient (`studio retouches`) |
 | `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mouvements musique quetes rebirth` |
 
 `zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
