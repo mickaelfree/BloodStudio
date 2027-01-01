@@ -70,6 +70,7 @@ La suite, de ta propre idée au jeu prêt : **[le guide en dix étapes](docs/DEM
 | des attaques et leurs effets | [ATTAQUES](docs/ATTAQUES.md) |
 | des icônes, des miniatures, une bande-annonce | [PHOTO](docs/PHOTO.md), [FILMS](docs/FILMS.md) |
 | ajouter un outil au studio | [PLUGINS](docs/PLUGINS.md) |
+| fabriquer, contrôler ou donner un kit | [KITS](docs/KITS.md) |
 | copier le studio sur une autre machine | [INSTALLER](docs/INSTALLER.md) |
 | comprendre comment c'est fait | [ARCHITECTURE](docs/ARCHITECTURE.md), [PLAY](docs/PLAY.md), [RENDU](docs/RENDU.md) |
 | savoir ce qui marche, et ce qui a été mesuré | [COMPATIBILITE](docs/COMPATIBILITE.md), [PERFORMANCE](docs/PERFORMANCE.md) |
