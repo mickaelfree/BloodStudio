@@ -89,7 +89,7 @@ priv fn added_together(studio: str, dir: str) needs { std.sys.Fs, std.sys.Proces
         must(said(dir, [studio.clone(), "new", game.clone()]).code == 0, "studio new")?
         must(said(dir, [studio.clone(), "add", game.clone(), "sauvegarde"]).code == 0, "the first kit")?
         for told in both(dir, [studio.clone(), "add", game.clone(), "musique"], [studio.clone(), "add", game.clone(), "monnaie"])? { must(told.code == 0, told.out)? }
-        let list = std.sys.Fs.read_text("$dir/$game/studio.kits")?.lines()
+        let list = [l.clone() for l in std.sys.Fs.read_text("$dir/$game/studio.kits")?.lines() if !l.starts_with("#")]
         list.sort()
         must(list == ["monnaie", "musique", "sauvegarde"], "the list lost a kit: ${std.text.join(list, ", ")}")?
     }
@@ -119,4 +119,385 @@ priv fn half_added(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } 
 
 test "a kit that cannot be written leaves the game as it was" {
     provide { std.sys.Host } { assert in_folder("half_added")? == "" }
+}
+
+test "the list of kits keeps what was given, and an old list still reads" {
+    let old = "sauvegarde\n# my note\nmonnaie\n"
+    assert kit_given(old).is_empty()
+    let given = Vec.new<Given>()
+    add_given(mut given, "monnaie", kit_file("code/server/Monnaie.blood", "a\r\nb\n"))
+    add_given(mut given, "monnaie", kit_file("code/shared/MonnaieSettings.blood", "return Table {\n Start: 50,\n}\n"))
+    let text = kit_list_text(old, ["sauvegarde", "monnaie"], given)
+    assert text.starts_with("sauvegarde\nmonnaie\n# my note\n# ")
+    let back = kit_given(text)
+    assert back.len() == 3
+    assert sum_of(back, "code/server/Monnaie.blood", "") == text_hash("a\nb\n")
+    assert sum_of(back, "code/shared/MonnaieSettings.blood", "Start") == text_hash("50")
+    assert kit_list_text(text, ["sauvegarde", "monnaie"], back) == text
+    // Edited by hand: nothing outside the folders of a kit.
+    let sum = text_hash("x")
+    assert kit_given("# $sum monnaie ../x\n# $sum monnaie code/../../x\n# $sum monnaie studio.game\n# 12 monnaie code/a\n").is_empty()
+}
+
+test "a file goes one way only, whoever changed it" {
+    let (old, new) = (text_hash("old"), Option.Some("new"))
+    assert turn(.Some("new"), old, new, true) is .Same
+    assert turn(.Some("old"), old, new, true) is .Write
+    assert turn(.Some("mine"), text_hash("new"), new, true) is .Mine
+    assert turn(.Some("mine"), old, new, true) is .Ask
+    assert turn(.Some("mine"), "", new, false) is .Ask
+    // Deleted by its owner, new in the kit, or nobody knows.
+    assert turn(.None, old, new, true) is .Mine
+    assert turn(.None, "", new, true) is .Write
+    assert turn(.None, "", new, false) is .Ask
+    // No longer in the kit.
+    assert turn(.Some("old"), old, .None, true) is .Write
+    assert turn(.Some("mine"), old, .None, true) is .Ask
+    assert turn(.None, old, .None, true) is .Same
+}
+
+priv const TABLE: str = "//! luau\nnamespace s\n\npub fn module() {\n    return Table {\n        // Money: first, { not a brace\n        Start: 50, // beside\n        Items: [\n            Table { Id: \"A, }\", Price: 40 }, // one\n        ],\n        // Said at the end.\n        Last: \"a \\\" b\",\n    }\n}\n"
+
+test "settings keep the values of the owner and receive the new ones" {
+    let given = Vec.new<Given>()
+    add_given(mut given, "k", kit_file("code/shared/KSettings.blood", TABLE))
+    let path = "code/shared/KSettings.blood"
+    let names = [s.name.clone() for s in settings_of(TABLE).all]
+    assert names == ["Start", "Items", "Last"]
+    let mine = TABLE.replace("Price: 40", "Price: 35")
+    let fresh = TABLE.replace("Price: 40", "Price: 45").replace("Start: 50", "Start: 60").replace("        // Said", "        // New one.\n        More: Table {},\n        // Said")
+    let m = merge_settings(mine, fresh, path, given)
+    assert m.read && m.added == ["More"] && m.taken == ["Start"] && m.look == ["Items"]
+    assert m.text == fresh.replace("Price: 45", "Price: 35")
+    // A setting deleted by its owner stays deleted. Where nothing is known, it comes back.
+    let less = mine.replace("        // Said at the end.\n        Last: \"a \\\" b\",\n", "")
+    assert merge_settings(less, fresh, path, given).added == ["More"]
+    let unknown = merge_settings(less, fresh, path, [])
+    assert unknown.added == ["More", "Last"] && unknown.taken.is_empty() && unknown.look == ["Start", "Items"]
+    assert unknown.text.contains("Start: 50") && unknown.text.contains("Price: 35")
+    // No comma after the last one, or everything on one line.
+    let short = merge_settings("return Table { Start: 5 }", fresh, path, [])
+    assert short.read && short.added == ["Items", "More", "Last"]
+    assert merge_settings("return Table {}", fresh, path, []).added.len() == 4
+    // Not one plain table: the owner decides.
+    assert !merge_settings("local t = {}\nreturn t", fresh, path, given).read
+}
+
+priv fn every_settings() -> (u64, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let home = if std.sys.Fs.exists("forge/package.blood")? { "../kits" } else { "../../kits" }
+    let seen: u64 = 0
+    for k in kit_all(home)? {
+        for f in kit_files(home, k.name)? {
+            if !is_settings(f.path) { continue }
+            seen += 1
+            let s = settings_of(f.text)
+            if !s.read || s.all.is_empty() { return (seen, "${f.path} cannot be read") }
+            // Each setting taken away comes back in its place, comments and all.
+            for x in s.all {
+                let less = "${f.text[0..x.from]}${f.text[x.end..f.text.len()]}"
+                let m = merge_settings(less, f.text, f.path, [])
+                if !m.read || m.text != f.text || m.added != [x.name.clone()] { return (seen, "${f.path}: ${x.name}") }
+            }
+        }
+    }
+    (seen, "")
+}
+
+test "every setting of every kit can come back in its place" {
+    provide { std.sys.Host } {
+        let (seen, wrong) = every_settings()?
+        assert seen > 25
+        assert wrong == ""
+    }
+}
+
+test "two versions are told by their lines" {
+    let h = hunks("a\nb\nc\nd\ne".lines(), "a\nB\nc\nd\nx\ne".lines())
+    assert h.len() == 2
+    assert h[0].at == 2 && h[0].mine == ["b"] && h[0].kit == ["B"]
+    assert h[1].at == 5 && h[1].mine.is_empty() && h[1].kit_at == 5 && h[1].kit == ["x"]
+    assert hunks(["a"], ["a"]).is_empty()
+    assert hunks([], ["a", "b"])[0].kit.len() == 2
+}
+
+// Below, the real program beside its own copy of the kits: first the kits of before,
+// with a fault, then those of today.
+
+priv fn obeyed(dir: str, words: Vec<str>) -> str needs { std.sys.Process } fails { BadTask } {
+    let told = said(dir, words)
+    must(told.code == 0, "${std.text.join(words, " ")}: ${told.out}")?
+    told.out
+}
+
+// The program of `studio` in DIR/build, and the kits in DIR/kits.
+priv fn own_kits(studio: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, BadTask } {
+    let build = std.path.parent(studio) catch { std.NotFound => fail BadTask { reason: studio.clone() } }
+    std.sys.Fs.make_dir_all("$dir/build")?
+    let _ = obeyed(dir, ["cp", studio.clone(), "build/studio"])?
+    for tool in ["bloodstudio-luau", "bloodstudio-vm", "bloodstudio-api", "sculta-blood"] { if std.sys.Fs.exists("$build/$tool")? { let _ = obeyed(dir, ["cp", "$build/$tool", "build/$tool"])? } }
+    let _ = obeyed(dir, ["cp", "-R", "$build/../kits", "kits"])?
+    // The names of Roblox, that `check` reads beside build/.
+    std.sys.Fs.make_dir_all("$dir/references")?
+    let _ = obeyed(dir, ["cp", "$build/../references/api.txt", "references/api.txt"])?
+    "$dir/build/studio"
+}
+
+priv const FAULT: str = "    fn Monnaie.take(player, amount, name) {\n"
+priv const LAST: str = "        Failed: \"Try again in a moment\",\n"
+
+// A game of `boutique`, made with kits where buying costs nothing and a setting is
+// missing. Its owner changed a price, and the play with it. Then the kits are corrected.
+priv fn old_game(studio: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = own_kits(studio, dir)?
+    let (take, set) = ("$dir/kits/monnaie/code/server/Monnaie.blood", "$dir/kits/boutique/code/shared/BoutiqueSettings.blood")
+    swap(take, FAULT, "$FAULT        amount = 0\n")?
+    swap(set, LAST, "")?
+    let _ = obeyed(dir, [program.clone(), "new", "Jeu"])?
+    let _ = obeyed(dir, [program.clone(), "add", "Jeu", "boutique"])?
+    swap("$dir/Jeu/code/shared/BoutiqueSettings.blood", "Price: 40", "Price: 35")?
+    let play = "$dir/Jeu/play/Boutique.play"
+    swap(play, "Buy 40", "Buy 35")?
+    swap(play, "Cash 10", "Cash 15")?
+    let seen = said(dir, [program.clone(), "play", "Jeu"])
+    must(seen.code == 2 && seen.out.contains("\"name\":\"Boutique\"") && seen.out.contains("15"), "the fault of the old kit is not seen: ${seen.out}")?
+    swap(take, "$FAULT        amount = 0\n", FAULT)?
+    swap(set, "        Bought: \"Thank you!\",\n", "        Bought: \"Thank you!\",\n$LAST")?
+    program
+}
+
+// Every file of the game, without what is built.
+priv fn all_of(dir: str, game: str) -> str needs { std.sys.Process } fails { BadTask } {
+    obeyed(dir, ["sh", "-c", "cd \"$$1\" && find . -type f ! -path './build/*' -print0 | sort -z | xargs -0 sha256sum", "sh", game.clone()])?
+}
+
+priv fn corrected(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = old_game(studio, dir)?
+    let before = all_of(dir, "Jeu")?
+    // `add` says it, and changes nothing. So does --update without --write.
+    let told = obeyed(dir, [program.clone(), "add", "Jeu", "boutique"])?
+    must(told.contains("\"late\":[\"monnaie\",\"boutique\"]") && told.contains("--update"), told)?
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update"])?
+    must(told.contains("\"replaced\":[\"code/server/Monnaie.blood\",\"code/shared/BoutiqueSettings.blood\"]"), told)?
+    must(told.contains("\"added\":[\"Failed\"]") && told.contains("\"written\":false") && told.contains("\"conflicts\":[]"), told)?
+    must(all_of(dir, "Jeu")? == before, "showing wrote something")?
+
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(told.contains("\"written\":true"), told)?
+    let set = std.sys.Fs.read_text("$dir/Jeu/code/shared/BoutiqueSettings.blood")?
+    must(set == std.sys.Fs.read_text("$dir/kits/boutique/code/shared/BoutiqueSettings.blood")?.replace("Price: 40", "Price: 35"), set)?
+    must(std.sys.Fs.read_text("$dir/Jeu/code/server/Monnaie.blood")? == std.sys.Fs.read_text("$dir/kits/monnaie/code/server/Monnaie.blood")?, "the fault is still there")?
+    let _ = obeyed(dir, [program.clone(), "play", "Jeu"])?
+    // Twice: nothing to do, not one byte.
+    let after = all_of(dir, "Jeu")?
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(told.contains("\"late\":[]") && told.contains("\"replaced\":[]") && told.contains("\"next\":[]"), told)?
+    must(all_of(dir, "Jeu")? == after, "the second run wrote something")?
+    must(!obeyed(dir, [program.clone(), "add", "Jeu", "boutique"])?.contains("late"), "a game up to date is said late")?
+
+    // A file that the kit dropped leaves, a new one comes, a deleted one stays deleted.
+    std.sys.Fs.remove("$dir/kits/monnaie/code/client/MonnaieScreen.blood")?
+    std.sys.write_text("$dir/kits/monnaie/play/Neuve.play", "join Ana\n")?
+    std.sys.Fs.remove("$dir/Jeu/play/Monnaie.play")?
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "monnaie", "--write"])?
+    must(told.contains("\"new\":[\"play/Neuve.play\"]") && told.contains("\"removed\":[\"code/client/MonnaieScreen.blood\"]"), told)?
+    must(!std.sys.Fs.exists("$dir/Jeu/code/client/MonnaieScreen.blood")? && !std.sys.Fs.exists("$dir/Jeu/play/Monnaie.play")?, "a file came back")?
+
+    // The corrected kit needs another one: it comes too, unless a name is taken.
+    swap("$dir/kits/monnaie/kit.txt", "needs sauvegarde", "needs sauvegarde\nneeds musique")?
+    std.sys.write_text("$dir/Jeu/ui/Musique.ui", "mine")?
+    let calm = all_of(dir, "Jeu")?
+    let refused = said(dir, [program.clone(), "add", "Jeu", "--update", "--write"])
+    must(refused.code == 2 && all_of(dir, "Jeu")? == calm, refused.out)?
+    std.sys.Fs.remove("$dir/Jeu/ui/Musique.ui")?
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(told.contains("\"late\":[\"musique\"]") && std.sys.Fs.read_text("$dir/Jeu/studio.kits")?.contains("\nmusique\n"), told)?
+}
+
+priv fn both_changed(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = old_game(studio, dir)?
+    let bank = "$dir/Jeu/code/server/Monnaie.blood"
+    swap(bank, "    fn Monnaie.known(name) {\n", "    // Mine.\n    fn Monnaie.known(name) {\n")?
+    let before = all_of(dir, "Jeu")?
+    let told = said(dir, [program.clone(), "add", "Jeu", "--update", "--write"])
+    must(told.code == 2 && told.out.contains("\"why\":\"both\"") && told.out.contains("\"yours\":[\"    // Mine.\"]") && told.out.contains("\"yours\":[\"        amount = 0\"]"), told.out)?
+    must(told.out.contains("kits/monnaie/code/server/Monnaie.blood"), told.out)?
+    must(all_of(dir, "Jeu")? == before, "a conflict wrote something")?
+    // The owner corrects theirs by hand and says so: the rest comes, and it is not asked again.
+    swap(bank, "        amount = 0\n", "")?
+    let _ = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--keep", "code/server/Monnaie.blood", "--write"])?
+    must(std.sys.Fs.read_text(bank)?.contains("// Mine."), "the work of the owner is lost")?
+    must(std.sys.Fs.read_text("$dir/Jeu/code/shared/BoutiqueSettings.blood")?.contains(LAST), "the rest did not come")?
+    let _ = obeyed(dir, [program.clone(), "play", "Jeu"])?
+    let again = obeyed(dir, [program.clone(), "add", "Jeu", "--update"])?
+    must(again.contains("\"late\":[]") && again.contains("\"conflicts\":[]"), again)?
+    let _ = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--take", "code/server/Monnaie.blood", "--write"])?
+    must(!std.sys.Fs.read_text(bank)?.contains("// Mine."), "--take did not take")?
+    must(said(dir, [program.clone(), "add", "Jeu", "--update", "--take", "code/No.blood"]).code == 2, "a wrong path is accepted")?
+}
+
+// The list of a game made before: names alone.
+priv fn old_list(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = old_game(studio, dir)?
+    std.sys.write_text("$dir/Jeu/studio.kits", "sauvegarde\nmonnaie\nboutique\n")?
+    let told = said(dir, [program.clone(), "add", "Jeu", "--update", "--write"])
+    must(told.code == 2 && told.out.contains("\"unknown\":[\"monnaie\",\"boutique\"]") && told.out.contains("\"why\":\"unknown\""), told.out)?
+    must(std.sys.Fs.read_text("$dir/Jeu/studio.kits")? == "sauvegarde\nmonnaie\nboutique\n", "the list changed")?
+    let _ = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--take", "code/server/Monnaie.blood", "--keep", "play/Boutique.play", "--write"])?
+    must(std.sys.Fs.read_text("$dir/Jeu/code/shared/BoutiqueSettings.blood")?.contains("Price: 35"), "the price is lost")?
+    let _ = obeyed(dir, [program.clone(), "play", "Jeu"])?
+    let again = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(again.contains("\"late\":[],\"unknown\":[]") && again.contains("\"next\":[]"), again)?
+}
+
+priv fn cut_short(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = old_game(studio, dir)?
+    let old = all_of(dir, "Jeu")?
+    let _ = obeyed(dir, ["cp", "-R", "Jeu", "Fini"])?
+    let _ = obeyed(dir, [program.clone(), "add", "Fini", "--update", "--write"])?
+    let new = all_of(dir, "Fini")?
+    // Killed at every moment: after the next command, all of it or nothing.
+    let (none, whole): (u64, u64) = (0, 0)
+    for n in 0u64..60 {
+        let _ = obeyed(dir, ["sh", "-c", "rm -rf Coupe && cp -R Jeu Coupe"])?
+        killed(dir, [program.clone(), "add", "Coupe", "--update", "--write"], n * 250_000)?
+        let _ = obeyed(dir, [program.clone(), "check", "Coupe"])?
+        let now = all_of(dir, "Coupe")?
+        // What an atomic write had not finished is swept by the next update.
+        if now.contains(".blood-tmp-") { let _ = obeyed(dir, [program.clone(), "add", "Coupe", "--update", "--write"])?; now = all_of(dir, "Coupe")? }
+        if now == old { none += 1 } else if now == new { whole += 1 } else { fail BadTask { reason: "killed after ${n * 250_000} ns, the game is half made:\n$now" } }
+    }
+    must(none + whole == 60, "not every moment was tried")?
+
+    // The worst moment, made by hand: decided, and only one file of three written.
+    let next = Next { files: [], list: std.sys.Fs.read_text("$dir/Fini/studio.kits")? }
+    for path in ["code/server/Monnaie.blood", "code/shared/BoutiqueSettings.blood"] {
+        next.files.push(NextFile { path: path.clone(), was: text_hash(std.sys.Fs.read_text("$dir/Jeu/$path")?), gone: false, text: std.sys.Fs.read_text("$dir/Fini/$path")? })
+    }
+    let _ = obeyed(dir, ["sh", "-c", "rm -rf Coupe && cp -R Jeu Coupe && cp Fini/code/server/Monnaie.blood Coupe/code/server/"])?
+    std.sys.write_text("$dir/Coupe/studio.kits.next", std.json.encode(next))?
+    let _ = obeyed(dir, [program.clone(), "play", "Coupe"])?
+    must(all_of(dir, "Coupe")? == new, "the next command did not finish the update")?
+    // The owner changed a file in between: theirs stays, and is asked about.
+    let _ = obeyed(dir, ["sh", "-c", "rm -rf Coupe && cp -R Jeu Coupe && echo '// Mine.' >> Coupe/code/server/Monnaie.blood"])?
+    std.sys.write_text("$dir/Coupe/studio.kits.next", std.json.encode(next))?
+    let told = obeyed(dir, [program.clone(), "add", "Coupe", "--update"])?
+    must(told.contains("\"unknown\":[\"monnaie\"]") && std.sys.Fs.read_text("$dir/Coupe/code/server/Monnaie.blood")?.contains("// Mine."), told)?
+    // A game that came from elsewhere cannot write outside of its folder.
+    let _ = obeyed(dir, ["sh", "-c", "rm -rf Coupe && cp -R Jeu Coupe && mkdir loin && ln -s ../../loin Coupe/code/lien"])?
+    for path in ["code/lien/a.blood", "../loin/a", "studio.game"] {
+        std.sys.write_text("$dir/Coupe/studio.kits.next", std.json.encode(Next { files: [NextFile { path: path.clone(), was: "", gone: false, text: "x" }], list: "" }))?
+        must(said(dir, [program.clone(), "check", "Coupe"]).code == 2 && std.sys.Fs.list("$dir/loin")?.is_empty(), "$path is followed")?
+    }
+
+    // A folder in the place of a new file: an error that even root gets, after others were written.
+    std.sys.write_text("$dir/kits/boutique/play/Zone.play", "join Ana\n")?
+    std.sys.Fs.make_dir_all("$dir/Jeu/play/Zone.play")?
+    let mur = said(dir, [program.clone(), "add", "Jeu", "--update", "--write"])
+    must(mur.code == 2, mur.out)?
+    must(all_of(dir, "Jeu")? == old && !std.sys.Fs.exists("$dir/Jeu/studio.kits.next")?, "a part of the update remains: ${mur.out}")?
+}
+
+// A game made by a fiche has its own list: one way to update each file.
+priv fn with_fiche(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = own_kits(studio, dir)?
+    let bank = "$dir/kits/monnaie/code/server/Monnaie.blood"
+    let sea = "$dir/kits/musique/play/Musique.play"
+    swap(bank, FAULT, "$FAULT        // Before.\n")?
+    std.sys.write_text(sea, "${std.sys.Fs.read_text(sea)?}# Before.\n")?
+    let build = std.path.parent(studio) catch { std.NotFound => fail BadTask { reason: studio.clone() } }
+    let _ = obeyed(dir, [program.clone(), "game", "$build/../tests/game/RoyaumeMine.fiche", "Mine"])?
+    let _ = obeyed(dir, [program.clone(), "add", "Mine", "musique"])?
+    let told = obeyed(dir, [program.clone(), "add", "Mine", "--update"])?
+    must(told.contains("\"late\":[],\"unknown\":[]") && told.contains("\"next\":[]"), told)?
+    swap(bank, "$FAULT        // Before.\n", FAULT)?
+    swap(sea, "# Before.\n", "")?
+    must(obeyed(dir, [program.clone(), "add", "Mine", "monnaie"])?.contains("\"late\":[\"musique\",\"monnaie\"],\"unknown\":[],\"next\":[\"studio add Mine --update\",\"studio game Mine\"]"), "add does not say what is late")?
+    let refused = said(dir, [program.clone(), "add", "Mine", "--update", "monnaie", "--write"])
+    must(refused.code == 2 && refused.out.contains("studio game Mine"), refused.out)?
+    told = obeyed(dir, [program.clone(), "add", "Mine", "--update", "--write"])?
+    must(told.contains("\"late\":[\"musique\"]") && told.contains("\"late\":[\"monnaie\"]}") && told.contains("studio game Mine"), told)?
+    must(std.sys.Fs.read_text("$dir/Mine/code/server/Monnaie.blood")?.contains("// Before."), "a file of the fiche was written here")?
+    let _ = obeyed(dir, [program.clone(), "game", "Mine"])?
+    must(!std.sys.Fs.read_text("$dir/Mine/code/server/Monnaie.blood")?.contains("// Before."), "studio game did not update it")?
+    told = obeyed(dir, [program.clone(), "add", "Mine", "--update"])?
+    must(told.contains("\"late\":[]}"), told)?
+}
+
+// `studio theme` paints the files of the kits: that is no change of the owner.
+priv fn painted(studio: str, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, BadTask } {
+    let program = own_kits(studio, dir)?
+    let (screen, script) = ("ui/Monnaie.ui", "code/client/MonnaieScreen.blood")
+    let new = std.sys.Fs.read_text("$dir/kits/monnaie/$script")?
+    std.sys.write_text("$dir/kits/monnaie/$script", "$new// Before.\n")?
+    let _ = obeyed(dir, [program.clone(), "new", "Jeu"])?
+    let _ = obeyed(dir, [program.clone(), "add", "Jeu", "monnaie"])?
+    let .Some(style) = theme.style_of("pirate") else { fail BadTask { reason: "no style" } }
+    let rows = "theme pirate\n"
+    for path in [screen.clone(), script.clone()] {
+        let text = theme.dress(path, std.sys.Fs.read_text("$dir/Jeu/$path")?, style)
+        std.sys.write_text("$dir/Jeu/$path", text)?
+        rows.push("${text_hash(text)} $path\n")
+    }
+    std.sys.write_text("$dir/Jeu/studio.theme", rows)?
+    must(theme.dress(screen, std.sys.Fs.read_text("$dir/kits/monnaie/$screen")?, style) != std.sys.Fs.read_text("$dir/kits/monnaie/$screen")?, "the style paints nothing")?
+    std.sys.write_text("$dir/kits/monnaie/$script", new)?
+    let told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(told.contains("\"replaced\":[\"$script\"]") && told.contains("\"conflicts\":[]"), told)?
+    let now = std.sys.Fs.read_text("$dir/Jeu/$script")?
+    must(now == theme.dress(script, new, style), "the style is lost")?
+    must(std.sys.Fs.read_text("$dir/Jeu/studio.theme")?.contains("${text_hash(now)} $script"), "studio theme no longer knows this file")?
+    told = obeyed(dir, [program.clone(), "add", "Jeu", "--update", "--write"])?
+    must(told.contains("\"late\":[]") && told.contains("\"next\":[]"), told)?
+    // Changed by the owner after the style: asked.
+    std.sys.write_text("$dir/Jeu/$script", "$now// Mine.\n")?
+    std.sys.write_text("$dir/kits/monnaie/$script", "$new// After.\n")?
+    must(said(dir, [program.clone(), "add", "Jeu", "--update", "--write"]).code == 2, "the work of the owner is replaced")?
+}
+
+priv fn renewed(proof: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let place = std.r#test.TempDir.with_prefix("studio-kits")?
+    let dir = place.path().clone()
+    let why = try {
+        let studio = fresh_studio()?
+        match proof {
+            "corrected" => corrected(studio, dir)?,
+            "both_changed" => both_changed(studio, dir)?,
+            "old_list" => old_list(studio, dir)?,
+            "cut_short" => cut_short(studio, dir)?,
+            "painted" => painted(studio, dir)?,
+            "with_fiche" => with_fiche(studio, dir)?,
+            _ => fail BadTask { reason: "no proof $proof" },
+        }
+        ""
+    } catch {
+        BadTask { reason } => reason,
+        std.sys.IoError { path, kind } => "$path: $kind",
+        std.Malformed { .. } => "expected UTF-8 text",
+    }
+    place.close()?
+    why
+}
+
+test "a correction of a kit reaches the game, and the price of its owner stays" {
+    provide { std.sys.Host } { assert renewed("corrected")? == "" }
+}
+
+test "a file changed by both is told, and nothing is written" {
+    provide { std.sys.Host } { assert renewed("both_changed")? == "" }
+}
+
+test "a list without hashes gives unknown origins, and the owner decides" {
+    provide { std.sys.Host } { assert renewed("old_list")? == "" }
+}
+
+test "an update stopped anywhere is whole or absent" {
+    provide { std.sys.Host } { assert renewed("cut_short")? == "" }
+}
+
+test "the kits of a fiche are updated by studio game alone" {
+    provide { std.sys.Host } { assert renewed("with_fiche")? == "" }
+}
+
+test "a kit that studio theme painted is updated, painted again" {
+    provide { std.sys.Host } { assert renewed("painted")? == "" }
 }
