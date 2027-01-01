@@ -140,6 +140,8 @@ Sans `--write`, montre ce qui changerait. Avec `--write --at RÉVISION`, tout es
 | `add PARENT CLASSE NOM [X Y Z [L H P]]` | jeu reçu : ajoute un objet, sauf un script |
 | `into ID PARENT` | jeu reçu : change de parent ; `PARENT` est un id ou un chemin |
 
+Dans une carte avec `arc` ou `ahead`, un bloc qu'aucune piste ne continue change seul, à l'octet près. Un bloc d'une piste, ou celui dont elle part, déplie cette piste en un `add` par bloc : les commentaires et les autres pistes restent, et `notes` le dit. Un fichier avec `select`, `delete`, `undo` ou `redo` est récrit en entier, et c'est dit aussi.
+
 Sur un écran, `move ID DX DY` compte en pixels. Dans un jeu reçu, déplacer un modèle déplace ses blocs. `notes` dit ce qu'il faut savoir : fichier venu d'une fiche, script qui garde l'ancien nom, valeur qui n'a pas pu être copiée.
 
 Plusieurs objets d'un seul geste : `move ID,ID,ID 3 0 0`, de même pour `copy`, `delete`, `set`, `rename`, `into`. Un objet contenu dans un autre de la liste ne bouge pas deux fois. `put` n'en prend qu'un.
