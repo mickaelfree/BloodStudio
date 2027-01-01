@@ -19,9 +19,9 @@ Une seule liste, `commands.blood` : chaque ligne nomme son outil dans `registry.
 - une dizaine de lignes sont celles que `register_tests.blood` lance déjà (`make`, `ways`, `vitrine`…) : une fois suffit ;
 - `push`, `pull`, `versions`, `rollback` et `stats` sont lancés sans clé ni réseau, et doivent s'arrêter avec une phrase ;
 - `desk` est lancé avec `--image` ; `ways` et `plan usine` avec une petite fiche ; les deux films durent une seconde et demie ;
-- `compat` prend des minutes : il est seulement vu commencer.
+- `compat` prend des minutes et `watch` ne finit pas : ils sont seulement vus commencer.
 
-Mesuré sur `demandes/cent.txt`, écrit et envoyé avant le premier mot de la liste : la bonne commande est première 89 fois sur 100 au premier essai, 97 après avoir corrigé les mots, et toujours parmi les trois. Dix autres pour `studio kit` et `studio reprise`, écrites avant leurs mots (`nouvelles.txt`) : 10. Sur `demandes/controle.txt`, quarante autres, regardées une fois les mots finis et jamais réglées : 38 et 40. Les deux listes et les mots ont le même auteur : de vraies demandes donneront moins. Ajouter une liste neuve vaut mieux que régler celles-ci.
+Mesuré sur `demandes/cent.txt`, écrit et envoyé avant le premier mot de la liste : la bonne commande est première 89 fois sur 100 au premier essai, 97 après avoir corrigé les mots, et toujours parmi les trois. Dix autres pour `studio kit` et `studio reprise`, écrites avant leurs mots (`nouvelles.txt`) : 10. Trente pour la vague suivante (`suite.txt`), écrites avant leurs mots mais envoyées avec eux : 29 premières, 30 parmi les trois. Sur `demandes/controle.txt`, quarante autres, regardées une fois les mots finis et jamais réglées : 38 et 40. Les deux listes et les mots ont le même auteur : de vraies demandes donneront moins. Ajouter une liste neuve vaut mieux que régler celles-ci.
 
 Un mot que rien ne connaît (« licorne ») propose de le chercher dans le catalogue et dans le jeu.
 
@@ -83,6 +83,7 @@ Octets de la réponse à `tools/list`, tous les programmes construits (`blood` a
 | `--groups sons` | 26 | 13 Ko |
 | `--groups atelier` | 29 | 16 Ko |
 | `--groups roblox` | 22 | 10 Ko |
+| `--groups ensemble` | 21 | 10 Ko |
 
 Un outil d'un groupe fermé répond en disant comment l'ouvrir. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
 
@@ -185,10 +186,11 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 - **Le code d'un jeu n'a aucun droit.** Un test de `tests/` qui demande un fichier ou une fonction C est refusé par le compilateur.
 - **Rien ne sort.** `push`, `pull` et `rollback` rendent un aperçu, `"status":"approval_required"` et la commande. Aucun argument ne donne l'accord. Une exception, sans clé : `roblox_games` demande à Roblox les expériences publiques du compte nommé, et seul ce nom part.
 - **La clé de Roblox reste fermée.** Les programmes lancés ne reçoivent pas `ROBLOX_API_KEY`, ni aucune autre variable que le chemin, le dossier personnel, la langue, le dossier temporaire et l'adresse du faux Roblox des essais. Ils reçoivent `STUDIO_SANS_CLE=1`, qui leur ferme aussi la clé gardée sur cet ordinateur ([`studio/compte`](../compte/README.md)) : `roblox_account` dit qu'elle est là, aucun outil ne la lit, ne l'écrit, ne l'essaie ni ne l'efface.
-- **Un changement se défait.** `edit`, `create` et `remove` demandent la révision lue, refusent un conflit sans rien écraser, et rendent dans `undo` l'appel qui revient en arrière. `change` a `undo` et `redo`.
+- **Un changement se défait.** `edit`, `create` et `remove` demandent la révision lue, refusent un conflit sans rien écraser (`edit` garde ce que d’autres ont écrit ailleurs dans le fichier, et le dit : `merged`), et rendent dans `undo` l'appel qui revient en arrière. `change` a `undo` et `redo`.
+- **Une session est prévenue.** Quand un fichier qu'elle a lu avec `read` a été changé par un autre, la réponse suivante le dit une fois : `changed_since_read`. Les outils du groupe `ensemble` disent qui est là (`people`), réservent (`hold`, `release`), donnent les nouvelles (`news`) et coupent un travail en parts (`parts`). Faire des copies et les réunir reste à la ligne de commande : `build/studio ensemble copy` et `join`.
 - **Une réponse est courte.** Un objet JSON sur une ligne, qui dit toujours `ok`. Au-delà de 8 Kio, elle est rangée dans `build/mcp/` : la réponse en donne le début, et dans `next` l'appel de `read` qui ouvre la suite. Une session en lecture seule reçoit jusqu'à 16 Kio, puis le début et comment demander moins.
 - **La sortie standard n'a que le protocole.** Le reste va sur la sortie d'erreur.
-- **Un outil à la fois**, dans l'ordre demandé. Pendant ce temps, `ping`, la liste et l'annulation répondent tout de suite. Avec un `progressToken`, une nouvelle par seconde. Deux sessions ne changent pas le même jeu en même temps : chaque dossier nommé par un outil qui écrit est tenu, celui qui reçoit comme celui qui donne.
+- **Un outil à la fois**, dans l'ordre demandé. Pendant ce temps, `ping`, la liste et l'annulation répondent tout de suite. Avec un `progressToken`, une nouvelle par seconde. Un outil qui récrit tout un jeu (`game`, `theme`, `world`…) le tient, et les autres attendent leur tour, vingt secondes au plus. Un changement d’un endroit (`change`, `undo`, `redo`, `edit`) n’attend que ceux-là : ni une partie, ni un `build`, ni un autre changement ne le refuse.
 - **Un arrêt** du serveur (SIGTERM, SIGINT, SIGHUP) arrête aussi ses programmes. Quand l'entrée se ferme, ce qui était demandé finit d'abord.
 
 ## L'ancien serveur Node, outil par outil

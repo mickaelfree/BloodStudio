@@ -11,6 +11,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
 | `console` | essayer vite, sans jouer jusque-là : `argent 5000`, `aller Volcan`, `boss Roi`, `vague 10`, `zone toutes` ; F2, les deux sticks ou trois doigts tenus ; un panneau change les réglages des kits pendant le jeu et les écrit pour `studio change` ; seulement pour les responsables de `code/server/ConsoleResponsables.blood` et dans Roblox Studio, les autres ne reçoivent rien ; `Console.add` ou un module `NOMOrdres` en ajoute ; dans une partie : `console Ana vague 10` |
+| `enligne` | changer un prix ou un nombre en ligne sans republier, et comparer deux valeurs entre deux moitiés des joueurs : une liste courte dans `EnligneSettings`, des bornes, et la valeur du fichier quand Roblox se tait ou dit n'importe quoi ; une hausse se lit dix secondes avant de se payer ; `studio enligne MonJeu` les montre et les change |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
 | `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |
@@ -38,6 +39,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `tir` | un jeu de tir dans une arène : cinq armes, première ou troisième personne, chacun pour soi, deux équipes ou une zone à tenir, adversaires quand on est seul ; blocs `Tir_Depart`, `Tir_Zone`, `Tir_Repere`, `Tir_Entree` |
 | `arbre` | un arbre d'améliorations pour une longue progression : branches, liens, niveaux, choix qui se ferment l'un l'autre ; trois arbres prêts (`recolte`, `combat`, `course`) ; `Arbre.add(nom, fonction)` pour un effet à soi |
 | `cinematique` | des scènes pour un seul joueur : le boss des vagues arrive, la première visite commence (blocs `Vue_1`, `Vue_2`) ; caméra toujours rendue, joueur protégé, les autres jouent ; `zones` s'en sert |
+| `camera` | des vues décrites au lieu d'être programmées : épaule, première personne, de haut, de côté, rail, fixe, groupe ; un bloc `Vue_NOM` ou une zone les donne, la plus prioritaire gagne ; passages doux, murs évités, une seule secousse, toujours rendue au joueur |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
 | `tycoon` | un terrain par joueur, à un ou plusieurs étages : boutons, machines qui rapportent et qu'un script peut arrêter, tapis, caisses à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
@@ -53,6 +55,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre ; celles de `Given` commencent quand un personnage les donne |
 | `dialogue` | des personnages qui parlent, en bulle ou en bandeau : choix, conditions, cadeaux et quêtes décidés par le serveur ; un bloc `Parler_NOM` ouvre `dialogues/NOM.dialogue`, écrit comme une pièce de théâtre et contrôlé par `studio dialogue` |
+| `chemins` | où marcher, calculé d'avance par `studio chemins` et lu sans rien chercher : murs, étages, sauts, chutes, échelles, portes qui s'ouvrent ; des troupes qui s'évitent et passent une porte étroite chacune à son tour ; `ennemis` s'en sert seul |
 | `comportement` | des personnages qui se conduisent d'après quelques lignes : garder, suivre, fuir, patrouiller, se cacher, appeler, porter, travailler ; un bloc `Conduite_NOM` est la place de l'un d'eux, `Lieu_NOM` un endroit ; `studio comportement JEU PARTIE --at 12.5` dit pourquoi il fait ce qu'il fait |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le jeu : calme, ennemi proche, combat, boss, victoire, endroit, nuit ; elle change sur le temps fort avec les morceaux de `studio sons musique`, sinon avec un fondu ; un réglage de volume ; muette et sans écran tant que les numéros sont vides |
@@ -81,6 +84,42 @@ pub fn main() {
 }
 ```
 
+## Brancher un kit sans le modifier
+
+Un fichier de kit changé à la main ne reçoit plus ses corrections. Ce que le jeu veut en plus s'écrit dans un script à lui, dans `code/server/`, qui demande au module du kit. Les mêmes mots partout, quatre formes :
+
+| Forme | La question | Ce que donne la fonction du jeu |
+| --- | --- | --- |
+| `Kit.on_MOT(f)` | c'est arrivé | rien : sa réponse n'est pas lue. Lancée à part, elle peut attendre et se tromper sans gêner le kit ni les autres |
+| `Kit.add_rule(f)` | a-t-il le droit ? | `true` : oui ; `false` : non ; un texte : non, et le joueur le lit. Un seul refus suffit |
+| `Kit.add_gain(f)`, `add_power`, `add_bonus` | combien ? | un nombre qui multiplie ; tous se multiplient |
+| `Kit.before_MOT(f)` | ça va commencer | rien : elle change la table reçue, pour cette fois seulement. Le kit contrôle ensuite chaque valeur |
+
+```blood
+//! luau
+namespace crypte
+
+pub fn main() {
+    let Server = game.GetService("ServerScriptService")
+    let Donjon = require(Server.Donjon)
+    Donjon.add_rule({ player, level => return if level != "Hard" || Donjon.wins(player, "Easy") > 0 { true } else { "Beat Easy first" } })
+    Donjon.before_start({ plan => if plan.Level == "Hard" { plan.Boss = "Crabe" } })
+    Donjon.on_chest({ player, room, gained => print("${player.Name} opens the chest of room ${room}") })
+}
+```
+
+Pour qui écrit un kit :
+
+- **Ordre des valeurs** : le joueur d'abord s'il y en a un, puis de quoi il s'agit (le modèle, son `Id`), puis les nombres. Un appel par joueur, jamais une liste. Une valeur de plus se met à la fin : les scripts déjà écrits marchent encore.
+- **Qui refuse** : `add_rule` seulement, et toujours sur le serveur. Il est demandé avant de prendre de l'argent ou une place, puis encore au moment où cela se fait. `on_` arrive trop tard pour refuser.
+- **Une règle qui se trompe refuse**, avec un avertissement : une porte payante ne s'ouvre pas par erreur. Un `before_` ou un `add_gain` qui se trompe ne change rien. Aucun des trois ne doit attendre.
+- **Pas de fonction à remplacer** (`Kit.allow = …`) : le deuxième script effacerait le premier.
+- **Dire ce qui est à qui** : un objet que le kit crée porte un nom à lui, compté chez lui (`Donjon1_Garde2`) ; une partie de `play/` ne vise que ces noms-là. Compter sur `Slime3` casse dans un jeu qui a déjà ses slimes.
+- **Un autre écran** : `Screen: false` dans les réglages retire celui du kit ; ce qu'il montrait reste lisible dans les attributs du joueur ou du modèle, nommés dans sa page.
+- Chaque fonction a sa ligne dans l'entête du module, et une épreuve dans `kits/tests` qui s'en sert comme un jeu.
+
+Faits ainsi : `donjon`, `boss`, `vehicule`. Dans les kits plus anciens, `add_rule` d'`ennemis` ne connaît que `true` et `false`, sans texte : répondre toujours l'un des deux.
+
 ## Limites
 
 - `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin`, `pets`, `recolte`, `heros`, `evenements` et `rebirth` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
@@ -106,6 +145,7 @@ pub fn main() {
 - `echange` ne marche que si la sauvegarde des deux joueurs est chargée : dans Roblox Studio, autoriser l'accès aux DataStore. Il échange la première monnaie seulement. Il écrit directement dans la partie `Pets` de la sauvegarde : si `Pets.List` change de forme, changer aussi `Echange.blood`.
 - `tutoriel` ne se montre pas à un joueur dont la sauvegarde n'est pas chargée.
 - `maps/Evenements.scene` est un exemple, à remplacer.
+- `enligne` : suit en cours de partie ce qu'un kit lit au moment de servir (les prix). Ce qu'un kit a copié au départ ne change qu'au prochain serveur. Un écran se réécrit s'il utilise `Nombres.on_language`, avec le `monnaie` d'aujourd'hui. Deux prix à la fois : seulement dans `boutique` ; ailleurs, un script lit `Enligne.value(joueur, "prix_bottes")`. Le kit ne se sert pas des essais de Roblox (Experiments) : il partage lui-même les joueurs.
 - `mesures` n'envoie rien depuis Roblox Studio : il écrit dans la sortie ce qui partirait. Retirer de `Steps` les étapes que le jeu n'a pas avant la première publication, puis ne plus changer l'ordre. Un joueur venu avant l'ajout du kit n'est pas compté comme nouveau.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
 
@@ -119,6 +159,7 @@ Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'e
 | `armes` | -22.5..-4.5, 15.5..18.5 |
 | `boss` | -24..-19, 20..114 ; -66..6, 114..166 |
 | `butin` | -27.5..-23.5, 14.5..17.5 |
+| `camera` | 150..206, -30..40 |
 | `classement` | -20.5..-8.5, -19.5..-12.5 |
 | `clients` | 26..32, 20..54 ; 27..71, 54..96 |
 | `collection` | -30..-28, 16..18 ; 28..30, 16..18 ; 28..30, -18..-16 |
