@@ -47,7 +47,7 @@ Statut : **migration partielle**. Dans le monde vide, chaque ligne s'arrête ave
 | `film` | pango, cairo, EGL | les lettres et la carte graphique en Blood |
 | `texture` | EGL et epoxy, même sans carte graphique | ne charger la carte que si on la demande, comme `vfx` |
 | `test` | `blood` et `clang` | le compilateur n'est pas dans l'archive |
-| `sync`, `share`, pour un jeu dans Git | `git` | à écrire |
+| `sync`, `share`, pour un jeu dans Git | rien : `bloodstudio-git` prend la place de `git` quand il manque ; `ssh` et les mots de passe gardés par git non couverts | fait |
 | `pull`, `push`, `versions`, `rollback`, `stats` | `curl`, et `sh` pour envoyer | `STUDIO_HTTPS=…/build/bloodstudio-https`, client en Blood jeune et non audité : au propriétaire de choisir. `stats` ne le connaît pas encore. |
 | `compat`, `proof` | les sources du dépôt | restent dans le dépôt |
 

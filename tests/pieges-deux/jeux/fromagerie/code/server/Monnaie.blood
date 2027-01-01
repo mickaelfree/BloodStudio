@@ -1,0 +1,248 @@
+//! luau
+// Kit monnaie: the money of each player. Only the server changes it.
+//
+//   let Monnaie = require(game.GetService("ServerScriptService").Monnaie)
+//   Monnaie.earn(player, 10)      with the bonuses of the player (pets, passes)
+//   Monnaie.give(player, 10)      exactly 10
+//   if Monnaie.take(player, 30) { … }     false: not enough, nothing is taken
+//   Monnaie.give(player, 10, (), true)     moved, not won: a trade, a new start
+//   Monnaie.on_gain({ player, more, name => … })     after each money that was won
+//   Monnaie.add_bonus({ player => return 2 })     multiplies what `earn` gives
+//
+// Each function takes the name of another money after the amount: Monnaie.give(player, 1, "Gems").
+// Bonuses are for the first money only. The amounts are also the attributes
+// "Money" and "Money_Gems" of the player, for the screens.
+namespace monnaie
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let Settings = require(game.GetService("ReplicatedStorage").MonnaieSettings)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Monnaie = Table {}
+    let bonuses = Table {}
+    let gains = Table {}
+    // Player → the part of a coin that is still owed: 10 % of 5 counts in the end.
+    let rests = Table {}
+    // Player → its lines in the score list, by name of the money.
+    let lines = Table {}
+    // Name → where it is saved ("" for the first money) and its attribute.
+    let moneys = Table.of([(Settings.Name, Table { save: "", attribute: "Money", start: Settings.Start })])
+    let names = [Settings.Name]
+    // What a new player has of the other moneys.
+    let others = Table {}
+
+    for (_, other) in Settings.Others || Table {} {
+        if typeof(other.Name) != "string" || !string.match(other.Name, "^[%w_]+$") || luau.len(other.Name) > 40 {
+            warn("MonnaieSettings: the Name of another money needs letters, digits and _ only")
+        } else if moneys[other.Name] {
+            warn("MonnaieSettings: two moneys have the name ${other.Name}")
+        } else if !Demandes.whole(other.Start || 0, 0, Settings.Most) {
+            warn("MonnaieSettings: the Start of ${other.Name} must be a whole number")
+        } else {
+            moneys[other.Name] = Table { save: other.Name, attribute: "Money_${other.Name}", start: other.Start || 0 }
+            table.insert(names, other.Name)
+            others[other.Name] = other.Start || 0
+        }
+    }
+
+    Sauvegarde.add("Money", Table { Amount: Settings.Start })
+    Sauvegarde.add("Moneys", others)
+    Sauvegarde.add("MoneyFirst", Table {})
+
+    // The name of the first money is kept apart: when another money becomes the
+    // first one, each keeps its amount.
+    fn first(player) {
+        let saved = Sauvegarde.get(player, "Money")
+        let known = Sauvegarde.get(player, "MoneyFirst")
+        if !saved || !known || known.Name == Settings.Name { return saved }
+        let all = Sauvegarde.get(player, "Moneys")
+        let here = all[Settings.Name]
+        if known.Name && (moneys[known.Name] || here != ()) {
+            all[known.Name] = saved.Amount
+            saved.Amount = if here == () { Settings.Start } else { here }
+            all[Settings.Name] = ()
+        }
+        known.Name = Settings.Name
+        return saved
+    }
+
+    // The saved table and the key of this money, or nil while the data is not here.
+    fn purse(player, name) {
+        let money = moneys[name || Settings.Name]
+        if !money { return () }
+        let main = first(player)
+        if money.save == "" { return (main, "Amount") }
+        let saved = Sauvegarde.get(player, "Moneys")
+        // A money added to the game after the first visit of this player.
+        if saved && saved[money.save] == () { saved[money.save] = money.start }
+        return (saved, money.save)
+    }
+
+    fn show(player, amount, name) {
+        player.SetAttribute(moneys[name || Settings.Name].attribute, amount)
+        let line = lines[player] && lines[player][name || Settings.Name]
+        if line { line.Value = amount }
+    }
+
+    // Is it the name of a money of this game? Nothing means the first one.
+    fn Monnaie.known(name) {
+        return name == () || moneys[name] != ()
+    }
+
+    // Nil while the data is not here.
+    fn Monnaie.amount(player, name) {
+        let (saved, key) = purse(player, name)
+        return saved && saved[key]
+    }
+
+    // What does not fit under Most is lost, and the rest is given. `moved`: the
+    // player had it before, or someone else did; nobody won it.
+    fn Monnaie.give(player, amount, name, moved) {
+        let (saved, key) = purse(player, name)
+        let count = Demandes.whole(amount, 0, math.huge)
+        if !saved || !count { return false }
+        let before = saved[key]
+        saved[key] = math.min(before + count, Settings.Most)
+        show(player, saved[key], name)
+        let more = saved[key] - before
+        if !moved && more > 0 {
+            for (_, f) in gains { task.spawn(f, player, more, name || Settings.Name) }
+        }
+        return true
+    }
+
+    // What was really added: a full purse wins nothing.
+    fn Monnaie.on_gain(f) {
+        table.insert(gains, f)
+    }
+
+    fn Monnaie.take(player, amount, name) {
+        let (saved, key) = purse(player, name)
+        let count = Demandes.whole(amount, 0, Settings.Most)
+        if !saved || !count || saved[key] < count { return false }
+        saved[key] -= count
+        show(player, saved[key], name)
+        return true
+    }
+
+    fn Monnaie.bonus(player) {
+        let total = 1
+        for (_, f) in bonuses { total *= f(player) }
+        return total
+    }
+
+    fn Monnaie.add_bonus(f) {
+        table.insert(bonuses, f)
+    }
+
+    fn Monnaie.earn(player, amount, name) {
+        if name != () && name != Settings.Name { return Monnaie.give(player, amount, name) }
+        let exact = amount * Monnaie.bonus(player) + (rests[player] || 0)
+        // 0.1 ten times is a little less than 1.
+        let count = math.floor(exact + 0.000001)
+        if !Monnaie.give(player, count) { return false }
+        rests[player] = math.max(exact - count, 0)
+        return true
+    }
+
+    // Puts the lines in this folder, unless the game has the same name there.
+    fn attach(mine, folder) {
+        for (_, name) in names {
+            if folder.FindFirstChild(name) {
+                warn("Monnaie: the score ${name} already exists. Choose another Name in MonnaieSettings.")
+                mine[name].Parent = ()
+            } else {
+                mine[name].Parent = folder
+            }
+        }
+    }
+
+    fn score(player) {
+        let mine = Table {}
+        for (_, name) in names {
+            let line = Instance.new("IntValue")
+            line.Name = name
+            line.Value = Monnaie.amount(player, name) || 0
+            mine[name] = line
+        }
+        lines[player] = mine
+        // A game with its own scores makes the folder: join it, at any time.
+        for _ in 1..=20 {
+            if player.FindFirstChild("leaderstats") { break }
+            task.wait(0.1)
+        }
+        if player.Parent == () { return }
+        let folder = player.FindFirstChild("leaderstats")
+        let own = ()
+        if !folder {
+            own = Instance.new("Folder")
+            own.Name = "leaderstats"
+            own.Parent = player
+            folder = own
+        }
+        attach(mine, folder)
+        player.ChildAdded.Connect({ child =>
+            // A script may give the name just after the parent.
+            task.wait()
+            if child.Name != "leaderstats" || child == own || child.Parent != player { return }
+            attach(mine, child)
+            if own {
+                own.Destroy()
+                own = ()
+            }
+        })
+    }
+
+    fn salary(player) {
+        while player.Parent {
+            task.wait(Settings.EverySeconds)
+            Monnaie.earn(player, Settings.EveryAmount)
+        }
+    }
+
+    // The kit zones: nothing in a zone that is closed for the player. Read when it
+    // is needed, for that kit needs this one.
+    fn allowed(player, part) {
+        let zones = script.Parent.FindFirstChild("Zones")
+        if !zones || !zones.IsA("ModuleScript") { return true }
+        let Zones = require(zones)
+        return Zones.allows(player, part)
+    }
+
+    fn pickup(part) {
+        let gain = Settings.Pickups[part.Name]
+        if !gain || !part.IsA("BasePart") { return }
+        let free = true
+        part.Touched.Connect({ hit =>
+            let player = Players.GetPlayerFromCharacter(hit.Parent)
+            if !free || !player { return }
+            // A client can claim a touch from anywhere: look where it stands.
+            let far = (hit.Position - part.Position).Magnitude - part.Size.Magnitude / 2
+            // Written so that a place that is not a number is refused.
+            if !(far <= 12) || !allowed(player, part) || !Monnaie.earn(player, gain) { return }
+            free = false
+            let before = part.Transparency
+            part.Transparency = 1
+            task.wait(Settings.PickupSeconds)
+            part.Transparency = before
+            free = true
+        })
+    }
+
+    Sauvegarde.on_ready({ player =>
+        for (_, name) in names { show(player, Monnaie.amount(player, name) || 0, name) }
+        if Settings.EveryAmount > 0 { task.spawn(salary, player) }
+        score(player)
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        lines[player] = ()
+        rests[player] = ()
+    })
+    if next(Settings.Pickups) != () {
+        workspace.DescendantAdded.Connect(pickup)
+        for (_, part) in workspace.GetDescendants() { task.spawn(pickup, part) }
+    }
+    return Monnaie
+}

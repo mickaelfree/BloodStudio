@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A game being played by the person at the window. The game itself runs in
+// another program (docs/PLAY.md); this keeps the world that is seen, moves the
+// player in it and says what the person does. Nothing here touches the files of
+// the game, nor the scene being edited.
+namespace desk
+
+// Numbers above those of any file: parts made by scripts, then the body.
+priv const MADE: i32 = 1000000000
+priv const BODY: i32 = 2000000000
+const ME: str = "Joueur"
+priv const STEP: f32 = 0.05
+
+/// Where a play is: nothing, asked, its program being made, its scripts starting, played.
+@derive(Copy, Eq)
+pub enum Phase { Off, Asked, Making, Starting, On }
+
+/// A line of the console of the game.
+pub struct Heard { level: str, text: str }
+
+pub struct Live {
+    phase: Phase, paused: bool,
+    world: render.World, motion: render.Motion,
+    // The parts of the file, by the numbers that the game gives them, and a hidden one of each form.
+    parts: Vec<i32>, forms: Vec<i32>, told: Set<u64>, begun: bool,
+    solids: Vec<Solid>, slots: Map<u64, u64>, belts: Map<u64, Belt>, touching: Vec<u64>,
+    // Parts of the body that hold a screen, from its middle.
+    limbs: Vec<(i32, render.V3, render.V3)>,
+    // Highlights that name the whole body.
+    marks: Map<str, str>,
+    me: Walker, gait: Gait,
+    yaw: f32, pitch: f32, far: f32,
+    gui: panels.PlayGui, boards: Boards,
+    // Keys that are down, by their sign.
+    down: Set<u32>,
+    // The round stick of the screen, for a finger: where it leads, and the button to jump.
+    pad: bool, stick: (f32, f32), leap: bool,
+    // A short tap on Space, up again before the next moment, still jumps.
+    hop: bool,
+    // Orders that wait for the next step, and what must be written to the game now.
+    orders: str, send: str, waiting: bool,
+    elapsed: f32, seconds: f32, w: i32, h: i32,
+    mouse: (i32, i32, u64), mouse_told: (i32, i32, u64),
+    // What the scripts said, how many went wrong, and the last of these.
+    heard: Vec<Heard>, errors: u64, alarm: str,
+    // The Luau of each script, by its name.
+    luau: Map<str, Vec<str>>,
+    // The world changed for the picture: another one, or some parts moved.
+    fresh: bool, stirred: bool,
+    // Something else than the body moved: the light around may be another one.
+    shifted: bool,
+}
+
+pub fn Live.new() -> Live {
+    Live {
+        phase: .Off, paused: false, world: render.World.new(), motion: render.Motion.new(), parts: [], forms: [], told: Set.new<u64>(), begun: false,
+        solids: [], slots: Map.new<u64, u64>(), belts: Map.new<u64, Belt>(), touching: [], limbs: [], marks: Map.new<str, str>(),
+        me: Walker { at: render.v3(0.0, 0.0, 0.0) }, gait: Gait.rest(), yaw: 0.0, pitch: -18.0, far: 16.0,
+        gui: panels.PlayGui.new(), boards: Boards.new(), down: Set.new<u32>(), pad: false, stick: (0.0, 0.0), leap: false, hop: false,
+        orders: "", send: "", waiting: false, elapsed: 0.0, seconds: 0.0, w: 0, h: 0, mouse: (-1, -1, 0), mouse_told: (-1, -1, 0),
+        heard: [], errors: 0, alarm: "", luau: Map.new<str, Vec<str>>(), fresh: true, stirred: false, shifted: false,
+    }
+}
+
+pub fn Live.on(l: Live) -> bool { l.phase != .Off }
+
+// The same classes, in the same order, as the parts of studio/forge/media.blood.
+priv fn is_part(class: str) -> bool {
+    class is "Part" | "SpawnLocation" | "MeshPart" | "WedgePart" | "CornerWedgePart" | "TrussPart" | "Seat" | "VehicleSeat" | "UnionOperation" | "PartOperation"
+}
+
+/// The place of the play becomes the world that is seen. The models that scripts
+/// copy are there too, hidden.
+fn Live.enter(mut l: Live, mut place: rbxl.Place, move shelf: render.Shelf, move stored: render.Shelf) fails { rbxl.Bad } {
+    for id in place.all() {
+        if is_part(place.class_name(id)) { l.parts.push(id) }
+        if place.bytes(id, "Source") is .Some(text) {
+            let name = place.get(id, "Name") ?? place.class_name(id)
+            let all = l.luau.lookup(name) ?? Vec.new<str>()
+            all.push(std.text.from_utf8_lossy(text))
+            l.luau.insert(name, all)
+        }
+    }
+    for k in 0u64..5 {
+        let id = place.add("Part", "Form", -1)?
+        place.set(id, "Shape", "Enum", "$k")?
+        l.forms.push(id)
+    }
+    l.world = render.read_world(place, move shelf)
+    let _ = l.world.store(place, move stored)
+    // The game says its own screens, highlights, effects and lamps, when they come.
+    l.world.screens.clear()
+    l.world.effects = render.Effects.new()
+    l.world.lamps.clear()
+    l.world.marks.clear()
+    l.fresh = true
+}
+
+priv fn cell(w: Vec<str>, i: u64) -> f32 { if i >= w.len() { 0.0 } else { let v = std.num.parse_f64(w[i]) ?? 0.0; if std.f64.is_finite(v) { v.to_f32() } else { 0.0 } } }
+priv fn whole(w: Vec<str>, i: u64) -> u64 { if i >= w.len() { 0 } else { std.num.parse_u64(w[i]) ?? 0 } }
+priv fn cells(w: Vec<str>, i: u64) -> render.V3 { render.v3(cell(w, i), cell(w, i + 1), cell(w, i + 2)) }
+
+/// A text of the game as it is written in one field.
+fn plain_text(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    text.replace("\\\\", "\u{1}").replace("\\n", "\n").replace("\\t", "\t").replace("\u{1}", "\\")
+}
+
+fn Live.id_of(l: Live, played: u64) -> i32 {
+    if played >= 1 && played <= l.parts.len() { l.parts[played - 1] } else { MADE + (played % 900000000).to_i32() }
+}
+
+priv fn Live.put(mut l: Live, move s: Solid) {
+    if l.slots.lookup(s.id) is .Some(k) { l.solids[k] = move s; return }
+    l.slots.insert(s.id, l.solids.len())
+    l.solids.push(move s)
+}
+
+priv fn Live.take_away(mut l: Live, id: u64) {
+    let .Some(k) = l.slots.lookup(id) else { return }
+    let last = l.solids.len() - 1
+    if k != last { l.solids[k] = l.solids[last].clone(); l.slots.insert(l.solids[k].id, k) }
+    l.solids.truncate(last)
+    let _ = l.slots.remove(id)
+}
+
+/// One answer of the game: what changed since the last one.
+pub fn Live.take(mut l: Live, lines: Vec<str>) {
+    l.waiting = false
+    for line in lines { l.hear(line) }
+    if !l.begun {
+        l.begun = true
+        l.phase = .On
+        // What the game did not say when it started was taken away by its scripts.
+        // An invisible part is not said either, and may carry a picture.
+        for k in 0..l.parts.len() {
+            if l.told.contains(k + 1) { continue }
+            if l.world.parts.lookup(l.parts[k]) is .Some(p) { if p.clear < 1.0 { l.world.drop(l.parts[k]) } }
+        }
+        l.fresh = true
+    }
+    l.dress()
+}
+
+priv fn Live.hear(mut l: Live, line: str) {
+    if l.gui.apply(line) { return }
+    let w = line.split("\t")
+    if w.len() < 2 { return }
+    match w[0] {
+        "log" => { if w.len() > 2 { l.heard.push(Heard { level: w[1].clone(), text: plain_text(w[2]) }); if l.heard.len() > 400 { l.heard = l.heard[100..l.heard.len()].to_vec() }; if w[1] == "error" { l.errors += 1; l.alarm = plain_text(w[2]) } } },
+        "at" => if plain_text(w[1]) == ME {
+            // The game speaks of the HumanoidRootPart, one stud above the middle of this body.
+            let first = !l.me.ready
+            l.me.at = cells(w, 2).plus(render.v3(0.0, -1.0, 0.0))
+            l.me.ready = true
+            l.me.fall = 0.0
+            l.me.grounded = false
+            if first { l.gait = Gait.rest() }
+        },
+        "walk" => if plain_text(w[1]) == ME { l.me.walk = cell(w, 2); l.me.jump = cell(w, 3); l.me.free = cell(w, 4) != 0.0 },
+        "part" => {
+            if w.len() < 16 { return }
+            let n = whole(w, 1)
+            if !l.begun { let _ = l.told.insert(n) }
+            let id = l.id_of(n)
+            if !l.world.follow(renamed(w, id)) { return }
+            if l.world.parts.lookup(id) is .Some(p) { l.put(Solid.new(n, p.at, p.turn, p.size, cell(w, 13) != 0.0, cell(w, 12))) }
+            if w.len() >= 22 { l.belts.insert(n, Belt { push: cells(w, 16), spin: cells(w, 19) }) } else { let _ = l.belts.remove(n) }
+            l.shifted = true
+        },
+        "gone" => { let n = whole(w, 1); let _ = l.world.follow("gone\t${l.id_of(n)}"); l.take_away(n); let _ = l.belts.remove(n); l.shifted = true },
+        "copy" => if w.len() > 2 { let _ = l.world.duplicate_form(l.id_of(whole(w, 1)), l.id_of(whole(w, 2))); l.fresh = true },
+        "form" => if w.len() > 2 && whole(w, 2) < l.forms.len() { let _ = l.world.duplicate_form(l.forms[whole(w, 2)], l.id_of(whole(w, 1))); l.fresh = true },
+        "limb" => if w.len() >= 9 && plain_text(w[2]) == ME {
+            // From the HumanoidRootPart, as for `at`.
+            l.limbs.push((l.id_of(whole(w, 1)), cells(w, 3).plus(render.v3(0.0, 1.0, 0.0)), cells(w, 6)))
+        },
+        "unlimb" => { let id = l.id_of(whole(w, 1)); l.limbs.retain { limb => limb.0 != id }; l.world.drop(id) },
+        "board" | "unboard" | "bsize" | "bgui" | "bgone" => { let host = if w[0] == "board" { l.id_of(whole(w, 2)) } else { 0 }; l.boards.change(mut l.world, host, w) },
+        "mark" | "unmark" | "look" | "emit" | "clear" | "forward" | "offset" | "fx" => {
+            // A highlight, a material and an effect name parts: by the numbers of this world.
+            let out = Vec.new<str>()
+            for i in 0..w.len() {
+                if w[0] == "mark" && i >= 11 && w[i].starts_with("@") { if plain_text(w[i][1..w[i].len()].clone()) == ME { for k in 0..PIECES.to_i32() { out.push("${BODY + k}") } } }
+                else if w[0] == "fx" && (w[i].starts_with("Part0=") || w[i].starts_with("Part1=")) { out.push("${w[i][0..6]}${l.id_of(std.num.parse_u64(w[i][6..w[i].len()]) ?? 0)}") }
+                else if i == 1 || w[0] == "mark" && i >= 11 || w[0] == "fx" && i == 3 && w[i] != "-1" { out.push("${l.id_of(whole(w, i))}") }
+                else { out.push(w[i].clone()) }
+            }
+            // A highlight that is left without any part marks nothing.
+            let _ = l.world.follow(if w[0] == "mark" && out.len() < 12 { "unmark\t${out[1]}" } else { std.text.join(out, "\t") })
+            l.stirred = true
+        },
+        _ => {},
+    }
+}
+
+priv fn renamed(w: Vec<str>, id: i32) -> str {
+    let out = w.clone()
+    out[1] = "$id"
+    std.text.join(out[0..std.num.min(out.len(), 16)].to_vec(), "\t")
+}
+
+/// The line of this script, from 1, that became this line of Luau. 0: not found.
+fn Live.line_of(l: Live, path: str, source: str, made: u64) -> u64 {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].split(".")[0].clone()
+    for text in l.luau.lookup(name) ?? Vec.new<str>() { let n = line_of(source, text, made); if n > 0 { return n } }
+    0
+}
+
+// ------------------------------------------------------------------ the camera
+
+pub fn Live.lens(l: Live) -> render.Lens {
+    let lens = render.Lens.new(l.me.at.plus(render.v3(0.0, 2.2, 0.0)), l.yaw, l.pitch)
+    let back = lens.forward().scaled(-1.0)
+    // In front of the walls behind the player, as in Roblox: what can be walked
+    // through or seen through does not stop it.
+    let far = l.far
+    for s in l.solids {
+        if !s.solid || s.clear >= 0.25 { continue }
+        let d = s.at.minus(lens.eye)
+        let r = s.radius + far
+        if d.dot(d) > r * r { continue }
+        let (from, _) = s.crossed(lens.eye, back)
+        if from > 0.0 && from - 0.4 < far { far = (from - 0.4).max(0.5) }
+    }
+    lens.eye = lens.eye.plus(back.scaled(far))
+    lens
+}
+
+/// The way to a point of the scene, of this size. Its part along the view is 1.
+fn way_to(lens: render.Lens, w: i32, h: i32, x: f32, y: f32) -> render.V3 {
+    let k = lens.half() * 2.0 / h.to_f32().max(1.0)
+    lens.forward().plus(lens.right().scaled((x - w.to_f32() * 0.5) * k)).plus(lens.up().scaled((h.to_f32() * 0.5 - y) * k))
+}
+
+/// The part under a point of the scene, and how far. 0 for the sky.
+fn Live.pick(l: Live, x: i32, y: i32) -> (u64, f32) {
+    let lens = l.lens()
+    let ray = way_to(lens, l.w, l.h, x.to_f32() + 0.5, y.to_f32() + 0.5).unit()
+    let (best, nearest): (u64, f32) = (0, 4000.0)
+    for s in l.solids {
+        if s.clear >= 1.0 { continue }
+        let (from, to) = s.crossed(lens.eye, ray)
+        if to > 0.0 && from.max(0.0) < nearest { nearest = from.max(0.0); best = s.id }
+    }
+    (best, nearest)
+}
+
+// The body, and what it carries, where the player stands. Against a wall the eye
+// is inside the body: it is not shown.
+priv fn Live.dress(mut l: Live) {
+    let lens = l.lens()
+    let shown = l.me.ready && lens.eye.minus(l.me.at.plus(render.v3(0.0, 2.2, 0.0))).length() > 3.0
+    let all = l.gait.figure(l.me.at)
+    for k in 0..all.len() {
+        let id = BODY + k.to_i32()
+        if !shown { l.world.drop(id); continue }
+        let p = all[k]
+        let ink = render.v3(((p.ink >> 16) & 255).to_f32() / 255.0, ((p.ink >> 8) & 255).to_f32() / 255.0, (p.ink & 255).to_f32() / 255.0)
+        // The head is an upright cylinder: one of Roblox lies along its first axis.
+        if k == 0 && l.forms.len() > 2 {
+            if l.world.parts.lookup(id).is_none() { let _ = l.world.duplicate_form(l.forms[2], id); l.fresh = true }
+            l.world.put(id, p.at, render.Turn { right: p.turn.up, up: p.turn.right.scaled(-1.0), back: p.turn.back }, render.v3(p.size.y, p.size.x, p.size.z), ink, 0.0)
+        } else { l.world.put(id, p.at, p.turn, p.size, ink, 0.0) }
+    }
+    let turn = render.Turn { right: l.gait.right, up: render.v3(0.0, 1.0, 0.0), back: l.gait.back }
+    for (id, from, size) in l.limbs { l.world.put(id, l.me.at.plus(turn.of(from)), turn, size, render.v3(0.0, 0.0, 0.0), 1.0) }
+    l.stirred = true
+}
+
+// ------------------------------------------------------------------ what the person does
+
+// Letters of a French keyboard and of an English one.
+const K_Z: u32 = 122
+const K_Q: u32 = 113
+const K_S: u32 = 115
+const K_D: u32 = 100
+const K_W: u32 = 119
+const K_A: u32 = 97
+
+/// The name that Roblox gives to a key, or nothing.
+fn key_word(sign: u32) -> str {
+    let n = if sign >= 65 && sign <= 90 { sign + 32 } else { sign }
+    if n >= 97 && n <= 122 { let b = Vec.new<u8>(); b.push((n - 32).to_u8()); return std.text.from_utf8_lossy(b) }
+    match n {
+        48 => "Zero", 49 => "One", 50 => "Two", 51 => "Three", 52 => "Four", 53 => "Five", 54 => "Six", 55 => "Seven", 56 => "Eight", 57 => "Nine",
+        32 => "Space", ENTER => "Return", TAB => "Tab", BACKSPACE => "Backspace", LEFT => "Left", RIGHT => "Right", UP => "Up", DOWN => "Down",
+        0xffe1 => "LeftShift", 0xffe2 => "RightShift", 0xffe3 => "LeftControl", 0xffe4 => "RightControl", _ => "",
+    }
+}
+
+fn Live.press(mut l: Live, sign: u32) {
+    // A key that stays down says it again and again.
+    let low = if sign >= 65 && sign <= 90 { sign + 32 } else { sign }
+    if !l.down.insert(low) || l.paused { return }
+    if low == 32 { l.hop = true }
+    let word = key_word(low)
+    if !word.is_empty() { l.orders.push("key\t$ME\t$word\tdown\n") }
+}
+
+fn Live.lift(mut l: Live, sign: u32) {
+    let low = if sign >= 65 && sign <= 90 { sign + 32 } else { sign }
+    if !l.down.remove(low) { return }
+    let word = key_word(low)
+    if !word.is_empty() { l.orders.push("key\t$ME\t$word\tup\n") }
+}
+
+fn Live.lift_all(mut l: Live) {
+    let all = l.down.items_view().to_vec()
+    for sign in all { l.lift(sign) }
+}
+
+/// The element of a screen under the pointer, over the scene or in the world.
+/// `click`: only what can be clicked. 0: none.
+fn Live.element(mut l: Live, x: i32, y: i32, click: bool) -> u64 {
+    let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+    let over = l.gui.hit(fx, fy)
+    if over != 0 { return over }
+    let any = l.gui.wheel(fx, fy)
+    if !click && any != 0 { return any }
+    let (id, far, top) = l.boards.under(l.world, l.lens(), l.w, l.h, fx, fy, !click)
+    if id != 0 && (top || far < l.pick(x, y).1 + 0.05) { id } else { 0 }
+}
+
+/// A click that did not turn the camera, at a point of the scene.
+fn Live.click(mut l: Live, x: i32, y: i32) {
+    let on = l.element(x, y, true)
+    let id = if on != 0 { on } else { l.pick(x, y).0 }
+    if id != 0 { l.orders.push("click\t$ME\t$id\n") }
+}
+
+fn Live.wheel(mut l: Live, x: i32, y: i32, up: bool) {
+    let id = l.element(x, y, false)
+    if id != 0 { l.orders.push("wheel\t$ME\t$id\t${if up { "1" } else { "-1" }}\n") }
+    else { l.far = (l.far * (if up { 0.88f32 } else { 1.14 })).max(5.0).min(120.0) }
+}
+
+priv fn Live.one(l: Live, a: u32, b: u32) -> f32 { if l.down.contains(a) || l.down.contains(b) { 1.0 } else { 0.0 } }
+
+/// Time goes by: the player walks, and the game is asked for its next step when
+/// its last one was heard. At most a tenth of a second at once.
+pub fn Live.tick(mut l: Live, dt: f32) {
+    if l.phase != .On || l.paused { return }
+    let turn = l.one(LEFT, LEFT) - l.one(RIGHT, RIGHT)
+    l.yaw += turn * 130.0 * dt
+    let lens = render.Lens.new(l.me.at, l.yaw, 0.0)
+    let front = (l.one(K_Z, K_W) + l.one(UP, UP) - l.one(K_S, DOWN) + l.stick.1).max(-1.0).min(1.0)
+    let side = (l.one(K_D, K_D) - l.one(K_Q, K_A) + l.stick.0).max(-1.0).min(1.0)
+    let way = lens.forward().scaled(front).plus(lens.right().scaled(side))
+    // The ground under the feet may carry.
+    l.me.drift_x = 0.0
+    l.me.drift_z = 0.0
+    if l.belts.lookup(l.me.on) is .Some(b) { if l.slots.lookup(l.me.on) is .Some(k) {
+        let d = l.me.at.minus(l.solids[k].at)
+        l.me.drift_x = b.push.x + b.spin.y * d.z - b.spin.z * d.y
+        l.me.drift_z = b.push.z + b.spin.x * d.y - b.spin.y * d.x
+    } }
+    let before = l.me.at
+    l.me.advance(l.solids, dt, way.x, way.z, l.down.contains(32) || l.leap || l.hop)
+    l.hop = false
+    l.gait.advance(before, l.me)
+    l.dress()
+    l.motion.eye = .Some(l.lens().eye)
+    l.motion.step(l.world.effects, dt)
+    l.seconds += dt
+    l.elapsed += dt
+    if !l.waiting && l.elapsed >= STEP { l.ask() }
+}
+
+// Where the player is, what they touch, where the pointer is, then a step.
+fn Live.ask(mut l: Live) {
+    let out = std.mem.replace(mut l.orders, "")
+    out.push(l.boards.look(mut l.world, l.lens(), l.w, l.h))
+    if l.me.ready {
+        if l.me.free { out.push("at\t$ME\t${l.me.at.x}\t${l.me.at.y + 1.0}\t${l.me.at.z}\n") }
+        let now = l.me.contacts(l.solids)
+        for id in l.touching { if !now.contains(id) { out.push("leave\t$ME\t$id\n") } }
+        for id in now { if !l.touching.contains(id) { out.push("touch\t$ME\t$id\n") } }
+        l.touching = move now
+    }
+    let m = l.mouse
+    if m != l.mouse_told {
+        l.mouse_told = m
+        out.push(if m.0 < 0 { "mouse\t$ME\n" } else if m.2 != 0 { "mouse\t$ME\t${m.0}\t${m.1}\t${m.2}\n" } else { "mouse\t$ME\t${m.0}\t${m.1}\n" })
+    }
+    out.push("step\t${l.elapsed.min(0.5)}\n")
+    l.elapsed = 0.0
+    l.send.push(out)
+    l.waiting = true
+}
+
+/// The pointer is there, in the scene.
+fn Live.point(mut l: Live, x: i32, y: i32) {
+    if x < 0 || y < 0 || x >= l.w || y >= l.h { l.mouse = (-1, -1, 0); l.boards.mark(0); return }
+    let (fx, fy) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+    // Only a button of a screen of the world is named: the game finds the others.
+    let id = if l.boards.list.is_empty() || l.gui.wheel(fx, fy) != 0 { 0u64 } else { l.element(x, y, true) }
+    l.mouse = (x, y, id)
+    l.boards.mark(id)
+}
+
+/// The scene has this size now.
+fn Live.fit(mut l: Live, w: i32, h: i32) {
+    if l.w == w && l.h == h || w < 1 || h < 1 { return }
+    l.w = w
+    l.h = h
+    l.orders = "screen\t$w\t$h\n${l.orders}"
+}
+
+// ------------------------------------------------------------------ tests
+
+priv fn small() -> Live {
+    let l = Live.new()
+    l.parts = [70, 90]
+    l.fit(800, 600)
+    l
+}
+
+test "answers build the world, and what was not said is not there" {
+    let l = small()
+    l.world.put(70, render.v3(0.0, 0.0, 0.0), render.Turn.none(), render.v3(4.0, 1.0, 4.0), render.v3(1.0, 1.0, 1.0), 0.0)
+    l.world.put(90, render.v3(9.0, 0.0, 0.0), render.Turn.none(), render.v3(4.0, 1.0, 4.0), render.v3(1.0, 1.0, 1.0), 0.0)
+    l.take(["part\t1\t0\t-0.5\t0\t90\t1\t90\t9\t9\t9\t0\t0\t1\t0\t0", "at\tJoueur\t0\t3\t0", "log\terror\tcode/A.blood:3: a\\nb", "walk\tJoueur\t20\t60\t1"])
+    assert l.phase == .On && !l.waiting && l.me.ready && l.me.at.y == 2.0 && l.me.walk == 20.0
+    assert l.solids.len() == 1 && l.heard[0].text == "code/A.blood:3: a\nb"
+    assert if l.world.parts.lookup(90) is .Some(p) { !p.shown } else { false }
+    l.take(["part\t7\t0\t1\t0\t2\t2\t2\t9\t9\t9\t0\t0\t1\t0\t0"])
+    assert l.solids.len() == 2
+    l.take(["gone\t7"])
+    assert l.solids.len() == 1
+}
+
+test "a key held walks, and the game is told once of the key, the place and what is touched" {
+    let l = small()
+    l.take(["part\t1\t0\t-0.5\t0\t90\t1\t90\t9\t9\t9\t0\t0\t1\t0\t0", "at\tJoueur\t0\t3\t0"])
+    l.press(K_Z)
+    l.press(K_Z)
+    for _ in 0..4 { l.tick(0.016) }
+    assert l.send.starts_with("screen\t800\t600\nkey\tJoueur\tZ\tdown\nat\tJoueur\t") && l.send.contains("touch\tJoueur\t1\n") && l.send.ends_with("\n") && l.waiting
+    assert l.send.split("key\t").len() == 2 && l.orders.is_empty()
+    // The game did not answer: it is not asked again, and the player still walks.
+    let z = l.me.at.z
+    l.send = ""
+    for _ in 0..10 { l.tick(0.016) }
+    assert l.send.is_empty() && l.me.at.z < z - 1.0
+    l.lift(K_Z)
+    l.take([])
+    z = l.me.at.z
+    l.tick(0.016)
+    assert l.me.at.z == z && l.send.starts_with("key\tJoueur\tZ\tup\n") && !l.send.contains("touch")
+}
+
+test "a wall stops the camera, glass does not, and a click finds the nearest part" {
+    let l = small()
+    l.pitch = 0.0
+    l.take(["at\tJoueur\t0\t3\t0", "part\t2\t0\t5\t6\t9\t9\t2\t9\t9\t9\t0\t0\t1\t0\t0"])
+    assert (l.lens().eye.z - 4.6).abs() < 0.01
+    l.take(["part\t2\t0\t5\t6\t9\t9\t2\t9\t9\t9\t0\t0.5\t1\t0\t0", "part\t5\t0\t4\t-20\t9\t9\t2\t9\t9\t9\t0\t0\t0\t0\t0"])
+    assert l.lens().eye.z == 16.0
+    l.take(["gone\t2"])
+    assert l.pick(400, 300).0 == 5 && l.pick(1, 1).0 == 0
+    l.click(400, 300)
+    assert l.orders.ends_with("click\tJoueur\t5\n")
+}
