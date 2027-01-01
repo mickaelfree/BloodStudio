@@ -31,11 +31,10 @@ Limites : la mesure a 64 cases sur le plus long côté ; une ouverture de moins 
 
 ## À brancher
 
-`brancher.patch` contient les appels dans les dossiers que cette tâche ne possède pas. `git apply studio/seams/brancher.patch`, puis supprimer ce fichier et cette partie.
+`brancher.patch` contient les appels dans les dossiers que cette tâche ne possède pas. D'abord, dans `studio/workspace.blood`, écrire `"seams", ` avant `"forge"` : rien ne se vérifie sans cela. Puis `git apply studio/seams/brancher.patch`, et supprimer ce fichier et cette partie.
 
 | Où | Ce que cela fait |
 | --- | --- |
-| `studio/workspace.blood` | le paquet `seams` ; rien ne se vérifie sans lui |
 | `studio/world` | `twin_faces` appelle `seams.twins` : un seul calcul |
 | `studio/theme`, `studio/variant` | `game.apart` quand la carte est refaite |
 | `studio/forge` | `studio build` et `check` donnent `lost`, la liste de ce que les modèles perdent ; le jeu se construit quand même |
