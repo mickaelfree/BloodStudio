@@ -6,6 +6,7 @@ studio chemins JEU --verifie       sortie 2 si la carte du jeu a changé depuis
 studio chemins JEU fiche           écrit chemins.txt : qui marche, portes, dangers
 studio chemins JEU places coffre   les meilleures places : coffre, ennemi ou guet
 studio chemins DOSSIER essai       vingt cartes, et la comparaison à PathfindingService
+studio chemins JEU --avant         refait la carte si elle est vieille, sinon ne dit rien ; `studio make` le fait seul
 studio chemins PLACE.rbxl          regarde une place, sans rien écrire
       --maille 1                   des cellules de 1 stud, pour une très grande carte
 ```
@@ -14,9 +15,9 @@ Le jeu est lancé deux secondes dans une copie : murs cachés, blocs créés par
 
 Ce que la réponse dit : la part du sol atteinte depuis l'arrivée, ce qui n'est **jamais atteint**, et où l'on tombe **sans retour**. L'image, vue de dessus : bleu près de l'arrivée, jaune loin, rouge jamais atteint, orange sans retour, violet une porte, rayé un danger, traits blancs les sauts, bleus les chutes, verts les échelles. Un étage en dessous a la sienne. Elle dit aussi la part du sol qui est sous l'eau, et les portes au-delà de 60, prises pour des murs.
 
-Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a faits (`Wall_NOM`). Une porte ouverte quand le jeu commence reste une porte.
+Portes : les blocs `Porte_…`. Dans un jeu plus ancien, `Wall_NOM` en est une aussi quand `barriere NOM` est dans `monde.world`, ou quand NOM est une zone de `ZonesSettings` ; un autre `Wall_` est un mur. Une porte ouverte quand le jeu commence reste une porte.
 
-`chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1, puis 2 tout seul quand la carte est trop grande et que rien n'est écrit), `carreau` (côté du plus grand polygone).
+`chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1, puis 2, puis 4 tout seul quand la carte est trop grande et que rien n'est écrit ; un grand terrain lisse, fait de cubes de 4 studs, commence à 2 ou à 4), `carreau` (côté du plus grand polygone).
 
 ## Comment
 
@@ -37,6 +38,18 @@ Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a fa
 | la même en vallée | 2 231 | 953 Ko | 5,8 s, 139 Mo |
 | plaine de 480 studs | 2 764 | 1 418 Ko | 6,6 s, 169 Mo |
 | grotte de 400 studs, cellules de 1 stud | 2 854 | 1 156 Ko | 11 s, 189 Mo |
+
+| `studio terrain` (le fichier seul) | polygones | taille | temps |
+| --- | --- | --- | --- |
+| île de 1 024 studs, cellules de 4 studs | 1 858 | 1 214 Ko | 14 s, 209 Mo |
+| vallée de 1 024 studs, cellules de 4 studs | 3 187 | 1 976 Ko | 27 s, 389 Mo |
+| plaine de 2 048 studs, cellules de 4 studs | 834 | 717 Ko | 1,9 s, 429 Mo |
+| montagnes de 2 048 studs | 10 165 | refusée | 2,2 s, 748 Mo |
+| montagnes de 4 096 studs | – | refusée avant tout calcul | 0,3 s, 70 Mo |
+
+## Une carte trop vieille
+
+`studio make` compare les fichiers du jeu (et cette commande) à ceux de la dernière fois, gardés dans `build/chemins/sources`. Rien n'a changé : rien n'est lancé. Sinon la carte est refaite, et c'est dit à côté de la réponse. Un jeu sans carte n'en reçoit pas. Si la carte ne peut pas être refaite, l'ancienne reste et la raison est dite. Un kit plus vieux que la carte est nommé, avec la commande qui le met à jour ; le kit, lui, ne lit jamais une carte d'une autre écriture.
 
 ## Recast et Detour, ligne par ligne
 
@@ -62,11 +75,13 @@ Lus à `b4acaf06` (zlib) ; `field.blood` et `mesh.blood` en sont adaptés, leurs
 
 ## Limites
 
-- Plus de 8 400 polygones, ou plus de 1,5 million de signes, même avec des cellules de 2 studs : refusé, avec quoi écrire dans `chemins.txt`.
+- Un terrain lisse de plus de 256 blocs de 128 studs (2 048 sur 2 048) : refusé tout de suite.
+- Plus de 8 400 polygones, ou plus de 3 millions de signes avec des cellules de 4 studs (1,5 million avec de plus petites) : refusé, avec quoi écrire dans `chemins.txt`.
 - Un jeu reçu (`src/`) est lu sans être lancé.
 - Une grande carte a de plus grands polygones, et quelques détours : avec des carreaux de 32 studs, 2 % de trop en moyenne sur les vingt cartes, et une fois sur 380 un trajet de 13 studs en fait 50. `carreau 16` dans `chemins.txt` les raccourcit.
 - Un passage est sûr à partir de 3 studs. De 2 à 2,9, il est le plus souvent refusé, selon sa place sur la grille.
-- Hauteurs : ici on monte 2,2 studs à pied et 7 en sautant ; le simulateur 1,2 à pied ; le robot 1,05 à pied et 6,5 à 6,9 en sautant. Garder une marche sous 1 stud et un saut sous 6 met tout le monde d'accord. Rien n'a été mesuré dans Roblox.
+- Le corps d'un joueur est celui de `studio/scene/walker.blood`, comme pour le robot et `studio world` : marche 1,2, saut 6,4, largeur 2. Seule la longueur d'un saut diffère : ici 15 % de moins que le calcul, par prudence. Rien n'a été mesuré dans Roblox.
+- Avec des cellules de 2 ou 4 studs, un escalier raide se monte en sautant, et un passage étroit est souvent refusé. La réponse dit la taille prise.
 - Le contour d'un mur penché est simplifié d'un demi-stud au plus.
 - Le terrain vient du lecteur de `studio/render` ; pas encore essayé sur un vrai terrain de Roblox.
 - `places` note chaque endroit (loin, caché, haut) : une aide, pas un jugement.

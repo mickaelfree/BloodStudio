@@ -4,7 +4,7 @@ Où marcher, lu et non cherché : `studio chemins JEU` calcule tout sur l'ordina
 
 ```
 studio add JEU chemins       le kit
-studio chemins JEU           la carte des chemins, à refaire quand la carte du jeu change
+studio chemins JEU           la carte des chemins, `studio make` la refait ensuite quand le jeu change
 ```
 
 ```blood
@@ -42,7 +42,7 @@ Le chemin finit toujours sur le sol : l'endroit le plus proche du but, à 8 stud
 
 ## Portes
 
-Un bloc dont le nom commence par `Porte_` (ou dit dans `chemins.txt`, ou fait par `barriere` dans `monde.world`) est une porte. Le kit la suit seul : cachée, déplacée, détruite ou refermée, le chemin d'après en tient compte, sans rien recalculer. `Chemins.door(nom, ouverte)` pour une porte qui n'est pas un bloc. Un `PathfindingModifier` avec `PassThrough` laisse toujours passer ; un `PathfindingLink` devient un passage.
+Un bloc dont le nom commence par `Porte_` (ou dit dans `chemins.txt` ; `Wall_NOM` aussi, dans un jeu plus ancien, pour une zone ou une `barriere`) est une porte. Le kit la suit seul : cachée, déplacée, détruite ou refermée, le chemin d'après en tient compte, sans rien recalculer. `Chemins.door(nom, ouverte)` pour une porte qui n'est pas un bloc. Un `PathfindingModifier` avec `PassThrough` laisse toujours passer ; un `PathfindingLink` devient un passage.
 
 ## Lui, `EnnemisChemins` ou `PathfindingService`
 
