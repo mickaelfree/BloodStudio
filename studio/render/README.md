@@ -244,7 +244,7 @@ Les temps du film comptent les matières neuves et la vidéo. Le dessin en C par
 - Union sans forme dans le jeu ni dans les fichiers : une boîte. `SmoothingAngle` et les anciens dictionnaires `CSGK` ne sont pas lus.
 - `Explosion` : images inventées ; mouvement, taille et couleurs suivent Rustudio, pas le détail du feu.
 - `ForceField` autour d'un personnage.
-- Ombres des lampes dans le style Realistic : Roblox dit que `Shadows` « projette des ombres là où la lumière est arrêtée » ; ici, dans ce style, une lampe traverse les murs. Il faudrait une image de distances par lampe, lue par les deux moteurs.
+- Ombres des lampes dans le style Realistic : Roblox dit que `Shadows` « projette des ombres là où la lumière est arrêtée » (`effects/light-sources.md`) ; ici, dans ce style, une lampe traverse les murs. Il faudrait une image de distances par lampe, lue par les deux moteurs.
 - Personnages animés. Un `Tool` enregistré dans un personnage est dessiné à sa place ; en jeu, sa place vient du programme qui joue.
 
 ## Écarts fermés
@@ -255,11 +255,13 @@ Avant à gauche (`--flat`), après à droite. `LOOKS_TO=DOSSIER blood test rende
 
 | Écart | Ce que dit la source | Ici | Pas prouvé |
 | --- | --- | --- | --- |
-| Images des matières | Chaque matière de base a une image de couleur, de relief, de rugosité et de métal ([Materials](https://create.roblox.com/docs/parts/materials)) | 38 images originales calculées, sans couture, avec relief ; la couleur moyenne reste celle de la table | Le dessin exact, le sens du bois, la rugosité et le métal (gardés comme avant) |
-| `TrussPart` | 2 x 2 x n studs, trois `Style` ([TrussPart](https://create.roblox.com/docs/reference/engine/classes/TrussPart)) ; les appuis changent de sens à chaque section de 2 studs, ou sur deux côtés et à la moitié ([wiki](https://breezewiki.discard.no/roblox/wiki/Part)) | Les trois styles, creux, avec leur ombre | L'épaisseur des barres |
-| `Fire`, `Smoke`, `Sparkles` | Mouvement, taille et couleurs de Rustudio, inchangés | Une flamme, une étincelle, une fumée et une étoile dessinées ici | Le dessin des images de Studio |
-| Écran porté par un `Model` | Il est montré ([forum](https://devforum.roblox.com/t/billboardguis-adorned-to-models-dont-update-their-position-properly/2745851)), alors que la page de `Adornee` ne parle que de `BasePart` et `Attachment` | Au milieu de la boîte du modèle | Le point exact : milieu ou pivot |
-| Ordre entre écrans | `SurfaceGui.ZOffset` existe (`references/api.txt`) | De deux écrans sur une face, le plus grand est devant | Le sens, pris du nom |
-| `SurfaceGui` courbé | `Shape` et `HorizontalCurvature` sont réservés aux scripts de Roblox ([forum](https://devforum.roblox.com/t/surfaceguiwrapable/17853)) et absents de `references/api.txt` | Rien à dessiner : un jeu ne peut pas s'en servir | |
+| Images des matières | Chaque matière de base a ses images de couleur, de relief et de rugosité, et de métal pour certaines ; leur calcul n'est pas celui d'une `MaterialVariant` (`parts/materials.md`) | 38 images originales calculées, sans couture, avec relief ; la couleur moyenne reste celle de la table. Elles sont posées comme une `MaterialVariant` | Le dessin exact, le sens du bois, la rugosité et le métal (gardés comme avant) |
+| `TrussPart` | 2 x 2 x n studs, trois `Style`, ni `Decal` ni `Texture` (`classes/TrussPart.yaml`, `enums/Style.yaml`) ; les appuis changent de sens à chaque section de 2 studs, ou sur deux côtés et à la moitié ([wiki](https://breezewiki.discard.no/roblox/wiki/Part), lu par un moteur de recherche) | Les trois styles, creux, avec leur ombre | L'épaisseur des barres ; l'allure des styles ne vient que du wiki |
+| `Fire`, `Smoke`, `Sparkles` | `Fire` a deux émetteurs ; l'image de `Smoke` est en partie transparente (`classes/Fire.yaml`, `classes/Smoke.yaml`). Mouvement, taille et couleurs : Rustudio, inchangés | Une flamme, une étincelle, une fumée et une étoile dessinées ici | Le dessin des images de Studio |
+| Écran porté par un `Model` | Il est montré ([forum](https://devforum.roblox.com/t/billboardguis-adorned-to-models-dont-update-their-position-properly/2745851)), alors que `classes/BillboardGui.yaml` ne promet que `BasePart` et `Attachment` | Au milieu de la boîte du modèle | Le point exact : milieu ou pivot |
+| Ordre entre écrans | `ZOffset` range les `SurfaceGui` d'une même face, sans les éloigner de la surface (`classes/SurfaceGui.yaml`) | Le plus grand est devant, à la même place | Que le plus grand soit devant : la page ne le dit pas |
+| `SurfaceGui` courbé | Ni `Shape` ni `HorizontalCurvature` dans `classes/SurfaceGui.yaml` ; réservés aux scripts de Roblox ([forum](https://devforum.roblox.com/t/surfaceguiwrapable/17853)) | Rien à dessiner : un jeu ne peut pas s'en servir | |
+
+Les fichiers cités sont sous `content/en-us/` (`parts/`) et `content/en-us/reference/engine/` (`classes/`, `enums/`) de [Roblox/creator-docs](https://github.com/Roblox/creator-docs), CC BY 4.0, révision `5ed90bf4`, lus le 1er janvier 2027.
 
 Les formules viennent de Rustudio 0.11.5 (GPL-3.0), <https://github.com/rustudio-org/rustudio>.
