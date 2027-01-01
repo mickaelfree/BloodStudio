@@ -29,9 +29,7 @@ Les 118 modèles d'`assets/originaux/modeles`, le 1er janvier 2027 : aucune ouve
 
 Limites : la mesure a 64 cases sur le plus long côté ; une ouverture de moins de 4 cases (un seizième du modèle) n'est pas vue. Une ouverture est de l'air avec le modèle des deux côtés.
 
-## À brancher
-
-`brancher.patch` contient les appels dans les dossiers que cette tâche ne possède pas. D'abord, dans `studio/workspace.blood`, écrire `"seams", ` avant `"forge"` : rien ne se vérifie sans cela. Puis `git apply studio/seams/brancher.patch`, et supprimer ce fichier et cette partie.
+## Qui s'en sert
 
 | Où | Ce que cela fait |
 | --- | --- |
