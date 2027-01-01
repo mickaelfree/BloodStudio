@@ -107,7 +107,21 @@ let result = sim.read_log(printed)
 
 Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modules par position, `_G` et `shared` séparés entre serveur et joueurs, variables globales propres à chaque script, réapparition, outils, équipes, tweens, tags, attributs, rayons, DataStore en mémoire, achats, badges, JSON, clavier.
 
-Une boucle `while task.wait() do` commence à 30 tours par seconde, puis ralentit à 10 après 600 tours et à 2 après 1600. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cent boucles se jouent en moins d'une seconde.
+Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`. Une boucle `while task.wait() do` ou un `Heartbeat` commence à 60 tours par seconde, puis ralentit à 10 après 600 tours et à 2 après 1600. Le temps rendu par `task.wait` reste juste. Dix minutes de jeu avec cent boucles se jouent en moins d'une seconde.
+
+### Ce qui arrête un script, comme sur Roblox
+
+- **Un nom mal écrit** : propriété, méthode, classe, service, énumération. `Colour is not a member of Part "Door", did you mean Color?` Les noms viennent de la [référence de Roblox](https://create.roblox.com/docs/reference/engine) (`existing_names.blood`). Un nom que Roblox a et que le simulateur ne joue pas s'écrit sans erreur ; le lire sans l'avoir écrit donne `… in the simulator`.
+- **Les [limites des sauvegardes](https://create.roblox.com/docs/cloud-services/data-stores/error-codes-and-limits)** : 4 194 304 caractères par valeur, 50 par nom, 60 + 40 × joueurs demandes par minute (écritures triées : 30 + 5 × joueurs), 4 Mio écrits et 25 Mio lus par clé et par minute. Au-delà du nombre, une demande attend ; la 31e qui attend est refusée. `GetRequestBudgetForRequestType` dit ce qui reste.
+- **Les [limites des messages](https://create.roblox.com/docs/scripting/events/remote#throttling-and-size-limits)** : 500 par seconde et par joueur vers le serveur ; les suivants arrivent plus tard, ou jamais pour un `UnreliableRemoteEvent`. Celui-ci perd aussi un message de plus de 1000 octets (taille estimée) et ce que personne n'écoute. Roblox ne donne pas de taille limite pour un `RemoteEvent` : rien n'est refusé ici.
+
+### Événements différés
+
+`Workspace.SignalBehavior` est suivi. `Deferred`, le choix des places neuves : [une fonction reliée à un événement tourne après le script qui l'a causé](https://create.roblox.com/docs/scripting/events/deferred). Sans cette propriété, ou avec `Default` : tout de suite, comme Roblox aujourd'hui. `AncestryDeferred` est joué comme `Immediate`. Les jeux de Blood Studio n'écrivent pas encore cette propriété.
+
+### Une position qui n'est pas un nombre
+
+Une position NaN envoie la pièce sous la carte, puis hors du monde ; un personnage meurt et revient. C'est ce que dit [un développeur](https://devforum.roblox.com/t/part-orientation-randomly-resets-on-setting-position/3844747), pas la documentation. L'endroit et le délai exacts sont supposés.
 
 ## Une partie qui reste ouverte
 
@@ -121,6 +135,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 
 - **Premier pas.** Il lance les scripts, puis envoie tous les blocs visibles. Les suivants n'envoient que les changements.
 - **`part`.** Trois champs suivent TRANSPARENCE : `SOLIDE TANGAGE ROULIS`. SOLIDE vaut 0 ou 1. Les angles sont ceux d'`Orientation`, en degrés.
+- **Transparence.** Celle du premier joueur, `LocalTransparencyModifier` compris. Une boule a l'épaisseur de son plus petit côté, un cylindre celle du plus petit de Y et Z.
 - **Bloc transparent.** Il est envoyé avec TRANSPARENCE 1 s'il arrête le joueur ou si un script attend son contact. Sinon : `gone`.
 - **`at`.** Le centre du HumanoidRootPart, dans les deux sens. Sous `FallenPartsDestroyHeight`, le joueur meurt puis revient. Un joueur mort ne reçoit pas de `at`.
 - **`walk NOM VITESSE SAUT LIBRE`.** Comment la fenêtre peut déplacer ce personnage : studs par seconde, vitesse de départ d'un saut, et 0 s'il est mort ou ancré. Envoyé au début, puis à chaque changement.
@@ -142,7 +157,8 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 
 Pour un jeu existant :
 
-- Écrire une propriété que Roblox ne connaît pas ne donne pas d'erreur. La lire, si.
+- Une valeur du mauvais type n'est refusée que pour une propriété que le simulateur joue.
+- Un jeu dans l'ancien Blood (sans `//! luau`) n'a ni le contrôle des noms, ni les limites, ni les événements différés.
 - Une boucle sans `task.wait` arrête toute la partie après une seconde, sans nommer le script. Une partie ouverte le nomme.
 - Un personnage est toujours R15, sauf avec un `StarterCharacter`. `MoveTo` va tout droit et arrive à l'heure prévue.
 - Un rayon voit des boîtes et des boules. Un maillage compte comme sa boîte.
@@ -179,4 +195,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, un petit jeu et la page qui donne la réponse), `bash tests/sim/run.sh` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
