@@ -42,7 +42,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 
 - `input` : des noms de `PARAMS`, avec `!` quand il le faut.
 - `words` : `{x}` est l'argument x. `{x:--y}` donne `--y` et sa valeur s'il est là. Vide : le serveur le fait lui-même.
-- `needs` : `?` après un programme qui peut n'être encore qu'une place réservée.
+- `needs` : `?` après un programme qui peut n'être encore qu'une place réservée, `~` devant un programme cherché dans le PATH.
 - L'exemple est lancé par les tests. Une ligne fausse ne passe pas.
 
 | Droit | Ce qu'il touche | Annulé pendant le travail |
@@ -57,6 +57,7 @@ Cap { name: "play", …, input: "project!", words: "play {project}", needs: "stu
 ## Ce qui est garanti
 
 - **Un jeu est enfermé.** `..`, un chemin entier, un fichier caché, un lien symbolique n'importe où dans le jeu et un lien dur lu par `read` sont refusés. Un mot ne peut pas devenir une option.
+- **Le code d'un jeu n'a aucun droit.** Un test de `tests/` qui demande un fichier ou une fonction C est refusé par le compilateur.
 - **Rien ne sort.** `push`, `pull` et `rollback` rendent un aperçu, `"status":"approval_required"` et la commande. Aucun argument ne donne l'accord. Les programmes lancés ne reçoivent pas `ROBLOX_API_KEY`, ni aucune autre variable que le chemin, le dossier personnel, la langue et le dossier temporaire.
 - **Un changement se défait.** `edit`, `create` et `remove` demandent la révision lue, refusent un conflit sans rien écraser, et rendent dans `undo` l'appel qui revient en arrière. `change` a `undo` et `redo`.
 - **Une réponse est courte.** Un objet JSON sur une ligne, qui dit toujours `ok`. Au-delà de 16 Kio, elle est rangée dans `build/mcp/` et `read` en donne les pages.
