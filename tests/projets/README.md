@@ -6,6 +6,7 @@ Un développeur arrive avec son jeu, pas avec une fiche. Ce banc prend 54 projet
 bash tools/build-tools.sh outils
 build/bloodstudio-outils projets                       # reçoit ce qui manque, rejoue tout, dit les écarts
 build/bloodstudio-outils projets --seul Iris           # un seul
+build/bloodstudio-outils projets --sans-robot          # deux fois plus vite : le robot prend des minutes sur les plus grands
 build/bloodstudio-outils projets --write               # écrit dans la liste ce qui a été vu
 ```
 
