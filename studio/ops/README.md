@@ -28,6 +28,17 @@ build/studio change games/Mine --write set Sol_Clairiere Color rouge      # un n
 build/studio undo games/Mine                                              # tout le groupe d'un coup
 ```
 
+Ce que fait un groupe entier :
+
+| Opération | Effet |
+| --- | --- |
+| `ground` (`sol`) | chaque objet descend, ou remonte, sur ce qui est dessous : le plus haut dessus qui ne dépasse pas son sommet, à l'aplomb de son milieu. Un toit au-dessus ne compte pas, un objet enterré ressort, ce qui est invisible ne porte rien. Sans sol dessous, il reste, et `notes` le dit |
+| `align x\|y\|z [low\|middle\|high, ou un nombre]` (`aligne`) | même milieu, même bord, ou cette place |
+| `spread [x\|y\|z]` (`repartis`) | le même écart entre les milieux ; le premier et le dernier restent. Sans lettre : le plus long côté |
+| `replace NOM` (`remplace`) | un modèle posé, une pièce posée ou un bloc devient cet autre, à la même place et au même angle, le pied à la même hauteur. Jeu reçu : une copie de cet objet, tournée pareil, prend la place |
+
+Un groupe est mesuré par ses vrais blocs, modèles et pièces compris. Un bloc d'une carte ne devient pas un modèle : les deux ne sont pas dans le même fichier, et c'est dit.
+
 | Option | Choisit |
 | --- | --- |
 | `--nom NOM` | ce nom entier ; `*` est n'importe quel texte : `'Souche*'`. Dans une pièce, `Pente` trouve aussi `Toit/Pente` |
@@ -82,10 +93,12 @@ build/studio risque games/Mine Monnaie.take                            # avant d
 | `retire JEU NOM…` | enlève un fichier que rien n'emploie ; refuse, et dit qui s'en sert, sinon |
 | `doublons JEU` | les fonctions écrites plusieurs fois, les plus coûteuses d'abord |
 | `risque JEU NOM` | chaque endroit qui en dépend, les scripts touchés de plus loin (`through`), les parties qui jouent ces fonctions (`shown_by`), et celles qu'aucune partie ne joue (`never_played`) |
+| `textes JEU ANCIEN NOUVEAU [dans=…] [mot=oui] [nom=oui]` | un texte que lit le joueur, ou un commentaire, dans les scripts, la fiche, les écrans, les dialogues et les parties. Sans NOUVEAU : où il est. `dans=` : `code`, `src`, `ui`, `dialogues`, `play`, `fiche` ou un fichier ; `mot=oui` : le mot entier |
 | `ecris JEU FICHIER NOUVEAU --at R` | le nouveau texte d'un fichier lu à la révision R, réuni avec ce que les autres ont écrit depuis |
 
 Tout marche sur un jeu d'ici et sur un jeu reçu de Roblox, en Luau comme en Blood. `change JEU --do "renomme Or Argent"` fait la même chose, donc le serveur MCP aussi.
 
+- **Un nom, un mot de script, un texte : trois commandes.** `renomme` change le nom d'une chose partout où il la désigne, sauvegardes comprises. `studio code JEU rename` change un mot d'un script là où il veut dire la même chose. `textes` change des lettres entre guillemets ; « Acheté », écrit dans un réglage et attendu par huit lignes de parties, n'est un nom pour aucun des deux autres. Il refuse un texte qui est aussi le nom d'une chose et donne la commande `renomme` ; il laisse les mots du programme, et les montre dans `uncertain`.
 - **Sûr ou dit.** Un mot change quand sa place dit ce qu'il est. Les autres sont dans `uncertain`, avec la raison ; `avec=FICHIER:LIGNE` en prend un. `notes` compte le même mot dans les scripts qui ne parlent jamais de cette chose.
 - Un nom qui désigne plusieurs choses est refusé (`WHICH`) avec la liste ; ajouter `genre=…`, ou écrire son chemin.
 - **Ce que les joueurs possèdent suit** : une ligne de `Before` dans `SauvegardeSettings` mène l'ancien nom au nouveau, et la fiche reçoit `avant ANCIEN NOM`. `studio game JEU` refait alors le même jeu.
@@ -318,5 +331,8 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `fiche_tests.blood` : sept noms changés dans des jeux faits par une fiche ; la fiche change ensuite, et le jeu suit, sans retouche inventée. `undo` puis `redo` rendent les mêmes octets, `studio.made` compris.
 - `whole_tests.blood` : vingt changements sur un jeu en Blood, quinze sur le même reçu de Roblox en Luau, et vingt l'un sur l'autre sur un jeu de tous les kits. Les parties d'avant passent après ; chaque annulation rend les mêmes octets. Une fiche renommée quatre fois refait le même jeu, et un joueur d'avant garde son argent et sa pioche. Cinq personnes écrivent dans le même script depuis la même révision.
 - `choose_tests.blood` : neuf gestes de groupe, chacun un seul `undo` aux mêmes octets ; les noms ; la révision prise seule ; quatre programmes en même temps, sur la même couleur (un passe, trois sont prévenus) puis chacun sur son objet (rien de perdu) ; les mêmes choix dans un jeu reçu.
+- `mass_tests.blood` : dix-neuf gestes de groupe dans des pièces, un écran et des pistes, comparés au même fait objet par objet.
+- `arrange_tests.blood` : dix gestes au sol, alignés, répartis, remplacés, chacun un seul `undo` ; les mêmes dans un jeu reçu, que `studio build` construit.
+- `phrase_tests.blood` : un texte changé dans trois sortes de fichiers, chacun avec ses guillemets ; le mot du programme et le nom de l'écran restent.
 - `choose.blood` : un groupe écrit d'un coup est le même texte qu'un objet après l'autre.
 - `merge.blood` : deux textes venus du même se réunissent ou se refusent.
