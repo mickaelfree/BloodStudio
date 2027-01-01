@@ -3,6 +3,7 @@
 55 dépôts, 20 fichiers de Rustudio et 50 outils ouverts trouvés depuis, pour savoir quoi améliorer ici. Rien n'en est installé, lancé par le studio ni copié dans le produit.
 
 - **[`GAINS.md`](GAINS.md)** : ce qui manque le plus, par gain de temps. À lire en premier.
+- `correctifs/` : deux corrections prêtes pour des dossiers tenus par d'autres ; `git apply references/correctifs/attente-et-find.patch`.
 - `taches/` : les tâches prêtes et pas encore ouvertes. Pour en prendre une : `cp references/taches/ID.task swarm/tasks/`.
 - `projets.blood` : une fiche par dépôt de la mission : révision, licence, ce qui a été lu, l'état, ce qui a été vu, et **ce que perd quelqu'un qui fait un jeu Roblox avec cet outil en passant chez nous**.
 - `rustudio.blood` : les 20 fichiers, ce que nous avons à la place, l'état, et l'épreuve à écrire.
@@ -40,7 +41,9 @@ Les témoins lancés hors du dépôt : l'inspecteur MCP 2.21.0 et OpenCode 1.19.
 
 ## Deux défauts trouvés en rejouant
 
-- **Une promesse dite tenue sans être regardée** (E20, ouvert). `join Ana`, `always stat Ana Coins >= 0`, `wait 4` : la partie s'arrête à 1,5 s, `passed`, alors que le score vaut -50 à 2 s. L'attente de la dernière ligne n'est jamais jouée ; une ligne `expect-stat` après elle montre la faute. `studio/sim/sim.blood`, boucle qui finit ligne 290 : le temps de la dernière ligne n'est donné à personne. Aucune partie du dépôt ne finit ainsi.
+Corrigés ensemble, avec leurs épreuves, dans `correctifs/attente-et-find.patch` ; une fois appliqué, E20 se ferme.
+
+- **Une promesse dite tenue sans être regardée** (E20, ouvert). `join Ana`, `always stat Ana Coins >= 0`, `wait 4` : la partie s'arrête à 1,5 s, `passed`, alors que le score vaut -50 à 2 s. L'attente de la dernière ligne n'est jamais jouée ; une ligne `expect-stat` après elle montre la faute. `studio/sim/sim.blood`, fin de `parse` : le temps de la dernière ligne n'est donné à personne. Aucune partie du dépôt ne finit ainsi.
 - **La machine Luau en Blood s'arrête net** : `table.find({[2147483647] = 1}, 2, 2147483647)` rend `nil` dans l'officielle, `blood trap: integer_overflow` chez nous. `studio/vm/lib_table.blood:129` : sortir de la boucle au dernier entier. Trouvé par les fichiers de conformité d'un Luau plus récent.
 
 ## Les essais

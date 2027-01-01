@@ -8,7 +8,7 @@ Le 1er janvier 2027. Le rang est un jugement, pas une mesure : il suppose un jeu
 | --- | --- | --- | --- | --- |
 | **Un changement arrive dans Roblox Studio déjà ouvert** | Rojo (`rojo serve`) | rien dans le code ne sert un jeu : il faut refaire la place et la rouvrir | `studio/lien/` | `taches/lien-studio.task`, à placer entre 1 et 2 |
 
-Et deux défauts à corriger, décrits dans le README de ce dossier : l'attente finale d'une partie (`studio/sim/sim.blood`) et `table.find` au dernier entier (`studio/vm/lib_table.blood`).
+Et deux défauts dont la correction est prête (`correctifs/attente-et-find.patch`) : l'attente finale d'une partie (`studio/sim/sim.blood`) et `table.find` au dernier entier (`studio/vm/lib_table.blood`).
 
 ## Ouvertes aujourd'hui depuis cette liste
 
