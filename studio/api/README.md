@@ -4,7 +4,7 @@
 build/studio api check games/NOM        # fichier, ligne, nom, et le nom le plus proche ; code 2 s'il y a une faute
 build/studio api lines games/NOM        # les fautes seules : fichier, ligne, texte, séparés par des tabulations
 build/studio api show Player Load       # ce que Roblox connaît d'une classe, d'un type, d'une énumération
-build/studio api show Part.Size         # un seul nom : signature, exemple en Luau et en Blood, piège connu, côté
+build/studio api show Part.Size         # un seul nom : signature, exemple en Luau et en Blood, piège connu, côté, valeur d'un objet neuf, joué ou non
 build/studio api measure games/NOM      # abîme chaque nom du jeu, un par un, et compte ceux qui sont vus
 ```
 
@@ -12,12 +12,33 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 
 | Dans la réponse | Sens |
 | --- | --- |
-| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté ; `autre sens` : Roblox ne s'arrête pas, mais fait autre chose. `lines`, que `studio check` lit avant de construire, ne donne pas celles-là |
+| `faults` | Roblox s'arrête : nom inconnu, classe qui ne se crée pas, énumération inconnue, lecture seule, fermé aux jeux, mauvais usage, mauvaise valeur, nombre de valeurs, mauvais côté ; `autre sens` : Roblox ne s'arrête pas, mais fait autre chose. `lines`, que `studio check` lit avant de construire, ne donne pas celles-là ; `piège` : Luau l'accepte sans rien dire, et cela ne fait jamais ce qui était voulu |
 | `wants`, `got`, `good` | pour une valeur, un nombre de valeurs ou un côté : ce qui est attendu, ce qui est donné, une ligne juste dans la langue du fichier |
+| `unplayed` | juste chez Roblox, et `studio play` ne le joue pas : dit une fois pour tout le jeu, au premier endroit, sans rien arrêter |
 | `old` | marche, mais déconseillé ; `near` dit quoi écrire quand on le sait |
 | `doubts` | absent de la table, sans preuve suffisante : à vérifier, ne fait pas échouer |
 | `skipped` | script qui ne se lit pas : rien n'en est dit |
 | `names` | noms dont le type est sûr ; des autres, rien n'est dit |
+
+## Les pièges
+
+Chacun dit la ligne, ce que fait le jeu, et ce qu'il faut écrire. `studio check` s'arrête dessus.
+
+| Piège | Dit quand |
+| --- | --- |
+| `for side in [-1, 1]` | un seul nom devant une liste écrite là, ou devant une liste dont la valeur est lue (`p.Name`) ; pas si le nom est `i`, `index`, `rang`…, ni si le rang lit la liste |
+| `if p.GetAttribute("Owned_X")` | le jeu écrit 0 dans cet attribut, et n'y écrit que 0 et 1, ou son nom commence par `Owned`, `Has`, `Is`… ; aussi un nombre qui n'est jamais vide : `if humanoid.Health`, `if #list` |
+| `#` sur une table à trous | une valeur vide au milieu, une case vidée par `list[3] = nil`, ou une table rangée par nom |
+| `part.Material == "Wood"` | une énumération ou un `BrickColor` comparé à un texte, à un nombre, ou à une autre énumération |
+| une boucle sans fin | `while true` sans sortie ni rien qui attende ; une boucle vide dont la condition ne peut pas changer |
+| `WaitForChild("Nom")` sans durée | le jeu est entier (`studio.game`, sans fichier de Roblox), et ce nom n'est nulle part : script, carte, écran, fichier |
+| une connexion jamais coupée | une écoute d'un service, ajoutée dans un événement qui revient (`PlayerAdded`, `Touched`…), dont la réponse est perdue |
+
+Un cas qui ressemble et qui est juste n'est pas dit : la liste est dans `traps_tests.blood`.
+
+## Ce qu'un objet neuf contient
+
+`api show` donne `default`. Sur les 2564 propriétés ouvertes aux jeux, plus de 2000 ont une valeur ; pour les autres, `default_note` dit pourquoi : calculé par Roblox, donné par Roblox, ou pas connu ici (moins de 50, surtout d'anciens noms). `defaults.blood` est écrit par `build/studio api defaults database.json`, depuis la base de [rbx-dom](https://github.com/rojo-rbx/rbx-dom) (MIT), Studio 0.751. Elle a été comparée à la liste que Studio écrit lui-même : 1153 valeurs simples égales, 3 différentes, toutes dans un service (`Lighting`, `TextChatService`) ; un service dit donc « dans une place vide ». Ce qu'un fichier de Roblox ne garde pas (`Humanoid.Health`, `Tool.GripPos`) est dans `held.blood`.
 
 ## Ce qui est sûr
 
@@ -29,7 +50,7 @@ Ce qui est regardé d'une valeur :
 
 - une propriété écrite, un but de `TweenService:Create`, les valeurs d'une méthode, de `Vector3.new` et des siens, de `math` et de `task` : leur type et leur nombre ;
 - trois valeurs que Roblox prend et qui font autre chose : `Color3.new(200, 0, 0)`, `CFrame.Angles(0, 90, 0)`, `UDim2.new(0.5, 0.5)` ;
-- un appel du serveur fait chez le joueur, et l'inverse : liste écrite à la main (`side.blood`), d'après le dossier du script.
+- un appel du serveur fait chez le joueur, et l'inverse : liste écrite à la main (`side.blood`), lue phrase par phrase dans la documentation, d'après le dossier du script. `side` vaut `les deux` quand elle ne donne pas de côté : ce n'est pas une preuve.
 
 Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nombre, un mot en énumération : rien n'en est dit. Trop de valeurs va dans `doubts` : l'appel marche. Dans `pcall`, rien n'est dit d'une valeur.
 
@@ -42,6 +63,8 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 
 - Fausses alertes : aucune sur `games/`, `kits/`, `examples/`, les jeux de `tests/` et sept jeux faits par fiche. Témoin extérieur, hors du dépôt : 80 paquets Luau publiés, 1344 scripts, 18 269 noms vérifiés, une alerte, juste (`Workspace:StepPhysics` est fermé aux jeux).
 - Trente fautes de débutant, écrites avant le code mais par l'auteur de l'outil, qui l'avait déjà lu (`fautes_tests.blood`) : une était vue, les trente le sont ; aucune fausse alerte sur les trente lignes justes. Vingt autres, écrites après et essayées sans rien changer : dix-huit vues. Une de plus depuis.
+- Fausses alertes avec les pièges : aucune sur `games/`, `kits/`, les onze jeux des fiches et 231 dossiers du dépôt ; seuls sont dits la fuite voulue de `tests/robot/jeux/visites` et une page de syntaxe. Témoin extérieur, hors du dépôt : 23 projets Luau publiés, 3732 scripts, 77 189 noms : 13 boucles sans fin dites, toutes voulues par un outil qui bloque les tricheurs.
+- `studio check` : de 0 à 3 % plus long (médiane de 25 essais sur trois jeux).
 - Fausses alertes avec les valeurs : aucune sur 1266 scripts du dépôt et 36 812 noms, ni sur les sept jeux faits par fiche, ni sur 957 scripts de 64 paquets Luau publiés.
 - Sur les kits : 71 % des valeurs remplacées par une table sont vues, et 76 % des appels vidés de leurs valeurs.
 - Fautes vues quand on retire une lettre, sur les 33 kits : énumérations 100 %, classes 97 %, événements 90 %, méthodes 79 %, propriétés écrites 74 %, propriétés lues 30 %. Les noms du jeu qui s'écrivent comme ceux de Roblox (`Settings.Name`) comptent comme manqués.
@@ -54,5 +77,7 @@ Roblox change lui-même un nombre en texte, un texte qui porte un chiffre en nom
 - `@rbxts/types` 1.0.966 dit que 36 méthodes demandent moins de valeurs que la documentation : `FEWER` (`values.blood`) les garde.
 - La table est celle de Studio 0.751. La documentation de Roblox oublie de vrais noms (`FontWeight`, `PartType.Capsule`, 48 noms d’énumération changés) : `forgotten.blood` les garde, lus dans `@rbxts/types` 1.0.966, pour ne jamais les dire faux. Un nom plus récent que ces deux sources serait refusé : refaire la table.
 - La liste des remplacements (`near.blood`) est écrite à la main ; un test vérifie que chaque ancien nom est bien déconseillé et que le nouveau existe.
-- Les exemples courants et les pièges (`examples.blood`) sont écrits à la main, sans avoir été essayés chez Roblox ; un test vérifie que leurs noms existent et que chaque exemple, fabriqué ou non, se lit et passe le contrôle.
+- Les 80 exemples courants (`examples.blood`) sont écrits à la main. 79 sont joués par `studio play`, et doivent faire ce qu'ils disent (`examples_tests.blood`) ; `Enum:GetEnums()` n'est pas joué, le simulateur ne l'a pas. Aucun n'a été essayé chez Roblox. Les exemples fabriqués depuis une signature sont seulement lus et contrôlés.
+- `unplayed` vient de `references/api-etat.txt` : le refaire quand le simulateur change. Sans ce fichier à côté de `api.txt`, rien n'en est dit. Ce qu'aucun script ne crée (`InputObject`, `Mouse`) n'a pas été demandé au simulateur : `pas su`.
+- Les pièges sont cherchés dans un seul script à la fois : une liste passée à une fonction, ou remplie par un module, n'est pas suivie.
 - Aucune faute de cette liste n'a été comparée au message du vrai Roblox.
