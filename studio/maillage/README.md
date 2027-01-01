@@ -34,9 +34,9 @@ Un `.glb` qu'un `.sculta` importe est une partie de lui, pas un modèle. Changer
 
 Un seul registre : `studio.numeros`, écrit par `studio envoi`. Un contenu qui y a un numéro pour le jeu actif reçoit `rbxassetid://…` et quitte la place ; son fichier est mis dans le dossier de `studio assets`, pour que le studio le montre encore.
 
-Tant qu'un numéro manque, **Roblox ne montre pas la forme**. Roblox n'accepte pas l'envoi d'un `.mesh` (creator-docs, `cloud/guides/usage-assets.md:123`) : une image part seule, une forme part dans le GLB de son modèle, et les numéros de ses `MeshPart` seraient à relire ensuite dans ce que Roblox en a fait. Cette relecture n'existe pas encore.
+Tant qu'un numéro manque, **Roblox ne montre pas la forme**. `studio envoi JEU` l'envoie et range son numéro, pour tous les genres de modèles : voir [envoi](../envoi/README.md), « Les modèles entiers ». Prouvé contre un faux Roblox seulement.
 
-`studio maillage JEU --fichiers JEU/build/maillage` écrit les images et un GLB par `.sculta` ou `.glb`, là où `studio envoi` les cherche, et les `.mesh` pour mémoire. Un `.rbxm` n'a pas de GLB ici : `studio armes` et `studio objets --maille` écrivent le leur dans `glb/`. `--content DOSSIER` met les formes et images dans le dossier `content` d'un Roblox Studio installé, où `rbxasset://blood/…` les cherche, sans rien envoyer : non essayé.
+`studio maillage JEU --fichiers DOSSIER` écrit toutes les formes et images sous leur empreinte, `formes.json` (quelle pièce se sert de quoi, et où), et le GLB de chaque `.sculta` ou `.glb`, pour un autre logiciel. `studio envoi` le fait lui-même, dans `build/maillage`. `--content DOSSIER` met les formes et images dans le dossier `content` d'un Roblox Studio installé, où `rbxasset://blood/…` les cherche, sans rien envoyer : non essayé.
 
 `studio model JEU NOM --place` refait la liste `build/models/NOM.json` : un numéro qu'on y a écrit à la main revient tant que son contenu est le même, sinon il est dit perdu.
 
@@ -68,4 +68,4 @@ Ce qui reste nombreux dans l'arbre et la maison : leurs boîtes de collision, po
 
 ## Dans le code
 
-`entier.blood` lit un modèle, garde ses formes une fois et le pèse ; `poser.blood` en fait un texte à trous, puis le pose ; aucun droit sur la machine. `cli/` cherche les fichiers, appelle `sculta-blood make` et `bloodstudio-model place`, et répond. `jeu_tests.blood` lance les vrais programmes.
+`entier.blood` lit un modèle, garde ses formes une fois et le pèse ; `poser.blood` en fait un texte à trous, puis le pose ; aucun droit sur la machine. `formes.blood` écrit le GLB qui part et reconnaît les pièces qui reviennent. `cli/` cherche les fichiers, appelle `sculta-blood make` et `bloodstudio-model place`, et répond. `jeu_tests.blood` lance les vrais programmes.

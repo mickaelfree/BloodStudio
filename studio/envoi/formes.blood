@@ -13,6 +13,7 @@ priv const MOST_GLB: u64 = 18_000_000
 @derive(std.Json)
 priv struct Parcel { model: str, parts: Vec<maillage.Partie> }
 
+// What left for each creator: `u333-SUM.json`, and its `.glb`.
 priv fn shapes_dir(root: str) -> str { "$root/build/envoi/formes" }
 
 priv fn neighbour(name: str) -> str needs { std.sys.Fs } {
@@ -41,7 +42,12 @@ priv fn needs_of(root: str) -> Option<maillage.Besoins> needs { std.sys.Fs, std.
 priv fn shape_items(n: maillage.Besoins) -> Vec<Item> {
     let (out, seen) = (Vec.new<Item>(), Set.new<str>())
     for m in n.modeles {
-        for f in m.formes { out.push(Item { slot: "forme/${m.modele}/${f.piece}", kind: "Mesh", file: "$SHAPES/${f.sha}.mesh", place: f.place.clone() }) }
+        for f in m.formes {
+            // Two pieces of one name: `--numero` must reach both.
+            let (piece, n) = (f.piece.replace("/", " "), 2u64)
+            while !seen.insert("${m.modele}/$piece") { piece = "${f.piece.replace("/", " ")}#$n"; n += 1 }
+            out.push(Item { slot: "forme/${m.modele}/$piece", kind: "Mesh", file: "$SHAPES/${f.sha}.mesh", place: f.place.clone() })
+        }
         for i in m.images { if seen.insert(i.clone()) { out.push(Item { slot: "forme/${i.split(".")[0]}", kind: "Image", file: "$SHAPES/$i" }) } }
     }
     out
@@ -93,15 +99,18 @@ priv fn boxes(root: str, items: Vec<Item>) -> Vec<Box> needs { std.sys.Fs } fail
 @derive(Copy, Eq, Show)
 priv enum Fate { Done, Later, No }
 
-pub fn Run.forget_parcel(r: Run, sum: str) needs { std.sys.Fs } {
-    for end in ["json", "glb"] { std.sys.Fs.remove("${shapes_dir(r.root)}/$sum.$end") catch { std.sys.IoError { .. } => {} } }
+pub fn Run.forget_parcel(r: Run, sum: str) needs { std.sys.Fs } fails { Stop } {
+    for end in ["json", "glb"] {
+        let path = "${shapes_dir(r.root)}/${r.target.creator}-$sum.$end"
+        if there(path) { std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$path ne s'enlève pas : $kind", code: 1 } } }
+    }
 }
 
 // The model that Roblox made: each of its pieces gives its number to one of ours, all or none.
 pub fn Run.unpack(mut r: Run, sum: str, p: Parcel) -> Fate needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Stop } {
     let .Some(s) = r.ledger.sent(r.target.creator, "Model", sum) else { return .Later }
-    if s.state == "refus" { return .No }
     let label = "modèle ${p.model} (numéro ${s.number})"
+    if s.state == "refus" { r.refusals.push("$label : refusé par les modérateurs de Roblox. Changer une de ses pièces : ${std.text.join([x.piece.clone() for x in p.parts], ", ")}"); return .No }
     let file: Option<Vec<u8>> = .None
     for wait in [0i64, 1, 2, 4, 8] {
         if wait > 0 { std.sys.Clock.sleep(std.time.millis(if r.site.local { 100 * wait } else { 1000 * wait })) }
@@ -123,18 +132,24 @@ pub fn Run.unpack(mut r: Run, sum: str, p: Parcel) -> Fate needs { std.sys.Proce
     for i in 0u64..found.len() { if r.ledger.sent(r.target.creator, "Mesh", p.parts[i].sha).is_none() { r.ledger.keep(numeros.Sent { creator: r.target.creator.clone(), kind: "Mesh", sum: p.parts[i].sha.clone(), number: back[found[i]].numero.clone(), state: s.state.clone() }) } }
     r.save()?
     r.shapes += found.len()
-    r.forget_parcel(sum)
+    r.forget_parcel(sum)?
     .Done
 }
 
 // Files of Roblox by their numbers: all, or why, and whether asking again may help.
 pub fn Run.fetch(r: Run, numbers: Vec<str>) -> (Vec<Vec<u8>>, str, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let out = Vec.new<Vec<u8>>()
-    let all = cloud.assets(numbers) catch { cloud.Failure { reason, .. } => return (out, reason, false) }
-    for one in all { match one {
-        .Ok(data) => out.push(data.clone()),
-        .Err(cloud.Failure { reason, status, .. }) => return ([], clean(r.site, reason), status != 401 && status != 403),
-    } }
+    let at: u64 = 0
+    while at < numbers.len() {
+        // All the questions of one call leave at the same time.
+        let some = numbers[at..std.num.min(at + TOGETHER, numbers.len())].to_vec()
+        at += some.len()
+        let all = cloud.assets(some) catch { cloud.Failure { reason, .. } => return ([], clean(r.site, reason), false) }
+        for one in all { match one {
+            .Ok(data) => out.push(data.clone()),
+            .Err(cloud.Failure { reason, status, .. }) => return ([], clean(r.site, reason), status != 401 && status != 403),
+        } }
+    }
     (out, "", false)
 }
 
@@ -145,17 +160,18 @@ pub fn Run.resume(mut r: Run, mut told: Set<str>) -> Set<str> needs { std.sys.Pr
     if !there(dir) { return away }
     // First what has an operation to wait for.
     r.send_files([])?
-    let names = [e.name.clone() for e in std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$dir : $kind", code: 1 } } if e.name.ends_with(".json")]
+    let start = "${r.target.creator}-"
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => fail Stop { why: "$dir : $kind", code: 1 } } if e.name.starts_with(start) && e.name.ends_with(".json")]
     names.sort()
     for name in names {
-        let sum = name[0..name.len() - 5].clone()
+        let sum = name[start.len()..name.len() - 5].clone()
         let text = text_at("$dir/$name", "")?
-        let p = std.json.decode<Parcel>(text) catch { std.json.Bad { .. } => { r.forget_parcel(sum); continue } }
+        let p = std.json.decode<Parcel>(text) catch { std.json.Bad { .. } => { r.forget_parcel(sum)?; continue } }
         let what = what_of(r.target, "Model", sum)
         // Every shape has its number: read before a cut, or given by hand.
-        if [0u8 for x in p.parts if r.ledger.sent(r.target.creator, "Mesh", x.sha).is_none()].is_empty() && r.at(what).is_none() { r.forget_parcel(sum); continue }
+        if [0u8 for x in p.parts if r.ledger.sent(r.target.creator, "Mesh", x.sha).is_none()].is_empty() && r.at(what).is_none() { r.forget_parcel(sum)?; continue }
         if r.ledger.sent(r.target.creator, "Model", sum).is_none() {
-            // It never left, or for another creator.
+            // It never left.
             if r.at(what).is_none() { continue }
             if !r.blind { r.look("Model")?; let _ = r.recover(Item { slot: p.model.clone(), kind: "Model", file: "", sum: sum.clone() })? }
             if r.ledger.sent(r.target.creator, "Model", sum).is_none() && !r.blind && r.young(what) == 0 { r.back(what)?; continue }
@@ -181,14 +197,14 @@ pub fn Run.send_shapes(mut r: Run, items: Vec<Item>) needs { std.sys.Process, st
         let sum = sum_of(data.view_of())
         // Read a moment ago, and Roblox's answer will not change.
         if told.contains(sum) { continue }
-        let (dir, parcel) = (shapes_dir(r.root), Parcel { model: b.model.clone(), parts: b.parts.clone() })
+        let (dir, name, parcel) = (shapes_dir(r.root), "${r.target.creator}-$sum", Parcel { model: b.model.clone(), parts: b.parts.clone() })
         // Written before it leaves: after a cut, they say what is in the model of Roblox.
         try {
             std.sys.Fs.make_dir_all(dir)?
-            std.sys.Fs.write_atomic("$dir/$sum.glb", data)?
-            std.sys.Fs.write_atomic("$dir/$sum.json", std.json.encode(parcel))?
+            std.sys.Fs.write_atomic("$dir/$name.glb", data)?
+            std.sys.Fs.write_atomic("$dir/$name.json", std.json.encode(parcel))?
         } catch { std.sys.IoError { path, kind } => fail Stop { why: "$path ne s'écrit pas ($kind) : rien de plus n'est envoyé", code: 1 } }
-        models.push(Item { slot: "modeles/${b.model}", kind: "Model", file: "build/envoi/formes/$sum.glb", state: "nouveau", sum, size: data.len(), mime: "model/gltf-binary" })
+        models.push(Item { slot: "modeles/${b.model}", kind: "Model", file: "build/envoi/formes/$name.glb", state: "nouveau", sum, size: data.len(), mime: "model/gltf-binary" })
         parcels.push(parcel)
     }
     r.send_files(models)?
