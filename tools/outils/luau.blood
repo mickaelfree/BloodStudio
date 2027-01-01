@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// outils luau: build/bloodstudio-luau and build/luau-source.zip, from the pinned
+// MIT sources of Luau kept by Rustudio (was tools/build_luau.py).
+namespace outils
+
+priv const MODULES: [str; 5] = ["Common", "Ast", "Compiler", "Bytecode", "VM"]
+// rustudio-org/rustudio a00f0eb849499ad604bdab700d1cd259e004e2df: the path, a zero
+// and the SHA-256 of each of the 130 files, in order.
+priv const PIN: str = "0cfdc37b7a52c399287f676961fee86ebb4f137813395a478eada3ac5bf1eb6f"
+
+priv fn gather(dir: str, inside: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Broken } {
+    for e in std.sys.Fs.list("$dir/$inside") catch { std.sys.IoError { kind, .. } => fail Broken { why: "$dir/$inside : $kind" } } {
+        let path = "$inside/${e.name}"
+        match e.kind {
+            .Dir => gather(dir, path, mut out)?,
+            .File => if path.ends_with(".h") || path.ends_with(".cpp") { out.push(path) } else { fail Broken { why: "$dir/$path : fichier inattendu" } },
+            _ => fail Broken { why: "$dir/$path : les liens sont refusés" },
+        }
+    }
+}
+
+// Read once, checked, then used both to compile and to give.
+priv fn sources(from: str) -> Vec<Entry> needs { std.sys.Fs } fails { Broken } {
+    let paths: Vec<str> = ["LICENSE", "PATCHES.md"]
+    for m in MODULES { gather(from, "luau/$m", mut paths)? }
+    paths.sort()
+    let all = std.bytes.Bytes.new()
+    let out = Vec.new<Entry>()
+    for p in paths {
+        if !regular("$from/$p") { fail Broken { why: "$from/$p : un fichier simple est attendu" } }
+        let data = bytes_of("$from/$p")?
+        all.push_str(p)
+        all.push_byte(0)
+        all.push_bytes(std.crypto.sha256(data))
+        out.push(Entry { name: p.clone(), run: false, data: move data })
+    }
+    if sum(all.view_of()) != PIN { fail Broken { why: "ces sources de Luau ne sont pas celles de Rustudio a00f0eb8 (vendor/luau0-src) : tools/fetch-luau.sh les prend" } }
+    out
+}
+
+priv fn holds(b: [u8], text: str) -> bool {
+    let want = std.bytes.of_str(text)
+    if b.len() < want.len() { return false }
+    for i in 0..=b.len() - want.len() { if b[i] == want[0] && b[i..i + want.len()] == want.view_of() { return true } }
+    false
+}
+
+priv struct Made { objects: u64, program: Vec<u8> }
+
+priv fn compile(root: str, from: str, files: Vec<Entry>, given: Vec<str>, cache: str, work: str, objects: bool) -> Made needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Broken } {
+    let flags = given.clone()
+    for f in files { put("$work/${f.name}", f.data, false)? }
+    // Relative names only, and this folder is hidden: no path of the machine inside.
+    flags.push("-ffile-prefix-map=$work=.")
+    let all = [f.name.clone() for f in files if f.name.ends_with(".cpp")]
+    let objs = ["$cache/${n.replace("/", "-")}.o" for n in all]
+    let told = std.tasks.for_n_bounded(all.len(), 4) { i =>
+        if regular(objs[i]) { "" } else {
+            try {
+                let words: Vec<str> = ["g++"]
+                for f in flags { words.push(f.clone()) }
+                for w in ["-c", all[i].clone(), "-o", "$i.o"] { words.push(w.clone()) }
+                let _ = said(Order { words, dir: work.clone(), env: [], seconds: 900 })?
+                put(objs[i], bytes_of("$work/$i.o")?, false)?
+                ""
+            } catch { Broken { why } => why }
+        }
+    }
+    for t in told { if !t.is_empty() { fail Broken { why: t.clone() } } }
+    let program = Vec.new<u8>()
+    if !objects {
+        if !regular("$root/studio/native/luau.cpp") { fail Broken { why: "studio/native/luau.cpp manque" } }
+        put("$work/luau.cpp", bytes_of("$root/studio/native/luau.cpp")?, false)?
+        let words: Vec<str> = ["g++"]
+        for f in flags { words.push(f.clone()) }
+        words.push("luau.cpp")
+        for o in objs { words.push(o.clone()) }
+        for w in ["-s", "-o", "bloodstudio-luau"] { words.push(w.clone()) }
+        let _ = said(Order { words, dir: work.clone(), env: [], seconds: 900 })?
+        program = bytes_of("$work/bloodstudio-luau")?
+        if holds(program, root) || holds(program, from) { fail Broken { why: "le programme contient un chemin de cette machine : il n'est pas gardé" } }
+    }
+    Made { objects: objs.len(), program: move program }
+}
+
+/// Build in build/ of `root`. `objects`: only what does not change with studio/native/luau.cpp.
+pub fn luau(root: str, given: str, objects: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Broken } {
+    let from = std.sys.Fs.resolve(given) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$given : $kind" } }
+    let files = sources(from)?
+    let compiler = said(Order { words: ["g++", "--version"], dir: "", env: [], seconds: 30 })?
+    let target = said(Order { words: ["g++", "-dumpmachine"], dir: "", env: [], seconds: 30 })?
+    if !target.starts_with("x86_64") || !target.contains("linux") { fail Broken { why: "le moteur Luau ne se fait que pour Linux x86_64" } }
+    let flags: Vec<str> = ["-O2", "-DNDEBUG", "-std=c++17", "-ffile-prefix-map=.=."]
+    for m in MODULES { flags.push("-Iluau/$m/include") }
+    let parts: Vec<str> = [compiler, target, PIN.clone()]
+    for f in flags { parts.push(f.clone()) }
+    let cache = "$root/build/luau-objects/${sum(std.bytes.of_str(std.text.join(parts, "\0")))}"
+    folder(cache)?
+    let made = apart({ work => try compile(root, from, files, flags, cache, work, objects) })?
+    let named = [Entry { name: "luau0-src/${f.name}", run: false, data: move f.data } for f in move files]
+    put("$root/build/luau-source.zip", zip_of(named, NO_DAY)?, false)?
+    if !objects { put("$root/build/bloodstudio-luau", made.program, true)? }
+    "${if objects { "" } else { "Built build/bloodstudio-luau\n" }}Verified ${named.len()} source files, ${made.objects} objects and build/luau-source.zip\n"
+}
