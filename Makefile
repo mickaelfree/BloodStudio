@@ -53,6 +53,7 @@ test: game-tools art check
 	bash tests/studio_game.sh
 	bash tests/studio_context.sh
 	bash tests/studio_sons.sh
+	bash tests/studio_stats.sh
 	bash tests/studio_ux.sh
 	bash tests/studio_judge.sh
 	bash tests/studio_robot.sh
