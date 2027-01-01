@@ -10,6 +10,32 @@ studio-model build/chest Coffre --open -70                      turns the other 
 
 It reads only these files, and needs no Roblox number. `build/studio proof models` builds and draws all the models of `examples/models`.
 
+## By hand, in the window
+
+`studio desk GAME`, then Plus, Sculpter un modèle (or Ctrl K, « sculpter »). Every gesture is one line given to [`sculta-blood edit`](../../sculta/README.md#changing-a-text-by-gestures): what the hand does, a command or another program can do, and each sees what the other did.
+
+| Gesture | Pointer | Keyboard |
+| --- | --- | --- |
+| choose a piece | touch it, or its name | Tab to the list, Up, Down |
+| Déplacer | pull it, or an arrow; Shift: upwards; Ctrl: a fifth of a step | D, arrows, Page |
+| Tourner | pull an arrow sideways: 15 degrees, 1 with Ctrl | T, arrows, Page |
+| Tirer a face | pull it | G, N the next face, Up, Down |
+| Arrondir a side | touch it, pull | R, N the next side, Up, Down |
+| Creuser, Trou | touch a face, pull inwards; or pull to widen | E or O, N, Up, Down |
+| Peindre | a colour or a matter, then touch | P, Tab, Enter |
+| double, join, cut, in a row, in a ring, mirror | buttons at the right | Ctrl D, Delete; Tab, Enter |
+| a number | its box, or − and + | Enter, Up, Down |
+| a number that becomes a setting of the model | its box, then Réglage | the same |
+| settings, family, cost, light copy, drawing behind | Modèle | Tab, arrows on a bar |
+| turn the view, slide, zoom; straight from a side | pull the ground, right button, wheel; Face, Droite… | Ctrl and arrows, + −, C |
+| undo, redo, back to the game | buttons | Ctrl Z, Ctrl Y, Ctrl W |
+
+What another program writes in the text appears in half a second, its pieces ringed in green. Undo takes back the gestures of everybody, the last one first.
+
+Measured on 4 cores without a graphics card, window of 1280 x 800, from the real pointer to the screen, the command run at each step: 27 ms for a model of three pieces. The command alone: 4 ms for an axe of 6 pieces, 40 ms for the tank of 19 pieces and 7,172 triangles; a step on the tank takes about 65 ms, over the 50 that were wanted.
+
+Limits. The colours here are flat: brush, wear and laid pictures are seen in Le voir peint (the real `studio model`). Only the pieces of the text are moved, not the joints of a vehicle. A face of a round piece is pulled as its radius. Two undos of the same model in two windows share one list. Examples: `studio/desk/exemples/sculpter-*.gestes`.
+
 ## A vehicle
 
 ```sh
