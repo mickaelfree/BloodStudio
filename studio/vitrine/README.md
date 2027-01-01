@@ -5,6 +5,7 @@ studio vitrine JEU                               # build/vitrine : Icone.png, Mi
 studio vitrine JEU --texte coup "CASSE LA MINE"  # d'autres mots pour une promesse, trois au plus
 studio vitrine JEU --style glace --sans-texte
 studio vitrine JEU --vers DOSSIER
+studio vitrine JEU --recette images/Icon.photo --vers IMAGE.png    # une seule image, sans mots, pour studio make
 ```
 
 Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le corps de [`studio/film`](../film/README.md). **Rien n'est envoyé.** Roblox compare lui-même les miniatures d'un jeu publié ; ce calcul n'est pas refait ici.
@@ -17,8 +18,8 @@ Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le c
 | --- | --- | --- |
 | `boss` | un coup sur une grande chose nommée boss, roi, géant… | BATS LE BOSS |
 | `danger` | un saut à moins de neuf studs de ce qui tue | PRESQUE RATÉ ! |
-| `coup` | un coup sur ce que la partie clique | FRAPPE FORT |
-| `foule` | deux ennemis ou plus autour de lui | SURVIS ! |
+| `coup` | un coup sur ce que la partie clique | FRAPPE FORT sur ce qui marche ou se casse (rocher, caisse…), À TOI ! sur le reste, comme une fleur |
+| `foule` | deux ennemis ou plus autour de lui : ce que la partie clique et qui se déplace, et les autres du même nom | SURVIS ! |
 | `vide` | le haut d'un saut, au-dessus d'un trou si possible | NE TOMBE PAS, SAUTE ! |
 | `construire` | ce qu'un bouton du sol vient de faire apparaître | CONSTRUIS TOUT |
 | `familier` | l'animal qui le suit | ADOPTE-LES TOUS |
@@ -29,6 +30,12 @@ Les parties de `play/` sont rejouées avec les vrais scripts, la caméra et le c
 | `lieu` | il court là où il y a le plus à voir | VIENS EXPLORER |
 
 Un jeu qui n'a pas quatre promesses à tenir reçoit moins d'images : `"ok":false`, sortie 2, et `manque` dit quoi ajouter à `play/`. Les mots sont en anglais quand la fiche n'a pas `langue francais`.
+
+Ce qui flotte par-dessus tout n'est pas dessiné : noms, main du tutoriel, contour visible à travers les murs. Ils cachaient un visage noté 100. La mesure porte donc sur toute l'image.
+
+## L'image d'une recette
+
+`--recette` lit `kind`, `play` et `at` dans `images/NOM.photo` et choisit la caméra comme ci-dessus : d'abord près de cet instant, puis dans toute la partie, puis dans les autres. `yaw`, `pitch` et `distance` ne servent plus : ils cadraient toute la carte, mer comprise. Le titre et les effets restent à qui a demandé l'image. Aucune image nette : `"ok":false` et la raison.
 
 ## Jugées à la taille d'un téléphone
 
