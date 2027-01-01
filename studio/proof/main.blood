@@ -1,22 +1,164 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// studio proof: start the real programs and say what was seen. The list of the
-// proofs, the audit and the isolation are in swarm/tasks/pilote-blood.task.
+// studio proof: start the real programs and say what was seen.
 namespace proof
 
-/// Empty when the recipe passes, else why it stopped. Its folder is removed.
-priv fn recipe_in_temp() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let temp = std.r#test.TempDir.with_prefix("studio-recipe")?
-    let why = try { recipe("${temp.path()}/Mine")?; "" } catch { Stop { why } => why }
-    temp.close()?
-    why
+priv const HELP: str = r#"studio proof               les épreuves, et ce que chacune garde
+studio proof NOM...        lancer celles-là : smoke, ou smoke/make pour une partie
+studio proof --all         toutes ; --json : réponse en JSON ; --strict : ignoré vaut raté
+studio proof build [NOM]   construire les programmes de build/, sans make ni shell
+studio proof faults [NOM]  remettre chaque faute dans une copie : son épreuve doit la voir
+studio proof h0            la recette sans réseau, écran, carte graphique ni interpréteur
+studio proof case FICHIER  essayer un blocage et écrire build/proofs/LOT/CAS/ (README du paquet)
+studio proof audit         langages, programmes, bibliothèques, programmes lancés (--json)
+"#
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Stop } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "output: $kind" } }
 }
 
-pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    let why = recipe_in_temp()?
-    let one = ProofLine { name: "recette", ok: why.is_empty(), why: why.clone() }
-    std.sys.Stdio.write_out("{\"ok\":${why.is_empty()},\"proofs\":[${std.json.encode(one)}]}\n")?
-    if why.is_empty() { 0 } else { 2 }
+priv fn store(path: str, text: str) needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".") catch { std.sys.IoError { kind, .. } => fail Stop { why: "$path: $kind" } }
+    write(path, text)?
 }
 
-@derive(std.Json)
-priv struct ProofLine { name: str, ok: bool, why: str }
+priv fn audit_command(json: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
+    let temp = std.r#test.TempDir.with_prefix("studio-audit") catch { std.sys.IoError { kind, .. } => fail Stop { why: "temporary folder: $kind" } }
+    let found = try audit(temp.path(), tries())
+    temp.close() catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+    let a = match move found { .Ok(a) => a, .Err(e) => fail e }
+    let data = std.json.encode(a)
+    store("${build_dir()}/proofs/audit/results.json", "$data\n")?
+    store("${build_dir()}/proofs/audit/tableau.txt", audit_text(a))?
+    say(if json { "$data\n" } else { audit_text(a) })?
+    0
+}
+
+priv fn proofs_command(words: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let root = root_dir()?
+    let build = "$root/build"
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail Stop { why: "this program: $kind" } }
+    let s = run_parts(chosen(words)?, me, build)
+    s.old_program = old_program(root, build)
+    if words.contains("--strict") && s.skipped > 0 { s.ok = false }
+    // Each part keeps what it said, so a failure can be read again.
+    for t in s.parts { store("$build/proofs/epreuves/${t.proof}/${t.part.replace("/", "_").replace(" ", "_")}.json", "${std.json.encode(t)}\n")? }
+    let data = std.json.encode(s)
+    store("$build/proofs/epreuves/results.json", "$data\n")?
+    say(if words.contains("--json") { "$data\n" } else { summary_text(s) })?
+    if s.ok { 0 } else { 2 }
+}
+
+priv fn build_command(words: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Stop } {
+    let names = words.clone()
+    names.retain(|w| !w.starts_with("--"))
+    let root = root_dir()?
+    let home = std.sys.Env.var("LUAU_SRC") ?? "${std.sys.Env.var("HOME") ?? ""}/.blood-studio/luau0-src"
+    let made = build_all(root, wanted_goals(root, home, names)?)?
+    let bad: u64 = 0
+    let rows = Vec.new<Vec<str>>()
+    for b in made {
+        if !b.ok { bad += 1 }
+        rows.push([if b.ok { "fait" } else { "RATÉ" }, b.program.clone(), "${b.milliseconds} ms", if b.ok { b.sha256[0..16].clone() } else { b.why.clone() }])
+    }
+    let data = "{\"ok\":${bad == 0},\"programs\":${std.json.encode(made)}}\n"
+    store("$root/build/proofs/construction/results.json", data)?
+    say(if words.contains("--json") { data } else { "${table(rows)}\n${made.len()} programmes, $bad ratés\n" })?
+    if bad == 0 { 0 } else { 2 }
+}
+
+priv fn faults_command(words: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Stop } {
+    let names = words.clone()
+    names.retain(|w| !w.starts_with("--"))
+    let all = faults(names)
+    must(!all.is_empty(), "no fault is known for ${std.text.join(names, " ")}")?
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail Stop { why: "this program: $kind" } }
+    let temp = std.r#test.TempDir.with_prefix("studio-faults") catch { std.sys.IoError { kind, .. } => fail Stop { why: "temporary folder: $kind" } }
+    let found = try try_faults(all, temp.path(), me)
+    temp.close() catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+    let seen = match move found { .Ok(s) => s, .Err(e) => fail e }
+    let missed: u64 = 0
+    let rows = Vec.new<Vec<str>>()
+    for v in seen {
+        if !v.seen { missed += 1 }
+        rows.push([if v.file.is_empty() { if v.seen { "sain" } else { "MALADE" } } else if v.seen { "vue" } else { "PAS VUE" }, v.part.clone(), v.file.clone(), short(v.said)])
+    }
+    let data = "{\"ok\":${missed == 0},\"faults\":${std.json.encode(seen)}}\n"
+    store("${build_dir()}/proofs/fautes/results.json", data)?
+    say(if words.contains("--json") { data } else { "${table(rows)}\n${all.len()} fautes remises, $missed problèmes\n" })?
+    if missed == 0 { 0 } else { 2 }
+}
+
+priv fn closed_command(json: bool) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail Stop { why: "this program: $kind" } }
+    let temp = std.r#test.TempDir.with_prefix("studio-h0") catch { std.sys.IoError { kind, .. } => fail Stop { why: "temporary folder: $kind" } }
+    let found = try closed_world(temp.path(), me)
+    temp.close() catch { std.sys.IoError { path, kind } => fail Stop { why: "$path: $kind" } }
+    let c = match move found { .Ok(c) => c, .Err(e) => fail e }
+    let data = "${std.json.encode(c)}\n"
+    store("${build_dir()}/proofs/h0/results.json", data)?
+    say(if json { data } else { closed_text(c) })?
+    if c.ok { 0 } else { 2 }
+}
+
+priv fn case_command(path: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let root = root_dir()?
+    let c = run_case(read(path)?, root, "$root/build/proofs")?
+    say("{\"ok\":${c.status == c.asked_status},\"status\":${std.json.encode(c.status)},\"test\":${std.json.encode(c.trial_state)},\"folder\":${std.json.encode("build/proofs/${c.lot}/${c.case}")}}\n")?
+    if c.status == c.asked_status { 0 } else { 2 }
+}
+
+// The proofs, for a person or a program.
+priv fn list_command(json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let rows = Vec.new<Vec<str>>()
+    let items = Vec.new<str>()
+    for (name, about) in PROOFS {
+        let parts = parts_of(name)?
+        rows.push([name.clone(), "${parts.len()}", about.clone()])
+        items.push("{\"name\":${std.json.encode(name)},\"about\":${std.json.encode(about)},\"parts\":${std.json.encode([p.part.clone() for p in parts])}}")
+    }
+    say(if json { "{\"ok\":true,\"proofs\":[${std.text.join(items, ",")}]}\n" } else { "${table(rows)}\n$HELP" })?
+    0
+}
+
+priv fn command(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, Kernel } fails { Stop } {
+    // `studio proof X` gives its own word first.
+    let words = args.clone()
+    if !words.is_empty() && words[0] == "proof" { words = words[1..words.len()].to_vec() }
+    if words.is_empty() || words[0] == "--json" { return list_command(!words.is_empty())? }
+    if words[0] == "--help" { say(HELP)?; return 0 }
+    if words[0] == "audit" { return audit_command(words.contains("--json"))? }
+    if words[0] == "h0" { return closed_command(words.contains("--json"))? }
+    if words[0] == "space" && words.len() == 2 { say(std.json.encode(inside(words[1])?))?; return 0 }
+    if words[0] == "case" && words.len() == 2 { return case_command(words[1])? }
+    if words[0] == "build" { return build_command(words[1..words.len()].to_vec())? }
+    if words[0] == "faults" { return faults_command(words[1..words.len()].to_vec())? }
+    if words[0] == "part" && words.len() == 3 {
+        let t = told(Part { proof: words[1].clone(), part: words[2].clone() })
+        say("${std.json.encode(t)}\n")?
+        return if t.state == "failed" { 2 } else { 0 }
+    }
+    proofs_command(words)?
+}
+
+// The programs to look at are those beside this one, wherever it is called from.
+priv fn beside_me() -> str needs { std.sys.Process, std.sys.Env } {
+    if std.sys.Env.var("BLOODSTUDIO_BUILD") is .Some(dir) { return dir }
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "../build" }
+    std.path.parent(me) ?? "../build"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, Kernel } {
+        let called = stands_for()
+        if !called.is_empty() { return witness(called) }
+        let here = std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BLOODSTUDIO_BUILD", beside_me()) catch { std.Malformed { .. } => std.sys.EnvPatch.new() }
+        provide { std.sys.Env.Overlay(move here) } {
+            try { command(std.os.args())? } catch {
+                Stop { why } => {
+                    let _ = std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(why)}}\n") catch { std.sys.IoError { .. } => return 1 }
+                    2
+                }
+            }
+        }
+    }
+}

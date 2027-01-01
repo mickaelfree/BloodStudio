@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What a Linux program loads, read from its own bytes: no ldd, no readelf.
+namespace proof
+
+/// One ELF file. `blood` is true when the Blood compiler left its tables in it.
+pub struct Elf { pub needed: Vec<str>, pub paths: Vec<str>, pub names: Vec<str>, pub blood: bool }
+
+pub struct NotElf { pub why: str }
+
+// Numbers are little endian: only 64-bit files for small-endian machines are read.
+priv fn num(b: [u8], at: u64, size: u64) -> u64 fails { NotElf } {
+    if at > b.len() || size > b.len() - at { fail NotElf { why: "cut at byte $at" } }
+    let out: u64 = 0
+    for i in 0..size { out = out | (b[at + i].to_u64() << (8 * i)) }
+    out
+}
+
+priv fn word(b: [u8], at: u64) -> str fails { NotElf } {
+    let end = at
+    while end < b.len() && b[end] != 0 { end += 1 }
+    if end >= b.len() { fail NotElf { why: "a name without an end at byte $at" } }
+    std.text.from_utf8_slice(b[at..end]) catch { std.Malformed { .. } => fail NotElf { why: "a name that is not text at byte $at" } }
+}
+
+@derive(Copy)
+priv struct Load { from: u64, size: u64, at: u64 }
+
+priv fn place(loads: Vec<Load>, address: u64) -> u64 fails { NotElf } {
+    for l in loads { if address >= l.from && address - l.from < l.size { return l.at + (address - l.from) } }
+    fail NotElf { why: "address $address is in no part of the file" }
+}
+
+/// `names` are the libraries that the program may ask for while it runs: text
+/// such as `libEGL.so.1` that is not in the list of what it always loads.
+pub fn read_elf(b: [u8]) -> Elf fails { NotElf } {
+    if b.len() < 64 || b[0] != 127 || b[1] != 69 || b[2] != 76 || b[3] != 70 { fail NotElf { why: "not an ELF file" } }
+    if b[4] != 2 || b[5] != 1 { fail NotElf { why: "only 64-bit little-endian files are read" } }
+    let loads = Vec.new<Load>()
+    let table: u64 = 0
+    let size: u64 = 0
+    let heads = num(b, 32, 8)?
+    if heads > b.len() { fail NotElf { why: "the program table is outside the file" } }
+    let step = num(b, 54, 2)?
+    for i in 0..num(b, 56, 2)? {
+        let h = heads + i * step
+        let kind = num(b, h, 4)?
+        if kind == 1 { loads.push(Load { at: num(b, h + 8, 8)?, from: num(b, h + 16, 8)?, size: num(b, h + 32, 8)? }) }
+        if kind == 2 { table = num(b, h + 8, 8)?; size = num(b, h + 32, 8)? }
+    }
+    let out = Elf { needed: [], paths: [], names: [], blood: false }
+    if table > b.len() || size > b.len() - table { fail NotElf { why: "the dynamic table is outside the file" } }
+    let text: u64 = 0
+    for i in 0..size / 16 { if num(b, table + i * 16, 8)? == 5 { text = place(loads, num(b, table + i * 16 + 8, 8)?)? } }
+    for i in 0..size / 16 {
+        let tag = num(b, table + i * 16, 8)?
+        if tag == 0 { break }
+        if tag != 1 && tag != 15 && tag != 29 { continue }
+        let offset = num(b, table + i * 16 + 8, 8)?
+        if offset > b.len() { fail NotElf { why: "a name outside the file" } }
+        let name = word(b, text + offset)?
+        if tag == 1 { out.needed.push(name) } else { for p in name.split(":") { out.paths.push(p.clone()) } }
+    }
+    out.blood = has_section(b, ".blood_loc")?
+    for name in library_names(b) { if !out.needed.contains(name) { out.names.push(name.clone()) } }
+    out
+}
+
+priv fn has_section(b: [u8], wanted: str) -> bool fails { NotElf } {
+    let heads = num(b, 40, 8)?
+    let step = num(b, 58, 2)?
+    let count = num(b, 60, 2)?
+    if heads == 0 || count == 0 { return false }
+    if heads > b.len() { fail NotElf { why: "the section table is outside the file" } }
+    let names = num(b, heads + num(b, 62, 2)? * step + 24, 8)?
+    if names > b.len() { fail NotElf { why: "the section names are outside the file" } }
+    for i in 0..count { if word(b, names + num(b, heads + i * step, 4)?)? == wanted { return true } }
+    false
+}
+
+priv fn in_name(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 43 || c == 45 || c == 46 || c == 95 }
+
+// Whole words lib*.so or lib*.so.N between two bytes that cannot be in a name.
+priv fn library_names(b: [u8]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i: u64 = 0
+    while i + 6 < b.len() {
+        if b[i] != 108 || b[i + 1] != 105 || b[i + 2] != 98 || (i > 0 && in_name(b[i - 1])) { i += 1; continue }
+        let end = i
+        while end < b.len() && in_name(b[end]) { end += 1 }
+        let name = std.text.from_utf8_slice(b[i..end]) ?? ""
+        let parts = name.split(".so")
+        if parts.len() == 2 && parts[0].len() > 3 && (parts[1].is_empty() || parts[1].starts_with(".")) && !out.contains(name) { out.push(name.clone()) }
+        i = end
+    }
+    out.sort()
+    out
+}
+
+/// The name, where it was found (empty when it was not), and who asks for it.
+@derive(std.Json)
+pub struct Library { pub name: str, pub path: str, pub wanted_by: str }
+
+// The folders of the system, in the order of the loader, then /etc/ld.so.conf.
+priv fn library_folders() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let files: Vec<str> = ["/etc/ld.so.conf"]
+    for e in std.sys.Fs.list("/etc/ld.so.conf.d") catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() } { files.push("/etc/ld.so.conf.d/${e.name}") }
+    files.sort()
+    for f in files {
+        let text = std.sys.Fs.read_text(f) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        for line in text.lines() { if line.trim().starts_with("/") { out.push(line.trim().clone()) } }
+    }
+    for d in ["/lib64", "/usr/lib64", "/lib", "/usr/lib"] { out.push(d.clone()) }
+    out
+}
+
+/// Everything that the loader opens for this program, one line for each library.
+pub fn libraries(program: str) -> Vec<Library> needs { std.sys.Fs } fails { NotElf } {
+    let folders = library_folders()
+    let out = Vec.new<Library>()
+    let first = elf_of(program)?
+    let here = std.path.parent(program) ?? "."
+    add_libraries(first, here, last_word(program), folders, mut out)
+    let at: u64 = 0
+    while at < out.len() {
+        let one = out[at].clone()
+        at += 1
+        if one.path.is_empty() { continue }
+        let next = elf_of(one.path) catch { NotElf { .. } => continue }
+        add_libraries(next, std.path.parent(one.path) ?? ".", one.name, folders, mut out)
+    }
+    out
+}
+
+priv fn elf_of(path: str) -> Elf needs { std.sys.Fs } fails { NotElf } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail NotElf { why: "$path: $kind" } }
+    read_elf(data)?
+}
+
+priv fn add_libraries(e: Elf, here: str, who: str, folders: Vec<str>, mut out: Vec<Library>) needs { std.sys.Fs } {
+    for name in e.needed {
+        let known = false
+        for l in out { if l.name == name { known = true } }
+        if known { continue }
+        let all: Vec<str> = []
+        for p in e.paths { all.push(p.replace("$$ORIGIN", here).replace("$${ORIGIN}", here)) }
+        for f in folders { all.push(f.clone()) }
+        let found = ""
+        for f in all {
+            if there("$f/$name") { found = "$f/$name"; break }
+        }
+        out.push(Library { name: name.clone(), path: found, wanted_by: who.clone() })
+    }
+}
+
+/// The C library of the system and its loader: no program on Linux does without.
+pub fn is_platform(library: str) -> bool {
+    for p in ["libc.so.", "libm.so.", "libdl.so.", "libpthread.so.", "librt.so.", "ld-linux"] { if library.starts_with(p) { return true } }
+    false
+}
+
+/// `c.so` for `/a/b/c.so`.
+pub fn last_word(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
