@@ -4,6 +4,7 @@
 The optimized probes exercise Blood's scene module and a small Rust oracle.
 They do not launch either editor, capture GTK events or measure performance.
 """
+import json
 import itertools
 import math
 import os
@@ -13,6 +14,8 @@ import struct
 import subprocess
 import tempfile
 import unittest
+
+from test_binary_attachments import copy_packages
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,12 +88,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 
 
 def build_blood(work, exe):
-    (work / "scene").mkdir()
-    for source in (ROOT / "studio/scene").glob("*.blood"):
-        shutil.copyfile(source, work / "scene" / source.name)
+    held = copy_packages(work, "scene")
     (work / "probe").mkdir()
     (work / "workspace.blood").write_text(
-        'Workspace { members: ["probe", "scene"], toolchain: "0.0.29" }\n')
+        'Workspace { members: %s, toolchain: "0.0.29" }\n' % json.dumps(["probe", *held]))
     (work / "probe/package.blood").write_text(
         'Package { name: "probe", entry: "probe.main", caps: [.Stdio], '
         'deps: [Dep { name: "scene" }] }\n')

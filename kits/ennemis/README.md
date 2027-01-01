@@ -34,6 +34,13 @@ Le sol est découpé en cases de deux studs, lues seulement là où l'on cherche
 - Un ennemi sur deux évite la porte où vont les autres, s'il y en a une à portée.
 - La barrière d'une zone du kit `zones` l'arrête toujours, même quand un joueur a ouvert la zone : pour le serveur, elle reste pleine.
 
+**Avec le kit `chemins`**, et une fois `studio chemins JEU` lancé, les chemins de la carte sont lus au lieu d'être cherchés. Rien à régler : sans ce kit, ou pour un endroit qu'il ne connaît pas (un mur fait pendant le jeu), la recherche ci-dessus sert. Dans `chemins.txt`, `corps ennemi largeur 2 saut 0 chute 6` dit ce qu'un ennemi sait faire ; sans cette ligne, c'est le premier corps.
+
+| Douze ennemis à travers un passage d'un seul corps | recherche | `chemins` |
+| --- | --- | --- |
+| tous frappent après | 15 s | 6 s |
+| instructions pour trouver le chemin | 429 000 | 137 000 |
+
 `PathfindingService` de Roblox n'a pas été retenu : le simulateur y répond par une ligne droite, donc aucune partie ne prouverait rien ; chaque calcul attend une réponse et vaut pour un seul ennemi, quand une recherche en sert ici vingt.
 
 | Seize labyrinthes serrés, 192 ennemis, 24 secondes | Avant | Après |

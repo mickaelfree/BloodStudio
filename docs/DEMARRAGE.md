@@ -184,7 +184,9 @@ export ROBLOX_API_KEY=…
 build/studio push games/MaMine
 ```
 
-**Regarde :** la version reçue, dans le tableau de bord de Roblox. Personne d'autre ne la voit. `build/studio push games/MaMine --live NUMÉRO` la donne aux joueurs.
+La réponse montre ce qui partirait, et rien n'est parti. Elle donne la commande qui l'envoie : la même, avec `--yes` et un mot de douze signes. Relance celle-là.
+
+**Regarde :** la version reçue, dans le tableau de bord de Roblox. Personne d'autre ne la voit. `build/studio push games/MaMine --live NUMÉRO` montre ce que les joueurs recevraient, et la commande qui la leur donne.
 
 **Ce qui peut rater :**
 - Montrer sa clé. Jamais dans un message, un fichier ni une capture d'écran.

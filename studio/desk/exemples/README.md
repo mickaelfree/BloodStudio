@@ -12,6 +12,7 @@ Chaque fichier `.gestes` se suit sans écran (`--gestes`) ou dans une vraie fen�
 | `poser-un-modele.gestes` | la bibliothèque en images : un coffre, posé |
 | `quoi-faire.gestes` | ce qui manque au jeu, et le bouton Corriger |
 | `village.gestes` | un petit village sur un jeu neuf |
+| `pixel-dessin.gestes` | un premier dessin en pixels, sur un jeu neuf : corps, oreilles en symétrie, ombre, contour, yeux (`pixels_tests.blood`) |
 
 ```sh
 mkdir -p essai/games && cd essai

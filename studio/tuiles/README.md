@@ -114,7 +114,7 @@ Chaque bord est coupé et comparé : mêmes formes et matières, teintes voisine
 
 - **Un monde** : `studio tuiles FICHE JEU --modele` écrit `models/NOM.scene`, et `lieu Hameau centre modele NOM` le pose dans une carte de `studio world`. Aucun correctif n'est nécessaire.
 - **Une pièce** : `piece Coffre 3 3 1 gain=20` écrit une pose dans `maps/NOMPieces.pieces` ; `pose Statue 3 3` met un modèle de `models/`.
-- **La fenêtre** : `correctifs/desk.patch` ajoute la page Carte au carreau (Plus, ou Ctrl K « carreau »). `correctifs/forge.patch` fait connaître `studio tuiles` à `studio` ; sans lui, `build/bloodstudio-tuiles` répond pareil. Depuis la racine : `git apply studio/tuiles/correctifs/*.patch`. À enlever une fois appliqués.
+- **La fenêtre** : Plus, ou Ctrl K « carreau », ouvre la page Carte au carreau (`studio/desk/tiles.blood`) : inventer, peindre d'en haut, ouvrir une porte, annuler.
 
 ## Comparé à Godot et à l'effondrement de fonction d'onde
 
