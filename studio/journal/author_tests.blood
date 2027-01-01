@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A hand, or another agent, writes in the game while a real command works: each keeps
+// its own work, and each can go back alone.
+namespace journal
+
+/// The hands of these tests: a new script, a line in a file that no style writes, and a
+/// file taken away. With the files as they leave them.
+priv fn hand(game: str, k: u64) needs { std.sys.Fs } fails { proof.Stop } {
+    proof.write("$game/code/server/Main$k.blood", "//! luau\nnamespace main_$k\n\npub fn main() {\n    print($k)\n}\n")?
+}
+
+priv fn without(text: str, part: str) -> str { std.text.join([l.clone() for l in text.lines() if !l.contains(part)], "\n") }
+
+// The real style, and a hand that writes from before its first file to after its last.
+priv fn during(game: str) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { proof.Stop } {
+    let note = "$game/play/Main.txt"
+    proof.write(note, "0\n")?
+    proof.write("$game/play/Vieux.txt", "vieux\n")?
+    let _ = good(["point", game.clone(), "avant"])?
+    let start = bytes(game)?
+    let out = std.tasks.for_n_bounded(2, 2) { k =>
+        if k == 0 { let r = studio(["theme", game.clone(), "pirate", "--by", "mia"]); return if r.ok() { "" } else { "theme: ${r.out}${r.err}" } }
+        // open.json: the command has the turn, and has looked at the game.
+        while !proof.there("$game/.studio/open.json") {}
+        let all: Result<(), proof.Stop> = try {
+            for n in 0u64..40 { hand(game, n)?; proof.write(note, "$n\n")? }
+            std.sys.Fs.remove("$game/play/Vieux.txt") catch { std.sys.IoError { .. } => fail proof.Stop { why: "remove" } }
+        }
+        let inside = proof.there("$game/.studio/open.json")
+        if all is .Err(e) { e.why.clone() } else if !inside { "the hand was too slow: the test proves nothing" } else { "" }
+    }
+    for why in out { proof.must(why.is_empty(), why)? }
+    let all = bytes(game)?
+    let told = good(["state", game.clone(), "--since", "0"])?
+    proof.must(told.contains("un autre programme · à la main ou par Git · 42 fichiers") && told.contains("· mia · theme pirate"), "two events were wanted: $told")?
+    // The command alone goes back, with no word more: the work of the hand is still there.
+    let _ = good(["undo", game.clone()])?
+    let left = bytes(game)?
+    let mine: Vec<str> = [l.clone() for l in left.lines() if l.contains("/Main")]
+    proof.must(mine.len() == 41 && proof.read(note)? == "39\n" && !proof.there("$game/play/Vieux.txt"), "undo of the command took the work of the hand: $left")?
+    proof.must(without(left, "/Main") == without(without(start, "/Main"), "/Vieux"), "undo of the command does not give its files back")?
+    let _ = good(["redo", game.clone()])?
+    proof.must(bytes(game)? == all, "redo gives other bytes")?
+}
+test "what a hand writes during a command stays when the command goes back" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("during") == "" } } }
+
+// A real command, held before one of its writings: each of them takes the lock of the notes
+// first, and so does this test. Nothing in the programs knows about it.
+priv linear struct Held { pid: str, gate: std.os.Fd, wrote: Vec<str> }
+
+/// Start `studio WORDS` on this game, and hold it once it has written `many` files.
+priv fn held(game: str, words: str, many: u64) -> Held needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { proof.Stop } {
+    let began = proof.run(["sh", "-c", "setsid \"$$1\" $words >\"$$2.out\" 2>&1 & echo $$!", "sh", "${made()}/studio", game.clone()], 20)
+    let clock = std.time.Timer.start()
+    while clock.elapsed_ms() < 30_000 {
+        let name = ""
+        for n in proof.names("$game/.studio") { if n.starts_with("notes-") { name = n.clone() } }
+        if name.is_empty() || !proof.there("$game/.studio/open.json") { continue }
+        let gate = std.sys.Fs.open("$game/.studio/$name", .WriteOnly) catch { std.sys.IoError { .. } => continue }
+        std.sys.Fs.lock(gate, .Exclusive) catch { std.sys.IoError { .. } => () }
+        let wrote = [l.split("\t")[4].clone() for l in (std.sys.Fs.read_text("$game/.studio/$name") ?? "").lines() if l.starts_with("wrote\t")]
+        if wrote.len() >= many { return Held { pid: began.out.trim().clone(), gate: move gate, wrote } }
+        std.sys.Fs.close_quiet(move gate)
+        std.sys.Clock.sleep(std.time.nanos(20_000))
+    }
+    fail proof.Stop { why: "studio $words never wrote $many files: ${proof.read("$game.out")?}" }
+}
+
+/// Let it finish.
+priv fn freed(move h: Held) needs { std.sys.Process, std.sys.Fs } {
+    let Held { pid, gate, wrote: _ } = move h
+    std.sys.Fs.close_quiet(move gate)
+    let _ = proof.run(["sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.01; done"], 60)
+}
+
+/// What no signal can wait for.
+priv fn cut(move h: Held) needs { std.sys.Process, std.sys.Fs } {
+    let Held { pid, gate, wrote: _ } = move h
+    let _ = proof.run(["sh", "-c", "kill -9 -$pid; while kill -0 -$pid 2>/dev/null; do :; done"], 20)
+    std.sys.Fs.close_quiet(move gate)
+}
+
+priv fn sure(did: Result<(), proof.Stop>) fails { proof.Stop } { if did is .Err(e) { fail proof.Stop { why: e.why.clone() } } }
+
+// Stopped after so many files, with a hand at work before, during and after. Without any
+// question: what the style wrote is as before, and each byte of the hand is there.
+priv fn stop_at(game: str, k: u64) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { proof.Stop } {
+    let g = "${above(game)}/arret$k"
+    proof.copy_tree(game, g, ["build"])?
+    proof.write("$g/code/server/Avant.blood", "//! luau\nnamespace avant\n\npub fn main() {\n}\n")?
+    let clean = bytes(g)?
+    let h = held(g, "theme \"$$2\" foret --by mia", k)?
+    let wrote = h.wrote.clone()
+    // On top of what the style just wrote: this file is now of both, and it stays.
+    let both = if k % 4 == 2 { wrote[0].clone() } else { "" }
+    let did: Result<(), proof.Stop> = try { hand(g, k)?; if !both.is_empty() { proof.write("$g/$both", "${proof.read("$g/$both")?}\n# une main\n")? } }
+    cut(move h)
+    sure(did)?
+    hand(g, k + 100)?
+    let left = bytes(g)?
+    let over = if both.is_empty() { "" } else { proof.read("$g/$both")? }
+    let first = match k / 2 % 5 { 0 => studio(["check", g.clone()]), 1 => studio(["state", g.clone()]), 2 => studio(["undo", g.clone()]), 3 => studio(["context", g.clone(), "--map"]), _ => studio(["query", g.clone()]) }
+    let said = "${first.out}${first.err}"
+    let now = bytes(g)?
+    let hands: Vec<str> = [l.clone() for l in left.lines() if l.contains("/Main$k.blood") || l.contains("/Main${k + 100}.blood")]
+    proof.must(hands.len() == 2, "the hand did not write")?
+    for l in hands { proof.must(now.contains(l), "stopped after $k files: $l of the hand is gone: $said")? }
+    let rest = without(without(now, "/Main$k.blood"), "/Main${k + 100}.blood")
+    if both.is_empty() { proof.must(rest == std.text.join(clean.lines(), "\n"), "stopped after $k files, the game is not as before: $said")? }
+    else {
+        proof.must(proof.read("$g/$both")? == over && without(rest, both) == without(clean, both), "stopped after $k files, $both was of a hand too: $said")?
+        proof.must(said.contains(both), "$both is not named: $said")?
+    }
+    proof.must(said.contains("« theme foret » of mia was stopped in the middle") || k / 2 % 5 == 2, "stopped after $k files, it is not said: $said")?
+    // It is done once, and the same command then works.
+    let _ = good(["theme", g.clone(), "foret"])?
+    let _ = good(["undo", g.clone()])?
+    proof.must(bytes(g)? == now, "stopped after $k files: the next command does not go back to this game")?
+    wrote.len() > 0
+}
+
+priv fn stops(game: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    let out = std.tasks.for_n_bounded(20, 3) { k =>
+        let one: Result<bool, proof.Stop> = try { stop_at(game, k * 2)? }
+        match one { .Ok(middle) => if middle { "milieu" } else { "début" }, .Err(e) => e.why.clone() }
+    }
+    for why in out { proof.must(why == "milieu" || why == "début", why)? }
+    proof.must([w.clone() for w in out if w == "milieu"].len() == 19, "not stopped in the middle: the test proves nothing")?
+}
+test "a style stopped at twenty moments goes back alone, and no hand loses anything" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("stops") == "" } } }
+
+// The same file, a hand first and then the command, or the command first and then a hand.
+priv fn same_file(game: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { proof.Stop } {
+    let map = "$game/maps/Volcan.place"
+    let scene = "$game/maps/Carte.scene"
+    let mine = "# ma carte\n${proof.read(map)?}"
+    let h = held(game, "theme \"$$2\" foret --by mia", 1)?
+    let early = h.wrote.contains("maps/Volcan.place")
+    // The style has read this map, and will write over it.
+    let did: Result<(), proof.Stop> = try { proof.write(map, mine)? }
+    freed(move h)
+    sure(did)?
+    proof.must(!early, "the map was written first: the test proves nothing")?
+    proof.must(proof.read(map)? != mine, "the style did not write this map")?
+    let told = good(["state", game.clone(), "--since", "0"])?
+    proof.must(told.contains("à la main ou par Git · maps/Volcan.place"), "the work that was written over is not in the journal: $told")?
+    let _ = good(["undo", game.clone()])?
+    proof.must(proof.read(map)? == mine, "the work that was written over does not come back")?
+    let _ = good(["redo", game.clone()])?
+    // The other way round: the command wrote this file, then a hand did.
+    let h = held(game, "theme \"$$2\" pirate --by mia", 30)?
+    let wrote = h.wrote.clone()
+    let over = ""
+    let did: Result<(), proof.Stop> = try { over = "${proof.read(scene)?}\n# une main\n"; proof.write(scene, over)? }
+    freed(move h)
+    sure(did)?
+    proof.must(wrote.contains("maps/Carte.scene"), "the scene is not among the first files: ${std.text.join(wrote, " ")}")?
+    let r = studio(["undo", game.clone(), "--by", "mia"])
+    proof.must(r.code == 2 && r.out.contains("CONFLICT") && proof.read(scene)? == over, "a hand on top of the command was written over: ${r.out}")?
+}
+test "a file that a hand and a command both write keeps both works" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("same_file") == "" } } }
+
+// Four agents and a hand, while a style works. Each goes back alone, to the byte.
+priv fn four(game: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { proof.Stop } {
+    proof.write("${above(game)}/geste", "geste saluer\nnom bonjour\n")?
+    let _ = good(["point", game.clone(), "avant"])?
+    let start = bytes(game)?
+    let who: Vec<str> = ["mia", "ana", "bob", "dan", "eve"]
+    let out = std.tasks.for_n_bounded(6, 6) { k =>
+        if k == 0 { let r = studio(["theme", game.clone(), "pirate", "--by", "mia"]); return if r.ok() { "" } else { "theme: ${r.out}${r.err}" } }
+        while !proof.there("$game/.studio/open.json") {}
+        if k == 5 {
+            let all: Result<(), proof.Stop> = try { for n in 0u64..30 { hand(game, n)? } }
+            return if all is .Err(e) { e.why.clone() } else { "" }
+        }
+        let words: Vec<str> = match k { 1 => ["add", game.clone(), "sac"], 2 => ["film", game.clone(), "--modele", "simulateur"], 3 => ["anim", game.clone(), "--neuf", "${above(game)}/geste"], _ => ["context", game.clone(), "--note", "essai: quatre agents", "maps/Carte.scene"] }
+        words.push("--by")
+        words.push(who[k].clone())
+        let r = studio(words)
+        if r.ok() { "" } else { "${words[0]}: ${r.out}${r.err}" }
+    }
+    for why in out { proof.must(why.is_empty(), why)? }
+    let all = bytes(game)?
+    // Alone, each gives back its own files and not one more; then it comes again.
+    for name in who {
+        let e = last_by(game, name)?
+        let _ = good(["undo", game.clone(), "--by", name.clone()])?
+        let (now, was) = (bytes(game)?, all.lines())
+        let moved = [l.split(" ")[0].clone() for l in was if !now.contains("$l\n")]
+        for l in now.lines() { let path = l.split(" ")[0].clone(); if !all.contains("$l\n") && !moved.contains(path) { moved.push(path) } }
+        for f in e.files {
+            if f.path == NAMES { continue }
+            proof.must(moved.contains(f.path) && (if f.before.is_empty() { !now.contains("${f.path} ") } else { now.contains("${f.path} ${f.before}\n") }), "$name: ${f.path} is not as before")?
+        }
+        proof.must(moved.len() == [f.path.clone() for f in e.files if f.path != NAMES].len() && ![p.clone() for p in moved].contains("code/server/Main0.blood"), "$name took the work of somebody else: ${std.text.join(moved, " ")}")?
+        let _ = good(["redo", game.clone(), "--by", name.clone()])?
+        proof.must(bytes(game)? == all, "$name does not come again")?
+    }
+    // All of them, in the order where they came: only the hand is left.
+    for name in who { let _ = good(["undo", game.clone(), "--by", name.clone()])? }
+    let left = bytes(game)?
+    proof.must(without(left, "/Main") == without(start, "/Main") && proof.times(left, "/Main") == 30 + proof.times(start, "/Main"), "without the five commands, the game is not the first one and the hand: $left")?
+}
+priv fn last_by(game: str, name: str) -> Event needs { std.sys.Fs } fails { proof.Stop } {
+    try {
+        let n = read_head(game)?.n
+        while n > 0 { let e = read_event(game, n)?; if e.by == name { return e }; n -= 1 }
+    } catch { Refused { why, .. } => fail proof.Stop { why }, std.sys.IoError { path, .. } => fail proof.Stop { why: path } }
+    fail proof.Stop { why: "$name has no event" }
+}
+test "four agents and a hand work during a style, and each goes back alone" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("four") == "" } } }
+
+// Every command that changes a game, held before its first writing while a hand writes one
+// file. What the command did not note would be counted as the hand's: one file, no more.
+priv fn noting(game: str, lot: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { proof.Stop } {
+    let top = above(game)
+    proof.write("$top/geste", "geste saluer\nnom bonjour\n")?
+    proof.write("$top/attaque", "nom tempete\nelement foudre\nforme lames\nrythme vif\npuissance 3\n")?
+    let _ = good(["add", game.clone(), "attaques"])?
+    proof.copy_tree(game, "$top/autre", ["build"])?
+    let _ = good(["add", "$top/autre", "sac"])?
+    let all: Vec<str> = ["theme G pirate", "map G", "add G sac", "lang G", "ui G arene boutique", "anim G --neuf T/geste", "context G --note essai:_un_tour maps/Carte.scene",
+        "plugin add G vegetation --write", "balance G --write", "variant prendre O sac G", "ways take O sac G", "vfx G fiche T/attaque --write",
+        "film G --modele simulateur", "find modele coffreroyal --add G", "game G"]
+    let mine = [all[i].clone() for i in 0..all.len() if i % 3 == lot]
+    let out = std.tasks.for_n_bounded(mine.len(), 1) { k =>
+        let one: Result<(), proof.Stop> = try {
+            let g = "$top/note$k"
+            proof.copy_tree(game, g, ["build", ".studio"])?
+            if mine[k].starts_with("game") { proof.write("$g/studio.fiche", proof.read("$g/studio.fiche")?.replace("depart ", "depart 1"))? }
+            let words = std.text.join([if w == "G" { "\"$$2\"" } else if w == "O" { "'$top/autre'" } else if w.starts_with("essai") { "'${w.replace("_", " ")}'" } else { w.replace("T/", "$top/") } for w in mine[k].split(" ")], " ")
+            let start = bytes(g)?
+            let h = held(g, "$words --by mia", 0)?
+            let did: Result<(), proof.Stop> = try { hand(g, k)? }
+            freed(move h)
+            sure(did)?
+            let told = good(["state", g.clone(), "--since", "0"])?
+            proof.must(told.contains("un autre programme · à la main ou par Git · code/server/Main$k.blood\"") && told.contains(" · mia · "), "${mine[k]} writes files that it does not note: $told")?
+            let _ = good(["undo", g.clone()])?
+            proof.must(without(bytes(g)?, "/Main$k.blood") == std.text.join(start.lines(), "\n"), "${mine[k]}: undo does not give the game of before")?
+        }
+        if one is .Err(e) { e.why.clone() } else { "" }
+    }
+    let bad = [w.clone() for w in out if !w.is_empty()]
+    proof.must(bad.is_empty(), std.text.join(bad, "\n"))?
+}
+test "each command notes every file that it writes, one" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("note0") == "" } } }
+test "each command notes every file that it writes, two" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("note1") == "" } } }
+test "each command notes every file that it writes, three" { provide { std.sys.Host } { provide { std.tasks.PoolTasks } { assert on_game("note2") == "" } } }
