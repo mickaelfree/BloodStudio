@@ -42,7 +42,8 @@ Un fichier changé ou supprimé à la main n'est jamais réécrit : il est nomm�
 - Les commentaires en tête de `maps/NOM.scene` : `# lieu NOM X Y Z rayon R biome B`, `# chemin A B STUDS`, `# vue X Y Z lieux N` (un point de vue, et combien de lieux on en voit).
 - La réponse JSON donne aussi `lieux`, `trajets`, `vues`, `blocs`, les densités et `ok`.
 - Les blocs portent le nom de leur sol : `Herbe`, `Terre`, `Sable`, `Fond`, `Roche`, `Chemin`, `Place`, `Toit`, `Pont`, `Poteau`, `Eau`. Un thème peut les repeindre par leur nom, sans toucher aux formes.
-- `decor MODELE BIOME DENSITE` pose n'importe quel modèle de `models/` avec les mêmes règles.
+- `teinte foret 6FC052 84D062 7A5236` : sol, taches et terre d'un biome ; `teinte chemin CFA36C`, aussi `plage` et `mer`. Ce sont `ground patch deep` et `path` d'un `Spot` de `studio/theme`. Le terrain lisse garde ses propres couleurs.
+- `decor MODELE BIOME DENSITE` pose n'importe quel modèle de `models/` avec les mêmes règles ; sa taille est lue dans son `.scene`. Un `.sculta` est posé aussi, mais sa taille est supposée (3 studs de pied) et il n'entre pas dans la preuve.
 - Le rond d'un lieu (son rayon) est plat et sans décor : il est à celui qui le remplit.
 
 ## La preuve
