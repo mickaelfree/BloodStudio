@@ -11,6 +11,8 @@ build/studio terrain jouer PLACE - 'depart 0 0' 'aller 40 0' 'attend marche'
 build/studio terrain cout FICHE               # ce que coûte chaque choix
 ```
 
+Tant que `studio/forge` ne connaît pas ce mot, écrire `build/bloodstudio-terrain` à la place de `build/studio terrain`.
+
 `studio terrain` seul dit tout ; `mots`, `gestes`, `formes`, `parties` donnent chaque mot avec une ligne juste. `--image CARTE.png` : la carte vue d'en haut. Exemples : `exemples/`.
 
 ## Une fiche
