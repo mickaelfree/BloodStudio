@@ -171,6 +171,7 @@ Le script tourne et fait autre chose. Idée de selene (MPL-2.0), sans son code. 
 - Une valeur calculée ne se juge pas. Un nom que le script déclare est le sien. `1, 0` est une boucle vide voulue ; `UDim2.new(0.5, 0)` donne déjà ce qu'il dit.
 - Un nom déconseillé n'est dit que si la classe est sûre : `Instance.new`, `GetService`, un type écrit, ou une suite de membres connus depuis là. `x:findFirstChild()` sans type ne dit rien.
 - Blood exact, ancien Blood et Luau passent par l'arbre de `studio/convert`. Une correction est faite deux fois, dans le texte et dans l'arbre : si les deux programmes diffèrent, rien n'est écrit. Les textes et les commentaires ne changent pas.
+- Ce qui ralentirait un téléphone ne coûte rien : la cause la plus lourde de `studio poids`, son endroit et son remède sont dans `regarder` (code `vitesse.telephone`, lu par `studio pret`). Ses seuils sont en partie supposés. Les points de vitesse restent ceux de `studio play --count` : les compteurs de `poids` pèsent jusqu'à 1 % de plus.
 - Un fichier de kit resté comme donné ne coûte rien : il est dans `regarder`.
 - Les noms viennent de `old_names.blood`, fait de `references/api.txt` ; une épreuve les compare. À refaire quand `api.txt` change : `build/bloodstudio-judge names references/api.txt > NOUVEAU`, puis mettre NOUVEAU à la place de `old_names.blood`.
 
