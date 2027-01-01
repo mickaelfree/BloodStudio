@@ -247,12 +247,12 @@ Coût, en instructions du simulateur (`studio play --count`), sur un sol plat de
 
 | | Sur un bloc | Sur le sol lisse |
 | --- | --- | --- |
-| Lire le jeu et attendre 12 s, un joueur debout | 10 500 | 260 000 |
+| Lire le jeu et attendre 12 s, un joueur debout | 10 500 | 116 000 |
 | Marcher 100 studs (`MoveTo`, 380 images) | 10 600 | 9 600 000, soit 25 000 par image |
 | Un `Raycast` vers le bas | moins de 100 | 2 700 |
 | Un `Raycast` à plat de 100 studs au ras du sol | | 43 000 |
-| `FillBall` de rayon 10 | | 49 000 |
-| `ReadVoxels` de 16 × 16 × 16 | | 790 000 |
+| `FillBall` de rayon 10 | | 45 000 |
+| `ReadVoxels` de 16 × 16 × 16 | | 680 000 |
 
 Un jeu sans sol ne paie qu'une question par rayon.
 
