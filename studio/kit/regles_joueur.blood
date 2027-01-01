@@ -34,11 +34,41 @@ pub fn Page.handlers(p: Page) -> Vec<(str, u64, u64)> {
     out
 }
 
-priv const LIMITS: [str; 3] = ["Demandes.allow", "os.clock", "allow"]
-
-priv fn Page.limited(p: Page, func: u64) -> bool {
-    for c in p.calls_in(func, 2) { for l in LIMITS { if c == l || last_of(c) == "allow" { return true } } }
+// Is there a limit that every message meets? One inside a branch limits that branch only.
+priv fn Page.limited(p: Page, func: u64, depth: u64) -> bool {
+    for n in p.under(p.tree.nodes[func].kids[1], false) {
+        let call = p.called(n)
+        if call.is_empty() || p.in_a_branch(n, func) { continue }
+        if last_of(call) == "allow" { return true }
+        // `if os.clock() - mine.last < 2 { return "slow" }`: the kit counts by itself.
+        if call == "os.clock" { let at = n; while p.up[at] != NOWHERE && !p.at(at, .If) { at = p.up[at] }; if p.at(at, .If) { let first = p.tree.nodes[p.tree.nodes[at].kids[1]].kids; if !first.is_empty() { if p.at(first[first.len() - 1], .Return) { return true } } } }
+        let g = p.fn_called(call)
+        if g != NOWHERE && depth > 0 { if p.limited(g, depth - 1) { return true } }
+    }
     false
+}
+
+// Under an `if`, in what it does and not in what it asks.
+priv fn Page.in_a_branch(p: Page, n: u64, func: u64) -> bool {
+    let (last, at) = (n, p.up[n])
+    while at != NOWHERE && at != func {
+        if p.at(at, .If) && p.tree.nodes[at].kids[0] != last { return true }
+        last = at
+        at = p.up[at]
+    }
+    false
+}
+
+// A handler that only hands over, `what == "buy" && buy(player, id)`: each branch with its own limit.
+priv fn Page.each_limited(p: Page, func: u64) -> bool {
+    let (any, all) = (false, true)
+    for n in p.under(p.tree.nodes[func].kids[1], false) {
+        let g = p.fn_called(p.called(n))
+        if g == NOWHERE { continue }
+        any = true
+        if !p.limited(g, 2) { all = false }
+    }
+    any && all
 }
 
 // `remote.Name = "BoutiqueBuy"`: the name that the client knows.
@@ -98,6 +128,13 @@ priv fn Page.trusts(p: Page, func: u64, name: str, depth: u64) -> Option<(u64, s
             .Interp => return .Some((n, "l'écrit dans un texte")),
             .Exprs => {
                 let whole = p.up[up]
+                // `let id = wanted`: the same value under another name.
+                if p.at(whole, .Local) {
+                    let (names, values) = (p.tree.nodes[p.tree.nodes[whole].kids[0]].kids.clone(), node.kids.clone())
+                    let other = ""
+                    for i in 0..std.num.min(names.len(), values.len()) { if values[i] == n { other = p.tree.nodes[names[i]].text.clone() } }
+                    if !other.is_empty() && other != name && depth > 0 { if p.trusts(func, other, depth - 1) is .Some(bad) { return .Some(bad) }; return .None }
+                }
                 if p.at(whole, .Assign) && p.tree.nodes[whole].kids[1] == up {
                     let to = p.tree.nodes[p.tree.nodes[whole].kids[0]].kids.clone()
                     if !to.is_empty() && !p.at(to[0], .Name) { return .Some((n, "le garde")) }
@@ -113,7 +150,7 @@ pub fn Page.messages(p: Page, mut out: Vec<Fault>) {
     if p.side != .Server { return }
     for (holder, func, at) in p.handlers() {
         let remote = p.remote_name(holder)
-        if !p.limited(func) {
+        if !p.limited(func, 2) && !p.each_limited(func) {
             // What only tidies up costs nothing, asked once or a thousand times.
             let costs = false
             for c in p.calls_in(func, 2) { let l = last_of(c); for w in ["FireAllClients", "FireClient", "Clone", "Instance.new", "save_now", "give", "earn", "take", "GetDescendants", "Play"] { if l == w || c == w { costs = true } } }
@@ -169,11 +206,32 @@ priv fn Page.own_tables(p: Page) -> Vec<(str, u64)> {
 
 priv fn is_player(name: str) -> bool { for w in ["player", "who", "other", "owner", "friend"] { if name == w { return true } }; false }
 
+// Every function that runs when a player leaves.
+priv fn Page.leaving(p: Page) -> Vec<u64> {
+    let (out, wait) = (Vec.new<u64>(), Vec.new<u64>())
+    for n in p.all() {
+        let node = p.tree.nodes[n].clone()
+        if node.kind != .Method || node.kids.len() != 2 || !(node.text == "Connect" || node.text == "Once") { continue }
+        let event = last_of(p.said(node.kids[0]))
+        if event == "PlayerRemoving" || event == "AncestryChanged" || event == "Destroying" { let f = p.given(node.kids[1]); if f != NOWHERE { wait.push(f) } }
+    }
+    while !wait.is_empty() {
+        let f = wait.pop() ?? 0
+        if out.contains(f) { continue }
+        out.push(f)
+        for c in p.calls_in(f, 0) { let g = p.fn_called(c); if g != NOWHERE { wait.push(g) } }
+    }
+    out
+}
+
+priv fn Page.within_one(p: Page, n: u64, all: Vec<u64>) -> bool { let f = p.function(n); while f != NOWHERE { if all.contains(f) { return true }; f = p.function(f) }; false }
+
 pub fn Page.forgets(p: Page, mut out: Vec<Fault>) {
     if p.side == .Client { return }
-    let all = p.all()
+    let (all, leaving) = (p.all(), p.leaving())
     for (name, _) in p.own_tables() {
-        let (put, gone) = (NOWHERE, false)
+        // `gone`: taken away when the player leaves. `later`: at some other moment.
+        let (put, gone, later) = (NOWHERE, false, false)
         for n in all {
             let node = p.tree.nodes[n].clone()
             // `for (_, memory) in [a, b, c] { memory[player] = () }`: several at once.
@@ -196,12 +254,12 @@ pub fn Page.forgets(p: Page, mut out: Vec<Fault>) {
                 let held = p.tree.nodes[to[i]].kids.clone()
                 if !p.names(held[0], name) { continue }
                 let empty = i < from.len() && p.at(from[i], .Nil)
-                if empty { gone = true } else if p.at(held[1], .Name) && is_player(p.tree.nodes[held[1]].text) && put == NOWHERE { put = n }
+                if empty { if p.within_one(n, leaving) { gone = true } else { later = true } } else if p.at(held[1], .Name) && is_player(p.tree.nodes[held[1]].text) && put == NOWHERE { put = n }
             }
         }
         if put == NOWHERE || gone { continue }
-        // The module may give its table to a function that empties it.
-        out.push(p.fault(put, "depart.garde", true, "« $name » garde chaque joueur venu : rien ne le retire quand il part", "Players.PlayerRemoving.Connect({ player => $name[player] = () })"))
+        // Given to another function, or emptied at another moment: only to look at.
+        out.push(p.fault(put, "depart.garde", !later, "« $name » garde chaque joueur venu : rien ne le retire quand il part", "Players.PlayerRemoving.Connect({ player => $name[player] = () })"))
     }
 }
 
@@ -284,6 +342,19 @@ pub fn Page.after_a_wait(p: Page, mut out: Vec<Fault>) {
     }
 }
 
+// The lists that this function cuts, by their last name.
+priv fn Page.cut_by(p: Page, f: u64) -> Vec<str> { [last_of(p.said(p.args(k)[0])) for k in p.under(f, true) if p.called(k) == "table.remove" && !p.args(k).is_empty()] }
+
+// `table.remove(list, place); break`: the loop ends there.
+priv fn Page.stops_after(p: Page, n: u64, loop_: u64) -> bool {
+    let at = p.up[n]
+    while at != NOWHERE && at != loop_ {
+        if p.at(at, .Block) { let kids = p.tree.nodes[at].kids; if !kids.is_empty() { if p.tree.nodes[kids[kids.len() - 1]].kind is .Return | .Break { return true } } }
+        at = p.up[at]
+    }
+    false
+}
+
 // A list that changes while it is read: who is taken out makes the next one skipped.
 pub fn Page.living_lists(p: Page, mut out: Vec<Fault>) {
     if p.side != .Server { return }
@@ -296,9 +367,17 @@ pub fn Page.living_lists(p: Page, mut out: Vec<Fault>) {
         if list.len() != 1 || !(p.tree.nodes[list[0]].kind is .Field | .Name) { continue }
         let said = p.said(list[0])
         if !cut.contains(last_of(said)) || said.ends_with("listeners") { continue }
-        // Someone else's function runs inside: a listener, started at once.
         for k in p.under(node.kids[2], true) {
             let call = p.called(k)
+            // The list itself is cut in the loop, here or in a function of this script.
+            let g = p.fn_called(call)
+            let cuts = [c.clone() for c in (if g == NOWHERE { Vec.new<str>() } else { p.cut_by(g) }) if c == last_of(said)]
+            if call == "table.remove" { if p.said(p.args(k)[0]) == said { cuts.push(said.clone()) } }
+            if !cuts.is_empty() && !p.stops_after(k, n) {
+                out.push(p.fault(n, "liste.vivante", true, "parcourt $said et en retire pendant ce temps (ligne ${p.line(k)}) : celui qui suit est sauté", "for (_, one) in table.clone($said)"))
+                break
+            }
+            // Someone else's function runs inside: a listener, started at once.
             if call != "task.spawn" { continue }
             let first = p.args(k)
             if first.is_empty() || !p.at(first[0], .Name) || p.fn_called(p.said(first[0])) != NOWHERE { continue }
