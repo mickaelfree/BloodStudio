@@ -10,10 +10,12 @@ Ce qui compte, par son empreinte :
 | `ux` | ce programme, tous les scripts, la liste des kits, les appareils et les états demandés, `ux`, la machine Luau |
 | `play --count` | le programme de chaque partie, `bloodstudio-vm` |
 | `poids` | le programme de chaque partie et de son compteur, `bloodstudio-vm` |
-| `balance` | tous les fichiers du jeu et des kits, les mots demandés, `balance`, `studio`, la machine Luau |
+| `balance` | tous les fichiers du jeu, les scripts des kits, les mots demandés, `balance`, `studio`, la machine Luau |
 | la visite de `note` | ce programme, le nom du visiteur, `note`, la machine Luau |
 
 Un octet de différence, et tout est refait. Les quatre dernières réponses restent : revenir en arrière retrouve la sienne. Un fichier abîmé n'est jamais cru.
+
+Une réponse de `balance` plus courte qu'une seconde n'est pas gardée : la vérifier prendrait autant.
 
 Ce que la montre ou un ordinateur occupé a coupé n'est jamais gardé : une partie arrêtée, une visite sans fin, des parties de `balance` trop lentes. `robot --preuves`, `ux --fix`, `ux --images` et `balance --write`, `--compare` ou `--contenu` se refont chaque fois.
 
