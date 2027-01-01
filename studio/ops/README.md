@@ -17,6 +17,54 @@ build/studio change games/Mine --at rb927c7c4fa9c --write move oufjr2qy2 3 0 0
 build/studio undo games/Mine
 ```
 
+## Changer un grand jeu
+
+Une chose change dans tous les fichiers à la fois. Sans `--write`, tout est montré : chaque ligne avant et après, et les lignes dont l'outil n'est pas sûr. Un seul `undo` rend les mêmes octets.
+
+```sh
+build/studio renomme games/Mine "Pioche en fer" "Pioche en acier"      # montre
+build/studio renomme games/Mine Or Argent --at R --write               # écrit
+build/studio risque games/Mine Monnaie.take                            # avant de toucher : qui s'en sert, quelle partie le montre
+```
+
+| Commande | Ce qu'elle fait |
+| --- | --- |
+| `renomme JEU ANCIEN NOUVEAU [genre=…] [avec=FICHIER:LIGNE]` | une monnaie, un article, un animal, une zone, un objet, un ennemi, une machine, un circuit… ; un script ; une fonction ou un réglage (`Monnaie.take`, `MonnaieSettings.Start`) ; un écran ou un de ses éléments (`Boutique.Panel.Rows`) ; un attribut ; un bloc ; un objet reçu de Roblox |
+| `deplace JEU SCRIPT OÙ` | change un script ou un dossier de place et répare chaque `require` ; `OÙ` : `code/shared`, `ReplicatedStorage/Commun`, ou tout le nouveau chemin |
+| `sortir JEU SCRIPT:FONCTION[,AUTRE] MODULE [dans=shared]` | la fonction devient un module, avec ce qu'il lui faut ; une valeur qui reste est donnée à chaque appel |
+| `fusionne JEU SCRIPT:F AUTRE:G MODULE [dans=shared]` | deux fonctions pareilles à quelques valeurs près deviennent une seule ; ces valeurs deviennent ses paramètres. `fusionne JEU MODULE COPIE` : deux modules identiques |
+| `reglage JEU FICHIER:LIGNE NOM [valeur=N]` | un nombre devient un réglage nommé, partout où il sert à la même chose : même propriété, ou même place dans la même fonction |
+| `inutile JEU [--full]` | ce que plus rien n'emploie : scripts, modèles, sons, images, écrans, réglages ; avec `--full`, les fonctions |
+| `retire JEU NOM…` | enlève un fichier que rien n'emploie ; refuse, et dit qui s'en sert, sinon |
+| `doublons JEU` | les fonctions écrites plusieurs fois, les plus coûteuses d'abord |
+| `risque JEU NOM` | chaque endroit qui en dépend, les scripts touchés de plus loin (`through`), les parties qui jouent ces fonctions (`shown_by`), et celles qu'aucune partie ne joue (`never_played`) |
+| `ecris JEU FICHIER NOUVEAU --at R` | le nouveau texte d'un fichier lu à la révision R, réuni avec ce que les autres ont écrit depuis |
+
+Tout marche sur un jeu d'ici et sur un jeu reçu de Roblox, en Luau comme en Blood. `change JEU --do "renomme Or Argent"` fait la même chose, donc le serveur MCP aussi.
+
+- **Sûr ou dit.** Un mot change quand sa place dit ce qu'il est. Les autres sont dans `uncertain`, avec la raison ; `avec=FICHIER:LIGNE` en prend un. `notes` compte le même mot dans les scripts qui ne parlent jamais de cette chose.
+- Un nom qui désigne plusieurs choses est refusé (`WHICH`) avec la liste ; ajouter `genre=…`, ou écrire son chemin.
+- **Ce que les joueurs possèdent suit** : une ligne de `Before` dans `SauvegardeSettings` mène l'ancien nom au nouveau, et la fiche reçoit `avant ANCIEN NOM`. `studio game JEU` refait alors le même jeu.
+- Une fonction sortie doit être le même programme à sa nouvelle place : les deux arbres sont comparés. En Blood, `Banque.donne(p)` change de sens quand `Banque` est reçue en paramètre ; l'outil écrit alors `(Banque.donne)(p)`.
+- Un script envoyé aux joueurs ne peut pas dépendre d'un module caché sur le serveur : refusé, avec la ligne.
+- `risque` joue les parties sur une copie ; rien n'est écrit dans le jeu.
+- `--why "pour quoi"` garde l'intention. Un `CONFLICT` cite la ligne de départ, les deux nouvelles, et ce que chacun voulait.
+
+### Deux personnes dans le même script
+
+`ecris` réunit ligne par ligne, puis vérifie l'ensemble. Un nom changé par quelqu'un entre-temps (`renomme`, `deplace`) change aussi dans le texte qui arrive. C'est refusé quand les deux touchent la même ligne, quand l'un retire un nom que l'autre emploie, quand les deux déclarent le même, ou quand un `require` ne mène plus nulle part.
+
+### Ce que cela ne fait pas
+
+- Un nom fabriqué pendant le jeu (`"Attaque" .. genre`) n'est pas suivi ; `inutile` le voit et ne dit pas « sûr ».
+- Une variable dont le nom est déclaré deux fois dans un script n'est pas suivie.
+- `Before` ne sait suivre que ce que le kit `sauvegarde` connaît. La clé d'une sauvegarde faite à la main n'est jamais changée : elle est dans `uncertain`.
+- `langues/`, `films/`, `pixels/` et `tenues/` ne sont pas lus : après un nouveau nom, relancer `studio lang JEU`.
+- `Monnaie`, `Monnaie.give` et l'attribut `OpenPanel` gardent leur nom : les parties les emploient (`give`, `open`).
+- Déplacer une zone entière de la carte reste un `change move` de ses objets, donnés par `query --zone`.
+- Un fichier de kit qui change de nom ou de place n'est plus reconnu par `studio add --update` ; la réponse le dit.
+- `inutile` ne sait pas si une page d'aide ou une personne se sert d'un fichier ; un écran sans script est montré, jamais dit sûr.
+
 ## À plusieurs
 
 Une écriture à une vieille révision est faite si personne n'a touché la même chose depuis.
@@ -52,6 +100,7 @@ Une ligne de JSON, toujours avec : `schema` (1), `ok`, `op`, `source` (`local_fi
 | `KEY_REUSED` | cette clé a servi à une autre demande |
 | `BREAKS_GAME` | après ce changement, ou cette annulation, `studio build` refuserait le jeu |
 | `NOT_FOUND`, `BAD_REQUEST`, `UNKNOWN_PROPERTY`, `NOT_POSSIBLE`, `NOT_SAFE` | demande à corriger, `error` dit comment |
+| `WHICH`, `TAKEN`, `NOT_SAME` | ce nom désigne plusieurs choses ; il est déjà pris ; ces deux fonctions ne sont pas la même |
 | `LINK`, `BROKEN_FILE`, `NOT_A_GAME`, `JOURNAL_DAMAGED`, `FILE` | un fichier à regarder |
 | `BUSY` | une autre commande écrit depuis plus de dix secondes |
 
@@ -211,4 +260,5 @@ Dans un jeu de 50 001 objets, `change --write` prend 0,4 s à la révision du mo
 - `safe_tests.blood` : sept changements aller et retour, gestes, clés, seize programmes à la fois, commandes tuées, fichiers changés par un autre, et le même avis que `studio check` sur ce qui casse un jeu.
 - `screen_tests.blood` : chaque élément de chaque écran des kits change seul.
 - `together_tests.blood` : dix programmes font cent changements lus à la même révision, sans un refus, et le jeu est octet pour octet celui de cent changements l'un après l'autre ; les dix annulent les leurs en même temps, et le départ revient. Deux sur une même propriété : un gagne, l'autre est refusé. Et trois personnes au hasard, sur de vieilles révisions, sur un jeu écrit ici et un jeu reçu.
+- `whole_tests.blood` : vingt changements sur un jeu en Blood, quinze sur le même reçu de Roblox en Luau, et vingt l'un sur l'autre sur un jeu de tous les kits. Les parties d'avant passent après ; chaque annulation rend les mêmes octets. Une fiche renommée quatre fois refait le même jeu, et un joueur d'avant garde son argent et sa pioche. Cinq personnes écrivent dans le même script depuis la même révision.
 - `merge.blood` : deux textes venus du même se réunissent ou se refusent.
