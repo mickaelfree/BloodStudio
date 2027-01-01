@@ -97,7 +97,7 @@ Les épreuves de `jeu_tests.blood` cherchaient « studio maillage DIR » dans l'
 ## Ce qui a tenu
 
 - **Sortir du jeu.** `../../evil` donné comme nom à 40 commandes, dans un jeu isolé : rien d'écrit dehors, sauf par `maillage --fichiers`, dont c'est le dossier demandé.
-- **Ne pas rendre la main.** 27 commandes avec des nombres démesurés : toutes refusent en moins d'une seconde, sauf `plan palier`. Un tube sans lecteur dans `images/` ne bloque aucune des 17 commandes essayées.
+- **Ne pas rendre la main.** 25 commandes avec des nombres ou des dossiers démesurés : toutes refusent en moins d'une seconde, sauf `plan palier`. Un tube sans lecteur dans `images/` ne bloque aucune des 17 commandes essayées.
 - **`studio/retour`** : aperçu sans écriture, puis place relue égale à la place reçue, textes sur plusieurs lignes, noms étranges, script nommé `../../Dehors`, `undo` aux mêmes octets.
 - **`studio/lien`** (lu) : clé, `Host` et `Origin` contrôlés, aucun chemin reçu, aucun programme lancé.
 - **`kits/lieux`** (serveur, lu) : rien de ce que porte un joueur n'est cru ; la sauvegarde est écrite et rendue avant le départ, reprise si le départ échoue.
@@ -107,4 +107,4 @@ Les épreuves de `jeu_tests.blood` cherchaient « studio maillage DIR » dans l'
 - 848 fichiers changés : seule une partie a été lue. Lus ou menés : `journal`, `messages`, `variant`, `maillage` (commande), `poids`, `lien`, `retour`, `chemins`, `contenus`, `pixel` (fichiers et commande), `film` (diff), `kits/lieux`.
 - Pas lus : `studio/enligne`, `studio/sim`, `studio/mcp`, `studio/rig`, `studio/audio`, `studio/vitrine`, `studio/lang`, `kits/camera` côté joueur, `kits/boss`, `kits/donjon`, `kits/vehicule`, `kits/chemins`, `kits/enligne`.
 - Aucune image regardée, aucun son écouté. Aucun voyage entre deux vrais serveurs : `ReservedServerId` n'a pas été vérifié auprès de Roblox.
-- Épreuves lancées : `journal`, `messages`, `variant` et `maillage` en entier, celles de `poids`, `judge`, `terrain` et `desk` qui touchent aux corrections. **Jamais `make test`.** Sur une machine chargée, deux épreuves de `journal` et six de `variant` passent leurs trente secondes ; relancées seules, avec plus de temps, elles passent.
+- Épreuves lancées : `journal`, `messages`, `variant`, `maillage` et `judge` en entier, celles de `poids`, `terrain` et `desk` qui touchent aux corrections. **Jamais `make test`.** Sur une machine chargée, deux épreuves de `journal`, deux de `judge` et six de `variant` passent leurs trente secondes ; relancées seules, avec plus de temps, elles passent.
