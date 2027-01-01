@@ -12,7 +12,8 @@ rm -f "$space"/ui/*.blood "$space"/styles/*.blood
 cp "$root"/studio/ui/*.blood "$space/ui/"
 cp "$root"/studio/styles/*.blood "$space/styles/"
 rm -f "$space"/styles/*_tests.blood
-sed -i '/^    test_/d' "$space/styles/package.blood"
+sed -i '/^    test_/d' "$space/styles/package.blood" "$space/ui/package.blood"
+rm -f "$space"/ui/*_tests.blood
 printf 'Workspace {\n    members: ["ui", "styles"]\n    toolchain: "0.0.29"\n}\n' >"$space/workspace.blood"
 cd "$space"
 blood check && blood lint

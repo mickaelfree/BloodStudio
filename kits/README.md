@@ -49,7 +49,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
 | `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
-| `musique` | la musique suit le moment, avec un fondu et un réglage ; muette et sans écran tant que les numéros sont vides |
+| `musique` | la musique suit le jeu : calme, ennemi proche, combat, boss, victoire, endroit, nuit ; elle change sur le temps fort avec les morceaux de `studio sons musique`, sinon avec un fondu ; un réglage de volume ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
 | `mouvements` | coups, course, saut, esquive ; outil tenu à deux mains, visée, rechargement ; monter dans un véhicule et le conduire, en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
 | `sons` | attaques, armes, interface, pets, pièces, combat ; les pas selon le sol avec `mouvements`, les coups selon la matière avec `recolte`, une musique en trois couches qui suit l'action ; muet tant que les numéros sont vides |
