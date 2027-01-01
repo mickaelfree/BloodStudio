@@ -108,7 +108,7 @@ Un achat non accordé est redemandé avec le même numéro au prochain achat du 
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
 
-`touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 35 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
+`touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 31 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
 
@@ -158,7 +158,7 @@ Comment : un objet a une seule table de données tant que personne ne s'écarte.
 
 Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
 
-Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et leurs 160 parties environ : une image où personne ne bouge coûte la même chose. Chaque `touch` et chaque `go` cherche un sol : 1 à 5 % de plus dans la plupart des parties, 15 % dans les plus courtes, et 53 % dans celle qui passe son temps à tomber (`zones/Visit`). En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur la plus longue, `DernierPhare/Veille`.
+Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : une image où personne ne bouge coûte la même chose. Chaque `touch` et chaque `go` cherche un sol : 1 à 5 % de plus dans la plupart des parties, 15 % dans les plus courtes, et 53 % dans celle qui passe son temps à tomber (`zones/Visit`). En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 12 % de moins sur les 14 ensemble. Le programme a 40 000 lettres de plus.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
