@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From pieces to plain Roblox objects. Two poses that say the same thing share one
+// form: only their place is counted again.
+namespace prefab
+
+const MOST: u64 = 1_000_000
+
+/// Where something is put: position, rotation by rows, scale.
+@derive(Copy)
+struct Frame { p: [f64; 3], m: [f64; 9], s: f64, turned: bool }
+
+const STILL: Frame = Frame { p: [0.0, 0.0, 0.0], m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], s: 1.0, turned: false }
+
+fn product(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
+    let out = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0u64..9 { for k in 0u64..3 { out[i] += a[i / 3 * 3 + k] * b[k * 3 + i % 3] } }
+    out
+}
+
+fn Frame.point(f: Frame, v: [f64; 3]) -> [f64; 3] {
+    let (x, y, z) = (v[0] * f.s, v[1] * f.s, v[2] * f.s)
+    if !f.turned { return [f.p[0] + x, f.p[1] + y, f.p[2] + z] }
+    [f.p[0] + f.m[0] * x + f.m[1] * y + f.m[2] * z, f.p[1] + f.m[3] * x + f.m[4] * y + f.m[5] * z, f.p[2] + f.m[6] * x + f.m[7] * y + f.m[8] * z]
+}
+
+fn Frame.then(f: Frame, g: Frame) -> Frame {
+    Frame { p: f.point(g.p), m: if !f.turned { g.m } else if !g.turned { f.m } else { product(f.m, g.m) }, s: f.s * g.s, turned: f.turned || g.turned }
+}
+
+/// A block, in the axes of the piece that holds it.
+struct Block { kind: scene.PartKind, shape: scene.Shape, at: [f64; 3], size: [f64; 3], angle: scene.Vec3, color: Option<u32>, clear: f32, material: u32 }
+
+struct Made {
+    class_name: str,
+    name: str,
+    block: Option<Block> = .None,
+    // Its other properties, ready to write.
+    xml: str = "",
+    // Property, and the object of the piece that it points to.
+    refs: Vec<(str, str, u64)> = [],
+    frame: Option<Frame> = .None,
+    // The form it repeats.
+    form: Option<u64> = .None,
+    below: Vec<Made> = [],
+    // Objects it makes, itself included.
+    total: u64 = 1,
+    path: str = "",
+    line: u64 = 0,
+}
+
+/// The inside of a piece, for one choice of its settings.
+struct Form { xml: str, below: Vec<Made>, total: u64, start: bool, faulty: bool = false }
+
+// A game with so many faults is told these, not all.
+priv const ENOUGH: u64 = 2000
+
+priv fn rounded(v: f64) -> f32 {
+    let out = ((v * 10000.0).round() / 10000.0).to_f32()
+    if out == 0.0 { 0.0 } else { out }
+}
+
+priv fn Library.value(mut l: Library, e: Env, p: Prop) -> str {
+    e.read(p.value) catch { Bad { reason } => { l.wrong(p.path, p.line, reason); "" } }
+}
+
+// Words read again later keep their `$$`.
+fn sealed(text: str) -> str {
+    if !text.contains("$$") { return text.clone() }
+    let out = if text.starts_with("$$") { "$$" } else { "" }
+    out.push(text.replace(" $$", " $$$$"))
+    out
+}
+
+// What an outer piece says inside another one is read with the settings of the outer one.
+fn Library.settle_node(mut l: Library, e: Env, n: Node) -> Node {
+    let out = n.clone()
+    for p in mut out.props { let v = sealed(l.value(e, p)); p.value = v }
+    out.below = [l.settle_node(e, b) for b in n.below]
+    out.changes = [l.settle_change(e, c) for c in n.changes]
+    out
+}
+
+priv fn Library.settle_change(mut l: Library, e: Env, c: Change) -> Change {
+    let out = c.clone()
+    if c.what == .Set { out.prop.value = sealed(l.value(e, c.prop)) }
+    if c.what == .Add { out.node = [l.settle_node(e, c.node[0])] }
+    out
+}
+
+priv fn Library.frame(mut l: Library, n: Node, props: Vec<Prop>) -> Option<Frame> {
+    let f = STILL
+    for p in props {
+        if p.name == "Position" {
+            let .Some(v) = vector(p.value) else { l.wrong(p.path, p.line, "${n.name} : la position est trois nombres, pas ${p.value}"); return .None }
+            f.p = v
+        } else if p.name == "Angle" {
+            let .Some(v) = vector(p.value) else { l.wrong(p.path, p.line, "${n.name} : l'angle est trois nombres en degrés, pas ${p.value}"); return .None }
+            let a = scene.plain_angle(scene.vec(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()))
+            f.turned = a.x != 0.0 || a.y != 0.0 || a.z != 0.0
+            f.m = scene.matrix(a)
+        } else if p.name == "Scale" {
+            let v = number(p.value) ?? 0.0
+            if !(v > 0.0 && v <= 1000.0) { l.wrong(p.path, p.line, "${n.name} : l'échelle est un nombre au-dessus de 0"); return .None }
+            f.s = v
+        }
+    }
+    .Some(f)
+}
+
+fn is_base_part(class: str) -> bool { rbxl.usual_kind(class, "size") == "Vector3" && rbxl.usual_kind(class, "CFrame") == "CFrame" }
+
+priv fn Library.block(mut l: Library, n: Node, props: Vec<Prop>) -> Option<Block> {
+    let out = Block { kind: if n.of == "SpawnLocation" { .Spawn } else if n.of == "Seat" { .Seat } else { .Block }, shape: if n.of == "WedgePart" { .Wedge } else if n.of == "CornerWedgePart" { .Corner } else { .Block }, at: [0.0, 0.0, 0.0], size: [4.0, 1.0, 2.0], angle: scene.vec(0.0, 0.0, 0.0), color: .None, clear: 0.0, material: 0 }
+    for p in props {
+        let bad = match p.name.clone() {
+            "Position" => if vector(p.value) is .Some(v) { out.at = v; "" } else { "la position est trois nombres" },
+            "Angle" => if vector(p.value) is .Some(v) { out.angle = scene.plain_angle(scene.vec(v[0].to_f32(), v[1].to_f32(), v[2].to_f32())); "" } else { "l'angle est trois nombres en degrés" },
+            "Size" => if vector(p.value) is .Some(v) && v[0] > 0.0 && v[1] > 0.0 && v[2] > 0.0 { out.size = v; "" } else { "la taille est trois nombres au-dessus de 0" },
+            "Color" => if color_of(p.value) is .Some(c) { out.color = .Some(c); "" } else { "la couleur est un mot (${std.text.join(game.spell_color_names(), ", ")}) ou #RRVVBB" },
+            "Transparency" => if number(p.value) is .Some(v) && v >= 0.0 && v <= 1.0 { out.clear = v.to_f32(); "" } else { "la transparence va de 0 à 1" },
+            "Material" => { out.material = scene.material_number(p.value); if out.material == 0 { "la matière est un nom de Roblox, comme Wood ou Brick" } else { "" } },
+            "Shape" => if n.of != "Part" { "seul un bloc change de forme" } else if scene.shape_named(p.value) is .Some(s) { out.shape = s; "" } else { "la forme est block, ball, cylinder, wedge ou corner" },
+            _ => "",
+        }
+        if !bad.is_empty() { l.wrong(p.path, p.line, "${n.name} : $bad, pas ${p.value}"); return .None }
+    }
+    .Some(out)
+}
+
+priv fn by_block(name: str) -> bool {
+    for w in ["Position", "Angle", "Size", "Color", "Transparency", "Material", "Shape"] { if w == name { return true } }
+    false
+}
+
+// An object of any class, or a group of objects with its own place.
+priv fn Library.object(mut l: Library, e: Env, n: Node, props: Vec<Prop>) -> Option<Made> {
+    let out = Made { class_name: n.of.clone(), name: n.name.clone(), path: n.path.clone(), line: n.line }
+    let solid = n.verb == .Object && is_base_part(n.of)
+    let placed = n.verb == .Object && !solid && rbxl.usual_kind(n.of, "CFrame") == "CFrame"
+    if n.verb == .Object && !known_class(n.of) { l.wrong(n.path, n.line, "${n.of} n'est pas une classe de Roblox"); return .None }
+    if n.verb == .Group { out.frame = .Some(l.frame(n, props)?) }
+    if solid { out.block = .Some(l.block(n, props)?) }
+    let attributes = Vec.new<(str, str)>()
+    let free = true
+    for p in props {
+        if p.name == "si" || (solid && by_block(p.name)) { continue }
+        if (n.verb == .Group || placed) && (p.name == "Position" || p.name == "Angle" || p.name == "Scale") { continue }
+        if p.name.starts_with("@") { attributes.push((p.name[1..p.name.len()].clone(), p.value.clone())); continue }
+        if p.name == "CFrame" || p.name == "Name" || p.name == "Parent" || p.name == "Scale" { l.wrong(p.path, p.line, "${n.name} : écrire position et angle, et le nom sur la première ligne, plutôt que ${p.name}"); continue }
+        if p.name == "Anchored" { free = false }
+        let made = l.property(n.of, p.name, p.value)
+        if !made.why.is_empty() { l.wrong(p.path, p.line, "${n.name} : ${made.why}"); continue }
+        if p.value.starts_with("@") { out.refs.push((made.xml.clone(), p.value[1..p.value.len()].clone(), 0)) } else { out.xml.push(made.xml) }
+    }
+    if solid {
+        let more = if free { "<bool name=\"Anchored\">true</bool>" } else { "" }
+        if n.of == "SpawnLocation" { for w in ["Enabled", "Neutral"] { if n.said(w).is_none() { more.push("<bool name=\"$w\">true</bool>") } } }
+        out.xml = "$more${out.xml}"
+    }
+    if placed {
+        let f = l.frame(n, props)?
+        out.xml.push("<CoordinateFrame name=\"CFrame\">${axes(f.p[0], f.p[1], f.p[2])}${turns(f.m)}</CoordinateFrame>")
+    }
+    out.xml.push(marks_xml(attributes, n.tags))
+    out.below = l.all(e, n.below)
+    for b in out.below { out.total += b.total }
+    .Some(out)
+}
+
+fn axes(x: f64, y: f64, z: f64) -> str { "<X>${tidy("${rounded(x)}")}</X><Y>${tidy("${rounded(y)}")}</Y><Z>${tidy("${rounded(z)}")}</Z>" }
+
+fn turns(m: [f64; 9]) -> str {
+    let out = ""
+    for i in 0u64..9 { out.push("<R${i / 3}${i % 3}>${tidy("${m[i].to_f32()}")}</R${i / 3}${i % 3}>") }
+    out
+}
+
+priv fn Library.all(mut l: Library, e: Env, nodes: Vec<Node>) -> Vec<Made> {
+    let out = Vec.new<Made>()
+    for n in nodes { if l.node(e, n) is .Some(m) { out.push(m) } }
+    out
+}
+
+priv fn Library.node(mut l: Library, e: Env, n: Node) -> Option<Made> {
+    if n.said("si") is .Some(when) {
+        for p in n.props { if p.name == "si" && !holds(l.value(e, p)) { return .None } }
+    }
+    let props = [Prop { name: p.name.clone(), value: l.value(e, p), path: p.path.clone(), line: p.line } for p in n.props]
+    if n.verb == .Object || n.verb == .Group { return l.object(e, n, props) }
+    let frame = l.frame(n, props)?
+    let form = l.form(e, n, props)?
+    .Some(Made { class_name: "Model", name: n.name.clone(), frame: .Some(frame), form: .Some(form), total: l.forms[form].total, path: n.path.clone(), line: n.line })
+}
+
+// The form of a posed piece: its settings, and what is changed in this pose.
+priv fn Library.form(mut l: Library, e: Env, n: Node, props: Vec<Prop>) -> Option<u64> {
+    let .Some(body) = l.inside(n) else { return .None }
+    let real = if n.verb == .Model { "modele/${n.of}" } else { l.known(n.of) ?? n.of.clone() }
+    let env = Env { all: [(s.name.clone(), settled(s.value)) for s in body.settings] }
+    let attributes = Vec.new<(str, str)>()
+    for p in props {
+        if p.name == "si" || p.name == "Position" || p.name == "Angle" || p.name == "Scale" { continue }
+        if p.name.starts_with("@") { attributes.push((p.name[1..p.name.len()].clone(), p.value.clone())); continue }
+        let found = false
+        for i in 0..body.settings.len() {
+            if body.settings[i].name != p.name { continue }
+            found = true
+            let want = kind_of(body.settings[i].value)
+            let v = settled(p.value)
+            if kind_of(v) != want && want != .Text { l.wrong(p.path, p.line, "${p.name} de ${n.of} est ${want.word()}, pas ${p.value}") } else { env.all[i].1 = v }
+        }
+        if !found {
+            let all = [s.name.clone() for s in body.settings]
+            l.issues.push(Issue { path: p.path.clone(), line: p.line, message: "perdu dans ${n.name} : ${short_name(p.name)} ${p.value}. ${n.of} n'a pas ce réglage${near(p.name, all)}", lost: true })
+        }
+    }
+    let changes = [l.settle_change(e, c) for c in n.changes]
+    let key = "$real\n"
+    for (name, value) in env.all { key.push("$name ${value.len()} $value\n") }
+    for (name, value) in attributes { key.push("@$name ${value.len()} $value\n") }
+    for t in n.tags { key.push("#$t\n") }
+    for c in changes { key.push(c.show("")) }
+    // The lines of a pose that lose their target are told for each pose.
+    if l.keys.lookup(key) is .Some(known) && !(l.forms[known].faulty && !changes.is_empty()) { return .Some(known) }
+    if l.issues.len() > ENOUGH { return .None }
+    if !l.busy.insert("/$real") { l.wrong(n.path, n.line, "${n.of} se contient elle-même"); return .None }
+    let before = l.issues.len()
+    let nodes = body.body.clone()
+    for c in changes { l.touch(mut nodes, c, n.name) }
+    for (name, value) in env.all { if !attributes.contains((name.clone(), value.clone())) { attributes.push((name.clone(), value.clone())) } }
+    let tags = body.tags.clone()
+    for t in n.tags { if !tags.contains(t) { tags.push(t.clone()) } }
+    let id = l.put_form(env, nodes, marks_xml(attributes, tags), n.path, n.line, n.name)
+    let _ = l.busy.remove("/$real")
+    l.forms[id].faulty = l.issues.len() > before
+    l.keys.insert(key, id)
+    .Some(id)
+}
+
+priv fn Library.put_form(mut l: Library, env: Env, nodes: Vec<Node>, xml: str, path: str, line: u64, name: str) -> u64 {
+    let below = l.all(env, nodes)
+    let (total, start) = (1u64, false)
+    for m in below { total += m.total; if l.has_start(m) { start = true } }
+    if total > MOST { l.wrong(path, line, "$name fait $total objets : le plus est $MOST"); below = []; total = 1 }
+    let all = below.clone()
+    l.link(mut below, all)
+    l.forms.push(Form { xml: xml.clone(), below, total, start })
+    l.forms.len() - 1
+}
+
+priv fn Library.has_start(l: Library, m: Made) -> bool {
+    if m.class_name == "SpawnLocation" { return true }
+    if m.form is .Some(f) { return l.forms[f].start }
+    for b in m.below { if l.has_start(b) { return true } }
+    false
+}
+
+// `@Door/Handle` becomes the rank of that object in the piece.
+priv fn Library.link(mut l: Library, mut nodes: Vec<Made>, all: Vec<Made>) {
+    for m in mut nodes {
+        for r in mut m.refs {
+            if l.rank(all, r.1.split("/"), 0) is .Some(at) { r.2 = at + 1 }
+            else { l.wrong(m.path, m.line, "${m.name} montre @${r.1}, qui n'est pas dans cette pièce") }
+        }
+        if !m.below.is_empty() { l.link(mut m.below, all) }
+    }
+}
+
+priv fn Library.rank(l: Library, nodes: Vec<Made>, path: Vec<str>, depth: u64) -> Option<u64> {
+    let at: u64 = 0
+    for m in nodes {
+        if m.name == path[depth] {
+            if depth + 1 == path.len() { return .Some(at) }
+            let inner = if m.form is .Some(f) { l.rank(l.forms[f].below, path, depth + 1)? } else { l.rank(m.below, path, depth + 1)? }
+            return .Some(at + 1 + inner)
+        }
+        at += m.total
+    }
+    .None
+}
+
+/// A map or a piece, once made.
+pub struct Scenery { form: u64, pub objects: u64, pub start: bool }
+
+/// Make a map of pieces. What is wrong goes to `issues()`.
+pub fn Library.map(mut l: Library, f: File) -> Scenery {
+    let p = read(f, mut l.issues)
+    if !p.base.is_empty() || !p.was.is_empty() { l.wrong(p.path, 0, "herite et etait servent aux pièces, pas à une carte") }
+    for need in p.needs { if !l.paths.contains(need) { l.wrong(p.path, line_of(p, "avec", need), "$need n'existe pas dans ce jeu") } }
+    let body = p.body.clone()
+    for c in p.changes { l.touch(mut body, c, p.name) }
+    if body.is_empty() { l.wrong(p.path, 0, "aucune pièce n'est posée") }
+    let env = Env { all: [(s.name.clone(), settled(s.value)) for s in p.settings] }
+    let id = l.put_form(env, body, "", p.path, 0, p.name)
+    Scenery { form: id, objects: l.forms[id].total - 1, start: l.forms[id].start }
+}
+
+/// Make one piece with its first settings.
+pub fn Library.piece(mut l: Library, name: str) -> Option<Scenery> {
+    let p = l.pieces.lookup(name)?
+    let id = l.form(Env { all: [] }, Node { verb: .Piece, of: name.clone(), name: name.clone(), path: p.path.clone() }, [])?
+    .Some(Scenery { form: id, objects: l.forms[id].total, start: l.forms[id].start })
+}
+
+/// Look at every piece, even those that no map uses yet.
+pub fn Library.check(mut l: Library) { for name in l.names() { let _ = l.piece(name) } }
+
+/// What is wrong, each thing once.
+pub fn Library.issues(l: Library) -> Vec<Issue> {
+    let seen = Set.new<str>()
+    let out = Vec.new<Issue>()
+    for i in l.issues { if seen.insert("${i.path}:${i.line}:${i.message}") { out.push(i.clone()) } }
+    out
+}
