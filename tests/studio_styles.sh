@@ -111,10 +111,13 @@ screen() { # STYLE WORD NAME
   sum "$d" >"$d.sum"
   "$styles" "$d" "$1" "$2" | grep -q '"files":\[\]' || stop "$one was added twice"
   sum "$d" | cmp - "$d.sum" || stop "$one: adding twice changed the game"
-  cp "$here/play/$3.play" "$d/play/"
+  # A screen that only a script of the game can open has a helper for its play.
+  local helper="$here/essais/code/$3.blood"
+  if test -f "$here/play/$3.play"; then cp "$here/play/$3.play" "$d/play/"; helper=""; else cp "$here/essais/$3.play" "$d/play/"; cp "$helper" "$d/code/server/Essai$3.blood"; fi
   "$studio" build "$d" >"$out" || stop "$one: build" "$out"; "$studio" build "$d" | cmp - "$out" || stop "$one: two builds differ"
   lune run "$root/tests/studio_place.luau" "$d/build/$(basename "$d").rbxl" >/dev/null || stop "$one: the place does not open"
   "$studio" play "$d" >"$out" || stop "$one: play" "$out"; "$studio" play "$d" | cmp - "$out" || stop "$one: two plays differ"
+  test -z "$helper" || rm "$d/code/server/Essai$3.blood"
   echo "ok   play $1 $2: $(grep -o '"passed":\[[^]]*\]' "$out" | grep -o '","\|\["' | wc -l) checks"
   local jobs=() story
   for story in "$here/play/$3.film" "$here"/essais/"$3"-*.film; do
@@ -285,14 +288,397 @@ PLAY
 echo "ok   the shop beside the kits, and a client that lies"
 }
 
-# The six screens of one style with all the kits, in one game. The bag shows what
+# Two players trade. The two sums are the same before and after, whatever they
+# send, whatever they change, and whoever leaves, at any moment.
+trade() {
+local g="$tmp/Trade" part; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+for part in monnaie pets; do "$studio" add "$g" $part >/dev/null; done; rm -f "$g"/play/*
+for part in boutique pets echange; do "$styles" "$g" pirate $part >/dev/null || stop "trade: $part is not added"; done
+sed -i 's/Start: 50,/Start: 2000,/; s/EveryAmount: 10,/EveryAmount: 0,/' "$g/code/shared/MonnaieSettings.blood"
+# Sums of both players, in what is kept, each time somebody says /sum.
+cat >"$g/code/server/Sums.blood" <<'BLOOD'
+//! luau
+namespace sums
+
+pub fn main() {
+    let Players = game.GetService("Players")
+    let Donnees = require(script.Parent.EcranDonnees)
+    let times = 0
+    fn gift(player, boots, potions) {
+        let mine = Donnees.lit(player, "Magasin").Objets
+        mine.Bottes = boots
+        mine.PotionRose = potions
+        player.SetAttribute("Objet_Bottes", boots)
+        player.SetAttribute("Objet_PotionRose", potions)
+        player.SetAttribute("Porte_Objets", if boots > 0 { "Bottes" } else { "" })
+    }
+    fn count(player) {
+        let boots = Donnees.lit(player, "Magasin").Objets.Bottes || 0
+        let potions = Donnees.lit(player, "Magasin").Objets.PotionRose || 0
+        return "${player.Name} ${Donnees.argent(player)} ${boots} ${potions} ${luau.len(Donnees.lit(player, "Pets").List)} ${player.GetAttribute("Porte_Objets") || ""}"
+    }
+    game.GetService("ServerStorage").WaitForChild("EchangeFait").Event.Connect({ player, gave, got => print("traded ${player.Name} gave ${luau.len(gave)} got ${luau.len(got)}") })
+    Players.PlayerAdded.Connect({ player =>
+        player.Chatted.Connect({ words =>
+            if words == "/spend" { Donnees.prend(player, 1000) }
+            if words == "/gift" {
+                gift(Players.Ana, 1, 0)
+                gift(Players.Bob, 0, 2)
+                (require(script.Parent.Pets).give)(Players.Bob, "Fox")
+                Donnees.prend(Players.Ana, 250)
+                Donnees.prend(Players.Bob, 150)
+            }
+            if words != "/sum" { return }
+            times += 1
+            let all = Table {}
+            for (_, one) in Players.GetPlayers() { table.insert(all, count(one)) }
+            table.sort(all)
+            print("sum ${times}: ${table.concat(all, ", ")}")
+        })
+    })
+}
+BLOOD
+cat >"$g/play/Leaves.play" <<'PLAY'
+join Ana
+join Bob
+wait 4
+say Ana /gift
+wait 1
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 1750 1 0 0 Bottes, Bob 1850 0 2 1
+# 1. Bob leaves when everything is confirmed but his last yes.
+click Ana Echange.Ouvrir
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+click Ana Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case1
+wait 4
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+click Ana Echange.Scene.Valider
+wait 1
+leave Bob
+wait 1
+expect-text Ana Echange.Scene.Message L'autre joueur est parti. Rien n'a bougé.
+wait 5
+join Bob
+wait 5
+say Ana /sum
+wait 1
+expect-log sum 2: Ana 1750 1 0 0 Bottes, Bob 1850 0 2 1
+PLAY
+cat >"$g/play/Spends.play" <<'PLAY'
+join Ana
+join Bob
+wait 4
+say Ana /gift
+click Ana Echange.Ouvrir
+# 2. Ana spends what she offered: the offer is made true again, nothing moves.
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+repeat 17 click Ana Echange.Scene.Sac.Lignes.Case1
+wait 1
+expect-text Bob Echange.Scene.Sien.Places.Case1.Dessus.Nombre 1 700
+wait 3
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+say Ana /spend
+wait 1
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 1
+expect-text Ana Echange.Scene.Message Il manque quelque chose : l'offre a été corrigée
+expect-text Ana Echange.Scene.Mien.Places.Case1.Dessus.Nombre 750
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 750 1 0 0 Bottes, Bob 1850 0 2 1
+click Ana Echange.Scene.Fermer
+wait 1
+expect-text Bob Echange.Scene.Message Échange annulé. Rien n'a bougé.
+PLAY
+cat >"$g/play/Together.play" <<'PLAY'
+join Ana
+join Bob
+wait 4
+say Ana /gift
+# 3. Boots and 100 against a pet and a potion; both leave in the same second.
+click Ana Echange.Ouvrir
+click Ana Echange.Scene.Joueurs.Lignes.Bob
+wait 1
+click Bob Echange.Invite.Oui
+wait 1
+click Ana Echange.Scene.Sac.Lignes.Case1
+click Ana Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case2
+click Bob Echange.Scene.Sac.Lignes.Case3
+wait 4
+click Ana Echange.Scene.Valider
+click Bob Echange.Scene.Valider
+wait 2
+click Bob Echange.Scene.Valider
+click Ana Echange.Scene.Valider
+leave Ana
+leave Bob
+wait 1
+expect-log traded Ana gave 2 got 2
+wait 6
+join Ana
+join Bob
+wait 6
+say Ana /sum
+wait 1
+expect-log sum 1: Ana 1650 0 1 1 , Bob 1950 1 1 0
+click Ana Compagnons.Ouvrir
+wait 1
+expect-text Ana Compagnons.Scene.Places Dehors 0 / 3 · Sac 1 / 50
+PLAY
+"$studio" play "$g" >"$tmp/trade.out" || stop "a trade" "$tmp/trade.out"
+echo "ok   trades: who leaves, who spends, who comes back"
+}
+
+# Clients that lie to the pets, the quests, the home and the end of a game,
+# without any kit, then two that lie at the table of a trade.
+liars() {
+local g="$tmp/Liars" part; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+for part in pets quetes accueil fin; do "$styles" "$g" arene $part >/dev/null || stop "liars: $part is not added"; done
+cat >"$g/code/server/Seen.blood" <<'BLOOD'
+//! luau
+namespace seen
+
+pub fn main() {
+    let Storage = game.GetService("ServerStorage")
+    for (_, name) in ["AccueilJoue", "FinRejouer", "QuetePrise"] {
+        let count = 0
+        Storage.WaitForChild(name).Event.Connect({ =>
+            count += 1
+            print("${name} ${count}")
+        })
+    }
+    game.GetService("Players").PlayerAdded.Connect({ player =>
+        task.wait(14)
+        // Words that are wrong, then the quest of ten eggs.
+        for (_, pair) in [["Monstres", 1], ["Oeufs", -5], ["Oeufs", 0.5], [3, 3], ["Oeufs", 0 / 0]] { Storage.QueteAvance.Fire(player, pair[1], pair[2]) }
+        Storage.FinMontrer.Fire(player, Table { Victoire: true, Gains: [Table { Nom: "Gemmes", Nombre: 25, Argent: true }, Table { Nom: "Épée", Nombre: 1 }] })
+    })
+}
+BLOOD
+cat >"$g/code/client/Liar.blood" <<'BLOOD'
+//! luau
+namespace liar
+
+pub fn main() {
+    let player = game.GetService("Players").LocalPlayer
+    let Storage = game.GetService("ReplicatedStorage")
+    let pets = Storage.WaitForChild("PetsAsk")
+    let quest = Storage.WaitForChild("QuetesPrendre")
+    task.wait(3)
+    let bad = 0
+    for (_, what) in ["hatch", "call", "rest", "free", "steal", 7, Table {}] {
+        for (_, value) in ["Rien", "pres", 0, 1, -1, 0 / 0, true, Table { Id: "Pres", Prix: 0 }] {
+            let answer = pets.InvokeServer(what, value)
+            if answer == "done" || answer == "new" { bad += 1 }
+            task.wait(0.05)
+        }
+    }
+    task.wait(1)
+    let won = 0
+    for _ in 1..=30 { task.spawn({ => if pets.InvokeServer("hatch", "Braise") == "new" { won += 1 } }) }
+    task.wait(1)
+    // 1500 pays three eggs of 400.
+    print("pets lies ${bad} at once ${won} money ${player.GetAttribute("Money")}")
+    let taken = 0
+    for (_, value) in ["Jour_minutes", "Eleveur", "Rien", 1, true, Table {}] {
+        if quest.InvokeServer(value) == "Bien" { taken += 1 }
+        task.wait(0.25)
+    }
+    for _ in 1..=5 {
+        Storage.AccueilJouer.FireServer(0 / 0)
+        Storage.FinRejouer.FireServer("encore")
+    }
+    print("quest lies ${taken}")
+    task.wait(8)
+    print("after the end ${player.GetAttribute("Money")}")
+    for _ in 1..=5 { Storage.FinRejouer.FireServer() }
+    // Three eggs were opened: the wrong words of the server count nothing.
+    let state = quest.InvokeServer()
+    print("eggs ${state.Fait.Eleveur} minutes ${state.Fait.Jour_minutes || 0} money counted ${state.Fait.Jour_argent || 0}")
+}
+BLOOD
+cat >"$g/play/Liar.play" <<'PLAY'
+join Ana
+wait 40
+expect-log pets lies 0 at once 3 money 300
+expect-log quest lies 0
+expect-log AccueilJoue 1
+expect-log after the end 325
+expect-log FinRejouer 1
+expect-log eggs 3 minutes 0 money counted 25
+PLAY
+"$studio" play "$g" >"$tmp/liars.out" || stop "clients that lie" "$tmp/liars.out"
+grep -q 'AccueilJoue 2\|FinRejouer 2\|QuetePrise' "$tmp/liars.out" && stop "a lie was heard twice" "$tmp/liars.out"
+
+g="$tmp/Table"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
+for part in boutique echange; do "$styles" "$g" arene $part >/dev/null || stop "liars: $part is not added"; done
+cat >"$g/code/client/Liar.blood" <<'BLOOD'
+//! luau
+namespace liar
+
+pub fn main() {
+    let player = game.GetService("Players").LocalPlayer
+    let Storage = game.GetService("ReplicatedStorage")
+    let ask = Storage.WaitForChild("EchangeDemander")
+    let (version, mine, yours) = (0, 0, 0)
+    let last = ""
+    Storage.WaitForChild("EchangeEtat").OnClientEvent.Connect({ now =>
+        if now.Mode == "Table" {
+            version = now.Version
+            mine = now.Mien.Etape
+            yours = now.Sien.Etape
+        }
+        if now.Mode == "Fin" { last = now.Raison }
+    })
+    let bad = 0
+    fn lie(what, first, second) {
+        if ask.InvokeServer(what, first, second) == "Bien" { bad += 1 }
+        task.wait(0.1)
+    }
+    if player.Name == "Bob" {
+        task.wait(3)
+        Storage.MagasinAcheter.InvokeServer("PotionRose")
+        task.wait(6)
+        ask.InvokeServer("Accepter", 1)
+        task.wait(8)
+        // 12 s after: the offer of Ana is there. One yes, then she changes it.
+        ask.InvokeServer("Offrir", "Objet:PotionRose", 1)
+        task.wait(3.5)
+        ask.InvokeServer("Valider", version, 1)
+        let old = version
+        task.wait(2)
+        print("after her change ${mine} old yes ${ask.InvokeServer("Valider", old, 2)} early ${ask.InvokeServer("Valider", version, 1)}")
+        task.wait(3.5)
+        ask.InvokeServer("Valider", version, 1)
+        task.wait(2)
+        ask.InvokeServer("Valider", version, 2)
+        task.wait(1)
+        print("Bob ${last} money ${player.GetAttribute("Money")} potions ${player.GetAttribute("Objet_PotionRose")}")
+        return
+    }
+    task.wait(4)
+    // Nobody is at a table yet.
+    for (_, value) in [0, -1, 1, 99, 0 / 0, "2", true, Table {}] {
+        lie("Inviter", value)
+        lie("Accepter", value)
+        lie("Offrir", value, value)
+        lie("Valider", value, value)
+    }
+    lie("Voler", 2)
+    lie(Table {}, 2)
+    lie()
+    print("lies before ${bad}")
+    ask.InvokeServer("Inviter", 2)
+    while version == 0 { task.wait(0.1) }
+    bad = 0
+    for (_, key) in ["Objet:Epee", "Objet:Rien", "Argent", "Argent:Or", "Heros:Nova", "", 1, Table {}] { lie("Offrir", key, 1) }
+    for (_, count) in [-1, 0.5, 1501, 1000000000, 0 / 0, math.huge, "5", true, Table {}] { lie("Offrir", "Argent:Gemmes", count) }
+    for (_, step) in [0, 1, 2, 3, "1", true] { lie("Valider", version, step) }
+    for (_, number) in [0, 1, 99, 0 / 0, "1"] { lie("Valider", number, 1) }
+    print("lies at the table ${bad} money ${player.GetAttribute("Money")}")
+    while yours == 0 { task.wait(0.1) }
+    print("his yes ${yours}")
+    ask.InvokeServer("Offrir", "Argent:Gemmes", 700)
+    task.wait(0.3)
+    print("his yes after a change ${yours} both at once ${ask.InvokeServer("Valider", version, 2)}")
+    task.wait(4.9)
+    for _ in 1..=5 { task.spawn({ => ask.InvokeServer("Valider", version, 1) }) }
+    for _ in 1..=5 { task.spawn({ => ask.InvokeServer("Valider", version, 2) }) }
+    task.wait(0.3)
+    print("a burst goes to ${mine}")
+    task.wait(1.4)
+    for _ in 1..=5 { task.spawn({ => ask.InvokeServer("Valider", version, 2) }) }
+    task.wait(2)
+    print("Ana ${last} money ${player.GetAttribute("Money")} potions ${player.GetAttribute("Objet_PotionRose")}")
+}
+BLOOD
+cat >"$g/play/Table.play" <<'PLAY'
+join Ana
+join Bob
+wait 45
+expect-log lies before 0
+expect-log lies at the table 0 money 1500
+expect-log his yes 1
+expect-log his yes after a change 0 both at once
+expect-log after her change 0 old yes Change early Rate
+expect-log a burst goes to 1
+expect-log Ana Fait money 800 potions 1
+expect-log Bob Fait money 2140 potions 0
+PLAY
+"$studio" play "$g" >"$tmp/table.out" || stop "a trade with a client that lies" "$tmp/table.out"
+echo "ok   clients that lie to the pets, the quests, the trade, the home and the end"
+}
+
+# With the kit pets, the screen of the pets shows the eggs of the kit, and the
+# news of the home are new only once.
+visits() {
+local g="$tmp/Visits" part; "$studio" new "$g" >/dev/null
+"$studio" add "$g" pets >/dev/null; rm -f "$g"/play/*
+for part in pets accueil quetes; do "$styles" "$g" bonbon $part >/dev/null || stop "visits: $part is not added"; done
+sed -i 's/Start: 50,/Start: 500,/; s/EveryAmount: 10,/EveryAmount: 0,/' "$g/code/shared/MonnaieSettings.blood"
+cat >"$g/play/Visits.play" <<'PLAY'
+join Ana
+wait 4
+expect-text Ana Accueil.Scene.Nouvelles.Nouvelle1.Neuf.Texte NOUVEAU
+click Ana Accueil.Scene.Jouer
+wait 1
+click Ana Compagnons.Ouvrir
+wait 1
+expect-text Ana Compagnons.Scene.Choix.Nom Meadow egg
+click Ana Compagnons.Scene.Choix.Acheter
+wait 3
+click Ana Compagnons.Revelation.Ecran
+expect-stat Ana Cash 470
+expect-part PetsDrawn.Body
+click Ana Compagnons.Scene.Onglets.Miens
+click Ana Compagnons.Scene.Choix.Sortir
+wait 1
+expect-missing PetsDrawn.Body
+click Ana Quetes.Ouvrir
+wait 1
+click Ana Quetes.Scene.Onglets.Long
+expect-text Ana Quetes.Scene.Liste.Lignes.Eleveur.Compte 1 / 10
+leave Ana
+wait 5
+join Ana
+wait 5
+click Ana Accueil.Scene.Jouer
+click Ana Compagnons.Ouvrir
+wait 1
+expect-text Ana Compagnons.Scene.Places Dehors 0 / 3 · Sac 1 / 50
+click Ana Quetes.Ouvrir
+click Ana Quetes.Scene.Onglets.Long
+wait 1
+expect-text Ana Quetes.Scene.Liste.Lignes.Eleveur.Compte 1 / 10
+PLAY
+"$studio" play "$g" >"$tmp/visits.out" || stop "the kit pets, and a second visit" "$tmp/visits.out"
+printf 'size 844 390\nstep 1\nclick Accueil.Scene.Jouer\nstep 1\nset OpenPanel Accueil\nstep 1\nshot rien-de-neuf\n' >"$tmp/Seen.film"
+"$styles" "$g" --film "$tmp/Seen.film" "$tmp/seen" >"$tmp/visits.out" || stop "the news" "$tmp/visits.out"
+echo "ok   the kit pets in our screen, and a second visit"
+}
+
+# The first six screens of one style with all the kits, in one game. The bag shows what
 # the shop sold, a gift waits for the end of a window, and a client that lies
 # wears nothing it does not own.
 all() {
 local g="$tmp/All"; "$studio" new "$g" >/dev/null; rm "$g"/play/*; mkdir -p "$g/code/client"
 for file in "$root"/kits/*/kit.txt; do "$studio" add "$g" "$(basename "$(dirname "$file")")" >/dev/null; done
 rm -f "$g"/play/*
-while read -r _ word _; do "$styles" "$g" grimoire "$word" >/dev/null || stop "$word is not added beside the others"; done < <(grep '^screen ' "$here/grimoire/style.txt")
+for word in boutique invocation inventaire barre recompense reglages; do "$styles" "$g" grimoire "$word" >/dev/null || stop "$word is not added beside the others"; done
 sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
 cat >"$g/code/client/Liar.blood" <<'BLOOD'
 //! luau
@@ -362,6 +748,45 @@ if test -n "$shots"; then mkdir -p "$shots/grimoire/tout"; cp "$tmp"/home/*.png 
 echo "ok   the six screens with all the kits, and a client that lies"
 }
 
+# Every screen with the money, then with every kit in a film: the home comes
+# first, a gift and a result wait for their turn, and a quest sees the shop. The
+# heap of `studio play` has no room for every screen with every kit.
+every() {
+local g="$tmp/Every" file word; "$studio" new "$g" >/dev/null; rm "$g"/play/*
+"$studio" add "$g" monnaie >/dev/null; rm -f "$g"/play/*
+while read -r _ word _; do "$styles" "$g" pirate "$word" >/dev/null || stop "$word is not added beside the others"; done < <(grep '^screen ' "$here/pirate/style.txt")
+sed -i 's/Start: 50,/Start: 1050,/' "$g/code/shared/MonnaieSettings.blood"
+cat >"$g/play/Every.play" <<'PLAY'
+join Ana
+wait 7
+click Ana Accueil.Scene.Jouer
+wait 1
+expect-text Ana Recompense.Scene.Titre.Texte BIENVENUE !
+click Ana Recompense.Scene.Fermer
+wait 1
+click Ana Magasin.Ouvrir
+click Ana Magasin.Scene.Choix.Acheter
+wait 1
+click Ana Magasin.Scene.Fermer
+click Ana Quetes.Ouvrir
+click Ana Quetes.Scene.Onglets.Long
+wait 1
+expect-text Ana Quetes.Scene.Liste.Lignes.Client.Compte 1 / 5
+click Ana Quetes.Scene.Fermer
+click Ana Compagnons.Ouvrir
+click Ana Compagnons.Scene.Choix.Acheter
+wait 3
+expect-text Ana Compagnons.Revelation.Scene.Suite Touche pour continuer
+PLAY
+"$studio" play "$g" >"$tmp/every.out" || stop "every screen with every kit" "$tmp/every.out"
+for file in "$root"/kits/*/kit.txt; do "$studio" add "$g" "$(basename "$(dirname "$file")")" >/dev/null; done; rm -f "$g"/play/*
+printf 'size 844 390\nset Energie 60\nset Experience 30\nstep 3\nshot arrivee\nclick Accueil.Scene.Jouer\nstep 1\nclick Recompense.Scene.Fermer\nstep 1\nshot jeu\nsize 390 844\nstep 1\nshot jeu-debout\nsize 1920 1080\nstep 1\nshot jeu-grand\nset OpenPanel Magasin\nstep 1\nfire FinMontrer\nstep 1\nclick Magasin.Scene.Fermer\nstep 2\nshot fin\n' >"$tmp/Every.film"
+"$styles" "$g" --film "$tmp/Every.film" "$tmp/every" >"$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"
+grep -q '"problems":\[\]' "$tmp/every.out" || stop "the game with every screen" "$tmp/every.out"
+if test -n "$shots"; then mkdir -p "$shots/pirate/tout"; cp "$tmp"/every/*.png "$shots/pirate/tout/"; fi
+echo "ok   every screen with every kit"
+}
+
 # The page of stretchable pictures of each style: same bytes twice, its places as
 # the script has them, and a screen dressed with it that still answers the same.
 pages() {
@@ -382,23 +807,30 @@ pages() {
 }
 # The check of the screens, one game for each style and screen: no fault above
 # "light" on ours. The title of a new game is not ours.
-checked() {
-  local d="$tmp/Ux$1$2" faults
-  "$studio" new "$d" >/dev/null; "$styles" "$d" "$1" "$2" >/dev/null
-  "$root/build/bloodstudio-ux" "$d" --json >"$tmp/ux-$1-$2.json" 2>"$tmp/ux-$1-$2.err" || stop "ux $1 $2" "$tmp/ux-$1-$2.err"
-  faults="$(jq -r '.defauts[] | select(.niveau == "grave" or .niveau == "moyen") | select(any(.elements[]; startswith("Hud/") | not)) | "\(.code) \(.elements | join(" ")) \(.mesure)"' "$tmp/ux-$1-$2.json")"
-  test -z "$faults" || { echo "$faults" >&2; stop "ux finds a fault in $1 $2"; }
+checked() { # STYLE HELPER SCREEN…
+  local style="$1" helper="$2" d="$tmp/Ux$1$2$3$#" faults word; shift 2
+  local out="$tmp/ux-$style-$helper$1$#"
+  "$studio" new "$d" >/dev/null; for word in "$@"; do "$styles" "$d" "$style" "$word" >/dev/null || stop "ux $style: $word is not added"; done
+  test "$helper" = - || cp "$here/essais/code/$helper.blood" "$d/code/server/Essai$helper.blood"
+  "$root/build/bloodstudio-ux" "$d" --json >"$out.json" 2>"$out.err" || stop "ux $style $*" "$out.err"
+  faults="$(jq -r '.defauts[] | select(.niveau == "grave" or .niveau == "moyen") | select(any(.elements[]; startswith("Hud/") | not)) | "\(.code) \(.elements | join(" ")) \(.mesure)"' "$out.json")"
+  test -z "$faults" || { echo "$faults" >&2; stop "ux finds a fault in $style $*"; }
 }
+# Each screen alone, then the ones that need a helper, then together.
 faults() {
-  local s w
-  for s in "$@"; do for w in invocation boutique inventaire barre recompense reglages; do checked $s $w; done; done
-  echo "ok   no grave or medium fault in $*"
+  local s="$1" w all; all="$(awk '$1 == "screen" { print $2 }' "$here/$s/style.txt")"
+  for w in $all; do checked "$s" - "$w"; done
+  checked "$s" FinPartie fin; checked "$s" Echange boutique pets echange
+  checked "$s" - accueil pets quetes echange fin; checked "$s" FinPartie accueil pets quetes echange fin
+  checked "$s" - $all
+  echo "ok   no grave or medium fault in $s"
 }
 bad=0; jobs=()
 # At most four at a time; the long ones first.
 turn() { "$@" & jobs+=($!); if [[ ${#jobs[@]} -ge 4 ]]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi; }
 turn liar; turn all; turn shop; turn beside; turn pages
-turn faults arene bonbon; turn faults grimoire pirate
+turn trade; turn liars; turn visits; turn every
+for row in "$here"/*/style.txt; do turn faults "$(basename "$(dirname "$row")")"; done
 for row in "${list[@]}"; do read -r style word name <<<"$row"; turn screen "$style" "$word" "$name"; done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
 test "$bad" -eq 0
