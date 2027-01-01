@@ -99,6 +99,21 @@ Bouton Plus, ou Ctrl K.
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
+### Peindre le monde
+
+Plus, puis Peindre le monde, ou Ctrl K, « monde » : le monde de `studio world`, vu de haut ou en volume (V). Sans monde, la page en commence un, ou prend la carte du jeu, même reçue de Roblox, sans changer un de ses blocs.
+
+| Partie | Souris ou doigt | Clavier |
+| --- | --- | --- |
+| Tracer (1) | tirer un lieu ; son bord : l'agrandir ; Un lieu : toucher ; Chemin, Piste en arc, Parcours : tirer d'un lieu à un autre ; Rivière : d'un bord à l'autre. Un lieu choisi : nom, modèle, mur, enlever | flèches (Maj : 16 studs), Entrée commence et finit, Suppr |
+| Peindre (2) | monter, creuser, lisser, aplatir, peindre le sol, garnir, vider : tirer | les mêmes ; R et F : rayon et force, Maj : moins |
+| Lumière (3) | ambiance du monde ou du lieu choisi, heure, brume, vent | Tab, Entrée |
+| Preuve (4) | ce qui est à corriger, entouré et numéroté ; où l'on va à pied, en sautant, jamais ; une promenade de trente secondes dans le vrai jeu | Tab, Entrée |
+
+Chaque geste est un `studio world peindre` (`studio/world/README.md`). Il se voit tout de suite ; la preuve et l'écriture suivent derrière, sans attendre. Une carte qui ne tient pas sa preuve se voit, entourée, mais n'est pas écrite : corriger, ou Annuler. Mesuré sans écran sur l'île des exemples, 2 478 blocs, 4 cœurs : 6 ms par image pendant le geste, 40 ms du geste fini à l'image du monde refait, 90 ms de plus pour la preuve et l'écriture. Gestes écrits : `exemples/monde-*.gestes`, sur un jeu qui a l'île des exemples.
+
+Limites : pendant la page, un modèle courbe se voit en blocs, et le vent ne se voit pas dans la scène, seulement en jeu ; en la quittant, la scène est celle de la place construite.
+
 ### Ouvrir, créer, recevoir
 
 Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
@@ -309,6 +324,7 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `free.blood` | angles, pas, et le sol sous la souris |
 | `sow.blood` | en ligne, en semis |
 | `seek.blood` | les commandes par leur nom |
+| `land.blood`, `land_look.blood` | le monde peint à la main |
 | `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
 | `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
