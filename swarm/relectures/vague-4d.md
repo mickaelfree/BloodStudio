@@ -125,4 +125,28 @@ Rang : minutes perdues à chaque fois × nombre de fois par jour de travail. Les
 | 29 | 10 × 0,2 | `git clone`, puis `make game-tools` | l'ancienne branche ; 2 min 43 s de silence ; `studio` presque en dernier | la bonne branche ; « 3 sur 45 » ; `studio` d'abord | propriétaire ; `tools`, `Makefile` |
 | 30 | 2 × 1 | `studio pret risque JEU` | « demander à l'auteur » la licence des kits du studio | le studio écrit la licence de ses propres kits, ou le propriétaire la choisit | `kits`, `studio/pret` |
 
-Deux défauts plus petits : l'historique de la fenêtre écrit « Changé ·  ×4 » sans nom ; `--gestes` refuse les lettres accentuées (`key é`), donc ce parcours n'a pas pu essayer « écran » ni « téléphone » avec leur accent.
+Deux défauts plus petits : l'historique de la fenêtre écrit « Changé ·  ×4 » sans nom  ; `--gestes` refuse `key é` sans dire que `key #233` marche, donc ce parcours a essayé « ecran » et « telephone » sans accent.
+
+## 5. Ce qui est corrigé ici
+
+Onze points, chacun avec une épreuve qui échouait avant.
+
+| Points | Maintenant | Épreuve |
+| --- | --- | --- |
+| 1 | `studio aide` répond, avec ou sans phrase ; `studio` seul dit quoi faire dans ce dossier | `mcp` : `what studio aide gives…`, `studio alone follows the folder…`, qui n'évitent plus la panne |
+| 4 | Ctrl A prend toute la case : le texte se colore, la touche suivante le remplace | `desk/newcomer_tests.blood` : `Ctrl A in a box…` |
+| 5 | vingt premiers mots mènent à une page ; une phrase aussi ; « lag » ne trouve plus « réglages ». « Ce qui rame sur un téléphone » n'a pas de page : la commande est nommée | `the first words that someone tries…` |
+| 6 | `Erreur · DonneOr, ligne 7 : attempt to call a nil value`, plié s'il est long | `the Console says the script…` |
+| 7 | `check --help` donne ses lignes ; `check` seul dit qu'il manque un mot ; `gaem` : « Peut-être : studio game » | `forge` : `each command gives its own lines…` |
+| 10 | « recoltemain » dans Ctrl K ouvre le script | `the first words that someone tries…` |
+| 12 | un `.luau` : la commande `studio convert` qui l'écrit en Blood, suivie mot à mot par l'épreuve ; sans entête : les trois lignes | `a script written by hand…` |
+| 13 | rouge, bleu, dore… comme dans la fiche ; un mot inconnu donne la liste, en français | `a colour is written by its name` |
+| 18, 25 | « Aucun objet ne s'appelle « arbre » » ; un projet Rojo nomme `studio import` | `a list that finds nothing…` |
+| 24 | `reprise parties JEU --write` est nommé | `forge` : `a game without a play…` ; la phrase d'un jeu reçu, essayée à la main |
+
+Vu en chemin, rouge avant ce travail et laissé rouge :
+
+- `mcp`, « a command that studio has and the list does not » : plus de vingt commandes (`poids`, `compte`, `arret`, `ligne`…) n'ont pas de ligne dans `commands.blood`, donc `studio aide` ne les propose jamais.
+- `desk` : 17 épreuves sur 173, les mêmes au nom près sur la base, essayées à part. Les unes disent qu'Annuler ne rend pas tout (« light and weapons… » est le point 2), les autres que `studio world` refuse la carte que fait `studio new`.
+- `forge`, « every kit proves itself » dans RucheDesIles et SlimeArena : la partie du kit `donjon` échoue.
+- `mcp`, « each example runs, 0 » : `studio new JEU`, puis `studio world FICHE.world JEU`, l'ordre écrit dans `COMMANDES.md`, est refusé (« maps/Arena.scene est déjà une carte »). L'accueil de la fenêtre, lui, fait bien un monde.
