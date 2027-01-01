@@ -6,57 +6,123 @@ namespace media
 @derive(Copy)
 pub struct Colours { matrix: u8, full: bool }
 
-/// The pictures of a track of H.264, read as they are asked.
-pub struct Watch { track: Track, avc: Avc, next: u64, size: u64, head: Vec<Vec<u8>>, ready: std.VecDeque<Shot>, over: bool, from: i64 }
+/// The pictures of a track of H.264 or of H.265, read as they are asked.
+pub struct Watch { track: Track, avc: Avc, hevc: hevc.Hevc, later: bool, next: u64, size: u64, head: Vec<Vec<u8>>, ready: std.VecDeque<Shot>, over: bool, from: i64 }
 
 /// Why a kind of film is not read, in words that help.
 priv fn not_read(codec: str) -> Sorry {
     let what = match codec {
-        "hvc1" | "hev1" | "dvh1" | "dvhe" => "HEVC (H.265), le format des iPhone récents. Sur le téléphone : Réglages, Appareil photo, Formats, « Le plus compatible », puis refaire ou réexporter la vidéo",
         "av01" => "AV1", "vp08" => "VP8", "vp09" => "VP9", "mp4v" => "MPEG-4 partie 2, d'avant H.264", "apcn" | "apch" | "apcs" | "apco" | "ap4h" => "ProRes, un format de montage",
         _ => codec,
     }
-    Sorry { why: "les images de ce film sont en $what. Seul H.264 est lu" }
+    Sorry { why: "les images de ce film sont en $what. Seuls H.264 et HEVC sont lus" }
 }
 
-pub fn Watch.open(move t: Track) -> Watch fails { Sorry } {
-    if !(t.codec is "avc1" | "avc3") { fail not_read(t.codec) }
-    let c = t.config.view_of()
-    if c.len() < 7 { fail Sorry { why: "la description de la vidéo est abîmée" } }
-    let w = Watch { size: (c[4] & 3).to_u64() + 1, track: move t, avc: Avc.new(), next: 0, head: [], ready: std.VecDeque.new<Shot>(), over: false, from: std.i64.MIN }
-    let at: u64 = 5
-    for round in 0u64..2 {
-        if at >= w.track.config.len() { break }
-        let n = (w.track.config[at] & (if round == 0 { 31 } else { 255 })).to_u64()
-        at += 1
+// Gives one unit to the one who reads it.
+priv fn Watch.unit(mut w: Watch, u: [u8], tag: u64) needs { std.tasks.Tasks } fails { Sorry } {
+    if w.later { told(try w.hevc.unit(u, tag))? } else { w.avc.unit(u, tag)? }
+}
+
+priv fn told(move r: Result<(), hevc.Sorry>) fails { Sorry } { if r is .Err(e) { fail Sorry { why: e.why.clone() } } }
+
+// The units that describe the film, in its box: a list for H.264, lists of lists for H.265.
+priv fn described(c: [u8], later: bool) -> Vec<Vec<u8>> fails { Sorry } {
+    let (out, at) = (Vec.new<Vec<u8>>(), if later { 22u64 } else { 5 })
+    if c.len() <= at { fail undescribed() }
+    let lists = if later { c[22].to_u64() } else { 2 }
+    if later { at += 1 }
+    for round in 0..lists {
+        if at + (if later { 3 } else { 1 }) > c.len() { if later { fail undescribed() }; break }
+        let n = if later { std.bytes.load_u16_be(c, at + 1).to_u64() } else { (c[at] & (if round == 0 { 31 } else { 255 })).to_u64() }
+        at += if later { 3 } else { 1 }
         for _ in 0..n {
-            if at + 2 > w.track.config.len() { fail Sorry { why: "la description de la vidéo est abîmée" } }
-            let long = std.bytes.load_u16_be(w.track.config, at).to_u64()
-            if at + 2 + long > w.track.config.len() { fail Sorry { why: "la description de la vidéo est abîmée" } }
-            w.head.push(w.track.config.view_of()[at + 2..at + 2 + long].to_vec())
+            if at + 2 > c.len() { fail undescribed() }
+            let long = std.bytes.load_u16_be(c, at).to_u64()
+            if at + 2 + long > c.len() { fail undescribed() }
+            out.push(c[at + 2..at + 2 + long].to_vec())
             at += 2 + long
         }
     }
-    for u in w.head { w.avc.unit(u, 0)? }
+    out
+}
+
+priv fn undescribed() -> Sorry { Sorry { why: "la description de la vidéo est abîmée" } }
+
+pub fn Watch.open(move t: Track) -> Watch needs { std.tasks.Tasks } fails { Sorry } {
+    let later = t.codec is "hvc1" | "hev1" | "dvh1" | "dvhe"
+    if !later && !(t.codec is "avc1" | "avc3") { fail not_read(t.codec) }
+    let head = described(t.config, later)?
+    let size = (t.config[if later { 21 } else { 4 }] & 3).to_u64() + 1
+    let w = Watch { size, track: move t, avc: Avc.new(), hevc: hevc.Hevc.new(), later, next: 0, head: move head, ready: std.VecDeque.new<Shot>(), over: false, from: std.i64.MIN }
+    w.introduce()?
     w
 }
 
+priv fn Watch.introduce(mut w: Watch) needs { std.tasks.Tasks } fails { Sorry } {
+    let head = std.mem.take(mut w.head)
+    for u in head { w.unit(u, 0)? }
+    w.head = move head
+}
+
 pub fn Watch.colours(w: Watch) -> Colours {
+    if w.later { return Colours { matrix: w.hevc.colours.0, full: w.hevc.colours.1 } }
     match w.avc.sequences[std.num.min(w.avc.active, 31)] { .Some(s) => Colours { matrix: s.matrix, full: s.full }, .None => Colours { matrix: 2, full: false } }
 }
 
 /// Goes to the last whole picture at `micros` or before: what follows is given from that moment.
-pub fn Watch.seek(mut w: Watch, micros: i64) fails { Sorry } {
+pub fn Watch.seek(mut w: Watch, d: [u8], micros: i64) needs { std.tasks.Tasks } fails { Sorry } {
     let best: u64 = 0
     for i in 0..w.track.samples.len() { let s = w.track.samples[i]; if s.key && w.track.micros(s.time) <= micros { best = i } }
-    w.avc = Avc.new()
-    for u in w.head { w.avc.unit(u, 0)? }
+    let useless = if w.later { w.nobody_needs(d, best, micros)? } else { [] }
+    w.restart()?
+    w.hevc.useless = move useless
     w.ready.clear()
     w.next = best; w.over = false; w.from = micros
 }
 
+priv fn Watch.restart(mut w: Watch) needs { std.tasks.Tasks } fails { Sorry } {
+    w.avc = Avc.new()
+    w.hevc = hevc.Hevc.new()
+    w.introduce()?
+}
+
+// Before a moment, only the pictures that lead to it are made: the heads of
+// the slices say which.
+priv fn Watch.nobody_needs(mut w: Watch, d: [u8], first: u64, micros: i64) -> Vec<u64> needs { std.tasks.Tasks } fails { Sorry } {
+    w.restart()?
+    w.hevc.dry = true
+    // The pictures written until the first ones that are shown after the moment.
+    let (end, late) = (first, 0u64)
+    while end < w.track.samples.len() && late < 17 { if w.track.micros(w.track.samples[end].time) >= micros { late += 1 }; end += 1 }
+    for i in first..end { w.sample(d, i)? }
+    let h = w.hevc
+    let needed = Vec.filled<bool>(end - first, false)
+    let out = Vec.new<u64>()
+    for k in 0..h.needs.len() {
+        let n = h.needs[h.needs.len() - 1 - k]
+        if n.tag < first || n.tag >= end { continue }
+        if w.track.micros(w.track.samples[n.tag].time) >= micros || needed[n.tag - first] { for t in n.looks { if t >= first && t < end { needed[t - first] = true } } }
+        else { out.push(n.tag) }
+    }
+    out
+}
+
+// Gives all the units of one sample.
+priv fn Watch.sample(mut w: Watch, d: [u8], i: u64) needs { std.tasks.Tasks } fails { Sorry } {
+    let s = w.track.samples[i]
+    let (at, end) = (s.at, s.at + s.size)
+    while at + w.size <= end {
+        let n: u64 = 0
+        for i in 0..w.size { n = n * 256 + d[at + i].to_u64() }
+        at += w.size
+        if n > end - at { fail Sorry { why: "l'image ${i + 1} est abîmée" } }
+        w.unit(d[at..at + n], i)?
+        at += n
+    }
+}
+
 /// The next picture, and its moment in microseconds. `d` is the whole file.
-pub fn Watch.take(mut w: Watch, d: [u8]) -> Option<(Shot, i64)> fails { Sorry } {
+pub fn Watch.take(mut w: Watch, d: [u8]) -> Option<(Shot, i64)> needs { std.tasks.Tasks } fails { Sorry } {
     while true {
         if w.ready.pop_front() is .Some(s) {
             let at = w.track.micros(w.track.samples[s.tag].time)
@@ -64,22 +130,10 @@ pub fn Watch.take(mut w: Watch, d: [u8]) -> Option<(Shot, i64)> fails { Sorry } 
             return .Some((move s, at))
         }
         if w.over { return .None }
-        if w.next >= w.track.samples.len() { w.over = true; w.avc.end()? }
-        else {
-            let s = w.track.samples[w.next]
-            let (at, end) = (s.at, s.at + s.size)
-            while at + w.size <= end {
-                let n: u64 = 0
-                for i in 0..w.size { n = n * 256 + d[at + i].to_u64() }
-                at += w.size
-                if n > end - at { fail Sorry { why: "l'image ${w.next + 1} est abîmée" } }
-                w.avc.unit(d[at..at + n], w.next)?
-                at += n
-            }
-            w.next += 1
-        }
-        let shots = std.mem.take(mut w.avc.ready)
-        for s in move shots { w.ready.push_back(move s) }
+        if w.next >= w.track.samples.len() { w.over = true; if w.later { told(try w.hevc.end())? } else { w.avc.end()? } }
+        else { w.next += 1; w.sample(d, w.next - 1)? }
+        if w.later { for s in move std.mem.take(mut w.hevc.ready) { let hevc.Shot { w: wide, h: high, planes, tag } = move s; w.ready.push_back(Shot { w: wide, h: high, planes: move planes, tag }) } }
+        else { for s in move std.mem.take(mut w.avc.ready) { w.ready.push_back(move s) } }
     }
     .None
 }
