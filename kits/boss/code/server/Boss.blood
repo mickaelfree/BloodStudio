@@ -1,0 +1,602 @@
+//! luau
+// Kit boss: what a boss does, one thing after the other. It walks, it shows a shape
+// on the ground, it strikes there, and a big blow that hit nobody leaves it stunned.
+// The body, its life and who hits it belong to the kit ennemis. A client only
+// watches: nothing that it sends comes here.
+//
+//   let Boss = require(game.GetService("ServerScriptService").Boss)
+//   Boss.spawn("Roi", place)           its feet at this Vector3; it does not come back.
+//                                      nil: no such boss
+//   Boss.spawn("Roi", place, Table { Life: 2, Damage: 1.5, Gain: 0, Stays: true, In: block })
+//                                      Life, Damage and Gain multiply; Stays: alone, it
+//                                      does not heal, and it sees its whole Arena; In: the block whose zone it belongs to
+//   Boss.adopt(enemy, "Roi")           an enemy of the kit ennemis fights like Roi from now
+//   Boss.known("Roi")
+//   Boss.phase(enemy)                  1, 2, 3…; nil when it is not a boss
+//   Boss.parts(enemy)                  number of each player → part of its life he took
+//   Boss.on_fall({ enemy, id, parts => … })     once, when it is beaten
+//   Boss.fair(parts, number)           0, or from 0.25 to 1.5: what this player deserves
+//
+// On its model: BossId, BossName, Phase, Phases, Stunned and Step.
+namespace boss
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let CollectionService = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.BossSettings)
+    let Formes = require(ReplicatedStorage.BossFormes)
+    let Kinds = require(ReplicatedStorage.EnnemisSettings).Kinds
+    let Ennemis = require(script.Parent.Ennemis)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Boss = Table {}
+    // Model → what this boss does now.
+    let states = Table {}
+    let falls = Table {}
+    let (bosses, moves, places) = (Table {}, Table {}, Table {})
+    let counts = Table {}
+
+    // To everyone: a shape on the ground and the hour of the blow, or its end.
+    let shown = Instance.new("RemoteEvent")
+    shown.Name = "BossZone"
+    shown.Parent = ReplicatedStorage
+    // To one player: it is beaten, and what he earned.
+    let told = Instance.new("RemoteEvent")
+    told.Name = "BossFin"
+    told.Parent = ReplicatedStorage
+
+    // The same clock for the blow and for the drawing.
+    fn clock() {
+        return workspace.GetServerTimeNow()
+    }
+
+    fn within(value, low, high) {
+        // NaN fails the comparison.
+        return typeof(value) == "number" && value >= low && value <= high
+    }
+
+    fn setting(name, low, high, usual) {
+        if within(Settings[name], low, high) { return Settings[name] }
+        warn("BossSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let weak = setting("Weak", 1, 100, 2)
+    let per_player = setting("PerPlayer", 0, 10, 0.7)
+    let least = setting("Least", 0, 1, 0.01)
+    let patience = setting("Patience", 1, 3600, 12)
+
+    // The settings ------------------------------------------------------------------
+
+    fn kit(name) {
+        let found = script.Parent.FindFirstChild(name)
+        return if found && found.IsA("ModuleScript") { require(found) } else { () }
+    }
+
+    let wants = Table {
+        cercle: ["Radius"], couloir: ["Wide", "Long"], anneau: ["In", "Radius"], pluie: ["Radius", "Count"], charge: ["Wide", "Long", "Speed"],
+    }
+
+    // What is wrong with this blow, or nil.
+    fn bad_move(act) {
+        if typeof(act) != "table" || !wants[act.Form] { return "needs a Form: cercle, couloir, anneau, pluie or charge" }
+        for (_, name) in wants[act.Form] { if !within(act[name], 1, 500) { return "needs ${name}, a number from 1 to 500" } }
+        if !within(act.Warn, 0.1, 20) { return "needs Warn, seconds from 0.1 to 20" }
+        if !within(act.Damage, 0, 1000000000) { return "needs Damage, a number from 0" }
+        if act.Form == "anneau" && act.In >= act.Radius { return "needs In smaller than Radius" }
+        if act.Form == "pluie" && act.Count > 30 { return "needs Count, 30 at most" }
+        for (_, name) in ["Rest", "Open"] { if act[name] != () && !within(act[name], 0, 60) { return "has ${name} that is not from 0 to 60 seconds" } }
+        return ()
+    }
+
+    // What is wrong with this boss, or nil.
+    fn bad_boss(about) {
+        if typeof(about) != "table" || typeof(about.Name) != "string" { return "needs a Name" }
+        for (_, name) in ["Life", "Speed", "Size", "Sight", "Arena"] { if !within(about[name], 1, 1000000000) { return "needs ${name}, a number from 1" } }
+        for (_, name) in ["Gain", "Seconds"] { if !within(about[name], 0, 1000000000) { return "needs ${name}, a number from 0" } }
+        if typeof(about.Color) != "Color3" { return "needs a Color" }
+        if typeof(about.Phases) != "table" || luau.len(about.Phases) == 0 { return "needs Phases" }
+        let last = 2
+        for (i, phase) in about.Phases {
+            if typeof(phase) != "table" || !within(phase.Under, 0, 1) || phase.Under >= last { return "needs Under smaller in each phase, and 1 in the first" }
+            if i == 1 && phase.Under != 1 { return "needs Under: 1 in its first phase" }
+            last = phase.Under
+            if phase.Hurry != () && !within(phase.Hurry, 0.1, 10) { return "has a Hurry that is not from 0.1 to 10" }
+            if typeof(phase.Moves) != "table" || luau.len(phase.Moves) == 0 { return "needs Moves in phase ${i}" }
+            for (_, name) in phase.Moves { if !moves[name] { return "uses ${name} in phase ${i}, which is not a good line of Moves" } }
+        }
+        return ()
+    }
+
+    for (name, act) in if typeof(Settings.Moves) == "table" { Settings.Moves } else { Table {} } {
+        let why = bad_move(act)
+        if why { warn("BossSettings: the blow ${name} ${why}") } else { moves[name] = act }
+    }
+    for (id, about) in if typeof(Settings.Bosses) == "table" { Settings.Bosses } else { Table {} } {
+        let why = bad_boss(about)
+        if why { warn("BossSettings: ${id} ${why}"); continue }
+        bosses[id] = about
+        for (i, phase) in about.Phases {
+            for (_, name) in phase.Moves {
+                let least_time = Formes.short(moves[name])
+                if moves[name].Warn / (phase.Hurry || 1) < least_time - 0.001 {
+                    warn("BossSettings: in phase ${i} of ${id}, nobody has the time to leave ${name}: it waits ${string.format("%.2f", least_time)} seconds")
+                }
+            }
+        }
+    }
+
+    // A boss is made from an enemy of the game: the one of the setting Also, or any.
+    fn base() {
+        let names = Table {}
+        for (kind, about) in Kinds { if Ennemis.known(kind) && about.Speed > 0 { table.insert(names, kind) } }
+        table.sort(names)
+        for (_, kind) in names { if Kinds[kind].Boss == true { return kind } }
+        return names[1]
+    }
+
+    // The ground --------------------------------------------------------------------
+
+    let solid = RaycastParams.new()
+    solid.FilterType = Enum.RaycastFilterType.Exclude
+    solid.RespectCanCollide = true
+    solid.IgnoreWater = true
+    fn bodies() {
+        let list = [workspace.EnnemisVivants]
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(list, player.Character) } }
+        solid.FilterDescendantsInstances = list
+    }
+
+    fn flat(way) {
+        return Vector3.new(way.X, 0, way.Z)
+    }
+
+    fn feet(state) {
+        return state.root.Position - Vector3.new(0, state.root.Size.Y / 2, 0)
+    }
+
+    // The ground here, near this height, or nil.
+    fn ground(place) {
+        let hit = workspace.Raycast(place + Vector3.new(0, 4, 0), Vector3.new(0, -8, 0), solid)
+        return hit && hit.Position
+    }
+
+    // How far this line goes before a wall or a hole.
+    fn free(from_, way, long) {
+        let wall = workspace.Raycast(from_ + Vector3.new(0, 2, 0), way * long, solid)
+        let most = if wall { wall.Distance } else { long }
+        for far in luau.range(4, math.ceil(most / 4) * 4, 4) {
+            if !ground(from_ + way * math.min(far, most)) { return math.max(far - 4, 0) }
+        }
+        return most
+    }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !human || !root || human.Health <= 0 { return () }
+        return root
+    }
+
+    // May this boss hurt this player? The kits zones and vagues keep some apart.
+    fn allowed(player, model) {
+        return !Ennemis.allows || (Ennemis.allows)(player, model)
+    }
+
+    // Who fights it: alive and around its place.
+    fn here(state) {
+        let list = Table {}
+        for (_, player) in Players.GetPlayers() {
+            let root = alive(player)
+            if root && (root.Position - state.home).Magnitude <= state.arena && allowed(player, state.model) { table.insert(list, Table { player: player, at: root.Position }) }
+        }
+        return list
+    }
+
+    // One blow ------------------------------------------------------------------------
+
+    fn go(state, step, seconds) {
+        state.step = step
+        state.over = clock() + (seconds || 0)
+        state.model.SetAttribute("Step", step)
+    }
+
+    // The shape leaves the ground before its hour.
+    fn stop(state) {
+        state.turn += 1
+        if state.zone { shown.FireAllClients(state.model, ()) }
+        state.zone = ()
+    }
+
+    // Seconds of this blow in this phase: never less than what a player needs.
+    fn warning(act, phase) {
+        return math.max(act.Warn / (phase.Hurry || 1), Formes.short(act))
+    }
+
+    fn shape(state, act, goal) {
+        let at = feet(state)
+        let look = flat(state.root.CFrame.LookVector)
+        let way = flat(goal - at)
+        way = if way.Magnitude > 0.5 { way.Unit } else if look.Magnitude > 0.01 { look.Unit } else { Vector3.zAxis }
+        let zone = Table { Form: act.Form, At: at, Way: way, Radius: act.Radius, In: act.In, Wide: act.Wide, Long: act.Long }
+        if act.Form == "couloir" || act.Form == "charge" { zone.Long = math.max(free(at, way, act.Long), 1) }
+        if act.Form == "pluie" {
+            zone.Spots = Table {}
+            // Never one over another: between two of them there is a way out.
+            fn add(place, apart) {
+                for (_, old) in zone.Spots { if flat(old - place).Magnitude < apart { return } }
+                let found = ground(place)
+                if found && luau.len(zone.Spots) < act.Count { table.insert(zone.Spots, found) }
+            }
+            for (_, one) in here(state) { add(Vector3.new(one.at.X, at.Y, one.at.Z), act.Radius) }
+            for i in 1..=(act.Count * 3) {
+                let angle = (i + state.blows) * 2.4
+                add(at + Vector3.new(math.cos(angle), 0, math.sin(angle)) * (act.Radius * (1.2 + 0.75 * math.sqrt(i))), act.Radius * 2 + 3)
+            }
+        }
+        return zone
+    }
+
+    // Everyone in this shape, once for each blow.
+    fn strike(state, zone, act) {
+        for (_, player) in Players.GetPlayers() {
+            let root = alive(player)
+            if !root || state.hurt[player] || !allowed(player, state.model) || !Formes.inside(zone, root.Position) { continue }
+            state.hurt[player] = true
+            let answer = Ennemis.wound(state.model, player, act.Damage * state.force)
+            // Parried, it loses its balance as if it had hit nobody.
+            if answer == "hit" || answer == "guarded" { state.touched = true }
+            if !states[state.model] { return }
+        }
+    }
+
+    fn finish(state, act, phase) {
+        state.zone = ()
+        if (act.Open || 0) > 0 && !state.touched {
+            state.model.SetAttribute("Stunned", true)
+            go(state, "stunned", act.Open)
+        } else { go(state, "rest", (act.Rest || 0) / (phase.Hurry || 1)) }
+    }
+
+    fn land(state, zone, act, phase, turn) {
+        if !states[state.model] || state.turn != turn { return }
+        let model = state.model
+        model.SetAttribute("Blow", state.blows)
+        if act.Form != "charge" {
+            strike(state, zone, act)
+            if states[model] && state.turn == turn { finish(state, act, phase) }
+            return
+        }
+        // It runs to the end of its line, and hurts who it passes.
+        go(state, "run")
+        let (start, began) = (state.root.Position, clock())
+        let half = state.root.Size.X / 2
+        let long = math.max(zone.Long - half, 0)
+        while true {
+            let gone = math.min((clock() - began) * act.Speed, long)
+            state.root.CFrame = CFrame.lookAt(start + zone.Way * gone, start + zone.Way * (gone + 1))
+            strike(state, Table { Form: "charge", At: zone.At, Way: zone.Way, Wide: zone.Wide, Long: math.min(gone + half, zone.Long) }, act)
+            if !states[model] || state.turn != turn { return }
+            if gone >= long { break }
+            task.wait()
+            if !states[model] || state.turn != turn { return }
+        }
+        finish(state, act, phase)
+    }
+
+    fn begin(state, goal) {
+        let phase = state.about.Phases[state.phase]
+        let act = moves[phase.Moves[(state.next - 1) % luau.len(phase.Moves) + 1]]
+        state.next += 1
+        state.blows += 1
+        state.turn += 1
+        bodies()
+        let zone = shape(state, act, goal)
+        state.zone = zone
+        state.hurt = Table {}
+        state.touched = false
+        state.root.CFrame = CFrame.lookAt(state.root.Position, state.root.Position + zone.Way)
+        let long = warning(act, phase)
+        go(state, "warn", long)
+        state.model.SetAttribute("Ready", state.blows)
+        // How long the shape stays after the blow: the time of the run.
+        let run = if act.Form == "charge" { math.max(zone.Long - state.root.Size.X / 2, 0) / act.Speed } else { 0 }
+        shown.FireAllClients(state.model, zone, state.over, long, run)
+        task.delay(long, land, state, zone, act, phase, state.turn)
+    }
+
+    // How near it comes before this blow.
+    fn wish(state) {
+        let list = state.about.Phases[state.phase].Moves
+        let act = moves[list[(state.next - 1) % luau.len(list) + 1]]
+        if act.Form == "cercle" { return act.Radius * 0.6 }
+        if act.Form == "anneau" { return (act.In + act.Radius) / 2 }
+        if act.Form == "pluie" { return 30 }
+        return act.Long * 0.6
+    }
+
+    // Its life --------------------------------------------------------------------------
+
+    // Who took this: written by the kit ennemis, or by the weapon of another script.
+    fn author(state) {
+        let tag = state.human.FindFirstChild("creator")
+        if tag && tag.IsA("ObjectValue") && tag.Value && tag.Value.IsA("Player") { return tag.Value.UserId }
+        return state.model.GetAttribute("HitBy")
+    }
+
+    fn count(state) {
+        let life = state.human.Health
+        let lost = state.life - life
+        state.life = life
+        if lost < 0.01 { return }
+        let id = author(state)
+        if id { state.parts[id] = (state.parts[id] || 0) + lost / state.human.MaxHealth }
+        // What this kit added itself is not doubled again.
+        let mine = math.min(lost, state.added)
+        state.added -= mine
+        let more = (lost - mine) * (weak - 1)
+        if state.step != "stunned" || more < 0.01 || life <= 0 { return }
+        state.added += more
+        // The hit that is under way ends first.
+        task.defer({ =>
+            if !states[state.model] { return }
+            let player = id && Players.GetPlayerByUserId(id)
+            if player { Ennemis.hurt(player, state.model, more) } else { state.human.TakeDamage(more) }
+        })
+    }
+
+    // More life when more players are there, and never less: the same part is left.
+    fn grow(state, number) {
+        if number <= state.people { return }
+        let more = (1 + per_player * (number - 1)) / (1 + per_player * (state.people - 1))
+        state.people = number
+        count(state)
+        let life = state.human.Health * more
+        state.human.MaxHealth *= more
+        state.life = life
+        state.human.Health = life
+        state.life = state.human.Health
+    }
+
+    fn change(state, number) {
+        stop(state)
+        state.phase = number
+        state.next = 1
+        state.model.SetAttribute("Stunned", ())
+        state.model.SetAttribute("Phase", number)
+        go(state, "roar", 2)
+    }
+
+    fn calm_down(state) {
+        stop(state)
+        state.parts = Table {}
+        state.phase = 1
+        state.next = 1
+        state.life = state.human.MaxHealth
+        state.human.Health = state.life
+        state.model.SetAttribute("Stunned", ())
+        state.model.SetAttribute("Phase", 1)
+        go(state, "asleep")
+    }
+
+    fn wake(state) {
+        state.alone = ()
+        // It turns to who comes.
+        let first = here(state)[1]
+        let way = if first { flat(first.at - state.root.Position) } else { Vector3.zero }
+        if way.Magnitude > 0.5 { state.root.CFrame = CFrame.lookAt(state.root.Position, state.root.Position + way) }
+        let Cinematique = kit("Cinematique")
+        let scene = Settings.Scene
+        if Cinematique && state.own && typeof(scene) == "string" && scene != "" {
+            for (_, one) in here(state) { (Cinematique.play)(one.player, scene, Table { Boss: state.model }, Table { Name: state.about.Name, Key: state.id }) }
+        }
+        go(state, "intro", 1.5)
+    }
+
+    // Someone still watches its scene.
+    fn watched() {
+        let Cinematique = kit("Cinematique")
+        if !Cinematique { return false }
+        for (_, player) in Players.GetPlayers() { if (Cinematique.active)(player) { return true } }
+        return false
+    }
+
+    // Ten times a second. True: this kit moved it. False: the kit ennemis does.
+    fn think(state, player, dt) {
+        let (now, step) = (clock(), state.step)
+        if step == "asleep" {
+            if !player { return false }
+            wake(state)
+            return true
+        }
+        let around = here(state)
+        let busy = step == "warn" || step == "run"
+        if !player && luau.len(around) == 0 {
+            if !state.alone { state.alone = now }
+            if busy { return true }
+            if now - state.alone < patience { return true }
+            if !state.stays { calm_down(state) }
+            return false
+        }
+        state.alone = ()
+        grow(state, luau.len(around))
+        // A new phase waits for the end of a run.
+        if step != "run" && step != "intro" && step != "roar" {
+            let number = state.phase
+            for (i, phase) in state.about.Phases { if state.human.Health / state.human.MaxHealth <= phase.Under { number = math.max(number, i) } }
+            if number > state.phase {
+                change(state, number)
+                return true
+            }
+        }
+        if busy || now < state.over { return true }
+        if step == "intro" && watched() && now < state.over + 8 { return true }
+        if step == "stunned" { state.model.SetAttribute("Stunned", ()) }
+        if step != "walk" { go(state, "walk", 2.5); return true }
+        return true
+    }
+
+    fn lead(model, player, dt) {
+        let state = states[model]
+        if !state { return false }
+        let step = state.step
+        // On its way: until it is near enough, two seconds and a half at most.
+        if step == "walk" {
+            let goal = player && alive(player)
+            if !goal { let around = here(state); goal = around[1] && alive(around[1].player) }
+            if goal {
+                let far = flat(goal.Position - state.root.Position).Magnitude
+                if far <= wish(state) || clock() >= state.over {
+                    begin(state, goal.Position)
+                    return true
+                }
+                Ennemis.walk(model, goal.Position, math.min(dt * state.pace, 1))
+            }
+        }
+        return think(state, player, dt)
+    }
+
+    // Beaten, or taken away ----------------------------------------------------------------
+
+    fn Boss.fair(parts, number) {
+        let many = 0
+        for (_, part) in parts { if part >= least { many += 1 } }
+        let mine = parts[number] || 0
+        if mine <= 0 || mine < least { return 0 }
+        return math.clamp(mine * many, 0.25, 1.5)
+    }
+
+    Ennemis.on_gone({ model =>
+        let state = states[model]
+        if !state { return }
+        if state.human.Health < state.life { count(state) }
+        states[model] = ()
+        state.turn += 1
+        shown.FireAllClients(model, ())
+        let spot = state.spot
+        if spot { task.delay(state.about.Seconds, { => if places[spot] && spot.IsDescendantOf(workspace) { places[spot]() } }) }
+        if state.human.Health > 0 { return }
+        for (id, _) in state.parts {
+            let player = Players.GetPlayerByUserId(id)
+            let share = Boss.fair(state.parts, id)
+            if !player || share == 0 { continue }
+            let gain = math.floor(state.gain * share + 0.5)
+            let before = Monnaie.amount(player)
+            let paid = gain > 0 && before && Monnaie.earn(player, gain)
+            told.FireClient(player, state.name, if paid { Monnaie.amount(player) - before } else { 0 })
+        }
+        for (_, f) in falls { task.spawn(f, model, state.id, state.parts) }
+    })
+
+    // A new one -----------------------------------------------------------------------------
+
+    fn take(model, id, more) {
+        let about = bosses[id]
+        let (root, human) = (model.FindFirstChild("HumanoidRootPart"), model.FindFirstChildOfClass("Humanoid"))
+        let speed = (Kinds[model.GetAttribute("Kind")] || Table {}).Speed || 0
+        let state = Table {
+            model: model, id: id, about: about, root: root, human: human, name: more.name || about.Name, own: more.own == true, spot: more.spot, stays: more.stays == true,
+            home: root.Position, arena: more.arena, force: more.force, gain: more.gain, pace: if speed > 0 { about.Speed / speed } else { 0 },
+            phase: 1, next: 1, turn: 0, blows: 0, people: 1, parts: Table {}, hurt: Table {}, life: human.Health, added: 0, step: "asleep", over: 0,
+        }
+        states[model] = state
+        model.SetAttribute("BossId", id)
+        model.SetAttribute("BossName", state.name)
+        model.SetAttribute("Phases", luau.len(about.Phases))
+        model.SetAttribute("Phase", 1)
+        model.SetAttribute("Step", "asleep")
+        human.HealthChanged.Connect({ => if states[model] { count(state) } })
+        Ennemis.lead(model, lead)
+        model.AddTag("Boss")
+        return model
+    }
+
+    fn create(id, place, more, spot) {
+        let about = bosses[id]
+        let kind = base()
+        if !kind {
+            warn("Boss: EnnemisSettings needs one kind that walks, to make ${id}")
+            return ()
+        }
+        let usual = Kinds[kind]
+        let model = Ennemis.spawn(kind, place, Table { Life: about.Life * (more.Life || 1) / usual.Life, Damage: 0, Gain: 0, Sight: if more.Stays { about.Arena } else { about.Sight }, Leash: about.Arena, In: more.In || spot })
+        counts[id] = (counts[id] || 0) + 1
+        model.Name = "${id}${counts[id]}"
+        // Its own body: the kit ennemis does not draw a kind that it does not know.
+        model.RemoveTag("Ennemi")
+        model.SetAttribute("Kind", "boss_${id}")
+        model.SetAttribute("Body", about.Body)
+        let root = model.HumanoidRootPart
+        root.Size = Vector3.new(about.Size * (if about.Body == "Crabe" { 1.2 } else { 0.6 }), about.Size, about.Size * 0.5)
+        root.CFrame = CFrame.new(place + Vector3.new(0, about.Size / 2, 0))
+        let click = model.FindFirstChildOfClass("ClickDetector")
+        if click { click.MaxActivationDistance += about.Size / 2 }
+        model.AddTag("Ennemi")
+        take(model, id, Table { own: true, name: more.Name, spot: spot, stays: more.Stays, arena: about.Arena, force: more.Damage || 1, gain: about.Gain * (more.Gain || 1) })
+        states[model].pace = about.Speed / usual.Speed
+        return model
+    }
+
+    fn Boss.known(id) {
+        return bosses[id] != ()
+    }
+
+    fn Boss.spawn(id, place, more) {
+        if !bosses[id] || typeof(place) != "Vector3" { return () }
+        return create(id, place, more || Table {}, ())
+    }
+
+    fn Boss.adopt(model, id) {
+        if !bosses[id] || states[model] || typeof(model) != "Instance" || !model.HasTag("Ennemi") { return false }
+        let usual = Kinds[model.GetAttribute("Kind")]
+        // A later wave made it stronger: its blows too.
+        let strong = if usual { model.Humanoid.MaxHealth / usual.Life } else { 1 }
+        take(model, id, Table { name: usual && usual.Name, arena: math.max(bosses[id].Arena, (usual && usual.Leash) || 0), force: math.clamp(strong, 1, 5), gain: 0 })
+        return true
+    }
+
+    fn Boss.phase(model) {
+        return states[model] && states[model].phase
+    }
+
+    fn Boss.parts(model) {
+        return if states[model] { table.clone(states[model].parts) } else { Table {} }
+    }
+
+    fn Boss.on_fall(f) {
+        table.insert(falls, f)
+    }
+
+    // The enemies of the setting Also.
+    let also = Table {}
+    for (kind, id) in if typeof(Settings.Also) == "table" { Settings.Also } else { Table {} } {
+        if !bosses[id] { warn("BossSettings: Also gives ${id} to ${kind}, which is not in Bosses") } else { also[kind] = id }
+    }
+    fn meet(model) {
+        if model.IsDescendantOf(workspace) && also[model.GetAttribute("Kind")] { Boss.adopt(model, also[model.GetAttribute("Kind")]) }
+    }
+    // After the script that made it, which may give it a boss of its own.
+    CollectionService.GetInstanceAddedSignal("Ennemi").Connect({ model => task.defer(meet, model) })
+    for (_, model) in CollectionService.GetTagged("Ennemi") { meet(model) }
+
+    // The places of the map, which can come later: a block Boss_ID.
+    fn find(block) {
+        if places[block] || !block.IsA("BasePart") || !block.IsDescendantOf(workspace) { return }
+        let id = string.match(block.Name, "^Boss_(.+)$")
+        if !id { return }
+        if !bosses[id] {
+            warn("Boss: ${block.Name} is the place of a boss, but ${id} is not in BossSettings")
+            return
+        }
+        block.Transparency = 1
+        block.CanCollide = false
+        block.CanQuery = false
+        block.CanTouch = false
+        places[block] = { => create(id, block.Position - Vector3.new(0, block.Size.Y / 2, 0), Table {}, block) }
+        block.Destroying.Connect({ => places[block] = () })
+        places[block]()
+    }
+    workspace.DescendantAdded.Connect({ block => task.defer(find, block) })
+    for (_, block) in workspace.GetDescendants() { find(block) }
+    return Boss
+}
