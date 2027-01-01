@@ -78,8 +78,9 @@ pub fn main() {
 
 ## Limites
 
-- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones` et `quotidien` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
+- `boutique`, `quetes`, `collection`, `obby`, `course`, `zones`, `quotidien`, `sac`, `arbre`, `ameliorations`, `clients`, `tours`, `tycoon`, `manches`, `nuit`, `maison`, `echange`, `codes`, `butin` et `pets` ont besoin du `monnaie` d'aujourd'hui (`Annonces`, `Nombres`). Dans un jeu plus ancien : `studio add JEU --update --write` avant d'en ajouter un.
 - `boutique` : l'attribut `Owned_ID` n'existe pas tant que le joueur n'en a aucun. Écrire `(GetAttribute(...) || 0) > 0` marche dans tous les cas.
+- `ameliorations` : l'attribut `Level_ID` n'existe pas tant que le joueur n'a aucun niveau.
 - `creuser` : une seule mine par carte, posée droite. Un objet enfermé dans le bloc `Mine` est retiré, avec un avertissement. Le robot ne sait pas encore creuser.
 - `codes` : ne jamais écrire un code dans `code/shared`, ni reprendre le nom d'un ancien code. Un inviteur absent reçoit son merci à sa prochaine visite. Pour la bannière de récompense de Roblox : Creator Hub, Engagement, Referral Rewards ; elle doit dire la même chose que `AmisSettings`.
 - `classement` : un joueur est écrit une fois par minute au plus, et chaque classement a trois listes : compter trois minutes par classement avant que les autres serveurs voient tout. Un serveur qui s'arrête écrit tout d'un coup. Roblox ne donne que 5 lectures de liste par minute, plus 2 par joueur : peu de classements se lisent plus souvent. Au-delà de `Deep` places, le joueur lit « 300+ ». Jours et semaines changent à minuit UTC. Une monnaie compte ce qui est gagné depuis l'ajout du kit. `Classement.forget(numéro, jours)` retire un joueur qui le demande.
