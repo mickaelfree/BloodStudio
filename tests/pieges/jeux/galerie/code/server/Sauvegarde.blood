@@ -1,0 +1,222 @@
+//! luau
+// Kit sauvegarde: the saved data of each player.
+//
+//   let Sauvegarde = require(game.GetService("ServerScriptService").Sauvegarde)
+//   Sauvegarde.add("Pets", Table { Owned: Table {} })   what a new player starts with
+//   Sauvegarde.on_ready({ player => … })                the data of this player is here
+//   let pets = Sauvegarde.get(player, "Pets")           a table to read and change, or nil
+//   Sauvegarde.save_now(player)                         true once it is really written
+//
+// Values must be text, numbers, booleans or tables of them.
+// Only UpdateAsync is used. The entry holds a lock, so two servers never write
+// the same player. A failed load never writes over what is saved.
+namespace sauvegarde
+
+pub fn module() {
+    let DataStoreService = game.GetService("DataStoreService")
+    let HttpService = game.GetService("HttpService")
+    let Players = game.GetService("Players")
+    let Settings = require(game.GetService("ReplicatedStorage").SauvegardeSettings)
+
+    let Sauvegarde = Table {}
+    let starts = Table {}
+    let ready = Table {}
+    // Player → profile. State: loading, ready, temporary (nothing is kept) or closed.
+    let profiles = Table {}
+
+    fn copy(value) {
+        if typeof(value) != "table" { return value }
+        let out = Table {}
+        for (key, item) in value { out[key] = copy(item) }
+        return out
+    }
+
+    // A test may give its own `Store`, with the function UpdateAsync.
+    fn store() {
+        return Settings.Store || DataStoreService.GetDataStore(Settings.StoreName)
+    }
+
+    // The function `change` can run several times and must not wait.
+    fn update(key, change) {
+        let why = ""
+        for i in 1..=Settings.Tries {
+            let (ok, result) = pcall({ => return store().UpdateAsync(key, change) })
+            if ok { return (true, result) }
+            why = tostring(result)
+            if i < Settings.Tries { task.wait(luau.pow(2, i - 1)) }
+        }
+        warn("Sauvegarde: ${key} failed ${Settings.Tries} times: ${why}")
+        return (false, ())
+    }
+
+    fn lock_of(profile) {
+        return Table { Id: profile.id, Time: os.time() }
+    }
+
+    fn load(profile) {
+        let begin = os.clock()
+        while true {
+            let locked = false
+            let (ok, entry) = update(profile.key, { old =>
+                locked = false
+                if old != () && (typeof(old) != "table" || typeof(old.Data) != "table") {
+                    error("this entry was not written by the kit sauvegarde")
+                }
+                let lock = old && old.Lock
+                if lock && lock.Id != profile.id && os.time() - lock.Time < Settings.LockSeconds {
+                    // Returning nil leaves the entry as it is.
+                    locked = true
+                    return ()
+                }
+                let next = Table { Data: if old { old.Data } else { Table {} }, Lock: lock_of(profile) }
+                return (next, [profile.user])
+            })
+            if ok && !locked && entry { return entry.Data }
+            if !ok || profile.leaving || os.clock() - begin >= Settings.LoadSeconds { return () }
+            task.wait(3)
+        }
+    }
+
+    // True once the data is written. `last` also gives the player back.
+    fn write(profile, last) {
+        while profile.busy { task.wait(0.1) }
+        // The last write came after every change: its result answers for all.
+        if profile.state == "closed" || profile.lost { return profile.kept == true && !profile.lost }
+        profile.busy = true
+        let lost = false
+        let (ok, entry) = update(profile.key, { old =>
+            lost = typeof(old) != "table" || !old.Lock || old.Lock.Id != profile.id
+            if lost { return () }
+            let next = Table { Data: if profile.state == "ready" { copy(profile.data) } else { old.Data } }
+            if !last { next.Lock = lock_of(profile) }
+            return (next, [profile.user])
+        })
+        profile.busy = false
+        profile.kept = ok && !lost && entry != () && profile.state == "ready"
+        if ok && lost && profile.state == "ready" {
+            profile.lost = true
+            warn("Sauvegarde: another server opened ${profile.key}")
+            if profile.player.Parent { profile.player.Kick(Settings.Moved) }
+        }
+        return profile.kept
+    }
+
+    fn leave(player) {
+        let profile = profiles[player]
+        if !profile { return }
+        if profile.leaving {
+            while profile.state != "closed" { task.wait(0.1) }
+            return
+        }
+        profile.leaving = true
+        while profile.state == "loading" { task.wait(0.1) }
+        write(profile, true)
+        profile.state = "closed"
+        profiles[player] = ()
+    }
+
+    fn tell(player) {
+        for (_, f) in ready { task.spawn(f, player) }
+    }
+
+    fn join(player) {
+        if profiles[player] { return }
+        let profile = Table {
+            player: player, user: player.UserId, key: "Player_${player.UserId}",
+            id: HttpService.GenerateGUID(false), state: "loading",
+        }
+        profiles[player] = profile
+        let data = load(profile)
+        profile.data = data || Table {}
+        profile.state = if data { "ready" } else { "temporary" }
+        if profile.leaving { return }
+        player.SetAttribute("DataKept", data != ())
+        if data {
+            // Counted by the kit itself: the simplest proof that data comes back.
+            let visits = Sauvegarde.get(player, "Visits")
+            visits.Count += 1
+            print("Sauvegarde: ${player.Name} loaded, visit ${visits.Count}")
+        } else {
+            warn("Sauvegarde: ${player.Name} plays without saved data")
+            if Settings.WhenNotLoaded == "kick" {
+                player.Kick(Settings.NotLoaded)
+                return
+            }
+        }
+        tell(player)
+        // Servers and players do not all write at the same second.
+        let wait_first = Random.new().NextNumber(0.5, 1)
+        task.wait(Settings.AutosaveSeconds * wait_first)
+        while !profile.leaving {
+            if profile.state == "ready" { write(profile, false) }
+            task.wait(Settings.AutosaveSeconds)
+        }
+    }
+
+    // What a new player starts with, under one name per kit or script.
+    fn Sauvegarde.add(name, start) {
+        starts[name] = start
+    }
+
+    // The table of this player under `name`, or nil: not loaded yet, or leaving.
+    fn Sauvegarde.get(player, name) {
+        let profile = profiles[player]
+        if !profile || !profile.data || profile.leaving || profile.lost { return () }
+        let part = profile.data[name]
+        if typeof(part) != "table" {
+            part = Table {}
+            profile.data[name] = part
+        }
+        // A value added to the game later reaches old players too.
+        for (key, value) in starts[name] || Table {} {
+            if part[key] == () { part[key] = copy(value) }
+        }
+        return part
+    }
+
+    // Is what happens now kept for the next visit?
+    fn Sauvegarde.kept(player) {
+        let profile = profiles[player]
+        return profile != () && profile.state == "ready" && !profile.leaving && !profile.lost
+    }
+
+    // Runs `f` for each player whose data is here, now and later.
+    fn Sauvegarde.on_ready(f) {
+        table.insert(ready, f)
+        for (player, profile) in profiles {
+            if profile.data && !profile.leaving { task.spawn(f, player) }
+        }
+    }
+
+    // Waits for the data. False when the player left first.
+    fn Sauvegarde.wait(player) {
+        while true {
+            let profile = profiles[player]
+            if player.Parent == () || (profile && profile.leaving) { return false }
+            if profile && profile.data { return true }
+            task.wait(0.1)
+        }
+    }
+
+    fn Sauvegarde.save_now(player) {
+        let profile = profiles[player]
+        if !profile || !profile.data { return false }
+        return write(profile, false)
+    }
+
+    // The server stops: every player at once, within the 30 seconds Roblox gives.
+    fn Sauvegarde.close() {
+        for (player, _) in table.clone(profiles) { task.spawn(leave, player) }
+        while next(profiles) != () { task.wait(0.1) }
+    }
+
+    Sauvegarde.add("Visits", Table { Count: 0 })
+    Players.PlayerRemoving.Connect(leave)
+    game.BindToClose(Sauvegarde.close)
+    // The other kits first say what a new player starts with.
+    task.defer({ =>
+        Players.PlayerAdded.Connect(join)
+        for (_, player) in Players.GetPlayers() { task.spawn(join, player) }
+    })
+    return Sauvegarde
+}
