@@ -123,6 +123,8 @@ The in-memory API lives in `model.blood`. Use `Scene.new()`, `add`, `part`, `sel
 
 This is an independent implementation of a small subset of Rustudio behavior. It creates fresh scenes and exports XML. The [strict importer](../import_scene/README.md) can reopen the supported subset of these files. Reopening starts with empty history and no selection. Select a saved ID before applying a transform. The SVG preview sorts on the far corner of each block, so intersecting parts can occlude each other incorrectly. The [desktop editor](../../docs/DESKTOP.md) adds an interactive perspective viewport, quarter turns about Y, RGB colours, a static-block character controller and a separate Luau process. The CLI keeps the smaller script vocabulary above. General place editing, nested objects and binary writing are still pending. The XML checks verify geometry and names. The Rustudio integration check verifies class counts. It does not execute a playtest.
 
+`Part.top_at(x, z)` says how high a part goes above a place, whatever its angle and shape, and nothing when it is not there; `OrientedBox.top_at` takes the shape apart, `top_of` takes plain numbers. Use them instead of writing that again. A program that cannot depend on `scene` builds in `SOLID_TEXT`, the same text; a test compares the two.
+
 `cases.blood` holds ten tilted, round and curved parts with their centre, axes and box, computed outside this package: a reader of angles compares itself with `scene.cases()`.
 
 GPL-3.0-only.
