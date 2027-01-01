@@ -57,6 +57,16 @@ build/bloodstudio-audio levels MonJeu/build/sons [--write]               # chaqu
 
 Seuils écrits le 1er janvier 2027, avant la première mesure des sons ajoutés ce jour-là. `judge` applique ceux d'un son seul, `around_tests.blood` les autres.
 
+Seuils des sons faits par étapes et de l'imitation, écrits avant de les fabriquer :
+
+| Mesure | Seuil |
+| --- | --- |
+| attaque, corps, queue (pistolet, grosse explosion, magie) | le milieu de l'énergie de chacun vient au moins deux fois plus tard que celui du précédent ; l'attaque est plus claire que la queue |
+| mitrailleuse : l'élan | l'écart entre deux coups passe de 110 ms au moins à celui de la rafale, à 10 % près, sans jamais grandir |
+| mitrailleuse : la rafale | tous les écarts égaux à 5 % près, et la boucle sans couture |
+| mitrailleuse : l'arrêt | part de l'écart de la rafale, à 10 % près, finit à 150 ms au moins, sans jamais raccourcir |
+| imiter un son d'une recette cachée | l'écart mesuré baisse d'au moins 20 % entre la recette telle quelle et la recette réglée |
+
 La première mesure a rendu 291 défauts : surtout des variantes presque identiques, dans les anciens sons aussi. Un seul seuil a changé ensuite, et il est marqué : ambiance et musique n'ont plus à différer entre variantes. Une boucle de plus de 3,5 s est comparée entière, car elle n'a pas de début.
 
 | Mesure | Seuil |
