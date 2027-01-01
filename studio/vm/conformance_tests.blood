@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The 58 conformance files of Luau itself (tests/conformance of luau-lang/luau,
+//! MIT, release 0.745 as the official machine here), on both machines. They are not
+//! in this repository: `BLOODSTUDIO_CONFORMANCE` or ~/.blood-studio/luau-conformance
+//! holds them, else the test says SKIPPED.
+//!
+//! They expect functions of Luau's own test program (`loadstring`, `getfenv`,
+//! `makelud`…) that no game has. A statement of the file that stops on one is taken
+//! out, the same for both machines, and the rest is played.
+namespace vm
+
+/// On the first line of each file. An `assert` that fails says its line and does
+/// not stop; `__s` says which statement starts.
+priv const CHECKED: str = r##"local __n, __pcall, __error, __print, __assert = 0, pcall, error, print, assert local function __s(k) __print("@at " .. k) end local function assert(...) __n += 1 if select("#", ...) > 0 and not (...) then local _, where = __pcall(__error, "", 3) __print("@false " .. __n .. " " .. tostring(where)) end return ... end local collectgarbage = function(what) if what == "count" then return gcinfo() end for i = 1, 300000 do local t = {i} end return 0 end math.randomseed(7) "##
+
+/// What the last run of a file says, and what it took to end it.
+priv struct Sheet { name: str, asserts: u64, wrong: u64, removed: Vec<u64>, statements: u64, why: str, differ: Vec<str> }
+
+priv fn conformance_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = std.sys.Env.var_non_empty("BLOODSTUDIO_CONFORMANCE") ?? "${std.sys.Env.var("HOME") ?? ""}/.blood-studio/luau-conformance"
+    if exists("$dir/basic.luau") { return .Some(dir) }
+    std.sys.Stdio.eprintln("SKIPPED: $dir/basic.luau is missing")
+    .None
+}
+
+/// The official machine only reads UTF-8: another byte is written with an escape.
+priv fn plain_text(b: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let n = scalar(b, i)
+        if n > 0 { out.push_bytes(b[i..i + n]); i += n; continue }
+        out.push(92)
+        out.push(48 + b[i] / 100)
+        out.push(48 + b[i] / 10 % 10)
+        out.push(48 + b[i] % 10)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Addresses change at each run of the official machine.
+priv fn without_addresses(s: str) -> str {
+    let out = ""
+    let parts = s.split("0x")
+    for i in 0..parts.len() {
+        if i == 0 { out.push(parts[0]); continue }
+        let b = std.bytes.of_str(parts[i])
+        let n: u64 = 0
+        while n < b.len() && digit_of(b[n]) < 16 { n += 1 }
+        out.push("0x")
+        if n < 12 { out.push(parts[i]) } else { out.push(parts[i][n..parts[i].len()]) }
+    }
+    out
+}
+
+/// The lines where a statement of the file starts, one for each line.
+priv fn statement_lines(lines: Vec<str>, text: str) -> Vec<u64> {
+    let tree = try { convert.read_luau_to_run(readable_text(text))? } catch { convert.Refused { .. } => return [] }
+    let out: Vec<u64> = []
+    for id in tree.nodes[tree.root].kids {
+        let node = tree.nodes[id]
+        if node.kind is .Comment | .Blank || node.line == 0 || node.line > lines.len() { continue }
+        if out.len() > 0 && node.line <= out[out.len() - 1] { continue }
+        let at = node.line
+        // The attribute of a function is above it.
+        while at > 1 && lines[at - 2].trim().starts_with("@") { at -= 1 }
+        let line = lines[at - 1].trim()
+        // Two on a line: the second one goes with the first.
+        if line.starts_with("end") || line.starts_with("}") || line.starts_with(")") || line.starts_with("until") || line.starts_with("]") { continue }
+        if out.len() > 0 && at <= out[out.len() - 1] { continue }
+        out.push(at)
+    }
+    out
+}
+
+priv fn readable_text(text: str) -> str { std.text.from_utf8_lossy(readable(lettered(std.bytes.of_str(text)))) }
+
+priv fn marked_program(lines: Vec<str>, starts: Vec<u64>) -> str {
+    let out = CHECKED.clone()
+    let next: u64 = 0
+    for i in 0..lines.len() {
+        // Before the last `return`, so that it is always said.
+        if next < starts.len() && starts[next] == i + 1 {
+            out.push(if lines[i].starts_with("return") { "__print(\"@asserts \" .. __n) " } else { "__s(${i + 1}) " })
+            next += 1
+        }
+        out.push(lines[i])
+        out.push("\n")
+    }
+    if !out.contains("@asserts \" .. __n") { out.push("__print(\"@asserts \" .. __n)") }
+    out
+}
+
+/// The statement that was running when the program stopped.
+priv fn last_start(err: str) -> u64 {
+    let at: u64 = 0
+    for line in err.lines() { if line.starts_with("@at ") { at = std.num.parse_u64(line[4..line.len()].clone()) ?? at } }
+    at
+}
+
+priv fn conform(machine: str, dir: str, name: str, temp: str) -> Sheet needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { proof.Stop } {
+    let data = std.sys.Fs.read("$dir/$name") catch { std.sys.IoError { kind, .. } => fail proof.Stop { why: "$name: $kind" } }
+    let text = plain_text(data)
+    let lines: Vec<str> = [l.clone() for l in text.split("\n")]
+    let starts = statement_lines(lines, text)
+    // Only ends when a real `collectgarbage` runs.
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1] - 1 } else { lines.len() }
+        let whole_ = std.text.join(lines[starts[i] - 1..end].to_vec(), "\n")
+        if whole_.contains("until gcinfo()") || whole_.contains("nbytes < bytes") || whole_.contains("until collectgarbage") { for j in starts[i] - 1..end { lines[j] = "" } }
+    }
+    let s = Sheet { name: name.clone(), asserts: 0, wrong: 0, removed: [], statements: starts.len(), why: "", differ: [] }
+    for _ in 0..200u64 {
+        let program = marked_program(lines, starts)
+        let a = ask(machine, program, "--game", temp)?
+        a.err = without_addresses(a.err)
+        let b = here_(program, false)
+        b.err = without_addresses(b.err)
+        let why = gap(a, b)
+        if !why.is_empty() && !s.differ.contains(why) { s.differ.push(why) }
+        if a.code == 0 {
+            s.wrong = 0
+            for line in a.err.lines() {
+                if line.starts_with("@asserts ") { s.asserts = std.num.parse_u64(line[9..line.len()].clone()) ?? 0 }
+                if line.starts_with("@false ") { s.wrong += 1 }
+            }
+            return s
+        }
+        let last = last_start(a.err)
+        // Read by neither of them, or a place that nobody knows.
+        if a.code != 3 || last == 0 { s.why = "code ${a.code}: ${a.err.trim()}"; return s }
+        s.removed.push(last)
+        let end = lines.len() + 1
+        for at in starts { if at > last { end = at; break } }
+        for i in last..end { lines[i - 1] = "" }
+        starts = [at for at in starts if at != last]
+    }
+    s.why = "no end"
+    s
+}
+
+priv fn conformance(part: u64, parts: u64) -> str needs { Libm, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(machine) = official() else { return "" }
+    let .Some(dir) = conformance_dir() else { return "" }
+    let temp = std.r#test.TempDir.with_prefix("studio-conformance")?
+    let out = ""
+    let why = try {
+        let n: u64 = 0
+        for name in names_in(dir) {
+            if !name.ends_with(".luau") { continue }
+            n += 1
+            if n % parts != part { continue }
+            let s = conform(machine, dir, name, temp.path())?
+            std.sys.Stdio.eprintln("FILE\t$name\t${s.asserts}\t${s.wrong}\t${s.statements}\t${s.removed.len()}\t${s.differ.len()}\t${s.why}")
+            for d in s.differ { out.push("$name: $d\n") }
+        }
+        if n != 58 { "$n files instead of 58 in $dir" } else { "" }
+    } catch { proof.Stop { why } => why }
+    temp.close()?
+    "$out$why"
+}
+
+test "the conformance files of Luau say the same, part 1" { provide { std.sys.Host, Libm } { assert conformance(0, 4)? == "" } }
+test "the conformance files of Luau say the same, part 2" { provide { std.sys.Host, Libm } { assert conformance(1, 4)? == "" } }
+test "the conformance files of Luau say the same, part 3" { provide { std.sys.Host, Libm } { assert conformance(2, 4)? == "" } }
+test "the conformance files of Luau say the same, part 4" { provide { std.sys.Host, Libm } { assert conformance(3, 4)? == "" } }
