@@ -33,7 +33,7 @@ Les fichiers communs, `Ecran….blood`, arrivent avec le premier écran et sont 
 
 ## Parler aux écrans depuis un script
 
-- Ouvrir : `player.SetAttribute("OpenPanel", "Magasin")`. Une seule fenêtre à la fois, kits compris.
+- Ouvrir : `player.SetAttribute("OpenPanel", "Magasin")` dans un script du joueur. Un script du serveur ne rouvre pas une fenêtre que le joueur a fermée : pour lui, la valeur n'a pas changé. Une seule fenêtre à la fois, kits compris.
 - Achat fait : `ServerStorage.MagasinAchat.Event` donne le joueur et l'objet. L'effet de l'objet est à écrire.
 - Ce que le joueur a : attributs `Objet_ID` et `Heros_NOM` ; ce qu'il porte : `Porte_Objets` et `Porte_Heros`.
 - Jauges : attributs `Energie`, `EnergieMax`, `Experience`, `ExperienceMax`, `Niveau`, écrits par le serveur. Une jauge sans attribut est cachée.
