@@ -545,7 +545,7 @@ function cases.boards()
 	local button = new("TextButton", { Name = "Buy", Size = UDim2.new(0.5, 0, 0.5, 0), Position = UDim2.new(0, 0, 0.5, 0), Text = "Buy" }, sign)
 	look()
 	local c = places[idOf(sign)]
-	ok(c and table.concat(c, " ", 4) == "5 0 1 1 90 1 400 200 0" and tonumber(c[3]) == number(post), "place of a SurfaceGui: " .. table.concat(c or {}, " "))
+	ok(c and table.concat(c, " ", 4) == "5 0 0 1 90 1 400 200 0" and tonumber(c[3]) == number(post), "place of a SurfaceGui: " .. table.concat(c or {}, " "))
 	ok(post[1].holding, "an invisible part is told")
 	ok(count(sign) == 0, "nobody looks: no content")
 	__gui_canvas(idOf(sign), 400, 200)
@@ -607,7 +607,7 @@ function cases.boards()
 	tag.Adornee = twin
 	look()
 	c = places[idOf(tag)]
-	ok(c and table.concat(c, " ", 4) == "-1 1 1 1 0 0 4 10 1 0 0 0 0 0 3 0 0 0 0 0 0.5 0 -1" and tonumber(c[3]) == number(twin), "place of a BillboardGui: " .. table.concat(c or {}, " "))
+	ok(c and table.concat(c, " ", 4) == "-1 1 0 1 0 0 4 10 1 0 0 0 0 0 3 0 0 0 0 0 0.5 0 -1" and tonumber(c[3]) == number(twin), "place of a BillboardGui: " .. table.concat(c or {}, " "))
 	__gui_canvas(idOf(tag), 120, 30)
 	look()
 	local small = tonumber(faceIn(tag, name)[17])
