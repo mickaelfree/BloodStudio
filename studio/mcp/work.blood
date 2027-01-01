@@ -16,6 +16,8 @@ pub struct Server {
     pub cancelled: bool = false,
     pub ended: bool = false,
     pub stop: bool = false,
+    /// The picture that goes with the answer that is being made.
+    pub picture: str = "",
 }
 
 priv const OUT_MAX: u64 = 67_108_864
@@ -58,7 +60,7 @@ pub fn missing(here: str, c: Cap) -> Option<(str, str)> needs { std.sys.Fs, std.
         }
         let name = w.replace("?", "")
         let there = std.sys.Fs.exists("$here/$name") catch { std.sys.IoError { .. } => false }
-        if !there { return .Some(("$name n'est pas construit : lancer make game-tools", "ls build/$name")) }
+        if !there { return .Some(("$name n'est pas construit : lancer ${if name == "bloodstudio-art" { "make art" } else { "make game-tools" }}", "ls build/$name")) }
         if w.ends_with("?") && reserved("$here/$name") { return .Some(("$name n'est encore qu'une place réservée : l'outil reste à écrire", "build/$name --help")) }
     }
     .None
@@ -70,62 +72,117 @@ pub fn tools(s: Server, era: Era) -> str needs { std.sys.Fs, std.sys.Process, st
 }
 
 fn state_of(s: Server, c: Cap) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if !s.setting.only.is_empty() && c.goes_out() { return "\"status\":\"one_game\",\"why\":\"elle demande un autre dossier, et cette session est gardée à un seul jeu\"" }
-    if !open_to(c, s.setting) { return "\"status\":\"read_only\",\"why\":\"cette session est en lecture seule\"" }
+    let why = why_closed(c, s.setting)
+    if !why.is_empty() {
+        let status = if s.setting.read_only && !(c.right is .Read | .Leave) { "read_only" } else if !s.setting.only.is_empty() && c.goes_out() { "one_game" } else { "not_loaded" }
+        return "\"status\":\"$status\",\"why\":${quote(why)}"
+    }
     if missing(s.here, c) is .Some(gap) { return "\"status\":\"unavailable\",\"why\":${quote(gap.0)},\"check\":${quote(gap.1)}" }
     if c.right is .Leave { "\"status\":\"approval_required\"" } else { "\"status\":\"ready\"" }
 }
 
-fn capabilities(s: Server, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Refused } {
+fn capabilities(s: Server, name: str, group: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Refused } {
     if !name.is_empty() {
-        let .Some(c) = cap_of(name) else { fail Refused { why: "capacité inconnue : $name" } }
+        let .Some(c) = cap_of(name) else {
+            let .Some(o) = outside(name) else { fail Refused { why: unknown(name) } }
+            if !o.here.is_empty() { return "{\"ok\":true,\"capabilities\":[{\"name\":${quote(name)},\"status\":\"renamed\",\"here\":${quote(o.here)}}]}" }
+            return "{\"ok\":true,\"capabilities\":[{\"name\":${quote(name)},\"status\":\"command_line\",\"why\":${quote(o.why)},\"command\":${quote(o.command)}}]}"
+        }
         return "{\"ok\":true,\"capabilities\":[${c.card(s.setting.only, state_of(s, c))}]}"
     }
-    let rows = ["{\"name\":${quote(c.name)},\"right\":${quote(c.right.name())},${state_of(s, c)}}" for c in CAPS]
-    "{\"ok\":true,\"capabilities\":[${std.text.join(rows, ",")}]}"
+    if !group.is_empty() {
+        let rows = ["{\"name\":${quote(c.name)},\"about\":${quote(c.about)},\"right\":${quote(c.right.name())},${state_of(s, c)}}" for c in CAPS if c.group == group]
+        if rows.is_empty() { fail Refused { why: "groupe inconnu : $group. Groupes : ${std.text.join([g.0.clone() for g in GROUPS], ", ")}" } }
+        return "{\"ok\":true,\"capabilities\":[${std.text.join(rows, ",")}]}"
+    }
+    // Without a word: one short row each, and only what is not ready says more.
+    let rows = ["{\"name\":${quote(c.name)},\"group\":\"${c.group}\",\"right\":${quote(c.right.name())},${brief(state_of(s, c))}}" for c in CAPS]
+    let groups = ["{\"name\":\"${g.0}\",\"about\":${quote(g.1)}}" for g in GROUPS]
+    let out = [quote(o.name) for o in OUTSIDE if o.here.is_empty()]
+    "{\"ok\":true,\"capabilities\":[${std.text.join(rows, ",")}],\"groups\":[${std.text.join(groups, ",")}],\"command_line\":[${std.text.join(out, ",")}]}"
 }
+
+/// A closed tool has the same reason as all the others of its group: one line is enough.
+fn brief(state: str) -> str { if state.contains("\"unavailable\"") { state.clone() } else { state.split(",")[0].clone() } }
 
 // ---- one program ----------------------------------------------------------
 
-/// The words given to `studio`. `{x}` is the argument x, `{x:--y}` is --y and x when it
-/// is there, and `{x:!--y}` gives --y when it is not; each line of a text of lines has its
-/// own --y, and with `*` each word is alone.
-pub fn words_of(c: Cap, args: std.json.Value, project: str, sheet: str) -> Vec<str> {
+/// One word of a line of the register, and the words it gives.
+/// `{x}` is the argument x. `{x:--y}` is --y and x when it is there, one pair for each line
+/// of a text of lines; with `:*` after, each word of x is alone. `{x:!--y}` gives --y when x
+/// is not there. `{x:=z}` is x, or z. `{x:?a=--b+c,d=--e}` gives the words of the value x has.
+/// `{x:/}` and `{x:/--y}` are the same for a path of the game.
+fn words_in(w: str, args: std.json.Value, project: str, file: str) -> Vec<str> {
+    if !w.starts_with("{") || !w.ends_with("}") { return [w.replace("{project}", project)] }
+    let parts = w.clone()[1..w.len() - 1].clone().split(":")
+    let (name, way) = (parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "" })
+    let kind = param_of(name).kind
+    let there = args.get_view(name) is .Some(_)
+    let value = match name { "project" => project.clone(), "sheet" | "text" => if there { file.clone() } else { "" }, _ => said(args, name) }
+    if kind is .Count { let n = count(args, name, 0); if n > 0 { value = "$n" } }
+    if way.starts_with("!") { return if flag(args, name) { [] } else { [way.replace("!", "")] } }
+    if way.starts_with("=") { return [if there { value } else { way[1..way.len()].clone() }] }
+    if way.starts_with("?") {
+        if kind is .Flag && flag(args, name) { value = "true" }
+        let rows = way[1..way.len()].clone()
+        for one in rows.split(",") { if one.starts_with("$value=") { return one[value.len() + 1..one.len()].clone().split("+") } }
+        return []
+    }
+    let (option, at) = if way.starts_with("/") { (way[1..way.len()].clone(), "$project/") } else { (way.clone(), "") }
+    if kind is .Flag { return if flag(args, name) { [option] } else { [] } }
+    if value.is_empty() { return [] }
+    let values: Vec<str> = if kind is .Lines { [l.trim().clone() for l in value.lines() if !l.trim().is_empty()] }
+        else if parts.len() == 3 || name is "words" | "directions" { [x.clone() for x in value.split(" ") if !x.is_empty()] }
+        else { [value] }
     let out = Vec.new<str>()
-    for w in c.words.split(" ") {
-        if !w.starts_with("{") { out.push(w.clone()); continue }
-        let parts = w.clone()[1..w.len() - 1].clone().split(":")
-        let kind = param_of(parts[0]).kind
-        let value = match parts[0] { "project" => project.clone(), "sheet" => sheet.clone(), _ => said(args, parts[0]) }
-        if kind is .Count { let n = count(args, parts[0], 0); if n > 0 { value = "$n" } }
-        if parts.len() == 2 && parts[1].starts_with("!") {
-            if !flag(args, parts[0]) { out.push(parts[1].replace("!", "")) }
-        } else if parts.len() == 2 && kind is .Lines {
-            for line in value.lines() { if !line.trim().is_empty() { out.push(parts[1].clone()); out.push(line.trim().clone()) } }
-        } else if parts.len() == 2 {
-            if flag(args, parts[0]) || !value.is_empty() { out.push(parts[1].clone()) }
-            if !value.is_empty() { out.push(value) }
-        } else if parts.len() == 3 {
-            if !value.is_empty() { out.push(parts[1].clone()); for one in value.split(" ") { if !one.is_empty() { out.push(one.clone()) } } }
-        } else if parts[0] == "words" || parts[0] == "directions" {
-            for one in value.split(" ") { if !one.is_empty() { out.push(one.clone()) } }
-        } else if !value.is_empty() { out.push(value) }
+    for n in 0..values.len() {
+        if !option.is_empty() && (n == 0 || kind is .Lines) { out.push(option.clone()) }
+        out.push("$at${values[n]}")
     }
     out
 }
 
-enum End { Done { code: u8, out: str }, Halted { why: str } }
+/// The words given to the program. A first word `=NAME` is another program of the studio.
+pub fn words_of(c: Cap, args: std.json.Value, project: str, file: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for w in c.words.split(" ") {
+        if w.starts_with(">") || w.starts_with("<") || w.starts_with("=") { continue }
+        for one in words_in(w, args, project, file) { out.push(one.clone()) }
+    }
+    out
+}
 
-/// Run `studio` and go on listening. A cancelled call that changes the sources is
+/// The word of a line after `mark`: `=` the program, `<` what it reads, `>` where its answer goes.
+fn marked(c: Cap, mark: str, args: std.json.Value, project: str) -> str {
+    for w in c.words.split(" ") {
+        if !w.starts_with(mark) { continue }
+        let all = words_in(w[1..w.len()].clone(), args, project, "")
+        return if all.is_empty() { "" } else { all[0].clone() }
+    }
+    ""
+}
+
+enum End { Done { code: u8, out: Vec<u8>, err: str }, Halted { why: str } }
+
+/// Run `studio`, or the program of this tool, and go on listening. A cancelled call that changes the sources is
 /// not cut in the middle: it ends, and its answer is not sent.
-fn run(mut s: Server, call: Call, words: Vec<str>, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> End needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
-    let all: Vec<str> = ["${s.here}/studio"]
+fn run(mut s: Server, call: Call, words: Vec<str>, project: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> End needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    let (other, from) = (marked(call.cap, "=", call.args, project), marked(call.cap, "<", call.args, project))
+    let feed = Vec.new<u8>()
+    if !from.is_empty() { feed = std.sys.Fs.read("${s.setting.root}/$from") catch { std.sys.IoError { kind, .. } => return .Halted { why: "$from : $kind" } } }
+    let all: Vec<str> = ["${s.here}/${if other.is_empty() { "studio" } else { other }}"]
     for w in words { all.push(w.clone()) }
     let cmd = std.sys.argv_command(all)
     cmd.env = .Some(clean_env())
     std.sys.in_dir(mut cmd, s.setting.root)
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let options = std.sys.SpawnOptions { stdin: if from.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => return .Halted { why: "le programme ne démarre pas : $kind" } }
+    // The program reads all of it before it answers.
+    if !from.is_empty() {
+        // One that stops before the end says why with its status.
+        child.write_all(feed) catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("$from : $kind") }
+        child.close_stdin()
+    }
     let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     let (began, told, halt, open) = (std.sys.Clock.now(), 0u64, "", true)
     while open {
@@ -153,13 +210,9 @@ fn run(mut s: Server, call: Call, words: Vec<str>, inbox: std.sync.Channel<Said>
     }
     let code: u8 = match child.close_exit() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown } { .Code { code } => code, _ => 255 }
     let told_err = std.text.from_utf8_lossy(err.view_of())
-    let text = std.text.from_utf8_lossy(out.view_of())
     // The diagnostics go to the standard error; a program that only wrote there is heard.
-    if !told_err.trim().is_empty() {
-        std.sys.Stdio.eprintln(told_err.trim())
-        if text.trim().is_empty() { text = told_err }
-    }
-    .Done { code, out: text }
+    if !told_err.trim().is_empty() { std.sys.Stdio.eprintln(told_err.trim()) }
+    .Done { code, out: out.view_of().to_vec(), err: told_err }
 }
 
 /// Hear what the client said since, without waiting.
@@ -234,24 +287,81 @@ fn lock_path(dir: str) -> str needs { std.sys.Env } {
 
 /// Start the program and make its answer. Nothing when nobody waits for it any more.
 fn told(mut s: Server, call: Call, dir: str, project: str, sheet: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused } {
-    match run(mut s, call, words_of(call.cap, call.args, project, sheet), inbox, signals) {
+    let into = marked(call.cap, ">", call.args, project)
+    let game = "$project/"
+    // What a tool draws for the eye is made again each time, in a folder that is there.
+    for w in words_of(call.cap, call.args, project, sheet) {
+        if !w.starts_with("${game}build/mcp/") { continue }
+        make_room(dir, w[game.len()..w.len()].clone())?
+    }
+    match run(mut s, call, words_of(call.cap, call.args, project, sheet), project, inbox, signals) {
         .Halted { why } => if s.cancelled || s.stop { .None } else { fail Refused { why } },
-        .Done { code, out } => {
+        .Done { code, out, err } => {
             if s.cancelled { return .None }
-            let (body, bad) = body_of(code, if sheet.is_empty() { out.clone() } else { out.replace(sheet, "sheet") })
+            let text = std.text.from_utf8_lossy(out)
+            if text.trim().is_empty() { text = err }
+            if !into.is_empty() && code == 0 {
+                // What the program wrote is a file, whole or not at all.
+                let path = into[game.len()..into.len()].clone()
+                make_room(dir, path)?
+                put(dir, path, out)?
+                text = "{\"path\":${quote(path)},\"bytes\":${out.len()},\"sha256\":\"${hash_of(out)}\"}"
+            }
+            let (body, bad) = body_of(code, if sheet.is_empty() { text } else { text.replace(sheet, leaf(sheet)) })
+            if call.cap.picture {
+                let asked = [said(call.args, n) for n in ["preview", "out"] if said(call.args, n).ends_with(".png")]
+                if call.cap.words.contains("build/mcp/forme.png") { asked.push("build/mcp/forme.png") }
+                // A failure with a picture shows it too: it is the fault, seen.
+                if drawn(dir, project, body, asked) is .Some(path) {
+                    let one: Result<Look, Refused> = try { see(dir, path, if call.cap.name == "board" { BOARD } else { WIDE })? }
+                    if one is .Ok(seen) { s.picture = seen.item.clone(); body = with_image(body, seen.about) }
+                }
+            }
             .Some((short(s, dir, call.cap.name, body, bad), bad))
         },
     }
 }
 
+/// A place for a new file: its folder is there, and an old one made by a tool is gone.
+fn make_room(dir: str, path: str) needs { std.sys.Fs } fails { Refused } {
+    let full = inside(dir, path)?
+    let old = try {
+        std.sys.Fs.make_dir_all(std.path.parent(full) catch { std.NotFound => dir.clone() })?
+        std.sys.Fs.exists(full)? && std.sys.Fs.stat(full)?.kind is .File
+    } catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path : $kind" } }
+    if !old { return }
+    std.sys.Fs.remove(full) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path : $kind" } }
+}
+
+/// A tool writes what it makes in build/: a sound or a mesh beside the texts of a game
+/// would be refused by `studio build`.
+fn own_place(path: str) fails { Refused } {
+    if !path.starts_with("build/") { fail Refused { why: "$path : ce qui est fabriqué va dans build/. Ensuite, create avec from_path le garde ailleurs" } }
+}
+
+/// The layers of a picture are files too: each one is under the root, and not by a link.
+fn layers_inside(root: str, dir: str, path: str) needs { std.sys.Fs } fails { Refused } {
+    let data = bytes_of(dir, path, PAGE * 64)?
+    let v = std.json.Value.parse_bytes(data) catch { std.json.Bad { .. } => fail Refused { why: "$path n'est pas du JSON" } }
+    let .Some(.List { items }) = v.get_view("layers") else { return }
+    for n in 0..items.len() {
+        let one = said(items[n], "path")
+        if one.is_empty() { continue }
+        let _ = inside(if one.starts_with("$dir/") { dir } else { root }, if one.starts_with("$dir/") { one[dir.len() + 1..one.len()].clone() } else { one })?
+    }
+}
+
+fn with_image(body: str, about: str) -> str { "${body[0..body.len() - 1]},\"image\":$about}" }
+
 /// The text of a sheet is a file only while the program reads it.
 fn with_sheet(mut s: Server, call: Call, dir: str, project: str, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) -> Option<(str, bool)> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } fails { Refused, std.sys.IoError } {
-    if call.args.get_view("sheet") is .None { return told(mut s, call, dir, project, "", inbox, signals)? }
-    if said(call.args, "sheet").len() > 65_536 { fail Refused { why: "sheet : une fiche tient en 64 Kio" } }
+    let (key, most, file) = if call.args.get_view("text") is .Some(_) { ("text", 1_048_576u64, "source.txt") } else { ("sheet", 65_536u64, "studio.fiche") }
+    if call.args.get_view(key) is .None { return told(mut s, call, dir, project, "", inbox, signals)? }
+    if said(call.args, key).len() > most { fail Refused { why: "$key : ${most / 1024} Kio au plus" } }
     let temp = std.r#test.TempDir.with_prefix("studio-mcp")?
-    let sheet = "${temp.path()}/studio.fiche"
+    let sheet = "${temp.path()}/$file"
     let out: Result<Option<(str, bool)>, Refused> = try {
-        std.sys.write_text(sheet, said(call.args, "sheet")) catch { std.sys.IoError { kind, .. } => fail Refused { why: "sheet : $kind" } }
+        std.sys.write_text(sheet, said(call.args, key)) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$key : $kind" } }
         told(mut s, call, dir, project, sheet, inbox, signals)?
     }
     temp.close()?
@@ -263,7 +373,13 @@ fn act(mut s: Server, call: Call, dir: str, project: str, inbox: std.sync.Channe
     let named = if s.setting.only.is_empty() { project.clone() } else { "" }
     let (a, name) = (call.args.clone(), call.cap.name.clone())
     let body = match name {
-        "capabilities" => capabilities(s, said(a, "name"))?,
+        "capabilities" => capabilities(s, said(a, "name"), said(a, "group"))?,
+        "games" => games(s.setting.root, s.setting.only),
+        "see" => {
+            let seen = see(dir, said(a, "path"), count(a, "width", WIDE))?
+            s.picture = seen.item.clone()
+            "{\"ok\":true,\"path\":${quote(said(a, "path"))},\"image\":${seen.about}}"
+        },
         "files" => files(dir, said(a, "folder"), said(a, "after"))?,
         "read" => read(dir, said(a, "path"), count(a, "from", 1), count(a, "lines", 400))?,
         "copy" => copy(s.setting.root, dir, (project.clone(), said(a, "to")))?,
@@ -282,7 +398,7 @@ fn work(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.s
     for i in c.inputs() {
         if call.args.get_view(i.param.name) is .None { continue }
         let text = said(call.args, i.param.name)
-        let why = match i.param.kind { .Word => bad_word(text), .Path | .Folder => bad_path(text), _ => "" }
+        let why = match i.param.kind { .Word => bad_word(text), .Name => bad_name(text), .Path | .Folder | .File => bad_path(text), _ => "" }
         if !why.is_empty() { fail Refused { why: "${i.param.name} : $why" } }
     }
     if missing(s.here, c) is .Some(gap) { fail Refused { why: "${c.name} est indisponible : ${gap.0}. Pour vérifier : ${gap.1}" } }
@@ -293,12 +409,21 @@ fn work(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.s
         let mine = i.param.name == "project"
         let name = if mine && !s.setting.only.is_empty() { s.setting.only.clone() } else { said(call.args, i.param.name) }
         if name.is_empty() { continue }
-        let place = game_dir(s.setting.root, name, i.param.name == "to" || (mine && (c.name == "game" || c.name == "new")))?
+        let place = game_dir(s.setting.root, name, i.param.name == "to" || (mine && c.name is "game" | "new" | "import"))?
         if mine { dir = place.clone(); project = name.clone() }
         let twice = false
         for f in folders { if f.0 == place { twice = true } }
         if !twice { folders.push((place, name)) }
     }
+    for i in c.inputs() {
+        let text = said(call.args, i.param.name)
+        if text.is_empty() { continue }
+        // A file that is not in a game must still be under the root, and no link.
+        if i.param.kind is .File { let _ = inside(s.setting.root, text)? }
+        if i.param.name is "out" | "preview" { own_place(text)?; make_room(dir, text)? }
+        if i.param.name == "paths" { for l in text.lines() { if !l.trim().is_empty() && !bad_path(l.trim()).is_empty() { fail Refused { why: "paths : ${bad_path(l.trim())}" } } } }
+    }
+    if c.name == "craft_export" { layers_inside(s.setting.root, dir, said(call.args, "path"))? }
     if c.right is .Read | .Leave { return act(mut s, call, dir, project, inbox, signals)? }
     held(mut s, call, dir, project, folders, inbox, signals)?
 }
@@ -316,10 +441,11 @@ fn held(mut s: Server, call: Call, dir: str, project: str, folders: Vec<(str, st
 pub fn serve(mut s: Server, call: Call, inbox: std.sync.Channel<Said>, signals: std.sys.SignalWatcher) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     s.running = call.id.clone()
     s.cancelled = false
+    s.picture = ""
     let answer: Option<(str, bool)> = try { work(mut s, call, inbox, signals)? } catch {
         Refused { why } => .Some(refusal(why)),
         std.sys.IoError { kind, .. } => .Some(refusal("fichier ou programme : $kind")),
     }
     s.running = ""
-    if answer is .Some(t) { say(mut s, success(call.id, result_in(call.era, tool_result(t.0, t.1)))) }
+    if answer is .Some(t) { say(mut s, success(call.id, result_in(call.era, tool_result(t.0, t.1, s.picture)))) }
 }

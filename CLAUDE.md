@@ -32,7 +32,7 @@ make game-tools
 ## Vérifier
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
-- `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas. `--preuves DOSSIER` donne la partie la plus courte qui le montre. Il finit courses et obbys, combat les ennemis ; `trop_cher` dit ce qu'on n'achète pas sans argent offert.
+- `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas. `--preuves DOSSIER` donne la partie la plus courte qui le montre. Il finit courses et obbys, combat les ennemis ; `trop_cher` dit ce qu'on n'achète pas sans argent offert. Il lit aussi ce que le jeu promet, et joue à deux. Sur un jeu neuf il manque encore deux défauts sur trois : un rapport vide ne prouve rien.
 - `build/studio replay games/NOM PARTIE` : revoir une partie. `--at 12.5` l'état et l'image, `--who Mia`, `--object Rock3` leur histoire et ce qui l'a changée, `--change FICHIER:CLÉ=VALEUR` ou `--with DOSSIER` ce qui diffère entre deux versions, `--reduce` la plus courte partie qui échoue pareil.
 - `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr. Il voit aussi les fautes que Roblox ne dit pas (`Color3.new(200, …)`, `wait`, noms déconseillés).
 - `build/studio api check games/NOM` : les noms que Roblox ne connaît pas, avec la ligne et le bon nom, sans jouer ; `studio check` le fait aussi. `api show CLASSE MOT` dit ce qui existe.
