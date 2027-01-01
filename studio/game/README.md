@@ -159,7 +159,7 @@ zone Le jardin prix 200
 - Une chose est sur la carte une fois, même si plusieurs lignes en parlent. L'outil et le lieu sont posés dans la zone de la ligne qui les nomme la première. Ce qui vient plus tard (`devient`, `en`) n'est pas posé.
 - La forme vient du nom (feu, personne, animal, fleur, colis, seau, pompe, véhicule, maison, étang…), sinon de ce qu'on en fait : `HAND_LOOKS` dans `hands.blood`.
 - Un `outil` qui porte le nom d'un `article` s'achète au lieu de se ramasser.
-- 12 lignes de gestes par zone. Parties données : `Gestes`, et pour le genre `Histoire` et `Zones`, montants exacts. Elles ne jouent pas le bon moment de `moment`, qui est tiré au hasard, ni une `action` sur une chose qui se porte aussi.
+- 12 lignes de gestes par zone. Parties données : `Gestes`, `Propagation`, et pour le genre `Histoire` et `Zones`, montants exacts. Elles ne jouent pas le bon moment de `moment`, qui est tiré au hasard, ni une `action` sur une chose qui se porte aussi.
 - `studio balance` ne sait pas encore compter ce genre, et `studio note` ne donne donc pas ses 11 points : l'exemple a 79.
 - Pas dans un `tycoon`, un `obby`, une `course` ni un `tir`.
 
