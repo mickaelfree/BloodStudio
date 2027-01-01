@@ -98,7 +98,7 @@ Essais : `cd studio && blood test niveau` ; `blood test variant` après un chang
 - La miniature et la bande-annonce de `studio make` cadrent mal une carte aussi longue : leur caméra ne connaît pas encore la vue de côté. Les images justes viennent de la fenêtre, `--gestes` et `--image`.
 - Dans une variante, un dessin changé dans `pixels/` est gardé, mais la carte n'est pas repeinte.
 - Un monde : lire les temps des amis d'un autre serveur passe par `GetFriendsAsync`, que le simulateur n'a pas. Entre amis du même serveur, c'est prouvé.
-- Un monde : « on n'arrive pas » veut dire que le faux joueur a essayé 60 000 états, deux fois. Ce n'est pas une preuve d'impossible.
+- Un monde : le faux joueur essaie 60 000 états, deux fois. Quand il s'arrête à cette limite, le refus le dit : ce n'est pas une preuve d'impossible. Une clef hors du chemin est désignée elle-même, pas sa serrure.
 - Un monde : un trou d'où l'on ne ressort ni vivant ni mort n'est pas signalé. Le bouton Carte en sort.
 - Un monde : un objet de la boutique qui fait courir ou sauter plus n'est pas prouvé, et son temps n'est pas gardé.
 - Un monde : `studio robot` et `studio balance` ne connaissent que l'obby de la fiche ; ils disent à tort qu'il n'y a rien à ramasser. `studio ux` compte les douze niveaux de la carte comme douze boutons de trop. `studio note` corrige les deux : elle joue les niveaux.
