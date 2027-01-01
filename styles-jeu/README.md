@@ -69,7 +69,14 @@ Le kit `echange` répond au même besoin, pour la monnaie et les pets, avec un b
 
 Les écrans sont dessinés sans aucune image. Pour alléger un jeu, `build/studio ui --page STYLE page.png` dessine une page (1024 × 1024) de boutons, panneaux, cartes, rubans, pastilles et étoiles. L'envoyer soi-même à Roblox, puis écrire son numéro dans `Page`, dans `code/shared/EcranImages.blood`. Rien n'est envoyé par l'outil. Une pièce plus petite que son image garde son dessin sans image. Les jauges n'ont pas d'image : elles n'ont que deux boîtes.
 
-Sur un téléphone, les boutons des kits et ceux de ces écrans peuvent se couvrir quand un jeu a les deux pour la même chose (`boutique` et `Magasin`, par exemple) : n'en garder qu'un.
+Sur un téléphone, les boutons des kits et ceux de ces écrans peuvent se couvrir quand un jeu a les deux pour la même chose (`boutique` et `Magasin`, par exemple) : n'en garder qu'un, ou ajouter le kit `menu`, qui range tout.
+
+## La place de chacun pendant le jeu
+
+- Le haut au milieu est aux mots du jeu, à l'objectif et au tutoriel : aucun de ces écrans n'y est.
+- `Jauges` : à gauche sous l'argent sur un écran tactile, en bas à gauche ailleurs.
+- Les boutons d'ouverture : à droite, sur trois rangs. Sur un téléphone couché, ils sont plus petits et restent au-dessus du saut.
+- Essayé par deux et par trois avec les kits, sur six appareils. Reste serré : `echange` avec `equipes` et `tutoriel` à la fois, sans `menu`.
 
 ## Ajouter un style
 
@@ -78,7 +85,7 @@ Sur un téléphone, les boutons des kits et ceux de ces écrans peuvent se couvr
 - fenêtres : `Voile`, `Decor`, `Fenetre`, `Boite`, `Ruban`, `Aura` (facultatif) ;
 - boutons : `Bouton`, `BoutonFort`, `BoutonDoux`, `Fermer`, avec `Taille` (UIScale) et `Dessus` qui contient `Voile` (CanvasGroup) ;
 - places : `Case`, `Creux`, `Etiquette`, `Compteur`, `PlaqueNom`, `Jauge` avec `Plein`, `Curseur` ;
-- cartes de 136 × 214 : `CarteRare`, `CarteEpique`, `CarteLegendaire`, `CarteMythique`, `Dos` ;
+- cartes de 136 × 214 : `CarteRare`, `CarteEpique`, `CarteLegendaire`, `CarteMythique`, `Dos`. Dans une carte, `Teinte` est la couleur du rang et `Encre` celle de son nom écrit sur une `Case` (contraste de 4,5 au moins) ;
 - textes : `TexteBouton`, `TexteTitre`, `TexteFort`, `TexteNote`, `TexteCase`, `TexteSeul`.
 
 Le dessin d'une pièce va dans son `Frame Peau`, dont `LayoutOrder` est son numéro dans la page. Une pièce de `communs.ui` redessinée par le style le remplace.
