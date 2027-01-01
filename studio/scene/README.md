@@ -1,6 +1,6 @@
 # Scene editor in Blood
 
-Build a new, flat Workspace from a text script. The editable objects are anchored, axis-aligned Part, SpawnLocation and Seat instances. The editor keeps a stable numeric ID for each addition, tracks the current selection and stores reversible edits. The command line emits Roblox XML to standard output only after the whole script succeeds.
+Build a new, flat Workspace from a text script. The editable objects are anchored Part, SpawnLocation and Seat instances. The editor keeps a stable numeric ID for each addition, tracks the current selection and stores reversible edits. The command line emits Roblox XML to standard output only after the whole script succeeds.
 
 ## Run
 
@@ -33,9 +33,28 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `move DX DY DZ` | Translate the selection by a relative offset. |
 | `scale FX FY FZ` | Multiply the three dimensions about the part center. All factors must be positive. |
 | `turn QUARTERS` | Rotate by 0 to 3 quarter turns about Y. |
+| `angle RX RY RZ` | Set the orientation in degrees, as `Orientation` in Roblox: RX above 0 lifts the front (-Z), RY above 0 turns left, RZ above 0 lifts the right side. Kept to 0.001 degree. |
+| `shape WORD` | `block`, `ball`, `cylinder` (lies along X), `wedge` (low in front, full behind) or `corner`. |
+| `arc RADIUS DEGREES BLOCKS [RISE [BANK]]` | Go on from the front edge of the selection in a curve: left above 0, right below. See below. |
+| `ahead LENGTH [RISE]` | Go on straight from the same edge. |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
+
+`arc` and `ahead` draw a track. Its first block gives the name, width, height, colour, material and shape, so paint it first. RADIUS is at the middle of the track and at least half its width. RISE is the whole climb; BANK leans into the turn. The blocks meet at their outer corners, and the next `arc` or `ahead` starts exactly where the last one ended. One command is one edit. A chicane that climbs, then a ramp twice around the point 0 0:
+
+```
+spawn Start 0 1 0 12 1 30
+paint 4086374
+material ice
+arc 40 90 12
+ahead 30 5
+arc 30 -180 16 10 20
+add Ramp 14 0.5 2 8 1 4
+arc 14 720 48 30
+```
+
+A whole quarter about Y written with `angle` is kept as `turn`, so both give the same bytes. Maps without the new words keep theirs.
 
 Names do not set the class. For example, `add Seat 0 1 0 2 2 2` creates an ordinary Part. IDs are limited to 8,192 in command scripts, including deleted slots.
 
