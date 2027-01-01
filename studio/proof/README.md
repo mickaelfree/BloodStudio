@@ -24,7 +24,7 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 
 ## Les épreuves
 
-Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de cinq minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. Le banc écrit alors « NON PROUVÉ », et rend 2 si rien d'autre n'a réussi. `--strict` la compte comme ratée.
+Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de dix minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. Le banc écrit alors « NON PROUVÉ », et rend 2 si rien d'autre n'a réussi. `--strict` la compte comme ratée.
 
 Ajouter une épreuve : une fonction qui s'arrête avec `must`, une ligne dans `PROOFS`, `parts_of` et `do_part` (`proofs.blood`), et au moins une faute dans `faults.blood`. Un test refuse une épreuve sans faute.
 

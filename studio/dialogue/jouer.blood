@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Plays every way through a dialogue: each choice, each chance, each side of each
+// condition, then the dialogue again with what the first visit left behind.
+//
+// Two moments with the same step and the same values are one: a dialogue that
+// turns in circles ends, and the number of ways does not matter. What the dialogue
+// does not decide (money, quests, attributes, names set by another dialogue)
+// begins at each value that changes an answer. A number above the highest one
+// that is compared is the same for every condition: it stays there.
+namespace dialogue
+
+pub struct Played { pub states: u64, pub ways: u64, pub whole: bool, pub faults: Vec<Fault> }
+
+/// What a name may hold when the dialogue begins. `outside`: others change it.
+priv struct Slot { name: str, outside: bool, first: i64, points: Vec<i64>, kind: Kind }
+
+const MOST: u64 = 120_000
+const STEPS: u64 = 10_000
+const FAR: i64 = 1_000_000_000_000
+
+priv struct Player {
+    steps: Vec<Step>, lines: Vec<u64>, file: str
+    slots: Vec<Slot>, at: Map<str, u64>, words: Map<str, i64>
+    low: Vec<i64>, high: Vec<i64>
+    nodes: Map<str, u64>, list: Vec<(u64, Vec<i64>)>
+    edges: Vec<(u64, u64)>, good: Vec<bool>
+    worlds: Set<str>, kept: Vec<Vec<i64>>
+    reached: Vec<bool>, offered: Map<str, bool>
+    ways: u64, whole: bool, faults: Vec<Fault>, told: Set<str>
+    /// A choice that is offered once, in a menu that always has another way out: what
+    /// can be read does not depend on it, and each one would double the work.
+    light: Set<str>
+}
+
+priv fn Player.slot(mut p: Player, name: str, outside: bool, kind: Kind) -> u64 {
+    if p.at.lookup(name) is .Some(n) { return n }
+    p.at.insert(name.clone(), p.slots.len())
+    p.slots.push(Slot { name: name.clone(), outside, first: 0, points: [], kind })
+    p.slots.len() - 1
+}
+
+priv fn Player.word(mut p: Player, text: str) -> i64 {
+    if text.is_empty() { return 0 }
+    if p.words.lookup(text) is .Some(n) { return n }
+    let n = FAR * 4 + p.words.len().to_i64()
+    p.words.insert(text.clone(), n)
+    n
+}
+
+priv fn slot_name(c: Calc) -> str { match c.op { "name" => c.text.clone(), "vu" => "!vu_${simple(c.text)}", _ => "${c.op} ${c.text}" } }
+
+// The same sum with the number of each name.
+priv fn Player.bound(mut p: Player, c: Calc) -> Calc {
+    match c.op {
+        "text" => Calc.num(p.word(c.text)),
+        "name" | "quete" | "finie" | "attribut" | "vu" => if c.op == "name" && simple(c.text) == "joueur" { Calc.num(p.word("joueur")) } else { Calc { op: "slot", text: "", n: p.slot(slot_name(c), c.op != "vu", .Num).to_i64(), kids: [] } },
+        _ => { let kids = Vec.new<Calc>(); for k in c.kids { kids.push(p.bound(k)) }; Calc { op: c.op.clone(), text: "", n: c.n, kids } }
+    }
+}
+
+priv fn value(c: Calc, v: Vec<i64>) -> i64 {
+    if c.op is "num" | "yes" { return c.n }
+    if c.op == "slot" { return v[c.n.to_u64()] }
+    let a = value(c.kids[0], v)
+    if c.op == "non" { return if a == 0 { 1 } else { 0 } }
+    if c.op == "et" && a == 0 { return 0 }
+    if c.op == "ou" && a != 0 { return 1 }
+    let b = value(c.kids[1], v)
+    match c.op {
+        "+" => std.num.clamp(a + b, 0 - FAR, FAR), "-" => std.num.clamp(a - b, 0 - FAR, FAR),
+        "*" => if a.to_f64().abs() * b.to_f64().abs() > FAR.to_f64() { FAR } else { a * b },
+        _ => if match c.op { "==" => a == b, "!=" => a != b, "<" => a < b, "<=" => a <= b, ">" => a > b, ">=" => a >= b, _ => b != 0 } { 1 } else { 0 },
+    }
+}
+
+priv fn slots_in(c: Calc, mut out: Vec<u64>) { if c.op == "slot" { out.push(c.n.to_u64()) }; for k in c.kids { slots_in(k, mut out) } }
+priv fn numbers_in(c: Calc, mut out: Vec<i64>) { if c.op == "num" && c.n.abs() < FAR { out.push(c.n) }; for k in c.kids { numbers_in(k, mut out) } }
+
+// The numbers that change an answer.
+priv fn Player.points(mut p: Player, c: Calc, bare: bool) {
+    if c.op is "==" | "!=" | "<" | "<=" | ">" | ">=" {
+        let (names, numbers) = (Vec.new<u64>(), Vec.new<i64>())
+        slots_in(c, mut names); numbers_in(c, mut numbers)
+        if numbers.is_empty() { numbers.push(0) }
+        for n in names { for x in numbers { p.slots[n].points.push(x); if names.len() > 1 || numbers.len() > 1 { p.slots[n].points.push(x * 2) } } }
+        return
+    }
+    // A bare name is a yes or a no.
+    if c.op == "slot" { if bare { p.slots[c.n.to_u64()].points.push(1) }; return }
+    for k in c.kids { p.points(k, c.op is "et" | "ou" | "non") }
+}
+
+priv fn Player.held(p: Player, slot: u64, x: i64) -> i64 {
+    if p.slots[slot].kind != .Num || x.abs() > FAR { return x }
+    std.num.clamp(x, p.low[slot], p.high[slot])
+}
+
+priv fn Player.tell(mut p: Player, step: u64, grave: bool, code: str, what: str, fix: str) {
+    if p.told.insert("$code ${p.lines[step]}") { p.faults.push(Fault { file: p.file.clone(), line: p.lines[step], grave, code: code.clone(), what: what.clone(), fix: fix.clone() }) }
+}
+
+priv fn key_of(at: u64, v: Vec<i64>) -> str { let k = "$at"; for x in v { k.push(" "); std.text.push_i64(mut k, x) }; k }
+
+// From this step until each place where the player chooses, or the end.
+priv fn Player.follow(mut p: Player, from_: Option<u64>, start: u64, move begin: Vec<i64>) {
+    let todo: Vec<(u64, Vec<i64>, u64)> = [(start, move begin, 0u64)]
+    while !todo.is_empty() {
+        let back = start
+        let (at, v, count) = todo.pop() catch { NotFound { .. } => return }
+        while true {
+            count += 1
+            p.reached[at] = true
+            if count > STEPS {
+                p.tell(back, true, "boucle", "le dialogue tourne en rond sans jamais s'arrêter", "mettre un choix, ou « fin », dans la boucle")
+                break
+            }
+            match p.steps[at] {
+                .Say { .. } | .Quest { .. } | .Scene { .. } | .Signal { .. } => { at += 1 }
+                .Jump { to } => { if to <= at { back = at }; at = to }
+                .Test { sum, to } => { at = if value(sum, v) != 0 { at + 1 } else { to } }
+                .Once { flag, to } => { let s = p.at.lookup("!$flag") ?? 0; if v[s] == 0 { v[s] = 1; at += 1 } else { at = to } }
+                .Mark { flag } => { v[p.at.lookup("!$flag") ?? 0] = 1; at += 1 }
+                .Set { name, sum } => { let s = p.at.lookup(name) ?? 0; v[s] = p.held(s, value(sum, v)); at += 1 }
+                .Give { sum, money } => { let s = p.at.lookup(money) ?? 0; v[s] = p.held(s, v[s] + value(sum, v)); at += 1 }
+                .Take { sum, money } => {
+                    let (s, n) = (p.at.lookup(money) ?? 0, value(sum, v))
+                    if v[s] < n {
+                        let shown = money.clone()
+                        p.tell(at, true, "prendre.sans", "un joueur peut arriver ici avec moins de $n $shown : la conversation s'arrête", "mettre la condition sur le choix ou au-dessus : [si $shown >= $n]")
+                        if from_ is .Some(f) { p.good[f] = true }
+                        break
+                    }
+                    v[s] = p.held(s, v[s] - n)
+                    at += 1
+                }
+                .Random { ways } => { for w in ways { todo.push((w, v.clone(), count)) }; break }
+                .End => {
+                    p.ways += 1
+                    if from_ is .Some(f) { p.good[f] = true }
+                    p.again(v)
+                    break
+                }
+                .Ask { .. } => {
+                    p.ways += 1
+                    let key = key_of(at, v)
+                    let n = p.nodes.lookup(key) ?? p.list.len()
+                    if n == p.list.len() {
+                        if n >= MOST { p.whole = false; break }
+                        p.nodes.insert(move key, n)
+                        p.list.push((at, v.clone()))
+                        p.good.push(false)
+                    }
+                    if from_ is .Some(f) { p.edges.push((f, n)) }
+                    break
+                }
+            }
+        }
+    }
+}
+
+// The next visit: what is remembered stays, the rest may have changed.
+priv fn Player.again(mut p: Player, v: Vec<i64>) {
+    let mine = v.clone()
+    for i in 0..mine.len() { if p.slots[i].outside { mine[i] = 0 } }
+    if p.worlds.insert(key_of(0, mine)) { if p.kept.len() < MOST { p.kept.push(move mine) } else { p.whole = false } }
+}
+
+// Each start: every value of each name from outside, all together when they are few.
+priv fn Player.starts(p: Player, mine: Vec<i64>) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = [mine.clone()]
+    let total: u64 = 1
+    for s in p.slots { if s.outside { total = std.num.min(total * std.num.max(s.points.len(), 1), 100_000) } }
+    for i in 0..p.slots.len() {
+        if !p.slots[i].outside { continue }
+        let more = Vec.new<Vec<i64>>()
+        if total <= 200 {
+            for o in out { for x in p.slots[i].points { let v = o.clone(); v[i] = x; more.push(move v) } }
+            if !more.is_empty() { out = more }
+        } else {
+            for o in out { if more.len() > 0 { break }; for x in p.slots[i].points { let v = o.clone(); v[i] = x; more.push(move v) } }
+            for v in more { out.push(v.clone()) }
+        }
+    }
+    if total > 200 { let all = mine.clone(); for i in 0..all.len() { if p.slots[i].outside && !p.slots[i].points.is_empty() { all[i] = p.slots[i].points[p.slots[i].points.len() - 1] } }; out.push(move all) }
+    out
+}
+
+// Nothing is said between here and the end?
+priv fn Player.silent(p: Player, start: u64) -> bool {
+    let (at, n) = (start, 0u64)
+    while n < p.steps.len() { n += 1; match p.steps[at] { .Jump { to } => { at = to }, .End => return true, .Mark { .. } => { at += 1 }, _ => return false } }
+    false
+}
+
+// A visit that gives something and leaves everything as it was can be made for ever.
+priv fn Player.free(mut p: Player) {
+    let (budget, worlds) = (30_000u64, [w.clone() for w in p.kept])
+    for w in 0..std.num.min(worlds.len(), 40) {
+        let starts = p.starts(worlds[w])
+        // The richest one, who can pay everything.
+        let seen = Set.new<str>()
+        let todo: Vec<(u64, Vec<i64>, Vec<i64>, u64, u64)> = [(0u64, starts[starts.len() - 1].clone(), Vec.filled<i64>(p.slots.len(), 0), 0u64, 0u64)]
+        while !todo.is_empty() && budget > 0 {
+            let (at, v, won, last, count) = todo.pop() catch { NotFound { .. } => return }
+            while budget > 0 {
+                count += 1
+                if count > STEPS { break }
+                match p.steps[at] {
+                    .Say { .. } | .Quest { .. } | .Scene { .. } | .Signal { .. } => { at += 1 }
+                    .Jump { to } => { at = to }
+                    .Test { sum, to } => { at = if value(sum, v) != 0 { at + 1 } else { to } }
+                    .Once { flag, to } => { let s = p.at.lookup("!$flag") ?? 0; if v[s] == 0 { v[s] = 1; at += 1 } else { at = to } }
+                    .Mark { flag } => { v[p.at.lookup("!$flag") ?? 0] = 1; at += 1 }
+                    .Set { name, sum } => { let s = p.at.lookup(name) ?? 0; v[s] = p.held(s, value(sum, v)); at += 1 }
+                    .Give { sum, money } => { let (s, n) = (p.at.lookup(money) ?? 0, value(sum, v)); v[s] = p.held(s, v[s] + n); won[s] = std.num.min(won[s] + n, n * 2); if n > 0 { last = at }; at += 1 }
+                    .Take { sum, money } => { let (s, n) = (p.at.lookup(money) ?? 0, value(sum, v)); if v[s] < n { break }; v[s] = p.held(s, v[s] - n); won[s] -= n; at += 1 }
+                    .Random { ways } => { for to in ways { todo.push((to, v.clone(), won.clone(), last, count)) }; break }
+                    .End => {
+                        let same = true
+                        for i in 0..v.len() { if !p.slots[i].outside && v[i] != worlds[w][i] { same = false } }
+                        let (up, down) = (false, false)
+                        for x in won { if x > 0 { up = true } else if x < 0 { down = true } }
+                        if same && up && !down { p.tell(last, false, "gain.sans.fin", "ce gain se reprend à chaque conversation, sans limite", "le mettre sous « une fois », ou noter qu'il est pris : mettre cadeau = oui") }
+                        break
+                    }
+                    .Ask { options, to } => {
+                        budget -= 1
+                        let key = key_of(at, v)
+                        for x in won { key.push(if x > 0 { "+" } else if x < 0 { "-" } else { "0" }) }
+                        if !seen.insert(move key) { break }
+                        let any = false
+                        for o in options {
+                            if !open_to(p, o, v) { continue }
+                            any = true
+                            let next = v.clone()
+                            if !o.once.is_empty() { next[p.at.lookup("!${o.once}") ?? 0] = 1 }
+                            todo.push((o.to, move next, won.clone(), last, count))
+                        }
+                        if any { break }
+                        at = to
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn open_to(p: Player, o: Option_, v: Vec<i64>) -> bool {
+    if !o.once.is_empty() && v[p.at.lookup("!${o.once}") ?? 0] != 0 { return false }
+    match o.when { .Some(c) => value(c, v) != 0, .None => true }
+}
+
+/// `kinds`: what each name of the game's dialogues holds. `others`: the names that
+/// another dialogue sets, `mine`: those that this one sets.
+pub fn play(file: str, s: Steps, kinds: Map<str, Kind>, others: Vec<str>) -> Played {
+    let p = Player { steps: [], lines: s.lines.clone(), file: file.clone(), slots: [], at: Map.new(), words: Map.new(), low: [], high: [], nodes: Map.new(), list: [], edges: [], good: [], worlds: Set.new(), kept: [], reached: Vec.filled<bool>(s.steps.len(), false), offered: Map.new(), ways: 0, whole: true, faults: [], told: Set.new(), light: Set.new() }
+    // Names first: what this dialogue sets belongs to it.
+    for st in s.steps {
+        match st {
+            .Set { name, .. } => { let _ = p.slot(name, others.contains(name), kinds.lookup(name) ?? .Num) }
+            .Give { money, .. } | .Take { money, .. } => { let _ = p.slot(money, true, .Num) }
+            .Once { flag, .. } | .Mark { flag } => { let _ = p.slot("!$flag", false, .Yes) }
+            .Ask { options, .. } => {
+                let way_out = false
+                for o in options { if o.once.is_empty() && o.when.is_none() { way_out = true } }
+                for o in options { if !o.once.is_empty() { let _ = p.slot("!${o.once}", false, .Yes); if way_out { let _ = p.light.insert(o.once.clone()) } } }
+            }
+            _ => {}
+        }
+    }
+    let links = Vec.new<(u64, Vec<u64>)>()
+    for st in s.steps {
+        let next = match st {
+            .Ask { options, to } => {
+                let all = Vec.new<Option_>()
+                for o in options {
+                    let when: Option<Calc> = match o.when { .Some(c) => .Some(p.bound(c)), .None => .None }
+                    if when is .Some(c) { p.points(c, true) }
+                    all.push(Option_ { line: o.line, text: o.text.clone(), with: [], when, once: o.once.clone(), to: o.to })
+                }
+                Step.Ask { options: all, to }
+            }
+            .Test { sum, to } => { let c = p.bound(sum); p.points(c, true); Step.Test { sum: c, to } }
+            .Give { sum, money } => { let c = p.bound(sum); p.points(c, false); Step.Give { sum: c, money: money.clone() } }
+            .Take { sum, money } => {
+                let c = p.bound(sum)
+                let (at, n) = (p.slot(money, true, .Num), Vec.new<i64>())
+                numbers_in(c, mut n)
+                for x in n { p.slots[at].points.push(x) }
+                Step.Take { sum: c, money: money.clone() }
+            }
+            .Set { name, sum } => {
+                let c = p.bound(sum)
+                p.points(c, false)
+                let (at, names) = (p.slot(name, false, .Num), Vec.new<u64>())
+                slots_in(c, mut names)
+                links.push((at, names))
+                // What another dialogue may have written there.
+                if p.slots[at].outside { let n = Vec.new<i64>(); numbers_in(c, mut n); for x in n { p.slots[at].points.push(x) } }
+                Step.Set { name: name.clone(), sum: c }
+            }
+            _ => st.clone(),
+        }
+        p.steps.push(move next)
+    }
+    for _ in 0..3 { for (a, names) in links { for b in names { if a != b { for x in p.slots[a].points.clone() { p.slots[b].points.push(x) }; for x in p.slots[b].points.clone() { p.slots[a].points.push(x) } } } } }
+    for i in 0..p.slots.len() {
+        // A word, a yes: each value is another answer. A number: just under and just at each limit.
+        let all: Vec<i64> = [0]
+        for x in p.slots[i].points { all.push(x); if x.abs() < FAR { all.push(x - 1); all.push(x + 1) } }
+        all.sort()
+        let few = Vec.new<i64>()
+        for x in all { if few.is_empty() || few[few.len() - 1] != x { few.push(x) } }
+        // Nobody owes money.
+        if p.slots[i].outside { few.retain(|x| x >= 0) }
+        p.low.push(std.num.min(few[0], 0))
+        let top = few[few.len() - 1]
+        p.high.push(top)
+        p.slots[i].points = few
+    }
+    let none = Vec.filled<i64>(p.slots.len(), 0)
+    let _ = p.worlds.insert(key_of(0, none))
+    p.kept.push(none)
+    let (world, next) = (0u64, 0u64)
+    while world < p.kept.len() && p.whole {
+        for v in p.starts(p.kept[world].clone()) { p.follow(.None, 0, v.clone()) }
+        world += 1
+        while next < p.list.len() {
+            let (at, v) = (p.list[next].0, p.list[next].1.clone())
+            let (options, to) = (Vec.new<Option_>(), 0u64)
+            if p.steps[at] is .Ask { options: some, to: past } { options = some.clone(); to = past }
+            let any = false
+            for i in 0..options.len() {
+                let o = options[i]
+                if !open_to(p, o, v) { continue }
+                any = true
+                p.offered.insert("$at $i", true)
+                let mine = v.clone()
+                if !o.once.is_empty() && !p.light.contains(o.once) { mine[p.at.lookup("!${o.once}") ?? 0] = 1 }
+                p.follow(.Some(next), o.to, move mine)
+            }
+            if !any {
+                if p.silent(to) { p.tell(at, true, "impasse", "impasse : aucun de ces choix n'est permis à ce moment, et rien ne suit", "ajouter un choix sans condition : - Au revoir") }
+                p.follow(.Some(next), to, v)
+            }
+            next += 1
+        }
+    }
+    if p.whole { p.unseen(s); p.stuck() }
+    p.free()
+    Played { states: p.list.len(), ways: p.ways, whole: p.whole, faults: p.faults.clone() }
+}
+
+// What nobody can read.
+priv fn Player.unseen(mut p: Player, s: Steps) {
+    let under = Set.new<u64>()
+    for at in 0..s.steps.len() {
+        let .Ask { options, .. } = s.steps[at] else { continue }
+        for i in 0..options.len() {
+            if p.offered.contains("$at $i") || !p.reached[at] { continue }
+            let _ = under.insert(options[i].to)
+            p.lines[at] = options[i].line
+            p.tell(at, false, "choix.jamais", "ce choix n'est jamais proposé", "changer sa condition, ou l'enlever")
+            p.lines[at] = s.lines[at]
+        }
+    }
+    let (inside, mute) = (false, false)
+    for at in 0..s.steps.len() {
+        if p.reached[at] { inside = false; mute = false; continue }
+        if under.contains(at) { mute = true }
+        if s.steps[at] is .Say { .. } | .Ask { .. } {
+            if !inside && !mute { p.tell(at, false, "jamais.atteinte", "ce qui est écrit ici n'est jamais atteint", "y aller par un choix ou « aller à », ou l'enlever") }
+            inside = true
+        }
+    }
+}
+
+// Choices from which no end can be reached.
+priv fn Player.stuck(mut p: Player) {
+    let back = Vec.filled<Vec<u64>>(p.list.len(), [])
+    for (a, b) in p.edges { back[b].push(a) }
+    let todo = Vec.new<u64>()
+    for i in 0..p.good.len() { if p.good[i] { todo.push(i) } }
+    while !todo.is_empty() {
+        let n = todo.pop() catch { NotFound { .. } => break }
+        for a in back[n] { if !p.good[a] { p.good[a] = true; todo.push(a) } }
+    }
+    for i in 0..p.good.len() { if !p.good[i] { p.tell(p.list[i].0, false, "sans.sortie", "à partir d'ici, aucun choix ne mène à la fin", "ajouter un choix qui finit : - Au revoir, puis « fin »") } }
+}
+
+priv fn tried(text: str) -> (Played, Vec<Fault>) {
+    let (t, bad) = read_dialogue("Mia", "Mia.dialogue", text)
+    let texts = Texts.new(Map.new())
+    let s = steps_of(t, mut texts)
+    let all = bad.clone()
+    for f in s.faults { all.push(f.clone()) }
+    let r = play("Mia.dialogue", s, Map.new(), [])
+    for f in r.faults { all.push(f.clone()) }
+    (r, all)
+}
+priv fn codes(text: str) -> Vec<str> { let (_r, all) = tried(text); let out = ["${f.line} ${f.code}" for f in all]; out.sort(); out }
+
+test "each defect is found at its line, and a good dialogue has none" {
+    let good = "Mia : Bonjour {joueur} !\nune fois\n  Mia : Un cadeau.\n  donner 20 Or\nsinon\n  Mia : Te revoilà.\naller à menu\n== menu\n- Une soupe [si Or >= 20]\n  prendre 20 Or\n  Mia : Voilà.\n  aller à menu\n- Ton secret ? [une fois]\n  Mia : Chut.\n  aller à menu\n- Au revoir\n"
+    let tries: [(str, str); 16] = [
+        (good.clone(), "")
+        (good.replace("aller à menu\n== menu", "== menu"), "8 jamais.atteinte")
+        ("- Une soupe\n  prendre 20 Or\n  Mia : Voilà.\n- Non\n", "2 prendre.sans")
+        ("Mia : a\n- b [si Or >= 5]\n", "2 impasse")
+        ("== un\nMia : a\naller à un\n", "3 boucle")
+        ("== un\nMia : a\n- encore\n  aller à un\n", "3 sans.sortie")
+        ("Mia : a\nfin\nMia : b\nMia : c\n", "3 jamais.atteinte")
+        ("si Or > 5 et Or < 3\n  Mia : a\nsinon\n  Mia : b\n", "2 jamais.atteinte")
+        ("- a\n- b [si Or < 0]\n  Mia : c\n", "2 choix.jamais")
+        ("Mia : Tiens.\ndonner 5 Or\n", "2 gain.sans.fin")
+        ("Mia : Tiens.\nsi non pris\n  mettre pris = oui\n  donner 5 Or\n", "")
+        ("- Changer [si Or >= 10]\n  prendre 10 Or\n  donner 1 Gemmes\n- Non\n", "")
+        ("-\n- b\nMia :\n", "1 choix.vide, 3 replique.vide")
+        ("aller à margd\n== marge\nMia : a\n", "1 nom.inconnu, 3 jamais.atteinte")
+        // Three visits are needed to read the last line.
+        ("mettre visites + 1\nsi visites == 3\n  Mia : Encore toi !\nsinon\n  Mia : Salut.\n", "")
+        ("- a [si quete Pommes finie]\n  Mia : b\n- c [si attribut Niveau > 3 et non quete Pommes finie]\n- d\n", "")
+    ]
+    for (text, wanted) in tries { let found = std.text.join(codes(text), ", "); if found != wanted { dbg((text.clone(), wanted.clone(), found.clone())) }; assert found == wanted }
+}
+
+test "a wide dialogue that remembers fourteen things is played whole, quickly" {
+    let text = "aller à place\n== place\nMia : Que veux-tu savoir ?\n"
+    for i in 0..14 { text.push("- Question $i [une fois]\n  Mia : Réponse $i.\n  aller à place\n") }
+    text.push("- Au revoir\n")
+    let (r, all) = tried(text)
+    assert all.is_empty() && r.whole
+}

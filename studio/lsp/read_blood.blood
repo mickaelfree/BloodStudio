@@ -1,0 +1,639 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Exact Blood, read to the end whatever is missing. Which call takes a dot is asked to
+// `convert`, so that both say the same.
+namespace lsp
+
+/// The name that Luau has for it: `match_` is `match`.
+fn Parser.put_blood_name(mut p: Parser, kind: convert.Kind, t: Tok, from: u64, move kids: Vec<u64>) -> u64 {
+    let id = p.put_named(kind, t, from, move kids)
+    if p.tree.nodes[id].text.ends_with("_") { p.tree.nodes[id].text = convert.luau_name(p.tree.nodes[id].text) }
+    id
+}
+
+fn Parser.declare(mut p: Parser, name: str, dotted: bool) { p.names.push(name.clone()); p.dotted.push(dotted) }
+fn Parser.leave(mut p: Parser, held: u64) { p.names.truncate(held); p.dotted.truncate(held) }
+
+fn Parser.blood_file(mut p: Parser) -> u64 {
+    if p.accept("namespace") { while p.any_word() && !p.is("pub") { p.step(); if !p.accept(".") { break } } } else { p.say("il faut « namespace nom » avant le code") }
+    let kids = Vec.new<u64>()
+    let first = p.tok(0)
+    if p.accept("pub") && p.accept("fn") && p.any_word() {
+        p.step()
+        if p.need("(") { let _ = p.need(")") }
+        first = p.tok(0)
+        if p.need("{") { p.blood_stmts(mut kids); if !p.accept("}") { p.tree.odd.push(Odd { from: first.from, to: first.to, why: "« { » n'est pas fermé : il manque « } »" }) } }
+    } else { p.say("le code va dans pub fn main() { … }, ou pub fn module() { … } s'il finit par return") }
+    while p.kind() != .Eof {
+        if p.tree.odd.is_empty() { p.say("rien ne suit la fin de pub fn") }
+        let here = p.at
+        p.blood_stmts(mut kids)
+        if p.at == here || p.is("}") { p.step() }
+    }
+    let id = p.put(.Block, "", 0, move kids)
+    p.tree.nodes[id].to = p.src.len()
+    id
+}
+
+fn Parser.blood_stmts(mut p: Parser, mut kids: Vec<u64>) {
+    if !p.enter() { return }
+    let header = p.header
+    p.header = false
+    while !(p.kind() is .Eof | .CodeEnd | .End) && !p.is("}") && !p.is("until") {
+        let here = p.at
+        if p.accept(";") { continue }
+        kids.push(p.blood_stmt())
+        if p.at == here {
+            if p.tree.odd.is_empty() { p.lost() }
+            p.step()
+        } else if !p.tok(0).gap && !p.is("}") && !p.is(";") && !p.is("until") && !(p.kind() is .Eof | .CodeEnd | .End) { p.say("une instruction par ligne, ou un « ; » entre deux") }
+    }
+    p.tall -= 1
+    p.header = header
+}
+
+fn Parser.blood_block(mut p: Parser) -> u64 {
+    let (open, kids, held) = (p.tok(0), Vec.new<u64>(), p.names.len())
+    if !p.need("{") { return p.put(.Block, "", p.last(), []) }
+    p.blood_stmts(mut kids)
+    // An `until` that no loop waits for.
+    while p.is("until") { p.say("« until » termine un loop"); p.step(); p.blood_stmts(mut kids) }
+    p.leave(held)
+    p.blood_end(open)
+    p.put(.Block, "", open.from, move kids)
+}
+
+fn Parser.blood_end(mut p: Parser, open: Tok) { if !p.accept("}") { p.tree.odd.push(Odd { from: open.from, to: open.to, why: "« { » n'est pas fermé : il manque « } »" }) } }
+
+fn Parser.condition(mut p: Parser) -> u64 {
+    let header = p.header
+    p.header = true
+    let id = p.blood_expr(0)
+    p.header = header
+    id
+}
+
+// One value, or `(a, b)` for several.
+fn Parser.blood_values(mut p: Parser) -> u64 {
+    let from = p.start()
+    if p.is("(") && p.tok(0).comma {
+        let kids = p.blood_items(")")
+        return p.put(.Exprs, "", from, move kids)
+    }
+    let value = p.blood_expr(0)
+    p.put(.Exprs, "", from, [value])
+}
+
+fn Parser.blood_items(mut p: Parser, close: str) -> Vec<u64> {
+    let (header, kids) = (p.header, Vec.new<u64>())
+    p.header = false
+    p.step()
+    while !p.is(close) && p.kind() != .Eof {
+        let here = p.at
+        kids.push(p.blood_expr(0))
+        if p.at == here && !p.is(",") { break }
+        if !p.accept(",") { break }
+    }
+    let _ = p.need(close)
+    p.header = header
+    kids
+}
+
+fn Parser.blood_stmt(mut p: Parser) -> u64 {
+    let (from, first) = (p.start(), p.tok(0))
+    if p.kind() == .Word {
+        match "${p.word(first)}" {
+            "let" => {
+                p.step()
+                let names = p.blood_names()
+                let values = if !p.need("=") { p.put(.Exprs, "", p.last(), []) } else if p.is("(") && p.nth_is(1, ")") && (p.tok(2).gap || p.nth_is(2, ";") || p.nth_is(2, "}") || p.tok(2).kind == .Eof) {
+                    p.step(); p.step()
+                    p.put(.Exprs, "", p.last(), [])
+                } else { p.blood_values() }
+                let all = p.tree.nodes[names].kids.clone()
+                let given = p.tree.nodes[values].kids.clone()
+                let dotted = all.len() == 1 && given.len() == 1 && p.dotted_value(given[0])
+                for n in all { p.declare(p.tree.nodes[n].text, dotted) }
+                return p.put(.Local, "", from, [names, values])
+            }
+            "fn" => {
+                p.step()
+                let t = p.blood_new_name()
+                if !p.is(".") {
+                    p.declare(convert.luau_name(p.src[t.from..t.to].clone()), false)
+                    let (f, _) = p.blood_func(t.from, false)
+                    return p.put_blood_name(.LocalFn, t, from, [f])
+                }
+                let target = p.put_blood_name(.Name, t, t.from, [])
+                while p.accept(".") {
+                    let w = if p.any_word() { let w = p.tok(0); p.step(); w } else { p.missing_name() }
+                    target = p.put_named(.Field, w, t.from, [target])
+                }
+                let (f, method) = p.blood_func(p.last(), true)
+                let id = p.put(.Fn, "", from, [target, f])
+                if method { p.tree.nodes[id].note = "method" }
+                return id
+            }
+            "if" => return p.blood_if(),
+            "while" => {
+                p.step()
+                let cond = p.condition()
+                let body = p.blood_block()
+                return p.put(.While, "", from, [cond, body])
+            }
+            "loop" => {
+                p.step()
+                let (open, kids, held) = (p.tok(0), Vec.new<u64>(), p.names.len())
+                let _ = p.need("{")
+                p.blood_stmts(mut kids)
+                let body = p.put(.Block, "", open.from, move kids)
+                let cond = if p.need("until") { p.blood_expr(0) } else { p.hole("loop finit par « until condition »") }
+                p.leave(held)
+                while p.accept(";") {}
+                p.blood_end(open)
+                return p.put(.Repeat, "", from, [body, cond])
+            }
+            "for" => return p.blood_for(),
+            "return" => {
+                p.step()
+                let bare = p.tok(0).gap || p.is("}") || p.is(";") || p.is("until") || p.kind() == .Eof
+                let values = if bare { p.put(.Exprs, "", p.last(), []) } else { p.blood_values() }
+                return p.put(.Return, "", from, [values])
+            }
+            "break" => { p.step(); return p.put(.Break, "", from, []) }
+            "continue" => { p.step(); return p.put(.Continue, "", from, []) }
+            "pub" => { p.say("dans le fichier, une fonction s'écrit fn nom(a) { … }, sans pub"); while p.is("pub") { p.step() }; return p.blood_stmt() }
+            _ => {}
+        }
+    }
+    if p.is("{") && !first.arrow { let body = p.blood_block(); return p.put(.Do, "", from, [body]) }
+    if p.named("luau") && p.nth_is(1, ".") && !p.names.contains("luau") {
+        let verb = p.word(p.tok(2)).to_owned()
+        if verb == "type" && p.nth_is(3, "(") && p.tok(4).kind == .Text { return p.blood_type_decl(from) }
+        let sign = match verb { "append" => "..", "pow_set" => "^", "idiv_set" => "//", _ => "" }
+        if !sign.is_empty() && p.nth_is(3, "(") {
+            p.step(); p.step(); p.step()
+            let kids = p.blood_items(")")
+            while kids.len() < 2 { kids.push(p.hole("ce mot de luau prend deux valeurs")) }
+            kids.truncate(2)
+            return p.put(.Compound, sign.clone(), from, move kids)
+        }
+    }
+    let many = p.is("(") && first.comma
+    let left = if many { let all = p.blood_items(")"); p.put(.Exprs, "", from, move all) } else { p.blood_expr(0) }
+    if p.is("=") {
+        let targets = if many { left } else { p.put(.Exprs, "", from, [left]) }
+        p.step()
+        let values = p.blood_values()
+        return p.put(.Assign, "", from, [targets, values])
+    }
+    for sign in ["+=", "-=", "*=", "/=", "%="] {
+        if p.is(sign) { p.step(); let value = p.blood_expr(0); return p.put(.Compound, sign[0..sign.len() - 1].clone(), from, [left, value]) }
+    }
+    if !(p.tree.nodes[left].kind is .Call | .Method) && !(p.tree.nodes[left].kind == .Name && p.tree.nodes[left].text.is_empty()) { p.say("une valeur ne fait rien toute seule : l'appeler, ou lui donner une valeur avec =") }
+    p.put(.CallStmt, "", from, [left])
+}
+
+// `luau.type("export type Pet = { Name: string }")`
+fn Parser.blood_type_decl(mut p: Parser, from: u64) -> u64 {
+    for _ in 0..4 { p.step() }
+    let t = p.tok(0)
+    p.step()
+    let _ = p.need(")")
+    let text = decoded(p.src[t.from..t.to].clone(), true)
+    let id = p.put(.TypeDecl, "", from, [])
+    p.tree.nodes[id].note = "any"
+    let eq = text.find("=") catch { std.NotFound => return id }
+    let words = api.words_of(text[0..eq].clone())
+    for i in 0..words.len() { if words[i] == "type" && i + 1 < words.len() {
+        p.tree.nodes[id].text = words[i + 1].clone()
+        p.tree.nodes[id].note = "${text[eq + 1..text.len()].trim()}"
+        let at = p.src[t.from..t.to].clone().find(words[i + 1]) ?? 0
+        p.tree.nodes[id].at = t.from + at
+        p.tree.nodes[id].end = t.from + at + words[i + 1].len()
+        break
+    } }
+    id
+}
+
+fn Parser.blood_if(mut p: Parser) -> u64 {
+    let from = p.start()
+    p.step()
+    let cond = p.condition()
+    let body = p.blood_block()
+    let kids: Vec<u64> = [cond, body]
+    if p.accept("else") { kids.push(if p.is("if") && p.enter() { let id = p.blood_if(); p.tall -= 1; id } else { p.blood_block() }) }
+    p.put(.If, "", from, move kids)
+}
+
+fn Parser.blood_for(mut p: Parser) -> u64 {
+    let (from, held) = (p.start(), p.names.len())
+    p.step()
+    let names = p.blood_names()
+    let _ = p.need("in")
+    let header = p.header
+    p.header = true
+    let (kids, counts) = (one(names), true)
+    if p.named("luau") && p.nth_is(1, ".") && p.word(p.tok(2)) == "range" && p.nth_is(3, "(") {
+        p.step(); p.step(); p.step()
+        for k in p.blood_items(")") { kids.push(k) }
+        while kids.len() < 3 { kids.push(p.hole("luau.range prend le début, la fin et le pas")) }
+        kids.truncate(4)
+    } else if p.is("(") && p.tok(0).comma { kids.push(p.blood_values()); counts = false } else {
+        let at = p.start()
+        let first = p.blood_expr(0)
+        if p.accept("..=") { kids.push(first); kids.push(p.blood_expr(0)) } else if p.accept("..") {
+            kids.push(first)
+            let end = p.blood_expr(0)
+            let one = p.put(.Number, "1", p.last(), [])
+            kids.push(p.put(.Binary, "-", at, [end, one]))
+        } else { kids.push(p.put(.Exprs, "", at, [first])); counts = false }
+    }
+    p.header = header
+    for n in p.tree.nodes[names].kids.clone() { p.declare(p.tree.nodes[n].text, false) }
+    kids.push(p.blood_block())
+    p.leave(held)
+    p.put(if counts { .ForNum } else { .ForIn }, "", from, move kids)
+}
+
+fn Parser.blood_new_name(mut p: Parser) -> Tok {
+    if p.any_word() && p.kind() == .Name { let t = p.tok(0); p.step(); return t }
+    p.say("il faut un nom ici")
+    // A reserved word is taken as the name: what follows is read right.
+    if p.kind() == .Word && !p.tok(0).gap { let t = p.tok(0); p.step(); return t }
+    let end = p.last()
+    Tok { kind: .Name, gap: false, comma: false, arrow: false, from: end, to: end }
+}
+fn Parser.blood_binding(mut p: Parser) -> u64 {
+    let t = p.blood_new_name()
+    let id = p.put_blood_name(.Name, t, t.from, [])
+    if p.accept(":") { p.tree.nodes[id].note = p.blood_type() }
+    id
+}
+fn Parser.blood_names(mut p: Parser) -> u64 {
+    let (from, kids) = (p.start(), Vec.new<u64>())
+    if p.accept("(") {
+        while !p.is(")") && p.kind() != .Eof { kids.push(p.blood_binding()); if !p.accept(",") { break } }
+        let _ = p.need(")")
+    } else { kids.push(p.blood_binding()) }
+    p.put(.Names, "", from, move kids)
+}
+
+// `<T>(self, a: T, luau.args) -> T { … }`; the answer says if it starts with self.
+fn Parser.blood_func(mut p: Parser, from: u64, methods: bool) -> (u64, bool) {
+    if p.is("<") { p.luau_angles() }
+    let (start, held, params, method) = (p.start(), p.names.len(), Vec.new<u64>(), false)
+    if p.need("(") {
+        if methods && p.named("self") && (p.nth_is(1, ",") || p.nth_is(1, ")")) { method = true; p.step(); p.declare("self", false); let _ = p.accept(",") }
+        while !p.is(")") && p.kind() != .Eof { p.blood_param(mut params); if !p.accept(",") { break } }
+        let _ = p.need(")")
+    }
+    let list = p.put(.Params, "", start, move params)
+    let back = if p.accept("->") { p.blood_type() } else { "" }
+    let header = p.header
+    let body = p.blood_block()
+    p.header = header
+    p.leave(held)
+    let id = p.put(.Func, back.clone(), from, [list, body])
+    p.tree.nodes[id].note = move back
+    (id, method)
+}
+
+fn Parser.blood_param(mut p: Parser, mut params: Vec<u64>) {
+    if p.named("luau") && p.nth_is(1, ".") {
+        let from = p.start()
+        p.step(); p.step(); p.step()
+        let note = if p.accept(":") { p.blood_type() } else { "" }
+        let id = p.put(.Varargs, "", from, [])
+        p.tree.nodes[id].note = note
+        params.push(id)
+        return
+    }
+    let id = p.blood_binding()
+    p.declare(p.tree.nodes[id].text, false)
+    params.push(id)
+}
+
+// `{ a, b => … }`
+fn Parser.blood_closure(mut p: Parser) -> u64 {
+    let (open, held, params, kids) = (p.tok(0), p.names.len(), Vec.new<u64>(), Vec.new<u64>())
+    p.step()
+    let start = p.start()
+    if open.arrow {
+        while !p.is("=>") && !(p.kind() is .Eof | .CodeEnd | .End) { let here = p.at; p.blood_param(mut params); if !p.accept(",") || p.at == here { break } }
+    } else { p.say("une fonction s'écrit { a => … } ; une table, Table { a: 1 }") }
+    let list = p.put(.Params, "", start, move params)
+    let _ = p.accept("=>")
+    p.blood_stmts(mut kids)
+    let body = p.put(.Block, "", p.last(), move kids)
+    p.blood_end(open)
+    // All that is between the braces belongs to the body.
+    p.tree.nodes[body].from = std.num.min(p.tree.nodes[body].from, p.tree.nodes[list].to)
+    p.tree.nodes[body].to = std.num.max(p.tree.nodes[body].to, p.last())
+    p.leave(held)
+    p.put(.Func, "", open.from, [list, body])
+}
+
+// ---- Values ----
+
+priv fn blood_strength(sign: str) -> u64 {
+    match sign { "||" => 1, "&&" => 2, "==" | "!=" | "<" | "<=" | ">" | ">=" => 3, "+" | "-" => 4, "*" | "/" | "%" => 5, _ => 0 }
+}
+
+fn Parser.blood_expr(mut p: Parser, floor: u64) -> u64 {
+    p.depth += 1
+    if p.depth > DEEP { p.depth -= 1; let id = p.hole("trop de niveaux imbriqués"); p.step(); return id }
+    let from = p.start()
+    let left = p.blood_signed()
+    while p.kind() == .Sign {
+        let sign = p.word(p.tok(0)).to_owned()
+        let strong = blood_strength(sign)
+        if strong <= floor { break }
+        p.step()
+        let other = p.blood_expr(strong)
+        let text = match sign { "||" => "or", "&&" => "and", "!=" => "~=", _ => sign.clone() }
+        left = p.put(.Binary, move text, from, [left, other])
+    }
+    p.depth -= 1
+    left
+}
+
+fn Parser.blood_signed(mut p: Parser) -> u64 {
+    let (from, minus) = (p.start(), p.is("-"))
+    if !minus && !p.is("!") { return p.blood_postfix() }
+    p.step()
+    if !p.enter() { return p.hole("trop de signes") }
+    let value = p.blood_signed()
+    p.tall -= 1
+    p.put(.Unary, if minus { "-" } else { "not" }, from, [value])
+}
+
+// Is this the value of a name whose calls take a dot: a module, a table?
+fn Parser.dotted_value(p: Parser, whole: u64) -> bool {
+    let n = whole
+    while p.tree.nodes[n].kind is .Cast | .Paren { n = p.tree.nodes[n].kids[0] }
+    if p.tree.nodes[n].kind == .Table { return true }
+    if p.tree.nodes[n].kind != .Call { return false }
+    let head = p.tree.nodes[n].kids[0]
+    p.tree.nodes[head].kind == .Name && p.tree.nodes[head].text == "require"
+}
+
+priv const MEMBER_METHODS: str = " Connect ConnectParallel Once Wait Disconnect Fire GetEnumItems FromName FromValue "
+
+// The rule of `convert.Scopes.uses_dot`, on this tree. For a library, `convert` has the list.
+fn Parser.uses_dot(p: Parser, object: u64, method: str) -> bool {
+    if p.tree.nodes[object].kind == .Field && MEMBER_METHODS.contains(" $method ") { return false }
+    let n = object
+    while p.tree.nodes[n].kind == .Field { n = p.tree.nodes[n].kids[0] }
+    if p.tree.nodes[n].kind != .Name { return false }
+    let name = p.tree.nodes[n].text.clone()
+    let i = p.names.len()
+    while i > 0 { i -= 1; if p.names[i] == name { return p.dotted[i] } }
+    let one = convert.Tree.empty()
+    let id = one.add(.Name, name, "", 1, [])
+    p.scopes.uses_dot(one, id, method)
+}
+
+fn Parser.blood_args(mut p: Parser, mut kids: Vec<u64>) {
+    let header = p.header
+    p.header = false
+    p.step()
+    while !p.is(")") && p.kind() != .Eof {
+        let here = p.at
+        kids.push(p.blood_expr(0))
+        if p.at == here && !p.is(",") { break }
+        if !p.accept(",") { break }
+    }
+    let _ = p.need(")")
+    p.header = header
+}
+
+fn Parser.blood_postfix(mut p: Parser) -> u64 {
+    let from = p.start()
+    let id = p.blood_primary()
+    loop {
+        let t = p.tok(0)
+        if p.is(".") {
+            p.step()
+            let w = p.tok(0)
+            // `part.` then a word on the next line: this field is still to be written.
+            let name = if p.any_word() && (!w.gap || t.gap) { p.step(); w } else { p.missing_name() }
+            let word = p.src[name.from..name.to].clone()
+            let call = p.is("(") && !p.tok(0).gap
+            if call && !p.uses_dot(id, word) {
+                let kids: Vec<u64> = [p.receiver(id, word)]
+                p.blood_args(mut kids)
+                id = p.put_named(.Method, name, from, move kids)
+                continue
+            }
+            if LUAU_WORDS.contains(" $word ") {
+                let key = p.put_named(.Str, name, name.from, [])
+                id = p.put(.Index, "", from, [id, key])
+            } else { id = p.put_named(.Field, name, from, [id]) }
+            if call { let kids: Vec<u64> = [id]; p.blood_args(mut kids); id = p.put(.Call, "", from, move kids) }
+        } else if p.is("(") && !t.gap {
+            // `(a.b)(c)` only asks for the dot.
+            if p.tree.nodes[id].kind == .Paren { let inner = p.tree.nodes[id].kids[0]; if p.tree.nodes[inner].kind == .Field { id = inner } }
+            let kids: Vec<u64> = [id]
+            p.blood_args(mut kids)
+            id = p.put(.Call, "", from, move kids)
+        } else if p.is("[") && !t.gap {
+            let header = p.header
+            p.header = false
+            p.step()
+            let key = p.blood_expr(0)
+            let _ = p.need("]")
+            p.header = header
+            id = p.put(.Index, "", from, [id, key])
+        } else { return id }
+    }
+}
+
+// `(a).b(c)` only asks for the two dots.
+fn Parser.receiver(p: Parser, id: u64, method: str) -> u64 {
+    if p.tree.nodes[id].kind != .Paren { return id }
+    let inner = p.tree.nodes[id].kids[0]
+    if (p.tree.nodes[inner].kind is .Name | .Field) && p.uses_dot(inner, method) { inner } else { id }
+}
+
+fn Parser.blood_primary(mut p: Parser) -> u64 {
+    let (from, t) = (p.start(), p.tok(0))
+    match t.kind {
+        .Name => {
+            if p.named("luau") && p.nth_is(1, ".") && !p.names.contains("luau") { return p.luau_helper() }
+            if p.named("Table") {
+                let brace = p.nth_is(1, "{") && !p.tok(1).gap
+                let fields = p.tok(2).kind is .Name | .Word && p.nth_is(3, ":")
+                // After `if Table`, `{ }` is a table only when a value goes on.
+                let on = !p.tok(3).gap && (p.nth_is(3, "{") || p.nth_is(3, ".") || p.nth_is(3, "[") || p.tok(3).kind == .Sign && blood_strength(p.word(p.tok(3)).to_owned()) > 0)
+                if brace && (!p.header || fields || p.nth_is(2, "}") && on) { return p.blood_fields() }
+                if p.nth_is(1, ".") && p.word(p.tok(2)) == "of" && p.nth_is(3, "(") && p.nth_is(4, "[") { return p.blood_mixed() }
+            }
+            p.step()
+            return p.put_blood_name(.Name, t, from, [])
+        }
+        .Number => { p.step(); return p.put(.Number, p.src[t.from..t.to].clone(), from, []) }
+        .Text => return p.text_node(),
+        .Open => return p.interp(),
+        _ => {}
+    }
+    match "${p.word(t)}" {
+        "true" => { p.step(); p.put(.True, "", from, []) }
+        "false" => { p.step(); p.put(.False, "", from, []) }
+        "{" if !p.header || t.arrow => p.blood_closure()
+        "if" => p.blood_if_value()
+        "fn" => { p.step(); let (f, _) = p.blood_func(from, false); f }
+        "[" => {
+            let kids = Vec.new<u64>()
+            for v in p.blood_items("]") { let (a, b) = (p.tree.nodes[v].from, p.tree.nodes[v].to); let k = p.put(.Item, "", a, [v]); p.tree.nodes[k].to = b; kids.push(k) }
+            p.put(.Table, "", from, move kids)
+        }
+        "(" => {
+            if p.nth_is(1, ")") { p.step(); p.step(); return p.put(.Nil, "", from, []) }
+            let kids = p.blood_items(")")
+            if kids.is_empty() { kids.push(p.hole("il manque une valeur")) }
+            if kids.len() > 1 { p.say("une liste (a, b) ne se met que seule après =, return ou in") }
+            kids.truncate(1)
+            p.put(.Paren, "", from, move kids)
+        }
+        "nil" => { p.say("« nil » s'écrit ()"); p.step(); p.put(.Nil, "", from, []) }
+        _ => p.hole("il faut une valeur ici")
+    }
+}
+
+fn Parser.blood_if_value(mut p: Parser) -> u64 {
+    let from = p.start()
+    p.step()
+    let cond = p.condition()
+    let yes = p.branch()
+    let no = if !p.need("else") { p.hole("un if qui donne une valeur a toujours un else") } else if p.is("if") && p.enter() { let id = p.blood_if_value(); p.tall -= 1; id } else { p.branch() }
+    p.put(.IfExpr, "", from, [cond, yes, no])
+}
+fn Parser.branch(mut p: Parser) -> u64 {
+    let (open, header) = (p.tok(0), p.header)
+    if !p.need("{") { return p.hole("il faut { valeur } ici") }
+    p.header = false
+    let id = p.blood_expr(0)
+    p.header = header
+    p.blood_end(open)
+    id
+}
+
+// `Table { a: 1 }`
+fn Parser.blood_fields(mut p: Parser) -> u64 {
+    let (from, header, kids) = (p.start(), p.header, Vec.new<u64>())
+    p.header = false
+    p.step(); p.step()
+    while !p.is("}") && p.kind() != .Eof {
+        let (here, key) = (p.at, p.tok(0))
+        if !p.any_word() || !p.nth_is(1, ":") {
+            p.say("Table { … } contient des « nom: valeur »")
+            if p.any_word() { p.step(); let none = p.hole("il manque « : valeur »"); kids.push(p.put_named(.Named, key, key.from, [none])) } else { let _ = p.blood_expr(0) }
+        } else {
+            p.step(); p.step()
+            let value = p.blood_expr(0)
+            kids.push(p.put_named(.Named, key, key.from, [value]))
+        }
+        if p.accept(",") { continue }
+        if p.is("}") { break }
+        p.say("une virgule sépare deux champs")
+        if p.at == here || !(p.any_word() && p.nth_is(1, ":")) { break }
+    }
+    let _ = p.need("}")
+    p.header = header
+    p.put(.Table, "", from, move kids)
+}
+
+// `Table.of([(k, v), x])`
+fn Parser.blood_mixed(mut p: Parser) -> u64 {
+    let (from, header, kids) = (p.start(), p.header, Vec.new<u64>())
+    p.header = false
+    for _ in 0..5 { p.step() }
+    while !p.is("]") && p.kind() != .Eof {
+        let (here, at) = (p.at, p.start())
+        if p.is("(") && p.tok(0).comma {
+            let pair = p.blood_items(")")
+            while pair.len() < 2 { pair.push(p.hole("une paire a une clé et une valeur")) }
+            let word = if p.tree.nodes[pair[0]].kind == .Str { p.tree.nodes[pair[0]].text.clone() } else { "" }
+            if plain_name(word) {
+                let (a, b) = (p.tree.nodes[pair[0]].from, p.tree.nodes[pair[0]].to)
+                let id = p.put(.Named, move word, at, [pair[1]])
+                p.tree.nodes[id].at = a
+                p.tree.nodes[id].end = b
+                kids.push(id)
+            } else { kids.push(p.put(.Keyed, "", at, [pair[0], pair[1]])) }
+        } else { let value = p.blood_expr(0); kids.push(p.put(.Item, "", at, [value])) }
+        if !p.accept(",") || p.at == here { break }
+    }
+    let _ = p.need("]")
+    let _ = p.accept(",")
+    let _ = p.need(")")
+    p.header = header
+    p.put(.Table, "", from, move kids)
+}
+
+/// Can this be written after a dot?
+pub fn plain_name(text: str) -> bool {
+    if text.is_empty() || digit(text.byte(0)) || LUAU_WORDS.contains(" $text ") { return false }
+    for i in 0..text.len() { if !in_word(text.byte(i)) { return false } }
+    true
+}
+
+// `luau.concat(a, b)`, `luau.len(t)`, `luau.args`…
+fn Parser.luau_helper(mut p: Parser) -> u64 {
+    let from = p.start()
+    p.step(); p.step()
+    let verb = if p.any_word() && !p.tok(0).gap { p.word(p.tok(0)).to_owned() } else { "" }
+    if verb.is_empty() { return p.hole("luau.concat, len, pow, idiv, args, cast, range, type, append, pow_set ou idiv_set") }
+    p.step()
+    if verb == "args" { return p.put(.Varargs, "", from, []) }
+    if !p.is("(") { return p.hole("ce mot de luau prend des valeurs entre parenthèses") }
+    if verb == "cast" {
+        let header = p.header
+        p.header = false
+        p.step()
+        let note = if p.kind() == .Text { let t = p.tok(0); p.step(); decoded(p.src[t.from..t.to].clone(), true) } else { "" }
+        let _ = p.need(",")
+        let value = p.blood_expr(0)
+        let _ = p.accept(",")
+        let _ = p.need(")")
+        p.header = header
+        let id = p.put(.Cast, "", from, [value])
+        p.tree.nodes[id].note = note
+        return id
+    }
+    let kids = p.blood_items(")")
+    if verb == "len" {
+        if kids.is_empty() { kids.push(p.hole("luau.len prend une valeur")) }
+        kids.truncate(1)
+        return p.put(.Unary, "#", from, move kids)
+    }
+    while kids.len() < 2 { kids.push(p.hole("ce mot de luau prend deux valeurs")) }
+    let sign = match verb { "pow" => "^", "idiv" => "//", _ => ".." }
+    if !(verb is "pow" | "idiv" | "concat") { p.say("luau n'a pas ce mot : concat, len, pow, idiv, args, cast") }
+    let i = kids.len() - 1
+    let id = kids[i]
+    while i > 0 { i -= 1; id = p.put(.Binary, sign.clone(), p.tree.nodes[kids[i]].from, [kids[i], id]); if verb != "concat" { break } }
+    p.tree.nodes[id].from = from
+    id
+}
+
+// ---- Types, as Luau writes them ----
+
+fn Parser.blood_type(mut p: Parser) -> str {
+    if !p.any_word() { p.say("il faut un type ici"); return "" }
+    let word = p.word(p.tok(0)).to_owned()
+    p.step()
+    if word == "luau" && p.is("(") {
+        p.step()
+        let text = if p.kind() == .Text { let t = p.tok(0); p.step(); decoded(p.src[t.from..t.to].clone(), true) } else { "" }
+        let _ = p.accept(",")
+        let _ = p.need(")")
+        return text
+    }
+    if (word == "Option" || word == "Vec") && p.accept("<") {
+        let inner = if p.enter() { let t = p.blood_type(); p.tall -= 1; t } else { "" }
+        if p.is(">=") { let at = p.at; p.toks[at].from += 1 } else { let _ = p.need(">") }
+        return if word == "Vec" { "{$inner}" } else if inner.contains("|") || inner.contains("->") { "($inner)?" } else { "$inner?" }
+    }
+    match word { "f64" => "number", "str" => "string", "bool" => "boolean", _ => word }
+}

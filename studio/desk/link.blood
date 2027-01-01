@@ -8,10 +8,12 @@ linear struct Link {
     maker: Option<std.sys.IoChild>, player: Option<std.sys.IoChild>,
     // What is sent to Roblox, by `studio push`.
     errand: Option<std.sys.IoChild>, asked: Vec<str>,
+    // The play that stops: stop.blood.
+    halted: Option<std.sys.IoChild>, halt_rest: std.bytes.Bytes,
     folder: str, rest: std.bytes.Bytes, lines: Vec<str>, ended: bool, said: str,
 }
 
-fn Link.new() -> Link { Link { maker: .None, player: .None, errand: .None, asked: [], folder: "", rest: std.bytes.Bytes.new(), lines: [], ended: false, said: "" } }
+fn Link.new() -> Link { Link { maker: .None, player: .None, errand: .None, asked: [], halted: .None, halt_rest: std.bytes.Bytes.new(), folder: "", rest: std.bytes.Bytes.new(), lines: [], ended: false, said: "" } }
 
 priv fn stop(move child: Option<std.sys.IoChild>) needs { std.sys.Process } { if move child is .Some(c) { std.sys.IoChild.abort(move c) } }
 
@@ -29,7 +31,8 @@ fn Link.stop(mut k: Link) needs { std.sys.Process, std.sys.Fs } {
 
 fn Link.close(move k: Link) needs { std.sys.Process, std.sys.Fs } {
     k.stop()
-    let Link { maker, player, errand, .. } = move k
+    let Link { maker, player, errand, halted, .. } = move k
+    stop(move halted)
     stop(move maker)
     stop(move player)
     // Something may have reached Roblox already: it is not stopped halfway.
@@ -42,7 +45,9 @@ fn Link.busy(k: Link) -> bool { k.maker.is_some() || k.player.is_some() }
 /// Do what the play asks of these programs, and give it what they said. `wait`:
 /// until they have nothing more to say. True when something changed.
 fn Link.serve(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if d.tune.leaving.is_some() { k.tune_farewell(mut d) }
     let any = k.run(mut d, wait)
+    if k.halt_serve(mut d, wait) { any = true }
     while true {
         let more = match d.live.phase {
             .Off => { if k.busy() || !k.folder.is_empty() { k.stop() }; false },
@@ -50,6 +55,8 @@ fn Link.serve(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.Proc
             .Making => k.made(mut d, wait),
             .Starting | .On => k.hear(mut d, wait),
         }
+        // The play is being prepared: the game is read and checked at the same time.
+        if !d.code.due.is_empty() { d.judge(); more = true }
         if more { any = true }
         if !more || !wait { return any }
         if d.live.phase == .On && !d.live.waiting && d.live.send.is_empty() { return any }
@@ -93,6 +100,8 @@ priv fn Link.run(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.P
         .Err(_) => Said { code: 255, body: .Null, text: "la réponse ne se lit pas : vérifie la place sur Roblox" },
     }
     d.sent(said, k.asked)
+    // Work in several steps, when it is waited for, is done to its end.
+    if wait && !d.bench.errand.is_empty() { let _ = k.run(mut d, wait) }
     true
 }
 
@@ -100,7 +109,7 @@ priv fn Link.make(mut k: Link, mut d: Desk) needs { std.sys.Process, std.sys.Fs,
     k.stop()
     let temp = std.r#test.TempDir.with_prefix("studio-desk-play") catch { std.sys.IoError { kind, .. } => { d.end_play("La partie ne peut pas s'écrire : $kind", true); return } }
     k.folder = temp.keep()
-    let cmd = std.sys.argv_command(["env", "STUDIO_PLAY_PROGRAM=${k.folder}/play.luau", "STUDIO_PLAY_PLACE=${k.folder}/place.rbxl", "STUDIO_PLAY_PARTS=", "${d.g.build}/studio", "play", d.g.root.clone()])
+    let cmd = std.sys.argv_command(["env", "STUDIO_PLAY_PROGRAM=${k.folder}/play.luau", "STUDIO_PLAY_PLACE=${k.folder}/place.rbxl", "STUDIO_PLAY_PARTS=", "${d.g.build}/studio", "play", d.played_root()])
     std.sys.timeout(mut cmd, 120_000_000_000)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { kind, .. } => { d.end_play("${d.g.build}/studio ne démarre pas : $kind", true); return } }
     stop(std.mem.replace(mut k.maker, .Some(move child)))
@@ -133,7 +142,8 @@ priv fn Link.made(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.
     // Ours, in Blood; the official one only where ours is not built.
     let machine = "${d.g.build}/bloodstudio-vm"
     if !(std.sys.Fs.exists(machine) catch { std.sys.IoError { .. } => false }) { machine = "${d.g.build}/bloodstudio-luau" }
-    let cmd = std.sys.argv_command([machine, "--live", "--game"])
+    // With marks, the same machine behind `studio arret`; without, nothing is between them.
+    let cmd = std.sys.argv_command(if d.halt_read_marks().is_empty() { [machine, "--live", "--game"] } else { ["${d.g.build}/bloodstudio-arret", "relais", d.g.root.clone()] })
     std.sys.timeout(mut cmd, 86_400_000_000_000)
     let player = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => { d.end_play("La machine du jeu manque : make game-tools", true); return true } }
     // A machine that is gone says so when its answer is read.
@@ -141,12 +151,15 @@ priv fn Link.made(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.
     let text = std.text.from_utf8(program) ?? ""
     if for_two(text) is .Some(able) { d.live.able = true; text = able }
     if with_voice(text) is .Some(said) { d.live.voiced = true; text = said }
+    // Played by hand, as in Roblox Studio: the kit console opens for everyone.
+    text = text.replace("JobId = \"simulator\"", "JobId = \"\"")
     let program = if text.is_empty() { program } else { std.bytes.of_str(text) }
     let _sent = try { player.write_all(std.bytes.of_str("program ${program.len()}\n"))?; player.write_all(program)? }
     stop(std.mem.replace(mut k.player, .Some(move player)))
     d.live.phase = .Starting
     let r = d.scene_box()
     d.live.fit(r.w, r.h)
+    d.tune_start()
     d.live.orders.push("join\t$ME\t0\t10\t0\n")
     if d.live.wanted_two { d.live.invite() }
     d.live.elapsed = 0.05
@@ -181,8 +194,7 @@ priv fn Link.hear(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.
     if k.ended {
         let lines = std.mem.replace(mut k.lines, [])
         k.ended = false
-        d.live.take(lines)
-        d.hear_console()
+        if lines.len() == 1 && lines[0].starts_with("halt\t") { d.halt_by_hand(lines[0][5..lines[0].len()].clone()) } else { d.halt_over(); d.live.take(lines); d.hear_console() }
         changed = true
     }
     stop(std.mem.replace(mut k.player, .Some(move child)))
@@ -197,7 +209,7 @@ priv fn Link.hear(mut k: Link, mut d: Desk, wait: bool) -> bool needs { std.sys.
 }
 
 // Take whole lines out of what was read. True when the answer is complete, or the play over.
-priv fn Link.cut(mut k: Link) -> bool {
+fn Link.cut(mut k: Link) -> bool {
     let from: u64 = 0
     let all = k.rest.view_of()
     let at: u64 = 0

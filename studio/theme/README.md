@@ -51,14 +51,33 @@ Prêtes : `abysse encre laiton givre corail neon sousbois braise`. Une couleur e
 | `simulateur` | la carte est redessinée : sol, chemin, bords, portes |
 | `combat`, `tycoon`, `obby`, `course` | chaque bloc du jeu garde sa place et son nom ; ses couleurs, son décor, ce qui l'entoure et le grand objet au bout prennent le style |
 
+Un jeu avec `sac`, `nuit`, `classement` ou `cinematique` garde aussi sa carte. L'étal du marchand, le camp et le pied des panneaux prennent le style ; l'or, l'argent et le bronze du podium restent.
+
 Un décor n'est jamais plus large que celui qu'il remplace. Les ennemis trop proches de la couleur du sol sont éclaircis ou assombris.
+
+## Styles et jeux
+
+Essayé le 1er janvier 2027 : les sept mots et la palette `abysse` sur 21 jeux, chacun construit, joué et regardé par `studio ux`.
+
+| Jeux | Sept styles | `abysse` |
+| --- | --- | --- |
+| les douze fiches de `tests/game` | tous | oui |
+| CoinRush, HorlogeFolle ; les kits `donjon`, `boss`, `tours` | tous | oui |
+| ForgeDesAbysses | tous | oui |
+| GlisseAurore | tous, mais l'auteur a repeint presque tous ses écrans et sa carte : seuls deux sons changent en `mine` | oui |
+| RucheDesVents | refusés : sa fiche a changé depuis le dernier `studio game`. Après `studio game` sur une copie, `mine` et `foret` passent ; ce `studio game` casse lui-même des parties du jeu | refusée : « Open first: Lavender Isle », une couleur de son auteur, n'a plus que 1,8 de contraste |
+| DernierPhare | refusés : même raison | oui |
+
+Aucun style n'ajoute de défaut grave ou moyen à un écran de ces jeux de `tests/game`, ni au kit `tours`.
 
 ## Ce qui est garanti
 
 - Le style s'essaie d'abord sur une copie : toutes les parties, puis `studio ux`. Une partie perdue, un trou dans la carte ou un nouveau défaut grave d'écran, et rien n'est écrit ; `error` dit quoi. Ce qui était déjà cassé avant n'est pas reproché au style.
 - Un jeu fait par `studio variant` est refusé, avec la commande à lancer.
 
-- Un fichier changé ou effacé par le propriétaire n'est jamais écrit ; il est dans `kept`. Une carte est un tout : un seul fichier de `maps/` changé, et toute la carte reste.
+- Un style n'écrit que ce qu'il change. Un jeu dont les kits sont plus vieux que ceux du studio les garde : ses couleurs changent, pas ses scripts. Un vieux fichier déjà dans un autre style reste, dans `kept` ; `build/studio add JEU --update --write` le met à jour.
+- `studio.made` garde les textes des kits après un style : `studio game` mêle toujours le travail du propriétaire au neuf.
+- Un fichier changé ou effacé par le propriétaire n'est jamais écrit ; il est dans `kept`. Une carte est un tout : un seul fichier de `maps/` changé, et toute la carte reste ; `carte` le dit et nomme le fichier. Si rien d'autre ne change, la réponse est `ok:false`.
 - Avant d'écrire, le programme marche dans la carte redessinée, relue depuis son texte. `map.zones` donne, pour chaque zone, les objets, ceux qu'on touche à pied, l'arrivée, et si la barrière tient. `falls` compte les trous.
 - 1800 blocs au plus. Une fiche pleine a moins de décor.
 - Même fiche, même mot, mêmes octets.
@@ -77,7 +96,10 @@ Chaque place construite contient un `Lighting` avec toutes ses valeurs, un `Sky`
 4. la ligne `theme` de la fiche ;
 5. `jour`, un bel après-midi clair.
 
-Les deux premiers ensemble sont refusés : le script effacerait le choix de l'auteur. Un jeu importé garde son propre `Lighting`.
+Les deux premiers ensemble sont refusés : le script effacerait le choix de l'auteur. Un jeu reçu (`studio import`) garde son propre `Lighting` :
+
+- `--lumiere` le refuse avant d'écrire, et donne la commande `studio change` qui le règle.
+- Un style n'y touche pas ; la réponse le dit dans `light`. `build/studio theme JEU pirate --avec-lumiere` prend aussi la lumière, les matières et les effets du style, et le dit. Les styles suivants les suivent alors, tant que `code/shared/AmbianceSettings.blood` est là.
 
 ```sh
 build/studio theme games/MonJeu --lumiere nuit    # écrit maps/Lumiere.light ; les valeurs ajoutées dessous restent
@@ -103,7 +125,8 @@ Lisible dans les huit : un joueur, un ennemi, une pièce et un bouton, sur les s
 | `shapes.blood` | le décor, boîte par boîte |
 | `ground.blood` `build.blood` `map.blood` | le sol, ce qui est posé dessus, la carte entière |
 | `skin.blood` | la carte d'un combat, d'un tycoon, d'un obby ou d'une course, sans rien déplacer |
-| `reach.blood` | la marche dans la carte, qui ne sait pas comment elle est faite |
+| `solid.blood` | les blocs d'un texte, lus par `scene.Scene.command` : angles, formes et arcs comme dans le jeu |
+| `reach.blood` | la marche dans la carte, qui ne sait pas comment elle est faite ; dans une carte à blocs penchés, elle monte et descend |
 | `mood.blood` | la lumière de la place : ambiances, lecture des quatre sources, `Lighting` écrit |
 | `cli/boards.blood` | `--lumiere`, les planches et la mesure de lisibilité |
 | `screens.blood` `light.blood` | les écrans des kits ; la lumière et les effets |
@@ -124,6 +147,7 @@ Ajouter un mot : une fonction dans `styles.blood`, son décor dans `shapes.blood
 - Une palette est refusée sur une variante : `studio variant` refait ses écrans et la perdrait.
 - `skin.blood` recopie les couleurs de `studio/game/themes.blood`. Changer un thème là-bas demande de les changer ici ; un essai le voit.
 - Essayé dans le simulateur et le dessin de Blood Studio, pas encore dans Roblox.
+- Dans une carte à blocs penchés, sauter par-dessus compte depuis le sol ou la pente où l'on est, pas depuis un objet.
 - La marche ne saute pas sur les objets : avec des bottes qui sautent très haut, un joueur peut passer une barrière. Le serveur refuse alors ses récoltes.
 - La lumière d'une carte `studio world` ou d'un script gagne dès que le script tourne, même sur `maps/Lumiere.light`.
 - Les ambiances sont mesurées avec nos dessins et des personnages faits de blocs, pas dans Roblox.

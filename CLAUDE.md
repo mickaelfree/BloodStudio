@@ -13,6 +13,7 @@ make game-tools
 ## Aller vite sur un jeu
 
 - Nouveau jeu : `build/studio game` montre la fiche, un texte de 40 lignes ; `build/studio game FICHE games/NOM` en fait le jeu entier, joué. Pour le changer : modifier `games/NOM/studio.fiche`, puis `build/studio game games/NOM`. Genres : `simulateur`, `combat`, `tycoon`, `obby`, `course` ; exemples dans `tests/game/*.fiche`.
+- Ce qu'on change à la main dans une carte (objet déplacé, retiré, ajouté, repeint) tient quand la fiche ou le style change ; `build/studio retouches games/NOM` le liste, dit ce qui attend et pourquoi, `rend N` le rend au studio. Une vraie ville depuis la fiche : une ligne `carte ville`. Voir `studio/retouches/README.md`.
 - Changer tout le style d'un jeu : `build/studio theme games/NOM pirate` (sans mot : la liste). La carte seule : `build/studio map games/NOM`.
 - Hésiter entre plusieurs jeux : `build/studio ways FICHE DOSSIER` en fait trois, côte à côte. Prendre une seule pièce : `build/studio ways take JEU`, puis `take JEU PIÈCE AUTRE_JEU`.
 - Un autre jeu sur la même progression : `build/studio variant` montre la fiche ; `build/studio variant games/NOM FICHE games/NOUVEAU`. Une seule pièce : `build/studio variant prendre games/NOM PIECE games/AUTRE`.

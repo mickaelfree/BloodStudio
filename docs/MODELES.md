@@ -2,6 +2,8 @@
 
 Un modèle est un texte, `models/NOM.sculta`. Le studio en fait la forme, la peinture, les contrôles et quatre vues. Ni Blender, ni service payant.
 
+À la main : `studio desk JEU`, Plus, Sculpter un modèle. Les gestes : `studio/model/README.md`.
+
 [Sommaire](../README.md#toutes-les-pages)
 
 ```

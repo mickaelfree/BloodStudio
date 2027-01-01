@@ -10,6 +10,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `sauvegarde` | garde les données de chaque joueur ; contrôle les demandes des clients |
 | `monnaie` | gagner, dépenser, afficher, classer ; `Nombres` écrit 74.6 B dans la langue du joueur ; `Annonces` montre les messages de tous les kits, un à la fois |
 | `direct` | un jeu en ligne : annoncer à tous les serveurs, prévenir et sauver avant une nouvelle version, écarter un tricheur avec une raison et une durée ; seulement les responsables écrits dans `code/server/DirectResponsables.blood` |
+| `console` | essayer vite, sans jouer jusque-là : `argent 5000`, `aller Volcan`, `boss Roi`, `vague 10`, `zone toutes` ; F2, les deux sticks ou trois doigts tenus ; un panneau change les réglages des kits pendant le jeu et les écrit pour `studio change` ; seulement pour les responsables de `code/server/ConsoleResponsables.blood` et dans Roblox Studio, les autres ne reçoivent rien ; `Console.add` ou un module `NOMOrdres` en ajoute ; dans une partie : `console Ana vague 10` |
 | `boutique` | objets contre monnaie, avec effets |
 | `pets` | œufs, animaux qui suivent, gains en plus, et récoltent seuls avec `recolte` ; créatures qui marchent, volent, mangent et dorment, œufs par élément, trois pareilles en font une grande ; d'autres par `studio perso creatures` |
 | `palette` | les huit couleurs du jeu au même endroit pour ses scripts, et des mots toujours lisibles dessus ; `studio theme MonJeu PALETTE` les écrit, avec tous les écrans des kits |
@@ -18,6 +19,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `zones` | des zones à ouvrir dans l'ordre, avec barrière, prix, bouton pour y aller, et la caméra qui montre la nouvelle |
 | `produits` | achats en Robux et passes |
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent ; outils qui frappent autour, en ligne ou chargés, gain partagé, filon rare |
+| `actions` | les gestes du jeu en une ligne : tenir un bouton pour éteindre, réparer ou fouiller ; porter et livrer ; remplir et vider ; nourrir et soigner ; pêcher ; ce qui se propage ou pousse ; dans une fiche, sous une `zone` |
 | `creuser` | une mine qu'on creuse bloc par bloc : un bloc `Mine` de la carte donne le terrain, les minerais changent avec la profondeur, lampe et noir au fond, un bouton remonte, la mine redevient neuve après l'avoir annoncé ; paie avec `monnaie` ou remplit `sac` s'ils sont là |
 | `sac` | un sac à places : la récolte le remplit (`Harvest: true`), on vend au bloc `Marchand`, on achète plus grand ; l'écran montre tout ce qu'on possède et permet de porter, trier, chercher |
 | `ennemis` | des ennemis de blocs qui attendent, poursuivent, trouvent leur chemin (murs, portes, étages, rampes), frappent et rapportent ; avec `mouvements`, poings, pieds et épée blessent et font reculer ; garde et esquive ; un bloc `Ennemi_GENRE` de la carte est la place de l'un d'eux |
@@ -48,7 +50,9 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `menu` | un bouton Menu et une grille de tous les écrans ; un écran y entre tout seul |
 | `ameliorations` | des niveaux à acheter, toujours plus chers : gains, force, vitesse, saut |
 | `rebirth` | recommencer à zéro contre un gain pour toujours, après deux questions |
-| `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre |
+| `quetes` | quêtes du moment, du jour et succès, avec récompense à prendre ; celles de `Given` commencent quand un personnage les donne |
+| `dialogue` | des personnages qui parlent, en bulle ou en bandeau : choix, conditions, cadeaux et quêtes décidés par le serveur ; un bloc `Parler_NOM` ouvre `dialogues/NOM.dialogue`, écrit comme une pièce de théâtre et contrôlé par `studio dialogue` |
+| `comportement` | des personnages qui se conduisent d'après quelques lignes : garder, suivre, fuir, patrouiller, se cacher, appeler, porter, travailler ; un bloc `Conduite_NOM` est la place de l'un d'eux, `Lieu_NOM` un endroit ; `studio comportement JEU PARTIE --at 12.5` dit pourquoi il fait ce qu'il fait |
 | `collection` | l'album de ce que le joueur a trouvé, avec une récompense par palier |
 | `musique` | la musique suit le jeu : calme, ennemi proche, combat, boss, victoire, endroit, nuit ; elle change sur le temps fort avec les morceaux de `studio sons musique`, sinon avec un fondu ; un réglage de volume ; muette et sans écran tant que les numéros sont vides |
 | `attaques` | douze attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine, `studio vfx MonJeu fiche` en fait une nouvelle sans code |
@@ -103,6 +107,37 @@ pub fn main() {
 - `maps/Evenements.scene` est un exemple, à remplacer.
 - `mesures` n'envoie rien depuis Roblox Studio : il écrit dans la sortie ce qui partirait. Retirer de `Steps` les étapes que le jeu n'a pas avant la première publication, puis ne plus changer l'ordre. Un joueur venu avant l'ajout du kit n'est pas compté comme nouveau.
 - Avant de publier, essayer une fois dans Roblox Studio avec l'accès aux DataStore autorisé.
+
+## La place de chaque carte d'exemple
+
+Le sol d'un jeu neuf va de -32 à 32 en X et de -20 à 20 en Z. Chaque carte d'exemple a ses rectangles à elle, « X de..à, Z de..à », chemin compris : aucun n'en touche un autre, et tous les kits tiennent ensemble dans un jeu. Un nouveau kit écrit d'abord sa ligne ici, sur une place libre ; `build/studio proof "kits/samples apart"` refuse un bloc hors de sa place et deux places qui se croisent.
+
+| Kit | Sa place |
+| --- | --- |
+| `actions` | 160..210, 60..110 |
+| `armes` | -22.5..-4.5, 15.5..18.5 |
+| `boss` | -24..-19, 20..114 ; -66..6, 114..166 |
+| `butin` | -27.5..-23.5, 14.5..17.5 |
+| `classement` | -20.5..-8.5, -19.5..-12.5 |
+| `clients` | 26..32, 20..54 ; 27..71, 54..96 |
+| `collection` | -30..-28, 16..18 ; 28..30, 16..18 ; 28..30, -18..-16 |
+| `comportement` | 220..380, -60..60 |
+| `course` | 32..80, -4..4 ; 80..140, -40..40 |
+| `creuser` | -56..-32, -20..-14 ; -56..-50, -28..-20 ; -82..-50, -60..-28 |
+| `donjon` | -30..-25, 20..94 ; -32..-30, 86..94 ; -56..-32, 86..112 |
+| `ennemis` | 32..72, 12..52 |
+| `evenements` | -13..13, 5..7 ; -1..1, -11..-9 |
+| `maison` | -39..-32, 14..20 ; -39..-31, 20..60 ; -123..-32, 44..84 |
+| `manches` | 32..54, -12..-6 ; 46..54, -62..-12 ; 48..92, -102..-62 ; -48..168, -260..-160 |
+| `nuit` | 32..79, 5..11 ; 73..79, 11..54 ; 74..140, 54..120 |
+| `obby` | -98..-32, -12..-6 ; -104..-96, -85..-6 |
+| `recolte` | -17.5..-5, -7..1.5 ; 5..17.5, -7..1.5 ; -8.4..8.4, -17..-13 |
+| `sac` | 9..15, 13..17 |
+| `tir` | -31..-25, -9..-3 ; -245..-126, -13..73 |
+| `tours` | 32..44, -20..-14 ; 36..44, -63..-20 ; -46..46, -122..-62 |
+| `tycoon` | 0..8, 20..48 ; -18..26, 48..92 |
+| `vagues` | -40..-32, -4..4 ; -88..-40, -5..43 |
+| `zones` | -32..32, -48..-20 ; -3..3, -1..5 |
 
 ## Ajouter un kit
 

@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// studio tables: the lists of a game, checked, given to a spreadsheet and taken back.
+namespace tables
+
+priv const USAGE: str = "studio tables JEU                      écrit chaque liste en CSV dans JEU/build/tables ; --point : virgules et points au lieu de ; et ,
+studio tables JEU rend FICHIER… [--write]   montre les cases changées ; --write les écrit, en un seul Annuler (studio undo JEU)
+studio tables JEU check                ce qui ne mène à rien dans les réglages ; code 2 s'il y a une faute sûre
+studio tables JEU measure N            plante N fautes de chaque sorte, une par une, et dit lesquelles sont vues
+"
+
+pub struct Problem { pub why: str }
+
+@derive(std.Json) struct FaultOut { code: str, path: str, line: u64, name: str, message: str, near: str }
+@derive(std.Json) struct Measured { ok: bool, planted: u64, seen: u64, sure: u64, missed: Vec<str> }
+@derive(std.Json) struct Checked { ok: bool, faults: Vec<FaultOut>, look: Vec<FaultOut> }
+@derive(std.Json) struct ListOut { list: str, file: str, rows: u64, columns: u64 }
+@derive(std.Json) struct Gave { ok: bool, lists: Vec<ListOut>, next: str }
+@derive(std.Json) struct Change { name: str, path: str, line: u64, from: str, to: str }
+@derive(std.Json) struct Took { ok: bool, written: bool, changed: u64, changes: Vec<Change>, left: Vec<str>, errors: Vec<str>, faults: Vec<FaultOut>, next: str }
+
+// What `studio query` and `studio change` say.
+struct Answer { revision: str, objects: Vec<(str, str, str)>, more: str }
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+priv fn beside(name: str) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => "." }
+    "${std.path.parent(me) ?? "."}/$name"
+}
+
+priv fn kits_home() -> str needs { std.sys.Fs } {
+    for dir in [beside("kits"), beside("../kits"), "../kits", "../../kits"] { if there("$dir/monnaie/kit.txt") { return dir.clone() } }
+    ""
+}
+
+/// The kits as they are given, and the names of the files of the game.
+pub fn around_of(root: str, home: str) -> Around needs { std.sys.Fs } {
+    let out = Around { given: [], cards: [], files: Set.new<str>(), sealed: false }
+    let mine = std.sys.Fs.read_text("$root/studio.kits") catch { _ => "" }
+    for line in mine.lines() {
+        let name = line.trim().clone()
+        if name.is_empty() || name.starts_with("#") || !there("$home/$name/kit.txt") { continue }
+        out.cards.push((name.clone(), std.sys.Fs.read_text("$home/$name/kit.txt") catch { _ => "" }))
+        for (path, text) in lsp.files_in("$home/$name") { if path.starts_with("code/") { out.given.push(("$name/$path", text.clone())) } }
+    }
+    names(root, 0, mut out)
+    out
+}
+
+priv fn names(dir: str, deep: u64, mut out: Around) needs { std.sys.Fs } {
+    if deep > 6 { return }
+    for e in std.sys.Fs.list(dir) catch { _ => return } {
+        if e.name.starts_with(".") || e.name == "build" { continue }
+        if e.kind is .Dir { names("$dir/${e.name}", deep + 1, mut out) }
+        for end in [".rbxl", ".rbxlx", ".rbxm", ".rbxmx"] { if e.name.ends_with(end) { out.sealed = true } }
+        out.files.insert(e.name[0..e.name.find(".") ?? e.name.len()].clone())
+    }
+}
+
+priv fn open(root: str) -> lsp.Session needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let table = api.table_here() catch { api.Problem { why } => fail Problem { why } }
+    lsp.open(move table, lsp.files_in(root))
+}
+
+pub fn check(root: str) -> Vec<Fault> needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let s = open(root)?
+    judge(mut s, around_of(root, kits_home())) catch { BadCard { line, why } => fail Problem { why: "kit.txt ligne $line : $why" } }
+}
+
+priv fn row(f: Fault) -> FaultOut { FaultOut { code: f.code.clone(), path: f.path.clone(), line: f.line, name: f.name.clone(), message: f.what.clone(), near: f.near.clone() } }
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+
+// ---- To a spreadsheet, and back ----
+
+priv fn give(root: str, sign: u8) -> Gave needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let s = open(root)?
+    let out = Gave { ok: true, lists: [], next: "ouvrir un fichier dans un tableur, puis : studio tables $root rend FICHIER" }
+    std.sys.Fs.make_dir_all("$root/build/tables")?
+    for l in lists_of(mut s) {
+        let file = "$root/build/tables/${l.title().replace(":", ".")}.csv"
+        std.sys.write_text(file, l.csv(sign))?
+        out.lists.push(ListOut { list: l.title(), file, rows: l.rows.len(), columns: l.columns.len() })
+    }
+    out
+}
+
+priv fn ask(words: Vec<str>) -> Answer needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let all: Vec<str> = [beside("studio")]
+    for w in words { all.push(w.clone()) }
+    let cmd = std.sys.argv_command(all)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    let ran = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Problem { why: "studio ${words[0]} n'a pas répondu : make game-tools" } }
+    let text = "${ran.stdout}"
+    let out = Answer { revision: "", objects: [], more: "" }
+    let why = ""
+    try {
+        let v = std.json.Value.parse(text)?
+        if !(v.get("ok")?.as_bool() ?? false) { why = "${v.get("finding")?.as_str() ?? ""} ${v.get("error")?.as_str() ?? ""}" } else {
+            out.revision = v.get("revision")?.as_str() ?? ""
+            if words[0] == "query" {
+                out.more = v.get("more")?.as_str() ?? ""
+                let all = v.get("objects")?
+                for i in 0..all.len() { let o = all.at(i)?; out.objects.push((o.get("id")?.as_str() ?? "", o.get("name")?.as_str() ?? "", o.get("where")?.as_str() ?? "")) }
+            }
+        }
+    } catch { _ => { why = "une réponse qui ne se lit pas" } }
+    if !why.is_empty() { fail Problem { why: "studio ${words[0]} : $why" } }
+    out
+}
+
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+priv fn take(root: str, files: Vec<str>, write: bool, by: str) -> Took needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, Problem } {
+    let s = open(root)?
+    let (lists, out, ops) = (lists_of(mut s), Took { ok: true, written: false, changed: 0, changes: [], left: [], errors: [], faults: [], next: "" }, Vec.new<str>())
+    let wanted = Vec.new<(str, str)>()
+    for file in files {
+        let data = std.sys.Fs.read_regular_bounded(file, 16_777_216)?
+        let b = back(lists, read_grid(text_of(data.view_of().to_vec())))
+        for w in b.bad { out.errors.push("$file, $w") }
+        for w in b.left { out.left.push(w.clone()) }
+        for (c, new) in b.set {
+            out.changes.push(Change { name: c.name(), path: b.path.clone(), line: c.line, from: c.text.clone(), to: new.clone() })
+            wanted.push(("${b.path} ${c.name()}", new.clone()))
+        }
+        for (name, text, kind) in b.add {
+            out.changes.push(Change { name: name.clone(), path: b.path.clone(), line: 0, from: "", to: text.clone() })
+            ops.push("add ${b.path} Setting ${quoted(name)} ${match kind { .Num => "number", .Bool => "flag", _ => "text" }} ${quoted(text)}")
+        }
+    }
+    out.changed = out.changes.len()
+    if !out.errors.is_empty() { out.ok = false; out.next = "corriger ces cases : rien n'a été écrit"; return out }
+    if out.changes.is_empty() { out.next = "rien n'a changé"; return out }
+    // The identity of each value, at one revision.
+    let (ids, after, at) = (Map.new<str, str>(), "", "")
+    loop {
+        let words = ["query", root.clone(), "--class", "Setting", "--limit", "1000"].to_vec()
+        if !after.is_empty() { words.push("--after"); words.push(after) }
+        let a = ask(words)?
+        if !at.is_empty() && a.revision != at { fail Problem { why: "le jeu a changé pendant la lecture : recommencer" } }
+        at = a.revision.clone()
+        for (id, name, place) in a.objects { ids.insert("${place[0..place.find(":") ?? place.len()]} $name", id.clone()) }
+        if a.more.is_empty() { break }
+        after = a.more.clone()
+    }
+    let sets = Vec.new<str>()
+    for (name, new) in wanted {
+        let .Some(id) = ids.lookup(name) else { fail Problem { why: "$name n'a pas d'identité : studio query $root --class Setting" } }
+        sets.push("set $id Value ${quoted(new)}")
+    }
+    for o in ops { sets.push(o.clone()) }
+    std.sys.Fs.make_dir_all("$root/build/tables")?
+    let list = "$root/build/tables/rendu.txt"
+    std.sys.write_text(list, "${std.text.join(sets, "\n")}\n")?
+    let words = ["change", root.clone(), "--at", at, "--from", list.clone()].to_vec()
+    if write { words.push("--write") }
+    if !by.is_empty() { words.push("--by"); words.push(by.clone()) }
+    defer { std.sys.Fs.remove(list) catch { std.sys.IoError { .. } => {} } }
+    let _ = ask(words)?
+    out.written = write
+    out.next = if write { "studio undo $root rend tout d'un coup" } else { "ajouter --write pour écrire ces cases" }
+    if write { out.faults = [row(f) for f in check(root)? if f.sure] }
+    out
+}
+
+priv fn run(given: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, Problem } {
+    let all = if !given.is_empty() && given[0] == "tables" { given[1..given.len()].to_vec() } else { given.clone() }
+    let (words, by, i) = (Vec.new<str>(), "", 0u64)
+    while i < all.len() {
+        if all[i] == "--by" { if i + 1 < all.len() { by = all[i + 1].clone() }; i += 2; continue }
+        if !all[i].starts_with("--") { words.push(all[i].clone()) } else if !(all[i] is "--write" | "--point" | "--help" | "--json") { fail Problem { why: "${all[i]} n'est pas une option : --write, --by NOM, --point" } }
+        i += 1
+    }
+    if words.is_empty() { std.sys.Stdio.write_out(USAGE)?; return if all.contains("--help") { 0 } else { 2 } }
+    let root = words[0].clone()
+    while root.len() > 1 && root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    if !std.sys.Fs.exists(root)? { fail Problem { why: "$root n'existe pas" } }
+    // For `studio game`: the file is the first word. The lines of the fiche, or `! why`.
+    if words.len() > 1 && words[1] == "articles" {
+        let data = std.sys.Fs.read_regular_bounded(root, 16_777_216)?
+        let (lines, bad) = article_lines(read_grid(text_of(data.view_of().to_vec())))
+        for w in if bad.is_empty() { lines } else { ["! $b" for b in bad] } { print(w)? }
+        return if bad.is_empty() { 0 } else { 2 }
+    }
+    match if words.len() > 1 { words[1] } else { "" } {
+        "" => print(std.json.encode(give(root, if all.contains("--point") { 44 } else { 59 })?))?
+        "rend" => {
+            if words.len() < 3 { fail Problem { why: "rend : il manque le fichier CSV" } }
+            let out = take(root, words[2..words.len()].to_vec(), all.contains("--write"), by)?
+            print(std.json.encode(out))?
+            return if out.ok { 0 } else { 2 }
+        }
+        "check" => {
+            let found = check(root)?
+            let sure = [row(f) for f in found if f.sure]
+            let ok = sure.is_empty()
+            print(std.json.encode(Checked { ok, faults: sure, look: [row(f) for f in found if !f.sure] }))?
+            return if ok { 0 } else { 2 }
+        }
+        // For `studio check`: three cells stop, four are to be looked at.
+        "lines" => {
+            let found = check(root)?
+            for f in found { print("${f.path}\t${f.line}\t${f.name} : ${f.what.replace("\t", " ").replace("\n", " ")}${if f.sure { "" } else { "\t?" }}")? }
+            return if [1u64 for f in found if f.sure].is_empty() { 0 } else { 2 }
+        }
+        "measure" => {
+            let many = if words.len() > 2 { std.num.parse_u64(words[2]) catch { _ => fail Problem { why: "measure : un nombre de fautes" } } } else { 1 }
+            let s = open(root)?
+            let all = plant(mut s, around_of(root, kits_home()), many) catch { BadCard { line, why } => fail Problem { why: "kit.txt ligne $line : $why" } }
+            let missed = ["${p.kind} ${p.path}:${p.line} ${p.from} -> ${p.to}" for p in all if !p.seen]
+            print(std.json.encode(Measured { ok: missed.is_empty(), planted: all.len(), seen: all.len() - missed.len(), sure: [1u64 for p in all if p.surely].len(), missed }))?
+        }
+        _ => fail Problem { why: "rend, check ou measure, pas ${words[1]}" }
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let code: u8 = 0
+    let why = try { code = run(std.os.args())?; "" } catch {
+        Problem { why } => { code = 2; why },
+        std.sys.IoError { path, kind } => { code = 1; "$path : $kind" },
+    }
+    if !why.is_empty() { std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(why)}}\n") catch { std.sys.IoError { .. } => { code = 1 } } }
+    code
+}

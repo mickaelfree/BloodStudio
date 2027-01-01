@@ -1,0 +1,1001 @@
+//! luau
+// Kit actions: what players do with their hands. Put out, repair, search; take, carry,
+// bring; fill and empty; feed and care; things that spread or grow. The lines are in
+// ActionsSettings. The client only presses a button: the server counts the seconds,
+// looks where the player stands and what they hold, and pays.
+//
+//   let Actions = require(game.GetService("ServerScriptService").Actions)
+//   Actions.on_done({ player, verb, thing => … })       an action is finished, for each who helped
+//   Actions.on_deliver({ player, thing, place => … })   something was brought
+//   Actions.on_take({ player, thing => … })             something or a tool was taken
+//   Actions.on_clear({ thing => … })                    the last one of this name is done
+//   Actions.add_rule({ player, verb, object => return true })    a gesture needs every rule
+//   Actions.count(player, "Douse")      how many times in this visit; also for a thing brought
+//   Actions.left("Fire")                how many are to be done now
+//   Actions.again("Fire")               those that are away come back now
+//   Actions.give(player, "Hose")        gives a tool; Actions.holds(player, "Hose")
+//   Actions.drop(player)                what is carried goes back to its place
+//
+// The things take the names Fire1, Fire2… in the order of the map. What becomes a Flower looks
+// like the first Flower of the map, else like models/Flower, or like a block Modele_Flower of
+// the map, which is not shown.
+namespace actions
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.ActionsSettings)
+    let Texte = require(ReplicatedStorage.ActionsTexte)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+
+    let Actions = Table {}
+    let (rules, done_list, deliver_list, take_list, clear_list) = (Table {}, Table {}, Table {}, Table {}, Table {})
+    let random = Random.new()
+    // Name → what the lines say of it.
+    let (acts, carries, spreads, changes, fills) = (Table {}, Table {}, Table {}, Table {}, Table {})
+    // Name of a thing → true. Name → the block it is copied from.
+    let (kinds, looks) = (Table {}, Table {})
+    // Every place where a thing stands, and object → its place.
+    let (spots, by_object) = (Table {}, Table {})
+    // Name → its blocks on the map, for the places and for the tools.
+    let (places, racks) = (Table {}, Table {})
+    // Name → the number of the last one.
+    let numbers = Table {}
+    // Player → what goes on.
+    let (jobs, hands, tools, levels, baits, counts) = (Table {}, Table {}, Table {}, Table {}, Table {}, Table {})
+    // A network that is a little late does not lose the gesture.
+    let slack = 0.35
+
+    fn setting(name, low, high, usual) {
+        let value = Settings[name]
+        if typeof(value) == "number" && value >= low && value <= high { return value }
+        warn("ActionsSettings: ${name} must be a number from ${low} to ${high}; ${usual} is used")
+        return usual
+    }
+    let reach = setting("Reach", 1, 100, 8)
+    let jet_reach = setting("JetReach", 1, 200, 26)
+    let fastest = setting("Fastest", 16, 10000, 120)
+    let window = setting("Moment", 0.3, 10, 1.2)
+
+    fn shown(id, name) {
+        let names = Settings.Names
+        return (typeof(names) == "table" && names[id]) || name || string.gsub(id, "_", " ")
+    }
+
+    let show = Instance.new("RemoteEvent")
+    show.Name = "ActionsShow"
+    show.Parent = ReplicatedStorage
+    // A player puts down what they carry: the only message a client sends.
+    let ask = Instance.new("RemoteEvent")
+    ask.Name = "ActionsPose"
+    ask.Parent = ReplicatedStorage
+    // What is not on the map now waits here.
+    let away = Instance.new("Folder")
+    away.Name = "ActionsLoin"
+    away.Parent = ReplicatedStorage
+
+    // The lines.
+
+    let read = Texte.read(Settings.Lines)
+    for (_, words) in read.Mistakes { warn("ActionsSettings, ${words}") }
+    for (_, act) in read.Actions {
+        if act.Money && !Monnaie.known(act.Money) {
+            warn("ActionsSettings: « ${act.Said} » gives ${act.Money}, which is not in MonnaieSettings; the first money is given")
+            act.Money = ()
+        }
+        act.Hold = if act.Moment { 0 } else { act.Hold || 1 }
+        act.Far = act.Reach || (if act.Jet { jet_reach } else { reach })
+        act.Back = act.Back || (if act.Becomes { () } else { 30 })
+        acts[act.On] = acts[act.On] || Table {}
+        table.insert(acts[act.On], act)
+        kinds[act.On] = true
+        if act.Becomes { kinds[act.Becomes] = true }
+    }
+    for (_, line) in read.Carries {
+        if line.Money && !Monnaie.known(line.Money) {
+            warn("ActionsSettings: « ${line.Said} » gives ${line.Money}, which is not in MonnaieSettings; the first money is given")
+            line.Money = ()
+        }
+        carries[line.Id] = carries[line.Id] || Table {}
+        table.insert(carries[line.Id], line)
+        kinds[line.Id] = true
+    }
+    for (_, line) in read.Spreads { spreads[line.Id] = line; kinds[line.Id] = true }
+    for (_, line) in read.Changes { changes[line.Id] = line; kinds[line.Id] = true; kinds[line.Into] = true }
+    for (_, line) in read.Fills { fills[line.Id] = line; line.Places = line.Places || 5; line.Hold = line.Hold || 1 }
+
+    // Places and distances.
+
+    fn box(object) {
+        if object.IsA("Model") { return object.GetBoundingBox() }
+        return (object.CFrame, object.Size)
+    }
+
+    // From this place to the nearest side of the object.
+    fn distance(place, object) {
+        let (at, size) = box(object)
+        let near = at.PointToObjectSpace(place)
+        return Vector3.new(math.max(math.abs(near.X) - size.X / 2, 0), math.max(math.abs(near.Y) - size.Y / 2, 0), math.max(math.abs(near.Z) - size.Z / 2, 0)).Magnitude
+    }
+
+    fn alive(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        if !human || human.Health <= 0 { return () }
+        return player.Character.FindFirstChild("HumanoidRootPart")
+    }
+
+    fn close_to(list, place, far) {
+        for (_, object) in list || Table {} { if object.Parent && distance(place, object) <= far { return object } }
+        return ()
+    }
+
+    fn say(player, key, id) {
+        show.FireClient(player, "say", key, id && shown(id))
+    }
+
+    fn around(place, kind, a, b) {
+        for (_, player) in Players.GetPlayers() {
+            if player.DistanceFromCharacter(place) < 150 { show.FireClient(player, kind, place, a, b) }
+        }
+    }
+
+    // Each listener alone: a mistake in one stops nothing.
+    fn tell(list, a, b, c) {
+        for (_, f) in list { task.spawn(f, a, b, c) }
+    }
+
+    // Fait_Douse, and Fait_Douse_Fire: the same gesture, by what it was done to.
+    fn counted(player, id, whole) {
+        let mine = counts[player]
+        if !mine { return }
+        for (_, one) in [id, whole] {
+            mine[one] = (mine[one] || 0) + 1
+            player.SetAttribute("Fait_${one}", mine[one])
+        }
+    }
+
+    // True for who may be paid: the save is there.
+    fn ready(player) {
+        return counts[player] != () && Sauvegarde.get(player, "Money") != ()
+    }
+
+    fn pay(player, place, gain, money) {
+        if !gain || gain < 1 { return }
+        let before = Monnaie.amount(player, money)
+        if !Monnaie.earn(player, gain, money) { return }
+        let gained = Monnaie.amount(player, money) - before
+        if gained > 0 { show.FireClient(player, "gain", place, gained, money) }
+    }
+
+    // In the hand, or in front of the body: a copy, which weighs nothing and touches nothing.
+
+    fn body_part(character, names) {
+        for (_, name) in names {
+            let part = character.FindFirstChild(name)
+            if part { return part }
+        }
+        return ()
+    }
+
+    fn clean(copy) {
+        for (_, item) in copy.GetDescendants() {
+            if item.IsA("ProximityPrompt") || item.IsA("BillboardGui") || item.IsA("LuaSourceContainer") || item.IsA("ClickDetector") { item.Destroy() }
+        }
+        for (_, tag) in copy.GetTags() { copy.RemoveTag(tag) }
+        return copy
+    }
+
+    fn attach(player, name, source, most, part_names, offset) {
+        let character = player.Character
+        if !character { return }
+        let old = character.FindFirstChild(name)
+        if old { old.Destroy() }
+        if !source { return }
+        let hold = body_part(character, part_names)
+        if !hold { return }
+        let copy = clean(source.Clone())
+        let whole = copy
+        if !copy.IsA("Model") {
+            whole = Instance.new("Model")
+            // Not under its own name: a script that looks for the thing finds the thing.
+            copy.Name = "Corps"
+            copy.Parent = whole
+            whole.PrimaryPart = copy
+        }
+        whole.Name = name
+        let (_, size) = whole.GetBoundingBox()
+        let big = math.max(size.X, size.Y, size.Z)
+        if big > most {
+            whole.ScaleTo(whole.GetScale() * most / big)
+            (_, size) = whole.GetBoundingBox()
+        }
+        for (_, part) in whole.GetDescendants() {
+            if !part.IsA("BasePart") { continue }
+            part.CanCollide = false
+            part.CanTouch = false
+            part.CanQuery = false
+            part.Massless = true
+        }
+        // Its middle goes where the hand is, whatever its pivot.
+        let (middle, _) = whole.GetBoundingBox()
+        whole.PivotTo(hold.CFrame * offset(size) * middle.Inverse() * whole.GetPivot())
+        for (_, part) in whole.GetDescendants() {
+            if !part.IsA("BasePart") { continue }
+            let weld = Instance.new("WeldConstraint")
+            weld.Part0 = hold
+            weld.Part1 = part
+            weld.Parent = part
+            part.Anchored = false
+        }
+        whole.Parent = character
+    }
+
+    fn plain_tool(id) {
+        let part = Instance.new("Part")
+        part.Size = Vector3.new(0.5, 0.5, 2.2)
+        part.Color = Color3.fromRGB(242, 73, 94)
+        part.Material = Enum.Material.SmoothPlastic
+        part.Anchored = true
+        part.Name = id
+        return part
+    }
+
+    fn show_tool(player, id) {
+        player.SetAttribute("ActionsOutil", id)
+        let fill = id && fills[id]
+        let left = fill && ((levels[player] && levels[player][id]) || fill.Places)
+        player.SetAttribute("ActionsNiveau", left)
+        player.SetAttribute("ActionsPlaces", fill && fill.Places)
+        if id {
+            let source = (racks[id] && racks[id][1]) || plain_tool(id)
+            attach(player, "ActionsOutil", source, 2.4, ["RightHand", "Right Arm"], { size => return CFrame.new(0, -0.9, -0.5) })
+        } else { attach(player, "ActionsOutil") }
+    }
+
+    // Tools.
+
+    fn Actions.holds(player, id) {
+        if tools[player] && tools[player][id] { return true }
+        let shop = script.Parent.FindFirstChild("Boutique")
+        if shop {
+            let Boutique = require(shop)
+            if Boutique.known(id) { return Boutique.count(player, id) > 0 }
+        }
+        // Nothing on the map gives it: everyone has it.
+        return !racks[id]
+    }
+
+    fn level(player, id) {
+        let fill = fills[id]
+        if !fill { return math.huge }
+        let mine = levels[player]
+        return (mine && mine[id]) || fill.Places
+    }
+
+    fn set_level(player, id, value) {
+        if !fills[id] || !levels[player] { return }
+        levels[player][id] = math.clamp(value, 0, fills[id].Places)
+        if player.GetAttribute("ActionsOutil") == id { player.SetAttribute("ActionsNiveau", levels[player][id]) }
+    }
+
+    fn Actions.give(player, id) {
+        if !tools[player] || tools[player][id] { return false }
+        tools[player][id] = true
+        show_tool(player, id)
+        say(player, "Got", id)
+        tell(take_list, player, id)
+        return true
+    }
+
+    // The things.
+
+    // The best part of a thing for its buttons.
+    fn heart(object) {
+        if object.IsA("BasePart") { return object }
+        if object.PrimaryPart { return object.PrimaryPart }
+        let best = ()
+        for (_, part) in object.GetDescendants() {
+            if part.IsA("BasePart") && (!best || part.Size.Magnitude > best.Size.Magnitude) { best = part }
+        }
+        return best
+    }
+
+    let keys = [[Enum.KeyCode.E, Enum.KeyCode.ButtonX], [Enum.KeyCode.G, Enum.KeyCode.ButtonY], [Enum.KeyCode.Period, Enum.KeyCode.DPadUp]]
+
+    fn button(object, rank, words, about, hold, far) {
+        let key = keys[math.min(rank, 3)]
+        let prompt = Instance.new("ProximityPrompt")
+        prompt.Name = "ActionsPrompt"
+        prompt.ActionText = words
+        prompt.ObjectText = about
+        prompt.KeyboardKeyCode = key[1]
+        prompt.GamepadKeyCode = key[2]
+        prompt.HoldDuration = hold
+        // From the middle of the thing: the server measures from its side.
+        let (_, size) = box(object)
+        prompt.MaxActivationDistance = far + math.min(size.X, size.Z) / 2
+        prompt.RequiresLineOfSight = false
+        prompt.UIOffset = Vector2.new(0, (rank - 1) * 78)
+        prompt.Parent = heart(object)
+        return prompt
+    }
+
+    fn up(spot) {
+        return !spot.Gone && spot.Up && spot.Object.IsDescendantOf(workspace)
+    }
+
+    fn refresh(spot) {
+        for (_, prompt) in spot.Buttons[spot.Kind] || Table {} { prompt.Enabled = spot.Up && !spot.Rest }
+        spot.Object.SetAttribute("ActionsFait", if spot.Rest { true } else { () })
+    }
+
+    // The gauge of a thing: the screens make it move by themselves between two changes.
+    fn gauge(spot, work, act, hands_on) {
+        let object = spot.Object
+        if !work || work.Done <= 0 && hands_on == 0 {
+            object.SetAttribute("ActionsJauge", ())
+            return
+        }
+        object.SetAttribute("ActionsVitesse", hands_on / math.max(act.Hold, 0.05))
+        object.SetAttribute("ActionsDepuis", workspace.GetServerTimeNow())
+        object.SetAttribute("ActionsJauge", work.Done / math.max(act.Hold, 0.05))
+    }
+
+    fn hands_on(spot, act) {
+        let count = 0
+        for (_, job) in jobs { if job.Spot == spot && job.Act == act { count += 1 } }
+        return count
+    }
+
+    fn stop(player) {
+        let job = jobs[player]
+        if !job { return }
+        jobs[player] = ()
+        player.SetAttribute("ActionsGeste", ())
+        player.SetAttribute("ActionsCible", ())
+        if !job.Spot || job.Spot.Gone { return }
+        let work = job.Spot.Work[job.Act]
+        if work {
+            work.Left = os.clock()
+            gauge(job.Spot, work, job.Act, hands_on(job.Spot, job.Act))
+            // Left alone for three seconds: it starts again from nothing.
+            task.delay(3, { =>
+                if job.Spot.Gone || job.Spot.Work[job.Act] != work || hands_on(job.Spot, job.Act) > 0 || os.clock() - work.Left < 2.9 { return }
+                job.Spot.Work[job.Act] = ()
+                gauge(job.Spot)
+            })
+        }
+    }
+
+    fn stop_all(spot) {
+        for (player, job) in table.clone(jobs) { if job.Spot == spot { stop(player) } }
+        spot.Work = Table {}
+        for (player, bait) in table.clone(baits) { if bait.Spot == spot { baits[player] = () } }
+        if !spot.Gone { spot.Object.SetAttribute("ActionsJauge", ()) }
+    }
+
+    fn forget(spot) {
+        if spot.Gone { return }
+        stop_all(spot)
+        spot.Gone = true
+        spot.Up = false
+        for (object, one) in table.clone(by_object) { if one == spot { by_object[object] = () } }
+        let at = table.find(spots, spot)
+        if at { table.remove(spots, at) }
+        for (player, hand) in table.clone(hands) {
+            if hand.Spot == spot {
+                hands[player] = ()
+                attach(player, "ActionsPorte")
+                player.SetAttribute("ActionsPorte", ())
+            }
+        }
+    }
+
+    // Functions that need each other.
+    let (press, pick) = ((), ())
+
+    fn name_it(object, kind) {
+        numbers[kind] = (numbers[kind] || 0) + 1
+        object.Name = "${kind}${numbers[kind]}"
+    }
+
+    // This object is now one look of this place: its buttons are made once.
+    fn adopt(spot, object, kind) {
+        by_object[object] = spot
+        spot.Looks[kind] = object
+        object.SetAttribute("ActionsGenre", kind)
+        object.SetAttribute("ActionsNom", shown(kind))
+        let buttons = Table {}
+        if carries[kind] {
+            let prompt = button(object, 1, Settings.Take, shown(kind), 0, reach)
+            prompt.Triggered.Connect({ player => pick(player, spot) })
+            table.insert(buttons, prompt)
+        }
+        for (_, act) in acts[kind] || Table {} {
+            let prompt = button(object, luau.len(buttons) + 1, shown(act.Id, act.Name), shown(kind), act.Hold, act.Far)
+            prompt.PromptButtonHoldBegan.Connect({ player => if act.Hold > 0 { press(player, spot, act, "down") } })
+            prompt.PromptButtonHoldEnded.Connect({ player => if act.Hold > 0 { press(player, spot, act, "up") } })
+            prompt.Triggered.Connect({ player => press(player, spot, act, if act.Hold > 0 { "up?" } else { "once" }) })
+            table.insert(buttons, prompt)
+        }
+        spot.Buttons[kind] = buttons
+        for (_, act) in acts[kind] || Table {} {
+            // At the start, a need is half empty: there is something to do at once.
+            if act.Need {
+                spot.Fed[act] = os.clock() - act.Need * 0.5
+                object.SetAttribute("ActionsBesoin", workspace.GetServerTimeNow() + act.Need * 0.5)
+                object.SetAttribute("ActionsDuree", act.Need)
+            }
+        }
+        // A script of the game may destroy it: nothing waits for it any more.
+        object.Destroying.Connect({ => forget(spot) })
+    }
+
+    fn new_spot(object, kind, extra) {
+        let spot = Table {
+            Kind: kind, First: kind, Object: object, Parent: object.Parent, At: object.GetPivot(), Up: true, Extra: extra,
+            Looks: Table {}, Buttons: Table {}, Work: Table {}, Fed: Table {}, Since: os.clock(),
+        }
+        table.insert(spots, spot)
+        adopt(spot, object, kind)
+        object.AddTag("ActionsChose")
+        return spot
+    }
+
+    fn standing(kind) {
+        let count = 0
+        for (_, spot) in spots { if spot.Kind == kind && spot.Up && !spot.Rest { count += 1 } }
+        return count
+    }
+
+    // The same place, with another look: a seed is now a flower.
+    fn become(spot, kind) {
+        let next_one = spot.Looks[kind]
+        let old = spot.Object
+        if old && spot.Kind == kind && spot.Up { return }
+        if !next_one {
+            if !looks[kind] { return }
+            next_one = clean(looks[kind].Clone())
+            name_it(next_one, kind)
+            let (at, size) = box(old)
+            let base = at.Position - Vector3.new(0, size.Y / 2, 0)
+            let (mine, my_size) = box(next_one)
+            next_one.PivotTo(next_one.GetPivot() + (base + Vector3.new(0, my_size.Y / 2, 0) - mine.Position))
+            next_one.Parent = away
+            adopt(spot, next_one, kind)
+            next_one.AddTag("ActionsChose")
+        }
+        stop_all(spot)
+        if old != next_one { old.Parent = away }
+        spot.Object = next_one
+        spot.Kind = kind
+        spot.Up = true
+        spot.Rest = ()
+        spot.Since = os.clock()
+        next_one.Parent = spot.Parent
+        refresh(spot)
+    }
+
+    // Back as on the first day.
+    fn renew(spot) {
+        if spot.Gone { return }
+        spot.Turn = (spot.Turn || 0) + 1
+        become(spot, spot.First)
+        spot.Up = true
+        spot.Rest = ()
+        spot.Since = os.clock()
+        spot.Object.Parent = spot.Parent
+        refresh(spot)
+    }
+
+    fn later(spot, seconds) {
+        spot.Turn = (spot.Turn || 0) + 1
+        let turn = spot.Turn
+        task.delay(seconds, { => if !spot.Gone && spot.Turn == turn { renew(spot) } })
+    }
+
+    fn leave_map(spot, seconds) {
+        spot.Up = false
+        stop_all(spot)
+        if spot.Extra {
+            let object = spot.Object
+            forget(spot)
+            for (_, look) in spot.Looks { if look != object { look.Destroy() } }
+            object.Destroy()
+            return
+        }
+        spot.Object.Parent = away
+        if seconds { later(spot, seconds) }
+    }
+
+    fn cleared(kind) {
+        if standing(kind) > 0 { return }
+        tell(clear_list, kind)
+        // One chest alone is not a victory.
+        if numbers[kind] > 1 { show.FireAllClients("say", "Clear", shown(kind)) }
+    }
+
+    // Is this gesture possible now? Nil, or the word that says why not and its name.
+    fn refusal(player, spot, act, root) {
+        if !up(spot) || spot.Rest { return "" }
+        if distance(root.Position, spot.Object) > act.Far + 2 { return "" }
+        for (_, rule) in rules { if !rule(player, act.Id, spot.Object) { return "" } }
+        if act.Tool && !Actions.holds(player, act.Tool) { return ("NeedTool", act.Tool) }
+        if act.Tool && level(player, act.Tool) < (act.Use || 1) { return ("Empty", fills[act.Tool].At) }
+        if act.With && !(hands[player] && hands[player].Spot.Kind == act.With) { return ("NeedThing", act.With) }
+        // Above three quarters, it needs nothing.
+        if act.Need && os.clock() - spot.Fed[act] < act.Need * 0.25 { return "NotYet" }
+        return ()
+    }
+
+    fn empty_hands(player) {
+        let hand = hands[player]
+        if !hand { return () }
+        hands[player] = ()
+        attach(player, "ActionsPorte")
+        player.SetAttribute("ActionsPorte", ())
+        player.SetAttribute("ActionsVers", ())
+        player.SetAttribute("ActionsFin", ())
+        return hand
+    }
+
+    fn use_up(player, act) {
+        if act.Tool { set_level(player, act.Tool, level(player, act.Tool) - (act.Use || 1)) }
+        if act.With && hands[player] && hands[player].Spot.Kind == act.With {
+            let hand = empty_hands(player)
+            leave_map(hand.Spot, hand.Back)
+        }
+    }
+
+    // Done: paid to those who helped for at least half of an even part.
+    fn finish(spot, act) {
+        let work = spot.Work[act]
+        let (object, kind) = (spot.Object, spot.Kind)
+        let (at, _) = box(object)
+        let (total, many, here) = (0, 0, Table {})
+        for (_, time) in work.Who { total += time; many += 1 }
+        for (id, time) in work.Who {
+            let player = Players.GetPlayerByUserId(id)
+            if player && ready(player) && time >= total / (2 * many) { table.insert(here, player) }
+        }
+        // Always in the same order.
+        table.sort(here, { a, b => return a.UserId < b.UserId })
+        // Who still works on it gives what it takes; with a thing of the hands, one is enough.
+        let given = false
+        for (player, job) in table.clone(jobs) {
+            if job.Spot != spot || job.Act != act || (act.With && given) { continue }
+            use_up(player, act)
+            given = true
+        }
+        stop_all(spot)
+        around(at.Position, "done", act.Id, kind)
+        if act.Need {
+            spot.Fed[act] = os.clock()
+            object.SetAttribute("ActionsBesoin", workspace.GetServerTimeNow() + act.Need)
+        } else if act.Becomes {
+            become(spot, act.Becomes)
+            if act.Back { later(spot, act.Back) }
+        } else if act.Stays {
+            spot.Rest = true
+            refresh(spot)
+            later(spot, act.Back)
+        } else { leave_map(spot, act.Back) }
+        for (place, player) in here {
+            let gain = act.Gain
+            if gain && act.Share {
+                let part = math.floor(gain / luau.len(here))
+                gain = part + (if place <= gain - part * luau.len(here) { 1 } else { 0 })
+            }
+            counted(player, act.Id, "${act.Id}_${kind}")
+            pay(player, at.Position, gain, act.Money)
+            tell(done_list, player, act.Id, kind)
+        }
+        if !act.Need && !act.Becomes { cleared(kind) }
+    }
+
+    // Time since the last look goes to the gauge.
+    fn work_on(player, job, now) {
+        let work = job.Spot.Work[job.Act]
+        let more = now - job.Last
+        job.Last = now
+        work.Done += more
+        work.Who[player.UserId] = (work.Who[player.UserId] || 0) + more
+        return work.Done
+    }
+
+    // Wait for the sign, then press at once.
+    fn moment(player, spot, act) {
+        let bait = baits[player]
+        let now = os.clock()
+        if bait {
+            baits[player] = ()
+            show.FireClient(player, "bait")
+            if bait.Spot != spot || bait.Act != act { return }
+            if now < bait.Bite { return say(player, "TooSoon") }
+            if now > bait.Bite + window + slack { return say(player, "TooLate") }
+            use_up(player, act)
+            let (at, _) = box(spot.Object)
+            around(at.Position, "done", act.Id, spot.Kind)
+            counted(player, act.Id, "${act.Id}_${spot.Kind}")
+            pay(player, at.Position, act.Gain, act.Money)
+            tell(done_list, player, act.Id, spot.Kind)
+            return
+        }
+        bait = Table { Spot: spot, Act: act, Bite: now + random.NextNumber(1.5, 4) }
+        baits[player] = bait
+        if act.Tool { show_tool(player, act.Tool) }
+        show.FireClient(player, "bait", spot.Object, false)
+        // The client hears of it only then: a modified one cannot know the hour before.
+        task.delay(bait.Bite - now, { => if baits[player] == bait { show.FireClient(player, "bait", spot.Object, true) } })
+        task.delay(bait.Bite - now + window + slack, { =>
+            if baits[player] != bait { return }
+            baits[player] = ()
+            show.FireClient(player, "bait")
+            say(player, "TooLate")
+        })
+    }
+
+    press = { player, spot, act, how =>
+        if spot.Gone || !ready(player) { return }
+        let now = os.clock()
+        let job = jobs[player]
+        if how == "up" || how == "up?" {
+            if !job || job.Spot != spot || job.Act != act { return }
+            if work_on(player, job, now) >= act.Hold - slack { finish(spot, act) } else if how == "up" { stop(player) }
+            return
+        }
+        if !Demandes.allow(player, "Actions", 8) { return }
+        stop(player)
+        let root = alive(player)
+        if !root { return }
+        let (why, name) = refusal(player, spot, act, root)
+        if why {
+            // The second press of a game of moment is always heard.
+            if why != "" { say(player, why, name) }
+            return
+        }
+        if act.Moment { return moment(player, spot, act) }
+        let work = spot.Work[act]
+        if !work { work = Table { Done: 0, Who: Table {} } }
+        spot.Work[act] = work
+        jobs[player] = Table { Spot: spot, Act: act, Last: now }
+        if act.Tool && player.GetAttribute("ActionsOutil") != act.Tool { show_tool(player, act.Tool) }
+        player.SetAttribute("ActionsGeste", if act.Jet { "jet" } else { "main" })
+        player.SetAttribute("ActionsCible", spot.Object.Name)
+        if act.Hold <= 0 {
+            work.Who[player.UserId] = 1
+            return finish(spot, act)
+        }
+        gauge(spot, work, act, hands_on(spot, act))
+    }
+
+    // Take, carry, bring.
+
+    pick = { player, spot =>
+        if spot.Gone || !ready(player) || !Demandes.allow(player, "Actions", 8) { return }
+        let root = alive(player)
+        if !root || !up(spot) || distance(root.Position, spot.Object) > reach + 2 { return }
+        for (_, rule) in rules { if !rule(player, "porter", spot.Object) { return } }
+        if hands[player] { return say(player, "HandsFull") }
+        stop(player)
+        stop_all(spot)
+        let (to, time, back) = (Table {}, (), 20)
+        for (_, line) in carries[spot.Kind] {
+            for (_, place) in line.To || Table {} { table.insert(to, place) }
+            time = time || line.Time
+            back = line.Back || back
+        }
+        let now = workspace.GetServerTimeNow()
+        hands[player] = Table { Spot: spot, From: root.Position, At: os.clock(), Until: time && os.clock() + time, Back: back }
+        spot.Up = false
+        spot.Turn = (spot.Turn || 0) + 1
+        spot.Object.Parent = away
+        player.SetAttribute("ActionsPorte", spot.Kind)
+        player.SetAttribute("ActionsVers", table.concat(to, ","))
+        player.SetAttribute("ActionsFin", time && now + time)
+        attach(player, "ActionsPorte", spot.Object, 3.6, ["HumanoidRootPart"], { size => return CFrame.new(0, 0.4, -(size.Z / 2 + 1)) })
+        tell(take_list, player, spot.Kind)
+    }
+
+    // Back at its place, for the next one who wants it.
+    fn Actions.drop(player) {
+        let hand = empty_hands(player)
+        if !hand { return false }
+        if hand.Spot.Extra { leave_map(hand.Spot) } else { renew(hand.Spot) }
+        return true
+    }
+
+    ask.OnServerEvent.Connect({ player => if Demandes.allow(player, "ActionsPose", 4) { Actions.drop(player) } })
+
+    fn bring(player, hand, line, place, root) {
+        let kind = hand.Spot.Kind
+        empty_hands(player)
+        let (at, _) = box(place)
+        around(at.Position, "done", "porter", kind)
+        leave_map(hand.Spot, line.Back || hand.Back)
+        counted(player, kind, "porter_${kind}")
+        pay(player, root.Position, line.Gain, line.Money)
+        tell(deliver_list, player, kind, place.Name)
+        cleared(kind)
+    }
+
+    fn look_hands(now) {
+        for (player, hand) in table.clone(hands) {
+            let root = alive(player)
+            if !root {
+                Actions.drop(player)
+                continue
+            }
+            if hand.Until && now > hand.Until {
+                Actions.drop(player)
+                say(player, "Lost")
+                continue
+            }
+            for (_, line) in carries[hand.Spot.Kind] {
+                let place = ()
+                for (_, name) in line.To || Table {} { place = place || close_to(places[name], root.Position, 5) }
+                // Faster than anyone can go: it waits for the time of the way.
+                if !place || (root.Position - hand.From).Magnitude > fastest * (now - hand.At) { continue }
+                bring(player, hand, line, place, root)
+                break
+            }
+        }
+    }
+
+    // Tools are taken by walking to them, and filled by holding a button.
+
+    fn look_tools() {
+        for (player, mine) in tools {
+            let root = alive(player)
+            if !root { continue }
+            for (id, list) in racks { if !mine[id] && close_to(list, root.Position, 4) { Actions.give(player, id) } }
+        }
+    }
+
+    fn fill_button(object, rank, line) {
+        let prompt = button(object, rank, Settings.Fill, shown(line.Id, line.Name), line.Hold, reach)
+        fn full(player) {
+            set_level(player, line.Id, line.Places)
+            show_tool(player, line.Id)
+            let (at, _) = box(object)
+            around(at.Position, "done", "remplir", line.Id)
+        }
+        prompt.PromptButtonHoldBegan.Connect({ player =>
+            if line.Hold <= 0 || !ready(player) || !Demandes.allow(player, "Actions", 8) { return }
+            stop(player)
+            let root = alive(player)
+            if !root || distance(root.Position, object) > reach + 2 { return }
+            if !Actions.holds(player, line.Id) { return say(player, "NeedTool", line.Id) }
+            jobs[player] = Table { Fill: line, Object: object, Last: os.clock(), Done: full }
+            player.SetAttribute("ActionsGeste", "main")
+        })
+        let ended = { player, last =>
+            let job = jobs[player]
+            if !job || job.Object != object || job.Fill != line { return }
+            if os.clock() - job.Last >= line.Hold - slack { stop(player); full(player) } else if last { stop(player) }
+        }
+        prompt.PromptButtonHoldEnded.Connect({ player => ended(player, true) })
+        prompt.Triggered.Connect({ player =>
+            if line.Hold > 0 { return ended(player, false) }
+            let root = alive(player)
+            if root && ready(player) && distance(root.Position, object) <= reach + 2 && Actions.holds(player, line.Id) { full(player) }
+        })
+    }
+
+    fn look_jobs(now) {
+        for (player, job) in table.clone(jobs) {
+            // Another one may have finished it a moment ago.
+            if jobs[player] != job { continue }
+            let root = alive(player)
+            if job.Fill {
+                if !root || distance(root.Position, job.Object) > reach + 2 { stop(player) } else if now - job.Last >= job.Fill.Hold {
+                    stop(player)
+                    // Not called with a point on `job`: that would give it as the first value.
+                    let filled = job.Done
+                    filled(player)
+                }
+                continue
+            }
+            let why = if root { refusal(player, job.Spot, job.Act, root) } else { "" }
+            if why { stop(player) } else if work_on(player, job, now) >= job.Act.Hold { finish(job.Spot, job.Act) }
+        }
+        for (player, bait) in table.clone(baits) {
+            let root = alive(player)
+            if root && distance(root.Position, bait.Spot.Object) <= bait.Act.Far + 2 { continue }
+            baits[player] = ()
+            show.FireClient(player, "bait")
+        }
+    }
+
+    // What spreads and what grows.
+
+    let starts = Table {}
+    let ray = RaycastParams.new()
+    ray.FilterType = Enum.RaycastFilterType.Exclude
+
+    // A free place beside this one, on the ground and not behind a wall.
+    fn room(spot) {
+        let (at, size) = box(spot.Object)
+        let wide = math.max(size.X, size.Z)
+        let skip = Table {}
+        for (_, player) in Players.GetPlayers() { if player.Character { table.insert(skip, player.Character) } }
+        ray.FilterDescendantsInstances = skip
+        for _ in 1..=5 {
+            let turn = random.NextNumber() * math.pi * 2
+            let far = wide * (1.3 + random.NextNumber()) + 2
+            let goal = at.Position + Vector3.new(math.cos(turn) * far, 0, math.sin(turn) * far)
+            let hit = workspace.Raycast(goal + Vector3.new(0, 6, 0), Vector3.new(0, -14 - size.Y, 0), ray)
+            if !hit || hit.Normal.Y < 0.9 { continue }
+            let free = true
+            for (_, other) in spots {
+                if other.Gone { continue }
+                // Things do not move: where they were put is enough.
+                let (x, z) = (other.At.X - hit.Position.X, other.At.Z - hit.Position.Z)
+                let least = wide * 1.1 + 1
+                if x * x + z * z < least * least { free = false; break }
+            }
+            for (_, start) in starts { if (start - hit.Position).Magnitude < 14 { free = false } }
+            if !free { continue }
+            // A wall between the two stops it. The thing itself does not.
+            let way = Vector3.new(goal.X - at.Position.X, 0, goal.Z - at.Position.Z)
+            let begin = at.Position + way.Unit * (wide * 0.75)
+            if workspace.Raycast(begin, goal - begin, ray) { continue }
+            return hit.Position
+        }
+        return ()
+    }
+
+    fn spread(spot, line) {
+        if luau.len(spots) >= 400 { return }
+        let place = room(spot)
+        if !place || !looks[line.Id] { return }
+        let copy = clean(looks[line.Id].Clone())
+        name_it(copy, line.Id)
+        let (at, size) = box(copy)
+        copy.PivotTo(copy.GetPivot() + (place + Vector3.new(0, size.Y / 2, 0) - at.Position))
+        copy.Parent = spot.Parent
+        new_spot(copy, line.Id, true)
+        // How many times it spread, without any player.
+        workspace.SetAttribute("Fait_propager_${line.Id}", (workspace.GetAttribute("Fait_propager_${line.Id}") || 0) + 1)
+    }
+
+    fn look_things(now) {
+        // Name → how many stand now: counted once for all, and a few at most are added at once.
+        let (count, added) = (Table {}, 0)
+        for (_, spot) in table.clone(spots) {
+            if spot.Gone || !spot.Up || spot.Rest { continue }
+            let change = changes[spot.Kind]
+            if change && now - spot.Since >= change.Seconds && next(spot.Work) == () { become(spot, change.Into) }
+            let line = spreads[spot.Kind]
+            if line && now - spot.Since >= line.Seconds {
+                let many = count[line.Id] || standing(line.Id)
+                count[line.Id] = many
+                if many >= line.Most { spot.Since = now; continue }
+                if added >= 3 { continue }
+                spot.Since = now
+                added += 1
+                count[line.Id] = many + 1
+                spread(spot, line)
+            }
+        }
+    }
+
+    // For the scripts of the game.
+
+    fn Actions.add_rule(f) { table.insert(rules, f) }
+    fn Actions.on_done(f) { table.insert(done_list, f) }
+    fn Actions.on_deliver(f) { table.insert(deliver_list, f) }
+    fn Actions.on_take(f) { table.insert(take_list, f) }
+    fn Actions.on_clear(f) { table.insert(clear_list, f) }
+    fn Actions.left(kind) { return standing(kind) }
+    fn Actions.count(player, id) { return (counts[player] && counts[player][id]) || 0 }
+    fn Actions.again(kind) {
+        let carried = Table {}
+        for (_, hand) in hands { carried[hand.Spot] = true }
+        for (_, spot) in spots { if spot.First == kind && !carried[spot] && (!spot.Up || spot.Rest || spot.Kind != kind) { renew(spot) } }
+    }
+
+    // The map.
+
+    fn inside_thing(item) {
+        let parent = item.Parent
+        while parent && parent != workspace {
+            if by_object[parent] { return true }
+            parent = parent.Parent
+        }
+        return false
+    }
+
+    let (wanted, asked) = (Table {}, Table {})
+    for (_, list) in carries { for (_, line) in list { for (_, name) in line.To || Table {} { wanted[name] = line.Said } } }
+    for (_, line) in fills { wanted[line.At] = line.Said; asked[line.Id] = true }
+    for (_, list) in acts { for (_, act) in list { if act.Tool { asked[act.Tool] = true } } }
+
+    fn read_map() {
+        let found = Table {}
+        for (_, item) in workspace.GetDescendants() {
+            if item.IsA("SpawnLocation") || item.Name == "Depart" { if item.IsA("BasePart") { table.insert(starts, item.Position) } }
+            if !item.IsA("BasePart") && !item.IsA("Model") { continue }
+            let name = item.Name
+            let hidden = string.match(name, "^Modele_([%w_]+)$")
+            if hidden && kinds[hidden] { looks[hidden] = item; continue }
+            let kind = if kinds[name] { name } else { string.match(name, "^(.-)%d+$") }
+            if kind && kinds[kind] { table.insert(found, [item, kind]) }
+            if wanted[name] { places[name] = places[name] || Table {}; table.insert(places[name], item) }
+            if asked[name] { racks[name] = racks[name] || Table {}; table.insert(racks[name], item) }
+        }
+        for (_, look) in looks { look.Parent = away }
+        // Or the model of that name in the folder models/ of the game.
+        let models = ReplicatedStorage.FindFirstChild("Models")
+        for (kind, _) in kinds {
+            let model = models && !looks[kind] && models.FindFirstChild(kind)
+            if model { looks[kind] = model }
+        }
+        for (_, pair) in found {
+            let (item, kind) = (pair[1], pair[2])
+            if inside_thing(item) { continue }
+            name_it(item, kind)
+            // Before its buttons: the copy has none.
+            if !looks[kind] {
+                looks[kind] = item.Clone()
+                looks[kind].Name = kind
+                looks[kind].Parent = away
+            }
+            new_spot(item, kind)
+        }
+        for (kind, _) in kinds { if !looks[kind] { warn("Actions: nothing on the map is named ${kind}: put a block or a model of this name, or Modele_${kind}") } }
+        for (name, said) in wanted { if !places[name] { warn("Actions: nothing on the map is named ${name}, for « ${said} »") } }
+        for (_, line) in fills { for (_, object) in places[line.At] || Table {} { fill_button(object, 1, line) } }
+        for (name, list) in places { for (_, object) in list { object.AddTag("ActionsLieu"); object.SetAttribute("ActionsNom", shown(name)) } }
+        for (name, list) in racks { for (_, object) in list { object.AddTag("ActionsRatelier"); object.SetAttribute("ActionsNom", shown(name)) } }
+    }
+
+    // The players.
+
+    fn body(player, character) {
+        let human = character.WaitForChild("Humanoid", 5)
+        if human { human.Died.Connect({ => if player.Character == character { stop(player); Actions.drop(player) } }) }
+        // The tool comes back with the new body.
+        let id = player.GetAttribute("ActionsOutil")
+        if id && player.Character == character { show_tool(player, id) }
+    }
+    fn join(player) {
+        if counts[player] { return }
+        (tools[player], levels[player], counts[player]) = (Table {}, Table {}, Table {})
+        player.CharacterAdded.Connect({ character => body(player, character) })
+        player.CharacterRemoving.Connect({ => stop(player); Actions.drop(player) })
+        if player.Character { body(player, player.Character) }
+    }
+    Players.PlayerRemoving.Connect({ player =>
+        stop(player)
+        Actions.drop(player)
+        (baits[player], tools[player], levels[player], counts[player]) = ((), (), (), ())
+    })
+
+    read_map()
+    let zones = script.Parent.FindFirstChild("Zones")
+    if zones && zones.IsA("ModuleScript") {
+        let Zones = require(zones)
+        Actions.add_rule({ player, _, object => return Zones.allows(player, object) })
+    }
+    Players.PlayerAdded.Connect(join)
+    for (_, player) in Players.GetPlayers() { task.spawn(join, player) }
+
+    task.spawn({ =>
+        let turn = 0
+        while true {
+            task.wait(0.1)
+            let now = os.clock()
+            turn += 1
+            if next(jobs) != () || next(baits) != () { look_jobs(now) }
+            if turn % 2 == 0 && next(hands) != () { look_hands(now) }
+            if turn % 5 == 0 {
+                if next(racks) != () { look_tools() }
+                if next(spreads) != () || next(changes) != () { look_things(now) }
+            }
+        }
+    })
+    return Actions
+}

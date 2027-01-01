@@ -69,14 +69,16 @@ Après `add`, une colonne déjà présente prend la valeur par défaut du type, 
 | `studio build DOSSIER` | Écrit `build/NOM.rbxl`. |
 | `studio push DOSSIER` | Envoie un brouillon. |
 | `studio push DOSSIER --live PLACE_ID` | Publie pour les joueurs. Le numéro répété sert de confirmation. |
-| `studio versions DOSSIER` | Donne la dernière version en ligne. |
+| `studio versions DOSSIER` | Donne la dernière version en ligne, et les vingt dernières avec leur date. |
 | `studio rollback DOSSIER VERSION PLACE_ID` | Remet une ancienne version. |
+| `studio compte …` | La clé, ce qu'elle peut faire, les expériences, le lien avec un jeu : [`studio/compte`](../studio/compte/README.md). |
 
 Sorties JSON sur une ligne : `{"ok":true,...}` ou `{"ok":false,"error":"..."}`. Détail :
 
 - `build` : `{"ok":true,"game":"NOM","output":"build/NOM.rbxl","changes":["Workspace/Door Transparency"],"issues":[]}` ; en erreur, `ok:false` et `issues` `[{path,message}]` ou `error`.
 - `sync` : suit Git, reconstruit `build/NOM.rbxl`, répond `{"ok","message","revision"}`.
 - `convert` : `{"ok":true,"converted":180,"kept":[{"path","line","reason"}]}` ; `converted` compte les scripts changés par cet appel, `kept` ceux qui restent tels quels. Deux versions différentes d'un script : `ok:false` et `conflicts`, rien n'est écrit.
+- `versions` : `{"ok":true,"place":"ID","online":N,"local":N,"versions":[{"version":N,"made":"DATE","live":true}]}` ; `live` : vue des joueurs.
 - `pull`, `push` et `rollback` : `{"ok":true,"version":N}`. Conflit de `pull` : `{"ok":false,"error":"…","conflicts":["chemin"]}`.
 
 Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
@@ -85,7 +87,9 @@ Codes : 0 réussi, 1 fichier ou réseau, 2 sources à corriger ou conflit.
 
 ## La clé
 
-Lue dans la variable `ROBLOX_API_KEY`. Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
+Lue dans la variable `ROBLOX_API_KEY`, sinon dans le fichier que `studio compte cle` ou la page « Compte Roblox » de la fenêtre garde sur l'ordinateur de la personne, hors du dépôt : voir [`studio/compte`](../studio/compte/README.md). Jamais dans un argument, un fichier du dépôt, un journal ou un message d'erreur. **Aucun agent du swarm n'a de clé et aucun ne contacte Roblox.** Seul le chef fait l'essai réel, avec l'accord du propriétaire.
+
+`studio.game` peut dire à quelle expérience le jeu appartient : `place NUMÉRO`, que les envois suivent, et `universe NUMÉRO`, que `studio compte lier` ajoute et que `studio compte essaie` lit pour dire si la clé a le droit sur ce jeu. Ce sont des numéros publics.
 
 ## Jouer et faire la publicité d'un jeu existant
 
