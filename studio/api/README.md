@@ -30,6 +30,9 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 | `if !datta` | « datta » n'est déclaré nulle part : data ? Une fois par nom, avec les autres lignes |
 | un nom lu avant sa ligne, ou hors de son bloc ; un module sans `require` | la ligne où il est fait, et quoi faire |
 | `Monnaie.takee(…)`, `Rules.wonn(…)` | la fonction la plus proche |
+| `player.leaderstat`, `workspace.Dpart`, `WaitForChild("Humaniod")` | `piège` : rien ne s'appelle ainsi dans ce jeu, et le nom à une lettre près. Seulement dans un jeu entier dont tous les modèles se lisent (`called.blood`) |
+| `dossier.Name = "leaderstat"` ou `"Leaderstats"` | `piège` : Roblox ne montre les scores que dans `leaderstats` |
+| `GetService("Player")` | une classe, et pas un service : Players |
 | `recipe.Prise`, où `recipe` sort d'une liste `Recettes` | le champ le plus proche. `piège` si rien ne s'arrête là |
 | `Sauvegarde.get(player)` | la valeur qui manque, quand la fonction ne peut rien faire sans. `piège` quand seuls l'exemple écrit en tête du module et tous les autres appels le disent |
 | `Monnaie.take(recipe.Price, player)` | les valeurs remises dans l'ordre |
@@ -40,6 +43,8 @@ Lit les scripts (Blood, Blood exact, Luau) et les écrans `.ui`, avec la table `
 Un script qui ne se lit pas dit toutes ses fautes d'un coup (`mend.blood`) : la ligne fausse est mise de côté, le reste est relu, et rien n'est dit des noms de cette ligne. Si aucune lecture n'aboutit, seule la première faute est dite, et rien de ce qui demande ce script.
 
 `undeclared.blood` cherche les noms. Le reste vient de `studio/lsp`, qui sait ce qu'est chaque nom ; `cli/given.blood` y ajoute ce qu'une fonction demande et ce qu'on lui donne. `check` et `lines` sont dans `cli`, car `lsp` se sert déjà de `api`.
+
+Vingt-quatre fautes de nom d'un débutant, plantées dans un jeu de fiche : `studio check` en voyait 13, `studio play` 22 ; `check` voit les 24. Sur les 6 jeux du dépôt et les 15 fiches d'exemple, aucune ligne nouvelle.
 
 Mesuré le 1er janvier 2027 :
 
