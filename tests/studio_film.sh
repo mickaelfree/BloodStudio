@@ -8,7 +8,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 build="$root/build"
 export PATH="$HOME/.blood-studio/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.29}"
 bash "$root/tools/build-tools.sh" film >&2
-for tool in studio bloodstudio-film bloodstudio-luau bloodstudio-audio; do
+for tool in studio bloodstudio-film bloodstudio-luau bloodstudio-audio bloodstudio-clip; do
     [[ -x "$build/$tool" ]] || { echo "$tool is missing: run make game-tools first" >&2; exit 2; }
 done
 tmp="$(mktemp -d)"
@@ -18,28 +18,44 @@ film() { "$build/studio" film "$@"; }
 # field NAME: the text or number of that name in the answer.
 field() { sed -E -n "s/.*\"$1\":\"?([^\",}]*).*/\1/p"; }
 count() { { grep -o -- "$1" || true; } | wc -l; }
-probe() { ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of csv=p=0 "$1" | tr '\n' ' '; }
+# ffmpeg is a witness, never needed: without it the pictures are still counted.
+witness=0; if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then witness=1; fi
+# film_is FILE WIDTH HEIGHT PICTURES: the film holds them all, and another reader agrees.
+film_is() {
+    local size
+    size="$("$build/bloodstudio-clip" --read "$1" | wc -c)"
+    [[ "$size" == $(($2 * $3 * 3 * $4)) ]] || return 1
+    (( witness )) || return 0
+    [[ "$(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of csv=p=0 "$1" | tr '\n' ' ')" == "h264,$2,$3,$4 aac"* ]]
+}
+# png_is FILE WIDTH HEIGHT
+png_is() { [[ "$(od -An -tx1 -N8 -j16 "$1" | tr -d ' \n')" == "$(printf '%08x%08x' "$2" "$3")" ]]; }
 
 cp -r "$root/games/CoinRush" "$tmp/Coin"
 mkdir -p "$tmp/Coin/films"
 cp "$root/studio/film/exemples/CoinRush.film" "$tmp/Coin/films/Bande.film"
+
+# What another program sees and hears.
+seen() {
+    # Every second is another picture, and none is black in the middle.
+    local hashes
+    hashes="$(ffmpeg -v error -ss 1 -t 13 -i "$1" -vf fps=1 -f framehash - | grep -v '^#' | awk -F, '{print $NF}' | sort -u | wc -l)"
+    (( hashes >= 12 )) || fail "the film does not move: $hashes pictures"
+    [[ -z "$(ffmpeg -hide_banner -ss 1 -t 13 -i "$1" -vf blackdetect=d=0.1 -f null - 2>&1 | grep black_start)" ]] || fail "black in the film"
+    # As loud as the other videos of the players.
+    local loud
+    loud="$(ffmpeg -hide_banner -i "$1" -af ebur128 -f null - 2>&1 | awk '/I:/{v=$2} END{print int(-v)}')"
+    (( loud >= 12 && loud <= 16 )) || fail "loudness: -$loud LUFS"
+}
 
 coin() {
     local said again
     said="$(film "$tmp/Coin" Bande --rapide)" || fail "Coin Rush: $said"
     [[ "$said" == '{"ok":true'* && "$(field secondes <<< "$said")" ]] || fail "$said"
     local out="$tmp/Coin/build/films/Bande-rapide.mp4"
-    [[ "$(probe "$out")" == "h264,960,540,450 aac,0/0"* || "$(probe "$out")" == "h264,960,540,450 aac"* ]] || fail "not fifteen seconds: $(probe "$out")"
+    film_is "$out" 960 540 450 || fail "not fifteen seconds of 960x540"
     [[ "$(count '"ms_par_image"' <<< "$said")" == 5 ]] || fail "no time for each take: $said"
-    # Every second is another picture, and none is black in the middle.
-    local hashes
-    hashes="$(ffmpeg -v error -ss 1 -t 13 -i "$out" -vf fps=1 -f framehash - | grep -v '^#' | awk -F, '{print $NF}' | sort -u | wc -l)"
-    (( hashes >= 12 )) || fail "the film does not move: $hashes pictures"
-    [[ -z "$(ffmpeg -hide_banner -ss 1 -t 13 -i "$out" -vf blackdetect=d=0.1 -f null - 2>&1 | grep black_start)" ]] || fail "black in the film"
-    # As loud as the other videos of the players.
-    local loud
-    loud="$(ffmpeg -hide_banner -i "$out" -af ebur128 -f null - 2>&1 | awk '/I:/{v=$2} END{print int(-v)}')"
-    (( loud >= 12 && loud <= 16 )) || fail "loudness: -$loud LUFS"
+    if (( witness )); then seen "$out"; else echo "NOT TESTED: ffmpeg is not here to look at the film and to measure its loudness"; fi
     # Everything made again: the same film, byte for byte.
     again="$(film "$tmp/Coin" Bande --rapide --refaire)"
     [[ "$(field sha256 <<< "$again")" == "$(field sha256 <<< "$said")" ]] || fail "two films of the same plan differ"
@@ -66,19 +82,20 @@ tall() {
     printf 'titre COIN RUSH\nimages 24\nprise A 1\npartie Win\ndebut 1\ntexte RAMASSE TOUTES LES PIÈCES\nprise B 1.5\npartie Win\ndebut 5\ncamera face\neffet fondu\nlogo oui\nappel JOUE\n' > "$tmp/Tall/films/Court.film"
     local said
     said="$(film "$tmp/Tall" Court --vertical --rapide)" || fail "$said"
-    [[ "$(probe "$tmp/Tall/build/films/Court-vertical-rapide.mp4")" == "h264,540,960,60 aac"* ]] || fail "vertical: $(probe "$tmp/Tall/build/films/Court-vertical-rapide.mp4")"
+    film_is "$tmp/Tall/build/films/Court-vertical-rapide.mp4" 540 960 60 || fail "vertical"
     said="$(film "$tmp/Tall" Court --still 0.8 --vertical --rapide)" || fail "$said"
-    [[ "$(probe "$tmp/Tall/$(field image <<< "$said")")" == png,540,960* ]] || fail "still: $said"
+    png_is "$tmp/Tall/$(field image <<< "$said")" 540 960 || fail "still: $said"
     # A montage program that stops: the film is made all the same, and says why.
     printf '#!/bin/sh\necho "no graphics here" >&2\nexit 1\n' > "$tmp/bad-montage" && chmod +x "$tmp/bad-montage"
     said="$(BLOODSTUDIO_MONTAGE="$tmp/bad-montage" film "$tmp/Tall" Court)" || fail "$said"
     [[ "$(field montage <<< "$said")" == studio && "$said" == *"no graphics here"* ]] || fail "without Bloodshot: $said"
-    [[ "$(probe "$tmp/Tall/build/films/Court.mp4")" == "h264,1920,1080,60 aac"* ]] || fail "full size: $(probe "$tmp/Tall/build/films/Court.mp4")"
+    film_is "$tmp/Tall/build/films/Court.mp4" 1920 1080 60 || fail "full size"
     echo "vertical, one picture, full size, and Bloodshot that fails: ok"
     if [[ -x "$build/bloodstudio-montage" ]]; then
         said="$(film "$tmp/Tall" Court)" || fail "$said"
         [[ "$(field montage <<< "$said")" == bloodshot ]] || fail "Bloodshot is here but did not make the film: $said"
-        [[ "$(probe "$tmp/Tall/build/films/Court.mp4")" == "h264,1920,1080,60 aac"* ]] || fail "Bloodshot: $(probe "$tmp/Tall/build/films/Court.mp4")"
+        # Its film comes from its own ffmpeg: only that one reads it.
+        [[ "$(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of csv=p=0 "$tmp/Tall/build/films/Court.mp4" | tr '\n' ' ')" == "h264,1920,1080,60 aac"* ]] || fail "Bloodshot"
         echo "Bloodshot: ok"
     else
         echo "NOT TESTED: Bloodshot is not on this machine (bash studio/film/bloodshot/construire.sh --paquets)"
@@ -113,6 +130,7 @@ course() {
 
 refused() {
     cp -r "$root/games/CoinRush" "$tmp/Bad"
+    rm -rf "$tmp/Bad/films"
     mkdir -p "$tmp/Bad/films"
     printf 'prise A 2\npartie Win\ncamera lune\n' > "$tmp/Bad/films/Lune.film"
     printf 'prise A 2\npartie Win\nvise Rien\n' > "$tmp/Bad/films/Vise.film"

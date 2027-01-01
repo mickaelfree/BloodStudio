@@ -1,6 +1,6 @@
 # BloodStudio audio
 
-Procedural sound for Roblox places. The `bloodstudio-audio` program uses Blood `pkg/audio` and `pkg/audio.sfx` for synthesis, editing, loudness checks and WAV encoding. OGG Vorbis and MP3 exports call a local `ffmpeg` when those formats are requested.
+Procedural sound for Roblox places. The `bloodstudio-audio` program uses Blood `pkg/audio` and `pkg/audio.sfx` for synthesis, editing and loudness checks. WAV, OGG Vorbis and MP3 are read and written in Blood: no other program is called.
 
 ```sh
 make studio
@@ -38,6 +38,38 @@ build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.
 | `page.blood` | la page et le choix |
 
 `judge` refuse : une crête au-dessus de -0.5 dB, un niveau faux, une fin coupée, une couture de boucle, un coup en retard, plus de 6 dB perdus sur un petit haut-parleur, deux sons presque aussi proches que deux variantes d'un même son. **Ces mesures ne disent pas qu'un son est beau : il faut l'écouter.**
+
+## OGG and MP3
+
+Every `--in` takes a WAV, an OGG Vorbis or an MP3 file: its bytes say what it is, not its name. To use a sound of yours in a film or a game: `bloodstudio-audio export --in mine.mp3 --out mine.wav --format wav`.
+
+| | read | written |
+| --- | --- | --- |
+| OGG Vorbis | mono and stereo, any rate | variable rate, long and short blocks, codes made for each file |
+| MP3 | MPEG 1, 2 and 2.5 layer III, fixed or variable rate | variable rate, from 8 to 48 kHz; another rate becomes 48 kHz |
+
+- The length is exact: what an encoder adds before and after a sound is taken away when the file says it.
+- Equal sides are written as mono. Same sound, same bytes.
+- A file that stops too soon is refused. So is an OGG with any byte changed. An MP3 has no sum over its sound: a changed byte there may pass.
+- Not read: Opus, more than two channels, floor 0 of the first Vorbis files, MP3 layers I and II, "free" rates.
+
+Measured on 17 sounds of this package, as the mean distance between sound and error over twelve bands of the ear. More is better. **Nobody listened.**
+
+| | rate | distance |
+| --- | --- | --- |
+| this OGG | 98 kb/s | 21.7 dB |
+| libvorbis, quality 5 (the former export) | 118 kb/s | 17.0 dB |
+| this MP3 | 106 kb/s | 23.5 dB |
+| LAME V4 (the former export) | 104 kb/s | 19.3 dB |
+
+The very top of the spectrum, over 15 kHz, is the one place where the former ones were closer. 170 s of music are read in under a second.
+
+| File | |
+| --- | --- |
+| `ogg.blood`, `vorbis.blood`, `vorbis_out.blood` | pages and packets, reading, writing |
+| `mp3.blood`, `mp3_out.blood`, `mp3_tables.blood` | reading, writing, the numbers of the norm (from minimp3, public domain) |
+| `turn.blood` | from sound to spectrum and back |
+| `files_tests.blood` | files made, cut, damaged and forged; ffmpeg as a witness |
 
 ## Checks
 

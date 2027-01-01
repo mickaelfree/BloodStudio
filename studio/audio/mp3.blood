@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// MP3, read: MPEG 1, 2 and 2.5, layer III. Each frame holds one or two grains of
+// 576 instants a channel; their bits may begin in the frames before.
+namespace studio_audio
+
+pub const MP3_RATES: [[u64; 15]; 2] = [
+    [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+    [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+]
+priv const MP3_SLEN: [u8; 16] = [0, 1, 2, 3, 12, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19]
+priv const MP3_MOD: [u8; 24] = [5, 5, 4, 4, 5, 5, 4, 1, 4, 3, 1, 1, 5, 6, 6, 1, 4, 4, 4, 1, 4, 3, 1, 1]
+// How many bands share a size, for long, mixed and short blocks.
+priv const MP3_PARTS: [[u8; 28]; 3] = [
+    [6, 5, 5, 5, 6, 5, 5, 5, 6, 5, 7, 3, 11, 10, 0, 0, 7, 7, 7, 0, 6, 6, 6, 3, 8, 8, 5, 0],
+    [8, 9, 6, 12, 6, 9, 9, 9, 6, 9, 12, 6, 15, 18, 0, 0, 6, 15, 12, 0, 6, 12, 9, 6, 6, 18, 9, 0],
+    [9, 9, 6, 12, 9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12, 12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0],
+]
+/// What the last bands are given besides, when a grain asks for it.
+pub const MP3_PRE: [i32; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0]
+/// What neighbouring bands of the filter leave in each other.
+pub const MP3_ALIAS: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+
+/// The first four bytes of a frame.
+@derive(Copy)
+pub struct Mp3Head { pub first: bool, pub low: bool, pub guarded: bool, pub kbits: u64, pub rate: u64, pub size: u64, pub channels: u64, pub mid: bool, pub lean: bool, pub table: u64 }
+
+pub fn mp3_head(d: [u8], at: u64) -> Option<Mp3Head> {
+    if at + 4 > d.len() || d[at] != 255 || d[at + 1] & 0xe0 != 0xe0 { return .None }
+    let (b, c, e) = (d[at + 1], d[at + 2], d[at + 3])
+    let version = (b >> 3) & 3
+    let (kind, step) = ((c >> 4).to_u64(), ((c >> 2) & 3).to_u64())
+    if version == 1 || (b >> 1) & 3 != 1 || kind == 0 || kind == 15 || step == 3 { return .None }
+    let first = version == 3
+    let base: [u64; 3] = [44100, 48000, 32000]
+    let rate = base[step] / (if first { 1u64 } else if version == 2 { 2 } else { 4 })
+    let kbits = MP3_RATES[if first { 1 } else { 0 }][kind]
+    let mode = e >> 6
+    let place = step + (if first { 6u64 } else if version == 2 { 3 } else { 0 })
+    .Some(Mp3Head {
+        first, low: version == 0, guarded: b & 1 == 0, kbits, rate, size: (if first { 144000u64 } else { 72000 }) * kbits / rate + ((c >> 1) & 1).to_u64(),
+        channels: if mode == 3 { 1 } else { 2 }, mid: mode == 1 && e & 0x20 != 0, lean: mode == 1 && e & 0x10 != 0, table: if place == 0 { 0 } else { place - 1 },
+    })
+}
+
+pub fn Mp3Head.side(h: Mp3Head) -> u64 { if h.first { if h.channels == 1 { 17 } else { 32 } } else if h.channels == 1 { 9 } else { 17 } }
+
+/// The sum that protects the head of a frame.
+@overflow(wrap)
+pub fn mp3_sum(frame: [u8], side: u64) -> u32 {
+    let crc: u32 = 0xffff
+    for i in 2u64..6 + side {
+        if i == 4 || i == 5 { continue }
+        for k in 0u32..8 {
+            let bit = (frame[i].to_u32() >> (7 - k)) & 1
+            crc = if ((crc >> 15) & 1) != bit { ((crc << 1) ^ 0x8005) & 0xffff } else { (crc << 1) & 0xffff }
+        }
+    }
+    crc
+}
+
+/// Bits, the highest of each byte first. Past the end they are zero.
+priv struct High { data: Vec<u8>, at: u64 }
+
+@overflow(wrap)
+priv fn High.peek(b: High, n: u64) -> u32 {
+    if n == 0 || b.at / 8 + 8 > b.data.len() { return 0 }
+    ((std.bytes.load_u64_be(b.data, b.at / 8) << (b.at & 7)) >> (64 - n)).to_u32()
+}
+priv fn High.take(mut b: High, n: u64) -> u32 { let v = b.peek(n); b.at += n; v }
+
+priv struct Mp3Grain {
+    length: u64, big: u64, gain: i32, compress: u64, kind: u32, mixed: bool, tables: [u32; 3], ends: [u64; 2],
+    sub: [i32; 3], pre: bool, scale: bool, fours: bool, share: u32,
+    // How many of the bands are long, and the width of each, short ones three times.
+    longs: u64, bands: Vec<u64>,
+}
+
+/// The widths of the bands of a grain, in the order of the file.
+pub fn mp3_bands(table: u64, first: bool, short: bool, mixed: bool) -> (u64, Vec<u64>) {
+    let out = Vec.new<u64>()
+    if !short { for w in MP3_LONG[table] { out.push(w.to_u64()) }; return (22, out) }
+    let longs: u64 = if !mixed { 0 } else if first { 8 } else { 6 }
+    for i in 0..longs { out.push(MP3_LONG[table][i].to_u64()) }
+    for i in (if mixed { 3u64 } else { 0 })..13 { for _ in 0u64..3 { out.push(MP3_SHORT[table][i].to_u64()) } }
+    (longs, out)
+}
+
+priv fn grain_of(mut b: High, h: Mp3Head) -> Mp3Grain fails { Error } {
+    let g = Mp3Grain { length: b.take(12).to_u64(), big: b.take(9).to_u64() * 2, gain: b.take(8).to_i32(), compress: b.take(if h.first { 4 } else { 9 }).to_u64(), kind: 0, mixed: false, tables: [0, 0, 0], ends: [0, 0], sub: [0, 0, 0], pre: false, scale: false, fours: false, share: 0, longs: 22, bands: Vec.new<u64>() }
+    if g.big > 576 { fail bad("a grain is damaged") }
+    let (a, c): (u64, u64) = (0, 0)
+    if b.take(1) == 1 {
+        g.kind = b.take(2)
+        g.mixed = b.take(1) == 1
+        if g.kind == 0 { fail bad("a grain is damaged") }
+        g.tables = [b.take(5), b.take(5), 0]
+        for i in 0u64..3 { g.sub[i] = b.take(3).to_i32() }
+        a = if g.kind == 2 && !g.mixed { 9 } else { 8 }
+        c = 99
+    } else {
+        for i in 0u64..3 { g.tables[i] = b.take(5) }
+        a = b.take(4).to_u64() + 1
+        c = b.take(3).to_u64() + 1
+    }
+    let (longs, bands) = mp3_bands(h.table, h.first, g.kind == 2, g.mixed)
+    g.longs = longs
+    for i in 0u64..bands.len() { if i < a { g.ends[0] += bands[i] }; if i < a + c { g.ends[1] += bands[i] } }
+    g.bands = bands
+    g.pre = if h.first { b.take(1) == 1 } else { g.compress >= 500 }
+    g.scale = b.take(1) == 1
+    g.fours = b.take(1) == 1
+    g
+}
+
+/// The steps of the bands of one channel, and where an intensity puts them.
+priv struct Steps { scale: Vec<i32>, place: Vec<i32> }
+
+priv fn Steps.read(mut s: Steps, mut b: High, g: Mp3Grain, h: Mp3Head, second: bool) {
+    let sizes: [u64; 4] = [0; 4]
+    let row: u64 = if g.kind != 2 { 0 } else if g.mixed { 1 } else { 2 }
+    let from: u64 = 0
+    if h.first {
+        let p = MP3_SLEN[g.compress].to_u64()
+        sizes = [p >> 2, p >> 2, p & 3, p & 3]
+    } else {
+        let lean = h.lean && second
+        let left = (if lean { g.compress >> 1 } else { g.compress }).to_i64()
+        from = if lean { 12 } else { 0 }
+        while left >= 0 && from < 24 {
+            let times: i64 = 1
+            for k in 0u64..4 { let m = MP3_MOD[from + 3 - k].to_i64(); sizes[3 - k] = (left / times % m).to_u64(); times *= m }
+            left -= times
+            from += 4
+        }
+    }
+    let at: u64 = 0
+    for i in 0u64..4 {
+        let n = MP3_PARTS[row][from + i].to_u64()
+        let kept = h.first && (g.share >> (3 - i.to_u32())) & 1 == 1
+        if !kept {
+            for k in at..at + n {
+                let v = b.take(sizes[i]).to_i32()
+                s.scale[k] = v
+                s.place[k] = if !h.first && sizes[i] > 0 && v == (1i32 << sizes[i].to_i32()) - 1 { -1 } else { v }
+            }
+        }
+        at += n
+    }
+    for k in at..40 { s.scale[k] = 0; s.place[k] = 0 }
+}
+
+// The values of a grain, from its codes. Returns how many lines may not be zero.
+priv fn lines_of(mut b: High, g: Mp3Grain, until: u64, mut q: [i32]) -> u64 {
+    for i in 0u64..576 { q[i] = 0 }
+    let i: u64 = 0
+    while i < g.big {
+        let t = g.tables[if i < g.ends[0] { 0 } else if i < g.ends[1] { 1 } else { 2 }].to_u64()
+        let (base, more) = (MP3_CODE_AT[t].to_i64(), MP3_MORE[t].to_u64())
+        let wide: u64 = 5
+        let leaf = MP3_CODES[base.to_u64() + b.peek(5).to_u64()].to_i64()
+        while leaf < 0 {
+            b.at += wide
+            wide = (leaf & 7).to_u64()
+            leaf = MP3_CODES[(base + b.peek(wide).to_i64() - (leaf >> 3)).to_u64()].to_i64()
+        }
+        b.at += (leaf >> 8).to_u64()
+        for k in 0u64..2 {
+            let v = ((leaf >> (4 * k.to_i64())) & 15).to_i32()
+            if v == 15 && more > 0 { v += b.take(more).to_i32() }
+            if v > 0 { q[i + k] = if b.take(1) == 1 { -v } else { v } }
+        }
+        i += 2
+    }
+    while i + 4 <= 576 {
+        let leaf = if g.fours { MP3_PLAIN[b.peek(4).to_u64()].to_u64() } else {
+            let l = MP3_FOURS[b.peek(4).to_u64()].to_u64()
+            // The long words go on after four bits.
+            if l & 8 == 0 { b.at += 4; let m = MP3_FOURS[(l >> 3) + b.peek(l & 3).to_u64()].to_u64(); b.at -= 4; m } else { l }
+        }
+        b.at += leaf & 7
+        if b.at > until { break }
+        for k in 0u64..4 { if leaf & (128u64 >> k) != 0 { q[i + k] = if b.take(1) == 1 { -1 } else { 1 } } }
+        i += 4
+    }
+    i
+}
+
+/// What does not change from a file to another: windows, cosines and powers.
+pub struct Mp3Tools { windows: Vec<f64>, long: Vec<f64>, short: Vec<f64>, bank: Vec<f64>, shape: Vec<f64>, cs: [f64; 8], ca: [f64; 8], powers: Vec<f64> }
+
+/// The window between the sound and its 32 bands, 512 values.
+pub fn mp3_shape() -> Vec<f64> {
+    let d = Vec.filled<f64>(512, 0.0)
+    for k in 0u64..8 {
+        for j in 1u64..16 {
+            d[32 * k + j] = MP3_WINDOW[(j - 1) * 16 + 2 * k].to_f64()
+            d[256 + j + 32 * (7 - k)] = MP3_WINDOW[(j - 1) * 16 + 2 * k + 1].to_f64()
+        }
+        d[32 * k] = MP3_WINDOW_WHOLE[k].to_f64()
+        d[32 * k + 16] = MP3_WINDOW_HALF[k].to_f64()
+    }
+    d[256] = MP3_WINDOW_WHOLE[8].to_f64()
+    // The other half is its mirror, turned over every 64 values.
+    let turned = Vec.filled<bool>(512, false)
+    for i in 1u64..512 {
+        let known = if i < 256 { i % 32 <= 16 } else { i == 256 || (i % 32 >= 1 && i % 32 <= 15) }
+        if known { turned[i] = true }
+    }
+    for i in 1u64..512 {
+        if turned[i] { continue }
+        d[i] = if (i / 64 + (512 - i) / 64) % 2 == 1 { -d[512 - i] } else { d[512 - i] }
+    }
+    for i in 0u64..512 { d[i] = d[i] / 65536.0 }
+    d
+}
+
+pub fn Mp3Tools.new() -> Mp3Tools {
+    let t = Mp3Tools { windows: Vec.new<f64>(), long: Vec.new<f64>(), short: Vec.new<f64>(), bank: Vec.new<f64>(), shape: mp3_shape(), cs: [0.0; 8], ca: [0.0; 8], powers: Vec.new<f64>() }
+    let pi = std.f64.PI
+    for kind in 0u64..4 { for i in 0u64..36 {
+        let x = i.to_f64() + 0.5
+        t.windows.push(if kind == 1 && i >= 18 { if i < 24 { 1.0 } else if i < 30 { std.f64.sin(pi / 12.0 * (x - 18.0)) } else { 0.0 } }
+            else if kind == 3 && i < 18 { if i < 6 { 0.0 } else if i < 12 { std.f64.sin(pi / 12.0 * (x - 6.0)) } else { 1.0 } }
+            else if kind == 2 { if i < 12 { std.f64.sin(pi / 12.0 * x) } else { 0.0 } }
+            else { std.f64.sin(pi / 36.0 * x) })
+    } }
+    for i in 0u64..18 { for k in 0u64..18 { t.long.push(std.f64.cos(pi / 18.0 * (i.to_f64() + 0.5) * (k.to_f64() + 0.5))) } }
+    for i in 0u64..6 { for k in 0u64..6 { t.short.push(std.f64.cos(pi / 6.0 * (i.to_f64() + 0.5) * (k.to_f64() + 0.5))) } }
+    for m in 0u64..32 { for k in 0u64..32 { t.bank.push(std.f64.cos((m * (2 * k + 1)).to_f64() * pi / 64.0)) } }
+    for i in 0u64..8 { let c = MP3_ALIAS[i]; let s = std.f64.sqrt(1.0 + c * c); t.cs[i] = 1.0 / s; t.ca[i] = -c / s }
+    for i in 0u64..8210 { t.powers.push(std.f64.pow(i.to_f64(), 4.0 / 3.0)) }
+    t
+}
+
+/// One channel between two grains.
+priv struct Lane { over: Vec<f64>, ring: Vec<f64>, turn: u64, steps: Steps }
+
+/// A file being read.
+priv struct Mp3 { tools: Mp3Tools, lanes: Vec<Lane>, held: Vec<u8> }
+
+priv fn power2(quarter: i32) -> f64 { std.f64.pow(2.0, quarter.to_f64() / 4.0) }
+
+// The true strength of the lines.
+priv fn Mp3.strengths(m: Mp3, g: Mp3Grain, c: u64, q: [i32], last: u64, mut x: [f64]) {
+    for i in 0u64..576 { x[i] = 0.0 }
+    let at: u64 = 0
+    for i in 0u64..g.bands.len() {
+        if at >= last { break }
+        let quarter = g.gain - 210
+        let scale = m.lanes[c].steps.scale[i]
+        let step: i32 = if g.scale { 4 } else { 2 }
+        if i >= g.longs { quarter -= 8 * g.sub[(i - g.longs) % 3] + step * scale }
+        else { quarter -= step * (scale + if g.pre && g.kind != 2 { MP3_PRE[i] } else { 0 }) }
+        let k = power2(quarter)
+        for j in at..at + g.bands[i] {
+            let v = q[j]
+            if v != 0 { let p = m.tools.powers[std.num.min(v.abs(), 8209).to_u64()] * k; x[j] = if v < 0 { -p } else { p } }
+        }
+        at += g.bands[i]
+    }
+}
+
+// Left and right from what they share.
+priv fn apart_again(h: Mp3Head, g: Mp3Grain, places: [i32], mut l: [f64], mut r: [f64]) {
+    let half = std.f64.sqrt(0.5)
+    if !h.lean {
+        if h.mid { for i in 0u64..576 { let (a, b) = (l[i], r[i]); l[i] = (a + b) * half; r[i] = (a - b) * half } }
+        return
+    }
+    // The last band that the right channel says itself, for each window.
+    let top: [i64; 3] = [-1, -1, -1]
+    let at: u64 = 0
+    for i in 0u64..g.bands.len() {
+        for j in at..at + g.bands[i] { if r[j] != 0.0 { top[i % 3] = i.to_i64(); break } }
+        at += g.bands[i]
+    }
+    let n = g.bands.len()
+    if g.longs > 0 { let m = std.num.max(std.num.max(top[0], top[1]), top[2]); top = [m, m, m] }
+    let p = Vec.new<i32>()
+    for i in 0..n { p.push(places[i]) }
+    let (most, plain): (u64, i32) = (if g.kind == 2 { 3 } else { 1 }, if h.first { 3 } else { 0 })
+    for i in 0..most { let t = n - most + i; p[t] = if top[i] >= (t - most).to_i64() { plain } else { p[t - most] } }
+    at = 0
+    for i in 0..n {
+        if i.to_i64() > top[i % 3] && p[i] >= 0 && p[i] < (if h.first { 7 } else { 64 }) {
+            let (kl, kr): (f64, f64) = (1.0, 1.0)
+            if h.first { let t = std.f64.tan(p[i].to_f64() * std.f64.PI / 12.0); if p[i] == 6 { kr = 0.0 } else { kl = t / (1.0 + t); kr = 1.0 / (1.0 + t) } }
+            else {
+                let k = std.f64.pow(if g.compress & 1 == 1 { 0.5f64 } else { std.f64.sqrt(0.5) }, ((p[i] + 1) / 2).to_f64())
+                if p[i] & 1 == 1 { kl = k } else { kr = k }
+            }
+            for j in at..at + g.bands[i] { r[j] = l[j] * kr; l[j] = l[j] * kl }
+        } else if h.mid { for j in at..at + g.bands[i] { let (a, b) = (l[j], r[j]); l[j] = (a + b) * half; r[j] = (a - b) * half } }
+        at += g.bands[i]
+    }
+}
+
+// From the lines of a channel to its 576 instants.
+priv fn Mp3.instants(mut m: Mp3, g: Mp3Grain, c: u64, mut x: [f64], mut out: [f32]) {
+    let start: u64 = 0
+    for i in 0..g.longs { start += g.bands[i] }
+    if g.kind == 2 {
+        // The three windows, one line of each in turn.
+        let (y, at) = (Vec.filled<f64>(576, 0.0), start)
+        let i = g.longs
+        while i < g.bands.len() {
+            let w = g.bands[i]
+            for j in 0..w { for k in 0u64..3 { y[at + j * 3 + k] = x[at + k * w + j] } }
+            at += w * 3
+            i += 3
+        }
+        for j in start..576 { x[j] = y[j] }
+    }
+    let longs = if g.kind == 2 { start / 18 } else { 32 }
+    for b in 1..longs { for i in 0u64..8 {
+        let (u, d) = (x[b * 18 + i], x[b * 18 - 1 - i])
+        x[b * 18 + i] = u * m.tools.cs[i] - d * m.tools.ca[i]
+        x[b * 18 - 1 - i] = u * m.tools.ca[i] + d * m.tools.cs[i]
+    } }
+    let bands = Vec.filled<f64>(576, 0.0)
+    let whole: [f64; 36] = [0.0; 36]
+    for b in 0u64..32 {
+        let lines = x[b * 18..b * 18 + 18]
+        let silent = true
+        for v in lines { if v != 0.0 { silent = false; break } }
+        for i in 0u64..36 { whole[i] = 0.0 }
+        if silent {}
+        else if b < longs {
+            let kind = if g.kind == 2 { 0u64 } else { g.kind.to_u64() }
+            unfolded(lines, 18, 0, 1, m.tools.long, m.tools.windows[kind * 36..kind * 36 + 36], 0, mut whole)
+        } else { for w in 0u64..3 { unfolded(lines, 6, w, 3, m.tools.short, m.tools.windows[72..108], 6 + 6 * w, mut whole) } }
+        for i in 0u64..18 {
+            let v = whole[i] + m.lanes[c].over[b * 18 + i]
+            bands[i * 32 + b] = if b & i & 1 == 1 { -v } else { v }
+            m.lanes[c].over[b * 18 + i] = whole[18 + i]
+        }
+    }
+    for i in 0u64..18 { m.lanes[c].speak(m.tools, bands[i * 32..i * 32 + 32], mut out[i * 32..i * 32 + 32]) }
+}
+
+// 2n instants from n lines taken every `step`, under their window, added from `to`.
+priv fn unfolded(x: [f64], n: u64, from: u64, step: u64, cos: [f64], window: [f64], to: u64, mut out: [f64; 36]) {
+    let q = n / 2
+    for i in 0..n {
+        let s = 0.0f64
+        for k in 0..n { s += x[from + k * step] * cos[i * n + k] }
+        if i < q {
+            let (a, b) = (3 * q - 1 - i, 3 * q + i)
+            out[to + a] -= s * window[a]; out[to + b] -= s * window[b]
+        } else {
+            let (a, b) = (i - q, n - 1 - (i - q))
+            out[to + a] += s * window[a]; out[to + b] -= s * window[b]
+        }
+    }
+}
+
+// 32 instants from one value of each band.
+priv fn Lane.speak(mut l: Lane, t: Mp3Tools, s: [f64], mut out: [f32]) {
+    l.turn = (l.turn + 960) % 1024
+    let v: [f64; 32] = [0.0; 32]
+    for m in 0u64..32 { let sum = 0.0f64; for k in 0u64..32 { sum += s[k] * t.bank[m * 32 + k] }; v[m] = sum }
+    for i in 0u64..64 {
+        let m = i + 16
+        l.ring[l.turn + i] = if m < 32 { v[m] } else if m == 32 { 0.0 } else if m <= 64 { -v[64 - m] } else { -v[m - 64] }
+    }
+    for j in 0u64..32 {
+        let sum = 0.0f64
+        for i in 0u64..8 {
+            sum += l.ring[(l.turn + i * 128 + j) % 1024] * t.shape[i * 64 + j]
+            sum += l.ring[(l.turn + i * 128 + 96 + j) % 1024] * t.shape[i * 64 + 32 + j]
+        }
+        out[j] = sum.to_f32()
+    }
+}
+
+// One frame, added to `out`, left and right in turn. False when its bits began
+// before the file, as when a longer sound was cut: that frame is silent.
+priv fn Mp3.frame(mut m: Mp3, h: Mp3Head, frame: [u8], mut out: Vec<f32>) -> bool fails { Error } {
+    let begin: u64 = if h.guarded { 6 } else { 4 }
+    let side = h.side()
+    if frame.len() < begin + side { fail bad("a frame is too small") }
+    if h.guarded && mp3_sum(frame, side) != std.bytes.load_u16_be(frame, 4).to_u32() { fail bad("a frame is damaged") }
+    let b = High { data: frame[begin..begin + side].to_vec(), at: 0 }
+    for _ in 0u64..8 { b.data.push(0) }
+    let back = b.take(if h.first { 9 } else { 8 }).to_u64()
+    b.at += if h.first { if h.channels == 1 { 5 } else { 3 } } else if h.channels == 1 { 1 } else { 2 }
+    let grains: u64 = if h.first { 2 } else { 1 }
+    let shares: [u32; 2] = [0, 0]
+    if h.first { for c in 0..h.channels { shares[c] = b.take(4) } }
+    let all = Vec.new<Mp3Grain>()
+    for g in 0..grains { for c in 0..h.channels { let one = grain_of(mut b, h)?; if g == 1 { one.share = if one.kind == 2 { 0 } else { shares[c] } }; all.push(one) } }
+    let known = m.held.len() >= back
+    let data = High { data: Vec.new<u8>(), at: 0 }
+    if known { data.data.push_bytes(m.held.view_of()[m.held.len() - back..m.held.len()]) }
+    data.data.push_bytes(frame[begin + side..frame.len()])
+    // Never more than 511 bytes are asked back.
+    m.held.push_bytes(frame[begin + side..frame.len()])
+    if m.held.len() > 4096 { m.held = m.held.view_of()[m.held.len() - 511..m.held.len()].to_vec() }
+    let room = data.data.len() * 8
+    for _ in 0u64..16 { data.data.push(0) }
+    let q = Vec.filled<i32>(576, 0)
+    let (l, r) = (Vec.filled<f64>(576, 0.0), Vec.filled<f64>(576, 0.0))
+    let pcm = Vec.filled<f32>(576, 0.0)
+    for g in 0..grains {
+        for c in 0..h.channels {
+            let one = all[g * h.channels + c].clone()
+            if !known { continue }
+            let until = data.at + one.length
+            if until > room { fail bad("a frame asks for more than it holds") }
+            m.lanes[c].steps.read(mut data, one, h, c == 1)
+            let last = lines_of(mut data, one, until, mut q)
+            if data.at > until + 64 { fail bad("a frame is damaged") }
+            data.at = until
+            if c == 0 { m.strengths(one, 0, q, last, mut l) } else { m.strengths(one, 1, q, last, mut r) }
+        }
+        if h.channels == 2 { apart_again(h, all[g * 2 + 1], m.lanes[1].steps.place, mut l, mut r) }
+        let base = out.len()
+        for _ in 0u64..1152 { out.push(0.0) }
+        for c in 0..h.channels {
+            if c == 0 { m.instants(all[g * h.channels], 0, mut l, mut pcm) } else { m.instants(all[g * 2 + 1], 1, mut r, mut pcm) }
+            for i in 0u64..576 { out[base + i * 2 + c] = pcm[i]; if h.channels == 1 { out[base + i * 2 + 1] = pcm[i] } }
+        }
+    }
+    known
+}
+
+priv fn word_at(d: [u8], at: u64, word: str) -> bool { at + word.len() <= d.len() && std.bytes.cmp(d[at..at + word.len()], word) is .Equal }
+
+/// A whole MP3 file, as sound.
+pub fn decode_mp3(d: [u8]) -> audio.Buffer fails { Error } {
+    let at: u64 = 0
+    // Titles and pictures come first. Their size is written on 7 bits a byte.
+    while word_at(d, at, "ID3") && at + 10 <= d.len() {
+        let size: u64 = 0
+        for i in 6u64..10 { size = size * 128 + (d[at + i] & 127).to_u64() }
+        at += 10 + size + if d[at + 5] & 16 != 0 { 10 } else { 0 }
+        while at < d.len() && d[at] == 0 { at += 1 }
+    }
+    let .Some(first) = mp3_head(d, at) else { fail bad(if at >= d.len() { "MP3: the file is cut before its sound" } else { "MP3: no sound of layer III here" }) }
+    let blank = Steps { scale: Vec.filled<i32>(40, 0), place: Vec.filled<i32>(40, 0) }
+    let m = Mp3 { tools: Mp3Tools.new(), lanes: Vec.new<Lane>(), held: Vec.new<u8>() }
+    for _ in 0..first.channels { m.lanes.push(Lane { over: Vec.filled<f64>(576, 0.0), ring: Vec.filled<f64>(1024, 0.0), turn: 0, steps: blank.clone() }) }
+    let long: u64 = if first.first { 1152 } else { 576 }
+    // A first frame may only describe the others.
+    let (said, skip, lost): (u64, u64, u64) = (0, 0, 0)
+    let tag = at + 4 + first.side()
+    if word_at(d, tag, "Xing") || word_at(d, tag, "Info") {
+        if tag + 8 > d.len() { fail bad("MP3: the file is cut") }
+        let flags = d[tag + 7]
+        let p = tag + 8
+        if flags & 1 != 0 && p + 4 <= d.len() { said = std.bytes.load_u32_be(d, p).to_u64(); p += 4 }
+        if flags & 2 != 0 { p += 4 }
+        if flags & 4 != 0 { p += 100 }
+        if flags & 8 != 0 { p += 4 }
+        if p + 24 <= at + first.size && p + 24 <= d.len() && d[p] != 0 {
+            // What the writer added before and after; a reader adds 529 more.
+            let pad = d[p + 21].to_u64() * 65536 + d[p + 22].to_u64() * 256 + d[p + 23].to_u64()
+            skip = (pad >> 12) + 529
+            lost = (pad >> 12) + (pad & 4095)
+        }
+        at += first.size
+    }
+    let out = Vec.new<f32>()
+    let frames: u64 = 0
+    while at < d.len() {
+        if word_at(d, at, "TAG") || word_at(d, at, "APETAGEX") || word_at(d, at, "LYRICSBEGIN") || word_at(d, at, "ID3") { break }
+        let .Some(h) = mp3_head(d, at) else {
+            let blank = true
+            for i in at..d.len() { if d[i] != 0 { blank = false; break } }
+            if blank && frames > 0 { break }
+            fail bad("MP3: frame ${frames + 1} is damaged")
+        }
+        if h.rate != first.rate || h.channels != first.channels { fail bad("MP3: frame ${frames + 1} is damaged") }
+        if at + h.size > d.len() { fail bad("MP3: the file is cut in frame ${frames + 1}") }
+        let whole = m.frame(h, d[at..at + h.size], mut out) catch { Error { reason } => fail bad("MP3: frame ${frames + 1}: $reason") }
+        if !whole && frames > 8 { fail bad("MP3: frame ${frames + 1} is damaged") }
+        frames += 1
+        at += h.size
+        if frames * long > FRAMES_MOST { fail bad("MP3: the sound is too long") }
+    }
+    if said > frames { fail bad("MP3: the file is cut: $frames frames and not $said") }
+    let have = frames * long
+    let size = if have > lost { have - lost } else { 0 }
+    let until = std.num.min(skip + size, have)
+    if until <= skip { fail bad("MP3: the file holds no sound") }
+    audio.Buffer { sample_rate: first.rate.to_u32(), samples: out.view_of()[skip * 2..until * 2].to_vec() }
+}
