@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What comes in by the port: who may speak, what is asked, and the frames of a websocket
+// (RFC 6455). Nothing here opens a socket: bytes in, bytes out.
+namespace lien
+
+/// A request that is whole.
+pub struct Asked { pub method: str, pub path: str, pub host: str, pub origin: Option<str>, pub upgrade: str, pub body: Vec<u8>, priv end: u64 }
+
+/// Not whole yet, whole, or not worth an answer.
+pub enum Heard { More, Ready { asked: Asked }, Bad { status: u64 } }
+
+priv const HEAD: u64 = 16384
+priv const BODY: u64 = 33554432
+
+pub fn hear(d: [u8]) -> Heard {
+    let end = std.bytes.find(d, 0, std.num.min(d.len(), HEAD), "\r\n\r\n")
+    if end == std.num.min(d.len(), HEAD) { return if d.len() >= HEAD { .Bad { status: 431 } } else { .More } }
+    let head = std.text.from_utf8_slice(d[0..end]) catch { std.Malformed { .. } => return .Bad { status: 400 } }
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || !first[1].starts_with("/") { return .Bad { status: 400 } }
+    let out = Asked { method: first[0].clone(), path: first[1].clone(), host: "", origin: .None, upgrade: "", body: [], end: end + 4 }
+    let (size, hosts, socket, version): (u64, u64, bool, str) = (0, 0, false, "")
+    for line in lines[1..lines.len()] {
+        let colon = line.find(":") ?? return .Bad { status: 400 }
+        let (name, value) = (std.text.ascii_lower_str(line[0..colon].clone()), line[colon + 1..line.len()].trim().clone())
+        match name {
+            "host" => { out.host = value; hosts += 1 },
+            "origin" => { out.origin = .Some(value) },
+            "upgrade" => { socket = std.text.ascii_lower_str(value) == "websocket" },
+            "sec-websocket-key" => { out.upgrade = value },
+            "sec-websocket-version" => { version = value },
+            "content-length" => { size = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .Bad { status: 400 } } },
+            "transfer-encoding" => return .Bad { status: 411 },
+            _ => {},
+        }
+    }
+    if hosts != 1 { return .Bad { status: 400 } }
+    if !socket || version != "13" { out.upgrade = "" }
+    if size > BODY { return .Bad { status: 413 } }
+    if d.len() < out.end + size { return .More }
+    out.body = d[out.end..out.end + size].to_vec()
+    .Ready { asked: move out }
+}
+
+/// Is this address the one of this computer? A page of the web that has its own name point to
+/// 127.0.0.1 still sends its name: it is refused here.
+pub fn is_here(host: str, port: u64) -> bool {
+    // `someone@localhost` is not localhost.
+    if host.contains("@") || host.contains("/") { return false }
+    let (name, number) = (host.clone(), "")
+    let colon = host.rfind(":") ?? host.len()
+    if host.starts_with("[") {
+        let close = host.find("]") ?? return false
+        name = host[1..close].clone()
+        number = host[close + 1..host.len()].clone()
+        if !number.is_empty() { if !number.starts_with(":") { return false }; number = number[1..number.len()].clone() }
+    } else if colon < host.len() { name = host[0..colon].clone(); number = host[colon + 1..host.len()].clone() }
+    if !number.is_empty() && number != "$port" { return false }
+    if std.text.ascii_lower_str(name) == "localhost" || name == "::1" { return true }
+    let ip = std.sys.Ipv4Addr.parse(name) catch { std.Malformed { .. } => return false }
+    ip.octets()[0] == 127
+}
+
+priv fn same_secret(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let off: u8 = 0
+    for i in 0..a.len() { off = off | (a.byte(i) ^ b.byte(i)) }
+    off == 0
+}
+
+/// Who asks, and what.
+pub enum Door { Shut, NoKey, Open { route: str } }
+
+/// `/KEY:34872/api/rojo` is `/api/rojo`. The person writes `127.0.0.1:34872/KEY` as the
+/// address of the plugin, which adds `:` and its own port behind.
+pub fn door(a: Asked, port: u64, key: str) -> Door {
+    if !is_here(a.host, port) { return .Shut }
+    if a.origin is .Some(o) {
+        let at = o.find("://") ?? return .Shut
+        if !is_here(o[at + 3..o.len()], port) { return .Shut }
+    }
+    let slash = a.path.find_from("/", 1) ?? return .NoKey
+    let first = a.path[1..slash].clone()
+    let colon = first.find(":") ?? first.len()
+    if !same_secret(first[0..colon], key) { return .NoKey }
+    .Open { route: a.path[slash..a.path.len()].clone() }
+}
+
+fn reply(status: u64, kind: str, body: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(body.len() + 128)
+    let word = match status { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 411 => "Length Required", 413 => "Too Large", 431 => "Headers Too Large", 503 => "Busy", _ => "Error" }
+    b.push_str("HTTP/1.1 $status $word\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    b.push_bytes(body)
+    b
+}
+
+/// Nothing that says what listens here.
+fn nobody() -> std.bytes.Bytes { reply(404, "text/plain", "Not Found") }
+
+// ---- Websocket
+
+fn accepted(key: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${answer_to(key)}\r\n\r\n")
+    b
+}
+
+fn answer_to(key: str) -> str { std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard) }
+
+/// The head of a frame that this side writes: whole, and not masked.
+fn put_frame(mut b: std.bytes.Bytes, code: u8, size: u64) {
+    b.push_byte(128 | code)
+    if size < 126 { b.push_byte(size.to_u8()) }
+    else if size < 65536 { b.push_byte(126); b.push_u16_be(size.to_u16()) }
+    else { b.push_byte(127); b.push_u64_be(size) }
+}
+
+pub struct Frame { pub code: u8, pub last: bool, pub data: Vec<u8>, pub end: u64 }
+
+/// The frame at the start of these bytes. `most`: a larger one is refused. `masked`: from a
+/// client, whose frames must be; from a server they must not.
+pub fn frame_of(d: [u8], most: u64, masked: bool) -> Option<Frame> fails { BadPack } {
+    if d.len() < 2 { return .None }
+    if (d[1] & 128 != 0) != masked || d[0] & 0x70 != 0 { fail BadPack { why: "trame refusée" } }
+    let (size, at): (u64, u64) = ((d[1] & 127).to_u64(), 2)
+    if size >= 126 {
+        let wide: u64 = if size == 126 { 2 } else { 8 }
+        if d.len() < 2 + wide { return .None }
+        size = 0
+        for i in 0..wide { size = (size << 8) | d[2 + i].to_u64() }
+        at += wide
+    }
+    if size > most { fail BadPack { why: "trame trop grande" } }
+    let from = at + (if masked { 4u64 } else { 0u64 })
+    if d.len() < from + size { return .None }
+    let data = d[from..from + size].to_vec()
+    if masked { for i in 0..size { data[i] = data[i] ^ d[at + i % 4] } }
+    .Some(Frame { code: d[0] & 15, last: d[0] & 128 != 0, data, end: from + size })
+}
+
+priv fn heard(text: str) -> Option<Asked> { if hear(std.bytes.of_str(text)) is .Ready { asked } { .Some(asked) } else { .None } }
+
+test "a request is read when it is whole, and nothing else is believed" {
+    let text = "POST /k/api/write HTTP/1.1\r\nHost: 127.0.0.1:34872\r\nContent-Length: 3\r\n\r\nabc"
+    for cut in 0..text.len() { assert hear(std.bytes.of_str(text[0..cut])) is .More }
+    let .Some(a) = heard(text) else { assert false; return }
+    assert a.method == "POST" && a.path == "/k/api/write" && a.body == b"abc"
+    for bad in ["GET / HTTP/1.1\r\n\r\n", "GET /\r\nHost: localhost\r\n\r\n", "GET http://x/ HTTP/1.1\r\nHost: x\r\n\r\n", "GET / HTTP/1.1\r\nHost: localhost\r\nHost: evil\r\n\r\n", "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999999\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"] { assert hear(std.bytes.of_str(bad)) is .Bad { .. } }
+    assert hear(Vec.filled<u8>(20000, 65)) is .Bad { .. }
+}
+
+test "only this computer, with the key, comes in" {
+    for good in ["localhost", "LOCALHOST:34872", "127.0.0.1:34872", "127.0.0.9", "[::1]:34872", "[::1]"] { assert is_here(good, 34872) }
+    for bad in ["", "evil.com", "evil.com:34872", "127.0.0.1:80", "127.0.0.1.evil.com", "localhost.evil.com", "evil.com@localhost", "192.168.1.4:34872", "0.0.0.0:34872", "[::1", "[::1]x", "[::2]"] { assert !is_here(bad, 34872) }
+    let at = knock("127.0.0.1:34872", "", "/abc:34872/api/rojo")
+    assert at == "/api/rojo" && knock("localhost:34872", "http://localhost:34872", "/abc/api/read/1") == "/api/read/1"
+    assert knock("localhost:34872", "", "/api/rojo") == "no key" && knock("localhost:34872", "", "/abd:34872/api/rojo") == "no key" && knock("localhost", "", "/") == "no key"
+    assert knock("evil.com:34872", "", "/abc/api/rojo") == "shut" && knock("localhost:34872", "http://evil.com", "/abc/api/rojo") == "shut" && knock("localhost:34872", "null", "/abc/api/rojo") == "shut"
+}
+
+priv fn knock(host: str, origin: str, path: str) -> str {
+    let a = Asked { method: "GET", path: path.clone(), host: host.clone(), origin: if origin.is_empty() { .None } else { .Some(origin.clone()) }, upgrade: "", body: [], end: 0 }
+    match door(a, 34872, "abc") { .Shut => "shut", .NoKey => "no key", .Open { route } => route }
+}
+
+test "frames of every size, and the example of the norm" {
+    assert answer_to("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    for size in [0u64, 125, 126, 65535, 65536] {
+        let b = std.bytes.Bytes.new()
+        put_frame(mut b, 2, size)
+        b.push_bytes(Vec.filled<u8>(size, 7))
+        let .Some(f) = frame_of(b.view_of(), 100000, false)? else { assert false; return }
+        assert f.code == 2 && f.last && f.data.len() == size && f.end == b.len()
+        assert frame_of(b.view_of()[0..b.len() - 1], 100000, false)? is .None
+        assert (try frame_of(b.view_of(), 100000, true)).is_err()
+    }
+    let .Some(hello) = frame_of([0x81u8, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58], 100, true)? else { assert false; return }
+    assert hello.data == b"Hello" && hello.code == 1
+    assert (try frame_of([0x82u8, 0xff, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0], 100, true)).is_err()
+}

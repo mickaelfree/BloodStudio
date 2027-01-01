@@ -1,0 +1,160 @@
+//! luau
+// Kit lieux: what the servers of the game say to each other, in the memory store: who
+// looks for a trip, who leaves where, and who was with whom. Each function answers
+// (true, value) or (false): the store does not answer, and nothing stops for it.
+//
+// A group that waits is one line of a sorted map, the oldest first. Its own server
+// writes it again all the time: a server that stops takes its groups out of the line.
+// One server at a time makes the trips. It first holds each group (Held), and only when
+// there are enough it says where to go (Trip): nobody leaves for a trip that is not made.
+namespace lieux_file
+
+pub fn module() {
+    let Memory = game.GetService("MemoryStoreService")
+    let HttpService = game.GetService("HttpService")
+    let Settings = require(game.GetService("ReplicatedStorage").LieuxSettings)
+    let File = Table {}
+    // Seconds between two looks, and how long a line lives without its server.
+    File.Beat = 3
+    let (life, holding, keeping) = (30, 12, 3600)
+    let me = HttpService.GenerateGUID(false)
+
+    fn safe(f) {
+        let (ok, value) = pcall(f)
+        if !ok { warn("Lieux: the memory store did not answer: ${tostring(value)}") }
+        return (ok, value)
+    }
+    fn line(place) { return Memory.GetSortedMap("${Settings.StoreName}_${place}") }
+    fn hash(name) { return Memory.GetHashMap("${Settings.StoreName}_${name}") }
+
+    // What is known of a trip, for the server that receives it. Written before anyone leaves.
+    fn File.write_trip(id, trip) { return safe({ => return hash("Trips").SetAsync(id, trip, keeping) }) }
+    fn File.trip(id) { return safe({ => return hash("Trips").GetAsync(id) }) }
+
+    // Who comes back with whom, one line for each player, read once.
+    fn File.write_group(user, group) { return safe({ => return hash("Groups").SetAsync(tostring(user), group, 300) }) }
+    fn File.group(user) {
+        return safe({ =>
+            let found = hash("Groups").GetAsync(tostring(user))
+            if found { hash("Groups").RemoveAsync(tostring(user)) }
+            return found
+        })
+    }
+
+    // This group still waits: (true, id of the trip or nil).
+    fn File.wait(place, group, ids, since) {
+        let trip = ()
+        let (ok, _) = safe({ =>
+            return line(place).UpdateAsync(group, { old, sort =>
+                trip = old && old.Trip
+                if trip { return () }
+                let held = old && old.Held
+                if held && os.time() - held.At > holding { held = () }
+                return (Table { Ids: ids, At: since, Held: held }, since)
+            }, life)
+        })
+        return (ok, trip)
+    }
+
+    // Out of the line: (true, id) when it is too late, the trip is made.
+    fn File.leave(place, group) {
+        let trip = ()
+        let (ok, _) = safe({ =>
+            return line(place).UpdateAsync(group, { old, sort =>
+                trip = old && old.Trip
+                if trip || !old { return () }
+                return (Table { Ids: [], At: old.At, Gone: true }, sort)
+            }, 1)
+        })
+        return (ok, trip)
+    }
+
+    // One server at a time.
+    fn chosen(place) {
+        let (ok, mine) = safe({ =>
+            return hash("Makers").UpdateAsync(place, { old =>
+                if old && old.Server != me && os.time() - old.At < holding { return () }
+                return Table { Server: me, At: os.time() }
+            }, holding)
+        })
+        return ok && mine != ()
+    }
+
+    // Groups for one trip, the oldest first, or nil. `groups`: { key, value } not used yet.
+    fn pick(about, groups) {
+        let (out, sum) = (Table {}, 0)
+        for (_, one) in groups {
+            let size = luau.len(one.value.Ids)
+            if sum + size <= about.Most {
+                table.insert(out, one)
+                sum += size
+            }
+            if sum == about.Most { return out }
+        }
+        if sum >= about.Least && sum > 0 && os.time() - out[1].value.At >= about.Wait { return out }
+        return ()
+    }
+
+    // Changes the line of a group, if it is still held for this trip. True when done.
+    fn held(place, one, id, change) {
+        let (ok, value) = safe({ =>
+            return line(place).UpdateAsync(one.key, { old, sort =>
+                if !old || !old.Held || old.Held.By != id { return () }
+                change(old)
+                return (old, sort)
+            }, life)
+        })
+        return ok && value != ()
+    }
+
+    // One trip with these groups. False: nobody leaves, they wait again.
+    fn make(about, list) {
+        let id = HttpService.GenerateGUID(false)
+        let (got, sum) = (Table {}, 0)
+        for (_, one) in list {
+            let (ok, value) = safe({ =>
+                return line(about.Id).UpdateAsync(one.key, { old, sort =>
+                    if !old || old.Gone || old.Trip || old.Held && os.time() - old.Held.At <= holding { return () }
+                    // A friend may have come or gone since the line was read.
+                    if sum + luau.len(old.Ids) > about.Most { return () }
+                    old.Held = Table { By: id, At: os.time() }
+                    return (old, sort)
+                }, life)
+            })
+            if ok && value {
+                table.insert(got, Table { key: one.key, Ids: value.Ids })
+                sum += luau.len(value.Ids)
+            }
+        }
+        let good = sum >= about.Least && sum > 0
+        if good {
+            let groups = Table {}
+            for (_, one) in got { table.insert(groups, one.Ids) }
+            good = File.write_trip(id, File.about(about.Id, groups))
+        }
+        for (_, one) in got { held(about.Id, one, id, { old => if good { old.Trip = id } else { old.Held = () } }) }
+        return good
+    }
+
+    // What the other server must know. `groups`: lists of UserId, the leader first.
+    fn File.about(place, groups) { return Table { Place: place, Home: game.PlaceId, Groups: groups, At: os.time() } }
+
+    // Makes all the trips that can be made now for this place.
+    fn File.make(about) {
+        if !chosen(about.Id) { return }
+        let (ok, all) = safe({ => return line(about.Id).GetRangeAsync(Enum.SortDirection.Ascending, 100) })
+        if !ok { return }
+        let free = Table {}
+        for (_, one) in all {
+            let value = one.value
+            if !value.Gone && !value.Trip && !(value.Held && os.time() - value.Held.At <= holding) { table.insert(free, one) }
+        }
+        while true {
+            let list = pick(about, free)
+            if !list || !make(about, list) { return }
+            for (_, one) in list { table.remove(free, table.find(free, one)) }
+        }
+    }
+
+    return File
+}

@@ -12,6 +12,7 @@ extern void bs_edit_test_orbit(void *v);
 extern double bs_edit_test_view(void *v);
 extern GtkWindow *bs_dialog_test(const char *folder, const char *place, const char *key, bool live, const char *verify, bool *ready);
 extern void bs_dialog_test_send(void);
+extern bool bs_dialog_test_agreed(void);
 
 static const char *project_dir;
 
@@ -128,6 +129,16 @@ static gboolean project_step(gpointer data) {
     case 9: {
         if (!said("Modification enregistrée dans src/") || !bs_edit_test_idle(v)) break;
         require_test(code_shown && !code_modified() && gtk_window_get_focus(win) == code_view, "code page kept");
+        test_step = 91;
+        break;
+    }
+    case 91: // Nothing is online before the second Ctrl+S.
+        if (!said("Ctrl+S encore pour envoyer")) break;
+        require_test(project_key(GDK_KEY_s, GDK_CONTROL_MASK), "Ctrl+S again");
+        test_step = 92;
+        break;
+    case 92: {
+        if (!said("publié sur Git")) break;
         say_step("code saved"); // Now somebody else changes the same script.
         test_step = 10;
         break;
@@ -157,6 +168,13 @@ static gboolean project_step(gpointer data) {
         bs_dialog_test("", "", "secret-draft", false, "", &ready);
         require_test(ready, "draft ready");
         bs_dialog_test_send();
+        test_step = 93;
+        break;
+    }
+    case 93: {
+        // The first press only reads. Another choice would take the agreement back.
+        if (!bs_dialog_test_agreed()) break;
+        bs_dialog_test_send();
         require_test(!bs_dialog_test("", "", "", false, "", &ready), "dialog closed");
         dialog = NULL;
         // The upload ends by emptying changes/: no edit may start before.
@@ -176,6 +194,11 @@ static gboolean project_step(gpointer data) {
     case 14:
         if (!bs_dialog_test("", "", "secret-live", true, "123456", &ready)) break;
         require_test(ready, "live ready");
+        bs_dialog_test_send();
+        test_step = 94;
+        break;
+    case 94:
+        if (!bs_dialog_test_agreed()) break;
         bs_dialog_test_send();
         test_step = 15;
         break;
@@ -203,7 +226,13 @@ static gboolean project_step(gpointer data) {
     }
     case 17:
         if (!bs_edit_test_idle(v) || !bs_edit_test_pick(v, "Tower")) break;
-        require_test(said("Version 20 reçue."), "pull message");
+        // The version received goes to Git when it is asked.
+        if (!said("Ctrl+S encore pour envoyer")) break;
+        require_test(project_key(GDK_KEY_s, GDK_CONTROL_MASK), "Ctrl+S sends");
+        test_step = 95;
+        break;
+    case 95:
+        if (!said("publié sur Git")) break;
         post(97, 0, 0, 0);
         test_step = 18;
         break;
