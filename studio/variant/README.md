@@ -68,4 +68,3 @@ Essais : `make game-tools`, `bash tools/build-tools.sh theme variant`, puis `cd 
 - Les dessins sont des blocs. Les planches de `studio pixel` demandent des images envoyées à Roblox.
 - La bande-annonce d'une variante avec la pièce `vue` se filme du dessus, à la hauteur de `VueSettings`. Pour changer : `vue`, `hauteur`, `distance` dans `videos/Trailer.video`.
 - Un kit ajouté à la main peut poser son bouton sous Viser ou Tir : lancer `studio ux`. Avec le kit `menu`, non.
-- `studio balance` compte encore 4 coups par seconde, sans le temps de viser.

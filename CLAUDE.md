@@ -25,7 +25,7 @@ make game-tools
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
 - Un kit a été corrigé depuis : `build/studio add JEU --update` montre, `--write` écrit ; les réglages changés restent. Jeu fait par une fiche : `build/studio game JEU`.
 - Ajouter un outil au studio sans le toucher : `build/studio plugin add JEU vegetation --write`, puis `plugin run JEU vegetation 'zone=X Z L P' modeles=NOM`. En écrire un : `docs/PLUGINS.md`.
-- Voir, changer et jouer un jeu à la main, avec ses scripts : `build/studio desk games/NOM`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
+- Voir, changer et jouer un jeu à la main, seul ou à deux (F7), avec ses scripts : `build/studio desk games/NOM`, ou `build/studio desk PLACE.rbxl`. Sans écran : `build/bloodstudio-desk games/NOM --gestes GESTES.txt --image fenetre.png`, voir `studio/desk/README.md`.
 - Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun. Chacun écrit avec `--by NOM` : deux changements qui ne touchent pas la même chose passent à la même révision, et `undo --by NOM` ne rend que le sien.
 - Piloter le studio depuis une autre IA : `build/studio mcp --root .`, pour les clients MCP de 2025 et de 2026, voir `studio/mcp/README.md`.
 
@@ -36,7 +36,9 @@ make game-tools
 - `build/studio replay games/NOM PARTIE` : revoir une partie. `--at 12.5` l'état et l'image, `--who Mia`, `--object Rock3` leur histoire et ce qui l'a changée, `--change FICHIER:CLÉ=VALEUR` ou `--with DOSSIER` ce qui diffère entre deux versions, `--reduce` la plus courte partie qui échoue pareil.
 - `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr. Il voit aussi les fautes que Roblox ne dit pas (`Color3.new(200, …)`, `wait`, noms déconseillés).
 - `build/studio api check games/NOM` : les noms que Roblox ne connaît pas, avec la ligne et le bon nom, sans jouer ; `studio check` le fait aussi. `api show CLASSE MOT` dit ce qui existe.
-- `build/studio balance games/NOM` : trente jours pour trois joueurs, ce qui ne va pas et des prix ; `--write` les écrit dans la fiche, `--compare` rejoue la visite dans le vrai jeu.
+- `build/studio balance games/NOM` : trente jours pour trois joueurs, ce qui ne va pas et des prix ; `--write` les écrit dans la fiche, `--compare` rejoue la visite dans le vrai jeu. Cinq genres et variantes ; `--minutes N` compare plus longtemps. Une variante garde les prix du premier jeu : `--write` y est refusé.
+- `build/studio plan verifie games/NOM --plan DOSSIER` : la tâche est-elle finie, et est-ce le jeu demandé ? `fidele` dit les mots de l'idée gardés et perdus, `apport` ce que l'agent a changé. `build/studio plan mots IDEE FICHE` : les mots seuls, sans faire le jeu.
+- `build/studio play games/NOM --count` : quelle fonction coûte, en instructions, le même nombre à chaque fois.
 - `build/studio stats --all games` : où les joueurs s'arrêtent, jeu par jeu, et quoi essayer ; `--try games/NOM achat` l'essaie sur une copie.
 - `build/studio proof --all` : les épreuves qui lancent les vrais programmes ; `proof faults` remet chaque faute, `proof h0` sans réseau ni écran, `proof audit` dit ce qui n'est pas en Blood.
 - `build/studio make games/NOM` : jeu, images, sons, vidéos, métriques et page `build/NOM.html`.

@@ -1,9 +1,10 @@
 # desk : la fenêtre du studio, en Blood
 
 ```sh
-bash tools/build-tools.sh desk ops vm plugin
+bash tools/build-tools.sh desk ops vm plugin find git
 build/studio desk games/Mine                    # la fenêtre
 build/studio desk games/Mine --texte 150 --clair
+build/studio desk Ville.rbxl                    # une place reçue : elle devient le jeu Ville/, à côté
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
 
@@ -22,7 +23,12 @@ L'ancienne fenêtre (`studio/native`) reste en place tant que le tableau « Anci
 | Régler | toucher une valeur, l'écrire ; boutons − et + dessous | Tab, Entrée ; Haut et Bas changent un nombre |
 | Caméra | tirer la scène ; bouton droit : glisser ; molette ; − + Cadrer | C cadrer, + et − ; Ctrl et flèches : tourner |
 | Annuler, rétablir | boutons | Ctrl Z, Ctrl Y |
-| Copier, supprimer | boutons | Ctrl D, Suppr |
+| Copier, couper, coller, même dans une autre carte ou un autre jeu | boutons Copier, Coller | Ctrl C, X, V |
+| Doubler à côté, supprimer | boutons | Ctrl D, Suppr |
+| Ajouter | bouton Ajouter, puis toucher la scène ; Maj : plusieurs | A ; flèches, T tourner, Entrée poser, Échap laisser |
+| Chercher dans la liste | la case au-dessus | |
+| Jouer à deux | bouton Plus | F7 |
+| Plein écran, grille, cacher un côté | bouton Plus | F11, Q |
 | Jouer soi-même | bouton Jouer | J ou F5 |
 | Faire défiler une liste ou les réglages | tirer, ou molette | Tab y va seul |
 | Scripts du jeu | bouton Plus | S |
@@ -46,9 +52,32 @@ Les vrais scripts tournent dans `bloodstudio-vm --live` (`docs/PLAY.md`) ; la fe
 | Faire défiler une liste du jeu | molette | |
 | Ce que disent les scripts | bouton Console ; il compte les erreurs | |
 | Pause | bouton | F6 |
+| Un deuxième joueur, puis changer de joueur | bouton À deux, ou toucher l'autre image | F7 |
 | Arrêter | bouton | Échap ou F5 |
 
 Les autres touches vont au jeu. Une erreur d'un script s'écrit en bas, avec son fichier.
+
+À deux, chaque joueur a son corps, sa caméra, son écran et ses boutons, avec les mêmes commandes : elles vont à celui dont l'image est entourée. Côte à côte dans une fenêtre large ; bouton Une vue, ou fenêtre étroite : l'un après l'autre. Le moteur ne dit que l'écran du premier joueur : au lancement, `duo.blood` ajoute un ordre, `view NOM`, au programme du jeu. Si `studio/sim` change ces lignes, un test le dit, et F7 répond « Ce moteur ne montre qu'un joueur ».
+
+### Ajouter
+
+Un bloc, un départ, un siège, un modèle du jeu : il suit la main, puis se pose, en un seul changement. Les mots cherchés passent par `studio find` ; un modèle trouvé arrive dans la main, un morceau de jeu (`studio add`) arrive avec ses fichiers. Annuler enlève aussi ces fichiers tant que personne ne les a changés ; cela vaut jusqu'à la fermeture de la fenêtre.
+
+### Ouvrir, créer, recevoir
+
+Plus, puis Ouvrir, créer : les jeux et les places `.rbxl` d'un dossier, un jeu neuf, une copie (sans le numéro de la place en ligne). Recevoir de Roblox fait `studio pull`, et Formes qui manquent fait `studio assets`. La clé écrite dans la fenêtre sert une fois : elle va dans l'environnement de cette seule commande, jamais à l'écran, dans un fichier ou dans `--note`.
+
+### À plusieurs, et avec une IA
+
+Un jeu dans Git reçoit seul ce que les autres publient (`BLOODSTUDIO_SYNC_MS`, 20 secondes sinon). Publier est un geste ; Publier tout seul se demande. La même page copie la connexion MCP et six missions à coller dans un assistant.
+
+### Modèles, images, films
+
+Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regarde et s'ouvre ici.
+
+### Compte et avatar
+
+La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
 
 ### Les scripts
 
@@ -62,6 +91,9 @@ La liste montre les `.blood` et `.luau` de `code/` et de `src/`. Enregistrer vé
 | Couper, copier, coller, avec les autres programmes aussi | | Ctrl X, C, V |
 | Décaler des lignes | | Tab, Maj Tab |
 | Chercher | bouton | Ctrl F, puis Entrée |
+| Chercher dans tous les scripts | bouton Plus | Ctrl Maj F |
+| Plier, tout plier | toucher un numéro ; bouton Plus | Ctrl E, Ctrl Maj E |
+| Blood ↔ Luau, un script ou tout le jeu reçu | bouton Plus | |
 | Écrire, ou jouer à côté | toucher le texte, ou le jeu | |
 | Aller aux boutons, revenir à la scène | | Échap puis Tab ; Échap deux fois |
 
@@ -77,7 +109,7 @@ Plus, puis Outils ajoutés : ceux de `studio plugin list` (`docs/PLUGINS.md`), a
 
 ### L'envoi
 
-Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé vient de `ROBLOX_API_KEY` ; elle n'est ni montrée, ni écrite. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
+Plus, puis Envoyer à Roblox : le jeu est construit, et la fenêtre dit ce qui partirait. Rien n'appelle Roblox avant que le numéro de la place soit écrit **une deuxième fois** ; il s'efface après chaque envoi. Par défaut, c'est un brouillon. La clé vient de `ROBLOX_API_KEY`, ou s'écrit pour une fois ; elle n'est ni montrée, ni écrite sur le disque. `studio push` fait l'envoi ; une version en ligne jamais vue ici n'est remplacée que si on le demande.
 
 Jamais essayé sur le vrai Roblox : seulement sur le faux, `tests/cloud/witness`.
 
@@ -96,25 +128,38 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Jouer, pause, arrêter, marcher, sauter, tourner la vue | oui | `a person plays the real game…` |
 | Cliquer les boutons du jeu, objets, panneaux du décor | oui | idem |
 | Sortie des scripts | oui, Console | `a script that fails…` |
-| Deux joueurs (F7) | non | |
-| Ajouter un bloc, un départ, un siège | non | |
-| Couper, copier, coller entre deux endroits | non : Copier pose un double à côté | |
-| Plein écran, cacher un panneau, grille, filtre des listes | non | |
+| Deux joueurs (F7) | oui | `two players in one game…` |
+| Ajouter un bloc, un départ, un siège | oui | `a block, a model of the catalogue…` |
+| Couper, copier, coller entre deux endroits | oui | `what is copied or cut in a map…` |
+| Plein écran, cacher un panneau, grille, filtre des listes | oui | `a block put in a real window…` |
 | Ouvrir et changer un script, chercher, aller à la ligne d'une erreur | oui | `a script is opened, written, saved…` |
-| Chercher dans tous les scripts, plier le code | non | |
-| Convertir un script ou tout le jeu, Blood ↔ Luau | non : `studio convert` | |
+| Chercher dans tous les scripts, plier le code | oui | `scripts go from Luau to Blood…`, `a fold hides…` |
+| Convertir un script ou tout le jeu, Blood ↔ Luau | oui, dans un jeu reçu | `scripts go from Luau to Blood…` |
 | Envoyer le jeu, brouillon ou publié, numéro retapé | oui, sur un faux Roblox | `nothing is sent before…` |
-| Écrire la clé dans la fenêtre | non : `ROBLOX_API_KEY` | |
-| Recevoir un jeu de Roblox | non : `studio pull` | |
-| Ouvrir, créer, enregistrer sous, par un dialogue de fichiers | non : `studio desk JEU`, `studio game` ; tout geste est déjà enregistré | |
-| Compte Roblox, avatar et vêtements | non | |
+| Écrire la clé dans la fenêtre | oui | `a game is received…` |
+| Recevoir un jeu de Roblox | oui, sur un faux Roblox | idem |
+| Ouvrir, créer, enregistrer sous | oui, dans la fenêtre | `a place of Roblox is opened…` |
+| Compte Roblox, avatar et vêtements | oui, sur un faux Roblox | `a person signs in…` |
+| Recevoir et publier par Git | oui | `what others publish on Git…` |
 | Outils ajoutés (l'ancienne ne les avait pas) | oui | `a tool shows, writes what it showed…` |
-| Agents | non : `studio mcp`, `studio swarm` | |
-| Sculta, Blood Photo, Bloodshot, film | non : `studio model`, `photo`, `film` | |
+| Agents : connexion et missions à copier | oui | `a model and a film…` |
+| Agents : comparer deux copies côte à côte | non : `studio ways diff` | |
+| Sculta, Blood Photo, film | oui : texte, dessin, pose ; leurs fenêtres restent à part | `a model and a film…` |
+
+Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
+
+| Ancien essai | Ici |
+| --- | --- |
+| `studio_editor.sh` | `what others publish on Git…` |
+| `studio_roblox_editor.sh` | `a received game is changed block by block…`, `scripts go from Luau to Blood…`, `nothing is sent before…` |
+| `studio_play.sh` | `seventeen thousand blocks…`, `a person plays the real game…`, `a script that fails…` ; le protocole seul est à `vm` et `sim` |
+| `studio_play_gui.sh` | `the screens of a game…` ; les images de chaque `ScaleType` n'y sont pas |
+| `studio_boards.sh` | `a sign on a wall…` |
+| `studio_view.sh` | `forms and pictures…` ; il n'y a plus de programme d'image à remplacer par des boîtes |
 
 ## Règles tenues
 
-- Cette fenêtre n'écrit elle-même que deux choses : un script, en entier et jamais par-dessus celui d'un autre ; les lignes `place` et `version` de `studio.game`. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
+- Cette fenêtre n'écrit elle-même que ceci : un texte du jeu, en entier et jamais par-dessus celui d'un autre ; les lignes `name`, `place` et `version` de `studio.game` ; une carte vide quand un jeu n'en a pas ; le script du personnage ; et les fichiers d'un ajout que l'on annule. Le reste finit en une commande de `build/bloodstudio-ops` (`studio/ops/README.md`). Pendant le geste, seule l'image bouge. `studio build` refait ensuite la place dans `build/`.
 - Si quelqu'un d'autre a changé le jeu pendant un geste : autre objet, les deux changements restent ; même objet, le geste est refusé et son travail reste.
 - Mêmes gestes, mêmes fichiers et même image, octet pour octet, dans la fenêtre et sans elle.
 - Contraste de 4,5 au moins, boutons de 44 points à 8 points l'un de l'autre, textes de 14 points au moins, agrandis jusqu'à 150 %. Rien ne bouge tout seul : il n'y a pas de mouvement à réduire.
@@ -146,23 +191,30 @@ Ici, `x11.blood` parle à l'écran par sa socket et `studio/render` dessine avec
 
 RoyaumeMine, 774 blocs, fenêtre de 1280 x 800, 4 cœurs, sans carte graphique : 20 ms par image pendant un geste, 118 ms pour l'image fine quand la main s'arrête, 8 ms pour trouver l'objet touché, 56 ms pour tout relire après un changement.
 
-En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtuel, en marchant et en tournant la vue (de l'image demandée à l'image envoyée à l'écran) :
+En jeu, sans carte graphique, 4 cœurs, fenêtre de 1280 x 720 d'un écran virtuel, en marchant, sautant et tournant la vue (de l'image demandée à l'image envoyée à l'écran) :
 
 | Jeu | Médiane | 95 % | Pire |
 | --- | --- | --- | --- |
-| RoyaumeMine, 774 blocs | 25 ms | 30 ms | 36 ms |
-| SkyJump, 773 objets | 24 ms | 26 ms | 29 ms |
-| CoinRush | 20 ms | 25 ms | 65 ms, en tombant hors de la carte |
-| RoyaumeMine, à côté d'un script | 21 ms | 21 ms | 24 ms |
+| RoyaumeMine | 24 ms | 29 ms | 30 ms |
+| RoyaumeMine, deux joueurs côte à côte | 26 ms | 28 ms | 33,4 ms, la toute première |
+| SkyJump | 21 ms | 23 ms | 25 ms |
+| SkyJump, deux joueurs | 22 ms | 24 ms | 27 ms |
+| CoinRush | 21 ms | 21 ms | 22 ms |
+| CoinRush, deux joueurs | 21 ms | 23 ms | 25 ms |
+
+La lumière autour se refait quand le joueur s'arrête depuis une demi-seconde : cette image-là prend environ 50 ms. Sous la carte, la caméra ne suit plus la chute.
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
 ## Limites
 
 - Pendant une partie, ce qu'un autre programme change dans le jeu se voit à l'arrêt.
-- En jeu : un seul joueur, un corps simple (ni avatar, ni vêtements), pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
+- En jeu : deux joueurs au plus, un corps simple, des vêtements en formes simples, pas de son, pas de texte à écrire dans un champ du jeu, pas de caméra dirigée par un script. Un `ProximityPrompt` répond à sa touche, mais son étiquette ne se montre pas. Les émojis d'un texte gardent leur place, vides.
 
 - Linux avec X11, ou Wayland par XWayland. Le langage de Wayland n'est pas écrit : sur un Wayland sans XWayland, la fenêtre le dit et s'arrête. Essayé seulement sur un écran virtuel (Xvfb) ; ni vrai bureau, ni Wayland, ni écran tactile. Le doigt compte sur X11, qui en fait une souris ; pas de geste à deux doigts.
+- Compte, avatar, réception et envoi : jamais essayés sur le vrai Roblox. L'ouverture du navigateur (`xdg-open`) non plus, ni le plein écran avec un gestionnaire de fenêtres.
+- À deux, les particules et les surbrillances qu'un seul joueur possède sont refaites à chaque changement de vue.
+- Un bloc ajouté dans la main se voit avec la forme d'un objet déjà posé ; un modèle courbe jamais posé se voit comme une boîte.
 - Pas de macOS ni de Windows.
 - Pas d'accents composés par deux touches, pas de lecteur d'écran. Coller plus de 1 Mio, ou un texte que l'autre programme envoie en morceaux, ne fait rien.
 - Dans une valeur des réglages, le curseur reste au bout de ce que l'on écrit. Dans un script, un changement fait ici n'est pas dans `studio undo` : son historique vit tant que le script reste ouvert.
@@ -189,3 +241,11 @@ Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine 
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |
 | `code.blood`, `code_look.blood` | les scripts : le texte, puis son dessin |
 | `bench.blood` | les outils ajoutés, et l'envoi |
+| `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
+| `pages.blood` | les pages à droite, le catalogue, les fichiers que l'on annule, la grille |
+| `files.blood` | ouvrir, créer, copier, recevoir |
+| `search.blood` | chercher partout, convertir, plier |
+| `duo.blood` | le deuxième joueur |
+| `account.blood`, `wardrobe.blood` | qui est là, et ce qu'il porte |
+| `workshop.blood` | modèles, images, films, Git et assistants |
+| `parity_tests.blood` | ce que demandaient les essais de l'ancienne fenêtre |

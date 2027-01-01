@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// What is asked to Roblox about a person: who they are, with their browser and
+// never their password, and public avatars and clothes. It runs as a program of
+// its own, `bloodstudio-desk --roblox …`, so that the window never waits. Only
+// bloodstudio-https speaks to the network. A token is never said, kept or sent
+// elsewhere: what comes out is a number and two names.
+namespace desk
+
+priv const DOOR: u16 = 53682
+priv const RETURN_TO: str = "http://localhost:53682/oauth/callback"
+priv const SECOND: u64 = 1_000_000_000
+// Exact in Luau.
+priv const MOST_ID: u64 = 9007199254740991
+
+pub struct NoAnswer { pub why: str }
+
+fn only_digits(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most || text.starts_with("0") { return false }
+    for n in 0..text.len() { if text.byte(n) < 48 || text.byte(n) > 57 { return false } }
+    true
+}
+/// The number of an account or of a thing, or nothing.
+fn public_id(text: str) -> Option<u64> {
+    if !only_digits(text, 16) { return .None }
+    let n = std.num.parse_u64(text) ?? return .None
+    if n <= MOST_ID { .Some(n) } else { .None }
+}
+// A name that can be shown: letters to see, and no sign that commands a screen.
+priv fn clean(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    let seen = false
+    for c in text.chars() { let code: u32 = c; if code < 32 || code == 127 || code >= 128 && code < 160 || code == 0x2028 || code == 0x2029 || code >= 0x202a && code <= 0x202e || code >= 0x2066 && code <= 0x2069 { return false }; if code != 32 { seen = true } }
+    seen
+}
+
+fn escaped(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b is 45 | 46 | 95 | 126 { let one = Vec.new<u8>(); one.push(b); out.push(std.text.from_utf8_lossy(one)) }
+        else { let digits = "0123456789ABCDEF"; out.push("%${digits[(b / 16).to_u64()..(b / 16).to_u64() + 1]}${digits[(b % 16).to_u64()..(b % 16).to_u64() + 1]}") }
+    }
+    out
+}
+priv fn unescaped_word(text: str) -> Option<str> {
+    let (out, n) = (Vec.new<u8>(), 0u64)
+    while n < text.len() {
+        let b = text.byte(n)
+        if b == 43 { out.push(32); n += 1; continue }
+        if b != 37 { out.push(b); n += 1; continue }
+        if n + 2 >= text.len() { return .None }
+        if !text.is_char_boundary(n + 1) || !text.is_char_boundary(n + 3) { return .None }
+        out.push((color_of("#0000${text[n + 1..n + 3]}") ?? return .None).to_u8())
+        n += 3
+    }
+    let all = std.text.from_utf8(out) ?? return .None
+    .Some(all)
+}
+
+// The true addresses, or for a test the one of a false Roblox on this computer.
+priv fn base_of(host: str) -> str needs { std.sys.Env } fails { NoAnswer } {
+    let url = std.sys.Env.var("STUDIO_ROBLOX_URL") ?? ""
+    if url.is_empty() { return "https://$host" }
+    let start = "http://127.0.0.1:"
+    if !url.starts_with(start) || !only_digits(url[start.len()..url.len()].clone(), 5) { fail NoAnswer { why: "STUDIO_ROBLOX_URL doit valoir http://127.0.0.1:PORT." } }
+    url.clone()
+}
+
+// One request, and its JSON when the answer is a good one. Nothing that the
+// other side writes is repeated.
+priv fn ask(method: str, url: str, content: str, auth: str, body: str) -> std.json.Value needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
+    let nothing = NoAnswer { why: "Roblox ne répond pas comme prévu. Vérifie ta connexion, puis recommence." }
+    let program = "${tools()}/bloodstudio-https"
+    let asked = "method $method\nurl $url\nlimit 131072\nconnect 5\nmost 12\n${if content.is_empty() { "" } else { "content $content\n" }}${if auth.is_empty() { "" } else { "auth $auth\n" }}\n$body"
+    let raw = try {
+        let child = std.sys.spawn_io(std.sys.argv_command([program]), std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        let _sent = try child.write_all(std.bytes.of_str(asked))
+        child.close_stdin()
+        std.sys.IoChild.close(move child)?
+    } catch { std.sys.IoError { .. } => fail NoAnswer { why: "bloodstudio-https manque : bash tools/build-tools.sh" } }
+    if raw.status != (.Code { code: 0 }) { fail nothing }
+    let text = "${raw.stdout}"
+    let end = text.find("\r\n\r\n") ?? fail nothing
+    let head = std.text.lower(text[0..end])
+    let first = head.split("\r\n")[0].split(" ")
+    if first.len() < 2 || first[1] != "200" || !head.contains("\r\ncontent-type: application/json") { fail nothing }
+    let value = std.json.Value.parse(text[end + 4..text.len()].trim()) catch { _ => fail nothing }
+    if value is .Object { .. } {} else { fail nothing }
+    if value.get_view("error").is_some() || value.get_view("errors").is_some() { fail nothing }
+    value
+}
+
+// ------------------------------------------------------------------ clothes
+
+/// The kinds of things that a body wears here, as Roblox numbers them: 8, then 41 to 47.
+fn slot_of(kind: u64) -> Option<u64> { if kind == 8 { .Some(0) } else if kind >= 41 && kind <= 47 { .Some(kind - 40) } else { .None } }
+
+priv fn number_in(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+priv fn thing(v: std.json.Value, kind: u64) -> str {
+    let (id, name) = (number_in(v, "id"), word_of(v, "name"))
+    if id == 0 || id > MOST_ID || !clean(name, 255) { return "" }
+    let .Some(slot) = slot_of(kind) else { return "" }
+    "{\"id\":$id,\"name\":${std.json.encode(name)},\"slot\":$slot}"
+}
+
+priv fn avatar(id: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
+    if public_id(id).is_none() { fail NoAnswer { why: "Le numéro d'un compte n'a que des chiffres." } }
+    let v = ask("GET", "${base_of("avatar.roblox.com")?}/v4/avatar/users/$id?selectionTypes=AvatarModel", "", "", "")?
+    let .Some(model) = v.get_view("avatarModel") else { fail NoAnswer { why: "Cet avatar ne se lit pas." } }
+    let colors = Vec.new<str>()
+    if model.get_view("bodyColors") is .Some(all) {
+        for name in ["headColor", "torsoColor", "leftArmColor", "rightArmColor", "leftLegColor", "rightLegColor"] {
+            let w = word_of(all, name)
+            let text = if w.starts_with("#") { w } else { "#$w" }
+            if color_of(text).is_some() { colors.push("\"$text\"") }
+        }
+    }
+    if colors.len() != 6 { colors = [] }
+    let things = Vec.new<str>()
+    if model.get_view("assets") is .Some(all) { for n in 0..std.num.min(all.len(), 128) { if all.at_view(n) is .Some(one) { if one.get_view("assetType") is .Some(k) { let t = thing(one, number_in(k, "id")); if !t.is_empty() { things.push(t) } } } } }
+    if colors.is_empty() && things.is_empty() { fail NoAnswer { why: "Cet avatar ne se lit pas." } }
+    "{\"ok\":true,\"what\":\"avatar\",\"user\":$id,\"colors\":[${std.text.join(colors, ",")}],\"items\":[${std.text.join(things, ",")}]}\n"
+}
+
+priv fn clothes(words: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
+    if !clean(words, 256) { fail NoAnswer { why: "Écris un mot à chercher." } }
+    let v = ask("GET", "${base_of("catalog.roblox.com")?}/v1/search/items/details?Category=11&Keyword=${escaped(words)}&Limit=10", "", "", "")?
+    let things = Vec.new<str>()
+    if v.get_view("data") is .Some(all) { for n in 0..std.num.min(all.len(), 10) { if all.at_view(n) is .Some(one) { if word_of(one, "itemType") == "Asset" { let t = thing(one, number_in(one, "assetType")); if !t.is_empty() { things.push(t) } } } } }
+    "{\"ok\":true,\"what\":\"clothes\",\"items\":[${std.text.join(things, ",")}]}\n"
+}
+
+// ------------------------------------------------------------------ who
+
+priv fn secret() -> str needs { std.sys.Random } fails { NoAnswer } {
+    let b = std.sys.Random.bytes(32) ?? fail NoAnswer { why: "Cet ordinateur ne donne pas de hasard sûr : réessaie." }
+    url64(b)
+}
+// Base64 as addresses want it, without its end.
+fn url64(b: [u8]) -> str { std.enc.base64_str(b, .Standard).replace("+", "-").replace("/", "_").replace("=", "") }
+priv fn digest_of(text: str) -> str { let all = Vec.new<u8>(); for b in std.crypto.sha256(std.bytes.of_str(text)) { all.push(b) }; url64(all) }
+
+/// What the browser brings back: one code for this request, or why there is none.
+@derive(Eq)
+enum Came { Code { code: str }, Refused, Other }
+
+// Only the exact address, with our own word, once each. Anything else is not for us.
+fn came(request: str, state: str) -> Came {
+    let head = request.split("\r\n")
+    let first = head[0].split(" ")
+    if first.len() != 3 || first[0] != "GET" || !first[2].starts_with("HTTP/1.") { return .Other }
+    let hosts: u64 = 0
+    for line in head { let low = std.text.lower(line); if low.starts_with("host:") { if low[5..low.len()].trim() != "localhost:$DOOR" { return .Other }; hosts += 1 } else if low.starts_with("transfer-encoding:") || low.starts_with("content-length:") { return .Other } }
+    let at = first[1].find("?") ?? return .Other
+    if hosts != 1 || first[1][0..at] != "/oauth/callback" || first[1].len() > 8192 || first[1].contains("#") { return .Other }
+    let got = Map.new<str, str>()
+    for part in first[1][at + 1..first[1].len()].clone().split("&") {
+        let cut = part.find("=") ?? return .Other
+        let (name, value) = (part[0..cut].clone(), unescaped_word(part[cut + 1..part.len()].clone()) ?? return .Other)
+        if got.contains(name) || !(name is "code" | "state" | "error" | "error_description" | "error_uri") { return .Other }
+        got.insert(name, value)
+    }
+    if (got.lookup("state") ?? "") != state { return .Other }
+    if got.contains("error") && !got.contains("code") { return .Refused }
+    let code = got.lookup("code") ?? return .Other
+    if got.len() != 2 || code.is_empty() || code.len() > 4096 { return .Other }
+    for b in std.bytes.of_str(code) { if b < 33 || b > 126 { return .Other } }
+    .Code { code }
+}
+
+priv fn page(good: bool) -> str {
+    let body = "<!doctype html><html lang=fr><meta charset=utf-8><title>Blood Studio</title><p>${if good { "Tu peux fermer cette page et revenir dans Blood Studio." } else { "Cette demande ne vient pas de Blood Studio." }}</p></html>"
+    "HTTP/1.1 ${if good { "200 OK" } else { "400 Bad Request" }}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n$body"
+}
+
+// Wait for the browser, three minutes at most.
+priv fn wait_for(state: str, door: std.os.Fd) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoAnswer, std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, door.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let end = std.sys.Clock.now() + 180 * SECOND
+    let events = Vec.new<std.sys.PollEvent>()
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= end { break }
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(end - now))?
+        if events.is_empty() { continue }
+        let own = std.sys.Poll.open()?
+        let fd = std.sys.Net.accept(door) catch { e => { std.sys.Poll.close(mut own) ?? (); fail e } }
+        let (raw, line) = (std.bytes.Bytes.new(), Vec.new<std.sys.PollEvent>())
+        // A visitor that says nothing does not hold the door.
+        let heard = try {
+            std.sys.Poll.register_fd(mut own, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+            while raw.len() < 16384 && std.bytes.find(raw, 0, raw.len(), "\r\n\r\n") == raw.len() {
+                let _ = std.sys.Poll.wait(mut own, mut line, .Some(5 * SECOND))?
+                if line.is_empty() || std.sys.Net.recv_upto(fd, mut raw, 8192)? == 0 { break }
+            }
+        }
+        std.sys.Poll.close(mut own) ?? ()
+        let end_of_head = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
+        let what = if heard.is_err() || end_of_head == raw.len() { Came.Other } else { came(std.text.from_utf8_lossy(raw.view_of()[0..end_of_head]), state) }
+        std.sys.Net.send(fd, std.bytes.of_str(page(what != .Other))) ?? ()
+        std.sys.Net.close_quiet(move fd)
+        match what {
+            .Code { code } => return code.clone(),
+            .Refused => fail NoAnswer { why: "Tu as refusé dans le navigateur : personne n'est connecté." },
+            .Other => {},
+        }
+    }
+    fail NoAnswer { why: "Le navigateur n'a pas répondu en trois minutes. Recommence quand tu veux." }
+}
+
+priv fn sign_in(client: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { NoAnswer } {
+    if !only_digits(client, 64) { fail NoAnswer { why: "Le numéro de l'application n'a que des chiffres." } }
+    let base = base_of("apis.roblox.com")?
+    let (verifier, state) = (secret()?, secret()?)
+    let url = "$base/oauth/v1/authorize?client_id=$client&redirect_uri=${escaped(RETURN_TO)}&response_type=code&scope=openid%20profile&prompt=select_account&state=$state&code_challenge=${digest_of(verifier)}&code_challenge_method=S256"
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(DOOR), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => fail NoAnswer { why: "Une autre connexion attend déjà, ici ou dans un autre programme. Ferme-la, puis recommence." } }
+    defer std.sys.Net.close_quiet(move door)
+    if base.starts_with("https://") {
+        let opened = try { let child = std.sys.spawn_io(std.sys.argv_command(["xdg-open", url.clone()]), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?; std.sys.IoChild.close_exit(move child)? }
+        if opened is .Ok(.Code { code: 0 }) {} else { fail NoAnswer { why: "Le navigateur ne s'ouvre pas : vérifie celui de ton ordinateur." } }
+    } else {
+        // A test is its own browser: it is told where to go, and nothing is opened.
+        std.sys.Stdio.write_out("$url\n") catch { std.sys.IoError { .. } => fail NoAnswer { why: "" } }
+    }
+    let code = wait_for(state, door) catch { std.sys.IoError { kind, .. } => fail NoAnswer { why: "L'attente du navigateur a échoué : $kind" }, _ => ? }
+    let form = "grant_type=authorization_code&client_id=$client&code=${escaped(code)}&code_verifier=$verifier&redirect_uri=${escaped(RETURN_TO)}"
+    let given = ask("POST", "$base/oauth/v1/token", "application/x-www-form-urlencoded", "", form)?
+    let token = word_of(given, "access_token")
+    let bad = NoAnswer { why: "Roblox n'a pas donné l'accès au profil : vérifie les droits « openid » et « profile » de l'application." }
+    if token.is_empty() || token.len() > 16384 || std.text.lower(word_of(given, "token_type")) != "bearer" || number_in(given, "expires_in") == 0 { fail bad }
+    for b in std.bytes.of_str(token) { if b < 33 || b > 126 { fail bad } }
+    if given.get_view("scope").is_some() && !(word_of(given, "scope") is "openid profile" | "profile openid") { fail bad }
+    let who = ask("GET", "$base/oauth/v1/userinfo", "", "Bearer $token", "")?
+    let (id, name) = (word_of(who, "sub"), word_of(who, "preferred_username"))
+    let shown = if word_of(who, "name").is_empty() { word_of(who, "nickname") } else { word_of(who, "name") }
+    if public_id(id).is_none() || !clean(name, 256) || !clean(shown, 256) { fail NoAnswer { why: "Roblox n'a pas rendu de profil : recommence." } }
+    "{\"ok\":true,\"what\":\"account\",\"id\":\"$id\",\"name\":${std.json.encode(name)},\"shown\":${std.json.encode(shown)}}\n"
+}
+
+/// `bloodstudio-desk --roblox avatar|clothes|signin WORDS`
+fn about_person(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let words = if args.len() > 2 { args[2].clone() } else { "" }
+    let out = try {
+        match if args.len() > 1 { args[1].clone() } else { "" } { "avatar" => avatar(words)?, "clothes" => clothes(words)?, "signin" => sign_in(words)?, _ => fail NoAnswer { why: "--roblox avatar NUMÉRO, clothes MOTS ou signin APPLICATION" } }
+    } catch { NoAnswer { why } => "{\"ok\":false,\"error\":${std.json.encode(why)}}\n" }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    if out.starts_with("{\"ok\":true") { 0 } else { 2 }
+}
+
+test "only the exact answer of the browser is taken, once, with our own word" {
+    let good = "GET /oauth/callback?code=abc%2D1&state=mot HTTP/1.1\r\nHost: localhost:53682\r\nAccept: */*"
+    assert came(good, "mot") == (.Code { code: "abc-1" })
+    for bad in [good.replace("state=mot", "state=autre"), good.replace("&state=mot", ""), good.replace("GET", "POST"), good.replace("localhost", "evil.test"), good.replace("/oauth/callback", "/autre"), good.replace("state=mot", "state=mot&state=mot"), good.replace("state=mot", "state=mot&x=1"), good.replace("Accept: */*", "Content-Length: 3"), good.replace("abc%2D1", ""), good.replace("abc%2D1", "a%0Ab"), good.replace("%2D1", "%2"), "", "GET"] { assert came(bad, "mot") == .Other }
+    assert came(good.replace("code=abc%2D1", "error=access_denied"), "mot") == .Refused
+    // RFC 7636, appendix B.
+    assert digest_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert escaped("é a&b") == "%C3%A9%20a%26b" && public_id("9007199254740992").is_none() && public_id("012").is_none() && public_id("156") == .Some(156)
+    assert clean("Ana 😀", 255) && !clean(" ", 255) && !clean("a\u{202e}b", 255) && !clean("a\nb", 255)
+}

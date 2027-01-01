@@ -2,8 +2,9 @@
 
 ```sh
 build/studio plan idee.txt build/plan            # des fiches et des tâches ; rien n'est lancé
+build/studio plan mots idee.txt build/plan/fiches/NOM.fiche   # les mots de l'idée qu'une fiche garde, sans faire le jeu
 build/studio plan usine build/usine build/plan   # fait, joue et juge tous les jeux de ces fiches
-build/studio plan verifie games/NOM              # la tâche d'un jeu est-elle finie ?
+build/studio plan verifie games/NOM --plan build/plan   # est-ce fini, et est-ce le jeu demandé ?
 ```
 
 Aucune de ces commandes n'appelle une IA, n'ouvre une session ni ne parle à Roblox.
@@ -17,9 +18,21 @@ Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaq
 `plan.json` dit, pour chaque jeu :
 
 - `choisi` : ce que la page ne disait pas ;
-- `pasCompris` : les phrases où rien n'a été reconnu ;
+- `garde` : les mots de l'idée que la fiche porte ;
+- `pasCompris` : chaque mot de sens qui n'a servi à rien ;
 - `refuse` : ce qui n'entre pas dans la fiche ;
+- `autresGenres` : un genre que l'idée mêle et que la fiche ne peut pas avoir aussi ;
 - `kitsManquants` : ce qu'aucun kit ne sait faire.
+
+### Les mots de l'idée
+
+« Des abeilles sur des îles volantes : on récolte le miel, on le vend, et la nuit on défend la ruche contre des ours » donne `Abeille_Et_Miel` : ennemi `Ours`, arène `Ruche`, butin et monnaie `Miel`, zone `Île volante`, animal `Abeille`. Dit perdus : `récolte` et `nuit`.
+
+- `sense.blood` suit la phrase : ce qui vient après « on récolte » se prend, après « contre » se combat, après « dans » est un lieu. Il connaît des verbes et des petits mots, pas des objets. Après « on », un verbe inconnu donne quand même son objet.
+- Il manque des noms ? Le plan en fait d'autres avec ceux de l'idée (`Ours énorme`). Ceux du décor ne servent qu'en dernier, et la tâche les cite, à remplacer.
+- Le nom du jeu vient de deux mots de l'idée. Sans nom commun dans l'idée, le second mot vient d'une empreinte du texte.
+- Deux genres presque aussi probables : le plan prend celui dont la fiche garde le plus de mots. Ce que l'autre genre demandait est dit perdu, avec les kits qu'il faut, et va dans `suite-NOM`.
+- Un objet prend la forme que `studio find` trouve à son nom, jamais une forme devinée. Sinon la tâche le dit.
 
 | Tâche | Modèle | Fichiers |
 | --- | --- | --- |
@@ -28,6 +41,19 @@ Le dossier reçoit `fiches/NOM.fiche`, `swarm/tasks/*.task` et `plan.json`. Chaq
 | `suite-NOM` : le jeu prend ses nouveaux kits | grand | `games/NOM/`, après les deux autres |
 
 Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jamais plus que `--agents N`, ni plus de 100, le plafond de `swarm/README.md` (un test compare les deux). `studio swarm DOSSIER 100` relit ces tâches. Les lancer demande l'accord du propriétaire, puis le chef.
+
+## Vérifier
+
+`verifie` rend `"ok":true` quand la note est de 80, que les parties passent et que le jeu est celui de l'idée. L'idée et la première fiche sont lues dans la tâche `jeu-NOM` du plan (`--plan DOSSIER`, sinon `swarm/tasks/` d'ici).
+
+- `fidele` : `part` sur 100, `gardes`, et `perdus` avec la raison. Un mot du nom choisi par le plan ne compte pas.
+- `apport` : les lignes changées depuis la fiche du plan, et `motsRendus`, les mots perdus que l'agent a remis.
+- Pas fini : moins de la moitié des mots gardés ; ou une fiche recopiée alors qu'il manque des mots que personne d'autre ne fera.
+- Sans tâche à lire, les deux sont `null` et `mieux` le dit.
+
+Il manque encore des mots après une tentative : `mieux` les cite et le jeu passe. L'agent dit alors pourquoi ils n'ont pas de place.
+
+Un mot gardé veut dire que son nom est dans le jeu, pas que le jeu est drôle ni qu'on y fait le geste.
 
 ## L'usine
 
@@ -66,17 +92,32 @@ Dernier palier tenu : 100. Au-delà, non essayé. Le prochain goulot est le proc
 ## Ce qui n'est pas prouvé
 
 - Rien n'a été essayé dans Roblox.
-- Trois joueurs sur trente jours : seulement pour le simulateur. `studio balance` ne sait pas jouer les quatre autres genres ; l'index écrit « non mesuré ».
-- Le plan reconnaît des mots, il ne comprend pas. Une idée originale devient un jeu ordinaire de son genre : c'est à celui qui fait `jeu-NOM` de la rendre propre.
+- Trois joueurs sur trente jours : les cinq genres, par `studio balance`. `rebirth` n'est pas joué, `ameliorations` ni en simulateur ni en obby.
+- Le plan suit la grammaire, il ne comprend pas. Les noms sont ceux de l'idée, les gestes restent ceux du genre : « brosser une licorne » y est un coup donné. Le verbe est alors dit perdu.
+- Une idée en anglais est lue par mots seulement : le rôle des choses n'est suivi qu'en français.
 - Les jeux d'un palier portent d'autres noms mais viennent des mêmes fiches.
 - L'essai avec de petits modèles est prêt, pas fait : [essai/README.md](essai/README.md).
+
+## Vingt idées que personne n'avait prévues
+
+`essai/vingt.txt` : vingt idées écrites par un agent qui n'a ouvert aucun fichier du dépôt. Les deux plans sont jugés par la même commande, `plan mots`.
+
+| | Mots gardés | Mots perdus et dits | Idées sous la moitié | Noms de jeu différents |
+| --- | --- | --- | --- | --- |
+| avant (`c3eab85`) | 22 sur 157, 14 % | 5 phrases, pour 135 mots | 19 | 8 |
+| à l'aveugle (`4aa3dca`), avant d'avoir lu une idée | 99 sur 157, 63 % | 58 sur 58 | 3 | 20 |
+| après les avoir lues | 90 sur 150, 60 % | 60 sur 60 | 4 | 20 |
+
+La ligne à l'aveugle est la seule mesure indépendante. La dernière est plus basse : neuf mots étaient « gardés » par des noms absurdes (`objet Vite`, `zone Limité`). Les vingt jeux ont de 90 à 92 sur 100, comme les cinq demandes figées. Une autre mesure demande vingt autres idées.
 
 ## Fichiers
 
 | Fichier | Rôle |
 | --- | --- |
 | `words.blood` | les mots reconnus, les noms proposés, les kits manquants |
-| `idea.blood` | la page lue |
+| `idea.blood` | la page lue, le genre, le nom |
+| `sense.blood` | les choses de l'idée et ce qu'on en fait |
+| `faith.blood` | les mots gardés et les mots perdus |
 | `fiche.blood` | la première fiche |
 | `tasks.blood`, `plan.blood` | les tâches, leurs vagues, le dossier |
 | `usine.blood` | les étapes, le budget, la reprise |
