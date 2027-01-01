@@ -53,16 +53,25 @@ priv fn both(a: i16, b: i16) -> simd<i16, 16> { as16(std.simd.i32x8.splat((a.to_
 
 @inline(always) @overflow(wrap)
 priv fn joined(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> {
-    let (low, s, six) = (std.simd.i32x8.splat(0xffff), std.simd.i32x8.splat(16), std.simd.i32x8.splat(6))
-    as16(((even >> six) & low) | ((odd >> six) << s))
+    let six = std.simd.i32x8.splat(6)
+    packed(even >> six, odd >> six)
 }
+
+// Even places, then odd ones, side by side again.
+@inline(always) @overflow(wrap)
+priv fn packed(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> { as16((even & std.simd.i32x8.splat(0xffff)) | (odd << std.simd.i32x8.splat(16))) }
 
 // A copy of a place that goes over the edges, with the edges drawn on.
 @overflow(wrap)
 priv fn patched(mut t: [u8], src: [u8], v: View, x: i32, y: i32, w: u64, h: u64) -> u64 {
     for r in 0..h + 7 {
         let sy = v.from + std.num.clamp(y - 3 + r.to_i32(), 0, v.h.to_i32() - 1).to_u64() * v.step
-        for c in 0..w + 7 { t[r * 96 + c] = src[sy + std.num.clamp(x - 3 + c.to_i32(), 0, v.w.to_i32() - 1).to_u64()] }
+        let left = std.num.clamp(3 - x, 0, (w + 7).to_i32()).to_u64()
+        let right = std.num.clamp(v.w.to_i32() - x + 3, 0, (w + 7).to_i32()).to_u64()
+        let row = r * 96
+        if left > 0 { std.slice.fill(mut t[row..row + left], src[sy]) }
+        if right > left { let n = std.slice.copy_from(mut t[row + left..row + right], src[sy + (x - 3 + left.to_i32()).to_u64()..sy + (x - 3 + right.to_i32()).to_u64()]); if n == 0 { return 0 } }
+        if right < w + 7 { std.slice.fill(mut t[row + right..row + w + 7], src[sy + v.w - 1]) }
     }
     3 * 96 + 3
 }
@@ -146,11 +155,28 @@ priv fn Bench.pour(b: Bench, one: bool, mut out: [u8], at: u64, step: u64, w: u6
 @overflow(wrap)
 priv fn Bench.weigh(b: Bench, one: bool, scale: [i32; 2], more: [i32; 2], shift: i32, mut out: [u8], at: u64, step: u64, w: u64, h: u64) {
     let all = shift + 6
-    for r in 0..h { for x in 0..w {
-        let a = b.guess[0][r * 64 + x].to_i32() * scale[0]
-        out[at + r * step + x] = held(if one { ((a + (1i32 << (all - 1))) >> all) + more[0] }
-            else { (a + b.guess[1][r * 64 + x].to_i32() * scale[1] + ((more[0] + more[1] + 1) << all)) >> (all + 1) })
-    } }
+    // One: a * scale + half, then what is added. Two: both at once.
+    let c = both(scale[0].to_i16(), if one { 0 } else { scale[1].to_i16() })
+    let (round, down) = if one { ((1i32 << (all - 1)) + (more[0] << all), all) } else { ((more[0] + more[1] + 1) << all, all + 1) }
+    let (half, by) = (std.simd.i32x8.splat(round), std.simd.i32x8.splat(down))
+    let x: u64 = 0
+    while x < w {
+        for r in 0..h {
+            let (e, o) = cross(std.simd.i16x16.load_slice(b.guess[0], r * 64 + x), std.simd.i16x16.load_slice(b.guess[1], r * 64 + x), c)
+            put(packed(std.simd.i32x8.clamp((e + half) >> by, 0, 255), std.simd.i32x8.clamp((o + half) >> by, 0, 255)), mut out, at + r * step + x, w - x)
+        }
+        x += 16
+    }
+}
+
+// A piece taken as it is.
+@overflow(wrap)
+priv fn lift_out(src: [u8], from: u64, mut out: [u8], to: u64, step: u64, w: u64, h: u64) {
+    for r in 0..h {
+        let (a, b, x) = (from + r * step, to + r * step, 0u64)
+        while x + 16 <= w { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(src, a + x), mut out, b + x); x += 16 }
+        while x < w { out[b + x] = src[a + x]; x += 1 }
+    }
 }
 
 /// Makes the pieces of a block, in a band of the picture that begins at the row `top`. `light`, or both colours.
@@ -169,6 +195,18 @@ pub fn Bench.move_block(mut b: Bench, p: Plan, t: Trail, past: [Canvas], ctb: u6
         for c in 0u64..(if light { 1 } else { 2 }) {
             let v = View { from: c * (w / 2), w: w >> half, h: tall >> half, step: w }
             let to = c * (w / 2) + (y - top) * w + x
+            let still = m.mv[first]
+            if one && !h.weighted && (if light { still.x & 3 == 0 && still.y & 3 == 0 } else { still.x & 7 == 0 && still.y & 7 == 0 }) {
+                let down = if light { 2i32 } else { 3 }
+                let (px, py) = (x.to_i32() + (still.x.to_i32() >> down), y.to_i32() + (still.y.to_i32() >> down))
+                let from = past[h.who[first][m.index[first].to_u64()]]
+                if px >= 0 && py >= 0 && px + pw.to_i32() <= v.w.to_i32() && py + ph.to_i32() <= v.h.to_i32() {
+                    let at = v.from + py.to_u64() * w + px.to_u64()
+                    // Two calls: a choice between two planes would copy one.
+                    if light { lift_out(from.light, at, mut out, to, w, pw, ph) } else { lift_out(from.tint, at, mut out, to, w, pw, ph) }
+                    continue
+                }
+            }
             for l in first..(if one { first + 1 } else { 2 }) {
                 let mv = m.mv[l]
                 let from = past[h.who[l][m.index[l].to_u64()]]
