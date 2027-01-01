@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// state and query: read, never write.
+namespace ops
+
+// While a command writes, wait: several files change one after the other.
+priv fn read_whole(root: str) -> (Game, Head, bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("$root/.studio/state.json")? { return (load(root)?, empty_head(), is_pending(root)?) }
+    let lock = std.sys.Fs.lock_path_within("$root/.studio/state", std.time.seconds(10), .Shared) catch {
+        std.sys.IoError { .. } => fail refuse("BUSY", "another command is writing this game: ask again")
+    }
+    let out = try { (load(root)?, read_head(root)?, is_pending(root)?) } catch {
+        std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
+        Refused { finding, why } => { lock.release(); fail refuse(finding, why) },
+    }
+    lock.release()
+    out
+}
+
+priv fn branch_of(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let dir = std.sys.Fs.resolve(root)?
+    for _up in 0u64..12 {
+        if std.sys.Fs.exists("$dir/.git/HEAD")? {
+            let text = optional_text("$dir/.git/HEAD", 4096)?.trim()
+            return if text.starts_with("ref: refs/heads/") { text[16..text.len()].clone() } else { "" }
+        }
+        dir = std.path.parent(dir) catch { std.NotFound => return "" }
+    }
+    ""
+}
+
+// Files that another program changed since the last event.
+priv fn outside(g: Game, head: Head) -> Vec<str> {
+    let out = Vec.new<str>()
+    if head.n == 0 || head.revision == g.revision { return out }
+    let was = Map.new<str, str>()
+    for m in head.files { was.insert(m.path.clone(), m.hash.clone()) }
+    for m in g.marks { if was.remove(m.path) != .Some(m.hash.clone()) { out.push(m.path.clone()) } }
+    for p in was.keys_view() { out.push(p.clone()) }
+    out.sort()
+    out
+}
+
+priv fn counted(counts: Map<str, u64>, most: u64) -> str {
+    let all = counts.entries()
+    all.sort_by { (a: (str, u64), b: (str, u64)) -> Ordering => if a.1 != b.1 { b.1.cmp(a.1) } else { std.text.cmp(a.0, b.0) } }
+    let rows = Vec.new<str>()
+    for i in 0..std.num.min(all.len(), most) { rows.push("${q(all[i].0)}:${all[i].1}") }
+    "{${std.text.join(rows, ",")}}"
+}
+
+priv fn one_more(mut counts: Map<str, u64>, name: str) {
+    let n = counts.lookup(name) ?? 0
+    counts.insert(name.clone(), n + 1)
+}
+
+pub fn state(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError, Refused } {
+    let (g, head, pending) = read_whole(ask.root)?
+    let faults = Vec.new<Fault>()
+    for f in g.faults { faults.push(f.clone()) }
+    for f in checked(ask.root) {
+        // The reader of this package may have told it already.
+        let told = false
+        for have in g.faults { if have.level == "error" && f.level == "error" && have.path == f.path { told = true } }
+        if !told { faults.push(f.clone()) }
+    }
+    if pending { faults.push(fault("warning", "INTERRUPTED", ".studio/pending.json", "a change was stopped while it was written: the next change, undo or redo takes it back")) }
+    let strangers = outside(g, head)
+    for p in strangers { faults.push(fault("note", "CHANGED_OUTSIDE", p, "changed by another program since event ${head.n}")) }
+
+    let things = all_things(g.pages)
+    let many = things.len()
+    let (zones, classes) = (Map.new<str, u64>(), Map.new<str, u64>())
+    for t in things { one_more(mut zones, t.zone()); one_more(mut classes, t.class_name) }
+    if g.place is .Some(l) {
+        many += l.all.len()
+        for id in l.all { one_more(mut classes, l.place.class_name(id)); let path = l.place.path(id).split("/"); one_more(mut zones, if path.len() > 1 { "${path[0]}/${path[1]}" } else { path[0].clone() }) }
+    }
+    let worst = "OK"
+    for f in faults { if f.level == "error" { worst = "PROBLEMS" } }
+    let out = begin(true, "state", g.name, g.revision, worst)
+    out.put("branch", q(branch_of(ask.root)?))
+    out.put("kind", if g.existing { "\"roblox\"" } else { "\"forge\"" })
+    out.put("cursor", "\"${head.n}\"")
+    out.put("files", "${g.marks.len()}")
+    out.put("objects", "$many")
+    out.put("zones", counted(zones, ask.limit))
+    out.put("classes", counted(classes, ask.limit))
+    out.put("undo", "${head.past.len()}")
+    out.put("redo", "${head.future.len()}")
+    out.put("problems_total", "${faults.len()}")
+    out.put("problems", faults_json(faults, ask.limit))
+    if !ask.since.is_empty() {
+        let from = std.num.parse_u64(ask.since) catch { _ => fail refuse("BAD_REQUEST", "--since takes the cursor of an older state") }
+        if from > head.n { fail refuse("CURSOR_UNKNOWN", "the journal stops at ${head.n}: start again from studio state without --since") }
+        let rows = Vec.new<str>()
+        let n = from + 1
+        while n <= head.n && rows.len() < ask.limit { rows.push(event_json(read_event(ask.root, n)?)); n += 1 }
+        out.put("since", list_of(rows))
+        out.put("since_next", if n <= head.n { "\"${n - 1}\"" } else { "null" })
+        out.put("outside", words_json(strangers))
+    }
+    let proofs = Vec.new<str>()
+    for p in ["build/${g.name}.html", "build/metrics.json", "build/${g.name}.rbxlx", "build/${g.name}.rbxl", NAMES] { if std.sys.Fs.exists("${ask.root}/$p")? { proofs.push(p.clone()) } }
+    let where = shell(ask.root)
+    out.end(0, proofs, if worst == "OK" { "studio query $where" } else { "studio check $where" })
+}
+
+priv fn has(text: str, part: str) -> bool { std.text.ascii_lower_str(text).contains(std.text.ascii_lower_str(part)) }
+
+priv fn matches(t: Thing, ask: Ask) -> bool {
+    if !ask.id.is_empty() && t.id != ask.id { return false }
+    if !ask.zone.is_empty() {
+        let inside = if t.path.is_empty() { t.zone() == ask.zone || t.file == ask.zone } else { t.path == ask.zone || t.path.starts_with("${ask.zone}/") }
+        if !inside { return false }
+    }
+    if !ask.class_name.is_empty() && t.class_name != ask.class_name { return false }
+    if !ask.name.is_empty() && !has(t.name, ask.name) { return false }
+    if !ask.setting.is_empty() {
+        let cut = ask.setting.find("=") ?? ask.setting.len()
+        let .Some(v) = t.prop(ask.setting[0..cut]) else { return false }
+        if cut < ask.setting.len() && v != ask.setting[cut + 1..ask.setting.len()] { return false }
+    }
+    if !ask.uses.is_empty() {
+        let found = false
+        for p in t.props { if p.name != "Name" && p.value.contains(ask.uses) { found = true } }
+        if !found { return false }
+    }
+    if ask.near.len() == 4 {
+        let at = std.text.split_whitespace(t.prop("Position") ?? return false)
+        if at.len() != 3 { return false }
+        let sum = 0.0
+        for i in 0u64..3 {
+            let d = (std.num.parse_f64(at[i]) catch { std.Malformed { .. } => return false }) - ask.near[i]
+            sum += d * d
+        }
+        if sum > ask.near[3] * ask.near[3] { return false }
+    }
+    true
+}
+
+priv fn short_row(t: Thing, full: bool) -> str {
+    let out = "{\"id\":${q(t.id)},\"class\":${q(t.class_name)},\"name\":${q(t.name)},\"where\":${q(t.place())}"
+    if full { out.push(",\"props\":${props_json(t.props)}") }
+    else { for name in ["Position", "Value"] { if t.prop(name) is .Some(v) { out.push(",${q(std.text.ascii_lower_str(name))}:${q(v)}") } } }
+    "$out}"
+}
+
+// What can be answered without reading every property.
+priv fn Live.may_match(l: Live, id: i32, ask: Ask) -> bool {
+    if !ask.id.is_empty() && l.ids.lookup(id) != .Some(ask.id.clone()) { return false }
+    if !ask.class_name.is_empty() && l.place.class_name(id) != ask.class_name { return false }
+    if !ask.name.is_empty() && !has(l.place.name(id), ask.name) { return false }
+    if ask.zone.is_empty() { return true }
+    let path = l.place.path(id)
+    path == ask.zone || path.starts_with("${ask.zone}/")
+}
+
+pub fn query(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let (g, _, _) = read_whole(ask.root)?
+    // A page of answers belongs to one revision: `r0123456789ab:40`.
+    let skip: u64 = 0
+    if !ask.after.is_empty() {
+        let cut = ask.after.find(":") ?? fail refuse("BAD_REQUEST", "--after takes the word more of the last answer")
+        skip = std.num.parse_u64(ask.after[cut + 1..ask.after.len()]) catch { _ => fail refuse("BAD_REQUEST", "--after takes the word more of the last answer") }
+        if ask.after[0..cut] != g.revision { fail refuse("CONFLICT", "the game changed since ${ask.after[0..cut]}: ask again without --after") }
+    }
+    let total: u64 = 0
+    let rows = Vec.new<str>()
+    for t in all_things(g.pages) {
+        if !matches(t, ask) { continue }
+        if total >= skip && rows.len() < ask.limit { rows.push(short_row(t, ask.full || !ask.id.is_empty())) }
+        total += 1
+    }
+    if g.place is .Some(l) {
+        for id in l.all {
+            if !l.may_match(id, ask) { continue }
+            if !ask.setting.is_empty() || !ask.uses.is_empty() || !ask.near.is_empty() { if !matches(l.thing(id, true), ask) { continue } }
+            if total >= skip && rows.len() < ask.limit { let full = ask.full || !ask.id.is_empty(); rows.push(short_row(l.thing(id, full), full)) }
+            total += 1
+        }
+    }
+    let out = begin(true, "query", g.name, g.revision, if total == 0 { "NOTHING_FOUND" } else { "FOUND" })
+    out.put("total", "$total")
+    out.put("objects", list_of(rows))
+    let more = skip + rows.len() < total
+    out.put("more", if more { q("${g.revision}:${skip + rows.len()}") } else { "null" })
+    out.end(0, [], if more { "the same command with --after ${g.revision}:${skip + rows.len()}" } else { "studio change ${shell(ask.root)} --at ${g.revision} move ID DX DY DZ" })
+}

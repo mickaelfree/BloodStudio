@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A game folder read at one moment. Reading never writes.
+namespace ops
+
+priv const TEXT_LIMIT: u64 = 1_048_576
+priv const PLACE_LIMIT: u64 = 268_435_456
+priv const LIST_LIMIT: u64 = 67_108_864
+const NAMES: str = "studio.ids"
+const BASE: str = "base/Place.rbxl"
+/// The order of the folders does not matter for the revision, their content does.
+priv const FOLDERS: [str; 11] = ["code", "maps", "models", "ui", "play", "images", "sounds", "videos", "tests", "src", "changes"]
+
+@derive(std.Json, Eq)
+pub struct Mark { pub path: str, pub hash: str }
+
+pub struct Game {
+    root: str,
+    pub name: str,
+    // Received from Roblox: base/Place.rbxl is there.
+    pub existing: bool,
+    pub revision: str,
+    marks: Vec<Mark>,
+    pages: Vec<Page>,
+    names: Names,
+    // Files that a fiche made, and that `studio game` will look at again.
+    made: str,
+    scripts: Vec<project.File>,
+    base: Vec<u8>,
+    stamp: str,
+    place: Option<Live>,
+    faults: Vec<Fault>,
+}
+
+/// Something wrong with the game. `level` is error, warning or note.
+pub struct Fault { pub level: str, pub finding: str, pub path: str, pub message: str }
+
+fn fault(level: str, finding: str, path: str, message: str) -> Fault {
+    Fault { level: level.clone(), finding: finding.clone(), path: path.clone(), message: message.clone() }
+}
+
+fn hash_of(data: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for b in std.crypto.sha256(data) { out.push(b) }
+    std.text.to_hex(out)
+}
+
+fn optional_text(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let data = std.sys.Fs.read_regular_bounded(path, limit)?
+    data.to_str() catch { std.Malformed { .. } => fail refuse("BROKEN_FILE", "$path is not text") }
+}
+
+priv fn walk(root: str, folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    for e in std.sys.Fs.list("$root/$folder")? {
+        if e.name.starts_with(".") { continue }
+        let path = "$folder/${e.name}"
+        if path.contains("\n") || path.contains("\t") { fail refuse("BROKEN_FILE", "a file of $folder has a new line in its name") }
+        match e.kind {
+            .Dir => walk(root, path, mut out)?,
+            .File => out.push(path),
+            _ => fail refuse("LINK", "$path is a link: links are refused"),
+        }
+    }
+}
+
+fn revision_of(marks: Vec<Mark>) -> str {
+    let all = ""
+    for m in marks { all.push("${m.hash} ${m.path}\n") }
+    "r${hash_of(all)[0..12]}"
+}
+
+fn marks_sorted(mut marks: Vec<Mark>) { marks.sort_by { (a: Mark, b: Mark) -> Ordering => std.text.cmp(a.path, b.path) } }
+
+fn load(root: str) -> Game needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("$root/studio.game")? { fail refuse("NOT_A_GAME", "$root has no studio.game: give the folder of a game") }
+    let kinds = Map.new<str, std.sys.FileKind>()
+    for e in std.sys.Fs.list(root)? { kinds.insert(e.name.clone(), e.kind) }
+    let paths: Vec<str> = []
+    for name in ["studio.game", "studio.fiche", "studio.kits"] { if kinds.contains(name) { paths.push(name.clone()) } }
+    for folder in FOLDERS {
+        match kinds.lookup(folder) {
+            .Some(.Dir) => walk(root, folder, mut paths)?,
+            .Some(.Symlink) => fail refuse("LINK", "$folder is a link: links are refused"),
+            _ => {},
+        }
+    }
+    for name in [".studio", "base"] {
+        if kinds.lookup(name) is .Some(.Symlink) { fail refuse("LINK", "$name is a link: links are refused") }
+    }
+    paths.sort()
+    let about = optional_text("$root/studio.game", 4096)?
+    let name = ""
+    for line in about.lines() { if line.trim().starts_with("name ") { name = line.trim()[5..line.trim().len()].trim().clone() } }
+    if name.is_empty() { fail refuse("NOT_A_GAME", "studio.game: expected name MyGame") }
+    let game = Game {
+        root: root.clone(), name, existing: std.sys.Fs.exists("$root/$BASE")?, revision: "", marks: [], pages: [],
+        names: read_names(optional_text("$root/$NAMES", LIST_LIMIT)?), made: optional_text("$root/studio.made", TEXT_LIMIT)?,
+        scripts: [], base: [], stamp: "", place: .None, faults: [],
+    }
+    for path in paths {
+        let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded("$root/$path", if path.starts_with("src/") { 8_388_608 } else { TEXT_LIMIT })?)
+        game.marks.push(Mark { path: path.clone(), hash: hash_of(data) })
+        if path.starts_with("src/") { game.scripts.push(project.File { path: path.clone(), data }); continue }
+        let text = std.text.from_utf8_slice(data) catch { _ => fail refuse("BROKEN_FILE", "$path is not text") }
+        game.take(path, text)
+    }
+    if game.existing {
+        game.base = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded("$root/$BASE", PLACE_LIMIT)?)
+        game.marks.push(Mark { path: BASE.clone(), hash: hash_of(game.base) })
+    }
+    marks_sorted(mut game.marks)
+    game.revision = revision_of(game.marks)
+    give_ids(mut game.pages, game.names)
+    if game.existing {
+        game.stamp = hash_of(game.base)[0..16].clone()
+        let (known, same) = live_names(game.names, game.stamp)
+        try { game.place = .Some(open_live(game.base, game.scripts, game.pages, known, same, game.stamp)?) }
+        catch { Refused { finding, why } => game.faults.push(fault("error", finding, BASE, why)) }
+    }
+    if game.names.bad > 0 { game.faults.push(fault("warning", "IDS_DAMAGED", NAMES, "${game.names.bad} lines cannot be read: those objects get a new id")) }
+    game
+}
+
+// A file that its reader refuses is kept, without objects, and told.
+priv fn Game.take(mut g: Game, path: str, text: str) {
+    let things = read_things(path, text) catch { Refused { finding, why } => { g.faults.push(fault("error", finding, path, why)); [] } }
+    g.pages.push(Page { path: path.clone(), text: text.clone(), there: true, things })
+}

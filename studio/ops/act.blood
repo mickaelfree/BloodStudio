@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// change, undo and redo. See README.md.
+namespace ops
+
+/// What is asked, from the command line or from another program.
+pub struct Ask {
+    pub root: str,
+    // The revision that was read before asking.
+    pub at: str = "",
+    pub write: bool = false,
+    // The same key acts once, even if the answer was lost.
+    pub key: str = "",
+    // Changes with the same drag, one after the other, are undone together.
+    pub drag: str = "",
+    pub ops: Vec<Op> = [],
+    // state: changes after this event number.
+    pub since: str = "",
+    pub limit: u64 = 20,
+    // query
+    pub id: str = "",
+    pub zone: str = "",
+    pub class_name: str = "",
+    pub name: str = "",
+    pub setting: str = "",
+    pub uses: str = "",
+    pub near: Vec<f64> = [],
+    pub after: str = "",
+    pub full: bool = false,
+}
+
+fn all_things(pages: Vec<Page>) -> Vec<Thing> {
+    let out = Vec.new<Thing>()
+    for p in pages { for t in p.things { out.push(t.clone()) } }
+    out
+}
+
+fn event_json(e: Event) -> str {
+    "{\"n\":${e.n},\"kind\":${q(e.kind)}${if e.of > 0 { ",\"of\":${e.of}" } else { "" }},\"before\":${q(e.before)},\"after\":${q(e.after)},\"objects\":${e.total},\"files\":${words_json([p.path.clone() for p in e.files])},\"what\":${list_of(e.what)}}"
+}
+
+// What happened since the revision that the caller knows, if the journal knows it.
+priv fn news(root: str, head: Head, at: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let rows = Vec.new<str>()
+    let n = head.n
+    while n > 0 && rows.len() < 10 {
+        let e = read_event(root, n)?
+        rows.push(event_json(e))
+        if e.before == at { rows.reverse(); return rows }
+        n -= 1
+    }
+    []
+}
+
+priv fn stale(g: Game, op: str, ask: Ask, head: Head) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let out = begin(false, op, g.name, g.revision, "CONFLICT")
+    out.put("asked_at", q(ask.at))
+    out.put("error", q("the game changed since ${ask.at}. Nothing was written and nothing is lost: read it again, then ask at ${g.revision}"))
+    out.put("since", list_of(news(g.root, head, ask.at)?))
+    out.end(2, [], "studio state ${shell(g.root)}")
+}
+
+fn shell(text: str) -> str {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let safe = (c >= 45 && c <= 58) || (c >= 64 && c <= 90) || c == 95 || (c >= 97 && c <= 122) || c >= 128
+        if !safe { return "'${text.replace("'", "'\\''")}'" }
+    }
+    if text.is_empty() { "''" } else { text.clone() }
+}
+
+// The command that does what was just shown.
+priv fn write_command(ask: Ask, revision: str) -> str {
+    if ask.ops.len() > 5 { return "the same command with --at $revision --write" }
+    let out = "studio change ${shell(ask.root)} --at $revision --write"
+    if ask.ops.len() == 1 && !ask.ops[0].words[0].starts_with("--") {
+        for w in ask.ops[0].words { out.push(" ${shell(w)}") }
+        return out
+    }
+    for op in ask.ops {
+        let line = [if w.contains(" ") || w.contains("\"") || w.contains("\\") || w.contains("\n") || w.is_empty() { "\"${w.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" } else { w.clone() } for w in op.words]
+        out.push(" --do ${shell(std.text.join(line, " "))}")
+    }
+    out
+}
+
+priv fn request_of(ask: Ask, kind: str) -> str {
+    let all = "$kind\n${ask.drag}\n"
+    for op in ask.ops { all.push("${words_json(op.words)}\n") }
+    hash_of(std.bytes.of_str(all))
+}
+
+// The same key again: say what it did, do nothing.
+priv fn again(g: Game, op: str, request: str, e: Event) -> Answer {
+    if e.request != request {
+        let out = begin(false, op, g.name, g.revision, "KEY_REUSED")
+        out.put("error", q("this key already did something else, at event ${e.n}. Use a new key for a new request"))
+        return out.end(2, [".studio/events/${e.n}.json"], "")
+    }
+    let out = begin(true, op, g.name, g.revision, "ALREADY_DONE")
+    out.put("event", event_json(e))
+    out.end(0, [".studio/events/${e.n}.json"], "studio state ${shell(g.root)}")
+}
+
+// One writer at a time. A command that dies leaves the lock with it.
+priv fn alone(ask: Ask, op: str) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    open_journal(ask.root)?
+    let lock = std.sys.Fs.lock_path_within("${ask.root}/.studio/state", std.time.seconds(10)) catch {
+        std.sys.IoError { kind, path } => if kind == .TimedOut { fail refuse("BUSY", "another command is writing this game: ask again") } else { fail std.sys.IoError { kind, path } }
+    }
+    let out = try {
+        let left = recover(ask.root)?
+        if op == "change" { changed(ask, left)? } else { turned(ask, op == "undo", left)? }
+    } catch {
+        std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
+        Refused { finding, why } => { lock.release(); fail refuse(finding, why) },
+    }
+    lock.release()
+    out
+}
+
+pub fn change(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    if !ask.write { return shown(ask)? }
+    // Refuse what is not a game before making a folder in it.
+    if !std.sys.Fs.exists("${ask.root}/studio.game")? { let _ = load(ask.root)? }
+    alone(ask, "change")?
+}
+
+// A preview reads the game while nobody writes it, and leaves nothing behind.
+priv fn shown(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("${ask.root}/.studio/state.json")? { return changed(ask, [])? }
+    let lock = std.sys.Fs.lock_path_within("${ask.root}/.studio/state", std.time.seconds(10), .Shared) catch {
+        std.sys.IoError { .. } => fail refuse("BUSY", "another command is writing this game: ask again")
+    }
+    let out = try { changed(ask, [])? } catch {
+        std.sys.IoError { kind, path } => { lock.release(); fail std.sys.IoError { kind, path } },
+        Refused { finding, why } => { lock.release(); fail refuse(finding, why) },
+    }
+    lock.release()
+    out
+}
+
+// Scripts and plays that still say a name that no object has any more.
+priv fn orphans(g: Game, next: Next, rows: Vec<Row>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for r in rows {
+        let old = ""
+        for p in r.before { if p.name == "Name" { old = p.value.clone() } }
+        if old.is_empty() || out.len() >= 5 || r.what == "added" { continue }
+        let alive = false
+        for p in next.pages { for t in p.things { if t.name == old { alive = true } } }
+        if next.live is .Some(l) { for id in l.all { if l.place.name(id) == old { alive = true; break } } }
+        if alive { continue }
+        let users = Vec.new<str>()
+        for p in next.pages { if (p.path.starts_with("code/") || p.path.starts_with("play/")) && says(p.text, old) { users.push(p.path.clone()) } }
+        for s in g.scripts { if says(std.text.from_utf8_lossy(s.data), old) { users.push(s.path.clone()) } }
+        if !users.is_empty() { out.push("no object is called $old any more, and these files still say it: ${std.text.join(users[0..std.num.min(users.len(), 5)].to_vec(), ", ")}") }
+    }
+    out
+}
+
+priv fn apart(b: u8) -> bool { !is_letter(b) && !is_digit(b) }
+
+priv fn says(text: str, word: str) -> bool {
+    let at: u64 = 0
+    while true {
+        let i = text.find_from(word, at) ?? return false
+        let end = i + word.len()
+        if (i == 0 || apart(text.byte(i - 1))) && (end == text.len() || apart(text.byte(end))) { return true }
+        at = end
+    }
+    false
+}
+
+priv fn changed(ask: Ask, left: Vec<Fault>) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let g = load(ask.root)?
+    let head = read_head(ask.root)?
+    let request = request_of(ask, "change")
+    if answered(ask.root, head, ask.key)? is .Some(e) { return again(g, "change", request, e) }
+    if !ask.at.is_empty() && ask.at != g.revision { return stale(g, "change", ask, head)? }
+    if ask.write && ask.at.is_empty() { fail refuse("REVISION_NEEDED", "add --at ${g.revision}, the revision you read, so that no other work is lost") }
+    if ask.ops.is_empty() { fail refuse("BAD_REQUEST", "nothing to do: $FORMS") }
+
+    let used = Set.new<str>()
+    for rows in g.names.files.values_view() { for k in rows { let _ = used.insert(k.id.clone()) } }
+    for p in g.pages { for t in p.things { let _ = used.insert(t.id.clone()) } }
+    let next = Next { pages: g.pages.clone(), live: g.place.clone(), touched: [], notes: [] }
+    // One for a game received from Roblox, none for the others.
+    let work = Vec.new<LiveWork>()
+    if g.place is .Some(live) { work.push(LiveWork { live: live.clone(), lines: [], touched: [], notes: [] }) }
+    for i in 0..ask.ops.len() {
+        perform(mut next.pages, mut work, ask.ops[i], mut used) catch { Refused { finding, why } => fail refuse(finding, if ask.ops.len() > 1 { "operation ${i + 1}: $why" } else { why }) }
+    }
+    for w in work {
+        if w.lines.is_empty() { continue }
+        edit_page(mut next.pages, w.lines)
+        let again = open_live(g.base, g.scripts, next.pages, w.names(), true, g.stamp)?
+        let odd = same_live(w.live, again)
+        if !odd.is_empty() { fail refuse("NOT_SAFE", "studio build would not do the same thing: $odd") }
+        next.live = .Some(move again)
+        next.touched = w.touched.clone()
+        next.notes = w.notes.clone()
+    }
+    finish(g, ask, head, next, request, left)?
+}
+
+// An object of a file of this studio, or one of the place received from Roblox.
+priv fn perform(mut pages: Vec<Page>, mut work: Vec<LiveWork>, op: Op, mut used: Set<str>) fails { Refused } {
+    if op.words.len() > 1 && !work.is_empty() {
+        let word = op.words[1].clone()
+        let known = work[0].live.by_id.contains(word)
+        if op.words[0] == "add" { known = true; for p in pages { if p.path == word || (p.path.starts_with("maps/") && stem(p.path) == word) { known = false } } }
+        else if !looks_like_id(word) { known = true }
+        if known { return live_apply(mut work[0], op, mut used)? }
+    }
+    if !op.words.is_empty() && op.words[0] == "into" { fail refuse("NOT_POSSIBLE", "into is for a game received from Roblox: here an object stays in its file") }
+    apply(mut pages, op, mut used)?
+}
+
+fn rows_of(g: Game, next: Next) -> Vec<Row> {
+    let (old, new) = (all_things(g.pages), all_things(next.pages))
+    for id in next.touched {
+        if g.place is .Some(l) { if l.by_id.lookup(id) is .Some(at) { old.push(l.thing(at, true)) } }
+        if next.live is .Some(l) { if l.by_id.lookup(id) is .Some(at) { new.push(l.thing(at, true)) } }
+    }
+    compared(old, new)
+}
+
+priv fn touched(old: Vec<Page>, new: Vec<Page>) -> Vec<Piece> {
+    let out = Vec.new<Piece>()
+    for n in new {
+        let was = Page { path: n.path.clone(), text: "", there: false, things: [] }
+        for o in old { if o.path == n.path { was = o.clone() } }
+        if was.text != n.text || was.there != n.there { out.push(piece_of(n.path, was, n)) }
+    }
+    out
+}
+
+priv fn finish(g: Game, ask: Ask, move head: Head, next: Next, request: str, left: Vec<Fault>) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let pages = next.pages.clone()
+    let files = touched(g.pages, pages)
+    let rows = rows_of(g, next)
+    let where = shell(ask.root)
+    if files.is_empty() || rows.is_empty() {
+        let out = begin(true, "change", g.name, g.revision, "NO_CHANGE")
+        return out.end(0, [], "studio state $where")
+    }
+    let before = ["${i.path}\n${i.message}" for i in issues_of(g.pages, g.existing)]
+    let broken = Vec.new<Fault>()
+    for i in issues_of(pages, g.existing) { if !before.contains("${i.path}\n${i.message}") { broken.push(fault("error", "BUILD", i.path, i.message)) } }
+    let shown = Vec.new<str>()
+    for r in rows { if shown.len() < SHOWN { shown.push(r.json()) } }
+    if !broken.is_empty() {
+        let out = begin(false, "change", g.name, g.revision, "BREAKS_GAME")
+        out.put("error", q("after this change the game would not build: ${broken[0].path}: ${broken[0].message}"))
+        out.put("problems", faults_json(broken, 10))
+        return out.end(2, [], "")
+    }
+    let notes = next.notes.clone()
+    for f in files { if g.made.contains(" ${f.path}\n") { notes.push("${f.path} came from studio.fiche: studio game keeps your version from now on, and no longer writes this file") } }
+    for o in orphans(g, next, rows) { notes.push(o.clone()) }
+    for f in left { notes.push("${f.path}: ${f.message}") }
+    if !ask.write {
+        let out = begin(true, "change", g.name, g.revision, "PREVIEW")
+        out.put("written", "false")
+        out.put("total", "${rows.len()}")
+        out.put("changes", list_of(shown))
+        out.put("files", words_json([f.path.clone() for f in files]))
+        if !notes.is_empty() { out.put("notes", words_json(notes)) }
+        return out.end(0, [f.path.clone() for f in files], write_command(ask, g.revision))
+    }
+    let e = Event { schema: 1, n: head.n + 1, kind: "change", key: ask.key.clone(), request: request.clone(), drag: ask.drag.clone(), of: 0, before: g.revision.clone(), after: "", total: rows.len(), what: shown, files, live_before: [], live_after: [], touched: next.touched.clone() }
+    let names = names_of(g.place)
+    // The next step of the same gesture replaces the last one in the history.
+    if !ask.drag.is_empty() && head.future.is_empty() && !head.past.is_empty() && head.revision == g.revision {
+        let last = read_event(ask.root, head.past[head.past.len() - 1])?
+        if last.drag == ask.drag {
+            let start = taken_back(g.pages, last)?
+            e.files = touched(start, pages)
+            names = swapped_names(names, last, true)
+            for id in last.touched { if !e.touched.contains(id) { e.touched.push(id.clone()) } }
+            let _ = head.past.try_pop()
+        }
+    }
+    let after = names_of(next.live)
+    e.live_before = missing(names, after)
+    e.live_after = missing(after, names)
+    if !e.files.is_empty() { head.past.push(e.n) }
+    head.future = []
+    // The pieces of a gesture go from its start; the disk goes from now.
+    let marks = revision_after(g, pages)
+    e.after = marks
+    let done = commit(g, pages, move head, e, touched(g.pages, pages), kept_names(g, next))?
+    let out = begin(true, "change", g.name, done.revision, "CHANGED")
+    out.put("written", "true")
+    out.put("event", "${done.n}")
+    out.put("total", "${rows.len()}")
+    out.put("changes", list_of(e.what))
+    out.put("files", words_json([f.path.clone() for f in e.files]))
+    if !notes.is_empty() { out.put("notes", words_json(notes)) }
+    out.end(0, [".studio/events/${done.n}.json", NAMES], "studio undo $where")
+}
+
+priv fn revision_after(g: Game, pages: Vec<Page>) -> str {
+    let marks = Vec.new<Mark>()
+    let mine = Set.new<str>()
+    for p in pages {
+        let _ = mine.insert(p.path.clone())
+        if p.there { marks.push(Mark { path: p.path.clone(), hash: hash_of(std.bytes.of_str(p.text)) }) }
+    }
+    for m in g.marks { if !mine.contains(m.path) { marks.push(m.clone()) } }
+    marks_sorted(mut marks)
+    revision_of(marks)
+}
+
+/// The pages on the other side of an event. Each file must be as it left it.
+priv fn across(pages: Vec<Page>, e: Event, back: bool) -> Vec<Page> fails { Refused } {
+    let out = pages.clone()
+    for f in e.files {
+        let at = out.len()
+        for i in 0..out.len() { if out[i].path == f.path { at = i } }
+        if at == out.len() { out.push(Page { path: f.path.clone(), text: "", there: false, things: [] }) }
+        let now = text_hash_of(out[at].there, out[at].text)
+        if now != (if back { f.after.clone() } else { f.before.clone() }) {
+            fail refuse("CONFLICT", "${f.path} was changed by another program since event ${e.n}. Nothing was written")
+        }
+        let goal = if back { f.before.clone() } else { f.after.clone() }
+        let text = through(f, out[at].text, back)?
+        let ids = if back { f.ids_before.clone() } else { f.ids_after.clone() }
+        if ids.is_empty() { ids = [t.id.clone() for t in out[at].things] }
+        let things = read_things(f.path, text)?
+        // The same file as then, so the same objects in the same order.
+        for i in 0..things.len() { if i < ids.len() { things[i].id = ids[i].clone() } }
+        if text_hash_of(!goal.is_empty(), text) != goal { fail refuse("JOURNAL_DAMAGED", "event ${e.n} does not give back ${f.path}. Nothing was written") }
+        out[at] = Page { path: f.path.clone(), text, there: !goal.is_empty(), things }
+    }
+    out
+}
+
+priv fn taken_back(pages: Vec<Page>, e: Event) -> Vec<Page> fails { Refused } { across(pages, e, true)? }
+
+pub fn undo(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } { turn(ask, true)? }
+pub fn redo(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } { turn(ask, false)? }
+
+priv fn turn(ask: Ask, back: bool) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    if !std.sys.Fs.exists("${ask.root}/.studio/state.json")? {
+        let g = load(ask.root)?
+        return nothing(g, back)
+    }
+    alone(ask, if back { "undo" } else { "redo" })?
+}
+
+priv fn nothing(g: Game, back: bool) -> Answer {
+    let op = if back { "undo" } else { "redo" }
+    let out = begin(false, op, g.name, g.revision, if back { "NOTHING_TO_UNDO" } else { "NOTHING_TO_REDO" })
+    out.put("error", q("there is no change to $op"))
+    out.end(2, [], "studio state ${shell(g.root)}")
+}
+
+priv fn turned(ask: Ask, back: bool, left: Vec<Fault>) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let op = if back { "undo" } else { "redo" }
+    let g = load(ask.root)?
+    let head = read_head(ask.root)?
+    let request = request_of(ask, op)
+    if answered(ask.root, head, ask.key)? is .Some(e) { return again(g, op, request, e) }
+    if !ask.at.is_empty() && ask.at != g.revision { return stale(g, op, ask, head)? }
+    let taken = if back { head.past.try_pop() } else { head.future.try_pop() }
+    let .Some(n) = taken else { return nothing(g, back) }
+    let old = read_event(ask.root, n)?
+    let next = Next { pages: across(g.pages, old, back)?, live: .None, touched: old.touched.clone(), notes: [] }
+    let pages = next.pages.clone()
+    if g.place is .Some(live) {
+        let names = live_rows(swapped_names(live_lines(live.names), old, back))
+        next.live = .Some(open_live(g.base, g.scripts, pages, names, true, g.stamp)?)
+    }
+    if back { head.future.push(n) } else { head.past.push(n) }
+    let rows = rows_of(g, next)
+    let shown = Vec.new<str>()
+    for r in rows { if shown.len() < SHOWN { shown.push(r.json()) } }
+    let files = touched(g.pages, pages)
+    let e = Event { schema: 1, n: head.n + 1, kind: op.clone(), key: ask.key.clone(), request, drag: "", of: n, before: g.revision.clone(), after: revision_after(g, pages), total: rows.len(), what: shown, files: files.clone(), live_before: [], live_after: [], touched: [] }
+    let done = commit(g, pages, move head, e, files, kept_names(g, next))?
+    let out = begin(true, op, g.name, done.revision, if back { "UNDONE" } else { "REDONE" })
+    out.put("event", "${done.n}")
+    out.put("of", "$n")
+    out.put("total", "${rows.len()}")
+    out.put("changes", list_of(e.what))
+    out.put("files", words_json([f.path.clone() for f in files]))
+    out.put("undo", "${done.past.len()}")
+    out.put("redo", "${done.future.len()}")
+    if !left.is_empty() { out.put("notes", words_json(["${f.path}: ${f.message}" for f in left])) }
+    out.end(0, [".studio/events/${done.n}.json"], "studio ${if back { "redo" } else { "undo" }} ${shell(ask.root)}")
+}
+
+// The place received from Roblox cannot be read now: its names wait.
+priv fn waiting(names: Names) -> str {
+    let out = ""
+    for file in names.files.keys_view() {
+        if !file.starts_with(BASE) { continue }
+        out.push("$file\n")
+        for k in names.files.lookup(file) ?? [] { out.push(" ${k.id}\t${k.class_name}\t${k.name}\t${k.key}\n") }
+    }
+    out
+}
+
+fn kept_names(g: Game, next: Next) -> str { "${names_text(next.pages, g.names)}${if next.live is .Some(l) { live_text(l) } else { waiting(g.names) }}" }
+
+fn live_lines(names: Vec<LiveName>) -> Vec<str> { ["${n.id}\t${n.kind}\t${n.path}\t${n.class_name}" for n in names] }
+
+priv fn names_of(live: Option<Live>) -> Vec<str> { if live is .Some(l) { live_lines(l.names) } else { [] } }
+
+// Lines of `a` that are not in `b`.
+priv fn missing(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let have = Set.new<str>()
+    for line in b { let _ = have.insert(line.clone()) }
+    [line.clone() for line in a if !have.contains(line)]
+}
+
+/// The names on the other side of an event.
+priv fn swapped_names(names: Vec<str>, e: Event, back: bool) -> Vec<str> {
+    let out = missing(names, if back { e.live_after.clone() } else { e.live_before.clone() })
+    for line in if back { e.live_before.clone() } else { e.live_after.clone() } { out.push(line.clone()) }
+    out
+}
+
+priv fn live_rows(lines: Vec<str>) -> Vec<LiveName> {
+    let out = Vec.new<LiveName>()
+    for line in lines {
+        let w = line.split("\t")
+        if w.len() == 4 { out.push(LiveName { id: w[0].clone(), kind: w[1].clone(), path: w[2].clone(), class_name: w[3].clone() }) }
+    }
+    out
+}
