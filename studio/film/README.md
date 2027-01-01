@@ -54,7 +54,9 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `effet glisse` | l'arrivée de la prise : `coupe eclair zoom glisse fondu volet` |
 | `geste danse` | quand le joueur ne fait rien : `saute salue danse` |
 | `logo oui`, `appel JOUE` | le titre et le bouton de la fin |
-| `son pieces_tas 1.2` | un son de `bloodstudio-audio list`, à 1,2 s. Les pas, coups et pièces viennent seuls. |
+| `son pieces_tas 1.2` | un son de `bloodstudio-audio list`, à 1,2 s. Les pas, coups et pièces viennent seuls, et **les sons que les scripts du jeu demandent** : un tir, une boutique, un cadeau. |
+
+Un son demandé par le jeu s'entend à son instant, plus faible de loin. Il prend la place du nôtre pour la même chose. Le kit `sons` sans numéro, ou absent, n'empêche rien : le film a ses propres fichiers. Un `Sound` que seul Roblox possède est nommé dans la réponse : `"sons_de_roblox_absents":["Cloche"]`. Les boucles et la musique du jeu ne sont pas prises.
 
 La caméra n'entre jamais dans un bloc, prend le côté d'où le joueur et ce qu'il frappe se voient, monte si tout est bouché, et coupe si aucun côté ne suffit. Le modèle (`--modele`) cherche dans toutes les parties les moments où il se passe le plus de choses, et met le plus fort dans les trois premières secondes.
 
