@@ -1,0 +1,458 @@
+//! luau
+// Kit maison: the house of each player. A client asks to put, move, store or sell one
+// thing; the place, the room, the money and the right are all looked at again here.
+//
+//   let Maison = require(game.GetService("ServerScriptService").Maison)
+//   Maison.give(player, "Chair", 2)            two more chairs, not yet put down
+//   Maison.put(player, "Chair", 0, 0, 0, 0)    puts one for free: x, z, level, turn
+//   Maison.count(player, "Chair")              put down, then in store
+//   Maison.allow(player, friend, true)         this friend may help, now and later
+//   Maison.go(player, owner)                   to the house of this player
+//   Maison.reset(player)                       an empty house, and nothing in store
+//   Maison.on_put({ player, id => … })         after each thing that is put down
+namespace maison
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let Settings = require(ReplicatedStorage.MaisonSettings)
+    let Grille = require(ReplicatedStorage.MaisonGrille)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Demandes = require(script.Parent.Demandes)
+    let Monnaie = require(script.Parent.Monnaie)
+
+    let Maison = Table {}
+    let known = Grille.Known
+    // The houses in the order of their numbers; player → its house.
+    let plots = Table {}
+    let mine = Table {}
+    let waiting = Table {}
+    let on_put = Table {}
+
+    let welcome = Table {}
+    for (id, count) in if typeof(Settings.Welcome) == "table" { Settings.Welcome } else { Table {} } {
+        if known[id] && Demandes.whole(count, 0, 1000000) { welcome[id] = count } else { warn("MaisonSettings: Welcome needs things of Items and whole numbers") }
+    }
+    for (_, one) in Grille.Items {
+        if !Monnaie.known(one.Money) { warn("MaisonSettings: ${one.Id} is paid in ${one.Money}, which is not in MonnaieSettings") }
+    }
+    // Items: eight letters for each thing put down. Names: what its first number
+    // means. Store: Id → how many are not put down. Friends: who may help.
+    Sauvegarde.add("Maison", Table { Names: Table {}, Items: "", Store: welcome, Friends: Table {} })
+
+    // One of each thing, for the clients too.
+    let looks = Instance.new("Folder")
+    looks.Name = "MaisonModeles"
+    for (_, item) in workspace.GetDescendants() {
+        let id = string.match(item.Name, "^Meuble_([%w_]+)$")
+        if id && known[id] && !looks.FindFirstChild(id) && (item.IsA("Model") || item.IsA("BasePart")) {
+            let look = Grille.look(known[id], item)
+            look.Parent = looks
+        }
+    }
+    for (_, one) in Grille.Items {
+        if !looks.FindFirstChild(one.Id) {
+            let look = Grille.look(one)
+            look.Parent = looks
+        }
+    }
+    looks.Parent = ReplicatedStorage
+
+    // The ground of every house: the smallest, so that a house fits on each.
+    let half = ()
+
+    fn saved_of(player) {
+        return Sauvegarde.get(player, "Maison")
+    }
+
+    fn standing(player) {
+        let human = player.Character && player.Character.FindFirstChildOfClass("Humanoid")
+        let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+        if !root || !human || human.Health <= 0 { return () }
+        return root
+    }
+
+    fn near(plot, root) {
+        let at = plot.floor.CFrame.PointToObjectSpace(root.Position)
+        let size = plot.floor.Size / 2
+        // A place that is not a number is refused.
+        return math.abs(at.X) <= size.X + Grille.Reach && math.abs(at.Z) <= size.Z + Grille.Reach && math.abs(at.Y) <= size.Y + Grille.Top / 4 + Grille.Reach
+    }
+
+    // What is in store, for the screens: also read by a friend who helps.
+    fn show_store(player, id) {
+        let saved = saved_of(player)
+        if saved { player.SetAttribute("Meuble_${id}", saved.Store[id] || 0) }
+    }
+
+    fn change_store(player, saved, id, more) {
+        let count = (saved.Store[id] || 0) + more
+        saved.Store[id] = if count > 0 { count } else { () }
+        show_store(player, id)
+    }
+
+    fn count_out(plot) {
+        plot.floor.SetAttribute("Things", luau.len(plot.rows))
+    }
+
+    // Each change writes the whole text: at any moment the save is right.
+    fn keep(plot, saved) {
+        saved.Items = luau.concat(plot.lost, table.concat(plot.codes))
+        count_out(plot)
+    }
+
+    fn draw(plot, thing) {
+        if thing.model { return }
+        let model = looks[thing.one.Id].Clone()
+        plot.serial += 1
+        thing.number = plot.serial
+        thing.model = model
+        plot.things[thing.number] = thing
+        model.Name = "${thing.one.Id}_${thing.number}"
+        model.SetAttribute("Number", thing.number)
+        model.SetAttribute("Thing", thing.one.Id)
+    }
+
+    fn set(thing, x, z, level, turn) {
+        thing.x = x
+        thing.z = z
+        thing.level = level
+        thing.turn = turn
+        thing.box = Grille.box(thing.one, x, z, level, turn)
+    }
+
+    // The place for the screens in one value: no half of a change is ever seen.
+    fn place(plot, thing) {
+        thing.model.SetAttribute("At", Vector3.new(thing.x, thing.z, thing.level * 4 + thing.turn))
+        thing.model.PivotTo(Grille.frame(plot.floor, thing.box, thing.turn))
+        thing.model.Parent = plot.folder
+    }
+
+    fn kind_of(saved, id) {
+        let found = table.find(saved.Names, id)
+        if found { return found }
+        table.insert(saved.Names, id)
+        return luau.len(saved.Names)
+    }
+
+    fn insert(plot, saved, one, x, z, level, turn) {
+        let thing = Table { one: one }
+        set(thing, x, z, level, turn)
+        table.insert(plot.rows, thing)
+        table.insert(plot.codes, Grille.write(kind_of(saved, one.Id), x, z, level, turn))
+        keep(plot, saved)
+        draw(plot, thing)
+        place(plot, thing)
+        for (_, f) in on_put { task.spawn(f, plot.owner, one.Id) }
+    }
+
+    // The last one takes its line.
+    fn remove(plot, saved, thing) {
+        let (row, last) = (table.find(plot.rows, thing), luau.len(plot.rows))
+        plot.rows[row] = plot.rows[last]
+        plot.codes[row] = plot.codes[last]
+        plot.rows[last] = ()
+        plot.codes[last] = ()
+        keep(plot, saved)
+        plot.things[thing.number] = ()
+        thing.model.Destroy()
+    }
+
+    // Who may help here: the attribute MaisonDroit_N of each player, for the screens.
+    fn rights(plot) {
+        let saved = plot.owner && saved_of(plot.owner)
+        for (_, player) in Players.GetPlayers() {
+            let yes = saved && player != plot.owner && table.find(saved.Friends, player.UserId)
+            player.SetAttribute("MaisonDroit_${plot.number}", if yes { true } else { () })
+        }
+    }
+
+    // The house as it was left. All is known at once; what is seen comes fifty by
+    // fifty, so that a large house does not stop the server.
+    fn open_house(player) {
+        let plot = mine[player]
+        let saved = saved_of(player)
+        if !plot || !saved || plot.open { return }
+        plot.open = true
+        for (_, one) in Grille.Items { show_store(player, one.Id) }
+        let lost = Table {}
+        for i in 1..=math.floor(luau.len(saved.Items) / 8) {
+            let code = string.sub(saved.Items, i * 8 - 7, i * 8)
+            let (kind, x, z, level, turn) = Grille.read(code)
+            let one = kind && known[saved.Names[kind] || ""]
+            if !one {
+                // A thing that is no longer in the settings waits for its return.
+                if kind { table.insert(lost, code) }
+                continue
+            }
+            let box = Grille.box(one, x, z, level, turn)
+            if box.x1 < -half.X || box.x2 > half.X || box.z1 < -half.Y || box.z2 > half.Y {
+                // The ground is smaller than before.
+                change_store(player, saved, one.Id, 1)
+                continue
+            }
+            let thing = Table { one: one }
+            set(thing, x, z, level, turn)
+            table.insert(plot.rows, thing)
+            table.insert(plot.codes, code)
+        }
+        plot.lost = table.concat(lost)
+        keep(plot, saved)
+        for (_, thing) in plot.rows { draw(plot, thing) }
+        player.SetAttribute("Maison", plot.number)
+        rights(plot)
+        let turn = plot.turn
+        for (i, thing) in table.clone(plot.rows) {
+            if i % 50 == 0 {
+                task.wait()
+                if plot.turn != turn { return }
+            }
+            // Stored meanwhile, or moved and so already there.
+            if plot.things[thing.number] == thing && !thing.model.Parent { place(plot, thing) }
+        }
+    }
+
+    fn take_house(player) {
+        if mine[player] || player.Parent == () { return }
+        let plot = ()
+        for (_, one) in plots { if !one.owner && !plot { plot = one } }
+        if !plot {
+            if !table.find(waiting, player) { table.insert(waiting, player) }
+            player.SetAttribute("Maison", 0)
+            return
+        }
+        plot.owner = player
+        plot.open = false
+        mine[player] = plot
+        plot.floor.SetAttribute("Owner", player.Name)
+        plot.floor.SetAttribute("OwnerId", player.UserId)
+        open_house(player)
+    }
+
+    fn empty(plot) {
+        plot.turn += 1
+        for (_, thing) in plot.things { thing.model.Destroy() }
+        plot.things = Table {}
+        plot.rows = Table {}
+        plot.codes = Table {}
+        plot.lost = ""
+        count_out(plot)
+    }
+
+    fn leave(player) {
+        let place = table.find(waiting, player)
+        if place { table.remove(waiting, place) }
+        let plot = mine[player]
+        mine[player] = ()
+        if !plot { return }
+        plot.owner = ()
+        plot.open = false
+        plot.floor.SetAttribute("Owner", ())
+        plot.floor.SetAttribute("OwnerId", ())
+        empty(plot)
+        rights(plot)
+        // The first who waits.
+        let other = waiting[1]
+        if other {
+            table.remove(waiting, 1)
+            take_house(other)
+        }
+    }
+
+    fn Maison.on_put(f) {
+        table.insert(on_put, f)
+    }
+
+    fn Maison.count(player, id) {
+        let (plot, saved) = (mine[player], saved_of(player))
+        if !saved { return (0, 0) }
+        let count = 0
+        if plot { for (_, thing) in plot.rows { if thing.one.Id == id { count += 1 } } }
+        return (count, saved.Store[id] || 0)
+    }
+
+    fn Maison.give(player, id, count) {
+        let saved = saved_of(player)
+        let more = Demandes.whole(count || 1, 1, 1000000)
+        if !saved || !known[id] || !more { return false }
+        change_store(player, saved, id, more)
+        return true
+    }
+
+    fn Maison.allow(player, friend, yes) {
+        let saved = saved_of(player)
+        if !saved || !friend || friend == player { return false }
+        let found = table.find(saved.Friends, friend.UserId)
+        if yes && !found {
+            if luau.len(saved.Friends) >= 200 { return false }
+            table.insert(saved.Friends, friend.UserId)
+        } else if !yes && found { table.remove(saved.Friends, found) }
+        if mine[player] { rights(mine[player]) }
+        return true
+    }
+
+    fn Maison.reset(player) {
+        let (plot, saved) = (mine[player], saved_of(player))
+        if !saved { return false }
+        if plot {
+            empty(plot)
+        }
+        saved.Items = ""
+        saved.Store = Table {}
+        for (_, one) in Grille.Items { show_store(player, one.Id) }
+        return true
+    }
+
+    fn bring(player, plot) {
+        let root = standing(player)
+        if !root { return false }
+        // Seated, the seat would come too.
+        let human = player.Character.FindFirstChildOfClass("Humanoid")
+        if human.SeatPart {
+            human.Sit = false
+            task.wait(0.1)
+            if !standing(player) { return false }
+        }
+        let to = plot.door
+        player.Character.PivotTo(if to { to.CFrame * CFrame.new(0, to.Size.Y / 2 + 3, 0) } else { plot.floor.CFrame * CFrame.new(0, plot.floor.Size.Y / 2 + 3, plot.floor.Size.Z / 2 + 3) })
+        return true
+    }
+
+    fn Maison.go(player, owner) {
+        let plot = mine[owner || player]
+        return plot != () && bring(player, plot)
+    }
+
+    // The answer of the server to one change. `own`: the player is at home; a friend
+    // who helps puts what is in store and moves, but neither buys nor sells.
+    fn add(plot, player, own, id, x, z, level, turn) {
+        let one = id && known[id]
+        let saved = saved_of(plot.owner)
+        if !one || !Grille.whole(x, z, level, turn) { return "failed" }
+        if luau.len(plot.rows) >= Grille.Most { return "most" }
+        let answer = Grille.judge(half, plot.rows, one, Grille.box(one, x, z, level, turn))
+        if answer != "done" { return answer }
+        // Nothing waits between the payment and the thing: both happen, or neither.
+        if (saved.Store[id] || 0) > 0 { change_store(plot.owner, saved, id, -1) } else if !own {
+            return "right"
+        } else if !Monnaie.take(player, one.Price, one.Money) { return "poor" }
+        insert(plot, saved, one, x, z, level, turn)
+        return "done"
+    }
+
+    fn shift(plot, thing, x, z, level, turn) {
+        if !Grille.whole(x, z, level, turn) { return "failed" }
+        if Grille.holds(plot.rows, thing) { return "holds" }
+        let answer = Grille.judge(half, plot.rows, thing.one, Grille.box(thing.one, x, z, level, turn), thing)
+        if answer != "done" { return answer }
+        let saved = saved_of(plot.owner)
+        set(thing, x, z, level, turn)
+        plot.codes[table.find(plot.rows, thing)] = Grille.write(kind_of(saved, thing.one.Id), x, z, level, turn)
+        keep(plot, saved)
+        place(plot, thing)
+        return "done"
+    }
+
+    fn store(plot, thing) {
+        if Grille.holds(plot.rows, thing) { return "holds" }
+        let saved = saved_of(plot.owner)
+        remove(plot, saved, thing)
+        change_store(plot.owner, saved, thing.one.Id, 1)
+        return "done"
+    }
+
+    fn sell(plot, thing) {
+        if Grille.holds(plot.rows, thing) { return "holds" }
+        remove(plot, saved_of(plot.owner), thing)
+        Monnaie.give(plot.owner, math.floor(thing.one.Price * Grille.Sell), thing.one.Money, true)
+        return "done"
+    }
+
+    fn Maison.put(player, id, x, z, level, turn) {
+        let plot = mine[player]
+        let saved = saved_of(player)
+        let one = known[id]
+        if !plot || !plot.open || !saved || !one || !Grille.whole(x, z, level, turn) { return "failed" }
+        if luau.len(plot.rows) >= Grille.Most { return "most" }
+        let answer = Grille.judge(half, plot.rows, one, Grille.box(one, x, z, level, turn))
+        if answer == "done" { insert(plot, saved, one, x, z, level, turn) }
+        return answer
+    }
+
+    fn plot_of(number) {
+        for (_, plot) in plots { if plot.number == number { return plot } }
+        return ()
+    }
+
+    fn ask(player, what, number, a, b, c, d, e) {
+        if !Demandes.allow(player, "Maison", 12) { return "failed" }
+        if what == "allow" {
+            let friend = typeof(a) == "number" && Players.GetPlayerByUserId(a)
+            return if friend && typeof(b) == "boolean" && Maison.allow(player, friend, b) { "done" } else { "failed" }
+        }
+        let plot = Demandes.whole(number, 1, 100000) && plot_of(number)
+        if !plot || !plot.owner { return "failed" }
+        if what == "go" {
+            return if Settings.Travel && Demandes.allow(player, "MaisonGo", 1) && bring(player, plot) { "done" } else { "failed" }
+        }
+        let saved = saved_of(plot.owner)
+        if !saved || !plot.open { return "failed" }
+        let own = plot.owner == player
+        if !own && !table.find(saved.Friends, player.UserId) { return "right" }
+        let root = standing(player)
+        if !root || !near(plot, root) { return "far" }
+        if what == "put" { return add(plot, player, own, Demandes.word(a, 40), b, c, d, e) }
+        let thing = Demandes.whole(a, 1, math.huge) && plot.things[a]
+        if !thing { return "failed" }
+        if what == "move" { return shift(plot, thing, b, c, d, e) }
+        if what == "store" { return store(plot, thing) }
+        if what == "sell" { return if own { sell(plot, thing) } else { "right" } }
+        return "failed"
+    }
+
+    fn find(floor) {
+        let number = tonumber(string.match(floor.Name, "^Maison_(%d+)$") || "")
+        if !number || !floor.IsA("BasePart") { return }
+        if plot_of(number) {
+            warn("Maison: two blocks are named ${floor.Name}")
+            return
+        }
+        let folder = Instance.new("Folder")
+        folder.Name = "Meubles_${number}"
+        folder.Parent = workspace
+        let door = workspace.FindFirstChild("Entree_${number}", true)
+        let plot = Table {
+            number: number, floor: floor, folder: folder, door: if door && door.IsA("BasePart") { door } else { () },
+            things: Table {}, rows: Table {}, codes: Table {}, lost: "", serial: 0, turn: 0, open: false,
+        }
+        if !plot.door { warn("Maison: no block is named Entree_${number}; visitors arrive beside ${floor.Name}") }
+        let size = Grille.half(floor.Size)
+        if half && (half.X != size.X || half.Y != size.Y) { warn("Maison: the houses do not have the same size; each has the room of the smallest") }
+        half = if half { Vector2.new(math.min(half.X, size.X), math.min(half.Y, size.Y)) } else { size }
+        floor.SetAttribute("Number", number)
+        table.insert(plots, plot)
+        table.sort(plots, { a, b => return a.number < b.number })
+    }
+    for (_, block) in workspace.GetDescendants() { find(block) }
+    if luau.len(plots) == 0 { warn("Maison: no block of the map is named Maison_1") }
+    for (_, plot) in plots {
+        count_out(plot)
+        plot.floor.SetAttribute("Half", half)
+        plot.floor.AddTag("MaisonSol")
+    }
+
+    let remote = Instance.new("RemoteFunction")
+    remote.Name = "MaisonAsk"
+    remote.OnServerInvoke = ask
+    remote.Parent = ReplicatedStorage
+
+    fn join(player) {
+        take_house(player)
+        for (_, plot) in plots { if plot.owner && plot.open { rights(plot) } }
+    }
+    Players.PlayerAdded.Connect(join)
+    for (_, player) in Players.GetPlayers() { task.spawn(join, player) }
+    Sauvegarde.on_ready(open_house)
+    Players.PlayerRemoving.Connect(leave)
+    return Maison
+}
