@@ -1,6 +1,6 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces cinq genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`. Un exemple de chacun : `tests/game/*.fiche`. Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces cinq genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`. Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
 ```
 nom MineRush
@@ -43,7 +43,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `cadeau` | 0 ou 1 | 1 à 14 nombres, un par jour |
 | `avec` | 0 ou 1 | d'autres kits : `ameliorations attaques collection echange equipes evenements menu mouvements musique quetes rebirth` |
 
-`zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres. Un mot d'un autre genre est refusé, avec le genre où il va.
+`zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
 
 ### Les façons de frapper
 
@@ -95,11 +95,47 @@ oeuf Œuf prix 100
 - Un animal peut être dans deux œufs, avec le même bonus et la même couleur.
 - Un prix doit être dans une monnaie que les joueurs peuvent gagner : `depart` ne suffit pas, car après deux achats il ne reste rien. Le `cadeau` donne la première monnaie. Pour une zone, il faut gagner la monnaie dans une zone d'avant.
 
+## Deux genres dans un jeu
+
+`genre` dit la première moitié ; les lignes de l'autre s'ajoutent. Monnaies, boutique, menu, animaux, cadeau et sauvegardes sont les mêmes pour les deux.
+
+| `genre` | Accepte aussi | Où | Exemple |
+| --- | --- | --- | --- |
+| `simulateur` | `ennemi` `coffre` `arene` `boss` | dans ses zones : objets à gauche du chemin, ennemis à droite | `RucheDesIles` |
+| `tycoon` | `zone` et tout ce qui va dedans, objets ou ennemis | au bout de la rue | `FortPirate` |
+| `obby` | `zone` et tout ce qui va dedans, objets ou ennemis | un jardin à droite du parcours | `SautDesFruits` |
+| `course` | `parcelles` `machine` `batiment` | un garage devant les circuits ; on y apparaît | `GarageTurbo` |
+
+```
+genre simulateur
+zone Île aux fleurs
+  objet Tournesol gain 5 coups 3
+  ennemi Ourson vie 30 gain 10
+  arene La ruche ennemis 3 plus 1
+```
+
+- Pour que les deux moitiés se voient au départ, mettre un objet et un ennemi dans la première zone. Une zone peut n'avoir que l'un des deux, sauf la première d'un `simulateur`, qui a au moins un `objet`.
+- L'arène fait venir les ennemis de sa zone : il en faut un.
+- Un `butin` va sous la ligne juste au-dessus, objet ou ennemi.
+- Une fiche `combat` reste un combat : pour récolter aussi, écrire `genre simulateur`.
+- Les quêtes, les premiers pas et les parties des deux genres sont là. `Zones.play` essaie chaque zone, fermée puis ouverte.
+- Un jeu d'un seul genre garde ses fichiers, octet pour octet.
+
+**La nuit et les clients** attendent leurs kits. Leurs lignes sont choisies, et refusées jusque-là avec ce qui s'en approche :
+
+| Ligne | En attendant |
+| --- | --- |
+| `nuit La ruche vie 200 jour 180 duree 90` | une `arene` sous une zone |
+| `clients Voyageurs gain 10 attente 30 nombre 4` | des `machine` |
+
+Pour en ouvrir une quand son kit est là : ôter sa ligne de `SOON` (`genres.blood`), ajouter le mot à `read_kinds`, à `read_settings` et à `words` ou `also` de ses genres, lire sa ligne dans `Reader.row`, puis remplir `settings` et `kits`.
+
 ## Noms
 
 - 1 à 24 caractères, sans `"`, `$`, `<`, `>`, `\`, `` ` ``, `{` ni `}`.
 - Le nom court sert dans le jeu : sans accents ni signes, une majuscule à chaque mot. `Pioche en fer` donne `PiocheEnFer`. Il commence par une lettre.
 - Deux lignes du même mot n'ont jamais le même nom court, même si seules les majuscules changent. Deux objets ne peuvent pas changer seulement par un nombre à la fin : le jeu numérote déjà les siens, `Rocher1`, `Rocher2`…
+- Dans un jeu de deux genres, aussi : Arene, Piece, Caisse, Parcelle, Place, Arrivee pour un objet ; Decor, Suite, Passage, Arrivee, Arene, Caisse, Terrain1 à Terrain6 pour une zone.
 - Noms réservés. Zones : Carte, Terrain, Camera, Depart, Recolte, Zones. Objets : Terrain, Depart, Camera, Head, Torso, Handle. Œufs : Egg, Pet, Pet1, Pet2… Articles : Row.
 - **Un jeu en ligne garde ses noms** (monnaies, zones, articles, animaux, machines) et l'ordre de ses monnaies. Les sauvegardes des joueurs les contiennent : un nom qui change cache ce qu'ils possédaient, et le remettre le rend. La première monnaie est sauvée par sa place : elle peut changer de nom, pas de place. `studio game` donne la liste dans `lost`, une seule fois, au moment du changement.
 - Le nom du jeu est libre : `Mine Rush` donne le fichier `MineRush`, et le titre des images garde le texte écrit.
@@ -156,6 +192,8 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 ## Limites
 
 - Aucune partie faite par le studio ne montre `autour`, `ligne` et `aimant` : il faudrait connaître les distances de la carte. `veins_tests.blood` les joue sur un jeu réel.
+- Dans un jeu de deux genres, `studio balance` joue seulement la première moitié.
+- Une carte de deux genres peut avoir deux fois plus de blocs : 1000 à 1300 pour les quatre exemples, 4850 pour la plus grande fiche essayée, décor des kits compris.
 - `studio balance` compte la `force` d'un outil, pas encore les façons de frapper, les objets rares, le butin d'un objet ni les animaux qui récoltent.
 
 - Le robot ne suit pas un ordre : il touche les portes et les points au hasard des distances. Il ne finit donc ni une course ni un obby, et il marche dans la lave. Les parties `Course` et `Parcours` le font.
@@ -177,6 +215,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `world.blood` | la carte du simulateur et du combat |
 | `genres.blood` | les genres, leurs mots et leurs lignes |
 | `combat.blood` `tycoon.blood` `obby.blood` `course.blood` | réglages, carte et parties d'un genre |
+| `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
 | `steps.blood` | les premiers pas du joueur, et ce que les kits se disent |
 | `extras.blood` | quêtes, améliorations, renaissance… d'après la fiche |
 | `games_tests.blood` | un jeu par genre, avec les vrais programmes |
