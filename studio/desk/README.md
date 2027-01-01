@@ -4,6 +4,7 @@
 bash tools/build-tools.sh desk ops vm plugin find git
 build/studio desk games/Mine                    # la fenêtre
 build/studio desk games/Mine --texte 150 --clair
+build/studio desk                               # sans jeu : le premier de games/, et la page Ouvrir
 build/studio desk Ville.rbxl                    # une place reçue : elle devient le jeu Ville/, à côté
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
@@ -157,7 +158,8 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Agents : connexion et missions à copier | oui | `a model and a film…` |
 | Agents : comparer deux copies côte à côte | oui | `two versions are looked at side by side…` |
 | Attaches, cordes et pivot d'un modèle montrés ; aller au bout, au bloc principal, au parent | oui | `a rope shows its two ends…` |
-| Sculta, Blood Photo, film | oui : texte, dessin, pose ; leurs fenêtres restent à part | `a model and a film…` |
+| Sculta, Blood Photo, film | oui, par leur texte : écrire, dessiner, poser. Les curseurs de Blood Photo, son A/B et son import de PNG partent avec l'ancienne ; `bloodstudio-paint` fait ces réglages en ligne de commande | `a model and a film…` |
+| Ouvrir le studio par son icône, sans dire de jeu | oui | `a place of Roblox is opened…` |
 
 Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
 
@@ -165,20 +167,18 @@ Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.
 | --- | --- |
 | `studio_editor.sh` | `what others publish on Git…` |
 | `studio_roblox_editor.sh` | `a received game is changed block by block…`, `scripts go from Luau to Blood…`, `nothing is sent before…` |
-| `studio_play.sh` | `seventeen thousand blocks…`, `a person plays the real game…`, `a script that fails…`, `a script leads the camera…` ; le protocole seul est à `vm` et `sim` |
+| `studio_play.sh` | `seventeen thousand blocks…`, `a person plays the real game…`, `a script that fails…`, `a script leads the camera…` ; le protocole seul reste dans la première partie de cet essai |
 | `studio_play_gui.sh` | `the screens of a game…`, `the pictures of a screen are right in every ScaleType…` |
 | `studio_boards.sh` | `a sign on a wall…` |
 | `studio_view.sh` | `forms and pictures…` ; il n'y a plus de programme d'image à remplacer par des boîtes |
-| `studio_effects.sh` | `what scripts mark, throw, light and cover…` ; les lignes de `docs/PLAY.md` sont à `render` et `sim` |
+| `studio_effects.sh` | `what scripts mark, throw, light and cover…` ; les lignes du moteur restent dans la première partie de cet essai |
 
 ## Ce qui peut partir
 
-Une fois `studio/native` retiré, rien de ce qui reste ne le cherche, sauf ceci :
+La liste exacte est dans `a-brancher/depart.txt`, essayée sur une copie du dépôt : sans ces fichiers, `blood check`, `blood lint`, les essais Python restants et deux essais de `desk` passent. Restent :
 
-- `studio/native/luau.cpp` **reste**, tant que la machine Luau en C++ sert de témoin : `tools/build_luau.py` et `studio/proof/make.blood` le lisent. Le mettre ailleurs demande de changer ces deux chemins.
-- `tests/sim/gui/window/` et `film/shot/renderer-source.sh`, `film/desktop/record.py` copient des fichiers de `studio/native` : ils partent avec lui.
-
-Essayé sur une copie, voir « Preuves ».
+- `studio/native/luau.cpp`, tant que la machine Luau en C++ sert de témoin (`tools/build_luau.py`, `studio/proof/make.blood`) ;
+- `tests/sim/gui/window/Screens.client.luau`, lu par `parity_tests.blood`.
 
 ## Règles tenues
 
