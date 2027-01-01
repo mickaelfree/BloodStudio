@@ -12,6 +12,29 @@ pub struct Game {
     /// Names that a script gives to an object: what is known of them by habit is no longer sure.
     pub given: Set<str>
     pub screens: Vec<Shown>
+    /// How many times each field is written, in all the scripts.
+    pub written: Map<str, u64>
+    /// The words of the screens, the maps and the file names.
+    pub outside: Set<str>
+    /// How many times a text is said without looking for a child nor naming an object.
+    pub said: Map<str, u64>
+    /// The object that a script calls so, when there is one for sure.
+    pub made: Map<str, Type>
+    /// A model that does not read as text may hold any name.
+    pub sealed: bool
+    /// The name of a module → its place in `exports`, or NO_MEMBER when two have it.
+    pub modules: Map<str, u64>
+    pub exports: Vec<Export>
+}
+
+/// What a module gives to who requires it: its fields, and what its functions give back.
+pub struct Export { pub of: Map<str, Type>, pub calls: Map<str, Type> }
+
+priv fn empty_game() -> Game {
+    Game {
+        names: Set.new<str>(), given: Set.new<str>(), screens: [], written: Map.new<str, u64>(), outside: Set.new<str>(), said: Map.new<str, u64>()
+        made: Map.new<str, Type>(), sealed: false, modules: Map.new<str, u64>(), exports: []
+    }
 }
 
 @derive(Copy, Eq) pub enum Step { New, Busy, Done { t: Type } }
@@ -22,6 +45,12 @@ pub struct Reader {
     tree: view convert.Tree
     b: view Bound
     kept: Vec<Step>             // of each variable
+    fields: Map<str, Step>      // of each field of a table of the script
+    /// The variable that holds a table: its node → the variable.
+    holder: Map<u64, u64>
+    side: Side
+    blood: bool                 // how an example is written
+    tested: Set<u64>            // nodes that a condition asks about
     given_back: Vec<Step>       // of each function
     /// What the tests around say: variable, type. The last one counts.
     facts: Vec<(u64, Type)>
@@ -30,8 +59,17 @@ pub struct Reader {
     sure: u64                   // names that were looked up
 }
 
-priv fn reader(table: Table, game: Game, tree: convert.Tree, b: Bound) -> Reader {
-    Reader { table, game, tree, b, kept: Vec.filled<Step>(b.vars.len(), .New), given_back: Vec.filled<Step>(b.funcs.len(), .New), facts: [], guarded: 0, faults: [], sure: 0 }
+priv fn reader(table: Table, game: Game, file: str, tree: convert.Tree, b: Bound) -> Reader {
+    let holder = Map.new<u64, u64>()
+    for d in 0..b.vars.len() {
+        let v = b.vars[d]
+        if v.loose || v.changed || v.mixed || v.sources.len() != 1 { continue }
+        if v.sources[0] is .Value { n } { if tree.nodes[n].kind == .Table { holder.insert(n, d) } }
+    }
+    Reader {
+        table, game, tree, b, fields: Map.new<str, Step>(), holder, side: side_of(file, tree), blood: file.ends_with(".blood"), tested: Set.new<u64>()
+        kept: Vec.filled<Step>(b.vars.len(), .New), given_back: Vec.filled<Step>(b.funcs.len(), .New), facts: [], guarded: 0, faults: [], sure: 0
+    }
 }
 
 pub fn Reader.class(r: Reader, name: str, exact: bool) -> Type {
@@ -47,6 +85,8 @@ pub fn Reader.annotated(r: Reader, written: str) -> Type {
     if written.is_empty() { return ANY }
     for w in r.b.types.items_view() { if written.replace("?", "").replace("{", "").replace("}", "").trim() == w { return ANY } }
     let t = r.table.type_named(written)
+    // A number, a text: an annotation is not a proof.
+    if !(t.is_a is .Object | .Value | .Item | .Objects | .Values | .Signal) { return ANY }
     // `Material` alone is a type of the game, not the enumeration.
     if t.is_a == .Item && !written.contains("Enum.") { ANY } else { Type { claimed: true, ..t } }
 }
@@ -56,14 +96,21 @@ pub fn Reader.annotated(r: Reader, written: str) -> Type {
 // The type of a variable, whatever the place: the tests around do not count.
 pub fn Reader.variable(mut r: Reader, d: u64) -> Type {
     match r.kept[d] { .Done { t } => return t, .Busy => return ANY, .New => {} }
+    if r.b.vars[d].func >= 0 && !r.b.vars[d].changed { return Type { is_a: .Action } }
     r.kept[d] = .Busy
     let facts = std.mem.take(mut r.facts)
     let t = NOTHING
-    for s in r.b.vars[d].sources.clone() {
+    let sources = r.b.vars[d].sources.clone()
+    // `local list = {}`, then what is put in it.
+    if r.b.vars[d].mixed && sources.len() > 1 { if sources[0] is .Value { n } { if r.tree.nodes[n].kind == .Table && r.tree.nodes[n].kids.is_empty() { sources = sources[1..sources.len()].to_vec() } } }
+    if r.b.vars[d].mixed && (!r.b.vars[d].fields.is_empty() || r.b.vars[d].loose) { sources = [.Unknown] }
+    for s in sources {
         t = r.table.either(t, r.from(s))
         if t.is_a == .Any { break }
     }
     if t.is_a == .Any { t = r.annotated(r.b.vars[d].written) }
+    // The fields of a table that goes elsewhere are not followed.
+    if t.is_a == .Bag && t.id > 0 && !r.holder.contains(t.id - 1) { t = Type { id: 0, ..t } }
     r.facts = move facts
     r.kept[d] = .Done { t }
     t
@@ -75,8 +122,111 @@ pub fn Reader.from(mut r: Reader, s: Source) -> Type {
         .Nth { call, place } => r.result(call, place),
         .Each { list, place } => r.each(list, place),
         .Param { func, place } => r.param(func, place),
+        .Held { n } => { let t = r.type_of(n); r.list_of(t) },
+        .Made { .. } => Type { is_a: .Action },
         .Unknown => ANY,
     }
+}
+
+// A list that holds this.
+pub fn Reader.list_of(r: Reader, t: Type) -> Type {
+    match t.is_a {
+        .Nothing => NOTHING,
+        .Object => Type { is_a: .Objects, id: t.id, claimed: t.claimed },
+        .Value => Type { is_a: .Values, id: t.id, claimed: t.claimed },
+        _ => ANY,
+    }
+}
+
+// What is put in the field `name` of the table made by the node `n`: every source,
+// or nothing when a script may write it from elsewhere.
+pub fn Reader.puts(r: Reader, n: u64, name: str) -> Vec<Source> {
+    let (out, here) = (Vec.new<Source>(), 0u64)
+    for k in r.tree.nodes[n].kids {
+        let one = r.tree.nodes[k]
+        if one.kind == .Named && one.text == name { out.push(.Value { n: one.kids[0] }) }
+        if one.kind == .Keyed {
+            let key = r.tree.nodes[one.kids[0]]
+            if key.kind != .Str { return [] }
+            if key.text == name { out.push(.Value { n: one.kids[1] }) }
+        }
+    }
+    if r.holder.lookup(n) is .Some(d) { for (key, source) in r.b.vars[d].fields { if key == name { out.push(source); here += 1 } } }
+    if (r.game.written.lookup(name) ?? 0) != here { [] } else { out }
+}
+
+pub fn Reader.held_field(mut r: Reader, n: u64, name: str) -> Type {
+    let key = "$n.$name"
+    if r.fields.lookup(key) is .Some(s) { match s { .Done { t } => return t, _ => return ANY } }
+    r.fields.insert(key.clone(), .Busy)
+    let facts = std.mem.take(mut r.facts)
+    let (t, all) = (NOTHING, r.puts(n, name))
+    for s in all { t = r.table.either(t, r.from(s)); if t.is_a == .Any { break } }
+    if all.is_empty() { t = ANY }
+    r.facts = move facts
+    r.fields.insert(key, .Done { t })
+    t
+}
+
+// What a function kept in a table gives back.
+pub fn Reader.held_call(mut r: Reader, n: u64, name: str, place: u64) -> Type {
+    let all = r.puts(n, name)
+    if all.len() != 1 { return ANY }
+    match all[0] {
+        .Made { func } => r.gives(func, place),
+        .Value { n: m } => {
+            let node = r.tree.nodes[m].clone()
+            if node.kind == .Func { return r.gives(r.b.of_node.lookup(m) ?? 0, place) }
+            if node.kind == .Name && r.b.decl[m] >= 0 { let v = r.b.decl[m].to_u64(); if r.b.vars[v].func >= 0 && !r.b.vars[v].changed { return r.gives(r.b.vars[v].func.to_u64(), place) } }
+            ANY
+        },
+        _ => ANY,
+    }
+}
+
+// `require(script.Parent.Kit)`: the module of this name, when the game has one.
+pub fn Reader.required(r: Reader, n: u64) -> Type {
+    let node = r.tree.nodes[n].clone()
+    let name = match node.kind {
+        .Field => node.text.clone(),
+        .Index => r.text(node.kids[1]),
+        .Method => if among(BY_NAME, node.text) && node.kids.len() > 1 { r.text(node.kids[1]) } else { "" },
+        .Name => {
+            let d = r.b.decl[n]
+            if d < 0 || r.b.vars[d.to_u64()].changed || r.b.vars[d.to_u64()].sources.len() != 1 { return ANY }
+            if r.b.vars[d.to_u64()].sources[0] is .Value { n: m } { if r.tree.nodes[m].kind != .Name { return r.required(m) } }
+            return ANY
+        },
+        _ => "",
+    }
+    let at = r.game.modules.lookup(name) ?? NO_MEMBER
+    if at >= r.game.exports.len() { ANY } else { Type { is_a: .Module, id: at } }
+}
+
+// The table of the script gives back to who requires it.
+pub fn Reader.export(mut r: Reader) -> Export {
+    let out = Export { of: Map.new<str, Type>(), calls: Map.new<str, Type>() }
+    let all = r.tree.nodes[r.tree.root].kids.clone()
+    let i = all.len()
+    while i > 0 && r.tree.nodes[all[i - 1]].kind is .Comment | .Blank { i -= 1 }
+    if i == 0 || r.tree.nodes[all[i - 1]].kind != .Return { return out }
+    let values = r.tree.nodes[r.tree.nodes[all[i - 1]].kids[0]].kids.clone()
+    if values.len() != 1 { return out }
+    let t = r.type_of(values[0])
+    if t.is_a != .Bag || t.id == 0 { return out }
+    let n = t.id - 1
+    let names = Set.new<str>()
+    for k in r.tree.nodes[n].kids { if r.tree.nodes[k].kind == .Named { names.insert(r.tree.nodes[k].text.clone()) } }
+    if r.holder.lookup(n) is .Some(d) { for (key, _) in r.b.vars[d].fields { names.insert(key.clone()) } }
+    for name in names.items_view().to_vec() {
+        let one = r.held_field(n, name)
+        // A table, a screen: known inside their script only.
+        out.of.insert(name.clone(), if one.is_a == .Bag || one.is_a == .Module { Type { is_a: one.is_a, id: if one.is_a == .Bag { 0 } else { one.id } } } else { one })
+        let back = r.held_call(n, name, 0)
+        if back.is_a == .Bag { back = Type { is_a: .Bag } }
+        if back.is_a != .Any { out.calls.insert(name.clone(), back) }
+    }
+    out
 }
 
 pub fn Reader.each(mut r: Reader, list: u64, place: u64) -> Type {
@@ -154,18 +304,28 @@ pub fn Reader.type_of(mut r: Reader, n: u64) -> Type {
     let node = r.tree.nodes[n].clone()
     match node.kind {
         .Nil | .False => NOTHING,
+        .True => Type { is_a: .Truth },
+        .Number => Type { is_a: .Number },
+        .Str | .Interp => Type { is_a: .Text },
+        .Func => Type { is_a: .Action },
+        .Table => r.list(n),
         .Name => r.name(n),
         .Field => { let t = r.type_of(node.kids[0]); r.inside(t, node.text) },
         .Index => {
             let t = r.type_of(node.kids[0])
             let key = r.text(node.kids[1])
-            if !key.is_empty() { r.inside(t, key) } else { r.element(t) }
+            if !key.is_empty() { r.inside(t, key) } else if t.is_a == .Objects || t.is_a == .Values { r.element(t) } else { ANY }
         },
         .Call | .Method => r.result(n, 0),
         .Paren => r.type_of(node.kids[0]),
         .Cast => r.annotated(node.text),
         .Binary => r.binary(n),
-        .Unary => { if node.text != "-" { return ANY }; let t = r.type_of(node.kids[0]); if t.is_a == .Value { t } else { ANY } },
+        .Unary => {
+            if node.text == "not" { return Type { is_a: .Truth } }
+            if node.text == "#" { return Type { is_a: .Number } }
+            let t = r.type_of(node.kids[0])
+            if t.is_a == .Value || t.is_a == .Number { t } else { ANY }
+        },
         .IfExpr => {
             let held = r.facts.len()
             r.learn(node.kids[0], true)
@@ -178,6 +338,19 @@ pub fn Reader.type_of(mut r: Reader, n: u64) -> Type {
         },
         _ => ANY,
     }
+}
+
+// `{ a, b }`, all of one kind, or a table whose fields are followed.
+pub fn Reader.list(mut r: Reader, n: u64) -> Type {
+    let kids = r.tree.nodes[n].kids.clone()
+    let t = NOTHING
+    for k in kids {
+        if r.tree.nodes[k].kind != .Item { return Type { is_a: .Bag, id: n + 1 } }
+        let one = r.type_of(r.tree.nodes[k].kids[0])
+        t = r.table.either(t, r.list_of(one))
+        if t.is_a == .Any { break }
+    }
+    if t.is_a == .Objects || t.is_a == .Values { t } else { Type { is_a: .Bag, id: n + 1 } }
 }
 
 pub fn Reader.name(mut r: Reader, n: u64) -> Type {
@@ -209,21 +382,25 @@ pub fn Reader.binary(mut r: Reader, n: u64) -> Type {
         r.facts.truncate(held)
         return r.table.either(a, b)
     }
+    if node.text == ".." { return Type { is_a: .Text } }
+    if among(["==", "~=", "<", ">", "<=", ">="], node.text) { return Type { is_a: .Truth } }
+    if among(["%", "^", "//"], node.text) { return if r.type_of(node.kids[0]).is_a == .Number && r.type_of(node.kids[1]).is_a == .Number { Type { is_a: .Number } } else { ANY } }
     if node.text != "+" && node.text != "-" && node.text != "*" && node.text != "/" { return ANY }
     let (a, b) = (r.type_of(node.kids[0]), r.type_of(node.kids[1]))
+    if a.is_a == .Number && b.is_a == .Number { return a }
     let (left, right) = (r.value_name(a), r.value_name(b))
     let vector = left == "Vector3" || left == "Vector2"
     if node.text == "+" || node.text == "-" { return if vector || left == "UDim2" || left == "UDim" || (left == "CFrame" && right == "Vector3") { a } else { ANY } }
     if vector { return a }
     if left == "CFrame" && node.text == "*" && (right == "CFrame" || right == "Vector3") { return b }
-    if r.tree.nodes[node.kids[0]].kind == .Number && (right == "Vector3" || right == "Vector2") && node.text == "*" { return b }
+    if a.is_a == .Number && (right == "Vector3" || right == "Vector2") && node.text == "*" { return b }
     ANY
 }
 
 /// The child `name` of an object.
 pub fn Reader.child(r: Reader, of: Type, name: str) -> Type {
     let any = r.any_object()
-    if r.game.given.contains(name) { return any }
+    if r.game.given.contains(name) { return r.game.made.lookup(name) ?? any }
     if of.is_a == .Object {
         let class = r.table.things[of.id].name.clone()
         if class == "DataModel" {
@@ -248,7 +425,7 @@ pub fn Reader.child(r: Reader, of: Type, name: str) -> Type {
 }
 
 // `of.name`, read.
-pub fn Reader.inside(r: Reader, of: Type, name: str) -> Type {
+pub fn Reader.inside(mut r: Reader, of: Type, name: str) -> Type {
     match of.is_a {
         .Object => {
             if r.table.member(of.id, name) is .Some(m) {
@@ -268,6 +445,8 @@ pub fn Reader.inside(r: Reader, of: Type, name: str) -> Type {
             if r.table.things[of.id].members.lookup(name) is .Some(m) { if r.table.members[m].role == .Property { return r.table.type_named(r.table.members[m].gives) } }
             ANY
         },
+        .Bag => if of.id > 0 { r.held_field(of.id - 1, name) } else { ANY },
+        .Module => r.game.exports[of.id].of.lookup(name) ?? ANY,
         .Enums => if r.table.enum_of.lookup(name) is .Some(e) { Type { is_a: .Enumeration, id: e } } else { ANY },
         .Enumeration => if r.table.item(of.id, name).is_some() { Type { is_a: .Item, id: of.id } } else { ANY },
         _ => ANY,
@@ -289,6 +468,9 @@ pub fn Reader.result(mut r: Reader, n: u64, place: u64) -> Type {
     if head.kind == .Name {
         let d = r.b.decl[kids[0]]
         if d >= 0 { let f = r.b.vars[d.to_u64()].func; return if f >= 0 && !r.b.vars[d.to_u64()].changed { r.gives(f.to_u64(), place) } else { ANY } }
+        if r.b.globals.contains(head.text) { return ANY }
+        if head.text == "require" && kids.len() == 2 { return if place == 0 { r.required(kids[1]) } else { ANY } }
+        if r.table.globals.lookup(head.text) is .Some(m) { return r.table.type_at(r.table.members[m].gives, place) }
         return ANY
     }
     if head.kind != .Field { return ANY }
@@ -297,6 +479,8 @@ pub fn Reader.result(mut r: Reader, n: u64, place: u64) -> Type {
     if helper == "roblox" && kids.len() == 1 { return r.child(r.class("DataModel", true), head.text) }
     if helper == "__bs" && head.text == "from_list" && kids.len() == 2 { return r.type_of(kids[1]) }
     let of = r.type_of(head.kids[0])
+    if of.is_a == .Bag && of.id > 0 { return r.held_call(of.id - 1, head.text, place) }
+    if of.is_a == .Module && place == 0 { return r.game.exports[of.id].calls.lookup(head.text) ?? ANY }
     if of.is_a != .Root { return ANY }
     let thing = r.table.things[of.id]
     if thing.name == "Instance" {
@@ -310,7 +494,7 @@ pub fn Reader.result(mut r: Reader, n: u64, place: u64) -> Type {
         let member = r.table.members[m]
         if member.role == .Function && !member.gives.is_empty() { return r.table.type_at(member.gives, place) }
         // The functions of a type that say nothing make one of this type.
-        if member.role == .Function && place == 0 && thing.family == .Type && thing.name != "SharedTable" && thing.name != "BrickColor" { return Type { is_a: .Value, id: of.id } }
+        if member.role == .Function && place == 0 && thing.family == .Type && thing.name != "SharedTable" { return Type { is_a: .Value, id: of.id } }
     }
     ANY
 }
@@ -376,8 +560,8 @@ pub fn Reader.learn(mut r: Reader, n: u64, truth: bool) {
             if left.kind == .Field && left.text == "ClassName" { r.fact(left.kids[0], r.class(word, true)) }
             if left.kind == .Call && left.kids.len() == 2 {
                 let head = r.tree.nodes[left.kids[0]].clone()
-                if head.kind != .Name || head.text != "typeof" || r.b.decl[left.kids[0]] >= 0 { return }
-                if word == "Instance" { r.fact(left.kids[1], r.any_object()); return }
+                if head.kind != .Name || (head.text != "typeof" && head.text != "type") || r.b.decl[left.kids[0]] >= 0 { return }
+                if word == "Instance" && head.text == "typeof" { r.fact(left.kids[1], r.any_object()); return }
                 let t = if r.table.roots.contains(word) { r.table.type_named(word) } else { ANY }
                 // A table, a number: nothing is known any more.
                 let d = r.fixed(left.kids[1])

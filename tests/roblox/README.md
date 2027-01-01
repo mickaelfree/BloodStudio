@@ -1,6 +1,6 @@
 # L'épreuve des jeux existants
 
-`bash tests/roblox/run.sh` prouve qu'un jeu Roblox existant ne perd rien sur le chemin décrit dans `docs/ROBLOX.md`. Moins de deux minutes, sans jamais contacter Roblox. Tout échec, même un scénario impossible à lancer, donne un code différent de 0.
+`build/studio proof places` (ou l'ancien `bash tests/roblox/run.sh`) prouve qu'un jeu Roblox existant ne perd rien sur le chemin décrit dans `docs/ROBLOX.md`. Moins de deux minutes, sans jamais contacter Roblox. Tout échec, même un scénario impossible à lancer, donne un code différent de 0.
 
 | Fichier | Rôle |
 | --- | --- |
@@ -11,6 +11,8 @@
 | `scenarios.luau` | La commande `studio` et le faux Roblox de `tests/cloud`. |
 | `mutate.luau` | 500 fichiers abîmés, toujours les mêmes. |
 | `resave.luau` | Le même jeu, comme si Roblox Studio l'avait ouvert et enregistré. |
+
+`SHARE=2/4` devant `scenarios` ou `mutate` n'en joue qu'un sur quatre : `studio proof` les lance ainsi côte à côte.
 
 Les fichiers de `rbx-test-files` sont téléchargés à une version fixe dans `build/`, puis vérifiés par empreinte.
 
