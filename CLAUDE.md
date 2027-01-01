@@ -14,12 +14,14 @@ make game-tools
 
 - Nouveau jeu : `build/studio game` montre la fiche, un texte de 40 lignes ; `build/studio game FICHE games/NOM` en fait le jeu entier, joué. Pour le changer : modifier `games/NOM/studio.fiche`, puis `build/studio game games/NOM`.
 - Avant de lire un jeu : `build/studio context JEU MOT…` (ou `--who NOM`, `--map`). Lire ensuite seulement les lignes données. `~` marque un lien à vérifier.
+- Avant de fabriquer un modèle, un son, un écran ou une animation : `build/studio find MOT…`, puis `--add JEU`.
 - Avant d'écrire une fonction courante : `build/studio add JEU` donne les morceaux prêts (sauvegarde, monnaie, boutique, pets, cadeau du jour, achats). Changer seulement leurs réglages.
 - Plusieurs agents sur un jeu : `build/studio context JEU --zones N`, une zone chacun.
 
 ## Vérifier
 
 - `build/studio play games/NOM` : joue les parties de `play/` sans Roblox, en quelques millisecondes. Après chaque changement d'un jeu.
+- `build/studio robot games/NOM` : un faux joueur essaie tout le jeu, puis triche, et dit les défauts. Trouve ce qu'une partie écrite ne voit pas.
 - `build/studio note games/NOM` : une note sur 100 et chaque point perdu ; `next` donne la prochaine action, `fix --write` corrige ce qui est sûr.
 - `build/studio make games/NOM` : jeu, images, sons, vidéos, métriques et page `build/NOM.html`.
 - `make smoke` : jeux complets, de Blood à la place relue. À lancer souvent.
