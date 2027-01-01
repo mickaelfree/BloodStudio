@@ -17,7 +17,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `recolte` | objets à frapper : ils cassent, rapportent et reviennent |
 | `attaques` | des attaques avec effets, décidées par le serveur ; `studio vfx MonJeu NOM` les dessine |
 | `mouvements` | coups, course, saut, esquive en R15 et R6 ; `studio anim kits/mouvements NOM` les dessine |
-| `sons` | attaques, armes, pas, interface, pets, pièces ; muet tant que les numéros sont vides |
+| `sons` | attaques, armes, pas, interface, pets, pièces, récolte ; muet tant que les numéros sont vides |
 
 Après l'ajout, changer seulement `code/shared/NOMSettings.blood`. Les fichiers appartiennent alors au jeu : `studio.kits` retient les kits ajoutés, et un kit déjà ajouté n'est plus jamais copié. Une partie de `play/` donnée par un kit contrôle ses réglages d'origine : l'ajuster en même temps qu'eux.
 

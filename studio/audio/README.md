@@ -18,7 +18,7 @@ The seven presets are layered sounds since this version: same names, new recipes
 ## De vrais sons de jeu, en couches
 
 ```sh
-build/bloodstudio-audio list                        # les 61 sons, avec ce qu'ils doivent évoquer
+build/bloodstudio-audio list                        # les 63 sons, avec ce qu'ils doivent évoquer
 build/bloodstudio-audio sons MonJeu orbe vague      # page MonJeu/build/sons.html pour écouter et choisir
 build/bloodstudio-audio judge                       # mesures de chaque son et paires trop proches
 build/bloodstudio-audio sound --name orbe_charge --take 2 --out a.wav --image a.png
