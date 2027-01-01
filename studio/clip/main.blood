@@ -1,8 +1,128 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Place réservée : la tâche est dans swarm/tasks/video-blood.task.
+// bloodstudio-clip: pictures and sounds in, one MP4 out, with no other program.
 namespace clip
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"pas encore fait, voir swarm/tasks/video-blood.task\"}\n") catch { std.sys.IoError { .. } => return 1 }
-    2
+priv const HELP: str = "bloodstudio-clip : des images et des sons en une vidéo MP4 (H.264 et AAC), sans ffmpeg
+  PROGRAMME | bloodstudio-clip --size 1280x720 --fps 24 --out FILM.mp4 [--sound FICHIER.wav]...
+Les images arrivent sur l'entrée, l'une après l'autre, sans en-tête : rouge, vert, bleu.
+  --size LxH     taille paire, de 16 à 4096 ; 1920x1080 ou 1080x1920 par exemple
+  --fps N[/D]    images par seconde, 24 ou 30000/1001
+  --out FICHIER  la vidéo ; écrite à côté, puis mise à sa place quand elle est entière
+  --sound F[@S][*DB][+]  un WAV, à S secondes, DB décibels en plus ou en moins, + pour recommencer sans fin
+  --quality N    de 10 (presque parfait, lourd) à 40 (léger) ; 24 sans rien dire
+  --rgba         quatre octets par point, le dernier ignoré
+  --flip         la dernière ligne d'abord, comme OpenGL
+  bloodstudio-clip --read FILM.mp4 [--rgba] [--flip] [--planes] | PROGRAMME
+                 rend les images d'un film de ce programme, sur la sortie ; --planes en yuv420p
+  --seen FICHIER écrit aussi, pour une preuve, les images yuv420p qu'un lecteur doit montrer
+"
+
+priv struct Asked { shape: Shape, format: Format, out: str, seen: str, read: str, planes: bool, cues: Vec<Cue> }
+
+priv fn whole_of(text: str, name: str) -> u64 fails { Sorry } {
+    std.num.parse_u64(text) catch { _ => fail Sorry { why: "$name attend un nombre entier, pas « $text »" } }
+}
+
+priv fn real_of(text: str, name: str) -> f64 fails { Sorry } {
+    let v = std.num.parse_f64(text) catch { _ => fail Sorry { why: "$name attend un nombre, pas « $text »" } }
+    if !std.f64.is_finite(v) { fail Sorry { why: "$name attend un nombre, pas « $text »" } }
+    v
+}
+
+/// `FILE[@START][*GAIN][+]`. The file may hold any of these signs before its last dot.
+priv fn cue_of(text: str) -> Cue fails { Sorry } {
+    let c = Cue { file: text.clone() }
+    let end = text.len()
+    let dot: u64 = 0
+    for i in 0..end { if text.byte(i) == '.' || text.byte(i) == '/' { if i + 4 <= end && text.byte(i) == '.' && std.text.ascii_lower_str(std.text.from_utf8_lossy(std.bytes.of_str(text)[i..i + 4])) == ".wav" { dot = i + 4 } } }
+    if dot == 0 || dot == end { return c }
+    let rest = text[dot..end].clone()
+    c.file = text[0..dot].clone()
+    if rest.ends_with("+") { c.again = true; rest = rest[0..rest.len() - 1].clone() }
+    let parts = rest.split("*")
+    if parts.len() > 2 { fail Sorry { why: "--sound $text : écrire FICHIER.wav@SECONDES*DECIBELS" } }
+    if parts.len() == 2 { c.gain = real_of(parts[1], "le volume de --sound")? }
+    if !parts[0].is_empty() {
+        if !parts[0].starts_with("@") { fail Sorry { why: "--sound $text : écrire FICHIER.wav@SECONDES*DECIBELS" } }
+        c.at = real_of(parts[0][1..parts[0].len()], "le temps de --sound")?
+    }
+    if c.at < 0.0 || c.at > 86400.0 || c.gain.abs() > 100.0 { fail Sorry { why: "--sound $text : temps de 0 à 86400 s, volume de -100 à 100 dB" } }
+    c
+}
+
+priv fn asked(args: [str]) -> Asked fails { Sorry } {
+    let a = Asked { shape: Shape { w: 0, h: 0 }, format: Format { w: 0, h: 0, rate: 0, qp: 24 }, out: "", seen: "", read: "", planes: false, cues: Vec.new<Cue>() }
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        if name == "--rgba" { a.shape.step = 4; continue }
+        if name == "--planes" { a.planes = true; continue }
+        if name == "--flip" { a.shape.flip = true; continue }
+        if !(name is "--size" | "--fps" | "--out" | "--sound" | "--quality" | "--seen" | "--read") { fail Sorry { why: "« $name » n'est pas connu\n$HELP" } }
+        if i >= args.len() { fail Sorry { why: "$name attend une valeur" } }
+        let v = args[i].clone()
+        i += 1
+        match name {
+            "--size" => {
+                let p = v.split("x")
+                if p.len() != 2 { fail Sorry { why: "--size attend LARGEURxHAUTEUR, pas « $v »" } }
+                a.shape.w = whole_of(p[0], name)?
+                a.shape.h = whole_of(p[1], name)?
+            },
+            "--fps" => {
+                let p = v.split("/")
+                if p.len() > 2 { fail Sorry { why: "--fps attend 24 ou 30000/1001, pas « $v »" } }
+                a.format.rate = whole_of(p[0], name)?
+                a.format.unit = if p.len() == 2 { whole_of(p[1], name)? } else { 1 }
+            },
+            "--quality" => { a.format.qp = whole_of(v, name)? },
+            "--out" => { a.out = v },
+            "--seen" => { a.seen = v },
+            "--read" => { a.read = v },
+            _ => { a.cues.push(cue_of(v)?) },
+        }
+    }
+    if !a.read.is_empty() { return a }
+    let (w, h) = (a.shape.w, a.shape.h)
+    if w == 0 || a.format.rate == 0 || a.out.is_empty() { fail Sorry { why: "il faut --size, --fps et --out\n$HELP" } }
+    if w % 2 == 1 || h % 2 == 1 || w < 16 || h < 16 || w > 4096 || h > 4096 { fail Sorry { why: "--size ${w}x$h : deux nombres pairs, de 16 à 4096" } }
+    if a.format.unit == 0 || a.format.rate > 120000 || a.format.unit > 1001 || a.format.rate > 240 * a.format.unit || a.format.rate < a.format.unit { fail Sorry { why: "--fps : de 1 à 240 images par seconde" } }
+    if a.format.qp < 10 || a.format.qp > 40 { fail Sorry { why: "--quality : de 10 à 40" } }
+    a.format.w = w
+    a.format.h = h
+    a
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    try {
+        if args.is_empty() || args[0] == "--help" || args[0] == "-h" { say(HELP)?; return if args.is_empty() { 2 } else { 0 } }
+        let Asked { shape, format, out, seen, read, planes, cues } = asked(args)?
+        if !read.is_empty() { provide { std.tasks.PoolTasks } { play(read, shape, planes)?; return 0 } }
+        let mix = Mix.open(cues)?
+        let m = provide { std.tasks.PoolTasks } { make(shape, format, move mix, out, seen)? }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_bool("ok", true)
+        w.field_str("path", out)
+        w.field_u64("width", format.w)
+        w.field_u64("height", format.h)
+        w.field_u64("pictures", m.pictures)
+        w.field_u64("keys", m.keys)
+        w.field_u64("milliseconds", m.pictures * format.unit * 1000 / format.rate)
+        w.field_u64("video_bytes", m.video)
+        w.field_u64("sound_frames", m.sounds)
+        w.field_u64("sound_bytes", m.sound)
+        w.field_str("sound_peak", "${m.peak}")
+        // Instants too strong for the file: lower a sound when there are many.
+        w.field_u64("sound_cut", m.cut)
+        w.end_object()
+        say("${w.finish()}\n")?
+        0
+    } catch { Sorry { why } => { std.sys.Stdio.eprintln("bloodstudio-clip : $why"); 2 } }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { Sorry } {
+    std.sys.Stdio.write_out(text) catch { e => fail told(move e, "sortie") }
 }

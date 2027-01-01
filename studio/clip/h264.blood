@@ -1,0 +1,734 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// H.264, constrained baseline: a picture in, its bytes out.
+//
+// A picture is cut in bands that know nothing of each other, so that they are
+// made at the same time. Their number comes from the height alone: the bytes
+// are the same whatever the machine.
+namespace clip
+
+// Blocks of 4 x 4 in the order of the norm.
+pub const COL: [u8; 16] = [0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3]
+pub const ROW: [u8; 16] = [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3]
+priv const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+// Places whose row and column are even, both odd, or one of each.
+priv const KIND: [u8; 16] = [0, 2, 0, 2, 2, 1, 2, 1, 0, 2, 0, 2, 2, 1, 2, 1]
+priv const DOWN: [[i32; 3]; 6] = [[13107, 5243, 8066], [11916, 4660, 7490], [10082, 4194, 6554], [9362, 3647, 5825], [8192, 3355, 5243], [7282, 2893, 4559]]
+priv const UP: [[i32; 3]; 6] = [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]]
+priv const COLOUR_QP: [u8; 22] = [29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39]
+// coded_block_pattern to its code: blocks inside the picture, then blocks from the past.
+priv const PATTERN: [[u8; 48]; 2] = [
+    [3,29,30,17,31,18,37,8,32,38,19,9,20,10,11,2,16,33,34,21,35,22,39,4,36,40,23,5,24,6,7,1,41,42,43,25,44,26,46,12,45,47,27,13,28,14,15,0],
+    [0,2,3,7,4,8,17,13,5,18,9,14,10,15,16,11,1,32,33,36,34,37,44,40,35,45,38,41,39,42,43,19,6,24,25,20,26,21,46,28,27,47,22,29,23,30,31,12],
+]
+
+pub fn colour_qp(qp: u64) -> u64 { if qp < 30 { qp } else { COLOUR_QP[qp - 30].to_u64() } }
+
+/// What does not change in a whole film.
+@derive(Copy)
+pub struct Format {
+    /// Of the picture shown.
+    w: u64, h: u64,
+    /// Pictures a second, as a fraction.
+    rate: u64, unit: u64 = 1,
+    /// 10 is nearly perfect and heavy, 40 is light and ugly.
+    qp: u64,
+}
+
+pub fn Format.cols(f: Format) -> u64 { (f.w + 15) / 16 }
+pub fn Format.rows(f: Format) -> u64 { (f.h + 15) / 16 }
+pub fn Format.band(f: Format) -> u64 { let n = std.num.max(f.rows() / 12, 1); (f.rows() + n - 1) / n }
+
+/// The smallest level that allows this size at this rate, times ten.
+pub fn Format.level(f: Format) -> u32 {
+    let size = f.cols() * f.rows()
+    let speed = (size * f.rate + f.unit - 1) / f.unit
+    for (level, most, fast) in [(30u32, 1620u64, 40500u64), (31, 3600, 108000), (32, 5120, 216000), (40, 8192, 245760), (42, 8704, 522240), (50, 22080, 589824), (51, 36864, 983040)] {
+        // One side may not be much longer than the other.
+        if size <= most && speed <= fast && f.cols() * f.cols() <= 8 * most && f.rows() * f.rows() <= 8 * most { return level }
+    }
+    52
+}
+
+/// The description of the film: sequence parameters, without a start code.
+pub fn Format.sequence(f: Format) -> Vec<u8> {
+    let b = Bits.new()
+    b.put(66, 8); b.put(0xc0, 8); b.put(f.level(), 8)
+    b.ue(0)
+    b.ue(4) // pictures are counted on 8 bits
+    b.ue(2) // shown in the order they are written
+    b.ue(KEPT.to_u32()) // pictures to look back at
+    b.put(0, 1)
+    b.ue((f.cols() - 1).to_u32())
+    b.ue((f.rows() - 1).to_u32())
+    b.put(1, 1); b.put(1, 1)
+    let (right, low) = ((f.cols() * 16 - f.w) / 2, (f.rows() * 16 - f.h) / 2)
+    if right + low > 0 { b.put(1, 1); b.ue(0); b.ue(right.to_u32()); b.ue(0); b.ue(low.to_u32()) } else { b.put(0, 1) }
+    b.put(1, 1) // how to show it
+    b.put(0, 1); b.put(0, 1)
+    b.put(1, 1); b.put(5, 3); b.put(0, 1); b.put(1, 1); b.put(1, 8); b.put(1, 8); b.put(1, 8) // BT.709, 16 to 235
+    b.put(0, 1)
+    b.put(1, 1); b.put(f.unit.to_u32(), 32); b.put((f.rate * 2).to_u32(), 32); b.put(1, 1)
+    b.put(0, 1); b.put(0, 1); b.put(0, 1)
+    b.put(1, 1); b.put(1, 1); b.ue(0); b.ue(0); b.ue(11); b.ue(11); b.ue(0); b.ue(KEPT.to_u32()) // nothing waits
+    b.stop()
+    unit(0x67, b.out)
+}
+
+/// The description of its pictures.
+pub fn Format.pictures(f: Format) -> Vec<u8> {
+    let b = Bits.new()
+    b.ue(0); b.ue(0); b.put(0, 1); b.put(0, 1); b.ue(0); b.ue(0); b.ue(0); b.put(0, 1); b.put(0, 2)
+    b.se(f.qp.to_i32() - 26); b.se(0); b.se(0); b.put(1, 1); b.put(0, 1); b.put(0, 1)
+    b.stop()
+    unit(0x68, b.out)
+}
+
+// A unit never holds 0 0 0, 0 0 1, 0 0 2 or 0 0 3: a 3 goes between.
+priv fn unit(head: u8, data: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len() + data.len() / 64 + 8)
+    out.push(head)
+    let zeros: u64 = 0
+    for v in data {
+        if zeros == 2 && v <= 3 { out.push(3); zeros = 0 }
+        out.push(v)
+        zeros = if v == 0 { zeros + 1 } else { 0 }
+    }
+    out
+}
+
+/// What every block of a picture needs to know.
+@derive(Copy)
+pub struct Look { first: bool, qp: u64, number: u32, again: u32, base: u64 }
+
+/// One band: its picture as a reader will see it, and what each block was.
+pub struct Band {
+    /// Blocks of 16 across and down, and the row of the first one.
+    w: u64, h: u64, top: u64,
+    light: Vec<u8>, colour: Vec<u8>,
+    /// Coefficients of each block of 4, then those of Cb and of Cr.
+    count: Vec<u8>, tint: Vec<u8>,
+    /// Movement of each block of 4, in quarters of a point, and the past picture
+    /// it comes from: 1 for the last one, 0 for none.
+    dx: Vec<i16>, dy: Vec<i16>, past: Vec<u8>,
+    /// The way each block of 4 was guessed from its neighbours.
+    way: Vec<u8>,
+    bits: Bits, skipped: u32,
+    /// The guess of the block being made, and its coefficients.
+    guess: Vec<u8>, guess2: Vec<u8>, best: Vec<u8>, coef: Vec<i32>,
+    unit: Vec<u8>,
+    /// Blocks made only from this picture.
+    fresh: u64,
+    /// Could not be read.
+    broken: bool,
+}
+
+pub fn Band.new(w: u64, h: u64, top: u64) -> Band {
+    Band {
+        w, h, top, light: Vec.filled<u8>(w * h * 256, 0), colour: Vec.filled<u8>(w * h * 128, 0),
+        count: Vec.filled<u8>(w * h * 16, 0), tint: Vec.filled<u8>(w * h * 8, 0),
+        dx: Vec.filled<i16>(w * h * 16, 0), dy: Vec.filled<i16>(w * h * 16, 0), past: Vec.filled<u8>(w * h * 16, 0),
+        way: Vec.filled<u8>(w * h * 16, 2), bits: Bits.new(), skipped: 0,
+        guess: Vec.filled<u8>(256, 0), guess2: Vec.filled<u8>(128, 0), best: Vec.filled<u8>(256, 0), coef: Vec.filled<i32>(16 * 27, 0),
+        unit: Vec.new<u8>(), fresh: 0, broken: false,
+    }
+}
+
+// Places in `coef`: 16 blocks of light, the 16 DC, the 2 x 4 DC of the colours,
+// then 8 blocks of colour.
+priv const DC: u64 = 256
+priv const DC2: u64 = 272
+priv const TINT: u64 = 288
+
+/// Writes the band `b` of `src`.
+pub fn Band.make(mut b: Band, src: Picture, past: [Past], l: Look) {
+    b.bits.out.clear()
+    b.bits.held = 0
+    b.bits.count = 0
+    b.skipped = 0
+    b.fresh = 0
+    b.bits.ue((b.top * b.w).to_u32())
+    b.bits.ue(if l.first { 7u32 } else { 5u32 })
+    b.bits.ue(0)
+    b.bits.put(l.number, 8)
+    if l.first { b.bits.ue(l.again); b.bits.put(0, 2) } else { b.bits.put(1, 1); b.bits.ue((past.len() - 1).to_u32()); b.bits.put(0, 2) }
+    b.bits.se(l.qp.to_i32() - l.base.to_i32())
+    b.bits.ue(2); b.bits.se(0); b.bits.se(0) // edges are smoothed inside a band only
+    for y in 0..b.h { for x in 0..b.w { b.one(src, past, l, x, y) } }
+    if b.skipped > 0 { let n = b.skipped; b.bits.ue(n) }
+    b.bits.stop()
+    b.unit = unit(if l.first { 0x65 } else { 0x41 }, b.bits.out)
+    b.smooth(l.qp)
+}
+
+@overflow(wrap)
+priv fn size(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+// How hard a difference is to write: the sum of its 4 x 4 Hadamard.
+@overflow(wrap)
+priv fn rough(src: [u8], at: u64, wide: u64, g: [u8], from: u64, step: u64) -> i32 {
+    let t: [i32; 16] = [0; 16]
+    for r in 0u64..4 {
+        let (i, j) = (at + r * wide, from + r * step)
+        let a = src[i].to_i32() - g[j].to_i32()
+        let b = src[i + 1].to_i32() - g[j + 1].to_i32()
+        let c = src[i + 2].to_i32() - g[j + 2].to_i32()
+        let d = src[i + 3].to_i32() - g[j + 3].to_i32()
+        let (p, q, m, n) = (a + b, a - b, c + d, c - d)
+        t[r * 4] = p + m; t[r * 4 + 1] = q + n; t[r * 4 + 2] = p - m; t[r * 4 + 3] = q - n
+    }
+    let sum: i32 = 0
+    for c in 0u64..4 {
+        let (p, q, m, n) = (t[c] + t[c + 4], t[c] - t[c + 4], t[c + 8] + t[c + 12], t[c + 8] - t[c + 12])
+        sum += size(p + m) + size(q + n) + size(p - m) + size(q - n)
+    }
+    sum / 2
+}
+
+@overflow(wrap)
+priv fn rough16(src: [u8], at: u64, wide: u64, g: [u8], limit: i32) -> i32 {
+    let sum: i32 = 0
+    for k in 0u64..16 {
+        let (x, y) = (COL[k].to_u64() * 4, ROW[k].to_u64() * 4)
+        sum += rough(src, at + y * wide + x, wide, g, y * 16 + x, 16)
+        if sum >= limit { return sum }
+    }
+    sum
+}
+
+// About how many bits a block of coefficients takes.
+@overflow(wrap)
+priv fn long_of(c: [i32], at: u64, n: u64) -> i32 {
+    let (bits, zeros): (i32, i32) = (0, 0)
+    for i in 0..n {
+        let v = size(c[at + i])
+        if v == 0 { zeros += 1; continue }
+        bits += 3 + zeros / 2
+        zeros = 0
+        while v > 1 { bits += 2; v = v >> 1 }
+    }
+    bits + 1
+}
+
+// The sum of squared differences of two squares of `n` points.
+@overflow(wrap)
+priv fn square(a: [u8], at: u64, wide: u64, b: [u8], from: u64, step: u64, n: u64) -> i32 {
+    let sum: i32 = 0
+    for r in 0..n {
+        let (x, y) = (a[at + r * wide..at + r * wide + n], b[from + r * step..from + r * step + n])
+        for i in 0..n { let d = x[i].to_i32() - y[i].to_i32(); sum += d * d }
+    }
+    sum
+}
+
+/// How much one bit is worth, in squared differences.
+pub fn dear(qp: u64) -> i32 { (0.85 * std.f64.pow(2.0, (qp.to_f64() - 12.0) / 3.0) + 0.5).to_i32() }
+
+// The transform of a difference, in rows.
+@overflow(wrap)
+priv fn turn(src: [u8], at: u64, wide: u64, g: [u8], from: u64, step: u64) -> [i32; 16] {
+    let t: [i32; 16] = [0; 16]
+    for r in 0u64..4 {
+        let (i, j) = (at + r * wide, from + r * step)
+        let a = src[i].to_i32() - g[j].to_i32()
+        let b = src[i + 1].to_i32() - g[j + 1].to_i32()
+        let c = src[i + 2].to_i32() - g[j + 2].to_i32()
+        let d = src[i + 3].to_i32() - g[j + 3].to_i32()
+        let (p, q, m, n) = (a + d, b + c, b - c, a - d)
+        t[r * 4] = p + q; t[r * 4 + 1] = 2 * n + m; t[r * 4 + 2] = p - q; t[r * 4 + 3] = n - 2 * m
+    }
+    for c in 0u64..4 {
+        let (p, q, m, n) = (t[c] + t[c + 12], t[c + 4] + t[c + 8], t[c + 4] - t[c + 8], t[c] - t[c + 12])
+        t[c] = p + q; t[c + 4] = 2 * n + m; t[c + 8] = p - q; t[c + 12] = n - 2 * m
+    }
+    t
+}
+
+// Adds the turned-back `t` to a guess, into `out`.
+@overflow(wrap)
+priv fn back(t: [i32; 16], g: [u8], from: u64, step: u64, mut out: [u8], at: u64, wide: u64) {
+    let v: [i32; 16] = t
+    for r in 0u64..4 {
+        let i = r * 4
+        let (p, q) = (v[i] + v[i + 2], v[i] - v[i + 2])
+        let (m, n) = ((v[i + 1] >> 1) - v[i + 3], v[i + 1] + (v[i + 3] >> 1))
+        v[i] = p + n; v[i + 1] = q + m; v[i + 2] = q - m; v[i + 3] = p - n
+    }
+    for c in 0u64..4 {
+        let (p, q) = (v[c] + v[c + 8], v[c] - v[c + 8])
+        let (m, n) = ((v[c + 4] >> 1) - v[c + 12], v[c + 4] + (v[c + 12] >> 1))
+        out[at + c] = byte(g[from + c].to_i32() + ((p + n + 32) >> 6))
+        out[at + wide + c] = byte(g[from + step + c].to_i32() + ((q + m + 32) >> 6))
+        out[at + 2 * wide + c] = byte(g[from + 2 * step + c].to_i32() + ((q - m + 32) >> 6))
+        out[at + 3 * wide + c] = byte(g[from + 3 * step + c].to_i32() + ((p - n + 32) >> 6))
+    }
+}
+
+priv fn same(g: [u8], from: u64, step: u64, mut out: [u8], at: u64, wide: u64) {
+    for r in 0u64..4 { for c in 0u64..4 { out[at + r * wide + c] = g[from + r * step + c] } }
+}
+
+// Divides a turned block, writes it in scan order to `coef`, multiplies it back
+// in place. `skip` leaves the first one alone. Says if anything is left.
+@overflow(wrap)
+priv fn divide(mut t: [i32; 16], qp: u64, inside: bool, skip: bool, mut coef: [i32], at: u64) -> bool {
+    let (k, e) = (qp % 6, (qp / 6).to_i32())
+    let shift = 15 + e
+    let round = (1i32 << shift) / (if inside { 3 } else { 6 })
+    let any = false
+    for i in (if skip { 1u64 } else { 0u64 })..16 {
+        let p = ZIGZAG[i].to_u64()
+        let kind = KIND[p].to_u64()
+        let v = t[p]
+        let n = (size(v) * DOWN[k][kind] + round) >> shift
+        let z = if v < 0 { -n } else { n }
+        coef[at + i] = z
+        t[p] = (z * UP[k][kind]) << e
+        if n != 0 { any = true }
+    }
+    if skip { coef[at] = 0 }
+    any
+}
+
+priv fn clear(mut c: [i32], at: u64, n: u64) { for i in at..at + n { c[i] = 0 } }
+
+// What a block of coefficients is worth: little when they are few, small and
+// at the start, 9 or more when one is over 1.
+@overflow(wrap)
+priv fn worth(c: [i32], at: u64, n: u64) -> u32 {
+    let (sum, run): (u32, u64) = (0, 16)
+    for i in 0..n {
+        let v = size(c[at + i])
+        if v == 0 { run += 1; continue }
+        if v > 1 { return 9 }
+        // The zeros before this one.
+        let zeros = if run >= 16 { run - 16 } else { run }
+        sum += [3u32, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][std.num.min(zeros, 15)]
+        run = 0
+    }
+    sum
+}
+
+// Makes and keeps the coefficients of both colours from `guess2`, and the
+// finished colours. Returns 0, 1 (the DC only) or 2.
+@overflow(wrap)
+pub fn Band.tints(mut b: Band, src: Picture, x: u64, y: u64, qp: u64, inside: bool) -> u32 {
+    let w = b.w * 16
+    let at = (b.top + y) * 8 * w + x * 8
+    let to = y * 8 * w + x * 8
+    let (k, e) = (qp % 6, (qp / 6).to_i32())
+    let shift = 16 + e
+    let round = 2 * ((1i32 << (shift - 1)) / (if inside { 3 } else { 6 }))
+    let (some, more) = (false, false)
+    for c in 0u64..2 {
+        let blocks: [[i32; 16]; 4] = [[0; 16]; 4]
+        for i in 0u64..4 {
+            let (cx, cy) = ((i & 1) * 4, (i >> 1) * 4)
+            blocks[i] = turn(src.colour, at + c * (w / 2) + cy * w + cx, w, b.guess2, c * 64 + cy * 8 + cx, 8)
+        }
+        let (p, q, m, n) = (blocks[0][0], blocks[1][0], blocks[2][0], blocks[3][0])
+        let d: [i32; 4] = [p + q + m + n, p - q + m - n, p + q - m - n, p - q - m + n]
+        for i in 0u64..4 {
+            let v = (size(d[i]) * DOWN[k][0] + round) >> shift
+            if v != 0 { some = true }
+            d[i] = if d[i] < 0 { -v } else { v }
+            b.coef[DC2 + c * 4 + i] = d[i]
+        }
+        let f: [i32; 4] = [d[0] + d[1] + d[2] + d[3], d[0] - d[1] + d[2] - d[3], d[0] + d[1] - d[2] - d[3], d[0] - d[1] - d[2] + d[3]]
+        let sum: u32 = 0
+        for i in 0u64..4 {
+            let at = TINT + (c * 4 + i) * 16
+            if divide(mut blocks[i], qp, inside, true, mut b.coef, at) { sum += worth(b.coef, at + 1, 15) }
+        }
+        let keep = sum >= (if inside { 1 } else { 7 })
+        if keep { more = true }
+        for i in 0u64..4 {
+            if !keep { clear(mut b.coef, TINT + (c * 4 + i) * 16, 16); blocks[i] = [0; 16] }
+            blocks[i][0] = ((f[i] * 16 * UP[k][0]) << e) >> 5
+            let (cx, cy) = ((i & 1) * 4, (i >> 1) * 4)
+            back(blocks[i], b.guess2, c * 64 + cy * 8 + cx, 8, mut b.colour, to + c * (w / 2) + cy * w + cx, w)
+        }
+    }
+    if more { 2 } else if some { 1 } else { 0 }
+}
+
+pub fn Band.near(b: Band, counts: [u8], wide: u64, x: u64, y: u64, left: bool, top: bool) -> i32 {
+    let a = if left { counts[y * wide + x - 1].to_i32() } else { 0 }
+    let c = if top { counts[(y - 1) * wide + x].to_i32() } else { 0 }
+    if left && top { (a + c + 1) >> 1 } else { a + c }
+}
+
+// Writes the blocks of light that `pattern` keeps.
+pub fn Band.lights(mut b: Band, x: u64, y: u64, pattern: u32, whole: bool) {
+    let wide = b.w * 4
+    for k in 0u64..16 {
+        let (bx, by) = (x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+        let n: u8 = 0
+        if (pattern >> (k / 4).to_u32()) & 1 == 1 {
+            let near = b.near(b.count, wide, bx, by, bx > 0, by > 0)
+            n = if whole { b.bits.block(b.coef, k * 16 + 1, 15, near) } else { b.bits.block(b.coef, k * 16, 16, near) }
+        }
+        b.count[by * wide + bx] = n
+    }
+}
+
+// Writes the colours. `level` is what `tints` gave. Each colour has its own half
+// of a row, so the right one does not touch the left one.
+pub fn Band.paints(mut b: Band, x: u64, y: u64, level: u32) {
+    if level > 0 { for c in 0u64..2 { b.bits.block(b.coef, DC2 + c * 4, 4, COLOUR_DC) } }
+    let wide = b.w * 4
+    for c in 0u64..2 {
+        for i in 0u64..4 {
+            let (bx, by) = (x * 2 + (i & 1), y * 2 + (i >> 1))
+            let at = c * b.w * 2
+            let n: u8 = 0
+            if level == 2 {
+                let near = b.near(b.tint, wide, at + bx, by, bx > 0, by > 0)
+                n = b.bits.block(b.coef, TINT + (c * 4 + i) * 16 + 1, 15, near)
+            }
+            b.tint[by * wide + at + bx] = n
+        }
+    }
+}
+
+pub fn Band.mark(mut b: Band, x: u64, y: u64, past: u8, way: u8) {
+    let wide = b.w * 4
+    for r in 0u64..4 { for c in 0u64..4 {
+        let at = (y * 4 + r) * wide + x * 4 + c
+        b.past[at] = past
+        b.way[at] = way
+        if past == 0 { b.dx[at] = 0; b.dy[at] = 0 }
+    } }
+}
+
+// The flat guesses of a square of `n` points from the finished picture: 0 is
+// from above, 1 from the left, 2 their mean, 3 a slope. False without the
+// neighbours it needs.
+@overflow(wrap)
+priv fn flat(pic: [u8], at: u64, wide: u64, n: u64, way: u64, left: bool, top: bool, mut out: [u8], to: u64) -> bool {
+    match way {
+        0 => {
+            if !top { return false }
+            for r in 0..n { for c in 0..n { out[to + r * n + c] = pic[at - wide + c] } }
+        },
+        1 => {
+            if !left { return false }
+            for r in 0..n { let v = pic[at + r * wide - 1]; for c in 0..n { out[to + r * n + c] = v } }
+        },
+        2 => {
+            let sum: u32 = 0
+            if top { for c in 0..n { sum += pic[at - wide + c].to_u32() } }
+            if left { for r in 0..n { sum += pic[at + r * wide - 1].to_u32() } }
+            let m = n.to_u32()
+            let v = if top && left { (sum + m) / (2 * m) } else if top || left { (sum + m / 2) / m } else { 128 }
+            for i in 0..n * n { out[to + i] = v.to_u8() }
+        },
+        _ => {
+            if !top || !left { return false }
+            let half = n / 2
+            let (across, down): (i32, i32) = (0, 0)
+            for i in 1..half + 1 {
+                let k = i.to_i32()
+                across += k * (pic[at - wide + half - 1 + i].to_i32() - pic[at - wide + half - 1 - i].to_i32())
+                down += k * (pic[at + (half - 1 + i) * wide - 1].to_i32() - pic[at + (half - 1) * wide - 1 - i * wide].to_i32())
+            }
+            let (gx, gy) = if n == 16 { ((5 * across + 32) >> 6, (5 * down + 32) >> 6) } else { ((34 * across + 32) >> 6, (34 * down + 32) >> 6) }
+            let base = 16 * (pic[at - wide + n - 1].to_i32() + pic[at + (n - 1) * wide - 1].to_i32()) + 16
+            let mid = (half - 1).to_i32()
+            for r in 0..n { for c in 0..n {
+                out[to + r * n + c] = byte((base + gx * (c.to_i32() - mid) + gy * (r.to_i32() - mid)) >> 5)
+            } }
+        },
+    }
+    true
+}
+
+// The points around a block of 4: 0..4 the left ones from the bottom, 4 the
+// corner, 5..13 those above and above to the right.
+@overflow(wrap)
+priv fn around(pic: [u8], at: u64, wide: u64, left: bool, top: bool, right: bool) -> [i32; 13] {
+    let e: [i32; 13] = [128; 13]
+    if left { for r in 0u64..4 { e[3 - r] = pic[at + r * wide - 1].to_i32() } }
+    if left && top { e[4] = pic[at - wide - 1].to_i32() }
+    if top {
+        for c in 0u64..4 { e[5 + c] = pic[at - wide + c].to_i32() }
+        for c in 4u64..8 { e[5 + c] = if right { pic[at - wide + c].to_i32() } else { e[8] } }
+    }
+    e
+}
+
+// One of the nine guesses of a block of 4.
+@overflow(wrap)
+priv fn small(e: [i32; 13], way: u64, left: bool, top: bool) -> [u8; 16] {
+    let o: [u8; 16] = [0; 16]
+    match way {
+        0 => { for i in 0u64..16 { o[i] = e[5 + (i & 3)].to_u8() } },
+        1 => { for i in 0u64..16 { o[i] = e[3 - (i >> 2)].to_u8() } },
+        2 => {
+            let a = e[0] + e[1] + e[2] + e[3]
+            let t = e[5] + e[6] + e[7] + e[8]
+            let v = if left && top { (a + t + 4) >> 3 } else if left { (a + 2) >> 2 } else if top { (t + 2) >> 2 } else { 128 }
+            for i in 0u64..16 { o[i] = v.to_u8() }
+        },
+        3 => { // down to the left
+            for i in 0u64..16 {
+                let k = 5 + (i & 3) + (i >> 2)
+                o[i] = (if i == 15 { (e[11] + 3 * e[12] + 2) >> 2 } else { (e[k] + 2 * e[k + 1] + e[k + 2] + 2) >> 2 }).to_u8()
+            }
+        },
+        4 => { // down to the right
+            for i in 0u64..16 { let k = 4 + (i & 3) - (i >> 2); o[i] = ((e[k - 1] + 2 * e[k] + e[k + 1] + 2) >> 2).to_u8() }
+        },
+        5 => { // more down than right
+            for i in 0u64..16 {
+                let (x, y) = ((i & 3).to_i32(), (i >> 2).to_i32())
+                let z = 2 * x - y
+                let k = (4 + x - (y >> 1)).to_u64()
+                o[i] = (if z >= 0 && z & 1 == 0 { (e[k] + e[k + 1] + 1) >> 1 }
+                    else if z >= 0 { (e[k - 1] + 2 * e[k] + e[k + 1] + 2) >> 2 }
+                    else if z == -1 { (e[3] + 2 * e[4] + e[5] + 2) >> 2 }
+                    else { let m = (4 - y).to_u64(); (e[m] + 2 * e[m + 1] + e[m + 2] + 2) >> 2 }).to_u8()
+            }
+        },
+        6 => { // more right than down
+            for i in 0u64..16 {
+                let (x, y) = ((i & 3).to_i32(), (i >> 2).to_i32())
+                let z = 2 * y - x
+                let k = (4 - y + (x >> 1)).to_u64()
+                o[i] = (if z >= 0 && z & 1 == 0 { (e[k - 1] + e[k] + 1) >> 1 }
+                    else if z >= 0 { (e[k - 1] + 2 * e[k] + e[k + 1] + 2) >> 2 }
+                    else if z == -1 { (e[3] + 2 * e[4] + e[5] + 2) >> 2 }
+                    else { let m = (4 + x).to_u64(); (e[m] + 2 * e[m - 1] + e[m - 2] + 2) >> 2 }).to_u8()
+            }
+        },
+        7 => { // more down than left
+            for i in 0u64..16 {
+                let y = i >> 2
+                let k = 5 + (i & 3) + (y >> 1)
+                o[i] = (if y & 1 == 0 { (e[k] + e[k + 1] + 1) >> 1 } else { (e[k] + 2 * e[k + 1] + e[k + 2] + 2) >> 2 }).to_u8()
+            }
+        },
+        _ => { // up to the right
+            for i in 0u64..16 {
+                let (x, y) = (i & 3, i >> 2)
+                let z = x + 2 * y
+                o[i] = (if z > 5 { e[0] }
+                    else if z == 5 { (e[1] + 3 * e[0] + 2) >> 2 }
+                    else {
+                        let k = 3 - y - (x >> 1)
+                        if z & 1 == 0 { (e[k] + e[k - 1] + 1) >> 1 } else { (e[k] + 2 * e[k - 1] + e[k - 2] + 2) >> 2 }
+                    }).to_u8()
+            }
+        },
+    }
+    o
+}
+
+// What a guess of a block of 4 needs: 1 the left, 2 above, 3 both and the corner.
+priv const NEEDS: [u8; 9] = [2, 1, 0, 2, 3, 3, 3, 2, 1]
+
+// The way the two neighbours let expect, 2 when one is missing.
+pub fn Band.expected(b: Band, bx: u64, by: u64) -> u8 {
+    if bx == 0 || by == 0 { return 2 }
+    let wide = b.w * 4
+    std.num.min(b.way[by * wide + bx - 1], b.way[(by - 1) * wide + bx])
+}
+
+// Guesses each block of 4 from the finished ones, and finishes it at once.
+// Returns what it costs, or stops over `limit`.
+@overflow(wrap)
+pub fn Band.small16(mut b: Band, src: Picture, x: u64, y: u64, qp: u64, weight: i32, limit: i32, mut ways: [u8; 16], mut pattern: u32) -> i32 {
+    let w = b.w * 16
+    let wide = b.w * 4
+    let cost = 24 * weight / 4
+    for k in 0u64..16 {
+        let (bx, by) = (x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+        let (left, top) = (bx > 0, by > 0)
+        let right = top && (match k {
+            3 | 7 | 11 | 13 | 15 => false,
+            5 => y > 0 && x + 1 < b.w,
+            _ => true,
+        })
+        let at = by * 4 * w + bx * 4
+        let from = (b.top * 16 + by * 4) * w + bx * 4
+        let e = around(b.light, at, w, left, top, right)
+        let hope = b.expected(bx, by).to_u64()
+        let (least, pick): (i32, u64) = (std.i32.MAX, 2)
+        let guess: [u8; 16] = [0; 16]
+        for way in 0u64..9 {
+            let need = NEEDS[way]
+            if (need & 1 == 1 && !left) || (need & 2 == 2 && !top) { continue }
+            let g = small(e, way, left, top)
+            let c = rough(src.light, from, w, g, 0, 4) + (if way == hope { weight / 4 } else { weight })
+            if c < least { least = c; pick = way; guess = g }
+        }
+        cost += least
+        if cost >= limit { return cost }
+        ways[k] = pick.to_u8()
+        b.way[by * wide + bx] = pick.to_u8()
+        let t = turn(src.light, from, w, guess, 0, 4)
+        if divide(mut t, qp, true, false, mut b.coef, k * 16) {
+            pattern = pattern | (1u32 << (k / 4).to_u32())
+            back(t, guess, 0, 4, mut b.light, at, w)
+        } else { same(guess, 0, 4, mut b.light, at, w) }
+    }
+    cost
+}
+
+// The best of the four guesses of the whole block, in `best`.
+pub fn Band.flat16(mut b: Band, src: Picture, x: u64, y: u64, weight: i32, limit: i32) -> (i32, u64) {
+    let w = b.w * 16
+    let at = y * 16 * w + x * 16
+    let from = (b.top + y) * 16 * w + x * 16
+    let (least, pick): (i32, u64) = (std.i32.MAX, 2)
+    for way in 0u64..4 {
+        if !flat(b.light, at, w, 16, way, x > 0, y > 0, mut b.guess, 0) { continue }
+        let c = rough16(src.light, from, w, b.guess, std.num.min(limit, least)) + 4 * weight
+        if c < least {
+            least = c; pick = way
+            for i in 0u64..256 { b.best[i] = b.guess[i] }
+        }
+    }
+    (least, pick)
+}
+
+// The colours of a block made from this picture alone. Returns the way and the level.
+pub fn Band.fresh2(mut b: Band, src: Picture, x: u64, y: u64, qp: u64) -> (u32, u32) {
+    let w = b.w * 16
+    let at = y * 8 * w + x * 8
+    let from = (b.top + y) * 8 * w + x * 8
+    let (least, pick): (i32, u64) = (std.i32.MAX, 2)
+    for way in 0u64..4 {
+        if way == 2 { b.mean2(at, x > 0, y > 0) }
+        else if !flat(b.colour, at, w, 8, way, x > 0, y > 0, mut b.guess2, 0) || !flat(b.colour, at + w / 2, w, 8, way, x > 0, y > 0, mut b.guess2, 64) { continue }
+        let c: i32 = 0
+        for k in 0u64..8 {
+            let (cx, cy, o) = ((k & 1) * 4, ((k >> 1) & 1) * 4, k / 4)
+            c += rough(src.colour, from + o * (w / 2) + cy * w + cx, w, b.guess2, o * 64 + cy * 8 + cx, 8)
+        }
+        if c < least { least = c; pick = way; for i in 0u64..128 { b.best[i] = b.guess2[i] } }
+    }
+    for i in 0u64..128 { b.guess2[i] = b.best[i] }
+    let level = b.tints(src, x, y, qp, true)
+    // The norm has another order here: mean, left, above, slope.
+    ((match pick { 2 => 0u32, 1 => 1, 0 => 2, _ => 3 }), level)
+}
+
+// The mean of colours, one for each block of 4.
+@overflow(wrap)
+pub fn Band.mean2(mut b: Band, at: u64, left: bool, top: bool) {
+    let w = b.w * 16
+    for o in 0u64..2 { for k in 0u64..4 {
+        let (cx, cy) = ((k & 1) * 4, (k >> 1) * 4)
+        let from = at + o * (w / 2)
+        let (s, t): (u32, u32) = (0, 0)
+        if top { for i in 0u64..4 { t += b.colour[from - w + cx + i].to_u32() } }
+        if left { for i in 0u64..4 { s += b.colour[from + (cy + i) * w - 1].to_u32() } }
+        // The two blocks off the diagonal look at their own side first.
+        let v = if top && left && (k == 0 || k == 3) { (s + t + 4) >> 3 }
+            else if top && (k != 2 || !left) { (t + 2) >> 2 }
+            else if left { (s + 2) >> 2 }
+            else { 128u32 }
+        for r in 0u64..4 { for c in 0u64..4 { b.guess2[o * 64 + (cy + r) * 8 + cx + c] = v.to_u8() } }
+    } }
+}
+
+// A block from this picture alone: whole, or in blocks of 4.
+@overflow(wrap)
+pub fn Band.inner(mut b: Band, src: Picture, l: Look, x: u64, y: u64) {
+    let weight = heavy(l.qp)
+    b.mark(x, y, 0, 2)
+    b.fresh += 1
+    let (whole, way) = b.flat16(src, x, y, weight, std.i32.MAX)
+    let ways: [u8; 16] = [2; 16]
+    let pattern: u32 = 0
+    // Blocks of 4 use `guess` for nothing: `best` stays for the whole one.
+    let fine = b.small16(src, x, y, l.qp, weight, whole, mut ways, mut pattern)
+    if fine < whole {
+        b.head(l, 0)
+        // Each way is told against the one its neighbours let expect.
+        for k in 0u64..16 {
+            let hope = b.expected(x * 4 + COL[k].to_u64(), y * 4 + ROW[k].to_u64())
+            let w = ways[k]
+            if w == hope { b.bits.put(1, 1) } else { b.bits.put((if w < hope { w } else { w - 1 }).to_u32(), 4) }
+        }
+        let (tint, level) = b.fresh2(src, x, y, colour_qp(l.qp))
+        b.bits.ue(tint)
+        let all = pattern + level * 16
+        b.bits.ue(PATTERN[0][all.to_u64()].to_u32())
+        if all > 0 { b.bits.se(0) }
+        b.lights(x, y, pattern, false)
+        b.paints(x, y, level)
+        return
+    }
+    b.mark(x, y, 0, 2)
+    let any = b.whole16(src, x, y, l.qp)
+    let (tint, level) = b.fresh2(src, x, y, colour_qp(l.qp))
+    b.head(l, 1 + way.to_u32() + 4 * level + (if any { 12u32 } else { 0u32 }))
+    b.bits.ue(tint)
+    b.bits.se(0)
+    let near = b.near(b.count, b.w * 4, x * 4, y * 4, x > 0, y > 0)
+    b.bits.block(b.coef, DC, 16, near)
+    b.lights(x, y, if any { 15u32 } else { 0u32 }, true)
+    b.paints(x, y, level)
+}
+
+// The type of a block made from this picture, after the skipped ones.
+pub fn Band.head(mut b: Band, l: Look, kind: u32) {
+    if l.first { b.bits.ue(kind); return }
+    let n = b.skipped
+    b.bits.ue(n)
+    b.skipped = 0
+    b.bits.ue(kind + 5)
+}
+
+// The coefficients of a whole block guessed in `best`: their DC go together.
+@overflow(wrap)
+pub fn Band.whole16(mut b: Band, src: Picture, x: u64, y: u64, qp: u64) -> bool {
+    let w = b.w * 16
+    let at = y * 16 * w + x * 16
+    let from = (b.top + y) * 16 * w + x * 16
+    let (k6, e) = (qp % 6, (qp / 6).to_i32())
+    let blocks: [[i32; 16]; 16] = [[0; 16]; 16]
+    let d: [i32; 16] = [0; 16]
+    let any = false
+    for k in 0u64..16 {
+        let (cx, cy) = (COL[k].to_u64() * 4, ROW[k].to_u64() * 4)
+        blocks[k] = turn(src.light, from + cy * w + cx, w, b.best, cy * 16 + cx, 16)
+        d[cy + cx / 4] = blocks[k][0]
+        if divide(mut blocks[k], qp, true, true, mut b.coef, k * 16) { any = true }
+    }
+    hadamard(mut d)
+    let shift = 16 + e
+    let round = 2 * ((1i32 << (shift - 1)) / 3)
+    for i in 0u64..16 {
+        let p = ZIGZAG[i].to_u64()
+        let v = (d[p] + 1) >> 1
+        let n = (size(v) * DOWN[k6][0] + round) >> shift
+        b.coef[DC + i] = if v < 0 { -n } else { n }
+    }
+    for i in 0u64..16 { d[ZIGZAG[i].to_u64()] = b.coef[DC + i] }
+    hadamard(mut d)
+    for k in 0u64..16 {
+        let (cx, cy) = (COL[k].to_u64() * 4, ROW[k].to_u64() * 4)
+        let v = d[cy + cx / 4] * UP[k6][0] * 16
+        blocks[k][0] = if e >= 6 { v << (e - 6) } else { (v + (1i32 << (5 - e))) >> (6 - e) }
+        back(blocks[k], b.best, cy * 16 + cx, 16, mut b.light, at + cy * w + cx, w)
+    }
+    any
+}
+
+@overflow(wrap)
+priv fn hadamard(mut d: [i32; 16]) {
+    for r in 0u64..4 {
+        let i = r * 4
+        let (p, q, m, n) = (d[i] + d[i + 1], d[i] - d[i + 1], d[i + 2] + d[i + 3], d[i + 2] - d[i + 3])
+        d[i] = p + m; d[i + 1] = p - m; d[i + 2] = q - n; d[i + 3] = q + n
+    }
+    for i in 0u64..4 {
+        let (p, q, m, n) = (d[i] + d[i + 4], d[i] - d[i + 4], d[i + 8] + d[i + 12], d[i + 8] - d[i + 12])
+        d[i] = p + m; d[i + 4] = p - m; d[i + 8] = q - n; d[i + 12] = q + n
+    }
+}
+
+// How much one bit is worth, in units of difference.
+priv fn heavy(qp: u64) -> i32 { [4i32, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25, 28, 32, 36, 40, 45, 51, 57, 64, 72, 81, 91, 102, 114, 128][std.num.min(std.num.max(qp, 12) - 12, 31)] }

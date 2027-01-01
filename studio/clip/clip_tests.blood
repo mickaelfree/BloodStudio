@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The real program, from pictures to a file. ffmpeg is a witness: its tests say
+// that they did nothing when it is not there.
+namespace clip
+
+// A scene that moves, with one white picture at the middle of each second.
+@overflow(wrap)
+priv fn scene(w: u64, h: u64, i: u64, fps: u64, mut out: Vec<u8>) {
+    out.clear()
+    let white = i % fps == fps / 2
+    for y in 0..h { for x in 0..w {
+        let (px, py) = (x + i * 3, y + i)
+        let box = x > i * 2 % w && x < i * 2 % w + 40 && y > h / 3 && y < h / 3 + 30
+        let check = ((px / 24 + py / 24) % 2) * 50
+        if white { out.push(255); out.push(255); out.push(255) }
+        else if box { out.push(230); out.push(40); out.push(60) }
+        else { out.push((60 + check + px % 64).to_u8()); out.push((90 + check).to_u8()); out.push((120 + py % 100).to_u8()) }
+    } }
+}
+
+// A quiet tone, with a click exactly when the picture is white.
+priv fn clicks(seconds: u64) -> audio.Buffer {
+    let out = Vec.with_capacity<f32>(seconds * 96000)
+    for i in 0..seconds * 48000 {
+        let t = i % 48000
+        let tone = 0.1 * std.f64.sin(i.to_f64() * 0.0576)
+        let hit = if t >= 24000 && t < 26400 { (if (i / 7) % 2 == 0 { 0.8 } else { -0.8 }) * std.f64.exp((24000.0 - t.to_f64()) / 400.0) } else { 0.0 }
+        out.push((tone + hit).to_f32())
+        out.push((tone * 0.5 + hit).to_f32())
+    }
+    audio.Buffer { sample_rate: 48000, samples: out }
+}
+
+priv fn quality(a: [u8], b: [u8]) -> f64 {
+    let sum: u64 = 0
+    for i in 0u64..a.len() { let d = a[i].to_i32() - b[i].to_i32(); sum += (d * d).to_u64() }
+    10.0 * std.f64.ln(65025.0 * a.len().to_f64() / std.num.max(sum, 1).to_f64()) / std.f64.ln(10.0)
+}
+
+test "pictures stay close to what was given, and take little room" {
+    provide { std.tasks.PoolTasks } {
+        let shape = Shape { w: 320, h: 180 }
+        let c = Coder.new(shape, Format { w: 320, h: 180, rate: 24, qp: 24 })
+        let (rgb, sample) = (Vec.new<u8>(), Vec.new<u8>())
+        let size: u64 = 0
+        for i in 0u64..12 {
+            scene(320, 180, i, 24, mut rgb)
+            assert c.add(rgb, mut sample) == (i == 0)
+            size += sample.len()
+            assert quality(c.now.light, c.done.light) > 38.0
+            assert quality(c.now.colour, c.done.colour) > 38.0
+        }
+        // Without loss these pictures take 2 MB.
+        assert size < 60000
+        // A picture that does not move costs almost nothing.
+        for _ in 0u64..3 { c.add(rgb, mut sample) }
+        assert sample.len() < 400
+    }
+}
+
+test "a film read back has the colours that were given" {
+    provide { std.tasks.PoolTasks } {
+        let (w, h): (u64, u64) = (322, 180)
+        for (step, flip) in [(3u64, false), (4, true)] {
+            let shape = Shape { w, h, step, flip }
+            let f = Format { w, h, rate: 24, qp: 20 }
+            let (writer, reader) = (Coder.new(shape, f), Coder.new(shape, f))
+            let (sample, got) = (Vec.new<u8>(), Vec.filled<u8>(shape.size(), 0))
+            for i in 0u64..6 {
+                // Soft colours: half of the colour points are never kept.
+                let rgb = Vec.new<u8>()
+                for y in 0..h { for x in 0..w {
+                    rgb.push(((x + i * 2) * 200 / w + 20).to_u8()); rgb.push((y + 40).to_u8()); rgb.push((220 - y).to_u8())
+                    if step == 4 { rgb.push(255) }
+                } }
+                let first = writer.add(rgb, mut sample)
+                assert reader.show(sample, first)
+                reader.rgb(shape, mut got)
+                assert quality(rgb, got) > 42.0
+            }
+        }
+    }
+}
+
+priv struct Done { code: i32, out: str, err: str }
+
+// Runs the program of build/ with `count` pictures on its input.
+priv fn clip(words: Vec<str>, w: u64, h: u64, count: u64, fps: u64, more: u64) -> Done needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(words)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+    let rgb = Vec.new<u8>()
+    // A program that refuses its settings stops before the last picture.
+    let fed = try {
+        for i in 0..count { scene(w, h, i, fps, mut rgb); child.write_all(rgb)? }
+        if more > 0 { child.write_all(Vec.filled<u8>(more, 7))? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    let done = std.sys.IoChild.close(move child)?
+    Done { code: match done.status { .Code { code } if fed || code != 0 => code.to_i32(), _ => 255 }, out: "${done.stdout}", err: "${done.stderr}" }
+}
+
+@derive(Copy)
+priv enum Proof { Same, Mistakes, Witness }
+
+// Runs one proof in a new folder, always taken away. Empty, or why it fails.
+priv fn tried(what: Proof) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let tool = "${proof.build_dir()}/bloodstudio-clip"
+    if !std.sys.Fs.exists(tool)? { return "$tool manque : bash tools/build-tools.sh clip" }
+    let dir = std.r#test.TempDir.with_prefix("clip")?
+    let at = dir.path().clone()
+    let why = try {
+        match what { .Same => identical(tool, at)?, .Mistakes => mistakes(tool, at)?, .Witness => witness(tool, at)? }
+        ""
+    } catch {
+        proof.Stop { why } => why,
+        std.sys.IoError { path, kind } => "$path : $kind",
+        std.Malformed { .. } => "ce n'est pas du texte",
+        audio.Error { detail } => "$detail",
+    }
+    dir.close()?
+    why
+}
+
+priv fn quiet(words: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    cmd
+}
+
+priv fn box_at(d: [u8], name: str) -> u64 { std.bytes.find(d, 0, d.len(), name) }
+
+priv fn identical(tool: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { proof.Stop, std.sys.IoError, audio.Error } {
+    std.sys.Fs.write("$at/a.wav", audio.encode_wav_i16(clicks(2))?)?
+    let common: Vec<str> = ["--size", "322x180", "--fps", "24", "--sound", "$at/a.wav@0.25*-3"]
+    let one: Vec<str> = [tool.clone()]
+    let two: Vec<str> = ["env", "-i", "PATH=/nowhere", "BLOOD_THREADS=1", std.sys.Fs.resolve(tool)?]
+    for w in common { one.push(w.clone()); two.push(w.clone()) }
+    for w in ["--seen", "$at/seen.yuv", "--out", "$at/one.mp4"] { one.push(w.clone()) }
+    for w in ["--out", "$at/two.mp4"] { two.push(w.clone()) }
+    let a = clip(one, 322, 180, 40, 24, 0)?
+    let b = clip(two, 322, 180, 40, 24, 0)?
+    proof.must(a.code == 0 && b.code == 0, "${a.err}${b.err}")?
+    proof.must(a.out.contains("\"pictures\":40"), a.out)?
+    let (x, y) = (std.sys.Fs.read("$at/one.mp4")?, std.sys.Fs.read("$at/two.mp4")?)
+    proof.must(std.bytes.cmp(x, y) is .Equal, "deux films différents")?
+    // Read back: what the writer saw, and no picture of a broken film is taken for a good one.
+    let planes = std.sys.run_bytes(quiet([tool.clone(), "--read", "$at/one.mp4", "--planes"]), 100000000)?
+    proof.must(std.bytes.cmp(planes.stdout, std.sys.Fs.read("$at/seen.yuv")?) is .Equal, "la relecture ne rend pas les images écrites")?
+    std.sys.Fs.write("$at/two.mp4", x.view_of()[0..x.len() / 2].to_vec())?
+    proof.must(proof.run([tool.clone(), "--read", "$at/two.mp4"], 20).code == 2, "un film coupé est accepté")?
+    // It can begin before it is whole, and holds no date.
+    proof.must(box_at(x, "moov") < box_at(x, "mdat") && box_at(x, "avc1") < x.len() && box_at(x, "mp4a") < x.len(), "boîtes")?
+    for name in ["mvhd", "tkhd", "mdhd"] {
+        let p = box_at(x, name)
+        proof.must(std.bytes.load_u32_be(x, p + 8) == 0 && std.bytes.load_u32_be(x, p + 12) == 0, "$name porte une date")?
+    }
+    // Nothing of ours stays beside the film.
+    proof.must(std.sys.Fs.list(at)?.len() == 4, "des fichiers restent")?
+}
+
+test "the same bytes with one thread and no other program to call" {
+    provide { std.sys.Host } {
+        assert tried(.Same)? == ""
+    }
+}
+
+priv fn mistakes(tool: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { proof.Stop, std.sys.IoError, std.Malformed } {
+    std.sys.write_text("$at/old.mp4", "garder")?
+    // The input stops in the middle of a picture.
+    let cut = clip([tool.clone(), "--size", "64x64", "--fps", "24", "--out", "$at/old.mp4"], 64, 64, 2, 24, 100)?
+    proof.must(cut.code == 2 && cut.err.contains("image 3"), cut.err)?
+    let none = clip([tool.clone(), "--size", "64x64", "--fps", "24", "--out", "$at/old.mp4"], 64, 64, 0, 24, 0)?
+    proof.must(none.code == 2 && none.err.contains("aucune image"), none.err)?
+    proof.must(std.sys.Fs.read_text("$at/old.mp4")? == "garder" && std.sys.Fs.list(at)?.len() == 1, "l'ancien film est touché")?
+    for bad in [["--size", "63x64"], ["--fps", "0"], ["--quality", "9"], ["--sound", "$at/rien.wav"], ["--wrong", "1"]] {
+        let words: Vec<str> = [tool.clone(), "--size", "64x64", "--fps", "24", "--out", "$at/new.mp4"]
+        for w in bad { words.push(w.clone()) }
+        let r = clip(words, 64, 64, 0, 24, 0)?
+        proof.must(r.code == 2 && !r.err.is_empty() && !std.sys.Fs.exists("$at/new.mp4")?, "${bad[0]} ${bad[1]} accepté")?
+    }
+}
+
+test "a mistake is explained and leaves no film" {
+    provide { std.sys.Host } {
+        assert tried(.Mistakes)? == ""
+    }
+}
+
+priv fn witness(tool: str, at: str) needs { std.sys.Fs, std.sys.Process } fails { proof.Stop, std.sys.IoError, audio.Error } {
+    std.sys.Fs.write("$at/a.wav", audio.encode_wav_i16(clicks(3))?)?
+    let (w, h): (u64, u64) = (322, 180)
+    let made = clip([tool.clone(), "--size", "${w}x$h", "--fps", "24", "--sound", "$at/a.wav", "--out", "$at/a.mp4", "--seen", "$at/seen.yuv"], w, h, 72, 24, 0)?
+    proof.must(made.code == 0, made.err)?
+    let read = proof.run(["ffmpeg", "-nostdin", "-v", "warning", "-i", "$at/a.mp4", "-map", "0:v", "-f", "rawvideo", "$at/read.yuv", "-map", "0:a", "-f", "s16le", "$at/read.pcm"], 60)
+    proof.must(read.ok() && read.err.trim().is_empty(), "ffmpeg : ${read.err}")?
+    let (seen, got) = (std.sys.Fs.read("$at/seen.yuv")?, std.sys.Fs.read("$at/read.yuv")?)
+    proof.must(seen.len() == w * h * 3 / 2 * 72 && std.bytes.cmp(seen, got) is .Equal, "ffmpeg ne voit pas les images prévues")?
+    let pcm = std.sys.Fs.read("$at/read.pcm")?
+    for s in 0u64..3 {
+        // The white picture is number 12 of each second.
+        let size = w * h * 3 / 2
+        let sum: u64 = 0
+        for v in got.view_of()[(s * 24 + 12) * size..(s * 24 + 12) * size + w * h] { sum += v.to_u64() }
+        proof.must(sum / (w * h) >= 230, "l'image blanche $s manque")?
+        let i = s * 48000 + 20000
+        while i < s * 48000 + 30000 && std.bytes.load_u16_le(pcm, i * 4).to_i16().to_i32().abs() < 13000 { i += 1 }
+        let late = i.to_i64() - (s * 48000 + 24000).to_i64()
+        // Ten instants are 0.2 ms. One picture lasts 42 ms.
+        proof.must(late.abs() <= 10, "le clic $s est décalé de $late instants")?
+    }
+}
+
+test "witness: ffmpeg reads the same pictures, and the click falls on the white one" {
+    provide { std.sys.Host } {
+        if proof.run(["ffmpeg", "-version"], 20).code != 0 { std.sys.Stdio.eprintln("IGNORÉ : ffmpeg n'est pas là, rien n'est prouvé ici"); return }
+        assert tried(.Witness)? == ""
+    }
+}
