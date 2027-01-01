@@ -235,11 +235,65 @@ click.MouseClick:Connect(function(player)
 	top:Destroy()
 	print("spell over")
 end)
+-- A key: an explosion, and someone beside it.
+local boom = Instance.new("RemoteEvent")
+boom.Name, boom.Parent = "Boom", game:GetService("ReplicatedStorage")
+boom.OnServerEvent:Connect(function()
+	local dummy = Instance.new("Model")
+	local body, human = Instance.new("Part"), Instance.new("Humanoid")
+	body.Name, body.Size, body.Position, body.Anchored, body.Parent = "HumanoidRootPart", Vector3.new(2, 2, 1), Vector3.new(6, 9, -2), true, dummy
+	dummy.PrimaryPart, human.Parent, dummy.Parent = body, dummy, workspace
+	human.Died:Connect(function() print("dummy died") dummy:Destroy() end)
+	local e = Instance.new("Explosion")
+	local hit = {}
+	e.Hit:Connect(function(part) table.insert(hit, part.Name) end)
+	e.Position, e.BlastRadius, e.Parent = Vector3.new(0, 9, -2), 6, workspace
+	task.wait(0.1)
+	table.sort(hit)
+	print("hit " .. table.concat(hit, " "))
+	while e.Parent do task.wait() end
+	print("boom over")
+end)
+LUAU
+mkdir -p "$tmp/Spell/src/StarterPlayer/StarterPlayerScripts"
+cat >"$tmp/Spell/src/StarterPlayer/StarterPlayerScripts/Hover.client.luau" <<'LUAU'
+local screen = Instance.new("ScreenGui")
+local button = Instance.new("TextButton")
+button.Size, button.Position, button.Text, button.BackgroundColor3 = UDim2.fromOffset(200, 50), UDim2.fromOffset(20, 0), "Spell", Color3.fromRGB(200, 40, 60)
+button.Parent, screen.Parent = screen, game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+button.MouseEnter:Connect(function(x, y) print("enter", x, y) button.BackgroundColor3 = Color3.fromRGB(40, 200, 60) end)
+button.MouseLeave:Connect(function() print("leave") button.BackgroundColor3 = Color3.fromRGB(200, 40, 60) end)
+local boom = game:GetService("ReplicatedStorage"):WaitForChild("Boom")
+local input = game:GetService("UserInputService")
+input.InputBegan:Connect(function(key)
+	if key.KeyCode == Enum.KeyCode.X then print("mouse", input:GetMouseLocation()) boom:FireServer() end
+end)
 LUAU
 
 [[ -x "$build/BloodStudio" ]] || { echo "Run make native first" >&2; exit 2; }
 [[ -x "$build/bloodstudio-view" ]] || { echo "SKIP: no bloodstudio-view on this machine (OpenGL files are missing)"; exit 0; }
 [[ -x "$build/test-display" ]] || cc -std=c17 -O2 "$root/tests/wayland_test.c" -o "$build/test-display"
+STUDIO_PLAY_PROGRAM="$tmp/play.luau" "$build/studio" play "$tmp/Spell"
+{
+  printf 'screen\t1280\t720\njoin\tJoueur\t0\t5\t16\nstep\t0.05\nstep\t0.05\n'
+  printf 'mouse\tJoueur\t60\t80\nstep\t0.05\nmouse\tJoueur\t600\t300\nstep\t0.05\nmouse\tJoueur\nstep\t0.05\n'
+  printf 'key\tJoueur\tX\tdown\nstep\t0.05\n'
+  for _ in $(seq 30); do printf 'step\t0.1\n'; done
+} >"$tmp/orders"
+live "$tmp/orders" >"$tmp/a"
+live "$tmp/orders" >"$tmp/b"
+cmp "$tmp/a" "$tmp/b"
+if grep -P '^(fail|log\terror)' "$tmp/a" >&2; then exit 1; fi
+has 'enter 60 22$'
+has 'leave$'
+has 'mouse 600, 300$'
+has 'hit Altar HumanoidRootPart$'
+has 'dummy died$'
+has 'boom over$'
+has '^fx\t\d+\tPointLight\t\d+\tAnchored=true'
+[[ "$(grep -cP '^emit\t' "$tmp/a")" == 2 ]] || { echo "two bursts for an explosion" >&2; exit 1; }
+echo "Pointer and explosion lines passed"
+
 mkdir -p "$tmp/home"
 window() { # KIND GAME
   local bad=

@@ -236,10 +236,35 @@ static gboolean spell_step(gpointer data) {
         if (trail.count > 20 || beam.count > 20 || fx_hue(0, 120, 20, 0.2, 0.8) > calm + 100) break;
         if (!test_capture("spell-4-after.png")) break;
         g_print("effects: all of it destroyed\n");
-        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        require_test(!in_output("enter"), "the pointer is elsewhere");
+        bs_gui_point(60, 80);
         test_step = 6;
         break;
     case 6:
+        if (spot_of(bs_gui_layer(), 40, 200, 60).count < 1000 || !test_capture("spell-5-hover.png")) break;
+        bs_gui_point(live.w / 2.0, 80);
+        test_step = 7;
+        break;
+    case 7:
+        if (spot_of(bs_gui_layer(), 200, 40, 60).count < 1000) break;
+        require_test(in_output("leave"), "MouseLeave");
+        g_print("effects: a button under the pointer, and no more\n");
+        fx_press(GDK_KEY_x);
+        since = now;
+        test_step = 8;
+        break;
+    case 8:
+        if (fx_hue(2, 200, 50, 0.3, 0.7) < 1500 || now - since < 150000 || !test_capture("spell-6-explosion.png")) break;
+        require_test(in_output("dummy died"), "the explosion kills");
+        test_step = 9;
+        break;
+    case 9:
+        if (!in_output("boom over") || fx_hue(2, 200, 50, 0.3, 0.7) > 150) break;
+        g_print("effects: an explosion\n");
+        require_test(live_pressed(GDK_KEY_Escape, 0), "Escape");
+        test_step = 10;
+        break;
+    case 10:
         if (live_on || mode) break;
         g_print("Effects OK\n"); fflush(stdout);
         post(91, 0, 0, 0);
