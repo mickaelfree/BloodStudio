@@ -9,6 +9,7 @@ build/bloodstudio-ux DOSSIER --json                           le rapport court, 
 build/bloodstudio-ux DOSSIER --appareil encoche               un seul appareil : petit encoche tablette pc tele texte
 build/bloodstudio-ux DOSSIER --etats                          la partie dans six états ; --etat NOM pour un seul
 build/bloodstudio-ux DOSSIER --fix ECRAN [--write]            propose la correction d'un ScreenGui ; l'écrit avec --write
+build/bloodstudio-ux DOSSIER --touches [--json] [--kit NOM,NOM]   les touches et les boutons posés au même endroit, lus sans jouer
 bash tests/studio_ux.sh [DOSSIER]                             les épreuves ; images dans DOSSIER
 ```
 
@@ -19,10 +20,13 @@ Code de sortie 0 : le contrôle a eu lieu, même s'il a trouvé des défauts. `"
 | `probe.blood` | ajoute au programme de la partie le chemin, la classe et les réglages de chaque élément |
 | `play.blood` | la partie ouverte et le joueur qui essaie les boutons |
 | `pad.blood` | le parcours à la manette, du premier bouton au dernier |
+| `touches.blood` | qui écoute quelle touche, et quand ; les touches prises deux fois |
+| `places.blood` | les boutons de deux écrans au même endroit, et une place libre |
 | `measure.blood` `checks.blood` | texte, contraste, règles |
 | `source.blood` `fix.blood` | où un élément est écrit, et les corrections |
 | `seen.blood` | les écrans qui existent, ceux jamais vus et ce qui les ouvre |
 | `draw.blood` `report.blood` | images, texte, JSON, page |
+| `touches_tests.blood` | tous les kits ensemble, chaque correction essayée, aucune alerte sur les jeux de `tests/game` |
 | `visit_tests.blood` `ways_tests.blood` | le vrai programme sur les petits jeux de `tests/ux`, puis sur un jeu écrit dans l'essai |
 
 ## Tailles que les écrans doivent suivre
@@ -61,6 +65,24 @@ Sur la télé, chaque écran est parcouru depuis son bouton choisi, ou le plus e
 | `tous.premier` | rien n'est choisi à l'ouverture, à regarder |
 
 `NextSelection…`, `SelectionGroup` et `SelectionBehavior…` sont suivis. Roblox ne publie pas son choix exact entre deux voisins : le calcul d'ici en est proche, pas identique.
+
+## Les touches
+
+`--touches` lit les réglages et les scripts en un dixième de seconde, sans jouer. Chaque touche est suivie de son réglage à ce qu'elle fait : `InputBegan` de `UserInputService`, `BindAction`, `IsKeyDown`, `ProximityPrompt`, en Blood ou en Luau. Le rapport complet et `studio note` disent la même chose, sous le code `touches.F`.
+
+| Quand | Ce que cela veut dire |
+| --- | --- |
+| toujours | la touche agit pendant le jeu : deux « toujours » sur une touche sont un défaut moyen |
+| parfois | seulement fenêtre ouverte, dans un mode, pendant une manche : ne gêne personne |
+| près d'un objet | un `ProximityPrompt` : avec un « toujours », à regarder |
+
+- « Parfois » se lit dans la condition : une fenêtre `.Visible`, un attribut, un nom qui commence à `false` ou `()` et change ensuite, une action que le script défait avec `UnbindAction`. Un bouton (`.Activated`) compte comme visible.
+- Un partage voulu s'écrit dans les réglages de l'un des deux, avec le nom de l'autre, kit ou script : `Shared: Table { F: ["mouvements"] }`. Un troisième serait encore dit.
+- Un script qui lit les réglages d'un autre kit connaît ses touches : les deux ne sont pas accusés.
+- `player.GetAttribute("Key") || Settings.Key` : la touche de départ est contrôlée et dite « au choix du joueur ». Ce qu'il choisit ensuite n'est pas vu : le jeu doit refuser une touche prise.
+- La touche donnée n'est écoutée par personne dans ce jeu. I et O, la marche, le saut et A de la manette n'y sont jamais. En changer une peut en réveiller une autre : relancer.
+- Une touche connue seulement pendant la partie n'est pas devinée. `InputAction` et `InputBinding` de Roblox ne sont pas lus, ni les `ProximityPrompt` posés dans une carte.
+- Deux boutons de kits au même endroit : la place donnée est essayée sur les six appareils, sans ce que les scripts déplacent. La visite donne la sienne d'après ce que la partie a montré.
 
 ## Les états
 
