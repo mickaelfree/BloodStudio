@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The outlines of a TrueType font (.ttf). The shape of a word is what Sculta
+// 0.6.0 makes of it (MIT, wrong-nebula and its contributors): four points for
+// each curve, its middle at 0. Outlines that overlap are joined here.
+namespace scultab
+
+priv fn be(d: [u8], at: u64, n: u64) -> u64 fails { Wrong } {
+    if at > d.len || n > d.len - at { fail no("this font is cut short") }
+    let x = 0u64
+    for i in 0u64..n { x = (x << 8) | d[at + i].to_u64() }
+    x
+}
+// The same, below 0 too.
+priv fn signed(d: [u8], at: u64, n: u64) -> i64 fails { Wrong } { let (x, top) = (be(d, at, n)?.to_i64(), 1i64 << (8 * n - 1).to_i64()); if x >= top { x - 2 * top } else { x } }
+
+priv struct Font { data: Vec<u8>, at: Map<str,u64>, size: Map<str,u64>, em: f64, long: bool, count: u64, wides: u64 }
+
+priv fn font_of(data: Vec<u8>) -> Font fails { Wrong } {
+    if data.len() < 12 { fail no("this is not a font") }
+    if std.bytes.starts_with(data, b"OTTO") { fail no("this font draws with CFF curves (.otf): a TrueType one is needed (.ttf)") }
+    if !std.bytes.starts_with(data, b"\x00\x01\x00\x00") && !std.bytes.starts_with(data, b"true") { fail no("this is not a TrueType font (.ttf)") }
+    let f = Font { data: data.clone(), at: Map.new<str,u64>(), size: Map.new<str,u64>(), em: 0.0, long: false, count: 0, wides: 0 }
+    for i in 0u64..be(data, 4, 2)? {
+        let rec = 12 + 16 * i
+        let (from, long) = (be(data, rec + 8, 4)?, be(data, rec + 12, 4)?)
+        for name in ["head", "maxp", "hhea", "cmap", "loca", "glyf", "hmtx"] { if std.bytes.starts_with(data[rec..data.len()], std.bytes.of_str(name)) {
+            let _ = be(data, from + long, 0)?
+            f.at.insert(name.clone(), from)
+            f.size.insert(name.clone(), long)
+        } }
+    }
+    for name in ["head", "maxp", "hhea", "cmap", "loca", "glyf", "hmtx"] { if !f.at.contains(name) { fail no("this font has no table $name") } }
+    f.em = f.get("head", 18, 2)?.to_f64()
+    if f.em < 16.0 { fail no("this font is broken") }
+    f.long = f.get("head", 50, 2)? != 0
+    f.count = f.get("maxp", 4, 2)?
+    f.wides = f.get("hhea", 34, 2)?
+    if f.wides == 0 { fail no("this font is broken") }
+    f
+}
+priv fn Font.get(f: Font, table: str, at: u64, n: u64) -> u64 fails { Wrong } {
+    if at + n > (f.size.lookup(table) ?? 0) { fail no("this font is cut short") }
+    be(f.data, (f.at.lookup(table) ?? 0) + at, n)?
+}
+
+/// The number of a sign in the font. 0: it has none.
+priv fn Font.sign(f: Font, c: u64) -> u64 fails { Wrong } {
+    let (four, twelve): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0u64..f.get("cmap", 2, 2)? {
+        let (who, at) = (f.get("cmap", 4 + 8 * i, 2)?, f.get("cmap", 8 + 8 * i, 4)?)
+        if who != 0 && who != 3 { continue }
+        match f.get("cmap", at, 2)? { 12 => { twelve = .Some(at) }, 4 => { if four is .None { four = .Some(at) } }, _ => {} }
+    }
+    if twelve is .Some(at) {
+        for g in 0u64..f.get("cmap", at + 12, 4)? {
+            let from = f.get("cmap", at + 16 + 12 * g, 4)?
+            if c >= from && c <= f.get("cmap", at + 20 + 12 * g, 4)? { return (f.get("cmap", at + 24 + 12 * g, 4)? + c - from) % 65536 }
+        }
+    }
+    let .Some(at) = four else { return 0 }
+    if c > 65535 { return 0 }
+    let n = f.get("cmap", at + 6, 2)? / 2
+    for s in 0u64..n {
+        if c > f.get("cmap", at + 14 + 2 * s, 2)? { continue }
+        let from = f.get("cmap", at + 16 + 2 * (n + s), 2)?
+        if c < from { return 0 }
+        let (add, step) = (f.get("cmap", at + 16 + 2 * (2 * n + s), 2)?, f.get("cmap", at + 16 + 2 * (3 * n + s), 2)?)
+        if step == 0 { return (c + add) % 65536 }
+        let id = f.get("cmap", at + 16 + 2 * (3 * n + s) + step + 2 * (c - from), 2)?
+        return if id == 0 { 0 } else { (id + add) % 65536 }
+    }
+    0
+}
+
+/// The outlines of a sign, in the units of the font. `left`: how many more
+/// signs it may be made of, so that none holds itself.
+priv fn Font.drawn(f: Font, id: u64, segs: u64, deep: u64, mut left: u64) -> Vec<Vec<V>> fails { Wrong } {
+    if deep > 6 || left == 0 { fail no("a sign of this font holds itself") }
+    left -= 1
+    if id >= f.count { return [] }
+    let (from, to) = if f.long { (f.get("loca", 4 * id, 4)?, f.get("loca", 4 * id + 4, 4)?) } else { (f.get("loca", 2 * id, 2)? * 2, f.get("loca", 2 * id + 2, 2)? * 2) }
+    if to <= from { return [] }
+    let _ = f.get("glyf", to, 0)?
+    let base = f.at.lookup("glyf") ?? 0
+    let g = f.data[base + from..base + to]
+    let n = signed(g, 0, 2)?
+    let out = Vec.new<Vec<V>>()
+    if n < 0 {
+        // Made of others: a letter and its accent.
+        let p = 10u64
+        while true {
+            let (flags, other) = (be(g, p, 2)?, be(g, p + 2, 2)?)
+            p += 4
+            let wide = if flags & 1 != 0 { 2u64 } else { 1 }
+            let shift = if flags & 2 != 0 { v(signed(g, p, wide)?.to_f64(), signed(g, p + wide, wide)?.to_f64(), 0.0) } else { V {} }
+            p += 2 * wide
+            let (a, b, c, d) = (1.0f64, 0.0f64, 0.0f64, 1.0f64)
+            if flags & 8 != 0 { a = signed(g, p, 2)?.to_f64() / 16384.0; d = a; p += 2 }
+            else if flags & 64 != 0 { a = signed(g, p, 2)?.to_f64() / 16384.0; d = signed(g, p + 2, 2)?.to_f64() / 16384.0; p += 4 }
+            else if flags & 128 != 0 { a = signed(g, p, 2)?.to_f64() / 16384.0; b = signed(g, p + 2, 2)?.to_f64() / 16384.0; c = signed(g, p + 4, 2)?.to_f64() / 16384.0; d = signed(g, p + 6, 2)?.to_f64() / 16384.0; p += 8 }
+            for l in f.drawn(other, segs, deep + 1, mut left)? { out.push([v(a * q.x + c * q.y, b * q.x + d * q.y, 0.0).add(shift) for q in l]) }
+            if flags & 32 == 0 { break }
+        }
+        return out
+    }
+    if n == 0 { return out }
+    let ends = [be(g, 10 + 2 * i, 2)? for i in 0u64..n.to_u64()]
+    let count = ends[ends.len() - 1] + 1
+    let p = 12 + 2 * ends.len() + be(g, 10 + 2 * ends.len(), 2)?
+    let flags = Vec.new<u64>()
+    while flags.len() < count {
+        let one = be(g, p, 1)?
+        p += 1
+        flags.push(one)
+        if one & 8 != 0 { for _ in 0u64..be(g, p, 1)? { flags.push(one) }; p += 1 }
+    }
+    let places = [Vec.new<f64>(), Vec.new<f64>()]
+    for axis in 0u64..2 {
+        let (short, same, at) = (if axis == 0 { 2u64 } else { 4 }, if axis == 0 { 16u64 } else { 32 }, 0i64)
+        for i in 0u64..count {
+            if flags[i] & short != 0 { let d = be(g, p, 1)?.to_i64(); p += 1; at += if flags[i] & same != 0 { d } else { -d } }
+            else if flags[i] & same == 0 { at += signed(g, p, 2)?; p += 2 }
+            places[axis].push(at.to_f64())
+        }
+    }
+    let first = 0u64
+    for end in ends {
+        if end < first || end >= count { fail no("a sign of this font is broken") }
+        let pts = [(v(places[0][i], places[1][i], 0.0), flags[i] & 1 != 0) for i in first..=end]
+        first = end + 1
+        let l = curved(pts, segs)
+        if l.len() >= 3 && loop_area(l).abs() > 1.0e-6 { out.push(move l) }
+    }
+    out
+}
+
+// Points on the line, and points that pull it: two of these have one of the
+// others between them, in the middle, that is not written.
+priv fn curved(pts: Vec<(V, bool)>, segs: u64) -> Vec<V> {
+    let whole = Vec.new<(V, bool)>()
+    for i in 0u64..pts.len() {
+        let (p, on) = pts[i]
+        let (q, next) = pts[(i + 1) % pts.len()]
+        whole.push((p, on))
+        if !on && !next { whole.push((p.add(q).mul(0.5), true)) }
+    }
+    let n = whole.len()
+    let out = Vec.new<V>()
+    for i in 0u64..n {
+        let (p, on) = whole[i]
+        if on { out.push(p); continue }
+        let (a, b) = (whole[(i + n - 1) % n].0, whole[(i + 1) % n].0)
+        for k in 1u64..segs { let t = k.to_f64() / segs.to_f64(); out.push(a.mul((1.0 - t) * (1.0 - t)).add(p.mul(2.0 * t * (1.0 - t))).add(b.mul(t * t))) }
+    }
+    clean_loop(out)
+}
+
+/// Words in relief with the letters of a font. `tall`: one em, a little more
+/// than a capital with the room below it. The middle of the word is at 0.
+pub fn font_letters(text: str, data: Vec<u8>, tall: f64, deep: f64, segs: u64) -> Mesh fails { Wrong } {
+    if tall <= 1.0e-5 || deep <= 1.0e-5 { fail no("text3d: sizes above 0") }
+    let f = font_of(data)?
+    let k = tall / f.em
+    let made = Map.new<u64,Mesh>()
+    let out = Mesh { loose: true }
+    let (x, count) = (0.0f64, 0u64)
+    for c in text.chars() {
+        let code: u32 = c
+        let sign = ""
+        sign.push_char(c)
+        count += 1
+        if count > 256 { fail no("text3d takes 1 to 256 signs") }
+        let id = f.sign(code.to_u64())?
+        if id == 0 { fail no("this font has no sign for $sign") }
+        let wide = f.get("hmtx", 4 * std.num.min(id, f.wides - 1), 2)?.to_f64() * k
+        if !made.contains(id) {
+            let left = 64u64
+            let loops = [[p.mul(k) for p in l] for l in f.drawn(id, segs, 0, mut left)?]
+            let one = Mesh {}
+            if !loops.is_empty() {
+                // Filled where the outlines turn around: their holes turn the other way.
+                let sum = 0.0f64
+                for l in loops { sum += loop_area(l) }
+                if sum < 0.0 { for l in mut loops { l.reverse() } }
+                one = prism(region_of(loops, [], "clean")?, -0.5 * deep, 0.5 * deep) catch { Wrong { why } => fail no("the sign $sign of this font: $why") }
+            }
+            made.insert(id, move one)
+        }
+        if made.get_view(id) is .Some(one) { if !one.faces.is_empty() { let here = one.to_owned(); translate(mut here, v(x, 0.0, 0.0)); append_mesh(mut out, here) } }
+        x += wide
+    }
+    if out.faces.is_empty() { fail no("text3d: there is nothing to see") }
+    let (lo, hi) = box_of(out.points)
+    translate(mut out, v(-0.5 * (lo.x + hi.x), -0.5 * (lo.y + hi.y), 0.0))
+    out.looks.clear()
+    out.look_of.clear()
+    out
+}

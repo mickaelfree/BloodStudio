@@ -33,6 +33,29 @@ Ce qui est au-dessus d'un sol de salle part avec elle : murs, décor, lampes. Au
 
 Avec le kit `boss`, la dernière salle prend `Boss` ; sans lui, `Giant`, un ennemi seul et fort.
 
+## Ce qu'un jeu ajoute, sans changer ce kit
+
+Dans un script du jeu (`code/server/`), après `let Donjon = require(game.GetService("ServerScriptService").Donjon)`. La règle commune est dans [kits/README.md](../README.md#brancher-un-kit-sans-le-modifier).
+
+| Pour… | Écrire |
+| --- | --- |
+| un niveau qui s'ouvre après un autre | `Donjon.add_rule({ player, level => return if level != "Hard" \|\| Donjon.wins(player, "Easy") > 0 { true } else { "Beat Easy first" } })` |
+| un ticket payant | une règle qui lit `Monnaie.amount(player)`, puis `Donjon.on_start({ player, level => Monnaie.take(player, 50) })` |
+| un objet dans un coffre, un son | `Donjon.on_chest({ player, room, gained => … })` ; `on_end` pour la fin |
+| une annonce à chaque salle | `Donjon.on_enter({ player, room, rooms => … })` |
+| compter les chutes, rendre un objet prêté | `Donjon.on_fall({ player, room => … })`, `Donjon.on_leave({ player, level => … })` |
+| un jour à double gain | `Donjon.add_gain({ player, level, what => return if what == "chest" { 2 } else { 1 } })` |
+| un boss par niveau, une crypte du jour | sans script, dans `Levels` : `Boss: "Crabe", Seed: "day"`. Aussi `Kinds`, `Giant`, `Reward`, `Chest` |
+| un boss selon le groupe | `Donjon.before_start({ plan => if luau.len(plan.Players) > 2 { plan.Boss = "Totem" } })` |
+| une salle à part | `Donjon.before_room({ room => if room.Number == 2 { room.Kinds = ["Brute"]; room.Many = 1; room.Life = 5 } })` |
+| un ennemi fabriqué par le jeu | dans `before_room` : `Donjon.add_foe(room.Players[1], Ennemis.spawn("King", place))` ; la porte l'attend |
+| un levier, une énigme | `Donjon.add_goal({ room => return if pulled { true } else { "Find the lever" } })` |
+| un autre écran | `Screen: false`. Attributs du joueur : `InDungeonLobby`, `DungeonVote`, `Dungeon` (`ready`, `soon`, `fight`, `open`, `again`, `won`), `DungeonRoom`, `DungeonRooms`, `DungeonLeft`, `DungeonHearts`, `DungeonGoal`, `DungeonUp` ; choisir : `ReplicatedStorage.DonjonAsk.FireServer(1)`, 0 pour partir |
+
+`Seed: "day"` change à minuit UTC : tout le monde a les mêmes salles ce jour-là, sur tous les serveurs. `Donjon.start` est un ordre du jeu : il ne demande pas les règles.
+
+Les gardes d'un groupe s'appellent `Donjon1_Garde1`, `Donjon1_Garde2`…, comptés de nouveau à chaque salle. Si `Kinds` ne nomme aucun ennemi du jeu, ceux d'`EnnemisSettings` viennent, les plus faibles d'abord, avec un avertissement.
+
 ## Limites
 
 - Qui quitte le jeu et revient ne retrouve pas son groupe.

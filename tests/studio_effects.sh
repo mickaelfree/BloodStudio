@@ -53,6 +53,7 @@ local chest, lamp = workspace.Chest, workspace.Lamp
 local function on(key, act) workspace:SetAttribute(key, false) workspace:GetAttributeChangedSignal(key):Connect(act) end
 local acts = {}
 local glow
+local lit = {}
 function acts.Y()
 	glow = Instance.new("Highlight")
 	glow.FillColor, glow.FillTransparency, glow.OutlineColor = Color3.fromRGB(255, 0, 255), 0, Color3.fromRGB(255, 255, 0)
@@ -93,6 +94,9 @@ function acts.L()
 end
 function acts.K() chest.Box.Material, chest.Box.Transparency = Enum.Material.Neon, 0 end
 function acts.J()
+	-- The smoke of G grows for five seconds: it would hide the chest and the trail that the window then counts.
+	for _, old in lit do old:Destroy() end
+	lit = {}
 	lighting.ClockTime += 14
 	lighting.Air.Density = 0
 	lighting.Air.Name = "Mist"
@@ -116,7 +120,12 @@ function acts.G()
 	local body = game.Players:GetPlayers()[1].Character
 	local fire = Instance.new("Fire")
 	fire.Parent = body.Head
-	for _, class in { "Smoke", "Sparkles", "SpotLight" } do Instance.new(class).Parent = body.HumanoidRootPart end
+	lit = { fire }
+	for _, class in { "Smoke", "Sparkles", "SpotLight" } do
+		local one = Instance.new(class)
+		one.Parent = body.HumanoidRootPart
+		table.insert(lit, one)
+	end
 end
 LUAU
 cat >>"$code/Main.server.luau" <<'LUAU'
