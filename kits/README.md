@@ -34,7 +34,7 @@ studio add MonJeu boutique   ajoute boutique, et ce qu'il lui faut
 | `cinematique` | des scènes pour un seul joueur : le boss des vagues arrive, la première visite commence (blocs `Vue_1`, `Vue_2`) ; caméra toujours rendue, joueur protégé, les autres jouent ; `zones` s'en sert |
 | `nuit` | le jour on récolte, la nuit on défend : une horloge pour tous, le ciel qui change, des attaques contre le bloc `NuitBase`, à réparer et à renforcer, et le bilan au matin |
 | `butin` | ce que laissent ennemis, récoltes et coffres `Butin_GENRE`, seulement pour qui l'a gagné |
-| `tycoon` | un terrain par joueur : boutons, machines qui rapportent, caisse à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
+| `tycoon` | un terrain par joueur, à un ou plusieurs étages : boutons, machines qui rapportent et qu'un script peut arrêter, tapis, caisses à vider, gains pendant l'absence ; un bloc `Parcelle_N` par terrain |
 | `obby` | des étapes dans l'ordre (`Etape_ID`), des pièges `Piege_`, des dalles `Clignote_`, une arrivée, et le retour au dernier point |
 | `course` | grille `Grille_ID`, portes `Porte_ID_N`, tours, médailles, `Turbo_`, et le meilleur temps de chaque joueur |
 | `echange` | deux joueurs échangent pets et monnaie ; chacun confirme deux fois, rien n'est perdu ni doublé |
