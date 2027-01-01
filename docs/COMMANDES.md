@@ -216,13 +216,13 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | Outil | Ce qu'il fait |
 | --- | --- |
 | `copy` | Copie un jeu dans un dossier nouveau, pour essayer ou pour qu'un autre agent y travaille. Sans build/ ni le numéro de la place en ligne. |
-| `files` | Liste les fichiers d'un jeu, 200 par page. folder pour un seul dossier, after pour la suite. |
-| `read` | Lit un fichier texte d'un jeu, par pages, avec sa révision. Lire avant edit. |
+| `files` | Les fichiers d'un jeu, 200 par page. |
+| `read` | Lit un fichier texte d'un jeu, avec sa révision. Avant edit. |
 | `edit` | Remplace un texte trouvé une seule fois, si le fichier est encore à la révision lue. |
-| `create` | Crée un fichier qui n'existe pas, depuis text ou depuis from_path, un autre fichier du jeu. |
+| `create` | Crée un fichier qui n'existe pas, depuis text ou from_path. |
 | `remove` | Retire un fichier, si sa révision n'a pas changé. Une copie reste dans build/mcp. |
 | `games` | Les jeux de ce dossier, copies comprises. |
-| `see` | Montre une image d'un jeu : PNG, JPEG ou WebP, réduite à width points de large, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
+| `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
 | `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
 | `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
 | `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |

@@ -16,7 +16,7 @@ export PATH="$HOME/.blood-studio/bin:$PWD/build/tools:$PATH"
 make game-tools
 ```
 
-**Regarde :** `build/studio --help` donne une liste de commandes.
+**Regarde :** `build/studio` dit quoi faire. Pressé ? [Dix minutes](DIX-MINUTES.md) suffisent pour un premier jeu.
 
 **Ce qui peut rater :**
 - `blood: command not found` : la ligne `export` est à refaire dans chaque nouveau terminal.
@@ -191,6 +191,7 @@ build/studio push games/MaMine
 
 | Pour | Commande |
 | --- | --- |
+| n'importe quoi, dit avec tes mots | `build/studio aide "ce que je veux faire"` |
 | voir trois directions pour la même idée | `build/studio ways games/MaMine.fiche games/Trois` |
 | une carte avec du relief | `build/studio world`, puis [le guide des mondes](../studio/world/README.md) |
 | d'autres morceaux : quêtes, échanges, équipes | `build/studio add games/MaMine`, puis [les kits](../kits/README.md) |

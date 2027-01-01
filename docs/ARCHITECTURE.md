@@ -110,7 +110,7 @@ cd docs/epreuve && blood test --timeout 300
 - Les métriques décrivent le jeu et ses parties simulées. Les vrais chiffres des joueurs demandent un accès à l'API Roblox.
 - Il reste du C, du Python, du Node et du shell autour des outils : la liste est dans [`REPRISE.md`](REPRISE.md).
 
-Ce qui reste à intégrer : [`CAHIER-DES-CHARGES.md`](CAHIER-DES-CHARGES.md).
+Ce qui manque : [`MANQUES.md`](MANQUES.md).
 
 ## Le swarm
 
