@@ -408,9 +408,11 @@ key Left [shift] [ctrl]
 key #233           une lettre par son numéro : é
 size 1024 768
 pause
-lift NOM          la touche remonte ; sans cette ligne, elle remonte aussitôt
+lift NOM          la touche remonte
 wait 1.5          le jeu que l'on joue avance de 1,5 seconde
 ```
+
+`key z` appuie et relâche aussitôt. Pour tenir la touche, donc pour marcher, trois lignes : `key z`, `wait 2`, puis `lift z`. Si `lift` manque, la réponse le dit dans `conseil`.
 
 Une partie suivie ainsi ne dépend pas de la vitesse de la machine : mêmes lignes, même état, même image, avec ou sans fenêtre. `--temps FICHIER` avec `--main` joue au contraire à l'heure réelle et écrit ce qu'a coûté chaque image, en millisecondes.
 
