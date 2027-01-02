@@ -57,6 +57,7 @@ Ce sont des choix, pas des vérités : aucun joueur n'a été interrogé.
 - Essayé dans le simulateur, pas dans Roblox.
 - Le personnage d'un film marche sans éviter les pièges : dans un obby, deux images montrent l'étape plutôt que le joueur.
 - Une arène ou un terrain arrivent avec toute leur carte, pas un morceau.
+- Un terrain lisse vient avec elle, dans `terrain/`, décalé par 128 studs au-delà de celui du jeu. Un terrain fait d'une image ou d'un fichier `.cubes` est refusé.
 - Les prix d'une pièce ne sont pas réglés pour le jeu qui la reçoit : `studio balance` ensuite.
 - Un joueur qui a passé une étape d'obby réapparaît sur elle ; la dalle de l'étape le ramène.
 
