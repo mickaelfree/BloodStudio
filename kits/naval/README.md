@@ -116,7 +116,16 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 
 ## Mesuré
 
-Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 35 000 instructions par image, 110 000 au pire (limite du studio : 200 000), dont 42 000 au plus pour l'écran du joueur. Un combat à un ou deux capitaines reste sous 70 000. Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
+Dans le simulateur, serveur et un joueur ensemble, en instructions par image (limite du studio : 200 000) :
+
+| Partie | D'habitude | Au pire |
+| --- | --- | --- |
+| `Fleet.play` : 20 navires et un cuirassé | 22 000 | 62 000 |
+| `Sixty.play` : 59 navires et un cuirassé, tous au combat | 131 000 | 193 000 |
+
+`studio play JEU --count` le redit. Les douze navires les plus proches bougent à chaque image, tourelles comprises. Plus loin, une image sur deux, puis sur quatre, et les tourelles quatre fois par seconde. Sur le serveur, un obus ne regarde que les navires de son carré de mer, et un dixième de la flotte décide à chaque pas.
+
+Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
 
 ## Limites
 
