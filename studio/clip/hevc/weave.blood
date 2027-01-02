@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Blocks that need those on their left, above, and above on the right, made by
+// several hands: each strip of the picture stays a little behind the one above.
+namespace hevc
+
+/// One plane to work on. Its rows are `wide` bytes long; a block is `cell`
+/// points across and `tall` rows down; `halves` is 2 when two planes share the
+/// rows. A strip sees `lap` rows of the one above, and may change them, or
+/// only look when `reach` is true: then it sees past its blocks too.
+pub struct Loom { data: Vec<u8>, wide: u64, cell: u64, tall: u64, halves: u64, lap: u64, reach: bool }
+
+// A strip on its way from hand to hand: `lap` rows of the one above, then its own.
+priv struct Strip { loom: u64, at: u64, group: u64, points: Vec<u8> }
+
+// Where strips wait for the one above. `lines` has what each one left for the next.
+priv struct Yard { strips: u64, groups: u64, done: Vec<u64>, parked: Vec<Option<Strip>>, lines: Vec<Vec<u8>>, left: u64 }
+
+/// How a picture is cut: blocks in a strip, strips, blocks in a group, groups.
+@derive(Copy)
+pub struct Cut { rows: u64, cols: u64, deep: u64, strips: u64, group: u64, groups: u64 }
+
+pub fn Cut.of(rows: u64, cols: u64, tall: u64) -> Cut {
+    let deep = std.num.max(128 / std.num.max(tall, 1), 1)
+    let group = std.num.max((cols + 9) / 10, 2 * deep)
+    Cut { rows, cols, deep, strips: (rows + deep - 1) / deep, group, groups: (cols + 2 * (deep - 1) + group - 1) / group }
+}
+
+// The blocks that a group has in the row `i` of its strip: two fewer on the right each time.
+@overflow(wrap)
+priv fn Cut.span(c: Cut, g: u64, i: u64) -> (u64, u64) {
+    let (a, b, back) = (g * c.group, (g + 1) * c.group, 2 * i)
+    (if a > back { std.num.min(a - back, c.cols) } else { 0 }, if g + 1 == c.groups { c.cols } else if b > back { std.num.min(b - back, c.cols) } else { 0 })
+}
+
+priv fn Yard.woken(mut y: Yard, name: u64) -> Option<u64> {
+    let may = match y.parked[name] { .Some(s) => name % y.strips == 0 || y.done[name - 1] >= std.num.min(s.group + 2, y.groups), .None => false }
+    if may { .Some(name) } else { .None }
+}
+
+/// Copies bytes to a place of the same size.
+pub fn keep(mut to: [u8], from: [u8]) { let n = std.slice.copy_from(mut to, from); assert n == from.len() }
+
+/// Some blocks of a row: which loom, which row, from which block to which, the
+/// row of blocks where the points begin, and how many rows of points come before it.
+@derive(Copy)
+pub struct Bit { loom: u64, row: u64, from: u64, to: u64, top: u64, lap: u64 }
+
+/// What to do with blocks.
+pub trait Weaver { fn work(w: Self, b: Bit, mut points: [u8]) }
+
+/// Does all the blocks of the looms.
+@overflow(wrap)
+pub fn weave<W: Weaver + std.Shareable>(mut looms: Vec<Loom>, c: Cut, w: W) needs { std.tasks.Tasks } {
+    let n = looms.len()
+    if std.tasks.Tasks.width() == 1 || c.strips == 1 {
+        for k in 0..n { for row in 0..c.rows { w.work(Bit { loom: k, row, from: 0, to: c.cols, top: 0, lap: 0 }, mut looms[k].data.slice_mut(0, looms[k].data.len())) } }
+        return
+    }
+    let yard = Yard { strips: c.strips, groups: c.groups, done: Vec.filled<u64>(c.strips * n, 0), parked: Vec.new<Option<Strip>>(), lines: Vec.new<Vec<u8>>(), left: c.strips * n }
+    for name in 0..c.strips * n {
+        let at = name % c.strips
+        let l = looms[name / c.strips]
+        yard.parked.push(.Some(Strip { loom: name / c.strips, at, group: 0, points: [] }))
+        let end = at * c.deep * l.tall * l.wide
+        yard.lines.push(if at > 0 { l.data.view_of()[end - l.lap * l.wide..end].to_vec() } else { Vec.zeroed_u8(l.lap * l.wide) })
+    }
+    let (ready, finished) = (std.sync.Channel.unbounded<Strip>(), std.sync.Channel.unbounded<Strip>())
+    for k in 0..n { if std.mem.replace(mut yard.parked[k * c.strips], .None) is .Some(s) { send(ready, move s) } }
+    let gate = std.sync.Mutex.new(move yard)
+    std.tasks.par_for([k for k in 0..std.tasks.Tasks.width()]) { _ =>
+        let now = Option<Strip>.None
+        while true {
+            if now.is_none() { now = (try ready.recv()).ok() }
+            let .Some(taken) = std.mem.replace(mut now, .None) else { break }
+            let s = move taken
+            let l = looms[s.loom]
+            let (name, g, first) = (s.loom * c.strips + s.at, s.group, s.at * c.deep)
+            let own = c.deep * l.tall * l.wide
+            if g == 0 {
+                s.points = Vec.with_capacity<u8>(l.lap * l.wide + own)
+                for _ in 0..l.lap * l.wide { s.points.push(0) }
+                s.points.push_bytes(l.data[s.at * own..std.num.min((s.at + 1) * own, std.num.min(c.rows * l.tall * l.wide, l.data.len()))])
+            }
+            if s.at > 0 { gate.with { y => s.take(l, c, y.lines[name]) } }
+            for i in 0..std.num.min(c.deep, c.rows - first) {
+                let (from, to) = c.span(g, i)
+                if from < to { w.work(Bit { loom: s.loom, row: first + i, from, to, top: first, lap: l.lap }, mut s.points.slice_mut(0, s.points.len())) }
+            }
+            s.group += 1
+            let over = s.group == c.groups
+            // Leaves its last rows to the next one, and sees who may go on.
+            let (mine, next) = gate.with { mut y =>
+                if s.at + 1 < c.strips { s.leave(l, c, g, mut y.lines[name + 1]) }
+                y.done[name] += 1
+                let next = Option<Strip>.None
+                if s.at + 1 < c.strips && y.woken(name + 1).is_some() { next = std.mem.replace(mut y.parked[name + 1], .None) }
+                let mine = Option<Strip>.None
+                if over { y.left -= 1; if y.left == 0 { ready.close() } }
+                else {
+                    y.parked[name] = .Some(std.mem.replace(mut s, Strip { loom: 0, at: 0, group: 0, points: [] }))
+                    if y.woken(name).is_some() { mine = std.mem.replace(mut y.parked[name], .None) }
+                }
+                (move mine, move next)
+            }
+            if over { send(finished, move s) }
+            now = move mine
+            if move next is .Some(o) { if now.is_none() { now = .Some(move o) } else { send(ready, move o) } }
+        }
+    }
+    std.sync.Channel.release(move ready)
+    let _ = std.sync.Mutex.into_inner(move gate)
+    let made = std.sync.Channel.into_vec(move finished)
+    made.sort_by_key { s => s.loom * c.strips + s.at }
+    for k in 0..n {
+        let (lap, own) = (looms[k].lap * looms[k].wide, c.deep * looms[k].tall * looms[k].wide)
+        std.tasks.par_for_chunks_mut(mut looms[k].data, own) { at, mut out =>
+            if at < c.strips {
+                let points = made[k * c.strips + at].points.view_of()
+                keep(mut out[0..points.len() - lap], points[lap..points.len()])
+                // The next strip had the last rows after this one.
+                if at + 1 < c.strips { keep(mut out[own - lap..own], made[k * c.strips + at + 1].points.view_of()[0..lap]) }
+            }
+        }
+    }
+}
+
+priv fn send(c: std.sync.Channel<Strip>, move s: Strip) { let _ = c.send(move s).is_ok() }
+
+// The rows above the blocks of the group that comes now.
+@overflow(wrap)
+priv fn Strip.take(mut s: Strip, l: Loom, c: Cut, lines: [u8]) {
+    let (from, to) = c.span(s.group, 0)
+    let more: u64 = if l.reach { 1 } else { 0 }
+    let wide = l.wide / l.halves
+    let (a, b) = ((from - std.num.min(from, more)) * l.cell, std.num.min((to + more) * l.cell, wide))
+    if a >= b { return }
+    for r in 0..l.lap { for h in 0..l.halves { let at = r * l.wide + h * wide; keep(mut s.points.slice_mut(at + a, at + b), lines[at + a..at + b]) } }
+}
+
+// What a group leaves below it. The next group may still change the last points, so the end of the one before is left again.
+@overflow(wrap)
+priv fn Strip.leave(s: Strip, l: Loom, c: Cut, g: u64, mut lines: [u8]) {
+    let (from, to) = c.span(g, c.deep - 1)
+    let wide = l.wide / l.halves
+    let (a, b) = ((from - std.num.min(from, 1)) * l.cell, std.num.min(to * l.cell, wide))
+    if a >= b { return }
+    let start = s.points.len() - std.num.min(l.lap * l.wide, s.points.len())
+    for r in 0..l.lap { for h in 0..l.halves { let at = r * l.wide + h * wide; keep(mut lines[at + a..at + b], s.points.view_of()[start + at + a..start + at + b]) } }
+}
+
+// A rule that mixes each block with its neighbours, and changes those above.
+@overflow(wrap)
+priv fn knead(row: u64, from: u64, to: u64, top: u64, lap: u64, tall: u64, cell: u64, wide: u64, mut p: [u8]) {
+    for x in from..to { for j in 0..tall { for i in 0..cell {
+        let at = ((row - top) * tall + lap + j) * wide + x * cell + i
+        let left = if x * cell + i > 0 { p[at - 1] } else { 7 }
+        let up = if row * tall + j > 0 { p[at - wide] } else { 9 }
+        p[at] = p[at] * 3 + left * 5 + up * 7
+        if j == 0 && row > 0 { p[at - wide] ^= p[at]; if x > 0 && i == 0 { p[at - 2] += 1 } }
+    } } }
+}
+
+@derive(Copy)
+priv struct Kneader { tall: u64, cell: u64, wide: u64 }
+impl Weaver for Kneader { fn work(w: Kneader, b: Bit, mut points: [u8]) { knead(b.row, b.from, b.to, b.top, b.lap, w.tall, w.cell, w.wide, mut points) } }
+
+test "strips made by several hands give what one hand gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (rows, cols, tall, cell) in [(1u64, 1u64, 16u64, 16u64), (9, 3, 16, 16), (17, 30, 64, 64), (5, 41, 8, 8), (23, 22, 16, 16), (2, 70, 32, 32)] {
+            let wide = cols * cell
+            let start = Vec.filled<u8>(rows * tall * wide, 0)
+            for i in 0..start.len() { start[i] = (i * 31 % 251).to_u8() }
+            let want = Vec.zeroed_u8(2 * wide)
+            want.push_bytes(start)
+            for r in 0..rows { knead(r, 0, cols, 0, 2, tall, cell, wide, mut want) }
+            let looms = [Loom { data: start.clone(), wide, cell, tall, halves: 1, lap: 2, reach: false }, Loom { data: start, wide, cell, tall, halves: 1, lap: 2, reach: false }].to_vec()
+            weave(mut looms, Cut.of(rows, cols, tall), Kneader { tall, cell, wide })
+            for l in looms { assert std.bytes.eq(l.data, want.view_of()[2 * wide..want.len()]) }
+        }
+    }
+}
