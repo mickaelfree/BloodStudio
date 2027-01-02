@@ -12,7 +12,7 @@ Revu le soir du 1er janvier 2027, après avoir relancé les 412 lignes de [ETAT-
 | 2 | **Savoir si c'est amusant** | des jeux sont dans `games/`, et personne n'y a joué : rythme, difficulté, sons et envie de revenir sont des calculs | aucun outil ne le dira : des joueurs |
 | 3 | **L'idée qui perd ce qui la rend différente** | « en deux ventes, une pioche qui change la façon de jouer, un filon rare » donne une mine juste, à 89 sur 100, sans marchand, sans filon rare, sans pioche spéciale. La fiche sait dire les trois | libre, premier des quinze |
 | 4 | Ce qu'un jeu coûte à fabriquer | la mission demande cinq jeux à moins de 20 000 tokens et 80/100, faits par des sessions neuves | `mesure-mission`, en cours |
-| 5 | Des réponses qui changent quand la machine est occupée | un défaut grave devient « à regarder », une note prend 15 secondes ou 6 minutes | `balance-stable` pour `balance` ; libre pour le robot |
+| 5 | Un défaut grave dit trop bas | sur un grand jeu, le robot range « à regarder » un mur qui reste fermé après achat, alors que sa propre preuve le refait | libre, `studio/robot/prove.blood:146` |
 | 6 | Assez de contenu, avec de vrais chiffres | le studio dit quoi ajouter ; ses attentes viennent de son modèle, pas de jeux qui marchent | les chiffres, à chercher |
 | 7 | Un robot qui joue comme un joueur | il voit maintenant une vente morte, une monnaie que rien ne donne, un argent doublé ou effacé. Mais dans un jeu à sac il n'achète rien sans argent offert, et ne voit pas un objet caché ou enterré | libre |
 | 8 | Le beau, sans œil humain | le studio compte ce qui clignote, ce qui est illisible, ce qui est vide ; pas ce qui est laid | à chercher : des défauts qu'un programme peut compter |
