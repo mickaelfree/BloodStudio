@@ -43,7 +43,7 @@ priv fn feed(dir: str, words: Vec<str>, data: [u8], seconds: u64, around: Vec<st
         // A program that stops early still explains itself on stderr.
         let out = talk(mut child, data) catch { std.sys.IoError { .. } => [] }
         let done = std.sys.IoChild.close(move child)?
-        Fed { ok: done.status == (.Code { code: 0 }), out, err: done.stderr.trim().clone(), sure: done.status == (.Code { code: 0 }) || done.status == (.Code { code: 2 }) }
+        Fed { ok: done.status == (.Code { code: 0 }), out, err: suivi.erreurs(done.stderr), sure: done.status == (.Code { code: 0 }) || done.status == (.Code { code: 2 }) }
     } catch { std.sys.IoError { kind, .. } => Fed { ok: false, out: [], err: "${words[0]}: $kind" } }
 }
 
@@ -344,12 +344,22 @@ priv fn longest_first(all: Vec<Source>, names: Vec<str>) -> Vec<u64> {
     order
 }
 
-priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { BadTask } {
     let names = play_names(all, wanted)?
     let m = memory_of(root, s)
     // The longest first: one that begins last makes everybody wait for it alone.
     let order = longest_first(all, names)
-    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[order[i]]) }
+    let hands = lanes()?
+    let known = suivi.memoire()
+    let y = yard("parties", [suivi.Morceau { file: 0, voies: hands, avant: before(known, "partie", root, names[i]) } for i in order])
+    let told = scope {
+        let voice = fork { y.talk() }
+        let told = std.tasks.for_n_bounded(names.len(), hands) { i => y.begins(i); let p = try play_named(all, s, m, names[order[i]]); y.ends(i); p }
+        std.sync.Channel.close(y.end)
+        voice.join_ok()
+        told
+    }
+    y.keeps("partie", root, [names[i].clone() for i in order], 200)
     let place = [0u64 for _ in names]
     for i in 0..order.len() { place[order[i]] = i }
     let out = Vec.new<Played>()
@@ -1387,7 +1397,7 @@ priv fn todo_of(works: [Work], held: [Option<Vec<Made>>]) -> Vec<str> { [works[k
 
 /// Two `make` of one game: the second waits, then finds what the first has made. The system
 /// opens the gate when a `make` is killed.
-priv fn media_alone(b: Bench, works: [Work], whole: bool) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+priv fn media_alone(b: Bench, works: [Work], whole: bool) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
     std.sys.Fs.make_dir_all("${b.root}/build/media")?
     std.sys.Fs.make_dir_all("${b.root}/$KEPT_MEDIA")?
     let gate = hold("${b.root}/$KEPT_MEDIA")?
@@ -1398,7 +1408,7 @@ priv fn media_alone(b: Bench, works: [Work], whole: bool) -> Media needs { std.s
 
 /// Makes what is not held. What has no link is made together: the
 /// films, the pictures, the sounds. Each of the first two draws on several cores.
-priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
+priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> Media needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { BadTask, std.sys.IoError } {
     sweep_media(b.root, works)?
     let (films, pictures, sounds) = (Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>())
     for i in 0u64..works.len() {
@@ -1408,20 +1418,38 @@ priv fn make_media(b: Bench, works: [Work], held: [Option<Vec<Made>>]) -> Media 
     let cores = lanes()?
     let (one, two) = shares(cores, !films.is_empty(), !pictures.is_empty())
     let lines = [(films, threads_env(one)), (pictures, threads_env(two)), (sounds, threads_env(1))]
+    // The time that each one took before, when this computer knows it.
+    let (known, rank) = (suivi.memoire(), [0u64 for _ in works])
+    let (pieces, said) = (Vec.new<suivi.Morceau>(), Vec.new<str>())
+    for lane in 0u64..3 { for i in lines[lane].0 {
+        rank[i] = pieces.len()
+        pieces.push(suivi.Morceau { file: lane, voies: 1, avant: before(known, "oeuvre", b.root, works[i].name) })
+        said.push(works[i].name.clone())
+    } }
+    let y = yard("images, sons et films", move pieces)
+    let told = scope {
+    let voice = fork { y.talk() }
     let told = std.tasks.for_n_bounded(3, std.num.min(cores, 3)) { lane =>
         let bench = Bench { root: b.root.clone(), all: b.all.clone(), s: b.s.clone(), around: lines[lane].1.clone() }
         let out = Vec.new<(u64, Done)>()
         for i in lines[lane].0 {
             let begin = std.sys.Clock.now()
+            y.begins(rank[i])
             let done = make_one(bench, works[i]) catch {
                 BadTask { reason } => Done { made: [], wrong: reason },
                 std.sys.IoError { path, kind } => Done { made: [], wrong: "$path: $kind" },
             }
             done.ms = (std.sys.Clock.now() - begin) / 1000000
+            if done.wrong.is_empty() && done.sure { y.ends(rank[i]) }
             out.push((i, move done))
         }
         out
     }
+    std.sync.Channel.close(y.end)
+    voice.join_ok()
+    told
+    }
+    y.keeps("oeuvre", b.root, said, 1)
     let (fresh, spent) = (Map.new<u64, Vec<Made>>(), Vec.new<str>())
     let (wrong, first) = ("", works.len())
     for lane in told { for (i, d) in lane {
@@ -1536,7 +1564,7 @@ priv fn live_program(root: str, data: [u8], parts: str, out: str, shown: str) ne
     std.sys.Fs.write_atomic(out, sim.live(existing_session(bare)?.program, std.sys.Fs.read_text(parts)?, files))?
 }
 
-priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
     let all = local_sources(root)?
     let made = assemble_wide(root, i, all)?

@@ -415,7 +415,7 @@ priv fn played_test(s: Source) -> bool { s.path.ends_with(".luau") || kit_exact(
 
 /// `studio test DIR [FILE[:TEST]]`: the tests of a game in exact Blood or in Luau are played by
 /// `bloodstudio-essai`; those of the older Blood run as native Blood, and both are told.
-priv fn game_tests(words: Vec<str>, under: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn game_tests(words: Vec<str>, under: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, BadTask } {
     let (played, native) = (false, false)
     let all = Vec.new<Source>()
     collect(words[1], "tests", mut all)?
@@ -762,7 +762,7 @@ priv fn typed_key(words: Vec<str>) -> str needs { std.sys.Fs } {
 }
 
 // A tool with its own program: same words, same answer, same status.
-priv fn hand_over(tool: str, words: Vec<str>, under: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, BadTask } {
+priv fn hand_over(tool: str, words: Vec<str>, under: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, BadTask } {
     let program = beside(tool)
     if !std.sys.Fs.exists(program)? { fail BadTask { reason: "$tool is missing beside the studio program: run make studio" } }
     // A server and a window talk for hours: their input and output are those of this program.
@@ -784,12 +784,13 @@ priv fn hand_over(tool: str, words: Vec<str>, under: str) -> u8 needs { std.sys.
     // What it starts works for the same turn of the game.
     if !under.is_empty() { cmd.env = .Some(journal.env_under(under)) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: if told { .Inherit } else { .Capture }, own_group: false, reset_sigpipe: true })?
+    let errors: Vec<u8> = if told { [] } else { errors_of(mut child) catch { e => { child.abort(); fail e } } }
     let out = std.sys.IoChild.close(move child)?
     let good = out.status == (.Code { code: 0 })
     // A key that was typed here by mistake is not said back: neither on the screen nor to what reads it.
     if words[0] == "compte" {
         let key = typed_key(words)
-        if !key.is_empty() && ("${out.stdout}".contains(key) || "${out.stderr}".contains(key)) {
+        if !key.is_empty() && ("${out.stdout}".contains(key) || std.text.from_utf8_lossy(errors).contains(key)) {
             std.sys.Stdio.write_out(failure("un mot de cette commande ressemble à une clé : elle se tape dans le terminal, après build/studio compte cle, jamais dans la commande. Elle est peut-être dans l'historique du terminal : à effacer"))?
             return 2
         }
@@ -799,10 +800,10 @@ priv fn hand_over(tool: str, words: Vec<str>, under: str) -> u8 needs { std.sys.
     if !lines.is_empty() { std.sys.Stdio.write_out(lines)?; return match out.status { .Code { code } => code, _ => STOPPED } }
     if out.stdout.is_empty() && !good {
         // Every failure is JSON on the output, whatever the tool does.
-        let why = "${out.stderr}".trim()
+        let why = "${std.text.from_utf8_lossy(errors)}".trim()
         std.sys.Stdio.write_out(failure(if why.is_empty() { "$tool stopped: ${out.status}" } else { why }))?
     } else { std.sys.Stdio.write_out(authors_lines(words, out.stdout))? }
-    if !out.stderr.is_empty() { std.sys.Stdio.write_err_bytes(out.stderr)? }
+    if !errors.is_empty() { std.sys.Stdio.write_err_bytes(errors)? }
     match out.status { .Code { code } => code, _ => STOPPED }
 }
 
@@ -974,25 +975,38 @@ priv fn dispatch(args: Vec<str>, under: str) -> u8 needs { std.sys.Fs, std.sys.S
     fail BadTask { reason: "unknown command: studio aide \"what you want to do\", or studio --help" }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+// Every command: its answer, whatever happens, and what is told while it is waited for.
+priv fn answered() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let code: u8 = 0
+    let (wait, end) = (wait_of(std.os.args()), std.sync.Channel.new<bool>(0))
+    scope {
+        let voice = fork { wait.talk(end) }
+        let message = try {
+            for word in std.os.args_bytes() {
+                std.bytes.validate_utf8(word) catch { std.Malformed { .. } => fail BadTask { reason: "${std.text.from_utf8_lossy(word)}: this name is not UTF-8. Rename it." } }
+            }
+            code = journaled(std.os.args())?
+            ""
+        } catch {
+            BadTask { reason } => { code = 2; reason },
+            journal.Refused { why, .. } => { code = 2; why },
+            std.Malformed { .. } => { code = 2; "expected UTF-8 text" },
+            std.sys.IoError { path, kind } => { code = 1; if path.is_empty() { "file or program error: $kind" } else { "$path: $kind" } },
+        }
+        if !message.is_empty() {
+            std.sys.Stdio.write_out(failure(message)) catch { std.sys.IoError { .. } => { code = 1 } }
+        }
+        std.sync.Channel.close(end)
+        voice.join_ok()
+    }
+    std.sync.Channel.release(move end)
+    wait.over(code)
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let first = std.os.args()
     if first.len() > 0 && first[0] == "leash" { provide { std.sys.ProcSys, Kernel } { return leash(first[1..first.len()].to_vec()) } }
-    let message = try {
-        for word in std.os.args_bytes() {
-            std.bytes.validate_utf8(word) catch { std.Malformed { .. } => fail BadTask { reason: "${std.text.from_utf8_lossy(word)}: this name is not UTF-8. Rename it." } }
-        }
-        provide { Kernel } { calm(std.os.args()) }
-        provide { std.tasks.PoolTasks } { code = journaled(std.os.args())? }
-        ""
-    } catch {
-        BadTask { reason } => { code = 2; reason },
-        journal.Refused { why, .. } => { code = 2; why },
-        std.Malformed { .. } => { code = 2; "expected UTF-8 text" },
-        std.sys.IoError { path, kind } => { code = 1; if path.is_empty() { "file or program error: $kind" } else { "$path: $kind" } },
-    }
-    if !message.is_empty() {
-        std.sys.Stdio.write_out(failure(message)) catch { std.sys.IoError { .. } => { code = 1 } }
-    }
-    code
+    provide { Kernel } { calm(first) }
+    provide { std.tasks.PoolTasks } { answered() }
 }
