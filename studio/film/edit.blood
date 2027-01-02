@@ -251,13 +251,13 @@ pub fn Desk.finish(d: Desk, m: Montage, a: Atlas, i: u64, old: [u8], new: [u8], 
 
 /// Writes the whole film. Three hands: one reads the takes, this one finishes the pictures,
 /// one gives them to the encoder. A few pictures wait between two hands, so that none stops
-/// for the other.
-pub fn assemble(tools: str, m: Montage, a: Atlas, sound: str, path: str) needs { std.sys.Process, std.tasks.Tasks } fails { Sorry } {
+/// for the other. `waited`: the takes being drawn, by their place in the list of `news`.
+pub fn assemble(tools: str, m: Montage, a: Atlas, sound: str, path: str, waited: [Option<u64>], news: std.sync.Channel<News>) needs { std.sys.Process, std.tasks.Tasks } fails { Sorry } {
     let d = Desk.new(m.size)
     // Pictures read, pictures finished, and room for others.
     let (read, done, free) = (std.sync.Channel.new<Vec<u8>>(WAIT), std.sync.Channel.new<Vec<u8>>(WAIT), std.sync.Channel.new<Vec<u8>>(WAIT * 3))
     let (took, made, wrote) = scope {
-        let first = fork { takes(tools, m, d.w * d.h * 3, read, free)? }
+        let first = fork { takes(tools, m, d.w * d.h * 3, waited, news, read, free)? }
         let last = fork { given(tools, m, sound, path, done, free)? }
         let made = finished(d, m, a, read, done, free)
         // Whoever waits is told that nothing comes any more.
@@ -275,6 +275,8 @@ pub fn assemble(tools: str, m: Montage, a: Atlas, sound: str, path: str) needs {
 }
 
 priv const WAIT: u64 = 4
+/// Why a film stops when one of its takes was not drawn: who drew it says more.
+pub const NOT_DRAWN: str = "une prise manque"
 
 // Room for a picture: one that has been used, or a new one.
 priv fn room(free: std.sync.Channel<Vec<u8>>, size: u64) -> Vec<u8> { match free.try_recv() { .Ok(v) => v, .Err(_) => Vec.filled<u8>(size, 0) } }
@@ -283,8 +285,15 @@ priv fn room(free: std.sync.Channel<Vec<u8>>, size: u64) -> Vec<u8> { match free
 priv fn Montage.behind(m: Montage, c: u64) -> u64 { if c + 1 < m.clips.len() { std.num.min((PASSAGE * m.fps.to_f32()).ceil().to_i32().to_u64(), m.clips[c + 1].frames) } else { 0 } }
 
 // Every take, one after the other. Each always holds every picture of its place in the film.
-priv fn takes(tools: str, m: Montage, size: u64, read: std.sync.Channel<Vec<u8>>, free: std.sync.Channel<Vec<u8>>) needs { std.sys.Process } fails { Sorry } {
+priv fn takes(tools: str, m: Montage, size: u64, waited: [Option<u64>], news: std.sync.Channel<News>, read: std.sync.Channel<Vec<u8>>, free: std.sync.Channel<Vec<u8>>) needs { std.sys.Process } fails { Sorry } {
+    let here = Set.new<u64>()
     for c in 0u64..m.clips.len() {
+        if waited[c] is .Some(job) {
+            while !here.contains(job) {
+                let some = news.recv() catch { std.sync.ChannelClosed { .. } => { std.sync.Channel.close(read); fail Sorry { why: NOT_DRAWN } } }
+                if some is .Ready { job: done } { let _ = here.insert(done) }
+            }
+        }
         let child = take_in(tools, m.clips[c].file) catch { Sorry { why } => { std.sync.Channel.close(read); fail Sorry { why } } }
         // What was not read is not waited for.
         defer std.sys.IoChild.abort(move child)
@@ -306,15 +315,16 @@ priv fn takes(tools: str, m: Montage, size: u64, read: std.sync.Channel<Vec<u8>>
 // Gives the finished pictures to the encoder, in order.
 priv fn given(tools: str, m: Montage, sound: str, path: str, done: std.sync.Channel<Vec<u8>>, free: std.sync.Channel<Vec<u8>>) needs { std.sys.Process } fails { Sorry } {
     let out = film_out(tools, m.size, m.fps, m.draft, m.weight, sound, path) catch { Sorry { why } => { std.sync.Channel.close(done); fail Sorry { why } } }
-    let n: u64 = 0
+    let (n, stopped): (u64, bool) = (0, false)
     while n < m.frames() {
-        let px = done.recv() catch { _ => break }
-        out.write_all(px) catch { std.sys.IoError { .. } => break }
+        let px = done.recv() catch { std.sync.ChannelClosed { .. } => break }
+        out.write_all(px) catch { std.sys.IoError { .. } => { stopped = true; break } }
         let _ = free.try_send(move px)
         n += 1
     }
     std.sync.Channel.close(done)
     // A film that lacks pictures is not one.
+    if n < m.frames() && !stopped { std.sys.IoChild.abort(move out); return }
     if n < m.frames() { let ended = try finish(move out); ended?; fail Sorry { why: "$ENCODER s'est arrêté pendant le montage" } }
     finish(move out)?
 }
@@ -325,7 +335,7 @@ priv fn finished(d: Desk, m: Montage, a: Atlas, read: std.sync.Channel<Vec<u8>>,
     let kept = Vec.new<Vec<u8>>()
     for c in 0u64..m.clips.len() {
         for f in 0..m.clips[c].frames {
-            let new = read.recv() catch { _ => return false }
+            let new = read.recv() catch { std.sync.ChannelClosed { .. } => return false }
             let out = room(free, d.w * d.h * 3)
             let i = m.clips[c].first + f
             if f < kept.len() { d.finish(m, a, i, kept[f], new, mut out) } else { d.finish(m, a, i, [], new, mut out) }
@@ -333,7 +343,7 @@ priv fn finished(d: Desk, m: Montage, a: Atlas, read: std.sync.Channel<Vec<u8>>,
             if done.send(move out) is .Err(_) { return false }
         }
         kept.clear()
-        for _ in 0..m.behind(c) { kept.push(read.recv() catch { _ => return false }) }
+        for _ in 0..m.behind(c) { kept.push(read.recv() catch { std.sync.ChannelClosed { .. } => return false }) }
     }
     true
 }
@@ -341,23 +351,23 @@ priv fn finished(d: Desk, m: Montage, a: Atlas, read: std.sync.Channel<Vec<u8>>,
 /// A film written while its takes are drawn: no take goes through a file. `new` and `done`
 /// are the picture that came and the one that leaves.
 pub struct Cut {
-    plan: Plan, m: Montage, atlas: Atlas, desk: Desk, tools: str, temp: str, path: str,
+    plan: Plan, m: Montage, atlas: Atlas, desk: Desk, tools: str, shelf: str, temp: str, path: str,
     out: Vec<std.sys.IoChild>, kept: Vec<Vec<u8>>, new: Vec<u8>, done: Vec<u8>, pub sound_ms: u64 = 0,
 }
 
 /// Whether the take behind is seen during this passage.
 pub fn shows_old(effect: str) -> bool { effect is "glisse" | "fondu" | "volet" }
 
-pub fn Cut.new(move plan: Plan, move m: Montage, move atlas: Atlas, tools: str, temp: str, path: str) -> Cut {
+pub fn Cut.new(move plan: Plan, move m: Montage, move atlas: Atlas, tools: str, shelf: str, temp: str, path: str) -> Cut {
     let n = m.size.w.to_u64() * m.size.h.to_u64() * 3
     let desk = Desk.new(m.size)
-    Cut { plan, m, atlas, desk, tools: tools.clone(), temp: temp.clone(), path: path.clone(), out: Vec.new<std.sys.IoChild>(), kept: [], new: Vec.filled<u8>(n, 0), done: Vec.filled<u8>(n, 0) }
+    Cut { plan, m, atlas, desk, tools: tools.clone(), shelf: shelf.clone(), temp: temp.clone(), path: path.clone(), out: Vec.new<std.sys.IoChild>(), kept: [], new: Vec.filled<u8>(n, 0), done: Vec.filled<u8>(n, 0) }
 }
 
 /// What is heard in every take is known: the sound is made, then the film waits for pictures.
-fn Cut.begin(mut c: Cut, noises: [Vec<Noise>]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Sorry } {
+fn Cut.begin(mut c: Cut, noises: [Vec<Noise>]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Sorry } {
     let before = std.sys.Clock.now()
-    score(c.plan, c.m.clips, sounds_of(c.plan, c.m.clips, noises), c.tools, c.temp, "${c.temp}/film.wav")?
+    score(c.plan, c.m.clips, sounds_of(c.plan, c.m.clips, noises), c.tools, c.shelf, c.temp, "${c.temp}/film.wav")?
     c.sound_ms = (std.sys.Clock.now() - before) / 1000000
     c.out.push(film_out(c.tools, c.m.size, c.m.fps, c.m.draft, c.m.weight, "${c.temp}/film.wav", c.path)?)
 }
