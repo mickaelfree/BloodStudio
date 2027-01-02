@@ -165,6 +165,10 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
+| `build/studio assemble` | montre un plan d'assemblage : un jeu fait de morceaux écrits à part | rien |
+| `build/studio assemble JEU --decoupe 4` | partage un jeu entre quatre agents : la zone de chacun, et qui appelle qui | rien |
+| `build/studio assemble JEU --decoupe 4 --write games/Morceaux` | coupe un jeu en morceaux : un dossier par agent, son contrat, et le plan qui les réunit | crée le dossier to ; le jeu ne change pas |
+| `build/studio assemble games/Morceaux games/Reuni` | réunit les morceaux de plusieurs agents en un jeu, le joue, et dit quel morceau casse quelle partie. D'abord : `build/studio assemble JEU --decoupe 4 --write games/Morceaux` | écrit le jeu to, et plan.txt quand sheet est donné |
 | `build/studio variant JEU tests/variant/BatailleNavale.fiche games/Nouveau` | fait un autre jeu sur la même progression, d'une autre allure | écrit le dossier to ; garde ses fichiers changés à la main |
 | `build/studio variant --help` | montre la fiche d'une variante | rien |
 | `build/studio variant prendre JEU carte games/Autre` | prend la carte, un kit ou un son d'un jeu pour un autre | ajoute, change ou retire des fichiers de project : written et removed |
