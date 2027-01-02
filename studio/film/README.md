@@ -22,6 +22,7 @@ studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
 - **Le film d'une recette** (`--recette`, celui de `studio make`) va du dessin au fichier, sans prise gardée : 24 images par seconde, et seules celles qui se voient sont dessinées. Changer son titre refait donc tout le film. Une seule compression au lieu de deux.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
+- **Fumée et étincelles sont là dès la première image d'une prise** : ce qui bouge vit avant elle aussi longtemps que son plus long effet, vingt secondes au plus. Avec `--still`, `effects` dit combien de particules, où, et la longueur des traînées ; `studio replay --at` dit pareil.
 
 ## Un plan
 
