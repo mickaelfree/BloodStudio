@@ -8,7 +8,10 @@
 //   Naval.dock(player)                back on the port; false in the middle of a fight
 //   Naval.ship(player)                the model he sails, or nil
 //   Naval.captain(model)              its player, or nil
-//   Naval.owned(player)               the Id of his ship; Naval.give(player, "Cotre"): for free
+//   Naval.owned(player)               the Id of his ship
+//   Naval.give(player, "Cotre")       for free; aboard, it takes the place of his ship at once,
+//                                     with its way and its speed, and nothing hurts it for
+//                                     Change seconds
 //   Naval.buy(player, "Cotre")        bought, or: owned, older, poor, sea, failed
 //   Naval.launch("Cotre", place, yaw, "enemy")    a ship of the server, that does nothing alone
 //   Naval.steer(model, throttle, rudder)          for such a ship, from -1 to 1
@@ -23,6 +26,8 @@
 //                                     he reads it
 //   Naval.on_sail({ player, model => … })    Naval.on_dock({ player, model => … })
 //   Naval.on_buy({ player, id => … })          a ship is his: bought, or given by Naval.give
+//   Naval.on_change({ player, model, before => … })     at sea, his ship has become this one;
+//                                     before: the Id of the other
 //   Naval.on_hit({ model, damage, section, by => … })     by: the ship that fired, or nil
 //   Naval.on_sink({ model, by, player => … })     by: the player who did the most, or nil;
 //                                     player: who was aboard, or nil
@@ -59,7 +64,7 @@ pub fn module() {
     let next_id = 0
 
     let added = Table {}
-    for (_, name) in ["on_sail", "on_dock", "on_hit", "on_sink", "on_buy", "add_rule"] { added[name] = Table {} }
+    for (_, name) in ["on_sail", "on_dock", "on_hit", "on_sink", "on_buy", "on_change", "add_rule"] { added[name] = Table {} }
     fn hook(name, f) {
         if typeof(f) != "function" { error("Naval.${name} needs a function") }
         table.insert(added[name], f)
@@ -69,6 +74,7 @@ pub fn module() {
     fn Naval.on_hit(f) { hook("on_hit", f) }
     fn Naval.on_sink(f) { hook("on_sink", f) }
     fn Naval.on_buy(f) { hook("on_buy", f) }
+    fn Naval.on_change(f) { hook("on_change", f) }
     fn Naval.add_rule(f) { hook("add_rule", f) }
     fn world.tell(name, a, b, c, d) { for (_, f) in added[name] { task.spawn(f, a, b, c, d) } }
 
@@ -93,6 +99,8 @@ pub fn module() {
     let (ships, rank) = (Table {}, Table {})
     let first = ()
     for (i, ship) in Settings.Ships {
+        // Only for the server: an enemy has no price.
+        if ship.Sold == false && ship.Price == () { ship.Price = 0 }
         if typeof(ship.Id) != "string" || !string.match(ship.Id, "^[%w_]+$") || luau.len(ship.Id) > 40 {
             warn("NavalSettings: the Id of ship ${i} needs letters, digits and _ only")
         } else if ships[ship.Id] { warn("NavalSettings: two ships have the Id ${ship.Id}") }
@@ -104,7 +112,7 @@ pub fn module() {
             for (_, name) in ship.Guns { if !Settings.Guns[name] { warn("NavalSettings: ${ship.Id} has the gun ${tostring(name)}, which is not in Guns; light is used") } }
             ships[ship.Id] = ship
             rank[ship.Id] = i
-            if !first { first = ship }
+            if !first && ship.Sold != false { first = ship }
         }
     }
     if !first { error("NavalSettings: no ship can be used") }
@@ -117,7 +125,7 @@ pub fn module() {
         let mine = Sauvegarde.get(player, "Naval")
         if mine && !ships[mine.Ship] {
             let best = first
-            for (_, ship) in Settings.Ships { if ships[ship.Id] == ship && ship.Price <= (mine.Paid || 0) && ship.Price >= best.Price { best = ship } }
+            for (_, ship) in Settings.Ships { if ships[ship.Id] == ship && ship.Sold != false && ship.Price <= (mine.Paid || 0) && ship.Price >= best.Price { best = ship } }
             mine.Ship = best.Id
         }
         return mine
@@ -165,7 +173,7 @@ pub fn module() {
         }
         return best
     }
-    fn world.sheltered(ship) { return ship.Side == "players" && port_near(ship.State.X, ship.State.Z, Settings.PortReach) != () }
+    fn world.sheltered(ship) { return (ship.Shield || 0) > os.clock() || ship.Side == "players" && port_near(ship.State.X, ship.State.Z, Settings.PortReach) != () }
     fn world.ports() { return ports }
 
     fn world.hostile(a, b) {
@@ -199,13 +207,13 @@ pub fn module() {
     }
 
     // Where a ship of this size floats, as near as can be to this place.
-    fn world.berth(x, z, yaw, about, far) {
+    fn world.berth(x, z, yaw, about, far, but) {
         for ring in luau.range(0, far, 10) {
             for turn in 0..=(if ring == 0 { 0 } else { 15 }) {
                 // Ahead first, then a little more on each side.
                 let way = yaw + math.ceil(turn / 2) * (if turn % 2 == 0 { 1 } else { -1 }) * math.pi / 8
                 let state = Route.of(x - math.sin(way) * ring, z - math.cos(way) * ring, way)
-                if !free_of_ships(state, about) || Route.dry(state, about) > 0 { continue }
+                if !free_of_ships(state, about, but) || Route.dry(state, about) > 0 { continue }
                 // And some water before its bow.
                 let bow = Route.of(state.X - math.sin(way) * about.Long, state.Z - math.cos(way) * about.Long, way)
                 if Route.dry(bow, about) == 0 { return state }
@@ -390,6 +398,33 @@ pub fn module() {
 
     fn tell(player) { player.SetAttribute("Ship", Naval.owned(player)) }
 
+    // The new ship where the old one is, as it goes. Where it does not fit, as near as can be.
+    fn change(player, old, kind) {
+        let (body, was) = ((Modele.read)(Modele.make(kind)), old.State)
+        let about = Route.about(kind, body.Size)
+        let state = Route.of(was.X, was.Z, was.Yaw)
+        if Route.dry(state, about) > 0 || !free_of_ships(state, about, old) { state = world.berth(was.X, was.Z, was.Yaw, about, 300, old) }
+        if !state { body.Model.Destroy(); return false }
+        state.Speed = math.clamp(was.Speed, -kind.Speed * 0.4, kind.Speed)
+        let ship = launch(kind, state, old.Side, body)
+        // What he sent for the old one is older than what he sends for this one.
+        for (_, name) in ["Number", "Throttle", "Steer", "Heard", "Aim", "Range", "From"] { ship[name] = old[name] }
+        ship.Shield = os.clock() + Settings.Change
+        // What he has done to the others stays his.
+        for (_, other) in world.ships {
+            if other.Foes[old] { other.Foes[ship] = other.Foes[old] }
+            if other.Foe == old { other.Foe = ship }
+        }
+        old.Weld.Destroy()
+        old.Player = ()
+        seats[player] = ()
+        board(player, ship)
+        remove(old)
+        world.near(Route.flat(state).Position, "change", ship.Id)
+        world.tell("on_change", player, ship.Model, old.Ship.Id)
+        return true
+    }
+
     fn Naval.give(player, id) {
         let mine = saved(player)
         if !mine || !ships[id] { return false }
@@ -397,20 +432,15 @@ pub fn module() {
         mine.Paid = math.max(mine.Paid || 0, ships[id].Price)
         tell(player)
         world.tell("on_buy", player, id)
-        // In a port, the new one takes the place of the old one at once.
         let old = seats[player]
-        if old && !old.Sinking && world.sheltered(old) {
-            ashore(player, old)
-            remove(old)
-            Naval.sail(player)
-        }
+        if old && !old.Sinking && old.Ship.Id != id { change(player, old, ships[id]) }
         return true
     }
 
     // Nothing waits between the payment and the ship.
     fn Naval.buy(player, id) {
         let (mine, ship) = (saved(player), ships[id])
-        if !mine || !ship { return "failed" }
+        if !mine || !ship || ship.Sold == false { return "failed" }
         if mine.Ship == id { return "owned" }
         if rank[id] < rank[mine.Ship] { return "older" }
         if seats[player] && (seats[player].Sinking || !world.sheltered(seats[player])) { return "sea" }
@@ -426,7 +456,7 @@ pub fn module() {
         if !Demandes.allow(player, "NavalAsk", 4) { return "failed" }
         if what == "buy" {
             let name = Demandes.word(id, 40)
-            return if name { Naval.buy(player, name) } else { "failed" }
+            return if name && Settings.Shop != false { Naval.buy(player, name) } else { "failed" }
         }
         if what == "sail" { let (_, why) = Naval.sail(player); return why }
         if what == "home" { return if Naval.dock(player) { "" } else { "fight" } }
