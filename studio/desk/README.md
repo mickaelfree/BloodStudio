@@ -209,6 +209,8 @@ Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regar
 
 Dans l’aperçu d’une image `.photo`, **Fixer A** garde le rendu en mémoire. Ferme l’aperçu, modifie le texte et refais l’image, ou ouvre une autre image du même jeu. **Voir A** et **Voir B** alternent entre la référence et le rendu courant. Seul B donne accès à son texte. **Remplacer A** garde B comme nouvelle référence. **Retirer A** oublie la référence. Ces gestes ne modifient aucun fichier.
 
+Depuis **Voir A**, choisis **Écarts** pour comparer deux images de mêmes dimensions. Le titre compte les pixels modifiés à la résolution d’origine. Le noir indique les pixels identiques. La luminosité indique le plus grand écart mesuré sur les canaux RVB prémultipliés et sur l’opacité. Les couleurs entièrement transparentes sont ignorées. Dans une vue réduite, chaque zone garde son écart maximal. La carte occupe jusqu’à 7,91 Mio pour 1 920 × 1 080 pixels. **Voir A** ou **Voir B** la libère.
+
 Pendant le rendu, l’atelier conserve le nom et le chemin de l’image demandée. Les commandes de vitrine et de forge sont refusées jusqu’à la fin de ce travail. Si tu changes de jeu, la réponse du précédent est ignorée. L’ancien aperçu ne permet plus d’ouvrir un texte du même nom dans le nouveau jeu. Un échec du rendu laisse A en mémoire.
 
 La référence occupe au plus 1 920 × 1 080 pixels RGBA, soit environ 7,9 Mio de données de pixels. Elle disparaît à la fermeture de l’application. Les commandes de comparaison apparaissent dès que la boîte a 520 unités de largeur à l’échelle choisie.
@@ -253,20 +255,24 @@ Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`
 
 ### Compte et avatar
 
-Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le prochain essai. Les deux joueurs locaux de F7 utilisent ce choix. En R15, quinze volumes forment le corps. Les coudes et les genoux se plient pendant la marche et le saut. Les accessoires du premier joueur suivent la tête ou le centre du torse. En vue rapprochée, seul le corps du joueur dont on prend la vue disparaît.
+Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le prochain essai. Les deux joueurs locaux de F7 utilisent ce choix. En R15, quinze volumes forment le corps. Les coudes et les genoux se plient pendant la marche et le saut. Les accessoires du premier joueur suivent la tête ou le torse, sauf l’épaulière qui suit le bras droit. La ceinture reste au centre du bas du torse. En vue rapprochée, seul le corps du joueur dont on prend la vue disparaît.
 
 Dans un jeu existant avec le personnage par défaut, l’aperçu R15 utilise la pose animée de chaque membre pour placer ses panneaux et ses effets. Pour essayer, accroche un panneau et une lumière décalée à la main droite, puis marche, saute et change de vue avec F7. La taille du support vient du jeu. R6 et les personnages personnalisés gardent le décalage par rapport à la racine. Cette animation locale ne change ni les collisions ni les positions lues par les scripts.
 
 Un accessoire ajouté par un script suit aussi son membre dans cet aperçu. Il faut un `Handle` libre, sans collision, avec un `AccessoryWeld` actif vers ce membre. La vue rapprochée masque l’accessoire avec le corps du joueur local. Pour vérifier le retrait, désactive la soudure à l’arrêt, puis réactive-la et supprime l’accessoire.
 
-Au démarrage, le bureau demande ces poses avec l’ordre `r15` si le simulateur le propose. Le message `wear` reprend les champs de `part` jusqu’au roulis et ajoute le joueur, le rôle et les douze valeurs du repère local `C1 * C0:Inverse()`. Les trois premières donnent le décalage. Les neuf suivantes donnent les lignes de la rotation. Un message `part` rétablit la pose du jeu et `gone` retire la pièce. Les autres clients continuent de recevoir les messages habituels.
+Pour essayer un outil simple, équipe-le avec un `RightGrip` actif, puis change la prise, saute et range-le. Sa poignée suit la main droite en R15. Une poignée ancrée, avec collision ou soudée à une autre pièce de l’outil garde la pose du jeu.
+
+Au démarrage, le bureau demande ces poses avec l’ordre `r15` si le simulateur le propose. Le message `wear` reprend les champs de `part` jusqu’au roulis et ajoute le joueur, le rôle et les douze valeurs du repère local. Il vaut `C1 * C0:Inverse()` pour un accessoire et `C0 * C1:Inverse()` pour une prise d’outil. Les trois premières donnent le décalage. Les neuf suivantes donnent les lignes de la rotation. Un message `part` rétablit la pose du jeu et `gone` retire la pièce. Les autres clients continuent de recevoir les messages habituels.
 
 
 Le choix reste en mémoire dans la fenêtre, sans modifier les fichiers du jeu, les collisions ou le type du personnage créé par le script du PNJ. Cette animation locale n’importe ni maillage ni piste d’animation Roblox. F7 partage un clavier et ne crée aucune connexion réseau entre joueurs.
 
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
 
-L’aperçu montre un seul accessoire par emplacement. Le script du PNJ R15 charge la tenue publique au démarrage et conserve les accessoires superposés des emplacements intacts. Essayer un accessoire remplace tout son emplacement. Appuyer sur un accessoire porté enlève tout cet emplacement. Si le profil est indisponible au démarrage, le script applique les choix explicites à la tenue de départ. Le bouton **Tout enlever** revient à la tenue de départ sans profil. Une réponse invalide laisse la tenue en place.
+L’aperçu montre un seul accessoire par emplacement. Sur Roblox, le script du PNJ R15 tente de charger la tenue publique au démarrage et conserve les accessoires superposés des emplacements intacts. Essayer un accessoire remplace tout son emplacement. Appuyer sur un accessoire porté enlève tout cet emplacement. Si le profil est indisponible au démarrage, le script applique les choix explicites à la tenue de départ. Le bouton **Tout enlever** revient à la tenue de départ sans profil. Une réponse invalide laisse la tenue en place.
+
+Dans le simulateur des jeux Luau existants, **Poser ce personnage** peut être essayé hors ligne avec la tenue de départ et les choix explicites. Le PNJ utilise quinze volumes articulés et une forme simple par emplacement occupé. La simulation ne télécharge aucun profil ni maillage.
 
 ### Les scripts
 
