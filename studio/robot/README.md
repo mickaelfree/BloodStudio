@@ -58,6 +58,15 @@ Le temps part dans les scripts du jeu, rejoués à chaque image. Quatre règles,
 
 Un jeu qui calcule plus de trois secondes **de processeur** dans un pas est arrêté, et doit s'arrêter une deuxième fois sur les mêmes actions avant d'être accusé. Si l'ordinateur ne répond plus pendant dix minutes, le rapport dit « l'ordinateur était trop occupé », sous `simulateur`, et jamais `jeu-arrete`.
 
+### Un très grand jeu
+
+`build/studio robot JEU --temps 120` rend sa réponse au plus tard après 120 secondes. Un jeu trop grand pour être vu en entier a 600 secondes si l'on ne dit rien.
+
+- **Les défauts se disent dès qu'ils sont trouvés**, sur la sortie d'erreur : `robot : 3 s, grave · erreur-script · code/server/Module7.blood:10`. Sans attendre, donc sans la deuxième vérification.
+- **Ce qui n'a pas été essayé est nommé à la fin** : parmi seize parties, de « les objets de la carte » à « refaire chaque accusation ». En JSON, `coupe` et `pas_essaye`, et `ok` est faux : un rapport coupé ne prouve rien du reste. Il n'est jamais gardé.
+- **Ce qui n'a pas été mené au bout n'accuse pas** : un rubis frappé quatre fois sur dix n'est pas « rien ne donne de Gemmes ». Le défaut descend à « à regarder », avec les noms.
+- **Mesuré** sur un jeu fait pour cela, 12 000 blocs et 519 scripts : réponse entière en 31 s, première erreur dite à 3 s ; avec 12 secondes, réponse en 12,9 s. Un vrai grand jeu reçu de Roblox reste à mesurer.
+
 ## Un parcours, sans qu'on le lui dise
 
 Une étape est un endroit qui écoute un contact, ou dont le nom dit ce qu'il est (`Checkpoint3`, `Etape_Lave`, `Porte_Boucle_2`, `Stages/4`…), même si le serveur regarde seulement où est le joueur. Les noms d'une même famille font un parcours, dans l'ordre de leurs numéros, sinon de leur distance à l'arrivée. Le robot reste sur le départ jusqu'à ce que le jeu réponde. Ce qui renvoie en arrière (lave, portail) est évité ensuite. Ce qu'un parcours ou un combat rapporte compte comme un gain : un jeu où l'on ne gagne que là n'est pas « bloqué ».
@@ -259,6 +268,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
 | `home.blood` | le parcours honnête : vendre, partir, revenir ; rien de perdu, rien en double |
 | `sea.blood` | le kit naval : le capitaine aux touches, puis le même avec un client modifié |
+| `budget.blood` | un temps tenu, les défauts dits tout de suite, ce qui n'a pas été essayé |
 | `friends.blood` | les deux amis |
 | `goals.blood` | les objectifs qui n'avancent pas, et ce que les scripts disent dans la console |
 | `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
