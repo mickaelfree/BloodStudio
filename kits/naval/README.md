@@ -106,8 +106,8 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 
 ![Chaque effet, avant et après](images/effets-avant-apres.png)
 
-- `NavalEclats` : ce qui a une forme, en blocs, boules et cylindres (flamme de bouche, anneau d'écume, colonne d'eau, débris). Douze pièces au plus par effet, reprises d'une fois à l'autre.
-- `NavalGrains` : ce qui n'en a pas, en particules (fumée, embruns, étincelles, feu, nuages), avec les deux images que Roblox a déjà. Rien n'est à envoyer.
+- `NavalEclats` : ce qui a une forme, en blocs et cylindres (flamme de bouche, anneau d'écume, colonne d'eau, débris). Jamais de boule : sur l'eau, on croit voir une balle. Douze pièces au plus par effet, reprises d'une fois à l'autre.
+- `NavalGrains` : ce qui n'en a pas, en particules (fumée, embruns, étincelles, feu, nuages, écume couchée sur l'eau, qui dure moins d'une seconde), avec les deux images que Roblox a déjà. Rien n'est à envoyer.
 - **Le sillage** s'ouvre de 19 degrés de chaque côté. Ses bras s'allongent avec la vitesse et se courbent quand le navire tourne.
 - **Une épave** prend de la gîte, tient un instant, roule, puis glisse. Touchée au milieu, elle se retourne.
 - La fumée monte quel que soit le sens des repères `Fumee` et `Flamme` du modèle.
