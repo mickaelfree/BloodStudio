@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// HDR in ordinary colours. The light of a film of a recent phone goes far over
+// the white of a screen (Rec. ITU-R BT.2100): what is brighter than white is
+// pressed under it (Report ITU-R BT.2390, 5.4), the rest stays as it was, and
+// colours that a screen cannot show come back to the closest it can.
+namespace hevc
+
+// Steps of the table on each side.
+const SIDE: u64 = 33
+
+/// What each colour becomes: for 33 steps of light, blue and red, the same three
+/// in BT.709, from 16 to 235, in 1/64.
+pub struct Tone { table: Vec<[i16; 4]> }
+
+fn power(a: f64, b: f64) -> f64 { if a <= 0.0 { 0.0 } else { std.f64.pow(a, b) } }
+
+// The curve PQ, from light in 1/10000 of its greatest to what is written, and back.
+fn pq_of(light: f64) -> f64 { let p = power(light, 0.1593017578125); power((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375) }
+fn of_pq(v: f64) -> f64 { let p = power(v, 1.0 / 78.84375); power((p - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125) }
+
+// The curve HLG, back to the light of the scene.
+fn of_hlg(v: f64) -> f64 { if v <= 0.5 { v * v / 3.0 } else { (std.f64.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 } }
+
+// White of a screen, and the brightest light that is expected, in candelas a square metre: Report ITU-R BT.2408.
+const WHITE: f64 = 203.0
+const BRIGHT: f64 = 1000.0
+
+// Presses what comes near the brightest light under the white of a screen. All in PQ, as a part of the brightest.
+fn pressed(nits: f64) -> f64 {
+    let top = pq_of(BRIGHT / 10000.0)
+    let (e, most) = ((pq_of(nits / 10000.0) / top).min(1.0), pq_of(WHITE / 10000.0) / top)
+    let knee = 1.5 * most - 0.5
+    if e <= knee { return nits }
+    let t = (e - knee) / (1.0 - knee)
+    let (t2, t3) = (t * t, t * t * t)
+    of_pq(((2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) + (3.0 * t2 - 2.0 * t3) * most) * top) * 10000.0
+}
+
+/// `curve` is 16 for PQ and 18 for HLG, `primaries` 9 for BT.2020.
+pub fn Tone.new(curve: u8, primaries: u8, full: bool) -> Tone {
+    let out = Vec.with_capacity<[i16; 4]>(SIDE * SIDE * SIDE)
+    let step = 1.0 / (SIDE - 1).to_f64()
+    for l in 0..SIDE { for b in 0..SIDE { for r in 0..SIDE {
+        let (y, u, v) = (l.to_f64() * step, b.to_f64() * step, r.to_f64() * step)
+        if full { u = (u * 1023.0 - 512.0) / 1023.0; v = (v * 1023.0 - 512.0) / 1023.0 }
+        else { y = (y * 1023.0 - 64.0) / 876.0; u = (u * 1023.0 - 512.0) / 896.0; v = (v * 1023.0 - 512.0) / 896.0 }
+        // BT.2020, as it is written.
+        let c: [f64; 3] = [y + 1.4746 * v, y - 0.16455 * u - 0.57135 * v, y + 1.8814 * u]
+        for k in 0u64..3 { c[k] = c[k].max(0.0).min(1.0); c[k] = if curve == 18 { of_hlg(c[k]) } else { of_pq(c[k]) * 10000.0 } }
+        if curve == 18 {
+            // From the scene to a screen of a thousand candelas.
+            let s = BRIGHT * power(0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2], 0.2)
+            for k in 0u64..3 { c[k] = c[k] * s }
+        }
+        // The brightest of the three is pressed, and the others follow: the hue stays.
+        let high = c[0].max(c[1]).max(c[2])
+        if high > 0.0 { let s = pressed(high) / high / WHITE; for k in 0u64..3 { c[k] = c[k] * s } }
+        if primaries != 1 {
+            let (p, q, s) = (c[0], c[1], c[2])
+            c = [1.6605 * p - 0.5876 * q - 0.0728 * s, -0.1246 * p + 1.1329 * q - 0.0083 * s, -0.0182 * p - 0.1006 * q + 1.1187 * s]
+        }
+        // A colour out of reach goes towards grey until it can be shown.
+        let grey = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0).min(1.0)
+        let keep: f64 = 1.0
+        for v in c { if v < 0.0 { keep = keep.min(grey / (grey - v)) } else if v > 1.0 { keep = keep.min((1.0 - grey) / (v - grey)) } }
+        for k in 0u64..3 { c[k] = power((grey + (c[k] - grey) * keep).max(0.0).min(1.0), 1.0 / 2.2) }
+        let light = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        let (blue, red) = ((c[2] - light) / 1.8556, (c[0] - light) / 1.5748)
+        out.push([((16.0 + 219.0 * light) * 64.0 + 0.5).to_i16(), ((128.0 + 224.0 * blue) * 64.0 + 0.5).to_i16(), ((128.0 + 224.0 * red) * 64.0 + 0.5).to_i16(), 0])
+    } } }
+    Tone { table: move out }
+}
+
+// The colour at a place of the table, between its eight neighbours. `all`: the two colours too.
+@inline @overflow(wrap)
+fn Tone.at(t: Tone, l: i32, b: i32, r: i32, from: u64, to: u64) -> [i32; 3] {
+    // 1023 is the last step: places are in 1/256 of a step.
+    let (x, y, z) = (l * 8200 >> 10, b * 8200 >> 10, r * 8200 >> 10)
+    let (i, j, k) = (std.num.min(x >> 8, 31), std.num.min(y >> 8, 31), std.num.min(z >> 8, 31))
+    let (fx, fy, fz) = (x - (i << 8), y - (j << 8), z - (k << 8))
+    let base = ((i * 33 + j) * 33 + k).to_u64()
+    let out: [i32; 3] = [0; 3]
+    let (p, q) = (t.table[base..base + 35], t.table[base + 1089..base + 1089 + 35])
+    for c in from..to {
+        let a = (p[0][c].to_i32() * (256 - fz) + p[1][c].to_i32() * fz) >> 8
+        let d = (p[33][c].to_i32() * (256 - fz) + p[34][c].to_i32() * fz) >> 8
+        let e = (q[0][c].to_i32() * (256 - fz) + q[1][c].to_i32() * fz) >> 8
+        let f = (q[33][c].to_i32() * (256 - fz) + q[34][c].to_i32() * fz) >> 8
+        let (g, h) = ((a * (256 - fy) + d * fy) >> 8, (e * (256 - fy) + f * fy) >> 8)
+        out[c] = (g * (256 - fx) + h * fx) >> 8
+    }
+    out
+}
+
+/// Two rows of light and the row of colours between them, of 10 bits, to 8 bits of a screen.
+@overflow(wrap)
+pub fn Tone.rows(t: Tone, a: [u16], b: [u16], u: [u16], v: [u16], mut out: [u8], to: u64, wide: u64, tint: u64, next: u64) {
+    for x in 0..u.len() {
+        let (blue, red) = (u[x].to_i32(), v[x].to_i32())
+        let sum = 2i32
+        for (row, r) in [(a, 0u64), (b, 1)] { for k in 0u64..2 {
+            let l = row[2 * x + k].to_i32()
+            sum += l
+            out[to + r * wide + 2 * x + k] = ((t.at(l, blue, red, 0, 1)[0] + 32) >> 6).to_u8()
+        } }
+        let c = t.at(sum >> 2, blue, red, 1, 3)
+        out[tint + x] = ((c[1] + 32) >> 6).to_u8()
+        out[tint + next + x] = ((c[2] + 32) >> 6).to_u8()
+    }
+}
+
+test "what is not bright stays as it was, white stays white, and nothing goes over" {
+    let t = Tone.new(16, 9, false)
+    // Grey of 50 candelas, and of a white screen, and of 1000: written in PQ.
+    let seen = Vec.new<i32>()
+    for nits in [0.0f64, 50.0, 90.0, 203.0, 1000.0, 4000.0] {
+        let y = (64.0 + 876.0 * pq_of(nits / 10000.0) + 0.5).to_i32()
+        let c = t.at(y, 512, 512, 0, 3)
+        assert (c[1] - 128 * 64).abs() < 64 && (c[2] - 128 * 64).abs() < 64
+        seen.push((c[0] + 32) >> 6)
+    }
+    assert seen[0] == 16 && seen[4] >= 232 && seen[5] <= 235
+    // 50 of 203, on a screen of 2.2.
+    let want = 16.0 + 219.0 * power(50.0 / 203.0, 1.0 / 2.2)
+    assert (seen[1].to_f64() - want).abs() < 3.0
+    for i in 1..seen.len() { assert seen[i] >= seen[i - 1] }
+}
