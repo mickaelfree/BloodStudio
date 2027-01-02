@@ -9,16 +9,14 @@ export PATH="$HOME/.blood-studio/bin:$root/build/tools:$PATH" BLOOD_TOOLCHAIN="$
 build="$root/build/anim-test"
 # Copies, never links: this folder is emptied each time.
 [[ ! -L "$build" ]] || { echo "$build must not be a link" >&2; exit 1; }
-rm -rf "${build:?}/src"
-mkdir -p "$build/src/vendor"
-for name in rbxl mesh render anim vendor/lz4; do cp -r "$root/studio/$name" "$build/src/$name"; done
-printf 'Workspace {\n    members: ["rbxl", "mesh", "render", "anim", "anim/cli", "vendor/lz4"]\n    toolchain: "0.0.29"\n}\n' > "$build/src/workspace.blood"
-cp "$root/studio/package.lock" "$build/src/package.lock"
-(cd "$build/src" && blood build --release anim_cli.main --opt 2 -o ../anim >&2)
+rm -rf "${build:?}"
+mkdir -p "$build"
+# In the workspace of the studio itself: a package that this one starts to read is there.
+(cd "$root/studio" && blood build --release anim_cli.main --opt 2 -o "$build/anim" >&2)
 [[ "${1:-}" != --tools ]] || exit 0
 
 fail() { echo "studio_anim: $1" >&2; exit 1; }
-(cd "$build/src" && blood lint anim && blood lint anim/cli && blood test anim) || fail "the package is wrong"
+(cd "$root/studio" && blood lint anim && blood lint anim/cli && blood test anim) || fail "the package is wrong"
 
 # Every movement of the kit is good.
 "$build/anim" "$root/kits/mouvements" --all || fail "a movement breaks a rule"
