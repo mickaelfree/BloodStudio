@@ -36,9 +36,24 @@ La mission demande : 80 sur 100 pour moins de 20 000 tokens. `plan banc` refait 
 | obby | 28 157 → 6 942 | 13 → 6 | 83 → 83 | 51 → 32 |
 | course | 28 010 → 6 670 | 13 → 6 | 87 → 89 | 76 → 47 |
 
-« Combat » n'est pas encore bon : le robot accuse un rocher du bord de la carte d'être une porte fermée, ce que `task/balance-stable` corrige.
+« Combat » a 89 et aucun défaut avec le robot de `task/balance-stable` ; sans lui, un rocher du bord de la carte est pris pour une porte fermée.
 
 Ces deux journaux ont été joués par un agent qui connaissait le dépôt, pas par une session neuve d'un petit modèle : voir `essai/README.md`. Plus des deux tiers de ce qui reste est `CLAUDE.md`.
+
+### Comme un joueur le dirait
+
+`essai/joueurs/` : cinq idées plus dures, et le même banc. `studio/demande/clear.blood` lit d'abord le texte : il répare les fautes de frappe (« ramase », « ya des lou ») et met l'anglais en français, dans l'ordre du français. Ce qu'il a lu autrement est dit. Un mot juste n'est jamais changé : une épreuve relit les quarante idées et les guides du dépôt.
+
+| Idée | Tokens | Note | Gestes joués | Mots gardés |
+| --- | --- | --- | --- | --- |
+| courte (pêche) | 7 014 → 6 905 | 76 → 76 | 50 → 100 | 83 → 83 |
+| avec des fautes | 7 342 → 7 013 | 90 → 90 | 70 → 100 | 54 → 100 |
+| en anglais | 7 068 → 6 977 | 90 → 76 | 43 → 100 | 58 → 100 |
+| deux genres | 7 262 → 7 162 | 89 → 89 | 53 → 100 | 66 → 100 |
+| impossible | 7 328 → 6 098 | 90 → pas de jeu | 0 | 30 |
+
+- **Impossible** : avant, un jeu de crayons à casser, noté 90. Maintenant `plan jeu` ne fait rien et dit les gestes que le studio ne sait pas faire.
+- **76 pour la pêche** : `studio balance` ne joue pas les gestes (`action`), et conclut que personne ne gagne rien. **76 en anglais** : le visiteur de la note vide son sac une fois, au début, et ne retourne jamais au marchand : 12 points « pas essayés ». Les deux mesures sont fausses, pas les jeux.
 
 ## Le plan
 
