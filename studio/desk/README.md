@@ -122,6 +122,10 @@ Sur une pente, l'objet se penche comme le sol, à l'endroit exact de la souris ;
 
 Ctrl K, puis des mots, sans accents ni ordre : « nuit », « semis », « poser tree », « aller à rocher », « sapin » (puis le catalogue). Avec un nombre : `pas 2`, `pas taille 4`, `pas angle 15`, `écart 6`, `tourner 30` (autour de Y), `pencher 10` (X), `rouler 10` (Z). Haut, Bas, Entrée ; Échap ferme. Une phrase va aussi (« ajouter une arme »), et le nom d'un script l'ouvre (« recoltemain »).
 
+Les règles du jeu se trouvent par leurs mots : « prix du mixeur » ouvre ce nombre dans la fiche, « prix du mixeur 300 » l'écrit. « dégâts cloueuse 30 », « nombre de joueurs 6 », « tours du canyon 3 » vont aussi : `seek_line.blood`. Une ligne ouverte montre ce qu'elle peut encore dire, un bouton par mot, et les choix (sorte, niveau, épreuve, couleur) : `line_more.blood`.
+
+Un changement répond sans attendre les longues parties (plus de 90 secondes de jeu, comme un match entier). Elles se jouent ensuite, et la fenêtre dit si l'une échoue. Seule, la commande `studio game` les joue toutes.
+
 ### Les angles
 
 Un jeu reçu garde tout angle. Dans un jeu écrit ici, cela dépend des outils du studio : la fenêtre leur demande à l'ouverture, sans rien écrire. S'ils ne gardent que des quarts de tour, un autre angle est refusé et c'est dit ; la pose reste droite et les flèches pour tourner ne se montrent pas. Le correctif qui les fait garder est `studio/scene/a-brancher.patch`, de la tâche `carte-libre`.

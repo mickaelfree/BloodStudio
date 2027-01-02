@@ -198,3 +198,47 @@ Ce qui reste à regarder : le cadre prend aussi ce qui se voit à travers une ba
 Épreuves après la fusion de la base : `desk` 191 sur 191, `forge` 124 sur 124, `sim` 98 sur 98 avant la fusion, `api_cli` 11 sur 11, les épreuves touchées d'`api` et de `mcp`. `make check` et `make test` en entier n'ont pas été lancés. Les épreuves de durée de `desk` (50 ms par image) échouent parfois quand la machine fait autre chose ; seules, elles passent.
 
 Trouvé en relançant tout : une boucle qui écrit sans cesse remplissait la limite de la Console, et cachait l'erreur qui l'arrête. Corrigé, avec l'épreuve `a script that fails is said with its line…`.
+
+## 7. Troisième passage : la première heure, et six genres de plus
+
+### Les prix
+
+La cible fausse était écrite en tête de `studio/balance/targets.blood` : premier achat à 2 minutes, chaque attente au plus double de la précédente, et rien sur la deuxième zone. Elle dit maintenant : premier achat avant 1 minute, deuxième lieu entre 5 et 12, tout acheté pas avant 1 h 30. Temps de jeu simulés, pas ceux de vrais joueurs.
+
+| Départ | Premier achat, débutant / régulier | Deuxième lieu, débutant / régulier | Tout acheté, régulier |
+| --- | --- | --- | --- |
+| simulateur | 0:48 / 0:25 | 11:20 / 6:17 (avant : 52:38 / 29:56) | 2 h 19 |
+| combat | 0:46 / 0:36 | 7:58 / 7:00 | 1 h 36 (avant : 30 min) |
+| tycoon | 0:25 / 0:19 | 6:37 / 6:31, le premier bâtiment | 2 h |
+| obby | 0:09 / 0:05 | aucun : les étapes s'ouvrent à pied | 1 h 42 (avant : 5 min) |
+| course | 0:30 / 0:26 | 7:37 / 7:24 | 2 h 21 (avant : 1 h 01) |
+| tir | 0:09 / 0:05 | aucun : une arène | 2 h 24 (avant : 6 min 36) |
+
+Des prix seuls ne suffisent pas quand il y a deux choses à acheter : `--write` donne alors le bon début, dit que c'est trop peu, et renvoie à `--contenu soiree --write`, qui tient les trois règles. Un débutant de dix minutes par jour n'achète pas tout en trente jours dans le départ combat : il y meurt souvent.
+
+### Le parcours, avant → après
+
+Une action est une phrase dans Ctrl K, un clic ou une valeur tapée. Les temps vont de l'ouverture de la fenêtre à la réponse, sans la main.
+
+| Genre | Geste | Avant | Après |
+| --- | --- | --- | --- |
+| tir | changer un nombre, n'importe lequel | 19,3 s | 1,4 s ; le match entier se joue après |
+| tir | dégâts d'une arme | 5 actions, et savoir écrire `degats` à la main | 1 action |
+| tir | ajouter une arme | Ctrl K menait aux épées | 1 action, une sorte qui manque |
+| tir | difficulté des adversaires | la ligne à réécrire | 2 actions, trois boutons |
+| tycoon | prix d'une machine | 5 actions | 1 action, 2,5 s |
+| tycoon | nombre de parcelles | 4 actions, mot à connaître | 1 action, 2,7 s |
+| tycoon | ajouter une machine | 1 action | 1 action, 2,8 s |
+| obby | longueur d'une étape | 5 actions | 1 action, 1,8 s |
+| obby | changer l'épreuve d'une étape | la ligne à réécrire | 3 actions, cinq boutons |
+| obby | ajouter une étape | 1 action | 1 action, 1,9 s |
+| course | tours d'un circuit | 5 actions | 1 action, 2,2 s |
+| course | ajouter un circuit | 1 action | 1 action, 2,7 s |
+| gestes | un geste prêt à jouer | 2 actions ; « saluer » et « emote » inconnus | 2 actions, 0,7 s ; les mots sont connus |
+| donjon | un donjon dans le jeu | 2 actions, posé sur la carte du jeu | 2 actions, 2 s, posé à côté |
+| tous | « Quoi faire » | 13 s | 0,7 à 1,5 s ; la liste se complète ensuite |
+| tous | « tout est acheté après… » | un conseil | un bouton, qui ajoute une semaine de contenu |
+
+Les cinq gênes corrigées : l'attente du match entier dans le tir, les règles introuvables dans Ctrl K, les mots de la fiche à connaître par cœur, les armes du tir, le donjon posé sur le jeu. Épreuves : `newcomer_tests`, `seek_line`, `line_more`, `atelier_tests`, `openings_tests`, `offer_tests`, `first_tests`, `judge/real_tests`.
+
+Restent : « recul », « voiture », « chronomètre », « classement » et « tapis roulant » ne mènent nulle part dans Ctrl K ; le donjon posé à côté n'a pas de chemin depuis le départ.
