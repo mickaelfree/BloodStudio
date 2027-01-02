@@ -88,13 +88,13 @@ Dans ce premier passage, le seul `mensonge` venait du banc : il annulait après 
 | Projets | Cause | Maintenant |
 | --- | --- | --- |
 | 23 | `desk` refusait un jeu sans carte (`UNKNOWN_ZONE`), code 0 | la fenêtre s'ouvre et dit que la carte se fait en jouant |
-| 16 | `import` s'arrêtait au premier paquet, sous-module ou dossier vide absent | le jeu est pris, `manque` dit quoi, et la commande à lancer |
+| 15 | `import` s'arrêtait au premier paquet, sous-module ou dossier vide absent | le jeu est pris, `manque` dit quoi, et la commande à lancer |
 | 11 | les faces d'un bloc inconnues du simulateur | jouées |
 | 7 | `SetCoreGuiEnabled` ne faisait rien | gardé, par joueur |
 | 6 | fausses accusations d'`api check` : un type du script nommé comme une classe, une valeur facultative, des octets dans un motif, un test, un module fait pour les joueurs | plus dites |
 | 4 | `UserSettings()` | joué |
 | 3 | `require` par un chemin | `./` `../` `@self` `@game` |
-| 3 | `.toml` refusés | lus, 192 vrais fichiers comparés à Rojo |
+| 2 | `.toml` refusés | lus, 192 vrais fichiers comparés à Rojo |
 | 2 | la machine en Blood rendait la fonction d'`ipairs` à la mémoire : plantage, ou 724 erreurs qui n'existaient pas | corrigé ; les deux machines disent la même chose, au signe près, sur 50 jeux |
 | 2 | un bloc sans place ni taille écrite ne se déplaçait pas ; `Position` d'un projet Rojo perdue | déplacé ; placé |
 | 2 | `check` disait absent un module que Cmdr déplace en jouant | plus dit |
