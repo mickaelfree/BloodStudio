@@ -17,6 +17,7 @@ extern bool bs_dialog_test_agreed(void);
 static const char *project_dir;
 
 // Every line of Output since the last call that matched.
+static bool asked_to_send;
 static bool said(const char *text) {
     g_autoptr(GString) all = g_string_new(NULL);
     for (GtkWidget *w = message; w; w = gtk_widget_get_next_sibling(w)) {
@@ -24,6 +25,8 @@ static bool said(const char *text) {
         g_string_append_printf(all, "%s\n", line);
     }
     if (!strstr(all->str, text)) return false;
+    // The question may come with the message before it: what is read now leaves the window.
+    asked_to_send = strstr(all->str, "Ctrl+S encore pour envoyer") != NULL;
     request(76);
     return true;
 }
@@ -133,7 +136,8 @@ static gboolean project_step(gpointer data) {
         break;
     }
     case 91: // Nothing is online before the second Ctrl+S.
-        if (!said("Ctrl+S encore pour envoyer")) break;
+        if (!asked_to_send && !said("Ctrl+S encore pour envoyer")) break;
+        asked_to_send = false;
         require_test(project_key(GDK_KEY_s, GDK_CONTROL_MASK), "Ctrl+S again");
         test_step = 92;
         break;
@@ -221,13 +225,15 @@ static gboolean project_step(gpointer data) {
         }
         if (!capture_window(dialog, "project-pull.png")) break;
         bs_dialog_test_send();
+        asked_to_send = false; // That one was about the changes before this version.
         test_step = 17;
         break;
     }
     case 17:
         if (!bs_edit_test_idle(v) || !bs_edit_test_pick(v, "Tower")) break;
         // The version received goes to Git when it is asked.
-        if (!said("Ctrl+S encore pour envoyer")) break;
+        if (!asked_to_send && !said("Ctrl+S encore pour envoyer")) break;
+        asked_to_send = false;
         require_test(project_key(GDK_KEY_s, GDK_CONTROL_MASK), "Ctrl+S sends");
         test_step = 95;
         break;
