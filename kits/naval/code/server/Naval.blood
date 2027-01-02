@@ -1,0 +1,771 @@
+//! luau
+// Kit naval: whose ship is where, its port, and what it is worth. A player only sends how
+// much he pushes and turns, where he looks, and that he fires: the rest is decided here.
+//
+//   let Naval = require(game.GetService("ServerScriptService").Naval)
+//   Naval.sail(player)                his ship, before the nearest port, with him aboard;
+//                                     true, or false and why: far, aboard, wait, rule, full
+//   Naval.dock(player)                back on the port; false in the middle of a fight
+//   Naval.ship(player)                the model he sails, or nil
+//   Naval.captain(model)              its player, or nil
+//   Naval.owned(player)               the Id of his ship
+//   Naval.give(player, "Cotre")       for free; aboard, it takes the place of his ship at once,
+//                                     with its way and its speed, and nothing hurts it for
+//                                     Change seconds
+//   Naval.buy(player, "Cotre")        bought, or: owned, older, poor, sea, failed
+//   Naval.launch("Cotre", place, yaw, "enemy")    a ship of the server, that does nothing alone
+//   Naval.steer(model, throttle, rudder)          for such a ship, from -1 to 1
+//   Naval.aim(model, place); Naval.fire(model); Naval.torpedo(model)
+//   Naval.put(model, place, yaw)      somewhere else, at rest
+//   Naval.strike(model, amount, back, by)     as a shell there: studs from its middle to its stern
+//   Naval.hurt(model, amount, by)     Naval.heal(model, amount)    Naval.sink(model)
+//   Naval.hold(player)                crates aboard, and how many there is room for
+//   Naval.spill(model, [10, 10])      crates on the sea around a ship, worth this much
+//   Naval.skill(model, "heavy")       uses what it has of this Kind: true when it is done
+//   Naval.prey(model)                 what a ship of the server hunts, or nil
+//   Naval.paint(player, [Color3, Color3, Color3])     the colours of his ships, until he goes;
+//                                     nil: those of the model
+//   Naval.boost(model, 1.5, 4)        as many times faster, for these seconds
+//   Naval.speed(model)                studs in a second, now
+//
+// What a game adds, in a script of its own (README.md has one example of each):
+//   Naval.add_rule({ player, id => return true })     may he sail? false: no; a text: no, and
+//                                     he reads it
+//   Naval.on_sail({ player, model => … })    Naval.on_dock({ player, model => … })
+//   Naval.on_buy({ player, id => … })          a ship is his: bought, or given by Naval.give
+//   Naval.on_change({ player, model, before => … })     at sea, his ship has become this one;
+//                                     before: the Id of the other
+//   Naval.on_crate({ player, coins, count => … })     a crate came aboard; count: in his hold
+//   Naval.on_sell({ player, coins, count => … })      his hold was sold, in a port
+//   Naval.on_skill({ model, name => … })     a ship used this one of its Skills
+//   Naval.on_break({ model, turret, player => … })     a turret of a chief is broken, by him
+//   Naval.on_hit({ model, damage, section, by => … })     by: the ship that fired, or nil
+//   Naval.on_sink({ model, by, player => … })     by: the player who did the most, or nil;
+//                                     player: who was aboard, or nil
+//
+// The attributes of a ship: Ship (its Id), Health, MaxHealth, Side, Driver, Fires, Holes,
+// Pace; Sinking names the section that goes under first.
+namespace naval
+
+pub fn module() {
+    let Players = game.GetService("Players")
+    let ReplicatedStorage = game.GetService("ReplicatedStorage")
+    let RunService = game.GetService("RunService")
+    let Tags = game.GetService("CollectionService")
+    let Settings = require(ReplicatedStorage.NavalSettings)
+    let Route = require(ReplicatedStorage.NavalRoute)
+    let Modele = require(ReplicatedStorage.NavalModele)
+    let Message = require(ReplicatedStorage.NavalMessage)
+    let Sauvegarde = require(script.Parent.Sauvegarde)
+    let Monnaie = require(script.Parent.Monnaie)
+    let Demandes = require(script.Parent.Demandes)
+    let Nombres = require(ReplicatedStorage.Nombres)
+    let Feu = require(script.Parent.NavalFeu)
+    let Flotte = require(script.Parent.NavalFlotte)
+    let Cale = require(script.Parent.NavalCale)
+    let Armes = require(script.Parent.NavalArmes)
+
+    let Naval = Table {}
+    // All the ships, in the order they came. Model → ship. Player → his.
+    let world = Table { ships: Table {} }
+    let models = Table {}
+    let seats = Table {}
+    let back_at = Table {}
+    // The colours that a game chose for a player.
+    let colours = Table {}
+    let ports = Table {}
+    // Block Tresor → when it can be taken again.
+    let crates = Table {}
+    let next_id = 0
+
+    let added = Table {}
+    for (_, name) in ["on_sail", "on_dock", "on_hit", "on_sink", "on_buy", "on_change", "on_crate", "on_sell", "on_skill", "on_break", "add_rule"] { added[name] = Table {} }
+    fn hook(name, f) {
+        if typeof(f) != "function" { error("Naval.${name} needs a function") }
+        table.insert(added[name], f)
+    }
+    fn Naval.on_sail(f) { hook("on_sail", f) }
+    fn Naval.on_dock(f) { hook("on_dock", f) }
+    fn Naval.on_hit(f) { hook("on_hit", f) }
+    fn Naval.on_sink(f) { hook("on_sink", f) }
+    fn Naval.on_buy(f) { hook("on_buy", f) }
+    fn Naval.on_change(f) { hook("on_change", f) }
+    fn Naval.on_crate(f) { hook("on_crate", f) }
+    fn Naval.on_sell(f) { hook("on_sell", f) }
+    fn Naval.on_skill(f) { hook("on_skill", f) }
+    fn Naval.on_break(f) { hook("on_break", f) }
+    fn Naval.add_rule(f) { hook("add_rule", f) }
+    fn world.tell(name, a, b, c, d) { for (_, f) in added[name] { task.spawn(f, a, b, c, d) } }
+
+    fn remote(kind, name) {
+        let item = Instance.new(kind)
+        item.Name = name
+        item.Parent = ReplicatedStorage
+        return item
+    }
+    let sea = remote("UnreliableRemoteEvent", "NavalSea")
+    let hands = remote("UnreliableRemoteEvent", "NavalHands")
+    let trigger = remote("RemoteEvent", "NavalFire")
+    let show = remote("RemoteEvent", "NavalShow")
+    let seat = remote("RemoteEvent", "NavalSeat")
+    let ask = remote("RemoteFunction", "NavalAsk")
+    let folder = Instance.new("Folder")
+    folder.Name = "Navires"
+    folder.Parent = workspace
+
+    // The settings ---------------------------------------------------------------
+
+    let (ships, rank) = (Table {}, Table {})
+    let first = ()
+    for (i, ship) in Settings.Ships {
+        // Only for the server: an enemy has no price.
+        if ship.Sold == false && ship.Price == () { ship.Price = 0 }
+        if typeof(ship.Id) != "string" || !string.match(ship.Id, "^[%w_]+$") || luau.len(ship.Id) > 40 {
+            warn("NavalSettings: the Id of ship ${i} needs letters, digits and _ only")
+        } else if ships[ship.Id] { warn("NavalSettings: two ships have the Id ${ship.Id}") }
+        else if !Demandes.whole(ship.Price, 0, Nombres.Most) { warn("NavalSettings: the Price of ${ship.Id} must be a whole number") }
+        else if typeof(ship.Health) != "number" || !(ship.Health > 0) || typeof(ship.Speed) != "number" || !(ship.Speed > 0 || ship.Speed == 0 && ship.Sold == false) || typeof(ship.Turn) != "number" || !(ship.Turn > 0) {
+            warn("NavalSettings: Health, Speed and Turn of ${ship.Id} must be numbers above 0")
+        } else {
+            if typeof(ship.Guns) != "table" || luau.len(ship.Guns) == 0 { ship.Guns = ["light"] }
+            if (ship.Torpedoes || 0) > 0 { for (_, name) in ship.Skills || Table {} { if Settings.Skills[name] && Settings.Skills[name].Kind == "heavy" { warn("NavalSettings: ${ship.Id} has Torpedoes and the heavy skill ${name}: one button for both, and only the skill answers") } } }
+            for (_, name) in ship.Skills || Table {} { if !Settings.Skills[name] { warn("NavalSettings: ${ship.Id} has the skill ${tostring(name)}, which is not in Skills") } }
+            for (_, name) in ship.Guns { if !Settings.Guns[name] { warn("NavalSettings: ${ship.Id} has the gun ${tostring(name)}, which is not in Guns; light is used") } }
+            ships[ship.Id] = ship
+            rank[ship.Id] = i
+            if !first && ship.Sold != false { first = ship }
+        }
+    }
+    if !first { error("NavalSettings: no ship can be used") }
+    if first.Price > 0 { warn("NavalSettings: the first ship, ${first.Id}, is given to everyone: its Price is not asked") }
+
+    Sauvegarde.add("Naval", Table { Ship: first.Id, Paid: 0 })
+
+    // The ship he has. One whose Id is no longer in the settings: the best one for what he paid.
+    fn saved(player) {
+        let mine = Sauvegarde.get(player, "Naval")
+        if mine && !ships[mine.Ship] {
+            let best = first
+            for (_, ship) in Settings.Ships { if ships[ship.Id] == ship && ship.Sold != false && ship.Price <= (mine.Paid || 0) && ship.Price >= best.Price { best = ship } }
+            mine.Ship = best.Id
+        }
+        return mine
+    }
+    fn Naval.owned(player) { let mine = saved(player); return mine && mine.Ship }
+
+    // The map --------------------------------------------------------------------
+
+    fn mapped(item) {
+        if !item.IsA("BasePart") || item.IsDescendantOf(folder) { return }
+        if item.Name == "Mer" {
+            let top = item.Position.Y + item.Size.Y / 2
+            workspace.SetAttribute("SeaHeight", math.max(workspace.GetAttribute("SeaHeight") || -math.huge, top))
+        }
+        if (item.Name == "Port" || string.match(item.Name, "^Port_%d+$")) && !table.find(ports, item) {
+            table.insert(ports, item)
+            let prompt = Instance.new("ProximityPrompt")
+            prompt.Name = "NavalPrompt"
+            prompt.ActionText = Settings.Sail
+            prompt.MaxActivationDistance = math.max(12, math.max(item.Size.X, item.Size.Z) / 2 + 8)
+            prompt.RequiresLineOfSight = false
+            prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+            prompt.Triggered.Connect({ player => world.asked(player, "sail") })
+            prompt.Parent = item
+        }
+        if item.Name == "Tresor" && !crates[item] {
+            crates[item] = 0
+            // Something that floats: nobody runs aground on it.
+            item.CanCollide = false
+            item.CanQuery = false
+        }
+        let squadron = string.match(item.Name, "^Escadre_([%w_]+)$")
+        if squadron { Flotte.station(squadron, item) }
+    }
+
+    fn port_near(x, z, reach) {
+        let (best, least) = ((), reach)
+        for i in luau.range(luau.len(ports), 1, -1) {
+            let port = ports[i]
+            if !port.IsDescendantOf(workspace) { table.remove(ports, i); continue }
+            // From its edge: a long quay is a port from one end to the other.
+            let at = port.CFrame.PointToObjectSpace(Vector3.new(x, port.Position.Y, z))
+            let far = Vector3.new(math.max(0, math.abs(at.X) - port.Size.X / 2), 0, math.max(0, math.abs(at.Z) - port.Size.Z / 2)).Magnitude
+            if far < least { best = port; least = far }
+        }
+        return best
+    }
+    fn world.sheltered(ship) { return (ship.Shield || 0) > os.clock() || ship.Side == "players" && port_near(ship.State.X, ship.State.Z, Settings.PortReach) != () }
+    fn world.in_port(ship) { return port_near(ship.State.X, ship.State.Z, Settings.PortReach) != () }
+
+    fn world.hostile(a, b) {
+        if a == b { return false }
+        return a.Side != b.Side || a.Player && b.Player && Settings.Duel
+    }
+
+    // Messages -------------------------------------------------------------------
+
+    // Who is close enough to see it.
+    fn world.near(place, luau.args) {
+        for (_, player) in Players.GetPlayers() {
+            let ship = seats[player]
+            let root = player.Character && player.Character.FindFirstChild("HumanoidRootPart")
+            if !ship && !root { continue }
+            let x = if ship { ship.State.X } else { root.Position.X }
+            let z = if ship { ship.State.Z } else { root.Position.Z }
+            if math.abs(x - place.X) < Settings.See && math.abs(z - place.Z) < Settings.See { show.FireClient(player, luau.args) }
+        }
+    }
+
+    // What lasts is told to everyone: one may sail there later.
+    fn world.to(player, luau.args) { show.FireClient(player, luau.args) }
+    fn world.show(luau.args) { show.FireAllClients(luau.args) }
+
+    // Ships ----------------------------------------------------------------------
+
+    fn free_of_ships(state, about, but) {
+        for (_, other) in world.ships {
+            if other == but { continue }
+            let (x, z, reach) = (other.State.X - state.X, other.State.Z - state.Z, (other.About.Long + about.Long) / 2 + 4)
+            if x * x + z * z < reach * reach { return false }
+        }
+        return true
+    }
+
+    // Where a ship of this size floats, as near as can be to this place.
+    fn world.berth(x, z, yaw, about, far, but) {
+        for ring in luau.range(0, far, 10) {
+            for turn in 0..=(if ring == 0 { 0 } else { 15 }) {
+                // Ahead first, then a little more on each side.
+                let way = yaw + math.ceil(turn / 2) * (if turn % 2 == 0 { 1 } else { -1 }) * math.pi / 8
+                let state = Route.of(x - math.sin(way) * ring, z - math.cos(way) * ring, way)
+                if !free_of_ships(state, about, but) || Route.dry(state, about) > 0 { continue }
+                // And some water before its bow.
+                let bow = Route.of(state.X - math.sin(way) * about.Long, state.Z - math.cos(way) * about.Long, way)
+                if Route.dry(bow, about) == 0 { return state }
+            }
+        }
+        return ()
+    }
+
+    fn place_hull(ship) {
+        ship.Put = os.clock()
+        ship.Body.Hull.CFrame = Route.flat(ship.State) * ship.Body.Offset
+    }
+
+    fn launch(kind, state, side, body) {
+        let model = body.Model
+        next_id = next_id % 65535 + 1
+        let ship = Table {
+            Id: next_id, Model: model, Ship: kind, Body: body, About: Route.about(kind, body.Size), State: state, Side: side,
+            Health: kind.Health, Hull: Table { Bow: 0, Middle: 0, Stern: 0 }, Holes: Table {}, Burning: false, Foes: Table {}, Struck: -100,
+            Aim: state.Yaw, Range: 100, Wild: 1, Throttle: 0, Steer: 0, Number: 0, Heard: os.clock(), Age: 0, Jumps: 0, Turn: next_id % 2, Pace: 0, Rest: 0,
+        }
+        Feu.arm(ship)
+        Cale.load(ship)
+        model.Name = "${kind.Id}${next_id}"
+        for (name, value) in Table { Naval: next_id, Ship: kind.Id, Health: kind.Health, MaxHealth: kind.Health, Side: side, Fires: 0, Holes: 0, Pace: 0 } { model.SetAttribute(name, value) }
+        if kind.Boss { model.SetAttribute("Boss", true) }
+        if kind.Paint { Modele.paint(model, kind.Paint) }
+        place_hull(ship)
+        model.Parent = folder
+        Tags.AddTag(model, "Navire")
+        table.insert(world.ships, ship)
+        models[model] = ship
+        world.wake()
+        return ship
+    }
+
+    fn remove(ship) {
+        let at = table.find(world.ships, ship)
+        if at { table.remove(world.ships, at) }
+        for (_, other) in world.ships { other.Foes[ship] = (); if other.Foe == ship { other.Foe = () } }
+        models[ship.Model] = ()
+        ship.Gone = true
+        ship.Model.Destroy()
+        // One of a squadron comes back after a while.
+        if ship.Lost { ship.Lost() }
+    }
+    world.remove = remove
+
+    fn world.spawn(id, x, z, yaw, side, far) {
+        let kind = ships[id]
+        if !kind { return () }
+        let body = (Modele.read)(Modele.make(kind))
+        // A fort stands where it is put, on land too.
+        let state = if kind.Speed == 0 { Route.of(x, z, yaw) } else { world.berth(x, z, yaw, Route.about(kind, body.Size), far || 0) }
+        if !state { body.Model.Destroy(); return () }
+        return launch(kind, state, side, body)
+    }
+
+    // Aboard -----------------------------------------------------------------------
+
+    fn alive(character) {
+        let human = character && character.Parent && character.FindFirstChildOfClass("Humanoid")
+        return human && human.Health > 0 && character.FindFirstChild("HumanoidRootPart") != ()
+    }
+    fn stand_of(character) {
+        let human = character.FindFirstChildOfClass("Humanoid")
+        let leg = character.FindFirstChild("Right Leg")
+        return character.HumanoidRootPart.Size.Y / 2 + (if leg { leg.Size.Y } else { human.HipHeight })
+    }
+
+    fn board(player, ship) {
+        let character = player.Character
+        let (root, human) = (character.HumanoidRootPart, character.FindFirstChildOfClass("Humanoid"))
+        let weld = Instance.new("Weld")
+        weld.Name = "NavalSiege"
+        weld.Part0 = ship.Body.Hull
+        weld.Part1 = root
+        weld.C0 = ship.Body.Hull.CFrame.ToObjectSpace(ship.Body.Place.WorldCFrame) * CFrame.new(0, stand_of(character), 0)
+        root.CFrame = ship.Body.Hull.CFrame * weld.C0
+        weld.Parent = root
+        human.Sit = true
+        ship.Player = player
+        ship.Person = character
+        if colours[player] { Modele.paint(ship.Model, colours[player]) }
+        ship.Weld = weld
+        seats[player] = ship
+        ship.Model.SetAttribute("Driver", player.UserId)
+        seat.FireClient(player, ship.Model)
+    }
+
+    // On the port, or where players arrive when the map has none.
+    fn ashore(player, ship) {
+        let character = ship.Person
+        seats[player] = ()
+        ship.Player = ()
+        ship.Person = ()
+        if ship.Weld { ship.Weld.Destroy(); ship.Weld = () }
+        ship.Model.SetAttribute("Driver", ())
+        if player.Parent { seat.FireClient(player) }
+        if !alive(character) { return }
+        character.FindFirstChildOfClass("Humanoid").Sit = false
+        // Where he was, when the button of the screen took him to the sea from far away.
+        if ship.From { character.HumanoidRootPart.CFrame = ship.From; return }
+        let port = port_near(ship.State.X, ship.State.Z, math.huge) || workspace.FindFirstChildWhichIsA("SpawnLocation", true)
+        let place = if port { port.Position + Vector3.new(0, port.Size.Y / 2, 0) } else { Vector3.new(ship.State.X, Route.sea() + 5, ship.State.Z) }
+        character.HumanoidRootPart.CFrame = CFrame.new(place + Vector3.new(0, stand_of(character) + 0.2, 0))
+    }
+
+    // False, and why.
+    fn Naval.sail(player) {
+        let (mine, character) = (saved(player), player.Character)
+        if !mine || !alive(character) { return (false, "failed") }
+        if seats[player] { return (false, "aboard") }
+        if (back_at[player] || 0) > os.clock() { return (false, "wait") }
+        let at = character.HumanoidRootPart.Position
+        let close = port_near(at.X, at.Z, Settings.PortReach)
+        let port = close || (Settings.Auto || Settings.Anywhere) && port_near(at.X, at.Z, math.huge)
+        if !port && luau.len(ports) > 0 { return (false, "far") }
+        for (_, f) in added.add_rule {
+            let (fine, answer) = pcall(f, player, mine.Ship)
+            if !fine { warn("Naval: a function given to add_rule failed: ${answer}") }
+            if !fine || answer == false { return (false, "rule") }
+            if typeof(answer) == "string" { return (false, answer) }
+        }
+        let from_ = if port { port.Position } else { at }
+        let look = if port { port.CFrame.LookVector } else { Vector3.new(0, 0, -1) }
+        let ship = world.spawn(mine.Ship, from_.X, from_.Z, math.atan2(-look.X, -look.Z), "players", 400)
+        if !ship { return (false, "full") }
+        if port && !close && !Settings.Auto { ship.From = character.HumanoidRootPart.CFrame }
+        board(player, ship)
+        world.tell("on_sail", player, ship.Model)
+        return (true, "")
+    }
+
+    fn Naval.dock(player) {
+        let ship = seats[player]
+        if !ship || ship.Sinking || !world.sheltered(ship) && os.clock() - ship.Struck < Settings.Calm { return false }
+        Cale.sell(ship, player)
+        ashore(player, ship)
+        world.tell("on_dock", player, ship.Model)
+        remove(ship)
+        return true
+    }
+
+    // Goes under slowly, in front of everyone, then its captain is on the port again.
+    fn world.sink(ship, silent) {
+        if ship.Sinking || ship.Gone { return }
+        ship.Sinking = os.clock()
+        ship.Throttle = 0
+        ship.Steer = 0
+        ship.Model.SetAttribute("SinkAt", workspace.GetServerTimeNow())
+        ship.Model.SetAttribute("Sinking", ship.Worst || "Middle")
+        let (player, whole, best, most) = (ship.Player, 0, (), 0)
+        for (_, lost) in ship.Foes { whole += lost }
+        for (foe, lost) in ship.Foes {
+            if !foe.Player { continue }
+            // Each one has the part of the reward that he did.
+            let (worth, money) = ((ship.Station && ship.Station.About.Reward) || ship.Ship.Reward || 0, ship.Station && ship.Station.About.Money)
+            if !silent && worth > 0 { Monnaie.earn(foe.Player, math.floor(worth * lost / whole + 0.5), money) }
+            if lost > most { best = foe.Player; most = lost }
+        }
+        world.tell("on_sink", ship.Model, best, player)
+        if player { Cale.lost(ship, player) } else if !silent { Cale.sunk(ship) }
+        if player { back_at[player] = os.clock() + Settings.Sink + Settings.Return }
+        task.delay(Settings.Sink, { =>
+            if ship.Gone { return }
+            if ship.Player { ashore(ship.Player, ship) }
+            remove(ship)
+        })
+    }
+
+    // He may die, go, or try to stand up.
+    fn watch(ship) {
+        let (player, character) = (ship.Player, ship.Person)
+        if !player { return true }
+        if !player.Parent || !alive(character) || player.Character != character {
+            seats[player] = ()
+            ship.Player = ()
+            if player.Parent { seat.FireClient(player) }
+            remove(ship)
+            return false
+        }
+        let human = character.FindFirstChildOfClass("Humanoid")
+        if !human.Sit { human.Sit = true }
+        return true
+    }
+
+    // The shipyard ---------------------------------------------------------------
+
+    fn tell(player) { player.SetAttribute("Ship", Naval.owned(player)) }
+
+    // The new ship where the old one is, as it goes. Where it does not fit, as near as can be.
+    fn change(player, old, kind) {
+        let (body, was) = ((Modele.read)(Modele.make(kind)), old.State)
+        let about = Route.about(kind, body.Size)
+        let state = Route.of(was.X, was.Z, was.Yaw)
+        if Route.dry(state, about) > 0 || !free_of_ships(state, about, old) { state = world.berth(was.X, was.Z, was.Yaw, about, 300, old) }
+        if !state { body.Model.Destroy(); return false }
+        state.Speed = math.clamp(was.Speed, -kind.Speed * 0.4, kind.Speed)
+        let ship = launch(kind, state, old.Side, body)
+        // What he sent for the old one is older than what he sends for this one.
+        for (_, name) in ["Number", "Throttle", "Steer", "Heard", "Aim", "Range", "From"] { ship[name] = old[name] }
+        ship.Shield = os.clock() + Settings.Change
+        Cale.load(ship, old)
+        // What he has done to the others stays his.
+        for (_, other) in world.ships {
+            if other.Foes[old] { other.Foes[ship] = other.Foes[old] }
+            if other.Foe == old { other.Foe = ship }
+        }
+        old.Weld.Destroy()
+        old.Player = ()
+        seats[player] = ()
+        board(player, ship)
+        remove(old)
+        world.near(Route.flat(state).Position, "change", ship.Id)
+        world.tell("on_change", player, ship.Model, old.Ship.Id)
+        return true
+    }
+
+    fn Naval.give(player, id) {
+        let mine = saved(player)
+        if !mine || !ships[id] { return false }
+        mine.Ship = id
+        mine.Paid = math.max(mine.Paid || 0, ships[id].Price)
+        tell(player)
+        world.tell("on_buy", player, id)
+        let old = seats[player]
+        if old && !old.Sinking && old.Ship.Id != id { change(player, old, ships[id]) }
+        return true
+    }
+
+    // Nothing waits between the payment and the ship.
+    fn Naval.buy(player, id) {
+        let (mine, ship) = (saved(player), ships[id])
+        if !mine || !ship || ship.Sold == false { return "failed" }
+        if mine.Ship == id { return "owned" }
+        if rank[id] < rank[mine.Ship] { return "older" }
+        if seats[player] && (seats[player].Sinking || !world.sheltered(seats[player])) { return "sea" }
+        if Monnaie.may_sell && !Monnaie.may_sell(player, "Naval", ship.Price) { return "failed" }
+        if !Monnaie.take(player, ship.Price) { return "poor" }
+        Naval.give(player, id)
+        return "bought"
+    }
+
+    // What a player may ask ----------------------------------------------------------
+
+    fn world.asked(player, what, id) {
+        if !Demandes.allow(player, "NavalAsk", 4) { return "failed" }
+        if what == "buy" {
+            let name = Demandes.word(id, 40)
+            return if name && Settings.Shop != false { Naval.buy(player, name) } else { "failed" }
+        }
+        if what == "sail" { let (_, why) = Naval.sail(player); return why }
+        if what == "home" { return if Naval.dock(player) { "" } else { "fight" } }
+        return "failed"
+    }
+    ask.OnServerInvoke = world.asked
+
+    fn sound(value) { return typeof(value) == "number" && value == value && math.abs(value) < 1000000000 }
+
+    fn look(ship, aim, range) {
+        ship.Aim = Route.round(aim)
+        // No further than its guns go: a larger number is only that.
+        ship.Range = math.clamp(range, 0, 2000)
+    }
+
+    hands.OnServerEvent.Connect({ player, throttle, steer, number, aim, range =>
+        let ship = seats[player]
+        if !ship || ship.Sinking || !sound(throttle) || !sound(steer) || !sound(number) || !sound(aim) || !sound(range) || !Demandes.allow(player, "NavalHands", 40) { return }
+        // Older than the last one: it took a longer way. Its number goes round.
+        let more = (number - ship.Number) % 65536
+        if more == 0 || more > 32768 { return }
+        ship.Number = math.floor(number) % 65536
+        ship.Throttle = math.clamp(throttle, -1, 1)
+        ship.Steer = math.clamp(steer, -1, 1)
+        ship.Heard = os.clock()
+        look(ship, aim, range)
+    })
+
+    trigger.OnServerEvent.Connect({ player, what, aim, range =>
+        let ship = seats[player]
+        if !ship || ship.Sinking || !sound(aim) || !sound(range) || !Demandes.allow(player, "NavalFire", 12) { return }
+        look(ship, aim, range)
+        let skill = what == "move" || what == "heavy" || what == "trick"
+        if what != "move" && world.in_port(ship) { return show.FireClient(player, "no", "port") }
+        if skill {
+            let (count, why) = Armes.use(ship, what)
+            if count == 0 { show.FireClient(player, "no", why) }
+            return
+        }
+        let (count, why) = Feu.order(ship, what)
+        if count == 0 { show.FireClient(player, "no", why) }
+    })
+
+    // The sea ------------------------------------------------------------------------
+
+    // Half of the size of a ship on the way to another: an ellipse is close enough.
+    fn girth(ship, way) {
+        let angle = way - ship.State.Yaw
+        let (a, b) = (math.sin(angle) / (ship.About.Wide / 2), math.cos(angle) / (ship.About.Long / 2))
+        return 1 / math.sqrt(a * a + b * b)
+    }
+    // A ship that rams hurts more than it is hurt, once for each rush.
+    fn ram(a, b) {
+        let now = os.clock()
+        if a.Act != "ram" || !world.hostile(a, b) || now < (a.Rammed || 0) || math.abs(a.State.Speed) < 6 || world.sheltered(b) { return }
+        a.Rammed = now + 5
+        let back = (a.State.X - b.State.X) * math.sin(b.State.Yaw) + (a.State.Z - b.State.Z) * math.cos(b.State.Yaw)
+        world.near(Vector3.new(a.State.X, Route.sea(), a.State.Z), "hit", 0, Vector3.new((a.State.X + b.State.X) / 2, Route.sea() + 2, (a.State.Z + b.State.Z) / 2), "ram")
+        Feu.hurt(b, a.Ship.Ram || 30, math.clamp(back, -b.About.Long / 2, b.About.Long / 2), a, "ram")
+        Feu.hurt(a, a.Ship.Health * 0.25, -a.About.Long / 2, (), "ram")
+    }
+
+    fn part_ships() {
+        let list = world.ships
+        for i in 1..=luau.len(list) {
+            let a = list[i]
+            for j in (i + 1)..=luau.len(list) {
+                let b = list[j]
+                let (x, z, reach) = (b.State.X - a.State.X, b.State.Z - a.State.Z, (a.About.Long + b.About.Long) / 2)
+                let far = x * x + z * z
+                if far > reach * reach || a.Sinking || b.Sinking || a.Under || b.Under || a.Ship.Speed == 0 || b.Ship.Speed == 0 { continue }
+                far = math.sqrt(far)
+                let way = math.atan2(-x, -z)
+                let deep = girth(a, way) + girth(b, way) - far
+                if deep <= 0 { continue }
+                ram(a, b)
+                ram(b, a)
+                // The heavy one hardly moves.
+                let share = b.Ship.Health / (a.Ship.Health + b.Ship.Health)
+                let (dx, dz) = (-math.sin(way) * math.min(deep, 2), -math.cos(way) * math.min(deep, 2))
+                for (_, one) in [[a, -share], [b, 1 - share]] {
+                    let state = one[1].State
+                    let (oldx, oldz, before) = (state.X, state.Z, Route.dry(state, one[1].About))
+                    state.X += dx * one[2]
+                    state.Z += dz * one[2]
+                    if Route.dry(state, one[1].About) > before { state.X = oldx; state.Z = oldz }
+                    state.Speed *= 0.9
+                }
+            }
+        }
+    }
+
+    fn pick_up() {
+        let now = os.clock()
+        for (block, free) in crates {
+            if !block.Parent { crates[block] = (); continue }
+            if free > now { continue }
+            if block.Transparency == 1 { block.Transparency = 0 }
+            for (player, ship) in seats {
+                let (x, z, reach) = (block.Position.X - ship.State.X, block.Position.Z - ship.State.Z, ship.About.Long / 2 + 5)
+                if ship.Sinking || x * x + z * z > reach * reach || !Monnaie.earn(player, Settings.Treasure) { continue }
+                crates[block] = now + Settings.TreasureSeconds
+                block.Transparency = 1
+                break
+            }
+        }
+    }
+
+    fn sail_on(ship, dt) {
+        let state = ship.State
+        // At rest, with nobody near: nothing to count.
+        if !ship.Player && !ship.Target && ship.Throttle == 0 && math.abs(state.Speed) < 0.01 { state.Speed = 0; return }
+        // A player whose messages stop does not go on.
+        if ship.Player && os.clock() - ship.Heard > 2 { ship.Throttle = 0; ship.Steer = 0 }
+        Route.go(ship.State, ship.About, ship.Throttle, ship.Steer, dt)
+        Feu.turn(ship, dt)
+    }
+
+    let (running, late, ticks, calm) = ((), 0, 0, 0)
+    fn send() {
+        if luau.len(Players.GetPlayers()) == 0 { return }
+        let (list, now) = (Table {}, os.clock())
+        for (_, ship) in world.ships {
+            if ship.Sinking && now - ship.Sinking > 1 { continue }
+            ship.Age = now - ship.Heard
+            table.insert(list, ship)
+        }
+        for from_ in luau.range(1, luau.len(list), Message.Most) { sea.FireAllClients(Message.write(list, from_, math.min(luau.len(list), from_ + Message.Most - 1))) }
+    }
+
+    // Twenty times a second; the ships of the server by halves, ten times a second each.
+    fn tick(dt) {
+        ticks += 1
+        for (_, ship) in table.clone(world.ships) {
+            if ship.Gone || !ship.Model.Parent { if !ship.Gone { if ship.Player { ashore(ship.Player, ship) }; remove(ship) }; continue }
+            if !watch(ship) || ship.Sinking { continue }
+            if ship.Player { sail_on(ship, dt) } else if ship.Ship.Speed == 0 {
+                if ticks % 2 == ship.Turn { Flotte.think(ship); Feu.turn(ship, 0.1) }
+            } else {
+                ship.Rest += dt
+                if ticks % 2 == ship.Turn { Flotte.think(ship); sail_on(ship, ship.Rest); ship.Rest = 0 }
+            }
+        }
+        Feu.step()
+        Armes.step(dt)
+        if ticks % 10 == 0 { Flotte.hunt() }
+        if ticks % 2 == 0 {
+            part_ships()
+            pick_up()
+            if ticks % 4 == 0 { Cale.step() }
+            let now = os.clock()
+            for (_, ship) in world.ships {
+                // Its hull on the server serves prompts, streaming and other kits: the
+                // screens place it themselves, so once a second is enough without a captain.
+                if now - ship.Put > (if ship.Player { 0.09 } else { 0.99 }) { place_hull(ship) }
+            }
+            send()
+        }
+        if ticks % 20 == 0 {
+            for (_, ship) in table.clone(world.ships) {
+                Feu.upkeep(ship)
+                let pace = math.round(ship.State.Speed)
+                if pace != ship.Pace && !ship.Gone { ship.Pace = pace; ship.Model.SetAttribute("Pace", pace) }
+            }
+        }
+    }
+
+    // Only while there is a ship.
+    fn world.wake() {
+        if running { return }
+        running = RunService.Heartbeat.Connect({ dt =>
+            late = math.min(late + dt, 0.25)
+            while late >= 0.0499 {
+                late -= 0.05
+                tick(0.05)
+            }
+            if luau.len(world.ships) == 0 && Feu.flying() == 0 && !Flotte.busy() && !Cale.busy() && !Armes.busy() { running.Disconnect(); running = () }
+        })
+    }
+
+    // For the scripts of a game --------------------------------------------------------
+
+    fn Naval.ship(player) { return seats[player] && seats[player].Model }
+    fn Naval.captain(model) { return models[model] && models[model].Player }
+    fn Naval.speed(model) { return if models[model] { models[model].State.Speed } else { 0 } }
+    fn Naval.launch(id, place, yaw, side) {
+        let ship = world.spawn(id, place.X, place.Z, yaw || 0, side || "enemy", 200)
+        return ship && ship.Model
+    }
+    fn Naval.steer(model, throttle, rudder) {
+        let ship = models[model]
+        if !ship || ship.Player { return false }
+        ship.Throttle = math.clamp(throttle, -1, 1)
+        ship.Steer = math.clamp(rudder, -1, 1)
+        return true
+    }
+    fn Naval.aim(model, place) {
+        let ship = models[model]
+        if !ship { return false }
+        let (x, z) = (place.X - ship.State.X, place.Z - ship.State.Z)
+        look(ship, math.atan2(-x, -z), math.sqrt(x * x + z * z))
+        return true
+    }
+    fn Naval.fire(model) { if !models[model] || models[model].Sinking { return 0 }; let (count, _) = Feu.fire(models[model]); return count }
+    fn Naval.torpedo(model) { if !models[model] || models[model].Sinking { return 0 }; let (count, _) = Feu.torpedo(models[model]); return count }
+    fn Naval.put(model, place, yaw) {
+        let ship = models[model]
+        if !ship { return false }
+        ship.State = Route.of(place.X, place.Z, yaw || ship.State.Yaw)
+        ship.Jumps += 1
+        place_hull(ship)
+        return true
+    }
+    fn Naval.hurt(model, amount, by) { return models[model] != () && Feu.hurt(models[model], amount, 0, by && models[by], "script") }
+    fn Naval.heal(model, amount) {
+        let ship = models[model]
+        if !ship || ship.Sinking || !(amount > 0) { return false }
+        ship.Health = math.min(ship.Ship.Health, ship.Health + amount)
+        model.SetAttribute("Health", math.ceil(ship.Health))
+        return true
+    }
+    fn Naval.sink(model) { if models[model] { world.sink(models[model]) } }
+    fn Naval.hold(player) { if !seats[player] { return (0, 0) }; return Cale.room(seats[player]) }
+    fn Naval.spill(model, coins) { if models[model] { Cale.spill(models[model], coins) } }
+    fn Naval.skill(model, kind) { if !models[model] || models[model].Sinking { return false }; let (count, _) = Armes.use(models[model], kind); return count > 0 }
+    fn Naval.paint(player, list) {
+        if list != () && typeof(list) != "table" { return false }
+        colours[player] = list
+        if seats[player] { Modele.paint(seats[player].Model, list || seats[player].Ship.Paint) }
+        return true
+    }
+    fn Naval.strike(model, amount, back, by) { return models[model] != () && Feu.hurt(models[model], amount, back || 0, by && models[by], "shell") }
+    fn Naval.prey(model) { let ship = models[model]; return ship && ship.Target && ship.Target.Model }
+    fn Naval.boost(model, times, seconds) {
+        let ship = models[model]
+        if !ship || typeof(times) != "number" || !(times > 0 && times <= 10) || typeof(seconds) != "number" || !(seconds > 0) { return false }
+        let mine = Table {}
+        ship.Push = times
+        ship.Pushed = mine
+        Feu.wounds(ship)
+        task.delay(seconds, { => if ship.Pushed == mine && !ship.Gone { ship.Push = (); Feu.wounds(ship) } })
+        return true
+    }
+
+    world.Ships = ships
+    world.seats = seats
+    Cale.start(world)
+    Armes.start(world)
+    world.skill = Armes.use
+    Feu.start(world)
+    Flotte.start(world)
+    if !workspace.GetAttribute("SeaHeight") && !workspace.FindFirstChild("Mer", true) { workspace.SetAttribute("SeaHeight", Settings.Sea) }
+    for (_, item) in workspace.GetDescendants() { mapped(item) }
+    workspace.DescendantAdded.Connect(mapped)
+
+    Sauvegarde.on_ready({ player =>
+        tell(player)
+        if Cale.busy() { show.FireClient(player, "crates", Cale.all()) }
+        if !Settings.Auto { return }
+        fn go() {
+            task.wait(0.5)
+            while player.Parent && !seats[player] {
+                let (fine, _) = Naval.sail(player)
+                if fine { return }
+                task.wait(1)
+            }
+        }
+        player.CharacterAdded.Connect({ => go() })
+        if player.Character { task.spawn(go) }
+    })
+    Players.PlayerRemoving.Connect({ player =>
+        let ship = seats[player]
+        seats[player] = ()
+        back_at[player] = ()
+        colours[player] = ()
+        if ship { remove(ship) }
+    })
+    return Naval
+}

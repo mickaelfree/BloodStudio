@@ -49,7 +49,7 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `fx ID CLASSE PIECE NOM=VALEUR…` | Particules, `Beam`, `Trail`, `Fire`, `Smoke`, `Sparkles`, lampes : voir plus bas. `gone ID` l'enlève. |
 | `emit ID N`, `clear ID`, `forward ID N`, `offset ID X` | `Emit`, `Clear`, `FastForward` et `SetTextureOffset`. |
 | `fx ID CLASSE -1 NOM=VALEUR…` | `Lighting` et ce qu'il contient, seulement après un premier changement par un script : tout le ciel est alors redit et remplace celui du fichier. |
-| `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
+| `look ID MATIERE REFLET [R V B]` | `Material` (numéro) et `Reflectance`, quand un script les donne. Les trois dernières cases, de 0 à 1 : la `Color` de la `SurfaceAppearance` de la pièce, seulement si un script l'a changée. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |

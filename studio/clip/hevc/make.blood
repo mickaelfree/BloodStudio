@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A picture that was read becomes points: rows of blocks at the same time
+// where nothing depends on the block before.
+namespace hevc
+
+priv struct Lane<D> { plane: Vec<D>, light: bool }
+
+/// Fills `c`. `past` has the pictures it looks at, and `spare` is a place of the same size.
+@overflow(wrap)
+pub fn Plan.make(p: Plan, t: Trail, scales: [u8], past: [Canvas<u8>], mut c: Canvas<u8>, mut spare: Canvas<u8>) needs { std.tasks.Tasks } {
+    let (w, h, side, rows, cols) = (p.s.w, p.s.h, 1u64 << p.s.ctb.to_u32(), p.rows, p.cols)
+    // What comes from past pictures, and its numbers.
+    if !p.pieces.is_empty() {
+        for light in [true, false] {
+            let tall = if light { side } else { side / 2 }
+            let out = if light { std.mem.take(mut c.light) } else { std.mem.take(mut c.tint) }
+            std.tasks.par_for_chunks_mut(mut out, tall * w) { row, mut band =>
+                if row < rows {
+                    let (b, d) = (Bench.new<u8>(), Desk.new())
+                    for ctb in row * cols..(row + 1) * cols {
+                        b.move_block(p, t, past, ctb, light, row * tall, mut band)
+                        let span = if light { p.light[ctb] } else { p.tint[ctb] }
+                        for k in span.from..span.to {
+                            let j = if light { p.lights[k.to_u64()] } else { p.tints[k.to_u64()] }
+                            if j.way == MOVED { d.add(j, p.numbers, scales, mut band, place(j, w, row * tall), w) }
+                        }
+                    }
+                }
+            }
+            if light { c.light = move out } else { c.tint = move out }
+        }
+    }
+    // What comes from this picture: each square needs those before it.
+    let heavy: u64 = 0
+    for j in p.lights { if j.way != MOVED { heavy += 1u64 << (2 * j.log).to_u32() } }
+    if heavy * 8 > w * h && rows > 2 && std.tasks.Tasks.width() > 1 { p.woven(scales, mut c.light, mut c.tint) }
+    else if heavy > 0 {
+        let lanes = Vec.new<Lane<u8>>()
+        lanes.push(Lane { plane: std.mem.take(mut c.light), light: true })
+        lanes.push(Lane { plane: std.mem.take(mut c.tint), light: false })
+        std.tasks.par_for_chunks_mut(mut lanes, 1) { _, mut l => p.inside(scales, l[0].light, mut l[0].plane) }
+        for l in move lanes { let Lane { plane, light } = move l; if light { c.light = move plane } else { c.tint = move plane } }
+    }
+    let smooth = false
+    for head in p.heads { if !head.smooth_off { smooth = true } }
+    if smooth {
+        std.tasks.par_for_chunks_mut(mut c.light, side * w) { i, mut out => if i < rows { smooth_light(p, t, mut out, i * side, i * side, std.num.min((i + 1) * side, h), true) } }
+        std.tasks.par_for_chunks_mut(mut c.light[4 * w..c.light.len()], side * w) { i, mut out => let from = 8 + i * side; if from < h { smooth_light(p, t, mut out, from - 4, from, std.num.min(from + side, h), false) } }
+        let (half, low) = (side / 2, h / 2)
+        std.tasks.par_for_chunks_mut(mut c.tint, half * w) { i, mut out => if i < rows { smooth_tint(p, t, mut out, i * half, i * half, std.num.min((i + 1) * half, low), true) } }
+        if low > 8 { std.tasks.par_for_chunks_mut(mut c.tint[4 * w..c.tint.len()], half * w) { i, mut out => let from = 8 + i * half; if from < low { smooth_tint(p, t, mut out, from - 4, from, std.num.min(from + half, low), false) } } }
+    }
+    let (fix_light, fix_tint) = (false, false)
+    for f in p.fix { if f[0].kind != 0 { fix_light = true }; if f[1].kind != 0 || f[2].kind != 0 { fix_tint = true } }
+    if fix_light {
+        std.mem.swap(mut c.light, mut spare.light)
+        let src = spare.light.view_of()
+        std.tasks.par_for_chunks_mut(mut c.light, side * w) { row, mut out =>
+            let n = std.slice.copy_from(mut out, src[row * side * w..row * side * w + out.len()])
+            if row < rows && n > 0 { for ctb in row * cols..(row + 1) * cols { correct(p, ctb, 0, src, mut out, row * side) } }
+        }
+    }
+    if fix_tint {
+        std.mem.swap(mut c.tint, mut spare.tint)
+        let (src, half) = (spare.tint.view_of(), side / 2)
+        std.tasks.par_for_chunks_mut(mut c.tint, half * w) { row, mut out =>
+            let n = std.slice.copy_from(mut out, src[row * half * w..row * half * w + out.len()])
+            if row < rows && n > 0 { for ctb in row * cols..(row + 1) * cols { correct(p, ctb, 1, src, mut out, row * half); correct(p, ctb, 2, src, mut out, row * half) } }
+        }
+    }
+}
+
+/// The same for 10 bits. Written twice: a closure that works on planes of any kind is refused by Blood 0.0.29.
+/// Fills `c`. `past` has the pictures it looks at, and `spare` is a place of the same size.
+@overflow(wrap)
+pub fn Plan.make_deep(p: Plan, t: Trail, scales: [u8], past: [Canvas<u16>], mut c: Canvas<u16>, mut spare: Canvas<u16>) needs { std.tasks.Tasks } {
+    let (w, h, side, rows, cols) = (p.s.w, p.s.h, 1u64 << p.s.ctb.to_u32(), p.rows, p.cols)
+    // What comes from past pictures, and its numbers.
+    if !p.pieces.is_empty() {
+        for light in [true, false] {
+            let tall = if light { side } else { side / 2 }
+            let out = if light { std.mem.take(mut c.light) } else { std.mem.take(mut c.tint) }
+            std.tasks.par_for_chunks_mut(mut out, tall * w) { row, mut band =>
+                if row < rows {
+                    let (b, d) = (Bench.new<u16>(), Desk.new())
+                    for ctb in row * cols..(row + 1) * cols {
+                        b.move_block(p, t, past, ctb, light, row * tall, mut band)
+                        let span = if light { p.light[ctb] } else { p.tint[ctb] }
+                        for k in span.from..span.to {
+                            let j = if light { p.lights[k.to_u64()] } else { p.tints[k.to_u64()] }
+                            if j.way == MOVED { d.add(j, p.numbers, scales, mut band, place(j, w, row * tall), w) }
+                        }
+                    }
+                }
+            }
+            if light { c.light = move out } else { c.tint = move out }
+        }
+    }
+    // What comes from this picture: each square needs those before it.
+    let heavy: u64 = 0
+    for j in p.lights { if j.way != MOVED { heavy += 1u64 << (2 * j.log).to_u32() } }
+    if heavy > 0 {
+        let lanes = Vec.new<Lane<u16>>()
+        lanes.push(Lane { plane: std.mem.take(mut c.light), light: true })
+        lanes.push(Lane { plane: std.mem.take(mut c.tint), light: false })
+        std.tasks.par_for_chunks_mut(mut lanes, 1) { _, mut l => p.inside(scales, l[0].light, mut l[0].plane) }
+        for l in move lanes { let Lane { plane, light } = move l; if light { c.light = move plane } else { c.tint = move plane } }
+    }
+    let smooth = false
+    for head in p.heads { if !head.smooth_off { smooth = true } }
+    if smooth {
+        std.tasks.par_for_chunks_mut(mut c.light, side * w) { i, mut out => if i < rows { smooth_light(p, t, mut out, i * side, i * side, std.num.min((i + 1) * side, h), true) } }
+        std.tasks.par_for_chunks_mut(mut c.light[4 * w..c.light.len()], side * w) { i, mut out => let from = 8 + i * side; if from < h { smooth_light(p, t, mut out, from - 4, from, std.num.min(from + side, h), false) } }
+        let (half, low) = (side / 2, h / 2)
+        std.tasks.par_for_chunks_mut(mut c.tint, half * w) { i, mut out => if i < rows { smooth_tint(p, t, mut out, i * half, i * half, std.num.min((i + 1) * half, low), true) } }
+        if low > 8 { std.tasks.par_for_chunks_mut(mut c.tint[4 * w..c.tint.len()], half * w) { i, mut out => let from = 8 + i * half; if from < low { smooth_tint(p, t, mut out, from - 4, from, std.num.min(from + half, low), false) } } }
+    }
+    let (fix_light, fix_tint) = (false, false)
+    for f in p.fix { if f[0].kind != 0 { fix_light = true }; if f[1].kind != 0 || f[2].kind != 0 { fix_tint = true } }
+    if fix_light {
+        std.mem.swap(mut c.light, mut spare.light)
+        let src = spare.light.view_of()
+        std.tasks.par_for_chunks_mut(mut c.light, side * w) { row, mut out =>
+            let n = std.slice.copy_from(mut out, src[row * side * w..row * side * w + out.len()])
+            if row < rows && n > 0 { for ctb in row * cols..(row + 1) * cols { correct(p, ctb, 0, src, mut out, row * side) } }
+        }
+    }
+    if fix_tint {
+        std.mem.swap(mut c.tint, mut spare.tint)
+        let (src, half) = (spare.tint.view_of(), side / 2)
+        std.tasks.par_for_chunks_mut(mut c.tint, half * w) { row, mut out =>
+            let n = std.slice.copy_from(mut out, src[row * half * w..row * half * w + out.len()])
+            if row < rows && n > 0 { for ctb in row * cols..(row + 1) * cols { correct(p, ctb, 1, src, mut out, row * half); correct(p, ctb, 2, src, mut out, row * half) } }
+        }
+    }
+}
+
+// The squares of both planes that need their neighbours, each strip a little behind the one above.
+priv fn Plan.woven(p: Plan, scales: [u8], mut light: Vec<u8>, mut tint: Vec<u8>) needs { std.tasks.Tasks } {
+    let (w, side) = (p.s.w, 1u64 << p.s.ctb.to_u32())
+    // Pushed one by one: a list made from an array would be a copy.
+    let looms = Vec.new<Loom>()
+    looms.push(Loom { data: std.mem.take(mut light), wide: w, cell: side, tall: side, halves: 1, lap: 1, reach: true })
+    looms.push(Loom { data: std.mem.take(mut tint), wide: w, cell: side / 2, tall: side / 2, halves: 2, lap: 1, reach: true })
+    weave(mut looms, Cut.of(p.rows, p.cols, side), Insider { p, scales })
+    light = std.mem.take(mut looms[0].data)
+    tint = std.mem.take(mut looms[1].data)
+}
+
+@derive(Copy)
+priv struct Insider { p: view Plan, scales: [u8] }
+impl Weaver for Insider {
+    @overflow(wrap)
+    fn work(w: Insider, b: Bit, mut points: [u8]) {
+        let (a, d, side) = (Around.new(), Desk.new(), 1u64 << (w.p.s.ctb - b.loom).to_u32())
+        for x in b.from..b.to { w.p.inside_block(mut a, mut d, w.scales, b.loom == 0, b.row * w.p.cols + x, b.top * side - b.lap, mut points) }
+    }
+}
+
+// Where a square is in its plane, whose first row is `top`.
+@inline @overflow(wrap)
+priv fn place(j: Job, w: u64, top: u64) -> u64 { (j.y.to_u64() - top) * w + j.x.to_u64() + (if j.plane == 2 { w / 2 } else { 0 }) }
+
+priv fn Plan.inside<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>(p: Plan, scales: [u8], light: bool, mut out: Vec<D>) {
+    let (a, d) = (Around.new(), Desk.new())
+    for turn in p.sheet.place { p.inside_block(mut a, mut d, scales, light, turn.to_u64(), 0, mut out) }
+}
+
+// The squares of a block that come from this picture. `out` begins at the row `top`.
+@overflow(wrap)
+priv fn Plan.inside_block<D: Dot + std.Copy + std.Storable + std.Portable + std.Shareable>(p: Plan, mut a: Around, mut d: Desk, scales: [u8], light: bool, ctb: u64, top: u64, mut out: [D]) {
+    let w = p.s.w
+    let span = if light { p.light[ctb] } else { p.tint[ctb] }
+    for k in span.from..span.to {
+        let j = if light { p.lights[k.to_u64()] } else { p.tints[k.to_u64()] }
+        if j.way == MOVED { continue }
+        let at = place(j, w, top)
+        if j.kind != RAW_KIND { a.guess(p, j, mut out, at, w) }
+        d.add(j, p.numbers, scales, mut out, at, w)
+    }
+}
