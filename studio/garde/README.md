@@ -19,6 +19,8 @@ Une réponse de `balance` plus courte qu'une seconde n'est pas gardée : la vér
 
 Ce que la montre ou un ordinateur occupé a coupé n'est jamais gardé : une partie arrêtée, une visite sans fin, des parties de `balance` trop lentes. `robot --preuves`, `ux --fix`, `ux --images` et `balance --write`, `--compare` ou `--contenu` se refont chaque fois.
 
+Garder ne recrée jamais un jeu déplacé ou retiré : un outil qui finit juste après perd sa réponse.
+
 `STUDIO_GARDE=0` refait tout et ne garde rien. `STUDIO_GARDE_DOSSIER` dit où garder : `note` travaille sur une copie et donne ainsi à ses outils le dossier du vrai jeu.
 
 L'épreuve, `studio/judge/kept_tests.blood`, change dix fichiers un par un et compare chaque réponse avec celle de `STUDIO_GARDE=0`.
