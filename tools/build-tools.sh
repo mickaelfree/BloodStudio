@@ -23,6 +23,7 @@ together+=(
   code
   comportement
   contenus
+  debut
   demande
   dialogue
   ecrans
