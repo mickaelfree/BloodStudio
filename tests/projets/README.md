@@ -60,3 +60,56 @@ change         9           0          0     1        0    0        0     44
 undo           9           0          0     0        0    0        1     44
 desk          34           0          0     0        0    0        0     20
 ```
+
+Dans ce premier passage, le seul `mensonge` venait du banc : il annulait après un changement refusé, et `undo` rendait alors autre chose. Il est corrigé.
+
+## Après
+
+| Étape | marche | refus_juste | refus_faux | plantage | lent | mensonge | absent |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `import` | 53 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `check` | 49 | 4 | 0 | 0 | 0 | 0 | 1 |
+| `api` | 38 | 14 | 1 | 0 | 0 | 0 | 1 |
+| `build` | 53 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `relire` | 53 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `play` | 30 | 17 | 4 | 0 | 2 | 0 | 1 |
+| `vm` | 49 | 0 | 0 | 0 | 4 | 0 | 1 |
+| `robot` | 42 | 0 | 0 | 0 | 11 | 0 | 1 |
+| `context` | 53 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `change` | 17 | 0 | 0 | 0 | 0 | 0 | 37 |
+| `undo` | 17 | 0 | 0 | 0 | 0 | 0 | 37 |
+| `add` | 53 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `desk` | 53 | 0 | 0 | 0 | 0 | 0 | 1 |
+
+`change` n'a pas de sens pour 37 projets : leurs scripts font la carte en jouant.
+
+## Les causes, par nombre de projets
+
+| Projets | Cause | Maintenant |
+| --- | --- | --- |
+| 23 | `desk` refusait un jeu sans carte (`UNKNOWN_ZONE`), code 0 | la fenêtre s'ouvre et dit que la carte se fait en jouant |
+| 16 | `import` s'arrêtait au premier paquet, sous-module ou dossier vide absent | le jeu est pris, `manque` dit quoi, et la commande à lancer |
+| 11 | les faces d'un bloc inconnues du simulateur | jouées |
+| 7 | `SetCoreGuiEnabled` ne faisait rien | gardé, par joueur |
+| 6 | fausses accusations d'`api check` : un type du script nommé comme une classe, une valeur facultative, des octets dans un motif, un test, un module fait pour les joueurs | plus dites |
+| 4 | `UserSettings()` | joué |
+| 3 | `require` par un chemin | `./` `../` `@self` `@game` |
+| 3 | `.toml` refusés | lus, 192 vrais fichiers comparés à Rojo |
+| 2 | la machine en Blood rendait la fonction d'`ipairs` à la mémoire : plantage, ou 724 erreurs qui n'existaient pas | corrigé ; les deux machines disent la même chose, au signe près, sur 50 jeux |
+| 2 | un bloc sans place ni taille écrite ne se déplaçait pas ; `Position` d'un projet Rojo perdue | déplacé ; placé |
+| 2 | `check` disait absent un module que Cmdr déplace en jouant | plus dit |
+| 1 chacun | `<?xml …?>` en tête, `Position` dans un XML, propriété plus récente que le studio | lus |
+
+Un dossier nommé `mon-jeu.v2` est aussi accepté : son jeu s'appelle `mon_jeu_v2`.
+
+## Ce que le simulateur ne fait toujours pas, compté
+
+`UserGameSettings` n'a que ses réglages ouverts, `GuiBase3d.Color3` (4 projets) ; `GuiBase2d.SelectionGroup`, `InsertService:LoadAsset`, `TextChatMessageProperties`, `UIStroke.LineJoinMode`, `ScrollingFrame.VerticalScrollBarInset` (3) ; `Attachment.Axis`, `GetTextBoundsAsync`, `GetGuiObjectsAtPosition`, `SetStateEnabled` (2). Arrêtent un jeu : `MemoryStoreService:GetQueue`, `getfenv`, `Path2D`, `EditableImage`, `Player:WaitForDataReady` (1 chacun).
+
+## Pas résolu
+
+- `robot` prend de dix secondes à plus de 150 sur 11 projets ; `last-bus-home` demande plus que la mémoire permise à une partie.
+- Ce que Roblox fait de `BoolValue.Value = objet` n'est pas su : `api check` le dit faux, le simulateur continue avec un avertissement.
+- Un script mis au premier plan d'un `Actor` par un clone est encore accusé (`rcs-rojo`).
+- `wally install` reste à lancer par le développeur : sans ses paquets, un jeu s'arrête là où il les demande.
+- Les jugements `juste` et `faux` sont ceux d'une seule lecture.
