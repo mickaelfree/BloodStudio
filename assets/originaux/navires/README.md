@@ -36,6 +36,7 @@ Le niveau léger est dans la forme elle-même. `NavireCuirasseLoin` et les autre
 | `MerCaisse` | 2 | 1 104 |
 | `MerEpave` | 1 | 970 |
 | `MerMine` | 1 | 2 022 |
+| `MerIceberg` | 1 | 324 |
 | `MerRecif` | 1 | 964 |
 | `MerRocher` | 1 | 548 |
 | `PortChantier` | 3 | 1 294 |
