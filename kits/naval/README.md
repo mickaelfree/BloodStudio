@@ -40,6 +40,27 @@ Une tourelle tourne autour de son pivot (`PivotOffset`, sinon son milieu). Ce qu
 
 `NavalModele.check(modèle)` rend une ligne par faute, avec le nom de la pièce et ce qu'il faut ; au lancement, la console les dit : `Naval: models/Cuirasse: Tourelle3: the attribute Arc is missing (a number from 0 to 360)`.
 
+## Les ennemis
+
+Un bloc `Escadre_ID` suit la ligne `ID` de `Squadrons`. Deux sortes :
+
+- **Une escadre** (`Ships`) : ces navires restent autour du bloc, et chacun revient `Return` secondes après son naufrage.
+- **Un lieu de chasse** (`Near`) : rien n'existe tant que personne n'entre dans ses `Radius` studs. Puis `Near` navires pour chaque capitaine, pris dans `Mix` l'un après l'autre, sortent de la brume `Gap` studs devant lui ; le premier tout de suite. `Facing` : combien tirent sur un même capitaine, les autres tournent autour. Tout le monde parti, ils disparaissent loin des yeux. `Most` navires d'escadres au plus pour tout le serveur.
+
+`Act` d'un navire, ou `Acts` dans une escadre :
+
+| Mot | Ce qu'il fait |
+| --- | --- |
+| `side` (sans ce mot) | approche, puis tient le cap où le plus de ses canons portent |
+| `circle`, `far` | tourne autour ; reste au bout de sa portée |
+| `pair` | prend l'autre côté que son voisin |
+| `ram` | fonce : `Ram` de dégâts, et perd un quart de sa vie |
+| `under` | sous l'eau, où aucun obus ne va ; remonte pour tirer. Une torpille l'atteint toujours |
+| `hide` | immobile jusqu'à ce qu'on approche ou qu'on le touche |
+| `drift`, `flee` | dérive ; s'enfuit |
+
+`Sold: false` : un navire que seul le serveur mène, sans prix. Avec `Speed: 0`, c'est un fort : il reste où est son bloc, à terre aussi, tire et se détruit.
+
 ## Depuis un script
 
 ```blood
