@@ -188,7 +188,7 @@ Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modu
 
 Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`, `Tween`. Une boucle fait un tour par image jusqu'à la fin, dans `studio play` comme dans `studio replay` : une course y dure autant.
 
-Une partie a un nombre de tours : 300 000, ou 120 000 si elle dure plus de quatre minutes. La plus longue des jeux de `games/` en demande 254 000. Au-delà, les boucles commencées depuis plus de dix secondes ralentissent, le temps rendu par `task.wait` reste juste, et un avertissement dit à partir de quelle seconde. Avant, toute boucle passait à 10 tours par seconde après dix secondes, sans le dire, et dans `studio play` seulement : la course de `games/GlisseAurore` durait 96,9 s là et 81,2 s dans `studio replay`.
+Une boucle qui attend est honnête, aussi longue que soit la partie. Ce qui est compté, c'est combien de tours elle demande par seconde de jeu : 300 000 tours d'avance, puis 3 000 de plus à chaque seconde, soit cinquante boucles à chaque image. Au-delà, les boucles commencées depuis plus de dix secondes ralentissent, le temps que le jeu rattrape, et la partie le dit une fois avec le script qui en a le plus. Quarante boucles à dix tours par seconde gardent leur cadence pendant cinq minutes (`body_tests.blood`). Seule une partie de plus de onze minutes reçoit moins à la seconde : deux millions de tours en tout, car `studio play` s'arrête après trente secondes de processeur. Une heure de jeu du kit `evenements` en prend quinze.
 
 ### L'ordre dans une image
 
@@ -214,7 +214,7 @@ Un joueur peut avoir un écran à 30, 120, 144 ou 240 : la ligne `images 144` jo
 
 Une pièce du Workspace sans `Anchored` tombe à `Workspace.Gravity`, se pose, glisse, bascule, roule si c'est une boule, et s'endort. Jeu existant seulement. Les programmes : `existing_solids.blood` (contacts et calcul) et `existing_physics.blood` (lien avec les pièces).
 
-- **Pousser.** `AssemblyLinearVelocity`, `AssemblyAngularVelocity`, `ApplyImpulse`, `ApplyImpulseAtPosition`, `ApplyAngularImpulse`. Un joueur ne pousse que ce que `SetNetworkOwner` lui a donné, et ce qu'il a créé.
+- **Pousser.** `AssemblyLinearVelocity`, `AssemblyAngularVelocity`, `ApplyImpulse`, `ApplyImpulseAtPosition`, `ApplyAngularImpulse`. Un joueur ne pousse que ce que `SetNetworkOwner` lui a donné, ce qu'il a créé, et la voiture où il s'est assis le premier.
 - **Toucher.** `Touched` et `TouchEnded` au contact, `CanCollide` ou non, dès qu'une des deux pièces est libre. Contre un personnage, c'est comme s'il marchait dessus : son `Humanoid` l'entend, et il prend l'outil dont c'est la poignée.
 - **Aller vite.** Un projectile ne traverse pas un mur, et touche ce qu'il a traversé entre deux images.
 - **Souder.** `WeldConstraint`, `Weld`, `Motor6D` et les autres joints font un seul corps. Une pièce ancrée tient tout le corps. Changer `CFrame` emmène les pièces jointes, ancrées ou non ([page de `CFrame`](https://create.roblox.com/docs/reference/engine/classes/BasePart#CFrame)) ; changer `Position` ne les emmène pas avec un `WeldConstraint`. Voir « Les corps ».
@@ -297,10 +297,12 @@ Jeu existant seulement : `existing_bodies.blood`, une épreuve par règle dans `
 
 - **Tomber.** Sans sol, un personnage descend à [`Workspace.Gravity`](https://create.roblox.com/docs/reference/engine/classes/Workspace#Gravity), atterrit, et touche ce qu'il traverse et le sol où il arrive. Sous [`FallenPartsDestroyHeight`](https://create.roblox.com/docs/reference/engine/classes/Workspace#FallenPartsDestroyHeight), il meurt.
 - **Le dire.** [`StateChanged`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#StateChanged) : `Freefall`, `Landed`, `Running` ; [`FreeFalling`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#FreeFalling) vrai puis faux ; [`FloorMaterial`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#FloorMaterial) : la matière du sol, `Air` sans sol. Les scripts du serveur et de tous les joueurs l'entendent.
-- **Être lancé.** [`AssemblyLinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/BasePart#AssemblyLinearVelocity) et [`ApplyImpulse`](https://create.roblox.com/docs/reference/engine/classes/BasePart#ApplyImpulse) sur n'importe quel membre ; [`LinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/LinearVelocity) (`Vector` et `Line`, avec sa force) et [`BodyVelocity`](https://create.roblox.com/docs/reference/engine/classes/BodyVelocity) tant qu'ils sont là. Un mur et un plafond arrêtent.
+- **Être lancé.** [`AssemblyLinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/BasePart#AssemblyLinearVelocity) et [`ApplyImpulse`](https://create.roblox.com/docs/reference/engine/classes/BasePart#ApplyImpulse) sur n'importe quel membre ; [`LinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/LinearVelocity) (`Vector`, `Line` et `Plane`, avec sa force) et [`BodyVelocity`](https://create.roblox.com/docs/reference/engine/classes/BodyVelocity) tant qu'ils sont là. Un mur et un plafond arrêtent.
 - **Sauter.** [`Humanoid.Jump`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#Jump), `ChangeState(Jumping)` et la touche `Space` que le jeu n'a pas prise, avec `JumpPower` ou `JumpHeight`.
 - **S'asseoir.** Toucher un [`Seat`](https://create.roblox.com/docs/reference/engine/classes/Seat) ou un [`VehicleSeat`](https://create.roblox.com/docs/reference/engine/classes/VehicleSeat), ou `seat:Sit(human)`, crée `SeatWeld` et donne `Occupant`, `SeatPart`, `Sit`, `Seated`. Sauter, `Sit = false`, détruire le `SeatWeld` ou mourir le défait.
 - **Sans joueur.** Un modèle qui a un `Humanoid` et un `HumanoidRootPart` libre est porté, poussé, et tombe quand son sol s'en va ou quand on le lance. Posé en l'air par un script, il y reste : beaucoup de jeux placent leurs monstres eux-mêmes.
+
+**Ce que ça coûte.** Une chute que personne ne regarde est calculée d'un coup, et les membres ne prennent leur place que quand quelqu'un les lit ; les sommes sont les mêmes, dans le même ordre. En instructions (`play --count`), face au simulateur d'avant les pieds : `zones/Visit` +4,7 % (Ana y tombe vraiment dans le vide, meurt et revient), `obby/Back` +2,6 %, `recolte/Tools` −1,1 %.
 
 **Posé en l'air : la règle.** Une partie (`go`, `touch`) ou un script peut poser un corps au-dessus du sol. S'il y a un sol quelque part dessous, il y tombe. S'il n'y a rien dessous, il reste où on l'a posé, comme avant : une petite partie d'essai n'a souvent pas de sol. Il ne tombe dans le vide que s'il perd le sol qu'il avait, le quitte en marchant, ou est lancé. Un corps dont le sol est à moins de 1,2 stud sous les pieds est debout, et n'est pas descendu.
 
@@ -321,7 +323,50 @@ Les pages citées dans cette partie sont celles où la règle est écrite ; le s
 
 **Un siège sur une pièce libre** tombe et roule avec elle et avec qui est assis : ils font [un seul corps](https://create.roblox.com/docs/physics/assemblies), dont le poids compte.
 
-**Pas encore** : `VehicleSeat` ne roule pas tout seul. Un personnage debout sur une pièce libre l'empêche de monter. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+**Pas encore** : un personnage debout sur une pièce libre ne pèse pas sur elle. Des moteurs, seuls `LinearVelocity` et `BodyVelocity` le poussent ; les autres le disent. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+
+### Les liaisons
+
+Jeu existant seulement : `existing_joints.blood`, une épreuve par règle dans `joints_tests.blood`. Un jeu sans liaison ne paie rien.
+
+| Ce qui lie deux pièces | Ce qui est joué |
+| --- | --- |
+| [`HingeConstraint`](https://create.roblox.com/docs/physics/constraints/hinge) | `Motor`, `Servo`, limites, `CurrentAngle` |
+| [`PrismaticConstraint`](https://create.roblox.com/docs/physics/constraints/prismatic), `CylindricalConstraint`, `SlidingBallConstraint` | `Motor`, `Servo`, limites, `CurrentPosition` |
+| [`RopeConstraint`](https://create.roblox.com/docs/physics/constraints/rope), `RodConstraint`, [`SpringConstraint`](https://create.roblox.com/docs/physics/constraints/spring) | longueur, raideur, amortissement, limites du ressort |
+| `BallSocketConstraint`, `RigidConstraint`, vieille charnière `Rotate` | l'angle limite de la rotule |
+
+| Ce qui pousse une pièce | Ce qui est joué |
+| --- | --- |
+| [`LinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/LinearVelocity), `AngularVelocity` | `Vector`, `Line`, `Plane`, leurs forces, `RelativeTo` |
+| [`AlignPosition`](https://create.roblox.com/docs/physics/constraints/align-position), `AlignOrientation` | un ou deux points, vitesse et force limites, `RigidityEnabled`, réaction |
+| `VectorForce`, `Torque`, `BodyForce`, `BodyThrust`, `BodyVelocity`, `BodyAngularVelocity`, `BodyPosition`, `BodyGyro` | leur force ou leur but |
+
+**Conduire.** `W`, `S`, `A`, `D` et les flèches donnent `Throttle`, `Steer`, `ThrottleFloat` et `SteerFloat` au [`VehicleSeat`](https://create.roblox.com/docs/reference/engine/classes/VehicleSeat) où le joueur est assis ; `key Ana W 3` tient la touche trois secondes. Le siège n'entraîne lui-même que les vieilles charnières (`Rotate`) tenues à ce qui est soudé à lui : c'est ce que dit sa page. Avec des `HingeConstraint`, un script lit `ThrottleFloat`, comme dans Roblox. Un siège que rien n'entraîne le dit après une seconde de gaz.
+
+**À qui est la voiture.** Au joueur nommé par `SetNetworkOwner`, sinon au [premier assis](https://create.roblox.com/docs/physics/network-ownership), pour tout ce que des liaisons tiennent sans pièce ancrée. Ce que son `LocalScript` écrit dans un moteur compte alors, sans passer par le serveur.
+
+**Supposé**, à notre connaissance aucune page ne le dit : pour le siège, `MaxSpeed` est la vitesse du bord de la roue, `Torque` ce qu'elle gagne par seconde, `TurnSpeed` des radians par seconde, un côté plus vite que l'autre ; la vitesse d'un `Servo` ou d'un `Align…` est le chemin qui reste fois `Responsiveness`, sans dépasser le but ; `LinearVelocity` pousse le centre du corps ; `BodyPosition` et `BodyGyro` sont un ressort de raideur `P` et d'amortissement `D` ; `RigidConstraint` est une liaison très raide, pas un seul corps ; `AlignPosition.MaxVelocity`, `AlignOrientation.MaxAngularVelocity` et `SpringConstraint.MaxForce` n'ont pas de limite tant qu'on ne leur en donne pas.
+
+**Dit au joueur de la partie, et pas joué** : `UniversalConstraint`, `TorsionSpringConstraint`, `LineForce`, `Plane`, `RocketPropulsion` (la pièce reste où elle est) ; `Restitution` des limites, `WinchEnabled`, `TwistLimitsEnabled`, `SoftlockServoUponReachingTarget`, les limites d'angle d'un `RodConstraint` (la liaison marche sans). De même l'événement `ReachedTarget` et le `P` de `BodyVelocity`.
+
+**Une petite pièce entre deux lourdes**, comme le moyeu d'une roue, compte pour un trentième de ce qu'elle tient : sans cela, la liaison plie. Les scripts lisent toujours sa vraie masse.
+
+**Une roue roule.** Un `Cylinder` touche par une ligne, et non par des coins. Une `MeshPart` ou une `Union` compte comme sa boîte, sauf si elle tourne sur une charnière autour d'un axe où elle est aussi large que haute : elle compte alors comme un cylindre (supposé).
+
+**Marcher dans une porte** tenue par une charnière la pousse. Ce qu'un moteur entraîne (porte, voiture, ascenseur) écarte qui est sur son chemin.
+
+### Ce qu'un jeu reçu montre
+
+`received_tests.blood` écrit trois places comme Roblox les enregistre (`.rbxlx`), les importe et les joue avec les vrais programmes : une voiture sur ressorts, un ascenseur et un radeau, deux portes. Rien ne vient d'un vrai jeu. Ce qu'elles ont fait trouver et corriger : une roue `Cylinder` était carrée ; la densité et le frottement écrits dans le fichier (`CustomPhysicalProperties`) n'étaient pas lus ; une porte à moteur s'arrêtait sur un personnage, et un personnage traversait une porte libre ; un moyeu léger pliait sous la voiture ; `InclinationAngle` n'était pas joué.
+
+Encore faux. La partie le dit une fois, quand le jeu s'en sert :
+
+- Une `MeshPart` qui n'est pas une roue compte comme sa boîte, quel que soit `CollisionFidelity` : une arche est pleine, un toit est plat.
+- Un personnage debout ne pèse pas : une planche sur un axe ne penche pas sous lui, une voiture ne s'enfonce pas.
+- `MoveTo` pousse ce qu'une liaison tient, mais traverse une caisse libre sans la bouger. (`go` et `touch` posent le corps : ils ne poussent rien en chemin, et ce n'est pas dit.)
+
+Pas dit : l'adhérence d'une roue suit le frottement des matières, pas un vrai pneu : une vitesse ou un virage mesuré ici n'est qu'un ordre de grandeur.
 
 ### Événements différés
 
@@ -344,6 +389,18 @@ Chaque point a son petit jeu dans `faithful_tests.blood`.
 - **Le hasard** est à chacun : `math.random`, `Random.new()` et `BrickColor.random()` ont une suite pour le serveur et une par joueur, car [chaque script tourne sur son ordinateur](https://create.roblox.com/docs/projects/client-server). Un son choisi au hasard chez un joueur ne change plus la vie des adversaires. Sept des 987 parties en changent un détail, aucune ne rate.
 - **Un décalage d'`UDim`** est entier. Roblox ne dit pas comment il coupe : vers zéro, comme Lune.
 - **`view NOM`**, pour une partie ouverte : l'écran et le monde de ce joueur. Dès le premier `view`, `own ID` dit un objet que ce joueur a seul, `boardof ID NOM` à qui est un panneau.
+
+### Ce qui coûte
+
+Mesuré en instructions machine sur trois gros jeux (`DuelDesDocks`, `FlotteDesIles`, une ville), pas au chronomètre. Cinq règles pour changer le moteur sans le ralentir :
+
+- `type` et `math` ne sont jamais réécrits dans le moteur : Luau n'appelle alors aucune fonction pour `math.max` ou `type(x)`. Ce qu'un script doit voir changé (`math.random`, `type`) passe par `__math` et `__type`, donnés seulement au script qui s'en sert.
+- `item[1]` appelle une métaméthode sur un objet qu'un joueur a changé seul, dix fois plus cher : `rawget(item, 1)` d'abord, là où l'on passe souvent.
+- `realm.linked` compte les objets qui changent de parent ou de nom. `realm.below` et `partsOf` gardent leur liste tant qu'il ne bouge pas : ne jamais écrire dans ces listes.
+- Un `Vector3` n'est gelé que si un script peut écrire `.X =`, `.Y =` ou `.Z =` ; un `CFrame` ne l'est jamais, sa métatable refuse l'écriture avec le même message.
+- Un rayon ne regarde une case de la grille que là où il la traverse.
+
+Le reste n'est pas dans le moteur : pour une partie courte, lire et compiler le programme fait près d'un tiers du temps.
 
 ## Une partie qui reste ouverte
 
@@ -375,7 +432,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 - Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe. Ses `CFrame` n'ont pas de rotation : un bloc de carte tourné y reste droit, le script lit `Orientation` et `Shape`, et un avertissement le dit.
 - Ce qu'un personnage ne fait pas encore : « Les pieds ». Arrêté par un mur, il ne glisse pas le long. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
 - Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; pour une pièce qui tombe, une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
-- `BodyVelocity` et `LinearVelocity` sur une pièce, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
+- Quelques moteurs et liens ne bougent rien : voir « Les liaisons ». Une `Explosion` ne pousse pas.
 - Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
 - Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
 - `StreamingEnabled` est ignoré : un joueur a toute la carte.
