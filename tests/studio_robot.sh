@@ -25,12 +25,20 @@ done
 cp -r "$root/games/CoinRush" "$tmp/games/CoinRush"
 # A game has one genre: the others are tried alone, each in a new game.
 genres=" course obby tycoon "
-for game in kits $genres; do "$build/studio" new "$tmp/games/$game" >/dev/null; done
+# Two samples stand away from the ground of a new game, and nobody walks there: « on n'y va pas
+# à pied », says kits/actions/README.md, and the map of comportement says it too. What is on them
+# is never seen, name by name: one thing more, or one less, and the proof fails. Each is also
+# tried alone, on a map small enough for the robot to be sure.
+away='{"actions": ["Actions/Cat1", "Actions/Fire1", "Actions/Fire10", "Actions/Fire11", "Actions/Fire12", "Actions/Fire2", "Actions/Fire3", "Actions/Fire4", "Actions/Fire5", "Actions/Fire6", "Actions/Fire7", "Actions/Fire8", "Actions/Fire9", "Actions/Horse1", "Actions/Pump"],
+  "comportement": ["EnnemisVivants/Brute2", "EnnemisVivants/Brute3", "EnnemisVivants/Brute4", "EnnemisVivants/Brute5", "EnnemisVivants/Brute6"]}'
+far=" actions comportement "
+for game in kits $far $genres; do "$build/studio" new "$tmp/games/$game" >/dev/null; done
 for kit in "$root"/kits/*/kit.txt; do
   kit="$(basename "$(dirname "$kit")")"
   game=kits
   [[ "$genres" != *" $kit "* ]] || game="$kit"
   "$build/studio" add "$tmp/games/$game" "$kit" >/dev/null || stop "studio add $kit"
+  [[ "$far" != *" $kit "* ]] || "$build/studio" add "$tmp/games/$kit" "$kit" >/dev/null || stop "studio add $kit, alone"
 done
 for game in "$tmp"/games/*/; do state "$game"; done >"$tmp/before"
 
@@ -59,6 +67,10 @@ for report in "$tmp"/out/*.json; do
     jq -e '.ok and ([.defauts[] | select(.niveau != "à regarder")] == []) and .vu.jamais == []' "$report" >/dev/null || { cat "$report" >&2; stop "a new game with the kit $name"; }
     continue
   fi
+  if [[ "$far" == *" $name "* ]]; then
+    jq -e --arg kit "$name" --argjson away "$away" '(.vu.jamais | sort) == ($away[$kit] | sort) and all(.defauts[]; .niveau == "à regarder" or (.code | IN("zone-jamais-atteinte", "partie-impossible")))' "$report" >/dev/null || { cat "$report" >&2; stop "a new game with the kit $name alone"; }
+    continue
+  fi
   # What is expected and not found, then what is found and not expected.
   while read -r game code level place; do
     [[ "$game" == "$name" ]] || continue
@@ -70,13 +82,13 @@ for report in "$tmp"/out/*.json; do
 done
 [[ "$count" == "$(grep -vc '^#' "$here/attendus.txt")" ]] || stop "a line of attendus.txt has no game"
 
-# A new game with every kit: nothing serious, everything seen, and quickly. These are true,
-# and wait for their kits and for the simulator. Each line may go once it is corrected:
+# A new game with every kit: nothing serious, everything seen but what is $away, and quickly.
+# These are true, and wait for their kits and for the simulator. Each line may go once it is corrected:
 # - TextBounds without a place on the screen (studio/sim/existing_gui.blood);
 # - the kit tours writes over the menu button and the bag on a phone;
 # - the banner of the kit tutoriel covers the title of the menu.
 known='["erreur-script code/client/ReglagesTextes.blood:12 (ligne du Luau produit)", "bouton-masque Menu/Open", "texte-masque Sac/Gauge/Amount", "texte-masque Menu/Panel/Title"]'
-jq -e --argjson known "$known" '([.defauts[] | select(.niveau != "à regarder") | "\(.code) \(.ou)"] - $known == []) and .vu.jamais == [] and (.vu.ecrans | contains(["Boutique/Panel", "Pets/Panel", "Produits/Panel", "Zones/Panel"]))' \
+jq -e --argjson known "$known" --argjson away "$away" '([.defauts[] | select(.niveau != "à regarder") | "\(.code) \(.ou)"] - $known == []) and (.vu.jamais | sort) == ($away | add | sort) and (.vu.ecrans | contains(["Boutique/Panel", "Pets/Panel", "Produits/Panel", "Zones/Panel"]))' \
   "$tmp/out/kits.json" >/dev/null || { cat "$tmp/out/kits.json" >&2; stop "a new game with every kit"; }
 ms="$(cat "$tmp/out/kits.ms")"
 # Of processor, over all the visits that play side by side: a minute on four cores.
