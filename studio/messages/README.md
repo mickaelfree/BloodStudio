@@ -98,7 +98,7 @@ Un tampon coûte toujours des instructions. Il est pris s'il gagne au moins huit
 
 ## Les kits
 
-Une ligne d'un kit est dans `code/messages/KIT.txt`, celles du jeu dans `messages.txt` : un seul module pour toutes. Un nom écrit des deux côtés est dit, avec les deux fichiers ; `studio add` refuse avant d'écrire si le jeu a déjà un `Messages` à lui.
+Une ligne d'un kit est dans `code/messages/KIT.txt`, celles du jeu dans `messages.txt` : un seul module pour toutes. Un nom écrit des deux côtés est dit, avec les deux fichiers ; `studio add` refuse avant d'écrire si le jeu a déjà un `Messages` à lui, ou une ligne fausse dans `messages.txt`.
 
 Ce qu'un tricheur peut envoyer, kit par kit : lu dans le code un par un, puis par l'outil et par `studio robot`.
 
