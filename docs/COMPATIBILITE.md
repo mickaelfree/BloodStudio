@@ -53,6 +53,8 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `sim.the settings that a player chose are read by a script of this player`
   - passe : `sim.a module is asked for by its path, as Roblox reads it`
   - passe : `sim.the options of a data store are made, and change nothing that they should not`
+  - passe : `sim.an action is pressed by its keys, kept while one of them is down, and given to the highest context`
+  - passe : `compat.an old map stands, falls where it is broken, and its two weapons work`
   - passe : `sim.a test speaks in the log, and an actor hears its messages`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
 - **Réécrire** : Partielle. Le RBXL garde ses octets ; les scripts reviennent dans les sources Rojo, pas les objets.
