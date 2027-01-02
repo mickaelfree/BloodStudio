@@ -12,7 +12,7 @@ build/studio balance games/NOM --json
 build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu : plus court
 ```
 
-- **Sept genres** : simulateur, tycoon, obby, course, combat, tir, gestes, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
+- **Huit genres** : simulateur, tycoon, obby, course, combat, tir, gestes, naval, et les variantes de `studio variant`, à pied ou en engin, avec ou sans arme.
 - **Deux genres dans un jeu** : chaque moitié a ses lieux et ses règles, tout partage la bourse. Le joueur va là où l'argent vient le plus vite ; les machines tournent pendant ce temps. Le rapport dit combien de temps il passe dans chaque moitié.
 - **`ameliorations` et `rebirth`** sont joués dans tous les genres. Un niveau est pris quand il coûte moins d'une minute de gains. Une renaissance vient quand tout est acheté une fois.
 - **`arbre`** : un nœud s'ouvre quand ceux d'avant le permettent et qu'il coûte moins de quelques minutes de gains. Le rapport dit combien s'ouvrent, et le dernier.
@@ -50,6 +50,25 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 | `code` | un code cadeau achète la moitié du jeu ou plus |
 | `écart` | bien jouer fait finir au moins deux fois plus vite |
 | `robux` | un produit en Robux achète tout, ou remplace plus d'une visite |
+
+## En mer
+
+Le capitaine quitte le port, coule les navires d'une flotte l'un après l'autre, rentre quand le combat suivant lui laisserait moins de 30 % de sa coque, et achète au port. Les canons, leur recharge, la réparation, les retours des flottes et des caisses sont ceux de `NavalSettings`. La part des obus qui touchent vient de capitaines aux touches, un quart d'heure dans le vrai jeu :
+
+| Le même navire des deux côtés | Coulés en 14 minutes | Calculé |
+| --- | --- | --- |
+| barque contre 2, `facile` | 16 | entre 10 et 24 |
+| voilier contre 3, `normal` | 11 | entre 7 et 16 |
+| frégate contre 3, `normal` | 7, et 8 fois coulée | pas dans l'épreuve |
+| croiseur contre 3, `normal` | 1, et 7 fois coulé | 0 |
+| cuirassé contre 2, `difficile` | 1, et 9 fois coulé | 0 |
+
+Ce capitaine est un programme, qui vise juste et manœuvre mal : un vrai joueur peut faire mieux avec un grand navire.
+
+- Un navire qui ne rapporte pas plus que le précédent, une flotte que personne n'a intérêt à chasser ou que personne ne bat, sont dits.
+- Un navire coûte toujours plus que le précédent : le chantier ne vend pas en arrière.
+- `--contenu` ajoute un navire et la flotte qu'il est le premier à battre, jusqu'à 12 navires, 8 flottes et 20 ennemis.
+- **Supposé** : les navires s'achètent dans l'ordre ; les capacités (`Skills`) ne sont pas comptées. `--compare` répond pourquoi il ne sait pas tenir la barre.
 
 ## Ce que le mois ne sait pas jouer
 
@@ -177,6 +196,7 @@ Ce que cela ne prouve pas :
 | `fight.blood` `arena.blood` | ennemis, vagues, butin ; les murs et le sol de la carte |
 | `route.blood` | comment les ennemis contournent les murs : `EnnemisChemins` du kit `ennemis`, recopié ligne à ligne ; un changement là-bas se reporte ici |
 | `shoot.blood` | genre `tir` : visée, couverts, adversaires, parties |
+| `sea.blood` | genre `naval` : navires, flottes, caisses, retours au port |
 | `hands.blood` | genre `gestes` : outils, objets portés, ce qui repousse, prises au bon moment |
 | `bag.blood` | sac, marchand, et le vent de `RucheDesVents` |
 | `night.blood` | nuits : assauts, coeur à tenir, aube |
