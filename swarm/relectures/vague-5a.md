@@ -90,7 +90,7 @@ Les épreuves de `jeu_tests.blood` cherchaient « studio maillage DIR » dans l'
 
 ### Ouvertes
 
-- **Premier `change` refusé.** Un jeu avec un `messages.txt` écrit à la main et jamais généré : `studio change JEU --at REVISION --write …` génère lui-même les modules, puis se croit dépassé (`CONFLICT`, « the game changed since … »). La même demande passe ensuite. Rien n'est perdu. Piste : générer avant de lire la révision.
+- (corrigé depuis, et la cause était autre : voir `vague-5b.md`) **Premier `change` refusé.** Un jeu avec un `messages.txt` écrit à la main et jamais généré : `studio change JEU --at REVISION --write …` génère lui-même les modules, puis se croit dépassé (`CONFLICT`, « the game changed since … »). La même demande passe ensuite. Rien n'est perdu. Piste : générer avant de lire la révision.
 - **Deux monnaies en chaîne.** `Or > Gemmes` et `Gemmes > Perles` : « La monnaie « Perles » est écrite deux fois », ce qui est faux. Rien n'est écrit. Piste : dire que le nom est encore pris dans le premier jeu, ou passer par un nom de côté.
 - **`plan palier 999999999 DOSSIER FICHE`** commence, et écrit 40 Mo en cinq secondes. Piste : un plafond, ou annoncer la place demandée.
 
