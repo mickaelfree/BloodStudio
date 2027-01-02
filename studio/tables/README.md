@@ -26,6 +26,7 @@ build/studio tables games/NOM rend FICHIER.csv --write    # les écrit ; un seul
 Une ligne de script n'est jamais accusée ici : un champ lu et absent est à `studio api`.
 
 - Un mot à soi : `// mots Saison Rarete : lus par code/server/Saisons.blood`, n'importe où dans le fichier. Un mot déjà lu par un script du jeu n'en a pas besoin.
+- Une table ouverte par un nom calculé (`about.Acts[ship.Id]`) est lue tout entière : ses noms ne sont pas signalés, ni ce qui est dessous. Deux exceptions, qui sont de vraies fautes : un mot que le kit ne connaît pas dans une chose qu'il décrit (`Items[Bottes].Sped`), et un mot à une lettre d'un mot lu à cette place. Mesuré le 2 janvier 2027 sur 88 jeux (`games/`, fiches, chaque kit seul, tous ensemble) : 2058 fautes plantées, 1975 vues avant et après.
 - Une faute voulue : `// admis lien.absent : pourquoi`, sur la ligne ou celle d'avant.
 
 ## D'où il le sait
