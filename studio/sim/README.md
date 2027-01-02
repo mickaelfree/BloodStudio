@@ -11,6 +11,8 @@ Deux moteurs, avec les mêmes parties et le même résultat à lire :
 
 Les deux moteurs créent par défaut les mêmes quinze parties R15 autour de `HumanoidRootPart`. Le moteur des jeux écrits en Blood applique les décalages au démarrage et conserve ces positions relatives lors d’une translation par `PivotTo`. Il ne simule ni les rotations ni les articulations de ces parties. Le choix visuel R6 ou R15 dans la fenêtre laisse ce modèle de script inchangé.
 
+Pendant **Jouer** dans un jeu existant, le message `limb` peut contenir un dixième champ, par exemple `r15:RightHand`. Ce rôle vient de la création du personnage par défaut et survit au renommage de la pièce. Deux panneaux et une lumière sur cette main partagent le même numéro de support. La racine et les pièces de `StarterCharacter` conservent les neuf champs historiques. Le message `unlimb` retire le support des deux vues. Le test `limb_tests.blood` couvre les deux modèles, le changement de vue et le retrait de la pièce.
+
 ## Un fichier `play/*.play`
 
 ```

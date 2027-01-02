@@ -209,6 +209,8 @@ Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regar
 
 Dans l’aperçu d’une image `.photo`, **Fixer A** garde le rendu en mémoire. Ferme l’aperçu, modifie le texte et refais l’image, ou ouvre une autre image du même jeu. **Voir A** et **Voir B** alternent entre la référence et le rendu courant. Seul B donne accès à son texte. **Remplacer A** garde B comme nouvelle référence. **Retirer A** oublie la référence. Ces gestes ne modifient aucun fichier.
 
+Pendant le rendu, l’atelier conserve le nom et le chemin de l’image demandée. Les commandes de vitrine et de forge sont refusées jusqu’à la fin de ce travail. Si tu changes de jeu, la réponse du précédent est ignorée. L’ancien aperçu ne permet plus d’ouvrir un texte du même nom dans le nouveau jeu. Un échec du rendu laisse A en mémoire.
+
 La référence occupe au plus 1 920 × 1 080 pixels RGBA, soit environ 7,9 Mio de données de pixels. Elle disparaît à la fermeture de l’application. Les commandes de comparaison apparaissent dès que la boîte a 520 unités de largeur à l’échelle choisie.
 
 Pour faire un modèle à la main : Plus, Sculpter un modèle (ou Ctrl K). Les gestes : `studio/model/README.md`.
@@ -252,6 +254,8 @@ Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`
 ### Compte et avatar
 
 Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le prochain essai. Les deux joueurs locaux de F7 utilisent ce choix. En R15, quinze volumes forment le corps. Les coudes et les genoux se plient pendant la marche et le saut. Les accessoires du premier joueur suivent la tête ou le centre du torse. En vue rapprochée, seul le corps du joueur dont on prend la vue disparaît.
+
+Dans un jeu existant avec le personnage par défaut, l’aperçu R15 utilise la pose animée de chaque membre pour placer ses panneaux et ses effets. Pour essayer, accroche un panneau et une lumière décalée à la main droite, puis marche, saute et change de vue avec F7. La taille du support vient du jeu. R6 et les personnages personnalisés gardent le décalage par rapport à la racine. Cette animation locale ne change ni les collisions ni les positions lues par les scripts.
 
 Le choix reste en mémoire dans la fenêtre, sans modifier les fichiers du jeu, les collisions ou le type du personnage créé par le script du PNJ. Cette animation locale n’importe ni maillage ni piste d’animation Roblox. F7 partage un clavier et ne crée aucune connexion réseau entre joueurs.
 
