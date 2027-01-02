@@ -87,7 +87,8 @@ network Mia slow 0.5                  ses messages, dans les deux sens, et ce qu
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
 network Mia repeat 1                  son prochain message arrive deux fois
-key Mia E                             touche de Enum.KeyCode, ou MouseButton1
+key Mia E                             touche de Enum.KeyCode (F9, KeypadOne…), ou MouseButton1
+key Mia ButtonA                       manette : boutons, DPadUp, Thumbstick1Left (le manche poussé, puis au milieu) ; la première touche la branche
 open Mia Quetes                       ouvre cet écran par l'attribut OpenPanel, comme le kit menu
 say Mia /shop                         message dans le chat
 console Mia vague 10                  une ligne du kit console, pour arriver d'un coup au moment à essayer
@@ -202,6 +203,12 @@ Un joueur peut avoir un écran à 30, 120, 144 ou 240 : la ligne `images 144` jo
 - `Play` pendant la marche ne fait rien. `Pause` garde l'avancement, `Cancel` non. `TweenPosition` et `TweenSize` ne prennent la place d'un autre qu'avec `override`.
 - Supposé, la documentation ne le dit pas : un `Tween` avance au début de l'image ; celui qui attend son `DelayTime` n'annule rien avant de partir, et part de la valeur de ce moment ; l'attente ne se répète pas à chaque tour ; au retour de `Reverses`, la courbe est la même qu'à l'aller.
 - `SmoothDamp` suit la formule habituelle du ressort amorti, sans `CFrame` : la page de Roblox ne donne pas la sienne.
+
+### Devant le code d'un vrai jeu
+
+- **Les services de tous les jours.** Quatorze services (`services_tests.blood` les nomme), 308 noms dans `references/api.txt` sans ceux que Roblox se garde : 123 arrêtaient le script, 0 aujourd'hui. Ce qui se joue est joué ; le reste répond ce qu'un jeu trouve à son départ, et une seule ligne à la fin les nomme tous : `the simulator does not play, and answers what a game finds at its start: …`. Cinq répondent par une erreur claire : `GetSecret`, `CreateWebStreamClient` (pas de réseau), `CreateVirtualInput`, `GetProfileConfigurationFromUserIdAsync`, `CreateCollection`. Seuls les noms sont comptés : pas chaque façon de les appeler.
+- **Un nombre sans fin** (NaN, infini) dans une position, une taille, une couleur ou une vitesse n'arrête plus la partie : un avertissement donne le script, la ligne et le bloc, une fois. La pièce perdue quitte le monde ; une taille reste entre 0,001 et 2048. Ce que Roblox fait d'une taille, d'une couleur ou d'une vitesse pareille est supposé.
+- **Les erreurs d'une partie** : une ligne par cause, avec le nombre (`x207, 206 more like it`), et leur propre place : les contrôles de la partie ne les cachent plus. Pareil pour les avertissements.
 
 ### Ce qui arrête un script, comme sur Roblox
 
