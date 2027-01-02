@@ -31,7 +31,7 @@ build/studio terrain peindre games/NOM 'creuser 10 20 30 12'  # un geste, gardé
 - **Un jeu entier depuis une fiche** : la ligne `terrain ile` dans `studio.fiche`, puis `studio game`. Voir `studio/game/README.md`.
 - **Une matière d'un coup** : `remplacer sol Snow haut 90 999 pente 0 40` enneige tous les sommets doux. Devant `haut` et `pente`, un endroit si l'on veut : `X Y Z R` ou `X Y Z L H P`. La pente est celle de la surface vue d'en haut : sous un surplomb, c'est celle du dessus.
 - **La couleur de l'eau et des sols, les nuages** : `maps/NOM.light`, voir `studio/theme/README.md`.
-- **`StreamingEnabled`** : dès 1024 studs de sol, la place l'active, avec 128 studs toujours là et 512 reçus. Dans `studio.game`, `streaming non`, ou `streaming oui 128 1024`. Un script de joueur doit alors attendre les objets lointains (`WaitForChild`) ; le simulateur, lui, donne tout tout de suite. Un groupe qui ne doit jamais partir : `persistent` dans son `.scene`.
+- **`StreamingEnabled`** : dès 1024 studs de sol, la place l'active, avec 128 studs toujours là et 512 reçus. Dans `studio.game`, `streaming non`, ou `streaming oui 128 1024`. Un script de joueur doit alors attendre les objets lointains (`WaitForChild`) ; `studio play` joue cette attente, et `studio check` montre les chemins directs dans `traps`. Un groupe qui ne doit jamais partir : `persistent` dans son `.scene`.
 - **`telephone`**, dans les réponses, compte ce qu'un joueur reçoit à la fois : `sol` et `eau` à part, `rayon` et `StreamingEnabled` lus dans la place, et `dit_par` qui dit où. Sans streaming, c'est tout le sol.
 - **Un départ fermé** par des murs ou par la mer est refusé, sauf si la fiche dit `clos oui`.
 
