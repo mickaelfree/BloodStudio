@@ -9,7 +9,7 @@
 // PersistentPerPlayer; what goes out has no parent, and is not destroyed.
 // Not verified in Roblox, and chosen here:
 //   * when things come: what is within StreamingMinRadius at once, what is within
-//     StreamingTargetRadius a quarter of a second later, and then as the player goes;
+//     StreamingTargetRadius half a second later, and then as the player goes;
 //   * before there is a body, the player is where they will appear;
 //   * StreamOutBehavior Default and LowMemory never take anything away: no play has a
 //     telephone short of memory. Opportunistic takes away what is over StreamingTargetRadius;
@@ -20,16 +20,18 @@ namespace sim
 priv const EXISTING_FLOW: str = r##"
 ;(function()
 local floor, max, abs = math.floor, math.max, math.abs
-local CELL, TURN = 128, 0.25
+local CELL, TURN = 128, 0.5
 local hid = {} -- player -> what they do not have: { [object] = unit, list, cells, … }
 local units = setmetatable({}, { __mode = "k" }) -- part -> what comes together, or false
 local near, far, leaves = 64, 1024, false
+local STRIDE = 16 -- how far a player goes before the map around is looked at again
+local moves = 0 -- changes of the map since the start, without the bodies
+local links = 0 -- changes of parent in the world, without the bodies
 local stirred, stirs = {}, 0 -- hidden parts that moved since the last look
 local lack = nil
 local STREAM = Enum.ModelStreamingMode
 local streamed = false
 
-local function cellOf(x, z) return floor(x / CELL) * 1048576 + floor(z / CELL) end
 -- The models above a part that say how it comes: kept as long as nothing changes of parent.
 local modes, modesAt = {}, -1
 local function modeOf(up)
@@ -48,101 +50,139 @@ local function modeOf(up)
 	modes[up] = out or false
 	return out
 end
-local serial = 0
+-- A part that stands alone is its own unit: a town has thousands of them, and no table is made
+-- for each one. Else `{ parts = , tops = , keeps = }`. false: always there.
 local function unitOf(item, data)
 	local unit = units[item]
 	if unit ~= nil then return unit end
 	local way = modeOf(data.parent)
 	if data.body and core(data.body).owner or way and way.mode == "Persistent" then units[item] = false return false end
-	serial += 1
-	unit = { rank = serial, parts = { item }, tops = { item } }
 	if way then
-		unit.keeps = way.mode == "PersistentPerPlayer" and way.model or nil
-		unit.parts, unit.tops = partsOf(way.model), { way.model }
+		unit = { parts = partsOf(way.model), tops = { way.model }, keeps = way.mode == "PersistentPerPlayer" and way.model or nil }
 	elseif not read(item, data, "Anchored") then
-		unit.loose = true
 		local all = realm.assembly(item)
 		if #all > 1 then
 			table.sort(all, function(a, b) return core(a).id < core(b).id end)
-			unit.parts, unit.tops = all, all
+			unit = { parts = all, tops = all }
 		end
 	else
 		-- A part in a part comes with it.
 		local up = data.parent
 		while up and up ~= workspaceItem do
 			local above = core(up)
-			if above.part and units[up] ~= false then
+			if above.part then
 				local first = unitOf(up, above)
-				if first then table.insert(first.parts, item) unit = first end
+				if not first then units[item] = false return false end
+				if not rawget(first, "parts") then
+					first = { parts = { up }, tops = { up } }
+					units[up] = first
+				end
+				table.insert(first.parts, item)
+				unit = first
 				break
 			end
 			up = above.parent
 		end
 	end
+	if not unit then units[item] = item return item end
 	for _, one in unit.parts do units[one] = unit end
 	return unit
 end
 -- From a place to the nearest box of these parts, without the turn of each one.
 local function gap(unit, p)
-	local best = math.huge
-	for _, item in unit.parts do
+	local best, px, py, pz = math.huge, p.X, p.Y, p.Z
+	for _, item in rawget(unit, "parts") or { unit } do
 		local data = core(item)
 		if data.locked then continue end
 		if data.raw then decode(item, data) end
 		local m, s = read(item, data, "CFrame"), read(item, data, "Size")
 		local r = max(s.X, s.Y, s.Z) / 2
-		local x, y, z = max(abs(m[1] - p.X) - r, 0), max(abs(m[2] - p.Y) - r, 0), max(abs(m[3] - p.Z) - r, 0)
+		local x, y, z = max(abs(m[1] - px) - r, 0), max(abs(m[2] - py) - r, 0), max(abs(m[3] - pz) - r, 0)
 		best = math.min(best, x * x + y * y + z * z)
 	end
 	return math.sqrt(best)
 end
 
 -- ------------------------------------------------------------ what is not there
-local function put_(h, unit)
-	local item = unit.parts[1]
-	local m = read(item, core(item), "CFrame")
-	local key = cellOf(m[1], m[3])
-	local r = 0
-	for _, one in unit.parts do
-		local data = core(one)
-		local q, s = read(one, data, "CFrame"), read(one, data, "Size")
-		r = max(r, abs(q[1] - m[1]) + s.Magnitude / 2, abs(q[3] - m[3]) + s.Magnitude / 2)
-	end
-	h.reach = max(h.reach, r)
-	h.cells[key] = h.cells[key] or {}
-	table.insert(h.cells[key], unit)
-	h.at[unit] = key
+-- `upOf` is given the data of an object, not the object: that of everyone, and that of this player.
+local function veil(h, item, value)
+	h.data[core(item)] = value
+	local views = rawget(item, 2)
+	if views and views[h.who] then h.data[views[h.who]] = value end
 end
+-- `has`: object -> its unit. `cells`: the units of one small part, by squares. `wide`: the
+-- others, which are looked at each time. A list of `cells` may be that of another player too: it
+-- is never changed, another one takes its place.
+local function hidden(h, unit) return h.has[(rawget(unit, "parts") or { unit })[1]] == unit end
+local shown
 local function hide(h, unit)
-	if h.at[unit] then return end
+	if hidden(h, unit) then return end
 	h.version += 1
 	h.many += 1
+	if not rawget(unit, "parts") then
+		local data = core(unit)
+		local m, s = read(unit, data, "CFrame"), read(unit, data, "Size")
+		h.has[unit] = unit
+		if max(s.X, s.Y, s.Z) > CELL then
+			table.insert(h.wide, unit)
+		else
+			local key = m[1] // CELL * 1048576 + m[3] // CELL
+			local list = h.cells[key] and table.clone(h.cells[key]) or {}
+			table.insert(list, unit)
+			h.cells[key] = list
+			if h.at then h.at[unit] = key end
+		end
+		if leaves then veil(h, unit, true) end
+		return
+	end
+	-- One of them may have been alone until now.
+	for _, item in unit.parts do if h.has[item] == item then shown(h, item) end end
+	table.insert(h.wide, unit)
 	for _, item in unit.parts do h.has[item] = unit end
 	for _, item in unit.tops do
 		h.has[item] = unit
-		if leaves then h.data[dataOf(item)] = true end
+		if leaves then veil(h, item, true) end
 	end
-	put_(h, unit)
-	if unit.loose then table.insert(h.loose, unit) end
 end
-local function shown(h, unit)
-	local list = h.cells[h.at[unit]]
-	table.remove(list, table.find(list, unit))
-	h.at[unit] = nil
+-- It is no longer among what lacks; its list forgets it elsewhere.
+local function free(h, unit)
+	if h.at then h.at[unit] = nil end
 	h.version += 1
 	h.many -= 1
-	for _, item in unit.parts do h.has[item] = nil end
-	for _, item in unit.tops do h.has[item] = nil end
-	if leaves then h.data = setmetatable({}, { __mode = "k" }) for item in h.has do h.data[dataOf(item)] = true end end
-	if unit.loose then
-		local i = table.find(h.loose, unit)
-		if i then table.remove(h.loose, i) end
+	if not rawget(unit, "parts") then
+		h.has[unit] = nil
+		if leaves then veil(h, unit, nil) end
+		return
 	end
+	for _, item in unit.parts do h.has[item] = nil end
+	for _, item in unit.tops do
+		h.has[item] = nil
+		if leaves then veil(h, item, nil) end
+	end
+end
+function shown(h, unit)
+	local i = table.find(h.wide, unit)
+	if i then
+		table.remove(h.wide, i)
+	else
+		-- In which square is each one: only a game that moves or removes what is far pays it.
+		if not h.at then
+			h.at = setmetatable({}, { __mode = "k" })
+			for key, all in h.cells do for _, one in all do h.at[one] = key end end
+		end
+		local key = h.at[unit]
+		local list = table.clone(h.cells[key])
+		table.remove(list, table.find(list, unit))
+		h.cells[key] = list[1] and list or nil
+	end
+	free(h, unit)
 end
 -- Is this object, or what holds it, not there?
 local function lacks(h, item)
 	local at = item
-	while at do
+	local body = (rawget(at, 1) or at[1]).body
+	if body and core(body).owner then return false end
+	while at and at ~= workspaceItem do
 		if h.has[at] then return true end
 		at = (rawget(at, 1) or at[1]).parent
 	end
@@ -164,7 +204,7 @@ function realm.lacking(name)
 	if not h then return nil end
 	local up = core(lack.item).parent
 	local path = up and up ~= workspaceItem and "workspace." .. (fullName(up):gsub("^Workspace%.", "")) or "workspace"
-	return string.format("%s is %d studs away from %s, and StreamingEnabled has not sent it: write %s:WaitForChild(\"%s\"), or put `persistent` in its .scene", lack.name, math.round(gap(lack.unit, h.focus)), core(lack.who).name, path, lack.name)
+	return string.format("%s is %d studs away from %s, and StreamingEnabled has not sent it: write %s:WaitForChild(\"%s\"), or put `persistent` in its .scene", lack.name, math.round(gap(lack.unit, realm.focusOf(lack.who, h))), core(lack.who).name, path, lack.name)
 end
 
 __lacking = realm.lacking
@@ -192,19 +232,44 @@ local function announce(h, item)
 		up = upOf(up[1])
 	end
 end
-local function byRank(a, b) return a.rank < b.rank end
+-- Does anybody hear that something comes under this object?
+local function quiet(up)
+	local data = core(up)
+	if data.waiters and data.waiters[1] or data.events and data.events.ChildAdded then return false end
+	while up do
+		local events = core(up).events
+		if events and events.DescendantAdded then return false end
+		up = core(up).parent
+	end
+	return true
+end
 local function come(who, h, list)
 	if #list == 0 then return end
-	table.sort(list, byRank)
-	for _, unit in list do shown(h, unit) end
+	table.insert(h.news, list)
 	as(who, function()
-		for _, unit in list do for _, item in unit.tops do if not item[1].locked and item[1].inWorld then announce(h, item) end end end
+		local calm, calmAt = {}, realm.grown
+		for _, unit in list do
+			if not rawget(unit, "parts") then
+				local data = rawget(unit, 1) or unit[1]
+				if data.locked or not data.inWorld then continue end
+				if not data.tags and not data.children[1] then
+					local up = data.parent
+					if calmAt ~= realm.grown then calm, calmAt = {}, realm.grown end
+					local still = calm[up]
+					if still == nil then still = quiet(up) calm[up] = still end
+					if still then continue end
+				end
+				announce(h, unit)
+			else
+				for _, item in unit.tops do if not item[1].locked and item[1].inWorld then announce(h, item) end end
+			end
+		end
 	end)
 end
 local function go(who, h, unit)
 	as(who, function()
 		local went = {}
-		for _, item in unit.tops do
+		for _, item in rawget(unit, "tops") or { unit } do
 			local all, first = tree(h, item, {}), upOf(item[1])
 			table.insert(went, { item, all, first })
 			local up = first
@@ -214,13 +279,14 @@ local function go(who, h, unit)
 			end
 		end
 		hide(h, unit)
+		h.gone += 1
 		for _, it in went do
 			for _, one in it[2] do for tag in one[1].tags or {} do shout(tagOf(tag).removed, side, one) end end
 			if it[3] then told(it[3], "ChildRemoved", it[1]) end
 		end
 	end)
 end
-local function focus(who, h)
+function realm.focusOf(who, h)
 	local data = core(who)
 	local wanted = data.props.ReplicationFocus
 	local item = wanted or data.props.Character
@@ -230,36 +296,94 @@ local function focus(who, h)
 	end
 	return h.focus
 end
-local function within(h, p, radius, out, seen)
-	local reach = math.ceil((radius + h.reach) / CELL)
-	local cx, cz = floor(p.X / CELL), floor(p.Z / CELL)
-	for i = cx - reach, cx + reach do for k = cz - reach, cz + reach do
-		for _, unit in h.cells[i * 1048576 + k] or {} do
-			if not seen[unit] and gap(unit, p) <= radius then seen[unit] = true table.insert(out, unit) end
-		end
-	end end
-end
-local function keeps(unit, who) return unit.keeps and core(unit.keeps).keepers and core(unit.keeps).keepers[who] end
-local function look(who, h, all)
-	local p = focus(who, h)
-	local moved_ = (p - h.looked).Magnitude >= 16
-	h.focus = p
-	if not (moved_ or all or h.changed or #h.loose > 0) then return end
-	local out, seen = {}, {}
-	if moved_ or all or h.changed then
-		h.looked, h.changed = p, false
-		within(h, p, far, out, seen)
-		for _, other in h.more do within(h, read(other, dataOf(other), "CFrame").Position, far, out, seen) end
-	else
-		for _, unit in h.loose do if not seen[unit] and gap(unit, p) <= far then seen[unit] = true table.insert(out, unit) end end
+-- Takes out of what lacks all that is within this radius, in an order that is always the same.
+local function within(h, p, radius, out)
+	local kept = {}
+	for _, unit in h.wide do
+		if gap(unit, p) <= radius then
+			free(h, unit)
+			table.insert(out, unit)
+		else table.insert(kept, unit) end
 	end
-	come(who, h, out)
+	h.wide = kept
+	local px, py, pz, most = p.X, p.Y, p.Z, radius * radius
+	local cells = h.cells
+	local has, at, many = h.has, h.at, #out
+	local first, last = floor((pz - radius) / CELL - 0.5), floor((pz + radius) / CELL + 0.5)
+	for i = floor((px - radius) / CELL - 0.5), floor((px + radius) / CELL + 0.5) do for k = first, last do
+		local key = i * 1048576 + k
+		local list = cells[key]
+		if not list then continue end
+		-- The whole square, before its parts: too far, or near enough but for the height.
+		local dx, dz = abs((i + 0.5) * CELL - px), abs((k + 0.5) * CELL - pz)
+		local nx, nz = max(dx - CELL, 0), max(dz - CELL, 0)
+		if nx * nx + nz * nz > most then continue end
+		dx += CELL / 2
+		dz += CELL / 2
+		local left = most - dx * dx - dz * dz
+		local n, rest = 0, {}
+		for _, unit in list do
+			local data = unit[1]
+			local props = data.props
+			local m = props.CFrame
+			local y = m[2] - py
+			local near_ = y * y <= left
+			if not near_ then
+				local s = props.Size or data.common and data.common.Size
+				local r = s.X
+				if s.Y > r then r = s.Y end
+				if s.Z > r then r = s.Z end
+				r /= 2
+				local x, y, z = abs(m[1] - px) - r, abs(y) - r, abs(m[3] - pz) - r
+				near_ = (x > 0 and x * x or 0) + (y > 0 and y * y or 0) + (z > 0 and z * z or 0) <= most
+			end
+			if near_ then
+				many += 1
+				out[many] = unit
+				if leaves then free(h, unit) else
+					has[unit] = nil
+					if at then at[unit] = nil end
+					h.many -= 1
+				end
+			else
+				n += 1
+				rest[n] = unit
+			end
+		end
+		cells[key] = n > 0 and rest or nil
+	end end
+	h.version += 1
+end
+local function keeps(unit, who)
+	local model = rawget(unit, "keeps")
+	return model and core(model).keepers and core(model).keepers[who]
+end
+local function look(who, h, all)
+	-- Most of the time a player has not gone far: nothing more is asked then.
+	local body = core(who).props.Character
+	local root = body and core(body).props.PrimaryPart
+	local m = root and not core(who).props.ReplicationFocus and core(root).props.CFrame
+	if m and not all and not h.changed then
+		local x, y, z, p = m[1], m[2], m[3], h.looked
+		if (x - p.X) ^ 2 + (y - p.Y) ^ 2 + (z - p.Z) ^ 2 < STRIDE * STRIDE then return end
+	end
+	local p = realm.focusOf(who, h)
+	local moved_ = (p - h.looked).Magnitude >= STRIDE
+	h.focus = p
+	if not (moved_ or all or h.changed) then return end
+	h.looked, h.changed = p, false
+	local out = {}
+	if h.many > 0 then
+		within(h, p, far, out)
+		for _, other in h.more do within(h, read(other, dataOf(other), "CFrame").Position, far, out) end
+		come(who, h, out)
+	end
 	if leaves and moved_ then
 		for _, item in parts do
 			local data = core(item)
 			if not data.inWorld or data.locked or data.home or h.has[item] then continue end
 			local unit = unitOf(item, data)
-			if unit and not keeps(unit, who) and not h.at[unit] and gap(unit, p) > far then
+			if unit and not keeps(unit, who) and not hidden(h, unit) and gap(unit, p) > far then
 				local held = false
 				for _, other in h.more do if gap(unit, read(other, dataOf(other), "CFrame").Position) <= far then held = true end end
 				if not held then go(who, h, unit) end
@@ -279,33 +403,85 @@ local function turn()
 				local h = hid[who]
 				local unit = h and h.has[item]
 				if not unit then continue end
-				local at = h.cells[h.at[unit]]
-				table.remove(at, table.find(at, unit))
-				put_(h, unit)
+				-- What moves once moves again: it is looked at each time from now on.
+				if not table.find(h.wide, unit) then
+					shown(h, unit)
+					h.many += 1
+					h.has[unit] = unit
+					if leaves then veil(h, unit, true) end
+					table.insert(h.wide, unit)
+				end
 				h.changed = true
 			end
 		end
 	end
 	for _, who in table.clone(clients) do
 		local h = hid[who]
-		if h then look(who, h, h.first) h.first = false end
+		-- The scripts of who just arrived see first what is near.
+		if h and clock - h.came >= TURN then look(who, h, h.first) h.first = false end
 	end
 	later(TURN, turn)
+end
+-- All that can lack, as nobody has it yet. Kept for the next player, if nothing changed since.
+local atlas = nil
+local function everything()
+	if atlas and atlas.stamp == moves then return atlas end
+	local has, cells = setmetatable({}, { __mode = "k" }), {}
+	atlas = { stamp = moves, has = has, data = {}, cells = cells, wide = {}, version = 0, many = 0 }
+	local many, plain, small = 0, {}, {}
+	for _, item in parts do
+		local data = item[1]
+		if not data.inWorld or data.home then continue end
+		if data.raw then decode(item, data) end
+		local up = data.parent
+		local simple = plain[up]
+		if simple == nil then
+			simple = not leaves and not modeOf(up)
+			local above = up
+			while simple and above and above ~= workspaceItem do
+				if core(above).part then simple = false end
+				above = core(above).parent
+			end
+			plain[up] = simple
+		end
+		-- What the parts of one kind share is in `common`: asked once for all of them.
+		local props, common = data.props, data.common or data.props
+		local m = props.CFrame
+		local fits = small[common]
+		if fits == nil or props.Size or props.Anchored ~= nil then
+			local size, fixed = props.Size or common.Size, props.Anchored
+			if fixed == nil then fixed = common.Anchored end
+			local ok = fixed and size and size.X <= CELL and size.Y <= CELL and size.Z <= CELL or false
+			if fits == nil and not props.Size and props.Anchored == nil then small[common] = ok end
+			fits = ok
+		end
+		if simple and fits and m and units[item] == nil then
+			has[item] = item
+			many += 1
+			local key = m[1] // CELL * 1048576 + m[3] // CELL
+			local list = cells[key]
+			if list then list[#list + 1] = item else cells[key] = { item } end
+		elseif not (data.body and core(data.body).owner) then
+			local unit = unitOf(item, data)
+			if unit then hide(atlas, unit) end
+		end
+	end
+	atlas.many += many
+	return atlas
 end
 -- A player arrives: what is far from where they appear is not there.
 function realm.streamTo(who)
 	if not streamed then return end
-	local h = { has = setmetatable({}, { __mode = "k" }), data = setmetatable({}, { __mode = "k" }), at = {}, cells = {}, loose = {}, more = {}, version = 0, many = 0, reach = 0, first = true, lists = setmetatable({}, { __mode = "k" }) }
+	local all = everything()
+	local h = { who = who, has = table.clone(all.has), data = setmetatable({}, { __mode = "k" }), at = nil, cells = table.clone(all.cells), wide = table.clone(all.wide),
+		news = {}, more = {}, version = 0, gone = 0, many = all.many, first = true, came = clock, lists = setmetatable({}, { __mode = "k" }), below = setmetatable({}, { __mode = "k" }) }
 	hid[who] = h
+	if leaves then for item in h.has do veil(h, item, true) end end
 	h.focus = realm.spawnFrame(who).Position
 	h.looked = h.focus
-	for _, item in parts do
-		local data = core(item)
-		if not data.inWorld or data.locked or data.home or data.body and core(data.body).owner then continue end
-		if data.raw then decode(item, data) end
-		local unit = unitOf(item, data)
-		if unit and not h.at[unit] and not keeps(unit, who) and gap(unit, h.focus) > near then hide(h, unit) end
-	end
+	for _, unit in all.wide do if keeps(unit, who) then shown(h, unit) end end
+	-- What is near comes, and nobody hears it: nothing ran there yet.
+	within(h, h.focus, near, {})
 	later(0, function()
 		local events = core(workspaceItem).events
 		if events and events.PersistentLoaded and not core(who).locked then shout(events.PersistentLoaded, who, who) end
@@ -317,7 +493,7 @@ function realm.streamAround(who, p, radius)
 	local h = hid[who]
 	if not h or h.many == 0 then return end
 	local out = {}
-	within(h, p, radius or near, out, {})
+	within(h, p, radius or near, out)
 	come(who, h, out)
 end
 function realm.streamItem(who, item)
@@ -332,6 +508,7 @@ function realm.flow(near_, far_)
 	local data = core(workspaceItem)
 	near = near_ or read(workspaceItem, data, "StreamingMinRadius") or 64
 	far = max(far_ or read(workspaceItem, data, "StreamingTargetRadius") or 1024, near)
+	STRIDE = math.clamp(far / 16, 4, 32)
 	leaves = read(workspaceItem, data, "StreamOutBehavior") == Enum.StreamOutBehavior.Opportunistic
 	if streamed then return end
 	streamed = true
@@ -374,11 +551,26 @@ function realm.flow(near_, far_)
 	end
 	base.FindFirstDescendant = function(self, name) return base.FindFirstChild(self, name, true) end
 	function base.GetChildren(self)
-		local h, out = mine(), kids(self)
-		if not h then return out end
+		local h = mine()
+		if not h then return kids(self) end
+		-- What came since the last time goes at the end, as in the order of its arrival.
+		-- The bodies come and go in the Workspace alone.
+		local stamp = self == workspaceItem and realm.linked or links
+		local known_ = h.below[self]
+		if known_ and known_.at == stamp and known_.gone == h.gone then
+			local list = known_.list
+			for i = known_.news + 1, #h.news do
+				for _, unit in h.news[i] do
+					for _, item in rawget(unit, "tops") or { unit } do if item[1].parent == self then list[#list + 1] = item end end
+				end
+			end
+			known_.news = #h.news
+			return table.clone(list)
+		end
 		local list = {}
-		for _, item in out do if not h.has[item] then table.insert(list, item) end end
-		return list
+		for _, item in kids(self) do if not h.has[item] then list[#list + 1] = item end end
+		h.below[self] = { at = stamp, gone = h.gone, news = #h.news, list = list }
+		return table.clone(list)
 	end
 	function base.GetDescendants(self)
 		local h = mine()
@@ -424,6 +616,7 @@ function realm.flow(near_, far_)
 	end
 	local mark_ = mark
 	function mark(item, data)
+		if data.part and data.inWorld and not data.body then moves += 1 end
 		if stirs < 4096 and not stirred[item] and data.part then
 			for _, h in hid do if h.has[item] then
 				stirred[item] = true
@@ -437,7 +630,14 @@ function realm.flow(near_, far_)
 	-- What the server puts in the world, or takes out of it.
 	local move = setParent
 	function setParent(item, value)
-		if side or #clients == 0 or not isInstance(item) then return move(item, value) end
+		if side or not isInstance(item) then links += 1 return move(item, value) end
+		local one = core(item)
+		if not one.character and (one.inWorld or isInstance(value) and (value == workspaceItem or core(value).inWorld)) then
+			links += 1
+			if one.part and not one.body then moves += 1
+			elseif one.children[1] then for _, below in partsOf(item) do if not core(below).body then moves += 1 break end end end
+		end
+		if #clients == 0 then return move(item, value) end
 		local was = core(item).inWorld or false
 		local will = value ~= nil and isInstance(value) and (value == workspaceItem or core(value).inWorld or false)
 		if not was and not will then return move(item, value) end
@@ -467,11 +667,12 @@ function realm.flow(near_, far_)
 			for _, who in clients do
 				local h = hid[who]
 				if not h or before and before[who] then continue end
+				local p = realm.focusOf(who, h)
 				for _, one in late.all do
 					local data = core(one)
 					if data.locked or not data.inWorld then continue end
 					local unit = unitOf(one, data)
-					if unit and not h.at[unit] and not keeps(unit, who) and gap(unit, h.focus) > near then hide(h, unit) end
+					if unit and not keeps(unit, who) and gap(unit, p) > near then hide(h, unit) end
 				end
 				h.changed = true
 				if not lacks(h, item) then as(who, announce, h, item) end
@@ -521,7 +722,10 @@ do
 			local h = hid[one]
 			if not h or not data.keepers[one] then continue end
 			local out = {}
-			for _, unit in h.cells and h.many > 0 and partsOf(item) or {} do local u = h.has[unit] if u and u.keeps and not table.find(out, u) then table.insert(out, u) end end
+			for _, part in h.many > 0 and partsOf(item) or {} do
+				local unit = h.has[part]
+				if unit and rawget(unit, "keeps") then shown(h, unit) table.insert(out, unit) end
+			end
 			come(one, h, out)
 		end
 	end
