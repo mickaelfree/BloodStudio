@@ -121,6 +121,8 @@ Mesuré sur quatre cœurs, 1er janvier 2027, l'ancien avec la carte simulée par
 
 Une prise demande deux fois la partie depuis le début : pour choisir la caméra, puis pour dessiner. Ces jeux avancent ensemble, et les prises au pas du jeu partagent le premier. Le temps qui reste est celui des scripts du jeu. Mesuré sur quatre cœurs :
 
+En mémoire, une seule prise a un monde à la fois. Les parties jouées d'avance ne gardent que leurs lignes (`Warm.said`), et se prêtent un seul sol (`Boxes.trade`) ; celle dont un script creuse a le sien. Huit prises en `--rapide`, mer et terrain de 4 096 studs : 532 Mo au plus fort au lieu de 1 359, mêmes octets, pas plus lent. `film_tests` refuse plus de 380 Mo pour huit prises sur 2 048 studs (240 mesurés, 535 avant).
+
 | | avant | maintenant |
 | --- | --- | --- |
 | DernierPhare, `Bande --rapide --still 9`, à 74 s de la partie | 17,0 s | 11,0 s |
