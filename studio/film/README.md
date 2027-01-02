@@ -138,15 +138,15 @@ La bande de `games/CoinRush`, 15 s, 450 images en 1920 x 1080, 4 cœurs virtuels
 
 | | avant | maintenant |
 | --- | --- | --- |
-| le film fini, de rien au fichier | 165 s | 90 s |
-| `--rapide` | 33 s | 14 s |
+| le film fini, de rien au fichier | 165 s | 90 à 97 s |
+| `--rapide` | 33 s | 14 à 15 s |
 | une image d'une prise, 1920 x 1080 | 262 ms | 115 ms |
 | montage seul, prises déjà faites | 42,7 s | 27 s |
 | taille | 11,6 Mo | 10,1 Mo |
 
 « Avant » le dessin : le commit 77a6e3db ; avant le montage et la taille : l'ancien encodeur. Le film est le même fichier, octet pour octet, que celui du dessin d'avant, avec 1, 2, 3, 4 et 9 fils.
 
-Où partait le temps d'une image (CoinRush, part du dessin) : ciel et brume 27 %, surfaces et leur lumière 20 %, coins sombres 17 %, halo 9 %, copies et effacements 7 %, quels objets on voit 4 %, ombres du soleil 4 %. Dans DernierPhare et ForgeDesAbysses, les images des matières et l'eau transparente viennent en tête. Lire le son et les lettres : 2 s pour tout le film.
+Où partait le temps d'une image (CoinRush, part du dessin) : environ 24 % pour le ciel et la brume, 19 % pour les surfaces et leur lumière, 16 % pour les coins sombres, 7 % pour les copies et les effacements, 6 % pour le halo, 4 % pour savoir quel objet on voit ; le reste est éparpillé, montage compris. Dans DernierPhare et ForgeDesAbysses, les images des matières et l'eau transparente viennent en tête. Lire le son et les lettres : 2 s pour tout le film.
 
 Ce qui a compté : huit points à la fois partout (`studio/render`) ; une prise s'écrit pendant que l'image suivante se dessine ; le montage commence dès la première prise finie (`News`). Reprendre les points de l'image d'avant n'aiderait pas : même `fixe`, la caméra d'un film bouge un peu à chaque image, comme tenue à la main. Les ombres des trois grands carrés sont déjà gardées quand seule la caméra bouge.
 

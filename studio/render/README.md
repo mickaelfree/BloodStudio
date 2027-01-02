@@ -266,8 +266,8 @@ Depuis le 2 janvier 2027, le dessin normal va lui aussi par huit points : surfac
 | CoinRush | 142 ms | 64 ms | 11 ms | 7 ms |
 | DernierPhare | 250 ms | 106 ms | 23 ms | 16 ms |
 | ForgeDesAbysses | 500 ms | 241 ms | 95 ms | 60 ms |
-| RucheDesVents | 347 ms | 138 ms | 49 ms | 43 ms |
-| HorlogeFolle | 368 ms | 128 ms | 90 ms | 48 ms |
+| RucheDesVents | 347 ms | 138 ms | 41 ms | 30 ms |
+| HorlogeFolle | 368 ms | 128 ms | 78 ms | 46 ms |
 
 Mêmes octets qu'avant : 84 images au hasard de six jeux et les 23 scènes, en normal et en rapide ; et avec 1, 3 et 4 fils. La fenêtre, `replay` et `vitrine` se servent du même moteur.
 
