@@ -54,6 +54,7 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `attach(name, on=, at=, look=)`, `weight(name, mass)` | a place fixed on a piece, or on each place of a shape when `on=` names the shape; what a piece weighs in Roblox (without it, that of its plastic volume) |
 | `hinge(…, turn=[0,180], names=["Gun1","Gun2"])` | for each place of `at=`, the degrees the piece is turned at rest, and its name |
 | `hit(name, at=, size=)` | the boxes that stop a body, in place of the ones found; lists give many. They are where the group is drawn, and follow each of its places. `hit(name)` alone: nothing stops a body |
+| `tag(name)` | a tag of CollectionService on the whole model, as `tag("Conduire")` for the kit `vehicule` |
 | `attribute(name, key, value)` | a number or a text that a script reads on the piece; on a shape with many places, on each one, unless a line says another value for one of them |
 | `tint(name, (r,g,b))` | a colour laid on the picture of the group, `SurfaceAppearance.Color` in Roblox: a game changes it without another picture. Paint the group nearly white |
 | `clearance swing_clear slide_clear grounded connected section_area volume size_x`, with `assert` | questions: the text stops with its line when one is not true |
