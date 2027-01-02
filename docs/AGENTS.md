@@ -9,10 +9,14 @@ Blood Studio ne lance aucune IA et n'en vend pas. Il donne des outils à celle q
 Le serveur est un programme Blood. Il ne demande ni Node ni réseau. Après `make game-tools` :
 
 ```sh
-build/studio mcp --root . --config claude
+build/studio mcp --installe games/MonJeu --write
 ```
 
-La réponse est le texte à mettre dans les réglages du client. Elle contient des chemins de ta machine : ne la publie pas. Pour OpenCode, mettre `opencode` à la place de `claude`. Autres clients, groupes d'outils et options : [studio/mcp](../studio/mcp/README.md).
+Puis ouvrir Claude Code ou OpenCode dans `games/MonJeu`. Sans `--write`, la commande montre seulement. Ce qu'elle écrit contient des chemins de ta machine : `.gitignore` le tient hors de Git.
+
+Chaque jeu que le studio écrit a aussi un `AGENTS.md` : d'où vient ce jeu, ce qui ne se change pas à la main, les commandes qui comptent. `CLAUDE.md` y renvoie. Écris tes propres règles sous sa dernière ligne : elles restent quand le jeu est refait. Ces deux fichiers ne vont jamais dans la place.
+
+Pour tous tes jeux à la fois, ou un autre client, `build/studio mcp --root . --config claude` donne le texte à mettre dans ses réglages. Autres clients, groupes d'outils et options : [studio/mcp](../studio/mcp/README.md).
 
 **Première demande à essayer :**
 

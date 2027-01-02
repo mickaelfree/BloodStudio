@@ -14,6 +14,8 @@ build/studio                                 # l'état du dossier, et quoi faire
 
 Une IA fait la même demande par `capabilities` avec `words` : la réponse nomme l'outil et son groupe. Dans la fenêtre : Ctrl K, puis « Demander au studio ».
 
+Depuis le dossier d'un jeu, `aide` commence par la ligne à changer quand la demande nomme une chose du jeu : « mon boss est trop dur » donne `studio.fiche:16   boss Roi Slime vie 300 …`, ou la vie et les dégâts du boss dans les réglages d'un jeu reçu. `context` fait de même avant les scripts à lire ([`forge/levers.blood`](../forge/levers.blood)). Par MCP : `change`, dans la réponse de `capabilities` avec `words`, quand la session est gardée à un jeu.
+
 Une seule liste, `commands.blood` : chaque ligne nomme son outil dans `registry.blood`, d'où vient ce qu'elle change. L'aide, la recherche et [docs/COMMANDES.md](../../docs/COMMANDES.md) en sortent. `commands_tests.blood` échoue si `studio/forge` connaît une commande que la liste n'a pas, ou l'inverse, et lance chaque exemple dans un dossier à lui. Ce qu'il ne fait pas :
 
 - une dizaine de lignes sont celles que `register_tests.blood` lance déjà (`make`, `ways`, `vitrine`…) : une fois suffit ;
@@ -28,6 +30,15 @@ Un mot que rien ne connaît (« licorne ») propose de le chercher dans le catal
 ## Brancher
 
 Construire une fois : `make game-tools`. Puis, depuis le dossier qui contient les jeux, ou avec `--root` :
+
+```sh
+build/studio mcp --installe games/MonJeu           # montre ce qui serait écrit
+build/studio mcp --installe games/MonJeu --write   # l'écrit : .mcp.json (Claude Code) et opencode.json (OpenCode)
+```
+
+Les fichiers vont dans le dossier du jeu, là où ces clients regardent ; un dossier qui contient des jeux marche aussi. Ils ont des chemins de la machine : `.gitignore` les tient hors de Git, et un fichier que Git suit déjà est refusé. Les autres serveurs, et les options déjà choisies (`--read-only`, `--groups`), restent. Relancer ne change rien. `--client claude` ou `--client opencode` : un seul des deux. Claude Code demande une fois d'accepter le serveur.
+
+À la main, ou pour un autre client :
 
 **Claude Code**
 
@@ -70,19 +81,19 @@ Octets de la réponse à `tools/list`, tous les programmes construits (`blood` a
 | Session | Outils | Octets |
 | --- | --- | --- |
 | sans rien, avant cette mesure | 24 | 12695 |
-| sans rien : `base` seul | 16 | 7272 |
-| `--groups tout` | 113 | 61 Ko |
-| `--groups projet` | 24 | 11 Ko |
-| `--groups juger` | 22 | 11 Ko |
-| `--groups monde` | 30 | 16 Ko |
-| `--groups morceaux` | 20 | 9 Ko |
+| sans rien : `base` seul | 16 | 7472 |
+| `--groups tout` | 172 | 92 Ko |
+| `--groups projet` | 31 | 14 Ko |
+| `--groups juger` | 36 | 19 Ko |
+| `--groups monde` | 38 | 20 Ko |
+| `--groups morceaux` | 24 | 11 Ko |
 | `--groups variantes` | 23 | 11 Ko |
-| `--groups ecrans` | 25 | 12 Ko |
-| `--groups images` | 25 | 12 Ko |
-| `--groups formes` | 27 | 14 Ko |
-| `--groups sons` | 26 | 13 Ko |
+| `--groups ecrans` | 29 | 14 Ko |
+| `--groups images` | 34 | 17 Ko |
+| `--groups formes` | 30 | 16 Ko |
+| `--groups sons` | 27 | 14 Ko |
 | `--groups atelier` | 29 | 16 Ko |
-| `--groups roblox` | 22 | 10 Ko |
+| `--groups roblox` | 26 | 11 Ko |
 | `--groups ensemble` | 21 | 10 Ko |
 
 Un outil d'un groupe fermé répond en disant comment l'ouvrir. `capabilities` donne tous les groupes, et avec `group` ce que fait chacun de ses outils, chargé ou non.
@@ -134,24 +145,31 @@ Un nom inconnu donne les plus proches. Un nom d'avant donne le nouveau. Et une c
 
 | Commande | Pourquoi |
 | --- | --- |
+| `build/studio terrain ile ILE.rbxl` | il écrit une place Roblox, pas un jeu ; le relief d'un jeu se fait par world |
 | `build/studio versions games/NOM` | il parle au réseau avec la clé du propriétaire |
+| `build/studio enligne games/NOM` | il parle au réseau avec la clé du propriétaire |
 | `build/studio stats games/NOM` | il parle au réseau avec la clé du propriétaire |
 | `build/studio assets games/NOM` | il parle au réseau avec la clé du propriétaire |
 | `build/studio sync games/NOM` | il reçoit de Git par le réseau |
 | `build/studio share games/NOM` | il publie sur Git |
 | `build/studio plan IDEE.txt DOSSIER` | il écrit des tâches pour plusieurs agents, dans un dossier qui n'est pas un jeu, et « plan usine » prend toute la machine |
-| `build/studio pret games/NOM` | il mène une personne jusqu'à la publication ; `plan_check` dit ce qui manque |
-| `build/studio fautes games/NOM 30 --sans-parties` | une minute pour 120 fautes |
-| `build/studio effets comparer FICHE.effet DOSSIER` | une à deux minutes |
 | `build/studio compat .` | il lance les épreuves du studio sur des fichiers Roblox ; rien à lire pour un jeu |
 | `build/studio swarm .` | il sert à faire le studio, pas un jeu |
 | `build/studio pack --help` | il sert à faire le studio, pas un jeu |
 | `build/studio proof --all` | il sert à faire le studio, pas un jeu |
 | `build/studio cost games/NOM --session FICHIER` | il lit le journal d'une session, hors des jeux |
 | `build/studio desk games/NOM` | il ouvre une fenêtre |
+| `build/studio lien games/NOM` | il reste ouvert tant qu'on travaille |
 | `build/bloodstudio-audio ai --prompt TEXTE --out FICHIER` | il appelle un service payant avec une clé |
 | `python3 tools/mesh_pipeline.py blender --in FICHIER --out FICHIER` | il demande Blender, un programme d'ailleurs |
 | `python3 tools/mesh_pipeline.py blender-status` | il demande Blender, un programme d'ailleurs |
+| `build/studio kit neuf` | il fabrique un kit dans le dépôt, hors d'un jeu, ou en reçoit un par le réseau ; ceux qui sont prêts se prennent par add |
+| `build/studio veille games/NOM --une-fois` | il reste ouvert et attend les enregistrements ; check après chaque changement dit la même chose |
+| `build/studio retour games/NOM PLACE` | sa place vient de Roblox Studio, hors des jeux |
+| `build/studio rig lire FICHIER` | son fichier de mouvement ou de corps vient d'un autre logiciel, hors des jeux : au propriétaire de le donner |
+| `build/studio media dit FICHIER` | son fichier vient d'ailleurs, hors des jeux ; contents liste ceux du jeu |
+| `build/studio compte games/NOM` | la clé ne passe que par le terminal du propriétaire ; ici, roblox_account dit l'état et roblox_games la liste |
+| `build/studio envoi games/NOM` | il parle au réseau avec la clé du propriétaire |
 
 ## Le registre
 
