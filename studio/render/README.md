@@ -38,8 +38,10 @@ Le même dessin sort du processeur (`soft.blood`) ou d'une carte graphique (`car
 
 ```sh
 render JEU.rbxl --camera 0,20,40,0,-20 --who 640,360       at=640,360 id=264 studs=123.88 class=Part name=Bloc_1
-render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png et vue-depth.png
+render JEU.rbxl --camera 0,20,40,0,-20 --maps vue          vue-ids.png, vue-ids.txt et vue-depth.png
 ```
+
+`vue-ids.txt` dit quelle couleur est quel objet, le plus grand d'abord : couleur, numéro, points, classe, chemin. L'eau du terrain a sa couleur à elle, `#1060e8`, et la classe `Water` ; le ciel est noir.
 
 ## Dans le code
 
