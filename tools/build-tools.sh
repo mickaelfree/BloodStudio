@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build/leger
-together=(robot judge find balance theme stats film ops mcp paint pixel replay render_cli variant compat texture world lang plugin ways plan api git pret fautes rojo perso effets vitrine niveau armes objets kit
+together=(robot judge find balance theme stats film ops mcp paint pixel replay render_cli variant compat texture world lang plugin ways plan api git pret fautes rojo perso effets vitrine niveau armes navires objets kit
   ux anim model styles bloodstudio)
 # `vm` has a profile (studio/vm/profile_tests.blood). A compiler that cannot read it builds without: the same answers, 5 % slower.
 # `audio` and `vfx` work for seconds on end: alone, they can ask the compiler for more.
