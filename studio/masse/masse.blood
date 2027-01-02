@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A map of many thousand blocks: those that are free (Anchored off) and lie still, those that
+// one block can replace, and the same place without them. Pure: nothing is played here, so
+// what is said is what the file shows. `studio poids blocs` plays both and tells the gain.
+namespace masse
+
+/// A sort of thing that a person made, such as « Maison » for Maison1, Maison2…
+pub struct Group { pub name: str, pub parts: u64, pub still: u64, pub after: u64 }
+
+pub struct Mass {
+    pub parts: u64, pub free: u64
+    /// Free, and lying on something: they can be anchored.
+    pub still: u64
+    /// Blocks that are left once those side by side and alike are one.
+    pub after: u64
+    /// Free blocks that stay so, by reason.
+    pub moving: Vec<(str, u64)>
+    pub groups: Vec<Group>
+    boxes: Vec<Box_>, anchor: Vec<i32>
+}
+
+// Thousandths of a stud: the low corner, and the size along each axis of the world.
+priv struct Bit { id: i32, low: [i64; 3], size: [i64; 3], flat: bool, free: bool, why: str, group: u64, look: str }
+priv struct Box_ { keep: i32, low: [i64; 3], size: [i64; 3], gone: Vec<i32>, group: u64, look: str }
+
+/// How long a part of Roblox may be.
+priv const LONGEST: i64 = 2048000
+priv const CELL: i64 = 8000
+// Two faces that touch, as a person puts them by hand.
+priv const TOUCH: i64 = 60
+
+priv fn is_part(class: str) -> bool { class is "Part" | "SpawnLocation" | "MeshPart" | "WedgePart" | "CornerWedgePart" | "TrussPart" | "Seat" | "VehicleSeat" | "UnionOperation" }
+priv fn is_tie(class: str) -> bool { class.ends_with("Weld") || class.ends_with("Constraint") || class is "Motor6D" | "Motor" | "Glue" | "Snap" | "RopeConstraint" | "AlignPosition" | "AlignOrientation" | "VectorForce" | "LinearVelocity" | "AngularVelocity" | "Torque" | "LineForce" || class.starts_with("Body") && class != "BodyColors" }
+
+// « Rock12 » and « Rock3 » are one sort.
+priv fn sort_name(name: str) -> str {
+    let n = name.len()
+    while n > 0 && (name.byte(n - 1) >= 48 && name.byte(n - 1) <= 57 || name.byte(n - 1) == 95) { n -= 1 }
+    if n == 0 { name.clone() } else { name[0..n].clone() }
+}
+
+// Every word of the scripts, with what is between quotes. The names of classes say nothing.
+priv fn script_words(p: rbxl.Place, ids: Vec<i32>) -> Set<str> {
+    let out = Set.new<str>()
+    for id in ids {
+        if !(p.class_name(id) is "Script" | "LocalScript" | "ModuleScript") { continue }
+        let code = p.get(id, "Source") ?? ""
+        let (from, n) = (0u64, 0u64)
+        while n <= code.len() {
+            let inside = n < code.len() && { let b = code.byte(n); b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+            if !inside { if n > from { out.insert(code[from..n].clone()) }; from = n + 1 }
+            n += 1
+        }
+    }
+    for word in ["Part", "Model", "Folder", "MeshPart", "Workspace", "Block", "Seat"] { out.remove(word) }
+    out
+}
+
+priv fn numbers(s: str) -> Vec<f64> { [std.num.parse_f64(w) ?? 0.0 for w in std.text.split_whitespace(s.replace(",", " "))] }
+priv fn thousandths(v: f64) -> i64 { (v * 1000.0).round().to_i64() }
+
+// The size along the axes of the world, for a block turned by quarters only.
+priv fn upright(m: Vec<f64>, s: Vec<f64>) -> Option<[i64; 3]> {
+    if m.len() < 12 || s.len() < 3 { return .None }
+    let out = [0i64, 0i64, 0i64]
+    for row in 0u64..3 {
+        let found = false
+        for c in 0u64..3 {
+            let v = m[3 + row * 3 + c].abs()
+            if v > 0.99999 { if found { return .None }; found = true; out[row] = thousandths(s[c]) } else if v > 0.00001 { return .None }
+        }
+        if !found { return .None }
+    }
+    .Some(out)
+}
+
+/// What the blocks of this place are, and what can be done of them.
+pub fn weighed(p: rbxl.Place) -> Mass {
+    let ids = p.all()
+    let words = script_words(p, ids)
+    // What a joint, a force or a humanoid may move, and its whole model.
+    let (tied, alive) = (Set.new<i32>(), Set.new<i32>())
+    for id in ids {
+        let class = p.class_name(id)
+        if class == "Humanoid" || class == "AnimationController" || class == "VehicleSeat" { alive.insert(p.parent(id)) }
+        if !is_tie(class) { continue }
+        tied.insert(p.parent(id))
+        for key in ["Part0", "Part1", "Attachment0", "Attachment1"] {
+            let path = p.get(id, key) ?? ""
+            if path.is_empty() { continue }
+            if p.find(path) is .Some(other) { tied.insert(other); if key.starts_with("Attachment") { tied.insert(p.parent(other)) } }
+        }
+    }
+    let (bits, groups, names) = (Vec.new<Bit>(), Vec.new<Group>(), Map.new<str, u64>())
+    let out = Mass { parts: 0, free: 0, still: 0, after: 0, moving: [], groups: [], boxes: [], anchor: [] }
+    for top in p.all() {
+        if p.class_name(top) != "Workspace" || p.parent(top) != -1 { continue }
+        // What is above: is it alive, and does a script name it?
+        let stack: Vec<(i32, str, str)> = [(k, "", "") for k in p.children(top)]
+        stack.reverse()
+        while !stack.is_empty() {
+            let (id, why, owner) = stack.pop() ?? break
+            let (class, name) = (p.class_name(id), p.name(id))
+            if class == "Terrain" { continue }
+            if why.is_empty() {
+                if alive.contains(id) { why = "un personnage ou un véhicule" }
+                else if words.contains(name) { why = "un script le nomme" }
+            }
+            if owner.is_empty() && class != "Folder" { owner = sort_name(name) }
+            let below = p.children(id)
+            for k in 0u64..below.len() { stack.push((below[below.len() - 1 - k], why.clone(), owner.clone())) }
+            if !is_part(class) { continue }
+            out.parts += 1
+            let at = names.lookup(owner) ?? groups.len()
+            if at == groups.len() { names.insert(owner.clone(), at); groups.push(Group { name: owner.clone(), parts: 0, still: 0, after: 0 }) }
+            groups[at].parts += 1
+            let free = (p.get(id, "Anchored") ?? "false") != "true"
+            if free { out.free += 1 }
+            let (m, s) = (numbers(p.get(id, "CFrame") ?? ""), numbers(p.get(id, "size") ?? p.get(id, "Size") ?? ""))
+            let one = Bit { id, low: [0, 0, 0], size: [0, 0, 0], flat: false, free, why: if tied.contains(id) { "une liaison ou une force le tient" } else { why.clone() }, group: at, look: "" }
+            if upright(m, s) is .Some(size) {
+                one.flat = true
+                one.size = size
+                for k in 0u64..3 { one.low[k] = thousandths(m[k]) - size[k] / 2 }
+            }
+            // Only plain blocks that hold nothing are made one.
+            let shape = p.get(id, "shape") ?? p.get(id, "Shape") ?? "1"
+            if class == "Part" && one.flat && below.is_empty() && one.why.is_empty() && shape is "1" | "Block" {
+                one.look = "${p.parent(id)} $name"
+                for key in p.properties(id) { if !(key is "CFrame" | "size" | "Size" | "Anchored" | "Name" | "UniqueId" | "HistoryId" | "Velocity" | "RotVelocity" | "AssemblyLinearVelocity" | "AssemblyAngularVelocity") { one.look.push("\n$key ${p.get(id, key) ?? "?"}") } }
+            }
+            bits.push(one)
+        }
+    }
+    let rest = resting(bits)
+    let why = std.OrderedMap.new<str, u64>()
+    for n in 0..bits.len() {
+        let b = bits[n]
+        if !b.free { continue }
+        let reason = if !b.why.is_empty() { b.why.clone() } else if !rest[n] { if b.flat { "il ne repose sur rien" } else { "il est penché" } } else { "" }
+        if reason.is_empty() { out.still += 1; groups[b.group].still += 1; out.anchor.push(b.id) } else { why.insert(reason.clone(), (why.get(reason) ?? 0) + 1) }
+    }
+    why.for_each { k, v => out.moving.push((k.clone(), v)) }
+    out.moving.sort_by({ (a: (str, u64), b: (str, u64)) -> std.Ordering => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
+    let ready = [bits[n].clone() for n in 0..bits.len() if !bits[n].look.is_empty() && (!bits[n].free || rest[n])]
+    out.boxes = joined(ready)
+    out.after = out.parts
+    for g in mut groups { g.after = g.parts }
+    for b in out.boxes { out.after -= b.gone.len(); groups[b.group].after -= b.gone.len() }
+    groups.sort_by({ (a: Group, b: Group) -> std.Ordering => if a.still + a.parts - a.after != b.still + b.parts - b.after { (b.still + b.parts - b.after).cmp(a.still + a.parts - a.after) } else { a.name.cmp(b.name) } })
+    out.groups = groups
+    out
+}
+
+// What lies still, by squares of eight studs seen from above.
+priv struct Cells { at: Map<(i64, i64), u64>, lists: Vec<Vec<u64>> }
+
+// The blocks that lie on what does not move, from the ground up. The middle of a block must be
+// over what carries it, or between two things that do.
+priv fn resting(all: Vec<Bit>) -> Vec<bool> {
+    let still = [!b.free for b in all]
+    let (cells, wide) = (Cells { at: Map.new<(i64, i64), u64>(), lists: [] }, Vec.new<u64>())
+    for n in 0..all.len() { if still[n] && all[n].flat { put_down(all, n, mut cells, mut wide) } }
+    let order = [n for n in 0..all.len() if all[n].free && all[n].flat && all[n].why.is_empty()]
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering => if all[a].low[1] != all[b].low[1] { all[a].low[1].cmp(all[b].low[1]) } else { a.cmp(b) } })
+    for n in order {
+        let b = all[n]
+        let (x, z) = (b.low[0] + b.size[0] / 2, b.low[2] + b.size[2] / 2)
+        let (x0, x1, z0, z1) = (x + 1, x - 1, z + 1, z - 1)
+        let (i, i1, k1) = (floor_of(b.low[0]), floor_of(b.low[0] + b.size[0] - 1), floor_of(b.low[2] + b.size[2] - 1))
+        let near = wide.clone()
+        while i <= i1 {
+            let k = floor_of(b.low[2])
+            while k <= k1 { if cells.at.lookup((i, k)) is .Some(n) { for o in cells.lists[n] { near.push(o) } }; k += 1 }
+            i += 1
+        }
+        let held = false
+        for o in near {
+            let c = all[o]
+            if o == n || (c.low[1] + c.size[1] - b.low[1]).abs() > TOUCH { continue }
+            let (a0, a1) = (std.num.max(c.low[0], b.low[0]), std.num.min(c.low[0] + c.size[0], b.low[0] + b.size[0]))
+            let (c0, c1) = (std.num.max(c.low[2], b.low[2]), std.num.min(c.low[2] + c.size[2], b.low[2] + b.size[2]))
+            if a0 >= a1 || c0 >= c1 { continue }
+            held = true
+            x0 = std.num.min(x0, a0); x1 = std.num.max(x1, a1); z0 = std.num.min(z0, c0); z1 = std.num.max(z1, c1)
+        }
+        if held && x0 <= x && x <= x1 && z0 <= z && z <= z1 { still[n] = true; put_down(all, n, mut cells, mut wide) }
+    }
+    still
+}
+
+priv fn floor_of(v: i64) -> i64 { (v - (v % CELL + CELL) % CELL) / CELL }
+
+priv fn put_down(all: Vec<Bit>, n: u64, mut cells: Cells, mut wide: Vec<u64>) {
+    let b = all[n]
+    let (i, i1, k0, k1) = (floor_of(b.low[0]), floor_of(b.low[0] + b.size[0]), floor_of(b.low[2]), floor_of(b.low[2] + b.size[2]))
+    if (i1 - i + 1) * (k1 - k0 + 1) > 400 { wide.push(n); return }
+    while i <= i1 {
+        let k = k0
+        while k <= k1 {
+            if cells.at.lookup((i, k)) is .Some(c) { cells.lists[c].push(n) } else { cells.at.insert((i, k), cells.lists.len()); cells.lists.push([n]) }
+            k += 1
+        }
+        i += 1
+    }
+}
+
+// Blocks that are alike and share a whole face become one, along each axis in turn.
+priv fn joined(ready: Vec<Bit>) -> Vec<Box_> {
+    let all = [Box_ { keep: b.id, low: b.low, size: b.size, gone: [], group: b.group, look: b.look.clone() } for b in ready]
+    for _round in 0u64..3 {
+        let before = all.len()
+        for axis in [0u64, 2u64, 1u64] {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+            all.sort_by({ (a: Box_, b: Box_) -> std.Ordering =>
+                let pairs = [(a.low[u], b.low[u]), (a.low[v], b.low[v]), (a.size[u], b.size[u]), (a.size[v], b.size[v])]
+                let out = a.look.cmp(b.look)
+                for (x, y) in pairs { if out == .Equal { out = x.cmp(y) } }
+                if out == .Equal { out = a.low[axis].cmp(b.low[axis]) }
+                if out == .Equal { a.keep.cmp(b.keep) } else { out }
+            })
+            let next = Vec.new<Box_>()
+            for b in all {
+                let n = next.len()
+                if n > 0 {
+                    let a = next[n - 1].clone()
+                    if a.look == b.look && a.low[u] == b.low[u] && a.low[v] == b.low[v] && a.size[u] == b.size[u] && a.size[v] == b.size[v] && a.low[axis] + a.size[axis] == b.low[axis] && a.size[axis] + b.size[axis] <= LONGEST {
+                        next[n - 1].size[axis] += b.size[axis]
+                        next[n - 1].gone.push(b.keep)
+                        for g in b.gone { next[n - 1].gone.push(g) }
+                        continue
+                    }
+                }
+                next.push(b.clone())
+            }
+            all = next
+        }
+        if all.len() == before { break }
+    }
+    [b.clone() for b in all if !b.gone.is_empty()]
+}
+
+priv fn studs(thousandths: i64) -> str {
+    let n = thousandths.abs()
+    let rest = "${1000 + n % 1000}"[1..4].clone()
+    while rest.ends_with("0") { rest = rest[0..rest.len() - 1].clone() }
+    "${if thousandths < 0 { "-" } else { "" }}${n / 1000}${if rest.is_empty() { "" } else { ".$rest" }}"
+}
+
+/// The same place, with the still blocks anchored and those that are alike made one.
+pub fn lighter(p: rbxl.Place, m: Mass) -> rbxl.Place fails { rbxl.Bad } {
+    let out = p.clone()
+    for id in m.anchor { out.set(id, "Anchored", "bool", "true")? }
+    for b in m.boxes {
+        let size = if out.get(b.keep, "size").is_some() { "size" } else { "Size" }
+        // Twice a half: a middle may fall on half a thousandth.
+        let at = ["${studs((b.low[k] * 2 + b.size[k]) / 2)}" for k in 0u64..3]
+        out.set(b.keep, "CFrame", "CFrame", "${std.text.join(at, " ")} 1 0 0 0 1 0 0 0 1")?
+        out.set(b.keep, size, "Vector3", "${studs(b.size[0])} ${studs(b.size[1])} ${studs(b.size[2])}")?
+        out.set(b.keep, "Anchored", "bool", "true")?
+        for id in b.gone { out.remove(id)? }
+    }
+    out
+}
+
+/// Is there enough to speak of it? As much as `studio poids` lets move at a time, or a tenth of
+/// what it lets send.
+pub fn Mass.heavy(m: Mass) -> bool { m.still >= 150 || m.parts - m.after >= 2000 }
+
+// With spaces that do not break the line.
+fn spaced(n: u64) -> str {
+    let (text, out) = ("$n", "")
+    for i in 0u64..text.len() { if i > 0 && (text.len() - i) % 3 == 0 { out.push("\u{a0}") }; out.push(text[i..i + 1]) }
+    out
+}
+
+/// One sentence, for any tool that reads a place.
+pub fn Mass.says(m: Mass) -> str {
+    let out = "${spaced(m.parts)} blocs, dont ${spaced(m.free)} libres."
+    if m.still > 0 { out.push(" ${spaced(m.still)} sont posés et rien ne les fait bouger : les ancrer.") }
+    if m.after < m.parts { out.push(" ${spaced(m.parts - m.after)} se réunissent à leurs voisins pareils : il en resterait ${spaced(m.after)}.") }
+    out
+}
