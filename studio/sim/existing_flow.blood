@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Part 7b of the runtime for existing games: StreamingEnabled. A player has of the map only
+// what came to them. Nothing here costs anything to a game without it: `realm.flow` puts
+// itself over the functions that read the tree when the place, or the play, asks for it.
+//
+// https://create.roblox.com/docs/workspace/streaming says what is followed here: a part that
+// is far is not on the computer of the player, with all that is in it; models, folders,
+// scripts and values are; what is joined comes together; Atomic, Persistent and
+// PersistentPerPlayer; what goes out has no parent, and is not destroyed.
+// Not verified in Roblox, and chosen here:
+//   * when things come: what is within StreamingMinRadius at once, what is within
+//     StreamingTargetRadius a quarter of a second later, and then as the player goes;
+//   * before there is a body, the player is where they will appear;
+//   * StreamOutBehavior Default and LowMemory never take anything away: no play has a
+//     telephone short of memory. Opportunistic takes away what is over StreamingTargetRadius;
+//   * the bodies of the players are always there; the smooth ground too;
+//   * a script in a far part, or in an Atomic model, runs from the start.
+namespace sim
+
+priv const EXISTING_FLOW: str = r##"
+;(function()
+local floor, max, abs = math.floor, math.max, math.abs
+local CELL, TURN = 128, 0.25
+local hid = {} -- player -> what they do not have: { [object] = unit, list, cells, … }
+local units = setmetatable({}, { __mode = "k" }) -- part -> what comes together, or false
+local near, far, leaves = 64, 1024, false
+local stirred, stirs = {}, 0 -- hidden parts that moved since the last look
+local lack = nil
+local STREAM = Enum.ModelStreamingMode
+local streamed = false
+
+local function cellOf(x, z) return floor(x / CELL) * 1048576 + floor(z / CELL) end
+-- The models above a part that say how it comes: kept as long as nothing changes of parent.
+local modes, modesAt = {}, -1
+local function modeOf(up)
+	if up == nil or up == workspaceItem then return nil end
+	if modesAt ~= realm.linked then modes, modesAt = {}, realm.linked end
+	local known_ = modes[up]
+	if known_ ~= nil then return known_ or nil end
+	local data = core(up)
+	if data.raw then decode(up, data) end
+	local above = modeOf(data.parent)
+	local own_ = data.info.is.Model and read(up, data, "ModelStreamingMode").Name or nil
+	local out = above
+	if not above or above.mode == "Nonatomic" then
+		if own_ == "Persistent" or own_ == "PersistentPerPlayer" or own_ == "Atomic" then out = { mode = own_, model = up } end
+	end
+	modes[up] = out or false
+	return out
+end
+local serial = 0
+local function unitOf(item, data)
+	local unit = units[item]
+	if unit ~= nil then return unit end
+	local way = modeOf(data.parent)
+	if data.body and core(data.body).owner or way and way.mode == "Persistent" then units[item] = false return false end
+	serial += 1
+	unit = { rank = serial, parts = { item }, tops = { item } }
+	if way then
+		unit.keeps = way.mode == "PersistentPerPlayer" and way.model or nil
+		unit.parts, unit.tops = partsOf(way.model), { way.model }
+	elseif not read(item, data, "Anchored") then
+		unit.loose = true
+		local all = realm.assembly(item)
+		if #all > 1 then
+			table.sort(all, function(a, b) return core(a).id < core(b).id end)
+			unit.parts, unit.tops = all, all
+		end
+	else
+		-- A part in a part comes with it.
+		local up = data.parent
+		while up and up ~= workspaceItem do
+			local above = core(up)
+			if above.part and units[up] ~= false then
+				local first = unitOf(up, above)
+				if first then table.insert(first.parts, item) unit = first end
+				break
+			end
+			up = above.parent
+		end
+	end
+	for _, one in unit.parts do units[one] = unit end
+	return unit
+end
+-- From a place to the nearest box of these parts, without the turn of each one.
+local function gap(unit, p)
+	local best = math.huge
+	for _, item in unit.parts do
+		local data = core(item)
+		if data.locked then continue end
+		if data.raw then decode(item, data) end
+		local m, s = read(item, data, "CFrame"), read(item, data, "Size")
+		local r = max(s.X, s.Y, s.Z) / 2
+		local x, y, z = max(abs(m[1] - p.X) - r, 0), max(abs(m[2] - p.Y) - r, 0), max(abs(m[3] - p.Z) - r, 0)
+		best = math.min(best, x * x + y * y + z * z)
+	end
+	return math.sqrt(best)
+end
+
+-- ------------------------------------------------------------ what is not there
+local function put_(h, unit)
+	local item = unit.parts[1]
+	local m = read(item, core(item), "CFrame")
+	local key = cellOf(m[1], m[3])
+	local r = 0
+	for _, one in unit.parts do
+		local data = core(one)
+		local q, s = read(one, data, "CFrame"), read(one, data, "Size")
+		r = max(r, abs(q[1] - m[1]) + s.Magnitude / 2, abs(q[3] - m[3]) + s.Magnitude / 2)
+	end
+	h.reach = max(h.reach, r)
+	h.cells[key] = h.cells[key] or {}
+	table.insert(h.cells[key], unit)
+	h.at[unit] = key
+end
+local function hide(h, unit)
+	if h.at[unit] then return end
+	h.version += 1
+	h.many += 1
+	for _, item in unit.parts do h.has[item] = unit end
+	for _, item in unit.tops do
+		h.has[item] = unit
+		if leaves then h.data[dataOf(item)] = true end
+	end
+	put_(h, unit)
+	if unit.loose then table.insert(h.loose, unit) end
+end
+local function shown(h, unit)
+	local list = h.cells[h.at[unit]]
+	table.remove(list, table.find(list, unit))
+	h.at[unit] = nil
+	h.version += 1
+	h.many -= 1
+	for _, item in unit.parts do h.has[item] = nil end
+	for _, item in unit.tops do h.has[item] = nil end
+	if leaves then h.data = setmetatable({}, { __mode = "k" }) for item in h.has do h.data[dataOf(item)] = true end end
+	if unit.loose then
+		local i = table.find(h.loose, unit)
+		if i then table.remove(h.loose, i) end
+	end
+end
+-- Is this object, or what holds it, not there?
+local function lacks(h, item)
+	local at = item
+	while at do
+		if h.has[at] then return true end
+		at = (rawget(at, 1) or at[1]).parent
+	end
+	return false
+end
+local function mine() local h = side and hid[side] return h and h.many > 0 and h or nil end
+function realm.unseen(item, who)
+	local h = hid[who]
+	return h ~= nil and h.many > 0 and lacks(h, item)
+end
+local function missed(h, item)
+	while not h.has[item] do item = core(item).parent end
+	lack = { item = item, who = side, at = clock, unit = h.has[item], name = core(item).name }
+end
+-- What an error says more when the object that lacks is only not there yet.
+function realm.lacking(name)
+	if not lack or lack.at ~= clock or side and lack.who ~= side or name and lack.name ~= name then return nil end
+	local h = hid[lack.who]
+	if not h then return nil end
+	local up = core(lack.item).parent
+	local path = up and up ~= workspaceItem and "workspace." .. (fullName(up):gsub("^Workspace%.", "")) or "workspace"
+	return string.format("%s is %d studs away from %s, and StreamingEnabled has not sent it: write %s:WaitForChild(\"%s\"), or put `persistent` in its .scene", lack.name, math.round(gap(lack.unit, h.focus)), core(lack.who).name, path, lack.name)
+end
+
+__lacking = realm.lacking
+
+-- ------------------------------------------------------------ it comes, it goes
+-- The listeners of this player alone hear it: `hears` looks at the side.
+local function told(up, key, item)
+	local events = core(up).events
+	if events and events[key] then shout(events[key], side, item) end
+end
+local function tree(h, item, out)
+	table.insert(out, item)
+	for _, below in item[1].children do if not h.has[below] then tree(h, below, out) end end
+	return out
+end
+local function announce(h, item)
+	local up = upOf(item[1])
+	if not up then return end
+	local all = tree(h, item, {})
+	for _, one in all do for tag in one[1].tags or {} do shout(tagOf(tag).added, side, one) end end
+	told(up, "ChildAdded", item)
+	named(up, item)
+	while up do
+		if core(up).events and core(up).events.DescendantAdded then for _, one in all do told(up, "DescendantAdded", one) end end
+		up = upOf(up[1])
+	end
+end
+local function byRank(a, b) return a.rank < b.rank end
+local function come(who, h, list)
+	if #list == 0 then return end
+	table.sort(list, byRank)
+	for _, unit in list do shown(h, unit) end
+	as(who, function()
+		for _, unit in list do for _, item in unit.tops do if not item[1].locked and item[1].inWorld then announce(h, item) end end end
+	end)
+end
+local function go(who, h, unit)
+	as(who, function()
+		local went = {}
+		for _, item in unit.tops do
+			local all, first = tree(h, item, {}), upOf(item[1])
+			table.insert(went, { item, all, first })
+			local up = first
+			while up do
+				for _, one in all do told(up, "DescendantRemoving", one) end
+				up = upOf(up[1])
+			end
+		end
+		hide(h, unit)
+		for _, it in went do
+			for _, one in it[2] do for tag in one[1].tags or {} do shout(tagOf(tag).removed, side, one) end end
+			if it[3] then told(it[3], "ChildRemoved", it[1]) end
+		end
+	end)
+end
+local function focus(who, h)
+	local data = core(who)
+	local wanted = data.props.ReplicationFocus
+	local item = wanted or data.props.Character
+	if item and item[1].class ~= nil then
+		local at = item[1].part and item or item[1].info.is.Model and (item.PrimaryPart or item:FindFirstChildWhichIsA("BasePart", true))
+		if at and core(at).inWorld then return read(at, dataOf(at), "CFrame").Position end
+	end
+	return h.focus
+end
+local function within(h, p, radius, out, seen)
+	local reach = math.ceil((radius + h.reach) / CELL)
+	local cx, cz = floor(p.X / CELL), floor(p.Z / CELL)
+	for i = cx - reach, cx + reach do for k = cz - reach, cz + reach do
+		for _, unit in h.cells[i * 1048576 + k] or {} do
+			if not seen[unit] and gap(unit, p) <= radius then seen[unit] = true table.insert(out, unit) end
+		end
+	end end
+end
+local function keeps(unit, who) return unit.keeps and core(unit.keeps).keepers and core(unit.keeps).keepers[who] end
+local function look(who, h, all)
+	local p = focus(who, h)
+	local moved_ = (p - h.looked).Magnitude >= 16
+	h.focus = p
+	if not (moved_ or all or h.changed or #h.loose > 0) then return end
+	local out, seen = {}, {}
+	if moved_ or all or h.changed then
+		h.looked, h.changed = p, false
+		within(h, p, far, out, seen)
+		for _, other in h.more do within(h, read(other, dataOf(other), "CFrame").Position, far, out, seen) end
+	else
+		for _, unit in h.loose do if not seen[unit] and gap(unit, p) <= far then seen[unit] = true table.insert(out, unit) end end
+	end
+	come(who, h, out)
+	if leaves and moved_ then
+		for _, item in parts do
+			local data = core(item)
+			if not data.inWorld or data.locked or data.home or h.has[item] then continue end
+			local unit = unitOf(item, data)
+			if unit and not keeps(unit, who) and not h.at[unit] and gap(unit, p) > far then
+				local held = false
+				for _, other in h.more do if gap(unit, read(other, dataOf(other), "CFrame").Position) <= far then held = true end end
+				if not held then go(who, h, unit) end
+			end
+		end
+	end
+end
+local ticking = false
+local function turn()
+	if #clients == 0 then ticking = false return end
+	if stirs > 0 then
+		local list = stirred
+		stirred, stirs = {}, 0
+		for _, item in list do
+			if rawType(item) ~= "table" then continue end
+			for _, who in clients do
+				local h = hid[who]
+				local unit = h and h.has[item]
+				if not unit then continue end
+				local at = h.cells[h.at[unit]]
+				table.remove(at, table.find(at, unit))
+				put_(h, unit)
+				h.changed = true
+			end
+		end
+	end
+	for _, who in table.clone(clients) do
+		local h = hid[who]
+		if h then look(who, h, h.first) h.first = false end
+	end
+	later(TURN, turn)
+end
+-- A player arrives: what is far from where they appear is not there.
+function realm.streamTo(who)
+	if not streamed then return end
+	local h = { has = setmetatable({}, { __mode = "k" }), data = setmetatable({}, { __mode = "k" }), at = {}, cells = {}, loose = {}, more = {}, version = 0, many = 0, reach = 0, first = true, lists = setmetatable({}, { __mode = "k" }) }
+	hid[who] = h
+	h.focus = realm.spawnFrame(who).Position
+	h.looked = h.focus
+	for _, item in parts do
+		local data = core(item)
+		if not data.inWorld or data.locked or data.home or data.body and core(data.body).owner then continue end
+		if data.raw then decode(item, data) end
+		local unit = unitOf(item, data)
+		if unit and not h.at[unit] and not keeps(unit, who) and gap(unit, h.focus) > near then hide(h, unit) end
+	end
+	later(0, function()
+		local events = core(workspaceItem).events
+		if events and events.PersistentLoaded and not core(who).locked then shout(events.PersistentLoaded, who, who) end
+	end)
+	if not ticking then ticking = true later(TURN, turn) end
+end
+-- What is around this place comes now: a play touches it, or the player asked.
+function realm.streamAround(who, p, radius)
+	local h = hid[who]
+	if not h or h.many == 0 then return end
+	local out = {}
+	within(h, p, radius or near, out, {})
+	come(who, h, out)
+end
+function realm.streamItem(who, item)
+	local h = hid[who]
+	if not h or h.many == 0 or not item then return end
+	local at = item[1].part and item or partsOf(item)[1]
+	if at then realm.streamAround(who, read(at, dataOf(at), "CFrame").Position) end
+end
+
+-- ------------------------------------------------------------ over the rest
+function realm.flow(near_, far_)
+	local data = core(workspaceItem)
+	near = near_ or read(workspaceItem, data, "StreamingMinRadius") or 64
+	far = max(far_ or read(workspaceItem, data, "StreamingTargetRadius") or 1024, near)
+	leaves = read(workspaceItem, data, "StreamOutBehavior") == Enum.StreamOutBehavior.Opportunistic
+	if streamed then return end
+	streamed = true
+	local find_, kids, belows, ofClass, isA = base.FindFirstChild, base.GetChildren, base.GetDescendants, base.FindFirstChildOfClass, base.FindFirstChildWhichIsA
+	local child_ = child
+	function child(data, name)
+		local h = mine()
+		if not h then return child_(data, name) end
+		if not realm.holders[name] then return nil end
+		local away = nil
+		for _, item in data.children do
+			if (rawget(item, 1) or item[1]).name == name then
+				if not h.has[item] then return item end
+				away = away or item
+			end
+		end
+		if away then missed(h, away) end
+		return nil
+	end
+	local function descendants(h, self)
+		local top = dataOf(self)
+		local known_ = h.lists[self]
+		if known_ and known_.at == realm.linked and known_.version == h.version then return known_.list end
+		local list = {}
+		for _, below in top.children do if not h.has[below] then tree(h, below, list) end end
+		h.lists[self] = { at = realm.linked, version = h.version, list = list }
+		return list
+	end
+	function base.FindFirstChild(self, name, deep)
+		local h = mine()
+		if not h or not deep then return find_(self, name, deep) end
+		local one, sure = realm.holder(name, self)
+		if sure then
+			if one and lacks(h, one) then missed(h, one) return nil end
+			return one
+		end
+		for _, item in kids(self) do if not h.has[item] and item[1].name == name then return item end end
+		for _, item in descendants(h, self) do if item[1].name == name then return item end end
+		return nil
+	end
+	base.FindFirstDescendant = function(self, name) return base.FindFirstChild(self, name, true) end
+	function base.GetChildren(self)
+		local h, out = mine(), kids(self)
+		if not h then return out end
+		local list = {}
+		for _, item in out do if not h.has[item] then table.insert(list, item) end end
+		return list
+	end
+	function base.GetDescendants(self)
+		local h = mine()
+		if not h then return belows(self) end
+		return table.clone(descendants(h, self))
+	end
+	function base.FindFirstChildOfClass(self, name)
+		local h = mine()
+		if not h then return ofClass(self, name) end
+		for _, item in dataOf(self).children do if not h.has[item] and core(item).class == name then return item end end
+		return nil
+	end
+	function base.FindFirstChildWhichIsA(self, name, deep)
+		local h = mine()
+		if not h then return isA(self, name, deep) end
+		for _, item in self[1].children do if not h.has[item] and item[1].info.is[name] then return item end end
+		if deep then for _, item in descendants(h, self) do if item[1].info.is[name] then return item end end end
+		return nil
+	end
+	-- Each class has its own table of methods by now.
+	for _, about in realm.kinds do
+		for key, old in { FindFirstChild = find_, GetChildren = kids, GetDescendants = belows, FindFirstChildOfClass = ofClass, FindFirstChildWhichIsA = isA } do
+			if about.methods[key] == old then about.methods[key] = base[key] end
+		end
+		if about.methods.FindFirstDescendant then about.methods.FindFirstDescendant = base.FindFirstDescendant end
+	end
+	local knows, tags = realm.knows, realm.tagList
+	function realm.knows(item, who) return knows(item, who) and not realm.unseen(item, who) end
+	function realm.tagList(tag)
+		local h, all = mine(), tags(tag)
+		if not h then return all end
+		local out = {}
+		for _, item in all do if not lacks(h, item) then table.insert(out, item) end end
+		return out
+	end
+	if leaves then
+		local up_ = upOf
+		function upOf(data)
+			local h = mine()
+			if h and h.data[data] then return nil end
+			return up_(data)
+		end
+	end
+	local mark_ = mark
+	function mark(item, data)
+		if stirs < 4096 and not stirred[item] and data.part then
+			for _, h in hid do if h.has[item] then
+				stirred[item] = true
+				stirs += 1
+				table.insert(stirred, item)
+				break
+			end end
+		end
+		return mark_(item, data)
+	end
+	-- What the server puts in the world, or takes out of it.
+	local move = setParent
+	function setParent(item, value)
+		if side or #clients == 0 or not isInstance(item) then return move(item, value) end
+		local was = core(item).inWorld or false
+		local will = value ~= nil and isInstance(value) and (value == workspaceItem or core(value).inWorld or false)
+		if not was and not will then return move(item, value) end
+		local late, before = nil, muted
+		if will and not was then
+			-- The places are read before: nobody hears of what is far.
+			local all = core(item).part and { item } or {}
+			for _, one in partsOf(item) do table.insert(all, one) end
+			if #all > 0 and not (core(item).character) then
+				for _, one in all do units[one] = nil end
+				late = { all = all }
+			end
+		else
+			for _, who in clients do
+				local h = hid[who]
+				if h and h.many > 0 and lacks(h, item) then late = late or {} late[who] = true end
+			end
+		end
+		if not late then return move(item, value) end
+		muted = before and table.clone(before) or {}
+		if late.all then for _, who in clients do if hid[who] then muted[who] = true end end
+		else for who in late do muted[who] = true end end
+		local ok, reason = rawPcall(move, item, value)
+		muted = before
+		if not ok then rawError(reason, 0) end
+		if late.all then
+			for _, who in clients do
+				local h = hid[who]
+				if not h or before and before[who] then continue end
+				for _, one in late.all do
+					local data = core(one)
+					if data.locked or not data.inWorld then continue end
+					local unit = unitOf(one, data)
+					if unit and not h.at[unit] and not keeps(unit, who) and gap(unit, h.focus) > near then hide(h, unit) end
+				end
+				h.changed = true
+				if not lacks(h, item) then as(who, announce, h, item) end
+			end
+		elseif not will then
+			for who in late do
+				local h = hid[who]
+				for _, one in partsOf(item) do if h.has[one] then shown(h, h.has[one]) end end
+				if h.has[item] then shown(h, h.has[item]) end
+			end
+		end
+	end
+	local leave = realm.leftSide
+	realm.leftSide = function(who)
+		hid[who] = nil
+		if leave then leave(who) end
+	end
+	log("info: StreamingEnabled: a player has what is within " .. near .. " studs at once, and within " .. far .. " studs later")
+end
+function realm.wantsFlow() return read(workspaceItem, core(workspaceItem), "StreamingEnabled") == true end
+
+-- `__furnish` makes the classes anew: what is added goes in their list.
+local player = realm.classes.Player.methods
+player.RequestStreamAroundAsync = function(who, p, limit)
+	if typeof(p) ~= "Vector3" then error("RequestStreamAroundAsync needs a Vector3, got " .. typeof(p)) end
+	if streamed then
+		task.wait(TURN)
+		as(nil, realm.streamAround, who, p, far)
+	end
+end
+player.AddReplicationFocus = function(who, item)
+	local h = hid[who]
+	if h and not table.find(h.more, item) then table.insert(h.more, item) h.changed = true end
+end
+player.RemoveReplicationFocus = function(who, item)
+	local h = hid[who]
+	local i = h and table.find(h.more, item)
+	if i then table.remove(h.more, i) end
+end
+do
+	local model = realm.classes.Model.methods
+	model.AddPersistentPlayer = function(item, who)
+		local data = core(item)
+		data.keepers = data.keepers or {}
+		if not who then for _, one in clients do data.keepers[one] = true end else data.keepers[who] = true end
+		for _, one in clients do
+			local h = hid[one]
+			if not h or not data.keepers[one] then continue end
+			local out = {}
+			for _, unit in h.cells and h.many > 0 and partsOf(item) or {} do local u = h.has[unit] if u and u.keeps and not table.find(out, u) then table.insert(out, u) end end
+			come(one, h, out)
+		end
+	end
+	model.RemovePersistentPlayer = function(item, who) local data = core(item) if data.keepers then if who then data.keepers[who] = nil else data.keepers = nil end end end
+	model.GetPersistentPlayers = function(item)
+		local out = {}
+		for _, one in clients do if core(item).keepers and core(item).keepers[one] then table.insert(out, one) end end
+		return out
+	end
+end
+-- `streaming yes`, `streaming no`, `streaming yes 64 256`, before the first `join`.
+local forced = nil
+function actions.streaming(how, near_, far_)
+	if clients[1] then error("streaming goes before the first join") end
+	forced = how
+	if how == "yes" then realm.flow(near_, far_) else streamed = false end
+end
+function realm.beginFlow()
+	if forced == nil and not streamed and realm.wantsFlow() then realm.flow() end
+end
+end)()
+"##
