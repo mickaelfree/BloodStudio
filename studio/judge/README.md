@@ -36,6 +36,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 Le barème 2, plus trois choses. Deux jeux cassés y avaient plus de 80 (`docs/epreuve`).
 
 - **La visite marche.** Elle part du vrai départ et ne va qu'où l'on arrive en marchant et en sautant (`reach.blood`). Le calcul est indulgent : sauts de huit studs, bonds de seize. Ce qu'il n'atteint pas, personne ne l'atteint ainsi. Rien d'atteint, même après 40 secondes : `début.fermé`, les 12 points du début. Une échelle (`TrussPart`) ne se voit pas dans les blocs : alors « pas mesuré ». Sur une carte trop grande pour tout remplir, rien n'est dit.
+- **Les gestes.** Dans un jeu avec le kit `actions`, le visiteur lit l'écran : il tient un bouton aussi longtemps qu'il le demande, appuie une demi-seconde après que le signe a changé (quatre prises par endroit), porte ce qu'il a en main là où va la flèche, et va prendre l'outil le plus proche quand un geste n'a rien payé. Barème 3 seulement ; un jeu sans ce kit garde la même visite.
 - **L'argent rendu deux fois.** Le visiteur part et revient deux ou trois fois. Un score qui monte à chaque retour, plus que le temps seul ne l'explique : `retour.double`, 10 points. Un cadeau ne vient qu'une fois, et ne coûte rien.
 - **Rien n'est donné sans avoir regardé.** Écrans pas contrôlés, menus pas ouverts, carte ou scripts pas mesurés : « pas mesuré », et plus seulement « à regarder ». Ces points ne sont jamais dans le total. La première ligne dit, à côté de lui, ce qui n'a pas été essayé ; en JSON, `pasEssaye`.
 
@@ -201,7 +202,7 @@ Un jeu avec beaucoup de menus prend une minute : chaque écran est rejoué sur s
 | --- | --- |
 | `model.blood` | ce qui est su d'un jeu, les points, la lecture des réglages |
 | `gather.blood` | copier, construire, jouer, lire |
-| `visit.blood` | la visite d'un nouveau joueur, avec sa sonde |
+| `visit.blood` | la visite d'un nouveau joueur, avec sa sonde ; les gestes, prouvés par `hands_tests.blood` |
 | `levels.blood` | les étages, la mer, ce qui tient debout, ce que les scripts ont bâti |
 | `alone.blood` | un outil et son gardien, les programmes qui manquent |
 | `reach.blood` | jusqu'où l'on va à pied |
