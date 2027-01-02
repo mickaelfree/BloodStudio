@@ -30,6 +30,8 @@ studio texture --piece DOSSIER DOSSIER/nuit          la pièce à arcades dans c
 studio texture --regard DOSSIER FICHE…               boule, mur et sol, de près et de loin
 ```
 
+`--photo`, `--proche` et `--famille` ne remplacent jamais un `.graphe` ou une photo qui a changé : la commande le dit et n'écrit rien. `studio texture DOSSIER/mur.graphe DOSSIER --taille 256` refait ses images sans y toucher.
+
 ## Écrire un graphe
 
 - En tête, les mots d'une `.texture` : `matiere`, `taille`, `studs`, `graine`, `ombre`, `egal`, `motif`, `roblox`, `meteo`.

@@ -40,14 +40,17 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
   - passe : `compat.studio import reads the sources of a Rojo project without Rojo`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
   - passe : `compat.the XML and the binary place of Rojo say the same thing`
-- **Changer** : Partielle. Un script changé dans les sources ne change que lui dans le jeu construit ; `studio` ne change pas ces sources.
+- **Changer** : Partielle. Un script changé dans le jeu revient seul dans les sources, avec `studio reprise rendre` ; un objet changé y est seulement dit.
+  - passe : `compat.a line changed in a received game goes back to one line of its Rojo project`
+  - passe : `compat.two changes of one script stop the way back, and what cannot go back is said`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
+  - écart « rojo-sources » : Un objet changé dans le jeu ne revient pas dans le projet Rojo
 - **Jouer** : Vérifiée. Après `studio import` du RBXL.
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-- **Réécrire** : Partielle. Le RBXL garde ses octets ; rien ne revient dans les sources Rojo.
+- **Réécrire** : Partielle. Le RBXL garde ses octets ; les scripts reviennent dans les sources Rojo, pas les objets.
+  - passe : `compat.a line changed in a received game goes back to one line of its Rojo project`
   - passe : `compat.a place made by Rojo keeps its bytes, plays and follows one script`
-  - écart « rojo-sources » : Les sources d’un projet Rojo ne sont pas récrites par `studio`
+  - écart « rojo-sources » : Un objet changé dans le jeu ne revient pas dans le projet Rojo
 - **Valider chez Roblox** : Bloquée par prérequis. Même chemin que le RBXL.
   - manque : la clé et l’accord du propriétaire manquent (tâche `vrai-roblox`) ; prochaine commande : `build/studio push JEU`, un brouillon
   - passe : `compat.without a key a game is ready and nothing leaves for Roblox`
@@ -144,12 +147,12 @@ Statuts de `docs/MISSION.md`, section 7. **Partielle** : des cas passent, d’au
 
 Chaque écart a un test qui passe tant que la faute est là. Une fois la faute corrigée, ce test échoue : le retourner en test de conformité.
 
-### rojo-sources · Les sources d’un projet Rojo ne sont pas récrites par `studio`
+### rojo-sources · Un objet changé dans le jeu ne revient pas dans le projet Rojo
 
-- État : reproduit, test `compat.gap: no command of studio writes back the sources of a Rojo project`
+- État : reproduit, test `compat.gap: an object changed in the game is only said, not written in the Rojo project`
 - Plus petit fichier : `rojo_project` dans studio/compat/rojo_tests.blood
-- Vu : `studio import` du projet en fait un jeu ; un script changé dans ce jeu ne revient pas dans le projet
-- Correction proposée : aucune pour l’instant : continuer dans le jeu importé, ou changer les sources puis importer de nouveau.
+- Vu : un `changes/*.edit` du jeu, rendu par `studio reprise rendre`, est donné dans `left` avec sa ligne ; le `.project.json` ne change pas
+- Correction proposée : récrire la seule valeur dans le `.project.json` ou le `.model.json` qui a fait l’objet ; en attendant, la changer là à la main.
 
 ## Anciens bancs
 

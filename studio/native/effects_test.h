@@ -3,7 +3,14 @@
 // writes the game: each key starts one change, and a colour says it is seen.
 #define FX_PINK 255, 0, 255    // a highlight on a model of the file
 #define FX_CYAN 0, 255, 255    // the same one, moved and repainted
-static int fx_count(int r, int g, int b) { return spot_of(live.frame, r, g, b).count; }
+// A busy machine draws smaller pictures (full_view.h): points are counted as if each
+// picture had the 1040 by 395 points of this window, else a slow day looks like a fault.
+static int fx_whole(double n) {
+    if (!live.frame) return 0;
+    return (int)(n * 1040 * 395 / ((double)cairo_image_surface_get_width(live.frame) * cairo_image_surface_get_height(live.frame)));
+}
+static Spot fx_spot(int r, int g, int b) { Spot s = spot_of(live.frame, r, g, b); s.count = fx_whole(s.count); return s; }
+static int fx_count(int r, int g, int b) { return fx_spot(r, g, b).count; }
 // Points of a zone, from 0 to 1, whose strongest colour is this one (2 red,
 // 1 green, 0 blue), at least `least` and far above the two others.
 static int fx_hue(int channel, int least, int above, double x0, double x1) {
@@ -17,7 +24,7 @@ static int fx_hue(int channel, int least, int above, double x0, double x1) {
             int a = c[(channel + 1) % 3], b = c[(channel + 2) % 3], v = c[channel];
             n += v >= least && v > a + above && v > b + above;
         }
-    return n;
+    return fx_whole(n);
 }
 // The light of the sky, at the top of the picture.
 static int fx_sky(void) {
@@ -36,7 +43,7 @@ static int fx_edges(void) {
             const uint8_t *c = p + (size_t)y * stride + (size_t)x * 4;
             n += abs(c[0] - c[-4]) + abs(c[1] - c[-3]) + abs(c[2] - c[-2]) > 60;
         }
-    return n;
+    return n * 1040 / w; // borders are lines
 }
 static double fx_light(void) {
     if (!live.frame) return 0;
@@ -75,7 +82,7 @@ static gboolean effects_step(gpointer data) {
         test_step = 2;
         break;
     case 2: {
-        Spot s = spot_of(live.frame, FX_PINK);
+        Spot s = fx_spot(FX_PINK);
         if (s.count < 300) break;
         require_test(s.x < 0.45, "the chest is on the left");
         if (!test_capture("effects-mark.png")) break;
@@ -85,7 +92,7 @@ static gboolean effects_step(gpointer data) {
         break;
     }
     case 3: {
-        Spot s = spot_of(live.frame, FX_CYAN);
+        Spot s = fx_spot(FX_CYAN);
         if (s.count < 20 || fx_count(FX_PINK)) break;
         require_test(s.x > 0.55, "the lamp is on the right");
         g_print("effects: the mark changes its model and its colour\n");
@@ -100,7 +107,7 @@ static gboolean effects_step(gpointer data) {
         test_step = 5;
         break;
     case 5: {
-        Spot s = spot_of(live.frame, FX_CYAN);
+        Spot s = fx_spot(FX_CYAN);
         if (s.count < 300) break;
         require_test(fabs(s.x - 0.5) < 0.1, "the player is in the middle");
         if (!test_capture("effects-player.png")) break;
@@ -226,7 +233,7 @@ static gboolean spell_step(gpointer data) {
     require_test(++wait < 1100, "spell test timeout");
     int before = test_step;
     FullView *edit = &full[FULL_EDIT], *play = &full[FULL_PLAY];
-    Spot trail = spot_of(live.frame, 25, 170, 145), beam = spot_of(live.frame, 215, 90, 230);
+    Spot trail = fx_spot(25, 170, 145), beam = fx_spot(215, 90, 230);
     switch (test_step) {
     case 0:
         if (!bs_binary_current() || !project_view || !edit->shown || edit->drawing) break;
