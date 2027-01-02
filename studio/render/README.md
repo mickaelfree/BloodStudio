@@ -12,6 +12,9 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - `--store` lit aussi les objets rangés hors de `Workspace`, cachés : une ligne `copy` les fait apparaître.
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
+- `--once`, avec `--moves` : ne dessine que la dernière image, pas celle d'avant les lignes. Même image.
+- `--told`, avec `--moves` : les lignes disent tous les effets, ceux du fichier aussi, qui sont donc oubliés.
+- Les nuages (`Clouds` d'un `Terrain`) : une couche plate et immobile, selon `Cover`, `Density` et `Color`. Dans Roblox ils ont un volume et suivent le vent ; ils ne se reflètent pas encore dans l'eau.
 - `--flat` : une couleur par matière, au sol aussi, une boîte pour `TrussPart`, un nuage rond pour le feu. C'est ainsi que les images de Rustudio ont été faites ; `Shelf.flat` fait de même dans un programme.
 - `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
 - `--speed N` dessine N fois et donne les temps.
@@ -125,6 +128,7 @@ Un écran `AlwaysOnTop` est dessiné à la taille réelle même avec `shrink` : 
 - Chaque matière montre son image, calculée par `stuff.blood`, avec son relief ; la couleur moyenne reste celle de la table. Les images suivent le monde, pas les blocs : rien ne se voit où deux blocs, deux pentes ou deux triangles se touchent. Entre deux matières, la plus haute couvre l'autre.
 - Le tableau est fait à la première image : environ 25 ms par matière présente (0,54 s pour les 21).
 - L'eau bouge avec `stage.advance`. Le dessin rapide garde l'eau, sans le reflet des objets.
+- **Un bloc reçoit ses triangles quand une image le montre** (`Shelf.later`, `World.lay_later`), et pas plus fins qu'il ne faut ; la caméra qui s'approche les refait. Le programme d'essai, `replay`, `film` et la vitrine s'en servent. Sur 4 096 studs, tout mailler pèse 9,6 millions de points et 46 millions d'indices, 650 Mo, gardés deux fois. Une image de `replay` passe de 3,4 à 1,5 s et de 1,9 à 0,7 Go ; `studio film`, quinze secondes en 1920 x 1080, de 225 à 207 s et de 6 à 1,6 Go. Mêmes octets. Une fenêtre garde `World.lay` : elle s'arrêterait à chaque tour de caméra. Ranger ce maillage sur le disque a été écarté : 270 Mo par vue pour épargner moins du tiers d'une image ; `replay` garde les images finies.
 - Le sol arrête la lumière des lampes et du ciel. Il ne change pas pendant Play.
 
 ### Highlight

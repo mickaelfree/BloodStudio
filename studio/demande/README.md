@@ -23,7 +23,7 @@ L'idée d'un jeu est dans `idee.txt`, ou dans les lignes `# Idée : …` de sa f
 
 `part` : un geste compte trois fois plus qu'un lieu. `suite` : la première chose à faire, `null` quand tout est tenu. Sortie 0 tout est tenu, 2 sinon.
 
-- `vu` : ce qu'on voit de la chose à cet instant, de derrière le joueur : `bien visible`, `cachée par « … »`, `trop petite`, `de la couleur du fond`. Calculé sur les blocs, sans image. Absent quand la chose est dessinée autrement (un ennemi, un écran) : rien n'est deviné.
+- `vu` : ce qu'on voit de la chose à cet instant, par l'œil du joueur quand le jeu mène sa caméra (première personne, caméra posée), sinon de derrière lui : `bien visible`, `hors du cadre`, `cachée par « … »`, `trop petite`, `de la couleur du fond`. Calculé sur les blocs, sans image. Absent quand la chose est dessinée autrement (un ennemi, un écran) : rien n'est deviné.
 - `forme` : la chose prend une forme du décor alors que le catalogue a un modèle à son nom.
 - `temoin` : la fiche fait foi. Une promesse de `play/promesses.txt` ou une partie écrite par `studio game`, changée ou effacée à la main, est dite, et jouée telle que la fiche l'écrit dans une copie. `rate` donne ce que le jeu ne tient plus.
 

@@ -1,6 +1,8 @@
 # La fiche
 
-Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces huit genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`naval`](#un-jeu-naval), [`gestes`](#les-gestes). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces neuf genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`naval`](#un-jeu-naval), [`gestes`](#les-gestes), [`donjon`](#un-donjon-un-boss-des-étages-une-tour). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
+
+`studio game` donne les mots communs et la liste des genres (25 lignes). `studio game combat` donne les mots de ce genre et une fiche entière à recopier (36 à 52 lignes). `studio game aide MOT` dit tout sur un mot : sa place, ses genres, ses réglages et leurs limites. Un mot rare n'est que là.
 
 ```
 nom MineRush
@@ -30,7 +32,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | Mot | Combien | Réglages |
 | --- | --- | --- |
 | `nom` | 1, obligatoire | le nom du jeu |
-| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `naval`, `gestes` |
+| `genre` | 0 ou 1 | `simulateur` (sans cette ligne), `combat`, `tycoon`, `obby`, `course`, `tir`, `naval`, `gestes`, `donjon` |
 | `theme` | 0 ou 1 | `mine` (sans cette ligne), `foret`, `bonbon`, `espace` ; ou un style de `studio theme` : `pirate`, `grimoire`, `arene` |
 | `carte` | 0 ou 1, simulateur et combat | une vraie carte de `studio world` au lieu des zones en ligne : `ville ile plaine vallee foret canyon banquise archipel volantes grotte`. Chaque zone va dans le lieu de son nom, fermé par un mur. Pas avec une arène. Voir [retouches](../retouches/README.md#une-seule-carte) |
 | `terrain` | 0 ou 1 ; simulateur, combat, gestes, obby | un vrai sol lisse de Roblox sous tout le jeu, au lieu des blocs : `ile plaine collines montagnes archipel vallee canyon dunes volcan plateaux marais`. Pas avec `carte`. Voir [plus bas](#un-vrai-sol) |
@@ -46,7 +48,8 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `sac` | 0 à 6 | les places, juste après le mot, 1 à 100000 ; `prix`, sauf pour le premier ; chacun plus grand que celui d'avant |
 | `marchand` | 0 ou 1 par zone | rien d'autre ; le premier est dans la première zone |
 | `nuit` | 0 ou 1, au bout de la zone au-dessus | `vie` de la base 50 à 1000000, sinon 200 ; `jour` 30 à 3600 secondes, sinon 180 ; `duree` de la nuit 30 à 3600 secondes, sinon 90 |
-| `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mouvements musique quetes rebirth` |
+| `lieu` | 0 à 6 | un lieu où l'on part en groupe, dans un serveur à part, par le kit `lieux` ; `gain` de qui reste jusqu'au bout ; `joueurs` 1 à 50, sinon 8 ; `mini` pour partir, sinon 1 ; `attente` des autres, sinon 20 secondes ; `duree` 30 à 3600, sinon 180 ; `groupe`, seul : entre amis seulement ; `numero` du lieu sur Roblox, sans lui le même lieu. Un sol vide attend loin à droite de la carte : ce qu'on y met à la main tient (`studio retouches`) |
+| `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mesures mouvements musique quetes rebirth` |
 
 `zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
 
@@ -84,6 +87,7 @@ sac 50 prix 150
 | `classement` | un panneau et un podium près du départ : la première monnaie, et le record du genre s'il y en a un : meilleure vague (arène), meilleur temps du premier circuit (course), arrivées (obby) |
 | `cinematique` | la première visite en trois plans, et l'arrivée du boss |
 | `codes` | un code, `BIENVENUE` ou `WELCOME`, et un merci quand un ami vient ; changer la liste dans `code/server/CodesListe.blood` |
+| `mesures` | les étapes de ce jeu, pour `studio stats` : arrivée, premier gain, premier achat, première zone, fin du genre, retour |
 | `heros` | douze tenues, prix à l'échelle ; les animaux et les ennemis deviennent des créatures |
 | `rebirth` | recommencer plus fort. **Dans un tycoon, toutes les machines et tous les bâtiments partent aussi** : l'écran le dit avant les deux questions |
 
@@ -131,7 +135,7 @@ oeuf Œuf prix 100
 
 - Un coup sans arme enlève 10 de vie, et le kit en accepte 4 par seconde. Le premier ennemi doit tomber avant un joueur sans arme : sinon la fiche est refusée.
 - La première machine ne coûte pas plus que l'argent de départ.
-- On court à pied : il n'y a pas de véhicule. Les temps des médailles viennent de la longueur, des tours et des turbos.
+- On court à pied : il n'y a pas de véhicule, et `longueur` reste donc à 1000 au plus. Le kit `vehicule` existe ; il manque un véhicule par joueur sur la grille, des temps de médaille et un `studio balance` qui comptent sa vitesse. Les temps des médailles viennent de la longueur, des tours et des turbos.
 
 - Un `objet` va dans la `zone` au-dessus, un `pet` dans l'`oeuf` au-dessus.
 - `prix`, `gain` et `cadeau` : un nombre entier de 1 à 1000000000. Le nom d'une monnaie peut suivre le prix ou le gain. Sans nom, c'est la première monnaie.
@@ -139,6 +143,27 @@ oeuf Œuf prix 100
 - `chance` compare les animaux d'un œuf : 60 sort six fois plus souvent que 10.
 - Un animal peut être dans deux œufs, avec le même bonus et la même couleur.
 - Un prix doit être dans une monnaie que les joueurs peuvent gagner : `depart` ne suffit pas, car après deux achats il ne reste rien. Le `cadeau` donne la première monnaie. Pour une zone, il faut gagner la monnaie dans une zone d'avant.
+
+## Un donjon, un boss, des étages, une tour
+
+Une ligne chacun. Sans elles, une fiche garde ses octets.
+
+| Mot | Où | Réglages |
+| --- | --- | --- |
+| `donjon` | 1 par jeu, au bout de sa `zone` ; les ennemis de la zone sont dans les salles | `gain` de la fin, obligatoire ; `coffre` sinon le quart du gain ; `joueurs` par groupe, 1 à 4 ; `groupes` en même temps, 1 à 6, sinon 3 |
+| `niveau` | 0 à 3 sous le donjon, sinon Facile, Normal, Difficile | `salles` 3 à 12 ; `vie` et `degats` en % ; `fois`, ce qui multiplie le gain ; `essais` |
+| `boss` | sous le donjon ; ou sous une zone, 1 par zone, sans arène au-dessus ou avec `arene` ; sous une `arene`, c'est celui des vagues, comme avant | `vie` et `gain` obligatoires ; `arene` 16 à 36 studs, sinon 30 ; `corps` `roi` `crabe` `totem` ; `degats` sinon 15 ; `vitesse` ; `taille` en % ; `couleur` |
+| `etage` | 0 à 3 dans un tycoon | `prix`. Ce qui est écrit après se pose dessus, et attend qu'il soit acheté |
+| `forme` | 0 ou 1 dans un obby | `tour` : le parcours monte autour d'une tour ; `serpent`, sans cette ligne |
+| `evenement` | 0 à 6 | `fois` 2 à 10, ou `gain` : trois objets à trouver près du départ ; `heure` 0 à 23 UTC, sinon toutes les trois heures ; `minute` ; `duree` en minutes, sinon 15 ; `jour` 1 (lundi) à 7 |
+| `objets` | 0 à 2 par zone | un thème du catalogue (`desert ecole espace foret marche mine neige pirate village ville`) ; `nombre` 1 à 40, sinon 12 |
+
+- `genre donjon` est un `combat` qui exige un `donjon` : une fois lue, la fiche dit `combat`, et `note`, `balance` et le robot la jouent ainsi. `studio balance` ne compte pas ce que le donjon paie.
+- Un boss debout prévient chaque coup au sol (kit `boss`), est payé dans la première monnaie et ne laisse pas de butin. Il lui faut un `ennemi` quelque part dans le jeu.
+- `objets` cherche des places libres : jamais sur le chemin, à 4,5 studs de tout, pas dans une arène. S'il n'y a plus de place, il en pose moins. Seules les petites choses du catalogue sont prises (11 studs, 35 blocs).
+- **`mesures` n'est pas ajouté à une fiche qui ne le dit pas** : elle changerait. Les huit exemples de `studio game GENRE` l'ont, donc tout jeu neuf l'a ; ôter le mot l'enlève.
+- Avec `carte`, `donjon`, `boss` debout et `objets` sont refusés : la carte ne sait pas les poser.
+- Exemples : `CryptesDuRoi`, `BoisDuCrabe`, `TourSucree`, `TourDesVents` (notes 88, 89, 84, 86). `lieu` : `GrotteAuxAmis`. Avec `groupe`, sur un petit téléphone, la ligne « C'est parti » du kit `lieux` couvre la croix des fenêtres jusqu'au départ.
 
 ## Un jeu de tir
 
@@ -317,7 +342,7 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 
 - Aucune partie faite par le studio ne montre `autour`, `ligne` et `aimant` : il faudrait connaître les distances de la carte. `veins_tests.blood` les joue sur un jeu réel.
 - `studio balance` ne compte encore ni l'arbre, ni les allers-retours du sac, ni la nuit, ni les codes, ni les tenues.
-- Le parcours d'un obby va toujours dans le même sens, de côté en côté : `studio balance` le lit ainsi. Pas de tour en spirale.
+- Le parcours d'un obby va toujours dans le même sens, de côté en côté : `studio balance` le lit ainsi. Une tour est mise à plat, de point de retour en point de retour : ses distances sont en partie supposées, et la réponse le dit.
 - Une carte de deux genres peut avoir deux fois plus de blocs : 1000 à 1300 pour les quatre exemples, 4850 pour la plus grande fiche essayée, décor des kits compris.
 - `studio balance` compte la `force` d'un outil, pas encore les façons de frapper, les objets rares, le butin d'un objet ni les animaux qui récoltent.
 
@@ -342,6 +367,10 @@ Pour un simulateur, quatre parties de plus quand la fiche a de quoi les jouer da
 | `genres.blood` | les genres, leurs mots et leurs lignes |
 | `combat.blood` `tycoon.blood` `obby.blood` `course.blood` | réglages, carte et parties d'un genre |
 | `shoot.blood` `shoot_words.blood` `shoot_world.blood` | le genre `tir` : ses lignes, ses mots et ses armes, son arène |
+| `large.blood` | donjon, boss debout, événements, mesures : lignes, réglages, places et parties |
+| `tower.blood` | `forme tour` : chaque étape est un côté du carré |
+| `garnish.blood` | `objets` : les choses du catalogue, là où rien ne gêne |
+| `trips.blood` | `lieu` : lignes, réglages, sol vide et partie à plusieurs serveurs |
 | `mix.blood` | deux genres dans un jeu : la carte commune, les erreurs, les parties |
 | `bag.blood` | sac, marchand et nuit : lignes, réglages, blocs et parties |
 | `hands.blood` | les gestes : lignes, formes, réglages, premiers pas et parties |

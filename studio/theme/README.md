@@ -115,6 +115,18 @@ Ambient=#8C6C70
 
 Ambiances : `jour matin midi soir nuit orage grotte fete neige`, et les sept styles. Clés : `TimeOfDay Brightness ExposureCompensation Ambient OutdoorAmbient ColorShift_Top EnvironmentDiffuseScale EnvironmentSpecularScale ShadowSoftness GlobalShadows`, `Density Offset Haze Glare Color Decay`, `StarCount SunAngularSize MoonAngularSize`, `TintColor Contrast Saturation Bloom SunRays`. Une valeur fausse arrête la construction et donne sa ligne.
 
+Le même fichier dit aussi le sol, même quand les scripts de `studio theme` tiennent le ciel :
+
+```
+GeographicLatitude=10
+WaterColor=#1E7FA8 WaterTransparency=0.25 WaterReflectance=0.6 WaterWaveSize=0.1 WaterWaveSpeed=8
+Cover=0.55 CloudDensity=0.6 CloudColor=#FFF4E8
+Grass=#5FA83C Sand=#F0D8A0
+```
+
+- `Cover`, `CloudDensity`, `CloudColor` : l'objet `Clouds` de Roblox, rangé dans `Terrain`. Sans ces mots, pas de nuages.
+- Une matière et sa couleur : `MaterialColors`. Les 21 matières de `Grass` à `Pavement` ; Roblox n'en a pas pour les plus récentes. La teinte est tournée, pas remplacée : une couleur loin de celle de Roblox peut surprendre, comme un beige qui rend la roche violette. Regarder l'image.
+
 Lisible dans les huit : un joueur, un ennemi, une pièce et un bouton, sur les sols des quatre thèmes. L'écart de couleur CIE L\*a\*b\* se mesure de part et d'autre du contour ; il faut 20 en moyenne, 75 % du contour au-dessus de 10, et une clarté de 25. Le plus mauvais des 128 cas : écart 32,7 et clarté 31 (`grotte`), contour 92,5 % (`midi`).
 
 ## Fichiers

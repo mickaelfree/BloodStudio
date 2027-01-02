@@ -38,7 +38,7 @@ La caméra reste en mode `Custom`. À chaque image, le kit rend celle de Roblox 
 
 ## Limites
 
-- Le simulateur n'a pas la caméra de Roblox. Les parties jouent une doublure (`kits/tests/camera/code/client/Roblox.blood`) écrite d'après ce que fait le `PlayerModule`. À essayer une fois dans Roblox Studio : souris tenue en première personne, doigt, stick.
+- Personne ne tient de souris dans une partie. Une doublure tourne la caméra (`kits/tests/camera/code/client/Roblox.blood`), écrite d'après ce que fait le `PlayerModule`. À essayer une fois dans Roblox Studio : souris tenue en première personne, doigt, stick.
 - `Vue_1` et `Vue_2` sont au kit `cinematique` : ne pas nommer une vue par un nombre.
 - Un mur passe avant la douceur : la caméra se rapproche d'un coup, et s'éloigne doucement. Les vues `side`, `rail`, `fixed` et `group` ne regardent pas les murs.
 - Pendant un passage, l'image peut traverser un mur.
