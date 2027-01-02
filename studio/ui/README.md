@@ -81,6 +81,9 @@ build/bloodstudio-ecrans actions games/Mine            # what `Does` can name in
 build/bloodstudio-ecrans deviner ecran.png games/Mine Accueil --write
 ```
 
+When nothing is seen, it says why: `empty` names what is closed, out of the screen, without size, or a text that a script fills. Asked to show it with `--montre`, it is refused with these words, and so is a path that the screen does not have.
+
+
 Without arguments it lists every gesture. A gesture changes only its words (`edit.blood`, `source.blood`): comments, margins and formulas stay. A value computed between `[ ]` is not replaced; an element made by a `piece` changes in that place only, through `in`. What is in percent stays in percent, except 0, 0.5 and 1, which hold on to an edge. Several `--do` are done together or not at all. `--vu PATH=MARK`, with the `mark` that `voir` gave, refuses to write over what somebody else did to that element. Undo is kept in `.studio/ecrans/`, apart from `studio undo`, which does not know these gestures.
 
 `voir` judges the screen on the six devices of `studio ux` (`judge.blood`), from the text alone: too small, too close, covered, out of the screen, unreadable, lost for a gamepad. What scripts change is not seen: `studio ux` plays the game.
