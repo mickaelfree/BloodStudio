@@ -54,7 +54,7 @@ Ces deux journaux ont été joués par un agent qui connaissait le dépôt, pas 
 | impossible | 7 328 → 6 098 | 90 → pas de jeu | 0 | 30 |
 
 - **Impossible** : avant, un jeu de crayons à casser, noté 90. Maintenant `plan jeu` ne fait rien et dit les gestes que le studio ne sait pas faire.
-- **76 pour la pêche** : `studio balance` ne joue pas les gestes (`action`), et conclut que personne ne gagne rien. **76 en anglais** : le visiteur de la note vide son sac une fois, au début, et ne retourne jamais au marchand : 12 points « pas essayés ». Les deux mesures sont fausses, pas les jeux.
+- **76 pour la pêche** : `studio balance` ne joue pas les gestes (`action`), et conclut que personne ne gagne rien. Demandé à `task/balance-stable`. **76 en anglais** : le visiteur de la note ne retournait jamais au marchand ; 86 avec le juge de `task/etat-mission-2`.
 
 ## Changer un jeu d'une phrase
 
