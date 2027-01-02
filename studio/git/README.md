@@ -101,7 +101,7 @@ Sous-modules, LFS et autres filtres, dépôt partiel, index de version 3 ou 4, i
 - Un fichier renommé d'un côté et changé de l'autre est refusé. `git` devine le renommage.
 - Un fichier local qui contient déjà ce qui arrive n'arrête pas `update`. `git` refuse.
 - Une branche effacée en ligne n'est pas recréée : `offline`. `git push` la recrée.
-- Les programmes de `.git/hooks` ne sont pas lancés. Vers un dossier qui a les siens, l'envoi est refusé.
+- Les programmes de `.git/hooks` ne sont pas lancés. Un jeu que [`studio garde`](../garde/README.md) vérifie avant `git push` l'est aussi par `share` : une faute le garde ici, `unsent`. Vers un dossier qui a les siens, l'envoi est refusé.
 - La date est écrite en temps universel (`+0000`), sauf `--date`.
 
 ## Limites
