@@ -48,7 +48,7 @@ Une tourelle tourne autour de son pivot (`PivotOffset`, sinon son milieu). Ce qu
 Un bloc `Escadre_ID` suit la ligne `ID` de `Squadrons`. Deux sortes :
 
 - **Une escadre** (`Ships`) : ces navires restent autour du bloc, et chacun revient `Return` secondes après son naufrage.
-- **Un lieu de chasse** (`Near`) : rien n'existe tant que personne n'entre dans ses `Radius` studs. Puis `Near` navires pour chaque capitaine, pris dans `Mix` l'un après l'autre, sortent de la brume `Gap` studs devant lui ; le premier tout de suite. `Facing` : combien tirent sur un même capitaine, les autres tournent autour. Tout le monde parti, ils disparaissent loin des yeux. `Most` navires d'escadres au plus pour tout le serveur.
+- **Un lieu de chasse** (`Near`) : rien n'existe tant que personne n'entre dans ses `Radius` studs. Puis `Near` navires pour chaque capitaine, pris dans `Mix` l'un après l'autre, sortent de la brume `Gap` studs devant lui ; le premier tout de suite. `Facing` : combien tirent sur un même capitaine, les autres tournent autour. À plusieurs, chacun a les siens, même côte à côte : qui n'en a aucun est servi d'abord, et sous `Most` ils se partagent. Ceux d'un capitaine parti vont à qui a de la place, sinon ils disparaissent en quelques secondes. Tout le monde parti, ils disparaissent loin des yeux. `Most` navires d'escadres au plus pour tout le serveur.
 
 `Act` d'un navire, ou `Acts` dans une escadre :
 
