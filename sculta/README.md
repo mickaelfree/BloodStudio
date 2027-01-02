@@ -55,7 +55,7 @@ Each object has three levels: the whole shape, half of it, and a light one betwe
 | `hinge(…, turn=[0,180], names=["Gun1","Gun2"])` | for each place of `at=`, the degrees the piece is turned at rest, and its name |
 | `hit(name, at=, size=)` | the boxes that stop a body, in place of the ones found; lists give many. They are where the group is drawn, and follow each of its places. `hit(name)` alone: nothing stops a body |
 | `tag(name)` | a tag of CollectionService on the whole model, as `tag("Conduire")` for the kit `vehicule` |
-| `attribute(name, key, value)` | a number or a text that a script reads on the piece; on a shape with many places, on each one, unless a line says another value for one of them |
+| `attribute(name, key, value)` | a number or a text that a script reads on the piece; on a shape with many places, on each one, unless a line says another value for one of them; `attribute("", "Speed", 60)` is on the whole model |
 | `tint(name, (r,g,b))` | a colour laid on the picture of the group, `SurfaceAppearance.Color` in Roblox: a game changes it without another picture. Paint the group nearly white |
 | `clearance swing_clear slide_clear grounded connected section_area volume size_x`, with `assert` | questions: the text stops with its line when one is not true |
 | `def f(a, b=1) = ...`, `[f(i) for i in range(5) if i != 2]`, `x if a > b else y`, `rand(low, high, i)` | rules and repeats |
