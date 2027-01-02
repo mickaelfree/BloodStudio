@@ -11,6 +11,7 @@ studio lang JEU --width [LANGUE]  mesure chaque texte dans la boîte où il para
 studio lang JEU --why TEXTE       par quel chemin un texte arrive à l'écran, du label au réglage
 studio lang X.fiche --fiche Y     la fiche dans la langue de sa ligne « langue en » ou « langue fr »
 studio lang JEU --double COPIE    une copie aux textes deux fois plus longs, pour studio ux
+studio lang kits --table          ce qui changerait dans le tableau des kits ; --write l'écrit
 studio lang kits                  la même chose pour tous les kits : kits/langues/textes.csv
 ```
 
@@ -60,6 +61,17 @@ Les pluriels suivent Unicode, dans la langue du jeu aussi : `1 players` devient 
 
 **Un texte ajouté à un kit** : `studio lang kits --dry` répond `ok:false` et donne dans `paste` sa ligne entière, avec sa place dans le kit. La traduire, la coller dans `kits/langues/textes.csv`, puis `studio lang kits`. `missing`, `broken`, `too_long` disent la ligne (`line`). Tant que `studio_faults` n'est pas vide, `studio lang kits` n'écrit rien. `blood test lang` donne les mêmes lignes, et celles de `noms.csv` : il fait un jeu de chaque genre, le lit dans les six langues, le joue et mesure ses textes.
 
+**Un texte déplacé, changé ou retiré dans un kit, un tableau sorti d'une fusion** : `studio lang kits --table` dit ce qui changerait et n'écrit rien ; `--table --write` l'écrit, et seulement cela. Un essai (`blood test lang -k "up to date"`) refuse un tableau en retard.
+
+| Réponse | Sens |
+| --- | --- |
+| `moved` `new` `changed` `gone` `back` | ce que les kits disent autrement |
+| `joined` | un texte écrit deux fois, avec ses deux lignes : la première sert, la seconde remplit ses cases vides |
+| `marks` | lignes laissées par Git (`<<<<<<<`), ôtées ; les deux côtés restent |
+| `aside` | textes qui ont une autre traduction encore, gardée dans `anciens.csv` sous le `Context` « autre traduction », jamais montrée |
+| `stops` | rien n'est écrit : une case de trop, un guillemet ouvert, un kit qui ne se lit pas, ou une traduction qui serait perdue |
+| `paste` | ce qui reste à traduire |
+
 `--width` joue les parties et relève la boîte de chaque texte, puis y écrit chaque traduction avec les largeurs de lettres de `studio ux` (les mêmes nombres, un essai le vérifie), sur ses six écrans. `studio lang kits --width` le fait pour tous les kits, en 13 secondes.
 
 | Réponse | Sens |
@@ -103,6 +115,7 @@ Rien n'est écrit sur les kits. `flow.blood` part de ce que montre un écran (`l
 | --- | --- |
 | `gather.blood` `flow.blood` `text.blood` | lire, suivre, reconnaître un texte |
 | `sheet.blood` `merge.blood` | le tableau, et ce qui a changé |
+| `table.blood` | le tableau des kits remis à jour |
 | `module.blood` | les langues écrites pour le kit |
 | `names.blood` | les noms des fiches d'une langue à l'autre |
 | `faults_tests.blood` `genres_tests.blood` | les fautes du studio dites sans arrêter un jeu ; un jeu de chaque genre en six langues |
