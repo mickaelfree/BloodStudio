@@ -8,7 +8,7 @@ build="$root/build"
 out="${1:-}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-[[ -x "$build/BloodStudio" && -x "$build/studio" ]] || { echo "Run make studio native first" >&2; exit 2; }
+[[ -x "$build/BloodStudio" && -x "$build/studio" ]] || { echo "Run make game-tools native first" >&2; exit 2; }
 [[ -x "$build/test-display" ]] || cc -std=c17 -O2 "$root/tests/wayland_test.c" -o "$build/test-display"
 
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" HOME="$tmp" XDG_RUNTIME_DIR="$tmp"
