@@ -38,6 +38,8 @@ titre DERNIER PHARE
 
 Du fond vers l'avant. Chaque plan a son plateau et sa caméra : `vue TOUR PLONGEE ANGLE`. Une plongée de -20 regarde d'en bas et un grand angle grandit ce qui est près. Le plan est dessiné deux fois plus grand, découpé par les numéros d'objets du rendu (pas par la couleur), puis mis entier dans sa `place`, les pieds sur la ligne du bas. Sans `lumiere`, un sujet sombre est éclairci et un sujet pâle retenu.
 
+`studio make` fait aussi les `.affiche`, dans `build/media/`, et ne les refait que si la fiche, ce qu'elle montre ou l'outil a changé : un script changé ne redessine rien. Sa réponse redit ce que le juge changerait, dans `affiches_a_changer`.
+
 ## Le juge
 
 Il réduit l'image à 64 et à 150 points de haut. Il refuse : un sujet de moins de 11 points sur 64, des sujets sur moins de 18 % de l'image (28 % pour une icône), des couleurs qui se confondent avec ce qui est autour, un sujet trop sombre, un plan coupé sans `deborde`, un titre sur plus de 16 % d'un sujet, des lettres de moins de 6 points sur 64 ou sans bord. `a_changer` donne la ligne de la fiche et ce qu'il faut y écrire. Code 0 : rien à changer ; 2 : à corriger.
@@ -48,7 +50,6 @@ Ce qu'il ne sait pas : si l'affiche donne envie, si le visage est tourné vers n
 
 - Les corps viennent du kit `heros` : un personnage que seuls les scripts du jeu habillent n'est pas repris.
 - Les particules, les faisceaux et les écrans d'un modèle ne sont pas dessinés.
-- `studio make` ne fait pas encore les `.affiche` : lancer `studio affiche`.
 
 | Fichier | Rôle |
 | --- | --- |
