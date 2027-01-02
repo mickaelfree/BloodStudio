@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A piece of a picture taken from past ones, between their points: Rec. ITU-T
+// H.265, clause 8.5.3.3.
+namespace hevc
+
+/// Bytes after each plane, so that whole registers can always be read.
+pub const TAIL: u64 = 64
+
+/// The points of a picture. Cb and Cr share the rows of `tint`: one on the left, one on the right.
+pub struct Canvas { light: Vec<u8>, tint: Vec<u8>, w: u64, h: u64 }
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas { Canvas { light: Vec.filled<u8>(w * h + TAIL, 128), tint: Vec.filled<u8>(w * h / 2 + TAIL, 128), w, h } }
+
+// What a point between two others takes from its neighbours.
+priv const LIGHT: [[i16; 8]; 4] = [[0, 0, 0, 64, 0, 0, 0, 0], [-1, 4, -10, 58, 17, -5, 1, 0], [-1, 4, -11, 40, 40, -11, 4, -1], [0, 1, -5, 17, 58, -10, 4, -1]]
+priv const TINT: [[i16; 4]; 8] = [[0, 64, 0, 0], [-2, 58, 10, -2], [-4, 54, 16, -2], [-6, 46, 28, -4], [-4, 36, 36, -4], [-4, 28, 46, -6], [-2, 16, 54, -4], [-2, 10, 58, -2]]
+
+/// Places for a piece on its way: two guesses, a copy of the edges, and rows half done.
+pub struct Bench { guess: [Vec<i16>; 2], patch: Vec<u8>, rows: Vec<i16> }
+pub fn Bench.new() -> Bench { Bench { guess: [Vec.filled<i16>(64 * 64 + 16, 0), Vec.filled<i16>(64 * 64 + 16, 0)], patch: Vec.filled<u8>(96 * 80, 0), rows: Vec.filled<i16>(64 * 72 + 16, 0) } }
+
+/// A part of a plane to look in: where it begins, its size, and the length of its rows.
+@derive(Copy)
+pub struct View { from: u64, w: u64, h: u64, step: u64 }
+
+@inline(always)
+priv fn all16(v: i16) -> simd<i16, 16> { std.simd.i16x16.splat(v) }
+@inline(always)
+priv fn row16(src: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(src, at)) }
+@inline(always)
+priv fn as32(v: simd<i16, 16>) -> simd<i32, 8> { std.simd.i32x8.from_u8_bits(std.simd.i16x16.to_u8_bits(v)) }
+
+@inline(always) @overflow(wrap)
+priv fn eight(src: [u8], at: u64, by: u64, c: [i16; 8]) -> simd<i16, 16> {
+    let a = row16(src, at - 3 * by) * all16(c[0]) + row16(src, at - 2 * by) * all16(c[1]) + row16(src, at - by) * all16(c[2]) + row16(src, at) * all16(c[3])
+    a + row16(src, at + by) * all16(c[4]) + row16(src, at + 2 * by) * all16(c[5]) + row16(src, at + 3 * by) * all16(c[6]) + row16(src, at + 4 * by) * all16(c[7])
+}
+
+@inline(always) @overflow(wrap)
+priv fn four(src: [u8], at: u64, by: u64, c: [i16; 4]) -> simd<i16, 16> {
+    row16(src, at - by) * all16(c[0]) + row16(src, at) * all16(c[1]) + row16(src, at + by) * all16(c[2]) + row16(src, at + 2 * by) * all16(c[3])
+}
+
+// Sums of products too big for 16 bits: even places, then odd ones.
+@inline(always) @overflow(wrap)
+priv fn cross(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<i16, 16>) -> (simd<i32, 8>, simd<i32, 8>) {
+    let (x, y, low, s) = (as32(a), as32(b), std.simd.i32x8.splat(0xffff), std.simd.i32x8.splat(16))
+    (std.simd.i16x16.madd(as16((x & low) | (y << s)), c), std.simd.i16x16.madd(as16(((x >> s) & low) | ((y >> s) << s)), c))
+}
+
+@inline(always) @overflow(wrap)
+priv fn both(a: i16, b: i16) -> simd<i16, 16> { as16(std.simd.i32x8.splat((a.to_i32() & 0xffff) | (b.to_i32() << 16))) }
+
+@inline(always) @overflow(wrap)
+priv fn joined(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> {
+    let six = std.simd.i32x8.splat(6)
+    packed(even >> six, odd >> six)
+}
+
+// Even places, then odd ones, side by side again.
+@inline(always) @overflow(wrap)
+priv fn packed(even: simd<i32, 8>, odd: simd<i32, 8>) -> simd<i16, 16> { as16((even & std.simd.i32x8.splat(0xffff)) | (odd << std.simd.i32x8.splat(16))) }
+
+// A copy of a place that goes over the edges, with the edges drawn on.
+@overflow(wrap)
+priv fn patched(mut t: [u8], src: [u8], v: View, x: i32, y: i32, w: u64, h: u64) -> u64 {
+    for r in 0..h + 7 {
+        let sy = v.from + std.num.clamp(y - 3 + r.to_i32(), 0, v.h.to_i32() - 1).to_u64() * v.step
+        let left = std.num.clamp(3 - x, 0, (w + 7).to_i32()).to_u64()
+        let right = std.num.clamp(v.w.to_i32() - x + 3, 0, (w + 7).to_i32()).to_u64()
+        let row = r * 96
+        if left > 0 { std.slice.fill(mut t[row..row + left], src[sy]) }
+        if right > left { let n = std.slice.copy_from(mut t[row + left..row + right], src[sy + (x - 3 + left.to_i32()).to_u64()..sy + (x - 3 + right.to_i32()).to_u64()]); if n == 0 { return 0 } }
+        if right < w + 7 { std.slice.fill(mut t[row + right..row + w + 7], src[sy + v.w - 1]) }
+    }
+    3 * 96 + 3
+}
+
+// A guess with 14 bits for each point, in rows of 64. `x` and `y` are whole points, `fx` and `fy` what is left.
+@overflow(wrap)
+priv fn Bench.look(mut b: Bench, side: u64, src: [u8], v: View, x: i32, y: i32, fx: u64, fy: u64, w: u64, h: u64, light: bool) {
+    // Far outside, every point is that of the edge.
+    let (px, py) = (std.num.clamp(x, -80, v.w.to_i32() + 80), std.num.clamp(y, -80, v.h.to_i32() + 80))
+    if px < 3 || py < 3 || px + w.to_i32() + 4 > v.w.to_i32() || py + h.to_i32() + 4 > v.h.to_i32() {
+        let at = patched(mut b.patch, src, v, px, py, w, h)
+        between(mut b.guess[side], mut b.rows, b.patch, at, 96, fx, fy, w, h, light)
+    } else { between(mut b.guess[side], mut b.rows, src, v.from + py.to_u64() * v.step + px.to_u64(), v.step, fx, fy, w, h, light) }
+}
+
+@overflow(wrap)
+priv fn between(mut out: [i16], mut rows: [i16], src: [u8], from: u64, step: u64, fx: u64, fy: u64, w: u64, h: u64, light: bool) {
+    let x: u64 = 0
+    while x < w {
+        if fx == 0 && fy == 0 { for r in 0..h { std.simd.i16x16.store_slice(row16(src, from + r * step + x) << all16(6), mut out, r * 64 + x) } }
+        else if light {
+            if fy == 0 { let c = LIGHT[fx & 3]; for r in 0..h { std.simd.i16x16.store_slice(eight(src, from + r * step + x, 1, c), mut out, r * 64 + x) } }
+            else if fx == 0 { let c = LIGHT[fy & 3]; for r in 0..h { std.simd.i16x16.store_slice(eight(src, from + r * step + x, step, c), mut out, r * 64 + x) } }
+            else {
+                let (c, d) = (LIGHT[fx & 3], LIGHT[fy & 3])
+                for r in 0..h + 7 { std.simd.i16x16.store_slice(eight(src, from + r * step + x - 3 * step, 1, c), mut rows, r * 16) }
+                let (c0, c1, c2, c3) = (both(d[0], d[1]), both(d[2], d[3]), both(d[4], d[5]), both(d[6], d[7]))
+                for r in 0..h {
+                    let at = r * 16
+                    let (e0, o0) = cross(std.simd.i16x16.load_slice(rows, at), std.simd.i16x16.load_slice(rows, at + 16), c0)
+                    let (e1, o1) = cross(std.simd.i16x16.load_slice(rows, at + 32), std.simd.i16x16.load_slice(rows, at + 48), c1)
+                    let (e2, o2) = cross(std.simd.i16x16.load_slice(rows, at + 64), std.simd.i16x16.load_slice(rows, at + 80), c2)
+                    let (e3, o3) = cross(std.simd.i16x16.load_slice(rows, at + 96), std.simd.i16x16.load_slice(rows, at + 112), c3)
+                    std.simd.i16x16.store_slice(joined(e0 + e1 + e2 + e3, o0 + o1 + o2 + o3), mut out, r * 64 + x)
+                }
+            }
+        }
+        else if fy == 0 { let c = TINT[fx & 7]; for r in 0..h { std.simd.i16x16.store_slice(four(src, from + r * step + x, 1, c), mut out, r * 64 + x) } }
+        else if fx == 0 { let c = TINT[fy & 7]; for r in 0..h { std.simd.i16x16.store_slice(four(src, from + r * step + x, step, c), mut out, r * 64 + x) } }
+        else {
+            let (c, d) = (TINT[fx & 7], TINT[fy & 7])
+            for r in 0..h + 3 { std.simd.i16x16.store_slice(four(src, from + r * step + x - step, 1, c), mut rows, r * 16) }
+            let (c0, c1) = (both(d[0], d[1]), both(d[2], d[3]))
+            for r in 0..h {
+                let (e0, o0) = cross(std.simd.i16x16.load_slice(rows, r * 16), std.simd.i16x16.load_slice(rows, r * 16 + 16), c0)
+                let (e1, o1) = cross(std.simd.i16x16.load_slice(rows, r * 16 + 32), std.simd.i16x16.load_slice(rows, r * 16 + 48), c1)
+                std.simd.i16x16.store_slice(joined(e0 + e1, o0 + o1), mut out, r * 64 + x)
+            }
+        }
+        x += 16
+    }
+}
+
+// Writes the first `w` of sixteen points.
+@inline(always) @overflow(wrap)
+priv fn put(v: simd<i16, 16>, mut out: [u8], at: u64, w: u64) {
+    let a = std.simd.i16x16.to_array(std.simd.i16x16.min(std.simd.i16x16.max(v, all16(0)), all16(255)))
+    let b: [u8; 16] = [0; 16]
+    for i in 0u64..16 { b[i] = a[i].to_u8() }
+    if w >= 16 { std.simd.u8x16.store_slice(std.simd.u8x16.from_array(b), mut out, at); return }
+    let k: u64 = 0
+    if w & 8 != 0 { std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(b, 0)); k = 8 }
+    if w & 4 != 0 { std.bytes.store_u32_le_slice(mut out, at + k, std.bytes.load_u32_le(b, k)); k += 4 }
+    if w & 2 != 0 { out[at + k] = b[k & 15]; out[at + k + 1] = b[(k + 1) & 15] }
+}
+
+@overflow(wrap)
+priv fn Bench.pour(b: Bench, one: bool, mut out: [u8], at: u64, step: u64, w: u64, h: u64) {
+    let x: u64 = 0
+    while x < w {
+        for r in 0..h {
+            let a = std.simd.i16x16.load_slice(b.guess[0], r * 64 + x)
+            let v = if one { (a + all16(32)) >> all16(6) } else { std.simd.i16x16.sat_add(std.simd.i16x16.sat_add(a, std.simd.i16x16.load_slice(b.guess[1], r * 64 + x)), all16(64)) >> all16(7) }
+            put(v, mut out, at + r * step + x, w - x)
+        }
+        x += 16
+    }
+}
+
+// The same, each past picture with its own weight.
+@overflow(wrap)
+priv fn Bench.weigh(b: Bench, one: bool, scale: [i32; 2], more: [i32; 2], shift: i32, mut out: [u8], at: u64, step: u64, w: u64, h: u64) {
+    let all = shift + 6
+    // One: a * scale + half, then what is added. Two: both at once.
+    let c = both(scale[0].to_i16(), if one { 0 } else { scale[1].to_i16() })
+    let (round, down) = if one { ((1i32 << (all - 1)) + (more[0] << all), all) } else { ((more[0] + more[1] + 1) << all, all + 1) }
+    let (half, by) = (std.simd.i32x8.splat(round), std.simd.i32x8.splat(down))
+    let x: u64 = 0
+    while x < w {
+        for r in 0..h {
+            let (e, o) = cross(std.simd.i16x16.load_slice(b.guess[0], r * 64 + x), std.simd.i16x16.load_slice(b.guess[1], r * 64 + x), c)
+            put(packed(std.simd.i32x8.clamp((e + half) >> by, 0, 255), std.simd.i32x8.clamp((o + half) >> by, 0, 255)), mut out, at + r * step + x, w - x)
+        }
+        x += 16
+    }
+}
+
+// A piece taken as it is.
+@overflow(wrap)
+priv fn lift_out(src: [u8], from: u64, mut out: [u8], to: u64, step: u64, w: u64, h: u64) {
+    for r in 0..h {
+        let (a, b, x) = (from + r * step, to + r * step, 0u64)
+        while x + 16 <= w { std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(src, a + x), mut out, b + x); x += 16 }
+        while x < w { out[b + x] = src[a + x]; x += 1 }
+    }
+}
+
+/// Makes the pieces of a block, in a band of the picture that begins at the row `top`. `light`, or both colours.
+@overflow(wrap)
+pub fn Bench.move_block(mut b: Bench, p: Plan, t: Trail, past: [Canvas], ctb: u64, light: bool, top: u64, mut out: [u8]) {
+    let span = p.moved[ctb]
+    let h = p.heads[p.head[ctb].to_u64()]
+    let (w, tall) = (p.s.w, p.s.h)
+    for k in span.from..span.to {
+        let piece = p.pieces[k.to_u64()]
+        let m = t.moves[t.field[(piece.y.to_u64() >> 2) * t.wide + (piece.x.to_u64() >> 2)].to_u64() - 1]
+        let one = m.index[0] < 0 || m.index[1] < 0
+        let first: u64 = if m.index[0] < 0 { 1 } else { 0 }
+        let half: u32 = if light { 0 } else { 1 }
+        let (x, y, pw, ph) = (piece.x.to_u64() >> half, piece.y.to_u64() >> half, piece.w.to_u64() >> half, piece.h.to_u64() >> half)
+        for c in 0u64..(if light { 1 } else { 2 }) {
+            let v = View { from: c * (w / 2), w: w >> half, h: tall >> half, step: w }
+            let to = c * (w / 2) + (y - top) * w + x
+            let still = m.mv[first]
+            if one && !h.weighted && (if light { still.x & 3 == 0 && still.y & 3 == 0 } else { still.x & 7 == 0 && still.y & 7 == 0 }) {
+                let down = if light { 2i32 } else { 3 }
+                let (px, py) = (x.to_i32() + (still.x.to_i32() >> down), y.to_i32() + (still.y.to_i32() >> down))
+                let from = past[h.who[first][m.index[first].to_u64()]]
+                if px >= 0 && py >= 0 && px + pw.to_i32() <= v.w.to_i32() && py + ph.to_i32() <= v.h.to_i32() {
+                    let at = v.from + py.to_u64() * w + px.to_u64()
+                    // Two calls: a choice between two planes would copy one.
+                    if light { lift_out(from.light, at, mut out, to, w, pw, ph) } else { lift_out(from.tint, at, mut out, to, w, pw, ph) }
+                    continue
+                }
+            }
+            for l in first..(if one { first + 1 } else { 2 }) {
+                let mv = m.mv[l]
+                let from = past[h.who[l][m.index[l].to_u64()]]
+                let (mx, my) = (mv.x.to_i32(), mv.y.to_i32())
+                if light { b.look(if one { 0 } else { l }, from.light, v, x.to_i32() + (mx >> 2), y.to_i32() + (my >> 2), (mx & 3).to_u64(), (my & 3).to_u64(), pw, ph, true) }
+                else { b.look(if one { 0 } else { l }, from.tint, v, x.to_i32() + (mx >> 3), y.to_i32() + (my >> 3), (mx & 7).to_u64(), (my & 7).to_u64(), pw, ph, false) }
+            }
+            if !h.weighted { b.pour(one, mut out, to, w, pw, ph); continue }
+            let (i, a) = (if light { 0 } else { c + 1 }, h.weights[first][m.index[first].to_u64()])
+            let z = if one { a } else { h.weights[1][m.index[1].to_u64()] }
+            b.weigh(one, [a.scale[i], z.scale[i]], [a.more[i], z.more[i]], h.shift[if light { 0 } else { 1 }], mut out, to, w, pw, ph)
+        }
+    }
+}

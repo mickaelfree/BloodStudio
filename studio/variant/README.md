@@ -45,13 +45,13 @@ Tout ce que la fiche nomme se change : monnaies, zones, objets, filons (`rare`),
 
 ## La réponse
 
-`same` : scripts et modules identiques aux deux jeux. `not_renamed` : les noms du premier jeu qu'un joueur lit encore, chacun avec ses `fichier:ligne`. Ils viennent des fichiers, puis de la place construite : un nom que seule la place montre y est avec l'objet qui le porte. Vide : plus rien de l'ancien jeu ne se lit. Une ligne dont le nom est resté parce que la demande n'en parle pas y est aussi. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `map.walked` faux : le marcheur de la carte ne connaît pas ce genre (gestes, tycoon avec des zones) ; la regarder, rien ne la juge. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
+`same` : scripts et modules identiques aux deux jeux. `not_renamed` : les noms du premier jeu qu'un joueur lit encore, chacun avec ses `fichier:ligne`. Ils viennent des fichiers, puis de la place construite : un nom que seule la place montre y est avec l'objet qui le porte. Vide : plus rien de l'ancien jeu ne se lit. Une ligne dont le nom est resté parce que la demande n'en parle pas y est aussi. `tuned` : réglages du propriétaire gardés. `unstyled` : écrans changés à la main, gardés sans le thème. `left_behind` : fichiers du premier jeu sans place ici. `monde.world` y est quand le premier jeu a une ville ou un monde : la variante a la carte de ses zones. `map.walked` faux : le marcheur de la carte ne connaît pas ce genre (gestes, tycoon avec des zones) ; la regarder, rien ne la juge. `loop.alike` : part des gestes communs aux deux histoires, en pour cent. `map` : la carte relue et parcourue à pied.
 
 ## Prendre une pièce
 
 `studio variant prendre JEU PIECE AUTRE` : `carte`, `lumiere`, `engin`, `tir`, `vue`, un kit de JEU, ou un de ses sons. Les parties d'AUTRE sont rejouées ; si une échoue, AUTRE redevient comme avant, au fichier près.
 
-- `carte` : même genre et même nombre de zones. Les choses d'AUTRE gardent leur forme.
+- `carte` : même genre et même nombre de zones. Les choses d'AUTRE gardent leur forme. Les objets du catalogue (`objets foret`) viennent avec leurs modèles.
 - `tir` change `RecolteSettings` : `studio game` ne remplira plus ce fichier tout seul.
 
 ## Fichiers
