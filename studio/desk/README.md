@@ -126,6 +126,20 @@ Mon jeu, puis Ajouter au jeu ; ou Ctrl K, « ennemi », « boss », « article �
 
 Un nom, où il travaille (serveur, joueur, partagé), ce qu'il fait au départ : quand on touche un objet (celui qui est choisi), quand un joueur arrive, un bouton à l'écran, une boucle qui attend, vide. Il s'ouvre sur la ligne où l'on écrit ; Ctrl Z l'enlève tant que rien n'y est écrit. C'est une opération de `studio change`, la même au terminal et pour une IA : `build/studio change games/Mine script Porte serveur touche objet=Mur`.
 
+### Ce jeu : un jeu reçu
+
+Un `.rbxl` voisin, ou téléchargé, est sur l'accueil : une touche l'ouvre sur cette page. Sinon `build/studio desk Ville.rbxl`, ou Mon jeu, puis Ce jeu. En une seconde elle dit ce qu'il contient, ses scripts risqués, les lignes que Roblox refuse et ce qui pèse sur un téléphone ; la note vient quand le faux joueur a fini. Rien n'est calculé ici : `studio reprise`, `api check`, `poids` et `note` répondent, et ce qu'ils disent d'une même ligne n'est dit qu'une fois.
+
+| Geste | Ce qu'il fait |
+| --- | --- |
+| Voir | la caméra va à l'objet et la liste reste à côté, ou le script s'ouvre à la ligne |
+| Corriger | seulement quand c'est sûr : un nom mal écrit, gardé si `api check` refuse alors moins de lignes ; ce que `studio fix` corrige et rejoue ; trois parties d'essai. Un seul Ctrl Z chacun |
+| Avant / après | le jeu et le fichier tel qu'il est arrivé, même caméra, et les chiffres qui ont changé |
+| Rendre le .rbxl | écrit `Ville-corrige.rbxl` à côté du fichier reçu ; aucun fichier n'est remplacé |
+| Ce que vit un nouveau joueur | la visite de `studio note`, en peu de lignes |
+
+« Un passage reste peut-être fermé » vient du robot, qui prend parfois un mur du décor pour une porte : il passe après ce qui est prouvé.
+
 ### L'historique
 
 Chaque chose par son nom : « Prix de Bonne hache : 600 → 900 », « Souche et 9 de plus déplacés », « Style : Pirate ». Une touche sur une ligne ramène le jeu à ce moment ; les lignes d'après restent au-dessus, plus pâles, et y repartent d'une touche. « Plus loin : encore N » montre la suite. Les noms sont ceux du jeu, accents compris, et un script enregistré dans la fenêtre y est : « Script Porte modifié ».
@@ -438,6 +452,8 @@ Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms p
 
 ## Limites
 
+Un jeu de 20 000 blocs et 301 scripts, sur cette machine : ouvert en 1,3 s sans écran et 2,1 s dans une fenêtre ; un cran de molette 31 ms, une lettre cherchée 160 ms, une flèche 50 ms, un bloc déplacé 0,4 s, annulé 0,6 s.
+
 - Gestes : une vidéo se donne en images, le studio ne lit ni MP4 ni WebM. Un corps penché, couché ou caché en partie est mal reconnu. Une créature n'est ni jugée par le contrôleur, ni jouée par les scripts. L'ennemi est une figure, pas un personnage du jeu.
 
 Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenêtre réelle de 1280 x 800 : 23 ms par mouvement, les six appareils jugés et dessinés compris. Le moteur des écrans en prend 16.
@@ -456,9 +472,9 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 - Une flèche qui vient droit vers l'œil ne se montre pas : tourner la vue la rend.
 - Le sol d'une ligne ou d'un semis est vu d'en haut, depuis le départ : sous un toit ou dans une grotte, des places manquent.
 - La fenêtre attend pendant qu'un style (1 à 3 secondes), une arme mise dans le jeu (5 secondes) ou un trait de niveau (1,5 seconde) s'écrit. Une ambiance est refusée dans un jeu dont la lumière vient d'un script : elle se change dans `AmbianceSettings`.
-- Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
+- Un modèle posé garde sa taille. Dans un jeu reçu de plus de 40 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
-- Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
+- Un jeu montre ses 40 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
 - L'historique lit les 400 derniers événements ; au-delà, `studio undo`.
 - Le cadre juge sur ce qui se voit : un objet caché derrière un mur n'est pas pris. Un bloc plat de trois studs ou plus compte pour du sol.
 - Dans l'historique, une chose sans nom écrit dans les réglages garde le nom court de son fichier, sans accents.
@@ -493,6 +509,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `first_hall.blood` | la bibliothèque en images |
 | `first_todo.blood` | quoi faire maintenant |
 | `ajout.blood`, `ajout_fiche.blood` | un nouveau script ; ce que l'on ajoute à la fiche |
+| `ajout_recu.blood` | « Ce jeu » : quoi faire d'abord dans un jeu reçu, avant et après, le fichier rendu |
 | `ajout_faute.blood`, `ajout_passe.blood` | une faute en jouant ; l'historique nommé |
 | `looks.blood` | lumière, armes, vitrine, niveaux |
 | `carry.blood` | ce que l'on tient avant de le poser, et le presse-papiers des objets |
