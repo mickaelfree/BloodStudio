@@ -48,7 +48,9 @@ They become attributes, read by one script, `code/client/EcransVivants.blood`, w
 | `Line #RRGGBB 2` | outline |
 | `Shade 90 0 #FFF 1 #000` / `Fade 90 0 0 1 1` | gradient of colours / of transparencies, after its angle |
 | `Ink #RRGGBB` / `Write Font 24 "text"` / `Fit 12 24` | text colour / font, size, text / smallest and largest size |
-| `repeat i 0 5 { … [i * 10 + 2] … }` | the same elements several times |
+| `repeat i 0 5 { Frame Row$i { … [2 + i * 10] … } }` | the same elements several times; `$i` or `[i + 1]` right after a name gives each its own |
+| `[(tall + 8) / 2]` | a computed number: `*` and `/` before `+` and `-`, `( )` first. What is not a number is refused, with its line |
+| `ViewportFrame Boat { Ambient #FFFFFF  LightDirection 0 -1 0 }` | the place where a script shows a model; the preview draws only its box |
 
 A piece is drawn once and used many times: `piece Badge Frame (tint #FF0000) { Fill $tint }`, then `Badge New (tint #00FF00) { At 4 4 20 20 }`. `in CHILD { … }` adds to a child of a piece.
 

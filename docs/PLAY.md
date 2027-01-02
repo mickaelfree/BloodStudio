@@ -14,7 +14,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `join NOM X Y Z` | Un joueur arrive. |
 | `at NOM X Y Z` | Où la fenêtre a déplacé son personnage. |
 | `touch NOM ID` / `leave NOM ID` | Contact avec un bloc. |
-| `click NOM ID` | Clic sur un élément d'interface. |
+| `click NOM ID` | Clic sur un élément d'interface. `down` ou `up` après l'ID : une moitié seulement, pour un bouton que l'on tient. |
 | `wheel NOM ID CRANS` | Molette sur une liste. |
 | `mouse NOM X Y [ID]` | Le pointeur bouge : place dans l'image, et bouton d'un écran du monde sous lui. Donne `MouseEnter`, `MouseLeave`, `MouseMoved`, `GetMouseLocation`. Sans place : il a quitté l'image. |
 | `canvas ID L H` | Cet écran du décor est vu à cette taille ; `0 0` : on ne le voit plus. |

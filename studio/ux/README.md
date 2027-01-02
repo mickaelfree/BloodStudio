@@ -130,6 +130,13 @@ Avant → après le parcours par chemins connus, six appareils, 4 cœurs, temps 
 - Un jeu qui a les onze écrans prend deux fois plus de calcul (5 s d'attente au plus) : il en montrait 4 états, il en montre 19 ou 20.
 - Les quatre graves : le nom d’un héros sombre sur son buste (`Sac`, deux styles), et le « ? » des cartes de `Invocation`, que le simulateur lit « Label » (deux jeux, fausse alerte).
 
+## Les commandes du jeu
+
+- `GuiService.TouchControlsEnabled = false` : le joystick et le saut de Roblox ne sont plus là, ni sur l'image, ni dans `pouces.saut` et `pouces.joystick`. C'est lu à chaque écran.
+- `PreferredInput` et `GetLastInputType` suivent l'appareil : `Touch`, `Gamepad` ou `KeyboardAndMouse`. Les boutons qu'un jeu ne montre qu'aux doigts sont donc vus et jugés.
+- Un bouton qui ne répond que tant qu'il est tenu est tenu un dixième de seconde avant d'être dit muet.
+- `Rotation` est dessinée, celle des boîtes qui le portent comprise. Les mesures, elles, prennent la boîte non tournée, comme `AbsoluteSize`.
+
 ## Limites
 
 - Valeurs de départ à confirmer sur de vrais appareils : place du saut et du joystick (scripts de Roblox), texte agrandi de 30 %, 20 points sur télé.
