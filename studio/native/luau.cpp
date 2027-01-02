@@ -31,8 +31,8 @@ struct Limits {
 };
 constexpr Limits small{2 * MiB, 2048, 4096, 48 * MiB, 192 * MiB, 1, 3};
 // Thirty seconds of processor. The other limit only ends a program that waits: a busy
-// computer must not stop a game that runs well.
-constexpr Limits whole{24 * MiB, 65536, 256 * 1024, 640 * MiB, 2048 * MiB, 30, 120};
+// computer must not stop a game that runs well, even twenty times slower.
+constexpr Limits whole{24 * MiB, 65536, 256 * 1024, 640 * MiB, 2048 * MiB, 30, 600};
 Limits most = small;
 char *source, *logText;
 double (*updates)[10];
