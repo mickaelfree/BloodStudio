@@ -22,6 +22,7 @@ studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d
 - Une prise déjà faite est gardée dans `build/films/.prises`. Seules celles qui changent sont refaites. Changer un texte ne refait aucune prise. `--refaire` refait tout, par exemple après l'arrivée de nouvelles images Roblox.
 - **Le film d'une recette** (`--recette`, celui de `studio make`) va du dessin au fichier, sans prise gardée : 24 images par seconde, et seules celles qui se voient sont dessinées. Changer son titre refait donc tout le film. Une seule compression au lieu de deux.
 - La réponse JSON donne le temps de chaque prise (`ms`, `ms_par_image`).
+- **Fumée et étincelles sont là dès la première image d'une prise** : ce qui bouge vit avant elle aussi longtemps que son plus long effet, vingt secondes au plus. Avec `--still`, `effects` dit combien de particules, où, et la longueur des traînées ; `studio replay --at` dit pareil.
 
 ## Un plan
 
@@ -48,7 +49,8 @@ Un réglage par ligne. D'abord le film, puis ses prises. Exemple complet : [`exe
 | `camera suit` | un seul plan : `suit cote face orbite survol haut basse portrait gros large`, ou `fixe X Y Z` |
 | `ralenti oui` | une demi-seconde au tiers de la vitesse, juste avant le premier coup, sinon le premier objet pris, sinon le premier saut |
 | `angle 30`, `distance 1.5` | sans `angle`, le programme choisit le côté d'où l'on voit le mieux |
-| `vise Coin2`, `suivre Leo` | regarder un objet, même créé par un script, ou un autre joueur |
+| `vise Coin2`, `suivre Leo` | regarder un objet, même créé par un script, ou un autre joueur ; `suivre` prend aussi un objet. La caméra recule assez pour le montrer entier |
+| `cadre fixe` | l'image ne bouge pas, assez large pour le sujet à son plus grand : il grandit, ou change de modèle sous le même nom, dans le même cadre |
 | `texte RAMASSE TOUT`, `place bas` | `bas milieu haut`. Peu de mots, en capitales. |
 | `interface oui` | montre l'écran du joueur : boutique, score |
 | `effet glisse` | l'arrivée de la prise : `coupe eclair zoom glisse fondu volet` |
@@ -119,6 +121,10 @@ Mesuré sur quatre cœurs, 1er janvier 2027, l'ancien avec la carte simulée par
 | la même, `--rapide` | 39 ms | 62 ms | 38 ms |
 
 Une prise demande deux fois la partie depuis le début : pour choisir la caméra, puis pour dessiner. Ces jeux avancent ensemble, et les prises au pas du jeu partagent le premier. Le temps qui reste est celui des scripts du jeu. Mesuré sur quatre cœurs :
+
+En mémoire, une seule prise a un monde à la fois. Les parties jouées d'avance ne gardent que leurs lignes (`Warm.said`), et se prêtent un seul sol (`Boxes.trade`) ; celle dont un script creuse a le sien. Huit prises en `--rapide`, mer et terrain de 4 096 studs : 532 Mo au plus fort au lieu de 1 359, mêmes octets, pas plus lent. `film_tests` refuse plus de 380 Mo pour huit prises sur 2 048 studs (240 mesurés, 535 avant).
+
+**Une prise ratée le dit** (`looks.blood`) : `"a_revoir"` dans sa ligne, et dans la réponse de `--still`. Tous les 0,4 s, une carte des objets vus (`render.maps_of`, 96 x 54) cherche la caméra dans un modèle ou tout contre, le sujet jamais visible, le sujet sous un dixième de l'image en largeur comme en hauteur, et plus de deux tiers de ciel vide autour d'un petit sujet. Chaque alerte donne la seconde et une `camera fixe X Y Z` essayée dans le même monde. `survol`, `haut` et la caméra du jeu ont droit à un petit joueur, `logo` à un grand ciel. La carte ne voit ni les particules, ni une image trop sombre.
 
 | | avant | maintenant |
 | --- | --- | --- |
