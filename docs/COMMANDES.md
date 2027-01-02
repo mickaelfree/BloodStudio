@@ -58,6 +58,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio robot JEU` | un faux joueur essaie tout le jeu, puis triche, et dit les défauts | rien |
 | `build/studio robot JEU --preuves JEU/build/preuves` | donne pour chaque défaut la partie la plus courte qui le montre | écrit le dossier donné |
+| `build/studio cause JEU` | dit quelle ligne fait échouer une partie, qui a écrit la valeur fausse, et la correction quand elle est sûre | avec write, change un script, après l'avoir rejoué sur une copie avec toutes les parties ; robot écrit build/preuves |
+| `build/studio cause JEU --robot` | cherche les défauts avec un faux joueur et donne à chacun un nom, pour demander sa cause | avec write, change un script, après l'avoir rejoué sur une copie avec toutes les parties ; robot écrit build/preuves |
 | `build/studio fautes JEU 2 --sans-parties` | plante des fautes dans des copies et dit lesquelles les parties voient | rien |
 | `build/studio test JEU` | lance les règles du jeu et les épreuves de tests/ en Blood natif. D'abord : `une épreuve dans JEU/tests, comme studio new en écrit une` | écrit build/native |
 | `build/studio replay JEU Histoire` | enregistre une partie et en fait une page à revoir | écrit build/replay ; change travaille sur une copie |
