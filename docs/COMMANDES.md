@@ -56,6 +56,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 
 | Commande | Ce qu'elle fait | Ce qu'elle change |
 | --- | --- | --- |
+| `build/studio debut JEU` | joue les cinq premières minutes comme un débutant, et dit ce qui le fait partir | écrit build/debut |
+| `build/studio debut JEU --essaie 1` | essaie sur une copie le changement proposé, et montre avant et après | écrit build/debut |
 | `build/studio robot JEU` | un faux joueur essaie tout le jeu, puis triche, et dit les défauts | rien |
 | `build/studio robot JEU --preuves JEU/build/preuves` | donne pour chaque défaut la partie la plus courte qui le montre | écrit le dossier donné |
 | `build/studio fautes JEU 2 --sans-parties` | plante des fautes dans des copies et dit lesquelles les parties voient | rien |

@@ -46,6 +46,7 @@ Un mot, un nom, puis des réglages dans l'ordre voulu. Les espaces du début, le
 | `marchand` | 0 ou 1 par zone | rien d'autre ; le premier est dans la première zone |
 | `nuit` | 0 ou 1, au bout de la zone au-dessus | `vie` de la base 50 à 1000000, sinon 200 ; `jour` 30 à 3600 secondes, sinon 180 ; `duree` de la nuit 30 à 3600 secondes, sinon 90 |
 | `avec` | 0 ou 1 | d'autres kits : `ameliorations arbre attaques cinematique classement codes collection echange equipes evenements heros menu mouvements musique quetes rebirth` |
+| `debut` | 0 ou 1 | les seuils de `studio debut`, deux par deux : `objectif action recompense achat trou lecture`, de 1 à 300. Le jeu ne change pas |
 
 `zone` sert au simulateur et au combat, `objet` et `rare` au simulateur, `force` à ces deux genres, et tous à un jeu qui mêle deux genres. Un autre mot est refusé, avec le genre où il va.
 
