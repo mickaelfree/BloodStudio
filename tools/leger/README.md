@@ -18,6 +18,8 @@ Blood 0.0.29 ne laisse pas un programme appeler le `main` d'un autre. `construir
 
 Un nouvel outil : une ligne de plus dans `together+=(` de `tools/build-tools.sh`. Son `main` doit commencer par `needs { … }` ou par `provide { … }` ; sinon `construire` le dit, et les programmes se font un par un, comme avant.
 
+Le fichier commun n'a ni épreuves ni paquets de `test_deps`. `blood check` laisse pourtant une épreuve de `main.blood` se servir de `proof`. `construire` cherche donc d'abord ces usages hors des fichiers `*_tests.blood`, les dit avec leur fichier et leur ligne, et s'arrête ; `blood test` ici fait le même contrôle. Il lit le texte, pas les types : dans un fichier où une variable porte aussi le nom du paquet, il ne dit rien.
+
 Restent à part :
 
 - `studio`, la porte : tout le monde l'attend, et il demande plus au compilateur ;
