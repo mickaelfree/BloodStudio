@@ -207,6 +207,10 @@ Plus, puis Comparer : ce jeu à gauche, une copie ou un autre jeu à droite, ave
 
 Chaque texte de `models/`, `images/`, `videos/` et `films/` se dessine, se regarde et s'ouvre ici.
 
+Dans l’aperçu d’une image `.photo`, **Fixer A** garde le rendu en mémoire. Ferme l’aperçu, modifie le texte et refais l’image, ou ouvre une autre image du même jeu. **Voir A** et **Voir B** alternent entre la référence et le rendu courant. Seul B donne accès à son texte. **Remplacer A** garde B comme nouvelle référence. **Retirer A** oublie la référence. Ces gestes ne modifient aucun fichier.
+
+La référence occupe au plus 1 920 × 1 080 pixels RGBA, soit environ 7,9 Mio de données de pixels. Elle disparaît à la fermeture de l’application. Les commandes de comparaison apparaissent dès que la boîte a 520 unités de largeur à l’échelle choisie.
+
 Pour faire un modèle à la main : Plus, Sculpter un modèle (ou Ctrl K). Les gestes : `studio/model/README.md`.
 ### Gestes des personnages
 
@@ -248,6 +252,8 @@ Chaque bouton lance la commande que l'on écrirait : `studio compte`, `versions`
 ### Compte et avatar
 
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.
+
+L’aperçu montre un seul accessoire par emplacement. Le script du PNJ R15 charge la tenue publique au démarrage et conserve les accessoires superposés des emplacements intacts. Essayer un accessoire remplace tout son emplacement. Appuyer sur un accessoire porté enlève tout cet emplacement. Si le profil est indisponible au démarrage, le script applique les choix explicites à la tenue de départ. Le bouton **Tout enlever** revient à la tenue de départ sans profil. Une réponse invalide laisse la tenue en place.
 
 ### Les scripts
 
@@ -364,7 +370,7 @@ Geste par geste, les commandes qui marchent dans `studio/native` (celles qui y s
 | Agents : connexion et missions à copier | oui | `a model and a film…` |
 | Agents : comparer deux copies côte à côte | oui | `two versions are looked at side by side…` |
 | Attaches, cordes et pivot d'un modèle montrés ; aller au bout, au bloc principal, au parent | oui | `a rope shows its two ends…` |
-| Sculta, Blood Photo, film | oui, par leur texte : écrire, dessiner, poser. Les curseurs de Blood Photo, son A/B et son import de PNG partent avec l'ancienne ; `bloodstudio-paint` fait ces réglages en ligne de commande | `a model and a film…` |
+| Sculta, Blood Photo, film | oui, par leur texte : écrire, dessiner, poser. La fenêtre compare deux rendus photo. Les curseurs et l’import de PNG restent dans l’ancienne fenêtre. `bloodstudio-paint` règle aussi le cadrage par calque en ligne de commande | `a model and a film…` |
 | Ouvrir le studio par son icône, sans dire de jeu | oui | `a place of Roblox is opened…` |
 
 Essai par essai : `tests/studio_*.sh` et le test qui demande la même chose ici.

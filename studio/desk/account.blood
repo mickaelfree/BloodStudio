@@ -10,7 +10,7 @@ priv const DOOR: u16 = 53682
 priv const RETURN_TO: str = "http://localhost:53682/oauth/callback"
 priv const SECOND: u64 = 1_000_000_000
 // Exact in Luau.
-priv const MOST_ID: u64 = 9007199254740991
+const MOST_ID: u64 = 9007199254740991
 
 pub struct NoAnswer { pub why: str }
 
@@ -26,7 +26,7 @@ fn public_id(text: str) -> Option<u64> {
     if n <= MOST_ID { .Some(n) } else { .None }
 }
 // A name that can be shown: letters to see, and no sign that commands a screen.
-priv fn clean(text: str, most: u64) -> bool {
+fn account_name(text: str, most: u64) -> bool {
     if text.is_empty() || text.len() > most { return false }
     let seen = false
     for c in text.chars() { let code: u32 = c; if code < 32 || code == 127 || code >= 128 && code < 160 || code == 0x2028 || code == 0x2029 || code >= 0x202a && code <= 0x202e || code >= 0x2066 && code <= 0x2069 { return false }; if code != 32 { seen = true } }
@@ -65,6 +65,22 @@ priv fn base_of(host: str) -> str needs { std.sys.Env } fails { NoAnswer } {
     url.clone()
 }
 
+// A single JSON media type, with or without parameters. A prefix such as
+// application/jsonp must not turn a different response into a success.
+priv fn json_head(head: str) -> bool {
+    let lines = std.text.lower(head).split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() < 2 || !(first[0] is "http/1.0" | "http/1.1" | "http/2") || first[1] != "200" { return false }
+    let found = false
+    for line in lines {
+        if line.starts_with("content-type:") {
+            if found || line[13..line.len()].clone().split(";")[0].trim() != "application/json" { return false }
+            found = true
+        }
+    }
+    found
+}
+
 // One request, and its JSON when the answer is a good one. Nothing that the
 // other side writes is repeated.
 priv fn ask(method: str, url: str, content: str, auth: str, body: str) -> std.json.Value needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
@@ -80,9 +96,7 @@ priv fn ask(method: str, url: str, content: str, auth: str, body: str) -> std.js
     if raw.status != (.Code { code: 0 }) { fail nothing }
     let text = "${raw.stdout}"
     let end = text.find("\r\n\r\n") ?? fail nothing
-    let head = std.text.lower(text[0..end])
-    let first = head.split("\r\n")[0].split(" ")
-    if first.len() < 2 || first[1] != "200" || !head.contains("\r\ncontent-type: application/json") { fail nothing }
+    if !json_head(text[0..end]) { fail nothing }
     let value = std.json.Value.parse(text[end + 4..text.len()].trim()) catch { _ => fail nothing }
     if value is .Object { .. } {} else { fail nothing }
     if value.get_view("error").is_some() || value.get_view("errors").is_some() { fail nothing }
@@ -96,38 +110,101 @@ fn slot_of(kind: u64) -> Option<u64> { if kind == 8 { .Some(0) } else if kind >=
 
 priv fn number_in(v: std.json.Value, name: str) -> u64 { if v.get_view(name) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
 
-priv fn thing(v: std.json.Value, kind: u64) -> str {
-    let (id, name) = (number_in(v, "id"), word_of(v, "name"))
-    if id == 0 || id > MOST_ID || !clean(name, 255) { return "" }
-    let .Some(slot) = slot_of(kind) else { return "" }
-    "{\"id\":$id,\"name\":${std.json.encode(name)},\"slot\":$slot}"
+// Empty arrays are valid. len() alone cannot distinguish [] from {} or null.
+fn account_array(v: std.json.Value) -> bool {
+    if v is .Object { .. } { return false }
+    if v.len() > 0 { return v.at_view(0).is_some() }
+    !v.is_null() && v.as_bool().is_none() && v.as_str().is_none() && v.as_f64().is_none()
 }
 
-priv fn avatar(id: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
-    if public_id(id).is_none() { fail NoAnswer { why: "Le numéro d'un compte n'a que des chiffres." } }
-    let v = ask("GET", "${base_of("avatar.roblox.com")?}/v4/avatar/users/$id?selectionTypes=AvatarModel", "", "", "")?
-    let .Some(model) = v.get_view("avatarModel") else { fail NoAnswer { why: "Cet avatar ne se lit pas." } }
+// Even a discarded row or a nested object may carry an error. Bound the walk
+// independently of the size limit on the HTTP response.
+priv fn without_errors(v: std.json.Value, depth: u64) -> bool {
+    if depth > 32 { return false }
+    if v is .Object { keys, values } {
+        for n in 0..keys.len() {
+            if keys[n] is "error" | "errors" { return false }
+            if !without_errors(values[n], depth + 1) { return false }
+        }
+    } else if v.at_view(0).is_some() {
+        for n in 0..v.len() {
+            let item = v.at_view(n) ?? return false
+            if !without_errors(item, depth + 1) { return false }
+        }
+    }
+    true
+}
+
+// Keep the first occurrence of an asset. Different assets in the same slot
+// are valid. Two names or kinds for one asset cannot both be right.
+priv fn accessories(all: std.json.Value, catalogue: bool) -> Option<str> {
+    let limit = if catalogue { 10u64 } else { 128u64 }
+    if !account_array(all) || all.len() > limit { return .None }
+    let things = Vec.new<str>()
+    let seen = Map.new<u64, str>()
+    for n in 0..all.len() {
+        let one = all.at_view(n) ?? return .None
+        if catalogue {
+            let item = word_of(one, "itemType")
+            if item == "Bundle" { continue }
+            if item != "Asset" { return .None }
+        }
+        let kind = if catalogue { number_in(one, "assetType") } else {
+            let k = one.get_view("assetType") ?? return .None
+            number_in(k, "id")
+        }
+        if kind == 0 || kind > MOST_ID { return .None }
+        let (id, name) = (number_in(one, "id"), word_of(one, "name"))
+        if id == 0 || id > MOST_ID || !account_name(name, 255) { return .None }
+        let description = "$kind:$name"
+        if seen.lookup(id) is .Some(before) {
+            if before != description { return .None }
+            continue
+        }
+        seen.insert(id, description)
+        let slot = slot_of(kind) ?? continue
+        things.push("{\"id\":$id,\"name\":${std.json.encode(name)},\"slot\":$slot}")
+    }
+    .Some(std.text.join(things, ","))
+}
+
+priv fn avatar_answer(v: std.json.Value, id: str) -> str fails { NoAnswer } {
+    let bad = NoAnswer { why: "Cet avatar ne se lit pas." }
+    if !without_errors(v, 0) { fail bad }
+    let model = v.get_view("avatarModel") ?? fail bad
+    let assets = model.get_view("assets") ?? fail bad
+    let things = accessories(assets, false) ?? fail bad
     let colors = Vec.new<str>()
     if model.get_view("bodyColors") is .Some(all) {
         for name in ["headColor", "torsoColor", "leftArmColor", "rightArmColor", "leftLegColor", "rightLegColor"] {
             let w = word_of(all, name)
             let text = if w.starts_with("#") { w } else { "#$w" }
-            if color_of(text).is_some() { colors.push("\"$text\"") }
+            if color_of(text).is_none() { fail bad }
+            colors.push(std.json.encode(text))
         }
     }
-    if colors.len() != 6 { colors = [] }
-    let things = Vec.new<str>()
-    if model.get_view("assets") is .Some(all) { for n in 0..std.num.min(all.len(), 128) { if all.at_view(n) is .Some(one) { if one.get_view("assetType") is .Some(k) { let t = thing(one, number_in(k, "id")); if !t.is_empty() { things.push(t) } } } } }
-    if colors.is_empty() && things.is_empty() { fail NoAnswer { why: "Cet avatar ne se lit pas." } }
-    "{\"ok\":true,\"what\":\"avatar\",\"user\":$id,\"colors\":[${std.text.join(colors, ",")}],\"items\":[${std.text.join(things, ",")}]}\n"
+    if colors.is_empty() && things.is_empty() { fail bad }
+    "{\"ok\":true,\"what\":\"avatar\",\"user\":$id,\"colors\":[${std.text.join(colors, ",")}],\"items\":[$things]}\n"
+}
+
+priv fn avatar(id: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
+    if public_id(id).is_none() { fail NoAnswer { why: "Le numéro d'un compte n'a que des chiffres." } }
+    let v = ask("GET", "${base_of("avatar.roblox.com")?}/v4/avatar/users/$id?selectionTypes=AvatarModel", "", "", "")?
+    avatar_answer(v, id)?
+}
+
+priv fn clothes_answer(v: std.json.Value) -> str fails { NoAnswer } {
+    let bad = NoAnswer { why: "Le catalogue ne se lit pas." }
+    if !without_errors(v, 0) { fail bad }
+    let all = v.get_view("data") ?? fail bad
+    let things = accessories(all, true) ?? fail bad
+    "{\"ok\":true,\"what\":\"clothes\",\"items\":[$things]}\n"
 }
 
 priv fn clothes(words: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoAnswer } {
-    if !clean(words, 256) { fail NoAnswer { why: "Écris un mot à chercher." } }
+    if !account_name(words, 256) { fail NoAnswer { why: "Écris un mot à chercher." } }
     let v = ask("GET", "${base_of("catalog.roblox.com")?}/v1/search/items/details?Category=11&Keyword=${escaped(words)}&Limit=10", "", "", "")?
-    let things = Vec.new<str>()
-    if v.get_view("data") is .Some(all) { for n in 0..std.num.min(all.len(), 10) { if all.at_view(n) is .Some(one) { if word_of(one, "itemType") == "Asset" { let t = thing(one, number_in(one, "assetType")); if !t.is_empty() { things.push(t) } } } } }
-    "{\"ok\":true,\"what\":\"clothes\",\"items\":[${std.text.join(things, ",")}]}\n"
+    clothes_answer(v)?
 }
 
 // ------------------------------------------------------------------ who
@@ -235,7 +312,7 @@ priv fn sign_in(client: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys
     let who = ask("GET", "$base/oauth/v1/userinfo", "", "Bearer $token", "")?
     let (id, name) = (word_of(who, "sub"), word_of(who, "preferred_username"))
     let shown = if word_of(who, "name").is_empty() { word_of(who, "nickname") } else { word_of(who, "name") }
-    if public_id(id).is_none() || !clean(name, 256) || !clean(shown, 256) { fail NoAnswer { why: "Roblox n'a pas rendu de profil : recommence." } }
+    if public_id(id).is_none() || !account_name(name, 256) || !account_name(shown, 256) { fail NoAnswer { why: "Roblox n'a pas rendu de profil : recommence." } }
     "{\"ok\":true,\"what\":\"account\",\"id\":\"$id\",\"name\":${std.json.encode(name)},\"shown\":${std.json.encode(shown)}}\n"
 }
 
@@ -257,5 +334,74 @@ test "only the exact answer of the browser is taken, once, with our own word" {
     // RFC 7636, appendix B.
     assert digest_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     assert escaped("é a&b") == "%C3%A9%20a%26b" && public_id("9007199254740992").is_none() && public_id("012").is_none() && public_id("156") == .Some(156)
-    assert clean("Ana 😀", 255) && !clean(" ", 255) && !clean("a\u{202e}b", 255) && !clean("a\nb", 255)
+    assert account_name("Ana 😀", 255) && !account_name(" ", 255) && !account_name("a\u{202e}b", 255) && !account_name("a\nb", 255)
+}
+
+test "the answer has one JSON media type and a successful status" {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json"
+    assert json_head(head) && json_head("$head; charset=UTF-8")
+    assert json_head("HTTP/2 200\r\nCONTENT-TYPE:\tApplication/JSON")
+    for bad in ["HTTP/1.1 200 OK", head.replace("200", "403"), head.replace("json", "jsonp"), head.replace("json", "json+xml"), head.replace("Content-Type", "X-Content-Type"), "$head\r\nContent-Type: text/html"] {
+        assert !json_head(bad)
+    }
+}
+
+test "the catalogue distinguishes empty arrays from faults and keeps distinct hats in order" {
+    let hat = "{\"itemType\":\"Asset\",\"assetType\":8,\"id\":7,\"name\":\"A\"}"
+    let next = "{\"itemType\":\"Asset\",\"assetType\":8,\"id\":9,\"name\":\"B\"}"
+    let shirt = "{\"itemType\":\"Asset\",\"assetType\":11,\"id\":12,\"name\":\"C\"}"
+    let bundle = "{\"itemType\":\"Bundle\",\"id\":7,\"name\":\"Lot\"}"
+    let empty = "{\"ok\":true,\"what\":\"clothes\",\"items\":[]}\n"
+    assert clothes_answer(std.json.Value.parse("{\"data\":[]}")?)? == empty
+    assert clothes_answer(std.json.Value.parse("{\"data\":[$shirt,$bundle]}")?)? == empty
+    let good = std.json.Value.parse("{\"data\":[$hat,$bundle,$hat,$next,$shirt]}")?
+    assert clothes_answer(good)? == "{\"ok\":true,\"what\":\"clothes\",\"items\":[{\"id\":7,\"name\":\"A\",\"slot\":0},{\"id\":9,\"name\":\"B\",\"slot\":0}]}\n"
+    for bad in ["{}", "{\"data\":[],\"more\":[{\"errors\":[]}]}", "{\"data\":[$hat,{\"itemType\":\"Bundle\",\"error\":null}]}"] {
+        let v = std.json.Value.parse(bad)?
+        let result = try clothes_answer(v)
+        assert result.is_err()
+    }
+    for bad in ["null", "true", "0", "1.5", "\"\"", "{}", "{\"0\":$hat}", "[null]", "[$hat,{}]"] {
+        let v = std.json.Value.parse("{\"data\":$bad}")?
+        let result = try clothes_answer(v)
+        assert result.is_err()
+    }
+    for bad in [hat.replace("7", "0"), hat.replace("7", "9007199254740992"), hat.replace("7", "\"7\""), hat.replace("8", "41"), hat.replace("8", "null"), hat.replace("\"A\"", "\"B\""), hat.replace("\"A\"", "\"\\n\"")] {
+        let v = std.json.Value.parse("{\"data\":[$hat,$bad]}")?
+        let result = try clothes_answer(v)
+        assert result.is_err()
+    }
+}
+
+test "an avatar may omit colours but a broken palette or asset invalidates the whole answer" {
+    let hat = "{\"id\":7,\"name\":\"Toque\",\"assetType\":{\"id\":8}}"
+    let palette = "{\"headColor\":\"#abcdef\",\"torsoColor\":\"112233\",\"leftArmColor\":\"010101\",\"rightArmColor\":\"020202\",\"leftLegColor\":\"030303\",\"rightLegColor\":\"040404\"}"
+    let plain = std.json.Value.parse("{\"avatarModel\":{\"assets\":[$hat,$hat]}}")?
+    assert avatar_answer(plain, "156")? == "{\"ok\":true,\"what\":\"avatar\",\"user\":156,\"colors\":[],\"items\":[{\"id\":7,\"name\":\"Toque\",\"slot\":0}]}\n"
+    let tinted = std.json.Value.parse("{\"avatarModel\":{\"assets\":[],\"bodyColors\":$palette}}")?
+    assert avatar_answer(tinted, "156")? == "{\"ok\":true,\"what\":\"avatar\",\"user\":156,\"colors\":[\"#abcdef\",\"#112233\",\"#010101\",\"#020202\",\"#030303\",\"#040404\"],\"items\":[]}\n"
+    for bad in ["{}", "{\"assets\":[]}", "{\"bodyColors\":$palette,\"assets\":{}}", "{\"assets\":[$hat,null]}", "{\"assets\":[$hat],\"error\":{}}", "{\"assets\":[$hat],\"bodyColors\":{}}", "{\"assets\":[$hat,{\"id\":9,\"name\":\"A\",\"assetType\":{\"id\":8,\"errors\":[]}}]}"] {
+        let v = std.json.Value.parse("{\"avatarModel\":$bad}")?
+        let result = try avatar_answer(v, "156")
+        assert result.is_err()
+    }
+    for bad in ["", "fff", "#0000000", "00%122", "ZZ1122"] {
+        let colors = palette.replace("112233", bad)
+        let v = std.json.Value.parse("{\"avatarModel\":{\"assets\":[$hat],\"bodyColors\":$colors}}")?
+        let result = try avatar_answer(v, "156")
+        assert result.is_err()
+    }
+}
+
+test "the raw row limits apply before filtering or removing duplicates" {
+    let rows = Vec.new<str>()
+    for n in 0u64..10 { rows.push("{\"itemType\":\"Bundle\",\"id\":${n + 1},\"name\":\"Lot\"}") }
+    let full = std.text.join(rows, ",")
+    assert accessories(std.json.Value.parse("[$full]")?, true).is_some()
+    assert accessories(std.json.Value.parse("[$full,${rows[0]}]")?, true).is_none()
+    let hats = Vec.new<str>()
+    for n in 0u64..128 { hats.push("{\"id\":${n + 1},\"name\":\"A\",\"assetType\":{\"id\":8}}") }
+    let all = std.text.join(hats, ",")
+    assert accessories(std.json.Value.parse("[$all]")?, false).is_some()
+    assert accessories(std.json.Value.parse("[$all,${hats[0]}]")?, false).is_none()
 }
