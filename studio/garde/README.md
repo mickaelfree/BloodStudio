@@ -29,6 +29,7 @@ Jamais de publication : la page donne seulement la commande, pour une personne.
 ## Ici : le crochet
 
 - `.git/hooks/pre-push` joue la version envoyée, pas le dossier où l'on travaille : `check`, `play`, et ce qui change. Sans la note ni le coût, trop longs pour un envoi.
+- Une étiquette (`git tag`) est vérifiée comme la version où elle mène.
 - Une faute retient l'envoi. `git push --no-verify` envoie quand même ; effacer le fichier l'enlève.
 - Les réponses des parties restent dans `.git/studio-garde` : seul ce qui a changé est rejoué ([`veille`](../project/veille/README.md)).
 - Un dépôt de plusieurs jeux a un crochet et une ligne par jeu. Un crochet écrit par quelqu'un d'autre n'est jamais remplacé, ni `core.hooksPath` changé : la ligne à ajouter est donnée.
