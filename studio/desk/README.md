@@ -455,6 +455,33 @@ La lumière autour se refait quand le joueur s'arrête depuis une demi-seconde :
 
 Au-delà de 30 ms, l'image se dessine avec moins de points, puis redevient fine quand elle le peut ; en pause elle est entière. Le pas des scripts tourne dans un autre programme, en même temps. Pour refaire la mesure : `xvfb-run -s "-screen 0 1400x900x24" build/bloodstudio-desk JEU --taille 1280x720 --main GESTES.txt --temps temps.txt`.
 
+### Mémoire
+
+La vraie fenêtre de 1280 x 800, sans carte graphique, 4 cœurs, en mégaoctets. « Au repos » : une seconde et demie après le dernier geste.
+
+| Jeu | Ouverte, au repos | En jeu | Après la partie | Le plus haut |
+| --- | --- | --- | --- | --- |
+| 943 objets, avant | 277 | 552 | 555 | 585 |
+| 943 objets | 70 | 140 à 180 | 81 à 90 | 268 |
+| 20 000 objets, avant | 328 | 655 | 657 | 655 |
+| 20 000 objets | 112 | 199 | 111 | 291 |
+
+`bloodstudio-vm`, qui joue les scripts, s'y ajoute : 38, et 108 sur 20 000 objets. Cinq parties de suite ne laissent rien.
+
+Ce que le programme tient vraiment, par cause, ouverte puis en jeu :
+
+| Cause | 943 objets, avant | Maintenant | 20 000, avant | Maintenant |
+| --- | --- | --- | --- | --- |
+| Ombres du soleil | 189, 378 | 20, 20 | 189, 378 | 40, 40 |
+| Tampons d'image et de profondeur | 34, 43 | 4, 9 | 34, 43 | 4, 9 |
+| Lumière en cubes | 29, 59 | 29, 59 | 29, 59 | 29, 59 |
+| Monde, modèles, historique | 1, 1 | 1, 1 | 14, 14 | 14, 14 |
+| Copie du monde pour la partie | 0, 1 | 0, 1 | 0, 17 | 0, 17 |
+| Maillages et listes | 0, 1 | 0, 1 | 3, 8 | 3, 5 |
+| Points de la fenêtre | 0, 11 | 0, 11 | 0, 8 | 0, 11 |
+
+Le reste est libre et gardé pour l'image suivante ; `memory.blood` le rend au repos et au lancement d'une partie. Une page fermée rend sa scène. Le plus gros poste est maintenant la lumière en cubes. L'épreuve « the window is light » tient 150 au repos et 300 au plus haut.
+
 Page Gestes, même machine, fenêtre de 1280 x 800, l'épée du studio : 15 ms par image en tirant une main (18 au pire), commande et dessin compris ; 7 ms pour écrire à la fin. La remarque du contrôleur vient 0,2 s après, le jeu joué 0,4 s. `blood test desk -k "a pull is seen" --release --show-output` refait la mesure.
 
 ## Limites

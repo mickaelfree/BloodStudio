@@ -263,6 +263,8 @@ Le sol avec ses images coûte plus que sa couleur moyenne : la scène du terrain
 
 Les temps du film comptent les matières neuves et la vidéo. Le dessin en C par Mesa était 24 % plus rapide que l'ancien en normal et 27 % en rapide : ce temps est regagné en normal, à moitié en rapide. `--lto full` a été essayé : plus lent.
 
+Mémoire : une bande d'image n'en prend qu'au moment d'être dessinée. Les ombres du soleil demandent quatre nombres pour six millions de points, et quatre carrés de 16 x 16 sur cinq n'en montrent qu'un : `soft_fold.blood` n'en garde qu'un, sans rien arrondir. `Stage.rest` rend ce que chaque image refait, `Stage.close` rend tout.
+
 ## Ce qui manque
 
 - Processeur : les bords des images très inclinées sont lus par le calcul exact, pas par groupes de quatre points comme une carte ; c'est sans doute l'essentiel de l'écart sur les matières (pas prouvé). Pas d'instructions vectorielles écrites à la main.
