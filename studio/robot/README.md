@@ -28,7 +28,7 @@ Aucune partie à écrire. Code 0 : le robot a joué, même s'il a trouvé des d�
 11. Le même joueur va et vient : arriver, mourir une fois, partir. Après chaque départ, le robot compte les objets que les scripts ont faits et les fonctions encore branchées. Puis la sauvegarde tombe en panne : au retour du joueur, jusqu'après son départ, et au milieu de sa visite.
 12. Si quelque chose grandissait pendant la première visite, un joueur reste là sans rien faire, de 12 à 30 minutes de jeu.
 
-Les visites 7 à 12 jouent en même temps, chacune dans sa partie. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
+Les visites 7 à 12 jouent en même temps, chacune dans sa partie, dès que le premier joueur a essayé tout ce qui se vend ; il finit la sienne pendant ce temps. Une accusation doit arriver **deux fois** : ses actions sont rejouées dans une partie neuve, et ce qui n'y revient pas descend à « à regarder », avec la raison.
 
 `secondes` compte le temps **du jeu** de la visite d'un seul joueur, pas celui de l'ordinateur : le même jeu donne les mêmes octets. Une attente est coupée en pas d'une seconde : le simulateur arrête un jeu qui calcule plus de trois secondes dans un pas. Combien cela dure : « Le temps », plus bas.
 
@@ -52,7 +52,7 @@ Le temps part dans les scripts du jeu, rejoués à chaque image. Quatre règles,
 - **Les boucles se reposent** (`EASIER` dans `probe.blood`). Une partie ouverte joue 60 tours par seconde sans fin, pour la fenêtre qui la montre. Ici personne ne regarde : 10 tours après dix secondes, comme `studio play`, 5 pour ce qui dessine, et 20 images par seconde.
 - **Ce qui bouge tout seul est dit une fois.** Après douze pas où personne n'a rien demandé, un nuage ou une lampe n'est plus la réponse à rien.
 - **Un grand jeu a moins de temps pour recommencer** (`share_of`), selon la taille de son programme. Il est vu partout, et refait moins. Une accusation qui demande de tout rejouer descend à « à regarder » avec les mots « vu une seule fois ». L'erreur d'un script reste une erreur.
-- **Les accusations du premier joueur se vérifient pendant les autres visites.**
+- **Rien n'attend pour rien.** Chaque visite rejoue ses propres accusations dès qu'elle finit, et les promesses s'essaient en même temps. Sur une même machine : `DuelDesDocks` de 30 à 23 s, `ArenaQuest` de 21 à 14, `RoyaumeMine` de 14 à 10, avec les mêmes rapports sur 184 jeux. Le reste est du calcul : 50 secondes de processeur pour `DuelDesDocks`, dont 20 qui se suivent forcément (la visite honnête, puis le client qui ment).
 
 Un jeu qui calcule plus de trois secondes **de processeur** dans un pas est arrêté, et doit s'arrêter une deuxième fois sur les mêmes actions avant d'être accusé. Si l'ordinateur ne répond plus pendant dix minutes, le rapport dit « l'ordinateur était trop occupé », sous `simulateur`, et jamais `jeu-arrete`.
 
@@ -142,6 +142,8 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | --- | --- | --- |
 | `erreur-script` | grave | un script s'arrête pendant une partie honnête |
 | `jeu-arrete` | grave | le serveur ne répond plus |
+| `objectif-fige` | moyen | un objectif reste à 0 / 3 alors que le joueur fait ce que sa ligne demande ; grave s'il recule sous zéro |
+| `avertissement` | moyen | un script refuse un réglage et le dit avec `warn` : une boutique ou une liste reste vide ; « à regarder » si ses mots ne parlent pas d'un refus |
 | `achat-vide` | grave | payé, et rien de reçu ; en monnaie, payé deux fois pour être sûr |
 | `achat-gratuit` | grave | un prix que l'on obtient sans l'avoir |
 | `achat-perdu` | grave | acheté, et perdu au retour |
@@ -241,6 +243,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
 | `home.blood` | le parcours honnête : vendre, partir, revenir ; rien de perdu, rien en double |
 | `friends.blood` | les deux amis |
+| `goals.blood` | les objectifs qui n'avancent pas, et ce que les scripts disent dans la console |
 | `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
 | `report.blood` | texte et JSON |
 
