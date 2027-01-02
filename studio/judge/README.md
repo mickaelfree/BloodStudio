@@ -28,7 +28,7 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | Est-ce beau, ou vide et répété ? | objets debout et visibles, aspects différents, part du sol sans rien |
 | Est-ce que ça se sent ? | part des actions qui font un son, et qui montrent autre chose qu'un texte |
 
-**Une seule mesure.** Tant que le jeu, les programmes et les kits sont les mêmes, `note`, `next` et `pret` redonnent leur dernière réponse, gardée dans `build/garde` du jeu (`studio/tenu`). Une mesure coupée par le temps n'est pas gardée.
+**Une seule mesure.** Tant que le jeu, les programmes et les kits sont les mêmes, `note`, `next` et `pret` redonnent leur dernière réponse, gardée dans `.studio/`, à côté de son journal (`studio/tenu`) ; un jeu sans journal est remesuré. Une mesure coupée par le temps n'est pas gardée.
 
 **La visite.** Un nouveau joueur arrive, ne bouge pas pendant dix secondes, va vers ce qui est proche, touche, clique ou frappe pendant 75 secondes, part et revient. Ce qui bouge tout seul n'est la réponse de rien. Son nom est tiré des textes du jeu : un script ne peut pas le prévoir, et le même jeu donne le même nom. `studio note JEU --visite` raconte la visite, ligne par ligne : c'est la preuve des sujets début, rythme, retour et sons.
 

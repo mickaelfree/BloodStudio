@@ -6,7 +6,7 @@ build/studio pret risque JEU                « publier sans risque » : chaque d
 build/studio pret niveaux JEU [DOSSIER]     ce que dessinent un bon ordinateur et un vieux téléphone ; DOSSIER reçoit les deux images
 ```
 
-`--json` donne la même réponse pour un programme. Rien n'est écrit dans le jeu, sauf sa dernière mesure dans `build/garde` ; rien n'est envoyé à Roblox. Code de sortie : 0 rien à faire ici, 2 il reste quelque chose. Même jeu, même réponse.
+`--json` donne la même réponse pour un programme. Rien n'est écrit dans le jeu, sauf sa dernière mesure, à côté de son journal dans `.studio/` ; rien n'est envoyé à Roblox. Code de sortie : 0 rien à faire ici, 2 il reste quelque chose. Même jeu, même réponse.
 
 ## Les étapes
 

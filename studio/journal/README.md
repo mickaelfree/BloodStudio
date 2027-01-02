@@ -82,6 +82,7 @@ L'idée vient de SQLite et de Git : écrire ce qu'on va faire avant de le faire,
 | `dates` | dates et tailles vues, pour ne pas tout relire |
 | `open.json` | seulement pendant une commande |
 | `notes-…` | seulement pendant une commande : ce que ses programmes écrivent |
+| `tenu-…` | la dernière réponse de `note`, `next` et `pret`, tant que rien ne change (`studio/tenu`) |
 | `tour`, `state` | les deux verrous ; toujours dans cet ordre |
 
 ## Limites
