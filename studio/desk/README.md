@@ -442,9 +442,9 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 - Une flèche qui vient droit vers l'œil ne se montre pas : tourner la vue la rend.
 - Le sol d'une ligne ou d'un semis est vu d'en haut, depuis le départ : sous un toit ou dans une grotte, des places manquent.
 - La fenêtre attend pendant qu'un style (1 à 3 secondes), une arme mise dans le jeu (5 secondes) ou un trait de niveau (1,5 seconde) s'écrit. Une ambiance est refusée dans un jeu dont la lumière vient d'un script : elle se change dans `AmbianceSettings`.
-- Un modèle posé garde sa taille. Dans un jeu reçu de plus de 4 000 objets, un modèle entier ne se tourne pas.
+- Un modèle posé garde sa taille. Dans un jeu reçu de plus de 100 000 objets, un modèle entier ne se tourne pas.
 - Plusieurs objets copiés ne se collent que dans leur jeu. Dans un jeu écrit ici, un objet qui change de carte y est écrit de nouveau : il reçoit une autre identité.
-- Un jeu reçu montre ses 4 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas.
+- Un jeu reçu montre ses 100 000 premiers objets ; au-delà, un objet se voit mais ne se choisit pas, et la fenêtre le dit à l'ouverture. À 20 000 objets, ouvrir prend une seconde et retirer un objet une seconde ; à 100 000, six à neuf.
 - L'historique est une liste à lire : on revient en arrière pas à pas.
 
 ## Preuves
