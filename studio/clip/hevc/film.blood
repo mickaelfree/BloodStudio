@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// From the units of an H.265 film to its pictures, in the order they are
+// shown: which ones are kept, looked at, ready. Rec. ITU-T H.265, clause 8.3.
+namespace hevc
+
+/// A finished picture, without its hidden edges: light, then Cb, then Cr.
+pub struct Shot { w: u64, h: u64, planes: Vec<u8>, tag: u64 }
+
+// A slice that waits to be read.
+priv struct Part { data: Option<Bits>, at: u64, head: u64, goes_on: bool }
+
+// A picture that waits to be made, in the place `slot`. `before`: how many were to be shown when it began.
+priv struct Work { plan: Option<Plan>, parts: Vec<Part>, slot: u64, poc: i32, tag: u64, number: u64, before: u64, good: bool, skip: bool, scales: Vec<u8> }
+
+/// What a place for a picture holds.
+@derive(Copy)
+priv struct Slot { poc: i32, near: bool, far: bool, waiting: bool, idle: bool, tag: u64, w: u64, h: u64, hidden: [u64; 4] }
+
+// The pictures, and what it takes to make them.
+priv struct Easel { canvases: Vec<Canvas>, trails: Vec<Trail>, spare: Canvas, wrong: u64 }
+
+priv fn Easel.empty() -> Easel { Easel { canvases: [], trails: [], spare: Canvas.new(8, 8), wrong: 0 } }
+
+/// A picture, by its tag, and the tags of those it looks at.
+pub struct Need { tag: u64, looks: Vec<u64>, shown: bool }
+
+pub struct Hevc {
+    sequences: Vec<Option<Sequence>>, settings: Vec<Option<Settings>>, colours: (u8, bool),
+    slots: Vec<Slot>, easel: Easel,
+    // The picture being gathered, those to make, and those to show after.
+    open: Option<Work>, queue: Vec<Work>, shows: Vec<(u64, u64)>, past: [Vec<u64>; 3],
+    started: bool, ended: bool, leading: bool, drop: bool, before: i32, kind: u8, used: u64, late: u64, held: u64, size: (u64, u64),
+    /// Tags of the pictures that nobody needs: they are not made.
+    useless: Vec<u64>,
+    /// Only the heads are read, and `needs` says what each picture looks at.
+    dry: bool, needs: Vec<Need>,
+    ready: Vec<Shot>, pictures: u64,
+}
+
+pub fn Hevc.new() -> Hevc {
+    let h = Hevc {
+        sequences: [], settings: [], colours: (2, false), slots: [], easel: Easel.empty(),
+        open: .None, queue: [], shows: [], past: [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()],
+        started: false, ended: true, leading: false, drop: false, before: 0, kind: 0, used: 0, late: 0, held: 1, size: (0, 0),
+        useless: [], dry: false, needs: [], ready: [], pictures: 0,
+    }
+    for _ in 0u64..16 { h.sequences.push(.None) }
+    for _ in 0u64..64 { h.settings.push(.None) }
+    h
+}
+
+/// Gives one unit, without its size or start. What is ready waits in `ready`, also when this unit is
+/// damaged: the same pictures, whatever the number that is read at the same time.
+pub fn Hevc.unit(mut h: Hevc, u: [u8], tag: u64) needs { std.tasks.Tasks } fails { Sorry } {
+    if (try h.put(u, tag)) is .Err(e) { h.run()?; fail Sorry { why: e.why.clone() } }
+}
+
+priv fn Hevc.put(mut h: Hevc, u: [u8], tag: u64) needs { std.tasks.Tasks } fails { Sorry } {
+    if u.len() < 2 { return }
+    let kind = (u[0] >> 1) & 63
+    // Other layers are for other uses: a second eye, a finer picture.
+    if (u[0] & 1) << 5 | (u[1] >> 3) != 0 { return }
+    // The end of a sequence, or of the film, is a head and nothing else.
+    if kind is 36 | 37 { h.close()?; h.ended = true; return }
+    if u.len() < 3 { return }
+    match kind {
+        33 => { h.close()?; let (id, s) = Sequence.read(u)?; h.sequences[id] = .Some(s) },
+        34 => { h.close()?; let (id, s) = Settings.read(u)?; h.settings[id] = .Some(s) },
+        _ => if kind <= 9 || (kind >= 16 && kind <= 21) { h.slice(u, kind, (u[1] & 7) <= 1, tag)? },
+    }
+}
+
+priv fn Hevc.slice(mut h: Hevc, u: [u8], kind: u8, base: bool, tag: u64) needs { std.tasks.Tasks } fails { Sorry } {
+    let (first, id) = Head.asks(u, kind)
+    if first { h.close()?; h.drop = false } else if h.drop { return }
+    if first && !h.started && !alone(kind) { h.drop = true; return }
+    if id > 63 { fail sorry("l'en-tête d'une image est abîmé") }
+    let data = Bits.unit(u)
+    let head = {
+        let .Some(p) = h.settings[id] else { fail sorry("une image arrive avant ses réglages") }
+        let .Some(s) = h.sequences[p.sequence] else { fail sorry("une image arrive avant la description de la vidéo") }
+        Head.read(mut data, kind, s, p)?
+    }
+    if first { h.begin(head, kind, base, tag)?; if h.drop { return } }
+    let .Some(w) = std.mem.replace(mut h.open, .None) else { fail sorry("le début d'une image manque") }
+    let work = move w
+    let .Some(plan) = std.mem.replace(mut work.plan, .None) else { return }
+    let p = move plan
+    if p.heads.is_empty() && head.dependent { fail sorry("le début d'une image manque") }
+    if !head.first && p.sheet.turn[work.parts[work.parts.len() - 1].at] >= p.sheet.turn[head.at] { fail sorry("l'image ${work.number} est abîmée") }
+    let (at, goes_on) = (head.at, head.dependent)
+    // The norm allows 600 slices.
+    if p.heads.len() > 4096 { fail sorry("l'image ${work.number} est abîmée") }
+    if !goes_on { h.choose(mut head, work.poc)?; p.heads.push(move head) }
+    work.parts.push(Part { data: .Some(move data), at, head: p.heads.len() - 1, goes_on })
+    work.plan = .Some(move p)
+    h.open = .Some(move work)
+}
+
+// The first slice of a picture: when it is shown, and which past ones stay.
+priv fn Hevc.begin(mut h: Hevc, head: Head, kind: u8, base: bool, tag: u64) fails { Sorry } {
+    let fresh = alone(kind) && (kind != 21 || h.ended)
+    if alone(kind) { h.leading = fresh }
+    // Pictures written after a whole one but shown before it may need some that are not here.
+    if kind is 8 | 9 && h.leading { h.drop = true; return }
+    let (sequence, settings) = {
+        let .Some(p) = h.settings[head.settings] else { return }
+        let .Some(s) = h.sequences[p.sequence] else { return }
+        (s.clone(), p.clone())
+    }
+    if !fresh && (sequence.w, sequence.h) != h.size { fail sorry("la taille de la vidéo change au milieu") }
+    h.started = true; h.ended = false
+    h.size = (sequence.w, sequence.h); h.late = sequence.late; h.held = sequence.held; h.colours = (sequence.matrix, sequence.full)
+    if head.near.before.len() + head.near.next.len() + head.fars.len() > sequence.held { fail sorry("l'en-tête d'une image est abîmé") }
+    let most = 1i32 << sequence.poc_bits.to_i32()
+    let low = head.poc_low.to_i32()
+    let poc = low
+    if !fresh {
+        let old = h.before & (most - 1)
+        let high = h.before - old
+        poc = low + (if low < old && old - low >= most / 2 { high + most } else if low > old && low - old > most / 2 { high - most } else { high })
+    }
+    if base && !(kind is 6 | 7 | 8 | 9) && (kind > 14 || kind & 1 == 1) { h.before = poc }
+    h.pictures += 1
+    h.keep(head, poc, fresh, most)
+    if fresh { h.show_all() }
+    while h.full() >= h.held && h.show() {}
+    let slot = h.place()
+    let skip = h.dry || h.useless.contains(tag)
+    h.slots[slot] = Slot { poc, near: true, far: false, waiting: head.shown, idle: false, tag, w: sequence.w, h: sequence.h, hidden: sequence.hidden }
+    if h.dry {
+        let looks = Vec.new<u64>()
+        for l in h.past { for i in l { looks.push(h.slots[i].tag) } }
+        h.needs.push(Need { tag, looks: move looks, shown: head.shown })
+    }
+    let scales = match settings.scales { .Some(s) => if sequence.scales.is_some() { s.spread() } else { [] }, .None => match sequence.scales { .Some(s) => s.spread(), .None => [] } }
+    h.open = .Some(Work { plan: .Some(Plan.new(move sequence, move settings)?), parts: [], slot, poc, tag, number: h.pictures, before: h.shows.len(), good: false, skip, scales })
+}
+
+// Which past pictures stay, and which this one looks at: 8.3.2.
+@overflow(wrap)
+priv fn Hevc.keep(mut h: Hevc, head: Head, poc: i32, fresh: bool, most: i32) {
+    for l in 0u64..3 { h.past[l].clear() }
+    if fresh { for s in mut h.slots { s.near = false; s.far = false }; return }
+    let stays = Vec.filled<bool>(h.slots.len() + 64, false)
+    let fars = Vec.new<u64>()
+    for (v, used, whole) in head.fars {
+        let want = if whole { poc + v } else { v }
+        let found: Option<u64> = .None
+        for i in 0..h.slots.len() { let s = h.slots[i]; if (s.near || s.far) && (if whole { s.poc == want } else { s.poc & (most - 1) == want }) { found = .Some(i) } }
+        if found.is_none() && !used { continue }
+        let i = match found { .Some(i) => i, .None => h.missing(want) }
+        if i < stays.len() { stays[i] = true }
+        fars.push(i)
+        if used { h.past[2].push(i) }
+    }
+    for l in 0u64..2 { for (d, used) in (if l == 0 { head.near.before } else { head.near.next }) {
+        let found: Option<u64> = .None
+        for i in 0..h.slots.len() { if h.slots[i].near && h.slots[i].poc == poc + d { found = .Some(i) } }
+        if found.is_none() && !used { continue }
+        let i = match found { .Some(i) => i, .None => h.missing(poc + d) }
+        if i < stays.len() { stays[i] = true }
+        if used { h.past[l].push(i) }
+    } }
+    for i in 0..h.slots.len() { if i >= stays.len() || !stays[i] { h.slots[i].near = false; h.slots[i].far = false } }
+    for i in fars { h.slots[i].near = false; h.slots[i].far = true }
+}
+
+// A grey picture, for one that is not there.
+priv fn Hevc.missing(mut h: Hevc, poc: i32) -> u64 {
+    let i = h.place()
+    let (w, tall) = h.size
+    h.slots[i] = Slot { poc, near: true, far: false, waiting: false, idle: false, tag: std.u64.MAX, w, h: tall, hidden: [0; 4] }
+    h.easel.canvases[i] = Canvas.new(w, tall)
+    h.easel.trails[i] = Trail.new()
+    i
+}
+
+// A place that no picture of the queue uses.
+priv fn Hevc.place(mut h: Hevc) -> u64 {
+    let (w, tall) = h.size
+    for i in 0..h.slots.len() { if h.slots[i].idle {
+        if !h.dry && (h.easel.canvases[i].w != w || h.easel.canvases[i].h != tall) { h.easel.canvases[i] = Canvas.new(w, tall) }
+        h.slots[i].idle = false
+        return i
+    } }
+    h.slots.push(Slot { poc: 0, near: false, far: false, waiting: false, idle: false, tag: 0, w, h: tall, hidden: [0; 4] })
+    h.easel.canvases.push(if h.dry { Canvas.new(8, 8) } else { Canvas.new(w, tall) })
+    h.easel.trails.push(Trail.new())
+    h.slots.len() - 1
+}
+
+// The lists of past pictures of a slice: 8.3.4.
+priv fn Hevc.choose(h: Hevc, mut head: Head, poc: i32) fails { Sorry } {
+    if head.kind == I { return }
+    for l in 0u64..(if head.kind == B { 2 } else { 1 }) {
+        let all = Vec.new<(u64, bool)>()
+        for k in [l, 1 - l, 2] { for i in h.past[k] { all.push((i, k == 2)) } }
+        if all.is_empty() { fail sorry("l'en-tête d'une image est abîmé") }
+        for i in 0..head.refs[l] {
+            let at = if head.order[l].is_empty() { i % all.len() } else { head.order[l][i] }
+            if at >= all.len() { fail sorry("l'en-tête d'une image est abîmé") }
+            let (slot, far) = all[at]
+            head.who[l].push(slot)
+            head.poc[l][i] = h.slots[slot].poc
+            head.long[l][i] = far
+            if h.slots[slot].poc > poc { head.backward = true }
+        }
+    }
+}
+
+priv fn Hevc.full(h: Hevc) -> u64 { let n: u64 = 0; for s in h.slots { if s.near || s.far || s.waiting { n += 1 } }; n }
+priv fn Hevc.waiting(h: Hevc) -> u64 { let n: u64 = 0; for s in h.slots { if s.waiting { n += 1 } }; n }
+
+// Shows the first of the pictures that wait.
+priv fn Hevc.show(mut h: Hevc) -> bool {
+    let best: Option<u64> = .None
+    for i in 0..h.slots.len() { if h.slots[i].waiting { if best is .Some(b) { if h.slots[i].poc < h.slots[b].poc { best = .Some(i) } } else { best = .Some(i) } } }
+    let .Some(i) = best else { return false }
+    h.slots[i].waiting = false
+    h.shows.push((i, h.slots[i].tag))
+    true
+}
+
+priv fn Hevc.show_all(mut h: Hevc) { while h.show() {} }
+
+// The picture being gathered is whole: it waits with the others.
+priv fn Hevc.close(mut h: Hevc) needs { std.tasks.Tasks } fails { Sorry } {
+    let .Some(w) = std.mem.replace(mut h.open, .None) else { return }
+    h.queue.push(move w)
+    while h.waiting() > h.late { if !h.show() { break } }
+    if h.queue.len() >= std.num.clamp(std.tasks.Tasks.width(), 1, 16) { h.run()? }
+}
+
+// Reads the slices of a picture. Several pictures are read at the same time.
+priv fn Work.read(mut w: Work) {
+    if w.skip { return }
+    let .Some(plan) = std.mem.replace(mut w.plan, .None) else { return }
+    let r = Reader.new(move plan, Pen.new(Bits.of([])))
+    for q in mut w.parts {
+        let .Some(data) = std.mem.replace(mut q.data, .None) else { continue }
+        r.hand = Pen.new(move data)
+        w.good = r.slice(q.at, q.head, q.goes_on)
+        if !w.good { break }
+    }
+    let Reader { plan, .. } = move r
+    w.good = w.good && plan.done == plan.cols * plan.rows
+    w.plan = .Some(move plan)
+}
+
+// Makes these pictures, one after the other. Stops at the first that could not be read.
+priv fn Easel.make(mut e: Easel, mut works: Vec<Work>) needs { std.tasks.Tasks } {
+    for k in 0..works.len() {
+        let slot = works[k].slot
+        if works[k].skip { continue }
+        if !works[k].good { e.wrong = works[k].number; return }
+        let .Some(plan) = std.mem.replace(mut works[k].plan, .None) else { continue }
+        let (p, scales) = (move plan, std.mem.take(mut works[k].scales))
+        let t = std.mem.replace(mut e.trails[slot], Trail.new())
+        let c = std.mem.replace(mut e.canvases[slot], Canvas.new(8, 8))
+        t.clear(p.wide4, p.what.len(), works[k].poc)
+        if e.spare.w != c.w || e.spare.h != c.h { e.spare = Canvas.new(c.w, c.h) }
+        p.follow(mut t, e.trails)
+        p.make(t, scales, e.canvases, mut c, mut e.spare)
+        e.trails[slot] = move t
+        e.canvases[slot] = move c
+    }
+}
+
+// Reads the pictures of the queue, all at the same time, then makes them.
+priv fn Hevc.run(mut h: Hevc) needs { std.tasks.Tasks } fails { Sorry } {
+    let works = std.mem.take(mut h.queue)
+    std.tasks.par_for_chunks_mut(mut works, 1) { _, mut w => w[0].read() }
+    let shows = std.mem.take(mut h.shows)
+    if h.easel.wrong == 0 { h.easel.make(mut works) } else { shows.clear() }
+    // What was to be shown before a damaged picture is still given.
+    for w in works { if w.number == h.easel.wrong { shows.truncate(w.before) } }
+    if !h.dry {
+        let shown = Vec.new<(u64, u64)>()
+        for (i, tag) in shows { if !h.useless.contains(tag) { shown.push((i, tag)) } }
+        let shots = std.tasks.par_map(shown, { s => h.slots[s.0].cut(h.easel.canvases[s.0], s.1) })
+        for s in move shots { h.ready.push(move s) }
+    }
+    if h.easel.wrong > 0 { fail sorry("l'image ${h.easel.wrong} est abîmée ou incomplète") }
+    for s in mut h.slots { s.idle = !s.near && !s.far && !s.waiting }
+}
+
+priv fn Slot.cut(s: Slot, c: Canvas, tag: u64) -> Shot {
+    let (left, top) = (s.hidden[0], s.hidden[2])
+    let (w, h) = (s.w - left - s.hidden[1], s.h - top - s.hidden[3])
+    let out = Vec.with_capacity<u8>(w * h * 3 / 2)
+    for y in 0..h { let at = (y + top) * c.w + left; out.push_bytes(c.light[at..at + w]) }
+    for k in 0u64..2 { for y in 0..h / 2 { let at = (y + top / 2) * c.w + k * (c.w / 2) + left / 2; out.push_bytes(c.tint[at..at + w / 2]) } }
+    Shot { w, h, planes: out, tag }
+}
+
+/// What comes next cannot be read: the picture being gathered is whole, and what is ready waits in `ready`.
+pub fn Hevc.stop(mut h: Hevc) needs { std.tasks.Tasks } fails { Sorry } { h.close()?; h.run()? }
+
+/// The film is over: every picture that waits is made and shown.
+pub fn Hevc.end(mut h: Hevc) needs { std.tasks.Tasks } fails { Sorry } { h.close()?; h.show_all(); h.run()?; }

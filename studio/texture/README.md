@@ -7,8 +7,11 @@ studio texture --atlas NOM DOSSIER FICHE…    de 1 à 16 matières dans les mê
 studio texture --sol DOSSIER FICHE…          un sol de 200 studs par matière, vu par un joueur et du dessus, et sa répétition
 studio texture --carrosserie DOSSIER FICHE…  une même voiture en une à trois matières, et ce que chaque canal perd
 studio texture --piece DOSSIER FAMILLE     une pièce à arcades habillée d'une famille (aquarelle)
+studio texture --photo IMAGE, --proche IMAGE, --famille NOM, --regard, --avec, --meteo : voir GRAPHE.md
 studio texture --list                        matières, calques, et chaque réglage avec ses limites
 ```
+
+Une fiche est une `.texture` (des calques, décrits ici) ou un `.graphe` (des nœuds : [GRAPHE.md](GRAPHE.md)). Cinquante graphes sont dans `matieres/`.
 
 `--sans-planche` écrit seulement les images. `--taille N` change le nombre de pixels d'un côté : 64, 128, 256, 512 ou 1024. `--rbxm` écrit aussi la `MaterialVariant` seule, prête à recevoir ses numéros. `--garde DOSSIER` garde les étapes, voir plus bas.
 
@@ -149,5 +152,6 @@ Sans envoi, `sans_envoi` propose la matière de base la plus proche et la `Color
 ## Limites
 
 - Aucune image n'a été essayée dans Roblox Studio.
+- `meteo NOM FORCE` en tête d'une fiche pose neige, pluie, boue ou usure par-dessus : voir GRAPHE.md.
 - Une boule montre une coupure entre ses faces : elle vient de la façon de poser une matière sur une boule, pas des images.
 - Même fiche, même programme : mêmes octets. La planche aussi, sauf celle d'une carte graphique.

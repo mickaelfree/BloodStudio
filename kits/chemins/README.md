@@ -23,7 +23,7 @@ Vingt cartes toujours les mêmes (labyrinthes, pièces, blocs tournés, deux ét
 
 | | |
 | --- | --- |
-| instructions pour un chemin | 1 430 au milieu, 1 950 au pire |
+| instructions pour un chemin | 1 450 au milieu, 2 030 au pire |
 | plus long que le meilleur | 1,1 % en moyenne, 36 % au pire |
 | perdus, inventés, à travers un mur | 0 |
 | première fois qu'on passe quelque part | 400 de plus par polygone jamais lu ; six par image sont lus d'avance |
@@ -36,9 +36,13 @@ Vingt cartes toujours les mêmes (labyrinthes, pièces, blocs tournés, deux ét
 
 Une troupe serrée coûte environ 500 instructions par corps et par pas. Dix pas par seconde suffisent pour des ennemis.
 
+## Un but hors du sol
+
+Le chemin finit toujours sur le sol : l'endroit le plus proche du but, à 8 studs au plus, sans mur entre les deux. Derrière un mur, dans une pièce sans porte ou en plein ciel : `nil, "sol"`. `Chemins.ground(ici)` rend ce même endroit.
+
 ## Portes
 
-Un bloc dont le nom commence par `Porte_` (ou dit dans `chemins.txt`) est une porte. Le kit la suit seul : cachée, déplacée, détruite ou refermée, le chemin d'après en tient compte, sans rien recalculer. `Chemins.door(nom, ouverte)` pour une porte qui n'est pas un bloc. Un `PathfindingModifier` avec `PassThrough` laisse toujours passer ; un `PathfindingLink` devient un passage.
+Un bloc dont le nom commence par `Porte_` (ou dit dans `chemins.txt`, ou fait par `barriere` dans `monde.world`) est une porte. Le kit la suit seul : cachée, déplacée, détruite ou refermée, le chemin d'après en tient compte, sans rien recalculer. `Chemins.door(nom, ouverte)` pour une porte qui n'est pas un bloc. Un `PathfindingModifier` avec `PassThrough` laisse toujours passer ; un `PathfindingLink` devient un passage.
 
 ## Lui, `EnnemisChemins` ou `PathfindingService`
 

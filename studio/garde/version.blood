@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The game as one version of Git holds it, written apart: the folder where someone works
+// is never read nor changed.
+namespace garde
+
+/// Why nothing could be answered. What is wrong in the game is an answer, not a stop.
+pub struct Stop { pub why: str }
+
+priv fn of_git(s: git.Stop) -> Stop { Stop { why: s.why.clone() } }
+priv fn of_disk(e: std.sys.IoError) -> Stop { Stop { why: "${e.path} : ${std.sys.IoKind.message(e.kind)}" } }
+
+/// A game: its repository, its path there (empty when it is the whole of it), its name.
+pub struct Place { repo: git.Repo, inside: str, name: str }
+
+/// The repository that holds this game. The folder of the game itself may be gone.
+pub fn place_of(game: str) -> Place needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let here = std.sys.Fs.resolve(".") catch { e => fail of_disk(e) }
+    let near = std.path.normalize(if game.starts_with("/") { game } else { "$here/$game" })
+    let gone = ""
+    while !is_dir(near) {
+        gone = "/${std.path.file_name(near) ?? ""}$gone"
+        near = std.path.parent(near) ?? "/"
+    }
+    let repo = git.find_repo(near) catch { s => fail of_git(s) }
+    let whole = "${std.sys.Fs.resolve(near) catch { e => fail of_disk(e) }}$gone"
+    let inside = if whole == repo.top { "" } else { std.path.relative(repo.top, whole) }
+    Place { repo, inside, name: std.path.file_name(whole) ?? "Jeu" }
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    s.kind is .Dir
+}
+
+/// The files of the game in one version, by their path in the game. What the studio makes
+/// again is left out: `build/` also holds the kept answers of the plays, and someone could
+/// send false ones.
+pub struct Version { id: git.Id, files: Map<str, git.Leaf> }
+
+pub fn version(p: Place, id: git.Id) -> Version needs { std.sys.Fs } fails { Stop } {
+    let files = Map.new<str, git.Leaf>()
+    let start = if p.inside.is_empty() { "" } else { "${p.inside}/" }
+    try {
+        for l in git.lines_of(p.repo.store, p.repo.commit(id)?.tree)? {
+            if !l.path.starts_with(start) { continue }
+            let path = l.path[start.len()..l.path.len()].clone()
+            if !made(path) { files.insert(path, l.leaf) }
+        }
+    } catch { s => fail of_git(s) }
+    Version { id, files }
+}
+
+priv fn made(path: str) -> bool { path.starts_with("build/") || path.starts_with(".studio/") || path is "build" | ".studio" }
+
+pub fn same(a: Version, b: Version) -> bool { differences(a, b).is_empty() }
+
+/// The paths that are not the same in both, sorted.
+pub fn differences(a: Version, b: Version) -> Vec<str> {
+    let out = Vec.new<str>()
+    for path in a.files.keys_view() { if a.files.lookup(path) != b.files.lookup(path) { out.push(path.clone()) } }
+    for path in b.files.keys_view() { if !a.files.contains(path) { out.push(path.clone()) } }
+    out.sort()
+    out
+}
+
+priv const LINK: u32 = 0o120000
+
+/// The links of a version. Followed, one could show a file of this computer.
+pub fn links(v: Version) -> Vec<str> {
+    let out = [path.clone() for (path, leaf) in v.files.entries() if leaf.mode == LINK]
+    out.sort()
+    out
+}
+
+/// Write a version in `dir`, which may already hold another one: only what differs is
+/// written, what is no longer there goes, and `build/`, with the kept answers, stays.
+pub fn lay(p: Place, v: Version, dir: str) needs { std.sys.Fs } fails { Stop } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for path in found(dir, "")? { if !v.files.contains(path) { std.sys.Fs.remove("$dir/$path")? } }
+        for (path, leaf) in v.files.entries() {
+            if leaf.mode == LINK { continue }
+            let thing = p.repo.store.get(leaf.id) catch { s => fail of_git(s) }
+            let to = "$dir/$path"
+            // A folder left empty where a file comes.
+            if is_dir(to) { std.sys.Fs.remove_tree(to)? }
+            let now: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(to)?) } catch { std.sys.IoError { .. } => .None }
+            if now is .Some(b) && b == thing.body { continue }
+            std.sys.Fs.make_dir_all(std.path.parent(to) ?? dir)?
+            std.sys.Fs.write(to, thing.body.clone())?
+        }
+    } catch { Stop { why } => fail Stop { why }, std.sys.IoError { path, kind } => fail Stop { why: "$path : ${std.sys.IoKind.message(kind)}" } }
+}
+
+priv fn found(dir: str, inside: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.new<str>()
+    for e in std.sys.Fs.list(if inside.is_empty() { dir } else { "$dir/$inside" })? {
+        let path = "$inside${e.name}"
+        if made(path) { continue }
+        if e.kind is .Dir { for more in found(dir, "$path/")? { out.push(more.clone()) } } else { out.push(path) }
+    }
+    out
+}
+
+/// The version that these words name: forty letters, HEAD, a branch, here or online, or a
+/// label. `git tag -a` makes an object of its own, and its number is the one a push gives.
+pub fn named(p: Place, word: str) -> Option<git.Id> needs { std.sys.Fs } {
+    if git.id_of(word) is .Some(id) { return if held_here(p, id) { under(p, id) } else { .None } }
+    if word == "HEAD" { return p.repo.head() catch { git.Stop { .. } => .None } }
+    for name in ["refs/heads/$word", "refs/remotes/$word", "refs/tags/$word"] {
+        let one = p.repo.named(name) catch { git.Stop { .. } => .None }
+        if one is .Some(id) { return under(p, id) }
+    }
+    .None
+}
+
+pub fn held_here(p: Place, id: git.Id) -> bool needs { std.sys.Fs } { p.repo.store.has(id) catch { git.Stop { .. } => false } }
+
+/// What cannot be read is left as it is: who reads the version says why.
+priv fn under(p: Place, id: git.Id) -> Option<git.Id> needs { std.sys.Fs } { git.version_under(p.repo, id) catch { git.Stop { .. } => .Some(id) } }
+
+/// What was there before this version when nobody says it: going back by the first parent,
+/// the first version that is already online under another name. For the merge that GitHub
+/// makes of a pull request, that is the branch it goes to.
+pub fn base_of(p: Place, id: git.Id) -> Option<git.Id> needs { std.sys.Fs } fails { Stop } {
+    try {
+        let tips = [one for (name, one) in p.repo.names()? if name.starts_with("refs/remotes/") && one != id]
+        let online = p.repo.before(tips)?
+        let at = id
+        loop {
+            let c = p.repo.commit(at)?
+            if c.parents.is_empty() { return .None }
+            at = c.parents[0]
+            if online.contains(at) { return .Some(at) }
+        }
+    } catch { s => fail of_git(s) }
+}

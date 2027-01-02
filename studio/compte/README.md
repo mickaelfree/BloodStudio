@@ -28,7 +28,7 @@ Ce paquet est le seul à la chercher. `cloud`, `stats`, `envoi`, `desk` et `stud
 - Linux et macOS. Ailleurs, garder est refusé ; la variable marche.
 - `roblox.compte`, à côté, garde le nom et le numéro publics du dernier compte regardé.
 
-La clé ne va jamais dans un argument, un journal, un message, une réponse, une image, `studio.game` ou le dépôt. `studio compte cle MA_CLE` est refusé, sans la répéter. Une réponse de Roblox qui la contiendrait est masquée par `compte.masked`, même en partie (huit signes ou plus), en petites lettres ou en majuscules.
+La clé ne va jamais dans un argument, un journal, un message, une réponse, une image, `studio.game` ou le dépôt. `studio compte cle MA_CLE` est refusé, sans la répéter. Une réponse de Roblox qui la contiendrait passe par `compte.shown`, le seul chemin vers un écran ou un fichier : la clé y est cachée, même en morceaux de quatre signes, coupée par des signes invisibles, en petites lettres ou en majuscules ; les codes de terminal et les marques de sens sont enlevés.
 
 ## Qui n'a pas le droit de s'en servir
 

@@ -26,6 +26,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `past` ; `past stores` | Ce que les joueurs ont et l'heure ; ce que le jeu a sauvegardé. La réponse est faite d'ordres pour la partie suivante. |
 | `clock S` ; `store ID CLÉ JSON` ; `set …` | Avant le premier `step` : l'heure, les sauvegardes et les réglages que les scripts trouvent en démarrant. |
 | `rest NOM QUOI VALEUR` | Rend un score ou la vie d'avant. `past lost NOM QUOI AVANT MAINTENANT` dit ce qui n'a pas pu l'être. |
+| `trace` ; `trace sons` | Avant le premier `step` : dire aussi ce que chaque joueur perçoit, caméra et sons. Sans cet ordre, rien n'en est calculé. `sons` : un jeu sans le kit `sons` est quand même entendu (`mute`). |
 | `step SECONDES` | Avance le temps, puis répond. |
 
 Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `.` :
@@ -49,6 +50,9 @@ Réponse à chaque `step`, seulement ce qui a changé, terminée par une ligne `
 | `look ID MATIERE REFLET` | `Material` (numéro) et `Reflectance`, quand un script les donne. |
 | `limb ID NOM X Y Z LX LY LZ` / `unlimb ID` | La pièce ID du personnage NOM porte quelque chose à montrer. Sa place depuis le `HumanoidRootPart`. |
 | `board` `unboard` `bsize` `bgui` `bgone` | Écrans du décor, décrits en tête de `studio/sim/existing_gui.blood`. |
+| `eye T NOM X Y Z HAUTEUR ANGLE ROULIS OUVERTURE COMMENT` | Après `trace` : la caméra de ce joueur, en degrés, quand elle change. COMMENT : `jeu`, un script la pose ; `tourne`, Roblox la pose autour du personnage, dans la direction donnée par un script ; `yeux`, première personne ; `libre`, le joueur la tourne, supposée derrière lui. |
+| `sound T QUI N NOM NUMERO X Y Z VOLUME VITESSE BOUCLE PRES LOIN` | Après `trace` : un `Sound` part. QUI vaut `-` pour tous ; X vaut `-` quand il n'a pas de place. VOLUME compte ses `SoundGroup`. `loud T QUI N VOLUME X Y Z` : il change ; `hush T QUI N` : il finit. |
+| `mute T QUI NOM X Y Z` | Après `trace` : le kit `sons` a été appelé pour ce nom, qui n'a pas encore de fichier. Silence dans Roblox. |
 | `log NIVEAU TEXTE` | `info warn error`, avec le script et sa ligne. |
 | `fail RAISON` | La partie s'arrête. |
 

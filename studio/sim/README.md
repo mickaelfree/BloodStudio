@@ -82,6 +82,7 @@ save Ana v1                           avant `join` : ce qu'Ana a gardé, l'exemp
 save Ana {"Money":{"Amount":7}}       la même chose, écrite ici
 expect-save Ana Money.Amount 50       ce que le kit `sauvegarde` a écrit pour elle : après son départ, ou une sauvegarde automatique
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
+hold Mia Right+Space*6 Right*18 -*6   des touches tenues ensemble, chaque groupe pendant ce nombre de soixantièmes de seconde ; `-` : aucune. Chaque image en voit exactement autant
 network Mia slow 0.5                  ses messages, dans les deux sens, et ce que les scripts du serveur changent mettent une demi-seconde (60 au plus)
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
@@ -331,6 +332,8 @@ Jeu existant seulement : `existing_joints.blood`, une épreuve par règle dans `
 
 **Marcher dans une porte** tenue par une charnière la pousse. Ce qu'un moteur entraîne (porte, voiture, ascenseur) écarte qui est sur son chemin.
 
+**Chaque écran tient ce que le serveur soude.** Une soudure faite pendant qu'un joueur voit la pièce ancrée ailleurs, un navire qui sort de l'eau par exemple, met le capitaine à bord dans son monde aussi. Une soudure entre deux pièces ancrées commence quand l'une cesse de l'être : sa place est prise à ce moment.
+
 ### Ce qu'un jeu reçu montre
 
 `received_tests.blood` écrit trois places comme Roblox les enregistre (`.rbxlx`), les importe et les joue avec les vrais programmes : une voiture sur ressorts, un ascenseur et un radeau, deux portes. Rien ne vient d'un vrai jeu. Ce qu'elles ont fait trouver et corriger : une roue `Cylinder` était carrée ; la densité et le frottement écrits dans le fichier (`CustomPhysicalProperties`) n'étaient pas lus ; une porte à moteur s'arrêtait sur un personnage, et un personnage traversait une porte libre ; un moyeu léger pliait sous la voiture ; `InclinationAngle` n'était pas joué.
@@ -396,6 +399,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 - **`join`.** La position ne sert qu'à un jeu sans SpawnLocation.
 - **`key`.** La touche déclenche aussi le `ProximityPrompt` le plus proche, à portée.
 - **`view NOM`** : voir « Fidélité ».
+- **`trace`**, avant le premier pas : la caméra et les sons de chaque joueur (`docs/PLAY.md`). Éteint, rien n'en est calculé. Une `Sound` mise à `Playing = true` compte comme `Play`.
 - **`leave NOM`** sans ID : le joueur quitte la partie.
 - **Messages.** `src/ServerScriptService/Main.server.luau:12: texte`. Pour un fichier `.blood`, « (ligne du Luau produit) » suit la ligne. 100 messages par pas au plus.
 - **Temps.** 20 s de calcul pour charger, 10 s pour le premier pas, 3 s pour les autres. Au-delà : `fail`, avec le script et sa ligne.
@@ -420,6 +424,7 @@ Pour un jeu existant :
 - Une valeur du mauvais type n'est refusée que pour une propriété que le simulateur joue.
 - Un jeu dans l'ancien Blood (sans `//! luau`) n'a ni le contrôle des noms, ni les limites, ni les événements différés.
 - `QueryDescendants` ne connaît pas `:in-radius`. `debug.info` donne seulement `s` et `l`, pour un niveau de la pile.
+- `CurrentCamera.CFrame` reste au centre du monde tant qu'aucun script ne l'écrit : Roblox la place derrière le personnage. Un script qui mesure une distance à la caméra s'y trompe. `trace` dit où Roblox la mettrait.
 - `BindToRenderStep` ignore sa priorité : les fonctions tournent dans l'ordre où elles ont été reliées.
 - Un jeu dans l'ancien Blood a la même cadence et le dernier `Tween` l'emporte aussi, mais un `Tween` y saute à sa fin et les tâches passent avant toute l'image.
 - Un jeu dans l'ancien Blood : une boucle sans `task.wait` arrête toute la partie, sans nommer le script.
