@@ -14,19 +14,19 @@ Le studio, ses films et ses parties les montrent tels quels. **Dans Roblox, leur
 
 | Navire | Longueur | Tourelles | Pièces | Triangles | Niveau léger | `…Loin` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `NavireBarque` | 12 | 1 | 4 | 914 | 296 |  |
-| `NavireVoilier` | 20 | 1 | 5 | 1 280 | 458 |  |
-| `NavireChalutier` | 28 | 1 | 5 | 2 064 | 532 |  |
-| `NavireVedette` | 34 | 2 | 6 | 1 984 | 520 |  |
-| `NavirePatrouilleur` | 44 | 2 | 6 | 1 638 | 518 |  |
-| `NavireCorvette` | 54 | 2 | 6 | 1 802 | 474 |  |
-| `NavireFregate` | 66 | 3 | 7 | 2 262 | 594 | 268 en 3 |
-| `NavireDestroyer` | 78 | 4 | 8 | 3 192 | 814 | 444 en 3 |
-| `NavireCroiseur` | 94 | 5 | 9 | 3 276 | 850 | 452 en 3 |
-| `NavireCuirasse` | 110 | 10 | 14 | 4 636 | 1 220 | 568 en 3 |
-| `NavirePirate` | 48 | 5 | 9 | 4 130 | 1 052 |  |
+| `NavireBarque` | 12 | 1 | 4 | 954 | 234 |  |
+| `NavireVoilier` | 20 | 1 | 5 | 1 320 | 498 |  |
+| `NavireChalutier` | 28 | 1 | 5 | 2 104 | 572 |  |
+| `NavireVedette` | 34 | 2 | 6 | 2 024 | 560 |  |
+| `NavirePatrouilleur` | 44 | 2 | 6 | 1 678 | 558 |  |
+| `NavireCorvette` | 54 | 2 | 6 | 1 842 | 514 |  |
+| `NavireFregate` | 66 | 3 | 7 | 2 302 | 634 | 268 en 3 |
+| `NavireDestroyer` | 78 | 4 | 8 | 3 232 | 854 | 444 en 3 |
+| `NavireCroiseur` | 94 | 5 | 9 | 3 316 | 890 | 452 en 3 |
+| `NavireCuirasse` | 110 | 10 | 14 | 4 676 | 1 260 | 568 en 3 |
+| `NavirePirate` | 48 | 5 | 9 | 4 170 | 1 092 |  |
 | `NavireSousMarin` | 60 | 1 | 5 | 1 176 | 334 |  |
-| `NavireAmiral` | 110 | 10 | 14 | 5 244 | 1 368 | 580 en 3 |
+| `NavireAmiral` | 110 | 10 | 14 | 5 284 | 1 408 | 580 en 3 |
 
 Le niveau léger est dans la forme elle-même. `NavireCuirasseLoin` et les autres sont des modèles à part, en trois pièces et sans collision, pour l'horizon.
 
