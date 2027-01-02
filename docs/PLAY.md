@@ -25,6 +25,7 @@ Entrée : `program N\n` puis N octets de Luau, ensuite des ordres, un par ligne,
 | `set FICHIER:CLÉ VALEUR [watch]` | Une valeur d'un module change tout de suite, pour le serveur et chaque joueur, sans toucher au fichier. CLÉ est sa place : `Rock.Gain`, `Zones[Cave].Price`, `Days[2]`. Nombre, `true`/`false`, texte, ou couleur `#RRVVBB`. |
 | `past` ; `past stores` | Ce que les joueurs ont et l'heure ; ce que le jeu a sauvegardé. La réponse est faite d'ordres pour la partie suivante. |
 | `clock S` ; `store ID CLÉ JSON` ; `set …` | Avant le premier `step` : l'heure, les sauvegardes et les réglages que les scripts trouvent en démarrant. |
+| `before date 2027-01-02 10:05` | Avant le premier `step` : une ligne de départ d’une partie écrite, que les scripts trouvent en démarrant. |
 | `rest NOM QUOI VALEUR` | Rend un score ou la vie d'avant. `past lost NOM QUOI AVANT MAINTENANT` dit ce qui n'a pas pu l'être. |
 | `trace` ; `trace sons` | Avant le premier `step` : dire aussi ce que chaque joueur perçoit, caméra et sons. Sans cet ordre, rien n'en est calculé. `sons` : un jeu sans le kit `sons` est quand même entendu (`mute`). |
 | `step SECONDES` | Avance le temps, puis répond. |

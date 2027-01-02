@@ -71,7 +71,7 @@ config off                            Roblox ne répond plus aux configs ; `conf
 policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
 ```
 
-`date`, `datastore`, `config` et `policy` ne prennent pas de temps. `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+`date`, `datastore`, `config` et `policy` ne prennent pas de temps. Écrites avant la première action, ces lignes sont vues pareil par `studio play`, `studio replay`, un film et la page des arrêts : les scripts trouvent `date` en démarrant, et les autres juste après leur premier passage (`studio/sim/opening.blood`, épreuve `studio/replay/start_tests.blood`). `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
 
 Pour un jeu existant seulement (tout jeu fait par `studio new` ou `studio game` en est un) :
 

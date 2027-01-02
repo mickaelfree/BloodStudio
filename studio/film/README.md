@@ -6,7 +6,7 @@ studio film JEU Bande --still 4.5         # une image, à 4,5 s : 1,5 s d'attent
 studio film JEU Bande --rapide            # tout le film en petit : environ 25 s d'attente
 studio film JEU Bande                     # build/films/Bande.mp4, 1920 x 1080
 studio film JEU Bande --vertical          # build/films/Bande-vertical.mp4, 1080 x 1920
-studio film JEU --partie Win              # à quelle seconde chaque action arrive, où, et ce que valent les contrôles
+studio film JEU --partie Win              # à quelle seconde chaque action arrive, où, ce que les scripts écrivent (`sorties`) et ce que valent les contrôles
 studio film JEU --recette videos/Trailer.video --vers Trailer.mp4    # le film d'une recette de studio make, 15 s
 ```
 
