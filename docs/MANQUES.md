@@ -41,7 +41,7 @@ Le propriétaire a donné 36 vidéos par leurs seuls titres. 20 ont été retrou
 | Des scènes dans le jeu | une ligne de texte | caméra, acteurs, texte, passer (`cinematique`) |
 | Les attaques | six | douze, et une nouvelle depuis une fiche courte (`studio vfx JEU fiche`) |
 
-Gardés pour plus tard, avec leur raison : le chargement par morceaux (`StreamingEnabled`), après le simulateur ; deux corps qui se tiennent ; la mesure d'un effet raté, dans `studio vfx` après `attaques-mieux` ; l'offre en Robux au bon moment, après une première publication.
+Gardés pour plus tard, avec leur raison : le chargement par morceaux (`StreamingEnabled`) est joué, mais ses moments et ses rayons restent à comparer au vrai Roblox ; deux corps qui se tiennent ; la mesure d'un effet raté, dans `studio vfx` après `attaques-mieux` ; l'offre en Robux au bon moment, après une première publication.
 
 Démentis : « la première minute n'est pas regardée » (`note-exigeante` le fait), « nos cartes s'arrêtent à 480 studs » (une carte `.scene` de 2048 se construit), « un numéro de son en brouillon » (l'envoi par Open Cloud publie tout de suite).
 
