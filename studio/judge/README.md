@@ -4,6 +4,7 @@
 build/studio note JEU [--json]                 une note sur 100, et chaque point perdu : pourquoi, où, quelle commande
 build/studio note JEU --visite                 ce qu'un nouveau joueur a vu et fait, seconde par seconde
 build/studio note JEU --bareme 1               la même, avec l'ancien barème
+build/studio note JEU --tout                   remesurer un jeu qui n'a pas changé
 build/studio next JEU [--json]                 la seule action la plus utile, avec sa commande
 build/studio fix JEU [--write] [--json]        corrige ce qui est sûr ; n'écrit qu'avec --write
 build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écrits par la session, sinon « inconnus »
@@ -26,6 +27,8 @@ Un joueur et un créateur ne lisent pas les fichiers. Ils se demandent :
 | Est-ce que je reviens demain ? | le score est-il rendu au retour ; quand n'y a-t-il plus rien de neuf ; un rendez-vous du jour |
 | Est-ce beau, ou vide et répété ? | objets debout et visibles, aspects différents, part du sol sans rien |
 | Est-ce que ça se sent ? | part des actions qui font un son, et qui montrent autre chose qu'un texte |
+
+**Une seule mesure.** Tant que le jeu, les programmes et les kits sont les mêmes, `note`, `next` et `pret` redonnent leur dernière réponse, gardée dans `build/garde` du jeu (`studio/tenu`). Une mesure coupée par le temps n'est pas gardée.
 
 **La visite.** Un nouveau joueur arrive, ne bouge pas pendant dix secondes, va vers ce qui est proche, touche, clique ou frappe pendant 75 secondes, part et revient. Ce qui bouge tout seul n'est la réponse de rien. Son nom est tiré des textes du jeu : un script ne peut pas le prévoir, et le même jeu donne le même nom. `studio note JEU --visite` raconte la visite, ligne par ligne : c'est la preuve des sujets début, rythme, retour et sons.
 
