@@ -42,7 +42,7 @@ Du fond vers l'avant. Chaque plan a son plateau et sa caméra : `vue TOUR PLONGE
 
 Il réduit l'image à 64 et à 150 points de haut. Il refuse : un sujet de moins de 11 points sur 64, des sujets sur moins de 18 % de l'image (28 % pour une icône), des couleurs qui se confondent avec ce qui est autour, un sujet trop sombre, un plan coupé sans `deborde`, un titre sur plus de 16 % d'un sujet, des lettres de moins de 6 points sur 64 ou sans bord. `a_changer` donne la ligne de la fiche et ce qu'il faut y écrire. Code 0 : rien à changer ; 2 : à corriger.
 
-Ce qu'il ne sait pas : si l'affiche donne envie, si le visage est tourné vers nous, si deux sujets se gênent. Les seuils viennent des affiches des six jeux de `games/`, regardées une à une, pas de vrais clics.
+Ce qu'il ne sait pas : si l'affiche donne envie, si le visage est tourné vers nous, si deux sujets se gênent. Les modèles passent le juge sur les quinze jeux de `tests/game/` (120 images). Les seuils viennent des affiches des six jeux de `games/`, regardées une à une, pas de vrais clics.
 
 ## Ce qui manque
 
