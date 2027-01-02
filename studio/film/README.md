@@ -138,9 +138,10 @@ La bande de `games/CoinRush`, 15 s, 450 images en 1920 x 1080, 4 cœurs virtuels
 
 | | avant | maintenant |
 | --- | --- | --- |
-| le film fini, de rien au fichier | 165 s | 90 à 97 s |
-| `--rapide` | 33 s | 14 à 15 s |
+| le film fini, de rien au fichier | 165 s | 80 s |
+| `--rapide` | 33 s | 13 s |
 | une image d'une prise, 1920 x 1080 | 262 ms | 115 ms |
+| une image d'une prise au-dessus de la mer, 1920 x 1080 | 620 ms | 361 ms |
 | montage seul, prises déjà faites | 42,7 s | 27 s |
 | taille | 11,6 Mo | 10,1 Mo |
 
@@ -150,7 +151,7 @@ Où partait le temps d'une image (CoinRush, part du dessin) : environ 24 % pour 
 
 Ce qui a compté : huit points à la fois partout (`studio/render`) ; une prise s'écrit pendant que l'image suivante se dessine ; le montage commence dès la première prise finie (`News`). Reprendre les points de l'image d'avant n'aiderait pas : même `fixe`, la caméra d'un film bouge un peu à chaque image, comme tenue à la main. Les ombres des trois grands carrés sont déjà gardées quand seule la caméra bouge.
 
-Les quatre cœurs sont occupés à 90 % : pour descendre sous la minute, il faudrait encore un quart de calcul en moins. Ce qui reste cher : l'encodeur (29 %), le halo, le terrain point par point.
+Les quatre cœurs sont occupés à 90 % : pour descendre sous la minute, il faudrait encore un quart de calcul en moins. Ce qui reste cher : l'encodeur, le halo, les images du sol. Essayé sans gain sur l'encodeur : arrêter la mesure d'un déplacement dès qu'il dépasse le meilleur (mêmes octets, 5 % d'instructions en plus). Ne pas dessiner la fin d'une prise que personne ne voit ôterait 36 images sur 510, mais la prise s'écrit alors un peu autrement (60 dB d'écart sur CoinRush) : pas fait.
 
 ## Limites
 
