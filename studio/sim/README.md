@@ -365,6 +365,18 @@ Chaque point a son petit jeu dans `faithful_tests.blood`.
 - **Un décalage d'`UDim`** est entier. Roblox ne dit pas comment il coupe : vers zéro, comme Lune.
 - **`view NOM`**, pour une partie ouverte : l'écran et le monde de ce joueur. Dès le premier `view`, `own ID` dit un objet que ce joueur a seul, `boardof ID NOM` à qui est un panneau.
 
+### Ce qui coûte
+
+Mesuré en instructions machine sur trois gros jeux (`DuelDesDocks`, `FlotteDesIles`, une ville), pas au chronomètre. Cinq règles pour changer le moteur sans le ralentir :
+
+- `type` et `math` ne sont jamais réécrits dans le moteur : Luau n'appelle alors aucune fonction pour `math.max` ou `type(x)`. Ce qu'un script doit voir changé (`math.random`, `type`) passe par `__math` et `__type`, donnés seulement au script qui s'en sert.
+- `item[1]` appelle une métaméthode sur un objet qu'un joueur a changé seul, dix fois plus cher : `rawget(item, 1)` d'abord, là où l'on passe souvent.
+- `realm.linked` compte les objets qui changent de parent ou de nom. `realm.below` et `partsOf` gardent leur liste tant qu'il ne bouge pas : ne jamais écrire dans ces listes.
+- Un `Vector3` n'est gelé que si un script peut écrire `.X =`, `.Y =` ou `.Z =` ; un `CFrame` ne l'est jamais, sa métatable refuse l'écriture avec le même message.
+- Un rayon ne regarde une case de la grille que là où il la traverse.
+
+Le reste n'est pas dans le moteur : pour une partie courte, lire et compiler le programme fait près d'un tiers du temps.
+
 ## Une partie qui reste ouverte
 
 `bloodstudio-luau --live --game` charge le jeu une fois, puis avance pas à pas. Les ordres et les réponses sont dans `docs/PLAY.md`.
