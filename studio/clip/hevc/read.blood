@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The blocks of a slice, as they are written: Rec. ITU-T H.265, clause 7.3.8.
+namespace hevc
+
+// The order of the numbers of a square of 4, for the three ways to go through
+// it, as y * 4 + x; the order of the squares of a bigger one, as y * 8 + x.
+priv struct Paths { small: [[u8; 16]; 3], small_back: [[u8; 16]; 3], big: [[u8; 64]; 6], big_back: [[u8; 64]; 6] }
+
+priv fn slanted(log: u64, wide: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0; 64]
+    let side = 1i64 << log.to_i64()
+    let n: u64 = 0
+    for sum in 0i64..side * 2 - 1 { for x in 0i64..=sum { let y = sum - x; if x < side && y < side { out[n] = (y.to_u64() * wide + x.to_u64()).to_u8(); n += 1 } } }
+    out
+}
+
+priv fn paths() -> Paths {
+    let p = Paths { small: [[0; 16]; 3], small_back: [[0; 16]; 3], big: [[0; 64]; 6], big_back: [[0; 64]; 6] }
+    let d = slanted(2, 4)
+    for i in 0u64..16 { p.small[0][i] = d[i]; p.small[1][i] = i.to_u8(); p.small[2][i] = ((i & 3) * 4 + i / 4).to_u8() }
+    for k in 0u64..3 { for i in 0u64..16 { p.small_back[k][p.small[k][i].to_u64()] = i.to_u8() } }
+    // 0 to 3: slanted, for 1, 2, 4 and 8 squares a side. Then 2 a side, along and down.
+    for log in 0u64..4 { p.big[log] = slanted(log, 8) }
+    for i in 0u64..4 { p.big[4][i] = ((i / 2) * 8 + (i & 1)).to_u8(); p.big[5][i] = ((i & 1) * 8 + i / 2).to_u8() }
+    for k in 0u64..6 { for i in 0u64..(if k < 4 { 1u64 << (2 * k).to_u32() } else { 4 }) { p.big_back[k][p.big[k][i].to_u64()] = i.to_u8() } }
+    p
+}
+priv const PATHS: Paths = paths()
+
+// Which state tells if a number is not zero, by the squares on the right and
+// below that have some, and its place.
+priv const OF_SMALL: [u8; 16] = [0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8]
+priv const OF_NEAR: [[u8; 16]; 4] = [
+    [2, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], [2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0], [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]]
+
+priv const TINT_QP: [u8; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37, 37]
+
+/// The strength of the colours, from that of light.
+@overflow(wrap)
+pub fn tint_qp(qp: i32) -> u8 { if qp < 30 { std.num.max(qp, 0).to_u8() } else if qp > 43 { (qp - 6).to_u8() } else { TINT_QP[(qp - 30).to_u64()] } }
+
+priv const NO_MERGE: i8 = -1
+
+// The shapes of a block cut in pieces.
+pub const WHOLE: u8 = 0
+pub const TWO_ROWS: u8 = 1
+pub const TWO_COLS: u8 = 2
+pub const FOUR: u8 = 3
+pub const SMALL_TOP: u8 = 4
+pub const SMALL_LOW: u8 = 5
+pub const SMALL_LEFT: u8 = 6
+pub const SMALL_RIGHT: u8 = 7
+
+/// Reads the slices of one picture.
+pub struct Reader<H: Hand> {
+    plan: Plan, hand: H, parted: [u8; 160], row: [u8; 160], has_row: bool, raw: Vec<u8>,
+    // The slice, then the block being read.
+    now: u64, slice: u32, ctb: u64, kind: u8, log: u64, side: u64, cols: u64, cb_x: u64, cb_y: u64,
+    qp: i32, qp_before: i32, qp_hope: i32, qp_first: bool, told: bool, exact: bool, inside: bool, tint_way: u8, tint_add: [i32; 2],
+}
+
+pub fn Reader.new<H: Hand>(move plan: Plan, move hand: H) -> Reader<H> {
+    let (log, cols) = (plan.s.ctb, plan.cols)
+    Reader {
+        plan: move plan, hand: move hand, parted: [0; 160], row: [0; 160], has_row: false, raw: [], now: 0, slice: 0, ctb: 0, kind: 0, log, side: 1u64 << log.to_u32(), cols, cb_x: 0, cb_y: 0,
+        qp: 0, qp_before: 0, qp_hope: 0, qp_first: true, told: false, exact: false, inside: false, tint_way: 0, tint_add: [0; 2],
+    }
+}
+
+/// Reads a slice whose head is number `now` of the plan. `at` is its first block,
+/// `goes_on` when it is the rest of the slice before. False when it is broken.
+pub fn Reader.slice<H: Hand>(mut r: Reader<H>, at: u64, now: u64, goes_on: bool) -> bool {
+    let n = r.plan.cols * r.plan.rows
+    r.now = now
+    let h = r.plan.heads[r.now]
+    let (kind, qp) = (h.kind, h.qp)
+    let table: u64 = if kind == I { 0 } else if (kind == P) != h.table { 1 } else { 2 }
+    r.kind = kind
+    for c in 0u64..2 { r.tint_add[c] = h.tint[c] + r.plan.p.tint[c] }
+    if !goes_on { r.slice = at.to_u32(); r.qp_first = true }
+    let turn = r.plan.sheet.turn[at].to_u64()
+    let (waves, tiles) = (r.plan.p.waves, r.plan.p.tiles)
+    let begun = false
+    while turn < n {
+        let ctb = r.plan.sheet.place[turn].to_u64()
+        if r.plan.slice[ctb] != NOBODY { return false }
+        let tile = r.plan.sheet.tile[ctb]
+        let (x, y) = (ctb % r.cols, ctb / r.cols)
+        r.ctb = ctb
+        r.plan.slice[ctb] = r.slice
+        r.plan.head[ctb] = r.now.to_u16()
+        let new_tile = turn == 0 || r.plan.sheet.tile[r.plan.sheet.place[turn - 1].to_u64()] != tile
+        let new_row = waves && (x == 0 || r.plan.sheet.tile[ctb - 1] != tile)
+        if new_tile || new_row || !begun {
+            if begun { r.hand.again() }
+            // Each row begins with what the second block of the row above knew.
+            if new_row && !new_tile {
+                let there = y > 0 && x + 1 < r.cols && r.plan.slice[ctb - r.cols + 1] == r.slice && r.plan.sheet.tile[ctb - r.cols + 1] == tile
+                if there { r.hand.set_states(r.row) } else { r.hand.set_states(first_states(table, qp)) }
+            } else if !new_tile && !begun && goes_on { r.hand.set_states(r.parted) }
+            else { r.hand.set_states(first_states(table, qp)) }
+            if new_tile || new_row { r.qp_first = true }
+            begun = true
+        }
+        let (p0, l0, t0) = (r.plan.pieces.len().to_u32(), r.plan.lights.len().to_u32(), r.plan.tints.len().to_u32())
+        r.fixes(ctb, x, y)
+        r.tree(x << r.log.to_u32(), y << r.log.to_u32(), r.log, 0)
+        r.plan.moved[ctb] = Span { from: p0, to: r.plan.pieces.len().to_u32() }
+        r.plan.light[ctb] = Span { from: l0, to: r.plan.lights.len().to_u32() }
+        r.plan.tint[ctb] = Span { from: t0, to: r.plan.tints.len().to_u32() }
+        r.plan.done += 1
+        if r.hand.over() || r.plan.broken { return false }
+        let end = r.hand.last(.Slice { whole: turn + 1 == n })
+        // The second block of a row of this tile is done.
+        if waves && x > 0 && r.plan.sheet.tile[ctb - 1] == tile && (x == 1 || r.plan.sheet.tile[ctb - 2] != tile) { r.row = r.hand.states() }
+        turn += 1
+        if end { r.parted = r.hand.states(); return true }
+        if turn >= n { return false }
+        let next = r.plan.sheet.place[turn].to_u64()
+        let next_tile = r.plan.sheet.tile[next]
+        if (tiles && next_tile != tile) || (waves && (next_tile != tile || next % r.cols == 0 || r.plan.sheet.tile[next - 1] != next_tile)) { if !r.hand.last(.Part) { return false } }
+    }
+    false
+}
+
+// ---- How the points are corrected at the end ----
+
+priv fn Reader.fixes<H: Hand>(mut r: Reader<H>, ctb: u64, x: u64, y: u64) {
+    let on = r.plan.heads[r.now].sao
+    if !on[0] && !on[1] { return }
+    let tile = r.plan.sheet.tile[ctb]
+    if x > 0 && r.plan.slice[ctb - 1] == r.slice && r.plan.sheet.tile[ctb - 1] == tile && r.hand.bit(MERGE_SAO) { r.plan.fix[ctb] = r.plan.fix[ctb - 1]; return }
+    if y > 0 && r.plan.slice[ctb - r.cols] == r.slice && r.plan.sheet.tile[ctb - r.cols] == tile && r.hand.bit(MERGE_SAO) { r.plan.fix[ctb] = r.plan.fix[ctb - r.cols]; return }
+    let all = [NO_FIX; 3]
+    for c in 0u64..3 {
+        if !on[std.num.min(c, 1)] { continue }
+        let f = NO_FIX
+        if c == 2 { f.kind = all[1].kind; f.class = all[1].class }
+        else if r.hand.bit(KIND_SAO) { f.kind = if r.hand.coin() { 2 } else { 1 } }
+        if f.kind == 0 { continue }
+        for i in 0u64..4 { let v: i8 = 0; while v < 7 && r.hand.coin() { v += 1 }; f.more[i] = v }
+        if f.kind == 1 {
+            for i in 0u64..4 { if f.more[i] != 0 && r.hand.coin() { f.more[i] = -f.more[i] } }
+            f.class = r.hand.coins(5).to_u8()
+        } else {
+            f.more[2] = -f.more[2]; f.more[3] = -f.more[3]
+            if c < 2 { f.class = r.hand.coins(2).to_u8() }
+        }
+        all[c] = f
+    }
+    r.plan.fix[ctb] = all
+}
+
+// ---- Blocks ----
+
+// Is the block beside this point of the same slice and the same tile?
+@inline
+priv fn Reader.beside<H: Hand>(r: Reader<H>, x: u64, y: u64) -> bool {
+    let at = (y >> r.log.to_u32()) * r.cols + (x >> r.log.to_u32())
+    at == r.ctb || (r.plan.slice[at] == r.slice && r.plan.sheet.tile[at] == r.plan.sheet.tile[r.ctb])
+}
+
+priv fn Reader.tree<H: Hand>(mut r: Reader<H>, x: u64, y: u64, log: u64, depth: u64) {
+    let size = 1u64 << log.to_u32()
+    let (w, h) = (r.plan.s.w, r.plan.s.h)
+    let cut = log > r.plan.s.min
+    if cut && x + size <= w && y + size <= h {
+        let k = SPLIT
+        if x > 0 && r.beside(x - 1, y) && r.plan.deep[(y >> 3) * r.plan.wide8 + (x >> 3) - 1].to_u64() > depth { k += 1 }
+        if y > 0 && r.beside(x, y - 1) && r.plan.deep[((y >> 3) - 1) * r.plan.wide8 + (x >> 3)].to_u64() > depth { k += 1 }
+        cut = r.hand.bit(k)
+    }
+    if r.plan.p.steps && log + r.plan.p.step_depth >= r.log { r.told = false; r.expect(x, y) }
+    else if !r.plan.p.steps && depth == 0 { r.expect(x, y) }
+    if !cut { r.block(x, y, log, depth); return }
+    let half = size / 2
+    for i in 0u64..4 {
+        let (nx, ny) = (x + (i & 1) * half, y + (i >> 1) * half)
+        if nx < w && ny < h { r.tree(nx, ny, log - 1, depth + 1) }
+        if r.plan.broken || r.hand.over() { return }
+    }
+}
+
+// The strength that the neighbours let expect, for a group of blocks: 8.6.1.
+@overflow(wrap)
+priv fn Reader.expect<H: Hand>(mut r: Reader<H>, x: u64, y: u64) {
+    if r.qp_first { r.qp_before = r.plan.heads[r.now].qp; r.qp_first = false }
+    let before = r.qp_before
+    let mask = r.side - 1
+    let a = if x & mask > 0 { r.plan.qp[(y >> 3) * r.plan.wide8 + (x >> 3) - 1].to_i32() } else { before }
+    let b = if y & mask > 0 { r.plan.qp[((y >> 3) - 1) * r.plan.wide8 + (x >> 3)].to_i32() } else { before }
+    r.qp_hope = (a + b + 1) >> 1
+    r.qp = r.qp_hope
+}
+
+@inline(always)
+priv fn paint(mut to: Vec<u8>, wide: u64, x: u64, y: u64, w: u64, h: u64, v: u8) {
+    for j in y..y + h { let row = to.slice_mut(j * wide + x, j * wide + x + w); for i in 0..w { row[i] = v } }
+}
+
+@inline(always)
+priv fn mark(mut to: Vec<u8>, wide: u64, x: u64, y: u64, w: u64, h: u64, v: u8) {
+    for j in y..y + h { let row = to.slice_mut(j * wide + x, j * wide + x + w); for i in 0..w { row[i] |= v } }
+}
+
+// The left and top edges of a rectangle, in squares of 4.
+@inline
+priv fn Reader.edges<H: Hand>(mut r: Reader<H>, x: u64, y: u64, w: u64, h: u64, left: u8, top: u8) {
+    let wide = r.plan.wide4
+    let at = y * wide + x
+    if x & 1 == 0 && left != 0 { for j in 0..h { r.plan.what[at + j * wide] |= left } }
+    if y & 1 == 0 && top != 0 { let row = r.plan.what.slice_mut(at, at + w); for i in 0..w { row[i] |= top } }
+}
+
+// May the edge with the block that holds this point be smoothed?
+priv fn Reader.open_edge<H: Hand>(r: Reader<H>, x: u64, y: u64) -> bool {
+    let at = (y >> r.log.to_u32()) * r.cols + (x >> r.log.to_u32())
+    if at == r.ctb { return true }
+    (r.plan.slice[at] == r.slice || r.plan.heads[r.now].across) && (r.plan.p.across_tiles || r.plan.sheet.tile[at] == r.plan.sheet.tile[r.ctb])
+}
+
+priv fn Reader.block<H: Hand>(mut r: Reader<H>, x: u64, y: u64, log: u64, depth: u64) {
+    let size = 1u64 << log.to_u32()
+    let (x8, y8, n8, x4, y4, n4) = (x >> 3, y >> 3, size >> 3, x >> 2, y >> 2, size >> 2)
+    let wide8 = r.plan.wide8
+    r.exact = r.plan.p.exact && r.hand.bit(EXACT)
+    r.cb_x = x; r.cb_y = y
+    r.inside = true
+    let skip = false
+    if r.kind != I {
+        let k = SKIP_AT
+        if x > 0 && r.beside(x - 1, y) && r.plan.skipped[y8 * wide8 + x8 - 1] == 1 { k += 1 }
+        if y > 0 && r.beside(x, y - 1) && r.plan.skipped[(y8 - 1) * wide8 + x8] == 1 { k += 1 }
+        skip = r.hand.bit(k)
+    }
+    paint(mut r.plan.deep, wide8, x8, y8, n8, n8, depth.to_u8())
+    if !r.plan.heads[r.now].smooth_off {
+        r.edges(x4, y4, n4, n4, if x > 0 && r.open_edge(x - 1, y) { CUT_LEFT } else { 0 }, if y > 0 && r.open_edge(x, y - 1) { CUT_TOP } else { 0 })
+    }
+    if skip {
+        r.inside = false
+        paint(mut r.plan.skipped, wide8, x8, y8, n8, n8, 1)
+        r.piece(x, y, size, size, x, y, size, 0, WHOLE, depth, true)
+    } else {
+        if r.kind != I { r.inside = r.hand.bit(INSIDE_AT) }
+        let shape = WHOLE
+        if !r.inside || log == r.plan.s.min { shape = r.shape(log) }
+        if r.inside {
+            mark(mut r.plan.what, r.plan.wide4, x4, y4, n4, n4, INSIDE)
+            let raw = r.plan.s.raw && shape == WHOLE && log >= r.plan.s.raw_min && log <= r.plan.s.raw_max && r.hand.last(.Coded)
+            if raw { r.raw_block(x, y, log) }
+            else { r.ways(x, y, size, shape); r.parts(x, y, x, y, log, 0, 0, true, true, shape) }
+        } else {
+            let merged = r.pieces(x, y, size, shape, depth)
+            if (shape == WHOLE && merged) || r.hand.bit(ROOT) { r.parts(x, y, x, y, log, 0, 0, true, true, shape) }
+        }
+    }
+    if r.exact { r.plan.locked = true; mark(mut r.plan.what, r.plan.wide4, x4, y4, n4, n4, LOCKED) }
+    paint(mut r.plan.qp, wide8, x8, y8, n8, n8, r.qp.to_u8())
+    r.qp_before = r.qp
+}
+
+priv fn Reader.shape<H: Hand>(mut r: Reader<H>, log: u64) -> u8 {
+    if r.hand.bit(PARTS) { return WHOLE }
+    if r.inside { return FOUR }
+    if log == r.plan.s.min {
+        if r.hand.bit(PARTS + 1) { return TWO_ROWS }
+        if log == 3 { return TWO_COLS }
+        return if r.hand.bit(PARTS + 2) { TWO_COLS } else { FOUR }
+    }
+    let rows = r.hand.bit(PARTS + 1)
+    if !r.plan.s.amp || r.hand.bit(PARTS + 3) { return if rows { TWO_ROWS } else { TWO_COLS } }
+    let last = r.hand.coin()
+    if rows { if last { SMALL_LOW } else { SMALL_TOP } } else if last { SMALL_RIGHT } else { SMALL_LEFT }
+}
+
+// A block whose points are written as they are.
+priv fn Reader.raw_block<H: Hand>(mut r: Reader<H>, x: u64, y: u64, log: u64) {
+    let (a, b) = (r.plan.s.raw_bits[0], r.plan.s.raw_bits[1])
+    let n = 1u64 << (2 * log).to_u32()
+    let bytes = (n * a + n / 2 * b + 7) / 8
+    let raw = std.mem.take(mut r.raw)
+    r.hand.raw(bytes, mut raw)
+    if raw.len() < bytes { r.plan.broken = true; r.raw = move raw; return }
+    let bits = Bits.of(raw)
+    for c in 0u64..3 {
+        let from = r.plan.numbers.len().to_u32()
+        let (count, wide, shift) = if c == 0 { (n, a, (8 - a).to_u32()) } else { (n / 4, b, (8 - b).to_u32()) }
+        for _ in 0..count { r.plan.numbers.push(bits.take(wide) << shift) }
+        let half: u64 = if c == 0 { 0 } else { 1 }
+        let j = Job { x: (x >> half.to_u32()).to_u16(), y: (y >> half.to_u32()).to_u16(), log: (log - half).to_u8(), way: 1, kind: RAW_KIND, qp: 0, from, count: count.to_u32(), tall: 0, wide: 0, plane: c.to_u8() }
+        if c == 0 { r.plan.lights.push(j) } else { r.plan.tints.push(j) }
+    }
+    r.raw = move raw
+    if r.plan.s.raw_calm { r.plan.locked = true; mark(mut r.plan.what, r.plan.wide4, x >> 2, y >> 2, 1u64 << (log - 2).to_u32(), 1u64 << (log - 2).to_u32(), LOCKED) }
+}
+
+// ---- Ways of a block made from this picture, 8.4.2 ----
+
+priv fn Reader.ways<H: Hand>(mut r: Reader<H>, x: u64, y: u64, size: u64, shape: u8) {
+    let (n, part): (u64, u64) = if shape == FOUR { (4, size / 2) } else { (1, size) }
+    let hoped = [false; 4]
+    for i in 0..n { hoped[i] = r.hand.bit(GUESS) }
+    let wide = r.plan.wide4
+    let first: u8 = 0
+    for i in 0..n {
+        let (px, py) = (x + (i & 1) * part, y + (i >> 1) * part)
+        let at = (py >> 2) * wide + (px >> 2)
+        let a = if px > 0 && r.beside(px - 1, py) { r.plan.way[at - 1] } else { 1 }
+        let b = if py & (r.side - 1) > 0 { r.plan.way[at - wide] } else { 1 }
+        let c: [u8; 3] = if a == b { if a < 2 { [0, 1, 26] } else { [a, 2 + (a + 29) % 32, 2 + (a - 1) % 32] } }
+            else { [a, b, if a != 0 && b != 0 { 0 } else if a != 1 && b != 1 { 1 } else { 26 }] }
+        let way: u8 = 0
+        if hoped[i] { way = if !r.hand.coin() { c[0] } else if !r.hand.coin() { c[1] } else { c[2] } }
+        else {
+            way = r.hand.coins(5).to_u8()
+            if c[0] > c[1] { let t = c[0]; c[0] = c[1]; c[1] = t }
+            if c[0] > c[2] { let t = c[0]; c[0] = c[2]; c[2] = t }
+            if c[1] > c[2] { let t = c[1]; c[1] = c[2]; c[2] = t }
+            for v in c { if way >= v { way += 1 } }
+        }
+        if i == 0 { first = way }
+        paint(mut r.plan.way, wide, px >> 2, py >> 2, part >> 2, part >> 2, way)
+    }
+    if !r.hand.bit(TINT_WAY) { r.tint_way = first }
+    else { let v: u8 = match r.hand.coins(2) { 0 => 0, 1 => 26, 2 => 10, _ => 1 }; r.tint_way = if v == first { 34 } else { v } }
+}
+
+// ---- Pieces that come from past pictures ----
+
+// Returns true when the last one is taken whole from a neighbour.
+priv fn Reader.pieces<H: Hand>(mut r: Reader<H>, x: u64, y: u64, n: u64, shape: u8, depth: u64) -> bool {
+    let (half, q) = (n / 2, n / 4)
+    let open = !r.plan.heads[r.now].smooth_off
+    let (x4, y4, n4) = (x >> 2, y >> 2, n >> 2)
+    match shape {
+        WHOLE => r.piece(x, y, n, n, x, y, n, 0, shape, depth, false),
+        TWO_ROWS | SMALL_TOP | SMALL_LOW => {
+            let a = if shape == TWO_ROWS { half } else if shape == SMALL_TOP { q } else { n - q }
+            if open { r.edges(x4, (y + a) >> 2, n4, 1, 0, MOVE_TOP) }
+            let _ = r.piece(x, y, n, a, x, y, n, 0, shape, depth, false)
+            r.piece(x, y + a, n, n - a, x, y, n, 1, shape, depth, false)
+        },
+        TWO_COLS | SMALL_LEFT | SMALL_RIGHT => {
+            let a = if shape == TWO_COLS { half } else if shape == SMALL_LEFT { q } else { n - q }
+            if open { r.edges((x + a) >> 2, y4, 1, n4, MOVE_LEFT, 0) }
+            let _ = r.piece(x, y, a, n, x, y, n, 0, shape, depth, false)
+            r.piece(x + a, y, n - a, n, x, y, n, 1, shape, depth, false)
+        },
+        _ => {
+            if open { r.edges((x + half) >> 2, y4, 1, n4, MOVE_LEFT, 0); r.edges(x4, (y + half) >> 2, n4, 1, 0, MOVE_TOP) }
+            for i in 0u64..4 { let _ = r.piece(x + (i & 1) * half, y + (i >> 1) * half, half, half, x, y, n, i, shape, depth, false) }
+            false
+        },
+    }
+}
+
+priv fn Reader.piece<H: Hand>(mut r: Reader<H>, x: u64, y: u64, w: u64, h: u64, cb_x: u64, cb_y: u64, cb: u64, part: u64, shape: u8, depth: u64, skip: bool) -> bool {
+    let most = r.plan.heads[r.now].merges
+    let p = Piece {
+        x: x.to_u16(), y: y.to_u16(), w: w.to_u8(), h: h.to_u8(), cb_x: cb_x.to_u16(), cb_y: cb_y.to_u16(), cb: cb.to_u8(), part: part.to_u8(), shape,
+        merge: NO_MERGE, hope: [0; 2], index: [-1; 2], diff: [STILL; 2],
+    }
+    if skip || r.hand.bit(MERGE) {
+        let v: i8 = 0
+        if most > 1 && r.hand.bit(MERGE_AT) { v = 1; while v.to_u64() + 1 < most && r.hand.coin() { v += 1 } }
+        p.merge = v
+        r.plan.pieces.push(p)
+        return true
+    }
+    let (first, second) = (true, false)
+    if r.kind == B {
+        if w + h != 12 && r.hand.bit(SIDES + depth) { second = true }
+        else if r.hand.bit(SIDES + 4) { first = false; second = true }
+    }
+    let (refs, zero) = (r.plan.heads[r.now].refs, r.plan.heads[r.now].zero1)
+    for l in 0u64..2 {
+        if !(if l == 0 { first } else { second }) { continue }
+        p.index[l] = r.which(refs[l])
+        if !(l == 1 && zero && first) { p.diff[l] = r.shift() }
+        p.hope[l] = if r.hand.bit(HOPE) { 1 } else { 0 }
+    }
+    r.plan.pieces.push(p)
+    false
+}
+
+priv fn Reader.which<H: Hand>(mut r: Reader<H>, n: u64) -> i8 {
+    let v: u64 = 0
+    while v + 1 < n && (if v < 2 { r.hand.bit(WHICH + v) } else { r.hand.coin() }) { v += 1 }
+    v.to_i8()
+}
+
+@overflow(wrap)
+priv fn Reader.shift<H: Hand>(mut r: Reader<H>) -> Mv {
+    let (x, y) = (r.hand.bit(FAR), r.hand.bit(FAR))
+    let (x2, y2) = (x && r.hand.bit(FAR + 1), y && r.hand.bit(FAR + 1))
+    Mv { x: if x { r.one_shift(x2) } else { 0 }, y: if y { r.one_shift(y2) } else { 0 } }
+}
+
+@overflow(wrap)
+priv fn Reader.one_shift<H: Hand>(mut r: Reader<H>, more: bool) -> i16 {
+    let v: u32 = 1
+    if more {
+        let k: u64 = 1
+        v = 2
+        while k < 16 && r.hand.coin() { v += 1u32 << k.to_u32(); k += 1 }
+        v += r.hand.coins(k)
+    }
+    (if r.hand.coin() { -v.to_i32() } else { v.to_i32() }).to_i16()
+}
+
+// ---- Transforms ----
+
+// `cb` and `cr`: does the square above have some colour?
+priv fn Reader.parts<H: Hand>(mut r: Reader<H>, x: u64, y: u64, bx: u64, by: u64, log: u64, depth: u64, at: u64, cb: bool, cr: bool, shape: u8) {
+    let s = r.plan.s
+    let four = r.inside && shape == FOUR
+    let deepest = if r.inside { s.deep_intra + (if four { 1 } else { 0 }) } else { s.deep_inter }
+    let cut = if log <= s.tb_max && log > s.tb_min && depth < deepest && !(four && depth == 0) { r.hand.bit(CUT + 5 - log) }
+        else { log > s.tb_max || (four && depth == 0) || (s.deep_inter == 0 && !r.inside && shape != WHOLE && depth == 0) }
+    let (u, v) = (cb, cr)
+    if log > 2 { u = cb && r.hand.bit(HAS_TINT + depth); v = cr && r.hand.bit(HAS_TINT + depth) }
+    else if depth == 0 { u = false; v = false }
+    if cut {
+        let half = 1u64 << (log - 1).to_u32()
+        for i in 0u64..4 {
+            r.parts(x + (i & 1) * half, y + (i >> 1) * half, x, y, log - 1, depth + 1, i, u, v, shape)
+            if r.plan.broken { return }
+        }
+        return
+    }
+    let light = if r.inside || depth != 0 || u || v { r.hand.bit(HAS_LIGHT + (if depth == 0 { 1 } else { 0 })) } else { true }
+    let (x4, y4, n4) = (x >> 2, y >> 2, 1u64 << (log - 2).to_u32())
+    if depth > 0 && !r.plan.heads[r.now].smooth_off {
+        // The edges of the whole block are known already.
+        r.edges(x4, y4, n4, n4, if x > r.cb_x { CUT_LEFT } else { 0 }, if y > r.cb_y { CUT_TOP } else { 0 })
+    }
+    if light { mark(mut r.plan.what, r.plan.wide4, x4, y4, n4, n4, FILLED) }
+    if (light || u || v) && r.plan.p.steps && !r.told { r.step() }
+    let way = if r.inside { r.plan.way[y4 * r.plan.wide4 + x4] } else { MOVED }
+    r.square(x, y, log, 0, way, light)
+    if log > 2 { r.square(x / 2, y / 2, log - 1, 1, if r.inside { r.tint_way } else { MOVED }, u); r.square(x / 2, y / 2, log - 1, 2, if r.inside { r.tint_way } else { MOVED }, v) }
+    else if at == 3 { r.square(bx / 2, by / 2, 2, 1, if r.inside { r.tint_way } else { MOVED }, u); r.square(bx / 2, by / 2, 2, 2, if r.inside { r.tint_way } else { MOVED }, v) }
+}
+
+// How much the strength changes: 9.3.3.10.
+@overflow(wrap)
+priv fn Reader.step<H: Hand>(mut r: Reader<H>) {
+    let v: i32 = 0
+    if r.hand.bit(STEP) {
+        v = 1
+        while v < 5 && r.hand.bit(STEP + 1) { v += 1 }
+        if v == 5 {
+            let k: u64 = 0
+            while k < 8 && r.hand.coin() { v += 1i32 << k.to_i32(); k += 1 }
+            if k > 0 { v += r.hand.coins(k).to_i32() }
+        }
+        if r.hand.coin() { v = -v }
+    }
+    if v < -26 || v > 25 { r.plan.broken = true; return }
+    r.told = true
+    r.qp = (r.qp_hope + v + 52) % 52
+}
+
+// One square of one plane: its guess, and its numbers when it has some.
+priv fn Reader.square<H: Hand>(mut r: Reader<H>, x: u64, y: u64, log: u64, c: u64, way: u8, has: bool) {
+    if !has && way == MOVED { return }
+    let from = r.plan.numbers.len()
+    let qp = if c == 0 { r.qp.to_u8() } else { tint_qp(std.num.clamp(r.qp + r.tint_add[c - 1], 0, 57)) }
+    let j = Job { x: x.to_u16(), y: y.to_u16(), log: log.to_u8(), way, kind: PLAIN, qp, from: from.to_u32(), count: 0, tall: 0, wide: 0, plane: c.to_u8() }
+    if has { r.numbers(mut j, c) }
+    j.count = (r.plan.numbers.len() - from).to_u32()
+    if c == 0 { r.plan.lights.push(j) } else { r.plan.tints.push(j) }
+}
+
+@inline(always) @overflow(wrap)
+priv fn Reader.far_end<H: Hand>(mut r: Reader<H>, base: u64, c: u64, log: u64) -> u64 {
+    let (off, shift) = if c == 0 { (3 * (log - 2) + ((log - 1) >> 2), ((log + 1) >> 2).to_u32()) } else { (15u64, (log - 2).to_u32()) }
+    let (v, most) = (0u64, log * 2 - 1)
+    while v < most && r.hand.bit(base + off + (v >> shift)) { v += 1 }
+    v
+}
+
+@inline @overflow(wrap)
+priv fn Reader.farther<H: Hand>(mut r: Reader<H>, v: u64) -> u64 {
+    if v < 4 { return v }
+    let n = (v >> 1) - 1
+    (1u64 << n.to_u32()) * (2 + (v & 1)) + r.hand.coins(n).to_u64()
+}
+
+// What is left of a big number: 9.3.3.11.
+@inline @overflow(wrap)
+priv fn Reader.rest<H: Hand>(mut r: Reader<H>, rice: u64) -> u32 {
+    let n: u64 = 0
+    while n < 20 && r.hand.coin() { n += 1 }
+    if n < 4 { return (n.to_u32() << rice.to_u32()) + r.hand.coins(rice) }
+    let more = n - 3 + rice
+    let v = if more > 16 { let top = r.hand.coins(more - 16); (top << 16) | r.hand.coins(16) } else { r.hand.coins(more) }
+    ((((1u32 << (n - 3).to_u32()) + 2) << rice.to_u32())) + v
+}
+
+// The numbers of a square: 7.3.8.11.
+@overflow(wrap)
+priv fn Reader.numbers<H: Hand>(mut r: Reader<H>, mut j: Job, c: u64) {
+    let log = j.log.to_u64()
+    let tint: u64 = if c == 0 { 0 } else { 1 }
+    let inside = j.way != MOVED
+    if r.exact { j.kind = EXACT_KIND }
+    else if log == 2 {
+        if r.plan.p.flat && r.hand.bit(PLAIN_AT + tint) { j.kind = SKIP } else if c == 0 && inside { j.kind = SINE }
+    }
+    let px = r.far_end(LAST_X, c, log)
+    let py = r.far_end(LAST_Y, c, log)
+    let lx = r.farther(px)
+    let ly = r.farther(py)
+    let path: u64 = if inside && (log == 2 || (log == 3 && c == 0)) { if j.way >= 6 && j.way <= 14 { 2 } else if j.way >= 22 && j.way <= 30 { 1 } else { 0 } } else { 0 }
+    if path == 2 { let t = lx; lx = ly; ly = t }
+    let squares = if path == 0 || log == 2 { log - 2 } else { path + 3 }
+    let side = 1u64 << (log - 2).to_u32()
+    let last = PATHS.big_back[squares][((ly >> 2) * 8 + (lx >> 2)) & 63].to_u64()
+    let first_place = PATHS.small_back[path][(ly & 3) * 4 + (lx & 3)].to_u64()
+    let hides = r.plan.p.signs && !r.exact
+    let (tall, broad, full, calm) = (0u64, 0u64, 0u64, true)
+    let base = IS + (if c == 0 { if log == 2 { 0 } else if log == 3 { if path == 0 { 9 } else { 15 } } else { 21 } } else if log == 2 { 27 } else if log == 3 { 36 } else { 39 })
+    for back in 0..last + 1 {
+        let i = last - back
+        let square = PATHS.big[squares][i & 63].to_u64()
+        let (sx, sy) = (square & 7, square >> 3)
+        let near = (if sx + 1 < side { (full >> (square + 1).to_u32()) & 1 } else { 0 }) | (if sy + 1 < side { ((full >> (square + 8).to_u32()) & 1) * 2 } else { 0 })
+        let (coded, sure) = (true, false)
+        if back > 0 && i > 0 { coded = r.hand.bit(GROUP + tint * 2 + (if near > 0 { 1 } else { 0 })); sure = true }
+        if !coded { continue }
+        full |= 1u64 << square.to_u32()
+        // Which ones are not zero, from the last to the first.
+        let found: [u8; 16] = [0; 16]
+        let n: u64 = 0
+        let k: u64 = 16
+        if back == 0 { k = first_place; found[0] = k.to_u8(); n = 1 }
+        let here = base + (if c == 0 && log > 2 && i > 0 { 3 } else { 0 })
+        while k > 1 {
+            k -= 1
+            let place = PATHS.small[path][k & 15].to_u64()
+            let s = if log == 2 { base + OF_SMALL[place].to_u64() } else { here + OF_NEAR[near & 3][place].to_u64() }
+            if r.hand.bit(s) { found[n & 15] = k.to_u8(); n += 1; sure = false }
+        }
+        if k == 1 {
+            let s = if i == 0 { IS + tint * 27 } else { here + OF_NEAR[near & 3][0].to_u64() }
+            if sure || r.hand.bit(s) { found[n & 15] = 0; n += 1 }
+        }
+        if n == 0 { continue }
+        // How big they are.
+        let set = (if i == 0 || c > 0 { 0u64 } else { 2 }) + (if back > 0 && !calm { 1 } else { 0 })
+        let size: [u32; 16] = [1; 16]
+        let (state, second) = (1u64, 16u64)
+        let some = std.num.min(n, 8)
+        for m in 0..some {
+            if r.hand.bit(OVER1 + tint * 16 + set * 4 + state) { size[m & 15] = 2; state = 0; if second == 16 { second = m } }
+            else if state > 0 && state < 3 { state += 1 }
+        }
+        calm = state != 0
+        if second < 16 && r.hand.bit(OVER2 + tint * 4 + set) { size[second & 15] = 3 }
+        let hidden = hides && found[0] > found[(n - 1) & 15] + 3
+        let signs = if hidden { r.hand.coins(n - 1) << 1 } else { r.hand.coins(n) }
+        let (rice, sum) = (0u64, 0u32)
+        for m in 0..n {
+            let v = size[m & 15]
+            let most: u32 = if m >= 8 { 1 } else if m == second { 3 } else { 2 }
+            if v == most {
+                v += r.rest(rice)
+                if v > 3u32 << rice.to_u32() { rice = std.num.min(rice + 1, 4) }
+            }
+            sum += v
+            let minus = if hidden && m + 1 == n { sum & 1 == 1 } else { (signs >> (n - 1 - m).to_u32()) & 1 == 1 }
+            let place = PATHS.small[path][(found[m & 15] & 15).to_u64()].to_u64()
+            let (x, y) = (sx * 4 + (place & 3), sy * 4 + (place >> 2))
+            tall = std.num.max(tall, y); broad = std.num.max(broad, x)
+            let held = std.num.min(v, 32768).to_i32()
+            let number = if minus { -held } else { std.num.min(held, 32767) }
+            r.plan.numbers.push(((y * 32 + x).to_u32() << 16) | (number.to_u32() & 0xffff))
+        }
+        if r.hand.over() { r.plan.broken = true; return }
+    }
+    j.tall = tall.to_u8() + 1
+    j.wide = broad.to_u8() + 1
+}

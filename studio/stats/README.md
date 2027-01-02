@@ -24,7 +24,7 @@ Dans la fenêtre : page Compte Roblox, bouton Chiffres. Lecture seule. Les chiff
 - `look` : plus mauvais d'un cinquième ou plus que la période d'avant. Rien n'est lancé.
 - `ok: false`, statut 2 : un chiffre demandé manque, `missing` dit pourquoi. Les autres sont gardés ; si rien n'est lu, les fichiers ne changent pas.
 - Un chiffre, public ou privé, qui n'a pas pu être relu (pas de clé, clé refusée, limite atteinte) garde sa dernière valeur et ses dates ; `note` le dit. Un autre jeu, ou « pas de données » répondu par Roblox, ne garde rien.
-- La clé n'est jamais montrée : ni entière, ni un morceau de huit signes ou plus, en petites lettres ou en majuscules.
+- La clé n'est jamais montrée : ni entière, ni un morceau de quatre signes ou plus, en petites lettres ou en majuscules.
 - Une limite (429) ou une panne courte (503) est attendue quatre fois au plus, 60 s au plus chacune, cinq minutes en tout.
 
 Test : `build/studio proof stats` construit le programme et lance `blood test stats` : le vrai programme et le vrai curl devant deux faux Roblox en Blood (`fake_tests.blood`, `server_tests.blood`). `STUDIO_ROBLOX_URL=http://127.0.0.1:PORT` vise un faux serveur ; une autre adresse est refusée.

@@ -24,7 +24,7 @@ cd studio && blood build --release proof.main --opt 2 -o ../build/bloodstudio-pr
 
 ## Les épreuves
 
-Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui dure plus de dix minutes est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. Le banc écrit alors « NON PROUVÉ », et rend 2 si rien d'autre n'a réussi. `--strict` la compte comme ratée.
+Chaque partie tourne dans son propre programme et son propre dossier, une par cœur. Une partie qui plante ou qui se bloque est ratée, les autres continuent. « Ignorée » veut dire qu'un contrôle n'a pas pu se faire (Lune absente, par exemple) : elle est comptée à part, jamais comme réussie. Le banc écrit alors « NON PROUVÉ », et rend 2 si rien d'autre n'a réussi. `--strict` la compte comme ratée.
 
 Ajouter une épreuve : une fonction qui s'arrête avec `must`, une ligne dans `PROOFS`, `parts_of` et `do_part` (`proofs.blood`), et au moins une faute dans `faults.blood`. Un test refuse une épreuve sans faute.
 
@@ -53,6 +53,8 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 | `tests/studio_stats.sh` | `studio proof stats --strict` |
 | `tools/build-tools.sh` | `studio proof build`, ou `studio proof build robot judge` |
 
+`garde` n'a pas de script d'avant : la clé gardée ne sert qu'à son propriétaire, rien ne part sans un oui à exactement cela, chaque commande s'annule, le journal raconte et n'écrase pas une main, ce qui ramerait est dit avec son script.
+
 ### Ce que vérifiait chaque script, et où c'est maintenant
 
 | Script | Avant | Partie |
@@ -74,6 +76,17 @@ Le studio jugé est celui qui est à côté de ce programme, d'où qu'on l'appel
 Plus sévère qu'avant : une étape que le juge dit « pas encore écrite » est ignorée, donc ratée avec `--strict` ; `studio find` compte aussi ce qu'il compare. `studio_models` refaisait ses deux programmes, l'épreuve prend ceux de `build/` : `studio proof build model_view scultab` d'abord après un changement.
 
 Lune reste un témoin, comme curl : sans eux, la partie est ignorée et le dit. Les juges de `tests/convert/judge` et les scénarios de `tests/roblox` sont encore des scripts Lune.
+
+## Lent n'est pas bloqué
+
+Une commande n'est pas arrêtée par une horloge, qui compterait aussi le travail des autres programmes de la machine. Elle l'est (`work.blood`) :
+
+- après trop de **travail** : le temps de processeur de la commande et de tout ce qu'elle a lancé, quinze minutes pour une commande, quarante pour une partie ;
+- quand elle ne fait **plus rien** : moins d'un centième de cœur pendant trois minutes pour une commande, dix pour une partie.
+
+La réponse dit lequel des deux, et le travail déjà fait. Dans une épreuve, `ask`, `good`, `working` et `finished` comptent ainsi ; `run` et `start` gardent leurs secondes, pour un petit programme qui répond tout de suite.
+
+Un travail long qui doit donner deux fois les mêmes octets se coupe en deux parties jumelles, lancées ensemble, que `runner.blood` compare (`TWINS`).
 
 ## Ensemble sur une machine
 
