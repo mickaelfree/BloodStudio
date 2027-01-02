@@ -64,7 +64,7 @@ Refaire ne touche à rien d'autre. Un fichier changé à la main est gardé et l
 | `contraire` | deux règles au même départ qui se défont, quand leurs conditions peuvent être vraies ensemble |
 | `jamais` | un objet qui n'est sur aucune carte, une monnaie que rien ne donne, une condition impossible |
 | `prix` | `enlever 25 Or, vitesse 32` : qui n'a rien a la vitesse quand même ; écrire `payer` |
-| `vide` | une action sur un mort ou sur un joueur parti |
+| `vide` | une action sur un mort ou sur un joueur parti ; sa monnaie aussi : sa partie est déjà gardée |
 | `muet` | un son sans numéro Roblox |
 
 ## Mesures

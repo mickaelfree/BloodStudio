@@ -15,7 +15,7 @@ Le jeu est lancé deux secondes dans une copie : murs cachés, blocs créés par
 
 Ce que la réponse dit : la part du sol atteinte depuis l'arrivée, ce qui n'est **jamais atteint**, et où l'on tombe **sans retour**. L'image, vue de dessus : bleu près de l'arrivée, jaune loin, rouge jamais atteint, orange sans retour, violet une porte, rayé un danger, traits blancs les sauts, bleus les chutes, verts les échelles. Un étage en dessous a la sienne. Elle dit aussi la part du sol qui est sous l'eau, et les portes au-delà de 60, prises pour des murs.
 
-Portes : les blocs `Porte_…`. Dans un jeu plus ancien, `Wall_NOM` en est une aussi quand `barriere NOM` est dans `monde.world`, ou quand NOM est une zone de `ZonesSettings` ; un autre `Wall_` est un mur. Une porte ouverte quand le jeu commence reste une porte.
+Portes : les blocs `Porte_…`. Dans un jeu plus ancien, `Wall_NOM` en est une aussi quand `barriere NOM` est dans `monde.world`, ou quand NOM est une zone de `ZonesSettings` ; un autre `Wall_` est un mur. C'est vrai même si `chemins.txt` n'a pas de ligne `porte`. Une porte ouverte quand le jeu commence reste une porte.
 
 `chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1, puis 2, puis 4 tout seul quand la carte est trop grande et que rien n'est écrit ; un grand terrain lisse, fait de cubes de 4 studs, commence à 2 ou à 4), `carreau` (côté du plus grand polygone).
 
@@ -49,7 +49,7 @@ Portes : les blocs `Porte_…`. Dans un jeu plus ancien, `Wall_NOM` en est une a
 
 ## Une carte trop vieille
 
-`studio make` compare les fichiers du jeu (et cette commande) à ceux de la dernière fois, gardés dans `build/chemins/sources`. Rien n'a changé : rien n'est lancé. Sinon la carte est refaite, et c'est dit à côté de la réponse. Un jeu sans carte n'en reçoit pas. Si la carte ne peut pas être refaite, l'ancienne reste et la raison est dite. Un kit plus vieux que la carte est nommé, avec la commande qui le met à jour ; le kit, lui, ne lit jamais une carte d'une autre écriture.
+`studio make` compare les fichiers du jeu (et cette commande) à ceux de la dernière fois, gardés dans `build/chemins/sources`. Rien n'a changé : rien n'est lancé. Sinon la carte est refaite, et c'est dit à côté de la réponse. Un jeu sans carte n'en reçoit pas. Si la carte ne peut pas être refaite, l'ancienne reste et la raison est dite. Un kit plus ancien reçoit une carte qu'il sait lire.
 
 ## Recast et Detour, ligne par ligne
 
