@@ -50,6 +50,7 @@ Ce sont des choix, pas des vérités : aucun joueur n'a été interrogé.
 - Le sol est posé à côté de celui du jeu. Une dalle près de l'arrivée y mène, une autre en revient. Dans un obby, chaque étape a la sienne.
 - Une monnaie absente devient la première du jeu (c'est dit dans `notes`) ; les armes deviennent celles du jeu ; les bandeaux de l'écran descendent sous ceux qui sont là.
 - Tout est essayé sur une copie : les parties du jeu, celles de la pièce avec l'argent de départ de la source, puis le robot. Un nouveau défaut grave, une partie perdue ou un texte caché : rien n'est écrit.
+- Un score que le jeu fait lui-même n'est pas gardé par la sauvegarde qui arrive avec une pièce : `notes` donne la ligne à écrire pour le garder.
 - `zones`, `tutoriel`, `menu`, `sons`, `mesures` et `langues` parlent du jeu entier : ils ne se prennent pas seuls.
 
 ## Limites
