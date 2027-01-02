@@ -18,6 +18,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio play JEU --count` | dit quelle fonction coûte le plus, quand le jeu rame | rien |
 | `build/studio next JEU` | dit la seule chose la plus utile à faire maintenant | rien |
 | `build/studio note JEU` | donne une note sur 100 et chaque point perdu | rien |
+| `build/studio note JEU --vite` | dit en quelques secondes ce qui est déjà sûr, et ce qui reste à passer | rien |
 | `build/studio note JEU --visite` | raconte ce qu'un nouveau joueur voit et fait, seconde par seconde | rien |
 | `build/studio fix JEU` | montre ce qui se corrige tout seul | rien |
 | `build/studio fix JEU --write` | corrige tout seul ce qui est sûr, rejoue, et défait ce qui nuit | avec write, change les sources ; défait ce qui nuit |

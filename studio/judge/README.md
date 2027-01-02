@@ -2,6 +2,7 @@
 
 ```
 build/studio note JEU [--json]                 une note sur 100, et chaque point perdu : pourquoi, où, quelle commande
+build/studio note JEU --vite [--json]          la première note seule, en quelques secondes : ce qui est sûr, et ce qui reste à passer
 build/studio note JEU --visite                 ce qu'un nouveau joueur a vu et fait, seconde par seconde
 build/studio note JEU --bareme 1               la même, avec l'ancien barème
 build/studio next JEU [--json]                 la seule action la plus utile, avec sa commande
@@ -9,6 +10,8 @@ build/studio fix JEU [--write] [--json]        corrige ce qui est sûr ; n'écri
 build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écrits par la session, sinon « inconnus »
 build/studio proof judge                       les épreuves ; `blood test judge` lance aussi les vrais programmes de build/
 ```
+
+**La première note.** Un jeu reçu (`studio import`) sans partie écrite n'attend pas le robot : `note` dit d'abord, dès que le jeu est construit et son début regardé, entre quels deux nombres sera la note, les pertes déjà sûres, et ce qui reste à passer. La note entière suit, dans la même sortie. Le contenu ne dépend pas de la vitesse de l'ordinateur : ce sont toujours les mêmes règles, celles qui lisent les fichiers et la carte au départ. `--vite` s'arrête là, pour tout jeu ; en JSON, elle porte `premiere` et `entre`, jamais `note`, pour qu'on ne la prenne pas pour la note. Avec `--json` sans `--vite`, rien ne change : une seule réponse, la note entière.
 
 Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.
 
