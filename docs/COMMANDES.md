@@ -48,6 +48,8 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio context JEU --notes` | relit pourquoi le jeu est ainsi | rien |
 | `build/studio context JEU --note "decision: les prix de départ restent bas" studio.fiche:depart` | garde le pourquoi d'un choix, lié à un réglage ou un objet | écrit notes/NOM.note |
 | `build/studio retour JEU place.rbxl` | ramène dans le jeu ce que tu as changé dans Roblox Studio ; --write l'écrit | rien sans --write |
+| `build/studio point JEU "avant pirate"` | garde ce moment du jeu sous un nom | écrit le nom dans .studio/ |
+| `build/studio point JEU retour "avant pirate"` | ramène le jeu à un moment gardé. D'abord : `build/studio point JEU "avant pirate"` | avec back, rend les fichiers de ce moment ; undo le défait |
 | `build/studio sauve JEU` | garde un exemple de ce qu'un joueur a sauvé, avant une nouvelle version | écrit saves/ dans le jeu |
 | `build/studio sauve verifie JEU` | dit ce que les joueurs d'hier perdraient avec le jeu d'aujourd'hui. D'abord : `build/studio sauve JEU` | rien |
 | `build/studio tables JEU` | met chaque liste du jeu dans un tableur : prix, ennemis, objets | écrit build/tables |
@@ -96,6 +98,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio change JEU --at REVISION --write set ID Transparency 0.5` | change un réglage d'un objet : taille (Size), couleur (Color), matière… | avec write, change les sources et note le contraire |
 | `build/studio change JEU --at REVISION --write delete ID` | supprime un objet ; ID et REVISION viennent de studio query | avec write, change les sources et note le contraire |
 | `build/studio undo JEU` | annule la dernière commande, quelle qu'elle soit, même après fermeture. D'abord : `un change --write` | rend les octets d'avant |
+| `build/studio undo JEU --by Ana` | annule le dernier changement de cette personne ou de cet agent, et garde celui des autres. D'abord : `un change --write --by Ana` | rend les octets d'avant |
 | `build/studio redo JEU` | refait le changement annulé. D'abord : `un undo` | refait le changement |
 | `build/studio theme JEU pirate` | change tout le style d'un mot : mine, foret, bonbon, espace, pirate, arene, grimoire | change les fichiers que personne n'a changés à la main ; les autres sont dans kept |
 | `build/studio theme JEU` | liste les styles, les couleurs et les lumières | rien |
@@ -131,8 +134,6 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio inutile JEU` | dit ce dont plus rien ne se sert : scripts, sons, modèles, écrans | rien |
 | `build/studio doublons JEU` | trouve les fonctions écrites plusieurs fois | rien |
 | `build/studio risque JEU Or` | dit tout ce qui dépend d'un nom et quelles parties le montrent, avant d'y toucher | rien |
-| `build/studio point JEU "avant pirate"` | garde ce moment du jeu sous un nom | écrit le nom dans .studio/ |
-| `build/studio point JEU retour "avant pirate"` | ramène le jeu à un moment gardé. D'abord : `build/studio point JEU "avant pirate"` | rend les octets d'avant |
 | `build/studio tuiles studio/tuiles/exemples/donjon.tuiles JEU` | fait un donjon, une ville ou une côte de carreaux : murs, coins et toits se joignent seuls | écrit une carte et sa fiche |
 | `build/studio piece liste JEU` | liste les objets faits une fois et posés cent fois : en changer un les change tous | rien |
 | `build/studio world peindre games/Nouveau --do "heure 18"` | change le monde d'un geste : lieu, chemin, colline, arbres, heure. D'abord : `build/studio new games/Nouveau && rm games/Nouveau/maps/Arena.scene && build/studio world studio/world/exemples/vallee.world games/Nouveau` | écrit monde.world, monde.semis, maps/, models/ et code/ du monde ; une carte non prouvée n'est pas écrite |
