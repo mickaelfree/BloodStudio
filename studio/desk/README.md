@@ -13,6 +13,23 @@ La scène, la liste des objets, les réglages de l'objet choisi, l'historique, l
 
 Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/native` peut partir, avec ce que dit « Ce qui peut partir ».
 
+## Revoir une partie
+
+Plus, puis Revoir une partie : une partie de `play/`, telle que son joueur l'a vue, à la vitesse voulue, en avant et en arrière. Elle se joue une fois (`studio replay --images 60`), et soixante instants de chaque seconde sont gardés dans `build/replay/PARTIE/images` ; rien d'autre n'est écrit.
+
+| Touche | Fait |
+| --- | --- |
+| Espace, R | lire, reculer ; la même touche arrête |
+| Gauche, Droite | une image ; avec Maj, dix ; la molette aussi |
+| Haut, Bas | la vitesse, de × 0,05 à × 10 |
+| Page haut, Page bas ; Début, Fin | l'action d'avant, d'après ; le début, la fin |
+| E | ce qui a raté en premier |
+| J, P | un autre joueur ; la liste des parties |
+
+La ligne du temps se tire à la main. Dessous, les actions ; au-dessus, ce qui a raté. Sous l'image : la caméra, la dernière action, et ce que le joueur entend, en mots. L'image atteinte en reculant est la même qu'en avançant, point par point.
+
+Mesuré sur un jeu de tir, 16 s et 18 Mo d'enregistrement, 4 cœurs : 4,5 s pour jouer et garder, 7 ms pour un pas en arrière sans le dessin, 220 Mo de plus que la fenêtre seule. Limites : aucun son n'est joué ; les écrans posés dans le monde n'y sont pas ; l'écran n'est gardé que pour le premier joueur ; d'une partie à plusieurs serveurs, le premier seul. Parcours : `exemples/revoir-partie.gestes`.
+
 ## Gestes
 
 | Geste | Souris ou doigt | Clavier |
@@ -461,6 +478,7 @@ Un écran tiré à la main (Boutique de RoyaumeMine, sa fenêtre ouverte), fenê
 | `letters.blood`, `sheet.blood` | lettres et formes |
 | `tiles.blood` | la carte au carreau |
 | `gesture.blood` | les gestes écrits en lignes |
+| `rerun.blood`, `rerun_look.blood` | une partie revue, en avant et en arrière |
 | `play.blood`, `link.blood` | la partie jouée, et les programmes derrière elle |
 | `walk.blood` | le corps : marcher, sauter, se heurter |
 | `faces.blood`, `boards.blood` | les écrans du jeu, et ceux du décor |

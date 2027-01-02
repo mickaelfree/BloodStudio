@@ -71,7 +71,7 @@ config off                            Roblox ne répond plus aux configs ; `conf
 policy Mia ArePaidRandomItemsRestricted true   réponse de PolicyService pour ce joueur, à écrire avant `join`
 ```
 
-`date`, `datastore`, `config` et `policy` ne prennent pas de temps. `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
+`date`, `datastore`, `config` et `policy` ne prennent pas de temps. Écrites avant la première action, ces lignes sont vues pareil par `studio play`, `studio replay`, un film et la page des arrêts : les scripts trouvent `date` en démarrant, et les autres juste après leur premier passage (`studio/sim/opening.blood`, épreuve `studio/replay/start_tests.blood`). `config` : jeu existant ou en Blood exact ; les essais de Roblox (experiments) ne sont pas joués, `GetConfigForPlayerAsync` donne la même valeur à tous. Sans `close`, les fonctions de `BindToClose` sont appelées à la fin de la partie, joueurs présents, avec 30 secondes au plus.
 
 Pour un jeu existant seulement (tout jeu fait par `studio new` ou `studio game` en est un) :
 
@@ -82,6 +82,7 @@ save Ana v1                           avant `join` : ce qu'Ana a gardé, l'exemp
 save Ana {"Money":{"Amount":7}}       la même chose, écrite ici
 expect-save Ana Money.Amount 50       ce que le kit `sauvegarde` a écrit pour elle : après son départ, ou une sauvegarde automatique
 use Mia Sword                         outil, ProximityPrompt ou ClickDetector
+hold Mia Right+Space*6 Right*18 -*6   des touches tenues ensemble, chaque groupe pendant ce nombre de soixantièmes de seconde ; `-` : aucune. Chaque image en voit exactement autant
 network Mia slow 0.5                  ses messages, dans les deux sens, et ce que les scripts du serveur changent mettent une demi-seconde (60 au plus)
 network Mia lose 1                    le prochain message qu'elle envoie est perdu
 network Mia miss 1                    le prochain message qu'elle reçoit est perdu
@@ -131,7 +132,7 @@ expect-together Ana Bob               dans le même serveur
 - Une action va au serveur où est son joueur. Un voyage dure deux secondes. Un groupe parti d'un même appel arrive dans le même serveur. Un serveur vide se ferme après cinq secondes, avec `BindToClose`, sauf le premier.
 - `TeleportAsync`, `TeleportOptions` (réservé, serveur précis, données), `GetJoinData`, `TeleportInitFailed`, l'ancien `Teleport` d'un client : ses données n'arrivent pas au serveur, comme chez Roblox. `MemoryStoreService` : cartes triées et cartes simples, durées, 32 Ko par valeur, limite de demandes par minute.
 - Une valeur changée par `UpdateAsync` l'est d'un seul coup : deux serveurs ne se croisent jamais au milieu.
-- Pas là : files `GetQueue`, serveurs privés payés (`VipServerId`), écran de voyage, la fenêtre et `studio replay` avec plusieurs serveurs. L'image montre le premier serveur.
+- Pas là : files `GetQueue`, serveurs privés payés (`VipServerId`), écran de voyage, la fenêtre et `studio film` avec plusieurs serveurs. L'image montre le premier serveur.
 
 Pages suivies : [changer de lieu](https://create.roblox.com/docs/projects/teleport), [TeleportOptions](https://create.roblox.com/docs/reference/engine/classes/TeleportOptions), [mémoire commune](https://create.roblox.com/docs/cloud-services/memory-stores). Épreuves : `places_tests.blood`.
 
@@ -299,6 +300,7 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 - **`join`.** La position ne sert qu'à un jeu sans SpawnLocation.
 - **`key`.** La touche déclenche aussi le `ProximityPrompt` le plus proche, à portée.
 - **`view NOM`** : voir « Fidélité ».
+- **`trace`**, avant le premier pas : la caméra et les sons de chaque joueur (`docs/PLAY.md`). Éteint, rien n'en est calculé. Une `Sound` mise à `Playing = true` compte comme `Play`.
 - **`leave NOM`** sans ID : le joueur quitte la partie.
 - **Messages.** `src/ServerScriptService/Main.server.luau:12: texte`. Pour un fichier `.blood`, « (ligne du Luau produit) » suit la ligne. 100 messages par pas au plus.
 - **Temps.** 20 s de calcul pour charger, 10 s pour le premier pas, 3 s pour les autres. Au-delà : `fail`, avec le script et sa ligne.
@@ -323,6 +325,8 @@ Pour un jeu existant :
 - Une valeur du mauvais type n'est refusée que pour une propriété que le simulateur joue.
 - Un jeu dans l'ancien Blood (sans `//! luau`) n'a ni le contrôle des noms, ni les limites, ni les événements différés.
 - `QueryDescendants` ne connaît pas `:in-radius`. `debug.info` donne seulement `s` et `l`, pour un niveau de la pile.
+- **La caméra de chaque joueur** est là où Roblox la met, à chaque lecture, même quand aucun script ne l'écrit : derrière le corps, plus près si un mur la gêne, ou dans la tête en première personne. `CFrame`, `Focus`, `ViewportSize`, `WorldToViewportPoint`, `WorldToScreenPoint` (58 points plus haut, sous la barre), `ViewportPointToRay` avec sa profondeur, `ScreenPointToRay`. Ce qu'un script écrit tient jusqu'à l'image suivante ; ensuite Roblox ne garde que la direction du regard. `Scriptable` : tout reste. Une image que personne ne lit ne coûte rien. Une autre caméra a un écran de 1 sur 1, comme la page de Roblox le dit. Relu dans le dépôt `Roblox/creator-docs` (`Camera.yaml`), `create.roblox.com` étant fermé d'ici. Les pages ne donnent pas ces nombres, qui sont **supposés** : 12,5 de distance, 1,5 au-dessus du milieu du corps, 15° vers le bas, tête à moins de 1, regard limité à 80°, mur à 0,3.
+- Ce qui manque à cette caméra : `GetPropertyChangedSignal("CFrame")` ne dit que ce qu'un script écrit ; `Watch`, `Fixed` et `Orbital` ne bougent pas ; `Mouse.Hit` ne la suit pas.
 - `BindToRenderStep` ignore sa priorité : les fonctions tournent dans l'ordre où elles ont été reliées.
 - Un jeu dans l'ancien Blood a la même cadence et le dernier `Tween` l'emporte aussi, mais un `Tween` y saute à sa fin et les tâches passent avant toute l'image.
 - Un jeu dans l'ancien Blood : une boucle sans `task.wait` arrête toute la partie, sans nommer le script.

@@ -121,7 +121,7 @@ Avec un `progressToken`, une nouvelle par seconde dit qui travaille et ce qui es
 Une réponse porte l'image elle-même (contenu `image` du protocole), à côté du texte :
 
 - `see` : une image du jeu, PNG, JPEG ou WebP, réduite à `width` points, 768 sans rien, 1600 au plus.
-- `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, bien moins la deuxième fois (`build/garde/vues`), 1280 points de large, 176 Ko.
+- `board` : une partie en une planche de douze moments, chacun avec sa seconde et ce que fait la partie, par l'œil du joueur (`who` : lequel). `sees` : `Porte,Coffre`, une ligne par chose : quand elle est vue, hors du cadre, ou cachée par quoi. Sans serveur : `build/studio mcp planche JEU PARTIE --sees Porte`. C'est la planche de `studio replay` : la partie est jouée une seule fois. CoinRush, 13 s de jeu : 0,6 s sur 4 cœurs. Un moment déjà dessiné n'est pas refait (`build/garde/vues`).
 - `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
 
 - `armes`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.
@@ -250,7 +250,7 @@ Les arguments changent un peu : `project` partout, `path` au lieu de `in`, `docu
 - Un lien posé par un autre programme entre la vérification et le travail n'est pas vu.
 - Une annulation de `make` laisse un `build/` incomplet : le relancer.
 - Un projet Rojo seul (`*.project.json`, sans `studio.game`) : `import` d'abord, puis `build` et `play`. Ses sources ne sont pas récrites.
-- `board` montre ce que dessine `replay` : les images d'un écran y sont grises, et l'écran est celui du premier joueur.
+- `board` montre ce que dessine `replay` : les images d'un écran y sont grises, et l'écran est celui du premier joueur, ou de `who`.
 - `light` montre un décor témoin, pas la carte du jeu. `vitrine` rend `ok: false` quand les parties ne montrent pas quatre choses : les images faites sont là, et `manque` dit quoi jouer.
 - `ui_preview` montre le fichier seul : un texte mis par un script n'y est pas. Pour juger un écran en jeu : `board`, `replay` avec `at`, ou `ux`.
 - Une forme de `models/` ou un `.obj` peut nommer un autre fichier de forme (`import("…")`) : c'est `sculta-blood` qui l'ouvre, même hors du jeu, dans `model` comme dans `build`.
