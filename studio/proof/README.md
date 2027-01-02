@@ -91,11 +91,12 @@ La page dit ROUGE, VERT SEUL (raté à côté des autres, réussi sans rien d'au
 
 Chaque travail tourne dans une copie du dépôt, une par cœur, avec des programmes faits des sources du jour : deux `blood test` ne s'attendent plus, et `build/` n'est pas touché. Il laisse un relevé : sa réponse, et la somme de tout ce qu'il a lu. Linux date la première lecture de chaque fichier ; cette date est remise loin en arrière avant, et regardée après (`lane.blood`). Tant que rien de tout cela ne change, le travail est **repris** : une commande coupée continue donc où elle en était.
 
-- Un programme compte par ses sources et non par ses octets. Le compilateur ouvre toutes les sources d'un espace : pour les essais d'un paquet, seules comptent celles de ses paquets, de ceux de ses essais, et de ceux que son texte nomme (un fichier nommé compte seul). Les essais d'un autre paquet ne comptent pas. Du paquet `proof`, que presque tous utilisent, seuls comptent les fichiers dont ils se servent vraiment.
+- Un programme compte par ses sources et non par ses octets. Le compilateur ouvre toutes les sources d'un espace : pour les essais d'un paquet, seules comptent celles de ses paquets, de ceux de ses essais, et de ceux que son texte nomme (un fichier nommé compte seul). Les essais d'un autre paquet ne comptent pas. Du paquet `proof`, que presque tous utilisent, seuls comptent les fichiers dont ils se servent vraiment ; pour une épreuve aussi, sauf si elle lance elle-même le programme des épreuves.
 - Les essais d'un paquet vont par huit, ou par deux s'ils sont lourds : lancer un groupe coûte de deux à huit secondes.
 - `--minutes N` : après ce temps, rien ne commence plus ; ce qui est commencé finit, et la page dit PAS FINI. Les durées viennent de la fois d'avant : la première fois, il dépasse.
 - `--depuis` sert surtout à une machine neuve, sans relevés : ce qui ne peut pas lire un fichier changé est « non touché », compté à part et jamais dit vert.
 - Un travail qui écrit dans les sources est rouge.
+- Ce qui limite : le 2 janvier 2027, tout demande neuf heures d'un cœur, deux heures et demie sur quatre. Ce sont les essais eux-mêmes (`vm`, `theme`, `mcp`, `desk`), pas la compilation ni l'attente. Pour savoir vite : `--minutes`.
 - Limites : un fichier cherché et absent ne laisse pas de trace ; ce qui vient d'ailleurs (Lune, curl, la police du système) n'est pas dans la somme ; un disque qui ne date pas les lectures ne reprend rien, et la page le dit.
 
 ## Lent n'est pas bloqué
