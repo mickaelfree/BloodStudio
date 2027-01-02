@@ -44,7 +44,7 @@ Une carte s'écrit comme une pièce. Le décalage dit ce qui est dans quoi. `stu
 | `herite PIECE` | une variante : tout vient de PIECE, sauf ce qui suit |
 | `etait ANCIEN` | l'ancien nom ; ce qui en parlait le trouve encore |
 
-`ANGLE` : des quarts de tour (1 à 3), ou trois angles en degrés. Sous un objet, décalé : `couleur`, `matiere`, `transparence`, `forme`, `angle`, `taille`, `fixe`, `solide`, `echelle`, `si`, `@attribut`, ou le nom Roblox de la propriété.
+`ANGLE` : des quarts de tour (1 à 3), ou trois angles en degrés. Sous un objet, décalé : `couleur`, `matiere`, `transparence`, `forme`, `angle`, `taille`, `fixe`, `solide`, `ombre`, `echelle`, `si`, `@attribut`, ou le nom Roblox de la propriété.
 
 - Ce qui bouge, éclaire ou sonne : `tourne Z 5`, `lampe chaude`, `enseigne dos "Forge"`, voir [`studio/vivant`](../vivant/README.md).
 - `$porte` lit un réglage. `$large/2+1` calcule ; avec des espaces, `$(large / 2 + 1)`. Mêmes signes, même ordre et mêmes fonctions que dans un `.sculta` (`**`, `//`, `%`, `min`, `max`, `sqrt`…). Le `$` distingue un réglage d'un texte ou d'une couleur. `$$` au début d'un mot écrit `$`.
