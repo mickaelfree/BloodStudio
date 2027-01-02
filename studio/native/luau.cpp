@@ -74,17 +74,41 @@ bool restrictProcess(bool live) {
     return true;
 }
 
+// The collector of Luau waits until the heap doubled: a game that holds 330 MiB would pass the
+// limit with half of it free. From one half of the limit on, it starts at a quarter more, and
+// near the limit everything free is given back at once. Done between two instructions of the VM.
+lua_State* owner;
+bool eager;
+size_t nextSweep;
+void sweep(lua_State* state, int gc) {
+    if (gc >= 0) return;
+    lua_callbacks(state)->interrupt = nullptr;
+    if (!eager) {
+        eager = true;
+        lua_gc(state, LUA_GCSETGOAL, 125);
+    }
+    if (heapBytes < nextSweep) return;
+    lua_gc(state, LUA_GCCOLLECT, 0);
+    nextSweep = std::max(most.heap / 8 * 7, heapBytes + most.heap / 32);
+}
+
 // Count only allocations owned by the VM. RLIMIT_AS separately bounds the compiler.
 void* allocate(void*, void* ptr, size_t oldSize, size_t size) {
     if (!ptr) oldSize = 0;
-    if (size > most.heap - (heapBytes - oldSize))
+    if (size > most.heap - (heapBytes - oldSize)) {
+        // Once: what stops here still has to say why.
+        static bool full;
+        if (!full && owner) most.heap += 32 * MiB;
+        full = true;
         return nullptr;
+    }
     void* memory = nullptr;
     if (size == 0)
         std::free(ptr);
     else if (!(memory = std::realloc(ptr, size)))
         return nullptr;
     heapBytes = heapBytes - oldSize + size;
+    if (size && owner && heapBytes > most.heap / 2 && (!eager || heapBytes > nextSweep) && !lua_callbacks(owner)->interrupt) lua_callbacks(owner)->interrupt = sweep;
     return memory;
 }
 
@@ -510,6 +534,19 @@ struct Program {
     }
 };
 
+// What fills the memory, in the words of the simulator, when there is no more.
+std::string heavy(lua_State* state, std::string reason) {
+    if (reason.find("not enough memory") == reason.npos) return reason;
+    owner = nullptr;
+    lua_settop(state, 0);
+    lua_gc(state, LUA_GCCOLLECT, 0);
+    most.heap += 16 * MiB;
+    lua_getglobal(state, "__heavy");
+    if (lua_isfunction(state, -1) && lua_pcall(state, 0, 1, 0) == 0 && lua_isstring(state, -1))
+        reason += std::string(": ") + lua_tostring(state, -1);
+    return reason;
+}
+
 // Reads the whole program, which is then on the stack. 2: it cannot be read, and the reason is there.
 int check(lua_State* state, std::string_view text) {
     size_t length = 0;
@@ -522,6 +559,8 @@ int check(lua_State* state, std::string_view text) {
 
 // Reads and runs the program, with `results` on the stack. 3: it stopped, and the reason is there.
 int start(lua_State* state, std::string_view text, int results) {
+    owner = state;
+    nextSweep = most.heap / 8 * 7;
     Program parts(text);
     if (parts.codes.empty()) {
         if (int wrong = check(state, text)) return wrong;
@@ -559,7 +598,7 @@ int live() {
     lua_pushcfunction(main, line, "__bs_line");
     lua_setglobal(main, "__bs_line");
     // The program answers with: order(verb, ...), step(seconds), place(line).
-    if (int wrong = start(main, {source, size}, 3)) stop((wrong == 2 ? "Luau compile: " : "") + reasonOf(main));
+    if (int wrong = start(main, {source, size}, 3)) stop((wrong == 2 ? "Luau compile: " : "") + heavy(main, reasonOf(main)));
     std::free(source);
     if (!lua_isfunction(main, 1) || !lua_isfunction(main, 2) || !lua_isfunction(main, 3))
         stop("this program cannot be played live");
@@ -586,7 +625,7 @@ int live() {
             rest = cut == std::string_view::npos ? std::string_view() : rest.substr(cut + 1);
         }
         allow(seconds);
-        if (lua_pcall(main, count, 0, 0) != 0) stop(reasonOf(main));
+        if (lua_pcall(main, count, 0, 0) != 0) stop(heavy(main, reasonOf(main)));
         allow(0);
         if (!stepping) continue;
         seconds = stepTime;
@@ -622,7 +661,7 @@ int run(size_t size, bool only) {
         if (lua_type(state, -1) == LUA_TSTRING) {
             size_t len;
             const char* reason = lua_tolstring(state, -1, &len);
-            append({reason, len}, most.log - 64);
+            append(heavy(state, {reason, len}), most.log - 64);
         } else {
             append("non-string error", most.log - 64);
         }
