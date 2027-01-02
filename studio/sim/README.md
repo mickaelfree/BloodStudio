@@ -400,7 +400,7 @@ Quand la place a `StreamingEnabled`, un joueur n'a pas encore ce qui est loin. L
 - **Demander** : `RequestStreamAroundAsync`, `ReplicationFocus`, `AddReplicationFocus`. `touch` et `use` d'une partie font d'abord venir l'objet.
 - **Une erreur** sur un objet pas encore arrivé dit son nom, sa distance et quoi écrire. Sans jouer, `studio check` montre dans `traps` les chemins directs d'un script de joueur vers un objet hors de `StreamingMinRadius` autour du départ.
 
-Non vérifié, choisi ici, car le dépôt n'a que les noms de l'API (`references/api.txt`) et aucun essai dans Roblox :
+Non vérifié, choisi ici, car le dépôt n'a que les noms de l'API (`references/api.txt`) et aucun essai dans Roblox. La page [Instance streaming](https://create.roblox.com/docs/workspace/streaming) n'a pas pu être lue : le réseau des agents refuse cet hôte (essayé le 2 janvier 2027). Rien de ce qui suit n'est donc dit conforme :
 
 - le moment : ce qui est dans `StreamingMinRadius` est là tout de suite, ce qui est dans `StreamingTargetRadius` une demi-seconde après, puis à chaque seizième de ce rayon parcouru (32 studs au plus) ;
 - avant d'avoir un corps, le joueur est là où il apparaîtra ;
