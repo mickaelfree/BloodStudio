@@ -14,7 +14,7 @@ Le jeu est lancé deux secondes dans une copie : murs cachés, blocs créés par
 
 Ce que la réponse dit : la part du sol atteinte depuis l'arrivée, ce qui n'est **jamais atteint**, et où l'on tombe **sans retour**. L'image, vue de dessus : bleu près de l'arrivée, jaune loin, rouge jamais atteint, orange sans retour, violet une porte, rayé un danger, traits blancs les sauts, bleus les chutes, verts les échelles. Un étage en dessous a la sienne. Elle dit aussi la part du sol qui est sous l'eau, et les portes au-delà de 60, prises pour des murs.
 
-Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a faits (`Wall_NOM`). Une porte ouverte quand le jeu commence reste une porte.
+Portes : les blocs `Porte_…`, et ceux que `barriere NOM` de `monde.world` a faits (`Porte_NOM`, ou `Wall_NOM` dans une carte plus ancienne). Une porte ouverte quand le jeu commence reste une porte.
 
 `chemins.txt` : plusieurs `corps` (un géant a sa carte), `danger Lave 8` (y marcher coûte huit fois plus), `porte`, `ignore`, `maille` (0,5 stud ; 1, puis 2 tout seul quand la carte est trop grande et que rien n'est écrit), `carreau` (côté du plus grand polygone).
 
