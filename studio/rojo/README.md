@@ -58,7 +58,7 @@ BLOODSTUDIO_ROJO_CASES=DOSSIER blood test rojo -k hand
 
 ```sh
 build/bloodstudio-rojo reprise JEU                       # une page ; --json pour un programme
-build/bloodstudio-rojo reprise parties JEU --write       # trois premières parties
+build/bloodstudio-rojo reprise parties JEU --write       # trois premières parties ; --secondes N, 60 sinon
 build/bloodstudio-rojo reprise rendre JEU PROJET --write # les scripts changés, dans les sources Rojo
 ```
 
@@ -67,6 +67,10 @@ build/bloodstudio-rojo reprise rendre JEU PROJET --write # les scripts changés,
 **La page** dit ce que le jeu contient, ce qui démarre tout seul, ce que fait un joueur et quelle ligne répond, les messages entre joueur et serveur, la sauvegarde, puis les dix plus gros risques, chacun avec sa ligne et quoi faire. Elle lit l'arbre de chaque script, sans le jouer. Un nom est suivi dans un script (`local shop = game.ReplicatedStorage.Shop`), une fonction jusque dans un module ; ce qui n'est pas sûr n'accuse personne. Une page sans risque ne prouve pas un jeu sain : `studio robot` le joue.
 
 **Les parties** viennent d'essais, sur une copie : chaque objet touché, cliqué, chaque bouton et chaque touche que les scripts écoutent est essayé dans le simulateur ; l'action qui donne le plus est gardée, cinq fois de suite. Si aucune ne montre rien seule (trois portes, puis l'arrivée), toutes les autres passent d'abord, puis ce qui ne sert pas est enlevé. Une valeur attendue a été vue avec deux tirages différents. Une partie dit ce que le jeu fait aujourd'hui, pas ce qu'il devrait faire. `faults` donne les erreurs de scripts rencontrées. Un fichier `play/` déjà là n'est jamais remplacé.
+
+**Le temps.** Une seule partie essaie toutes les actions à la suite, puis les trois meilleures sont jouées à part ; rien n'est joué deux fois. L'avancement se lit pendant le travail, et avec `--write` chaque partie est écrite dès qu'elle est prête. Quand le temps est fini, `cut` est vrai et `next` donne la commande pour aller plus loin : ce qui est trouvé dépend alors de la vitesse de l'ordinateur.
+
+**Les erreurs du jeu.** Les parties disent le jeu tel qu'il est. Les erreurs qu'il avait déjà vont dans `play/erreurs.txt` : `studio play` passe avec celles-là (`known`), rate avec toute autre, et dit dans `gone` celles que personne ne voit plus. Un jeu qui a trop d'erreurs pour les écrire toutes (« and N more errors ») rate toujours. `studio note` les compte toujours. Le numéro de ligne n'est pas comparé.
 
 **Le retour** compare trois textes : celui de l'import, celui du jeu, celui du projet aujourd'hui. Seules les lignes changées sont écrites, avec les fins de ligne du fichier ; le reste garde ses octets. Un script neuf va dans le dossier de ses voisins. Un script changé des deux côtés arrête tout (code 2, rien n'est écrit). `left` dit ce qui ne revient pas : un objet changé par `changes/`, un module fait d'un `.json`, un script supprimé, les ajouts en Blood.
 

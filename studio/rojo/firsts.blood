@@ -13,7 +13,16 @@ namespace rojo
 
 /// A play and what was seen while it was written.
 pub struct Draft { name: str, text: str, about: str, good: bool, why: Vec<str> }
-pub struct Drafts { plays: Vec<Draft>, tried: u64, useful: Vec<str>, faults: Vec<str> }
+/// `known`: the errors that the game already has, which play/erreurs.txt keeps. `cut`: the time
+/// was over before everything was tried. `saved`: the files that were written on the way.
+pub struct Drafts { plays: Vec<Draft>, tried: u64, useful: Vec<str>, faults: Vec<str>, known: Vec<str> = [], cut: bool = false, saved: Vec<str> = [] }
+
+/// One search: its copy of the game, its time, and what was already played.
+priv struct Hunt { game: str, home: str, begun: u64, limit: u64, memo: Map<str, Vec<(str, str)>>, one: u64 = 2, look: u64 = 4, round: u64 = 0 }
+
+priv fn Hunt.spent(h: Hunt) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - h.begun) / 1_000_000_000 }
+priv fn Hunt.left(h: Hunt) -> u64 needs { std.sys.Clock } { let s = h.spent(); if s >= h.limit { 0 } else { h.limit - s } }
+priv fn Hunt.tell(h: Hunt, words: str) needs { std.sys.Clock, std.sys.Stdio } { std.sys.Stdio.eprintln("reprise : $words ; ${h.spent()} s sur ${h.limit}") }
 
 priv const WHO: str = "Mia"
 // Long enough for a crop to grow and a wave to come.
@@ -38,11 +47,11 @@ priv fn copy_game(from: str, to: str, folder: str) needs { std.sys.Fs } fails { 
     }
 }
 
-priv fn ask(words: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+priv fn ask(words: Vec<str>, time: u64 = 120) -> str needs { std.sys.Process } fails { Refused } {
     let cmd = std.sys.argv_command(words)
     cmd.stdout = .Capture
     cmd.stderr = .Null
-    std.sys.timeout(mut cmd, 120_000_000_000)
+    std.sys.timeout(mut cmd, std.num.min(time, 600) * 1_000_000_000)
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail refuse(leaf(words[0]), "ce programme n'a pas répondu ($kind) : lancez make game-tools") }
     "${out.stdout}".trim().clone()
 }
@@ -155,19 +164,58 @@ priv fn first_player(m: Option<Moment>) -> Option<Vec<(str, str)>> { match m { .
 // What no game writes: the answer then says what is really there.
 priv const ASKED: str = "rien-de-tel"
 
+// What a play is asked to say at a moment: each value, by a check that always fails.
+priv fn asks_for(keys: Vec<str>) -> Vec<str> { [if k.starts_with("score ") { "expect-stat $WHO ${k[6..]} $ASKED" } else { "expect-seen server Players/$WHO @${k[6..]} $ASKED" } for k in keys] }
+priv fn head_of(k: str) -> str { if k.starts_with("score ") { "stat ${k[6..]} = $ASKED (found " } else { "seen server Players/$WHO @${k[6..]} = $ASKED (found " } }
+
+/// The same, but what was played once is not played again.
+priv fn scan(mut h: Hunt, keys: Vec<str>, all: Vec<Vec<str>>) -> Vec<Vec<(str, str)>> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    let fresh = Vec.new<Vec<str>>()
+    for one in all { if !h.memo.contains(play_text(one)) && !fresh.contains(one) { fresh.push(one.clone()) } }
+    if !fresh.is_empty() {
+        let found = play_these(h.game, keys, fresh, h.left() + 30)?
+        for i in 0..fresh.len() { h.memo.insert(play_text(fresh[i]), found[i].clone()) }
+    }
+    [(h.memo.lookup(play_text(one)) ?? Vec.new<(str, str)>()).clone() for one in all]
+}
+
+/// All the actions one after the other, in one play: the game is loaded once. Which of them
+/// changed a score or a value, the best first. They disturb each other, so this only says
+/// which ones are worth a play of their own.
+priv fn in_a_row(mut h: Hunt, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    if keys.is_empty() { return [] }
+    let asks = asks_for(keys)
+    let all = joined(joined(steps, ["wait 3"]), asks)
+    for one in tries { all = joined(all, joined([one.clone(), "wait 2"], asks)) }
+    let _ = try { std.sys.Fs.remove_tree("${h.game}/play")? }
+    write_play(h.game, "essai0", play_text(joined(all, ["expect-missing RienDuTout"])))?
+    let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", h.game.clone()], h.left() + 30)?) ?? return []
+    if said.plays.is_empty() { return [] }
+    // The checks fail in the order of the play: the n-th answer of a key is that of the n-th moment.
+    let moments = Vec.filled<Vec<(str, str)>>(tries.len() + 1, [])
+    for k in keys {
+        let (head, n) = (head_of(k), 0u64)
+        for f in said.plays[0].failed { if f.starts_with(head) && f.ends_with(")") && n < moments.len() { moments[n].push((k.clone(), f[head.len()..f.len() - 1].clone())); n += 1 } }
+    }
+    let scored = Vec.new<(i64, u64)>()
+    for i in 0..tries.len() { let score = effects(moments[i], moments[i + 1]).1; if score > 0 { scored.push((score, i)) } }
+    scored.sort_by { (a: (i64, u64), b: (i64, u64)) -> Ordering => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    [tries[i].clone() for (_s, i) in scored.slice(0, std.num.min(scored.len(), 3))]
+}
+
 /// Play all of these at once, and say what the player has at the end of each: one program
 /// for the whole game, where `studio replay` would load it every time.
-priv fn scan(game: str, keys: Vec<str>, all: Vec<Vec<str>>) -> Vec<Vec<(str, str)>> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+priv fn play_these(game: str, keys: Vec<str>, all: Vec<Vec<str>>, time: u64) -> Vec<Vec<(str, str)>> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
     let _ = try { std.sys.Fs.remove_tree("$game/play")? }
-    let asks = [if k.starts_with("score ") { "expect-stat $WHO ${k[6..]} $ASKED" } else { "expect-seen server Players/$WHO @${k[6..]} $ASKED" } for k in keys]
+    let asks = asks_for(keys)
     for i in 0..all.len() { write_play(game, "essai$i", play_text(joined(joined(all[i], asks), ["expect-missing RienDuTout"])))? }
     let out = Vec.filled<Vec<(str, str)>>(all.len(), [])
-    let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", game.clone()])?) ?? return out
+    let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", game.clone()], time)?) ?? return out
     for p in said.plays {
         let i = std.num.parse_u64(p.name.replace("essai", "")) ?? all.len()
         if i >= all.len() { continue }
         for k in keys {
-            let head = if k.starts_with("score ") { "stat ${k[6..]} = $ASKED (found " } else { "seen server Players/$WHO @${k[6..]} = $ASKED (found " }
+            let head = head_of(k)
             for f in p.failed { if f.starts_with(head) && f.ends_with(")") { out[i].push((k.clone(), f[head.len()..f.len() - 1].clone())) } }
         }
         for line in p.screen { if line.starts_with("$WHO ") { out[i].push(("text ${line[WHO.len() + 1..]}", "")) } }
@@ -176,11 +224,22 @@ priv fn scan(game: str, keys: Vec<str>, all: Vec<Vec<str>>) -> Vec<Vec<(str, str
     out
 }
 
-/// The actions that give the most after these steps. Each one plays alone.
-priv fn best_of(game: str, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>, mut faults: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+/// The action that gives the most after these steps. With many of them, one play tries them
+/// all first, and only the best ones play alone.
+priv fn best_of(mut h: Hunt, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>, mut faults: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
+    if tries.len() > 4 {
+        let few = in_a_row(mut h, keys, steps, tries)?
+        if !few.is_empty() { let one = best_alone(mut h, keys, steps, few, mut faults)?; if !one.is_empty() { return one } }
+        // Nothing sure in a row: each one alone, if there is time.
+        if h.left() < h.one * 4 { return [] }
+    }
+    best_alone(mut h, keys, steps, tries, mut faults)?
+}
+
+priv fn best_alone(mut h: Hunt, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>, mut faults: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
     let all: Vec<Vec<str>> = [joined(steps, ["wait 3"])]
     for one in tries { all.push(joined(steps, [one.clone(), "wait 2"])) }
-    let found = scan(game, keys, all)?
+    let found = scan(mut h, keys, all)?
     for i in 0..tries.len() {
         for (k, _v) in found[i + 1] {
             // `click Mia Hud.Title: … is not a button` speaks of the try, not of the game.
@@ -196,23 +255,23 @@ priv fn best_of(game: str, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>, mut
 
 /// Some actions show nothing alone: pick three crops, then sell. All the others first, then
 /// this one; what was not needed is taken away again.
-priv fn after_others(game: str, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+priv fn after_others(mut h: Hunt, keys: Vec<str>, steps: Vec<str>, tries: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
     let all = Vec.new<Vec<str>>()
     for one in tries {
         let before = joined(steps, [other.clone() for other in tries if other != one])
         all.push(joined(before, ["wait 3"]))
         all.push(joined(before, [one.clone(), "wait 2"]))
     }
-    let found = scan(game, keys, all)?
+    let found = scan(mut h, keys, all)?
     let (best, most) = (tries.len(), 0i64)
     for i in 0..tries.len() { let score = effects(found[i * 2], found[i * 2 + 1]).1; if score > most { best = i; most = score } }
     if best == tries.len() { return [] }
     let needed = [other.clone() for other in tries if other != tries[best]]
     let i: u64 = 0
-    while i < needed.len() {
+    while i < needed.len() && h.left() > h.one * 2 {
         let less = [needed[j].clone() for j in 0..needed.len() if j != i]
         let before = joined(steps, less)
-        let two = scan(game, keys, [joined(before, ["wait 3"]), joined(before, [tries[best].clone(), "wait 2"])])?
+        let two = scan(mut h, keys, [joined(before, ["wait 3"]), joined(before, [tries[best].clone(), "wait 2"])])?
         if effects(two[0], two[1]).1 >= most { needed = less } else { i += 1 }
     }
     joined(needed, [tries[best].clone()])
@@ -254,25 +313,45 @@ priv fn buttons(k: Known, now: Vec<(str, str)>) -> Vec<str> {
     out
 }
 
-/// Run the plays of a copy, and take away the lines that the real `studio play` does not see.
-priv fn prove(game: str, mut d: Draft) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+// play/erreurs.txt: what `studio play` forgives to this game, and to nobody else.
+priv const ERRORS_FILE: str = "play/erreurs.txt"
+priv fn errors_text(known: Vec<str>) -> str {
+    let lines = ["# Les erreurs que ce jeu avait déjà à son arrivée. Une partie passe avec celles-là, et rate avec toute autre.", "# Une erreur corrigée : effacer sa ligne. studio play dit dans « gone » celles que personne ne voit plus."].to_vec()
+    for e in known { lines.push(if e.starts_with("@error ") { e[7..].clone() } else { e.clone() }) }
+    play_text(lines)
+}
+
+/// Run the play in the copy, and take away the lines that the real `studio play` does not see.
+/// The errors of the game itself are noted: the play tells the game as it is.
+priv fn prove(h: Hunt, mut d: Draft, mut known: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused } {
     for _try in 0..4u64 {
-        let _ = try { std.sys.Fs.remove_tree("$game/play")? }
-        write_play(game, d.name, d.text)?
-        let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", game.clone()])?) catch { _ => fail refuse("play/${d.name}.play", "studio play n'a pas répondu") }
-        if said.plays.is_empty() { d.why = [said.error.clone()]; return [] }
+        let _ = try { std.sys.Fs.remove_tree("${h.game}/play")? }
+        write_play(h.game, d.name, d.text)?
+        if !known.is_empty() { std.sys.Fs.write_atomic("${h.game}/$ERRORS_FILE", errors_text(known)) catch { std.sys.IoError { kind, .. } => fail refuse(ERRORS_FILE, "$kind") } }
+        let said: AllPlayed = std.json.decode(ask([beside("studio"), "play", h.game.clone()], h.left() + 60)?) catch { _ => fail refuse("play/${d.name}.play", "studio play n'a pas répondu") }
+        if said.plays.is_empty() { d.why = [said.error.clone()]; return }
         let p = said.plays[0]
         d.good = p.ok
         d.why = p.failed.clone()
-        let errors = [line.clone() for line in p.log if line.starts_with("@error")]
-        if p.ok || p.failed.is_empty() { if !errors.is_empty() { d.why = errors.clone() }; return errors }
+        if p.ok { return }
+        let before = known.len()
+        for line in p.log { if line.starts_with("@error") && !known.contains(line) { known.push(line.clone()) } }
         // `expect-stat Mia Coins 5 (found 3)`: the line it speaks of goes.
         let kept = [line.clone() for line in d.text.lines() if !(line.starts_with("expect-") || line.starts_with("always ")) || !spoken(p.failed, line)]
         let next = play_text(kept)
-        if next == d.text { return errors }
+        if next == d.text && known.len() == before { return }
         d.text = next
     }
-    []
+}
+
+// A play that is ready is written at once: a search that is stopped leaves it. What is already
+// there belongs to the owner of the game.
+priv fn Drafts.keep(mut out: Drafts, home: str, d: Draft) needs { std.sys.Fs } fails { Refused } {
+    if home.is_empty() { return }
+    if !folder_has(home, "play/${d.name}.play") { write_play(home, d.name, d.text)?; out.saved.push("play/${d.name}.play") }
+    if out.known.is_empty() || (folder_has(home, ERRORS_FILE) && !out.saved.contains(ERRORS_FILE)) { return }
+    std.sys.Fs.write_atomic("$home/$ERRORS_FILE", errors_text(out.known)) catch { std.sys.IoError { kind, .. } => fail refuse(ERRORS_FILE, "$kind") }
+    if !out.saved.contains(ERRORS_FILE) { out.saved.push("$ERRORS_FILE") }
 }
 
 /// A failure says `stat Coins = 5 (found 3)` for the line `expect-stat Mia Coins 5`.
@@ -294,12 +373,20 @@ priv fn counted(all: Vec<(str, str)>) -> Vec<str> {
 }
 
 /// The three plays of the game in `root`, tried in `game`, its copy.
-priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Refused } {
+priv fn drafts_in(k: Known, f: Facts, mut h: Hunt) -> Drafts needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Refused } {
+    let game = h.game.clone()
     let out = Drafts { plays: [], tried: 0, useful: [], faults: [] }
     let arrive: Vec<str> = ["join $WHO", "wait $SETTLE"]
+    let began = h.spent()
     let start = sure(game, "debut", arrive)
+    h.look = h.spent() - began + 1
     let first = Draft { name: "arrivee", text: "", about: "ce qu'un nouveau joueur a et voit", good: false, why: [] }
     first.text = play_text(joined(joined(["# Ce qu'un nouveau joueur a et voit, dix secondes après son arrivée."], arrive), expected(start, 4)))
+
+    prove(h, mut first, mut out.known)?
+    h.one = (h.spent() - began + 1 - std.num.min(h.look, h.spent() - began)) / 2 + 1
+    out.keep(h.home, first)?
+    h.tell("l'arrivée est prête, ${expected(start, 4).len()} choses vérifiées${if out.known.is_empty() { "" } else { ", ${out.known.len()} erreurs que le jeu avait déjà" }}")
 
     // One action more at each round: the one that gives the most to the player.
     let (steps, checks, done) = (arrive.clone(), arrive.clone(), Set.new<str>())
@@ -311,12 +398,16 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
         let tries = Vec.new<str>()
         for one in joined(fixed, buttons(k, now)) { if !done.contains(one) && !tries.contains(one) && tries.len() < MOST_TRIES { tries.push(one.clone()) } }
         if tries.is_empty() { break }
+        // What is found must still be proved, and the return played.
+        if h.left() < h.round + h.look + h.one * 2 { out.cut = true; break }
+        let round_began = h.spent()
+        h.tell("tour ${round + 1} sur $ROUNDS, ${tries.len()} actions à essayer")
         out.tried += tries.len()
-        let chain = best_of(game, keys, steps, tries, mut out.faults)?
-        if chain.is_empty() && !deep && tries.len() <= 8 { deep = true; chain = after_others(game, keys, steps, tries)? }
+        let chain = best_of(mut h, keys, steps, tries, mut out.faults)?
+        if chain.is_empty() && !deep && tries.len() <= 8 && h.left() > h.one * 6 { deep = true; chain = after_others(mut h, keys, steps, tries)? }
         if chain.is_empty() { break }
         let was = now.clone()
-        let two = scan(game, keys, [joined(joined(steps, chain.slice(0, chain.len() - 1)), ["wait 3"]), joined(steps, joined(chain, ["wait 2"]))])?
+        let two = scan(mut h, keys, [joined(joined(steps, chain.slice(0, chain.len() - 1)), ["wait 3"]), joined(steps, joined(chain, ["wait 2"]))])?
         for i in 0..chain.len() {
             done.insert(chain[i].clone())
             steps.push(chain[i].clone())
@@ -335,9 +426,18 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
         }
         out.useful.push("${std.text.join(chain, ", puis ")} : ${if what.is_empty() { "change selon le hasard" } else { std.text.join(what.slice(0, std.num.min(what.len(), 3)), " ; ") }}")
         for line in lines { checks.push(line.clone()) }
+        h.round = h.spent() - round_began + 1
+        h.tell("gardé : ${out.useful[out.useful.len() - 1]}")
     }
     if out.useful.is_empty() { for line in expected(start, 1) { checks.push(line.clone()) } }
     let loop_play = Draft { name: "boucle", text: play_text(joined(joined(["# Ce que le joueur fait dans ce jeu, et ce que chaque action lui donne."], counted(start)), checks)), about: "les actions qui changent quelque chose", good: false, why: [] }
+
+    prove(h, mut loop_play, mut out.known)?
+    out.keep(h.home, loop_play)?
+    out.plays = [first, loop_play].to_vec()
+    for e in out.known { if !out.faults.contains(e) { out.faults.push(e.clone()) } }
+    if h.left() < h.look { out.cut = true; h.tell("le temps est fini : la partie du retour n'est pas faite"); return out }
+    h.tell("la boucle est prête ; reste le départ et le retour")
 
     // Another player is there, and the first one leaves and comes back.
     let back = joined(["join Leo"], steps)
@@ -345,7 +445,8 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
     let text = play_text(back)
     let at = seconds(back)
     let (mine, his) = (Vec.new<(str, str)>(), Vec.new<(str, str)>())
-    let (one, two) = (moment(game, "retour", text, at, 0), moment(game, "retour", text, at, 7))
+    let both = std.tasks.par_map([0u64, 7], { seed => moment(game, "retour$seed", text, at, seed) })
+    let (one, two) = (both[0].clone(), both[1].clone())
     for p in if one is .Some(a) { a.players.clone() } else { [] } {
         for q in if two is .Some(b) { b.players.clone() } else { [] } {
             if p.name != q.name { continue }
@@ -364,11 +465,11 @@ priv fn drafts_in(k: Known, f: Facts, game: str) -> Drafts needs { std.sys.Fs, s
     if ends.is_empty() { for line in expected(start, 1) { ends.push(line.clone()) } }
     let return_play = Draft { name: "retour", text: play_text(joined(joined(head, back), ends)), about: "à deux, puis partir et revenir", good: false, why: [] }
 
-    for d in move [first, loop_play, return_play].to_vec() {
-        let mine = d.clone()
-        for e in prove(game, mut mine)? { if !out.faults.contains(e) { out.faults.push(e.clone()) } }
-        out.plays.push(mine)
-    }
+    prove(h, mut return_play, mut out.known)?
+    out.keep(h.home, return_play)?
+    for e in out.known { if !out.faults.contains(e) { out.faults.push(e.clone()) } }
+    out.plays.push(return_play)
+    h.tell("trois parties prêtes")
     out
 }
 
@@ -378,13 +479,17 @@ priv fn joined(a: Vec<str>, b: Vec<str>) -> Vec<str> {
     out
 }
 
-pub fn drafts(root: str) -> Drafts needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { Refused } {
+/// `home`: where each play is written as soon as it is ready; empty for nowhere. `limit`: seconds.
+pub fn drafts(root: str, home: str, limit: u64) -> Drafts needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Refused } {
+    let begun = std.sys.Clock.now()
     if !folder_has(root, "studio.game") { fail refuse(root, "ce n'est pas un jeu du studio : lancez d'abord studio import FICHIER DOSSIER") }
     let k = known_at(root)?
     let f = facts_of(k)
     let temp = std.r#test.TempDir.with_prefix("reprise") catch { e => fail failed(root, e) }
     let game = "${temp.path()}/jeu"
-    let made = try { copy_game(root, game, "")?; drafts_in(k, f, game)? }
+    let h = Hunt { game: game.clone(), home: home.clone(), begun, limit, memo: Map.new<str, Vec<(str, str)>>() }
+    h.tell("${k.place.all().len()} objets, ${k.codes.len()} scripts lus")
+    let made = try { copy_game(root, game, "")?; drafts_in(k, f, mut h)? }
     let _ = try { temp.close()? }
     made?
 }

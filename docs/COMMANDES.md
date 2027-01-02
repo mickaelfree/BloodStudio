@@ -269,7 +269,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio import place.rbxl games/Nouveau` | fait un jeu d'un fichier .rbxl, .rbxm ou d'un projet Rojo | crée le dossier du jeu |
 | `build/studio reprise place.rbxl` | explique en une page un jeu fait par quelqu'un d'autre : ce qu'il contient, comment il marche, ses dix plus gros risques | rien |
-| `build/studio reprise parties JEU` | propose trois premières parties pour un jeu reçu ; --write les écrit. D'abord : `build/studio import place.rbxl JEU` | rien sans --write |
+| `build/studio reprise parties JEU` | propose trois premières parties pour un jeu reçu, en 60 s ou --secondes N ; --write les écrit. D'abord : `build/studio import place.rbxl JEU` | rien sans --write |
 | `build/studio reprise rendre JEU examples/JumpLab` | remet les scripts changés dans les sources du projet Rojo ; --write les écrit. D'abord : `build/studio import examples/JumpLab JEU` | rien sans --write |
 | `build/studio convert JEU` | réécrit les scripts Luau de src/ en Blood, sans changer le jeu. D'abord : `build/studio import place.rbxl JEU` | change les fichiers de src/ |
 | `build/studio convert JEU --to luau` | réécrit les scripts de src/ en Luau. D'abord : `build/studio import place.rbxl JEU && build/studio convert JEU` | change les fichiers de src/ |
