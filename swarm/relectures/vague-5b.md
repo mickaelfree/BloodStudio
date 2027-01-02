@@ -93,6 +93,14 @@ Piste pour la suite : un mot `raccord` qui fond les deux bords.
 
 Le bassin de S3, puis `human.MoveTo(Vector3.new(110, 3, 0))` depuis le milieu : arrêté à x 91,7, même après `human.Jump = true`. La berge est 2 studs au-dessus de l'eau. Le même bassin écrit dans une fiche (`boite Air 60 -6 0 60 12 60`, `eau 60 0 60 60 0`) se quitte sans peine. Je ne sais pas ce que Roblox fait à cette berge : à vérifier avant de changer.
 
+## Trouvé en lançant toutes les épreuves
+
+- **Une faute à moi, corrigée.** Le commit 01e2231a apprenait `Porte_` à l'écran du kit `zones`, mais pas à son serveur (`kits/zones/code/server/Zones.blood`). Un véhicule restait bloqué devant une barrière ouverte. Vu par `studio proof kits`, essai `barriere`. L'épreuve « the two names of a gate » lit maintenant ces kits aussi.
+- **`kits/new try geants` et `kits/old try geants` échouent, pas corrigés.** Partie `Donjon` : « Room 1/4: 2 left » au lieu de la porte ouverte. Cela arrive avec la fusion de `task/grand-essai` (5b2b5e98).
+- **`kits/new try tir` et `kits/old try tir` échouent, pas corrigés.** Partie `Body` : il manque « jump: high true ». Cela arrive avec le simulateur de `task/corps-qui-tombe`, avec les kits de la base comme avec ceux de cette branche.
+- Avec ses propres kits et son propre simulateur, `claude/elegant-hopper-lkqaj4` (72b63e49) passe les trois essais. Les deux échecs seront donc à revoir à la fusion.
+- `studio proof places` n'a pas pu tourner : `bloodstudio-https` n'est pas construit ici. Dix épreuves non faites, donc non réussies.
+
 ## Ce qui a tenu
 
 - Pentes, pour un maximum de 45° : 30° et 40° se montent, 50°, 60° et 70° arrêtent et font glisser. Un mur de 40 studs arrête.
