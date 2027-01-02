@@ -45,6 +45,7 @@ fn short_hash(text: str) -> str {
 
 const USAGE: str = "studio replay JEU PARTIE                       enregistre la partie, et fait la page pour la regarder
 studio replay JEU PARTIE --at 12.5 [--who Mia] l'état du serveur et des joueurs à cet instant, et l'image
+studio replay JEU PARTIE --at 0,4,12.5         plusieurs instants d'un seul coup
 studio replay JEU PARTIE --who Mia             toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3        toute l'histoire d'un objet
 studio replay JEU PARTIE --change FICHIER:CLÉ=VALEUR   la même partie dans une copie changée : ce qui diffère
@@ -54,7 +55,9 @@ studio replay FICHIER.replay …                 --at, --who, --object sur une p
 En plus : --seed N, --to DOSSIER, --camera X,Y,Z,ANGLE,HAUTEUR, --film, --no-image, --all, --json
 "
 
-struct Ask2 { root: str, play: str, at: f64, who: str, object: str, change: str, with: str, reduce: bool, reason: str, seed: u64, to: str, camera: str, film: bool, image: bool, all: bool, json: bool }
+struct Ask2 { root: str, play: str, at: f64, who: str, object: str, change: str, with: str, reduce: bool, reason: str, seed: u64, to: str, camera: str, film: bool, image: bool, all: bool, json: bool,
+    // All the instants of `--at 0,4,12.5`, when there is more than one; `at` is then the last one.
+    instants: Vec<f64> = [] }
 
 fn asked(args: [str]) -> Ask2 fails { Sorry } {
     let a = Ask2 { root: "", play: "", at: -1.0, who: "", object: "", change: "", with: "", reduce: false, reason: "", seed: 0, to: "", camera: "", film: false, image: true, all: false, json: false }
@@ -80,7 +83,16 @@ fn asked(args: [str]) -> Ask2 fails { Sorry } {
         let v = args[n].clone()
         n += 1
         match w {
-            "--at" => { a.at = std.num.parse_f64(v) catch { _ => fail Sorry { why: "--at attend des secondes, comme 12.5" } }; if !(a.at >= 0.0 && a.at < 1.0e6) { fail Sorry { why: "--at attend des secondes, comme 12.5" } } },
+            "--at" => {
+                let all = Vec.new<f64>()
+                for one in v.split(",") {
+                    let at = std.num.parse_f64(one) catch { _ => fail Sorry { why: "--at attend des secondes, comme 12.5" } }
+                    if !(at >= 0.0 && at < 1.0e6) { fail Sorry { why: "--at attend des secondes, comme 12.5" } }
+                    a.at = if all.is_empty() { at } else { std.num.max(a.at, at) }
+                    all.push(at)
+                }
+                a.instants = if all.len() > 1 { all } else { [] }
+            },
             "--who" => { a.who = v },
             "--object" => { a.object = v },
             "--change" => { a.change = v },
@@ -92,6 +104,7 @@ fn asked(args: [str]) -> Ask2 fails { Sorry } {
     }
     if a.root.is_empty() { fail Sorry { why: USAGE.clone() } }
     if (if a.change.is_empty() { 0u64 } else { 1u64 }) + (if a.with.is_empty() { 0u64 } else { 1u64 }) + (if a.reduce { 1u64 } else { 0u64 }) + (if a.object.is_empty() { 0u64 } else { 1u64 }) > 1 { fail Sorry { why: "--change, --with, --object et --reduce se demandent un à la fois" } }
+    if !a.instants.is_empty() && !(a.change.is_empty() && a.with.is_empty() && a.object.is_empty() && !a.reduce) { fail Sorry { why: "plusieurs instants dans --at ne vont pas avec --change, --with, --object ni --reduce" } }
     a
 }
 
@@ -124,16 +137,69 @@ fn view_of(t: Take, s: State, who: str, camera: str) -> Lens fails { Sorry } {
 }
 
 // Says whether the screen of the player is on it.
-fn draw_one(g: Game, t: Take, when: f64, who: str, camera: str, out: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Sorry, std.sys.IoError } {
+fn draw_one(g: Game, t: Take, when: f64, who: str, camera: str, out: str, root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Sorry, std.sys.IoError } {
     let s = Scene.new(g.place)?
     s.until(t, when)
     let mine = s.eyes_of(who)
     let temp = std.r#test.TempDir.with_prefix("studio-replay")?
     let d = Studio { tool: "${here()}/bloodstudio-render_cli", dir: temp.path(), w: 1280, h: 720, quick: false, fonts: letters_of() }
-    let made = try { keep_file("${temp.path()}/place.rbxl", s.place)?; let shot = d.ready(mut s, "${temp.path()}/place.rbxl", view_of(t, s.state, who, camera)?, "une")?; d.shoot(shot)? }
+    d.keeping(root, s.place)
+    let made = try { keep_file("${temp.path()}/place.rbxl", s.place)?; let shot = d.ready(mut s, "${temp.path()}/place.rbxl", view_of(t, s.state, who, camera)?, "une")?; let one = d.shoot(shot)?; d.tidy([move shot]); one }
     temp.close()?
     std.sys.Fs.write_atomic(out, made?.png())?
     mine
+}
+
+// Several instants of one play: each with a scene of its own, as when it is asked alone. `takes` is
+// the whole recording, or one for each instant that stops there.
+fn several(a: Ask2, g: Game, takes: [Take], dir: str, place: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Sorry, std.sys.IoError } {
+    for i in 0..a.instants.len() {
+        let (at, k) = (a.instants[i], if takes.len() == 1 { 0 } else { i })
+        if at > takes[k].seconds { fail Sorry { why: "cette partie dure ${clock(takes[k].seconds)} s" } }
+        if !a.who.is_empty() && !takes[k].players_names(takes[k].at(at)).contains(a.who) { fail Sorry { why: "« ${a.who} » n'est pas là à ${clock(at)} s. Joueurs : ${some(takes[k].players_names(takes[k].at(at)), 20)}" } }
+    }
+    let images = [if a.image && place { "$dir/a-${clock(at)}.png" } else { "" } for at in a.instants]
+    let blind = false
+    if a.image && place {
+        // The same instant twice is one picture.
+        let all = Vec.new<u64>()
+        let asked = Set.new<str>()
+        for i in 0..images.len() { if asked.insert(images[i].clone()) { all.push(i) } }
+        let first = Scene.new(g.place)?
+        let temp = std.r#test.TempDir.with_prefix("studio-replay")?
+        let d = Studio { tool: "${here()}/bloodstudio-render_cli", dir: temp.path(), w: 1280, h: 720, quick: false, fonts: letters_of() }
+        let place = "${temp.path()}/place.rbxl"
+        let made: Result<u64, Sorry> = try {
+            keep_file(place, first.place)?
+            d.keeping(a.root, first.place)
+            let shots = Vec.new<Shot>()
+            for i in all {
+                let (s, k) = (first.again(), if takes.len() == 1 { 0 } else { i })
+                s.until(takes[k], a.instants[i])
+                if !s.eyes_of(a.who) { blind = true }
+                shots.push(d.ready(mut s, place, view_of(takes[k], s.state, a.who, a.camera)?, "${shots.len()}")?)
+            }
+            let n: u64 = 0
+            // Three at a time: each one uses every core for a part of its time, and some hundred MB.
+            while n < shots.len() {
+                for x in std.tasks.par_map(shots[n..std.num.min(n + 3, shots.len())], { x => try { d.shoot(x)?.png() } }) {
+                    match x { .Ok(png) => keep_file(images[all[n]], png.clone())?, .Err(e) => fail Sorry { why: e.why.clone() } }
+                    n += 1
+                }
+            }
+            d.tidy(shots)
+            n
+        }
+        temp.close()?
+        let _ = made?
+    }
+    if a.json {
+        let evidence = [std.json.encode(x) for x in images if !x.is_empty()]
+        return "{\"schema\":1,\"ok\":true,\"moments\":[${std.text.join([takes[if takes.len() == 1 { 0 } else { i }].at_json(a.instants[i], a.who, images[i]).trim() for i in 0..images.len()], ",")}],\"evidence\":[${std.text.join(evidence, ",")}]}\n"
+    }
+    let out = std.text.join([("${clock(a.instants[i])} s\n${takes[if takes.len() == 1 { 0 } else { i }].say_at(a.instants[i], a.who)}${if images[i].is_empty() { "" } else { "Image : ${images[i]}\n" }}") for i in 0..images.len()], "\n")
+    if blind { out.push("Les images sont sans son écran : la fenêtre ne donne que celui du premier joueur.\n") }
+    out
 }
 
 // Every file of a game, without what is made from it.
@@ -362,6 +428,14 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
             let old = std.sys.Fs.read_text(kept) ?? ""
             if old[0..old.floor_char_boundary(std.num.min(old.len(), 4000))].contains("\nrevision\t${revision_of(g, text, a.seed)}\n") { t = take_of(old) catch { Sorry { .. } => Take.new() }; known = !t.photos.is_empty() && t.stopped.is_empty() }
         }
+        if !known && !a.instants.is_empty() {
+            let (engine, takes) = (machine(), Vec.new<Take>())
+            for x in std.tasks.par_map(a.instants, { at => try { record(engine, g.program, text, Way { light: false, seed: a.seed, until: at })? } }) { match x { .Ok(one) => takes.push(one.clone()), .Err(e) => fail Sorry { why: e.why.clone() } } }
+            for one in mut takes { one.game = g.name.clone(); one.play = a.play.clone(); one.revision = revision_of(g, text, a.seed) }
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Stdio.write_out(several(a, g, takes, dir, true)?)?
+            return 0
+        }
         if !known {
             t = record(machine(), g.program, text, Way { light: false, seed: a.seed, until: a.at })?
             t.game = g.name.clone(); t.play = a.play.clone(); t.revision = revision_of(g, text, a.seed)
@@ -377,12 +451,13 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
     }
     if !a.change.is_empty() || !a.with.is_empty() { std.sys.Stdio.write_out(lab(a, g, t, text, dir)?)?; return 0 }
     let most: u64 = if a.all { 1000000 } else { 200 }
+    if !a.instants.is_empty() { std.sys.Stdio.write_out(several(a, g, [move t], dir, !file)?)?; return 0 }
     if a.at >= 0.0 && a.object.is_empty() {
         if a.at > t.seconds { fail Sorry { why: "cette partie dure ${clock(t.seconds)} s" } }
         if !a.who.is_empty() && !t.players_names(t.at(a.at)).contains(a.who) { fail Sorry { why: "« ${a.who} » n'est pas là à ${clock(a.at)} s. Joueurs : ${some(t.players_names(t.at(a.at)), 20)}" } }
         let (image, mine) = ("", true)
         // A file alone has no place to draw.
-        if a.image && !file { image = "$dir/a-${clock(a.at)}.png"; mine = draw_one(g, t, a.at, a.who, a.camera, image)? }
+        if a.image && !file { image = "$dir/a-${clock(a.at)}.png"; mine = draw_one(g, t, a.at, a.who, a.camera, image, a.root)? }
         out = if a.json { t.at_json(a.at, a.who, image) } else { "${t.say_at(a.at, a.who)}${if image.is_empty() { "" } else { "Image : $image${if mine { "" } else { " (sans son écran : la fenêtre ne donne que celui du premier joueur)" }}\n" }}" }
     }
     else if !a.object.is_empty() {

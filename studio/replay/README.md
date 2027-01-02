@@ -5,6 +5,7 @@ bash tools/build-tools.sh replay render_cli clip      # render_cli pour les imag
 
 studio replay JEU PARTIE                              # enregistre play/PARTIE.play et fait la page
 studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image : joue jusque-là, sans rien garder
+studio replay JEU PARTIE --at 0,4,12.5                # plusieurs instants d'un seul coup : chacun est celui demandé seul
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
 studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
@@ -25,6 +26,17 @@ studio replay FICHIER.replay --at 12.5                # sans le jeu : même apr�
 Codes : 0, ou 2 si la partie rate quelque chose ou si la demande est refusée (`{"ok":false,"error":"…"}`).
 
 **`--at` ne note pas toute la partie.** Il joue jusqu'à l'instant demandé et lit tout à ce moment : même réponse que par l'enregistrement, qui sert s'il existe et si le jeu n'a pas changé. Sur `Ile` de DernierPhare, 113 s et 2 600 pièces, quatre cœurs : `--at 4` passe de 29 s et 118 Mo à 2 s et 0,9 Mo ; `--at 55` prend 5 s. Le temps partait dans la note de chaque changement et de sa cause, trois quarts du total.
+
+**Une image déjà dessinée n'est pas refaite.** `build/garde/vues` du jeu garde les images de `--at`, sous l'empreinte de tout ce qui les fait : le programme qui dessine, la place, les lignes jusqu'à cet instant, la caméra, les images reçues de Roblox. Un script changé ne refait que les instants qu'il touche. 36 images au plus ; une image abîmée est refaite ; `STUDIO_GARDE=0` refait tout et ne garde rien. Les films n'y mettent rien.
+
+Un jeu posé sur 4 096 studs de sol et de mer (15,8 millions de cubes), quatre cœurs :
+
+| | avant | première fois | ensuite |
+| --- | --- | --- | --- |
+| `--at 3` | 4,3 s | 2,2 s | 1,0 s |
+| `studio mcp planche`, 13 s de jeu | 24 à 27 s | 13 s | 3,5 s |
+| `studio mcp planche`, 37 s de jeu | 23 s | 12 s | 4,6 s |
+| mémoire d'un dessin | 1,9 Go | 0,7 Go | |
 
 L'image montre ce que le jeu met aux joueurs, et les éléments d'écran tournés par `Rotation`.
 
@@ -64,6 +76,7 @@ Mesures, A puis B
 | `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
 | `reduce.blood` | la plus courte partie |
 | `picture.blood`, `page.blood` | images et films ; pages |
+| `garde.blood` | les images déjà dessinées |
 
 - Les actions ont lieu aux mêmes instants que dans `studio play` : mêmes contrôles, mêmes réponses.
 - **Un `.replay` est du texte**, une ligne par fait : `entree` (la partie), `graine`, `reponse` (sauvegarde, règles du pays, passes : ce que le simulateur a répondu), `objet`, `set same gone back bye` (les changements), `photo` toutes les 5 s, `action`, `console`, `controle`, et `vue`, les lignes de la fenêtre. `same` : le joueur voit de nouveau comme le serveur.

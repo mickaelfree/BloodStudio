@@ -121,7 +121,7 @@ Avec un `progressToken`, une nouvelle par seconde dit qui travaille et ce qui es
 Une réponse porte l'image elle-même (contenu `image` du protocole), à côté du texte :
 
 - `see` : une image du jeu, PNG, JPEG ou WebP, réduite à `width` points, 768 sans rien, 1600 au plus.
-- `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, 1280 points de large, 176 Ko.
+- `board` : une partie en une planche de douze moments, du début à la fin, chacun avec son heure en secondes au-dessus. Sans serveur : `build/studio mcp planche JEU PARTIE`. RoyaumeMine, 33 s de jeu : 6,6 s sur 4 cœurs, bien moins la deuxième fois (`build/garde/vues`), 1280 points de large, 176 Ko.
 - `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
 
 - `armes`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.
