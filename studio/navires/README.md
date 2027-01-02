@@ -51,7 +51,7 @@ Limites : les largeurs viennent du genre, car un profil ne les montre pas. Une d
 
 | Fichier | Pour quoi |
 | --- | --- |
-| `planche.png` | à regarder d'abord : chaque navire, son nom, son genre, son rang, sa longueur |
+| `planche.png` | à regarder d'abord : chaque navire, son nom, son genre, son rang, sa longueur ; avec `--planche`, tous à la même échelle à côté d'un personnage |
 | `models/NOM.sculta` | le navire, en texte lisible, à retoucher à la main |
 | `models/NOMLoin.sculta` | le même vu de loin : trois pièces, sans collision |
 | `serie.json` | genre, rang, longueur, tourelles, le plus proche et sa ressemblance |
