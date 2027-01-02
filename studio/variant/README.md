@@ -14,7 +14,8 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 | Reste | Change |
 | --- | --- |
 | prix, gains, coups, ordre des zones | noms, formes, couleurs |
-| sauvegardes : ce qui a été acheté le reste | carte entière, obstacles, lumière |
+| sauvegardes : ce qui a été acheté le reste | lumière, décors, couleurs du sol |
+| la ville, le relief ou le terrain lisse du premier jeu | la carte entière, pour qui pilote ou tire |
 | scripts du serveur, octet pour octet | gestes : piloter, viser, tirer |
 | ce que le propriétaire a changé à la main | écrans, effets, sons, images, parties |
 
@@ -22,6 +23,13 @@ La fiche d'une variante dit seulement ce qui change. Exemple : `tests/variant/Ba
 - **Deux jeux à part.** Le premier est seulement lu. La variante garde une copie de sa fiche (`studio.premier`) et vit sans lui. Dans Roblox, deux jeux ont deux DataStore : lire l'ancienne sauvegarde dans le nouveau jeu demande qu'ils soient dans la même expérience.
 - **Les kits.** `studio.kits` dit d'où vient chaque fichier : `studio add NOUVEAU --update` montre donc ce qui a été corrigé depuis, sans tout prendre pour un changement du propriétaire.
 - **Refaire** garde les fichiers changés ou effacés (`kept`). `studio game` et `studio theme` refusent une variante : changer `studio.variant`, puis relancer.
+
+## La carte
+
+- **Une ville ou un relief** (`carte ville`, `monde.world`) : la variante a son propre `monde.world`, le même monde sous son nom. Avec `theme`, il prend les couleurs et la lumière du style (`teinte`, `ambiance`). Le changer, puis `studio variant PREMIER VARIANTE` : il reste. La réponse dit `proved_by: studio world` : c'est lui qui prouve la carte à pied.
+- **Un terrain lisse** (`terrain vallee`) : la même terre, avec ce que le propriétaire y a tracé ; ses matières suivent le style. Le marcheur va de bloc en bloc sur la place du jeu, pas dans la terre autour.
+- **Une carte simple** : refaite au style, comme avant.
+- **Un engin, une arme ou un `terrain` de la variante** : il leur faut leur propre carte, celle du premier jeu ne suit pas ; `map_note` le dit.
 
 ## Mots
 
@@ -51,7 +59,7 @@ Tout ce que la fiche nomme se change : monnaies, zones, objets, filons (`rare`),
 
 `studio variant prendre JEU PIECE AUTRE` : `carte`, `lumiere`, `engin`, `tir`, `vue`, un kit de JEU, ou un de ses sons. Les parties d'AUTRE sont rejouées ; si une échoue, AUTRE redevient comme avant, au fichier près.
 
-- `carte` : même genre et même nombre de zones. Les choses d'AUTRE gardent leur forme.
+- `carte` : même genre et même nombre de zones. Les choses d'AUTRE gardent leur forme. Une ville ou un relief va aussi d'un simulateur à un combat. L'ancienne carte d'AUTRE s'en va en entier ; sa fiche dit la nouvelle, et le prochain `studio game AUTRE` la garde.
 - `tir` change `RecolteSettings` : `studio game` ne remplira plus ce fichier tout seul.
 
 ## Fichiers
@@ -62,6 +70,7 @@ Tout ce que la fiche nomme se change : monnaies, zones, objets, filons (`rare`),
 | `seen.blood` | ce qu'un joueur lit encore du premier jeu |
 | `sprites.blood` | les dessins en lettres et leur bibliothèque |
 | `carte.blood` | la carte où l'on navigue ; lire une carte qui existe |
+| `sol.blood` | la ville, le relief ou le terrain du premier jeu sous le nouveau ; `studio/site` dessine le monde, pour `studio game` aussi |
 | `engin.blood` `tir.blood` `vue.blood` | les trois pièces, écrites comme des kits |
 | `plays.blood` | raconter les parties avec les nouveaux gestes, et les mesurer |
 | `make.blood` `take.blood` `main.blood` | tous les fichiers ; une seule pièce ; la commande |
