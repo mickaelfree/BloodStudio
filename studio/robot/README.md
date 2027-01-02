@@ -3,6 +3,7 @@
 ```
 studio robot JEU                        le rapport, en français
 studio robot JEU --json                 le même, pour `studio note`
+studio robot JEU --triche               seulement ce qu'un client modifié obtient ; le script, la ligne, la correction
 studio robot JEU --preuves DOSSIER      pour chaque défaut : une partie, son histoire, une image
 studio robot JEU --journal              avant le rapport, chaque action du joueur honnête, avec sa seconde
 studio robot JEU --partie FICHIER       rejoue une de ces parties : le défaut est-il encore là ?
@@ -200,6 +201,25 @@ Dans `vu`, `jamais` est la liste des objets que le robot n'a pas pu atteindre, e
 
 Un bouton de récompense (« +40 », « Prendre ») qui demande au serveur alors qu'un compte est affiché à 3 / 10 attend son heure : rien n'en est dit. Une action que le robot n'a pas pu faire est dite sous `simulateur`, et l'erreur d'un script du jeu reste une erreur, même quand elle arrête l'action.
 
+## La triche, dans n'importe quel jeu
+
+`studio robot JEU --triche`, sur un jeu du studio, un projet Rojo ou une place reçue (`studio import` d'abord). Chaque triche nomme **le script et la ligne de l'auteur**, jamais celle du Luau généré, puis ce qu'il faut écrire, en Blood ou en Luau selon le script. Si l'argent passe par une fonction, la réponse donne la ligne qui écoute le message, puis celle qui paie. En JSON : `script`, `correction`, `ecrire`.
+
+```
+grave · argent-triche · ReplicatedStorage/Collect
+  quoi : un client qui ment reçoit 1000000000 Gems
+  script : src/ServerScriptService/Jeu.server.luau:20
+  correction : calculer la somme sur le serveur : … :
+    if type(n) ~= "number" or not (n >= 1 and n <= 100) or n % 1 ~= 0 then return end
+```
+
+- **Ce qui est envoyé** : la demande juste, sans l'avoir méritée, quarante fois au même instant, de 4000 studs ; puis quinze mauvaises valeurs à chaque place, et chaque nombre d'une table (`{ score = 10 }`) changé à son tour.
+- **Un message qu'aucun écran n'envoie** est essayé aussi, avec des valeurs devinées. Payer celui qui appelle peut être la règle ; le payer quarante fois au même instant est `rafale`.
+- **Les touches** sont les vingt habituelles, plus les lettres que les scripts du jeu nomment (`Enum.KeyCode.B`).
+- **L'argent** se voit dans `leaderstats`, ou dans un attribut ou une valeur du joueur au nom de monnaie. S'il n'est nulle part, le rapport le dit (`argent_invisible` : le nombre de messages essayés) : `studio reprise JEU` lit alors les scripts et nomme les lignes.
+- **Fausses alertes** : aucune le 2 janvier 2027, sur les 6 jeux de `games`, 18 jeux faits par une fiche, 60 kits chacun seul dans un jeu neuf (40 reçoivent des messages, 3306 envois), tous les kits dans un même jeu (1826 envois) et les 19 jeux sains de `tests/robot/jeux`. Presque tous sont écrits par le studio : sur les jeux d'autres auteurs, c'est `received_tests.blood` qui mesure, avec un seul jeu et son jumeau sain.
+- **Pas essayé** : envoyer un message en étant mort, déjà parti, ou avant la fin du chargement ; un nom de chose que ni l'écran ni les scripts du joueur n'ont envoyé ; deux valeurs fausses à la fois.
+
 ## Le parcours honnête
 
 Une visite à part (`home.blood`) fait ce que fait un joueur : gagner, vendre, acheter, partir, revenir. Sont comparés : l'argent, les outils (et combien de chaque), les niveaux et autres valeurs du joueur, et ce que l'écran seul montre (« Animaux : 4 », la ligne « Chouette +30% » d'un panneau).
@@ -236,6 +256,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `play.blood` `promise.blood` | le joueur honnête, et ce que le jeu promet |
 | `route.blood` `fight.blood` | les parcours, puis les combats |
 | `cheat.blood` `pair.blood` | le tricheur, puis deux joueurs |
+| `trace.blood` | pour une triche : le script, la ligne, et ce qu'il faut écrire |
 | `acts.blood` `again.blood` `prove.blood` `picture.blood` | le journal, la réduction, la preuve, l'image |
 | `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |

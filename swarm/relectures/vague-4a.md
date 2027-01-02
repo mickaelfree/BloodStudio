@@ -170,6 +170,22 @@ Essais dans le jeu du kit, avec `Stage.blood` de `kits/tests/tir`, un sol vide e
 - **Sortie.** Aucune erreur ; `part.Material` rend ensuite `Enum.PartType.Ball`.
 - **Attendu.** `Unable to assign property`, comme pour un nombre ou un texte. `references/api.txt` donne à cette propriété le type `Material`. Écrire le texte `"Bois"` est bien refusé.
 
+## Le crible, pour n'importe quel jeu
+
+`studio robot JEU --triche` : seulement ce qu'un client modifié obtient, avec le script, la ligne de l'auteur et ce qu'il faut écrire ; aussi sur un jeu reçu. Le détail et la liste de ce qui n'est pas essayé : [`studio/robot/README.md`](../../studio/robot/README.md).
+
+| Mesuré sur un jeu reçu en Luau, six messages qui donnent sans regarder | Avant | Après |
+| --- | --- | --- |
+| gain sans condition, qu'aucun écran n'envoie | rien dit | `rafale` |
+| somme rangée dans une table, `{ score = 10 }` | `rafale` seulement | `argent-triche` aussi |
+| prix négatif envoyé par le client | « le script s'arrête », sans l'argent | `argent-triche` |
+| gemmes dans un attribut, à côté du score | « pas entier » seulement | `argent-triche` aussi |
+| le script, la ligne, la correction | non | oui, pour chacun |
+
+Fausses alertes : 0 sur 6 jeux de `games`, 18 de fiches, 60 kits seuls, tous les kits ensemble et les 19 jeux sains de `tests/robot/jeux`. Le kit `dialogue` seul n'a pas été joué : ses dialogues d'essai demandent d'autres kits ; il est dans le jeu qui les a tous.
+
+Trouvé en chemin : le simulateur gardait un attribut dont le nom est un nombre, et s'arrêtait ensuite sur son tri. Corrigé dans `studio/sim/existing_world.blood`.
+
 ## À vérifier dans Roblox : hypothèses
 
 Le simulateur fait bien ceci, c'est reproduit. Que Roblox fasse autrement vient de ma mémoire : `create.roblox.com` n'est pas accessible d'ici.
