@@ -187,7 +187,7 @@ Simulé : scripts de tous les services habituels, `RunContext`, `Disabled`, modu
 
 Comme un serveur et un joueur de Roblox, une partie fait 60 images par seconde : `Heartbeat`, `RenderStepped`, `task.wait()`, `Tween`. Une boucle fait un tour par image jusqu'à la fin, dans `studio play` comme dans `studio replay` : une course y dure autant.
 
-Une partie a un nombre de tours : 300 000, ou 120 000 si elle dure plus de quatre minutes. La plus longue des jeux de `games/` en demande 254 000. Au-delà, les boucles commencées depuis plus de dix secondes ralentissent, le temps rendu par `task.wait` reste juste, et un avertissement dit à partir de quelle seconde. Avant, toute boucle passait à 10 tours par seconde après dix secondes, sans le dire, et dans `studio play` seulement : la course de `games/GlisseAurore` durait 96,9 s là et 81,2 s dans `studio replay`.
+Une boucle qui attend est honnête, aussi longue que soit la partie. Ce qui est compté, c'est combien de tours elle demande par seconde de jeu : 300 000 tours d'avance, puis 3 000 de plus à chaque seconde, soit cinquante boucles à chaque image. Au-delà, les boucles commencées depuis plus de dix secondes ralentissent, le temps que le jeu rattrape, et la partie le dit une fois avec le script qui en a le plus. Quarante boucles à dix tours par seconde gardent leur cadence pendant cinq minutes (`body_tests.blood`). Seule une partie de plus de onze minutes reçoit moins à la seconde : deux millions de tours en tout, car `studio play` s'arrête après trente secondes de processeur. Une heure de jeu du kit `evenements` en prend quinze.
 
 ### L'ordre dans une image
 
