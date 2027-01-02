@@ -32,6 +32,15 @@ studio.numeros vient de studio envoi : ne pas l'écrire, le versionner.
 | réglages des kits `sons` (`Files`) et `musique` (`Tracks`, `Places`, `Night`) | `"porte"` seul ; pareil pour les images de `attaques`, `pixel` et `armes` |
 | `sounds/NOM.sound` | `asset porte` |
 
+Dans un jeu reçu de Roblox, la même commande écrit la `MaterialVariant` et ses images dans `changes/`, avec leur nom :
+
+```
+set MaterialService/mur ColorMap rbxassetid://matiere/mur/couleur        aussi relief, rugosite, metal
+set Workspace/Mur/Affiche Texture rbxassetid://image/quai?sinon=123      123 reste tant que quai n'a pas de numéro
+```
+
+`studio build` met les numéros. Sans eux, la place pour Roblox garde la matière proche, teintée ; `studio push` dit ce qui attend (`images_attendues`) et garde ces lignes après l'envoi. Une vieille place sans `MaterialService` en reçoit un.
+
 Un nom inconnu arrête `studio check` : le fichier, la ligne, les trois noms proches. Un fichier refusé est dit avec sa raison, et le reste du jeu se construit.
 
 ```sh

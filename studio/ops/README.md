@@ -128,6 +128,8 @@ Ce qui est un objet :
 
 Le reste (scripts, sons, images, parties) se change dans son fichier.
 
+Dans un jeu reçu, `set ID Material mur` ou `"Brick mur"` pose une matière de `textures/`, ou une `MaterialVariant` que le jeu a déjà ; `Color -` laisse voir ses couleurs.
+
 Dans un jeu reçu de Roblox, un changement devient des lignes de `changes/studio.edit`, ou d'un fichier qui vient après les autres `.edit`. L'id vient du chemin dans `base/Place.rbxl` ; il reste le même après un envoi, qui remplace cette base. Si un objet est déplacé en ligne par quelqu'un d'autre, il reçoit un nouvel id.
 
 ## Opérations
