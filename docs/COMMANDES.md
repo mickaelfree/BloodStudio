@@ -324,13 +324,14 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 
 | Outil | Ce qu'il fait |
 | --- | --- |
+| `use` | Lance un outil absent de cette liste : undo, query, change, check… |
 | `files` | Les fichiers d'un jeu, 200 par page. |
 | `read` | Lit un fichier texte d'un jeu, avec sa révision. Avant edit. |
 | `create` | Crée un fichier qui n'existe pas, depuis text ou from_path. |
 | `remove` | Retire un fichier, si sa révision n'a pas changé. Une copie reste dans build/mcp. |
 | `try` | Essaie des ordres dans le jeu qui tourne, sans rien écrire : une valeur de réglage, un saut, un prix. Une ligne par ordre : set FICHIER:CLÉ VALEUR, give Joueur Or 500, go Joueur X Y Z, say Joueur MOTS, wait SECONDES, key TOUCHE. Ensuite change pour garder la bonne valeur. |
 | `games` | Les jeux de ce dossier, copies comprises. |
-| `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. Les outils qui dessinent montrent déjà la leur. |
+| `see` | Montre une image d'un jeu, réduite à width points, 768 sans rien. |
 | `sculta_eval` | Mesure une forme écrite en Sculta, sans rien écrire. scene : chaque pièce. |
 | `sculta_check` | Un fichier de forme tient-il dans les limites de Roblox ? |
 | `sculta_import` | Ce qu'il y a dans un .obj ou un .glb du jeu. |
@@ -361,3 +362,4 @@ Ces outils n'ont pas de commande `studio` : une IA les appelle par `build/studio
 | `interior_gen` | L'intérieur d'un vaisseau de six à douze pièces, dans le dossier out : OBJ, glTF, SVG et JSON. |
 | `interior_check` | Le plan JSON d'un intérieur tient-il debout ? |
 | `transpile_blood` | Traduit en Luau une à huit fonctions Blood. N'écrit et ne lance rien. |
+| `play_words` | Les mots qu'une partie de play/ peut employer, chacun avec un exemple. |
