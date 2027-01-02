@@ -142,7 +142,7 @@ La preuve à pied ne saute pas : elle dit que les chemins vont partout, pas qu'u
 | `joueur saut 14 course 30` | `joueur_au_mieux` : les meilleures bottes et la meilleure vitesse du jeu |
 | `vehicule 55` | `vehicule` : monte 1,2 stud, ne saute pas, s'envole d'une falaise |
 
-`corps` donne jusqu'où chacun monte et saute. `barriere Mine` entoure le lieu d'un mur et ferme ses chemins par des blocs `Porte_Mine`, le nom que le kit `zones` ouvre (une carte déjà écrite avec `Wall_Mine` garde ce nom), un seul bloc par chemin ; **c'est au jeu de les ouvrir** (les détruire, ou `CanCollide = false`), sinon le robot dit que le lieu n'est jamais atteint. Le studio choisit la hauteur, creuse une cuvette autour pour qu'on ne saute pas d'une falaise, puis essaie chaque corps, porte fermée. `barrieres` dit qui entre, et `plus_petit_saut_qui_passe`. Avec `barriere Mine 8`, la hauteur est celle demandée : si des bottes la passent, la réponse est `"ok":false`.
+`corps` donne jusqu'où chacun monte et saute. `barriere Mine` entoure le lieu d'un mur et ferme ses chemins par des blocs `Porte_Mine`, le nom que le kit `zones` ouvre (une carte déjà écrite avec `Wall_Mine` garde ce nom, et un jeu dont le kit `zones` est plus ancien le reçoit), un seul bloc par chemin ; **c'est au jeu de les ouvrir** (les détruire, ou `CanCollide = false`), sinon le robot dit que le lieu n'est jamais atteint. Le studio choisit la hauteur, creuse une cuvette autour pour qu'on ne saute pas d'une falaise, puis essaie chaque corps, porte fermée. `barrieres` dit qui entre, et `plus_petit_saut_qui_passe`. Avec `barriere Mine 8`, la hauteur est celle demandée : si des bottes la passent, la réponse est `"ok":false`.
 
 ### Ce qui se mesure pour l'œil
 
