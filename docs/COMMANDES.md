@@ -146,6 +146,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio add JEU --update` | montre ce que les kits du jeu ont corrigé depuis ; --write l'écrit | rien sans --write |
 | `build/studio find épée` | cherche un objet prêt : modèle, son, écran, animation, matière, dessin, carte | rien |
 | `build/studio find kit musique --add JEU` | branche dans le jeu l'objet trouvé, avec ses mots exacts | ajoute des fichiers ; un thème ou une carte change aussi ceux du jeu |
+| `build/studio find 'modele banc, arrosoir, canard' --add JEU` | branche plusieurs choses d'un coup, en vérifiant le jeu une seule fois | ajoute des fichiers ; un thème ou une carte change aussi ceux du jeu |
 | `build/studio find --licences JEU` | dit ce que le jeu a pris ici sans licence écrite | rien |
 | `build/studio kit neuf` | montre la fiche d'un kit, avec chaque mot expliqué | rien |
 | `build/studio kit neuf peche.fiche peche` | fait un kit entier depuis une fiche : serveur, fenêtre, réglages, textes, et le joue. D'abord : `build/studio kit neuf > peche.fiche` | écrit le dossier donné |

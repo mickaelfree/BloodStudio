@@ -3,6 +3,7 @@
 ```
 studio find épée                       au plus huit choix, le meilleur d'abord
 studio find modele epee --add JEU      branche ce choix dans le jeu
+studio find modele hache, tonneau, tournesol --add JEU      plusieurs d'un coup
 studio find épée --images DIR          écrit DIR/index.html, avec une image par choix
 studio find --list                     tout ce qui existe, avec la source de chaque objet
 studio find épée --libre               seulement ce qui a une licence écrite
@@ -24,6 +25,8 @@ Français ou anglais, accents et petites fautes acceptés. Un mot de genre aide 
 ## Brancher
 
 `--add` n'agit que si la demande est claire : le nom entier, sans mot inconnu ni corrigé. Sinon il montre les choix et ne change rien. Il refuse aussi un jeu qui ne se construit pas.
+
+Plusieurs noms entre virgules : le genre du premier vaut pour les suivants. Un seul nom trop vague, et rien ne change. Le jeu n'est vérifié qu'une fois ; s'il refuse, chaque objet est essayé seul, `added` et `refused` disent lesquels. Vingt modèles entiers d'un coup : 12 s la première fois sur un ordinateur, 0,6 s ensuite, dans n'importe quel jeu (23 s un par un, à chaque fois).
 
 | Genre | Ce qui est fait |
 | --- | --- |

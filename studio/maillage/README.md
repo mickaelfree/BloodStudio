@@ -28,7 +28,7 @@ Un `.glb` qu'un `.sculta` importe est une partie de lui, pas un modèle. Changer
 - Chaque forme et image, une seule fois, dans `ServerStorage/Formes`, sous `SHA256.mesh` ou `SHA256.png` ; les pièces la nomment `rbxasset://blood/SHA256.mesh`. Deux modèles du même thème partagent leur image.
 - De loin : les niveaux plus légers sont dans le `.mesh`. `studio armes` n'en fait pas.
 - 1 unité d'un GLB = 1 stud, Y en haut. L'origine du fichier va au point de la ligne. Un `.rbxm` de Roblox Studio, qui garde sa place d'autrefois, est remis les pieds au point.
-- `build/entiers/` garde chaque modèle déjà fait : une seconde construction ne refait que ce qui a changé.
+- `build/entiers/` garde chaque modèle déjà fait : une seconde construction ne refait que ce qui a changé. `~/.cache/blood-studio/entiers` les garde pour les autres jeux du même ordinateur (400 Mo au plus, les plus vieux partent ; `STUDIO_GARDE=0` s'en passe). Plusieurs modèles neufs se sculptent ensemble, un par cœur, et l'avancement est dit.
 
 ## Les numéros de Roblox
 
