@@ -32,6 +32,8 @@ Le son dure autant que les images : coupé s'il est plus long, silencieux s'il e
 
 `--read FILM` rend les images d'un film **de ce programme** : `--rgba`, `--flip`, ou `--planes` pour yuv420p. Un autre film, ou un film abîmé, est refusé quand cela se voit. Le son ne se relit pas. Le programme voisin connaît déjà la taille.
 
+Pour lire les films des autres, H.264 et HEVC : `studio media`. Le lecteur HEVC est le paquet voisin, [`hevc`](hevc/README.md).
+
 Un montage peut donc garder ses prises en MP4 et les reprendre :
 
 ```
@@ -80,7 +82,7 @@ H.264 « main » : intra 16×16 et 4×4, mouvement au quart de point sur trois i
 
 ## Preuves
 
-`cd studio && blood test clip` relit chaque image sans outil étranger, compare deux écritures (un fil, aucun programme à appeler), cherche une date, abîme un film. Si ffmpeg est là, il sert de témoin : mêmes images au bit près, et le clic à moins de 0,2 ms de l'image blanche. Sinon l'épreuve le dit.
+`cd studio && blood test clip` (qui lance aussi les épreuves de `hevc`) relit chaque image sans outil étranger, compare deux écritures (un fil, aucun programme à appeler), cherche une date, abîme un film. Si ffmpeg est là, il sert de témoin : mêmes images au bit près, et le clic à moins de 0,2 ms de l'image blanche. Sinon l'épreuve le dit.
 
 ## Limites
 

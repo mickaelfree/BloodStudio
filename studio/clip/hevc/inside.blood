@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A square guessed from the points around it: Rec. ITU-T H.265, clause 8.4.4.2.
+namespace hevc
+
+priv const SLOPE: [i32; 35] = [0, 0, 32, 26, 21, 17, 13, 9, 5, 2, 0, -2, -5, -9, -13, -17, -21, -26, -32, -26, -21, -17, -13, -9, -5, -2, 0, 2, 5, 9, 13, 17, 21, 26, 32]
+priv const BACK: [i32; 15] = [-4096, -1638, -910, -630, -482, -390, -315, -256, -315, -390, -482, -630, -910, -1638, -4096]
+
+// The order of the squares of 4 in a block: the bits of x and y, one of each in turn.
+priv fn turns() -> [u16; 256] {
+    let t: [u16; 256] = [0; 256]
+    for y in 0u64..16 { for x in 0u64..16 {
+        let v: u64 = 0
+        for b in 0u64..4 { v |= ((x >> b.to_u32()) & 1) << (2 * b).to_u32(); v |= ((y >> b.to_u32()) & 1) << (2 * b + 1).to_u32() }
+        t[y * 16 + x] = v.to_u16()
+    } }
+    t
+}
+priv const TURNS: [u16; 256] = turns()
+
+/// The points around a square: 64 that go down on the left, from the bottom, then the corner, then 64 on top.
+pub struct Around { p: [i32; 129], line: [i32; 132] }
+pub fn Around.new() -> Around { Around { p: [0; 129], line: [0; 132] } }
+
+// May the square of 4 at (x, y) be looked at, from the one at (cx, cy), which is made later?
+@inline @overflow(wrap)
+priv fn open(p: Plan, cx: u64, cy: u64, x: u64, y: u64) -> bool {
+    let shift = (p.s.ctb - 2).to_u32()
+    let (a, b) = ((cy >> shift) * p.cols + (cx >> shift), (y >> shift) * p.cols + (x >> shift))
+    let mask = (1u64 << shift) - 1
+    if a == b { if TURNS[((y & mask) * 16 + (x & mask)) & 255] >= TURNS[((cy & mask) * 16 + (cx & mask)) & 255] { return false } }
+    else if p.slice[a] != p.slice[b] || p.sheet.tile[a] != p.sheet.tile[b] || p.sheet.turn[b] > p.sheet.turn[a] { return false }
+    !p.p.closed || p.what[y * p.wide4 + x] & INSIDE != 0
+}
+
+// Brings the points around a square, and fills those that are not there:
+// 8.4.4.2.2.
+@overflow(wrap)
+priv fn Around.bring(mut a: Around, p: Plan, j: Job, src: [u8], at: u64, step: u64) {
+    let n = 1u64 << j.log.to_u32()
+    let half: u32 = if j.plane == 0 { 0 } else { 1 }
+    let unit = 4u64 >> half
+    let (cx, cy) = ((j.x.to_u64() << half) >> 2, (j.y.to_u64() << half) >> 2)
+    let (wide, tall, count) = (p.s.w >> 2, p.s.h >> 2, 2 * n / unit)
+    // From the bottom left, up, then to the right. `from` is the first place that is known.
+    let (seen, from) = (false, 0u64)
+    let hold: i32 = 128
+    for k in 0..count {
+        let i = count - 1 - k
+        let y = cy + i
+        let first = 64 - (i + 1) * unit
+        if cx > 0 && y < tall && open(p, cx, cy, cx - 1, y) {
+            for u in 0..unit { a.p[(first + u) & 127] = src[at + (i * unit + unit - 1 - u) * step - 1].to_i32() }
+            if !seen { seen = true; from = first }
+            hold = a.p[(first + unit - 1) & 127]
+        } else if seen { for u in 0..unit { a.p[(first + u) & 127] = hold } }
+    }
+    if cx > 0 && cy > 0 && open(p, cx, cy, cx - 1, cy - 1) {
+        hold = src[at - step - 1].to_i32()
+        a.p[64] = hold
+        if !seen { seen = true; from = 64 }
+    } else if seen { a.p[64] = hold }
+    for i in 0..count {
+        let first = 65 + i * unit
+        if cy > 0 && cx + i < wide && open(p, cx, cy, cx + i, cy - 1) {
+            for u in 0..unit { a.p[first + u] = src[at - step + i * unit + u].to_i32() }
+            if !seen { seen = true; from = first }
+            hold = a.p[first + unit - 1]
+        } else if seen { for u in 0..unit { a.p[first + u] = hold } }
+    }
+    if !seen { for i in 64 - 2 * n..65 + 2 * n { a.p[i] = 128 }; return }
+    let v = a.p[from]
+    for i in 64 - 2 * n..from { a.p[i] = v }
+}
+
+// Makes them softer when the square is big enough: 8.4.4.2.3.
+@overflow(wrap)
+priv fn Around.soften(mut a: Around, n: u64, way: u8, strong: bool) {
+    if n == 4 || way == 1 { return }
+    let w = way.to_i32()
+    let apart = if way == 0 { 32 } else { let (d, e) = (if w > 26 { w - 26 } else { 26 - w }, if w > 10 { w - 10 } else { 10 - w }); std.num.min(d, e) }
+    if apart <= (if n == 8 { 7 } else if n == 16 { 1 } else { 0 }) { return }
+    let (low, high) = (64 - 2 * n, 64 + 2 * n)
+    if strong && n == 32 {
+        let (c, l, t) = (a.p[64], a.p[0], a.p[128])
+        let (d, e) = (c + t - 2 * a.p[96], c + l - 2 * a.p[32])
+        if d < 8 && d > -8 && e < 8 && e > -8 {
+            for i in 1u64..64 { let k = i.to_i32(); a.p[64 - i] = ((64 - k) * c + k * l + 32) >> 6; a.p[64 + i] = ((64 - k) * c + k * t + 32) >> 6 }
+            return
+        }
+    }
+    let before = a.p[low]
+    for i in low + 1..high { let v = a.p[i]; a.p[i] = (before + 2 * v + a.p[i + 1] + 2) >> 2; before = v }
+}
+
+/// Guesses the square `j` in `out`, where it is at `at` and rows are `step` long.
+@overflow(wrap)
+pub fn Around.guess(mut a: Around, p: Plan, j: Job, mut out: [u8], at: u64, step: u64) {
+    let (n, way, light) = (1u64 << j.log.to_u32(), j.way, j.plane == 0)
+    a.bring(p, j, out, at, step)
+    if light { a.soften(n, way, p.s.strong) }
+    if way == 0 {
+        let (right, low, shift) = (a.p[65 + n], a.p[63 - n], j.log.to_i32() + 1)
+        for y in 0..n {
+            let (left, v, e) = (a.p[63 - y], (n - 1 - y).to_i32(), (y + 1).to_i32())
+            sheet_row(mut out[at + y * step..at + y * step + n], a.p[65..65 + n], left, right, v, e * low + n.to_i32(), shift)
+        }
+        return
+    }
+    if way == 1 {
+        let sum = n.to_i32()
+        for i in 0..n { sum += a.p[63 - i] + a.p[65 + i] }
+        let v = sum >> (j.log.to_i32() + 1)
+        for y in 0..n { std.slice.fill(mut out[at + y * step..at + y * step + n], v.to_u8()) }
+        if light && n < 32 {
+            out[at] = ((a.p[63] + 2 * v + a.p[65] + 2) >> 2).to_u8()
+            for i in 1..n { out[at + i] = ((a.p[65 + i] + 3 * v + 2) >> 2).to_u8(); out[at + i * step] = ((a.p[63 - i] + 3 * v + 2) >> 2).to_u8() }
+        }
+        return
+    }
+    // The main side is put in `line`, from 64 on; what comes before is taken from the other side.
+    let (down, slope) = (way >= 18, SLOPE[way.to_u64()])
+    for i in 0..2 * n + 1 { a.line[64 + i] = if down { a.p[64 + i] } else { a.p[64 - i] } }
+    if slope < 0 {
+        let back = BACK[way.to_u64() - 11]
+        let last = (n.to_i32() * slope) >> 5
+        let k: i32 = -1
+        while k >= last { let i = ((k * back + 128) >> 8).to_u64(); a.line[(64 + k).to_u64()] = if down { a.p[64 - i] } else { a.p[64 + i] }; k -= 1 }
+    }
+    if down {
+        for y in 0..n {
+            let d = (y + 1).to_i32() * slope
+            let (i, f) = ((65 + (d >> 5)).to_u64(), d & 31)
+            slanted_row(mut out[at + y * step..at + y * step + n], a.line[i..i + n + 1], f)
+        }
+        if way == 26 && light && n < 32 { for y in 0..n { out[at + y * step] = held(a.p[65] + ((a.p[63 - y] - a.p[64]) >> 1)) } }
+    } else {
+        // Made lying down, then stood up.
+        let b: [u8; 1024] = [0; 1024]
+        for x in 0..n {
+            let d = (x + 1).to_i32() * slope
+            let (i, f) = ((65 + (d >> 5)).to_u64(), d & 31)
+            slanted_row(mut b[x * 32..x * 32 + n], a.line[i..i + n + 1], f)
+        }
+        for y in 0..n { upright(mut out[at + y * step..at + y * step + n], b[y..1024]) }
+        if way == 10 && light && n < 32 { for x in 0..n { out[at + x] = held(a.p[63] + ((a.p[65 + x] - a.p[64]) >> 1)) } }
+    }
+}
+
+@inline @overflow(wrap)
+priv fn sheet_row(mut row: [u8], top: [i32], left: i32, right: i32, v: i32, rest: i32, shift: i32) {
+    let n = row.len()
+    for x in 0..n { row[x] = (((n - 1 - x).to_i32() * left + (x + 1).to_i32() * right + v * top[x] + rest) >> shift).to_u8() }
+}
+
+@inline @overflow(wrap)
+priv fn slanted_row(mut row: [u8], from: [i32], f: i32) { for x in 0..row.len() { row[x] = (((32 - f) * from[x] + f * from[x + 1] + 16) >> 5).to_u8() } }
+
+@inline @overflow(wrap)
+priv fn upright(mut row: [u8], from: [u8]) { for x in 0..row.len() { row[x] = from[x * 32] } }

@@ -9,13 +9,14 @@ set -euo pipefail
 cd "$(dirname "$0")/../studio"
 export PATH="$HOME/.blood-studio/bin:$PATH"
 mkdir -p ../build/leger
-together=(robot judge find balance theme stats film ops mcp paint pixel replay render_cli variant compat texture world lang plugin ways plan api git pret fautes rojo perso effets vitrine niveau armes objets kit
+together=(robot judge find balance theme stats film ops mcp paint pixel replay render_cli variant compat texture world lang plugin ways plan git pret fautes rojo perso effets vitrine niveau armes objets kit
   ux anim model styles bloodstudio)
 # `vm` has a profile (studio/vm/profile_tests.blood). A compiler that cannot read it builds without: the same answers, 5 % slower.
 # `audio` and `vfx` work for seconds on end: alone, they can ask the compiler for more.
 # `clip` loses 30 % of its speed with the others, and `desk` 3 to 5 %: a film and a window are waited for.
 # `pack` and `proof` copy themselves elsewhere under other names: they stay small, and alone.
-apart=(vm desk clip audio vfx pack proof)
+# `api` is started by each `studio check` and knows itself by its own bytes: a small file is soon read.
+apart=(vm desk clip audio vfx pack proof api)
 # A new tool: one word on a line of its own, here. One whose rights the one file cannot take goes in `apart`.
 together+=(
   arret
@@ -27,6 +28,7 @@ together+=(
   dialogue
   ecrans
   essai
+  garde
   graphe
   lien
   lignes
