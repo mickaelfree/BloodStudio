@@ -109,7 +109,8 @@ Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.
 ## Limites
 
 - **Rien n'a été essayé dans Roblox.** À y voir : le capitaine soudé à la coque, la caméra de Roblox qui recule avec la taille du navire, deux doigts à la fois, une vraie manette, le sillage (`Trail`), la fumée et les flammes, que le simulateur ne dessine pas.
-- Un seul joueur par navire ; personne ne marche sur le pont, et rien d'autre que la mer, les îles et les obus n'arrête un navire. Les quais et les ponts comptent comme de la terre, vus d'en haut : on ne passe pas sous un pont.
+- Un seul joueur par navire ; personne ne marche sur le pont, et rien d'autre que la mer, les îles et les obus n'arrête un navire.
+- **Sous un pont ou une arche** : un navire passe si rien n'est à moins de `Mast` studs de la mer (55). Plus bas, le pont arrête tous les navires comme une île, même une barque. Les pieds arrêtent toujours, et un obus éclate sur la voûte. Il faut une collision qui suit la forme : une arche en un seul `MeshPart` demande `PreciseConvexDecomposition`, sinon Roblox peut remplir le passage. Une arche creusée dans le Terrain reste une île.
 - Le fond est lu par carrés de quatre studs, gardés 30 secondes : un poteau plus mince peut être manqué, et une île qui apparaît est vue après ce temps.
 - Un joueur à pied marche sur le bloc `Mer` s'il a une collision ; sans elle, il tombe.
 - Une coque est touchée comme une boîte : un obus peut toucher dans le vide au-dessus d'un pont bas.
