@@ -23,12 +23,12 @@ Tout le reste qui a une collision et dépasse de l'eau est une île : on s'y éc
 
 ## Le contrat d'un modèle
 
-Un fichier `models/NOM`, nommé dans `Model` d'un navire. Sans lui, le kit fait un navire de blocs avec `Long`, `Wide`, `Turrets` et `Side`.
+Un fichier `models/NOM` ou `models/NavireNOM`, nommé dans `Model` d'un navire. Sans lui, le kit fait un navire de blocs avec `Long`, `Wide`, `Turrets` et `Side`.
 
 | Quoi | Ce qu'il faut |
 | --- | --- |
 | le modèle | un `Model`, l'avant vers -Z, la flottaison à Y = 0 **du modèle** |
-| `Coque` | la pièce principale (`PrimaryPart`) ; la mer la coupe ; plus longue (Z) que large (X) |
+| `Coque` | la pièce principale (`PrimaryPart`) ; la mer la coupe, ou passe juste dessous si la carène est une autre pièce ; plus longue (Z) que large (X) |
 | `Place` | `Attachment` : le pont sous les pieds du capitaine |
 | `Tourelle1`, `Tourelle2`… | des pièces, sans trou dans les numéros. Attribut `Arc` : débattement total en degrés (0 à 360), moitié de chaque côté du repos. Attribut `Cap` : direction au repos, comme une boussole vue du dessus : 0 l'avant, 90 tribord (+X), 180 l'arrière, -90 bâbord |
 | `Bouche1`, `Bouche2`… | `Attachment` dans chaque tourelle, au bout de chaque canon : un obus chacun |
@@ -58,3 +58,18 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 - **La houle** vient de l'heure du serveur : la même sur chaque écran, sans message. Elle change ce qu'on voit, jamais ce qui est touché.
 - **Les obus** : le serveur envoie leur départ ; chaque écran suit la même courbe. Le joueur dit seulement où il regarde et qu'il tire.
 - **Coque** : avant, milieu, arrière. Une section trop touchée brûle (`Burns`), puis prend l'eau (`Leaks`) ; l'avant ouvert ralentit, l'arrière ouvert gêne la barre. L'équipage répare après `Crew` secondes sans coup ; au port, tout revient.
+- **Les escadres** pensent deux fois par seconde, chacune à son tour, et ne bougent pas quand personne n'est à moins de `See` studs. Chaque navire prend le cap où le plus de ses canons portent, s'écarte des autres et des côtes, recule s'il est retenu, et fuit sous `Flee`.
+
+## Mesuré
+
+Dans le simulateur, serveur et un joueur ensemble, `kits/tests/naval/play/Fleet.play` : 20 navires du serveur et un cuirassé. 31 000 instructions par image, 87 000 au pire (limite du studio : 200 000). Le joueur reçoit 10 messages par seconde, de 504 octets au plus ; 9 de plus par seconde en plein combat.
+
+## Limites
+
+- **Rien n'a été essayé dans Roblox.** À y voir : le capitaine soudé à la coque, la caméra de Roblox qui recule avec la taille du navire, deux doigts à la fois, une vraie manette, le sillage (`Trail`), la fumée et les flammes, que le simulateur ne dessine pas.
+- Un seul joueur par navire ; personne ne marche sur le pont, et rien d'autre que la mer, les îles et les obus n'arrête un navire. Les quais et les ponts comptent comme de la terre, vus d'en haut : on ne passe pas sous un pont.
+- Le fond est lu par carrés de quatre studs, gardés 30 secondes : un poteau plus mince peut être manqué, et une île qui apparaît est vue après ce temps.
+- Un joueur à pied marche sur le bloc `Mer` s'il a une collision ; sans elle, il tombe.
+- Une coque est touchée comme une boîte : un obus peut toucher dans le vide au-dessus d'un pont bas.
+- Le client voit la position de tous les navires, comme tout jeu dont les messages vont à tous.
+- Avec `StreamingEnabled`, ranger les blocs `Mer` dans un `Model` dont `ModelStreamingMode` est `Persistent`.
