@@ -59,6 +59,8 @@ Tout marche sur un jeu d'ici et sur un jeu reçu de Roblox, en Luau comme en Blo
 ### Ce que cela ne fait pas
 
 - Un modèle qui change de nom garde l'ancien dans `monde.world` (`modele`, `decor`, `garnir`) : l'y écrire à la main. Un commentaire de ce fichier n'est pas changé, ni dit.
+- `monde.world`, ou un tableau `articles`, qui n'est pas en UTF-8 (Excel, vieux Bloc-notes) n'est pas changé : `state` et la réponse le disent.
+- Une zone ne prend pas le nom d'un autre lieu de `monde.world`, ni `Depart` ou `monde`, ni un nom de plus de 24 lettres : refusé, car `studio world` ne lirait plus la fiche.
 - Un nom fabriqué pendant le jeu (`"Attaque" .. genre`) n'est pas suivi ; `inutile` le voit et ne dit pas « sûr ».
 - Une variable dont le nom est déclaré deux fois dans un script n'est pas suivie.
 - `Before` ne sait suivre que ce que le kit `sauvegarde` connaît. La clé d'une sauvegarde faite à la main n'est jamais changée : elle est dans `uncertain`.
