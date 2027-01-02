@@ -12,6 +12,8 @@ pub struct Fault {
     pub what: str
     /// What was surely meant, or "".
     pub near: str
+    /// The kit that wrote this value, when the game still has it as it was given; or "".
+    pub kit: str = ""
 }
 
 /// What is read beside the game.
@@ -37,6 +39,8 @@ priv struct Judge {
     /// Script → its kit, or "".
     kits: Vec<str>
     out: Vec<Fault>
+    /// File → what is still as its kit gave it.
+    untouched: Map<u64, Set<u64>>
 }
 
 // A word of a page: `Speed: 24`, with the kind of its example.
@@ -88,7 +92,36 @@ priv fn admitted(src: str, line: u64, code: str) -> bool {
 priv fn say(mut j: Judge, s: lsp.Session, f: u64, node: u64, code: str, sure: bool, name: str, what: str, near: str) {
     let line = lsp.line_number(s.files[f].src, s.files[f].tree.nodes[node].from)
     if admitted(s.files[f].src, line, code) { return }
-    j.out.push(Fault { code: code.clone(), sure, path: s.files[f].path.clone(), line, name: name.clone(), what: what.clone(), near: near.clone() })
+    // The game did not write it: to be looked at, and never what breaks this game.
+    let kit = if (j.untouched.lookup(f) ?? Set.new<u64>()).contains(node) { j.kits[f].clone() } else { "" }
+    j.out.push(Fault { code: code.clone(), sure: sure && kit.is_empty(), kit, path: s.files[f].path.clone(), line, name: name.clone(), what: what.clone(), near: near.clone() })
+}
+
+// ---- What the kit wrote ----
+
+// Every value of a table, at any depth, by its place: `Items[Boots].Price 120`.
+priv fn placed(t: lsp.Tree, n: u64, name: str, mut out: Vec<(Entry, str)>) {
+    let i = 0u64
+    for e in entries_of(t, n) {
+        if e.key.is_empty() { i += 1 }
+        let here = if !e.key.is_empty() { under(name, e.key) } else if e.kind != .Table { "$name[]" } else {
+            let id = Table { node: 0, class: "", name: "", entries: entries_of(t, e.value), map: false, way: [] }.id()
+            "$name[${if id.is_empty() { "$i" } else { id }}]"
+        }
+        out.push((e.clone(), "$here ${kind_name(e.kind)} ${e.text}"))
+        if e.kind == .Table { placed(t, e.value, here, mut out) }
+    }
+}
+
+// What the kit has twice may be twice; the third one is of the game.
+priv fn as_given(mine: lsp.Tree, root: u64, kit: lsp.Tree, first: u64) -> Set<u64> {
+    let (left, all, old) = (Map.new<str, u64>(), Vec.new<(Entry, str)>(), Vec.new<(Entry, str)>())
+    placed(kit, first, "", mut old)
+    for (_, w) in old { left.insert(w.clone(), (left.lookup(w) ?? 0) + 1) }
+    placed(mine, root, "", mut all)
+    let out = Set.new<u64>()
+    for (e, w) in all { let n = left.lookup(w) ?? 0; if n > 0 { left.insert(w.clone(), n - 1); out.insert(e.node); out.insert(e.value) } }
+    out
 }
 
 // ---- Picking a place ----
@@ -189,8 +222,8 @@ priv fn Judge.words(mut j: Judge, s: lsp.Session, i: u64) {
             if through && (nearer.is_empty() || !api.one_off(e.key, nearer)) { continue }
             let known = loose.contains(e.key) || said.contains(e.key)
             if known && nearer.is_empty() && !(first is .Some(_)) { continue }
-            // A list of the game itself may keep a word for later; one of a kit cannot.
-            let sure = if nearer.is_empty() { !known && first is .Some(_) } else { !known || api.one_off(e.key, nearer) }
+            // A word that looks like none breaks nothing: it is for later, or for nobody.
+            let sure = if nearer.is_empty() { false } else { !known || api.one_off(e.key, nearer) }
             j.say_word(s, f, e, t, "reglage.inconnu", sure, "aucun script ne lit « ${e.key} » ici : il ne change rien${if nearer.is_empty() { "" } else { ". Écrire $nearer ?" }}", nearer)
         }
     }
@@ -375,7 +408,9 @@ pub fn judge(mut s: lsp.Session, around: Around) -> Vec<Fault> fails { BadCard }
             break
         }
     }
-    let j = Judge { sheets, firsts, card, seen, kits, out: [] }
+    let untouched = Map.new<u64, Set<u64>>()
+    for one in firsts { for sheet in sheets { if sheet.name == one.name { untouched.insert(sheet.file, as_given(s.files[sheet.file].tree, sheet.root, one.tree, one.sheet.root)) } } }
+    let j = Judge { sheets, firsts, card, seen, kits, out: [], untouched }
     for i in 0..j.sheets.len() { j.words(s, i); j.twins(s, i) }
     for l in j.card.links.clone() { j.link(mut s, l, around, mine) }
     for b in j.card.bounds.clone() { j.bound(s, b) }
@@ -386,6 +421,46 @@ pub fn judge(mut s: lsp.Session, around: Around) -> Vec<Fault> fails { BadCard }
         let told = false
         for o in out { if o.path == one.path && o.line == one.line && o.name == one.name && o.code == one.code { told = true } }
         if !told { out.push(one.clone()) }
+    }
+    out
+}
+
+// ---- For a person ----
+
+/// What one line says: the first one, and how many there are like it.
+pub struct Told { pub first: Fault, pub count: u64 }
+
+// What stops a script, then what gives nothing, then what gives something else.
+priv fn weight(code: str) -> u64 { match code { "reglage.type" => 0, "lien.absent" => 1, "id.double" => 2, "reglage.borne" => 3, "reglage.inconnu" => 4, "reglage.double" => 5, _ => 6 } }
+
+// The words between « and », each once: at most four.
+priv fn named_in(all: Vec<Fault>) -> str {
+    let out = Vec.new<str>()
+    for f in all {
+        let (a, b) = (f.what.find("« ") ?? 0, f.what.find(" »") ?? 0)
+        if b <= a { continue }
+        let w = f.what[a..b + " »".len()].clone()
+        if !out.contains(w) { out.push(w) }
+    }
+    if out.len() > 4 { "${std.text.join(out[0..4].to_vec(), ", ")}…" } else { std.text.join(out, ", ") }
+}
+
+/// One line for each cause, the worst first. What a kit wrote and the game did not touch is one
+/// line for the whole kit, the last.
+pub fn told_of(all: Vec<Fault>) -> Vec<Told> {
+    let (out, at, kits) = (Vec.new<Told>(), Map.new<str, u64>(), Vec.new<str>())
+    for f in all {
+        if !f.kit.is_empty() { if !kits.contains(f.kit) { kits.push(f.kit.clone()) }; continue }
+        let key = "${f.sure} ${f.code} ${f.what}"
+        if at.lookup(key) is .Some(i) { out[i].count += 1 } else { at.insert(key, out.len()); out.push(Told { first: f.clone(), count: 1 }) }
+    }
+    out.sort_by({ a, b => b.first.sure.cmp(a.first.sure).then(weight(a.first.code).cmp(weight(b.first.code))) })
+    for t in mut out { if t.count > 1 { let rest = t.count - 1; t.first.what = "${t.first.what} (et ${rest} ${if rest > 1 { "autres endroits" } else { "autre endroit" }} pareil${if rest > 1 { "s" } else { "" }})" } }
+    kits.sort()
+    for k in kits {
+        let mine = [f.clone() for f in all if f.kit == k]
+        let n = mine.len()
+        out.push(Told { first: Fault { code: "kit.origine", sure: false, near: "", what: "réglage d'origine du kit $k, que le jeu n'a pas changé : ${if n > 1 { "$n valeurs ne mènent" } else { "une valeur ne mène" }} à rien (${named_in(mine)}). La première : ${mine[0].what}", ..mine[0].clone() }, count: n })
     }
     out
 }

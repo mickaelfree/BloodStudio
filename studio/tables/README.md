@@ -15,13 +15,18 @@ build/studio tables games/NOM rend FICHIER.csv --write    # les écrit ; un seul
 
 | Code | Sens | Sûr |
 | --- | --- | --- |
-| `reglage.inconnu` | aucun script ne lit ce mot à cette place ; le nom proche est donné | oui, sauf un mot sans nom proche dans une liste propre au jeu |
+| `reglage.inconnu` | aucun script ne lit ce mot à cette place ; le nom proche est donné | oui avec un nom proche ; à voir sans : il ne casse rien |
 | `reglage.type` | un texte à la place d'un nombre ou de true/false | oui ; l'inverse est à voir |
 | `reglage.borne` | sous le minimum, au-dessus du maximum, ou pas entier | oui |
 | `reglage.double` | le même mot deux fois dans une table, avec deux valeurs | oui |
 | `id.double` | deux lignes d'une liste ont le même `Id` ou `Code` | oui |
 | `lien.absent` | l'objet, le pet, l'ennemi, la zone, la monnaie, le son, la touche… désigné n'existe pas | oui, sauf si le jeu contient une place ou un modèle qui ne se lit pas |
 | `objet.perdu` | rien dans les listes ne le donne | à voir |
+| `kit.origine` | des valeurs que le kit a écrites, que le jeu n'a pas changées, et qui ne mènent plus à rien | à voir, jamais `ok: false` |
+
+- **Une ligne par cause**, avec le premier endroit et le nombre (`count`), de la plus grave à la moins grave. Une seule ligne par kit pour ce qui vient de lui, à la fin.
+- **Deux nombres** : `breaks`, ce qui casse le jeu ou le fait mal jouer ; `to_look`, le reste. `ok` est faux dès que `breaks` n'est pas 0. `studio check` les donne aussi, pour tout ce qu'il a trouvé, avec `issues` avant `traps`.
+- **Le piège** : renommer une chose du kit laisse ses autres listes sur l'ancien nom. Ces valeurs-là sont « d'origine » : elles sont dites, sans arrêter le jeu.
 
 Une ligne de script n'est jamais accusée ici : un champ lu et absent est à `studio api`.
 
