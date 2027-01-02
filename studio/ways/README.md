@@ -13,7 +13,7 @@ build/studio ways take JEU PIÈCE AUTRE_JEU               # en prendre une ; --e
 - La première garde le genre et le thème de la fiche, avec ses premières lignes. Les deux autres reprennent ses noms, sa monnaie et ses articles dans un autre genre et un autre style.
 - Chaque dossier est un jeu entier : parties jouées, robot, note, place Roblox. `images/` montre la carte et trois moments, dessinés par `studio film`.
 - Une dizaine de secondes. Même fiche, mêmes octets. `DOSSIER` doit être neuf ; un refus n'y laisse rien.
-- Styles : les sept de `studio theme`, pour les cinq genres.
+- Styles : tous ceux de `studio theme`, pour les cinq genres et `naval` (`naval:pirate` après le dossier, ou une fiche navale). Aucune autre fiche ne devient navale sans le demander.
 - `studio game` et `studio theme` se relancent sur un de ces jeux comme sur tout autre : le style est dans `studio.theme`.
 
 ## La mesure

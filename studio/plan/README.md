@@ -57,6 +57,10 @@ Deux tâches d'une même vague ne partagent aucun fichier. `vagues` n'en met jam
 
 `essai/vingt.txt`, les vingt idées faites une par une : huit demandent un de ces verbes (jardin, hôpital, sous-marin, chevaux, pompier, facteur, pirates, refuge). Avant : aucune fiche ne le faisait ; maintenant : les huit. Les jeux ont été faits et joués, toutes leurs parties passent. Les verbes ont été écrits après avoir lu ces idées : ce n'est pas une mesure indépendante. Les douze autres sont inchangées : se cacher, voter, s'habiller, poser des manèges et passer sans être vu restent perdus.
 
+### La mer
+
+« Bataille navale », « navires de guerre » : genre `naval`, un port, six navires, quatre flottes, avec les noms de l'idée pour les ennemis et le port. Un bateau pour pêcher, courir ou grimper garde le genre de ce geste, et la tâche nomme le kit `naval`.
+
 ## Vérifier
 
 `verifie` rend `"ok":true` quand la note est de 80, que les parties passent et que le jeu est celui de l'idée. L'idée et la première fiche sont lues dans la tâche `jeu-NOM` du plan (`--plan DOSSIER`, sinon `swarm/tasks/` d'ici).
