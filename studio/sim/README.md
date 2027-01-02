@@ -323,7 +323,7 @@ Jeu existant seulement : `existing_joints.blood`, une épreuve par règle dans `
 
 **Supposé**, à notre connaissance aucune page ne le dit : pour le siège, `MaxSpeed` est la vitesse du bord de la roue, `Torque` ce qu'elle gagne par seconde, `TurnSpeed` des radians par seconde, un côté plus vite que l'autre ; la vitesse d'un `Servo` ou d'un `Align…` est le chemin qui reste fois `Responsiveness`, sans dépasser le but ; `LinearVelocity` pousse le centre du corps ; `BodyPosition` et `BodyGyro` sont un ressort de raideur `P` et d'amortissement `D` ; `RigidConstraint` est une liaison très raide, pas un seul corps ; `AlignPosition.MaxVelocity`, `AlignOrientation.MaxAngularVelocity` et `SpringConstraint.MaxForce` n'ont pas de limite tant qu'on ne leur en donne pas.
 
-**Dit au joueur de la partie, et pas joué** : `UniversalConstraint`, `TorsionSpringConstraint`, `LineForce`, `Plane`, `RocketPropulsion` (la pièce reste où elle est) ; `Restitution` des limites, `WinchEnabled`, `TwistLimitsEnabled`, `SoftlockServoUponReachingTarget`, les limites d'angle d'un `RodConstraint` (la liaison marche sans). **Pas dit** : `GetLastForce`, l'événement `ReachedTarget` et le `P` de `BodyVelocity`.
+**Dit au joueur de la partie, et pas joué** : `UniversalConstraint`, `TorsionSpringConstraint`, `LineForce`, `Plane`, `RocketPropulsion` (la pièce reste où elle est) ; `Restitution` des limites, `WinchEnabled`, `TwistLimitsEnabled`, `SoftlockServoUponReachingTarget`, les limites d'angle d'un `RodConstraint` (la liaison marche sans). De même l'événement `ReachedTarget` et le `P` de `BodyVelocity`.
 
 **Une petite pièce entre deux lourdes**, comme le moyeu d'une roue, compte pour un trentième de ce qu'elle tient : sans cela, la liaison plie. Les scripts lisent toujours sa vraie masse.
 
@@ -335,12 +335,13 @@ Jeu existant seulement : `existing_joints.blood`, une épreuve par règle dans `
 
 `received_tests.blood` écrit trois places comme Roblox les enregistre (`.rbxlx`), les importe et les joue avec les vrais programmes : une voiture sur ressorts, un ascenseur et un radeau, deux portes. Rien ne vient d'un vrai jeu. Ce qu'elles ont fait trouver et corriger : une roue `Cylinder` était carrée ; la densité et le frottement écrits dans le fichier (`CustomPhysicalProperties`) n'étaient pas lus ; une porte à moteur s'arrêtait sur un personnage, et un personnage traversait une porte libre ; un moyeu léger pliait sous la voiture ; `InclinationAngle` n'était pas joué.
 
-Encore faux, et **pas dit** dans la partie :
+Encore faux. La partie le dit une fois, quand le jeu s'en sert :
 
 - Une `MeshPart` qui n'est pas une roue compte comme sa boîte, quel que soit `CollisionFidelity` : une arche est pleine, un toit est plat.
 - Un personnage debout ne pèse pas : une planche sur un axe ne penche pas sous lui, une voiture ne s'enfonce pas.
-- `MoveTo` pousse ce qu'une liaison tient, mais traverse une caisse libre sans la bouger ; `go` et `touch` ne poussent rien en chemin.
-- L'adhérence d'une roue suit le frottement des matières, pas un vrai pneu : une vitesse ou un virage mesuré ici n'est qu'un ordre de grandeur.
+- `MoveTo` pousse ce qu'une liaison tient, mais traverse une caisse libre sans la bouger. (`go` et `touch` posent le corps : ils ne poussent rien en chemin, et ce n'est pas dit.)
+
+Pas dit : l'adhérence d'une roue suit le frottement des matières, pas un vrai pneu : une vitesse ou un virage mesuré ici n'est qu'un ordre de grandeur.
 
 ### Événements différés
 
