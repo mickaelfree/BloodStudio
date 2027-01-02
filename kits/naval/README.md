@@ -21,6 +21,7 @@ Tout le reste qui a une collision et dépasse de l'eau est une île : on s'y éc
 | Barre | A D, flèches | stick gauche, croix | deux flèches à gauche |
 | Viser | la souris montre la mer ou un navire | la caméra ; l'ennemi le plus proche de son axe est pris, avance comprise | comme la manette |
 | Tirer, torpille | clic ou espace, Q | gâchettes droite et gauche | deux boutons à droite |
+| Turbo, arme lourde, ruse | Maj, Q, F, ou les trois boutons du bas | L1, L2, R1 | les trois boutons du bas |
 | Rentrer au port | H | Y | bouton `Port` |
 
 ## Le contrat d'un modèle
@@ -62,6 +63,16 @@ Un bloc `Escadre_ID` suit la ligne `ID` de `Squadrons`. Deux sortes :
 | `drift`, `flee` | dérive ; s'enfuit |
 
 `Sold: false` : un navire que seul le serveur mène, sans prix. Avec `Speed: 0`, c'est un fort : il reste où est son bloc, à terre aussi, tire et se détruit.
+
+## Ce qu'un navire fait en plus
+
+`Skills: ["boost", "missile", "smoke"]` sur un navire : une chose par bouton (`Kind`). Chacune a sa ligne dans `Skills` : `Every`, le temps entre deux, et ses nombres. Les ennemis s'en servent aussi.
+
+| Bouton | Mots |
+| --- | --- |
+| `move` | `boost` : plus vite quelques secondes |
+| `heavy` | `missile` tourne vers sa proie ; `broadside` tous les canons du bord, chargés ou non ; `salvo` trois fois de suite ; `plane` des bombes en ligne ; sans rien ici, `Torpedoes` |
+| `trick` | `smoke` : plus personne ne vise ce navire, et un missile le perd ; `mines` derrière lui ; `stern` : un canon vers qui le suit |
 
 ## Les caisses et la cale
 
