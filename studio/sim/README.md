@@ -20,7 +20,7 @@ leave Mia                             quitte le jeu
 give Mia Coins 500                    reçoit cette somme, sans la gagner
 repeat 10 touch Mia Coin0             la même action, 200 fois au plus
 expect-stat Mia Coins 1               valeur dans leaderstats
-expect-text Mia Hud.Goal 1 / 5 COINS  texte affiché
+expect-text Mia Hud.Goal 1 / 5 COINS  texte affiché ; plusieurs espaces de suite comptent pour un
 expect-log Mia wins                   ligne écrite par print
 expect-part Coin1                     bloc présent, sur le serveur ou chez un joueur
 expect-missing Coin0                  bloc absent partout
