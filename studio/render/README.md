@@ -12,6 +12,7 @@ render JEU.rbxl --camera X,Y,Z,YAW,PITCH --size LxH -o image.png
 - `--store` lit aussi les objets rangés hors de `Workspace`, cachés : une ligne `copy` les fait apparaître.
 - `--late` fait arriver les fichiers après l'ouverture, comme dans une fenêtre. L'image finale est la même.
 - `--quick yes|no|auto` : dessin rapide. `auto` le choisit quand il n'y a pas de carte graphique. `no` par défaut.
+- Les nuages (`Clouds` d'un `Terrain`) : une couche plate et immobile, selon `Cover`, `Density` et `Color`. Dans Roblox ils ont un volume et suivent le vent ; ils ne se reflètent pas encore dans l'eau.
 - `--flat` : une couleur par matière, au sol aussi, une boîte pour `TrussPart`, un nuage rond pour le feu. C'est ainsi que les images de Rustudio ont été faites ; `Shelf.flat` fait de même dans un programme.
 - `--share S` : dessine à une part de la taille (0.25 à 1), puis agrandit. Plus rapide, plus flou.
 - `--speed N` dessine N fois et donne les temps.

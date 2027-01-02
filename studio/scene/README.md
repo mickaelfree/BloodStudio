@@ -50,6 +50,8 @@ Pass a script file or `-` for standard input. One command goes on each line. Bla
 | `ring COUNT X Z [DEGREES]` | Copy the selection around the point X Z, each copy turned with the ring. |
 | `hollow THICK [DOOR TALL [front back left right open]]` | Make a room of the selected block: floor, walls, roof, doors. `open`: no roof. |
 | `lampe chaude`, `tourne Y 12`, `feu petit`, `enseigne dos "Forge"`… | Light, motion, fire, a sign for the selected part, in French or English. All the words: [`studio/vivant`](../vivant/README.md). |
+| `shadow no` | This block throws no shadow (`CastShadow`); `shadow yes` takes it back. |
+| `persistent` | Once in the file, selecting nothing: with `StreamingEnabled`, all of this map or model stays with its players, however far. In the place the group of the map is then a `Model`, and no longer a `Folder`. |
 | `delete` | Remove the selection and clear focus. |
 | `undo` | Restore the previous edit and its prior selection. |
 | `redo` | Reapply the undone edit. A new edit discards redo history. |
@@ -79,7 +81,7 @@ arc 14 720 48 30
 
 `rail`, `posts` and `pillars` follow the track from its first block to the selected one, or only its LAST blocks. WHERE is `both`, `left`, `right`, `middle`, or studs from the middle, right above 0. UP is the height over the track. Rails and posts lean as the track does; pillars stay upright, and none stands on the same track passing below. Holes stay holes. EVERY is rounded so that the spaces are equal all along, and two lines with the same EVERY stand at the same places: a lamp goes on its post.
 
-What one line of `rail`, `posts`, `pillars`, `row`, `ring` or `hollow` made is selected together: `paint`, `material`, `clear`, `shape`, `move`, `scale`, `turn`, `angle`, `delete`, `row` and `ring` change all of it, and `undo` takes it back at once. `arc`, `ahead` and the others still go on from the track, not from its edge. `select`, `add` or a new piece of track ends this.
+What one line of `rail`, `posts`, `pillars`, `row`, `ring` or `hollow` made is selected together: `paint`, `material`, `clear`, `shadow`, `shape`, `move`, `scale`, `turn`, `angle`, `delete`, `row` and `ring` change all of it, and `undo` takes it back at once. `arc`, `ahead` and the others still go on from the track, not from its edge. `select`, `add` or a new piece of track ends this.
 
 `hollow` keeps the number and the name of its block for the floor; the rest is `NAME_Wall` and `NAME_Roof`. `row` and `ring` refuse copies that would flicker in one another.
 
