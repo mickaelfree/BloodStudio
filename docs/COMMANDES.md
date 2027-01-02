@@ -13,6 +13,7 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | --- | --- | --- |
 | `build/studio plan jeu idee.txt JEU` | fait un jeu entier depuis une idée de quelques phrases : fiche, prix, parties, note, et ce qui lui manque | écrit un jeu neuf dans le dossier donné |
 | `build/studio plan jeu JEU` | refait un jeu après un changement de sa fiche, le joue et le note, en une fois | écrit les fichiers du jeu ; garde ceux changés à la main |
+| `build/studio plan change JEU "le boss est trop dur" --write` | fait ce changement dans la fiche du jeu, le refait, le joue et le note ; sans --write, montre les lignes | change studio.fiche et les fichiers du jeu ; studio point le ramène |
 | `build/studio game` | montre une fiche de jeu à remplir : quarante lignes, six genres | rien |
 | `build/studio game tests/game/RoyaumeMine.fiche JEU` | fait un jeu entier depuis une fiche : carte, écrans, scripts, et le joue | écrit les fichiers du jeu ; garde ceux changés à la main |
 | `build/studio game JEU` | refait le jeu après un changement de sa fiche studio.fiche. D'abord : `changer JEU/studio.fiche` | écrit les fichiers du jeu ; garde ceux changés à la main |

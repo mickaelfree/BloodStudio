@@ -3,6 +3,7 @@
 ```sh
 build/studio plan jeu idee.txt games/NOM         # une idée : le jeu entier, ses prix, joué et noté, et ce qui lui manque
 build/studio plan jeu games/NOM                  # après un changement de sa fiche : refait, joué et noté encore
+build/studio plan change games/NOM "le boss est trop dur" --write   # ce changement dans la fiche, le jeu refait et prouvé
 build/studio plan banc                           # ce qu'un agent neuf lit et écrit pour les cinq jeux d'essai
 build/studio plan idee.txt build/plan            # des fiches et des tâches ; rien n'est lancé
 build/studio plan idee idee.txt                  # une seule idée : sa fiche, ses promesses, les kits prêts ; n'écrit rien
@@ -54,6 +55,24 @@ Ces deux journaux ont été joués par un agent qui connaissait le dépôt, pas 
 
 - **Impossible** : avant, un jeu de crayons à casser, noté 90. Maintenant `plan jeu` ne fait rien et dit les gestes que le studio ne sait pas faire.
 - **76 pour la pêche** : `studio balance` ne joue pas les gestes (`action`), et conclut que personne ne gagne rien. **76 en anglais** : le visiteur de la note vide son sac une fois, au début, et ne retourne jamais au marchand : 12 points « pas essayés ». Les deux mesures sont fausses, pas les jeux.
+
+## Changer un jeu d'une phrase
+
+`plan change` lit la demande comme les idées, fautes et anglais compris, et en fait des lignes de la fiche : plus facile, plus dur, moins cher, plus cher, un prix, une zone ou un article de plus, un style, « les joueurs partent », « ça rame ». Sans `--write`, il montre les lignes. Avec, il garde le jeu d'avant sous un nom (`studio point`), écrit, refait, joue, note, et donne la commande de retour. Ce qu'il ne comprend pas ne change rien.
+
+Cinq demandes sur un jeu de combat déjà fait, de la question à `studio aide` au jeu prouvé (`essai/changer/`, 2 janvier 2027, `CLAUDE.md` non compté) :
+
+| Demande | Tokens | Pas | Note après |
+| --- | --- | --- | --- |
+| le boss est trop dur | 4 888 → 662 | 5 → 2 | 90 |
+| ajoute une zone neige | 4 130 → 685 | 5 → 2 | 90 |
+| les joueurs partent au bout de deux minutes | 5 440 → 754 | 7 → 2 | 90 |
+| mets tout en pirate | 707 → 775 | 3 → 3 | 90 |
+| ça rame sur téléphone | 3 296 → 468 | 4 → 2 | 90, rien à alléger |
+
+- « Les joueurs partent au bout de deux minutes » : le premier achat d'un débutant arrivait après 3 min 45 ; son prix baisse pour qu'il arrive vers une minute. C'est un calcul : aucun vrai joueur n'a été suivi. Sans durée, ou après dix minutes, il ajoute de quoi tenir une soirée.
+- « Ça rame » dit ce qui pèse et le remède, sans rien changer. Essayé seulement sur un jeu léger.
+- Un jeu reçu, sans fiche, est refusé : la réponse mène à `studio context`.
 
 ## Le plan
 
@@ -205,4 +224,5 @@ Les vingt jeux faits par l'usine ont de 75 à 89 sur 100. Trois sont sous 80, to
 | `judge.blood` | `verifie` |
 | `one.blood` | `jeu` |
 | `bench.blood` | `banc` |
+| `change.blood` | `change` |
 | `palier.blood` | `palier` |
