@@ -3,13 +3,17 @@
 // stdout is a numeric change list. Human-readable messages go to stderr.
 // `--check` only compiles the program. `--live` keeps the game in memory and
 // answers orders until stdin closes, see docs/PLAY.md.
+// The simulator and a game stay compiled in luau-garde/, beside this program: see `Kept`.
+#include <Luau/Parser.h>
 #include <lua.h>
 #include <luacode.h>
 #include <lualib.h>
 
+#include <algorithm>
 #include <clocale>
 #include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,8 +21,10 @@
 #include <string>
 #include <string_view>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 constexpr size_t MiB = 1024 * 1024;
@@ -265,6 +271,271 @@ void pushField(lua_State* state, std::string_view text) {
     lua_pushlstring(state, out.data(), out.size());
 }
 
+// To compile the simulator takes twenty times longer than to load it. The program of an
+// existing game is the simulator, then the scripts and the map, then the play: the first
+// two are the same from one play to the next, and stay compiled in luau-garde/, beside this
+// program. Each part is a chunk of its own, on the lines of the whole program. When one cannot
+// be read alone, the whole program is compiled, as any other, with its own errors.
+struct Kept {
+    std::string names, code;
+};
+
+uint64_t digest(std::string_view text) {
+    constexpr uint64_t by = 0xff51afd7ed558ccdu;
+    uint64_t sum = 0x9e3779b97f4a7c15u ^ text.size(), word;
+    for (; text.size() >= 8; text.remove_prefix(8)) {
+        std::memcpy(&word, text.data(), 8);
+        sum = (sum ^ word) * by;
+        sum ^= sum >> 32;
+    }
+    for (unsigned char c : text) sum = (sum ^ c) * by;
+    return sum ^ sum >> 29;
+}
+
+std::string bytesOf(const std::string& path) {
+    std::string out;
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    struct stat about;
+    if (file && fstat(fileno(file), &about) == 0 && S_ISREG(about.st_mode) && about.st_size < off_t(64 * MiB)) {
+        out.resize(size_t(about.st_size));
+        if (std::fread(out.data(), 1, out.size(), file) != out.size()) out.clear();
+    }
+    if (file) std::fclose(file);
+    return out;
+}
+
+// A file of luau-garde/ holds a source, and what it gives. All of the source is compared: no
+// other one ever takes its place. `program` is the digest of this program: another Luau reads
+// nothing of it. `sum` tells a file that was cut. No date, no path. Sixteen files of each kind
+// at most: a new one takes the place of an old one. Where nothing can be written, nothing is kept.
+struct Head {
+    char magic[8];
+    uint64_t program, source, names, code, sum;
+};
+constexpr char magic[8] = "BSLUAU1";
+
+struct Shelf {
+    std::string folder;
+    uint64_t program = 0;
+
+    Shelf() {
+        char path[4096];
+        ssize_t size = readlink("/proc/self/exe", path, sizeof(path));
+        if (size <= 0 || size == ssize_t(sizeof(path))) return;
+        std::string self(path, size_t(size));
+        program = digest(bytesOf(self));
+        folder = self.substr(0, self.rfind('/') + 1) + "luau-garde";
+    }
+    std::string place(const char* kind, std::string_view source) const {
+        return folder + "/" + kind + "-" + std::to_string(digest(source) >> 60);
+    }
+    bool find(const char* kind, std::string_view source, Kept& out) const {
+        if (folder.empty()) return false;
+        std::string file = bytesOf(place(kind, source));
+        Head head;
+        if (file.size() < sizeof(head)) return false;
+        std::memcpy(&head, file.data(), sizeof(head));
+        std::string_view rest(file);
+        rest.remove_prefix(sizeof(head));
+        if (std::memcmp(head.magic, magic, sizeof(magic)) != 0 || head.program != program || head.source != source.size() ||
+            head.source > rest.size() || head.names > rest.size() - head.source || head.code != rest.size() - head.source - head.names ||
+            rest.substr(0, head.source) != source || digest(rest.substr(head.source)) != head.sum)
+            return false;
+        out.names = rest.substr(head.source, head.names);
+        out.code = rest.substr(head.source + head.names);
+        return true;
+    }
+    void keep(const char* kind, std::string_view source, const Kept& what) const {
+        if (folder.empty() || source.size() > 4 * MiB) return;
+        mkdir(folder.c_str(), 0777);
+        std::string to = place(kind, source), part = to + "." + std::to_string(getpid());
+        std::FILE* file = std::fopen(part.c_str(), "wb");
+        if (!file) return;
+        std::string given = what.names + what.code;
+        Head head{{}, program, source.size(), what.names.size(), what.code.size(), digest(given)};
+        std::memcpy(head.magic, magic, sizeof(magic));
+        bool good = std::fwrite(&head, sizeof(head), 1, file) == 1 && std::fwrite(source.data(), 1, source.size(), file) == source.size() &&
+                    std::fwrite(given.data(), 1, given.size(), file) == given.size();
+        good = std::fclose(file) == 0 && good;
+        // Several plays at once: each one sees a whole file, or none.
+        if (!good || std::rename(part.c_str(), to.c_str()) != 0) std::remove(part.c_str());
+    }
+};
+
+// Names, one after the other, each between two spaces.
+bool holds(const std::string& names, std::string_view name) {
+    return names.find(" " + std::string(name) + " ") != names.npos;
+}
+
+// The names of a list that are in another one.
+std::vector<std::string> both(const std::string& some, const std::string& others) {
+    std::vector<std::string> out;
+    for (size_t at = 1, end; (end = some.find(' ', at)) != some.npos; at = end + 1)
+        if (std::string name = some.substr(at, end - at); holds(others, name)) out.push_back(name);
+    return out;
+}
+
+std::string compiled(const std::string& text) {
+    size_t size = 0;
+    char* code = luau_compile(text.data(), text.size(), nullptr, &size);
+    // An error is a zero, then the reason.
+    std::string out = code && size && code[0] ? std::string(code, size) : std::string();
+    std::free(code);
+    return out;
+}
+
+// What a source says of its names. `fixed`: those of its outer block that have their value for
+// good once it ran. `moving`: those that one of its functions writes, such as the clock: another
+// chunk would keep the first value. `free`: those that it uses and that are not its own.
+// `written`: those of these that it writes.
+struct Names : Luau::AstVisitor {
+    std::string fixed = " ", moving = " ", free = " ", written = " ";
+    bool read = false;
+    size_t outer = 0;
+
+    explicit Names(std::string_view source) {
+        Luau::Allocator memory;
+        Luau::AstNameTable table(memory);
+        Luau::ParseResult all = Luau::Parser::parse(source.data(), source.size(), table, memory);
+        read = all.errors.empty();
+        if (!read) return;
+        all.root->visit(this);
+        std::vector<const char*> names;
+        for (Luau::AstStat* stat : all.root->body) {
+            if (auto* some = stat->as<Luau::AstStatLocal>()) for (Luau::AstLocal* local : some->vars) names.push_back(local->name.value);
+            else if (auto* one = stat->as<Luau::AstStatLocalFunction>()) names.push_back(one->name->name.value);
+        }
+        outer = names.size();
+        // Only those of the outer block matter to others.
+        std::string outside = " ";
+        for (const char* name : names) if (holds(moving, name) && !holds(outside, name)) add(outside, name);
+        moving = outside;
+        for (const char* name : names)
+            if (!holds(moving, name) && !holds(fixed, name)) add(fixed, name);
+    }
+    static void add(std::string& to, const char* name) { (to += name) += ' '; }
+    void writes(Luau::AstExpr* to) {
+        auto* global = to->as<Luau::AstExprGlobal>();
+        if (global && !holds(written, global->name.value)) add(written, global->name.value);
+        auto* local = to->as<Luau::AstExprLocal>();
+        if (local && local->upvalue && !holds(moving, local->local->name.value)) add(moving, local->local->name.value);
+    }
+    bool visit(Luau::AstStatAssign* stat) override {
+        for (Luau::AstExpr* to : stat->vars) writes(to);
+        return true;
+    }
+    bool visit(Luau::AstStatCompoundAssign* stat) override { return writes(stat->var), true; }
+    bool visit(Luau::AstStatFunction* stat) override { return writes(stat->name), true; }
+    bool visit(Luau::AstExprGlobal* global) override {
+        if (!holds(free, global->name.value)) add(free, global->name.value);
+        return true;
+    }
+};
+
+// One part, on its own lines, with the names of the simulator that it uses. Nothing when it
+// must be read with the simulator: a name that moves, or names of its own for what follows.
+std::string partOf(std::string_view text, size_t from, size_t to, const std::string& fixed, const std::string& moving, const std::string& written, bool last) {
+    std::string_view body = text.substr(from, to - from);
+    Names names(body);
+    if (!names.read || (!last && names.outer) || !both(names.free, moving).empty()) return {};
+    std::string left, right;
+    for (const std::string& name : both(names.free, fixed)) {
+        (left += left.empty() ? "" : ",") += name;
+        ((right += right.empty() ? "" : ",") += "__bs_names.") += name;
+    }
+    std::string out(size_t(std::count(text.begin(), text.begin() + ptrdiff_t(from), '\n')) - 1, '\n');
+    if (!left.empty()) out += "local " + left + "=" + right;
+    // Luau reads once, for a constant, a global that nothing writes in its chunk. This one is
+    // never done, and leaves no code.
+    left.clear();
+    for (const std::string& name : both(names.free, written)) (left += left.empty() ? "" : ",") += name;
+    if (!left.empty()) out += " if false then " + left + "=nil end";
+    return (out += '\n') += body;
+}
+
+struct Program {
+    std::vector<std::string> codes;
+
+    explicit Program(std::string_view text) {
+        // The servers of a cluster hold the simulator in a function.
+        if (text.size() < 64 * 1024 || text.substr(0, 22) == "local function __keep(") return;
+        constexpr std::string_view furnish = "\n__furnish()\n", probe = "\n;(function()\n";
+        size_t game = std::min(text.find("\n__code("), text.find("\n__tree("));
+        size_t map = game == text.npos ? game : text.find(furnish, game);
+        if (map == text.npos) return;
+        ++game;
+        map += furnish.size() - 1;
+        // The parts of the map come after, one call on each line, then what runs all this.
+        size_t play = text.npos;
+        for (std::string_view last : {"\n__run({", "\nreturn __"})
+            if (play == text.npos || play < map) play = text.rfind(last);
+        if (play == text.npos || play < map) return;
+        // What a tool adds to look inside the simulator is read with it.
+        size_t watch = std::min(text.find(probe, map), play);
+        ++map, ++watch, ++play;
+        Shelf shelf;
+        Kept engine, scripts;
+        std::string source(text.substr(0, game));
+        std::string first = source + '\0' + std::string(text.substr(watch, play - watch));
+        if (!shelf.find("moteur", first, engine)) {
+            Names names(source);
+            if (!names.read) return;
+            source += "__bs_names={";
+            for (const std::string& name : both(names.fixed, names.fixed)) source += name + "=" + name + ",";
+            source += "}";
+            if (watch < play) source.append("\n__bs_probe=function()\n").append(text.substr(watch, play - watch)).append("\nend");
+            engine.names = names.fixed + "|" + names.moving + "|" + names.written;
+            engine.code = compiled(source);
+            if (engine.code.empty()) return;
+            shelf.keep("moteur", first, engine);
+        }
+        size_t cut = engine.names.find('|');
+        std::string fixed = engine.names.substr(0, cut), moving = engine.names.substr(cut + 1);
+        cut = moving.find('|');
+        std::string written = moving.substr(cut + 1);
+        moving.resize(cut);
+        // Kept by its text, and by the names that it was given.
+        std::string second = std::string(text.substr(game, watch - game)) + '\0' + std::to_string(std::count(source.begin(), source.begin() + ptrdiff_t(game), '\n')) + engine.names;
+        if (!shelf.find("jeu", second, scripts)) {
+            std::string own = partOf(text, game, watch, fixed, moving, written, false);
+            // Nothing is kept then too: it is known at once the next time.
+            if (!own.empty()) scripts.code = compiled(own);
+            shelf.keep("jeu", second, scripts);
+        }
+        if (scripts.code.empty()) return;
+        std::string end = partOf(text, play, text.size(), fixed, moving, written, true);
+        if (!end.empty()) end = compiled((watch < play ? "__bs_probe()" : "") + end);
+        if (end.empty()) return;
+        codes = {std::move(engine.code), std::move(scripts.code), std::move(end)};
+    }
+};
+
+// Reads the whole program, which is then on the stack. 2: it cannot be read, and the reason is there.
+int check(lua_State* state, std::string_view text) {
+    size_t length = 0;
+    char* code = luau_compile(text.data(), text.size(), nullptr, &length);
+    int load = code ? luau_load(state, "=Main", code, length, 0) : 1;
+    if (!code) lua_pushstring(state, "compiler allocation failed");
+    std::free(code);
+    return load ? 2 : 0;
+}
+
+// Reads and runs the program, with `results` on the stack. 3: it stopped, and the reason is there.
+int start(lua_State* state, std::string_view text, int results) {
+    Program parts(text);
+    if (parts.codes.empty()) {
+        if (int wrong = check(state, text)) return wrong;
+        return lua_pcall(state, 0, results, 0) == 0 ? 0 : 3;
+    }
+    for (std::string& code : parts.codes) {
+        if (luau_load(state, "=Main", code.data(), code.size(), 0)) return 2;
+        bool end = &code == &parts.codes.back();
+        if (lua_pcall(state, 0, end ? results : 0, 0) != 0) return 3;
+        std::string().swap(code);
+    }
+    return 0;
+}
+
 int live() {
     char* text = nullptr;
     size_t room = 0;
@@ -276,10 +547,7 @@ int live() {
     if (!isSource({source, size})) stop("expected UTF-8 source");
     if (std::signal(SIGPROF, late) == SIG_ERR) return 1;
     allow(loadTime);
-    size_t length = 0;
-    char* code = luau_compile(source, size, nullptr, &length);
-    std::free(source);
-    lua_State* main = code ? lua_newstate(allocate, nullptr) : nullptr;
+    lua_State* main = lua_newstate(allocate, nullptr);
     if (!main) stop("not enough memory to read this game");
     openLibraries(main);
     asking = lua_newthread(main);
@@ -290,11 +558,9 @@ int live() {
     luaL_sandboxthread(main);
     lua_pushcfunction(main, line, "__bs_line");
     lua_setglobal(main, "__bs_line");
-    int load = luau_load(main, "=Main", code, length, 0);
-    std::free(code);
-    if (load) stop("Luau compile: " + reasonOf(main));
     // The program answers with: order(verb, ...), step(seconds), place(line).
-    if (lua_pcall(main, 0, 3, 0) != 0) stop(reasonOf(main));
+    if (int wrong = start(main, {source, size}, 3)) stop((wrong == 2 ? "Luau compile: " : "") + reasonOf(main));
+    std::free(source);
     if (!lua_isfunction(main, 1) || !lua_isfunction(main, 2) || !lua_isfunction(main, 3))
         stop("this program cannot be played live");
     placeRef = lua_ref(main, 3);
@@ -334,15 +600,8 @@ int live() {
 }
 
 int run(size_t size, bool only) {
-    size_t length = 0;
-    char* code = luau_compile(source, size, nullptr, &length);
-    if (!code) {
-        append("Luau: compiler allocation failed\n");
-        return 2;
-    }
     lua_State* state = lua_newstate(allocate, nullptr);
     if (!state) {
-        std::free(code);
         append("Luau: cannot create VM\n");
         return 2;
     }
@@ -357,11 +616,9 @@ int run(size_t size, bool only) {
     lua_pushcfunction(state, update, "__bs_update");
     lua_setglobal(state, "__bs_update");
 
-    int load = luau_load(state, "=Main", code, length, 0);
-    std::free(code);
-    int status = load ? 2 : only ? 0 : lua_pcall(state, 0, 0, 0) == 0 ? 0 : 3;
+    int status = only ? check(state, {source, size}) : start(state, {source, size}, 0);
     if (status) {
-        append(load ? "\nLuau compile: " : "\nLuau runtime: ", most.log - 64);
+        append(status == 2 ? "\nLuau compile: " : "\nLuau runtime: ", most.log - 64);
         if (lua_type(state, -1) == LUA_TSTRING) {
             size_t len;
             const char* reason = lua_tolstring(state, -1, &len);

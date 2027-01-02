@@ -378,7 +378,7 @@ Mesuré en instructions machine sur trois gros jeux (`DuelDesDocks`, `FlotteDesI
 - Un `Vector3` n'est gelé que si un script peut écrire `.X =`, `.Y =` ou `.Z =` ; un `CFrame` ne l'est jamais, sa métatable refuse l'écriture avec le même message.
 - Un rayon ne regarde une case de la grille que là où il la traverse.
 
-Le reste n'est pas dans le moteur : pour une partie courte, lire et compiler le programme fait près d'un tiers du temps.
+Le moteur et le jeu restent compilés d'une partie à l'autre, dans `luau-garde/`, à côté de `bloodstudio-luau` : une partie courte demande un quart d'instructions en moins. Chaque fichier contient tout le texte dont il vient, comparé en entier, et l'empreinte du programme : un moteur, un jeu ou un Luau changé est compilé de nouveau. Trente-deux fichiers au plus ; les effacer ne change rien. Un script qui lit une variable interne du moteur (`MOVING` dans `luau_scan.blood`) est compilé avec lui, comme avant.
 
 ## Une partie qui reste ouverte
 
