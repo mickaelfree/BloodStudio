@@ -2,7 +2,7 @@
 
 Un texte d'environ 40 lignes décrit un jeu entier, d'un de ces neuf genres : `simulateur`, `combat`, `tycoon`, `obby`, `course`, [`tir`](#un-jeu-de-tir), [`naval`](#un-jeu-naval), [`gestes`](#les-gestes), [`donjon`](#un-donjon-un-boss-des-étages-une-tour). Un exemple de chacun : `tests/game/*.fiche`. Une fiche peut aussi [mêler deux genres](#deux-genres-dans-un-jeu). Le studio le lit, signale toutes les erreurs d'un coup, puis fabrique la carte, les modèles et les réglages.
 
-`studio game` donne les mots communs et la liste des genres (25 lignes). `studio game combat` donne les mots de ce genre et une fiche entière à recopier (36 à 52 lignes). `studio game aide MOT` dit tout sur un mot : sa place, ses genres, ses réglages et leurs limites. Un mot rare n'est que là.
+`studio game` donne les mots communs et la liste des genres (26 lignes). `studio game combat` donne les mots de ce genre et une fiche entière à recopier (36 à 52 lignes). `studio game aide MOT` dit tout sur un mot : sa place, ses genres, ses réglages et leurs limites. Un mot rare n'est que là.
 
 ```
 nom MineRush

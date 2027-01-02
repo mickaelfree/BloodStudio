@@ -36,15 +36,15 @@ Codes : 0, ou 2 si la partie rate quelque chose ou si la demande est refusée (`
 
 **Une planche ne note rien.** Chaque instant est une partie qui s'arrête là ; elles sont jouées ensemble, et trois images se dessinent à la fois. Chaque case est donc l'image de `--at` au même instant, en plus petit. L'enregistrement est fait à côté, sauf s'il est déjà là pour ce jeu et cette partie ; `--rapide` s'en passe, et c'est ce que fait `studio mcp planche`.
 
-**Particules et traînées.** Elles viennent des secondes d'avant : `--at` et les planches rejouent pour le dessin le temps que vit la plus longue (20 s au plus), trente pas par seconde, avec les `Emit` des scripts, comme le film. Sans effet dans le jeu, rien n'est rejoué. Manque : `--change … --film` les laisse de côté.
+**Particules et traînées.** Elles viennent des secondes d'avant : `--at` et les planches rejouent pour le dessin le temps que vit la plus longue (20 s au plus), trente pas par seconde, avec les `Emit` des scripts, comme le film. Sans effet dans le jeu, rien n'est rejoué. La réponse dit ce qu'il y en a : `Dans l'image : 60 particules autour de 0.3 52.0 0.0, jusqu'à 4 studs ; 14.4 studs de traînée`, et avec `--json`, `effects`. `studio film --still` dit la même chose de la même façon : une épreuve (`film_tests`) compare les deux sur neuf cas, à deux grains et un demi-stud près ; la traînée suit les pas de la partie, un dixième de seconde.
 
 Quatre cœurs ; « grand sol » est un jeu posé sur 4 096 studs de sol et de mer (15,8 millions de cubes), « jeu naval » `FlotteDesIles.fiche`, 2 689 objets, 21 s de jeu :
 
 | | avant | première fois | ensuite |
 | --- | --- | --- | --- |
 | `--at 3`, grand sol | 4,3 s | 1,9 s | 1,0 s |
-| `studio mcp planche`, grand sol, 13 s de jeu | 24 à 27 s | 4,6 s | 1,8 s |
-| `studio mcp planche`, jeu naval | 10 s | 4,3 s | 3,8 s |
+| `studio mcp planche`, grand sol, 13 s de jeu | 24 à 27 s | 4,6 à 5,9 s | 1,8 à 2,1 s |
+| `studio mcp planche`, jeu naval | 10 s | 4,3 à 6,2 s | 3,8 à 5,0 s |
 | `--planche`, jeu naval, avec l'enregistrement | 9,3 s | 11,1 s | 3,6 s |
 | mémoire d'un dessin, grand sol | 1,9 Go | 0,7 Go | |
 
