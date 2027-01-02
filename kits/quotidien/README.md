@@ -20,6 +20,6 @@ Sur le serveur, avec `local Quotidien = require(ServerScriptService.Quotidien)` 
 | ouvrir la fenêtre | `player:SetAttribute("OpenPanel", "Quotidien")`, d'un script du serveur ou du joueur |
 | donner le cadeau | `Quotidien.take(player)` : le jour et la somme, ou `nil` s'il est déjà pris |
 | savoir ce qui attend | `Quotidien.next(player)` : les mêmes, sans rien donner |
-| calculer la somme | `Quotidien.set_amount(function(player, jour, cadeau) return cadeau * 2 end)` ; `Quotidien.refresh(player)` la recalcule à l'écran. Un nombre qui n'est pas entier : le cadeau des réglages est donné, avec un avertissement |
+| calculer la somme | `Quotidien.before_gift(function(player, gift) gift.Amount *= 2 end)` ; `gift.Day` est le jour. `Quotidien.refresh(player)` la recalcule à l'écran. Un nombre qui n'est pas entier ne change rien, avec un avertissement |
 
 `Loop: false` : après le dernier cadeau de `Days`, c'est encore le dernier, chaque jour. Un jour manqué recommence toujours au premier.

@@ -119,7 +119,7 @@ Pour qui écrit un kit :
 - **Un autre écran** : `Screen: false` dans les réglages retire celui du kit ; ce qu'il montrait reste lisible dans les attributs du joueur ou du modèle, nommés dans sa page.
 - Chaque fonction a sa ligne dans l'entête du module, et une épreuve dans `kits/tests` qui s'en sert comme un jeu.
 
-Faits ainsi : `donjon`, `boss`, `vehicule`. Dans les kits plus anciens, `add_rule` d'`ennemis` ne connaît que `true` et `false`, sans texte : répondre toujours l'un des deux.
+Faits ainsi : `donjon`, `boss`, `vehicule`, `naval`. `Screen: false` marche aussi dans `monnaie`, `menu`, `evenements`, `arbre`, `quetes`, `boutique`, `collection`, `rebirth`, `quotidien`, `classement`, `musique` et `tutoriel` : la page de chacun dit ce que son écran demandait. Dans les kits plus anciens, `add_rule` d'`ennemis` ne connaît que `true` et `false`, sans texte : répondre toujours l'un des deux.
 
 ## Limites
 
