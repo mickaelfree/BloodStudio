@@ -106,9 +106,13 @@ Toutes les fonctions sont en tête de `code/server/Naval.blood`.
 
 ![Chaque effet, avant et après](images/effets-avant-apres.png)
 
-- Tout est fait de boules, de blocs et de cylindres (`NavalEclats`) : ils grandissent, puis rétrécissent jusqu'à rien. Aucune transparence à trier, aucune image à importer.
-- Un effet a douze pièces au plus. Elles reviennent dans une réserve et resservent. 150 à la fois sur un écran (`Eclats.Most`) : au-delà, fumée et éclats sont laissés d'abord. Prouvé par `kits/tests/naval/play/Eclats.play`.
-- Restent en particules : la fumée des cheminées, et l'écume d'une torpille. Le sillage est un `Trail`.
+- `NavalEclats` : ce qui a une forme, en blocs, boules et cylindres (flamme de bouche, anneau d'écume, colonne d'eau, débris). Douze pièces au plus par effet, reprises d'une fois à l'autre.
+- `NavalGrains` : ce qui n'en a pas, en particules (fumée, embruns, étincelles, feu, nuages), avec les deux images que Roblox a déjà. Rien n'est à envoyer.
+- **Le sillage** s'ouvre de 19 degrés de chaque côté. Ses bras s'allongent avec la vitesse et se courbent quand le navire tourne.
+- **Une épave** prend de la gîte, tient un instant, roule, puis glisse. Touchée au milieu, elle se retourne.
+- La fumée monte quel que soit le sens des repères `Fumee` et `Flamme` du modèle.
+
+**Un écran ne dépasse jamais `Budget`** (`NavalSettings`), celui de `studio/effets` : 260 particules, 110 pièces et 10 bandes sur un téléphone ; 700, 260 et 24 sur un ordinateur. Les navires les plus proches sont servis d'abord : bandes qui s'effacent, puis deux barres simples, puis rien. Ce qui n'a pas de place ne se montre pas. Caisses, mines, missiles et obus en vol ne sont pas comptés. Prouvé avec soixante navires qui se battent : `kits/tests/naval/play/Fifty.play`.
 
 ## Mesuré
 
