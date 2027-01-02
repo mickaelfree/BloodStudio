@@ -7,7 +7,7 @@ studio replay JEU PARTIE                              # enregistre play/PARTIE.p
 studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, et l'image : joue jusque-là, sans rien garder
 studio replay JEU PARTIE --at 0,4,12.5                # plusieurs instants d'un seul coup : chacun est celui demandé seul
 studio replay JEU PARTIE --at 12.5 --sees Coffre,Mia  # chaque chose : vue, cachée par quoi, ou hors du cadre
-studio replay JEU PARTIE --planche [N]                # la partie en une image, N instants ; avec --change ou --with : avant et après
+studio replay JEU PARTIE --planche [N]                # la partie en une image, N instants, ou ceux de --at 0,4,12.5 ; avec --change ou --with : avant et après
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
 studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
@@ -31,16 +31,21 @@ Codes : 0, ou 2 si la partie rate quelque chose ou si la demande est refusée (`
 
 **`--at` ne note pas toute la partie.** Il joue jusqu'à l'instant demandé et lit tout à ce moment : même réponse que par l'enregistrement, qui sert s'il existe et si le jeu n'a pas changé. Sur `Ile` de DernierPhare, 113 s et 2 600 pièces, quatre cœurs : `--at 4` passe de 29 s et 118 Mo à 2 s et 0,9 Mo ; `--at 55` prend 5 s. Le temps partait dans la note de chaque changement et de sa cause, trois quarts du total.
 
-**Une image déjà dessinée n'est pas refaite.** `build/garde/vues` du jeu garde les images de `--at`, sous l'empreinte de tout ce qui les fait : le programme qui dessine, la place, les lignes jusqu'à cet instant, la caméra, les images reçues de Roblox. Un script changé ne refait que les instants qu'il touche. 36 images au plus ; une image abîmée est refaite ; `STUDIO_GARDE=0` refait tout et ne garde rien. Les films n'y mettent rien.
+**Une image déjà dessinée n'est pas refaite.** `build/garde/vues` du jeu garde les images de `--at` et des planches, sous l'empreinte de tout ce qui les fait : le programme qui dessine, la place, les lignes jusqu'à cet instant, l'œil du joueur, ce que demande `--sees`, les images reçues de Roblox. Un script changé ne refait que les instants qu'il touche. 72 images au plus ; une image abîmée est refaite ; `STUDIO_GARDE=0` refait tout et ne garde rien. Les films n'y mettent rien.
 
-Un jeu posé sur 4 096 studs de sol et de mer (15,8 millions de cubes), quatre cœurs :
+**Une planche ne note rien.** Chaque instant est une partie qui s'arrête là ; elles sont jouées ensemble, et trois images se dessinent à la fois. Chaque case est donc l'image de `--at` au même instant, en plus petit. L'enregistrement est fait à côté, sauf s'il est déjà là pour ce jeu et cette partie ; `--rapide` s'en passe, et c'est ce que fait `studio mcp planche`.
+
+**Particules et traînées.** Elles viennent des secondes d'avant : `--at` et les planches rejouent pour le dessin le temps que vit la plus longue (20 s au plus), trente pas par seconde, avec les `Emit` des scripts, comme le film. Sans effet dans le jeu, rien n'est rejoué. Manque : `--change … --film` les laisse de côté.
+
+Quatre cœurs ; « grand sol » est un jeu posé sur 4 096 studs de sol et de mer (15,8 millions de cubes), « jeu naval » `FlotteDesIles.fiche`, 2 689 objets, 21 s de jeu :
 
 | | avant | première fois | ensuite |
 | --- | --- | --- | --- |
-| `--at 3` | 4,3 s | 2,2 s | 1,0 s |
-| `studio mcp planche`, 13 s de jeu | 24 à 27 s | 13 s | 3,5 s |
-| `studio mcp planche`, 37 s de jeu | 23 s | 12 s | 4,6 s |
-| mémoire d'un dessin | 1,9 Go | 0,7 Go | |
+| `--at 3`, grand sol | 4,3 s | 1,9 s | 1,0 s |
+| `studio mcp planche`, grand sol, 13 s de jeu | 24 à 27 s | 4,6 s | 1,8 s |
+| `studio mcp planche`, jeu naval | 10 s | 4,3 s | 3,8 s |
+| `--planche`, jeu naval, avec l'enregistrement | 9,3 s | 11,1 s | 3,6 s |
+| mémoire d'un dessin, grand sol | 1,9 Go | 0,7 Go | |
 
 L'image montre ce que le jeu met aux joueurs, et les éléments d'écran tournés par `Rotation`.
 
@@ -103,7 +108,8 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 | `edit.blood`, `compare.blood` | changer une valeur ; deux parties côte à côte |
 | `reduce.blood` | la plus courte partie |
 | `picture.blood`, `page.blood` | images et films ; pages |
-| `garde.blood` | les images déjà dessinées |
+| `garde.blood`, `past.blood` | les images déjà dessinées ; les particules et les traînées d'une image |
+| `instants.blood` | `--at`, pour un instant ou plusieurs |
 | `sight.blood`, `board.blood` | ce qu'on voit d'une chose ; les planches |
 
 - Les actions ont lieu aux mêmes instants que dans `studio play` : mêmes contrôles, mêmes réponses.

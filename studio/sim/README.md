@@ -96,7 +96,8 @@ buy Mia 501 lost                      Roblox perd la première réponse qui l'ac
 buy Mia 501 again                     le dernier reçu de ce produit revient, avec son numéro, même déjà accordé
 reset Mia                             meurt et réapparaît
 touch Mia Workspace/Map/Door[2]       un chemin de tree.txt fonctionne aussi
-go Mia 12 3 -40                       se place à cet endroit, sans rien toucher
+go Mia 12 3 -40                       se place à cet endroit, sans rien toucher ; tombe s'il y a un sol plus bas
+go Mia 12 30 -40 fly                  y reste en l'air, comme un tricheur qui vole
 send Mia Buy "Epee" 2                 envoie elle-même ce message au serveur, comme un client modifié
 also touch Leo Coin0                  au même instant que l'action d'avant
 friends Mia Leo                       Mia et Leo sont amis sur Roblox, à écrire avant `join`
@@ -107,6 +108,8 @@ language Mia fr-fr                    la langue de ce joueur, à écrire avant `
 Un achat non accordé est redemandé avec le même numéro au prochain achat du joueur ou à son retour, jamais après un délai.
 
 `give` passe par le kit `monnaie` s'il est là, sinon il ajoute au score. Un nom inconnu ou un joueur pas encore chargé est une erreur.
+
+`touch` ne marche pas : il pose le joueur sur l'objet. Si aucun corps n'aurait pu y aller, la partie le dit, sans rater, une fois par objet : `warn: touch Ana Ore: nobody can walk, jump or fall there, from 0 4.5 10 to 0 2.5 -12: closed in by W1, W2, W3, W4`. La vraie marche reste `MoveTo`, et `studio robot`. Ce qui aide le joueur est compté large (il saute un peu plus haut et plus loin qu'en vrai) ; rien n'est dit s'il y a un doute : terrain, échelle (`TrussPart`), sol qui a bougé, trop de blocs. Un téléporteur n'est pas connu : sur une île sans pont, la ligne veut dire « pas à pied ». Sur les 987 parties essayées, 31 la reçoivent, toutes vers une île ou un étage sans accès, et aucune dans un jeu de `games/`.
 
 Chaque arrivée, contact, clic ou autre action prend une seconde. Un contrôle se fait une demi-seconde après.
 
@@ -155,6 +158,8 @@ Pages de Roblox suivies : [client et serveur](https://create.roblox.com/docs/pro
 Comment : un objet a une seule table de données tant que personne ne s'écarte. Le premier changement d'un joueur lui en donne une copie (`own` dans `existing_world.blood`), et `item[1]` rend celle du côté qui agit (`side`).
 
 Coût des corps et de la pleine cadence, en instructions de `studio play --count`, avant puis après, sur les 46 parties du jeu de tous les kits : de 7 à 10 % de moins pour les onze parties de moins de dix secondes, qui ont la même cadence et le même résultat ; jusqu'à 2,5 fois plus pour une partie de 80 secondes, qui joue maintenant toutes ses images.
+
+Coût des pieds, en instructions du simulateur, avant puis après, sur 14 jeux et toutes leurs parties : 0,2 à 0,5 % de plus quand personne ne tombe et que la partie ne touche rien de nouveau (`zones/Pad`, `sauvegarde`, `pets`) ; un joueur arrive sur un sol déjà connu, et rien n'est cherché. Une chute coûte le déplacement de ses seize pièces à chaque image : 48 % de plus dans la partie qui tombe sans cesse (`zones/Visit`). Chaque objet touché pour la première fois est regardé une fois, pour dire s'il est hors d'atteinte. En échange, une pièce à laquelle rien n'est accroché ne cherche plus qui la suit : 28 % de moins sur `DernierPhare`, et 13 % de moins sur les 14 ensemble.
 
 Parties de 60 secondes, `studio play` entier, avant puis après la séparation (4 cœurs) :
 
@@ -228,7 +233,9 @@ Témoin : [bbox3d](https://github.com/Joseluk/bbox3d) 0.2.4 (`16ed1bce`, MIT), t
 | `rebond`, la même rebondit | 0,3 stud, 2° | 0,36, 6° | la même chose |
 | `projectile`, 300 studs par seconde contre un mur | 0,5 stud | 1,02 | les deux s'arrêtent au mur, puis roulent autrement |
 
-Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 8 % de temps en plus, sur les 40 jeux et kits essayés. Pour compenser, une partie ne charge plus l'interface de la fenêtre (`sim.finish`). `kits/tests/langues`, dont la porte tombe, prend 11 % de plus : 4 millisecondes par partie. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : 5 minutes de jeu).
+Coût. Un jeu sans pièce libre ne paie que la lecture du programme : 1 à 8 % de temps en plus, sur les 40 jeux et kits essayés. Pour compenser, une partie ne charge plus l'interface de la fenêtre (`sim.finish`). `kits/tests/langues`, dont la porte tombe, prend 11 % de plus : 4 millisecondes par partie. Une partie entière s'arrête de faire bouger les pièces après environ dix secondes de calcul, avec un avertissement (quarante caisses relancées sans arrêt : deux minutes et demie de jeu).
+
+**Un tas.** Des blocs libres créés à chaque image finissaient par « Luau: time limit exceeded », alors que `--count` ne disait que 310 instructions : il compte le jeu, pas le simulateur. Deux causes. Un tas se réveillait en entier pour chaque bloc qui tombait dessus ; et la limite de dix secondes en laissait passer vingt-cinq. Maintenant, dans un tas de plus de douze pièces, chacune dort seule ; seule se réveille celle qui est frappée fort, ou qui a perdu son appui. 200 blocs au sol et un de plus toutes les 0,4 s, huit secondes de jeu : 20,7 s de calcul avant, 3,6 s après. Un bloc de plus par image au même endroit, 22 secondes de jeu : 26 s avant, 10,7 s après, et la partie dit à quelle seconde elle a cessé de les faire bouger. Supposé : aucune page ne dit comment Roblox réveille un tas.
 
 | Pièces en piles de dix, deux secondes | Simulateur | bbox3d seul |
 | --- | --- | --- |
@@ -260,6 +267,62 @@ Chaque règle a son petit jeu dans `body_tests.blood`.
 - **Marcher sur une pente.** `Humanoid:MoveTo` suit le sol image par image quand quelque chose de solide et de non plat est sur le chemin : rampe, piste penchée, coin. Au-delà de [`MaxSlopeAngle`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#MaxSlopeAngle) (89 par défaut, 0 à 89), le personnage est arrêté, ou glisse s'il y est déjà. Un mur qui penche plus l'arrête. Sans rien de penché sur le chemin, `MoveTo` arrive à son heure tout droit, comme avant. Pas confirmé : `WalkSpeed` est comptée le long de la pente et vaut aussi pour la glissade ; une marche de 1,2 stud est montée. Changer `MaxSlopeAngle` sous un personnage arrêté ne le fait glisser qu'à son prochain pas.
 - Dans la fenêtre, c'est elle qui déplace le personnage de son joueur : le simulateur le laisse dès son premier `at`.
 
+### Le sol lisse
+
+Jeu existant, et jeu neuf qui a une fiche dans `terrain/` : `existing_ground.blood`, une épreuve par règle dans `ground_tests.blood`. Ce qui marche et ce qui manque : le tableau de [`studio/terrain`](../terrain/README.md#dans-un-jeu).
+
+- **Un seul sol, plusieurs vues.** Le serveur a les cubes ; un joueur qui en change un garde sa copie des morceaux changés, et ce que le serveur écrit y arrive quand même.
+- **Un morceau de 32 × 32 × 32 cubes n'est ouvert que si un pied ou un rayon y va.** La place passe telle quelle dans le programme, ligne `__land`.
+- **Nager.** Dans l'eau profonde, le milieu du corps reste à la surface ; `Swimming`, `FloorMaterial` vaut `Water`. `MoveTo` vers un point à plus de 3 studs sous la surface plonge. Supposé : laissé sous l'eau, il remonte seul, à la vitesse de qui nage.
+- **Remplir sous quelqu'un** le soulève ; creuser le fait tomber.
+- **Copier.** `CopyRegion` garde un morceau, `PasteRegion` le remet là ou ailleurs ; toute la carte (`MaxExtents`) se remet en comparant les blocs, sans récrire ceux qui n'ont pas changé. Supposé : le `Max` de la région est compris.
+- **Pour qui dessine**, la ligne `soil` de [`docs/PLAY.md`](../../docs/PLAY.md) dit les cubes changés, et eux seuls.
+
+Coût, en instructions du simulateur (`studio play --count`), sur un sol plat de 512 studs :
+
+| | Sur un bloc | Sur le sol lisse |
+| --- | --- | --- |
+| Lire le jeu et attendre 12 s, un joueur debout | 10 500 | 116 000 |
+| Marcher 100 studs (`MoveTo`, 380 images) | 10 600 | 9 600 000, soit 25 000 par image |
+| Un `Raycast` vers le bas | moins de 100 | 2 700 |
+| Un `Raycast` à plat de 100 studs au ras du sol | | 43 000 |
+| `FillBall` de rayon 10 | | 45 000 |
+| `ReadVoxels` de 16 × 16 × 16 | | 680 000 |
+
+Un jeu sans sol ne paie qu'une question par rayon.
+
+### Les pieds
+
+Jeu existant seulement : `existing_bodies.blood`, une épreuve par règle dans `feet_tests.blood`. Un corps debout ne coûte rien : il n'est regardé que s'il a bougé, ou si la pièce sous ses pieds a changé.
+
+- **Tomber.** Sans sol, un personnage descend à [`Workspace.Gravity`](https://create.roblox.com/docs/reference/engine/classes/Workspace#Gravity), atterrit, et touche ce qu'il traverse et le sol où il arrive. Sous [`FallenPartsDestroyHeight`](https://create.roblox.com/docs/reference/engine/classes/Workspace#FallenPartsDestroyHeight), il meurt.
+- **Le dire.** [`StateChanged`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#StateChanged) : `Freefall`, `Landed`, `Running` ; [`FreeFalling`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#FreeFalling) vrai puis faux ; [`FloorMaterial`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#FloorMaterial) : la matière du sol, `Air` sans sol. Les scripts du serveur et de tous les joueurs l'entendent.
+- **Être lancé.** [`AssemblyLinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/BasePart#AssemblyLinearVelocity) et [`ApplyImpulse`](https://create.roblox.com/docs/reference/engine/classes/BasePart#ApplyImpulse) sur n'importe quel membre ; [`LinearVelocity`](https://create.roblox.com/docs/reference/engine/classes/LinearVelocity) (`Vector` et `Line`, avec sa force) et [`BodyVelocity`](https://create.roblox.com/docs/reference/engine/classes/BodyVelocity) tant qu'ils sont là. Un mur et un plafond arrêtent.
+- **Sauter.** [`Humanoid.Jump`](https://create.roblox.com/docs/reference/engine/classes/Humanoid#Jump), `ChangeState(Jumping)` et la touche `Space` que le jeu n'a pas prise, avec `JumpPower` ou `JumpHeight`.
+- **S'asseoir.** Toucher un [`Seat`](https://create.roblox.com/docs/reference/engine/classes/Seat) ou un [`VehicleSeat`](https://create.roblox.com/docs/reference/engine/classes/VehicleSeat), ou `seat:Sit(human)`, crée `SeatWeld` et donne `Occupant`, `SeatPart`, `Sit`, `Seated`. Sauter, `Sit = false`, détruire le `SeatWeld` ou mourir le défait.
+- **Sans joueur.** Un modèle qui a un `Humanoid` et un `HumanoidRootPart` libre est porté, poussé, et tombe quand son sol s'en va ou quand on le lance. Posé en l'air par un script, il y reste : beaucoup de jeux placent leurs monstres eux-mêmes.
+
+**Posé en l'air : la règle.** Une partie (`go`, `touch`) ou un script peut poser un corps au-dessus du sol. S'il y a un sol quelque part dessous, il y tombe. S'il n'y a rien dessous, il reste où on l'a posé, comme avant : une petite partie d'essai n'a souvent pas de sol. Il ne tombe dans le vide que s'il perd le sol qu'il avait, le quitte en marchant, ou est lancé. Un corps dont le sol est à moins de 1,2 stud sous les pieds est debout, et n'est pas descendu.
+
+Sur 987 parties écrites avant (jeux, kits et leurs épreuves), 20 changent, et aucune dans `games/` :
+
+| Parties | Ce qui change |
+| --- | --- |
+| `creuser` (4, et celle du kit) | on tombe dans le trou qu'on creuse |
+| `ennemis/Dedale1` à `4`, `evenements/Gifts` | ce qui portait le joueur disparaît au-dessus du vide : il meurt |
+| `ennemis/FouleLoin`, `manches/Last` | un compte ou une ligne d'écran, décalés d'une image |
+| `attaques` (3), `boss` (3), `obby/Tower`, `manches/Cheat` | elles comptaient sur un corps qui flotte : un sol, un mur ou le mot `fly` ont été ajoutés |
+
+Les pages citées dans cette partie sont celles où la règle est écrite ; le site de Roblox était fermé à la machine qui a fait ce travail : elles n'ont pas été relues mot à mot, et rien n'a été comparé avec le vrai Roblox.
+
+**Supposé**, à notre connaissance aucune page ne le dit : 1,2 stud pour une marche ; un corps tient dès que son milieu, ou un point à 0,8 stud, est au-dessus d'un sol ; en l'air, il garde sa vitesse à plat ; au sol, il la perd comme un bloc qui frotte de tout son poids ; une vitesse à plat qui ne dépasse pas `WalkSpeed` est celle d'une marche, et ne déplace rien ; une poussée de moins de 5 studs par seconde ne décolle pas ; assis, le milieu du corps est à un demi-stud et une demi-hauteur au-dessus du siège ; on ne se rassoit pas avant trois secondes sur le siège qu'on quitte.
+
+**Dans la fenêtre**, c'est elle qui fait marcher, sauter et tomber le personnage de son joueur (`at`). Le simulateur en déduit sa vitesse, `FloorMaterial` et les états du `Humanoid`, et lui dit quand un script le lance (`throw`) ou l'assoit (`walk … 0`). Espace fait sortir du siège.
+
+**Un siège sur une pièce libre** tombe et roule avec elle et avec qui est assis : ils font [un seul corps](https://create.roblox.com/docs/physics/assemblies), dont le poids compte.
+
+**Pas encore** : `VehicleSeat` ne roule pas tout seul. Un personnage debout sur une pièce libre l'empêche de monter. `LinearVelocity` en mode `Plane` ne pousse pas, avec un avertissement. Le terrain ne porte personne : dans un jeu qui en a un, personne ne tombe dans le vide.
+
 ### Événements différés
 
 `Workspace.SignalBehavior` est suivi. `Deferred`, le choix des places neuves : [une fonction reliée à un événement tourne après le script qui l'a causé](https://create.roblox.com/docs/scripting/events/deferred). Sans cette propriété, ou avec `Default` : tout de suite, comme Roblox aujourd'hui. `AncestryDeferred` est joué comme `Immediate`. Les jeux de Blood Studio n'écrivent pas encore cette propriété.
@@ -278,6 +341,7 @@ Chaque point a son petit jeu dans `faithful_tests.blood`.
 - **Une `Camera` du serveur** ne se voit pas chez les joueurs, et ce que le serveur écrit sur `CurrentCamera` non plus. Une caméra rangée dans un `Model` créé par le serveur se voit encore.
 - **`network Mia slow 1`** retarde aussi ce que les scripts du serveur changent chez Mia : propriétés, attributs, tags, objets créés, déplacés, détruits, dans l'ordre des messages. Arrivent encore tout de suite : un nouveau nom, une équipe, le corps et les écrans donnés à la réapparition, et ce que Mia commande elle-même.
 - **Une boucle sans fin** n'arrête qu'elle-même, après dix à vingt millions de tours sans attendre, avec son script et sa ligne. Les tours sont comptés : même résultat sur toute machine. Coût sur ArenaQuest, deux joueurs et deux minutes : moins de 1 %. Une boucle dont chaque tour est très lourd atteint encore la limite de temps de toute la partie.
+- **Le hasard** est à chacun : `math.random`, `Random.new()` et `BrickColor.random()` ont une suite pour le serveur et une par joueur, car [chaque script tourne sur son ordinateur](https://create.roblox.com/docs/projects/client-server). Un son choisi au hasard chez un joueur ne change plus la vie des adversaires. Sept des 987 parties en changent un détail, aucune ne rate.
 - **Un décalage d'`UDim`** est entier. Roblox ne dit pas comment il coupe : vers zéro, comme Lune.
 - **`view NOM`**, pour une partie ouverte : l'écran et le monde de ce joueur. Dès le premier `view`, `own ID` dit un objet que ce joueur a seul, `boardof ID NOM` à qui est un panneau.
 
@@ -309,9 +373,9 @@ let source = sim.live(program, parts, files)  // files : (chemin dans le jeu, fi
 ## Limites
 
 - Un jeu dans l'ancien Blood n'a pas de physique : rien n'y tombe. Ses `CFrame` n'ont pas de rotation : un bloc de carte tourné y reste droit, le script lit `Orientation` et `Shape`, et un avertissement le dit.
-- Un personnage ne tombe pas : si son sol s'en va, il reste en l'air. Une vitesse donnée à son corps (`AssemblyLinearVelocity`) ne le lance pas. Seul celui d'un joueur est porté ou poussé, pas un autre modèle qui a un `Humanoid`. Arrêté par un mur, il ne glisse pas le long. S'asseoir sur un `Seat` ne crée pas `SeatWeld`. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
+- Ce qu'un personnage ne fait pas encore : « Les pieds ». Arrêté par un mur, il ne glisse pas le long. Un contact entre un joueur et une pièce ancrée est demandé par la partie ou vu par l'éditeur.
 - Une pièce est une boîte ou une boule. Un cylindre ne roule pas ; pour une pièce qui tombe, une rampe (`WedgePart`), un maillage et le terrain ne portent pas comme dans Roblox.
-- `BodyVelocity`, `LinearVelocity`, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
+- `BodyVelocity` et `LinearVelocity` sur une pièce, `AlignPosition`, `RopeConstraint` et les autres moteurs et liens ne bougent rien : la pièce reste où elle est, avec un avertissement. Une `Explosion` ne pousse pas.
 - Le serveur calcule toutes les pièces libres. Ce qu'un joueur crée tombe chez lui seul, et ne pousse pas ce que le serveur a.
 - Détruire une pièce n'envoie pas `TouchEnded` à ce qu'elle touchait : supposé, la documentation ne le dit pas.
 - `StreamingEnabled` est ignoré : un joueur a toute la carte.
@@ -365,4 +429,4 @@ Supposé, sans comparaison avec Roblox : un `UIScale` placé dans un `ScreenGui`
 
 Une partie réussie ici doit encore être essayée une fois dans Roblox Studio avant publication.
 
-Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, `motion_tests.blood`, `fall_tests.blood`, `body_tests.blood` et `faithful_tests.blood`, un petit jeu et la page qui donne la réponse), `build/studio proof sim` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.
+Tests : `cd studio && blood test sim` pour un monde par joueur (jeux de `tests/sim/worlds`, joués par le vrai `build/studio`) et pour chaque écart avec Roblox (`gaps_tests.blood`, `motion_tests.blood`, `fall_tests.blood`, `body_tests.blood`, `feet_tests.blood` et `faithful_tests.blood`, un petit jeu et la page qui donne la réponse), `build/studio proof sim` pour les parties, `bash tests/studio_play_gui.sh` pour l'écran. Les jeux de `tests/sim` sont écrits pour ces tests.

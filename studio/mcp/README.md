@@ -121,7 +121,7 @@ Avec un `progressToken`, une nouvelle par seconde dit qui travaille et ce qui es
 Une réponse porte l'image elle-même (contenu `image` du protocole), à côté du texte :
 
 - `see` : une image du jeu, PNG, JPEG ou WebP, réduite à `width` points, 768 sans rien, 1600 au plus.
-- `board` : une partie en une planche de douze moments, chacun avec sa seconde et ce que fait la partie, par l'œil du joueur (`who` : lequel). `sees` : `Porte,Coffre`, une ligne par chose : quand elle est vue, hors du cadre, ou cachée par quoi. Sans serveur : `build/studio mcp planche JEU PARTIE --sees Porte`. C'est la planche de `studio replay` : la partie est jouée une seule fois. CoinRush, 13 s de jeu : 0,6 s sur 4 cœurs. Un moment déjà dessiné n'est pas refait (`build/garde/vues`).
+- `board` : une partie en une planche de douze moments, chacun avec sa seconde et ce que fait la partie, par l'œil du joueur (`who` : lequel). `sees` : `Porte,Coffre`, une ligne par chose : quand elle est vue, hors du cadre, ou cachée par quoi. Sans serveur : `build/studio mcp planche JEU PARTIE --sees Porte`. C'est la planche de `studio replay`, sans l'enregistrement. Un jeu naval de 2 689 objets, 21 s de jeu : 4,3 s sur 4 cœurs. Un moment déjà dessiné n'est pas refait (`build/garde/vues`).
 - `replay` avec `at`, `texture`, `pixel`, `vfx`, `anim`, `film` avec `still`, `model`, `sculta_draw`, `ui_preview`, `render_photo`, et les autres qui dessinent : la planche à regarder vient avec la réponse.
 
 - `armes`, `perso`, `light`, `vitrine`, `vfx` : ce qui se juge à l'œil avant d'entrer dans un jeu.

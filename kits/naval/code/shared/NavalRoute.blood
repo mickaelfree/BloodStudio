@@ -1,0 +1,296 @@
+//! luau
+// Kit naval: how a ship goes on the sea. The server and the player at the wheel run the
+// same law, so that what he sees at once is what the server decides.
+//
+//   let about = Route.about(ship, size)         from NavalSettings, and the size of its hull
+//   let state = Route.of(x, z, yaw)
+//   Route.go(state, about, throttle, steer, dt)
+//   Route.flat(state)                           its frame on a flat sea: for what is decided
+//   Route.frame(state, about, time)             with the waves and the lean: for the eyes
+//   Route.swell(x, z, workspace.GetServerTimeNow())    how high the sea is there
+//   Route.land(x, z, draft)                     is there something to run aground on?
+//   Route.solid(place)                          is this point in the rock, arches included?
+//
+// The waves come from the time of the server alone: each computer finds the same ones, and
+// no message is needed. They change what is seen, never what is hit.
+namespace naval_route
+
+pub fn module() {
+    let Settings = require(script.Parent.NavalSettings)
+    let Route = Table {}
+
+    // The sea ------------------------------------------------------------------
+
+    // Written by the server from the block Mer: it may not be here yet for a player.
+    let sea = Settings.Sea
+    fn learn() {
+        let high = workspace.GetAttribute("SeaHeight")
+        sea = if typeof(high) == "number" { high } else { Settings.Sea }
+    }
+    workspace.GetAttributeChangedSignal("SeaHeight").Connect(learn)
+    learn()
+    fn Route.sea() { return sea }
+
+    // Length in studs, direction in radians, seconds, and part of the height.
+    let waves = Table {}
+    for (_, one) in [[120, 0.4, 7, 0.55], [67, 1.3, 5, 0.3], [41, -0.7, 3.6, 0.15]] {
+        let turn = 2 * math.pi
+        table.insert(waves, [math.cos(one[2]) / one[1] * turn, math.sin(one[2]) / one[1] * turn, one[3], one[4]])
+    }
+
+    fn Route.swell(x, z, time) {
+        let high = 0
+        for (_, one) in waves {
+            high += one[4] * math.sin(x * one[1] + z * one[2] - time % one[3] / one[3] * 2 * math.pi)
+        }
+        return high * Settings.Swell
+    }
+
+    // What is under each square of four studs, looked at once and kept a while: twenty
+    // ships then read the sea floor for almost nothing.
+    let side = 4
+    let (chart, limits) = (Table {}, Table {})
+    let fresh = if game.GetService("RunService").IsServer() { 30 } else { 5 }
+    let eyes = RaycastParams.new()
+    eyes.FilterType = Enum.RaycastFilterType.Exclude
+    eyes.RespectCanCollide = true
+    eyes.IgnoreWater = true
+    eyes.FilterDescendantsInstances = []
+
+    // Every block Mer. Past their edge there is no sea: a ship stops there as before a shore.
+    let seas = Table {}
+    fn note(item) { if item.Name == "Mer" && item.IsA("BasePart") { table.insert(seas, item) } }
+    for (_, item) in workspace.GetDescendants() { note(item) }
+    workspace.DescendantAdded.Connect(note)
+    fn beyond(x, z) {
+        let any = false
+        for (_, item) in seas {
+            if !item.Parent { continue }
+            any = true
+            let at = item.CFrame.PointToObjectSpace(Vector3.new(x, item.Position.Y, z))
+            if math.abs(at.X) < item.Size.X / 2 && math.abs(at.Z) < item.Size.Z / 2 { return false }
+        }
+        return any
+    }
+
+    // What hangs higher than a mast does not stop a ship. For a thing whose top is higher,
+    // its underside is looked at from below: a rock that starts under the sea has none, and
+    // stays an island; an arch has one, and is kept in `roofs` for the shells.
+    let roofs = Table {}
+    let under = RaycastParams.new()
+    under.FilterType = Enum.RaycastFilterType.Include
+    under.RespectCanCollide = true
+    fn sound(x, z, key) {
+        roofs[key] = ()
+        // As high as the sea: a ship stops, a shell falls in it.
+        if beyond(x, z) { return sea }
+        let (from_, look, mast) = (Vector3.new(x, sea + 500, z), eyes, sea + (Settings.Mast || 55))
+        for _ in 1..=40 {
+            let hit = workspace.Raycast(from_, Vector3.new(0, -560, 0), look)
+            if !hit { return -math.huge }
+            let (item, high) = (hit.Instance, hit.Position.Y)
+            let body = item.FindFirstAncestorOfClass("Model")
+            if item.Name == "Mer" { eyes.AddToFilter(item); if look != eyes { look.AddToFilter(item) }; continue }
+            // Somebody who swims is not an island.
+            if body && body.FindFirstChildOfClass("Humanoid") { eyes.AddToFilter(body); if look != eyes { look.AddToFilter(body) }; continue }
+            if high <= mast || !item.IsA("BasePart") || item.IsA("Terrain") { return high }
+            under.FilterDescendantsInstances = [item]
+            let below = workspace.Raycast(Vector3.new(x, sea - 60, z), Vector3.new(0, 560, 0), under)
+            if !below || below.Position.Y < mast { return high }
+            roofs[key] = roofs[key] || Table {}
+            table.insert(roofs[key], [below.Position.Y, high])
+            // Seen through for this square only: its feet stand in others.
+            if look == eyes {
+                look = RaycastParams.new()
+                look.FilterType = Enum.RaycastFilterType.Exclude
+                look.RespectCanCollide = true
+                look.IgnoreWater = true
+                look.FilterDescendantsInstances = eyes.FilterDescendantsInstances
+            }
+            look.AddToFilter(item)
+        }
+        return sea
+    }
+
+    // The height of what is there, far below the sea when there is nothing.
+    fn Route.floor(x, z) {
+        let (a, b) = (math.floor(x / side), math.floor(z / side))
+        let key = a * 1048576 + b
+        let (known, now) = (chart[key], os.clock())
+        if known && limits[key] > now { return known }
+        let high = sound((a + 0.5) * side, (b + 0.5) * side, key)
+        chart[key] = high
+        limits[key] = now + fresh
+        return high
+    }
+    // Is this point in the rock: lower than what is there, or in an arch over the sea?
+    fn Route.solid(place) {
+        if Route.floor(place.X, place.Z) > place.Y { return true }
+        let over = roofs[math.floor(place.X / side) * 1048576 + math.floor(place.Z / side)]
+        if over { for (_, one) in over { if place.Y > one[1] && place.Y < one[2] { return true } } }
+        return false
+    }
+    fn Route.land(x, z, draft) { return Route.floor(x, z) > sea - (draft || 1) }
+
+    // The highest thing of each square of sixteen studs: far from any land, a ship asks for
+    // nothing else. No more than eight new squares in one image, for all the ships
+    // together: nil, ask again soon.
+    let (rough, rough_until, spent, moment) = (Table {}, Table {}, 0, 0)
+    fn highest(a, b, now) {
+        let key = a * 1048576 + b
+        let known = rough[key]
+        if known && rough_until[key] > now { return known }
+        if moment != now { moment = now; spent = 0 }
+        if spent >= 8 { return () }
+        spent += 1
+        let high = -math.huge
+        for i in 0..=3 { for j in 0..=3 { high = math.max(high, Route.floor((a * 4 + i + 0.5) * side, (b * 4 + j + 0.5) * side)) } }
+        rough[key] = high
+        rough_until[key] = now + fresh
+        return high
+    }
+
+    // Is there deep water all around this ship? The answer is good until it has gone some way.
+    let margin = 20
+    fn clear(state, about) {
+        let now = os.clock()
+        if state.Asked && now < state.Asked {
+            let (x, z) = (state.X - state.AskedX, state.Z - state.AskedZ)
+            if !state.Clear || x * x + z * z < margin * margin { return state.Clear }
+        }
+        state.AskedX = state.X
+        state.AskedZ = state.Z
+        let (least, far) = (sea - about.Draft, about.Long / 2 + 4 + math.abs(about.Speed) * 0.5 + margin)
+        let (cell, good, late) = (side * 4, true, 0.5)
+        for a in math.floor((state.X - far) / cell)..=math.floor((state.X + far) / cell) {
+            for b in math.floor((state.Z - far) / cell)..=math.floor((state.Z + far) / cell) {
+                let high = highest(a, b, now)
+                if !high { good = false; late = 0.09; break }
+                if high > least { good = false; break }
+            }
+            if !good { break }
+        }
+        state.Clear = good
+        // Near a shore it asks again soon; far from it, in case an island comes up.
+        state.Asked = now + (if good { 5 } else { late })
+        return good
+    }
+
+    // The ship -----------------------------------------------------------------
+
+    fn Route.round(angle) { return (angle + math.pi) % (2 * math.pi) - math.pi }
+
+    fn Route.toward(now, wish, most) { return now + math.clamp(wish - now, -most, most) }
+
+    // size: Long, Wide, High above the sea, Draft under it.
+    fn Route.about(ship, size) {
+        return Table {
+            Speed: math.max(ship.Speed, 0.001), Turn: ship.Turn, Start: math.max(ship.Start || 3, 0.1), Heel: ship.Heel || 0,
+            Long: size.Long, Wide: size.Wide, High: size.High, Draft: size.Draft, SpeedTimes: 1, TurnTimes: 1,
+        }
+    }
+
+    // What a hole or a bonus changes, written by the server on the model.
+    fn Route.tune(about, model) {
+        for (_, name) in ["SpeedTimes", "TurnTimes"] {
+            let times = model.GetAttribute(name)
+            about[name] = if typeof(times) == "number" && times > 0 { times } else { 1 }
+        }
+    }
+
+    // Yaw: 0 looks to -Z. Slip: how far the way it goes is from where its bow looks.
+    fn Route.of(x, z, yaw) {
+        return Table { X: x, Z: z, Yaw: yaw, Speed: 0, Rudder: 0, Slip: 0, Aground: false }
+    }
+
+    fn Route.flat(state) {
+        return CFrame.new(state.X, sea, state.Z) * CFrame.Angles(0, state.Yaw, 0)
+    }
+
+    fn Route.frame(state, about, time) {
+        let (sin, cos) = (math.sin(state.Yaw), math.cos(state.Yaw))
+        let (long, wide) = (about.Long * 0.4, about.Wide * 0.5)
+        fn at(right, back) { return Route.swell(state.X + right * cos + back * sin, state.Z - right * sin + back * cos, time) }
+        // A long ship lies on several waves at once: it moves less, as it should.
+        let (bow, stern, port, starboard) = (at(0, -long), at(0, long), at(-wide, 0), at(wide, 0))
+        let pitch = math.atan((bow - stern) / (2 * long))
+        let lean = math.rad(about.Heel) * state.Rudder * math.clamp(state.Speed / about.Speed, -1, 1)
+        let roll = math.atan((starboard - port) / (2 * wide)) + lean
+        return CFrame.new(state.X, sea + (bow + stern + port + starboard) / 4, state.Z) * CFrame.Angles(0, state.Yaw, 0) * CFrame.Angles(pitch, 0, roll)
+    }
+
+    // Does this point of the ship lie on land? right and back: parts of its size.
+    fn dry(state, about, right, back) {
+        let (sin, cos) = (math.sin(state.Yaw), math.cos(state.Yaw))
+        let (x, z) = (right * about.Wide, back * about.Long)
+        return Route.land(state.X + x * cos + z * sin, state.Z - x * sin + z * cos, about.Draft)
+    }
+    let round_hull = [[0, -0.5], [-0.35, -0.4], [0.35, -0.4], [-0.5, 0], [0.5, 0], [-0.4, 0.45], [0.4, 0.45]]
+
+    // How many points of its hull are on land.
+    fn Route.dry(state, about) {
+        let count = 0
+        for (_, one) in round_hull { if dry(state, about, one[1], one[2]) { count += 1 } }
+        return count
+    }
+
+    fn step(state, about, throttle, steer, dt) {
+        let top = about.Speed * about.SpeedTimes
+        // A rudder that is turned also holds the ship back.
+        let wish = throttle * (if throttle < 0 { top * 0.4 } else { top }) * (1 - 0.25 * math.abs(state.Rudder))
+        let rate = about.Speed / about.Start
+        // The engine against its way stops it sooner than the water alone.
+        if state.Speed * throttle < 0 { rate *= 1.5 } else if math.abs(wish) < math.abs(state.Speed) { rate *= 0.5 }
+        state.Speed = Route.toward(state.Speed, wish, rate * dt)
+        state.Rudder = Route.toward(state.Rudder, steer, 1.4 * dt)
+
+        // Without any way the rudder does little, but enough to leave a quay; the engine
+        // pushes some water on it.
+        let hold = math.max(math.min(1, math.abs(state.Speed) / (about.Speed * 0.5)), 0.25 * math.abs(throttle), 0.14)
+        let turn = -math.rad(about.Turn) * about.TurnTimes * state.Rudder * hold * (if state.Speed < -0.5 { -1 } else { 1 }) * dt
+        let deep = clear(state, about)
+        if turn != 0 && deep {
+            state.Yaw = Route.round(state.Yaw + turn)
+            state.Slip -= turn
+        } else if turn != 0 {
+            let before = Route.dry(state, about)
+            state.Yaw = Route.round(state.Yaw + turn)
+            if Route.dry(state, about) > before { state.Yaw = Route.round(state.Yaw - turn) } else { state.Slip -= turn }
+        }
+        // It goes on for a while where it was going.
+        state.Slip *= math.exp(-1.6 * dt)
+
+        if state.Speed == 0 { return }
+        let ahead = if state.Speed > 0 { -1 } else { 1 }
+        let (x, z, way) = (state.X, state.Z, state.Yaw + state.Slip)
+        if deep {
+            state.X = x - math.sin(way) * state.Speed * dt
+            state.Z = z - math.cos(way) * state.Speed * dt
+            state.Aground = false
+            return
+        }
+        let beside = (if dry(state, about, -0.5, 0) { 1 } else { 0 }) + (if dry(state, about, 0.5, 0) { 1 } else { 0 })
+        state.X = x - math.sin(way) * state.Speed * dt
+        state.Z = z - math.cos(way) * state.Speed * dt
+        let sides = (if dry(state, about, -0.5, 0) { 1 } else { 0 }) + (if dry(state, about, 0.5, 0) { 1 } else { 0 })
+        if dry(state, about, 0, 0.5 * ahead) || dry(state, about, -0.35, 0.4 * ahead) || dry(state, about, 0.35, 0.4 * ahead) || sides > beside {
+            state.X = x
+            state.Z = z
+            state.Speed *= math.exp(-10 * dt)
+            state.Aground = true
+            return
+        }
+        if math.abs(state.Speed) > 3 { state.Aground = false }
+        // The sand comes up: it slows down before it stops.
+        let soft = 0.5 + (3 + math.abs(state.Speed) * 0.5) / about.Long
+        if math.abs(state.Speed) > 4 && dry(state, about, 0, soft * ahead) { state.Speed = Route.toward(state.Speed, 0, about.Speed * 1.3 * dt) }
+    }
+
+    // By small steps: a slow computer goes as far as a quick one, and never over an island.
+    fn Route.go(state, about, throttle, steer, dt) {
+        let count = math.max(1, math.ceil(dt * 20 - 0.01))
+        for _ in 1..=count { step(state, about, throttle, steer, dt / count) }
+    }
+
+    return Route
+}

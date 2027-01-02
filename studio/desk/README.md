@@ -155,6 +155,12 @@ Bouton Plus, ou Ctrl K.
 
 Tout ce que ces pages écrivent dans le jeu s'annule et se rétablit comme le reste.
 
+### Creuser et peindre le sol
+
+Plus, puis Creuser et peindre le sol, ou Ctrl K, « sol » : le sol lisse de Roblox (`studio/terrain`). Creuser, Monter, Baisser, Lisser, Aplanir, Remplir, Peindre, de 4 à 40 studs de rayon, douze matières. Tirer sur le sol : chaque touche se voit aussitôt. Au lâcher, le geste est écrit dans `terrain/Retouches.terrain`, une ligne par touche, et **une annulation rend tout le geste**. Échap pendant le geste le laisse. Un jeu sans sol commence par une plaine ; une île ou des montagnes s'écrivent dans `terrain/NOM.terrain`.
+
+En jouant, le corps marche sur ce sol, nage, et tombe dans ce qu'un script creuse. `soil.blood`, épreuve `soil_tests.blood`.
+
 ### Peindre le monde
 
 Plus, puis Peindre le monde, ou Ctrl K, « monde » : le monde de `studio world`, vu de haut ou en volume (V). Sans monde, la page en commence un, ou prend la carte du jeu, même reçue de Roblox, sans changer un de ses blocs.
