@@ -81,14 +81,28 @@ Un trou se remplit surtout avec du contenu : un prix ou un but de plus n'en rép
 
 ## Fausses alertes
 
-Six planches ont été relues à l'œil (RoyaumeMine, CandyFactory, CoinRush, ForgeDesAbysses, SkyJump, DernierPhare). Elles ont montré que le joueur se trompait plus souvent que les jeux, et chaque cas est corrigé : « Achète » pas reconnu comme un but, la flèche de l'écran ignorée, `1/5 COINS` pris pour un silence, une récompense payée à la fin du geste, la lave qui bloquait tout un parcours, l'étiquette d'un personnage pas lue, un but atteint pris pour un message trop court. Il en reste sûrement : avant de changer un jeu, regarder la planche.
+Quinze planches relues à l'œil après les dernières corrections (toutes sauf RoyaumeMine, CandyFactory, CoinRush, ForgeDesAbysses, SkyJump et DernierPhare, relues plus tôt) : 32 défauts annoncés, 23 justes, 9 fausses alertes.
+
+| Sorte | Justes | Fausses | D'où viennent les fausses |
+| --- | --- | --- | --- |
+| première action | 0 | 0 | |
+| première récompense | 1 | 0 | |
+| écran muet | 4 | 0 | |
+| premier achat | 0 | 2 | GarageTurbo : il ramasse des pièces au lieu de refaire la course qui paie ; PompiersDuVillage : tuyau vide, il tarde à le remplir |
+| trou | 18 | 7 | PompiersDuVillage 4, GarageTurbo 1 : les mêmes raisons ; SlimeArena 1, RucheDesIles 1 : il sort de l'arène pendant les vagues |
+
+Juste ou faux est un avis, celui d'un seul lecteur. Un **écran muet** se croit ; un **premier achat** tardif se vérifie sur la planche avant de changer un prix.
+
+Quatre jeux sur quinze n'ont aucun défaut annoncé parce que ce joueur ne sait pas y jouer : DuelDesDocks et NeonTeams se jouent en visant, GlisseAurore se conduit, et il se perd dans TurboRun. Il se perd aussi dans HorlogeFolle. Le rapport le dit, « pas mesuré » : ce n'est pas un bon résultat.
 
 Temps, quatre cœurs : 0,5 à 14 s sans image, 2 à 35 s avec la planche.
 
 ## Limites
 
-- **Il ne conduit pas.** Un jeu de véhicules dit « pas mesuré » et ne compte ni ses gains ni ses trous. Une course à pied, il la finit.
+- **Il ne conduit pas.** Un jeu de véhicules dit « pas mesuré » et ne compte ni ses gains ni ses trous. Une course à pied, il la finit, mais ne pense pas à la refaire.
 - Il vise mal : un jeu de tir est joué de près, à l'outil. Il ne fait pas défiler une liste.
+- S'il tourne en rond dans un parcours, le trou et l'achat qui manque ne comptent pas.
+- Il ne reste pas dans une arène entre deux vagues, et prend parfois une annonce (« Biscuit gagne ! ») pour un but : un silence peut lui échapper.
 - Il ne rate pas ses sauts : un parcours lui paraît plus facile qu'à un enfant.
 - Une phrase dans une autre langue que le français et l'anglais n'est pas comprise ; dans une autre écriture, les silences ne sont pas jugés.
 - La planche montre la visite sur ordinateur.
