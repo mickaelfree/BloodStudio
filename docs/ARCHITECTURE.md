@@ -14,6 +14,7 @@ code/server/*.blood  →  ServerScriptService
 code/client/*.blood  →  StarterPlayerScripts
 maps/*.scene         →  Workspace, un dossier par carte
 maps/*.place         →  modèles posés dans Workspace : Arbre 10 0 5 [quarts de tour, ou RX RY RZ en degrés]
+terrain/*.terrain    →  Workspace.Terrain, le sol lisse : île, montagnes, dessin, gestes (studio/terrain)
 pieces/*.piece, maps/*.pieces →  pièces et leurs poses : un Model par pose, objets simples (studio/prefab)
 models/*.scene       →  ReplicatedStorage/Models
 models/*.sculta      →  modèle Sculta converti en blocs, même destination
