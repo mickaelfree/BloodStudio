@@ -143,6 +143,67 @@ pub struct Seen {
     pub said: Vec<Set<str>>
     /// Endings of names that a script puts together: `"${name}Title"`.
     pub ends: Vec<str>
+    /// File → the tables where a script asks for a word that it computes: nobody can say here which
+    /// of their words are read.
+    pub open: Map<u64, Set<u64>>
+    /// A file asked for by a computed name, then read by computed words: the letters that its name
+    /// has for sure. None: any file.
+    pub blind: Vec<Vec<str>>
+}
+
+/// Can a name that a script computes lead to this table?
+pub fn Seen.reached(seen: Seen, file: u64, name: str, table: u64) -> bool {
+    for letters in seen.blind { let fits = true; for one in letters { if !name.contains(one) { fits = false } }; if fits { return true } }
+    (seen.open.lookup(file) ?? Set.new<u64>()).contains(table)
+}
+
+// A table that goes where the reader does not follow, with all that it holds.
+priv fn opened(s: lsp.Session, mut all: Map<u64, Set<u64>>, tables: Vec<(u64, u64)>) {
+    for (f, top) in tables {
+        let at = s.at(f, top)
+        for n in 0..s.files[f].tree.nodes.len() { let node = s.at(f, n); if node.kind == .Table && node.from >= at.from && node.to <= at.to { walk(mut all, [(f, n)]) } }
+    }
+}
+
+// Does this name take the place of what it asked for: `o = o[word]`, again and again?
+priv fn goes_down(s: lsp.Session, f: u64, n: u64) -> bool {
+    let d = if s.at(f, n).kind == .Name { s.files[f].scope.decl[n] } else { -1 }
+    if d < 0 { return false }
+    for src in s.files[f].scope.vars[d.to_u64()].srcs {
+        let .Value { n: from } = src else { continue }
+        if s.at(f, from).kind == .Index && s.files[f].tree.key(from).is_empty() && s.files[f].scope.decl[s.at(f, from).kids[0]] == d { return true }
+    }
+    false
+}
+
+// `let o = Settings`, then `o = o[word]`: what the name held before is read by this word too.
+priv fn held_by(mut s: lsp.Session, f: u64, n: u64, data: Set<u64>) -> Vec<(u64, u64)> {
+    let out = Vec.new<(u64, u64)>()
+    if s.at(f, n).kind != .Name || s.files[f].scope.decl[n] < 0 { return out }
+    for src in s.files[f].scope.vars[s.files[f].scope.decl[n].to_u64()].srcs.clone() {
+        let .Value { n: from } = src else { continue }
+        let t = s.type_of(f, from)
+        for one in tabs(s, t) { if data.contains(one.0) { out.push(one) } }
+    }
+    out
+}
+
+// Is this object asked for by a name that the script computes? `folder[name]`,
+// `folder:FindFirstChild(name)`, each child of a folder. The letters of the name that are sure.
+priv fn computed(s: lsp.Session, f: u64, n: u64, deep: u64) -> Option<Vec<str>> {
+    let node = s.at(f, n)
+    let key: Option<u64> = if node.kind == .Index && s.files[f].tree.key(n).is_empty() { .Some(node.kids[1]) } else if node.kind == .Method && node.text is "FindFirstChild" | "WaitForChild" && node.kids.len() > 1 && s.at(f, node.kids[1]).kind != .Str { .Some(node.kids[1]) } else { .None }
+    if key is .Some(k) { return .Some([s.at(f, p).text.trim().clone() for p in s.at(f, k).kids if s.at(f, k).kind == .Interp && s.at(f, p).kind == .Str && !s.at(f, p).text.trim().is_empty()]) }
+    if node.kind == .Paren { return computed(s, f, node.kids[0], deep) }
+    if deep > 3 || node.kind != .Name || s.files[f].scope.decl[n] < 0 { return .None }
+    for src in s.files[f].scope.vars[s.files[f].scope.decl[n].to_u64()].srcs {
+        match src {
+            .Value { n: from } => if computed(s, f, from, deep + 1) is .Some(all) { return .Some(all) }
+            .Each { .. } => return .Some([])
+            _ => {}
+        }
+    }
+    .None
 }
 
 fn walk(mut all: Map<u64, Set<u64>>, tables: Vec<(u64, u64)>) {
@@ -150,11 +211,13 @@ fn walk(mut all: Map<u64, Set<u64>>, tables: Vec<(u64, u64)>) {
 }
 
 pub fn look(mut s: lsp.Session, sheets: Vec<Sheet>) -> Seen {
-    let out = Seen { read: [], walked: Map.new<u64, Set<u64>>(), loose: [], said: [], ends: [] }
+    let out = Seen { read: [], walked: Map.new<u64, Set<u64>>(), loose: [], said: [], ends: [], open: Map.new<u64, Set<u64>>(), blind: [] }
     let data = Set.new<u64>()
     for one in sheets { data.insert(one.file) }
     for f in 0..s.files.len() {
         let (loose, said) = (Set.new<str>(), Set.new<str>())
+        // A word that is computed, on a value that is not known; the files that are asked for so.
+        let (foggy, asked) = (false, Vec.new<Vec<str>>())
         s.ready(f)
         if !data.contains(f) {
             for n in 0..s.files[f].tree.nodes.len() {
@@ -162,16 +225,30 @@ pub fn look(mut s: lsp.Session, sheets: Vec<Sheet>) -> Seen {
                 match kind {
                     .Str => said.insert(s.files[f].tree.nodes[n].text.clone())
                     // `Table { Speed: … }` of a script: a word that it knows.
-                    .Named => loose.insert(s.files[f].tree.nodes[n].text.clone())
+                    .Named => {
+                        let node = s.at(f, n)
+                        loose.insert(node.text.clone())
+                        if node.text == "__index" && !node.kids.is_empty() { let on = s.type_of(f, node.kids[0]); opened(s, mut out.open, [t for t in tabs(s, on) if data.contains(t.0)]) }
+                    }
+                    .Call => {
+                        let node = s.at(f, n)
+                        if node.kids.len() != 2 || s.at(f, node.kids[0]).kind != .Name || s.at(f, node.kids[0]).text != "require" { continue }
+                        if computed(s, f, node.kids[1], 0) is .Some(letters) { asked.push(letters) }
+                    }
                     .Field | .Method | .Index => {
                         let node = s.at(f, n)
                         let on = s.type_of(f, node.kids[0])
                         let all = [t for t in tabs(s, on) if data.contains(t.0)]
+                        // Sent to another computer, or kept by an object: the other side reads what it wants.
+                        if kind == .Method && on.is == .Object { for k in node.kids[1..node.kids.len()].to_vec() { let t = s.type_of(f, k); opened(s, mut out.open, [x for x in tabs(s, t) if data.contains(x.0)]) } }
                         let word = if kind == .Index { s.files[f].tree.key(n) } else { node.text.clone() }
                         if word.is_empty() {
                             // `Kit.` whose name is not written yet.
                             if kind != .Index { continue }
                             if on.is != .List { walk(mut out.walked, all) }
+                            if s.at(f, node.kids[1]).kind != .Interp { walk(mut out.open, all) }
+                            if all.is_empty() && on.is is .Any | .Rec { foggy = true }
+                            if all.is_empty() || goes_down(s, f, node.kids[0]) { let held = held_by(mut s, f, node.kids[0], data); opened(s, mut out.open, held) }
                             if s.at(f, node.kids[1]).kind == .Interp { for k in s.at(f, node.kids[1]).kids { let part = s.at(f, k); if part.kind == .Str && part.text.len() > 1 { out.ends.push(part.text.clone()) } } }
                             continue
                         }
@@ -184,14 +261,18 @@ pub fn look(mut s: lsp.Session, sheets: Vec<Sheet>) -> Seen {
                         if lists.is_empty() { continue }
                         let from = lists[0]
                         let call = s.at(f, from)
-                        if call.kind == .Call && call.kids.len() == 2 { from = call.kids[1] }
+                        if call.kind == .Call && call.kids.len() == 2 && s.at(f, call.kids[0]).text != "require" { from = call.kids[1] }
                         let on = s.type_of(f, from)
-                        walk(mut out.walked, [t for t in tabs(s, on) if data.contains(t.0)])
+                        let all = [t for t in tabs(s, on) if data.contains(t.0)]
+                        walk(mut out.walked, all)
+                        walk(mut out.open, all)
+                        if all.is_empty() && on.is is .Any | .Rec { foggy = true }
                     }
                     _ => {}
                 }
             }
         }
+        if foggy { for letters in asked { out.blind.push(letters.clone()) } }
         out.loose.push(move loose)
         out.said.push(move said)
     }

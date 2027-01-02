@@ -25,6 +25,7 @@ build/studio tables games/NOM rend FICHIER.csv --write    # les écrit ; un seul
 
 Une ligne de script n'est jamais accusée ici : un champ lu et absent est à `studio api`.
 
+- Un nom calculé (`Objets[nom]`, `require(dossier:FindFirstChild(nom))`, une table envoyée à un joueur) peut demander n'importe quel mot de sa table : rien n'y est dit « lu par personne ». Dans la liste d'un kit, une faute d'une lettre reste dite.
 - Un mot à soi : `// mots Saison Rarete : lus par code/server/Saisons.blood`, n'importe où dans le fichier. Un mot déjà lu par un script du jeu n'en a pas besoin.
 - Une faute voulue : `// admis lien.absent : pourquoi`, sur la ligne ou celle d'avant.
 
