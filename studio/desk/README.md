@@ -323,7 +323,7 @@ Plus, puis Matières (ou Ctrl K, « matières ») : les graphes de `textures/` d
 - Relier, ajouter ou déplacer écrit une fois la place de toutes les boîtes, pour que rien ne bouge sous la main. Ranger retire ces lignes.
 - « Poser » met la vraie matière sur l'objet, une ligne de la carte (`material Brick mur`) et une seule annulation. Elle se voit dans la scène, le jeu joué et le replay, et change avec son graphe ; `build/NOM.local.rbxl` a la `MaterialVariant` et ses images. Tant que Roblox n'a pas donné leurs numéros, la place à envoyer garde la matière de Roblox la plus proche, teintée, et la réponse le dit. Un jeu reçu de Roblox aussi : les lignes vont dans `changes/studio.edit`.
 - « Pour l'envoi » écrit les quatre images dans `textures/`, pour `studio envoi`. Rien ne part d'ici.
-- Les photos sont celles de `images/` et de `textures/` du jeu, sans espace dans leur nom.
+- Les photos sont celles de `images/` et de `textures/` du jeu. Un nom avec une espace s'écrit entre guillemets : `photo "../images/Écorce d'été.png"`.
 - Mesuré ici (4 cœurs, sans carte graphique, 1280 × 800), du geste à l'image montrée, milieu et pire de 41 mouvements : 16 et 22 ms sur 17 nœuds, 24 et 42 ms sur 60. Les boîtes ont alors 96 pixels ; à l'arrêt 192, puis la taille entière est faite à côté (0,6 s en 512 pour 60 nœuds).
 - Le même dessin montre le graphe du kit `animateur` dans la page Gestes, en lecture : toucher le nom d'une couche la montre.
 

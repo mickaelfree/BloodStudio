@@ -10,7 +10,7 @@ sounds/porte.wav                un son ou une musique
 textures/planches-couleur.png   une matière ; et -relief, -rugosite, -metal si on les a
 textures/mur.graphe             une matière en nœuds : ses quatre images se font seules, à côté, dans build/
 models/Arbre.scene              un modèle, comme avant
-Le nom : lettres sans accent, chiffres, _ et -, une lettre d'abord.
+Un nom avec une espace ou un accent marche : « Mur d'été.png » s'emploie par mur_d_ete ; studio contenus JEU le dit.
 Deux fichiers d'une même sorte n'ont pas le même nom.
 NOM.licence à côté, ou LICENCE dans le dossier : sa licence, sur une ligne.
 images/*.photo et sounds/*.sound restent les recettes du studio.
