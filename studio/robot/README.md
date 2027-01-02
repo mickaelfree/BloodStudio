@@ -172,6 +172,9 @@ Un contact n'est envoyé au jeu qu'après un chemin trouvé jusqu'à l'objet. `p
 | `paie-un-autre` `vole-un-autre` | grave, moyen | ce que l'un fait paie ou ruine l'autre ; moyen s'il est payé lui aussi |
 | `recompense-doublee` | grave | un objet qui disparaît une fois et paie deux joueurs qui le touchent, ou deux fois le même joueur qui le frappe ; deux joueurs payés pour l'avoir frappé ensemble, c'est permis |
 | `frappe-loin` | grave | un coup qui blesse à 500 studs, entre deux fois quatre secondes où personne ne frappe et où personne n'est blessé |
+| `achat-loin` `caisse-loin` | grave | en mer : un navire acheté loin du port ; une caisse prise par le personnage, le navire étant ailleurs |
+| `tir-trop-rapide` `navire-trop-rapide` | grave | en mer : plus d'obus que la recharge n'en permet ; une vitesse que le client choisit |
+| `navire-immobile` `canon-muet` `caisse-inutile` | grave, moyen | en mer : W, S, A, D n'avancent pas ; aucun coup ne part ; passer sur une caisse ne donne rien |
 | `sauvegarde-partagee` | grave | un inconnu arrive avec le score d'un autre |
 | `expulse` `sans-corps` `mort-sans-retour` | grave | le joueur honnête ne peut pas jouer |
 | `contact-double` | moyen | un passage payé pour chaque partie du corps |
@@ -218,6 +221,16 @@ Une visite à part (`home.blood`) fait ce que fait un joueur : gagner, vendre, a
 
 Un prix est aussi une faute de frappe possible : plus de cent mille fois le plus cher des autres, et plus de 500 000 heures au meilleur gain vu, c'est `bloque`, même si les améliorations multiplient les gains.
 
+## En mer
+
+Un jeu qui a le kit `naval` reçoit une visite de plus, en même temps que les autres (`sea.blood`).
+
+- **Le capitaine tient la barre** : W, puis avec D et A, puis S. Il passe sur trois caisses, et tire dans quatre directions, loin du port. Le robot pose son navire au large pour cela : la route entière n'est pas faite.
+- **Puis son client ment** : cinquante ordres de tir en une seconde et demie, des gaz d'un million, un achat en pleine mer, et son personnage posé sur une caisse à plus de 90 studs du navire.
+- **Tout est vu deux fois** dans la visite avant d'être dit, avec ce qu'un tir honnête donne comme mesure. Ces défauts n'ont pas de partie rejouable : la mer a des vagues, des ennemis et du hasard.
+- **Éprouvé** sur `FlotteDesIles` : aucune alerte sur le jeu sain, et les sept fautes plantées (recharge, chantier, gaz, caisse, barre, prime, canons) sont dites.
+- **Pas vu** : les torpilles et les capacités tirées trop vite, un coup donné depuis le port, ce qu'un deuxième joueur vole au premier.
+
 ## Ce qui s'accumule, et la panne
 
 Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deux idées viennent de Godot, qui compte les objets vivants et orphelins (`doc/classes/Performance.xml`, MIT), et du collecteur d'OpenTelemetry, qui réessaie au lieu de perdre (Apache-2.0).
@@ -244,6 +257,7 @@ Un jeu en ligne reste ouvert des jours, et sa sauvegarde tombe en panne. Les deu
 | `words.blood` `listen.blood` `hud.blood` | lire un texte, comprendre une réponse, comparer l'écran au jeu |
 | `curious.blood` `keep.blood` `order.blood` | le curieux : une seule chose change ; la parole tenue ; l'ordre des gestes |
 | `home.blood` | le parcours honnête : vendre, partir, revenir ; rien de perdu, rien en double |
+| `sea.blood` | le kit naval : le capitaine aux touches, puis le même avec un client modifié |
 | `friends.blood` | les deux amis |
 | `goals.blood` | les objectifs qui n'avancent pas, et ce que les scripts disent dans la console |
 | `outside.blood` | ce qui s'accumule, et les pannes de sauvegarde |
