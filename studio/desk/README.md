@@ -9,7 +9,7 @@ build/studio desk Ville.rbxl                    # une place reçue : elle devien
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
 
-La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
+La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire. La fenêtre s'ouvre d'abord, et dit en bas ce qu'elle lit ; le jeu vient ensuite.
 
 Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/native` peut partir, avec ce que dit « Ce qui peut partir ».
 

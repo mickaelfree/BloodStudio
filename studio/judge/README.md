@@ -10,7 +10,7 @@ build/studio cost JEU [--session JOURNAL.jsonl] [--json]   tokens et appels écr
 build/studio proof judge                       les épreuves ; `blood test judge` lance aussi les vrais programmes de build/
 ```
 
-Tout se passe sur une copie : `note` et `next` n'écrivent rien dans le jeu. Même jeu, même note.
+Tout se passe sur une copie : `note` et `next` n'écrivent dans le jeu que leurs réponses gardées, dans `build/garde/` ([comment](../garde/README.md)). Même jeu, même note : la deuxième fois, deux secondes au plus sur les jeux essayés.
 
 Quand le jeu porte son idée (`idee.txt`, ou les lignes `# Idée : …` de sa fiche), `note` dit d'abord si c'est le jeu demandé (`demande` : `part`, `suite`) et `next` commence par le premier geste qui manque (`demande.absente`). La note sur 100 ne change pas : un bon jeu de combat garde 86, même si l'idée voulait des pompiers. Voir `studio/demande/README.md`.
 
