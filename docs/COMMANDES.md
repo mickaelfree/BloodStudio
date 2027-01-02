@@ -227,6 +227,10 @@ Ne pas chercher ici : `build/studio aide "ce que je veux faire"` donne trois com
 | `build/studio armes kits/armes/armes/depart.armes JEU/build/armes` | fait des armes 3D, une ou des centaines : épées, haches, lances, arcs, bâtons | écrit le dossier out, dans build/ ; ArmesCatalogue.blood s'y copie dans code/shared avec create |
 | `build/studio navires` | montre la fiche d'un navire ou d'une flotte | rien |
 | `build/studio navires studio/navires/exemples/flotte.navires JEU/build/navires` | fait des navires entiers, un ou des dizaines : barque, voilier, cargo, cuirassé, pirate, sous-marin | écrit le dossier out, dans build/ ; chaque out/models/NOM.sculta se copie dans models/ avec create |
+| `build/studio familles` | montre la fiche d'une famille d'objets, ses formes et un exemple | rien |
+| `build/studio familles vehicules JEU/build/vehicules` | fait des véhicules en cinq rangs, à conduire : voiture, camion, char, avion | écrit le dossier out, dans build/ ; chaque out/models/NOM.sculta se copie dans models/ avec create |
+| `build/studio familles batiments JEU/build/batiments` | fait des bâtiments en cinq rangs, où l'on entre : maisons, tours, magasins, quais | écrit le dossier out, dans build/ ; chaque out/models/NOM.sculta se copie dans models/ avec create |
+| `build/studio familles neuve Lampes.famille` | écrit une fiche de famille à changer, sans code | écrit le fichier donné |
 | `build/studio perso kits/heros pilote -o JEU/build/perso` | montre une tenue de face, de côté, de dos et en mouvement | écrit build/perso |
 | `build/studio perso kits/heros` | liste les tenues et les créatures prêtes | rien |
 | `build/studio perso creatures betes.creatures JEU/build/creatures` | fait une créature ou des centaines : dragon, oiseau, poisson, slime, insecte, golem… | écrit le dossier donné |
