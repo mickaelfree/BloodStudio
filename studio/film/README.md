@@ -105,6 +105,7 @@ Blood seul, sans pango, cairo ni OpenGL : le programme ne lie que la bibliothèq
 
 - les lettres sont posées à leur vraie place ; pango arrondissait chaque largeur au point entier de l'écran du joueur, d'où une ligne parfois coupée un mot plus tôt ou plus tard ;
 - un mot coupé parce qu'il est trop long ne reçoit pas de tiret, comme dans Roblox ;
+- Les dégradés sont dessinés, et les polices à caractère de Roblox (LuckiestGuy, FredokaOne, Bangers…) ont leurs lettres : voir `studio/replay/README.md`.
 - Inter est livrée avec le programme : l'image ne dépend plus des polices de la machine, sauf pour les emoji.
 
 Les emoji viennent de Noto Color Emoji quand la machine l'a, comme avant. Un signe que rien ne dessine (emoji sans cette police, chinois, arabe) devient une case vide, et la réponse le nomme : `"signes_sans_dessin":"U+1F525"`. Un emoji fait de plusieurs (famille, drapeau) est montré en morceaux, et sans sa couleur de peau.

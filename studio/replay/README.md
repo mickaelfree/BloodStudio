@@ -8,6 +8,7 @@ studio replay JEU PARTIE --at 12.5 [--who Mia]        # l'état à cet instant, 
 studio replay JEU PARTIE --at 0,4,12.5                # plusieurs instants d'un seul coup : chacun est celui demandé seul
 studio replay JEU PARTIE --at 12.5 --sees Coffre,Mia  # chaque chose : vue, cachée par quoi, ou hors du cadre
 studio replay JEU PARTIE --planche [N]                # la partie en une image, N instants, ou ceux de --at 0,4,12.5 ; avec --change ou --with : avant et après
+studio replay JEU PARTIE --at 8 --appareil encoche    # la même partie sur ce téléphone ; aussi avec --planche, --change, --with
 studio replay JEU PARTIE --who Mia                    # toute l'histoire d'un joueur
 studio replay JEU PARTIE --object Rock3               # toute l'histoire d'un objet, avec ce qui l'a changé
 studio replay JEU PARTIE --object Rocher1             # le nom que la partie emploie, même donné par un script
@@ -86,6 +87,14 @@ La partie garde la caméra de chaque joueur, chaque son et le chemin de chaque c
 - **`--sees NOM,NOM`** dessine la chose seule, puis compte ses points dans l'image entière : `vue à 40 %, derrière Carte/Mur`, `cachée, derrière Arena/Earth`, `hors du cadre, à gauche`, `mais minuscule : 12 points`. Un nom porté par plusieurs choses les dit toutes, 24 au plus. Ce que les boutons de l'écran recouvrent n'est pas compté.
 - **`--planche`** avec un changement choisit les instants où les deux versions diffèrent, les plus importants d'abord, et écrit au-dessus ce qui a changé.
 
+## Sur un téléphone
+
+`--appareil petit|encoche|tablette|pc|tele|texte` : les appareils de `studio ux`, aux mêmes tailles. La partie est **rejouée** sur cet écran : le jeu lit `PreferredInput`, `TouchEnabled` et la taille de l'écran dès son arrivée, et se range comme il le ferait. L'image montre le téléphone entier : l'encoche, les deux boutons de Roblox en haut, son joystick et son saut, sauf si le jeu a mis `TouchControlsEnabled` à faux ; la réponse le dit. Les fichiers portent le nom de l'appareil (`a-8-encoche.png`, `planche-petit.png`).
+
+Sans `--appareil`, une partie qui écrit `finger Mia screen 844 390` donne sa taille à l'image ; avec, l'appareil gagne. Un seul écran par partie, le même pour tous les joueurs. Refusé avec un fichier `.replay`, `--reduce`, `--film` et `--images`.
+
+Les dégradés (`UIGradient` : couleurs, transparences, tour, décalage) et les polices à caractère sont dessinés, ici et dans `studio film` : LuckiestGuy, FredokaOne, Bangers, PermanentMarker, Sarpanch, GrenzeGotisch, Fondamento et Merriweather par leur propre dessin ; Cartoon, DenkOne, Creepster, SciFi, Michroma, Antique, Fantasy, Kalam, IndieFlower, PatrickHand, Bodoni, Garamond par la plus proche (`studio/ui/fonts/README.md`, licences écrites). Les autres gardent Inter. Un dégradé posé sur un `UIStroke` n'est pas dessiné. Le simulateur mesure toujours avec Inter : un `TextScaled` est réduit s'il déborde, `TextBounds` reste approché.
+
 Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` de DernierPhare 29,1 puis 29,5 s ; moins de 1 ko par partie quand la caméra ne bouge pas. Un enregistrement d'avant se relit, sans ces lignes.
 
 ## La page
@@ -110,6 +119,7 @@ Ce que cela coûte, sur quatre cœurs : CoinRush 0,18 s avant et après ; `Ile` 
 | `picture.blood`, `page.blood` | images et films ; pages |
 | `garde.blood`, `past.blood` | les images déjà dessinées ; les particules et les traînées d'une image |
 | `instants.blood` | `--at`, pour un instant ou plusieurs |
+| `glass.blood` | sur quel écran : l'appareil, son encoche, les commandes de Roblox |
 | `sight.blood`, `board.blood` | ce qu'on voit d'une chose ; les planches |
 
 - Les actions ont lieu aux mêmes instants que dans `studio play` : mêmes contrôles, mêmes réponses.

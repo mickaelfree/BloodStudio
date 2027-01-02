@@ -15,4 +15,6 @@ Roblox a ses propres polices. Pour montrer un écran avec les bonnes lettres, l'
 | `luckiest-guy` | LuckiestGuy | Astigmatic, 2010 | Apache 2.0 |
 | `permanent-marker` | PermanentMarker | Font Diner, 2010 | Apache 2.0 |
 
+`studio replay` et `studio film` prennent aussi les huit dernières : voir `DRESS` dans `studio/render/told.blood`, qui dit quelle police de Roblox prend laquelle.
+
 Textes des licences : `OFL.txt` et `Apache-2.0.txt`. Une police sans fichier ici est montrée avec `montserrat-medium`.
