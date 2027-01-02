@@ -63,6 +63,10 @@ Un bloc `Escadre_ID` suit la ligne `ID` de `Squadrons`. Deux sortes :
 
 `Sold: false` : un navire que seul le serveur mène, sans prix. Avec `Speed: 0`, c'est un fort : il reste où est son bloc, à terre aussi, tire et se détruit.
 
+## Les caisses et la cale
+
+`Crates: 2, Coins: 10` sur un navire que le serveur mène, ou dans son escadre : coulé, il laisse deux caisses. Elles viennent seules à bord d'un navire proche qui a de la place (`Hold`, sa cale) ; pendant `First` secondes, seulement pour qui l'a coulé. La cale se vend d'un coup en entrant dans un port. Un capitaine coulé laisse la part `Lost` de sa cale sur l'eau, `Seconds` secondes, pour tout le monde ; le reste lui est payé. Sans `Hold`, un navire ne ramasse rien. Quitter le jeu en mer perd ce que la cale contient.
+
 ## Depuis un script
 
 ```blood
