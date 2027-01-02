@@ -68,7 +68,7 @@ Les pages de Roblox ont été lues par une recherche, pas ouvertes : le réseau 
 
 **Un conseil est une idée à essayer, pas une preuve.** `--essaie` fait chaque changement possible sur sa copie (un prix, des buts qui durent jusqu'à l'achat, les deux), rejoue les cinq minutes, garde celui qui marche, et dit si aucun ne suffit.
 
-Mesuré le 2 janvier 2027 sur vingt et un jeux (les six de `games/`, les quinze fiches de `tests/game`), 51 défauts essayés :
+Mesuré le 2 janvier 2027 sur vingt et un jeux (les six de `games/`, les quinze fiches de `tests/game`), 51 défauts essayés, juste avant les deux dernières corrections du joueur (la lave, les étiquettes) :
 
 | Défaut | Essayés | Partis sur la copie |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Un trou se remplit surtout avec du contenu : un prix ou un but de plus n'en rép
 
 Six planches ont été relues à l'œil (RoyaumeMine, CandyFactory, CoinRush, ForgeDesAbysses, SkyJump, DernierPhare). Elles ont montré que le joueur se trompait plus souvent que les jeux, et chaque cas est corrigé : « Achète » pas reconnu comme un but, la flèche de l'écran ignorée, `1/5 COINS` pris pour un silence, une récompense payée à la fin du geste, la lave qui bloquait tout un parcours, l'étiquette d'un personnage pas lue, un but atteint pris pour un message trop court. Il en reste sûrement : avant de changer un jeu, regarder la planche.
 
-Temps, quatre cœurs : 0,5 à 15 s sans image, 3 à 30 s avec la planche.
+Temps, quatre cœurs : 0,5 à 14 s sans image, 2 à 35 s avec la planche.
 
 ## Limites
 
