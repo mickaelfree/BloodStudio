@@ -26,6 +26,7 @@ layer color
 layer image
   file scene.png
   box 0 300 1920 780
+  zoom 200
   align 100 50
   fade up
 layer text
@@ -45,7 +46,10 @@ layer text
 | `color`, `angle` | color, text | une couleur ou un dégradé `#RRGGBB` ou `#RRGGBBAA` ; 0 descend, 90 va à droite |
 | `file`, `fit` | image | cover, contain ou stretch |
 | `align X Y` | image | deux pourcentages entiers de 0 à 100, par défaut `50 50` |
+| `zoom N` | image avec `fit cover` | pourcentage entier de 100 à 400, par défaut `100` |
 | `text`, `font`, `lines`, `edge` | text | le texte, sa police, ses lignes au plus, la couleur du contour |
 | `outline`, `shadow`, `drop`, `soft` | text | contour, ombre, sa descente, sa douceur, en % de la taille des lettres |
 
-Avec `cover`, `align 100 50` garde le bord droit et centre la coupe en hauteur. Avec `contain`, `align 0 100` place l’image entière en bas à gauche de sa boîte. Chaque calque garde son propre réglage. Le masque couvre toujours la boîte entière. Le moteur refuse une seconde ligne `align` sur le même calque et la combinaison avec `stretch`.
+Avec `cover` (par défaut), `zoom 200` prend la moitié de la largeur et de la hauteur du cadrage initial, au pixel près. Dans l’exemple, `align 100 50` garde le bord droit et centre la coupe en hauteur. Sans `align`, le zoom reste centré. Chaque calque garde ses propres réglages. Le PNG source reste intact et le masque couvre toujours la boîte entière.
+
+Avec `contain`, `align 0 100` place l’image entière en bas à gauche de sa boîte. Le moteur refuse `zoom` avec `contain` ou `stretch`, et `align` avec `stretch`. Chaque calque accepte au plus une ligne `zoom` et une ligne `align`.

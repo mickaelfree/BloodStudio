@@ -257,6 +257,11 @@ Le bouton **Jouer · Aperçu R6** bascule entre R6 (par défaut) et R15 pour le 
 
 Dans un jeu existant avec le personnage par défaut, l’aperçu R15 utilise la pose animée de chaque membre pour placer ses panneaux et ses effets. Pour essayer, accroche un panneau et une lumière décalée à la main droite, puis marche, saute et change de vue avec F7. La taille du support vient du jeu. R6 et les personnages personnalisés gardent le décalage par rapport à la racine. Cette animation locale ne change ni les collisions ni les positions lues par les scripts.
 
+Un accessoire ajouté par un script suit aussi son membre dans cet aperçu. Il faut un `Handle` libre, sans collision, avec un `AccessoryWeld` actif vers ce membre. La vue rapprochée masque l’accessoire avec le corps du joueur local. Pour vérifier le retrait, désactive la soudure à l’arrêt, puis réactive-la et supprime l’accessoire.
+
+Au démarrage, le bureau demande ces poses avec l’ordre `r15` si le simulateur le propose. Le message `wear` reprend les champs de `part` jusqu’au roulis et ajoute le joueur, le rôle et les douze valeurs du repère local `C1 * C0:Inverse()`. Les trois premières donnent le décalage. Les neuf suivantes donnent les lignes de la rotation. Un message `part` rétablit la pose du jeu et `gone` retire la pièce. Les autres clients continuent de recevoir les messages habituels.
+
+
 Le choix reste en mémoire dans la fenêtre, sans modifier les fichiers du jeu, les collisions ou le type du personnage créé par le script du PNJ. Cette animation locale n’importe ni maillage ni piste d’animation Roblox. F7 partage un clavier et ne crée aucune connexion réseau entre joueurs.
 
 La connexion passe par le navigateur (OAuth, PKCE), sans mot de passe ; rien n'en est gardé, sauf le numéro public de l'application. Un avatar public, ou un vêtement du catalogue, habille le premier joueur : couleurs vraies, vêtements en formes simples. Poser ce personnage ajoute un script au jeu.

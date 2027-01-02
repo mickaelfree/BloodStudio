@@ -11,6 +11,11 @@ Deux moteurs, avec les mêmes parties et le même résultat à lire :
 
 Les deux moteurs créent par défaut les mêmes quinze parties R15 autour de `HumanoidRootPart`. Le moteur des jeux écrits en Blood applique les décalages au démarrage et conserve ces positions relatives lors d’une translation par `PivotTo`. Il ne simule ni les rotations ni les articulations de ces parties. Le choix visuel R6 ou R15 dans la fenêtre laisse ce modèle de script inchangé.
 
+Dans le moteur des jeux existants, le mannequin de départ reçoit sept attaches pour les accessoires. La tête porte `HatAttachment`, `HairAttachment`, `FaceFrontAttachment` et `FaceCenterAttachment`. Le haut du torse porte `BodyFrontAttachment`, `BodyBackAttachment` et `NeckAttachment`. Leurs positions sont calculées à la création sur les volumes synthétiques. Un `StarterCharacter` personnalisé conserve ses propres attaches.
+
+`Humanoid:AddAccessory` cherche une seule paire d’attaches de même nom entre le `Handle` et les pièces directement sous le modèle R15. Le simulateur aligne la pièce et crée ou réutilise un `AccessoryWeld`. Quand la paire manque ou reste ambiguë, l’accessoire rejoint le modèle sans nouvelle soudure. Les tests de `accessory_tests.blood` utilisent des objets locaux. Le chargement des éléments du catalogue via `ApplyDescription` reste à faire.
+
+
 Pendant **Jouer** dans un jeu existant, le message `limb` peut contenir un dixième champ, par exemple `r15:RightHand`. Ce rôle vient de la création du personnage par défaut et survit au renommage de la pièce. Deux panneaux et une lumière sur cette main partagent le même numéro de support. La racine et les pièces de `StarterCharacter` conservent les neuf champs historiques. Le message `unlimb` retire le support des deux vues. Le test `limb_tests.blood` couvre les deux modèles, le changement de vue et le retrait de la pièce.
 
 ## Un fichier `play/*.play`
