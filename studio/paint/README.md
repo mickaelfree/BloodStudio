@@ -38,8 +38,8 @@ layer text
 | `box` | tous | gauche, haut, largeur, hauteur ; sinon toute l'image |
 | `mode` | tous | normal, multiply, screen, overlay, add, darken, lighten |
 | `opacity` | tous | 0 à 100 |
-| `blur`, `corner` | tous | pixels |
-| `mask` | tous | un PNG : blanc montre, noir cache |
+| `blur`, `corner` | tous | pixels ; les deux ensemble donnent un bord flou, qui dépasse de la boîte |
+| `mask` | tous | un PNG : blanc montre, noir cache. Avec `box`, il a la taille de l'image (la boîte en prend sa part) ou la forme de la boîte ; sinon c'est refusé |
 | `fade` | tous | côté où le calque disparaît : up, down, left, right |
 | `color`, `angle` | color, text | une couleur ou un dégradé `#RRGGBB` ou `#RRGGBBAA` ; 0 descend, 90 va à droite |
 | `file`, `fit` | image | cover, contain ou stretch |
