@@ -9,7 +9,7 @@ build/studio desk Ville.rbxl                    # une place reçue : elle devien
 build/bloodstudio-desk games/Mine --gestes GESTES.txt --image fenetre.png   # sans écran
 ```
 
-La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire.
+La scène, la liste des objets, les réglages de l'objet choisi, l'historique, le jeu joué soi-même, ses scripts, ses outils ajoutés, et l'envoi. Un changement fait par une IA ou un autre programme apparaît en une demi-seconde environ, sans rien faire. La fenêtre s'ouvre d'abord, et dit en bas ce qu'elle lit ; le jeu vient ensuite.
 
 Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/native` peut partir, avec ce que dit « Ce qui peut partir ».
 
@@ -43,6 +43,8 @@ Le tableau « Ancienne et nouvelle fenêtre » n'a plus de « non » : `studio/n
 | Scripts du jeu | bouton Plus | S |
 | Outils ajoutés, envoi, essais de `play/`, fond clair ou sombre | bouton Plus | dans le menu : Haut, Bas, Entrée ; E : les essais |
 | Textes plus grands | | Ctrl + et Ctrl − |
+| Dans une case : prendre tout le texte, ce qu'on écrit le remplace | | Ctrl A |
+| Une couleur | `#FF8800`, ou son nom : rouge, bleu, dore… | |
 | Abandonner | | Échap, même au milieu d'un geste |
 
 Un geste sur plusieurs objets est un seul changement : déplacer, tourner autour de leur milieu, doubler, copier, couper, coller, supprimer, et les réglages qu'ils ont tous. Agrandir en change un à la fois. Annuler une suppression choisit de nouveau ce qui revient.
@@ -118,7 +120,11 @@ Sur une pente, l'objet se penche comme le sol, à l'endroit exact de la souris ;
 
 ### Chercher une commande
 
-Ctrl K, puis des mots, sans accents ni ordre : « nuit », « semis », « poser tree », « aller à rocher », « sapin » (puis le catalogue). Avec un nombre : `pas 2`, `pas taille 4`, `pas angle 15`, `écart 6`, `tourner 30` (autour de Y), `pencher 10` (X), `rouler 10` (Z). Haut, Bas, Entrée ; Échap ferme.
+Ctrl K, puis des mots, sans accents ni ordre : « nuit », « semis », « poser tree », « aller à rocher », « sapin » (puis le catalogue). Avec un nombre : `pas 2`, `pas taille 4`, `pas angle 15`, `écart 6`, `tourner 30` (autour de Y), `pencher 10` (X), `rouler 10` (Z). Haut, Bas, Entrée ; Échap ferme. Une phrase va aussi (« ajouter une arme »), et le nom d'un script l'ouvre (« recoltemain »).
+
+Les règles du jeu se trouvent par leurs mots : « prix du mixeur » ouvre ce nombre dans la fiche, « prix du mixeur 300 » l'écrit. « dégâts cloueuse 30 », « nombre de joueurs 6 », « tours du canyon 3 » vont aussi : `seek_line.blood`. Une ligne ouverte montre ce qu'elle peut encore dire, un bouton par mot, et les choix (sorte, niveau, épreuve, couleur) : `line_more.blood`.
+
+Un changement répond sans attendre les longues parties (plus de 90 secondes de jeu, comme un match entier). Elles se jouent ensuite, et la fenêtre dit si l'une échoue. Seule, la commande `studio game` les joue toutes.
 
 ### Les angles
 
@@ -378,6 +384,7 @@ down 420 300 [BOUTON] [shift] [ctrl]
 move 500 360
 up 500 360
 key Left [shift] [ctrl]
+key #233           une lettre par son numéro : é
 size 1024 768
 pause
 lift NOM          la touche remonte ; sans cette ligne, elle remonte aussitôt

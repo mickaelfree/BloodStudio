@@ -336,12 +336,31 @@ priv fn play_named(all: Vec<Source>, s: Session, m: Memory, name: str) -> Played
 
 /// Every play, each in a program of its own, as many at once as there are cores. The answers
 /// are in the order of the files, and the first play that cannot run is the one that is told.
-priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+// The ranks of these plays, those that last the most seconds of the game before.
+priv fn longest_first(all: Vec<Source>, names: Vec<str>) -> Vec<u64> {
+    let long = [last_time(steps_of(all, n) ?? []) for n in names]
+    let order = [i for i in 0..names.len()]
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering => if long[a] > long[b] { .Less } else if long[a] < long[b] { .Greater } else { a.cmp(b) } })
+    order
+}
+
+priv fn play_every(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
     let names = play_names(all, wanted)?
     let m = memory_of(root, s)
-    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[i]) }
+    // The longest first: one that begins last makes everybody wait for it alone.
+    let order = longest_first(all, names)
+    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try play_named(all, s, m, names[order[i]]) }
+    let place = [0u64 for _ in names]
+    for i in 0..order.len() { place[order[i]] = i }
     let out = Vec.new<Played>()
-    for t in told { match t { .Ok(p) => out.push(p.clone()), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } } }
+    for i in place { match told[i] { .Ok(p) => out.push(p.clone()), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } } }
+    out
+}
+
+/// The same, and what passes whole is kept: see because.blood.
+priv fn play_all(root: str, all: Vec<Source>, s: Session, wanted: Vec<str> = []) -> Vec<Played> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { BadTask } {
+    let out = play_every(root, all, s, wanted)?
+    if wanted.is_empty() { keep_green(root, all, out) }
     out
 }
 
@@ -1473,17 +1492,26 @@ priv fn play_game(root: str, asked: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.
         if wanted.is_empty() && !play_names(all, [])?.is_empty() { std.sys.Stdio.write_out("{\"ok\":true,\"plays\":[],\"message\":\"no play failed the last time\"}\n")?; return 0 }
     }
     let played = play_all(root, all, s, wanted)?
-    if played.is_empty() { fail BadTask { reason: "play: add a .play file" } }
+    if played.is_empty() { fail BadTask { reason: no_play(root, i.existing) } }
     let ok = true
     let rows = Vec.new<str>()
+    let why = because(root, i, all, played)?
+    let shared = said_once(mut played)
     for p in played { if !p.ok() { ok = false }; rows.push(p.json()) }
-    std.sys.Stdio.write_out("{\"ok\":$ok,\"plays\":[${std.text.join(rows, ",")}]}\n")?
+    let first = "${if shared.is_empty() { "" } else { ",\"shared\":[${std.text.join(shared, ",")}]" }}${if why.is_empty() { "" } else { ",\"because\":[${std.text.join(why, ",")}]" }}"
+    std.sys.Stdio.write_out("{\"ok\":$ok$first,\"plays\":[${std.text.join(rows, ",")}]}\n")?
     if ok { 0 } else { 2 }
+}
+
+// A game without a play: how to get the first one.
+priv fn no_play(root: str, received: bool) -> str {
+    let first = if received { "build/studio reprise parties $root --write en écrit trois" } else { "build/studio add $root KIT amène la partie de ce morceau" }
+    "play: ce jeu n'a pas encore de partie. $first ; build/studio play --mots donne les mots pour en écrire une dans $root/play/NOM.play"
 }
 
 /// What each function of the game runs, play by play: `bloodstudio-vm --count`.
 /// The whole count stays in build/PLAY.compte, for `bloodstudio-vm --costs`.
-priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed, BadTask } {
+priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, BadTask } {
     let i = game_info(root)?
     let all = local_sources(root)?
     let made = assemble(root, i, all)?
@@ -1493,15 +1521,21 @@ priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
     let book = lignes.book(scripts_told(all, s))
     let rows = Vec.new<str>()
     std.sys.Fs.make_dir_all("$root/build")?
-    for source in all {
-        if !(kind_of(source.path) is .Play) { continue }
-        let name = stem(source.path)
-        let steps = steps_of(all, name)?
-        let temp = std.r#test.TempDir.with_prefix("studio-count")?
-        let ran = feed("/", [beside("bloodstudio-vm"), "--count", "${temp.path()}/count", "--game"], sim.finish(s.program, s.parts, steps, last_time(steps) + 0.5), 130)
-        let count = std.sys.Fs.read_text("${temp.path()}/count") ?? ""
-        temp.close()?
-        if count.is_empty() { fail BadTask { reason: "$name: ${if ran.err.is_empty() { "bloodstudio-vm is missing, run make game-tools" } else { ran.err }}" } }
+    let names = play_names(all, [])?
+    // A count is the same whatever else this computer does: every core takes one.
+    let (order, kept) = (longest_first(all, names), garde.folder(root))
+    let vm = garde.program(beside("bloodstudio-vm")) ?? ""
+    let temp = std.r#test.TempDir.with_prefix("studio-count")?.keep()
+    let told = std.tasks.for_n_bounded(names.len(), lanes()?) { i => try counted(all, s, names[order[i]], "$temp/$i", kept, vm) }
+    let place = [0u64 for _ in names]
+    for i in 0..order.len() { place[order[i]] = i }
+    // The clock stops a count that is too long, and together each one has less of it: once more, alone.
+    let counts = Vec.new<Result<str, BadTask>>()
+    for i in 0..order.len() { counts.push(if told[i] is .Ok(c) { .Ok(c.clone()) } else { try counted(all, s, names[order[i]], "$temp/seul", kept, vm) }) }
+    std.sys.Fs.remove_tree(temp)?
+    for at in 0..names.len() {
+        let name = names[at].clone()
+        let count = match counts[place[at]] { .Ok(c) => c.clone(), .Err(BadTask { reason }) => fail BadTask { reason: reason.clone() } }
         std.sys.Fs.write_atomic("$root/build/$name.compte", count)?
         let limit = ""
         let total = ""
@@ -1514,9 +1548,23 @@ priv fn count_game(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.P
         }
         rows.push("{\"name\":${std.json.encode(name)},\"limit\":$limit,$total,\"functions\":[${std.text.join(functions, ",")}]}")
     }
-    if rows.is_empty() { fail BadTask { reason: "play: add a .play file" } }
+    if rows.is_empty() { fail BadTask { reason: no_play(root, i.existing) } }
     std.sys.Stdio.write_out("{\"ok\":true,\"counts\":[${std.text.join(rows, ",")}]}\n")?
     0
+}
+
+// What the functions of the game cost in one play. The machine counts, and never looks at a clock:
+// the same program gives the same numbers, which are kept with the hash of both.
+priv fn counted(all: Vec<Source>, s: Session, name: str, file: str, kept: str, vm: str) -> str needs { std.sys.Fs, std.sys.Process } fails { BadTask } {
+    let steps = steps_of(all, name)?
+    let program = sim.finish(s.program, s.parts, steps, last_time(steps) + 0.5)
+    let key = if kept.is_empty() || vm.is_empty() { "" } else { garde.key([vm.clone(), program.clone()]) }
+    if garde.take(kept, "$name.compte", key) is .Some(count) { return count }
+    let ran = feed("/", [beside("bloodstudio-vm"), "--count", file.clone(), "--game"], program, 130)
+    let count = std.sys.Fs.read_text(file) ?? ""
+    if count.is_empty() { fail BadTask { reason: "$name: ${if ran.err.is_empty() { "bloodstudio-vm is missing, run make game-tools" } else { ran.err }}" } }
+    if ran.ok { garde.put(kept, "$name.compte", key, count) }
+    count
 }
 
 // Its plays need the objects of the place, which the blocks of its maps do not say.

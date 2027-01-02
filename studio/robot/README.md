@@ -45,6 +45,8 @@ Les visites 7 à 12 jouent en même temps, chacune dans sa partie, dès que le p
 | `games/RucheDesVents` | le robot s'arrêtait lui-même | 39 à 43 s |
 | tous les kits | coupé à 300 s | 57 à 77 s |
 
+Le même jeu, demandé une deuxième fois, répond en moins d'une demi-seconde : [réponses gardées](../garde/README.md). Un script, une carte ou une partie qui change, et tout est rejoué.
+
 Le même travail varie de 15 à 30 % d'une heure à l'autre sur une machine partagée. Deux jeux dépassent encore parfois la minute.
 
 Le temps part dans les scripts du jeu, rejoués à chaque image. Quatre règles, aucune ne regarde la montre : le même jeu donne les mêmes octets sur un ordinateur lent ou occupé.

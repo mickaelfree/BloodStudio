@@ -25,9 +25,10 @@ build/studio balance games/NOM --sans-parties   # sans jouer les parties du jeu 
 - **Rien n'est une moyenne.** Chaque marche, coup, retour d'objet, course, chute, vague, butin, œuf et achat est joué, avec la vraie carte et les réglages des kits. Trente jours : moins d'une seconde d'ordinaire, 3,5 au plus lent (deux genres avec combat).
 - **Même fiche, même réponse.** Les œufs ont une graine fixe. Quatre autres tirages donnent la fin du contenu au plus tôt et au plus tard.
 - **`--minutes N`** : avec `--compare`, N minutes au lieu de 10, 180 au plus, jamais plus qu'une visite.
+- **La cible** (`targets.blood`, en tête du fichier), pour qui découvre le jeu sur Roblox : premier achat avant 1 minute, deuxième lieu entre 5 et 12 minutes, tout acheté pas avant 1 h 30. Le deuxième lieu est une zone, un circuit, ou le premier bâtiment d'un terrain ; un obby et une arène n'en ont pas. Un débutant est jusqu'à deux fois plus lent que le régulier, qui a donc moins : premier achat vers 27 s, deuxième lieu vers 6 min 30. Ensuite chaque attente double au plus, ou triple si le jeu finirait avant 1 h 30, et s'arrête à 40 minutes. Quand il y a trop peu à acheter, des prix n'y suffisent pas : le rapport renvoie à `--contenu soiree --write`.
 - **`--write`** change seulement les nombres après `prix`, et seulement si tous les temps arrivent dans la cible. Sinon : rien n'est écrit, statut 2. Le refaire ne change plus rien. Une variante refuse : ses prix sont ceux du premier jeu.
 - **Le vrai jeu d'abord.** Prix, gains, ennemis, circuits, étapes, quêtes, pièces, et toutes les cartes de `maps/` sont lus dans le jeu ; la fiche ne sert qu'à ce qui manque. `reglagesLus` dit ce qui a été changé à la main et lu ; `reglagesChanges`, ce qui change le mois et que personne ne lit. Une phrase, une couleur ou le tutoriel ne comptent pas. Des prix écrits à la main dans le jeu : `--write` refuse et nomme le fichier.
-- **`duree`** : `trop court` (tout est acheté en moins de deux heures de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
+- **`duree`** : `trop court` (tout est acheté en moins d'une heure et demie de jeu), `trop long` (plus d'une visite sans rien de nouveau, ou un achat jamais obtenu), `bon`, ou `vide`, pour le joueur régulier.
 - **Machine occupée, mêmes octets.** Rien n'est coupé au temps : ce qui limite le travail est compté dans le jeu (quatre parties, quinze minutes de jeu chacune). Une machine chargée répond plus tard, et dit la même chose.
 - **Jamais un écran muet.** Après 10 secondes, puis toutes les 10, il dit sur la sortie d'erreur ce qu'il fait.
 - **Couper, si on le demande.** `STUDIO_BALANCE_SECONDS=30` arrête tout à 30 secondes et donne ce qu'il sait : `RÉPONSE PARTIELLE`, ou `partiel` en JSON ; une partie de `play/` coupée porte `coupee` et ne compte pas. Cette réponse-là dépend de la machine.
@@ -71,7 +72,7 @@ Une marée, une horloge : un script du jeu qui donne de l'argent ou change les c
 
 Un prix seul fait attendre. `--contenu` propose des lignes de fiche : zones avec leurs objets ou ennemis, articles, œufs, machines, circuits, et `avec ameliorations` pour de petits buts en chemin. Elles sont ajoutées une par une, chacune plus forte que la dernière, puis tout est joué et les prix sont trouvés comme les autres.
 
-Trois durées, en temps de jeu du joueur régulier : une soirée (2 h), une semaine (7 visites d'une heure), un mois (30). Un jeu « tient » tant que chaque visite d'une heure apporte un achat nouveau ou une renaissance.
+Trois durées, en temps de jeu du joueur régulier : une soirée (1 h 30), une semaine (7 visites d'une heure), un mois (30). Un jeu « tient » tant que chaque visite d'une heure apporte un achat nouveau ou une renaissance.
 
 | Jeu | Aujourd'hui | Prix seuls | Avec des lignes |
 | --- | --- | --- | --- |
